@@ -117,6 +117,17 @@ variable "edge_port" {
   }
 }
 
+variable "egress_tcp_ports" {
+  description = "TCP ports the host may reach anywhere besides 443 and 80, which it always may: a site's port other than those that a session must reach, or a tunnel's (cloudflared's 7844). Empty, the default, lets out nothing more."
+  type        = list(number)
+  default     = []
+
+  validation {
+    condition     = alltrue([for p in var.egress_tcp_ports : p == floor(p) && p >= 1 && p <= 65535])
+    error_message = "egress_tcp_ports are TCP ports, whole numbers from 1 to 65535."
+  }
+}
+
 variable "edge_ingress_cidrs" {
   description = "The addresses that may reach the edge directly. Empty, the default, opens nothing: reach it through a tunnel or Session Manager's port forwarding."
   type        = list(string)

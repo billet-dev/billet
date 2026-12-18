@@ -520,15 +520,20 @@ run "a_named_zone_impaired_now_is_not_refused" {
 run "ec2_descriptions_are_in_ec2s_set" {
   command = plan
 
-  # THE EDGE OPEN, so its rules exist to be held to the set too.
+  # THE EDGE OPEN ON ITS OWN PORT, and a port added, so its rules exist to be held to the set too.
   variables {
     edge_ingress_cidrs = ["198.51.100.0/24", "203.0.113.0/24"]
+    edge_port          = 8443
+    egress_tcp_ports   = [7844]
   }
 
   assert {
     condition = alltrue([for d in concat(
       [aws_security_group.sessions.description, aws_security_group.host.description,
-      aws_vpc_security_group_egress_rule.sessions_to_gateway.description, aws_vpc_security_group_egress_rule.host_out.description],
+      aws_vpc_security_group_egress_rule.sessions_to_gateway.description, aws_vpc_security_group_egress_rule.host_out_ntp.description],
+      [for r in aws_vpc_security_group_egress_rule.host_out_tcp : r.description],
+      [for r in aws_vpc_security_group_egress_rule.host_out_dns : r.description],
+      [for r in aws_vpc_security_group_egress_rule.host_out_edge : r.description],
       [for r in aws_vpc_security_group_ingress_rule.host_gateway : r.description],
       [for r in aws_vpc_security_group_ingress_rule.host_edge : r.description],
     ) : can(regex("^[a-zA-Z0-9. _:/()#,@+=&;{}!$*\\[\\]-]*$", d))])
@@ -787,4 +792,83 @@ run "the_root_volume_carries_the_deployments_tags" {
     condition     = length(aws_instance.host.volume_tags == null ? {} : aws_instance.host.volume_tags) == 0
     error_message = "the host names volume_tags, which would fight the state volume's attachment over its tags"
   }
+}
+
+# THE HOST LETS OUT WHAT IT NEEDS AND NO MORE: TCP 443 and 80 anywhere, DNS to its resolvers alone over
+# UDP and TCP, NTP, and no rule of every protocol; its own edge at its Elastic IP only where edge_port
+# is not already let out.
+run "the_host_lets_out_what_it_needs_alone" {
+  command = plan
+
+  assert {
+    condition = length(aws_vpc_security_group_egress_rule.host_out_tcp) == 2 && alltrue([for k, r in aws_vpc_security_group_egress_rule.host_out_tcp :
+      contains(["443", "80"], k) && r.ip_protocol == "tcp" && r.from_port == tonumber(k) && r.to_port == tonumber(k) && r.cidr_ipv4 == "0.0.0.0/0"
+    ])
+    error_message = "the host does not let out TCP 443 and 80 alone, each a port of its own"
+  }
+
+  assert {
+    condition = length(aws_vpc_security_group_egress_rule.host_out_dns) == 4 && alltrue([for k, r in aws_vpc_security_group_egress_rule.host_out_dns :
+      r.from_port == 53 && r.to_port == 53 && contains(["udp", "tcp"], r.ip_protocol) && contains(["1.1.1.1/32", "8.8.8.8/32"], r.cidr_ipv4) && k == "${r.ip_protocol}/${trimsuffix(r.cidr_ipv4, "/32")}"
+    ])
+    error_message = "the host's DNS is not UDP and TCP 53 to each resolver alone"
+  }
+
+  assert {
+    condition     = aws_vpc_security_group_egress_rule.host_out_ntp.ip_protocol == "udp" && aws_vpc_security_group_egress_rule.host_out_ntp.from_port == 123 && aws_vpc_security_group_egress_rule.host_out_ntp.to_port == 123
+    error_message = "the host's NTP is not UDP 123"
+  }
+
+  # THE EDGE ON 443, the default, is let out by the 443 rule already.
+  assert {
+    condition     = length(aws_vpc_security_group_egress_rule.host_out_edge) == 0
+    error_message = "the host has a rule of its own to its edge on 443, which 443 anywhere already lets out"
+  }
+}
+
+# A PORT ADDED, AND THE EDGE ON ONE OF ITS OWN: egress_tcp_ports' port is let out anywhere, and the
+# edge's port to the host's Elastic IP alone.
+run "an_added_port_and_the_edge_on_its_own_port" {
+  command = plan
+
+  variables {
+    edge_port        = 8443
+    egress_tcp_ports = [7844, 443]
+  }
+
+  assert {
+    condition     = toset(keys(aws_vpc_security_group_egress_rule.host_out_tcp)) == toset(["443", "80", "7844"]) && aws_vpc_security_group_egress_rule.host_out_tcp["7844"].from_port == 7844 && aws_vpc_security_group_egress_rule.host_out_tcp["7844"].cidr_ipv4 == "0.0.0.0/0"
+    error_message = "egress_tcp_ports' 7844 is not let out anywhere beside 443 and 80, once each"
+  }
+
+  assert {
+    condition     = length(aws_vpc_security_group_egress_rule.host_out_edge) == 1 && aws_vpc_security_group_egress_rule.host_out_edge[0].from_port == 8443 && aws_vpc_security_group_egress_rule.host_out_edge[0].to_port == 8443 && aws_vpc_security_group_egress_rule.host_out_edge[0].ip_protocol == "tcp"
+    error_message = "the edge on 8443 is not let out as TCP 8443"
+  }
+}
+
+# AN EDGE PORT egress_tcp_ports ALREADY LETS OUT anywhere has no rule of its own.
+run "an_edge_port_already_let_out_has_no_rule_of_its_own" {
+  command = plan
+
+  variables {
+    edge_port        = 8443
+    egress_tcp_ports = [8443]
+  }
+
+  assert {
+    condition     = length(aws_vpc_security_group_egress_rule.host_out_edge) == 0
+    error_message = "the edge's port has a rule of its own though egress_tcp_ports lets it out anywhere"
+  }
+}
+
+# A PORT THAT IS NOT ONE IS REFUSED.
+run "a_port_that_is_not_one_is_refused" {
+  command = plan
+
+  variables {
+    egress_tcp_ports = [0, 70000, 1.5]
+  }
+
+  expect_failures = [var.egress_tcp_ports]
 }

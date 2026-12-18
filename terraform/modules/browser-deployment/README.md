@@ -22,7 +22,7 @@ module "browsers" {
 ## What it creates
 
 - **The sessions' VPC**, its DNS support and hostnames off, since a security group does not govern the VPC's resolver, and DHCP options naming public resolvers for the host: two private subnets in two zones for the connector, with no route out, and a public subnet with an internet gateway for the host. The zones are standard zones, the host's the first that sells its type, sorted, and kept once applied; name them in `availability_zones` where Lambda's connector does not support the default pick (unmeasured outside us-west-2).
-- **The sessions' security group**, whose one rule lets out TCP to the gateway's address and port; the host's group, admitting the gateway's port from the connector's subnets, and the edge's only from `edge_ingress_cidrs`, which opens nothing by default (no SSH).
+- **The sessions' security group**, whose one rule lets out TCP to the gateway's address and port; the host's group, admitting the gateway's port from the connector's subnets, and the edge's only from `edge_ingress_cidrs`, which opens nothing by default (no SSH). The host's group lets out only what the host and its sessions' sites need ([What the host reaches](#what-the-host-reaches)).
 - **The egress connector** (`aws_lambdacore_network_connector`) over those subnets and that group, and its operator role, trusted by `lambda.amazonaws.com` (measured) and `network-connectors.lambda.amazonaws.com` (the provider's documentation), with no condition, until a run says which Lambda assumes it as.
 - **Four principals.** Three hold what `billet init iam` prints for them, held equal to the generator by `internal/tfpolicy`'s `TestTerraformBrowserDeploymentPolicyMatchesGenerator`:
   - the host's role (the node's grant, and the control plane's for its contexts bucket, sealing key and backups bucket, where it may put and read archives and never delete one);
@@ -42,6 +42,10 @@ A deployment from this module never upgrades itself. `billet_version` is the rel
 ## Reaching the edge
 
 The control plane's edge (the applications' API, sign-in and live view) is closed by default: the host admits the gateway's port from the sessions' subnets and nothing else. Name the addresses that may reach it in `edge_ingress_cidrs` (on `edge_port`), or reach it through a tunnel or Session Manager's port forwarding. A gateway on the control plane's own host presents no egress probe ([Browser gateway](../../../docs/deploying/browser-gateway.md)), so `server.browsers.egress_probe` is not available in this shape.
+
+## What the host reaches
+
+The host's security group lets out TCP 443 and 80 anywhere (AWS's APIs, SSM, the MicroVMs' endpoints, packages, and the sites sessions reach through the gateway), DNS over UDP and TCP to each of `resolvers` alone, NTP (UDP 123) anywhere, and, where `edge_port` is neither 443 nor 80, `edge_port` to its own Elastic IP. Nothing else leaves it, so a session cannot reach a site on any other port. Name each further TCP port in `egress_tcp_ports`: a site's port other than 443 or 80 that sessions must reach, or a tunnel's, such as cloudflared's 7844 (its `http2` transport; its QUIC transport uses UDP 7844, which this group does not let out, so run it with `--protocol http2`). A deployment applied before this rule set had one rule letting everything out; the apply replaces it with these, and a connection the new rules do not allow, open across it, may be dropped.
 
 ## After the apply
 
