@@ -106,6 +106,10 @@ func (r HomeRemoval) Window() (time.Time, error) {
 	case r.Open && r.FinishedAt != "":
 		// AN OPEN REMOVAL NEVER CARRIES A FINISH: one that does was finished and reopened by no move of ours.
 		return damaged(fmt.Sprintf("finish at %s, which an open removal never carries", r.FinishedAt))
+	case r.Removed && r.Run != "" && r.Phase != HomeRemovalDeleting:
+		// A RUN FINISHES A REMOVAL ONLY AT ITS DELETE, so one removed under a run elsewhere was finished by none.
+		return damaged(fmt.Sprintf("removal under run %s at phase %s, which a run finishes only at deleting", r.Run,
+			r.Phase))
 	case !r.Open && !finishedAsWritten(r.FinishedAt):
 		// A FINISHED REMOVAL CARRIES THE INSTANT IT WAS FINISHED, as every move that finishes one writes it.
 		return damaged(fmt.Sprintf("finish %q, which a removal that is not open carries as one of the ledger's "+
@@ -990,7 +994,14 @@ func (a *Allocator) NoteHomeRemoval(ctx context.Context, id, detail string) erro
 func (a *Allocator) homeRemovalWrite(ctx context.Context, id string, write func(state.WriteOps) (int64, error),
 ) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
-		n, err := write(state.WriteQueries(tx))
+		q := state.WriteQueries(tx)
+
+		// A RECORD THIS LEDGER NEVER WROTE IS WRITTEN NOTHING, by these writers as by a run's.
+		if _, _, err := removalWindow(ctx, q, id); err != nil {
+			return err
+		}
+
+		n, err := write(q)
 		if err != nil {
 			return fmt.Errorf("alloc: write home removal %s: %w", id, err)
 		}

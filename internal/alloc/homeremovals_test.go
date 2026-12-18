@@ -1353,6 +1353,9 @@ func TestAnOpenRemovalCarryingAFinishIsDamaged(t *testing.T) {
 			Phase: HomeRemovalAdmitted},
 		"abandoned with a finish not the ledger's": {ID: "r1", Abandoned: true, Backend: config.HomesCephFS,
 			Phase: HomeRemovalAdmitted, FinishedAt: "yesterday"},
+		"removed under a run never at its delete": {ID: "r1", Removed: true, Backend: config.HomesCephFS,
+			Phase: HomeRemovalAdmitted, Run: "run1", AttemptedUntil: "2026-12-17T09:00:00.000000000Z",
+			FinishedAt: "2026-12-17T09:00:00.000000000Z"},
 	} {
 		if _, err := r.Window(); !errors.Is(err, ErrHomeRemovalDamaged) {
 			t.Errorf("a removal %s reads %v; want it damaged", name, err)
@@ -1419,5 +1422,64 @@ func TestNoWriterButItsRunsEndsAClaimedRemoval(t *testing.T) {
 
 	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || !got.Open || got.Run != "run1" || got.Detail == "a word" {
 		t.Errorf("the claimed removal reads %+v, %v; want it open, held by its run, its detail as it was", got, err)
+	}
+}
+
+// A CLAIMED CEPHFS REMOVAL IS ABANDONED ONLY BY AN ABANDON'S OWN CLAIM (#2274): the unheld abandon, its run's
+// window passed, refuses it and it stays open, since only a held abandon waits a step out first.
+func TestAClaimedCephFSRemovalIsAbandonedOnlyByAClaim(t *testing.T) {
+	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	a, _ := newWorkspaceAllocator(t, WithClock(func() time.Time { return at }))
+	ctx := t.Context()
+
+	r, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "", "operator ana")
+	if err == nil {
+		err = a.ClaimHomeRemovalRun(ctx, r.ID, "", "run1", at.Add(2*time.Minute))
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	at = at.Add(3 * time.Minute)
+
+	if err := a.AbandonHomeRemoval(ctx, r.ID, "operator bo"); err == nil {
+		t.Error("an unheld abandon of a claimed CephFS removal was taken")
+	}
+
+	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || !got.Open {
+		t.Errorf("the claimed removal reads %+v, %v; want it open", got, err)
+	}
+}
+
+// THE UNGUARDED WRITERS WRITE NOTHING TO A DAMAGED RECORD (#2274): an unclaimed removal whose record no ledger
+// writes is neither finished nor noted by them.
+func TestTheUnguardedWritersWriteNothingToADamagedRecord(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	ctx := t.Context()
+
+	r, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "", "operator ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE home_removals SET phase = 'deleting' WHERE id = $1`, r.ID)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.FinishHomeRemoval(ctx, r.ID, "operator bo", "removed"); !errors.Is(err, ErrHomeRemovalDamaged) {
+		t.Errorf("an unguarded finish of a damaged record answered %v; want ErrHomeRemovalDamaged", err)
+	}
+
+	if err := a.NoteHomeRemoval(ctx, r.ID, "a word"); !errors.Is(err, ErrHomeRemovalDamaged) {
+		t.Errorf("an unguarded note of a damaged record answered %v; want ErrHomeRemovalDamaged", err)
+	}
+
+	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || !got.Open || got.Detail == "a word" {
+		t.Errorf("the damaged record reads %+v, %v; want it open and unwritten", got, err)
 	}
 }

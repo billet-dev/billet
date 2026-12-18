@@ -1104,3 +1104,70 @@ func TestARunReadsItsDeadlineItselfBeforeItAsks(t *testing.T) {
 			homes.removed)
 	}
 }
+
+// A RUN WHOSE HOST SLEPT PART OF ITS WINDOW ASKS UNDER WHAT IS LEFT (#2274): the wall clock steps on a hundred
+// seconds between the time left being read and the final check, as a suspended host's would while its monotonic
+// deadline stood still, and the ask is held to what the wall clock leaves, never to the deadline from before.
+func TestARunWhoseHostSleptPartOfItsWindowAsksUnderWhatIsLeft(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	homes := &heldRemover{}
+
+	const slept = 100 * time.Second
+
+	var reads int
+
+	clock := func() time.Time {
+		reads++
+		if reads == 4 {
+			f.clock.advance(slept)
+		}
+
+		return f.clock.now()
+	}
+
+	if _, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", clock, f.sleepFor); err != nil ||
+		homes.removed != 1 {
+		t.Fatalf("the run: %v, %d asks; want it done", err, homes.removed)
+	}
+
+	if want := removalStepBound - slept + time.Second/2; homes.left <= 0 || homes.left > want {
+		t.Errorf("the cluster was asked with %v left after the host slept %v; want at most %v", homes.left, slept, want)
+	}
+}
+
+// deadlineLedger is a ledger that records the deadline a run's delete was claimed under.
+type deadlineLedger struct {
+	*alloc.Allocator
+	deadline *time.Time
+}
+
+func (l deadlineLedger) ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, run string, until time.Time) error {
+	*l.deadline, _ = ctx.Deadline()
+
+	return l.Allocator.ClaimCephFSHomeRemovalDeleting(ctx, id, run, until)
+}
+
+// A RUN'S DEADLINE IS TAKEN BEFORE ITS DELETE'S CLAIM (#2274): the delete is claimed under a deadline, and the
+// cluster is asked under one no later.
+func TestARunsDeadlineIsTakenBeforeItsDeletesClaim(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	homes := &heldRemover{}
+
+	var claimed time.Time
+
+	if _, err := removeHomeOf(ctx, deadlineLedger{f.a, &claimed}, homes, 9, 10, "operator ana", "", f.clock.now,
+		f.sleepFor); err != nil || homes.removed != 1 {
+		t.Fatalf("the run: %v, %d asks; want it done", err, homes.removed)
+	}
+
+	if claimed.IsZero() || homes.deadline.IsZero() || homes.deadline.After(claimed) {
+		t.Errorf("the delete was claimed under deadline %v and the cluster asked under %v; want a deadline at the "+
+			"claim and the ask's no later", claimed, homes.deadline)
+	}
+}

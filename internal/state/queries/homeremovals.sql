@@ -46,9 +46,11 @@ UPDATE home_removals
 -- Records an open removal an operator gave up, saying who and why, in any phase, and only once no step
 -- of a run of it may still be running: no node's emptying, no delete of its access point and no tag of
 -- it (migration 167). Only an open row moves.
+-- A CephFS removal is abandoned here only while no run has claimed it (#2274); one a run holds, or held, is
+-- abandoned by an abandon's own claim (AbandonHomeRemovalHeld), which waits a step out first.
 UPDATE home_removals
    SET state = 'abandoned', detail = @detail, finished_at = @finished_at
- WHERE id = @id AND state = 'removing' AND attempted_until <= @finished_at;
+ WHERE id = @id AND state = 'removing' AND attempted_until <= @finished_at AND (backend = 'efs' OR run = '');
 
 -- name: AbandonHomeRemovalHeld :execrows
 -- Records an open EFS removal an operator gave up, only while the abandon still holds it: its own claim,

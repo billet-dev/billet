@@ -308,11 +308,18 @@ func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal allo
 	// stalled past its deadline before this reads it passed.
 	// AND THE WALL CLOCK READ AGAIN, which a suspended host's monotonic clock does not follow: a run whose host
 	// slept past its window by the wall clock, the one the ledger judges it by, asks nothing.
-	if d, ok := askCtx.Deadline(); askCtx.Err() != nil || !ok || time.Until(d) <= 0 ||
-		!now().Round(0).Before(stop.Round(0)) {
+	d, ok := askCtx.Deadline()
+	wallLeft := stop.Round(0).Sub(now().Round(0))
+
+	if askCtx.Err() != nil || !ok || time.Until(d) <= 0 || wallLeft <= 0 {
 		return fmt.Errorf("the run's claim of removal %s ran out before the cluster was asked, so it was asked "+
 			"nothing; run the command again", removal.ID)
 	}
+
+	// THE ASK BOUNDED BY WHAT THE WALL CLOCK LEAVES NOW, too: a host that slept part of its window kept a deadline
+	// on a monotonic clock that did not move, so the ask is held to the less of the two.
+	askCtx, cancelLeft := context.WithTimeout(askCtx, wallLeft)
+	defer cancelLeft()
 
 	if err := homes.Remove(askCtx, agentauth.Owner{Org: org, User: user}); err != nil {
 		return err
@@ -958,7 +965,6 @@ type efsRemovalRevoker interface {
 // homeAbandonLedger is what an abandon reads and writes: the allocator, or a test's.
 type homeAbandonLedger interface {
 	HomeRemoval(ctx context.Context, id string) (alloc.HomeRemoval, bool, error)
-	AbandonHomeRemoval(ctx context.Context, id, by string) error
 	ClaimHomeRemovalRun(ctx context.Context, id, target, run string, until time.Time) error
 	AbandonHomeRemovalHeld(ctx context.Context, id, by string, mark alloc.HomeRemovalMark) error
 }
