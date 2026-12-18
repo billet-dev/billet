@@ -147,6 +147,9 @@ type ControlPlane struct {
 	// staleRunnerGoldens carries what nodes report of the runner goldens launches named from the
 	// plane to the loop that builds them (#939).
 	staleRunnerGoldens *workspacectl.StaleRunnerGoldens
+	// workspacesKick is the workspace controller's kick, told by the node plane of every accepted
+	// registration (#2279), so a host's fingerprints are asked at once; made before either.
+	workspacesKick *workspacectl.Kick
 
 	// listenerTimings joins this plane's listeners to its metrics endpoint, either of
 	// which may start first.
@@ -313,6 +316,7 @@ func OpenControlPlane(
 		previewObserver: &previewCounter{},
 
 		staleRunnerGoldens: workspacectl.NewStaleRunnerGoldens(),
+		workspacesKick:     workspacectl.NewKick(),
 
 		cfg:        cfg,
 		host:       host,
@@ -635,6 +639,11 @@ func (c *Controller) ServeWire(ctx context.Context, fleet FleetForgotten, adopte
 		nodeplane.WithBarrierStore(cp.allocator),
 	}, cp.steering.Plane...)
 
+	// AND EVERY SETTLED REGISTRATION WAKES THE WORKSPACE CONTROLLER (#2279), so a host's fingerprints
+	// for the goldens it may restore are asked at once, not at its next pass; after the steering, so
+	// nothing replaces it.
+	planeOpts = append(planeOpts, nodeplane.WithRegistered(func(string) { cp.workspacesKick.Wake() }))
+
 	if gateway != nil {
 		planeOpts = append(planeOpts, nodeplane.WithSSHAttach(gateway.attach))
 	}
@@ -834,7 +843,7 @@ func (c *Controller) Schedule(
 	var workspaces *workspacectl.Controller
 	if !opts.DryRun {
 		workspaces, err = newWorkspaceController(cp.cfg, cp.allocator, wire.nodes, cp.deployment,
-			cp.steering.Workspaces)
+			cp.workspacesKick, cp.steering.Workspaces)
 		if err != nil {
 			return nil, err
 		}
