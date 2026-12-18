@@ -24,9 +24,13 @@ func Gateway(ctx context.Context, env cli.Env, args []string, ready func() error
 		return gatewayHeld(ctx, env, args[1:])
 	}
 
+	if len(args) > 0 && args[0] == "applied" {
+		return gatewayApplied(ctx, env, args[1:])
+	}
+
 	if len(args) == 0 || args[0] != "serve" {
 		return errors.New("usage: billet gateway serve --config gateway.yaml, billet gateway check --config " +
-			"gateway.yaml, or billet gateway held")
+			"gateway.yaml, billet gateway held, or billet gateway applied")
 	}
 
 	fs := cli.NewFlagSet("billet gateway serve", env.Stdout)
@@ -60,6 +64,8 @@ func Gateway(ctx context.Context, env cli.Env, args []string, ready func() error
 func gatewayCheck(env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet gateway check", env.Stdout)
 	path := fs.String("config", "", "the gateway's own config file, never a billet.yaml")
+	digests := fs.Bool("digests", false, "print the file's digests as `billet gateway applied` prints a running gateway's, "+
+		"and nothing else")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -76,6 +82,17 @@ func gatewayCheck(env cli.Env, args []string) error {
 
 	if err := app.CheckGateway(cfg); err != nil {
 		return fmt.Errorf("billet gateway check: %w", err)
+	}
+
+	if *digests {
+		full, restart, err := cfg.Digests()
+		if err != nil {
+			return fmt.Errorf("billet gateway check: %w", err)
+		}
+
+		_, err = fmt.Fprintf(env.Stdout, "applied %x\nrestart %x\n", full, restart)
+
+		return err
 	}
 
 	_, err = fmt.Fprintf(env.Stdout, "%s: a file the gateway would take, naming %d nodes on other hosts; a running "+
@@ -103,6 +120,28 @@ func gatewayHeld(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	_, err = fmt.Fprintf(env.Stdout, "held %d\n", held)
+
+	return err
+}
+
+// gatewayApplied is `billet gateway applied`: the digests of the file the gateway on this host runs,
+// asked on its control socket (#2200), as `billet gateway check --digests` prints a file's: its
+// host's converge reloads it until the two agree. It fails where the gateway could not say.
+func gatewayApplied(ctx context.Context, env cli.Env, args []string) error {
+	fs := cli.NewFlagSet("billet gateway applied", env.Stdout)
+	socket := fs.String("socket", "/run/billet-gateway/control.sock", "the gateway's control socket")
+	account := fs.String("account", "billet-gateway", "the account the gateway runs as, which holds the socket")
+
+	if err := cli.Parse(fs, args); err != nil {
+		return err
+	}
+
+	full, restart, err := app.GatewayApplied(ctx, *socket, *account)
+	if err != nil {
+		return fmt.Errorf("billet gateway applied: could not tell what the gateway runs: %w", err)
+	}
+
+	_, err = fmt.Fprintf(env.Stdout, "applied %x\nrestart %x\n", full, restart)
 
 	return err
 }

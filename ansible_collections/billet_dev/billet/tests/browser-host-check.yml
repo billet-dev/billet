@@ -247,9 +247,69 @@
             state: absent
           when: billet_browser_check_dir.path is defined
 
+# A GATEWAY LEFT BESIDE A NODE THAT NO LONGER RUNS ONE IS REFUSED (#2200): a host
+# whose node is not lambda-microvm, or whose node's gateway is now on a host of its
+# own, holding a gateway's rendered unit, or one running or enabled, or one whose
+# state cannot be read. The role's own refusal (extracted from main.yml), judged
+# against what stat and systemctl show would answer.
+- name: Refuse a browser gateway left behind as the role does
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_browser_check_main: >-
+      {{ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/main.yml') | from_yaml }}
+    billet_browser_check_quiet: [ActiveState=inactive, UnitFileState=disabled, ActiveState=inactive, UnitFileState=disabled]
+  tasks:
+    - name: Take the role's refusal as it is written
+      ansible.builtin.set_fact:
+        billet_browser_check_leftover: >-
+          {{ billet_browser_check_main[-1].block
+             | selectattr('name', 'equalto', 'Refuse a browser gateway left behind by a lambda-microvm node') | first }}
+
+    - name: The refusal is asked of every host but one whose gateway runs beside its node
+      ansible.builtin.assert:
+        that:
+          - billet_browser_check_leftover.when == ['not billet_retirement_node_ordinary | bool', 'not billet_lambda_microvm_local_gateway | bool']
+
+    - name: Judge the refusal, its task file removed whatever the cases find
+      block:
+        - name: Make a directory for the refusal's task file
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: billet-browser-check-
+          register: billet_browser_check_leftover_dir
+
+        - name: Write the refusal, unguarded, as a task file of its own
+          ansible.builtin.copy:
+            content: "{{ [billet_browser_check_leftover | dict2items | rejectattr('key', 'equalto', 'when') | items2dict] | to_nice_yaml }}"
+            dest: "{{ billet_browser_check_leftover_dir.path }}/leftover.yml"
+            mode: "0600"
+
+        - name: Judge each host by the refusal
+          ansible.builtin.include_tasks: browser-host-leftover-case.yml
+          loop:
+            - {name: nothing of a gateway, remote: true, rendered: [false, false], rc: 0, state: "{{ billet_browser_check_quiet }}", refused: false, says: ''}
+            - {name: the packaged units alone, remote: false, rendered: [false, false], rc: 0, state: "{{ billet_browser_check_quiet }}", refused: false, says: ''}
+            - {name: a rendered service, remote: true, rendered: [true, false], rc: 0, state: "{{ billet_browser_check_quiet }}", refused: true, says: "names the node's gateway on another host"}
+            - {name: a rendered socket, remote: true, rendered: [false, true], rc: 0, state: "{{ billet_browser_check_quiet }}", refused: true, says: "names the node's gateway on another host"}
+            - {name: a rendered service on a host with no lambda-microvm node, remote: false, rendered: [true, false], rc: 0, state: "{{ billet_browser_check_quiet }}", refused: true, says: 'names none'}
+            - {name: a running service, remote: true, rendered: [false, false], rc: 0, state: [ActiveState=active, UnitFileState=disabled, ActiveState=inactive, UnitFileState=disabled], refused: true, says: ActiveState=active}
+            - {name: an enabled socket, remote: true, rendered: [false, false], rc: 0, state: [ActiveState=inactive, UnitFileState=disabled, ActiveState=inactive, UnitFileState=enabled], refused: true, says: UnitFileState=enabled}
+            - {name: a state that cannot be read, remote: true, rendered: [false, false], rc: 1, state: [], refused: true, says: ''}
+          loop_control:
+            loop_var: billet_browser_check_leftover_case
+            label: "{{ billet_browser_check_leftover_case.name }}"
+      always:
+        - name: Remove the refusal's task file
+          ansible.builtin.file:
+            path: "{{ billet_browser_check_leftover_dir.path }}"
+            state: absent
+          when: billet_browser_check_leftover_dir.path is defined
+
 # THE GATEWAY'S RESTART IS DECIDED FROM WHAT THE HOST SHOWS (#2238), never from
 # what a run remembers, so an interrupted converge is finished by the next: the
-# role's own decision (extracted from gateway-start.yml), judged against what
+# role's own decision (extracted from gateway-decide.yml), judged against what
 # systemctl show, readlink and stat would answer.
 - name: Decide the gateway's restart as the role does
   hosts: localhost
@@ -257,7 +317,7 @@
   gather_facts: false
   vars:
     billet_browser_check_start_tasks: >-
-      {{ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/gateway-start.yml') | from_yaml }}
+      {{ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/gateway-decide.yml') | from_yaml }}
   tasks:
     - name: Judge the decision, its task file removed whatever the cases find
       block:

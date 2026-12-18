@@ -2,7 +2,9 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -64,6 +66,27 @@ type GatewayNode struct {
 
 // gatewayNodeName is a node's name in a gateway's file, its sessions' registrant.
 var gatewayNodeName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+
+// Digests is the SHA-256 of the file as the gateway runs it, whole and without what a reload takes up
+// (nodes and public_addresses), each over its one encoding: what `billet gateway check --digests`
+// says of a file and `billet gateway applied` of a running gateway, which a converge compares to
+// know whether the gateway took its file, and whether a reload or a restart would (#2200).
+func (c *GatewayConfig) Digests() ([32]byte, [32]byte, error) {
+	whole, err := json.Marshal(c)
+	if err != nil {
+		return [32]byte{}, [32]byte{}, fmt.Errorf("config: a gateway's file does not encode: %w", err)
+	}
+
+	rest := *c
+	rest.Nodes, rest.PublicAddresses = nil, nil
+
+	part, err := json.Marshal(&rest)
+	if err != nil {
+		return [32]byte{}, [32]byte{}, fmt.Errorf("config: a gateway's file does not encode: %w", err)
+	}
+
+	return sha256.Sum256(whole), sha256.Sum256(part), nil
+}
 
 // AdmittedKeys is each key ControlListen admits, by its SHA-256, to its node's name.
 func (c *GatewayConfig) AdmittedKeys() map[[32]byte]string {

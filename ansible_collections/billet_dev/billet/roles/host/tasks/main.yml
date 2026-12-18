@@ -921,8 +921,28 @@
     # deliberately.
     - name: Read whether this role rendered a browser gateway here
       ansible.builtin.stat:
-        path: /etc/systemd/system/billet-gateway.service
+        path: "{{ item }}"
+        get_checksum: false
+      loop:
+        - /etc/systemd/system/billet-gateway.service
+        - /etc/systemd/system/billet-gateway.socket
       register: billet_gateway_unit_rendered
+      check_mode: false
+      become: true
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - not billet_lambda_microvm_local_gateway | bool
+
+    # AND WHETHER ONE RUNS OR IS ENABLED, wherever its unit is (the package installs
+    # the units, disabled): a gateway left running or enabled is left, whatever this
+    # role rendered, and an answer that cannot be read is never none.
+    - name: Read whether a browser gateway runs or is enabled here
+      ansible.builtin.command:
+        argv: [systemctl, show, billet-gateway.service, billet-gateway.socket, --property=ActiveState,
+               --property=UnitFileState]
+      register: billet_gateway_unit_state
+      changed_when: false
+      failed_when: false
       check_mode: false
       become: true
       when:
@@ -932,9 +952,16 @@
     - name: Refuse a browser gateway left behind by a lambda-microvm node
       ansible.builtin.assert:
         that:
-          - not billet_gateway_unit_rendered.stat.exists
+          - billet_gateway_unit_rendered.results | selectattr('stat.exists') | list | length == 0
+          - billet_gateway_unit_state.rc == 0
+          - >-
+            billet_gateway_unit_state.stdout_lines
+            | select('match', '^(ActiveState=(active|activating|reloading|deactivating)|UnitFileState=(enabled|enabled-runtime|linked|linked-runtime|alias))$')
+            | list | length == 0
         fail_msg: >-
-          /etc/systemd/system/billet-gateway.service is installed, so this host ran a
+          A browser gateway is installed, running or enabled here
+          ({{ (billet_gateway_unit_rendered.results | selectattr('stat.exists') | map(attribute='item') | list)
+              + (billet_gateway_unit_state.stdout_lines | default([])) }}), so this host ran a
           lambda-microvm node and its browser gateway, and this converge
           {{ "names the node's gateway on another host (its gateway's control)"
              if billet_lambda_microvm_remote_gateway | bool else 'names none' }}.

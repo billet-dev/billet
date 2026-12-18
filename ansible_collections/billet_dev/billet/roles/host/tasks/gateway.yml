@@ -103,11 +103,26 @@
   register: billet_gateway_dropin
   become: true
 
+# A RELOAD THE MANAGER STILL OWES IS MADE TOO: a converge interrupted after it wrote
+# a unit or the drop-in, and before it reloaded, leaves files this one finds
+# unchanged, which a restart would otherwise run under the policy systemd loaded.
+- name: Read whether the manager owes the browser gateway's units a reload
+  ansible.builtin.command:
+    argv: [systemctl, show, billet-gateway.service, billet-gateway.socket, --property=NeedDaemonReload]
+  register: billet_gateway_need_reload
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: true
+
 - name: Load the browser gateway's units
   ansible.builtin.systemd_service:
     daemon_reload: true
   when:
-    - billet_gateway_units is changed or billet_gateway_dropin is changed
+    - >-
+      billet_gateway_units is changed or billet_gateway_dropin is changed
+      or billet_gateway_need_reload.rc != 0
+      or 'NeedDaemonReload=yes' in billet_gateway_need_reload.stdout_lines
     - not ansible_check_mode
   become: true
 

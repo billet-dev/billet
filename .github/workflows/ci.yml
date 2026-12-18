@@ -1403,6 +1403,8 @@ jobs:
       # node, and restarting only where the gateway holds no session or is told to.
       - name: Converge a host that runs the browser gateway alone
         if: matrix.group == 'shape'
+        env:
+          BILLET_GATEWAY_CHECK_THROWAWAY: "1"
         run: scripts/gates/scenario.sh browser-gateway-check
 
       # The limits a hosting provider polices (ADR-030), rendered off and on from the

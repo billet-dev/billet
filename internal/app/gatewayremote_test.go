@@ -753,7 +753,7 @@ func TestAReloadRefusesWhatItsStartWould(t *testing.T) {
 
 	go func() {
 		defer close(done)
-		gatewayReloads(ctx, base, run, remote, reg, slog.New(slog.DiscardHandler))
+		gatewayReloads(ctx, base, run, remote, reg, slog.New(slog.DiscardHandler), &gatewayRunning{})
 	}()
 
 	reloads <- struct{}{}
@@ -833,7 +833,7 @@ func TestAReloadIsHeldToItsStartsAccountRule(t *testing.T) {
 
 	go func() {
 		defer close(done)
-		gatewayReloads(ctx, base, run, remote, browsergateway.NewRegistry(), slog.New(slog.DiscardHandler))
+		gatewayReloads(ctx, base, run, remote, browsergateway.NewRegistry(), slog.New(slog.DiscardHandler), &gatewayRunning{})
 	}()
 
 	reloads <- struct{}{}
@@ -901,7 +901,7 @@ func TestAGatewaysPublicAddressesReachItsAdmission(t *testing.T) {
 
 	go func() {
 		defer close(done)
-		gatewayReloads(ctx, cfg, run, remote, browsergateway.NewRegistry(), slog.New(slog.DiscardHandler))
+		gatewayReloads(ctx, cfg, run, remote, browsergateway.NewRegistry(), slog.New(slog.DiscardHandler), &gatewayRunning{})
 	}()
 
 	reloads <- struct{}{}
@@ -995,5 +995,74 @@ func TestARotationBeginsOnlyBesideACurrentKey(t *testing.T) {
 
 	if _, err := NodeGatewayKey(cfg, true); err != nil {
 		t.Errorf("a rotation beside a current key: %v", err)
+	}
+}
+
+// A RUNNING GATEWAY SAYS THE FILE IT TOOK (#2200): a reload that takes up its nodes moves the whole
+// file's digest and leaves the rest's, which its start's are; a reload of a file its start refuses
+// moves neither. Its host's converge reloads it until the two agree.
+func TestARunningGatewaySaysTheFileItTook(t *testing.T) {
+	t.Parallel()
+
+	node := [32]byte{1}
+	remote := browsergateway.NewAdmission(map[[32]byte]string{node: "a"}, nil)
+
+	base := &config.GatewayConfig{Listen: "10.0.1.5:3128", Resolvers: []string{"1.1.1.1:53"}, ControlListen: "10.0.1.5:7443",
+		Nodes: []config.GatewayNode{{Name: "a", Keys: []string{hex.EncodeToString(node[:])}}}}
+
+	refused := *base
+	refused.Resolvers = []string{"[64:ff9b::a00:2]:53"}
+	refused.Nodes = nil
+
+	more := *base
+	more.Nodes = append(append([]config.GatewayNode{}, base.Nodes...), config.GatewayNode{Name: "b", Keys: []string{strings.Repeat("b", 64)}})
+
+	files := []*config.GatewayConfig{&refused, &more}
+	read := make(chan struct{}, len(files))
+
+	var calls int
+
+	reloads := make(chan struct{})
+
+	run := GatewayRun{Reloads: reloads, Reread: func() (*config.GatewayConfig, error) {
+		defer func() { read <- struct{}{} }()
+
+		calls++
+
+		return files[calls-1], nil
+	}}
+
+	running := &gatewayRunning{}
+	if err := running.set(base); err != nil {
+		t.Fatal(err)
+	}
+
+	startFull, startRestart := running.digests()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		gatewayReloads(ctx, base, run, remote, browsergateway.NewRegistry(), slog.New(slog.DiscardHandler), running)
+	}()
+
+	// A REFUSED FILE: neither digest moves.
+	reloads <- struct{}{}
+	<-read
+	reloads <- struct{}{}
+	<-read
+
+	cancel()
+	<-done
+
+	wantFull, wantRestart, err := more.Digests()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if full, restart := running.digests(); full != wantFull || restart != wantRestart || restart != startRestart || full == startFull {
+		t.Errorf("after a refused file and one adding a node, the gateway says %x %x; want the added node's %x and its start's rest %x",
+			full, restart, wantFull, startRestart)
 	}
 }

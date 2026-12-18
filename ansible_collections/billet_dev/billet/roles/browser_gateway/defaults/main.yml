@@ -6,10 +6,11 @@
 
 # The billet release this host runs the gateway from, verified against that
 # release's checksums.txt as the host role verifies its own (its binary.yml), or a
-# local file copied as it is. One of the two is required.
+# local file copied as it is (by default BILLET_BINARY_PATH's, as the host role
+# reads it). One of the two is required.
 billet_version: ""
 billet_release_channel: ""
-billet_binary_src: ""
+billet_binary_src: "{{ lookup('env', 'BILLET_BINARY_PATH') }}"
 # Where a local billet is staged before it is installed, root's alone.
 billet_gateway_stage: /var/cache/billet-provision
 
@@ -19,7 +20,8 @@ billet_gateway_stage: /var/cache/billet-provision
 # keys, the SHA-256 `billet node gateway-key` prints) and this host's public
 # addresses in public_addresses. Its control socket is the packaged socket unit's,
 # /run/billet-gateway/control.sock, admitting root (node_uid 0), which is how this
-# role asks it how many sessions it holds.
+# role asks it what it runs and how many sessions it holds. nodes is written out,
+# never left out: an empty list admits nobody.
 billet_gateway_config: {}
 
 # This host's own addresses, as CIDR prefixes (its private address, its Elastic
@@ -30,5 +32,6 @@ billet_gateway_host_addresses: []
 # empties its registry and ends every connection through it, so it is refused
 # unless the gateway answers that it holds none (`billet gateway held`), or this
 # says to end them. A change of nodes or public_addresses alone is a reload, which
-# ends nothing but a removed node's sessions.
+# ends nothing but a removed node's sessions. A session registered between that
+# answer and the restart is ended with it: drain the gateway's nodes first.
 billet_browser_upgrade_may_end_sessions: false
