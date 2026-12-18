@@ -1444,9 +1444,9 @@ func TestAnOwnersRequestRecordsTheirIntentAndAnOperatorCarriesItOut(t *testing.T
 			FileSystemID: "fs-0123456789abcdef0"}}}}}
 	var targeted int
 
-	resolve := ownerHomeTarget(cfg)
+	resolve := ownerTargetOf(t, cfg)
 	edge := &edgeWorkspaces{a: f.a, now: f.clock.now,
-		homeTarget: func(ctx context.Context, o agentauth.Owner) (string, string, string, error) {
+		homeTarget: func(ctx context.Context, o agentauth.Owner) (string, string, string, string, error) {
 			targeted++
 
 			return resolve(ctx, o)
@@ -1661,7 +1661,7 @@ func TestAnOwnerReadsTheRemovalWhoseMoveCameLast(t *testing.T) {
 	cfg := &config.Config{Server: &config.ServerConfig{Workspaces: &config.WorkspacesConfig{
 		Homes: &config.HomesConfig{Backend: config.HomesEFS, EFS: &config.EFSHomesConfig{Region: "us-west-2",
 			FileSystemID: "fs-0123456789abcdef0"}}}}}
-	edge := &edgeWorkspaces{a: f.a, now: f.clock.now, homeTarget: ownerHomeTarget(cfg)}
+	edge := &edgeWorkspaces{a: f.a, now: f.clock.now, homeTarget: ownerTargetOf(t, cfg)}
 	owner := api.WorkspaceOwner{Login: "octocat", ID: 10}
 
 	if _, err := f.a.EFSHomeUID(ctx, 9, 10, alloc.EFSUIDRequest{Range: config.UIDRange{First: 1000000000,
@@ -1685,7 +1685,12 @@ func TestAnOwnerReadsTheRemovalWhoseMoveCameLast(t *testing.T) {
 		}
 
 		if i == 0 {
-			err = f.a.FinishHomeRemoval(ctx, r.ID, "operator ana", "removed")
+			removal, _, readErr := f.a.HomeRemoval(ctx, r.ID)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+
+			finishByRun(t, f.a, removal, f.clock.now().Add(time.Hour))
 		} else {
 			err = f.a.AbandonHomeRemoval(ctx, r.ID, "operator bo")
 		}
@@ -1711,7 +1716,7 @@ func (f *runFixture) ownerRequest(t *testing.T) (alloc.HomeRemoval, error) {
 		t.Fatal(err)
 	}
 
-	return f.a.RequestHomeRemoval(t.Context(), 9, 10, config.HomesEFS, removalPlace, "fs-0123456789abcdef0")
+	return f.a.RequestHomeRemoval(t.Context(), 9, 10, config.HomesEFS, removalPlace, "fs-0123456789abcdef0", "")
 }
 
 // AN OWNER'S REQUEST THAT COULD NOT BE READ IS ANSWERED SO (#1465): 503, never a refusal and never the
@@ -1725,7 +1730,7 @@ func TestAnOwnersRequestThatCouldNotBeReadIsAnsweredSo(t *testing.T) {
 	cfg := &config.Config{Server: &config.ServerConfig{Workspaces: &config.WorkspacesConfig{
 		Homes: &config.HomesConfig{Backend: config.HomesEFS, EFS: &config.EFSHomesConfig{Region: "us-west-2",
 			FileSystemID: "fs-0123456789abcdef0"}}}}}
-	edge := &edgeWorkspaces{a: f.a, now: f.clock.now, homeTarget: ownerHomeTarget(cfg)}
+	edge := &edgeWorkspaces{a: f.a, now: f.clock.now, homeTarget: ownerTargetOf(t, cfg)}
 	owner := api.WorkspaceOwner{Login: "octocat", ID: 10}
 
 	if _, err := f.a.EFSHomeUID(ctx, 9, 10, alloc.EFSUIDRequest{Range: config.UIDRange{First: 1000000000,

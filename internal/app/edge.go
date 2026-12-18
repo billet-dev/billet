@@ -436,7 +436,13 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 	// A PERSON'S OWN WORKSPACES, through a request side of the edge's own: the edge
 	// is served before scheduling, and a request is a ledger write the controller's
 	// reconciler carries out (#517).
-	workspaces, err := newEdgeWorkspaces(cfg, a, steering.Workspaces)
+	// THE IDENTITY THE CONTROLLER CLAIMED THE LEDGER AS, which an owner's home is named from (#2278).
+	var deployment string
+	if plane != nil {
+		deployment = plane.Deployment()
+	}
+
+	workspaces, err := newEdgeWorkspaces(cfg, a, deployment, steering.Workspaces)
 	if err != nil {
 		return edge.Options{}, nil, nil, err
 	}

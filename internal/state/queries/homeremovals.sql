@@ -37,10 +37,12 @@ VALUES (@id, @org_id, @user_id, @backend, @place, @requested_by, @requested_at, 
 
 -- name: FinishHomeRemoval :execrows
 -- Records an open removal proved done. Only an open row no run has claimed moves (#2274): one a run holds, or
--- held, is finished by its run alone (FinishHomeRemovalOfRun), so this never ends a hold a run still keeps.
+-- held, is finished by its run alone (FinishHomeRemovalOfRun), so this never ends a hold a run still keeps. Nor
+-- one bound to a target (#2278): an access point or an incarnation recorded removed is never bound again, so it is
+-- recorded removed only by the run that proved it gone.
 UPDATE home_removals
    SET state = 'removed', detail = @detail, finished_at = @finished_at
- WHERE id = @id AND state = 'removing' AND run = '' AND attempted_until = '';
+ WHERE id = @id AND state = 'removing' AND run = '' AND attempted_until = '' AND target = '';
 
 -- name: AbandonHomeRemoval :execrows
 -- Records an open removal an operator gave up, saying who and why, in any phase, and only once no step
@@ -177,9 +179,9 @@ SELECT CAST(COUNT(*) AS BIGINT)
 -- Records that run is about to ask the cluster to remove an open CephFS removal's subvolume, and that the
 -- removal may run until until, which another run and an abandonment wait out (#2274); asked before every
 -- removal, so one abandoned or overtaken since is never asked again. Only an open CephFS row, admitted or
--- already deleting, bound to no access point, that run holds with its window not yet passed, moves.
+-- already deleting, bound to that incarnation (#2278), that run holds with its window not yet passed, moves.
 UPDATE home_removals
    SET phase = 'deleting',
        attempted_until = CASE WHEN attempted_until > @attempted_until THEN attempted_until ELSE @attempted_until END
- WHERE id = @id AND state = 'removing' AND backend = 'cephfs' AND phase IN ('admitted', 'deleting') AND target = ''
-   AND run = @run AND run <> '' AND attempted_until > @now;
+ WHERE id = @id AND state = 'removing' AND backend = 'cephfs' AND phase IN ('admitted', 'deleting')
+   AND target = @target AND run = @run AND run <> '' AND attempted_until > @now;
