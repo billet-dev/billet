@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -549,6 +550,15 @@ func TestAnAnswerIsJudgedByItsBoundFirst(t *testing.T) {
 	if err := ended(caused, "as the edge answered"); Kind(err) != KindEnded || !errors.Is(err, shutdown) ||
 		strings.Contains(err.Error(), "bound passed") {
 		t.Errorf("a cancellation with a shutdown as its cause: %v (kind %q), want ended keeping it", err, Kind(err))
+	}
+
+	// A CAUSE THAT NAMES ONE OF A PROBE'S OWN KINDS never says that kind: the probe was stopped.
+	stoppedAsMismatch, stopAsMismatch := context.WithCancelCause(t.Context())
+	stopAsMismatch(fmt.Errorf("shutdown: %w", ErrMismatch))
+
+	if err := ended(stoppedAsMismatch, "as its edge's name resolved"); Kind(err) != KindEnded ||
+		errors.Is(err, ErrMismatch) {
+		t.Errorf("a cancellation whose cause names a mismatch: %v (kind %q), want ended", err, Kind(err))
 	}
 
 	stoppedAsDeadline, stopAsDeadline := context.WithCancelCause(t.Context())

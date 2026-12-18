@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -144,14 +145,19 @@ func (e *endError) Error() string {
 
 func (e *endError) Unwrap() error { return e.end }
 
-// Is matches the cause, but never as either of the context's own ends.
+// Is matches the cause, but never as either of the context's own ends, nor as any of a probe's own
+// kinds: a cause a caller set never says what became of a probe it stopped.
 func (e *endError) Is(target error) bool {
-	if target == context.Canceled || target == context.DeadlineExceeded {
+	if slices.Contains(outcomes, target) {
 		return false
 	}
 
 	return e.cause != nil && errors.Is(e.cause, target)
 }
+
+// outcomes is every error Kind reads a probe's outcome from.
+var outcomes = []error{context.Canceled, context.DeadlineExceeded, ErrAnswer, ErrRefused, ErrMismatch, ErrKept,
+	ErrUnresolved, ErrUnreached, ErrUnverified, ErrUnread, ErrUnusable}
 
 // dialFailure is the caller's dial's own error, marked as the transport's dial returned it, so a
 // failed request is told a dial's failure whatever type the dialer's error is.
