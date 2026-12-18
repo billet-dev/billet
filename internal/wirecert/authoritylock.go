@@ -547,14 +547,14 @@ func (l *AuthorityLock) Release() error {
 	return holdErr
 }
 
-// notYetTheAccounts is what a lock refused for permission adds (#2286): the state directory is not
-// the service account's yet, as before the control plane's first start makes it so. Nothing for any
-// other error.
+// notYetTheAccounts is what a lock refused for permission adds (#2286): the likeliest reason on a new
+// host, a state directory not yet the service account's before the control plane's first start makes
+// it so, said as a condition, since an ACL or a policy refuses as well. Nothing for any other error.
 func notYetTheAccounts(err error) string {
 	if !errors.Is(err, fs.ErrPermission) {
 		return ""
 	}
 
-	return " (the state directory is not this account's: on a host whose control plane has never started, " +
-		"start billet-server first, which makes it the service account's; billet local up does)"
+	return " (if this host's control plane has never started, its state directory is not yet the service " +
+		"account's: start billet-server first, which makes it so; billet local up does)"
 }

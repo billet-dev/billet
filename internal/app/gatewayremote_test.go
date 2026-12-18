@@ -524,6 +524,12 @@ func TestARemoteGatewaysRefusalsNeedItsPublicAddress(t *testing.T) {
 			t.Errorf("%s: %v, want refused naming %q", tc.name, proof.RefusalsErr, tc.want)
 		}
 
+		// THE DROP-IN NAMED ONLY FOR AN ADDRESS ANSWERED OPEN (#2286).
+		if remedy := proof.RefusalsErr != nil && strings.Contains(proof.RefusalsErr.Error(), "IPAddressDeny="); remedy !=
+			strings.HasSuffix(tc.want, " open") {
+			t.Errorf("%s: %v names the drop-in %v, want %v", tc.name, proof.RefusalsErr, remedy, !remedy)
+		}
+
 		cancel()
 
 		if err := <-done; err != nil {

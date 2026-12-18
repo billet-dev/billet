@@ -1,6 +1,8 @@
 package state
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -203,5 +205,32 @@ func TestPeekDeploymentIDDoesNotMint(t *testing.T) {
 	}
 	if _, _, err := PeekDeploymentID(dir); err == nil {
 		t.Fatal("peek accepted a corrupt deployment id")
+	}
+}
+
+// A CREATION REFUSED IS MARKED SO (#2286): a state directory this process cannot write answers
+// ErrIdentityNotCreated with the refusal beneath, its words unchanged. Not as root, which writes it.
+func TestAnIdentityNotCreatedIsMarkedSo(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root writes a directory its mode refuses, so no refusal is staged")
+	}
+
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+
+	_, err := DeploymentID(dir)
+	if !errors.Is(err, ErrIdentityNotCreated) || !errors.Is(err, fs.ErrPermission) ||
+		!strings.HasPrefix(err.Error(), "state: write deployment id: open ") {
+		t.Errorf("an identity in a directory this process cannot write: %v, want it marked not created", err)
 	}
 }

@@ -333,14 +333,17 @@ func proveAMD64Billet(path string) error {
 }
 
 // hostAddressRemedy is what a refusals check that found one of its gateway host's own or public
-// addresses open adds (#2286): only the gateway's unit's IPAddressDeny holds those, never its file's
-// deny, and the packaged unit cannot name them. Nothing for any other open refusal.
+// addresses answered open adds (#2286): only the gateway's unit's IPAddressDeny holds those, never
+// its file's deny, and the packaged unit cannot name them. Nothing for any other refusal, nor for
+// one that could not be told, which no drop-in mends.
 func hostAddressRemedy(refusals []browsergateway.Refusal) string {
 	for _, r := range refusals {
-		if !r.Held() && (strings.HasPrefix(r.What, gatewayOwnAddressRefusal) || strings.HasPrefix(r.What, gatewayPublicRefusal)) {
+		if r.Verdict == browsergateway.RefusalOpen &&
+			(strings.HasPrefix(r.What, gatewayOwnAddressRefusal) || strings.HasPrefix(r.What, gatewayPublicRefusal)) {
 			return ": deny the gateway's unit its host's addresses with a drop-in on that host, `IPAddressDeny=` " +
-				"naming its private address and its Elastic IP, each /32 (docs/deploying/browser-gateway.md); the " +
-				"host role renders it from billet_gateway_host_addresses, and gateway.yaml's deny does not reach it"
+				"naming every address of its interfaces (each IPv4 /32, each IPv6 /128) and its Elastic IP " +
+				"(docs/deploying/browser-gateway.md); the host role renders it from billet_gateway_host_addresses, " +
+				"and gateway.yaml's deny does not reach it"
 		}
 	}
 

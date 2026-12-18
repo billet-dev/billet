@@ -52,6 +52,18 @@ const recoverIdentityAdvice = "RESTORE THE ORIGINAL IDENTITY if you can — from
 	"the old one becomes invisible to billet: its leases expire, its capacity is resold, and it " +
 	"runs forever. Only reset it once you have confirmed no compute is left under the old identity"
 
+// ErrIdentityNotCreated marks a deployment identity this process could not create at all: its state
+// directory not made, or its file not opened for creation (#2286). Nothing of an identity was
+// written; any failure after the file was created is not it.
+var ErrIdentityNotCreated = errors.New("state: the deployment identity could not be created here")
+
+// notCreated is err, marked ErrIdentityNotCreated and saying only what err says.
+type notCreated struct{ err error }
+
+func (n notCreated) Error() string        { return n.err.Error() }
+func (n notCreated) Unwrap() error        { return n.err }
+func (n notCreated) Is(target error) bool { return target == ErrIdentityNotCreated }
+
 // writeDeploymentID puts an identity on disk durably, or not at all.
 func writeDeploymentID(path, stateDir, id string) error {
 	// O_EXCL, so two processes racing to initialise the same directory cannot
@@ -63,7 +75,7 @@ func writeDeploymentID(path, stateDir, id string) error {
 			return err
 		}
 
-		return fmt.Errorf("state: write deployment id: %w", err)
+		return fmt.Errorf("state: write deployment id: %w", notCreated{err})
 	}
 
 	defer func() { _ = f.Close() }()
@@ -230,7 +242,7 @@ func DeploymentID(stateDir string) (string, error) {
 	}
 
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return "", fmt.Errorf("state: create state dir %s: %w", stateDir, err)
+		return "", fmt.Errorf("state: create state dir %s: %w", stateDir, notCreated{err})
 	}
 
 	var raw [16]byte

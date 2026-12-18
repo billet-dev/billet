@@ -3,6 +3,7 @@ package wirecert
 import (
 	"errors"
 	"io/fs"
+	"os"
 	"strings"
 	"testing"
 )
@@ -19,5 +20,39 @@ func TestALockRefusedForPermissionSaysWhy(t *testing.T) {
 
 	if got := notYetTheAccounts(errors.New("input/output error")); got != "" {
 		t.Errorf("another error adds %q, want nothing", got)
+	}
+}
+
+// A LOCK IN A STATE DIRECTORY NOT THIS ACCOUNT'S SAYS WHY, through LockAuthority itself (#2286). Not as
+// root, which creates the lock regardless.
+func TestLockAuthorityInADirectoryNotTheAccountsSaysWhy(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root writes a directory its mode refuses, so no refusal is staged")
+	}
+
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+
+	lock, err := LockAuthority(t.Context(), dir)
+	if err == nil {
+		if err := lock.Release(); err != nil {
+			t.Error(err)
+		}
+
+		t.Fatal("a lock was taken in a directory this account cannot write")
+	}
+
+	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "start billet-server first") {
+		t.Errorf("LockAuthority in a directory not this account's: %v, want the permission refusal saying why", err)
 	}
 }

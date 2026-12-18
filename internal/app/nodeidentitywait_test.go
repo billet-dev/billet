@@ -4,11 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // A NODE THAT CANNOT MAKE THE DEPLOYMENT'S IDENTITY WAITS FOR ITS CONTROL PLANE'S (#2286): where its
@@ -21,8 +25,10 @@ func TestANodeThatCannotMakeTheIdentityWaitsForItsControlPlanes(t *testing.T) {
 	const id = "0123456789abcdef0123456789abcdef"
 
 	for name, refused := range map[string]error{
-		"read-only": fmt.Errorf("state: write deployment id: %w", &fs.PathError{Op: "open", Path: "x", Err: syscall.EROFS}),
-		"denied":    fmt.Errorf("state: write deployment id: %w", &fs.PathError{Op: "open", Path: "x", Err: fs.ErrPermission}),
+		"read-only": fmt.Errorf("state: write deployment id: %w %w", state.ErrIdentityNotCreated,
+			&fs.PathError{Op: "open", Path: "x", Err: syscall.EROFS}),
+		"denied": fmt.Errorf("state: write deployment id: %w %w", state.ErrIdentityNotCreated,
+			&fs.PathError{Op: "open", Path: "x", Err: fs.ErrPermission}),
 	} {
 		var peeks atomic.Int32
 
@@ -62,6 +68,32 @@ func TestANodeThatCannotMakeTheIdentityWaitsForItsControlPlanes(t *testing.T) {
 		}
 	}
 
+	// A REFUSAL AFTER THE FILE WAS MADE IS NO WAIT: the node's own write failing is its answer, never
+	// a reason to take what the file holds.
+	afterMade := fmt.Errorf("state: sync state dir: %w", &fs.PathError{Op: "sync", Path: "x", Err: fs.ErrPermission})
+	if _, err := nodeDeploymentIDBeside("/srv/state", func() (string, error) { return "", afterMade },
+		func() (string, bool, error) {
+			t.Error("a failure after the file was made peeked")
+			return id, true, nil
+		},
+		time.Second, time.Millisecond); !errors.Is(err, afterMade) {
+		t.Errorf("a permission failure after the file was made answered %v, want it at once", err)
+	}
+
+	// A FILE STILL BEING WRITTEN is looked at again, not answered.
+	reads := 0
+	if got, err := nodeDeploymentIDBeside("/srv/state", func() (string, error) { return "", refusedWrite() },
+		func() (string, bool, error) {
+			reads++
+			if reads < 3 {
+				return "", false, errors.New("state: deployment-id is empty")
+			}
+
+			return id, true, nil
+		}, 10*time.Second, time.Millisecond); err != nil || got != id {
+		t.Errorf("an identity read mid-write answered %q, %v; want it once whole", got, err)
+	}
+
 	// ANOTHER ERROR IS NO WAIT: a disk that fails is answered at once.
 	broken := errors.New("state: read deployment id: input/output error")
 	peeked := false
@@ -80,5 +112,61 @@ func TestANodeThatCannotMakeTheIdentityWaitsForItsControlPlanes(t *testing.T) {
 		},
 		time.Second, time.Millisecond); err != nil || got != id {
 		t.Errorf("a node that may write the identity answered %q, %v", got, err)
+	}
+}
+
+// refusedWrite is a creation of the identity refused, as state answers one.
+func refusedWrite() error {
+	return fmt.Errorf("state: write deployment id: %w %w", state.ErrIdentityNotCreated,
+		&fs.PathError{Op: "open", Path: "x", Err: fs.ErrPermission})
+}
+
+// A NODE BESIDE A CONTROL PLANE THAT HAS NOT STARTED TAKES ITS IDENTITY ONCE MADE, through
+// NodeDeploymentID itself (#2286): the control plane's state directory not writable to the node, the
+// identity made there a moment later is the one answered. Not as root, which writes it regardless.
+func TestNodeDeploymentIDWaitsForTheControlPlanesIdentity(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root writes a directory its mode refuses, so no refusal is staged")
+	}
+
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+
+	answered := make(chan [2]string, 1)
+
+	go func() {
+		id, err := NodeDeploymentID(&config.Config{Server: &config.ServerConfig{IdentityDir: dir}}, nil)
+		answered <- [2]string{id, fmt.Sprint(err)}
+	}()
+
+	time.Sleep(300 * time.Millisecond)
+
+	// THE CONTROL PLANE'S FIRST START, which makes its directory writable to itself and the identity.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	made, err := state.DeploymentID(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case got := <-answered:
+		if got[0] != made {
+			t.Errorf("NodeDeploymentID answered %q, %s; want the control plane's %q", got[0], got[1], made)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("NodeDeploymentID did not answer within 30 s of the identity being made")
 	}
 }

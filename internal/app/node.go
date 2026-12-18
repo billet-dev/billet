@@ -1396,21 +1396,29 @@ func nodeDeploymentIDBeside(dir string, mint func() (string, error), peek func()
 	wait, poll time.Duration,
 ) (string, error) {
 	id, err := mint()
-	if err == nil || (!errors.Is(err, fs.ErrPermission) && !errors.Is(err, syscall.EROFS)) {
+
+	// ONLY A CREATION REFUSED, nothing of an identity written: a failure after the file was made is
+	// the node's own write failing, never a reason to take what the file holds.
+	refused := errors.Is(err, state.ErrIdentityNotCreated) &&
+		(errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS))
+	if err == nil || !refused {
 		return id, err
 	}
 
 	for deadline := time.Now().Add(wait); ; time.Sleep(poll) {
+		// A FILE THE CONTROL PLANE IS STILL WRITING reads empty or short: looked at again, and only
+		// its last answer kept once the wait is spent.
 		id, found, perr := peek()
-		if perr != nil {
-			return "", perr
-		}
-
-		if found {
+		if perr == nil && found {
 			return id, nil
 		}
 
 		if time.Now().After(deadline) {
+			if perr != nil {
+				return "", fmt.Errorf("this node cannot make the deployment's identity in %s (%w), and the one the "+
+					"control plane beside it holds could not be read within %s: %w", dir, err, wait, perr)
+			}
+
 			return "", fmt.Errorf("this node cannot make the deployment's identity in %s (%w), and the control plane "+
 				"beside it made none within %s: start billet-server first (billet local up does)", dir, err, wait)
 		}
