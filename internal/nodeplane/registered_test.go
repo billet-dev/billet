@@ -46,9 +46,13 @@ func TestARegisteredNodeIsToldOnceItsRegistrationsSettle(t *testing.T) {
 	var p *Plane
 
 	p = testPlane(t, WithRegistrar(reg), WithRegistered(func(node string) {
-		// TOLD ONCE SETTLED: a pass it wakes finds the node's target.
+		// TOLD ONCE SETTLED, WITH NOTHING HELD: a pass it wakes finds the node's target.
 		if _, ok := p.WorkspaceTargetOf(node); !ok {
 			t.Errorf("%s was told with no target", node)
+		}
+
+		if registrationGuardHeldForTest(p, node) {
+			t.Errorf("%s was told with its registration guard held", node)
 		}
 
 		mu.Lock()
@@ -104,5 +108,73 @@ func TestARegisteredNodeIsToldOnceItsRegistrationsSettle(t *testing.T) {
 
 	if n := count("n1"); n != 2 {
 		t.Errorf("a registered node whose registration was refused was told %d times in all, want 2", n)
+	}
+}
+
+// A REGISTRATION SETTLING WHILE ANOTHER OF ITS NODE IS UNDER WAY TELLS NOTHING (#2279): the node's
+// target is hidden until the last settles, so only the last tells, once, here a refused one.
+func TestOnlyTheLastOfOverlappingRegistrationsTells(t *testing.T) {
+	t.Parallel()
+
+	reg := &refusingRegistrar{}
+	committed := make(chan struct{})
+	proceed := make(chan struct{})
+
+	var (
+		once sync.Once
+		told atomic.Int32
+	)
+
+	p := testPlane(t, WithRegistrar(reg), WithRegistered(func(string) { told.Add(1) }), func(p *Plane) {
+		p.afterRegisterNodeForTest = func(ctx context.Context, _ string, _ int64) {
+			once.Do(func() {
+				close(committed)
+				select {
+				case <-proceed:
+				case <-ctx.Done():
+				}
+			})
+		}
+	})
+
+	request := func(incarnation string) nodeapi.RegisterRequest {
+		return nodeapi.RegisterRequest{
+			Version: nodeapi.Version, Node: "n1", Provider: config.ProviderDocker, Deployment: deployment,
+			Incarnation: incarnation, VCPU: 8, Memory: 32 * config.GiB,
+		}
+	}
+
+	first, second := make(chan error, 1), make(chan error, 1)
+
+	go func() {
+		_, err := p.Register(t.Context(), request("a"))
+		first <- err
+	}()
+
+	// THE FIRST IS RECORDED AND HELD; the second queues behind it, and will be refused.
+	<-committed
+
+	go func() {
+		_, err := p.Register(t.Context(), request("b"))
+		second <- err
+	}()
+
+	waitFor(t, "the second registration to queue behind the first", func() bool {
+		return registrationCountForTest(p, "n1") == 2
+	})
+
+	reg.refuse.Store(true)
+	close(proceed)
+
+	if err := <-first; err != nil {
+		t.Fatalf("the first registration: %v", err)
+	}
+
+	if err := <-second; !errors.Is(err, errLedgerDown) {
+		t.Fatalf("the second registration was not refused by its ledger: %v", err)
+	}
+
+	if n := told.Load(); n != 1 {
+		t.Errorf("overlapping registrations were told %d times, want 1, by the last to settle", n)
 	}
 }
