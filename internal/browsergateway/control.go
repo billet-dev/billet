@@ -429,7 +429,9 @@ func readControlWithin[T any](r io.Reader, limit int) (T, error) {
 	var v T
 
 	line, err := bufio.NewReaderSize(io.LimitReader(r, int64(limit)+1), 4096).ReadBytes('\n')
-	if errors.Is(err, io.EOF) && len(line) == 0 {
+	// NOTHING READ BEFORE THE END: a close, or the reset Linux gives a Unix socket whose peer closed
+	// with what it was sent unread (a gateway older than #2273 refusing a peer), is no message.
+	if len(line) == 0 && (errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
 		return v, fmt.Errorf("%w: the peer closed without a message", ErrControl)
 	}
 

@@ -16,7 +16,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/egressprobe"
@@ -321,6 +323,19 @@ func TestAPeerThatClosesWithoutALineIsSaidApart(t *testing.T) {
 	if _, err := readControlWithin[controlAnswer](strings.NewReader(""), maxAnswer); !errors.Is(err, ErrControl) ||
 		!strings.Contains(err.Error(), "closed without a message") {
 		t.Errorf("an empty read: %v, want the peer closed without a message", err)
+	}
+
+	// A RESET WITH NOTHING READ, as Linux gives a socket whose peer closed with the request unread.
+	if _, err := readControlWithin[controlAnswer](iotest.ErrReader(syscall.ECONNRESET), maxAnswer); !errors.Is(err, ErrControl) ||
+		errors.Is(err, ErrAccountNotAdmitted) || !strings.Contains(err.Error(), "closed without a message") {
+		t.Errorf("a reset with nothing read: %v, want the peer closed without a message, never a refusal", err)
+	}
+
+	// A RESET AFTER PART OF A LINE is a message cut short, not none.
+	cut := io.MultiReader(strings.NewReader(`{"err`), iotest.ErrReader(syscall.ECONNRESET))
+	if _, err := readControlWithin[controlAnswer](cut, maxAnswer); !errors.Is(err, ErrControl) ||
+		!strings.Contains(err.Error(), "within its bound") {
+		t.Errorf("a reset after part of a line: %v, want one that is not one line", err)
 	}
 
 	// ONE OBJECT OF ITS BOUND AND ITS NEWLINE, a byte over, all of it read: only the length check
