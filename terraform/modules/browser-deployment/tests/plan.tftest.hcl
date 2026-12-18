@@ -554,12 +554,21 @@ run "backups_are_kept_off_the_host_and_never_deleted_by_it" {
 
   assert {
     condition = (
-      length(aws_s3_bucket_lifecycle_configuration.backups.rule) == 1 &&
+      length(aws_s3_bucket_lifecycle_configuration.backups.rule) == 2 &&
       aws_s3_bucket_lifecycle_configuration.backups.rule[0].status == "Enabled" &&
       aws_s3_bucket_lifecycle_configuration.backups.rule[0].noncurrent_version_expiration[0].noncurrent_days == 45 &&
-      length(aws_s3_bucket_lifecycle_configuration.backups.rule[0].expiration) == 0
+      aws_s3_bucket_lifecycle_configuration.backups.rule[0].expiration[0].days == 90
     )
-    error_message = "a superseded archive is not expired after backup_noncurrent_days, or a current one is expired"
+    error_message = "an archive is not expired after backup_retention_days (90 by default), or a superseded one after backup_noncurrent_days"
+  }
+
+  assert {
+    condition = (
+      aws_s3_bucket_lifecycle_configuration.backups.rule[1].id == "expired-delete-markers" &&
+      aws_s3_bucket_lifecycle_configuration.backups.rule[1].status == "Enabled" &&
+      aws_s3_bucket_lifecycle_configuration.backups.rule[1].expiration[0].expired_object_delete_marker == true
+    )
+    error_message = "the delete markers an archive's expiry leaves are never removed"
   }
 
   assert {
@@ -620,6 +629,45 @@ run "backups_are_kept_off_the_host_and_never_deleted_by_it" {
     )
     error_message = "billet_config does not send the archives to the backups bucket under its key"
   }
+}
+
+# AN OPERATOR WHO KEEPS EVERY ARCHIVE says so: null expires no current archive and leaves no rule
+# for delete markers no expiry makes.
+run "backups_kept_for_good_expire_none" {
+  command = plan
+
+  variables {
+    backup_retention_days = null
+  }
+
+  assert {
+    condition = (
+      length(aws_s3_bucket_lifecycle_configuration.backups.rule) == 1 &&
+      length(aws_s3_bucket_lifecycle_configuration.backups.rule[0].expiration) == 0 &&
+      aws_s3_bucket_lifecycle_configuration.backups.rule[0].noncurrent_version_expiration[0].noncurrent_days == 30
+    )
+    error_message = "backup_retention_days = null still expires current archives"
+  }
+}
+
+run "a_retention_under_a_week_is_refused" {
+  command = plan
+
+  variables {
+    backup_retention_days = 6
+  }
+
+  expect_failures = [var.backup_retention_days]
+}
+
+run "a_fractional_backup_retention_is_refused" {
+  command = plan
+
+  variables {
+    backup_retention_days = 30.5
+  }
+
+  expect_failures = [var.backup_retention_days]
 }
 
 run "a_fractional_retention_is_refused" {
@@ -714,5 +762,29 @@ run "an_accepted_licence_is_in_the_inventory" {
   assert {
     condition     = join(",", output.converge_inventory.billet_config.images.accept) == "google-chrome"
     error_message = "a licence the operator accepted is not in the inventory's billet.yaml"
+  }
+}
+
+# THE ROOT VOLUME CARRIES THE DEPLOYMENT'S TAGS, the caller's among them, as the instance and the
+# state volume do: it holds the node's state and the local backup archives.
+run "the_root_volume_carries_the_deployments_tags" {
+  command = plan
+
+  variables {
+    tags = { team = "browsers" }
+  }
+
+  assert {
+    condition = (
+      aws_instance.host.root_block_device[0].tags["team"] == "browsers" &&
+      aws_instance.host.root_block_device[0].tags["billet:deployment"] == var.name &&
+      aws_instance.host.root_block_device[0].tags["Name"] == "${var.name}-root"
+    )
+    error_message = "the host's root volume does not carry the deployment's and the caller's tags"
+  }
+
+  assert {
+    condition     = length(aws_instance.host.volume_tags == null ? {} : aws_instance.host.volume_tags) == 0
+    error_message = "the host names volume_tags, which would fight the state volume's attachment over its tags"
   }
 }

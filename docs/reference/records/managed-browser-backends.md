@@ -272,6 +272,50 @@ The test itself passed as the run above did (226.98 s: its listed host loaded th
 - **An image the size of billet's guest image builds at an 8 GB baseline or more.** A build writing 56.6 GB of random data, chosen as about the size of billet's guest image, on a 4 GB baseline (64 GB of disk, as AWS documents the size) wrote it in 139 s and failed exporting it: *no space left on device*. A second version of the same image, at an 8 GB baseline (128 GB of disk, documented), built within 36 minutes (created at 23:10:56 UTC, SUCCESSFUL when polled at about 23:47), 18 of them exporting the layer. Two MicroVMs of it were RUNNING 2.25 and 2.36 s after the call and their engines reachable 0.07 s later; both then failed Chrome's start at the engine's 30 s bound, since that image had no prefetching `/validate` hook. An 8 GB baseline is $0.59 an hour.
 - A MicroVM lives at most eight hours, suspended time included, (AWS's documentation); a block device it could attach, which billet's Ceph caches would need, was not found in AWS's documentation.
 
+## A deployment's cold start, measured for #2256
+
+What a browser deployment that stops its host when idle would make its first session wait. Measured on 2026-12-17 and 2026-12-18 in the development AWS account, us-west-2, on v0.81.0: one t4g.small host (Ubuntu 24.04 arm64) from `terraform/modules/browser-deployment`, with the beta shape on it (control plane, lambda-microvm node and gateway), and one golden.
+
+**How it was timed.**
+- t0 (the start or run asked) and t1 (EC2 says running) are taken on the operator's machine.
+- Everything else is taken on the host by a probe unit started at each boot. It records the edge's first `/healthz` 200, polled every 250 ms; then one session to CDP (`Browser.getVersion` answered); then its release.
+- The node's first registration and the server's first line are read from the host's journal.
+- Both clocks' NTP offsets were read each cycle and applied; the correction was under 4 ms.
+
+**Stop and start, ten times.** The first session's CDP answered a median of 28.98 s after the start was asked (worst 38.09 s, best 26.79 s):
+
+| Step | Median | Worst | Best |
+|---|---|---|---|
+| start → instance running | 6.12 s | 7.30 s | 5.06 s |
+| running → the kernel's first journal record | 2.55 s | 3.02 s | 1.86 s |
+| first record → billet-server's first line | 3.91 s | 4.66 s | 3.21 s |
+| server's first line → the edge's `/healthz` 200 | 1.78 s | 2.06 s | 1.50 s |
+| `/healthz` → the session accepted, answered 501 until then ([#2279](https://github.com/billet-dev/billet/issues/2279)) | 5.00 s | 9.95 s | 4.87 s |
+| accepted → running | 9.55 s | 17.96 s | 8.34 s |
+| of which the restore | 2.35 s | 2.87 s | 2.16 s |
+| of which Chrome's start | 5.53 s | 14.26 s | 4.86 s |
+| running → CDP answered | 0.09 s | 0.17 s | 0.06 s |
+
+The node registered at the same moment as `/healthz` in nine cycles of ten, and 5 s after it in one. [#2280](https://github.com/billet-dev/billet/issues/2280) is the 8.3 s from running to `/healthz`.
+
+**A fresh instance from an image of the converged host, five times.** Each cycle stopped and terminated the host, which freed its fixed address, 10.42.0.10. Then it launched from the image at that address, attaching the state volume and associating the Elastic IP while the instance was pending. The first session's CDP answered a median of 60.65 s after the run was asked (worst 93.94 s, best 53.04 s):
+
+| Step | Median | Worst | Best |
+|---|---|---|---|
+| run → running | 8.96 s | 9.48 s | 8.10 s |
+| running → `/healthz` | 27.49 s | 61.08 s | 19.63 s |
+| accepted → running | 18.99 s | 19.72 s | 16.69 s |
+
+A root volume restored from a snapshot reads its blocks lazily on first boot, which is most of the difference.
+
+**Hibernation, not usable as it stands.**
+- **Supported on this host.** t4g.small supports it, the root is encrypted (30 GiB against 2 GiB of RAM), and `ec2-hibinit-agent` made its swap file and its resume offset on the first boot of an instance launched with hibernation configured.
+- **Refused at first.** EC2 refused a hibernating stop as "not ready to hibernate yet" for the first minutes after the launch.
+- **Resumed without a network.** The kernel restored its 207 MB image in 2.65 s. Then the ENA network device failed to restore ("the ena device sent a completion but the driver didn't receive a MSI-X interrupt", "Failed to create IO CQ. error: -62", "Reset attempt failed. Can not reset the device"), so the host had no network after its resume.
+- **The next hibernation never completed.** EC2 stopped the instance 20 minutes after it was asked.
+
+No timed cycle completed.
+
 ## Not measured
 
 - **Nested EC2**, measured for #1030 and cited from [the browser sessions record](browser-sessions.md); its cost and idle rows above are derived from its prices, not measured here.
@@ -395,3 +439,14 @@ The probe (2026-12-13) made its own, each named `woei282-g4-*` (or, made by the 
 | 09:40 | Network connector `woei282-g4` (`ACTIVE` by 09:44) | 09:52 |
 | 09:45 | Key pair, Elastic IP, and the t4g.small `woei282-g4-host` | 09:52 |
 | 09:47 to 09:50 | One image `billet-<builder>` made by the test, and one MicroVM of it, terminated by the test's cleanup | by the test's cleanup, none left at 09:53 |
+
+The cold-start run for #2256 slipped a day: the session that drove it was cut off during its hibernation cycles on 2026-12-17, so its deployment ran overnight against the same-day rule, and was torn down on 2026-12-18. Afterwards each service's own list showed nothing of it: instances not terminated, volumes, addresses, images, snapshots and VPCs tagged `billet-session=woei282`; its buckets and roles; network connectors; MicroVM images; and MicroVMs not terminated. The module's KMS key was left pending its deletion.
+
+Every deletion below ran between 08:03 and 08:15 UTC on 2026-12-18, in the order the table's last column gives; their exact times were not recorded.
+
+| Made (UTC, 2026-12-17) | What | Deleted |
+|---|---|---|
+| 14:11 to 14:15 | The module `woei282-cs` (47 resources: VPC, subnets, groups, the connector, three buckets, roles, two KMS keys, the host, its state volume and Elastic IP) | Third of the four, by `terraform destroy` (44 left to it; its host replaced by Run B, and the KMS key pending deletion) |
+| 14:53 | Image `woei282-cs-runb-*` and its snapshot | First of the four |
+| 15:03 to 15:13 | Six instances launched from that image (five for the run, one with hibernation configured) | Each as the next replaced it; the last second of the four |
+| 14:17 | MicroVM image `billet-<builder>` (the golden, made by billet, not by Terraform) | Fourth, after the destroy, by hand |

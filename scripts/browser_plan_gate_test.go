@@ -1,0 +1,138 @@
+package scripts_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"regexp"
+	"testing"
+)
+
+// THE BROWSER DEPLOYMENT'S PLAN GATE IS EXECUTED, NOT READ. Terraform's prevent_destroy cannot
+// depend on a variable, so the module's README gives the jq program that refuses a plan which
+// deletes, replaces or forgets the host, its state volume, its attachment or a KMS key, or moves
+// one out of the module. This runs that program, taken from the README itself, over plans shaped
+// as `terraform show -json` writes them.
+
+const browserModuleReadme = "../terraform/modules/browser-deployment/README.md"
+
+// planGate is the README's jq program: the single-quoted argument after `jq -e --arg mod ...`.
+func planGate(t *testing.T) string {
+	t.Helper()
+
+	readme, err := os.ReadFile(browserModuleReadme)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := regexp.MustCompile(`(?s)jq -e --arg mod "\$\{MOD:\?[^}]*\}" '(.*?)'\n`).FindSubmatch(readme)
+	if m == nil {
+		t.Fatal("the README holds no plan gate in the shape this test reads")
+	}
+
+	return string(m[1])
+}
+
+// change is one resource_changes entry: its address, module, previous address and actions.
+func change(address, module, previous string, actions ...string) map[string]any {
+	c := map[string]any{"address": address, "mode": "managed", "change": map[string]any{"actions": actions}}
+
+	typ := regexp.MustCompile(`(?:^|\.)(aws_[a-z_]+)\.[^.]+$`).FindStringSubmatch(address)
+	if typ != nil {
+		c["type"] = typ[1]
+	}
+
+	if module != "" {
+		c["module_address"] = module
+	}
+
+	if previous != "" {
+		c["previous_address"] = previous
+	}
+
+	return c
+}
+
+func TestTheBrowserDeploymentsPlanGateRefusesWhatWouldLoseTheLedger(t *testing.T) {
+	t.Parallel()
+
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("no jq on PATH; the README's gate is a jq program")
+	}
+
+	gate := planGate(t)
+
+	const mod = "module.browsers"
+
+	held := []map[string]any{
+		change(mod+".aws_instance.host", mod, "", "no-op"),
+		change(mod+".aws_ebs_volume.state", mod, "", "no-op"),
+		change(mod+".aws_volume_attachment.state", mod, "", "no-op"),
+		change(mod+".aws_kms_key.sealing", mod, "", "no-op"),
+	}
+
+	with := func(c map[string]any) []map[string]any {
+		out := []map[string]any{c}
+
+		for _, h := range held {
+			if h["address"] != c["address"] && h["address"] != c["previous_address"] {
+				out = append(out, h)
+			}
+		}
+
+		return out
+	}
+
+	for _, tc := range []struct {
+		name    string
+		changes []map[string]any
+		pass    bool
+	}{
+		{"nothing of the module's changes", held, true},
+		{"the host's tags change in place", with(change(mod+".aws_instance.host", mod, "", "update")), true},
+		{"a bucket of the module is replaced", append(with(change(mod+".aws_instance.host", mod, "", "no-op")),
+			change(mod+".aws_s3_bucket.artifacts", mod, "", "delete", "create")), true},
+		{"a rename inside the module", with(change(mod+".aws_ebs_volume.data", mod, mod+".aws_ebs_volume.state", "no-op")), true},
+		{"the state volume is deleted", with(change(mod+".aws_ebs_volume.state", mod, "", "delete")), false},
+		{"the host is replaced", with(change(mod+".aws_instance.host", mod, "", "delete", "create")), false},
+		{"the host is replaced create first", with(change(mod+".aws_instance.host", mod, "", "create", "delete")), false},
+		{"the sealing key is forgotten and made anew", with(change(mod+".aws_kms_key.sealing", mod, "", "create", "forget")), false},
+		{"the state volume is forgotten", with(change(mod+".aws_ebs_volume.state", mod, "", "forget")), false},
+		{"the state volume is moved to the root", with(change("aws_ebs_volume.state", "", mod+".aws_ebs_volume.state", "no-op")), false},
+		{"the attachment is moved to another module", with(change("module.other.aws_volume_attachment.state", "module.other",
+			mod+".aws_volume_attachment.state", "no-op")), false},
+		{"MOD names no module holding them", []map[string]any{change("module.other.aws_instance.host", "module.other", "", "no-op")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan, err := json.Marshal(map[string]any{"format_version": "1.2", "resource_changes": tc.changes})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := exec.Command("jq", "-e", "--arg", "mod", mod, gate)
+			cmd.Stdin = bytes.NewReader(plan)
+
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+
+			err = cmd.Run()
+
+			var exit *exec.ExitError
+
+			switch {
+			case err != nil && !errors.As(err, &exit):
+				t.Fatalf("jq did not run: %v", err)
+			case err != nil && exit.ExitCode() != 1:
+				t.Fatalf("the gate failed to evaluate (exit %d): %s", exit.ExitCode(), stderr.String())
+			case tc.pass && err != nil:
+				t.Errorf("the gate refused a plan that keeps the ledger")
+			case !tc.pass && err == nil:
+				t.Errorf("the gate passed a plan that would lose what it guards")
+			}
+		})
+	}
+}
