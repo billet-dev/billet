@@ -370,3 +370,44 @@ func (r *ctxRecorder) run(ctx context.Context, name string, args []string) ([]by
 
 	return r.homesFake.run(ctx, name, args)
 }
+
+// A REMOVAL WHOSE READ COULD NOT BE TOLD ASKS NOTHING (#2278): a group or a home unread, or an answer that is not a
+// home's, is could-not-tell at the removal too, never the home's absence nor either refusal of an incarnation, and
+// neither ready nor the cluster's removal is asked.
+func TestARemovalWhoseReadCouldNotBeToldAsksNothing(t *testing.T) {
+	t.Parallel()
+
+	name := newTestHomes(t, newHomesFake()).Name(homeOwner)
+	info := "fs subvolume info homes " + name + " --group_name billet"
+	rm := "fs subvolume rm homes " + name + " --group_name billet"
+
+	for what, setup := range map[string]func(*homesFake){
+		"the group unread": func(f *homesFake) {
+			f.answer["fs subvolumegroup getpath homes billet"] = reply{err: errors.New("signal: killed")}
+		},
+		"the group answered as another's": func(f *homesFake) {
+			f.answer["fs subvolumegroup getpath homes billet"] = reply{out: []byte("\n/volumes/other\n")}
+		},
+		"the home unread":     func(f *homesFake) { f.answer[info] = reply{err: errors.New("signal: killed")} },
+		"an answer not JSON":  func(f *homesFake) { f.answer[info] = reply{out: []byte("{")} },
+		"a path not a home's": func(f *homesFake) { f.answer[info] = reply{out: []byte(`{"path": "/volumes/x"}`)} },
+	} {
+		f := newHomesFake()
+		setup(f)
+
+		readies := 0
+
+		err := newTestHomes(t, f).Remove(t.Context(), homeOwner, homeIncarnation,
+			func(ctx context.Context) (context.Context, context.CancelFunc, error) {
+				readies++
+
+				return ctx, func() {}, nil
+			})
+
+		if err == nil || errors.Is(err, ErrHomeGivenSince) || errors.Is(err, ErrRemovalUnbound) || readies != 0 ||
+			slices.Contains(f.commands(), rm) {
+			t.Errorf("%s: Remove = %v after %d readies and %v; want could-not-tell, nothing asked", what, err, readies,
+				f.commands())
+		}
+	}
+}

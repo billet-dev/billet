@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1663,10 +1664,11 @@ func (c *incarnationCluster) Incarnation(_ context.Context, owner agentauth.Owne
 
 // Remove reads the home, matches it and asks ready as ceph.Homes does, then removes WHATEVER HOME IS THERE WHEN IT
 // IS SENT, as a name-only `rm` does: the read and the removal are two commands, never one.
-func (c *incarnationCluster) Remove(ctx context.Context, _ agentauth.Owner, incarnation string,
+func (c *incarnationCluster) Remove(ctx context.Context, owner agentauth.Owner, incarnation string,
 	ready func(context.Context) (context.Context, context.CancelFunc, error),
 ) error {
 	c.mu.Lock()
+	c.owners = append(c.owners, owner)
 	found := c.home
 	between := c.between
 	c.between = nil
@@ -2252,6 +2254,13 @@ func TestARestoredBoundRemovalFinishesOnItsHomesAbsence(t *testing.T) {
 			"removed", done, err, cluster.removed, homeFirst)
 	}
 
+	// EVERY READ AND EVERY REMOVAL ASKED OF OWNER 9/10'S HOME, the takeover's and the named resume's among them.
+	for _, o := range cluster.owners {
+		if o != (agentauth.Owner{Org: 9, User: 10}) {
+			t.Fatalf("the cluster was asked of %v; want owner 9/10 alone", cluster.owners)
+		}
+	}
+
 	events, err := f.a.HomeRemovalEvents(ctx, 9, 10, 10)
 	if err != nil {
 		t.Fatal(err)
@@ -2513,5 +2522,43 @@ func finishByRun(t *testing.T, a *alloc.Allocator, r alloc.HomeRemoval, until ti
 
 	if err != nil {
 		t.Fatalf("finish removal %s by its run: %v", r.ID, err)
+	}
+}
+
+// THE EDGE KEEPS THE IDENTITY IT READ WHEN IT WAS BUILT (#2278): a home is named from it, so an identity file
+// replaced since names no other subvolume; every request's client is made from the identity read then.
+func TestTheEdgeKeepsTheIdentityItWasBuiltWith(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	built, err := state.DeploymentID(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var given []string
+
+	target := ownerTargetWith(t, cephFSHomesConfig(dir),
+		func(_ config.CephFSHomesConfig, deployment string) (cephFSHomeReader, func(), error) {
+			given = append(given, deployment)
+
+			return &ownerHomeReader{place: "cephfs fsid homes/billet"}, func() {}, nil
+		})
+
+	// THE IDENTITY FILE REPLACED AFTER THE EDGE WAS BUILT.
+	if err := os.WriteFile(state.DeploymentIDPath(dir), []byte("fedcba9876543210fedcba9876543210\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		if _, _, _, _, err := target(t.Context(), agentauth.Owner{Org: 9, User: 10}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if !slices.Equal(given, []string{built, built}) {
+		t.Fatalf("the edge's requests made their clients from %v; want the identity it was built with, %s", given,
+			built)
 	}
 }

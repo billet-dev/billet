@@ -774,7 +774,11 @@ func (a *Allocator) FinishHomeRemoval(ctx context.Context, id, by, detail string
 		// A REMOVAL BOUND TO A TARGET IS RECORDED REMOVED BY ITS RUN ALONE (#2278), which proved that target gone:
 		// a target recorded removed is never bound again.
 		r, err := q.ReadHomeRemoval(ctx, id)
-		if err == nil && r.Target != "" {
+
+		switch {
+		case err != nil:
+			return 0, fmt.Errorf("alloc: read home removal %s: %w", id, err)
+		case r.Target != "":
 			return 0, fmt.Errorf("%w: removal %s is bound to %q, and only its run records it removed",
 				ErrHomeRemovalRefused, id, r.Target)
 		}

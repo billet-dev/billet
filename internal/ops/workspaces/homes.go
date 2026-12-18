@@ -295,7 +295,8 @@ func abandonHomeRemoval(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	fmt.Fprintf(env.Stdout, "Abandoned removal %s. Nothing was proved removed: the home may remain where it was "+
-		"begun, and is removed there by hand or by a removal begun again.\n", id)
+		"begun, and is removed there by a removal begun again; the owner's starts no longer wait on this one, so "+
+		"remove nothing there by hand now, where a start may have given the owner a new home under its name.\n", id)
 
 	return nil
 }
