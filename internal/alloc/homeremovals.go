@@ -110,10 +110,12 @@ func (r HomeRemoval) Window() (time.Time, error) {
 		return damaged("access point, which an open EFS removal is bound to and this one names none of")
 	case r.Backend == config.HomesEFS && r.Target != "" && !homeAccessPointRe.MatchString(r.Target):
 		return damaged(fmt.Sprintf("access point %q", r.Target))
-	case r.Backend != config.HomesEFS && (r.Target != "" || r.Run != "" || r.Phase != HomeRemovalAdmitted):
-		// A REMOVAL OF ANOTHER BACKEND CARRIES NOTHING ONLY AN EFS REMOVAL'S RUN WRITES.
-		return damaged(fmt.Sprintf("%s record, which carries an EFS removal's access point, run or phase",
-			r.Backend))
+	case r.Backend == config.HomesCephFS && (r.Target != "" || r.Phase == HomeRemovalEmptied):
+		// A CEPHFS REMOVAL'S RUN MOVES IT FROM ADMITTED TO DELETING ALONE (#2274), and it names no access point.
+		return damaged(fmt.Sprintf("cephfs record, which carries an EFS removal's access point or phase %s",
+			r.Phase))
+	case r.Backend != config.HomesEFS && r.Backend != config.HomesCephFS:
+		return damaged(fmt.Sprintf("backend %q", r.Backend))
 	case r.AttemptedUntil == "":
 		return time.Time{}, nil
 	}
@@ -843,6 +845,16 @@ func (a *Allocator) ClaimHomeRemovalDeleting(ctx context.Context, id, target, ru
 	return a.homeRemovalStep(ctx, id, until, func(q state.WriteOps, now string) (int64, error) {
 		return q.ClaimHomeRemovalDeleting(ctx, ledgerdb.ClaimHomeRemovalDeletingParams{ID: id, Target: target,
 			Run: run, AttemptedUntil: ts(until), Now: now})
+	})
+}
+
+// ClaimCephFSHomeRemovalDeleting records that run is about to ask the cluster to remove open CephFS removal
+// id's subvolume, its window extended to until (#2274): only while run holds it, admitted or already deleting,
+// and its window not yet passed, so a run that lost its claim, or waited past it, asks nothing.
+func (a *Allocator) ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, run string, until time.Time) error {
+	return a.homeRemovalStep(ctx, id, until, func(q state.WriteOps, now string) (int64, error) {
+		return q.ClaimCephFSHomeRemovalDeleting(ctx, ledgerdb.ClaimCephFSHomeRemovalDeletingParams{ID: id, Run: run,
+			AttemptedUntil: ts(until), Now: now})
 	})
 }
 

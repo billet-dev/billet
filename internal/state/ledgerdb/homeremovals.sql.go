@@ -98,6 +98,38 @@ func (q *Queries) AttemptHomeRemoval(ctx context.Context, arg AttemptHomeRemoval
 	return result.RowsAffected()
 }
 
+const claimCephFSHomeRemovalDeleting = `-- name: ClaimCephFSHomeRemovalDeleting :execrows
+UPDATE home_removals
+   SET phase = 'deleting',
+       attempted_until = CASE WHEN attempted_until > $1 THEN attempted_until ELSE $1 END
+ WHERE id = $2 AND state = 'removing' AND backend = 'cephfs' AND phase IN ('admitted', 'deleting') AND target = ''
+   AND run = $3 AND run <> '' AND attempted_until > $4
+`
+
+type ClaimCephFSHomeRemovalDeletingParams struct {
+	AttemptedUntil string
+	ID             string
+	Run            string
+	Now            string
+}
+
+// Records that run is about to ask the cluster to remove an open CephFS removal's subvolume, and that the
+// removal may run until until, which another run and an abandonment wait out (#2274); asked before every
+// removal, so one abandoned or overtaken since is never asked again. Only an open CephFS row, admitted or
+// already deleting, bound to no access point, that run holds with its window not yet passed, moves.
+func (q *Queries) ClaimCephFSHomeRemovalDeleting(ctx context.Context, arg ClaimCephFSHomeRemovalDeletingParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, claimCephFSHomeRemovalDeleting,
+		arg.AttemptedUntil,
+		arg.ID,
+		arg.Run,
+		arg.Now,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const claimHomeRemovalDeleting = `-- name: ClaimHomeRemovalDeleting :execrows
 UPDATE home_removals
    SET phase = 'deleting',

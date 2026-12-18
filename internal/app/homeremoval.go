@@ -44,6 +44,10 @@ type homeRemovalLedger interface {
 	OpenHomeRemoval(ctx context.Context, org, user int64) (alloc.HomeRemoval, bool, error)
 	FinishHomeRemoval(ctx context.Context, id, by, detail string) error
 	NoteHomeRemoval(ctx context.Context, id, detail string) error
+	ClaimHomeRemovalRun(ctx context.Context, id, target, run string, until time.Time) error
+	ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, run string, until time.Time) error
+	NoteHomeRemovalOfRun(ctx context.Context, id, run, detail string) error
+	FinishHomeRemovalOfRun(ctx context.Context, id, target, run, by, detail string) error
 }
 
 // RemoveHome removes the credential home of the owner GitHub names org and user (#1465),
@@ -96,12 +100,18 @@ func RemoveHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Allocat
 		return alloc.HomeRemoval{}, fmt.Errorf("%w: the homes client removes nothing", ErrHomeRemovalUnavailable)
 	}
 
-	return removeHomeOf(ctx, a, remover, org, user, by, removal)
+	return removeHomeOf(ctx, a, remover, org, user, by, removal, time.Now)
 }
 
-// removeHomeOf is RemoveHomeRemoval over a ledger and a cluster a test replaces.
+// removeHomeOf is RemoveHomeRemoval over a ledger, a cluster and a clock a test replaces.
+//
+// A RUN OF ITS OWN, AS AN EFS REMOVAL'S IS (#2274): the removal is claimed by this run's id with a window,
+// moved to deleting while the run holds it, the cluster asked to remove the subvolume only inside a deadline
+// taken before the claim and ending inside its window, and recorded done only while the run holds it. A second
+// run, or an abandon, is refused while the window is open, and one that waits it out finds nothing of this
+// run's still asked; a run that waited past its own window asks nothing, since its deadline has passed.
 func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverClient, org, user int64, by,
-	expect string,
+	expect string, now func() time.Time,
 ) (alloc.HomeRemoval, error) {
 	// WHO CARRIES IT OUT IS ONE THE TRAIL CAN RECORD, asked before anything is removed.
 	if err := alloc.CheckHomeRemovalOperator(by); err != nil {
@@ -156,21 +166,51 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 		return alloc.HomeRemoval{}, err
 	}
 
-	err = homes.Remove(ctx, agentauth.Owner{Org: org, User: user})
+	// A RECORD THIS LEDGER NEVER WROTE IS ACTED ON NOT AT ALL.
+	if _, err := removal.Window(); err != nil {
+		return removal, err
+	}
+
+	run, err := newRemovalRun()
+	if err != nil {
+		return removal, err
+	}
+
+	// THE RUN'S DEADLINE, TAKEN BEFORE ITS CLAIM, AND ITS WINDOW AFTER IT: every ask of the cluster runs inside
+	// the deadline, which ends before the window the claim records.
+	stepCtx, cancelStep := context.WithTimeout(ctx, removalStepBound)
+	defer cancelStep()
+
+	until := now().Add(removalStepFence)
+
+	if err := a.ClaimHomeRemovalRun(stepCtx, removal.ID, "", run, until); err != nil {
+		return removal, err
+	}
+
+	if err := a.ClaimCephFSHomeRemovalDeleting(stepCtx, removal.ID, run, until); err != nil {
+		return removal, err
+	}
+
+	err = homes.Remove(stepCtx, agentauth.Owner{Org: org, User: user})
 
 	// THE PROOF IS THE PLACE'S IT WAS ADMITTED AT: a cluster this control plane reached
 	// another way while it removed proves nothing of the home there.
 	if err == nil {
-		if now, whereErr := homes.Where(ctx); whereErr != nil || now != removal.Place {
+		if now, whereErr := homes.Where(stepCtx); whereErr != nil || now != removal.Place {
 			err = fmt.Errorf("the home is reached at %q now, and its removal was admitted at %s: %w", now,
 				removal.Place, whereErr)
 		}
 	}
 
+	// THE RECORD, whatever became of the run's deadline: only while the run holds the removal.
+	record, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancelRecord()
+
 	if err != nil {
 		// THE REMOVAL STAYS OPEN, saying what could not be told, and a start still waits.
 		note := "the home's removal could not be proved: " + err.Error()
-		if noteErr := a.NoteHomeRemoval(ctx, removal.ID, note); noteErr != nil {
+		if noteErr := a.NoteHomeRemovalOfRun(record, removal.ID, run, note); noteErr != nil &&
+			!errors.Is(noteErr, alloc.ErrHomeRemovalRefused) {
 			return removal, errors.Join(err, noteErr)
 		}
 
@@ -181,7 +221,7 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 
 	const done = "the home's subvolume is removed, which the cluster purges, and no longer read; every key to it " +
 		"was revoked before"
-	if err := a.FinishHomeRemoval(ctx, removal.ID, by, done); err != nil {
+	if err := a.FinishHomeRemovalOfRun(record, removal.ID, "", run, by, done); err != nil {
 		return removal, fmt.Errorf("%w: %w", ErrHomeGoneUnrecorded, err)
 	}
 
@@ -897,14 +937,15 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 	switch {
 	case err != nil:
 		return err
-	case r.Backend != config.HomesEFS:
-		return a.AbandonHomeRemoval(ctx, id, by)
 	case until.After(now()):
 		return fmt.Errorf("%w: a run of removal %s may still be running until %s; abandon it after",
 			alloc.ErrHomeRemovalRefused, id, r.AttemptedUntil)
 	}
 
-	reaches := homes != nil && homes.Where() == r.Place
+	// ON BOTH BACKENDS THE ABANDON HOLDS THE REMOVAL, waits a step's whole window and abandons only while it
+	// still holds it (#2274); only an EFS removal carries a tag to take off.
+	efs := r.Backend == config.HomesEFS
+	reaches := efs && homes != nil && homes.Where() == r.Place
 
 	// THE HOLD, a context made before the claim and ending before it passes: every untag and read of the
 	// abandon runs inside it, so none is sent once the claim it holds the removal by has passed.
@@ -940,7 +981,7 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 		return nil
 	}
 
-	if !reaches && !untaggedByHand {
+	if efs && !reaches && !untaggedByHand {
 		return fmt.Errorf("%w: removal %s may have tagged access point %s at %s, which this control plane no longer "+
 			"reaches. Describe it there (aws efs describe-access-points --access-point-id %s), and only if its %s "+
 			"tag's value begins %q, take that tag off (aws efs untag-resource --resource-id %s --tag-keys %s), "+

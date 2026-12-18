@@ -166,3 +166,14 @@ SELECT CAST((SELECT COUNT(*) FROM workspaces w WHERE w.organisation_id = @org_id
 SELECT CAST(COUNT(*) AS BIGINT)
   FROM home_removals
  WHERE org_id = @org_id AND user_id = @user_id AND state = 'removed' AND target = @target;
+
+-- name: ClaimCephFSHomeRemovalDeleting :execrows
+-- Records that run is about to ask the cluster to remove an open CephFS removal's subvolume, and that the
+-- removal may run until until, which another run and an abandonment wait out (#2274); asked before every
+-- removal, so one abandoned or overtaken since is never asked again. Only an open CephFS row, admitted or
+-- already deleting, bound to no access point, that run holds with its window not yet passed, moves.
+UPDATE home_removals
+   SET phase = 'deleting',
+       attempted_until = CASE WHEN attempted_until > @attempted_until THEN attempted_until ELSE @attempted_until END
+ WHERE id = @id AND state = 'removing' AND backend = 'cephfs' AND phase IN ('admitted', 'deleting') AND target = ''
+   AND run = @run AND run <> '' AND attempted_until > @now;
