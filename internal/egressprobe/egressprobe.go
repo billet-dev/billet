@@ -117,20 +117,40 @@ func Kind(err error) string {
 // ended is ctx's end, when: its bound passed, or it ended otherwise (a stop, never said as a timeout),
 // its cause kept, so the words and the kind agree.
 func ended(ctx context.Context, when string) error {
-	// THE CONTEXT'S OWN ERROR, which its kind is read from, and its cause beside it where it has
-	// another: a cause a caller set never hides which of the two the end was.
-	end, cause := ctx.Err(), context.Cause(ctx)
-
 	words := "egressprobe: the probe ended " + when
-	if errors.Is(end, context.DeadlineExceeded) {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		words = "egressprobe: the probe's bound passed " + when
 	}
 
-	if cause == nil || errors.Is(cause, end) {
-		return fmt.Errorf("%s: %w", words, end)
+	return &endError{words: words, end: ctx.Err(), cause: context.Cause(ctx)}
+}
+
+// endError is a probe's context's end: its chain is the context's own error alone, which its kind is
+// read from, and its cause is matched only for an error other than the context's two, so a cause a
+// caller set (a shutdown, even a deadline or a cancellation) never says which of the two the end was.
+type endError struct {
+	words string
+	end   error
+	cause error
+}
+
+func (e *endError) Error() string {
+	if e.cause == nil || errors.Is(e.cause, e.end) {
+		return e.words + ": " + e.end.Error()
 	}
 
-	return fmt.Errorf("%s: %w (%w)", words, end, cause)
+	return e.words + ": " + e.end.Error() + " (" + e.cause.Error() + ")"
+}
+
+func (e *endError) Unwrap() error { return e.end }
+
+// Is matches the cause, but never as either of the context's own ends.
+func (e *endError) Is(target error) bool {
+	if target == context.Canceled || target == context.DeadlineExceeded {
+		return false
+	}
+
+	return e.cause != nil && errors.Is(e.cause, target)
 }
 
 // dialFailure is the caller's dial's own error, marked as the transport's dial returned it, so a

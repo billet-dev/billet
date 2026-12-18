@@ -556,6 +556,11 @@ func TestAProbeTheGatewayCouldNotPresentReachesTheNodeByItsKind(t *testing.T) {
 			t.Errorf("%s: the node read %v (kind %q), want that kind", kind, err, egressprobe.Kind(err))
 		}
 
+		// A STOP IS SAID BY NO ORDER the gateway did not establish: it may have raced an answer.
+		if kind == egressprobe.KindEnded && (err == nil || strings.Contains(err.Error(), "before the edge answered")) {
+			t.Errorf("a probe the gateway ended reached the node as %v, which claims an order", err)
+		}
+
 		// SAID ON THE GATEWAY'S SIDE TOO, which saw it.
 		if logs := r.logs.String(); !strings.Contains(logs, "why=probe_"+kind) {
 			t.Errorf("%s: the gateway logged %q, want the kind", kind, logs)

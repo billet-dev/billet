@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -178,10 +179,11 @@ func TestAGatewayServesSessionsUnderTheKeyItsNodesPin(t *testing.T) {
 	}
 
 	// A SESSION'S EGRESS PROBE IS THE GATEWAY'S TO PRESENT AT THE EDGE ITS FILE NAMES (#1565): taken as
-	// a request, not refused as one, and presented nowhere, since that edge is on loopback.
-	if err := control.Probe(t.Context(), cfg.EdgeOrigin+"/browser/egress-probe", egressprobe.NewSecret("a-probe")); err == nil ||
-		!strings.Contains(err.Error(), "could not present the probe") {
-		t.Errorf("a probe at the gateway's edge answered %v, want it taken and not presented", err)
+	// a request, not refused as one, and presented nowhere, since that edge is on loopback, which the
+	// gateway keeps sessions from: said by that kind (#2113).
+	if err := control.Probe(t.Context(), cfg.EdgeOrigin+"/browser/egress-probe", egressprobe.NewSecret("a-probe")); !errors.Is(err,
+		egressprobe.ErrKept) {
+		t.Errorf("a probe at the gateway's edge answered %v, want it taken and kept from a loopback edge", err)
 	}
 
 	if err := control.Probe(t.Context(), "https://127.0.0.1:2/browser/egress-probe", egressprobe.NewSecret("a-probe")); err == nil ||
