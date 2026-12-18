@@ -195,6 +195,9 @@ type Plane struct {
 		*nodeapi.RunnerGolden, error)
 	// runnerGoldenStale is told the golden a launch named that its node refused as stale (#939).
 	runnerGoldenStale func(golden string)
+	// onRegistered, if set, is told each registered node whose registrations under way have all
+	// settled (#2279), so a pass it wakes finds its target; it must return at once.
+	onRegistered func(node string)
 	// homes is the deployment's credential homes backend (WithHomes), "" for none.
 	homes string
 	// requireOwnAddress holds a workspace's start, a browser session's and a golden build's to a
@@ -298,8 +301,19 @@ func (p *Plane) finishRegistration(node string, intent registrationIntent) {
 	} else {
 		p.registering[node]--
 	}
+
+	// THE LAST REGISTRATION UNDER WAY SETTLED, AND THE NODE IS REGISTERED: its target is there
+	// again, which WorkspaceTargetOf hid while any registration of it was under way, so it is told,
+	// with nothing held. After an accepted registration, and after a refused one of a node already
+	// registered, whose pass may have skipped it meanwhile; never a node that is not registered.
+	_, still := p.registering[node]
+	tell := !still && p.nodes[node] != nil && p.onRegistered != nil
 	p.mu.Unlock()
 	intent.guard.Unlock()
+
+	if tell {
+		p.onRegistered(node)
+	}
 }
 
 // node is one registered compute host.
@@ -1077,6 +1091,14 @@ func WithRunnerGoldens(golden func(ctx context.Context, t config.Tier, node stri
 	memory config.ByteSize) (*nodeapi.RunnerGolden, error),
 ) Option {
 	return func(p *Plane) { p.runnerGolden = golden }
+}
+
+// WithRegistered gives the plane what it tells of each registered node once its registrations under
+// way have all settled (#2279), accepted or refused: the workspace controller's kick, so a host's
+// fingerprints for the goldens it may restore are asked at once rather than at the controller's next
+// pass, which a registration under way hides the host from. It must return at once.
+func WithRegistered(told func(node string)) Option {
+	return func(p *Plane) { p.onRegistered = told }
 }
 
 // WithStaleRunnerGoldens gives the plane where it says a launch's named runner golden was refused stale
