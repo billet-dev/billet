@@ -1169,7 +1169,8 @@ func AbandonHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Alloca
 	var homes efsRemovalRevoker
 
 	if cfg.HomesBackend() == config.HomesEFS {
-		deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
+		// READ, NEVER MINTED (#2278): an abandon makes no identity a ledger was not bound to.
+		deployment, err := homesDeployment(cfg.Server.IdentityDir)
 		if err != nil {
 			return err
 		}

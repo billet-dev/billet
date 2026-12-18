@@ -289,8 +289,9 @@ func TestAHomeIsRecordedRemovedOnlyOnTheClustersProof(t *testing.T) {
 	a, homes := &removalLedgerFake{}, &removerFake{}
 
 	r, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", "", time.Now, noSleep)
-	if err != nil || r.Open {
-		t.Fatalf("removeHome = %+v, %v; want it done", r, err)
+	if err != nil || r.Open || homes.asked != homeFirst {
+		t.Fatalf("removeHome = %+v, %v, asked of %q; want it done, asked of the incarnation read, %s", r, err,
+			homes.asked, homeFirst)
 	}
 
 	if !slices.Equal(homes.calls, []string{"available", "where", "where", "remove org 9 user 10", "where"}) ||
@@ -447,8 +448,10 @@ type heldRemover struct {
 	deadline time.Time
 	left     time.Duration
 	removed  int
-	// where, when set, is the place the cluster is reached at now.
+	// where, when set, is the place the cluster is reached at now; asked is the incarnation its last removal was
+	// asked of.
 	where string
+	asked string
 }
 
 func (*heldRemover) RemovalAvailable(context.Context) error { return nil }
@@ -469,9 +472,13 @@ func (*heldRemover) Incarnation(context.Context, agentauth.Owner) (string, error
 	return homeFirst, nil
 }
 
-func (h *heldRemover) Remove(ctx context.Context, _ agentauth.Owner, _ string,
+func (h *heldRemover) Remove(ctx context.Context, _ agentauth.Owner, incarnation string,
 	ready func(context.Context) (context.Context, context.CancelFunc, error),
 ) error {
+	h.mu.Lock()
+	h.asked = incarnation
+	h.mu.Unlock()
+
 	// READY LAST, and the removal sent under the context it answers.
 	ctx, done, err := ready(ctx)
 	if err != nil {
@@ -1019,8 +1026,9 @@ func TestATakeoverOfADeletingRemovalWaitsAStepFirst(t *testing.T) {
 	}
 
 	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", f.clock.now, sleep)
-	if err != nil || !got.Removed || homes.removed != 1 {
-		t.Fatalf("the takeover: %+v, %v, %d asks; want it done, the cluster asked once", got, err, homes.removed)
+	if err != nil || !got.Removed || homes.removed != 1 || homes.asked != homeFirst {
+		t.Fatalf("the takeover: %+v, %v, %d asks of %q; want it done, the cluster asked once, of %s", got, err,
+			homes.removed, homes.asked, homeFirst)
 	}
 
 	if !slices.Equal(waited, []time.Duration{removalStepFence}) || holding.Run == "" || holding.Run == "earlier" ||
@@ -2307,7 +2315,7 @@ func TestACephFSHomeIsNeverNamedFromAMintedIdentity(t *testing.T) {
 	opened := false
 
 	// THE EDGE IS REFUSED WHEN IT IS BUILT, before any request, its cluster never opened.
-	target, err := ownerHomeTargetWith(cfg, func(config.CephFSHomesConfig, string) (cephFSHomeReader, func(),
+	target, err := ownerHomeTargetWith(cfg, "", func(config.CephFSHomesConfig, string) (cephFSHomeReader, func(),
 		error,
 	) {
 		opened = true
@@ -2445,7 +2453,7 @@ func TestACommandThatReadTheHomeAbsentRemovesNoneGivenWhileItWaited(t *testing.T
 func ownerTargetOf(t *testing.T, cfg *config.Config) homeTargetOf {
 	t.Helper()
 
-	target, err := ownerHomeTarget(cfg)
+	target, err := ownerHomeTarget(cfg, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2459,7 +2467,7 @@ func ownerTargetWith(t *testing.T, cfg *config.Config, open func(config.CephFSHo
 ) homeTargetOf {
 	t.Helper()
 
-	target, err := ownerHomeTargetWith(cfg, open)
+	target, err := ownerHomeTargetWith(cfg, "", open)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2560,5 +2568,59 @@ func TestTheEdgeKeepsTheIdentityItWasBuiltWith(t *testing.T) {
 	if !slices.Equal(given, []string{built, built}) {
 		t.Fatalf("the edge's requests made their clients from %v; want the identity it was built with, %s", given,
 			built)
+	}
+}
+
+// THE EDGE NAMES A HOME FROM THE IDENTITY ITS CONTROLLER CLAIMED THE LEDGER AS (#2278): handed that identity, it
+// never reads the identity file, so a file that says another does not name another subvolume.
+func TestTheEdgeNamesAHomeFromItsControllersIdentity(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	if err := os.WriteFile(state.DeploymentIDPath(dir), []byte("fedcba9876543210fedcba9876543210\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const claimed = "0123456789abcdef0123456789abcdef"
+
+	var given []string
+
+	target, err := ownerHomeTargetWith(cephFSHomesConfig(dir), claimed,
+		func(_ config.CephFSHomesConfig, deployment string) (cephFSHomeReader, func(), error) {
+			given = append(given, deployment)
+
+			return &ownerHomeReader{place: "cephfs fsid homes/billet"}, func() {}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, _, _, err := target(t.Context(), agentauth.Owner{Org: 9, User: 10}); err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(given, []string{claimed}) {
+		t.Fatalf("the edge's request made its client from %v; want the controller's identity, %s", given, claimed)
+	}
+}
+
+// AN ABANDON MAKES NO DEPLOYMENT IDENTITY (#2278): an EFS deployment's abandon, on a host whose identity directory
+// holds none, is refused and makes none.
+func TestAnAbandonMakesNoDeploymentIdentity(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfg := cephFSHomesConfig(dir)
+	cfg.Server.Workspaces.Homes = &config.HomesConfig{Backend: config.HomesEFS, EFS: &config.EFSHomesConfig{
+		Region: "us-west-2", FileSystemID: "fs-0123456789abcdef0"}}
+
+	if err := AbandonHomeRemoval(t.Context(), cfg, nil, "0123456789abcdef0123456789abcdef", "operator ana",
+		false); err == nil || !strings.Contains(err.Error(), "no deployment identity") {
+		t.Fatalf("an abandon with no identity answered %v; want it refused for the identity", err)
+	}
+
+	if _, found, err := state.PeekDeploymentID(dir); err != nil || found {
+		t.Fatalf("after the abandon, the identity directory holds one (%t, %v); want none made", found, err)
 	}
 }

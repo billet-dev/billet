@@ -720,6 +720,9 @@ func WithCommandTimeout(d time.Duration) Option {
 	}
 }
 
+// Deployment is the deployment identity this plane was built with: the one its controller claimed the ledger as.
+func (p *Plane) Deployment() string { return p.deployment }
+
 // New builds a Plane.
 func New(log *slog.Logger, deployment string, leaseTTL time.Duration, opts ...Option) *Plane {
 	p := &Plane{

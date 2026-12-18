@@ -211,9 +211,15 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 	// ledger refuses while a key is owed), so this is measured and said, not relied on.
 	entity := h.Entity(h.Name(kept), realComputeA)
 
+	// A HOME THERE AND ITS KEY THERE, before anything is measured of the two: a home absent removes nothing, and a
+	// key absent proves nothing of what a removal leaves.
 	keptIncarnation, err := h.Incarnation(ctx, kept)
-	if err != nil {
-		t.Fatalf("Incarnation of the kept home: %v", err)
+	if err != nil || keptIncarnation == "" {
+		t.Fatalf("Incarnation of the kept home: %q, %v; want it there", keptIncarnation, err)
+	}
+
+	if _, err := h.cmd(ctx, "auth", "get", "client."+entity); err != nil {
+		t.Fatalf("the kept home's key could not be read before the measurement: %v", err)
 	}
 
 	removeErr := h.Remove(ctx, kept, keptIncarnation, readyNow)
