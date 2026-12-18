@@ -9,7 +9,7 @@ resource "aws_instance" "host" {
   ami                    = data.aws_ssm_parameter.ubuntu.insecure_value
   instance_type          = var.host_instance_type
   subnet_id              = aws_subnet.host.id
-  private_ip             = local.gateway_ip
+  private_ip             = local.host_ip
   vpc_security_group_ids = [aws_security_group.host.id]
   iam_instance_profile   = aws_iam_instance_profile.host.name
 
@@ -86,6 +86,8 @@ resource "aws_volume_attachment" "state" {
 }
 
 # THE DEPLOYMENT'S FIXED EGRESS ADDRESS: every session's traffic leaves through the gateway, from this.
+# On the host while the gateway is, and the gateway instance's once it has one (#2200), keeping its
+# address across the move: its name is the host's for what it was.
 resource "aws_eip" "host" {
   domain = "vpc"
 
@@ -96,7 +98,33 @@ resource "aws_eip" "host" {
 
 resource "aws_eip_association" "host" {
   allocation_id = aws_eip.host.id
+  instance_id   = var.gateway_instance ? aws_instance.gateway[0].id : aws_instance.host.id
+
+  # THE HOST HAS ITS OWN ADDRESS BEFORE THIS ONE MOVES to the gateway: the README's move associates
+  # it first, by itself, which takes this one off the host as it goes on.
+  depends_on = [aws_route.host_internet, aws_eip_association.host_own]
+}
+
+# THE HOST'S OWN ADDRESS, where the gateway holds the deployment's: its subnet gives no public
+# address and has no NAT, so without one it would reach neither AWS's APIs nor SSM (#2200).
+resource "aws_eip" "host_own" {
+  count  = var.gateway_instance ? 1 : 0
+  domain = "vpc"
+
+  tags = merge(local.tags, { Name = "${var.name}-host" })
+
+  depends_on = [aws_internet_gateway.this]
+}
+
+resource "aws_eip_association" "host_own" {
+  count         = var.gateway_instance ? 1 : 0
+  allocation_id = aws_eip.host_own[0].id
   instance_id   = aws_instance.host.id
 
   depends_on = [aws_route.host_internet]
+}
+
+locals {
+  # THE HOST'S PUBLIC ADDRESS: the deployment's egress address while it is the gateway, else its own.
+  host_public_ip = var.gateway_instance ? aws_eip.host_own[0].public_ip : aws_eip.host.public_ip
 }
