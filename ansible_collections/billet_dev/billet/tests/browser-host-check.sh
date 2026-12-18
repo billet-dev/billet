@@ -44,14 +44,29 @@ installs=$(as_root mktemp -d /opt/billet-browser-check.XXXXXX)
 # ONCE, ON EXIT: a signal exits, and the exit cleans up. A loop device is let go by
 # the file it is over, the run's own, as losetup names it then: never by a number
 # another process may have taken since, and whether or not losetup lived to say
-# which number it attached.
+# which number it attached. One that could not be listed or let go keeps its file,
+# and fails the run.
 cleanup() {
-	for dev in $(as_root losetup --associated "$installs/ledger.img" --noheadings --output NAME 2>/dev/null); do
-		as_root losetup -d "$dev" 2>/dev/null || true
-	done
+	status=$?
+	held=""
+	if as_root test -e "$installs/ledger.img"; then
+		if devs=$(as_root losetup --associated "$installs/ledger.img" --noheadings --output NAME); then
+			for dev in $devs; do
+				as_root losetup -d "$dev" || held=1
+			done
+		else
+			held=1
+		fi
+	fi
 	rm -rf "$work" 2>/dev/null || as_root rm -rf "$work"
-	as_root rm -rf "$installs"
+	if [ -n "$held" ]; then
+		echo "browser-host-check: a loop device over $installs/ledger.img may still be attached; the file is kept" >&2
+		status=1
+	else
+		as_root rm -rf "$installs"
+	fi
 	[ "$(stat -c %a /opt)" = "$opt_mode" ] || as_root chmod "$opt_mode" /opt
+	exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
