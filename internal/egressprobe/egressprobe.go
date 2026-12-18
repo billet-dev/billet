@@ -60,24 +60,33 @@ func (d dialFailure) Unwrap() error { return d.err }
 // unanswered is a request that failed, said by its kind: the context's own end as it is, a failed
 // dial with its error, and nothing else of what the far end sent or presented.
 func unanswered(ctx context.Context, err error) error {
-	var (
-		verify    *tls.CertificateVerificationError
-		hostname  x509.HostnameError
-		authority x509.UnknownAuthorityError
-		invalid   x509.CertificateInvalidError
-		dial      dialFailure
-	)
-
-	switch {
-	case ctx.Err() != nil:
+	if ctx.Err() != nil {
 		return fmt.Errorf("egressprobe: the probe's bound passed before the edge answered: %w", context.Cause(ctx))
-	case errors.As(err, &dial):
-		return fmt.Errorf("%w: %w", ErrUnreached, dial.err)
-	case errors.As(err, &verify), errors.As(err, &hostname), errors.As(err, &authority), errors.As(err, &invalid):
-		return ErrUnverified
-	default:
-		return ErrUnread
 	}
+
+	if dial, ok := errors.AsType[dialFailure](err); ok {
+		return fmt.Errorf("%w: %w", ErrUnreached, dial.err)
+	}
+
+	if unverified(err) {
+		return ErrUnverified
+	}
+
+	return ErrUnread
+}
+
+// unverified is whether err is a certificate that did not verify, by any of the types crypto/tls and
+// crypto/x509 say one in.
+func unverified(err error) bool {
+	return is[*tls.CertificateVerificationError](err) || is[x509.HostnameError](err) ||
+		is[x509.UnknownAuthorityError](err) || is[x509.CertificateInvalidError](err)
+}
+
+// is is whether err's chain holds an error of type T.
+func is[T error](err error) bool {
+	found, ok := errors.AsType[T](err)
+
+	return ok && error(found) != nil
 }
 
 // Probe is where a session's probe is presented: the edge's probe URL and the session's probe.

@@ -301,7 +301,7 @@ func TestAProbeTheEdgeNeverAnsweredQuotesNothingOfIt(t *testing.T) {
 		defer c.Close()
 
 		_, _ = buf.WriteString("HTTP/1.1 the-edges-own-words\r\n\r\n") //nolint:errcheck // what it sent is the test's
-		_ = buf.Flush()                                                //nolint:errcheck // as above
+		_ = buf.Flush()
 	}))
 	t.Cleanup(garbled.Close)
 
