@@ -202,13 +202,17 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 	if claimed {
 		held, found, err := a.HomeRemoval(claimCtx, removal.ID)
 
+		_, windowErr := held.Window()
+
 		switch {
 		case err != nil:
 			runErr = fmt.Errorf("%w: removal %s could not be read once claimed: %w", ErrRemovalUnread, removal.ID,
 				err)
-		case !found || held.Run != run:
+		case !found || !held.Open || held.Run != run:
 			runErr = fmt.Errorf("%w: this run does not hold removal %s once it claimed it", alloc.ErrHomeRemovalRefused,
 				removal.ID)
+		case windowErr != nil:
+			runErr = windowErr
 		case held.Phase == alloc.HomeRemovalDeleting && !takeover:
 			runErr = fmt.Errorf("%w: another run moved removal %s to deleting since it was read, so this one asks "+
 				"nothing; run the command again, which waits that run out", alloc.ErrHomeRemovalRefused, removal.ID)
@@ -302,7 +306,9 @@ func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal allo
 	askCtx, cancel := context.WithDeadline(ctx, measured.Add(left))
 	defer cancel()
 
-	if askCtx.Err() != nil {
+	// ITS DEADLINE READ HERE, never only its cancellation, which a timer delivers when it runs: a run that
+	// stalled past its deadline before this reads it passed.
+	if d, ok := askCtx.Deadline(); askCtx.Err() != nil || !ok || time.Until(d) <= 0 {
 		return fmt.Errorf("the run's claim of removal %s ran out before the cluster was asked, so it was asked "+
 			"nothing; run the command again", removal.ID)
 	}

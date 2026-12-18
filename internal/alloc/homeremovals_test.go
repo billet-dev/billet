@@ -1369,3 +1369,27 @@ func TestAnOpenRemovalCarryingAFinishIsDamaged(t *testing.T) {
 		}
 	}
 }
+
+// A CEPHFS REMOVAL IS NEVER EMPTIED (#2274): its subvolume is removed whole, so a run's claim of one moves it to
+// deleting alone, and an emptying asked of it, even by the run that holds it, moves nothing.
+func TestACephFSRemovalIsNeverEmptied(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	ctx := t.Context()
+
+	r, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "", "operator ana")
+	if err == nil {
+		err = a.ClaimHomeRemovalRun(ctx, r.ID, "", "run1", time.Now().Add(time.Hour))
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.MarkHomeRemovalEmptied(ctx, r.ID, "", "run1", "emptied"); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Errorf("an emptying of a CephFS removal answered %v; want it refused", err)
+	}
+
+	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || got.Phase != HomeRemovalAdmitted || !got.Open {
+		t.Errorf("the CephFS removal reads %+v, %v; want it open and admitted", got, err)
+	}
+}

@@ -105,10 +105,12 @@ UPDATE home_removals
 
 -- name: MarkHomeRemovalEmptied :execrows
 -- Records that a node read an open removal's home back holding nothing, through its target, in run.
--- Only an open, admitted row bound to that target that run holds moves.
+-- Only an open, admitted EFS row bound to that target, an access point, that run holds moves: a CephFS
+-- removal is never emptied, its subvolume removed whole (#2274).
 UPDATE home_removals
    SET phase = 'emptied', detail = @detail
- WHERE id = @id AND state = 'removing' AND phase = 'admitted' AND target = @target AND run = @run AND run <> '';
+ WHERE id = @id AND state = 'removing' AND backend = 'efs' AND phase = 'admitted' AND target = @target
+   AND target <> '' AND run = @run AND run <> '';
 
 -- name: ClaimHomeRemovalDeleting :execrows
 -- Records that run is about to delete an emptied removal's target, and that the delete may run until

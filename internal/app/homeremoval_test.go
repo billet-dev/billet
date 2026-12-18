@@ -29,8 +29,10 @@ type removalLedgerFake struct {
 	claimErr error
 	finished string
 	readErr  error
-	// damaged reads every removal back as no record this ledger writes: a run with no window.
-	damaged bool
+	// damaged reads every removal back as no record this ledger writes: a run with no window; badWindow reads it
+	// back held by its own run, under a window no ledger writes.
+	damaged   bool
+	badWindow bool
 	// until is the window of the run that claimed it; deleting is whether that run moved it to deleting.
 	until    time.Time
 	deleting bool
@@ -140,6 +142,10 @@ func (f *removalLedgerFake) HomeRemoval(_ context.Context, id string) (alloc.Hom
 		Phase: alloc.HomeRemovalAdmitted}
 	if f.run != "" {
 		r.Run, r.AttemptedUntil = f.run, f.until.UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
+	}
+
+	if f.badWindow {
+		r.AttemptedUntil = "soon"
 	}
 
 	if f.deleting {
@@ -424,11 +430,17 @@ func TestACephFSRemovalIsHeldByItsRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// THE CLUSTER ASKED ONLY BEFORE THE WINDOW ENDS: a deadline, before it, and no further off than a step's
-	// bound when it was asked.
-	if held.deadline.IsZero() || !held.deadline.Before(until) || held.left <= 0 || held.left > removalStepBound {
-		t.Errorf("the cluster was asked under deadline %v (%v left), the run's window ending %v; want one before it, "+
-			"at most %v off", held.deadline, held.left, until, removalStepBound)
+	// THE CLUSTER ASKED ONLY BEFORE THE WINDOW ENDS, each in its own clock: the window a step's fence past the
+	// ledger's clock, and the cluster's deadline, on the real clock, at most a step's bound off when it was asked,
+	// which is less than the fence.
+	if window := until.Sub(f.clock.now()); window <= removalStepBound {
+		t.Errorf("the run's window ends %v past the ledger's clock; want more than the deadline's bound, %v", window,
+			removalStepBound)
+	}
+
+	if held.deadline.IsZero() || held.left <= 0 || held.left > removalStepBound {
+		t.Errorf("the cluster was asked under deadline %v (%v left); want one at most %v off", held.deadline, held.left,
+			removalStepBound)
 	}
 
 	// ANOTHER RUN, and an abandon, while it holds it: refused, nothing removed.
@@ -951,5 +963,57 @@ func TestARunWhoseDeletesClaimIsRefusedAsksNothing(t *testing.T) {
 		got.Phase != alloc.HomeRemovalAdmitted {
 		t.Fatalf("a run whose delete's claim was refused: %+v, %v, %d asks; want it refused, nothing asked, the "+
 			"removal open and admitted", got, err, homes.removed)
+	}
+}
+
+// A TAKEOVER SUPERSEDED WHILE IT WAITS ASKS NOTHING (#2274): its claim passed while it waited, another run
+// claimed the removal, and the takeover's delete, held to its own run, is refused, the cluster asked nothing and
+// the other run's claim left as it was.
+func TestATakeoverSupersededWhileItWaitsAsksNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	r := f.stagedDeleting(t)
+	homes := &heldRemover{}
+
+	var intruder alloc.HomeRemoval
+
+	sleep := func(ctx context.Context, d time.Duration) error {
+		// PAST THE TAKEOVER'S WHOLE CLAIM, then another run's claim of its own.
+		f.clock.advance(d + removalStepFence + time.Second)
+
+		if err := f.a.ClaimHomeRemovalRun(ctx, r.ID, "", "intruder", f.clock.now().Add(removalStepFence)); err != nil {
+			t.Errorf("the other run's claim: %v", err)
+		}
+
+		intruder = removalOf(t, f.a, 10, r.ID)
+
+		return ctx.Err()
+	}
+
+	_, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", f.clock.now, sleep)
+	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || homes.removed != 0 {
+		t.Fatalf("a takeover superseded while it waited: %v, %d asks; want it refused, nothing asked", err,
+			homes.removed)
+	}
+
+	if now := removalOf(t, f.a, 10, r.ID); now.Run != "intruder" || now.AttemptedUntil != intruder.AttemptedUntil ||
+		now.Detail != intruder.Detail || !now.Open {
+		t.Errorf("the removal reads %+v; want the other run's claim as it made it, %+v", now, intruder)
+	}
+}
+
+// A RUN WHOSE CLAIM READS BACK DAMAGED ASKS NOTHING (#2274): its own run, under a window no ledger writes, is no
+// claim it may act on, so the cluster is asked nothing and the record is said damaged.
+func TestARunWhoseClaimReadsBackDamagedAsksNothing(t *testing.T) {
+	t.Parallel()
+
+	a, homes := &removalLedgerFake{badWindow: true}, &removerFake{}
+
+	_, err := removeHomeOf(t.Context(), a, homes, 9, 10, "operator ana", "", time.Now, noSleep)
+	if !errors.Is(err, alloc.ErrHomeRemovalDamaged) || slices.Contains(homes.calls, "remove org 9 user 10") {
+		t.Fatalf("a run whose claim reads back damaged: %v, the cluster asked %v; want it said damaged, nothing "+
+			"removed", err, homes.calls)
 	}
 }

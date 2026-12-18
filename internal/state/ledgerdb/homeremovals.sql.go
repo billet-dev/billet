@@ -598,7 +598,8 @@ func (q *Queries) ListOpenHomeRemovals(ctx context.Context, rowLimit int64) ([]H
 const markHomeRemovalEmptied = `-- name: MarkHomeRemovalEmptied :execrows
 UPDATE home_removals
    SET phase = 'emptied', detail = $1
- WHERE id = $2 AND state = 'removing' AND phase = 'admitted' AND target = $3 AND run = $4 AND run <> ''
+ WHERE id = $2 AND state = 'removing' AND backend = 'efs' AND phase = 'admitted' AND target = $3
+   AND target <> '' AND run = $4 AND run <> ''
 `
 
 type MarkHomeRemovalEmptiedParams struct {
@@ -609,7 +610,8 @@ type MarkHomeRemovalEmptiedParams struct {
 }
 
 // Records that a node read an open removal's home back holding nothing, through its target, in run.
-// Only an open, admitted row bound to that target that run holds moves.
+// Only an open, admitted EFS row bound to that target, an access point, that run holds moves: a CephFS
+// removal is never emptied, its subvolume removed whole (#2274).
 func (q *Queries) MarkHomeRemovalEmptied(ctx context.Context, arg MarkHomeRemovalEmptiedParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, markHomeRemovalEmptied,
 		arg.Detail,
