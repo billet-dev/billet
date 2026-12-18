@@ -167,6 +167,58 @@ func (rs records) ensure() error {
 	return nil
 }
 
+// establishedName is the file under the node's state directory that says its run and build
+// records' directories were made, written once both are: a restart that finds it with either
+// gone has lost what the node held, never a node that held nothing (#2263).
+const establishedName = "lambda-microvm.established"
+
+// establish makes the records' directories under stateDir the first time, and then says so; once
+// said, a directory gone is an error at every start, never one made again empty, since its runs'
+// MicroVMs may still be running with nothing left to name them.
+func establish(stateDir string, stores ...records) error {
+	marker := filepath.Join(stateDir, establishedName)
+
+	switch _, err := os.Lstat(marker); {
+	case err == nil:
+		for _, rs := range stores {
+			if info, err := os.Lstat(rs.dir); err != nil || !info.IsDir() {
+				return fmt.Errorf("lambdamicrovm: %s is gone, though this node made it (%s says so): the runs "+
+					"and builds it held cannot be accounted for; restore it, or remove %s once Lambda answers "+
+					"none of this node's MicroVMs and images as in use", rs.dir, marker, marker)
+			}
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("lambdamicrovm: read %s: %w", marker, err)
+	}
+
+	for _, rs := range stores {
+		if err := rs.ensure(); err != nil {
+			return err
+		}
+	}
+
+	if _, err := (durablefile.Installer{}).Install(stateDir, establishedName, 0o600, func(w io.Writer) error {
+		_, err := io.WriteString(w, "the run and build records' directories were made here\n")
+
+		return err
+	}); err != nil {
+		return fmt.Errorf("lambdamicrovm: record that the records' directories were made: %w", err)
+	}
+
+	return nil
+}
+
+// absentIn answers a file found absent under dir: absent only while dir itself is there, a
+// directory; dir gone is an error, never every file in it absent (#2263).
+func absentIn(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return fmt.Errorf("lambdamicrovm: the records' directory %s is gone, so what it held cannot be told", dir)
+	}
+
+	return nil
+}
+
 // put writes r whole, replacing what was there, and syncs it before it answers.
 func (rs records) put(r *record) error {
 	if err := r.check(); err != nil {
@@ -196,8 +248,8 @@ func (rs records) put(r *record) error {
 	return nil
 }
 
-// get reads name's record: found false only when no file is there; any other failure,
-// a record not whole or another schema's among them, is an error, never absence.
+// get reads name's record: found false only when no file is there in a directory that is; any
+// other failure, a record not whole or another schema's among them, is an error, never absence.
 func (rs records) get(name string) (*record, bool, error) {
 	if !recordRe.MatchString(name + ".json") {
 		return nil, false, fmt.Errorf("lambdamicrovm: %q names no instance billet makes", name)
@@ -205,7 +257,7 @@ func (rs records) get(name string) (*record, bool, error) {
 
 	f, err := os.OpenFile(rs.path(name), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, false, nil
+		return nil, false, absentIn(rs.dir)
 	}
 
 	if err != nil {
@@ -262,11 +314,12 @@ func (rs records) remove(name string) error {
 }
 
 // names is every record's name, in order. A file that is no record's name, or the
-// directory unreadable, is an error: a listing that left a run out would answer short.
+// directory unreadable or gone, is an error: a listing that left a run out would answer short,
+// and New makes the directory before anything lists it, so its absence is a loss (#2263).
 func (rs records) names() ([]string, error) {
 	entries, err := os.ReadDir(rs.dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, fmt.Errorf("lambdamicrovm: the records' directory %s is gone, so what it held cannot be told", rs.dir)
 	}
 
 	if err != nil {

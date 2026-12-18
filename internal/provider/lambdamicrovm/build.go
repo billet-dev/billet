@@ -182,7 +182,7 @@ func (bs builds) put(b *build) error {
 	return nil
 }
 
-// get reads name's build: found false only when no file is there.
+// get reads name's build: found false only when no file is there in a directory that is.
 func (bs builds) get(name string) (*build, bool, error) {
 	if !recordRe.MatchString(name + ".json") {
 		return nil, false, fmt.Errorf("lambdamicrovm: %q names no instance billet makes", name)
@@ -190,7 +190,7 @@ func (bs builds) get(name string) (*build, bool, error) {
 
 	f, err := os.OpenFile(bs.path(name), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, false, nil
+		return nil, false, absentIn(bs.dir)
 	}
 
 	if err != nil {

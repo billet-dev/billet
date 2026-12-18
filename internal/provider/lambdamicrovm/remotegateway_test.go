@@ -230,8 +230,9 @@ func TestTheKeeperForgetsOnlyWhatItReleased(t *testing.T) {
 	}
 }
 
-// A NODE THAT LOST ITS RECORDS, OR RESTARTED, FORGETS NOTHING: a provider made anew over the same
-// gateway, its records gone, released nothing, so every registration the gateway holds is kept.
+// A NODE THAT LOST ITS RECORDS FORGETS NOTHING AND STARTS OVER NONE (#2263): its keeper's pass
+// cannot tell what it held, so it fails and the gateway keeps every registration; and a provider
+// made anew over the lost directory is refused, never one that starts with an empty inventory.
 func TestANodeThatLostItsRecordsForgetsNothing(t *testing.T) {
 	t.Parallel()
 
@@ -250,22 +251,22 @@ func TestANodeThatLostItsRecordsForgetsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// THE DIRECTORY GONE, then made anew by a new provider over it.
-	if err := r.p.keepOnce(t.Context()); err != nil {
-		t.Fatal(err)
+	// THE DIRECTORY GONE: the keeper cannot tell what the node held.
+	if err := r.p.keepOnce(t.Context()); err == nil || !strings.Contains(err.Error(), "is gone") {
+		t.Fatalf("a keeper pass over a lost records directory: %v, want it to say it cannot tell", err)
 	}
 
 	if _, err := os.Stat(r.p.rs.dir); !os.IsNotExist(err) {
-		t.Fatalf("the records directory is back before the new provider: %v", err)
+		t.Fatalf("the records directory is back: %v", err)
 	}
 
-	again, err := New(r.p.cfg)
-	if err != nil {
-		t.Fatal(err)
+	// A NEW PROVIDER OVER IT IS REFUSED, and makes nothing anew.
+	if _, err := New(r.p.cfg); err == nil || !strings.Contains(err.Error(), establishedName) {
+		t.Fatalf("a provider over a lost records directory: %v, want it refused naming %s", err, establishedName)
 	}
 
-	if err := again.keepOnce(t.Context()); err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(r.p.rs.dir); !os.IsNotExist(err) {
+		t.Fatalf("a refused provider made the records directory anew: %v", err)
 	}
 
 	r.g.mu.Lock()

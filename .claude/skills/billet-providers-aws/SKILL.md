@@ -78,6 +78,7 @@ Measured facts for this area, dated: [references/measured-facts.md](references/m
 ### lambda-microvm: [references/lambdamicrovm.md](references/lambdamicrovm.md)
 
 - **A run is recorded before it is sent, and only no record is a run that never was.**
+- **A lost records directory is no inventory, and a node that made one never makes it again empty (#2263).**
 - **A client token names its MicroVM for good, and a replayed answer is the first one's.**
 - **A new MicroVM is listed and read at once, and TERMINATED comes in under two seconds.**
 - **A session is registered at the gateway only once its fork is proved and its forwarder holds its grant.**

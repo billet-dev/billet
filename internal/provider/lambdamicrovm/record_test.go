@@ -7,7 +7,124 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/billet-dev/billet/internal/provider"
 )
+
+// A LOST RECORDS DIRECTORY IS NO INVENTORY (#2263): its listing and every read of a record in it is
+// an error, never an empty list or a record absent.
+func TestALostRecordsDirectoryIsNoInventory(t *testing.T) {
+	t.Parallel()
+
+	rs := testRecords(t)
+	if err := rs.put(testRecord(t, "billet-ws-one")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.RemoveAll(rs.dir); err != nil {
+		t.Fatal(err)
+	}
+
+	if names, err := rs.names(); err == nil {
+		t.Errorf("a lost directory listed as %v, want an error", names)
+	}
+
+	if _, found, err := rs.get("billet-ws-one"); err == nil || found {
+		t.Errorf("a record in a lost directory: found %v, %v; want an error", found, err)
+	}
+
+	bs := builds{dir: filepath.Join(t.TempDir(), "builds")}
+	if _, found, err := bs.get("billet-ws-one"); err == nil || found {
+		t.Errorf("a build in a lost directory: found %v, %v; want an error", found, err)
+	}
+}
+
+// A PROVIDER WHOSE RECORDS ARE LOST answers neither its inventory nor a teardown from their absence
+// (#2263): List and Find fail, and Destroy is requested with an error, never stopped.
+func TestAProviderWhoseRecordsAreLostAnswersNothingFromTheirAbsence(t *testing.T) {
+	t.Parallel()
+
+	for _, lost := range []string{"runs", "builds"} {
+		r := newRig(t)
+		spec := browserSpec(t, "billet-ws-"+lost, nil)
+
+		if _, err := r.launch(t, spec); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { r.p.dropConns(spec.Name) })
+
+		if err := os.RemoveAll(filepath.Join(r.p.cfg.StateDir, "lambda-microvm", lost)); err != nil {
+			t.Fatal(err)
+		}
+
+		if insts, err := r.p.List(t.Context()); err == nil {
+			t.Errorf("%s lost: List answered %d instances, want an error", lost, len(insts))
+		}
+
+		if _, found, err := r.p.Find(t.Context(), spec.Name); err == nil {
+			t.Errorf("%s lost: Find answered found %v, want an error", lost, found)
+		}
+
+		if td, err := r.p.Destroy(t.Context(), spec.Name); err == nil || td != provider.TeardownRequested {
+			t.Errorf("%s lost: Destroy answered %v, %v; want requested with an error", lost, td, err)
+		}
+	}
+}
+
+// THE RECORDS' DIRECTORIES ARE ESTABLISHED ONCE (#2263): made and said the first time; a node
+// from before the marker, its directories there, is said established; and once said, a directory
+// gone refuses the start and is never made anew.
+func TestTheRecordsDirectoriesAreEstablishedOnce(t *testing.T) {
+	t.Parallel()
+
+	state := t.TempDir()
+	runs := records{dir: filepath.Join(state, "lambda-microvm", "runs")}
+	built := records{dir: filepath.Join(state, "lambda-microvm", "builds")}
+
+	if err := establish(state, runs, built); err != nil {
+		t.Fatalf("a fresh node: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(state, establishedName)); err != nil {
+		t.Fatalf("a fresh node's marker: %v", err)
+	}
+
+	if err := establish(state, runs, built); err != nil {
+		t.Fatalf("a restart over its own directories: %v", err)
+	}
+
+	if err := os.RemoveAll(built.dir); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := establish(state, runs, built); err == nil || !strings.Contains(err.Error(), built.dir) {
+		t.Fatalf("a restart over a lost directory: %v, want it refused naming it", err)
+	}
+
+	if _, err := os.Stat(built.dir); !os.IsNotExist(err) {
+		t.Errorf("a refused start made the lost directory anew: %v", err)
+	}
+
+	// A NODE FROM BEFORE THE MARKER: its directories there, none said; it is said established.
+	older := t.TempDir()
+	oldRuns := records{dir: filepath.Join(older, "lambda-microvm", "runs")}
+	oldBuilt := records{dir: filepath.Join(older, "lambda-microvm", "builds")}
+
+	for _, rs := range []records{oldRuns, oldBuilt} {
+		if err := rs.ensure(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := establish(older, oldRuns, oldBuilt); err != nil {
+		t.Fatalf("a node from before the marker: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(older, establishedName)); err != nil {
+		t.Errorf("a node from before the marker was not said established: %v", err)
+	}
+}
 
 // testRecord is a whole record for name.
 func testRecord(t *testing.T, name string) *record {
