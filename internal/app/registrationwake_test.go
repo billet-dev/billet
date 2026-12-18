@@ -26,7 +26,7 @@ func TestEveryAcceptedRegistrationWakesTheWorkspaceController(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var made, told, given bool
+	var made, told, built, given bool
 
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
@@ -36,16 +36,15 @@ func TestEveryAcceptedRegistrationWakesTheWorkspaceController(t *testing.T) {
 			}
 		case *ast.CallExpr:
 			switch types.ExprString(n.Fun) {
-			case "nodeplane.WithRegistered":
-				if len(n.Args) == 1 {
-					if lit, ok := n.Args[0].(*ast.FuncLit); ok {
-						ast.Inspect(lit.Body, func(m ast.Node) bool {
-							if call, ok := m.(*ast.CallExpr); ok && types.ExprString(call.Fun) == "cp.workspacesKick.Wake" {
-								told = true
-							}
-
-							return true
-						})
+			// AN OPTION THE PLANE IS BUILT WITH: appended to planeOpts, which nodeplane.New takes.
+			case "append":
+				if len(n.Args) == 2 && types.ExprString(n.Args[0]) == "planeOpts" && wakes(n.Args[1]) {
+					told = true
+				}
+			case "nodeplane.New":
+				for _, arg := range n.Args {
+					if types.ExprString(arg) == "planeOpts" {
+						built = true
 					}
 				}
 			case "newWorkspaceController":
@@ -60,10 +59,36 @@ func TestEveryAcceptedRegistrationWakesTheWorkspaceController(t *testing.T) {
 		return true
 	})
 
-	if !made || !told || !given {
-		t.Errorf("controlplane.go makes the kick %v, has the node plane wake it %v, gives it the workspace "+
-			"controller %v; want all three", made, told, given)
+	if !made || !told || !built || !given {
+		t.Errorf("controlplane.go makes the kick %v, appends to planeOpts a WithRegistered that wakes it %v, "+
+			"builds the node plane with planeOpts %v, gives the kick to the workspace controller %v; want all four",
+			made, told, built, given)
 	}
+}
+
+// wakes says whether e is nodeplane.WithRegistered of a function that calls cp.workspacesKick.Wake.
+func wakes(e ast.Expr) bool {
+	call, ok := e.(*ast.CallExpr)
+	if !ok || types.ExprString(call.Fun) != "nodeplane.WithRegistered" || len(call.Args) != 1 {
+		return false
+	}
+
+	lit, ok := call.Args[0].(*ast.FuncLit)
+	if !ok {
+		return false
+	}
+
+	found := false
+
+	ast.Inspect(lit.Body, func(m ast.Node) bool {
+		if c, ok := m.(*ast.CallExpr); ok && types.ExprString(c.Fun) == "cp.workspacesKick.Wake" {
+			found = true
+		}
+
+		return true
+	})
+
+	return found
 }
 
 // THE WORKSPACE CONTROLLER newWorkspaceController BUILDS TAKES THE KICK IT IS GIVEN (#2279): a wake
