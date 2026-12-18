@@ -361,7 +361,10 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unattemptedRecordBudget)
 		defer cancel()
 
-		if _, err := c.ledger.MarkComputeRunning(recordCtx, cmp.ID, epoch); err != nil {
+		// THE SIZE ITS CHECKOUT WAS READ AT, in the same transaction (#516), so a crash between
+		// them never leaves it running on what was not recorded.
+		if _, err := c.ledger.MarkComputeRunningWithCheckout(recordCtx, cmp.ID, epoch,
+			provedCheckoutBytes(kind, target.Wire, res.Workspace)); err != nil {
 			return nil, false, err
 		}
 
@@ -632,6 +635,10 @@ func (c *Computes) Observe(ctx context.Context, cmp workspace.Compute) (bool, bo
 
 	if res.Workspace.Found {
 		c.ForgetAbsence(cmp.ID)
+
+		// THE SIZE OF THE CHECKOUT IT HOLDS, which measures a workspace that launched before its
+		// size was read (#516): an observation, recorded beside the finding and deciding nothing of it.
+		c.foundCheckout(ctx, cmp, foundCheckoutBytes(target.Wire, res.Workspace))
 
 		// ENDED ONLY ON THE NODE'S PROOF, AND ONLY FROM A PROCESS THAT SAYS IT (#1798).
 		return false, res.Workspace.Ended && !res.Workspace.Running && target.Wire >= nodeapi.VersionVMMEnded, nil

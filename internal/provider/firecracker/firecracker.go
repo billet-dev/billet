@@ -2805,6 +2805,40 @@ func (p *Provider) jailerArgs(j jail, res resources, netns string) []string {
 // the guest's console is not in it.
 const vmmLog = "fc.log"
 
+// errNotInCgroup is a VMM that answers its API while its jail's cgroup holds no process, or
+// none billet could find: one billet could stop only by its pid file, which a guest that has run
+// can forge (#1392), so no guest is started in it.
+var errNotInCgroup = errors.New("its VMM answers and its cgroup holds no process")
+
+// proveInCgroup proves j's VMM, answering its API, runs in j's cgroup, and publishes the record
+// that it did in this boot (markCgroup): from then on a cgroup found gone in this boot is
+// could-not-tell, never a reason to read the pid file. A jail without the record therefore never
+// ran a guest, which is what keeps the pid-file fallback safe for it (#2260). A cgroup that cannot
+// be read, holds no process, is not proved this jail's, or whose record cannot be made durable
+// refuses the launch.
+//
+// A VMM THAT ANSWERS OUTSIDE ITS CGROUP IS STOPPED HERE, BY ITS PID FILE, before anything is
+// recorded: its guest has run nothing, so the file is still the jailer's own write, and the
+// unwind that follows would read an emptied cgroup as its VMM's end and release its uid to the
+// next jail while it ran on.
+func (p *Provider) proveInCgroup(ctx context.Context, j jail) error {
+	state, err := p.cgroupStateFn(j)
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("firecracker: whether %s's VMM runs in its cgroup could not be told: %w", j.id, err)
+	case state != cgroupPopulated:
+		return errors.Join(fmt.Errorf("firecracker: %s: %w, so it is stopped by its pid file", j.id, errNotInCgroup),
+			p.stopVMMByPID(context.WithoutCancel(ctx), j, false))
+	}
+
+	if err := p.markCgroup(j); err != nil {
+		return fmt.Errorf("firecracker: record that %s's VMM runs in its cgroup: %w", j.id, err)
+	}
+
+	return nil
+}
+
 // awaitAPI waits for a new VMM to answer, and reports honestly when it never does.
 //
 // THE SOCKET EXISTING IS NOT THE VMM ANSWERING — measured, a VMM that exited during
@@ -2834,6 +2868,12 @@ func (p *Provider) awaitAPI(ctx context.Context, j jail, res resources) (*vmmAPI
 			if info.ID != j.id {
 				return nil, fmt.Errorf("firecracker: the vmm at %s calls itself %s rather than "+
 					"%s", j.socket(), bounded(info.ID), j.id)
+			}
+
+			// IN ITS CGROUP, AND RECORDED SO, BEFORE ANY GUEST RUNS (#2260): every launch and restore
+			// asks this before it configures, starts or loads a guest.
+			if err := p.proveInCgroup(ctx, j); err != nil {
+				return nil, err
 			}
 
 			return api, nil
@@ -3784,8 +3824,32 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 
 	inst := &Instance{ID: name, Name: name, Running: run.running, RunningObserved: run.observed, Ended: run.ended}
 	inst.Interface, inst.InterfaceRouted = recordedInterface(j)
+	// ONLY OF A VMM OBSERVED RUNNING (#516): one taken to run because its state could not be read
+	// may be a jail its host rebooted under, whose slot names a device number since given to another.
+	if run.running && run.observed {
+		inst.CheckoutBytes = p.attachedCheckoutBytes(j)
+	}
 
 	return inst, true, nil
+}
+
+// attachedCheckoutBytes is the size of the checkout j's VMM holds attached, read from its device as
+// a launch reads it (#516): the checkout's own size, which a workspace that launched before its
+// size was read is measured by. Asked only of a VMM observed running. 0 where none is recorded
+// attached here, the slot no longer holds it, or its size could not be read, which says nothing; a
+// find is never failed for it.
+func (p *Provider) attachedCheckoutBytes(j jail) int64 {
+	res, err := resourcesOf(j)
+	if err != nil || res.CheckoutDevice == "" || !p.slotHolds(j.volumePath(checkoutSlot), res.CheckoutDevice) {
+		return 0
+	}
+
+	size, err := p.deviceBytes(res.CheckoutDevice)
+	if err != nil || size <= 0 {
+		return 0
+	}
+
+	return size
 }
 
 // recordedInterface is the host's end of a jail's network as its record names it (#1483): a workspace's

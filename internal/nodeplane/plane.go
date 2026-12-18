@@ -1781,6 +1781,7 @@ func (p *Plane) register(
 			negotiated >= nodeapi.VersionWorkspaceSuspends
 		reg.RunsBrowsers = capability.Browsers
 		reg.OwnAddress = ownAddressSaid(req, capability)
+		reg.WorkspaceVolumeBytes = capability.VolumeBytes
 		reg.GuestImages, reg.GuestImagesKnown = negotiatedGuestImages(req, negotiated,
 			guestImagesAsked(slices.Collect(maps.Values(p.tiers)), req))
 

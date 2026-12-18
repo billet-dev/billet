@@ -27,9 +27,9 @@ func TestTeardownStopsBeforeItDestroysAnything(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
-	h.noCgroups = true
 	h.launch(t)
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	j := h.p.jailFor(theInstance)
 
@@ -68,9 +68,9 @@ func TestAMicroVMThatCouldNotBeStoppedStaysInTheInventory(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
-	h.noCgroups = true
 	h.launch(t)
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	if err := os.WriteFile(h.p.jailFor(theInstance).pidFile(), []byte("nonsense"), 0o600); err != nil {
 		t.Fatalf("stage a corrupt pid file: %v", err)
@@ -312,8 +312,6 @@ func TestAVMMThatIgnoresSIGTERMIsKilled(t *testing.T) {
 	requireProc(t)
 
 	h := newHarness(t)
-	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
-	h.noCgroups = true
 
 	var pid int
 
@@ -332,6 +330,8 @@ func TestAVMMThatIgnoresSIGTERMIsKilled(t *testing.T) {
 	if _, err := h.p.Launch(t.Context(), aSpec()); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	if pid == 0 {
 		t.Fatal("no stand-in vmm was started")
@@ -379,11 +379,11 @@ func TestAPidBilletCannotVerifyIsNeverKilled(t *testing.T) {
 		}
 	}
 
-	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
-	h.noCgroups = true
 	if _, err := h.p.Launch(t.Context(), aSpec()); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	if _, err := h.p.Destroy(t.Context(), theInstance); err == nil {
 		t.Fatal("Destroy reported success although it could not verify the vmm's pid")
@@ -721,9 +721,9 @@ func TestDestroySendsAJailedVMMSIGKILLAlone(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
-	h.noCgroups = true
 	h.launch(t)
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	vmm := withRecordedVMM(h, func(_ int, dead bool) (bool, error) { return !dead, nil })
 
@@ -748,9 +748,9 @@ func TestAnUnanswerableCheckWithTheHandleHeldKillsNothing(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
-	h.noCgroups = true
 	h.launch(t)
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	vmm := withRecordedVMM(h, func(check int, dead bool) (bool, error) {
 		if check == 2 {

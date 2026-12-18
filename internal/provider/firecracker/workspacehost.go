@@ -73,6 +73,22 @@ func (p *Provider) workspaceVolumes() (WorkspaceVolumes, error) {
 	return volumes, nil
 }
 
+var _ provider.WorkspaceVolumeSizer = (*Provider)(nil)
+
+// WorkspaceVolumeBytes is the size a checkout this node creates is created at, its
+// node.firecracker.workspace_volume (#516): every claim of a checkout here asks for it.
+func (p *Provider) WorkspaceVolumeBytes() int64 {
+	return wholeMiB(int64(p.cfg.WorkspaceVolume))
+}
+
+// wholeMiB is bytes rounded up to a whole MiB, the size the store creates a volume asked for
+// bytes at.
+func wholeMiB(bytes int64) int64 {
+	const mib = int64(1) << 20
+
+	return (bytes + mib - 1) / mib * mib
+}
+
 // WorkspaceReady is nil when this node can start a workspace now: a range for its
 // veths, an egress host that can apply its list, the routes and the host's rules
 // around every workspace proved in force, a root disk that restores goldens and one
@@ -282,6 +298,7 @@ func (p *Provider) launchWorkspaceOnce(
 		secrets            provider.SecretsOutcome
 		tokenUnsupported   bool
 		persistUnsupported bool
+		checkoutBytes      int64
 	)
 
 	// A CLONE ONLY BESIDE A TOKEN (#1150): without one nothing proves the repository the
@@ -293,7 +310,7 @@ func (p *Provider) launchWorkspaceOnce(
 
 	if err := p.attachCheckout(ctx, spec.Name, spec.Workspace.Volume, spec.Workspace.WorkspaceID,
 		spec.Workspace.Deliveries, clone, spec.Workspace.Fork, spec.Workspace.OwnerID,
-		len(spec.Workspace.HomePersist) > 0, &secrets, &tokenUnsupported, &persistUnsupported); err != nil {
+		len(spec.Workspace.HomePersist) > 0, &secrets, &tokenUnsupported, &persistUnsupported, &checkoutBytes); err != nil {
 		// ANOTHER WORKSPACE'S VMM IS NOT THIS LAUNCH'S TO END: it is refused and left as it is.
 		// NOR IS A FORK WHOSE SECRETS OR HOME WERE NOT ANSWERED (#1008, #513): released,
 		// proved and held at its checkout, it is asked again, never ended and answered as one
@@ -326,6 +343,7 @@ func (p *Provider) launchWorkspaceOnce(
 	}
 
 	inst.Secrets, inst.TokenUnsupported, inst.HomePersistUnsupported = secrets, tokenUnsupported, persistUnsupported
+	inst.CheckoutBytes = checkoutBytes
 
 	return inst, nil
 }
@@ -512,7 +530,7 @@ func (p *Provider) vmmEnded(j jail, cgroup cgroupState) bool {
 // recorded attachment the slot still holds only delivers and tells the guest again.
 func (p *Provider) attachCheckout(ctx context.Context, name, volume, workspaceID string,
 	deliveries provider.WorkspaceDeliveries, clone *provider.CheckoutClone, fork *provider.CheckoutFork, ownerID int64,
-	persist bool, secrets *provider.SecretsOutcome, tokenUnsupported, persistUnsupported *bool,
+	persist bool, secrets *provider.SecretsOutcome, tokenUnsupported, persistUnsupported *bool, checkoutBytes *int64,
 ) error {
 	volumes, err := p.workspaceVolumes()
 	if err != nil {
@@ -696,6 +714,8 @@ func (p *Provider) attachCheckout(ctx context.Context, name, volume, workspaceID
 	if err != nil {
 		return fmt.Errorf("firecracker: read the size of the checkout of %s at %s: %w", name, device, err)
 	}
+
+	*checkoutBytes = size
 
 	// A CREATE'S CLONE IS ASKED FOR BEFORE THE CHECKOUT IS MARKED (#1150), so it is in the
 	// metadata before the guest is told its checkout, after which the agent reads it; a

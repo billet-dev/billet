@@ -283,7 +283,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE id IN (SELECT workspace_id FROM workspace_shares
                WHERE grantee_kind = 'person' AND grantee_id = $1 AND grantee_id > 0)
@@ -364,6 +365,8 @@ func (q *Queries) ListWorkspacesSharedWith(ctx context.Context, arg ListWorkspac
 			&i.EgressClosed,
 			&i.EgressClosedSince,
 			&i.EgressClosedCompute,
+			&i.VolumeBytes,
+			&i.ReservedVolumeBytes,
 		); err != nil {
 			return nil, err
 		}

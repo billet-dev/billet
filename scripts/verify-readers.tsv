@@ -148,6 +148,7 @@ terraform/modules/billet/modules/homes-efs/policy/	internal/tfpolicy
 terraform/modules/billet/variables.tf	internal/ops/setup
 terraform/modules/browser-deployment/iam.tf	internal/tfpolicy
 terraform/modules/browser-deployment/policy/	internal/tfpolicy
+terraform/modules/browser-deployment/README.md	scripts
 terraform/modules/converge-aws-ssm/.terraform.lock.hcl	scripts
 terraform/modules/converge-cloudflare-warp/.terraform.lock.hcl	scripts
 terraform/modules/converge-cloudflare/.terraform.lock.hcl	scripts

@@ -1320,6 +1320,7 @@ func (r *Runner) workspaceLaunch(
 		secretsResult(launched.Secrets, out)
 		out.TokenUnsupported = launched.TokenUnsupported
 		out.HomePersistUnsupported = launched.HomePersistUnsupported
+		out.CheckoutBytes = max(launched.CheckoutBytes, 0)
 	}
 
 	if kind != nodeapi.CommandWorkspaceFork {
@@ -1959,6 +1960,12 @@ func (r *Runner) workspaceFind(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	out.Found = found
 	out.Running = found && inst.Running
 	out.Ended = found && !inst.Running && inst.Ended
+
+	// THE SIZE OF THE CHECKOUT IT HOLDS, read from its device (#516), which measures a workspace
+	// that launched before its size was read.
+	if found {
+		out.CheckoutBytes = max(inst.CheckoutBytes, 0)
+	}
 
 	// RUNNING ONLY ONCE RELEASED, where the backend can say (#938, #1070): the plane
 	// finishes a resume whose answer was lost on this answer, and a restored fork runs

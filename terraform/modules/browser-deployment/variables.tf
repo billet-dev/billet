@@ -140,8 +140,21 @@ variable "contexts_noncurrent_days" {
   default     = 30
 }
 
+variable "backup_retention_days" {
+  description = "How long an archive in the backups bucket is kept, counted from its upload, before it expires and becomes a superseded version, which backup_noncurrent_days then keeps. Null keeps every archive, which grows without bound, since billet deletes none."
+  type        = number
+  default     = 90
+  validation {
+    # A CONDITIONAL, never `||`: Terraform 1.9's HCL evaluates both sides of `||`, and floor(null) fails.
+    # THIRTY DAYS OR MORE, well past the host's newest seven: the host removes a local archive only on
+    # the bucket's manifest of it, so the bucket never expires one the host may still be pruning by.
+    condition     = var.backup_retention_days == null ? true : (var.backup_retention_days >= 30 && floor(var.backup_retention_days) == var.backup_retention_days)
+    error_message = "backup_retention_days is a whole number of days, thirty or more, or null to keep every archive."
+  }
+}
+
 variable "backup_noncurrent_days" {
-  description = "How long an object version the backups bucket superseded is kept before its expiry. Only a replaced version expires: each archive is written under a key of its own and stays current, since billet deletes nothing."
+  description = "How long an object version the backups bucket superseded is kept before its expiry: an archive that backup_retention_days expired, or one an upload replaced."
   type        = number
   default     = 30
   validation {

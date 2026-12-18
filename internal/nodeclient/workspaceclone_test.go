@@ -232,6 +232,35 @@ func TestAHomeThatPersistsNothingIsSaidOnlyOnTheWireThatCarriesIt(t *testing.T) 
 	}
 }
 
+// sizedCompute answers every workspace command done, its checkout read at 32 GiB.
+type sizedCompute struct{ workspaceCompute }
+
+func (sizedCompute) WorkspaceCommand(context.Context, nodeapi.CommandKind, nodeapi.WorkspaceCommand,
+	bool,
+) nodeapi.CommandResult {
+	return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{CheckoutBytes: 1 << 35}}
+}
+
+// A CHECKOUT'S SIZE IS SAID ONLY ON THE WIRE THAT CARRIES IT (#516): a plane below it would refuse
+// the whole answer, so the field is left out there, the start still done.
+func TestACheckoutsSizeIsSaidOnlyOnTheWireThatCarriesIt(t *testing.T) {
+	t.Parallel()
+
+	cmd := nodeapi.Command{ID: "l1", Kind: nodeapi.CommandWorkspaceLaunch,
+		Workspace: &nodeapi.WorkspaceCommand{Compute: strings.Repeat("a", 32)}}
+
+	below := execute(t.Context(), &sizedCompute{}, cmd, false, nodeapi.VersionWorkspaceVolumeBytes-1)
+	if !below.OK || below.Workspace == nil || below.Workspace.CheckoutBytes != 0 {
+		t.Errorf("below the checkout size's wire answered %+v (%s), want done and nothing said",
+			below.Workspace, below.Error)
+	}
+
+	at := execute(t.Context(), &sizedCompute{}, cmd, false, nodeapi.VersionWorkspaceVolumeBytes)
+	if !at.OK || at.Workspace == nil || at.Workspace.CheckoutBytes != 1<<35 {
+		t.Errorf("at the checkout size's wire answered %+v (%s), want it said", at.Workspace, at.Error)
+	}
+}
+
 // holdingCompute answers every workspace command as a suspend aborted, naming holders.
 type holdingCompute struct{ workspaceCompute }
 

@@ -93,15 +93,29 @@ func list(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	w := tabwriter.NewWriter(env.Stdout, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(w, "WORKSPACE\tNAME\tOWNER\tREPOSITORY\tSTATE\tREQUEST\tCOMPUTE\tIDLE WARNED")
+	fmt.Fprintln(w, "WORKSPACE\tNAME\tOWNER\tREPOSITORY\tSTATE\tCHECKOUT\tREQUEST\tCOMPUTE\tIDLE WARNED")
 
 	for idx := range list {
 		ws := &list[idx]
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", ws.ID, ws.Name, ws.Organisation+"/"+ws.Owner,
-			ws.Repository, ws.ShownState(), dash(string(ws.Request)), dash(ws.CurrentCompute), dash(ws.IdleWarnedAt))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", ws.ID, ws.Name, ws.Organisation+"/"+ws.Owner,
+			ws.Repository, ws.ShownState(), checkoutCharge(ws.VolumeBytes, ws.ReservedVolumeBytes), dash(string(ws.Request)),
+			dash(ws.CurrentCompute), dash(ws.IdleWarnedAt))
 	}
 
 	return w.Flush()
+}
+
+// checkoutCharge is a checkout's charge as a listing shows it (#516): the size its device was read
+// at, else what was reserved for it, marked so, else "unknown", never 0.
+func checkoutCharge(read, reserved int64) string {
+	switch {
+	case read > 0:
+		return config.ByteSize(read).String()
+	case reserved > 0:
+		return config.ByteSize(reserved).String() + " reserved"
+	default:
+		return "unknown"
+	}
 }
 
 func show(ctx context.Context, env cli.Env, args []string) error {
@@ -237,6 +251,16 @@ func printWorkspace(out io.Writer, ws workspace.Workspace, computes []workspace.
 	}
 
 	fmt.Fprintf(out, "  volume:      %s, held by %s\n", ws.Volume, dash(ws.VolumeHolder))
+
+	switch charge := checkoutCharge(ws.VolumeBytes, ws.ReservedVolumeBytes); {
+	case ws.VolumeBytes > 0:
+		fmt.Fprintf(out, "  charged:     %s for its checkout, as its device was read\n", charge)
+	case ws.ReservedVolumeBytes > 0:
+		fmt.Fprintf(out, "  charged:     %s for its checkout, until its device is read\n", charge)
+	default:
+		fmt.Fprintf(out, "  charged:     a size this ledger cannot tell for its checkout: its device has not been "+
+			"read since its last start, nor could a size be reserved for it\n")
+	}
 
 	if len(computes) > 0 {
 		fmt.Fprintln(out, "\nCompute leases:")

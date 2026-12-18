@@ -258,11 +258,11 @@ INSERT INTO workspaces
    (id, owner, organisation, repository, name, golden_id, volume, volume_holder, state,
     epoch, current_compute, forked_from, fork_view, branch, created_by, created_at, updated_at,
     owner_id, organisation_id, repository_id, network, ref, clone_state, conversation,
-    conversation_resumed, resume_home)
+    conversation_resumed, resume_home, reserved_volume_bytes)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
         $9, 0, $10, $11, $12, $13, $14,
         $15, $16, $17, $18, $19, $20, $21,
-        $22, $23, $24, $25)
+        $22, $23, $24, $25, $26)
 `
 
 type InsertWorkspaceParams struct {
@@ -291,6 +291,7 @@ type InsertWorkspaceParams struct {
 	Conversation        string
 	ConversationResumed int64
 	ResumeHome          string
+	ReservedVolumeBytes int64
 }
 
 // Workspaces, their compute leases, generations and views (migration 86, ADR-017).
@@ -325,6 +326,7 @@ func (q *Queries) InsertWorkspace(ctx context.Context, arg InsertWorkspaceParams
 		arg.Conversation,
 		arg.ConversationResumed,
 		arg.ResumeHome,
+		arg.ReservedVolumeBytes,
 	)
 	return err
 }
@@ -856,7 +858,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE state NOT IN ('destroyed', 'failed')
  ORDER BY created_at, id
@@ -926,6 +929,8 @@ func (q *Queries) ListOpenWorkspaces(ctx context.Context) ([]Workspace, error) {
 			&i.EgressClosed,
 			&i.EgressClosedSince,
 			&i.EgressClosedCompute,
+			&i.VolumeBytes,
+			&i.ReservedVolumeBytes,
 		); err != nil {
 			return nil, err
 		}
@@ -1228,7 +1233,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE (CAST($1 AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
  ORDER BY created_at DESC, id
@@ -1304,6 +1310,8 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.EgressClosed,
 			&i.EgressClosedSince,
 			&i.EgressClosedCompute,
+			&i.VolumeBytes,
+			&i.ReservedVolumeBytes,
 		); err != nil {
 			return nil, err
 		}
@@ -1381,7 +1389,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE owner_id = $1 AND owner_id > 0 AND conversation = $2 AND conversation <> ''
    AND (CAST($3 AS BIGINT) = 0 OR conversation_home <> '')
@@ -1461,6 +1470,8 @@ func (q *Queries) ListWorkspacesOfConversation(ctx context.Context, arg ListWork
 			&i.EgressClosed,
 			&i.EgressClosedSince,
 			&i.EgressClosedCompute,
+			&i.VolumeBytes,
+			&i.ReservedVolumeBytes,
 		); err != nil {
 			return nil, err
 		}
@@ -1483,7 +1494,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE owner_id = $1 AND owner_id > 0
    AND (CAST($2 AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
@@ -1562,6 +1574,8 @@ func (q *Queries) ListWorkspacesOfOwner(ctx context.Context, arg ListWorkspacesO
 			&i.EgressClosed,
 			&i.EgressClosedSince,
 			&i.EgressClosedCompute,
+			&i.VolumeBytes,
+			&i.ReservedVolumeBytes,
 		); err != nil {
 			return nil, err
 		}
@@ -1605,6 +1619,20 @@ func (q *Queries) ReadNodeDecommissionedAt(ctx context.Context, name string) (st
 	var decommissioned_at string
 	err := row.Scan(&decommissioned_at)
 	return decommissioned_at, err
+}
+
+const readNodeWorkspaceVolumeBytes = `-- name: ReadNodeWorkspaceVolumeBytes :one
+SELECT workspace_volume_bytes FROM nodes WHERE name = $1
+`
+
+// The size a node's newest registration says it creates a workspace's checkout at (#516), 0 where
+// it did not say: what a VMM placed on it reserves for a checkout it may create, read in the
+// transaction that places it.
+func (q *Queries) ReadNodeWorkspaceVolumeBytes(ctx context.Context, name string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, readNodeWorkspaceVolumeBytes, name)
+	var workspace_volume_bytes int64
+	err := row.Scan(&workspace_volume_bytes)
+	return workspace_volume_bytes, err
 }
 
 const readOpenLostWorkspaceStore = `-- name: ReadOpenLostWorkspaceStore :one
@@ -1727,7 +1755,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
+       volume_bytes, reserved_volume_bytes
   FROM workspaces WHERE id = $1
 `
 
@@ -1787,6 +1816,8 @@ func (q *Queries) ReadWorkspace(ctx context.Context, id string) (Workspace, erro
 		&i.EgressClosed,
 		&i.EgressClosedSince,
 		&i.EgressClosedCompute,
+		&i.VolumeBytes,
+		&i.ReservedVolumeBytes,
 	)
 	return i, err
 }
@@ -1923,18 +1954,20 @@ const recordNodeWorkspaceCapability = `-- name: RecordNodeWorkspaceCapability :e
 UPDATE nodes
    SET runs_workspaces = $1, builds_goldens = $2,
        golden_store = $3, suspends_workspaces = $4,
-       forks_workspaces = $5, own_address = $6
- WHERE name = $7
+       forks_workspaces = $5, own_address = $6,
+       workspace_volume_bytes = $7
+ WHERE name = $8
 `
 
 type RecordNodeWorkspaceCapabilityParams struct {
-	RunsWorkspaces     int64
-	BuildsGoldens      int64
-	GoldenStore        string
-	SuspendsWorkspaces int64
-	ForksWorkspaces    int64
-	OwnAddress         string
-	Name               string
+	RunsWorkspaces       int64
+	BuildsGoldens        int64
+	GoldenStore          string
+	SuspendsWorkspaces   int64
+	ForksWorkspaces      int64
+	OwnAddress           string
+	WorkspaceVolumeBytes int64
+	Name                 string
 }
 
 // What a registration said it can do with workspaces, written in the registration's
@@ -1947,6 +1980,7 @@ func (q *Queries) RecordNodeWorkspaceCapability(ctx context.Context, arg RecordN
 		arg.SuspendsWorkspaces,
 		arg.ForksWorkspaces,
 		arg.OwnAddress,
+		arg.WorkspaceVolumeBytes,
 		arg.Name,
 	)
 	return err
@@ -2024,10 +2058,32 @@ func (q *Queries) RecordWorkspaceDispatch(ctx context.Context, arg RecordWorkspa
 	return err
 }
 
+const recordWorkspaceVolumeBytes = `-- name: RecordWorkspaceVolumeBytes :execrows
+UPDATE workspaces SET volume_bytes = $1
+ WHERE id = $2 AND volume_bytes <> $1
+`
+
+type RecordWorkspaceVolumeBytesParams struct {
+	VolumeBytes int64
+	ID          string
+}
+
+// The size a started launch read its workspace's checkout at from its device (#516), recorded as
+// its charge in the transaction that marks the launch's compute running: no VMM after the one
+// that created the checkout changes its size, so it is recorded whenever it differs.
+func (q *Queries) RecordWorkspaceVolumeBytes(ctx context.Context, arg RecordWorkspaceVolumeBytesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordWorkspaceVolumeBytes, arg.VolumeBytes, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const recoverWorkspace = `-- name: RecoverWorkspace :execrows
 UPDATE workspaces SET golden_id = $1, recovered_at = $2, conversation = $3,
-       conversation_resumed = $4, conversation_home = $5
- WHERE id = $6 AND epoch = $7 AND state = 'needs_recovery'
+       conversation_resumed = $4, conversation_home = $5,
+       volume_bytes = 0, reserved_volume_bytes = $6
+ WHERE id = $7 AND epoch = $8 AND state = 'needs_recovery'
 `
 
 type RecoverWorkspaceParams struct {
@@ -2036,6 +2092,7 @@ type RecoverWorkspaceParams struct {
 	Conversation        string
 	ConversationResumed int64
 	ConversationHome    string
+	ReservedVolumeBytes int64
 	ID                  string
 	Epoch               int64
 }
@@ -2043,7 +2100,10 @@ type RecoverWorkspaceParams struct {
 // A recovery begun (#1688): the golden its start restores, when it was begun, and the conversation
 // its agent starts on (its own, or a new one billet chose, neither resumed nor kept anywhere yet),
 // written only on the row its writer read and only while it needs recovery, in the transaction
-// that moves it to creating, which moves its epoch.
+// that moves it to creating, which moves its epoch. Its checkout's size is forgotten (#516): the
+// recovery's launch claims the checkout again and reads it again, and one a restored ledger still
+// names may have been deleted since, and is created again at whatever size its node creates. What
+// it reserves until then is its writer's (alloc.BeginRecover).
 func (q *Queries) RecoverWorkspace(ctx context.Context, arg RecoverWorkspaceParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, recoverWorkspace,
 		arg.GoldenID,
@@ -2051,6 +2111,7 @@ func (q *Queries) RecoverWorkspace(ctx context.Context, arg RecoverWorkspacePara
 		arg.Conversation,
 		arg.ConversationResumed,
 		arg.ConversationHome,
+		arg.ReservedVolumeBytes,
 		arg.ID,
 		arg.Epoch,
 	)

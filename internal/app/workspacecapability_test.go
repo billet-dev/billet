@@ -184,6 +184,59 @@ func TestANodeSaysItRefusesItsOwnAddressOnlyWhenItHoldsOne(t *testing.T) {
 	}
 }
 
+// sizingHost is hostOnly saying the size it creates a checkout at, and not ready when told.
+type sizingHost struct {
+	hostOnly
+
+	bytes int64
+	ready error
+}
+
+func (s sizingHost) WorkspaceVolumeBytes() int64 { return s.bytes }
+
+func (s sizingHost) WorkspaceReady(ctx context.Context) error {
+	if s.ready != nil {
+		return s.ready
+	}
+
+	return s.hostOnly.WorkspaceReady(ctx)
+}
+
+// A NODE SAYS THE SIZE ITS CHECKOUTS ARE CREATED AT ONLY WHEN ITS PROVIDER SAYS IT AND IT RUNS
+// WORKSPACES (#516): a backend without the interface says none, and one not ready to run a
+// workspace creates no checkout and says none either.
+func TestANodeSaysItsCheckoutSizeOnlyWhereItRunsWorkspaces(t *testing.T) {
+	t.Parallel()
+
+	log := slog.New(slog.DiscardHandler)
+
+	p, err := simulated.New("deployment-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const size = int64(1) << 35
+
+	sized := sizingHost{hostOnly: hostOnly{p}, bytes: size}
+	if _, ok := any(sized).(provider.WorkspaceVolumeSizer); !ok {
+		t.Fatal("the stand-in is not a WorkspaceVolumeSizer")
+	}
+
+	if c := NodeWorkspaceCapability(t.Context(), sized, log); c == nil || !c.Runs || c.VolumeBytes != size {
+		t.Errorf("a backend that runs workspaces and sizes its checkouts says %+v, want it to run at %d", c, size)
+	}
+
+	if c := NodeWorkspaceCapability(t.Context(), hostOnly{p}, log); c == nil || !c.Runs || c.VolumeBytes != 0 {
+		t.Errorf("a backend that does not size its checkouts says %+v, want it to run and say no size", c)
+	}
+
+	unready := sizingHost{hostOnly: hostOnly{p}, bytes: size,
+		ready: fmt.Errorf("%w: no network", provider.ErrWorkspaceNotReady)}
+	if c := NodeWorkspaceCapability(t.Context(), unready, log); c == nil || c.Runs || c.VolumeBytes != 0 {
+		t.Errorf("a backend not ready to run a workspace says %+v, want it to run none and say no size", c)
+	}
+}
+
 // gated is the simulated backend behind a suspend gate that answers err.
 type gated struct {
 	*simulated.Provider

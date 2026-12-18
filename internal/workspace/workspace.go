@@ -390,6 +390,15 @@ type Workspace struct {
 	// EgressClosed is that its node closed it (#1484), a closed reason (EgressClosedWhy), since
 	// EgressClosedSince, said of the compute EgressClosedCompute; empty when nothing is said.
 	EgressClosed, EgressClosedSince, EgressClosedCompute string
+	// VolumeBytes is the size its checkout is charged at (#516): the size a started launch or
+	// fork read it at from its device, its ceiling, since the store allocates only what is
+	// written and a checkout is never resized. 0 is a charge the ledger cannot tell, never one
+	// of none.
+	VolumeBytes int64
+	// ReservedVolumeBytes is what was reserved for its checkout before it existed (#516): the
+	// size the node of the VMM that may create it says it creates one at, or for a recovery the
+	// most of that and what bounded the checkout before, where both are known. 0 is none.
+	ReservedVolumeBytes int64
 	// RemovalRefusal is why the last guarded removal was refused when it was carried out,
 	// empty when none was, or a removal was recorded since.
 	RemovalRefusal RemovalRefusal

@@ -2427,6 +2427,11 @@ type NodeRegistration struct {
 	// node, and unknown for any other or one below that wire.
 	GuestImages      []string
 	GuestImagesKnown bool
+	// WorkspaceVolumeBytes is the size the node said it creates a workspace's checkout at
+	// (nodeapi.VersionWorkspaceVolumeBytes, #516), recorded on the node only for a node that
+	// runs workspaces, as the size a checkout it creates will have; 0 is none said. No
+	// workspace is charged it: a workspace is charged what its start read.
+	WorkspaceVolumeBytes int64
 }
 
 // What a registration said about refusing its node's own public address (#1437), as the
@@ -2436,6 +2441,22 @@ const (
 	OwnAddressNo           = "no"
 	OwnAddressCouldNotTell = "could-not-tell"
 )
+
+// recordedVolumeBytes is what of reg's checkout size is recorded on its node (#516): the size
+// said by a node that runs workspaces, within the bounds a checkout is created in and whole MiB
+// as the store creates it, and none otherwise.
+func recordedVolumeBytes(reg NodeRegistration) int64 {
+	const mib = int64(1) << 20
+
+	size := reg.WorkspaceVolumeBytes
+
+	if !reg.RunsWorkspaces || size < int64(config.MinWorkspaceVolume) || size > int64(config.MaxWorkspaceVolume) ||
+		size%mib != 0 {
+		return 0
+	}
+
+	return size
+}
 
 // recordedOwnAddress is what of reg's own-address answer is recorded: one of the three only
 // from a node at OwnAddressWireVersion that runs workspaces or browser sessions or builds
@@ -3160,10 +3181,11 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 		// is held to it at once, and every one says it again.
 		if err := q.RecordNodeWorkspaceCapability(ctx, ledgerdb.RecordNodeWorkspaceCapabilityParams{
 			Name: name, RunsWorkspaces: boolInt(reg.RunsWorkspaces), BuildsGoldens: boolInt(reg.BuildsGoldens),
-			GoldenStore:        store,
-			SuspendsWorkspaces: boolInt(suspends),
-			ForksWorkspaces:    boolInt(forksWorkspaces(reg)),
-			OwnAddress:         recordedOwnAddress(reg),
+			GoldenStore:          store,
+			SuspendsWorkspaces:   boolInt(suspends),
+			ForksWorkspaces:      boolInt(forksWorkspaces(reg)),
+			OwnAddress:           recordedOwnAddress(reg),
+			WorkspaceVolumeBytes: recordedVolumeBytes(reg),
 		}); err != nil {
 			return fmt.Errorf("alloc: record what node %s does with workspaces: %w", name, err)
 		}
