@@ -195,6 +195,9 @@ type Plane struct {
 		*nodeapi.RunnerGolden, error)
 	// runnerGoldenStale is told the golden a launch named that its node refused as stale (#939).
 	runnerGoldenStale func(golden string)
+	// onRegistered, if set, is told each node whose registration was accepted (#2279), on every
+	// path that accepts one; it must return at once.
+	onRegistered func(node string)
 	// homes is the deployment's credential homes backend (WithHomes), "" for none.
 	homes string
 	// requireOwnAddress holds a workspace's start, a browser session's and a golden build's to a
@@ -1079,6 +1082,13 @@ func WithRunnerGoldens(golden func(ctx context.Context, t config.Tier, node stri
 	return func(p *Plane) { p.runnerGolden = golden }
 }
 
+// WithRegistered gives the plane what it tells of each node whose registration it accepted (#2279):
+// the workspace controller's kick, so a host's fingerprints for the goldens it may restore are asked
+// at once rather than at the controller's next pass. It must return at once.
+func WithRegistered(told func(node string)) Option {
+	return func(p *Plane) { p.onRegistered = told }
+}
+
 // WithStaleRunnerGoldens gives the plane where it says a launch's named runner golden was refused stale
 // by its node (#939, workspacectl.StaleRunnerGoldens), so the tier's golden is built again.
 func WithStaleRunnerGoldens(report func(golden string)) Option {
@@ -1300,6 +1310,10 @@ func (p *Plane) Register(
 // REGISTRATION, with every stream on it, not at the next open that finds it.
 func (p *Plane) registered(node string) {
 	p.channels.dropSuperseded(node, p.registrationOf(node))
+
+	if p.onRegistered != nil {
+		p.onRegistered(node)
+	}
 }
 
 // ArrivingForRegistration discards what a host had PROVED to a compute barrier,
