@@ -47,7 +47,7 @@ func (f *removalLedgerFake) BeginHomeRemoval(_ context.Context, org, user int64,
 	}
 
 	return alloc.HomeRemoval{ID: "r1", Org: org, User: user, Backend: backend, Place: place, RequestedBy: by,
-		Open: true, Phase: alloc.HomeRemovalAdmitted}, nil
+		RequestedAt: fakeRequestedAt, Open: true, Phase: alloc.HomeRemovalAdmitted}, nil
 }
 
 func (f *removalLedgerFake) ResumeHomeRemoval(_ context.Context, id string, org, user int64, backend, place, _,
@@ -60,7 +60,8 @@ func (f *removalLedgerFake) ResumeHomeRemoval(_ context.Context, id string, org,
 
 	// AN OWNER'S REQUEST, resumed by the operator who carries it out.
 	return alloc.HomeRemoval{ID: id, Org: org, User: user, Backend: backend, Place: place,
-		RequestedBy: alloc.OwnerActor(user).String(), Open: true, Phase: alloc.HomeRemovalAdmitted}, nil
+		RequestedBy: alloc.OwnerActor(user).String(), RequestedAt: fakeRequestedAt, Open: true,
+		Phase: alloc.HomeRemovalAdmitted}, nil
 }
 
 func (f *removalLedgerFake) OpenHomeRemoval(context.Context, int64, int64) (alloc.HomeRemoval, bool, error) {
@@ -145,7 +146,7 @@ func (f *removalLedgerFake) HomeRemoval(_ context.Context, id string) (alloc.Hom
 	// AS THE LEDGER WRITES ONE: its run and window as claimed, in the ledger's own timestamps, deleting once its
 	// run moved it there, and removed once its run finished it, else open.
 	r := alloc.HomeRemoval{ID: id, Org: 9, User: 10, Backend: config.HomesCephFS, Place: "cephfs fsid homes/billet",
-		Phase: alloc.HomeRemovalAdmitted}
+		RequestedBy: "operator", RequestedAt: fakeRequestedAt, Phase: alloc.HomeRemovalAdmitted}
 	if f.run != "" {
 		r.Run, r.AttemptedUntil = f.run, f.until.UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
 	}
@@ -172,6 +173,9 @@ func (f *removalLedgerFake) NoteHomeRemoval(_ context.Context, id, detail string
 
 	return nil
 }
+
+// fakeRequestedAt is when the fake's removals were asked for, in the ledger's own timestamp.
+const fakeRequestedAt = "2026-12-17T08:00:00.000000000Z"
 
 // removerFake records what a removal asks of the cluster.
 type removerFake struct {
@@ -1355,5 +1359,92 @@ func TestATakeoverWhosePlaceMovedWhileItWaitedAsksNothing(t *testing.T) {
 	if err == nil || homes.removed != 0 || !got.Open {
 		t.Fatalf("a takeover whose place moved while it waited: %+v, %v, %d asks; want it refused, nothing asked",
 			got, err, homes.removed)
+	}
+}
+
+// orderLedger is a ledger that writes a run's delete claim into a shared log, and moves its cluster as it does
+// when moveTo is set.
+type orderLedger struct {
+	*alloc.Allocator
+	log    *[]string
+	homes  *heldRemover
+	moveTo string
+}
+
+func (l orderLedger) ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, run string, until time.Time) error {
+	err := l.Allocator.ClaimCephFSHomeRemovalDeleting(ctx, id, run, until)
+
+	l.homes.mu.Lock()
+	*l.log = append(*l.log, "deleting")
+
+	if l.moveTo != "" {
+		l.homes.where = l.moveTo
+	}
+	l.homes.mu.Unlock()
+
+	return err
+}
+
+// loggingRemover is a held remover that writes each ask into a shared log.
+type loggingRemover struct {
+	*heldRemover
+	log *[]string
+}
+
+func (r loggingRemover) Where(ctx context.Context) (string, error) {
+	r.mu.Lock()
+	*r.log = append(*r.log, "where")
+	r.mu.Unlock()
+
+	return r.heldRemover.Where(ctx)
+}
+
+func (r loggingRemover) Remove(ctx context.Context, owner agentauth.Owner) error {
+	r.mu.Lock()
+	*r.log = append(*r.log, "remove")
+	r.mu.Unlock()
+
+	return r.heldRemover.Remove(ctx, owner)
+}
+
+// A RUN CHECKS ITS PLACE AFTER ITS DELETE'S CLAIM (#2274): the cluster's place is read again under the ask's own
+// deadline once the delete is claimed and before the cluster is asked, so a cluster that moved while the delete
+// was being claimed is asked nothing; one that did not is asked once, the proof's read after it.
+func TestARunChecksItsPlaceAfterItsDeletesClaim(t *testing.T) {
+	t.Parallel()
+
+	for name, moveTo := range map[string]string{"stays": "", "moves": "cephfs elsewhere homes/billet"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newRunFixture(t)
+			ctx := t.Context()
+
+			var log []string
+
+			held := &heldRemover{}
+			homes := loggingRemover{held, &log}
+
+			got, err := removeHomeOf(ctx, orderLedger{f.a, &log, held, moveTo}, homes, 9, 10, "operator ana", "",
+				f.clock.now, f.sleepFor)
+
+			if moveTo != "" {
+				if err == nil || held.removed != 0 || !got.Open {
+					t.Fatalf("a run whose cluster moved during its delete's claim: %+v, %v, %d asks; want it refused, "+
+						"nothing asked", got, err, held.removed)
+				}
+
+				return
+			}
+
+			if err != nil || held.removed != 1 {
+				t.Fatalf("the run: %v, %d asks; want it done", err, held.removed)
+			}
+
+			if want := []string{"where", "deleting", "where", "remove", "where"}; !slices.Equal(log, want) {
+				t.Errorf("the run asked %v; want %v: its place read after its delete's claim, before the ask", log,
+					want)
+			}
+		})
 	}
 }

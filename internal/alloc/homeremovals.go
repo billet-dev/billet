@@ -101,6 +101,10 @@ func (r HomeRemoval) Window() (time.Time, error) {
 	}
 
 	switch {
+	case strings.TrimSpace(r.RequestedBy) == "" || !finishedAsWritten(r.RequestedAt):
+		// EVERY ADMISSION WRITES WHO ASKED AND WHEN, in the ledger's own timestamp.
+		return damaged(fmt.Sprintf("admission by %q at %q, which every admission writes as who asked and the "+
+			"ledger's own timestamp", r.RequestedBy, r.RequestedAt))
 	case !r.Open && !r.Abandoned && !r.Removed:
 		return damaged("state, which is none of removing, removed and abandoned")
 	case r.Open && r.FinishedAt != "":
@@ -964,7 +968,17 @@ func (a *Allocator) homeRemovalStep(ctx context.Context, id string, until time.T
 // through target, in run (migration 167), saying so in detail: only its target's delete and proof
 // remain. Refused when it moved meanwhile, or run no longer holds it.
 func (a *Allocator) MarkHomeRemovalEmptied(ctx context.Context, id, target, run, detail string) error {
+	// AN ABANDON'S CLAIM EMPTIED NOTHING: it holds a removal to give it up.
+	if err := refuseAbandonStep(id, run); err != nil {
+		return err
+	}
+
 	return a.homeRemovalRunWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+		// A RECORD THIS LEDGER NEVER WROTE IS WRITTEN NOTHING.
+		if _, _, err := removalWindow(ctx, q, id); err != nil {
+			return 0, err
+		}
+
 		return q.MarkHomeRemovalEmptied(ctx, ledgerdb.MarkHomeRemovalEmptiedParams{ID: id, Target: target,
 			Run: run, Detail: boundRemovalDetail(detail)})
 	})

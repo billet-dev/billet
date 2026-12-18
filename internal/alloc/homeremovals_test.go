@@ -1347,6 +1347,10 @@ func TestAnOpenRemovalCarryingAFinishIsDamaged(t *testing.T) {
 	for name, r := range map[string]HomeRemoval{
 		"open with a finish": {ID: "r1", Open: true, Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted,
 			FinishedAt: "2026-12-17T09:00:00.000000000Z"},
+		"asked by no one": {ID: "r1", Open: true, Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted,
+			RequestedBy: " "},
+		"asked at no instant the ledger writes": {ID: "r1", Open: true, Backend: config.HomesCephFS,
+			Phase: HomeRemovalAdmitted, RequestedAt: "yesterday"},
 		"in no known state": {ID: "r1", Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted,
 			FinishedAt: "2026-12-17T09:00:00.000000000Z"},
 		"removed with no finish": {ID: "r1", Removed: true, Backend: config.HomesCephFS,
@@ -1369,7 +1373,7 @@ func TestAnOpenRemovalCarryingAFinishIsDamaged(t *testing.T) {
 			Phase: HomeRemovalDeleting, Run: AbandonRunPrefix + "1", AttemptedUntil: "2026-12-17T09:00:00.000000000Z",
 			FinishedAt: "2026-12-17T09:00:01.000000000Z"},
 	} {
-		if _, err := r.Window(); !errors.Is(err, ErrHomeRemovalDamaged) {
+		if _, err := admittedAs(r).Window(); !errors.Is(err, ErrHomeRemovalDamaged) {
 			t.Errorf("a removal %s reads %v; want it damaged", name, err)
 		}
 	}
@@ -1382,7 +1386,7 @@ func TestAnOpenRemovalCarryingAFinishIsDamaged(t *testing.T) {
 			Phase: HomeRemovalDeleting, Run: AbandonRunPrefix + "1", AttemptedUntil: "2026-12-17T09:02:00.000000000Z",
 			FinishedAt: "2026-12-17T09:00:00.000000000Z"},
 	} {
-		if _, err := r.Window(); err != nil {
+		if _, err := admittedAs(r).Window(); err != nil {
 			t.Errorf("a removal %s reads %v; want it as the ledger writes one", name, err)
 		}
 	}
@@ -1588,5 +1592,122 @@ func TestAnAbandonsClaimCarriesNothingOut(t *testing.T) {
 		got.AttemptedUntil != held {
 		t.Errorf("the removal reads %+v, %v; want it open, held by the abandon, its window %s untouched", got, err,
 			held)
+	}
+}
+
+// admittedAs is r as its admission wrote it: who asked and when, where r names neither.
+func admittedAs(r HomeRemoval) HomeRemoval {
+	if r.RequestedBy == "" {
+		r.RequestedBy = "operator ana"
+	}
+
+	if r.RequestedAt == "" {
+		r.RequestedAt = "2026-12-17T08:00:00.000000000Z"
+	}
+
+	return r
+}
+
+// AN ABANDON'S CLAIM TAKES NO EFS STEP (#2274): an EFS removal an abandon holds, at the phase each step would
+// otherwise take, is neither emptied, nor attempted, nor claimed for its delete under the abandon's claim, and its
+// record, read as the abandon left it, is unchanged.
+func TestAnAbandonsClaimTakesNoEFSStep(t *testing.T) {
+	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	a, _ := newWorkspaceAllocator(t, WithClock(func() time.Time { return at }))
+	ctx := t.Context()
+
+	const (
+		efsPlace = "efs us-west-2 fs-0123456789abcdef0"
+		target   = "fsap-0123456789abcdef0"
+	)
+
+	abandon := AbandonRunPrefix + "x"
+
+	// admitted is a removal an abandon holds at admitted; emptied one a run emptied before the abandon held it.
+	stage := func(user int64, emptied bool) HomeRemoval {
+		t.Helper()
+
+		r, err := a.BeginHomeRemoval(ctx, 93, user, config.HomesEFS, efsPlace, target, "operator ana")
+		if err == nil && emptied {
+			err = a.ClaimHomeRemovalRun(ctx, r.ID, target, "run1", at.Add(2*time.Minute))
+			if err == nil {
+				err = a.MarkHomeRemovalEmptied(ctx, r.ID, target, "run1", "emptied")
+			}
+
+			at = at.Add(3 * time.Minute)
+		}
+
+		if err == nil {
+			err = a.ClaimHomeRemovalRun(ctx, r.ID, target, abandon, at.Add(4*time.Minute))
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got, _, err := a.HomeRemoval(ctx, r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return got
+	}
+
+	admitted, emptied := stage(1, false), stage(2, true)
+	beyond := at.Add(10 * time.Minute)
+
+	for name, tc := range map[string]struct {
+		r    HomeRemoval
+		step func() error
+	}{
+		"emptying": {admitted, func() error { return a.MarkHomeRemovalEmptied(ctx, admitted.ID, target, abandon, "x") }},
+		"attempt": {admitted, func() error {
+			return a.AttemptHomeRemoval(ctx, admitted.ID, HomeRemovalAdmitted, target, abandon, beyond)
+		}},
+		"delete": {emptied, func() error { return a.ClaimHomeRemovalDeleting(ctx, emptied.ID, target, abandon, beyond) }},
+	} {
+		if err := tc.step(); !errors.Is(err, ErrHomeRemovalRefused) {
+			t.Errorf("an abandon's EFS %s answered %v; want it refused", name, err)
+		}
+
+		if got, _, err := a.HomeRemoval(ctx, tc.r.ID); err != nil || got != tc.r {
+			t.Errorf("after an abandon's EFS %s the removal reads %+v, %v; want it as the abandon left it, %+v", name,
+				got, err, tc.r)
+		}
+	}
+}
+
+// A RUN EMPTIES NO RECORD THIS LEDGER NEVER WROTE (#2274): an EFS removal its run holds at admitted, its
+// admission's time not one the ledger writes, is not recorded emptied.
+func TestARunEmptiesNoDamagedRecord(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	ctx := t.Context()
+
+	const target = "fsap-0123456789abcdef0"
+
+	r, err := a.BeginHomeRemoval(ctx, 94, 1, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0", target,
+		"operator ana")
+	if err == nil {
+		err = a.ClaimHomeRemovalRun(ctx, r.ID, target, "run1", time.Now().Add(time.Hour))
+	}
+
+	if err == nil {
+		err = a.db.Tx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE home_removals SET requested_at = 'yesterday' WHERE id = $1`, r.ID)
+
+			return err
+		})
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.MarkHomeRemovalEmptied(ctx, r.ID, target, "run1", "emptied"); !errors.Is(err, ErrHomeRemovalDamaged) {
+		t.Errorf("an emptying of a damaged record answered %v; want ErrHomeRemovalDamaged", err)
+	}
+
+	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || got.Phase != HomeRemovalAdmitted {
+		t.Errorf("the damaged record reads %+v, %v; want it admitted still", got, err)
 	}
 }

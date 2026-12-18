@@ -221,15 +221,6 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 		runErr = sleep(ctx, wait)
 	}
 
-	// THE PLACE AGAIN AFTER ANY WAIT, before anything is asked of the cluster: a control plane that reaches another
-	// cluster now would ask it, where the removal's home is not.
-	if claimed && runErr == nil {
-		if where, err := homes.Where(claimCtx); err != nil || where != removal.Place {
-			runErr = fmt.Errorf("the home is reached at %q now, and its removal was admitted at %s, so the cluster "+
-				"was asked nothing: %w", where, removal.Place, err)
-		}
-	}
-
 	// THE RUN'S DEADLINE, TAKEN BEFORE ITS DELETE'S CLAIM, AND ITS WINDOW AFTER IT: every ask of the cluster runs
 	// inside the deadline, which ends before the window the claim records.
 	stepCtx, cancelStep := context.WithTimeout(ctx, removalStepBound)
@@ -343,6 +334,12 @@ func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal allo
 	askCtx, cancel := context.WithDeadline(ctx, measured.Add(left))
 	defer cancel()
 
+	// THE PLACE AGAIN, after any wait and the delete's claim and under the ask's own deadline: a control plane
+	// that reaches another cluster now would ask it, where the removal's home is not.
+	if err := samePlace(askCtx, homes, removal.Place, "so the cluster was asked nothing"); err != nil {
+		return err
+	}
+
 	if err := stillHeld(askCtx); err != nil {
 		return err
 	}
@@ -369,9 +366,20 @@ func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal allo
 
 	// THE PROOF IS THE PLACE'S IT WAS ADMITTED AT: a cluster this control plane reached
 	// another way while it removed proves nothing of the home there.
-	if where, err := homes.Where(askCtx); err != nil || where != removal.Place {
-		return fmt.Errorf("the home is reached at %q now, and its removal was admitted at %s: %w", where,
-			removal.Place, err)
+	return samePlace(askCtx, homes, removal.Place, "so its removal proves nothing")
+}
+
+// samePlace is nil where the cluster is reached at place now; otherwise it says where it is reached, or that
+// that could not be read, and what follows from it.
+func samePlace(ctx context.Context, homes homeRemoverClient, place, follows string) error {
+	where, err := homes.Where(ctx)
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("where the home is reached could not be read, %s: %w", follows, err)
+	case where != place:
+		return fmt.Errorf("the home is reached at %q now, and its removal was admitted at %s, %s", where, place,
+			follows)
 	}
 
 	return nil
