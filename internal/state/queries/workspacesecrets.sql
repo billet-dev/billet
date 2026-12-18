@@ -89,7 +89,7 @@ SELECT CAST(@secret_id AS TEXT), CAST(SUBSTR(rec, 1, 19) AS BIGINT), RTRIM(SUBST
 -- name: ReadWorkspaceSecretAndReach :many
 -- One declaration by its id, removed or not, without its value, a row for each
 -- repository it reaches (one with id 0 when it reaches none): ONE STATEMENT, so one
--- snapshot even where a read transaction is READ COMMITTED.
+-- snapshot wherever it is read, a write transaction at READ COMMITTED included.
 SELECT s.id, s.scope_kind, s.scope_id, s.scope_name, s.target_kind, s.name, s.confirmed, s.source, s.source_id,
        s.reference, s.repository_policy, s.version, s.data_key_id, s.value_state, s.stale_reason, s.value_at,
        s.declared_by, s.declared_at, s.updated_by, s.updated_at, s.removed_by, s.removed_at,

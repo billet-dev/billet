@@ -269,9 +269,9 @@ SELECT c.node,
 -- apart, for the fleet its deployment's admins see (#519 phase 5).
 --
 -- ONE STATEMENT, so the hosts, their charges and their cordons are one moment's on either
--- engine: separate reads in one view are separate snapshots under PostgreSQL's READ COMMITTED,
--- and a decommission between two would show a host with no capacity that no committed state
--- described.
+-- engine wherever it is read: a decommission between two reads would show a host with no
+-- capacity that no committed state described (a View's reads are one snapshot, #1098, and
+-- a write transaction's on PostgreSQL are READ COMMITTED).
 SELECT n.name, n.provider, n.site, n.live, n.total_vcpu, n.total_memory, n.cordoned_at,
        CAST(COALESCE(c.vcpu, 0) AS BIGINT) AS charged_vcpu,
        CAST(COALESCE(c.memory, 0) AS BIGINT) AS charged_memory,

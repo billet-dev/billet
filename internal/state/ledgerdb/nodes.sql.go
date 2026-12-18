@@ -489,9 +489,9 @@ type ListFleetHostsRow struct {
 // apart, for the fleet its deployment's admins see (#519 phase 5).
 //
 // ONE STATEMENT, so the hosts, their charges and their cordons are one moment's on either
-// engine: separate reads in one view are separate snapshots under PostgreSQL's READ COMMITTED,
-// and a decommission between two would show a host with no capacity that no committed state
-// described.
+// engine wherever it is read: a decommission between two reads would show a host with no
+// capacity that no committed state described (a View's reads are one snapshot, #1098, and
+// a write transaction's on PostgreSQL are READ COMMITTED).
 func (q *Queries) ListFleetHosts(ctx context.Context) ([]ListFleetHostsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listFleetHosts)
 	if err != nil {

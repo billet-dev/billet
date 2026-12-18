@@ -641,10 +641,10 @@ const alertReaderPage = 500
 // the whole outbox for a person who sees few notices, which retention bounds (settled rows a
 // few days, and what is still owed).
 //
-// EACH NOTICE'S ROWS COME FROM ONE STATEMENT. A View on PostgreSQL is READ COMMITTED, so two
-// pages are two snapshots, and the prune, which forgets a notice whole, could fall between
-// them. A full page therefore leaves its last time to the next, which reads it whole: one
-// notice's rows share a time, so a statement reads all of them or none. A page whose every row
+// EACH NOTICE'S ROWS COME FROM ONE STATEMENT. The pages are one snapshot, as every View's reads
+// are on either engine (#1098), and the rule needs none: a full page leaves its last time to the
+// next, which reads it whole, since one notice's rows share a time and a statement reads all of
+// them or none, so the prune, which forgets a notice whole, is never seen in half. A page whose every row
 // has one time goes on past it, which only a notice with more destinations than a page holds,
 // or that many notices at one nanosecond, can make.
 func (a *Allocator) ReaderAlerts(ctx context.Context, admit func(JobRepository) bool, notices int,

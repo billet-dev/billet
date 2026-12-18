@@ -744,9 +744,9 @@ func (a *Allocator) WorkspaceSecret(ctx context.Context, id string) (WorkspaceSe
 }
 
 // WorkspaceSecretAndReach is one declaration and the repositories it reaches, read
-// in ONE STATEMENT, so they are one state of the ledger even where a read transaction
-// is READ COMMITTED, as PostgreSQL's ordinary one is: a removal between two reads is
-// never answered as a standing declaration that reaches nothing.
+// in ONE STATEMENT, so they are one state of the ledger wherever it is read (a View is
+// one snapshot on either engine, #1098, and a write transaction on PostgreSQL is READ
+// COMMITTED): a removal is never answered as a standing declaration that reaches nothing.
 func (a *Allocator) WorkspaceSecretAndReach(ctx context.Context, id string) (WorkspaceSecret, []SecretRepository,
 	error,
 ) {
@@ -1069,9 +1069,9 @@ func (a *Allocator) ResolveWorkspaceSecrets(ctx context.Context, workspaceID str
 		}
 
 		if len(chosen.Secrets) == 0 {
-			// NOTHING CHOSEN IS ASKED AGAIN OF THE WORKSPACE: under READ COMMITTED the
-			// statement above can see a termination the read before it did not, and an
-			// ended workspace is refused, never answered as one receiving nothing.
+			// NOTHING CHOSEN IS ASKED AGAIN OF THE WORKSPACE, in the same snapshot as the
+			// statement above (#1098), which a termination could otherwise have reached
+			// first: an ended workspace is refused, never answered as one receiving nothing.
 			again, err := q.ReadWorkspace(ctx, row.ID)
 			if err != nil {
 				return fmt.Errorf("alloc: read workspace %s again: %w", row.ID, err)

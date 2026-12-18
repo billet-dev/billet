@@ -1026,6 +1026,12 @@ func TestAPostgresViewIsOneSnapshotWhateverTheDefault(t *testing.T) {
 
 			plane := openPostgresAtDefault(ctx, t, d.level)
 
+			// READ ONLY STATED IN THE BEGIN, which the SHOW below cannot tell apart from the reader
+			// pool's own default_transaction_read_only, a setting a session can undo.
+			if opts := plane.readTxOptions(); opts == nil || !opts.ReadOnly || opts.Isolation != sql.LevelRepeatableRead {
+				t.Fatalf("a View begins with %+v, want READ ONLY at REPEATABLE READ stated in its BEGIN", opts)
+			}
+
 			successor, err := sql.Open("pgx", string(postgresDSNOf(t, plane)))
 			if err != nil {
 				t.Fatalf("open the successor's session: %v", err)
