@@ -40,6 +40,46 @@ var (
 	ErrMismatch = fmt.Errorf("%w: the address it saw is not its context's pin", ErrAnswer)
 )
 
+// The closed kinds of a probe the edge never answered (#2114), each saying nothing the far end
+// wrote: ErrUnverified, a certificate that did not verify (whose names x509 would quote);
+// ErrUnreached, a dial that failed, its own error kept, whose words are the caller's dialer's;
+// ErrUnread, an answer that was not HTTP the client reads (which net/http would quote).
+var (
+	ErrUnverified = errors.New("egressprobe: the edge's certificate does not verify")
+	ErrUnreached  = errors.New("egressprobe: the edge could not be reached")
+	ErrUnread     = errors.New("egressprobe: the edge's answer is not one the probe reads")
+)
+
+// dialFailure is the caller's dial's own error, marked as the transport's dial returned it, so a
+// failed request is told a dial's failure whatever type the dialer's error is.
+type dialFailure struct{ err error }
+
+func (d dialFailure) Error() string { return d.err.Error() }
+func (d dialFailure) Unwrap() error { return d.err }
+
+// unanswered is a request that failed, said by its kind: the context's own end as it is, a failed
+// dial with its error, and nothing else of what the far end sent or presented.
+func unanswered(ctx context.Context, err error) error {
+	var (
+		verify    *tls.CertificateVerificationError
+		hostname  x509.HostnameError
+		authority x509.UnknownAuthorityError
+		invalid   x509.CertificateInvalidError
+		dial      dialFailure
+	)
+
+	switch {
+	case ctx.Err() != nil:
+		return fmt.Errorf("egressprobe: the probe's bound passed before the edge answered: %w", context.Cause(ctx))
+	case errors.As(err, &dial):
+		return fmt.Errorf("%w: %w", ErrUnreached, dial.err)
+	case errors.As(err, &verify), errors.As(err, &hostname), errors.As(err, &authority), errors.As(err, &invalid):
+		return ErrUnverified
+	default:
+		return ErrUnread
+	}
+}
+
 // Probe is where a session's probe is presented: the edge's probe URL and the session's probe.
 type Probe struct {
 	URL    string
@@ -132,7 +172,12 @@ func Present(ctx context.Context, p Probe,
 
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dial(ctx, netip.AddrPortFrom(addr, port))
+			c, err := dial(ctx, netip.AddrPortFrom(addr, port))
+			if err != nil {
+				return nil, dialFailure{err}
+			}
+
+			return c, nil
 		},
 		TLSClientConfig:   &tls.Config{ServerName: u.Hostname(), RootCAs: roots, MinVersion: tls.VersionTLS12},
 		DisableKeepAlives: true,
@@ -150,9 +195,11 @@ func Present(ctx context.Context, p Probe,
 
 	req.Header.Set("Content-Type", "text/plain")
 
+	// NOTHING OF A FAILED REQUEST IS QUOTED but its kind (#2114): crypto/x509 names a certificate's
+	// own names, and net/http a malformed answer's bytes, both the far end's words.
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("egressprobe: present the probe: %w", err)
+		return unanswered(ctx, err)
 	}
 	defer resp.Body.Close()
 

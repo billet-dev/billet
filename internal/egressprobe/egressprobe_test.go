@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -240,6 +241,89 @@ func TestAProbeTheEdgeDidNotTakeIsAnError(t *testing.T) {
 
 	if len(*dialled) != 0 {
 		t.Errorf("a probe that is no usable one dialled %v", *dialled)
+	}
+}
+
+// A PROBE THE EDGE NEVER ANSWERED IS SAID BY ITS KIND, quoting nothing the far end wrote (#2114): a
+// certificate's own names, a malformed answer's bytes; a dialer's own error is kept.
+func TestAProbeTheEdgeNeverAnsweredQuotesNothingOfIt(t *testing.T) {
+	t.Parallel()
+
+	o := newProbeOrigin(t, http.StatusNoContent)
+	probe, resolve, dial, roots, _ := o.probeTo(t)
+
+	// A NAME THE CERTIFICATE DOES NOT HOLD: x509 would say the names it does (example.com).
+	u, err := url.Parse(probe.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	other := Probe{URL: "https://elsewhere.invalid:" + u.Port() + u.Path, Secret: probe.Secret}
+	anyName := func(ctx context.Context, network, _ string) ([]netip.Addr, error) {
+		return resolve(ctx, network, "example.com")
+	}
+
+	err = Present(t.Context(), other, anyName, admitAll, dial, roots)
+	if !errors.Is(err, ErrUnverified) || strings.Contains(err.Error(), "example.com") {
+		t.Errorf("a certificate for another name: %v, want ErrUnverified quoting none of its names", err)
+	}
+
+	// A CERTIFICATE NO ROOT VOUCHES FOR.
+	if err := Present(t.Context(), probe, resolve, admitAll, dial, x509.NewCertPool()); !errors.Is(err, ErrUnverified) {
+		t.Errorf("a certificate no root vouches for: %v, want ErrUnverified", err)
+	}
+
+	// A DIAL THAT FAILED, by an error of the dialer's own type: kept, and said as unreached.
+	refused := errors.New("the dialer's own words")
+	failing := func(context.Context, netip.AddrPort) (net.Conn, error) { return nil, refused }
+
+	if err := Present(t.Context(), probe, resolve, admitAll, failing, roots); !errors.Is(err, ErrUnreached) ||
+		!errors.Is(err, refused) {
+		t.Errorf("a dial that failed: %v, want ErrUnreached keeping the dialer's error", err)
+	}
+
+	// AN ANSWER THAT IS NOT HTTP: net/http would quote its bytes.
+	garbled := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("the origin cannot be hijacked")
+
+			return
+		}
+
+		c, buf, err := hj.Hijack()
+		if err != nil {
+			t.Error(err)
+
+			return
+		}
+
+		defer c.Close()
+
+		_, _ = buf.WriteString("HTTP/1.1 the-edges-own-words\r\n\r\n") //nolint:errcheck // what it sent is the test's
+		_ = buf.Flush()                                                //nolint:errcheck // as above
+	}))
+	t.Cleanup(garbled.Close)
+
+	gu, err := url.Parse(garbled.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gat, err := netip.ParseAddrPort(gu.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	groots := x509.NewCertPool()
+	groots.AddCert(garbled.Certificate())
+
+	gprobe := Probe{URL: "https://example.com:" + gu.Port() + "/browser/egress-probe", Secret: NewSecret("the-probe")}
+	gresolve := func(context.Context, string, string) ([]netip.Addr, error) { return []netip.Addr{gat.Addr()}, nil }
+
+	err = Present(t.Context(), gprobe, gresolve, admitAll, dial, groots)
+	if !errors.Is(err, ErrUnread) || strings.Contains(err.Error(), "the-edges-own-words") {
+		t.Errorf("an answer that is not HTTP: %v, want ErrUnread quoting none of it", err)
 	}
 }
 
