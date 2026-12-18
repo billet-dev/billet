@@ -93,15 +93,25 @@ func list(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	w := tabwriter.NewWriter(env.Stdout, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(w, "WORKSPACE\tNAME\tOWNER\tREPOSITORY\tSTATE\tREQUEST\tCOMPUTE\tIDLE WARNED")
+	fmt.Fprintln(w, "WORKSPACE\tNAME\tOWNER\tREPOSITORY\tSTATE\tCHECKOUT\tREQUEST\tCOMPUTE\tIDLE WARNED")
 
 	for idx := range list {
 		ws := &list[idx]
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", ws.ID, ws.Name, ws.Organisation+"/"+ws.Owner,
-			ws.Repository, ws.ShownState(), dash(string(ws.Request)), dash(ws.CurrentCompute), dash(ws.IdleWarnedAt))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", ws.ID, ws.Name, ws.Organisation+"/"+ws.Owner,
+			ws.Repository, ws.ShownState(), checkoutCharge(ws.VolumeBytes), dash(string(ws.Request)),
+			dash(ws.CurrentCompute), dash(ws.IdleWarnedAt))
 	}
 
 	return w.Flush()
+}
+
+// checkoutCharge is a checkout's charge as a listing shows it: its size, or "unknown", never 0.
+func checkoutCharge(bytes int64) string {
+	if bytes <= 0 {
+		return "unknown"
+	}
+
+	return config.ByteSize(bytes).String()
 }
 
 func show(ctx context.Context, env cli.Env, args []string) error {
@@ -237,6 +247,13 @@ func printWorkspace(out io.Writer, ws workspace.Workspace, computes []workspace.
 	}
 
 	fmt.Fprintf(out, "  volume:      %s, held by %s\n", ws.Volume, dash(ws.VolumeHolder))
+
+	if ws.VolumeBytes > 0 {
+		fmt.Fprintf(out, "  charged:     %s for its checkout\n", checkoutCharge(ws.VolumeBytes))
+	} else {
+		fmt.Fprintf(out, "  charged:     a size this ledger cannot tell for its checkout: it has not started since "+
+			"checkouts were charged, or started on a node too old to read its size\n")
+	}
 
 	if len(computes) > 0 {
 		fmt.Fprintln(out, "\nCompute leases:")

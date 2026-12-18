@@ -1320,6 +1320,7 @@ func (r *Runner) workspaceLaunch(
 		secretsResult(launched.Secrets, out)
 		out.TokenUnsupported = launched.TokenUnsupported
 		out.HomePersistUnsupported = launched.HomePersistUnsupported
+		out.CheckoutBytes = max(launched.CheckoutBytes, 0)
 	}
 
 	if kind != nodeapi.CommandWorkspaceFork {

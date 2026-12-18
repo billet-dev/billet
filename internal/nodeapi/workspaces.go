@@ -167,6 +167,11 @@ type WorkspaceCapability struct {
 	// its probe silent past an hour, or its record unreadable: #1509). Absent, it learns
 	// none.
 	OwnAddress string `json:"own_address,omitempty"`
+	// VolumeBytes is the size its node creates a workspace's checkout at, its
+	// node.firecracker.workspace_volume rounded up to a whole MiB as the store creates it, from
+	// VersionWorkspaceVolumeBytes (#516), which the plane records on the node. Absent or 0, it
+	// says no size, which the plane records as one it cannot tell.
+	VolumeBytes int64 `json:"volume_bytes,omitempty"`
 }
 
 // What a capability's OwnAddress says (#1437), spelled as the ledger records them
@@ -1349,6 +1354,10 @@ type GoldenDisk struct {
 // an outcome read out of prose is how a reworded error releases capacity a VMM is
 // still using.
 type WorkspaceResult struct {
+	// CheckoutBytes, from VersionWorkspaceVolumeBytes, is the size of a started workspace's
+	// checkout as its launch or fork read it from its device (#516): the size it was created at,
+	// which the plane records as its charge. 0 where none was read.
+	CheckoutBytes int64 `json:"checkout_bytes,omitempty"`
 	// Hold is golden_held's answer (VersionApplicationGolden, #518).
 	Hold *GoldenHold `json:"hold,omitempty"`
 	// Stopped says a destroy or a suspend proved the VMM gone (provider.TeardownStopped),

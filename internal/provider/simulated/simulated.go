@@ -103,7 +103,10 @@ type Host struct {
 	goldens     map[string]*goldenRecord
 	volumes     map[string]*volumeRecord
 	generations map[string]*generationRecord
-	views       map[string]map[string]string
+	// checkoutBytes is the size a checkout this host creates is created at (SetCheckoutBytes),
+	// which a launch answers it read; 0 reads none.
+	checkoutBytes int64
+	views         map[string]map[string]string
 	// serving is what each guest's ports answer (relay.go).
 	serving map[guestKey]Serve
 	// browsers is what a browser session's guest serves on each port (ServeBrowsers).

@@ -132,10 +132,11 @@ type FirecrackerConfig struct {
 const DefaultWorkspaceVolume ByteSize = 32 << 30
 
 // The bounds of node.firecracker.workspace_volume: below a gibibyte no checkout of
-// note fits, and past 16 TiB is a typo, not a workspace.
+// note fits, and past 16 TiB is a typo, not a workspace. The plane records no checkout
+// size outside them (#516).
 const (
-	minWorkspaceVolume ByteSize = 1 << 30
-	maxWorkspaceVolume ByteSize = 16 << 40
+	MinWorkspaceVolume ByteSize = 1 << 30
+	MaxWorkspaceVolume ByteSize = 16 << 40
 )
 
 // RootPoolConfig is a node's thin pool for its guests' root disks.
@@ -382,9 +383,9 @@ func CheckFirecracker(f FirecrackerConfig) []error {
 		errs = append(errs, checkRootPool(*f.RootPool)...)
 	}
 
-	if f.WorkspaceVolume < minWorkspaceVolume || f.WorkspaceVolume > maxWorkspaceVolume {
+	if f.WorkspaceVolume < MinWorkspaceVolume || f.WorkspaceVolume > MaxWorkspaceVolume {
 		errs = append(errs, fmt.Errorf("node.firecracker.workspace_volume is %s; expected %s to %s, or "+
-			"nothing for %s", f.WorkspaceVolume, minWorkspaceVolume, maxWorkspaceVolume, DefaultWorkspaceVolume))
+			"nothing for %s", f.WorkspaceVolume, MinWorkspaceVolume, MaxWorkspaceVolume, DefaultWorkspaceVolume))
 	}
 
 	return errs
