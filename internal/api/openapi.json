@@ -4753,6 +4753,82 @@
         ],
         "type": "object"
       },
+      "apiwire.HomeRemoval": {
+        "additionalProperties": false,
+        "description": "HomeRemoval is the caller's own removal of their home in one organisation, as they read it.",
+        "properties": {
+          "asked_by_owner": {
+            "description": "AskedByOwner says the person asked for it themselves; otherwise an operator did.",
+            "type": "boolean"
+          },
+          "finished_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "message": {
+            "description": "Message is billet's own words for where it stands and what follows.",
+            "type": "string"
+          },
+          "organisation": {
+            "description": "Organisation is the organisation's GitHub id, the home's.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "requested_at": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "open",
+              "removed",
+              "abandoned"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "asked_by_owner",
+          "id",
+          "message",
+          "organisation",
+          "requested_at",
+          "state"
+        ],
+        "type": "object"
+      },
+      "apiwire.HomeRemovalRequestBody": {
+        "additionalProperties": false,
+        "description": "HomeRemovalRequestBody asks that the caller's own home in one organisation be removed (#1465).",
+        "properties": {
+          "confirm": {
+            "description": "Confirm is the organisation's id, as the path names it, so a request made by mistake, or sent to another organisation's path, opens nothing. A request asked again while its removal is open is answered that removal; once it is carried out or declined, asking again asks anew.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirm"
+        ],
+        "type": "object"
+      },
+      "apiwire.HomeRemovalResponse": {
+        "additionalProperties": false,
+        "description": "HomeRemovalResponse is the caller's removal of their home in one organisation; Removal is absent where there is none.",
+        "properties": {
+          "removal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/apiwire.HomeRemoval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
       "apiwire.HostChoice": {
         "additionalProperties": false,
         "description": "HostChoice is one host a create may name.",
@@ -11552,6 +11628,220 @@
           }
         },
         "summary": "One of the caller's own requests for a repository's first golden"
+      }
+    },
+    "/api/v1/homes/{org}/removal": {
+      "get": {
+        "operationId": "getHomeRemoval",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/apiwire.HomeRemovalResponse"
+                }
+              }
+            },
+            "description": "The caller's own removal of their home in one organisation: the one open, else the newest"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "The caller's own removal of their home in one organisation: the one open, else the newest"
+      },
+      "post": {
+        "operationId": "requestHomeRemoval",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/apiwire.HomeRemovalRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/apiwire.HomeRemovalResponse"
+                }
+              }
+            },
+            "description": "Ask that the caller's own home in one organisation, by its GitHub id, be removed: recorded and held for an operator, who carries it out or declines it, while no workspace of the caller's is created there. The body confirms the organisation's id; an open removal is answered as it is"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "Ask that the caller's own home in one organisation, by its GitHub id, be removed: recorded and held for an operator, who carries it out or declines it, while no workspace of the caller's is created there. The body confirms the organisation's id; an open removal is answered as it is"
       }
     },
     "/api/v1/jobs": {

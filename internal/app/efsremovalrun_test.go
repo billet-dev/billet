@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/state"
@@ -40,9 +43,10 @@ type runHomes struct {
 	// now is the clock the run records its windows on, nil where a test reads no window.
 	now    func() time.Time
 	target string
-	// targetErr fails every search for the owner's target; asked counts them.
+	// targetErr fails every search for the owner's target; asked counts them, and owners says whose.
 	targetErr error
 	asked     int
+	owners    []agentauth.Owner
 	held      map[string]bool
 	tags      map[string]string
 	// authorizeErr fails every tag; authorityErr every read of one; afterAuthorize is run once a tag
@@ -104,11 +108,12 @@ func (h *runHomes) inWindow(ctx context.Context, what string) {
 	}
 }
 
-func (h *runHomes) RemovalTarget(context.Context, agentauth.Owner) (string, error) {
+func (h *runHomes) RemovalTarget(_ context.Context, owner agentauth.Owner) (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	h.asked++
+	h.owners = append(h.owners, owner)
 
 	return h.target, h.targetErr
 }
@@ -1140,8 +1145,8 @@ type unreadAfterFinish struct {
 	finished bool
 }
 
-func (l *unreadAfterFinish) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, detail string) error {
-	err := l.Allocator.FinishHomeRemovalOfRun(ctx, id, target, run, detail)
+func (l *unreadAfterFinish) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, by, detail string) error {
+	err := l.Allocator.FinishHomeRemovalOfRun(ctx, id, target, run, by, detail)
 	l.finished = err == nil
 
 	return err
@@ -1206,8 +1211,8 @@ func TestARemovalOpenElsewhereIsNeverReplaced(t *testing.T) {
 // lostFinish is a ledger whose every finish is recorded and its answer lost.
 type lostFinish struct{ *alloc.Allocator }
 
-func (l lostFinish) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, detail string) error {
-	if err := l.Allocator.FinishHomeRemovalOfRun(ctx, id, target, run, detail); err != nil {
+func (l lostFinish) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, by, detail string) error {
+	if err := l.Allocator.FinishHomeRemovalOfRun(ctx, id, target, run, by, detail); err != nil {
 		return err
 	}
 
@@ -1328,7 +1333,7 @@ type rolledBackFinish struct {
 	db *state.DB
 }
 
-func (l rolledBackFinish) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, detail string) error {
+func (l rolledBackFinish) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, by, detail string) error {
 	if err := l.db.Tx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE home_removals SET phase = 'emptied' WHERE id = $1`, id)
 
@@ -1337,7 +1342,7 @@ func (l rolledBackFinish) FinishHomeRemovalOfRun(ctx context.Context, id, target
 		return err
 	}
 
-	return l.Allocator.FinishHomeRemovalOfRun(ctx, id, target, run, detail)
+	return l.Allocator.FinishHomeRemovalOfRun(ctx, id, target, run, by, detail)
 }
 
 // A FINISH REFUSED ON A RECORD PUT BACK BEFORE ITS DELETE'S CLAIM IS SAID UNREACHABLE (#1465), never told
@@ -1411,11 +1416,352 @@ func TestAnAbandonNamesItsOperatorBeforeItTakesAnything(t *testing.T) {
 	homes := &revoker{place: removalPlace}
 	waited := false
 
-	err := abandonHomeRemoval(t.Context(), f.a, homes, r.ID, " ", false, f.clock.now,
-		func(context.Context, time.Duration) error { waited = true; return nil })
-	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || len(homes.revoked) != 0 || waited ||
-		removalOf(t, f.a, 10, r.ID).Run != "" {
-		t.Fatalf("an abandon naming no one: %v after revoking %v (waited %t); want it refused before anything",
-			err, homes.revoked, waited)
+	for _, by := range []string{" ", "operator \xff", "operator a\x00b", "operator " + strings.Repeat("a", 300)} {
+		err := abandonHomeRemoval(t.Context(), f.a, homes, r.ID, by, false, f.clock.now,
+			func(context.Context, time.Duration) error { waited = true; return nil })
+		if !errors.Is(err, alloc.ErrHomeRemovalRefused) || len(homes.revoked) != 0 || waited ||
+			removalOf(t, f.a, 10, r.ID).Run != "" {
+			t.Fatalf("an abandon by %q: %v after revoking %v (waited %t); want it refused before anything", by,
+				err, homes.revoked, waited)
+		}
+	}
+}
+
+// AN OWNER'S REQUEST TO REMOVE THEIR HOME RECORDS THEIR INTENT AND NOTHING MORE (#1465): taken only for a
+// home billet gave them in that organisation, bound to the access point the ledger records for them (the
+// production resolver, which builds no EFS client, so the request can ask nothing of EFS), refused where
+// none is recorded, recorded open and in the removal's trail by their GitHub user id, with nothing
+// tagged, asked of a node or deleted; asked again, the same removal. An operator's command then carries it
+// out, and the trail says who asked and who carried it out.
+func TestAnOwnersRequestRecordsTheirIntentAndAnOperatorCarriesItOut(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	cfg := &config.Config{Server: &config.ServerConfig{Workspaces: &config.WorkspacesConfig{
+		Homes: &config.HomesConfig{Backend: config.HomesEFS, EFS: &config.EFSHomesConfig{Region: "us-west-2",
+			FileSystemID: "fs-0123456789abcdef0"}}}}}
+	var targeted int
+
+	resolve := ownerHomeTarget(cfg)
+	edge := &edgeWorkspaces{a: f.a, now: f.clock.now,
+		homeTarget: func(ctx context.Context, o agentauth.Owner) (string, string, string, error) {
+			targeted++
+
+			return resolve(ctx, o)
+		}}
+	owner := api.WorkspaceOwner{Login: "octocat", ID: 10}
+
+	// NO HOME GIVEN THERE: one that does not exist, nothing recorded.
+	if _, err := edge.RequestHomeRemoval(ctx, owner, 9); !isRefusal(err, http.StatusNotFound) {
+		t.Fatalf("a request with no home given: %v; want 404", err)
+	}
+
+	if _, err := f.a.EFSHomeUID(ctx, 9, 10, alloc.EFSUIDRequest{Range: config.UIDRange{First: 1000000000,
+		Last: 1000000010}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A HOME GIVEN, ITS ACCESS POINT NOT RECORDED: an operator's to see to, nothing opened.
+	if _, err := edge.RequestHomeRemoval(ctx, owner, 9); !isRefusal(err, http.StatusConflict) ||
+		!errors.Is(err, refuseNoAccessPoint) {
+		t.Fatalf("a request with no access point recorded: %v; want 409 saying no access point is recorded", err)
+	}
+
+	if _, open, err := f.a.OpenHomeRemoval(ctx, 9, 10); err != nil || open {
+		t.Fatalf("a refused request opened a removal (%t, %v)", open, err)
+	}
+
+	if err := f.a.RecordEFSHomeAccessPoint(ctx, "fs-0123456789abcdef0", 9, 10, alloc.EFSHomeAccessPoint{ID: targetA,
+		ARN: "arn:aws:elasticfilesystem:us-west-2:123456789012:access-point/" + targetA}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := edge.RequestHomeRemoval(ctx, owner, 9)
+	if err != nil || got.State != apiwire.HomeRemovalOpen || !got.AskedByOwner {
+		t.Fatalf("the owner's request: %+v, %v; want it open, asked by them", got, err)
+	}
+
+	// ASKED AGAIN, the open removal as it is, its home not looked for again.
+	asked := targeted
+
+	again, err := edge.RequestHomeRemoval(ctx, owner, 9)
+	if err != nil || again.ID != got.ID || targeted != asked {
+		t.Fatalf("asked again: %+v, %v (looked for %d times more); want the same removal, nothing looked for",
+			again, err, targeted-asked)
+	}
+
+	// NOTHING IS CARRIED OUT BY THE REQUEST: the edge holds the ledger and its resolver alone, no EFS client
+	// and no emptier, so what it did is what the ledger records.
+	if r := removalOf(t, f.a, 10, got.ID); !r.Open || r.Run != "" || r.AttemptedUntil != "" ||
+		r.Target != targetA || r.Place != removalPlace {
+		t.Fatalf("the owner's removal reads %+v; want it open, bound to %s, never claimed", r, targetA)
+	}
+
+	// THE OPERATOR CARRIES IT OUT, later, its access point proved the owner's one first.
+	f.clock.advance(time.Minute)
+
+	done, err := f.remove(t)
+	if err != nil || done.ID != got.ID || done.Open || f.homes.asked != 1 {
+		t.Fatalf("the operator's command: %+v, %v (the owner's access point asked of EFS %d times); want the "+
+			"owner's removal done, its access point asked once", done, err, f.homes.asked)
+	}
+
+	// ASKED AGAIN BEFORE A NEW HOME IS GIVEN: the ledger still records the access point the removal deleted,
+	// and no removal is bound to it again.
+	if _, err := edge.RequestHomeRemoval(ctx, owner, 9); !isRefusal(err, http.StatusConflict) ||
+		!errors.Is(err, refuseHomeRemovedAlready) || strings.Contains(err.Error(), targetA) {
+		t.Fatalf("a request after the removal was carried out: %v; want 409 in its own words, naming no access "+
+			"point", err)
+	}
+
+	if _, open, err := f.a.OpenHomeRemoval(ctx, 9, 10); err != nil || open {
+		t.Fatalf("a request after the removal was carried out opened one (%t, %v)", open, err)
+	}
+
+	events, err := f.a.HomeRemovalEvents(ctx, 9, 10, 10)
+	if err != nil || len(events) != 2 || events[1].Kind != alloc.HomeRemovalRequested || !events[1].Actor.Owner ||
+		events[1].Actor.ID != 10 || events[0].Kind != alloc.HomeRemovalCarriedOut || events[0].Actor.Owner ||
+		events[0].Actor.Name != "operator ana" {
+		t.Fatalf("the trail reads %+v, %v; want requested by the owner, then carried out by the operator", events,
+			err)
+	}
+
+	read, found, err := edge.HomeRemovalOf(ctx, owner, 9)
+	if err != nil || !found || read.State != apiwire.HomeRemovalRemoved {
+		t.Fatalf("the owner reads %+v (%t, %v); want it removed", read, found, err)
+	}
+}
+
+// isRefusal is whether err is a refusal of status.
+func isRefusal(err error, status int) bool {
+	r, ok := errors.AsType[*api.Refusal](err)
+
+	return ok && r.Status == status
+}
+
+// AN OWNER'S REQUEST IS CARRIED OUT ONLY THROUGH THEIR ONE ACCESS POINT (#1465): it bound the one the
+// ledger records, never asked of EFS, so the operator's run asks EFS first, as an operator's admission
+// does, and touches nothing where the owner's access point is another, or could not be told.
+func TestAnOwnersRequestIsCarriedOutOnlyThroughTheirOneAccessPoint(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		set     func(h *runHomes)
+		refused bool
+	}{
+		"another access point": {func(h *runHomes) { h.target = targetB }, true},
+		"could not be told":    {func(h *runHomes) { h.targetErr = errors.New("the listing was cut short") }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newRunFixture(t)
+
+			r, err := f.ownerRequest(t)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			tc.set(f.homes)
+
+			got, err := f.remove(t)
+			if err == nil || errors.Is(err, alloc.ErrHomeRemovalRefused) != tc.refused || got.ID != r.ID ||
+				!slices.Equal(f.homes.owners, []agentauth.Owner{{Org: 9, User: 10}}) {
+				t.Fatalf("remove: %+v, %v (asked for %v); want it refused %t, owner 9/10 asked once", got, err,
+					f.homes.owners, tc.refused)
+			}
+
+			if len(f.homes.authorized) != 0 || len(f.homes.readied) != 0 || len(f.emptier.asks) != 0 ||
+				len(f.homes.deleted) != 0 {
+				t.Errorf("tagged %v, readied %v, %d asks, deleted %v; want nothing", f.homes.authorized,
+					f.homes.readied, len(f.emptier.asks), f.homes.deleted)
+			}
+
+			if now := removalOf(t, f.a, 10, r.ID); !now.Open || now.Run != "" || now.Target != targetA {
+				t.Errorf("the removal reads %+v; want it open, unclaimed, still bound to %s", now, targetA)
+			}
+		})
+	}
+}
+
+// AN OPERATOR WHO NAMES A REMOVAL CARRIES ON THAT ONE OR NOTHING (#1465): an owner's request a listing showed,
+// closed since, is never followed by another removal of their home, which may since be a new one.
+func TestARemovalNamedIsCarriedOnOrNothingIs(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	listed, err := f.ownerRequest(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.a.AbandonHomeRemoval(ctx, listed.ID, "operator bo"); err != nil {
+		t.Fatal(err)
+	}
+
+	named := f.run()
+	named.expect = listed.ID
+
+	if got, err := named.remove(ctx, 9, 10, "operator ana"); !errors.Is(err, alloc.ErrHomeRemovalRefused) ||
+		got.ID != "" || !strings.Contains(err.Error(), "the owner has no open removal") {
+		t.Fatalf("remove of a closed removal: %+v, %v; want it refused, saying nothing is open, none begun", got, err)
+	}
+
+	if _, open, err := f.a.OpenHomeRemoval(ctx, 9, 10); err != nil || open || f.homes.asked != 0 {
+		t.Fatalf("a closed removal named began one (%t, %v), its owner's access point asked %d times", open, err,
+			f.homes.asked)
+	}
+
+	// ANOTHER OPEN IN ITS PLACE: refused, that one untouched; and asked by no one the trail can name, refused
+	// before its run claims it.
+	other, err := f.ownerRequest(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := named.remove(ctx, 9, 10, "operator ana"); !errors.Is(err, alloc.ErrHomeRemovalRefused) ||
+		!strings.Contains(err.Error(), other.ID) {
+		t.Fatalf("remove naming %s while %s is open: %v; want it refused, naming the open one", listed.ID, other.ID,
+			err)
+	}
+
+	named.expect = other.ID
+
+	for _, by := range []string{"", "operator \xff"} {
+		if _, err := named.remove(ctx, 9, 10, by); !errors.Is(err, alloc.ErrHomeRemovalRefused) {
+			t.Fatalf("remove by %q: %v; want it refused", by, err)
+		}
+	}
+
+	if r := removalOf(t, f.a, 10, other.ID); !r.Open || r.Run != "" || len(f.homes.authorized) != 0 ||
+		len(f.emptier.asks) != 0 || len(f.homes.deleted) != 0 {
+		t.Fatalf("the open removal reads %+v, tagged %v, %d asks, deleted %v; want it open and untouched", r,
+			f.homes.authorized, len(f.emptier.asks), f.homes.deleted)
+	}
+
+	// THE ONE NAMED, OPEN: carried out.
+
+	if got, err := named.remove(ctx, 9, 10, "operator ana"); err != nil || got.ID != other.ID || got.Open {
+		t.Fatalf("remove of the open removal named: %+v, %v; want it done", got, err)
+	}
+}
+
+// AN OWNER READS THE REMOVAL WHOSE MOVE CAME LAST (#1465): by the trail's sequence, never by when each was
+// asked, which a clock stepped back between them orders the other way.
+func TestAnOwnerReadsTheRemovalWhoseMoveCameLast(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	cfg := &config.Config{Server: &config.ServerConfig{Workspaces: &config.WorkspacesConfig{
+		Homes: &config.HomesConfig{Backend: config.HomesEFS, EFS: &config.EFSHomesConfig{Region: "us-west-2",
+			FileSystemID: "fs-0123456789abcdef0"}}}}}
+	edge := &edgeWorkspaces{a: f.a, now: f.clock.now, homeTarget: ownerHomeTarget(cfg)}
+	owner := api.WorkspaceOwner{Login: "octocat", ID: 10}
+
+	if _, err := f.a.EFSHomeUID(ctx, 9, 10, alloc.EFSUIDRequest{Range: config.UIDRange{First: 1000000000,
+		Last: 1000000010}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A REMOVAL CARRIED OUT, a new access point given, then, the clock stepped back a minute, another asked
+	// and declined.
+	for i, ap := range []string{targetA, targetB} {
+		f.clock.advance(time.Duration(1-2*i) * time.Minute)
+
+		if err := f.a.RecordEFSHomeAccessPoint(ctx, "fs-0123456789abcdef0", 9, 10, alloc.EFSHomeAccessPoint{ID: ap,
+			ARN: "arn:aws:elasticfilesystem:us-west-2:123456789012:access-point/" + ap}); err != nil {
+			t.Fatal(err)
+		}
+
+		r, err := edge.RequestHomeRemoval(ctx, owner, 9)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if i == 0 {
+			err = f.a.FinishHomeRemoval(ctx, r.ID, "operator ana", "removed")
+		} else {
+			err = f.a.AbandonHomeRemoval(ctx, r.ID, "operator bo")
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	read, found, err := edge.HomeRemovalOf(ctx, owner, 9)
+	if err != nil || !found || read.State != apiwire.HomeRemovalAbandoned {
+		t.Fatalf("the owner reads %+v (%t, %v); want the declined one, whose move came last", read, found, err)
+	}
+}
+
+// ownerRequest is owner 9/10's own request for their home's removal, through targetA, recorded as their
+// access point first, as a start records it.
+func (f *runFixture) ownerRequest(t *testing.T) (alloc.HomeRemoval, error) {
+	t.Helper()
+
+	if err := f.a.RecordEFSHomeAccessPoint(t.Context(), "fs-0123456789abcdef0", 9, 10, alloc.EFSHomeAccessPoint{
+		ID: targetA, ARN: "arn:aws:elasticfilesystem:us-west-2:123456789012:access-point/" + targetA}); err != nil {
+		t.Fatal(err)
+	}
+
+	return f.a.RequestHomeRemoval(t.Context(), 9, 10, config.HomesEFS, removalPlace, "fs-0123456789abcdef0")
+}
+
+// AN OWNER'S REQUEST THAT COULD NOT BE READ IS ANSWERED SO (#1465): 503, never a refusal and never the
+// ledger's own words, and nothing opened.
+func TestAnOwnersRequestThatCouldNotBeReadIsAnsweredSo(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	cfg := &config.Config{Server: &config.ServerConfig{Workspaces: &config.WorkspacesConfig{
+		Homes: &config.HomesConfig{Backend: config.HomesEFS, EFS: &config.EFSHomesConfig{Region: "us-west-2",
+			FileSystemID: "fs-0123456789abcdef0"}}}}}
+	edge := &edgeWorkspaces{a: f.a, now: f.clock.now, homeTarget: ownerHomeTarget(cfg)}
+	owner := api.WorkspaceOwner{Login: "octocat", ID: 10}
+
+	if _, err := f.a.EFSHomeUID(ctx, 9, 10, alloc.EFSUIDRequest{Range: config.UIDRange{First: 1000000000,
+		Last: 1000000010}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE ADMISSION'S READ OF THE OWNER'S ACCESS POINT FAILS, everything the edge read before it answering.
+	if err := f.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `ALTER TABLE efs_home_access_points RENAME TO efs_home_access_points_away`)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := edge.RequestHomeRemoval(ctx, owner, 9)
+	if r, ok := errors.AsType[*api.Refusal](err); !ok || r.Status != http.StatusServiceUnavailable ||
+		strings.Contains(r.Message, "efs_home_access_points") {
+		t.Fatalf("a request whose access point could not be read: %v; want 503 in words of its own", err)
+	}
+
+	if _, open, err := f.a.OpenHomeRemoval(ctx, 9, 10); err != nil || open {
+		t.Fatalf("a request that could not be read opened a removal (%t, %v)", open, err)
+	}
+
+	// THE EDGE'S OWN READ OF AN OPEN REMOVAL FAILS.
+	if err := f.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `ALTER TABLE home_removals RENAME TO home_removals_away`)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := edge.RequestHomeRemoval(ctx, owner, 9); !isRefusal(err, http.StatusServiceUnavailable) {
+		t.Fatalf("a request whose open removal could not be read: %v; want 503", err)
 	}
 }

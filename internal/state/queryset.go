@@ -418,8 +418,15 @@ type ReadOps interface {
 	CountOwedComputeHomesOfOwner(ctx context.Context, arg ledgerdb.CountOwedComputeHomesOfOwnerParams) (int64, error)
 	ReadOpenHomeRemoval(ctx context.Context, arg ledgerdb.ReadOpenHomeRemovalParams) (ledgerdb.HomeRemoval, error)
 	ReadHomeRemoval(ctx context.Context, id string) (ledgerdb.HomeRemoval, error)
+	ListOpenHomeRemovals(ctx context.Context, rowLimit int64) ([]ledgerdb.HomeRemoval, error)
+	CountHomeEvidenceOfOwner(ctx context.Context, arg ledgerdb.CountHomeEvidenceOfOwnerParams) (int64, error)
+	ListHomeRemovalEvents(ctx context.Context, rowLimit int64) ([]ledgerdb.HomeRemovalEvent, error)
+	ListHomeRemovalEventsOfOwner(ctx context.Context, arg ledgerdb.ListHomeRemovalEventsOfOwnerParams) (
+		[]ledgerdb.HomeRemovalEvent, error)
 	ListHomeRemovalsOfOwner(ctx context.Context,
 		arg ledgerdb.ListHomeRemovalsOfOwnerParams) ([]ledgerdb.HomeRemoval, error)
+	CountRemovedHomeRemovalsOfTarget(ctx context.Context, arg ledgerdb.CountRemovedHomeRemovalsOfTargetParams) (int64,
+		error)
 	// Browser sessions' recorded hosts (migration 154, #1587).
 	ReadApplicationHostRecording(ctx context.Context, applicationID string) ([]ledgerdb.ApplicationHostRecording, error)
 	ReadBrowserSessionHostRecord(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionHostRecord, error)
@@ -926,6 +933,7 @@ type WriteOps interface {
 	MarkHomeRemovalEmptied(ctx context.Context, arg ledgerdb.MarkHomeRemovalEmptiedParams) (int64, error)
 	ClaimHomeRemovalDeleting(ctx context.Context, arg ledgerdb.ClaimHomeRemovalDeletingParams) (int64, error)
 	ClaimHomeRemovalRun(ctx context.Context, arg ledgerdb.ClaimHomeRemovalRunParams) (int64, error)
+	InsertHomeRemovalEvent(ctx context.Context, arg ledgerdb.InsertHomeRemovalEventParams) error
 	AbandonHomeRemovalHeld(ctx context.Context, arg ledgerdb.AbandonHomeRemovalHeldParams) (int64, error)
 	NoteHomeRemovalOfRun(ctx context.Context, arg ledgerdb.NoteHomeRemovalOfRunParams) (int64, error)
 	FinishHomeRemovalOfRun(ctx context.Context, arg ledgerdb.FinishHomeRemovalOfRunParams) (int64, error)

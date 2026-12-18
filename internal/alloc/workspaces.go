@@ -322,6 +322,22 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 
 		q := state.WriteQueries(tx)
 
+		// NO WORKSPACE IS MADE UNDER ITS OWNER'S HOME'S REMOVAL (#1465): one would wait for the removal, whose
+		// carrying out waits for every workspace of theirs there to be gone. Refused here, a create, a fork
+		// and a scheduled run say so as they are asked; a start's wait (workspacectl's makeStartHome) is the
+		// backstop for a create that raced the removal's admission.
+		removal, err := q.ReadOpenHomeRemoval(ctx, ledgerdb.ReadOpenHomeRemovalParams{OrgID: req.OrganisationID,
+			UserID: req.OwnerID})
+
+		switch {
+		case err == nil:
+			return fmt.Errorf("%w: the owner's home in this organisation is being removed (removal %s), and no "+
+				"workspace of theirs is made there until an operator carries it out or abandons it", ErrWorkspaceRefused,
+				removal.ID)
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("alloc: read owner %d/%d's open home removal: %w", req.OrganisationID, req.OwnerID, err)
+		}
+
 		golden, err := readGoldenTx(ctx, q, req.GoldenID)
 		if err != nil {
 			return err
