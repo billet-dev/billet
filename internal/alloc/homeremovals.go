@@ -137,10 +137,12 @@ func (r HomeRemoval) Window() (time.Time, error) {
 		return damaged("access point, which an open EFS removal is bound to and this one names none of")
 	case r.Backend == config.HomesEFS && r.Target != "" && !homeAccessPointRe.MatchString(r.Target):
 		return damaged(fmt.Sprintf("access point %q", r.Target))
-	case r.Backend == config.HomesCephFS && (r.Target != "" || r.Phase == HomeRemovalEmptied):
-		// A CEPHFS REMOVAL'S RUN MOVES IT FROM ADMITTED TO DELETING ALONE (#2274), and it names no access point.
-		return damaged(fmt.Sprintf("cephfs record, which carries an EFS removal's access point or phase %s",
-			r.Phase))
+	case r.Backend == config.HomesCephFS && r.Target != "" && !config.CephFSIncarnationValid(r.Target):
+		// A CEPHFS REMOVAL IS BOUND TO ITS HOME'S INCARNATION (#2278), or to none.
+		return damaged(fmt.Sprintf("incarnation %q", r.Target))
+	case r.Backend == config.HomesCephFS && r.Phase == HomeRemovalEmptied:
+		// A CEPHFS REMOVAL'S RUN MOVES IT FROM ADMITTED TO DELETING ALONE (#2274).
+		return damaged("cephfs record, which carries an EFS removal's phase emptied")
 	case r.Backend != config.HomesEFS && r.Backend != config.HomesCephFS:
 		return damaged(fmt.Sprintf("backend %q", r.Backend))
 	case r.AttemptedUntil == "":
@@ -455,8 +457,10 @@ func (a *Allocator) BeginHomeRemovalAs(ctx context.Context, org, user int64, bac
 // operator's is and nothing more, by their GitHub user id. An EFS home's is bound to the access point the
 // ledger records for them on fileSystem, read in the transaction that admits it, so a record replaced
 // meanwhile is never bound; one with none recorded is ErrNoAccessPointRecorded. A CephFS home's names no
-// file system. An open removal is answered as it is.
-func (a *Allocator) RequestHomeRemoval(ctx context.Context, org, user int64, backend, place, fileSystem string,
+// file system, and is bound to incarnation, its home's as the control plane read it from the cluster before
+// it asked, or "" for a home read absent (#2278). An open removal is answered as it is.
+func (a *Allocator) RequestHomeRemoval(ctx context.Context, org, user int64, backend, place, fileSystem,
+	incarnation string,
 ) (HomeRemoval, error) {
 	switch {
 	case backend == config.HomesEFS && strings.TrimSpace(fileSystem) == "":
@@ -465,7 +469,7 @@ func (a *Allocator) RequestHomeRemoval(ctx context.Context, org, user int64, bac
 		return HomeRemoval{}, fmt.Errorf("%w: only an EFS home's request names a file system", ErrHomeRemovalRefused)
 	}
 
-	return a.beginHomeRemoval(ctx, "", org, user, backend, place, "", OwnerActor(user), fileSystem)
+	return a.beginHomeRemoval(ctx, "", org, user, backend, place, incarnation, OwnerActor(user), fileSystem)
 }
 
 // ErrNoAccessPointRecorded is an owner's request for an EFS home the ledger records no access point of
@@ -502,7 +506,7 @@ func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, us
 	switch {
 	case actor.Owner && actor.ID != user:
 		return HomeRemoval{}, fmt.Errorf("%w: an owner asks for their own home's removal alone", ErrHomeRemovalRefused)
-	case actor.Owner && target != "":
+	case actor.Owner && backend == config.HomesEFS && target != "":
 		return HomeRemoval{}, fmt.Errorf("%w: an owner's request is bound where it is admitted, never by its asker",
 			ErrHomeRemovalRefused)
 	case !actor.Owner && fileSystem != "":
@@ -512,8 +516,9 @@ func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, us
 	by := actor.String()
 
 	switch {
-	case backend == config.HomesCephFS && target != "":
-		return HomeRemoval{}, fmt.Errorf("%w: a CephFS home's removal names no access point", ErrHomeRemovalRefused)
+	case backend == config.HomesCephFS && target != "" && !config.CephFSIncarnationValid(target):
+		return HomeRemoval{}, fmt.Errorf("%w: a CephFS home's removal is bound to its home's incarnation, by the "+
+			"uuid its subvolume's path ends with", ErrHomeRemovalRefused)
 	case backend == config.HomesEFS && target != "" && !homeAccessPointRe.MatchString(target):
 		return HomeRemoval{}, fmt.Errorf("%w: an EFS home's removal names its access point by its id",
 			ErrHomeRemovalRefused)
@@ -589,6 +594,14 @@ func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, us
 		}
 
 		switch {
+		case resume && backend == config.HomesCephFS && open.Backend == backend && open.Place == place &&
+			target != "" && open.Target != target:
+			// A CEPHFS HOME THERE NOW IS ANOTHER INCARNATION THAN THE ONE ADMITTED (#2278), or one a removal bound
+			// to none cannot say is the one it was asked for: a home given since, never removed. One absent now
+			// resumes, and its run proves it gone.
+			return fmt.Errorf("%w: removal %s of this owner's home is bound to incarnation %q, and their home now "+
+				"is %q; abandon it to begin another", ErrHomeRemovalRefused, open.ID, open.Target, target)
+		case resume && backend == config.HomesCephFS && open.Backend == backend && open.Place == place:
 		case resume && open.Backend == backend && open.Place == place && open.Target != target:
 			// BOUND FOR GOOD: a removal never acts on another access point than the one it was
 			// admitted for, and one found now is not it.
@@ -871,7 +884,7 @@ func (a *Allocator) ClaimHomeRemovalRun(ctx context.Context, id, target, run str
 		case r.State != "removing":
 			return fmt.Errorf("%w: home removal %s is not open", ErrHomeRemovalRefused, id)
 		case r.Target != target:
-			return fmt.Errorf("%w: home removal %s is bound to access point %s", ErrHomeRemovalRefused, id, r.Target)
+			return fmt.Errorf("%w: home removal %s is bound to %q, not %q", ErrHomeRemovalRefused, id, r.Target, target)
 		default:
 			return fmt.Errorf("%w: another run of removal %s may still be running until %s; run this again after",
 				ErrHomeRemovalRefused, id, r.AttemptedUntil)
@@ -915,14 +928,15 @@ func (a *Allocator) ClaimHomeRemovalDeleting(ctx context.Context, id, target, ru
 // ClaimCephFSHomeRemovalDeleting records that run is about to ask the cluster to remove open CephFS removal
 // id's subvolume, its window extended to until (#2274): only while run holds it, admitted or already deleting,
 // and its window not yet passed, so a run that lost its claim, or waited past it, asks nothing.
-func (a *Allocator) ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, run string, until time.Time) error {
+func (a *Allocator) ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, target, run string, until time.Time,
+) error {
 	if err := refuseAbandonStep(id, run); err != nil {
 		return err
 	}
 
 	return a.homeRemovalStep(ctx, id, until, func(q state.WriteOps, now string) (int64, error) {
-		return q.ClaimCephFSHomeRemovalDeleting(ctx, ledgerdb.ClaimCephFSHomeRemovalDeletingParams{ID: id, Run: run,
-			AttemptedUntil: ts(until), Now: now})
+		return q.ClaimCephFSHomeRemovalDeleting(ctx, ledgerdb.ClaimCephFSHomeRemovalDeletingParams{ID: id,
+			Target: target, Run: run, AttemptedUntil: ts(until), Now: now})
 	})
 }
 

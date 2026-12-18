@@ -145,7 +145,7 @@ func TestARemovalNamedOnTheCommandLineIsCarriedOnOrNothingIs(t *testing.T) {
 	var r alloc.HomeRemoval
 	if err == nil {
 		r, err = a.RequestHomeRemoval(t.Context(), 9, 7, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0",
-			"fs-0123456789abcdef0")
+			"fs-0123456789abcdef0", "")
 	}
 
 	if err == nil {

@@ -2,10 +2,14 @@ package ceph
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
+	"strings"
 
 	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // ErrRemovalUnavailable is a provisioning identity whose caps do not include `fs subvolume
@@ -49,22 +53,103 @@ func (h *Homes) RemovalAvailable(ctx context.Context) error {
 	}
 }
 
-// Remove removes owner's home: its subvolume and its files. Nil only on proof the subvolume
-// is gone (subvolumeAbsent): a home already gone is removed, an identity without the cap is
-// ErrRemovalUnavailable, and anything else is could-not-tell, after which the home may or may
-// not be there.
+// ErrHomeGivenSince is a removal bound to one incarnation of a home whose subvolume answers another: a home
+// made since under the same name, which the removal was never asked for (#2278). Nothing is removed.
+var ErrHomeGivenSince = errors.New("ceph: the home's subvolume is another incarnation than the one its removal " +
+	"was admitted for, so it is a home given since, and nothing was removed")
+
+// ErrRemovalUnbound is a removal that names no incarnation, of a home that is there: admitted before
+// incarnations were recorded, or when the home was absent, so nothing says the home there now is the one it was
+// asked for, and nothing is removed. An operator abandons it and asks again (#2278).
+var ErrRemovalUnbound = errors.New("ceph: the removal names no incarnation of the home, and a home is there, so " +
+	"nothing says it is the one the removal was asked for, and nothing was removed")
+
+// Incarnation is owner's home's incarnation (#2278): the uuid `fs subvolume info` ends its path with, which a
+// subvolume made again under the same name does not keep, or "" on proof the home is absent
+// (subvolumeAbsent). Anything else is could-not-tell. Nothing about the home is changed.
+func (h *Homes) Incarnation(ctx context.Context, owner agentauth.Owner) (string, error) {
+	if err := owner.Validate(); err != nil {
+		return "", err
+	}
+
+	return h.incarnation(ctx, h.Name(owner))
+}
+
+// incarnation is name's incarnation, or "" on proof it is absent.
+func (h *Homes) incarnation(ctx context.Context, name string) (string, error) {
+	// THE GROUP FIRST, so an ENOENT below is the subvolume's, never a group gone.
+	if _, err := h.cmd(ctx, "fs", "subvolumegroup", "getpath", h.cfg.FS, h.cfg.Group); err != nil {
+		return "", fmt.Errorf("ceph: could not tell which home %s is, since the group %s in %s could not be read: %w",
+			name, h.cfg.Group, h.cfg.FS, err)
+	}
+
+	out, err := h.cmd(ctx, "fs", "subvolume", "info", h.cfg.FS, name, "--group_name", h.cfg.Group)
+
+	switch {
+	case exitedWith(err, exitENOENT):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("ceph: could not tell which home %s is: %w", name, err)
+	}
+
+	// ITS PATH ALONE, read strictly: a removal is held to the incarnation it names, never to what else a home's
+	// info says, which a start converges.
+	var info struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(out, &info); err != nil {
+		return "", fmt.Errorf("ceph: the home %s's info is not what `fs subvolume info` prints", name)
+	}
+
+	prefix := "/volumes/" + h.cfg.Group + "/" + name + "/"
+	incarnation, under := strings.CutPrefix(info.Path, prefix)
+
+	if !under || path.Clean(info.Path) != info.Path || !config.CephFSIncarnationValid(incarnation) {
+		return "", fmt.Errorf("ceph: the home %s's path is not its group's, its name's and one incarnation's", name)
+	}
+
+	return incarnation, nil
+}
+
+// Remove removes owner's home of incarnation, its subvolume and its files, and nil only on proof the subvolume
+// is gone (subvolumeAbsent). The cluster is asked to remove it only while it answers that incarnation: one
+// answering another is ErrHomeGivenSince, and nothing is removed; for an incarnation of "" (a removal admitted
+// before incarnations were recorded, or of a home absent when it was admitted) it is asked nothing, and only
+// the home's absence is proved. A home already gone is removed, an identity without the cap is
+// ErrRemovalUnavailable, and anything else is could-not-tell, after which the home may or may not be there.
+//
+// BETWEEN THE READ AND THE ASK, nothing makes a home under the name: a start records the key it would be given
+// before it makes the home, and none is recorded while a removal is open (alloc.RecordComputeHome), nor a
+// removal admitted while one is owed. `rm` itself names no incarnation.
 //
 // A KEY STILL AUTHORIZED IS THE CALLER'S TO REFUSE (alloc.BeginHomeRemoval refuses while any
 // is owed): `rm` succeeds beside one and leaves its entity, which Revoke can no longer remove,
 // since the subvolume it would deauthorize is gone (measured on 20.2.3, 2026-12-13).
-func (h *Homes) Remove(ctx context.Context, owner agentauth.Owner) error {
+func (h *Homes) Remove(ctx context.Context, owner agentauth.Owner, incarnation string) error {
 	if err := owner.Validate(); err != nil {
 		return err
 	}
 
+	if incarnation != "" && !config.CephFSIncarnationValid(incarnation) {
+		return fmt.Errorf("ceph: %q is no home's incarnation, so nothing was asked", incarnation)
+	}
+
 	name := h.Name(owner)
 
-	_, err := h.cmd(ctx, "fs", "subvolume", "rm", h.cfg.FS, name, "--group_name", h.cfg.Group)
+	found, err := h.incarnation(ctx, name)
+
+	switch {
+	case err != nil:
+		return err
+	case found == "":
+		return nil
+	case incarnation == "":
+		return fmt.Errorf("%w: the home %s is there", ErrRemovalUnbound, name)
+	case found != incarnation:
+		return fmt.Errorf("%w: the home %s is %s now", ErrHomeGivenSince, name, found)
+	}
+
+	_, err = h.cmd(ctx, "fs", "subvolume", "rm", h.cfg.FS, name, "--group_name", h.cfg.Group)
 
 	switch {
 	case err == nil, exitedWith(err, exitENOENT):

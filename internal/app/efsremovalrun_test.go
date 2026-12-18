@@ -1446,7 +1446,7 @@ func TestAnOwnersRequestRecordsTheirIntentAndAnOperatorCarriesItOut(t *testing.T
 
 	resolve := ownerHomeTarget(cfg)
 	edge := &edgeWorkspaces{a: f.a, now: f.clock.now,
-		homeTarget: func(ctx context.Context, o agentauth.Owner) (string, string, string, error) {
+		homeTarget: func(ctx context.Context, o agentauth.Owner) (string, string, string, string, error) {
 			targeted++
 
 			return resolve(ctx, o)
@@ -1711,7 +1711,7 @@ func (f *runFixture) ownerRequest(t *testing.T) (alloc.HomeRemoval, error) {
 		t.Fatal(err)
 	}
 
-	return f.a.RequestHomeRemoval(t.Context(), 9, 10, config.HomesEFS, removalPlace, "fs-0123456789abcdef0")
+	return f.a.RequestHomeRemoval(t.Context(), 9, 10, config.HomesEFS, removalPlace, "fs-0123456789abcdef0", "")
 }
 
 // AN OWNER'S REQUEST THAT COULD NOT BE READ IS ANSWERED SO (#1465): 503, never a refusal and never the

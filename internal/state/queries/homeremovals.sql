@@ -177,9 +177,9 @@ SELECT CAST(COUNT(*) AS BIGINT)
 -- Records that run is about to ask the cluster to remove an open CephFS removal's subvolume, and that the
 -- removal may run until until, which another run and an abandonment wait out (#2274); asked before every
 -- removal, so one abandoned or overtaken since is never asked again. Only an open CephFS row, admitted or
--- already deleting, bound to no access point, that run holds with its window not yet passed, moves.
+-- already deleting, bound to that incarnation (#2278), that run holds with its window not yet passed, moves.
 UPDATE home_removals
    SET phase = 'deleting',
        attempted_until = CASE WHEN attempted_until > @attempted_until THEN attempted_until ELSE @attempted_until END
- WHERE id = @id AND state = 'removing' AND backend = 'cephfs' AND phase IN ('admitted', 'deleting') AND target = ''
-   AND run = @run AND run <> '' AND attempted_until > @now;
+ WHERE id = @id AND state = 'removing' AND backend = 'cephfs' AND phase IN ('admitted', 'deleting')
+   AND target = @target AND run = @run AND run <> '' AND attempted_until > @now;

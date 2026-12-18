@@ -786,12 +786,12 @@ func TestEveryMoveOfARemovalIsKeptInItsTrail(t *testing.T) {
 
 	// AN OWNER BY A POSITIVE ID, never for an EFS removal of nothing, which is done as it is admitted and only an
 	// operator's admission may be, and never naming no file system.
-	if _, err := a.RequestHomeRemoval(ctx, 96, 0, config.HomesEFS, efsPlace, fileSystem); !errors.Is(err,
+	if _, err := a.RequestHomeRemoval(ctx, 96, 0, config.HomesEFS, efsPlace, fileSystem, ""); !errors.Is(err,
 		ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "by their GitHub user id alone") {
 		t.Errorf("a request by owner 0 answered %v; want it refused, naming the owner's id", err)
 	}
 
-	if _, err := a.RequestHomeRemoval(ctx, 96, 1, config.HomesEFS, efsPlace, fileSystem); !errors.Is(err,
+	if _, err := a.RequestHomeRemoval(ctx, 96, 1, config.HomesEFS, efsPlace, fileSystem, ""); !errors.Is(err,
 		ErrNoAccessPointRecorded) {
 		t.Errorf("an owner's request with no access point recorded answered %v; want ErrNoAccessPointRecorded", err)
 	}
@@ -804,7 +804,7 @@ func TestEveryMoveOfARemovalIsKeptInItsTrail(t *testing.T) {
 		t.Errorf("owner 2 asking for owner 1's home answered %v; want it refused", err)
 	}
 
-	if _, err := a.RequestHomeRemoval(ctx, 96, 1, config.HomesEFS, efsPlace, ""); !errors.Is(err,
+	if _, err := a.RequestHomeRemoval(ctx, 96, 1, config.HomesEFS, efsPlace, "", ""); !errors.Is(err,
 		ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "names its file system") {
 		t.Errorf("an owner's EFS request naming no file system answered %v; want it refused, saying so", err)
 	}
@@ -819,12 +819,12 @@ func TestEveryMoveOfARemovalIsKeptInItsTrail(t *testing.T) {
 	}
 
 	// THE OWNER ASKS, bound to the access point recorded for them, and the operator abandons it.
-	asked, err := a.RequestHomeRemoval(ctx, 96, 1, config.HomesEFS, efsPlace, fileSystem)
+	asked, err := a.RequestHomeRemoval(ctx, 96, 1, config.HomesEFS, efsPlace, fileSystem, "")
 	if err != nil || asked.RequestedBy != "owner github:1" || asked.Target != target {
 		t.Fatalf("an owner's request: %+v, %v; want it asked by them, bound to %s", asked, err, target)
 	}
 
-	again, err := a.RequestHomeRemoval(ctx, 96, 1, config.HomesEFS, efsPlace, fileSystem)
+	again, err := a.RequestHomeRemoval(ctx, 96, 1, config.HomesEFS, efsPlace, fileSystem, "")
 	if err != nil || again.ID != asked.ID {
 		t.Fatalf("the owner asking again: %+v, %v; want the same removal", again, err)
 	}
@@ -937,7 +937,7 @@ func TestNoWorkspaceIsMadeUnderItsOwnersHomesRemoval(t *testing.T) {
 	ctx := t.Context()
 
 	// createWorkspace's owner, 9919/583231, asks for their own home's removal.
-	r, err := a.RequestHomeRemoval(ctx, 9919, 583231, config.HomesCephFS, testPlace, "")
+	r, err := a.RequestHomeRemoval(ctx, 9919, 583231, config.HomesCephFS, testPlace, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1007,7 +1007,7 @@ func TestAnOwnerIsAnsweredTheOpenRemovalAsItIs(t *testing.T) {
 	}
 
 	got, err := a.RequestHomeRemoval(ctx, 41, 42, config.HomesEFS, "efs us-east-1 fs-0fedcba9876543210",
-		"fs-0fedcba9876543210")
+		"fs-0fedcba9876543210", "")
 	if err != nil || got.ID != opened.ID || got.Target != opened.Target || got.Place != opened.Place {
 		t.Fatalf("the owner asking meanwhile was answered %+v, %v; want removal %s as it is", got, err, opened.ID)
 	}
@@ -1032,7 +1032,7 @@ func TestARemovalNamedIsResumedOrNothingIs(t *testing.T) {
 		t.Fatalf("a refused resume opened a removal (%t, %v)", open, err)
 	}
 
-	r, err := a.RequestHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "")
+	r, err := a.RequestHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1111,7 +1111,7 @@ func TestAnUnreadableOpenRemovalIsCouldNotTell(t *testing.T) {
 	}
 
 	_, err := a.RequestHomeRemoval(ctx, 41, 42, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0",
-		"fs-0123456789abcdef0")
+		"fs-0123456789abcdef0", "")
 	if err == nil || errors.Is(err, ErrHomeRemovalRefused) {
 		t.Fatalf("a request whose open removal could not be read answered %v; want could-not-tell, no refusal", err)
 	}
@@ -1151,7 +1151,7 @@ func TestAnOwnersRequestBindsTheAccessPointRecordedWhereItIsAdmitted(t *testing.
 
 	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		go func() {
-			r, err := a.RequestHomeRemoval(ctx, 41, 42, config.HomesEFS, "efs us-west-2 "+fileSystem, fileSystem)
+			r, err := a.RequestHomeRemoval(ctx, 41, 42, config.HomesEFS, "efs us-west-2 "+fileSystem, fileSystem, "")
 			done <- answer{r, err}
 		}()
 
@@ -1539,7 +1539,7 @@ func TestAnAbandonsClaimCarriesNothingOut(t *testing.T) {
 	}
 
 	if err == nil {
-		err = a.ClaimCephFSHomeRemovalDeleting(ctx, r.ID, "run1", at.Add(2*time.Minute))
+		err = a.ClaimCephFSHomeRemovalDeleting(ctx, r.ID, r.Target, "run1", at.Add(2*time.Minute))
 	}
 
 	if err != nil {
@@ -1572,7 +1572,7 @@ func TestAnAbandonsClaimCarriesNothingOut(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := a.ClaimCephFSHomeRemovalDeleting(ctx, r.ID, abandon, at.Add(10*time.Minute)); !errors.Is(err,
+	if err := a.ClaimCephFSHomeRemovalDeleting(ctx, r.ID, r.Target, abandon, at.Add(10*time.Minute)); !errors.Is(err,
 		ErrHomeRemovalRefused) {
 		t.Errorf("an abandon's delete step answered %v; want it refused", err)
 	}
@@ -1712,5 +1712,104 @@ func TestARunEmptiesNoDamagedRecord(t *testing.T) {
 
 	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || got.Phase != HomeRemovalAdmitted {
 		t.Errorf("the damaged record reads %+v, %v; want it admitted still", got, err)
+	}
+}
+
+// A CEPHFS REMOVAL IS BOUND TO ITS HOME'S INCARNATION (#2278): admitted for one spelled as `fs subvolume info`
+// spells it, or for none; resumed while the home there now is that one, or absent, and refused, changing nothing,
+// while it is another, or there for a removal bound to none; and its delete claimed only for that incarnation.
+func TestACephFSRemovalIsBoundToItsIncarnation(t *testing.T) {
+	const (
+		first = "630acf60-1373-4b66-97ea-36306f84bb09"
+		since = "0f7c3d1e-8a2b-4c5d-9e6f-a1b2c3d4e5f6"
+	)
+
+	a, _ := newWorkspaceAllocator(t)
+	ctx := t.Context()
+
+	for _, bad := range []string{"fsap-0123456789abcdef0", "630ACF60-1373-4B66-97EA-36306F84BB09", first + "/x",
+		" " + first} {
+		if _, err := a.BeginHomeRemoval(ctx, 61, 1, config.HomesCephFS, testPlace, bad, "operator ana"); !errors.Is(err,
+			ErrHomeRemovalRefused) {
+			t.Errorf("a removal bound to %q answered %v; want it refused", bad, err)
+		}
+	}
+
+	r, err := a.BeginHomeRemoval(ctx, 61, 1, config.HomesCephFS, testPlace, first, "operator ana")
+	if err != nil || r.Target != first {
+		t.Fatalf("a removal bound to %s: %+v, %v", first, r, err)
+	}
+
+	if _, err := r.Window(); err != nil {
+		t.Fatalf("a removal bound to an incarnation reads damaged: %v", err)
+	}
+
+	// ANOTHER INCARNATION THERE NOW IS A HOME GIVEN SINCE: refused, the removal as it was.
+	if _, err := a.ResumeHomeRemoval(ctx, r.ID, 61, 1, config.HomesCephFS, testPlace, since,
+		"operator ana"); !errors.Is(err, ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "abandon") {
+		t.Errorf("a resume finding another incarnation answered %v; want it refused, saying to abandon it", err)
+	}
+
+	for _, now := range []string{first, ""} {
+		got, err := a.ResumeHomeRemoval(ctx, r.ID, 61, 1, config.HomesCephFS, testPlace, now, "operator ana")
+		if err != nil || got.ID != r.ID || got.Target != first {
+			t.Errorf("a resume finding %q: %+v, %v; want the removal bound to %s", now, got, err, first)
+		}
+	}
+
+	// ITS DELETE, CLAIMED ONLY FOR ITS OWN INCARNATION.
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, first, "run1", time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, other := range []string{since, ""} {
+		if err := a.ClaimCephFSHomeRemovalDeleting(ctx, r.ID, other, "run1", time.Now().Add(2*time.Hour)); !errors.Is(
+			err, ErrHomeRemovalRefused) {
+			t.Errorf("a delete claimed for %q answered %v; want it refused", other, err)
+		}
+	}
+
+	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || got.Phase != HomeRemovalAdmitted {
+		t.Errorf("after deletes claimed for other incarnations the removal reads %+v, %v; want it admitted", got, err)
+	}
+
+	if err := a.ClaimCephFSHomeRemovalDeleting(ctx, r.ID, first, "run1", time.Now().Add(2*time.Hour)); err != nil {
+		t.Errorf("its own delete: %v", err)
+	}
+
+	// A REMOVAL BOUND TO NONE IS RESUMED AGAINST A HOME THERE NO MORE THAN ONE BOUND TO ANOTHER.
+	legacy, err := a.BeginHomeRemoval(ctx, 61, 2, config.HomesCephFS, testPlace, "", "operator ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.ResumeHomeRemoval(ctx, legacy.ID, 61, 2, config.HomesCephFS, testPlace, since,
+		"operator ana"); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Errorf("a removal bound to none, resumed against a home there, answered %v; want it refused", err)
+	}
+
+	if got, err := a.ResumeHomeRemoval(ctx, legacy.ID, 61, 2, config.HomesCephFS, testPlace, "",
+		"operator ana"); err != nil || got.ID != legacy.ID {
+		t.Errorf("a removal bound to none, resumed against a home absent: %+v, %v", got, err)
+	}
+
+	// AN OWNER'S REQUEST IS BOUND TO THE INCARNATION THE CONTROL PLANE READ, and only a CephFS home's names one.
+	asked, err := a.RequestHomeRemoval(ctx, 61, 3, config.HomesCephFS, testPlace, "", first)
+	if err != nil || asked.Target != first {
+		t.Errorf("an owner's request bound to %s: %+v, %v", first, asked, err)
+	}
+
+	if _, err := a.RequestHomeRemoval(ctx, 61, 4, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0",
+		"fs-0123456789abcdef0", first); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Errorf("an EFS request naming an incarnation answered %v; want it refused", err)
+	}
+
+	// THE RECORD CHECK HOLDS A CEPHFS TARGET TO AN INCARNATION'S SPELLING.
+	for _, bad := range []string{"fsap-0123456789abcdef0", first + "x"} {
+		damaged := HomeRemoval{ID: "r1", Open: true, Backend: config.HomesCephFS, Target: bad,
+			Phase: HomeRemovalAdmitted}
+		if _, err := admittedAs(damaged).Window(); !errors.Is(err, ErrHomeRemovalDamaged) {
+			t.Errorf("a CephFS removal bound to %q reads %v; want it damaged", bad, err)
+		}
 	}
 }

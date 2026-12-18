@@ -48,7 +48,12 @@ type homesFake struct {
 	removed map[string]bool
 	// answer overrides a command's answer by its joined words after --format json.
 	answer map[string]reply
+	// incarnation ends every subvolume's info path: the uuid a home is made again under another of.
+	incarnation string
 }
+
+// homeIncarnation is the incarnation a fake's subvolumes answer until a test gives them another.
+const homeIncarnation = "630acf60-1373-4b66-97ea-36306f84bb09"
 
 // reply is one command's answer: its output, or its failure.
 type reply struct {
@@ -58,13 +63,14 @@ type reply struct {
 
 func newHomesFake() *homesFake {
 	return &homesFake{
-		namespace: "fsvolumens__billet_NAME",
-		quota:     "1073741824",
-		monAddr:   "10.20.0.5:3300",
-		monType:   "v2",
-		poolQuota: "536870912",
-		release:   "20.2.0",
-		answer:    map[string]reply{},
+		namespace:   "fsvolumens__billet_NAME",
+		quota:       "1073741824",
+		monAddr:     "10.20.0.5:3300",
+		monType:     "v2",
+		poolQuota:   "536870912",
+		release:     "20.2.0",
+		answer:      map[string]reply{},
+		incarnation: homeIncarnation,
 		// THE REMOVAL PROBE'S NAME IS NO SUBVOLUME, as on a real cluster.
 		removed: map[string]bool{removalProbeName: true},
 	}
@@ -108,8 +114,8 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 		name := words[4]
 		ns := strings.ReplaceAll(f.namespace, "NAME", name)
 
-		return fmt.Appendf(nil, `{"bytes_quota": %s, "data_pool": "cephfs.homes.data", "path": "/volumes/billet/%s/630acf60-1373-4b66-97ea-36306f84bb09", "pool_namespace": %q, "state": "complete", "type": "subvolume", "mon_addrs": ["10.20.0.5:6789"]}`,
-			f.quota, name, ns), nil
+		return fmt.Appendf(nil, `{"bytes_quota": %s, "data_pool": "cephfs.homes.data", "path": "/volumes/billet/%s/%s", "pool_namespace": %q, "state": "complete", "type": "subvolume", "mon_addrs": ["10.20.0.5:6789"]}`,
+			f.quota, name, f.incarnation, ns), nil
 	case strings.HasPrefix(key, "auth get client.billet-home-") && f.revoked:
 		return nil, cacheExitError{code: exitENOENT, message: "exit status 2: Error ENOENT: failed to find it in keyring"}
 	case strings.HasPrefix(key, "auth get client.billet-home-"):

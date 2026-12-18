@@ -75,9 +75,14 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 				t.Errorf("Revoke %s: %v", o, err)
 			}
 
-			// REMOVED WHERE IT CAN BE, so runs do not pile up on the shared cluster.
+			// REMOVED WHERE IT CAN BE, so runs do not pile up on the shared cluster: whichever incarnation is there.
 			if h.RemovalAvailable(context.WithoutCancel(ctx)) == nil {
-				if err := h.Remove(context.WithoutCancel(ctx), o); err != nil {
+				incarnation, err := h.Incarnation(context.WithoutCancel(ctx), o)
+				if err == nil {
+					err = h.Remove(context.WithoutCancel(ctx), o, incarnation)
+				}
+
+				if err != nil {
 					t.Errorf("remove %s's home: %v", o, err)
 				}
 			}
@@ -92,6 +97,26 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 		t.Fatalf("Revoke: %v", err)
 	}
 
+	// THE INCARNATION A REMOVAL IS BOUND TO (#2278), which a start's create on the home that is there keeps.
+	incarnation, err := h.Incarnation(ctx, revoked)
+	if err != nil || incarnation == "" {
+		t.Fatalf("Incarnation of a home made: %q, %v", incarnation, err)
+	}
+
+	if _, err := h.Ensure(ctx, revoked, realComputeA); err != nil {
+		t.Fatalf("Ensure again: %v", err)
+	}
+
+	if err := h.Revoke(ctx, revoked, realComputeA); err != nil {
+		t.Fatalf("Revoke again: %v", err)
+	}
+
+	if again, err := h.Incarnation(ctx, revoked); err != nil || again != incarnation {
+		t.Fatalf("MEASURED: the home's incarnation after Ensure again is %q, %v; it was %s", again, err, incarnation)
+	}
+
+	t.Logf("MEASURED: a home's incarnation %s kept across Ensure, authorize and deauthorize", incarnation)
+
 	start := time.Now()
 	available := h.RemovalAvailable(ctx)
 	t.Logf("MEASURED: RemovalAvailable answered %v in %s", available, time.Since(start).Round(time.Millisecond))
@@ -101,7 +126,7 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 			t.Fatalf("an identity without the cap: RemovalAvailable = %v, want ErrRemovalUnavailable", available)
 		}
 
-		if err := h.Remove(ctx, revoked); !errors.Is(err, ErrRemovalUnavailable) {
+		if err := h.Remove(ctx, revoked, incarnation); !errors.Is(err, ErrRemovalUnavailable) {
 			t.Fatalf("an identity without the cap: Remove = %v, want ErrRemovalUnavailable", err)
 		}
 
@@ -121,14 +146,40 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 	}
 
 	start = time.Now()
-	if err := h.Remove(ctx, revoked); err != nil {
+	if err := h.Remove(ctx, revoked, incarnation); err != nil {
 		t.Fatalf("Remove of a home whose key was revoked: %v", err)
 	}
 
 	t.Logf("MEASURED: a home removed and proved gone in %s", time.Since(start).Round(time.Millisecond))
 
-	if err := h.Remove(ctx, revoked); err != nil {
+	if err := h.Remove(ctx, revoked, incarnation); err != nil {
 		t.Fatalf("a second Remove of a home already gone: %v", err)
+	}
+
+	// A HOME MADE AGAIN UNDER THE NAME AT ONCE IS ANOTHER INCARNATION (#2278), which the removal of the one gone
+	// refuses, removing nothing.
+	if _, err := h.Ensure(ctx, revoked, realComputeA); err != nil {
+		t.Fatalf("Ensure after the removal: %v", err)
+	}
+
+	if err := h.Revoke(ctx, revoked, realComputeA); err != nil {
+		t.Fatalf("Revoke after the removal: %v", err)
+	}
+
+	since, err := h.Incarnation(ctx, revoked)
+	if err != nil || since == "" || since == incarnation {
+		t.Fatalf("MEASURED: the home made again is incarnation %q, %v; the one removed was %s", since, err,
+			incarnation)
+	}
+
+	t.Logf("MEASURED: a home made again at once under its name is incarnation %s, after %s", since, incarnation)
+
+	if err := h.Remove(ctx, revoked, incarnation); !errors.Is(err, ErrHomeGivenSince) {
+		t.Fatalf("the removal of the home gone, against the home made since: %v; want ErrHomeGivenSince", err)
+	}
+
+	if got, err := h.Incarnation(ctx, revoked); err != nil || got != since {
+		t.Fatalf("the home made since after a refused removal: %q, %v; want it there as %s", got, err, since)
 	}
 
 	if !measureKey {
@@ -138,7 +189,13 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 	// WHAT A REMOVAL LEAVES OF A KEY STILL AUTHORIZED: billet never removes such a home (the
 	// ledger refuses while a key is owed), so this is measured and said, not relied on.
 	entity := h.Entity(h.Name(kept), realComputeA)
-	removeErr := h.Remove(ctx, kept)
+
+	keptIncarnation, err := h.Incarnation(ctx, kept)
+	if err != nil {
+		t.Fatalf("Incarnation of the kept home: %v", err)
+	}
+
+	removeErr := h.Remove(ctx, kept, keptIncarnation)
 	_, authErr := h.cmd(ctx, "auth", "get", "client."+entity)
 	t.Logf("MEASURED: a removal with a key still authorized answered %v; its entity afterwards: %v "+
 		"(nil is still there)", removeErr, authErr)

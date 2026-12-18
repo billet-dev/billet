@@ -70,7 +70,7 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 	name := h.Name(homeOwner)
 	rm := "fs subvolume rm homes " + name + " --group_name billet"
 
-	if err := h.Remove(t.Context(), homeOwner); err != nil {
+	if err := h.Remove(t.Context(), homeOwner, homeIncarnation); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 
@@ -85,7 +85,7 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 	gone.answer[rm] = reply{err: cacheExitError{code: exitENOENT, message: "Error ENOENT"}}
 	gone.removed[name] = true
 
-	if err := newTestHomes(t, gone).Remove(t.Context(), homeOwner); err != nil {
+	if err := newTestHomes(t, gone).Remove(t.Context(), homeOwner, homeIncarnation); err != nil {
 		t.Fatalf("a home already gone answered %v", err)
 	}
 
@@ -106,7 +106,7 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 		f := newHomesFake()
 		setup(f)
 
-		err := newTestHomes(t, f).Remove(t.Context(), homeOwner)
+		err := newTestHomes(t, f).Remove(t.Context(), homeOwner, homeIncarnation)
 		if err == nil {
 			t.Errorf("%s: reported the home removed", what)
 		}
@@ -116,7 +116,108 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 		}
 	}
 
-	if err := h.Remove(t.Context(), agentauth.Owner{}); err == nil {
+	if err := h.Remove(t.Context(), agentauth.Owner{}, homeIncarnation); err == nil {
 		t.Error("an owner who is not GitHub's ids was removed")
+	}
+}
+
+// A HOME'S INCARNATION IS THE UUID ITS PATH ENDS WITH (#2278), read from a group that is there: none on proof it
+// is absent, and could-not-tell for a group unread, an info that failed, or a path that is not its group's, its
+// name's and one uuid's.
+func TestAHomesIncarnationIsTheUUIDItsPathEndsWith(t *testing.T) {
+	t.Parallel()
+
+	f := newHomesFake()
+	h := newTestHomes(t, f)
+	name := h.Name(homeOwner)
+	info := "fs subvolume info homes " + name + " --group_name billet"
+
+	if got, err := h.Incarnation(t.Context(), homeOwner); err != nil || got != homeIncarnation {
+		t.Fatalf("Incarnation = %q, %v; want %s", got, err, homeIncarnation)
+	}
+
+	absent := newHomesFake()
+	absent.removed[name] = true
+
+	if got, err := newTestHomes(t, absent).Incarnation(t.Context(), homeOwner); err != nil || got != "" {
+		t.Fatalf("an absent home's incarnation = %q, %v; want none", got, err)
+	}
+
+	path := func(p string) reply {
+		return reply{out: []byte(`{"path": "` + p + `", "state": "complete", "type": "subvolume"}`)}
+	}
+
+	for what, setup := range map[string]func(*homesFake){
+		"the group unread": func(f *homesFake) {
+			f.answer["fs subvolumegroup getpath homes billet"] = reply{err: cacheExitError{code: exitENOENT,
+				message: "Error ENOENT"}}
+		},
+		"an info that failed":  func(f *homesFake) { f.answer[info] = reply{err: errors.New("signal: killed")} },
+		"an info not JSON":     func(f *homesFake) { f.answer[info] = reply{out: []byte("{")} },
+		"another group's path": func(f *homesFake) { f.answer[info] = path("/volumes/other/" + name + "/" + homeIncarnation) },
+		"another name's path":  func(f *homesFake) { f.answer[info] = path("/volumes/billet/hx/" + homeIncarnation) },
+		"no uuid":              func(f *homesFake) { f.answer[info] = path("/volumes/billet/" + name + "/") },
+		"an upper-case uuid": func(f *homesFake) {
+			f.answer[info] = path("/volumes/billet/" + name + "/630ACF60-1373-4B66-97EA-36306F84BB09")
+		},
+		"an element past the uuid": func(f *homesFake) {
+			f.answer[info] = path("/volumes/billet/" + name + "/" + homeIncarnation + "/x")
+		},
+		"a path walking out": func(f *homesFake) {
+			f.answer[info] = path("/volumes/billet/" + name + "/../" + name + "/" + homeIncarnation)
+		},
+	} {
+		f := newHomesFake()
+		setup(f)
+
+		if got, err := newTestHomes(t, f).Incarnation(t.Context(), homeOwner); err == nil || got != "" {
+			t.Errorf("%s: Incarnation = %q, %v; want could-not-tell", what, got, err)
+		}
+	}
+}
+
+// A REMOVAL IS ASKED ONLY OF THE INCARNATION IT NAMES (#2278): a home made again under the name is a home given
+// since, a home there for a removal that names none is not one it can say it was asked for, and a home absent is
+// proved gone; none of these asks the cluster to remove anything.
+func TestARemovalIsAskedOnlyOfTheIncarnationItNames(t *testing.T) {
+	t.Parallel()
+
+	const since = "0f7c3d1e-8a2b-4c5d-9e6f-a1b2c3d4e5f6"
+
+	name := newTestHomes(t, newHomesFake()).Name(homeOwner)
+	rm := "fs subvolume rm homes " + name + " --group_name billet"
+
+	for what, c := range map[string]struct {
+		incarnation string
+		absent      bool
+		want        error
+	}{
+		"a home given since":           {incarnation: since, want: ErrHomeGivenSince},
+		"a home there, bound to none":  {incarnation: "", want: ErrRemovalUnbound},
+		"a home absent, bound to none": {incarnation: "", absent: true},
+		"a home absent":                {incarnation: homeIncarnation, absent: true},
+	} {
+		f := newHomesFake()
+		f.removed[name] = c.absent
+
+		err := newTestHomes(t, f).Remove(t.Context(), homeOwner, c.incarnation)
+
+		switch {
+		case c.want == nil && err != nil:
+			t.Errorf("%s: Remove = %v; want the home proved gone", what, err)
+		case c.want != nil && !errors.Is(err, c.want):
+			t.Errorf("%s: Remove = %v; want %v", what, err, c.want)
+		}
+
+		if slices.Contains(f.commands(), rm) {
+			t.Errorf("%s: the cluster was asked to remove the home: %v", what, f.commands())
+		}
+	}
+
+	// A WORD THAT IS NO INCARNATION ASKS NOTHING AT ALL.
+	f := newHomesFake()
+	if err := newTestHomes(t, f).Remove(t.Context(), homeOwner, "fsap-0123456789abcdef0"); err == nil ||
+		len(f.commands()) != 0 {
+		t.Errorf("a removal naming no incarnation's spelling answered %v after %v", err, f.commands())
 	}
 }
