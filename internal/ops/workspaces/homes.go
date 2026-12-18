@@ -165,18 +165,18 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 	switch {
 	case errors.Is(err, alloc.ErrHomeReadStale):
 		return fmt.Errorf("owner %d/%d's home was read before a removal of it was carried out, so what they have now "+
-			"is not known and nothing was begun. Read `billet workspaces homes removals --org %d --user %d` and go on "+
-			"with an open removal only by its id (--removal); run without one, this command begins a removal of "+
-			"whatever home the owner has by then: %w", *org, *user, *org, *user, err)
+			"is not known and nothing was begun. Read `%s` and go on with an open removal only by its id "+
+			"(--removal); run without one, this command begins a removal of whatever home the owner has by then: %w",
+			*org, *user, listCommand(*cfgPath, *org, *user), err)
 	case errors.Is(err, app.ErrRemovalUnread) && removal.ID != "":
 		return fmt.Errorf("what became of removal %s of owner %d/%d's home could not be read: it may be done, "+
-			"abandoned or open. Read it with `billet workspaces homes removals --org %d --user %d`, and go on with it "+
-			"only by its id, `%s`, which carries on that removal and no other: %w", removal.ID, *org, *user, *org,
-			*user, resumeCommand(*org, *user, removal.ID), err)
+			"abandoned or open. Read it with `%s`, and go on with it only by its id, `%s`, which carries on that "+
+			"removal and no other: %w", removal.ID, *org, *user, listCommand(*cfgPath, *org, *user),
+			resumeCommand(*cfgPath, *org, *user, removal.ID), err)
 	case errors.Is(err, app.ErrRemovalUnread):
 		return fmt.Errorf("what became of a removal of owner %d/%d's home could not be read: it may be done, "+
-			"abandoned or open. Read it with `billet workspaces homes removals --org %d --user %d`, and go on with an "+
-			"open one only by its id (--removal): %w", *org, *user, *org, *user, err)
+			"abandoned or open. Read it with `%s`, and go on with an open one only by its id (--removal): %w", *org,
+			*user, listCommand(*cfgPath, *org, *user), err)
 	case errors.Is(err, app.ErrHomeUnreachable) && removal.Open:
 		return fmt.Errorf("removal %s of owner %d/%d's home cannot go on: %w. Whatever the file system keeps at their "+
 			"home can no longer be reached from here, and running this again does nothing more. Keep the removal "+
@@ -210,13 +210,14 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 		return nil
 	case errors.Is(err, app.ErrHomeGoneUnrecorded):
 		return fmt.Errorf("owner %d/%d's home is proved gone, and removal %s's record could not be written done; "+
-			"`billet workspaces homes removals` says whether it is still open, and `%s` records an open one done: %w",
-			*org, *user, removal.ID, resumeCommand(*org, *user, removal.ID), err)
+			"`%s` says whether it is still open, and `%s` records an open one done: %w",
+			*org, *user, removal.ID, listCommand(*cfgPath, *org, *user), resumeCommand(*cfgPath, *org, *user, removal.ID),
+			err)
 	case err != nil && removal.ID != "":
 		return fmt.Errorf("removal %s of owner %d/%d's home is open, and nothing is reported removed; no "+
 			"workspace of theirs is created there while it is open. Run `%s`, which goes on from where it was and "+
 			"with no other removal, or abandon it: %w", removal.ID, *org, *user,
-			resumeCommand(*org, *user, removal.ID), err)
+			resumeCommand(*cfgPath, *org, *user, removal.ID), err)
 	case err != nil:
 		return err
 	case removal.Abandoned:
@@ -224,7 +225,7 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 			*user, removal.Detail)
 	case removal.Open:
 		return fmt.Errorf("removal %s of owner %d/%d's home is still open, and nothing is reported removed; run "+
-			"`%s` to go on: %s", removal.ID, *org, *user, resumeCommand(*org, *user, removal.ID), removal.Detail)
+			"`%s` to go on: %s", removal.ID, *org, *user, resumeCommand(*cfgPath, *org, *user, removal.ID), removal.Detail)
 	}
 
 	fmt.Fprintf(env.Stdout, "Removed owner %d/%d's home (removal %s): %s.\n", *org, *user, removal.ID,
@@ -235,8 +236,14 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 
 // resumeCommand is the command that goes on with removal id and no other (#2278): run without --removal, the
 // command would begin a removal of whatever home the owner has by then, should another run have finished this one.
-func resumeCommand(org, user int64, id string) string {
-	return fmt.Sprintf("billet workspaces homes remove --org %d --user %d --removal %s --by NAME", org, user, id)
+func resumeCommand(cfgPath string, org, user int64, id string) string {
+	return fmt.Sprintf("billet workspaces homes remove --config %s --org %d --user %d --removal %s --by NAME", cfgPath,
+		org, user, id)
+}
+
+// listCommand is the command that lists owner org/user's removals under the configuration cfgPath.
+func listCommand(cfgPath string, org, user int64) string {
+	return fmt.Sprintf("billet workspaces homes removals --config %s --org %d --user %d", cfgPath, org, user)
 }
 
 // requireOperator refuses an operator's name that is missing, or one too long to be recorded

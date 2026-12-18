@@ -411,3 +411,70 @@ func TestARemovalWhoseReadCouldNotBeToldAsksNothing(t *testing.T) {
 		}
 	}
 }
+
+// A HOME MADE AGAIN BETWEEN ITS READ AND ITS REMOVAL IS READ AGAIN, NEVER REMEMBERED (#2278): incarnation A read,
+// the home then the cluster's B, a removal of A refuses as a home given since, asking neither ready nor the
+// cluster's removal, and B is read there after it.
+func TestARemovalReadsTheHomeAgainNeverRemembersIt(t *testing.T) {
+	t.Parallel()
+
+	const since = "0f7c3d1e-8a2b-4c5d-9e6f-a1b2c3d4e5f6"
+
+	f := newHomesFake()
+	h := newTestHomes(t, f)
+	rm := "fs subvolume rm homes " + h.Name(homeOwner) + " --group_name billet"
+
+	first, err := h.Incarnation(t.Context(), homeOwner)
+	if err != nil || first != homeIncarnation {
+		t.Fatalf("the first read: %q, %v", first, err)
+	}
+
+	f.mu.Lock()
+	f.incarnation = since
+	f.mu.Unlock()
+
+	readies := 0
+
+	err = h.Remove(t.Context(), homeOwner, first, func(ctx context.Context) (context.Context, context.CancelFunc, error) {
+		readies++
+
+		return ctx, func() {}, nil
+	})
+	if !errors.Is(err, ErrHomeGivenSince) || readies != 0 || slices.Contains(f.commands(), rm) {
+		t.Fatalf("a removal of the incarnation read before: %v after %d readies and %v; want a home given since, "+
+			"nothing asked", err, readies, f.commands())
+	}
+
+	if now, err := h.Incarnation(t.Context(), homeOwner); err != nil || now != since {
+		t.Fatalf("after the refused removal the home reads %q, %v; want %s", now, err, since)
+	}
+}
+
+// A REMOVAL'S PROOF READS THE GROUP AGAIN (#2278): after `rm`, the home's absence is proved only from a group read
+// there again; one that answers another group's path then proves nothing, whatever the home's info answers.
+func TestARemovalsProofReadsTheGroupAgain(t *testing.T) {
+	t.Parallel()
+
+	f := newHomesFake()
+	h := newTestHomes(t, f)
+	name := h.Name(homeOwner)
+	rm := "fs subvolume rm homes " + name + " --group_name billet"
+	getpath := "fs subvolumegroup getpath homes billet"
+
+	err := h.Remove(t.Context(), homeOwner, homeIncarnation,
+		func(ctx context.Context) (context.Context, context.CancelFunc, error) {
+			f.mu.Lock()
+			f.answer[getpath] = reply{out: []byte("\n/volumes/other\n")}
+			f.mu.Unlock()
+
+			return ctx, func() {}, nil
+		})
+
+	cmds := f.commands()
+	i := slices.Index(cmds, rm)
+
+	if err == nil || i < 0 || !slices.Contains(cmds[i:], getpath) {
+		t.Fatalf("a removal whose group answered another's path after it: %v after %v; want its rm sent, the group "+
+			"read again, and its absence not proved", err, cmds)
+	}
+}
