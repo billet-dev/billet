@@ -301,13 +301,15 @@ func judge(ctx context.Context, now time.Time, status int) error {
 	// on a goroutine of its own. So a deadline is judged by the time the answer was read, and any
 	// other end of the context by the context: a probe is recorded only where the edge answered
 	// within its bound.
+	// A CANCELLATION THE CONTEXT ALREADY SAYS comes first: a stop is never said as the bound, even
+	// where its answer was read past the deadline.
+	if err := ctx.Err(); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		return ended(ctx, "as the edge answered")
+	}
+
 	deadline, hasDeadline := ctx.Deadline()
 	if hasDeadline && !now.Before(deadline) {
 		return fmt.Errorf("egressprobe: the probe's bound passed as the edge answered: %w", context.DeadlineExceeded)
-	}
-
-	if err := ctx.Err(); err != nil && (!hasDeadline || !errors.Is(err, context.DeadlineExceeded)) {
-		return ended(ctx, "as the edge answered")
 	}
 
 	switch status {

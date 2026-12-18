@@ -459,11 +459,21 @@ func TestAnAnswerReadAsItsBoundEndsIsNone(t *testing.T) {
 
 		cancel()
 
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("round %d: an answer read as the probe's context ended: %v, want its end", round, err)
+		if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "bound passed") {
+			t.Fatalf("round %d: an answer read as the probe's context ended: %v, want its end, never said a bound",
+				round, err)
 		}
 	}
 }
+
+// cancelledWithin is a context cancelled, whose deadline (another's) has passed: a stop whose
+// answer is read past the deadline.
+type cancelledWithin struct {
+	context.Context
+	deadline context.Context
+}
+
+func (c cancelledWithin) Deadline() (time.Time, bool) { return c.deadline.Deadline() }
 
 // endOnAnswer ends its probe's context on its first read once the origin has begun its answer.
 type endOnAnswer struct {
@@ -514,8 +524,26 @@ func TestAnAnswerIsJudgedByItsBoundFirst(t *testing.T) {
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if err := judge(ended, now, http.StatusNoContent); !errors.Is(err, context.Canceled) {
-		t.Errorf("a 204 read once the probe's context ended: %v, want its end", err)
+	if err := judge(ended, now, http.StatusNoContent); !errors.Is(err, context.Canceled) ||
+		strings.Contains(err.Error(), "bound passed") {
+		t.Errorf("a 204 read once the probe's context ended: %v, want its end, never said a bound", err)
+	}
+
+	// CANCELLED BEFORE ITS DEADLINE, its answer read past it: the stop, never the bound.
+	stopped, stop1 := context.WithDeadline(t.Context(), now.Add(-time.Second))
+	defer stop1()
+
+	cancelled, cancelIt := context.WithCancel(t.Context())
+	cancelIt()
+
+	if err := judge(cancelledWithin{cancelled, stopped}, now, http.StatusNoContent); Kind(err) != KindEnded {
+		t.Errorf("a probe cancelled before its deadline, read past it: %v (kind %q), want ended", err, Kind(err))
+	}
+
+	// A REQUEST THE CANCELLATION CUT SHORT says the stop too, never the bound.
+	if err := unanswered(cancelled, errors.New("cut short")); Kind(err) != KindEnded ||
+		strings.Contains(err.Error(), "bound passed") {
+		t.Errorf("a request a cancellation cut short: %v (kind %q), want ended, never said a bound", err, Kind(err))
 	}
 
 	if err := judge(passedDeadline{t.Context()}, now, http.StatusNoContent); !errors.Is(err, context.DeadlineExceeded) {
