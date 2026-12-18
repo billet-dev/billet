@@ -632,15 +632,17 @@ func (c *Controller) ServeWire(ctx context.Context, fleet FleetForgotten, adopte
 		nodeplane.WithRunnerGoldens(workspacectl.RunnerGoldenFor(cp.allocator)),
 		// AND WHAT ITS NODES SAY OF THEM GOES TO THE LOOP THAT BUILDS THEM.
 		nodeplane.WithStaleRunnerGoldens(cp.staleRunnerGoldens.Report),
-		// AND EVERY ACCEPTED REGISTRATION WAKES THE WORKSPACE CONTROLLER (#2279), so a host's
-		// fingerprints for the goldens it may restore are asked at once, not at its next pass.
-		nodeplane.WithRegistered(func(string) { cp.workspacesKick.Wake() }),
 		// The durable half of a compute barrier. `billet drain` and
 		// `billet local down` write a request into the ledger; this is what
 		// observes it, because a sealed idle deployment dispatches nothing at all
 		// and there is no other moment at which the fleet would be asked.
 		nodeplane.WithBarrierStore(cp.allocator),
 	}, cp.steering.Plane...)
+
+	// AND EVERY SETTLED REGISTRATION WAKES THE WORKSPACE CONTROLLER (#2279), so a host's fingerprints
+	// for the goldens it may restore are asked at once, not at its next pass; after the steering, so
+	// nothing replaces it.
+	planeOpts = append(planeOpts, nodeplane.WithRegistered(func(string) { cp.workspacesKick.Wake() }))
 
 	if gateway != nil {
 		planeOpts = append(planeOpts, nodeplane.WithSSHAttach(gateway.attach))

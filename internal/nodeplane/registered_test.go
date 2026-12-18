@@ -183,7 +183,7 @@ func TestOnlyTheLastOfOverlappingRegistrationsTells(t *testing.T) {
 	reg.refuse.Store(true)
 	close(proceed)
 
-	if err := <-first; err != nil {
+	if err := receive(t, "the first registration", first); err != nil {
 		t.Fatalf("the first registration: %v", err)
 	}
 
@@ -194,11 +194,25 @@ func TestOnlyTheLastOfOverlappingRegistrationsTells(t *testing.T) {
 
 	close(reg.release)
 
-	if err := <-second; !errors.Is(err, errLedgerDown) {
+	if err := receive(t, "the second registration", second); !errors.Is(err, errLedgerDown) {
 		t.Fatalf("the second registration was not refused by its ledger: %v", err)
 	}
 
 	if n := told.Load(); n != 1 {
 		t.Errorf("overlapping registrations were told %d times, want 1, by the last to settle", n)
+	}
+}
+
+// receive is what ch answers within ten seconds, failing with what.
+func receive(t *testing.T, what string, ch <-chan error) error {
+	t.Helper()
+
+	select {
+	case err := <-ch:
+		return err
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s did not return within 10 s", what)
+
+		return nil
 	}
 }

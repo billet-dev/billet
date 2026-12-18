@@ -67,14 +67,14 @@ func TestEveryAcceptedRegistrationWakesTheWorkspaceController(t *testing.T) {
 }
 
 // THE WORKSPACE CONTROLLER newWorkspaceController BUILDS TAKES THE KICK IT IS GIVEN (#2279): a wake
-// asked of it is taken by the controller's loop, whatever its steering.
+// asked of it is taken by the controller's loop, though its steering names a kick of its own.
 func TestTheWorkspaceControllerTakesItsKick(t *testing.T) {
 	t.Parallel()
 
 	kick := workspacectl.NewKick()
 
 	ctl, err := newWorkspaceController(workspacesConfig(""), bareAllocator(t), nil, ctlDeployment, kick,
-		[]workspacectl.Option{workspacectl.WithInterval(time.Hour, time.Hour)})
+		[]workspacectl.Option{workspacectl.WithInterval(time.Hour, time.Hour), workspacectl.WithKick(workspacectl.NewKick())})
 	if err != nil {
 		t.Fatal(err)
 	}
