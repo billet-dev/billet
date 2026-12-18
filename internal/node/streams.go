@@ -65,7 +65,7 @@ func (r *Runner) openJobTerminal(ctx context.Context, open nodeapi.StreamOpen) (
 		return nil, refuse(nodeapi.StreamNotFound, "the open names no lease")
 	}
 
-	computes, err := r.workspaceComputesOrUnknown(ctx)
+	computes, err := r.workspaceComputes(ctx)
 	if err != nil {
 		r.log.Warn("could not tell whether a relay stream names a job here", "lease", open.Lease, "error", err)
 
@@ -99,7 +99,7 @@ func (r *Runner) openWorkspaceTerminal(ctx context.Context, open nodeapi.StreamO
 		return nil, refuse(nodeapi.StreamNotFound, "the open names no compute")
 	}
 
-	computes, err := r.workspaceComputesOrUnknown(ctx)
+	computes, err := r.workspaceComputes(ctx)
 	if err != nil {
 		r.log.Warn("could not tell whether a relay stream names a workspace here", "compute", open.Compute,
 			"error", err)
@@ -143,7 +143,7 @@ func (r *Runner) openWorkspaceAgent(ctx context.Context, open nodeapi.StreamOpen
 		return nil, refuse(nodeapi.StreamNotFound, "the open names no compute")
 	}
 
-	computes, err := r.workspaceComputesOrUnknown(ctx)
+	computes, err := r.workspaceComputes(ctx)
 	if err != nil {
 		r.log.Warn("could not tell whether a relay stream names a workspace here", "compute", open.Compute,
 			"error", err)
@@ -258,7 +258,7 @@ func (r *Runner) openWorkspacePort(ctx context.Context, open nodeapi.StreamOpen)
 	// A COMPUTE THE LEDGER CHARGES HERE AS A WORKSPACE, as a workspace's terminal is: the
 	// provider's dial reaches any jail with a workspace network, a golden build's among
 	// them.
-	computes, err := r.workspaceComputesOrUnknown(ctx)
+	computes, err := r.workspaceComputes(ctx)
 	if err != nil {
 		r.log.Warn("could not tell whether a relay stream names a workspace here", "compute", open.Compute,
 			"error", err)
@@ -318,7 +318,7 @@ func (r *Runner) openBrowserStream(ctx context.Context, open nodeapi.StreamOpen)
 		return nil, refuse(nodeapi.StreamNotFound, "the open names no compute")
 	}
 
-	computes, err := r.workspaceComputesOrUnknown(ctx)
+	computes, err := r.workspaceComputes(ctx)
 	if err != nil {
 		r.log.Warn("could not tell whether a relay stream names a browser session here", "compute", open.Compute,
 			"error", err)
@@ -359,19 +359,4 @@ func (r *Runner) openBrowserStream(ctx context.Context, open nodeapi.StreamOpen)
 	default:
 		return nil, refuse(nodeapi.StreamUnavailable, "this node could not reach the browser session")
 	}
-}
-
-// errNoComputeReader is a node whose store cannot say which workspace computes the ledger
-// charges it.
-var errNoComputeReader = errors.New("node: this node's store cannot say which workspaces it runs")
-
-// workspaceComputesOrUnknown is workspaceComputes for a relay stream, which reaches a guest
-// rather than deciding what to destroy: a store that cannot answer at all is could-not-tell
-// here, never an empty set.
-func (r *Runner) workspaceComputesOrUnknown(ctx context.Context) (map[string]workspace.Kind, error) {
-	if _, ok := r.alloc.(WorkspaceComputeReader); !ok {
-		return nil, errNoComputeReader
-	}
-
-	return r.workspaceComputes(ctx)
 }

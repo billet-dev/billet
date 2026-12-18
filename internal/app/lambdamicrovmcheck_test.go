@@ -4,6 +4,8 @@ import (
 	"context"
 	"debug/elf"
 	"encoding/binary"
+	"errors"
+	"log/slog"
 	"net"
 	"os"
 	"os/user"
@@ -139,6 +141,87 @@ func TestAProofThatMayNotAskAWSProvesOnlyWhatIsLocal(t *testing.T) {
 
 	if _, err := ProveLambdaMicroVMNode(t.Context(), &config.Config{Node: &config.NodeConfig{}}, "d", false); err == nil {
 		t.Error("a node with no lambda_microvm block was proved")
+	}
+}
+
+// A CHECK RUN AS AN ACCOUNT THE LOCAL GATEWAY DOES NOT ADMIT says so, and which account to run it
+// as, never that the gateway's message was out of bound (#2273).
+func TestACheckAsAnAccountTheGatewayRefusesSaysWhichToRunAs(t *testing.T) {
+	t.Parallel()
+
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if me.Uid == "0" {
+		t.Skip("run unprivileged: the gateway's account is the test's own, which root's is not")
+	}
+
+	// A SHORT PATH, within a Unix socket's bound, under /tmp, which root holds as the proof requires of
+	// every directory above the socket's (macOS's own temporary directory is the account's), its
+	// links resolved as the proof also requires.
+	dir, err := os.MkdirTemp("/tmp", "gw") //nolint:usetesting // a Unix socket's path bound, under root's
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	socket := filepath.Join(dir, "control.sock")
+
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	served := make(chan struct{})
+
+	go func() {
+		defer close(served)
+
+		s := &browsergateway.ControlServer{Registry: browsergateway.NewRegistry(), Admit: func(int) bool { return false },
+			Log: slog.New(slog.DiscardHandler)}
+		_ = s.Serve(ctx, l.(*net.UnixListener)) //nolint:errcheck // the proof's word is what the test judges
+	}()
+
+	t.Cleanup(func() {
+		cancel()
+		<-served
+	})
+
+	billet := filepath.Join(dir, "billet")
+	if err := os.WriteFile(billet, elfHeader(elf.ELFCLASS64, elf.ET_EXEC, elf.EM_X86_64), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderLambdaMicroVM, StateDir: dir,
+		LambdaMicroVM: &config.LambdaMicroVMConfig{
+			Region: "us-west-2", EgressConnector: "arn:aws:lambda:us-west-2:111122223333:network-connector:nc-1",
+			Gateway: config.LambdaMicroVMGateway{Address: "10.0.1.5:3128", ControlSocket: socket, Account: me.Username},
+			Build: config.LambdaMicroVMBuild{Billet: billet,
+				BuilderRole: "arn:aws:iam::111122223333:role/billet-image-builder"},
+		}}}
+
+	proof, err := ProveLambdaMicroVMNode(t.Context(), cfg, "d", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !errors.Is(proof.Gateway, browsergateway.ErrAccountNotAdmitted) ||
+		!strings.Contains(proof.Gateway.Error(), "run billet check as the account the node runs as") ||
+		!strings.Contains(proof.Gateway.Error(), "(uid "+me.Uid+")") {
+		t.Errorf("a check as an account the gateway refuses: %v, want it to name the account and whom to run as",
+			proof.Gateway)
 	}
 }
 

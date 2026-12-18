@@ -174,11 +174,19 @@ type ReconcileRequest struct {
 	// from a host that could read its provider is meaningful; a host that could
 	// not read it does not send this request at all.
 	Instances []string `json:"instances"`
+	// ListedAfter is, from VersionInventoryDated, the newest marker the plane gave this
+	// process (RegisterResponse's or ReconcileResponse's ListedAfter) before it began the
+	// list in Instances, and empty where it held none: the plane judges what the list omits as
+	// absent from that moment on its own clock, never from when the list arrived (#1163).
+	ListedAfter string `json:"listed_after,omitempty"`
 }
 
 // ReconcileResponse reports what the control plane let go of.
 type ReconcileResponse struct {
 	Freed int `json:"freed"`
+	// ListedAfter is the plane's time as it answered, from VersionInventoryDated: a marker
+	// for the process's next list, as RegisterResponse's is.
+	ListedAfter string `json:"listed_after,omitempty"`
 }
 
 // MaxCustodyClaim bounds one claim: more leases than a fleet at its target holds. A

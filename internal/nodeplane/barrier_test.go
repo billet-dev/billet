@@ -364,7 +364,7 @@ func (s *barrierStore) RecordBarrierObservation(
 }
 
 func (s *barrierStore) ResolveQuarantineFor(
-	_ context.Context, _ string, running []string, _ int64,
+	_ context.Context, _ string, running []string, _ int64, _ time.Time,
 ) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -373,6 +373,9 @@ func (s *barrierStore) ResolveQuarantineFor(
 
 	return 0, nil
 }
+
+// InventoryMark is the wall clock, as the ledger's is outside a test (#1163).
+func (*barrierStore) InventoryMark() time.Time { return time.Now() }
 
 func (s *barrierStore) PoolClearanceTargets(context.Context) ([]alloc.PoolClearanceTarget, error) {
 	s.mu.Lock()

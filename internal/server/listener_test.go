@@ -4408,7 +4408,7 @@ func TestRestoredCompletionCorrectsProvisionalInventoryOutcome(t *testing.T) {
 	}
 	now = now.Add(11 * time.Minute)
 	if freed, err := a.ResolveQuarantineFor(
-		t.Context(), lease.TargetNode, nil, nodeEpoch); err != nil || freed != 1 {
+		t.Context(), lease.TargetNode, nil, nodeEpoch, a.InventoryMark()); err != nil || freed != 1 {
 		t.Fatalf("inventory reconciliation: freed=%d err=%v", freed, err)
 	}
 

@@ -117,7 +117,7 @@ func TestEveryReadOnlyOperationRunsWhileTheWriterSlotIsHeld(t *testing.T) {
 		// after its epoch READ and never reaches the write behind it. That is
 		// what makes it a fair test of the read: with the lookup reverted to a
 		// write transaction it contends before answering.
-		{"Reconcile", func() error { _, err := a.Reconcile(read, "no-such-host", nil); return err }},
+		{"Reconcile", func() error { _, err := a.Reconcile(read, "no-such-host", nil, a.InventoryMark()); return err }},
 		// Unexported and reached only from tests today, but it scans an unbounded
 		// table, so it is exactly the shape that must not hold the writer slot if
 		// anything ever calls it in anger.

@@ -652,6 +652,12 @@ func (r *Runner) broadcast(ctx context.Context, kind nodeapi.CommandKind, what s
 				done: make(chan nodeapi.CommandResult, 1),
 			}
 
+			// A SWEEP'S LIST IS TAKEN AFTER IT IS QUEUED, so the moment it is queued dates it
+			// (#1163), with no wait for a marker an earlier answer gave.
+			if kind == nodeapi.CommandSweep {
+				pend.cmd.ListedAfter = r.plane.inventoryMarker()
+			}
+
 			res, err := r.plane.dispatch(ctx, n, pend)
 			if err != nil {
 				mu.Lock()

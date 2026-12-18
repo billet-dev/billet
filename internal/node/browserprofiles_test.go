@@ -706,7 +706,7 @@ type refusingLedger struct {
 	reconciled *atomic.Int64
 }
 
-func (l refusingLedger) Reconcile(ctx context.Context, node string, running []string) (int, error) {
+func (l refusingLedger) Reconcile(ctx context.Context, node string, running []string, listedAfter time.Time) (int, error) {
 	if l.reconciled != nil {
 		l.reconciled.Add(1)
 	}
@@ -715,7 +715,7 @@ func (l refusingLedger) Reconcile(ctx context.Context, node string, running []st
 		return 0, l.refuse
 	}
 
-	return l.workspaceLedger.Reconcile(ctx, node, running)
+	return l.workspaceLedger.Reconcile(ctx, node, running, listedAfter)
 }
 
 func (l refusingLedger) OpenWorkspaceComputeIDs(ctx context.Context, node string) (map[string]workspace.Kind,

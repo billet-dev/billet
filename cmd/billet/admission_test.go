@@ -177,10 +177,10 @@ func TestStatusShowsWhatEachHostReportedWithoutCallingItIdle(t *testing.T) {
 		t.Fatalf("register quiet: %v", err)
 	}
 
-	if _, err := a.ResolveQuarantineFor(ctx, "busy-host", []string{"x", "y"}, busy); err != nil {
+	if _, err := a.ResolveQuarantineFor(ctx, "busy-host", []string{"x", "y"}, busy, a.InventoryMark()); err != nil {
 		t.Fatalf("busy inventory: %v", err)
 	}
-	if _, err := a.ResolveQuarantineFor(ctx, "quiet-host", nil, quiet); err != nil {
+	if _, err := a.ResolveQuarantineFor(ctx, "quiet-host", nil, quiet, a.InventoryMark()); err != nil {
 		t.Fatalf("quiet inventory: %v", err)
 	}
 
@@ -272,7 +272,7 @@ func TestStatusSaysWhenItCannotReachAHostThatReported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	if _, err := a.ResolveQuarantineFor(ctx, "gone-host", []string{"z"}, epoch); err != nil {
+	if _, err := a.ResolveQuarantineFor(ctx, "gone-host", []string{"z"}, epoch, a.InventoryMark()); err != nil {
 		t.Fatalf("inventory: %v", err)
 	}
 	if err := a.NodeGone(ctx, "gone-host", epoch); err != nil {
