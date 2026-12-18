@@ -754,3 +754,16 @@ func hostAddresses() ([]netip.Addr, error) {
 
 	return out, nil
 }
+
+// GatewayHeld is how many sessions the gateway on this host holds, every node's, asked on its own
+// control socket held by account (#2200): what a restart of it would end, which its host's converge
+// reads before it restarts the gateway. An answer that does not say, or a socket not proved the
+// gateway's, is an error, never none.
+func GatewayHeld(ctx context.Context, socket, account string) (int, error) {
+	uid, err := gatewayUID(account)
+	if err != nil {
+		return 0, err
+	}
+
+	return browsergateway.NewControl(socket, uid).Held(ctx)
+}

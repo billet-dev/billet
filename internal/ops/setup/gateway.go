@@ -20,8 +20,13 @@ func Gateway(ctx context.Context, env cli.Env, args []string, ready func() error
 		return gatewayCheck(env, args[1:])
 	}
 
+	if len(args) > 0 && args[0] == "held" {
+		return gatewayHeld(ctx, env, args[1:])
+	}
+
 	if len(args) == 0 || args[0] != "serve" {
-		return errors.New("usage: billet gateway serve --config gateway.yaml, or billet gateway check --config gateway.yaml")
+		return errors.New("usage: billet gateway serve --config gateway.yaml, billet gateway check --config " +
+			"gateway.yaml, or billet gateway held")
 	}
 
 	fs := cli.NewFlagSet("billet gateway serve", env.Stdout)
@@ -75,6 +80,29 @@ func gatewayCheck(env cli.Env, args []string) error {
 
 	_, err = fmt.Fprintf(env.Stdout, "%s: a file the gateway would take, naming %d nodes on other hosts; a running "+
 		"gateway's journal says what it admits\n", *path, len(cfg.Nodes))
+
+	return err
+}
+
+// gatewayHeld is `billet gateway held`: how many sessions the gateway on this host holds, every
+// node's, asked on its control socket, which a restart of it would end (#2200). Its host's converge
+// restarts a running gateway only on its answer of none. It prints `held N` and fails where the
+// gateway could not say, which is never none.
+func gatewayHeld(ctx context.Context, env cli.Env, args []string) error {
+	fs := cli.NewFlagSet("billet gateway held", env.Stdout)
+	socket := fs.String("socket", "/run/billet-gateway/control.sock", "the gateway's control socket")
+	account := fs.String("account", "billet-gateway", "the account the gateway runs as, which holds the socket")
+
+	if err := cli.Parse(fs, args); err != nil {
+		return err
+	}
+
+	held, err := app.GatewayHeld(ctx, *socket, *account)
+	if err != nil {
+		return fmt.Errorf("billet gateway held: could not tell how many sessions the gateway holds: %w", err)
+	}
+
+	_, err = fmt.Fprintf(env.Stdout, "held %d\n", held)
 
 	return err
 }

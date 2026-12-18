@@ -46,6 +46,10 @@ const (
 	// opProbe asks the gateway to present a session's egress probe at its edge (#1565), dialled
 	// from its own unit as the session's traffic leaves, so the edge records the address it saw.
 	opProbe = "probe"
+	// opHeld asks how many sessions the gateway holds, every registrant's: on its own socket alone,
+	// for its host's converge, which restarts it only while it holds none (#2200). A remote node is
+	// refused it, as it is told nothing of another's.
+	opHeld = "held"
 )
 
 // maxRefusalAddresses bounds the public addresses a refusals request names.
@@ -74,6 +78,8 @@ type controlAnswer struct {
 	Digests  []string  `json:"digests,omitempty"`
 	Identity string    `json:"identity,omitempty"`
 	Refusals []Refusal `json:"refusals,omitempty"`
+	// Held is a held request's answer, set whatever it counts, so an answer without it is none.
+	Held *int `json:"held,omitempty"`
 }
 
 // The kinds of a refusal on the control channel.
@@ -214,6 +220,11 @@ func (s *ControlServer) respond(ctx context.Context, conn net.Conn, req controlR
 		ans = controlAnswer{Error: controlRefusedRequest}
 	}
 
+	// HOW MANY SESSIONS THE GATEWAY HOLDS is its own host's to ask, never a remote node's.
+	if remote && req.Op == opHeld {
+		ans = controlAnswer{Error: controlRefusedRequest}
+	}
+
 	if req.Op == opRefusals && ans.Error == "" {
 		proveCtx, cancel := context.WithTimeout(ctx, controlWait-time.Second)
 
@@ -261,7 +272,7 @@ const probeWithin = egressprobe.Within - 750*time.Millisecond
 // opName is op as a log may say it: one of the operations, or "other", never a peer's words.
 func opName(op string) string {
 	switch op {
-	case opRegister, opForget, opRegistered, opIdentity, opRefusals, opProbe:
+	case opRegister, opForget, opRegistered, opIdentity, opRefusals, opProbe, opHeld:
 		return op
 	}
 
@@ -300,6 +311,15 @@ func (s *ControlServer) answer(registrant string, req controlRequest) controlAns
 		}
 
 		return controlAnswer{Identity: hex.EncodeToString(s.Identity[:])}
+	case opHeld:
+		// A REMOTE NODE'S IS REFUSED BY respond, which knows where it came from.
+		if req.Digest != "" || req.Open || req.Hosts != nil {
+			return controlAnswer{Error: controlRefusedRequest}
+		}
+
+		held := s.Registry.Held()
+
+		return controlAnswer{Held: &held}
 	case opRegistered:
 		if req.Digest != "" || req.Open || req.Hosts != nil {
 			return controlAnswer{Error: controlRefusedRequest}
@@ -611,6 +631,21 @@ func (c *Control) Forget(ctx context.Context, d Digest) error {
 	_, err := c.ask(ctx, controlRequest{Op: opForget, Digest: hex.EncodeToString(d[:])})
 
 	return err
+}
+
+// Held is how many sessions the gateway holds, every registrant's, as it answers on its own socket:
+// what a restart of it would end. An answer that does not say is an error, never none.
+func (c *Control) Held(ctx context.Context) (int, error) {
+	ans, err := c.ask(ctx, controlRequest{Op: opHeld})
+	if err != nil {
+		return 0, err
+	}
+
+	if ans.Held == nil || *ans.Held < 0 {
+		return 0, fmt.Errorf("%w: an answer that does not say how many sessions it holds", ErrControl)
+	}
+
+	return *ans.Held, nil
 }
 
 // Registered is every session this node holds at the gateway.
