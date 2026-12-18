@@ -91,6 +91,10 @@ var (
 	// no host that runs browser sessions enforces (#1031): not offered, and no use asking again
 	// until one is upgraded.
 	ErrAllowedHostsNotEnforced = errors.New("api: no host enforces a list of allowed hosts")
+
+	// ErrBrowserHostStarting is a session with a list of allowed hosts while the host that will run
+	// and enforce it is starting (#2279): a wait, answered 503.
+	ErrBrowserHostStarting = errors.New("api: the host that runs browser sessions is starting")
 	// ErrBrowserGoldenStale is a session every browser golden of which no host can restore any more
 	// (#1678): built under a host build none has now, which a rebuild, not a retry, changes.
 	ErrBrowserGoldenStale = errors.New("api: every browser golden is one no host can restore any more")
@@ -268,6 +272,9 @@ var (
 		"every browser golden this session could start from was built under another Firecracker, host kernel, " +
 			"guest kernel or CPU than every host that runs sessions has now; an operator rebuilds them with " +
 			"`billet workspaces goldens build`"}
+	refuseBrowserHostStarting = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
+		"the host that runs this deployment's browser sessions is starting and has not yet said it can run one; " +
+			"try again"}
 	refuseAllowedHostsNotEnforced = &Refusal{http.StatusNotImplemented, CodeNotOffered,
 		"a session with a list of allowed hosts is not offered: no host that could run its browser golden " +
 			"enforces one; asking again will not change that until such a host is upgraded or can run it"}
@@ -534,6 +541,8 @@ func browserRefusal(err error) *Refusal {
 		return refuseNoBrowserRoom
 	case errors.Is(err, ErrAllowedHostsNotEnforced):
 		return refuseAllowedHostsNotEnforced
+	case errors.Is(err, ErrBrowserHostStarting):
+		return refuseBrowserHostStarting
 	case errors.Is(err, ErrBrowserGoldenStale):
 		return refuseBrowserGoldenStale
 	case errors.Is(err, ErrAllowedHostsUnreadable):
