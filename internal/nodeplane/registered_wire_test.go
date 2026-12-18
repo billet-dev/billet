@@ -39,7 +39,19 @@ func TestARegistrationOverTheWireIsTold(t *testing.T) {
 	body := fmt.Sprintf(`{"version":%d,"node":"n1","provider":"docker","deployment":%q,"vcpu":8,"memory":34359738368}`,
 		nodeapi.Version, deployment)
 
-	resp, err := http.Post(srv.URL+"/v1/register", "application/json", strings.NewReader(body)) //nolint:noctx // a test's one post
+	// THE SERVER'S OWN CLIENT, bounded, so a registration that never answers fails here.
+	client := srv.Client()
+	client.Timeout = 10 * time.Second
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/register",
+		strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
