@@ -89,6 +89,62 @@ variable "gateway_port" {
   }
 }
 
+variable "gateway_instance" {
+  description = "Run the browser gateway on an instance of its own (#2200), which holds the deployment's Elastic IP, its nodes reaching it over TLS at gateway_control_port; the host keeps its address and is given an Elastic IP of its own. False, the default, runs it on the host beside the node. Turning it on is a move with steps of its own (README's A gateway of its own)."
+  type        = bool
+  default     = false
+}
+
+variable "gateway_instance_type" {
+  description = "The gateway instance's type, of host_architecture."
+  type        = string
+  default     = "t4g.small"
+}
+
+variable "gateway_root_gib" {
+  description = "The gateway instance's root disk, where its key is kept."
+  type        = number
+  default     = 20
+}
+
+variable "gateway_control_port" {
+  description = "The port the gateway instance's control channel listens on for its nodes (control_listen), which its group admits from the host's alone."
+  type        = number
+  default     = 7443
+
+  validation {
+    condition     = var.gateway_control_port >= 1024 && var.gateway_control_port <= 65535 && var.gateway_control_port != var.gateway_port
+    error_message = "gateway_control_port is an unprivileged port other than gateway_port."
+  }
+}
+
+variable "gateway_identity" {
+  description = "The gateway instance's identity, the SHA-256 of its key's public key in lower-case hex, as its journal says at its start (journalctl -u billet-gateway), which the node pins. Empty until the gateway has started once: the host's configuration then names no gateway the node could reach."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.gateway_identity == "" || can(regex("^[0-9a-f]{64}$", var.gateway_identity))
+    error_message = "gateway_identity is 64 lower-case hex digits, or empty."
+  }
+}
+
+variable "gateway_nodes" {
+  description = "The nodes the gateway instance admits, each a name and the SHA-256 of one or two of its keys, as `billet node gateway-key` prints them. Empty admits nobody."
+  type = list(object({
+    name = string
+    keys = list(string)
+  }))
+  default = []
+
+  validation {
+    condition = alltrue([for n in var.gateway_nodes : length(n.keys) >= 1 && length(n.keys) <= 2 && alltrue([
+      for k in n.keys : can(regex("^[0-9a-f]{64}$", k))
+    ])])
+    error_message = "each of gateway_nodes names one or two keys, each 64 lower-case hex digits."
+  }
+}
+
 variable "resolvers" {
   description = "The public resolvers the VPC's DHCP options name, since the VPC answers no name: the host calls AWS's APIs by name, and the gateway resolves the sites sessions reach."
   type        = list(string)
