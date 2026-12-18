@@ -16,12 +16,16 @@ import (
 )
 
 // probeOrigin is a TLS origin answering status to the probe's POST, recording the bodies it took.
+// With hang set it holds each request until hang is closed, and one whose client went first it
+// answers nothing: an edge records no probe for a request its client gave up on (#2281). writing,
+// if set, is closed as it begins its answer.
 type probeOrigin struct {
-	srv    *httptest.Server
-	mu     sync.Mutex
-	bodies []string
-	status int
-	hang   chan struct{}
+	srv     *httptest.Server
+	mu      sync.Mutex
+	bodies  []string
+	status  int
+	hang    chan struct{}
+	writing chan struct{}
 }
 
 func newProbeOrigin(t *testing.T, status int) *probeOrigin {
@@ -33,14 +37,19 @@ func newProbeOrigin(t *testing.T, status int) *probeOrigin {
 
 		o.mu.Lock()
 		o.bodies = append(o.bodies, r.Method+" "+r.URL.Path+" "+string(body))
-		status, hang := o.status, o.hang
+		status, hang, writing := o.status, o.hang, o.writing
 		o.mu.Unlock()
 
 		if hang != nil {
 			select {
 			case <-hang:
 			case <-r.Context().Done():
+				panic(http.ErrAbortHandler)
 			}
+		}
+
+		if writing != nil {
+			close(writing)
 		}
 
 		if status == http.StatusFound {
@@ -246,4 +255,63 @@ func TestAProbeIsBoundedByItsContext(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("a probe outlived its context")
 	}
+}
+
+// AN ANSWER READ AS ITS BOUND ENDS IS NONE (#2281): net/http hands back a response that raced its
+// context's end, so a probe whose context ends as the edge's 204 is read is never taken as
+// recorded. Each round ends the probe's context on the first read of the answer's bytes, so the
+// answer and the end always race; asked enough rounds, one past the check would take it.
+func TestAnAnswerReadAsItsBoundEndsIsNone(t *testing.T) {
+	t.Parallel()
+
+	for round := range 40 {
+		o := newProbeOrigin(t, http.StatusNoContent)
+		writing := make(chan struct{})
+
+		o.mu.Lock()
+		o.writing = writing
+		o.mu.Unlock()
+
+		probe, resolve, dial, roots, _ := o.probeTo(t)
+		ctx, cancel := context.WithCancel(t.Context())
+
+		ending := func(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+			c, err := dial(ctx, to)
+			if err != nil {
+				return nil, err
+			}
+
+			return &endOnAnswer{Conn: c, writing: writing, end: cancel}, nil
+		}
+
+		err := Present(ctx, probe, resolve, admitAll, ending, roots)
+
+		cancel()
+
+		if err == nil {
+			t.Fatalf("round %d: an answer read as the probe's context ended was taken as recording it", round)
+		}
+	}
+}
+
+// endOnAnswer ends its probe's context on its first read once the origin has begun its answer.
+type endOnAnswer struct {
+	net.Conn
+	writing chan struct{}
+	end     context.CancelFunc
+	once    sync.Once
+}
+
+func (c *endOnAnswer) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+
+	select {
+	case <-c.writing:
+		if n > 0 {
+			c.once.Do(c.end)
+		}
+	default:
+	}
+
+	return n, err
 }
