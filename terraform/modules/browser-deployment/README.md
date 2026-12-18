@@ -63,23 +63,23 @@ terraform plan -out plan \
   && terraform apply plan
 ```
 
-Check that the host still answers through Session Manager and resolves names. Then the whole plan, which deletes the old rule: it must pass the plan's gate as always, and this check besides, which passes only a plan whose one change to an egress rule is the old rule's delete, so every new rule is already in place (a first apply that made only some of them is refused here, and its plan made again):
+Check that the host still answers through Session Manager and resolves names. Then the whole plan, which deletes the old rule. With `MOD` the module's address, as for the plan's gate, this check passes only a plan whose one change to an egress rule is the module's old rule's delete, so every new rule is already in place (a first apply that made only some of them is refused here, and its plan made again):
 
 ```bash
 set -o pipefail
 rm -f plan
-terraform plan -out plan && terraform show -json plan | jq -e '
+terraform plan -out plan && terraform show -json plan | jq -e --arg mod "${MOD:?set MOD to the module's address, such as module.browsers}" '
   [.resource_changes[] | select(.mode == "managed" and .type == "aws_vpc_security_group_egress_rule" and .change.actions != ["no-op"])] as $rules
-  | ($rules | length == 1) and ($rules[0].change.actions == ["delete"]) and ($rules[0].address | endswith(".host_out"))'
+  | ($rules | length == 1) and ($rules[0].change.actions == ["delete"]) and ($rules[0].address == $mod + ".aws_vpc_security_group_egress_rule.host_out")'
 ```
 
-and, with the gate's check passing on the same saved plan, `terraform apply plan`.
+Then run the plan's gate's `terraform show -json plan | jq ...` pipeline on this same saved plan, not its `rm` and `terraform plan`, which would replace the plan just checked, and once both pass, `terraform apply plan`.
 
 The DNS rules follow `resolvers`, which the VPC's DHCP options (four at most) and the gateway's `gateway.yaml` also name, and the host keeps the resolvers its last DHCP lease gave it until it renews. Replacing them in one apply takes away the way to the resolvers the host and the gateway are still using, so change them in three steps:
 
 1. Apply `resolvers` naming the old ones and the new ones together, four at most, which makes and associates the new DHCP options before deleting the old.
 2. Converge the gateway onto the new resolvers alone. While both sets are named, the `converge_inventory` output's `billet_gateway_config.resolvers` names both, so override it in the inventory with the new ones alone, each written `<address>:53` as the output writes them: the gateway spreads its queries across every resolver it names, and one it can no longer reach after step 3 would cost the queries sent there their five seconds. The host role refuses to change the gateway's configuration while sessions are open, since the change restarts the gateway; have their applications release them and drain the host first, or accept ending them (`billet_browser_upgrade_may_end_sessions`). Check that the gateway, and the host once its lease renews, resolve through the new ones.
-3. Apply `resolvers` naming the new ones alone, and drop the override.
+3. Apply `resolvers` naming the new ones alone, and drop the override. If you drained the host in step 2, resume it (`billet resume --node <name>`): the host role lifts no cordon it did not take, so the host takes no new session until you do.
 
 ## After the apply
 
