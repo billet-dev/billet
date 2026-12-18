@@ -50,7 +50,7 @@ installs=$(as_root mktemp -d /opt/billet-browser-check.XXXXXX)
 ledger_made=""
 cleanup() {
 	status=$?
-	trap '' INT TERM
+	trap '' HUP INT TERM
 	held=""
 	if [ -n "$ledger_made" ]; then
 		if devs=$(as_root losetup --associated "$installs/ledger.img" --noheadings --output NAME); then
@@ -72,7 +72,7 @@ cleanup() {
 	exit "$status"
 }
 trap cleanup EXIT
-trap 'exit 1' INT TERM
+trap 'exit 1' HUP INT TERM
 
 # THE STATE VOLUME THE MODULE ALWAYS NAMES, as a blank loop device of the run's own
 # (#2299): the dry runs inspect it and write nothing to it.
