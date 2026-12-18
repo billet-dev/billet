@@ -248,9 +248,19 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 					"nothing", alloc.ErrHomeRemovalRefused, removal.ID)
 			}
 
-			_, err = current.Window()
+			// ITS WINDOW AT LEAST THE ONE THIS RUN RECORDED: a shorter one is a ledger put back to before it, and
+			// what this run's ask is bounded by is no longer what the ledger holds.
+			window, err := current.Window()
 
-			return err
+			switch {
+			case err != nil:
+				return err
+			case window.Round(0).Before(until.Round(0)):
+				return fmt.Errorf("%w: removal %s's window reads %s, shorter than this run recorded, so the cluster "+
+					"was asked nothing", alloc.ErrHomeRemovalRefused, removal.ID, current.AttemptedUntil)
+			}
+
+			return nil
 		}
 
 		runErr = askCephFSRemoval(stepCtx, homes, removal, org, user, until.Add(removalStepBound-removalStepFence),

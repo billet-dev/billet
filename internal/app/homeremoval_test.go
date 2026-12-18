@@ -1226,3 +1226,61 @@ func TestARunAsksOnlyWhileTheLedgerStillSaysTheRemovalIsItsOwn(t *testing.T) {
 			"asked, the removal read back done", got, err, homes.removed)
 	}
 }
+
+// A RUN ASKS ONLY UNDER ITS OWN RUN AND ITS OWN WINDOW (#2274): right after its delete was claimed, the ledger
+// comes to name another run, or a window shorter than this run recorded, the removal still open and deleting;
+// either way this run, reading the ledger again just before it asks, asks nothing and leaves the record as it is.
+func TestARunAsksOnlyUnderItsOwnRunAndWindow(t *testing.T) {
+	t.Parallel()
+
+	for name, set := range map[string]string{
+		"another run":      `UPDATE home_removals SET run = 'other' WHERE org_id = 9 AND user_id = 10`,
+		"a shorter window": `UPDATE home_removals SET attempted_until = $1 WHERE org_id = 9 AND user_id = 10`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newRunFixture(t)
+			ctx := t.Context()
+			homes := &heldRemover{}
+
+			var (
+				reads  int
+				staged alloc.HomeRemoval
+			)
+
+			clock := func() time.Time {
+				reads++
+				if reads == 3 {
+					shorter := f.clock.now().Add(time.Minute).UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
+					if err := f.db.Tx(ctx, func(tx *sql.Tx) error {
+						args := []any{}
+						if strings.Contains(set, "$1") {
+							args = append(args, shorter)
+						}
+
+						_, err := tx.ExecContext(ctx, set, args...)
+
+						return err
+					}); err != nil {
+						t.Errorf("staging %s: %v", name, err)
+					}
+
+					staged, _, _ = f.a.OpenHomeRemoval(ctx, 9, 10)
+				}
+
+				return f.clock.now()
+			}
+
+			got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", clock, f.sleepFor)
+			if !errors.Is(err, alloc.ErrHomeRemovalRefused) || homes.removed != 0 || !got.Open {
+				t.Fatalf("a run whose removal came to name %s: %+v, %v, %d asks; want it refused, nothing asked",
+					name, got, err, homes.removed)
+			}
+
+			if got.Run != staged.Run || got.AttemptedUntil != staged.AttemptedUntil || got.Phase != staged.Phase {
+				t.Errorf("the removal reads %+v; want it as staged, %+v", got, staged)
+			}
+		})
+	}
+}

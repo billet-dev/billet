@@ -111,6 +111,9 @@ func (r HomeRemoval) Window() (time.Time, error) {
 		// A CLAIMED CEPHFS REMOVAL IS ABANDONED ONLY UNDER AN ABANDON'S OWN CLAIM, inside its window.
 		return damaged(fmt.Sprintf("abandonment under run %s, its window %s, finished %s, which only an abandon's "+
 			"own claim, finished inside it, leaves", r.Run, r.AttemptedUntil, r.FinishedAt))
+	case r.Removed && strings.HasPrefix(r.Run, AbandonRunPrefix):
+		// AN ABANDON'S CLAIM NEVER FINISHES ONE AS REMOVED.
+		return damaged(fmt.Sprintf("removal recorded removed under abandon %s, which only gives a removal up", r.Run))
 	case r.Removed && r.Run != "" && r.Phase != HomeRemovalDeleting:
 		// A RUN FINISHES A REMOVAL ONLY AT ITS DELETE, so one removed under a run elsewhere was finished by none.
 		return damaged(fmt.Sprintf("removal under run %s at phase %s, which a run finishes only at deleting", r.Run,
@@ -894,6 +897,11 @@ func (a *Allocator) ClaimHomeRemovalDeleting(ctx context.Context, id, target, ru
 // id's subvolume, its window extended to until (#2274): only while run holds it, admitted or already deleting,
 // and its window not yet passed, so a run that lost its claim, or waited past it, asks nothing.
 func (a *Allocator) ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, run string, until time.Time) error {
+	// AN ABANDON'S CLAIM DELETES NOTHING: it holds a removal to give it up, never to carry it out.
+	if strings.HasPrefix(run, AbandonRunPrefix) {
+		return fmt.Errorf("%w: an abandon's claim of removal %s takes no step of it", ErrHomeRemovalRefused, id)
+	}
+
 	return a.homeRemovalStep(ctx, id, until, func(q state.WriteOps, now string) (int64, error) {
 		return q.ClaimCephFSHomeRemovalDeleting(ctx, ledgerdb.ClaimCephFSHomeRemovalDeletingParams{ID: id, Run: run,
 			AttemptedUntil: ts(until), Now: now})
@@ -964,6 +972,11 @@ func (a *Allocator) NoteHomeRemovalOfRun(ctx context.Context, id, run, detail st
 func (a *Allocator) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, by, detail string) error {
 	if err := OperatorActor(by).check(); err != nil {
 		return err
+	}
+
+	// AN ABANDON'S CLAIM FINISHES NOTHING AS REMOVED: it gives a removal up, proving nothing gone.
+	if strings.HasPrefix(run, AbandonRunPrefix) {
+		return fmt.Errorf("%w: an abandon's claim of removal %s records it removed never", ErrHomeRemovalRefused, id)
 	}
 
 	return a.homeRemovalRunWrite(ctx, id, func(q state.WriteOps) (int64, error) {

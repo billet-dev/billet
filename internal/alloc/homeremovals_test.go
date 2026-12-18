@@ -570,9 +570,9 @@ func TestAnAbandonIsTakenOnlyWhileItHoldsTheRemoval(t *testing.T) {
 	}
 
 	// ANOTHER RUN UNDER THE CLAIM'S OWN WINDOW abandons nothing: the run is the claim's as much as its window.
-	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator ana", HomeRemovalMark{Run: "other",
+	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator ana", HomeRemovalMark{Run: AbandonRunPrefix + "other",
 		AttemptedUntil: held.AttemptedUntil}); !errors.Is(err, ErrHomeRemovalRefused) {
-		t.Fatalf("an abandon under another run's name answered %v; want it refused", err)
+		t.Fatalf("an abandon under another abandon's name answered %v; want it refused", err)
 	}
 
 	// ITS RUN UNDER ANOTHER WINDOW, or no mark at all, abandons nothing.
@@ -587,7 +587,7 @@ func TestAnAbandonIsTakenOnlyWhileItHoldsTheRemoval(t *testing.T) {
 	}
 
 	// ANOTHER CLAIM'S MARK, as a ledger put back to before the abandon's claim would hold, abandons nothing.
-	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator ana", HomeRemovalMark{Run: "run-a",
+	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator ana", HomeRemovalMark{Run: AbandonRunPrefix + "earlier",
 		AttemptedUntil: ts(at.Add(-time.Minute))}); !errors.Is(err, ErrHomeRemovalRefused) {
 		t.Fatalf("an abandon under another's claim answered %v; want it refused", err)
 	}
@@ -1362,6 +1362,9 @@ func TestAnOpenRemovalCarryingAFinishIsDamaged(t *testing.T) {
 		"abandoned at its abandon's window": {ID: "r1", Abandoned: true, Backend: config.HomesCephFS,
 			Phase: HomeRemovalDeleting, Run: AbandonRunPrefix + "1", AttemptedUntil: "2026-12-17T09:00:00.000000000Z",
 			FinishedAt: "2026-12-17T09:00:00.000000000Z"},
+		"removed under an abandon's claim": {ID: "r1", Removed: true, Backend: config.HomesCephFS,
+			Phase: HomeRemovalDeleting, Run: AbandonRunPrefix + "1", AttemptedUntil: "2026-12-17T09:02:00.000000000Z",
+			FinishedAt: "2026-12-17T09:00:00.000000000Z"},
 		"abandoned past its abandon's window": {ID: "r1", Abandoned: true, Backend: config.HomesCephFS,
 			Phase: HomeRemovalDeleting, Run: AbandonRunPrefix + "1", AttemptedUntil: "2026-12-17T09:00:00.000000000Z",
 			FinishedAt: "2026-12-17T09:00:01.000000000Z"},
@@ -1510,5 +1513,47 @@ func TestTheUnguardedWritersWriteNothingToADamagedRecord(t *testing.T) {
 
 	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || !got.Open || got.Detail == "a word" {
 		t.Errorf("the damaged record reads %+v, %v; want it open and unwritten", got, err)
+	}
+}
+
+// AN ABANDON'S CLAIM CARRIES NOTHING OUT (#2274): it neither takes a CephFS removal's delete step nor records it
+// removed, even holding it at deleting.
+func TestAnAbandonsClaimCarriesNothingOut(t *testing.T) {
+	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	a, _ := newWorkspaceAllocator(t, WithClock(func() time.Time { return at }))
+	ctx := t.Context()
+
+	r, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "", "operator ana")
+	if err == nil {
+		err = a.ClaimHomeRemovalRun(ctx, r.ID, "", "run1", at.Add(2*time.Minute))
+	}
+
+	if err == nil {
+		err = a.ClaimCephFSHomeRemovalDeleting(ctx, r.ID, "run1", at.Add(2*time.Minute))
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	at = at.Add(3 * time.Minute)
+	abandon := AbandonRunPrefix + "x"
+
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, "", abandon, at.Add(4*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.ClaimCephFSHomeRemovalDeleting(ctx, r.ID, abandon, at.Add(2*time.Minute)); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("an abandon's delete step answered %v; want it refused", err)
+	}
+
+	if err := a.FinishHomeRemovalOfRun(ctx, r.ID, "", abandon, "operator bo", "removed"); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("an abandon's finish answered %v; want it refused", err)
+	}
+
+	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || !got.Open || got.Run != abandon {
+		t.Errorf("the removal reads %+v, %v; want it open, held by the abandon", got, err)
 	}
 }
