@@ -1169,9 +1169,6 @@ type harness struct {
 	vmmVersion atomic.Pointer[string]
 	// cgroups is each jail's cgroup on the fake host, by jail id: the jailer's, or a test's.
 	cgroups map[string]*fakeCgroup
-	// noCgroups is a jailer that makes no cgroup, as for a VMM no cgroup was made for: what the
-	// pid-file fallback's tests stage (#2260).
-	noCgroups bool
 	// receiver is every guest's secrets' receiver in a checkout harness, which a
 	// workspace's repository token is pushed to (#1191); receiverOn replaces it with one
 	// that reads what each guest had been told.
@@ -2214,7 +2211,7 @@ func (h *harness) record(ctx context.Context, bin string, args []string) ([]byte
 		// until a VMM runs in it (serveVMM): a jailer whose VMM died at its start leaves one
 		// emptied (#2260). One a test made already is the test's.
 		h.mu.Lock()
-		if _, made := h.cgroups[idOf(args)]; !made && !h.noCgroups {
+		if _, made := h.cgroups[idOf(args)]; !made {
 			if h.cgroups == nil {
 				h.cgroups = map[string]*fakeCgroup{}
 			}
@@ -2376,6 +2373,31 @@ func (h *harness) serveVMM(t *testing.T, id string) *fakeVMM {
 	h.mu.Unlock()
 
 	return v
+}
+
+// asAnOlderBilletsJail rewinds id's launched jail to what a billet from before #2260 left, the
+// one state the pid-file fallback is still for: its VMM running with no cgroup billet finds, and
+// only its claim's pending record, never the one that says its VMM was found in its cgroup.
+func (h *harness) asAnOlderBilletsJail(t *testing.T, id string) {
+	t.Helper()
+
+	h.rewindCgroupRecord(t, id)
+
+	h.mu.Lock()
+	delete(h.cgroups, id)
+	h.mu.Unlock()
+}
+
+// rewindCgroupRecord takes id's launched jail back to its claim's pending record, as a billet from
+// before #2260 left every jail it launched, its cgroup as it is: what a stop's own publication of
+// the record is for.
+func (h *harness) rewindCgroupRecord(t *testing.T, id string) {
+	t.Helper()
+
+	j := h.p.jailFor(id)
+	if err := os.Rename(filepath.Join(j.dir(), hadCgroupFile), filepath.Join(j.dir(), pendingCgroupFile)); err != nil {
+		t.Fatalf("rewind %s's cgroup record to its claim's: %v", id, err)
+	}
 }
 
 // stopThenRemoveJail is what a teardown that crashed once it had removed id's jail leaves

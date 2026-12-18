@@ -98,9 +98,9 @@ func TestListReportsEndedOnlyForAnExitedVMM(t *testing.T) {
 				return tc.owns, tc.ownsErr
 			}))
 
-			// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
-			h.noCgroups = true
 			_, vmm := h.launch(t)
+			// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+			h.asAnOlderBilletsJail(t, theInstance)
 			j := h.p.jailFor(theInstance)
 
 			if err := os.MkdirAll(filepath.Dir(j.pidFile()), 0o700); err != nil {

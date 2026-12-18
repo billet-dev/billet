@@ -461,9 +461,9 @@ func TestAnEmptiedCgroupIsTheVMMsEndToTheGuard(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	// NO CGROUP FOR THE CONTROL, which the emptied one is put in place of below (#2260).
-	h.noCgroups = true
 	h.launch(t)
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	j := h.p.jailFor(theInstance)
 	if err := os.WriteFile(j.pidFile(), []byte("x"), 0o600); err != nil {
@@ -541,9 +541,9 @@ func TestACgroupGoneSinceABootIsItsVMMsEnd(t *testing.T) {
 			t.Parallel()
 
 			h := newHarness(t)
-			// NO CGROUP, as a reboot or a claim cut short leaves it: what the cgroup records decide (#2260).
-			h.noCgroups = true
 			h.launch(t)
+			// NO CGROUP AND THE CLAIM'S RECORD ALONE, which the case's records are written over (#2260).
+			h.asAnOlderBilletsJail(t, theInstance)
 
 			j := h.p.jailFor(theInstance)
 
@@ -654,9 +654,9 @@ func TestTheGuardRefusesWhileTheCgroupMayHoldTheVMM(t *testing.T) {
 			t.Parallel()
 
 			h := newHarness(t)
-			// NO CGROUP, as a reboot or a claim cut short leaves it: what the cgroup records decide (#2260).
-			h.noCgroups = true
 			h.launch(t)
+			// NO CGROUP AND THE CLAIM'S RECORD ALONE, which the case's records are written over (#2260).
+			h.asAnOlderBilletsJail(t, theInstance)
 
 			j := h.p.jailFor(theInstance)
 			for _, path := range []string{j.pidFile(), j.socket()} {
@@ -689,9 +689,9 @@ func TestAnEmptiedCgroupOutranksTheSocket(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	// NO CGROUP FOR THE CONTROL, which the emptied one is put in place of below (#2260).
-	h.noCgroups = true
 	h.launch(t)
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	j := h.p.jailFor(theInstance)
 	if err := os.Remove(j.socket()); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -1106,6 +1106,8 @@ func TestAStopPublishesTheBootItsClaimRecorded(t *testing.T) {
 
 	h := newHarness(t)
 	h.launch(t)
+	// ITS CLAIM'S RECORD AS AN OLDER BILLET LEFT IT, which a stop publishes (#2260).
+	h.rewindCgroupRecord(t, theInstance)
 
 	j := h.p.jailFor(theInstance)
 	pending, mark := filepath.Join(j.dir(), pendingCgroupFile), filepath.Join(j.dir(), hadCgroupFile)
@@ -1163,9 +1165,9 @@ func TestAJailClaimedInAnEarlierBootIsItsVMMsEnd(t *testing.T) {
 			t.Parallel()
 
 			h := newHarness(t)
-			// NO CGROUP, as a reboot or a claim cut short leaves it: what the cgroup records decide (#2260).
-			h.noCgroups = true
 			h.launch(t)
+			// NO CGROUP AND THE CLAIM'S RECORD ALONE, which the case's records are written over (#2260).
+			h.asAnOlderBilletsJail(t, theInstance)
 
 			j := h.p.jailFor(theInstance)
 			if err := os.WriteFile(filepath.Join(j.dir(), pendingCgroupFile), []byte(tc.claimed+"\n"), 0o600); err != nil {
@@ -1258,6 +1260,8 @@ func TestARecordThatCannotBeWrittenKillsAndDoesNotWedge(t *testing.T) {
 
 	h := newHarness(t)
 	h.launch(t)
+	// ITS CLAIM'S RECORD AS AN OLDER BILLET LEFT IT, which a stop publishes (#2260).
+	h.rewindCgroupRecord(t, theInstance)
 
 	j := h.p.jailFor(theInstance)
 
@@ -1387,9 +1391,9 @@ func TestAClaimCutShortBeforeItsRecordHoldsNothing(t *testing.T) {
 			return syncTestDirectory(dir)
 		},
 	))
-	// NO CGROUP, as a reboot or a claim cut short leaves it: what the cgroup records decide (#2260).
-	h.noCgroups = true
 	h.launch(t)
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	if visibleUnsynced || !stagedSynced || !latched || !placedAtClaim {
 		t.Fatalf("the claim's record: in place before it was synced %t, synced while staged %t, its directory "+
@@ -1473,6 +1477,8 @@ func TestACgroupNotProvedThisJailsIsNeitherKilledNorReleased(t *testing.T) {
 
 			h := newHarness(t)
 			h.launch(t)
+			// ITS CLAIM'S RECORD AS AN OLDER BILLET LEFT IT, which a stop publishes (#2260).
+			h.rewindCgroupRecord(t, theInstance)
 
 			j := h.p.jailFor(theInstance)
 			tc.setup(t, h, j)
@@ -1571,6 +1577,8 @@ func TestARenameThatFailsStillKillsAndHolds(t *testing.T) {
 
 	h := newHarness(t)
 	h.launch(t)
+	// ITS CLAIM'S RECORD AS AN OLDER BILLET LEFT IT, which a stop publishes (#2260).
+	h.rewindCgroupRecord(t, theInstance)
 
 	j := h.p.jailFor(theInstance)
 	if err := os.Chmod(j.dir(), 0o500); err != nil {

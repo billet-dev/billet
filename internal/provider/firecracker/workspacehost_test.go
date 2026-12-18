@@ -1653,12 +1653,13 @@ func TestAJailNoVMMEverStartedInIsTornDown(t *testing.T) {
 	want := publishWorkspaceGolden(t, h)
 	j := h.p.jailFor(theInstance)
 
-	// NO CGROUP, as a start that ended before its jailer ran leaves none (#2260).
-	h.noCgroups = true
 	vmm, err := launchWorkspace(t, h, aCheckoutSpec(t), want)
 	if err != nil {
 		t.Fatalf("LaunchWorkspace: %v", err)
 	}
+
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	vmm.stop()
 
