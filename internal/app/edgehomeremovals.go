@@ -42,7 +42,7 @@ var refuseNoAccessPoint = &api.Refusal{Status: http.StatusConflict, Code: api.Co
 	Message: "no access point of yours is recorded there, so billet cannot remove your home from here; an " +
 		"operator can see to it"}
 
-// ownerHomeTarget is homeTargetOf for cfg's homes, or nil where the deployment keeps no homes. An EFS home is
+// ownerHomeTarget is homeTargetOf for cfg's homes, which name a backend. An EFS home is
 // named by its file system alone: its access point is the one the ledger records for the owner, read where
 // the request is admitted, never one listed or described, so a person's request asks nothing of EFS.
 func ownerHomeTarget(cfg *config.Config) (homeTargetOf, error) {
@@ -92,7 +92,7 @@ func ownerHomeTargetWith(cfg *config.Config, open func(config.CephFSHomesConfig,
 			return config.HomesCephFS, place, "", incarnation, err
 		}, nil
 	default:
-		return nil, nil
+		return nil, fmt.Errorf("%w: server.workspaces.homes names no backend", ErrHomeRemovalUnavailable)
 	}
 }
 

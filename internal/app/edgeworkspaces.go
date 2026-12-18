@@ -124,9 +124,13 @@ func newEdgeWorkspaces(cfg *config.Config, a *alloc.Allocator, steering []worksp
 		return nil, err
 	}
 
-	homeTarget, err := ownerHomeTarget(cfg)
-	if err != nil {
-		return nil, err
+	// NO RESOLVER WHERE THE DEPLOYMENT KEEPS NO HOMES, which the edge answers as not offered.
+	var homeTarget homeTargetOf
+
+	if cfg.HomesBackend() != "" {
+		if homeTarget, err = ownerHomeTarget(cfg); err != nil {
+			return nil, err
+		}
 	}
 
 	return &edgeWorkspaces{a: a, req: req, now: time.Now, homeTarget: homeTarget}, nil
