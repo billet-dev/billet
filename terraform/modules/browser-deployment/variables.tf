@@ -146,8 +146,10 @@ variable "backup_retention_days" {
   default     = 90
   validation {
     # A CONDITIONAL, never `||`: Terraform 1.9's HCL evaluates both sides of `||`, and floor(null) fails.
-    condition     = var.backup_retention_days == null ? true : (var.backup_retention_days >= 7 && floor(var.backup_retention_days) == var.backup_retention_days)
-    error_message = "backup_retention_days is a whole number of days, seven or more, or null to keep every archive."
+    # THIRTY DAYS OR MORE, well past the host's newest seven: the host removes a local archive only on
+    # the bucket's manifest of it, so the bucket never expires one the host may still be pruning by.
+    condition     = var.backup_retention_days == null ? true : (var.backup_retention_days >= 30 && floor(var.backup_retention_days) == var.backup_retention_days)
+    error_message = "backup_retention_days is a whole number of days, thirty or more, or null to keep every archive."
   }
 }
 

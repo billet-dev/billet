@@ -142,9 +142,42 @@ func TestTheBrowserDeploymentsPlanGateRefusesWhatWouldLoseTheLedger(t *testing.T
 	}
 }
 
-// A MODULE REINDEXED WITHOUT A MOVED BLOCK deletes everything at its old index and creates it at its
-// new one: the gate refuses it whichever of the two MOD names.
-func TestTheBrowserDeploymentsPlanGateRefusesAReindex(t *testing.T) {
+// gateSays runs the gate over changes with MOD set to mod: true where it passes the plan.
+func gateSays(t *testing.T, gate, mod string, changes []map[string]any) bool {
+	t.Helper()
+
+	plan, err := json.Marshal(map[string]any{"format_version": "1.2", "resource_changes": changes})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.CommandContext(t.Context(), "jq", "-e", "--arg", "mod", mod, gate)
+	cmd.Stdin = bytes.NewReader(plan)
+
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	err = cmd.Run()
+
+	var exit *exec.ExitError
+
+	switch {
+	case err == nil:
+		return true
+	case errors.As(err, &exit) && exit.ExitCode() == 1:
+		return false
+	default:
+		t.Fatalf("MOD %s: the gate failed to evaluate: %v %s", mod, err, stderr.String())
+
+		return false
+	}
+}
+
+// A MODULE AT AN INDEX IS GUARDED AT EVERY INDEX OF ITS NAME: a reindex without a moved block,
+// which deletes the deployment at its old index and makes it again at its new one, is refused
+// whichever index MOD names and whichever one protected resource it loses; an indexed module that
+// keeps its resources passes, and so does another module whose name only begins with its own.
+func TestTheBrowserDeploymentsPlanGateGuardsEveryIndex(t *testing.T) {
 	t.Parallel()
 
 	if _, err := exec.LookPath("jq"); err != nil {
@@ -152,36 +185,50 @@ func TestTheBrowserDeploymentsPlanGateRefusesAReindex(t *testing.T) {
 	}
 
 	gate := planGate(t)
+	protected := []string{"aws_instance.host", "aws_ebs_volume.state", "aws_volume_attachment.state", "aws_kms_key.sealing"}
 
-	var changes []map[string]any
+	at := func(mod string, actions ...string) []map[string]any {
+		var out []map[string]any
+		for _, r := range protected {
+			out = append(out, change(mod+"."+r, mod, "", actions...))
+		}
 
-	for _, r := range []string{"aws_instance.host", "aws_ebs_volume.state", "aws_volume_attachment.state", "aws_kms_key.sealing"} {
-		changes = append(changes,
-			change(`module.browsers["blue"].`+r, `module.browsers["blue"]`, "", "delete"),
-			change(`module.browsers["green"].`+r, `module.browsers["green"]`, "", "create"))
+		return out
 	}
 
-	plan, err := json.Marshal(map[string]any{"format_version": "1.2", "resource_changes": changes})
-	if err != nil {
-		t.Fatal(err)
-	}
+	for _, pair := range [][2]string{
+		{`module.browsers["blue"]`, `module.browsers["green"]`},
+		{`module.browsers[0]`, `module.browsers[1]`},
+		// A KEY HOLDING ']' on either side: the index is taken whole, never to its first bracket.
+		{`module.browsers["bl]ue"]`, `module.browsers["green"]`},
+		{`module.browsers["blue"]`, `module.browsers["gr]een"]`},
+	} {
+		old, next := pair[0], pair[1]
 
-	for _, mod := range []string{`module.browsers["blue"]`, `module.browsers["green"]`} {
-		cmd := exec.CommandContext(t.Context(), "jq", "-e", "--arg", "mod", mod, gate)
-		cmd.Stdin = bytes.NewReader(plan)
+		// KEPT: no-op and in place at its own index pass.
+		if !gateSays(t, gate, old, at(old, "no-op")) || !gateSays(t, gate, old, at(old, "update")) {
+			t.Errorf("MOD %s: the gate refused an indexed deployment that keeps its resources", old)
+		}
 
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
+		// A SIBLING MODULE whose name only begins with this one's may replace its own instance.
+		other := append(at(old, "no-op"), change(`module.browsers2["blue"].aws_instance.host`, `module.browsers2["blue"]`, "",
+			"delete", "create"))
+		if !gateSays(t, gate, old, other) {
+			t.Errorf("MOD %s: the gate refused a plan replacing module.browsers2's instance", old)
+		}
 
-		err := cmd.Run()
+		// REINDEXED, one protected resource at a time, deleted or forgotten at the old index.
+		for _, r := range protected {
+			for _, lost := range []string{"delete", "forget"} {
+				changes := at(next, "create")
+				changes = append(changes, change(old+"."+r, old, "", lost))
 
-		var exit *exec.ExitError
-
-		switch {
-		case err == nil:
-			t.Errorf("MOD %s: the gate passed a reindex that deletes the deployment's state", mod)
-		case !errors.As(err, &exit) || exit.ExitCode() != 1:
-			t.Errorf("MOD %s: the gate failed to evaluate: %v %s", mod, err, stderr.String())
+				for _, mod := range []string{old, next} {
+					if gateSays(t, gate, mod, changes) {
+						t.Errorf("MOD %s: the gate passed a reindex that %ss %s at %s", mod, lost, r, old)
+					}
+				}
+			}
 		}
 	}
 }

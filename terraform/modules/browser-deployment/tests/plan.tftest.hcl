@@ -650,11 +650,11 @@ run "backups_kept_for_good_expire_none" {
   }
 }
 
-run "a_retention_under_a_week_is_refused" {
+run "a_retention_under_thirty_days_is_refused" {
   command = plan
 
   variables {
-    backup_retention_days = 6
+    backup_retention_days = 29
   }
 
   expect_failures = [var.backup_retention_days]
