@@ -20,7 +20,7 @@ func TestShowSaysWhatAWorkspacesCheckoutIsCharged(t *testing.T) {
 
 	printWorkspace(&out, ws, nil, nil)
 
-	if !strings.Contains(out.String(), "charged:     32GiB for its checkout\n") {
+	if !strings.Contains(out.String(), "charged:     32GiB for its checkout, as its device was read\n") {
 		t.Errorf("a charged workspace is shown as %q", out.String())
 	}
 
@@ -40,7 +40,7 @@ func TestShowSaysWhatAWorkspacesCheckoutIsCharged(t *testing.T) {
 
 	printWorkspace(&out, ws, nil, nil)
 
-	if !strings.Contains(out.String(), "charged:     40GiB reserved for its checkout") {
+	if !strings.Contains(out.String(), "charged:     40GiB reserved for its checkout, until its device is read") {
 		t.Errorf("a workspace with a reservation alone is shown as %q", out.String())
 	}
 
@@ -49,16 +49,23 @@ func TestShowSaysWhatAWorkspacesCheckoutIsCharged(t *testing.T) {
 
 	printWorkspace(&out, ws, nil, nil)
 
-	if !strings.Contains(out.String(), "charged:     32GiB for its checkout\n") || strings.Contains(out.String(),
+	if !strings.Contains(out.String(), "charged:     32GiB for its checkout, as its device was read\n") || strings.Contains(out.String(),
 		"reserved") {
 		t.Errorf("a workspace read and reserved is shown as %q", out.String())
 	}
 
-	if got := checkoutCharge(0); got != "unknown" {
-		t.Errorf("a listing shows an unknown charge as %q, want unknown", got)
-	}
-
-	if got := checkoutCharge(int64(48 * config.GiB)); got != "48GiB" {
-		t.Errorf("a listing shows a 48 GiB charge as %q", got)
+	for _, tc := range []struct {
+		read, reserved int64
+		want           string
+	}{
+		{0, 0, "unknown"},
+		{int64(48 * config.GiB), 0, "48GiB"},
+		{0, int64(40 * config.GiB), "40GiB reserved"},
+		{int64(48 * config.GiB), int64(40 * config.GiB), "48GiB"},
+	} {
+		if got := checkoutCharge(tc.read, tc.reserved); got != tc.want {
+			t.Errorf("a listing shows a checkout read at %d and reserved %d as %q, want %q", tc.read, tc.reserved, got,
+				tc.want)
+		}
 	}
 }

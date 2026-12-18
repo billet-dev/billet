@@ -155,51 +155,70 @@ func TestAFindsReadOfACheckoutIsItsCharge(t *testing.T) {
 	}
 }
 
-// A RECOVERY FORGETS ITS CHECKOUT'S SIZE (#516): its launch claims the checkout again and reads it
-// again, and one a restored ledger still names may have been deleted and is created again at
-// whatever size its node creates, so what was read before is never carried across as read; until
-// then it reserves the most of what was read and reserved and what its new node says.
-func TestARecoveryForgetsItsCheckoutsSize(t *testing.T) {
+// A RECOVERY FORGETS ITS CHECKOUT'S SIZE AND RESERVES IT ONLY WHERE IT IS BOUNDED (#516): its launch
+// claims the checkout again and reads it again, and one a restored ledger still names may have been
+// deleted and is created again at its new node's size, so until then it reserves the most of what
+// bounded it before (its read, or its reservation) and what its new node says, and only where both
+// are known; either unknown is a size the ledger cannot tell, never a figure that understates it.
+func TestARecoveryForgetsItsCheckoutsSizeAndReservesItOnlyWhereBounded(t *testing.T) {
 	t.Parallel()
 
-	ctx := t.Context()
-	a, epoch := newWorkspaceAllocator(t)
-	g := publishedGolden(t, a, epoch)
+	gib := func(n int64) int64 { return n * int64(config.GiB) }
 
-	ws, c := createWorkspace(t, a, g, "recovered")
+	for _, tc := range []struct {
+		name                     string
+		createdOn, read, recover int64
+		want                     int64
+	}{
+		{"its read beats its new node", gib(32), gib(48), gib(16), gib(48)},
+		{"its new node beats its read", gib(32), gib(48), gib(64), gib(64)},
+		{"its reservation beats its new node, nothing read", gib(64), 0, gib(16), gib(64)},
+		{"its new node beats its reservation, nothing read", gib(16), 0, gib(64), gib(64)},
+		{"its new node says nothing", gib(32), gib(48), 0, 0},
+		{"nothing bounded it before", 0, 0, gib(64), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	launching, err := a.MarkComputeLaunching(ctx, c.ID, c.Epoch, wsHolder)
-	if err != nil {
-		t.Fatalf("MarkComputeLaunching: %v", err)
-	}
+			ctx := t.Context()
+			a, epoch := newWorkspaceAllocator(t)
+			g := publishedGolden(t, a, epoch)
 
-	running, err := a.MarkComputeRunningWithCheckout(ctx, c.ID, launching, int64(48*config.GiB))
-	if err != nil {
-		t.Fatalf("MarkComputeRunningWithCheckout: %v", err)
-	}
+			sizedWorkspaceHost(t, a, tc.createdOn)
 
-	if err := a.MarkComputeGone(ctx, c.ID, running, workspace.ProofInventoryAbsent, ""); err != nil {
-		t.Fatalf("MarkComputeGone: %v", err)
-	}
+			ws, c := createWorkspace(t, a, g, "recovered")
 
-	if err := a.RequestRecover(ctx, ws.ID, "octocat"); err != nil {
-		t.Fatalf("RequestRecover: %v", err)
-	}
+			gone := c.Epoch
 
-	asked := wsOf(t, a, ws.ID)
-	if asked.VolumeBytes != int64(48*config.GiB) {
-		t.Fatalf("before its recovery began the workspace is charged %d, want what its start read", asked.VolumeBytes)
-	}
+			if tc.read > 0 {
+				launching, err := a.MarkComputeLaunching(ctx, c.ID, c.Epoch, wsHolder)
+				if err != nil {
+					t.Fatalf("MarkComputeLaunching: %v", err)
+				}
 
-	// ITS NEW NODE SAYS LESS THAN WAS READ: the checkout that exists is reserved at what it was read at.
-	sizedWorkspaceHost(t, a, int64(16*config.GiB))
+				if gone, err = a.MarkComputeRunningWithCheckout(ctx, c.ID, launching, tc.read); err != nil {
+					t.Fatalf("MarkComputeRunningWithCheckout: %v", err)
+				}
+			}
 
-	if _, err := a.BeginRecover(ctx, ws.ID, asked.Epoch, g.ID, "", false); err != nil {
-		t.Fatalf("BeginRecover: %v", err)
-	}
+			if err := a.MarkComputeGone(ctx, c.ID, gone, workspace.ProofInventoryAbsent, ""); err != nil {
+				t.Fatalf("MarkComputeGone: %v", err)
+			}
 
-	if got := wsOf(t, a, ws.ID); got.VolumeBytes != 0 || got.ReservedVolumeBytes != int64(48*config.GiB) {
-		t.Errorf("a recovery begun is charged %d and reserved %d; want its read forgotten and %d reserved, the "+
-			"most of what was read and what its node says", got.VolumeBytes, got.ReservedVolumeBytes, 48*config.GiB)
+			if err := a.RequestRecover(ctx, ws.ID, "octocat"); err != nil {
+				t.Fatalf("RequestRecover: %v", err)
+			}
+
+			sizedWorkspaceHost(t, a, tc.recover)
+
+			if _, err := a.BeginRecover(ctx, ws.ID, wsOf(t, a, ws.ID).Epoch, g.ID, "", false); err != nil {
+				t.Fatalf("BeginRecover: %v", err)
+			}
+
+			if got := wsOf(t, a, ws.ID); got.VolumeBytes != 0 || got.ReservedVolumeBytes != tc.want {
+				t.Errorf("a recovery begun is charged %d and reserved %d; want its read forgotten and %d reserved",
+					got.VolumeBytes, got.ReservedVolumeBytes, tc.want)
+			}
+		})
 	}
 }

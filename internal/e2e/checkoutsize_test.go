@@ -23,6 +23,9 @@ func TestAStartedWorkspaceIsChargedTheSizeItsCheckoutWasReadAt(t *testing.T) {
 
 	const size = int64(48) << 30
 
+	// WHAT THE LAUNCH READ ALONE: a find, which reads the same checkout, would otherwise mask one
+	// that read nothing.
+	host.SetFindsReadCheckouts(false)
 	host.SetCheckoutBytes(size)
 
 	ws, err := s.scheduler.Workspaces().Create(t.Context(), workspacectl.CreateRequest{

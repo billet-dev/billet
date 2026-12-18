@@ -3824,15 +3824,20 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 
 	inst := &Instance{ID: name, Name: name, Running: run.running, RunningObserved: run.observed, Ended: run.ended}
 	inst.Interface, inst.InterfaceRouted = recordedInterface(j)
-	inst.CheckoutBytes = p.attachedCheckoutBytes(j)
+	// ONLY OF A VMM OBSERVED RUNNING (#516): one taken to run because its state could not be read
+	// may be a jail its host rebooted under, whose slot names a device number since given to another.
+	if run.running && run.observed {
+		inst.CheckoutBytes = p.attachedCheckoutBytes(j)
+	}
 
 	return inst, true, nil
 }
 
 // attachedCheckoutBytes is the size of the checkout j's VMM holds attached, read from its device as
 // a launch reads it (#516): the checkout's own size, which a workspace that launched before its
-// size was read is measured by. 0 where none is recorded attached here, the slot no longer holds
-// it, or its size could not be read, which says nothing; a find is never failed for it.
+// size was read is measured by. Asked only of a VMM observed running. 0 where none is recorded
+// attached here, the slot no longer holds it, or its size could not be read, which says nothing; a
+// find is never failed for it.
 func (p *Provider) attachedCheckoutBytes(j jail) int64 {
 	res, err := resourcesOf(j)
 	if err != nil || res.CheckoutDevice == "" || !p.slotHolds(j.volumePath(checkoutSlot), res.CheckoutDevice) {

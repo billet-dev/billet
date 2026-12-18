@@ -104,9 +104,11 @@ type Host struct {
 	volumes     map[string]*volumeRecord
 	generations map[string]*generationRecord
 	// checkoutBytes is the size a checkout this host creates is created at (SetCheckoutBytes),
-	// which a launch answers it read; 0 reads none.
-	checkoutBytes int64
-	views         map[string]map[string]string
+	// which a launch answers it read; 0 reads none. findsReadNothing has a find answer no size
+	// (SetFindsReadCheckouts).
+	checkoutBytes    int64
+	findsReadNothing bool
+	views            map[string]map[string]string
 	// serving is what each guest's ports answer (relay.go).
 	serving map[guestKey]Serve
 	// browsers is what a browser session's guest serves on each port (ServeBrowsers).
@@ -383,8 +385,9 @@ func (p *Provider) Find(ctx context.Context, name string) (*provider.Instance, b
 		return nil, false, nil
 	}
 
-	// A WORKSPACE'S VMM ANSWERS THE SIZE OF THE CHECKOUT IT HOLDS (#516), as a real one reads it.
-	if r.workload == provider.WorkloadWorkspace {
+	// A WORKSPACE'S VMM ANSWERS THE SIZE OF THE CHECKOUT IT HOLDS (#516), as a real one reads it,
+	// unless the harness turned that off (SetFindsReadCheckouts).
+	if r.workload == provider.WorkloadWorkspace && !p.host.findsReadNothing {
 		return p.host.withCheckoutLocked(p.render(r), r.volume), true, nil
 	}
 

@@ -554,6 +554,15 @@ func (h *Host) SetVolumeBytes(volume string, size int64) error {
 	return nil
 }
 
+// SetFindsReadCheckouts is whether a find of a workspace's VMM answers the size of the checkout it
+// holds (#516), as it does by default: the harness turns it off to see what a launch alone read.
+func (h *Host) SetFindsReadCheckouts(read bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.findsReadNothing = !read
+}
+
 // SetCheckoutBytes is the size every checkout this host creates from now on is created at, which a
 // launch onto it answers it read (#516); 0, the default, reads none.
 func (h *Host) SetCheckoutBytes(size int64) {

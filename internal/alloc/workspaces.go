@@ -2206,18 +2206,23 @@ func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, go
 			resumed, home = 0, ""
 		}
 
-		// WHAT IT RESERVES UNTIL ITS LAUNCH READS ITS CHECKOUT AGAIN (#516): the most of what was read
-		// and reserved before and what its new node creates a checkout at, so a checkout that exists
-		// is never reserved less than it was read at, nor one created again less than its node makes.
+		// WHAT IT RESERVES UNTIL ITS LAUNCH READS ITS CHECKOUT AGAIN (#516): the checkout may exist,
+		// at what bounded it before, or be created again at its new node's size, so it is reserved
+		// the most of the two only where both are known; either unknown is a size it cannot tell.
 		nodeBytes, err := q.ReadNodeWorkspaceVolumeBytes(ctx, node)
 		if err != nil {
 			return fmt.Errorf("alloc: read the checkout size node %s creates: %w", node, err)
 		}
 
+		var reserved int64
+		if before := max(ws.VolumeBytes, ws.ReservedVolumeBytes); before > 0 && nodeBytes > 0 {
+			reserved = max(before, nodeBytes)
+		}
+
 		written, err := q.RecoverWorkspace(ctx, ledgerdb.RecoverWorkspaceParams{
 			ID: ws.ID, Epoch: ws.Epoch, GoldenID: golden.ID, RecoveredAt: now, Conversation: conversation,
 			ConversationResumed: resumed, ConversationHome: home,
-			ReservedVolumeBytes: max(ws.VolumeBytes, ws.ReservedVolumeBytes, nodeBytes),
+			ReservedVolumeBytes: reserved,
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: record workspace %s's recovery: %w", ws.ID, err)
