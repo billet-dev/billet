@@ -934,6 +934,8 @@ type WriteOps interface {
 	AttemptHomeRemoval(ctx context.Context, arg ledgerdb.AttemptHomeRemovalParams) (int64, error)
 	MarkHomeRemovalEmptied(ctx context.Context, arg ledgerdb.MarkHomeRemovalEmptiedParams) (int64, error)
 	ClaimHomeRemovalDeleting(ctx context.Context, arg ledgerdb.ClaimHomeRemovalDeletingParams) (int64, error)
+	ClaimCephFSHomeRemovalDeleting(ctx context.Context, arg ledgerdb.ClaimCephFSHomeRemovalDeletingParams) (int64,
+		error)
 	ClaimHomeRemovalRun(ctx context.Context, arg ledgerdb.ClaimHomeRemovalRunParams) (int64, error)
 	InsertHomeRemovalEvent(ctx context.Context, arg ledgerdb.InsertHomeRemovalEventParams) error
 	AbandonHomeRemovalHeld(ctx context.Context, arg ledgerdb.AbandonHomeRemovalHeldParams) (int64, error)
