@@ -308,6 +308,8 @@ func TestAStartIsRefusedAsItShouldBe(t *testing.T) {
 		"every golden stale": {api.ErrBrowserGoldenStale, `{}`, http.StatusConflict, api.CodeConflict, ""},
 		"a list no node enforces": {api.ErrAllowedHostsNotEnforced, `{"allowed_hosts": ["a.example"]}`,
 			http.StatusNotImplemented, api.CodeNotOffered, ""},
+		"a list whose host is starting": {api.ErrBrowserHostStarting, `{"allowed_hosts": ["a.example"]}`,
+			http.StatusServiceUnavailable, api.CodeUnavailable, ""},
 		"two lists naming nothing in common": {api.ErrAllowedHostsConflict, `{"context_id": "c1"}`,
 			http.StatusConflict, api.CodeAllowedHostsConflict, ""},
 		"a list billet did not write": {api.ErrAllowedHostsUnreadable, `{}`, http.StatusServiceUnavailable,

@@ -138,13 +138,13 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		// A LIST NO HOST ENFORCES IS REFUSED HERE, never placed where it would run reaching every
 		// public destination; one a host enforces is placed only on such a host, below.
 		if hosts != nil {
-			var enforced bool
-			if enforced, err = a.allowedHostsEnforcedTx(ctx, tx); err != nil {
+			enforced, err := a.allowedHostsEnforcedTx(ctx, tx)
+			if err != nil {
 				return err
 			}
 
-			if !enforced {
-				return ErrAllowedHostsNotEnforced
+			if !enforced.yes {
+				return enforced.refusal()
 			}
 		}
 

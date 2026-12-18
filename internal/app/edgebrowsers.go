@@ -142,6 +142,10 @@ func startRefusal(err error) error {
 			"allowed_hosts"}
 	case errors.Is(err, alloc.ErrAllowedHostsNotEnforced):
 		return api.ErrAllowedHostsNotEnforced
+	// A HOST THAT WILL ENFORCE IT IS STARTING (#2279): a wait in its own words, before the no room it
+	// wraps.
+	case errors.Is(err, alloc.ErrBrowserHostStarting):
+		return api.ErrBrowserHostStarting
 	case errors.Is(err, alloc.ErrSessionTooLong):
 		// NO HOST THAT COULD RUN IT LETS A SESSION LIVE THAT LONG (ADR-057): the request's to mend.
 		return &api.BrowserRefusal{Reason: "no host that could run this session lets one live as long as its " +

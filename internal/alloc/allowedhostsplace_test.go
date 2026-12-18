@@ -184,3 +184,58 @@ func TestAKindToldItEnforcesNoListIsPlacedNoListedSession(t *testing.T) {
 		t.Errorf("a session with no list answered %v on %q, want it placed on %s", err, cmp.Node, wsHost)
 	}
 }
+
+// A LISTED SESSION WAITS FOR A HOST THAT IS STARTING (#2279): a live host whose compute is browser
+// sessions alone, at the wire that enforces a list, that has not yet said it runs them answers a
+// wait (no room, ErrBrowserHostStarting), before and inside the transaction alike, never the 501 a
+// retry would not change; one below that wire, or of a kind that runs other work, is no such wait.
+func TestAListedSessionWaitsForAHostThatIsStarting(t *testing.T) {
+	t.Parallel()
+
+	a, epoch := newBrowserAllocator(t, nil)
+	g := publishedBrowserGolden(t, a, epoch)
+	ctx := t.Context()
+	app := newApp(t, a)
+
+	listed := aSessionRequest(app, g)
+	listed.AllowedHosts = []string{"example.com"}
+
+	starting := func(name string, wire int) {
+		t.Helper()
+
+		reg := testRegistration(name, config.ProviderLambdaMicroVM)
+		reg.WireMax, reg.WireVersion = wire, wire
+
+		if _, err := a.RegisterNode(ctx, reg); err != nil {
+			t.Fatalf("RegisterNode: %v", err)
+		}
+	}
+
+	// BELOW THE WIRE, and a host of another kind that runs none: no host will enforce it.
+	starting("old", BrowserHostsWireVersion-1)
+	registerBrowserHost(t, a, "notbrowsing", BrowserHostsWireVersion, 8, false)
+
+	if err := a.JudgeSessionAllowedHosts(ctx, listed); !errors.Is(err, ErrAllowedHostsNotEnforced) ||
+		errors.Is(err, ErrBrowserHostStarting) {
+		t.Fatalf("with no host that will enforce it: %v, want ErrAllowedHostsNotEnforced", err)
+	}
+
+	// AT THE WIRE, its compute browser sessions alone, not yet saying it runs them: a wait.
+	starting("starting", BrowserHostsWireVersion)
+
+	_, _, created := a.CreateBrowserSession(ctx, listed)
+
+	for what, err := range map[string]error{
+		"the read's judgement": a.JudgeSessionAllowedHosts(ctx, listed),
+		"the transaction":      created,
+	} {
+		if !errors.Is(err, ErrBrowserHostStarting) || !errors.Is(err, ErrNoCapacity) ||
+			errors.Is(err, ErrAllowedHostsNotEnforced) {
+			t.Errorf("%s with a host starting answered %v, want ErrBrowserHostStarting as no room", what, err)
+		}
+	}
+
+	if got, err := a.BrowserSessionsOf(ctx, app.ID, true, 10); err != nil || len(got) != 0 {
+		t.Fatalf("a listed session that waits was recorded: %d sessions, %v", len(got), err)
+	}
+}
