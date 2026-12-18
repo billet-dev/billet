@@ -12,7 +12,7 @@ import (
 const abandonHomeRemoval = `-- name: AbandonHomeRemoval :execrows
 UPDATE home_removals
    SET state = 'abandoned', detail = $1, finished_at = $2
- WHERE id = $3 AND state = 'removing' AND attempted_until <= $2
+ WHERE id = $3 AND state = 'removing' AND attempted_until <= $2 AND (backend = 'efs' OR run = '')
 `
 
 type AbandonHomeRemovalParams struct {
@@ -24,6 +24,8 @@ type AbandonHomeRemovalParams struct {
 // Records an open removal an operator gave up, saying who and why, in any phase, and only once no step
 // of a run of it may still be running: no node's emptying, no delete of its access point and no tag of
 // it (migration 167). Only an open row moves.
+// A CephFS removal is abandoned here only while no run has claimed it (#2274); one a run holds, or held, is
+// abandoned by an abandon's own claim (AbandonHomeRemovalHeld), which waits a step out first.
 func (q *Queries) AbandonHomeRemoval(ctx context.Context, arg AbandonHomeRemovalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, abandonHomeRemoval, arg.Detail, arg.FinishedAt, arg.ID)
 	if err != nil {
@@ -67,8 +69,8 @@ func (q *Queries) AbandonHomeRemovalHeld(ctx context.Context, arg AbandonHomeRem
 const attemptHomeRemoval = `-- name: AttemptHomeRemoval :execrows
 UPDATE home_removals
    SET attempted_until = CASE WHEN attempted_until > $1 THEN attempted_until ELSE $1 END
- WHERE id = $2 AND state = 'removing' AND phase = $3 AND target = $4 AND run = $5 AND run <> ''
-   AND attempted_until > $6
+ WHERE id = $2 AND state = 'removing' AND backend = 'efs' AND phase = $3 AND target = $4 AND target <> ''
+   AND run = $5 AND run <> '' AND attempted_until > $6
 `
 
 type AttemptHomeRemovalParams struct {
@@ -98,12 +100,44 @@ func (q *Queries) AttemptHomeRemoval(ctx context.Context, arg AttemptHomeRemoval
 	return result.RowsAffected()
 }
 
+const claimCephFSHomeRemovalDeleting = `-- name: ClaimCephFSHomeRemovalDeleting :execrows
+UPDATE home_removals
+   SET phase = 'deleting',
+       attempted_until = CASE WHEN attempted_until > $1 THEN attempted_until ELSE $1 END
+ WHERE id = $2 AND state = 'removing' AND backend = 'cephfs' AND phase IN ('admitted', 'deleting') AND target = ''
+   AND run = $3 AND run <> '' AND attempted_until > $4
+`
+
+type ClaimCephFSHomeRemovalDeletingParams struct {
+	AttemptedUntil string
+	ID             string
+	Run            string
+	Now            string
+}
+
+// Records that run is about to ask the cluster to remove an open CephFS removal's subvolume, and that the
+// removal may run until until, which another run and an abandonment wait out (#2274); asked before every
+// removal, so one abandoned or overtaken since is never asked again. Only an open CephFS row, admitted or
+// already deleting, bound to no access point, that run holds with its window not yet passed, moves.
+func (q *Queries) ClaimCephFSHomeRemovalDeleting(ctx context.Context, arg ClaimCephFSHomeRemovalDeletingParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, claimCephFSHomeRemovalDeleting,
+		arg.AttemptedUntil,
+		arg.ID,
+		arg.Run,
+		arg.Now,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const claimHomeRemovalDeleting = `-- name: ClaimHomeRemovalDeleting :execrows
 UPDATE home_removals
    SET phase = 'deleting',
        attempted_until = CASE WHEN attempted_until > $1 THEN attempted_until ELSE $1 END
- WHERE id = $2 AND state = 'removing' AND phase IN ('emptied', 'deleting') AND target = $3 AND run = $4
-   AND run <> '' AND attempted_until > $5
+ WHERE id = $2 AND state = 'removing' AND backend = 'efs' AND phase IN ('emptied', 'deleting') AND target = $3
+   AND target <> '' AND run = $4 AND run <> '' AND attempted_until > $5
 `
 
 type ClaimHomeRemovalDeletingParams struct {
@@ -250,7 +284,7 @@ func (q *Queries) CountRemovedHomeRemovalsOfTarget(ctx context.Context, arg Coun
 const finishHomeRemoval = `-- name: FinishHomeRemoval :execrows
 UPDATE home_removals
    SET state = 'removed', detail = $1, finished_at = $2
- WHERE id = $3 AND state = 'removing'
+ WHERE id = $3 AND state = 'removing' AND run = '' AND attempted_until = ''
 `
 
 type FinishHomeRemovalParams struct {
@@ -259,7 +293,8 @@ type FinishHomeRemovalParams struct {
 	ID         string
 }
 
-// Records an open removal proved done. Only an open row moves.
+// Records an open removal proved done. Only an open row no run has claimed moves (#2274): one a run holds, or
+// held, is finished by its run alone (FinishHomeRemovalOfRun), so this never ends a hold a run still keeps.
 func (q *Queries) FinishHomeRemoval(ctx context.Context, arg FinishHomeRemovalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, finishHomeRemoval, arg.Detail, arg.FinishedAt, arg.ID)
 	if err != nil {
@@ -566,7 +601,8 @@ func (q *Queries) ListOpenHomeRemovals(ctx context.Context, rowLimit int64) ([]H
 const markHomeRemovalEmptied = `-- name: MarkHomeRemovalEmptied :execrows
 UPDATE home_removals
    SET phase = 'emptied', detail = $1
- WHERE id = $2 AND state = 'removing' AND phase = 'admitted' AND target = $3 AND run = $4 AND run <> ''
+ WHERE id = $2 AND state = 'removing' AND backend = 'efs' AND phase = 'admitted' AND target = $3
+   AND target <> '' AND run = $4 AND run <> ''
 `
 
 type MarkHomeRemovalEmptiedParams struct {
@@ -577,7 +613,8 @@ type MarkHomeRemovalEmptiedParams struct {
 }
 
 // Records that a node read an open removal's home back holding nothing, through its target, in run.
-// Only an open, admitted row bound to that target that run holds moves.
+// Only an open, admitted EFS row bound to that target, an access point, that run holds moves: a CephFS
+// removal is never emptied, its subvolume removed whole (#2274).
 func (q *Queries) MarkHomeRemovalEmptied(ctx context.Context, arg MarkHomeRemovalEmptiedParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, markHomeRemovalEmptied,
 		arg.Detail,
@@ -594,7 +631,7 @@ func (q *Queries) MarkHomeRemovalEmptied(ctx context.Context, arg MarkHomeRemova
 const noteHomeRemoval = `-- name: NoteHomeRemoval :execrows
 UPDATE home_removals
    SET detail = $1
- WHERE id = $2 AND state = 'removing'
+ WHERE id = $2 AND state = 'removing' AND run = '' AND attempted_until = ''
 `
 
 type NoteHomeRemovalParams struct {
@@ -602,7 +639,8 @@ type NoteHomeRemovalParams struct {
 	ID     string
 }
 
-// Records what an open removal's last attempt could not tell, leaving it open.
+// Records what an open removal's last attempt could not tell, leaving it open. Only an open row no run has
+// claimed moves (#2274); a run notes its own (NoteHomeRemovalOfRun).
 func (q *Queries) NoteHomeRemoval(ctx context.Context, arg NoteHomeRemovalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, noteHomeRemoval, arg.Detail, arg.ID)
 	if err != nil {

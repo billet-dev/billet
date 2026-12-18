@@ -364,7 +364,7 @@ func TestAStartWaitsWhileItsOwnersHomeIsBeingRemoved(t *testing.T) {
 		_, err := tx.ExecContext(t.Context(), `INSERT INTO home_removals (id, org_id, user_id, backend, place,
 			requested_by, requested_at, state, target) VALUES (?, ?, ?, ?, ?, ?, ?, 'removing', ?)`, raced,
 			provedOctocat.Organisation, provedOctocat.User, config.HomesEFS, "efs fs-0123", "operator",
-			"2026-12-02T09:00:00Z", "fsap-0123456789abcdef0")
+			"2026-12-02T09:00:00.000000000Z", "fsap-0123456789abcdef0")
 
 		return err
 	}); err != nil {

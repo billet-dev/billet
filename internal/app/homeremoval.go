@@ -42,8 +42,11 @@ type homeRemovalLedger interface {
 	ResumeHomeRemoval(ctx context.Context, id string, org, user int64, backend, place, target, by string) (
 		alloc.HomeRemoval, error)
 	OpenHomeRemoval(ctx context.Context, org, user int64) (alloc.HomeRemoval, bool, error)
-	FinishHomeRemoval(ctx context.Context, id, by, detail string) error
-	NoteHomeRemoval(ctx context.Context, id, detail string) error
+	ClaimHomeRemovalRun(ctx context.Context, id, target, run string, until time.Time) error
+	ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, run string, until time.Time) error
+	NoteHomeRemovalOfRun(ctx context.Context, id, run, detail string) error
+	FinishHomeRemovalOfRun(ctx context.Context, id, target, run, by, detail string) error
+	HomeRemoval(ctx context.Context, id string) (alloc.HomeRemoval, bool, error)
 }
 
 // RemoveHome removes the credential home of the owner GitHub names org and user (#1465),
@@ -96,12 +99,24 @@ func RemoveHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Allocat
 		return alloc.HomeRemoval{}, fmt.Errorf("%w: the homes client removes nothing", ErrHomeRemovalUnavailable)
 	}
 
-	return removeHomeOf(ctx, a, remover, org, user, by, removal)
+	return removeHomeOf(ctx, a, remover, org, user, by, removal, time.Now, sleepCtx)
 }
 
-// removeHomeOf is RemoveHomeRemoval over a ledger and a cluster a test replaces.
+// removeHomeOf is RemoveHomeRemoval over a ledger, a cluster and a clock a test replaces.
+//
+// A RUN OF ITS OWN, AS AN EFS REMOVAL'S IS (#2274): the removal is claimed by this run's id with a window,
+// moved to deleting while the run holds it, the cluster asked to remove the subvolume only inside a deadline
+// taken before the claim and ending inside its window, and recorded done only while the run holds it. A second
+// run, or an abandon, is refused while the window is open, and one that waits it out finds nothing of this
+// run's still asked; a run that waited past its own window asks nothing, since its deadline has passed.
+//
+// A RUN THAT TAKES OVER A REMOVAL ANOTHER RUN LEFT DELETING waits a step's whole window first, under its own
+// claim, before it asks the cluster anything: the other run asked the cluster, if at all, within a step's bound
+// of its own deadline, which no clock moves, while the window it was judged gone by is another host's clock's
+// to read; so the two never ask together, nor this one after the other's removal was finished and the owner
+// given a new home, while the hosts' clocks agree to within the wait less the bound (over two minutes).
 func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverClient, org, user int64, by,
-	expect string,
+	expect string, now func() time.Time, sleep func(context.Context, time.Duration) error,
 ) (alloc.HomeRemoval, error) {
 	// WHO CARRIES IT OUT IS ONE THE TRAIL CAN RECORD, asked before anything is removed.
 	if err := alloc.CheckHomeRemovalOperator(by); err != nil {
@@ -156,38 +171,226 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 		return alloc.HomeRemoval{}, err
 	}
 
-	err = homes.Remove(ctx, agentauth.Owner{Org: org, User: user})
-
-	// THE PROOF IS THE PLACE'S IT WAS ADMITTED AT: a cluster this control plane reached
-	// another way while it removed proves nothing of the home there.
-	if err == nil {
-		if now, whereErr := homes.Where(ctx); whereErr != nil || now != removal.Place {
-			err = fmt.Errorf("the home is reached at %q now, and its removal was admitted at %s: %w", now,
-				removal.Place, whereErr)
-		}
-	}
-
-	if err != nil {
-		// THE REMOVAL STAYS OPEN, saying what could not be told, and a start still waits.
-		note := "the home's removal could not be proved: " + err.Error()
-		if noteErr := a.NoteHomeRemoval(ctx, removal.ID, note); noteErr != nil {
-			return removal, errors.Join(err, noteErr)
-		}
-
-		removal.Detail = note
-
+	// A RECORD THIS LEDGER NEVER WROTE IS ACTED ON NOT AT ALL.
+	if _, err := removal.Window(); err != nil {
 		return removal, err
 	}
 
-	const done = "the home's subvolume is removed, which the cluster purges, and no longer read; every key to it " +
-		"was revoked before"
-	if err := a.FinishHomeRemoval(ctx, removal.ID, by, done); err != nil {
-		return removal, fmt.Errorf("%w: %w", ErrHomeGoneUnrecorded, err)
+	run, err := newRemovalRun()
+	if err != nil {
+		return removal, err
 	}
 
-	removal.Open, removal.Detail = false, done
+	// A TAKEOVER'S WAIT, decided by the phase the removal was read in and claimed for long enough to hold it.
+	takeover := removal.Phase == alloc.HomeRemovalDeleting
 
-	return removal, nil
+	var wait time.Duration
+	if takeover {
+		wait = removalStepFence
+	}
+
+	claimCtx, cancelClaim := context.WithTimeout(ctx, removalStepBound)
+	defer cancelClaim()
+
+	runErr := a.ClaimHomeRemovalRun(claimCtx, removal.ID, "", run, now().Add(wait+removalStepFence))
+	claimed := runErr == nil
+
+	// THE PHASE IT WAS CLAIMED IN: one another run moved to deleting since it was read is a takeover this run
+	// did not wait for, so it asks nothing.
+	if claimed {
+		held, found, err := a.HomeRemoval(claimCtx, removal.ID)
+
+		_, windowErr := held.Window()
+
+		switch {
+		case err != nil:
+			runErr = fmt.Errorf("%w: removal %s could not be read once claimed: %w", ErrRemovalUnread, removal.ID,
+				err)
+		case !found || !held.Open || held.Run != run:
+			runErr = fmt.Errorf("%w: this run does not hold removal %s once it claimed it", alloc.ErrHomeRemovalRefused,
+				removal.ID)
+		case windowErr != nil:
+			runErr = windowErr
+		case held.Phase == alloc.HomeRemovalDeleting && !takeover:
+			runErr = fmt.Errorf("%w: another run moved removal %s to deleting since it was read, so this one asks "+
+				"nothing; run the command again, which waits that run out", alloc.ErrHomeRemovalRefused, removal.ID)
+		}
+	}
+
+	if claimed && runErr == nil && takeover {
+		runErr = sleep(ctx, wait)
+	}
+
+	// THE RUN'S DEADLINE, TAKEN BEFORE ITS DELETE'S CLAIM, AND ITS WINDOW AFTER IT: every ask of the cluster runs
+	// inside the deadline, which ends before the window the claim records.
+	stepCtx, cancelStep := context.WithTimeout(ctx, removalStepBound)
+	defer cancelStep()
+
+	until := now().Add(removalStepFence)
+
+	if claimed && runErr == nil {
+		runErr = a.ClaimCephFSHomeRemovalDeleting(stepCtx, removal.ID, run, until)
+	}
+
+	asked := claimed && runErr == nil
+	if asked {
+		// STILL THIS RUN'S, AT ITS DELETE, read from the ledger just before the cluster is asked: what no clock
+		// here can prove, that no other run or abandon has since carried the removal out or ended it.
+		stillHeld := func(ctx context.Context) error {
+			current, found, err := a.HomeRemoval(ctx, removal.ID)
+
+			switch {
+			case err != nil:
+				return fmt.Errorf("%w: removal %s could not be read before the cluster was asked: %w",
+					ErrRemovalUnread, removal.ID, err)
+			case !found || !current.Open || current.Run != run || current.Phase != alloc.HomeRemovalDeleting:
+				return fmt.Errorf("%w: removal %s is no longer this run's at its delete, so the cluster was asked "+
+					"nothing", alloc.ErrHomeRemovalRefused, removal.ID)
+			case current.Org != removal.Org || current.User != removal.User || current.Backend != removal.Backend ||
+				current.Place != removal.Place || current.Target != removal.Target ||
+				current.RequestedBy != removal.RequestedBy || current.RequestedAt != removal.RequestedAt:
+				// WHAT ITS ADMISSION WROTE, NEVER MOVED: a record naming another owner or place now is no removal this
+				// run may carry out, whatever its run says.
+				return fmt.Errorf("%w: %w: removal %s now names another owner, place or admission than it was "+
+					"admitted with, so the cluster was asked nothing", alloc.ErrHomeRemovalRefused,
+					alloc.ErrHomeRemovalDamaged, removal.ID)
+			}
+
+			// ITS WINDOW AT LEAST THE ONE THIS RUN RECORDED: a shorter one is a ledger put back to before it, and
+			// what this run's ask is bounded by is no longer what the ledger holds.
+			window, err := current.Window()
+
+			switch {
+			case err != nil:
+				return err
+			case window.Round(0).Before(until.Round(0)):
+				return fmt.Errorf("%w: removal %s's window reads %s, shorter than this run recorded, so the cluster "+
+					"was asked nothing", alloc.ErrHomeRemovalRefused, removal.ID, current.AttemptedUntil)
+			}
+
+			return nil
+		}
+
+		runErr = askCephFSRemoval(stepCtx, homes, removal, org, user, until.Add(removalStepBound-removalStepFence),
+			now, stillHeld)
+	}
+
+	// THE RECORD, whatever became of the run's deadline: only while the run holds the removal.
+	record, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancelRecord()
+
+	const done = "the home's subvolume is removed, which the cluster purges, and no longer read; every key to it " +
+		"was revoked before"
+
+	switch {
+	case asked && runErr == nil:
+		if err := a.FinishHomeRemovalOfRun(record, removal.ID, "", run, by, done); err != nil {
+			runErr = fmt.Errorf("%w: %w", ErrHomeGoneUnrecorded, err)
+		}
+	case claimed && runErr != nil && !errors.Is(runErr, alloc.ErrHomeRemovalRefused):
+		// THE REMOVAL STAYS OPEN, saying what could not be told, only while this run holds it; a run refused, or
+		// overtaken, writes nothing over the record it no longer holds.
+		if noteErr := a.NoteHomeRemovalOfRun(record, removal.ID, run,
+			"the home's removal could not be proved: "+runErr.Error()); noteErr != nil &&
+			!errors.Is(noteErr, alloc.ErrHomeRemovalRefused) {
+			runErr = errors.Join(runErr, noteErr)
+		}
+	}
+
+	// AS IT STANDS NOW, read again whatever the run did; one that could not be read is said so, never
+	// taken for the record read before.
+	got, found, err := a.HomeRemoval(record, removal.ID)
+
+	switch {
+	case err != nil:
+		return removal, errors.Join(runErr, fmt.Errorf("%w: removal %s: %w", ErrRemovalUnread, removal.ID, err))
+	case !found:
+		return removal, errors.Join(runErr, fmt.Errorf("%w: removal %s is not recorded", ErrRemovalUnread,
+			removal.ID))
+	}
+
+	// A RECORD THAT DOES NOT READ AS ONE THIS LEDGER WRITES says so, never taken for done or open.
+	if _, err := got.Window(); err != nil {
+		return got, errors.Join(runErr, err)
+	}
+
+	if errors.Is(runErr, ErrHomeGoneUnrecorded) && got.Removed {
+		// A FINISH WHOSE ANSWER WAS LOST, read back recorded removed, is done.
+		return got, nil
+	}
+
+	return got, runErr
+}
+
+// askCephFSRemoval asks the cluster to remove owner org/user's subvolume and proves it gone, at the place
+// removal was admitted at, only before stop by now's clock, the wall clock the ledger's window is on: a
+// run's deadline is the monotonic clock's, which a step of the wall clock does not move, so the time left
+// is read again on the wall clock just before the cluster is asked, and the ask is bounded by it.
+func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal alloc.HomeRemoval, org, user int64,
+	stop time.Time, now func() time.Time, stillHeld func(context.Context) error,
+) error {
+	// THE TIME LEFT IS AN INSTANT, anchored where it was read: a pause after reading it spends it, rather than
+	// starting it afresh, and a command is not started once it has passed.
+	measured := time.Now()
+
+	left := stop.Round(0).Sub(now().Round(0))
+	if left <= 0 || ctx.Err() != nil {
+		return fmt.Errorf("the run's claim of removal %s had no time left by this host's clock, so the cluster was "+
+			"asked nothing; run the command again", removal.ID)
+	}
+
+	askCtx, cancel := context.WithDeadline(ctx, measured.Add(left))
+	defer cancel()
+
+	// THE PLACE AGAIN, after any wait and the delete's claim and under the ask's own deadline: a control plane
+	// that reaches another cluster now would ask it, where the removal's home is not.
+	if err := samePlace(askCtx, homes, removal.Place, "so the cluster was asked nothing"); err != nil {
+		return err
+	}
+
+	if err := stillHeld(askCtx); err != nil {
+		return err
+	}
+
+	// THE WALL CLOCK READ AGAIN, which a suspended host's monotonic clock does not follow, and what it leaves
+	// anchored, as the first allowance is, to the instant it was read: the ask is held to the less of the two
+	// deadlines, so a host that slept part of its window asks under no more than the wall clock leaves.
+	remeasured := time.Now()
+	wallLeft := stop.Round(0).Sub(now().Round(0))
+
+	askCtx, cancelLeft := context.WithDeadline(askCtx, remeasured.Add(wallLeft))
+	defer cancelLeft()
+
+	// ITS DEADLINE READ HERE, never only its cancellation, which a timer delivers when it runs: a run that
+	// stalled past its deadline before this reads it passed.
+	if d, ok := askCtx.Deadline(); askCtx.Err() != nil || !ok || time.Until(d) <= 0 || wallLeft <= 0 {
+		return fmt.Errorf("the run's claim of removal %s ran out before the cluster was asked, so it was asked "+
+			"nothing; run the command again", removal.ID)
+	}
+
+	if err := homes.Remove(askCtx, agentauth.Owner{Org: org, User: user}); err != nil {
+		return err
+	}
+
+	// THE PROOF IS THE PLACE'S IT WAS ADMITTED AT: a cluster this control plane reached
+	// another way while it removed proves nothing of the home there.
+	return samePlace(askCtx, homes, removal.Place, "so its removal proves nothing")
+}
+
+// samePlace is nil where the cluster is reached at place now; otherwise it says where it is reached, or that
+// that could not be read, and what follows from it.
+func samePlace(ctx context.Context, homes homeRemoverClient, place, follows string) error {
+	where, err := homes.Where(ctx)
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("where the home is reached could not be read, %s: %w", follows, err)
+	case where != place:
+		return fmt.Errorf("the home is reached at %q now, and its removal was admitted at %s, %s", where, place,
+			follows)
+	}
+
+	return nil
 }
 
 // RemovalAuthority is what a removal's access point says of a run's authority (#1465). The zero value,
@@ -820,7 +1023,6 @@ type efsRemovalRevoker interface {
 // homeAbandonLedger is what an abandon reads and writes: the allocator, or a test's.
 type homeAbandonLedger interface {
 	HomeRemoval(ctx context.Context, id string) (alloc.HomeRemoval, bool, error)
-	AbandonHomeRemoval(ctx context.Context, id, by string) error
 	ClaimHomeRemovalRun(ctx context.Context, id, target, run string, until time.Time) error
 	AbandonHomeRemovalHeld(ctx context.Context, id, by string, mark alloc.HomeRemovalMark) error
 }
@@ -897,14 +1099,15 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 	switch {
 	case err != nil:
 		return err
-	case r.Backend != config.HomesEFS:
-		return a.AbandonHomeRemoval(ctx, id, by)
 	case until.After(now()):
 		return fmt.Errorf("%w: a run of removal %s may still be running until %s; abandon it after",
 			alloc.ErrHomeRemovalRefused, id, r.AttemptedUntil)
 	}
 
-	reaches := homes != nil && homes.Where() == r.Place
+	// ON BOTH BACKENDS THE ABANDON HOLDS THE REMOVAL, waits a step's whole window and abandons only while it
+	// still holds it (#2274); only an EFS removal carries a tag to take off.
+	efs := r.Backend == config.HomesEFS
+	reaches := efs && homes != nil && homes.Where() == r.Place
 
 	// THE HOLD, a context made before the claim and ending before it passes: every untag and read of the
 	// abandon runs inside it, so none is sent once the claim it holds the removal by has passed.
@@ -940,7 +1143,7 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 		return nil
 	}
 
-	if !reaches && !untaggedByHand {
+	if efs && !reaches && !untaggedByHand {
 		return fmt.Errorf("%w: removal %s may have tagged access point %s at %s, which this control plane no longer "+
 			"reaches. Describe it there (aws efs describe-access-points --access-point-id %s), and only if its %s "+
 			"tag's value begins %q, take that tag off (aws efs untag-resource --resource-id %s --tag-keys %s), "+
@@ -957,7 +1160,7 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 		return err
 	}
 
-	held := "abandon." + suffix
+	held := alloc.AbandonRunPrefix + suffix
 
 	if err := a.ClaimHomeRemovalRun(holdCtx, id, r.Target, held, holdUntil); err != nil {
 		return err
@@ -986,8 +1189,13 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 			err = fmt.Errorf("%w: this abandon's claim ran out while it waited", alloc.ErrHomeRemovalRefused)
 		}
 
-		return fmt.Errorf("removal %s's authority is off its access point, and it was not abandoned; this abandon "+
-			"holds it until %s, and the abandon run again after takes it: %w", id, mark.AttemptedUntil, err)
+		if efs {
+			return fmt.Errorf("removal %s's authority is off its access point, and it was not abandoned; this "+
+				"abandon holds it until %s, and the abandon run again after takes it: %w", id, mark.AttemptedUntil, err)
+		}
+
+		return fmt.Errorf("removal %s was not abandoned; this abandon holds it until %s, and the abandon run again "+
+			"after takes it: %w", id, mark.AttemptedUntil, err)
 	}
 
 	// A TAG A RESTORED LEDGER FORGOT, sent before the abandon began, has landed by now: taken off again,

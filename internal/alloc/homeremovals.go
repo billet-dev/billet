@@ -46,6 +46,8 @@ type HomeRemoval struct {
 	Open bool
 	// Abandoned is one an operator gave up, which proved nothing.
 	Abandoned bool
+	// Removed is one proved done: the ledger's own word for it, never read from Open and Abandoned both false.
+	Removed bool
 	// Detail is billet's own words for what became of it, or for what its last attempt
 	// could not tell.
 	Detail     string
@@ -99,6 +101,31 @@ func (r HomeRemoval) Window() (time.Time, error) {
 	}
 
 	switch {
+	case !askerAsWritten(r.RequestedBy) || !finishedAsWritten(r.RequestedAt):
+		// EVERY ADMISSION WRITES WHO ASKED AND WHEN, in the ledger's own timestamp.
+		return damaged(fmt.Sprintf("admission by %q at %q, which every admission writes as who asked and the "+
+			"ledger's own timestamp", r.RequestedBy, r.RequestedAt))
+	case !r.Open && !r.Abandoned && !r.Removed:
+		return damaged("state, which is none of removing, removed and abandoned")
+	case r.Open && r.FinishedAt != "":
+		// AN OPEN REMOVAL NEVER CARRIES A FINISH: one that does was finished and reopened by no move of ours.
+		return damaged(fmt.Sprintf("finish at %s, which an open removal never carries", r.FinishedAt))
+	case r.Abandoned && r.Backend == config.HomesCephFS && r.Run != "" &&
+		(!strings.HasPrefix(r.Run, AbandonRunPrefix) || r.FinishedAt >= r.AttemptedUntil):
+		// A CLAIMED CEPHFS REMOVAL IS ABANDONED ONLY UNDER AN ABANDON'S OWN CLAIM, inside its window.
+		return damaged(fmt.Sprintf("abandonment under run %s, its window %s, finished %s, which only an abandon's "+
+			"own claim, finished inside it, leaves", r.Run, r.AttemptedUntil, r.FinishedAt))
+	case r.Removed && strings.HasPrefix(r.Run, AbandonRunPrefix):
+		// AN ABANDON'S CLAIM NEVER FINISHES ONE AS REMOVED.
+		return damaged(fmt.Sprintf("removal recorded removed under abandon %s, which only gives a removal up", r.Run))
+	case r.Removed && r.Run != "" && r.Phase != HomeRemovalDeleting:
+		// A RUN FINISHES A REMOVAL ONLY AT ITS DELETE, so one removed under a run elsewhere was finished by none.
+		return damaged(fmt.Sprintf("removal under run %s at phase %s, which a run finishes only at deleting", r.Run,
+			r.Phase))
+	case !r.Open && !finishedAsWritten(r.FinishedAt):
+		// A FINISHED REMOVAL CARRIES THE INSTANT IT WAS FINISHED, as every move that finishes one writes it.
+		return damaged(fmt.Sprintf("finish %q, which a removal that is not open carries as one of the ledger's "+
+			"own timestamps", r.FinishedAt))
 	case !knownRemovalPhase(r.Phase):
 		return damaged(fmt.Sprintf("phase %q", r.Phase))
 	case (r.Run == "") != (r.AttemptedUntil == ""):
@@ -110,10 +137,12 @@ func (r HomeRemoval) Window() (time.Time, error) {
 		return damaged("access point, which an open EFS removal is bound to and this one names none of")
 	case r.Backend == config.HomesEFS && r.Target != "" && !homeAccessPointRe.MatchString(r.Target):
 		return damaged(fmt.Sprintf("access point %q", r.Target))
-	case r.Backend != config.HomesEFS && (r.Target != "" || r.Run != "" || r.Phase != HomeRemovalAdmitted):
-		// A REMOVAL OF ANOTHER BACKEND CARRIES NOTHING ONLY AN EFS REMOVAL'S RUN WRITES.
-		return damaged(fmt.Sprintf("%s record, which carries an EFS removal's access point, run or phase",
-			r.Backend))
+	case r.Backend == config.HomesCephFS && (r.Target != "" || r.Phase == HomeRemovalEmptied):
+		// A CEPHFS REMOVAL'S RUN MOVES IT FROM ADMITTED TO DELETING ALONE (#2274), and it names no access point.
+		return damaged(fmt.Sprintf("cephfs record, which carries an EFS removal's access point or phase %s",
+			r.Phase))
+	case r.Backend != config.HomesEFS && r.Backend != config.HomesCephFS:
+		return damaged(fmt.Sprintf("backend %q", r.Backend))
 	case r.AttemptedUntil == "":
 		return time.Time{}, nil
 	}
@@ -320,6 +349,20 @@ func (a *Allocator) OpenHomeRemovals(ctx context.Context, limit int) ([]HomeRemo
 	return out, err
 }
 
+// askerAsWritten is whether who is one an admission writes as who asked: text the trail can hold, not blank,
+// and within its bound, as HomeRemovalActor's check holds an asker to.
+func askerAsWritten(who string) bool {
+	return strings.TrimSpace(who) != "" && utf8.ValidString(who) && !strings.ContainsRune(who, 0) &&
+		len(who) <= MaxHomeRemovalAsker
+}
+
+// finishedAsWritten is whether at is one of the ledger's own timestamps, byte for byte.
+func finishedAsWritten(at string) bool {
+	t, err := time.Parse(timestampFormat, at)
+
+	return err == nil && ts(t) == at
+}
+
 // knownRemovalPhase is whether phase is one an open removal moves through.
 func knownRemovalPhase(phase string) bool {
 	return phase == HomeRemovalAdmitted || phase == HomeRemovalEmptied || phase == HomeRemovalDeleting
@@ -353,7 +396,8 @@ const MaxHomeRemovalAsker = 256
 func homeRemovalOf(r *ledgerdb.HomeRemoval) HomeRemoval {
 	return HomeRemoval{
 		ID: r.ID, Org: r.OrgID, User: r.UserID, Backend: r.Backend, Place: r.Place, RequestedBy: r.RequestedBy,
-		RequestedAt: r.RequestedAt, Open: r.State == "removing", Abandoned: r.State == "abandoned", Detail: r.Detail,
+		RequestedAt: r.RequestedAt, Open: r.State == "removing", Abandoned: r.State == "abandoned",
+		Removed: r.State == "removed", Detail: r.Detail,
 		FinishedAt: r.FinishedAt, Target: r.Target, Phase: r.Phase, AttemptedUntil: r.AttemptedUntil, Run: r.Run,
 	}
 }
@@ -646,7 +690,7 @@ func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, us
 				return err
 			}
 
-			out.Open, out.Detail, out.FinishedAt = false, nothingToRemove, now
+			out.Open, out.Removed, out.Detail, out.FinishedAt = false, true, nothingToRemove, now
 		}
 
 		return nil
@@ -720,8 +764,18 @@ type HomeRemovalMark struct {
 // its own claim not yet passed (#1465): refused where a ledger restored from before its claim puts back
 // another run's, or its claim passed.
 func (a *Allocator) AbandonHomeRemovalHeld(ctx context.Context, id, by string, mark HomeRemovalMark) error {
+	// AN ABANDON'S OWN CLAIM ALONE: a run's mark, copied, would abandon a removal while that run may still ask.
+	if !strings.HasPrefix(mark.Run, AbandonRunPrefix) {
+		return fmt.Errorf("%w: removal %s is abandoned only under an abandon's own claim, never run %q's",
+			ErrHomeRemovalRefused, id, mark.Run)
+	}
+
 	return a.abandonHomeRemoval(ctx, id, by, &mark)
 }
+
+// AbandonRunPrefix begins the run an abandon claims a removal under: what AbandonHomeRemovalHeld takes, and
+// the record check knows a claimed CephFS abandonment by (#2274).
+const AbandonRunPrefix = "abandon."
 
 func (a *Allocator) abandonHomeRemoval(ctx context.Context, id, by string, mark *HomeRemovalMark) error {
 	if err := CheckHomeRemovalOperator(by); err != nil {
@@ -763,6 +817,9 @@ func (a *Allocator) abandonHomeRemoval(ctx context.Context, id, by string, mark 
 		case mark != nil:
 			return fmt.Errorf("%w: the abandon no longer holds removal %s (its claim passed, or the ledger was "+
 				"put back to before it), so it is not abandoned; abandon it again", ErrHomeRemovalRefused, id)
+		case r.Backend == config.HomesCephFS && r.Run != "":
+			return fmt.Errorf("%w: removal %s was claimed by a run, so it is abandoned only by an abandon's own "+
+				"claim, which waits that run out (billet workspaces homes abandon %s)", ErrHomeRemovalRefused, id, id)
 		default:
 			return fmt.Errorf("%w: a run of removal %s may still be emptying its home, deleting its access point "+
 				"or tagging it until %s; abandon it after", ErrHomeRemovalRefused, id, r.AttemptedUntil)
@@ -781,9 +838,10 @@ func (a *Allocator) ClaimHomeRemovalRun(ctx context.Context, id, target, run str
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
 
-		// THE TIME A WINDOW IS JUDGED AT IS READ ONCE THE WRITE HOLDS THE LEDGER, never before it waited.
-		now := a.now()
-		if !until.After(now) {
+		// THE TIME A WINDOW IS JUDGED AT IS READ ONCE THE WRITE HOLDS THE LEDGER, never before it waited, and
+		// compared on the wall clock, which the ledger's windows are written in, never a monotonic reading.
+		now := a.now().Round(0)
+		if !until.Round(0).After(now) {
 			return fmt.Errorf("%w: a run of removal %s asks a window already passed", ErrHomeRemovalRefused, id)
 		}
 
@@ -830,6 +888,10 @@ func (a *Allocator) AttemptHomeRemoval(ctx context.Context, id, phase, target, r
 		return fmt.Errorf("%w: removal %s's phase %q is none this ledger writes", ErrHomeRemovalRefused, id, phase)
 	}
 
+	if err := refuseAbandonStep(id, run); err != nil {
+		return err
+	}
+
 	return a.homeRemovalStep(ctx, id, until, func(q state.WriteOps, now string) (int64, error) {
 		return q.AttemptHomeRemoval(ctx, ledgerdb.AttemptHomeRemovalParams{ID: id, Phase: phase, Target: target,
 			Run: run, AttemptedUntil: ts(until), Now: now})
@@ -840,10 +902,38 @@ func (a *Allocator) AttemptHomeRemoval(ctx context.Context, id, phase, target, r
 // other, the delete running until until, which an abandonment waits out (migration 167). Refused when
 // it moved meanwhile, or run no longer holds it with its window not yet passed.
 func (a *Allocator) ClaimHomeRemovalDeleting(ctx context.Context, id, target, run string, until time.Time) error {
+	if err := refuseAbandonStep(id, run); err != nil {
+		return err
+	}
+
 	return a.homeRemovalStep(ctx, id, until, func(q state.WriteOps, now string) (int64, error) {
 		return q.ClaimHomeRemovalDeleting(ctx, ledgerdb.ClaimHomeRemovalDeletingParams{ID: id, Target: target,
 			Run: run, AttemptedUntil: ts(until), Now: now})
 	})
+}
+
+// ClaimCephFSHomeRemovalDeleting records that run is about to ask the cluster to remove open CephFS removal
+// id's subvolume, its window extended to until (#2274): only while run holds it, admitted or already deleting,
+// and its window not yet passed, so a run that lost its claim, or waited past it, asks nothing.
+func (a *Allocator) ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, run string, until time.Time) error {
+	if err := refuseAbandonStep(id, run); err != nil {
+		return err
+	}
+
+	return a.homeRemovalStep(ctx, id, until, func(q state.WriteOps, now string) (int64, error) {
+		return q.ClaimCephFSHomeRemovalDeleting(ctx, ledgerdb.ClaimCephFSHomeRemovalDeletingParams{ID: id, Run: run,
+			AttemptedUntil: ts(until), Now: now})
+	})
+}
+
+// refuseAbandonStep refuses a step of removal id under an abandon's claim: it holds a removal to give it up,
+// never to carry it out, whatever backend's step is asked.
+func refuseAbandonStep(id, run string) error {
+	if strings.HasPrefix(run, AbandonRunPrefix) {
+		return fmt.Errorf("%w: an abandon's claim of removal %s takes no step of it", ErrHomeRemovalRefused, id)
+	}
+
+	return nil
 }
 
 // homeRemovalStep is a run's step: its time read once the write holds the ledger, so a run that waited
@@ -852,8 +942,8 @@ func (a *Allocator) homeRemovalStep(ctx context.Context, id string, until time.T
 	write func(q state.WriteOps, now string) (int64, error),
 ) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
-		now := a.now()
-		if !until.After(now) {
+		now := a.now().Round(0)
+		if !until.Round(0).After(now) {
 			return fmt.Errorf("%w: a step of removal %s asks a window already passed", ErrHomeRemovalRefused, id)
 		}
 
@@ -885,7 +975,17 @@ func (a *Allocator) homeRemovalStep(ctx context.Context, id string, until time.T
 // through target, in run (migration 167), saying so in detail: only its target's delete and proof
 // remain. Refused when it moved meanwhile, or run no longer holds it.
 func (a *Allocator) MarkHomeRemovalEmptied(ctx context.Context, id, target, run, detail string) error {
+	// AN ABANDON'S CLAIM EMPTIED NOTHING: it holds a removal to give it up.
+	if err := refuseAbandonStep(id, run); err != nil {
+		return err
+	}
+
 	return a.homeRemovalRunWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+		// A RECORD THIS LEDGER NEVER WROTE IS WRITTEN NOTHING.
+		if _, _, err := removalWindow(ctx, q, id); err != nil {
+			return 0, err
+		}
+
 		return q.MarkHomeRemovalEmptied(ctx, ledgerdb.MarkHomeRemovalEmptiedParams{ID: id, Target: target,
 			Run: run, Detail: boundRemovalDetail(detail)})
 	})
@@ -895,6 +995,11 @@ func (a *Allocator) MarkHomeRemovalEmptied(ctx context.Context, id, target, run,
 // that lost its claim never writes over the one that holds it.
 func (a *Allocator) NoteHomeRemovalOfRun(ctx context.Context, id, run, detail string) error {
 	return a.homeRemovalRunWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+		// A RECORD THIS LEDGER NEVER WROTE IS WRITTEN NOTHING, as a finish of it is not.
+		if _, _, err := removalWindow(ctx, q, id); err != nil {
+			return 0, err
+		}
+
 		return q.NoteHomeRemovalOfRun(ctx, ledgerdb.NoteHomeRemovalOfRunParams{ID: id, Run: run,
 			Detail: boundRemovalDetail(detail)})
 	})
@@ -905,6 +1010,11 @@ func (a *Allocator) NoteHomeRemovalOfRun(ctx context.Context, id, run, detail st
 func (a *Allocator) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, by, detail string) error {
 	if err := OperatorActor(by).check(); err != nil {
 		return err
+	}
+
+	// AN ABANDON'S CLAIM FINISHES NOTHING AS REMOVED: it gives a removal up, proving nothing gone.
+	if strings.HasPrefix(run, AbandonRunPrefix) {
+		return fmt.Errorf("%w: an abandon's claim of removal %s records it removed never", ErrHomeRemovalRefused, id)
 	}
 
 	return a.homeRemovalRunWrite(ctx, id, func(q state.WriteOps) (int64, error) {
@@ -953,7 +1063,14 @@ func (a *Allocator) NoteHomeRemoval(ctx context.Context, id, detail string) erro
 func (a *Allocator) homeRemovalWrite(ctx context.Context, id string, write func(state.WriteOps) (int64, error),
 ) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
-		n, err := write(state.WriteQueries(tx))
+		q := state.WriteQueries(tx)
+
+		// A RECORD THIS LEDGER NEVER WROTE IS WRITTEN NOTHING, by these writers as by a run's.
+		if _, _, err := removalWindow(ctx, q, id); err != nil {
+			return err
+		}
+
+		n, err := write(q)
 		if err != nil {
 			return fmt.Errorf("alloc: write home removal %s: %w", id, err)
 		}

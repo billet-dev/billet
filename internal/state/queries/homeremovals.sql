@@ -36,18 +36,21 @@ INSERT INTO home_removals (id, org_id, user_id, backend, place, requested_by, re
 VALUES (@id, @org_id, @user_id, @backend, @place, @requested_by, @requested_at, 'removing', @target);
 
 -- name: FinishHomeRemoval :execrows
--- Records an open removal proved done. Only an open row moves.
+-- Records an open removal proved done. Only an open row no run has claimed moves (#2274): one a run holds, or
+-- held, is finished by its run alone (FinishHomeRemovalOfRun), so this never ends a hold a run still keeps.
 UPDATE home_removals
    SET state = 'removed', detail = @detail, finished_at = @finished_at
- WHERE id = @id AND state = 'removing';
+ WHERE id = @id AND state = 'removing' AND run = '' AND attempted_until = '';
 
 -- name: AbandonHomeRemoval :execrows
 -- Records an open removal an operator gave up, saying who and why, in any phase, and only once no step
 -- of a run of it may still be running: no node's emptying, no delete of its access point and no tag of
 -- it (migration 167). Only an open row moves.
+-- A CephFS removal is abandoned here only while no run has claimed it (#2274); one a run holds, or held, is
+-- abandoned by an abandon's own claim (AbandonHomeRemovalHeld), which waits a step out first.
 UPDATE home_removals
    SET state = 'abandoned', detail = @detail, finished_at = @finished_at
- WHERE id = @id AND state = 'removing' AND attempted_until <= @finished_at;
+ WHERE id = @id AND state = 'removing' AND attempted_until <= @finished_at AND (backend = 'efs' OR run = '');
 
 -- name: AbandonHomeRemovalHeld :execrows
 -- Records an open EFS removal an operator gave up, only while the abandon still holds it: its own claim,
@@ -80,10 +83,11 @@ UPDATE home_removals
  WHERE id = @id AND state = 'removing' AND run = @run AND run <> '' AND phase = 'deleting' AND target = @target;
 
 -- name: NoteHomeRemoval :execrows
--- Records what an open removal's last attempt could not tell, leaving it open.
+-- Records what an open removal's last attempt could not tell, leaving it open. Only an open row no run has
+-- claimed moves (#2274); a run notes its own (NoteHomeRemovalOfRun).
 UPDATE home_removals
    SET detail = @detail
- WHERE id = @id AND state = 'removing';
+ WHERE id = @id AND state = 'removing' AND run = '' AND attempted_until = '';
 
 -- name: ListHomeRemovalsOfOwner :many
 -- An owner's removals, newest first.
@@ -100,15 +104,17 @@ SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, d
 -- yet passed, moves: a run that lost its claim sends nothing more.
 UPDATE home_removals
    SET attempted_until = CASE WHEN attempted_until > @attempted_until THEN attempted_until ELSE @attempted_until END
- WHERE id = @id AND state = 'removing' AND phase = @phase AND target = @target AND run = @run AND run <> ''
-   AND attempted_until > @now;
+ WHERE id = @id AND state = 'removing' AND backend = 'efs' AND phase = @phase AND target = @target AND target <> ''
+   AND run = @run AND run <> '' AND attempted_until > @now;
 
 -- name: MarkHomeRemovalEmptied :execrows
 -- Records that a node read an open removal's home back holding nothing, through its target, in run.
--- Only an open, admitted row bound to that target that run holds moves.
+-- Only an open, admitted EFS row bound to that target, an access point, that run holds moves: a CephFS
+-- removal is never emptied, its subvolume removed whole (#2274).
 UPDATE home_removals
    SET phase = 'emptied', detail = @detail
- WHERE id = @id AND state = 'removing' AND phase = 'admitted' AND target = @target AND run = @run AND run <> '';
+ WHERE id = @id AND state = 'removing' AND backend = 'efs' AND phase = 'admitted' AND target = @target
+   AND target <> '' AND run = @run AND run <> '';
 
 -- name: ClaimHomeRemovalDeleting :execrows
 -- Records that run is about to delete an emptied removal's target, and that the delete may run until
@@ -118,8 +124,8 @@ UPDATE home_removals
 UPDATE home_removals
    SET phase = 'deleting',
        attempted_until = CASE WHEN attempted_until > @attempted_until THEN attempted_until ELSE @attempted_until END
- WHERE id = @id AND state = 'removing' AND phase IN ('emptied', 'deleting') AND target = @target AND run = @run
-   AND run <> '' AND attempted_until > @now;
+ WHERE id = @id AND state = 'removing' AND backend = 'efs' AND phase IN ('emptied', 'deleting') AND target = @target
+   AND target <> '' AND run = @run AND run <> '' AND attempted_until > @now;
 
 -- name: ListOpenHomeRemovals :many
 -- Every removal not yet proved done, oldest first, at most row_limit: what an operator reads to see the
@@ -166,3 +172,14 @@ SELECT CAST((SELECT COUNT(*) FROM workspaces w WHERE w.organisation_id = @org_id
 SELECT CAST(COUNT(*) AS BIGINT)
   FROM home_removals
  WHERE org_id = @org_id AND user_id = @user_id AND state = 'removed' AND target = @target;
+
+-- name: ClaimCephFSHomeRemovalDeleting :execrows
+-- Records that run is about to ask the cluster to remove an open CephFS removal's subvolume, and that the
+-- removal may run until until, which another run and an abandonment wait out (#2274); asked before every
+-- removal, so one abandoned or overtaken since is never asked again. Only an open CephFS row, admitted or
+-- already deleting, bound to no access point, that run holds with its window not yet passed, moves.
+UPDATE home_removals
+   SET phase = 'deleting',
+       attempted_until = CASE WHEN attempted_until > @attempted_until THEN attempted_until ELSE @attempted_until END
+ WHERE id = @id AND state = 'removing' AND backend = 'cephfs' AND phase IN ('admitted', 'deleting') AND target = ''
+   AND run = @run AND run <> '' AND attempted_until > @now;
