@@ -259,7 +259,8 @@
   vars:
     billet_browser_check_main: >-
       {{ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/main.yml') | from_yaml }}
-    billet_browser_check_quiet: [ActiveState=inactive, UnitFileState=disabled, ActiveState=inactive, UnitFileState=disabled]
+    billet_browser_check_absent: {rc: 0, stdout: "LoadState=not-found\nActiveState=inactive\nUnitFileState="}
+    billet_browser_check_disabled: {rc: 0, stdout: "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled"}
   tasks:
     - name: Take the role's refusal as it is written
       ansible.builtin.set_fact:
@@ -289,14 +290,17 @@
         - name: Judge each host by the refusal
           ansible.builtin.include_tasks: browser-host-leftover-case.yml
           loop:
-            - {name: nothing of a gateway, remote: true, rendered: [false, false], rc: 0, state: "{{ billet_browser_check_quiet }}", refused: false, says: ''}
-            - {name: the packaged units alone, remote: false, rendered: [false, false], rc: 0, state: "{{ billet_browser_check_quiet }}", refused: false, says: ''}
-            - {name: a rendered service, remote: true, rendered: [true, false], rc: 0, state: "{{ billet_browser_check_quiet }}", refused: true, says: "names the node's gateway on another host"}
-            - {name: a rendered socket, remote: true, rendered: [false, true], rc: 0, state: "{{ billet_browser_check_quiet }}", refused: true, says: "names the node's gateway on another host"}
-            - {name: a rendered service on a host with no lambda-microvm node, remote: false, rendered: [true, false], rc: 0, state: "{{ billet_browser_check_quiet }}", refused: true, says: 'names none'}
-            - {name: a running service, remote: true, rendered: [false, false], rc: 0, state: [ActiveState=active, UnitFileState=disabled, ActiveState=inactive, UnitFileState=disabled], refused: true, says: ActiveState=active}
-            - {name: an enabled socket, remote: true, rendered: [false, false], rc: 0, state: [ActiveState=inactive, UnitFileState=disabled, ActiveState=inactive, UnitFileState=enabled], refused: true, says: UnitFileState=enabled}
-            - {name: a state that cannot be read, remote: true, rendered: [false, false], rc: 1, state: [], refused: true, says: ''}
+            - {name: nothing of a gateway, remote: true, rendered: [false, false], units: ["{{ billet_browser_check_absent }}", "{{ billet_browser_check_absent }}"], refused: false, says: ''}
+            - {name: the packaged units alone, remote: false, rendered: [false, false], units: ["{{ billet_browser_check_disabled }}", "{{ billet_browser_check_disabled }}"], refused: false, says: ''}
+            - {name: masked units, remote: true, rendered: [false, false], units: [{rc: 0, stdout: "LoadState=masked\nActiveState=inactive\nUnitFileState=masked"}, "{{ billet_browser_check_absent }}"], refused: false, says: ''}
+            - {name: a rendered service, remote: true, rendered: [true, false], units: ["{{ billet_browser_check_absent }}", "{{ billet_browser_check_absent }}"], refused: true, says: "names the node's gateway on another host"}
+            - {name: a rendered socket, remote: true, rendered: [false, true], units: ["{{ billet_browser_check_absent }}", "{{ billet_browser_check_absent }}"], refused: true, says: "names the node's gateway on another host"}
+            - {name: a rendered service on a host with no lambda-microvm node, remote: false, rendered: [true, false], units: ["{{ billet_browser_check_absent }}", "{{ billet_browser_check_absent }}"], refused: true, says: 'names none'}
+            - {name: a running service, remote: true, rendered: [false, false], units: [{rc: 0, stdout: "LoadState=loaded\nActiveState=active\nUnitFileState=disabled"}, "{{ billet_browser_check_disabled }}"], refused: true, says: ActiveState=active}
+            - {name: a refreshing service, remote: true, rendered: [false, false], units: [{rc: 0, stdout: "LoadState=loaded\nActiveState=refreshing\nUnitFileState=disabled"}, "{{ billet_browser_check_disabled }}"], refused: true, says: ActiveState=refreshing}
+            - {name: an enabled socket, remote: true, rendered: [false, false], units: ["{{ billet_browser_check_disabled }}", {rc: 0, stdout: "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled"}], refused: true, says: UnitFileState=enabled}
+            - {name: an answer that says nothing, remote: true, rendered: [false, false], units: [{rc: 0, stdout: ""}, "{{ billet_browser_check_absent }}"], refused: true, says: ''}
+            - {name: a state that cannot be read, remote: true, rendered: [false, false], units: [{rc: 1, stdout: ""}, "{{ billet_browser_check_absent }}"], refused: true, says: ''}
           loop_control:
             loop_var: billet_browser_check_leftover_case
             label: "{{ billet_browser_check_leftover_case.name }}"
@@ -544,6 +548,9 @@
             - {name: gateway configuration changed, node: true, upgrade: false, installed: "listen: 10.42.0.11:3128\nnode_uid: 0\n", units: false, ends: true}
             - {name: a gateway unit changed, node: true, upgrade: false, installed: "listen: 10.42.0.10:3128\nnode_uid: 0\n", units: true, ends: true}
             - {name: not a browser host, node: false, upgrade: true, installed: "", units: true, ends: false}
+            # A RESTART AN INTERRUPTED CONVERGE LEFT OWED (#2200), nothing else changing, ends them too.
+            - {name: a restart owed already, node: true, upgrade: false, installed: "listen: 10.42.0.10:3128\nnode_uid: 0\n", units: false, owes: true, ends: true}
+            - {name: a restart owed by a gateway on another host, node: true, local: false, upgrade: false, installed: "", units: false, owes: true, ends: false}
             # A GATEWAY ON A HOST OF ITS OWN (#2200) is that host's to restart: only billet replaced here ends sessions.
             - {name: a gateway on another host, billet replaced, node: true, local: false, upgrade: true, installed: "", units: false, ends: true}
             - {name: a gateway on another host, nothing of it here, node: true, local: false, upgrade: false, installed: "", units: true, ends: false}

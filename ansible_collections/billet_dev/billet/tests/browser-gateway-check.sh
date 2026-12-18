@@ -42,7 +42,7 @@ address=192.0.2.10
 link=billetgwcheck
 
 # NOTHING IT WOULD REMOVE MAY BE THERE BEFORE IT, a link included.
-for path in /usr/bin/billet /etc/systemd/system/billet-gateway.service /etc/systemd/system/billet-gateway.socket \
+for path in /usr/bin/billet /usr/bin/.billet-gateway-check /etc/systemd/system/billet-gateway.service /etc/systemd/system/billet-gateway.socket \
 	/etc/systemd/system/billet-gateway.service.d /etc/billet-gateway /var/lib/billet-gateway \
 	/var/cache/billet-provision/billet-gateway-candidate; do
 	if as_root test -e "$path" || as_root test -L "$path"; then
@@ -60,7 +60,7 @@ cleanup() {
 	as_root systemctl disable --now billet-gateway.service billet-gateway.socket >/dev/null 2>&1 || true
 	as_root rm -rf /etc/systemd/system/billet-gateway.service /etc/systemd/system/billet-gateway.socket \
 		/etc/systemd/system/billet-gateway.service.d /etc/billet-gateway /var/lib/billet-gateway \
-		/usr/bin/billet /var/cache/billet-provision/billet-gateway-candidate
+		/usr/bin/billet /usr/bin/.billet-gateway-check /var/cache/billet-provision/billet-gateway-candidate
 	as_root systemctl daemon-reload || true
 	as_root userdel billet-gateway >/dev/null 2>&1 || true
 	as_root groupdel billet-gateway >/dev/null 2>&1 || true
@@ -234,8 +234,8 @@ grep -q "replaces billet on" "$work/replaced.log" || die "the refusal did not sa
 
 # A BILLET AN INTERRUPTED CONVERGE REPLACED, ITS RESTART STILL OWED: nothing this
 # converge changes, and the restart it would make is refused all the same.
-as_root cp "$work/other" /usr/bin/billet.next
-as_root mv /usr/bin/billet.next /usr/bin/billet
+as_root cp "$work/other" /usr/bin/.billet-gateway-check
+as_root mv /usr/bin/.billet-gateway-check /usr/bin/billet
 converge pending -e "billet_gateway_check_binary=$work/other" -e "{\"billet_gateway_check_nodes\": [$two]}"
 refused pending "Refuse to end the sessions the browser gateway holds"
 [ "$(invocation)" = "$first" ] || die "a converge owing an interrupted converge's restart restarted the gateway"

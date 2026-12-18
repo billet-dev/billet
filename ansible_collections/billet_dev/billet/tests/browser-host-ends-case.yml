@@ -9,6 +9,8 @@
     billet_gateway_config: {listen: 10.42.0.10:3128, node_uid: 0}
     billet_gateway_installed_config: {content: "{{ billet_browser_check_ends_case.installed | b64encode }}"}
     billet_gateway_units_preview: {changed: "{{ billet_browser_check_ends_case.units }}"}
+    billet_gateway_owes_restart: "{{ billet_browser_check_ends_case.owes | default(false) }}"
+    billet_gateway_owes_socket: false
     billet_retirement_node_ordinary: false
 
 - name: Run the role's decision

@@ -91,7 +91,9 @@ func newRemoteRig(t *testing.T, keys map[[32]byte]string, public []netip.Addr, h
 		identity: identity}
 
 	s := &ControlServer{Registry: r.reg, Identity: identity, Log: slog.New(slog.DiscardHandler), Remote: r.admission,
-		Admit: func(int) bool { return false },
+		// A FILE IT RUNS TO SAY, so a remote node refused it is refused by where it asks from alone.
+		Applied: func() ([32]byte, [32]byte) { return sha256.Sum256([]byte("whole")), sha256.Sum256([]byte("rest")) },
+		Admit:   func(int) bool { return false },
 		Refusals: func(_ context.Context, public []netip.Addr) []Refusal {
 			r.mu.Lock()
 			r.proved = append(r.proved, public)

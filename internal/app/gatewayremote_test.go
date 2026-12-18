@@ -1047,9 +1047,14 @@ func TestARunningGatewaySaysTheFileItTook(t *testing.T) {
 		gatewayReloads(ctx, base, run, remote, browsergateway.NewRegistry(), slog.New(slog.DiscardHandler), running)
 	}()
 
-	// A REFUSED FILE: neither digest moves.
+	// A REFUSED FILE: neither digest moves, read once its reload is done, which an applied request waits for.
 	reloads <- struct{}{}
 	<-read
+
+	if full, restart := running.digests(); full != startFull || restart != startRestart {
+		t.Errorf("after a refused file the gateway says %x %x; want its start's %x %x", full, restart, startFull, startRestart)
+	}
+
 	reloads <- struct{}{}
 	<-read
 
@@ -1064,5 +1069,34 @@ func TestARunningGatewaySaysTheFileItTook(t *testing.T) {
 	if full, restart := running.digests(); full != wantFull || restart != wantRestart || restart != startRestart || full == startFull {
 		t.Errorf("after a refused file and one adding a node, the gateway says %x %x; want the added node's %x and its start's rest %x",
 			full, restart, wantFull, startRestart)
+	}
+}
+
+// AN APPLIED REQUEST WAITS FOR A RELOAD UNDER WAY (#2200): the gateway never says the file a reload is
+// replacing while it admits by the next.
+func TestAnAppliedRequestWaitsForAReloadUnderWay(t *testing.T) {
+	t.Parallel()
+
+	running := &gatewayRunning{}
+	release := running.reloading()
+	answered := make(chan struct{})
+
+	go func() {
+		defer close(answered)
+		running.digests()
+	}()
+
+	select {
+	case <-answered:
+		t.Fatal("an applied request was answered while a reload was under way")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	release()
+
+	select {
+	case <-answered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("an applied request was not answered once the reload was done")
 	}
 }

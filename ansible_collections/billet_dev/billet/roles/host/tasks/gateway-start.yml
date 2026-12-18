@@ -4,6 +4,21 @@
 - name: Decide what the browser gateway owes
   ansible.builtin.import_tasks: gateway-decide.yml
 
+# A CALLER THAT DECIDED WHAT IT MAY END (the browser_gateway role, #2200) has the
+# restart this decision owes refused where it did not authorize one: the gateway
+# may have started, or something have changed, since it asked.
+- name: Refuse a restart of the browser gateway its caller did not authorize
+  ansible.builtin.assert:
+    that:
+      - not (billet_gateway_owes_restart | bool or billet_gateway_owes_socket | bool) or billet_gateway_restart_authorized | bool
+    fail_msg: >-
+      The browser gateway owes a restart its converge did not decide to make (the gateway
+      started, or something changed, after it asked how many sessions it holds), which
+      would end every session's connections through it. Converge again.
+  when:
+    - billet_gateway_restart_authorized is defined
+    - not ansible_check_mode
+
 # A CHANGED SOCKET UNIT'S LISTENER IS MADE AGAIN ONLY BY RESTARTING THE SOCKET,
 # and the service requires it, so the service is stopped first and started after.
 - name: Stop the browser gateway before its socket is made again

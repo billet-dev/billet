@@ -97,7 +97,8 @@
       - >-
         billet_gate_ordinary_imports ==
         ['effective-config.yml', 'service-account.yml', 'upgrade-inspect.yml', 'ledger-mount-name.yml',
-         'upgrade-recover.yml', 'upgrade-fresh-converge.yml', 'validate-interpreted-inputs.yml', 'network-disable.yml',
+         'upgrade-recover.yml', 'upgrade-fresh-converge.yml', 'validate-interpreted-inputs.yml', 'gateway-decide.yml',
+         'network-disable.yml',
          'root-pool-check.yml', 'retirement-node-preflight.yml', 'needrestart.yml', 'guest-disks.yml',
          'registry-mirrors-fetch.yml',
          'account.yml', 'service-account.yml', 'ledger-mount.yml', 'cache-tls.yml', 'firecracker.yml', 'network.yml',
@@ -136,9 +137,9 @@
     - {name: Configure or remove the guest image refresh timer, condition: []}
     - {name: Configure or remove the deployment backup timer, condition: 'not billet_retirement_node_ordinary | bool'}
     - {name: Configure or remove the node host backup timer, condition: 'not billet_retirement_node_ordinary | bool'}
-    - {name: Configure the browser gateway, condition: ['billet_lambda_microvm_node | bool', 'not billet_retirement_node_ordinary | bool']}
+    - {name: Configure the browser gateway, condition: ['billet_lambda_microvm_local_gateway | bool', 'not billet_retirement_node_ordinary | bool']}
     - {name: Configure billet services, condition: []}
-    - {name: Start the browser gateway, condition: ['billet_lambda_microvm_node | bool', 'not billet_retirement_node_ordinary | bool']}
+    - {name: Start the browser gateway, condition: ['billet_lambda_microvm_local_gateway | bool', 'not billet_retirement_node_ordinary | bool']}
     - {name: Install billet for a lambda-microvm node's image, condition: ['billet_lambda_microvm_node | bool', 'not billet_retirement_node_ordinary | bool']}
     - {name: Configure or remove uplink shaping, condition: 'not billet_retirement_node_ordinary | bool'}
   loop_control:

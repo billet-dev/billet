@@ -779,6 +779,14 @@
         - not billet_retirement_node_ordinary | bool
         - billet_lambda_microvm_local_gateway | bool
 
+    # AND WHAT THE GATEWAY BESIDE THE NODE OWES ALREADY, as the host shows it: a binary,
+    # a unit or a file an interrupted converge left it to restart onto (#2200).
+    - name: Read what the browser gateway owes before anything changes
+      ansible.builtin.import_tasks: gateway-decide.yml
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - billet_lambda_microvm_local_gateway | bool
+
     - name: Decide whether this converge ends a browser host's sessions
       ansible.builtin.set_fact:
         billet_ends_browser_sessions: >-
@@ -787,7 +795,9 @@
                   or (billet_lambda_microvm_local_gateway | bool
                       and ((billet_gateway_installed_config.content | default('') | b64decode)
                            != (billet_gateway_config | to_nice_yaml(indent=2))
-                           or billet_gateway_units_preview is changed))) }}
+                           or billet_gateway_units_preview is changed
+                           or billet_gateway_owes_restart | default(false) | bool
+                           or billet_gateway_owes_socket | default(false) | bool))) }}
       when: not billet_retirement_node_ordinary | bool
 
     # A CONVERGE THAT WOULD END THEM WHILE SESSIONS ARE OPEN IS REFUSED. The
@@ -938,8 +948,8 @@
     # role rendered, and an answer that cannot be read is never none.
     - name: Read whether a browser gateway runs or is enabled here
       ansible.builtin.command:
-        argv: [systemctl, show, billet-gateway.service, billet-gateway.socket, --property=ActiveState,
-               --property=UnitFileState]
+        argv: [systemctl, show, "{{ item }}", --property=LoadState, --property=ActiveState, --property=UnitFileState]
+      loop: [billet-gateway.service, billet-gateway.socket]
       register: billet_gateway_unit_state
       changed_when: false
       failed_when: false
@@ -953,15 +963,21 @@
       ansible.builtin.assert:
         that:
           - billet_gateway_unit_rendered.results | selectattr('stat.exists') | list | length == 0
-          - billet_gateway_unit_state.rc == 0
+          # EACH UNIT PROVED QUIET, never one merely not said to run: absent or masked, or
+          # loaded, stopped and neither enabled nor linked.
           - >-
-            billet_gateway_unit_state.stdout_lines
-            | select('match', '^(ActiveState=(active|activating|reloading|deactivating)|UnitFileState=(enabled|enabled-runtime|linked|linked-runtime|alias))$')
-            | list | length == 0
+            (billet_gateway_unit_state.results | selectattr('rc', 'equalto', 0)
+             | selectattr('stdout', 'search', '(?m)^LoadState=(not-found|masked)$') | list | length)
+            + (billet_gateway_unit_state.results | selectattr('rc', 'equalto', 0)
+               | selectattr('stdout', 'search', '(?m)^LoadState=loaded$')
+               | selectattr('stdout', 'search', '(?m)^ActiveState=(inactive|failed)$')
+               | selectattr('stdout', 'search', '(?m)^UnitFileState=(disabled|static)$') | list | length)
+            == 2
         fail_msg: >-
-          A browser gateway is installed, running or enabled here
+          A browser gateway is installed, running or enabled here, or what systemd says of
+          its units could not be read
           ({{ (billet_gateway_unit_rendered.results | selectattr('stat.exists') | map(attribute='item') | list)
-              + (billet_gateway_unit_state.stdout_lines | default([])) }}), so this host ran a
+              + (billet_gateway_unit_state.results | map(attribute='stdout', default='') | list) }}), so this host ran a
           lambda-microvm node and its browser gateway, and this converge
           {{ "names the node's gateway on another host (its gateway's control)"
              if billet_lambda_microvm_remote_gateway | bool else 'names none' }}.

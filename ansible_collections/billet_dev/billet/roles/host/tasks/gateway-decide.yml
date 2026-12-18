@@ -43,6 +43,19 @@
   check_mode: false
   become: true
 
+# A UNIT THE MANAGER HAS NOT LOADED, OR LOADED ONLY BY THIS CONVERGE'S RELOAD
+# (gateway.yml's, of a change an interrupted converge left pending), runs under the
+# definition it started with, which its start being newer than its file does not
+# say: either owes the unit's restart.
+- name: Read whether the manager owes the browser gateway's units a reload
+  ansible.builtin.command:
+    argv: [systemctl, show, billet-gateway.service, billet-gateway.socket, --property=NeedDaemonReload]
+  register: billet_gateway_units_owed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: true
+
 # systemctl show answers the service's properties, then the socket's, in the order
 # asked, so the first ActiveEnterTimestamp is the service's and the second the
 # socket's (measured under systemd 255, 2026-12-17). A unit never started answers
@@ -62,12 +75,22 @@
     billet_gateway_config_owes_restart: >-
       {{ billet_gateway_config_restart | bool if billet_gateway_config_restart is defined
          else billet_gateway_mtimes[0] | float > billet_gateway_service_started | float }}
+    # COULD-NOT-TELL OWES IT TOO: an answer that does not say no for each unit.
+    billet_gateway_unloaded: >-
+      {{ ((billet_gateway_units_owed.stdout_lines | default(['NeedDaemonReload=no', 'NeedDaemonReload=no']))
+          | select('match', '^NeedDaemonReload=') | list) + ['', ''] }}
+    billet_gateway_reloaded_owed: "{{ billet_gateway_units_reloaded_pending | default(false) | bool }}"
   ansible.builtin.set_fact:
     billet_gateway_owes_socket: >-
-      {{ billet_gateway_socket_started | float > 0 and billet_gateway_mtimes[3] | float > billet_gateway_socket_started | float }}
+      {{ billet_gateway_socket_started | float > 0
+         and (billet_gateway_mtimes[3] | float > billet_gateway_socket_started | float
+              or billet_gateway_unloaded[1] != 'NeedDaemonReload=no'
+              or billet_gateway_reloaded_owed | bool) }}
     billet_gateway_owes_restart: >-
       {{ billet_gateway_service_started | float > 0
          and ((billet_gateway_mtimes[1:3] | max | float) > billet_gateway_service_started | float
+              or billet_gateway_unloaded[0] != 'NeedDaemonReload=no'
+              or billet_gateway_reloaded_owed | bool
               or billet_gateway_config_owes_restart | bool
               or (billet_gateway_exe.rc == 0 and billet_gateway_exe.stdout | trim != '/usr/bin/billet')) }}
 

@@ -201,20 +201,26 @@
       check_mode: false
       become: true
 
-    - name: Read which billet can judge it
-      ansible.builtin.stat:
-        path: "{{ item }}"
-      loop:
-        - "{{ billet_gateway_candidate }}"
-        - /usr/bin/billet
-      register: billet_gateway_judges
-      check_mode: false
-      become: true
+    # THE BILLET THIS CONVERGE INSTALLS, where it is on the host as those bytes (a dry
+    # run stages none, and a staged file another run left is not it); else the one
+    # installed; else none, and the file is judged by the gateway's start alone.
+    - name: Name the billet that judges it
+      vars:
+        billet_gateway_wanted: >-
+          {{ billet_gateway_src_stat.stat.checksum if billet_gateway_binary_source | length > 0
+             else (billet_gateway_binaries.results[1].stat.checksum | default('')) }}
+      ansible.builtin.set_fact:
+        billet_gateway_judge: >-
+          {{ billet_gateway_candidate
+             if billet_gateway_binaries.results[1].stat.exists
+                and billet_gateway_binaries.results[1].stat.checksum == billet_gateway_wanted
+             else '/usr/bin/billet' if billet_gateway_binaries.results[0].stat.exists
+             else '' }}
 
     - name: Ask what the file this converge writes is
       ansible.builtin.command:
         argv:
-          - "{{ billet_gateway_judges.results | selectattr('stat.exists') | map(attribute='item') | first }}"
+          - "{{ billet_gateway_judge }}"
           - gateway
           - check
           - --config
@@ -225,7 +231,7 @@
       failed_when: false
       check_mode: false
       become: true
-      when: billet_gateway_judges.results | selectattr('stat.exists') | list | length > 0
+      when: billet_gateway_judge | length > 0
   always:
     - name: Remove the place the file was judged in
       ansible.builtin.file:
@@ -311,10 +317,13 @@
   check_mode: true
   become: true
 
+# RUNNING AS THE DECISION READ IT, not as this converge first did: a gateway that
+# started since is asked as any other.
 - name: Decide whether this converge ends the gateway's sessions
   ansible.builtin.set_fact:
     billet_gateway_ends_sessions: >-
-      {{ billet_gateway_running.stdout | trim not in ['MainPID=0', 'MainPID=']
+      {{ (billet_gateway_shown.stdout_lines | select('match', '^MainPID=') | first | default('MainPID=0'))
+         not in ['MainPID=0', 'MainPID=']
          and (billet_gateway_owes_restart | bool
               or billet_gateway_owes_socket | bool
               or billet_gateway_replaces_billet | bool
@@ -355,6 +364,14 @@
   when:
     - billet_gateway_ends_sessions | bool
     - not billet_browser_upgrade_may_end_sessions | bool
+
+# WHAT THIS CONVERGE MAY END, which gateway-start.yml holds the restart it makes to:
+# the gateway's own word that it holds nothing, or the operator's to end it.
+- name: Decide what this converge may end
+  ansible.builtin.set_fact:
+    billet_gateway_restart_authorized: >-
+      {{ billet_browser_upgrade_may_end_sessions | bool
+         or ((billet_gateway_held.rc | default(1)) == 0 and (billet_gateway_held.stdout | default('') | trim) == 'held 0') }}
 
 # BY RENAME, as copy writes: the running gateway keeps the file it started from
 # until its restart below, which its process's executable no longer being

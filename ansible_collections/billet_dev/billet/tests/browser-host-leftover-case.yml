@@ -9,8 +9,7 @@
         {{ billet_browser_check_leftover_case.rendered | map('string') | map('lower')
            | map('regex_replace', '^(.*)$', '{"stat": {"exists": \1}, "item": "unit"}') | map('from_json') | list }}
     billet_gateway_unit_state:
-      rc: "{{ billet_browser_check_leftover_case.rc }}"
-      stdout_lines: "{{ billet_browser_check_leftover_case.state }}"
+      results: "{{ billet_browser_check_leftover_case.units }}"
     billet_browser_check_refused: false
     billet_browser_check_why: ""
 
