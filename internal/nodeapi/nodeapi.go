@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 131
+	Version = 132
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1664,7 +1664,53 @@ const (
 	// such a node is upgraded after its plane; one that runs none omits it. MinVersion does not
 	// move.
 	VersionWorkspaceVolumeBytes = 131
+
+	// VersionInventoryDated is the version from which an inventory is dated on the plane's
+	// clock, by a cause, never by when it arrived (#1163): a registration's and every
+	// reconciliation's answer carries the plane's time as a marker (ListedAfter), and a
+	// reconciliation carries back the newest marker its process held before it began the list.
+	// A list is taken after the moment its marker names, so the plane judges what it omits as
+	// absent from then, which is never later than it was taken: a marker can only make a date
+	// early, which delays a release, never late, which would sell a running machine's slot.
+	//
+	// UNDATED AT IT FREES NOTHING: a process at it that sends no marker the plane gave (none, one
+	// it cannot read, another plane's, which names another issuer, or one later than its own
+	// clock) frees nothing from absence; a registration's own list, taken before any marker of its
+	// registration, frees nothing either. Below it the plane dates a list by its arrival, as it
+	// always did. The plane's strict decoder refuses the request's field below it, so a node sends
+	// it only at it; a sweep command carries its marker at every version, which an older node,
+	// decoding a command leniently, ignores. MinVersion does not move.
+	VersionInventoryDated = 132
 )
+
+// FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id
+// and its time, UTC to the nanosecond, as issuer@time.
+//
+// THE ISSUER, so a plane dates a list only by a marker on its own clock: one another controller
+// gave before a failover is on that controller's clock, which may run ahead of this one's, and
+// would date a list late by the difference.
+func FormatListedAfter(issuer string, t time.Time) string {
+	return issuer + "@" + t.UTC().Format(time.RFC3339Nano)
+}
+
+// ParseListedAfter reads a marker FormatListedAfter wrote, its issuer and its time, and answers
+// false for anything else, an empty one included: a marker that cannot be read dates nothing.
+func ParseListedAfter(s string) (string, time.Time, bool) {
+	issuer, at, found := strings.Cut(s, "@")
+	if !found || issuer == "" || len(issuer) > maxMarkerIssuer {
+		return "", time.Time{}, false
+	}
+
+	t, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil || t.IsZero() {
+		return "", time.Time{}, false
+	}
+
+	return issuer, t.UTC(), true
+}
+
+// maxMarkerIssuer bounds a marker's issuer, a plane's id.
+const maxMarkerIssuer = 64
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,
 // the snapshot its node publishes it under, and the evidence its builder recorded, which the node
@@ -2047,6 +2093,10 @@ type RegisterResponse struct {
 	// the node says, at its next registration, whether it holds (RegisterRequest.Images,
 	// #1544). Absent at that version is a catalogue naming none.
 	GuestImages []string `json:"guest_images,omitempty"`
+	// ListedAfter is the plane's time as it answered, from VersionInventoryDated: the marker
+	// the node's next reconciliation carries back if it is the newest the process holds when it
+	// begins its list.
+	ListedAfter string `json:"listed_after,omitempty"`
 }
 
 // HeaderIncarnation carries the node process's identity on every request.
@@ -2117,6 +2167,11 @@ type Command struct {
 	// association legible on the wire and lets the recording transaction refuse a
 	// result for a barrier a waiter has since replaced.
 	BarrierID string `json:"barrier_id,omitempty"`
+	// ListedAfter is, on a sweep, the plane's time as it queued the command (#1163): the node
+	// lists only once the command reaches it, so its list is known to be taken after it, and the
+	// node holds it as its marker (ReconcileRequest.ListedAfter) when it is newer than the one it
+	// holds. An older node ignores it.
+	ListedAfter string `json:"listed_after,omitempty"`
 	// RequestID is what a destroy names. Destroy is by request rather than by
 	// lease because it must work for compute whose lease is already gone.
 	RequestID int64 `json:"request_id,omitempty"`

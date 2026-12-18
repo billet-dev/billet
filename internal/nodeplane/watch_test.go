@@ -185,7 +185,7 @@ func (l *ledger) NodeGone(_ context.Context, name string, epoch int64) error {
 
 // ResolveQuarantineFor records what a returning host said it is running.
 func (l *ledger) ResolveQuarantineFor(
-	_ context.Context, node string, running []string, _ int64,
+	_ context.Context, node string, running []string, _ int64, _ time.Time,
 ) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -195,6 +195,9 @@ func (l *ledger) ResolveQuarantineFor(
 
 	return 0, nil
 }
+
+// InventoryMark is the wall clock, as the ledger's is outside a test (#1163).
+func (*ledger) InventoryMark() time.Time { return time.Now() }
 
 func (l *ledger) SettleCompletionOnTerminalLease(
 	context.Context, string, int64, alloc.Phase,

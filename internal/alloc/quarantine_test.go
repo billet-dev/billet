@@ -282,7 +282,7 @@ func TestANodeThatComesBackWithoutTheContainerFreesIt(t *testing.T) {
 	now = now.Add(2 * quarantineGrace)
 
 	// It still runs SOMETHING, just not this.
-	resolved, err := a.ResolveQuarantineFor(t.Context(), "epyc-1", []string{"some-other-lease"}, nodeEpoch(t, a))
+	resolved, err := a.ResolveQuarantineFor(t.Context(), "epyc-1", []string{"some-other-lease"}, nodeEpoch(t, a), a.InventoryMark())
 	if err != nil {
 		t.Fatalf("ResolveQuarantineFor: %v", err)
 	}
@@ -314,7 +314,7 @@ func TestANodeStillRunningTheContainerKeepsItQuarantined(t *testing.T) {
 
 	now = now.Add(2 * quarantineGrace)
 
-	resolved, err := a.ResolveQuarantineFor(t.Context(), "epyc-1", []string{lease.ID}, nodeEpoch(t, a))
+	resolved, err := a.ResolveQuarantineFor(t.Context(), "epyc-1", []string{lease.ID}, nodeEpoch(t, a), a.InventoryMark())
 	if err != nil {
 		t.Fatalf("ResolveQuarantineFor: %v", err)
 	}
@@ -380,7 +380,7 @@ func TestAFreshQuarantineIsNotResolvedByAnEmptyInventory(t *testing.T) {
 	}
 
 	// The node comes straight back and reports nothing running.
-	resolved, err := a.ResolveQuarantineFor(t.Context(), "epyc-1", nil, nodeEpoch(t, a))
+	resolved, err := a.ResolveQuarantineFor(t.Context(), "epyc-1", nil, nodeEpoch(t, a), a.InventoryMark())
 	if err != nil {
 		t.Fatalf("ResolveQuarantineFor: %v", err)
 	}
@@ -398,7 +398,7 @@ func TestAFreshQuarantineIsNotResolvedByAnEmptyInventory(t *testing.T) {
 	// means what it says.
 	now = now.Add(2 * quarantineGrace)
 
-	resolved, err = a.ResolveQuarantineFor(t.Context(), "epyc-1", nil, nodeEpoch(t, a))
+	resolved, err = a.ResolveQuarantineFor(t.Context(), "epyc-1", nil, nodeEpoch(t, a), a.InventoryMark())
 	if err != nil {
 		t.Fatalf("ResolveQuarantineFor: %v", err)
 	}
@@ -438,7 +438,7 @@ func TestAnOvertakenRegistrationDoesNotResolveQuarantine(t *testing.T) {
 		t.Fatalf("re-register: %v", err)
 	}
 
-	resolved, err := a.ResolveQuarantineFor(t.Context(), "epyc-1", nil, stale)
+	resolved, err := a.ResolveQuarantineFor(t.Context(), "epyc-1", nil, stale, a.InventoryMark())
 	if err != nil {
 		t.Fatalf("ResolveQuarantineFor: %v", err)
 	}
@@ -526,7 +526,7 @@ func TestCompletionAbsenceKeepsItsOutcomeAcrossInventoryOrdering(t *testing.T) {
 			}
 
 			if freed, err := a.ResolveQuarantineFor(
-				t.Context(), "epyc-1", nil, epoch); err != nil || freed != 1 {
+				t.Context(), "epyc-1", nil, epoch, a.InventoryMark()); err != nil || freed != 1 {
 				t.Fatalf("inventory reconciliation: freed=%d err=%v", freed, err)
 			}
 			var reason string
@@ -625,7 +625,7 @@ func TestAnAbsentLeaseWithARecordedResultSettlesAsDone(t *testing.T) {
 				t.Fatalf("Reap: %v", err)
 			}
 			now = now.Add(2 * quarantineGrace)
-			if freed, err := a.ResolveQuarantineFor(t.Context(), "epyc-1", nil, nodeEpoch(t, a)); err != nil || freed != 1 {
+			if freed, err := a.ResolveQuarantineFor(t.Context(), "epyc-1", nil, nodeEpoch(t, a), a.InventoryMark()); err != nil || freed != 1 {
 				t.Fatalf("inventory reconciliation: freed=%d err=%v, want 1", freed, err)
 			}
 
@@ -730,7 +730,7 @@ func TestWhatAHostReportsRunningIsRecordedAgainstItsEpoch(t *testing.T) {
 		t.Fatalf("RegisterNode: %v", err)
 	}
 
-	if _, err := a.ResolveQuarantineFor(t.Context(), "inv-host", []string{"a", "b"}, epoch); err != nil {
+	if _, err := a.ResolveQuarantineFor(t.Context(), "inv-host", []string{"a", "b"}, epoch, a.InventoryMark()); err != nil {
 		t.Fatalf("ResolveQuarantineFor: %v", err)
 	}
 
@@ -749,7 +749,7 @@ func TestWhatAHostReportsRunningIsRecordedAgainstItsEpoch(t *testing.T) {
 
 	// A REPORT FENCED OUT CHANGES NOTHING. An overtaken registration's inventory
 	// must not overwrite what the current one vouched for.
-	if _, err := a.ResolveQuarantineFor(t.Context(), "inv-host", nil, epoch-1); err != nil {
+	if _, err := a.ResolveQuarantineFor(t.Context(), "inv-host", nil, epoch-1, a.InventoryMark()); err != nil {
 		t.Fatalf("stale ResolveQuarantineFor: %v", err)
 	}
 
@@ -778,7 +778,7 @@ func TestAHostThatReconnectedHasNotReportedYet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterNode: %v", err)
 	}
-	if _, err := a.ResolveQuarantineFor(t.Context(), "inv-host2", nil, epoch); err != nil {
+	if _, err := a.ResolveQuarantineFor(t.Context(), "inv-host2", nil, epoch, a.InventoryMark()); err != nil {
 		t.Fatalf("ResolveQuarantineFor: %v", err)
 	}
 
@@ -818,7 +818,7 @@ func TestAPlaneThatForgetsTheFleetForgetsWhatItReported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterNode: %v", err)
 	}
-	if _, err := a.ResolveQuarantineFor(t.Context(), "inv-host3", nil, epoch); err != nil {
+	if _, err := a.ResolveQuarantineFor(t.Context(), "inv-host3", nil, epoch, a.InventoryMark()); err != nil {
 		t.Fatalf("ResolveQuarantineFor: %v", err)
 	}
 

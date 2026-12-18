@@ -87,7 +87,7 @@ func (r *observingAllocatorRegistrar) RegisterNode(
 }
 
 func (r *blockingInventoryRegistrar) ResolveQuarantineFor(
-	ctx context.Context, _ string, _ []string, _ int64,
+	ctx context.Context, _ string, _ []string, _ int64, _ time.Time,
 ) (int, error) {
 	select {
 	case r.entered <- struct{}{}:
@@ -101,6 +101,9 @@ func (r *blockingInventoryRegistrar) ResolveQuarantineFor(
 		return 0, ctx.Err()
 	}
 }
+
+// InventoryMark is the wall clock, as the ledger's is outside a test (#1163).
+func (*blockingInventoryRegistrar) InventoryMark() time.Time { return time.Now() }
 
 func TestBoundCompletionWaitsForItsPersistedNode(t *testing.T) {
 	p := testPlane(t)
@@ -239,7 +242,7 @@ func TestPeriodicReconciliationInstallsOwnershipBeforeCompletionCanUseAbsence(t 
 
 	reconciled := make(chan error, 1)
 	go func() {
-		_, err := p.ReconcileInventory(t.Context(), "holder", "holder-1", []string{"l1"})
+		_, err := p.ReconcileInventory(t.Context(), "holder", "holder-1", []string{"l1"}, nodeapi.FormatListedAfter(p.markerIssuer, p.now()))
 		reconciled <- err
 	}()
 	<-reg.entered
@@ -320,7 +323,7 @@ func TestReplacementRegistrationInvalidatesAbsenceBeforeItsEpochWrite(t *testing
 	if _, err := a.Reap(t.Context()); err != nil {
 		t.Fatalf("reap: %v", err)
 	}
-	if _, err := p.ReconcileInventory(t.Context(), "holder", "holder-1", nil); err != nil {
+	if _, err := p.ReconcileInventory(t.Context(), "holder", "holder-1", nil, nodeapi.FormatListedAfter(p.markerIssuer, p.now())); err != nil {
 		t.Fatalf("install first empty inventory: %v", err)
 	}
 
@@ -454,7 +457,7 @@ func TestPeriodicInventoryAdoptsItsLiveBoundLease(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("register holder: %v", err)
 	}
-	if _, err := p.ReconcileInventory(t.Context(), "holder", "holder-1", []string{"l1"}); err != nil {
+	if _, err := p.ReconcileInventory(t.Context(), "holder", "holder-1", []string{"l1"}, nodeapi.FormatListedAfter(p.markerIssuer, p.now())); err != nil {
 		t.Fatalf("reconcile inventory: %v", err)
 	}
 	done := make(chan error, 1)
@@ -785,7 +788,7 @@ func TestABoundCompletionSettlesFromTheReplacementsInventoryOnceQuarantined(t *t
 	}
 
 	// THE HOST'S OWN INVENTORY, TAKEN NOW, settles it provisionally...
-	if _, err := a.Reconcile(t.Context(), "holder", nil); err != nil {
+	if _, err := a.Reconcile(t.Context(), "holder", nil, a.InventoryMark()); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	if _, err := a.Lease(t.Context(), lease.ID); !errors.Is(err, alloc.ErrLeaseNotFound) {

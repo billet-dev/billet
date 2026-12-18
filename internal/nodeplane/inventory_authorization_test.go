@@ -77,7 +77,7 @@ func TestInventoryCannotGrantOwnershipAgainstLedgerPlacement(t *testing.T) {
 						InventoryKnown: true, Instances: []string{"l1"},
 					})
 				} else {
-					_, err = client.Reconcile(t.Context(), "n1", []string{"l1"})
+					_, err = client.Reconcile(t.Context(), "n1", []string{"l1"}, time.Now())
 				}
 				owner, owned := plane.OwnerOfLease("l1")
 				// AN INSTANCE THE LEDGER CHARGES THIS NODE, OR NO ONE, IS ITS NODE'S TO REPORT.
@@ -147,7 +147,7 @@ func TestAReconcileWithoutARegistrarIsJudgedAgainstTheStore(t *testing.T) {
 
 			_, base := serve(t, store)
 
-			_, err := dial(t, base).Reconcile(t.Context(), "n1", []string{"l1"})
+			_, err := dial(t, base).Reconcile(t.Context(), "n1", []string{"l1"}, time.Now())
 			if tc.refused != errors.Is(err, nodeclient.ErrRefused) || !tc.refused && err != nil {
 				t.Fatalf("a reconciliation over a plane without a registrar answered %v, want refused %v",
 					err, tc.refused)
@@ -186,7 +186,7 @@ func TestAReconcileIsAcceptedWhenItsQuarantineCannotBeResolved(t *testing.T) {
 			registrar := &fakeRegistrar{lease: lease, freed: 2, resolveErr: tc.err}
 			plane, base := serve(t, &fakeStore{lease: lease}, nodeplane.WithRegistrar(registrar))
 
-			freed, err := dial(t, base).Reconcile(t.Context(), "n1", []string{"l1"})
+			freed, err := dial(t, base).Reconcile(t.Context(), "n1", []string{"l1"}, time.Now())
 
 			if called, _ := registrar.reconciliation(); !called {
 				t.Fatal("the reconciliation never asked to resolve the quarantine, so this proves nothing")
