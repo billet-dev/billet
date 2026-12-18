@@ -80,9 +80,8 @@ func (h *Homes) Incarnation(ctx context.Context, owner agentauth.Owner) (string,
 // incarnation is name's incarnation, or "" on proof it is absent.
 func (h *Homes) incarnation(ctx context.Context, name string) (string, error) {
 	// THE GROUP FIRST, so an ENOENT below is the subvolume's, never a group gone.
-	if _, err := h.cmd(ctx, "fs", "subvolumegroup", "getpath", h.cfg.FS, h.cfg.Group); err != nil {
-		return "", fmt.Errorf("ceph: could not tell which home %s is, since the group %s in %s could not be read: %w",
-			name, h.cfg.Group, h.cfg.FS, err)
+	if err := h.groupThere(ctx); err != nil {
+		return "", fmt.Errorf("ceph: could not tell which home %s is: %w", name, err)
 	}
 
 	out, err := h.cmd(ctx, "fs", "subvolume", "info", h.cfg.FS, name, "--group_name", h.cfg.Group)

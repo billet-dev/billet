@@ -107,8 +107,10 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 		return nil, nil
 	case strings.HasPrefix(key, "fs subvolume info") && f.isRemoved(words[4]):
 		return nil, cacheExitError{code: exitENOENT, message: "exit status 2: Error ENOENT: subvolume does not exist"}
-	case strings.HasPrefix(key, "fs subvolume create"), strings.HasPrefix(key, "fs subvolume authorize"),
-		strings.HasPrefix(key, "fs subvolumegroup getpath"):
+	case strings.HasPrefix(key, "fs subvolumegroup getpath"):
+		// THE GROUP'S PATH BETWEEN NEWLINES, as 20.2.3 prints it with --format json.
+		return []byte("\n/volumes/" + words[4] + "\n"), nil
+	case strings.HasPrefix(key, "fs subvolume create"), strings.HasPrefix(key, "fs subvolume authorize"):
 		return nil, nil
 	case strings.HasPrefix(key, "fs subvolume info"):
 		name := words[4]
@@ -628,15 +630,19 @@ func TestRevokeEvictsThenRemovesTheKey(t *testing.T) {
 	// is proved by the key's absence. A group that cannot be read is still could-not-tell.
 	enoent := reply{err: cacheExitError{code: exitENOENT, message: "Error ENOENT"}}
 	timedOut := reply{err: cacheExitError{code: 110, message: "timed out"}}
+	// THE GROUP'S OWN PATH, as 20.2.3 prints it (#2278); anything else is no group read.
+	group := reply{out: []byte("\n/volumes/billet\n")}
 
 	for label, c := range map[string]struct {
 		group, info reply
 		ok          bool
 	}{
-		"the group read, the home not in it": {reply{}, enoent, true},
-		"the group not read":                 {timedOut, enoent, false},
-		"the group not there":                {enoent, enoent, false},
-		"the home not read":                  {reply{}, timedOut, false},
+		"the group read, the home not in it":   {group, enoent, true},
+		"the group not read":                   {timedOut, enoent, false},
+		"the group not there":                  {enoent, enoent, false},
+		"the home not read":                    {group, timedOut, false},
+		"the group answered with nothing":      {reply{}, enoent, false},
+		"the group answered as another's path": {reply{out: []byte("\n/volumes/other\n")}, enoent, false},
 	} {
 		f = newHomesFake()
 		f.revoked = true

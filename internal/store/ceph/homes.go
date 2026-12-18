@@ -485,11 +485,28 @@ func (h *Homes) Revoke(ctx context.Context, owner agentauth.Owner, compute strin
 	}
 }
 
+// groupThere is nil only on the cluster's word that the homes' group is there: `fs subvolumegroup getpath`
+// exiting 0 with the group's own path, `/volumes/<group>`, between the newlines it prints around it (measured on
+// 20.2.3, 2026-12-18, #2278). An answer that says anything else is could-not-tell, never the group there, so an
+// ENOENT read after it is never taken for a subvolume's absence.
+func (h *Homes) groupThere(ctx context.Context) error {
+	out, err := h.cmd(ctx, "fs", "subvolumegroup", "getpath", h.cfg.FS, h.cfg.Group)
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("the group %s in %s could not be read: %w", h.cfg.Group, h.cfg.FS, err)
+	case strings.Trim(string(out), "\n") != "/volumes/"+h.cfg.Group:
+		return fmt.Errorf("the group %s in %s was answered with a path that is not its own", h.cfg.Group, h.cfg.FS)
+	}
+
+	return nil
+}
+
 // subvolumeAbsent is nil only on proof the home name is no subvolume of a group that
 // is there: the group read, and the subvolume's own read answering ENOENT.
 func (h *Homes) subvolumeAbsent(ctx context.Context, name string) error {
-	if _, err := h.cmd(ctx, "fs", "subvolumegroup", "getpath", h.cfg.FS, h.cfg.Group); err != nil {
-		return fmt.Errorf("the group %s in %s could not be read: %w", h.cfg.Group, h.cfg.FS, err)
+	if err := h.groupThere(ctx); err != nil {
+		return err
 	}
 
 	_, err := h.cmd(ctx, "fs", "subvolume", "info", h.cfg.FS, name, "--group_name", h.cfg.Group)

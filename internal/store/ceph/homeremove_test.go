@@ -175,6 +175,19 @@ func TestAHomesIncarnationIsTheUUIDItsPathEndsWith(t *testing.T) {
 			f.answer["fs subvolumegroup getpath homes billet"] = reply{err: cacheExitError{code: exitENOENT,
 				message: "Error ENOENT"}}
 		},
+		// THE GROUP ANSWERED WITH ANYTHING BUT ITS OWN PATH IS NO GROUP THERE, the home's ENOENT after it no absence.
+		"the group answered empty": func(f *homesFake) {
+			f.answer["fs subvolumegroup getpath homes billet"] = reply{}
+			f.removed[name] = true
+		},
+		"the group answered malformed": func(f *homesFake) {
+			f.answer["fs subvolumegroup getpath homes billet"] = reply{out: []byte("{\"path\": \"/volumes/billet\"}")}
+			f.removed[name] = true
+		},
+		"the group answered as another's": func(f *homesFake) {
+			f.answer["fs subvolumegroup getpath homes billet"] = reply{out: []byte("\n/volumes/other\n")}
+			f.removed[name] = true
+		},
 		"an info that failed":  func(f *homesFake) { f.answer[info] = reply{err: errors.New("signal: killed")} },
 		"an info not JSON":     func(f *homesFake) { f.answer[info] = reply{out: []byte("{")} },
 		"another group's path": func(f *homesFake) { f.answer[info] = path("/volumes/other/" + name + "/" + homeIncarnation) },
