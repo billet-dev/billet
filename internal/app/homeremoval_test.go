@@ -1720,13 +1720,13 @@ func (f *runFixture) snapshot(t *testing.T, id string) (restore func()) {
 	ctx := t.Context()
 
 	var (
-		state, detail, finished, phase, run, until, target string
-		seq                                                int64
+		rowState, detail, finished, phase, run, until, target string
+		seq                                                   int64
 	)
 
 	if err := f.db.Tx(ctx, func(tx *sql.Tx) error {
 		if err := tx.QueryRowContext(ctx, `SELECT state, detail, finished_at, phase, run, attempted_until, target
-			FROM home_removals WHERE id = $1`, id).Scan(&state, &detail, &finished, &phase, &run, &until,
+			FROM home_removals WHERE id = $1`, id).Scan(&rowState, &detail, &finished, &phase, &run, &until,
 			&target); err != nil {
 			return err
 		}
@@ -1741,7 +1741,7 @@ func (f *runFixture) snapshot(t *testing.T, id string) (restore func()) {
 
 		if err := f.db.Tx(ctx, func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, `UPDATE home_removals SET state = $1, detail = $2, finished_at = $3,
-				phase = $4, run = $5, attempted_until = $6, target = $7 WHERE id = $8`, state, detail, finished,
+				phase = $4, run = $5, attempted_until = $6, target = $7 WHERE id = $8`, rowState, detail, finished,
 				phase, run, until, target, id); err != nil {
 				return err
 			}
