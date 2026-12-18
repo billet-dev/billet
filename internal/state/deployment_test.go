@@ -234,3 +234,45 @@ func TestAnIdentityNotCreatedIsMarkedSo(t *testing.T) {
 		t.Errorf("an identity in a directory this process cannot write: %v, want it marked not created", err)
 	}
 }
+
+// A REFUSED STATE DIRECTORY IS A CREATION REFUSED, AND A REFUSAL AFTER THE FILE IS MADE IS NOT
+// (#2286): a missing directory under one this process cannot write answers ErrIdentityNotCreated; a
+// directory it may create files in but not open (0300) makes the file and then cannot sync the
+// directory, which is not marked. Not as root, which does both regardless.
+func TestOnlyARefusedCreationIsMarkedNotCreated(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root writes a directory its mode refuses, so no refusal is staged")
+	}
+
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0o500); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(parent, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+
+	if _, err := DeploymentID(parent + "/state"); !errors.Is(err, ErrIdentityNotCreated) || !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("a state directory that could not be made: %v, want it marked not created", err)
+	}
+
+	unreadable := t.TempDir()
+	if err := os.Chmod(unreadable, 0o300); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(unreadable, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+
+	if _, err := DeploymentID(unreadable); err == nil || errors.Is(err, ErrIdentityNotCreated) {
+		t.Errorf("a directory whose file was made but not synced: %v, want an error not marked not created", err)
+	}
+}

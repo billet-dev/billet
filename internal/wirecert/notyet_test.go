@@ -52,7 +52,8 @@ func TestLockAuthorityInADirectoryNotTheAccountsSaysWhy(t *testing.T) {
 		t.Fatal("a lock was taken in a directory this account cannot write")
 	}
 
-	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "start billet-server first") {
+	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "start billet-server first") ||
+		!strings.Contains(err.Error(), "if this host's control plane has never started") {
 		t.Errorf("LockAuthority in a directory not this account's: %v, want the permission refusal saying why", err)
 	}
 }
