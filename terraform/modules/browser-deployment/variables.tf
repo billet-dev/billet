@@ -95,8 +95,8 @@ variable "resolvers" {
   default     = ["1.1.1.1", "8.8.8.8"]
 
   validation {
-    condition     = length(var.resolvers) > 0 && alltrue([for r in var.resolvers : can(cidrhost("${r}/32", 0))])
-    error_message = "resolvers are IPv4 addresses, at least one."
+    condition     = length(var.resolvers) > 0 && length(var.resolvers) <= 4 && alltrue([for r in var.resolvers : can(cidrhost("${r}/32", 0))])
+    error_message = "resolvers are IPv4 addresses, one to four, the most a VPC's DHCP options name."
   }
 }
 
@@ -114,6 +114,17 @@ variable "edge_port" {
   validation {
     condition     = var.edge_port != var.gateway_port
     error_message = "edge_port is the gateway's port, which only the sessions' subnets may reach."
+  }
+}
+
+variable "egress_tcp_ports" {
+  description = "TCP ports the host may reach anywhere besides 443 and 80, which it always may: a site's port other than those that a session must reach, or a tunnel's (cloudflared's 7844). Empty, the default, lets out nothing more."
+  type        = list(number)
+  default     = []
+
+  validation {
+    condition     = alltrue([for p in var.egress_tcp_ports : p == floor(p) && p >= 1 && p <= 65535])
+    error_message = "egress_tcp_ports are TCP ports, whole numbers from 1 to 65535."
   }
 }
 

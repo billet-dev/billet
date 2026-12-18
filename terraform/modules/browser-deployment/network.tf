@@ -78,11 +78,17 @@ resource "aws_vpc" "this" {
 
 # THE HOST'S RESOLVERS, FROM ITS FIRST BOOT: the VPC answers no name, so its DHCP options name
 # public resolvers, which every instance in it is given before anything on it resolves one. This
-# leaves the VPC's DNS support off, which the node proves.
+# leaves the VPC's DNS support off, which the node proves. A change of resolvers replaces the set,
+# and the new one is made and associated before the old is deleted: deleting it first puts the VPC
+# on the default options, whose resolver the VPC does not answer.
 resource "aws_vpc_dhcp_options" "this" {
   domain_name_servers = var.resolvers
 
   tags = merge(local.tags, { Name = var.name })
+
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 resource "aws_vpc_dhcp_options_association" "this" {
@@ -178,8 +184,9 @@ resource "aws_vpc_security_group_egress_rule" "sessions_to_gateway" {
 
 # THE HOST'S GROUP admits the gateway's port from the connector's subnets, and the edge's only from
 # edge_ingress_cidrs, empty by default: no SSH, since an operator reaches the host through SSM
-# Session Manager. It lets everything out, for AWS's
-# APIs, SSM, its resolvers and the sites sessions reach through the gateway.
+# Session Manager. It lets out what the host and the sites its sessions reach need, and no more:
+# TCP 443 and 80 anywhere (AWS's APIs, SSM, packages, and the sites), DNS to its resolvers alone, NTP,
+# its own edge at its Elastic IP, and the TCP ports egress_tcp_ports adds.
 resource "aws_security_group" "host" {
   name                   = "${var.name}-host"
   description            = "billet browser host: the gateway port from the sessions"
@@ -214,10 +221,58 @@ resource "aws_vpc_security_group_ingress_rule" "host_edge" {
   cidr_ipv4         = each.value
 }
 
+locals {
+  # THE TCP PORTS THE HOST REACHES ANYWHERE: 443 and 80 always, and what egress_tcp_ports adds.
+  host_out_tcp = distinct(concat([443, 80], var.egress_tcp_ports))
+}
+
+# TCP 443 AND 80 ANYWHERE: AWS's APIs, SSM, the Lambda MicroVMs' endpoints, packages, and the sites
+# sessions reach through the gateway; and each port egress_tcp_ports adds.
 #trivy:ignore:AVD-AWS-0104
-resource "aws_vpc_security_group_egress_rule" "host_out" {
+resource "aws_vpc_security_group_egress_rule" "host_out_tcp" {
+  for_each = toset([for p in local.host_out_tcp : tostring(p)])
+
   security_group_id = aws_security_group.host.id
-  description       = "AWS APIs, SSM, the resolvers, and the sites sessions reach through the gateway"
-  ip_protocol       = "-1"
+  description       = "TCP ${each.value}: AWS APIs, SSM, and the sites sessions reach through the gateway"
+  ip_protocol       = "tcp"
+  from_port         = tonumber(each.value)
+  to_port           = tonumber(each.value)
   cidr_ipv4         = "0.0.0.0/0"
+}
+
+# DNS TO THE RESOLVERS ALONE, over UDP and TCP: the VPC answers no name, so the host and the gateway
+# resolve through the resolvers the DHCP options name, and nothing else.
+resource "aws_vpc_security_group_egress_rule" "host_out_dns" {
+  # A SET, so a resolver named twice is one pair of rules, never two of one key.
+  for_each = { for pair in setproduct(toset(var.resolvers), ["udp", "tcp"]) : "${pair[1]}/${pair[0]}" => pair }
+
+  security_group_id = aws_security_group.host.id
+  description       = "DNS to a resolver"
+  ip_protocol       = each.value[1]
+  from_port         = 53
+  to_port           = 53
+  cidr_ipv4         = "${each.value[0]}/32"
+}
+
+# NTP ANYWHERE: the host's clock, which every signed request and certificate check reads.
+#trivy:ignore:AVD-AWS-0104
+resource "aws_vpc_security_group_egress_rule" "host_out_ntp" {
+  security_group_id = aws_security_group.host.id
+  description       = "NTP"
+  ip_protocol       = "udp"
+  from_port         = 123
+  to_port           = 123
+  cidr_ipv4         = "0.0.0.0/0"
+}
+
+# THE HOST'S OWN EDGE AT ITS ELASTIC IP, where edge_port is not already let out everywhere.
+resource "aws_vpc_security_group_egress_rule" "host_out_edge" {
+  count = contains(local.host_out_tcp, var.edge_port) ? 0 : 1
+
+  security_group_id = aws_security_group.host.id
+  description       = "the control plane edge at the Elastic IP"
+  ip_protocol       = "tcp"
+  from_port         = var.edge_port
+  to_port           = var.edge_port
+  cidr_ipv4         = "${aws_eip.host.public_ip}/32"
 }

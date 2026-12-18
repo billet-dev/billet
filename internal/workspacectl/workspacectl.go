@@ -176,9 +176,11 @@ type Controller struct {
 	now        func() time.Time
 	// elapsed is how long has passed since a time this process read from now, by its
 	// monotonic clock where it carries one; nil is now's own difference (WithElapsed).
-	elapsed    func(since time.Time) time.Duration
-	notify     Notifier
-	every      time.Duration
+	elapsed func(since time.Time) time.Duration
+	notify  Notifier
+	every   time.Duration
+	// kick asks a pass beside every's ticks (#2279); nil asks none.
+	kick       *Kick
 	sweepEvery time.Duration
 	lastSweep  time.Time
 
@@ -1911,26 +1913,76 @@ func (c *Controller) RetireGolden(ctx context.Context, id string) error {
 // Run passes until ctx ends. A pass that fails is logged and the next one runs:
 // every step is asked again until what it waits on is proved.
 func (c *Controller) Run(ctx context.Context) {
-	ticker := time.NewTicker(c.every)
-	defer ticker.Stop()
-
 	// A CONTROLLER THAT STOPS, ITS CLAIM LOST OR ITS PROCESS ENDING, revokes every token
 	// it minted and never proved delivered, which no later pass of its own will carry out
 	// (#1001); a token a guest holds is left, the window #1104 names.
 	defer c.revokeUndelivered(context.WithoutCancel(ctx))
 
-	for {
+	passes(ctx, c.every, c.kick.woken(), func() {
 		if err := c.Pass(ctx); err != nil && ctx.Err() == nil {
 			c.log.Warn("a workspace pass did not finish; the next one carries on", "error", err)
 		}
+	})
+}
+
+// passes runs pass at once, then at every tick of every and at every kick, until ctx ends. A kick
+// that comes during a pass is a pass after it, never lost; several are one.
+func passes(ctx context.Context, every time.Duration, kick <-chan struct{}, pass func()) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+
+	for {
+		pass()
 
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-kick:
 		}
 	}
 }
+
+// Kick asks the workspace controller for a pass now (#2279): a node's accepted registration, so
+// its fingerprints for the goldens it may restore are asked at the pass that follows it, once any
+// pass under way has ended, rather than at the next tick, which a browser session's cold start
+// waited on. Made before the
+// node plane and given to the controller once it is built, so a registration before then is the
+// controller's first pass anyway. The zero Kick and a nil one wake nothing.
+type Kick struct {
+	ch chan struct{}
+}
+
+// NewKick is a Kick that holds one pass asked.
+func NewKick() *Kick { return &Kick{ch: make(chan struct{}, 1)} }
+
+// Wake asks a pass, returning at once: one already asked is enough.
+func (k *Kick) Wake() {
+	if k == nil || k.ch == nil {
+		return
+	}
+
+	select {
+	case k.ch <- struct{}{}:
+	default:
+	}
+}
+
+// PendingForTest says whether a pass this kick asked is still waiting to be taken, for a test of
+// whose loop takes it.
+func (k *Kick) PendingForTest() bool { return k != nil && len(k.ch) > 0 }
+
+// woken is what a pass waits on beside its ticker: nothing for a nil Kick, which never fires.
+func (k *Kick) woken() <-chan struct{} {
+	if k == nil {
+		return nil
+	}
+
+	return k.ch
+}
+
+// WithKick gives the controller what asks it for a pass beside its interval (#2279).
+func WithKick(k *Kick) Option { return func(c *Controller) { c.kick = k } }
 
 // String, GoString, Format and LogValue render a Controller by name alone: it holds the
 // repository tokens it minted, which nothing but the wire may carry.

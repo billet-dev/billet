@@ -22,7 +22,7 @@ module "browsers" {
 ## What it creates
 
 - **The sessions' VPC**, its DNS support and hostnames off, since a security group does not govern the VPC's resolver, and DHCP options naming public resolvers for the host: two private subnets in two zones for the connector, with no route out, and a public subnet with an internet gateway for the host. The zones are standard zones, the host's the first that sells its type, sorted, and kept once applied; name them in `availability_zones` where Lambda's connector does not support the default pick (unmeasured outside us-west-2).
-- **The sessions' security group**, whose one rule lets out TCP to the gateway's address and port; the host's group, admitting the gateway's port from the connector's subnets, and the edge's only from `edge_ingress_cidrs`, which opens nothing by default (no SSH).
+- **The sessions' security group**, whose one rule lets out TCP to the gateway's address and port; the host's group, admitting the gateway's port from the connector's subnets, and the edge's only from `edge_ingress_cidrs`, which opens nothing by default (no SSH). The host's group lets out only what the host and its sessions' sites need ([What the host reaches](#what-the-host-reaches)).
 - **The egress connector** (`aws_lambdacore_network_connector`) over those subnets and that group, and its operator role, trusted by `lambda.amazonaws.com` (measured) and `network-connectors.lambda.amazonaws.com` (the provider's documentation), with no condition, until a run says which Lambda assumes it as.
 - **Four principals.** Three hold what `billet init iam` prints for them, held equal to the generator by `internal/tfpolicy`'s `TestTerraformBrowserDeploymentPolicyMatchesGenerator`:
   - the host's role (the node's grant, and the control plane's for its contexts bucket, sealing key and backups bucket, where it may put and read archives and never delete one);
@@ -43,7 +43,47 @@ A deployment from this module never upgrades itself. `billet_version` is the rel
 
 The control plane's edge (the applications' API, sign-in and live view) is closed by default: the host admits the gateway's port from the sessions' subnets and nothing else. Name the addresses that may reach it in `edge_ingress_cidrs` (on `edge_port`), or reach it through a tunnel or Session Manager's port forwarding. A gateway on the control plane's own host presents no egress probe ([Browser gateway](../../../docs/deploying/browser-gateway.md)), so `server.browsers.egress_probe` is not available in this shape.
 
+## What the host reaches
+
+The host's security group lets out TCP 443 and 80 anywhere (AWS's APIs, SSM, the MicroVMs' endpoints, packages, and the sites sessions reach through the gateway), DNS over UDP and TCP to each of `resolvers` alone, NTP (UDP 123) anywhere, and, where `edge_port` is neither 443 nor 80, `edge_port` to its own Elastic IP. Nothing else leaves it, so a session cannot reach a site on any other port. Name each further TCP port in `egress_tcp_ports`: a site's port other than 443 or 80 that sessions must reach, or a tunnel's, such as cloudflared's 7844 (its `http2` transport; its QUIC transport uses UDP 7844, which this group does not let out, so run it with `--protocol http2`). A deployment applied before this rule set had one rule letting everything out, and one apply would delete it and add these with nothing ordering the two, so the host could be left a moment, or after an interrupted apply for good, with no DNS and no way to SSM. Move such a deployment in two saved plans, each checked before it is applied, so the old rule goes only once every new one stands.
+
+First the new rules alone, with the old one kept. This plan touches none of the resources [the plan's gate](#every-plan-is-read-by-hand) holds, so that gate refuses it; this check passes only a plan that creates egress rules and changes nothing else:
+
+```bash
+set -o pipefail
+rm -f plan
+terraform plan -out plan \
+  -target='module.<name>.aws_vpc_security_group_egress_rule.host_out_tcp' \
+  -target='module.<name>.aws_vpc_security_group_egress_rule.host_out_dns' \
+  -target='module.<name>.aws_vpc_security_group_egress_rule.host_out_ntp' \
+  -target='module.<name>.aws_vpc_security_group_egress_rule.host_out_edge' \
+  && terraform show -json plan | jq -e '
+  [.resource_changes[] | select(.mode == "managed" and .change.actions != ["no-op"])] as $changed
+  | ($changed | length > 0) and ($changed | all(.change.actions == ["create"] and .type == "aws_vpc_security_group_egress_rule"))' \
+  && terraform apply plan
+```
+
+Check that the host still answers through Session Manager and resolves names. Then the whole plan, which deletes the old rule. With `MOD` the module's address, as for the plan's gate, this check passes only a plan whose one change to an egress rule is the module's old rule's delete, so every new rule is already in place (a first apply that made only some of them is refused here, and its plan made again):
+
+```bash
+set -o pipefail
+rm -f plan
+terraform plan -out plan && terraform show -json plan | jq -e --arg module "${MOD:?set MOD to the module's address, such as module.browsers}" '
+  [.resource_changes[] | select(.mode == "managed" and .type == "aws_vpc_security_group_egress_rule" and .change.actions != ["no-op"])] as $rules
+  | ($rules | length == 1) and ($rules[0].change.actions == ["delete"]) and ($rules[0].address == $module + ".aws_vpc_security_group_egress_rule.host_out")'
+```
+
+Then run the plan's gate's `terraform show -json plan | jq ...` pipeline on this same saved plan, not its `rm` and `terraform plan`, which would replace the plan just checked, and once both pass, `terraform apply plan`.
+
+The DNS rules follow `resolvers`, which the VPC's DHCP options (four at most) and the gateway's `gateway.yaml` also name, and the host keeps the resolvers its last DHCP lease gave it until it renews. Replacing them in one apply takes away the way to the resolvers the host and the gateway are still using, so change them in three steps:
+
+1. Apply `resolvers` naming the old ones and the new ones together, four at most, which makes and associates the new DHCP options before deleting the old.
+2. Converge the gateway onto the new resolvers alone. While both sets are named, the `converge_inventory` output's `billet_gateway_config.resolvers` names both, so override it in the inventory with the new ones alone, each written `<address>:53` as the output writes them: the gateway spreads its queries across every resolver it names, and one it can no longer reach after step 3 would cost the queries sent there their five seconds. The host role refuses to change the gateway's configuration while sessions are open, since the change restarts the gateway; have their applications release them and drain the host first, or accept ending them (`billet_browser_upgrade_may_end_sessions`). To drain it, take the cordon with `billet drain --node <name> --json --config /etc/billet/billet.yaml`, noting its `cordoned_at` and whether it was `already` there (a cordon already there is another operator's: agree with them that it stands until step 3 is done, since one lifted meanwhile is taken again by the wait below as a cordon of yours that step 3 would leave), then wait with `billet drain --node <name> --wait --config /etc/billet/billet.yaml`. Check that the gateway, and the host once its lease renews, resolve through the new ones.
+3. Apply `resolvers` naming the new ones alone, and drop the override. If step 2's cordon was yours (not `already` there), lift that one alone: `billet resume --node <name> --cordoned-at <cordoned_at> --config /etc/billet/billet.yaml`, which leaves a cordon someone else took since. The host role lifts no cordon it did not take, so the host takes no new session until you do.
+
 ## After the apply
+
+Every `billet` command in this README runs on the host. `billet local` reads `/etc/billet/billet.yaml` by default; every other command names it, `--config /etc/billet/billet.yaml`, where its text leaves it out, since without it a command reads the calling account's own `~/.config/billet/billet.yaml`.
 
 - Converge the host with the collection's `host` role from a release that carries [#2238](https://github.com/billet-dev/billet/issues/2238), the first whose role converges a `lambda-microvm` node and its gateway: the `converge_inventory` output is its inventory, less the converge module's transfer bucket and the control plane's edge, which you merge over it. It formats the state volume only while it holds no filesystem, since after a host replacement it holds the ledger, and mounts it at `server.state_dir` (`/var/lib/billet/server`); `node.state_dir` (`/var/lib/billet/node`) stays on the root disk. It installs billet and the same release's `linux/amd64` billet for the image, and renders and starts the gateway. These are the converge's, not Terraform's. A Nitro host names the volume `/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_<state_volume_id without its dash>`, not `/dev/sdf`.
 - Write the gateway's `/etc/billet-gateway/gateway.yaml` (its `listen` the `gateway_address` output, `deny` naming the `egress_address`; [Browser gateway](../../../docs/deploying/browser-gateway.md)) and start it: `systemctl enable --now billet-gateway.socket billet-gateway.service`. `billet local up`'s preflight asks the gateway, so it comes first.
@@ -96,7 +136,7 @@ An apply that replaces the host, and a destroy, stop the host before the state v
 2. Have their applications release the sessions still running (`POST /api/v1/browser/sessions/<id>/release`), or let their timeouts end them. A session's grant pins the gateway's key, which lives under `/var/lib/billet-gateway`, off the state volume, so the new host's gateway has another and a session that outlives the replacement never reaches its sites again.
 3. Wait for the node to hold nothing: `billet drain --node <name> --wait`. A release is accepted before its session has saved its profile and its MicroVM is gone, and the records the node settles each one from are on the root disk the replacement deletes, so apply only once this exits 0; exit 3 names the compute still held, a golden's build among it.
 4. Apply. The provider waits for the stop on a bound of its own; a stop that outlasts it fails the apply, which is safe to run again once the host has stopped.
-5. Once the new host's converge has mounted the kept volume and its node has registered again under the same name, place sessions on it again: `billet resume --node <name>`. The cordon is in the ledger, on that volume.
+5. Once the new host's converge has mounted the kept volume and its node has registered again under the same name, place sessions on it again: `billet resume --node <name> --config /etc/billet/billet.yaml`. The cordon is in the ledger, on that volume.
 
 The node's own state under `node.state_dir` does not survive a replacement: its MicroVM runs' records and its acceptance record are on the root disk. Sessions are released before the replacement for that reason, and the new node registers afresh over loopback.
 

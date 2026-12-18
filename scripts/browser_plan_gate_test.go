@@ -27,12 +27,14 @@ func planGate(t *testing.T) string {
 		t.Fatal(err)
 	}
 
-	m := regexp.MustCompile(`(?s)jq -e --arg mod "\$\{MOD:\?[^}]*\}" '(.*?)'\n`).FindSubmatch(readme)
-	if m == nil {
-		t.Fatal("the README holds no plan gate in the shape this test reads")
+	// EXACTLY ONE: a second program in this shape would leave which one this test runs to the
+	// README's order.
+	all := regexp.MustCompile(`(?s)jq -e --arg mod "\$\{MOD:\?[^}]*\}" '(.*?)'\n`).FindAllSubmatch(readme, -1)
+	if len(all) != 1 {
+		t.Fatalf("the README holds %d plan gates in the shape this test reads, want 1", len(all))
 	}
 
-	return string(m[1])
+	return string(all[0][1])
 }
 
 // change is one resource_changes entry: its address, module, previous address and actions.
