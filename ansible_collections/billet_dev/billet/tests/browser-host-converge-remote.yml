@@ -1,0 +1,52 @@
+---
+# A BROWSER-ONLY HOST WHOSE GATEWAY IS ON A HOST OF ITS OWN (#2200), converged by
+# the whole role in check mode, which must complete with nothing of a gateway
+# rendered here: its node names the gateway's control, billet_gateway_config is
+# empty, and the browser_gateway role converges the gateway's host. Run with --check by
+# browser-host-check.sh: the role reads ansible_check_mode, which only --check
+# sets.
+- name: Converge a browser-only host whose gateway is on another host, in check mode
+  hosts: localhost
+  connection: local
+  become: true
+  roles:
+    - role: billet_dev.billet.host
+      billet_binary_src: "{{ billet_browser_check_binary_src }}"
+      billet_enable_server: true
+      billet_enable_node: true
+      billet_firecracker_enabled: false
+      billet_ceph_enabled: false
+      billet_lambda_microvm_billet_src: "{{ billet_browser_check_binary_src }}"
+      billet_gateway_config: {}
+      billet_gateway_host_addresses: []
+      billet_config:
+        release:
+          automatic: false
+        server:
+          listen: 127.0.0.1:7717
+          state_dir: /var/lib/billet/browser-check/server
+          max_vcpu: 2
+          max_memory: 4GiB
+          jobs: false
+        node:
+          name: browsers-1
+          server_addr: 127.0.0.1:7717
+          provider: lambda-microvm
+          state_dir: /var/lib/billet/browser-check/node
+          lock_dir: /run/billet/locks
+          max_vcpu: 2
+          max_memory: 4GiB
+          lambda_microvm:
+            region: us-west-2
+            egress_connector: arn:aws:lambda:us-west-2:111111111111:network-connector:example
+            gateway:
+              address: 10.42.0.11:3128
+              control:
+                address: 10.42.0.11:7443
+                identity: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+            build:
+              base_image: arn:aws:lambda:us-west-2:aws:microvm-image:al2023-1
+              role: arn:aws:iam::111111111111:role/example-build
+              builder_role: arn:aws:iam::111111111111:role/example-builder
+              artifact_bucket: example-artifacts
+              billet: /opt/billet/browser-check/linux-amd64/billet

@@ -194,6 +194,52 @@
           loop_control:
             loop_var: billet_browser_check_case
             label: "{{ billet_browser_check_case.name }}"
+
+        # A NODE WHOSE GATEWAY IS ON A HOST OF ITS OWN (#2200): its gateway names control,
+        # and nothing of a gateway is rendered or asked for here.
+        - name: Judge each case of a gateway on another host by the refusal
+          ansible.builtin.include_tasks: browser-host-refusal-case.yml
+          vars:
+            billet_browser_check_good:
+              billet_firecracker_enabled: false
+              billet_ceph_enabled: false
+              billet_effective_config:
+                node:
+                  provider: lambda-microvm
+                  lock_dir: /run/billet/locks
+                  lambda_microvm:
+                    gateway: {address: 10.42.0.11:3128, control: {address: 10.42.0.11:7443, identity: "{{ billet_browser_check_digest }}"}}
+                    build: {billet: /opt/billet/linux-amd64/billet}
+              billet_gateway_config: {}
+              billet_gateway_host_addresses: []
+              billet_lambda_microvm_billet_src: ""
+              billet_lmv_src_admitted: {stat: {isreg: false}}
+              billet_resolved_version: v0.80.0
+          loop:
+            - {name: a gateway on another host, change: {}, refused: false}
+            - name: its control's address
+              change: {billet_effective_config: {node: {lambda_microvm: {gateway: {control: {address: ''}}}}}}
+              refused: true
+            - name: an identity that is not a digest
+              change: {billet_effective_config: {node: {lambda_microvm: {gateway: {control: {identity: not-a-digest}}}}}}
+              refused: true
+            - name: an identity in capitals
+              change: {billet_effective_config: {node: {lambda_microvm: {gateway: {control: {identity: "{{ billet_browser_check_digest | upper }}"}}}}}}
+              refused: true
+            - name: a socket beside its control
+              change: {billet_effective_config: {node: {lambda_microvm: {gateway: {control_socket: /run/billet-gateway/control.sock}}}}}
+              refused: true
+            - name: an account beside its control
+              change: {billet_effective_config: {node: {lambda_microvm: {gateway: {account: billet-gateway}}}}}
+              refused: true
+            - name: a gateway's configuration for this host
+              change: {billet_gateway_config: {listen: 10.42.0.11:3128}}
+              refused: true
+            - {name: billet_firecracker_enabled, change: {billet_firecracker_enabled: true}, refused: true}
+            - {name: a release, change: {billet_resolved_version: ''}, refused: true}
+          loop_control:
+            loop_var: billet_browser_check_case
+            label: "{{ billet_browser_check_case.name }}"
       always:
         - name: Remove the refusal's task file
           ansible.builtin.file:
@@ -242,6 +288,23 @@
             - {name: a replaced binary, pid: '4242', service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet (deleted)}, mtimes: [50, 50, 50, 50], refused: false, restart: true, socket_restart: false}
             - {name: a newer socket unit, pid: '4242', service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [50, 50, 50, 95], refused: false, restart: false, socket_restart: true}
             - {name: a running process whose executable could not be read, pid: '4242', service: '100', socket: '90', exe: {rc: 1, stdout: ''}, mtimes: [50, 50, 50, 50], refused: true, restart: false, socket_restart: false}
+          loop_control:
+            loop_var: billet_browser_check_restart_case
+            label: "{{ billet_browser_check_restart_case.name }}"
+
+        # THE CONFIGURATION'S PART DECIDED BY THE CALLER (the browser_gateway role, #2200,
+        # from what the running gateway read): its file's mtime then decides nothing, and
+        # everything else decides as before.
+        - name: Judge each host by the decision, the configuration's part its caller's
+          ansible.builtin.include_tasks: browser-host-restart-case.yml
+          vars:
+            billet_gateway_config_restart: "{{ billet_browser_check_restart_case.config_restart }}"
+          loop:
+            - {name: a newer configuration its caller says is a reload, config_restart: false, pid: '4242', service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [150, 50, 50, 50], refused: false, restart: false, socket_restart: false}
+            - {name: an older configuration its caller says owes a restart, config_restart: true, pid: '4242', service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [50, 50, 50, 50], refused: false, restart: true, socket_restart: false}
+            - {name: a newer service unit its caller's configuration does not excuse, config_restart: false, pid: '4242', service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [50, 150, 50, 50], refused: false, restart: true, socket_restart: false}
+            - {name: a replaced binary its caller's configuration does not excuse, config_restart: false, pid: '4242', service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet (deleted)}, mtimes: [50, 50, 50, 50], refused: false, restart: true, socket_restart: false}
+            - {name: never started, whatever its caller says, config_restart: true, pid: '0', service: '', socket: '', exe: {rc: 1, stdout: ''}, mtimes: [5, 5, 5, 5], refused: false, restart: false, socket_restart: false}
           loop_control:
             loop_var: billet_browser_check_restart_case
             label: "{{ billet_browser_check_restart_case.name }}"
@@ -421,6 +484,9 @@
             - {name: gateway configuration changed, node: true, upgrade: false, installed: "listen: 10.42.0.11:3128\nnode_uid: 0\n", units: false, ends: true}
             - {name: a gateway unit changed, node: true, upgrade: false, installed: "listen: 10.42.0.10:3128\nnode_uid: 0\n", units: true, ends: true}
             - {name: not a browser host, node: false, upgrade: true, installed: "", units: true, ends: false}
+            # A GATEWAY ON A HOST OF ITS OWN (#2200) is that host's to restart: only billet replaced here ends sessions.
+            - {name: a gateway on another host, billet replaced, node: true, local: false, upgrade: true, installed: "", units: false, ends: true}
+            - {name: a gateway on another host, nothing of it here, node: true, local: false, upgrade: false, installed: "", units: true, ends: false}
           loop_control:
             loop_var: billet_browser_check_ends_case
             label: "{{ billet_browser_check_ends_case.name }}"

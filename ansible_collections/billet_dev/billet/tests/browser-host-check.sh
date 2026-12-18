@@ -48,15 +48,32 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-for play in converge check; do
+for play in converge converge-remote check; do
 	mode=""
-	[ "$play" = converge ] && mode=--check
+	case "$play" in converge*) mode=--check ;; esac
 	ansible-playbook $mode -i localhost, --connection=local \
 		-e "billet_browser_check_binary_src=$binary" \
 		"$here/browser-host-$play.yml" >"$work/$play.log" 2>&1 ||
 		{ cat "$work/$play.log"; exit 1; }
 	cat "$work/$play.log"
 done
+
+# task_answers PLAY TASK: what the run answered TASK with, its lines from its heading
+# to the next heading.
+task_answers() {
+	awk -v want="TASK [billet_dev.billet.host : $2]" 'index($0, want) == 1 { on = 1; next } on && /^TASK \[/ { exit } on { print }' "$work/$1.log"
+}
+
+# A NODE WHOSE GATEWAY IS ON A HOST OF ITS OWN (#2200) RENDERS NO GATEWAY HERE: each
+# of the gateway's tasks was skipped, where the node's own gateway ran them.
+for task in "Render the browser gateway's configuration" "Install the browser gateway's units" "Decide the browser gateway's restart from what the host shows"; do
+	task_answers converge "$task" | grep -q '^ok: \[localhost\]\|^changed: \[localhost\]' ||
+		{ echo "browser-host-check: a node's own gateway did not run '$task'" >&2; exit 1; }
+	answers=$(task_answers converge-remote "$task")
+	[ -n "$answers" ] && ! printf '%s\n' "$answers" | grep -q '^ok: \|^changed: ' ||
+		{ echo "browser-host-check: a node whose gateway is on another host ran '$task'" >&2; exit 1; }
+done
+echo "browser-host-check: a node whose gateway is on another host rendered none of it"
 
 # THE RECAP'S changed= COUNT, from the recap row alone, its status kept apart.
 changed() {

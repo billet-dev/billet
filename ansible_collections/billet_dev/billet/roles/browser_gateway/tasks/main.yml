@@ -1,0 +1,335 @@
+---
+# A HOST THAT RUNS THE BROWSER GATEWAY ALONE (#2200, ADR-057's production shape): the
+# deployment's one way out for its Lambda MicroVM sessions, on an instance of its
+# own, its nodes on other hosts reaching its control channel over TLS 1.3 at
+# control_listen, each admitted by its key. Nothing else of billet's runs here.
+#
+# ONE COPY OF EACH: billet's release is fetched and verified by the host role's
+# binary.yml, the gateway's account, files and units are the host role's gateway.yml
+# and its start the host role's gateway-start.yml, its units' templates the host
+# role's, which tests/unit-parity.yml holds to deploy/.
+#
+# WHAT ENDS SESSIONS IS DECIDED BEFORE ANYTHING CHANGES: a restart of a running
+# gateway empties its registry and ends every connection through it, so one is made
+# only where the gateway answers that it holds none (`billet gateway held`), or
+# billet_browser_upgrade_may_end_sessions says to end them. A change of nodes or
+# public_addresses alone is a reload, which the gateway takes without a restart.
+
+- name: Refuse a browser gateway host's inputs that cannot run its gateway
+  ansible.builtin.assert:
+    that:
+      - billet_gateway_config is mapping
+      - (billet_gateway_config.listen | default('')) | length > 0
+      - (billet_gateway_config.control_listen | default('')) | length > 0
+      - (billet_gateway_config.control_socket | default('')) == '/run/billet-gateway/control.sock'
+      - (billet_gateway_config.state_dir | default('')) == '/var/lib/billet-gateway'
+      - (billet_gateway_config.node_uid | default(-1) | string) == '0'
+      - billet_gateway_config.nodes | default([]) is sequence
+      - billet_gateway_config.nodes | default([]) is not string
+      - billet_gateway_config.public_addresses | default([]) is sequence
+      - billet_gateway_config.public_addresses | default([]) is not string
+      - billet_gateway_config.public_addresses | default([]) | length > 0
+      - billet_gateway_config.resolvers | default([]) is sequence
+      - billet_gateway_config.resolvers | default([]) is not string
+      - billet_gateway_config.resolvers | default([]) | length > 0
+      - billet_gateway_host_addresses is sequence
+      - billet_gateway_host_addresses is not string
+      - billet_gateway_host_addresses | length > 0
+      - billet_gateway_host_addresses | select('match', '^[0-9A-Fa-f:.]+/[0-9]+$') | list | length == billet_gateway_host_addresses | length
+      - billet_binary_src | length > 0 or billet_version | length > 0 or billet_release_channel | length > 0
+    fail_msg: >-
+      A host that runs the browser gateway alone needs billet_gateway_config with
+      listen, control_listen (where its nodes on other hosts reach it), control_socket
+      /run/billet-gateway/control.sock (the packaged socket unit's), state_dir
+      /var/lib/billet-gateway, node_uid 0 (root, which this role asks how many
+      sessions it holds), nodes (a list, empty until a node's key is known),
+      public_addresses (this host's Elastic IP, which a remote node cannot name) and a
+      list of resolvers; billet_gateway_host_addresses, this host's own addresses as
+      prefixes; and billet_version (or a channel) or billet_binary_src, the billet it
+      runs.
+
+# A HOST WITH BILLET'S CONTROL PLANE OR NODE IS THE HOST ROLE'S, whose gateway is
+# rendered beside its node: two roles converging one host's gateway would each undo
+# the other's.
+- name: Read whether billet's control plane or node is installed here
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - /etc/systemd/system/billet-server.service
+    - /etc/systemd/system/billet-node.service
+    - /usr/lib/systemd/system/billet-server.service
+    - /usr/lib/systemd/system/billet-node.service
+    - /etc/billet/billet.yaml
+  register: billet_gateway_host_billet
+  check_mode: false
+  become: true
+
+- name: Refuse a host that runs billet's control plane or node
+  ansible.builtin.assert:
+    that:
+      - billet_gateway_host_billet.results | selectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      {{ billet_gateway_host_billet.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }}
+      {{ 'is' if billet_gateway_host_billet.results | selectattr('stat.exists') | list | length == 1 else 'are' }}
+      here, so this host runs billet's control plane or a node, whose gateway the host
+      role converges beside it. This role converges a host that runs the gateway alone.
+
+# THE BILLET IT RUNS: a local file, copied as it is, or the release, fetched and
+# verified by the host role's own binary.yml into its staging directory.
+- name: Read the digest of the local billet
+  ansible.builtin.stat:
+    path: "{{ billet_binary_src }}"
+    get_checksum: true
+    checksum_algorithm: sha256
+  register: billet_gateway_src_stat
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  when: billet_binary_src | length > 0
+
+- name: Refuse a local billet that is not a file
+  ansible.builtin.assert:
+    that:
+      - billet_gateway_src_stat.stat.isreg | default(false)
+    fail_msg: >-
+      billet_binary_src is {{ billet_binary_src }}, which is not a regular file on the
+      machine running this converge.
+  when: billet_binary_src | length > 0
+
+- name: Make the staging directory, root's alone
+  ansible.builtin.file:
+    path: "{{ billet_gateway_stage }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  become: true
+  when: billet_binary_src | length > 0
+
+- name: Stage the local billet
+  ansible.builtin.copy:
+    src: "{{ billet_binary_src }}"
+    dest: "{{ billet_gateway_stage }}/billet-gateway-candidate"
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+  when: billet_binary_src | length > 0
+
+- name: Fetch and verify the billet release
+  ansible.builtin.import_role:
+    name: billet_dev.billet.host
+    tasks_from: binary
+  vars:
+    billet_resolved_version: "{{ billet_version }}"
+  when: billet_binary_src | length == 0
+
+- name: Name the billet this converge installs
+  ansible.builtin.set_fact:
+    billet_gateway_candidate: >-
+      {{ (billet_gateway_stage ~ '/billet-gateway-candidate') if billet_binary_src | length > 0
+         else billet_candidate_path }}
+
+- name: Read the digests of the installed billet and the one this converge installs
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: true
+    checksum_algorithm: sha256
+  loop:
+    - /usr/bin/billet
+    - "{{ billet_gateway_candidate }}"
+  register: billet_gateway_binaries
+  check_mode: false
+  become: true
+
+# A DRY RUN THAT FETCHED NOTHING CANNOT SAY: it is read as a replacement, which can
+# only make it refuse where a real converge might not.
+- name: Decide whether this converge replaces billet
+  ansible.builtin.set_fact:
+    billet_gateway_replaces_billet: >-
+      {{ not billet_gateway_binaries.results[1].stat.exists
+         or not billet_gateway_binaries.results[0].stat.exists
+         or billet_gateway_binaries.results[0].stat.checksum != billet_gateway_binaries.results[1].stat.checksum }}
+
+# WHAT THE RUNNING GATEWAY READ: the file this role last saw it take (its start or a
+# reload, kept at /etc/billet-gateway/converged.yaml once it served), where that was
+# since its start; else the installed file, where it is no newer than its start;
+# else could not tell, which owes a restart.
+- name: Read when the browser gateway started, and its process
+  ansible.builtin.command:
+    argv: [systemctl, show, billet-gateway.service, --timestamp=unix, --property=ActiveEnterTimestamp,
+           --property=MainPID]
+  register: billet_gateway_running
+  changed_when: false
+  check_mode: false
+  become: true
+
+- name: Read the browser gateway's installed configuration and what it last read
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop:
+    - /etc/billet-gateway/gateway.yaml
+    - /etc/billet-gateway/converged.yaml
+  register: billet_gateway_texts
+  failed_when: false
+  check_mode: false
+  become: true
+
+- name: Read when those files last changed
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - /etc/billet-gateway/gateway.yaml
+    - /etc/billet-gateway/converged.yaml
+  register: billet_gateway_text_stats
+  check_mode: false
+  become: true
+
+- name: Preview the browser gateway's units and drop-in
+  ansible.builtin.template:
+    src: "{{ role_path }}/../host/templates/{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - {src: billet-gateway.socket.j2, dest: /etc/systemd/system/billet-gateway.socket}
+    - {src: billet-gateway.service.j2, dest: /etc/systemd/system/billet-gateway.service}
+    - {src: billet-gateway-host-addresses.conf.j2, dest: /etc/systemd/system/billet-gateway.service.d/10-billet-host-addresses.conf}
+  loop_control:
+    label: "{{ item.dest }}"
+  register: billet_gateway_units_preview
+  check_mode: true
+  become: true
+
+- name: Decide what this converge owes the running gateway
+  vars:
+    billet_gateway_started: >-
+      {{ (billet_gateway_running.stdout_lines | select('match', '^ActiveEnterTimestamp=')
+          | map('regex_replace', '^ActiveEnterTimestamp=@?', '') | first | default('', true) or '0') | float }}
+    billet_gateway_pid: >-
+      {{ billet_gateway_running.stdout_lines | select('match', '^MainPID=')
+         | map('regex_replace', '^MainPID=', '') | first | default('0', true) }}
+    billet_gateway_runs: "{{ billet_gateway_pid not in ['', '0'] and billet_gateway_started | float > 0 }}"
+    billet_gateway_installed: "{{ billet_gateway_text_stats.results[0].stat }}"
+    billet_gateway_converged: "{{ billet_gateway_text_stats.results[1].stat }}"
+    billet_gateway_read_text: >-
+      {{ (billet_gateway_texts.results[1].content | default('') | b64decode)
+         if billet_gateway_converged.exists and billet_gateway_converged.mtime | float >= billet_gateway_started | float
+         else (billet_gateway_texts.results[0].content | default('') | b64decode)
+         if billet_gateway_installed.exists and billet_gateway_installed.mtime | float <= billet_gateway_started | float
+         else '' }}
+    billet_gateway_read: "{{ (billet_gateway_read_text | from_yaml) if billet_gateway_read_text | length > 0 else {} }}"
+    # WHAT A RELOAD TAKES, and so what a restart need not be made for.
+    billet_gateway_reloadable: [nodes, public_addresses]
+    billet_gateway_config_restart_owed: >-
+      {{ billet_gateway_runs | bool
+         and (billet_gateway_read_text | length == 0
+              or billet_gateway_read is not mapping
+              or (billet_gateway_read | dict2items | rejectattr('key', 'in', billet_gateway_reloadable) | items2dict)
+                 != (billet_gateway_config | dict2items | rejectattr('key', 'in', billet_gateway_reloadable) | items2dict)) }}
+  ansible.builtin.set_fact:
+    billet_gateway_config_restart: "{{ billet_gateway_config_restart_owed | bool }}"
+    billet_gateway_config_reload: >-
+      {{ billet_gateway_runs | bool and not billet_gateway_config_restart_owed | bool
+         and billet_gateway_read != billet_gateway_config }}
+    billet_gateway_ends_sessions: >-
+      {{ billet_gateway_runs | bool
+         and (billet_gateway_config_restart_owed | bool
+              or billet_gateway_replaces_billet | bool
+              or billet_gateway_units_preview is changed) }}
+
+# A RESTART WHILE SESSIONS ARE HELD IS REFUSED, and could-not-tell is never none:
+# the gateway is asked on its own socket by the billet it runs, and anything but
+# `held 0` refuses unless billet_browser_upgrade_may_end_sessions says otherwise.
+- name: Ask the browser gateway how many sessions it holds
+  ansible.builtin.command:
+    argv: [/usr/bin/billet, gateway, held]
+  register: billet_gateway_held
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: true
+  when:
+    - billet_gateway_ends_sessions | bool
+    - not billet_browser_upgrade_may_end_sessions | bool
+
+- name: Refuse to end the sessions the browser gateway holds
+  ansible.builtin.assert:
+    that:
+      - billet_gateway_held.rc == 0
+      - billet_gateway_held.stdout | trim == 'held 0'
+    fail_msg: >-
+      This converge {{ 'replaces billet on' if billet_gateway_replaces_billet | bool
+                       else "changes the browser gateway's configuration or units on" }}
+      this host, which restarts the gateway and ends every session's connections
+      through it, and the gateway
+      {{ ('says ' ~ (billet_gateway_held.stdout | trim))
+         if billet_gateway_held.rc == 0
+         else 'could not say how many sessions it holds (billet gateway held exited '
+              ~ billet_gateway_held.rc ~ ')' }}.
+      Have the sessions' applications release them and drain their nodes, then
+      converge again; or set billet_browser_upgrade_may_end_sessions to true to
+      accept ending them.
+  when:
+    - billet_gateway_ends_sessions | bool
+    - not billet_browser_upgrade_may_end_sessions | bool
+
+# BY RENAME, as copy writes: the running gateway keeps the file it started from
+# until its restart below, which its process's executable no longer being
+# /usr/bin/billet says it owes.
+- name: Install billet
+  ansible.builtin.copy:
+    src: "{{ billet_gateway_candidate }}"
+    dest: /usr/bin/billet
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+  when:
+    - billet_gateway_replaces_billet | bool
+    - not ansible_check_mode
+
+- name: Configure the browser gateway
+  ansible.builtin.import_role:
+    name: billet_dev.billet.host
+    tasks_from: gateway
+
+- name: Start the browser gateway, or restart it onto what changed
+  ansible.builtin.import_role:
+    name: billet_dev.billet.host
+    tasks_from: gateway-start
+
+# A RELOAD READS THE FILE AGAIN FOR nodes AND public_addresses: a node no longer
+# named has its sessions forgotten and its next request refused. The unit's reload
+# runs `billet gateway check` first, so a file the gateway would not take fails
+# here rather than leaving the nodes it admitted.
+- name: Reload the browser gateway onto its nodes
+  ansible.builtin.systemd_service:
+    name: billet-gateway.service
+    state: reloaded
+  become: true
+  when:
+    - billet_gateway_config_reload | bool
+    - not billet_gateway_owes_restart | default(false) | bool
+    - not billet_gateway_owes_socket | default(false) | bool
+    - not ansible_check_mode
+
+# ONCE IT SERVES, what it read is recorded, so the next converge knows a reload from
+# a restart. Written last: a converge interrupted before this leaves the record of
+# what it read before, never one it did not.
+- name: Record what the browser gateway read
+  ansible.builtin.copy:
+    content: "{{ billet_gateway_config | to_nice_yaml(indent=2) }}"
+    dest: /etc/billet-gateway/converged.yaml
+    owner: root
+    group: root
+    mode: "0600"
+  become: true
+  when: not ansible_check_mode
+
+- name: Apply the reload the role's own unit-file changes left pending
+  ansible.builtin.meta: flush_handlers

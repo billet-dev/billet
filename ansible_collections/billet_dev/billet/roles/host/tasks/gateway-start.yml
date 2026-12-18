@@ -54,12 +54,19 @@
     billet_gateway_service_started: "{{ (billet_gateway_stamps[0] | default('', true) or '0') | float }}"
     billet_gateway_socket_started: "{{ (billet_gateway_stamps[1] | default('', true) or '0') | float }}"
     billet_gateway_mtimes: "{{ billet_gateway_files.results | map(attribute='stat') | map(attribute='mtime', default=0) | list }}"
+    # THE CONFIGURATION'S PART IS ITS MTIME, unless the caller decided it from what the running
+    # gateway read (the browser_gateway role, #2200: a change of nodes or public_addresses alone is
+    # a reload, which a restart would make an end of every session).
+    billet_gateway_config_owes_restart: >-
+      {{ billet_gateway_config_restart | bool if billet_gateway_config_restart is defined
+         else billet_gateway_mtimes[0] | float > billet_gateway_service_started | float }}
   ansible.builtin.set_fact:
     billet_gateway_owes_socket: >-
       {{ billet_gateway_socket_started | float > 0 and billet_gateway_mtimes[3] | float > billet_gateway_socket_started | float }}
     billet_gateway_owes_restart: >-
       {{ billet_gateway_service_started | float > 0
-         and ((billet_gateway_mtimes[:3] | max | float) > billet_gateway_service_started | float
+         and ((billet_gateway_mtimes[1:3] | max | float) > billet_gateway_service_started | float
+              or billet_gateway_config_owes_restart | bool
               or (billet_gateway_exe.rc == 0 and billet_gateway_exe.stdout | trim != '/usr/bin/billet')) }}
 
 # COULD-NOT-TELL IS NEVER "NO RESTART OWED": a running gateway whose executable

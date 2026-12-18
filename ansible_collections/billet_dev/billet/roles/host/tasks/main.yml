@@ -757,7 +757,7 @@
       become: true
       when:
         - not billet_retirement_node_ordinary | bool
-        - billet_lambda_microvm_node | bool
+        - billet_lambda_microvm_local_gateway | bool
 
     - name: Preview the browser gateway's units and drop-in
       ansible.builtin.template:
@@ -777,16 +777,17 @@
       become: true
       when:
         - not billet_retirement_node_ordinary | bool
-        - billet_lambda_microvm_node | bool
+        - billet_lambda_microvm_local_gateway | bool
 
     - name: Decide whether this converge ends a browser host's sessions
       ansible.builtin.set_fact:
         billet_ends_browser_sessions: >-
           {{ billet_lambda_microvm_node | bool
              and (billet_binary_upgrade | default(false) | bool
-                  or (billet_gateway_installed_config.content | default('') | b64decode)
-                     != (billet_gateway_config | to_nice_yaml(indent=2))
-                  or billet_gateway_units_preview is changed) }}
+                  or (billet_lambda_microvm_local_gateway | bool
+                      and ((billet_gateway_installed_config.content | default('') | b64decode)
+                           != (billet_gateway_config | to_nice_yaml(indent=2))
+                           or billet_gateway_units_preview is changed))) }}
       when: not billet_retirement_node_ordinary | bool
 
     # A CONVERGE THAT WOULD END THEM WHILE SESSIONS ARE OPEN IS REFUSED. The
@@ -914,8 +915,10 @@
         - not ansible_check_mode
 
     # A GATEWAY THIS ROLE RENDERED IS NEVER LEFT RUNNING UNSAID on a host whose node
-    # is no longer lambda-microvm: its sessions' way out would stay enabled across
-    # reboots with no node to serve. Taking it away is the operator's, deliberately.
+    # is no longer lambda-microvm, or whose node's gateway is now on a host of its own
+    # (#2200): its sessions' way out would stay enabled across reboots with no node to
+    # serve, or beside the one that serves them. Taking it away is the operator's,
+    # deliberately.
     - name: Read whether this role rendered a browser gateway here
       ansible.builtin.stat:
         path: /etc/systemd/system/billet-gateway.service
@@ -924,7 +927,7 @@
       become: true
       when:
         - not billet_retirement_node_ordinary | bool
-        - not billet_lambda_microvm_node | bool
+        - not billet_lambda_microvm_local_gateway | bool
 
     - name: Refuse a browser gateway left behind by a lambda-microvm node
       ansible.builtin.assert:
@@ -932,14 +935,16 @@
           - not billet_gateway_unit_rendered.stat.exists
         fail_msg: >-
           /etc/systemd/system/billet-gateway.service is installed, so this host ran a
-          lambda-microvm node and its browser gateway, and this converge names none.
-          Refusing to leave the gateway enabled with no node to serve: release its
-          sessions, then `systemctl disable --now billet-gateway.socket
-          billet-gateway.service` and remove both units and their drop-in directory
-          before converging this host as anything else.
+          lambda-microvm node and its browser gateway, and this converge
+          {{ "names the node's gateway on another host (its gateway's control)"
+             if billet_lambda_microvm_remote_gateway | bool else 'names none' }}.
+          Refusing to leave this host's gateway enabled: release its sessions, then
+          `systemctl disable --now billet-gateway.socket billet-gateway.service`
+          and remove both units and their drop-in directory before converging this
+          host again.
       when:
         - not billet_retirement_node_ordinary | bool
-        - not billet_lambda_microvm_node | bool
+        - not billet_lambda_microvm_local_gateway | bool
 
     - name: Read the image billet's local file before any write
       ansible.builtin.stat:
@@ -961,22 +966,36 @@
           - not billet_firecracker_enabled
           - not billet_ceph_enabled
           - (billet_effective_config.node.lock_dir | default('')) == '/run/billet/locks'
-          - (billet_effective_config.node.lambda_microvm.gateway.control_socket | default('')) == '/run/billet-gateway/control.sock'
-          - (billet_effective_config.node.lambda_microvm.gateway.account | default('')) == 'billet-gateway'
           - (billet_effective_config.node.lambda_microvm.build.billet | default('')) is match('^/opt/billet/([A-Za-z0-9._-]+/)*[A-Za-z0-9_-][A-Za-z0-9._-]*$')
           - (billet_effective_config.node.lambda_microvm.build.billet | default('')) is not search('/\\.\\.?(/|$)')
-          - billet_gateway_config is mapping
-          - (billet_gateway_config.listen | default('')) == (billet_effective_config.node.lambda_microvm.gateway.address | default(''))
-          - (billet_gateway_config.listen | default('')) | length > 0
-          - (billet_gateway_config.control_socket | default('')) == '/run/billet-gateway/control.sock'
-          - (billet_gateway_config.state_dir | default('')) == '/var/lib/billet-gateway'
-          - (billet_gateway_config.node_uid | default(-1) | string) == '0'
-          - billet_gateway_config.resolvers | default([]) is sequence
-          - billet_gateway_config.resolvers | default([]) is not string
-          - billet_gateway_config.resolvers | default([]) | length > 0
-          - billet_gateway_host_addresses is sequence
-          - billet_gateway_host_addresses | length > 0
-          - billet_gateway_host_addresses | select('match', '^[0-9A-Fa-f:.]+/[0-9]+$') | list | length == billet_gateway_host_addresses | length
+          # A GATEWAY ON A HOST OF ITS OWN (#2200): its listener for nodes and the key the
+          # node pins, and nothing of a gateway here.
+          - >-
+            not billet_lambda_microvm_remote_gateway | bool
+            or ((billet_effective_config.node.lambda_microvm.gateway.control.address | default('')) | length > 0
+                and (billet_effective_config.node.lambda_microvm.gateway.control.identity | default('')) is match('^[0-9a-f]{64}$')
+                and billet_effective_config.node.lambda_microvm.gateway.control_socket is not defined
+                and billet_effective_config.node.lambda_microvm.gateway.account is not defined
+                and billet_gateway_config is mapping
+                and billet_gateway_config | length == 0)
+          # A GATEWAY BESIDE THE NODE: the socket and account the packaged units make, and
+          # its own configuration and this host's addresses.
+          - >-
+            not billet_lambda_microvm_local_gateway | bool
+            or ((billet_effective_config.node.lambda_microvm.gateway.control_socket | default('')) == '/run/billet-gateway/control.sock'
+                and (billet_effective_config.node.lambda_microvm.gateway.account | default('')) == 'billet-gateway'
+                and billet_gateway_config is mapping
+                and (billet_gateway_config.listen | default('')) == (billet_effective_config.node.lambda_microvm.gateway.address | default(''))
+                and (billet_gateway_config.listen | default('')) | length > 0
+                and (billet_gateway_config.control_socket | default('')) == '/run/billet-gateway/control.sock'
+                and (billet_gateway_config.state_dir | default('')) == '/var/lib/billet-gateway'
+                and (billet_gateway_config.node_uid | default(-1) | string) == '0'
+                and billet_gateway_config.resolvers | default([]) is sequence
+                and billet_gateway_config.resolvers | default([]) is not string
+                and billet_gateway_config.resolvers | default([]) | length > 0
+                and billet_gateway_host_addresses is sequence
+                and billet_gateway_host_addresses | length > 0
+                and billet_gateway_host_addresses | select('match', '^[0-9A-Fa-f:.]+/[0-9]+$') | list | length == billet_gateway_host_addresses | length)
           - billet_lambda_microvm_billet_src | length > 0 or billet_resolved_version | default('') | length > 0
           - >-
             billet_lambda_microvm_billet_src | length == 0
@@ -986,9 +1005,13 @@
         fail_msg: >-
           A lambda-microvm node needs: billet_firecracker_enabled and
           billet_ceph_enabled false; node.lock_dir /run/billet/locks, the one the
-          node's unit may write; node.lambda_microvm.gateway naming control_socket
-          /run/billet-gateway/control.sock (the packaged socket unit's path) and
-          account billet-gateway (the account this role makes);
+          node's unit may write; for a gateway on a host of its own,
+          node.lambda_microvm.gateway.control naming its address and its identity
+          (64 lower-case hex digits), no control_socket or account, and
+          billet_gateway_config empty, since the browser_gateway role converges that
+          host; for a gateway beside the node, node.lambda_microvm.gateway naming
+          control_socket /run/billet-gateway/control.sock (the packaged socket unit's
+          path) and account billet-gateway (the account this role makes);
           node.lambda_microvm.build.billet, a clean path under /opt/billet where
           the image's billet is installed and nothing else of the host's is;
           billet_gateway_config with listen equal to the node's gateway.address,
@@ -1163,7 +1186,7 @@
     - name: Configure the browser gateway
       ansible.builtin.import_tasks: gateway.yml
       when:
-        - billet_lambda_microvm_node | bool
+        - billet_lambda_microvm_local_gateway | bool
         - not billet_retirement_node_ordinary | bool
 
     - name: Configure billet services
@@ -1172,7 +1195,7 @@
     - name: Start the browser gateway
       ansible.builtin.import_tasks: gateway-start.yml
       when:
-        - billet_lambda_microvm_node | bool
+        - billet_lambda_microvm_local_gateway | bool
         - not billet_retirement_node_ordinary | bool
 
     - name: Install billet for a lambda-microvm node's image
