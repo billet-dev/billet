@@ -46,9 +46,11 @@ installs=$(as_root mktemp -d /opt/billet-browser-check.XXXXXX)
 # another process may have taken since, and whether or not losetup lived to say
 # which number it attached. One that could not be listed or let go keeps its file,
 # and fails the run.
+# A second signal is ignored while it runs, so it runs to its end.
 ledger_made=""
 cleanup() {
 	status=$?
+	trap '' INT TERM
 	held=""
 	if [ -n "$ledger_made" ]; then
 		if devs=$(as_root losetup --associated "$installs/ledger.img" --noheadings --output NAME); then
