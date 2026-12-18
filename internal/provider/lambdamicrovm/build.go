@@ -9,15 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/awsmicrovm"
-	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/guesthold"
 	"github.com/billet-dev/billet/internal/microvmimage"
 	"github.com/billet-dev/billet/internal/provider"
@@ -151,7 +148,11 @@ func (b *build) check() error {
 }
 
 // builds is the node's golden build records, one file a build.
-type builds struct{ dir, id string }
+type builds struct {
+	dir    string
+	id     string
+	opened func()
+}
 
 func (bs builds) path(name string) string { return filepath.Join(bs.dir, name+".json") }
 
@@ -170,11 +171,7 @@ func (bs builds) put(b *build) error {
 		return fmt.Errorf("lambdamicrovm: %s's build record is %d bytes, past its bound of %d", b.Name, len(body), maxRecord)
 	}
 
-	if _, err := (durablefile.Installer{}).Install(bs.dir, b.Name+".json", 0o600, func(w io.Writer) error {
-		_, err := w.Write(body)
-
-		return err
-	}); err != nil {
+	if err := records(bs).install(b.Name+".json", body); err != nil {
 		return fmt.Errorf("lambdamicrovm: keep %s's build record: %w", b.Name, err)
 	}
 
@@ -220,11 +217,11 @@ func (bs builds) get(name string) (*build, bool, error) {
 }
 
 func (bs builds) remove(name string) error {
-	if err := os.Remove(bs.path(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := records(bs).unlink(name + ".json"); err != nil {
 		return fmt.Errorf("lambdamicrovm: remove %s's build record: %w", name, err)
 	}
 
-	return (durablefile.Installer{}).SyncDirectory(bs.dir)
+	return nil
 }
 
 func (bs builds) names() ([]string, error) {

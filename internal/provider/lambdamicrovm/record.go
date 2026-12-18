@@ -21,6 +21,7 @@ import (
 	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/microvmbridge"
 	"github.com/billet-dev/billet/internal/microvmegress"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // recordSchema is the run record's one schema; a record of another is refused, never
@@ -147,6 +148,9 @@ func (r *record) credential() (microvmegress.Credential, error) {
 type records struct {
 	dir string
 	id  string
+	// opened, a test's alone, runs once the directory is opened and proved, before anything is read
+	// relative to it.
+	opened func()
 }
 
 func (rs records) path(name string) string { return filepath.Join(rs.dir, name+".json") }
@@ -161,10 +165,13 @@ const storeIDName = "store-id"
 // gone or another has lost what the node held, never found a node that held nothing (#2263).
 const establishedName = "lambda-microvm.established"
 
-// remedy is what an operator does with a records' directory this node made and lost.
+// remedy is what an operator does with a records' directory this node made and lost: reconcile by
+// positive evidence, never a restore alone (a backup can predate a run), then start the node with
+// none, which is then what it has.
 func remedy(marker string) string {
-	return "restore it from the node's backup, or reconcile it by hand: prove in Lambda that every MicroVM " +
-		"this node ran is TERMINATED and every image it asked has ended, then remove " + marker
+	return "reconcile it by hand: prove in Lambda that every MicroVM this node ran is TERMINATED and every " +
+		"image it asked has ended (a directory restored from a backup is not enough: the backup can predate " +
+		"a run), then remove " + marker + " and both records' directories, and the node starts again holding none"
 }
 
 // owned refuses dir unless it is a directory, never a link, this account's alone.
@@ -189,12 +196,24 @@ func (rs records) make() (records, error) {
 		return rs, fmt.Errorf("lambdamicrovm: the records' directory: %w", err)
 	}
 
+	return rs.adopt()
+}
+
+// adopt gives the records' directory that is there, root's alone, an identity, keeping one it holds
+// already, and makes nothing: a directory gone meanwhile is an error, never one made again.
+func (rs records) adopt() (records, error) {
 	if err := owned(rs.dir); err != nil {
 		return rs, err
 	}
 
 	switch id, err := readStoreID(rs.dir); {
 	case err == nil:
+		// AN IDENTITY FOUND, perhaps installed by a start that died before its directory's sync, is
+		// made durable before the marker can name it.
+		if err := (durablefile.Installer{}).SyncDirectory(rs.dir); err != nil {
+			return rs, fmt.Errorf("lambdamicrovm: keep %s's identity: %w", rs.dir, err)
+		}
+
 		rs.id = id
 
 		return rs, nil
@@ -222,26 +241,19 @@ func (rs records) make() (records, error) {
 	return rs, nil
 }
 
-// readStoreID reads dir's identity by its path, before the store is in use; fs.ErrNotExist only
-// when no file is there.
+// readStoreID reads dir's identity by its path, before the store is in use, never through a link,
+// a FIFO or anything but a regular file; fs.ErrNotExist only when no file is there.
 func readStoreID(dir string) (string, error) {
-	f, err := os.OpenFile(filepath.Join(dir, storeIDName), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	b, err := regularfile.ReadFile(filepath.Join(dir, storeIDName), 64, regularfile.Options{NoFollow: true})
 	if err != nil {
 		return "", err
 	}
 
-	defer func() { _ = f.Close() }()
-
-	return storeID(f)
+	return storeID(b)
 }
 
-// storeID reads one identity from f: 32 random bytes in lower-case hex, as make writes it.
-func storeID(f io.Reader) (string, error) {
-	b, err := io.ReadAll(io.LimitReader(f, 65))
-	if err != nil {
-		return "", fmt.Errorf("lambdamicrovm: read a records' directory's identity: %w", err)
-	}
-
+// storeID is one identity: 32 random bytes in lower-case hex, as make writes it.
+func storeID(b []byte) (string, error) {
 	if d, err := hex.DecodeString(string(b)); err != nil || len(d) != 32 {
 		return "", errors.New("lambdamicrovm: a records' directory's identity is not one billet wrote")
 	}
@@ -308,7 +320,16 @@ func establish(stateDir string, stores ...*records) error {
 	named := map[string]string{}
 
 	for _, rs := range stores {
-		made, err := rs.make()
+		// AN OLDER NODE'S DIRECTORIES ARE ADOPTED, never made: one gone since it was seen is an error,
+		// never one made empty and named.
+		var made records
+
+		if len(present) == len(stores) {
+			made, err = rs.adopt()
+		} else {
+			made, err = rs.make()
+		}
+
 		if err != nil {
 			return err
 		}
@@ -333,21 +354,14 @@ func establish(stateDir string, stores ...*records) error {
 	return nil
 }
 
-// readMarker reads the marker's identities, each a store's directory's base name and its identity;
-// found false only when no file is there.
+// readMarker reads the marker's identities, each a store's directory's base name and its identity,
+// never through a link, a FIFO or anything but a regular file; found false only when no file is there.
 func readMarker(marker string) (map[string]string, bool, error) {
-	f, err := os.OpenFile(marker, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	body, err := regularfile.ReadFile(marker, 4096, regularfile.Options{NoFollow: true})
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
 	}
 
-	if err != nil {
-		return nil, false, fmt.Errorf("lambdamicrovm: read %s: %w", marker, err)
-	}
-
-	defer func() { _ = f.Close() }()
-
-	body, err := io.ReadAll(io.LimitReader(f, 4096))
 	if err != nil {
 		return nil, false, fmt.Errorf("lambdamicrovm: read %s: %w", marker, err)
 	}
@@ -381,30 +395,42 @@ func (rs records) open() (*os.File, error) {
 
 	dir := os.NewFile(uintptr(fd), rs.dir)
 
-	idfd, err := unix.Openat(fd, storeIDName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
+	if err := rs.proveAt(dir); err != nil {
 		_ = dir.Close()
 
-		return nil, fmt.Errorf("lambdamicrovm: %s holds no identity this node gave it (a lost mount's, or "+
-			"another's), so what it held cannot be told: %w", rs.dir, err)
-	}
-
-	idf := os.NewFile(uintptr(idfd), storeIDName)
-	id, err := storeID(idf)
-	_ = idf.Close()
-
-	if err != nil || id != rs.id {
-		_ = dir.Close()
-
-		return nil, fmt.Errorf("lambdamicrovm: %s holds another identity than this node gave it (a lost "+
-			"mount's, or another's), so what it held cannot be told", rs.dir)
+		return nil, err
 	}
 
 	return dir, nil
 }
 
-// openFile opens name in the store's proved directory, never through a link: found false only
-// when that directory holds no such file.
+// proveAt proves dir, a descriptor of the store's directory, holds the identity this node gave it,
+// read relative to it, never through a link, a FIFO or anything but a regular file.
+func (rs records) proveAt(dir *os.File) error {
+	f, _, err := regularfile.OpenAt(dir, storeIDName)
+	if err != nil {
+		return fmt.Errorf("lambdamicrovm: %s holds no identity this node gave it (a lost mount's, or "+
+			"another's, or emptied), so what it held cannot be told: %w", rs.dir, err)
+	}
+
+	b, err := regularfile.ReadAllLimited(f, filepath.Join(rs.dir, storeIDName), 64)
+	_ = f.Close()
+
+	if err != nil {
+		return fmt.Errorf("lambdamicrovm: read %s's identity: %w", rs.dir, err)
+	}
+
+	if id, err := storeID(b); err != nil || id != rs.id {
+		return fmt.Errorf("lambdamicrovm: %s holds another identity than this node gave it (a lost "+
+			"mount's, or another's), so what it held cannot be told", rs.dir)
+	}
+
+	return nil
+}
+
+// openFile opens name in the store's proved directory, never through a link, a FIFO or anything but
+// a regular file: found false only when that directory holds no such file and still holds its
+// identity, since a directory emptied while it was open holds neither.
 func (rs records) openFile(name string) (*os.File, bool, error) {
 	dir, err := rs.open()
 	if err != nil {
@@ -413,8 +439,16 @@ func (rs records) openFile(name string) (*os.File, bool, error) {
 
 	defer func() { _ = dir.Close() }()
 
-	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if errors.Is(err, unix.ENOENT) {
+	if rs.opened != nil {
+		rs.opened()
+	}
+
+	f, _, err := regularfile.OpenAt(dir, name)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := rs.proveAt(dir); err != nil {
+			return nil, false, err
+		}
+
 		return nil, false, nil
 	}
 
@@ -422,7 +456,7 @@ func (rs records) openFile(name string) (*os.File, bool, error) {
 		return nil, false, err
 	}
 
-	return os.NewFile(uintptr(fd), filepath.Join(rs.dir, name)), true, nil
+	return f, true, nil
 }
 
 // put writes r whole, replacing what was there, and syncs it before it answers.
@@ -443,15 +477,59 @@ func (rs records) put(r *record) error {
 		return fmt.Errorf("lambdamicrovm: %s's run record is %d bytes, past its bound of %d", r.Name, len(body), maxRecord)
 	}
 
-	if _, err := (durablefile.Installer{}).Install(rs.dir, r.Name+".json", 0o600, func(w io.Writer) error {
-		_, err := w.Write(body)
-
-		return err
-	}); err != nil {
+	if err := rs.install(r.Name+".json", body); err != nil {
 		return fmt.Errorf("lambdamicrovm: keep %s's run record: %w", r.Name, err)
 	}
 
 	return nil
+}
+
+// install writes body whole as name in the store's directory, by its path, then reads it back
+// through the proved directory: a write that landed anywhere else (a lost mount's directory beneath,
+// another's) is an error before anything is asked on it, never a record the node then believes kept.
+func (rs records) install(name string, body []byte) error {
+	if _, err := (durablefile.Installer{}).Install(rs.dir, name, 0o600, func(w io.Writer) error {
+		_, err := w.Write(body)
+
+		return err
+	}); err != nil {
+		return err
+	}
+
+	f, found, err := rs.openFile(name)
+	if err != nil {
+		return err
+	}
+
+	if !found {
+		return fmt.Errorf("lambdamicrovm: %s was written where %s cannot prove it", name, rs.dir)
+	}
+
+	got, err := regularfile.ReadAllLimited(f, filepath.Join(rs.dir, name), maxRecord)
+	_ = f.Close()
+
+	if err != nil || !bytes.Equal(got, body) {
+		return fmt.Errorf("lambdamicrovm: %s does not read back from %s as written", name, rs.dir)
+	}
+
+	return nil
+}
+
+// unlink removes name from the store's proved directory, relative to its descriptor, an absent one
+// already gone, and syncs that directory: never another directory's file of the same name.
+func (rs records) unlink(name string) error {
+	dir, err := rs.open()
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = dir.Close() }()
+
+	if err := unix.Unlinkat(int(dir.Fd()), name, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+		return err
+	}
+
+	return dir.Sync()
 }
 
 // get reads name's record: found false only when no file is there in the directory this node
@@ -509,11 +587,7 @@ func (rs records) get(name string) (*record, bool, error) {
 
 // remove takes name's record away, an absent one already gone, and syncs the directory.
 func (rs records) remove(name string) error {
-	if err := os.Remove(rs.path(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("lambdamicrovm: remove %s's run record: %w", name, err)
-	}
-
-	if err := (durablefile.Installer{}).SyncDirectory(rs.dir); err != nil {
+	if err := rs.unlink(name + ".json"); err != nil {
 		return fmt.Errorf("lambdamicrovm: remove %s's run record: %w", name, err)
 	}
 
@@ -532,6 +606,10 @@ func (rs records) names() ([]string, error) {
 	}
 
 	defer func() { _ = dir.Close() }()
+
+	if rs.opened != nil {
+		rs.opened()
+	}
 
 	entries, err := dir.ReadDir(-1)
 	if err != nil {
@@ -552,6 +630,12 @@ func (rs records) names() ([]string, error) {
 		}
 
 		names = append(names, strings.TrimSuffix(e.Name(), ".json"))
+	}
+
+	// STILL THE DIRECTORY THIS NODE MADE once listed: one emptied while it was open lists nothing and
+	// holds no identity either.
+	if err := rs.proveAt(dir); err != nil {
+		return nil, err
 	}
 
 	slices.Sort(names)

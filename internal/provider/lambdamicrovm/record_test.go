@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/provider"
 )
@@ -67,6 +69,15 @@ func TestADirectoryNotTheOneTheNodeMadeIsNoInventory(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		// ITS OWN DIRECTORY, moved aside and linked back: its identity is its own, so only the open's
+		// refusal of a link refuses it.
+		"a link to its own directory": func(t *testing.T, dir string) {
+			t.Helper()
+
+			if err := os.Symlink(dir+".moved", dir); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"a link to another store's": func(t *testing.T, dir string) {
 			t.Helper()
 
@@ -81,7 +92,8 @@ func TestADirectoryNotTheOneTheNodeMadeIsNoInventory(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if err := os.RemoveAll(rs.dir); err != nil {
+		// MOVED ASIDE, its record and identity in it, and something else put in its place.
+		if err := os.Rename(rs.dir, rs.dir+".moved"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -170,6 +182,132 @@ func TestANameWithNoRecordInTheNodesDirectoriesIsStopped(t *testing.T) {
 	}
 }
 
+// A DIRECTORY EMPTIED AFTER ITS PROOF reads nothing absent and lists nothing (#2263): what is missing
+// once it is open is proved against its identity again, which an emptied directory no longer holds.
+func TestADirectoryEmptiedAfterItsProofReadsNothingAbsent(t *testing.T) {
+	t.Parallel()
+
+	rs := testRecords(t)
+	if err := rs.put(testRecord(t, "billet-ws-one")); err != nil {
+		t.Fatal(err)
+	}
+
+	rs.opened = func() {
+		if err := os.RemoveAll(rs.dir); err != nil {
+			t.Error(err)
+		}
+	}
+
+	if _, found, err := rs.get("billet-ws-one"); err == nil || found {
+		t.Errorf("a record of a directory emptied once proved: found %v, %v; want an error", found, err)
+	}
+
+	again := testRecords(t)
+	again.opened = func() {
+		if err := os.RemoveAll(again.dir); err != nil {
+			t.Error(err)
+		}
+	}
+
+	if names, err := again.names(); err == nil {
+		t.Errorf("a directory emptied once proved listed as %v, want an error", names)
+	}
+}
+
+// WHAT IS WRITTEN OR REMOVED IS THE PROVED DIRECTORY'S (#2263): a record written into a directory that
+// is not the one the node made fails its read-back, and a removal there touches nothing.
+func TestWritesAndRemovalsAreTheProvedDirectorys(t *testing.T) {
+	t.Parallel()
+
+	rs := testRecords(t)
+
+	if err := os.RemoveAll(rs.dir); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Mkdir(rs.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := rs.put(testRecord(t, "billet-ws-one")); err == nil {
+		t.Error("a record written into a directory the node did not make was believed kept")
+	}
+
+	if err := os.WriteFile(rs.path("billet-ws-two"), []byte("another's"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := rs.remove("billet-ws-two"); err == nil {
+		t.Error("a removal from a directory the node did not make answered done")
+	}
+
+	if _, err := os.Stat(rs.path("billet-ws-two")); err != nil {
+		t.Errorf("a removal from a directory the node did not make removed another's file: %v", err)
+	}
+}
+
+// NOTHING THE STORE READS BY ITS NAME BLOCKS ON A FIFO (#2263): a marker or an identity that is one is
+// refused, never waited on.
+func TestAFIFOInTheStoresPlaceIsRefusedNotWaitedOn(t *testing.T) {
+	t.Parallel()
+
+	state := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(state, establishedName), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() { done <- establish(state, storesOf(state)...) }()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a FIFO as the marker was taken for one")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a FIFO as the marker was waited on")
+	}
+
+	rs := testRecords(t)
+	if err := os.Remove(filepath.Join(rs.dir, storeIDName)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := syscall.Mkfifo(filepath.Join(rs.dir, storeIDName), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	go func() {
+		_, err := rs.names()
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a FIFO as the identity was taken for one")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a FIFO as the identity was waited on")
+	}
+}
+
+// AN OLDER NODE'S DIRECTORY GONE BEFORE ITS ADOPTION IS NEVER MADE (#2263).
+func TestADirectoryGoneBeforeItsAdoptionIsNeverMade(t *testing.T) {
+	t.Parallel()
+
+	rs := records{dir: filepath.Join(t.TempDir(), "runs")}
+
+	if _, err := rs.adopt(); err == nil {
+		t.Error("a directory gone before its adoption was adopted")
+	}
+
+	if _, err := os.Stat(rs.dir); !os.IsNotExist(err) {
+		t.Errorf("an adoption made the directory: %v", err)
+	}
+}
+
 // storesUnder is a node's two stores under state, as New names them, not yet established.
 func storesUnder(state string) (*records, *records) {
 	return &records{dir: filepath.Join(state, "lambda-microvm", "runs")},
@@ -203,7 +341,7 @@ func TestTheRecordsDirectoriesAreEstablishedOnce(t *testing.T) {
 	}
 
 	if err := establish(state, storesOf(state)...); err == nil || !strings.Contains(err.Error(), built.dir) ||
-		!strings.Contains(err.Error(), "restore it") {
+		!strings.Contains(err.Error(), "reconcile it by hand") {
 		t.Fatalf("a restart over a lost directory: %v, want it refused naming it and the remedy", err)
 	}
 
@@ -444,7 +582,7 @@ func TestARecordNamingNoRunWholeIsNeverWritten(t *testing.T) {
 func encoded(t *testing.T, r *record) string {
 	t.Helper()
 
-	rs := records{dir: t.TempDir()}
+	rs := testRecords(t)
 	if err := rs.put(r); err != nil {
 		t.Fatal(err)
 	}
