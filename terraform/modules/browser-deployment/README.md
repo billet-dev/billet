@@ -66,12 +66,14 @@ terraform plan -out plan && terraform show -json plan | jq -e --arg mod "${MOD:?
   [.resource_changes[] | select(.mode == "managed")] as $managed
   | [$managed[] | select(((.module_address // "") == $mod and (.type | test("^" + protected + "$")))
       or ((.previous_address // "") | startswith($mod + ".") and held(.)))] as $here
+  | [$managed[] | select(held(.previous_address // "") or held(.address)) | .change.before.id // empty] as $ids
   | [$managed[] | select(held(.previous_address // "") or held(.address))
       | select(replaced or (held(.previous_address // "") and (held(.address) | not)))] as $lost
-  | ($here | length > 0) and ($lost | length == 0)'
+  | [$managed[] | select(replaced and ((.change.before.id // .change.importing.id // "") as $id | $ids | index([$id])))] as $same
+  | ($here | length > 0) and ($lost | length == 0) and ($same | length == 0)'
 ```
 
-A non-zero exit is a plan to read again, never to apply: it deletes, replaces or forgets one of these, moves one away from the module's name (to the root or to another module, whose next plan this gate would not read as the module's), `MOD` names no module holding them (a typo, or a missing index), or the plan or its rendering failed, which `pipefail` and the removed old plan keep from passing as nothing. A `moved` block that renames one inside the module, or moves it to another index of the module's name, passes. A plan that touches none of them passes, whatever it does elsewhere. A change to `billet_version` alone re-renders `billet_config` and replaces nothing.
+A non-zero exit is a plan to read again, never to apply: it deletes, replaces or forgets one of these, moves one away from the module's name (to the root or to another module, whose next plan this gate would not read as the module's), `MOD` names no module holding them (a typo, or a missing index), or the plan or its rendering failed, which `pipefail` and the removed old plan keep from passing as nothing. A `moved` block that renames one inside the module, or moves it to another index of the module's name, passes. So does a plan that replaces an object elsewhere, unless it is one of these under another address (an `import` of the same instance, volume or key, which a change elsewhere would then replace): the gate refuses any delete or forget of an object whose id the plan shows for one of the module's. A plan that touches none of them passes, whatever it does elsewhere. A change to `billet_version` alone re-renders `billet_config` and replaces nothing.
 
 ## Backups
 

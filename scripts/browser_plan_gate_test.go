@@ -253,3 +253,61 @@ func TestTheBrowserDeploymentsPlanGateGuardsEveryIndex(t *testing.T) {
 		}
 	}
 }
+
+// THE SAME OBJECT UNDER ANOTHER ADDRESS: an import of the module's instance elsewhere, replaced
+// there, would terminate it while the module's own address stays a no-op; the gate refuses it by
+// the object's id, and passes an unrelated replacement.
+func TestTheBrowserDeploymentsPlanGateKnowsAnObjectByItsID(t *testing.T) {
+	t.Parallel()
+
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("no jq on PATH; the README's gate is a jq program")
+	}
+
+	gate := planGate(t)
+
+	const mod = "module.browsers"
+
+	withID := func(c map[string]any, before, importing string) map[string]any {
+		ch, ok := c["change"].(map[string]any)
+		if !ok {
+			t.Fatal("a plan fixture with no change")
+		}
+		if before != "" {
+			ch["before"] = map[string]any{"id": before}
+		}
+
+		if importing != "" {
+			ch["importing"] = map[string]any{"id": importing}
+		}
+
+		return c
+	}
+
+	held := []map[string]any{
+		withID(change(mod+".aws_instance.host", mod, "", "no-op"), "i-0host", ""),
+		withID(change(mod+".aws_ebs_volume.state", mod, "", "no-op"), "vol-0state", ""),
+		withID(change(mod+".aws_kms_key.sealing", mod, "", "no-op"), "key-sealing", ""),
+	}
+
+	for _, tc := range []struct {
+		name  string
+		other map[string]any
+		pass  bool
+	}{
+		{"an import of the host elsewhere, replaced", withID(change("module.other.aws_instance.host", "module.other", "",
+			"delete", "create"), "i-0host", "i-0host"), false},
+		{"an import of the state volume elsewhere, forgotten", withID(change("aws_ebs_volume.copy", "", "", "forget"), "",
+			"vol-0state"), false},
+		{"another instance replaced", withID(change("module.other.aws_instance.runner", "module.other", "", "delete", "create"),
+			"i-0runner", ""), true},
+		{"an import of the host elsewhere, kept", withID(change("module.other.aws_instance.host", "module.other", "", "no-op"),
+			"i-0host", "i-0host"), true},
+	} {
+		changes := append(append([]map[string]any{}, held...), tc.other)
+
+		if got := gateSays(t, gate, mod, changes); got != tc.pass {
+			t.Errorf("%s: the gate passed %v, want %v", tc.name, got, tc.pass)
+		}
+	}
+}
