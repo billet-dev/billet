@@ -238,6 +238,16 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		// golden alone (ErrNoEnforcingHost), so its caller tries an older golden before it answers.
 		enforcing := false
 
+		// starting says a host that will run this golden and enforce a list once it has started is
+		// live (#2279), at the enforcing wire, at an offered site, of the golden's provider: one whose
+		// compute is browser sessions alone that has not yet said it runs them (its store, unsaid
+		// until then, may be the golden's), or one that says so, on the golden's store, not yet asked
+		// its fingerprint for the golden since it registered. A listed session's golden that no
+		// enforcing host could run waits for it, never answering ErrNoEnforcingHost, which a walk of
+		// goldens turns into a 501; a host asked that answered another fingerprint is the stale
+		// golden's answer, never a wait.
+		starting := false
+
 		// couldOn says a host of fingerprints could run this golden, room, its own address and its
 		// wire aside.
 		couldOn := func(fingerprinted func(node string) bool, n nodeRow, c workspaceCaps) bool {
@@ -269,6 +279,12 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			func(n nodeRow, c workspaceCaps) bool {
 				could := couldOn(func(node string) bool { return matching[node] }, n, c)
 				enforcing = enforcing || (could && a.enforces(n.provider) && n.wire >= BrowserHostsWireVersion)
+				if !could && a.enforces(n.provider) && n.wire >= BrowserHostsWireVersion && a.browserSiteOffered(n.site) &&
+					n.provider == golden.Provider && (golden.Shared || present[n.name]) {
+					unready := !c.browsers && !n.provider.RunsJobs() && (c.store == "" || c.store == golden.StoreID)
+					unasked := c.browsers && c.store == golden.StoreID && !matching[n.name] && !other[n.name]
+					starting = starting || unready || unasked
+				}
 
 				if !could || !a.guestAdmits(c) || n.wire < minWire || (hosts != nil && !a.enforces(n.provider)) ||
 					!strict.admits(n.name) {
@@ -306,6 +322,11 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			return fmt.Errorf("%w for a browser session of golden %s: %w: its lifetime of %s, with its start "+
 				"and save bounds, is past the %s a session on %s lives", ErrNoCapacity, golden.ID, ErrPastBackendLife,
 				req.Lifetime, LambdaMicroVMSessionLife, config.ProviderLambdaMicroVM)
+		}
+
+		if !ok && hosts != nil && !enforcing && starting {
+			return fmt.Errorf("%w for a listed browser session of golden %s: %w", ErrNoCapacity, golden.ID,
+				ErrBrowserHostStarting)
 		}
 
 		if !ok && hosts != nil && !enforcing {

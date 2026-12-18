@@ -329,6 +329,22 @@ func TestAStartIsRefusedAsItShouldBe(t *testing.T) {
 	}
 }
 
+// A HOST THAT IS STARTING IS SAID IN ITS OWN WORDS (#2279), never the could-not-read 503 every
+// other error answers, whose status and code it shares.
+func TestAStartingBrowserHostIsSaidInItsOwnWords(t *testing.T) {
+	t.Parallel()
+
+	g := keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions)
+	b := twoApplications()
+	b.err = api.ErrBrowserHostStarting
+
+	code, body := send(t, browsersAPI(t, b), g, http.MethodPost, "/api/v1/browser/sessions",
+		"/api/v1/browser/sessions", `{"allowed_hosts": ["a.example"]}`)
+	if code != http.StatusServiceUnavailable || !strings.Contains(string(body), "is starting and has not yet said it can run one") {
+		t.Errorf("a start while its host is starting answered %d %s, want 503 saying the host is starting", code, body)
+	}
+}
+
 // A REFUSAL OF WHAT A START ASKED ANSWERS ITS OWN WORDS AND NOTHING ELSE: a typed
 // refusal's reason whole, and any other refusal a fixed sentence.
 func TestABrowserRefusalAnswersOnlyItsReason(t *testing.T) {
