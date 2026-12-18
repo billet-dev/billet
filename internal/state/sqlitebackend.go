@@ -470,6 +470,10 @@ var isInterrupt = func(err error) bool {
 // handed, so stating one here would only look as if it did something.
 func (*sqliteBackend) writeTxOptions() *sql.TxOptions { return nil }
 
+// readTxOptions is nil: a SQLite read transaction is one snapshot from its first read
+// to its end, and the reader pool is query_only.
+func (*sqliteBackend) readTxOptions() *sql.TxOptions { return nil }
+
 // beginWrite has nothing to do, and that is a property of the DSN rather than an
 // omission: _txlock=immediate means BeginTx has already issued BEGIN IMMEDIATE
 // and taken SQLite's single write lock. There is no window between the BEGIN and

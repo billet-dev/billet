@@ -742,7 +742,7 @@ type ReadWorkspaceSecretAndReachRow struct {
 
 // One declaration by its id, removed or not, without its value, a row for each
 // repository it reaches (one with id 0 when it reaches none): ONE STATEMENT, so one
-// snapshot even where a read transaction is READ COMMITTED.
+// snapshot wherever it is read, a write transaction at READ COMMITTED included.
 func (q *Queries) ReadWorkspaceSecretAndReach(ctx context.Context, id string) ([]ReadWorkspaceSecretAndReachRow, error) {
 	rows, err := q.db.QueryContext(ctx, readWorkspaceSecretAndReach, id)
 	if err != nil {
