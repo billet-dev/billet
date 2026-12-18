@@ -1885,3 +1885,25 @@ func TestARemovedIncarnationIsAStaleRead(t *testing.T) {
 		t.Errorf("the next removal reads %+v, %v; want it open, bound to %s", got, err, since)
 	}
 }
+
+// A REMOVAL BOUND TO A TARGET IS RECORDED REMOVED ONLY BY ITS RUN (#2278): the unguarded finish takes only a
+// removal bound to nothing, since a target recorded removed is never bound again, and a bound one finished without
+// a run's proof would refuse every later read of a home still there as stale.
+func TestTheUnguardedFinishTakesNoBoundRemoval(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	ctx := t.Context()
+
+	r, err := a.BeginHomeRemoval(ctx, 63, 1, config.HomesCephFS, testPlace, "630acf60-1373-4b66-97ea-36306f84bb09",
+		"operator ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.FinishHomeRemoval(ctx, r.ID, "operator ana", "removed"); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Errorf("the unguarded finish of a bound removal answered %v; want it refused", err)
+	}
+
+	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || !got.Open {
+		t.Errorf("the bound removal reads %+v, %v; want it open", got, err)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1625,6 +1626,9 @@ type incarnationCluster struct {
 	home    string
 	reads   []string
 	removed []string
+	// owners are the owners Incarnation was asked of; readErr, when set, is its answer.
+	owners  []agentauth.Owner
+	readErr error
 	// between, when set, runs once the incarnation is read and matched and before ready is asked: what a host
 	// that slept with the cluster's answer in hand would find when it woke. fail, when set, is every Remove's answer,
 	// nothing read or removed.
@@ -1638,9 +1642,14 @@ func (*incarnationCluster) Where(context.Context) (string, error) {
 	return "cephfs fsid homes/billet", nil
 }
 
-func (c *incarnationCluster) Incarnation(context.Context, agentauth.Owner) (string, error) {
+func (c *incarnationCluster) Incarnation(_ context.Context, owner agentauth.Owner) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	c.owners = append(c.owners, owner)
+	if c.readErr != nil {
+		return "", c.readErr
+	}
 
 	if len(c.reads) > 0 {
 		read := c.reads[0]
@@ -1927,7 +1936,7 @@ func TestAnOwnersCephFSRequestIsBoundToTheIncarnationTheClusterAnswers(t *testin
 		t.Fatal(err)
 	}
 
-	edge := &edgeWorkspaces{a: f.a, now: f.clock.now, homeTarget: ownerHomeTargetWith(cephFSHomesConfig(dir),
+	edge := &edgeWorkspaces{a: f.a, now: f.clock.now, homeTarget: ownerTargetWith(t, cephFSHomesConfig(dir),
 		func(config.CephFSHomesConfig, string) (cephFSHomeReader, func(), error) {
 			return reader, func() {}, nil
 		})}
@@ -2261,12 +2270,14 @@ func TestARestoredBoundRemovalFinishesOnItsHomesAbsence(t *testing.T) {
 	}
 }
 
-// cephFSHomesConfig is a deployment keeping CephFS homes, its identity directory dir.
+// cephFSHomesConfig is a deployment keeping CephFS homes, its identity directory dir, whose ceph.conf and
+// keyring are paths under dir that are never made, so nothing built from it reaches a cluster.
 func cephFSHomesConfig(dir string) *config.Config {
 	return &config.Config{Server: &config.ServerConfig{IdentityDir: dir, Workspaces: &config.WorkspacesConfig{
 		Homes: &config.HomesConfig{Backend: config.HomesCephFS, CephFS: &config.CephFSHomesConfig{
-			ConfPath: "/etc/ceph/ceph.conf", FS: "homes", Group: "billet", User: "billet-homes-homes-billet",
-			KeyringPath: "/etc/ceph/ceph.client.billet-homes-homes-billet.keyring", Size: 100 * config.MiB}}}}}
+			ConfPath: filepath.Join(dir, "absent-ceph.conf"), FS: "homes", Group: "billet",
+			User: "billet-homes-homes-billet", KeyringPath: filepath.Join(dir, "absent.keyring"),
+			Size: 100 * config.MiB}}}}}
 }
 
 // A CEPHFS HOME IS NEVER NAMED FROM AN IDENTITY MINTED TO ASK (#2278): a home's subvolume is named from the
@@ -2286,15 +2297,17 @@ func TestACephFSHomeIsNeverNamedFromAMintedIdentity(t *testing.T) {
 
 	opened := false
 
-	target := ownerHomeTargetWith(cfg, func(config.CephFSHomesConfig, string) (cephFSHomeReader, func(), error) {
+	// THE EDGE IS REFUSED WHEN IT IS BUILT, before any request, its cluster never opened.
+	target, err := ownerHomeTargetWith(cfg, func(config.CephFSHomesConfig, string) (cephFSHomeReader, func(),
+		error,
+	) {
 		opened = true
 
 		return &ownerHomeReader{}, func() {}, nil
 	})
-
-	if _, _, _, _, err := target(t.Context(), agentauth.Owner{Org: 9, User: 10}); err == nil || opened {
-		t.Fatalf("an owner's request with no identity answered %v (cluster opened %t); want it refused, unopened",
-			err, opened)
+	if err == nil || target != nil || opened || !strings.Contains(err.Error(), "no deployment identity") {
+		t.Fatalf("an edge with no identity was built: %v (cluster opened %t); want it refused, unopened", err,
+			opened)
 	}
 
 	if _, found, err := state.PeekDeploymentID(dir); err != nil || found {
@@ -2348,13 +2361,12 @@ func TestAHomeIsRemovedOnlyFromALedgerProvedThisDeployments(t *testing.T) {
 		}
 	}
 
-	// THE LEDGER BOUND TO THIS DEPLOYMENT is no refusal of the ledger's: the removal goes on, here to a cluster
-	// this test does not have.
+	// THE LEDGER BOUND TO THIS DEPLOYMENT is no refusal of the ledger's: the removal goes on, to the cluster's
+	// configuration, which this test's is a path never made, refused there before any cluster is reached.
 	if _, err := RemoveHomeRemoval(t.Context(), cephFSHomesConfig(dir), nil, boundTo(deployment), 9, 10,
-		"operator ana", ""); err == nil || strings.Contains(err.Error(), "ledger is bound") ||
-		strings.Contains(err.Error(), "no ledger was opened") {
-		t.Errorf("a removal against a ledger bound to this deployment answered %v; want it past the ledger's check",
-			err)
+		"operator ana", ""); err == nil || !strings.Contains(err.Error(), "absent-ceph.conf") {
+		t.Errorf("a removal against a ledger bound to this deployment answered %v; want it past the ledger's check, "+
+			"at the cluster's configuration", err)
 	}
 }
 
@@ -2417,5 +2429,89 @@ func TestACommandThatReadTheHomeAbsentRemovesNoneGivenWhileItWaited(t *testing.T
 	if done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", asked.ID, f.clock.now,
 		f.sleepFor); err != nil || !done.Removed || !slices.Equal(cluster.removed, []string{homeSince}) {
 		t.Fatalf("the request carried out by its id: %+v, %v, removed %v; want it done", done, err, cluster.removed)
+	}
+}
+
+// ownerTargetOf is ownerHomeTarget's resolver for cfg, failing the test on its error.
+func ownerTargetOf(t *testing.T, cfg *config.Config) homeTargetOf {
+	t.Helper()
+
+	target, err := ownerHomeTarget(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return target
+}
+
+// ownerTargetWith is ownerHomeTargetWith's resolver for cfg over open, failing the test on its error.
+func ownerTargetWith(t *testing.T, cfg *config.Config, open func(config.CephFSHomesConfig, string) (
+	cephFSHomeReader, func(), error),
+) homeTargetOf {
+	t.Helper()
+
+	target, err := ownerHomeTargetWith(cfg, open)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return target
+}
+
+// A RUN READS ITS OWN OWNER'S HOME, AND ADMITS NOTHING ON A READ THAT FAILED (#2278): the incarnation a removal is
+// bound to is the owner's it names, asked of the cluster by their ids; and a read that could not be told admits
+// no removal, claims nothing and removes nothing.
+func TestARunReadsItsOwnOwnersHome(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	cluster := &incarnationCluster{home: homeFirst, readErr: errors.New("signal: killed")}
+
+	if _, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", "", f.clock.now, f.sleepFor); err == nil ||
+		len(cluster.removed) != 0 {
+		t.Fatalf("a run whose read failed: %v, removed %v; want it refused, nothing removed", err, cluster.removed)
+	}
+
+	if _, open, err := f.a.OpenHomeRemoval(ctx, 9, 10); err != nil || open {
+		t.Fatalf("a run whose read failed admitted a removal (%t, %v)", open, err)
+	}
+
+	cluster.readErr = nil
+
+	done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
+	if err != nil || !done.Removed || done.Org != 9 || done.User != 10 || done.Target != homeFirst {
+		t.Fatalf("the run: %+v, %v; want owner 9/10's removal, bound to %s, done", done, err, homeFirst)
+	}
+
+	for _, o := range cluster.owners {
+		if o != (agentauth.Owner{Org: 9, User: 10}) {
+			t.Fatalf("the cluster was asked of %v; want owner 9/10 alone", cluster.owners)
+		}
+	}
+}
+
+// finishByRun records EFS removal r removed as a run does: claimed, emptied, its delete claimed, and finished by
+// that run, under the target it is bound to.
+func finishByRun(t *testing.T, a *alloc.Allocator, r alloc.HomeRemoval, until time.Time) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	err := a.ClaimHomeRemovalRun(ctx, r.ID, r.Target, "finisher", until)
+	if err == nil {
+		err = a.MarkHomeRemovalEmptied(ctx, r.ID, r.Target, "finisher", "emptied")
+	}
+
+	if err == nil {
+		err = a.ClaimHomeRemovalDeleting(ctx, r.ID, r.Target, "finisher", until)
+	}
+
+	if err == nil {
+		err = a.FinishHomeRemovalOfRun(ctx, r.ID, r.Target, "finisher", "operator ana", "removed")
+	}
+
+	if err != nil {
+		t.Fatalf("finish removal %s by its run: %v", r.ID, err)
 	}
 }

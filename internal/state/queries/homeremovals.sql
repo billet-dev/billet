@@ -37,10 +37,12 @@ VALUES (@id, @org_id, @user_id, @backend, @place, @requested_by, @requested_at, 
 
 -- name: FinishHomeRemoval :execrows
 -- Records an open removal proved done. Only an open row no run has claimed moves (#2274): one a run holds, or
--- held, is finished by its run alone (FinishHomeRemovalOfRun), so this never ends a hold a run still keeps.
+-- held, is finished by its run alone (FinishHomeRemovalOfRun), so this never ends a hold a run still keeps. Nor
+-- one bound to a target (#2278): an access point or an incarnation recorded removed is never bound again, so it is
+-- recorded removed only by the run that proved it gone.
 UPDATE home_removals
    SET state = 'removed', detail = @detail, finished_at = @finished_at
- WHERE id = @id AND state = 'removing' AND run = '' AND attempted_until = '';
+ WHERE id = @id AND state = 'removing' AND run = '' AND attempted_until = '' AND target = '';
 
 -- name: AbandonHomeRemoval :execrows
 -- Records an open removal an operator gave up, saying who and why, in any phase, and only once no step

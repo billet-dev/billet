@@ -286,7 +286,7 @@ func (q *Queries) CountRemovedHomeRemovalsOfTarget(ctx context.Context, arg Coun
 const finishHomeRemoval = `-- name: FinishHomeRemoval :execrows
 UPDATE home_removals
    SET state = 'removed', detail = $1, finished_at = $2
- WHERE id = $3 AND state = 'removing' AND run = '' AND attempted_until = ''
+ WHERE id = $3 AND state = 'removing' AND run = '' AND attempted_until = '' AND target = ''
 `
 
 type FinishHomeRemovalParams struct {
@@ -296,7 +296,9 @@ type FinishHomeRemovalParams struct {
 }
 
 // Records an open removal proved done. Only an open row no run has claimed moves (#2274): one a run holds, or
-// held, is finished by its run alone (FinishHomeRemovalOfRun), so this never ends a hold a run still keeps.
+// held, is finished by its run alone (FinishHomeRemovalOfRun), so this never ends a hold a run still keeps. Nor
+// one bound to a target (#2278): an access point or an incarnation recorded removed is never bound again, so it is
+// recorded removed only by the run that proved it gone.
 func (q *Queries) FinishHomeRemoval(ctx context.Context, arg FinishHomeRemovalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, finishHomeRemoval, arg.Detail, arg.FinishedAt, arg.ID)
 	if err != nil {

@@ -771,6 +771,14 @@ func (a *Allocator) FinishHomeRemoval(ctx context.Context, id, by, detail string
 	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
 		now := ts(a.now())
 
+		// A REMOVAL BOUND TO A TARGET IS RECORDED REMOVED BY ITS RUN ALONE (#2278), which proved that target gone:
+		// a target recorded removed is never bound again.
+		r, err := q.ReadHomeRemoval(ctx, id)
+		if err == nil && r.Target != "" {
+			return 0, fmt.Errorf("%w: removal %s is bound to %q, and only its run records it removed",
+				ErrHomeRemovalRefused, id, r.Target)
+		}
+
 		n, err := q.FinishHomeRemoval(ctx, ledgerdb.FinishHomeRemovalParams{ID: id, Detail: boundRemovalDetail(detail),
 			FinishedAt: now})
 		if err != nil || n != 1 {

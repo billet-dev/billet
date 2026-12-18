@@ -513,7 +513,7 @@ func (h *Homes) subvolumeAbsent(ctx context.Context, name string) error {
 
 	switch {
 	case err == nil:
-		return fmt.Errorf("the home %s is there, and its eviction answered that it was not found", name)
+		return fmt.Errorf("the home %s answered `info`, so it is not proved absent", name)
 	case exitedWith(err, exitENOENT):
 		return nil
 	default:
