@@ -41,17 +41,22 @@ work=$(mktemp -d)
 installs=$(as_root mktemp -d /opt/billet-browser-check.XXXXXX)
 # THE INSTALL RUNS AS ROOT (become), so what it wrote is root's: the cleanup asks
 # sudo for what this account cannot remove, so no root file is left behind.
-# THE STATE VOLUME THE MODULE ALWAYS NAMES, as a blank loop device of the run's own
-# (#2299): the dry runs inspect it and write nothing to it.
-as_root truncate -s 64M "$installs/ledger.img"
-ledger=$(as_root losetup --find --show "$installs/ledger.img")
+ledger=""
+# ONCE, ON EXIT: a signal exits, and the exit cleans up, so a loop number is let go
+# once and never after another process has taken it.
 cleanup() {
-	as_root losetup -d "$ledger" 2>/dev/null || true
+	if [ -n "$ledger" ]; then as_root losetup -d "$ledger" 2>/dev/null || true; fi
 	rm -rf "$work" 2>/dev/null || as_root rm -rf "$work"
 	as_root rm -rf "$installs"
 	[ "$(stat -c %a /opt)" = "$opt_mode" ] || as_root chmod "$opt_mode" /opt
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+# THE STATE VOLUME THE MODULE ALWAYS NAMES, as a blank loop device of the run's own
+# (#2299): the dry runs inspect it and write nothing to it.
+as_root truncate -s 64M "$installs/ledger.img"
+ledger=$(as_root losetup --find --show "$installs/ledger.img")
 
 for play in converge converge-remote check; do
 	mode=""
