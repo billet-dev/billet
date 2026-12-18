@@ -152,6 +152,26 @@ func TestALinkAtTheStoresParentIsNoInventory(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(older, establishedName)); !os.IsNotExist(err) {
 		t.Errorf("an older node over a linked parent was said made: %v", err)
 	}
+
+	// A FRESH NODE OVER A LINKED PARENT, its target empty: refused before anything is made through it.
+	fresh := t.TempDir()
+	empty := filepath.Join(t.TempDir(), "lambda-microvm")
+
+	if err := os.Mkdir(empty, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(empty, filepath.Join(fresh, "lambda-microvm")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := establish(fresh, storesOf(fresh)...); err == nil {
+		t.Error("a fresh node over a linked parent was admitted")
+	}
+
+	if entries, err := os.ReadDir(empty); err != nil || len(entries) != 0 {
+		t.Errorf("a refused fresh start made %d entries through the link (%v), want none", len(entries), err)
+	}
 }
 
 // A RELEASE THAT GIVES A RECORDS' DIRECTORY AN IDENTITY CAN BE ROLLED BACK FROM: this one lists past

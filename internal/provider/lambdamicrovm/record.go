@@ -229,6 +229,15 @@ func establish(stateDir string, stores ...records) error {
 		return nil
 	}
 
+	// THE SHARED PARENT IS NEVER A LINK, checked before anything is made through it: a store made in a
+	// link's target would be refused at the next start as one already lost.
+	for _, rs := range stores {
+		if info, err := os.Lstat(filepath.Dir(rs.dir)); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("lambdamicrovm: the records' directories' parent %s is a link, never one this "+
+				"node makes", filepath.Dir(rs.dir))
+		}
+	}
+
 	var present []string
 
 	for _, rs := range stores {
