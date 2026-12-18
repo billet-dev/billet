@@ -32,9 +32,11 @@ type removalLedgerFake struct {
 	finished string
 	readErr  error
 	// damaged reads every removal back as no record this ledger writes: a run with no window; badWindow reads it
-	// back held by its own run, under a window no ledger writes.
+	// back held by its own run, under a window no ledger writes, on its first read alone (the one right after the
+	// claim), as reads counts them.
 	damaged   bool
 	badWindow bool
+	reads     int
 	// until is the window of the run that claimed it; deleting is whether that run moved it to deleting;
 	// admitted is the removal as its admission or resume answered it.
 	until    time.Time
@@ -158,7 +160,9 @@ func (f *removalLedgerFake) HomeRemoval(_ context.Context, id string) (alloc.Hom
 		r.Run, r.AttemptedUntil = f.run, f.until.UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
 	}
 
-	if f.badWindow {
+	f.reads++
+
+	if f.badWindow && f.reads == 1 {
 		r.AttemptedUntil = "soon"
 	}
 
@@ -1067,9 +1071,10 @@ func TestARunWhoseClaimReadsBackDamagedAsksNothing(t *testing.T) {
 	a, homes := &removalLedgerFake{badWindow: true}, &removerFake{}
 
 	_, err := removeHomeOf(t.Context(), a, homes, 9, 10, "operator ana", "", time.Now, noSleep)
-	if !errors.Is(err, alloc.ErrHomeRemovalDamaged) || slices.Contains(homes.calls, "remove org 9 user 10") {
-		t.Fatalf("a run whose claim reads back damaged: %v, the cluster asked %v; want it said damaged, nothing "+
-			"removed", err, homes.calls)
+	if !errors.Is(err, alloc.ErrHomeRemovalDamaged) || slices.Contains(homes.calls, "remove org 9 user 10") ||
+		slices.Contains(a.calls, "deleting r1") {
+		t.Fatalf("a run whose claim reads back damaged: %v, the cluster asked %v, the ledger %v; want it said "+
+			"damaged, no delete claimed, nothing removed", err, homes.calls, a.calls)
 	}
 }
 
@@ -1465,13 +1470,25 @@ func TestARunChecksItsPlaceAfterItsDeletesClaim(t *testing.T) {
 }
 
 // liveRemover is a held remover that answers where it is reached only under a live context, as a cluster's client
-// does.
-type liveRemover struct{ *heldRemover }
+// does, and records how long each read had left, none for a read with no deadline.
+type liveRemover struct {
+	*heldRemover
+	lefts *[]time.Duration
+}
 
 func (r liveRemover) Where(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+
+	left := time.Duration(-1)
+	if d, ok := ctx.Deadline(); ok {
+		left = time.Until(d)
+	}
+
+	r.mu.Lock()
+	*r.lefts = append(*r.lefts, left)
+	r.mu.Unlock()
 
 	return r.heldRemover.Where(ctx)
 }
@@ -1484,7 +1501,10 @@ func TestATakeoverReadsItsPlaceUnderALiveDeadline(t *testing.T) {
 		f := newRunFixture(t)
 		ctx := t.Context()
 		f.stagedDeleting(t)
-		homes := liveRemover{&heldRemover{}}
+
+		var lefts []time.Duration
+
+		homes := liveRemover{&heldRemover{}, &lefts}
 
 		sleep := func(ctx context.Context, d time.Duration) error {
 			time.Sleep(d)
@@ -1496,6 +1516,19 @@ func TestATakeoverReadsItsPlaceUnderALiveDeadline(t *testing.T) {
 		got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", f.clock.now, sleep)
 		if err != nil || !got.Removed || homes.removed != 1 {
 			t.Fatalf("a takeover after its wait: %+v, %v, %d asks; want it done", got, err, homes.removed)
+		}
+
+		// THE ADMISSION'S READ, THEN THE TWO AFTER THE WAIT: each of those under a deadline of the run's step, at
+		// most its bound off.
+		if len(lefts) != 3 {
+			t.Fatalf("the place was read %d times (%v); want three", len(lefts), lefts)
+		}
+
+		for _, left := range lefts[1:] {
+			if left <= 0 || left > removalStepBound {
+				t.Errorf("a read after the wait had %v left; want a deadline of its own, at most %v", left,
+					removalStepBound)
+			}
 		}
 	})
 }
