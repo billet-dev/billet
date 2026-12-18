@@ -101,7 +101,7 @@ func RemoveHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Allocat
 		return alloc.HomeRemoval{}, fmt.Errorf("%w: the homes client removes nothing", ErrHomeRemovalUnavailable)
 	}
 
-	return removeHomeOf(ctx, a, remover, org, user, by, removal, time.Now)
+	return removeHomeOf(ctx, a, remover, org, user, by, removal, time.Now, sleepCtx)
 }
 
 // removeHomeOf is RemoveHomeRemoval over a ledger, a cluster and a clock a test replaces.
@@ -111,8 +111,14 @@ func RemoveHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Allocat
 // taken before the claim and ending inside its window, and recorded done only while the run holds it. A second
 // run, or an abandon, is refused while the window is open, and one that waits it out finds nothing of this
 // run's still asked; a run that waited past its own window asks nothing, since its deadline has passed.
+//
+// A RUN THAT TAKES OVER A REMOVAL ANOTHER RUN LEFT DELETING waits a step's whole window first, under its own
+// claim, before it asks the cluster anything: the other run asked the cluster, if at all, within a step's bound
+// of its own deadline, which no clock moves, while the window it was judged gone by is another host's clock's
+// to read; so the two never ask together, nor this one after the other's removal was finished and the owner
+// given a new home, while the hosts' clocks agree to within the wait less the bound (over two minutes).
 func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverClient, org, user int64, by,
-	expect string, now func() time.Time,
+	expect string, now func() time.Time, sleep func(context.Context, time.Duration) error,
 ) (alloc.HomeRemoval, error) {
 	// WHO CARRIES IT OUT IS ONE THE TRAIL CAN RECORD, asked before anything is removed.
 	if err := alloc.CheckHomeRemovalOperator(by); err != nil {
@@ -177,17 +183,50 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 		return removal, err
 	}
 
-	// THE RUN'S DEADLINE, TAKEN BEFORE ITS CLAIM, AND ITS WINDOW AFTER IT: every ask of the cluster runs inside
-	// the deadline, which ends before the window the claim records.
+	// A TAKEOVER'S WAIT, decided by the phase the removal was read in and claimed for long enough to hold it.
+	takeover := removal.Phase == alloc.HomeRemovalDeleting
+
+	var wait time.Duration
+	if takeover {
+		wait = removalStepFence
+	}
+
+	claimCtx, cancelClaim := context.WithTimeout(ctx, removalStepBound)
+	defer cancelClaim()
+
+	runErr := a.ClaimHomeRemovalRun(claimCtx, removal.ID, "", run, now().Add(wait+removalStepFence))
+	claimed := runErr == nil
+
+	// THE PHASE IT WAS CLAIMED IN: one another run moved to deleting since it was read is a takeover this run
+	// did not wait for, so it asks nothing.
+	if claimed {
+		held, found, err := a.HomeRemoval(claimCtx, removal.ID)
+
+		switch {
+		case err != nil:
+			runErr = fmt.Errorf("%w: removal %s could not be read once claimed: %w", ErrRemovalUnread, removal.ID,
+				err)
+		case !found || held.Run != run:
+			runErr = fmt.Errorf("%w: this run does not hold removal %s once it claimed it", alloc.ErrHomeRemovalRefused,
+				removal.ID)
+		case held.Phase == alloc.HomeRemovalDeleting && !takeover:
+			runErr = fmt.Errorf("%w: another run moved removal %s to deleting since it was read, so this one asks "+
+				"nothing; run the command again, which waits that run out", alloc.ErrHomeRemovalRefused, removal.ID)
+		}
+	}
+
+	if claimed && runErr == nil && takeover {
+		runErr = sleep(ctx, wait)
+	}
+
+	// THE RUN'S DEADLINE, TAKEN BEFORE ITS DELETE'S CLAIM, AND ITS WINDOW AFTER IT: every ask of the cluster runs
+	// inside the deadline, which ends before the window the claim records.
 	stepCtx, cancelStep := context.WithTimeout(ctx, removalStepBound)
 	defer cancelStep()
 
 	until := now().Add(removalStepFence)
 
-	runErr := a.ClaimHomeRemovalRun(stepCtx, removal.ID, "", run, until)
-	claimed := runErr == nil
-
-	if claimed {
+	if claimed && runErr == nil {
 		runErr = a.ClaimCephFSHomeRemovalDeleting(stepCtx, removal.ID, run, until)
 	}
 

@@ -429,8 +429,12 @@ func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
 
 	// NOTHING TO REMOVE is done in the transaction that admits it.
 	none, err := a.BeginHomeRemoval(ctx, 91, 5, config.HomesEFS, efsPlace, "", "operator")
-	if err != nil || none.Open || !strings.Contains(none.Detail, "nothing to remove") {
+	if err != nil || none.Open || !none.Removed || !strings.Contains(none.Detail, "nothing to remove") {
 		t.Fatalf("a removal of nothing reads %+v, %v; want it done", none, err)
+	}
+
+	if _, err := none.Window(); err != nil {
+		t.Fatalf("a removal of nothing, as its admission answers it, reads %v; want it as the ledger writes one", err)
 	}
 
 	if _, open, err := a.OpenHomeRemoval(ctx, 91, 5); err != nil || open {
@@ -1343,7 +1347,12 @@ func TestAnOpenRemovalCarryingAFinishIsDamaged(t *testing.T) {
 	for name, r := range map[string]HomeRemoval{
 		"open with a finish": {ID: "r1", Open: true, Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted,
 			FinishedAt: "2026-12-17T09:00:00.000000000Z"},
-		"in no known state": {ID: "r1", Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted},
+		"in no known state": {ID: "r1", Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted,
+			FinishedAt: "2026-12-17T09:00:00.000000000Z"},
+		"removed with no finish": {ID: "r1", Removed: true, Backend: config.HomesCephFS,
+			Phase: HomeRemovalAdmitted},
+		"abandoned with a finish not the ledger's": {ID: "r1", Abandoned: true, Backend: config.HomesCephFS,
+			Phase: HomeRemovalAdmitted, FinishedAt: "yesterday"},
 	} {
 		if _, err := r.Window(); !errors.Is(err, ErrHomeRemovalDamaged) {
 			t.Errorf("a removal %s reads %v; want it damaged", name, err)
@@ -1351,8 +1360,9 @@ func TestAnOpenRemovalCarryingAFinishIsDamaged(t *testing.T) {
 	}
 
 	for name, r := range map[string]HomeRemoval{
-		"open":    {ID: "r1", Open: true, Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted},
-		"removed": {ID: "r1", Removed: true, Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted},
+		"open": {ID: "r1", Open: true, Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted},
+		"removed": {ID: "r1", Removed: true, Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted,
+			FinishedAt: "2026-12-17T09:00:00.000000000Z"},
 	} {
 		if _, err := r.Window(); err != nil {
 			t.Errorf("a removal %s reads %v; want it as the ledger writes one", name, err)

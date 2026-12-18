@@ -106,6 +106,10 @@ func (r HomeRemoval) Window() (time.Time, error) {
 	case r.Open && r.FinishedAt != "":
 		// AN OPEN REMOVAL NEVER CARRIES A FINISH: one that does was finished and reopened by no move of ours.
 		return damaged(fmt.Sprintf("finish at %s, which an open removal never carries", r.FinishedAt))
+	case !r.Open && !finishedAsWritten(r.FinishedAt):
+		// A FINISHED REMOVAL CARRIES THE INSTANT IT WAS FINISHED, as every move that finishes one writes it.
+		return damaged(fmt.Sprintf("finish %q, which a removal that is not open carries as one of the ledger's "+
+			"own timestamps", r.FinishedAt))
 	case !knownRemovalPhase(r.Phase):
 		return damaged(fmt.Sprintf("phase %q", r.Phase))
 	case (r.Run == "") != (r.AttemptedUntil == ""):
@@ -327,6 +331,13 @@ func (a *Allocator) OpenHomeRemovals(ctx context.Context, limit int) ([]HomeRemo
 	})
 
 	return out, err
+}
+
+// finishedAsWritten is whether at is one of the ledger's own timestamps, byte for byte.
+func finishedAsWritten(at string) bool {
+	t, err := time.Parse(timestampFormat, at)
+
+	return err == nil && ts(t) == at
 }
 
 // knownRemovalPhase is whether phase is one an open removal moves through.
@@ -656,7 +667,7 @@ func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, us
 				return err
 			}
 
-			out.Open, out.Detail, out.FinishedAt = false, nothingToRemove, now
+			out.Open, out.Removed, out.Detail, out.FinishedAt = false, true, nothingToRemove, now
 		}
 
 		return nil
