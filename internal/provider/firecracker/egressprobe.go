@@ -83,8 +83,9 @@ func (p *Provider) probeEgress(ctx context.Context, spec provider.Spec, ns netNa
 		p.log.Warn("a strict browser session was seen from an address that is not its context's pin",
 			"session", spec.Browser.SessionID, "took", took)
 	default:
+		// BY ITS KIND (#2113), a closed word: a lasting misconfiguration told from a passing fault.
 		p.log.Warn("a browser session starts with its egress address unknown: its probe failed",
-			"session", spec.Browser.SessionID, "took", took, "error", err)
+			"session", spec.Browser.SessionID, "took", took, "kind", egressprobe.Kind(err), "error", err)
 	}
 
 	if !spec.Browser.StrictEgress {

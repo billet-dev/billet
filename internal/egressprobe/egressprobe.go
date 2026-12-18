@@ -50,6 +50,58 @@ var (
 	ErrUnread     = errors.New("egressprobe: the edge's answer is not one the probe reads")
 )
 
+// The closed kinds of a probe never sent (#2113): ErrKept, an edge address its caller keeps sessions
+// from, the caller's own error kept; ErrUnresolved, an edge name that did not resolve to an IPv4
+// address, the resolver's error kept.
+var (
+	ErrKept       = errors.New("egressprobe: the edge's address is one the probe may not reach")
+	ErrUnresolved = errors.New("egressprobe: the edge's name did not resolve to an IPv4 address")
+)
+
+// A probe's outcome as one closed word (#2113), which a log and the gateway's control channel say in
+// place of an error: none of them is anything the edge wrote.
+const (
+	KindRefused    = "refused"
+	KindMismatch   = "mismatch"
+	KindAnswer     = "answer"
+	KindKept       = "kept"
+	KindUnresolved = "unresolved"
+	KindUnreached  = "unreached"
+	KindUnverified = "unverified"
+	KindUnread     = "unread"
+	KindBound      = "bound"
+	KindProbe      = "probe"
+)
+
+// Kind is err's kind, a probe's outcome Present answered: "" for none, KindProbe for a probe that
+// was no usable one (no secret, a URL it cannot present at).
+func Kind(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, ErrMismatch):
+		return KindMismatch
+	case errors.Is(err, ErrRefused):
+		return KindRefused
+	case errors.Is(err, ErrAnswer):
+		return KindAnswer
+	case errors.Is(err, ErrKept):
+		return KindKept
+	case errors.Is(err, ErrUnresolved):
+		return KindUnresolved
+	case errors.Is(err, ErrUnreached):
+		return KindUnreached
+	case errors.Is(err, ErrUnverified):
+		return KindUnverified
+	case errors.Is(err, ErrUnread):
+		return KindUnread
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return KindBound
+	default:
+		return KindProbe
+	}
+}
+
 // dialFailure is the caller's dial's own error, marked as the transport's dial returned it, so a
 // failed request is told a dial's failure whatever type the dialer's error is.
 type dialFailure struct{ err error }
@@ -176,7 +228,7 @@ func Present(ctx context.Context, p Probe,
 	}
 
 	if err := admit(addr); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrKept, err)
 	}
 
 	transport := &http.Transport{
@@ -256,15 +308,21 @@ func address(ctx context.Context, host string,
 ) (netip.Addr, error) {
 	if a, err := netip.ParseAddr(host); err == nil {
 		if !a.Unmap().Is4() {
-			return netip.Addr{}, errors.New("egressprobe: the probe's host is not an IPv4 address")
+			return netip.Addr{}, fmt.Errorf("%w: it is an address of another family", ErrUnresolved)
 		}
 
 		return a.Unmap(), nil
 	}
 
 	addrs, err := resolve(ctx, "ip4", host)
-	if err != nil {
-		return netip.Addr{}, fmt.Errorf("egressprobe: resolve the probe's host: %w", err)
+
+	switch {
+	case ctx.Err() != nil:
+		// THE BOUND, never a name that did not resolve: a resolver cut short says nothing of the name.
+		return netip.Addr{}, fmt.Errorf("egressprobe: the probe's bound passed as its edge's name resolved: %w",
+			context.Cause(ctx))
+	case err != nil:
+		return netip.Addr{}, fmt.Errorf("%w: %w", ErrUnresolved, err)
 	}
 
 	for _, a := range addrs {
@@ -273,5 +331,5 @@ func address(ctx context.Context, host string,
 		}
 	}
 
-	return netip.Addr{}, errors.New("egressprobe: the probe's host has no IPv4 address")
+	return netip.Addr{}, fmt.Errorf("%w: it has none", ErrUnresolved)
 }

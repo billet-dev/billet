@@ -327,6 +327,58 @@ func TestAProbeTheEdgeNeverAnsweredQuotesNothingOfIt(t *testing.T) {
 	}
 }
 
+// EVERY PROBE'S OUTCOME IS ONE CLOSED WORD (#2113): what the edge answered, an address its caller
+// keeps sessions from (its own error kept), a name that did not resolve, and a bound that passed,
+// each told from the others.
+func TestEveryProbesOutcomeIsOneClosedWord(t *testing.T) {
+	t.Parallel()
+
+	for status, want := range map[int]string{
+		http.StatusNoContent: "", http.StatusNotFound: KindRefused, http.StatusConflict: KindMismatch,
+		http.StatusInternalServerError: KindAnswer,
+	} {
+		probe, resolve, dial, roots, _ := newProbeOrigin(t, status).probeTo(t)
+
+		if got := Kind(Present(t.Context(), probe, resolve, admitAll, dial, roots)); got != want {
+			t.Errorf("an edge answering %d: kind %q, want %q", status, got, want)
+		}
+	}
+
+	probe, resolve, dial, roots, _ := newProbeOrigin(t, http.StatusNoContent).probeTo(t)
+
+	kept := errors.New("the caller's own reason")
+	if err := Present(t.Context(), probe, resolve, func(netip.Addr) error { return kept }, dial, roots); Kind(err) !=
+		KindKept || !errors.Is(err, kept) {
+		t.Errorf("an address the caller keeps sessions from: %v (kind %q), want kept with its reason", err, Kind(err))
+	}
+
+	unknown := func(context.Context, string, string) ([]netip.Addr, error) { return nil, errors.New("no such host") }
+	if err := Present(t.Context(), probe, unknown, admitAll, dial, roots); Kind(err) != KindUnresolved {
+		t.Errorf("a name that did not resolve: %v (kind %q), want unresolved", err, Kind(err))
+	}
+
+	sixOnly := func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("2001:db8::1")}, nil
+	}
+
+	if err := Present(t.Context(), probe, sixOnly, admitAll, dial, roots); Kind(err) != KindUnresolved {
+		t.Errorf("a name with no IPv4 address: %v (kind %q), want unresolved", err, Kind(err))
+	}
+
+	// A RESOLVER CUT SHORT BY THE BOUND says the bound, never a name that did not resolve.
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	cut := func(ctx context.Context, _, _ string) ([]netip.Addr, error) { return nil, ctx.Err() }
+	if err := Present(ended, probe, cut, admitAll, dial, roots); Kind(err) != KindBound {
+		t.Errorf("a resolver cut short by the bound: %v (kind %q), want bound", err, Kind(err))
+	}
+
+	if Kind(Present(t.Context(), Probe{URL: probe.URL}, resolve, admitAll, dial, roots)) != KindProbe {
+		t.Error("a probe with no secret was not said a probe that was no usable one")
+	}
+}
+
 // A PROBE IS BOUNDED BY ITS CONTEXT: an edge that never answers holds it no longer.
 func TestAProbeIsBoundedByItsContext(t *testing.T) {
 	t.Parallel()

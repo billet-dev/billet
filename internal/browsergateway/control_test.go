@@ -502,6 +502,38 @@ func TestAGatewaysRefusalReachesTheNodeAsItsKind(t *testing.T) {
 	}
 }
 
+// A PROBE THE GATEWAY COULD NOT PRESENT REACHES THE NODE BY ITS KIND (#2113): the gateway answers
+// "probe_" and the kind, logs it, and the node says it as the same kind, never anything the edge wrote.
+func TestAProbeTheGatewayCouldNotPresentReachesTheNodeByItsKind(t *testing.T) {
+	t.Parallel()
+
+	for kind, failed := range map[string]error{
+		egressprobe.KindKept:       fmt.Errorf("%w: kept", egressprobe.ErrKept),
+		egressprobe.KindUnresolved: fmt.Errorf("%w: none", egressprobe.ErrUnresolved),
+		egressprobe.KindUnreached:  fmt.Errorf("%w: refused", egressprobe.ErrUnreached),
+		egressprobe.KindUnverified: egressprobe.ErrUnverified,
+		egressprobe.KindUnread:     egressprobe.ErrUnread,
+		egressprobe.KindAnswer:     fmt.Errorf("%w: it answered 500", egressprobe.ErrAnswer),
+		egressprobe.KindBound:      fmt.Errorf("egressprobe: bound: %w", context.DeadlineExceeded),
+	} {
+		r := newControlRig(t, ownAccount)
+
+		r.refusalsMu.Lock()
+		r.probe = failed
+		r.refusalsMu.Unlock()
+
+		got := r.ask(t, `{"op":"probe","url":"https://edge.example/x","probe":"p"}`+"\n")
+		if want := `{"error":"probe_` + kind + `"}` + "\n"; got != want {
+			t.Errorf("%s: the gateway answered %q, want %q", kind, got, want)
+		}
+
+		err := r.client.Probe(t.Context(), "https://edge.example/x", egressprobe.NewSecret("p"))
+		if egressprobe.Kind(err) != kind || errors.Is(err, egressprobe.ErrRefused) {
+			t.Errorf("%s: the node read %v (kind %q), want that kind", kind, err, egressprobe.Kind(err))
+		}
+	}
+}
+
 // A NODE ASKS ITS GATEWAY TO PRESENT A SESSION'S EGRESS PROBE (#1565): the gateway is handed the URL and
 // the probe, and its answer reaches the node as its kind: done, the edge recording nothing
 // (egressprobe.ErrRefused), or not presented; a probe request carrying anything else, or missing
