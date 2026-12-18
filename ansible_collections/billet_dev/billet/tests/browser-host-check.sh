@@ -41,11 +41,14 @@ work=$(mktemp -d)
 installs=$(as_root mktemp -d /opt/billet-browser-check.XXXXXX)
 # THE INSTALL RUNS AS ROOT (become), so what it wrote is root's: the cleanup asks
 # sudo for what this account cannot remove, so no root file is left behind.
-ledger=""
-# ONCE, ON EXIT: a signal exits, and the exit cleans up, so a loop number is let go
-# once and never after another process has taken it.
+# ONCE, ON EXIT: a signal exits, and the exit cleans up. A loop device is let go by
+# the file it is over, the run's own, as losetup names it then: never by a number
+# another process may have taken since, and whether or not losetup lived to say
+# which number it attached.
 cleanup() {
-	if [ -n "$ledger" ]; then as_root losetup -d "$ledger" 2>/dev/null || true; fi
+	for dev in $(as_root losetup --associated "$installs/ledger.img" --noheadings --output NAME 2>/dev/null); do
+		as_root losetup -d "$dev" 2>/dev/null || true
+	done
 	rm -rf "$work" 2>/dev/null || as_root rm -rf "$work"
 	as_root rm -rf "$installs"
 	[ "$(stat -c %a /opt)" = "$opt_mode" ] || as_root chmod "$opt_mode" /opt
