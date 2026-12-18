@@ -1673,34 +1673,44 @@ const (
 	// absent from then, which is never later than it was taken: a marker can only make a date
 	// early, which delays a release, never late, which would sell a running machine's slot.
 	//
-	// REFUSED BELOW IT, AS UNDATED: a process at it that sends no marker the plane can read, or
-	// one later than the plane's own clock, frees nothing from absence; a registration's own list,
-	// taken before any marker of its registration, frees nothing either. Below it the plane dates
-	// a list by its arrival, as it always did. The plane's strict decoder refuses the request's
-	// field below it, so a node sends it only at it. MinVersion does not move.
+	// UNDATED AT IT FREES NOTHING: a process at it that sends no marker the plane gave (none, one
+	// it cannot read, another plane's, which names another issuer, or one later than its own
+	// clock) frees nothing from absence; a registration's own list, taken before any marker of its
+	// registration, frees nothing either. Below it the plane dates a list by its arrival, as it
+	// always did. The plane's strict decoder refuses the request's field below it, so a node sends
+	// it only at it; a sweep command carries its marker at every version, which an older node,
+	// decoding a command leniently, ignores. MinVersion does not move.
 	VersionInventoryDated = 132
 )
 
-// FormatListedAfter is a plane's time as an inventory's marker (VersionInventoryDated): UTC,
-// to the nanosecond.
-func FormatListedAfter(t time.Time) string {
-	return t.UTC().Format(time.RFC3339Nano)
+// FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id
+// and its time, UTC to the nanosecond, as issuer@time.
+//
+// THE ISSUER, so a plane dates a list only by a marker on its own clock: one another controller
+// gave before a failover is on that controller's clock, which may run ahead of this one's, and
+// would date a list late by the difference.
+func FormatListedAfter(issuer string, t time.Time) string {
+	return issuer + "@" + t.UTC().Format(time.RFC3339Nano)
 }
 
-// ParseListedAfter reads a marker FormatListedAfter wrote, and answers false for anything else,
-// an empty one included: a marker that cannot be read dates nothing.
-func ParseListedAfter(s string) (time.Time, bool) {
-	if s == "" {
-		return time.Time{}, false
+// ParseListedAfter reads a marker FormatListedAfter wrote, its issuer and its time, and answers
+// false for anything else, an empty one included: a marker that cannot be read dates nothing.
+func ParseListedAfter(s string) (string, time.Time, bool) {
+	issuer, at, found := strings.Cut(s, "@")
+	if !found || issuer == "" || len(issuer) > maxMarkerIssuer {
+		return "", time.Time{}, false
 	}
 
-	t, err := time.Parse(time.RFC3339Nano, s)
+	t, err := time.Parse(time.RFC3339Nano, at)
 	if err != nil || t.IsZero() {
-		return time.Time{}, false
+		return "", time.Time{}, false
 	}
 
-	return t.UTC(), true
+	return issuer, t.UTC(), true
 }
+
+// maxMarkerIssuer bounds a marker's issuer, a plane's id.
+const maxMarkerIssuer = 64
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,
 // the snapshot its node publishes it under, and the evidence its builder recorded, which the node

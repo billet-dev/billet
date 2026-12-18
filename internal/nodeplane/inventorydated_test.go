@@ -1,7 +1,11 @@
 package nodeplane
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
@@ -13,8 +17,9 @@ import (
 // A LIST IS DATED BY ITS MARKER FROM VersionInventoryDated, AND BY ITS ARRIVAL BELOW IT (#1163).
 //
 // From the version, a reconciliation's list is dated by the marker its process held before it
-// began the list: one this plane can read and place on its own clock dates it, and anything else
-// (none, one it cannot read, one later than its clock) dates nothing, never "now". A registration's
+// began the list: one this plane gave, on its own clock, dates it, and anything else (none, one it
+// cannot read, one another plane gave, one later than its clock) dates nothing, never "now". A
+// registration's
 // own list there dates nothing either, taken before its registration gave it a marker. Below the
 // version both are dated by their arrival, as they always were.
 func TestAListIsDatedByItsMarkerFromTheVersionAndByItsArrivalBelowIt(t *testing.T) {
@@ -23,22 +28,27 @@ func TestAListIsDatedByItsMarkerFromTheVersionAndByItsArrivalBelowIt(t *testing.
 	now := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)
 	earlier := now.Add(-time.Minute)
 
+	const mine, theirs = "0123456789abcdef", "fedcba9876543210"
+
 	for _, tc := range []struct {
 		name   string
 		wire   int
 		marker string
 		want   time.Time
 	}{
-		{"a marker this plane gave", nodeapi.VersionInventoryDated, nodeapi.FormatListedAfter(earlier), earlier},
+		{"a marker this plane gave", nodeapi.VersionInventoryDated, nodeapi.FormatListedAfter(mine, earlier), earlier},
+		{"a marker another plane gave", nodeapi.VersionInventoryDated, nodeapi.FormatListedAfter(theirs, earlier),
+			time.Time{}},
+		{"a time with no issuer", nodeapi.VersionInventoryDated, earlier.Format(time.RFC3339Nano), time.Time{}},
 		{"no marker", nodeapi.VersionInventoryDated, "", time.Time{}},
 		{"a marker it cannot read", nodeapi.VersionInventoryDated, "yesterday", time.Time{}},
 		{"a marker later than its clock", nodeapi.VersionInventoryDated,
-			nodeapi.FormatListedAfter(now.Add(time.Second)), time.Time{}},
-		{"below the version, whatever it sent", nodeapi.VersionInventoryDated - 1, nodeapi.FormatListedAfter(earlier),
-			now},
+			nodeapi.FormatListedAfter(mine, now.Add(time.Second)), time.Time{}},
+		{"below the version, whatever it sent", nodeapi.VersionInventoryDated - 1,
+			nodeapi.FormatListedAfter(mine, earlier), now},
 		{"below the version, nothing sent", nodeapi.VersionInventoryDated - 1, "", now},
 	} {
-		if got := reconcileListed(tc.wire, tc.marker, now); !got.Equal(tc.want) {
+		if got := reconcileListed(tc.wire, tc.marker, mine, now); !got.Equal(tc.want) {
 			t.Errorf("%s: a reconciliation at v%d is dated %v, want %v", tc.name, tc.wire, got, tc.want)
 		}
 	}
@@ -77,14 +87,14 @@ func TestTheResolverIsGivenTheDateTheWireCarries(t *testing.T) {
 		dated := wire >= nodeapi.VersionInventoryDated
 
 		switch {
-		case dated && res.ListedAfter != nodeapi.FormatListedAfter(now):
+		case dated && res.ListedAfter != nodeapi.FormatListedAfter(p.markerIssuer, now):
 			t.Errorf("v%d: the registration answered the marker %q, want the ledger's time", wire, res.ListedAfter)
 		case !dated && res.ListedAfter != "":
 			t.Errorf("v%d: the registration answered the marker %q to a process that cannot read it",
 				wire, res.ListedAfter)
 		}
 
-		marker := nodeapi.FormatListedAfter(now.Add(-time.Minute))
+		marker := nodeapi.FormatListedAfter(p.markerIssuer, now.Add(-time.Minute))
 		if _, err := p.ReconcileInventory(t.Context(), node.Node, node.Incarnation, nil, marker); err != nil {
 			t.Fatalf("v%d: reconcile: %v", wire, err)
 		}
@@ -183,8 +193,61 @@ func TestASweepCarriesTheLedgersTimeAsItsMarker(t *testing.T) {
 		t.Fatalf("the node was handed %+v, want the sweep", cmd)
 	}
 
-	if cmd.ListedAfter != nodeapi.FormatListedAfter(queued) {
-		t.Errorf("the sweep carried the marker %q, want the ledger's time as it was queued, %q", cmd.ListedAfter,
-			nodeapi.FormatListedAfter(queued))
+	if want := nodeapi.FormatListedAfter(p.markerIssuer, queued); cmd.ListedAfter != want {
+		t.Errorf("the sweep carried the marker %q, want this plane's, the ledger's time as it was queued, %q",
+			cmd.ListedAfter, want)
+	}
+}
+
+// A RECONCILIATION'S ANSWER CARRIES THIS PLANE'S MARKER ON THE LEDGER'S CLOCK, FROM THE VERSION
+// (#1163): the next list's, as a registration's answer does, and none to a process below it, which
+// could not send it back.
+func TestAReconciliationsAnswerCarriesThisPlanesMarkerFromTheVersion(t *testing.T) {
+	t.Parallel()
+
+	ledgerNow := time.Date(2026, 12, 18, 22, 0, 0, 0, time.UTC)
+
+	for _, wire := range []int{nodeapi.VersionInventoryDated - 1, nodeapi.VersionInventoryDated} {
+		reg := &datingRegistrar{mark: ledgerNow}
+		p := testPlane(t, WithRegistrar(reg))
+		h := &handler{plane: p}
+
+		node := releasedNode()
+		node.Version = wire
+
+		if _, err := p.Register(t.Context(), node); err != nil {
+			t.Fatalf("v%d: register: %v", wire, err)
+		}
+
+		raw, err := json.Marshal(nodeapi.ReconcileRequest{Instances: []string{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/nodes/n1/reconcile",
+			bytes.NewReader(raw))
+		req.SetPathValue("node", node.Node)
+		req.Header.Set(nodeapi.HeaderIncarnation, node.Incarnation)
+
+		rec := httptest.NewRecorder()
+		h.reconcile(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("v%d: reconcile answered %d: %s", wire, rec.Code, rec.Body)
+		}
+
+		var res nodeapi.ReconcileResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatalf("v%d: read the answer: %v", wire, err)
+		}
+
+		want := ""
+		if wire >= nodeapi.VersionInventoryDated {
+			want = nodeapi.FormatListedAfter(p.markerIssuer, ledgerNow)
+		}
+
+		if res.ListedAfter != want {
+			t.Errorf("v%d: the reconciliation answered the marker %q, want %q", wire, res.ListedAfter, want)
+		}
 	}
 }

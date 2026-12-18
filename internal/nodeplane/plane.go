@@ -9,6 +9,7 @@ package nodeplane
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -111,10 +112,13 @@ type Plane struct {
 	// owned to the node's next process when that process's inventory holds it.
 	withdrawn map[string]map[string]bool
 
-	log  *slog.Logger
-	now  func() time.Time
-	ttl  time.Duration
-	poll time.Duration
+	log *slog.Logger
+	now func() time.Time
+	// markerIssuer is the id on every inventory marker this plane gives (#1163); it dates a list
+	// only by a marker carrying it.
+	markerIssuer string
+	ttl          time.Duration
+	poll         time.Duration
 	// commandTimeout bounds a caller's wait, NOT the node's work. Expiring it
 	// says the outcome is unknown, never that nothing happened.
 	commandTimeout time.Duration
@@ -755,6 +759,11 @@ func New(log *slog.Logger, deployment string, leaseTTL time.Duration, opts ...Op
 	}
 
 	p.channels.claim = p.claimDial
+
+	// AN ID OF THIS PLANE'S OWN for the markers it gives (#1163), so it dates a list only by one on
+	// its own clock: a reading of the system's random source, which a plane started again or another
+	// controller never shares.
+	p.markerIssuer = rand.Text()
 
 	return p
 }
@@ -2055,6 +2064,11 @@ func (p *Plane) inventoryNow() time.Time {
 	return p.now()
 }
 
+// inventoryMarker is a marker this plane gives (#1163): its own id and now on the ledger's clock.
+func (p *Plane) inventoryMarker() string {
+	return nodeapi.FormatListedAfter(p.markerIssuer, p.inventoryNow())
+}
+
 // registrationListed dates a registration's own list (#1163). From VersionInventoryDated it is
 // undated, zero: the node took it before this registration gave it any marker, so nothing on
 // this plane's clock is known to precede it, and it frees nothing from absence; the node's
@@ -2090,7 +2104,7 @@ func (p *Plane) wireResponse(negotiated int, req nodeapi.RegisterRequest) nodeap
 	}
 
 	if negotiated >= nodeapi.VersionInventoryDated {
-		res.ListedAfter = nodeapi.FormatListedAfter(p.inventoryNow())
+		res.ListedAfter = p.inventoryMarker()
 	}
 
 	switch {
@@ -2271,7 +2285,7 @@ func (p *Plane) reconcileInventory(
 	// failure before its body ran (the claim lost or unreadable, the transaction not
 	// begun) answers nothing and adopts nothing: could-not-tell is never yes.
 	freed, err := p.registrar.ResolveQuarantineFor(ctx, node, running, n.ledgerEpoch,
-		reconcileListed(n.wireVersion, listedAfter, p.inventoryNow()))
+		reconcileListed(n.wireVersion, listedAfter, p.markerIssuer, p.inventoryNow()))
 
 	switch {
 	case errors.Is(err, alloc.ErrQuarantineUnresolved):
@@ -2288,17 +2302,19 @@ func (p *Plane) reconcileInventory(
 }
 
 // reconcileListed dates a reconciliation's list on this plane's clock (#1163): from
-// VersionInventoryDated the marker its process sent, zero where it sent none this plane can
-// read or one later than now (another controller's, whose clock runs ahead), which frees
+// VersionInventoryDated the marker its process sent, where this plane, issuer, gave it; zero
+// where it sent none this plane can read, one another plane gave (another controller's, before
+// a failover, on a clock that may run ahead of this one's), or one later than now, which frees
 // nothing from absence; below it now, its arrival, as it always was. ALWAYS EARLY OR NOTHING:
-// a list is taken after its marker, so a date from one is never later than the list.
-func reconcileListed(wire int, listedAfter string, now time.Time) time.Time {
+// a list is taken after its marker, so a date from one this plane gave is never later than the
+// list.
+func reconcileListed(wire int, listedAfter, issuer string, now time.Time) time.Time {
 	if wire < nodeapi.VersionInventoryDated {
 		return now
 	}
 
-	listed, ok := nodeapi.ParseListedAfter(listedAfter)
-	if !ok || listed.After(now) {
+	gave, listed, ok := nodeapi.ParseListedAfter(listedAfter)
+	if !ok || gave != issuer || listed.After(now) {
 		return time.Time{}
 	}
 

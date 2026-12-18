@@ -42,7 +42,7 @@ func TestAClientKeepsThePlanesMarkerAndSendsItOnlyWhereItIsRead(t *testing.T) {
 			case "/v1/register":
 				answer := nodeapi.RegisterResponse{Version: version, LeaseTTLSeconds: 60, PollSeconds: 30}
 				if dated {
-					answer.ListedAfter = nodeapi.FormatListedAfter(registered)
+					answer.ListedAfter = nodeapi.FormatListedAfter("plane-1", registered)
 				}
 
 				res = answer
@@ -58,10 +58,14 @@ func TestAClientKeepsThePlanesMarkerAndSendsItOnlyWhereItIsRead(t *testing.T) {
 
 				answer := nodeapi.ReconcileResponse{}
 				if dated {
-					answer.ListedAfter = nodeapi.FormatListedAfter(reconciled)
+					answer.ListedAfter = nodeapi.FormatListedAfter("plane-1", reconciled)
 				}
 
 				res = answer
+			case "/v1/nodes/n1/poll":
+				// A SWEEP CARRIES ITS MARKER AT EVERY VERSION, so a client below the version holds one too.
+				res = nodeapi.Command{ID: "c1", Kind: nodeapi.CommandSweep,
+					ListedAfter: nodeapi.FormatListedAfter("plane-1", registered)}
 			default:
 				t.Errorf("asked %s", r.URL)
 			}
@@ -91,10 +95,17 @@ func TestAClientKeepsThePlanesMarkerAndSendsItOnlyWhereItIsRead(t *testing.T) {
 			t.Fatalf("v%d: after registering the client's mark is %v, want none", version, mark)
 		}
 
-		// BELOW THE VERSION A MARK IS HANDED IN ALL THE SAME, so the client is seen to hold it back
-		// rather than to have nothing to send.
+		// BELOW THE VERSION THE CLIENT HOLDS A MARKER ALL THE SAME, a polled sweep's, so it is seen to
+		// hold it back rather than to have nothing to send.
 		if !dated {
-			mark = registered
+			if _, _, err := c.Poll(t.Context()); err != nil {
+				t.Fatalf("v%d: poll: %v", version, err)
+			}
+
+			if mark = c.InventoryMark(); !mark.Equal(registered) {
+				t.Fatalf("v%d: after a polled sweep the client's mark is %v, want the sweep's %v", version, mark,
+					registered)
+			}
 		}
 
 		if _, err := c.Reconcile(t.Context(), "n1", []string{"l1"}, mark); err != nil {
@@ -106,7 +117,7 @@ func TestAClientKeepsThePlanesMarkerAndSendsItOnlyWhereItIsRead(t *testing.T) {
 		mu.Unlock()
 
 		hasField := strings.Contains(body, `"listed_after"`)
-		if want := `"listed_after":"` + nodeapi.FormatListedAfter(registered) + `"`; dated && !strings.Contains(body, want) {
+		if want := `"listed_after":"` + nodeapi.FormatListedAfter("plane-1", registered) + `"`; dated && !strings.Contains(body, want) {
 			t.Errorf("v%d: the reconciliation sent %s, want the mark it was handed, %s", version, body, want)
 		}
 
@@ -121,13 +132,14 @@ func TestAClientKeepsThePlanesMarkerAndSendsItOnlyWhereItIsRead(t *testing.T) {
 	}
 }
 
-// A POLLED SWEEP'S MARKER IS HELD AS IT ARRIVES (#1163), where it is newer than the one held, so the
+// A POLLED SWEEP'S MARKER IS HELD AS IT ARRIVES (#1163), the last received whatever its time, so the
 // sweep it starts dates its list by it.
 func TestAPolledSweepsMarkerIsHeld(t *testing.T) {
 	t.Parallel()
 
 	registered := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)
-	queued := registered.Add(time.Minute)
+	// EARLIER THAN THE REGISTRATION'S, so the mark held is seen to be the last received, never the greatest.
+	queued := registered.Add(-time.Minute)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -137,9 +149,9 @@ func TestAPolledSweepsMarkerIsHeld(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/register":
 			res = nodeapi.RegisterResponse{Version: nodeapi.VersionInventoryDated, LeaseTTLSeconds: 60, PollSeconds: 30,
-				ListedAfter: nodeapi.FormatListedAfter(registered)}
+				ListedAfter: nodeapi.FormatListedAfter("plane-1", registered)}
 		case "/v1/nodes/n1/poll":
-			res = nodeapi.Command{ID: "c1", Kind: nodeapi.CommandSweep, ListedAfter: nodeapi.FormatListedAfter(queued)}
+			res = nodeapi.Command{ID: "c1", Kind: nodeapi.CommandSweep, ListedAfter: nodeapi.FormatListedAfter("plane-1", queued)}
 		default:
 			t.Errorf("asked %s", r.URL)
 		}

@@ -162,7 +162,7 @@ func TestInventoryPlacementReadsLeaveThePlaneAvailableAndRecheckIncarnation(t *t
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				_, reconcileErr := p.ReconcileInventory(ctx, "n1", tc.incarnation, []string{"l1"}, nodeapi.FormatListedAfter(p.now()))
+				_, reconcileErr := p.ReconcileInventory(ctx, "n1", tc.incarnation, []string{"l1"}, nodeapi.FormatListedAfter(p.markerIssuer, p.now()))
 				done <- reconcileErr
 			}()
 			select {

@@ -1814,13 +1814,13 @@ func TestReconcileRefusesAnInventoryFromASupersededProcess(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 
-	if _, err := p.ReconcileInventory(t.Context(), "n1", "first", nil, nodeapi.FormatListedAfter(p.now())); err == nil {
+	if _, err := p.ReconcileInventory(t.Context(), "n1", "first", nil, nodeapi.FormatListedAfter(p.markerIssuer, p.now())); err == nil {
 		t.Fatal("an inventory from a process the plane has already replaced was accepted; " +
 			"it can free capacity the current one is using")
 	}
 
 	// And the current process is still able to report.
-	if _, err := p.ReconcileInventory(t.Context(), "n1", current, nil, nodeapi.FormatListedAfter(p.now())); err != nil {
+	if _, err := p.ReconcileInventory(t.Context(), "n1", current, nil, nodeapi.FormatListedAfter(p.markerIssuer, p.now())); err != nil {
 		t.Errorf("the current process could not report its inventory: %v", err)
 	}
 }
@@ -1839,7 +1839,7 @@ func TestReconcileMarksTheReportingIncarnationInventoryKnown(t *testing.T) {
 	if p.reconciledNode("n1") {
 		t.Fatal("a node that has not reported inventory was marked reconciled")
 	}
-	if _, err := p.ReconcileInventory(t.Context(), "n1", incarnation, nil, nodeapi.FormatListedAfter(p.now())); err != nil {
+	if _, err := p.ReconcileInventory(t.Context(), "n1", incarnation, nil, nodeapi.FormatListedAfter(p.markerIssuer, p.now())); err != nil {
 		t.Fatalf("reconcile inventory: %v", err)
 	}
 	if !p.reconciledNode("n1") {

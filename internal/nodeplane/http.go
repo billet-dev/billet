@@ -2389,7 +2389,7 @@ func (h *handler) reconcile(w http.ResponseWriter, r *http.Request) {
 	// THE NEXT LIST'S MARKER, the plane's time as it answers (#1163), to a process at a version
 	// that reads it.
 	if wire, ok := h.plane.NegotiatedWire(node, incarnation); ok && wire >= nodeapi.VersionInventoryDated {
-		res.ListedAfter = nodeapi.FormatListedAfter(h.plane.inventoryNow())
+		res.ListedAfter = h.plane.inventoryMarker()
 	}
 
 	writeJSON(w, http.StatusOK, res)

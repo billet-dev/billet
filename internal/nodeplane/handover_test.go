@@ -326,7 +326,7 @@ func TestAKeptAdoptionIsForgottenWhenItsLeaseEnds(t *testing.T) {
 			ledger.leaseErr = tc.leaseErr
 			ledger.mu.Unlock()
 
-			if _, err := p.ReconcileInventory(t.Context(), "n1", "p2", nil, nodeapi.FormatListedAfter(p.now())); err != nil {
+			if _, err := p.ReconcileInventory(t.Context(), "n1", "p2", nil, nodeapi.FormatListedAfter(p.markerIssuer, p.now())); err != nil {
 				t.Fatalf("reconcile: %v", err)
 			}
 

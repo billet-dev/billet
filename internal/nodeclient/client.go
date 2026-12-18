@@ -162,10 +162,11 @@ type Client struct {
 	// macOSLimit is the node's macOS limit as the last accepted registration's answer
 	// said it, and nil when its wire does not carry one; under regMu.
 	macOSLimit *int
-	// listedAfter is the newest marker the plane's answers gave this process
-	// (nodeapi.VersionInventoryDated, #1163), the moment on the plane's clock a list begun now
-	// is known to be taken after; zero where none was given. Under regMu.
-	listedAfter time.Time
+	// marks are the markers the plane's answers gave this process (nodeapi.VersionInventoryDated,
+	// #1163), the last received last and at most maxMarks of them: the last's time is the moment a
+	// list begun now is known to be taken after, and each is kept so a reconciliation sends back the
+	// very marker whose time it was handed. Under regMu.
+	marks []heldMark
 
 	// guestUnsent is set the first time a guest report is not sent because the
 	// negotiated wire does not carry one, so that is said once and not once a
@@ -1005,11 +1006,11 @@ func (c *Client) registerWith(ctx context.Context, at int, reg Registration, sen
 		c.macOSLimit = res.MacOSVMLimit
 	}
 
-	// A REGISTRATION'S MARKER REPLACES WHATEVER WAS HELD, even an older controller's later
-	// one: it is the plane this process now answers to that places it on its own clock.
-	c.listedAfter = time.Time{}
-	if t, ok := nodeapi.ParseListedAfter(res.ListedAfter); ok && res.Version >= nodeapi.VersionInventoryDated {
-		c.listedAfter = t
+	// A REGISTRATION'S MARKER REPLACES WHATEVER WAS HELD: it is the plane this process now answers
+	// to, and that plane dates a list only by a marker it gave.
+	c.marks = nil
+	if res.Version >= nodeapi.VersionInventoryDated {
+		c.holdMarkLocked(res.ListedAfter)
 	}
 
 	c.regMu.Unlock()
@@ -1921,7 +1922,7 @@ func (c *Client) Reconcile(ctx context.Context, nodeName string, running []strin
 
 	req := nodeapi.ReconcileRequest{Instances: running}
 	if c.WireVersion() >= nodeapi.VersionInventoryDated && !listedAfter.IsZero() {
-		req.ListedAfter = nodeapi.FormatListedAfter(listedAfter)
+		req.ListedAfter = c.markerAt(listedAfter)
 	}
 
 	err := c.do(ctx, http.MethodPost, "/v1/nodes/"+url.PathEscape(nodeName)+"/reconcile", req, &res)
@@ -1933,30 +1934,68 @@ func (c *Client) Reconcile(ctx context.Context, nodeName string, running []strin
 	return res.Freed, err
 }
 
-// holdListedAfter holds a marker the plane gave where it is newer than the one held (#1163); one
-// it cannot read changes nothing.
+// holdListedAfter holds a marker the plane gave as the last received (#1163); one it cannot read
+// changes nothing. THE LAST RECEIVED, NEVER THE LATEST BY ITS TIME: any marker received was given
+// before a list begun after it arrived, whatever its time, and holding the greatest would keep a
+// marker from a clock that stepped ahead, or another controller's, and date nothing until the
+// plane's clock passed it.
 func (c *Client) holdListedAfter(marker string) {
-	t, ok := nodeapi.ParseListedAfter(marker)
+	c.regMu.Lock()
+	defer c.regMu.Unlock()
+
+	c.holdMarkLocked(marker)
+}
+
+// holdMarkLocked is holdListedAfter under regMu.
+func (c *Client) holdMarkLocked(marker string) {
+	_, at, ok := nodeapi.ParseListedAfter(marker)
 	if !ok {
 		return
 	}
 
-	c.regMu.Lock()
-	defer c.regMu.Unlock()
-
-	if t.After(c.listedAfter) {
-		c.listedAfter = t
+	c.marks = append(c.marks, heldMark{at: at, marker: marker})
+	if len(c.marks) > maxMarks {
+		c.marks = c.marks[len(c.marks)-maxMarks:]
 	}
 }
 
-// InventoryMark is the newest marker the plane gave this process (#1163): read before a list
-// is begun, so the list is known to be taken after it, and handed back with that list to
+// InventoryMark is the time of the last marker the plane gave this process (#1163): read before a
+// list is begun, so the list is known to be taken after it, and handed back with that list to
 // Reconcile. Zero where the plane gave none, which dates nothing.
 func (c *Client) InventoryMark() time.Time {
 	c.regMu.Lock()
 	defer c.regMu.Unlock()
 
-	return c.listedAfter
+	if len(c.marks) == 0 {
+		return time.Time{}
+	}
+
+	return c.marks[len(c.marks)-1].at
+}
+
+// heldMark is a marker the plane gave and its time.
+type heldMark struct {
+	at     time.Time
+	marker string
+}
+
+// maxMarks bounds the markers a client keeps: enough that a reconciliation finds the one it was
+// handed though answers and sweeps arrived meanwhile.
+const maxMarks = 8
+
+// markerAt is the marker whose time InventoryMark answered as at, the last received with it, and
+// empty where none is held any longer, which dates nothing.
+func (c *Client) markerAt(at time.Time) string {
+	c.regMu.Lock()
+	defer c.regMu.Unlock()
+
+	for i := len(c.marks) - 1; i >= 0; i-- {
+		if c.marks[i].at.Equal(at) {
+			return c.marks[i].marker
+		}
+	}
+
+	return ""
 }
 
 func (c *Client) launched(ctx context.Context, nodeName string) (nodeapi.LaunchedResponse, error) {

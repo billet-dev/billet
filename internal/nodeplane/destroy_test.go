@@ -242,7 +242,7 @@ func TestPeriodicReconciliationInstallsOwnershipBeforeCompletionCanUseAbsence(t 
 
 	reconciled := make(chan error, 1)
 	go func() {
-		_, err := p.ReconcileInventory(t.Context(), "holder", "holder-1", []string{"l1"}, nodeapi.FormatListedAfter(p.now()))
+		_, err := p.ReconcileInventory(t.Context(), "holder", "holder-1", []string{"l1"}, nodeapi.FormatListedAfter(p.markerIssuer, p.now()))
 		reconciled <- err
 	}()
 	<-reg.entered
@@ -323,7 +323,7 @@ func TestReplacementRegistrationInvalidatesAbsenceBeforeItsEpochWrite(t *testing
 	if _, err := a.Reap(t.Context()); err != nil {
 		t.Fatalf("reap: %v", err)
 	}
-	if _, err := p.ReconcileInventory(t.Context(), "holder", "holder-1", nil, nodeapi.FormatListedAfter(p.now())); err != nil {
+	if _, err := p.ReconcileInventory(t.Context(), "holder", "holder-1", nil, nodeapi.FormatListedAfter(p.markerIssuer, p.now())); err != nil {
 		t.Fatalf("install first empty inventory: %v", err)
 	}
 
@@ -457,7 +457,7 @@ func TestPeriodicInventoryAdoptsItsLiveBoundLease(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("register holder: %v", err)
 	}
-	if _, err := p.ReconcileInventory(t.Context(), "holder", "holder-1", []string{"l1"}, nodeapi.FormatListedAfter(p.now())); err != nil {
+	if _, err := p.ReconcileInventory(t.Context(), "holder", "holder-1", []string{"l1"}, nodeapi.FormatListedAfter(p.markerIssuer, p.now())); err != nil {
 		t.Fatalf("reconcile inventory: %v", err)
 	}
 	done := make(chan error, 1)
