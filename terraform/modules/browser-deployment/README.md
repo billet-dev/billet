@@ -45,29 +45,41 @@ The control plane's edge (the applications' API, sign-in and live view) is close
 
 ## What the host reaches
 
-The host's security group lets out TCP 443 and 80 anywhere (AWS's APIs, SSM, the MicroVMs' endpoints, packages, and the sites sessions reach through the gateway), DNS over UDP and TCP to each of `resolvers` alone, NTP (UDP 123) anywhere, and, where `edge_port` is neither 443 nor 80, `edge_port` to its own Elastic IP. Nothing else leaves it, so a session cannot reach a site on any other port. Name each further TCP port in `egress_tcp_ports`: a site's port other than 443 or 80 that sessions must reach, or a tunnel's, such as cloudflared's 7844 (its `http2` transport; its QUIC transport uses UDP 7844, which this group does not let out, so run it with `--protocol http2`). A deployment applied before this rule set had one rule letting everything out, and one apply would delete it and add these with nothing ordering the two, so the host could be left a moment, or after an interrupted apply for good, with no DNS and no way to SSM. Move such a deployment in two applies: first the new rules alone, with the old one kept,
+The host's security group lets out TCP 443 and 80 anywhere (AWS's APIs, SSM, the MicroVMs' endpoints, packages, and the sites sessions reach through the gateway), DNS over UDP and TCP to each of `resolvers` alone, NTP (UDP 123) anywhere, and, where `edge_port` is neither 443 nor 80, `edge_port` to its own Elastic IP. Nothing else leaves it, so a session cannot reach a site on any other port. Name each further TCP port in `egress_tcp_ports`: a site's port other than 443 or 80 that sessions must reach, or a tunnel's, such as cloudflared's 7844 (its `http2` transport; its QUIC transport uses UDP 7844, which this group does not let out, so run it with `--protocol http2`). A deployment applied before this rule set had one rule letting everything out, and one apply would delete it and add these with nothing ordering the two, so the host could be left a moment, or after an interrupted apply for good, with no DNS and no way to SSM. Move such a deployment in two saved plans, each checked before it is applied, so the old rule goes only once every new one stands.
 
-```sh
-terraform apply \
-  -target='module.<name>.aws_vpc_security_group_egress_rule.host_out_tcp' \
-  -target='module.<name>.aws_vpc_security_group_egress_rule.host_out_dns' \
-  -target='module.<name>.aws_vpc_security_group_egress_rule.host_out_ntp' \
-  -target='module.<name>.aws_vpc_security_group_egress_rule.host_out_edge'
-```
-
-then, once the host still answers through Session Manager and resolves names, a whole `terraform apply`, which deletes the old rule. The first plan touches none of the resources [the plan's gate](#every-plan-is-read-by-hand) holds, so that gate refuses it; read it with this check instead, which passes only a plan that creates egress rules and changes nothing else:
+First the new rules alone, with the old one kept. This plan touches none of the resources [the plan's gate](#every-plan-is-read-by-hand) holds, so that gate refuses it; this check passes only a plan that creates egress rules and changes nothing else:
 
 ```bash
 set -o pipefail
 rm -f plan
-terraform plan -out plan <the four -target flags above> && terraform show -json plan | jq -e '
+terraform plan -out plan \
+  -target='module.<name>.aws_vpc_security_group_egress_rule.host_out_tcp' \
+  -target='module.<name>.aws_vpc_security_group_egress_rule.host_out_dns' \
+  -target='module.<name>.aws_vpc_security_group_egress_rule.host_out_ntp' \
+  -target='module.<name>.aws_vpc_security_group_egress_rule.host_out_edge' \
+  && terraform show -json plan | jq -e '
   [.resource_changes[] | select(.mode == "managed" and .change.actions != ["no-op"])] as $changed
-  | ($changed | length > 0) and ($changed | all(.change.actions == ["create"] and .type == "aws_vpc_security_group_egress_rule"))'
+  | ($changed | length > 0) and ($changed | all(.change.actions == ["create"] and .type == "aws_vpc_security_group_egress_rule"))' \
+  && terraform apply plan
 ```
 
-Then save and check the second, whole plan with the gate as always.
+Check that the host still answers through Session Manager and resolves names. Then the whole plan, which deletes the old rule: it must pass the plan's gate as always, and this check besides, which passes only a plan whose one change to an egress rule is the old rule's delete, so every new rule is already in place (a first apply that made only some of them is refused here, and its plan made again):
 
-The DNS rules follow `resolvers`, which the VPC's DHCP options (four at most) and the gateway's `gateway.yaml` also name, and the host keeps the resolvers its last DHCP lease gave it until it renews. Replacing them in one apply takes away the way to the resolvers the host and the gateway are still using, so change them in three steps: apply `resolvers` naming the old ones and the new ones together, four at most, which makes and associates the new DHCP options before deleting the old; converge the gateway onto the new resolvers alone (it spreads its queries across every resolver it names, so one it can no longer reach would cost the queries sent there their five seconds) and check that the host, once its lease renews, and the gateway resolve through them; then apply `resolvers` naming the new ones alone.
+```bash
+set -o pipefail
+rm -f plan
+terraform plan -out plan && terraform show -json plan | jq -e '
+  [.resource_changes[] | select(.mode == "managed" and .type == "aws_vpc_security_group_egress_rule" and .change.actions != ["no-op"])] as $rules
+  | ($rules | length == 1) and ($rules[0].change.actions == ["delete"]) and ($rules[0].address | endswith(".host_out"))'
+```
+
+and, with the gate's check passing on the same saved plan, `terraform apply plan`.
+
+The DNS rules follow `resolvers`, which the VPC's DHCP options (four at most) and the gateway's `gateway.yaml` also name, and the host keeps the resolvers its last DHCP lease gave it until it renews. Replacing them in one apply takes away the way to the resolvers the host and the gateway are still using, so change them in three steps:
+
+1. Apply `resolvers` naming the old ones and the new ones together, four at most, which makes and associates the new DHCP options before deleting the old.
+2. Converge the gateway onto the new resolvers alone. While both sets are named, the `converge_inventory` output's `billet_gateway_config.resolvers` names both, so override it in the inventory with the new ones alone, each written `<address>:53` as the output writes them: the gateway spreads its queries across every resolver it names, and one it can no longer reach after step 3 would cost the queries sent there their five seconds. The host role refuses to change the gateway's configuration while sessions are open, since the change restarts the gateway; have their applications release them and drain the host first, or accept ending them (`billet_browser_upgrade_may_end_sessions`). Check that the gateway, and the host once its lease renews, resolve through the new ones.
+3. Apply `resolvers` naming the new ones alone, and drop the override.
 
 ## After the apply
 
