@@ -117,8 +117,10 @@ type Barrier struct {
 	// steps is how long each step of the last Prove took (#1910), on this guest's monotonic clock.
 	stepsMu sync.Mutex
 	steps   []guesthold.StepTime
-	// parts are how long each part of the last Prove's slow steps took (#1986), under stepsMu.
+	// parts are how long each part of the last Prove's slow steps took (#1986), under stepsMu; slow
+	// is a slow batch's late units (#2293), kept apart and answered after them.
 	parts []guesthold.PartTime
+	slow  []guesthold.PartTime
 	// why is where the last Prove refused, if it did (#2065), under stepsMu.
 	why guesthold.RefusalCheck
 	// unfit is why the last Unfit said this guest cannot be a golden, if it did, under stepsMu.
@@ -632,10 +634,10 @@ func (b *Barrier) part(step, name string, lap *time.Time) {
 	*lap = now
 }
 
-// partTook records a part of step that took took, measured by its caller rather than from a lap.
-func (b *Barrier) partTook(step, name string, took time.Duration) {
+// slowUnitTook records a slow batch's late unit, which became active took after its batch was asked.
+func (b *Barrier) slowUnitTook(name string, took time.Duration) {
 	b.stepsMu.Lock()
-	b.parts = append(b.parts, guesthold.PartTime{Step: step, Name: name, Took: took})
+	b.slow = append(b.slow, guesthold.PartTime{Step: "restart", Name: slowPart(name), Took: took})
 	b.stepsMu.Unlock()
 }
 
@@ -644,7 +646,7 @@ func (b *Barrier) resetSteps() {
 	b.stepsMu.Lock()
 	defer b.stepsMu.Unlock()
 
-	b.steps, b.parts, b.why = nil, nil, guesthold.RefusalCheck{}
+	b.steps, b.parts, b.slow, b.why = nil, nil, nil, guesthold.RefusalCheck{}
 }
 
 // Why is where the last Prove refused the fork (#2065), zero where it did not: the guest's word,
@@ -719,13 +721,15 @@ func checkOf(err error, fallback string) (string, string) {
 	return check, unit
 }
 
-// Parts is how long each part of the last Prove's slow steps took (#1986), in the order timed: the
-// guest's word, answered at its hold.
+// Parts is how long each part of the last Prove's slow steps took (#1986), in the order timed, each
+// its own span; then a slow batch's late units (#2293), each named slow:<unit> and timed from when
+// its batch was asked, so overlapping the batch's parts rather than following them, last so they
+// never crowd out a part under the hold's cap. The guest's word, answered at its hold.
 func (b *Barrier) Parts() []guesthold.PartTime {
 	b.stepsMu.Lock()
 	defer b.stepsMu.Unlock()
 
-	return slices.Clone(b.parts)
+	return slices.Concat(b.parts, b.slow)
 }
 
 // Steps is how long each step of the last Prove took (#1910), the ones it reached, in order: the
@@ -3386,9 +3390,7 @@ func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) 
 
 	b.part("restart", "batch-restart", lap)
 
-	if askedRead && b.since(begun) >= slowBatch {
-		b.slowStarts(ctx, names, asked, lap)
-	}
+	slow := askedRead && b.since(begun) >= slowBatch
 
 	for _, name := range names {
 		if err := b.run(ctx, "systemctl", "is-active", "--quiet", name); err != nil {
@@ -3397,6 +3399,11 @@ func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) 
 	}
 
 	b.part("restart", "batch-prove", lap)
+
+	// ONLY ONCE EACH UNIT IS PROVED, so the read never spends the deadline a proof needs.
+	if slow {
+		b.slowStarts(ctx, names, asked, lap)
+	}
 
 	return nil
 }
@@ -3443,7 +3450,7 @@ func (b *Barrier) slowStarts(ctx context.Context, names []string, asked time.Dur
 	slices.SortStableFunc(found, func(x, y slow) int { return cmp.Compare(y.took, x.took) })
 
 	for _, s := range found[:min(len(found), slowNamed)] {
-		b.partTook("restart", slowPart(s.name), s.took)
+		b.slowUnitTook(s.name, s.took)
 	}
 
 	b.part("restart", "batch-slow-read", lap)

@@ -77,6 +77,8 @@ type aGuest struct {
 	// a unit not named; batch is every unit a restart of more than one named, once one has run (#2293).
 	activeAt map[string]uint64
 	batch    []string
+	// activeShort answers that read one start short, as a systemd that left a unit out would.
+	activeShort bool
 }
 
 // markBatch records the units a restart of more than one named, after any before it, and answers false, so the restart
@@ -512,6 +514,10 @@ func (g *aGuest) output(_ context.Context, bound time.Duration, name string, arg
 		values := make([]string, 0, len(args)-3)
 		for _, unit := range args[3:] {
 			values = append(values, strconv.FormatUint(g.activeAt[unit], 10))
+		}
+
+		if g.activeShort {
+			values = values[:len(values)-1]
 		}
 
 		return strings.Join(values, "\n\n") + "\n", nil
@@ -4572,23 +4578,24 @@ func TestAUnitRestartedAloneWithNoCgroupIsNotWaitedFor(t *testing.T) {
 // A SLOW BATCH NAMES THE UNIT THAT HELD IT (#2293): a batch's restart is one call, so a unit's
 // RestartSec holdoff holds it whole and its one part cannot say whose. One that took slowBatch or
 // longer reads each unit's start on systemd's clock against the moment the restart was asked, read
-// before the call (the clock here moves 5.2 s across it, so a reading taken after names nothing), and
-// names as a part each that became active slowUnit or more after; a batch that was quick reads
-// nothing.
+// before the call (the clock here moves 5.2 s across it, so a reading taken after names nothing),
+// once every unit is proved and within slowReadBound, and names as a part each that became active
+// slowUnit or more after, after every other part; a batch just quicker than slowBatch reads nothing.
 func TestASlowBatchNamesTheUnitThatHeldIt(t *testing.T) {
 	t.Parallel()
 
 	const asked = 10 * time.Second
 
-	for name, slow := range map[string]bool{"a slow batch": true, "a quick batch": false} {
+	for name, took := range map[string]time.Duration{"a slow batch": slowBatch, "a quick batch": slowBatch - 1} {
+		slow := took == slowBatch
 		g := newGuest(t)
 		g.activeAt = map[string]uint64{
 			"rsyslog.service":          uint64((asked + 5100*time.Millisecond) / time.Microsecond),
 			"systemd-journald.service": uint64((asked + 300*time.Millisecond) / time.Microsecond),
 		}
 
-		// THE CLOCK MOVES ACROSS THE FIRST BATCH'S CALL, and that call takes slowBatch, said once, to
-		// the look straight after it, where the case is the slow one.
+		// THE CLOCK MOVES ACROSS THE FIRST BATCH'S CALL, and that call takes took, said once, to the
+		// look straight after it.
 		var told bool
 
 		g.b.monotonic = func() (time.Duration, error) {
@@ -4608,10 +4615,10 @@ func TestASlowBatchNamesTheUnitThatHeldIt(t *testing.T) {
 			ran := g.batch != nil
 			g.mu.Unlock()
 
-			if slow && ran && !told {
+			if ran && !told {
 				told = true
 
-				return slowBatch
+				return took
 			}
 
 			return since(t0)
@@ -4621,59 +4628,110 @@ func TestASlowBatchNamesTheUnitThatHeldIt(t *testing.T) {
 			t.Fatalf("%s: Prove refused %q", name, refusal)
 		}
 
-		if !slices.Contains(g.batch, "rsyslog.service") {
-			t.Fatalf("%s: rsyslog was in no batch (%v), so the test stages nothing", name, g.batch)
+		if !told || !slices.Contains(g.batch, "rsyslog.service") {
+			t.Fatalf("%s: the batch %v was never looked at (%v) or held no rsyslog, so the test stages nothing",
+				name, g.batch, told)
 		}
 
-		named := slowNames(g.b.Parts())
+		parts := g.b.Parts()
+		named := slowNames(parts)
+		read := "systemctl show --property=ActiveEnterTimestampMonotonic --value " + strings.Join(g.batch[:2], " ")
 
-		read := slices.ContainsFunc(g.ran, func(line string) bool {
-			return strings.HasPrefix(line, "systemctl show --property=ActiveEnterTimestampMonotonic ")
-		})
+		if !slow {
+			if slices.Contains(g.ran, read) || len(named) > 0 {
+				t.Errorf("%s read its units' starts %v and named %v; want nothing read or named",
+					name, slices.Contains(g.ran, read), named)
+			}
 
-		switch {
-		case slow && (!read || !slices.Equal(named, []string{"slow:rsyslog.service=5100ms"})):
-			t.Errorf("%s read its units' starts %v and named %v; want rsyslog alone, at 5100 ms", name, read, named)
-		case !slow && (read || len(named) > 0):
-			t.Errorf("%s read its units' starts %v and named %v; want nothing read or named", name, read, named)
+			continue
+		}
+
+		if !slices.Equal(named, []string{"slow:rsyslog.service=5100ms"}) {
+			t.Errorf("%s named %v; want rsyslog alone, at 5100 ms", name, named)
+		}
+
+		if bound, ok := g.bounds[read]; !ok || bound != slowReadBound {
+			t.Errorf("%s read its units' starts (%v) bounded by %s, want %s", name, ok, bound, slowReadBound)
+		}
+
+		// IN ORDER: the batch's restart, its proofs, then the read; every slow unit after all the rest.
+		var restart []string
+
+		for _, p := range parts {
+			if p.Step == "restart" && strings.HasPrefix(p.Name, "batch-") {
+				restart = append(restart, p.Name)
+			}
+		}
+
+		at := slices.Index(restart, "batch-restart")
+		if want := []string{"batch-restart", "batch-prove", "batch-slow-read"}; at < 0 || len(restart) < at+3 ||
+			!slices.Equal(restart[at:at+3], want) {
+			t.Errorf("%s timed its first batch as %v, want %v", name, restart, want)
+		}
+
+		if last := parts[len(parts)-1].Name; last != "slow:rsyslog.service" {
+			t.Errorf("%s answered %q last, want its slow unit after every other part", name, last)
 		}
 	}
 }
 
 // A CASCADE NAMES ITS SLOWEST, slowest first (#2293): every unit ordered after a held one starts
-// late with it, so only the slowNamed slowest are named, and the part that took longest comes first.
+// late with it, so only the slowNamed slowest of those slowUnit or more late are named, and the one
+// that took longest comes first; an answer that does not give each unit its start names none.
 func TestASlowBatchNamesOnlyItsSlowestUnits(t *testing.T) {
 	t.Parallel()
 
 	const asked = 10 * time.Second
 
-	after := []struct {
+	type late struct {
 		unit string
 		took time.Duration
+	}
+
+	cases := []struct {
+		name  string
+		after []late
+		short bool
+		want  []string
 	}{
-		{"a.service", 1200 * time.Millisecond}, {"b.service", 5100 * time.Millisecond},
-		{"c.service", 300 * time.Millisecond}, {"d.service", 1400 * time.Millisecond},
-		{"e.service", 2000 * time.Millisecond}, {"f.service", 1600 * time.Millisecond},
-		{"g.service", 1800 * time.Millisecond},
+		{"a cascade", []late{
+			{"a.service", 1200 * time.Millisecond}, {"b.service", 5100 * time.Millisecond},
+			{"c.service", 300 * time.Millisecond}, {"d.service", 1400 * time.Millisecond},
+			{"e.service", 2000 * time.Millisecond}, {"f.service", 1600 * time.Millisecond},
+			{"g.service", 1800 * time.Millisecond},
+		}, false, []string{"slow:b.service=5100ms", "slow:e.service=2000ms", "slow:g.service=1800ms",
+			"slow:f.service=1600ms"}},
+		{"a unit at the line", []late{
+			{"a.service", slowUnit}, {"b.service", slowUnit - time.Millisecond},
+		}, false, []string{"slow:a.service=1000ms"}},
+		{"an answer short of a unit", []late{
+			{"a.service", 5100 * time.Millisecond}, {"b.service", 1200 * time.Millisecond},
+		}, true, nil},
 	}
 
-	g := newGuest(t)
-	g.activeAt = map[string]uint64{}
+	for _, c := range cases {
+		g := newGuest(t)
+		g.activeAt = map[string]uint64{}
+		g.activeShort = c.short
 
-	var names []string
+		var names []string
 
-	for _, a := range after {
-		names = append(names, a.unit)
-		g.activeAt[a.unit] = uint64((asked + a.took) / time.Microsecond)
-	}
+		for _, a := range c.after {
+			names = append(names, a.unit)
+			g.activeAt[a.unit] = uint64((asked + a.took) / time.Microsecond)
+		}
 
-	lap := time.Now()
-	g.b.slowStarts(t.Context(), names, asked, &lap)
+		lap := time.Now()
+		g.b.slowStarts(t.Context(), names, asked, &lap)
 
-	want := []string{"slow:b.service=5100ms", "slow:e.service=2000ms", "slow:g.service=1800ms",
-		"slow:f.service=1600ms"}
-	if named := slowNames(g.b.Parts()); !slices.Equal(named, want) {
-		t.Errorf("a cascade of six late units named %v, want %v", named, want)
+		parts := g.b.Parts()
+		if named := slowNames(parts); !slices.Equal(named, c.want) {
+			t.Errorf("%s named %v, want %v", c.name, named, c.want)
+		}
+
+		if !slices.ContainsFunc(parts, func(p guesthold.PartTime) bool { return p.Name == "batch-slow-read" }) {
+			t.Errorf("%s timed no batch-slow-read: %v", c.name, parts)
+		}
 	}
 }
 
