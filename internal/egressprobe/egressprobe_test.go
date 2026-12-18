@@ -249,8 +249,8 @@ func TestAProbeIsBoundedByItsContext(t *testing.T) {
 
 	select {
 	case err := <-answered:
-		if err == nil {
-			t.Error("an edge that never answered was taken as recording the probe")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("an edge that never answered: %v, want the probe's bound passed", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("a probe outlived its context")
@@ -288,8 +288,8 @@ func TestAnAnswerReadAsItsBoundEndsIsNone(t *testing.T) {
 
 		cancel()
 
-		if err == nil {
-			t.Fatalf("round %d: an answer read as the probe's context ended was taken as recording it", round)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("round %d: an answer read as the probe's context ended: %v, want its end", round, err)
 		}
 	}
 }
@@ -314,4 +314,40 @@ func (c *endOnAnswer) Read(p []byte) (int, error) {
 	}
 
 	return n, err
+}
+
+// passedDeadline is a context whose deadline has passed but which has not yet been told so, as a
+// deadline's context is until its timer's goroutine runs.
+type passedDeadline struct{ context.Context }
+
+func (passedDeadline) Deadline() (time.Time, bool) { return time.Unix(1, 0), true }
+
+// AN ANSWER IS JUDGED BY ITS BOUND BEFORE ITS STATUS (#2281): a 204 read once the probe's context
+// ended, or once its deadline passed before the context was told, records nothing; within the
+// bound each status says what it says.
+func TestAnAnswerIsJudgedByItsBoundFirst(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := judge(ended, now, http.StatusNoContent); !errors.Is(err, context.Canceled) {
+		t.Errorf("a 204 read once the probe's context ended: %v, want its end", err)
+	}
+
+	if err := judge(passedDeadline{t.Context()}, now, http.StatusNoContent); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a 204 read past a deadline its context was not yet told of: %v, want the deadline", err)
+	}
+
+	within, stop := context.WithDeadline(t.Context(), now.Add(time.Hour))
+	defer stop()
+
+	for status, want := range map[int]error{http.StatusNoContent: nil, http.StatusNotFound: ErrRefused,
+		http.StatusConflict: ErrMismatch, http.StatusOK: ErrAnswer} {
+		if err := judge(within, now, status); (want == nil) != (err == nil) || (want != nil && !errors.Is(err, want)) {
+			t.Errorf("a %d within the bound: %v, want %v", status, err, want)
+		}
+	}
 }

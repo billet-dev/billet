@@ -156,17 +156,27 @@ func Present(ctx context.Context, p Probe,
 	}
 	defer resp.Body.Close()
 
+	// NOTHING OF THE ANSWER IS READ OR QUOTED but its status.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)) //nolint:errcheck // drained for the close alone
+
+	return judge(ctx, time.Now(), resp.StatusCode)
+}
+
+// judge is what an answer of status, read at now, says of a probe bounded by ctx.
+func judge(ctx context.Context, now time.Time, status int) error {
 	// AN ANSWER PAST THE BOUND IS NONE: net/http hands back a response that raced its context's end
-	// (measured: Go 1.26's persistConn.roundTrip, #2281), and a probe is recorded only where the edge
+	// (measured: Go 1.26's persistConn.roundTrip, #2281), and a deadline's context is told it ended
+	// on a goroutine of its own, so the clock is asked too. A probe is recorded only where the edge
 	// answered within its bound.
 	if ctx.Err() != nil {
 		return fmt.Errorf("egressprobe: the probe's bound passed as the edge answered: %w", context.Cause(ctx))
 	}
 
-	// NOTHING OF THE ANSWER IS READ OR QUOTED but its status.
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)) //nolint:errcheck // drained for the close alone
+	if deadline, ok := ctx.Deadline(); ok && !now.Before(deadline) {
+		return fmt.Errorf("egressprobe: the probe's bound passed as the edge answered: %w", context.DeadlineExceeded)
+	}
 
-	switch resp.StatusCode {
+	switch status {
 	case http.StatusNoContent:
 		return nil
 	case http.StatusNotFound:
@@ -174,7 +184,7 @@ func Present(ctx context.Context, p Probe,
 	case http.StatusConflict:
 		return ErrMismatch
 	default:
-		return fmt.Errorf("%w: it answered %d", ErrAnswer, resp.StatusCode)
+		return fmt.Errorf("%w: it answered %d", ErrAnswer, status)
 	}
 }
 
