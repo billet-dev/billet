@@ -1066,7 +1066,13 @@ func TestAPostgresViewIsOneSnapshotWhateverTheDefault(t *testing.T) {
 					return fmt.Errorf("begin the successor's claim: %w", err)
 				}
 
-				defer func() { _ = claim.Rollback() }()
+				// After the commit this is ErrTxDone; anything else is the writer's lock still held by a
+				// test that failed before committing.
+				defer func() {
+					if err := claim.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+						t.Errorf("release the successor's claim: %v", err)
+					}
+				}()
 
 				if err := plane.backend.beginWrite(ctx, claim); err != nil {
 					return fmt.Errorf("take the writer's lock for the successor: %w", err)
