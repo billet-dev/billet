@@ -41,18 +41,50 @@ work=$(mktemp -d)
 installs=$(as_root mktemp -d /opt/billet-browser-check.XXXXXX)
 # THE INSTALL RUNS AS ROOT (become), so what it wrote is root's: the cleanup asks
 # sudo for what this account cannot remove, so no root file is left behind.
+# ONCE, ON EXIT: a signal exits, and the exit cleans up. A loop device is let go by
+# the file it is over, the run's own, as losetup names it then: never by a number
+# another process may have taken since, and whether or not losetup lived to say
+# which number it attached. One that could not be listed or let go keeps its file,
+# and fails the run.
+# A second signal is ignored while it runs, so it runs to its end.
+ledger_made=""
 cleanup() {
+	status=$?
+	trap '' HUP INT TERM
+	held=""
+	if [ -n "$ledger_made" ]; then
+		if devs=$(as_root losetup --associated "$installs/ledger.img" --noheadings --output NAME); then
+			for dev in $devs; do
+				as_root losetup -d "$dev" || held=1
+			done
+		else
+			held=1
+		fi
+	fi
 	rm -rf "$work" 2>/dev/null || as_root rm -rf "$work"
-	as_root rm -rf "$installs"
+	if [ -n "$held" ]; then
+		echo "browser-host-check: a loop device over $installs/ledger.img may still be attached; the file is kept" >&2
+		status=1
+	else
+		as_root rm -rf "$installs"
+	fi
 	[ "$(stat -c %a /opt)" = "$opt_mode" ] || as_root chmod "$opt_mode" /opt
+	exit "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+# THE STATE VOLUME THE MODULE ALWAYS NAMES, as a blank loop device of the run's own
+# (#2299): the dry runs inspect it and write nothing to it.
+ledger_made=1
+as_root truncate -s 64M "$installs/ledger.img"
+ledger=$(as_root losetup --find --show "$installs/ledger.img")
 
 for play in converge converge-remote check; do
 	mode=""
 	case "$play" in converge*) mode=--check ;; esac
 	ansible-playbook $mode -i localhost, --connection=local \
-		-e "billet_browser_check_binary_src=$binary" \
+		-e "billet_browser_check_binary_src=$binary" -e "billet_browser_check_ledger_device=$ledger" \
 		"$here/browser-host-$play.yml" >"$work/$play.log" 2>&1 ||
 		{ cat "$work/$play.log"; exit 1; }
 	cat "$work/$play.log"
