@@ -107,6 +107,8 @@ func TestTheBrowserDeploymentsPlanGateRefusesWhatWouldLoseTheLedger(t *testing.T
 		{"the attachment is moved to another module", with(change("module.other.aws_volume_attachment.state", "module.other",
 			mod+".aws_volume_attachment.state", "no-op")), false},
 		{"MOD names no module holding them", []map[string]any{change("module.other.aws_instance.host", "module.other", "", "no-op")}, false},
+		{"the host is moved to a module of another name", with(change("module.retired.aws_instance.host", "module.retired",
+			mod+".aws_instance.host", "no-op")), false},
 		{"another module's instance is replaced", append(with(change(mod+".aws_instance.host", mod, "", "no-op")),
 			change("module.other.aws_instance.runner", "module.other", "", "delete", "create")), true},
 	} {
@@ -215,6 +217,25 @@ func TestTheBrowserDeploymentsPlanGateGuardsEveryIndex(t *testing.T) {
 			"delete", "create"))
 		if !gateSays(t, gate, old, other) {
 			t.Errorf("MOD %s: the gate refused a plan replacing module.browsers2's instance", old)
+		}
+
+		// MOVED TO THE NEW INDEX by a moved block: the module's name still holds every one.
+		var moved []map[string]any
+		for _, r := range protected {
+			moved = append(moved, change(next+"."+r, next, old+"."+r, "no-op"))
+		}
+
+		for _, mod := range []string{old, next} {
+			if !gateSays(t, gate, mod, moved) {
+				t.Errorf("MOD %s: the gate refused a reindex its moved blocks carry", mod)
+			}
+		}
+
+		// A SIBLING INDEX MOVED AWAY and replaced, with MOD's own index unchanged.
+		away := append(at(next, "no-op"), change("module.retired.aws_instance.host", "module.retired", old+".aws_instance.host",
+			"delete", "create"))
+		if gateSays(t, gate, next, away) {
+			t.Errorf("MOD %s: the gate passed %s's instance moved away and replaced", next, old)
 		}
 
 		// REINDEXED, one protected resource at a time, deleted or forgotten at the old index.
