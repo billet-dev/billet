@@ -1,18 +1,39 @@
 package nodeplane
 
 import (
-	"slices"
+	"context"
+	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
-// AN ACCEPTED REGISTRATION IS TOLD, A REFUSED ONE IS NOT (#2279): the plane tells WithRegistered's
-// hook of each node whose registration it accepted, which wakes the workspace controller, and
-// nothing of one it refused.
-func TestAnAcceptedRegistrationIsTold(t *testing.T) {
+// errLedgerDown is refusingRegistrar's outage.
+var errLedgerDown = errors.New("the ledger is down")
+
+// refusingRegistrar records registrations until refuse is set, then answers each an outage.
+type refusingRegistrar struct {
+	recordingRegistrar
+
+	refuse atomic.Bool
+}
+
+func (r *refusingRegistrar) RegisterNode(ctx context.Context, reg alloc.NodeRegistration) (int64, error) {
+	if r.refuse.Load() {
+		return 0, errLedgerDown
+	}
+
+	return r.recordingRegistrar.RegisterNode(ctx, reg)
+}
+
+// A REGISTERED NODE IS TOLD ONCE ITS REGISTRATIONS HAVE SETTLED (#2279), with its target there: an
+// accepted registration, and a refused one of a node already registered, whose pass the refused one
+// hid it from; never a node that is not registered, whether refused before or after it began.
+func TestARegisteredNodeIsToldOnceItsRegistrationsSettle(t *testing.T) {
 	t.Parallel()
 
 	var (
@@ -20,12 +41,14 @@ func TestAnAcceptedRegistrationIsTold(t *testing.T) {
 		told []string
 	)
 
+	reg := &refusingRegistrar{}
+
 	var p *Plane
 
-	p = testPlane(t, WithRegistered(func(node string) {
+	p = testPlane(t, WithRegistrar(reg), WithRegistered(func(node string) {
 		// TOLD ONCE SETTLED: a pass it wakes finds the node's target.
 		if _, ok := p.WorkspaceTargetOf(node); !ok {
-			t.Errorf("%s was told before its registration settled: no target", node)
+			t.Errorf("%s was told with no target", node)
 		}
 
 		mu.Lock()
@@ -34,18 +57,52 @@ func TestAnAcceptedRegistrationIsTold(t *testing.T) {
 		told = append(told, node)
 	}))
 
+	count := func(node string) int {
+		mu.Lock()
+		defer mu.Unlock()
+
+		n := 0
+
+		for _, name := range told {
+			if name == node {
+				n++
+			}
+		}
+
+		return n
+	}
+
 	register(t, p, "n1", config.ProviderDocker)
 
+	if n := count("n1"); n != 1 {
+		t.Fatalf("an accepted registration was told %d times, want 1", n)
+	}
+
+	// REFUSED BEFORE IT BEGAN, a node not registered: nothing.
 	if _, err := p.Register(t.Context(), nodeapi.RegisterRequest{
 		Version: nodeapi.Version, Node: "n2", Provider: config.ProviderDocker, Deployment: "another-deployment",
 	}); err == nil {
 		t.Fatal("a registration of another deployment was accepted")
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
+	// REFUSED AFTER IT BEGAN: a node not registered is told nothing, and n1, registered, is told
+	// again, since its refused registration hid it from any pass meanwhile.
+	reg.refuse.Store(true)
 
-	if !slices.Equal(told, []string{"n1"}) {
-		t.Errorf("the hook was told %v, want the accepted registration alone", told)
+	for _, node := range []string{"n3", "n1"} {
+		if _, err := p.Register(t.Context(), nodeapi.RegisterRequest{
+			Version: nodeapi.Version, Node: node, Provider: config.ProviderDocker, Deployment: deployment,
+			VCPU: 8, Memory: 32 * config.GiB,
+		}); !errors.Is(err, errLedgerDown) {
+			t.Fatalf("%s's registration was not refused by its ledger: %v", node, err)
+		}
+	}
+
+	if n := count("n2") + count("n3"); n != 0 {
+		t.Errorf("a node not registered was told %d times", n)
+	}
+
+	if n := count("n1"); n != 2 {
+		t.Errorf("a registered node whose registration was refused was told %d times in all, want 2", n)
 	}
 }

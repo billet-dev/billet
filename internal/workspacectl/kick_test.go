@@ -87,28 +87,36 @@ func TestAKickIsAPassNow(t *testing.T) {
 	}
 }
 
-// lookingWire is a fingerprintWire that counts each target it is asked for, which is how a pass is
-// seen to have reached a host.
+// lookingWire is a fingerprintWire that counts each time it answered a node no target, which is
+// how a pass is seen to have looked for a host and passed it by.
 type lookingWire struct {
 	*fingerprintWire
-	looked atomic.Int32
+	missed atomic.Int32
 }
 
 func (w *lookingWire) WorkspaceTargetOf(name string) (nodeplane.WorkspaceTarget, bool) {
-	w.looked.Add(1)
+	target, ok := w.fingerprintWire.WorkspaceTargetOf(name)
+	if !ok {
+		w.missed.Add(1)
+	}
 
-	return w.fingerprintWire.WorkspaceTargetOf(name)
+	return target, ok
 }
 
-// THE CONTROLLER'S RUN TAKES ITS KICK (#2279): with its interval an hour, a host whose registration
-// settled after the first pass found no target for it is asked its fingerprint at a kick, which
-// only the kick can bring.
+// THE CONTROLLER'S RUN TAKES ITS KICK (#2279): with its interval an hour, a host whose target
+// appeared after the first pass's fingerprints found none is asked its fingerprint at a kick, which
+// only the kick can bring. The golden is shared, so the fingerprints are the one place a pass looks
+// for the host.
 func TestTheControllersRunTakesItsKick(t *testing.T) {
 	t.Parallel()
 
 	h := newNetworkHarness(t, workspace.Network{})
 	h.image, h.unasked = netAlias, true
-	h.publish(t, nil)
+	g := h.publish(t, nil)
+
+	if err := h.a.MarkGoldenShared(t.Context(), g.ID); err != nil {
+		t.Fatal(err)
+	}
 
 	wire := &lookingWire{fingerprintWire: &fingerprintWire{targets: map[string]nodeplane.WorkspaceTarget{}}}
 	kick := NewKick()
@@ -132,8 +140,8 @@ func TestTheControllersRunTakesItsKick(t *testing.T) {
 		<-ran
 	})
 
-	// THE FIRST PASS reached the host, which had no target.
-	waitUntil(t, "the first pass to reach the host", func() bool { return wire.looked.Load() > 0 })
+	// THE FIRST PASS'S FINGERPRINTS passed the host by, having no target for it.
+	waitUntil(t, "the first pass to pass the host by", func() bool { return wire.missed.Load() > 0 })
 
 	wire.mu.Lock()
 	wire.targets[netHost] = nodeplane.WorkspaceTarget{Node: netHost, Incarnation: "one", LedgerEpoch: h.epoch,
