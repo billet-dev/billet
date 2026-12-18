@@ -92,7 +92,7 @@ func (f *removalLedgerFake) ClaimHomeRemovalRun(_ context.Context, id, target, r
 	return nil
 }
 
-func (f *removalLedgerFake) ClaimCephFSHomeRemovalDeleting(_ context.Context, id, run string, _ time.Time) error {
+func (f *removalLedgerFake) ClaimCephFSHomeRemovalDeleting(_ context.Context, id, run string, until time.Time) error {
 	if run != f.run {
 		f.calls = append(f.calls, "deleting "+id+" by another run")
 
@@ -101,6 +101,11 @@ func (f *removalLedgerFake) ClaimCephFSHomeRemovalDeleting(_ context.Context, id
 
 	f.calls = append(f.calls, "deleting "+id)
 	f.deleting = true
+
+	// THE WINDOW EXTENDED TO THE LATER OF THE TWO, as the ledger's query extends it.
+	if until.After(f.until) {
+		f.until = until
+	}
 
 	return nil
 }
@@ -1266,7 +1271,10 @@ func TestARunAsksOnlyUnderItsOwnRunAndWindow(t *testing.T) {
 						t.Errorf("staging %s: %v", name, err)
 					}
 
-					staged, _, _ = f.a.OpenHomeRemoval(ctx, 9, 10)
+					var err error
+					if staged, _, err = f.a.OpenHomeRemoval(ctx, 9, 10); err != nil {
+						t.Errorf("reading the staged removal: %v", err)
+					}
 				}
 
 				return f.clock.now()
