@@ -884,6 +884,12 @@ run "a_gateway_of_its_own_reaches_an_edge_on_8443_at_the_host_alone" {
     ])
     error_message = "the gateway's instance is not let out to the edge on 8443 at the host's own address alone"
   }
+
+  # IN EC2'S SET, as ec2_descriptions_are_in_ec2s_set holds every other: the rule exists only here.
+  assert {
+    condition     = alltrue([for r in aws_vpc_security_group_egress_rule.gateway_out_edge : can(regex("^[a-zA-Z0-9. _:/()#,@+=&;{}!$*\\[\\]-]*$", r.description))])
+    error_message = "the gateway's edge rule's description holds a character EC2 refuses"
+  }
 }
 
 run "a_gateway_of_its_own_needs_no_edge_rule_on_443" {

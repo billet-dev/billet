@@ -58,7 +58,7 @@ resource "aws_vpc_security_group_egress_rule" "gateway_out_edge" {
   count = var.gateway_instance && !contains(local.host_out_tcp, var.edge_port) ? 1 : 0
 
   security_group_id = aws_security_group.gateway[0].id
-  description       = "the control plane edge at the host's Elastic IP"
+  description       = "the control plane edge at the host Elastic IP"
   ip_protocol       = "tcp"
   from_port         = var.edge_port
   to_port           = var.edge_port
