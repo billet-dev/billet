@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/agentauth"
@@ -34,9 +35,11 @@ type removalLedgerFake struct {
 	// back held by its own run, under a window no ledger writes.
 	damaged   bool
 	badWindow bool
-	// until is the window of the run that claimed it; deleting is whether that run moved it to deleting.
+	// until is the window of the run that claimed it; deleting is whether that run moved it to deleting;
+	// admitted is the removal as its admission or resume answered it.
 	until    time.Time
 	deleting bool
+	admitted alloc.HomeRemoval
 }
 
 func (f *removalLedgerFake) BeginHomeRemoval(_ context.Context, org, user int64, backend, place, _, by string,
@@ -46,8 +49,10 @@ func (f *removalLedgerFake) BeginHomeRemoval(_ context.Context, org, user int64,
 		return alloc.HomeRemoval{}, f.beginErr
 	}
 
-	return alloc.HomeRemoval{ID: "r1", Org: org, User: user, Backend: backend, Place: place, RequestedBy: by,
-		RequestedAt: fakeRequestedAt, Open: true, Phase: alloc.HomeRemovalAdmitted}, nil
+	f.admitted = alloc.HomeRemoval{ID: "r1", Org: org, User: user, Backend: backend, Place: place, RequestedBy: by,
+		RequestedAt: fakeRequestedAt, Open: true, Phase: alloc.HomeRemovalAdmitted}
+
+	return f.admitted, nil
 }
 
 func (f *removalLedgerFake) ResumeHomeRemoval(_ context.Context, id string, org, user int64, backend, place, _,
@@ -59,9 +64,11 @@ func (f *removalLedgerFake) ResumeHomeRemoval(_ context.Context, id string, org,
 	}
 
 	// AN OWNER'S REQUEST, resumed by the operator who carries it out.
-	return alloc.HomeRemoval{ID: id, Org: org, User: user, Backend: backend, Place: place,
+	f.admitted = alloc.HomeRemoval{ID: id, Org: org, User: user, Backend: backend, Place: place,
 		RequestedBy: alloc.OwnerActor(user).String(), RequestedAt: fakeRequestedAt, Open: true,
-		Phase: alloc.HomeRemovalAdmitted}, nil
+		Phase: alloc.HomeRemovalAdmitted}
+
+	return f.admitted, nil
 }
 
 func (f *removalLedgerFake) OpenHomeRemoval(context.Context, int64, int64) (alloc.HomeRemoval, bool, error) {
@@ -145,8 +152,8 @@ func (f *removalLedgerFake) HomeRemoval(_ context.Context, id string) (alloc.Hom
 
 	// AS THE LEDGER WRITES ONE: its run and window as claimed, in the ledger's own timestamps, deleting once its
 	// run moved it there, and removed once its run finished it, else open.
-	r := alloc.HomeRemoval{ID: id, Org: 9, User: 10, Backend: config.HomesCephFS, Place: "cephfs fsid homes/billet",
-		RequestedBy: "operator", RequestedAt: fakeRequestedAt, Phase: alloc.HomeRemovalAdmitted}
+	r := f.admitted
+	r.ID, r.Open, r.Phase = id, false, alloc.HomeRemovalAdmitted
 	if f.run != "" {
 		r.Run, r.AttemptedUntil = f.run, f.until.UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
 	}
@@ -1285,6 +1292,10 @@ func TestARunAsksOnlyUnderItsOwnRunAndWindow(t *testing.T) {
 			WHERE org_id = 9 AND user_id = 10`,
 		"a shorter window": `UPDATE home_removals SET attempted_until = $1, detail = 'a staged word'
 			WHERE org_id = 9 AND user_id = 10`,
+		"another owner": `UPDATE home_removals SET user_id = 11, detail = 'a staged word'
+			WHERE org_id = 9 AND user_id = 10`,
+		"another place": `UPDATE home_removals SET place = 'cephfs other homes/billet', detail = 'a staged word'
+			WHERE org_id = 9 AND user_id = 10`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1301,6 +1312,11 @@ func TestARunAsksOnlyUnderItsOwnRunAndWindow(t *testing.T) {
 			clock := func() time.Time {
 				reads++
 				if reads == 3 {
+					open, _, err := f.a.OpenHomeRemoval(ctx, 9, 10)
+					if err != nil {
+						t.Errorf("reading the removal to stage: %v", err)
+					}
+
 					shorter := f.clock.now().Add(time.Minute).UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
 					if err := f.db.Tx(ctx, func(tx *sql.Tx) error {
 						args := []any{}
@@ -1315,8 +1331,7 @@ func TestARunAsksOnlyUnderItsOwnRunAndWindow(t *testing.T) {
 						t.Errorf("staging %s: %v", name, err)
 					}
 
-					var err error
-					if staged, _, err = f.a.OpenHomeRemoval(ctx, 9, 10); err != nil {
+					if staged, _, err = f.a.HomeRemoval(ctx, open.ID); err != nil {
 						t.Errorf("reading the staged removal: %v", err)
 					}
 				}
@@ -1447,4 +1462,40 @@ func TestARunChecksItsPlaceAfterItsDeletesClaim(t *testing.T) {
 			}
 		})
 	}
+}
+
+// liveRemover is a held remover that answers where it is reached only under a live context, as a cluster's client
+// does.
+type liveRemover struct{ *heldRemover }
+
+func (r liveRemover) Where(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	return r.heldRemover.Where(ctx)
+}
+
+// A TAKEOVER READS ITS PLACE UNDER A LIVE DEADLINE (#2274): its two-minute wait passes on the bubble's clock, as it
+// does on a host's, every deadline the run took before the wait passing with it, and the place it reads after the
+// wait is read under a deadline of its own, so the takeover is carried out.
+func TestATakeoverReadsItsPlaceUnderALiveDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newRunFixture(t)
+		ctx := t.Context()
+		f.stagedDeleting(t)
+		homes := liveRemover{&heldRemover{}}
+
+		sleep := func(ctx context.Context, d time.Duration) error {
+			time.Sleep(d)
+			f.clock.advance(d)
+
+			return ctx.Err()
+		}
+
+		got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", f.clock.now, sleep)
+		if err != nil || !got.Removed || homes.removed != 1 {
+			t.Fatalf("a takeover after its wait: %+v, %v, %d asks; want it done", got, err, homes.removed)
+		}
+	})
 }

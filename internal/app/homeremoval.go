@@ -246,6 +246,14 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 			case !found || !current.Open || current.Run != run || current.Phase != alloc.HomeRemovalDeleting:
 				return fmt.Errorf("%w: removal %s is no longer this run's at its delete, so the cluster was asked "+
 					"nothing", alloc.ErrHomeRemovalRefused, removal.ID)
+			case current.Org != removal.Org || current.User != removal.User || current.Backend != removal.Backend ||
+				current.Place != removal.Place || current.Target != removal.Target ||
+				current.RequestedBy != removal.RequestedBy || current.RequestedAt != removal.RequestedAt:
+				// WHAT ITS ADMISSION WROTE, NEVER MOVED: a record naming another owner or place now is no removal this
+				// run may carry out, whatever its run says.
+				return fmt.Errorf("%w: %w: removal %s now names another owner, place or admission than it was "+
+					"admitted with, so the cluster was asked nothing", alloc.ErrHomeRemovalRefused,
+					alloc.ErrHomeRemovalDamaged, removal.ID)
 			}
 
 			// ITS WINDOW AT LEAST THE ONE THIS RUN RECORDED: a shorter one is a ledger put back to before it, and

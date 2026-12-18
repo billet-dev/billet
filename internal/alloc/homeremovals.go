@@ -101,7 +101,7 @@ func (r HomeRemoval) Window() (time.Time, error) {
 	}
 
 	switch {
-	case strings.TrimSpace(r.RequestedBy) == "" || !finishedAsWritten(r.RequestedAt):
+	case !askerAsWritten(r.RequestedBy) || !finishedAsWritten(r.RequestedAt):
 		// EVERY ADMISSION WRITES WHO ASKED AND WHEN, in the ledger's own timestamp.
 		return damaged(fmt.Sprintf("admission by %q at %q, which every admission writes as who asked and the "+
 			"ledger's own timestamp", r.RequestedBy, r.RequestedAt))
@@ -347,6 +347,13 @@ func (a *Allocator) OpenHomeRemovals(ctx context.Context, limit int) ([]HomeRemo
 	})
 
 	return out, err
+}
+
+// askerAsWritten is whether who is one an admission writes as who asked: text the trail can hold, not blank,
+// and within its bound, as HomeRemovalActor's check holds an asker to.
+func askerAsWritten(who string) bool {
+	return strings.TrimSpace(who) != "" && utf8.ValidString(who) && !strings.ContainsRune(who, 0) &&
+		len(who) <= MaxHomeRemovalAsker
 }
 
 // finishedAsWritten is whether at is one of the ledger's own timestamps, byte for byte.

@@ -1349,6 +1349,12 @@ func TestAnOpenRemovalCarryingAFinishIsDamaged(t *testing.T) {
 			FinishedAt: "2026-12-17T09:00:00.000000000Z"},
 		"asked by no one": {ID: "r1", Open: true, Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted,
 			RequestedBy: " "},
+		"asked by invalid UTF-8": {ID: "r1", Open: true, Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted,
+			RequestedBy: "operator \xff"},
+		"asked by a name with a NUL": {ID: "r1", Open: true, Backend: config.HomesCephFS,
+			Phase: HomeRemovalAdmitted, RequestedBy: "operator a\x00b"},
+		"asked by a name past its bound": {ID: "r1", Open: true, Backend: config.HomesCephFS,
+			Phase: HomeRemovalAdmitted, RequestedBy: "operator " + strings.Repeat("a", MaxHomeRemovalAsker)},
 		"asked at no instant the ledger writes": {ID: "r1", Open: true, Backend: config.HomesCephFS,
 			Phase: HomeRemovalAdmitted, RequestedAt: "yesterday"},
 		"in no known state": {ID: "r1", Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted,
@@ -1560,7 +1566,13 @@ func TestAnAbandonsClaimCarriesNothingOut(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := a.ClaimCephFSHomeRemovalDeleting(ctx, r.ID, abandon, at.Add(2*time.Minute)); !errors.Is(err,
+	// THE RECORD AS THE ABANDON'S CLAIM LEFT IT, before anything is tried under it.
+	held, _, err := a.HomeRemoval(ctx, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.ClaimCephFSHomeRemovalDeleting(ctx, r.ID, abandon, at.Add(10*time.Minute)); !errors.Is(err,
 		ErrHomeRemovalRefused) {
 		t.Errorf("an abandon's delete step answered %v; want it refused", err)
 	}
@@ -1571,27 +1583,18 @@ func TestAnAbandonsClaimCarriesNothingOut(t *testing.T) {
 	}
 
 	// NOR AN EFS RUN'S STEPS, which are an EFS removal's alone, bound to its access point.
-	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, "", abandon, at.Add(2*time.Minute)); !errors.Is(err,
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, "", abandon, at.Add(10*time.Minute)); !errors.Is(err,
 		ErrHomeRemovalRefused) {
 		t.Errorf("an abandon's EFS delete step answered %v; want it refused", err)
 	}
 
-	if err := a.AttemptHomeRemoval(ctx, r.ID, HomeRemovalDeleting, "", abandon, at.Add(2*time.Minute)); !errors.Is(err,
+	if err := a.AttemptHomeRemoval(ctx, r.ID, HomeRemovalDeleting, "", abandon, at.Add(10*time.Minute)); !errors.Is(err,
 		ErrHomeRemovalRefused) {
 		t.Errorf("an abandon's EFS step answered %v; want it refused", err)
 	}
 
-	got, _, err := a.HomeRemoval(ctx, r.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	held := got.AttemptedUntil
-
-	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || !got.Open || got.Run != abandon ||
-		got.AttemptedUntil != held {
-		t.Errorf("the removal reads %+v, %v; want it open, held by the abandon, its window %s untouched", got, err,
-			held)
+	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || got != held {
+		t.Errorf("the removal reads %+v, %v; want it as the abandon's claim left it, %+v", got, err, held)
 	}
 }
 
