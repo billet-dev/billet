@@ -3400,7 +3400,8 @@ func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) 
 
 	b.part("restart", "batch-prove", lap)
 
-	// ONLY ONCE EACH UNIT IS PROVED, so the read never spends the deadline a proof needs.
+	// ONLY ONCE EACH UNIT OF THIS BATCH IS PROVED, so the read never spends the deadline its own
+	// proofs need; what follows shares it, which slowReadBound bounds.
 	if slow {
 		b.slowStarts(ctx, names, asked, lap)
 	}
@@ -3412,7 +3413,7 @@ func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) 
 // slowUnit how long after the restart was asked a unit's start is named as one that held it: a batch
 // takes about 550 ms (2026-12-18, ubuntu-01), and a unit's RestartSec holdoff 5 s. At most slowNamed
 // are named, the slowest first, since every unit ordered after a held one starts late with it; the
-// read is bounded by slowReadBound, as it decides nothing and the proofs after it share the deadline.
+// read is bounded by slowReadBound, as it decides nothing and every step after it shares the deadline.
 const (
 	slowBatch     = 2 * time.Second
 	slowUnit      = time.Second

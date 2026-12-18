@@ -77,6 +77,8 @@ type aGuest struct {
 	// a unit not named; batch is every unit a restart of more than one named, once one has run (#2293).
 	activeAt map[string]uint64
 	batch    []string
+	// first is the first such restart's units.
+	first []string
 	// activeShort answers that read one start short, as a systemd that left a unit out would.
 	activeShort bool
 }
@@ -86,6 +88,10 @@ type aGuest struct {
 func (g *aGuest) markBatch(units []string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+
+	if g.batch == nil {
+		g.first = slices.Clone(units)
+	}
 
 	g.batch = append(g.batch, units...)
 
@@ -4635,7 +4641,7 @@ func TestASlowBatchNamesTheUnitThatHeldIt(t *testing.T) {
 
 		parts := g.b.Parts()
 		named := slowNames(parts)
-		read := "systemctl show --property=ActiveEnterTimestampMonotonic --value " + strings.Join(g.batch[:2], " ")
+		read := "systemctl show --property=ActiveEnterTimestampMonotonic --value " + strings.Join(g.first, " ")
 
 		if !slow {
 			if slices.Contains(g.ran, read) || len(named) > 0 {
