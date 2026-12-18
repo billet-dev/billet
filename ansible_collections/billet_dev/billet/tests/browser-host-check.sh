@@ -46,10 +46,11 @@ installs=$(as_root mktemp -d /opt/billet-browser-check.XXXXXX)
 # another process may have taken since, and whether or not losetup lived to say
 # which number it attached. One that could not be listed or let go keeps its file,
 # and fails the run.
+ledger_made=""
 cleanup() {
 	status=$?
 	held=""
-	if as_root test -e "$installs/ledger.img"; then
+	if [ -n "$ledger_made" ]; then
 		if devs=$(as_root losetup --associated "$installs/ledger.img" --noheadings --output NAME); then
 			for dev in $devs; do
 				as_root losetup -d "$dev" || held=1
@@ -73,6 +74,7 @@ trap 'exit 1' INT TERM
 
 # THE STATE VOLUME THE MODULE ALWAYS NAMES, as a blank loop device of the run's own
 # (#2299): the dry runs inspect it and write nothing to it.
+ledger_made=1
 as_root truncate -s 64M "$installs/ledger.img"
 ledger=$(as_root losetup --find --show "$installs/ledger.img")
 
