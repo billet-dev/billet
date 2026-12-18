@@ -69,8 +69,8 @@ func (q *Queries) AbandonHomeRemovalHeld(ctx context.Context, arg AbandonHomeRem
 const attemptHomeRemoval = `-- name: AttemptHomeRemoval :execrows
 UPDATE home_removals
    SET attempted_until = CASE WHEN attempted_until > $1 THEN attempted_until ELSE $1 END
- WHERE id = $2 AND state = 'removing' AND phase = $3 AND target = $4 AND run = $5 AND run <> ''
-   AND attempted_until > $6
+ WHERE id = $2 AND state = 'removing' AND backend = 'efs' AND phase = $3 AND target = $4 AND target <> ''
+   AND run = $5 AND run <> '' AND attempted_until > $6
 `
 
 type AttemptHomeRemovalParams struct {
@@ -136,8 +136,8 @@ const claimHomeRemovalDeleting = `-- name: ClaimHomeRemovalDeleting :execrows
 UPDATE home_removals
    SET phase = 'deleting',
        attempted_until = CASE WHEN attempted_until > $1 THEN attempted_until ELSE $1 END
- WHERE id = $2 AND state = 'removing' AND phase IN ('emptied', 'deleting') AND target = $3 AND run = $4
-   AND run <> '' AND attempted_until > $5
+ WHERE id = $2 AND state = 'removing' AND backend = 'efs' AND phase IN ('emptied', 'deleting') AND target = $3
+   AND target <> '' AND run = $4 AND run <> '' AND attempted_until > $5
 `
 
 type ClaimHomeRemovalDeletingParams struct {

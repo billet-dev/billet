@@ -1536,6 +1536,19 @@ func TestAnAbandonsClaimCarriesNothingOut(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// AN EFS STEP OF A CEPHFS REMOVAL, by the run that holds it, moves nothing: those steps are an EFS removal's,
+	// bound to its access point.
+	for name, step := range map[string]func() error{
+		"delete": func() error { return a.ClaimHomeRemovalDeleting(ctx, r.ID, "", "run1", at.Add(2*time.Minute)) },
+		"step": func() error {
+			return a.AttemptHomeRemoval(ctx, r.ID, HomeRemovalDeleting, "", "run1", at.Add(2*time.Minute))
+		},
+	} {
+		if err := step(); !errors.Is(err, ErrHomeRemovalRefused) {
+			t.Errorf("an EFS %s of a CephFS removal answered %v; want it refused", name, err)
+		}
+	}
+
 	at = at.Add(3 * time.Minute)
 	abandon := AbandonRunPrefix + "x"
 
@@ -1553,7 +1566,27 @@ func TestAnAbandonsClaimCarriesNothingOut(t *testing.T) {
 		t.Errorf("an abandon's finish answered %v; want it refused", err)
 	}
 
-	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || !got.Open || got.Run != abandon {
-		t.Errorf("the removal reads %+v, %v; want it open, held by the abandon", got, err)
+	// NOR AN EFS RUN'S STEPS, which are an EFS removal's alone, bound to its access point.
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, "", abandon, at.Add(2*time.Minute)); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("an abandon's EFS delete step answered %v; want it refused", err)
+	}
+
+	if err := a.AttemptHomeRemoval(ctx, r.ID, HomeRemovalDeleting, "", abandon, at.Add(2*time.Minute)); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("an abandon's EFS step answered %v; want it refused", err)
+	}
+
+	got, _, err := a.HomeRemoval(ctx, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	held := got.AttemptedUntil
+
+	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || !got.Open || got.Run != abandon ||
+		got.AttemptedUntil != held {
+		t.Errorf("the removal reads %+v, %v; want it open, held by the abandon, its window %s untouched", got, err,
+			held)
 	}
 }

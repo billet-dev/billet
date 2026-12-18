@@ -104,8 +104,8 @@ SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, d
 -- yet passed, moves: a run that lost its claim sends nothing more.
 UPDATE home_removals
    SET attempted_until = CASE WHEN attempted_until > @attempted_until THEN attempted_until ELSE @attempted_until END
- WHERE id = @id AND state = 'removing' AND phase = @phase AND target = @target AND run = @run AND run <> ''
-   AND attempted_until > @now;
+ WHERE id = @id AND state = 'removing' AND backend = 'efs' AND phase = @phase AND target = @target AND target <> ''
+   AND run = @run AND run <> '' AND attempted_until > @now;
 
 -- name: MarkHomeRemovalEmptied :execrows
 -- Records that a node read an open removal's home back holding nothing, through its target, in run.
@@ -124,8 +124,8 @@ UPDATE home_removals
 UPDATE home_removals
    SET phase = 'deleting',
        attempted_until = CASE WHEN attempted_until > @attempted_until THEN attempted_until ELSE @attempted_until END
- WHERE id = @id AND state = 'removing' AND phase IN ('emptied', 'deleting') AND target = @target AND run = @run
-   AND run <> '' AND attempted_until > @now;
+ WHERE id = @id AND state = 'removing' AND backend = 'efs' AND phase IN ('emptied', 'deleting') AND target = @target
+   AND target <> '' AND run = @run AND run <> '' AND attempted_until > @now;
 
 -- name: ListOpenHomeRemovals :many
 -- Every removal not yet proved done, oldest first, at most row_limit: what an operator reads to see the

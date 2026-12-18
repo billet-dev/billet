@@ -877,6 +877,10 @@ func (a *Allocator) AttemptHomeRemoval(ctx context.Context, id, phase, target, r
 		return fmt.Errorf("%w: removal %s's phase %q is none this ledger writes", ErrHomeRemovalRefused, id, phase)
 	}
 
+	if err := refuseAbandonStep(id, run); err != nil {
+		return err
+	}
+
 	return a.homeRemovalStep(ctx, id, until, func(q state.WriteOps, now string) (int64, error) {
 		return q.AttemptHomeRemoval(ctx, ledgerdb.AttemptHomeRemovalParams{ID: id, Phase: phase, Target: target,
 			Run: run, AttemptedUntil: ts(until), Now: now})
@@ -887,6 +891,10 @@ func (a *Allocator) AttemptHomeRemoval(ctx context.Context, id, phase, target, r
 // other, the delete running until until, which an abandonment waits out (migration 167). Refused when
 // it moved meanwhile, or run no longer holds it with its window not yet passed.
 func (a *Allocator) ClaimHomeRemovalDeleting(ctx context.Context, id, target, run string, until time.Time) error {
+	if err := refuseAbandonStep(id, run); err != nil {
+		return err
+	}
+
 	return a.homeRemovalStep(ctx, id, until, func(q state.WriteOps, now string) (int64, error) {
 		return q.ClaimHomeRemovalDeleting(ctx, ledgerdb.ClaimHomeRemovalDeletingParams{ID: id, Target: target,
 			Run: run, AttemptedUntil: ts(until), Now: now})
@@ -897,15 +905,24 @@ func (a *Allocator) ClaimHomeRemovalDeleting(ctx context.Context, id, target, ru
 // id's subvolume, its window extended to until (#2274): only while run holds it, admitted or already deleting,
 // and its window not yet passed, so a run that lost its claim, or waited past it, asks nothing.
 func (a *Allocator) ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, run string, until time.Time) error {
-	// AN ABANDON'S CLAIM DELETES NOTHING: it holds a removal to give it up, never to carry it out.
-	if strings.HasPrefix(run, AbandonRunPrefix) {
-		return fmt.Errorf("%w: an abandon's claim of removal %s takes no step of it", ErrHomeRemovalRefused, id)
+	if err := refuseAbandonStep(id, run); err != nil {
+		return err
 	}
 
 	return a.homeRemovalStep(ctx, id, until, func(q state.WriteOps, now string) (int64, error) {
 		return q.ClaimCephFSHomeRemovalDeleting(ctx, ledgerdb.ClaimCephFSHomeRemovalDeletingParams{ID: id, Run: run,
 			AttemptedUntil: ts(until), Now: now})
 	})
+}
+
+// refuseAbandonStep refuses a step of removal id under an abandon's claim: it holds a removal to give it up,
+// never to carry it out, whatever backend's step is asked.
+func refuseAbandonStep(id, run string) error {
+	if strings.HasPrefix(run, AbandonRunPrefix) {
+		return fmt.Errorf("%w: an abandon's claim of removal %s takes no step of it", ErrHomeRemovalRefused, id)
+	}
+
+	return nil
 }
 
 // homeRemovalStep is a run's step: its time read once the write holds the ledger, so a run that waited

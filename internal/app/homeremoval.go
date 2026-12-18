@@ -221,6 +221,15 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 		runErr = sleep(ctx, wait)
 	}
 
+	// THE PLACE AGAIN AFTER ANY WAIT, before anything is asked of the cluster: a control plane that reaches another
+	// cluster now would ask it, where the removal's home is not.
+	if claimed && runErr == nil {
+		if where, err := homes.Where(claimCtx); err != nil || where != removal.Place {
+			runErr = fmt.Errorf("the home is reached at %q now, and its removal was admitted at %s, so the cluster "+
+				"was asked nothing: %w", where, removal.Place, err)
+		}
+	}
+
 	// THE RUN'S DEADLINE, TAKEN BEFORE ITS DELETE'S CLAIM, AND ITS WINDOW AFTER IT: every ask of the cluster runs
 	// inside the deadline, which ends before the window the claim records.
 	stepCtx, cancelStep := context.WithTimeout(ctx, removalStepBound)
@@ -279,8 +288,9 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 		if err := a.FinishHomeRemovalOfRun(record, removal.ID, "", run, by, done); err != nil {
 			runErr = fmt.Errorf("%w: %w", ErrHomeGoneUnrecorded, err)
 		}
-	case claimed && runErr != nil:
-		// THE REMOVAL STAYS OPEN, saying what could not be told, only while this run holds it.
+	case claimed && runErr != nil && !errors.Is(runErr, alloc.ErrHomeRemovalRefused):
+		// THE REMOVAL STAYS OPEN, saying what could not be told, only while this run holds it; a run refused, or
+		// overtaken, writes nothing over the record it no longer holds.
 		if noteErr := a.NoteHomeRemovalOfRun(record, removal.ID, run,
 			"the home's removal could not be proved: "+runErr.Error()); noteErr != nil &&
 			!errors.Is(noteErr, alloc.ErrHomeRemovalRefused) {
