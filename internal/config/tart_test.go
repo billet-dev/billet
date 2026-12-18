@@ -209,7 +209,7 @@ func TestATartStorageDirIsAnAbsoluteCleanPathThatIsNotTheRoot(t *testing.T) {
 	}
 
 	for dir, says := range map[string]string{
-		"Volumes/Builds/tart":    "not an absolute path",
+		"Volumes/Builds/tart":     "not an absolute path",
 		"/Volumes/Builds/../tart": "not written as its clean path",
 		"/Volumes/Builds/tart/":   "not written as its clean path",
 		"/":                       "is the root",
