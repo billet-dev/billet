@@ -1017,6 +1017,7 @@ run "a_gateway_of_its_own" {
       ]) &&
       aws_vpc_security_group_ingress_rule.gateway_control[0].referenced_security_group_id == "sg-0host" &&
       aws_vpc_security_group_ingress_rule.gateway_control[0].from_port == 7443 && aws_vpc_security_group_ingress_rule.gateway_control[0].to_port == 7443 &&
+      aws_vpc_security_group_ingress_rule.gateway_control[0].ip_protocol == "tcp" &&
     aws_vpc_security_group_ingress_rule.gateway_control[0].security_group_id == "sg-0gateway")
     error_message = "the gateway admits something besides the sessions on its port and the host on its control port"
   }
@@ -1025,10 +1026,11 @@ run "a_gateway_of_its_own" {
     condition = (toset(keys(aws_vpc_security_group_egress_rule.gateway_out_tcp)) == toset(["443", "80"]) &&
       alltrue([for k, r in aws_vpc_security_group_egress_rule.gateway_out_tcp :
       r.ip_protocol == "tcp" && r.from_port == tonumber(k) && r.to_port == tonumber(k) && r.cidr_ipv4 == "0.0.0.0/0" && r.security_group_id == "sg-0gateway"]) &&
-      length(aws_vpc_security_group_egress_rule.gateway_out_dns) == 4 &&
+      toset(keys(aws_vpc_security_group_egress_rule.gateway_out_dns)) == toset(["udp/1.1.1.1", "tcp/1.1.1.1", "udp/8.8.8.8", "tcp/8.8.8.8"]) &&
       alltrue([for k, r in aws_vpc_security_group_egress_rule.gateway_out_dns :
-      r.from_port == 53 && r.to_port == 53 && contains(["1.1.1.1/32", "8.8.8.8/32"], r.cidr_ipv4) && r.security_group_id == "sg-0gateway"]) &&
-      aws_vpc_security_group_egress_rule.gateway_out_ntp[0].from_port == 123 && aws_vpc_security_group_egress_rule.gateway_out_ntp[0].ip_protocol == "udp" &&
+      r.from_port == 53 && r.to_port == 53 && k == "${r.ip_protocol}/${trimsuffix(r.cidr_ipv4, "/32")}" && r.security_group_id == "sg-0gateway"]) &&
+      aws_vpc_security_group_egress_rule.gateway_out_ntp[0].from_port == 123 && aws_vpc_security_group_egress_rule.gateway_out_ntp[0].to_port == 123 &&
+      aws_vpc_security_group_egress_rule.gateway_out_ntp[0].ip_protocol == "udp" && aws_vpc_security_group_egress_rule.gateway_out_ntp[0].cidr_ipv4 == "0.0.0.0/0" &&
     aws_vpc_security_group_egress_rule.gateway_out_ntp[0].security_group_id == "sg-0gateway")
     error_message = "the gateway does not let out what the sites its sessions reach need"
   }
