@@ -30,7 +30,7 @@ func TestAnInventoryNamingAnotherNodesWorkspaceComputeIsRefused(t *testing.T) {
 	}
 
 	// THE WIRE'S RECONCILIATION AND THE IN-PROCESS ONE ARE ONE JUDGEMENT.
-	if _, err := a.Reconcile(ctx, "renamed", []string{c.ID}); !errors.Is(err, ErrChargedElsewhere) {
+	if _, err := a.Reconcile(ctx, "renamed", []string{c.ID}, a.InventoryMark()); !errors.Is(err, ErrChargedElsewhere) {
 		t.Fatalf("an in-process reconciliation naming another node's compute answered %v, want "+
 			"ErrChargedElsewhere", err)
 	}
@@ -78,7 +78,7 @@ func TestALostClaimIsNotAQuarantineLeftUnresolved(t *testing.T) {
 		t.Fatalf("RegisterNode: %v", err)
 	}
 
-	if _, err := a.ResolveQuarantineFor(ctx, "host-a", nil, epoch); err != nil {
+	if _, err := a.ResolveQuarantineFor(ctx, "host-a", nil, epoch, a.InventoryMark()); err != nil {
 		t.Fatalf("a resolution under the claim: %v", err)
 	}
 
@@ -92,7 +92,7 @@ func TestALostClaimIsNotAQuarantineLeftUnresolved(t *testing.T) {
 		t.Fatalf("make the inventory record unwritable: %v", err)
 	}
 
-	freed, err := a.ResolveQuarantineFor(ctx, "host-a", nil, epoch)
+	freed, err := a.ResolveQuarantineFor(ctx, "host-a", nil, epoch, a.InventoryMark())
 	if !errors.Is(err, ErrQuarantineUnresolved) || freed != 0 {
 		t.Fatalf("a resolution whose own transaction failed answered %d, %v; want ErrQuarantineUnresolved",
 			freed, err)
@@ -100,7 +100,7 @@ func TestALostClaimIsNotAQuarantineLeftUnresolved(t *testing.T) {
 
 	ledgertest.StageSuccessor(t, admin, "successor")
 
-	freed, err = a.ResolveQuarantineFor(ctx, "host-a", nil, epoch)
+	freed, err = a.ResolveQuarantineFor(ctx, "host-a", nil, epoch, a.InventoryMark())
 	if !errors.Is(err, state.ErrLeadershipLost) || errors.Is(err, ErrQuarantineUnresolved) || freed != 0 {
 		t.Fatalf("a resolution after the claim was lost answered %d, %v; want ErrLeadershipLost alone", freed, err)
 	}

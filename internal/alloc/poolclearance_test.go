@@ -21,7 +21,7 @@ func answerClearance(t *testing.T, a *Allocator, node string, empty bool) {
 func answerClearanceAt(t *testing.T, a *Allocator, node string, fence NodeFence, empty bool) {
 	t.Helper()
 	if empty {
-		if _, err := a.ResolveQuarantineFor(t.Context(), node, nil, fence.Epoch); err != nil {
+		if _, err := a.ResolveQuarantineFor(t.Context(), node, nil, fence.Epoch, a.InventoryMark()); err != nil {
 			t.Fatalf("record the empty inventory: %v", err)
 		}
 	}
@@ -436,11 +436,11 @@ func TestAnAnswerInFlightAcrossAContradictionResumesNothing(t *testing.T) {
 		Order: "pa", Node: node, Fence: fenceOf(t, a, node), Empty: true, AskedAt: now,
 		Generation: readOrder(t, a, "pa").ClearanceGeneration,
 	}
-	if _, err := a.Reconcile(ctx, node, []string{"some-instance"}); err != nil {
+	if _, err := a.Reconcile(ctx, node, []string{"some-instance"}, a.InventoryMark()); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(computeAbsenceGrace / 2)
-	if _, err := a.ResolveQuarantineFor(ctx, node, nil, asked.Fence.Epoch); err != nil {
+	if _, err := a.ResolveQuarantineFor(ctx, node, nil, asked.Fence.Epoch, a.InventoryMark()); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.RecordPoolClearance(ctx, asked); err != nil {

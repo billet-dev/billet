@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
@@ -25,14 +26,14 @@ type answeringLedger struct {
 	asked atomic.Int32
 }
 
-func (l *answeringLedger) Reconcile(ctx context.Context, node string, running []string) (int, error) {
+func (l *answeringLedger) Reconcile(ctx context.Context, node string, running []string, listedAfter time.Time) (int, error) {
 	l.asked.Add(1)
 
 	if l.down.Load() {
 		return 0, errUnanswered
 	}
 
-	return l.Allocator.Reconcile(ctx, node, running)
+	return l.Allocator.Reconcile(ctx, node, running, listedAfter)
 }
 
 // orphanOf launches a job on r and ends its lease, leaving its instance running: an

@@ -249,7 +249,7 @@ func TestInventoryAbsenceRecordsGuestAbsent(t *testing.T) {
 	now = now.Add(2 * quarantineGrace)
 
 	resolved, err := a.ResolveQuarantineFor(t.Context(), "epyc-1",
-		[]string{"some-other-lease"}, nodeEpoch(t, a))
+		[]string{"some-other-lease"}, nodeEpoch(t, a), a.InventoryMark())
 	if err != nil {
 		t.Fatalf("ResolveQuarantineFor: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestCorrectingAProvisionalInventoryVerdictKeepsTheDisruption(t *testing.T) 
 
 	now = now.Add(2 * quarantineGrace)
 
-	if _, err := a.ResolveQuarantineFor(t.Context(), "epyc-1", nil, nodeEpoch(t, a)); err != nil {
+	if _, err := a.ResolveQuarantineFor(t.Context(), "epyc-1", nil, nodeEpoch(t, a), a.InventoryMark()); err != nil {
 		t.Fatalf("ResolveQuarantineFor: %v", err)
 	}
 
@@ -499,7 +499,7 @@ func TestTheProvisionalInventoryMarkerIsNotReportedAsDetail(t *testing.T) {
 
 	now = now.Add(2 * quarantineGrace)
 
-	if _, err := a.ResolveQuarantineFor(t.Context(), "epyc-1", nil, nodeEpoch(t, a)); err != nil {
+	if _, err := a.ResolveQuarantineFor(t.Context(), "epyc-1", nil, nodeEpoch(t, a), a.InventoryMark()); err != nil {
 		t.Fatalf("ResolveQuarantineFor: %v", err)
 	}
 

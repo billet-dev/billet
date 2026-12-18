@@ -162,6 +162,10 @@ type Client struct {
 	// macOSLimit is the node's macOS limit as the last accepted registration's answer
 	// said it, and nil when its wire does not carry one; under regMu.
 	macOSLimit *int
+	// listedAfter is the newest marker the plane's answers gave this process
+	// (nodeapi.VersionInventoryDated, #1163), the moment on the plane's clock a list begun now
+	// is known to be taken after; zero where none was given. Under regMu.
+	listedAfter time.Time
 
 	// guestUnsent is set the first time a guest report is not sent because the
 	// negotiated wire does not carry one, so that is said once and not once a
@@ -1001,6 +1005,13 @@ func (c *Client) registerWith(ctx context.Context, at int, reg Registration, sen
 		c.macOSLimit = res.MacOSVMLimit
 	}
 
+	// A REGISTRATION'S MARKER REPLACES WHATEVER WAS HELD, even an older controller's later
+	// one: it is the plane this process now answers to that places it on its own clock.
+	c.listedAfter = time.Time{}
+	if t, ok := nodeapi.ParseListedAfter(res.ListedAfter); ok && res.Version >= nodeapi.VersionInventoryDated {
+		c.listedAfter = t
+	}
+
 	c.regMu.Unlock()
 
 	return nil
@@ -1286,6 +1297,12 @@ func (c *Client) PollHolding(ctx context.Context, holding []string) (nodeapi.Com
 
 	if status == http.StatusNoContent {
 		return nodeapi.Command{}, false, nil
+	}
+
+	// A SWEEP'S OWN MARKER, held as it arrives (#1163), before anything runs the sweep that
+	// reads it.
+	if cmd.Kind == nodeapi.CommandSweep {
+		c.holdListedAfter(cmd.ListedAfter)
 	}
 
 	return cmd, true, nil
@@ -1895,13 +1912,51 @@ func (c *Client) OpenWorkspaceComputeIDs(ctx context.Context, nodeName string) (
 
 // Reconcile tells the control plane what this host is running, so it can free
 // capacity held for compute that is gone.
-func (c *Client) Reconcile(ctx context.Context, nodeName string, running []string) (int, error) {
+//
+// listedAfter is the marker InventoryMark answered before the list was begun, sent from
+// nodeapi.VersionInventoryDated, the one version whose plane's strict decoder takes it (#1163).
+func (c *Client) Reconcile(ctx context.Context, nodeName string, running []string, listedAfter time.Time,
+) (int, error) {
 	var res nodeapi.ReconcileResponse
 
-	err := c.do(ctx, http.MethodPost, "/v1/nodes/"+url.PathEscape(nodeName)+"/reconcile",
-		nodeapi.ReconcileRequest{Instances: running}, &res)
+	req := nodeapi.ReconcileRequest{Instances: running}
+	if c.WireVersion() >= nodeapi.VersionInventoryDated && !listedAfter.IsZero() {
+		req.ListedAfter = nodeapi.FormatListedAfter(listedAfter)
+	}
+
+	err := c.do(ctx, http.MethodPost, "/v1/nodes/"+url.PathEscape(nodeName)+"/reconcile", req, &res)
+
+	if err == nil {
+		c.holdListedAfter(res.ListedAfter)
+	}
 
 	return res.Freed, err
+}
+
+// holdListedAfter holds a marker the plane gave where it is newer than the one held (#1163); one
+// it cannot read changes nothing.
+func (c *Client) holdListedAfter(marker string) {
+	t, ok := nodeapi.ParseListedAfter(marker)
+	if !ok {
+		return
+	}
+
+	c.regMu.Lock()
+	defer c.regMu.Unlock()
+
+	if t.After(c.listedAfter) {
+		c.listedAfter = t
+	}
+}
+
+// InventoryMark is the newest marker the plane gave this process (#1163): read before a list
+// is begun, so the list is known to be taken after it, and handed back with that list to
+// Reconcile. Zero where the plane gave none, which dates nothing.
+func (c *Client) InventoryMark() time.Time {
+	c.regMu.Lock()
+	defer c.regMu.Unlock()
+
+	return c.listedAfter
 }
 
 func (c *Client) launched(ctx context.Context, nodeName string) (nodeapi.LaunchedResponse, error) {

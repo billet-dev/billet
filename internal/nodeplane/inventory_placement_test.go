@@ -38,12 +38,15 @@ func (r placementRegistrar) Lease(ctx context.Context, id string) (*alloc.Lease,
 	return r.lease, r.err
 }
 
-func (r placementRegistrar) ResolveQuarantineFor(ctx context.Context, node string, ids []string, epoch int64) (int, error) {
+func (r placementRegistrar) ResolveQuarantineFor(ctx context.Context, node string, ids []string, epoch int64, _ time.Time) (int, error) {
 	if r.resolve != nil {
 		return r.resolve(ctx, node, ids, epoch)
 	}
 	return 0, nil
 }
+
+// InventoryMark is the wall clock, as the ledger's is outside a test (#1163).
+func (placementRegistrar) InventoryMark() time.Time { return time.Now() }
 
 func TestInProcessRegistrationChecksInventoryPlacement(t *testing.T) {
 	t.Parallel()
@@ -159,7 +162,7 @@ func TestInventoryPlacementReadsLeaveThePlaneAvailableAndRecheckIncarnation(t *t
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				_, reconcileErr := p.ReconcileInventory(ctx, "n1", tc.incarnation, []string{"l1"})
+				_, reconcileErr := p.ReconcileInventory(ctx, "n1", tc.incarnation, []string{"l1"}, nodeapi.FormatListedAfter(p.now()))
 				done <- reconcileErr
 			}()
 			select {

@@ -69,7 +69,11 @@ type BarrierStore interface {
 	// ResolveQuarantineFor is reused rather than reimplemented: a barrier's
 	// inventory is a real inventory, and feeding it through the one path that
 	// already fences one frees quarantined capacity while the drain waits.
-	ResolveQuarantineFor(ctx context.Context, node string, running []string, epoch int64) (int, error)
+	ResolveQuarantineFor(ctx context.Context, node string, running []string, epoch int64,
+		listed time.Time) (int, error)
+	// InventoryMark is now on the clock ResolveQuarantineFor judges a list's date against, the
+	// ledger's, which dates a barrier's ask (#1163).
+	InventoryMark() time.Time
 	// PoolClearanceTargets lists the nodes pool releases wait on (ADR-030): each out of
 	// placement, its release asked for, and nothing in the ledger holding it.
 	PoolClearanceTargets(ctx context.Context) ([]alloc.PoolClearanceTarget, error)
@@ -663,6 +667,10 @@ func (p *Plane) inventoryOf(ctx context.Context, n *node, barrierID string) (all
 		return alloc.NodeFence{}, listedNoAnswer, false
 	}
 
+	// THE LIST IS TAKEN AFTER THIS ASK, at every version: a node lists only once the
+	// command reaches it, so the moment it is asked dates what its answer omits (#1163).
+	asked := p.barriers.InventoryMark()
+
 	pend := &pending{
 		cmd: nodeapi.Command{
 			ID: id, Kind: nodeapi.CommandInventory, BarrierID: barrierID,
@@ -708,7 +716,7 @@ func (p *Plane) inventoryOf(ctx context.Context, n *node, barrierID string) (all
 		// and reusing it means a drain actively converges the quarantined leases it
 		// is otherwise waiting on rather than merely watching them.
 		if freed, err := p.barriers.ResolveQuarantineFor(
-			ctx, n.name, res.Instances, fence.Epoch); err != nil {
+			ctx, n.name, res.Instances, fence.Epoch, asked); err != nil {
 			if ctx.Err() == nil {
 				p.log.Warn("could not reconcile quarantined capacity from a barrier inventory",
 					"node", n.name, "error", err)

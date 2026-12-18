@@ -1814,13 +1814,13 @@ func TestReconcileRefusesAnInventoryFromASupersededProcess(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 
-	if _, err := p.ReconcileInventory(t.Context(), "n1", "first", nil); err == nil {
+	if _, err := p.ReconcileInventory(t.Context(), "n1", "first", nil, nodeapi.FormatListedAfter(p.now())); err == nil {
 		t.Fatal("an inventory from a process the plane has already replaced was accepted; " +
 			"it can free capacity the current one is using")
 	}
 
 	// And the current process is still able to report.
-	if _, err := p.ReconcileInventory(t.Context(), "n1", current, nil); err != nil {
+	if _, err := p.ReconcileInventory(t.Context(), "n1", current, nil, nodeapi.FormatListedAfter(p.now())); err != nil {
 		t.Errorf("the current process could not report its inventory: %v", err)
 	}
 }
@@ -1839,7 +1839,7 @@ func TestReconcileMarksTheReportingIncarnationInventoryKnown(t *testing.T) {
 	if p.reconciledNode("n1") {
 		t.Fatal("a node that has not reported inventory was marked reconciled")
 	}
-	if _, err := p.ReconcileInventory(t.Context(), "n1", incarnation, nil); err != nil {
+	if _, err := p.ReconcileInventory(t.Context(), "n1", incarnation, nil, nodeapi.FormatListedAfter(p.now())); err != nil {
 		t.Fatalf("reconcile inventory: %v", err)
 	}
 	if !p.reconciledNode("n1") {
@@ -1874,10 +1874,13 @@ func (countingRegistrar) ForgetEveryNode(context.Context) error { return nil }
 func (countingRegistrar) BumpDispatch(context.Context, string) (int64, error) { return 0, nil }
 
 func (countingRegistrar) ResolveQuarantineFor(
-	context.Context, string, []string, int64,
+	context.Context, string, []string, int64, time.Time,
 ) (int, error) {
 	return 0, nil
 }
+
+// InventoryMark is the wall clock, as the ledger's is outside a test (#1163).
+func (countingRegistrar) InventoryMark() time.Time { return time.Now() }
 
 func (countingRegistrar) SettleCompletionOnTerminalLease(
 	context.Context, string, int64, alloc.Phase,

@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 131
+	Version = 132
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1664,7 +1664,43 @@ const (
 	// such a node is upgraded after its plane; one that runs none omits it. MinVersion does not
 	// move.
 	VersionWorkspaceVolumeBytes = 131
+
+	// VersionInventoryDated is the version from which an inventory is dated on the plane's
+	// clock, by a cause, never by when it arrived (#1163): a registration's and every
+	// reconciliation's answer carries the plane's time as a marker (ListedAfter), and a
+	// reconciliation carries back the newest marker its process held before it began the list.
+	// A list is taken after the moment its marker names, so the plane judges what it omits as
+	// absent from then, which is never later than it was taken: a marker can only make a date
+	// early, which delays a release, never late, which would sell a running machine's slot.
+	//
+	// REFUSED BELOW IT, AS UNDATED: a process at it that sends no marker the plane can read, or
+	// one later than the plane's own clock, frees nothing from absence; a registration's own list,
+	// taken before any marker of its registration, frees nothing either. Below it the plane dates
+	// a list by its arrival, as it always did. The plane's strict decoder refuses the request's
+	// field below it, so a node sends it only at it. MinVersion does not move.
+	VersionInventoryDated = 132
 )
+
+// FormatListedAfter is a plane's time as an inventory's marker (VersionInventoryDated): UTC,
+// to the nanosecond.
+func FormatListedAfter(t time.Time) string {
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+// ParseListedAfter reads a marker FormatListedAfter wrote, and answers false for anything else,
+// an empty one included: a marker that cannot be read dates nothing.
+func ParseListedAfter(s string) (time.Time, bool) {
+	if s == "" {
+		return time.Time{}, false
+	}
+
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil || t.IsZero() {
+		return time.Time{}, false
+	}
+
+	return t.UTC(), true
+}
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,
 // the snapshot its node publishes it under, and the evidence its builder recorded, which the node
@@ -2047,6 +2083,10 @@ type RegisterResponse struct {
 	// the node says, at its next registration, whether it holds (RegisterRequest.Images,
 	// #1544). Absent at that version is a catalogue naming none.
 	GuestImages []string `json:"guest_images,omitempty"`
+	// ListedAfter is the plane's time as it answered, from VersionInventoryDated: the marker
+	// the node's next reconciliation carries back if it is the newest the process holds when it
+	// begins its list.
+	ListedAfter string `json:"listed_after,omitempty"`
 }
 
 // HeaderIncarnation carries the node process's identity on every request.
@@ -2117,6 +2157,11 @@ type Command struct {
 	// association legible on the wire and lets the recording transaction refuse a
 	// result for a barrier a waiter has since replaced.
 	BarrierID string `json:"barrier_id,omitempty"`
+	// ListedAfter is, on a sweep, the plane's time as it queued the command (#1163): the node
+	// lists only once the command reaches it, so its list is known to be taken after it, and the
+	// node holds it as its marker (ReconcileRequest.ListedAfter) when it is newer than the one it
+	// holds. An older node ignores it.
+	ListedAfter string `json:"listed_after,omitempty"`
 	// RequestID is what a destroy names. Destroy is by request rather than by
 	// lease because it must work for compute whose lease is already gone.
 	RequestID int64 `json:"request_id,omitempty"`
