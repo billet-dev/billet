@@ -230,7 +230,8 @@ func proveGatewayRefusals(ctx context.Context, control *browsergateway.Control, 
 	}
 
 	if len(open) > 0 {
-		proof.RefusalsErr = errors.Join(publicErr, fmt.Errorf("the gateway is not held from %s", strings.Join(open, ", ")))
+		proof.RefusalsErr = errors.Join(publicErr, fmt.Errorf("the gateway is not held from %s%s", strings.Join(open, ", "),
+			hostAddressRemedy(refusals)))
 
 		return
 	}
@@ -290,7 +291,8 @@ func proveRemoteGatewayRefusals(ctx context.Context, control *browsergateway.Rem
 
 	switch {
 	case len(open) > 0:
-		proof.RefusalsErr = fmt.Errorf("the gateway is not held from %s", strings.Join(open, ", "))
+		proof.RefusalsErr = fmt.Errorf("the gateway is not held from %s%s", strings.Join(open, ", "),
+			hostAddressRemedy(refusals))
 	case len(missing) > 0:
 		proof.RefusalsErr = fmt.Errorf("the gateway did not prove %s", strings.Join(missing, ", "))
 	case !own:
@@ -328,4 +330,19 @@ func proveAMD64Billet(path string) error {
 	}
 
 	return nil
+}
+
+// hostAddressRemedy is what a refusals check that found one of its gateway host's own or public
+// addresses open adds (#2286): only the gateway's unit's IPAddressDeny holds those, never its file's
+// deny, and the packaged unit cannot name them. Nothing for any other open refusal.
+func hostAddressRemedy(refusals []browsergateway.Refusal) string {
+	for _, r := range refusals {
+		if !r.Held() && (strings.HasPrefix(r.What, gatewayOwnAddressRefusal) || strings.HasPrefix(r.What, gatewayPublicRefusal)) {
+			return ": deny the gateway's unit its host's addresses with a drop-in on that host, `IPAddressDeny=` " +
+				"naming its private address and its Elastic IP, each /32 (docs/deploying/browser-gateway.md); the " +
+				"host role renders it from billet_gateway_host_addresses, and gateway.yaml's deny does not reach it"
+		}
+	}
+
+	return ""
 }
