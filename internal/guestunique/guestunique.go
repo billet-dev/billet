@@ -158,9 +158,12 @@ type Barrier struct {
 	running func(ctx context.Context) ([]string, error)
 	// kill sends SIGKILL to pid if same still says it is the process found, which the
 	// guest checks with the process pinned so a reused pid is never signalled.
-	kill   func(pid int, same func() bool) error
-	sleep  func(time.Duration)
-	logger *slog.Logger
+	kill  func(pid int, same func() bool) error
+	sleep func(time.Duration)
+	// monotonic is this guest's CLOCK_MONOTONIC, the clock systemd stamps a unit's start on, which a
+	// slow batch's units are judged against (#2293); nil reads none.
+	monotonic func() (time.Duration, error)
+	logger    *slog.Logger
 }
 
 // run runs a command the barrier needs, refusing unless it succeeds.
@@ -626,6 +629,13 @@ func (b *Barrier) part(step, name string, lap *time.Time) {
 	b.stepsMu.Unlock()
 
 	*lap = now
+}
+
+// partTook records a part of step that took took, measured by its caller rather than from a lap.
+func (b *Barrier) partTook(step, name string, took time.Duration) {
+	b.stepsMu.Lock()
+	b.parts = append(b.parts, guesthold.PartTime{Step: step, Name: name, Took: took})
+	b.stepsMu.Unlock()
 }
 
 // resetSteps forgets what an earlier Prove timed, its parts among it.
@@ -3358,12 +3368,26 @@ func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) 
 		names[i] = filepath.Base(p)
 	}
 
+	// WHEN IT WAS ASKED, on systemd's own clock, so a slow batch's units can be judged by their starts.
+	asked, askedRead := time.Duration(0), false
+	if b.monotonic != nil {
+		if at, err := b.monotonic(); err == nil {
+			asked, askedRead = at, true
+		}
+	}
+
+	begun := time.Now()
+
 	bound := time.Duration(len(names)) * commandBound
 	if _, err := b.output(ctx, bound, "systemctl", append([]string{"restart"}, names...)...); err != nil {
 		return checked("restart", "", fmt.Errorf("restart %s: %w", strings.Join(names, " "), err))
 	}
 
 	b.part("restart", "batch-restart", lap)
+
+	if askedRead && b.since(begun) >= slowBatch {
+		b.slowStarts(ctx, names, asked, lap)
+	}
 
 	for _, name := range names {
 		if err := b.run(ctx, "systemctl", "is-active", "--quiet", name); err != nil {
@@ -3374,6 +3398,47 @@ func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) 
 	b.part("restart", "batch-prove", lap)
 
 	return nil
+}
+
+// slowBatch is how long a batch's restart takes before its units' own starts are read (#2293), and
+// slowUnit how long after the restart was asked a unit's start is named as one that held it: a batch
+// takes about 550 ms (2026-12-18, ubuntu-01), and a unit's RestartSec holdoff 5 s.
+const (
+	slowBatch = 2 * time.Second
+	slowUnit  = time.Second
+)
+
+// slowStarts names, as parts of the restart step, each unit of a slow batch that became active
+// slowUnit or more after its restart was asked, on systemd's own clock (ActiveEnterTimestampMonotonic
+// against asked): the unit a holdoff held the whole call for, which the batch's one part cannot name.
+// Its read is a part of its own, batch-slow-read, and decides nothing.
+func (b *Barrier) slowStarts(ctx context.Context, names []string, asked time.Duration, lap *time.Time) {
+	shown, err := b.output(ctx, commandBound, "systemctl",
+		append([]string{"show", "--property=ActiveEnterTimestampMonotonic", "--value"}, names...)...)
+	if values := strings.Fields(shown); err == nil && len(values) == len(names) {
+		for i, value := range values {
+			usec, perr := strconv.ParseUint(value, 10, 64)
+			if perr != nil || usec == 0 {
+				continue
+			}
+
+			if took := time.Duration(usec)*time.Microsecond - asked; took >= slowUnit {
+				b.partTook("restart", slowPart(names[i]), took)
+			}
+		}
+	}
+
+	b.part("restart", "batch-slow-read", lap)
+}
+
+// slowPart is a slow unit's part name, within the hold's grammar for one (64 characters).
+func slowPart(name string) string {
+	part := "slow:" + name
+	if len(part) > 64 {
+		part = part[:64]
+	}
+
+	return part
 }
 
 // dockerdNeeded says whether a unit of rest other than the engine's own requires dockerd active

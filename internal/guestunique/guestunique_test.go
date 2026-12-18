@@ -73,6 +73,21 @@ type aGuest struct {
 	unnoticed   map[string]int
 	never       map[string]bool
 	restartedAs map[string]string
+	// activeAt is each unit's ActiveEnterTimestampMonotonic as systemd shows it, in microseconds, 0 for
+	// a unit not named; batchRestarted is whether a restart of more than one unit has run (#2293).
+	activeAt       map[string]uint64
+	batchRestarted bool
+}
+
+// markBatch records that a restart of more than one unit ran, and answers false, so the restart
+// itself is answered as it always is.
+func (g *aGuest) markBatch() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.batchRestarted = true
+
+	return false
 }
 
 // stat is a process's /proc stat with the start given, its name holding the ')' and
@@ -489,11 +504,24 @@ func (g *aGuest) output(_ context.Context, bound time.Duration, name string, arg
 		}
 
 		return strings.Join(values, "\n\n") + "\n", nil
+	case name == "systemctl" && len(args) > 3 && args[0] == "show" &&
+		args[1] == "--property=ActiveEnterTimestampMonotonic" && args[2] == "--value":
+		g.mu.Lock()
+		defer g.mu.Unlock()
+
+		values := make([]string, 0, len(args)-3)
+		for _, unit := range args[3:] {
+			values = append(values, strconv.FormatUint(g.activeAt[unit], 10))
+		}
+
+		return strings.Join(values, "\n\n") + "\n", nil
 	case name == "systemctl" && args[0] == "show" && args[1] == "--property=InactiveExitTimestampMonotonic":
 		g.mu.Lock()
 		defer g.mu.Unlock()
 
 		return strconv.FormatUint(g.startedAt[args[3]], 10) + "\n", nil
+	case name == "systemctl" && args[0] == "restart" && len(args) > 2 && g.markBatch():
+		return "", nil
 	case name == "systemctl" && args[0] == "restart":
 		// EVERY UNIT A RESTART NAMES IS KILLED WHOLE BEFORE IT STARTS AGAIN, where it holds anything.
 		for _, unit := range args[1:] {
@@ -4538,5 +4566,61 @@ func TestAUnitRestartedAloneWithNoCgroupIsNotWaitedFor(t *testing.T) {
 	// ONCE, AT ITS PLACE, to tell whether anything started it since the quiesce (#1063); never waited for.
 	if asked := asksBefore(t, g.ran, "cron.service"); asked != 1 {
 		t.Errorf("cron, with no cgroup, was asked its main process %d times before its restart, want once", asked)
+	}
+}
+
+// A SLOW BATCH NAMES THE UNIT THAT HELD IT (#2293): a batch's restart is one call, so a unit's
+// RestartSec holdoff holds it whole and its one part cannot say whose. One that took slowBatch or
+// longer reads each unit's start on systemd's clock against the moment it was asked, and names as a
+// part each that became active slowUnit or more after, alone; a batch that was quick reads nothing.
+func TestASlowBatchNamesTheUnitThatHeldIt(t *testing.T) {
+	t.Parallel()
+
+	const asked = 10 * time.Second
+
+	for name, slow := range map[string]bool{"a slow batch": true, "a quick batch": false} {
+		g := newGuest(t)
+		g.b.monotonic = func() (time.Duration, error) { return asked, nil }
+		g.activeAt = map[string]uint64{
+			"rsyslog.service":          uint64((asked + 5100*time.Millisecond) / time.Microsecond),
+			"systemd-journald.service": uint64((asked + 300*time.Millisecond) / time.Microsecond),
+		}
+
+		// THE BATCH'S CALL TAKES slowBatch OR MORE ONCE IT HAS RUN, where the case is the slow one.
+		since := g.b.since
+		g.b.since = func(t0 time.Time) time.Duration {
+			g.mu.Lock()
+			restarted := g.batchRestarted
+			g.mu.Unlock()
+
+			if slow && restarted {
+				return slowBatch
+			}
+
+			return since(t0)
+		}
+
+		if refusal := g.prove(t); refusal != "" {
+			t.Fatalf("%s: Prove refused %q", name, refusal)
+		}
+
+		var named []string
+
+		for _, p := range g.b.Parts() {
+			if strings.HasPrefix(p.Name, "slow:") {
+				named = append(named, fmt.Sprintf("%s=%dms", p.Name, p.Took.Milliseconds()))
+			}
+		}
+
+		read := slices.ContainsFunc(g.ran, func(line string) bool {
+			return strings.HasPrefix(line, "systemctl show --property=ActiveEnterTimestampMonotonic ")
+		})
+
+		switch {
+		case slow && (!read || !slices.Equal(named, []string{"slow:rsyslog.service=5100ms"})):
+			t.Errorf("%s read its units' starts %v and named %v; want rsyslog alone, at 5100 ms", name, read, named)
+		case !slow && (read || len(named) > 0):
+			t.Errorf("%s read its units' starts %v and named %v; want nothing read or named", name, read, named)
+		}
 	}
 }
