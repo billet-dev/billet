@@ -31,8 +31,9 @@ type homeRemoverClient interface {
 	RemovalAvailable(ctx context.Context) error
 	// Incarnation is the owner's home's incarnation, or "" on proof it is absent (#2278).
 	Incarnation(ctx context.Context, owner agentauth.Owner) (string, error)
-	// Remove removes the owner's home only while it is incarnation (ceph.Homes.Remove).
-	Remove(ctx context.Context, owner agentauth.Owner, incarnation string) error
+	// Remove removes the owner's home only while it is incarnation, asking ready last (ceph.Homes.Remove).
+	Remove(ctx context.Context, owner agentauth.Owner, incarnation string,
+		ready func(context.Context) (context.Context, context.CancelFunc, error)) error
 	// Where is the cluster, volume and group a home is reached at, which a removal is
 	// admitted and proved at.
 	Where(ctx context.Context) (string, error)
@@ -362,29 +363,37 @@ func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal allo
 		return err
 	}
 
-	if err := stillHeld(askCtx); err != nil {
-		return err
-	}
+	// READY IS ASKED BY THE CLUSTER'S CLIENT AFTER IT HAS READ THE HOME AND BEFORE ITS REMOVAL IS SENT, so what can
+	// lapse while the cluster is read (the run's claim, the wall clock's time) is checked after every answer and
+	// before the one command that destroys.
+	ready := func(ctx context.Context) (context.Context, context.CancelFunc, error) {
+		if err := stillHeld(ctx); err != nil {
+			return nil, nil, err
+		}
 
-	// THE WALL CLOCK READ AGAIN, which a suspended host's monotonic clock does not follow, and what it leaves
-	// anchored, as the first allowance is, to the instant it was read: the ask is held to the less of the two
-	// deadlines, so a host that slept part of its window asks under no more than the wall clock leaves.
-	remeasured := time.Now()
-	wallLeft := stop.Round(0).Sub(now().Round(0))
+		// THE WALL CLOCK READ AGAIN, which a suspended host's monotonic clock does not follow, and what it leaves
+		// anchored, as the first allowance is, to the instant it was read: the removal is held to the less of the
+		// two deadlines, so a host that slept part of its window asks under no more than the wall clock leaves.
+		remeasured := time.Now()
+		wallLeft := stop.Round(0).Sub(now().Round(0))
 
-	askCtx, cancelLeft := context.WithDeadline(askCtx, remeasured.Add(wallLeft))
-	defer cancelLeft()
+		rmCtx, cancelLeft := context.WithDeadline(ctx, remeasured.Add(wallLeft))
 
-	// ITS DEADLINE READ HERE, never only its cancellation, which a timer delivers when it runs: a run that
-	// stalled past its deadline before this reads it passed.
-	if d, ok := askCtx.Deadline(); askCtx.Err() != nil || !ok || time.Until(d) <= 0 || wallLeft <= 0 {
-		return fmt.Errorf("the run's claim of removal %s ran out before the cluster was asked, so it was asked "+
-			"nothing; run the command again", removal.ID)
+		// ITS DEADLINE READ HERE, never only its cancellation, which a timer delivers when it runs: a run that
+		// stalled past its deadline before this reads it passed.
+		if d, ok := rmCtx.Deadline(); rmCtx.Err() != nil || !ok || time.Until(d) <= 0 || wallLeft <= 0 {
+			cancelLeft()
+
+			return nil, nil, fmt.Errorf("the run's claim of removal %s ran out before the cluster was asked to "+
+				"remove it, so it was asked nothing; run the command again", removal.ID)
+		}
+
+		return rmCtx, cancelLeft, nil
 	}
 
 	// ONLY THE INCARNATION IT WAS ADMITTED FOR: another, or a home there for a removal bound to none, is not the
 	// home it was asked for, and is refused for an operator to abandon.
-	if err := homes.Remove(askCtx, agentauth.Owner{Org: org, User: user}, removal.Target); err != nil {
+	if err := homes.Remove(askCtx, agentauth.Owner{Org: org, User: user}, removal.Target, ready); err != nil {
 		if errors.Is(err, ceph.ErrHomeGivenSince) || errors.Is(err, ceph.ErrRemovalUnbound) {
 			return fmt.Errorf("%w; abandon it (billet workspaces homes abandon %s --by NAME) and ask for the home's "+
 				"removal again", err, removal.ID)

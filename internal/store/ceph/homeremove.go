@@ -1,10 +1,12 @@
 package ceph
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"strings"
 
@@ -94,17 +96,15 @@ func (h *Homes) incarnation(ctx context.Context, name string) (string, error) {
 
 	// ITS PATH ALONE, read strictly: a removal is held to the incarnation it names, never to what else a home's
 	// info says, which a start converges.
-	var info struct {
-		Path string `json:"path"`
-	}
-	if err := json.Unmarshal(out, &info); err != nil {
-		return "", fmt.Errorf("ceph: the home %s's info is not what `fs subvolume info` prints", name)
+	at, err := infoPath(out)
+	if err != nil {
+		return "", fmt.Errorf("ceph: the home %s's info is not what `fs subvolume info` prints: %w", name, err)
 	}
 
 	prefix := "/volumes/" + h.cfg.Group + "/" + name + "/"
-	incarnation, under := strings.CutPrefix(info.Path, prefix)
+	incarnation, under := strings.CutPrefix(at, prefix)
 
-	if !under || path.Clean(info.Path) != info.Path || !config.CephFSIncarnationValid(incarnation) {
+	if !under || path.Clean(at) != at || !config.CephFSIncarnationValid(incarnation) {
 		return "", fmt.Errorf("ceph: the home %s's path is not its group's, its name's and one incarnation's", name)
 	}
 
@@ -122,10 +122,17 @@ func (h *Homes) incarnation(ctx context.Context, name string) (string, error) {
 // before it makes the home, and none is recorded while a removal is open (alloc.RecordComputeHome), nor a
 // removal admitted while one is owed. `rm` itself names no incarnation.
 //
+// READY IS ASKED LAST, after the incarnation is read and before `rm` is sent, and `rm` and its proof run under the
+// context it answers: a caller whose right to remove can lapse while the cluster is read (a run's claim, a host
+// that slept) checks it there, after every answer and before the one command that destroys, and nothing is asked
+// when it refuses.
+//
 // A KEY STILL AUTHORIZED IS THE CALLER'S TO REFUSE (alloc.BeginHomeRemoval refuses while any
 // is owed): `rm` succeeds beside one and leaves its entity, which Revoke can no longer remove,
 // since the subvolume it would deauthorize is gone (measured on 20.2.3, 2026-12-13).
-func (h *Homes) Remove(ctx context.Context, owner agentauth.Owner, incarnation string) error {
+func (h *Homes) Remove(ctx context.Context, owner agentauth.Owner, incarnation string,
+	ready func(context.Context) (context.Context, context.CancelFunc, error),
+) error {
 	if err := owner.Validate(); err != nil {
 		return err
 	}
@@ -149,6 +156,12 @@ func (h *Homes) Remove(ctx context.Context, owner agentauth.Owner, incarnation s
 		return fmt.Errorf("%w: the home %s is %s now", ErrHomeGivenSince, name, found)
 	}
 
+	ctx, done, err := ready(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+
 	_, err = h.cmd(ctx, "fs", "subvolume", "rm", h.cfg.FS, name, "--group_name", h.cfg.Group)
 
 	switch {
@@ -167,4 +180,68 @@ func (h *Homes) Remove(ctx context.Context, owner agentauth.Owner, incarnation s
 	}
 
 	return nil
+}
+
+// infoPath is the one path an `fs subvolume info` answer names: one JSON object whose members include exactly one
+// spelled `path`, a string, and no other spelling of it, with nothing after the object. Go's decoder takes the last
+// of two members of one name and matches names without regard to case, so an answer naming two paths would be
+// read as either; this reads it as neither.
+func infoPath(out []byte) (string, error) {
+	dec := json.NewDecoder(bytes.NewReader(out))
+
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return "", errors.New("it is not one JSON object")
+	}
+
+	var (
+		at    string
+		found bool
+	)
+
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return "", errors.New("a member's name could not be read")
+		}
+
+		key, ok := tok.(string)
+		if !ok {
+			return "", errors.New("a member's name is not a string")
+		}
+
+		switch {
+		case key == "path" && found:
+			return "", errors.New("it names its path twice")
+		case key == "path":
+			value, err := dec.Token()
+			if err != nil {
+				return "", errors.New("its path could not be read")
+			}
+
+			if at, found = value.(string); !found {
+				return "", errors.New("its path is not a string")
+			}
+		case strings.EqualFold(key, "path"):
+			return "", fmt.Errorf("it names a member %q beside its path", key)
+		default:
+			var skip json.RawMessage
+			if err := dec.Decode(&skip); err != nil {
+				return "", errors.New("a member's value could not be read")
+			}
+		}
+	}
+
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return "", errors.New("its object does not end")
+	}
+
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return "", errors.New("something follows its object")
+	}
+
+	if !found {
+		return "", errors.New("it names no path")
+	}
+
+	return at, nil
 }

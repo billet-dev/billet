@@ -67,20 +67,38 @@ func ownerHomeTarget(cfg *config.Config) homeTargetOf {
 			}
 			defer homes.Close()
 
-			place, err := homes.Where(ctx)
-			if err != nil {
-				return "", "", "", "", err
-			}
-
-			// THE HOME THERE NOW, by its incarnation (#2278), so the request is bound to it and never carried out
-			// against one made again under its name.
-			incarnation, err := homes.Incarnation(ctx, owner)
+			place, incarnation, err := cephFSOwnerTarget(ctx, homes, owner)
 
 			return config.HomesCephFS, place, "", incarnation, err
 		}
 	default:
 		return nil
 	}
+}
+
+// cephFSHomeReader is what an owner's CephFS request reads of the cluster: CephFSHomes, or a test's.
+type cephFSHomeReader interface {
+	Where(ctx context.Context) (string, error)
+	Incarnation(ctx context.Context, owner agentauth.Owner) (string, error)
+}
+
+// cephFSOwnerTarget is where owner's CephFS home is: the place the cluster is reached at, and the home there now by
+// its incarnation (#2278), "" on proof it is absent, so the request is bound to it and never carried out against
+// one made again under its name. Anything that could not be read is could-not-tell.
+func cephFSOwnerTarget(ctx context.Context, homes cephFSHomeReader, owner agentauth.Owner) (string, string,
+	error,
+) {
+	place, err := homes.Where(ctx)
+	if err != nil {
+		return "", "", err
+	}
+
+	incarnation, err := homes.Incarnation(ctx, owner)
+	if err != nil {
+		return "", "", err
+	}
+
+	return place, incarnation, nil
 }
 
 var (
@@ -136,6 +154,9 @@ func (e *edgeWorkspaces) RequestHomeRemoval(ctx context.Context, owner api.Works
 	switch {
 	case errors.Is(err, alloc.ErrNoAccessPointRecorded):
 		return api.HomeRemovalRecord{}, refuseNoAccessPoint
+	case errors.Is(err, alloc.ErrHomeReadStale):
+		// COULD-NOT-TELL WHAT IS THERE NOW, never a refusal, nor a claim the owner has no home.
+		return api.HomeRemovalRecord{}, refuseHomeUnread
 	case errors.Is(err, alloc.ErrHomeAlreadyRemoved):
 		// IN WORDS OF ITS OWN, never the access point the ledger names.
 		return api.HomeRemovalRecord{}, refuseHomeRemovedAlready

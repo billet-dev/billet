@@ -79,7 +79,7 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 			if h.RemovalAvailable(context.WithoutCancel(ctx)) == nil {
 				incarnation, err := h.Incarnation(context.WithoutCancel(ctx), o)
 				if err == nil {
-					err = h.Remove(context.WithoutCancel(ctx), o, incarnation)
+					err = h.Remove(context.WithoutCancel(ctx), o, incarnation, readyNow)
 				}
 
 				if err != nil {
@@ -126,7 +126,7 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 			t.Fatalf("an identity without the cap: RemovalAvailable = %v, want ErrRemovalUnavailable", available)
 		}
 
-		if err := h.Remove(ctx, revoked, incarnation); !errors.Is(err, ErrRemovalUnavailable) {
+		if err := h.Remove(ctx, revoked, incarnation, readyNow); !errors.Is(err, ErrRemovalUnavailable) {
 			t.Fatalf("an identity without the cap: Remove = %v, want ErrRemovalUnavailable", err)
 		}
 
@@ -146,13 +146,13 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 	}
 
 	start = time.Now()
-	if err := h.Remove(ctx, revoked, incarnation); err != nil {
+	if err := h.Remove(ctx, revoked, incarnation, readyNow); err != nil {
 		t.Fatalf("Remove of a home whose key was revoked: %v", err)
 	}
 
 	t.Logf("MEASURED: a home removed and proved gone in %s", time.Since(start).Round(time.Millisecond))
 
-	if err := h.Remove(ctx, revoked, incarnation); err != nil {
+	if err := h.Remove(ctx, revoked, incarnation, readyNow); err != nil {
 		t.Fatalf("a second Remove of a home already gone: %v", err)
 	}
 
@@ -174,7 +174,7 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 
 	t.Logf("MEASURED: a home made again at once under its name is incarnation %s, after %s", since, incarnation)
 
-	if err := h.Remove(ctx, revoked, incarnation); !errors.Is(err, ErrHomeGivenSince) {
+	if err := h.Remove(ctx, revoked, incarnation, readyNow); !errors.Is(err, ErrHomeGivenSince) {
 		t.Fatalf("the removal of the home gone, against the home made since: %v; want ErrHomeGivenSince", err)
 	}
 
@@ -195,7 +195,7 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 		t.Fatalf("Incarnation of the kept home: %v", err)
 	}
 
-	removeErr := h.Remove(ctx, kept, keptIncarnation)
+	removeErr := h.Remove(ctx, kept, keptIncarnation, readyNow)
 	_, authErr := h.cmd(ctx, "auth", "get", "client."+entity)
 	t.Logf("MEASURED: a removal with a key still authorized answered %v; its entity afterwards: %v "+
 		"(nil is still there)", removeErr, authErr)

@@ -52,8 +52,10 @@ type HomeRemoval struct {
 	// could not tell.
 	Detail     string
 	FinishedAt string
-	// Target is the access point an EFS removal acts on, bound at its admission and never found
-	// or made again (migration 167): '' for a CephFS removal, or an EFS one that found none.
+	// Target is what a removal is bound to at its admission and acts on alone: an EFS removal's access point,
+	// never found or made again (migration 167), or a CephFS removal's home's incarnation, the uuid ending its
+	// subvolume's path (#2278); '' for an EFS removal that found none, a CephFS home read absent, or a CephFS
+	// removal admitted before incarnations were recorded.
 	Target string
 	// Phase is how far an open removal has gone: HomeRemovalAdmitted, then HomeRemovalEmptied.
 	Phase string
@@ -432,9 +434,10 @@ func (a *Allocator) HomeRemoval(ctx context.Context, id string) (HomeRemoval, bo
 // BeginHomeRemoval admits the removal of an owner's home on backend at place, asked by by,
 // or answers the removal already open for them, which a run resumes only on the same backend
 // at the same place, and only while nothing holds the home. The owner is named by GitHub's
-// numeric ids. An EFS removal is bound to target, the owner's access point as the admission
-// found it, ” for none, which it acts on alone (migration 167); a CephFS one names none. A
-// resumed removal keeps the target it was admitted with.
+// numeric ids. A removal is bound to target, which it acts on alone: an EFS one to the owner's access point
+// as the admission found it (migration 167), a CephFS one to its home's incarnation as the cluster answered it
+// (#2278), "" for none. A resumed removal keeps the target it was admitted with; a CephFS resume is refused while
+// the home there is another incarnation, or there for a removal bound to none.
 func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backend, place, target, by string,
 ) (HomeRemoval, error) {
 	return a.BeginHomeRemovalAs(ctx, org, user, backend, place, target, OperatorActor(by))
@@ -489,6 +492,11 @@ func (a *Allocator) ResumeHomeRemoval(ctx context.Context, id string, org, user 
 
 	return a.beginHomeRemoval(ctx, id, org, user, backend, place, target, OperatorActor(by), "")
 }
+
+// ErrHomeReadStale is a CephFS removal asked for an incarnation of the home a removal has since carried out
+// (#2278): the home was read before that removal, so what is there now is unknown; read it again.
+var ErrHomeReadStale = errors.New("the home was read before a removal of it was carried out, so whether the " +
+	"owner has one now is not known; ask again")
 
 // ErrHomeAlreadyRemoved is a removal bound to an access point a removal already carried out, and so
 // deleted: the owner has been given no home through another since.
@@ -651,15 +659,19 @@ func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, us
 
 		// AN ACCESS POINT A REMOVAL DELETED IS NEVER BOUND AGAIN: the ledger's record of the owner's access
 		// point outlives its removal until a start gives them a new one, and a removal bound to the one deleted
-		// could only find it gone.
+		// could only find it gone. NOR A CEPHFS INCARNATION A REMOVAL REMOVED (#2278), which was read before a
+		// removal carried it out, and says nothing of whether the owner has a home there now.
 		if target != "" {
 			removed, err := q.CountRemovedHomeRemovalsOfTarget(ctx, ledgerdb.CountRemovedHomeRemovalsOfTargetParams{
 				OrgID: org, UserID: user, Target: target})
 			if err != nil {
-				return fmt.Errorf("alloc: read owner %d/%d's removals of access point %s: %w", org, user, target, err)
+				return fmt.Errorf("alloc: read owner %d/%d's removals of %s: %w", org, user, target, err)
 			}
 
-			if removed > 0 {
+			switch {
+			case removed > 0 && backend == config.HomesCephFS:
+				return fmt.Errorf("%w: %w: incarnation %s", ErrHomeRemovalRefused, ErrHomeReadStale, target)
+			case removed > 0:
 				return fmt.Errorf("%w: %w: through access point %s", ErrHomeRemovalRefused, ErrHomeAlreadyRemoved,
 					target)
 			}

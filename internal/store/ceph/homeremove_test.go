@@ -1,12 +1,18 @@
 package ceph
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/agentauth"
 )
+
+// readyNow lets a removal go under the context it was asked under.
+func readyNow(ctx context.Context) (context.Context, context.CancelFunc, error) {
+	return ctx, func() {}, nil
+}
 
 // WHETHER A HOME CAN BE REMOVED IS ASKED OF A NAME NO HOME HAS (#1465): ENOENT is the cap
 // there, EACCES its absence, and anything else could-not-tell, never either.
@@ -70,7 +76,7 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 	name := h.Name(homeOwner)
 	rm := "fs subvolume rm homes " + name + " --group_name billet"
 
-	if err := h.Remove(t.Context(), homeOwner, homeIncarnation); err != nil {
+	if err := h.Remove(t.Context(), homeOwner, homeIncarnation, readyNow); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 
@@ -85,7 +91,7 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 	gone.answer[rm] = reply{err: cacheExitError{code: exitENOENT, message: "Error ENOENT"}}
 	gone.removed[name] = true
 
-	if err := newTestHomes(t, gone).Remove(t.Context(), homeOwner, homeIncarnation); err != nil {
+	if err := newTestHomes(t, gone).Remove(t.Context(), homeOwner, homeIncarnation, readyNow); err != nil {
 		t.Fatalf("a home already gone answered %v", err)
 	}
 
@@ -106,7 +112,7 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 		f := newHomesFake()
 		setup(f)
 
-		err := newTestHomes(t, f).Remove(t.Context(), homeOwner, homeIncarnation)
+		err := newTestHomes(t, f).Remove(t.Context(), homeOwner, homeIncarnation, readyNow)
 		if err == nil {
 			t.Errorf("%s: reported the home removed", what)
 		}
@@ -116,7 +122,7 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 		}
 	}
 
-	if err := h.Remove(t.Context(), agentauth.Owner{}, homeIncarnation); err == nil {
+	if err := h.Remove(t.Context(), agentauth.Owner{}, homeIncarnation, readyNow); err == nil {
 		t.Error("an owner who is not GitHub's ids was removed")
 	}
 }
@@ -126,6 +132,8 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 // name's and one uuid's.
 func TestAHomesIncarnationIsTheUUIDItsPathEndsWith(t *testing.T) {
 	t.Parallel()
+
+	const since = "0f7c3d1e-8a2b-4c5d-9e6f-a1b2c3d4e5f6"
 
 	f := newHomesFake()
 	h := newTestHomes(t, f)
@@ -166,6 +174,23 @@ func TestAHomesIncarnationIsTheUUIDItsPathEndsWith(t *testing.T) {
 		"a path walking out": func(f *homesFake) {
 			f.answer[info] = path("/volumes/billet/" + name + "/../" + name + "/" + homeIncarnation)
 		},
+		"two paths": func(f *homesFake) {
+			f.answer[info] = reply{out: []byte(`{"path": "/volumes/billet/` + name + `/` + since + `", "path": "` +
+				`/volumes/billet/` + name + `/` + homeIncarnation + `"}`)}
+		},
+		"another spelling of path": func(f *homesFake) {
+			f.answer[info] = reply{out: []byte(`{"path": "/volumes/billet/` + name + `/` + since + `", "Path": "` +
+				`/volumes/billet/` + name + `/` + homeIncarnation + `"}`)}
+		},
+		"a path then null": func(f *homesFake) {
+			f.answer[info] = reply{out: []byte(`{"path": "/volumes/billet/` + name + `/` + homeIncarnation +
+				`", "path": null}`)}
+		},
+		"a path that is no string": func(f *homesFake) { f.answer[info] = reply{out: []byte(`{"path": 7}`)} },
+		"no path":                  func(f *homesFake) { f.answer[info] = reply{out: []byte(`{"state": "complete"}`)} },
+		"something after it": func(f *homesFake) {
+			f.answer[info] = reply{out: []byte(`{"path": "/volumes/billet/` + name + `/` + homeIncarnation + `"} {}`)}
+		},
 	} {
 		f := newHomesFake()
 		setup(f)
@@ -200,7 +225,7 @@ func TestARemovalIsAskedOnlyOfTheIncarnationItNames(t *testing.T) {
 		f := newHomesFake()
 		f.removed[name] = c.absent
 
-		err := newTestHomes(t, f).Remove(t.Context(), homeOwner, c.incarnation)
+		err := newTestHomes(t, f).Remove(t.Context(), homeOwner, c.incarnation, readyNow)
 
 		switch {
 		case c.want == nil && err != nil:
@@ -216,8 +241,77 @@ func TestARemovalIsAskedOnlyOfTheIncarnationItNames(t *testing.T) {
 
 	// A WORD THAT IS NO INCARNATION ASKS NOTHING AT ALL.
 	f := newHomesFake()
-	if err := newTestHomes(t, f).Remove(t.Context(), homeOwner, "fsap-0123456789abcdef0"); err == nil ||
+	if err := newTestHomes(t, f).Remove(t.Context(), homeOwner, "fsap-0123456789abcdef0", readyNow); err == nil ||
 		len(f.commands()) != 0 {
 		t.Errorf("a removal naming no incarnation's spelling answered %v after %v", err, f.commands())
 	}
+}
+
+// READY IS ASKED LAST (#2278): after the home's incarnation is read and matched, before `rm` is sent, and a ready
+// that refuses sends nothing.
+func TestARemovalAsksReadyAfterItsReadAndBeforeItsRemoval(t *testing.T) {
+	t.Parallel()
+
+	f := newHomesFake()
+	h := newTestHomes(t, f)
+	name := h.Name(homeOwner)
+	info := "fs subvolume info homes " + name + " --group_name billet"
+	rm := "fs subvolume rm homes " + name + " --group_name billet"
+
+	var before []string
+
+	refused := errors.New("the run no longer holds the removal")
+
+	err := h.Remove(t.Context(), homeOwner, homeIncarnation,
+		func(context.Context) (context.Context, context.CancelFunc, error) {
+			before = f.commands()
+
+			return nil, nil, refused
+		})
+	if !errors.Is(err, refused) || slices.Contains(f.commands(), rm) {
+		t.Fatalf("a removal ready refused: %v after %v; want the refusal, nothing removed", err, f.commands())
+	}
+
+	if !slices.Contains(before, info) {
+		t.Fatalf("ready was asked after %v; want it after the home's info", before)
+	}
+
+	// AND A READY THAT LETS IT GO HAS IT SENT UNDER THE CONTEXT IT ANSWERS.
+	type key struct{}
+
+	f.mu.Lock()
+	f.calls = nil
+	f.mu.Unlock()
+
+	sent := &ctxRecorder{homesFake: f}
+
+	h, err = NewHomes(homesConfig(), homesDeployment, withHomesRunner(sent.run))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.Remove(t.Context(), homeOwner, homeIncarnation,
+		func(ctx context.Context) (context.Context, context.CancelFunc, error) {
+			return context.WithValue(ctx, key{}, "ready"), func() {}, nil
+		}); err != nil {
+		t.Fatalf("a removal ready let go: %v", err)
+	}
+
+	if sent.rmCtx == nil || sent.rmCtx.Value(key{}) != "ready" {
+		t.Fatal("the removal was not sent under the context ready answered")
+	}
+}
+
+// ctxRecorder is a homes fake that keeps the context `rm` was sent under.
+type ctxRecorder struct {
+	*homesFake
+	rmCtx context.Context
+}
+
+func (r *ctxRecorder) run(ctx context.Context, name string, args []string) ([]byte, error) {
+	if slices.Contains(args, "rm") {
+		r.rmCtx = ctx
+	}
+
+	return r.homesFake.run(ctx, name, args)
 }
