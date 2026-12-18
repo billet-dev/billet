@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -14,7 +17,10 @@ import (
 
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
@@ -42,9 +48,12 @@ type removalLedgerFake struct {
 	until    time.Time
 	deleting bool
 	admitted alloc.HomeRemoval
+	// bound, when set, is the incarnation the removal a resume finds was admitted bound to, which the resume keeps
+	// whatever the run read, as the ledger keeps it.
+	bound string
 }
 
-func (f *removalLedgerFake) BeginHomeRemoval(_ context.Context, org, user int64, backend, place, _, by string,
+func (f *removalLedgerFake) BeginHomeRemoval(_ context.Context, org, user int64, backend, place, target, by string,
 ) (alloc.HomeRemoval, error) {
 	f.calls = append(f.calls, "begin "+backend+" "+place+" "+by)
 	if f.beginErr != nil {
@@ -52,12 +61,12 @@ func (f *removalLedgerFake) BeginHomeRemoval(_ context.Context, org, user int64,
 	}
 
 	f.admitted = alloc.HomeRemoval{ID: "r1", Org: org, User: user, Backend: backend, Place: place, RequestedBy: by,
-		RequestedAt: fakeRequestedAt, Open: true, Phase: alloc.HomeRemovalAdmitted}
+		RequestedAt: fakeRequestedAt, Open: true, Phase: alloc.HomeRemovalAdmitted, Target: target}
 
 	return f.admitted, nil
 }
 
-func (f *removalLedgerFake) ResumeHomeRemoval(_ context.Context, id string, org, user int64, backend, place, _,
+func (f *removalLedgerFake) ResumeHomeRemoval(_ context.Context, id string, org, user int64, backend, place, target,
 	by string,
 ) (alloc.HomeRemoval, error) {
 	f.calls = append(f.calls, "resume "+id+" "+backend+" "+place+" "+by)
@@ -65,10 +74,14 @@ func (f *removalLedgerFake) ResumeHomeRemoval(_ context.Context, id string, org,
 		return alloc.HomeRemoval{}, f.beginErr
 	}
 
-	// AN OWNER'S REQUEST, resumed by the operator who carries it out.
+	// AN OWNER'S REQUEST, resumed by the operator who carries it out, bound as it was admitted.
+	if f.bound != "" {
+		target = f.bound
+	}
+
 	f.admitted = alloc.HomeRemoval{ID: id, Org: org, User: user, Backend: backend, Place: place,
 		RequestedBy: alloc.OwnerActor(user).String(), RequestedAt: fakeRequestedAt, Open: true,
-		Phase: alloc.HomeRemovalAdmitted}
+		Phase: alloc.HomeRemovalAdmitted, Target: target}
 
 	return f.admitted, nil
 }
@@ -97,12 +110,26 @@ func (f *removalLedgerFake) ClaimHomeRemovalRun(_ context.Context, id, target, r
 		return f.claimErr
 	}
 
+	// THE TARGET IT WAS ADMITTED WITH, as the ledger's query holds it.
+	if target != f.admitted.Target {
+		return alloc.ErrHomeRemovalRefused
+	}
+
 	f.run, f.until = run, until
 
 	return nil
 }
 
-func (f *removalLedgerFake) ClaimCephFSHomeRemovalDeleting(_ context.Context, id, run string, until time.Time) error {
+func (f *removalLedgerFake) ClaimCephFSHomeRemovalDeleting(_ context.Context, id, target, run string,
+	until time.Time,
+) error {
+	// THE INCARNATION IT WAS ADMITTED FOR, as the ledger's query holds it (#2278).
+	if target != f.admitted.Target {
+		f.calls = append(f.calls, "deleting "+id+" of another incarnation")
+
+		return alloc.ErrHomeRemovalRefused
+	}
+
 	if run != f.run {
 		f.calls = append(f.calls, "deleting "+id+" by another run")
 
@@ -131,7 +158,7 @@ func (f *removalLedgerFake) NoteHomeRemovalOfRun(_ context.Context, id, run, det
 }
 
 func (f *removalLedgerFake) FinishHomeRemovalOfRun(_ context.Context, id, target, run, by, detail string) error {
-	if run != f.run || target != "" {
+	if run != f.run || target != f.admitted.Target {
 		return alloc.ErrHomeRemovalRefused
 	}
 
@@ -192,6 +219,10 @@ const fakeRequestedAt = "2026-12-17T08:00:00.000000000Z"
 type removerFake struct {
 	calls                   []string
 	availableErr, removeErr error
+	// absent is a home the cluster proves absent: read as none, and removed by nothing, as ceph.Homes answers it;
+	// otherwise the home is there as homeFirst. asked is the incarnation Remove was asked for.
+	absent bool
+	asked  string
 	// places are what Where answers, one a call, the last again once they run out.
 	places []string
 }
@@ -216,7 +247,31 @@ func (f *removerFake) RemovalAvailable(context.Context) error {
 	return f.availableErr
 }
 
-func (f *removerFake) Remove(_ context.Context, owner agentauth.Owner) error {
+func (f *removerFake) Incarnation(context.Context, agentauth.Owner) (string, error) {
+	if f.absent {
+		return "", nil
+	}
+
+	return homeFirst, nil
+}
+
+func (f *removerFake) Remove(ctx context.Context, owner agentauth.Owner, incarnation string,
+	ready func(context.Context) (context.Context, context.CancelFunc, error),
+) error {
+	f.asked = incarnation
+
+	// READY LAST, as the cluster's client asks it, and the removal sent only on its word.
+	_, done, err := ready(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+
+	// A HOME ABSENT IS ANSWERED ABSENT, nothing sent, as ceph.Homes answers it.
+	if f.absent {
+		return nil
+	}
+
 	f.calls = append(f.calls, "remove "+owner.String())
 
 	return f.removeErr
@@ -234,13 +289,14 @@ func TestAHomeIsRecordedRemovedOnlyOnTheClustersProof(t *testing.T) {
 	a, homes := &removalLedgerFake{}, &removerFake{}
 
 	r, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", "", time.Now, noSleep)
-	if err != nil || r.Open {
-		t.Fatalf("removeHome = %+v, %v; want it done", r, err)
+	if err != nil || r.Open || homes.asked != homeFirst {
+		t.Fatalf("removeHome = %+v, %v, asked of %q; want it done, asked of the incarnation read, %s", r, err,
+			homes.asked, homeFirst)
 	}
 
 	if !slices.Equal(homes.calls, []string{"available", "where", "where", "remove org 9 user 10", "where"}) ||
 		len(a.calls) != 4 || a.calls[0] != "begin cephfs cephfs fsid homes/billet operator" ||
-		a.calls[1] != "claim r1 " || a.calls[2] != "deleting r1" || !strings.HasPrefix(a.calls[3], "finish r1 ") {
+		a.calls[1] != "claim r1 "+homeFirst || a.calls[2] != "deleting r1" || !strings.HasPrefix(a.calls[3], "finish r1 ") {
 		t.Fatalf("the cluster was asked %v and the ledger %v; want the cap, the admission, the run's claim and its "+
 			"delete, the removal, then done by the run", homes.calls, a.calls)
 	}
@@ -303,7 +359,7 @@ func TestAHomeIsRecordedRemovedOnlyOnTheClustersProof(t *testing.T) {
 func TestAHomeRemovalIsRefusedWhereThereAreNoHomes(t *testing.T) {
 	t.Parallel()
 
-	if _, err := RemoveHome(t.Context(), &config.Config{Server: &config.ServerConfig{}}, nil, 9, 10,
+	if _, err := RemoveHome(t.Context(), &config.Config{Server: &config.ServerConfig{}}, nil, nil, 9, 10,
 		"operator"); !errors.Is(err, ErrHomeRemovalUnavailable) {
 		t.Fatalf("a deployment with no homes answered %v; want it unavailable", err)
 	}
@@ -392,8 +448,10 @@ type heldRemover struct {
 	deadline time.Time
 	left     time.Duration
 	removed  int
-	// where, when set, is the place the cluster is reached at now.
+	// where, when set, is the place the cluster is reached at now; asked is the incarnation its last removal was
+	// asked of.
 	where string
+	asked string
 }
 
 func (*heldRemover) RemovalAvailable(context.Context) error { return nil }
@@ -409,7 +467,25 @@ func (h *heldRemover) Where(context.Context) (string, error) {
 	return "cephfs fsid homes/billet", nil
 }
 
-func (h *heldRemover) Remove(ctx context.Context, _ agentauth.Owner) error {
+// Incarnation is the home there, which a held remover's removal is asked of.
+func (*heldRemover) Incarnation(context.Context, agentauth.Owner) (string, error) {
+	return homeFirst, nil
+}
+
+func (h *heldRemover) Remove(ctx context.Context, _ agentauth.Owner, incarnation string,
+	ready func(context.Context) (context.Context, context.CancelFunc, error),
+) error {
+	h.mu.Lock()
+	h.asked = incarnation
+	h.mu.Unlock()
+
+	// READY LAST, and the removal sent under the context it answers.
+	ctx, done, err := ready(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+
 	h.mu.Lock()
 	h.removed++
 	h.deadline, _ = ctx.Deadline()
@@ -528,19 +604,19 @@ func TestAnAbandonOfACephFSRemovalHoldsItAndWaitsOutAStep(t *testing.T) {
 			f := newRunFixture(t)
 			ctx := t.Context()
 
-			r, err := f.a.BeginHomeRemoval(ctx, 9, 10, config.HomesCephFS, "cephfs fsid homes/billet", "",
+			r, err := f.a.BeginHomeRemoval(ctx, 9, 10, config.HomesCephFS, "cephfs fsid homes/billet", homeFirst,
 				"operator ana")
 			if err != nil {
 				t.Fatal(err)
 			}
 
 			// A RUN THAT CLAIMED IT AND STOPPED, admitted or at its delete: its window open.
-			if err := f.a.ClaimHomeRemovalRun(ctx, r.ID, "", "earlier", f.clock.now().Add(removalStepFence)); err != nil {
+			if err := f.a.ClaimHomeRemovalRun(ctx, r.ID, homeFirst, "earlier", f.clock.now().Add(removalStepFence)); err != nil {
 				t.Fatal(err)
 			}
 
 			if deleting {
-				if err := f.a.ClaimCephFSHomeRemovalDeleting(ctx, r.ID, "earlier",
+				if err := f.a.ClaimCephFSHomeRemovalDeleting(ctx, r.ID, r.Target, "earlier",
 					f.clock.now().Add(removalStepFence)); err != nil {
 					t.Fatal(err)
 				}
@@ -604,8 +680,8 @@ type clockJumpLedger struct {
 	jump  time.Duration
 }
 
-func (l clockJumpLedger) ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, run string, until time.Time) error {
-	err := l.Allocator.ClaimCephFSHomeRemovalDeleting(ctx, id, run, until)
+func (l clockJumpLedger) ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, target, run string, until time.Time) error {
+	err := l.Allocator.ClaimCephFSHomeRemovalDeleting(ctx, id, target, run, until)
 	l.clock.advance(l.jump)
 
 	return err
@@ -899,13 +975,13 @@ func (f *runFixture) stagedDeleting(t *testing.T) alloc.HomeRemoval {
 
 	ctx := t.Context()
 
-	r, err := f.a.BeginHomeRemoval(ctx, 9, 10, config.HomesCephFS, "cephfs fsid homes/billet", "", "operator ana")
+	r, err := f.a.BeginHomeRemoval(ctx, 9, 10, config.HomesCephFS, "cephfs fsid homes/billet", homeFirst, "operator ana")
 	if err == nil {
-		err = f.a.ClaimHomeRemovalRun(ctx, r.ID, "", "earlier", f.clock.now().Add(removalStepFence))
+		err = f.a.ClaimHomeRemovalRun(ctx, r.ID, homeFirst, "earlier", f.clock.now().Add(removalStepFence))
 	}
 
 	if err == nil {
-		err = f.a.ClaimCephFSHomeRemovalDeleting(ctx, r.ID, "earlier", f.clock.now().Add(removalStepFence))
+		err = f.a.ClaimCephFSHomeRemovalDeleting(ctx, r.ID, r.Target, "earlier", f.clock.now().Add(removalStepFence))
 	}
 
 	if err != nil {
@@ -950,8 +1026,9 @@ func TestATakeoverOfADeletingRemovalWaitsAStepFirst(t *testing.T) {
 	}
 
 	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", f.clock.now, sleep)
-	if err != nil || !got.Removed || homes.removed != 1 {
-		t.Fatalf("the takeover: %+v, %v, %d asks; want it done, the cluster asked once", got, err, homes.removed)
+	if err != nil || !got.Removed || homes.removed != 1 || homes.asked != homeFirst {
+		t.Fatalf("the takeover: %+v, %v, %d asks of %q; want it done, the cluster asked once, of %s", got, err,
+			homes.removed, homes.asked, homeFirst)
 	}
 
 	if !slices.Equal(waited, []time.Duration{removalStepFence}) || holding.Run == "" || holding.Run == "earlier" ||
@@ -979,11 +1056,11 @@ func TestARunThatFindsItsRemovalMovedToDeletingAsksNothing(t *testing.T) {
 
 		open, _, err := f.a.OpenHomeRemoval(ctx, 9, 10)
 		if err == nil {
-			err = f.a.ClaimHomeRemovalRun(ctx, open.ID, "", "between", f.clock.now().Add(removalStepFence))
+			err = f.a.ClaimHomeRemovalRun(ctx, open.ID, open.Target, "between", f.clock.now().Add(removalStepFence))
 		}
 
 		if err == nil {
-			err = f.a.ClaimCephFSHomeRemovalDeleting(ctx, open.ID, "between", f.clock.now().Add(removalStepFence))
+			err = f.a.ClaimCephFSHomeRemovalDeleting(ctx, open.ID, open.Target, "between", f.clock.now().Add(removalStepFence))
 		}
 
 		if err != nil {
@@ -1003,7 +1080,9 @@ func TestARunThatFindsItsRemovalMovedToDeletingAsksNothing(t *testing.T) {
 // refusingDeleteLedger is a ledger that refuses every run's delete claim, with time left on its window.
 type refusingDeleteLedger struct{ *alloc.Allocator }
 
-func (refusingDeleteLedger) ClaimCephFSHomeRemovalDeleting(context.Context, string, string, time.Time) error {
+func (refusingDeleteLedger) ClaimCephFSHomeRemovalDeleting(context.Context, string, string, string,
+	time.Time,
+) error {
 	return fmt.Errorf("%w: the delete's claim was refused", alloc.ErrHomeRemovalRefused)
 }
 
@@ -1042,7 +1121,7 @@ func TestATakeoverSupersededWhileItWaitsAsksNothing(t *testing.T) {
 		// PAST THE TAKEOVER'S WHOLE CLAIM, then another run's claim of its own.
 		f.clock.advance(d + removalStepFence + time.Second)
 
-		if err := f.a.ClaimHomeRemovalRun(ctx, r.ID, "", "intruder", f.clock.now().Add(removalStepFence)); err != nil {
+		if err := f.a.ClaimHomeRemovalRun(ctx, r.ID, r.Target, "intruder", f.clock.now().Add(removalStepFence)); err != nil {
 			t.Errorf("the other run's claim: %v", err)
 		}
 
@@ -1155,9 +1234,9 @@ func TestARunReadsItsDeadlineItselfBeforeItAsks(t *testing.T) {
 
 	homes := &heldRemover{}
 	now := time.Now()
-	removal := alloc.HomeRemoval{ID: "r1", Place: "cephfs fsid homes/billet"}
+	removal := alloc.HomeRemoval{ID: "r1", Place: "cephfs fsid homes/billet", Target: homeFirst}
 
-	err := askCephFSRemoval(expiredContext{t.Context()}, homes, removal, 9, 10,
+	err := askCephFSRemoval(expiredContext{t.Context()}, homes, removal, homeFirst, 9, 10,
 		now.Add(removalStepFence), func() time.Time { return now }, func(context.Context) error { return nil })
 	if err == nil || homes.removed != 0 {
 		t.Fatalf("an ask under a passed deadline not yet delivered: %v, %d asks; want it refused, nothing asked", err,
@@ -1174,6 +1253,11 @@ func TestARunWhoseHostSleptPartOfItsWindowAsksUnderWhatIsLeft(t *testing.T) {
 	f := newRunFixture(t)
 	ctx := t.Context()
 	homes := &heldRemover{}
+
+	// THE PLACE'S READS, each with what its deadline left, the last the proof's after the removal.
+	var lefts []time.Duration
+
+	live := liveRemover{homes, &lefts}
 
 	const (
 		slept = 100 * time.Second
@@ -1194,7 +1278,7 @@ func TestARunWhoseHostSleptPartOfItsWindowAsksUnderWhatIsLeft(t *testing.T) {
 		return f.clock.now()
 	}
 
-	if _, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", clock, f.sleepFor); err != nil ||
+	if _, err := removeHomeOf(ctx, f.a, live, 9, 10, "operator ana", "", clock, f.sleepFor); err != nil ||
 		homes.removed != 1 {
 		t.Fatalf("the run: %v, %d asks; want it done", err, homes.removed)
 	}
@@ -1202,6 +1286,12 @@ func TestARunWhoseHostSleptPartOfItsWindowAsksUnderWhatIsLeft(t *testing.T) {
 	if want := removalStepBound - slept - stall + time.Second/2; homes.left <= 0 || homes.left > want {
 		t.Errorf("the cluster was asked with %v left after the host slept %v and stalled %v; want at most %v",
 			homes.left, slept, stall, want)
+	}
+
+	// AND THE PROOF'S READ OF THE PLACE WITHIN THE SAME, SHORTER DEADLINE, never the step's.
+	if len(lefts) == 0 || lefts[len(lefts)-1] <= 0 || lefts[len(lefts)-1] > homes.left {
+		t.Errorf("the place was read after the removal with %v left (reads %v); want at most the %v the removal had",
+			lefts, lefts, homes.left)
 	}
 }
 
@@ -1212,11 +1302,11 @@ type deadlineLedger struct {
 	left     *time.Duration
 }
 
-func (l deadlineLedger) ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, run string, until time.Time) error {
+func (l deadlineLedger) ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, target, run string, until time.Time) error {
 	*l.deadline, _ = ctx.Deadline()
 	*l.left = time.Until(*l.deadline)
 
-	return l.Allocator.ClaimCephFSHomeRemovalDeleting(ctx, id, run, until)
+	return l.Allocator.ClaimCephFSHomeRemovalDeleting(ctx, id, target, run, until)
 }
 
 // A RUN'S DEADLINE IS TAKEN BEFORE ITS DELETE'S CLAIM (#2274): the delete is claimed under a deadline, and the
@@ -1391,8 +1481,8 @@ type orderLedger struct {
 	moveTo string
 }
 
-func (l orderLedger) ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, run string, until time.Time) error {
-	err := l.Allocator.ClaimCephFSHomeRemovalDeleting(ctx, id, run, until)
+func (l orderLedger) ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, target, run string, until time.Time) error {
+	err := l.Allocator.ClaimCephFSHomeRemovalDeleting(ctx, id, target, run, until)
 
 	l.homes.mu.Lock()
 	*l.log = append(*l.log, "deleting")
@@ -1419,12 +1509,14 @@ func (r loggingRemover) Where(ctx context.Context) (string, error) {
 	return r.heldRemover.Where(ctx)
 }
 
-func (r loggingRemover) Remove(ctx context.Context, owner agentauth.Owner) error {
+func (r loggingRemover) Remove(ctx context.Context, owner agentauth.Owner, incarnation string,
+	ready func(context.Context) (context.Context, context.CancelFunc, error),
+) error {
 	r.mu.Lock()
 	*r.log = append(*r.log, "remove")
 	r.mu.Unlock()
 
-	return r.heldRemover.Remove(ctx, owner)
+	return r.heldRemover.Remove(ctx, owner, incarnation, ready)
 }
 
 // A RUN CHECKS ITS PLACE AFTER ITS DELETE'S CLAIM (#2274): the cluster's place is read again under the ask's own
@@ -1531,4 +1623,1046 @@ func TestATakeoverReadsItsPlaceUnderALiveDeadline(t *testing.T) {
 			}
 		}
 	})
+}
+
+// incarnationCluster is a cluster holding one incarnation of the owner's home, or none, which answers a removal as
+// ceph.Homes does (#2278): asked of another incarnation, or bound to none while a home is there, it refuses and
+// removes nothing.
+type incarnationCluster struct {
+	mu sync.Mutex
+	// home is the incarnation there, "" none; reads, while any are left, are what Incarnation answers instead,
+	// one a call.
+	home    string
+	reads   []string
+	removed []string
+	// owners are the owners Incarnation was asked of; readErr, when set, is its answer.
+	owners  []agentauth.Owner
+	readErr error
+	// between, when set, runs once the incarnation is read and matched and before ready is asked: what a host
+	// that slept with the cluster's answer in hand would find when it woke. fail, when set, is every Remove's answer,
+	// nothing read or removed.
+	between func()
+	fail    error
+}
+
+func (*incarnationCluster) RemovalAvailable(context.Context) error { return nil }
+
+func (*incarnationCluster) Where(context.Context) (string, error) {
+	return "cephfs fsid homes/billet", nil
+}
+
+func (c *incarnationCluster) Incarnation(_ context.Context, owner agentauth.Owner) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.owners = append(c.owners, owner)
+	if c.readErr != nil {
+		return "", c.readErr
+	}
+
+	if len(c.reads) > 0 {
+		read := c.reads[0]
+		c.reads = c.reads[1:]
+
+		return read, nil
+	}
+
+	return c.home, nil
+}
+
+// Remove reads the home, matches it and asks ready as ceph.Homes does, then removes WHATEVER HOME IS THERE WHEN IT
+// IS SENT, as a name-only `rm` does: the read and the removal are two commands, never one.
+func (c *incarnationCluster) Remove(ctx context.Context, owner agentauth.Owner, incarnation string,
+	ready func(context.Context) (context.Context, context.CancelFunc, error),
+) error {
+	c.mu.Lock()
+	c.owners = append(c.owners, owner)
+	found := c.home
+	between := c.between
+	c.between = nil
+	fail := c.fail
+	c.mu.Unlock()
+
+	if fail != nil {
+		return fail
+	}
+
+	switch {
+	case found == "":
+		// ITS ABSENCE ANSWERED ON READY'S WORD, as ceph.Homes answers it.
+		_, done, err := ready(ctx)
+		if err != nil {
+			return err
+		}
+
+		done()
+
+		return nil
+	case incarnation == "":
+		return fmt.Errorf("%w: a home is there", ceph.ErrRemovalUnbound)
+	case incarnation != found:
+		return fmt.Errorf("%w: the home is %s", ceph.ErrHomeGivenSince, found)
+	}
+
+	if between != nil {
+		between()
+	}
+
+	_, done, err := ready(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.home != "" {
+		c.removed = append(c.removed, c.home)
+		c.home = ""
+	}
+
+	return nil
+}
+
+// The incarnations of owner 9/10's home a test gives them.
+const (
+	homeFirst = "630acf60-1373-4b66-97ea-36306f84bb09"
+	homeSince = "0f7c3d1e-8a2b-4c5d-9e6f-a1b2c3d4e5f6"
+)
+
+// snapshot is what a backup holds of removal id now: its row and its trail; restore puts the ledger back to it,
+// the row as it was and the trail without anything recorded since.
+func (f *runFixture) snapshot(t *testing.T, id string) (restore func()) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	var (
+		rowState, detail, finished, phase, run, until, target string
+		seq                                                   int64
+	)
+
+	if err := f.db.Tx(ctx, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, `SELECT state, detail, finished_at, phase, run, attempted_until, target
+			FROM home_removals WHERE id = $1`, id).Scan(&rowState, &detail, &finished, &phase, &run, &until,
+			&target); err != nil {
+			return err
+		}
+
+		return tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM home_removal_events`).Scan(&seq)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	return func() {
+		t.Helper()
+
+		if err := f.db.Tx(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `UPDATE home_removals SET state = $1, detail = $2, finished_at = $3,
+				phase = $4, run = $5, attempted_until = $6, target = $7 WHERE id = $8`, rowState, detail, finished,
+				phase, run, until, target, id); err != nil {
+				return err
+			}
+
+			_, err := tx.ExecContext(ctx, `DELETE FROM home_removal_events WHERE seq > $1`, seq)
+
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A RESTORED REMOVAL REMOVES NO HOME GIVEN SINCE (#2278): a CephFS removal is bound at its admission to the
+// incarnation of the home there. A backup taken once it was admitted, or once a run had left it deleting, holds it
+// open; carried out since, the owner given a new home under the same name, and the backup restored, its resume
+// removes nothing, and its refusal says to abandon it. A removal admitted bound to no incarnation, as one admitted
+// before incarnations were recorded, is resumed against a home there no more than one bound to another.
+func TestARestoredCephFSRemovalRemovesNoHomeGivenSince(t *testing.T) {
+	t.Parallel()
+
+	for _, backup := range []string{"admitted", "deleting", "bound to none"} {
+		f := newRunFixture(t)
+		ctx := t.Context()
+		cluster := &incarnationCluster{home: homeFirst}
+
+		bound := homeFirst
+		if backup == "bound to none" {
+			bound = ""
+		}
+
+		r, err := f.a.BeginHomeRemoval(ctx, 9, 10, config.HomesCephFS, "cephfs fsid homes/billet", bound,
+			"operator ana")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if backup == "deleting" {
+			// A RUN THAT LEFT IT DELETING: its delete claimed, the cluster's answer lost.
+			cluster.fail = errors.New("signal: killed")
+
+			if _, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now,
+				f.sleepFor); err == nil {
+				t.Fatal("the run whose ask failed answered nil")
+			}
+
+			cluster.fail = nil
+
+			if got, _, err := f.a.HomeRemoval(ctx, r.ID); err != nil || got.Phase != alloc.HomeRemovalDeleting {
+				t.Fatalf("the run that failed left %+v, %v; want it deleting", got, err)
+			}
+		}
+
+		restore := f.snapshot(t, r.ID)
+
+		f.past()
+
+		if backup == "bound to none" {
+			// A REMOVAL BOUND TO NONE IS CLOSED ONLY ON ITS HOME'S ABSENCE, proved here once the home is gone.
+			cluster.home = ""
+
+			done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
+			if err != nil || !done.Removed || len(cluster.removed) != 0 {
+				t.Fatalf("%s: the removal of a home absent: %+v, %v, removed %v; want it done, nothing removed",
+					backup, done, err, cluster.removed)
+			}
+		} else {
+			done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
+			if err != nil || !done.Removed || !slices.Equal(cluster.removed, []string{homeFirst}) {
+				t.Fatalf("%s: the removal: %+v, %v, removed %v; want it carried out", backup, done, err,
+					cluster.removed)
+			}
+		}
+
+		// A HOME GIVEN SINCE UNDER THE SAME NAME, AND THE BACKUP RESTORED: the removal open again, its trail holding
+		// nothing after the backup.
+		cluster.home = homeSince
+		restore()
+		f.past()
+
+		if restored, _, err := f.a.HomeRemoval(ctx, r.ID); err != nil || !restored.Open || restored.Target != bound {
+			t.Fatalf("%s: the restored removal reads %+v, %v; want it open, bound to %q", backup, restored, err, bound)
+		}
+
+		if events, err := f.a.HomeRemovalEvents(ctx, 9, 10, 10); err != nil || slices.ContainsFunc(events,
+			func(e alloc.HomeRemovalEvent) bool { return e.Kind == alloc.HomeRemovalCarriedOut }) {
+			t.Fatalf("%s: the restored trail reads %+v, %v; want nothing carried out in it", backup, events, err)
+		}
+
+		removed := len(cluster.removed)
+
+		got, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
+		if !errors.Is(err, alloc.ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "abandon") ||
+			len(cluster.removed) != removed || cluster.home != homeSince {
+			t.Fatalf("%s: the restored removal resumed against the home given since: %+v, %v, removed %v, home %q; "+
+				"want it refused, saying to abandon it, the home given since kept", backup, got, err, cluster.removed,
+				cluster.home)
+		}
+
+		restored, found, err := f.a.OpenHomeRemoval(ctx, 9, 10)
+		if err != nil || !found || restored.ID != r.ID || restored.Target != bound {
+			t.Fatalf("%s: the restored removal reads %+v, %t, %v; want it open as restored", backup, restored, found,
+				err)
+		}
+
+		// AND A COMMAND NAMING NO REMOVAL, which goes on with the one open, refused the same way, the removal as
+		// it was restored.
+		if _, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator bob", "", f.clock.now,
+			f.sleepFor); !errors.Is(err, alloc.ErrHomeRemovalRefused) || len(cluster.removed) != removed ||
+			cluster.home != homeSince {
+			t.Fatalf("%s: an unnamed command against the restored removal: %v, removed %v; want it refused, nothing "+
+				"removed", backup, err, cluster.removed)
+		}
+
+		if after, _, err := f.a.HomeRemoval(ctx, r.ID); err != nil || after != restored {
+			t.Fatalf("%s: after the unnamed command the removal reads %+v, %v; want it as restored, %+v", backup,
+				after, err, restored)
+		}
+	}
+}
+
+// A RUN ASKS ONLY THE INCARNATION ITS REMOVAL IS BOUND TO (#2278): a home read absent when its resume was admitted,
+// and there as another incarnation when the cluster is asked, is refused at the ask, nothing removed, the removal
+// left open saying why; one bound to the home there is removed by that incarnation.
+func TestARunAsksOnlyTheIncarnationItsRemovalIsBoundTo(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	cluster := &incarnationCluster{home: homeFirst}
+
+	r, err := f.a.BeginHomeRemoval(ctx, 9, 10, config.HomesCephFS, "cephfs fsid homes/billet", homeFirst,
+		"operator ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// READ AS ITS OWN INCARNATION WHEN THE RUN BEGAN, ANOTHER AT ITS ASK: refused at the ask, saying to abandon.
+	cluster.home, cluster.reads = homeSince, []string{homeFirst}
+
+	got, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
+	if !errors.Is(err, ceph.ErrHomeGivenSince) || !strings.Contains(err.Error(), "abandon") ||
+		len(cluster.removed) != 0 || cluster.home != homeSince || !got.Open || got.Removed {
+		t.Fatalf("a run whose home is another incarnation at its ask: %+v, %v, removed %v; want it refused at the "+
+			"ask, nothing removed, the removal open", got, err, cluster.removed)
+	}
+
+	if open, _, err := f.a.OpenHomeRemoval(ctx, 9, 10); err != nil || !strings.Contains(open.Detail,
+		"another incarnation") {
+		t.Fatalf("the removal refused at its ask reads %+v, %v; want it saying why", open, err)
+	}
+
+	// READ ABSENT WHEN THE RUN BEGAN, A HOME THERE AT ITS ASK: the run proves absence alone and removes nothing,
+	// whatever its removal is bound to, saying to read it afresh by its id.
+	cluster.home, cluster.reads = homeFirst, []string{""}
+	f.past()
+
+	got, err = removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
+	if !errors.Is(err, ErrHomeAppeared) || errors.Is(err, ceph.ErrRemovalUnbound) ||
+		!strings.Contains(err.Error(), "--removal "+r.ID) ||
+		len(cluster.removed) != 0 || cluster.home != homeFirst || !got.Open || got.Removed {
+		t.Fatalf("a run that read the home absent, a home there at its ask: %+v, %v, removed %v; want it refused, "+
+			"nothing removed, the removal open", got, err, cluster.removed)
+	}
+
+	// THE INCARNATION IT IS BOUND TO, ASKED OF THAT ONE.
+	cluster.home = homeFirst
+	f.past()
+
+	if got, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor); err != nil ||
+		!got.Removed || !slices.Equal(cluster.removed, []string{homeFirst}) {
+		t.Fatalf("a run of its own incarnation: %+v, %v, removed %v; want it carried out", got, err, cluster.removed)
+	}
+}
+
+// AN OWNER'S CEPHFS REQUEST IS BOUND TO THE INCARNATION THE CLUSTER ANSWERS (#2278), read where it is admitted:
+// the removal it opens names that incarnation, and an incarnation that could not be read opens none, answered as
+// could-not-tell.
+func TestAnOwnersCephFSRequestIsBoundToTheIncarnationTheClusterAnswers(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	if _, err := f.a.EFSHomeUID(ctx, 9, 10, alloc.EFSUIDRequest{Range: config.UIDRange{First: 1000000000,
+		Last: 1000000010}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE OWNER'S OWN HOME, read by their ids through the edge's own lookup, beside a home of the owner their ids
+	// swapped would name.
+	reader := &ownerHomeReader{place: "cephfs fsid homes/billet", homes: map[agentauth.Owner]string{
+		{Org: 9, User: 10}: homeFirst, {Org: 10, User: 9}: homeSince}}
+
+	// THE PRODUCTION RESOLVER, over a deployment with an identity, its cluster's client the reader.
+	dir := t.TempDir()
+	if _, err := state.DeploymentID(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	edge := &edgeWorkspaces{a: f.a, now: f.clock.now, homeTarget: ownerTargetWith(t, cephFSHomesConfig(dir),
+		func(config.CephFSHomesConfig, string) (cephFSHomeReader, func(), error) {
+			return reader, func() {}, nil
+		})}
+	owner := api.WorkspaceOwner{Login: "octocat", ID: 10}
+
+	reader.err = errors.New("signal: killed")
+	if _, err := edge.RequestHomeRemoval(ctx, owner, 9); !isRefusal(err, http.StatusServiceUnavailable) {
+		t.Fatalf("a request whose home could not be read: %v; want 503", err)
+	}
+
+	if _, open, err := f.a.OpenHomeRemoval(ctx, 9, 10); err != nil || open {
+		t.Fatalf("a request whose home could not be read opened a removal (%t, %v)", open, err)
+	}
+
+	reader.err, reader.asked = nil, nil
+
+	got, err := edge.RequestHomeRemoval(ctx, owner, 9)
+	if err != nil || got.State != apiwire.HomeRemovalOpen {
+		t.Fatalf("the owner's request: %+v, %v; want it open", got, err)
+	}
+
+	if r := removalOf(t, f.a, 10, got.ID); r.Target != homeFirst || r.Backend != config.HomesCephFS ||
+		!slices.Equal(reader.asked, []agentauth.Owner{{Org: 9, User: 10}}) {
+		t.Fatalf("the owner's removal reads %+v, the cluster asked of %v; want it bound to %s, their own home's",
+			r, reader.asked, homeFirst)
+	}
+}
+
+// A RUN THAT SLEPT WITH THE CLUSTER'S ANSWER IN HAND REMOVES NOTHING (#2278): its run read its home as the
+// incarnation it was admitted for, then its host slept. Meanwhile its window passed, another run took the removal
+// over and carried it out, and a start gave the owner a new home under the same name: woken, the run is refused
+// before its removal is sent, and the new home is kept. Each of the two things that lapse refuses it alone: the
+// removal no longer its own, with time left on the wall clock; and the wall clock's time gone, the removal still its
+// own.
+func TestARunThatSleptWithTheClustersAnswerRemovesNothing(t *testing.T) {
+	t.Parallel()
+
+	for what, slept := range map[string]func(t *testing.T, f *runFixture, cluster *incarnationCluster, id string){
+		"taken over and carried out": func(t *testing.T, f *runFixture, cluster *incarnationCluster, id string) {
+			t.Helper()
+
+			ctx := t.Context()
+			f.past()
+
+			done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator bob", id, f.clock.now, f.sleepFor)
+			if err != nil || !done.Removed || !slices.Equal(cluster.removed, []string{homeFirst}) {
+				t.Errorf("the run that took it over: %+v, %v, removed %v; want it carried out", done, err,
+					cluster.removed)
+			}
+
+			events, err := f.a.HomeRemovalEvents(ctx, 9, 10, 1)
+			if err != nil || len(events) != 1 || events[0].Kind != alloc.HomeRemovalCarriedOut {
+				t.Errorf("the trail's last move: %+v, %v; want it carried out", events, err)
+			}
+
+			// A START GIVES THE OWNER A NEW HOME, which nothing holds back once the removal is done.
+			cluster.mu.Lock()
+			cluster.home = homeSince
+			cluster.mu.Unlock()
+		},
+		"no longer its own, with time left": func(t *testing.T, f *runFixture, _ *incarnationCluster, id string) {
+			t.Helper()
+
+			ctx := t.Context()
+
+			if err := f.db.Tx(ctx, func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, `UPDATE home_removals SET run = 'other' WHERE id = $1`, id)
+
+				return err
+			}); err != nil {
+				t.Error(err)
+			}
+		},
+		"its own, the wall clock's time gone": func(_ *testing.T, f *runFixture, _ *incarnationCluster, _ string) {
+			f.clock.advance(2 * removalStepFence)
+		},
+	} {
+		f := newRunFixture(t)
+		ctx := t.Context()
+		cluster := &incarnationCluster{home: homeFirst}
+
+		r, err := f.a.BeginHomeRemoval(ctx, 9, 10, config.HomesCephFS, "cephfs fsid homes/billet", homeFirst,
+			"operator ana")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		cluster.between = func() { slept(t, f, cluster, r.ID) }
+		before := len(cluster.removed)
+
+		_, err = removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
+
+		cluster.mu.Lock()
+		removedNow, home := len(cluster.removed), cluster.home
+		cluster.mu.Unlock()
+
+		if what == "taken over and carried out" {
+			before = 1
+		}
+
+		if err == nil || removedNow != before || (what == "taken over and carried out") != (home == homeSince) ||
+			(what != "taken over and carried out" && home != homeFirst) {
+			t.Errorf("%s: the run woken: %v, removed %d (want %d), home %q; want it refused, removing nothing more",
+				what, err, removedNow, before, home)
+		}
+	}
+}
+
+// ownerHomeReader is a cluster an owner's request reads: the place, and the incarnation of each owner's home.
+type ownerHomeReader struct {
+	place    string
+	homes    map[agentauth.Owner]string
+	err      error
+	asked    []agentauth.Owner
+	whereErr error
+}
+
+func (r *ownerHomeReader) Where(context.Context) (string, error) { return r.place, r.whereErr }
+
+func (r *ownerHomeReader) Incarnation(_ context.Context, owner agentauth.Owner) (string, error) {
+	r.asked = append(r.asked, owner)
+
+	return r.homes[owner], r.err
+}
+
+// AN OWNER'S CEPHFS REQUEST READS THEIR OWN HOME'S INCARNATION (#2278): the owner asking, never another, the
+// place and the incarnation answered as the cluster answers them, none for a home absent, and a read that failed
+// answered as could-not-tell, never an incarnation.
+func TestAnOwnersCephFSRequestReadsTheirOwnHomesIncarnation(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	owner, other := agentauth.Owner{Org: 9, User: 10}, agentauth.Owner{Org: 9, User: 11}
+	reader := &ownerHomeReader{place: "cephfs fsid homes/billet",
+		homes: map[agentauth.Owner]string{owner: homeFirst, other: homeSince}}
+
+	place, incarnation, err := cephFSOwnerTarget(ctx, reader, owner)
+	if err != nil || place != reader.place || incarnation != homeFirst ||
+		!slices.Equal(reader.asked, []agentauth.Owner{owner}) {
+		t.Fatalf("an owner's target: %q %q %v, asked %v; want their own home's incarnation %s", place, incarnation,
+			err, reader.asked, homeFirst)
+	}
+
+	if _, incarnation, err := cephFSOwnerTarget(ctx, &ownerHomeReader{place: reader.place}, owner); err != nil ||
+		incarnation != "" {
+		t.Fatalf("an owner whose home is absent: %q, %v; want none", incarnation, err)
+	}
+
+	for what, r := range map[string]*ownerHomeReader{
+		"its incarnation unread": {place: reader.place, homes: reader.homes, err: errors.New("signal: killed")},
+		"its place unread":       {homes: reader.homes, whereErr: errors.New("signal: killed")},
+	} {
+		if _, incarnation, err := cephFSOwnerTarget(ctx, r, owner); err == nil || incarnation != "" {
+			t.Errorf("%s: %q, %v; want could-not-tell and no incarnation", what, incarnation, err)
+		}
+	}
+}
+
+// AN OWNER'S REQUEST FOR AN INCARNATION A REMOVAL CARRIED OUT IS COULD-NOT-TELL (#2278): the home was read before
+// that removal, so what is there now is unknown; the person is asked to ask again, never told they have no home.
+func TestAnOwnersRequestOfARemovedIncarnationIsCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	if _, err := f.a.EFSHomeUID(ctx, 9, 10, alloc.EFSUIDRequest{Range: config.UIDRange{First: 1000000000,
+		Last: 1000000010}}); err != nil {
+		t.Fatal(err)
+	}
+
+	cluster := &incarnationCluster{home: homeFirst}
+	if done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", "", f.clock.now, f.sleepFor); err != nil ||
+		!done.Removed {
+		t.Fatalf("the operator's removal: %+v, %v", done, err)
+	}
+
+	edge := &edgeWorkspaces{a: f.a, now: f.clock.now,
+		homeTarget: func(context.Context, agentauth.Owner) (string, string, string, string, error) {
+			return config.HomesCephFS, "cephfs fsid homes/billet", "", homeFirst, nil
+		}}
+
+	_, err := edge.RequestHomeRemoval(ctx, api.WorkspaceOwner{Login: "octocat", ID: 10}, 9)
+	if !isRefusal(err, http.StatusServiceUnavailable) {
+		t.Fatalf("a request for a removed incarnation: %v; want 503, never a claim the owner has no home", err)
+	}
+
+	if _, open, err := f.a.OpenHomeRemoval(ctx, 9, 10); err != nil || open {
+		t.Fatalf("a stale request opened a removal (%t, %v)", open, err)
+	}
+}
+
+// readylessRemover is a held remover whose removal answers without asking ready, as no cluster client of billet's
+// does.
+type readylessRemover struct{ *heldRemover }
+
+func (readylessRemover) Remove(context.Context, agentauth.Owner, string,
+	func(context.Context) (context.Context, context.CancelFunc, error),
+) error {
+	return nil
+}
+
+// A REMOVAL ANSWERED WITHOUT READY'S WORD PROVES NOTHING (#2278): a client that answered without asking whether the
+// run still held its removal says nothing the run may record, and the removal is left open.
+func TestARemovalAnsweredWithoutReadyProvesNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	got, err := removeHomeOf(ctx, f.a, readylessRemover{&heldRemover{}}, 9, 10, "operator ana", "", f.clock.now,
+		f.sleepFor)
+	if err == nil || !strings.Contains(err.Error(), "without asking whether the run still held it") ||
+		!got.Open || got.Removed {
+		t.Fatalf("a removal answered without ready: %+v, %v; want it refused, the removal open", got, err)
+	}
+}
+
+// lostAdmissionLedger is a removal ledger whose admission's commit does not answer: it returns the removal it
+// would have recorded beside an error, as alloc.BeginHomeRemoval does when its commit fails.
+type lostAdmissionLedger struct{ *removalLedgerFake }
+
+func (l lostAdmissionLedger) BeginHomeRemoval(ctx context.Context, org, user int64, backend, place, target,
+	by string,
+) (alloc.HomeRemoval, error) {
+	r, err := l.removalLedgerFake.BeginHomeRemoval(ctx, org, user, backend, place, target, by)
+	if err != nil {
+		return r, err
+	}
+
+	return r, errors.New("the commit's answer was lost")
+}
+
+// A CEPHFS ADMISSION WHOSE COMMIT DID NOT ANSWER KEEPS ITS REMOVAL'S ID (#2278): whether it was recorded could not
+// be read, and its id, which is what goes on with it by name, is answered with that; nothing is asked.
+func TestALostCephFSAdmissionKeepsItsRemovalsID(t *testing.T) {
+	t.Parallel()
+
+	a := &removalLedgerFake{}
+	homes := &removerFake{}
+
+	got, err := removeHomeOf(t.Context(), lostAdmissionLedger{a}, homes, 9, 10, "operator ana", "", time.Now,
+		noSleep)
+	if !errors.Is(err, ErrRemovalUnread) || got.ID != "r1" || slices.Contains(homes.calls, "remove org 9 user 10") {
+		t.Fatalf("a lost admission: %+v, %v, the cluster asked %v; want its id with could-not-tell, nothing asked",
+			got, err, homes.calls)
+	}
+}
+
+// A RESTORED REMOVAL WHOSE HOME IS GONE FINISHES ON ITS ABSENCE, BOUND AS IT WAS (#2278): a run left it deleting
+// bound to its home's incarnation, another carried it out, and a ledger restored from the backup taken between
+// brings it back open; resumed by its id with the home still gone, it is recorded done under its own binding, its
+// restored trail carrying it out once, and the cluster is asked to remove nothing more.
+func TestARestoredBoundRemovalFinishesOnItsHomesAbsence(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	cluster := &incarnationCluster{home: homeFirst}
+
+	r, err := f.a.BeginHomeRemoval(ctx, 9, 10, config.HomesCephFS, "cephfs fsid homes/billet", homeFirst,
+		"operator ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cluster.fail = errors.New("signal: killed")
+	if _, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor); err == nil {
+		t.Fatal("the run whose ask failed answered nil")
+	}
+
+	cluster.fail = nil
+
+	// LEFT DELETING by the run whose ask failed, bound to its incarnation: what the backup holds.
+	left, _, err := f.a.HomeRemoval(ctx, r.ID)
+	if err != nil || !left.Open || left.Phase != alloc.HomeRemovalDeleting || left.Run == "" ||
+		left.AttemptedUntil == "" || left.Target != homeFirst {
+		t.Fatalf("the failed run left %+v, %v; want it open, deleting, held by its run, bound to %s", left, err,
+			homeFirst)
+	}
+
+	restore := f.snapshot(t, r.ID)
+	f.past()
+
+	if done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor); err != nil ||
+		!done.Removed {
+		t.Fatalf("the removal carried out: %+v, %v", done, err)
+	}
+
+	restore()
+	f.past()
+
+	if restored, _, err := f.a.HomeRemoval(ctx, r.ID); err != nil || restored != left {
+		t.Fatalf("the restored removal reads %+v, %v; want it as the backup held it, %+v", restored, err, left)
+	}
+
+	// A TAKEOVER OF ONE LEFT DELETING WAITS A STEP FIRST.
+	var waited []time.Duration
+
+	sleep := func(ctx context.Context, d time.Duration) error {
+		waited = append(waited, d)
+
+		return f.sleepFor(ctx, d)
+	}
+
+	done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, sleep)
+	if !slices.Equal(waited, []time.Duration{removalStepFence}) {
+		t.Fatalf("the takeover waited %v; want one step, %v", waited, removalStepFence)
+	}
+
+	if err != nil || !done.Removed || done.Target != homeFirst || !slices.Equal(cluster.removed, []string{homeFirst}) {
+		t.Fatalf("the restored removal of a home gone: %+v, %v, removed %v; want it done under %s, nothing more "+
+			"removed", done, err, cluster.removed, homeFirst)
+	}
+
+	// EVERY READ AND EVERY REMOVAL ASKED OF OWNER 9/10'S HOME, the takeover's and the named resume's among them.
+	for _, o := range cluster.owners {
+		if o != (agentauth.Owner{Org: 9, User: 10}) {
+			t.Fatalf("the cluster was asked of %v; want owner 9/10 alone", cluster.owners)
+		}
+	}
+
+	events, err := f.a.HomeRemovalEvents(ctx, 9, 10, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	carried := 0
+
+	for _, e := range events {
+		if e.Kind == alloc.HomeRemovalCarriedOut {
+			carried++
+		}
+	}
+
+	if carried != 1 {
+		t.Fatalf("the restored trail carries the removal out %d times (%+v); want once", carried, events)
+	}
+}
+
+// cephFSHomesConfig is a deployment keeping CephFS homes, its identity directory dir, whose ceph.conf and
+// keyring are paths under dir that are never made, so nothing built from it reaches a cluster.
+func cephFSHomesConfig(dir string) *config.Config {
+	return &config.Config{Server: &config.ServerConfig{IdentityDir: dir, Workspaces: &config.WorkspacesConfig{
+		Homes: &config.HomesConfig{Backend: config.HomesCephFS, CephFS: &config.CephFSHomesConfig{
+			ConfPath: filepath.Join(dir, "absent-ceph.conf"), FS: "homes", Group: "billet",
+			User: "billet-homes-homes-billet", KeyringPath: filepath.Join(dir, "absent.keyring"),
+			Size: 100 * config.MiB}}}}}
+}
+
+// A CEPHFS HOME IS NEVER NAMED FROM AN IDENTITY MINTED TO ASK (#2278): a home's subvolume is named from the
+// deployment's identity, so an identity directory holding none names no home of this deployment's; a removal and
+// an owner's request are each refused, and no identity is made.
+func TestACephFSHomeIsNeverNamedFromAMintedIdentity(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfg := cephFSHomesConfig(dir)
+
+	if _, err := RemoveHomeRemoval(t.Context(), cfg, nil, boundTo("0123456789abcdef0123456789abcdef"), 9, 10,
+		"operator ana", ""); !errors.Is(err,
+		ErrHomeRemovalUnavailable) || !strings.Contains(err.Error(), "no deployment identity") {
+		t.Fatalf("a removal with no identity answered %v; want it refused for the identity", err)
+	}
+
+	opened := false
+
+	// THE EDGE IS REFUSED WHEN IT IS BUILT, before any request, its cluster never opened.
+	target, err := ownerHomeTargetWith(cfg, "", func(config.CephFSHomesConfig, string) (cephFSHomeReader, func(),
+		error,
+	) {
+		opened = true
+
+		return &ownerHomeReader{}, func() {}, nil
+	})
+	if err == nil || target != nil || opened || !strings.Contains(err.Error(), "no deployment identity") {
+		t.Fatalf("an edge with no identity was built: %v (cluster opened %t); want it refused, unopened", err,
+			opened)
+	}
+
+	if _, found, err := state.PeekDeploymentID(dir); err != nil || found {
+		t.Fatalf("after both, the identity directory holds one (%t, %v); want none made", found, err)
+	}
+}
+
+// boundTo is a ledger bound to deployment, "" for none; err, when set, is its read's.
+type boundLedger struct {
+	deployment string
+	err        error
+}
+
+func boundTo(deployment string) boundLedger { return boundLedger{deployment: deployment} }
+
+func (l boundLedger) DeploymentBinding(context.Context) (string, error) { return l.deployment, l.err }
+
+// A HOME IS REMOVED ONLY FROM A LEDGER PROVED THIS DEPLOYMENT'S (#2278): a removal decides from the ledger that
+// nothing holds the home, so a ledger bound to no deployment (one a wrong DSN reached, which an operator's open
+// takes), to another, or whose binding could not be read refuses it before the cluster or the file system is
+// asked anything, on either backend.
+func TestAHomeIsRemovedOnlyFromALedgerProvedThisDeployments(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	deployment, err := state.DeploymentID(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	efs := cephFSHomesConfig(dir)
+	efs.Server.Workspaces.Homes = &config.HomesConfig{Backend: config.HomesEFS, EFS: &config.EFSHomesConfig{
+		Region: "us-west-2", FileSystemID: "fs-0123456789abcdef0"}}
+
+	for name, c := range map[string]struct {
+		ledger LedgerBinding
+		says   string
+	}{
+		"none opened":        {nil, "no ledger was opened"},
+		"bound to none":      {boundTo(""), "bound to no deployment"},
+		"bound to another":   {boundTo("fedcba9876543210fedcba9876543210"), "bound to deployment fedcba98"},
+		"its binding unread": {boundLedger{err: errors.New("connection refused")}, "could not be read"},
+	} {
+		for _, cfg := range []*config.Config{cephFSHomesConfig(dir), efs} {
+			_, err := RemoveHomeRemoval(t.Context(), cfg, nil, c.ledger, 9, 10, "operator ana", "")
+			if err == nil || !strings.Contains(err.Error(), c.says) {
+				t.Errorf("%s, %s: a removal answered %v; want it refused, saying %q", name, cfg.HomesBackend(), err,
+					c.says)
+			}
+		}
+	}
+
+	// THE LEDGER BOUND TO THIS DEPLOYMENT is no refusal of the ledger's: the removal goes on, to the cluster's
+	// configuration, which this test's is a path never made, refused there before any cluster is reached.
+	if _, err := RemoveHomeRemoval(t.Context(), cephFSHomesConfig(dir), nil, boundTo(deployment), 9, 10,
+		"operator ana", ""); err == nil || !strings.Contains(err.Error(), "absent-ceph.conf") {
+		t.Errorf("a removal against a ledger bound to this deployment answered %v; want it past the ledger's check, "+
+			"at the cluster's configuration", err)
+	}
+}
+
+// admissionHookLedger is the allocator with a hook run once just before an admission, which a test stages
+// another party's move in.
+type admissionHookLedger struct {
+	*alloc.Allocator
+	before func()
+}
+
+func (l *admissionHookLedger) BeginHomeRemoval(ctx context.Context, org, user int64, backend, place, target,
+	by string,
+) (alloc.HomeRemoval, error) {
+	if before := l.before; before != nil {
+		l.before = nil
+		before()
+	}
+
+	return l.Allocator.BeginHomeRemoval(ctx, org, user, backend, place, target, by)
+}
+
+// A COMMAND THAT READ THE HOME ABSENT REMOVES NONE GIVEN WHILE IT WAITED (#2278): an operator's command naming no
+// removal reads the owner's home absent; before it is admitted, the owner is given a home and asks for its
+// removal; the command's admission goes on with that open request, and removes nothing, the request left open and
+// bound to that home, which a run named by its id then carries out.
+func TestACommandThatReadTheHomeAbsentRemovesNoneGivenWhileItWaited(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	cluster := &incarnationCluster{}
+
+	var asked alloc.HomeRemoval
+
+	ledger := &admissionHookLedger{Allocator: f.a, before: func() {
+		cluster.mu.Lock()
+		cluster.home = homeSince
+		cluster.mu.Unlock()
+
+		var err error
+		if asked, err = f.a.RequestHomeRemoval(ctx, 9, 10, config.HomesCephFS, "cephfs fsid homes/billet", "",
+			homeSince); err != nil {
+			t.Errorf("the owner's request: %v", err)
+		}
+	}}
+
+	got, err := removeHomeOf(ctx, ledger, cluster, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
+	if !errors.Is(err, ErrHomeAppeared) || got.ID != asked.ID || !got.Open || len(cluster.removed) != 0 ||
+		cluster.home != homeSince {
+		t.Fatalf("a command that read the home absent, the owner's request opened meanwhile: %+v, %v, removed %v; "+
+			"want it refused, the request open, the home kept", got, err, cluster.removed)
+	}
+
+	if open, _, err := f.a.OpenHomeRemoval(ctx, 9, 10); err != nil || open.ID != asked.ID || open.Target != homeSince {
+		t.Fatalf("the owner's request reads %+v, %v; want it open, bound to %s", open, err, homeSince)
+	}
+
+	f.past()
+
+	if done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", asked.ID, f.clock.now,
+		f.sleepFor); err != nil || !done.Removed || !slices.Equal(cluster.removed, []string{homeSince}) {
+		t.Fatalf("the request carried out by its id: %+v, %v, removed %v; want it done", done, err, cluster.removed)
+	}
+}
+
+// ownerTargetOf is ownerHomeTarget's resolver for cfg, failing the test on its error.
+func ownerTargetOf(t *testing.T, cfg *config.Config) homeTargetOf {
+	t.Helper()
+
+	target, err := ownerHomeTarget(cfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return target
+}
+
+// ownerTargetWith is ownerHomeTargetWith's resolver for cfg over open, failing the test on its error.
+func ownerTargetWith(t *testing.T, cfg *config.Config, open func(config.CephFSHomesConfig, string) (
+	cephFSHomeReader, func(), error),
+) homeTargetOf {
+	t.Helper()
+
+	target, err := ownerHomeTargetWith(cfg, "", open)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return target
+}
+
+// A RUN READS ITS OWN OWNER'S HOME, AND ADMITS NOTHING ON A READ THAT FAILED (#2278): the incarnation a removal is
+// bound to is the owner's it names, asked of the cluster by their ids; and a read that could not be told admits
+// no removal, claims nothing and removes nothing.
+func TestARunReadsItsOwnOwnersHome(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	cluster := &incarnationCluster{home: homeFirst, readErr: errors.New("signal: killed")}
+
+	if _, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", "", f.clock.now, f.sleepFor); err == nil ||
+		len(cluster.removed) != 0 {
+		t.Fatalf("a run whose read failed: %v, removed %v; want it refused, nothing removed", err, cluster.removed)
+	}
+
+	if _, open, err := f.a.OpenHomeRemoval(ctx, 9, 10); err != nil || open {
+		t.Fatalf("a run whose read failed admitted a removal (%t, %v)", open, err)
+	}
+
+	cluster.readErr = nil
+
+	done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
+	if err != nil || !done.Removed || done.Org != 9 || done.User != 10 || done.Target != homeFirst {
+		t.Fatalf("the run: %+v, %v; want owner 9/10's removal, bound to %s, done", done, err, homeFirst)
+	}
+
+	for _, o := range cluster.owners {
+		if o != (agentauth.Owner{Org: 9, User: 10}) {
+			t.Fatalf("the cluster was asked of %v; want owner 9/10 alone", cluster.owners)
+		}
+	}
+}
+
+// finishByRun records EFS removal r removed as a run does: claimed, emptied, its delete claimed, and finished by
+// that run, under the target it is bound to.
+func finishByRun(t *testing.T, a *alloc.Allocator, r alloc.HomeRemoval, until time.Time) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	err := a.ClaimHomeRemovalRun(ctx, r.ID, r.Target, "finisher", until)
+	if err == nil {
+		err = a.MarkHomeRemovalEmptied(ctx, r.ID, r.Target, "finisher", "emptied")
+	}
+
+	if err == nil {
+		err = a.ClaimHomeRemovalDeleting(ctx, r.ID, r.Target, "finisher", until)
+	}
+
+	if err == nil {
+		err = a.FinishHomeRemovalOfRun(ctx, r.ID, r.Target, "finisher", "operator ana", "removed")
+	}
+
+	if err != nil {
+		t.Fatalf("finish removal %s by its run: %v", r.ID, err)
+	}
+}
+
+// THE EDGE KEEPS THE IDENTITY IT READ WHEN IT WAS BUILT (#2278): a home is named from it, so an identity file
+// replaced since names no other subvolume; every request's client is made from the identity read then.
+func TestTheEdgeKeepsTheIdentityItWasBuiltWith(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	built, err := state.DeploymentID(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var given []string
+
+	target := ownerTargetWith(t, cephFSHomesConfig(dir),
+		func(_ config.CephFSHomesConfig, deployment string) (cephFSHomeReader, func(), error) {
+			given = append(given, deployment)
+
+			return &ownerHomeReader{place: "cephfs fsid homes/billet"}, func() {}, nil
+		})
+
+	// THE IDENTITY FILE REPLACED AFTER THE EDGE WAS BUILT.
+	if err := os.WriteFile(state.DeploymentIDPath(dir), []byte("fedcba9876543210fedcba9876543210\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		if _, _, _, _, err := target(t.Context(), agentauth.Owner{Org: 9, User: 10}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if !slices.Equal(given, []string{built, built}) {
+		t.Fatalf("the edge's requests made their clients from %v; want the identity it was built with, %s", given,
+			built)
+	}
+}
+
+// THE EDGE NAMES A HOME FROM THE IDENTITY ITS CONTROLLER CLAIMED THE LEDGER AS (#2278): handed that identity, it
+// never reads the identity file, so a file that says another does not name another subvolume.
+func TestTheEdgeNamesAHomeFromItsControllersIdentity(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	if err := os.WriteFile(state.DeploymentIDPath(dir), []byte("fedcba9876543210fedcba9876543210\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const claimed = "0123456789abcdef0123456789abcdef"
+
+	var given []string
+
+	target, err := ownerHomeTargetWith(cephFSHomesConfig(dir), claimed,
+		func(_ config.CephFSHomesConfig, deployment string) (cephFSHomeReader, func(), error) {
+			given = append(given, deployment)
+
+			return &ownerHomeReader{place: "cephfs fsid homes/billet"}, func() {}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, _, _, err := target(t.Context(), agentauth.Owner{Org: 9, User: 10}); err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(given, []string{claimed}) {
+		t.Fatalf("the edge's request made its client from %v; want the controller's identity, %s", given, claimed)
+	}
+}
+
+// AN ABANDON MAKES NO DEPLOYMENT IDENTITY (#2278): an EFS deployment's abandon, on a host whose identity directory
+// holds none, is refused and makes none.
+func TestAnAbandonMakesNoDeploymentIdentity(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfg := cephFSHomesConfig(dir)
+	cfg.Server.Workspaces.Homes = &config.HomesConfig{Backend: config.HomesEFS, EFS: &config.EFSHomesConfig{
+		Region: "us-west-2", FileSystemID: "fs-0123456789abcdef0"}}
+
+	if err := AbandonHomeRemoval(t.Context(), cfg, nil, "0123456789abcdef0123456789abcdef", "operator ana",
+		false); err == nil || !strings.Contains(err.Error(), "no deployment identity") {
+		t.Fatalf("an abandon with no identity answered %v; want it refused for the identity", err)
+	}
+
+	if _, found, err := state.PeekDeploymentID(dir); err != nil || found {
+		t.Fatalf("after the abandon, the identity directory holds one (%t, %v); want none made", found, err)
+	}
+}
+
+// A RUN THAT COULD NOT READ THE HOME NAMES THE REMOVAL OPEN (#2278): a removal open while the owner's home could not
+// be read is answered beside the error, so its operator goes on with it by its id, and nothing more is done.
+func TestARunThatCouldNotReadTheHomeNamesTheRemovalOpen(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	r, err := f.a.BeginHomeRemoval(ctx, 9, 10, config.HomesCephFS, "cephfs fsid homes/billet", homeFirst,
+		"operator ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cluster := &incarnationCluster{home: homeFirst, readErr: errors.New("signal: killed")}
+
+	got, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator bob", "", f.clock.now, f.sleepFor)
+	if err == nil || got.ID != r.ID || !got.Open || !strings.Contains(err.Error(), r.ID) || len(cluster.removed) != 0 {
+		t.Fatalf("a run that could not read the home: %+v, %v, removed %v; want the open removal named, nothing done",
+			got, err, cluster.removed)
+	}
+
+	if after, _, err := f.a.HomeRemoval(ctx, r.ID); err != nil || after.Run != "" || after.Phase != alloc.HomeRemovalAdmitted {
+		t.Fatalf("the open removal reads %+v, %v; want it untouched", after, err)
+	}
 }

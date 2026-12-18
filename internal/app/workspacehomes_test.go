@@ -385,9 +385,13 @@ func TestAStartWaitsWhileItsOwnersHomeIsBeingRemoved(t *testing.T) {
 			n, homes.made-made)
 	}
 
-	if err := a.FinishHomeRemoval(t.Context(), removal.ID, "operator ana", "removed"); err != nil {
-		t.Fatalf("FinishHomeRemoval: %v", err)
+	// FINISHED AS ITS RUN FINISHES IT, under the access point it is bound to (#2278).
+	bound, _, err := a.HomeRemoval(t.Context(), removal.ID)
+	if err != nil {
+		t.Fatal(err)
 	}
+
+	finishByRun(t, a, bound, time.Now().Add(time.Hour))
 
 	// PAST THE START'S BACK-OFF from the home it could not be given.
 	clock.advance(time.Hour)
