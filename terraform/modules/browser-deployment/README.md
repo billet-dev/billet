@@ -68,9 +68,9 @@ Check that the host still answers through Session Manager and resolves names. Th
 ```bash
 set -o pipefail
 rm -f plan
-terraform plan -out plan && terraform show -json plan | jq -e --arg mod "${MOD:?set MOD to the module's address, such as module.browsers}" '
+terraform plan -out plan && terraform show -json plan | jq -e --arg module "${MOD:?set MOD to the module's address, such as module.browsers}" '
   [.resource_changes[] | select(.mode == "managed" and .type == "aws_vpc_security_group_egress_rule" and .change.actions != ["no-op"])] as $rules
-  | ($rules | length == 1) and ($rules[0].change.actions == ["delete"]) and ($rules[0].address == $mod + ".aws_vpc_security_group_egress_rule.host_out")'
+  | ($rules | length == 1) and ($rules[0].change.actions == ["delete"]) and ($rules[0].address == $module + ".aws_vpc_security_group_egress_rule.host_out")'
 ```
 
 Then run the plan's gate's `terraform show -json plan | jq ...` pipeline on this same saved plan, not its `rm` and `terraform plan`, which would replace the plan just checked, and once both pass, `terraform apply plan`.
