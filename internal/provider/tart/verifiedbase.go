@@ -464,7 +464,9 @@ func (p *Provider) makeBase(
 // the shared store could replace a digest another deployment pins or evict an entry
 // another deployment's unverified tier uses, since tart re-points the cache entry it was
 // asked for at whatever the registry returns.
-func (p *Provider) pullIntoStaging(ctx context.Context, key, digest, staging string, progress io.Writer) error {
+func (p *Provider) pullIntoStaging(
+	ctx context.Context, key, digest, staging string, progress io.Writer,
+) (err error) {
 	store := p.privateStore(key)
 
 	if err := p.removePrivateStore(key); err != nil {
@@ -480,9 +482,15 @@ func (p *Provider) pullIntoStaging(ctx context.Context, key, digest, staging str
 	}
 
 	defer func() {
-		if err := p.removePrivateStore(key); err != nil {
+		if rerr := p.removePrivateStore(key); rerr != nil {
 			p.log.Error("could not remove a private tart store; the next verification of this "+
-				"image removes it", "path", store, "error", err)
+				"image removes it", "path", store, "error", rerr)
+
+			// A STORE THAT WENT AWAY, SEEN ONLY HERE, is carried with what the pull answered (#1460), so a verdict
+			// it reached is not taken for the image's.
+			if errors.Is(rerr, errStoreVolume) && err != nil {
+				err = errors.Join(err, rerr)
+			}
 		}
 	}()
 
@@ -642,6 +650,11 @@ func (p *Provider) deleteOwnedVM(ctx context.Context, name string) error {
 
 	if _, err := p.runShared(deleteCtx, "delete", name); err != nil && !isMissingVM(err) {
 		return fmt.Errorf("delete %s: %w", name, err)
+	}
+
+	// ITS RUN LOG IS REMOVED ONLY FROM THE STORE THE NODE STARTED WITH (#1460), proved after the delete.
+	if err := p.checkStore(); err != nil {
+		return err
 	}
 
 	p.removeRunLog(name)

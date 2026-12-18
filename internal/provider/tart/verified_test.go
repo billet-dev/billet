@@ -3950,8 +3950,22 @@ func TestAVerdictFoundAsTheStoreWentAwayIsNotRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if strings.Contains(due.Why, "failed its verification") {
+	if !due.Verify || strings.Contains(due.Why, "failed its verification") {
 		t.Fatalf("ImageDue = %+v; a verdict found as the store went away was recorded", due)
+	}
+
+	st, err := p.loadVerifiedState()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(st.verified.Failed) != 0 {
+		t.Fatalf("a failed digest was stored: %+v", st.verified.Failed)
+	}
+
+	// THE STACKED CHECK WAS REACHED, after the store changed under its clone.
+	if argv, err := os.ReadFile(s.argvLog); err != nil || !strings.Contains(string(argv), "clone") {
+		t.Fatalf("the verification never cloned (%v)", err)
 	}
 }
 

@@ -225,6 +225,19 @@
       register: billet_macos_node_boot_volume_stats
       when: not billet_macos_node_tart_store_stat.stat.exists
 
+    - name: Refuse a boot volume the role cannot read
+      ansible.builtin.fail:
+        msg: >-
+          {{ item.item }} could not be read, so whether the tart store's
+          directory would be made on the boot volume cannot be told; nothing
+          was made.
+      loop: "{{ billet_macos_node_boot_volume_stats.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when:
+        - not billet_macos_node_tart_store_stat.stat.exists
+        - not (item.stat.exists | default(false))
+
     - name: Refuse a tart store whose drive is not mounted
       ansible.builtin.fail:
         msg: >-
@@ -240,7 +253,7 @@
           or (not billet_macos_node_tart_store_parent.stat.isdir)
           or (billet_macos_node_tart_store_parent.stat.dev in
               (billet_macos_node_boot_volume_stats.results
-               | selectattr('stat.exists') | map(attribute='stat.dev') | list))
+               | map(attribute='stat.dev') | list))
 
     - name: Say the tart store's directory would be made
       ansible.builtin.debug:
@@ -257,6 +270,7 @@
           - -m
           - "0700"
           - "{{ billet_macos_node_tart_store }}"
+        expand_argument_vars: false
       changed_when: true
       when:
         - not ansible_check_mode
@@ -412,12 +426,16 @@
   when: billet_macos_node_changes | bool
 
 # THE STORE THE NODE STARTS ON IS ONE IT RECORDED (#1460): a node refuses any
-# tart store but the one it last used, so once this converge has stopped it,
-# the store the installed configuration names is accepted, which billet does
-# only on proof that nothing of billet's runs from the store it left, and says
-# which proof. The same store is nothing to accept. A refusal leaves the node
-# stopped with the new configuration installed, since starting it on a store it
-# would refuse cannot help, and says what to do.
+# tart store but the one it last used, so before every start the store the
+# installed configuration names is accepted, which billet does only on proof
+# that nothing of billet's runs from the store the node left, and says which
+# proof. Asked with --if-stopped, so a node running (on the store it recorded)
+# is nothing to accept, and asked at every converge, so a node a refused accept
+# left stopped is accepted once what refused it is done. An installed billet
+# from before the command records no store, and its refusal of the word is
+# nothing to accept. A refusal leaves the node stopped with the new
+# configuration installed, since starting it on a store it would refuse cannot
+# help, and says what to do.
 - name: Accept the tart store the configuration names
   ansible.builtin.command:
     argv:
@@ -427,6 +445,7 @@
       - accept
       - --config
       - "{{ billet_macos_node_config_path }}"
+      - --if-stopped
   environment:
     PATH: "{{ billet_macos_node_path }}"
   register: billet_macos_node_accept
@@ -434,7 +453,6 @@
   failed_when: false
   when:
     - not ansible_check_mode
-    - billet_macos_node_down is not skipped
     - (billet_config.node.provider | default('')) == 'tart'
 
 - name: Refuse to start a node on a tart store not proved left
@@ -444,11 +462,11 @@
       (exit {{ billet_macos_node_accept.rc }}):
       {{ billet_macos_node_accept.stderr | default('') | trim }}
       The node is stopped with the new configuration installed. Do what is
-      named above and converge again, or run `billet node tart-store accept`
-      and then `billet local up` on the Mac.
+      named above and converge again.
   when:
     - billet_macos_node_accept is not skipped
     - billet_macos_node_accept.rc != 0
+    - not (billet_macos_node_accept.stderr | default('') is search('unexpected argument "tart-store"'))
 
 - name: Start and prove the node
   ansible.builtin.command:

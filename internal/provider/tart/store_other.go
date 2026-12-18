@@ -1,10 +1,9 @@
-//go:build !darwin
+//go:build linux
 
 package tart
 
-import "errors"
-
-// readStoreVolume refuses: a tart store is kept only on macOS, where its volume is proved.
-func readStoreVolume(string) (storeVolume, error) {
-	return storeVolume{}, errors.New("a tart store's volume is proved only on macOS")
+// readStoreVolume reads a store's identity alone: a tart store is kept only on macOS, so no volume elsewhere has a
+// mount billet judges, and a configured store is refused by the judge for want of one.
+func readStoreVolume(dir string) (storeVolume, error) {
+	return readStoreIdentity(dir)
 }

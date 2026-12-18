@@ -11,6 +11,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/provider/tart"
 	"github.com/billet-dev/billet/internal/store/ceph"
 	"github.com/billet-dev/billet/internal/thinpool"
 	"github.com/billet-dev/billet/internal/thinroot"
@@ -78,7 +79,20 @@ func nodeProvider(
 
 	if cfg.Node.Provider != config.ProviderFirecracker || cfg.Node.Firecracker == nil ||
 		cfg.Node.Firecracker.RootPool == nil {
-		return NewProvider(cfg, deployment)
+		prov, err := NewProvider(cfg, deployment)
+		if err != nil {
+			return nil, err
+		}
+
+		// A NODE'S OWN TART PROVIDER RECORDS ITS STORE (#1460), here, where the node holds its state directory,
+		// and is held to it before anything uses it.
+		if p, ok := prov.(*tart.Provider); ok {
+			if err := p.RecordStore(ctx); err != nil {
+				return nil, err
+			}
+		}
+
+		return prov, nil
 	}
 
 	if cfg.Node.Ceph == nil {

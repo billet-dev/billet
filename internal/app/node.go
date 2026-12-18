@@ -954,6 +954,9 @@ func serverHostname(addr string) (string, error) {
 	return u.Hostname(), nil
 }
 
+// tartAccountHome is the account's home, by its uid; a variable so a test can give its own.
+var tartAccountHome = tart.AccountHome
+
 // NewProbeProvider is NewProvider for a probe's microVM, owned by owner so the node's sweep
 // leaves it, whose root disks' discards are recorded for the node's own deployment (#1518), so
 // the node's purge deletes them; recorded for owner, no purge would.
@@ -1080,8 +1083,9 @@ func NewProvider(cfg *config.Config, deployment string, storeOptions ...ceph.Opt
 
 		// THE STORE THE NODE LAST USED, AND THE ACCOUNT'S ONE (#1460): the node and its verifications, both built
 		// here, are held to the store recorded under the state directory and to the one every running billet of
-		// this account uses.
-		accountLock, err := tart.AccountStoreLock()
+		// this account uses, the account's home named by its uid, never the environment's. The node binds it at
+		// its start (nodeProvider), a verification as it verifies, and a report never.
+		accountHome, err := tartAccountHome()
 		if err != nil {
 			return nil, err
 		}
@@ -1090,8 +1094,8 @@ func NewProvider(cfg *config.Config, deployment string, storeOptions ...ceph.Opt
 			tart.WithLogger(slog.Default()),
 			tart.WithConfig(tartCfg),
 			tart.WithStateDir(stateDir),
-			tart.WithBoundStore(),
-			tart.WithAccountLock(accountLock),
+			tart.WithAccountLock(tart.AccountStoreLock(accountHome)),
+			tart.WithDefaultStore(tart.AccountDefaultStore(accountHome)),
 			// READ AT EACH START OF A GUEST, because the node records it at every
 			// registration, after this provider is built.
 			tart.WithMacOSLimit(func() (int, bool, error) {

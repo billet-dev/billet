@@ -256,9 +256,12 @@ type Provider struct {
 	// volumeMu guards volume's pinned directories, which checkStore records as each first appears.
 	volumeMu sync.Mutex
 
-	// bindsStore holds New to the store the node last used, recorded under stateDir (#1460); defaultStore is the
-	// account's store where none is configured, which a first start on a configured one proves holds no guest.
-	bindsStore   bool
+	// recordsStore is a node's own provider, the one that records its first store (#1460); bound says the store
+	// has been held to its record, once, under bindMu. defaultStore is the account's store where none is
+	// configured, which a first record proves holds no guest.
+	recordsStore bool
+	bound        bool
+	bindMu       sync.Mutex
 	defaultStore string
 	// accountLock names the account's one tart store, held shared by accountHeld for this process's life.
 	accountLock string
@@ -488,15 +491,9 @@ func WithMacOSLimit(read func() (int, bool, error)) Option {
 	return func(p *Provider) { p.macOSLimit = read }
 }
 
-// WithBoundStore holds the provider to the store its node last used, as recorded under its state directory, and
-// records this one on a node's first start (#1460). The node and its verifications ask for it; a check does not,
-// since it changes nothing.
-func WithBoundStore() Option {
-	return func(p *Provider) { p.bindsStore = true }
-}
-
-// WithAccountLock holds, for the process's life, the account's one tart store at path (#1460), refusing a store
-// another running billet of the account does not use.
+// WithAccountLock names the account's one tart store's lock at path (#1460): a provider that binds its store holds
+// it for the process's life, refusing a store another running billet of the account does not use, and an accept
+// holds it exclusively.
 func WithAccountLock(path string) Option {
 	return func(p *Provider) { p.accountLock = path }
 }
@@ -506,8 +503,8 @@ func withProcessTable(ps string, path func(pid int) (string, error)) Option {
 	return func(p *Provider) { p.ps, p.processPath = ps, path }
 }
 
-// withDefaultStore names the account's default store, for a test.
-func withDefaultStore(dir string) Option {
+// WithDefaultStore names the account's default store, where tart keeps it when none is configured (#1460).
+func WithDefaultStore(dir string) Option {
 	return func(p *Provider) { p.defaultStore = dir }
 }
 
@@ -614,32 +611,8 @@ func New(owner string, opts ...Option) (*Provider, error) {
 		}
 	}
 
-	if p.defaultStore == "" {
-		if home, err := os.UserHomeDir(); err == nil {
-			p.defaultStore = filepath.Join(home, ".tart")
-		}
-	}
-
-	if p.bindsStore {
-		if p.stateDir == "" {
-			return nil, errors.New("tart: a node's store is held to its record under its state directory, and " +
-				"none was given")
-		}
-
-		if err := p.bindStore(); err != nil {
-			return nil, err
-		}
-
-		if p.accountLock != "" {
-			id, _, err := readStoreID(p.home)
-			if err != nil {
-				return nil, err
-			}
-
-			if err := p.holdAccountStore(id); err != nil {
-				return nil, err
-			}
-		}
+	if p.readVolume == nil {
+		p.readVolume = readStoreVolume
 	}
 
 	return p, nil

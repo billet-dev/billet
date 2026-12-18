@@ -49,6 +49,7 @@ func TestATartStoreIsAcceptedOnlyWhileNoNodeRunsAndSaysItsProof(t *testing.T) {
 	const store = "/Volumes/Builds/tart"
 
 	cfgPath, stateDir := writeTartNodeConfig(t, store)
+	home := t.TempDir()
 
 	var (
 		asked  []string
@@ -57,9 +58,13 @@ func TestATartStoreIsAcceptedOnlyWhileNoNodeRunsAndSaysItsProof(t *testing.T) {
 	)
 
 	accept := func(_ context.Context, _ string, cfg config.TartConfig, dir string,
-		_ ...tart.Option,
+		opts ...tart.Option,
 	) (tart.AcceptedStore, error) {
 		asked = append(asked, cfg.StorageDir+" "+dir)
+
+		if len(opts) != 2 {
+			t.Errorf("the accept was given %d options; want the account's lock and default store", len(opts))
+		}
 
 		return answer, refuse
 	}
@@ -67,7 +72,8 @@ func TestATartStoreIsAcceptedOnlyWhileNoNodeRunsAndSaysItsProof(t *testing.T) {
 	run := func(args ...string) (string, error) {
 		var out bytes.Buffer
 
-		err := nodeTartStore(t.Context(), cli.Env{Stdout: &out, Stderr: io.Discard}, args, accept)
+		err := nodeTartStore(t.Context(), cli.Env{Stdout: &out, Stderr: io.Discard}, args, accept,
+			func() (string, error) { return home, nil })
 
 		return out.String(), err
 	}
@@ -84,6 +90,11 @@ func TestATartStoreIsAcceptedOnlyWhileNoNodeRunsAndSaysItsProof(t *testing.T) {
 	if _, err := run("accept", "--config", cfgPath); err == nil || !strings.Contains(err.Error(), "node is running") ||
 		len(asked) != 0 {
 		t.Fatalf("a running node answered %v, and asked %v", err, asked)
+	}
+
+	if out, err := run("accept", "--config", cfgPath, "--if-stopped"); err != nil ||
+		!strings.Contains(out, "nothing to accept") || len(asked) != 0 {
+		t.Fatalf("a running node asked --if-stopped answered %v and printed %q, and asked %v", err, out, asked)
 	}
 
 	if err := running.Release(); err != nil {

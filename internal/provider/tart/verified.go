@@ -122,6 +122,11 @@ type VerifyOptions struct {
 // Verify makes a base of an image, boots a clone of it and records it only once the
 // guest answered and the clone is proved gone (ADR-021).
 func (p *Provider) Verify(ctx context.Context, opts VerifyOptions) (*VerifiedRecord, error) {
+	// ONLY IN THE STORE ITS NODE LAST USED, and the account's one (#1460).
+	if err := p.bindForUse(ctx); err != nil {
+		return nil, err
+	}
+
 	attempted := ""
 
 	rec, err := p.verify(ctx, opts, &attempted)
@@ -144,6 +149,12 @@ func (p *Provider) recordFailure(ctx context.Context, key, digest string) {
 	defer cancel()
 
 	err := p.withRecords(cleanCtx, func(st *verifiedState) (bool, error) {
+		// PROVED AGAIN UNDER THE RECORDS' LOCK (#1460), which can be waited for: a store gone meanwhile says
+		// nothing about the image.
+		if err := p.checkStore(); err != nil {
+			return false, err
+		}
+
 		st.verified.Failed[key] = FailedDigest{Digest: digest, At: p.now().UTC()}
 
 		return true, nil
@@ -493,6 +504,12 @@ func (p *Provider) discardUnrecordedBase(ctx context.Context, key, base string) 
 		named = slices.ContainsFunc(st.recordsOf(key), func(r VerifiedRecord) bool { return r.Base == base })
 		if named {
 			return false, nil
+		}
+
+		// A PENDING BASE OR AN UNNAMED ONE IS GIVEN UP ONLY IN THE STORE THE NODE STARTED WITH (#1460): one whose
+		// probe failed because the store went away is still the base it was, kept for when it is back.
+		if err := p.checkStore(); err != nil {
+			return false, err
 		}
 
 		// A BASE THAT WAS WAITING AND THEN FAILED ITS PROBE IS WAITING NO LONGER.
@@ -977,6 +994,11 @@ func (p *Provider) endProbe(ctx context.Context, probe string) error {
 		return err
 	}
 
+	// THE CUSTODY FILE IS REMOVED ONLY FROM THE STORE THE NODE STARTED WITH (#1460), proved after the delete.
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
 	// STILL HOLDING THE LOCK, so a verification reopening the name finds this inode gone
 	// and makes a new one.
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -1042,7 +1064,8 @@ func (p *Provider) stopProbeProcesses(ctx context.Context, probe string, custody
 		}
 
 		if err := waitFlock(ctx, custody, syscall.LOCK_EX, p.stopWindow); err == nil {
-			return nil
+			// THE CUSTODY HELD IS OF THE STORE THE NODE STARTED WITH ONLY IF IT STILL IS (#1460).
+			return p.checkStore()
 		} else if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -1207,6 +1230,11 @@ func (p *Provider) resolveVerified(ctx context.Context, key string) (VerifiedRec
 // serving and the refresh never verifies it again. A launch that resolved the base first
 // still completes its clone, under the base's lock.
 func (p *Provider) Unpromote(ctx context.Context, image, base string) ([]string, error) {
+	// ONLY IN THE STORE ITS NODE LAST USED, and the account's one (#1460).
+	if err := p.bindForUse(ctx); err != nil {
+		return nil, err
+	}
+
 	key := config.TartImageKey(image)
 
 	var dropped []string

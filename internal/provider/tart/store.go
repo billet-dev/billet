@@ -121,8 +121,11 @@ func (p *Provider) checkStore() error {
 			errStoreVolume, p.home, now.Inode, now.Device, now.Mount, p.volume.Inode, p.volume.Device, p.volume.Mount)
 	}
 
-	if err := judgeStoreVolume(p.home, now); err != nil {
-		return err
+	// JUDGED AS A VOLUME OF ITS OWN ONLY WHERE ONE IS CONFIGURED: an unconfigured store is held to its identity.
+	if p.cfg.StorageDir != "" {
+		if err := judgeStoreVolume(p.home, now); err != nil {
+			return err
+		}
 	}
 
 	// EACH OF THE STORE'S DIRECTORIES IS PINNED BY ITS INODE once seen: one replaced on the same volume while guests
