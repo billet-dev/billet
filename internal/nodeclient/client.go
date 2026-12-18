@@ -2374,8 +2374,8 @@ func (c *Client) ShipLogChunk(ctx context.Context, leaseID string, firstLine int
 
 // The node runtime protects a workspace's VMM from its sweep and recovery through
 // the store it is handed, which in a node process is this client; this fails the
-// build if it stops answering.
-var _ node.WorkspaceComputeReader = (*Client)(nil)
+// build if it stops being one.
+var _ node.LeaseStore = (*Client)(nil)
 
 // The node runtime runs workspaces and goldens; this fails the build if it stops.
 var _ WorkspaceCompute = (*node.Runner)(nil)

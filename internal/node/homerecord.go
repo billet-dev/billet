@@ -490,7 +490,7 @@ func (r *Runner) releaseUnchargedHomes(ctx context.Context, instances []*provide
 		return
 	}
 
-	charged, err := r.workspaceComputesOrUnknown(ctx)
+	charged, err := r.workspaceComputes(ctx)
 	if err != nil {
 		r.log.Warn("could not tell which workspace computes the ledger charges this node; no home is let go of "+
 			"until it can", "error", err)

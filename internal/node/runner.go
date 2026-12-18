@@ -23,6 +23,7 @@ import (
 	"github.com/billet-dev/billet/internal/dispatch"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // JITSource mints single-use credentials for ephemeral pool registrations and
@@ -118,6 +119,12 @@ type LeaseStore interface {
 	Lease(ctx context.Context, leaseID string) (*alloc.Lease, error)
 	LaunchedLeaseIDs(ctx context.Context, node string) (map[string]bool, error)
 	QuarantinedLeaseIDs(ctx context.Context, node string) (map[string]bool, error)
+	// OpenWorkspaceComputeIDs is which workspace computes the ledger charges node, which the
+	// sweep and the recovery leave alone and a relay stream reaches only through; an error is
+	// could-not-tell, and stops the caller. ON THE STORE ITSELF, never asked of it by assertion
+	// (#1164): a store that could not answer was read as charging none, and a workspace's VMM was
+	// then an orphan to the sweep.
+	OpenWorkspaceComputeIDs(ctx context.Context, node string) (map[string]workspace.Kind, error)
 	// Reconcile reports running, a list begun after the moment listedAfter, which InventoryMark
 	// answered before the list was taken (#1163).
 	Reconcile(ctx context.Context, node string, running []string, listedAfter time.Time) (int, error)
