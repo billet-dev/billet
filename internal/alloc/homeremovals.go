@@ -106,6 +106,11 @@ func (r HomeRemoval) Window() (time.Time, error) {
 	case r.Open && r.FinishedAt != "":
 		// AN OPEN REMOVAL NEVER CARRIES A FINISH: one that does was finished and reopened by no move of ours.
 		return damaged(fmt.Sprintf("finish at %s, which an open removal never carries", r.FinishedAt))
+	case r.Abandoned && r.Backend == config.HomesCephFS && r.Run != "" &&
+		(!strings.HasPrefix(r.Run, AbandonRunPrefix) || r.FinishedAt >= r.AttemptedUntil):
+		// A CLAIMED CEPHFS REMOVAL IS ABANDONED ONLY UNDER AN ABANDON'S OWN CLAIM, inside its window.
+		return damaged(fmt.Sprintf("abandonment under run %s, its window %s, finished %s, which only an abandon's "+
+			"own claim, finished inside it, leaves", r.Run, r.AttemptedUntil, r.FinishedAt))
 	case r.Removed && r.Run != "" && r.Phase != HomeRemovalDeleting:
 		// A RUN FINISHES A REMOVAL ONLY AT ITS DELETE, so one removed under a run elsewhere was finished by none.
 		return damaged(fmt.Sprintf("removal under run %s at phase %s, which a run finishes only at deleting", r.Run,
@@ -745,8 +750,18 @@ type HomeRemovalMark struct {
 // its own claim not yet passed (#1465): refused where a ledger restored from before its claim puts back
 // another run's, or its claim passed.
 func (a *Allocator) AbandonHomeRemovalHeld(ctx context.Context, id, by string, mark HomeRemovalMark) error {
+	// AN ABANDON'S OWN CLAIM ALONE: a run's mark, copied, would abandon a removal while that run may still ask.
+	if !strings.HasPrefix(mark.Run, AbandonRunPrefix) {
+		return fmt.Errorf("%w: removal %s is abandoned only under an abandon's own claim, never run %q's",
+			ErrHomeRemovalRefused, id, mark.Run)
+	}
+
 	return a.abandonHomeRemoval(ctx, id, by, &mark)
 }
+
+// AbandonRunPrefix begins the run an abandon claims a removal under: what AbandonHomeRemovalHeld takes, and
+// the record check knows a claimed CephFS abandonment by (#2274).
+const AbandonRunPrefix = "abandon."
 
 func (a *Allocator) abandonHomeRemoval(ctx context.Context, id, by string, mark *HomeRemovalMark) error {
 	if err := CheckHomeRemovalOperator(by); err != nil {
@@ -788,6 +803,9 @@ func (a *Allocator) abandonHomeRemoval(ctx context.Context, id, by string, mark 
 		case mark != nil:
 			return fmt.Errorf("%w: the abandon no longer holds removal %s (its claim passed, or the ledger was "+
 				"put back to before it), so it is not abandoned; abandon it again", ErrHomeRemovalRefused, id)
+		case r.Backend == config.HomesCephFS && r.Run != "":
+			return fmt.Errorf("%w: removal %s was claimed by a run, so it is abandoned only by an abandon's own "+
+				"claim, which waits that run out (billet workspaces homes abandon %s)", ErrHomeRemovalRefused, id, id)
 		default:
 			return fmt.Errorf("%w: a run of removal %s may still be emptying its home, deleting its access point "+
 				"or tagging it until %s; abandon it after", ErrHomeRemovalRefused, id, r.AttemptedUntil)

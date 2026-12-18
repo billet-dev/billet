@@ -552,7 +552,7 @@ func TestAnAbandonIsTakenOnlyWhileItHoldsTheRemoval(t *testing.T) {
 	at = at.Add(2 * time.Minute)
 
 	// THE ABANDON'S OWN CLAIM.
-	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "abandon-1", at.Add(4*time.Minute)); err != nil {
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, AbandonRunPrefix+"1", at.Add(4*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1356,6 +1356,15 @@ func TestAnOpenRemovalCarryingAFinishIsDamaged(t *testing.T) {
 		"removed under a run never at its delete": {ID: "r1", Removed: true, Backend: config.HomesCephFS,
 			Phase: HomeRemovalAdmitted, Run: "run1", AttemptedUntil: "2026-12-17T09:00:00.000000000Z",
 			FinishedAt: "2026-12-17T09:00:00.000000000Z"},
+		"abandoned under a run's claim, not an abandon's": {ID: "r1", Abandoned: true, Backend: config.HomesCephFS,
+			Phase: HomeRemovalDeleting, Run: "run1", AttemptedUntil: "2026-12-17T09:02:00.000000000Z",
+			FinishedAt: "2026-12-17T09:00:00.000000000Z"},
+		"abandoned at its abandon's window": {ID: "r1", Abandoned: true, Backend: config.HomesCephFS,
+			Phase: HomeRemovalDeleting, Run: AbandonRunPrefix + "1", AttemptedUntil: "2026-12-17T09:00:00.000000000Z",
+			FinishedAt: "2026-12-17T09:00:00.000000000Z"},
+		"abandoned past its abandon's window": {ID: "r1", Abandoned: true, Backend: config.HomesCephFS,
+			Phase: HomeRemovalDeleting, Run: AbandonRunPrefix + "1", AttemptedUntil: "2026-12-17T09:00:00.000000000Z",
+			FinishedAt: "2026-12-17T09:00:01.000000000Z"},
 	} {
 		if _, err := r.Window(); !errors.Is(err, ErrHomeRemovalDamaged) {
 			t.Errorf("a removal %s reads %v; want it damaged", name, err)
@@ -1365,6 +1374,9 @@ func TestAnOpenRemovalCarryingAFinishIsDamaged(t *testing.T) {
 	for name, r := range map[string]HomeRemoval{
 		"open": {ID: "r1", Open: true, Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted},
 		"removed": {ID: "r1", Removed: true, Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted,
+			FinishedAt: "2026-12-17T09:00:00.000000000Z"},
+		"abandoned inside its abandon's window": {ID: "r1", Abandoned: true, Backend: config.HomesCephFS,
+			Phase: HomeRemovalDeleting, Run: AbandonRunPrefix + "1", AttemptedUntil: "2026-12-17T09:02:00.000000000Z",
 			FinishedAt: "2026-12-17T09:00:00.000000000Z"},
 	} {
 		if _, err := r.Window(); err != nil {
@@ -1443,8 +1455,25 @@ func TestAClaimedCephFSRemovalIsAbandonedOnlyByAClaim(t *testing.T) {
 
 	at = at.Add(3 * time.Minute)
 
-	if err := a.AbandonHomeRemoval(ctx, r.ID, "operator bo"); err == nil {
-		t.Error("an unheld abandon of a claimed CephFS removal was taken")
+	if err := a.AbandonHomeRemoval(ctx, r.ID, "operator bo"); !errors.Is(err, ErrHomeRemovalRefused) ||
+		!strings.Contains(err.Error(), "abandoned only by an abandon's own claim") {
+		t.Errorf("an unheld abandon of a claimed CephFS removal answered %v; want it refused, saying how it is "+
+			"abandoned", err)
+	}
+
+	// A RUN'S OWN MARK, copied, abandons nothing: only an abandon's own claim.
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, "", "run2", at.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	held, _, err := a.HomeRemoval(ctx, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator bo", HomeRemovalMark{Run: held.Run,
+		AttemptedUntil: held.AttemptedUntil}); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Errorf("a held abandon under a run's own mark answered %v; want it refused", err)
 	}
 
 	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || !got.Open {

@@ -234,8 +234,27 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 
 	asked := claimed && runErr == nil
 	if asked {
+		// STILL THIS RUN'S, AT ITS DELETE, read from the ledger just before the cluster is asked: what no clock
+		// here can prove, that no other run or abandon has since carried the removal out or ended it.
+		stillHeld := func(ctx context.Context) error {
+			current, found, err := a.HomeRemoval(ctx, removal.ID)
+
+			switch {
+			case err != nil:
+				return fmt.Errorf("%w: removal %s could not be read before the cluster was asked: %w",
+					ErrRemovalUnread, removal.ID, err)
+			case !found || !current.Open || current.Run != run || current.Phase != alloc.HomeRemovalDeleting:
+				return fmt.Errorf("%w: removal %s is no longer this run's at its delete, so the cluster was asked "+
+					"nothing", alloc.ErrHomeRemovalRefused, removal.ID)
+			}
+
+			_, err = current.Window()
+
+			return err
+		}
+
 		runErr = askCephFSRemoval(stepCtx, homes, removal, org, user, until.Add(removalStepBound-removalStepFence),
-			now)
+			now, stillHeld)
 	}
 
 	// THE RECORD, whatever became of the run's deadline: only while the run holds the removal.
@@ -289,7 +308,7 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 // run's deadline is the monotonic clock's, which a step of the wall clock does not move, so the time left
 // is read again on the wall clock just before the cluster is asked, and the ask is bounded by it.
 func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal alloc.HomeRemoval, org, user int64,
-	stop time.Time, now func() time.Time,
+	stop time.Time, now func() time.Time, stillHeld func(context.Context) error,
 ) error {
 	// THE TIME LEFT IS AN INSTANT, anchored where it was read: a pause after reading it spends it, rather than
 	// starting it afresh, and a command is not started once it has passed.
@@ -304,22 +323,25 @@ func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal allo
 	askCtx, cancel := context.WithDeadline(ctx, measured.Add(left))
 	defer cancel()
 
-	// ITS DEADLINE READ HERE, never only its cancellation, which a timer delivers when it runs: a run that
-	// stalled past its deadline before this reads it passed.
-	// AND THE WALL CLOCK READ AGAIN, which a suspended host's monotonic clock does not follow: a run whose host
-	// slept past its window by the wall clock, the one the ledger judges it by, asks nothing.
-	d, ok := askCtx.Deadline()
+	if err := stillHeld(askCtx); err != nil {
+		return err
+	}
+
+	// THE WALL CLOCK READ AGAIN, which a suspended host's monotonic clock does not follow, and what it leaves
+	// anchored, as the first allowance is, to the instant it was read: the ask is held to the less of the two
+	// deadlines, so a host that slept part of its window asks under no more than the wall clock leaves.
+	remeasured := time.Now()
 	wallLeft := stop.Round(0).Sub(now().Round(0))
 
-	if askCtx.Err() != nil || !ok || time.Until(d) <= 0 || wallLeft <= 0 {
+	askCtx, cancelLeft := context.WithDeadline(askCtx, remeasured.Add(wallLeft))
+	defer cancelLeft()
+
+	// ITS DEADLINE READ HERE, never only its cancellation, which a timer delivers when it runs: a run that
+	// stalled past its deadline before this reads it passed.
+	if d, ok := askCtx.Deadline(); askCtx.Err() != nil || !ok || time.Until(d) <= 0 || wallLeft <= 0 {
 		return fmt.Errorf("the run's claim of removal %s ran out before the cluster was asked, so it was asked "+
 			"nothing; run the command again", removal.ID)
 	}
-
-	// THE ASK BOUNDED BY WHAT THE WALL CLOCK LEAVES NOW, too: a host that slept part of its window kept a deadline
-	// on a monotonic clock that did not move, so the ask is held to the less of the two.
-	askCtx, cancelLeft := context.WithTimeout(askCtx, wallLeft)
-	defer cancelLeft()
 
 	if err := homes.Remove(askCtx, agentauth.Owner{Org: org, User: user}); err != nil {
 		return err
@@ -1102,7 +1124,7 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 		return err
 	}
 
-	held := "abandon." + suffix
+	held := alloc.AbandonRunPrefix + suffix
 
 	if err := a.ClaimHomeRemovalRun(holdCtx, id, r.Target, held, holdUntil); err != nil {
 		return err

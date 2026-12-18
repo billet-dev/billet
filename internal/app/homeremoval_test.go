@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -1098,7 +1099,7 @@ func TestARunReadsItsDeadlineItselfBeforeItAsks(t *testing.T) {
 	removal := alloc.HomeRemoval{ID: "r1", Place: "cephfs fsid homes/billet"}
 
 	err := askCephFSRemoval(expiredContext{t.Context()}, homes, removal, 9, 10,
-		now.Add(removalStepFence), func() time.Time { return now })
+		now.Add(removalStepFence), func() time.Time { return now }, func(context.Context) error { return nil })
 	if err == nil || homes.removed != 0 {
 		t.Fatalf("an ask under a passed deadline not yet delivered: %v, %d asks; want it refused, nothing asked", err,
 			homes.removed)
@@ -1115,14 +1116,20 @@ func TestARunWhoseHostSleptPartOfItsWindowAsksUnderWhatIsLeft(t *testing.T) {
 	ctx := t.Context()
 	homes := &heldRemover{}
 
-	const slept = 100 * time.Second
+	const (
+		slept = 100 * time.Second
+		stall = 2 * time.Second
+	)
 
+	// THE FINAL READ OF THE CLOCK finds it a hundred seconds on, and stalls two more before it answers: what the
+	// wall clock leaves is anchored where it was read, so the stall is spent from it.
 	var reads int
 
 	clock := func() time.Time {
 		reads++
 		if reads == 4 {
 			f.clock.advance(slept)
+			time.Sleep(stall)
 		}
 
 		return f.clock.now()
@@ -1133,8 +1140,9 @@ func TestARunWhoseHostSleptPartOfItsWindowAsksUnderWhatIsLeft(t *testing.T) {
 		t.Fatalf("the run: %v, %d asks; want it done", err, homes.removed)
 	}
 
-	if want := removalStepBound - slept + time.Second/2; homes.left <= 0 || homes.left > want {
-		t.Errorf("the cluster was asked with %v left after the host slept %v; want at most %v", homes.left, slept, want)
+	if want := removalStepBound - slept - stall + time.Second/2; homes.left <= 0 || homes.left > want {
+		t.Errorf("the cluster was asked with %v left after the host slept %v and stalled %v; want at most %v",
+			homes.left, slept, stall, want)
 	}
 }
 
@@ -1142,10 +1150,12 @@ func TestARunWhoseHostSleptPartOfItsWindowAsksUnderWhatIsLeft(t *testing.T) {
 type deadlineLedger struct {
 	*alloc.Allocator
 	deadline *time.Time
+	left     *time.Duration
 }
 
 func (l deadlineLedger) ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, run string, until time.Time) error {
 	*l.deadline, _ = ctx.Deadline()
+	*l.left = time.Until(*l.deadline)
 
 	return l.Allocator.ClaimCephFSHomeRemovalDeleting(ctx, id, run, until)
 }
@@ -1159,15 +1169,60 @@ func TestARunsDeadlineIsTakenBeforeItsDeletesClaim(t *testing.T) {
 	ctx := t.Context()
 	homes := &heldRemover{}
 
-	var claimed time.Time
+	var (
+		claimed time.Time
+		left    time.Duration
+	)
 
-	if _, err := removeHomeOf(ctx, deadlineLedger{f.a, &claimed}, homes, 9, 10, "operator ana", "", f.clock.now,
-		f.sleepFor); err != nil || homes.removed != 1 {
+	if _, err := removeHomeOf(ctx, deadlineLedger{f.a, &claimed, &left}, homes, 9, 10, "operator ana", "",
+		f.clock.now, f.sleepFor); err != nil || homes.removed != 1 {
 		t.Fatalf("the run: %v, %d asks; want it done", err, homes.removed)
+	}
+
+	if left <= 0 || left > removalStepBound {
+		t.Errorf("the delete was claimed with %v left on its deadline; want at most %v", left, removalStepBound)
 	}
 
 	if claimed.IsZero() || homes.deadline.IsZero() || homes.deadline.After(claimed) {
 		t.Errorf("the delete was claimed under deadline %v and the cluster asked under %v; want a deadline at the "+
 			"claim and the ask's no later", claimed, homes.deadline)
+	}
+}
+
+// A RUN ASKS THE CLUSTER ONLY WHILE THE LEDGER STILL SAYS THE REMOVAL IS ITS OWN (#2274): another run finished
+// the removal while this one was between its delete's claim and its ask, as no clock here could tell, and this
+// one, reading the ledger again just before it asks, asks nothing.
+func TestARunAsksOnlyWhileTheLedgerStillSaysTheRemovalIsItsOwn(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	homes := &heldRemover{}
+
+	// THE OTHER RUN'S FINISH, written as the ledger writes one, at this run's third read of the clock (the one
+	// its time left is taken from), after its delete was claimed.
+	var reads int
+
+	clock := func() time.Time {
+		reads++
+		if reads == 3 {
+			finished := f.clock.now().UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
+			if err := f.db.Tx(ctx, func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, `UPDATE home_removals SET state = 'removed', run = 'other',
+					finished_at = $1 WHERE org_id = 9 AND user_id = 10 AND state = 'removing'`, finished)
+
+				return err
+			}); err != nil {
+				t.Errorf("the other run's finish: %v", err)
+			}
+		}
+
+		return f.clock.now()
+	}
+
+	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", clock, f.sleepFor)
+	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || homes.removed != 0 || !got.Removed {
+		t.Fatalf("a run whose removal another finished before it asked: %+v, %v, %d asks; want it refused, nothing "+
+			"asked, the removal read back done", got, err, homes.removed)
 	}
 }
