@@ -537,6 +537,32 @@ func (h *Host) withCheckoutLocked(inst *provider.Instance, volume string) *provi
 	return inst
 }
 
+// SetVolumeBytes is the size volume says it was created at from now on (#516): the harness's way to
+// stand for a checkout created before its size was read, which a later find of its VMM reads. A
+// volume this host does not hold is an error.
+func (h *Host) SetVolumeBytes(volume string, size int64) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	v, ok := h.volumes[volume]
+	if !ok {
+		return fmt.Errorf("simulated: there is no volume %s", volume)
+	}
+
+	v.bytes = size
+
+	return nil
+}
+
+// SetFindsReadCheckouts is whether a find of a workspace's VMM answers the size of the checkout it
+// holds (#516), as it does by default: the harness turns it off to see what a launch alone read.
+func (h *Host) SetFindsReadCheckouts(read bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.findsReadNothing = !read
+}
+
 // SetCheckoutBytes is the size every checkout this host creates from now on is created at, which a
 // launch onto it answers it read (#516); 0, the default, reads none.
 func (h *Host) SetCheckoutBytes(size int64) {

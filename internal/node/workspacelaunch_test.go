@@ -1403,3 +1403,31 @@ func TestAFindSaysAnInstanceEndedOnlyOnItsBackendsProof(t *testing.T) {
 		t.Errorf("a find of no instance = %+v (%s), want answered not found and not ended", res.Workspace, res.Error)
 	}
 }
+
+// A FIND SAYS THE SIZE OF THE CHECKOUT ITS INSTANCE HOLDS (#516), as its backend read it, and nothing
+// of a size for an instance not there or a size that is no size.
+func TestAFindSaysTheSizeOfTheCheckoutItsInstanceHolds(t *testing.T) {
+	t.Parallel()
+
+	cmd := aLaunch()
+	name := provider.InstanceName(cmd.Compute)
+
+	for _, tc := range []struct{ read, said int64 }{{1 << 35, 1 << 35}, {0, 0}, {-1, 0}} {
+		r, _ := launchingRunner(t, map[string]*provider.Instance{name: {ID: name, Name: name, Running: true,
+			RunningObserved: true, CheckoutBytes: tc.read}})
+
+		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceFind, cmd, false)
+		if !res.OK || res.Workspace == nil || !res.Workspace.Found || !res.Workspace.Running ||
+			res.Workspace.CheckoutBytes != tc.said {
+			t.Errorf("a find of an instance holding a checkout read at %d = %+v (%s), want found saying %d", tc.read,
+				res.Workspace, res.Error, tc.said)
+		}
+	}
+
+	r, _ := launchingRunner(t, nil)
+
+	if res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceFind, cmd, false); !res.OK ||
+		res.Workspace == nil || res.Workspace.Found || res.Workspace.Running || res.Workspace.CheckoutBytes != 0 {
+		t.Errorf("a find of no instance = %+v (%s), want no size said", res.Workspace, res.Error)
+	}
+}

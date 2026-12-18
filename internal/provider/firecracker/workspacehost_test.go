@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -389,8 +390,10 @@ func TestALaunchAnswersTheSizeItReadItsCheckoutAt(t *testing.T) {
 	h, _ := checkoutHarness(t)
 	want := publishWorkspaceGolden(t, h)
 
+	var vmm *fakeVMM
+
 	h.mu.Lock()
-	h.onJailer = func(id string) { h.serveVMM(t, id) }
+	h.onJailer = func(id string) { vmm = h.serveVMM(t, id) }
 	h.mu.Unlock()
 
 	inst, err := h.p.LaunchWorkspace(t.Context(), aCheckoutSpec(t), "gold-1", want)
@@ -400,6 +403,39 @@ func TestALaunchAnswersTheSizeItReadItsCheckoutAt(t *testing.T) {
 
 	if inst == nil || inst.CheckoutBytes != theCheckoutBytes {
 		t.Errorf("the launch answered %+v, want its checkout read at %d", inst, theCheckoutBytes)
+	}
+
+	// AND A FIND OF ITS VMM READS THE CHECKOUT IT HOLDS, which measures one no launch read.
+	found, ok, err := h.p.Find(t.Context(), theInstance)
+	if err != nil || !ok || found.CheckoutBytes != theCheckoutBytes {
+		t.Errorf("a find of the launched VMM answered %+v (%t, %v), want its checkout read at %d", found, ok, err,
+			theCheckoutBytes)
+	}
+
+	// ONE TAKEN TO RUN BECAUSE ITS STATE COULD NOT BE READ READS NONE: its socket answers nothing and
+	// its cgroup cannot be read, so it may be a jail its host rebooted under.
+	vmm.mu.Lock()
+	vmm.beforeInfo = func() { panic(http.ErrAbortHandler) }
+	vmm.mu.Unlock()
+
+	h.p.cgroupStateFn = func(jail) (cgroupState, error) { return cgroupPopulated, errors.New("permission denied") }
+
+	if found, ok, err := h.p.Find(t.Context(), theInstance); err != nil || !ok || !found.Running ||
+		found.RunningObserved || found.CheckoutBytes != 0 {
+		t.Errorf("a find of a VMM not observed running answered %+v (%t, %v), want it running, unobserved, no size",
+			found, ok, err)
+	}
+
+	// ONE WHOSE SLOT NO LONGER HOLDS IT READS NONE.
+	vmm.mu.Lock()
+	vmm.beforeInfo = nil
+	vmm.mu.Unlock()
+
+	h.p.cgroupStateFn = func(jail) (cgroupState, error) { return cgroupPopulated, nil }
+	h.p.slotHolds = func(string, string) bool { return false }
+
+	if found, ok, err := h.p.Find(t.Context(), theInstance); err != nil || !ok || found.CheckoutBytes != 0 {
+		t.Errorf("a find of a VMM whose slot holds no checkout answered %+v (%t, %v), want no size", found, ok, err)
 	}
 }
 

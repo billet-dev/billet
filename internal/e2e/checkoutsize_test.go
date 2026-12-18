@@ -23,6 +23,9 @@ func TestAStartedWorkspaceIsChargedTheSizeItsCheckoutWasReadAt(t *testing.T) {
 
 	const size = int64(48) << 30
 
+	// WHAT THE LAUNCH READ ALONE: a find, which reads the same checkout, would otherwise mask one
+	// that read nothing.
+	host.SetFindsReadCheckouts(false)
 	host.SetCheckoutBytes(size)
 
 	ws, err := s.scheduler.Workspaces().Create(t.Context(), workspacectl.CreateRequest{
@@ -43,4 +46,41 @@ func TestAStartedWorkspaceIsChargedTheSizeItsCheckoutWasReadAt(t *testing.T) {
 		t.Fatalf("a running workspace is charged %d for its checkout, want the %d its launch read", got.VolumeBytes,
 			size)
 	}
+}
+
+// A CHECKOUT NO START READ IS MEASURED BY A FIND OF ITS RUNNING VMM (#516), through the plane, the
+// wire and the node as they run: a workspace whose launch read no size (one that launched before
+// sizes were read) is charged a size the ledger cannot tell, and the plane's periodic find of its
+// VMM reads the checkout it holds and records it.
+func TestAFindMeasuresACheckoutNoStartRead(t *testing.T) {
+	host := simulated.NewHost()
+	gate := &gatedProvider{}
+
+	s := newStack(t, workspaceStackOpts(host, gate)...)
+	stop := s.run(t)
+	defer stop()
+
+	golden := buildGolden(t, s)
+
+	ws, err := s.scheduler.Workspaces().Create(t.Context(), workspacectl.CreateRequest{
+		Owner: "octocat", Organisation: "acme", Repository: "acme/test", Name: "unread",
+		GoldenID: golden.ID, By: "octocat",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	if got := awaitWorkspace(t, s, ws.ID, workspace.StateRunning); got.VolumeBytes != 0 {
+		t.Fatalf("a workspace whose launch read no size is charged %d", got.VolumeBytes)
+	}
+
+	const size = int64(40) << 30
+
+	if err := host.SetVolumeBytes(ws.Volume, size); err != nil {
+		t.Fatalf("SetVolumeBytes: %v", err)
+	}
+
+	waitUntil(t, "a find to read the checkout's size", func() bool {
+		return workspaceIn(t, s, ws.ID).VolumeBytes == size
+	})
 }
