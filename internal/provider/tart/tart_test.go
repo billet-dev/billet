@@ -3376,3 +3376,128 @@ func TestLaunchRefusesANameThatAppearedSinceTheInventory(t *testing.T) {
 		t.Errorf("the refused launch took %s, which is a lock wait it should not have", elapsed)
 	}
 }
+
+// THE CONFIGURED STORE IS THE PROVIDER'S ONE HOME (#1460): node.tart.storage_dir is where every tart command runs,
+// TART_HOME in the environment naming the same is accepted and naming another refused, and a home given otherwise
+// that disagrees with it is refused.
+func TestTheConfiguredStoreIsTheProvidersOneHome(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.TartConfig{StorageDir: dir}
+	external := withStoreVolumes(func(string) (storeVolume, error) { return externalVolume(), nil })
+
+	t.Setenv("TART_HOME", "")
+
+	p, err := New(testOwner, WithConfig(cfg), external)
+	if err != nil || p.home != dir {
+		t.Fatalf("a configured store: %v, home %q; want %s", err, p.home, dir)
+	}
+
+	t.Setenv("TART_HOME", dir+"/")
+
+	if p, err := New(testOwner, WithConfig(cfg), external); err != nil || p.home != dir {
+		t.Fatalf("TART_HOME naming the configured store: %v; want it accepted", err)
+	}
+
+	t.Setenv("TART_HOME", t.TempDir())
+
+	if _, err := New(testOwner, WithConfig(cfg), external); err == nil || !strings.Contains(err.Error(), "unset TART_HOME") {
+		t.Fatalf("TART_HOME naming another store: %v; want it refused", err)
+	}
+
+	t.Setenv("TART_HOME", "")
+
+	if _, err := New(testOwner, WithConfig(cfg), external, WithHome(t.TempDir())); err == nil {
+		t.Fatal("a provider given another store than the configured one was built")
+	}
+}
+
+// externalVolume is a store's volume as an external APFS drive with ownership on reads, this account's.
+func externalVolume() storeVolume {
+	return storeVolume{Mount: "/Volumes/Builds", FSType: "apfs", Device: 16777239, UID: uint32(os.Getuid()),
+		IsDir: true}
+}
+
+// A CONFIGURED STORE IS PROVED A VOLUME OF ITS OWN BEFORE IT IS USED (#1460): a store on the boot volume or its
+// data volume, on a volume that is not APFS or ignores ownership, another account's, or not a directory, builds no
+// provider, and one that could not be read builds none either.
+func TestAConfiguredStoreIsProvedAVolumeOfItsOwn(t *testing.T) {
+	t.Setenv("TART_HOME", "")
+
+	cfg := config.TartConfig{StorageDir: t.TempDir()}
+
+	for what, c := range map[string]struct {
+		change func(*storeVolume)
+		says   string
+	}{
+		"the boot volume":    {func(v *storeVolume) { v.Mount, v.RootFS = "/", true }, "boot volume"},
+		"the data volume":    {func(v *storeVolume) { v.Mount = "/System/Volumes/Data" }, "boot volume"},
+		"another filesystem": {func(v *storeVolume) { v.FSType = "exfat" }, "needs APFS"},
+		"ownership ignored":  {func(v *storeVolume) { v.IgnoresOwners = true }, "enableOwnership"},
+		"another account's":  {func(v *storeVolume) { v.UID = uint32(os.Getuid()) + 1 }, "not this node's account"},
+		"not a directory":    {func(v *storeVolume) { v.IsDir = false }, "not a directory"},
+	} {
+		v := externalVolume()
+		c.change(&v)
+
+		_, err := New(testOwner, WithConfig(cfg), withStoreVolumes(func(string) (storeVolume, error) { return v, nil }))
+		if !errors.Is(err, errStoreVolume) || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: New answered %v; want it refused, saying %q", what, err, c.says)
+		}
+	}
+
+	if _, err := New(testOwner, WithConfig(cfg), withStoreVolumes(func(string) (storeVolume, error) {
+		return storeVolume{}, errors.New("no such file or directory")
+	})); !errors.Is(err, errStoreVolume) {
+		t.Errorf("a store that could not be read: %v; want it refused", err)
+	}
+}
+
+// A STORE WHOSE VOLUME WENT AWAY LISTS NOTHING, IT ERRORS (#1460): once the node started on a volume, List, Launch
+// and Destroy each read it again first, and a volume unread, mounted under another device or at another path,
+// or judged no longer fit, is could-not-tell, never an empty store whose leases reconciliation would free.
+func TestAStoreWhoseVolumeWentAwayListsNothingItErrors(t *testing.T) {
+	t.Setenv("TART_HOME", "")
+
+	replugged, onBoot, unowned := externalVolume(), externalVolume(), externalVolume()
+	replugged.Device++
+	onBoot.Mount, onBoot.RootFS, onBoot.Device = "/", true, 16777230
+	unowned.IgnoresOwners = true
+
+	for what, later := range map[string]struct {
+		v   storeVolume
+		err error
+	}{
+		"unread":                         {err: errors.New("no such file or directory")},
+		"replugged under another device": {v: replugged},
+		"a directory on the boot volume where it was": {v: onBoot},
+		"remounted ignoring ownership":                {v: unowned},
+	} {
+		reads := 0
+
+		p, err := New(testOwner, WithConfig(config.TartConfig{StorageDir: t.TempDir()}),
+			withStoreVolumes(func(string) (storeVolume, error) {
+				reads++
+				if reads == 1 {
+					return externalVolume(), nil
+				}
+
+				return later.v, later.err
+			}))
+		if err != nil {
+			t.Fatalf("%s: New: %v", what, err)
+		}
+
+		if got, err := p.List(t.Context()); !errors.Is(err, errStoreVolume) || got != nil {
+			t.Errorf("%s: List answered %v, %v; want could-not-tell, no list", what, got, err)
+		}
+
+		if _, err := p.Launch(t.Context(), provider.Spec{}); err == nil {
+			t.Errorf("%s: Launch went on", what)
+		}
+
+		if teardown, err := p.Destroy(t.Context(), "billet-0123456789abcdef0123456789abcdef"); !errors.Is(err,
+			errStoreVolume) || teardown != provider.TeardownRequested {
+			t.Errorf("%s: Destroy answered %v, %v; want could-not-tell, nothing torn down", what, teardown, err)
+		}
+	}
+}

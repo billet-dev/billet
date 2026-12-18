@@ -194,3 +194,28 @@ func TestAMacOSTierAtApplesFloorIsAccepted(t *testing.T) {
 		t.Fatalf("a macOS tier at exactly Apple's floor was refused: %v", err)
 	}
 }
+
+// A STORE'S DIRECTORY IS AN ABSOLUTE, CLEAN PATH THAT IS NOT THE ROOT (#1460), trimmed as it is loaded; what it is
+// on is the node's to prove, never config's.
+func TestATartStorageDirIsAnAbsoluteCleanPathThatIsNotTheRoot(t *testing.T) {
+	withStore := func(dir string) string {
+		return strings.Replace(validTartConfig, "  state_dir: /var/lib/billet/node\n",
+			"  state_dir: /var/lib/billet/node\n  tart:\n    storage_dir: \""+dir+"\"\n", 1)
+	}
+
+	cfg, err := loadTart(t, withStore("  /Volumes/Builds/tart  "))
+	if err != nil || cfg.Node.Tart == nil || cfg.Node.Tart.StorageDir != "/Volumes/Builds/tart" {
+		t.Fatalf("a store on an external volume: %+v, %v; want it loaded, trimmed", cfg, err)
+	}
+
+	for dir, says := range map[string]string{
+		"Volumes/Builds/tart":    "not an absolute path",
+		"/Volumes/Builds/../tart": "not written as its clean path",
+		"/Volumes/Builds/tart/":   "not written as its clean path",
+		"/":                       "is the root",
+	} {
+		if _, err := loadTart(t, withStore(dir)); err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("storage_dir %q answered %v; want it refused, saying %q", dir, err, says)
+		}
+	}
+}

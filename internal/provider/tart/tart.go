@@ -249,6 +249,11 @@ type Provider struct {
 	softnetStat func(string) (os.FileMode, uint32, error)
 	// owner is the deployment identity written into every VM billet creates.
 	owner string
+	// volume is what the configured store's volume was proved as when the provider was built, nil for a store
+	// that is not configured; readVolume reads a store's volume, which a test replaces (#1460).
+	volume     *storeVolume
+	readVolume func(string) (storeVolume, error)
+
 	// home is TART_HOME — where tart keeps vms/<name>/ directories. Resolved
 	// once at construction so every read of an ownership marker and every write
 	// of a run log agrees with the tart binary about which store they share.
@@ -458,6 +463,11 @@ func WithHome(dir string) Option {
 	return func(p *Provider) { p.home = dir }
 }
 
+// withStoreVolumes reads a configured store's volume through read, which a test gives.
+func withStoreVolumes(read func(string) (storeVolume, error)) Option {
+	return func(p *Provider) { p.readVolume = read }
+}
+
 // WithStateDir sets node.state_dir, where verified images are recorded.
 func WithStateDir(dir string) Option {
 	return func(p *Provider) { p.stateDir = dir }
@@ -522,6 +532,40 @@ func New(owner string, opts ...Option) (*Provider, error) {
 	// interpolation safe rather than a place to quote defensively and hope.
 	if errs := config.CheckTart(p.cfg); len(errs) > 0 {
 		return nil, fmt.Errorf("tart: %w", errors.Join(errs...))
+	}
+
+	// THE CONFIGURED STORE IS THE ONE HOME (#1460): every command that runs tart is built from the same
+	// configuration, so the node, the image commands and the check never disagree about the store, and a
+	// TART_HOME in the environment naming another is refused rather than winning or losing quietly.
+	if dir := p.cfg.StorageDir; dir != "" {
+		if env := os.Getenv("TART_HOME"); env != "" && filepath.Clean(env) != dir {
+			return nil, fmt.Errorf("tart: TART_HOME is %s and node.tart.storage_dir is %s; unset TART_HOME, "+
+				"since the configured store is the one every tart command billet runs uses", env, dir)
+		}
+
+		if p.home != "" && p.home != dir {
+			return nil, fmt.Errorf("tart: the provider was given the store %s and node.tart.storage_dir is %s",
+				p.home, dir)
+		}
+
+		p.home = dir
+
+		// PROVED A VOLUME OF ITS OWN BEFORE ANYTHING USES IT, and recorded, so every act after is held to the
+		// mount the node started with; never a fallback to the internal disk.
+		if p.readVolume == nil {
+			p.readVolume = readStoreVolume
+		}
+
+		v, err := p.readVolume(dir)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s could not be read: %w", errStoreVolume, dir, err)
+		}
+
+		if err := judgeStoreVolume(dir, v); err != nil {
+			return nil, err
+		}
+
+		p.volume = &v
 	}
 
 	if p.home == "" {
@@ -705,6 +749,11 @@ func (p *Provider) netFlags(trust provider.TrustClass) ([]string, error) {
 // one job becomes two runners.
 func (p *Provider) Launch(ctx context.Context, spec provider.Spec) (*Instance, error) {
 	if err := provider.CheckJobOnly("tart", spec); err != nil {
+		return nil, err
+	}
+
+	// NO GUEST ON ANOTHER VOLUME THAN THE STORE'S (#1460), nor on the internal disk once the store's went away.
+	if err := p.checkStore(); err != nil {
 		return nil, err
 	}
 
@@ -2377,6 +2426,11 @@ func (p *Provider) Destroy(ctx context.Context, id string) (provider.Teardown, e
 		return provider.TeardownRequested, errors.New("tart: destroy needs a VM name")
 	}
 
+	// A STORE ON ANOTHER VOLUME NOW proves nothing of the guest's (#1460): a guest absent from it is not gone.
+	if err := p.checkStore(); err != nil {
+		return provider.TeardownRequested, err
+	}
+
 	if _, ok := provider.LeaseOf(strings.TrimSuffix(id, stagingSuffix)); !ok {
 		return provider.TeardownRequested, fmt.Errorf(
 			"tart: refusing to destroy %q, which is not a billet instance name", id)
@@ -2636,6 +2690,12 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 // Serializing List against Launch instead would block inventory for the minutes
 // a registration delivery legitimately takes.
 func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
+	// THE STORE'S VOLUME STILL THE ONE THE NODE STARTED WITH (#1460), or an error: a volume gone would list as no
+	// guests, and reconciliation frees every lease absent from a list.
+	if err := p.checkStore(); err != nil {
+		return nil, err
+	}
+
 	vms, err := p.list(ctx)
 	if err != nil {
 		return nil, err
