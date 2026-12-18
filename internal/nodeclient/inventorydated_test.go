@@ -180,3 +180,135 @@ func TestAPolledSweepsMarkerIsHeld(t *testing.T) {
 		t.Errorf("after a polled sweep the client's mark is %v, want the sweep's %v", mark, queued)
 	}
 }
+
+// A RECONCILIATION SENDS BACK THE VERY MARKER IT WAS HANDED, BY ITS TIME (#1163).
+//
+// The node reads the mark before it lists, and markers keep arriving while it lists: a reconciliation
+// must send the marker whose time it was handed, never a later one, which would date its list after
+// it began. One no longer held (more than maxMarks arrived since) or never held is sent as nothing,
+// and so is a time two different markers share.
+func TestAReconciliationSendsBackTheMarkerItWasHanded(t *testing.T) {
+	t.Parallel()
+
+	registered := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)
+
+	var (
+		mu    sync.Mutex
+		sent  []string
+		polls []string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		var res any
+
+		switch r.URL.Path {
+		case "/v1/register":
+			res = nodeapi.RegisterResponse{Version: nodeapi.VersionInventoryDated, LeaseTTLSeconds: 60, PollSeconds: 30,
+				ListedAfter: nodeapi.FormatListedAfter("plane-1", registered)}
+		case "/v1/nodes/n1/poll":
+			mu.Lock()
+			marker := polls[0]
+			polls = polls[1:]
+			mu.Unlock()
+
+			res = nodeapi.Command{ID: "c", Kind: nodeapi.CommandSweep, ListedAfter: marker}
+		case "/v1/nodes/n1/reconcile":
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read the reconciliation: %v", err)
+			}
+
+			mu.Lock()
+			sent = append(sent, string(body))
+			mu.Unlock()
+
+			res = nodeapi.ReconcileResponse{}
+		default:
+			t.Errorf("asked %s", r.URL)
+		}
+
+		if err := json.NewEncoder(w).Encode(res); err != nil {
+			t.Errorf("answer %s: %v", r.URL, err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := nodeclient.New(nodeclient.Options{Base: srv.URL, Node: "n1"})
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	if err := c.Register(t.Context(), testRegistration()); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	poll := func(markers ...string) {
+		t.Helper()
+
+		mu.Lock()
+		polls = append(polls, markers...)
+		mu.Unlock()
+
+		for range markers {
+			if _, _, err := c.Poll(t.Context()); err != nil {
+				t.Fatalf("poll: %v", err)
+			}
+		}
+	}
+
+	reconcile := func(at time.Time) string {
+		t.Helper()
+
+		if _, err := c.Reconcile(t.Context(), "n1", nil, at); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+
+		var req nodeapi.ReconcileRequest
+		if err := json.Unmarshal([]byte(sent[len(sent)-1]), &req); err != nil {
+			t.Fatalf("read what was sent: %v", err)
+		}
+
+		return req.ListedAfter
+	}
+
+	// HANDED THE REGISTRATION'S MARK, a later marker then arriving while it lists.
+	mark := c.InventoryMark()
+	poll(nodeapi.FormatListedAfter("plane-1", registered.Add(time.Minute)))
+
+	if got, want := reconcile(mark), nodeapi.FormatListedAfter("plane-1", registered); got != want {
+		t.Errorf("a reconciliation handed the registration's mark sent %q, want that very marker %q", got, want)
+	}
+
+	// A TIME NEVER HELD sends nothing.
+	if got := reconcile(registered.Add(30 * time.Second)); got != "" {
+		t.Errorf("a reconciliation handed a time never held sent %q, want nothing", got)
+	}
+
+	// A MARK NO LONGER HELD, more markers than the client keeps having arrived since, sends nothing.
+	for i := range 8 {
+		poll(nodeapi.FormatListedAfter("plane-1", registered.Add(time.Duration(i+2)*time.Minute)))
+	}
+
+	if got := reconcile(mark); got != "" {
+		t.Errorf("a reconciliation handed a mark eight markers ago sent %q, want nothing", got)
+	}
+
+	// A TIME TWO DIFFERENT MARKERS SHARE is neither's: another plane's at the same nanosecond is never
+	// taken for the one handed.
+	shared := registered.Add(time.Hour)
+
+	poll(nodeapi.FormatListedAfter("plane-1", shared))
+
+	mark = c.InventoryMark()
+
+	poll(nodeapi.FormatListedAfter("plane-2", shared))
+
+	if got := reconcile(mark); got != "" {
+		t.Errorf("a reconciliation handed a time two planes' markers share sent %q, want nothing", got)
+	}
+}

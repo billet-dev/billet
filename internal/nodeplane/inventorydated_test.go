@@ -251,3 +251,26 @@ func TestAReconciliationsAnswerCarriesThisPlanesMarkerFromTheVersion(t *testing.
 		}
 	}
 }
+
+// EACH PLANE'S MARKERS ARE ITS OWN (#1163): two planes built alike name different issuers, so a
+// marker one gave dates nothing at the other, whose clock it is not on.
+func TestEachPlanesMarkersAreItsOwn(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)
+	a, b := testPlane(t), testPlane(t)
+
+	if a.markerIssuer == "" || a.markerIssuer == b.markerIssuer {
+		t.Fatalf("two planes name the issuers %q and %q, want two of their own", a.markerIssuer, b.markerIssuer)
+	}
+
+	marker := nodeapi.FormatListedAfter(a.markerIssuer, now.Add(-time.Minute))
+
+	if got := reconcileListed(nodeapi.VersionInventoryDated, marker, b.markerIssuer, now); !got.IsZero() {
+		t.Errorf("one plane's marker is dated %v at another, want nothing", got)
+	}
+
+	if got := reconcileListed(nodeapi.VersionInventoryDated, marker, a.markerIssuer, now); got.IsZero() {
+		t.Error("a plane's own marker dates nothing at it")
+	}
+}

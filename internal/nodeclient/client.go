@@ -1947,9 +1947,26 @@ func (c *Client) holdListedAfter(marker string) {
 }
 
 // holdMarkLocked is holdListedAfter under regMu.
+//
+// A TIME TWO DIFFERENT MARKERS SHARE IS NEITHER'S: a reconciliation names the marker by its time,
+// and one received after its list began, another plane's at the same nanosecond, would be taken for
+// the one it was handed, dating the list late. So both are dropped, and a list handed that time is
+// sent undated.
 func (c *Client) holdMarkLocked(marker string) {
 	_, at, ok := nodeapi.ParseListedAfter(marker)
 	if !ok {
+		return
+	}
+
+	ambiguous := false
+	c.marks = slices.DeleteFunc(c.marks, func(m heldMark) bool {
+		clash := m.at.Equal(at) && m.marker != marker
+		ambiguous = ambiguous || clash
+
+		return clash
+	})
+
+	if ambiguous {
 		return
 	}
 
