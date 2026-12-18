@@ -1028,7 +1028,7 @@ run "a_gateway_of_its_own" {
       r.ip_protocol == "tcp" && r.from_port == tonumber(k) && r.to_port == tonumber(k) && r.cidr_ipv4 == "0.0.0.0/0" && r.security_group_id == "sg-0gateway"]) &&
       toset(keys(aws_vpc_security_group_egress_rule.gateway_out_dns)) == toset(["udp/1.1.1.1", "tcp/1.1.1.1", "udp/8.8.8.8", "tcp/8.8.8.8"]) &&
       alltrue([for k, r in aws_vpc_security_group_egress_rule.gateway_out_dns :
-      r.from_port == 53 && r.to_port == 53 && k == "${r.ip_protocol}/${trimsuffix(r.cidr_ipv4, "/32")}" && r.security_group_id == "sg-0gateway"]) &&
+      r.from_port == 53 && r.to_port == 53 && "${k}/32" == "${r.ip_protocol}/${r.cidr_ipv4}" && r.security_group_id == "sg-0gateway"]) &&
       aws_vpc_security_group_egress_rule.gateway_out_ntp[0].from_port == 123 && aws_vpc_security_group_egress_rule.gateway_out_ntp[0].to_port == 123 &&
       aws_vpc_security_group_egress_rule.gateway_out_ntp[0].ip_protocol == "udp" && aws_vpc_security_group_egress_rule.gateway_out_ntp[0].cidr_ipv4 == "0.0.0.0/0" &&
     aws_vpc_security_group_egress_rule.gateway_out_ntp[0].security_group_id == "sg-0gateway")
