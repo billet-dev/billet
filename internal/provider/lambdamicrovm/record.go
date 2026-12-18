@@ -258,6 +258,15 @@ func establish(stateDir string, stores ...records) error {
 		if err != nil {
 			return err
 		}
+
+		// OPENED AS EVERY LATER READ OPENS IT before it is said made: a layout this start admits and
+		// the next refuses (a linked parent) would pass an upgrade's probe and fail the real start.
+		dir, err := rs.open()
+		if err != nil {
+			return err
+		}
+
+		_ = dir.Close()
 	}
 
 	if _, err := (durablefile.Installer{}).Install(stateDir, establishedName, 0o600, func(w io.Writer) error {
