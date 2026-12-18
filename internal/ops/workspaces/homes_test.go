@@ -76,7 +76,8 @@ func TestAHomeRemovalCommandNamesItsOwnerAndSaysWhatBecameOfIt(t *testing.T) {
 
 	out, err = runHomes(t, "removals", "--config", cfgPath, "--org", "9", "--user", "7")
 	if err != nil || !strings.Contains(out, r.ID) || !strings.Contains(out, "OPEN (not proved done") ||
-		!strings.Contains(out, "by operator ana") || !strings.Contains(out, "at cephfs fsid homes/billet") {
+		!strings.Contains(out, "by operator ana") ||
+		!strings.Contains(out, "at cephfs fsid homes/billet bound to nothing") {
 		t.Fatalf("an open removal listed %q, %v; want it named open, with who asked and where", out, err)
 	}
 

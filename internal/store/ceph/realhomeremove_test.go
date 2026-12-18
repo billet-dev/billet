@@ -2,6 +2,8 @@ package ceph
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"os"
 	"strings"
@@ -46,7 +48,14 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 		KeyringPath: os.Getenv("BILLET_TEST_CEPHFS_KEYRING"), Size: 100 * config.MiB,
 	}
 
-	deployment := strings.Repeat("0", 16) + strings.Repeat("e", 6) + time.Now().UTC().Format("0601021504")
+	// A DEPLOYMENT OF THIS RUN'S OWN, so no other run's homes share a name with this one's, and what cleanup finds
+	// under its names is this run's.
+	var unique [8]byte
+	if _, err := rand.Read(unique[:]); err != nil {
+		t.Fatal(err)
+	}
+
+	deployment := strings.Repeat("0", 16) + hex.EncodeToString(unique[:])
 
 	h, err := NewHomes(cfg, deployment)
 	if err != nil {
@@ -72,10 +81,14 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 				t.Logf("LEFT for the cluster's owner: client.%s, a key its removed home kept (%v)",
 					h.Entity(h.Name(o), realComputeA), err)
 			case err != nil:
-				t.Errorf("Revoke %s: %v", o, err)
+				// A HOME WHOSE KEY IS STILL AUTHORIZED IS LEFT, never removed from under it.
+				t.Errorf("Revoke %s: %v; its home is left for the cluster's owner", o, err)
+
+				continue
 			}
 
-			// REMOVED WHERE IT CAN BE, so runs do not pile up on the shared cluster: whichever incarnation is there.
+			// REMOVED WHERE IT CAN BE, so runs do not pile up on the shared cluster: whichever incarnation is there,
+			// which under this run's own deployment is this run's.
 			if h.RemovalAvailable(context.WithoutCancel(ctx)) == nil {
 				incarnation, err := h.Incarnation(context.WithoutCancel(ctx), o)
 				if err == nil {

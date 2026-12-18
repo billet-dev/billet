@@ -184,6 +184,18 @@ func TestAHomesIncarnationIsTheUUIDItsPathEndsWith(t *testing.T) {
 			f.answer["fs subvolumegroup getpath homes billet"] = reply{out: []byte("{\"path\": \"/volumes/billet\"}")}
 			f.removed[name] = true
 		},
+		"the group's path without its newlines": func(f *homesFake) {
+			f.answer["fs subvolumegroup getpath homes billet"] = reply{out: []byte("/volumes/billet")}
+			f.removed[name] = true
+		},
+		"the group's path as printed without --format json": func(f *homesFake) {
+			f.answer["fs subvolumegroup getpath homes billet"] = reply{out: []byte("/volumes/billet\n")}
+			f.removed[name] = true
+		},
+		"the group's path between extra newlines": func(f *homesFake) {
+			f.answer["fs subvolumegroup getpath homes billet"] = reply{out: []byte("\n\n/volumes/billet\n\n")}
+			f.removed[name] = true
+		},
 		"the group answered as another's": func(f *homesFake) {
 			f.answer["fs subvolumegroup getpath homes billet"] = reply{out: []byte("\n/volumes/other\n")}
 			f.removed[name] = true

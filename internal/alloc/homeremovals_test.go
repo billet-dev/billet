@@ -1751,8 +1751,10 @@ func TestACephFSRemovalIsBoundToItsIncarnation(t *testing.T) {
 
 	// ANOTHER INCARNATION THERE NOW IS A HOME GIVEN SINCE: refused, the removal as it was.
 	if _, err := a.ResumeHomeRemoval(ctx, r.ID, 61, 1, config.HomesCephFS, testPlace, since,
-		"operator ana"); !errors.Is(err, ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "abandon") {
-		t.Errorf("a resume finding another incarnation answered %v; want it refused, saying to abandon it", err)
+		"operator ana"); !errors.Is(err, ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "abandon") ||
+		!strings.Contains(err.Error(), "--removal "+r.ID) {
+		t.Errorf("a resume finding another incarnation answered %v; want it refused, naming the removal to read "+
+			"again by", err)
 	}
 
 	for _, now := range []string{first, ""} {

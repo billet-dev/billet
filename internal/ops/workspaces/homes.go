@@ -163,10 +163,15 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 	removal, err := app.RemoveHomeRemoval(ctx, cfg, a, *org, *user, operatorName(*by), *removalID)
 
 	switch {
-	case errors.Is(err, app.ErrRemovalUnread):
+	case errors.Is(err, app.ErrRemovalUnread) && removal.ID != "":
 		return fmt.Errorf("what became of removal %s of owner %d/%d's home could not be read: it may be done, "+
-			"abandoned or open. Read it with `billet workspaces homes removals --org %d --user %d` before running "+
-			"this again: %w", removal.ID, *org, *user, *org, *user, err)
+			"abandoned or open. Read it with `billet workspaces homes removals --org %d --user %d`, and go on with it "+
+			"only by its id, `%s`, which carries on that removal and no other: %w", removal.ID, *org, *user, *org,
+			*user, resumeCommand(*org, *user, removal.ID), err)
+	case errors.Is(err, app.ErrRemovalUnread):
+		return fmt.Errorf("what became of a removal of owner %d/%d's home could not be read: it may be done, "+
+			"abandoned or open. Read it with `billet workspaces homes removals --org %d --user %d`, and go on with an "+
+			"open one only by its id (--removal): %w", *org, *user, *org, *user, err)
 	case errors.Is(err, app.ErrHomeUnreachable) && removal.Open:
 		return fmt.Errorf("removal %s of owner %d/%d's home cannot go on: %w. Whatever the file system keeps at their "+
 			"home can no longer be reached from here, and running this again does nothing more. Keep the removal "+
@@ -389,8 +394,15 @@ func printHomeRemoval(env cli.Env, r *alloc.HomeRemoval) {
 		state = "ABANDONED " + r.FinishedAt + " (nothing proved)"
 	}
 
-	fmt.Fprintf(env.Stdout, "%s  owner %d/%d  %s at %s  asked %s by %s  %s\n  %s\n", r.ID, r.Org, r.User, r.Backend,
-		r.Place, r.RequestedAt, r.RequestedBy, state, dash(r.Detail))
+	// WHAT IT IS BOUND TO, which a removal carried out by hand is held to (#2278): an EFS removal's access point,
+	// a CephFS removal's home's incarnation.
+	bound := r.Target
+	if bound == "" {
+		bound = "nothing"
+	}
+
+	fmt.Fprintf(env.Stdout, "%s  owner %d/%d  %s at %s bound to %s  asked %s by %s  %s\n  %s\n", r.ID, r.Org, r.User,
+		r.Backend, r.Place, bound, r.RequestedAt, r.RequestedBy, state, dash(r.Detail))
 }
 
 // openHomeRemovals is `homes removals --open`.
