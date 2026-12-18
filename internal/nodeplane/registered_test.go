@@ -20,7 +20,14 @@ func TestAnAcceptedRegistrationIsTold(t *testing.T) {
 		told []string
 	)
 
-	p := testPlane(t, WithRegistered(func(node string) {
+	var p *Plane
+
+	p = testPlane(t, WithRegistered(func(node string) {
+		// TOLD ONCE SETTLED: a pass it wakes finds the node's target.
+		if _, ok := p.WorkspaceTargetOf(node); !ok {
+			t.Errorf("%s was told before its registration settled: no target", node)
+		}
+
 		mu.Lock()
 		defer mu.Unlock()
 

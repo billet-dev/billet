@@ -1944,8 +1944,9 @@ func passes(ctx context.Context, every time.Duration, kick <-chan struct{}, pass
 }
 
 // Kick asks the workspace controller for a pass now (#2279): a node's accepted registration, so
-// its fingerprints for the goldens it may restore are asked within the registration's second
-// rather than at the next tick, which a browser session's cold start waited on. Made before the
+// its fingerprints for the goldens it may restore are asked at the pass that follows it, once any
+// pass under way has ended, rather than at the next tick, which a browser session's cold start
+// waited on. Made before the
 // node plane and given to the controller once it is built, so a registration before then is the
 // controller's first pass anyway. The zero Kick and a nil one wake nothing.
 type Kick struct {

@@ -196,8 +196,11 @@ type Plane struct {
 	// runnerGoldenStale is told the golden a launch named that its node refused as stale (#939).
 	runnerGoldenStale func(golden string)
 	// onRegistered, if set, is told each node whose registration was accepted (#2279), on every
-	// path that accepts one; it must return at once.
-	onRegistered func(node string)
+	// path that accepts one, once no registration of it is under way, so a pass it wakes finds its
+	// target; it must return at once. owedRegistered is each node an accepted registration owes it,
+	// told when the node's last registration under way settles, accepted or not.
+	onRegistered   func(node string)
+	owedRegistered map[string]bool
 	// homes is the deployment's credential homes backend (WithHomes), "" for none.
 	homes string
 	// requireOwnAddress holds a workspace's start, a browser session's and a golden build's to a
@@ -301,8 +304,19 @@ func (p *Plane) finishRegistration(node string, intent registrationIntent) {
 	} else {
 		p.registering[node]--
 	}
+
+	// THE LAST REGISTRATION UNDER WAY SETTLED: an accepted one is told now, with nothing held.
+	tell := false
+	if _, still := p.registering[node]; !still && p.owedRegistered[node] {
+		delete(p.owedRegistered, node)
+		tell = true
+	}
 	p.mu.Unlock()
 	intent.guard.Unlock()
+
+	if tell {
+		p.onRegistered(node)
+	}
 }
 
 // node is one registered compute host.
@@ -1311,8 +1325,15 @@ func (p *Plane) Register(
 func (p *Plane) registered(node string) {
 	p.channels.dropSuperseded(node, p.registrationOf(node))
 
+	// TOLD ONCE IT HAS SETTLED (finishRegistration): until then WorkspaceTargetOf answers no
+	// target, and a pass woken now would ask the node nothing until the next.
 	if p.onRegistered != nil {
-		p.onRegistered(node)
+		p.mu.Lock()
+		if p.owedRegistered == nil {
+			p.owedRegistered = map[string]bool{}
+		}
+		p.owedRegistered[node] = true
+		p.mu.Unlock()
 	}
 }
 

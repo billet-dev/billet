@@ -2,10 +2,15 @@ package workspacectl
 
 import (
 	"context"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A KICK IS A PASS NOW (#2279): the controller's loop passes at once, then at a kick without its
@@ -79,5 +84,82 @@ func TestAKickIsAPassNow(t *testing.T) {
 
 	if none.woken() != nil {
 		t.Error("a nil Kick has a channel a pass would wait on")
+	}
+}
+
+// lookingWire is a fingerprintWire that counts each target it is asked for, which is how a pass is
+// seen to have reached a host.
+type lookingWire struct {
+	*fingerprintWire
+	looked atomic.Int32
+}
+
+func (w *lookingWire) WorkspaceTargetOf(name string) (nodeplane.WorkspaceTarget, bool) {
+	w.looked.Add(1)
+
+	return w.fingerprintWire.WorkspaceTargetOf(name)
+}
+
+// THE CONTROLLER'S RUN TAKES ITS KICK (#2279): with its interval an hour, a host whose registration
+// settled after the first pass found no target for it is asked its fingerprint at a kick, which
+// only the kick can bring.
+func TestTheControllersRunTakesItsKick(t *testing.T) {
+	t.Parallel()
+
+	h := newNetworkHarness(t, workspace.Network{})
+	h.image, h.unasked = netAlias, true
+	h.publish(t, nil)
+
+	wire := &lookingWire{fingerprintWire: &fingerprintWire{targets: map[string]nodeplane.WorkspaceTarget{}}}
+	kick := NewKick()
+
+	c, err := New(h.a, wire, h.cfg, netDeployment, slog.New(slog.DiscardHandler), WithKick(kick),
+		WithInterval(time.Hour, time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	ran := make(chan struct{})
+
+	go func() {
+		defer close(ran)
+		c.Run(ctx)
+	}()
+
+	t.Cleanup(func() {
+		cancel()
+		<-ran
+	})
+
+	// THE FIRST PASS reached the host, which had no target.
+	waitUntil(t, "the first pass to reach the host", func() bool { return wire.looked.Load() > 0 })
+
+	wire.mu.Lock()
+	wire.targets[netHost] = nodeplane.WorkspaceTarget{Node: netHost, Incarnation: "one", LedgerEpoch: h.epoch,
+		Wire: nodeapi.Version}
+	wire.mu.Unlock()
+
+	kick.Wake()
+
+	waitUntil(t, "the host to be asked its fingerprint at the kick", func() bool {
+		for _, a := range wire.fingerprintsAsked() {
+			if a.node == netHost {
+				return true
+			}
+		}
+
+		return false
+	})
+}
+
+// waitUntil waits for cond within ten seconds, failing with what.
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+
+	for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not happen within 10 s", what)
+		}
 	}
 }
