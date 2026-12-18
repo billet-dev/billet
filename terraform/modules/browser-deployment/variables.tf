@@ -145,7 +145,8 @@ variable "backup_retention_days" {
   type        = number
   default     = 90
   validation {
-    condition     = var.backup_retention_days == null || (var.backup_retention_days >= 7 && floor(var.backup_retention_days) == var.backup_retention_days)
+    # A CONDITIONAL, never `||`: Terraform 1.9's HCL evaluates both sides of `||`, and floor(null) fails.
+    condition     = var.backup_retention_days == null ? true : (var.backup_retention_days >= 7 && floor(var.backup_retention_days) == var.backup_retention_days)
     error_message = "backup_retention_days is a whole number of days, seven or more, or null to keep every archive."
   }
 }

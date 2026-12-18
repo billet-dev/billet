@@ -52,7 +52,7 @@ The control plane's edge (the applications' API, sign-in and live view) is close
 
 ## Every plan is read by hand
 
-Terraform's `prevent_destroy` cannot depend on a variable, so the module sets none: a development deployment must be destroyable whole. For a deployment whose ledger matters, the gate is the plan, read before every apply. Save it and refuse it if it deletes, replaces or forgets any volume, volume attachment, instance or KMS key of this module, whatever its name, or if a `moved` block takes one out of the module, where nothing of the module's would hold it again (`MOD` is the module's address in your root, such as `module.browsers`, and the check refuses to run without it):
+Terraform's `prevent_destroy` cannot depend on a variable, so the module sets none: a development deployment must be destroyable whole. For a deployment whose ledger matters, the gate is the plan, read before every apply. Save it and refuse it if it deletes, replaces or forgets any volume, volume attachment, instance or KMS key of this module, whatever its name, or if a `moved` block takes one out of the module, where nothing of the module's would hold it again. `MOD` is the module's address in your root as the deployment stands before the change, such as `module.browsers` or `module.browsers["blue"]`, and the check refuses to run without it; a delete or a forget at any other index of the same module counts too, so a renamed index without a `moved` block is refused:
 
 ```bash
 set -o pipefail
@@ -63,8 +63,11 @@ terraform plan -out plan && terraform show -json plan | jq -e --arg mod "${MOD:?
   def ours: (.mode == "managed") and (((.module_address // "") == $mod and (.type + "." | protected)) or was);
   def replaced: (.change.actions | index("delete")) or (.change.actions | index("forget"));
   def left: was and ((.module_address // "") != $mod);
+  ($mod | sub("\\[[^]]*\\]$"; "")) as $base
+  | def family: (.module_address // "") as $m | $m == $mod or $m == $base or ($m | startswith($base + "["));
   [.resource_changes[] | select(ours)] as $ours
-  | ($ours | length > 0) and ([$ours[] | select(replaced or left)] | length == 0)'
+  | [.resource_changes[] | select(.mode == "managed" and family and (.type + "." | protected) and replaced)] as $lost
+  | ($ours | length > 0) and ([$ours[] | select(replaced or left)] | length == 0) and ($lost | length == 0)'
 ```
 
 A non-zero exit is a plan to read again, never to apply: it deletes, replaces or forgets one of these, moves one out of the module (to the root or to another module, whose next plan this gate would not read as the module's), `MOD` names no module holding them (a typo, or a missing index), or the plan or its rendering failed, which `pipefail` and the removed old plan keep from passing as nothing. A `moved` block that renames one inside the module passes. A plan that touches none of them passes, whatever it does elsewhere. A change to `billet_version` alone re-renders `billet_config` and replaces nothing.

@@ -39,10 +39,13 @@ func planGate(t *testing.T) string {
 func change(address, module, previous string, actions ...string) map[string]any {
 	c := map[string]any{"address": address, "mode": "managed", "change": map[string]any{"actions": actions}}
 
-	typ := regexp.MustCompile(`(?:^|\.)(aws_[a-z_]+)\.[^.]+$`).FindStringSubmatch(address)
-	if typ != nil {
-		c["type"] = typ[1]
+	// THE TYPE IS EVERY FIXTURE'S: one without it would read as no protected resource whatever it is.
+	typ := regexp.MustCompile(`(?:^|\.)(aws_[a-z0-9_]+)\.[^.]+$`).FindStringSubmatch(address)
+	if typ == nil {
+		panic("a plan fixture whose address names no resource type: " + address)
 	}
+
+	c["type"] = typ[1]
 
 	if module != "" {
 		c["module_address"] = module
@@ -104,6 +107,8 @@ func TestTheBrowserDeploymentsPlanGateRefusesWhatWouldLoseTheLedger(t *testing.T
 		{"the attachment is moved to another module", with(change("module.other.aws_volume_attachment.state", "module.other",
 			mod+".aws_volume_attachment.state", "no-op")), false},
 		{"MOD names no module holding them", []map[string]any{change("module.other.aws_instance.host", "module.other", "", "no-op")}, false},
+		{"another module's instance is replaced", append(with(change(mod+".aws_instance.host", mod, "", "no-op")),
+			change("module.other.aws_instance.runner", "module.other", "", "delete", "create")), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -113,7 +118,7 @@ func TestTheBrowserDeploymentsPlanGateRefusesWhatWouldLoseTheLedger(t *testing.T
 				t.Fatal(err)
 			}
 
-			cmd := exec.Command("jq", "-e", "--arg", "mod", mod, gate)
+			cmd := exec.CommandContext(t.Context(), "jq", "-e", "--arg", "mod", mod, gate)
 			cmd.Stdin = bytes.NewReader(plan)
 
 			var stderr bytes.Buffer
@@ -134,5 +139,49 @@ func TestTheBrowserDeploymentsPlanGateRefusesWhatWouldLoseTheLedger(t *testing.T
 				t.Errorf("the gate passed a plan that would lose what it guards")
 			}
 		})
+	}
+}
+
+// A MODULE REINDEXED WITHOUT A MOVED BLOCK deletes everything at its old index and creates it at its
+// new one: the gate refuses it whichever of the two MOD names.
+func TestTheBrowserDeploymentsPlanGateRefusesAReindex(t *testing.T) {
+	t.Parallel()
+
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("no jq on PATH; the README's gate is a jq program")
+	}
+
+	gate := planGate(t)
+
+	var changes []map[string]any
+
+	for _, r := range []string{"aws_instance.host", "aws_ebs_volume.state", "aws_volume_attachment.state", "aws_kms_key.sealing"} {
+		changes = append(changes,
+			change(`module.browsers["blue"].`+r, `module.browsers["blue"]`, "", "delete"),
+			change(`module.browsers["green"].`+r, `module.browsers["green"]`, "", "create"))
+	}
+
+	plan, err := json.Marshal(map[string]any{"format_version": "1.2", "resource_changes": changes})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, mod := range []string{`module.browsers["blue"]`, `module.browsers["green"]`} {
+		cmd := exec.CommandContext(t.Context(), "jq", "-e", "--arg", "mod", mod, gate)
+		cmd.Stdin = bytes.NewReader(plan)
+
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+
+		err := cmd.Run()
+
+		var exit *exec.ExitError
+
+		switch {
+		case err == nil:
+			t.Errorf("MOD %s: the gate passed a reindex that deletes the deployment's state", mod)
+		case !errors.As(err, &exit) || exit.ExitCode() != 1:
+			t.Errorf("MOD %s: the gate failed to evaluate: %v %s", mod, err, stderr.String())
+		}
 	}
 }

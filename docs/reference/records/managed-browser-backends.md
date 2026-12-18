@@ -442,11 +442,11 @@ The probe (2026-12-13) made its own, each named `woei282-g4-*` (or, made by the 
 
 The cold-start run for #2256 slipped a day: the session that drove it was cut off during its hibernation cycles on 2026-12-17, so its deployment ran overnight against the same-day rule, and was torn down on 2026-12-18. Afterwards each service's own list showed nothing of it: instances not terminated, volumes, addresses, images, snapshots and VPCs tagged `billet-session=woei282`; its buckets and roles; network connectors; MicroVM images; and MicroVMs not terminated. The module's KMS key was left pending its deletion.
 
-Every deletion below ran between 08:03 and 08:15 UTC on 2026-12-18, in the order the table's last column gives; their exact times were not recorded.
+The run replaced its host as it went on 2026-12-17, each instance terminated as the next was launched. Its final teardown ran between 08:03 and 08:15 UTC on 2026-12-18 in four steps, whose exact times were not recorded: the image and its snapshot, the last host, `terraform destroy`, and the golden's MicroVM image.
 
 | Made (UTC, 2026-12-17) | What | Deleted |
 |---|---|---|
-| 14:11 to 14:15 | The module `woei282-cs` (47 resources: VPC, subnets, groups, the connector, three buckets, roles, two KMS keys, the host, its state volume and Elastic IP) | Third of the four, by `terraform destroy` (44 left to it; its host replaced by Run B, and the KMS key pending deletion) |
-| 14:53 | Image `woei282-cs-runb-*` and its snapshot | First of the four |
-| 15:03 to 15:13 | Six instances launched from that image (five for the run, one with hibernation configured) | Each as the next replaced it; the last second of the four |
-| 14:17 | MicroVM image `billet-<builder>` (the golden, made by billet, not by Terraform) | Fourth, after the destroy, by hand |
+| 14:11 to 14:15 | The module `woei282-cs` at v0.81.0 (47 resources: VPC, subnets, groups, the connector, two buckets, roles, one KMS key, the host, its state volume and Elastic IP) | Its host at 15:03 on 2026-12-17, replaced by the first instance from the image; the rest by `terraform destroy`, the teardown's third step (44 left to it; the KMS key pending deletion) |
+| 14:17 | MicroVM image `billet-<builder>` (the golden, made by billet, not by Terraform) | The teardown's fourth step, by hand |
+| 14:53 | Image `woei282-cs-runb-*` and its snapshot | The teardown's first step |
+| 15:03 to 15:13 | Six instances launched from that image (five for the run, one with hibernation configured) | Five as the next replaced each, 15:06 to 15:13 on 2026-12-17; the last in the teardown's second step |
