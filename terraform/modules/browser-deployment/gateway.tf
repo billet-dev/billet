@@ -52,6 +52,19 @@ resource "aws_vpc_security_group_egress_rule" "gateway_out_tcp" {
   cidr_ipv4         = "0.0.0.0/0"
 }
 
+# AND THE HOST'S EDGE AT ITS OWN ELASTIC IP, where edge_port is not already let out everywhere: the
+# gateway presents each session's egress probe there (ADR-062), as the host does its own.
+resource "aws_vpc_security_group_egress_rule" "gateway_out_edge" {
+  count = var.gateway_instance && !contains(local.host_out_tcp, var.edge_port) ? 1 : 0
+
+  security_group_id = aws_security_group.gateway[0].id
+  description       = "the control plane edge at the host's Elastic IP"
+  ip_protocol       = "tcp"
+  from_port         = var.edge_port
+  to_port           = var.edge_port
+  cidr_ipv4         = "${local.host_public_ip}/32"
+}
+
 resource "aws_vpc_security_group_egress_rule" "gateway_out_dns" {
   for_each = var.gateway_instance ? { for pair in setproduct(toset(var.resolvers), ["udp", "tcp"]) : "${pair[1]}/${pair[0]}" => pair } : {}
 

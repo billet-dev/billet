@@ -856,6 +856,49 @@ run "an_added_port_and_the_edge_on_its_own_port" {
   }
 }
 
+# A GATEWAY OF ITS OWN REACHES AN EDGE ON ANOTHER PORT, at the host's own address alone, where it
+# presents each session's egress probe; on 443 its rule anywhere already does.
+run "a_gateway_of_its_own_reaches_an_edge_on_8443_at_the_host_alone" {
+  command = plan
+
+  variables {
+    gateway_instance = true
+    edge_port        = 8443
+  }
+
+  override_resource {
+    target          = aws_security_group.gateway[0]
+    override_during = plan
+    values          = { id = "sg-0gateway" }
+  }
+
+  override_resource {
+    target          = aws_eip.host_own[0]
+    override_during = plan
+    values          = { public_ip = "198.51.100.8" }
+  }
+
+  assert {
+    condition = length(aws_vpc_security_group_egress_rule.gateway_out_edge) == 1 && alltrue([for r in aws_vpc_security_group_egress_rule.gateway_out_edge :
+      r.ip_protocol == "tcp" && r.from_port == 8443 && r.to_port == 8443 && r.cidr_ipv4 == "198.51.100.8/32" && r.security_group_id == "sg-0gateway"
+    ])
+    error_message = "the gateway's instance is not let out to the edge on 8443 at the host's own address alone"
+  }
+}
+
+run "a_gateway_of_its_own_needs_no_edge_rule_on_443" {
+  command = plan
+
+  variables {
+    gateway_instance = true
+  }
+
+  assert {
+    condition     = length(aws_vpc_security_group_egress_rule.gateway_out_edge) == 0
+    error_message = "the edge on 443 has a rule of its own though the gateway's 443 is let out anywhere"
+  }
+}
+
 # AN EDGE PORT egress_tcp_ports ALREADY LETS OUT anywhere has no rule of its own.
 run "an_edge_port_already_let_out_has_no_rule_of_its_own" {
   command = plan
