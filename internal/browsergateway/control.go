@@ -125,6 +125,9 @@ var probeFailures = map[string]error{
 	"probe_" + egressprobe.KindUnread:     fmt.Errorf("%w: at the gateway", egressprobe.ErrUnread),
 	"probe_" + egressprobe.KindBound: fmt.Errorf("egressprobe: the gateway's probe passed its bound: %w",
 		context.DeadlineExceeded),
+	// A PROBE THE GATEWAY ENDED (its stop), never said as a timeout.
+	"probe_" + egressprobe.KindEnded: fmt.Errorf("egressprobe: the gateway's probe ended before the edge answered: %w",
+		context.Canceled),
 }
 
 // ErrControl is a request the gateway refused, or an answer the client could not read.

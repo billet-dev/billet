@@ -1805,10 +1805,15 @@ func TestASessionsEgressIsProbedByItsGatewayBeforeItsRun(t *testing.T) {
 	spec := browserSpec(t, "billet-ws-probed", nil)
 	spec.Browser.EgressProbe = &provider.EgressProbe{URL: "https://edge.example/browser/egress-probe",
 		Probe: provider.NewProbeSecret("the-probe")}
-	r.g.probeErr = errors.New("the gateway could not present it")
+	r.g.probeErr = fmt.Errorf("%w: at the gateway", egressprobe.ErrUnreached)
 
 	if inst, err := r.launch(t, spec); err != nil || !inst.Running {
 		t.Fatalf("a launch whose probe failed: %+v, %v", inst, err)
+	}
+
+	// SAID BY ITS KIND (#2113).
+	if logs := r.logs.String(); !strings.Contains(logs, "kind="+egressprobe.KindUnreached) {
+		t.Errorf("a probe the gateway could not reach the edge for logged %q, want its kind", logs)
 	}
 
 	r.g.mu.Lock()

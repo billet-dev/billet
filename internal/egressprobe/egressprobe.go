@@ -56,6 +56,8 @@ var (
 var (
 	ErrKept       = errors.New("egressprobe: the edge's address is one the probe may not reach")
 	ErrUnresolved = errors.New("egressprobe: the edge's name did not resolve to an IPv4 address")
+	// ErrUnusable is a probe Present cannot present: none, or a URL it cannot present at.
+	ErrUnusable = errors.New("egressprobe: the probe is no usable one")
 )
 
 // A probe's outcome as one closed word (#2113), which a log and the gateway's control channel say in
@@ -70,11 +72,15 @@ const (
 	KindUnverified = "unverified"
 	KindUnread     = "unread"
 	KindBound      = "bound"
+	KindEnded      = "ended"
 	KindProbe      = "probe"
+	KindUnknown    = "unknown"
 )
 
-// Kind is err's kind, a probe's outcome Present answered: "" for none, KindProbe for a probe that
-// was no usable one (no secret, a URL it cannot present at).
+// Kind is err's kind, a probe's outcome Present answered: "" for none; KindBound for its deadline
+// and KindEnded for its context's end otherwise, told apart since a stop is no timeout; KindProbe
+// for a probe that was no usable one; KindUnknown for anything else (a channel that failed before
+// any kind was said).
 func Kind(err error) string {
 	switch {
 	case err == nil:
@@ -95,10 +101,14 @@ func Kind(err error) string {
 		return KindUnverified
 	case errors.Is(err, ErrUnread):
 		return KindUnread
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-		return KindBound
-	default:
+	case errors.Is(err, ErrUnusable):
 		return KindProbe
+	case errors.Is(err, context.DeadlineExceeded):
+		return KindBound
+	case errors.Is(err, context.Canceled):
+		return KindEnded
+	default:
+		return KindUnknown
 	}
 }
 
@@ -204,19 +214,19 @@ func Present(ctx context.Context, p Probe,
 	dial func(ctx context.Context, to netip.AddrPort) (net.Conn, error), roots *x509.CertPool,
 ) error {
 	if p.Secret == nil || *p.Secret == "" {
-		return errors.New("egressprobe: no probe")
+		return fmt.Errorf("%w: none", ErrUnusable)
 	}
 
 	u, err := url.Parse(p.URL)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
-		return errors.New("egressprobe: the probe's URL is not an https URL to a host")
+		return fmt.Errorf("%w: its URL is not an https URL to a host", ErrUnusable)
 	}
 
 	port := uint16(443)
 	if u.Port() != "" {
 		n, err := strconv.ParseUint(u.Port(), 10, 16)
 		if err != nil || n == 0 {
-			return fmt.Errorf("egressprobe: the probe's URL names port %q", u.Port())
+			return fmt.Errorf("%w: its URL names port %q", ErrUnusable, u.Port())
 		}
 
 		port = uint16(n)

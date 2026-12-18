@@ -365,13 +365,26 @@ func TestEveryProbesOutcomeIsOneClosedWord(t *testing.T) {
 		t.Errorf("a name with no IPv4 address: %v (kind %q), want unresolved", err, Kind(err))
 	}
 
-	// A RESOLVER CUT SHORT BY THE BOUND says the bound, never a name that did not resolve.
+	// A RESOLVER CUT SHORT BY ITS BOUND says the bound, and by its context's end otherwise says that,
+	// never a name that did not resolve, and never a stop as a timeout.
+	cut := func(ctx context.Context, _, _ string) ([]netip.Addr, error) { return nil, ctx.Err() }
+
+	past, cancelPast := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancelPast()
+
+	if err := Present(past, probe, cut, admitAll, dial, roots); Kind(err) != KindBound {
+		t.Errorf("a resolver cut short by the bound: %v (kind %q), want bound", err, Kind(err))
+	}
+
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	cut := func(ctx context.Context, _, _ string) ([]netip.Addr, error) { return nil, ctx.Err() }
-	if err := Present(ended, probe, cut, admitAll, dial, roots); Kind(err) != KindBound {
-		t.Errorf("a resolver cut short by the bound: %v (kind %q), want bound", err, Kind(err))
+	if err := Present(ended, probe, cut, admitAll, dial, roots); Kind(err) != KindEnded {
+		t.Errorf("a resolver cut short by its context's end: %v (kind %q), want ended", err, Kind(err))
+	}
+
+	if Kind(errors.New("a channel that failed")) != KindUnknown {
+		t.Error("an error of no kind was not said unknown")
 	}
 
 	if Kind(Present(t.Context(), Probe{URL: probe.URL}, resolve, admitAll, dial, roots)) != KindProbe {

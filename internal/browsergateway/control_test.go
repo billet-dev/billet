@@ -2,6 +2,7 @@ package browsergateway
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -40,6 +41,28 @@ type controlRig struct {
 	probe     error
 	probed    []string
 	probeLeft time.Duration
+	// logs is what the rig's gateway logged.
+	logs syncLog
+}
+
+// syncLog is a log a server writes from its own goroutines and a test reads.
+type syncLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *syncLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.buf.Write(p)
+}
+
+func (l *syncLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.buf.String()
 }
 
 func (r *controlRig) setRefusals(f func(ctx context.Context, public []netip.Addr) []Refusal) {
@@ -89,7 +112,7 @@ func newControlRigAs(t *testing.T, admit func(int) bool, asRoot bool) *controlRi
 	}
 
 	r := &controlRig{reg: NewRegistry(), path: path, identity: sha256.Sum256([]byte("the gateway's key"))}
-	s := &ControlServer{Registry: r.reg, Identity: r.identity, Admit: admit, Log: slog.New(slog.DiscardHandler),
+	s := &ControlServer{Registry: r.reg, Identity: r.identity, Admit: admit, Log: slog.New(slog.NewTextHandler(&r.logs, nil)),
 		Refusals: func(ctx context.Context, public []netip.Addr) []Refusal {
 			r.refusalsMu.Lock()
 			f := r.refusals
@@ -515,6 +538,7 @@ func TestAProbeTheGatewayCouldNotPresentReachesTheNodeByItsKind(t *testing.T) {
 		egressprobe.KindUnread:     egressprobe.ErrUnread,
 		egressprobe.KindAnswer:     fmt.Errorf("%w: it answered 500", egressprobe.ErrAnswer),
 		egressprobe.KindBound:      fmt.Errorf("egressprobe: bound: %w", context.DeadlineExceeded),
+		egressprobe.KindEnded:      fmt.Errorf("egressprobe: ended: %w", context.Canceled),
 	} {
 		r := newControlRig(t, ownAccount)
 
@@ -530,6 +554,11 @@ func TestAProbeTheGatewayCouldNotPresentReachesTheNodeByItsKind(t *testing.T) {
 		err := r.client.Probe(t.Context(), "https://edge.example/x", egressprobe.NewSecret("p"))
 		if egressprobe.Kind(err) != kind || errors.Is(err, egressprobe.ErrRefused) {
 			t.Errorf("%s: the node read %v (kind %q), want that kind", kind, err, egressprobe.Kind(err))
+		}
+
+		// SAID ON THE GATEWAY'S SIDE TOO, which saw it.
+		if logs := r.logs.String(); !strings.Contains(logs, "why=probe_"+kind) {
+			t.Errorf("%s: the gateway logged %q, want the kind", kind, logs)
 		}
 	}
 }
