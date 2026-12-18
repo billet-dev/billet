@@ -113,6 +113,9 @@ cat >"$work/play.yml" <<'EOF'
     billet_macos_node_binary: "{{ lookup('env', 'BILLET_TEST_BINARY') }}"
     billet_macos_node_path: "{{ lookup('env', 'BILLET_TEST_BIN') }}:/usr/bin:/bin"
     billet_macos_node_poll: 1
+    # /proc is a device of its own on Linux, so the gate's stores are made
+    # unless a case names its own boot volume.
+    billet_macos_node_boot_volumes: "{{ (lookup('env', 'BILLET_TEST_BOOT_VOLUMES') | default('/proc', true)).split(',') }}"
   roles:
     - role: billet_dev.billet.macos_node
 EOF
@@ -351,7 +354,7 @@ no_candidate "a configured tart store"
 gone="$work/root/Volumes/Gone/tart"
 sed "s#$store#$gone#" "$work/config-c.yml" >"$work/config-d.yml"
 fresh
-run "a store whose drive is not mounted is refused" "Make the tart store's directory" -- -e "@$work/config-d.yml"
+run "a store whose drive is not mounted is refused" "Refuse a tart store whose drive is not mounted" -- -e "@$work/config-d.yml"
 [ ! -e "$work/root/Volumes/Gone" ] || { echo "FAIL: a missing drive's mount point was made" >&2; exit 1; }
 [ ! -e "$work/state/at-down" ] || { echo "FAIL: a store whose drive is not mounted drained the node" >&2; exit 1; }
 fresh
@@ -359,5 +362,46 @@ mkdir -p "$store"
 chmod 0755 "$store"
 run "an existing store's directory is left as it is" pass BILLET_FAKE_STORE="$store" -- -e "@$work/config-c.yml"
 [ "$(stat -c %a "$store" 2>/dev/null || stat -f %Lp "$store")" = 755 ] || { echo "FAIL: an existing store's directory was chmod'ed" >&2; exit 1; }
+
+# 16. A drive's mount point left behind, empty, on the boot volume: the parent
+#     is there but on a boot volume's device, so nothing is made in it.
+left="$work/root/Volumes/Left/tart"
+sed "s#$store#$left#" "$work/config-c.yml" >"$work/config-e.yml"
+fresh
+mkdir -p "$(dirname "$left")"
+run "a store under a mount point left on the boot volume is refused" "Refuse a tart store whose drive is not mounted" BILLET_TEST_BOOT_VOLUMES="$work/root" -- -e "@$work/config-e.yml"
+[ ! -e "$left" ] || { echo "FAIL: a store was made under a mount point left on the boot volume" >&2; exit 1; }
+[ ! -e "$work/state/at-down" ] || { echo "FAIL: a store on the boot volume drained the node" >&2; exit 1; }
+
+# 17. A store's path is read literally: a [ in it is no glob, so another
+#     directory its pattern would match does not stand in for it.
+literal="$work/root/Volumes/Builds[1]/tart"
+cat >"$work/config-f.yml" <<EOF
+billet_config:
+  node:
+    name: mac-1
+    server_addr: 10.0.0.1:7717
+    provider: tart
+    tart:
+      storage_dir: "$literal"
+EOF
+fresh
+mkdir -p "$(dirname "$literal")" "$work/root/Volumes/Builds1/tart"
+run "a store's path is read literally" pass BILLET_FAKE_STORE="$literal" -- -e "@$work/config-f.yml"
+[ -d "$literal" ] || { echo "FAIL: a store whose path a glob would match elsewhere was not made" >&2; exit 1; }
+
+# 18. A setting of blanks names no store, as billet reads it: nothing is made.
+cat >"$work/config-g.yml" <<EOF
+billet_config:
+  node:
+    name: mac-1
+    server_addr: 10.0.0.1:7717
+    provider: tart
+    tart:
+      storage_dir: "   "
+EOF
+fresh
+run "a blank store setting makes nothing" pass -- -e "@$work/config-g.yml"
+[ -z "$(find "$work/root" -name '*   *' -print -quit)" ] || { echo "FAIL: a blank store setting made a directory" >&2; exit 1; }
 
 echo "macos-node-check: every case behaved as the role requires"

@@ -71,11 +71,12 @@ type imageVerdict struct{ error }
 
 func (v imageVerdict) Unwrap() error { return v.error }
 
-// isImageVerdict reports whether a verification's error is the image's.
+// isImageVerdict reports whether a verification's error is the image's. A store that changed under it says
+// nothing about the image, wherever the verdict was wrapped (#1460).
 func isImageVerdict(err error) bool {
 	verdict, ok := errors.AsType[imageVerdict](err)
 
-	return ok && verdict.error != nil
+	return ok && verdict.error != nil && !errors.Is(err, errStoreVolume)
 }
 
 // runnerVersion is the one thing billet takes from a guest, and only once it matches.
@@ -128,7 +129,9 @@ func (p *Provider) Verify(ctx context.Context, opts VerifyOptions) (*VerifiedRec
 	// A VERDICT ON THE IMAGE IS REMEMBERED, so the refresh does not pull it again tomorrow.
 	// Only what is classified as one: this runs on a host, and a lock, a disk or a guest
 	// that never came up says nothing about the bytes.
-	if isImageVerdict(err) && attempted != "" && ctx.Err() == nil {
+	// AND ONLY ONCE THE STORE IS PROVED AGAIN (#1460): a file gone or a guest silent because the store's volume
+	// went away is the host's, whatever the check that saw it called it.
+	if isImageVerdict(err) && attempted != "" && ctx.Err() == nil && p.checkStore() == nil {
 		p.recordFailure(ctx, config.TartImageKey(opts.Image), attempted)
 	}
 
@@ -310,6 +313,17 @@ func (p *Provider) verify(ctx context.Context, opts VerifyOptions, attempted *st
 		// not that base any more.
 		if kept := st.verified.Pending[key]; kept != nil {
 			files, err := fileIdentities(p.vmDir(kept.Base))
+
+			// DROPPED ONLY ON AN ANSWER, in the store the node started with (#1460): a file absent or not a
+			// regular file is one, and a read that failed otherwise says nothing about the base.
+			if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errNotRegular) {
+				return false, fmt.Errorf("read the pending base %s: %w", kept.Base, err)
+			}
+
+			if err := p.checkStore(); err != nil {
+				return false, err
+			}
+
 			if err == nil && digest != "" && kept.Digest == digest && slices.Equal(files, kept.Files) {
 				pending = kept
 			} else {
@@ -598,7 +612,7 @@ func (p *Provider) cleanVerification(ctx context.Context, key string) error {
 		return fmt.Errorf("remove an earlier probe: %w", err)
 	}
 
-	if err := os.RemoveAll(p.privateStore(key)); err != nil {
+	if err := p.removePrivateStore(key); err != nil {
 		return fmt.Errorf("remove an earlier private store: %w", err)
 	}
 
@@ -852,6 +866,11 @@ func (p *Provider) retryGuest(ctx context.Context, probe string, check probeChec
 			return out, nil
 		}
 
+		// A STORE THAT CHANGED IS SAID AS ITSELF (#1460), never waited out into a guest that did not answer.
+		if errors.Is(err, errStoreVolume) {
+			return "", err
+		}
+
 		retry.Reset(p.execRetry)
 
 		select {
@@ -911,6 +930,11 @@ func (b *boundedBuffer) Write(data []byte) (int, error) {
 func (p *Provider) endProbe(ctx context.Context, probe string) error {
 	path := p.custodyPath(probe)
 
+	// ABSENCE IS AN ANSWER ONLY OF THE STORE THE NODE STARTED WITH (#1460), read before the look and again after.
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
 	_, statErr := os.Lstat(p.vmDir(probe))
 
 	_, custodyErr := os.Lstat(path)
@@ -918,7 +942,7 @@ func (p *Provider) endProbe(ctx context.Context, probe string) error {
 	switch {
 	case errors.Is(statErr, fs.ErrNotExist):
 		if errors.Is(custodyErr, fs.ErrNotExist) {
-			return nil
+			return p.checkStore()
 		}
 	case statErr != nil:
 		return fmt.Errorf("look for the probe: %w", statErr)
@@ -999,12 +1023,19 @@ func (p *Provider) requireStopped(ctx context.Context, name string) error {
 // stopProbeProcesses asks the VM to stop and then, by signal, ends what holds its
 // custody file, until the lock can be taken.
 func (p *Provider) stopProbeProcesses(ctx context.Context, probe string, custody *os.File) error {
-	if _, err := p.run(ctx, "stop", probe); err != nil && !isNotRunning(err) && !isMissingVM(err) {
+	if _, err := p.run(ctx, "stop", probe); errors.Is(err, errStoreVolume) {
+		// NOTHING IS SIGNALLED FOR A CUSTODY FILE OF A STORE THAT CHANGED (#1460).
+		return err
+	} else if err != nil && !isNotRunning(err) && !isMissingVM(err) {
 		p.log.Warn("tart could not stop a probe; ending its processes", "vm", probe, "error", err)
 	}
 
 	for _, sig := range []syscall.Signal{0, syscall.SIGTERM, syscall.SIGKILL} {
 		if sig != 0 {
+			if err := p.checkStore(); err != nil {
+				return err
+			}
+
 			if err := p.signalCustodyHolders(ctx, custody.Name(), sig); err != nil {
 				return err
 			}

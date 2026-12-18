@@ -253,6 +253,8 @@ type Provider struct {
 	// that is not configured; readVolume reads a store's volume, which a test replaces (#1460).
 	volume     *storeVolume
 	readVolume func(string) (storeVolume, error)
+	// volumeMu guards volume's pinned directories, which checkStore records as each first appears.
+	volumeMu sync.Mutex
 
 	// home is TART_HOME — where tart keeps vms/<name>/ directories. Resolved
 	// once at construction so every read of an ownership marker and every write

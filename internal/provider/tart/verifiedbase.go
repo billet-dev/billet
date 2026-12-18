@@ -338,6 +338,11 @@ func (p *Provider) moveVMDirectory(ctx context.Context, from, to string) error {
 
 	defer tartLock.release()
 
+	// THE STORE THE LOCKS WERE TAKEN IN IS THE ONE THE RENAME LANDS IN (#1460), read after both waits.
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
 	if _, err := os.Lstat(to); err == nil {
 		return fmt.Errorf("a VM already carries the name %s", filepath.Base(to))
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -393,6 +398,10 @@ func (p *Provider) makeBase(
 
 	// A SAVED SUSPENSION WOULD BE RESUMED, and the probe would prove a resume rather
 	// than the cold boot every job whose clone loses that state makes.
+	if err := p.checkStore(); err != nil {
+		return nil, err
+	}
+
 	if err := os.Remove(filepath.Join(p.vmDir(staging), baseSuspended)); err != nil &&
 		!errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("remove the base's saved suspension: %w", err)
@@ -458,8 +467,12 @@ func (p *Provider) makeBase(
 func (p *Provider) pullIntoStaging(ctx context.Context, key, digest, staging string, progress io.Writer) error {
 	store := p.privateStore(key)
 
-	if err := os.RemoveAll(store); err != nil {
+	if err := p.removePrivateStore(key); err != nil {
 		return fmt.Errorf("remove an earlier private store: %w", err)
+	}
+
+	if err := p.checkStore(); err != nil {
+		return err
 	}
 
 	if err := os.MkdirAll(store, 0o700); err != nil {
@@ -467,7 +480,7 @@ func (p *Provider) pullIntoStaging(ctx context.Context, key, digest, staging str
 	}
 
 	defer func() {
-		if err := os.RemoveAll(store); err != nil {
+		if err := p.removePrivateStore(key); err != nil {
 			p.log.Error("could not remove a private tart store; the next verification of this "+
 				"image removes it", "path", store, "error", err)
 		}
@@ -515,7 +528,7 @@ func (p *Provider) pullIntoStaging(ctx context.Context, key, digest, staging str
 // it boots and marks the base invalid, because tart or an operator changed what was
 // probed. Hashing tens of gigabytes on every launch is what this avoids.
 func (p *Provider) cloneBase(ctx context.Context, rec VerifiedRecord, target string) error {
-	held, err := lockPath(ctx, p.baseLockPath(rec.Base), syscall.LOCK_SH, p.storeLockWindow)
+	held, err := p.lockStoreFile(ctx, p.baseLockPath(rec.Base), syscall.LOCK_SH, p.storeLockWindow)
 	if err != nil {
 		return fmt.Errorf("lock base %s: %w", rec.Base, err)
 	}
@@ -639,7 +652,7 @@ func (p *Provider) deleteOwnedVM(ctx context.Context, name string) error {
 // deleteBase removes a finished base under its own exclusive lock, so a launch that
 // resolved it before it was dropped still completes its clone first.
 func (p *Provider) deleteBase(ctx context.Context, base string) error {
-	held, err := lockPath(ctx, p.baseLockPath(base), syscall.LOCK_EX, p.storeLockWindow)
+	held, err := p.lockStoreFile(ctx, p.baseLockPath(base), syscall.LOCK_EX, p.storeLockWindow)
 	if err != nil {
 		return fmt.Errorf("lock base %s to delete it: %w", base, err)
 	}

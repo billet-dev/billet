@@ -185,24 +185,82 @@
 
 # THE TART STORE'S DIRECTORY (#1460), made as the node account where the
 # configuration names node.tart.storage_dir, so the candidate's check can prove
-# the volume it is on. ONLY THE LAST COMPONENT, by mkdir without -p: on a drive
-# that is not mounted its mount point is not there and this fails, so no
-# directory is ever made on the internal disk in its place; and an existing
-# directory is left exactly as it is, never chmod'ed, whatever it turns out to
-# be. The drive is the operator's to attach, format as APFS and give ownership
+# the volume it is on. The setting is trimmed as billet trims it, and an empty
+# one names no store. ONLY THE LAST COMPONENT, by mkdir without -p, and only
+# under a parent that is there and on none of the boot volumes: a drive that is
+# not mounted leaves no mount point, or an empty one on the internal disk, and
+# either refuses here, so no directory is ever made on the internal disk in the
+# drive's place. An existing directory is left exactly as it is, never
+# chmod'ed, whatever it turns out to be; billet's own proof of its volume is
+# what judges it. Each path is read literally (stat, never a glob). The drive is
+# the operator's to attach, format as APFS and give ownership
 # (`sudo diskutil enableOwnership <volume>`). Asked at every converge, not only
 # a changed one, so a drive gone since is said at once.
+- name: Name the tart store's directory the configuration names
+  ansible.builtin.set_fact:
+    billet_macos_node_tart_store: "{{ (((billet_config.node | default({})).tart | default({})).storage_dir | default('', true)) | string | trim }}"
+
 - name: Make the tart store's directory the configuration names
-  ansible.builtin.command:
-    argv:
-      - mkdir
-      - -m
-      - "0700"
-      - "{{ billet_config.node.tart.storage_dir }}"
-    creates: "{{ billet_config.node.tart.storage_dir }}"
-  when:
-    - not ansible_check_mode
-    - billet_config.node.tart.storage_dir is defined
+  when: billet_macos_node_tart_store | length > 0
+  block:
+    - name: Look for the tart store's directory
+      ansible.builtin.stat:
+        path: "{{ billet_macos_node_tart_store }}"
+        follow: false
+        get_checksum: false
+      register: billet_macos_node_tart_store_stat
+
+    - name: Look for the directory the tart store's is made in
+      ansible.builtin.stat:
+        path: "{{ billet_macos_node_tart_store | dirname }}"
+        get_checksum: false
+      register: billet_macos_node_tart_store_parent
+      when: not billet_macos_node_tart_store_stat.stat.exists
+
+    - name: Look for the boot volumes
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        get_checksum: false
+      loop: "{{ billet_macos_node_boot_volumes }}"
+      register: billet_macos_node_boot_volume_stats
+      when: not billet_macos_node_tart_store_stat.stat.exists
+
+    - name: Refuse a tart store whose drive is not mounted
+      ansible.builtin.fail:
+        msg: >-
+          node.tart.storage_dir is {{ billet_macos_node_tart_store }}, and
+          {{ billet_macos_node_tart_store | dirname }}
+          {{ 'is not there' if not billet_macos_node_tart_store_parent.stat.exists
+             else 'is on the boot volume' }}, so its drive is not mounted;
+          attach the drive, or change node.tart.storage_dir. Nothing was made
+          on the internal disk.
+      when:
+        - not billet_macos_node_tart_store_stat.stat.exists
+        - (not billet_macos_node_tart_store_parent.stat.exists)
+          or (not billet_macos_node_tart_store_parent.stat.isdir)
+          or (billet_macos_node_tart_store_parent.stat.dev in
+              (billet_macos_node_boot_volume_stats.results
+               | selectattr('stat.exists') | map(attribute='stat.dev') | list))
+
+    - name: Say the tart store's directory would be made
+      ansible.builtin.debug:
+        msg: "would make {{ billet_macos_node_tart_store }} (mode 0700)"
+      changed_when: true
+      when:
+        - ansible_check_mode
+        - not billet_macos_node_tart_store_stat.stat.exists
+
+    - name: Make the tart store's directory
+      ansible.builtin.command:
+        argv:
+          - mkdir
+          - -m
+          - "0700"
+          - "{{ billet_macos_node_tart_store }}"
+      changed_when: true
+      when:
+        - not ansible_check_mode
+        - not billet_macos_node_tart_store_stat.stat.exists
 
 # THE CANDIDATE IS CHECKED BEFORE ANYTHING STOPS: a configuration billet
 # refuses must not cost a drain. Written beside the configuration as the node

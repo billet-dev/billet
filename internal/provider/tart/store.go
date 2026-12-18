@@ -22,16 +22,23 @@ type storeVolume struct {
 	Inode         uint64
 	UID           uint32
 	IsDir         bool
-	// Subdirs are vms/ and .billet/ as they stand under the store, where they exist: each must be a directory, not
-	// a link, on the store's own device, since tart and billet write there and a link or a mount there would put
-	// the store's guests on another volume.
+	// Subdirs are the store's own directories, vms/, cache/, tmp/ and .billet/, as they stand under it where they
+	// exist: each must be a directory, not a link, on the store's own device, since tart and billet write there
+	// and a link or a mount there would put the store's guests or images on another volume.
 	Subdirs []storeSubdir
 }
+
+// pinnedSubdir says whether the proof holds one of the store's directories to its inode once seen: vms/, whose
+// guests a node accounts for, and billet's own .billet/, whose locks and slots its processes hold. tart's cache/ and
+// tmp/ hold nothing a node accounts for, and may be emptied or made again by tart or an operator, so they are held
+// only to being directories of the store's own volume.
+func pinnedSubdir(name string) bool { return name == "vms" || name == storeStateDir }
 
 // storeSubdir is one of the store's own directories as lstat read it.
 type storeSubdir struct {
 	Name   string
 	Device uint64
+	Inode  uint64
 	IsDir  bool
 	IsLink bool
 }
@@ -102,6 +109,9 @@ func (p *Provider) checkStore() error {
 
 	now, err := p.readVolume(p.home)
 
+	p.volumeMu.Lock()
+	defer p.volumeMu.Unlock()
+
 	switch {
 	case err != nil:
 		return fmt.Errorf("%w: %s could not be read: %w", errStoreVolume, p.home, err)
@@ -111,7 +121,42 @@ func (p *Provider) checkStore() error {
 			errStoreVolume, p.home, now.Inode, now.Device, now.Mount, p.volume.Inode, p.volume.Device, p.volume.Mount)
 	}
 
-	return judgeStoreVolume(p.home, now)
+	if err := judgeStoreVolume(p.home, now); err != nil {
+		return err
+	}
+
+	// EACH OF THE STORE'S DIRECTORIES IS PINNED BY ITS INODE once seen: one replaced on the same volume while guests
+	// run (vms/ renamed aside and an empty one put in its place) or gone since is could-not-tell; one that appeared
+	// since, as tart makes them in a fresh store, is pinned as it now is.
+	for _, was := range p.volume.Subdirs {
+		if !pinnedSubdir(was.Name) {
+			continue
+		}
+
+		if is, ok := subdirNamed(now.Subdirs, was.Name); !ok || is.Inode != was.Inode {
+			return fmt.Errorf("%w: %s/%s is not the directory it was when the node started; restart the node once "+
+				"the store is the one it should be", errStoreVolume, p.home, was.Name)
+		}
+	}
+
+	for _, is := range now.Subdirs {
+		if _, ok := subdirNamed(p.volume.Subdirs, is.Name); !ok && pinnedSubdir(is.Name) {
+			p.volume.Subdirs = append(p.volume.Subdirs, is)
+		}
+	}
+
+	return nil
+}
+
+// subdirNamed is the directory of subdirs named name.
+func subdirNamed(subdirs []storeSubdir, name string) (storeSubdir, bool) {
+	for _, s := range subdirs {
+		if s.Name == name {
+			return s, true
+		}
+	}
+
+	return storeSubdir{}, false
 }
 
 // openStoreFile opens or creates a lock file at path as openLockFile does, and where path is in the store, only once
@@ -129,13 +174,43 @@ func (p *Provider) openStoreFile(path string) (*os.File, error) {
 
 // lockStoreFile is lockPath for a file in the store, held to checkStore as openStoreFile is.
 func (p *Provider) lockStoreFile(ctx context.Context, path string, how int, window time.Duration) (heldFile, error) {
-	if p.inStore(path) {
+	if !p.inStore(path) {
+		return lockPath(ctx, path, how, window)
+	}
+
+	if err := p.checkStore(); err != nil {
+		return heldFile{}, err
+	}
+
+	held, err := lockPath(ctx, path, how, window)
+	if err != nil {
+		return heldFile{}, err
+	}
+
+	// READ AGAIN AFTER THE WAIT: a lock taken in a store that changed while it waited holds nothing of the one the
+	// node started with.
+	if err := p.checkStore(); err != nil {
+		held.release()
+
+		return heldFile{}, err
+	}
+
+	return held, nil
+}
+
+// removePrivateStore removes one image's private store, only in the store the node started with when it is under
+// it (#1460): left for the next verification otherwise, never a same-named directory of a volume that took its
+// place.
+func (p *Provider) removePrivateStore(key string) error {
+	store := p.privateStore(key)
+
+	if p.inStore(store) {
 		if err := p.checkStore(); err != nil {
-			return heldFile{}, err
+			return err
 		}
 	}
 
-	return lockPath(ctx, path, how, window)
+	return os.RemoveAll(store)
 }
 
 // inStore is whether path is under the provider's store.

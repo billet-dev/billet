@@ -150,6 +150,14 @@ func (p *Provider) lockStore(ctx context.Context, why string) (func(), error) {
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
+			// READ AGAIN AFTER THE WAIT (#1460): the lock is of the store the node started with only if the store
+			// still is.
+			if err := p.checkStore(); err != nil {
+				p.unlockStore(f, path)
+
+				return nil, err
+			}
+
 			return func() { p.unlockStore(f, path) }, nil
 		}
 

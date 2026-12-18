@@ -3905,9 +3905,88 @@ func TestABaseInAStoreThatWentAwayIsNotRecordedInvalid(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var kept []VerifiedRecord
+
 	for _, r := range st.verified.Records {
-		if r.Base == rec.Base && r.Invalid != "" {
-			t.Fatalf("the base was recorded invalid (%q) for a store that went away", r.Invalid)
+		if r.Base == rec.Base {
+			kept = append(kept, r)
 		}
+	}
+
+	if len(kept) != 1 || kept[0].Invalid != "" {
+		t.Fatalf("the base's records after a store that went away: %+v; want exactly one, still valid", kept)
+	}
+}
+
+// A VERDICT FOUND AS THE STORE WENT AWAY IS THE HOST'S (#1460): an image refused as stacked once the store's volume
+// changed under its clone is no verdict on its bytes, so the refresh tries it again rather than leaving it a week.
+func TestAVerdictFoundAsTheStoreWentAwayIsNotRecorded(t *testing.T) {
+	t.Parallel()
+
+	s, p := verifiedStub(t)
+
+	if err := os.WriteFile(s.cloneStacked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	v := externalVolume()
+	p.volume = &v
+	p.readVolume = func(string) (storeVolume, error) {
+		now := externalVolume()
+
+		if argv, err := os.ReadFile(s.argvLog); err == nil && strings.Contains(string(argv), "clone") {
+			now.Device++
+		}
+
+		return now, nil
+	}
+
+	if _, err := p.Verify(t.Context(), verifyOpts()); err == nil {
+		t.Fatal("verified a stacked image")
+	}
+
+	due, err := p.ImageDue(t.Context(), verifiedTier)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(due.Why, "failed its verification") {
+		t.Fatalf("ImageDue = %+v; a verdict found as the store went away was recorded", due)
+	}
+}
+
+// A STORE'S FAILURE IS NEVER THE IMAGE'S, wherever it was wrapped as a verdict (#1460).
+func TestAStoresFailureIsNeverAVerdictOnTheImage(t *testing.T) {
+	t.Parallel()
+
+	if isImageVerdict(imageVerdict{fmt.Errorf("the probe's guest did not answer: %w", errStoreVolume)}) {
+		t.Fatal("a verdict wrapping a store that changed is the image's")
+	}
+
+	if !isImageVerdict(imageVerdict{errors.New("the image is stacked")}) {
+		t.Fatal("a verdict on the image is not the image's")
+	}
+}
+
+// A GUEST ASKED THROUGH A STORE THAT CHANGED IS NOT WAITED OUT (#1460): the asking ends at once, saying the store,
+// never a guest that did not answer, which past its agent becomes a verdict on the image.
+func TestAGuestAskedThroughAStoreThatChangedIsNotWaitedOut(t *testing.T) {
+	t.Parallel()
+
+	v := externalVolume()
+	p := &Provider{home: t.TempDir(), tart: "/nonexistent/tart", volume: &v, execRetry: time.Hour,
+		readVolume: func(string) (storeVolume, error) {
+			gone := externalVolume()
+			gone.Device++
+
+			return gone, nil
+		}}
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	if _, err := p.retryGuest(ctx, "billet-probe", probeCheck{name: "its agent", script: "exit 0"}); !errors.Is(err,
+		errStoreVolume) || ctx.Err() != nil {
+		t.Fatalf("retryGuest = %v (context %v); want the store's error at once", err, ctx.Err())
 	}
 }

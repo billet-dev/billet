@@ -10,6 +10,9 @@ import (
 )
 
 // readStoreVolume reads what dir's volume says of itself, by statfs and stat.
+// storeSubdirs are the store's own directories the proof reads, tart's three and billet's.
+var storeSubdirs = []string{"vms", "cache", "tmp", storeStateDir}
+
 func readStoreVolume(dir string) (storeVolume, error) {
 	var fs unix.Statfs_t
 	if err := unix.Statfs(dir, &fs); err != nil {
@@ -33,7 +36,7 @@ func readStoreVolume(dir string) (storeVolume, error) {
 	}
 
 	// THE STORE'S OWN DIRECTORIES, by lstat, where they exist: a link or a mount there is refused by the judge.
-	for _, name := range []string{"vms", storeStateDir} {
+	for _, name := range storeSubdirs {
 		var sub unix.Stat_t
 
 		switch err := unix.Lstat(filepath.Join(dir, name), &sub); {
@@ -43,7 +46,7 @@ func readStoreVolume(dir string) (storeVolume, error) {
 			return storeVolume{}, err
 		}
 
-		v.Subdirs = append(v.Subdirs, storeSubdir{Name: name, Device: uint64(sub.Dev),
+		v.Subdirs = append(v.Subdirs, storeSubdir{Name: name, Device: uint64(sub.Dev), Inode: sub.Ino,
 			IsDir: sub.Mode&unix.S_IFMT == unix.S_IFDIR, IsLink: sub.Mode&unix.S_IFMT == unix.S_IFLNK})
 	}
 

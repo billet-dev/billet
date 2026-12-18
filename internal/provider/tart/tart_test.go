@@ -3,6 +3,7 @@ package tart
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -3445,6 +3447,12 @@ func TestAConfiguredStoreIsProvedAVolumeOfItsOwn(t *testing.T) {
 		"a volume mounted at vms/": {func(v *storeVolume) {
 			v.Subdirs = []storeSubdir{{Name: "vms", Device: v.Device + 1, IsDir: true}}
 		}, "a volume mounted inside it"},
+		"cache/ a link": {func(v *storeVolume) {
+			v.Subdirs = []storeSubdir{{Name: "cache", Device: v.Device, IsDir: false, IsLink: true}}
+		}, "not a directory of the store's own"},
+		"a volume mounted at tmp/": {func(v *storeVolume) {
+			v.Subdirs = []storeSubdir{{Name: "tmp", Device: v.Device + 1, IsDir: true}}
+		}, "a volume mounted inside it"},
 	} {
 		v := externalVolume()
 		c.change(&v)
@@ -3641,5 +3649,121 @@ func TestWhatANodeReportsOfItsStoreIsOfTheStoreItStartedWith(t *testing.T) {
 
 	if _, _, err := p.StoreSpace(VerifiedRecord{}); !errors.Is(err, errStoreVolume) {
 		t.Errorf("StoreSpace: %v; want could-not-tell", err)
+	}
+}
+
+// A STORE'S OWN DIRECTORIES ARE PINNED ONCE SEEN (#1460): vms/ renamed aside and an empty one put in its place on the
+// same volume, while the store's root, device and mount stay as they were, is could-not-tell, as is vms/ gone; a
+// directory a fresh store gains since is pinned as it then is, and held to from then on.
+func TestAStoresOwnDirectoriesArePinnedOnceSeen(t *testing.T) {
+	withVMs := func(inode uint64) storeVolume {
+		v := externalVolume()
+		v.Subdirs = []storeSubdir{{Name: "vms", Device: v.Device, Inode: inode, IsDir: true}}
+
+		return v
+	}
+
+	for what, now := range map[string]storeVolume{
+		"vms/ replaced on the same volume": withVMs(41),
+		"vms/ gone":                        externalVolume(),
+	} {
+		started := withVMs(40)
+		p := &Provider{home: t.TempDir(), volume: &started,
+			readVolume: func(string) (storeVolume, error) { return now, nil }}
+
+		if err := p.checkStore(); !errors.Is(err, errStoreVolume) {
+			t.Errorf("%s: checkStore = %v; want could-not-tell", what, err)
+		}
+	}
+
+	// TART'S OWN cache/ AND tmp/ ARE NOT PINNED: either made again on the same volume, or gone, is a healthy store.
+	for what, now := range map[string]storeVolume{
+		"cache/ and tmp/ made again on the same volume": func() storeVolume {
+			v := withVMs(40)
+			v.Subdirs = append(v.Subdirs, storeSubdir{Name: "cache", Device: v.Device, Inode: 61, IsDir: true},
+				storeSubdir{Name: "tmp", Device: v.Device, Inode: 71, IsDir: true})
+
+			return v
+		}(),
+		"cache/ and tmp/ gone": withVMs(40),
+	} {
+		started := withVMs(40)
+		started.Subdirs = append(started.Subdirs, storeSubdir{Name: "cache", Device: started.Device, Inode: 60,
+			IsDir: true}, storeSubdir{Name: "tmp", Device: started.Device, Inode: 70, IsDir: true})
+		p := &Provider{home: t.TempDir(), volume: &started,
+			readVolume: func(string) (storeVolume, error) { return now, nil }}
+
+		if err := p.checkStore(); err != nil {
+			t.Errorf("%s: checkStore = %v; want a healthy store", what, err)
+		}
+	}
+
+	// A FRESH STORE: no vms/ at the start, one made since, pinned as made and held to.
+	fresh := externalVolume()
+	reading := withVMs(50)
+	p := &Provider{home: t.TempDir(), volume: &fresh,
+		readVolume: func(string) (storeVolume, error) { return reading, nil }}
+
+	if err := p.checkStore(); err != nil {
+		t.Fatalf("a vms/ made since the start: %v; want it pinned", err)
+	}
+
+	reading = withVMs(51)
+
+	if err := p.checkStore(); !errors.Is(err, errStoreVolume) {
+		t.Fatalf("the pinned vms/ replaced: %v; want could-not-tell", err)
+	}
+}
+
+// A LOCK IN THE STORE IS OF THE STORE THE NODE STARTED WITH ONLY IF IT STILL IS, AFTER ITS WAIT (#1460): the store
+// read again once the lock is taken, and the lock let go when it changed while it waited.
+func TestALockInTheStoreIsReadAgainAfterItsWait(t *testing.T) {
+	t.Parallel()
+
+	for name, take := range map[string]func(p *Provider) error{
+		"a store file's lock": func(p *Provider) error {
+			held, err := p.lockStoreFile(t.Context(), filepath.Join(p.home, storeStateDir, "probe.lock"),
+				syscall.LOCK_EX, time.Second)
+			if err == nil {
+				held.release()
+			}
+
+			return err
+		},
+		"the store lock": func(p *Provider) error {
+			unlock, err := p.lockStore(t.Context(), "test")
+			if err == nil {
+				unlock()
+			}
+
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			v := externalVolume()
+			reads := 0
+			p := &Provider{home: t.TempDir(), volume: &v, storeLockWindow: time.Second,
+				storeLockRetry: time.Millisecond, log: slog.Default(),
+				readVolume: func(string) (storeVolume, error) {
+					reads++
+					now := externalVolume()
+
+					if reads > 1 {
+						now.Device++
+					}
+
+					return now, nil
+				}}
+
+			if err := take(p); !errors.Is(err, errStoreVolume) {
+				t.Fatalf("a lock whose store changed while it waited: %v; want could-not-tell", err)
+			}
+
+			if reads < 2 {
+				t.Fatalf("the store was read %d times; want once before the lock and once after", reads)
+			}
+		})
 	}
 }
