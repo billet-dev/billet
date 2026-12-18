@@ -9,16 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/awsmicrovm"
-	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/guesthold"
 	"github.com/billet-dev/billet/internal/microvmimage"
 	"github.com/billet-dev/billet/internal/provider"
@@ -152,7 +148,10 @@ func (b *build) check() error {
 }
 
 // builds is the node's golden build records, one file a build.
-type builds struct{ dir string }
+type builds struct {
+	dir    string
+	opened func()
+}
 
 func (bs builds) path(name string) string { return filepath.Join(bs.dir, name+".json") }
 
@@ -171,30 +170,26 @@ func (bs builds) put(b *build) error {
 		return fmt.Errorf("lambdamicrovm: %s's build record is %d bytes, past its bound of %d", b.Name, len(body), maxRecord)
 	}
 
-	if _, err := (durablefile.Installer{}).Install(bs.dir, b.Name+".json", 0o600, func(w io.Writer) error {
-		_, err := w.Write(body)
-
-		return err
-	}); err != nil {
+	if err := records(bs).install(b.Name+".json", body); err != nil {
 		return fmt.Errorf("lambdamicrovm: keep %s's build record: %w", b.Name, err)
 	}
 
 	return nil
 }
 
-// get reads name's build: found false only when no file is there.
+// get reads name's build: found false only when no file is there in the directory this node made.
 func (bs builds) get(name string) (*build, bool, error) {
 	if !recordRe.MatchString(name + ".json") {
 		return nil, false, fmt.Errorf("lambdamicrovm: %q names no instance billet makes", name)
 	}
 
-	f, err := os.OpenFile(bs.path(name), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, false, nil
-	}
-
+	f, found, err := records(bs).openFile(name + ".json")
 	if err != nil {
 		return nil, false, fmt.Errorf("lambdamicrovm: read %s's build record: %w", name, err)
+	}
+
+	if !found {
+		return nil, false, nil
 	}
 
 	defer func() { _ = f.Close() }()
@@ -221,11 +216,11 @@ func (bs builds) get(name string) (*build, bool, error) {
 }
 
 func (bs builds) remove(name string) error {
-	if err := os.Remove(bs.path(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := records(bs).unlink(name + ".json"); err != nil {
 		return fmt.Errorf("lambdamicrovm: remove %s's build record: %w", name, err)
 	}
 
-	return (durablefile.Installer{}).SyncDirectory(bs.dir)
+	return nil
 }
 
 func (bs builds) names() ([]string, error) {
