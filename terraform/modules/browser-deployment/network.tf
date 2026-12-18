@@ -237,7 +237,8 @@ resource "aws_vpc_security_group_egress_rule" "host_out_tcp" {
 # DNS TO THE RESOLVERS ALONE, over UDP and TCP: the VPC answers no name, so the host and the gateway
 # resolve through the resolvers the DHCP options name, and nothing else.
 resource "aws_vpc_security_group_egress_rule" "host_out_dns" {
-  for_each = { for pair in setproduct(var.resolvers, ["udp", "tcp"]) : "${pair[1]}/${pair[0]}" => pair }
+  # A SET, so a resolver named twice is one pair of rules, never two of one key.
+  for_each = { for pair in setproduct(toset(var.resolvers), ["udp", "tcp"]) : "${pair[1]}/${pair[0]}" => pair }
 
   security_group_id = aws_security_group.host.id
   description       = "DNS to a resolver"

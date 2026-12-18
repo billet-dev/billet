@@ -795,28 +795,28 @@ run "the_root_volume_carries_the_deployments_tags" {
 }
 
 # THE HOST LETS OUT WHAT IT NEEDS AND NO MORE: TCP 443 and 80 anywhere, DNS to its resolvers alone over
-# UDP and TCP, NTP, and no rule of every protocol; its own edge at its Elastic IP only where edge_port
-# is not already let out.
+# UDP and TCP, NTP anywhere, each rule the host's group's; its own edge at its Elastic IP only where
+# edge_port is not already let out.
 run "the_host_lets_out_what_it_needs_alone" {
   command = plan
 
   assert {
     condition = length(aws_vpc_security_group_egress_rule.host_out_tcp) == 2 && alltrue([for k, r in aws_vpc_security_group_egress_rule.host_out_tcp :
-      contains(["443", "80"], k) && r.ip_protocol == "tcp" && r.from_port == tonumber(k) && r.to_port == tonumber(k) && r.cidr_ipv4 == "0.0.0.0/0"
+      contains(["443", "80"], k) && r.ip_protocol == "tcp" && r.from_port == tonumber(k) && r.to_port == tonumber(k) && r.cidr_ipv4 == "0.0.0.0/0" && r.security_group_id == "sg-0host"
     ])
-    error_message = "the host does not let out TCP 443 and 80 alone, each a port of its own"
+    error_message = "the host's group does not let out TCP 443 and 80 alone, each a port of its own"
   }
 
   assert {
     condition = length(aws_vpc_security_group_egress_rule.host_out_dns) == 4 && alltrue([for k, r in aws_vpc_security_group_egress_rule.host_out_dns :
-      r.from_port == 53 && r.to_port == 53 && contains(["udp", "tcp"], r.ip_protocol) && contains(["1.1.1.1/32", "8.8.8.8/32"], r.cidr_ipv4) && k == "${r.ip_protocol}/${trimsuffix(r.cidr_ipv4, "/32")}"
+      r.from_port == 53 && r.to_port == 53 && contains(["udp", "tcp"], r.ip_protocol) && contains(["1.1.1.1/32", "8.8.8.8/32"], r.cidr_ipv4) && k == "${r.ip_protocol}/${trimsuffix(r.cidr_ipv4, "/32")}" && r.security_group_id == "sg-0host"
     ])
-    error_message = "the host's DNS is not UDP and TCP 53 to each resolver alone"
+    error_message = "the host's group's DNS is not UDP and TCP 53 to each resolver alone"
   }
 
   assert {
-    condition     = aws_vpc_security_group_egress_rule.host_out_ntp.ip_protocol == "udp" && aws_vpc_security_group_egress_rule.host_out_ntp.from_port == 123 && aws_vpc_security_group_egress_rule.host_out_ntp.to_port == 123
-    error_message = "the host's NTP is not UDP 123"
+    condition     = aws_vpc_security_group_egress_rule.host_out_ntp.ip_protocol == "udp" && aws_vpc_security_group_egress_rule.host_out_ntp.from_port == 123 && aws_vpc_security_group_egress_rule.host_out_ntp.to_port == 123 && aws_vpc_security_group_egress_rule.host_out_ntp.cidr_ipv4 == "0.0.0.0/0" && aws_vpc_security_group_egress_rule.host_out_ntp.security_group_id == "sg-0host"
+    error_message = "the host's group's NTP is not UDP 123 anywhere"
   }
 
   # THE EDGE ON 443, the default, is let out by the 443 rule already.
@@ -837,13 +837,22 @@ run "an_added_port_and_the_edge_on_its_own_port" {
   }
 
   assert {
-    condition     = toset(keys(aws_vpc_security_group_egress_rule.host_out_tcp)) == toset(["443", "80", "7844"]) && aws_vpc_security_group_egress_rule.host_out_tcp["7844"].from_port == 7844 && aws_vpc_security_group_egress_rule.host_out_tcp["7844"].cidr_ipv4 == "0.0.0.0/0"
-    error_message = "egress_tcp_ports' 7844 is not let out anywhere beside 443 and 80, once each"
+    condition     = toset(keys(aws_vpc_security_group_egress_rule.host_out_tcp)) == toset(["443", "80", "7844"])
+    error_message = "egress_tcp_ports' 7844 is not let out beside 443 and 80, once each"
   }
 
   assert {
-    condition     = length(aws_vpc_security_group_egress_rule.host_out_edge) == 1 && aws_vpc_security_group_egress_rule.host_out_edge[0].from_port == 8443 && aws_vpc_security_group_egress_rule.host_out_edge[0].to_port == 8443 && aws_vpc_security_group_egress_rule.host_out_edge[0].ip_protocol == "tcp"
-    error_message = "the edge on 8443 is not let out as TCP 8443"
+    condition = alltrue([for r in [aws_vpc_security_group_egress_rule.host_out_tcp["7844"]] :
+      r.ip_protocol == "tcp" && r.from_port == 7844 && r.to_port == 7844 && r.cidr_ipv4 == "0.0.0.0/0" && r.security_group_id == "sg-0host"
+    ])
+    error_message = "egress_tcp_ports' 7844 is not TCP 7844 anywhere from the host's group"
+  }
+
+  assert {
+    condition = length(aws_vpc_security_group_egress_rule.host_out_edge) == 1 && alltrue([for r in aws_vpc_security_group_egress_rule.host_out_edge :
+      r.ip_protocol == "tcp" && r.from_port == 8443 && r.to_port == 8443 && r.cidr_ipv4 == "198.51.100.7/32" && r.security_group_id == "sg-0host"
+    ])
+    error_message = "the edge on 8443 is not let out as TCP 8443 to the Elastic IP alone"
   }
 }
 
@@ -862,12 +871,46 @@ run "an_edge_port_already_let_out_has_no_rule_of_its_own" {
   }
 }
 
-# A PORT THAT IS NOT ONE IS REFUSED.
-run "a_port_that_is_not_one_is_refused" {
+# A RESOLVER NAMED TWICE is one pair of rules, and the plan holds.
+run "a_resolver_named_twice_is_one_pair_of_rules" {
   command = plan
 
   variables {
-    egress_tcp_ports = [0, 70000, 1.5]
+    resolvers = ["1.1.1.1", "1.1.1.1"]
+  }
+
+  assert {
+    condition     = toset(keys(aws_vpc_security_group_egress_rule.host_out_dns)) == toset(["udp/1.1.1.1", "tcp/1.1.1.1"])
+    error_message = "a resolver named twice is not one pair of DNS rules"
+  }
+}
+
+# A PORT THAT IS NOT ONE IS REFUSED, each way of not being one alone.
+run "port_zero_is_refused" {
+  command = plan
+
+  variables {
+    egress_tcp_ports = [0]
+  }
+
+  expect_failures = [var.egress_tcp_ports]
+}
+
+run "a_port_past_65535_is_refused" {
+  command = plan
+
+  variables {
+    egress_tcp_ports = [65536]
+  }
+
+  expect_failures = [var.egress_tcp_ports]
+}
+
+run "a_fractional_port_is_refused" {
+  command = plan
+
+  variables {
+    egress_tcp_ports = [443.5]
   }
 
   expect_failures = [var.egress_tcp_ports]
