@@ -174,8 +174,9 @@ resource "aws_kms_alias" "sealing" {
 # billet-backup.timer through backup.s3. The state volume is kept with the host but is one volume,
 # and the archives the timer writes locally are on the host's root disk, so this is the copy that
 # survives the host and its volume together. billet never deletes an archive (internal/archivestore
-# has no delete, and the host's role is granted none), so retention is the bucket's: versioned, its
-# superseded objects expired after backup_noncurrent_days.
+# has no delete, and the host's role is granted none), so retention is the bucket's: versioned, an
+# archive expired backup_retention_days after its upload (null keeps every one), and a superseded
+# version, an expired archive's among them, removed backup_noncurrent_days after that.
 #
 # ITS OWN KEY, NOT S3'S: an archive carries the deployment's identity and its node-wire authority's
 # key, so the bucket is encrypted under a key of the module's own, which the host's role uses only
@@ -265,12 +266,39 @@ resource "aws_s3_bucket_lifecycle_configuration" "backups" {
 
     filter {}
 
+    # AN ARCHIVE EXPIRES BY ITS AGE, since billet deletes none and each is under a key of its own:
+    # without this the current archives grow for as long as the deployment runs.
+    dynamic "expiration" {
+      for_each = var.backup_retention_days == null ? [] : [var.backup_retention_days]
+
+      content {
+        days = expiration.value
+      }
+    }
+
     noncurrent_version_expiration {
       noncurrent_days = var.backup_noncurrent_days
     }
 
     abort_incomplete_multipart_upload {
       days_after_initiation = 1
+    }
+  }
+
+  # THE DELETE MARKER AN EXPIRY LEAVES goes once nothing is under it, which a rule with days cannot
+  # ask in the same expiration.
+  dynamic "rule" {
+    for_each = var.backup_retention_days == null ? [] : ["expired-delete-markers"]
+
+    content {
+      id     = rule.value
+      status = "Enabled"
+
+      filter {}
+
+      expiration {
+        expired_object_delete_marker = true
+      }
     }
   }
 

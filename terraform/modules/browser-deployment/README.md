@@ -30,7 +30,7 @@ module "browsers" {
   - the build role Lambda builds an image as.
 
   The fourth, the connector's operator, holds the EC2 interface actions written out in `connector.tf`, which the generator does not make.
-- **Three buckets**, private, TLS-only and encrypted: the code artifacts a golden's image is built from; the browser contexts' bucket, versioned with its superseded versions expired as `billet check`'s retention check asks; and the backups' bucket, versioned with its superseded archives expired after `backup_noncurrent_days`, under a key of its own ([Backups](#backups)).
+- **Three buckets**, private, TLS-only and encrypted: the code artifacts a golden's image is built from; the browser contexts' bucket, versioned with its superseded versions expired as `billet check`'s retention check asks; and the backups' bucket, versioned, each archive expired after `backup_retention_days` and its expired or superseded versions after `backup_noncurrent_days`, under a key of its own ([Backups](#backups)).
 - **Two KMS keys**: one for the control plane's sealing key, and one the backups bucket encrypts with.
 - **The host**: an Ubuntu 24.04 instance at a fixed private address, IMDSv2 alone, its root encrypted, and its Elastic IP, the deployment's fixed egress address. An operator reaches it through SSM Session Manager (`session_manager`), never SSH.
 - **The host's state volume**, encrypted and attached as `/dev/sdf`, kept when the host is replaced (a detach stops the host first, through its own shutdown; see [Replacing the host](#replacing-the-host)): billet's state directory, and in the beta shape its SQLite ledger and identity, on which every sealed context's keys depend. It carries no `prevent_destroy`, so a throwaway deployment is destroyed whole: see [Every plan is read by hand](#every-plan-is-read-by-hand) and [Backups](#backups).
@@ -52,26 +52,32 @@ The control plane's edge (the applications' API, sign-in and live view) is close
 
 ## Every plan is read by hand
 
-Terraform's `prevent_destroy` cannot depend on a variable, so the module sets none: a development deployment must be destroyable whole. For a deployment whose ledger matters, the gate is the plan, read before every apply. Save it and refuse it if it deletes or replaces any volume, volume attachment, instance or KMS key of this module, whatever its name and wherever a `moved` block takes it (`MOD` is the module's address in your root, such as `module.browsers`, and the check refuses to run without it):
+Terraform's `prevent_destroy` cannot depend on a variable, so the module sets none: a development deployment must be destroyable whole. For a deployment whose ledger matters, the gate is the plan, read before every apply. Save it and refuse it if it deletes, replaces or forgets any volume, volume attachment, instance or KMS key of this module, at any index of the module's name and whatever the resource's name, or if a `moved` block takes one away from the module's name (to the root, or to another module), where nothing of the module's would hold it again. `MOD` is the module's address in your root as the deployment stands before the change, such as `module.browsers` or `module.browsers["blue"]`, and the check refuses to run without it. So a renamed index without a `moved` block is refused, whichever index `MOD` names, and one with a `moved` block to the new index passes:
 
 ```bash
 set -o pipefail
 rm -f plan
 terraform plan -out plan && terraform show -json plan | jq -e --arg mod "${MOD:?set MOD to the module's address, such as module.browsers}" '
-  def protected: test("^(aws_ebs_volume|aws_volume_attachment|aws_instance|aws_kms_key)[.]");
-  def ours: (.mode == "managed") and (
-    (.module_address == $mod and (.type + "." | protected))
-    or ((.previous_address // "") | startswith($mod + ".") and (ltrimstr($mod + ".") | protected)));
-  def replaced: (.change.actions | index("delete")) or ((.change.actions | index("create")) and (.change.actions | index("forget")));
-  [.resource_changes[] | select(ours)] as $ours
-  | ($ours | length > 0) and ([$ours[] | select(replaced)] | length == 0)'
+  def protected: "(aws_ebs_volume|aws_volume_attachment|aws_instance|aws_kms_key)";
+  def key: "(\\[([0-9]+|\"([^\"\\\\]|\\\\.)*\")\\])?";
+  ($mod | sub(key + "$"; "")) as $base
+  | def held($a): ($a | startswith($base)) and ($a | ltrimstr($base) | test("^" + key + "[.]" + protected + "[.]"));
+  def replaced: (.change.actions | index("delete")) or (.change.actions | index("forget"));
+  [.resource_changes[] | select(.mode == "managed")] as $managed
+  | [$managed[] | select(((.module_address // "") == $mod and (.type | test("^" + protected + "$")))
+      or ((.previous_address // "") | startswith($mod + ".") and held(.)))] as $here
+  | [$managed[] | select(held(.previous_address // "") or held(.address)) | .change.before.id // empty] as $ids
+  | [$managed[] | select(held(.previous_address // "") or held(.address))
+      | select(replaced or (held(.previous_address // "") and (held(.address) | not)))] as $lost
+  | [$managed[] | select(replaced and ((.change.before.id // .change.importing.id // "") as $id | $ids | index([$id])))] as $same
+  | ($here | length > 0) and ($lost | length == 0) and ($same | length == 0)'
 ```
 
-A non-zero exit is a plan to read again, never to apply: it deletes or replaces one of these, `MOD` names no module holding them (a typo, or a missing index), or the plan or its rendering failed, which `pipefail` and the removed old plan keep from passing as nothing. A plan that touches none of them passes, whatever it does elsewhere. A change to `billet_version` alone re-renders `billet_config` and replaces nothing.
+A non-zero exit is a plan to read again, never to apply: it deletes, replaces or forgets one of these, moves one away from the module's name (to the root or to another module, whose next plan this gate would not read as the module's), `MOD` names no module holding them (a typo, or a missing index), or the plan or its rendering failed, which `pipefail` and the removed old plan keep from passing as nothing. A `moved` block that renames one inside the module, or moves it to another index of the module's name, passes. So does a plan that replaces an object elsewhere, unless it is one of these under another address (an `import` of the same instance, volume or key, which a change elsewhere would then replace): the gate refuses any delete or forget of an object whose id the plan shows for one of the module's. A plan that touches none of them passes, whatever it does elsewhere. A change to `billet_version` alone re-renders `billet_config` and replaces nothing.
 
 ## Backups
 
-`billet-backup.timer` runs `billet local backup` daily into `/var/lib/billet/backups`, which is on the host's root disk: the state volume is mounted at `server.state_dir` (`/var/lib/billet/server`) alone, so the ledger and the identity are on the volume and the archives are not, and a host replacement deletes them. So each archive is also uploaded: the `billet_config` output's `backup.s3` names this module's backups bucket (the `backups_bucket` output), under `backups/` and the module's backups key (`backup_kms_key_arn`), and the host's role may put and read archives there and never delete one. On the host, the packaged directory keeps the newest seven archives, and fewer when its disk is short ([Backup, restore and recover](../../../docs/operating/backup-restore-recover.md)). In the bucket every archive is kept, each under a key of its own, since billet deletes nothing; the bucket is versioned, and an object version that another replaced is expired after `backup_noncurrent_days` (30 by default). A deployment that leaves `backup.s3` out copies the newest archive off the host itself before any replacement. `billet check` says whether the timer is enabled and how old the newest archive directory is.
+`billet-backup.timer` runs `billet local backup` daily into `/var/lib/billet/backups`, which is on the host's root disk: the state volume is mounted at `server.state_dir` (`/var/lib/billet/server`) alone, so the ledger and the identity are on the volume and the archives are not, and a host replacement deletes them. So each archive is also uploaded: the `billet_config` output's `backup.s3` names this module's backups bucket (the `backups_bucket` output), under `backups/` and the module's backups key (`backup_kms_key_arn`), and the host's role may put and read archives there and never delete one. On the host, the packaged directory keeps the newest seven archives, and fewer when its disk is short ([Backup, restore and recover](../../../docs/operating/backup-restore-recover.md)). In the bucket each archive is under a key of its own and billet deletes none, so the bucket's lifecycle is the retention. An archive expires `backup_retention_days` after its upload (90 by default, 30 at least; `null` keeps every one, which grows for as long as the deployment runs), which makes it a superseded version, and a superseded version is removed `backup_noncurrent_days` later (30 by default), so an archive is gone for good about 120 days after its upload by default. Retention counts each object from its own upload, never from the newest archive: if the timer stops uploading, the archives already there still expire, so watch `billet check`'s word on the newest archive's age and the bucket's newest object. An archive uploaded across midnight UTC may lose its first objects a day before its last, so the oldest archive kept can be incomplete for a day; every newer one is whole. The floor of 30 days is the host's: it removes a local archive beyond its newest seven only once the bucket's manifest of it is proved, so the bucket expires only archives the host has long since pruned, and never one whose proof a prune is still reading. A deployment that leaves `backup.s3` out copies the newest archive off the host itself before any replacement. `billet check` says whether the timer is enabled and how old the newest archive directory is.
 
 To restore onto a new host, whether the volume was lost or a fresh deployment takes its state over, nothing on the new host may make a deployment of its own first, since a restore refuses a commissioned one:
 

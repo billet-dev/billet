@@ -19,11 +19,16 @@ resource "aws_instance" "host" {
     http_endpoint               = "enabled"
   }
 
+  # THE ROOT CARRIES THE DEPLOYMENT'S TAGS: it holds the node's state and the local backup archives,
+  # so whoever reads the account by tag sees it is this deployment's. Its own tags, never
+  # volume_tags, which would fight the state volume's attachment over that volume's tags.
   root_block_device {
     volume_type           = "gp3"
     volume_size           = var.host_root_gib
     encrypted             = true
     delete_on_termination = true
+
+    tags = merge(local.tags, { Name = "${var.name}-root" })
   }
 
   tags = merge(local.tags, { Name = "${var.name}-host" })
