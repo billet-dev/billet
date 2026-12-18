@@ -18,6 +18,7 @@ package guestunique
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -3402,18 +3403,29 @@ func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) 
 
 // slowBatch is how long a batch's restart takes before its units' own starts are read (#2293), and
 // slowUnit how long after the restart was asked a unit's start is named as one that held it: a batch
-// takes about 550 ms (2026-12-18, ubuntu-01), and a unit's RestartSec holdoff 5 s.
+// takes about 550 ms (2026-12-18, ubuntu-01), and a unit's RestartSec holdoff 5 s. At most slowNamed
+// are named, the slowest first, since every unit ordered after a held one starts late with it; the
+// read is bounded by slowReadBound, as it decides nothing and the proofs after it share the deadline.
 const (
-	slowBatch = 2 * time.Second
-	slowUnit  = time.Second
+	slowBatch     = 2 * time.Second
+	slowUnit      = time.Second
+	slowNamed     = 4
+	slowReadBound = 2 * time.Second
 )
 
-// slowStarts names, as parts of the restart step, each unit of a slow batch that became active
-// slowUnit or more after its restart was asked, on systemd's own clock (ActiveEnterTimestampMonotonic
-// against asked): the unit a holdoff held the whole call for, which the batch's one part cannot name.
-// Its read is a part of its own, batch-slow-read, and decides nothing.
+// slowStarts names, as parts of the restart step, the slowest units of a slow batch that became
+// active slowUnit or more after its restart was asked, on systemd's own clock
+// (ActiveEnterTimestampMonotonic against asked): the unit a holdoff held the whole call for, which the
+// batch's one part cannot name. Its read is a part of its own, batch-slow-read, and decides nothing.
 func (b *Barrier) slowStarts(ctx context.Context, names []string, asked time.Duration, lap *time.Time) {
-	shown, err := b.output(ctx, commandBound, "systemctl",
+	type slow struct {
+		name string
+		took time.Duration
+	}
+
+	var found []slow
+
+	shown, err := b.output(ctx, slowReadBound, "systemctl",
 		append([]string{"show", "--property=ActiveEnterTimestampMonotonic", "--value"}, names...)...)
 	if values := strings.Fields(shown); err == nil && len(values) == len(names) {
 		for i, value := range values {
@@ -3423,9 +3435,15 @@ func (b *Barrier) slowStarts(ctx context.Context, names []string, asked time.Dur
 			}
 
 			if took := time.Duration(usec)*time.Microsecond - asked; took >= slowUnit {
-				b.partTook("restart", slowPart(names[i]), took)
+				found = append(found, slow{names[i], took})
 			}
 		}
+	}
+
+	slices.SortStableFunc(found, func(x, y slow) int { return cmp.Compare(y.took, x.took) })
+
+	for _, s := range found[:min(len(found), slowNamed)] {
+		b.partTook("restart", slowPart(s.name), s.took)
 	}
 
 	b.part("restart", "batch-slow-read", lap)

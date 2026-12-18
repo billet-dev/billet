@@ -74,18 +74,18 @@ type aGuest struct {
 	never       map[string]bool
 	restartedAs map[string]string
 	// activeAt is each unit's ActiveEnterTimestampMonotonic as systemd shows it, in microseconds, 0 for
-	// a unit not named; batchRestarted is whether a restart of more than one unit has run (#2293).
-	activeAt       map[string]uint64
-	batchRestarted bool
+	// a unit not named; batch is every unit a restart of more than one named, once one has run (#2293).
+	activeAt map[string]uint64
+	batch    []string
 }
 
-// markBatch records that a restart of more than one unit ran, and answers false, so the restart
+// markBatch records the units a restart of more than one named, after any before it, and answers false, so the restart
 // itself is answered as it always is.
-func (g *aGuest) markBatch() bool {
+func (g *aGuest) markBatch(units []string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	g.batchRestarted = true
+	g.batch = append(g.batch, units...)
 
 	return false
 }
@@ -520,7 +520,7 @@ func (g *aGuest) output(_ context.Context, bound time.Duration, name string, arg
 		defer g.mu.Unlock()
 
 		return strconv.FormatUint(g.startedAt[args[3]], 10) + "\n", nil
-	case name == "systemctl" && args[0] == "restart" && len(args) > 2 && g.markBatch():
+	case name == "systemctl" && args[0] == "restart" && len(args) > 2 && g.markBatch(args[1:]):
 		return "", nil
 	case name == "systemctl" && args[0] == "restart":
 		// EVERY UNIT A RESTART NAMES IS KILLED WHOLE BEFORE IT STARTS AGAIN, where it holds anything.
@@ -4571,8 +4571,10 @@ func TestAUnitRestartedAloneWithNoCgroupIsNotWaitedFor(t *testing.T) {
 
 // A SLOW BATCH NAMES THE UNIT THAT HELD IT (#2293): a batch's restart is one call, so a unit's
 // RestartSec holdoff holds it whole and its one part cannot say whose. One that took slowBatch or
-// longer reads each unit's start on systemd's clock against the moment it was asked, and names as a
-// part each that became active slowUnit or more after, alone; a batch that was quick reads nothing.
+// longer reads each unit's start on systemd's clock against the moment the restart was asked, read
+// before the call (the clock here moves 5.2 s across it, so a reading taken after names nothing), and
+// names as a part each that became active slowUnit or more after; a batch that was quick reads
+// nothing.
 func TestASlowBatchNamesTheUnitThatHeldIt(t *testing.T) {
 	t.Parallel()
 
@@ -4580,20 +4582,35 @@ func TestASlowBatchNamesTheUnitThatHeldIt(t *testing.T) {
 
 	for name, slow := range map[string]bool{"a slow batch": true, "a quick batch": false} {
 		g := newGuest(t)
-		g.b.monotonic = func() (time.Duration, error) { return asked, nil }
 		g.activeAt = map[string]uint64{
 			"rsyslog.service":          uint64((asked + 5100*time.Millisecond) / time.Microsecond),
 			"systemd-journald.service": uint64((asked + 300*time.Millisecond) / time.Microsecond),
 		}
 
-		// THE BATCH'S CALL TAKES slowBatch OR MORE ONCE IT HAS RUN, where the case is the slow one.
+		// THE CLOCK MOVES ACROSS THE FIRST BATCH'S CALL, and that call takes slowBatch, said once, to
+		// the look straight after it, where the case is the slow one.
+		var told bool
+
+		g.b.monotonic = func() (time.Duration, error) {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+
+			if g.batch != nil {
+				return asked + 5200*time.Millisecond, nil
+			}
+
+			return asked, nil
+		}
+
 		since := g.b.since
 		g.b.since = func(t0 time.Time) time.Duration {
 			g.mu.Lock()
-			restarted := g.batchRestarted
+			ran := g.batch != nil
 			g.mu.Unlock()
 
-			if slow && restarted {
+			if slow && ran && !told {
+				told = true
+
 				return slowBatch
 			}
 
@@ -4604,13 +4621,11 @@ func TestASlowBatchNamesTheUnitThatHeldIt(t *testing.T) {
 			t.Fatalf("%s: Prove refused %q", name, refusal)
 		}
 
-		var named []string
-
-		for _, p := range g.b.Parts() {
-			if strings.HasPrefix(p.Name, "slow:") {
-				named = append(named, fmt.Sprintf("%s=%dms", p.Name, p.Took.Milliseconds()))
-			}
+		if !slices.Contains(g.batch, "rsyslog.service") {
+			t.Fatalf("%s: rsyslog was in no batch (%v), so the test stages nothing", name, g.batch)
 		}
+
+		named := slowNames(g.b.Parts())
 
 		read := slices.ContainsFunc(g.ran, func(line string) bool {
 			return strings.HasPrefix(line, "systemctl show --property=ActiveEnterTimestampMonotonic ")
@@ -4623,4 +4638,54 @@ func TestASlowBatchNamesTheUnitThatHeldIt(t *testing.T) {
 			t.Errorf("%s read its units' starts %v and named %v; want nothing read or named", name, read, named)
 		}
 	}
+}
+
+// A CASCADE NAMES ITS SLOWEST, slowest first (#2293): every unit ordered after a held one starts
+// late with it, so only the slowNamed slowest are named, and the part that took longest comes first.
+func TestASlowBatchNamesOnlyItsSlowestUnits(t *testing.T) {
+	t.Parallel()
+
+	const asked = 10 * time.Second
+
+	after := []struct {
+		unit string
+		took time.Duration
+	}{
+		{"a.service", 1200 * time.Millisecond}, {"b.service", 5100 * time.Millisecond},
+		{"c.service", 300 * time.Millisecond}, {"d.service", 1400 * time.Millisecond},
+		{"e.service", 2000 * time.Millisecond}, {"f.service", 1600 * time.Millisecond},
+		{"g.service", 1800 * time.Millisecond},
+	}
+
+	g := newGuest(t)
+	g.activeAt = map[string]uint64{}
+
+	var names []string
+
+	for _, a := range after {
+		names = append(names, a.unit)
+		g.activeAt[a.unit] = uint64((asked + a.took) / time.Microsecond)
+	}
+
+	lap := time.Now()
+	g.b.slowStarts(t.Context(), names, asked, &lap)
+
+	want := []string{"slow:b.service=5100ms", "slow:e.service=2000ms", "slow:g.service=1800ms",
+		"slow:f.service=1600ms"}
+	if named := slowNames(g.b.Parts()); !slices.Equal(named, want) {
+		t.Errorf("a cascade of six late units named %v, want %v", named, want)
+	}
+}
+
+// slowNames is each slow unit's part, as name=milliseconds, in the order the barrier timed them.
+func slowNames(parts []guesthold.PartTime) []string {
+	var named []string
+
+	for _, p := range parts {
+		if strings.HasPrefix(p.Name, "slow:") {
+			named = append(named, fmt.Sprintf("%s=%dms", p.Name, p.Took.Milliseconds()))
+		}
+	}
+
+	return named
 }
