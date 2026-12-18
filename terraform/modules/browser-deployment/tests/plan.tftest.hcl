@@ -1087,6 +1087,40 @@ run "a_control_port_that_is_the_gateways_port_is_refused" {
   expect_failures = [var.gateway_control_port]
 }
 
+# THE HOST REACHES THE CONTROL PORT AT THE GATEWAY ALONE: a port let out everywhere, or to the
+# host's own edge, is refused as the control port.
+run "a_control_port_let_out_everywhere_is_refused" {
+  command = plan
+
+  variables {
+    gateway_instance = true
+    egress_tcp_ports = [7443]
+  }
+
+  expect_failures = [var.gateway_control_port]
+}
+
+run "a_control_port_that_is_the_edges_port_is_refused" {
+  command = plan
+
+  variables {
+    gateway_instance = true
+    edge_port        = 7443
+  }
+
+  expect_failures = [var.gateway_control_port]
+}
+
+# Without a gateway of its own, the same ports are the deployment's to let out.
+run "a_port_7443_let_out_stays_where_no_instance_listens_on_it" {
+  command = plan
+
+  variables {
+    egress_tcp_ports = [7443]
+    edge_port        = 7443
+  }
+}
+
 # A DEPLOYMENT WITHOUT A GATEWAY OF ITS OWN keeps any gateway port it had, its control port unused.
 run "a_gateway_port_of_7443_stays_where_no_instance_listens_on_it" {
   command = plan

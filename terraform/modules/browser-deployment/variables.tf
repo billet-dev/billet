@@ -116,6 +116,13 @@ variable "gateway_control_port" {
     condition     = var.gateway_control_port >= 1024 && var.gateway_control_port <= 65535 && (!var.gateway_instance || var.gateway_control_port != var.gateway_port)
     error_message = "gateway_control_port is an unprivileged port, other than gateway_port where gateway_instance runs both on one instance."
   }
+
+  # THE HOST REACHES THE CONTROL PORT AT THE GATEWAY ALONE: a port it is let out to everywhere
+  # (egress_tcp_ports), or to its own edge, would widen that grant past the gateway's /32.
+  validation {
+    condition     = !var.gateway_instance || (!contains(var.egress_tcp_ports, var.gateway_control_port) && var.gateway_control_port != var.edge_port)
+    error_message = "gateway_control_port is neither one of egress_tcp_ports nor edge_port where gateway_instance runs: the host reaches it at the gateway alone."
+  }
 }
 
 variable "gateway_identity" {

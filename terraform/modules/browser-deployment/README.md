@@ -154,6 +154,8 @@ An apply that replaces the host, and a destroy, stop the host before the state v
 
 The node's own state under `node.state_dir` does not survive a replacement: its MicroVM runs' records and its acceptance record are on the root disk. Sessions are released before the replacement for that reason, and the new node registers afresh over loopback.
 
+With `gateway_instance`, the key the node presents to its gateway is under `node.state_dir` too, so the new host's node has none the gateway admits, and its converge's `billet check` refuses until it does. Before step 5, on the new host, make its key as [A gateway of its own](#a-gateway-of-its-own)'s step 4 does, from a copy of the `billet_config` its inventory names (`sudo billet node gateway-key --config <the copy>`; billet is on the host once its converge has run); name its digest in `gateway_nodes` in place of the old one, apply, and converge the gateway instance (a reload, which admits it and forgets the old key); then converge the host again and run that section's step 7 check before resuming.
+
 Never replace the state volume itself: a new one is empty, and the ledger, identity and every sealed context's keys are lost unless restored from a backup (`billet local backup` before, `billet local restore` after). Replacing the attachment alone leaves the host stopped: start it again.
 
 ## What it does not
