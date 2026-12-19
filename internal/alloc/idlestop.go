@@ -53,6 +53,8 @@ type IdleNode struct {
 	// not idle.
 	Inventory bool
 	Running   int
+	// InventoryAt is when that report arrived, which a sweep whose listing failed never moves.
+	InventoryAt time.Time
 }
 
 // ErrIdleUnreadable is a time the ledger holds that is no time: a due slot or delivery written
@@ -150,13 +152,9 @@ func (a *Allocator) IdleLedger(ctx context.Context) (IdleLedger, error) {
 			return fmt.Errorf("alloc: list nodes: %w", err)
 		}
 
-		decommissioned := map[string]bool{}
-
 		for idx := range nodes {
 			n := nodes[idx]
 			if n.DecommissionedAt != "" {
-				decommissioned[n.Name] = true
-
 				continue
 			}
 
@@ -176,16 +174,18 @@ func (a *Allocator) IdleLedger(ctx context.Context) (IdleLedger, error) {
 				return fmt.Errorf("alloc: read node %s's inventory: %w", n.Name, err)
 			default:
 				node.Inventory, node.Running = inv.NodeEpoch == claim.Epoch, int(inv.Running)
+
+				if node.InventoryAt, err = time.Parse(timestampFormat, inv.ReceivedAt); err != nil {
+					return fmt.Errorf("%w: node %s's inventory arrived at %q", ErrIdleUnreadable, n.Name, inv.ReceivedAt)
+				}
 			}
 
 			out.Nodes = append(out.Nodes, node)
 		}
 
-		for idx := range cordoned {
-			if !decommissioned[cordoned[idx].Name] {
-				out.Cordoned++
-			}
-		}
+		// EVERY CORDON, of a host decommissioned too: a forced decommission keeps the cordon
+		// an operator took, and an operator's cordon is an operator at work.
+		out.Cordoned = len(cordoned)
 
 		return nil
 	})

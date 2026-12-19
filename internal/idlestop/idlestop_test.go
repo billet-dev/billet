@@ -15,7 +15,7 @@ var now = time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 func idle() Facts {
 	return Facts{
 		Now: now, StartedAt: now.Add(-after), Ledger: true, Edge: true, LastRequest: now.Add(-after),
-		Node: true, Nodes: 1, LiveNode: true, NodeClaimNone: true,
+		Node: true, Nodes: 1, LiveNode: true, NodeClaimNone: true, NodeInventoryAt: now.Add(-InventoryWithin),
 	}
 }
 
@@ -62,6 +62,8 @@ func TestEachConditionAloneKeepsTheHostUp(t *testing.T) {
 		"two nodes":                    {func(f *Facts) { f.Nodes = 2 }, ReasonNode},
 		"a node out of contact":        {func(f *Facts) { f.LiveNode = false }, ReasonNode},
 		"a node's claim not none":      {func(f *Facts) { f.NodeClaimNone = false }, ReasonNode},
+		"no inventory reported":        {func(f *Facts) { f.NodeInventoryAt = time.Time{} }, ReasonNode},
+		"an inventory gone stale":      {func(f *Facts) { f.NodeInventoryAt = now.Add(-InventoryWithin - time.Second) }, ReasonNode},
 		"a keep-alive due soon":        {func(f *Facts) { f.NextKeepAlive = now.Add(MinWakeLead - time.Second) }, ReasonDueSoon},
 		"a webhook due soon":           {func(f *Facts) { f.NextWebhook = now.Add(MinWakeLead - time.Second) }, ReasonDueSoon},
 		"an alert due soon":            {func(f *Facts) { f.NextAlert = now.Add(MinWakeLead + StartupLead - time.Second) }, ReasonDueSoon},

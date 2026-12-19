@@ -13,7 +13,8 @@ func TestANodeIsInContactWhileThePlaneHearsFromIt(t *testing.T) {
 	t.Parallel()
 
 	clock := newTestClock()
-	p := testPlane(t, WithClock(clock.now))
+	ledger := newLedger()
+	p := testPlane(t, WithClock(clock.now), WithRegistrar(ledger))
 
 	if _, ok := p.InContact("never-seen"); ok {
 		t.Error("a node the plane never held reads in contact")
@@ -26,9 +27,17 @@ func TestANodeIsInContactWhileThePlaneHearsFromIt(t *testing.T) {
 		t.Fatal("a registered node is not a target")
 	}
 
-	if epoch, ok := p.InContact("host"); !ok || epoch != target.LedgerEpoch {
-		t.Errorf("a node just registered reads epoch %d in contact %t, want %d in contact", epoch, ok,
-			target.LedgerEpoch)
+	if epoch, ok := p.InContact("host"); !ok || epoch != target.LedgerEpoch || epoch != ledger.currentEpoch() || epoch == 0 {
+		t.Errorf("a node just registered reads epoch %d in contact %t, want the ledger's %d in contact", epoch, ok,
+			ledger.currentEpoch())
+	}
+
+	// REGISTERED AGAIN, IT IS IN CONTACT AT ITS NEW REGISTRATION.
+	register(t, p, "host", config.ProviderDocker)
+
+	if epoch, ok := p.InContact("host"); !ok || epoch != ledger.currentEpoch() || epoch == target.LedgerEpoch {
+		t.Errorf("a node registered again reads epoch %d in contact %t, want the ledger's new %d", epoch, ok,
+			ledger.currentEpoch())
 	}
 
 	// A REGISTRATION IN FLIGHT IS NOT CONTACT: its node is the one being replaced.

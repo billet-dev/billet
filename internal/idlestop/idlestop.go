@@ -30,6 +30,11 @@ const StartupLead = 5 * time.Minute
 // on, is the one that reclaims what a failed build left (#2256).
 const MinAwake = 15 * time.Minute
 
+// InventoryWithin is how fresh a node's report of what it runs must be: it reports every sweep,
+// five minutes apart, and a sweep whose listing failed reports nothing, so a report older than
+// two sweeps is one the node could not refresh.
+const InventoryWithin = 11 * time.Minute
+
 // MaxSleep is the longest a stopped host sleeps with nothing due: what the plane does on its
 // own clock and owes no one a time for (retention, the removal of a failed context's object, a
 // golden's reclaimed image) runs at least this often.
@@ -103,6 +108,8 @@ type Facts struct {
 	Nodes         int
 	LiveNode      bool
 	NodeClaimNone bool
+	// NodeInventoryAt is when the one node's report of what it runs arrived.
+	NodeInventoryAt time.Time
 }
 
 // Verdict is the judge's answer: whether the host may stop, why not, and the wake it needs.
@@ -144,7 +151,7 @@ func Judge(f Facts, after time.Duration) Verdict {
 
 	if !f.Node {
 		add(ReasonUnread)
-	} else if f.Nodes != 1 || !f.LiveNode || !f.NodeClaimNone {
+	} else if f.Nodes != 1 || !f.LiveNode || !f.NodeClaimNone || f.Now.Sub(f.NodeInventoryAt) > InventoryWithin {
 		add(ReasonNode)
 	}
 

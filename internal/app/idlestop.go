@@ -27,22 +27,34 @@ type edgeActivity interface {
 	Activity() (int, time.Time)
 }
 
-// edgeActivityRef holds the edge the controller serves once it serves one; none before, or
-// with no edge.
+// edgeActivityRef holds the edge the controller serves once it serves one, while it serves:
+// none before, with no edge, or once it stopped serving, whose quiet is not a deployment's.
 type edgeActivityRef struct {
 	v atomic.Pointer[edgeActivityBox]
 }
 
-type edgeActivityBox struct{ edge edgeActivity }
+type edgeActivityBox struct {
+	edge    edgeActivity
+	serving <-chan struct{}
+}
 
-func (r *edgeActivityRef) store(e edgeActivity) { r.v.Store(&edgeActivityBox{edge: e}) }
+// store holds e, served until serving closes.
+func (r *edgeActivityRef) store(e edgeActivity, serving <-chan struct{}) {
+	r.v.Store(&edgeActivityBox{edge: e, serving: serving})
+}
 
 func (r *edgeActivityRef) load() edgeActivity {
-	if b := r.v.Load(); b != nil {
-		return b.edge
+	b := r.v.Load()
+	if b == nil {
+		return nil
 	}
 
-	return nil
+	select {
+	case <-b.serving:
+		return nil
+	default:
+		return b.edge
+	}
 }
 
 // idleLedger is what the idle stop reads of the ledger.
@@ -103,6 +115,7 @@ func (j *idleJudge) facts(ctx context.Context) idlestop.Facts {
 			epoch, inContact := j.plane.InContact(n.Name)
 			f.LiveNode = n.Live && inContact && epoch == n.Epoch &&
 				n.Provider == string(config.ProviderLambdaMicroVM) && n.Inventory && n.Running == 0
+			f.NodeInventoryAt = n.InventoryAt
 
 			// A CLAIM IS NONE ONLY AS THE HOST'S PRESENT REGISTRATION REPORTED IT, and decoded:
 			// none reported, an earlier registration's, or one that does not decode is not none.

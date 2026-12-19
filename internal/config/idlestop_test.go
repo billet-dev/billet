@@ -20,7 +20,7 @@ func idleStopConfig(t *testing.T, idle string) string {
 		t.Fatal("the fixture's node block has changed, so no lambda-microvm node was put in it")
 	}
 
-	return swapped
+	return swapped + "release:\n  automatic: false\n"
 }
 
 // AN IDLE STOP IS TAKEN FOR A BROWSER DEPLOYMENT ON ONE HOST, with its window read whole.
@@ -74,6 +74,8 @@ func TestAnIdleStopIsRefusedWhereItsHostIsNotAlone(t *testing.T) {
 		"a tls router": {strings.Replace(base, "  jobs: false\n", "  jobs: false\n  tls_router:\n"+
 			"    node_addr: billet.example.com:443\n    enroll_addr: enroll.example.com:443\n", 1), "tls_router"},
 		"a firecracker node": {strings.Replace(base, lambdaMicroVMNode, firecrackerNode, 1), "no lambda-microvm node"},
+		"a remote gateway":   {strings.Replace(base, localNodeGateway, remoteNodeGateway, 1), "gateway.control"},
+		"automatic releases": {strings.Replace(base, "release:\n  automatic: false\n", "", 1), "release.automatic"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -159,10 +159,11 @@ SELECT i.node
  WHERE i.node_epoch = n.epoch AND i.running > 0;
 
 -- name: ReadNodeInventoryReport :one
--- What one host's node last reported it runs, and under which registration (#2256): the idle
--- stop holds its host up while the node says it runs anything, or has said nothing under the
--- registration in force. sql.ErrNoRows is a host whose node never reported.
-SELECT node_epoch, running FROM node_inventory WHERE node = @node;
+-- What one host's node last reported it runs, under which registration and when it arrived
+-- (#2256): the idle stop holds its host up while the node says it runs anything, or has said
+-- nothing lately under the registration in force, a listing that failed reporting nothing.
+-- sql.ErrNoRows is a host whose node never reported.
+SELECT node_epoch, running, received_at FROM node_inventory WHERE node = @node;
 
 -- name: HostReportsCompute :one
 -- The same question about one host.

@@ -129,6 +129,19 @@ func TestTheIdleStopReadsABuildARolloutAndANodeGone(t *testing.T) {
 	if !after.RolloutOpen || len(after.Nodes) != 0 {
 		t.Errorf("an open rollout and a decommissioned node read %+v, want the rollout open and no node", after)
 	}
+
+	// A CORDON KEPT ON A DECOMMISSIONED HOST IS STILL AN OPERATOR'S.
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE nodes SET cordoned_at = '2026-12-19T00:00:00Z'`)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if l, err := a.IdleLedger(t.Context()); err != nil || l.Cordoned != 1 {
+		t.Errorf("a decommissioned host's kept cordon reads %+v, %v; want one cordon", l, err)
+	}
 }
 
 // AN OWED WEBHOOK DELIVERY IS DUE, its first attempt now, and one delivered is not.
@@ -298,19 +311,24 @@ func TestTheIdleStopReadsInventoryAlertsAndAdmission(t *testing.T) {
 	t.Parallel()
 
 	f := newKeepAliveFixture(t)
-	owed := f.clock.Now().Add(2 * time.Hour)
+	owed, reported := f.clock.Now().Add(2*time.Hour), f.clock.Now().Add(-time.Minute)
 
 	if err := f.a.db.Tx(t.Context(), func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(t.Context(), `INSERT INTO node_inventory (node, node_epoch, received_at, running)
-			VALUES ($1, $2, '', 2)`, wsHost, f.epoch); err != nil {
+			VALUES ($1, $2, $3, 2)`, wsHost, f.epoch, ts(reported)); err != nil {
 			return err
 		}
 
-		_, err := tx.ExecContext(t.Context(), `INSERT INTO alert_outbox (id, rule_name, destination, lease_id,
-			alert_condition, payload, state, next_at, created_at) VALUES ('n1', 'r', 'd', 'l', 'failed', '{}',
-			'pending', $1, '')`, ts(owed))
+		// TWO OWED, THE EARLIER WRITTEN SECOND: the earliest is the minimum, not the newest row.
+		for i, at := range []time.Time{owed.Add(time.Hour), owed} {
+			if _, err := tx.ExecContext(t.Context(), `INSERT INTO alert_outbox (id, rule_name, destination, lease_id,
+				alert_condition, payload, state, next_at, created_at) VALUES ($1, 'r', 'd', 'l', 'failed', '{}',
+				'pending', $2, '')`, []string{"n1", "n2"}[i], ts(at)); err != nil {
+				return err
+			}
+		}
 
-		return err
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -320,8 +338,8 @@ func TestTheIdleStopReadsInventoryAlertsAndAdmission(t *testing.T) {
 		t.Fatalf("IdleLedger: %v", err)
 	}
 
-	if len(l.Nodes) != 1 || !l.Nodes[0].Inventory || l.Nodes[0].Running != 2 {
-		t.Errorf("a node reporting two instances reads %+v, want its inventory, two running", l.Nodes)
+	if len(l.Nodes) != 1 || !l.Nodes[0].Inventory || l.Nodes[0].Running != 2 || !l.Nodes[0].InventoryAt.Equal(reported) {
+		t.Errorf("a node reporting two instances reads %+v, want its inventory, two running, at %v", l.Nodes, reported)
 	}
 
 	if !l.NextAlert.Equal(owed) {

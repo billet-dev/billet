@@ -70,6 +70,11 @@ func (c *Config) validateIdleStop() []error {
 			"another host reaches its loopback listen"},
 		{c.Node == nil || c.Node.Provider != ProviderLambdaMicroVM, "names no lambda-microvm node in this file, " +
 			"so the host it stops is not the browser deployment's node"},
+		{c.Node != nil && c.Node.LambdaMicroVM != nil && c.Node.LambdaMicroVM.Gateway.Control != nil,
+			"reaches its gateway on another host (node.lambda_microvm.gateway.control), which a stop of this host " +
+				"would leave holding sessions' registrations its node no longer knows"},
+		{c.Release == nil || c.Release.Automatic == nil || *c.Release.Automatic, "upgrades itself (release.automatic is not false), " +
+			"whose maintenance window a stopped host would sleep through"},
 	} {
 		if refusal.bad {
 			errs = append(errs, errors.New("server.idle_stop is for a browser deployment whose control plane "+

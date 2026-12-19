@@ -47,7 +47,7 @@ var idleNow = time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 // window ago, logging to log.
 func idleJudgeOver(ledger *fakeIdleLedger, log *bytes.Buffer) *idleJudge {
 	edge := &edgeActivityRef{}
-	edge.store(fakeActivity{last: idleNow.Add(-15 * time.Minute)})
+	edge.store(fakeActivity{last: idleNow.Add(-15 * time.Minute)}, make(chan struct{}))
 
 	return &idleJudge{ledger: ledger, plane: fakePlane{"host": 3}, edge: edge, after: 15 * time.Minute,
 		now:     func() time.Time { return idleNow },
@@ -56,7 +56,8 @@ func idleJudgeOver(ledger *fakeIdleLedger, log *bytes.Buffer) *idleJudge {
 
 func quietLedger(claim string, current bool) *fakeIdleLedger {
 	return &fakeIdleLedger{l: alloc.IdleLedger{Nodes: []alloc.IdleNode{{Name: "host", Live: true, Claim: claim,
-		Current: current, Epoch: 3, Provider: string(config.ProviderLambdaMicroVM), Inventory: true}},
+		Current: current, Epoch: 3, Provider: string(config.ProviderLambdaMicroVM), Inventory: true,
+		InventoryAt: idleNow.Add(-time.Minute)}},
 		AdmissionOpen: true}}
 }
 
@@ -191,6 +192,29 @@ func TestWhatCouldNotBeReadKeepsTheHostUp(t *testing.T) {
 	if v := unserved.judge(t.Context()); v.Stop || v.Reasons[0] != idlestop.ReasonUnread {
 		t.Errorf("an edge not served: %+v, want the host up, unread", v)
 	}
+
+	// AN EDGE THAT STOPPED SERVING IS NOT QUIET, IT IS GONE.
+	stopped := idleJudgeOver(quietLedger(`{"state":"none"}`, true), &log)
+	gone := make(chan struct{})
+	stopped.edge.store(fakeActivity{last: idleNow.Add(-15 * time.Minute)}, gone)
+
+	if v := stopped.judge(t.Context()); !v.Stop {
+		t.Fatalf("an edge serving: %+v, want a stop", v)
+	}
+
+	close(gone)
+
+	if v := stopped.judge(t.Context()); v.Stop || v.Reasons[0] != idlestop.ReasonUnread {
+		t.Errorf("an edge that stopped serving: %+v, want the host up, unread", v)
+	}
+
+	// A NODE'S INVENTORY REACHES THE JUDGE WITH ITS TIME: one never stamped is none.
+	unstamped := quietLedger(`{"state":"none"}`, true)
+	unstamped.l.Nodes[0].InventoryAt = time.Time{}
+
+	if v := idleJudgeOver(unstamped, &log).judge(t.Context()); v.Stop || v.Reasons[0] != idlestop.ReasonNode {
+		t.Errorf("an inventory of no time: %+v, want the host up for its node", v)
+	}
 }
 
 // THE LEDGER'S FACTS REACH THE JUDGE WHOLE: a session read there keeps the host up, and the
@@ -207,12 +231,21 @@ func TestTheLedgersFactsReachTheJudgeWhole(t *testing.T) {
 		t.Errorf("a session in the ledger: %+v, want the host up for it", v)
 	}
 
-	due := quietLedger(`{"state":"none"}`, true)
-	due.l.NextWebhook = idleNow.Add(2 * time.Hour)
+	// EACH KIND OF DUE WORK REACHES THE JUDGE ON ITS OWN.
+	at := idleNow.Add(2 * time.Hour)
 
-	if v := idleJudgeOver(due, &log).judge(t.Context()); !v.Stop || !v.Due.Equal(due.l.NextWebhook) ||
-		!v.Wake.Equal(due.l.NextWebhook.Add(-idlestop.StartupLead)) {
-		t.Errorf("a webhook owed in two hours: %+v, want a stop due then, woken its lead before", v)
+	for name, set := range map[string]func(*alloc.IdleLedger){
+		"a keep-alive": func(l *alloc.IdleLedger) { l.NextKeepAlive = at },
+		"a webhook":    func(l *alloc.IdleLedger) { l.NextWebhook = at },
+		"an alert":     func(l *alloc.IdleLedger) { l.NextAlert = at },
+	} {
+		due := quietLedger(`{"state":"none"}`, true)
+		set(&due.l)
+
+		if v := idleJudgeOver(due, &log).judge(t.Context()); !v.Stop || !v.Due.Equal(at) ||
+			!v.Wake.Equal(at.Add(-idlestop.StartupLead)) {
+			t.Errorf("%s owed in two hours: %+v, want a stop due then, woken its lead before", name, v)
+		}
 	}
 }
 
@@ -266,7 +299,7 @@ func TestTheEdgeIsReadAfterTheLedger(t *testing.T) {
 
 	j := idleJudgeOver(&fakeIdleLedger{}, &log)
 	j.ledger = &slowLedger{l: quietLedger(`{"state":"none"}`, true).l, during: func() {
-		j.edge.store(fakeActivity{n: 1, last: idleNow.Add(-15 * time.Minute)})
+		j.edge.store(fakeActivity{n: 1, last: idleNow.Add(-15 * time.Minute)}, make(chan struct{}))
 	}}
 
 	if v := j.judge(t.Context()); v.Stop || len(v.Reasons) != 1 || v.Reasons[0] != idlestop.ReasonRequest {
