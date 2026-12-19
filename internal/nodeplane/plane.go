@@ -594,6 +594,13 @@ type leaseOwner struct {
 	// current one included, which may hold it by an adoption (AuthorizeLease), so exactly one renews
 	// it. A plain claim (#685) is the claimant's word alone and locks nobody out.
 	proved bool
+	// provedEpoch is the lease's epoch the ledger held when the proved claim was judged: a later
+	// one means the reaper quarantined it since, its claimant having stopped renewing, which is the
+	// one way the node's current process takes it back (TakeReaped).
+	provedEpoch int64
+	// reapedFrom is the claimant a reap took the lease back from (TakeReaped), which is told the
+	// lease is held elsewhere and lets its hold go, so exactly one process renews it.
+	reapedFrom string
 }
 
 // Option configures a Plane.
@@ -2832,6 +2839,8 @@ type CustodyClaim struct {
 	LeaseID   string
 	RequestID int64
 	Launch    *LedgerLaunch
+	// Epoch is the lease's epoch as the ledger held it when the claim was read.
+	Epoch int64
 }
 
 // LedgerLaunch is a lease's launch as the ledger keeps it (#2340).
@@ -2909,6 +2918,7 @@ func (p *Plane) claimCustody(
 			p.owners[id] = leaseOwner{
 				node: node, incarnation: incarnation, requestID: claim.RequestID, seq: owner.seq,
 				custodyHash: p.custodyHashes[[2]string{node, incarnation}], proved: provedOnly,
+				provedEpoch: claim.Epoch,
 			}
 			held = append(held, id)
 			added = append(added, id)
@@ -2946,6 +2956,7 @@ func (p *Plane) claimCustody(
 		p.owners[id] = leaseOwner{
 			node: node, incarnation: incarnation, requestID: claim.RequestID, seq: owner.seq,
 			custodyHash: p.custodyHashes[[2]string{node, incarnation}], proved: provedOnly,
+			provedEpoch: claim.Epoch,
 		}
 		held = append(held, id)
 		added = append(added, id)
@@ -2977,6 +2988,30 @@ func provedByLaunch(
 	}
 
 	return provesCustody(proofs, l.CustodyHash)
+}
+
+// TakeReaped moves a lease a proved claim holds to the node's current process, where the ledger's
+// epoch for it, read by the caller, is past the one the claim was judged at: the reaper quarantined
+// it since, its claimant having stopped renewing (#2340). The claimant is then told the lease is held
+// elsewhere. It reports whether it moved it; anything else moves nothing.
+func (p *Plane) TakeReaped(node, incarnation, leaseID string, epoch int64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	owner, owned := p.owners[leaseID]
+	n, registered := p.nodes[node]
+
+	if !owned || !owner.proved || owner.node != node || epoch <= owner.provedEpoch ||
+		!registered || n.incarnation == "" || n.incarnation != incarnation || owner.incarnation == incarnation {
+		return false
+	}
+
+	p.owners[leaseID] = leaseOwner{
+		node: node, incarnation: incarnation, requestID: owner.requestID, seq: owner.seq,
+		custodyHash: p.custodyHashes[[2]string{node, incarnation}], reapedFrom: owner.incarnation,
+	}
+
+	return true
 }
 
 // MayMutateLease reports whether this process may change a lease's fate.
@@ -3015,6 +3050,12 @@ func (p *Plane) AuthorizeLease(node, incarnation, leaseID string) (bool, error) 
 	owner, owned := p.owners[leaseID]
 	if owned && owner.node == node && owner.incarnation == incarnation {
 		return true, nil
+	}
+
+	// A CLAIMANT A REAP TOOK THE LEASE BACK FROM LETS IT GO (#2340), so exactly one process renews it.
+	if owned && owner.node == node && owner.reapedFrom != "" && owner.reapedFrom == incarnation {
+		return false, fmt.Errorf("%w: lease %s was reaped since process %s's proved claim and is held by "+
+			"process %s of node %q", ErrHeldElsewhere, leaseID, incarnation, owner.incarnation, node)
 	}
 
 	// A LEASE A PROVED CLAIM MOVED IS ITS CLAIMANT'S ALONE (#2340): the node's current process,

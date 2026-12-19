@@ -169,8 +169,18 @@ func renew(t *testing.T, a *alloc.Allocator, srv *httptest.Server, incarnation, 
 	return status, res.Code
 }
 
-// openLedger is a throwaway ledger's allocator.
+// openLedger is a throwaway ledger's allocator, on the wall clock.
 func openLedger(t *testing.T) *alloc.Allocator {
+	t.Helper()
+
+	return openLedgerOn(t, nil)
+}
+
+// leaseTTL is the lease TTL a ledger on a test clock reaps at.
+const leaseTTL = 30 * time.Second
+
+// openLedgerOn is a throwaway ledger's allocator on clock, or the wall clock where it is nil.
+func openLedgerOn(t *testing.T, clock *testClock) *alloc.Allocator {
 	t.Helper()
 
 	db, err := state.Open(t.Context(), ledgertest.Dir(t))
@@ -179,12 +189,63 @@ func openLedger(t *testing.T) *alloc.Allocator {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 64, MaxMemory: 256 * config.GiB}, []config.Tier{testTier()})
+	opts := []alloc.Option{}
+	if clock != nil {
+		opts = append(opts, alloc.WithClock(clock.now), alloc.WithLeaseTTL(leaseTTL))
+	}
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 64, MaxMemory: 256 * config.GiB}, []config.Tier{testTier()},
+		opts...)
 	if err != nil {
 		t.Fatalf("alloc.New: %v", err)
 	}
 
 	return a
+}
+
+// reaped moves clock past a lease's TTL and runs the reaper, which quarantines id at a new epoch.
+func reaped(t *testing.T, a *alloc.Allocator, clock *testClock, id string) {
+	t.Helper()
+
+	before, err := a.Lease(t.Context(), id)
+	if err != nil {
+		t.Fatalf("read lease %s: %v", id, err)
+	}
+
+	clock.nanos.Add(int64(2 * leaseTTL))
+
+	if _, err := a.Reap(t.Context()); err != nil {
+		t.Fatalf("reap: %v", err)
+	}
+
+	after, err := a.Lease(t.Context(), id)
+	if err != nil {
+		t.Fatalf("read lease %s after the reap: %v", id, err)
+	}
+
+	if after.Phase != alloc.PhaseQuarantine || after.Epoch <= before.Epoch {
+		t.Fatalf("the reaper left lease %s %s at epoch %d (from %d), want it quarantined at a later epoch",
+			id, after.Phase, after.Epoch, before.Epoch)
+	}
+}
+
+// adoptedAfterRestart is n1's lease launched by process "first" (secret 1), held in custody when
+// "current" (secret 2) took the name after "second", and adopted by "current" on a plane restarted
+// over the same ledger, where "second" never registers.
+func adoptedAfterRestart(t *testing.T, a *alloc.Allocator) (*Plane, *httptest.Server, string) {
+	t.Helper()
+
+	_, before := planeOver(t, a)
+	registerHashed(t, before, "n1", "first", bytes.Repeat([]byte{1}, nodeapi.CustodySecretSize))
+	id := launchedOn(t, a, "n1")
+	registerHashed(t, before, "n1", "second", nil)
+	registerHashed(t, before, "n1", "current", bytes.Repeat([]byte{2}, nodeapi.CustodySecretSize))
+	advanceTo(t, a, id, alloc.PhaseCustody)
+
+	plane, after := planeOver(t, a)
+	registerHashed(t, after, "n1", "current", bytes.Repeat([]byte{2}, nodeapi.CustodySecretSize))
+
+	return plane, after, id
 }
 
 // A PREDECESSOR'S RUNNING LEASE STAYS PROVABLE ACROSS A CONTROLLER RESTART, BY ITS LAUNCH (#2340).
@@ -198,7 +259,8 @@ func openLedger(t *testing.T) *alloc.Allocator {
 func TestAPredecessorsLeaseIsProvableAcrossAControllerRestart(t *testing.T) {
 	t.Parallel()
 
-	a := openLedger(t)
+	clock := newTestClock()
+	a := openLedgerOn(t, clock)
 
 	first := bytes.Repeat([]byte{1}, nodeapi.CustodySecretSize)
 	current := bytes.Repeat([]byte{2}, nodeapi.CustodySecretSize)
@@ -274,13 +336,52 @@ func TestAPredecessorsLeaseIsProvableAcrossAControllerRestart(t *testing.T) {
 		t.Fatalf("the current process's read of the lease answered %d: %s", status, body)
 	}
 
-	// AND ONCE THE LEDGER QUARANTINES IT, its claimant having stopped renewing, the current process may
-	// adopt it again: the fence's way out.
-	advanceTo(t, a, predecessors, alloc.PhaseQuarantine)
+	// AND ONCE THE REAPER QUARANTINES IT SINCE THE CLAIM, its claimant having stopped renewing, the
+	// current process takes it back, and the claimant is then told it is held elsewhere: exactly one
+	// renews it.
+	reaped(t, a, clock, predecessors)
 
 	if status, code := renew(t, a, after, "current", predecessors); status != http.StatusNoContent {
-		t.Fatalf("the current process's renewal of the quarantined lease answered %d %q, want it admitted",
-			status, code)
+		t.Fatalf("the current process's renewal of the lease reaped since the claim answered %d %q, want it "+
+			"admitted", status, code)
+	}
+
+	if status, code := renew(t, a, after, "second", predecessors); status != http.StatusConflict ||
+		code != nodeapi.CodeHeldElsewhere {
+		t.Fatalf("the claimant's renewal after the current process took the reaped lease back answered %d %q, "+
+			"want %d %q", status, code, http.StatusConflict, nodeapi.CodeHeldElsewhere)
+	}
+
+	if status, code := renew(t, a, after, "current", predecessors); status != http.StatusNoContent {
+		t.Fatalf("the current process's next renewal answered %d %q, want it admitted", status, code)
+	}
+}
+
+// A LEASE QUARANTINED BEFORE ITS PROVED CLAIM STAYS THE CLAIMANT'S (#2340): the controller was down
+// longer than a lease's TTL, so the reaper quarantined it before the claim, which the claim's epoch
+// records. The quarantine is no way out for the current process then; only a reap since the claim is.
+func TestALeaseQuarantinedBeforeItsProvedClaimStaysTheClaimants(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	a := openLedgerOn(t, clock)
+
+	_, after, id := adoptedAfterRestart(t, a)
+	reaped(t, a, clock, id)
+
+	first := bytes.Repeat([]byte{1}, nodeapi.CustodySecretSize)
+	if held := claimProved(t, after, "second", []string{id}, first); !slices.Equal(held, []string{id}) {
+		t.Fatalf("a proved claim of the quarantined lease held %v, want it", held)
+	}
+
+	if status, code := renew(t, a, after, "current", id); status != http.StatusConflict ||
+		code != nodeapi.CodeHeldElsewhere {
+		t.Fatalf("the current process's renewal of a lease quarantined before the claim answered %d %q, "+
+			"want %d %q", status, code, http.StatusConflict, nodeapi.CodeHeldElsewhere)
+	}
+
+	if status, code := renew(t, a, after, "second", id); status != http.StatusNoContent {
+		t.Fatalf("the claimant's renewal answered %d %q, want it admitted", status, code)
 	}
 }
 

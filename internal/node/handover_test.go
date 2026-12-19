@@ -1089,13 +1089,17 @@ func TestAHoldAnotherProcessClaimedIsLetGoWithNothingDestroyed(t *testing.T) {
 	first, _ := h.process(t)
 	h.launch(t, first)
 
-	adopter, _ := h.process(t)
+	adopter, adopterMonitor := h.process(t)
 	if err := adopter.Recover(t.Context()); err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
 
 	if held := adopter.heldLeases(); !held[h.lease.ID] {
 		t.Fatalf("the adopter holds %v, want the running job, or this proves nothing", held)
+	}
+
+	if !adopterMonitor.Measuring(h.name) {
+		t.Fatal("the adopter does not measure the job it adopted, so its forgetting proves nothing")
 	}
 
 	h.rec.heldElsewhere.Store(true)
@@ -1106,6 +1110,10 @@ func TestAHoldAnotherProcessClaimedIsLetGoWithNothingDestroyed(t *testing.T) {
 
 	if held := adopter.heldLeases(); len(held) != 0 {
 		t.Errorf("the adopter still holds %v", held)
+	}
+
+	if adopterMonitor.Measuring(h.name) {
+		t.Error("the adopter still measures the job it let go; its claimant measures it")
 	}
 
 	if len(h.p.destroyAttempts) != 0 {

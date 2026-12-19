@@ -698,12 +698,17 @@ func (h *handler) guardLease(next http.HandlerFunc, admitEnded bool) http.Handle
 
 		// HELD ELSEWHERE FENCES ONLY WHAT WOULD RENEW OR CHANGE THE LEASE, and only while its claimant
 		// holds it (#2340). The current process may still read it, as its recovery reads every lease
-		// its host runs, and a lease the ledger quarantined, whose claimant stopped renewing it, is the
-		// current process's to adopt again; either is then admitted as membership is, through the
-		// ledger's placement below. A read that fails keeps the refusal.
-		if errors.Is(err, ErrHeldElsewhere) && !h.leaseIsOver(r, lease) &&
-			(r.Method == http.MethodGet || h.leaseQuarantined(r, lease)) {
-			byOwner, err = false, nil
+		// its host runs, admitted as membership is, through the ledger's placement below. And a lease
+		// the reaper quarantined since the claim, its claimant having stopped renewing, is the current
+		// process's to take back, once, under the plane's lock; its claimant is then told it is held
+		// elsewhere. A read that fails keeps the refusal.
+		if errors.Is(err, ErrHeldElsewhere) && !h.leaseIsOver(r, lease) {
+			switch epoch, quarantined := h.leaseQuarantined(r, lease); {
+			case r.Method == http.MethodGet:
+				byOwner, err = false, nil
+			case quarantined && h.plane.TakeReaped(node, incarnation, lease, epoch):
+				byOwner, err = true, nil
+			}
 		}
 
 		if err != nil {
@@ -789,12 +794,15 @@ func (h *handler) leaseIsOver(r *http.Request, leaseID string) bool {
 	return errors.Is(err, alloc.ErrLeaseNotFound)
 }
 
-// leaseQuarantined reports whether the ledger holds a lease quarantined; a store that could not
-// answer is not one.
-func (h *handler) leaseQuarantined(r *http.Request, leaseID string) bool {
+// leaseQuarantined reports whether the ledger holds a lease quarantined, and at which epoch; a store
+// that could not answer is not one.
+func (h *handler) leaseQuarantined(r *http.Request, leaseID string) (int64, bool) {
 	l, err := h.store.Lease(r.Context(), leaseID)
+	if err != nil || l == nil || l.Phase != alloc.PhaseQuarantine {
+		return 0, false
+	}
 
-	return err == nil && l.Phase == alloc.PhaseQuarantine
+	return l.Epoch, true
 }
 
 // endedOnThisNode reports whether an ended lease's job was attributed to this
@@ -1880,7 +1888,7 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if placed == node {
-			claim := CustodyClaim{LeaseID: id, RequestID: lease.RequestID}
+			claim := CustodyClaim{LeaseID: id, RequestID: lease.RequestID, Epoch: lease.Epoch}
 
 			// A PROVED CLAIM IS ALSO JUDGED BY THE LEDGER'S LAUNCH (#2340), read here, outside the
 			// plane's lock, in one read with the node's current process. A read that fails is
