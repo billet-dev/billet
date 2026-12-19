@@ -902,7 +902,9 @@ func liveOwner(t *testing.T) agentauth.Owner {
 // point the homes make again at the same path and uid, holds nothing. Every fill and listing runs through the node's
 // own path to the home, under a credential minted for that access point alone.
 //
-// It runs as root, since the emptying mounts the home, against resources its caller made in a development account:
+// It runs as root, since the emptying mounts the home, which loads the kernel's NFS client where it is not loaded
+// already (nfs, nfsv4 and sunrpc, measured 2026-12-13), so on a host of its own that the run makes and removes, never
+// a shared one; against resources its caller made in a development account:
 // an encrypted file system with billet's deny-only policy, a mount target this host reaches, and a client role the
 // caller may assume that may mount and write through any access point of it. It makes the homes of two owners made
 // for this run alone, and removes nothing else: its cleanup deletes every access point its creates made, by id, and

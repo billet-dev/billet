@@ -41,96 +41,113 @@ func liveCephReady(ctx context.Context) (context.Context, context.CancelFunc, er
 }
 
 // cephCleanupReserve is what the CephFS test's run leaves of its binary's deadline for its endings, the worst they
-// take when the daemon and the cluster both stall: a mount's container settled once (a minute and a half), the
-// image check's settled (the same), the cluster's cleanup (two minutes), and a minute to spare.
-const cephCleanupReserve = 6 * time.Minute
+// take when the daemon and the cluster both stall: a mount's container settled once (a minute and a half), its
+// unmounts and its ceph-fuse's end (another minute and a half), the image check's container settled (a minute and a
+// half), the cluster's cleanup (two minutes), and half a minute to spare.
+const cephCleanupReserve = 7 * time.Minute
 
-// dockerWithin runs docker with args within d and ctx, answering its combined output.
-func dockerWithin(ctx context.Context, d time.Duration, args ...string) (string, error) {
+// liveContainerLabel is the label key every container the CephFS test makes carries, its value one container's alone;
+// the test removes only containers that carry its own value, found by that label, by their ids.
+const liveContainerLabel = "dev.billet.live-test"
+
+// dockerWithin runs docker with args within d and ctx, answering its standard output and its standard error apart.
+func dockerWithin(ctx context.Context, d time.Duration, args ...string) (string, string, error) {
 	c, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
 
-	var o bytes.Buffer
+	var stdout, stderr bytes.Buffer
 
 	cmd := exec.CommandContext(c, "docker", args...)
-	cmd.Stdout, cmd.Stderr = &o, &o
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.WaitDelay = 5 * time.Second
 
 	err := cmd.Run()
 
-	return strings.TrimSpace(o.String()), err
+	return strings.TrimSpace(stdout.String()), strings.TrimSpace(stderr.String()), err
 }
 
-// settleContainer removes the container name and proves it absent by name, within a minute and a half of its own
-// whatever ctx's deadline (a teardown's, which must not be cut short): removed with its anonymous volumes and asked
-// after, done only on two consecutive passes that each find nothing. Where watch says a create's outcome is unknown
-// (the daemon may still register it), the last of those passes must also begin after a minute's watch. Anything
-// else is LEFT?.
-func settleContainer(ctx context.Context, name string, watch bool) error {
-	ctx = context.WithoutCancel(ctx)
-
+// settleContainers removes every container carrying label and proves none left, within a minute and a half of its
+// own whatever ctx's deadline (a teardown's must not be cut short), every docker command and pause inside that budget:
+// listed by the label alone (`docker ps -aq`, which answers ids or nothing, never prose to be matched), each found
+// removed by its id with its anonymous volumes, and done only on two consecutive listings that answer nothing and
+// complete within the budget. Where watch says a create's outcome is unknown (the daemon may still register its
+// container), the last of those listings must also begin after a minute's watch. Anything else is LEFT?.
+func settleContainers(ctx context.Context, label string, watch bool) error {
 	began := time.Now()
-	watchUntil, giveUp := began, began.Add(time.Minute+30*time.Second)
+	watchUntil := began
 
 	if watch {
 		watchUntil = began.Add(time.Minute)
 	}
+
+	budget, cancel := context.WithDeadline(context.WithoutCancel(ctx), began.Add(time.Minute+30*time.Second))
+	defer cancel()
 
 	absent := 0
 
 	var last error
 
 	for {
-		if out, err := dockerWithin(ctx, 15*time.Second, "rm", "--force", "--volumes", name); err != nil &&
-			!strings.Contains(out, "No such container") {
-			last = fmt.Errorf("docker rm -fv %s: %w: %s", name, err, out)
-		}
-
 		asked := time.Now()
-		out, err := dockerWithin(ctx, 15*time.Second, "container", "inspect", "--format", "{{.Id}}", name)
+		ids, stderr, err := dockerWithin(budget, 15*time.Second, "ps", "--all", "--quiet", "--no-trunc", "--filter",
+			"label="+liveContainerLabel+"="+label)
 
 		switch {
-		case err != nil && (strings.Contains(out, "No such container") || strings.Contains(out, "No such object")):
-			absent++
 		case err != nil:
-			absent, last = 0, fmt.Errorf("docker container inspect %s: %w: %s", name, err, out)
+			absent, last = 0, fmt.Errorf("docker ps for %s: %w: %s", label, err, stderr)
+		case ids == "":
+			absent++
 		default:
-			absent, last = 0, fmt.Errorf("container %s is still there", name)
+			absent, last = 0, fmt.Errorf("containers %s are still there", strings.Join(strings.Fields(ids), ", "))
+
+			if _, stderr, err := dockerWithin(budget, 15*time.Second,
+				append([]string{"rm", "--force", "--volumes"}, strings.Fields(ids)...)...); err != nil {
+				last = errors.Join(last, fmt.Errorf("docker rm: %w: %s", err, stderr))
+			}
 		}
 
-		if absent >= 2 && !asked.Before(watchUntil) {
+		// PROVED ONLY WITHIN ITS BUDGET: a listing that answered after it is no proof.
+		if absent >= 2 && !asked.Before(watchUntil) && budget.Err() == nil {
 			return nil
 		}
 
-		if time.Now().After(giveUp) {
+		select {
+		case <-budget.Done():
 			if last == nil {
-				last = errors.New("its absence was not proved within its budget")
+				last = errors.New("no container's absence was proved within its budget")
 			}
 
-			return fmt.Errorf("LEFT?: container %s: %w", name, last)
+			return fmt.Errorf("LEFT?: containers labelled %s=%s: %w", liveContainerLabel, label, last)
+		case <-time.After(3 * time.Second):
 		}
-
-		time.Sleep(3 * time.Second)
 	}
 }
 
-// createContainer creates the container name from args within ctx, never started. A create that failed has
-// whatever the daemon made of it removed and proved absent by name, watched a whole minute unless the daemon itself
-// answered the refusal: a client ended any other way, or a connection lost after the daemon took the request, says
-// nothing of whether it registers the container later.
-func createContainer(ctx context.Context, name string, args ...string) error {
+// createContainer creates a container from args within ctx, never started, labelled label, and answers its id. A
+// create that failed for any reason is taken as one whose outcome is unknown (a daemon's words are not parsed for
+// whether it registered anything), and whatever carries label is removed and proved gone, watched a whole minute.
+func createContainer(ctx context.Context, label string, args ...string) (string, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return "", err
 	}
 
-	out, err := dockerWithin(ctx, time.Minute, append([]string{"create", "--name", name}, args...)...)
-	if err == nil {
-		return nil
+	id, stderr, err := dockerWithin(ctx, time.Minute, append([]string{"create", "--label",
+		liveContainerLabel + "=" + label}, args...)...)
+	if err == nil && id != "" && !strings.ContainsAny(id, " \n") {
+		return id, nil
 	}
 
-	refused := strings.Contains(out, "Error response from daemon")
+	return "", errors.Join(fmt.Errorf("docker create: %w: %s", err, stderr), settleContainers(ctx, label, true))
+}
 
-	return errors.Join(fmt.Errorf("docker create %s: %w: %s", name, err, out), settleContainer(ctx, name, !refused))
+// newLiveLabel is a label value of the run's own for one container.
+func newLiveLabel() (string, error) {
+	var unique [8]byte
+	if _, err := rand.Read(unique[:]); err != nil {
+		return "", err
+	}
+
+	return hex.EncodeToString(unique[:]), nil
 }
 
 // fuseRegistered is nil once the kernel's FUSE device is registered and /dev/fuse is that device: the misc class
@@ -253,30 +270,29 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 	fuse := []string{"ceph-fuse", "-f", "--conf", conf, "--id", home.Entity, "--keyring", keyring,
 		"--client_fs", home.FS, "-r", home.Path, dir}
 
-	// THE CONTAINER'S NAME, this mount's alone, by which it is killed and removed.
-	var container string
+	// THE CONTAINER'S LABEL, this mount's alone, by which every container it made is found, killed and removed.
+	var label string
 
 	if image != "" {
-		var unique [8]byte
-		if _, err := rand.Read(unique[:]); err != nil {
+		var err error
+		if label, err = newLiveLabel(); err != nil {
 			return errors.Join(err, os.Remove(dir))
 		}
 
-		container = "billet-cephfs-fuse-" + hex.EncodeToString(unique[:])
-
-		// CREATED, THEN STARTED: a create whose answer is lost is settled by name, so nothing the daemon registers
-		// late outlives the run. NEVER A PULL, which the daemon would keep; and every bind by --mount, which refuses
-		// a missing source rather than making one on the host as -v does.
-		if err := createContainer(ctx, container, append([]string{"--rm", "--pull=never", "--network", "host",
+		// CREATED, THEN STARTED BY ITS ID: a create whose answer is lost is settled by its label, so nothing the
+		// daemon registers late outlives the run. NEVER A PULL, which the daemon would keep; and every bind by
+		// --mount, which refuses a missing source rather than making one on the host as -v does.
+		id, err := createContainer(ctx, label, append([]string{"--rm", "--pull=never", "--network", "host",
 			"--device", "/dev/fuse", "--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined",
 			"--mount", "type=bind,src=" + conf + ",dst=" + conf + ",readonly",
 			"--mount", "type=bind,src=" + keyring + ",dst=" + keyring + ",readonly",
 			"--mount", "type=bind,src=" + dir + ",dst=" + dir + ",bind-propagation=rshared",
-			image}, fuse...)...); err != nil {
+			image}, fuse...)...)
+		if err != nil {
 			return errors.Join(err, os.Remove(dir))
 		}
 
-		fuse = []string{"docker", "start", "--attach", container}
+		fuse = []string{"docker", "start", "--attach", id}
 	}
 
 	cmd := exec.Command(fuse[0], fuse[1:]...) //nolint:noctx // its end is this call's to judge: killed, then detached
@@ -291,8 +307,8 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 
 	if startErr != nil {
 		var settledErr error
-		if container != "" {
-			settledErr = settleContainer(ctx, container, false)
+		if label != "" {
+			settledErr = settleContainers(ctx, label, false)
 		}
 
 		return errors.Join(startErr, settledErr, os.Remove(dir))
@@ -377,33 +393,40 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 		return err != nil || m
 	}
 
-	// removeContainer kills and removes the container by its name, whatever its docker client did: a client that
-	// ended can leave its container running, and a ceph-fuse in it mounting late. One already gone is gone.
-	settled := false
+	// removeContainer kills and removes the container by its label, whatever its docker client did: a client that
+	// ended can leave its container running, and a ceph-fuse in it mounting late. Settled once, its answer kept,
+	// failure included, so a second ask never spends a second budget.
+	var (
+		settled   bool
+		settleErr error
+	)
 
 	removeContainer := func() error {
-		if container == "" || settled {
+		if label == "" {
 			return nil
 		}
 
-		err := settleContainer(ctx, container, false)
-		settled = err == nil
+		if !settled {
+			settled, settleErr = true, settleContainers(ctx, label, false)
+		}
 
-		return err
+		return settleErr
 	}
 
 	// kill ends ceph-fuse and reaps it: its container removed by name (killing its client would leave it running),
 	// and its client ended.
 	kill := func() error {
-		if container == "" && awaitExit(0) {
+		if label == "" && awaitExit(0) {
 			return nil
 		}
 
 		wasAsked := asked
 		asked = true
 
-		if container != "" {
-			rmErr := removeContainer()
+		var rmErr error
+
+		if label != "" {
+			rmErr = removeContainer()
 			if rmErr == nil && awaitExit(15*time.Second) {
 				return nil
 			}
@@ -413,18 +436,19 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 			}
 		}
 
-		// ONE ALREADY DONE was not ended by this kill: its end, taken once Wait returns, is still its own.
+		// ONE ALREADY DONE was not ended by this kill: its end, taken once Wait returns, is still its own. A failed
+		// removal's error is kept whatever the kill does.
 		if err := cmd.Process.Kill(); errors.Is(err, os.ErrProcessDone) {
 			asked = wasAsked
 		} else if err != nil {
-			return fmt.Errorf("kill ceph-fuse: %w", err)
+			return errors.Join(rmErr, fmt.Errorf("kill ceph-fuse: %w", err))
 		}
 
 		if !awaitExit(15 * time.Second) {
-			return errors.New("ceph-fuse did not exit once killed")
+			return errors.Join(rmErr, errors.New("ceph-fuse did not exit once killed"))
 		}
 
-		return nil
+		return rmErr
 	}
 
 	// teardown is the one sequence that undoes the mount, touching no mounted filesystem.
@@ -618,37 +642,36 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	}
 
 	if time.Until(runEnd) < 3*time.Minute {
-		t.Fatalf("this test needs -test.timeout of at least 9m, leaving its endings %s; its run has %s",
+		t.Fatalf("this test needs -test.timeout of at least 11m, leaving its endings %s; its run has %s",
 			cephCleanupReserve, time.Until(runEnd).Round(time.Second))
 	}
 
 	ctx, cancelRun := context.WithDeadline(t.Context(), runEnd)
 	defer cancelRun()
 
-	// THE IMAGE RUNS CEPH-FUSE, within the run's deadline: created, then started, NEVER A PULL (an image absent here
-	// is a refusal, not a download the host keeps), and settled by name in a cleanup registered before it is created,
-	// so a container created and never started (which --rm does not remove) is removed too.
+	// THE IMAGE RUNS CEPH-FUSE, within the run's deadline: created, then started by its id, NEVER A PULL (an image
+	// absent here is a refusal, not a download the host keeps), and settled by its label in a cleanup registered
+	// before it is created, so a container created and never started (which --rm does not remove) is removed too.
 	if fuseImage != "" {
-		var unique [8]byte
-		if _, err := rand.Read(unique[:]); err != nil {
+		check, err := newLiveLabel()
+		if err != nil {
 			t.Fatal(err)
 		}
 
-		check := "billet-cephfs-fuse-check-" + hex.EncodeToString(unique[:])
-
 		t.Cleanup(func() {
-			if err := settleContainer(context.WithoutCancel(t.Context()), check, false); err != nil {
+			if err := settleContainers(t.Context(), check, false); err != nil {
 				t.Error(err)
 			}
 		})
 
-		if err := createContainer(ctx, check, "--rm", "--pull=never", "--network", "none", fuseImage, "ceph-fuse",
-			"--version"); err != nil {
+		id, err := createContainer(ctx, check, "--rm", "--pull=never", "--network", "none", fuseImage, "ceph-fuse",
+			"--version")
+		if err != nil {
 			t.Fatalf("the image %s, which must be here already, could not be made a container: %v", fuseImage, err)
 		}
 
-		if out, err := dockerWithin(ctx, time.Minute, "start", "--attach", check); err != nil {
-			t.Fatalf("the image %s does not run ceph-fuse: %v: %s", fuseImage, err, out)
+		if _, stderr, err := dockerWithin(ctx, time.Minute, "start", "--attach", id); err != nil {
+			t.Fatalf("the image %s does not run ceph-fuse: %v: %s", fuseImage, err, stderr)
 		}
 	}
 
