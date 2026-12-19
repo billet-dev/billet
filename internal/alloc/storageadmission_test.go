@@ -51,6 +51,34 @@ func openWorkspaces(t *testing.T, a *Allocator) int {
 
 // refusedForStorage fails t unless err refuses a workspace for storage, saying want, and nothing was
 // recorded beside the open workspaces before.
+// limitedWorkspaceAllocator is newWorkspaceAllocator under limits, its host registered again at the wire
+// a golden is built on under a storage limit (RootBytesGoldenWireVersion); it answers that epoch.
+func limitedWorkspaceAllocator(t *testing.T, limits StorageLimits) (*Allocator, int64) {
+	t.Helper()
+
+	a, _ := newWorkspaceAllocator(t, WithStorageLimits(limits))
+
+	return a, registerRootReader(t, a)
+}
+
+// registerRootReader registers the workspace host again at RootBytesGoldenWireVersion.
+func registerRootReader(t *testing.T, a *Allocator) int64 {
+	t.Helper()
+
+	reg := testRegistration(wsHost, config.ProviderFirecracker)
+	reg.VCPU, reg.Memory = 8, 16*config.GiB
+	reg.WireMax, reg.WireVersion = RootBytesGoldenWireVersion, RootBytesGoldenWireVersion
+	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+	reg.SuspendsWorkspaces = true
+
+	epoch, err := a.RegisterNode(t.Context(), reg)
+	if err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+
+	return epoch
+}
+
 func refusedForStorage(t *testing.T, a *Allocator, err error, want string, before int) {
 	t.Helper()
 
@@ -83,7 +111,7 @@ func TestNoStorageLimitRefusesNothing(t *testing.T) {
 func TestAStorageLimitRefusesAWorkspaceWhoseChargeCannotBeTold(t *testing.T) {
 	t.Parallel()
 
-	a, epoch := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(1 * config.TiB)}))
+	a, epoch := limitedWorkspaceAllocator(t, StorageLimits{Deployment: int64(1 * config.TiB)})
 	g := readDisk(t, a, publishedGolden(t, a, epoch))
 
 	_, err := storageCreate(t, a, g, "unsized", "octocat", 583231)
@@ -98,7 +126,7 @@ func TestADeploymentsStorageLimitAdmitsOnlyWhatFits(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	a, epoch := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(96 * config.GiB)}))
+	a, epoch := limitedWorkspaceAllocator(t, StorageLimits{Deployment: int64(96 * config.GiB)})
 	g := readDisk(t, a, publishedGolden(t, a, epoch))
 
 	sizedWorkspaceHost(t, a, int64(32*config.GiB))
@@ -151,7 +179,7 @@ func TestAStorageLimitRefusesWhileAChargeItSumsCannotBeTold(t *testing.T) {
 func TestAnOwnersStorageLimitSumsThatOwnersWorkspacesAlone(t *testing.T) {
 	t.Parallel()
 
-	a, epoch := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{PerOwner: int64(80 * config.GiB)}))
+	a, epoch := limitedWorkspaceAllocator(t, StorageLimits{PerOwner: int64(80 * config.GiB)})
 	g := readDisk(t, a, publishedGolden(t, a, epoch))
 
 	sizedWorkspaceHost(t, a, int64(32*config.GiB))
@@ -249,7 +277,7 @@ func TestALimitSumsAMeasuredChargeOverItsReservation(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	a, epoch := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(80 * config.GiB)}))
+	a, epoch := limitedWorkspaceAllocator(t, StorageLimits{Deployment: int64(80 * config.GiB)})
 	g := readDisk(t, a, publishedGolden(t, a, epoch))
 
 	sizedWorkspaceHost(t, a, int64(32*config.GiB))
@@ -326,7 +354,7 @@ func TestTheAllocatorRefusesStorageLimitsConfigWould(t *testing.T) {
 func TestAStorageLimitRefusesAWorkspaceOfAGoldenNotRead(t *testing.T) {
 	t.Parallel()
 
-	a, epoch := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(1 * config.TiB)}))
+	a, epoch := limitedWorkspaceAllocator(t, StorageLimits{Deployment: int64(1 * config.TiB)})
 	g := publishedGolden(t, a, epoch)
 
 	sizedWorkspaceHost(t, a, int64(32*config.GiB))
@@ -429,5 +457,34 @@ func TestAGoldensDiskIsRecordedAsReadAndNoSizeIsRefused(t *testing.T) {
 		if got, err := a.Golden(t.Context(), g.ID); err != nil || got.DiskBytes != tc.want {
 			t.Errorf("a read at %d left the golden's disk at %d (%v), want %d", tc.read, got.DiskBytes, err, tc.want)
 		}
+	}
+}
+
+// UNDER A STORAGE LIMIT A GOLDEN A WORKSPACE IS CREATED FROM IS BUILT ONLY WHERE ITS CAPTURE SAYS ITS DISK
+// (#516): a host below the wire would publish a golden every create from which the limit refuses, and a
+// rebuild would retire the measured golden it replaced for it. A browser golden is no workspace's, and
+// with no limit nothing waits.
+func TestUnderAStorageLimitAGoldenIsBuiltOnlyWhereItsDiskIsRead(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	repo := GoldenBuildRequest{Scope: "acme/test", RepositoryID: 7777, Image: wsImage, VCPU: 2,
+		Memory: 4 * config.GiB, RequestedBy: "test"}
+
+	a, _ := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(config.TiB)}))
+
+	if _, _, err := a.RequestGoldenBuild(ctx, repo); !errors.Is(err, ErrNoCapacity) {
+		t.Fatalf("a repository's build under a limit on a host below the wire: %v, want ErrNoCapacity", err)
+	}
+
+	registerRootReader(t, a)
+
+	if _, _, err := a.RequestGoldenBuild(ctx, repo); err != nil {
+		t.Fatalf("a repository's build under a limit on a host at the wire: %v", err)
+	}
+
+	unlimited, _ := newWorkspaceAllocator(t)
+	if _, _, err := unlimited.RequestGoldenBuild(ctx, repo); err != nil {
+		t.Errorf("a repository's build with no limit on a host below the wire: %v", err)
 	}
 }

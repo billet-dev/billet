@@ -367,6 +367,11 @@ func (a *Allocator) prepareGoldenBuild(req GoldenBuildRequest) (preparedBuild, e
 		minWire = max(minWire, LevelGoldenWireVersion)
 	}
 
+	// UNDER A STORAGE LIMIT, A GOLDEN A WORKSPACE IS CREATED FROM ON A HOST WHOSE CAPTURE SAYS ITS DISK (#516).
+	if a.storage.limits() && (req.Kind == workspace.GoldenRepository || req.Kind == workspace.GoldenBase) {
+		minWire = max(minWire, RootBytesGoldenWireVersion)
+	}
+
 	// A RUNNER GOLDEN'S ROOT SIZE, ON A HOST THAT BUILDS AT IT (#1895), and no other kind's.
 	switch {
 	case req.Disk < 0:

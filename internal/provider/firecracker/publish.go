@@ -331,8 +331,12 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 	// first, so a retry never carries it into the golden.
 	chrome := judgeChrome(res.BrowserBuild, shape.Image, chromeWord, chromeDigest)
 
+	// ITS ROOT'S SIZE, read while its running VMM holds that device (#516): the golden's disk, recorded
+	// with what the capture asked so a capture asked again answers it.
+	rootBytes := p.rootDiskBytes(j)
+
 	generation, err := p.recordCaptureGeneration(ctx, goldens, j, res,
-		captureRecord{Snapshot: snapshot, Scope: scope, Revision: revision, Chrome: chrome})
+		captureRecord{Snapshot: snapshot, Scope: scope, Revision: revision, Chrome: chrome, RootBytes: rootBytes})
 	if err != nil {
 		return provider.SnapshotEvidence{}, err
 	}
@@ -367,9 +371,6 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 	if err := p.flushDisk(shape.Device); err != nil {
 		return provider.SnapshotEvidence{}, err
 	}
-
-	// ITS SIZE, read from the device just flushed while this capture holds it (#516): the golden's disk.
-	rootBytes := p.rootDiskBytes(j)
 
 	disk, err := goldens.PublishRoot(ctx, id, goldenName, generation, map[string]string{
 		"deployment": p.owner, "node": p.nodeName, "snapshot": snapshot, "scope": scope, "builder": lease,

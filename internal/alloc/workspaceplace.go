@@ -111,6 +111,12 @@ const RefusedGoldenWireVersion = 111
 // would only ever fail there.
 const LevelGoldenWireVersion = 112
 
+// RootBytesGoldenWireVersion is the oldest wire a repository's or the base golden is built on under a
+// storage limit (nodeapi.VersionRootBytes, #516, mirrored and held equal by the same test): an older
+// node's capture says no size of its disk, so it would publish a golden every create from which the
+// limit refuses, and a rebuild would retire the measured golden it replaced for it.
+const RootBytesGoldenWireVersion = 133
+
 // DiskGoldenWireVersion is the oldest wire a golden build naming its root's size is placed on
 // (nodeapi.VersionGoldenDisk, #1895, mirrored and held equal by the same test): an older node
 // would build it at the image's own size.

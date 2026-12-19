@@ -1690,7 +1690,8 @@ const (
 	// A golden build's capture answers the size of its builder's root too.
 	//
 	// REPORTED, NEVER REFUSED: below it a find answers no size, which the plane reads as one it cannot
-	// tell, and the node's client drops the field. MinVersion does not move.
+	// tell, and the node's client drops the field. MinVersion does not move; under a storage limit a
+	// repository's or the base golden is built only on a host at it (alloc.RootBytesGoldenWireVersion).
 	VersionRootBytes = 133
 )
 

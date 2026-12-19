@@ -207,12 +207,20 @@ func (p *Provider) captureLocked(r *record, builder, snapshot, scope string) (pr
 		Memory:      digest("memory", builder, snapshot),
 	}
 
-	p.host.goldens[snapshot] = &goldenRecord{owner: p.owner, evidence: ev, image: r.image}
-
-	// ITS BUILDER'S ROOT, read as its capture flushed it (#516), a fresh capture's alone.
+	// ITS BUILDER'S ROOT, read as its capture held it (#516), recorded with the rest.
 	ev.RootBytes = p.host.rootBytes
 
+	p.host.goldens[snapshot] = &goldenRecord{owner: p.owner, evidence: ev, image: r.image}
+
 	return ev, nil
+}
+
+// sameGolden says whether a and b name the same golden: everything but its root's size, an observation
+// its capture answers that the plane hands back without (#516).
+func sameGolden(a, b provider.SnapshotEvidence) bool {
+	a.RootBytes, b.RootBytes = 0, 0
+
+	return a == b
 }
 
 // golden reads the golden want names, refusing what is not it.
@@ -226,7 +234,7 @@ func (p *Provider) golden(snapshot string, want provider.SnapshotEvidence) (*gol
 		return nil, fmt.Errorf("simulated: %w: %s", provider.ErrGoldenAbsent, snapshot)
 	}
 
-	if g.evidence != want {
+	if !sameGolden(g.evidence, want) {
 		return nil, fmt.Errorf("simulated: %w: %s", provider.ErrGoldenNotExpected, snapshot)
 	}
 
@@ -270,7 +278,7 @@ func (p *Provider) RemoveGolden(_ context.Context, snapshot string, want provide
 		return nil
 	}
 
-	if g.owner != p.owner || g.evidence != want {
+	if g.owner != p.owner || !sameGolden(g.evidence, want) {
 		return fmt.Errorf("simulated: %w: %s", provider.ErrGoldenNotExpected, snapshot)
 	}
 
@@ -573,6 +581,17 @@ func (h *Host) SetFindsReadCheckouts(read bool) {
 	defer h.mu.Unlock()
 
 	h.findsReadNothing = !read
+}
+
+var _ provider.WorkspaceVolumeSizer = (*Provider)(nil)
+
+// WorkspaceVolumeBytes is the size this host creates a checkout at (SetCheckoutBytes), which its node
+// registers (#516); 0, the default, says none, as a node that cannot tell would.
+func (p *Provider) WorkspaceVolumeBytes() int64 {
+	p.host.mu.Lock()
+	defer p.host.mu.Unlock()
+
+	return p.host.checkoutBytes
 }
 
 // SetCheckoutBytes is the size every checkout this host creates from now on is created at, which a

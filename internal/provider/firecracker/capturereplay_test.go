@@ -105,18 +105,20 @@ func TestACaptureAskedAgainAfterItPublishedAnswersWhatItPublished(t *testing.T) 
 	ctx, cancel := context.WithTimeout(t.Context(), replayWait)
 	defer cancel()
 
+	// A DEVICE THAT READS ANOTHER SIZE NOW, as one reused since would.
+	h.p.deviceBytes = func(string) (int64, error) { return 2 * diskBytes, nil }
+
 	again, err := h.p.Capture(ctx, theInstance, "gold-1", theScope)
 	if err != nil {
 		t.Fatalf("Capture asked again after it published: %v", err)
 	}
 
-	// EXCEPT ITS ROOT'S SIZE (#516), which only a capture that holds the device it flushed reads: the
-	// device a replay would read may since be another's.
-	if again.RootBytes != 0 {
-		t.Errorf("the capture asked again says its root is %d, want none said", again.RootBytes)
+	// ITS ROOT'S SIZE AMONG IT (#516), as its first capture recorded it, never read again from a device
+	// that may since be another's.
+	if again.RootBytes != diskBytes {
+		t.Errorf("the capture asked again says its root is %d, want the %d its first capture read", again.RootBytes,
+			diskBytes)
 	}
-
-	first.RootBytes = 0
 
 	if !sameEvidence(first, again) {
 		t.Errorf("the capture asked again answered %+v, want what it published, %+v", again, first)

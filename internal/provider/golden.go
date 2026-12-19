@@ -120,10 +120,9 @@ type SnapshotEvidence struct {
 	// where it said nothing or the golden is no browser golden. The guest's word, never the
 	// backend's proof; a capture's alone, and outside what a restore compares.
 	Chrome string
-	// RootBytes is the size of the builder's root, the golden's disk, read from the device the capture
-	// flushed while it held it (#516). Zero where it could not tell, and for a capture answered from
-	// what an earlier one published, whose device may since be another's. A capture's alone, and outside
-	// what a restore compares.
+	// RootBytes is the size of the builder's root, the golden's disk, read from its device while its
+	// VMM held it and recorded with the capture, so one asked again answers the same (#516). Zero where
+	// it could not tell. A capture's alone, and outside what a restore compares.
 	RootBytes int64
 }
 

@@ -26,6 +26,9 @@ type StorageLimits struct {
 	Deployment, PerOwner int64
 }
 
+// limits says whether either limit bounds anything.
+func (l StorageLimits) limits() bool { return l.Deployment > 0 || l.PerOwner > 0 }
+
 // WithStorageLimits bounds what open workspaces' checkouts are charged (#516); the zero value bounds
 // nothing.
 func WithStorageLimits(limits StorageLimits) Option {
