@@ -36,8 +36,9 @@ func TestThePreMergeGateAsksVerifyForTheRaceDetector(t *testing.T) {
 }
 
 // THE LEDGER IS TESTED AGAINST A THROWAWAY POSTGRESQL WHEN IT CHANGED (#2068), and only
-// then: a container of CI's image with CI's max_locks_per_transaction on a loopback port
-// Docker picks, internal/state with its DSN and internal/alloc on the PostgreSQL ledger,
+// then: a container of CI's image with CI's max_locks_per_transaction and
+// vacuum_truncate on a loopback port Docker picks, internal/state with its DSN and
+// internal/alloc on the PostgreSQL ledger,
 // as CI's test-postgres job runs them, and the container removed after, whether the tests
 // passed or not; a Docker that cannot start it fails the step and tests nothing.
 func TestThePreMergeGateTestsTheLedgerOnPostgreSQLWhenItChanged(t *testing.T) {
@@ -91,7 +92,7 @@ func TestThePreMergeGateTestsTheLedgerOnPostgreSQLWhenItChanged(t *testing.T) {
 			want := []string{
 				"docker" + argv("run", "-d", "--rm", "--name", name, "--label", "billet-premerge=ledger", "-e", "POSTGRES_USER=billet",
 					"-e", "POSTGRES_PASSWORD=billet", "-e", "POSTGRES_DB=billet", "-p", "127.0.0.1::5432", "postgres:18-alpine",
-					"-c", "max_locks_per_transaction=1024"),
+					"-c", "max_locks_per_transaction=1024", "-c", "vacuum_truncate=off"),
 				"docker" + argv("exec", name, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "billet", "-d", "billet"),
 				"docker" + argv("port", name, "5432/tcp"),
 				"go dsn=" + dsn + " ledger=" + argv("test", "-count=1", "-timeout", "35m", "./internal/state/"),
