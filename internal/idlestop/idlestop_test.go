@@ -45,26 +45,28 @@ func TestEachConditionAloneKeepsTheHostUp(t *testing.T) {
 		change func(*Facts)
 		want   Reason
 	}{
-		"a start within the window":   {func(f *Facts) { f.StartedAt = now.Add(-after + time.Second) }, ReasonStarted},
-		"no start known":              {func(f *Facts) { f.StartedAt = time.Time{} }, ReasonStarted},
-		"a request in flight":         {func(f *Facts) { f.InFlight = 1 }, ReasonRequest},
-		"a request within the window": {func(f *Facts) { f.LastRequest = now.Add(-after + time.Second) }, ReasonRequest},
-		"an edge unread":              {func(f *Facts) { f.Edge = false }, ReasonUnread},
-		"a ledger unread":             {func(f *Facts) { f.Ledger = false }, ReasonUnread},
-		"a node unread":               {func(f *Facts) { f.Node = false }, ReasonUnread},
-		"a session":                   {func(f *Facts) { f.OpenSessions = 1 }, ReasonSession},
-		"a compute":                   {func(f *Facts) { f.OpenComputes = 1 }, ReasonCompute},
-		"a golden unsettled":          {func(f *Facts) { f.Unsettled = 1 }, ReasonGolden},
-		"a lease":                     {func(f *Facts) { f.OpenLeases = 1 }, ReasonLease},
-		"an operator":                 {func(f *Facts) { f.Operator = true }, ReasonOperator},
-		"a rollout":                   {func(f *Facts) { f.RolloutOpen = true }, ReasonRollout},
-		"no node":                     {func(f *Facts) { f.Nodes = 0 }, ReasonNode},
-		"two nodes":                   {func(f *Facts) { f.Nodes = 2 }, ReasonNode},
-		"a node out of contact":       {func(f *Facts) { f.LiveNode = false }, ReasonNode},
-		"a node's claim not none":     {func(f *Facts) { f.NodeClaimNone = false }, ReasonNode},
-		"a keep-alive due soon":       {func(f *Facts) { f.NextKeepAlive = now.Add(MinWakeLead - time.Second) }, ReasonDueSoon},
-		"a webhook due soon":          {func(f *Facts) { f.NextWebhook = now.Add(MinWakeLead - time.Second) }, ReasonDueSoon},
-		"a keep-alive past due":       {func(f *Facts) { f.NextKeepAlive = now.Add(-time.Hour) }, ReasonDueSoon},
+		"a start within the window":    {func(f *Facts) { f.StartedAt = now.Add(-after + time.Second) }, ReasonStarted},
+		"no start known":               {func(f *Facts) { f.StartedAt = time.Time{} }, ReasonStarted},
+		"a request in flight":          {func(f *Facts) { f.InFlight = 1 }, ReasonRequest},
+		"a request within the window":  {func(f *Facts) { f.LastRequest = now.Add(-after + time.Second) }, ReasonRequest},
+		"an edge unread":               {func(f *Facts) { f.Edge = false }, ReasonUnread},
+		"a ledger unread":              {func(f *Facts) { f.Ledger = false }, ReasonUnread},
+		"a node unread":                {func(f *Facts) { f.Node = false }, ReasonUnread},
+		"a session":                    {func(f *Facts) { f.OpenSessions = 1 }, ReasonSession},
+		"a compute":                    {func(f *Facts) { f.OpenComputes = 1 }, ReasonCompute},
+		"a golden unsettled":           {func(f *Facts) { f.Unsettled = 1 }, ReasonGolden},
+		"a lease":                      {func(f *Facts) { f.OpenLeases = 1 }, ReasonLease},
+		"an operator":                  {func(f *Facts) { f.Operator = true }, ReasonOperator},
+		"a rollout":                    {func(f *Facts) { f.RolloutOpen = true }, ReasonRollout},
+		"no node":                      {func(f *Facts) { f.Nodes = 0 }, ReasonNode},
+		"two nodes":                    {func(f *Facts) { f.Nodes = 2 }, ReasonNode},
+		"a node out of contact":        {func(f *Facts) { f.LiveNode = false }, ReasonNode},
+		"a node's claim not none":      {func(f *Facts) { f.NodeClaimNone = false }, ReasonNode},
+		"a keep-alive due soon":        {func(f *Facts) { f.NextKeepAlive = now.Add(MinWakeLead - time.Second) }, ReasonDueSoon},
+		"a webhook due soon":           {func(f *Facts) { f.NextWebhook = now.Add(MinWakeLead - time.Second) }, ReasonDueSoon},
+		"an alert due soon":            {func(f *Facts) { f.NextAlert = now.Add(MinWakeLead + StartupLead - time.Second) }, ReasonDueSoon},
+		"a keep-alive due in its lead": {func(f *Facts) { f.NextKeepAlive = now.Add(MinWakeLead + time.Minute) }, ReasonDueSoon},
+		"a keep-alive past due":        {func(f *Facts) { f.NextKeepAlive = now.Add(-time.Hour) }, ReasonDueSoon},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -96,29 +98,31 @@ func TestNoWindowIsNoProof(t *testing.T) {
 	}
 }
 
-// THE WAKE IS THE EARLIEST DUE WORK, a keep-alive's or a webhook's, and work at least
-// MinWakeLead away lets the host stop.
+// THE WAKE IS STARTUPLEAD BEFORE THE EARLIEST DUE WORK, a keep-alive's, a webhook's or an
+// alert's, so its node is up when it comes due, and never later than MaxSleep on.
 func TestTheWakeIsTheEarliestDueWork(t *testing.T) {
 	t.Parallel()
 
-	keepAlive, webhook, far := now.Add(3*time.Hour), now.Add(MinWakeLead), now.Add(MaxSleep+time.Hour)
+	keepAlive, near, far := now.Add(3*time.Hour), now.Add(MinWakeLead+StartupLead), now.Add(MaxSleep+time.Hour)
 
 	for _, tc := range []struct {
-		k, w, want time.Time
+		k, w, a, due, wake time.Time
 	}{
-		{keepAlive, webhook, webhook},
-		{webhook, keepAlive, webhook},
-		{keepAlive, time.Time{}, keepAlive},
-		{time.Time{}, keepAlive, keepAlive},
-		{far, time.Time{}, now.Add(MaxSleep)},
-		{time.Time{}, far, now.Add(MaxSleep)},
+		{keepAlive, near, time.Time{}, near, near.Add(-StartupLead)},
+		{near, keepAlive, time.Time{}, near, near.Add(-StartupLead)},
+		{keepAlive, time.Time{}, near, near, near.Add(-StartupLead)},
+		{keepAlive, time.Time{}, time.Time{}, keepAlive, keepAlive.Add(-StartupLead)},
+		{time.Time{}, time.Time{}, keepAlive, keepAlive, keepAlive.Add(-StartupLead)},
+		{far, time.Time{}, time.Time{}, far, now.Add(MaxSleep)},
+		{time.Time{}, far, time.Time{}, far, now.Add(MaxSleep)},
 	} {
 		f := idle()
-		f.NextKeepAlive, f.NextWebhook = tc.k, tc.w
+		f.NextKeepAlive, f.NextWebhook, f.NextAlert = tc.k, tc.w, tc.a
 
 		v := Judge(f, after)
-		if !v.Stop || !v.Wake.Equal(tc.want) {
-			t.Errorf("keep-alive %v, webhook %v: %+v, want a stop woken at %v", tc.k, tc.w, v, tc.want)
+		if !v.Stop || !v.Due.Equal(tc.due) || !v.Wake.Equal(tc.wake) {
+			t.Errorf("keep-alive %v, webhook %v, alert %v: %+v, want a stop due %v woken at %v", tc.k, tc.w, tc.a,
+				v, tc.due, tc.wake)
 		}
 	}
 }
@@ -141,5 +145,24 @@ func TestEveryReasonIsSaidOnceSorted(t *testing.T) {
 	v = Judge(f, after)
 	if want := []Reason{ReasonRequest, ReasonRollout, ReasonSession}; !slices.Equal(v.Reasons, want) {
 		t.Errorf("a session, a request and a rollout: %v, want %v", v.Reasons, want)
+	}
+}
+
+// A CONTROLLER RUNS MINAWAKE BEFORE ITS HOST MAY STOP, however short its window: its reconciler's
+// second sweep, the one that reclaims, comes ten minutes after its first.
+func TestAControllerRunsMinAwakeBeforeItsHostMayStop(t *testing.T) {
+	t.Parallel()
+
+	f := idle()
+	f.StartedAt = now.Add(-MinAwake + time.Second)
+
+	if v := Judge(f, 5*time.Minute); v.Stop || !slices.Equal(v.Reasons, []Reason{ReasonStarted}) {
+		t.Errorf("a 5m window, started under MinAwake ago: %+v, want the host up, started recently", v)
+	}
+
+	f.StartedAt = now.Add(-MinAwake)
+
+	if v := Judge(f, 5*time.Minute); !v.Stop {
+		t.Errorf("a 5m window, started MinAwake ago: %+v, want a stop", v)
 	}
 }

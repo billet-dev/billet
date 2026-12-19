@@ -10,12 +10,16 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/idlestop"
-	"github.com/billet-dev/billet/internal/nodeplane"
 	"github.com/billet-dev/billet/internal/upgradeclaim"
 )
 
 // idleEvery is how often the idle stop judges its deployment.
 const idleEvery = 30 * time.Second
+
+// idleObserveWithin bounds one observation: one that took longer is unread, since a request
+// that opened a session after its ledger read could have ended and aged out of the window
+// before its clock was read.
+const idleObserveWithin = 30 * time.Second
 
 // edgeActivity is the served edge's activity, for the idle stop: its requests in flight and
 // when its last one ended.
@@ -46,9 +50,10 @@ type idleLedger interface {
 	IdleLedger(ctx context.Context) (alloc.IdleLedger, error)
 }
 
-// idlePlane is the plane's word on a node: whether it holds it now, at which registration.
+// idlePlane is the plane's word on a node: the registration it holds it at, and whether it has
+// heard from it within its contact window.
 type idlePlane interface {
-	WorkspaceTargetOf(name string) (nodeplane.WorkspaceTarget, bool)
+	InContact(name string) (int64, bool)
 }
 
 // idleJudge judges, on the controller alone, whether its browser deployment's host may stop
@@ -74,6 +79,7 @@ type idleJudge struct {
 // never before a slow read.
 func (j *idleJudge) facts(ctx context.Context) idlestop.Facts {
 	f := idlestop.Facts{StartedAt: j.started}
+	began := j.now()
 
 	l, err := j.ledger.IdleLedger(ctx)
 	if err != nil {
@@ -82,19 +88,21 @@ func (j *idleJudge) facts(ctx context.Context) idlestop.Facts {
 		f.Ledger, f.Node = true, true
 		f.OpenSessions, f.OpenComputes, f.OpenLeases = l.OpenSessions, l.OpenComputes, l.OpenLeases
 		f.Unsettled, f.RolloutOpen = l.Unsettled, l.RolloutOpen
-		f.Operator = l.BarrierOpen || l.Cordoned != 0
-		f.NextKeepAlive, f.NextWebhook = l.NextKeepAlive, l.NextWebhook
+		f.Operator = l.BarrierOpen || l.Cordoned != 0 || !l.AdmissionOpen
+		f.NextKeepAlive, f.NextWebhook, f.NextAlert = l.NextKeepAlive, l.NextWebhook, l.NextAlert
 		f.Nodes = len(l.Nodes)
 
 		if len(l.Nodes) == 1 {
 			n := l.Nodes[0]
 
 			// THE ONE NODE IS THIS HOST'S ONLY AS BOTH THE LEDGER AND THE PLANE HOLD IT, at one
-			// registration, and only as a lambda-microvm node: a node the plane has forgotten,
-			// or holds at another registration, is not the one the ledger describes.
-			target, held := j.plane.WorkspaceTargetOf(n.Name)
-			f.LiveNode = n.Live && held && target.LedgerEpoch == n.Epoch &&
-				n.Provider == string(config.ProviderLambdaMicroVM)
+			// registration, the plane having heard from it within its contact window, and only
+			// as a lambda-microvm node that said under that registration it runs nothing: a node
+			// the plane has forgotten, or holds at another registration, or that still runs an
+			// instance (the ledger's or not), is not idle.
+			epoch, inContact := j.plane.InContact(n.Name)
+			f.LiveNode = n.Live && inContact && epoch == n.Epoch &&
+				n.Provider == string(config.ProviderLambdaMicroVM) && n.Inventory && n.Running == 0
 
 			// A CLAIM IS NONE ONLY AS THE HOST'S PRESENT REGISTRATION REPORTED IT, and decoded:
 			// none reported, an earlier registration's, or one that does not decode is not none.
@@ -111,6 +119,15 @@ func (j *idleJudge) facts(ctx context.Context) idlestop.Facts {
 
 	f.Now = j.now()
 
+	// AN OBSERVATION THAT TOOK TOO LONG IS UNREAD: its ledger and its edge may describe
+	// moments a request could have opened and closed a session between.
+	if f.Now.Sub(began) > idleObserveWithin {
+		j.log.Warn("the idle stop's observation took too long to judge; the host stays up",
+			"took", f.Now.Sub(began))
+
+		f.Ledger = false
+	}
+
 	return f
 }
 
@@ -118,14 +135,16 @@ func (j *idleJudge) facts(ctx context.Context) idlestop.Facts {
 func (j *idleJudge) judge(ctx context.Context) idlestop.Verdict {
 	v := idlestop.Judge(j.facts(ctx), j.after)
 
-	if !j.judged || v.Stop != j.last.Stop || !slices.Equal(v.Reasons, j.last.Reasons) || !v.Wake.Equal(j.last.Wake) {
+	// SAID WHEN IT CHANGES: its stop, its reasons or its due work, never the daily cap on its
+	// wake, which moves with the clock.
+	if !j.judged || v.Stop != j.last.Stop || !slices.Equal(v.Reasons, j.last.Reasons) || !v.Due.Equal(j.last.Due) {
 		reasons := make([]string, 0, len(v.Reasons))
 		for _, r := range v.Reasons {
 			reasons = append(reasons, string(r))
 		}
 
 		if v.Stop {
-			j.log.Info("the deployment is idle; its host may stop", "wake", v.Wake)
+			j.log.Info("the deployment is idle; its host may stop", "due", v.Due, "wake", v.Wake)
 		} else {
 			j.log.Info("the deployment is not idle; its host stays up", "reasons", reasons)
 		}

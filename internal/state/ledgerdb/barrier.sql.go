@@ -377,6 +377,25 @@ func (q *Queries) ReadNodeFence(ctx context.Context, name string) (ReadNodeFence
 	return i, err
 }
 
+const readNodeInventoryReport = `-- name: ReadNodeInventoryReport :one
+SELECT node_epoch, running FROM node_inventory WHERE node = $1
+`
+
+type ReadNodeInventoryReportRow struct {
+	NodeEpoch int64
+	Running   int64
+}
+
+// What one host's node last reported it runs, and under which registration (#2256): the idle
+// stop holds its host up while the node says it runs anything, or has said nothing under the
+// registration in force. sql.ErrNoRows is a host whose node never reported.
+func (q *Queries) ReadNodeInventoryReport(ctx context.Context, node string) (ReadNodeInventoryReportRow, error) {
+	row := q.db.QueryRowContext(ctx, readNodeInventoryReport, node)
+	var i ReadNodeInventoryReportRow
+	err := row.Scan(&i.NodeEpoch, &i.Running)
+	return i, err
+}
+
 const recordBarrierRun = `-- name: RecordBarrierRun :exec
 INSERT INTO compute_barrier_nodes
      (node, barrier_id, node_epoch, dispatch_generation, empty_since, observed_at)

@@ -20,6 +20,16 @@ import (
 // stays up.
 const MinWakeLead = 10 * time.Minute
 
+// StartupLead is how long before its due work a stopped host is woken: a start to its node
+// registered took 37 to 40 s (measured 2026-12-19), and work that comes due before the node can
+// take it is skipped and moved on, so the host is up well before.
+const StartupLead = 5 * time.Minute
+
+// MinAwake is the least a controller runs before its host may stop, whatever its window: the
+// workspace controller's first sweep runs before the node registers, and its next, ten minutes
+// on, is the one that reclaims what a failed build left (#2256).
+const MinAwake = 15 * time.Minute
+
 // MaxSleep is the longest a stopped host sleeps with nothing due: what the plane does on its
 // own clock and owes no one a time for (retention, the removal of a failed context's object, a
 // golden's reclaimed image) runs at least this often.
@@ -46,8 +56,8 @@ const (
 	// ReasonGolden is a golden the reconciler still owes something: building, publishing,
 	// retired or being removed.
 	ReasonGolden Reason = "golden"
-	// ReasonOperator is an operator's drain waiting on the compute barrier, or a host an
-	// operator cordoned.
+	// ReasonOperator is an operator's drain (admission sealed, or the compute barrier asked),
+	// or a host an operator cordoned.
 	ReasonOperator Reason = "operator"
 	// ReasonRollout is an open rollout.
 	ReasonRollout Reason = "rollout"
@@ -72,9 +82,9 @@ type Facts struct {
 	OpenSessions, OpenComputes, OpenLeases, Unsettled int
 	// RolloutOpen says a rollout is open, Operator that an operator's drain or cordon is.
 	RolloutOpen, Operator bool
-	// NextKeepAlive and NextWebhook are the earliest due keep-alive slot and owed webhook
-	// retry, each zero when there is none.
-	NextKeepAlive, NextWebhook time.Time
+	// NextKeepAlive, NextWebhook and NextAlert are the earliest due keep-alive slot, owed
+	// webhook retry and owed alert notice, each zero when there is none.
+	NextKeepAlive, NextWebhook, NextAlert time.Time
 
 	// Edge is false when the edge's activity could not be read.
 	Edge bool
@@ -86,9 +96,10 @@ type Facts struct {
 	// Node is false when the node's facts could not be read.
 	Node bool
 	// Nodes counts the hosts registered and not decommissioned. LiveNode says the one is a
-	// lambda-microvm node in contact by both the ledger and the plane, at the registration the
-	// ledger holds; NodeClaimNone says its last reported upgrade claim, of that registration, is
-	// none.
+	// lambda-microvm node in contact by both the ledger and the plane, the plane having heard
+	// from it within its own contact window, at the registration the ledger holds, and that it
+	// reported under that registration running nothing; NodeClaimNone says its last reported
+	// upgrade claim, of that registration, is none.
 	Nodes         int
 	LiveNode      bool
 	NodeClaimNone bool
@@ -100,7 +111,9 @@ type Verdict struct {
 	Stop bool
 	// Reasons are why it may not, sorted, each once; empty when Stop.
 	Reasons []Reason
-	// Wake is when the host must be woken: the earliest due work, and never later than
+	// Due is the earliest due work, zero for none.
+	Due time.Time
+	// Wake is when the host must be woken: StartupLead before Due, and never later than
 	// MaxSleep from now.
 	Wake time.Time
 }
@@ -119,7 +132,7 @@ func Judge(f Facts, after time.Duration) Verdict {
 		add(ReasonUnread)
 	}
 
-	if f.StartedAt.IsZero() || f.Now.Sub(f.StartedAt) < after {
+	if f.StartedAt.IsZero() || f.Now.Sub(f.StartedAt) < max(after, MinAwake) {
 		add(ReasonStarted)
 	}
 
@@ -135,7 +148,7 @@ func Judge(f Facts, after time.Duration) Verdict {
 		add(ReasonNode)
 	}
 
-	var wake time.Time
+	var due, wake time.Time
 
 	if !f.Ledger {
 		add(ReasonUnread)
@@ -164,9 +177,12 @@ func Judge(f Facts, after time.Duration) Verdict {
 			add(ReasonOperator)
 		}
 
-		wake = earliest(f.NextKeepAlive, f.NextWebhook)
-		if !wake.IsZero() && wake.Sub(f.Now) < MinWakeLead {
-			add(ReasonDueSoon)
+		due = earliest(earliest(f.NextKeepAlive, f.NextWebhook), f.NextAlert)
+		if !due.IsZero() {
+			wake = due.Add(-StartupLead)
+			if wake.Sub(f.Now) < MinWakeLead {
+				add(ReasonDueSoon)
+			}
 		}
 
 		if !f.Now.IsZero() {
@@ -177,10 +193,10 @@ func Judge(f Facts, after time.Duration) Verdict {
 	if len(reasons) != 0 {
 		slices.Sort(reasons)
 
-		return Verdict{Reasons: reasons, Wake: wake}
+		return Verdict{Reasons: reasons, Due: due, Wake: wake}
 	}
 
-	return Verdict{Stop: true, Wake: wake}
+	return Verdict{Stop: true, Due: due, Wake: wake}
 }
 
 // earliest is the earlier of two times, a zero one being none.

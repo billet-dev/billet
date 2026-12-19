@@ -110,3 +110,28 @@ func TestTheNewestEndIsKept(t *testing.T) {
 		t.Errorf("after an end at %v and an earlier one recorded after it, the last reads %v", later, last)
 	}
 }
+
+// A PREVIEW'S HEALTH ROUTE IS THE PREVIEW'S, and counted: only the control plane's own health
+// check is left out.
+func TestAPreviewsHealthRouteIsCounted(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	srv := &Server{opts: Options{Now: func() time.Time { return at }, Previews: &PreviewOptions{Domain: "previews.test"}}}
+	h := srv.counted(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+
+	own := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://billet.test/healthz", http.NoBody)
+	h.ServeHTTP(httptest.NewRecorder(), own)
+
+	if _, last := srv.Activity(); !last.IsZero() {
+		t.Fatalf("the control plane's health check was counted, last %v", last)
+	}
+
+	preview := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://p-1.previews.test/healthz",
+		http.NoBody)
+	h.ServeHTTP(httptest.NewRecorder(), preview)
+
+	if _, last := srv.Activity(); !last.Equal(at) {
+		t.Errorf("a preview's /healthz was not counted: last %v", last)
+	}
+}

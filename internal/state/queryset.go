@@ -305,6 +305,8 @@ type ReadOps interface {
 	ReadRolloutInState(ctx context.Context, state string) (ledgerdb.Rollout, error)
 	ReadEarliestBrowserKeepAlive(ctx context.Context) (ledgerdb.ReadEarliestBrowserKeepAliveRow, error)
 	ReadEarliestOwedWebhookDelivery(ctx context.Context) (ledgerdb.ReadEarliestOwedWebhookDeliveryRow, error)
+	ReadEarliestPendingAlertNotice(ctx context.Context) (ledgerdb.ReadEarliestPendingAlertNoticeRow, error)
+	ReadNodeInventoryReport(ctx context.Context, node string) (ledgerdb.ReadNodeInventoryReportRow, error)
 	ReadRolloutNodeProgress(ctx context.Context, arg ledgerdb.ReadRolloutNodeProgressParams) (ledgerdb.ReadRolloutNodeProgressRow, error)
 	TotalUsage(ctx context.Context) (ledgerdb.TotalUsageRow, error)
 	UsageByNode(ctx context.Context) ([]ledgerdb.UsageByNodeRow, error)

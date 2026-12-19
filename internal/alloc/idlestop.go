@@ -25,9 +25,13 @@ type IdleLedger struct {
 	// out of placement.
 	RolloutOpen, BarrierOpen bool
 	Cordoned                 int
-	// NextKeepAlive and NextWebhook are the earliest keep-alive slot not paused and the
-	// earliest attempt of a webhook delivery still owed, zero for none.
-	NextKeepAlive, NextWebhook time.Time
+	// AdmissionOpen says admission is open: a sealed one is an operator's drain, with or
+	// without its wait.
+	AdmissionOpen bool
+	// NextKeepAlive, NextWebhook and NextAlert are the earliest keep-alive slot not paused, and
+	// the earliest attempt of a webhook delivery and of an alert notice still owed, zero for
+	// none.
+	NextKeepAlive, NextWebhook, NextAlert time.Time
 	// Nodes are the hosts registered and not decommissioned.
 	Nodes []IdleNode
 }
@@ -44,6 +48,11 @@ type IdleNode struct {
 	// not the host's now.
 	Claim   string
 	Current bool
+	// Inventory says the host's node reported what it runs under its present registration, and
+	// Running how many instances it said; a node that runs anything, the ledger's or not, is
+	// not idle.
+	Inventory bool
+	Running   int
 }
 
 // ErrIdleUnreadable is a time the ledger holds that is no time: a due slot or delivery written
@@ -115,6 +124,22 @@ func (a *Allocator) IdleLedger(ctx context.Context) (IdleLedger, error) {
 			return fmt.Errorf("the earliest webhook delivery: %w", err)
 		}
 
+		alert, err := q.ReadEarliestPendingAlertNotice(ctx)
+		if err != nil {
+			return fmt.Errorf("alloc: read the earliest alert notice: %w", err)
+		}
+
+		if out.NextAlert, err = earliestAt(alert.Notices, alert.NextAt); err != nil {
+			return fmt.Errorf("the earliest alert notice: %w", err)
+		}
+
+		admission, err := q.ReadAdmission(ctx)
+		if err != nil {
+			return fmt.Errorf("alloc: read admission: %w", err)
+		}
+
+		out.AdmissionOpen = admission.Mode == "open"
+
 		cordoned, err := q.ListCordonedNodes(ctx)
 		if err != nil {
 			return fmt.Errorf("alloc: list cordoned nodes: %w", err)
@@ -140,10 +165,20 @@ func (a *Allocator) IdleLedger(ctx context.Context) (IdleLedger, error) {
 				return fmt.Errorf("alloc: read node %s's upgrade claim: %w", n.Name, err)
 			}
 
-			out.Nodes = append(out.Nodes, IdleNode{
+			node := IdleNode{
 				Name: n.Name, Provider: n.Provider, Live: n.Live == 1, Epoch: claim.Epoch,
 				Claim: claim.UpgradeClaim, Current: claim.UpgradeClaimEpoch == claim.Epoch,
-			})
+			}
+
+			switch inv, err := q.ReadNodeInventoryReport(ctx, n.Name); {
+			case errors.Is(err, sql.ErrNoRows):
+			case err != nil:
+				return fmt.Errorf("alloc: read node %s's inventory: %w", n.Name, err)
+			default:
+				node.Inventory, node.Running = inv.NodeEpoch == claim.Epoch, int(inv.Running)
+			}
+
+			out.Nodes = append(out.Nodes, node)
 		}
 
 		for idx := range cordoned {
@@ -165,8 +200,9 @@ func earliestAt(count int64, raw string) (time.Time, error) {
 		return time.Time{}, nil
 	}
 
+	// A ZERO TIME IS NONE TO EVERY READER, so one written is as unreadable as one written empty.
 	at, err := time.Parse(timestampFormat, raw)
-	if err != nil {
+	if err != nil || at.IsZero() {
 		return time.Time{}, fmt.Errorf("%w: %d rows, the earliest %q", ErrIdleUnreadable, count, raw)
 	}
 

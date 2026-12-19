@@ -2,6 +2,7 @@ package edge
 
 import (
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -23,7 +24,9 @@ type activity struct {
 // counted wraps next so every request but the health route is counted while it runs.
 func (s *Server) counted(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
+		// THE CONTROL PLANE'S HEALTH ROUTE ALONE: a request to it on a preview's host is the
+		// preview's, and counted.
+		if r.Method == http.MethodGet && r.URL.Path == "/healthz" && !s.forPreview(r) {
 			next.ServeHTTP(w, r)
 
 			return
@@ -56,4 +59,24 @@ func (s *Server) Activity() (int, time.Time) {
 	defer s.activity.mu.Unlock()
 
 	return s.activity.inFlight, s.activity.last
+}
+
+// forPreview answers whether r is for a preview, by its host or its connection's SNI, as
+// routePreview decides.
+func (s *Server) forPreview(r *http.Request) bool {
+	if !s.previewsOn() {
+		return false
+	}
+
+	if s.underPreviewDomain(hostOf(r)) {
+		return true
+	}
+
+	if r.TLS == nil {
+		return false
+	}
+
+	sni := strings.ToLower(strings.TrimSuffix(r.TLS.ServerName, "."))
+
+	return sni != "" && s.underPreviewDomain(sni)
 }

@@ -28,13 +28,14 @@ func TestTheIdleStopReadsWhatIsUnderWayAndWhatIsDue(t *testing.T) {
 	}
 
 	if quiet.OpenSessions != 0 || quiet.OpenComputes != 0 || quiet.OpenLeases != 0 || quiet.Unsettled != 0 ||
-		quiet.RolloutOpen || quiet.BarrierOpen || quiet.Cordoned != 0 ||
-		!quiet.NextKeepAlive.IsZero() || !quiet.NextWebhook.IsZero() {
+		quiet.RolloutOpen || quiet.BarrierOpen || quiet.Cordoned != 0 || !quiet.AdmissionOpen ||
+		!quiet.NextKeepAlive.IsZero() || !quiet.NextWebhook.IsZero() || !quiet.NextAlert.IsZero() {
 		t.Fatalf("a quiet deployment reads %+v", quiet)
 	}
 
 	if len(quiet.Nodes) != 1 || quiet.Nodes[0].Name != wsHost || !quiet.Nodes[0].Live || quiet.Nodes[0].Current ||
-		quiet.Nodes[0].Epoch != f.epoch || quiet.Nodes[0].Provider != string(config.ProviderFirecracker) {
+		quiet.Nodes[0].Epoch != f.epoch || quiet.Nodes[0].Provider != string(config.ProviderFirecracker) ||
+		quiet.Nodes[0].Inventory {
 		t.Fatalf("its node reads %+v, want %s live, no claim of its present registration", quiet.Nodes, wsHost)
 	}
 
@@ -273,5 +274,79 @@ func TestADueTimeWrittenEmptyIsUnreadable(t *testing.T) {
 
 	if _, err := f.a.IdleLedger(t.Context()); !errors.Is(err, ErrIdleUnreadable) {
 		t.Errorf("a keep-alive due at an empty time: %v, want %v", err, ErrIdleUnreadable)
+	}
+
+	if err := f.a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE browser_keepalive_schedules SET next_at = $1`,
+			ts(time.Time{}))
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.a.IdleLedger(t.Context()); !errors.Is(err, ErrIdleUnreadable) {
+		t.Errorf("a keep-alive due at the zero time: %v, want %v", err, ErrIdleUnreadable)
+	}
+}
+
+// A NODE'S INVENTORY, AN OWED ALERT AND A SEALED ADMISSION ARE READ (#2256): an inventory
+// reported under the node's present registration is its own, its running count kept; one of an
+// earlier registration is not; an alert notice owed later is the earliest owed; and a sealed
+// admission is not open.
+func TestTheIdleStopReadsInventoryAlertsAndAdmission(t *testing.T) {
+	t.Parallel()
+
+	f := newKeepAliveFixture(t)
+	owed := f.clock.Now().Add(2 * time.Hour)
+
+	if err := f.a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(t.Context(), `INSERT INTO node_inventory (node, node_epoch, received_at, running)
+			VALUES ($1, $2, '', 2)`, wsHost, f.epoch); err != nil {
+			return err
+		}
+
+		_, err := tx.ExecContext(t.Context(), `INSERT INTO alert_outbox (id, rule_name, destination, lease_id,
+			alert_condition, payload, state, next_at, created_at) VALUES ('n1', 'r', 'd', 'l', 'failed', '{}',
+			'pending', $1, '')`, ts(owed))
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := f.a.IdleLedger(t.Context())
+	if err != nil {
+		t.Fatalf("IdleLedger: %v", err)
+	}
+
+	if len(l.Nodes) != 1 || !l.Nodes[0].Inventory || l.Nodes[0].Running != 2 {
+		t.Errorf("a node reporting two instances reads %+v, want its inventory, two running", l.Nodes)
+	}
+
+	if !l.NextAlert.Equal(owed) {
+		t.Errorf("an alert owed at %v reads %v", owed, l.NextAlert)
+	}
+
+	if err := f.a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(t.Context(), `UPDATE nodes SET epoch = epoch + 1 WHERE name = $1`, wsHost); err != nil {
+			return err
+		}
+
+		_, err := tx.ExecContext(t.Context(), `UPDATE admission SET mode = 'sealed' WHERE id = 1`)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err = f.a.IdleLedger(t.Context())
+	if err != nil {
+		t.Fatalf("IdleLedger: %v", err)
+	}
+
+	if len(l.Nodes) != 1 || l.Nodes[0].Inventory || l.AdmissionOpen {
+		t.Errorf("after a re-registration and a seal: %+v, admission open %t; want no inventory of the "+
+			"present registration and admission not open", l.Nodes, l.AdmissionOpen)
 	}
 }

@@ -12,7 +12,6 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/idlestop"
-	"github.com/billet-dev/billet/internal/nodeplane"
 )
 
 type fakeIdleLedger struct {
@@ -29,13 +28,17 @@ type fakeActivity struct {
 
 func (f fakeActivity) Activity() (int, time.Time) { return f.n, f.last }
 
-// fakePlane holds the nodes it is given, each at its registration's epoch.
+// fakePlane holds the nodes it is given in contact, each at its registration's epoch; a
+// negative epoch is a node held and out of contact.
 type fakePlane map[string]int64
 
-func (f fakePlane) WorkspaceTargetOf(name string) (nodeplane.WorkspaceTarget, bool) {
+func (f fakePlane) InContact(name string) (int64, bool) {
 	epoch, ok := f[name]
+	if epoch < 0 {
+		return -epoch, false
+	}
 
-	return nodeplane.WorkspaceTarget{Node: name, LedgerEpoch: epoch}, ok
+	return epoch, ok
 }
 
 var idleNow = time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
@@ -53,7 +56,8 @@ func idleJudgeOver(ledger *fakeIdleLedger, log *bytes.Buffer) *idleJudge {
 
 func quietLedger(claim string, current bool) *fakeIdleLedger {
 	return &fakeIdleLedger{l: alloc.IdleLedger{Nodes: []alloc.IdleNode{{Name: "host", Live: true, Claim: claim,
-		Current: current, Epoch: 3, Provider: string(config.ProviderLambdaMicroVM)}}}}
+		Current: current, Epoch: 3, Provider: string(config.ProviderLambdaMicroVM), Inventory: true}},
+		AdmissionOpen: true}}
 }
 
 // THE ONE NODE IS THIS HOST'S ONLY AS THE LEDGER AND THE PLANE BOTH HOLD IT, at one registration,
@@ -69,6 +73,9 @@ func TestTheOneNodeIsThisHostsOnlyAsLedgerAndPlaneHoldIt(t *testing.T) {
 		"at another registration":      func(j *idleJudge, _ *fakeIdleLedger) { j.plane = fakePlane{"host": 4} },
 		"of another provider":          func(_ *idleJudge, l *fakeIdleLedger) { l.l.Nodes[0].Provider = "firecracker" },
 		"out of contact by the ledger": func(_ *idleJudge, l *fakeIdleLedger) { l.l.Nodes[0].Live = false },
+		"out of contact by the plane":  func(j *idleJudge, _ *fakeIdleLedger) { j.plane = fakePlane{"host": -3} },
+		"with no inventory reported":   func(_ *idleJudge, l *fakeIdleLedger) { l.l.Nodes[0].Inventory = false },
+		"running an instance":          func(_ *idleJudge, l *fakeIdleLedger) { l.l.Nodes[0].Running = 1 },
 	} {
 		ledger := quietLedger(`{"state":"none"}`, true)
 		j := idleJudgeOver(ledger, &log)
@@ -90,10 +97,11 @@ func TestAnOperatorALeaseAndAGoldenReachTheJudge(t *testing.T) {
 		change func(*alloc.IdleLedger)
 		want   idlestop.Reason
 	}{
-		"a barrier": {func(l *alloc.IdleLedger) { l.BarrierOpen = true }, idlestop.ReasonOperator},
-		"a cordon":  {func(l *alloc.IdleLedger) { l.Cordoned = 1 }, idlestop.ReasonOperator},
-		"a lease":   {func(l *alloc.IdleLedger) { l.OpenLeases = 1 }, idlestop.ReasonLease},
-		"a golden":  {func(l *alloc.IdleLedger) { l.Unsettled = 1 }, idlestop.ReasonGolden},
+		"a barrier":        {func(l *alloc.IdleLedger) { l.BarrierOpen = true }, idlestop.ReasonOperator},
+		"admission sealed": {func(l *alloc.IdleLedger) { l.AdmissionOpen = false }, idlestop.ReasonOperator},
+		"a cordon":         {func(l *alloc.IdleLedger) { l.Cordoned = 1 }, idlestop.ReasonOperator},
+		"a lease":          {func(l *alloc.IdleLedger) { l.OpenLeases = 1 }, idlestop.ReasonLease},
+		"a golden":         {func(l *alloc.IdleLedger) { l.Unsettled = 1 }, idlestop.ReasonGolden},
 	} {
 		ledger := quietLedger(`{"state":"none"}`, true)
 		tc.change(&ledger.l)
@@ -104,20 +112,28 @@ func TestAnOperatorALeaseAndAGoldenReachTheJudge(t *testing.T) {
 	}
 }
 
-// THE CLOCK IS READ AFTER THE LEDGER: a ledger read that takes the window's last minutes leaves
-// the verdict counted from when it ended, never from before it began.
+// THE CLOCK IS READ AFTER THE LEDGER: a ledger read that takes seconds leaves the verdict counted
+// from when it ended, never from before it began, and one past idleObserveWithin is unread.
 func TestTheClockIsReadAfterTheLedger(t *testing.T) {
 	t.Parallel()
 
 	var log bytes.Buffer
 
 	clock := idleNow
-	slow := &slowLedger{l: quietLedger(`{"state":"none"}`, true).l, during: func() { clock = clock.Add(time.Hour) }}
+	slow := &slowLedger{l: quietLedger(`{"state":"none"}`, true).l, during: func() { clock = clock.Add(10 * time.Second) }}
 	j := idleJudgeOver(&fakeIdleLedger{}, &log)
 	j.ledger, j.now = slow, func() time.Time { return clock }
 
-	if v := j.judge(t.Context()); !v.Stop || !v.Wake.Equal(idleNow.Add(time.Hour).Add(idlestop.MaxSleep)) {
-		t.Errorf("after an hour's ledger read: %+v, want a stop woken %s after the read ended", v, idlestop.MaxSleep)
+	if v := j.judge(t.Context()); !v.Stop || !v.Wake.Equal(idleNow.Add(10*time.Second).Add(idlestop.MaxSleep)) {
+		t.Errorf("after a 10s ledger read: %+v, want a stop woken %s after the read ended", v, idlestop.MaxSleep)
+	}
+
+	// A READ PAST THE BOUND IS UNREAD.
+	clock = idleNow
+	slow.during = func() { clock = clock.Add(idleObserveWithin + time.Second) }
+
+	if v := j.judge(t.Context()); v.Stop || v.Reasons[0] != idlestop.ReasonUnread {
+		t.Errorf("after a read past the bound: %+v, want the host up, unread", v)
 	}
 }
 
@@ -194,12 +210,14 @@ func TestTheLedgersFactsReachTheJudgeWhole(t *testing.T) {
 	due := quietLedger(`{"state":"none"}`, true)
 	due.l.NextWebhook = idleNow.Add(2 * time.Hour)
 
-	if v := idleJudgeOver(due, &log).judge(t.Context()); !v.Stop || !v.Wake.Equal(due.l.NextWebhook) {
-		t.Errorf("a webhook owed in two hours: %+v, want a stop woken then", v)
+	if v := idleJudgeOver(due, &log).judge(t.Context()); !v.Stop || !v.Due.Equal(due.l.NextWebhook) ||
+		!v.Wake.Equal(due.l.NextWebhook.Add(-idlestop.StartupLead)) {
+		t.Errorf("a webhook owed in two hours: %+v, want a stop due then, woken its lead before", v)
 	}
 }
 
-// THE VERDICT IS SAID WHEN IT CHANGES, and not again while it stands.
+// THE VERDICT IS SAID WHEN IT CHANGES, and not again while it stands, though its daily cap on
+// the wake moves with the clock every judgement.
 func TestTheVerdictIsSaidWhenItChanges(t *testing.T) {
 	t.Parallel()
 
@@ -207,6 +225,13 @@ func TestTheVerdictIsSaidWhenItChanges(t *testing.T) {
 
 	ledger := quietLedger(`{"state":"none"}`, true)
 	j := idleJudgeOver(ledger, &log)
+
+	clock := idleNow
+	j.now = func() time.Time {
+		clock = clock.Add(time.Second)
+
+		return clock
+	}
 
 	j.judge(t.Context())
 	j.judge(t.Context())
@@ -218,7 +243,7 @@ func TestTheVerdictIsSaidWhenItChanges(t *testing.T) {
 	ledger.l.OpenSessions = 0
 	j.judge(t.Context())
 
-	ledger.l.NextWebhook = idleNow.Add(2 * time.Hour)
+	ledger.l.NextWebhook = idleNow.Add(3 * time.Hour)
 	j.judge(t.Context())
 	j.judge(t.Context())
 
