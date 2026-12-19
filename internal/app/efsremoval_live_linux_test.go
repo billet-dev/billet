@@ -20,6 +20,7 @@ import (
 	"github.com/billet-dev/billet/internal/awsefs"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/efshome"
+	"github.com/billet-dev/billet/internal/homeempty"
 	noderuntime "github.com/billet-dev/billet/internal/node"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/nodeplane"
@@ -37,6 +38,11 @@ type emptyAttempt struct {
 	// real and realFailed are what the real emptier itself answered, before the node's path checked it.
 	real       nodeapi.HomeEmptiedAnswer
 	realFailed string
+	// mounted and walked are what the real mount and walk under it (homeempty.EmptyNFS) answered, which the real
+	// emptier's answer is read from.
+	mounted    bool
+	walked     homeempty.Result
+	walkFailed string
 	answer     nodeapi.HomeEmptiedAnswer
 	failed     string
 }
@@ -45,12 +51,28 @@ type emptyAttempt struct {
 // made, and keeping every emptying the plane carried, each recorded whole by its own invocation: the proof that the
 // removal went through the real emptying, not around it, and only once the access point carried its removal's tag.
 type observedEmptier struct {
-	real noderuntime.HomeEmptier
+	real *efsHomes
 	efs  *awsefs.Client
+	// one holds one emptying through the real emptier at a time, its mount observed alone.
+	one sync.Mutex
 
 	mu       sync.Mutex
 	allow    string
 	attempts []emptyAttempt
+}
+
+// emptyThrough is the real emptier's Empty with its mount and walk carried by nfs, one emptying at a time, so each
+// observes its own.
+func (o *observedEmptier) emptyThrough(nfs func(walk, hard context.Context, dir string, port int, uid int64,
+) (homeempty.Result, error), ctx context.Context, home agentauth.EFSHome, notAfter time.Time,
+) (nodeapi.HomeEmptiedAnswer, error) {
+	o.one.Lock()
+	defer o.one.Unlock()
+
+	o.real.emptyNFS = nfs
+	defer func() { o.real.emptyNFS = homeempty.EmptyNFS }()
+
+	return o.real.Empty(ctx, home, notAfter)
 }
 
 // permit names the one access point this run may empty.
@@ -106,7 +128,18 @@ func (v invocation) Empty(ctx context.Context, home agentauth.EFSHome, notAfter 
 	v.at.tag, v.at.tagged = ap.Tags[efshome.TagRemoval]
 	v.at.reached = true
 
-	answer, err := v.o.real.Empty(ctx, home, notAfter)
+	// THE MOUNT AND THE WALK, observed beneath the real emptier: none of it replaced.
+	answer, err := v.o.emptyThrough(func(walk, hard context.Context, dir string, port int, uid int64,
+	) (homeempty.Result, error) {
+		res, err := homeempty.EmptyNFS(walk, hard, dir, port, uid)
+
+		v.at.mounted, v.at.walked = true, res
+		if err != nil {
+			v.at.walkFailed = err.Error()
+		}
+
+		return res, err
+	}, ctx, home, notAfter)
 
 	v.at.real = answer
 	if err != nil {
@@ -121,9 +154,51 @@ func (v invocation) Empty(ctx context.Context, home agentauth.EFSHome, notAfter 
 type liveEmptyPlane struct {
 	socketPlane
 	emptier *observedEmptier
-	// inflight counts the emptyings still running, which the test joins before it reads them: the socket's server
-	// does not wait for its handlers, and an emptying waits for its walk past its own deadline.
-	inflight *sync.WaitGroup
+	// gate admits the emptyings the test joins before it reads them: the socket's server does not wait for its
+	// handlers, and an emptying waits for its walk past its own deadline.
+	gate *emptyGate
+}
+
+// emptyGate admits emptyings until it is closed, and is drained of those it admitted.
+type emptyGate struct {
+	mu      sync.Mutex
+	closed  bool
+	running sync.WaitGroup
+}
+
+// enter admits one emptying, false once the gate is closed.
+func (g *emptyGate) enter() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.closed {
+		return false
+	}
+
+	g.running.Add(1)
+
+	return true
+}
+
+// drain closes the gate and waits up to within for every emptying it admitted, false for one still running.
+func (g *emptyGate) drain(within time.Duration) bool {
+	g.mu.Lock()
+	g.closed = true
+	g.mu.Unlock()
+
+	done := make(chan struct{})
+
+	go func() {
+		g.running.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		return true
+	case <-time.After(within):
+		return false
+	}
 }
 
 func (p liveEmptyPlane) WorkspaceCommand(ctx context.Context, node string, kind nodeapi.CommandKind,
@@ -133,8 +208,11 @@ func (p liveEmptyPlane) WorkspaceCommand(ctx context.Context, node string, kind 
 		return p.socketPlane.WorkspaceCommand(ctx, node, kind, body, dispatch)
 	}
 
-	p.inflight.Add(1)
-	defer p.inflight.Done()
+	if !p.gate.enter() {
+		return nodeapi.CommandResult{Error: "the live test admits no emptying after its removal returned"},
+			dispatch.Incarnation, nil
+	}
+	defer p.gate.running.Done()
 
 	// THIS EMPTYING'S OWN RECORD, finished with what the node's path answered the plane, its refusals and its
 	// check of the answer included.
@@ -154,6 +232,36 @@ func (p liveEmptyPlane) WorkspaceCommand(ctx context.Context, node string, kind 
 	p.emptier.record(at)
 
 	return res, dispatch.Incarnation, nil
+}
+
+// createdIDs is the homes' EFS with every access point a create answered caught as it answered, so a create the
+// homes then failed on is still known by its id.
+type createdIDs struct {
+	efsAPI
+
+	mu   sync.Mutex
+	made []string
+}
+
+func (c *createdIDs) CreateAccessPoint(ctx context.Context, spec efshome.Spec, clientToken string,
+	tags map[string]string,
+) (efshome.AccessPoint, error) {
+	ap, err := c.efsAPI.CreateAccessPoint(ctx, spec, clientToken, tags)
+	if ap.ID != "" {
+		c.mu.Lock()
+		c.made = append(c.made, ap.ID)
+		c.mu.Unlock()
+	}
+
+	return ap, err
+}
+
+// ids is every access point a create answered.
+func (c *createdIDs) ids() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return append([]string(nil), c.made...)
 }
 
 // liveOwner is an owner of this run's own: the test's organisation and a random user, so that no other run's home,
@@ -277,10 +385,10 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	observed := &observedEmptier{real: node, efs: client}
 
 	discard := slog.New(slog.DiscardHandler)
-	var inflight sync.WaitGroup
+	gate := &emptyGate{}
 
 	server := &operatorServer{jobs: unanswering{}, plane: liveEmptyPlane{socketPlane: socketPlane{wire},
-		emptier: observed, inflight: &inflight}, log: discard, book: newAttachSessions(unanswering{}, discard), clock: time.Now,
+		emptier: observed, gate: gate}, log: discard, book: newAttachSessions(unanswering{}, discard), clock: time.Now,
 		homes: &operatorHomes{ledger: a, fileSystem: fsID, place: config.EFSHomesPlace(region, fsID)}}
 
 	ln, err := listenOperator(t.Context(), cfg)
@@ -303,29 +411,38 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		<-done
 	}()
 
-	// REGISTERED BEFORE THE CREATE, so a create whose answer was lost is still found: by its id where the create
-	// answered, else by its client token, which is this run's alone (a deployment minted for it and a random owner).
-	var made string
-
-	t.Cleanup(func() { removeLiveAccessPoints(t, client, fsID, deployment, owner, made) })
-
 	// THE CREATE AND THE REMOVAL END BEFORE THE TEST BINARY'S DEADLINE, whose panic would skip every cleanup, with
 	// room left for the emptyings to be joined and the cleanup's minute; and within eight minutes however long the
-	// binary allows.
+	// binary allows. A deadline that leaves less than three minutes for them is refused before anything is made.
 	runEnd := time.Now().Add(8 * time.Minute)
 	if dl, ok := t.Deadline(); ok && dl.Add(-3*time.Minute).Before(runEnd) {
 		runEnd = dl.Add(-3 * time.Minute)
 	}
 
+	if time.Until(runEnd) < 3*time.Minute {
+		t.Fatalf("this test needs -test.timeout of at least 6m: its create and removal end 3m before the binary's "+
+			"deadline, so its cleanup always runs, and have %s", time.Until(runEnd).Round(time.Second))
+	}
+
 	runCtx, cancelRun := context.WithDeadline(t.Context(), runEnd)
 	defer cancelRun()
+
+	// REGISTERED BEFORE THE CREATE, so a create is always found: by the id EFS answered it with, caught as it
+	// answered whatever the homes then made of it, else by its client token, which is this run's alone (a
+	// deployment minted for it and a random owner). Once the removal is proved, the access point found again is a
+	// failure of the test, never only a leftover.
+	created := &createdIDs{efsAPI: homes.efs}
+	homes.efs = created
+
+	var proved bool
+
+	t.Cleanup(func() { removeLiveAccessPoints(t, client, fsID, deployment, owner, created.ids(), proved) })
 
 	ap, _, err := homes.Ensure(runCtx, owner)
 	if err != nil {
 		t.Fatalf("make the owner's home: %v", err)
 	}
 
-	made = ap.ID
 	observed.permit(ap.ID)
 	t.Logf("the owner's home is access point %s", ap.ID)
 
@@ -333,17 +450,10 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 	got, err := RemoveHomeRemoval(runCtx, cfg, a, db, owner.Org, owner.User, "operator live", "")
 
-	joined := make(chan struct{})
-
-	go func() {
-		inflight.Wait()
-		close(joined)
-	}()
-
-	select {
-	case <-joined:
-	case <-time.After(time.Minute):
-		t.Errorf("an emptying was still running a minute after the removal returned")
+	// NO EMPTYING ADMITTED AFTER THIS, and every one admitted joined before any is read; one still running fails
+	// the test here, its record never taken for whole.
+	if !gate.drain(time.Minute) {
+		t.Fatalf("an emptying was still running a minute after the removal returned (%+v, %v)", got, err)
 	}
 
 	attempts := observed.seen()
@@ -385,25 +495,29 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	}
 
 	if last := attempts[len(attempts)-1]; last.failed != "" || last.realFailed != "" ||
-		last.real.Outcome != nodeapi.HomeEmptyDone || last.answer != last.real {
-		t.Fatalf("the last emptying: %+v; want the real emptier's %s, answered as it was", last,
-			nodeapi.HomeEmptyDone)
+		last.real.Outcome != nodeapi.HomeEmptyDone || last.answer != last.real || !last.mounted ||
+		last.walkFailed != "" || last.walked != (homeempty.Result{Outcome: homeempty.Emptied}) {
+		t.Fatalf("the last emptying: %+v; want the home mounted and walked emptied, removing nothing, and the real "+
+			"emptier's %s answered as it was", last, nodeapi.HomeEmptyDone)
 	}
 
 	// GONE BY EFS'S OWN WORD, by id: a 404 naming AccessPointNotFound, as the removal itself decides it.
 	if _, err := client.DescribeAccessPoint(t.Context(), ap.ID); !notFound(err) {
 		t.Fatalf("the access point %s after the removal: %v; want it not found", ap.ID, err)
 	}
+
+	proved = true
 }
 
-// removeLiveAccessPoints deletes this run's access points, made, or where its create's answer was lost every access
-// point on fileSystem whose client token is deployment's and owner's, found again every cycle of the cleanup's minute
-// (a create that went on after the test gave up shows up late), and fails the test naming every one it cannot prove
-// gone, and the create's outcome where it never could be read. An access point is given up only on EFS's 404 twice,
-// a cycle apart, since a new one can answer 404 before it is visible; a read that could not tell is asked again; and
-// each call has a bound of its own, so one slow answer leaves the others their turn.
+// removeLiveAccessPoints deletes this run's access points: every one a create answered (made), and every access point
+// on fileSystem whose client token is deployment's and owner's, found again every cycle of the cleanup's minute where
+// no create answered (one that went on after the test gave up shows up late); and fails the test naming every one it
+// cannot prove gone, and the create's outcome where it never could be read. Where the removal was proved, one found
+// again fails the test before it is deleted. An access point is given up only on EFS's 404 twice, a cycle apart,
+// since a new one can answer 404 before it is visible; a read that could not tell is asked again; and each call has a
+// bound of its own, so one slow answer leaves the others their turn.
 func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem, deployment string,
-	owner agentauth.Owner, made string,
+	owner agentauth.Owner, made []string, proved bool,
 ) {
 	t.Helper()
 
@@ -423,16 +537,17 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem, dep
 	}
 
 	pending := map[string]*obligation{}
-	if made != "" {
-		pending[made] = &obligation{}
+	for _, id := range made {
+		pending[id] = &obligation{}
 	}
 
-	listed := made != ""
+	answered := len(made) > 0
+	listed := answered
 
 	var listErr error
 
 	for {
-		if made == "" {
+		if !answered {
 			var aps []efshome.AccessPoint
 
 			listErr = call(func(c context.Context) error {
@@ -474,6 +589,10 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem, dep
 			case err == nil:
 				ob.absent = 0
 
+				if proved {
+					t.Errorf("access point %s is there after its removal was proved gone; deleting it", id)
+				}
+
 				if derr := call(func(c context.Context) error { return client.DeleteAccessPoint(c, id) }); derr != nil &&
 					!notFound(derr) {
 					err = derr
@@ -487,7 +606,7 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem, dep
 
 		// DONE only once every known one is gone and, where the create never answered, the file system was listed;
 		// one listing is no proof a late create made nothing, so that case asks until the minute ends.
-		if len(pending) == 0 && listed && made != "" {
+		if len(pending) == 0 && listed && answered {
 			return
 		}
 
@@ -498,7 +617,7 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem, dep
 					ob.last)
 			}
 
-			if made == "" {
+			if !answered {
 				t.Logf("this run's create never answered; access points on %s whose client token is deployment %s's "+
 					"for owner %d/%d were looked for until the cleanup's minute ended (listed: %v, last listing: %v)",
 					fileSystem, deployment, owner.Org, owner.User, listed, listErr)
