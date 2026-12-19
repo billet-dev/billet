@@ -69,9 +69,9 @@ func TestATestSchemaIsTheTestsOwn(t *testing.T) {
 	}
 }
 
-// schemaBound bounds each statement that makes or drops a test's schema (#1101): far past what one
-// takes on a loaded runner, and well inside the package's -timeout, so a stalled server fails the
-// test that met it, naming the statement.
+// schemaBound bounds the making of a test's schema, both its statements together, and its drop
+// (#1101): far past what they take on a loaded runner, and well inside the package's -timeout, so
+// a stalled server fails the test that met it, naming the statement.
 const schemaBound = 2 * time.Minute
 
 // requirePostgres returns a DSN pointing at a schema of this test's own, or
@@ -146,7 +146,7 @@ func requirePostgresSchema(t *testing.T, suffix string) DSN {
 		`CREATE SCHEMA ` + quoted,
 	} {
 		if _, err := admin.ExecContext(ctx, stmt); err != nil {
-			t.Fatalf("prepare the test schema: %v", err)
+			t.Fatalf("prepare the test schema: %s: %v", stmt, err)
 		}
 	}
 
