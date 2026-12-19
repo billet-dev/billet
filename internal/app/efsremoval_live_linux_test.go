@@ -489,6 +489,13 @@ func manifestLine(p, kind string, perm uint32, extra string) string {
 	return fmt.Sprintf("%s %s %04o %q", p, kind, perm, extra)
 }
 
+// manifestLink is a link's entry: its target's SHA-256, so a target is compared exactly and never printed.
+func manifestLink(p string, perm uint32, target string) string {
+	sum := sha256.Sum256([]byte(target))
+
+	return manifestLine(p, "l", perm, fmt.Sprintf("sha256:%x", sum))
+}
+
 // manifestFile is a file's entry: its length and its contents' SHA-256, so what a home holds is compared exactly
 // and never printed, since a home a test did not fill may hold an owner's credential.
 func manifestFile(p string, perm uint32, body []byte) string {
@@ -506,7 +513,7 @@ var liveTree = []string{
 	manifestLine(".claude/projects", "d", 0o700, ""),
 	manifestFile(".claude/projects/session.jsonl", 0o600, []byte(liveContent)),
 	manifestFile(".claude/settings.json", 0o600, []byte(liveContent)),
-	manifestLine("link", "l", 0o777, "/etc/passwd"),
+	manifestLink("link", 0o777, "/etc/passwd"),
 	manifestLine("locked", "d", 0o500, ""),
 	manifestFile("locked/secret", 0o600, []byte(liveContent)),
 	manifestFile("notes.txt", 0o600, []byte(liveContent)),
@@ -644,7 +651,7 @@ func listLiveHome(root int) (liveListing, error) {
 					return err
 				}
 
-				out = append(out, manifestLine(p, "l", perm, string(buf[:k])))
+				out = append(out, manifestLink(p, perm, string(buf[:k])))
 
 				continue
 			case unix.S_IFREG:
@@ -1154,7 +1161,7 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatalf("the held owner's removal answered %v; want it refused for their workspace", err)
 	}
 
-	if _, open, err := a.OpenHomeRemoval(t.Context(), held.Org, held.User); err != nil || open {
+	if _, open, err := a.OpenHomeRemoval(runCtx, held.Org, held.User); err != nil || open {
 		t.Fatalf("a refused removal left an open record: %v, %v", open, err)
 	}
 
@@ -1230,7 +1237,7 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		time.Since(began).Round(time.Millisecond), len(attempts))
 
 	// THE LEDGER'S OWN WORD, read back: done, for this owner, bound to this access point, by the run that did it.
-	recorded, found, err := a.HomeRemoval(t.Context(), got.ID)
+	recorded, found, err := a.HomeRemoval(runCtx, got.ID)
 	if err != nil || !found || !recorded.Removed || recorded.Open || recorded.Abandoned ||
 		recorded.Org != owner.Org || recorded.User != owner.User || recorded.Target != ap.ID ||
 		recorded.Run != got.Run {
@@ -1294,14 +1301,17 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		freshUID int64
 	)
 
-	for deadline := time.Now().Add(time.Minute); ; {
-		fresh, freshUID, err = homes.Ensure(runCtx, owner)
-		if err == nil || time.Now().After(deadline) || runCtx.Err() != nil {
+	freshCtx, cancelFresh := context.WithTimeout(runCtx, time.Minute)
+	defer cancelFresh()
+
+	for {
+		fresh, freshUID, err = homes.Ensure(freshCtx, owner)
+		if err == nil || freshCtx.Err() != nil {
 			break
 		}
 
 		select {
-		case <-runCtx.Done():
+		case <-freshCtx.Done():
 		case <-time.After(5 * time.Second):
 		}
 	}
