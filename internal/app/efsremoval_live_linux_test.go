@@ -41,11 +41,11 @@ type emptyAttempt struct {
 // made, and recording every attempt whole: the proof that the removal went through the real emptying, not around
 // it, and only once the access point carried its removal's tag.
 type observedEmptier struct {
-	real  noderuntime.HomeEmptier
-	efs   *awsefs.Client
-	allow string
+	real noderuntime.HomeEmptier
+	efs  *awsefs.Client
 
 	mu       sync.Mutex
+	allow    string
 	attempts []emptyAttempt
 }
 
@@ -53,11 +53,15 @@ func (o *observedEmptier) Empty(ctx context.Context, home agentauth.EFSHome, not
 ) (nodeapi.HomeEmptiedAnswer, error) {
 	at := emptyAttempt{target: home.AccessPoint}
 
+	o.mu.Lock()
+	allow := o.allow
+	o.mu.Unlock()
+
 	answer, err := func() (nodeapi.HomeEmptiedAnswer, error) {
-		// ONLY THIS RUN'S OWN HOME is ever emptied, whatever the plane names.
-		if home.AccessPoint != o.allow {
-			return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("the live test empties %s alone, and was asked %s",
-				o.allow, home.AccessPoint)
+		// ONLY THIS RUN'S OWN HOME is ever emptied, whatever the plane names, and none before it is made.
+		if allow == "" || home.AccessPoint != allow {
+			return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("the live test empties %q alone, and was asked %s",
+				allow, home.AccessPoint)
 		}
 
 		// THE TAG BY EFS'S OWN WORD, read independently of the removal that wrote it.
@@ -81,6 +85,14 @@ func (o *observedEmptier) Empty(ctx context.Context, home agentauth.EFSHome, not
 	o.record(at)
 
 	return answer, err
+}
+
+// permit names the one access point this run may empty.
+func (o *observedEmptier) permit(accessPoint string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	o.allow = accessPoint
 }
 
 // record keeps one attempt.
@@ -221,22 +233,9 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 	client := awsefs.New(region, "", awscreds.Default(), nil)
 
-	// REGISTERED BEFORE THE CREATE, so a create whose answer was lost is still found: by its id where the create
-	// answered, else by its client token, which is this run's alone (a deployment minted for it and a random owner).
-	var made string
-
-	t.Cleanup(func() { removeLiveAccessPoints(t, client, fsID, deployment, owner, made) })
-
-	ap, _, err := homes.Ensure(t.Context(), owner)
-	if err != nil {
-		t.Fatalf("make the owner's home: %v", err)
-	}
-
-	made = ap.ID
-	t.Logf("the owner's home is access point %s", ap.ID)
-
 	// THE NODE THE RELAY CHOOSES, at the emptying's wire, its probe of this file system recorded reached; the
-	// scripted wire's own emptying fails, so only the node's real one can answer.
+	// scripted wire's own emptying fails, so only the node's real one can answer. It and the operator socket are
+	// made before the create, so once the access point exists only the path under test can fail.
 	if _, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{Name: ctlNode,
 		Provider: config.ProviderFirecracker, VCPU: 16, Memory: 64 * config.GiB, WireMin: nodeapi.MinVersion,
 		WireMax: nodeapi.VersionHomeEmpty, WireVersion: nodeapi.VersionHomeEmpty, RunsWorkspaces: true,
@@ -261,7 +260,7 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	node := newEFSHomes(config.NodeEFSHomesConfig{Region: region, FileSystemID: fsID})
 	node.emptyDir = t.TempDir()
 
-	observed := &observedEmptier{real: node, efs: client, allow: ap.ID}
+	observed := &observedEmptier{real: node, efs: client}
 
 	discard := slog.New(slog.DiscardHandler)
 	server := &operatorServer{jobs: unanswering{}, plane: liveEmptyPlane{socketPlane: socketPlane{wire},
@@ -287,6 +286,21 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		cancel()
 		<-done
 	}()
+
+	// REGISTERED BEFORE THE CREATE, so a create whose answer was lost is still found: by its id where the create
+	// answered, else by its client token, which is this run's alone (a deployment minted for it and a random owner).
+	var made string
+
+	t.Cleanup(func() { removeLiveAccessPoints(t, client, fsID, deployment, owner, made) })
+
+	ap, _, err := homes.Ensure(t.Context(), owner)
+	if err != nil {
+		t.Fatalf("make the owner's home: %v", err)
+	}
+
+	made = ap.ID
+	observed.permit(ap.ID)
+	t.Logf("the owner's home is access point %s", ap.ID)
 
 	began := time.Now()
 
