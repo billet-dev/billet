@@ -2,6 +2,7 @@ package browsergateway
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -40,6 +41,28 @@ type controlRig struct {
 	probe     error
 	probed    []string
 	probeLeft time.Duration
+	// logs is what the rig's gateway logged.
+	logs syncLog
+}
+
+// syncLog is a log a server writes from its own goroutines and a test reads.
+type syncLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *syncLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.buf.Write(p)
+}
+
+func (l *syncLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.buf.String()
 }
 
 func (r *controlRig) setRefusals(f func(ctx context.Context, public []netip.Addr) []Refusal) {
@@ -89,7 +112,7 @@ func newControlRigAs(t *testing.T, admit func(int) bool, asRoot bool) *controlRi
 	}
 
 	r := &controlRig{reg: NewRegistry(), path: path, identity: sha256.Sum256([]byte("the gateway's key"))}
-	s := &ControlServer{Registry: r.reg, Identity: r.identity, Admit: admit, Log: slog.New(slog.DiscardHandler),
+	s := &ControlServer{Registry: r.reg, Identity: r.identity, Admit: admit, Log: slog.New(slog.NewTextHandler(&r.logs, nil)),
 		Refusals: func(ctx context.Context, public []netip.Addr) []Refusal {
 			r.refusalsMu.Lock()
 			f := r.refusals
@@ -499,6 +522,49 @@ func TestAGatewaysRefusalReachesTheNodeAsItsKind(t *testing.T) {
 
 	if err := r.client.Register(t.Context(), held, nil); !errors.Is(err, ErrRegistrant) {
 		t.Errorf("a session another registrant holds: %v, want ErrRegistrant", err)
+	}
+}
+
+// A PROBE THE GATEWAY COULD NOT PRESENT REACHES THE NODE BY ITS KIND (#2113): the gateway answers
+// "probe_" and the kind, logs it, and the node says it as the same kind, never anything the edge wrote.
+func TestAProbeTheGatewayCouldNotPresentReachesTheNodeByItsKind(t *testing.T) {
+	t.Parallel()
+
+	for kind, failed := range map[string]error{
+		egressprobe.KindKept:       fmt.Errorf("%w: kept", egressprobe.ErrKept),
+		egressprobe.KindUnresolved: fmt.Errorf("%w: none", egressprobe.ErrUnresolved),
+		egressprobe.KindUnreached:  fmt.Errorf("%w: refused", egressprobe.ErrUnreached),
+		egressprobe.KindUnverified: egressprobe.ErrUnverified,
+		egressprobe.KindUnread:     egressprobe.ErrUnread,
+		egressprobe.KindAnswer:     fmt.Errorf("%w: it answered 500", egressprobe.ErrAnswer),
+		egressprobe.KindBound:      fmt.Errorf("egressprobe: bound: %w", context.DeadlineExceeded),
+		egressprobe.KindEnded:      fmt.Errorf("egressprobe: ended: %w", context.Canceled),
+	} {
+		r := newControlRig(t, ownAccount)
+
+		r.refusalsMu.Lock()
+		r.probe = failed
+		r.refusalsMu.Unlock()
+
+		got := r.ask(t, `{"op":"probe","url":"https://edge.example/x","probe":"p"}`+"\n")
+		if want := `{"error":"probe_` + kind + `"}` + "\n"; got != want {
+			t.Errorf("%s: the gateway answered %q, want %q", kind, got, want)
+		}
+
+		err := r.client.Probe(t.Context(), "https://edge.example/x", egressprobe.NewSecret("p"))
+		if egressprobe.Kind(err) != kind || errors.Is(err, egressprobe.ErrRefused) {
+			t.Errorf("%s: the node read %v (kind %q), want that kind", kind, err, egressprobe.Kind(err))
+		}
+
+		// A STOP IS SAID BY NO ORDER the gateway did not establish: it may have raced an answer.
+		if kind == egressprobe.KindEnded && (err == nil || strings.Contains(err.Error(), "before the edge answered")) {
+			t.Errorf("a probe the gateway ended reached the node as %v, which claims an order", err)
+		}
+
+		// SAID ON THE GATEWAY'S SIDE TOO, which saw it.
+		if logs := r.logs.String(); !strings.Contains(logs, "why=probe_"+kind) {
+			t.Errorf("%s: the gateway logged %q, want the kind", kind, logs)
+		}
 	}
 }
 

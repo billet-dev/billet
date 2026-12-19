@@ -113,6 +113,23 @@ const (
 	controlProbeMismatch = "probe_mismatch"
 )
 
+// probeFailures is each kind of a probe the gateway could not present, as its answer says it
+// (#2113): "probe_" and the kind egressprobe names it by, which the node says back as that kind.
+// A gateway older than these answers controlProbeFailed for all of them, which a node still reads.
+var probeFailures = map[string]error{
+	"probe_" + egressprobe.KindAnswer:     fmt.Errorf("%w: at the gateway, another status", egressprobe.ErrAnswer),
+	"probe_" + egressprobe.KindKept:       fmt.Errorf("%w: at the gateway", egressprobe.ErrKept),
+	"probe_" + egressprobe.KindUnresolved: fmt.Errorf("%w: at the gateway", egressprobe.ErrUnresolved),
+	"probe_" + egressprobe.KindUnreached:  fmt.Errorf("%w: at the gateway", egressprobe.ErrUnreached),
+	"probe_" + egressprobe.KindUnverified: fmt.Errorf("%w: at the gateway", egressprobe.ErrUnverified),
+	"probe_" + egressprobe.KindUnread:     fmt.Errorf("%w: at the gateway", egressprobe.ErrUnread),
+	"probe_" + egressprobe.KindBound: fmt.Errorf("egressprobe: the gateway's probe passed its bound: %w",
+		context.DeadlineExceeded),
+	// A PROBE THE GATEWAY ENDED (its stop), never said as a timeout.
+	"probe_" + egressprobe.KindEnded: fmt.Errorf("egressprobe: the gateway's probe ended before it was settled: %w",
+		context.Canceled),
+}
+
 // ErrControl is a request the gateway refused, or an answer the client could not read.
 var ErrControl = errors.New("browsergateway: the control channel refused")
 
@@ -273,7 +290,12 @@ func (s *ControlServer) respond(ctx context.Context, conn net.Conn, req controlR
 			// AN EDGE ITS FILE DOES NOT NAME is said apart, never as a failed probe.
 			ans = controlAnswer{Error: controlProbeEdge}
 		default:
+			// BY ITS KIND (#2113), which the refusal's log line below says too: a lasting
+			// misconfiguration is told from a passing fault, and nothing the edge wrote is said.
 			ans = controlAnswer{Error: controlProbeFailed}
+			if _, ok := probeFailures["probe_"+egressprobe.Kind(err)]; ok {
+				ans = controlAnswer{Error: "probe_" + egressprobe.Kind(err)}
+			}
 		}
 
 		cancel()
@@ -587,6 +609,10 @@ func controlAnswerErr(ans controlAnswer) (controlAnswer, error) {
 	case controlProbeEdge:
 		return ans, fmt.Errorf("%w: the gateway names another edge, or none (its edge_origin)", ErrControl)
 	default:
+		if err, ok := probeFailures[ans.Error]; ok {
+			return ans, err
+		}
+
 		return ans, fmt.Errorf("%w: an answer of no kind it speaks", ErrControl)
 	}
 }

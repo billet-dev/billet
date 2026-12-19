@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -327,6 +328,75 @@ func TestAProbeTheEdgeNeverAnsweredQuotesNothingOfIt(t *testing.T) {
 	}
 }
 
+// EVERY PROBE'S OUTCOME IS ONE CLOSED WORD (#2113): what the edge answered, an address its caller
+// keeps sessions from (its own error kept), a name that did not resolve, and a bound that passed,
+// each told from the others.
+func TestEveryProbesOutcomeIsOneClosedWord(t *testing.T) {
+	t.Parallel()
+
+	for status, want := range map[int]string{
+		http.StatusNoContent: "", http.StatusNotFound: KindRefused, http.StatusConflict: KindMismatch,
+		http.StatusInternalServerError: KindAnswer,
+	} {
+		probe, resolve, dial, roots, _ := newProbeOrigin(t, status).probeTo(t)
+
+		if got := Kind(Present(t.Context(), probe, resolve, admitAll, dial, roots)); got != want {
+			t.Errorf("an edge answering %d: kind %q, want %q", status, got, want)
+		}
+	}
+
+	probe, resolve, dial, roots, _ := newProbeOrigin(t, http.StatusNoContent).probeTo(t)
+
+	kept := errors.New("the caller's own reason")
+	if err := Present(t.Context(), probe, resolve, func(netip.Addr) error { return kept }, dial, roots); Kind(err) !=
+		KindKept || !errors.Is(err, kept) {
+		t.Errorf("an address the caller keeps sessions from: %v (kind %q), want kept with its reason", err, Kind(err))
+	}
+
+	unknown := func(context.Context, string, string) ([]netip.Addr, error) { return nil, errors.New("no such host") }
+	if err := Present(t.Context(), probe, unknown, admitAll, dial, roots); Kind(err) != KindUnresolved {
+		t.Errorf("a name that did not resolve: %v (kind %q), want unresolved", err, Kind(err))
+	}
+
+	sixOnly := func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("2001:db8::1")}, nil
+	}
+
+	if err := Present(t.Context(), probe, sixOnly, admitAll, dial, roots); Kind(err) != KindUnresolved {
+		t.Errorf("a name with no IPv4 address: %v (kind %q), want unresolved", err, Kind(err))
+	}
+
+	// A RESOLVER CUT SHORT BY ITS BOUND says the bound, and by its context's end otherwise says that,
+	// never a name that did not resolve, and never a stop as a timeout.
+	cut := func(ctx context.Context, _, _ string) ([]netip.Addr, error) { return nil, ctx.Err() }
+
+	past, cancelPast := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancelPast()
+
+	if err := Present(past, probe, cut, admitAll, dial, roots); Kind(err) != KindBound ||
+		!strings.Contains(err.Error(), "bound passed") {
+		t.Errorf("a resolver cut short by the bound: %v (kind %q), want bound, said so", err, Kind(err))
+	}
+
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	// ITS WORDS AGREE WITH ITS KIND: a stop is never said as a bound that passed.
+	if err := Present(ended, probe, cut, admitAll, dial, roots); Kind(err) != KindEnded ||
+		strings.Contains(err.Error(), "bound passed") {
+		t.Errorf("a resolver cut short by its context's end: %v (kind %q), want ended, never said a bound", err,
+			Kind(err))
+	}
+
+	if Kind(errors.New("a channel that failed")) != KindUnknown {
+		t.Error("an error of no kind was not said unknown")
+	}
+
+	if Kind(Present(t.Context(), Probe{URL: probe.URL}, resolve, admitAll, dial, roots)) != KindProbe {
+		t.Error("a probe with no secret was not said a probe that was no usable one")
+	}
+}
+
 // A PROBE IS BOUNDED BY ITS CONTEXT: an edge that never answers holds it no longer.
 func TestAProbeIsBoundedByItsContext(t *testing.T) {
 	t.Parallel()
@@ -390,11 +460,21 @@ func TestAnAnswerReadAsItsBoundEndsIsNone(t *testing.T) {
 
 		cancel()
 
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("round %d: an answer read as the probe's context ended: %v, want its end", round, err)
+		if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "bound passed") {
+			t.Fatalf("round %d: an answer read as the probe's context ended: %v, want its end, never said a bound",
+				round, err)
 		}
 	}
 }
+
+// cancelledWithin is a context cancelled, whose deadline (another's) has passed: a stop whose
+// answer is read past the deadline.
+type cancelledWithin struct {
+	context.Context
+	deadline context.Context
+}
+
+func (c cancelledWithin) Deadline() (time.Time, bool) { return c.deadline.Deadline() }
 
 // endOnAnswer ends its probe's context on its first read once the origin has begun its answer.
 type endOnAnswer struct {
@@ -442,11 +522,66 @@ func TestAnAnswerIsJudgedByItsBoundFirst(t *testing.T) {
 
 	now := time.Now()
 
-	ended, cancel := context.WithCancel(t.Context())
+	stoppedCtx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if err := judge(ended, now, http.StatusNoContent); !errors.Is(err, context.Canceled) {
-		t.Errorf("a 204 read once the probe's context ended: %v, want its end", err)
+	if err := judge(stoppedCtx, now, http.StatusNoContent); !errors.Is(err, context.Canceled) ||
+		strings.Contains(err.Error(), "bound passed") {
+		t.Errorf("a 204 read once the probe's context ended: %v, want its end, never said a bound", err)
+	}
+
+	// CANCELLED BEFORE ITS DEADLINE, its answer read past it: the stop, never the bound.
+	stopped, stop1 := context.WithDeadline(t.Context(), now.Add(-time.Second))
+	defer stop1()
+
+	cancelled, cancelIt := context.WithCancel(t.Context())
+	cancelIt()
+
+	if err := judge(cancelledWithin{cancelled, stopped}, now, http.StatusNoContent); Kind(err) != KindEnded {
+		t.Errorf("a probe cancelled before its deadline, read past it: %v (kind %q), want ended", err, Kind(err))
+	}
+
+	// A CANCELLATION WITH A CAUSE OF ITS OWN keeps its kind, its words and a cause of another kind;
+	// a cause that is itself one of the context's ends never says which end it was.
+	caused, stopWith := context.WithCancelCause(t.Context())
+	shutdown := errors.New("the gateway stops")
+	stopWith(shutdown)
+
+	if err := ended(caused, "as the edge answered"); Kind(err) != KindEnded || !errors.Is(err, shutdown) ||
+		strings.Contains(err.Error(), "bound passed") {
+		t.Errorf("a cancellation with a shutdown as its cause: %v (kind %q), want ended keeping it", err, Kind(err))
+	}
+
+	// A CAUSE THAT NAMES ONE OF A PROBE'S OWN KINDS never says that kind: the probe was stopped.
+	stoppedAsMismatch, stopAsMismatch := context.WithCancelCause(t.Context())
+	stopAsMismatch(fmt.Errorf("shutdown: %w", ErrMismatch))
+
+	if err := ended(stoppedAsMismatch, "as its edge's name resolved"); Kind(err) != KindEnded ||
+		errors.Is(err, ErrMismatch) {
+		t.Errorf("a cancellation whose cause names a mismatch: %v (kind %q), want ended", err, Kind(err))
+	}
+
+	stoppedAsDeadline, stopAsDeadline := context.WithCancelCause(t.Context())
+	stopAsDeadline(context.DeadlineExceeded)
+
+	if err := ended(stoppedAsDeadline, "as the edge answered"); Kind(err) != KindEnded ||
+		errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "bound passed") {
+		t.Errorf("a cancellation with a deadline as its cause: %v (kind %q), want ended", err, Kind(err))
+	}
+
+	// AND THE REVERSE: a deadline that passed, a cancellation as its cause, is the bound.
+	passedAsCancel, stopPassed := context.WithDeadlineCause(t.Context(), now.Add(-time.Second), context.Canceled)
+	defer stopPassed()
+
+	if err := ended(passedAsCancel, "as the edge answered"); Kind(err) != KindBound ||
+		errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "bound passed") {
+		t.Errorf("a deadline with a cancellation as its cause: %v (kind %q), want the bound", err, Kind(err))
+	}
+
+	// A REQUEST THE CANCELLATION CUT SHORT says the stop too, never the bound.
+	if err := unanswered(cancelled, errors.New("cut short")); Kind(err) != KindEnded ||
+		strings.Contains(err.Error(), "bound passed") {
+		t.Errorf("a request a cancellation cut short: %v (kind %q), want ended, never said a bound", err, Kind(err))
 	}
 
 	if err := judge(passedDeadline{t.Context()}, now, http.StatusNoContent); !errors.Is(err, context.DeadlineExceeded) {

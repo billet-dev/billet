@@ -157,7 +157,7 @@ func (p *Provider) probeEgress(ctx context.Context, spec provider.Spec) error {
 			"session", spec.Browser.SessionID, "took", took)
 	default:
 		p.cfg.Log.Warn("a browser session starts with its egress address unknown: its gateway could not present "+
-			"its probe", "session", spec.Browser.SessionID, "took", took, "error", err)
+			"its probe", "session", spec.Browser.SessionID, "took", took, "kind", egressprobe.Kind(err), "error", err)
 	}
 
 	if !spec.Browser.StrictEgress {
