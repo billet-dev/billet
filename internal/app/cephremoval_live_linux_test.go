@@ -46,8 +46,9 @@ func mountedAt(path string) (bool, error) {
 		return false, err
 	}
 
+	// SPLIT ON THE TABLE'S OWN SEPARATOR, an ASCII space, never on other whitespace a path may hold unescaped.
 	for line := range strings.SplitSeq(string(table), "\n") {
-		fields := strings.Fields(line)
+		fields := strings.Split(line, " ")
 		if len(fields) > 4 && unescapeMountField(fields[4]) == path {
 			return true, nil
 		}
@@ -153,8 +154,15 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 		defer cancel()
 
-		if o, err := exec.CommandContext(c, "fusermount", args...).CombinedOutput(); err != nil {
-			return fmt.Errorf("fusermount %v: %w: %s", args, err, strings.TrimSpace(string(o)))
+		var o bytes.Buffer
+
+		um := exec.CommandContext(c, "fusermount", args...)
+		um.Stdout, um.Stderr = &o, &o
+		// A DESCENDANT HOLDING ITS OUTPUT never keeps it past its bound.
+		um.WaitDelay = 5 * time.Second
+
+		if err := um.Run(); err != nil {
+			return fmt.Errorf("fusermount %v: %w: %s", args, err, strings.TrimSpace(o.String()))
 		}
 
 		return nil
@@ -277,6 +285,17 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 
 	select {
 	case err := <-session:
+		// CEPH-FUSE ENDED AS THE SESSION ANSWERED, before anything asked it to: its error and output are kept, since
+		// they may be why the work failed.
+		select {
+		case exitErr = <-exited:
+			waited = true
+
+			return errors.Join(err, fmt.Errorf("ceph-fuse ended under the session: %w: %s", exitErr,
+				strings.TrimSpace(out.String())), teardown(false))
+		default:
+		}
+
 		return errors.Join(err, teardown(true))
 	case exitErr = <-exited:
 		waited = true
@@ -385,7 +404,8 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCephFSHomes: %v", err)
 	}
-	defer homes.Close()
+	// CLOSED LAST, after the cleanup registered below: Close removes the pinned ceph.conf every command names.
+	t.Cleanup(homes.Close)
 
 	remover, ok := homes.homes.(homeRemoverClient)
 	if !ok {
@@ -505,8 +525,8 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatalf("the held owner's removal answered %v; want it refused for their workspace", err)
 	}
 
-	if _, open, err := a.OpenHomeRemoval(ctx, held.Org, held.User); err != nil || open {
-		t.Fatalf("a refused removal left an open record: %v, %v", open, err)
+	if records, err := a.HomeRemovals(ctx, held.Org, held.User, 1); err != nil || len(records) != 0 {
+		t.Fatalf("a refused removal recorded %+v, %v; want no removal recorded at all", records, err)
 	}
 
 	if got, err := remover.Incarnation(ctx, held); err != nil || got != filledAs[held] {
@@ -580,6 +600,7 @@ func TestAMountTableFieldIsDecodedAsTheKernelEscapesIt(t *testing.T) {
 		`/tmp/a\011b\012c`:          "/tmp/a\tb\nc",
 		`/tmp/a\134b`:               `/tmp/a\b`,
 		`/tmp/a\09`:                 `/tmp/a\09`,
+		"/tmp/a\u00a0b":             "/tmp/a\u00a0b",
 		`/tmp/a\`:                   `/tmp/a\`,
 	} {
 		if got := unescapeMountField(field); got != want {

@@ -1075,7 +1075,7 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 				var res homeempty.Result
 
 				attempt, cancelAttempt := context.WithTimeout(ctx, time.Minute)
-				err := throughLiveHome(attempt, homes, nodeCfg, t.TempDir(), h.owner, h.ap, h.uid, "c1ea",
+				err := throughLiveHome(attempt, homes, nodeCfg, t.TempDir(), h.owner, h.ap, h.uid, "c1eac1ea",
 					func(c context.Context, root int) error {
 						var err error
 						res, err = homeempty.Empty(c, root)
@@ -1134,7 +1134,7 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	rootOf := map[string]string{}
 
 	for _, h := range []filledHome{{owner, ap, uid}, {held, heldAP, heldUID}} {
-		before := listed(h.owner, h.ap, h.uid, "0e11")
+		before := listed(h.owner, h.ap, h.uid, "0e110e11")
 		if len(before.entries) != 0 {
 			t.Fatalf("home %s holds %v before this run wrote anything; nothing is written to it", h.ap.ID,
 				before.entries)
@@ -1143,12 +1143,12 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		rootOf[h.ap.ID] = before.root
 		leftFilled[h.ap.ID] = h
 
-		if err := throughLiveHome(runCtx, homes, nodeCfg, t.TempDir(), h.owner, h.ap, h.uid, "f111",
+		if err := throughLiveHome(runCtx, homes, nodeCfg, t.TempDir(), h.owner, h.ap, h.uid, "f111f111",
 			fillLiveHome); err != nil {
 			t.Fatalf("fill home %s: %v", h.ap.ID, err)
 		}
 
-		if got := listed(h.owner, h.ap, h.uid, "1157"); got.root != before.root || !slices.Equal(got.entries,
+		if got := listed(h.owner, h.ap, h.uid, "11571157"); got.root != before.root || !slices.Equal(got.entries,
 			liveTree) {
 			t.Fatalf("home %s holds %+v once filled; want its root %s and %v", h.ap.ID, got, before.root, liveTree)
 		}
@@ -1161,8 +1161,8 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatalf("the held owner's removal answered %v; want it refused for their workspace", err)
 	}
 
-	if _, open, err := a.OpenHomeRemoval(runCtx, held.Org, held.User); err != nil || open {
-		t.Fatalf("a refused removal left an open record: %v, %v", open, err)
+	if records, err := a.HomeRemovals(runCtx, held.Org, held.User, 1); err != nil || len(records) != 0 {
+		t.Fatalf("a refused removal recorded %+v, %v; want no removal recorded at all", records, err)
 	}
 
 	if described, err := created.DescribeAccessPoint(runCtx, heldAP.ID); err != nil {
@@ -1179,7 +1179,7 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatalf("a refused removal carried %d emptying(s) to a node: %+v", len(attempts), attempts)
 	}
 
-	if got := listed(held, heldAP, heldUID, "1158"); got.root != rootOf[heldAP.ID] || !slices.Equal(got.entries,
+	if got := listed(held, heldAP, heldUID, "11581158"); got.root != rootOf[heldAP.ID] || !slices.Equal(got.entries,
 		liveTree) {
 		t.Fatalf("the held owner's home holds %+v after the refused removal; want it intact, its root %s and %v", got,
 			rootOf[heldAP.ID], liveTree)
@@ -1193,12 +1193,12 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := throughLiveHome(runCtx, homes, nodeCfg, t.TempDir(), held, heldAP, heldUID, "e111",
+	if err := throughLiveHome(runCtx, homes, nodeCfg, t.TempDir(), held, heldAP, heldUID, "e111e111",
 		emptyLiveTree); err != nil {
 		t.Fatalf("empty the held owner's home: %v", err)
 	}
 
-	if got := listed(held, heldAP, heldUID, "1159"); len(got.entries) != 0 {
+	if got := listed(held, heldAP, heldUID, "11591159"); len(got.entries) != 0 {
 		t.Fatalf("the held owner's home holds %v once emptied; want nothing", got.entries)
 	}
 
@@ -1328,7 +1328,7 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	// A CLEANUP ROUTE until its listing proves the home empty.
 	leftFilled[fresh.ID] = filledHome{owner, fresh, freshUID}
 
-	if got := listed(owner, fresh, freshUID, "f2e5"); len(got.entries) != 0 {
+	if got := listed(owner, fresh, freshUID, "f2e5f2e5"); len(got.entries) != 0 {
 		t.Fatalf("the owner's home through a fresh access point %s holds %v after its removal; want nothing", fresh.ID,
 			got.entries)
 	}
