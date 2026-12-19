@@ -594,9 +594,9 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 	for i, at := range attempts {
 		if at.target != ap.ID || !at.reached || !at.tagged || at.tag != authority || at.answer.Removed != 0 ||
-			at.real.Removed != 0 {
-			t.Errorf("emptying %d: %+v; want it for %s, reaching the emptier tagged %s=%s, removing nothing", i, at,
-				ap.ID, efshome.TagRemoval, authority)
+			at.real.Removed != 0 || (at.mounted && (at.walkFailed != "" || at.walked.Removed != 0)) {
+			t.Errorf("emptying %d: %+v; want it for %s, reaching the emptier tagged %s=%s, any walk of it whole and "+
+				"removing nothing", i, at, ap.ID, efshome.TagRemoval, authority)
 		}
 	}
 
@@ -678,6 +678,7 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 		listErr   error
 		recovered []string
 		done      = map[string]bool{}
+		rejected  = map[string]bool{}
 	)
 
 	for {
@@ -696,14 +697,12 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 				// A LISTING DISCOVERS, and decides nothing of an id already known: it lags a deletion, so it neither
 				// resets an id's run of 404s by id nor brings back one already proved gone.
 				for _, ap := range aps {
-					if !slices.Contains(tokens, ap.ClientToken) || done[ap.ID] {
+					if !slices.Contains(tokens, ap.ClientToken) || done[ap.ID] || rejected[ap.ID] {
 						continue
 					}
 
-					if ob, known := pending[ap.ID]; known {
-						ob.seen = true
-					} else {
-						pending[ap.ID] = &obligation{seen: true}
+					if _, known := pending[ap.ID]; !known {
+						pending[ap.ID] = &obligation{}
 						recovered = append(recovered, ap.ID)
 					}
 				}
@@ -743,14 +742,17 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 				// ONLY THIS RUN'S, by EFS's own description of it: one described as another's is reported and left
 				// untouched; one whose description leaves out its file system or token is asked again.
 				switch {
-				case ap.FileSystemID == "" || ap.ClientToken == "":
-					ob.last = errors.New("described without its file system or client token")
-
-					continue
-				case ap.FileSystemID != fileSystem || !slices.Contains(tokens, ap.ClientToken):
-					t.Errorf("access point %s is described on %s with a client token not this run's; left untouched",
+				case (ap.FileSystemID != "" && ap.FileSystemID != fileSystem) ||
+					(ap.ClientToken != "" && !slices.Contains(tokens, ap.ClientToken)):
+					t.Errorf("access point %s is described on %q with a client token not this run's; left untouched",
 						id, ap.FileSystemID)
 					delete(pending, id)
+
+					rejected[id] = true
+
+					continue
+				case ap.FileSystemID == "" || ap.ClientToken == "":
+					ob.last = errors.New("described without its file system or client token")
 
 					continue
 				}
