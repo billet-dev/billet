@@ -27,19 +27,21 @@ import (
 	"github.com/billet-dev/billet/internal/state"
 )
 
-// emptyAttempt is one emptying the plane carried to the node: the access point it named, the removal tag EFS showed
-// on it just before, and what the node's path answered, its own words where it failed.
+// emptyAttempt is one emptying the plane carried to the node: the access point it named, whether the real emptier
+// was reached, the removal tag EFS showed on the access point just before, and what the node's path answered the
+// plane, its own words where it failed.
 type emptyAttempt struct {
-	target string
-	tag    string
-	tagged bool
-	answer nodeapi.HomeEmptiedAnswer
-	failed string
+	target  string
+	reached bool
+	tag     string
+	tagged  bool
+	answer  nodeapi.HomeEmptiedAnswer
+	failed  string
 }
 
 // observedEmptier is a node's own efsHomes as the live test's emptier, refusing any access point but the one the run
-// made, and recording every attempt whole: the proof that the removal went through the real emptying, not around
-// it, and only once the access point carried its removal's tag.
+// made, and keeping every emptying the plane carried, each recorded whole by its own invocation: the proof that the
+// removal went through the real emptying, not around it, and only once the access point carried its removal's tag.
 type observedEmptier struct {
 	real noderuntime.HomeEmptier
 	efs  *awsefs.Client
@@ -47,44 +49,6 @@ type observedEmptier struct {
 	mu       sync.Mutex
 	allow    string
 	attempts []emptyAttempt
-}
-
-func (o *observedEmptier) Empty(ctx context.Context, home agentauth.EFSHome, notAfter time.Time,
-) (nodeapi.HomeEmptiedAnswer, error) {
-	at := emptyAttempt{target: home.AccessPoint}
-
-	o.mu.Lock()
-	allow := o.allow
-	o.mu.Unlock()
-
-	answer, err := func() (nodeapi.HomeEmptiedAnswer, error) {
-		// ONLY THIS RUN'S OWN HOME is ever emptied, whatever the plane names, and none before it is made.
-		if allow == "" || home.AccessPoint != allow {
-			return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("the live test empties %q alone, and was asked %s",
-				allow, home.AccessPoint)
-		}
-
-		// THE TAG BY EFS'S OWN WORD, read independently of the removal that wrote it.
-		ap, err := o.efs.DescribeAccessPoint(ctx, home.AccessPoint)
-		if err != nil {
-			return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("describe %s before its emptying: %w", home.AccessPoint,
-				err)
-		}
-
-		at.tag, at.tagged = ap.Tags[efshome.TagRemoval]
-
-		return o.real.Empty(ctx, home, notAfter)
-	}()
-
-	at.answer = answer
-	if err != nil {
-		// THE NODE'S OWN WORDS, which the relay leaves to a node's log; no credential is in them.
-		at.failed = err.Error()
-	}
-
-	o.record(at)
-
-	return answer, err
 }
 
 // permit names the one access point this run may empty.
@@ -111,6 +75,38 @@ func (o *observedEmptier) seen() []emptyAttempt {
 	return append([]emptyAttempt(nil), o.attempts...)
 }
 
+// invocation is the emptier one emptying is carried through, which fills that emptying's record alone.
+type invocation struct {
+	o  *observedEmptier
+	at *emptyAttempt
+}
+
+func (v invocation) Empty(ctx context.Context, home agentauth.EFSHome, notAfter time.Time,
+) (nodeapi.HomeEmptiedAnswer, error) {
+	v.at.target = home.AccessPoint
+
+	v.o.mu.Lock()
+	allow := v.o.allow
+	v.o.mu.Unlock()
+
+	// ONLY THIS RUN'S OWN HOME is ever emptied, whatever the plane names, and none before it is made.
+	if allow == "" || home.AccessPoint != allow {
+		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("the live test empties %q alone, and was asked %s", allow,
+			home.AccessPoint)
+	}
+
+	// THE TAG BY EFS'S OWN WORD, read independently of the removal that wrote it.
+	ap, err := v.o.efs.DescribeAccessPoint(ctx, home.AccessPoint)
+	if err != nil {
+		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("describe %s before its emptying: %w", home.AccessPoint, err)
+	}
+
+	v.at.tag, v.at.tagged = ap.Tags[efshome.TagRemoval]
+	v.at.reached = true
+
+	return v.o.real.Empty(ctx, home, notAfter)
+}
+
 // liveEmptyPlane is the scripted wire as the operator socket's plane, its emptying carried out by the node's own path
 // on this host (node.EmptyHome, through the observed emptier). Every other command is the scripted wire's.
 type liveEmptyPlane struct {
@@ -125,19 +121,22 @@ func (p liveEmptyPlane) WorkspaceCommand(ctx context.Context, node string, kind 
 		return p.socketPlane.WorkspaceCommand(ctx, node, kind, body, dispatch)
 	}
 
-	// A NODE'S FAILURE IS ITS RESULT'S, as a real node answers one, never the dispatch's.
-	before := len(p.emptier.seen())
-	answer, err := noderuntime.EmptyHome(ctx, p.emptier, body)
+	// THIS EMPTYING'S OWN RECORD, finished with what the node's path answered the plane, its refusals and its
+	// check of the answer included.
+	var at emptyAttempt
 
+	answer, err := noderuntime.EmptyHome(ctx, invocation{o: p.emptier, at: &at}, body)
+
+	// A NODE'S FAILURE IS ITS RESULT'S, as a real node answers one, never the dispatch's.
 	res := nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{HomeEmptied: &answer}}
 	if err != nil {
 		res = nodeapi.CommandResult{Error: err.Error()}
-
-		// A REFUSAL THE NODE'S PATH MADE BEFORE ITS EMPTIER WAS ASKED, kept with its words.
-		if len(p.emptier.seen()) == before {
-			p.emptier.record(emptyAttempt{failed: err.Error()})
-		}
+		at.failed = err.Error()
+	} else {
+		at.answer = answer
 	}
+
+	p.emptier.record(at)
 
 	return res, dispatch.Incarnation, nil
 }
@@ -307,8 +306,8 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	got, err := RemoveHomeRemoval(t.Context(), cfg, a, db, owner.Org, owner.User, "operator live", "")
 	attempts := observed.seen()
 
-	if err != nil || got.ID == "" || !got.Removed || got.Open || got.Abandoned || got.Org != owner.Org ||
-		got.User != owner.User || got.Target != ap.ID {
+	if err != nil || got.ID == "" || got.Run == "" || !got.Removed || got.Open || got.Abandoned ||
+		got.Org != owner.Org || got.User != owner.User || got.Target != ap.ID {
 		t.Fatalf("RemoveHomeRemoval = %+v, %v; want the removal done, for owner %+v and access point %s (the "+
 			"emptyings: %+v)", got, err, owner, ap.ID, attempts)
 	}
@@ -319,29 +318,27 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	// THE LEDGER'S OWN WORD, read back: done, for this owner, bound to this access point, by the run that did it.
 	recorded, found, err := a.HomeRemoval(t.Context(), got.ID)
 	if err != nil || !found || !recorded.Removed || recorded.Open || recorded.Abandoned ||
-		recorded.Org != owner.Org || recorded.User != owner.User || recorded.Target != ap.ID || recorded.Run == "" {
+		recorded.Org != owner.Org || recorded.User != owner.User || recorded.Target != ap.ID ||
+		recorded.Run != got.Run {
 		t.Fatalf("the ledger's removal %s: %+v, found %v, %v; want it recorded removed, for owner %+v and access "+
-			"point %s, by a run", got.ID, recorded, found, err, owner, ap.ID)
+			"point %s, by the run the command returned (%s)", got.ID, recorded, found, err, owner, ap.ID, got.Run)
 	}
 
-	// EVERY EMPTYING, not only the last: each for this run's home, each once EFS showed its removal's authority on it
-	// (the removal's id and the run that claimed it), none removing anything, and one of them emptied.
+	// EVERY EMPTYING, not only the last: each reached the real emptier for this run's home once EFS showed its
+	// removal's authority on it (the removal's id and the run that claimed it), none removing anything; and the last,
+	// the answer the delete followed, emptied.
 	authority := recorded.ID + "." + recorded.Run
-	emptied := false
 
 	for i, at := range attempts {
-		if at.target != ap.ID || !at.tagged || at.tag != authority || at.answer.Removed != 0 {
-			t.Errorf("emptying %d: %+v; want it for %s, tagged %s=%s before it ran, removing nothing", i, at, ap.ID,
-				efshome.TagRemoval, authority)
-		}
-
-		if at.failed == "" && at.answer.Outcome == nodeapi.HomeEmptyDone {
-			emptied = true
+		if at.target != ap.ID || !at.reached || !at.tagged || at.tag != authority || at.answer.Removed != 0 {
+			t.Errorf("emptying %d: %+v; want it for %s, reaching the emptier tagged %s=%s, removing nothing", i, at,
+				ap.ID, efshome.TagRemoval, authority)
 		}
 	}
 
-	if !emptied {
-		t.Fatalf("no emptying answered %s: %+v", nodeapi.HomeEmptyDone, attempts)
+	if len(attempts) == 0 || attempts[len(attempts)-1].failed != "" ||
+		attempts[len(attempts)-1].answer.Outcome != nodeapi.HomeEmptyDone {
+		t.Fatalf("the last emptying did not answer %s: %+v", nodeapi.HomeEmptyDone, attempts)
 	}
 
 	// GONE BY EFS'S OWN WORD, by id.
@@ -351,8 +348,10 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 }
 
 // removeLiveAccessPoints deletes this run's access points, made, or where its create's answer was lost every access
-// point on fileSystem whose client token is deployment's and owner's, and fails the test naming any it cannot prove
-// gone. A read that could not tell is asked again within the cleanup's minute, never taken for gone.
+// point on fileSystem whose client token is deployment's and owner's, found again every cycle of the cleanup's minute
+// (a create that went on after the test gave up shows up late), and fails the test naming every one it cannot prove
+// gone, and the create's outcome where it never could be read. A read that could not tell is asked again, never taken
+// for gone.
 func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem, deployment string,
 	owner agentauth.Owner, made string,
 ) {
@@ -361,48 +360,70 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem, dep
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Minute)
 	defer cancel()
 
-	ids := []string{made}
-
-	if made == "" {
-		ids = nil
-
-		aps, err := client.AccessPoints(ctx, fileSystem)
-		if err != nil {
-			t.Errorf("LEFT?: this run's create did not answer and %s's access points could not be listed (%v); "+
-				"delete any whose client token is deployment %s's for owner %d/%d", fileSystem, err, deployment,
-				owner.Org, owner.User)
-
-			return
-		}
-
-		for _, ap := range aps {
-			if efshome.TokenOwnedBy(ap.ClientToken, deployment, fileSystem, owner) {
-				ids = append(ids, ap.ID)
-			}
-		}
+	pending := map[string]error{}
+	if made != "" {
+		pending[made] = nil
 	}
 
-	for _, id := range ids {
-		for {
+	listed := made != ""
+
+	var listErr error
+
+	for {
+		if made == "" {
+			aps, err := client.AccessPoints(ctx, fileSystem)
+			if err == nil {
+				listed = true
+
+				for _, ap := range aps {
+					if _, known := pending[ap.ID]; !known && efshome.TokenOwnedBy(ap.ClientToken, deployment,
+						fileSystem, owner) {
+						pending[ap.ID] = nil
+					}
+				}
+			}
+
+			listErr = err
+		}
+
+		for id := range pending {
 			_, err := client.DescribeAccessPoint(ctx, id)
 			if errors.Is(err, awsefs.ErrAccessPointNotFound) {
-				break
+				delete(pending, id)
+
+				continue
 			}
 
 			if err == nil {
 				if derr := client.DeleteAccessPoint(ctx, id); derr != nil &&
 					!errors.Is(derr, awsefs.ErrAccessPointNotFound) {
-					t.Logf("delete access point %s: %v", id, derr)
+					err = derr
 				}
 			}
 
-			select {
-			case <-ctx.Done():
-				t.Errorf("LEFT: access point %s could not be proved gone (last answer: %v); delete it by id", id, err)
+			pending[id] = err
+		}
 
-				return
-			case <-time.After(5 * time.Second):
+		// DONE only once every known one is gone and, where the create never answered, the file system was listed;
+		// one listing is no proof a late create made nothing, so that case asks until the minute ends.
+		if len(pending) == 0 && listed && made != "" {
+			return
+		}
+
+		select {
+		case <-ctx.Done():
+			for id, err := range pending {
+				t.Errorf("LEFT: access point %s could not be proved gone (last answer: %v); delete it by id", id, err)
 			}
+
+			if made == "" {
+				t.Logf("this run's create never answered; access points on %s whose client token is deployment %s's "+
+					"for owner %d/%d were looked for until the cleanup's minute ended (listed: %v, last listing: %v)",
+					fileSystem, deployment, owner.Org, owner.User, listed, listErr)
+			}
+
+			return
+		case <-time.After(5 * time.Second):
 		}
 	}
 }
