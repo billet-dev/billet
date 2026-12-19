@@ -314,6 +314,13 @@ type createdIDs struct {
 	tokens   []string
 	made     []string
 	rejected map[string]string
+	// attempts is every create asked, by its token, and the id that answered it, "" while none did.
+	attempts []createAttempt
+}
+
+// createAttempt is one create asked under token, and the access point id that answered it, "" while none did.
+type createAttempt struct {
+	token, id string
 }
 
 func (c *createdIDs) DescribeAccessPoint(ctx context.Context, id string) (efshome.AccessPoint, error) {
@@ -365,6 +372,9 @@ func (c *createdIDs) CreateAccessPoint(ctx context.Context, spec efshome.Spec, c
 	if !slices.Contains(c.tokens, clientToken) {
 		c.tokens = append(c.tokens, clientToken)
 	}
+
+	attempt := len(c.attempts)
+	c.attempts = append(c.attempts, createAttempt{token: clientToken})
 	c.mu.Unlock()
 
 	ap, err := c.efsAPI.CreateAccessPoint(ctx, spec, clientToken, tags)
@@ -378,6 +388,12 @@ func (c *createdIDs) CreateAccessPoint(ctx context.Context, spec efshome.Spec, c
 
 	c.learn(id)
 
+	if id != "" {
+		c.mu.Lock()
+		c.attempts[attempt].id = id
+		c.mu.Unlock()
+	}
+
 	return ap, err
 }
 
@@ -387,10 +403,39 @@ func (c *createdIDs) AccessPoints(ctx context.Context, fileSystem string) ([]efs
 	for _, ap := range aps {
 		if c.submitted(ap.ClientToken) {
 			c.learn(ap.ID)
+			c.resolve(ap.ClientToken, ap.ID)
 		}
 	}
 
 	return aps, err
+}
+
+// resolve answers every create under token that nothing answered yet with id, which a listing found carrying it.
+func (c *createdIDs) resolve(token, id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	for i := range c.attempts {
+		if c.attempts[i].token == token && c.attempts[i].id == "" {
+			c.attempts[i].id = id
+		}
+	}
+}
+
+// unresolved is the token of every create nothing answered with an id: one whose access point may exist unknown.
+func (c *createdIDs) unresolved() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	var out []string
+
+	for _, at := range c.attempts {
+		if at.id == "" && !slices.Contains(out, at.token) {
+			out = append(out, at.token)
+		}
+	}
+
+	return out
 }
 
 // learn keeps id, once.
@@ -423,11 +468,29 @@ func (c *createdIDs) ids() ([]string, []string) {
 	return append([]string(nil), c.made...), append([]string(nil), c.tokens...)
 }
 
-// liveTree is what the live tests fill an owner's home with, as the paths a listing of it answers, sorted:
-// directories, files, a link (never followed, its target the host's) and a directory its owner may not write, which
-// an emptying must make writable to empty. An emptying counts every one of them.
-var liveTree = []string{".claude", ".claude/projects", ".claude/projects/session.jsonl", ".claude/settings.json",
-	"link", "locked", "locked/secret", "notes.txt"}
+// liveContent is what each file of liveTree holds.
+const liveContent = "billet live test\n"
+
+// manifestLine is one entry of a listed home: its path, its type (d, f or l), its permission bits, and a file's
+// contents or a link's target.
+func manifestLine(p, kind string, perm uint32, extra string) string {
+	return fmt.Sprintf("%s %s %04o %q", p, kind, perm, extra)
+}
+
+// liveTree is the manifest of what the live tests fill an owner's home with, sorted: directories, files, a link
+// (never followed, its target the host's) and a directory its owner may not write, which an emptying must make
+// writable to empty. A home listed intact holds exactly it, every type, mode, content and target; an emptying counts
+// every entry of it.
+var liveTree = []string{
+	manifestLine(".claude", "d", 0o700, ""),
+	manifestLine(".claude/projects", "d", 0o700, ""),
+	manifestLine(".claude/projects/session.jsonl", "f", 0o600, liveContent),
+	manifestLine(".claude/settings.json", "f", 0o600, liveContent),
+	manifestLine("link", "l", 0o777, "/etc/passwd"),
+	manifestLine("locked", "d", 0o500, ""),
+	manifestLine("locked/secret", "f", 0o600, liveContent),
+	manifestLine("notes.txt", "f", 0o600, liveContent),
+}
 
 // fillLiveHome makes liveTree under the home's root, a descriptor, following no link.
 func fillLiveHome(_ context.Context, root int) error {
@@ -443,7 +506,7 @@ func fillLiveHome(_ context.Context, root int) error {
 			return fmt.Errorf("make %s: %w", f, err)
 		}
 
-		_, werr := unix.Write(fd, []byte("billet live test\n"))
+		_, werr := unix.Write(fd, []byte(liveContent))
 
 		if err := errors.Join(werr, unix.Close(fd)); err != nil {
 			return fmt.Errorf("write %s: %w", f, err)
@@ -462,7 +525,7 @@ func fillLiveHome(_ context.Context, root int) error {
 	return nil
 }
 
-// listLiveHome is every path under the home's root, a descriptor, sorted, following no link.
+// listLiveHome is the manifest of everything under the home's root, a descriptor, sorted, following no link.
 func listLiveHome(root int) ([]string, error) {
 	var out []string
 
@@ -484,14 +547,48 @@ func listLiveHome(root int) ([]string, error) {
 
 		for _, n := range names {
 			p := path.Join(prefix, n)
-			out = append(out, p)
 
 			var st unix.Stat_t
 			if err := unix.Fstatat(dir, n, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 				return err
 			}
 
-			if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+			perm := st.Mode & 0o7777
+
+			switch st.Mode & unix.S_IFMT {
+			case unix.S_IFLNK:
+				buf := make([]byte, 4096)
+
+				k, err := unix.Readlinkat(dir, n, buf)
+				if err != nil {
+					return err
+				}
+
+				out = append(out, manifestLine(p, "l", perm, string(buf[:k])))
+
+				continue
+			case unix.S_IFREG:
+				fd, err := unix.Openat(dir, n, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+				if err != nil {
+					return err
+				}
+
+				buf := make([]byte, 4096)
+				k, err := unix.Read(fd, buf)
+				_ = unix.Close(fd)
+
+				if err != nil {
+					return err
+				}
+
+				out = append(out, manifestLine(p, "f", perm, string(buf[:k])))
+
+				continue
+			case unix.S_IFDIR:
+				out = append(out, manifestLine(p, "d", perm, ""))
+			default:
+				out = append(out, manifestLine(p, "?", perm, ""))
+
 				continue
 			}
 
@@ -539,8 +636,13 @@ func throughLiveHome(ctx context.Context, homes *EFSHomes, nodeCfg config.NodeEF
 
 	node := newEFSHomes(nodeCfg)
 	node.emptyDir = dir
+
+	ran := 0
+
 	node.emptyNFS = func(walk, hard context.Context, d string, port int, u int64) (homeempty.Result, error) {
 		return homeempty.InNFS(walk, hard, d, port, u, func(c context.Context, root int) (homeempty.Result, error) {
+			ran++
+
 			if err := do(c, root); err != nil {
 				return homeempty.Result{}, err
 			}
@@ -549,10 +651,32 @@ func throughLiveHome(ctx context.Context, homes *EFSHomes, nodeCfg config.NodeEF
 		})
 	}
 
-	_, err = noderuntime.EmptyHome(ctx, node, nodeapi.WorkspaceCommand{HomeEmpty: &nodeapi.HomeEmpty{
+	answer, err := noderuntime.EmptyHome(ctx, node, nodeapi.WorkspaceCommand{HomeEmpty: &nodeapi.HomeEmpty{
 		EFS: delivery.EFS, NotAfter: time.Now().Add(2 * time.Minute)}})
 
-	return err
+	switch {
+	case err != nil:
+		return err
+	case ran != 1 || answer.Outcome != nodeapi.HomeEmptyDone:
+		return fmt.Errorf("the node's path ran the work %d time(s) and answered %+v; want it run once and done", ran,
+			answer)
+	}
+
+	return nil
+}
+
+// emptyLiveTree empties the home's root as an emptying does, requiring it emptied of liveTree whole.
+func emptyLiveTree(ctx context.Context, root int) error {
+	res, err := homeempty.Empty(ctx, root)
+
+	switch {
+	case err != nil:
+		return err
+	case res != (homeempty.Result{Outcome: homeempty.Emptied, Removed: int64(len(liveTree))}):
+		return fmt.Errorf("emptied as %+v; want %d entries removed and the root read back empty", res, len(liveTree))
+	}
+
+	return nil
 }
 
 // holdLiveHome gives owner a workspace that is not destroyed, which holds their home: a golden built and published
@@ -787,7 +911,8 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 	t.Cleanup(func() {
 		made, tokens := created.ids()
-		removeLiveAccessPoints(t, client, fsID, made, tokens, created.rejections(), present, proved)
+		removeLiveAccessPoints(t, client, fsID, made, tokens, created.unresolved(), created.rejections(), present,
+			proved)
 	})
 
 	ap, uid, err := homes.Ensure(runCtx, owner)
@@ -812,12 +937,39 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		}
 	}
 
-	// EACH HOME FILLED through its owner's own access point, as the node reaches it.
-	for _, h := range []struct {
+	type filledHome struct {
 		owner agentauth.Owner
 		ap    alloc.EFSHomeAccessPoint
 		uid   int64
-	}{{owner, ap, uid}, {held, heldAP, heldUID}} {
+	}
+
+	// WHAT A FILL LEFT IS EMPTIED BEFORE ITS ACCESS POINT GOES, unless the test proved it emptied: this cleanup is
+	// registered after the access points' own, so it runs first. Anything it cannot empty is named.
+	leftFilled := map[string]filledHome{}
+
+	t.Cleanup(func() {
+		for id, h := range leftFilled {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 90*time.Second)
+			err := throughLiveHome(ctx, homes, nodeCfg, t.TempDir(), h.owner, h.ap, h.uid, "c1ea",
+				func(c context.Context, root int) error {
+					_, err := homeempty.Empty(c, root)
+
+					return err
+				})
+
+			cancel()
+
+			if err != nil {
+				t.Errorf("LEFT: what the test wrote under /homes/%d/%d (access point %s) could not be emptied: %v",
+					h.owner.Org, h.owner.User, id, err)
+			}
+		}
+	})
+
+	// EACH HOME FILLED through its owner's own access point, as the node reaches it.
+	for _, h := range []filledHome{{owner, ap, uid}, {held, heldAP, heldUID}} {
+		leftFilled[h.ap.ID] = h
+
 		if err := throughLiveHome(runCtx, homes, nodeCfg, t.TempDir(), h.owner, h.ap, h.uid, "f111",
 			fillLiveHome); err != nil {
 			t.Fatalf("fill home %s: %v", h.ap.ID, err)
@@ -872,6 +1024,19 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	}
 
 	t.Logf("MEASURED: a removal of a home a workspace holds was refused, the home intact (%d entries)", len(liveTree))
+
+	// THE HELD OWNER'S TREE EMPTIED once the refusal is proved, through its own access point, so a run leaves
+	// nothing of what it wrote.
+	if err := throughLiveHome(runCtx, homes, nodeCfg, t.TempDir(), held, heldAP, heldUID, "e111",
+		emptyLiveTree); err != nil {
+		t.Fatalf("empty the held owner's home: %v", err)
+	}
+
+	if got := listed(held, heldAP, heldUID, "1159"); len(got) != 0 {
+		t.Fatalf("the held owner's home holds %v once emptied; want nothing", got)
+	}
+
+	delete(leftFilled, heldAP.ID)
 
 	present = ap.ID
 	observed.permit(ap.ID)
@@ -960,6 +1125,8 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 	proved = true
 
+	delete(leftFilled, ap.ID)
+
 	// LISTED THROUGH A FRESH ACCESS POINT, which the homes make for the owner again at the same path and uid: the home
 	// holds nothing. EFS answers the owner's token AlreadyExists for a few seconds after a delete (measured
 	// 2026-12-13), so the homes are asked again for up to a minute.
@@ -995,8 +1162,8 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		len(liveTree), fresh.ID)
 }
 
-// removeLiveAccessPoints deletes this run's access points: every one the create path learned (made), and, where it
-// learned none though a create was submitted, every access point on fileSystem carrying a client token this run
+// removeLiveAccessPoints deletes this run's access points: every one the create path learned (made), and, while
+// any create went unanswered (unresolved), every access point on fileSystem carrying a client token this run
 // submitted (tokens), found again every cycle of the cleanup's minute (one that went on after the test gave up shows
 // up late); a run that submitted no create reaches nothing; and fails the test naming every one it
 // cannot prove gone, and the create's outcome where it never could be read. Where the removal was proved, one found
@@ -1005,8 +1172,8 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 // the test's own create, present, or by a describe here): a new one can answer 404 before it is visible, so one
 // never seen is asked after until the minute ends. A read that could not tell is asked again, and each call has a
 // bound of its own, so one slow answer leaves the others their turn.
-func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem string, made, tokens []string,
-	rejectedBefore map[string]string, present string, proved bool,
+func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem string, made, tokens,
+	unresolved []string, rejectedBefore map[string]string, present string, proved bool,
 ) {
 	t.Helper()
 
@@ -1056,7 +1223,9 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 		pending[present] = &obligation{seen: true}
 	}
 
-	answered := len(made) > 0
+	// ANSWERED only once every create was: one whose answer was lost may have made an access point this run cannot
+	// name, which only a listing by its token finds.
+	answered := len(unresolved) == 0
 	listed := answered
 
 	var (
