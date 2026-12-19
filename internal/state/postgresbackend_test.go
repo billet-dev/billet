@@ -69,6 +69,11 @@ func TestATestSchemaIsTheTestsOwn(t *testing.T) {
 	}
 }
 
+// schemaBound bounds each statement that makes or drops a test's schema (#1101): far past what one
+// takes on a loaded runner, and well inside the package's -timeout, so a stalled server fails the
+// test that met it, naming the statement.
+const schemaBound = 2 * time.Minute
+
 // requirePostgres returns a DSN pointing at a schema of this test's own, or
 // skips.
 //
@@ -128,7 +133,10 @@ func requirePostgresSchema(t *testing.T, suffix string) DSN {
 
 	defer func() { _ = admin.Close() }()
 
-	ctx := t.Context()
+	// BOUNDED, so a stalled server fails here, naming the statement, rather than at the package's
+	// -timeout, which names nothing (#1101).
+	ctx, cancel := context.WithTimeout(t.Context(), schemaBound)
+	defer cancel()
 
 	// Quoted, because the schema name is derived from the test's name.
 	quoted := `"` + strings.ReplaceAll(schema, `"`, `""`) + `"`
@@ -145,13 +153,21 @@ func requirePostgresSchema(t *testing.T, suffix string) DSN {
 	t.Cleanup(func() {
 		cleanup, err := sql.Open("pgx", dsn)
 		if err != nil {
+			t.Errorf("open %s to drop the test schema %s: %v", postgresDSNEnv, schema, err)
+
 			return
 		}
 
 		defer func() { _ = cleanup.Close() }()
 
-		//nolint:errcheck,noctx // teardown, after the test's context is gone.
-		_, _ = cleanup.Exec(`DROP SCHEMA IF EXISTS ` + quoted + ` CASCADE`)
+		// A FRESH BOUND OF ITS OWN: the test's context is already cancelled when cleanups run, and
+		// a drop that stalls or fails is said, not discarded (#1101).
+		dropCtx, cancelDrop := context.WithTimeout(context.WithoutCancel(t.Context()), schemaBound)
+		defer cancelDrop()
+
+		if _, err := cleanup.ExecContext(dropCtx, `DROP SCHEMA IF EXISTS `+quoted+` CASCADE`); err != nil {
+			t.Errorf("drop the test schema %s: %v", schema, err)
+		}
 	})
 
 	return DSN(withSearchPath(t, dsn, schema))
