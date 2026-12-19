@@ -97,9 +97,12 @@ func (t *Tunnel) Probe(ctx context.Context) ([]ProbeResult, error) {
 }
 
 // ended is ctx's end: its error, or, once its deadline has passed, DeadlineExceeded (#2310). A
-// deadline's context is told it ended on a goroutine of its own, while a dial that carried the
-// same deadline down to its socket can fail with an i/o timeout first, so a context whose
-// deadline has passed may not yet say so; the time says it either way.
+// deadline's context is told it ended on a goroutine of its own, while Go 1.26's dialer fails
+// with an i/o timeout without waiting for it: net.partialDeadline answers errTimeout to a dial
+// begun past the deadline, and netFD.connect puts the deadline on the socket, which the poller
+// can trip first (read in its source, 2026-12-19, after the failure in #2310). So a context
+// whose deadline has passed may not yet say so; the time says it either way. A deadline from a
+// wall time is compared by the wall clock, which a step can move; every caller's is a timeout.
 func ended(ctx context.Context, now time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err

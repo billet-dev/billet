@@ -10,16 +10,19 @@ import (
 )
 
 // untold is a context whose deadline has passed and which has not yet been told so: its Err is
-// nil and its Done open, as a deadline's context is for the moment before the goroutine that
-// ends it runs (#2310).
+// nil and its Done open, never closed, as a deadline's context is for the moment before the
+// goroutine that ends it runs (#2310).
 type untold struct {
 	context.Context
 
 	deadline time.Time
 }
 
+// neverDone is an open Done no one closes.
+var neverDone = make(chan struct{})
+
 func (c untold) Deadline() (time.Time, bool) { return c.deadline, true }
-func (untold) Done() <-chan struct{}         { return nil }
+func (untold) Done() <-chan struct{}         { return neverDone }
 func (untold) Err() error                    { return nil }
 
 // A CONTEXT ENDS BY ITS ERROR OR BY ITS DEADLINE'S TIME (#2310): one not yet told its deadline
@@ -78,5 +81,38 @@ func TestAProbeWhoseCallersDeadlineHasPassedAnswersNothing(t *testing.T) {
 	// AND A TARGET'S DIAL FAILING PAST THE BOUND IS A TIMEOUT, never unreachable.
 	if got := timedOut(ctx, ProbeUnreachable); got != ProbeTimeout {
 		t.Errorf("a dial failing past the probe's deadline was judged %q, want %q", got, ProbeTimeout)
+	}
+}
+
+// A TARGET WHOSE DIAL FAILS AT THE PROBE'S OWN BOUND IS A TIMEOUT, WHILE ITS CALLER WAITS (#2310):
+// the probe's bound is shorter than a dial's, so the dial carries the probe's deadline, and it
+// fails as its socket's would, the moment that deadline passes, before the deadline's goroutine
+// has told anything. The caller has not ended, so the probe answers, and the target is a timeout,
+// never unreachable.
+func TestATargetWhoseDialFailsAtTheProbesBoundIsATimeout(t *testing.T) {
+	t.Parallel()
+
+	tun, err := New(identity(), []netip.Addr{netip.MustParseAddr("10.2.1.10")},
+		WithDialer(func(ctx context.Context, _, _ string) (net.Conn, error) {
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				return nil, errors.New("the dial carried no deadline")
+			}
+
+			time.Sleep(time.Until(deadline))
+
+			return nil, errors.New("dial tcp: i/o timeout")
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = tun.Close() })
+
+	tun.probeBound = 50 * time.Millisecond
+
+	got, err := tun.Probe(t.Context())
+	if err != nil || len(got) != 1 || got[0].Reason != ProbeTimeout {
+		t.Fatalf("a dial failing at the probe's bound answered %+v (%v), want one target timed out", got, err)
 	}
 }
