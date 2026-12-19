@@ -489,6 +489,7 @@ func TestCIScopeMapsEachPathToItsFamilies(t *testing.T) {
 		{"scripts/restore-rehearsal.sh", "package_lifecycle"},
 		{"scripts/test-unit-sandboxes.sh", "package_lifecycle"},
 		{"scripts/unit-sandboxes.sh", "package_lifecycle"},
+		{"scripts/container-apt.sh", "package_lifecycle"},
 		{"scripts/mkreleasemanifest/main.go", families("host_lifecycle", "package_lifecycle", "lint", "postgres")},
 		// Terraform: every module selects plan and lint, only the billet module
 		// the consumer floor, and the hybrid root check selects plan alone.
