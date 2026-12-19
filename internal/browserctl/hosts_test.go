@@ -3,7 +3,6 @@ package browserctl
 import (
 	"context"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -360,14 +359,18 @@ func TestAReadGivenBackOutlivesItsPasssCancellation(t *testing.T) {
 	}
 }
 
-// A PERSISTING SESSION'S SAVE IS JUDGED, NOT ASKED, WHILE ITS READ IS OWED (#2316): a save stops
-// the browser, so none is dispatched while the read waits for its node; but the save is begun and
-// held to its own bound (save_timeout), so one past it lets its context's writer go as before, its
-// read still owed and its compute left running.
-func TestAPersistingSessionsSaveIsJudgedNotAskedWhileItsReadIsOwed(t *testing.T) {
-	t.Parallel()
+// persistingReleasedAway is a recording, persisting session released while its node is away.
+func persistingReleasedAway(t *testing.T) (*contextHarness, browser.Session) {
+	t.Helper()
 
 	h := newContextHarness(t)
+
+	h.wire.mu.Lock()
+	h.wire.answer[nodeapi.CommandBrowserHosts] = func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+		return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Hosts: &nodeapi.BrowserHosts{
+			Hosts: []nodeapi.BrowserHost{{Host: "www.example.com", Requests: 1, Answered: true}}}}}
+	}
+	h.wire.mu.Unlock()
 
 	if err := h.a.SetHostRecording(t.Context(), h.app.ID, h.clock().Add(time.Hour), "operator ops"); err != nil {
 		t.Fatalf("SetHostRecording: %v", err)
@@ -386,25 +389,69 @@ func TestAPersistingSessionsSaveIsJudgedNotAskedWhileItsReadIsOwed(t *testing.T)
 	}
 
 	h.pass(t)
-	h.advance(3 * time.Minute)
-	h.pass(t)
 
 	if n := h.wire.count(nodeapi.CommandBrowserSave); n != 0 {
-		t.Errorf("a save was asked %d times while its session's read was owed", n)
-	}
-
-	if v := h.view(t); v.Status != browser.StatusFailed || v.Newest == nil ||
-		!strings.Contains(v.Newest.Reason, "save_timeout") {
-		t.Errorf("the context past its save's bound reads %s with %+v, want its save failed at save_timeout",
-			v.Status, v.Newest)
-	}
-
-	if rec, ok, err := h.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || !ok || rec.State != alloc.HostsToRead {
-		t.Errorf("the record past its save's bound is %+v, %t, %v; want still to read", rec, ok, err)
+		t.Fatalf("a save was asked %d times while its session's read was owed", n)
 	}
 
 	if phase := sessionPhase(t, h.harness, s.ID); phase != workspace.PhaseRunning {
-		t.Errorf("the compute while its read is owed is %s, want running", phase)
+		t.Fatalf("the compute while its read is owed is %s, want running", phase)
+	}
+
+	return h, s
+}
+
+// A PERSISTING SESSION'S READ IS HELD FOR HALF ITS SAVE'S BOUND AT MOST (#2316): its profile, its end
+// user's sign-in, outranks a record that decides nothing. With its node away past the first half of
+// save_timeout, the read is settled unread and the save is asked, keeping the second half; with its
+// node back within it, the read is asked first, then the save, which is kept.
+func TestAPersistingSessionsReadIsHeldForHalfItsSavesBoundAtMost(t *testing.T) {
+	t.Parallel()
+
+	// AWAY PAST HALF THE BOUND (save_timeout is 2m in the harness).
+	h, s := persistingReleasedAway(t)
+
+	h.advance(time.Minute - time.Second)
+	h.pass(t)
+
+	if n := h.wire.count(nodeapi.CommandBrowserSave); n != 0 {
+		t.Fatalf("a second short of half its save's bound, a save was asked %d times", n)
+	}
+
+	h.advance(2 * time.Second)
+	h.pass(t)
+
+	if rec, ok, err := h.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || !ok ||
+		rec.State != alloc.HostsNotRecord || rec.Reason != alloc.HostsUnread {
+		t.Errorf("the record past half its save's bound is %+v, %t, %v; want unrecorded, unread", rec, ok, err)
+	}
+
+	if n := h.wire.count(nodeapi.CommandBrowserSave); n == 0 {
+		t.Errorf("past half its save's bound the save was not asked: %v", kindsAsked(h.harness))
+	}
+
+	// BACK WITHIN IT.
+	back, kept := persistingReleasedAway(t)
+
+	back.advance(30 * time.Second)
+	setOffline(back.harness, false)
+	back.pass(t)
+	back.pass(t)
+
+	if rec, ok, err := back.a.SessionHostRecordOf(t.Context(), kept.ID); err != nil || !ok ||
+		rec.State != alloc.HostsRecorded {
+		t.Errorf("the record once its node is back is %+v, %t, %v; want recorded", rec, ok, err)
+	}
+
+	order := kindsAsked(back.harness)
+	read, save := slices.Index(order, nodeapi.CommandBrowserHosts), slices.Index(order, nodeapi.CommandBrowserSave)
+
+	if read < 0 || save < 0 || save < read {
+		t.Errorf("the commands were %v, want the hosts read before the save", order)
+	}
+
+	if v := back.view(t); v.Status != browser.StatusReady {
+		t.Errorf("the context once its node is back reads %s with %+v, want ready", v.Status, v.Newest)
 	}
 }
 

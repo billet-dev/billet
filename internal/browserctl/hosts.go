@@ -168,9 +168,18 @@ func (c *Controller) away(node string) bool {
 }
 
 // awaitNode answers whether s's read stays owed for its node, away: true within hostsAwaitNode of its
-// release's request, and past it the read is settled unread and the release goes on.
+// release's request, and past it the read is settled unread and the release goes on. A persisting
+// session's is held only for the first half of its save's bound: its profile, its end user's
+// sign-in, outranks a record that decides nothing, and its save keeps the second half.
 func (c *Controller) awaitNode(ctx context.Context, s browser.Session) bool {
-	if c.now().Sub(s.RequestedAt) < hostsAwaitNode {
+	until := s.RequestedAt.Add(hostsAwaitNode)
+	if s.Persist {
+		if half := c.saveBound(s).Add(-c.saveTimeout() / 2); half.Before(until) {
+			until = half
+		}
+	}
+
+	if c.now().Before(until) {
 		return true
 	}
 

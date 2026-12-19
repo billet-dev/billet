@@ -956,14 +956,15 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 		// READY or failed, lets its compute stop, and its bound keeps a save that never
 		// settles from holding the compute's capacity.
 		// A RECORDING SESSION'S HOSTS ARE READ FIRST (#1587), since its save stops its browser:
-		// once, bounded, and holding its save's dispatch and its stop only while its node is
-		// away within its bound (#2316): a save stops the browser, and a stop marks its compute
-		// stopping, either leaving the read nothing to ask. Its save is still stepped without
-		// dispatch meanwhile, begun and judged by its own bound, so a save past it is settled and
-		// its context's writer let go.
-		owed := c.readHosts(ctx, s, cmp)
+		// once, bounded, and holding its save and its stop only while its node is away within
+		// its bound (#2316): a save stops the browser, and a stop marks its compute stopping,
+		// either leaving the read nothing to ask. A persisting session's read is held only
+		// for the first half of its save's bound, so its save keeps the rest.
+		if c.readHosts(ctx, s, cmp) {
+			return nil
+		}
 
-		if done, err := c.saved(ctx, s, cmp, !owed); err != nil || !done || owed {
+		if done, err := c.saved(ctx, s, cmp); err != nil || !done {
 			return err
 		}
 
