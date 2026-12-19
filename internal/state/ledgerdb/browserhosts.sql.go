@@ -381,3 +381,19 @@ func (q *Queries) SettleBrowserSessionHostRecord(ctx context.Context, arg Settle
 	}
 	return result.RowsAffected()
 }
+
+const unmarkBrowserSessionHostsAsked = `-- name: UnmarkBrowserSessionHostsAsked :execrows
+UPDATE browser_session_host_records
+   SET state = '', read_at = ''
+ WHERE session_id = $1 AND state = 'asked'
+`
+
+// Gives back a read its node was proved never handed (#2316): a record asked goes back to be read,
+// and only one asked; one settled is kept.
+func (q *Queries) UnmarkBrowserSessionHostsAsked(ctx context.Context, sessionID string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, unmarkBrowserSessionHostsAsked, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
