@@ -74,15 +74,18 @@ type idlePlane interface {
 // (#2256). It stops nothing yet: it reads what decides, says what it found each time that
 // changes, and is where the stop will ask (#2256 part B2).
 type idleJudge struct {
-	ledger  idleLedger
-	plane   idlePlane
-	edge    *edgeActivityRef
-	after   time.Duration
-	now     func() time.Time
-	started time.Time
-	log     *slog.Logger
-	last    idlestop.Verdict
-	judged  bool
+	// keepAlives says this control plane fires keep-alives: with none configured, a slot left in
+	// the ledger is fired by nothing, and is no work a stopped host must wake for.
+	keepAlives bool
+	ledger     idleLedger
+	plane      idlePlane
+	edge       *edgeActivityRef
+	after      time.Duration
+	now        func() time.Time
+	started    time.Time
+	log        *slog.Logger
+	last       idlestop.Verdict
+	judged     bool
 }
 
 // facts reads what the judge decides from, each part marked unread when it could not be read.
@@ -103,7 +106,10 @@ func (j *idleJudge) facts(ctx context.Context) idlestop.Facts {
 		f.OpenSessions, f.OpenComputes, f.OpenLeases = l.OpenSessions, l.OpenComputes, l.OpenLeases
 		f.Unsettled, f.RolloutOpen = l.Unsettled, l.RolloutOpen
 		f.Operator = l.BarrierOpen || l.Cordoned != 0 || !l.AdmissionOpen
-		f.NextKeepAlive, f.NextWebhook, f.NextAlert = l.NextKeepAlive, l.NextWebhook, l.NextAlert
+		f.NextWebhook, f.NextAlert = l.NextWebhook, l.NextAlert
+		if j.keepAlives {
+			f.NextKeepAlive = l.NextKeepAlive
+		}
 		f.Nodes = len(l.Nodes)
 
 		if len(l.Nodes) == 1 {

@@ -356,6 +356,13 @@ func TestTheIdleStopReadsInventoryAlertsAndAdmission(t *testing.T) {
 			return err
 		}
 
+		// A SETTLED NOTICE EARLIEST OF ALL, which is owed nothing.
+		if _, err := tx.ExecContext(t.Context(), `INSERT INTO alert_outbox (id, rule_name, destination, lease_id,
+			alert_condition, payload, state, next_at, created_at) VALUES ('n0', 'r', 'd', 'l', 'failed', '{}',
+			'delivered', $1, '')`, ts(owed.Add(-time.Hour))); err != nil {
+			return err
+		}
+
 		// TWO OWED, THE EARLIER WRITTEN SECOND: the earliest is the minimum, not the newest row.
 		for i, at := range []time.Time{owed.Add(time.Hour), owed} {
 			if _, err := tx.ExecContext(t.Context(), `INSERT INTO alert_outbox (id, rule_name, destination, lease_id,

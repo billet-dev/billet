@@ -51,7 +51,7 @@ func idleJudgeOver(ledger *fakeIdleLedger, log *bytes.Buffer) *idleJudge {
 	edge := &edgeActivityRef{}
 	edge.store(fakeActivity{last: idleNow.Add(-15 * time.Minute)}, make(chan struct{}))
 
-	return &idleJudge{ledger: ledger, plane: fakePlane{"host": inContact(3)}, edge: edge, after: 15 * time.Minute,
+	return &idleJudge{keepAlives: true, ledger: ledger, plane: fakePlane{"host": inContact(3)}, edge: edge, after: 15 * time.Minute,
 		now:     func() time.Time { return idleNow },
 		started: idleNow.Add(-15 * time.Minute), log: slog.New(slog.NewTextHandler(log, nil))}
 }
@@ -338,5 +338,28 @@ func TestARequestEndedWithinTheWindowKeepsTheHostUp(t *testing.T) {
 
 	if v := j.judge(t.Context()); !v.Stop {
 		t.Errorf("a request ended an hour ago: %+v, want a stop", v)
+	}
+}
+
+// A KEEP-ALIVE NOTHING FIRES IS NO DUE WORK: with keep-alives configured off, a slot left in the
+// ledger, which no loop advances, neither holds the host up nor wakes it.
+func TestAKeepAliveNothingFiresIsNoDueWork(t *testing.T) {
+	t.Parallel()
+
+	var log bytes.Buffer
+
+	ledger := quietLedger(`{"state":"none"}`, true)
+	ledger.l.NextKeepAlive = idleNow.Add(time.Minute)
+
+	on := idleJudgeOver(ledger, &log)
+	if v := on.judge(t.Context()); v.Stop || v.Reasons[0] != idlestop.ReasonDueSoon {
+		t.Fatalf("a keep-alive due in a minute, keep-alives on: %+v, want the host up, due soon", v)
+	}
+
+	off := idleJudgeOver(ledger, &log)
+	off.keepAlives = false
+
+	if v := off.judge(t.Context()); !v.Stop || !v.Due.IsZero() {
+		t.Errorf("the same slot with keep-alives off: %+v, want a stop with nothing due", v)
 	}
 }

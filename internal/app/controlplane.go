@@ -881,7 +881,8 @@ func (c *Controller) Schedule(
 			}
 
 			judge := &idleJudge{ledger: cp.allocator, plane: wire.nodes, edge: cp.edgeActivity, after: after, now: time.Now,
-				started: time.Now(), log: slog.Default().With("loop", "idle stop")}
+				started: time.Now(), log: slog.Default().With("loop", "idle stop"),
+				keepAlives: cp.cfg.Server.Browsers.Contexts != nil && cp.cfg.Server.Browsers.Contexts.KeepAlive != nil}
 			c.loops.Background("idle stop", judge.run)
 		}
 	}
