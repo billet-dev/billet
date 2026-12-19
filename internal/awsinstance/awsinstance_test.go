@@ -1,0 +1,245 @@
+package awsinstance
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awssig"
+)
+
+const (
+	instance = "i-0f3a9c2b7d1e4a5b6"
+	secret   = "SECRETsecretSECRETsecret"
+)
+
+type fake struct {
+	mu      sync.Mutex
+	forms   []url.Values
+	auths   []string
+	answers []func(http.ResponseWriter)
+}
+
+func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body) //nolint:errcheck // A test server.
+	form, err := url.ParseQuery(string(body))
+	if err != nil {
+		form = url.Values{"unparsed": {string(body)}}
+	}
+
+	f.mu.Lock()
+	f.forms = append(f.forms, form)
+	f.auths = append(f.auths, r.Header.Get("Authorization"))
+	answer := f.answers[0]
+	if len(f.answers) > 1 {
+		f.answers = f.answers[1:]
+	}
+	f.mu.Unlock()
+
+	answer(w)
+}
+
+func (f *fake) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return len(f.forms)
+}
+
+func answer(status int, body string) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body) //nolint:errcheck // A test server's write.
+	}
+}
+
+// stopping is EC2's StopInstances answer for id moving from running to state.
+func stopping(id, state string) func(http.ResponseWriter) {
+	return answer(200, `<?xml version="1.0" encoding="UTF-8"?>
+<StopInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>r</requestId>
+<instancesSet><item><instanceId>`+id+`</instanceId><currentState><code>64</code><name>`+state+
+		`</name></currentState><previousState><code>16</code><name>running</name></previousState></item>
+</instancesSet></StopInstancesResponse>`)
+}
+
+// refuse is EC2's error document (measured 2026-12-19), its message naming the request's
+// values.
+func refuse(status int, code string) func(http.ResponseWriter) {
+	return answer(status, `<?xml version="1.0" encoding="UTF-8"?>
+<Response><Errors><Error><Code>`+code+`</Code><Message>The instance ID '`+instance+`' `+secret+
+		`</Message></Error></Errors><RequestID>r</RequestID></Response>`)
+}
+
+func client(t *testing.T, f *fake) *Client {
+	t.Helper()
+
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+
+	c := New("us-west-2", srv.URL+"/", awscreds.Static(awssig.Credentials{
+		AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: secret,
+	}), srv.Client())
+	c.sleep = func(context.Context, time.Duration) error { return nil }
+
+	return c
+}
+
+// A STOP ASKS FOR ONE INSTANCE, SIGNED FOR EC2, AND ANSWERS THE STATE EC2 SAYS IT MOVED TO.
+func TestAStopAsksForOneInstanceAndAnswersItsState(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range []string{"stopping", "stopped"} {
+		f := &fake{answers: []func(http.ResponseWriter){stopping(instance, state)}}
+
+		got, err := client(t, f).Stop(t.Context(), instance)
+		if err != nil || got != state {
+			t.Fatalf("Stop: %q, %v; want %q", got, err, state)
+		}
+
+		form := f.forms[0]
+		if form.Get("Action") != "StopInstances" || form.Get("Version") != version ||
+			form.Get("InstanceId.1") != instance || len(form) != 3 {
+			t.Errorf("the request was %v", form)
+		}
+
+		if !strings.Contains(f.auths[0], "/us-west-2/ec2/aws4_request") {
+			t.Errorf("the request was not signed for ec2 in us-west-2: %q", f.auths[0])
+		}
+	}
+}
+
+// AN ANSWER THAT IS NOT A STOP OF THE INSTANCE ASKED IS AN ERROR, never a stop.
+func TestAnAnswerThatIsNotThisStopIsAnError(t *testing.T) {
+	t.Parallel()
+
+	for name, a := range map[string]func(http.ResponseWriter){
+		"another instance": stopping("i-0f3a9c2b7d1e4a5b7", "stopping"),
+		"still running":    stopping(instance, "running"),
+		"not xml":          answer(200, "ok"),
+		"no instances":     answer(200, `<StopInstancesResponse><instancesSet/></StopInstancesResponse>`),
+	} {
+		f := &fake{answers: []func(http.ResponseWriter){a}}
+
+		if _, err := client(t, f).Stop(t.Context(), instance); !errors.Is(err, ErrBadAnswer) {
+			t.Errorf("%s: %v, want %v", name, err, ErrBadAnswer)
+		}
+	}
+}
+
+// A REFUSAL IS ITS CODE, AND NOTHING OF ITS MESSAGE; A CODE BILLET DOES NOT KNOW IS
+// UNRECOGNIZED.
+func TestARefusalIsItsCodeAndNothingItWrote(t *testing.T) {
+	t.Parallel()
+
+	for code, want := range map[string]error{
+		"InvalidInstanceID.NotFound": ErrNotFound,
+		"IncorrectInstanceState":     ErrIncorrectState,
+		"UnauthorizedOperation":      ErrUnauthorized,
+	} {
+		f := &fake{answers: []func(http.ResponseWriter){refuse(400, code)}}
+
+		_, err := client(t, f).Stop(t.Context(), instance)
+		if !errors.Is(err, want) {
+			t.Errorf("%s: %v, want %v", code, err, want)
+		}
+
+		if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), instance) {
+			t.Errorf("%s: the refusal quotes its answer: %v", code, err)
+		}
+
+		if n := f.count(); n != 1 {
+			t.Errorf("%s was asked %d times, want once", code, n)
+		}
+	}
+
+	f := &fake{answers: []func(http.ResponseWriter){refuse(400, "Something.New")}}
+
+	_, err := client(t, f).Stop(t.Context(), instance)
+
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != "" || strings.Contains(err.Error(), "Something") {
+		t.Errorf("an unknown code: %v, want it unrecognized and unquoted", err)
+	}
+}
+
+// A THROTTLE OR A 5XX IS ASKED AGAIN WITHIN ITS BOUND.
+func TestAThrottleIsAskedAgainWithinItsBound(t *testing.T) {
+	t.Parallel()
+
+	f := &fake{answers: []func(http.ResponseWriter){
+		refuse(503, "RequestLimitExceeded"), refuse(500, "InternalError"), stopping(instance, "stopping"),
+	}}
+
+	if got, err := client(t, f).Stop(t.Context(), instance); err != nil || got != "stopping" {
+		t.Fatalf("Stop after a throttle and a 500: %q, %v", got, err)
+	}
+
+	always := &fake{answers: []func(http.ResponseWriter){refuse(500, "InternalError")}}
+
+	if _, err := client(t, always).Stop(t.Context(), instance); err == nil {
+		t.Fatal("a stop never answered was taken as one")
+	}
+
+	if n := always.count(); n != maxAttempts {
+		t.Errorf("asked %d times, want %d", n, maxAttempts)
+	}
+}
+
+// AN ID THAT IS NOT AN INSTANCE'S IS NEVER SENT, so a stop names one instance and only one.
+func TestAnIDThatIsNotAnInstancesIsNeverSent(t *testing.T) {
+	t.Parallel()
+
+	f := &fake{answers: []func(http.ResponseWriter){stopping(instance, "stopping")}}
+	c := client(t, f)
+
+	for _, id := range []string{"", "i-", "i-0F3A9C2B", "i-0f3a9c2b&InstanceId.2=i-0f3a9c2b7d1e4a5b7", "vol-0f3a9c2b"} {
+		if _, err := c.Stop(t.Context(), id); !errors.Is(err, ErrBadID) {
+			t.Errorf("%q: %v, want %v", id, err, ErrBadID)
+		}
+	}
+
+	if n := f.count(); n != 0 {
+		t.Errorf("%d requests were sent", n)
+	}
+}
+
+// A REDIRECT IS NEVER FOLLOWED.
+func TestARedirectIsNeverFollowed(t *testing.T) {
+	t.Parallel()
+
+	var followed bool
+
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed = true }))
+	t.Cleanup(elsewhere.Close)
+
+	f := &fake{answers: []func(http.ResponseWriter){func(w http.ResponseWriter) {
+		w.Header().Set("Location", elsewhere.URL)
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}}}
+
+	if _, err := client(t, f).Stop(t.Context(), instance); !errors.Is(err, ErrRedirected) || followed {
+		t.Fatalf("Stop: %v (followed %t), want %v", err, followed, ErrRedirected)
+	}
+}
+
+// THE CLIENT RENDERS ITS ENDPOINT ALONE.
+func TestTheClientRendersItsEndpointAlone(t *testing.T) {
+	t.Parallel()
+
+	c := New("us-west-2", "", awscreds.Static(awssig.Credentials{AccessKeyID: "AKID", SecretAccessKey: secret}), nil)
+
+	for _, got := range []string{c.String(), fmt.Sprintf("%#v", *c), fmt.Sprintf("%+v", *c)} {
+		if strings.Contains(got, secret) || strings.Contains(got, "AKID") || !strings.Contains(got, "ec2.us-west-2") {
+			t.Errorf("a rendering is %s", got)
+		}
+	}
+}
