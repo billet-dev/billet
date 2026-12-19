@@ -202,11 +202,16 @@ type ClaimCustodyRequest struct {
 	// (VersionPredecessorCustody), at most MaxPredecessors, each proving a lease one of them was
 	// given is this host's own (#2332).
 	Predecessors []string `json:"predecessors,omitempty"`
+	// ProvedOnly makes the claim move a lease only on a proof among Predecessors
+	// (VersionPredecessorCustody): a recovery names every instance its host runs, among which a
+	// lease with no owner, or the current process's own adoption, is no proof's, and the claim of
+	// what a process already holds, which moves those, is the other kind.
+	ProvedOnly bool `json:"proved_only,omitempty"`
 }
 
 // MaxPredecessors is the most custody secrets a claim names: the newest of its host's earlier
-// processes, which a crash leaves running work behind.
-const MaxPredecessors = 8
+// processes, enough that a crash loop's starts do not push out the one that left work running.
+const MaxPredecessors = 32
 
 // CustodySecretSize is a custody secret's length in bytes (#2332).
 const CustodySecretSize = 32

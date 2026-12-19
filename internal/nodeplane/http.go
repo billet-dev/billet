@@ -1855,7 +1855,10 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	held, added := h.plane.ClaimCustody(node, incarnation, claims, proofs...)
+	held, added := h.plane.ClaimCustody(node, incarnation, claims)
+	if req.ProvedOnly {
+		held, added = h.plane.ClaimCustodyProved(node, incarnation, claims, proofs)
+	}
 
 	// A LEASE THAT ENDED WHILE THIS CLAIM WAS IN HAND has been forgotten already, and
 	// nothing else would ever name the record just written. Asked after the write, so a

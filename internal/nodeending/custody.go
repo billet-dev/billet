@@ -25,8 +25,8 @@ const (
 	// CustodySchema is the custody file's format.
 	CustodySchema = 1
 	// maxCustody is how many processes' secrets the file keeps: a process's own and the newest
-	// earlier ones a claim may name.
-	maxCustody = 9
+	// earlier ones a claim may name (nodeapi.MaxPredecessors).
+	maxCustody = 33
 	// custodySecretSize is a custody secret's length, nodeapi.CustodySecretSize.
 	custodySecretSize = 32
 )
@@ -65,10 +65,15 @@ func (s CustodySecret) Hash() string {
 
 func (CustodySecret) String() string               { return "[redacted]" }
 func (CustodySecret) GoString() string             { return "[redacted]" }
-func (CustodySecret) Format(f fmt.State, _ rune)   { _, _ = io.WriteString(f, "[redacted]") }
 func (CustodySecret) LogValue() slog.Value         { return slog.StringValue("[redacted]") }
 func (CustodySecret) MarshalJSON() ([]byte, error) { return []byte(`"[redacted]"`), nil }
 func (CustodySecret) MarshalText() ([]byte, error) { return []byte("[redacted]"), nil }
+
+// Format renders the redaction whatever the verb.
+func (CustodySecret) Format(f fmt.State, _ rune) {
+	//nolint:errcheck // fmt.State has no error channel; a failed write is the caller's output problem.
+	io.WriteString(f, "[redacted]")
+}
 
 // custodyEntry is one process's secret, named as its ending entry names it.
 type custodyEntry struct {
@@ -84,12 +89,17 @@ type custodyFile struct {
 	Entries []custodyEntry `json:"entries"`
 }
 
+// ErrCustodyReplaced is a custody file that could not be read, replaced by one holding this
+// process's secret alone: its earlier processes' secrets are lost, which is how a host was before
+// it kept any, and never a host that keeps none from then on.
+var ErrCustodyReplaced = errors.New("the custody file could not be read and was replaced")
+
 // Custody records s as this handle's process's custody secret, and answers the secrets of the
 // newest earlier node processes on this host, newest first, at most limit (#2332). Called once a
 // process, as its entry begins: its own secret is recorded after the earlier ones are read, so it
-// is never among them. A file that cannot be read is an error, never none: a process that cannot
-// keep its secret is one whose leases no later process can prove its host's own, and the caller
-// decides whether to go on.
+// is never among them. A file that cannot be read (not its reader's own, readable or writable by
+// anyone else, or not a custody file) is replaced and answered with ErrCustodyReplaced and no
+// earlier secrets; one that cannot be written is an error.
 func (h *Handle) Custody(s CustodySecret, limit int) ([]CustodySecret, error) {
 	if s.IsZero() {
 		return nil, errors.New("record a custody secret: the secret is empty")
@@ -101,20 +111,21 @@ func (h *Handle) Custody(s CustodySecret, limit int) ([]CustodySecret, error) {
 	}
 	defer unlock()
 
-	file, err := readCustody(h.dir)
-	if err != nil {
-		return nil, err
-	}
+	file, unread := readCustody(h.dir)
 
 	var earlier []CustodySecret
 
-	for i := len(file.Entries) - 1; i >= 0 && len(earlier) < limit; i-- {
+	for i := len(file.Entries) - 1; unread == nil && i >= 0 && len(earlier) < limit; i-- {
 		secret, ok := parseSecret(file.Entries[i].Secret)
 		if !ok {
-			return nil, fmt.Errorf("%s holds a custody secret that is not one", filepath.Join(h.dir, CustodyFileName))
+			unread = fmt.Errorf("%s holds a custody secret that is not one", filepath.Join(h.dir, CustodyFileName))
 		}
 
 		earlier = append(earlier, secret)
+	}
+
+	if unread != nil {
+		file, earlier = custodyFile{}, nil
 	}
 
 	file.Schema = CustodySchema
@@ -130,6 +141,10 @@ func (h *Handle) Custody(s CustodySecret, limit int) ([]CustodySecret, error) {
 		return json.NewEncoder(w).Encode(file)
 	}); err != nil {
 		return nil, fmt.Errorf("record this process's custody secret: %w", err)
+	}
+
+	if unread != nil {
+		return nil, fmt.Errorf("%w: %w", ErrCustodyReplaced, unread)
 	}
 
 	return earlier, nil
@@ -151,6 +166,11 @@ func readCustody(dir string) (custodyFile, error) {
 
 	if err := ownedByReader(info); err != nil {
 		return custodyFile{}, fmt.Errorf("%s: %w", path, err)
+	}
+
+	// A CREDENTIAL ANYONE ELSE COULD READ IS ONE ANOTHER PROCESS MAY HOLD.
+	if info.Mode().Perm()&0o077 != 0 {
+		return custodyFile{}, fmt.Errorf("%s is readable by others (mode %o)", path, info.Mode().Perm())
 	}
 
 	body, err := regularfile.ReadAllLimited(f, path, maxBytes)

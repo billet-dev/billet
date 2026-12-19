@@ -4,5 +4,6 @@
   ],
   "predecessors": [
     "ClaimCustodyRequest.predecessors[0]"
-  ]
+  ],
+  "proved_only": true
 }

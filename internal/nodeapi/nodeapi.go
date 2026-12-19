@@ -1682,18 +1682,24 @@ const (
 	// decoding a command leniently, ignores. MinVersion does not move.
 	VersionInventoryDated = 132
 
-	// VersionPredecessorCustody is the version from which a custody claim may prove that a lease
-	// another process of this node was given is this host's own (#2332), so a process superseded
-	// before its recovery holds what a crashed predecessor on its host left running.
+	// VersionPredecessorCustody is the version from which a superseded recovery may prove that a
+	// lease another process of this node was given is this host's own (#2332), so a process
+	// superseded before its recovery holds what a crashed predecessor on its host left running.
 	//
 	// THE PROOF IS A SECRET, NEVER AN INCARNATION, which logs, status and the ledger show: every
-	// process mints a custody secret kept only in its root-owned ending entry, and sends its
-	// SHA-256 at registration in HeaderCustodyHash, which the plane records on what it gives that
-	// process. A claim names its host's earlier processes' secrets (ClaimCustodyRequest.Predecessors),
-	// and the plane moves a lease to the claimant only where one of them hashes to the hash its owner
-	// registered with, and that owner is not the node's current process. The header is sent at every
-	// version, which an older plane ignores; the request's field is sent only at it, since an older
-	// plane's strict decoder refuses it. MinVersion does not move.
+	// process mints a custody secret kept only in its host's root-only custody file, beside its
+	// ending record and never in it, and sends its SHA-256 at registration in HeaderCustodyHash,
+	// which the plane records, by node and incarnation, on what it gives that process. A recovery's
+	// proved claim (ClaimCustodyRequest.ProvedOnly) names its host's earlier processes' secrets
+	// (Predecessors), and the plane moves a lease to the claimant only where one of them hashes to the
+	// hash its owner registered with and that owner is not the node's current process; a proved claim
+	// moves nothing else, as the claim of what a process holds would. What it proves is a lease's host,
+	// for a claim: the lease routes admit a request naming the owner's incarnation, as they always did.
+	//
+	// The header is sent at every version, which an older plane ignores, so an older plane is
+	// reported: it records no hash, and refuses a proved claim, whose refusal is the answer, never a
+	// plain claim sent in its place. The claim of what a process holds carries no secret. An older node
+	// sends neither, and a plane at it behaves as below it. MinVersion does not move.
 	VersionPredecessorCustody = 133
 )
 

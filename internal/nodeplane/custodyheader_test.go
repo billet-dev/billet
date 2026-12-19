@@ -69,7 +69,7 @@ func TestARegistrationRecordsItsCustodyHash(t *testing.T) {
 			t.Fatalf("%s: register answered %d", tc.name, resp.StatusCode)
 		}
 
-		got, ok := p.CustodyHashForTest("first")
+		got, ok := p.CustodyHashForTest("n1", "first")
 		if ok != tc.want || (tc.want && got != hash) {
 			t.Errorf("%s: the plane recorded %x (%v), want recorded %v", tc.name, got, ok, tc.want)
 		}

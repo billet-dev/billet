@@ -114,11 +114,12 @@ type Plane struct {
 	// said they will never poll again. adoptOwnershipLocked hands what one of them
 	// owned to the node's next process when that process's inventory holds it.
 	withdrawn map[string]map[string]bool
-	// custodyHashes is each registered process's custody hash, by incarnation
-	// (VersionPredecessorCustody, #2332): what a later process of its host proves a lease
-	// it was given is the host's own by. Copied onto each ownership record as it is written,
-	// so pruning a process no longer current that owns nothing loses no proof.
-	custodyHashes map[string][sha256.Size]byte
+	// custodyHashes is each registered process's custody hash, by its node and incarnation
+	// (VersionPredecessorCustody, #2332), never by incarnation alone, which is no secret and
+	// another node could register under: what a later process of its host proves a lease it was
+	// given is the host's own by. Copied onto each ownership record as it is written, so pruning a
+	// process no longer current that owns nothing loses no proof.
+	custodyHashes map[[2]string][sha256.Size]byte
 
 	log *slog.Logger
 	now func() time.Time
@@ -1988,10 +1989,10 @@ func (p *Plane) register(
 		// none: its leases are then the host's own to no later process, as before.
 		if h, ok := parseCustodyHash(custodyHash); ok {
 			if p.custodyHashes == nil {
-				p.custodyHashes = make(map[string][sha256.Size]byte)
+				p.custodyHashes = make(map[[2]string][sha256.Size]byte)
 			}
 
-			p.custodyHashes[req.Incarnation] = h
+			p.custodyHashes[[2]string{req.Node, req.Incarnation}] = h
 		}
 
 		p.pruneCustodyHashesLocked()
@@ -2754,12 +2755,14 @@ func (p *Plane) adoptOwnershipLocked(
 		owner, taken := p.owners[id]
 		switch {
 		case !taken:
-			p.owners[id] = leaseOwner{node: node, incarnation: incarnation, custodyHash: p.custodyHashes[incarnation]}
+			p.owners[id] = leaseOwner{
+				node: node, incarnation: incarnation, custodyHash: p.custodyHashes[[2]string{node, incarnation}],
+			}
 		case inventoryKnown && owner.node == node && owner.incarnation != incarnation &&
 			p.withdrawn[node][owner.incarnation]:
 			p.owners[id] = leaseOwner{
 				node: node, incarnation: incarnation, requestID: owner.requestID, seq: owner.seq,
-				custodyHash: p.custodyHashes[incarnation],
+				custodyHash: p.custodyHashes[[2]string{node, incarnation}],
 			}
 		}
 	}
@@ -2829,13 +2832,27 @@ type CustodyClaim struct {
 // A LEASE A CRASHED PREDECESSOR WAS GIVEN IS THE ONE EXCEPTION (#2332): where the claimant
 // presents a custody secret (proofs, each a secret's SHA-256) matching the custody hash the
 // lease's owner registered with, and that owner is not the node's current process, the claimant
-// has proved its host holds that process's own ending record, so the lease is this host's own and
+// has proved its host holds that process's own custody file, so the lease is this host's own and
 // moves to it. Knowing the secret is the proof, never naming an incarnation, which logs and the
 // ledger show; the node's current process is never a predecessor, since its lease is its own.
 //
 // It answers what the claimant now holds, and which of those this call recorded.
-func (p *Plane) ClaimCustody(
-	node, incarnation string, claims []CustodyClaim, proofs ...[sha256.Size]byte,
+func (p *Plane) ClaimCustody(node, incarnation string, claims []CustodyClaim) ([]string, []string) {
+	return p.claimCustody(node, incarnation, claims, nil, false)
+}
+
+// ClaimCustodyProved is a superseded recovery's claim (ClaimCustodyRequest.ProvedOnly, #2332): it
+// moves a lease only on a proof, as ClaimCustody does a crashed predecessor's, and answers what the
+// claimant already holds; nothing else moves, since a recovery names every instance its host runs,
+// among which a lease with no owner, or the current process's own adoption, is no proof's.
+func (p *Plane) ClaimCustodyProved(
+	node, incarnation string, claims []CustodyClaim, proofs [][sha256.Size]byte,
+) ([]string, []string) {
+	return p.claimCustody(node, incarnation, claims, proofs, true)
+}
+
+func (p *Plane) claimCustody(
+	node, incarnation string, claims []CustodyClaim, proofs [][sha256.Size]byte, provedOnly bool,
 ) ([]string, []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -2854,7 +2871,9 @@ func (p *Plane) ClaimCustody(
 		owner, taken := p.owners[id]
 
 		switch {
-		case !taken:
+		// A PROVED CLAIM RECORDS NO LEASE WITH NO OWNER: no proof covers one, and a recovery
+		// names every instance its host runs.
+		case !taken && !provedOnly:
 		case owner.node != node:
 			continue
 		case owner.incarnation == incarnation:
@@ -2868,7 +2887,10 @@ func (p *Plane) ClaimCustody(
 			held = append(held, id)
 
 			continue
-		case (current == nil || current.incarnation != owner.incarnation) && provesCustody(proofs, owner.custodyHash):
+		case taken && (current == nil || current.incarnation != owner.incarnation) &&
+			provesCustody(proofs, owner.custodyHash):
+		case provedOnly:
+			continue
 		case owner.requestID != 0:
 			continue
 		case current == nil || current.incarnation != owner.incarnation:
@@ -2877,7 +2899,7 @@ func (p *Plane) ClaimCustody(
 
 		p.owners[id] = leaseOwner{
 			node: node, incarnation: incarnation, requestID: claim.RequestID, seq: owner.seq,
-			custodyHash: p.custodyHashes[incarnation],
+			custodyHash: p.custodyHashes[[2]string{node, incarnation}],
 		}
 		held = append(held, id)
 		added = append(added, id)
@@ -3500,7 +3522,7 @@ func (p *Plane) takeLocked(n *node, incarnation string, holding []string) (nodea
 				node:        n.name,
 				incarnation: incarnation,
 				requestID:   pend.cmd.RequestIDOf(),
-				custodyHash: p.custodyHashes[incarnation],
+				custodyHash: p.custodyHashes[[2]string{n.name, incarnation}],
 			}
 		}
 
@@ -3849,18 +3871,18 @@ func (p *Plane) pruneCustodyHashesLocked() {
 		return
 	}
 
-	keep := make(map[string]bool, len(p.nodes)+len(p.owners))
+	keep := make(map[[2]string]bool, len(p.nodes)+len(p.owners))
 	for _, n := range p.nodes {
-		keep[n.incarnation] = true
+		keep[[2]string{n.name, n.incarnation}] = true
 	}
 
 	for _, owner := range p.owners {
-		keep[owner.incarnation] = true
+		keep[[2]string{owner.node, owner.incarnation}] = true
 	}
 
-	for incarnation := range p.custodyHashes {
-		if !keep[incarnation] {
-			delete(p.custodyHashes, incarnation)
+	for key := range p.custodyHashes {
+		if !keep[key] {
+			delete(p.custodyHashes, key)
 		}
 	}
 }

@@ -124,7 +124,7 @@ func TestACustodySecretRendersRedacted(t *testing.T) {
 	}
 
 	for _, rendered := range []string{
-		fmt.Sprint(secret), fmt.Sprintf("%v %+v %#v %s %q %x", secret, secret, secret, secret, secret, secret),
+		fmt.Sprintf("%v %+v %#v %s %q %x", secret, secret, secret, secret, secret, secret),
 		secret.String(), secret.GoString(), logged.String(), string(encoded),
 	} {
 		if strings.Contains(rendered, secret.Reveal()) || !strings.Contains(rendered, "[redacted]") {

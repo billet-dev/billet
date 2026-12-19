@@ -1472,11 +1472,11 @@ func (r *Runner) destroyStray(ctx context.Context, name string) (strayCleanup, e
 	return strayCleanup{confirmed: true, evidence: custodyEvidence{observed: true}}, nil
 }
 
-// custodyClaimer is a ledger over the wire, whose custody claim moves to this process the leases
-// its host's earlier processes were given, where it proves them its own (#2332). The in-process
-// ledger has no superseded processes, and none.
+// custodyClaimer is a ledger over the wire, whose proved custody claim moves to this process the
+// leases its host's earlier processes were given, where it proves them its own and nothing else
+// (#2332). The in-process ledger has no superseded processes, and none.
 type custodyClaimer interface {
-	ClaimCustody(ctx context.Context, leaseIDs []string) ([]string, error)
+	ClaimPredecessors(ctx context.Context, leaseIDs []string) ([]string, error)
 }
 
 // survivor is a running job a recovery adopted, whose adoption is settled once every survivor is
@@ -1565,7 +1565,7 @@ func (r *Runner) recoverSuperseded(
 		}
 
 		if len(ids) > 0 {
-			if _, err := claimer.ClaimCustody(ctx, ids); err != nil {
+			if _, err := claimer.ClaimPredecessors(ctx, ids); err != nil {
 				r.log.Warn("superseded, and could not claim what this host's earlier processes left running; "+
 					"each is read on its own below", "error", err)
 			}

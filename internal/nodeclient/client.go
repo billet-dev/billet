@@ -1216,20 +1216,79 @@ func (c *Client) pollNextController() {
 	}
 }
 
-// predecessorsFor is what a custody claim presents of the host's earlier processes' secrets: none
-// below VersionPredecessorCustody, whose strict decoder refuses the field, and at most
-// MaxPredecessors.
-func (c *Client) predecessorsFor() []string {
-	if int(c.wire.Load()) < nodeapi.VersionPredecessorCustody || len(c.predecessors) == 0 {
-		return nil
+// ClaimPredecessors is the custody claim a superseded recovery makes before it adopts (#2332): it
+// presents the secrets of this host's earlier processes and moves to this process only a lease
+// whose owner registered the hash of one of them (ProvedOnly), so a lease a crashed predecessor of
+// this host was given becomes this process's to adopt, and nothing else moves. It answers what this
+// process holds of them.
+//
+// SENT AT EVERY VERSION AND NEVER SENT AGAIN WITHOUT THE PROOF: a plane below
+// VersionPredecessorCustody refuses the fields, and its refusal is the answer, since the claim
+// without them is the one that moves what no proof covers. A host with no earlier processes
+// claims nothing.
+func (c *Client) ClaimPredecessors(ctx context.Context, leaseIDs []string) ([]string, error) {
+	if len(c.predecessors) == 0 || len(leaseIDs) == 0 {
+		return nil, nil
 	}
 
-	out := make([]string, 0, min(len(c.predecessors), nodeapi.MaxPredecessors))
+	secrets := make([]string, 0, min(len(c.predecessors), nodeapi.MaxPredecessors))
 	for _, s := range c.predecessors[:min(len(c.predecessors), nodeapi.MaxPredecessors)] {
-		out = append(out, s.Reveal())
+		secrets = append(secrets, s.Reveal())
 	}
 
-	return out
+	var (
+		held []string
+		errs []error
+	)
+
+	for batch := range slices.Chunk(leaseIDs, nodeapi.MaxCustodyClaim) {
+		got, err := c.claimPredecessorsBatch(ctx, batch, secrets)
+		if err != nil {
+			errs = append(errs, err)
+
+			continue
+		}
+
+		held = append(held, got...)
+	}
+
+	return held, errors.Join(errs...)
+}
+
+// claimPredecessorsBatch is one proved claim, from the controller this process has.
+func (c *Client) claimPredecessorsBatch(ctx context.Context, leaseIDs, secrets []string) ([]string, error) {
+	start := int(c.current.Load())
+
+	var errs []error
+
+	for i := range c.targets {
+		at := (start + i) % len(c.targets)
+
+		var res nodeapi.ClaimCustodyResponse
+
+		err := c.doAt(ctx, c.targets[at], http.MethodPost, c.nodePath("/custody"),
+			nodeapi.ClaimCustodyRequest{LeaseIDs: leaseIDs, Predecessors: secrets, ProvedOnly: true}, &res)
+		if err == nil {
+			c.regMu.Lock()
+			c.current.Store(int64(at))
+
+			if res.Version > 0 {
+				c.wire.Store(int64(min(res.Version, nodeapi.Version)))
+			}
+
+			c.regMu.Unlock()
+
+			return res.Held, nil
+		}
+
+		if !errors.Is(err, errNoAnswer) {
+			return nil, err
+		}
+
+		errs = append(errs, err)
+	}
+
+	return nil, errors.Join(errs...)
 }
 
 // currentTarget is the controller a request about to be sent goes to, and the
@@ -1514,7 +1573,7 @@ func (c *Client) claimCustodyBatch(ctx context.Context, leaseIDs []string) ([]st
 		var res nodeapi.ClaimCustodyResponse
 
 		err := c.doAt(ctx, c.targets[at], http.MethodPost, c.nodePath("/custody"),
-			nodeapi.ClaimCustodyRequest{LeaseIDs: leaseIDs, Predecessors: c.predecessorsFor()}, &res)
+			nodeapi.ClaimCustodyRequest{LeaseIDs: leaseIDs}, &res)
 		if err == nil {
 			c.regMu.Lock()
 			c.current.Store(int64(at))

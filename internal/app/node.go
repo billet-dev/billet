@@ -1243,6 +1243,15 @@ func beginCustody(ending *nodeending.Handle, probe bool) NodeCustody {
 		if err == nil {
 			return NodeCustody{Secret: secret, Predecessors: earlier}
 		}
+
+		// REPLACED, this process's secret is kept and no earlier one is known: what an earlier
+		// process left is unprovable, as before any was kept, and this one's is not.
+		if errors.Is(err, nodeending.ErrCustodyReplaced) {
+			slog.Default().Warn("this host's custody file could not be read and was replaced; what earlier "+
+				"node processes left running here cannot be proved this host's own", "error", err)
+
+			return NodeCustody{Secret: secret}
+		}
 	}
 
 	slog.Default().Warn("could not keep this node process's custody secret; a later process of this host "+

@@ -37,8 +37,8 @@ type supersededLedger struct {
 	claimed   []string
 }
 
-// ClaimCustody moves to this process what is claimable, as the plane does.
-func (l *supersededLedger) ClaimCustody(_ context.Context, leaseIDs []string) ([]string, error) {
+// ClaimPredecessors moves to this process what is claimable, as the plane moves what a proof covers.
+func (l *supersededLedger) ClaimPredecessors(_ context.Context, leaseIDs []string) ([]string, error) {
 	l.claimed = append(l.claimed, leaseIDs...)
 
 	var held []string
