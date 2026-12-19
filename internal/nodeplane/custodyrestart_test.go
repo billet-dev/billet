@@ -536,3 +536,33 @@ func TestALaunchOverridesAnAdoptionAndNeverADelivery(t *testing.T) {
 		t.Error("a lease launched by the process the plane holds current was moved")
 	}
 }
+
+// A BROADCAST DESTROY'S ANSWERS NEVER FORGET A PROVED CLAIM'S RECORD (#2340): a claim that landed
+// while the destroy was out moved the lease to its claimant, and the current process, told it is
+// held elsewhere, answers truthfully that it has nothing, which says nothing of the claimant's
+// compute. The record stays and the destroy is not confirmed; without one, it is.
+func TestABroadcastDestroyNeverForgetsAProvedClaimsRecord(t *testing.T) {
+	t.Parallel()
+
+	p := testPlane(t)
+	p.owners = map[string]leaseOwner{
+		"proved":  {node: "n1", incarnation: "second", requestID: 7, proved: true},
+		"adopted": {node: "n1", incarnation: "current", requestID: 8},
+	}
+
+	if p.forgetForRequestOn(7, map[string]uint64{"n1": 0}) {
+		t.Error("a broadcast for a request a proved claim holds was confirmed")
+	}
+
+	if _, kept := p.owners["proved"]; !kept {
+		t.Error("a broadcast's answers forgot a proved claim's record")
+	}
+
+	if !p.forgetForRequestOn(8, map[string]uint64{"n1": 0}) {
+		t.Error("a broadcast for an adopted request was not confirmed")
+	}
+
+	if _, kept := p.owners["adopted"]; kept {
+		t.Error("a broadcast's answers kept an adoption's record")
+	}
+}

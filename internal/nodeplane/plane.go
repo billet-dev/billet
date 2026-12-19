@@ -2567,12 +2567,24 @@ func (p *Plane) forgetForRequestLocked(requestID int64, upTo uint64) {
 // forgetForRequestOn is forgetForRequest for a destroy asked of every node, each of
 // which took it at its own moment: a record on a node is forgotten up to when that
 // node took it, and one no delivery made (seq zero) wherever it is.
-func (p *Plane) forgetForRequestOn(requestID int64, upTo map[string]uint64) {
+func (p *Plane) forgetForRequestOn(requestID int64, upTo map[string]uint64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	proved := false
+
 	for id, owner := range p.owners {
 		if owner.requestID != requestID {
+			continue
+		}
+
+		// A PROVED CLAIM'S RECORD IS NEVER FORGOTTEN BY A BROADCAST'S ANSWERS (#2340): a claim that
+		// landed while the destroy was out moved it to its claimant, and the current process, told
+		// the lease is held elsewhere, lets its hold go and truthfully answers that it has nothing,
+		// which says nothing of the claimant's compute.
+		if owner.proved {
+			proved = true
+
 			continue
 		}
 
@@ -2580,6 +2592,8 @@ func (p *Plane) forgetForRequestOn(requestID int64, upTo map[string]uint64) {
 			delete(p.owners, id)
 		}
 	}
+
+	return !proved
 }
 
 // forgetOwnedBy drops a lease's record if it still names this process, and reports

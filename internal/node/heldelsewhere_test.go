@@ -61,3 +61,28 @@ func TestASweepLeavesAQuarantinedLeaseHeldElsewhere(t *testing.T) {
 		t.Errorf("the lease is %+v (%v), want it still quarantined and charged", l, err)
 	}
 }
+
+// RECOVERY LEAVES A STOPPED INSTANCE ANOTHER PROCESS OF ITS NODE HOLDS (#2340): its lease is open,
+// and a renewal answered held elsewhere says it is that process's, so nothing is destroyed.
+func TestRecoveryLeavesAStoppedInstanceHeldElsewhere(t *testing.T) {
+	h := newHandoverHost(t)
+
+	first, _ := h.process(t)
+	h.launch(t, first)
+	h.p.stop(h.name)
+
+	h.rec.heldElsewhere.Store(true)
+
+	current, _ := h.process(t)
+	if err := current.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover = %v, want a stopped instance held elsewhere left alone", err)
+	}
+
+	if len(h.p.destroyAttempts) != 0 {
+		t.Errorf("recovery destroyed %v, want nothing", h.p.destroyAttempts)
+	}
+
+	if held := current.heldLeases(); len(held) != 0 {
+		t.Errorf("recovery adopted %v, want nothing", held)
+	}
+}

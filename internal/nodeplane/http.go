@@ -703,8 +703,7 @@ func (h *handler) guardLease(next http.HandlerFunc, admitEnded bool) http.Handle
 		// is, through the ledger's placement below. Nothing hands it back to the current process while
 		// this plane holds the claim: no time proves its claimant stopped, so a claimant that stops
 		// leaves the lease charged for an operator, who `billet leases` and `billet check` tell.
-		if errors.Is(err, ErrHeldElsewhere) && !h.leaseIsOver(r, lease) &&
-			r.Method == http.MethodGet {
+		if errors.Is(err, ErrHeldElsewhere) && r.Method == http.MethodGet && !h.leaseIsOver(r, lease) {
 			byOwner, err = false, nil
 		}
 

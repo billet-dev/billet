@@ -607,7 +607,8 @@ func (q *Queries) ListExpiredLeases(ctx context.Context, arg ListExpiredLeasesPa
 const listFencedUnrenewed = `-- name: ListFencedUnrenewed :many
 SELECT id, tier, COALESCE(node, '') AS node, phase, proved_holder, proved_at, heartbeat_at
   FROM leases
- WHERE phase NOT IN ('done','failed') AND expires_at <= $1 AND proved_holder <> ''
+ WHERE phase NOT IN ('done','failed') AND phase = 'quarantine' AND expires_at <= $1
+   AND proved_holder <> ''
  ORDER BY expires_at
 `
 
@@ -621,9 +622,10 @@ type ListFencedUnrenewedRow struct {
 	HeartbeatAt  string
 }
 
-// Open leases a proved custody claim moved and nobody renewed by their expiry (#2340): the plane
-// hands none back to another process on time alone, so each waits for an operator. Read through
-// the reaper's index on an open lease's expiry.
+// Leases a proved custody claim moved that the reaper quarantined and nobody renewed by their
+// expiry (#2340): the plane hands none back to another process on time alone, so each waits for an
+// operator, whose forced release a quarantined lease takes. Read through the reaper's index on an
+// open lease's expiry, whose predicate is repeated so the index serves it.
 func (q *Queries) ListFencedUnrenewed(ctx context.Context, cutoff string) ([]ListFencedUnrenewedRow, error) {
 	rows, err := q.db.QueryContext(ctx, listFencedUnrenewed, cutoff)
 	if err != nil {
