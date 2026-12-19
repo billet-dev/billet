@@ -676,12 +676,8 @@ func (p *Provider) tartGuests(ctx context.Context) (map[int]string, error) {
 			continue
 		}
 
-		if _, isGuest, known := guestNameOf(command); known && !isGuest && !opaqueCommand(command) {
-			continue
-		}
-
 		// A PROCESS THAT HAS GONE IS NO GUEST, and one whose executable cannot be read is
-		// could-not-tell, which refuses.
+		// could-not-tell, which refuses: asked before any word of its command is believed.
 		exe, err := p.processPath(pid)
 		if errors.Is(err, syscall.ESRCH) {
 			continue
@@ -691,9 +687,15 @@ func (p *Provider) tartGuests(ctx context.Context) (map[int]string, error) {
 			return nil, fmt.Errorf("read the executable of pid %d: %w", pid, err)
 		}
 
-		if filepath.Base(exe) == "tart" {
-			guests[pid] = command
+		if filepath.Base(exe) != "tart" {
+			continue
 		}
+
+		if _, isGuest, known := guestNameOf(command); known && !isGuest && !opaqueCommand(command) {
+			continue
+		}
+
+		guests[pid] = command
 	}
 
 	return guests, nil

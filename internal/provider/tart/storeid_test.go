@@ -1432,3 +1432,95 @@ func TestTheCheckAsksTheAccountsLockUnderItsGuardAndOnlyAsItIs(t *testing.T) {
 		})
 	}
 }
+
+// SLOT ADMISSION ASKS A PROCESS'S EXECUTABLE BEFORE IT BELIEVES ITS VERB (#1460): a `tart list` whose executable cannot
+// be read refuses, as the census does; one that is tart's is no guest.
+func TestSlotAdmissionAsksAnExecutableBeforeItBelievesAVerb(t *testing.T) {
+	t.Parallel()
+
+	ps := scriptPS(t, "printf '    1 /sbin/launchd\\n   45 tart list --format json\\n'")
+
+	p := &Provider{ps: ps, processPath: func(int) (string, error) { return "", syscall.EPERM }}
+	if _, err := p.tartGuests(t.Context()); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("tartGuests with an executable that cannot be read: %v; want the refusal", err)
+	}
+
+	p.processPath = asTart
+
+	guests, err := p.tartGuests(t.Context())
+	if err != nil || len(guests) != 0 {
+		t.Fatalf("tartGuests = %v, %v; want `tart list` no guest", guests, err)
+	}
+}
+
+// THE CHECK LOOKS AT A LOCK WITH NO GUARD TOO, AND KNOWS A STORE'S OWN BILLET (#1460): a lock that is not the
+// account's own file is said even where no guard was made, and another billet on the same store is no conflict.
+func TestTheCheckLooksAtALockWithNoGuardAndKnowsAStoresOwnBillet(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	lock := filepath.Join(dir, "tart-store.lock")
+	other := filepath.Join(dir, "other")
+
+	if err := os.WriteFile(other, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Link(other, lock); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := New(testOwner, WithHome(t.TempDir()), WithAccountLock(lock),
+		WithProcessTable(fakePS(t, "", false), asTart),
+		withStoreVolumes(func(string) (storeVolume, error) { return externalVolume(), nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if problem, err := p.StoreRecordProblem(t.Context(), t.TempDir()); err != nil ||
+		!strings.Contains(problem, "could not be read") {
+		t.Fatalf("the check of a hard-linked lock with no guard: %q, %v; want it said", problem, err)
+	}
+
+	// ANOTHER BILLET ON THE SAME STORE: its id and path are this store's.
+	sharedLock := filepath.Join(t.TempDir(), "tart-store.lock")
+	store := t.TempDir()
+
+	if _, err := recordStore(t, store, t.TempDir(), storeOptions{lock: sharedLock}); err != nil {
+		t.Fatal(err)
+	}
+
+	q, err := New(testOwner, WithConfig(config.TartConfig{StorageDir: store}), WithAccountLock(sharedLock),
+		WithProcessTable(fakePS(t, "", false), asTart),
+		withStoreVolumes(func(string) (storeVolume, error) { return externalVolume(), nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if problem, err := q.StoreRecordProblem(t.Context(), t.TempDir()); err != nil || problem != "" {
+		t.Fatalf("the check of a first start beside a billet on the same store: %q, %v; want nothing", problem, err)
+	}
+}
+
+// AN UNCONFIGURED TART_HOME IS HELD TO THE ONE PATH POLICY (#1460): a relative one is refused, and one with a trailing
+// slash is the clean path its record names.
+func TestAnUnconfiguredTartHomeIsHeldToTheOnePathPolicy(t *testing.T) {
+	home := t.TempDir()
+
+	t.Setenv("TART_HOME", "relative/tart")
+
+	if _, err := New(testOwner); err == nil {
+		t.Fatal("a relative TART_HOME was taken")
+	}
+
+	t.Setenv("TART_HOME", home+"/")
+
+	p, err := New(testOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if p.home != home {
+		t.Fatalf("TART_HOME with a trailing slash is %q; want %q", p.home, home)
+	}
+}

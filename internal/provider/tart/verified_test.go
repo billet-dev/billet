@@ -4128,9 +4128,12 @@ func TestABaseIsRecordedInvalidOnlyInTheStoreProvedUnderTheRecordsLock(t *testin
 		t.Fatal(err)
 	}
 
-	// THE READING BEFORE THE RECORDS' LOCK FINDS THE STORE; EVERY ONE AFTER, the one under the lock among them, finds
-	// it gone.
-	var reads atomic.Int32
+	// THE READING BEFORE THE RECORDS' LOCK FINDS THE STORE; EVERY ONE AFTER FINDS IT GONE, and the one that does is
+	// proved to be made while the records' lock is held, by a descriptor of its own that cannot take it.
+	var (
+		reads        atomic.Int32
+		underTheLock atomic.Bool
+	)
 
 	v := externalVolume()
 	p.volume = &v
@@ -4138,6 +4141,14 @@ func TestABaseIsRecordedInvalidOnlyInTheStoreProvedUnderTheRecordsLock(t *testin
 		now := externalVolume()
 		if reads.Add(1) > 1 {
 			now.Device++
+
+			if f, err := os.Open(filepath.Join(p.stateDir, recordLock)); err == nil {
+				if free, ferr := tryFlock(f, syscall.LOCK_EX); ferr == nil && !free {
+					underTheLock.Store(true)
+				}
+
+				_ = f.Close()
+			}
 		}
 
 		return now, nil
@@ -4147,14 +4158,24 @@ func TestABaseIsRecordedInvalidOnlyInTheStoreProvedUnderTheRecordsLock(t *testin
 		t.Fatalf("a base compared as its store went away under the records' lock: %v; want could-not-tell", err)
 	}
 
+	if !underTheLock.Load() {
+		t.Fatal("the store was not asked again while the records' lock was held")
+	}
+
 	st, err := p.loadVerifiedState()
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	var kept []VerifiedRecord
+
 	for _, r := range st.verified.Records {
-		if r.Base == rec.Base && r.Invalid != "" {
-			t.Fatalf("the base was recorded invalid (%q) for a store that went away under the records' lock", r.Invalid)
+		if r.Base == rec.Base {
+			kept = append(kept, r)
 		}
+	}
+
+	if len(kept) != 1 || kept[0].Invalid != "" {
+		t.Fatalf("the base's records: %+v; want exactly one, still valid", kept)
 	}
 }

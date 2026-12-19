@@ -606,7 +606,13 @@ func New(owner string, opts ...Option) (*Provider, error) {
 
 	if p.home == "" {
 		if env := os.Getenv("TART_HOME"); env != "" {
-			p.home = env
+			// ONE PATH POLICY FOR EVERY STORE (#1460): absolute and clean, as a configured one and the record are, so a
+			// store the check passes is one its first record takes.
+			if !filepath.IsAbs(env) {
+				return nil, fmt.Errorf("tart: TART_HOME is %s, which is not an absolute path", env)
+			}
+
+			p.home = filepath.Clean(env)
 		} else {
 			home, err := os.UserHomeDir()
 			if err != nil {

@@ -898,12 +898,8 @@ func (p *Provider) StoreRecordProblem(ctx context.Context, stateDir string) (str
 			return problem, nil
 		}
 
-		// AN ID NOT MADE YET matches no store another billet holds, so any holder is another's.
-		id, _, err := readStoreID(p.home)
-		if err == nil {
-			if problem := p.accountProblem(id); problem != "" {
-				return problem, nil
-			}
+		if problem := p.accountProblem(); problem != "" {
+			return problem, nil
 		}
 
 		return firstStartProblem(p.proveNoGuestElsewhere(ctx)), nil
@@ -928,7 +924,7 @@ func (p *Provider) StoreRecordProblem(ctx context.Context, stateDir string) (str
 		return problem, nil
 	}
 
-	if problem := p.accountProblem(id); problem != "" {
+	if problem := p.accountProblem(); problem != "" {
 		return problem, nil
 	}
 
@@ -938,7 +934,7 @@ func (p *Provider) StoreRecordProblem(ctx context.Context, stateDir string) (str
 // accountProblem says, taking nothing, whether the account's store lock would refuse this store: a lock some billet
 // of the account holds naming another store. A lock not there, or that nothing holds, refuses nothing; one that
 // cannot be read is said so.
-func (p *Provider) accountProblem(id string) string {
+func (p *Provider) accountProblem() string {
 	if p.accountLock == "" {
 		return ""
 	}
@@ -947,6 +943,14 @@ func (p *Provider) accountProblem(id string) string {
 	// it beside a deciding start would answer that start a holder that is not there.
 	guard, err := peekAccountFile(p.accountLock + ".guard")
 	if errors.Is(err, fs.ErrNotExist) {
+		// NO GUARD, SO NO HOLDER (a binding makes the guard before the lock), but a lock there is still looked at,
+		// since a start would refuse one that is not the account's own file.
+		if f, err := peekAccountFile(p.accountLock); err == nil {
+			_ = f.Close()
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Sprintf("the account's tart store lock %s could not be read: %v", p.accountLock, err)
+		}
+
 		return ""
 	}
 
@@ -972,6 +976,13 @@ func (p *Provider) accountProblem(id string) string {
 	}
 
 	defer func() { _ = f.Close() }()
+
+	// THE STORE'S ID READ UNDER THE GUARD, as a binding reads it: one made meanwhile by another billet on this store
+	// is this store's. None made yet matches no store another billet holds.
+	id, _, err := readStoreID(p.home)
+	if err != nil {
+		return fmt.Sprintf("whether the account's tart store would refuse %s could not be told: %v", p.home, err)
+	}
 
 	free, err := tryFlock(f, syscall.LOCK_EX)
 	if err != nil {
