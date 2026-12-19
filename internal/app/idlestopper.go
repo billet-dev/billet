@@ -41,6 +41,11 @@ const (
 	idleUndoWithin = 45 * time.Second
 	// idleWakeAge is how long Scheduler keeps retrying a wake whose start failed.
 	idleWakeAge = time.Hour
+	// idleRetryAfter is how long after a stop that did not see itself through the next may begin,
+	// doubling with each that follows up to idleRetryMax, so a Scheduler or an EC2 that keeps
+	// failing cordons the deployment's node only now and then, never back to back.
+	idleRetryAfter = 15 * time.Minute
+	idleRetryMax   = 4 * time.Hour
 )
 
 // idleStopLedger is what the stop writes and reads of its own record.
@@ -97,6 +102,11 @@ type idleStopper struct {
 	// sleep waits d or until ctx ends, answering ctx's error then.
 	sleep func(ctx context.Context, d time.Duration) error
 	log   *slog.Logger
+
+	// tries counts the stops begun since one last saw itself through, and nextTry is when the
+	// next may begin.
+	tries   int
+	nextTry time.Time
 }
 
 // run settles and judges every idleEvery until ctx ends; a stopper with no judge does nothing
@@ -133,8 +143,12 @@ func (s *idleStopper) once(ctx context.Context) bool {
 		return !recorded
 	}
 
-	if v := s.judge.judge(ctx); v.Stop && s.mayStop {
+	if v := s.judge.judge(ctx); v.Stop && s.mayStop && !s.now().Before(s.nextTry) {
 		s.stop(ctx, v)
+
+		// A STOP THAT RETURNS DID NOT SEE ITSELF THROUGH, since one that did ends this process.
+		s.tries++
+		s.nextTry = s.now().Add(min(idleRetryAfter<<min(s.tries-1, 8), idleRetryMax))
 	}
 
 	return false
@@ -214,6 +228,10 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 		return
 	}
 
+	// THE WAKE AT SCHEDULER'S OWN PRECISION, a whole second, so every lead the stop measures is the
+	// schedule's own.
+	wake := v.Wake.UTC().Truncate(time.Second)
+
 	node := s.judge.node
 	if node == "" || v.Wake.IsZero() {
 		s.log.Warn("the idle stop's verdict named no node or no wake; the host stays up")
@@ -225,7 +243,7 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	name := fmt.Sprintf("%s-%020d", s.cfg.Prefix, since.UnixNano())
 
 	st, err := s.ledger.BeginIdleStop(ctx, alloc.IdleStopPlan{
-		Node: node, Schedule: name, Group: s.cfg.Group, Instance: instance, BootID: boot, WakeAt: v.Wake,
+		Node: node, Schedule: name, Group: s.cfg.Group, Instance: instance, BootID: boot, WakeAt: wake,
 	})
 	if err != nil {
 		s.log.Info("the idle stop could not begin; the host stays up", "error", err)
@@ -285,12 +303,15 @@ func (s *idleStopper) prove(ctx context.Context, st alloc.IdleStop, since time.T
 			return why
 		}
 
-		// THE BOUND FIRST, so a poll that woke late takes no report that came after it.
+		// THE BOUND AFTER THE READ, so neither a poll that woke late nor a read that waited on the
+		// plane takes a report that came after it.
+		claimed := s.claimSince(st)
+
 		if !s.now().Before(deadline) {
 			return "the node reported no upgrade claim it read after the cordon"
 		}
 
-		if s.claimSince(st) {
+		if claimed {
 			break
 		}
 
@@ -302,9 +323,9 @@ func (s *idleStopper) prove(ctx context.Context, st alloc.IdleStop, since time.T
 	return s.reprove(ctx, st, since)
 }
 
-// claimSince says the plane kept a claim of the stop's node, from its present process and
-// registration, that the node read after the stop's cordon; false where the cordon's time
-// cannot be read.
+// claimSince says the plane keeps, as the newest report of the stop's node's present process and
+// registration, a claim of none the node read after the stop's cordon; false where the cordon's
+// time cannot be read.
 func (s *idleStopper) claimSince(st alloc.IdleStop) bool {
 	cordoned, err := time.Parse(time.RFC3339Nano, st.CordonedAt)
 	if err != nil {
@@ -313,7 +334,7 @@ func (s *idleStopper) claimSince(st alloc.IdleStop) bool {
 
 	c, held := s.judge.plane.ContactOf(st.Node)
 
-	return held && c.ClaimAt.After(cordoned.Add(idleClaimMargin))
+	return held && c.ClaimNone && c.ClaimAt.After(cordoned.Add(idleClaimMargin))
 }
 
 // reprove judges again, with the stop's own cordon set aside and required to stand: the same
@@ -321,6 +342,7 @@ func (s *idleStopper) claimSince(st alloc.IdleStop) bool {
 // that recorded wake still far enough ahead to be the host's, and the edge quiet since the stop
 // began. "" when it may go on, else why not.
 func (s *idleStopper) reprove(ctx context.Context, st alloc.IdleStop, since time.Time) string {
+	began := s.now()
 	v := idlestop.Judge(s.judge.facts(ctx, &st), s.judge.after)
 
 	switch {
@@ -339,6 +361,9 @@ func (s *idleStopper) reprove(ctx context.Context, st alloc.IdleStop, since time
 		return "work came due before the wake the stop recorded"
 	case st.WakeAt.Sub(s.now()) < idlestop.MinWakeLead:
 		return "the wake the stop recorded is too near to be the host's"
+	case s.now().Sub(began) > idleObserveWithin:
+		// ITS PARTS READ TOO FAR APART to be one moment's.
+		return "the second look took too long to judge"
 	}
 
 	return s.quiet(since)

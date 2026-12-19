@@ -17,10 +17,11 @@ type Contact struct {
 	// Alone says the plane holds this node and no other, and no other is registering: a second
 	// node registering is not yet in the ledger the judge read beside this.
 	Alone bool
-	// ClaimAt is when the plane last kept an upgrade claim the node's present process reported
-	// under this registration, by the plane's clock, zero for none: what the ledger then held of
-	// the node's claim is that report's or a newer one's.
-	ClaimAt time.Time
+	// ClaimAt is when the plane kept the newest upgrade claim the node's present process
+	// reported under this registration, by the plane's clock, zero while a newer report is
+	// unkept or for none; ClaimNone says that claim was none.
+	ClaimAt   time.Time
+	ClaimNone bool
 }
 
 // ContactOf answers the plane's word on name, read under one lock, false for a node it does not
@@ -36,7 +37,7 @@ func (p *Plane) ContactOf(name string) (Contact, bool) {
 
 	c := Contact{
 		Epoch: n.ledgerEpoch, RunsNothing: n.inventoryKnown && len(n.inventory) == 0, Alone: len(p.nodes) == 1,
-		ClaimAt: n.claimAt,
+		ClaimAt: n.claimAt, ClaimNone: n.claimNone,
 	}
 
 	for other := range p.registering {

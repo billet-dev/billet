@@ -34,6 +34,10 @@ var (
 	// ErrIdleStopGone is a stop that is not the one recorded, or not in the phase asked:
 	// another's, or one already undone.
 	ErrIdleStopGone = errors.New("alloc: the idle stop is not the one recorded")
+	// ErrIdleStopHoldsCordon is an operator's resume of a host whose idle stop EC2 was asked for:
+	// its cordon stays until the stop lands, or its controller sees it did not and lifts it.
+	ErrIdleStopHoldsCordon = errors.New("alloc: an idle stop EC2 was asked for holds this host's cordon " +
+		"until its host has stopped, or its controller has seen it did not")
 )
 
 // IdleStop is an idle stop as the ledger records it: what it did, so what follows it undoes
@@ -187,6 +191,24 @@ func ownCordon(ctx context.Context, q state.WriteOps, s IdleStop) (bool, error) 
 	}
 
 	return row.CordonedAt == s.CordonedAt && row.CordonActor == IdleStopActor, nil
+}
+
+// idleStopHolds refuses to lift node's cordon, which reads row, while it is an idle stop's that
+// EC2 was asked for.
+func idleStopHolds(ctx context.Context, q state.WriteOps, node string, row ledgerdb.ReadNodeCordonRow) error {
+	st, err := q.ReadIdleStop(ctx)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("alloc: read the idle stop: %w", err)
+	case st.Node == node && st.Phase == IdleStopStopAsked && row.CordonedAt == st.CordonedAt &&
+		row.CordonActor == IdleStopActor:
+		return ErrIdleStopHoldsCordon
+	}
+
+	return nil
 }
 
 // validIdleStopStep says from may move to to: each phase to the next, and no other way.

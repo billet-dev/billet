@@ -272,3 +272,56 @@ func TestAnIdleStopMovesOnlyWhileItsCordonStands(t *testing.T) {
 		}
 	}
 }
+
+// AN OPERATOR'S RESUME LEAVES THE CORDON OF A STOP EC2 WAS ASKED FOR (#2256): lifted, the host
+// would take a session the stop then ends. Before the ask the resume lifts it, which ends the
+// stop; and the stop's own end lifts it whatever its phase.
+func TestAResumeLeavesTheCordonOfAStopEC2WasAskedFor(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	a := idleStopAllocator(t, true, &keepAliveClock{now: idleWriteNow})
+
+	st, err := a.BeginIdleStop(ctx, idlePlan)
+	if err != nil {
+		t.Fatalf("BeginIdleStop: %v", err)
+	}
+
+	if st, err = a.AdvanceIdleStop(ctx, st, IdleStopWakeWritten); err != nil {
+		t.Fatalf("AdvanceIdleStop: %v", err)
+	}
+
+	if st, err = a.AdvanceIdleStop(ctx, st, IdleStopStopAsked); err != nil {
+		t.Fatalf("AdvanceIdleStop: %v", err)
+	}
+
+	for _, at := range []string{"", st.CordonedAt} {
+		if _, err := a.UncordonNodeAt(ctx, "host-a", at); !errors.Is(err, ErrIdleStopHoldsCordon) {
+			t.Errorf("a resume (cordoned at %q) of a stop EC2 was asked for: %v, want ErrIdleStopHoldsCordon", at, err)
+		}
+	}
+
+	if cordons := cordonsOf(t, a); len(cordons) != 1 || cordons[0].CordonedAt != st.CordonedAt {
+		t.Fatalf("the stop's cordon reads %+v after a refused resume", cordons)
+	}
+
+	if lifted, err := a.EndIdleStop(ctx, st); err != nil || !lifted {
+		t.Fatalf("EndIdleStop: %t, %v; want its own end to lift it", lifted, err)
+	}
+
+	b := idleStopAllocator(t, true, &keepAliveClock{now: idleWriteNow})
+
+	early, err := b.BeginIdleStop(ctx, idlePlan)
+	if err != nil {
+		t.Fatalf("BeginIdleStop: %v", err)
+	}
+
+	if lifted, err := b.UncordonNode(ctx, "host-a"); err != nil || !lifted {
+		t.Fatalf("a resume before the stop asked EC2: %t, %v; want it lifted", lifted, err)
+	}
+
+	if _, err := b.AdvanceIdleStop(ctx, early, IdleStopWakeWritten); !errors.Is(err, ErrIdleStopGone) {
+		t.Errorf("a stop whose cordon an operator lifted moved on: %v", err)
+	}
+}

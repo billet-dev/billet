@@ -123,6 +123,14 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 
 	epoch, wire := n.ledgerEpoch, n.wireVersion
 
+	// A REPORT ACCEPTED FORGETS THE LAST ONE'S STAMP AT ONCE, before anything that can end it:
+	// the ledger may still hold the last report's claim, which this one says is no longer the
+	// host's, whether its own write ends, fails or never starts. It is numbered, so only the
+	// newest report accepted stamps (#2256).
+	n.claimSeq++
+	seq := n.claimSeq
+	n.claimAt, n.claimNone = time.Time{}, false
+
 	p.mu.Unlock()
 
 	if wire < nodeapi.VersionUpgradeClaim {
@@ -146,13 +154,11 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 		return err
 	}
 
-	// A NEWER REPORT FORGETS WHEN THE LAST WAS KEPT until it is kept itself: one whose write fails
-	// leaves the ledger the last report's claim, which this report says is no longer the host's.
-	p.claimKept(name, incarnation, epoch, false)
+	none := claim.State == upgradeclaim.StateNone
 
 	want := writtenClaim{epoch: epoch, claim: encoded}
 	if p.claims.cached(name) == want {
-		p.claimKept(name, incarnation, epoch, true)
+		p.claimKept(name, incarnation, epoch, seq, none)
 
 		return nil
 	}
@@ -169,28 +175,24 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 	}
 
 	p.claims.remember(name, &want)
-	p.claimKept(name, incarnation, epoch, true)
+	p.claimKept(name, incarnation, epoch, seq, none)
 
 	return nil
 }
 
-// claimKept stamps the arrival of a claim the ledger holds, for the process and registration
-// that reported it, and for no other the plane may hold by now; kept false forgets the stamp
-// while a newer report from them is written.
-func (p *Plane) claimKept(name, incarnation string, epoch int64, kept bool) {
+// claimKept stamps the arrival of a claim the ledger holds, and whether it was none, for the
+// process and registration that reported it, and only as the newest report it accepted under
+// them: an older report kept after a newer one was accepted stamps nothing.
+func (p *Plane) claimKept(name, incarnation string, epoch int64, seq uint64, none bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	n, ok := p.nodes[name]
-	if !ok || n.incarnation != incarnation || n.ledgerEpoch != epoch {
+	if !ok || n.incarnation != incarnation || n.ledgerEpoch != epoch || n.claimSeq != seq {
 		return
 	}
 
-	if kept {
-		n.claimAt = p.now()
-	} else {
-		n.claimAt = time.Time{}
-	}
+	n.claimAt, n.claimNone = p.now(), none
 }
 
 // upgradeClaim keeps one report of a node's host's upgrade claim

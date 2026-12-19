@@ -110,10 +110,17 @@ func (a *Allocator) UncordonNodeAt(ctx context.Context, name, cordonedAt string)
 		cleared = false
 		q := state.WriteQueries(tx)
 
-		if _, err := q.ReadNodeCordon(ctx, name); errors.Is(err, sql.ErrNoRows) {
+		row, err := q.ReadNodeCordon(ctx, name)
+		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("alloc: %s is not a host this deployment has ever registered", name)
 		} else if err != nil {
 			return fmt.Errorf("alloc: read node %s: %w", name, err)
+		}
+
+		// AN IDLE STOP EC2 WAS ASKED FOR KEEPS ITS CORDON until the stop has landed or its controller
+		// has seen it did not (#2256): lifted, the host would take a session its stop then ends.
+		if err := idleStopHolds(ctx, q, name, row); err != nil {
+			return err
 		}
 
 		n, err := q.UncordonNode(ctx, ledgerdb.UncordonNodeParams{Name: name, CordonedAt: cordonedAt})
