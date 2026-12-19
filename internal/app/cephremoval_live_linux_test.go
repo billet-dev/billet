@@ -7,8 +7,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,7 +82,9 @@ func settleContainers(ctx context.Context, label string, watch bool) error {
 		watchUntil = began.Add(time.Minute)
 	}
 
-	budget, cancel := context.WithDeadline(context.WithoutCancel(ctx), began.Add(time.Minute+30*time.Second))
+	giveUp := began.Add(time.Minute + 30*time.Second)
+
+	budget, cancel := context.WithDeadline(context.WithoutCancel(ctx), giveUp)
 	defer cancel()
 
 	absent := 0
@@ -106,8 +110,8 @@ func settleContainers(ctx context.Context, label string, watch bool) error {
 			}
 		}
 
-		// PROVED ONLY WITHIN ITS BUDGET: a listing that answered after it is no proof.
-		if absent >= 2 && !asked.Before(watchUntil) && budget.Err() == nil {
+		// PROVED ONLY WITHIN ITS BUDGET, by the clock: a listing that answered after it is no proof.
+		if absent >= 2 && !asked.Before(watchUntil) && time.Now().Before(giveUp) {
 			return nil
 		}
 
@@ -138,6 +142,39 @@ func createContainer(ctx context.Context, label string, args ...string) (string,
 	}
 
 	return "", errors.Join(fmt.Errorf("docker create: %w: %s", err, stderr), settleContainers(ctx, label, true))
+}
+
+// liveImageWithoutVolumes is image's immutable id, held to being on this host already and to declaring no volume: a
+// container of an image that declares one is given an anonymous volume, which Docker drops from its listings before
+// it removes it and does not say when that removal fails, so a container proved gone would not prove the volume gone.
+func liveImageWithoutVolumes(ctx context.Context, image string) (string, error) {
+	// THE CONFIG AS JSON, decoded here: a daemon that omits Volumes where an image declares none (Docker 29, measured
+	// 2026-12-19) fails a template that names it.
+	out, stderr, err := dockerWithin(ctx, 30*time.Second, "image", "inspect", "--format",
+		"{{.Id}} {{json .Config}}", image)
+	if err != nil {
+		return "", fmt.Errorf("docker image inspect %s (it must be on this host already): %w: %s", image, err, stderr)
+	}
+
+	id, raw, ok := strings.Cut(out, " ")
+	if !ok || !strings.HasPrefix(id, "sha256:") {
+		return "", fmt.Errorf("docker image inspect %s answered %q, not an id and its config", image, out)
+	}
+
+	var cfg struct {
+		Volumes map[string]json.RawMessage `json:"Volumes"`
+	}
+
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return "", fmt.Errorf("read image %s's config: %w", image, err)
+	}
+
+	if len(cfg.Volumes) != 0 {
+		return "", fmt.Errorf("the image %s declares volumes %v, which a container's removal would not be proved to "+
+			"remove", image, slices.Sorted(maps.Keys(cfg.Volumes)))
+	}
+
+	return id, nil
 }
 
 // newLiveLabel is a label value of the run's own for one container.
@@ -238,7 +275,8 @@ func unescapeMountField(f string) string {
 // IN A CONTAINER WHERE image NAMES ONE (a Ceph image holding ceph-fuse, run by docker), so a host that must have
 // nothing installed is changed by nothing: the container is given /dev/fuse, the conf and keyring read-only, the
 // host's network, and the mount directory bound with rshared propagation, so the mount it makes is the host's at
-// that same directory, where the session finds it. Its end is the container's: killed by its name, and removed.
+// that same directory, where the session finds it. Its end is the container's: found by a label of its own, and
+// killed and removed by its id.
 func throughCephHome(ctx context.Context, conf, image string, home agentauth.Home, keyringDir string,
 	do func(ctx context.Context, root int) error,
 ) error {
@@ -413,8 +451,8 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 		return settleErr
 	}
 
-	// kill ends ceph-fuse and reaps it: its container removed by name (killing its client would leave it running),
-	// and its client ended.
+	// kill ends ceph-fuse and reaps it: its container found by its label and removed by its id (killing its client
+	// would leave it running), and its client ended.
 	kill := func() error {
 		if label == "" && awaitExit(0) {
 			return nil
@@ -468,8 +506,8 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 			}
 		}
 
-		// ENDED AND REAPED, gently where the unmount ended it, killed otherwise; the container removed by its name
-		// whatever its client did; and only then is the table read for the last time, so a mount ceph-fuse made late
+		// ENDED AND REAPED, gently where the unmount ended it, killed otherwise; the container found by its label and
+		// removed by its id whatever its client did; and only then is the table read for the last time, so a mount ceph-fuse made late
 		// is still seen.
 		if !awaitExit(15 * time.Second) {
 			if err := kill(); err != nil {
@@ -597,7 +635,7 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 // every subvolume, failing the test naming any it cannot prove absent:
 //
 //	BILLET_LIVE_CEPHFS_REMOVAL=1 BILLET_TEST_CEPHFS_CONF=... \
-//	go test -count=1 -run '^TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand$' -v ./internal/app
+//	go test -count=1 -timeout=20m -run '^TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand$' -v ./internal/app
 func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	if os.Getenv("BILLET_LIVE_CEPHFS_REMOVAL") != "1" {
 		t.Skip("BILLET_LIVE_CEPHFS_REMOVAL is not 1; this test removes homes from a real CephFS volume and is opt-in")
@@ -648,6 +686,17 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 	ctx, cancelRun := context.WithDeadline(t.Context(), runEnd)
 	defer cancelRun()
+
+	// THE IMAGE, BY ITS IMMUTABLE ID, here already and declaring no volume; every container is made of that id.
+	if fuseImage != "" {
+		id, err := liveImageWithoutVolumes(ctx, fuseImage)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Logf("ceph-fuse runs from %s, image %s", fuseImage, id)
+		fuseImage = id
+	}
 
 	// THE IMAGE RUNS CEPH-FUSE, within the run's deadline: created, then started by its id, NEVER A PULL (an image
 	// absent here is a refusal, not a download the host keeps), and settled by its label in a cleanup registered
