@@ -1508,7 +1508,12 @@ func (r *Runner) unknownBeforeRecovery(ctx context.Context, requestID int64) err
 	}
 
 	for id := range charged {
+		// GONE SINCE THE LIST, it is no longer charged here; any other failure is could-not-tell.
 		l, err := r.alloc.Lease(ctx, id)
+		if errors.Is(err, alloc.ErrLeaseNotFound) {
+			continue
+		}
+
 		if err != nil {
 			return cannot("a lease charged here could not be read", err)
 		}

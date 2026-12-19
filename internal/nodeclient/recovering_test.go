@@ -284,7 +284,7 @@ func TestARecoveringNodeSupersededDrainsInCustody(t *testing.T) {
 
 // A NODE RECOVERING WHOSE CONTROLLER IS LOST REGISTERS WITH THE NEXT (#1172): polls no controller
 // answers are counted across the serves between its recoveries, and a recovery no controller
-// answers is the controller lost at once.
+// answers counts with them, so the controller is lost after two in a row of either.
 func TestARecoveringNodeWhoseControllerIsLostRegistersWithTheNext(t *testing.T) {
 	for _, lost := range []string{"its polls", "its recovery"} {
 		a, b := newController(t), newController(t)
@@ -323,7 +323,8 @@ func TestARecoveringNodeWhoseControllerIsLostRegistersWithTheNext(t *testing.T) 
 
 		waitFor(t, func() bool { return b.sent(registerRoute) >= 1 })
 
-		// A RECOVERY NO CONTROLLER ANSWERED registers at once, without polling the lost one.
+		// A RECOVERY NO CONTROLLER ANSWERED counts toward the two, so the node polls the lost
+		// controller at most once before it registers with the next.
 		if n := a.sent(pollRoute) - polled; lost == "its recovery" && n > 1 {
 			t.Errorf("%s: the node polled the lost controller %d times before registering with the next", lost, n)
 		}

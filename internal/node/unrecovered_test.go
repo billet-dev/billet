@@ -62,9 +62,14 @@ func TestADestroyOfAnUnknownRequestBeforeARecoveryIsCouldNotTellOnlyWhereItsLeas
 		t.Fatalf("a process that had not recovered destroyed %v", p.destroyed)
 	}
 
-	// ONCE RECOVERED, it holds the request, and its destroy removes it.
+	// ONCE RECOVERED, it holds the request, adopted rather than destroyed as an orphan, and its
+	// destroy removes it.
 	if err := r.Recover(t.Context()); err != nil {
 		t.Fatalf("Recover: %v", err)
+	}
+
+	if len(p.destroyed) != 0 {
+		t.Fatalf("the recovery destroyed %v, so the destroy after it proves no adoption", p.destroyed)
 	}
 
 	if err := r.Destroy(t.Context(), request); err != nil {
