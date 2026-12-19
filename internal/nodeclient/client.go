@@ -819,17 +819,26 @@ func (c *Client) Register(ctx context.Context, reg Registration) error {
 		// loop would register twice on every turn without polling (GuestContractUnsaid,
 		// GuestDisksUnsaid): a node that has not said reads could-not-tell. Recorded with the
 		// registration the retry's acceptance publishes, under the same lock.
+		var refused error
 		if errors.Is(err, ErrRefused) && send.disks {
+			refused = err
 			send.disks, send.disksRefused = false, true
 			err = c.registerWith(ctx, at, reg, send)
 		}
 		if errors.Is(err, ErrRefused) && send.contract {
+			refused = err
 			send.contract, send.contractRefused = false, true
 			err = c.registerWith(ctx, at, reg, send)
 		}
 		if errors.Is(err, ErrRefused) && send.images {
+			refused = err
 			send.images = false
 			err = c.registerWith(ctx, at, reg, send)
+		}
+		// A REFUSAL IS STILL THE ANSWER when a stop cut short the retry it led to (#1168): the
+		// caller drains a refused process, and a stop's drain registers again or hands over.
+		if err != nil && refused != nil && !errors.Is(err, ErrRefused) && ctx.Err() != nil {
+			err = refused
 		}
 		if err == nil {
 			return nil

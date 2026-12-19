@@ -952,9 +952,8 @@ func drain(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 //
 // A STOP DOES NOT END THE WAIT; a second signal (Hurry) does, as an ordinary stop's. Its
 // leases' only renewer is this process, and the next one is refused at its first
-// registration, which sees nothing of what runs here. Once it holds nothing it withdraws,
-// unless it was moved to custody; it never withdraws while compute runs, which would hand
-// it to the next process.
+// registration, which sees nothing of what runs here, so a stop does not hand over. It
+// withdraws as it stops, as a stop's drain does, unless it was moved to custody.
 func drainRefused(ctx context.Context, c *Client, compute Compute, log *slog.Logger, opts LoopOptions) {
 	if !compute.Holding() {
 		return
@@ -987,6 +986,15 @@ func drainRefused(ctx context.Context, c *Client, compute Compute, log *slog.Log
 			}
 		}()
 	}
+
+	go func() {
+		select {
+		case <-ctx.Done():
+			log.Warn("stopping, but not handing over: the next process cannot see what runs here, so this " +
+				"refused one keeps it renewed until it finishes; send a second signal to stop waiting")
+		case <-drainCtx.Done():
+		}
+	}()
 
 	var (
 		serving sync.WaitGroup
@@ -1023,9 +1031,8 @@ func drainRefused(ctx context.Context, c *Client, compute Compute, log *slog.Log
 		}
 	})
 
-	finished := waitForHolding(drainCtx, compute, log, opts, grace,
-		"send a second signal; the wait ends and the compute is left running")
-	if finished {
+	if waitForHolding(drainCtx, compute, log, opts, grace,
+		"send a second signal; the wait ends and the compute is left running") {
 		log.Info("everything this refused node was holding has finished; stopping")
 	}
 
@@ -1034,7 +1041,10 @@ func drainRefused(ctx context.Context, c *Client, compute Compute, log *slog.Log
 	endDrain()
 	serving.Wait()
 
-	if finished && !custody.Load() {
+	// WITHDRAWN WHETHER WHAT IT HELD FINISHED OR A SECOND SIGNAL ENDED THE WAIT: the plane takes
+	// the node out of placement, and only a next process whose list it accepts adopts what is
+	// left. Not from custody: the plane no longer holds this process.
+	if !custody.Load() {
 		withdraw(ctx, c, log, opts)
 	}
 }
