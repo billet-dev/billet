@@ -26,7 +26,7 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 
 	charges, err := a.WorkspaceStorageCharges(ctx)
 	if err != nil {
-		fmt.Fprintf(env.Stdout, "storage  what workspaces' checkouts are charged could not be read: %v\n", err)
+		fmt.Fprintf(env.Stdout, "storage  what workspaces' disks are charged could not be read: %v\n", err)
 
 		return
 	}

@@ -14,20 +14,26 @@ import (
 )
 
 // ErrStorageCap is a workspace refused for storage (#516, ADR-017): a create or a fork that would
-// take what open workspaces' checkouts are charged past server.workspaces.max_storage or one
+// take what open workspaces' disks (each one's checkout and root) are charged past server.workspaces.max_storage or one
 // owner's past max_storage_per_owner, or that either would be judged against while a charge it sums
 // cannot be told, since unknown headroom is not headroom. It wraps nothing of an existing
 // workspace's: no work is touched to refuse it.
-var ErrStorageCap = errors.New("the storage workspaces' checkouts may be charged is used up, or cannot be told")
+var ErrStorageCap = errors.New("the storage workspaces' disks may be charged is used up, or cannot be told")
 
-// StorageLimits are server.workspaces' bounds on what open workspaces' checkouts are charged
-// together (Deployment) and one owner's (PerOwner), in bytes; zero is no bound.
+// StorageLimits are server.workspaces' bounds on what open workspaces' disks (each one's checkout and
+// root) are charged together (Deployment) and one owner's (PerOwner), in bytes; zero is no bound.
 type StorageLimits struct {
 	Deployment, PerOwner int64
 }
 
-// limits says whether either limit bounds anything.
-func (l StorageLimits) limits() bool { return l.Deployment > 0 || l.PerOwner > 0 }
+// Bounds says whether either limit bounds anything.
+func (l StorageLimits) Bounds() bool { return l.Deployment > 0 || l.PerOwner > 0 }
+
+// ReadsGoldenDisk says whether, under these limits, a golden of kind is built only on a host whose capture
+// reads its disk (RootBytesGoldenWireVersion, #516): one a workspace is created from, under a limit.
+func (l StorageLimits) ReadsGoldenDisk(kind workspace.GoldenKind) bool {
+	return l.Bounds() && (kind == workspace.GoldenRepository || kind == workspace.GoldenBase)
+}
 
 // WithStorageLimits bounds what open workspaces' checkouts are charged (#516); the zero value bounds
 // nothing.

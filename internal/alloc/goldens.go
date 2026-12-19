@@ -368,7 +368,7 @@ func (a *Allocator) prepareGoldenBuild(req GoldenBuildRequest) (preparedBuild, e
 	}
 
 	// UNDER A STORAGE LIMIT, A GOLDEN A WORKSPACE IS CREATED FROM ON A HOST WHOSE CAPTURE SAYS ITS DISK (#516).
-	if a.storage.limits() && (req.Kind == workspace.GoldenRepository || req.Kind == workspace.GoldenBase) {
+	if a.storage.ReadsGoldenDisk(req.Kind) {
 		minWire = max(minWire, RootBytesGoldenWireVersion)
 	}
 

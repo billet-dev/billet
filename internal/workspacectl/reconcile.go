@@ -132,6 +132,9 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 		dispatch.MinWire = applicationWireOf(g)
 	}
 
+	// UNDER A STORAGE LIMIT, A CAPTURE THAT SAYS ITS DISK (#516), as its build was placed.
+	dispatch.MinWire = max(dispatch.MinWire, c.rootBytesWire(g))
+
 	res, incarnation, err := c.Ask(ctx, b.Node, nodeapi.CommandGoldenCapture, capture, dispatch)
 	if err != nil {
 		return err
@@ -276,11 +279,47 @@ func (c *Controller) launchBuild(ctx context.Context, g workspace.Golden, b work
 
 	// A BROWSER GOLDEN'S BUILD CHECKS CHROME'S DIRECTORY AT ITS HOLD (#1109), on a backend whose hold
 	// does; a node below VersionChromeCheck ignores it, and its golden records unverified.
+	if failed, err := c.buildBelowItsDiskWire(ctx, g, b); failed || err != nil {
+		return err
+	}
+
 	_, _, err := c.StartAt(ctx, b, nodeapi.CommandGoldenBuild,
 		nodeapi.WorkspaceCommand{Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Disk: g.RootDisk,
-			BrowserGolden: checksChrome(g)}, minWire)
+			BrowserGolden: checksChrome(g)}, max(minWire, c.rootBytesWire(g)))
 
 	return err
+}
+
+// rootBytesWire is the wire g's build is launched and captured at under a storage limit (#516), as it
+// was placed: one whose capture reads its disk, for a golden a workspace is created from. 0 otherwise.
+func (c *Controller) rootBytesWire(g workspace.Golden) int {
+	if c.alloc.StorageLimits().ReadsGoldenDisk(g.Kind) {
+		return nodeapi.VersionRootBytes
+	}
+
+	return 0
+}
+
+// buildBelowItsDiskWire fails g's build, rather than wait, where its host's node process is now below
+// the wire its capture reads its disk at under a storage limit (#516), and says it did, so nothing is
+// sent it: it was placed on a process at that wire, and one that replaced it below would build a golden
+// every create from which the limit refuses.
+func (c *Controller) buildBelowItsDiskWire(ctx context.Context, g workspace.Golden, b workspace.Compute) (bool,
+	error,
+) {
+	want := c.rootBytesWire(g)
+	if want == 0 {
+		return false, nil
+	}
+
+	target, ok := c.wire.WorkspaceTargetOf(b.Node)
+	if !ok || target.Wire >= want {
+		return false, nil
+	}
+
+	return true, c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("under a storage limit it is "+
+		"built only where its capture reads its disk, and its host's node process speaks wire %d, below the %d "+
+		"that does", target.Wire, want))
 }
 
 // publish shares a golden through its store, stops its builder, and publishes it
