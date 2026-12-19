@@ -162,6 +162,9 @@ type ControlPlane struct {
 	// workspacesGuard is the served edge's guard of the workspaces installations' allowances (#2102), none
 	// until an edge listens; a scrape reads what it holds.
 	workspacesGuard *guardRef
+	// edgeActivity is the served edge's activity, which the idle stop reads (#2256); none until
+	// the edge serves.
+	edgeActivity *edgeActivityRef
 
 	// self is the address OpenControlPlane made this plane at, for the reason a
 	// Controller records its own: the proofs were earned against what is there,
@@ -311,6 +314,7 @@ func OpenControlPlane(
 
 	cp := &ControlPlane{
 		workspacesGuard: &guardRef{},
+		edgeActivity:    &edgeActivityRef{},
 		listenerTimings: &server.ListenerTimings{},
 		wireRoutes:      &wireRoutes{},
 		previewObserver: &previewCounter{},
@@ -867,6 +871,19 @@ func (c *Controller) Schedule(
 		// destination that hangs holds no session and no transaction, and only the
 		// controller sends, since a delivery's record is a write the claim's fence holds.
 		c.loops.Background("application webhooks", newWebhookDeliverer(cp.cfg, cp.allocator, cp.deployment).Run)
+
+		// AND THE IDLE STOP'S JUDGE (#2256), where the config names one: only the controller
+		// judges, since it alone serves the edge and carries the sessions it reads.
+		if cp.cfg.Server.IdleStop != nil {
+			after, err := cp.cfg.Server.IdleStop.AfterDuration()
+			if err != nil {
+				return nil, err
+			}
+
+			judge := &idleJudge{ledger: cp.allocator, edge: cp.edgeActivity, after: after, now: time.Now,
+				started: time.Now(), log: slog.Default().With("loop", "idle stop")}
+			c.loops.Background("idle stop", judge.run)
+		}
 	}
 
 	// AND THE SCHEDULES (#1321), on a loop of their own: only the controller fires a slot

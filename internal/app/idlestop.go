@@ -1,0 +1,132 @@
+package app
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/idlestop"
+	"github.com/billet-dev/billet/internal/upgradeclaim"
+)
+
+// idleEvery is how often the idle stop judges its deployment.
+const idleEvery = 30 * time.Second
+
+// edgeActivity is the served edge's activity, for the idle stop: its requests in flight and
+// when its last one ended.
+type edgeActivity interface {
+	Activity() (int, time.Time)
+}
+
+// edgeActivityRef holds the edge the controller serves once it serves one; none before, or
+// with no edge.
+type edgeActivityRef struct {
+	v atomic.Pointer[edgeActivityBox]
+}
+
+type edgeActivityBox struct{ edge edgeActivity }
+
+func (r *edgeActivityRef) store(e edgeActivity) { r.v.Store(&edgeActivityBox{edge: e}) }
+
+func (r *edgeActivityRef) load() edgeActivity {
+	if b := r.v.Load(); b != nil {
+		return b.edge
+	}
+
+	return nil
+}
+
+// idleLedger is what the idle stop reads of the ledger.
+type idleLedger interface {
+	IdleLedger(ctx context.Context) (alloc.IdleLedger, error)
+}
+
+// idleJudge judges, on the controller alone, whether its browser deployment's host may stop
+// (#2256). It stops nothing yet: it reads what decides, says what it found each time that
+// changes, and is where the stop will ask (#2256 part B2).
+type idleJudge struct {
+	ledger  idleLedger
+	edge    *edgeActivityRef
+	after   time.Duration
+	now     func() time.Time
+	started time.Time
+	log     *slog.Logger
+	last    idlestop.Verdict
+	judged  bool
+}
+
+// facts reads what the judge decides from, each part marked unread when it could not be read.
+func (j *idleJudge) facts(ctx context.Context) idlestop.Facts {
+	f := idlestop.Facts{Now: j.now(), StartedAt: j.started}
+
+	if e := j.edge.load(); e != nil {
+		f.Edge = true
+		f.InFlight, f.LastRequest = e.Activity()
+	}
+
+	l, err := j.ledger.IdleLedger(ctx)
+	if err != nil {
+		j.log.Warn("the idle stop could not read the ledger; the host stays up", "error", err)
+
+		return f
+	}
+
+	f.Ledger, f.Node = true, true
+	f.OpenSessions, f.OpenComputes, f.Building = l.OpenSessions, l.OpenComputes, l.Building
+	f.RolloutOpen, f.NextKeepAlive, f.NextWebhook = l.RolloutOpen, l.NextKeepAlive, l.NextWebhook
+	f.Nodes = len(l.Nodes)
+
+	if len(l.Nodes) == 1 {
+		n := l.Nodes[0]
+		f.LiveNode = n.Live
+
+		// A CLAIM IS NONE ONLY AS THE HOST'S PRESENT REGISTRATION REPORTED IT, and decoded:
+		// none reported, an earlier registration's, or one that does not decode is not none.
+		if claim, err := upgradeclaim.Decode(n.Claim); err == nil && n.Current {
+			f.NodeClaimNone = claim.State == upgradeclaim.StateNone
+		}
+	}
+
+	return f
+}
+
+// judge reads and judges once, saying the verdict when it differs from the last.
+func (j *idleJudge) judge(ctx context.Context) idlestop.Verdict {
+	v := idlestop.Judge(j.facts(ctx), j.after)
+
+	if !j.judged || v.Stop != j.last.Stop || !slices.Equal(v.Reasons, j.last.Reasons) {
+		reasons := make([]string, 0, len(v.Reasons))
+		for _, r := range v.Reasons {
+			reasons = append(reasons, string(r))
+		}
+
+		if v.Stop {
+			j.log.Info("the deployment is idle; its host may stop", "wake", v.Wake)
+		} else {
+			j.log.Info("the deployment is not idle; its host stays up", "reasons", reasons)
+		}
+	}
+
+	j.last, j.judged = v, true
+
+	return v
+}
+
+// run judges every idleEvery until ctx ends.
+func (j *idleJudge) run(ctx context.Context) {
+	tick := time.NewTicker(idleEvery)
+	defer tick.Stop()
+
+	for {
+		j.judge(ctx)
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}

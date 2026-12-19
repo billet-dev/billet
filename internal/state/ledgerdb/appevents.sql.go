@@ -645,6 +645,21 @@ func (q *Queries) ReadApplicationWebhookDelivery(ctx context.Context, eventID st
 	return i, err
 }
 
+const readEarliestOwedWebhookDelivery = `-- name: ReadEarliestOwedWebhookDelivery :one
+SELECT CAST(COALESCE(MIN(next_at), '') AS TEXT) AS next_at
+  FROM application_webhook_deliveries
+ WHERE state = 'pending'
+`
+
+// The earliest attempt of any webhook delivery still owed, or ” with none (#2256): when the
+// idle stop's host must be awake again to send it.
+func (q *Queries) ReadEarliestOwedWebhookDelivery(ctx context.Context) (string, error) {
+	row := q.db.QueryRowContext(ctx, readEarliestOwedWebhookDelivery)
+	var next_at string
+	err := row.Scan(&next_at)
+	return next_at, err
+}
+
 const restartApplicationWebhookDeliveries = `-- name: RestartApplicationWebhookDeliveries :execrows
 UPDATE application_webhook_deliveries
    SET next_at = $1, attempts = 0, last_error = ''

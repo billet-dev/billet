@@ -52,6 +52,8 @@ const (
 // configuration names no edge or it could not be served.
 type ServingEdge struct {
 	addr net.Addr
+	// activity is the edge's requests served, which the idle stop reads (#2256).
+	activity edgeActivity
 	// guard is what holds its terminals' opens to their installations' allowances (#2102).
 	guard *allowanceGuard
 }
@@ -115,8 +117,13 @@ func (c *Controller) ServeEdge(ctx context.Context, wire *ServingWire) (*Serving
 		return &ServingEdge{}, nil
 	}
 
-	// WHAT ITS TERMINALS HOLD IS SERVED once the edge listens (#2102).
+	// WHAT ITS TERMINALS HOLD IS SERVED once the edge listens (#2102), and what it serves is
+	// counted for the idle stop (#2256).
 	cp.workspacesGuard.store(served.guard)
+
+	if served.activity != nil {
+		cp.edgeActivity.store(served.activity)
+	}
 
 	return served, nil
 }
@@ -388,7 +395,10 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 
 	log.Info("serving the edge", "listen", ln.Addr().String(), "origin", e.Origin(), "tls", tlsConfig != nil)
 
-	return &ServingEdge{addr: ln.Addr(), guard: attach.guard}, nil
+	edgeServed := &ServingEdge{addr: ln.Addr(), guard: attach.guard}
+	edgeServed.activity = srv
+
+	return edgeServed, nil
 }
 
 // edgeBrowserOptions gives the edge a browser session's CDP and live view where the API
