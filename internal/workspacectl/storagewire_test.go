@@ -53,9 +53,79 @@ func limitedBuild(t *testing.T, limits alloc.StorageLimits) (*alloc.Allocator, w
 	return a, g, b, epoch
 }
 
-// UNDER A STORAGE LIMIT A REPOSITORY'S BUILD IS LAUNCHED AND CAPTURED ONLY WHERE ITS CAPTURE READS ITS
-// DISK (#516), as it was placed: a process at the wire is sent it fenced to that wire, and one that
-// replaced it below the wire fails it, saying so, and is sent nothing.
+// UNDER A STORAGE LIMIT A BUILD ALREADY RUNNING ON A PROCESS BELOW THE WIRE ITS CAPTURE READS ITS DISK AT
+// IS FAILED, SAYING SO, RATHER THAN ASKED FOR EVER (#516): placed before its limit was set, or before its
+// controller was upgraded, its capture would be refused by the plane's fence on every pass; nothing is
+// sent it. One at the wire is captured, fenced to it.
+func TestUnderAStorageLimitARunningBuildBelowTheWireIsFailed(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	for _, tc := range []struct {
+		name   string
+		wire   int
+		failed bool
+	}{
+		{"below the wire", nodeapi.VersionRootBytes - 1, true},
+		{"at the wire", nodeapi.VersionRootBytes, false},
+	} {
+		a, g, b, epoch := limitedBuild(t, alloc.StorageLimits{Deployment: int64(config.TiB)})
+
+		next, err := a.MarkComputeLaunching(ctx, b.ID, b.Epoch, "one")
+		if err == nil {
+			_, err = a.MarkComputeRunning(ctx, b.ID, next)
+		}
+
+		if err != nil {
+			t.Fatalf("%s: run the builder: %v", tc.name, err)
+		}
+
+		wire := &fingerprintWire{targets: map[string]nodeplane.WorkspaceTarget{
+			netHost: {Node: netHost, Incarnation: "one", LedgerEpoch: epoch, Wire: tc.wire},
+		}}
+
+		c, err := New(a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+			slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// AT THE WIRE THE FAKE ANSWERS THE CAPTURE WITH NOTHING, which the pass says; what it sent is the
+		// assertion. Below it nothing is sent, and failing the golden must not fail.
+		if err := c.build(ctx, g); tc.failed && err != nil {
+			t.Fatalf("%s: build: %v", tc.name, err)
+		}
+
+		got, err := a.Golden(ctx, g.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		wire.mu.Lock()
+		asked := append([]fingerprintAsk(nil), wire.asked...)
+		wire.mu.Unlock()
+
+		if tc.failed {
+			if got.State != workspace.GoldenFailed || !strings.Contains(got.Detail, "reads its disk") || len(asked) != 0 {
+				t.Errorf("%s: the golden is %s (%q), and the host was sent %+v; want it failed saying why, nothing "+
+					"sent", tc.name, got.State, got.Detail, asked)
+			}
+
+			continue
+		}
+
+		if got.State == workspace.GoldenFailed || len(asked) != 1 || asked[0].kind != nodeapi.CommandGoldenCapture ||
+			asked[0].fence.MinWire != nodeapi.VersionRootBytes {
+			t.Errorf("%s: the golden is %s, and the host was sent %+v; want one capture fenced to wire %d", tc.name,
+				got.State, asked, nodeapi.VersionRootBytes)
+		}
+	}
+}
+
+// UNDER A STORAGE LIMIT A REPOSITORY'S BUILD IS LAUNCHED ONLY WHERE ITS CAPTURE READS ITS DISK (#516), as
+// it was placed: a process at the wire is sent it fenced to that wire, and one that replaced it below the
+// wire fails it, saying so, and is sent nothing.
 func TestUnderAStorageLimitABuildIsLaunchedOnlyWhereItsDiskIsRead(t *testing.T) {
 	t.Parallel()
 

@@ -34,6 +34,14 @@ func rebuildRequest(t *testing.T, commit string) GoldenBuildRequest {
 func builtAndPublished(t *testing.T, a *Allocator, g workspace.Golden) workspace.Golden {
 	t.Helper()
 
+	return builtReadAndPublished(t, a, g, 0)
+}
+
+// builtReadAndPublished is builtAndPublished with its disk read at disk before it is published, as its
+// capture reads it (#516); 0 reads none.
+func builtReadAndPublished(t *testing.T, a *Allocator, g workspace.Golden, disk int64) workspace.Golden {
+	t.Helper()
+
 	ctx := t.Context()
 
 	b, err := a.WorkspaceCompute(ctx, g.BuilderCompute)
@@ -56,6 +64,12 @@ func builtAndPublished(t *testing.T, a *Allocator, g workspace.Golden) workspace
 
 	if err := a.MarkComputeGone(ctx, b.ID, epoch, workspace.ProofTeardownStopped, ""); err != nil {
 		t.Fatalf("MarkComputeGone: %v", err)
+	}
+
+	if disk > 0 {
+		if err := a.RecordGoldenDiskBytes(ctx, g.ID, disk); err != nil {
+			t.Fatalf("RecordGoldenDiskBytes: %v", err)
+		}
 	}
 
 	if err := a.PublishGolden(ctx, g.ID); err != nil {
@@ -645,17 +659,27 @@ func TestOnlyAGoldenAskedSinceSupersedesARebuild(t *testing.T) {
 	}
 }
 
-// UNDER A STORAGE LIMIT A REBUILD WHOSE DISK NO CAPTURE OR FIND READ DISPLACES NOTHING (#516): every
-// create from it would be refused, so it is retired itself, failed at its head, and the read golden it
-// would have replaced stays published; one whose disk was read replaces it as any rebuild does.
-func TestUnderAStorageLimitAnUnreadRebuildKeepsWhatItWouldHaveReplaced(t *testing.T) {
+// UNDER A STORAGE LIMIT A GOLDEN WHOSE DISK IS UNREAD IS NEVER PUBLISHED (#516): every create from it
+// would be refused, and published it would be its repository's newest, displacing the read golden it
+// replaces. A rebuild so is retired instead, its copy recorded for its removal, and settled failed at
+// its head; the read golden it would have replaced stays published. One whose disk was read replaces it
+// as any rebuild does, and with no limit an unread one is published as before.
+func TestUnderAStorageLimitAnUnreadGoldenIsNeverPublished(t *testing.T) {
 	ctx := t.Context()
 
 	a, _ := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(config.TiB)}))
 	registerApplicationBuilder(t, a)
 	registerRootReader(t, a)
 
-	old := readDisk(t, a, operatorsGolden(t, a))
+	first, _, err := a.RequestGoldenBuild(ctx, rebuildRequest(t, appCommit))
+	if err != nil {
+		t.Fatalf("RequestGoldenBuild: %v", err)
+	}
+
+	old := builtReadAndPublished(t, a, first, int64(8*config.GiB))
+	if old.State != workspace.GoldenPublished {
+		t.Fatalf("a read golden under a limit is %s, want published", old.State)
+	}
 
 	if queued, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildChanged,
 		old.ID); err != nil || !queued {
@@ -667,23 +691,23 @@ func TestUnderAStorageLimitAnUnreadRebuildKeepsWhatItWouldHaveReplaced(t *testin
 		t.Fatalf("RequestGoldenRebuild: %v", err)
 	}
 
-	builtAndPublished(t, a, g)
-
-	got, err := a.SettleGoldenRebuild(ctx, rebuildRepo)
-	if err != nil {
-		t.Fatalf("SettleGoldenRebuild: %v", err)
+	if got := builtAndPublished(t, a, g); got.State != workspace.GoldenRetired || got.PublishedAt != "" ||
+		!strings.Contains(got.Detail, "its disk was not read") {
+		t.Fatalf("an unread rebuild under a limit is %s (published %q, %q), want retired unpublished, saying why",
+			got.State, got.PublishedAt, got.Detail)
 	}
 
-	if got.Outcome != workspace.RebuildFailed || got.Golden != g.ID || got.Retired != g.ID {
-		t.Fatalf("settled %+v, want the unread rebuild failed and retired itself", got)
+	if copies, err := a.GoldenCopies(ctx, g.ID); err != nil || len(copies) != 1 {
+		t.Errorf("the unread golden's copies are %v (%v), want its node's, for its removal", copies, err)
+	}
+
+	got, err := a.SettleGoldenRebuild(ctx, rebuildRepo)
+	if err != nil || got.Outcome != workspace.RebuildFailed || got.Golden != g.ID || got.Retired != "" {
+		t.Fatalf("settled %+v (%v), want the unread rebuild failed, retiring nothing", got, err)
 	}
 
 	if st := goldenOf(t, a, old.ID).State; st != workspace.GoldenPublished {
 		t.Errorf("the read golden it would have replaced is %s, want it still published", st)
-	}
-
-	if st := goldenOf(t, a, g.ID).State; st != workspace.GoldenRetired {
-		t.Errorf("the unread rebuild is %s, want retired", st)
 	}
 
 	if r := rebuildOf(t, a); r.FailedHead != headTwo || !strings.Contains(r.LastDetail, "its disk was not read") {
@@ -701,41 +725,23 @@ func TestUnderAStorageLimitAnUnreadRebuildKeepsWhatItWouldHaveReplaced(t *testin
 		t.Fatalf("RequestGoldenRebuild: %v", err)
 	}
 
-	read = builtAndPublished(t, a, read)
-	readDisk(t, a, read)
+	builtReadAndPublished(t, a, read, int64(8*config.GiB))
 
 	if got, err := a.SettleGoldenRebuild(ctx, rebuildRepo); err != nil || got.Outcome != workspace.RebuildPublished ||
 		got.Retired != old.ID {
 		t.Errorf("a read rebuild settled %+v (%v), want published retiring %s", got, err, old.ID)
 	}
-}
 
-// UNDER A STORAGE LIMIT AN UNREAD REBUILD REPLACES A GOLDEN WHOSE DISK IS UNREAD TOO (#516): keeping it
-// would keep nothing a create could start from.
-func TestUnderAStorageLimitAnUnreadRebuildReplacesAnUnreadGolden(t *testing.T) {
-	ctx := t.Context()
+	// WITH NO LIMIT AN UNREAD GOLDEN IS PUBLISHED AS BEFORE.
+	unlimited, _ := newWorkspaceAllocator(t)
+	registerApplicationBuilder(t, unlimited)
 
-	a, _ := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(config.TiB)}))
-	registerApplicationBuilder(t, a)
-	registerRootReader(t, a)
-
-	old := operatorsGolden(t, a)
-
-	if queued, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildChanged,
-		old.ID); err != nil || !queued {
-		t.Fatalf("QueueGoldenRebuild = %v, %v", queued, err)
-	}
-
-	g, err := a.RequestGoldenRebuild(ctx, rebuildRequest(t, headTwo), headTwo, old.ID, 1)
+	free, _, err := unlimited.RequestGoldenBuild(ctx, rebuildRequest(t, appCommit))
 	if err != nil {
-		t.Fatalf("RequestGoldenRebuild: %v", err)
+		t.Fatalf("RequestGoldenBuild: %v", err)
 	}
 
-	builtAndPublished(t, a, g)
-
-	if got, err := a.SettleGoldenRebuild(ctx, rebuildRepo); err != nil || got.Outcome != workspace.RebuildPublished ||
-		got.Retired != old.ID {
-		t.Errorf("an unread rebuild of an unread golden settled %+v (%v), want published retiring %s", got, err,
-			old.ID)
+	if got := builtAndPublished(t, unlimited, free); got.State != workspace.GoldenPublished {
+		t.Errorf("an unread golden with no limit is %s, want published", got.State)
 	}
 }

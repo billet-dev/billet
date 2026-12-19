@@ -319,29 +319,6 @@ func (a *Allocator) SettleGoldenRebuild(ctx context.Context, repositoryID int64)
 				break
 			}
 
-			// UNDER A STORAGE LIMIT, A REBUILD WHOSE DISK NO CAPTURE OR FIND READ DISPLACES NOTHING (#516):
-			// every create from it would be refused, and its builder, gone, can no longer be read; the
-			// golden it would have replaced, read and published, stays, and the rebuild is retired
-			// itself, failed at its head.
-			if kept, err := keptForUnreadTx(ctx, q, a, golden, row.Replaces); err != nil {
-				return err
-			} else if kept != "" {
-				detail := "its disk was not read, and under a storage limit no create could start from it; " +
-					"golden " + kept + ", which it would have replaced, stays"
-
-				if err := setGoldenTx(ctx, q, a, golden.ID, workspace.GoldenPublished, workspace.GoldenRetired,
-					detail); err != nil {
-					return err
-				}
-
-				settle.LastOutcome = string(workspace.RebuildFailed)
-				settle.LastDetail = boundDetail("published, then retired: " + detail)
-				settle.FailedHead = golden.ApplicationCommit
-				out.Retired = golden.ID
-
-				break
-			}
-
 			settle.LastOutcome = string(workspace.RebuildPublished)
 
 			retired, err := retireReplacedTx(ctx, q, a, golden, row.Replaces)
@@ -388,28 +365,6 @@ func (a *Allocator) SettleGoldenRebuild(ctx context.Context, repositoryID int64)
 	})
 
 	return out, err
-}
-
-// keptForUnreadTx is replaces, when a storage limit is set, rebuilt's disk is unread and replaces is a
-// published golden whose disk is read: the golden a rebuild no create could start from leaves in place
-// (#516). Empty otherwise.
-func keptForUnreadTx(ctx context.Context, q state.WriteOps, a *Allocator, rebuilt workspace.Golden,
-	replaces string,
-) (string, error) {
-	if !a.storage.Bounds() || rebuilt.DiskBytes > 0 || replaces == "" {
-		return "", nil
-	}
-
-	replaced, err := readGoldenTx(ctx, q, replaces)
-	if err != nil {
-		return "", err
-	}
-
-	if replaced.State != workspace.GoldenPublished || replaced.DiskBytes <= 0 {
-		return "", nil
-	}
-
-	return replaced.ID, nil
 }
 
 // publishedSinceAskedTx is a published golden of rebuilt's repository, other than rebuilt and

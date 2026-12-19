@@ -116,6 +116,12 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 			"the node process that started its builder was replaced before it was captured")
 	}
 
+	// A BUILD RUNNING ON A PROCESS BELOW THE WIRE ITS CAPTURE READS ITS DISK AT (#516), placed before its
+	// limit was set or its controller upgraded: failed, saying so, rather than asked for ever.
+	if failed, err := c.buildBelowItsDiskWire(ctx, g, b); failed || err != nil {
+		return err
+	}
+
 	capture := nodeapi.WorkspaceCommand{Compute: b.ID, Provider: b.Provider, Snapshot: g.Snapshot, Scope: g.Scope}
 	dispatch := nodeplane.WorkspaceDispatch{Incarnation: b.HolderIncarnation, Provider: b.Provider}
 

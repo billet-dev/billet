@@ -349,13 +349,16 @@ func TestTheAllocatorRefusesStorageLimitsConfigWould(t *testing.T) {
 	}
 }
 
-// UNDER A STORAGE LIMIT A WORKSPACE OF A GOLDEN WHOSE DISK NO FIND HAS READ IS REFUSED (#516): its
-// root's charge cannot be told, and the refusal names the golden; once read, it is admitted.
+// UNDER A STORAGE LIMIT A WORKSPACE OF A GOLDEN WHOSE DISK NO FIND HAS READ IS REFUSED (#516): one
+// published before the limit was set, whose root's charge cannot be told; the refusal names the golden,
+// and once read, it is admitted.
 func TestAStorageLimitRefusesAWorkspaceOfAGoldenNotRead(t *testing.T) {
 	t.Parallel()
 
-	a, epoch := limitedWorkspaceAllocator(t, StorageLimits{Deployment: int64(1 * config.TiB)})
+	a, epoch := newWorkspaceAllocator(t)
 	g := publishedGolden(t, a, epoch)
+
+	a.storage = StorageLimits{Deployment: int64(1 * config.TiB)}
 
 	sizedWorkspaceHost(t, a, int64(32*config.GiB))
 
