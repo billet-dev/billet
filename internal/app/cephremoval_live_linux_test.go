@@ -44,10 +44,11 @@ func liveCephReady(ctx context.Context) (context.Context, context.CancelFunc, er
 }
 
 // cephCleanupReserve is what the CephFS test's run leaves of its binary's deadline for its endings, the worst they
-// take when the daemon and the cluster both stall: a mount's container settled once (a minute and a half), its
-// unmounts and its ceph-fuse's end (another minute and a half), the image check's container settled (a minute and a
-// half), the cluster's cleanup (two minutes), and half a minute to spare.
-const cephCleanupReserve = 7 * time.Minute
+// take when the daemon and the cluster both stall: a mount's container settled twice (three minutes), its ceph-fuse
+// waited for and killed (a minute), its detaches and the wait for one outstanding (a minute), the session joined
+// (half a minute), the image check's container settled twice (three minutes), the cluster's cleanup (two minutes),
+// and half a minute to spare.
+const cephCleanupReserve = 11 * time.Minute
 
 // liveContainerLabel is the label key every container the CephFS test makes carries, its value one container's alone;
 // the test removes only containers that carry its own value, found by that label, by their ids.
@@ -235,23 +236,24 @@ func mountedAt(path string) (bool, error) {
 	return false, nil
 }
 
-// topMountAt is the topmost mount at path in this process's mount table (the last line naming it, since a mount
-// stacked later is listed later): its mount id and its filesystem type, and whether there is one. A table it cannot
-// read is an error, never no mount.
-func topMountAt(path string) (string, string, bool, error) {
+// soleMountAt is the one mount at path in this process's mount table: its mount id and its filesystem type, and how
+// many mounts the table lists there. Which of two stacked mounts is on top is not read from the table's order, which
+// is the mount ids' and not the stack's (a mount propagated in can be placed beneath one already there), so two or
+// more is a stack its caller never takes for its own. A table it cannot read is an error, never no mount.
+func soleMountAt(path string) (string, string, int, error) {
 	table, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
-		return "", "", false, err
+		return "", "", 0, err
 	}
 
-	return topMountIn(string(table), path)
+	return soleMountIn(string(table), path)
 }
 
-// topMountIn is topMountAt over a mount table's text.
-func topMountIn(table, path string) (string, string, bool, error) {
+// soleMountIn is soleMountAt over a mount table's text.
+func soleMountIn(table, path string) (string, string, int, error) {
 	var id, fstype string
 
-	found := false
+	n := 0
 
 	for line := range strings.SplitSeq(table, "\n") {
 		point, ok := mountPointOf(line)
@@ -262,13 +264,18 @@ func topMountIn(table, path string) (string, string, bool, error) {
 		// THE TYPE FOLLOWS THE " - " SEPARATOR, after the optional fields.
 		_, after, ok := strings.Cut(line, " - ")
 		if !ok {
-			return "", "", false, fmt.Errorf("a mount table line at %s has no separator", path)
+			return "", "", 0, fmt.Errorf("a mount table line at %s has no separator", path)
 		}
 
-		id, fstype, found = strings.Split(line, " ")[0], strings.Split(after, " ")[0], true
+		id, fstype = strings.Split(line, " ")[0], strings.Split(after, " ")[0]
+		n++
 	}
 
-	return id, fstype, found, nil
+	if n != 1 {
+		id, fstype = "", ""
+	}
+
+	return id, fstype, n, nil
 }
 
 // mountPointOf is the mount point a line of /proc/self/mountinfo names, decoded: its fifth field, the fields split on
@@ -346,8 +353,23 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 	}
 
 	var under unix.Stat_t
-	if err := unix.Stat(dir, &under); err != nil {
+	if err := unix.Lstat(dir, &under); err != nil {
 		return errors.Join(err, os.Remove(dir))
+	}
+
+	// NOTHING BUT ROOT CAN PUT ANOTHER DIRECTORY AT ITS PATH: the directory is root's and 0700, and its parent root's,
+	// either writable by root alone or sticky, so no one else may rename an entry of it (the ancestors are the host's
+	// temporary directory's). The unmount and the removal below name it by its path, and this is what holds that path
+	// to it.
+	var parent unix.Stat_t
+	if err := unix.Stat(filepath.Dir(dir), &parent); err != nil {
+		return errors.Join(err, os.Remove(dir))
+	}
+
+	if under.Uid != 0 || under.Mode&0o077 != 0 || parent.Uid != 0 ||
+		(parent.Mode&0o022 != 0 && parent.Mode&unix.S_ISVTX == 0) {
+		return errors.Join(fmt.Errorf("%s and its parent are not root's alone, so its path does not hold it", dir),
+			os.Remove(dir))
 	}
 
 	var out bytes.Buffer
@@ -393,7 +415,9 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 	if startErr != nil {
 		var settledErr error
 		if label != "" {
-			settledErr = settleContainers(ctx, label, false)
+			if settledErr = settleContainers(ctx, label, false); settledErr != nil {
+				settledErr = settleContainers(ctx, label, false)
+			}
 		}
 
 		return errors.Join(startErr, settledErr, os.Remove(dir))
@@ -474,43 +498,72 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 	// ourMount is the mount id the session saw ceph-fuse's mount come up under, at the directory.
 	var ourMount atomic.Pointer[string]
 
+	// ownMount is true on proof the directory holds this run's mount and nothing else: the table read, one mount at
+	// the directory, ceph-fuse's, and the one the session saw come up there where it saw one. False is no mount there;
+	// anything else (an unreadable table, a stack, another filesystem or mount) is an error, and unmounts nothing.
+	ownMount := func() (bool, error) {
+		id, fstype, n, err := soleMountAt(dir)
+
+		switch {
+		case err != nil:
+			return false, fmt.Errorf("the mount table could not be read: %w", err)
+		case n == 0:
+			return false, nil
+		case n > 1:
+			return false, fmt.Errorf("%d mounts are stacked at %s, which this run never makes", n, dir)
+		case fstype != "fuse.ceph-fuse":
+			return false, fmt.Errorf("the mount at %s is %s, not this run's ceph-fuse", dir, fstype)
+		}
+
+		if own := ourMount.Load(); own != nil && *own != id {
+			return false, fmt.Errorf("the mount at %s is mount %s, not this run's %s", dir, id, *own)
+		}
+
+		return true, nil
+	}
+
 	// detach unmounts dir lazily as root (umount2 with MNT_DETACH), within a bound of its own. A ceph-fuse in a
 	// container leaves the host a propagated copy of its mount, and once the container goes the kernel does not
 	// propagate the unmount of the namespace that went to its peers: `fusermount -uz` left that copy in the table,
 	// and a root lazy unmount removed it (measured on ubuntu-01, 2026-12-19). A directory that is no mount answers
 	// EINVAL, which is nothing to undo.
 	//
-	// ONLY THE RUN'S OWN MOUNT: the topmost mount at the directory must be ceph-fuse's and, once the session saw it
-	// come up, that very mount by its id; a table that cannot be read detaches nothing, and the unmount follows no
-	// link. One detach at a time: one that has not answered is never asked over, and its state is kept.
+	// ONLY THE RUN'S OWN MOUNT, by ownMount: the one mount at the directory, ceph-fuse's, and once the session saw it
+	// come up that very mount by its id; and the unmount follows no link. One detach at a time: one that has not
+	// answered is never asked over, and its answer is kept for the teardown, which waits for it.
 	var detaching chan error
+
+	// earlierDetach takes an earlier detach's answer, waiting for it at most wait.
+	earlierDetach := func(wait time.Duration) error {
+		if detaching == nil {
+			return nil
+		}
+
+		select {
+		case err := <-detaching:
+			detaching = nil
+			if err != nil && !errors.Is(err, unix.EINVAL) {
+				return fmt.Errorf("an earlier detach of %s: %w", dir, err)
+			}
+
+			return nil
+		case <-time.After(wait):
+			return fmt.Errorf("an earlier detach of %s has not answered", dir)
+		}
+	}
 
 	detach := func() error {
 		if detaching != nil {
-			select {
-			case err := <-detaching:
-				detaching = nil
-				if err != nil && !errors.Is(err, unix.EINVAL) {
-					return fmt.Errorf("an earlier detach of %s: %w", dir, err)
-				}
-			default:
-				return fmt.Errorf("an earlier detach of %s has not answered", dir)
-			}
+			return earlierDetach(0)
 		}
 
-		id, fstype, found, err := topMountAt(dir)
+		owned, err := ownMount()
 
 		switch {
 		case err != nil:
-			return fmt.Errorf("the mount table could not be read, so %s is not detached: %w", dir, err)
-		case !found:
+			return fmt.Errorf("%s is not detached: %w", dir, err)
+		case !owned:
 			return nil
-		case fstype != "fuse.ceph-fuse":
-			return fmt.Errorf("the mount on top of %s is %s, not this run's ceph-fuse; it is not detached", dir, fstype)
-		}
-
-		if own := ourMount.Load(); own != nil && *own != id {
-			return fmt.Errorf("the mount on top of %s is mount %s, not this run's %s; it is not detached", dir, id, *own)
 		}
 
 		done := make(chan error, 1)
@@ -540,7 +593,8 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 
 	// removeContainer kills and removes the container by its label, whatever its docker client did: a client that
 	// ended can leave its container running, and a ceph-fuse in it mounting late. Its success is kept; a failure is
-	// asked again once more at most, so the cleanup's budget holds two settlings, never more.
+	// asked again once more at most, so the cleanup's budget holds two settlings, never more, and the teardown, which
+	// asks it last, spends whatever is left of the two.
 	var (
 		settled  bool
 		attempts int
@@ -611,11 +665,18 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 		awaitExit(0)
 
 		// AN END THAT CAME AS THE TABLE WAS READ is still its own: taken once more just before the unmount is asked.
-		if gently && stillMounted() && !awaitExit(0) {
-			asked = true
+		if gently {
+			owned, err := ownMount()
 
-			if err := fusermount("-u", dir); err != nil {
-				errs = append(errs, err)
+			switch {
+			case err != nil:
+				errs = append(errs, fmt.Errorf("%s is not unmounted gently: %w", dir, err))
+			case owned && !awaitExit(0):
+				asked = true
+
+				if err := fusermount("-u", dir); err != nil {
+					errs = append(errs, err)
+				}
 			}
 		}
 
@@ -629,7 +690,9 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 		}
 
 		if err := removeContainer(); err != nil {
-			errs = append(errs, err)
+			if err := removeContainer(); err != nil {
+				errs = append(errs, err)
+			}
 		}
 
 		for range 2 {
@@ -642,8 +705,20 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 			}
 		}
 
+		// A DETACH STILL OUTSTANDING is waited for, once and bounded, so its answer is this run's to report.
+		if err := earlierDetach(20 * time.Second); err != nil {
+			errs = append(errs, err)
+		}
+
 		if stillMounted() {
 			return errors.Join(append(errs, fmt.Errorf("LEFT: %s is still mounted; unmount it by hand", dir))...)
+		}
+
+		// THE DIRECTORY MADE, AND NOTHING PUT AT ITS PATH SINCE, which only root could do.
+		var now unix.Stat_t
+		if err := unix.Lstat(dir, &now); err != nil || now.Dev != under.Dev || now.Ino != under.Ino {
+			return errors.Join(append(errs, err, fmt.Errorf("LEFT: %s is not the directory this run made, so it is "+
+				"not removed", dir))...)
 		}
 
 		return errors.Join(append(errs, os.Remove(dir))...)
@@ -658,7 +733,7 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 		session <- func() error {
 			// THE MOUNT, by the table, within a minute.
 			for deadline := time.Now().Add(time.Minute); ; {
-				if id, fstype, found, err := topMountAt(dir); err == nil && found && fstype == "fuse.ceph-fuse" {
+				if id, fstype, n, err := soleMountAt(dir); err == nil && n == 1 && fstype == "fuse.ceph-fuse" {
 					ourMount.Store(&id)
 
 					break
@@ -795,7 +870,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	}
 
 	if time.Until(runEnd) < 3*time.Minute {
-		t.Fatalf("this test needs -test.timeout of at least 11m, leaving its endings %s; its run has %s",
+		t.Fatalf("this test needs -test.timeout of at least 14m, leaving its endings %s; its run has %s",
 			cephCleanupReserve, time.Until(runEnd).Round(time.Second))
 	}
 
@@ -1133,34 +1208,35 @@ func TestAMountPointIsReadFromItsMountinfoLineWhole(t *testing.T) {
 	}
 }
 
-// THE TOPMOST MOUNT AT A PATH, its id and its type, is the last line naming it, its type read after the " - "
-// separator whatever optional fields come before it; a path no line names has none, and a line naming it without the
-// separator is an error, never a mount taken as the run's.
-func TestTheTopmostMountAtAPathIsReadWithItsIdAndType(t *testing.T) {
+// THE MOUNTS AT A PATH ARE COUNTED, NEVER ORDERED: one is read with its id and its type after the " - " separator,
+// whatever optional fields come before it; two stacked are a stack in either order, read as neither; a path no line
+// names has none; and a line naming it without the separator is an error, never a mount taken as the run's.
+func TestTheMountsAtAPathAreCountedAndOnlyOneIsRead(t *testing.T) {
 	t.Parallel()
 
-	table := strings.Join([]string{
-		"21 1 0:20 / / rw,relatime shared:1 - ext4 /dev/md0 rw",
+	stacked := []string{
 		"512 21 0:90 / /tmp/billet-cephfs-home-1 rw,nosuid shared:300 - tmpfs tmpfs rw",
 		"513 512 0:91 / /tmp/billet-cephfs-home-1 rw,nosuid shared:301 master:7 - fuse.ceph-fuse ceph-fuse rw",
-		"514 21 0:92 / /tmp/other rw - fuse.ceph-fuse ceph-fuse rw",
-	}, "\n")
+	}
 
-	for path, want := range map[string]struct {
-		id, fstype string
-		found      bool
+	for what, c := range map[string]struct {
+		table, path, id, fstype string
+		n                       int
 	}{
-		"/tmp/billet-cephfs-home-1": {"513", "fuse.ceph-fuse", true},
-		"/tmp/other":                {"514", "fuse.ceph-fuse", true},
-		"/tmp/none":                 {"", "", false},
+		"one, with optional fields": {table: "21 1 0:20 / / rw shared:1 - ext4 /dev/md0 rw\n" +
+			"514 21 0:92 / /tmp/other rw shared:2 master:7 - fuse.ceph-fuse ceph-fuse rw", path: "/tmp/other",
+			id: "514", fstype: "fuse.ceph-fuse", n: 1},
+		"a stack":          {table: strings.Join(stacked, "\n"), path: "/tmp/billet-cephfs-home-1", n: 2},
+		"a stack reversed": {table: stacked[1] + "\n" + stacked[0], path: "/tmp/billet-cephfs-home-1", n: 2},
+		"none":             {table: strings.Join(stacked, "\n"), path: "/tmp/none"},
 	} {
-		id, fstype, found, err := topMountIn(table, path)
-		if err != nil || id != want.id || fstype != want.fstype || found != want.found {
-			t.Errorf("topMountIn(%s) = %q, %q, %v, %v; want %+v", path, id, fstype, found, err, want)
+		id, fstype, n, err := soleMountIn(c.table, c.path)
+		if err != nil || id != c.id || fstype != c.fstype || n != c.n {
+			t.Errorf("%s: soleMountIn = %q, %q, %d, %v; want %q, %q, %d", what, id, fstype, n, err, c.id, c.fstype, c.n)
 		}
 	}
 
-	if _, _, _, err := topMountIn("515 21 0:93 / /tmp/x rw shared:1 fuse.ceph-fuse ceph-fuse rw", "/tmp/x"); err == nil {
+	if _, _, _, err := soleMountIn("515 21 0:93 / /tmp/x rw shared:1 fuse.ceph-fuse ceph-fuse rw", "/tmp/x"); err == nil {
 		t.Error("a line with no separator was read as a mount")
 	}
 }
