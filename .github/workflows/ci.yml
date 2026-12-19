@@ -1787,8 +1787,10 @@ jobs:
     if: needs.changes.outputs.package_lifecycle == 'true'
     runs-on: ubuntu-24.04
     # The unit sandbox leg added about a minute to a job measured at 6m41s
-    # with it (2026-10-21), well inside the thirty the package legs had.
-    timeout-minutes: 30
+    # with it (2026-10-21). Fifty since each apt call's bound went from 300s to
+    # 600s (2026-12-19): a slow mirror stalled three of main's runs at 300s, and
+    # the scripts' own bounds, not this, decide such a run.
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v6
 
