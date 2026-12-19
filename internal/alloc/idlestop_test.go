@@ -28,7 +28,7 @@ func TestTheIdleStopReadsWhatIsUnderWayAndWhatIsDue(t *testing.T) {
 	}
 
 	if quiet.OpenSessions != 0 || quiet.OpenComputes != 0 || quiet.OpenLeases != 0 || quiet.Unsettled != 0 ||
-		quiet.RolloutOpen || quiet.BarrierOpen || quiet.Cordoned != 0 || !quiet.AdmissionOpen ||
+		quiet.RolloutOpen || quiet.BarrierOpen || len(quiet.Cordons) != 0 || !quiet.AdmissionOpen ||
 		!quiet.NextKeepAlive.IsZero() || !quiet.NextWebhook.IsZero() || !quiet.NextAlert.IsZero() {
 		t.Fatalf("a quiet deployment reads %+v", quiet)
 	}
@@ -139,7 +139,7 @@ func TestTheIdleStopReadsABuildARolloutAndANodeGone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if l, err := a.IdleLedger(t.Context()); err != nil || l.Cordoned != 1 {
+	if l, err := a.IdleLedger(t.Context()); err != nil || len(l.Cordons) != 1 {
 		t.Errorf("a decommissioned host's kept cordon reads %+v, %v; want one cordon", l, err)
 	}
 }
@@ -300,7 +300,7 @@ func TestTheIdleStopReadsPausedLeasesRegistrationsAndOperators(t *testing.T) {
 		t.Fatalf("CordonNode: %v", err)
 	}
 
-	if l, err := f.a.IdleLedger(t.Context()); err != nil || !l.BarrierOpen || l.Cordoned != 1 {
+	if l, err := f.a.IdleLedger(t.Context()); err != nil || !l.BarrierOpen || len(l.Cordons) != 1 {
 		t.Errorf("a barrier and a cordon read %+v, %v; want both", l, err)
 	}
 }

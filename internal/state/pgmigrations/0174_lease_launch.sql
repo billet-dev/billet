@@ -1,4 +1,4 @@
--- migration 173: lease_launch
+-- migration 174: lease_launch
 --
 -- WHICH PROCESS A LEASE WAS LAUNCHED BY, AND ITS CUSTODY HASH, KEPT ONCE (#2340). A node process
 -- registers with the SHA-256 of a custody secret it keeps on its host (#2332), and a later process

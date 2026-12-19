@@ -86,17 +86,23 @@ type idleJudge struct {
 	log        *slog.Logger
 	last       idlestop.Verdict
 	judged     bool
+	// node is the one node the last observation read, "" when it read none or several, and
+	// nodeEpoch the registration the ledger held it at.
+	node      string
+	nodeEpoch int64
 }
 
 // facts reads what the judge decides from, each part marked unread when it could not be read.
+// own is the idle stop under way, whose cordon alone is not an operator's; nil for none.
 //
 // THE LEDGER FIRST, THEN THE EDGE AND THE PLANE, THEN THE CLOCK: a request that opens a session
 // ends after the session is written, so an edge read after a ledger that saw no session sees
 // that request, and the clock the verdict counts its window and its wake from is read last,
 // never before a slow read.
-func (j *idleJudge) facts(ctx context.Context) idlestop.Facts {
+func (j *idleJudge) facts(ctx context.Context, own *alloc.IdleStop) idlestop.Facts {
 	f := idlestop.Facts{StartedAt: j.started}
 	began := j.now()
+	j.node, j.nodeEpoch = "", 0
 
 	l, err := j.ledger.IdleLedger(ctx)
 	if err != nil {
@@ -105,7 +111,7 @@ func (j *idleJudge) facts(ctx context.Context) idlestop.Facts {
 		f.Ledger, f.Node = true, true
 		f.OpenSessions, f.OpenComputes, f.OpenLeases = l.OpenSessions, l.OpenComputes, l.OpenLeases
 		f.Unsettled, f.RolloutOpen = l.Unsettled, l.RolloutOpen
-		f.Operator = l.BarrierOpen || l.Cordoned != 0 || !l.AdmissionOpen
+		f.Operator = l.BarrierOpen || !l.AdmissionOpen || othersCordon(l.Cordons, own)
 		f.NextWebhook, f.NextAlert = l.NextWebhook, l.NextAlert
 		if j.keepAlives {
 			f.NextKeepAlive = l.NextKeepAlive
@@ -114,6 +120,7 @@ func (j *idleJudge) facts(ctx context.Context) idlestop.Facts {
 
 		if len(l.Nodes) == 1 {
 			n := l.Nodes[0]
+			j.node, j.nodeEpoch = n.Name, n.Epoch
 
 			// THE ONE NODE IS THIS HOST'S ONLY AS BOTH THE LEDGER AND THE PLANE HOLD IT, at one
 			// registration, the plane having heard from it within its contact window, and only
@@ -153,9 +160,26 @@ func (j *idleJudge) facts(ctx context.Context) idlestop.Facts {
 	return f
 }
 
+// othersCordon says a host is cordoned by anything but the idle stop own, or, with a stop under
+// way, that its own cordon no longer stands: an operator's cordon, one taken at another time or
+// by another actor, and an operator who lifted the stop's, are each an operator at work.
+func othersCordon(cordons []alloc.IdleCordon, own *alloc.IdleStop) bool {
+	ownStands := false
+
+	for _, c := range cordons {
+		if own == nil || c.Node != own.Node || c.CordonedAt != own.CordonedAt || c.Actor != alloc.IdleStopActor {
+			return true
+		}
+
+		ownStands = true
+	}
+
+	return own != nil && !ownStands
+}
+
 // judge reads and judges once, saying the verdict when it differs from the last.
 func (j *idleJudge) judge(ctx context.Context) idlestop.Verdict {
-	v := idlestop.Judge(j.facts(ctx), j.after)
+	v := idlestop.Judge(j.facts(ctx, nil), j.after)
 
 	// SAID WHEN IT CHANGES: its stop, its reasons or its due work, never the daily cap on its
 	// wake, which moves with the clock.
@@ -175,20 +199,4 @@ func (j *idleJudge) judge(ctx context.Context) idlestop.Verdict {
 	j.last, j.judged = v, true
 
 	return v
-}
-
-// run judges every idleEvery until ctx ends.
-func (j *idleJudge) run(ctx context.Context) {
-	tick := time.NewTicker(idleEvery)
-	defer tick.Stop()
-
-	for {
-		j.judge(ctx)
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-	}
 }

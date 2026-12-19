@@ -21,11 +21,11 @@ func TestMigration171ForgetsADispatchedUnreadReservation(t *testing.T) {
 	}
 
 	// AT 170, JUST BEFORE THE MIGRATION UNDER TEST, which the open below applies again: rewindNewest
-	// takes back 173, and this 172 and 171.
+	// takes back 174, and this 173, 172 and 171.
 	rewindNewest(t, db)
 
 	if err := db.Tx(ctx, func(tx *sql.Tx) error {
-		for _, stmt := range slices.Concat(undoGoldenDiskBytes, undoWorkspaceReservationsUnchecked) {
+		for _, stmt := range slices.Concat(undoIdleStop, undoGoldenDiskBytes, undoWorkspaceReservationsUnchecked) {
 			if _, err := tx.ExecContext(ctx, stmt); err != nil {
 				return err
 			}

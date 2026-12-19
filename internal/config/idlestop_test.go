@@ -154,3 +154,79 @@ func withGitHub(t *testing.T, base string) string {
 
 	return withIt
 }
+
+// idleStopWakeConfig is idleStopConfig with the wake block wake (its lines, each indented under
+// wake).
+func idleStopWakeConfig(t *testing.T, wake string) string {
+	t.Helper()
+
+	body := idleStopConfig(t, "15m")
+
+	with := strings.Replace(body, "  idle_stop:\n    after: 15m\n", "  idle_stop:\n    after: 15m\n    wake:\n"+wake, 1)
+	if with == body {
+		t.Fatal("the fixture's idle_stop block has changed, so no wake was put in it")
+	}
+
+	return with
+}
+
+const goodWake = "      role: arn:aws:iam::123456789012:role/dev-wake\n      prefix: dev-wake\n"
+
+// A WAKE IS TAKEN WITH ITS ROLE AND PREFIX, its group and dead-letter queue as written, and
+// with none the controller only judges (#2256 part B2).
+func TestAWakeIsTakenWithItsRoleAndPrefix(t *testing.T) {
+	t.Parallel()
+
+	full := goodWake + "      group: billet-dev\n      dead_letter: arn:aws:sqs:us-west-2:123456789012:dev-wake-dlq\n"
+
+	cfg, err := Load(writeConfig(t, idleStopWakeConfig(t, full)))
+	if err != nil {
+		t.Fatalf("a wake with every field was refused: %v", err)
+	}
+
+	w := cfg.Server.IdleStop.Wake
+	if w == nil || w.Role != "arn:aws:iam::123456789012:role/dev-wake" || w.Prefix != "dev-wake" ||
+		w.Group != "billet-dev" || w.DeadLetter != "arn:aws:sqs:us-west-2:123456789012:dev-wake-dlq" {
+		t.Fatalf("the wake reads %+v", w)
+	}
+
+	if _, err := Load(writeConfig(t, idleStopWakeConfig(t, goodWake))); err != nil {
+		t.Errorf("a wake with its role and prefix alone was refused: %v", err)
+	}
+
+	// A PREFIX AT ITS BOUND leaves a whole schedule name within Scheduler's 64 characters.
+	long := strings.Replace(goodWake, "prefix: dev-wake", "prefix: "+strings.Repeat("p", 43), 1)
+	if _, err := Load(writeConfig(t, idleStopWakeConfig(t, long))); err != nil {
+		t.Errorf("a prefix of 43 characters was refused: %v", err)
+	}
+
+	if 43+IdleWakeSuffixLen != 64 {
+		t.Errorf("a stop's schedule name is %d characters at its longest, not Scheduler's 64", 43+IdleWakeSuffixLen)
+	}
+
+	cfg, err = Load(writeConfig(t, idleStopConfig(t, "15m")))
+	if err != nil || cfg.Server.IdleStop.Wake != nil {
+		t.Errorf("an idle stop without a wake reads %+v, %v; want none", cfg.Server.IdleStop, err)
+	}
+}
+
+// A WAKE SCHEDULER WOULD REFUSE IS REFUSED HERE, each by the field it names.
+func TestAWakeSchedulerWouldRefuseIsRefused(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct{ wake, names string }{
+		"no role":               {"      prefix: dev-wake\n", "wake.role"},
+		"a user, not a role":    {strings.Replace(goodWake, ":role/", ":user/", 1), "wake.role"},
+		"a role of no account":  {strings.Replace(goodWake, "123456789012", "1234", 1), "wake.role"},
+		"no prefix":             {"      role: arn:aws:iam::123456789012:role/dev-wake\n", "wake.prefix"},
+		"a prefix too long":     {strings.Replace(goodWake, "prefix: dev-wake", "prefix: "+strings.Repeat("p", 44), 1), "wake.prefix"},
+		"a prefix with a slash": {strings.Replace(goodWake, "prefix: dev-wake", "prefix: dev/wake", 1), "wake.prefix"},
+		"a group with a space":  {goodWake + "      group: \"dev wake\"\n", "wake.group"},
+		"a dead letter not SQS": {goodWake + "      dead_letter: arn:aws:sns:us-west-2:123456789012:dlq\n", "wake.dead_letter"},
+	} {
+		if _, err := Load(writeConfig(t, idleStopWakeConfig(t, c.wake))); err == nil ||
+			!strings.Contains(err.Error(), "server.idle_stop."+c.names) {
+			t.Errorf("a wake with %s: %v, want refused naming server.idle_stop.%s", name, err, c.names)
+		}
+	}
+}
