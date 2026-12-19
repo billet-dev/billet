@@ -452,10 +452,12 @@ func TestARegistrationIsPublishedAfterItsAcceptanceAndBeforeRecovery(t *testing.
 	first := registeredAt
 	firstIno := inodeOf(t, path)
 
-	// RECOVERY FAILS; the loop repeats registration under an advanced clock and
-	// publishes again, a new inode with the later time.
+	// RECOVERY FAILS, and the node drains on the registration it has (#1172) until the
+	// plane forgets it; it then registers again under an advanced clock and publishes
+	// again, a new inode with the later time.
 	clock.Store(now().Add(time.Minute).UnixNano())
 	close(compute.recoverGate)
+	h.plane.ForgetForTest("n1")
 
 	second := awaitRecord(t, path, first)
 	if second["registered_at"] != now().Format(time.RFC3339Nano) || inodeOf(t, path) == firstIno {

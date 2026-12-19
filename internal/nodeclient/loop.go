@@ -220,6 +220,9 @@ type LoopOptions struct {
 	GainWait time.Duration
 	// images is what every registration of this process says of its guest images.
 	images *guestImages
+	// recoverDue, set only by recoverWhileDraining, says a failed recovery is due to be tried
+	// again, which ends serve between polls (#1172).
+	recoverDue func() bool
 	// MemoryGuard is what this node's memory guard holds its purchases to (#754), and
 	// ReadMemory what reads its host's memory and the launches it has in progress,
 	// false when it cannot tell; both nil for a node that is not guarded.
@@ -709,52 +712,27 @@ func register(
 		// the deadline the reaper on the other side actually enforces.
 		startJanitor()
 
-		if err := compute.Recover(ctx); err != nil {
-			// SUPERSEDED WHILE RECOVERING IS STILL SUPERSEDED, and going round again would
-			// register, which takes the name back from the process that holds it.
-			//
-			// AND WHAT IT RECOVERED BEFORE HEARING IS ANSWERED: the guests this wait is for
-			// reach the caches Ready opens, which nothing else in this path reaches.
-			if errors.Is(err, ErrSuperseded) {
-				if opts.Ready != nil {
-					opts.Ready()
-				}
+		recovery, err := recoverWhileDraining(ctx, c, compute, log, opts, backoff, startWatcher)
+		if err != nil {
+			return err
+		}
 
-				drain(ctx, c, compute, log, opts)
-
-				return fmt.Errorf("this node has been superseded: %w", err)
-			}
-
-			log.Error("could not reconcile with what is already running; not taking work "+
-				"until this succeeds, because starting fresh work while the previous "+
-				"incarnation's containers are unaccounted for double-counts the host",
-				"error", err)
-
-			if !sleep(ctx, backoff) {
-				return ctx.Err()
-			}
+		// BACK INTO PLACEMENT ONLY BY REGISTERING AGAIN: a launch refused while it drained took
+		// the node out, and only a registration puts it back. That registration recovers
+		// again, as every one does.
+		if recovery == recoveredAfterDraining {
+			log.Info("recovered what this host runs; registering again to take work")
 
 			continue
 		}
-		// Only after recovery: before this point an interruption for an instance
-		// left by an earlier process has no in-memory owner and would be discarded
-		// as unrelated.
-		startWatcher()
 
-		if err := opts.Recovered(); err != nil {
-			log.Error("could not keep what this recovery established; not taking work until it is kept",
-				"error", err, "retry_in", backoff)
-
-			if !sleep(ctx, backoff) {
-				return ctx.Err()
-			}
-
+		if recovery == registerAgain {
 			continue
 		}
 
 		opts.Ready()
 
-		err := serve(ctx, c, compute, log, opts, false)
+		err = serve(ctx, c, compute, log, opts, false)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -806,6 +784,138 @@ func register(
 		}
 	}
 }
+
+// recoveryOutcome is how recoverWhileDraining ended without an error.
+type recoveryOutcome int
+
+const (
+	// recovered is a recovery that succeeded at once: the node serves.
+	recovered recoveryOutcome = iota
+	// recoveredAfterDraining is one that succeeded after the node drained while it failed,
+	// which a refused launch may have taken out of placement: it registers again.
+	recoveredAfterDraining
+	// registerAgain is the plane's word that it no longer holds this registration, or a
+	// controller that stopped answering where there is another.
+	registerAgain
+)
+
+// recoverWhileDraining recovers what this host runs under the registration just accepted, and
+// while that fails it drains (#1172).
+//
+// A RECOVERY THAT KEEPS FAILING USED TO REGISTER AGAIN EVERY BACKOFF, and so never served: what
+// it adopted before failing was renewed by the janitor but never tended, so a job that stopped
+// meanwhile kept its instance and its capacity charge, and each registration kept the node
+// placeable, so launches queued there until their command timeout. Now, between attempts, it
+// serves in draining mode, on the registration it has: a launch is refused as draining, which
+// takes the node out of placement (Plane.markDraining) for as long as it does not register
+// again, and destroys, tends and sweeps are answered, so what it adopted is tended. It
+// registers again only on the plane's word (unregistered, superseded) or a controller gone
+// silent, as the healthy loop does, and once a recovery succeeds after draining, so the node
+// comes back into placement.
+//
+// RECOVERY IS RETRIED BETWEEN POLLS, never cutting one (a command the plane handed to a poll
+// cut short waits out its timeout): serve returns once one is due, after the poll in flight
+// answers, so a recovery is retried every backoff or poll window, whichever is longer.
+func recoverWhileDraining(
+	ctx context.Context, c *Client, compute Compute, log *slog.Logger, opts LoopOptions, backoff time.Duration,
+	startWatcher func(),
+) (recoveryOutcome, error) {
+	drained := false
+
+	for {
+		err := compute.Recover(ctx)
+		if err == nil {
+			// Only after recovery: before this point an interruption for an instance
+			// left by an earlier process has no in-memory owner and would be discarded
+			// as unrelated.
+			startWatcher()
+
+			if err = opts.Recovered(); err != nil {
+				err = fmt.Errorf("keep what this recovery established: %w", err)
+			}
+		}
+
+		// SUPERSEDED WHILE RECOVERING IS STILL SUPERSEDED, and going round again would
+		// register, which takes the name back from the process that holds it.
+		//
+		// AND WHAT IT RECOVERED BEFORE HEARING IS ANSWERED: the guests this wait is for
+		// reach the caches Ready opens, which nothing else in this path reaches.
+		if errors.Is(err, ErrSuperseded) {
+			if opts.Ready != nil {
+				opts.Ready()
+			}
+
+			drain(ctx, c, compute, log, opts)
+
+			return 0, fmt.Errorf("this node has been superseded: %w", err)
+		}
+
+		if err == nil {
+			if drained {
+				return recoveredAfterDraining, nil
+			}
+
+			return recovered, nil
+		}
+
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+
+		// A LIST THE PLANE REFUSED FOR GOOD IS ITS WORD, not a failure to retry (#1081): the node
+		// registers again with that list, which the plane refuses where an operator sees why.
+		if errors.Is(err, ErrRefused) {
+			log.Warn("the control plane refused what this host lists; registering again with it",
+				"error", err)
+
+			return registerAgain, nil
+		}
+
+		log.Error("recovering and draining: could not reconcile with what already runs on this host, so this "+
+			"node takes no new work (a launch is refused as draining, which takes it out of placement) while "+
+			"it answers the control plane for what it adopted and tends it, and it tries again; starting fresh "+
+			"work while the previous incarnation's compute is unaccounted for double-counts the host",
+			"error", err, "retry_after", backoff)
+
+		drained = true
+		due := time.Now().Add(backoff)
+		serving := opts
+		serving.recoverDue = func() bool { return !time.Now().Before(due) }
+
+		err = serve(ctx, c, compute, log, serving, true)
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+
+		switch {
+		case errors.Is(err, ErrSuperseded):
+			if opts.Ready != nil {
+				opts.Ready()
+			}
+
+			drain(ctx, c, compute, log, opts)
+
+			return 0, fmt.Errorf("this node has been superseded: %w", err)
+		case errors.Is(err, ErrUnregistered):
+			log.Warn("the control plane no longer knows this node; registering again")
+
+			return registerAgain, nil
+		case errors.Is(err, errControlPlaneLost):
+			return registerAgain, nil
+		case errors.Is(err, errRecoverDue):
+		default:
+			log.Error("the command loop stopped while recovering; recovering again", "error", err)
+
+			if !sleep(ctx, backoff) {
+				return 0, ctx.Err()
+			}
+		}
+	}
+}
+
+// errRecoverDue ends serve between polls when a failed recovery is due to be tried again
+// (#1172), once what it holds in flight has been reported.
+var errRecoverDue = errors.New("nodeclient: a recovery is due")
 
 // errCapabilityGained ends serve when a sweep finds this node can do more with
 // workspaces, or holds more guest images, than its registration said, or says another
@@ -2093,6 +2203,22 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 
 				return errCapabilityGained
 			}
+		}
+
+		// A FAILED RECOVERY DUE AGAIN IS TRIED BETWEEN POLLS (#1172), once what this serve
+		// began is reported, so a recovery never runs beside a destroy of this loop's.
+		if opts.recoverDue != nil && opts.recoverDue() {
+			launches.wait()
+			destroys.wait()
+
+			if err := launches.failed(); err != nil {
+				return err
+			}
+			if err := destroys.failed(); err != nil {
+				return err
+			}
+
+			return errRecoverDue
 		}
 
 		cmd, ok, err := c.PollHolding(ctx, destroys.held())

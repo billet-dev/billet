@@ -27,6 +27,12 @@ import (
 	"github.com/billet-dev/billet/internal/nodeplane"
 )
 
+// testTier is the one tier a controller's plane knows.
+var testTier = config.Tier{
+	Label: "billet-2vcpu", Provider: config.ProviderDocker, GuestOS: config.GuestLinux,
+	VCPU: 2, Memory: 8 * config.GiB, Image: "ubuntu-2404-x64",
+}
+
 // controller is one control plane a node may register with, served on a real
 // loopback listener, and the requests it was sent by path.
 type controller struct {
@@ -48,16 +54,14 @@ type controller struct {
 	respond func(w http.ResponseWriter, r *http.Request) bool
 }
 
-func newController(t *testing.T) *controller {
+func newController(t *testing.T, opts ...nodeplane.Option) *controller {
 	t.Helper()
 
 	log := slog.New(slog.DiscardHandler)
-	p := nodeplane.New(log, deployment, time.Minute,
-		nodeplane.WithCommandTimeout(5*time.Second),
-		nodeplane.WithTierCatalog([]config.Tier{{
-			Label: "billet-2vcpu", Provider: config.ProviderDocker, GuestOS: config.GuestLinux,
-			VCPU: 2, Memory: 8 * config.GiB, Image: "ubuntu-2404-x64",
-		}}))
+	p := nodeplane.New(log, deployment, time.Minute, append([]nodeplane.Option{
+		nodeplane.WithCommandTimeout(5 * time.Second),
+		nodeplane.WithTierCatalog([]config.Tier{testTier}),
+	}, opts...)...)
 	p.SetPollWindowForTest(60 * time.Millisecond)
 
 	c := &controller{plane: p, requests: map[string]int{}}
