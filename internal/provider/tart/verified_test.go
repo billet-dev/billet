@@ -941,7 +941,7 @@ func setMacOS(t *testing.T, s *stub, p *Provider, guestOS string) {
 
 	dir := filepath.Dir(s.bin)
 	writeExecutable(t, filepath.Join(dir, "ps"),
-		"#!/bin/sh\ncat \""+filepath.Join(dir, "ps.out")+"\" 2>/dev/null\nexit 0\n")
+		"#!/bin/sh\necho '    1 /sbin/launchd'\ncat \""+filepath.Join(dir, "ps.out")+"\" 2>/dev/null\nexit 0\n")
 	writeExecutable(t, filepath.Join(dir, "lsof"),
 		"#!/bin/sh\ncat \""+filepath.Join(dir, "lsof-")+"$(basename \"$4\")\" 2>/dev/null\n")
 	p.ps = filepath.Join(dir, "ps")
@@ -2845,6 +2845,71 @@ func TestAProbeWithNoCustodyFileAndARunningProcessIsNotDeleted(t *testing.T) {
 
 	if _, serr := os.Stat(p.vmDir(probe)); serr != nil {
 		t.Fatalf("it was deleted: %v", serr)
+	}
+}
+
+// A PROBE'S TEARDOWN READS A GUEST'S NAME AS A DECISION DOES (#1460): a tart process whose command names tart twice,
+// names no guest, or puts a flag where the name is, may be the probe, so a probe with no custody file is kept; and a
+// process table of nothing, or a custody file that cannot be looked at, proves nothing either.
+func TestAProbesTeardownReadsAGuestsNameAsADecisionDoes(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		ps      string
+		emptyPS bool
+		custody bool
+	}{
+		"tart named twice":                        {ps: "111 /Volumes/tart run Tools/bin/tart run PROBE --no-graphics\n"},
+		"no guest's name":                         {ps: "111 /opt/homebrew/bin/tart run\n"},
+		"a flag first":                            {ps: "111 /opt/homebrew/bin/tart run --no-graphics PROBE\n"},
+		"a table of nothing":                      {emptyPS: true},
+		"a custody file that cannot be looked at": {custody: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s, p := verifiedStub(t)
+			setMacOS(t, s, p, guestDarwin)
+
+			probe := p.probeName(verifiedRef)
+
+			if _, err := p.run(t.Context(), "clone", "ghcr.io/x/y", probe); err != nil {
+				t.Fatal(err)
+			}
+
+			ps := []byte(strings.ReplaceAll(tc.ps, "PROBE", probe))
+			if err := os.WriteFile(filepath.Join(filepath.Dir(s.bin), "ps.out"), ps, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if tc.emptyPS {
+				p.ps = scriptPS(t, "exit 0")
+			}
+
+			if tc.custody {
+				// THE CUSTODY FILE'S DIRECTORY A FILE, so looking at the custody file fails, and not as absent.
+				if err := os.RemoveAll(p.billetPath("")); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.WriteFile(filepath.Clean(p.billetPath("")), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			err := p.endProbe(t.Context(), probe)
+			if err == nil {
+				t.Fatal("endProbe proved a probe ended on evidence that cannot be read")
+			}
+
+			if tc.custody && !strings.Contains(err.Error(), "look for the probe's custody file") {
+				t.Fatalf("endProbe with a custody file that cannot be looked at: %v; want it refused for that", err)
+			}
+
+			if _, serr := os.Stat(p.vmDir(probe)); serr != nil {
+				t.Fatalf("it was deleted: %v", serr)
+			}
+		})
 	}
 }
 

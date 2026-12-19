@@ -1129,7 +1129,8 @@ func checkTartHost(ctx context.Context, env cli.Env, cfg *config.Config, skipNet
 
 	accountHome, homeErr := tart.AccountHome()
 	if homeErr == nil {
-		opts = append(opts, tart.WithDefaultStore(tart.AccountDefaultStore(accountHome)))
+		opts = append(opts, tart.WithDefaultStore(tart.AccountDefaultStore(accountHome)),
+			tart.WithAccountLock(tart.AccountStoreLock(accountHome)))
 	}
 
 	p, err := tart.New(deploymentid.Preflight, opts...)

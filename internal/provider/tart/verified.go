@@ -481,6 +481,12 @@ func (p *Provider) verify(
 		return rec, fmt.Errorf("tart: verified %s and recorded it, but the store was not the node's while its "+
 			"older bases were removed: %w", key, err)
 	} else if err != nil {
+		// A DELETE THAT FAILED MAY HAVE FAILED FOR THE STORE: proved again, and a store that went away is said.
+		if serr := p.checkStore(); serr != nil {
+			return rec, fmt.Errorf("tart: verified %s and recorded it, but the store was not the node's while its "+
+				"older bases were removed: %w", key, errors.Join(err, serr))
+		}
+
 		p.log.Error("could not remove a base no record names", "image", key, "error", err)
 	}
 
@@ -989,6 +995,10 @@ func (p *Provider) endProbe(ctx context.Context, probe string) error {
 	_, custodyErr := os.Lstat(path)
 
 	switch {
+	case custodyErr != nil && !errors.Is(custodyErr, fs.ErrNotExist):
+		// A CUSTODY FILE THAT CANNOT BE LOOKED AT is no absence (#1460): opening one would make a file whose free
+		// lock proves nothing of the probe.
+		return fmt.Errorf("look for the probe's custody file: %w", custodyErr)
 	case errors.Is(statErr, fs.ErrNotExist):
 		if errors.Is(custodyErr, fs.ErrNotExist) {
 			return p.checkStore()
@@ -1058,13 +1068,15 @@ func (p *Provider) requireStopped(ctx context.Context, name string) error {
 	}
 
 	for _, command := range guests {
-		// A TART PROCESS WHOSE COMMAND CANNOT BE READ may be this one (#1460).
-		if opaqueCommand(command) {
+		// A TART PROCESS WHOSE COMMAND CANNOT BE READ AS ONE GUEST'S may be this one (#1460): read by the decision's
+		// parser, never the one that names a guest in a message.
+		guest, isGuest, known := guestNameOf(command)
+		if opaqueCommand(command) || !known {
 			return fmt.Errorf("a tart process whose command cannot be read runs, so whether %s's has ended "+
 				"cannot be proved; stop it with `tart stop %s`", name, name)
 		}
 
-		if guestNameIn(command) == name {
+		if isGuest && guest == name {
 			return fmt.Errorf("%s has no custody file and its process is running, so nothing here "+
 				"can end it; stop it with `tart stop %s`", name, name)
 		}

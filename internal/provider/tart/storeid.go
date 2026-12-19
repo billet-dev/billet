@@ -413,21 +413,34 @@ func (p *Provider) proveNoGuestElsewhere(ctx context.Context) error {
 
 	// THE DEFAULT STORE'S INVENTORY JUDGED ITS OWN BEFORE ITS LISTING IS BELIEVED: a vms/ linked to a drive that is
 	// not there reads as empty. A default store that is not there holds nothing.
-	if _, err := os.Lstat(p.defaultStore); err == nil {
-		if _, judged := p.ownInventory(p.defaultStore); !judged {
-			return fmt.Errorf("%w: whether %s holds a guest of billet's cannot be told, since its vms/ is not a "+
-				"directory of its own; once nothing of billet's runs from it, run %s", errStoreMoved,
-				p.defaultStore, acceptCommand)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	_, err := os.Lstat(p.defaultStore)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	unknown := fmt.Errorf("%w: whether %s holds a guest of billet's cannot be told, since its vms/ is not a "+
+		"directory of its own or changed while it was read; once nothing of billet's runs from it, run %s",
+		errStoreMoved, p.defaultStore, acceptCommand)
+
+	if err != nil {
 		return fmt.Errorf("%w: whether %s holds a guest of billet's could not be read: %w", errStoreMoved,
 			p.defaultStore, err)
+	}
+
+	before, judged := p.ownInventory(p.defaultStore)
+	if !judged {
+		return unknown
 	}
 
 	left, err := storeGuests(p.defaultStore)
 	if err != nil {
 		return fmt.Errorf("%w: whether %s holds a guest of billet's could not be read: %w", errStoreMoved,
 			p.defaultStore, err)
+	}
+
+	// ITS SECOND READING THE SAME: a volume gone between the two answers no listing at all.
+	if after, judgedAfter := p.ownInventory(p.defaultStore); !judgedAfter || !sameInventory(before, after) {
+		return unknown
 	}
 
 	if len(left) > 0 {
@@ -644,6 +657,11 @@ func (p *Provider) processTable(ctx context.Context, whole bool) ([]psRow, error
 
 		init = init || pid == 1
 		rows = append(rows, psRow{pid: pid, command: strings.TrimSpace(command)})
+	}
+
+	// A TABLE OF NOTHING IS NO HOST'S: something runs ps, and a table without it says nothing of what else runs.
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("%s answered no rows, so its table is not the host's", p.ps)
 	}
 
 	if whole && !init {
@@ -884,7 +902,55 @@ func (p *Provider) StoreRecordProblem(ctx context.Context, stateDir string) (str
 		return problem, nil
 	}
 
+	if problem := p.accountProblem(id); problem != "" {
+		return problem, nil
+	}
+
 	return startProblem(p.proveRunningHere(ctx, false)), nil
+}
+
+// accountProblem says, taking nothing, whether the account's store lock would refuse this store: a lock some billet
+// of the account holds naming another store. A lock not there, or that nothing holds, refuses nothing; one that
+// cannot be read is said so.
+func (p *Provider) accountProblem(id string) string {
+	if p.accountLock == "" {
+		return ""
+	}
+
+	f, err := os.OpenFile(p.accountLock, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+
+	if err != nil {
+		return fmt.Sprintf("the account's tart store lock %s could not be read: %v", p.accountLock, err)
+	}
+
+	defer func() { _ = f.Close() }()
+
+	free, err := tryFlock(f, syscall.LOCK_EX)
+	if err != nil {
+		return fmt.Sprintf("the account's tart store lock %s could not be asked: %v", p.accountLock, err)
+	}
+
+	// NOTHING HOLDS IT: the lock taken to ask is let go when the descriptor closes, deferred above.
+	if free {
+		return ""
+	}
+
+	raw, err := regularfile.ReadAllLimited(f, p.accountLock, storeRecordMax)
+	if err != nil {
+		return fmt.Sprintf("the account's tart store lock %s could not be read: %v", p.accountLock, err)
+	}
+
+	if held := strings.TrimSuffix(string(raw), "\n"); held != id+" "+p.home {
+		_, home, _ := strings.Cut(held, " ")
+
+		return fmt.Sprintf("another billet of this account runs tart's store %s, so the node's start on %s would "+
+			"be refused; one account runs one tart store", home, p.home)
+	}
+
+	return ""
 }
 
 // startProblem says a recorded start's refusal as the check reports it: a refusal is a problem the check says,

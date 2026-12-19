@@ -982,12 +982,12 @@ func TestARecordedStartBelievesARunningProbeOnlyOnItsCustody(t *testing.T) {
 	probe := probePrefix + testOwner + "-abc"
 
 	for name, tc := range map[string]struct {
-		lsof    string
+		holder  string
 		refused bool
 	}{
-		"its process holds this store's custody":  {lsof: "echo 42", refused: false},
-		"another process holds it":                {lsof: "echo 77", refused: true},
-		"nothing holds this store's custody file": {lsof: "exit 1", refused: true},
+		"its process holds this store's custody":  {holder: "42"},
+		"another process holds it":                {holder: "77", refused: true},
+		"nothing holds this store's custody file": {refused: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1004,14 +1004,26 @@ func TestARecordedStartBelievesARunningProbeOnlyOnItsCustody(t *testing.T) {
 
 			fakeVM(t, store, probe)
 
+			// ASKED OF THIS STORE'S CUSTODY FILE FOR THE PROBE, and of nothing else.
+			custody := filepath.Join(store, ".billet", "probe-"+probe+".custody")
+			answer := "exit 1"
+
+			if tc.holder != "" {
+				answer = "echo " + tc.holder
+			}
+
 			lsof := filepath.Join(t.TempDir(), "lsof")
-			writeExecutable(t, lsof, "#!/bin/sh\n"+tc.lsof+"\n")
+			writeExecutable(t, lsof, "#!/bin/sh\n[ \"$4\" = '"+custody+"' ] || { echo \"asked of $4\" >&2; exit 2; }\n"+
+				answer+"\n")
 
 			_, err = recordStore(t, store, stateDir, storeOptions{lsof: lsof,
 				ps: fakePS(t, " 42 tart run "+probe+" --no-graphics\n", false)})
-			if got := errors.Is(err, errStoreMoved); got != tc.refused {
-				t.Fatalf("a recorded start while a probe of this store's name runs: %v; want refused %v", err,
-					tc.refused)
+
+			switch {
+			case tc.refused && !errors.Is(err, errStoreMoved):
+				t.Fatalf("a recorded start while another store's probe runs: %v; want it refused", err)
+			case !tc.refused && err != nil:
+				t.Fatalf("a recorded start while its own store's probe runs: %v", err)
 			}
 		})
 	}
@@ -1178,5 +1190,128 @@ func TestAnOldStoresSecondReadingIsAskedToo(t *testing.T) {
 	if err != nil || got.Record.Proof != StoreProofNoGuest {
 		t.Fatalf("AcceptStore from an old store whose vms/ changed across its listing = %+v, %v; want the census's "+
 			"proof", got, err)
+	}
+}
+
+// A TABLE OF NOTHING ADMITS NOTHING (#1460): slot admission refuses a ps that answered no rows.
+func TestATableOfNothingAdmitsNothing(t *testing.T) {
+	t.Parallel()
+
+	p := &Provider{ps: scriptPS(t, "exit 0"), processPath: asTart}
+
+	if _, err := p.tartGuests(t.Context()); err == nil {
+		t.Fatal("a ps that answered no rows was read as a host running nothing")
+	}
+}
+
+// A DEFAULT STORE'S SECOND READING IS ASKED TOO (#1460): one judged its own before its listing whose vms/ is another
+// directory after it refuses a first record.
+func TestADefaultStoresSecondReadingIsAskedToo(t *testing.T) {
+	t.Parallel()
+
+	defaultStore := t.TempDir()
+
+	var reads atomic.Int32
+
+	volumes := func(path string) (storeVolume, error) {
+		v := externalVolume()
+		if path != defaultStore {
+			return v, nil
+		}
+
+		inode := uint64(9)
+		if reads.Add(1) > 1 {
+			inode = 10
+		}
+
+		v.Subdirs = []storeSubdir{{Name: "vms", Device: v.Device, Inode: inode, IsDir: true}}
+
+		return v, nil
+	}
+
+	if _, err := recordStore(t, t.TempDir(), t.TempDir(), storeOptions{defaultStore: defaultStore,
+		volumes: volumes}); !errors.Is(err, errStoreMoved) {
+		t.Fatalf("a first start beside a default store whose vms/ changed across its listing: %v; want it refused", err)
+	}
+}
+
+// THE CHECK SAYS A STORE ANOTHER BILLET OF THE ACCOUNT RUNS (#1460), taking nothing: the node's start on its own
+// recorded store would be refused by the account's lock.
+func TestTheCheckSaysAStoreAnotherBilletOfTheAccountRuns(t *testing.T) {
+	t.Parallel()
+
+	stateDir, store := t.TempDir(), t.TempDir()
+	o := storeOptions{}.with(t)
+
+	first, err := recordStore(t, store, stateDir, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = first.accountHeld.Close()
+	first.accountHeld = nil
+
+	if _, err := recordStore(t, t.TempDir(), t.TempDir(), storeOptions{lock: o.lock}); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := New(testOwner, o.options(store, stateDir)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	problem, err := p.StoreRecordProblem(t.Context(), stateDir)
+	if err != nil || !strings.Contains(problem, "another billet of this account runs") {
+		t.Fatalf("StoreRecordProblem while another store holds the account = %q, %v", problem, err)
+	}
+}
+
+// NOTHING OF THE SLOTS IS WRITTEN PAST A STORE THAT CHANGED AFTER THE SLOT LOCK (#1460): a Linux guest's token, and
+// a deployment's limit and the slot count, through the callers that write them.
+func TestNothingOfTheSlotsIsWrittenPastAStoreThatChangedAfterTheSlotLock(t *testing.T) {
+	t.Parallel()
+
+	steered := func(t *testing.T, goodReads int32) *Provider {
+		t.Helper()
+
+		var reads atomic.Int32
+
+		v := externalVolume()
+
+		return &Provider{home: t.TempDir(), owner: testOwner, volume: &v, log: slog.New(slog.DiscardHandler),
+			storeLockWindow: time.Second, storeLockRetry: time.Millisecond,
+			readVolume: func(string) (storeVolume, error) {
+				now := externalVolume()
+				if reads.Add(1) > goodReads {
+					now.Device++
+				}
+
+				return now, nil
+			}}
+	}
+
+	// THE TOKEN SWEEP'S READING, after the slot lock's two.
+	p := steered(t, 2)
+	if _, err := p.claimLinuxToken(t.Context(), "billet-0123456789abcdef0123456789abcdef"); !errors.Is(err,
+		errStoreVolume) {
+		t.Fatalf("a token claimed past a store that changed: %v; want could-not-tell", err)
+	}
+
+	if _, err := os.Stat(p.billetPath(tokenPrefix + "billet-0123456789abcdef0123456789abcdef")); !errors.Is(err,
+		os.ErrNotExist) {
+		t.Fatalf("the token was made (%v)", err)
+	}
+
+	// THE LIMIT'S WRITE, after the slot lock's two readings and the sweep's.
+	p = steered(t, 3)
+	if _, _, err := p.admitMacOS(t.Context(), "billet-0123456789abcdef0123456789abcdef", 2); !errors.Is(err,
+		errStoreVolume) {
+		t.Fatalf("a macOS admission past a store that changed: %v; want could-not-tell", err)
+	}
+
+	for _, name := range []string{limitPrefix + testOwner, slotsCount} {
+		if _, err := os.Stat(p.billetPath(name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s was written (%v)", name, err)
+		}
 	}
 }
