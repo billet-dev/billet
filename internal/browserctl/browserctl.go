@@ -961,6 +961,12 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 		// either leaving the read nothing to ask. A persisting session's read is held only
 		// for the first half of its save's bound, so its save keeps the rest.
 		if c.readHosts(ctx, s, cmp) {
+			// A CONTROLLER THAT KEEPS NO CONTEXTS lets the writer go at once, as its save would,
+			// asking the node nothing.
+			if s.Persist && c.profiles == nil {
+				return c.alloc.ReleasedWithoutSave(ctx, s.ID, "this control plane keeps no browser contexts now")
+			}
+
 			return nil
 		}
 

@@ -3,12 +3,14 @@ package browserctl
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/workspace"
 )
@@ -473,6 +475,40 @@ func TestAPersistingSessionsReadIsHeldForHalfItsSavesBoundAtMost(t *testing.T) {
 
 	if n := late.wire.count(nodeapi.CommandBrowserSave); n == 0 {
 		t.Errorf("a node back past its bound was not asked the save: %v", kindsAsked(late.harness))
+	}
+}
+
+// A CONTROLLER THAT KEEPS NO CONTEXTS LETS A WRITER GO WHILE A READ IS OWED (#2316): as its save
+// would at once, asking the node nothing, so the context is not held for the read's bound.
+func TestAControllerThatKeepsNoContextsLetsAWriterGoWhileAReadIsOwed(t *testing.T) {
+	t.Parallel()
+
+	h, s := persistingReleasedAway(t)
+
+	c, err := New(h.a, h.wire, &config.BrowsersConfig{GoldenImages: []string{image}}, nil, WithClock(h.clock),
+		WithAbsence(time.Minute, 2*time.Minute), WithDeny(harnessDeny))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	h.c = c
+	h.pass(t)
+
+	if got := h.session(t, s.ID); got.Persist || !strings.Contains(got.Detail, "keeps no browser contexts") {
+		t.Errorf("the session after a controller keeping no contexts reads persist %t (%q), want its save let go",
+			got.Persist, got.Detail)
+	}
+
+	if rec, ok, err := h.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || !ok || rec.State != alloc.HostsToRead {
+		t.Errorf("the record is %+v, %t, %v; want still to read", rec, ok, err)
+	}
+
+	if n := h.wire.count(nodeapi.CommandBrowserSave); n != 0 {
+		t.Errorf("a save was asked %d times", n)
+	}
+
+	if phase := sessionPhase(t, h.harness, s.ID); phase != workspace.PhaseRunning {
+		t.Errorf("the compute while its read is owed is %s, want running", phase)
 	}
 }
 
