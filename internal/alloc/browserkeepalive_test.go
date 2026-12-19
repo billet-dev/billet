@@ -64,6 +64,8 @@ type keepAliveFixture struct {
 	g     workspace.Golden
 	app   Application
 	ring  func(contextID string) DataKey
+	// epoch is its node's registration.
+	epoch int64
 }
 
 func newKeepAliveFixture(t *testing.T) keepAliveFixture {
@@ -75,7 +77,7 @@ func newKeepAliveFixture(t *testing.T) keepAliveFixture {
 	app := newApp(t, a)
 	ring, _, keyID := keyed(t, a)
 
-	return keepAliveFixture{a: a, clock: clock, g: g, app: app, ring: func(contextID string) DataKey {
+	return keepAliveFixture{a: a, clock: clock, g: g, app: app, epoch: epoch, ring: func(contextID string) DataKey {
 		return withDataKey(t, a, ring, keyID, contextID)
 	}}
 }
@@ -240,7 +242,7 @@ func newKeepAliveFixtureAt(t *testing.T, wire int) keepAliveFixture {
 	app := newApp(t, a)
 	ring, _, keyID := keyed(t, a)
 
-	return keepAliveFixture{a: a, clock: clock, g: g, app: app, ring: func(contextID string) DataKey {
+	return keepAliveFixture{a: a, clock: clock, g: g, app: app, epoch: epoch, ring: func(contextID string) DataKey {
 		return withDataKey(t, a, ring, keyID, contextID)
 	}}
 }

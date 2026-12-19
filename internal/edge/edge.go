@@ -299,6 +299,8 @@ type Options struct {
 // Server is the edge: its handler, and the loops that end what revocation and
 // expiry take back and forget what retention allows.
 type Server struct {
+	// activity is what the edge has served, for the idle stop (#2256).
+	activity activity
 	// heldBatch is how many ids in use one reconciliation read takes (#1114):
 	// heldBatch, which a test lowers to read row by row.
 	heldBatch int
@@ -606,20 +608,20 @@ func (s *Server) Handler() http.Handler {
 
 	guarded := s.guarded(mux)
 	if !s.previewsOn() {
-		return guarded
+		return s.counted(guarded)
 	}
 
 	// A PREVIEW'S HOST IS THE ONE PLACE A HOST DECIDES ANYTHING: a request naming a
 	// preview goes to its guest and never to the control plane's routes, outside their
 	// headers and bounds, which are the control plane's own. Every other request is the
 	// control plane's whatever its Host says.
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.counted(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.routePreview(w, r) {
 			return
 		}
 
 		guarded.ServeHTTP(w, r)
-	})
+	}))
 }
 
 // maxRequestBody bounds what the edge reads of a request: none of its routes

@@ -825,6 +825,27 @@ func (q *Queries) ReadAlertStreak(ctx context.Context, arg ReadAlertStreakParams
 	return i, err
 }
 
+const readEarliestPendingAlertNotice = `-- name: ReadEarliestPendingAlertNotice :one
+SELECT CAST(COUNT(*) AS BIGINT) AS notices, CAST(COALESCE(MIN(next_at), '') AS TEXT) AS next_at
+  FROM alert_outbox
+ WHERE state = 'pending'
+`
+
+type ReadEarliestPendingAlertNoticeRow struct {
+	Notices int64
+	NextAt  string
+}
+
+// The earliest attempt of any alert notice still owed, and how many are (#2256): when the idle
+// stop's host must be awake again to send it, the count telling none apart from an attempt
+// written empty.
+func (q *Queries) ReadEarliestPendingAlertNotice(ctx context.Context) (ReadEarliestPendingAlertNoticeRow, error) {
+	row := q.db.QueryRowContext(ctx, readEarliestPendingAlertNotice)
+	var i ReadEarliestPendingAlertNoticeRow
+	err := row.Scan(&i.Notices, &i.NextAt)
+	return i, err
+}
+
 const retryAlertNotice = `-- name: RetryAlertNotice :exec
 UPDATE alert_outbox SET attempts = attempts + 1, next_at = $1, last_error = $2
  WHERE id = $3 AND state = 'pending'

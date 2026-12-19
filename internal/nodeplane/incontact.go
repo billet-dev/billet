@@ -1,0 +1,44 @@
+package nodeplane
+
+// Contact is the plane's word on a node, for a browser deployment's idle stop (#2256).
+type Contact struct {
+	// Epoch is the registration the plane holds the node at.
+	Epoch int64
+	// InContact says the plane heard from it within its own contact window, the one past which
+	// it forgets a silent node: a node the plane keeps only because it has commands in flight, or
+	// one still registering, is held and not in contact.
+	InContact bool
+	// RunsNothing says the node's present process supplied its whole provider inventory to the
+	// plane and it named nothing: the plane's own view, which a ledger write that failed, or a
+	// registration that replaced the inventory and failed after, leaves apart from the ledger's.
+	RunsNothing bool
+	// Alone says the plane holds this node and no other, and no other is registering: a second
+	// node registering is not yet in the ledger the judge read beside this.
+	Alone bool
+}
+
+// ContactOf answers the plane's word on name, read under one lock, false for a node it does not
+// hold. It decides nothing of the plane's own expiry.
+func (p *Plane) ContactOf(name string) (Contact, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	n, ok := p.nodes[name]
+	if !ok {
+		return Contact{}, false
+	}
+
+	c := Contact{Epoch: n.ledgerEpoch, RunsNothing: n.inventoryKnown && len(n.inventory) == 0, Alone: len(p.nodes) == 1}
+
+	for other := range p.registering {
+		if other != name {
+			c.Alone = false
+		}
+	}
+
+	if _, registering := p.registering[name]; !registering {
+		c.InContact = !n.lastSeen.Before(p.now().Add(-p.staleAfter()))
+	}
+
+	return c, true
+}

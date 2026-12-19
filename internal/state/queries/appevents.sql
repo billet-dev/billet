@@ -116,6 +116,14 @@ UPDATE application_webhook_deliveries
    SET next_at = @now, attempts = 0, last_error = ''
  WHERE application_id = @application_id AND state = 'pending';
 
+-- name: ReadEarliestOwedWebhookDelivery :one
+-- The earliest attempt of any webhook delivery still owed, and how many are (#2256): when the
+-- idle stop's host must be awake again to send it, the count telling none apart from an
+-- attempt written empty.
+SELECT CAST(COUNT(*) AS BIGINT) AS deliveries, CAST(COALESCE(MIN(next_at), '') AS TEXT) AS next_at
+  FROM application_webhook_deliveries
+ WHERE state = 'pending';
+
 -- name: ListApplicationsWithDueDeliveries :many
 -- The applications owed a delivery now, the one owed longest first, bounded: an
 -- application whose id sorts late is reached in its turn, never kept behind those that
