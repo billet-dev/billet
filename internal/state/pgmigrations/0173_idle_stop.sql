@@ -1,6 +1,6 @@
--- migration 172: idle_stop
+-- migration 173: idle_stop
 --
--- The twin of internal/state/migrations/0172_idle_stop.sql; the reasoning is there.
+-- The twin of internal/state/migrations/0173_idle_stop.sql; the reasoning is there.
 
 -- +billet:statement
 CREATE TABLE idle_stop (

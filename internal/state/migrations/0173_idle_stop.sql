@@ -1,4 +1,4 @@
--- migration 172: idle_stop
+-- migration 173: idle_stop
 --
 -- A BROWSER DEPLOYMENT'S IDLE STOP, ONE AT A TIME, RECORDED BEFORE IT TOUCHES ANYTHING (#2256).
 -- The controller of a single-host browser deployment stops its own host once its deployment is
