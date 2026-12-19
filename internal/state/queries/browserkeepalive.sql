@@ -52,10 +52,11 @@ SELECT context_id, application_id, every_s, probe_url, probe_signed_in, probe_si
   FROM browser_keepalive_schedules WHERE context_id = @context_id;
 
 -- name: ReadEarliestBrowserKeepAlive :one
--- The earliest slot of any keep-alive not paused, or '' with none (#2256): when the idle
--- stop's host must be awake again. A slot past due and held back by the deployment's cap is
--- among them, and reads as owed now.
-SELECT CAST(COALESCE(MIN(next_at), '') AS TEXT) AS next_at
+-- The earliest slot of any keep-alive not paused, and how many there are (#2256): when the
+-- idle stop's host must be awake again. A slot past due and held back by the deployment's cap
+-- is among them, and reads as owed now. The count tells none apart from a slot written empty,
+-- which sorts first and is no time at all.
+SELECT CAST(COUNT(*) AS BIGINT) AS slots, CAST(COALESCE(MIN(next_at), '') AS TEXT) AS next_at
   FROM browser_keepalive_schedules
  WHERE paused_reason = '';
 

@@ -880,7 +880,7 @@ func (c *Controller) Schedule(
 				return nil, err
 			}
 
-			judge := &idleJudge{ledger: cp.allocator, edge: cp.edgeActivity, after: after, now: time.Now,
+			judge := &idleJudge{ledger: cp.allocator, plane: wire.nodes, edge: cp.edgeActivity, after: after, now: time.Now,
 				started: time.Now(), log: slog.Default().With("loop", "idle stop")}
 			c.loops.Background("idle stop", judge.run)
 		}

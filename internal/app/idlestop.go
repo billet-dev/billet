@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/idlestop"
+	"github.com/billet-dev/billet/internal/nodeplane"
 	"github.com/billet-dev/billet/internal/upgradeclaim"
 )
 
@@ -44,11 +46,17 @@ type idleLedger interface {
 	IdleLedger(ctx context.Context) (alloc.IdleLedger, error)
 }
 
+// idlePlane is the plane's word on a node: whether it holds it now, at which registration.
+type idlePlane interface {
+	WorkspaceTargetOf(name string) (nodeplane.WorkspaceTarget, bool)
+}
+
 // idleJudge judges, on the controller alone, whether its browser deployment's host may stop
 // (#2256). It stops nothing yet: it reads what decides, says what it found each time that
 // changes, and is where the stop will ask (#2256 part B2).
 type idleJudge struct {
 	ledger  idleLedger
+	plane   idlePlane
 	edge    *edgeActivityRef
 	after   time.Duration
 	now     func() time.Time
@@ -59,36 +67,49 @@ type idleJudge struct {
 }
 
 // facts reads what the judge decides from, each part marked unread when it could not be read.
+//
+// THE LEDGER FIRST, THEN THE EDGE AND THE PLANE, THEN THE CLOCK: a request that opens a session
+// ends after the session is written, so an edge read after a ledger that saw no session sees
+// that request, and the clock the verdict counts its window and its wake from is read last,
+// never before a slow read.
 func (j *idleJudge) facts(ctx context.Context) idlestop.Facts {
-	f := idlestop.Facts{Now: j.now(), StartedAt: j.started}
+	f := idlestop.Facts{StartedAt: j.started}
+
+	l, err := j.ledger.IdleLedger(ctx)
+	if err != nil {
+		j.log.Warn("the idle stop could not read the ledger; the host stays up", "error", err)
+	} else {
+		f.Ledger, f.Node = true, true
+		f.OpenSessions, f.OpenComputes, f.OpenLeases = l.OpenSessions, l.OpenComputes, l.OpenLeases
+		f.Unsettled, f.RolloutOpen = l.Unsettled, l.RolloutOpen
+		f.Operator = l.BarrierOpen || l.Cordoned != 0
+		f.NextKeepAlive, f.NextWebhook = l.NextKeepAlive, l.NextWebhook
+		f.Nodes = len(l.Nodes)
+
+		if len(l.Nodes) == 1 {
+			n := l.Nodes[0]
+
+			// THE ONE NODE IS THIS HOST'S ONLY AS BOTH THE LEDGER AND THE PLANE HOLD IT, at one
+			// registration, and only as a lambda-microvm node: a node the plane has forgotten,
+			// or holds at another registration, is not the one the ledger describes.
+			target, held := j.plane.WorkspaceTargetOf(n.Name)
+			f.LiveNode = n.Live && held && target.LedgerEpoch == n.Epoch &&
+				n.Provider == string(config.ProviderLambdaMicroVM)
+
+			// A CLAIM IS NONE ONLY AS THE HOST'S PRESENT REGISTRATION REPORTED IT, and decoded:
+			// none reported, an earlier registration's, or one that does not decode is not none.
+			if claim, err := upgradeclaim.Decode(n.Claim); err == nil && n.Current {
+				f.NodeClaimNone = claim.State == upgradeclaim.StateNone
+			}
+		}
+	}
 
 	if e := j.edge.load(); e != nil {
 		f.Edge = true
 		f.InFlight, f.LastRequest = e.Activity()
 	}
 
-	l, err := j.ledger.IdleLedger(ctx)
-	if err != nil {
-		j.log.Warn("the idle stop could not read the ledger; the host stays up", "error", err)
-
-		return f
-	}
-
-	f.Ledger, f.Node = true, true
-	f.OpenSessions, f.OpenComputes, f.Building = l.OpenSessions, l.OpenComputes, l.Building
-	f.RolloutOpen, f.NextKeepAlive, f.NextWebhook = l.RolloutOpen, l.NextKeepAlive, l.NextWebhook
-	f.Nodes = len(l.Nodes)
-
-	if len(l.Nodes) == 1 {
-		n := l.Nodes[0]
-		f.LiveNode = n.Live
-
-		// A CLAIM IS NONE ONLY AS THE HOST'S PRESENT REGISTRATION REPORTED IT, and decoded:
-		// none reported, an earlier registration's, or one that does not decode is not none.
-		if claim, err := upgradeclaim.Decode(n.Claim); err == nil && n.Current {
-			f.NodeClaimNone = claim.State == upgradeclaim.StateNone
-		}
-	}
+	f.Now = j.now()
 
 	return f
 }
@@ -97,7 +118,7 @@ func (j *idleJudge) facts(ctx context.Context) idlestop.Facts {
 func (j *idleJudge) judge(ctx context.Context) idlestop.Verdict {
 	v := idlestop.Judge(j.facts(ctx), j.after)
 
-	if !j.judged || v.Stop != j.last.Stop || !slices.Equal(v.Reasons, j.last.Reasons) {
+	if !j.judged || v.Stop != j.last.Stop || !slices.Equal(v.Reasons, j.last.Reasons) || !v.Wake.Equal(j.last.Wake) {
 		reasons := make([]string, 0, len(v.Reasons))
 		for _, r := range v.Reasons {
 			reasons = append(reasons, string(r))

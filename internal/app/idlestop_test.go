@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/idlestop"
+	"github.com/billet-dev/billet/internal/nodeplane"
 )
 
 type fakeIdleLedger struct {
@@ -27,6 +29,15 @@ type fakeActivity struct {
 
 func (f fakeActivity) Activity() (int, time.Time) { return f.n, f.last }
 
+// fakePlane holds the nodes it is given, each at its registration's epoch.
+type fakePlane map[string]int64
+
+func (f fakePlane) WorkspaceTargetOf(name string) (nodeplane.WorkspaceTarget, bool) {
+	epoch, ok := f[name]
+
+	return nodeplane.WorkspaceTarget{Node: name, LedgerEpoch: epoch}, ok
+}
+
 var idleNow = time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 
 // idleJudgeOver is a judge over ledger and an edge that served last a window ago, started a
@@ -35,13 +46,91 @@ func idleJudgeOver(ledger *fakeIdleLedger, log *bytes.Buffer) *idleJudge {
 	edge := &edgeActivityRef{}
 	edge.store(fakeActivity{last: idleNow.Add(-15 * time.Minute)})
 
-	return &idleJudge{ledger: ledger, edge: edge, after: 15 * time.Minute, now: func() time.Time { return idleNow },
+	return &idleJudge{ledger: ledger, plane: fakePlane{"host": 3}, edge: edge, after: 15 * time.Minute,
+		now:     func() time.Time { return idleNow },
 		started: idleNow.Add(-15 * time.Minute), log: slog.New(slog.NewTextHandler(log, nil))}
 }
 
 func quietLedger(claim string, current bool) *fakeIdleLedger {
 	return &fakeIdleLedger{l: alloc.IdleLedger{Nodes: []alloc.IdleNode{{Name: "host", Live: true, Claim: claim,
-		Current: current}}}}
+		Current: current, Epoch: 3, Provider: string(config.ProviderLambdaMicroVM)}}}}
+}
+
+// THE ONE NODE IS THIS HOST'S ONLY AS THE LEDGER AND THE PLANE BOTH HOLD IT, at one registration,
+// and only as a lambda-microvm node (#2256): a node the plane has forgotten, holds at another
+// registration, or of another provider keeps the host up.
+func TestTheOneNodeIsThisHostsOnlyAsLedgerAndPlaneHoldIt(t *testing.T) {
+	t.Parallel()
+
+	var log bytes.Buffer
+
+	for name, change := range map[string]func(*idleJudge, *fakeIdleLedger){
+		"forgotten by the plane":       func(j *idleJudge, _ *fakeIdleLedger) { j.plane = fakePlane{} },
+		"at another registration":      func(j *idleJudge, _ *fakeIdleLedger) { j.plane = fakePlane{"host": 4} },
+		"of another provider":          func(_ *idleJudge, l *fakeIdleLedger) { l.l.Nodes[0].Provider = "firecracker" },
+		"out of contact by the ledger": func(_ *idleJudge, l *fakeIdleLedger) { l.l.Nodes[0].Live = false },
+	} {
+		ledger := quietLedger(`{"state":"none"}`, true)
+		j := idleJudgeOver(ledger, &log)
+		change(j, ledger)
+
+		if v := j.judge(t.Context()); v.Stop || len(v.Reasons) != 1 || v.Reasons[0] != idlestop.ReasonNode {
+			t.Errorf("a node %s: %+v, want the host up for its node alone", name, v)
+		}
+	}
+}
+
+// AN OPERATOR AT WORK, A RUNNER LEASE AND AN UNSETTLED GOLDEN REACH THE JUDGE.
+func TestAnOperatorALeaseAndAGoldenReachTheJudge(t *testing.T) {
+	t.Parallel()
+
+	var log bytes.Buffer
+
+	for name, tc := range map[string]struct {
+		change func(*alloc.IdleLedger)
+		want   idlestop.Reason
+	}{
+		"a barrier": {func(l *alloc.IdleLedger) { l.BarrierOpen = true }, idlestop.ReasonOperator},
+		"a cordon":  {func(l *alloc.IdleLedger) { l.Cordoned = 1 }, idlestop.ReasonOperator},
+		"a lease":   {func(l *alloc.IdleLedger) { l.OpenLeases = 1 }, idlestop.ReasonLease},
+		"a golden":  {func(l *alloc.IdleLedger) { l.Unsettled = 1 }, idlestop.ReasonGolden},
+	} {
+		ledger := quietLedger(`{"state":"none"}`, true)
+		tc.change(&ledger.l)
+
+		if v := idleJudgeOver(ledger, &log).judge(t.Context()); v.Stop || len(v.Reasons) != 1 || v.Reasons[0] != tc.want {
+			t.Errorf("%s: %+v, want the host up for %s alone", name, v, tc.want)
+		}
+	}
+}
+
+// THE CLOCK IS READ AFTER THE LEDGER: a ledger read that takes the window's last minutes leaves
+// the verdict counted from when it ended, never from before it began.
+func TestTheClockIsReadAfterTheLedger(t *testing.T) {
+	t.Parallel()
+
+	var log bytes.Buffer
+
+	clock := idleNow
+	slow := &slowLedger{l: quietLedger(`{"state":"none"}`, true).l, during: func() { clock = clock.Add(time.Hour) }}
+	j := idleJudgeOver(&fakeIdleLedger{}, &log)
+	j.ledger, j.now = slow, func() time.Time { return clock }
+
+	if v := j.judge(t.Context()); !v.Stop || !v.Wake.Equal(idleNow.Add(time.Hour).Add(idlestop.MaxSleep)) {
+		t.Errorf("after an hour's ledger read: %+v, want a stop woken %s after the read ended", v, idlestop.MaxSleep)
+	}
+}
+
+// slowLedger answers l, running during first, as a read that took that long.
+type slowLedger struct {
+	l      alloc.IdleLedger
+	during func()
+}
+
+func (s *slowLedger) IdleLedger(context.Context) (alloc.IdleLedger, error) {
+	s.during()
+
+	return s.l, nil
 }
 
 // A NODE'S CLAIM IS NONE ONLY AS ITS PRESENT REGISTRATION REPORTED IT (#2256): reported none
@@ -126,11 +215,36 @@ func TestTheVerdictIsSaidWhenItChanges(t *testing.T) {
 	j.judge(t.Context())
 	j.judge(t.Context())
 
-	if got := strings.Count(log.String(), "may stop"); got != 1 {
-		t.Errorf("an idle verdict was said %d times, want once:\n%s", got, log.String())
+	ledger.l.OpenSessions = 0
+	j.judge(t.Context())
+
+	ledger.l.NextWebhook = idleNow.Add(2 * time.Hour)
+	j.judge(t.Context())
+	j.judge(t.Context())
+
+	if got := strings.Count(log.String(), "may stop"); got != 3 {
+		t.Errorf("an idle verdict, then idle again, then a new wake, was said %d times, want 3:\n%s", got,
+			log.String())
 	}
 
 	if got := strings.Count(log.String(), "stays up"); got != 1 || !strings.Contains(log.String(), "session") {
 		t.Errorf("a busy verdict was said %d times, want once naming its session:\n%s", got, log.String())
+	}
+}
+
+// THE EDGE IS READ AFTER THE LEDGER: a request that begins while the ledger is read, as one
+// that opens a session does after the ledger saw none, is seen in flight.
+func TestTheEdgeIsReadAfterTheLedger(t *testing.T) {
+	t.Parallel()
+
+	var log bytes.Buffer
+
+	j := idleJudgeOver(&fakeIdleLedger{}, &log)
+	j.ledger = &slowLedger{l: quietLedger(`{"state":"none"}`, true).l, during: func() {
+		j.edge.store(fakeActivity{n: 1, last: idleNow.Add(-15 * time.Minute)})
+	}}
+
+	if v := j.judge(t.Context()); v.Stop || len(v.Reasons) != 1 || v.Reasons[0] != idlestop.ReasonRequest {
+		t.Errorf("a request begun during the ledger's read: %+v, want the host up for it", v)
 	}
 }

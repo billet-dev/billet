@@ -20,6 +20,11 @@ import (
 // stays up.
 const MinWakeLead = 10 * time.Minute
 
+// MaxSleep is the longest a stopped host sleeps with nothing due: what the plane does on its
+// own clock and owes no one a time for (retention, the removal of a failed context's object, a
+// golden's reclaimed image) runs at least this often.
+const MaxSleep = 24 * time.Hour
+
 // Reason is why a host may not stop now, from a closed set.
 type Reason string
 
@@ -36,11 +41,18 @@ const (
 	ReasonSession Reason = "session"
 	// ReasonCompute is a workspace compute not yet proved gone, whatever its kind.
 	ReasonCompute Reason = "compute"
-	// ReasonBuild is a golden building or publishing.
-	ReasonBuild Reason = "build"
+	// ReasonLease is a runner lease not ended, which a deployment that once ran jobs may hold.
+	ReasonLease Reason = "lease"
+	// ReasonGolden is a golden the reconciler still owes something: building, publishing,
+	// retired or being removed.
+	ReasonGolden Reason = "golden"
+	// ReasonOperator is an operator's drain waiting on the compute barrier, or a host an
+	// operator cordoned.
+	ReasonOperator Reason = "operator"
 	// ReasonRollout is an open rollout.
 	ReasonRollout Reason = "rollout"
-	// ReasonNode is a node that is not this host's one live node, its upgrade claim none.
+	// ReasonNode is a node that is not this host's one lambda-microvm node, in contact by the
+	// ledger and the plane at one registration, its upgrade claim none.
 	ReasonNode Reason = "node"
 	// ReasonDueSoon is due work (a keep-alive slot or a webhook's retry) nearer than
 	// MinWakeLead, or past due.
@@ -56,10 +68,10 @@ type Facts struct {
 
 	// Ledger is false when the ledger's facts below could not be read.
 	Ledger bool
-	// OpenSessions, OpenComputes and Building count what is under way.
-	OpenSessions, OpenComputes, Building int
-	// RolloutOpen says a rollout is open.
-	RolloutOpen bool
+	// OpenSessions, OpenComputes, OpenLeases and Unsettled count what is under way.
+	OpenSessions, OpenComputes, OpenLeases, Unsettled int
+	// RolloutOpen says a rollout is open, Operator that an operator's drain or cordon is.
+	RolloutOpen, Operator bool
 	// NextKeepAlive and NextWebhook are the earliest due keep-alive slot and owed webhook
 	// retry, each zero when there is none.
 	NextKeepAlive, NextWebhook time.Time
@@ -73,8 +85,10 @@ type Facts struct {
 
 	// Node is false when the node's facts could not be read.
 	Node bool
-	// Nodes counts the hosts registered and not decommissioned; LiveNode says the one is in
-	// contact; NodeClaimNone says its last reported upgrade claim is none.
+	// Nodes counts the hosts registered and not decommissioned. LiveNode says the one is a
+	// lambda-microvm node in contact by both the ledger and the plane, at the registration the
+	// ledger holds; NodeClaimNone says its last reported upgrade claim, of that registration, is
+	// none.
 	Nodes         int
 	LiveNode      bool
 	NodeClaimNone bool
@@ -86,8 +100,8 @@ type Verdict struct {
 	Stop bool
 	// Reasons are why it may not, sorted, each once; empty when Stop.
 	Reasons []Reason
-	// Wake is when the host must be woken, the earliest due work; zero when there is none,
-	// and a stopped host is then woken only by its waker.
+	// Wake is when the host must be woken: the earliest due work, and never later than
+	// MaxSleep from now.
 	Wake time.Time
 }
 
@@ -134,17 +148,29 @@ func Judge(f Facts, after time.Duration) Verdict {
 			add(ReasonCompute)
 		}
 
-		if f.Building != 0 {
-			add(ReasonBuild)
+		if f.OpenLeases != 0 {
+			add(ReasonLease)
+		}
+
+		if f.Unsettled != 0 {
+			add(ReasonGolden)
 		}
 
 		if f.RolloutOpen {
 			add(ReasonRollout)
 		}
 
+		if f.Operator {
+			add(ReasonOperator)
+		}
+
 		wake = earliest(f.NextKeepAlive, f.NextWebhook)
 		if !wake.IsZero() && wake.Sub(f.Now) < MinWakeLead {
 			add(ReasonDueSoon)
+		}
+
+		if !f.Now.IsZero() {
+			wake = earliest(wake, f.Now.Add(MaxSleep))
 		}
 	}
 

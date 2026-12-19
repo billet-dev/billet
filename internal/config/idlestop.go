@@ -66,6 +66,10 @@ func (c *Config) validateIdleStop() []error {
 		{c.Server.Browsers == nil, "runs no browser sessions (server.browsers): it is for a browser deployment"},
 		{c.Server.Edge == nil, "serves no edge (server.edge), whose requests are what tell it the deployment is " +
 			"in use, and which its waker's clients reach it by"},
+		{c.Server.TLSRouter != nil, "sits behind a TLS router (server.tls_router), through which a node on " +
+			"another host reaches its loopback listen"},
+		{c.Node == nil || c.Node.Provider != ProviderLambdaMicroVM, "names no lambda-microvm node in this file, " +
+			"so the host it stops is not the browser deployment's node"},
 	} {
 		if refusal.bad {
 			errs = append(errs, errors.New("server.idle_stop is for a browser deployment whose control plane "+

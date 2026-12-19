@@ -19,12 +19,13 @@ func idle() Facts {
 	}
 }
 
-// AN IDLE DEPLOYMENT MAY STOP, and with nothing due it names no wake.
+// AN IDLE DEPLOYMENT MAY STOP, and with nothing due it is woken MaxSleep on, for what the
+// plane does on its own clock.
 func TestAnIdleDeploymentMayStop(t *testing.T) {
 	t.Parallel()
 
-	if v := Judge(idle(), after); !v.Stop || len(v.Reasons) != 0 || !v.Wake.IsZero() {
-		t.Fatalf("an idle deployment: %+v, want a stop with no wake", v)
+	if v := Judge(idle(), after); !v.Stop || len(v.Reasons) != 0 || !v.Wake.Equal(now.Add(MaxSleep)) {
+		t.Fatalf("an idle deployment: %+v, want a stop woken %s on", v, MaxSleep)
 	}
 
 	f := idle()
@@ -53,7 +54,9 @@ func TestEachConditionAloneKeepsTheHostUp(t *testing.T) {
 		"a node unread":               {func(f *Facts) { f.Node = false }, ReasonUnread},
 		"a session":                   {func(f *Facts) { f.OpenSessions = 1 }, ReasonSession},
 		"a compute":                   {func(f *Facts) { f.OpenComputes = 1 }, ReasonCompute},
-		"a build":                     {func(f *Facts) { f.Building = 1 }, ReasonBuild},
+		"a golden unsettled":          {func(f *Facts) { f.Unsettled = 1 }, ReasonGolden},
+		"a lease":                     {func(f *Facts) { f.OpenLeases = 1 }, ReasonLease},
+		"an operator":                 {func(f *Facts) { f.Operator = true }, ReasonOperator},
 		"a rollout":                   {func(f *Facts) { f.RolloutOpen = true }, ReasonRollout},
 		"no node":                     {func(f *Facts) { f.Nodes = 0 }, ReasonNode},
 		"two nodes":                   {func(f *Facts) { f.Nodes = 2 }, ReasonNode},
@@ -98,7 +101,7 @@ func TestNoWindowIsNoProof(t *testing.T) {
 func TestTheWakeIsTheEarliestDueWork(t *testing.T) {
 	t.Parallel()
 
-	keepAlive, webhook := now.Add(3*time.Hour), now.Add(MinWakeLead)
+	keepAlive, webhook, far := now.Add(3*time.Hour), now.Add(MinWakeLead), now.Add(MaxSleep+time.Hour)
 
 	for _, tc := range []struct {
 		k, w, want time.Time
@@ -107,6 +110,8 @@ func TestTheWakeIsTheEarliestDueWork(t *testing.T) {
 		{webhook, keepAlive, webhook},
 		{keepAlive, time.Time{}, keepAlive},
 		{time.Time{}, keepAlive, keepAlive},
+		{far, time.Time{}, now.Add(MaxSleep)},
+		{time.Time{}, far, now.Add(MaxSleep)},
 	} {
 		f := idle()
 		f.NextKeepAlive, f.NextWebhook = tc.k, tc.w

@@ -2,7 +2,7 @@ package edge
 
 import (
 	"net/http"
-	"sync/atomic"
+	"sync"
 	"time"
 )
 
@@ -10,10 +10,14 @@ import (
 // requests are in flight, a WebSocket among them for as long as it is open, and when the last
 // one ended. The health route is not counted: a monitor polling it would otherwise keep its
 // host awake for ever.
+//
+// THE NEWEST END, KEPT AS THE CLOCK GAVE IT: a time.Time keeps the clock's monotonic reading,
+// which a wall clock set forward does not move, and of two ends the later is kept whichever is
+// recorded last.
 type activity struct {
-	inFlight atomic.Int64
-	// last is when the last counted request ended, in Unix nanoseconds, 0 for none.
-	last atomic.Int64
+	mu       sync.Mutex
+	inFlight int
+	last     time.Time
 }
 
 // counted wraps next so every request but the health route is counted while it runs.
@@ -25,11 +29,20 @@ func (s *Server) counted(next http.Handler) http.Handler {
 			return
 		}
 
-		s.activity.inFlight.Add(1)
+		s.activity.mu.Lock()
+		s.activity.inFlight++
+		s.activity.mu.Unlock()
 
 		defer func() {
-			s.activity.last.Store(s.opts.Now().UnixNano())
-			s.activity.inFlight.Add(-1)
+			ended := s.opts.Now()
+
+			s.activity.mu.Lock()
+			defer s.activity.mu.Unlock()
+
+			s.activity.inFlight--
+			if ended.After(s.activity.last) {
+				s.activity.last = ended
+			}
 		}()
 
 		next.ServeHTTP(w, r)
@@ -39,12 +52,8 @@ func (s *Server) counted(next http.Handler) http.Handler {
 // Activity answers how many requests the edge is serving and when the last one ended, zero
 // for none since it began.
 func (s *Server) Activity() (int, time.Time) {
-	n := int(s.activity.inFlight.Load())
+	s.activity.mu.Lock()
+	defer s.activity.mu.Unlock()
 
-	last := s.activity.last.Load()
-	if last == 0 {
-		return n, time.Time{}
-	}
-
-	return n, time.Unix(0, last)
+	return s.activity.inFlight, s.activity.last
 }

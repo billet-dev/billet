@@ -85,3 +85,28 @@ func TestARequestIsInFlightUntilAnswered(t *testing.T) {
 		t.Errorf("once it ended the edge reads %d in flight, last %v; want none, %v", n, last, at)
 	}
 }
+
+// THE NEWEST END IS KEPT, whichever is recorded last: a request that ended earlier, recorded
+// after one that ended later, leaves the later end standing.
+func TestTheNewestEndIsKept(t *testing.T) {
+	t.Parallel()
+
+	later := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	ends := []time.Time{later, later.Add(-time.Hour)}
+	srv := activityEdge(t, func() time.Time {
+		at := ends[0]
+		ends = ends[1:]
+
+		return at
+	})
+
+	h := srv.counted(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+
+	for range 2 {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x", http.NoBody))
+	}
+
+	if _, last := srv.Activity(); !last.Equal(later) {
+		t.Errorf("after an end at %v and an earlier one recorded after it, the last reads %v", later, last)
+	}
+}

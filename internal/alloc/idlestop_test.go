@@ -2,6 +2,7 @@ package alloc
 
 import (
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -26,12 +27,14 @@ func TestTheIdleStopReadsWhatIsUnderWayAndWhatIsDue(t *testing.T) {
 		t.Fatalf("IdleLedger: %v", err)
 	}
 
-	if quiet.OpenSessions != 0 || quiet.OpenComputes != 0 || quiet.Building != 0 || quiet.RolloutOpen ||
+	if quiet.OpenSessions != 0 || quiet.OpenComputes != 0 || quiet.OpenLeases != 0 || quiet.Unsettled != 0 ||
+		quiet.RolloutOpen || quiet.BarrierOpen || quiet.Cordoned != 0 ||
 		!quiet.NextKeepAlive.IsZero() || !quiet.NextWebhook.IsZero() {
 		t.Fatalf("a quiet deployment reads %+v", quiet)
 	}
 
-	if len(quiet.Nodes) != 1 || quiet.Nodes[0].Name != wsHost || !quiet.Nodes[0].Live || quiet.Nodes[0].Current {
+	if len(quiet.Nodes) != 1 || quiet.Nodes[0].Name != wsHost || !quiet.Nodes[0].Live || quiet.Nodes[0].Current ||
+		quiet.Nodes[0].Epoch != f.epoch || quiet.Nodes[0].Provider != string(config.ProviderFirecracker) {
 		t.Fatalf("its node reads %+v, want %s live, no claim of its present registration", quiet.Nodes, wsHost)
 	}
 
@@ -98,14 +101,14 @@ func TestTheIdleStopReadsABuildARolloutAndANodeGone(t *testing.T) {
 		t.Fatalf("IdleLedger: %v", err)
 	}
 
-	if building.Building != 1 || building.OpenComputes != 1 || building.RolloutOpen || len(building.Nodes) != 1 {
+	if building.Unsettled != 1 || building.OpenComputes != 1 || building.RolloutOpen || len(building.Nodes) != 1 {
 		t.Fatalf("a golden building reads %+v, want one build, one compute, no rollout, one node", building)
 	}
 
 	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(t.Context(), `INSERT INTO rollouts (id, generation, channel, target_version,
 			target_digest, policy, controller_phase, prior_version, state, created_by, created_at, finished_at,
-			terminal_reason) VALUES ('r1', 1, 'stable', 'v1.0.0', ?, '', '', '', 'open', 'test', '', '', '')`,
+			terminal_reason) VALUES ('r1', 1, 'stable', 'v1.0.0', $1, '', '', '', 'open', 'test', '', '', '')`,
 			strings.Repeat("a", 64)); err != nil {
 			return err
 		}
@@ -157,5 +160,118 @@ func TestAnOwedWebhookDeliveryIsDue(t *testing.T) {
 
 	if l.NextWebhook.IsZero() || l.NextWebhook.Before(before) || l.NextWebhook.After(time.Now().Add(time.Second)) {
 		t.Errorf("a delivery owed now reads due at %v", l.NextWebhook)
+	}
+
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE application_webhook_deliveries SET state = 'delivered'`)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if l, err := a.IdleLedger(t.Context()); err != nil || !l.NextWebhook.IsZero() {
+		t.Errorf("with its delivery settled the next webhook reads %v, %v; want none", l.NextWebhook, err)
+	}
+}
+
+// WHAT AN EXCLUDED ROW HOLDS IS NOT DUE, AND AN OPERATOR AT WORK IS READ (#2256): a paused
+// keep-alive, earlier than any other, is not the earliest due; a runner lease is counted; a
+// re-registration leaves the claim its node reported earlier not current; and a compute barrier
+// an operator's drain asked, or a cordon, is read.
+func TestTheIdleStopReadsPausedLeasesRegistrationsAndOperators(t *testing.T) {
+	t.Parallel()
+
+	f := newKeepAliveFixture(t)
+
+	soon, later := f.clock.Now().Add(time.Hour), f.clock.Now().Add(5*time.Hour)
+
+	for i, at := range []time.Time{soon, later} {
+		c := f.readyContext(t, []string{"user-1", "user-2"}[i])
+
+		if _, err := f.a.SetKeepAlive(t.Context(), KeepAliveSet{ApplicationID: f.app.ID, ContextID: c.ID,
+			Every: 6 * time.Hour, NextAt: at, By: "application",
+			Probe: browser.KeepAliveProbe{URL: "https://example.com/account", SignedIn: "#a", SignedOut: "form"}}); err != nil {
+			t.Fatalf("SetKeepAlive: %v", err)
+		}
+	}
+
+	if err := f.a.RecordUpgradeClaim(t.Context(), wsHost, f.epoch, `{"state":"none"}`); err != nil {
+		t.Fatalf("RecordUpgradeClaim: %v", err)
+	}
+
+	if _, err := f.a.Escrow(t.Context(), "small", 1); err != nil {
+		t.Fatalf("Escrow: %v", err)
+	}
+
+	// THE EARLIER KEEP-ALIVE PAUSED, THE NODE REGISTERED AGAIN.
+	if err := f.a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(t.Context(), `UPDATE browser_keepalive_schedules SET paused_reason = 'signed_out'
+			 WHERE next_at = $1`, ts(soon)); err != nil {
+			return err
+		}
+
+		_, err := tx.ExecContext(t.Context(), `UPDATE nodes SET epoch = epoch + 1 WHERE name = $1`, wsHost)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := f.a.IdleLedger(t.Context())
+	if err != nil {
+		t.Fatalf("IdleLedger: %v", err)
+	}
+
+	if !l.NextKeepAlive.Equal(later) {
+		t.Errorf("with the earlier keep-alive paused the next reads %v, want the later %v", l.NextKeepAlive, later)
+	}
+
+	if l.OpenLeases != 1 || l.OpenComputes != 0 {
+		t.Errorf("one runner lease reads %d leases and %d computes, want 1 and 0", l.OpenLeases, l.OpenComputes)
+	}
+
+	if len(l.Nodes) != 1 || l.Nodes[0].Current || l.Nodes[0].Epoch != f.epoch+1 {
+		t.Errorf("after a re-registration the node reads %+v, want its earlier claim not current", l.Nodes)
+	}
+
+	// AN OPERATOR'S BARRIER AND CORDON.
+	if err := f.a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `INSERT INTO compute_barrier (id, barrier_id, admission_generation,
+			requested_at, requested_by) VALUES (1, 'b1', 0, '', 'operator')`)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.a.CordonNode(t.Context(), wsHost, "operator"); err != nil {
+		t.Fatalf("CordonNode: %v", err)
+	}
+
+	if l, err := f.a.IdleLedger(t.Context()); err != nil || !l.BarrierOpen || l.Cordoned != 1 {
+		t.Errorf("a barrier and a cordon read %+v, %v; want both", l, err)
+	}
+}
+
+// A DUE TIME WRITTEN EMPTY IS UNREADABLE, never none: it sorts first, and would hide every real
+// one behind it.
+func TestADueTimeWrittenEmptyIsUnreadable(t *testing.T) {
+	t.Parallel()
+
+	f := newKeepAliveFixture(t)
+	c := f.readyContext(t, "user-1")
+	f.set(t, c)
+
+	if err := f.a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE browser_keepalive_schedules SET next_at = ''`)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.a.IdleLedger(t.Context()); !errors.Is(err, ErrIdleUnreadable) {
+		t.Errorf("a keep-alive due at an empty time: %v, want %v", err, ErrIdleUnreadable)
 	}
 }

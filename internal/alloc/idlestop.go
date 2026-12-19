@@ -8,18 +8,23 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/state"
-	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // IdleLedger is what a browser deployment's idle stop reads of the ledger (#2256), in one read
 // transaction, so its parts are of one moment.
 type IdleLedger struct {
-	// OpenSessions, OpenComputes and Building count what is under way: browser sessions not
+	// OpenSessions, OpenComputes and OpenLeases count what is under way: browser sessions not
 	// ended, workspace computes not proved gone (any kind, a browser golden's build among
-	// them), and goldens building or publishing.
-	OpenSessions, OpenComputes, Building int
-	// RolloutOpen says a rollout is open.
-	RolloutOpen bool
+	// them), and runner leases not ended, which a deployment that once ran jobs may still hold.
+	OpenSessions, OpenComputes, OpenLeases int
+	// Unsettled counts the goldens the reconciler still owes something: building, publishing,
+	// retired or being removed.
+	Unsettled int
+	// RolloutOpen says a rollout is open; BarrierOpen that an operator's drain asked the
+	// fleet's compute barrier; Cordoned counts the hosts not decommissioned an operator holds
+	// out of placement.
+	RolloutOpen, BarrierOpen bool
+	Cordoned                 int
 	// NextKeepAlive and NextWebhook are the earliest keep-alive slot not paused and the
 	// earliest attempt of a webhook delivery still owed, zero for none.
 	NextKeepAlive, NextWebhook time.Time
@@ -29,14 +34,21 @@ type IdleLedger struct {
 
 // IdleNode is one host as the idle stop reads it.
 type IdleNode struct {
-	Name string
-	Live bool
+	Name     string
+	Provider string
+	Live     bool
+	// Epoch is the host's present registration.
+	Epoch int64
 	// Claim is the upgrade claim the host's node last reported, as encoded, and Current says
 	// it was reported under the host's present registration; a claim from an earlier one is
 	// not the host's now.
 	Claim   string
 	Current bool
 }
+
+// ErrIdleUnreadable is a time the ledger holds that is no time: a due slot or delivery written
+// empty, which sorts before every real one and would hide it.
+var ErrIdleUnreadable = errors.New("alloc: a due time the ledger holds is not one")
 
 // IdleLedger reads what the idle stop decides from.
 func (a *Allocator) IdleLedger(ctx context.Context) (IdleLedger, error) {
@@ -56,19 +68,20 @@ func (a *Allocator) IdleLedger(ctx context.Context) (IdleLedger, error) {
 			return fmt.Errorf("alloc: list open workspace computes: %w", err)
 		}
 
+		// LEASES AND COMPUTES TOGETHER, as the deployment's committed usage counts them, so a
+		// runner left from an earlier configuration that ran jobs is counted as held.
+		usage, err := q.TotalUsage(ctx)
+		if err != nil {
+			return fmt.Errorf("alloc: read the deployment's usage: %w", err)
+		}
+
 		goldens, err := q.ListUnsettledGoldens(ctx)
 		if err != nil {
 			return fmt.Errorf("alloc: list unsettled goldens: %w", err)
 		}
 
-		out.OpenSessions, out.OpenComputes = len(sessions), len(computes)
-
-		for idx := range goldens {
-			switch workspace.GoldenState(goldens[idx].State) {
-			case workspace.GoldenBuilding, workspace.GoldenPublishing:
-				out.Building++
-			}
-		}
+		out.OpenSessions, out.OpenComputes, out.Unsettled = len(sessions), len(computes), len(goldens)
+		out.OpenLeases = int(usage.Leases) - len(computes)
 
 		switch _, err := q.ReadRolloutInState(ctx, "open"); {
 		case err == nil:
@@ -77,33 +90,66 @@ func (a *Allocator) IdleLedger(ctx context.Context) (IdleLedger, error) {
 			return fmt.Errorf("alloc: read the open rollout: %w", err)
 		}
 
-		if out.NextKeepAlive, err = earliestAt(ctx, q.ReadEarliestBrowserKeepAlive); err != nil {
+		switch _, err := q.ReadComputeBarrier(ctx); {
+		case err == nil:
+			out.BarrierOpen = true
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("alloc: read the compute barrier: %w", err)
+		}
+
+		keepAlive, err := q.ReadEarliestBrowserKeepAlive(ctx)
+		if err != nil {
 			return fmt.Errorf("alloc: read the earliest keep-alive: %w", err)
 		}
 
-		if out.NextWebhook, err = earliestAt(ctx, q.ReadEarliestOwedWebhookDelivery); err != nil {
+		if out.NextKeepAlive, err = earliestAt(keepAlive.Slots, keepAlive.NextAt); err != nil {
+			return fmt.Errorf("the earliest keep-alive: %w", err)
+		}
+
+		webhook, err := q.ReadEarliestOwedWebhookDelivery(ctx)
+		if err != nil {
 			return fmt.Errorf("alloc: read the earliest webhook delivery: %w", err)
 		}
 
-		nodes, err := q.ListNodeWireVersions(ctx)
+		if out.NextWebhook, err = earliestAt(webhook.Deliveries, webhook.NextAt); err != nil {
+			return fmt.Errorf("the earliest webhook delivery: %w", err)
+		}
+
+		cordoned, err := q.ListCordonedNodes(ctx)
+		if err != nil {
+			return fmt.Errorf("alloc: list cordoned nodes: %w", err)
+		}
+
+		nodes, err := q.ListNodeGuestContracts(ctx)
 		if err != nil {
 			return fmt.Errorf("alloc: list nodes: %w", err)
 		}
 
+		decommissioned := map[string]bool{}
+
 		for idx := range nodes {
-			if nodes[idx].DecommissionedAt != "" {
+			n := nodes[idx]
+			if n.DecommissionedAt != "" {
+				decommissioned[n.Name] = true
+
 				continue
 			}
 
-			claim, err := q.ReadNodeUpgradeClaim(ctx, nodes[idx].Name)
+			claim, err := q.ReadNodeUpgradeClaim(ctx, n.Name)
 			if err != nil {
-				return fmt.Errorf("alloc: read node %s's upgrade claim: %w", nodes[idx].Name, err)
+				return fmt.Errorf("alloc: read node %s's upgrade claim: %w", n.Name, err)
 			}
 
 			out.Nodes = append(out.Nodes, IdleNode{
-				Name: nodes[idx].Name, Live: nodes[idx].Live == 1, Claim: claim.UpgradeClaim,
-				Current: claim.UpgradeClaimEpoch == claim.Epoch,
+				Name: n.Name, Provider: n.Provider, Live: n.Live == 1, Epoch: claim.Epoch,
+				Claim: claim.UpgradeClaim, Current: claim.UpgradeClaimEpoch == claim.Epoch,
 			})
+		}
+
+		for idx := range cordoned {
+			if !decommissioned[cordoned[idx].Name] {
+				out.Cordoned++
+			}
 		}
 
 		return nil
@@ -112,16 +158,16 @@ func (a *Allocator) IdleLedger(ctx context.Context) (IdleLedger, error) {
 	return out, err
 }
 
-// earliestAt reads one earliest time, ” being none.
-func earliestAt(ctx context.Context, read func(context.Context) (string, error)) (time.Time, error) {
-	raw, err := read(ctx)
-	if err != nil || raw == "" {
-		return time.Time{}, err
+// earliestAt reads one earliest time of count rows: none for none, and one that is not a time
+// an error, never none.
+func earliestAt(count int64, raw string) (time.Time, error) {
+	if count == 0 {
+		return time.Time{}, nil
 	}
 
 	at, err := time.Parse(timestampFormat, raw)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("a time the ledger holds is not one: %w", err)
+		return time.Time{}, fmt.Errorf("%w: %d rows, the earliest %q", ErrIdleUnreadable, count, raw)
 	}
 
 	return at, nil

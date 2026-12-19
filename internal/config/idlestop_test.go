@@ -7,12 +7,20 @@ import (
 )
 
 // idleStopConfig is a browser deployment that runs no job, serves applications' keys alone,
-// and stops its host after the window idle names.
+// runs its sessions on a lambda-microvm node in the same file, and stops its host after the
+// window idle names.
 func idleStopConfig(t *testing.T, idle string) string {
 	t.Helper()
 
-	return noGitHubConfig(t, keysOnlyEdge+"  browsers:\n    golden_images: [chrome@verified]\n"+
+	body := noGitHubConfig(t, keysOnlyEdge+"  browsers:\n    golden_images: [chrome@verified]\n"+
 		"  idle_stop:\n    after: "+idle+"\n")
+
+	swapped := strings.Replace(body, firecrackerNode, lambdaMicroVMNode, 1)
+	if swapped == body {
+		t.Fatal("the fixture's node block has changed, so no lambda-microvm node was put in it")
+	}
+
+	return swapped
 }
 
 // AN IDLE STOP IS TAKEN FOR A BROWSER DEPLOYMENT ON ONE HOST, with its window read whole.
@@ -63,6 +71,9 @@ func TestAnIdleStopIsRefusedWhereItsHostIsNotAlone(t *testing.T) {
 		"no browsers": {strings.Replace(base, "  browsers:\n    golden_images: [chrome@verified]\n", "", 1),
 			"runs no browser sessions"},
 		"no edge": {strings.Replace(base, keysOnlyEdge, "", 1), "serves no edge"},
+		"a tls router": {strings.Replace(base, "  jobs: false\n", "  jobs: false\n  tls_router:\n"+
+			"    node_addr: billet.example.com:443\n    enroll_addr: enroll.example.com:443\n", 1), "tls_router"},
+		"a firecracker node": {strings.Replace(base, lambdaMicroVMNode, firecrackerNode, 1), "no lambda-microvm node"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
