@@ -2,12 +2,14 @@ package browserctl
 
 import (
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // recordingHarness is a harness whose application's window is open for an hour, its node answering
@@ -140,9 +142,30 @@ func TestAHostsReadThatFailsNeverHoldsTheRelease(t *testing.T) {
 	}
 }
 
+// sessionPhase is s's compute's phase.
+func sessionPhase(t *testing.T, h *harness, id string) workspace.Phase {
+	t.Helper()
+
+	cmp, err := h.a.WorkspaceCompute(t.Context(), h.session(t, id).ComputeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return cmp.Phase
+}
+
+// setOffline takes h's node away, or brings it back.
+func setOffline(h *harness, away bool) {
+	h.wire.mu.Lock()
+	defer h.wire.mu.Unlock()
+
+	h.wire.offline = away
+}
+
 // A READ WHOSE NODE IS AWAY STAYS OWED (#2316): a session released while its node restarts is not
-// asked, nor settled unread, and is read once its node is back; past hostsAwaitNode from its release
-// with its node still away, it is settled unread.
+// asked, nor settled unread, its compute left running, and is read once its node is back; past
+// hostsAwaitNode from its release's request (never its start's) with its node still away, it is
+// settled unread and the release goes on.
 func TestAReadWhoseNodeIsAwayStaysOwed(t *testing.T) {
 	t.Parallel()
 
@@ -160,17 +183,14 @@ func TestAReadWhoseNodeIsAwayStaysOwed(t *testing.T) {
 	}
 
 	h.pass(t)
-
-	h.wire.mu.Lock()
-	h.wire.offline = true
-	h.wire.mu.Unlock()
+	setOffline(h, true)
 
 	if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 
-	_ = h.passed(t) //nolint:errcheck // the node away fails the release's other steps, which is not the test's
-	_ = h.passed(t) //nolint:errcheck // as above
+	h.pass(t)
+	h.pass(t)
 
 	if rec, ok, err := h.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || !ok || rec.State != alloc.HostsToRead {
 		t.Fatalf("the record while its node is away is %+v, %t, %v; want still to read", rec, ok, err)
@@ -180,10 +200,11 @@ func TestAReadWhoseNodeIsAwayStaysOwed(t *testing.T) {
 		t.Fatalf("a node away was asked the hosts %d times", n)
 	}
 
-	h.wire.mu.Lock()
-	h.wire.offline = false
-	h.wire.mu.Unlock()
+	if phase := sessionPhase(t, h, s.ID); phase != workspace.PhaseRunning {
+		t.Fatalf("the compute while its read is owed is %s, want running", phase)
+	}
 
+	setOffline(h, false)
 	h.pass(t)
 	h.pass(t)
 
@@ -191,7 +212,7 @@ func TestAReadWhoseNodeIsAwayStaysOwed(t *testing.T) {
 		t.Errorf("the record once its node is back is %+v, %t, %v; want recorded", rec, ok, err)
 	}
 
-	// STILL AWAY PAST ITS BOUND: settled unread.
+	// STILL AWAY PAST ITS BOUND, counted from the release: a session that ran a while first.
 	away := recordingHarness(t, answer)
 
 	gone, err := away.c.Start(t.Context(), StartRequest{ApplicationID: away.app.ID})
@@ -200,24 +221,125 @@ func TestAReadWhoseNodeIsAwayStaysOwed(t *testing.T) {
 	}
 
 	away.pass(t)
-
-	away.wire.mu.Lock()
-	away.wire.offline = true
-	away.wire.mu.Unlock()
+	away.advance(hostsAwaitNode)
+	setOffline(away, true)
 
 	if err := away.c.Release(t.Context(), gone.ID, browser.ReleaseExplicit, "application"); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 
-	_ = away.passed(t) //nolint:errcheck // the node away fails the release's other steps
+	away.pass(t)
+	away.advance(hostsAwaitNode - time.Second)
+	away.pass(t)
 
-	away.advance(hostsAwaitNode + time.Second)
+	if rec, ok, err := away.a.SessionHostRecordOf(t.Context(), gone.ID); err != nil || !ok || rec.State != alloc.HostsToRead {
+		t.Fatalf("the record a second short of its bound is %+v, %t, %v; want still to read", rec, ok, err)
+	}
 
-	_ = away.passed(t) //nolint:errcheck // as above
+	if phase := sessionPhase(t, away, gone.ID); phase != workspace.PhaseRunning {
+		t.Fatalf("the compute a second short of its bound is %s, want running", phase)
+	}
+
+	away.advance(2 * time.Second)
+	away.pass(t)
 
 	if rec, ok, err := away.a.SessionHostRecordOf(t.Context(), gone.ID); err != nil || !ok ||
 		rec.State != alloc.HostsNotRecord || rec.Reason != alloc.HostsUnread {
 		t.Errorf("the record with its node away past its bound is %+v, %t, %v; want unrecorded, unread", rec, ok, err)
+	}
+
+	if phase := sessionPhase(t, away, gone.ID); phase != workspace.PhaseStopping {
+		t.Errorf("the compute past its bound is %s, want stopping: the release goes on", phase)
+	}
+}
+
+// A READ ITS NODE WAS NEVER HANDED IS GIVEN BACK (#2316): a node that withdrew between the target
+// check and the dispatch answers, by the plane, that it never took the command; the read is owed
+// again, not spent, and asked once the node takes it.
+func TestAReadItsNodeWasNeverHandedIsGivenBack(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+
+	handed := false
+	h := recordingHarness(t, func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if !handed {
+			handed = true
+
+			return nodeapi.CommandResult{Error: "no node process took the command",
+				Workspace: &nodeapi.WorkspaceResult{NotAttempted: true}}
+		}
+
+		return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Hosts: &nodeapi.BrowserHosts{
+			Hosts: []nodeapi.BrowserHost{{Host: "www.example.com", Requests: 1, Answered: true}}}}}
+	})
+
+	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	h.pass(t)
+
+	if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	h.pass(t)
+
+	if rec, ok, err := h.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || !ok || rec.State != alloc.HostsToRead {
+		t.Fatalf("the record after a read its node never took is %+v, %t, %v; want to read again", rec, ok, err)
+	}
+
+	h.pass(t)
+	h.pass(t)
+
+	if rec, ok, err := h.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || !ok || rec.State != alloc.HostsRecorded {
+		t.Errorf("the record once its node took the read is %+v, %t, %v; want recorded", rec, ok, err)
+	}
+}
+
+// A PERSISTING SESSION'S SAVE IS STILL STEPPED WHILE ITS READ IS OWED (#2316): the release holds back
+// only its stop, so its save's own bound (save_timeout) is still judged and a save past it lets its
+// context's writer go as before. The harness hides the node as a target and still delivers its
+// commands, so the save is seen asked; against a real plane a node away is asked nothing, and the
+// save settles by its bound.
+func TestAPersistingSessionsSaveIsSteppedWhileItsReadIsOwed(t *testing.T) {
+	t.Parallel()
+
+	h := newContextHarness(t)
+
+	if err := h.a.SetHostRecording(t.Context(), h.app.ID, h.clock().Add(time.Hour), "operator ops"); err != nil {
+		t.Fatalf("SetHostRecording: %v", err)
+	}
+
+	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID, Persist: true})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	h.pass(t)
+	setOffline(h.harness, true)
+
+	if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	h.pass(t)
+
+	if n := h.wire.count(nodeapi.CommandBrowserSave); n == 0 {
+		t.Errorf("a persisting session's save was not stepped while its read was owed: %v", kindsAsked(h.harness))
+	}
+
+	if rec, ok, err := h.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || !ok || rec.State != alloc.HostsToRead {
+		t.Errorf("the record while its node is away is %+v, %t, %v; want still to read", rec, ok, err)
+	}
+
+	if phase := sessionPhase(t, h.harness, s.ID); phase != workspace.PhaseRunning {
+		t.Errorf("the compute while its read is owed is %s, want running", phase)
 	}
 }
 

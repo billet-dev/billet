@@ -96,13 +96,7 @@ func (c *Controller) readHosts(ctx context.Context, s browser.Session, cmp works
 	// moment. The read stays owed while the release waits for the node anyway, its stop needing it
 	// too, and only past hostsAwaitNode from the release's request is it settled unread.
 	if _, present := c.wire.WorkspaceTargetOf(cmp.Node); !present {
-		if c.now().Sub(s.RequestedAt) < hostsAwaitNode {
-			return true
-		}
-
-		c.settleHosts(ctx, s, alloc.SessionHostsRead{Unrecorded: alloc.HostsUnread})
-
-		return false
+		return c.awaitNode(ctx, s)
 	}
 
 	if marked, err := c.alloc.AskSessionHosts(ctx, s.ID); err != nil || !marked {
@@ -116,6 +110,19 @@ func (c *Controller) readHosts(ctx context.Context, s browser.Session, cmp works
 		nodeapi.WorkspaceCommand{Compute: cmp.ID, Provider: cmp.Provider,
 			Browser: &nodeapi.BrowserStart{Session: s.ID, Launch: s.Launch}},
 		nodeplane.WorkspaceDispatch{Provider: cmp.Provider, MinWire: nodeapi.VersionBrowserRecordHosts})
+
+	// A READ ITS NODE WAS PROVED NEVER HANDED (it withdrew between the check above and the
+	// dispatch) is given back, owed as one whose node is away, never spent on nothing.
+	if err == nil && !res.OK && res.Workspace != nil && res.Workspace.NotAttempted {
+		if uerr := c.alloc.UnaskSessionHosts(ctx, s.ID); uerr != nil {
+			c.log.Warn("a browser session's host read its node never took could not be given back",
+				"session", s.ID, "error", uerr)
+
+			return false
+		}
+
+		return c.awaitNode(ctx, s)
+	}
 
 	var h *nodeapi.BrowserHosts
 	if err == nil && res.OK && res.Workspace != nil {
@@ -137,6 +144,18 @@ func (c *Controller) readHosts(ctx context.Context, s browser.Session, cmp works
 	}
 
 	c.settleHosts(ctx, s, read)
+
+	return false
+}
+
+// awaitNode answers whether s's read stays owed for its node, away: true within hostsAwaitNode of its
+// release's request, and past it the read is settled unread and the release goes on.
+func (c *Controller) awaitNode(ctx context.Context, s browser.Session) bool {
+	if c.now().Sub(s.RequestedAt) < hostsAwaitNode {
+		return true
+	}
+
+	c.settleHosts(ctx, s, alloc.SessionHostsRead{Unrecorded: alloc.HostsUnread})
 
 	return false
 }
