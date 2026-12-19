@@ -5135,7 +5135,8 @@
               "node_too_old",
               "golden_stale",
               "mode_unsaved",
-              "schedule_unreadable"
+              "schedule_unreadable",
+              "storage_cap"
             ],
             "type": "string"
           },

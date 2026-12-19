@@ -2651,7 +2651,7 @@ export interface components {
             /** @enum {string} */
             publish_detail?: "base_branch" | "branch_differs" | "no_commits" | "rejected" | "remote_refused" | "layout" | "auth" | "golden_too_old" | "node_too_old" | "no_write_access" | "not_the_runs" | "commits_unlisted";
             /** @enum {string} */
-            reason?: "overlap" | "quota_concurrent_runs" | "quota_runs_per_day" | "no_home" | "suspended_held" | "no_write_access" | "github_unanswered" | "no_capacity" | "no_golden" | "workspace_cap" | "start_window_passed" | "start_timeout" | "workspace_failed" | "agent_not_started" | "agent_exited" | "schedule_deleted" | "schedule_paused" | "golden_network" | "golden_too_old" | "node_too_old" | "golden_stale" | "mode_unsaved" | "schedule_unreadable";
+            reason?: "overlap" | "quota_concurrent_runs" | "quota_runs_per_day" | "no_home" | "suspended_held" | "no_write_access" | "github_unanswered" | "no_capacity" | "no_golden" | "workspace_cap" | "start_window_passed" | "start_timeout" | "workspace_failed" | "agent_not_started" | "agent_exited" | "schedule_deleted" | "schedule_paused" | "golden_network" | "golden_too_old" | "node_too_old" | "golden_stale" | "mode_unsaved" | "schedule_unreadable" | "storage_cap";
             /**
              * @description Removal is what became of its workspace's removal (requested, removed, refused, unread or kept, #1429), RemovalDetail why one was refused or could not be read, and RemoveAfter when a kept one is due.
              * @enum {string}

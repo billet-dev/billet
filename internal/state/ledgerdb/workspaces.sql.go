@@ -1023,6 +1023,37 @@ func (q *Queries) ListStoreHosts(ctx context.Context, storeID string) ([]ListSto
 	return items, nil
 }
 
+const listUnsizedWorkspaceNodes = `-- name: ListUnsizedWorkspaceNodes :many
+SELECT name FROM nodes
+ WHERE live = 1 AND runs_workspaces = 1 AND workspace_volume_bytes = 0
+ ORDER BY name
+`
+
+// The live nodes that run workspaces and said no size they create a checkout at (#516): under a
+// storage limit, every workspace placed on one is refused, which `billet check` names.
+func (q *Queries) ListUnsizedWorkspaceNodes(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listUnsizedWorkspaceNodes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkspaceComputeStores = `-- name: ListWorkspaceComputeStores :many
 SELECT DISTINCT store_id FROM workspace_computes
  WHERE workspace_id = $1 AND store_id <> ''
@@ -1590,6 +1621,58 @@ func (q *Queries) ListWorkspacesOfOwner(ctx context.Context, arg ListWorkspacesO
 	return items, nil
 }
 
+const listWorkspacesOfUnknownCharge = `-- name: ListWorkspacesOfUnknownCharge :many
+SELECT id, name, owner, state
+  FROM workspaces
+ WHERE state NOT IN ('destroyed', 'failed') AND volume_bytes = 0 AND reserved_volume_bytes = 0
+   AND (CAST($1 AS BIGINT) = 0 OR owner_id = $2)
+ ORDER BY created_at, id
+ LIMIT CAST($3 AS BIGINT)
+`
+
+type ListWorkspacesOfUnknownChargeParams struct {
+	ByOwner int64
+	OwnerID int64
+	MaxRows int64
+}
+
+type ListWorkspacesOfUnknownChargeRow struct {
+	ID    string
+	Name  string
+	Owner string
+	State string
+}
+
+// The open workspaces whose checkout is charged a size the ledger cannot tell (#516), oldest first,
+// bounded: what a refusal and `billet check` name, so an operator knows which to resume.
+func (q *Queries) ListWorkspacesOfUnknownCharge(ctx context.Context, arg ListWorkspacesOfUnknownChargeParams) ([]ListWorkspacesOfUnknownChargeRow, error) {
+	rows, err := q.db.QueryContext(ctx, listWorkspacesOfUnknownCharge, arg.ByOwner, arg.OwnerID, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWorkspacesOfUnknownChargeRow
+	for rows.Next() {
+		var i ListWorkspacesOfUnknownChargeRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Owner,
+			&i.State,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markWorkspaceIdleWarned = `-- name: MarkWorkspaceIdleWarned :execrows
 UPDATE workspaces SET idle_warned_at = $1
  WHERE id = $2 AND idle_warned_at = '' AND state = 'running'
@@ -1948,6 +2031,24 @@ func (q *Queries) ReadWorkspaceView(ctx context.Context, id string) (WorkspaceVi
 		&i.ReleasedAt,
 	)
 	return i, err
+}
+
+const recheckWorkspaceReservation = `-- name: RecheckWorkspaceReservation :exec
+UPDATE workspaces SET reserved_volume_bytes = $1
+ WHERE id = $2 AND state = 'creating' AND volume_bytes = 0
+`
+
+type RecheckWorkspaceReservationParams struct {
+	ReservedVolumeBytes int64
+	ID                  string
+}
+
+// What is reserved for a creating workspace's checkout, not yet read, held to the node its start is
+// handed to (#516, alloc.recheckReservationTx), in the transaction that hands it over. Never over a
+// size read, which a reservation never overwrites.
+func (q *Queries) RecheckWorkspaceReservation(ctx context.Context, arg RecheckWorkspaceReservationParams) error {
+	_, err := q.db.ExecContext(ctx, recheckWorkspaceReservation, arg.ReservedVolumeBytes, arg.ID)
+	return err
 }
 
 const recordNodeWorkspaceCapability = `-- name: RecordNodeWorkspaceCapability :exec
@@ -2654,6 +2755,38 @@ func (q *Queries) SetWorkspaceViewState(ctx context.Context, arg SetWorkspaceVie
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const sumWorkspaceCharges = `-- name: SumWorkspaceCharges :one
+SELECT CAST(COALESCE(SUM(CASE WHEN volume_bytes > 0 THEN volume_bytes ELSE reserved_volume_bytes END), 0)
+            AS BIGINT) AS charged,
+       CAST(COALESCE(SUM(CASE WHEN volume_bytes = 0 AND reserved_volume_bytes = 0 THEN 1 ELSE 0 END), 0)
+            AS BIGINT) AS unknown
+  FROM workspaces
+ WHERE state NOT IN ('destroyed', 'failed')
+   AND (CAST($1 AS BIGINT) = 0 OR owner_id = $2)
+`
+
+type SumWorkspaceChargesParams struct {
+	ByOwner int64
+	OwnerID int64
+}
+
+type SumWorkspaceChargesRow struct {
+	Charged int64
+	Unknown int64
+}
+
+// What every open workspace's checkout is charged together, or one owner's where by_owner is 1
+// (#516): its size as its device was read where one was read, else what was reserved for it; and how
+// many are charged a size the ledger cannot tell, neither read nor reserved, which no sum may read as
+// none. Open is every workspace not destroyed, whose storage is discarded on proof, nor failed,
+// which never dispatched a VMM that could have made a checkout.
+func (q *Queries) SumWorkspaceCharges(ctx context.Context, arg SumWorkspaceChargesParams) (SumWorkspaceChargesRow, error) {
+	row := q.db.QueryRowContext(ctx, sumWorkspaceCharges, arg.ByOwner, arg.OwnerID)
+	var i SumWorkspaceChargesRow
+	err := row.Scan(&i.Charged, &i.Unknown)
+	return i, err
 }
 
 const switchWorkspaceConversation = `-- name: SwitchWorkspaceConversation :execrows

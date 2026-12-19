@@ -210,10 +210,12 @@ func TestReadyWaitsForRecoveryAndADrainStillAnswers(t *testing.T) {
 				t.Errorf("Ready ran %d times, want once", got)
 			}
 			// RECOVERED ONLY ON A RECOVERY THAT SUCCEEDED, which a drain over a recovery that
-			// kept failing never saw, though it answered Ready (#1081).
+			// kept failing never saw, though it answered Ready (#1081). One that succeeded after
+			// failing is told twice (#1172): under the registration it drained on, and under the
+			// one that puts it back into placement, whose recovery runs as every one does.
 			wantRecovered := int32(0)
 			if tc.recover {
-				wantRecovered = 1
+				wantRecovered = 2
 			}
 			if got := recovered.Load(); got != wantRecovered {
 				t.Errorf("Recovered ran %d times, want %d", got, wantRecovered)
@@ -223,8 +225,8 @@ func TestReadyWaitsForRecoveryAndADrainStillAnswers(t *testing.T) {
 }
 
 // WHAT A RECOVERY ESTABLISHED IS KEPT BEFORE ANY WORK IS TAKEN (#1081): a Recovered
-// that fails is a recovery not finished, so the node is not Ready and registers and
-// recovers again until it is kept.
+// that fails is a recovery not finished, so the node is not Ready, and it drains on the
+// registration it has and recovers again until it is kept (#1172).
 func TestARecoveryWhoseRecordCannotBeKeptTakesNoWork(t *testing.T) {
 	t.Parallel()
 
@@ -278,8 +280,11 @@ func TestARecoveryWhoseRecordCannotBeKeptTakesNoWork(t *testing.T) {
 	failing.Store(false)
 	waitFor(t, func() bool { return ready.Load() == 1 })
 
-	if got := kept.Load(); got != 1 {
-		t.Fatalf("Recovered kept %d times before Ready, want once", got)
+	// TWICE (#1172): once under the registration it drained on while what it established could
+	// not be kept, and once under the registration that puts it back into placement, whose
+	// recovery runs as every registration's does.
+	if got := kept.Load(); got != 2 {
+		t.Fatalf("Recovered kept %d times before Ready, want twice", got)
 	}
 
 	cancel()

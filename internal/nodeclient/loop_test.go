@@ -1024,8 +1024,8 @@ func TestANodeThatCannotRecoverTakesNoWork(t *testing.T) {
 	runLoop(t, c, compute)
 	waitFor(t, func() bool { return len(p.Nodes()) == 1 })
 
-	// It registered, but it must never poll — so a command sits undelivered and
-	// the caller is told nothing started.
+	// It registered, and it drains on that registration (#1172): a launch is refused as
+	// draining, and the caller is told nothing started.
 	lease := &alloc.Lease{
 		ID:        "l1",
 		Tier:      "billet-2vcpu",
@@ -1040,8 +1040,8 @@ func TestANodeThatCannotRecoverTakesNoWork(t *testing.T) {
 	defer cancel()
 
 	err := p.NewRunner().Launch(ctx, lease, dispatch.Job{RequestID: 7})
-	if err == nil {
-		t.Fatal("a node that cannot reconcile accepted work")
+	if err == nil || !strings.Contains(err.Error(), "this node is draining and will not start new work") {
+		t.Fatalf("a node that cannot reconcile answered a launch with %v, want its draining refusal", err)
 	}
 
 	if errors.Is(err, dispatch.ErrCustody) {

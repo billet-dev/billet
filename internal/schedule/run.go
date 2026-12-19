@@ -66,12 +66,16 @@ const (
 	ReasonNoHome         Reason = "no_home"
 	// ReasonSuspendedHeld is a run its schedule's cap of suspended workspaces refused (#1429): its
 	// runs hold that many suspended, which its owner resumes or removes.
-	ReasonSuspendedHeld     Reason = "suspended_held"
-	ReasonNoWriteAccess     Reason = "no_write_access"
-	ReasonGitHubUnanswered  Reason = "github_unanswered"
-	ReasonNoCapacity        Reason = "no_capacity"
-	ReasonNoGolden          Reason = "no_golden"
-	ReasonWorkspaceCap      Reason = "workspace_cap"
+	ReasonSuspendedHeld    Reason = "suspended_held"
+	ReasonNoWriteAccess    Reason = "no_write_access"
+	ReasonGitHubUnanswered Reason = "github_unanswered"
+	ReasonNoCapacity       Reason = "no_capacity"
+	ReasonNoGolden         Reason = "no_golden"
+	ReasonWorkspaceCap     Reason = "workspace_cap"
+	// ReasonStorageCap is a run refused because its workspace would pass a storage limit
+	// (server.workspaces.max_storage or max_storage_per_owner, #516), or because a charge the limit
+	// sums could not be told.
+	ReasonStorageCap        Reason = "storage_cap"
 	ReasonStartWindowPassed Reason = "start_window_passed"
 	ReasonStartTimeout      Reason = "start_timeout"
 	ReasonWorkspaceFailed   Reason = "workspace_failed"
@@ -239,7 +243,7 @@ var closed = struct {
 		ReasonGitHubUnanswered, ReasonNoCapacity, ReasonNoGolden, ReasonWorkspaceCap, ReasonStartWindowPassed,
 		ReasonStartTimeout, ReasonWorkspaceFailed, ReasonAgentNotStarted, ReasonAgentExited, ReasonScheduleDeleted,
 		ReasonSchedulePaused, ReasonGoldenNetwork, ReasonGoldenTooOld, ReasonNodeTooOld, ReasonModeUnsaved,
-		ReasonGoldenStale, ReasonScheduleUnreadable, ReasonSuspendedHeld},
+		ReasonGoldenStale, ReasonScheduleUnreadable, ReasonSuspendedHeld, ReasonStorageCap},
 	policies: []EndPolicy{EndDestroy, EndKeepHours, EndKeep},
 	modes:    []PermissionMode{PermissionDefault, PermissionAcceptEdits, PermissionAuto, PermissionBypass},
 	agents:   []Agent{AgentClaudeCode},

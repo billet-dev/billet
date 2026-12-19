@@ -391,6 +391,9 @@ type ReadOps interface {
 	GetGoldenBuildOutput(ctx context.Context, goldenID string) ([]ledgerdb.GetGoldenBuildOutputRow, error)
 	ReadNodeDecommissionedAt(ctx context.Context, name string) (string, error)
 	ReadNodeWorkspaceVolumeBytes(ctx context.Context, name string) (int64, error)
+	SumWorkspaceCharges(ctx context.Context, arg ledgerdb.SumWorkspaceChargesParams) (ledgerdb.SumWorkspaceChargesRow, error)
+	ListWorkspacesOfUnknownCharge(ctx context.Context, arg ledgerdb.ListWorkspacesOfUnknownChargeParams) ([]ledgerdb.ListWorkspacesOfUnknownChargeRow, error)
+	ListUnsizedWorkspaceNodes(ctx context.Context) ([]string, error)
 	ReadWorkspace(ctx context.Context, id string) (ledgerdb.Workspace, error)
 	ReadWorkspaceCompute(ctx context.Context, id string) (ledgerdb.WorkspaceCompute, error)
 	ReadWorkspaceGeneration(ctx context.Context, id string) (ledgerdb.WorkspaceGeneration, error)
@@ -896,6 +899,7 @@ type WriteOps interface {
 	SetWorkspaceGenerationEndedHolders(ctx context.Context, arg ledgerdb.SetWorkspaceGenerationEndedHoldersParams) (int64, error)
 	SetWorkspaceClone(ctx context.Context, arg ledgerdb.SetWorkspaceCloneParams) (int64, error)
 	RecordWorkspaceVolumeBytes(ctx context.Context, arg ledgerdb.RecordWorkspaceVolumeBytesParams) (int64, error)
+	RecheckWorkspaceReservation(ctx context.Context, arg ledgerdb.RecheckWorkspaceReservationParams) error
 	SetWorkspaceCheckoutBranch(ctx context.Context, arg ledgerdb.SetWorkspaceCheckoutBranchParams) (int64, error)
 	SetWorkspaceHomeUnsettled(ctx context.Context, arg ledgerdb.SetWorkspaceHomeUnsettledParams) (int64, error)
 	SetWorkspaceConversationHome(ctx context.Context, arg ledgerdb.SetWorkspaceConversationHomeParams) (int64, error)

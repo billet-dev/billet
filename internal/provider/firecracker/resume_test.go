@@ -934,15 +934,23 @@ func TestAWokenResumesCleanupIsFinishedByItsNextSuspension(t *testing.T) {
 
 	before := len(r.disk.calledSuspensions())
 
-	if _, _, err := r.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
+	// ITS VMM IS TORN DOWN: a jail left recording both the resume and the suspension after it is one
+	// releaseRoot keeps, so its teardown would be asked for ever.
+	_, teardown, err := r.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theResumed, Generation: "bb22cc33dd44ee55ff6600778899aa11", Sealer: hexSealer{},
-	}); err != nil {
-		t.Fatalf("the next suspension of a woken resume whose cleanup failed = %v", err)
+	})
+	if err != nil || teardown != provider.TeardownStopped {
+		t.Fatalf("the next suspension of a woken resume whose cleanup failed = %v, %v; want its VMM torn down",
+			teardown, err)
 	}
 
 	if calls := r.disk.calledSuspensions()[before:]; len(calls) == 0 ||
 		calls[0] != "unresume "+theResumed+" "+testDeployment+" "+theNextGeneration {
 		t.Errorf("the next suspension asked the store %q, want the resume's snapshot removed first", calls)
+	}
+
+	if _, found, err := r.p.findJail(theResumed); err != nil || found {
+		t.Errorf("after its suspension the resumed VMM's jail is found %t (%v), want it removed", found, err)
 	}
 }
 
