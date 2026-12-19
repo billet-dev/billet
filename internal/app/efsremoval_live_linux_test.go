@@ -540,6 +540,12 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatalf("make the owner's home: %v", err)
 	}
 
+	// THIS RUN'S OWN CREATE MADE IT, never an access point the homes adopted, which this test never empties.
+	if made, tokens := created.ids(); len(tokens) == 0 || !slices.Contains(made, ap.ID) {
+		t.Fatalf("the owner's home %s was not made by this run's create (created %v under %v); it is not emptied",
+			ap.ID, made, tokens)
+	}
+
 	present = ap.ID
 	observed.permit(ap.ID)
 	t.Logf("the owner's home is access point %s", ap.ID)
@@ -619,7 +625,7 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 // removeLiveAccessPoints deletes this run's access points: every one the create path learned (made), and, where it
 // learned none though a create was submitted, every access point on fileSystem carrying a client token this run
 // submitted (tokens), found again every cycle of the cleanup's minute (one that went on after the test gave up shows
-// up late); a run that submitted no create looks for nothing; and fails the test naming every one it
+// up late); a run that submitted no create reaches nothing; and fails the test naming every one it
 // cannot prove gone, and the create's outcome where it never could be read. Where the removal was proved, one found
 // again fails the test before it is deleted. An access point is deleted only once EFS describes it on fileSystem
 // with a client token this run submitted, and given up only on EFS's 404 twice, a cycle apart, once it was seen present (by
@@ -647,6 +653,11 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 		last   error
 	}
 
+	// A RUN THAT SUBMITTED NO CREATE made nothing, and its cleanup reaches nothing.
+	if len(tokens) == 0 {
+		return
+	}
+
 	pending := map[string]*obligation{}
 	for _, id := range made {
 		pending[id] = &obligation{seen: id == present}
@@ -657,12 +668,12 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 	}
 
 	answered := len(made) > 0
-	listed := answered || len(tokens) == 0
+	listed := answered
 
 	var listErr error
 
 	for {
-		if !answered && len(tokens) > 0 {
+		if !answered {
 			var aps []efshome.AccessPoint
 
 			listErr = call(func(c context.Context) error {
@@ -707,8 +718,14 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 			case err == nil:
 				ob.seen, ob.absent = true, 0
 
-				// ONLY THIS RUN'S, by EFS's own description of it: anything else is reported and left untouched.
-				if ap.FileSystemID != fileSystem || !slices.Contains(tokens, ap.ClientToken) {
+				// ONLY THIS RUN'S, by EFS's own description of it: one described as another's is reported and left
+				// untouched; one whose description leaves out its file system or token is asked again.
+				switch {
+				case ap.FileSystemID == "" || ap.ClientToken == "":
+					ob.last = errors.New("described without its file system or client token")
+
+					continue
+				case ap.FileSystemID != fileSystem || !slices.Contains(tokens, ap.ClientToken):
 					t.Errorf("access point %s is described on %s with a client token not this run's; left untouched",
 						id, ap.FileSystemID)
 					delete(pending, id)
@@ -733,7 +750,7 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 
 		// DONE only once every known one is gone and, where no create answered, the file system was listed; one
 		// listing is no proof a late create made nothing, so that case asks until the minute ends.
-		if len(pending) == 0 && listed && (answered || len(tokens) == 0) {
+		if len(pending) == 0 && listed && answered {
 			return
 		}
 
@@ -749,10 +766,10 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 				}
 			}
 
-			if !answered && len(tokens) > 0 {
-				t.Errorf("this run's create was submitted (client tokens %v) and never answered; access points on %s "+
-					"carrying them were looked for until the cleanup's minute ended (listed: %v, last listing: %v)",
-					tokens, fileSystem, listed, listErr)
+			if !answered {
+				t.Errorf("no access point id was recovered for this run's create (client tokens %v); access points "+
+					"on %s carrying them were looked for until the cleanup's minute ended (listed: %v, last listing: "+
+					"%v)", tokens, fileSystem, listed, listErr)
 			}
 
 			return
