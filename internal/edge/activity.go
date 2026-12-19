@@ -24,9 +24,9 @@ type activity struct {
 // counted wraps next so every request but the health route is counted while it runs.
 func (s *Server) counted(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// THE CONTROL PLANE'S HEALTH ROUTE ALONE: a request to it on a preview's host is the
-		// preview's, and counted.
-		if r.Method == http.MethodGet && r.URL.Path == "/healthz" && !s.forPreview(r) {
+		// THE CONTROL PLANE'S HEALTH ROUTE ALONE, by GET or HEAD, which its route serves both: a
+		// request to it on a preview's host is the preview's, and counted.
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path == "/healthz" && !s.forPreview(r) {
 			next.ServeHTTP(w, r)
 
 			return

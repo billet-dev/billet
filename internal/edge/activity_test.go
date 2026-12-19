@@ -39,10 +39,12 @@ func TestTheEdgeCountsWhatItServesButItsHealth(t *testing.T) {
 	srv := activityEdge(t, func() time.Time { return at })
 	h := srv.Handler()
 
-	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", http.NoBody))
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), method, "/healthz", http.NoBody))
 
-	if n, last := srv.Activity(); n != 0 || !last.IsZero() {
-		t.Fatalf("after a health check the edge reads %d in flight, last %v; want nothing served", n, last)
+		if n, last := srv.Activity(); n != 0 || !last.IsZero() {
+			t.Fatalf("after a %s health check the edge reads %d in flight, last %v; want nothing served", method, n, last)
+		}
 	}
 
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/nothing-here", http.NoBody))

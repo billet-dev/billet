@@ -77,6 +77,7 @@ func TestAnIdleStopIsRefusedWhereItsHostIsNotAlone(t *testing.T) {
 		"a firecracker node": {strings.Replace(base, lambdaMicroVMNode, firecrackerNode, 1), "no lambda-microvm node"},
 		"a remote gateway":   {strings.Replace(base, localNodeGateway, remoteNodeGateway, 1), "gateway.control"},
 		"automatic releases": {strings.Replace(base, "release:\n  automatic: false\n", "", 1), "release.automatic"},
+		"github":             {withGitHub(t, base), "serves GitHub"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -130,4 +131,26 @@ func TestAnIdleStopRefusesWorkspacesAndAPool(t *testing.T) {
 			t.Errorf("%s beside an idle stop: %v, want one refusal naming it", name, errs)
 		}
 	}
+}
+
+// withGitHub is base with validConfig's github section put back before its node.
+func withGitHub(t *testing.T, base string) string {
+	t.Helper()
+
+	_, after, found := strings.Cut(validConfig, "github:\n")
+	if !found {
+		t.Fatal("the fixture has no github section")
+	}
+
+	section, _, found := strings.Cut(after, "node:\n")
+	if !found {
+		t.Fatal("the fixture has no node section after github")
+	}
+
+	withIt := strings.Replace(base, "node:\n", "github:\n"+section+"node:\n", 1)
+	if withIt == base {
+		t.Fatal("the base has no node section to put github before")
+	}
+
+	return withIt
 }

@@ -57,6 +57,8 @@ func (c *Config) validateIdleStop() []error {
 		what string
 	}{
 		{c.Server.RunsJobs(), "runs jobs (set server.jobs: false): a job's runner is not the plane's to stop under"},
+		{!c.ServesNoGitHub(), "serves GitHub (a github section or targets), whose sign-ins and token revocations " +
+			"the edge holds in memory, which a stop would end mid-way"},
 		{!literalLoopback(c.Server.Listen), "listens for nodes on " + c.Server.Listen +
 			", not a literal loopback address, so its node may be another host the stop would not stop with it"},
 		{c.Server.LedgerBackend() != StateSQLite, "keeps its ledger on " + string(c.Server.LedgerBackend()) +
