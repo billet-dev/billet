@@ -595,6 +595,11 @@ func (p *Provider) compareBase(ctx context.Context, rec VerifiedRecord) error {
 
 	why := "its files are not the ones billet probed"
 	if err := p.withRecords(ctx, func(st *verifiedState) (bool, error) {
+		// PROVED AGAIN UNDER THE RECORDS' LOCK, which can be waited for.
+		if err := p.checkStore(); err != nil {
+			return false, err
+		}
+
 		for i := range st.verified.Records {
 			if st.verified.Records[i].Base == rec.Base {
 				st.verified.Records[i].Invalid = why

@@ -39,6 +39,7 @@ const (
 
 	storeRecordSchema = 1
 	accountLockWindow = 30 * time.Second
+	accountPeekWindow = 2 * time.Second
 )
 
 // The proofs a store's record names: the node's first start, the old store read by its id and holding no guest,
@@ -731,6 +732,23 @@ func openAccountFile(path string) (*os.File, error) {
 		return nil, err
 	}
 
+	return admitAccountFile(f, path)
+}
+
+// peekAccountFile opens one of the account's lock files to look at it, never making it and never waiting on what is
+// not a regular file: absent is fs.ErrNotExist.
+func peekAccountFile(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	return admitAccountFile(f, path)
+}
+
+// admitAccountFile holds an opened account file to being a regular file of this account's with one link, closing it
+// otherwise.
+func admitAccountFile(f *os.File, path string) (*os.File, error) {
 	var st syscall.Stat_t
 	if err := syscall.Fstat(int(f.Fd()), &st); err != nil {
 		_ = f.Close()
@@ -880,6 +898,14 @@ func (p *Provider) StoreRecordProblem(ctx context.Context, stateDir string) (str
 			return problem, nil
 		}
 
+		// AN ID NOT MADE YET matches no store another billet holds, so any holder is another's.
+		id, _, err := readStoreID(p.home)
+		if err == nil {
+			if problem := p.accountProblem(id); problem != "" {
+				return problem, nil
+			}
+		}
+
 		return firstStartProblem(p.proveNoGuestElsewhere(ctx)), nil
 	}
 
@@ -917,7 +943,26 @@ func (p *Provider) accountProblem(id string) string {
 		return ""
 	}
 
-	f, err := os.OpenFile(p.accountLock, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	// UNDER THE GUARD, so no decision is under way while it is asked and none is disturbed: a lock taken to look at
+	// it beside a deciding start would answer that start a holder that is not there.
+	guard, err := peekAccountFile(p.accountLock + ".guard")
+	if errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+
+	if err != nil {
+		return fmt.Sprintf("the account's tart store guard could not be read: %v", err)
+	}
+
+	defer func() { _ = guard.Close() }()
+
+	// WAITED FOR A MOMENT, not tried once: a child forked meanwhile holds a descriptor's lock until it execs.
+	if err := flockWithin(guard, syscall.LOCK_EX, accountPeekWindow); err != nil {
+		return fmt.Sprintf("whether the account's tart store would refuse %s could not be told: another billet of "+
+			"the account is deciding about it now", p.home)
+	}
+
+	f, err := peekAccountFile(p.accountLock)
 	if errors.Is(err, fs.ErrNotExist) {
 		return ""
 	}

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1069,11 +1070,13 @@ func TestSlotAdmissionReadsTheOneStrictTable(t *testing.T) {
 		t.Fatal("a ps that said something on its error stream was read as whole")
 	}
 
-	p.ps = scriptPS(t, "printf '    1 /sbin/launchd\\n   42 (tart)\\n'")
+	p.ps = scriptPS(t, "printf '    1 /sbin/launchd\\n   42 (tart)\\n   43 /opt/homebrew/bin/tart\\n"+
+		"   44 tart --verbose run x\\n   45 tart list --format json\\n'")
 
 	guests, err := p.tartGuests(t.Context())
-	if err != nil || guests[42] != "(tart)" {
-		t.Fatalf("tartGuests = %v, %v; want the opaque tart process counted", guests, err)
+	if err != nil || guests[42] != "(tart)" || guests[43] == "" || guests[44] == "" || guests[45] != "" {
+		t.Fatalf("tartGuests = %v, %v; want the opaque, verbless and flag-first tart processes counted, and "+
+			"`tart list` not", guests, err)
 	}
 }
 
@@ -1313,5 +1316,119 @@ func TestNothingOfTheSlotsIsWrittenPastAStoreThatChangedAfterTheSlotLock(t *test
 		if _, err := os.Stat(p.billetPath(name)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("%s was written (%v)", name, err)
 		}
+	}
+
+	// THE SLOT COUNT'S WRITE, after the limit's.
+	p = steered(t, 4)
+	if _, _, err := p.admitMacOS(t.Context(), "billet-0123456789abcdef0123456789abcdef", 2); !errors.Is(err,
+		errStoreVolume) {
+		t.Fatalf("a macOS admission past a store that changed at its slot count: %v; want could-not-tell", err)
+	}
+
+	if raw, err := os.ReadFile(p.billetPath(limitPrefix + testOwner)); err != nil || strings.TrimSpace(string(raw)) != "2" {
+		t.Fatalf("the deployment's limit reads %q (%v); want it written before the store changed", raw, err)
+	}
+
+	if _, err := os.Stat(p.billetPath(slotsCount)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the slot count was written past a store that changed (%v)", err)
+	}
+}
+
+// THE CHECK ASKS THE ACCOUNT'S LOCK UNDER ITS GUARD AND ONLY AS IT IS (#1460): a first start whose store has no id yet
+// is told another billet's store; a decision under way is could-not-tell; a lock linked to another file, or a FIFO, is
+// said, never waited on or believed.
+func TestTheCheckAsksTheAccountsLockUnderItsGuardAndOnlyAsItIs(t *testing.T) {
+	t.Parallel()
+
+	check := func(t *testing.T, lock string) string {
+		t.Helper()
+
+		p, err := New(testOwner, WithHome(t.TempDir()), WithAccountLock(lock),
+			WithProcessTable(fakePS(t, "", false), asTart),
+			withStoreVolumes(func(string) (storeVolume, error) { return externalVolume(), nil }))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		problem, err := p.StoreRecordProblem(t.Context(), t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return problem
+	}
+
+	t.Run("another billet's store, a first start", func(t *testing.T) {
+		t.Parallel()
+
+		lock := filepath.Join(t.TempDir(), "tart-store.lock")
+		if _, err := recordStore(t, t.TempDir(), t.TempDir(), storeOptions{lock: lock}); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := check(t, lock); !strings.Contains(got, "another billet of this account runs") {
+			t.Fatalf("the check of a first start beside another billet's store: %q", got)
+		}
+	})
+
+	t.Run("a decision under way", func(t *testing.T) {
+		t.Parallel()
+
+		lock := filepath.Join(t.TempDir(), "tart-store.lock")
+		if _, err := recordStore(t, t.TempDir(), t.TempDir(), storeOptions{lock: lock}); err != nil {
+			t.Fatal(err)
+		}
+
+		guard, err := openAccountFile(lock + ".guard")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		defer func() { _ = guard.Close() }()
+
+		if err := flockWithin(guard, syscall.LOCK_EX, time.Second); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := check(t, lock); !strings.Contains(got, "could not be told") {
+			t.Fatalf("the check while a decision is under way: %q", got)
+		}
+	})
+
+	for name, make := range map[string]func(t *testing.T, lock string){
+		"a lock linked to another file": func(t *testing.T, lock string) {
+			t.Helper()
+
+			other := lock + ".other"
+			if err := os.WriteFile(other, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.Link(other, lock); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a FIFO": func(t *testing.T, lock string) {
+			t.Helper()
+
+			if err := syscall.Mkfifo(lock, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			lock := filepath.Join(t.TempDir(), "tart-store.lock")
+			if err := os.WriteFile(lock+".guard", nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			make(t, lock)
+
+			if got := check(t, lock); !strings.Contains(got, "could not be read") {
+				t.Fatalf("the check of %s: %q; want it said", name, got)
+			}
+		})
 	}
 }

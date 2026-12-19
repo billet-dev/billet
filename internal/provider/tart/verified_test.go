@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -2859,10 +2860,12 @@ func TestAProbesTeardownReadsAGuestsNameAsADecisionDoes(t *testing.T) {
 		emptyPS bool
 		custody bool
 	}{
-		"tart named twice":                        {ps: "111 /Volumes/tart run Tools/bin/tart run PROBE --no-graphics\n"},
-		"no guest's name":                         {ps: "111 /opt/homebrew/bin/tart run\n"},
-		"a flag first":                            {ps: "111 /opt/homebrew/bin/tart run --no-graphics PROBE\n"},
-		"a table of nothing":                      {emptyPS: true},
+		"tart named twice":       {ps: "111 /Volumes/tart run Tools/bin/tart run PROBE --no-graphics\n"},
+		"no guest's name":        {ps: "111 /opt/homebrew/bin/tart run\n"},
+		"a flag first":           {ps: "111 /opt/homebrew/bin/tart run --no-graphics PROBE\n"},
+		"no verb":                {ps: "111 /opt/homebrew/bin/tart\n"},
+		"a flag before its verb": {ps: "111 /opt/homebrew/bin/tart --verbose run PROBE\n"},
+		"a table of nothing":     {emptyPS: true},
 		"a custody file that cannot be looked at": {custody: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -4110,5 +4113,48 @@ func TestAVerificationsDeleteSaysAStoreThatWentAwayAfterIt(t *testing.T) {
 
 	if err := p.deleteOwnedVM(t.Context(), name); !errors.Is(err, errStoreVolume) {
 		t.Fatalf("a delete whose store went away after tart's delete: %v; want could-not-tell", err)
+	}
+}
+
+// A BASE IS RECORDED INVALID ONLY IN THE STORE PROVED UNDER THE RECORDS' LOCK (#1460): a store proved before the lock
+// and gone by the time it is held leaves the base valid.
+func TestABaseIsRecordedInvalidOnlyInTheStoreProvedUnderTheRecordsLock(t *testing.T) {
+	t.Parallel()
+
+	_, p := verifiedStub(t)
+	rec := mustVerify(t, p)
+
+	if err := os.RemoveAll(p.vmDir(rec.Base)); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE READING BEFORE THE RECORDS' LOCK FINDS THE STORE; EVERY ONE AFTER, the one under the lock among them, finds
+	// it gone.
+	var reads atomic.Int32
+
+	v := externalVolume()
+	p.volume = &v
+	p.readVolume = func(string) (storeVolume, error) {
+		now := externalVolume()
+		if reads.Add(1) > 1 {
+			now.Device++
+		}
+
+		return now, nil
+	}
+
+	if err := p.compareBase(t.Context(), *rec); !errors.Is(err, errStoreVolume) {
+		t.Fatalf("a base compared as its store went away under the records' lock: %v; want could-not-tell", err)
+	}
+
+	st, err := p.loadVerifiedState()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, r := range st.verified.Records {
+		if r.Base == rec.Base && r.Invalid != "" {
+			t.Fatalf("the base was recorded invalid (%q) for a store that went away under the records' lock", r.Invalid)
+		}
 	}
 }

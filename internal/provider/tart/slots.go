@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -656,22 +655,6 @@ func (p *Provider) writeSlotIdentity(f *os.File, name string) error {
 	return nil
 }
 
-// tartGuestCommand matches the processes every VM tart runs has for its whole life: a
-// `tart run`, and a `tart create --from-ipsw`, which installs macOS in a VM it runs
-// itself. `ps` shows the resolved path of tart.app, which may hold a space, so a command
-// alone cannot say where its executable ends: what matches here is only a candidate, and
-// the process's own executable says whether another program merely has these words among
-// its arguments.
-var (
-	tartRunCommand    = regexp.MustCompile(`(^|/)tart\s+run(\s|$)`)
-	tartCreateCommand = regexp.MustCompile(`(^|/)tart\s+create\s(.*\s)?--from-ipsw(\s|=|$)`)
-)
-
-// isTartGuestCommand reads one `ps` command column.
-func (p *Provider) isTartGuestCommand(command string) bool {
-	return tartRunCommand.MatchString(command) || tartCreateCommand.MatchString(command)
-}
-
 // tartGuests lists the host's live tart guests as pid and command. `ps` sees this user's
 // and other users' commands alike; a failure refuses rather than count none.
 func (p *Provider) tartGuests(ctx context.Context) (map[int]string, error) {
@@ -686,9 +669,14 @@ func (p *Provider) tartGuests(ctx context.Context) (map[int]string, error) {
 	for _, row := range rows {
 		pid, command := row.pid, row.command
 
-		// A COMMAND PS COULD NOT READ is asked of its executable: a tart one is a guest that cannot be named, and
-		// counts.
-		if !p.isTartGuestCommand(command) && !opaqueCommand(command) {
+		// CLASSIFIED AS THE CENSUS CLASSIFIES (#1460): any command with a word naming tart, or one ps could not
+		// read, is asked of its executable; of tart's, only a command read as a verb that is no guest (`tart
+		// list`) is left out, and one that cannot be read as one guest's counts.
+		if tartWords(command) == 0 && !opaqueCommand(command) {
+			continue
+		}
+
+		if _, isGuest, known := guestNameOf(command); known && !isGuest && !opaqueCommand(command) {
 			continue
 		}
 
