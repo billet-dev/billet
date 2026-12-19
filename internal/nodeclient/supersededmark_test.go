@@ -29,8 +29,11 @@ func TestASupersededAnswerCarriesTheMarkTheRuntimeReads(t *testing.T) {
 
 	_, err = c.LaunchedLeaseIDs(t.Context(), "n1")
 
-	var marked interface{ Superseded() }
-	if !errors.Is(err, nodeclient.ErrSuperseded) || !errors.As(err, &marked) {
+	marked, _ := errors.AsType[interface {
+		error
+		Superseded()
+	}](err)
+	if !errors.Is(err, nodeclient.ErrSuperseded) || marked == nil {
 		t.Fatalf("a read answered superseded failed with %v, want ErrSuperseded carrying its mark", err)
 	}
 }
