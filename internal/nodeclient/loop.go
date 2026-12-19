@@ -817,7 +817,9 @@ const (
 //
 // RECOVERY IS RETRIED BETWEEN POLLS, never cutting one (a command the plane handed to a poll
 // cut short waits out its timeout): serve returns once one is due, after the poll in flight
-// answers, so a recovery is retried every backoff or poll window, whichever is longer.
+// answers, so a recovery is retried every backoff or poll window, whichever is longer. Each
+// serve starts its own sweep's cadence afresh, so the node's own sweep does not run while it
+// recovers; the plane's tends and sweeps do, and the tend after an empty poll.
 func recoverWhileDraining(
 	ctx context.Context, c *Client, compute Compute, log *slog.Logger, opts LoopOptions, backoff time.Duration,
 	startWatcher func(),
@@ -878,13 +880,20 @@ func recoverWhileDraining(
 			return registerAgain, nil
 		}
 
-		// A RECOVERY NO CONTROLLER ANSWERED, where there is another, is the controller lost:
-		// registering tries each, as a drain's recovery does (recoverBeforeDrain).
+		// A RECOVERY NO CONTROLLER ANSWERED, where there is another, counts as an unanswered
+		// poll does, and twice in a row is the controller lost: registering tries each. Not
+		// once, so a blink costs a retry rather than a registration, which would clear the
+		// draining mark. A recovery that failed for its own reason says nothing of the
+		// controller, and leaves the count where it is.
 		if c.Controllers() > 1 && errors.Is(err, errNoAnswer) {
-			log.Warn("the control plane did not answer this node's recovery; registering again, with "+
-				"whichever controller serves", "error", err)
+			unanswered++
 
-			return registerAgain, nil
+			if unanswered >= lostAfter {
+				log.Warn("the control plane did not answer this node's recovery; registering again, with "+
+					"whichever controller serves", "error", err)
+
+				return registerAgain, nil
+			}
 		}
 
 		log.Error("recovering and draining: could not reconcile with what already runs on this host, so this "+
