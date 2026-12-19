@@ -257,3 +257,53 @@ func TestAdoptedEndedInventoryDoesNotAuthorizeForeignRunnerRemoval(t *testing.T)
 		})
 	}
 }
+
+// A REGISTRATION UNDER A LOST CLAIM LEAVES ITS INVENTORY UNKNOWN ON THE WIRE (#1173).
+//
+// Through the handler every node registers by: a failure inside the quarantine resolver's
+// transaction is best effort and takes the inventory as known; a claim lost or unreadable leaves it
+// unknown. Either way the registration is answered, and the listed lease's ownership is adopted by
+// the handler, as it must be for live compute the launched set leaves out.
+func TestARegistrationUnderALostClaimLeavesItsInventoryUnknownOnTheWire(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		err   error
+		known bool
+	}{
+		{"resolved", nil, true},
+		{"the cleanup failed", fmt.Errorf("%w: a statement failed", alloc.ErrQuarantineUnresolved), true},
+		{"the claim was lost", state.ErrLeadershipLost, false},
+		{"the ledger is a standby's", state.ErrStandby, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			own := &alloc.Lease{ID: "l1", Epoch: 1, Node: "n1"}
+			registrar := &fakeRegistrar{lease: own, resolveErr: tc.err}
+			plane, base := serve(t, &fakeStore{lease: own}, nodeplane.WithRegistrar(registrar))
+
+			client, err := nodeclient.New(nodeclient.Options{Base: base, Node: "n1"})
+			if err != nil {
+				t.Fatalf("new client: %v", err)
+			}
+
+			if err := client.Register(t.Context(), nodeclient.Registration{
+				Provider: config.ProviderDocker, Deployment: deployment,
+				VCPU: testNodeVCPU, Memory: testNodeMemory,
+				InventoryKnown: true, Instances: []string{"l1"},
+			}); err != nil {
+				t.Fatalf("the registration was not answered: %v", err)
+			}
+
+			if known := plane.ReconciledForTest("n1"); known != tc.known {
+				t.Errorf("the registration left its inventory known %v, want %v", known, tc.known)
+			}
+
+			if owner, owned := plane.OwnerOfLease("l1"); !owned || owner.Node != "n1" {
+				t.Errorf("the listed lease is owned %v by %+v, want this node's process", owned, owner)
+			}
+		})
+	}
+}
