@@ -756,11 +756,14 @@ func admitAccountFile(f *os.File, path string) (*os.File, error) {
 		return nil, err
 	}
 
-	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || int(st.Uid) != os.Getuid() || st.Nlink != 1 {
+	// WRITABLE BY ITS OWNER TOO, since a binding opens it to write: one it could not is refused at the look as it
+	// would be at the start.
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || int(st.Uid) != os.Getuid() || st.Nlink != 1 ||
+		st.Mode&0o200 == 0 {
 		_ = f.Close()
 
-		return nil, fmt.Errorf("%s is not a lock file of this account's alone (a regular file it owns, with one "+
-			"link)", path)
+		return nil, fmt.Errorf("%s is not a lock file of this account's alone (a regular file it owns and can "+
+			"write, with one link)", path)
 	}
 
 	return f, nil
@@ -888,6 +891,15 @@ func AccountDefaultStore(home string) string {
 // `billet check`: empty when the store is the one recorded, or, with none recorded yet, when its first record's
 // proof would hold as things are now.
 func (p *Provider) StoreRecordProblem(ctx context.Context, stateDir string) (string, error) {
+	// EVERY OBSERVATION UNDER THE ACCOUNT'S GUARD, so the record, the store's id and the account's lock it reads are
+	// of one moment, between decisions, never across an accept or a binding.
+	release, problem := p.holdCheckGuard()
+	if problem != "" {
+		return problem, nil
+	}
+
+	defer release()
+
 	rec, recorded, err := readStoreRecord(stateDir)
 	if err != nil {
 		return "", err
@@ -939,33 +951,9 @@ func (p *Provider) accountProblem() string {
 		return ""
 	}
 
-	// UNDER THE GUARD, so no decision is under way while it is asked and none is disturbed: a lock taken to look at
-	// it beside a deciding start would answer that start a holder that is not there.
-	guard, err := peekAccountFile(p.accountLock + ".guard")
-	if errors.Is(err, fs.ErrNotExist) {
-		// NO GUARD, SO NO HOLDER (a binding makes the guard before the lock), but a lock there is still looked at,
-		// since a start would refuse one that is not the account's own file.
-		if f, err := peekAccountFile(p.accountLock); err == nil {
-			_ = f.Close()
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Sprintf("the account's tart store lock %s could not be read: %v", p.accountLock, err)
-		}
-
-		return ""
-	}
-
-	if err != nil {
-		return fmt.Sprintf("the account's tart store guard could not be read: %v", err)
-	}
-
-	defer func() { _ = guard.Close() }()
-
-	// WAITED FOR A MOMENT, not tried once: a child forked meanwhile holds a descriptor's lock until it execs.
-	if err := flockWithin(guard, syscall.LOCK_EX, accountPeekWindow); err != nil {
-		return fmt.Sprintf("whether the account's tart store would refuse %s could not be told: another billet of "+
-			"the account is deciding about it now", p.home)
-	}
-
+	// THE CALLER HOLDS THE GUARD, where there is one (holdCheckGuard): with none there is no holder, since a binding
+	// makes the guard before the lock, but a lock there is still looked at, since a start would refuse one that is
+	// not the account's own file.
 	f, err := peekAccountFile(p.accountLock)
 	if errors.Is(err, fs.ErrNotExist) {
 		return ""
@@ -1007,6 +995,33 @@ func (p *Provider) accountProblem() string {
 	}
 
 	return ""
+}
+
+// holdCheckGuard takes the account's guard for a check, never making it: its release, or what could not be told. No
+// guard is no decision ever made, and nothing to wait for. The guard is waited for a moment, not tried once, since a
+// child forked meanwhile holds a descriptor's lock until it execs.
+func (p *Provider) holdCheckGuard() (func(), string) {
+	if p.accountLock == "" {
+		return func() {}, ""
+	}
+
+	guard, err := peekAccountFile(p.accountLock + ".guard")
+	if errors.Is(err, fs.ErrNotExist) {
+		return func() {}, ""
+	}
+
+	if err != nil {
+		return nil, fmt.Sprintf("the account's tart store guard could not be read: %v", err)
+	}
+
+	if err := flockWithin(guard, syscall.LOCK_EX, accountPeekWindow); err != nil {
+		_ = guard.Close()
+
+		return nil, fmt.Sprintf("whether the account's tart store would refuse %s could not be told: another "+
+			"billet of the account is deciding about it now", p.home)
+	}
+
+	return func() { _ = guard.Close() }, ""
 }
 
 // startProblem says a recorded start's refusal as the check reports it: a refusal is a problem the check says,

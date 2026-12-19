@@ -623,6 +623,15 @@ func New(owner string, opts ...Option) (*Provider, error) {
 		}
 	}
 
+	// ONE PATH POLICY FOR EVERY STORE (#1460), however it was named (configured, TART_HOME, HOME's .tart, or given):
+	// absolute and clean, as the record requires, so the store a check passes is one its first record takes and no
+	// working directory decides which store a process reaches.
+	if !filepath.IsAbs(p.home) {
+		return nil, fmt.Errorf("tart: the store %s is not an absolute path", p.home)
+	}
+
+	p.home = filepath.Clean(p.home)
+
 	if p.readVolume == nil {
 		p.readVolume = readStoreVolume
 	}

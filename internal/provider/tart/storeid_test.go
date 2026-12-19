@@ -1524,3 +1524,61 @@ func TestAnUnconfiguredTartHomeIsHeldToTheOnePathPolicy(t *testing.T) {
 		t.Fatalf("TART_HOME with a trailing slash is %q; want %q", p.home, home)
 	}
 }
+
+// A STORE NAMED THROUGH A RELATIVE HOME IS REFUSED (#1460): with no TART_HOME, a relative HOME would name a store the
+// working directory decides and no record can take.
+func TestAStoreNamedThroughARelativeHomeIsRefused(t *testing.T) {
+	t.Setenv("TART_HOME", "")
+	t.Setenv("HOME", "relative")
+
+	if _, err := New(testOwner); err == nil {
+		t.Fatal("a store named through a relative HOME was taken")
+	}
+}
+
+// THE CHECK OF A RECORDED STORE IS MADE UNDER THE ACCOUNT'S GUARD TOO, and an account lock its owner cannot write is
+// said, as a start would refuse it (#1460).
+func TestTheCheckOfARecordedStoreIsMadeUnderTheGuard(t *testing.T) {
+	t.Parallel()
+
+	stateDir, store := t.TempDir(), t.TempDir()
+	o := storeOptions{}.with(t)
+
+	first, err := recordStore(t, store, stateDir, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = first.accountHeld.Close()
+	first.accountHeld = nil
+
+	p, err := New(testOwner, o.options(store, stateDir)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	guard, err := openAccountFile(o.lock + ".guard")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := flockWithin(guard, syscall.LOCK_EX, time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	if problem, err := p.StoreRecordProblem(t.Context(), stateDir); err != nil ||
+		!strings.Contains(problem, "could not be told") {
+		t.Fatalf("the check of a recorded store while a decision is under way: %q, %v", problem, err)
+	}
+
+	_ = guard.Close()
+
+	if err := os.Chmod(o.lock, 0o400); err != nil {
+		t.Fatal(err)
+	}
+
+	if problem, err := p.StoreRecordProblem(t.Context(), stateDir); err != nil ||
+		!strings.Contains(problem, "could not be read") {
+		t.Fatalf("the check of an account lock its owner cannot write: %q, %v", problem, err)
+	}
+}
