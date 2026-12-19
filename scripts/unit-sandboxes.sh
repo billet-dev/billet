@@ -15,11 +15,13 @@ fail() {
 }
 
 # THROUGH apt, AS AN OPERATOR INSTALLS IT, so its dependencies (kmod and the
-# rest) come with it; `dpkg -i` alone leaves it unconfigured.
-if ! timeout -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
-    -o Acquire::https::CAInfo=/usr/local/share/billet-host-ca.crt \
-    install -y -qq /tmp/billet.deb >/tmp/apt.log 2>&1; then
-    tail -30 /tmp/apt.log >&2
+# rest) come with it; `dpkg -i` alone leaves it unconfigured. Through the
+# container's apt helper, which test-unit-sandboxes.sh mounts, so its dependencies
+# are fetched from one Ubuntu source at a time with the bootstrap's fallback and
+# its install is run once (#2335).
+if ! sh /usr/local/lib/billet-container-apt.sh install /tmp/billet.deb \
+    >/tmp/apt.log 2>&1; then
+    cat /tmp/apt.log >&2
     fail "the package did not install"
 fi
 
