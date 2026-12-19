@@ -14,10 +14,11 @@
 # package-lifecycle's sandboxes container was killed at its 600 s apt bound three times
 # that day with systemd never started (#2335). So the archive is asked alone, and the
 # mirror alone only when the archive's update or download fails or lands no index, so
-# the mirror is never in the path while the archive answers. It is a weak fallback for
-# the outage it exists for (2026-09-11): with the archive black-holed it crawled in four
-# of six attempts the same day, and two of three bootstraps never reached systemd; a
-# better second source is #2315's. arm64 has only the ports archive, with no second
+# the mirror is never in the path while the archive answers. It is an uneven fallback
+# for the outage it exists for (2026-09-11): with the archive black-holed the same day,
+# one of three bootstraps reached systemd in one run of three and all three in the next
+# (110 to 382 s), its updates crawling in four of the first six attempts; a better
+# second source is #2315's. arm64 has only the ports archive, with no second
 # mirror, and asks it on both passes.
 #
 # APT READS NOTHING BUT THE SOURCE THIS SCRIPT WROTE. Each attempt writes one deb822
@@ -67,15 +68,17 @@ if [ "${1:-}" != install ] || [ $# -lt 2 ]; then
 fi
 shift
 
-# A PACKAGE IS A NAME OR A FILE: an absolute path to a .deb, or a literal Debian package
-# name (two or more of a-z, 0-9, +, . and -, beginning with a letter or digit), never an
-# option, a removal or a pattern, any of which could change what the install does or
-# select nothing and succeed (--simulate installs nothing and exits 0, dbus- removes,
-# ?false matches nothing).
+# A PACKAGE IS A NAME OR A FILE: an absolute path to a .deb, or a name apt can read only
+# as itself (two or more of a-z, 0-9 and -, beginning and ending with a letter or
+# digit), never an option, a removal, a pattern, a regular expression or a postfix
+# modifier, any of which could change what the install does or install another
+# package and succeed (--simulate installs nothing and exits 0, dbus- removes, ?false
+# matches nothing, systemd.sysv matches systemd-sysv, dbus+ installs dbus). A name with
+# a dot or a plus sign, such as g++, is outside what this helper installs.
 for package in "$@"; do
     case "${package}" in
         /*.deb) ;;
-        "" | ? | [!a-z0-9]* | *[!a-z0-9+.-]* | *-)
+        "" | ? | [!a-z0-9]* | *[!a-z0-9-]* | *-)
             echo "container-apt: ${package} is not a package" >&2
             exit 2
             ;;

@@ -15,7 +15,8 @@ import (
 // Nth answer for the Nth such call and the last for any after. An update answers ok (an
 // index lands), noindex (exit 0, none lands), dirindex (exit 0, a directory of an
 // index's name lands), fail (exit 100, none lands) or failindex (exit 100, an index
-// lands); a download or an install ok or fail. An install of a local
+// lands); a download or an install ok or fail. Any other answer, or none, is the
+// scenario's fault, recorded in FAULTS. An install of a local
 // .deb with --no-download fails, as apt's did after a download on ubuntu:24.04
 // (2026-12-19). Every call is recorded with the bound it ran under and each of its
 // arguments; an answer the scenario lacks is a failure. A scripted failure exits 100;
@@ -53,7 +54,8 @@ case "$step:$answer" in
     update:failindex) : >"$LISTS/${source}_InRelease"; exit 100 ;;
     update:dirindex) mkdir "$LISTS/${source}_InRelease"; echo "$source dirindex" >>"$EVIDENCE" ;;
     update:noindex | download:ok | install:ok) ;;
-    *) exit 100 ;;
+    update:fail | download:fail | install:fail) exit 100 ;;
+    *) echo "apt-get has no answer for $source $step: '$answer'" >>"$FAULTS"; exit 99 ;;
 esac
 `
 
@@ -70,12 +72,14 @@ shift 4
 exec "$@"
 `
 
-// fakeDpkg answers --print-architecture with DPKG_ARCH, and refuses anything else.
+// fakeDpkg answers --print-architecture with DPKG_ARCH, saying so in EVIDENCE, and
+// refuses anything else.
 const fakeDpkg = `#!/bin/sh
 if [ "$*" != --print-architecture ]; then
     echo "dpkg asked $*" >>"$FAULTS"
     exit 99
 fi
+echo "dpkg --print-architecture" >>"$EVIDENCE"
 echo "$DPKG_ARCH"
 `
 
@@ -607,7 +611,8 @@ func TestAnOptionIsNotAPackage(t *testing.T) {
 
 	for _, args := range [][]string{{"install", "--simulate", "systemd"}, {"install", "systemd", "-s"},
 		{"install", ""}, {"install", "dbus-"}, {"install", "?false"}, {"install", "~F"}, {"install", "a"},
-		{"install", "Systemd"}, {"install", "/tmp/billet.txt"}, {"install", "systemd", "dbus:amd64"}} {
+		{"install", "Systemd"}, {"install", "/tmp/billet.txt"}, {"install", "systemd", "dbus:amd64"},
+		{"install", "systemd.sysv"}, {"install", "dbus+"}, {"install", "g++"}, {"install", "systemd*"}} {
 		f := newAptFixture(t, "amd64", false)
 
 		r := f.run("archive update ok\narchive download ok\narchive install ok\n", args...)
@@ -644,16 +649,25 @@ func TestAnInstallOfNothingIsRefused(t *testing.T) {
 }
 
 // THE ARCHITECTURE IS DPKG'S where nothing names another: an arm64 container asks the
-// ports archive.
+// ports archive and an amd64 one the archive.
 func TestTheArchitectureIsDpkgs(t *testing.T) {
 	t.Parallel()
 
-	f := newAptFixture(t, "", false)
-	f.dpkgArch = "arm64"
+	for arch, c := range map[string]struct{ source, want string }{
+		"arm64": {"ports", "ports update, ports download, ports install"},
+		"amd64": {"archive", "archive update, archive download, archive install"},
+	} {
+		f := newAptFixture(t, "", false)
+		f.dpkgArch = arch
 
-	r := f.run("ports update ok\nports download ok\nports install ok\n", "install", "systemd")
-	if r.code != 0 || r.steps() != "ports update, ports download, ports install" {
-		t.Fatalf("exit %d, calls %s\n%s", r.code, r.steps(), r.out)
+		r := f.run(c.source+" update ok\n"+c.source+" download ok\n"+c.source+" install ok\n", "install", "systemd")
+		if r.code != 0 || r.steps() != c.want {
+			t.Fatalf("%s: exit %d, calls %s\n%s", arch, r.code, r.steps(), r.out)
+		}
+
+		if got := f.read(f.evidence); got != "dpkg --print-architecture\n" {
+			t.Errorf("%s: dpkg was asked %q, want its architecture once", arch, got)
+		}
 	}
 }
 
@@ -676,14 +690,14 @@ func TestTheReleaseIsTheImages(t *testing.T) {
 	}
 }
 
-// A LITERAL PACKAGE NAME OR A .deb'S ABSOLUTE PATH IS A PACKAGE: digits, plus signs,
-// dots and inner hyphens included.
+// A NAME APT CAN READ ONLY AS ITSELF OR A .deb'S ABSOLUTE PATH IS A PACKAGE: digits and
+// inner hyphens included, and any characters in the path.
 func TestPackageNamesAreAccepted(t *testing.T) {
 	t.Parallel()
 
 	f := newAptFixture(t, "amd64", false)
 
-	args := []string{"install", "systemd-sysv", "libc6", "g++", "libstdc++6", "dbus.x", "/tmp/billet_1.0_amd64.deb"}
+	args := []string{"install", "systemd-sysv", "libc6", "e2fsprogs", "dbus", "/tmp/billet_1.0+x.y_amd64.deb"}
 
 	r := f.run("archive update ok\narchive download ok\narchive install ok\n", args...)
 	if r.code != 0 || r.steps() != "archive update, archive download, archive install" {
