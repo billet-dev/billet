@@ -541,7 +541,7 @@ func (q *Queries) RecordGoldenChrome(ctx context.Context, arg RecordGoldenChrome
 }
 
 const recordGoldenDiskBytes = `-- name: RecordGoldenDiskBytes :execrows
-UPDATE goldens SET disk_bytes = $1 WHERE id = $2 AND disk_bytes <> $1
+UPDATE goldens SET disk_bytes = $1 WHERE id = $2 AND disk_bytes < $1
 `
 
 type RecordGoldenDiskBytesParams struct {
@@ -551,7 +551,8 @@ type RecordGoldenDiskBytesParams struct {
 
 // The size a find read a golden's disk at (#516): the root of a VMM restored from it, or of the build
 // that made it, read from its device, which is the root ceiling of every workspace of the golden. An
-// observation, recorded whenever it differs.
+// observation, recorded only where it is more than what was read before: a golden's disk never
+// changes, so a smaller read is no truer, and never lowers every workspace of it's charge.
 func (q *Queries) RecordGoldenDiskBytes(ctx context.Context, arg RecordGoldenDiskBytesParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, recordGoldenDiskBytes, arg.DiskBytes, arg.ID)
 	if err != nil {

@@ -239,7 +239,7 @@ func (sizedCompute) WorkspaceCommand(context.Context, nodeapi.CommandKind, nodea
 	bool,
 ) nodeapi.CommandResult {
 	return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{CheckoutBytes: 1 << 35,
-		RootBytes: 1 << 33}}
+		RootBytes: 1 << 33, SuspensionHeld: true}}
 }
 
 // A CHECKOUT'S SIZE IS SAID ONLY ON THE WIRE THAT CARRIES IT (#516): a plane below it would refuse
@@ -261,10 +261,18 @@ func TestACheckoutsSizeIsSaidOnlyOnTheWireThatCarriesIt(t *testing.T) {
 		t.Errorf("at the checkout size's wire answered %+v (%s), want it said and no root", at.Workspace, at.Error)
 	}
 
-	// A ROOT'S SIZE ONLY ON THE WIRE THAT CARRIES IT (#516).
+	// A ROOT'S SIZE AND A HELD SUSPENSION ONLY ON THE WIRE THAT CARRIES THEM (#516): the one just below
+	// it says neither.
+	justBelow := execute(t.Context(), &sizedCompute{}, cmd, false, nodeapi.VersionRootBytes-1)
+	if !justBelow.OK || justBelow.Workspace == nil || justBelow.Workspace.CheckoutBytes != 1<<35 ||
+		justBelow.Workspace.RootBytes != 0 || justBelow.Workspace.SuspensionHeld {
+		t.Errorf("just below the root size's wire answered %+v (%s), want its checkout and nothing of its root",
+			justBelow.Workspace, justBelow.Error)
+	}
+
 	root := execute(t.Context(), &sizedCompute{}, cmd, false, nodeapi.VersionRootBytes)
-	if !root.OK || root.Workspace == nil || root.Workspace.RootBytes != 1<<33 {
-		t.Errorf("at the root size's wire answered %+v (%s), want it said", root.Workspace, root.Error)
+	if !root.OK || root.Workspace == nil || root.Workspace.RootBytes != 1<<33 || !root.Workspace.SuspensionHeld {
+		t.Errorf("at the root size's wire answered %+v (%s), want both said", root.Workspace, root.Error)
 	}
 }
 

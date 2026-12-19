@@ -103,3 +103,52 @@ func foundRootBytes(wire int, res *nodeapi.WorkspaceResult) int64 {
 
 	return res.RootBytes
 }
+
+// capturedRootBytes is the size a capture answered with res read its builder's root at (#516), the
+// golden's disk, or 0 for none proved: only from a process at the wire that says it, as a device can
+// have it.
+func capturedRootBytes(wire int, res *nodeapi.WorkspaceResult) int64 {
+	if res == nil || wire < nodeapi.VersionRootBytes || !believableCheckoutBytes(res.RootBytes) {
+		return 0
+	}
+
+	return res.RootBytes
+}
+
+// recordFound records what a find answered with res said cmp's running VMM holds (#516): its checkout's
+// size, its root's (its golden's disk) and whether it still holds the suspension it resumed from, each
+// by its own rule. A write that failed is said and changes nothing of the finding.
+func (c *Computes) recordFound(ctx context.Context, cmp workspace.Compute, wire int, res *nodeapi.WorkspaceResult) {
+	c.foundCheckout(ctx, cmp, foundCheckoutBytes(wire, res))
+	c.foundRoot(ctx, cmp, foundRootBytes(wire, res))
+	c.foundSuspensionHeld(ctx, cmp, wire, res)
+}
+
+// foundSuspensionHeld records whether a find answered with res said cmp, found running, still holds the
+// snapshots of the suspension it resumed from (#516), only from a process at the wire that says it and
+// of a workspace's VMM; a record that could not be written is said, and changes nothing of the finding.
+func (c *Computes) foundSuspensionHeld(ctx context.Context, cmp workspace.Compute, wire int,
+	res *nodeapi.WorkspaceResult,
+) {
+	held, said := foundHeld(cmp, wire, res)
+	if !said {
+		return
+	}
+
+	if err := c.ledger.RecordSuspensionHeld(ctx, cmp.WorkspaceID, cmp.ID, held); err != nil {
+		c.log.Warn("could not record whether a workspace's VMM holds its suspension", "workspace",
+			cmp.WorkspaceID, "compute", cmp.ID, "error", err)
+	}
+}
+
+// foundHeld is whether a find answered with res said cmp still holds the suspension it resumed from,
+// then whether it said anything of it (#516): only a process at the wire that says it, of a workspace's
+// VMM it found running.
+func foundHeld(cmp workspace.Compute, wire int, res *nodeapi.WorkspaceResult) (bool, bool) {
+	if res == nil || wire < nodeapi.VersionRootBytes || !res.Found || !res.Running ||
+		cmp.Kind != workspace.KindWorkspace || cmp.WorkspaceID == "" {
+		return false, false
+	}
+
+	return res.SuspensionHeld, true
+}

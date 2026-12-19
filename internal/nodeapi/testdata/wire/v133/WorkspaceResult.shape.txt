@@ -1,5 +1,7 @@
 WorkspaceResult.root_bytes tag omitempty
 WorkspaceResult.root_bytes int64
+WorkspaceResult.suspension_held tag omitempty
+WorkspaceResult.suspension_held bool
 WorkspaceResult.checkout_bytes tag omitempty
 WorkspaceResult.checkout_bytes int64
 WorkspaceResult.hold tag omitempty

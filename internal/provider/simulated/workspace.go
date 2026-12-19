@@ -554,6 +554,30 @@ func (h *Host) SetVolumeBytes(volume string, size int64) error {
 	return nil
 }
 
+var _ provider.RootDiskReader = (*Provider)(nil)
+
+// RootDiskBytes is the root disk size SetRootBytes set, for an instance of this deployment's that
+// exists (#516), as a capture reads its builder's; 0 for none.
+func (p *Provider) RootDiskBytes(_ context.Context, instance string) int64 {
+	p.host.mu.Lock()
+	defer p.host.mu.Unlock()
+
+	if r, ok := p.host.instances[instance]; !ok || r.owner != p.owner {
+		return 0
+	}
+
+	return p.host.rootBytes
+}
+
+// SetSuspensionHeld is what a find of a workspace's VMM says from now on of whether it still holds the
+// snapshots of the suspension it resumed from (#516).
+func (h *Host) SetSuspensionHeld(held bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.suspensionHeld = held
+}
+
 // SetRootBytes is the root disk size a find of a workspace's VMM answers from now on (#516), its
 // golden's disk size; 0, the default, reads none.
 func (h *Host) SetRootBytes(size int64) {

@@ -638,8 +638,7 @@ func (c *Computes) Observe(ctx context.Context, cmp workspace.Compute) (bool, bo
 
 		// THE SIZE OF THE CHECKOUT IT HOLDS, which measures a workspace that launched before its
 		// size was read (#516): an observation, recorded beside the finding and deciding nothing of it.
-		c.foundCheckout(ctx, cmp, foundCheckoutBytes(target.Wire, res.Workspace))
-		c.foundRoot(ctx, cmp, foundRootBytes(target.Wire, res.Workspace))
+		c.recordFound(ctx, cmp, target.Wire, res.Workspace)
 
 		// ENDED ONLY ON THE NODE'S PROOF, AND ONLY FROM A PROCESS THAT SAYS IT (#1798).
 		return false, res.Workspace.Ended && !res.Workspace.Running && target.Wire >= nodeapi.VersionVMMEnded, nil

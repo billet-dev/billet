@@ -406,9 +406,6 @@ type Provider struct {
 	// deviceBytes is a mapped block device's size (blockDeviceBytes), which a
 	// workspace's guest is told its checkout has. A seam for the same reason.
 	deviceBytes func(device string) (int64, error)
-	// nodeDeviceBytes reads the size of the block device a device node names, wherever the node is
-	// (a jail's root disk, #516); a test answers it.
-	nodeDeviceBytes func(node string) (int64, error)
 	// flushing is each device's write-back in flight before a detach, closed when it
 	// ends (flushBefore), and unreported each device's lost writes no detach has been
 	// told yet; diskSeq reads a device's kernel disk sequence number (readDiskSeq),
@@ -793,7 +790,6 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 	p.slotHolds = sameBlockDevice
 	p.openDisk = openDiskDevice
 	p.deviceBytes = blockDeviceBytes
-	p.nodeDeviceBytes = blockNodeBytes
 	p.diskSeq = readDiskSeq
 	p.processStart = hostProcessStart
 	p.openHandle = openVMMHandle
@@ -1596,6 +1592,14 @@ func (p *Provider) launch(
 	}
 
 	if err := p.build(j, device, kernel, res, volumes, slotted); err != nil {
+		return nil, err
+	}
+
+	// THE ROOT'S HOST DEVICE, recorded once it is attached (#516): what a find reads the root's size from,
+	// and only while the chroot's root node is still that device.
+	res.RootDevice = device
+
+	if err := p.writeResources(j, res); err != nil {
 		return nil, err
 	}
 
@@ -3833,17 +3837,46 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 	if run.running && run.observed {
 		inst.CheckoutBytes = p.attachedCheckoutBytes(j)
 		inst.RootBytes = p.rootDiskBytes(j)
+		inst.SuspensionHeld = suspensionHeld(j)
 	}
 
 	return inst, true, nil
 }
 
-// rootDiskBytes is the size of the root disk j's VMM holds, read from the device its chroot's root disk
-// node names (#516): its golden's disk, a clone of which a restore never resizes. Asked only of a VMM
-// observed running. 0 where the node is no block device or its size could not be read, which says
-// nothing; a find is never failed for it.
+var _ provider.RootDiskReader = (*Provider)(nil)
+
+// suspensionHeld says whether j's VMM still holds what kept the suspension it resumed from (#516): its
+// record of the resume stays until its snapshots are removed (finishResumedLocked), woken or not yet.
+// One whose resources cannot be read says nothing.
+func suspensionHeld(j jail) bool {
+	res, err := resourcesOf(j)
+
+	return err == nil && res.ResumedFrom != nil
+}
+
+// RootDiskBytes is the size of the root disk instance's VMM holds, read from its recorded root device
+// as a find reads it (#516); 0 where there is no such instance here or it could not be read.
+func (p *Provider) RootDiskBytes(_ context.Context, instance string) int64 {
+	j, found, err := p.findJail(instance)
+	if err != nil || !found {
+		return 0
+	}
+
+	return p.rootDiskBytes(j)
+}
+
+// rootDiskBytes is the size of the root disk j's VMM holds, read from the host device recorded as its
+// root (#516), and only while the chroot's root node is still that device: a node the VMM's account
+// could have put there in its place says nothing. Its golden's disk, a clone of which a restore never
+// resizes. Asked only of a VMM observed running. 0 where no root device is recorded, the node is
+// another device, or its size could not be read, which says nothing; a find is never failed for it.
 func (p *Provider) rootDiskBytes(j jail) int64 {
-	size, err := p.nodeDeviceBytes(j.rootDiskPath())
+	res, err := resourcesOf(j)
+	if err != nil || res.RootDevice == "" || !p.slotHolds(j.rootDiskPath(), res.RootDevice) {
+		return 0
+	}
+
+	size, err := p.deviceBytes(res.RootDevice)
 	if err != nil || size <= 0 {
 		return 0
 	}

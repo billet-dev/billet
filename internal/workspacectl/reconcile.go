@@ -218,6 +218,15 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 		}
 	}
 
+	// ITS DISK'S SIZE, BEFORE ITS EVIDENCE (#516), as its builder's root was read at its capture: a golden
+	// is measured before it is published, and a write that failed is asked again with the capture, which
+	// answers the same once it published.
+	if size := capturedRootBytes(target.Wire, res.Workspace); size > 0 {
+		if err := c.alloc.RecordGoldenDiskBytes(ctx, g.ID, size); err != nil {
+			return fmt.Errorf("capture of %s on %s: record the size of its disk: %w", b.ID, b.Node, err)
+		}
+	}
+
 	err = c.alloc.RecordGoldenEvidenceWith(ctx, b.ID, b.Epoch, incarnation, c.deployment, workspace.GoldenEvidence{
 		Deployment: ev.Deployment, Builder: ev.Builder, Scope: ev.Scope, Disk: ev.Disk,
 		Fingerprint: ev.Fingerprint, Record: ev.Record, State: ev.State, Memory: ev.Memory,
@@ -1848,10 +1857,9 @@ func (c *Controller) settleSentStart(ctx context.Context, ws workspace.Workspace
 		return c.endStart(ctx, cmp, why)
 	}
 
-	// THE SIZE OF THE CHECKOUT ITS VMM HOLDS, as any find of a running VMM is recorded (#516): a
-	// start held here may never be sent again, and its checkout is charged meanwhile.
-	c.foundCheckout(ctx, cmp, foundCheckoutBytes(c.wireOf(cmp.Node), res.Workspace))
-	c.foundRoot(ctx, cmp, foundRootBytes(c.wireOf(cmp.Node), res.Workspace))
+	// WHAT ITS VMM HOLDS, as any find of a running VMM is recorded (#516): a start held here may
+	// never be sent again, and its disks are charged meanwhile.
+	c.recordFound(ctx, cmp, c.wireOf(cmp.Node), res.Workspace)
 
 	// HELD, SAID ONCE: nothing ends it on a timer; what refused it passing sends its start
 	// again, and a removal its owner or an operator asks ends it.
@@ -1892,7 +1900,8 @@ func (c *Controller) endStart(ctx context.Context, cmp workspace.Compute, why er
 // resumeAnswerLost settles a resume whose answer never came back, without sending it
 // again.
 func (c *Controller) resumeAnswerLost(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute) error {
-	if _, ok := c.wire.WorkspaceTargetOf(cmp.Node); !ok {
+	target, ok := c.wire.WorkspaceTargetOf(cmp.Node)
+	if !ok {
 		return nil
 	}
 
@@ -1921,7 +1930,15 @@ func (c *Controller) resumeAnswerLost(ctx context.Context, ws workspace.Workspac
 		return err
 	}
 
-	return c.alloc.FinishStart(ctx, ws.ID, ws.Epoch, cmp.ID)
+	if err := c.alloc.FinishStart(ctx, ws.ID, ws.Epoch, cmp.ID); err != nil {
+		return err
+	}
+
+	// WHAT ITS VMM HOLDS, as any find of a running VMM is recorded (#516), once it is the workspace's
+	// current VMM: a suspension asked next may leave no other find to read it.
+	c.recordFound(ctx, cmp, target.Wire, res.Workspace)
+
+	return nil
 }
 
 // forkView takes a fork's view of its source's checkout on the source's host, once.

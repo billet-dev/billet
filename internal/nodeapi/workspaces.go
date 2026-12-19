@@ -1358,6 +1358,9 @@ type WorkspaceResult struct {
 	// from its device (#516): its golden's disk size, which the plane records on the golden. 0 where
 	// none was read.
 	RootBytes int64 `json:"root_bytes,omitempty"`
+	// SuspensionHeld, from VersionRootBytes, is a find's word that the running VMM it found still holds
+	// the snapshots of the suspension it resumed from (#516), which the plane charges until they go.
+	SuspensionHeld bool `json:"suspension_held,omitempty"`
 	// CheckoutBytes, from VersionWorkspaceVolumeBytes, is the size of a workspace's checkout as
 	// a launch or a fork that started it, or a find of its VMM, read it from its device (#516):
 	// the size it was created at, which the plane records as its charge. 0 where none was read.

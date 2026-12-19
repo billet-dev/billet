@@ -3469,6 +3469,7 @@ func workspaceFrom(r ledgerdb.Workspace) workspace.Workspace {
 		EgressClosedCompute: r.EgressClosedCompute,
 		VolumeBytes:         r.VolumeBytes,
 		ReservedVolumeBytes: r.ReservedVolumeBytes,
+		SuspensionHeld:      r.SuspensionHeld == 1,
 	}
 }
 

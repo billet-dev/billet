@@ -121,4 +121,40 @@ func TestAFindRecordsAGoldensDiskFromAWorkspacesRoot(t *testing.T) {
 
 		return err == nil && g.DiskBytes == size
 	})
+
+	// AND WHAT IT SAYS OF THE SUSPENSION ITS VMM STILL HOLDS, which charges the workspace's disks twice.
+	host.SetSuspensionHeld(true)
+
+	waitUntil(t, "a find to record the held suspension", func() bool {
+		return workspaceIn(t, s, ws.ID).SuspensionHeld
+	})
+
+	host.SetSuspensionHeld(false)
+
+	waitUntil(t, "a find to let go of the held suspension", func() bool {
+		return !workspaceIn(t, s, ws.ID).SuspensionHeld
+	})
+}
+
+// A GOLDEN IS PUBLISHED WITH ITS DISK READ AT ITS CAPTURE (#516), from its builder's root, through the
+// plane, the wire and the node as they run: the first workspace of it is admitted under a storage limit
+// without waiting for a find of one of its own.
+func TestAGoldenIsPublishedWithItsDiskReadAtItsCapture(t *testing.T) {
+	host := simulated.NewHost()
+	gate := &gatedProvider{}
+
+	s := newStack(t, workspaceStackOpts(host, gate)...)
+	stop := s.run(t)
+	defer stop()
+
+	const size = int64(8) << 30
+
+	host.SetRootBytes(size)
+
+	golden := buildGolden(t, s)
+
+	if golden.State != workspace.GoldenPublished || golden.DiskBytes != size {
+		t.Fatalf("a golden whose builder's root was read at its capture is %s with its disk at %d, want "+
+			"published at %d", golden.State, golden.DiskBytes, size)
+	}
 }

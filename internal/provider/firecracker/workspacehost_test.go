@@ -406,21 +406,58 @@ func TestALaunchAnswersTheSizeItReadItsCheckoutAt(t *testing.T) {
 	}
 
 	// AND A FIND OF ITS VMM READS THE CHECKOUT IT HOLDS, which measures one no launch read, and its ROOT,
-	// from the device its chroot's root disk node names (#516).
+	// from the host device recorded as its root once attached (#516).
 	const rootBytes = int64(8) << 30
 
-	h.p.nodeDeviceBytes = func(node string) (int64, error) {
-		if node != h.p.jailFor(theInstance).rootDiskPath() {
-			return 0, fmt.Errorf("asked of %s, not the root disk node", node)
+	res, err := resourcesOf(h.p.jailFor(theInstance))
+	if err != nil || res.RootDevice == "" {
+		t.Fatalf("the launch recorded no root device: %+v (%v)", res, err)
+	}
+
+	checkoutBytes := h.p.deviceBytes
+	h.p.deviceBytes = func(device string) (int64, error) {
+		if device == res.RootDevice {
+			return rootBytes, nil
 		}
 
-		return rootBytes, nil
+		return checkoutBytes(device)
 	}
 
 	found, ok, err := h.p.Find(t.Context(), theInstance)
-	if err != nil || !ok || found.CheckoutBytes != theCheckoutBytes || found.RootBytes != rootBytes {
-		t.Errorf("a find of the launched VMM answered %+v (%t, %v), want its checkout read at %d and its root at %d",
-			found, ok, err, theCheckoutBytes, rootBytes)
+	if err != nil || !ok || found.CheckoutBytes != theCheckoutBytes || found.RootBytes != rootBytes ||
+		found.SuspensionHeld {
+		t.Errorf("a find of the launched VMM answered %+v (%t, %v), want its checkout read at %d, its root at %d "+
+			"and no suspension held", found, ok, err, theCheckoutBytes, rootBytes)
+	}
+
+	// A CAPTURE READS THE ROOT AS A FIND DOES (#516), and nothing of an instance not here.
+	if got := h.p.RootDiskBytes(t.Context(), theInstance); got != rootBytes {
+		t.Errorf("a capture's read of the root answered %d, want %d", got, rootBytes)
+	}
+
+	if got := h.p.RootDiskBytes(t.Context(), "no-such-instance"); got != 0 {
+		t.Errorf("a capture's read of no instance answered %d", got)
+	}
+
+	// A RESUME WHOSE SUSPENSION WAS NOT LET GO OF IS SAID HELD, woken or not yet, until its record of the
+	// resume goes.
+	j := h.p.jailFor(theInstance)
+
+	for _, woken := range []bool{false, true} {
+		res.ResumedFrom = &resumedRecord{Workspace: "w", Generation: "g", Woken: woken}
+		if err := h.p.writeResources(j, res); err != nil {
+			t.Fatalf("writeResources: %v", err)
+		}
+
+		if found, ok, err := h.p.Find(t.Context(), theInstance); err != nil || !ok || !found.SuspensionHeld {
+			t.Errorf("a find of a VMM still holding its suspension (woken %t) answered %+v (%t, %v), want it held",
+				woken, found, ok, err)
+		}
+	}
+
+	res.ResumedFrom = nil
+	if err := h.p.writeResources(j, res); err != nil {
+		t.Fatalf("writeResources: %v", err)
 	}
 
 	// ONE TAKEN TO RUN BECAUSE ITS STATE COULD NOT BE READ READS NONE: its socket answers nothing and
@@ -437,12 +474,24 @@ func TestALaunchAnswersTheSizeItReadItsCheckoutAt(t *testing.T) {
 			found, ok, err)
 	}
 
-	// ONE WHOSE SLOT NO LONGER HOLDS IT READS NONE.
+	// A ROOT NODE THAT IS NO LONGER ITS RECORDED DEVICE READS NONE: something put another in its place.
 	vmm.mu.Lock()
 	vmm.beforeInfo = nil
 	vmm.mu.Unlock()
 
 	h.p.cgroupStateFn = func(jail) (cgroupState, error) { return cgroupPopulated, nil }
+
+	holds := h.p.slotHolds
+	rootNode := h.p.jailFor(theInstance).rootDiskPath()
+	h.p.slotHolds = func(slot, device string) bool { return slot != rootNode && holds(slot, device) }
+
+	if found, ok, err := h.p.Find(t.Context(), theInstance); err != nil || !ok || found.RootBytes != 0 ||
+		found.CheckoutBytes != theCheckoutBytes {
+		t.Errorf("a find of a VMM whose root node is another device answered %+v (%t, %v), want its checkout "+
+			"and no root", found, ok, err)
+	}
+
+	// ONE WHOSE SLOT NO LONGER HOLDS IT READS NONE.
 	h.p.slotHolds = func(string, string) bool { return false }
 
 	if found, ok, err := h.p.Find(t.Context(), theInstance); err != nil || !ok || found.CheckoutBytes != 0 {

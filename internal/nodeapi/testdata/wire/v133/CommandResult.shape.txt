@@ -48,6 +48,8 @@ CommandResult.workspace tag omitempty
 CommandResult.workspace pointer
 CommandResult.workspace.root_bytes tag omitempty
 CommandResult.workspace.root_bytes int64
+CommandResult.workspace.suspension_held tag omitempty
+CommandResult.workspace.suspension_held bool
 CommandResult.workspace.checkout_bytes tag omitempty
 CommandResult.workspace.checkout_bytes int64
 CommandResult.workspace.hold tag omitempty

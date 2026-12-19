@@ -1687,8 +1687,11 @@ const (
 	// golden build's root, a clone of its golden's disk, which a restore never resizes, so the plane
 	// records it as that golden's disk size, every workspace of the golden's root charge.
 	//
+	// A find answers too whether the VMM still holds the snapshots of the suspension it resumed from
+	// (WorkspaceResult.SuspensionHeld), and a golden build's capture the size of its builder's root.
+	//
 	// REPORTED, NEVER REFUSED: below it a find answers no size, which the plane reads as one it cannot
-	// tell, and the node's client drops the field. MinVersion does not move.
+	// tell, and the node's client drops both fields. MinVersion does not move.
 	VersionRootBytes = 133
 )
 

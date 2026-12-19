@@ -17,6 +17,7 @@ const newestMigration = 172
 
 // undoGoldenDiskBytes is what migration 172 added, taken back with its record.
 var undoGoldenDiskBytes = []string{
+	`ALTER TABLE workspaces DROP COLUMN suspension_held`,
 	`ALTER TABLE goldens DROP COLUMN disk_bytes`,
 	`DELETE FROM schema_migrations WHERE version = 172`,
 }

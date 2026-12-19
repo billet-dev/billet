@@ -864,6 +864,12 @@ func (r *Runner) goldenCapture(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		// WHAT A BROWSER GOLDEN'S BUILDER SAID OF CHROME'S DIRECTORY, as its capture judged it
 		// (#1109): the guest's word.
 		out.GoldenChrome = ev.Chrome
+
+		// THE SIZE OF ITS BUILDER'S ROOT, the golden's disk (#516), so a golden is measured before it
+		// is published.
+		if reader, ok := r.provider.(provider.RootDiskReader); ok {
+			out.RootBytes = max(reader.RootDiskBytes(ctx, name), 0)
+		}
 	}
 
 	if err != nil {
@@ -1953,6 +1959,7 @@ func (r *Runner) workspaceFind(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	if found {
 		out.CheckoutBytes = max(inst.CheckoutBytes, 0)
 		out.RootBytes = max(inst.RootBytes, 0)
+		out.SuspensionHeld = inst.SuspensionHeld
 	}
 
 	// RUNNING ONLY ONCE RELEASED, where the backend can say (#938, #1070): the plane

@@ -923,34 +923,6 @@ func blockDeviceBytes(device string) (int64, error) {
 	return sectors * 512, nil
 }
 
-// blockNodeBytes reads the size of the block device node names from sysfs by its device number, in
-// 512-byte sectors as the kernel counts them (#516): a node in a jail's chroot, which is no path under
-// /dev. A node that is no block device, or a size the kernel does not name, is an error.
-func blockNodeBytes(node string) (int64, error) {
-	var st unix.Stat_t
-	if err := unix.Lstat(node, &st); err != nil {
-		return 0, err
-	}
-
-	if st.Mode&unix.S_IFMT != unix.S_IFBLK {
-		return 0, fmt.Errorf("%s is not a block device", bounded(node))
-	}
-
-	dev := uint64(st.Rdev) //nolint:unconvert,nolintlint // Rdev is int32 on darwin, uint64 on linux
-
-	raw, err := os.ReadFile(fmt.Sprintf("/sys/dev/block/%d:%d/size", unix.Major(dev), unix.Minor(dev)))
-	if err != nil {
-		return 0, err
-	}
-
-	sectors, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
-	if err != nil || sectors <= 0 || sectors > (1<<62)/512 {
-		return 0, fmt.Errorf("the kernel names no usable size for %s", bounded(node))
-	}
-
-	return sectors * 512, nil
-}
-
 // releaseCheckout lets go of a workspace's checkout on this host once its VMM is proved
 // gone, keeping the volume for DiscardWorkspace. Nothing to let go of is nil.
 func (p *Provider) releaseCheckout(ctx context.Context, res resources) error {

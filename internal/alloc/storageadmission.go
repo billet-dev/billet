@@ -103,7 +103,7 @@ func admitAgainstTx(ctx context.Context, q state.ReadOps, limit, reserved, owner
 		}
 
 		return fmt.Errorf("%w: %w: %d of %s are charged a size this ledger cannot tell (%s), so %s cannot be "+
-			"held to; resume or start each so its checkout is read, or remove it", ErrWorkspaceRefused,
+			"held to; resume or start each on a node at wire 133 or newer so its checkout and its golden's disk are read, or remove it", ErrWorkspaceRefused,
 			ErrStorageCap, sum.Unknown, what, unknownNames(rows, sum.Unknown), key)
 	}
 
@@ -222,6 +222,21 @@ func (a *Allocator) RecordGoldenDiskBytes(ctx context.Context, id string, size i
 			ID: id, DiskBytes: size,
 		}); err != nil {
 			return fmt.Errorf("alloc: record the size of golden %s's disk: %w", id, err)
+		}
+
+		return nil
+	})
+}
+
+// RecordSuspensionHeld records whether a find of workspace id's current VMM, compute, said it still
+// holds the snapshots of the suspension it resumed from (#516): while it does, the workspace's disks
+// are charged twice. An observation of its current VMM only, recorded without moving any epoch.
+func (a *Allocator) RecordSuspensionHeld(ctx context.Context, id, compute string, held bool) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := state.WriteQueries(tx).RecordSuspensionHeld(ctx, ledgerdb.RecordSuspensionHeldParams{
+			ID: id, CurrentCompute: compute, SuspensionHeld: boolInt(held),
+		}); err != nil {
+			return fmt.Errorf("alloc: record whether workspace %s's VMM holds a suspension: %w", id, err)
 		}
 
 		return nil

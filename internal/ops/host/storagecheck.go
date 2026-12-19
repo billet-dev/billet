@@ -79,6 +79,6 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 	}
 
 	fmt.Fprintf(env.Stdout, "storage  %d open workspaces are charged a size this ledger cannot tell, %s: %s; "+
-		"resume or start each so its checkout is read, or remove it\n", charges.Unknown, consequence,
+		"resume or start each on a node at wire 133 or newer so its checkout and its golden's disk are read, or remove it\n", charges.Unknown, consequence,
 		strings.Join(named, ", "))
 }
