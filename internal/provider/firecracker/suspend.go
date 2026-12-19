@@ -192,7 +192,7 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w: %w", provider.ErrSuspendAborted, err)
 	}
 
-	shape, err := p.admitSuspend(ctx, j, res, req.Instance)
+	shape, err := p.admitSuspend(ctx, j, &res, req.Instance)
 	if err != nil {
 		return provider.GenerationEvidence{}, err
 	}
@@ -265,7 +265,9 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 // capture: a workspace's VMM not proved unique and released, whose barrier is older than
 // the one that suspends, with no checkout, whose root is not where its record says, or a host
 // without the scratch's tools. Its room is held after (reserveRoom).
-func (p *Provider) admitSuspend(ctx context.Context, j jail, res resources, instance string) (guestShape, error) {
+// A woken resume's cleanup it finishes first is written into res, which its caller writes next, so
+// the jail never records both a resume and the suspension after it (releaseRoot keeps such a root).
+func (p *Provider) admitSuspend(ctx context.Context, j jail, res *resources, instance string) (guestShape, error) {
 	switch {
 	case !res.Unique.proved() || !res.Released:
 		return guestShape{}, fmt.Errorf("firecracker: %w: %s is not yet released as a workspace",
@@ -295,7 +297,7 @@ func (p *Provider) admitSuspend(ctx context.Context, j jail, res resources, inst
 				"suspension", instance)
 		}
 
-		if err := p.finishResumedLocked(ctx, j, &res, suspensions); err != nil {
+		if err := p.finishResumedLocked(ctx, j, res, suspensions); err != nil {
 			return guestShape{}, fmt.Errorf("firecracker: finish %s's resume before it is suspended again: %w",
 				instance, err)
 		}
@@ -311,7 +313,7 @@ func (p *Provider) admitSuspend(ctx context.Context, j jail, res resources, inst
 			provider.ErrSuspendAborted, instance, bounded(j.execName), p.execName)
 	}
 
-	if err := p.rootStoreHolds(ctx, instance, res); err != nil {
+	if err := p.rootStoreHolds(ctx, instance, *res); err != nil {
 		return guestShape{}, fmt.Errorf("%w: %w", provider.ErrSuspendAborted, err)
 	}
 
