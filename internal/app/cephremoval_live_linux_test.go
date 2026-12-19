@@ -429,6 +429,28 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 		return nil
 	}
 
+	// detach unmounts dir lazily as root (umount2 with MNT_DETACH), within a bound of its own. A ceph-fuse in a
+	// container leaves the host a propagated copy of its mount, and once the container goes the kernel does not
+	// propagate the unmount of the namespace that went to its peers: `fusermount -uz` left that copy in the table,
+	// and a root lazy unmount removed it (measured on ubuntu-01, 2026-12-19). A directory that is no mount answers
+	// EINVAL, which is nothing to undo.
+	detach := func() error {
+		done := make(chan error, 1)
+
+		go func() { done <- unix.Unmount(dir, unix.MNT_DETACH) }()
+
+		select {
+		case err := <-done:
+			if err != nil && !errors.Is(err, unix.EINVAL) {
+				return fmt.Errorf("detach %s: %w", dir, err)
+			}
+
+			return nil
+		case <-time.After(20 * time.Second):
+			return fmt.Errorf("detach %s did not answer within 20s", dir)
+		}
+	}
+
 	// stillMounted is the table's word, a table that cannot be read taken for a mount still there.
 	stillMounted := func() bool {
 		m, err := mountedAt(dir)
@@ -529,7 +551,7 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 				break
 			}
 
-			if err := fusermount("-uz", dir); err != nil {
+			if err := detach(); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -586,7 +608,7 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 		cancelSession()
 
 		killErr := kill()
-		detachErr := fusermount("-uz", dir)
+		detachErr := detach()
 
 		// AN END OF CEPH-FUSE'S OWN, found by the kill or the teardown, is read once both have run.
 		select {
