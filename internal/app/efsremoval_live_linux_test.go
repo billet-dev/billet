@@ -45,6 +45,7 @@ type emptyAttempt struct {
 	// mounted and walked are what the real mount and walk under it (homeempty.EmptyNFS) answered, which the real
 	// emptier's answer is read from.
 	mounted    bool
+	walks      int
 	walked     homeempty.Result
 	walkFailed string
 	answer     nodeapi.HomeEmptiedAnswer
@@ -59,10 +60,8 @@ type emptyAttempt struct {
 // removal went through the real emptying, not around it, and only once the access point carried its removal's tag.
 type observedEmptier struct {
 	real *efsHomes
-	efs  *awsefs.Client
-	// created and fileSystem are what an access point is judged this run's by.
-	created    *createdIDs
-	fileSystem string
+	// created is what an access point is described and judged this run's through.
+	created *createdIDs
 	// one holds one emptying through the real emptier at a time, its mount observed alone.
 	one sync.Mutex
 
@@ -88,13 +87,6 @@ func (o *observedEmptier) emptyThrough(ctx context.Context, wrap func(emptyNFS) 
 	defer func() { o.real.emptyNFS = installed }()
 
 	return o.real.Empty(ctx, home, notAfter)
-}
-
-// tokens is every client token this run's create submitted.
-func (o *observedEmptier) tokens() []string {
-	_, tokens := o.created.ids()
-
-	return tokens
 }
 
 // permit names the one access point this run may empty.
@@ -141,17 +133,16 @@ func (v invocation) Empty(ctx context.Context, home agentauth.EFSHome, notAfter 
 			home.AccessPoint)
 	}
 
-	// THE TAG BY EFS'S OWN WORD, read independently of the removal that wrote it.
-	ap, err := v.o.efs.DescribeAccessPoint(ctx, home.AccessPoint)
+	// THE TAG BY EFS'S OWN WORD, read independently of the removal that wrote it, through the record of every
+	// contradiction of this run's ownership.
+	ap, err := v.o.created.DescribeAccessPoint(ctx, home.AccessPoint)
 	if err != nil {
 		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("describe %s before its emptying: %w", home.AccessPoint, err)
 	}
 
-	// ONLY THIS RUN'S, by the same description: one contradicting it is rejected for good and never emptied.
-	if why := contradiction(ap, v.o.fileSystem, v.o.tokens()); why != "" {
-		v.o.created.reject(home.AccessPoint, why)
-
-		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("%s is described as not this run's: %s", home.AccessPoint, why)
+	// ONLY THIS RUN'S: one any description ever contradicted, this one included, is never emptied.
+	if why, rejected := v.o.created.rejections()[home.AccessPoint]; rejected {
+		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("%s was described as not this run's: %s", home.AccessPoint, why)
 	}
 
 	v.at.tag, v.at.tagged = ap.Tags[efshome.TagRemoval]
@@ -162,6 +153,7 @@ func (v invocation) Empty(ctx context.Context, home agentauth.EFSHome, notAfter 
 		return func(walk, hard context.Context, dir string, port int, uid int64) (homeempty.Result, error) {
 			res, err := installed(walk, hard, dir, port, uid)
 
+			v.at.walks++
 			v.at.mounted, v.at.walked = true, res
 			if err != nil {
 				v.at.walkFailed = err.Error()
@@ -548,7 +540,7 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatal("newEFSHomes installs a mount and walk other than homeempty.EmptyNFS")
 	}
 
-	observed := &observedEmptier{real: node, efs: client, fileSystem: fsID}
+	observed := &observedEmptier{real: node}
 
 	discard := slog.New(slog.DiscardHandler)
 	gate := &emptyGate{}
@@ -622,6 +614,10 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 			ap.ID, made, tokens)
 	}
 
+	if why, rejected := created.rejections()[ap.ID]; rejected {
+		t.Fatalf("the owner's home %s was described as not this run's (%s); it is not emptied", ap.ID, why)
+	}
+
 	present = ap.ID
 	observed.permit(ap.ID)
 	t.Logf("the owner's home is access point %s", ap.ID)
@@ -671,8 +667,9 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	for i, at := range attempts {
 		if at.target != ap.ID || !at.reached || !at.tagged || at.tag != authority || at.answer.Removed != 0 ||
 			at.real.Removed != 0 ||
-			(at.mounted && (at.walkFailed != "" || at.walked != (homeempty.Result{Outcome: homeempty.Emptied}))) {
-			t.Errorf("emptying %d: %+v; want it for %s, reaching the emptier tagged %s=%s, any walk of it emptied, "+
+			(at.mounted && (at.walks != 1 || at.walkFailed != "" ||
+				at.walked != (homeempty.Result{Outcome: homeempty.Emptied}))) {
+			t.Errorf("emptying %d: %+v; want it for %s, reaching the emptier tagged %s=%s, any walk of it one, emptied, "+
 				"read back whole and removing nothing", i, at, ap.ID, efshome.TagRemoval, authority)
 		}
 	}
@@ -692,8 +689,9 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	}
 
 	// GONE BY EFS'S OWN WORD, by id: a 404 naming AccessPointNotFound, as the removal itself decides it.
-	if _, err := client.DescribeAccessPoint(t.Context(), ap.ID); !notFound(err) {
-		t.Fatalf("the access point %s after the removal: %v; want it not found", ap.ID, err)
+	if _, err := created.DescribeAccessPoint(t.Context(), ap.ID); !notFound(err) {
+		t.Fatalf("the access point %s after the removal: %v (a contradiction of its ownership: %q); want it not "+
+			"found", ap.ID, err, created.rejections()[ap.ID])
 	}
 
 	proved = true
