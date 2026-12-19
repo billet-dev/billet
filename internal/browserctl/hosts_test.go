@@ -255,20 +255,26 @@ func TestAReadWhoseNodeIsAwayStaysOwed(t *testing.T) {
 }
 
 // A READ ITS NODE WAS NEVER HANDED IS GIVEN BACK (#2316): a node that withdrew between the target
-// check and the dispatch answers, by the plane, that it never took the command; the read is owed
-// again, not spent, and asked once the node takes it.
+// check and the dispatch answers, by the plane, that it never took the command, and is away; the
+// read is owed again, not spent, and asked once the node is back.
 func TestAReadItsNodeWasNeverHandedIsGivenBack(t *testing.T) {
 	t.Parallel()
 
-	var mu sync.Mutex
+	var (
+		mu     sync.Mutex
+		h      *harness
+		handed bool
+	)
 
-	handed := false
-	h := recordingHarness(t, func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+	// The fake calls an answer under its own lock, so the node goes away here as it would
+	// between the target check and the dispatch.
+	h = recordingHarness(t, func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
 		mu.Lock()
 		defer mu.Unlock()
 
 		if !handed {
 			handed = true
+			h.wire.offline = true
 
 			return nodeapi.CommandResult{Error: "no node process took the command",
 				Workspace: &nodeapi.WorkspaceResult{NotAttempted: true}}
@@ -295,6 +301,7 @@ func TestAReadItsNodeWasNeverHandedIsGivenBack(t *testing.T) {
 		t.Fatalf("the record after a read its node never took is %+v, %t, %v; want to read again", rec, ok, err)
 	}
 
+	setOffline(h, false)
 	h.pass(t)
 	h.pass(t)
 
@@ -351,41 +358,45 @@ func TestAPersistingSessionsSaveIsJudgedNotAskedWhileItsReadIsOwed(t *testing.T)
 	}
 }
 
-// A READ A NODE TOO OLD REFUSES IS SPENT, NOT OWED (#2316): a node present at a wire that records no
-// hosts is answered not attempted by the plane, and the read is settled unread at once, the release
-// going on, never held for a node that would never take it.
-func TestAReadANodeTooOldRefusesIsSpent(t *testing.T) {
+// A READ A PRESENT NODE NEVER TOOK IS SPENT, NOT OWED (#2316): a node still registered that never
+// took the read (its queue's bound passed on a busy node, or a process at a wire that records no
+// hosts) is answered not attempted by the plane, and the read is settled unread at once, the release
+// going on, never held for it, so its save is not held either.
+func TestAReadAPresentNodeNeverTookIsSpent(t *testing.T) {
 	t.Parallel()
 
-	h := recordingHarness(t, func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
-		return nodeapi.CommandResult{Error: "this command needs a newer wire; it was not delivered",
-			Workspace: &nodeapi.WorkspaceResult{NotAttempted: true}}
-	})
+	for _, wire := range []int{0, nodeapi.VersionBrowserRecordHosts - 1} {
+		h := recordingHarness(t, func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+			return nodeapi.CommandResult{Error: "no node process took the command",
+				Workspace: &nodeapi.WorkspaceResult{NotAttempted: true}}
+		})
 
-	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
-	if err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+		s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
 
-	h.pass(t)
+		h.pass(t)
 
-	h.wire.mu.Lock()
-	h.wire.wire = nodeapi.VersionBrowserRecordHosts - 1
-	h.wire.mu.Unlock()
+		h.wire.mu.Lock()
+		h.wire.wire = wire
+		h.wire.mu.Unlock()
 
-	if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+		if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+			t.Fatalf("Release: %v", err)
+		}
 
-	h.pass(t)
+		h.pass(t)
 
-	if rec, ok, err := h.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || !ok ||
-		rec.State != alloc.HostsNotRecord || rec.Reason != alloc.HostsUnread {
-		t.Errorf("the record a node too old refused is %+v, %t, %v; want unrecorded, unread", rec, ok, err)
-	}
+		if rec, ok, err := h.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || !ok ||
+			rec.State != alloc.HostsNotRecord || rec.Reason != alloc.HostsUnread {
+			t.Errorf("wire %d: the record a present node never took is %+v, %t, %v; want unrecorded, unread",
+				wire, rec, ok, err)
+		}
 
-	if phase := sessionPhase(t, h, s.ID); phase == workspace.PhaseRunning {
-		t.Errorf("the compute after a read a node too old refused is still running, want its release gone on")
+		if phase := sessionPhase(t, h, s.ID); phase == workspace.PhaseRunning {
+			t.Errorf("wire %d: the compute after a read a present node never took is still running", wire)
+		}
 	}
 }
 
