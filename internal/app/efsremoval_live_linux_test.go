@@ -52,8 +52,11 @@ type emptyAttempt struct {
 	realFailed string
 	// mounted and walked are what the real mount and walk under it (homeempty.EmptyNFS) answered, which the real
 	// emptier's answer is read from.
-	mounted    bool
-	walks      int
+	mounted bool
+	walks   int
+	// walkerRan is the walk itself begun, its mount made and its root proved the owner's; an attempt that failed
+	// before it removed nothing.
+	walkerRan  bool
 	walked     homeempty.Result
 	walkFailed string
 	answer     nodeapi.HomeEmptiedAnswer
@@ -159,7 +162,19 @@ func (v invocation) Empty(ctx context.Context, home agentauth.EFSHome, notAfter 
 	// THE MOUNT AND THE WALK, observed beneath the real emptier: none of it replaced.
 	answer, err := v.o.emptyThrough(ctx, func(installed emptyNFS) emptyNFS {
 		return func(walk, hard context.Context, dir string, port int, uid int64) (homeempty.Result, error) {
-			res, err := installed(walk, hard, dir, port, uid)
+			// THE INSTALLED MOUNT AND WALK, which the test holds to be homeempty.EmptyNFS, InNFS with Empty: asked
+			// as that, with Empty observed beginning.
+			if reflect.ValueOf(installed).Pointer() != reflect.ValueOf(homeempty.EmptyNFS).Pointer() {
+				return homeempty.Result{}, errors.New("the node's mount and walk is not homeempty.EmptyNFS")
+			}
+
+			res, err := homeempty.InNFS(walk, hard, dir, port, uid, func(c context.Context, root int) (homeempty.Result,
+				error,
+			) {
+				v.at.walkerRan = true
+
+				return homeempty.Empty(c, root)
+			})
 
 			v.at.walks++
 			v.at.mounted, v.at.walked = true, res
@@ -1114,6 +1129,9 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 				case err == nil:
 					pending[id] = fmt.Errorf("emptied as %+v", res)
 				default:
+					// THE MOUNT TARGETS FOUND AFRESH at the next ask: one cached may be the one that failed.
+					homes.dropProof()
+
 					pending[id] = err
 				}
 			}
@@ -1279,16 +1297,20 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 	var removed int64
 
+	// AN ATTEMPT THAT FAILED BEFORE ITS WALK BEGAN removed nothing, and is one the removal asks again: only its
+	// target and, where it reached the emptier, its tag are held.
 	for i, at := range attempts {
-		if at.target != ap.ID || !at.reached || !at.tagged || at.tag != authority ||
-			(at.failed == "" && at.answer.Removed != at.real.Removed) ||
-			(at.mounted && (at.walks != 1 || at.walkFailed != "" || at.walked.Removed != at.real.Removed ||
+		if at.target != ap.ID || (at.reached && (!at.tagged || at.tag != authority)) ||
+			(at.walkerRan && (!at.reached || at.walks != 1 || at.walkFailed != "" ||
+				(at.failed == "" && at.answer.Removed != at.real.Removed) || at.walked.Removed != at.real.Removed ||
 				at.walked.Outcome != homeempty.Emptied && at.walked.Outcome != homeempty.Partial)) {
-			t.Errorf("emptying %d: %+v; want it for %s, reaching the emptier tagged %s=%s, any walk of it one, read "+
-				"back whole and counted as answered", i, at, ap.ID, efshome.TagRemoval, authority)
+			t.Errorf("emptying %d: %+v; want it for %s, any that reached the emptier tagged %s=%s, and any walk "+
+				"begun one, read back whole and counted as answered", i, at, ap.ID, efshome.TagRemoval, authority)
 		}
 
-		removed += at.walked.Removed
+		if at.walkerRan {
+			removed += at.walked.Removed
+		}
 	}
 
 	if removed != int64(len(liveTree)) {
@@ -1301,7 +1323,7 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	}
 
 	if last := attempts[len(attempts)-1]; last.failed != "" || last.realFailed != "" ||
-		last.real.Outcome != nodeapi.HomeEmptyDone || last.answer != last.real || !last.mounted ||
+		last.real.Outcome != nodeapi.HomeEmptyDone || last.answer != last.real || !last.mounted || !last.walkerRan ||
 		last.walkFailed != "" || last.walked.Outcome != homeempty.Emptied ||
 		!last.openAtAnswer || last.runAtAnswer != recorded.Run {
 		t.Fatalf("the last emptying: %+v; want the home mounted and walked emptied, the real emptier's %s answered "+

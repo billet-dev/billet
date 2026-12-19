@@ -156,10 +156,21 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 		}
 	}
 
-	// awaitExit takes ceph-fuse's end within d, false where it has not ended.
+	// awaitExit takes ceph-fuse's end within d, false where it has not ended; d of zero takes one already there,
+	// never losing it to a timer ready at the same moment.
 	awaitExit := func(d time.Duration) bool {
 		if waited {
 			return true
+		}
+
+		if d <= 0 {
+			select {
+			case err := <-exited:
+				took(err)
+			default:
+			}
+
+			return waited
 		}
 
 		select {
@@ -220,12 +231,13 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 	teardown := func(gently bool) error {
 		var errs []error
 
-		// AN END ALREADY THERE is ceph-fuse's own, taken before anything here asks it to end.
+		// AN END ALREADY THERE is ceph-fuse's own, taken before anything here asks it to end; asked is set only
+		// as an unmount or a kill is actually asked.
 		awaitExit(0)
 
-		asked = true
-
 		if gently && stillMounted() {
+			asked = true
+
 			if err := fusermount("-u", dir); err != nil {
 				errs = append(errs, err)
 			}
@@ -303,12 +315,17 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 		killErr := kill()
 		detachErr := fusermount("-uz", dir)
 
+		// AN END OF CEPH-FUSE'S OWN, found by the kill or the teardown, is read once both have run.
 		select {
 		case sErr := <-session:
-			return errors.Join(why, sErr, killErr, teardown(false))
+			tErr := teardown(false)
+
+			return errors.Join(why, unexpected, sErr, killErr, tErr)
 		case <-time.After(30 * time.Second):
-			return errors.Join(why, errors.New("LEFT: the work on the home did not end once its mount was detached"),
-				killErr, detachErr, teardown(false))
+			tErr := teardown(false)
+
+			return errors.Join(why, unexpected, errors.New("LEFT: the work on the home did not end once its mount "+
+				"was detached"), killErr, detachErr, tErr)
 		}
 	}
 
@@ -322,7 +339,7 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 	case err := <-exited:
 		took(err)
 
-		return abandoned(unexpected)
+		return abandoned(nil)
 	case <-sessionCtx.Done():
 		return abandoned(errors.New("the work on the home outlasted its bound"))
 	}
