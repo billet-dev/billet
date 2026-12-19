@@ -367,6 +367,11 @@ func (a *Allocator) prepareGoldenBuild(req GoldenBuildRequest) (preparedBuild, e
 		minWire = max(minWire, LevelGoldenWireVersion)
 	}
 
+	// UNDER A STORAGE LIMIT, A GOLDEN A WORKSPACE IS CREATED FROM ON A HOST WHOSE CAPTURE SAYS ITS DISK (#516).
+	if a.storage.ReadsGoldenDisk(req.Kind) {
+		minWire = max(minWire, RootBytesGoldenWireVersion)
+	}
+
 	// A RUNNER GOLDEN'S ROOT SIZE, ON A HOST THAT BUILDS AT IT (#1895), and no other kind's.
 	switch {
 	case req.Disk < 0:
@@ -710,6 +715,23 @@ func (a *Allocator) PublishGolden(ctx context.Context, id string) error {
 		}
 
 		now := ts(a.now())
+
+		// UNDER A STORAGE LIMIT, A GOLDEN A WORKSPACE IS CREATED FROM IS NEVER PUBLISHED WITH ITS DISK UNREAD
+		// (#516): every create from it would be refused, and once published it would be its repository's
+		// newest, chosen over a read one and displacing it in every path that replaces a golden. Its builder,
+		// gone, can no longer be read, so it is retired, its copy recorded so its removal finds it, and
+		// whatever it would have replaced stays.
+		if a.storage.ReadsGoldenDisk(golden.Kind) && golden.DiskBytes <= 0 {
+			if err := q.UpsertGoldenCopy(ctx, ledgerdb.UpsertGoldenCopyParams{
+				GoldenID: golden.ID, Node: golden.Node, State: string(workspace.CopyPresent), UpdatedAt: now,
+			}); err != nil {
+				return err
+			}
+
+			return setGoldenTx(ctx, q, a, golden.ID, workspace.GoldenPublishing, workspace.GoldenRetired,
+				"its disk was not read, and under a storage limit no create could start from it, so it was "+
+					"never published; build it again on a node whose capture reads it")
+		}
 
 		rows, err := q.SetGoldenState(ctx, ledgerdb.SetGoldenStateParams{
 			ID: golden.ID, FromState: string(workspace.GoldenPublishing), ToState: string(workspace.GoldenPublished),
@@ -1337,8 +1359,9 @@ func goldenFrom(r ledgerdb.Golden) workspace.Golden {
 		RetiredAt: r.RetiredAt, RemovedAt: r.RemovedAt, Detail: r.Detail, Network: r.Network,
 		Application: r.Application, ApplicationCommit: r.ApplicationCommit, ApplicationDigest: r.ApplicationDigest,
 		Rebuild: r.Rebuild, Sizes: r.Sizes, Components: components, BarrierRevision: int(r.BarrierRevision),
-		Chrome:   workspace.GoldenChrome(r.Chrome),
-		RootDisk: config.ByteSize(r.RootBytes),
+		Chrome:    workspace.GoldenChrome(r.Chrome),
+		RootDisk:  config.ByteSize(r.RootBytes),
+		DiskBytes: r.DiskBytes,
 		Evidence: workspace.GoldenEvidence{
 			Deployment: r.Deployment, Builder: r.BuilderCompute, Scope: r.Scope, Disk: r.Disk,
 			Fingerprint: r.Fingerprint, Record: r.RecordDigest, State: r.StateDigest, Memory: r.MemoryDigest,

@@ -128,9 +128,13 @@ func (c *Controller) launchApplicationBuild(ctx context.Context, g workspace.Gol
 	// AND WHAT THE OPERATOR DENIES, which its node refuses it beside its host's networks (#1454).
 	app.Deny = deniedOf(c.cfg)
 
+	if failed, err := c.buildBelowItsDiskWire(ctx, g, b); failed || err != nil {
+		return err
+	}
+
 	_, _, err = c.StartAt(ctx, b, nodeapi.CommandGoldenBuild, nodeapi.WorkspaceCommand{
 		Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Application: app,
-	}, max(app.Wire(), nodeapi.VersionBuildRefusal))
+	}, max(app.Wire(), nodeapi.VersionBuildRefusal, c.rootBytesWire(g)))
 
 	return err
 }

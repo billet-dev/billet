@@ -1622,11 +1622,13 @@ func (q *Queries) ListWorkspacesOfOwner(ctx context.Context, arg ListWorkspacesO
 }
 
 const listWorkspacesOfUnknownCharge = `-- name: ListWorkspacesOfUnknownCharge :many
-SELECT id, name, owner, state
-  FROM workspaces
- WHERE state NOT IN ('destroyed', 'failed') AND volume_bytes = 0 AND reserved_volume_bytes = 0
-   AND (CAST($1 AS BIGINT) = 0 OR owner_id = $2)
- ORDER BY created_at, id
+SELECT w.id, w.name, w.owner, w.state, w.golden_id,
+       CAST(CASE WHEN COALESCE(g.disk_bytes, 0) = 0 THEN 1 ELSE 0 END AS BIGINT) AS root_unknown
+  FROM workspaces w LEFT JOIN goldens g ON g.id = w.golden_id
+ WHERE w.state NOT IN ('destroyed', 'failed')
+   AND ((w.volume_bytes = 0 AND w.reserved_volume_bytes = 0) OR COALESCE(g.disk_bytes, 0) = 0)
+   AND (CAST($1 AS BIGINT) = 0 OR w.owner_id = $2)
+ ORDER BY w.created_at, w.id
  LIMIT CAST($3 AS BIGINT)
 `
 
@@ -1637,14 +1639,17 @@ type ListWorkspacesOfUnknownChargeParams struct {
 }
 
 type ListWorkspacesOfUnknownChargeRow struct {
-	ID    string
-	Name  string
-	Owner string
-	State string
+	ID          string
+	Name        string
+	Owner       string
+	State       string
+	GoldenID    string
+	RootUnknown int64
 }
 
-// The open workspaces whose checkout is charged a size the ledger cannot tell (#516), oldest first,
-// bounded: what a refusal and `billet check` name, so an operator knows which to resume.
+// The open workspaces charged a size the ledger cannot tell (#516), oldest first, bounded, and
+// whether it is their root's, their golden's disk not yet read: what a refusal and `billet check`
+// name, so an operator knows which to resume, or which golden's VMM to start.
 func (q *Queries) ListWorkspacesOfUnknownCharge(ctx context.Context, arg ListWorkspacesOfUnknownChargeParams) ([]ListWorkspacesOfUnknownChargeRow, error) {
 	rows, err := q.db.QueryContext(ctx, listWorkspacesOfUnknownCharge, arg.ByOwner, arg.OwnerID, arg.MaxRows)
 	if err != nil {
@@ -1659,6 +1664,8 @@ func (q *Queries) ListWorkspacesOfUnknownCharge(ctx context.Context, arg ListWor
 			&i.Name,
 			&i.Owner,
 			&i.State,
+			&i.GoldenID,
+			&i.RootUnknown,
 		); err != nil {
 			return nil, err
 		}
@@ -2758,13 +2765,13 @@ func (q *Queries) SetWorkspaceViewState(ctx context.Context, arg SetWorkspaceVie
 }
 
 const sumWorkspaceCharges = `-- name: SumWorkspaceCharges :one
-SELECT CAST(COALESCE(SUM(CASE WHEN volume_bytes > 0 THEN volume_bytes ELSE reserved_volume_bytes END), 0)
-            AS BIGINT) AS charged,
-       CAST(COALESCE(SUM(CASE WHEN volume_bytes = 0 AND reserved_volume_bytes = 0 THEN 1 ELSE 0 END), 0)
-            AS BIGINT) AS unknown
-  FROM workspaces
- WHERE state NOT IN ('destroyed', 'failed')
-   AND (CAST($1 AS BIGINT) = 0 OR owner_id = $2)
+SELECT CAST(COALESCE(SUM(CASE WHEN w.volume_bytes > 0 THEN w.volume_bytes ELSE w.reserved_volume_bytes END
+                         + COALESCE(g.disk_bytes, 0)), 0) AS BIGINT) AS charged,
+       CAST(COALESCE(SUM(CASE WHEN (w.volume_bytes = 0 AND w.reserved_volume_bytes = 0)
+                               OR COALESCE(g.disk_bytes, 0) = 0 THEN 1 ELSE 0 END), 0) AS BIGINT) AS unknown
+  FROM workspaces w LEFT JOIN goldens g ON g.id = w.golden_id
+ WHERE w.state NOT IN ('destroyed', 'failed')
+   AND (CAST($1 AS BIGINT) = 0 OR w.owner_id = $2)
 `
 
 type SumWorkspaceChargesParams struct {
@@ -2777,11 +2784,12 @@ type SumWorkspaceChargesRow struct {
 	Unknown int64
 }
 
-// What every open workspace's checkout is charged together, or one owner's where by_owner is 1
-// (#516): its size as its device was read where one was read, else what was reserved for it; and how
-// many are charged a size the ledger cannot tell, neither read nor reserved, which no sum may read as
-// none. Open is every workspace not destroyed, whose storage is discarded on proof, nor failed,
-// which never dispatched a VMM that could have made a checkout.
+// What every open workspace's disks are charged together, or one owner's where by_owner is 1
+// (#516): its checkout's size as its device was read where one was read, else what was reserved for
+// it, and its root's, its golden's disk size as a find read it; and how many are charged a size the
+// ledger cannot tell, either part neither read nor reserved, which no sum may read as none. Open is
+// every workspace not destroyed, whose storage is discarded on proof, nor failed, which never
+// dispatched a VMM that could have made a disk.
 func (q *Queries) SumWorkspaceCharges(ctx context.Context, arg SumWorkspaceChargesParams) (SumWorkspaceChargesRow, error) {
 	row := q.db.QueryRowContext(ctx, sumWorkspaceCharges, arg.ByOwner, arg.OwnerID)
 	var i SumWorkspaceChargesRow

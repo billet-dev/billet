@@ -405,11 +405,28 @@ func TestALaunchAnswersTheSizeItReadItsCheckoutAt(t *testing.T) {
 		t.Errorf("the launch answered %+v, want its checkout read at %d", inst, theCheckoutBytes)
 	}
 
-	// AND A FIND OF ITS VMM READS THE CHECKOUT IT HOLDS, which measures one no launch read.
+	// AND A FIND OF ITS VMM READS THE CHECKOUT IT HOLDS, which measures one no launch read, and its ROOT,
+	// from the host device its shape records as its root (#516).
+	const rootBytes = int64(8) << 30
+
+	shape, err := shapeOf(h.p.jailFor(theInstance))
+	if err != nil || shape.Device == "" || shape.Device == theCheckoutDevice {
+		t.Fatalf("the launch recorded no root device of its own: %+v (%v)", shape, err)
+	}
+
+	checkoutBytes := h.p.deviceBytes
+	h.p.deviceBytes = func(device string) (int64, error) {
+		if device == shape.Device {
+			return rootBytes, nil
+		}
+
+		return checkoutBytes(device)
+	}
+
 	found, ok, err := h.p.Find(t.Context(), theInstance)
-	if err != nil || !ok || found.CheckoutBytes != theCheckoutBytes {
-		t.Errorf("a find of the launched VMM answered %+v (%t, %v), want its checkout read at %d", found, ok, err,
-			theCheckoutBytes)
+	if err != nil || !ok || found.CheckoutBytes != theCheckoutBytes || found.RootBytes != rootBytes {
+		t.Errorf("a find of the launched VMM answered %+v (%t, %v), want its checkout read at %d and its root at %d",
+			found, ok, err, theCheckoutBytes, rootBytes)
 	}
 
 	// ONE TAKEN TO RUN BECAUSE ITS STATE COULD NOT BE READ READS NONE: its socket answers nothing and
@@ -421,17 +438,29 @@ func TestALaunchAnswersTheSizeItReadItsCheckoutAt(t *testing.T) {
 	h.p.cgroupStateFn = func(jail) (cgroupState, error) { return cgroupPopulated, errors.New("permission denied") }
 
 	if found, ok, err := h.p.Find(t.Context(), theInstance); err != nil || !ok || !found.Running ||
-		found.RunningObserved || found.CheckoutBytes != 0 {
+		found.RunningObserved || found.CheckoutBytes != 0 || found.RootBytes != 0 {
 		t.Errorf("a find of a VMM not observed running answered %+v (%t, %v), want it running, unobserved, no size",
 			found, ok, err)
 	}
 
-	// ONE WHOSE SLOT NO LONGER HOLDS IT READS NONE.
+	// A ROOT NODE THAT IS NO LONGER ITS RECORDED DEVICE READS NONE: something put another in its place.
 	vmm.mu.Lock()
 	vmm.beforeInfo = nil
 	vmm.mu.Unlock()
 
 	h.p.cgroupStateFn = func(jail) (cgroupState, error) { return cgroupPopulated, nil }
+
+	holds := h.p.slotHolds
+	rootNode := h.p.jailFor(theInstance).rootDiskPath()
+	h.p.slotHolds = func(slot, device string) bool { return slot != rootNode && holds(slot, device) }
+
+	if found, ok, err := h.p.Find(t.Context(), theInstance); err != nil || !ok || found.RootBytes != 0 ||
+		found.CheckoutBytes != theCheckoutBytes {
+		t.Errorf("a find of a VMM whose root node is another device answered %+v (%t, %v), want its checkout "+
+			"and no root", found, ok, err)
+	}
+
+	// ONE WHOSE SLOT NO LONGER HOLDS IT READS NONE.
 	h.p.slotHolds = func(string, string) bool { return false }
 
 	if found, ok, err := h.p.Find(t.Context(), theInstance); err != nil || !ok || found.CheckoutBytes != 0 {

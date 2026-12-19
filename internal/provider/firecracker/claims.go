@@ -873,6 +873,10 @@ type captureRecord struct {
 	Chrome string `json:"chrome,omitempty"`
 	Disk   string `json:"disk,omitempty"`
 	Record string `json:"record,omitempty"`
+	// RootBytes is the size of the builder's root as the capture read it while its VMM held it
+	// (provider.SnapshotEvidence.RootBytes, #516), so a capture asked again answers it without
+	// reading a device that may since be another's.
+	RootBytes int64 `json:"root_bytes,omitempty"`
 }
 
 // browserBuildRecord is a browser golden's build (#1109): the generation its root was cloned from,

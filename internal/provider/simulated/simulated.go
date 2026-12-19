@@ -108,7 +108,9 @@ type Host struct {
 	// (SetFindsReadCheckouts).
 	checkoutBytes    int64
 	findsReadNothing bool
-	views            map[string]map[string]string
+	// rootBytes is the root disk size a find of a workspace's VMM answers (SetRootBytes); 0 reads none.
+	rootBytes int64
+	views     map[string]map[string]string
 	// serving is what each guest's ports answer (relay.go).
 	serving map[guestKey]Serve
 	// browsers is what a browser session's guest serves on each port (ServeBrowsers).
@@ -388,7 +390,10 @@ func (p *Provider) Find(ctx context.Context, name string) (*provider.Instance, b
 	// A WORKSPACE'S VMM ANSWERS THE SIZE OF THE CHECKOUT IT HOLDS (#516), as a real one reads it,
 	// unless the harness turned that off (SetFindsReadCheckouts).
 	if r.workload == provider.WorkloadWorkspace && !p.host.findsReadNothing {
-		return p.host.withCheckoutLocked(p.render(r), r.volume), true, nil
+		inst := p.host.withCheckoutLocked(p.render(r), r.volume)
+		inst.RootBytes = p.host.rootBytes
+
+		return inst, true, nil
 	}
 
 	return p.render(r), true, nil

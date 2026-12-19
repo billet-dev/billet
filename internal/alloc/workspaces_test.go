@@ -89,6 +89,14 @@ func publishedGoldenOf(t *testing.T, a *Allocator, nodeEpoch int64, image string
 		t.Fatalf("MarkComputeGone: %v", err)
 	}
 
+	// UNDER A STORAGE LIMIT ITS DISK IS READ BEFORE IT IS PUBLISHED, as its capture reads it (#516): an
+	// unread one is never published there.
+	if a.storage.Bounds() {
+		if err := a.RecordGoldenDiskBytes(ctx, g.ID, int64(8*config.GiB)); err != nil {
+			t.Fatalf("RecordGoldenDiskBytes: %v", err)
+		}
+	}
+
 	if err := a.PublishGolden(ctx, g.ID); err != nil {
 		t.Fatalf("PublishGolden: %v", err)
 	}

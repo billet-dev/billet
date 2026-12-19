@@ -174,7 +174,7 @@ func placementPolicies(cfg *config.Config) []alloc.Option {
 		alloc.WithAllowedHostsRequired(allowedHostsRequired(cfg)), alloc.WithStorageLimits(storageLimits(cfg))}
 }
 
-// storageLimits are server.workspaces' bounds on what workspaces' checkouts are charged (#516),
+// storageLimits are server.workspaces' bounds on what workspaces' disks are charged (#516),
 // none where it sets none.
 func storageLimits(cfg *config.Config) alloc.StorageLimits {
 	if cfg == nil || cfg.Server == nil || cfg.Server.Workspaces == nil {

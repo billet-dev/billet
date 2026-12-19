@@ -74,3 +74,51 @@ const (
 	sectorBytes      = 512
 	maxCheckoutBytes = int64(config.MaxWorkspaceVolume)
 )
+
+// foundRoot records bytes, the size a find of cmp read the root disk its VMM holds at, as cmp's
+// golden's disk size (#516): a workspace's root and a golden build's are its golden's disk, which a
+// restore never resizes, so it is every workspace of the golden's root charge. Nothing for none read or
+// a compute of another kind; a record that could not be written is said, and changes nothing of the
+// finding.
+func (c *Computes) foundRoot(ctx context.Context, cmp workspace.Compute, bytes int64) {
+	if bytes <= 0 || cmp.GoldenID == "" ||
+		(cmp.Kind != workspace.KindWorkspace && cmp.Kind != workspace.KindGoldenBuild) {
+		return
+	}
+
+	if err := c.ledger.RecordGoldenDiskBytes(ctx, cmp.GoldenID, bytes); err != nil {
+		c.log.Warn("could not record the size a find read a golden's disk at", "golden", cmp.GoldenID,
+			"compute", cmp.ID, "bytes", bytes, "error", err)
+	}
+}
+
+// foundRootBytes is the size a find answered with res read a running VMM's root disk at (#516), or 0
+// for none proved: only from a process at the wire that says it, of a VMM found running, as a device
+// can have it.
+func foundRootBytes(wire int, res *nodeapi.WorkspaceResult) int64 {
+	if res == nil || wire < nodeapi.VersionRootBytes || !res.Found || !res.Running ||
+		!believableCheckoutBytes(res.RootBytes) {
+		return 0
+	}
+
+	return res.RootBytes
+}
+
+// capturedRootBytes is the size a capture answered with res read its builder's root at (#516), the
+// golden's disk, or 0 for none proved: only from a process at the wire that says it, as a device can
+// have it.
+func capturedRootBytes(wire int, res *nodeapi.WorkspaceResult) int64 {
+	if res == nil || wire < nodeapi.VersionRootBytes || !believableCheckoutBytes(res.RootBytes) {
+		return 0
+	}
+
+	return res.RootBytes
+}
+
+// recordFound records what a find answered with res said cmp's running VMM holds (#516): its checkout's
+// size and its root's (its golden's disk), each by its own rule. A write that failed is said and changes
+// nothing of the finding.
+func (c *Computes) recordFound(ctx context.Context, cmp workspace.Compute, wire int, res *nodeapi.WorkspaceResult) {
+	c.foundCheckout(ctx, cmp, foundCheckoutBytes(wire, res))
+	c.foundRoot(ctx, cmp, foundRootBytes(wire, res))
+}

@@ -328,6 +328,7 @@ type Golden struct {
 	RootBytes         int64
 	Sizes             string
 	Chrome            string
+	DiskBytes         int64
 }
 
 type GoldenCopy struct {

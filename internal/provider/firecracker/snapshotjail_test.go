@@ -697,10 +697,11 @@ func TestARestoreRefusesALoadedGuestLargerThanItWasAdmittedFor(t *testing.T) {
 	}
 }
 
-// restoreEvidence is e as a restore compares it, without the components (#1230) and the barrier
-// revision (#1321) a capture answers beside it, which a test compares by value.
+// restoreEvidence is e as a restore compares it, without the components (#1230), the barrier
+// revision (#1321) and the root's size (#516) a capture answers beside it, which a test compares by
+// value.
 func restoreEvidence(e provider.SnapshotEvidence) provider.SnapshotEvidence {
-	e.Components, e.BarrierRevision = nil, 0
+	e.Components, e.BarrierRevision, e.RootBytes = nil, 0, 0
 
 	return e
 }
