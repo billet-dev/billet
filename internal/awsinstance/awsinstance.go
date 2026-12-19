@@ -41,8 +41,9 @@ const (
 	timeout = 30 * time.Second
 	// maxBody bounds what is read back: one instance's state change.
 	maxBody = 64 << 10
-	// maxAttempts bounds how many times a stop is issued on a throttle or a 5xx; a stop is
-	// idempotent by EC2's model.
+	// maxAttempts bounds how many times a stop is issued on a throttle or a 5xx. A stop of an
+	// instance already stopping or stopped answers its state, so asking again does nothing
+	// a first stop did not.
 	maxAttempts = 3
 
 	// ActionStop is the one action this client calls.
@@ -129,7 +130,11 @@ func New(region, endpoint string, creds awscreds.Source, httpClient *http.Client
 	}
 
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: timeout}
+		// NO IDLE CONNECTION IS KEPT, as awsscheduler's: the transport logs, quoting them,
+		// bytes an idle connection receives unasked, and a stop is asked once an idle stop.
+		httpClient = &http.Client{Timeout: timeout, Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment, DisableKeepAlives: true, ForceAttemptHTTP2: false,
+		}}
 	}
 
 	hc := *httpClient
@@ -205,7 +210,8 @@ func (c *Client) Stop(ctx context.Context, instance string) (string, error) {
 // stoppedState reads the state answer gives instance, which must be the one instance asked.
 func stoppedState(answer []byte, instance string) (string, error) {
 	var doc struct {
-		Items []struct {
+		XMLName xml.Name
+		Items   []struct {
 			InstanceID string `xml:"instanceId"`
 			Current    struct {
 				Name string `xml:"name"`
@@ -213,8 +219,8 @@ func stoppedState(answer []byte, instance string) (string, error) {
 		} `xml:"instancesSet>item"`
 	}
 
-	if err := xml.Unmarshal(answer, &doc); err != nil || len(doc.Items) != 1 ||
-		doc.Items[0].InstanceID != instance {
+	if err := xml.Unmarshal(answer, &doc); err != nil || doc.XMLName.Local != "StopInstancesResponse" ||
+		len(doc.Items) != 1 || doc.Items[0].InstanceID != instance {
 		return "", ErrBadAnswer
 	}
 
@@ -258,6 +264,11 @@ func (c *Client) once(ctx context.Context, body []byte) (int, []byte, *APIError,
 
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
+		// A REFUSAL WHOSE BODY BROKE OFF IS STILL ITS STATUS, a 429 or a 5xx asked again.
+		if resp.StatusCode >= 300 && ctx.Err() == nil {
+			return resp.StatusCode, nil, &APIError{Status: resp.StatusCode}, nil
+		}
+
 		return 0, nil, nil, transportFailure(ctx, err)
 	}
 

@@ -130,6 +130,8 @@ func TestAnAnswerThatIsNotThisStopIsAnError(t *testing.T) {
 		"still running":    stopping(instance, "running"),
 		"not xml":          answer(200, "ok"),
 		"no instances":     answer(200, `<StopInstancesResponse><instancesSet/></StopInstancesResponse>`),
+		"another answer": answer(200, `<StartInstancesResponse><instancesSet><item><instanceId>`+instance+
+			`</instanceId><currentState><name>stopping</name></currentState></item></instancesSet></StartInstancesResponse>`),
 	} {
 		f := &fake{answers: []func(http.ResponseWriter){a}}
 
@@ -207,6 +209,33 @@ func TestAThrottleIsAskedAgainWithinItsBound(t *testing.T) {
 	}
 }
 
+// A THROTTLE WHOSE BODY BREAKS OFF IS STILL A THROTTLE, asked again.
+func TestAThrottleWhoseBodyBreaksOffIsAskedAgain(t *testing.T) {
+	t.Parallel()
+
+	broken := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `<Resp`) //nolint:errcheck // A test server's write.
+
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close() //nolint:errcheck // Ended on purpose.
+			}
+		}
+	}
+
+	f := &fake{answers: []func(http.ResponseWriter){broken, stopping(instance, "stopping")}}
+
+	if got, err := client(t, f).Stop(t.Context(), instance); err != nil || got != "stopping" {
+		t.Fatalf("a 503 whose body broke off, then a stop: %q, %v", got, err)
+	}
+
+	if n := f.count(); n != 2 {
+		t.Errorf("asked %d times, want 2", n)
+	}
+}
+
 // AN ID THAT IS NOT AN INSTANCE'S IS NEVER SENT, so a stop names one instance and only one.
 func TestAnIDThatIsNotAnInstancesIsNeverSent(t *testing.T) {
 	t.Parallel()
@@ -254,5 +283,16 @@ func TestTheClientRendersItsEndpointAlone(t *testing.T) {
 		if strings.Contains(got, secret) || strings.Contains(got, "AKID") || !strings.Contains(got, "ec2.us-west-2") {
 			t.Errorf("a rendering is %s", got)
 		}
+	}
+}
+
+// THE DEFAULT CLIENT KEEPS NO IDLE CONNECTION, which the transport would otherwise read
+// unasked and log, quoting what arrived.
+func TestTheDefaultClientKeepsNoIdleConnection(t *testing.T) {
+	t.Parallel()
+
+	tr, ok := New("us-west-2", "", awscreds.Static(awssig.Credentials{}), nil).http.Transport.(*http.Transport)
+	if !ok || !tr.DisableKeepAlives {
+		t.Errorf("the default client's transport is %T, keep-alives off %t; want them off", tr, ok && tr.DisableKeepAlives)
 	}
 }

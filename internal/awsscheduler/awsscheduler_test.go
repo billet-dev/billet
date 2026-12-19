@@ -260,8 +260,8 @@ func TestAScheduleIsTheWakeOnlyWhenEveryFieldIs(t *testing.T) {
 		"no retry policy":       {`"RetryPolicy":{"MaximumEventAgeInSeconds":3600,"MaximumRetryAttempts":10}`, `"RetryPolicy":null`},
 		"no retry attempts":     {`"MaximumRetryAttempts":10`, `"MaximumRetryAttempts":null`},
 		"a dry run":             {`\"]}","KinesisParameters"`, `\"],\"DryRun\":true}","KinesisParameters"`},
-		"another schedule name": {`"Name":"billet-wake"`, `"Name":"other"`},
-		"another group":         {`"GroupName":"billet"`, `"GroupName":"default"`},
+		"a customer key":        {`"KmsKeyArn":null`, `"KmsKeyArn":"arn:aws:kms:us-west-2:123456789012:key/k"`},
+		"an age past the model": {`"MaximumEventAgeInSeconds":3600`, `"MaximumEventAgeInSeconds":36028797018967568`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -275,6 +275,35 @@ func TestAScheduleIsTheWakeOnlyWhenEveryFieldIs(t *testing.T) {
 				t.Errorf("a schedule with %s reads as the wake", name)
 			}
 		})
+	}
+}
+
+// NOTHING IS A WAKE ITS OWN CHECK REFUSES, whatever Scheduler answered: a wake naming two
+// instances, or the read's own sentinel for no retry policy, matches nothing.
+func TestNothingIsAWakeItsOwnCheckRefuses(t *testing.T) {
+	t.Parallel()
+
+	two := aWake()
+	two.Instance = `i-0f3a9c2b7d1e4a5b6","i-0f3a9c2b7d1e4a5b7`
+
+	s := Schedule{ARN: "a", Name: two.Name, Group: two.Group, Expression: two.expression(), Timezone: "UTC",
+		State: "ENABLED", ActionAfterCompletion: "DELETE", FlexibleMode: "OFF", TargetARN: StartInstancesTarget,
+		RoleARN: two.RoleARN, Input: two.input(), DeadLetterARN: two.DeadLetterARN, Retries: two.Retries,
+		MaxAge: two.MaxAge}
+
+	if s.Is(two) {
+		t.Error("a schedule starting two instances reads as a wake naming them")
+	}
+
+	none := aWake()
+	none.Retries, none.MaxAge = -1, 0
+
+	s = Schedule{ARN: "a", Name: none.Name, Group: none.Group, Expression: none.expression(), Timezone: "UTC",
+		State: "ENABLED", ActionAfterCompletion: "DELETE", FlexibleMode: "OFF", TargetARN: StartInstancesTarget,
+		RoleARN: none.RoleARN, Input: none.input(), DeadLetterARN: none.DeadLetterARN, Retries: -1}
+
+	if s.Is(none) {
+		t.Error("a schedule with no retry policy reads as a wake of the read's own sentinel")
 	}
 }
 
@@ -305,7 +334,17 @@ func TestARetryPolicyScheduledAnsweredWithoutAttemptsIsNoWakesOfNone(t *testing.
 func TestAnAnswerNamingNoScheduleIsNotARead(t *testing.T) {
 	t.Parallel()
 
-	for _, body := range []string{`{}`, `null`, strings.Replace(getBody(aWake()), `"Arn":"arn:aws:scheduler`, `"Arn":"","x":"`, 1)} {
+	another := func(o, n string) string { return strings.Replace(getBody(aWake()), o, n, 1) }
+
+	for _, body := range []string{
+		`{}`, `null`,
+		another(`"Arn":"arn:aws:scheduler`, `"Arn":"","x":"`),
+		another(`"Name":"billet-wake"`, `"Name":"other"`),
+		another(`"GroupName":"billet"`, `"GroupName":"default"`),
+		another(`schedule/billet/billet-wake"`, `schedule/other/billet-wake"`),
+		another(`schedule/billet/billet-wake"`, `schedule/billet/other"`),
+		another(`"Arn":"arn:aws:scheduler:us-west-2:123456789012:`, `"Arn":"x:`),
+	} {
 		f := &fake{answers: []func(http.ResponseWriter){answerJSON(body)}}
 
 		if s, err := client(t, f).Get(t.Context(), "billet-wake", "billet"); !errors.Is(err, ErrBadAnswer) {
@@ -328,6 +367,7 @@ func TestAWakeInTheDefaultGroupReadsBackAsDefault(t *testing.T) {
 	w.Group = ""
 
 	body := strings.ReplaceAll(getBody(aWake()), `"GroupName":"billet"`, `"GroupName":"default"`)
+	body = strings.Replace(body, `schedule/billet/billet-wake`, `schedule/default/billet-wake`, 1)
 
 	f := &fake{answers: []func(http.ResponseWriter){answerJSON(body)}}
 
@@ -415,6 +455,36 @@ func TestAThrottleIsAskedAgainWithinItsBound(t *testing.T) {
 
 	if n := len(always.requests()); n != 3 {
 		t.Errorf("asked %d times, want 3", n)
+	}
+}
+
+// A THROTTLE WHOSE BODY BREAKS OFF IS STILL A THROTTLE, asked again.
+func TestAThrottleWhoseBodyBreaksOffIsAskedAgain(t *testing.T) {
+	t.Parallel()
+
+	f := &fake{answers: []func(http.ResponseWriter){truncated(http.StatusServiceUnavailable), answerJSON("")}}
+
+	if err := client(t, f).Delete(t.Context(), "billet-wake", "billet"); err != nil {
+		t.Fatalf("a 503 whose body broke off, then a success: %v", err)
+	}
+
+	if n := len(f.requests()); n != 2 {
+		t.Errorf("asked %d times, want 2", n)
+	}
+}
+
+// truncated is a status whose body promises more than it sends, then the connection ends.
+func truncated(status int) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, `{"Mess`) //nolint:errcheck // A test server's write.
+
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close() //nolint:errcheck // Ended on purpose.
+			}
+		}
 	}
 }
 
@@ -550,13 +620,18 @@ func TestAChangeAskedAgainCarriesTheSameClientToken(t *testing.T) {
 		}
 	}
 
-	if tokens[0] != tokens[1] || tokens[3] != tokens[4] || tokens[2] == tokens[0] || tokens[3] == tokens[2] {
+	if tokens[0] != tokens[1] || tokens[3] != tokens[4] || tokens[2] == tokens[0] || tokens[3] == tokens[2] ||
+		tokens[3] == tokens[0] {
 		t.Errorf("the tokens were %q; want each retry's its first attempt's and each change's its own", tokens)
 	}
 
-	d := &fake{answers: []func(http.ResponseWriter){answerJSON("")}}
+	d := &fake{answers: []func(http.ResponseWriter){refuse(500, "InternalServerException"), answerJSON("")}}
 	if err := client(t, d).Delete(t.Context(), "billet-wake", "billet"); err != nil {
 		t.Fatal(err)
+	}
+
+	if dels := d.requests(); len(dels) != 2 || dels[0].query != dels[1].query {
+		t.Errorf("a delete asked again was %+v; want the same query, its token among it", dels)
 	}
 
 	del := d.requests()[0]
@@ -587,5 +662,16 @@ func TestTheClientRendersItsEndpointAlone(t *testing.T) {
 
 	if strings.Contains(b.String(), secret) || !strings.Contains(b.String(), "scheduler.us-west-2.amazonaws.com") {
 		t.Errorf("the log line is %q", b.String())
+	}
+}
+
+// THE DEFAULT CLIENT KEEPS NO IDLE CONNECTION, which the transport would otherwise read
+// unasked and log, quoting what arrived.
+func TestTheDefaultClientKeepsNoIdleConnection(t *testing.T) {
+	t.Parallel()
+
+	tr, ok := New("us-west-2", "", awscreds.Static(awssig.Credentials{}), nil).http.Transport.(*http.Transport)
+	if !ok || !tr.DisableKeepAlives {
+		t.Errorf("the default client's transport is %T, keep-alives off %t; want them off", tr, ok && tr.DisableKeepAlives)
 	}
 }

@@ -145,6 +145,9 @@ var knownCodes = map[string]bool{
 	"ServiceUnavailableException": true,
 }
 
+// scheduleARNRe is a schedule's ARN as the service's model writes it.
+var scheduleARNRe = regexp.MustCompile(`^arn:aws[a-z-]*:scheduler:[a-z0-9-]+:\d{12}:schedule/[0-9a-zA-Z_.-]+/[0-9a-zA-Z_.-]+$`)
+
 // nameRe is a schedule's and a group's name as the service's model writes it.
 var nameRe = regexp.MustCompile(`^[0-9a-zA-Z_.-]{1,64}$`)
 
@@ -230,6 +233,7 @@ type wire struct {
 	State                      string         `json:"State"`
 	Target                     target         `json:"Target"`
 	Arn                        string         `json:"Arn,omitempty"`
+	KmsKeyArn                  string         `json:"KmsKeyArn,omitempty"`
 }
 
 type flexibleWindow struct {
@@ -281,8 +285,10 @@ func (w Wake) body() wire {
 
 // Schedule is a schedule as Scheduler answers it.
 type Schedule struct {
-	ARN, Name, Group      string
-	Expression, Timezone  string
+	ARN, Name, Group     string
+	Expression, Timezone string
+	// KMSKey is the customer-managed key Scheduler encrypts the schedule under, or "".
+	KMSKey                string
 	State                 string
 	ActionAfterCompletion string
 	FlexibleMode          string
@@ -300,9 +306,11 @@ type Schedule struct {
 // w's second in UTC, enabled, deleted once it has run, with no flexible window, sending
 // StartInstances exactly w's input (byte for byte, so no field beside the one instance, a
 // DryRun among them, rides along) through w's role, retried as w says and landing where w
-// says. Anything else is not w's.
+// says, under no key of its own: a customer-managed key would need its role's kms:Decrypt at
+// the moment it fires, which nothing proves now. Anything else is not w's, and nothing is w's
+// that its own check refuses.
 func (s Schedule) Is(w Wake) bool {
-	return s.Input == w.input() && s.Name == w.Name && s.Group == w.group() &&
+	return w.check() == nil && s.KMSKey == "" && s.Input == w.input() && s.Name == w.Name && s.Group == w.group() &&
 		s.Expression == w.expression() && s.Timezone == "UTC" &&
 		s.State == "ENABLED" && s.ActionAfterCompletion == "DELETE" &&
 		s.FlexibleMode == "OFF" && s.FlexibleWindow == nil &&
@@ -330,7 +338,12 @@ func New(region, endpoint string, creds awscreds.Source, httpClient *http.Client
 	}
 
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: timeout}
+		// NO IDLE CONNECTION IS KEPT: the transport reports bytes an idle connection receives
+		// unasked through the standard logger, quoting them, and a wake is asked a few times
+		// an idle stop, so a fresh connection each costs nothing.
+		httpClient = &http.Client{Timeout: timeout, Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment, DisableKeepAlives: true, ForceAttemptHTTP2: false,
+		}}
 	}
 
 	hc := *httpClient
@@ -436,7 +449,8 @@ func (c *Client) Get(ctx context.Context, name, group string) (Schedule, error) 
 		wantGroup = "default"
 	}
 
-	if got.Name != name || got.GroupName != wantGroup || got.Arn == "" {
+	if got.Name != name || got.GroupName != wantGroup || !scheduleARNRe.MatchString(got.Arn) ||
+		!strings.HasSuffix(got.Arn, ":schedule/"+wantGroup+"/"+name) {
 		return Schedule{}, ErrBadAnswer
 	}
 
@@ -446,6 +460,7 @@ func (c *Client) Get(ctx context.Context, name, group string) (Schedule, error) 
 		State: got.State, ActionAfterCompletion: got.ActionAfterCompletion,
 		FlexibleMode: got.FlexibleTimeWindow.Mode, FlexibleWindow: got.FlexibleTimeWindow.MaximumWindowInMinutes,
 		TargetARN: got.Target.Arn, RoleARN: got.Target.RoleArn, Input: got.Target.Input,
+		KMSKey: got.KmsKeyArn,
 	}
 
 	if got.Target.DeadLetterConfig != nil {
@@ -454,7 +469,11 @@ func (c *Client) Get(ctx context.Context, name, group string) (Schedule, error) 
 
 	s.Retries = -1
 
-	if p := got.Target.RetryPolicy; p != nil && p.MaximumRetryAttempts != nil && p.MaximumEventAgeInSeconds != nil {
+	// AN AGE OUTSIDE THE MODEL'S RANGE IS NONE, read before it is multiplied, so no answer
+	// overflows into one a wake has.
+	if p := got.Target.RetryPolicy; p != nil && p.MaximumRetryAttempts != nil && p.MaximumEventAgeInSeconds != nil &&
+		*p.MaximumEventAgeInSeconds >= int(MinEventAge/time.Second) &&
+		*p.MaximumEventAgeInSeconds <= int(MaxEventAge/time.Second) {
 		s.Retries = *p.MaximumRetryAttempts
 		s.MaxAge = time.Duration(*p.MaximumEventAgeInSeconds) * time.Second
 	}
@@ -584,6 +603,12 @@ func (c *Client) once(ctx context.Context, method, target string, payload []byte
 
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
+		// A REFUSAL WHOSE BODY BROKE OFF IS STILL ITS STATUS, a throttle or a 5xx asked again,
+		// its code read from the header alone; a cancellation is still a cancellation.
+		if resp.StatusCode >= 300 && ctx.Err() == nil {
+			return resp.StatusCode, nil, &APIError{Status: resp.StatusCode, Code: errorCode(resp.Header, nil)}, nil
+		}
+
 		return 0, nil, nil, transportFailure(ctx, err)
 	}
 
