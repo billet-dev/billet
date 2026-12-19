@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -395,6 +396,9 @@ func (c *createdIDs) CreateAccessPoint(ctx context.Context, spec efshome.Spec, c
 		c.mu.Lock()
 		c.attempts[attempt].id = id
 		c.mu.Unlock()
+
+		// AND EVERY EARLIER CREATE UNDER THE TOKEN nothing answered, unless the id was known when it began.
+		c.resolve(clientToken, id)
 	}
 
 	return ap, err
@@ -480,9 +484,17 @@ const liveCleanupReserve = 5 * time.Minute
 const liveContent = "billet live test\n"
 
 // manifestLine is one entry of a listed home: its path, its type (d, f or l), its permission bits, and a file's
-// contents or a link's target.
+// contents' digest or a link's target.
 func manifestLine(p, kind string, perm uint32, extra string) string {
 	return fmt.Sprintf("%s %s %04o %q", p, kind, perm, extra)
+}
+
+// manifestFile is a file's entry: its length and its contents' SHA-256, so what a home holds is compared exactly
+// and never printed, since a home a test did not fill may hold an owner's credential.
+func manifestFile(p string, perm uint32, body []byte) string {
+	sum := sha256.Sum256(body)
+
+	return manifestLine(p, "f", perm, fmt.Sprintf("%d bytes sha256:%x", len(body), sum))
 }
 
 // liveTree is the manifest of what the live tests fill an owner's home with, sorted: directories, files, a link
@@ -492,26 +504,34 @@ func manifestLine(p, kind string, perm uint32, extra string) string {
 var liveTree = []string{
 	manifestLine(".claude", "d", 0o700, ""),
 	manifestLine(".claude/projects", "d", 0o700, ""),
-	manifestLine(".claude/projects/session.jsonl", "f", 0o600, liveContent),
-	manifestLine(".claude/settings.json", "f", 0o600, liveContent),
+	manifestFile(".claude/projects/session.jsonl", 0o600, []byte(liveContent)),
+	manifestFile(".claude/settings.json", 0o600, []byte(liveContent)),
 	manifestLine("link", "l", 0o777, "/etc/passwd"),
 	manifestLine("locked", "d", 0o500, ""),
-	manifestLine("locked/secret", "f", 0o600, liveContent),
-	manifestLine("notes.txt", "f", 0o600, liveContent),
+	manifestFile("locked/secret", 0o600, []byte(liveContent)),
+	manifestFile("notes.txt", 0o600, []byte(liveContent)),
 }
 
-// fillLiveHome makes liveTree under the home's root, a descriptor, following no link.
+// fillLiveHome makes liveTree under the home's root, a descriptor, one component at a time by descriptor,
+// following no link.
 func fillLiveHome(_ context.Context, root int) error {
-	for _, d := range []string{".claude", ".claude/projects", "locked"} {
-		if err := unix.Mkdirat(root, d, 0o700); err != nil {
-			return fmt.Errorf("make %s: %w", d, err)
+	mkdir := func(dir int, name string) (int, error) {
+		if err := unix.Mkdirat(dir, name, 0o700); err != nil {
+			return -1, fmt.Errorf("make %s: %w", name, err)
 		}
+
+		fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return -1, fmt.Errorf("open %s: %w", name, err)
+		}
+
+		return fd, nil
 	}
 
-	for _, f := range []string{".claude/projects/session.jsonl", ".claude/settings.json", "locked/secret", "notes.txt"} {
-		fd, err := unix.Openat(root, f, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	write := func(dir int, name string) error {
+		fd, err := unix.Openat(dir, name, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 		if err != nil {
-			return fmt.Errorf("make %s: %w", f, err)
+			return fmt.Errorf("make %s: %w", name, err)
 		}
 
 		n, werr := unix.Write(fd, []byte(liveContent))
@@ -520,7 +540,36 @@ func fillLiveHome(_ context.Context, root int) error {
 		}
 
 		if err := errors.Join(werr, unix.Close(fd)); err != nil {
-			return fmt.Errorf("write %s: %w", f, err)
+			return fmt.Errorf("write %s: %w", name, err)
+		}
+
+		return nil
+	}
+
+	claude, err := mkdir(root, ".claude")
+	if err != nil {
+		return err
+	}
+	defer unix.Close(claude)
+
+	projects, err := mkdir(claude, "projects")
+	if err != nil {
+		return err
+	}
+	defer unix.Close(projects)
+
+	locked, err := mkdir(root, "locked")
+	if err != nil {
+		return err
+	}
+	defer unix.Close(locked)
+
+	for _, f := range []struct {
+		dir  int
+		name string
+	}{{projects, "session.jsonl"}, {claude, "settings.json"}, {locked, "secret"}, {root, "notes.txt"}} {
+		if err := write(f.dir, f.name); err != nil {
+			return err
 		}
 	}
 
@@ -528,8 +577,8 @@ func fillLiveHome(_ context.Context, root int) error {
 		return fmt.Errorf("make link: %w", err)
 	}
 
-	// A DIRECTORY ITS OWNER MAY NOT WRITE, made so last, once what it holds is in it.
-	if err := unix.Fchmodat(root, "locked", 0o500, 0); err != nil {
+	// A DIRECTORY ITS OWNER MAY NOT WRITE, made so last, once what it holds is in it, through its own descriptor.
+	if err := unix.Fchmod(locked, 0o500); err != nil {
 		return fmt.Errorf("lock locked: %w", err)
 	}
 
@@ -615,7 +664,7 @@ func listLiveHome(root int) (liveListing, error) {
 					return fmt.Errorf("%s holds more than %d bytes", p, liveFileMax)
 				}
 
-				out = append(out, manifestLine(p, "f", perm, string(body)))
+				out = append(out, manifestFile(p, perm, body))
 
 				continue
 			case unix.S_IFDIR:
@@ -754,6 +803,16 @@ func holdLiveHome(t *testing.T, ctl *workspacectl.Controller, a *alloc.Allocator
 		GoldenID: g.ID, CreatedBy: "live"}); err != nil {
 		t.Fatalf("CreateWorkspace for the held owner: %v", err)
 	}
+}
+
+// ownedLive is nil for an access point no description this run read contradicted, and says why otherwise; nothing
+// under one contradicted is ever emptied.
+func ownedLive(created *createdIDs, id string) error {
+	if why, rejected := created.rejections()[id]; rejected {
+		return fmt.Errorf("home %s was described as not this run's (%s); nothing under it is emptied", id, why)
+	}
+
+	return nil
 }
 
 // liveOwner is an owner of this run's own: the test's organisation and a random user, so that no other run's home,
@@ -988,31 +1047,60 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 2*time.Minute)
 		defer cancel()
 
-		for id, h := range leftFilled {
-			if why, rejected := created.rejections()[id]; rejected {
-				t.Errorf("LEFT: home %s was described as not this run's (%s); nothing under it is emptied", id, why)
+		// IN ROUNDS, every home asked in each, a minute's bound on each ask and a pause between rounds, so one that
+		// keeps failing leaves the others their turns.
+		pending := map[string]error{}
+
+		for id := range leftFilled {
+			if err := ownedLive(created, id); err != nil {
+				t.Errorf("LEFT: %v", err)
 
 				continue
 			}
 
-			var res homeempty.Result
+			pending[id] = errors.New("not asked")
+		}
 
-			err := errors.New("not asked")
+		for len(pending) > 0 && ctx.Err() == nil {
+			for id := range pending {
+				h := leftFilled[id]
 
-			for ctx.Err() == nil && (err != nil || res.Outcome == homeempty.Partial) {
-				err = throughLiveHome(ctx, homes, nodeCfg, t.TempDir(), h.owner, h.ap, h.uid, "c1ea",
+				var res homeempty.Result
+
+				attempt, cancelAttempt := context.WithTimeout(ctx, time.Minute)
+				err := throughLiveHome(attempt, homes, nodeCfg, t.TempDir(), h.owner, h.ap, h.uid, "c1ea",
 					func(c context.Context, root int) error {
 						var err error
 						res, err = homeempty.Empty(c, root)
 
 						return err
 					})
+
+				cancelAttempt()
+
+				switch {
+				case err == nil && res.Outcome == homeempty.Emptied:
+					delete(pending, id)
+				case err == nil:
+					pending[id] = fmt.Errorf("emptied as %+v", res)
+				default:
+					pending[id] = err
+				}
 			}
 
-			if err != nil || res.Outcome != homeempty.Emptied {
-				t.Errorf("LEFT: what the test wrote under /homes/%d/%d (access point %s) was not emptied: %+v, %v",
-					h.owner.Org, h.owner.User, id, res, err)
+			if len(pending) > 0 {
+				select {
+				case <-ctx.Done():
+				case <-time.After(5 * time.Second):
+				}
 			}
+		}
+
+		for id, err := range pending {
+			h := leftFilled[id]
+
+			t.Errorf("LEFT: what the test wrote under /homes/%d/%d (access point %s) was not emptied: %v",
+				h.owner.Org, h.owner.User, id, err)
 		}
 	})
 
@@ -1076,6 +1164,10 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatalf("a refused removal tagged the held owner's home %s=%s", efshome.TagRemoval, tag)
 	}
 
+	if err := ownedLive(created, heldAP.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	if attempts := observed.seen(); len(attempts) != 0 {
 		t.Fatalf("a refused removal carried %d emptying(s) to a node: %+v", len(attempts), attempts)
 	}
@@ -1090,6 +1182,10 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 	// THE HELD OWNER'S TREE EMPTIED once the refusal is proved, through its own access point, so a run leaves
 	// nothing of what it wrote.
+	if err := ownedLive(created, heldAP.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := throughLiveHome(runCtx, homes, nodeCfg, t.TempDir(), held, heldAP, heldUID, "e111",
 		emptyLiveTree); err != nil {
 		t.Fatalf("empty the held owner's home: %v", err)
@@ -1181,7 +1277,7 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	}
 
 	// GONE BY EFS'S OWN WORD, by id: a 404 naming AccessPointNotFound, as the removal itself decides it.
-	if _, err := created.DescribeAccessPoint(t.Context(), ap.ID); !notFound(err) {
+	if _, err := created.DescribeAccessPoint(runCtx, ap.ID); !notFound(err) {
 		t.Fatalf("the access point %s after the removal: %v (a contradiction of its ownership: %q); want it not "+
 			"found", ap.ID, err, created.rejections()[ap.ID])
 	}
@@ -1200,11 +1296,14 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 	for deadline := time.Now().Add(time.Minute); ; {
 		fresh, freshUID, err = homes.Ensure(runCtx, owner)
-		if err == nil || time.Now().After(deadline) {
+		if err == nil || time.Now().After(deadline) || runCtx.Err() != nil {
 			break
 		}
 
-		time.Sleep(5 * time.Second)
+		select {
+		case <-runCtx.Done():
+		case <-time.After(5 * time.Second):
+		}
 	}
 
 	if err != nil {

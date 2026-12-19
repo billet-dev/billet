@@ -39,9 +39,13 @@ func liveCephReady(ctx context.Context) (context.Context, context.CancelFunc, er
 
 // throughCephHome mounts home with its own key at a directory of its own under the host's temporary directory,
 // with ceph-fuse in the foreground under this call's watch, and runs do on the mounted root's descriptor, proved
-// the mount's by its device, never the directory under it. Work that outlasts its bound has the mount detached and
-// ceph-fuse killed, so whatever it is blocked on fails; the call joins it before answering. Every mount is undone on
-// every path and proved gone by its device before its directory, which no test removes recursively, is removed.
+// the mount's by its device, never the directory under it.
+//
+// EVERYTHING THAT TOUCHES THE MOUNT runs in one session goroutine (waiting for it, opening and proving its root, the
+// work, and closing the root), under a bound. One that outlasts it, or a ceph-fuse that ends under it, has ceph-fuse
+// killed and the mount detached lazily before anything here touches the filesystem again, which fails what the
+// session is blocked on; the session is joined before the mount is undone, and the mount is undone once, proved gone
+// by its device before its directory, which no test removes recursively, is removed.
 func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyringDir string,
 	do func(ctx context.Context, root int) error,
 ) error {
@@ -75,7 +79,7 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 
 	var out bytes.Buffer
 
-	cmd := exec.Command("ceph-fuse", "-f", "--conf", conf, "--id", home.Entity, "--keyring", keyring, //nolint:noctx // its end is this call's to judge: detached, then killed
+	cmd := exec.Command("ceph-fuse", "-f", "--conf", conf, "--id", home.Entity, "--keyring", keyring, //nolint:noctx // its end is this call's to judge: killed, then detached
 		"--client_fs", home.FS, "-r", home.Path, dir)
 	cmd.Stdout, cmd.Stderr = &out, &out
 	cmd.WaitDelay = 10 * time.Second
@@ -88,8 +92,50 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 
 	go func() { exited <- cmd.Wait() }()
 
-	ended := false
+	waited := false
 
+	// awaitExit takes ceph-fuse's end within d, false where it has not ended.
+	awaitExit := func(d time.Duration) bool {
+		if waited {
+			return true
+		}
+
+		select {
+		case <-exited:
+			waited = true
+		case <-time.After(d):
+		}
+
+		return waited
+	}
+
+	// abandon kills ceph-fuse and detaches the mount lazily, touching nothing of the filesystem, so whatever the
+	// session is blocked on fails.
+	abandon := func() error {
+		var errs []error
+
+		if !waited {
+			if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				errs = append(errs, fmt.Errorf("kill ceph-fuse: %w", err))
+			}
+		}
+
+		detachCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer cancel()
+
+		if o, err := exec.CommandContext(detachCtx, "fusermount", "-uz", dir).CombinedOutput(); err != nil {
+			errs = append(errs, fmt.Errorf("fusermount -uz: %w: %s", err, strings.TrimSpace(string(o))))
+		}
+
+		if !awaitExit(15 * time.Second) {
+			errs = append(errs, errors.New("ceph-fuse did not exit once killed"))
+		}
+
+		return errors.Join(errs...)
+	}
+
+	// undo unmounts and removes the directory, once the session has ended: the mount asked to go, ceph-fuse's end
+	// taken (killed if it does not end), and the directory removed only once it is no mount.
 	undo := func() error {
 		undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
 		defer cancel()
@@ -107,22 +153,14 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 			}
 		}
 
-		if !ended {
-			select {
-			case <-exited:
-			case <-time.After(15 * time.Second):
-				if err := cmd.Process.Kill(); err != nil {
-					errs = append(errs, err)
-				}
-
-				select {
-				case <-exited:
-				case <-time.After(15 * time.Second):
-					errs = append(errs, errors.New("ceph-fuse did not exit once killed"))
-				}
+		if !awaitExit(15 * time.Second) {
+			if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				errs = append(errs, fmt.Errorf("kill ceph-fuse: %w", err))
 			}
 
-			ended = true
+			if !awaitExit(15 * time.Second) {
+				errs = append(errs, errors.New("ceph-fuse did not exit once killed"))
+			}
 		}
 
 		if m, err := mounted(); m {
@@ -132,63 +170,68 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 		return errors.Join(append(errs, os.Remove(dir))...)
 	}
 
-	// THE MOUNT, within a minute: ceph-fuse in the foreground answers by mounting or by ending.
-	for deadline := time.Now().Add(time.Minute); ; {
-		if m, mErr := mounted(); mErr == nil && m {
-			break
-		}
+	sessionCtx, cancelSession := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancelSession()
 
-		select {
-		case err := <-exited:
-			ended = true
+	session := make(chan error, 1)
 
-			return errors.Join(fmt.Errorf("ceph-fuse ended before mounting: %w: %s", err,
-				strings.TrimSpace(out.String())), undo())
-		case <-time.After(200 * time.Millisecond):
-		}
+	go func() {
+		session <- func() error {
+			// THE MOUNT, within a minute.
+			for deadline := time.Now().Add(time.Minute); ; {
+				if m, err := mounted(); err == nil && m {
+					break
+				}
 
-		if time.Now().After(deadline) {
-			return errors.Join(errors.New("ceph-fuse did not mount within a minute"), undo())
-		}
-	}
+				if time.Now().After(deadline) || sessionCtx.Err() != nil {
+					return errors.New("ceph-fuse did not mount within a minute")
+				}
 
-	root, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return errors.Join(err, undo())
-	}
+				time.Sleep(200 * time.Millisecond)
+			}
 
-	var st unix.Stat_t
-	if err := unix.Fstat(root, &st); err != nil || st.Dev == under.Dev {
-		return errors.Join(errors.New("the root opened is not the mount's"), err, unix.Close(root), undo())
-	}
+			root, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			if err != nil {
+				return err
+			}
 
-	// THE WORK, under its bound: one that outlasts it has the mount detached and ceph-fuse killed, which fails what it
-	// is blocked on, and is joined before anything is answered.
-	workCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
+			var st unix.Stat_t
+			if err := unix.Fstat(root, &st); err != nil || st.Dev == under.Dev {
+				return errors.Join(errors.New("the root opened is not the mount's"), err, unix.Close(root))
+			}
 
-	worked := make(chan error, 1)
-
-	go func() { worked <- do(workCtx, root) }()
-
-	var workErr error
+			// THE DESCRIPTOR IS THE SESSION'S, closed before it answers.
+			return errors.Join(do(sessionCtx, root), unix.Close(root))
+		}()
+	}()
 
 	select {
-	case workErr = <-worked:
-	case <-workCtx.Done():
-		undoErr := undo()
+	case err := <-session:
+		return errors.Join(err, undo())
+	case exitErr := <-exited:
+		waited = true
+
+		// CEPH-FUSE ENDED UNDER THE SESSION: what it is blocked on fails once the mount is detached.
+		detachErr := abandon()
 
 		select {
-		case workErr = <-worked:
+		case sErr := <-session:
+			return errors.Join(fmt.Errorf("ceph-fuse ended: %w: %s", exitErr, strings.TrimSpace(out.String())), sErr,
+				detachErr, undo())
+		case <-time.After(30 * time.Second):
+			return errors.Join(errors.New("LEFT: the work on the home did not end once ceph-fuse ended"), detachErr)
+		}
+	case <-sessionCtx.Done():
+		detachErr := abandon()
+
+		select {
+		case sErr := <-session:
+			return errors.Join(errors.New("the work on the home outlasted its bound"), sErr, detachErr, undo())
 		case <-time.After(30 * time.Second):
 			return errors.Join(errors.New("LEFT: the work on the home did not end once its mount was detached"),
-				undoErr)
+				detachErr)
 		}
-
-		workErr = errors.Join(errors.New("the work on the home outlasted its bound"), workErr, undoErr)
 	}
-
-	return errors.Join(workErr, unix.Close(root), undo())
 }
 
 // A FILLED CEPHFS HOME IS REMOVED FROM ITS OPERATOR'S COMMAND, AND ONE A WORKSPACE HOLDS IS NOT (#1465), against a
@@ -297,8 +340,12 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 	computes := map[agentauth.Owner]string{owner: liveCephComputeOwner, held: liveCephComputeHeld}
 
-	// CLEANUP FIRST, before anything is made, within a deadline of its own: each owner's key revoked, and whatever
-	// home is under its name, which under this run's deployment is this run's, removed and proved absent.
+	// ARMED FOR AN OWNER only once their home is proved absent before this run gave them anything: every incarnation
+	// under their name after that, under a deployment minted for this run, is this run's.
+	armed := map[agentauth.Owner]bool{}
+
+	// CLEANUP FIRST, before anything is made, within a deadline of its own: each owner's key revoked, and, for an
+	// owner armed, whatever home is under their name removed and proved absent.
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 2*time.Minute)
 		defer cancel()
@@ -308,6 +355,10 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 				t.Errorf("LEFT: revoke %s's key for %s: %v; its home %s is left for the cluster's owner", o, compute, err,
 					homes.homes.Name(o))
 
+				continue
+			}
+
+			if !armed[o] {
 				continue
 			}
 
@@ -363,6 +414,11 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	grants := map[agentauth.Owner]agentauth.Home{}
 
 	for _, o := range []agentauth.Owner{owner, held} {
+		if before, err := remover.Incarnation(ctx, o); err != nil || before != "" {
+			t.Fatalf("%s's home before this run gave them anything: incarnation %q, %v; want it absent", o, before, err)
+		}
+
+		armed[o] = true
 		grants[o] = grant(o)
 
 		before := listed(grants[o])
