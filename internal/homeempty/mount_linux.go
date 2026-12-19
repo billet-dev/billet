@@ -29,6 +29,18 @@ var ErrThreadNotHome = errors.New("homeempty: a thread that emptied a home could
 // there fails whatever the thread is waiting on, a soft mount's call within its own timeouts, and
 // the answer is the window's end, whatever the thread said.
 func EmptyNFS(walk, hard context.Context, dir string, port int, uid int64) (Result, error) {
+	return InNFS(walk, hard, dir, port, uid, Empty)
+}
+
+// InNFS is EmptyNFS with do in Empty's place: the home mounted as EmptyNFS mounts it, its root proved
+// uid's, and do given that root's descriptor within walk, on the one thread whose namespace holds the
+// mount. A live test fills or lists an owner's home through it, so what it reads is what an emptying
+// would see. do answers its failure as an error, never by ending its goroutine, and keeps no
+// descriptor past its return; one that ends its goroutine anyway is answered as an error, its
+// thread put back in its own namespace first.
+func InNFS(walk, hard context.Context, dir string, port int, uid int64,
+	do func(ctx context.Context, root int) (Result, error),
+) (Result, error) {
 	type answer struct {
 		res Result
 		err error
@@ -40,8 +52,21 @@ func EmptyNFS(walk, hard context.Context, dir string, port int, uid int64) (Resu
 		// NEVER UNLOCKED, even back home, since its filesystem attributes stay its own.
 		runtime.LockOSThread()
 
-		res, err := emptyInNamespace(walk, dir, port, uid)
+		// ANSWERED HOWEVER IT ENDS: work that ends its goroutine rather than returning still releases its caller,
+		// saying whether its thread could go back to its own namespace.
+		var restore restoreRecord
+
+		sent := false
+		defer func() {
+			if !sent {
+				done <- answer{err: errors.Join(errors.New("homeempty: the work on the home ended without returning"),
+					restore.err)}
+			}
+		}()
+
+		res, err := inNamespace(walk, dir, port, uid, do, &restore)
 		done <- answer{res, err}
+		sent = true
 	}()
 
 	// JOINED, THEN JUDGED: an answer that arrives as the window ends is never taken for one within it.
@@ -55,8 +80,17 @@ func EmptyNFS(walk, hard context.Context, dir string, port int, uid int64) (Resu
 	return a.res, a.err
 }
 
-// emptyInNamespace is EmptyNFS on its locked thread.
-func emptyInNamespace(ctx context.Context, dir string, port int, uid int64) (Result, error) {
+// restoreRecord is what became of putting a thread back in its own namespace after work that ended its goroutine.
+type restoreRecord struct {
+	err error
+}
+
+// inNamespace is InNFS on its locked thread.
+//
+// restore records it when work that ended its goroutine left the thread unable to go back to its own namespace.
+func inNamespace(ctx context.Context, dir string, port int, uid int64,
+	do func(ctx context.Context, root int) (Result, error), restore *restoreRecord,
+) (Result, error) {
 	if err := unix.Unshare(unix.CLONE_FS); err != nil {
 		return Result{}, fmt.Errorf("homeempty: unshare the thread's filesystem attributes: %w", err)
 	}
@@ -71,7 +105,22 @@ func emptyInNamespace(ctx context.Context, dir string, port int, uid int64) (Res
 		return Result{}, fmt.Errorf("homeempty: a mount namespace of its own: %w", err)
 	}
 
-	res, err := mountAndEmpty(ctx, dir, port, uid)
+	// BACK HOME EVEN WHEN THE WORK ENDS ITS GOROUTINE rather than returning: deferred after the descriptor's close,
+	// so it runs first; a thread that still cannot go back ends with its goroutine, being locked to it.
+	returned := false
+	defer func() {
+		if returned {
+			return
+		}
+
+		// A THREAD THAT CANNOT GO BACK is ended with its goroutine, locked to it, and said so.
+		if err := unix.Setns(home, unix.CLONE_NEWNS); err != nil {
+			restore.err = fmt.Errorf("%w: %w", ErrThreadNotHome, err)
+		}
+	}()
+
+	res, err := mountAndDo(ctx, dir, port, uid, do)
+	returned = true
 
 	// BACK HOME BEFORE IT ENDS: the namespace, its last holder gone, goes with the home's mount.
 	if homeErr := unix.Setns(home, unix.CLONE_NEWNS); homeErr != nil {
@@ -81,10 +130,12 @@ func emptyInNamespace(ctx context.Context, dir string, port int, uid int64) (Res
 	return res, err
 }
 
-// mountAndEmpty is the namespace's work: its mounts made slaves of the host's, so nothing made here
-// reaches the host and a host's unmount reaches here; the home mounted at dir, proved uid's, and
-// emptied; and unmounted.
-func mountAndEmpty(ctx context.Context, dir string, port int, uid int64) (Result, error) {
+// mountAndDo is the namespace's work: its mounts made slaves of the host's, so nothing made here
+// reaches the host and a host's unmount reaches here; the home mounted at dir, proved uid's, and do
+// given its root; and unmounted.
+func mountAndDo(ctx context.Context, dir string, port int, uid int64,
+	do func(ctx context.Context, root int) (Result, error),
+) (Result, error) {
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_SLAVE, ""); err != nil {
 		return Result{}, fmt.Errorf("homeempty: make the namespace's mounts slaves of the host's: %w", err)
 	}
@@ -124,5 +175,5 @@ func mountAndEmpty(ctx context.Context, dir string, port int, uid int64) (Result
 		return Result{}, errors.New("homeempty: the home's root is not owned by the uid its access point forces")
 	}
 
-	return Empty(ctx, root)
+	return do(ctx, root)
 }
