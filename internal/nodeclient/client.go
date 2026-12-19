@@ -1171,6 +1171,19 @@ func (c *Client) forgetRegistration(sentUnder int64) {
 	}
 }
 
+// pollNextController sends this process's requests to the controller after the one it has,
+// without registering (#1168): a process refused registration for good finds which
+// controller serves by polling it, whose answer (unregistered, or polls served) is that
+// controller's word. It changes nothing a registration published but where requests go.
+func (c *Client) pollNextController() {
+	c.regMu.Lock()
+	defer c.regMu.Unlock()
+
+	if len(c.targets) > 1 {
+		c.current.Store((c.current.Load() + 1) % int64(len(c.targets)))
+	}
+}
+
 // currentTarget is the controller a request about to be sent goes to, and the
 // registration it belongs to, read together under the lock a registration
 // publishes both under.

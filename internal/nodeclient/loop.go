@@ -630,10 +630,9 @@ func Run(ctx context.Context, c *Client, compute Compute, opts LoopOptions) erro
 		return nil
 	}
 
-	// A REFUSED NODE HAS ALREADY DRAINED, as a superseded one has, on the caller's context,
-	// which a stop ended (#1168). A second drain would register again, carrying no list,
-	// which a registration refused for its list then passes. The refusal is answered as it
-	// is, a failure, which the process records.
+	// A REFUSED NODE HAS ALREADY DRAINED (#1168). A stop's drain would register again,
+	// carrying no list, which a registration refused for its list then passes. The refusal
+	// is answered as it is, a failure, which the process records.
 	if errors.Is(err, ErrRefused) && ctx.Err() != nil {
 		return err
 	}
@@ -659,10 +658,6 @@ func register(
 ) error {
 	for {
 		if err := c.Register(ctx, registrationWithInventory(ctx, compute, log, opts)); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-
 			// A REFUSAL IS NOT AN OUTAGE, and treating them alike was the bug. A
 			// version mismatch or a foreign deployment identity is refused the same
 			// way forever; retrying it every few seconds produces a process that
@@ -676,6 +671,12 @@ func register(
 				drainRefused(ctx, c, compute, log.With("refusal", err), opts)
 
 				return fmt.Errorf("this node cannot join that control plane: %w", err)
+			}
+
+			// AFTER THE REFUSAL, which a stop arriving with it must not turn into a stop's drain:
+			// that drain registers again, carrying no list, or hands over what runs here.
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
 
 			log.Error("could not register with the control plane; retrying",
@@ -936,20 +937,24 @@ func drain(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 // (#1168), and does nothing for one that holds nothing (a first registration refused, which
 // cannot see what its host runs: #2308).
 //
-// WHILE THE PLANE STILL HOLDS IT, IT KEEPS SERVING, AS A DRAIN DOES. A refusal changes
-// nothing on the plane, so a registration refused again leaves this process its current
-// one, and everything addressed to its node (destroys, tends, sweeps, a completion's
-// cleanup, the reaper's broadcasts) is still addressed to it. So it polls in draining
-// mode: a launch is refused as draining, which takes the node out of placement
+// WHILE THE PLANE STILL HOLDS IT, IT KEEPS SERVING, AS A DRAIN DOES. The plane keeps this
+// process its node's current one through a refusal (a refused list leaves the node's
+// inventory unknown, nothing more), so everything addressed to its node (destroys, tends,
+// sweeps, a completion's cleanup, the reaper's broadcasts) still reaches it. So it polls
+// in draining mode: a launch is refused as draining, which takes the node out of placement
 // (Plane.markDraining), and everything else is answered. It never registers again: its
 // list was refused, and a registration without one would pass.
 //
-// ONCE THE PLANE NO LONGER HOLDS IT, nothing is routed to it, so what it holds goes to
-// custody and is followed there, as a superseded process's is: a poll answered
-// unregistered or superseded, or a controller that stopped answering.
+// ONLY THE PLANE'S WORD THAT IT NO LONGER HOLDS IT, a poll answered unregistered or
+// superseded, sends what it holds to custody, followed there as a superseded process's is.
+// A controller that stopped answering says neither: the poll moves to the next controller,
+// without registering, and that controller's answer decides.
 //
-// A stop ends the wait, and the refusal is answered; once it holds nothing it withdraws, as
-// a stopped drain does, unless it was already moved to custody.
+// A STOP DOES NOT END THE WAIT; a second signal (Hurry) does, as an ordinary stop's. Its
+// leases' only renewer is this process, and the next one is refused at its first
+// registration, which sees nothing of what runs here. Once it holds nothing it withdraws,
+// unless it was moved to custody; it never withdraws while compute runs, which would hand
+// it to the next process.
 func drainRefused(ctx context.Context, c *Client, compute Compute, log *slog.Logger, opts LoopOptions) {
 	if !compute.Holding() {
 		return
@@ -970,8 +975,18 @@ func drainRefused(ctx context.Context, c *Client, compute Compute, log *slog.Log
 		grace = defaultDrainTimeout
 	}
 
-	drainCtx, endDrain := context.WithCancel(ctx)
+	drainCtx, endDrain := context.WithCancel(context.WithoutCancel(ctx))
 	defer endDrain()
+
+	if opts.Hurry != nil {
+		go func() {
+			select {
+			case <-opts.Hurry:
+				endDrain()
+			case <-drainCtx.Done():
+			}
+		}()
+	}
 
 	var (
 		serving sync.WaitGroup
@@ -985,7 +1000,8 @@ func drainRefused(ctx context.Context, c *Client, compute Compute, log *slog.Log
 				return
 			}
 
-			if errors.Is(err, ErrSuperseded) || errors.Is(err, ErrUnregistered) || errors.Is(err, errControlPlaneLost) {
+			switch {
+			case errors.Is(err, ErrSuperseded) || errors.Is(err, ErrUnregistered):
 				log.Warn("the control plane no longer holds this refused process; keeping what runs here "+
 					"renewed in custody until it finishes", "error", err)
 				compute.Superseded()
@@ -993,6 +1009,12 @@ func drainRefused(ctx context.Context, c *Client, compute Compute, log *slog.Log
 				followCustody(drainCtx, c, compute, log, opts)
 
 				return
+			case errors.Is(err, errControlPlaneLost):
+				c.pollNextController()
+				log.Warn("the controller this refused process polls stopped answering; polling the next, "+
+					"without registering", "control_plane", c.Endpoint().String())
+
+				continue
 			}
 
 			if !sleep(drainCtx, backoffFor(opts, c)) {
@@ -1002,7 +1024,7 @@ func drainRefused(ctx context.Context, c *Client, compute Compute, log *slog.Log
 	})
 
 	finished := waitForHolding(drainCtx, compute, log, opts, grace,
-		"stop this process; its registration was refused and it is only finishing what it holds")
+		"send a second signal; the wait ends and the compute is left running")
 	if finished {
 		log.Info("everything this refused node was holding has finished; stopping")
 	}
@@ -1012,8 +1034,6 @@ func drainRefused(ctx context.Context, c *Client, compute Compute, log *slog.Log
 	endDrain()
 	serving.Wait()
 
-	// ONLY ONCE IT HOLDS NOTHING. A withdrawal while compute runs is a handover, and the next
-	// process's list is the one this process's refusal said it cannot vouch for.
 	if finished && !custody.Load() {
 		withdraw(ctx, c, log, opts)
 	}
