@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/alloc"
@@ -36,105 +37,169 @@ func liveCephReady(ctx context.Context) (context.Context, context.CancelFunc, er
 	return c, cancel, nil
 }
 
-// mountedAt reports whether dir is a mount point, as this process's mount table says; a table it cannot read is an
-// error, never no.
-func mountedAt(dir string) (bool, error) {
-	table, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		return false, err
-	}
-
-	for line := range strings.SplitSeq(string(table), "\n") {
-		if fields := strings.Fields(line); len(fields) > 4 && fields[4] == dir {
-			return true, nil
-		}
-	}
-
-	return false, nil
-}
-
-// listLiveDir is the manifest of everything under dir, a mounted home, sorted, following no link.
-func listLiveDir(dir string) ([]string, error) {
-	var out []string
-
-	err := filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
-		if err != nil || p == dir {
-			return err
-		}
-
-		rel, err := filepath.Rel(dir, p)
-		if err != nil {
-			return err
-		}
-
-		rel = filepath.ToSlash(rel)
-
-		fi, err := os.Lstat(p)
-		if err != nil {
-			return err
-		}
-
-		perm := uint32(fi.Mode().Perm())
-
-		switch {
-		case fi.Mode()&fs.ModeSymlink != 0:
-			target, err := os.Readlink(p)
-			if err != nil {
-				return err
-			}
-
-			out = append(out, manifestLine(rel, "l", perm, target))
-		case fi.Mode().IsRegular():
-			body, err := os.ReadFile(p)
-			if err != nil {
-				return err
-			}
-
-			out = append(out, manifestLine(rel, "f", perm, string(body)))
-		case fi.IsDir():
-			out = append(out, manifestLine(rel, "d", perm, ""))
-		default:
-			out = append(out, manifestLine(rel, "?", perm, ""))
-		}
-
-		return nil
-	})
-
-	slices.Sort(out)
-
-	return out, err
-}
-
-// fillLiveTree makes liveTree under dir, a mounted home, following no link.
-func fillLiveTree(dir string) error {
-	for _, d := range []string{".claude", ".claude/projects", "locked"} {
-		if err := os.Mkdir(filepath.Join(dir, d), 0o700); err != nil {
-			return err
-		}
-	}
-
-	for _, f := range []string{".claude/projects/session.jsonl", ".claude/settings.json", "locked/secret", "notes.txt"} {
-		if err := os.WriteFile(filepath.Join(dir, f), []byte(liveContent), 0o600); err != nil {
-			return err
-		}
-	}
-
-	if err := os.Symlink("/etc/passwd", filepath.Join(dir, "link")); err != nil {
+// throughCephHome mounts home with its own key at a directory of its own under the host's temporary directory,
+// with ceph-fuse in the foreground under this call's watch, and runs do on the mounted root's descriptor, proved
+// the mount's by its device, never the directory under it. Work that outlasts its bound has the mount detached and
+// ceph-fuse killed, so whatever it is blocked on fails; the call joins it before answering. Every mount is undone on
+// every path and proved gone by its device before its directory, which no test removes recursively, is removed.
+func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyringDir string,
+	do func(ctx context.Context, root int) error,
+) error {
+	keyring := filepath.Join(keyringDir, "home.keyring")
+	if err := os.WriteFile(keyring, []byte("[client."+home.Entity+"]\n\tkey = "+home.Key.Reveal()+"\n"),
+		0o600); err != nil {
 		return err
 	}
 
-	// A DIRECTORY ITS OWNER MAY NOT WRITE, made so last, once what it holds is in it.
-	return os.Chmod(filepath.Join(dir, "locked"), 0o500)
+	// NOT t.TempDir, whose removal is recursive and would walk a mount left attached.
+	dir, err := os.MkdirTemp("", "billet-cephfs-home-")
+	if err != nil {
+		return err
+	}
+
+	var under unix.Stat_t
+	if err := unix.Stat(dir, &under); err != nil {
+		return errors.Join(err, os.Remove(dir))
+	}
+
+	// MOUNTED is the directory on another device than the one it was made on; a stat that fails (a mount whose
+	// process is gone answers ENOTCONN) could not tell, and is undone as one mounted.
+	mounted := func() (bool, error) {
+		var st unix.Stat_t
+		if err := unix.Stat(dir, &st); err != nil {
+			return true, err
+		}
+
+		return st.Dev != under.Dev, nil
+	}
+
+	var out bytes.Buffer
+
+	cmd := exec.Command("ceph-fuse", "-f", "--conf", conf, "--id", home.Entity, "--keyring", keyring, //nolint:noctx // its end is this call's to judge: detached, then killed
+		"--client_fs", home.FS, "-r", home.Path, dir)
+	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.WaitDelay = 10 * time.Second
+
+	if err := cmd.Start(); err != nil {
+		return errors.Join(err, os.Remove(dir))
+	}
+
+	exited := make(chan error, 1)
+
+	go func() { exited <- cmd.Wait() }()
+
+	ended := false
+
+	undo := func() error {
+		undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+		defer cancel()
+
+		var errs []error
+
+		for _, args := range [][]string{{"-u", dir}, {"-uz", dir}} {
+			// A MOUNT THAT CANNOT BE STATTED is undone as one there.
+			if m, mErr := mounted(); mErr == nil && !m {
+				break
+			}
+
+			if o, err := exec.CommandContext(undoCtx, "fusermount", args...).CombinedOutput(); err != nil {
+				errs = append(errs, fmt.Errorf("fusermount %v: %w: %s", args, err, strings.TrimSpace(string(o))))
+			}
+		}
+
+		if !ended {
+			select {
+			case <-exited:
+			case <-time.After(15 * time.Second):
+				if err := cmd.Process.Kill(); err != nil {
+					errs = append(errs, err)
+				}
+
+				select {
+				case <-exited:
+				case <-time.After(15 * time.Second):
+					errs = append(errs, errors.New("ceph-fuse did not exit once killed"))
+				}
+			}
+
+			ended = true
+		}
+
+		if m, err := mounted(); m {
+			return errors.Join(append(errs, fmt.Errorf("LEFT: %s is still mounted; unmount it by hand", dir), err)...)
+		}
+
+		return errors.Join(append(errs, os.Remove(dir))...)
+	}
+
+	// THE MOUNT, within a minute: ceph-fuse in the foreground answers by mounting or by ending.
+	for deadline := time.Now().Add(time.Minute); ; {
+		if m, mErr := mounted(); mErr == nil && m {
+			break
+		}
+
+		select {
+		case err := <-exited:
+			ended = true
+
+			return errors.Join(fmt.Errorf("ceph-fuse ended before mounting: %w: %s", err,
+				strings.TrimSpace(out.String())), undo())
+		case <-time.After(200 * time.Millisecond):
+		}
+
+		if time.Now().After(deadline) {
+			return errors.Join(errors.New("ceph-fuse did not mount within a minute"), undo())
+		}
+	}
+
+	root, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return errors.Join(err, undo())
+	}
+
+	var st unix.Stat_t
+	if err := unix.Fstat(root, &st); err != nil || st.Dev == under.Dev {
+		return errors.Join(errors.New("the root opened is not the mount's"), err, unix.Close(root), undo())
+	}
+
+	// THE WORK, under its bound: one that outlasts it has the mount detached and ceph-fuse killed, which fails what it
+	// is blocked on, and is joined before anything is answered.
+	workCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+
+	worked := make(chan error, 1)
+
+	go func() { worked <- do(workCtx, root) }()
+
+	var workErr error
+
+	select {
+	case workErr = <-worked:
+	case <-workCtx.Done():
+		undoErr := undo()
+
+		select {
+		case workErr = <-worked:
+		case <-time.After(30 * time.Second):
+			return errors.Join(errors.New("LEFT: the work on the home did not end once its mount was detached"),
+				undoErr)
+		}
+
+		workErr = errors.Join(errors.New("the work on the home outlasted its bound"), workErr, undoErr)
+	}
+
+	return errors.Join(workErr, unix.Close(root), undo())
 }
 
 // A FILLED CEPHFS HOME IS REMOVED FROM ITS OPERATOR'S COMMAND, AND ONE A WORKSPACE HOLDS IS NOT (#1465), against a
 // real CephFS volume: the operator's RemoveHomeRemoval, as `billet workspaces homes remove` runs it, against a ledger
 // bound to its deployment by that deployment's controller claim, over the control plane's own CephFS homes.
 //
-// #1465's done-when, on CephFS: two owners of the run's own, each home filled with liveTree through its owner's own
-// key, mounted with ceph-fuse at the home's own path, and listed under that same key (no Ensure between, which would
-// apply the home's settings again). The one a workspace holds is refused before anything is removed: its subvolume
-// is the incarnation it was filled as, and it holds liveTree exactly, every type, mode, content and target. The
+// #1465's done-when, on CephFS: two owners of the run's own, each home listed empty, then filled with liveTree through
+// its owner's own key, mounted with ceph-fuse at the home's own path, and listed under that same key (no Ensure
+// between, which would apply the home's settings again), every listing through the mounted root's descriptor. The
+// one a workspace holds is refused before anything is removed: its subvolume is the incarnation it was filled as, its
+// root's mode is the one listed before, and it holds liveTree exactly, every type, mode, content and target. The
 // other's, listed holding liveTree and still the incarnation it was filled as just before, is removed: the ledger
 // records it done, the cluster says the subvolume is absent, and the home given again under the owner's name is
 // another incarnation, a fresh subvolume, which listed through its own key holds nothing.
@@ -169,16 +234,16 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		}
 	}
 
-	// THE RUN ENDS BEFORE THE TEST BINARY'S DEADLINE, whose panic would skip every cleanup, with room for the cleanup's
-	// own; and within eight minutes however long the binary allows.
+	// THE RUN ENDS BEFORE THE TEST BINARY'S DEADLINE, whose panic would skip every cleanup, with room for its endings;
+	// and within eight minutes however long the binary allows.
 	runEnd := time.Now().Add(8 * time.Minute)
-	if dl, ok := t.Deadline(); ok && dl.Add(-3*time.Minute).Before(runEnd) {
-		runEnd = dl.Add(-3 * time.Minute)
+	if dl, ok := t.Deadline(); ok && dl.Add(-liveCleanupReserve).Before(runEnd) {
+		runEnd = dl.Add(-liveCleanupReserve)
 	}
 
 	if time.Until(runEnd) < 3*time.Minute {
-		t.Fatalf("this test needs -test.timeout of at least 6m, leaving its cleanup 3m; it has %s",
-			time.Until(runEnd).Round(time.Second))
+		t.Fatalf("this test needs -test.timeout of at least 8m, leaving its endings %s; its run has %s",
+			liveCleanupReserve, time.Until(runEnd).Round(time.Second))
 	}
 
 	ctx, cancelRun := context.WithDeadline(t.Context(), runEnd)
@@ -262,72 +327,14 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		}
 	})
 
-	// through mounts home with its own key, runs do on the mount's directory, and unmounts it: every mount undone on
-	// every path, proved gone from the mount table before its directory, made outside any directory a test removes
-	// recursively, is removed, and only by os.Remove.
-	through := func(home agentauth.Home, do func(dir string) error) (err error) {
+	listed := func(home agentauth.Home) liveListing {
 		t.Helper()
 
-		keyring := filepath.Join(t.TempDir(), "home.keyring")
-		if err := os.WriteFile(keyring, []byte("[client."+home.Entity+"]\n\tkey = "+home.Key.Reveal()+"\n"),
-			0o600); err != nil {
-			return err
-		}
+		var got liveListing
 
-		// NOT t.TempDir, whose removal is recursive and would walk a mount left attached.
-		dir, err := os.MkdirTemp("", "billet-cephfs-home-") //nolint:usetesting // removed only by os.Remove, once unmounted
-		if err != nil {
-			return err
-		}
-
-		defer func() {
-			undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-
-			if mounted, mErr := mountedAt(dir); mErr != nil || mounted {
-				out, uErr := exec.CommandContext(undoCtx, "fusermount", "-u", dir).CombinedOutput()
-				if uErr != nil {
-					err = errors.Join(err, uErr, errors.New(strings.TrimSpace(string(out))))
-				}
-			}
-
-			if mounted, mErr := mountedAt(dir); mErr != nil || mounted {
-				err = errors.Join(err, fmt.Errorf("LEFT: %s is still mounted; unmount it by hand", dir), mErr)
-
-				return
-			}
-
-			err = errors.Join(err, os.Remove(dir))
-		}()
-
-		mountCtx, cancel := context.WithTimeout(ctx, time.Minute)
-		defer cancel()
-
-		var out bytes.Buffer
-
-		cmd := exec.CommandContext(mountCtx, "ceph-fuse", "--conf", conf, "--id", home.Entity, "--keyring", keyring,
-			"--client_fs", home.FS, "-r", home.Path, dir)
-		cmd.Stdout, cmd.Stderr = &out, &out
-
-		if err := cmd.Run(); err != nil {
-			return errors.Join(err, errors.New(strings.TrimSpace(out.String())))
-		}
-
-		if mounted, err := mountedAt(dir); err != nil || !mounted {
-			return errors.Join(fmt.Errorf("ceph-fuse answered but %s is not mounted", dir), err)
-		}
-
-		return do(dir)
-	}
-
-	listed := func(home agentauth.Home) []string {
-		t.Helper()
-
-		var got []string
-
-		if err := through(home, func(dir string) error {
+		if err := throughCephHome(ctx, conf, home, t.TempDir(), func(_ context.Context, root int) error {
 			var err error
-			got, err = listLiveDir(dir)
+			got, err = listLiveHome(root)
 
 			return err
 		}); err != nil {
@@ -349,15 +356,23 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		return home
 	}
 
-	// EACH HOME FILLED through its owner's own key, the incarnation it was filled as kept, and listed under the same
-	// key holding the tree whole.
+	// EACH HOME LISTED EMPTY, its root's mode kept, filled through its owner's own key, the incarnation it was filled
+	// as kept, and listed under the same key holding the tree whole.
 	filledAs := map[agentauth.Owner]string{}
+	rootOf := map[agentauth.Owner]string{}
 	grants := map[agentauth.Owner]agentauth.Home{}
 
 	for _, o := range []agentauth.Owner{owner, held} {
 		grants[o] = grant(o)
 
-		if err := through(grants[o], fillLiveTree); err != nil {
+		before := listed(grants[o])
+		if len(before.entries) != 0 {
+			t.Fatalf("%s's home holds %v before this run wrote anything; nothing is written to it", o, before.entries)
+		}
+
+		rootOf[o] = before.root
+
+		if err := throughCephHome(ctx, conf, grants[o], t.TempDir(), fillLiveHome); err != nil {
 			t.Fatalf("fill %s's home: %v", o, err)
 		}
 
@@ -368,8 +383,8 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 		filledAs[o] = incarnation
 
-		if got := listed(grants[o]); !slices.Equal(got, liveTree) {
-			t.Fatalf("%s's home holds %v once filled; want %v", o, got, liveTree)
+		if got := listed(grants[o]); got.root != rootOf[o] || !slices.Equal(got.entries, liveTree) {
+			t.Fatalf("%s's home holds %+v once filled; want its root %s and %v", o, got, rootOf[o], liveTree)
 		}
 	}
 
@@ -389,8 +404,9 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 			filledAs[held])
 	}
 
-	if got := listed(grants[held]); !slices.Equal(got, liveTree) {
-		t.Fatalf("the held owner's home holds %v after the refused removal; want it intact, %v", got, liveTree)
+	if got := listed(grants[held]); got.root != rootOf[held] || !slices.Equal(got.entries, liveTree) {
+		t.Fatalf("the held owner's home holds %+v after the refused removal; want it intact, its root %s and %v",
+			got, rootOf[held], liveTree)
 	}
 
 	t.Logf("MEASURED: a removal of a home a workspace holds was refused, the home intact (%d entries)", len(liveTree))
@@ -429,8 +445,8 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 	// LISTED THROUGH A FRESH SUBVOLUME: the home given again under the owner's name is another incarnation, which
 	// holds nothing.
-	if got := listed(grant(owner)); len(got) != 0 {
-		t.Fatalf("the owner's home given again holds %v after its removal; want nothing", got)
+	if got := listed(grant(owner)); len(got.entries) != 0 {
+		t.Fatalf("the owner's home given again holds %v after its removal; want nothing", got.entries)
 	}
 
 	fresh, err := remover.Incarnation(ctx, owner)

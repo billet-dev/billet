@@ -52,15 +52,19 @@ func InNFS(walk, hard context.Context, dir string, port int, uid int64,
 		// NEVER UNLOCKED, even back home, since its filesystem attributes stay its own.
 		runtime.LockOSThread()
 
-		// ANSWERED HOWEVER IT ENDS: work that ends its goroutine rather than returning still releases its caller.
+		// ANSWERED HOWEVER IT ENDS: work that ends its goroutine rather than returning still releases its caller,
+		// saying whether its thread could go back to its own namespace.
+		var restore restoreRecord
+
 		sent := false
 		defer func() {
 			if !sent {
-				done <- answer{err: errors.New("homeempty: the work on the home ended without returning")}
+				done <- answer{err: errors.Join(errors.New("homeempty: the work on the home ended without returning"),
+					restore.err)}
 			}
 		}()
 
-		res, err := inNamespace(walk, dir, port, uid, do)
+		res, err := inNamespace(walk, dir, port, uid, do, &restore)
 		done <- answer{res, err}
 		sent = true
 	}()
@@ -76,9 +80,16 @@ func InNFS(walk, hard context.Context, dir string, port int, uid int64,
 	return a.res, a.err
 }
 
+// restoreRecord is what became of putting a thread back in its own namespace after work that ended its goroutine.
+type restoreRecord struct {
+	err error
+}
+
 // inNamespace is InNFS on its locked thread.
+//
+// restore records it when work that ended its goroutine left the thread unable to go back to its own namespace.
 func inNamespace(ctx context.Context, dir string, port int, uid int64,
-	do func(ctx context.Context, root int) (Result, error),
+	do func(ctx context.Context, root int) (Result, error), restore *restoreRecord,
 ) (Result, error) {
 	if err := unix.Unshare(unix.CLONE_FS); err != nil {
 		return Result{}, fmt.Errorf("homeempty: unshare the thread's filesystem attributes: %w", err)
@@ -102,9 +113,9 @@ func inNamespace(ctx context.Context, dir string, port int, uid int64,
 			return
 		}
 
-		// A THREAD THAT CANNOT GO BACK is ended with its goroutine, locked to it: nothing more to do here.
+		// A THREAD THAT CANNOT GO BACK is ended with its goroutine, locked to it, and said so.
 		if err := unix.Setns(home, unix.CLONE_NEWNS); err != nil {
-			return
+			restore.err = fmt.Errorf("%w: %w", ErrThreadNotHome, err)
 		}
 	}()
 

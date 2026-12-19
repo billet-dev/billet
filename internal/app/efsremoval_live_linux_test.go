@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -318,9 +319,11 @@ type createdIDs struct {
 	attempts []createAttempt
 }
 
-// createAttempt is one create asked under token, and the access point id that answered it, "" while none did.
+// createAttempt is one create asked under token, and the access point id that answered it, "" while none did;
+// before is every id known when it began, none of which ever answers it.
 type createAttempt struct {
 	token, id string
+	before    []string
 }
 
 func (c *createdIDs) DescribeAccessPoint(ctx context.Context, id string) (efshome.AccessPoint, error) {
@@ -374,7 +377,7 @@ func (c *createdIDs) CreateAccessPoint(ctx context.Context, spec efshome.Spec, c
 	}
 
 	attempt := len(c.attempts)
-	c.attempts = append(c.attempts, createAttempt{token: clientToken})
+	c.attempts = append(c.attempts, createAttempt{token: clientToken, before: slices.Clone(c.made)})
 	c.mu.Unlock()
 
 	ap, err := c.efsAPI.CreateAccessPoint(ctx, spec, clientToken, tags)
@@ -410,13 +413,15 @@ func (c *createdIDs) AccessPoints(ctx context.Context, fileSystem string) ([]efs
 	return aps, err
 }
 
-// resolve answers every create under token that nothing answered yet with id, which a listing found carrying it.
+// resolve answers every create under token that nothing answered yet with id, which a listing found carrying it,
+// unless id was known when that create began: a listing lags a deletion, so an earlier access point under the same
+// token never answers a later create.
 func (c *createdIDs) resolve(token, id string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	for i := range c.attempts {
-		if c.attempts[i].token == token && c.attempts[i].id == "" {
+		if c.attempts[i].token == token && c.attempts[i].id == "" && !slices.Contains(c.attempts[i].before, id) {
 			c.attempts[i].id = id
 		}
 	}
@@ -468,6 +473,9 @@ func (c *createdIDs) ids() ([]string, []string) {
 	return append([]string(nil), c.made...), append([]string(nil), c.tokens...)
 }
 
+// liveCleanupReserve is what a live test's run leaves of its binary's deadline for its endings.
+const liveCleanupReserve = 5 * time.Minute
+
 // liveContent is what each file of liveTree holds.
 const liveContent = "billet live test\n"
 
@@ -506,7 +514,10 @@ func fillLiveHome(_ context.Context, root int) error {
 			return fmt.Errorf("make %s: %w", f, err)
 		}
 
-		_, werr := unix.Write(fd, []byte(liveContent))
+		n, werr := unix.Write(fd, []byte(liveContent))
+		if werr == nil && n != len(liveContent) {
+			werr = fmt.Errorf("wrote %d of %d bytes", n, len(liveContent))
+		}
 
 		if err := errors.Join(werr, unix.Close(fd)); err != nil {
 			return fmt.Errorf("write %s: %w", f, err)
@@ -525,8 +536,28 @@ func fillLiveHome(_ context.Context, root int) error {
 	return nil
 }
 
-// listLiveHome is the manifest of everything under the home's root, a descriptor, sorted, following no link.
-func listLiveHome(root int) ([]string, error) {
+// liveListing is a home as a listing found it: its root's own line (its type and every permission bit), and the
+// manifest of everything under it, sorted.
+type liveListing struct {
+	root    string
+	entries []string
+}
+
+// liveFileMax bounds what a listing reads of one file.
+const liveFileMax = 64 << 10
+
+// listLiveHome lists the home's root, a descriptor, following no link: the root's own line, and the manifest of
+// everything under it.
+func listLiveHome(root int) (liveListing, error) {
+	var self unix.Stat_t
+	if err := unix.Fstat(root, &self); err != nil {
+		return liveListing{}, err
+	}
+
+	if self.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return liveListing{}, errors.New("the home's root is not a directory")
+	}
+
 	var out []string
 
 	var walk func(dir int, prefix string) error
@@ -573,15 +604,18 @@ func listLiveHome(root int) ([]string, error) {
 					return err
 				}
 
-				buf := make([]byte, 4096)
-				k, err := unix.Read(fd, buf)
-				_ = unix.Close(fd)
+				f := os.NewFile(uintptr(fd), "home-file")
+				body, err := io.ReadAll(io.LimitReader(f, liveFileMax+1))
+				_ = f.Close()
 
-				if err != nil {
+				switch {
+				case err != nil:
 					return err
+				case len(body) > liveFileMax:
+					return fmt.Errorf("%s holds more than %d bytes", p, liveFileMax)
 				}
 
-				out = append(out, manifestLine(p, "f", perm, string(buf[:k])))
+				out = append(out, manifestLine(p, "f", perm, string(body)))
 
 				continue
 			case unix.S_IFDIR:
@@ -609,12 +643,12 @@ func listLiveHome(root int) ([]string, error) {
 	}
 
 	if err := walk(root, ""); err != nil {
-		return nil, err
+		return liveListing{}, err
 	}
 
 	slices.Sort(out)
 
-	return out, nil
+	return liveListing{root: manifestLine(".", "d", self.Mode&0o7777, ""), entries: out}, nil
 }
 
 // throughLiveHome runs do on owner's home at ap through the node's own path to it, as an emptying reaches it: a
@@ -880,17 +914,18 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		<-done
 	}()
 
-	// THE CREATE AND THE REMOVAL END BEFORE THE TEST BINARY'S DEADLINE, whose panic would skip every cleanup, with
-	// room left for the emptyings to be joined and the cleanup's minute; and within eight minutes however long the
-	// binary allows. A deadline that leaves less than three minutes for them is refused before anything is made.
+	// THE RUN ENDS BEFORE THE TEST BINARY'S DEADLINE, whose panic would skip every cleanup, with room left for the
+	// worst its endings take (the emptyings' join, a minute; the fixtures' emptying, two; the access points' cleanup,
+	// one; and a minute to spare); and within eight minutes however long the binary allows. A deadline that leaves
+	// less than three minutes for the run is refused before anything is made.
 	runEnd := time.Now().Add(8 * time.Minute)
-	if dl, ok := t.Deadline(); ok && dl.Add(-3*time.Minute).Before(runEnd) {
-		runEnd = dl.Add(-3 * time.Minute)
+	if dl, ok := t.Deadline(); ok && dl.Add(-liveCleanupReserve).Before(runEnd) {
+		runEnd = dl.Add(-liveCleanupReserve)
 	}
 
 	if time.Until(runEnd) < 3*time.Minute {
-		t.Fatalf("this test needs -test.timeout of at least 6m: its create and removal end 3m before the binary's "+
-			"deadline, so its cleanup always runs, and have %s", time.Until(runEnd).Round(time.Second))
+		t.Fatalf("this test needs -test.timeout of at least 8m: its run ends %s before the binary's deadline, so its "+
+			"cleanup always runs, and has %s", liveCleanupReserve, time.Until(runEnd).Round(time.Second))
 	}
 
 	runCtx, cancelRun := context.WithDeadline(t.Context(), runEnd)
@@ -944,42 +979,47 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	}
 
 	// WHAT A FILL LEFT IS EMPTIED BEFORE ITS ACCESS POINT GOES, unless the test proved it emptied: this cleanup is
-	// registered after the access points' own, so it runs first. Anything it cannot empty is named.
+	// registered after the access points' own, so it runs first, within two minutes for every home together, asking
+	// a partial emptying again. A home is armed here only once listed empty before its fill, so nothing of anyone
+	// else's is emptied; one any description contradicted is left; and anything it cannot empty is named.
 	leftFilled := map[string]filledHome{}
 
 	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 2*time.Minute)
+		defer cancel()
+
 		for id, h := range leftFilled {
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 90*time.Second)
-			err := throughLiveHome(ctx, homes, nodeCfg, t.TempDir(), h.owner, h.ap, h.uid, "c1ea",
-				func(c context.Context, root int) error {
-					_, err := homeempty.Empty(c, root)
+			if why, rejected := created.rejections()[id]; rejected {
+				t.Errorf("LEFT: home %s was described as not this run's (%s); nothing under it is emptied", id, why)
 
-					return err
-				})
+				continue
+			}
 
-			cancel()
+			var res homeempty.Result
 
-			if err != nil {
-				t.Errorf("LEFT: what the test wrote under /homes/%d/%d (access point %s) could not be emptied: %v",
-					h.owner.Org, h.owner.User, id, err)
+			err := errors.New("not asked")
+
+			for ctx.Err() == nil && (err != nil || res.Outcome == homeempty.Partial) {
+				err = throughLiveHome(ctx, homes, nodeCfg, t.TempDir(), h.owner, h.ap, h.uid, "c1ea",
+					func(c context.Context, root int) error {
+						var err error
+						res, err = homeempty.Empty(c, root)
+
+						return err
+					})
+			}
+
+			if err != nil || res.Outcome != homeempty.Emptied {
+				t.Errorf("LEFT: what the test wrote under /homes/%d/%d (access point %s) was not emptied: %+v, %v",
+					h.owner.Org, h.owner.User, id, res, err)
 			}
 		}
 	})
 
-	// EACH HOME FILLED through its owner's own access point, as the node reaches it.
-	for _, h := range []filledHome{{owner, ap, uid}, {held, heldAP, heldUID}} {
-		leftFilled[h.ap.ID] = h
-
-		if err := throughLiveHome(runCtx, homes, nodeCfg, t.TempDir(), h.owner, h.ap, h.uid, "f111",
-			fillLiveHome); err != nil {
-			t.Fatalf("fill home %s: %v", h.ap.ID, err)
-		}
-	}
-
-	listed := func(o agentauth.Owner, at alloc.EFSHomeAccessPoint, u int64, session string) []string {
+	listed := func(o agentauth.Owner, at alloc.EFSHomeAccessPoint, u int64, session string) liveListing {
 		t.Helper()
 
-		var got []string
+		var got liveListing
 
 		if err := throughLiveHome(runCtx, homes, nodeCfg, t.TempDir(), o, at, u, session,
 			func(_ context.Context, root int) error {
@@ -994,8 +1034,29 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		return got
 	}
 
-	if got := listed(held, heldAP, heldUID, "1157"); !slices.Equal(got, liveTree) {
-		t.Fatalf("the held owner's home holds %v once filled; want %v", got, liveTree)
+	// EACH HOME LISTED EMPTY, its root's mode kept, then filled through its owner's own access point, as the node
+	// reaches it, and listed holding the tree whole.
+	rootOf := map[string]string{}
+
+	for _, h := range []filledHome{{owner, ap, uid}, {held, heldAP, heldUID}} {
+		before := listed(h.owner, h.ap, h.uid, "0e11")
+		if len(before.entries) != 0 {
+			t.Fatalf("home %s holds %v before this run wrote anything; nothing is written to it", h.ap.ID,
+				before.entries)
+		}
+
+		rootOf[h.ap.ID] = before.root
+		leftFilled[h.ap.ID] = h
+
+		if err := throughLiveHome(runCtx, homes, nodeCfg, t.TempDir(), h.owner, h.ap, h.uid, "f111",
+			fillLiveHome); err != nil {
+			t.Fatalf("fill home %s: %v", h.ap.ID, err)
+		}
+
+		if got := listed(h.owner, h.ap, h.uid, "1157"); got.root != before.root || !slices.Equal(got.entries,
+			liveTree) {
+			t.Fatalf("home %s holds %+v once filled; want its root %s and %v", h.ap.ID, got, before.root, liveTree)
+		}
 	}
 
 	// REFUSED WHILE A WORKSPACE HOLDS THE HOME, before anything is tagged or emptied: no removal is recorded, the
@@ -1019,8 +1080,10 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatalf("a refused removal carried %d emptying(s) to a node: %+v", len(attempts), attempts)
 	}
 
-	if got := listed(held, heldAP, heldUID, "1158"); !slices.Equal(got, liveTree) {
-		t.Fatalf("the held owner's home holds %v after the refused removal; want it intact, %v", got, liveTree)
+	if got := listed(held, heldAP, heldUID, "1158"); got.root != rootOf[heldAP.ID] || !slices.Equal(got.entries,
+		liveTree) {
+		t.Fatalf("the held owner's home holds %+v after the refused removal; want it intact, its root %s and %v", got,
+			rootOf[heldAP.ID], liveTree)
 	}
 
 	t.Logf("MEASURED: a removal of a home a workspace holds was refused, the home intact (%d entries)", len(liveTree))
@@ -1032,8 +1095,8 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatalf("empty the held owner's home: %v", err)
 	}
 
-	if got := listed(held, heldAP, heldUID, "1159"); len(got) != 0 {
-		t.Fatalf("the held owner's home holds %v once emptied; want nothing", got)
+	if got := listed(held, heldAP, heldUID, "1159"); len(got.entries) != 0 {
+		t.Fatalf("the held owner's home holds %v once emptied; want nothing", got.entries)
 	}
 
 	delete(leftFilled, heldAP.ID)
@@ -1153,10 +1216,15 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 			"own, not %s, forcing the same uid %d", fresh.ID, freshUID, ids, ap.ID, uid)
 	}
 
-	if got := listed(owner, fresh, freshUID, "f2e5"); len(got) != 0 {
+	// A CLEANUP ROUTE until its listing proves the home empty.
+	leftFilled[fresh.ID] = filledHome{owner, fresh, freshUID}
+
+	if got := listed(owner, fresh, freshUID, "f2e5"); len(got.entries) != 0 {
 		t.Fatalf("the owner's home through a fresh access point %s holds %v after its removal; want nothing", fresh.ID,
-			got)
+			got.entries)
 	}
+
+	delete(leftFilled, fresh.ID)
 
 	t.Logf("MEASURED: a filled home (%d entries) removed, listed through a fresh access point %s holding nothing",
 		len(liveTree), fresh.ID)
