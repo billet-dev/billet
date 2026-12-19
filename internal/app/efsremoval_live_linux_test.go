@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -35,8 +34,11 @@ type emptyAttempt struct {
 	reached bool
 	tag     string
 	tagged  bool
-	answer  nodeapi.HomeEmptiedAnswer
-	failed  string
+	// real and realFailed are what the real emptier itself answered, before the node's path checked it.
+	real       nodeapi.HomeEmptiedAnswer
+	realFailed string
+	answer     nodeapi.HomeEmptiedAnswer
+	failed     string
 }
 
 // observedEmptier is a node's own efsHomes as the live test's emptier, refusing any access point but the one the run
@@ -104,7 +106,14 @@ func (v invocation) Empty(ctx context.Context, home agentauth.EFSHome, notAfter 
 	v.at.tag, v.at.tagged = ap.Tags[efshome.TagRemoval]
 	v.at.reached = true
 
-	return v.o.real.Empty(ctx, home, notAfter)
+	answer, err := v.o.real.Empty(ctx, home, notAfter)
+
+	v.at.real = answer
+	if err != nil {
+		v.at.realFailed = err.Error()
+	}
+
+	return answer, err
 }
 
 // liveEmptyPlane is the scripted wire as the operator socket's plane, its emptying carried out by the node's own path
@@ -112,6 +121,9 @@ func (v invocation) Empty(ctx context.Context, home agentauth.EFSHome, notAfter 
 type liveEmptyPlane struct {
 	socketPlane
 	emptier *observedEmptier
+	// inflight counts the emptyings still running, which the test joins before it reads them: the socket's server
+	// does not wait for its handlers, and an emptying waits for its walk past its own deadline.
+	inflight *sync.WaitGroup
 }
 
 func (p liveEmptyPlane) WorkspaceCommand(ctx context.Context, node string, kind nodeapi.CommandKind,
@@ -120,6 +132,9 @@ func (p liveEmptyPlane) WorkspaceCommand(ctx context.Context, node string, kind 
 	if kind != nodeapi.CommandHomeEmpty {
 		return p.socketPlane.WorkspaceCommand(ctx, node, kind, body, dispatch)
 	}
+
+	p.inflight.Add(1)
+	defer p.inflight.Done()
 
 	// THIS EMPTYING'S OWN RECORD, finished with what the node's path answered the plane, its refusals and its
 	// check of the answer included.
@@ -262,8 +277,10 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	observed := &observedEmptier{real: node, efs: client}
 
 	discard := slog.New(slog.DiscardHandler)
+	var inflight sync.WaitGroup
+
 	server := &operatorServer{jobs: unanswering{}, plane: liveEmptyPlane{socketPlane: socketPlane{wire},
-		emptier: observed}, log: discard, book: newAttachSessions(unanswering{}, discard), clock: time.Now,
+		emptier: observed, inflight: &inflight}, log: discard, book: newAttachSessions(unanswering{}, discard), clock: time.Now,
 		homes: &operatorHomes{ledger: a, fileSystem: fsID, place: config.EFSHomesPlace(region, fsID)}}
 
 	ln, err := listenOperator(t.Context(), cfg)
@@ -292,7 +309,18 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 	t.Cleanup(func() { removeLiveAccessPoints(t, client, fsID, deployment, owner, made) })
 
-	ap, _, err := homes.Ensure(t.Context(), owner)
+	// THE CREATE AND THE REMOVAL END BEFORE THE TEST BINARY'S DEADLINE, whose panic would skip every cleanup, with
+	// room left for the emptyings to be joined and the cleanup's minute; and within eight minutes however long the
+	// binary allows.
+	runEnd := time.Now().Add(8 * time.Minute)
+	if dl, ok := t.Deadline(); ok && dl.Add(-3*time.Minute).Before(runEnd) {
+		runEnd = dl.Add(-3 * time.Minute)
+	}
+
+	runCtx, cancelRun := context.WithDeadline(t.Context(), runEnd)
+	defer cancelRun()
+
+	ap, _, err := homes.Ensure(runCtx, owner)
 	if err != nil {
 		t.Fatalf("make the owner's home: %v", err)
 	}
@@ -303,7 +331,21 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 	began := time.Now()
 
-	got, err := RemoveHomeRemoval(t.Context(), cfg, a, db, owner.Org, owner.User, "operator live", "")
+	got, err := RemoveHomeRemoval(runCtx, cfg, a, db, owner.Org, owner.User, "operator live", "")
+
+	joined := make(chan struct{})
+
+	go func() {
+		inflight.Wait()
+		close(joined)
+	}()
+
+	select {
+	case <-joined:
+	case <-time.After(time.Minute):
+		t.Errorf("an emptying was still running a minute after the removal returned")
+	}
+
 	attempts := observed.seen()
 
 	if err != nil || got.ID == "" || got.Run == "" || !got.Removed || got.Open || got.Abandoned ||
@@ -330,19 +372,26 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	authority := recorded.ID + "." + recorded.Run
 
 	for i, at := range attempts {
-		if at.target != ap.ID || !at.reached || !at.tagged || at.tag != authority || at.answer.Removed != 0 {
+		if at.target != ap.ID || !at.reached || !at.tagged || at.tag != authority || at.answer.Removed != 0 ||
+			at.real.Removed != 0 {
 			t.Errorf("emptying %d: %+v; want it for %s, reaching the emptier tagged %s=%s, removing nothing", i, at,
 				ap.ID, efshome.TagRemoval, authority)
 		}
 	}
 
-	if len(attempts) == 0 || attempts[len(attempts)-1].failed != "" ||
-		attempts[len(attempts)-1].answer.Outcome != nodeapi.HomeEmptyDone {
-		t.Fatalf("the last emptying did not answer %s: %+v", nodeapi.HomeEmptyDone, attempts)
+	// THE LAST, the answer the delete followed: the real emptier's own emptied, and the node's word the same.
+	if len(attempts) == 0 {
+		t.Fatal("no emptying was carried to the node")
 	}
 
-	// GONE BY EFS'S OWN WORD, by id.
-	if _, err := client.DescribeAccessPoint(t.Context(), ap.ID); !errors.Is(err, awsefs.ErrAccessPointNotFound) {
+	if last := attempts[len(attempts)-1]; last.failed != "" || last.realFailed != "" ||
+		last.real.Outcome != nodeapi.HomeEmptyDone || last.answer != last.real {
+		t.Fatalf("the last emptying: %+v; want the real emptier's %s, answered as it was", last,
+			nodeapi.HomeEmptyDone)
+	}
+
+	// GONE BY EFS'S OWN WORD, by id: a 404 naming AccessPointNotFound, as the removal itself decides it.
+	if _, err := client.DescribeAccessPoint(t.Context(), ap.ID); !notFound(err) {
 		t.Fatalf("the access point %s after the removal: %v; want it not found", ap.ID, err)
 	}
 }
@@ -350,8 +399,9 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 // removeLiveAccessPoints deletes this run's access points, made, or where its create's answer was lost every access
 // point on fileSystem whose client token is deployment's and owner's, found again every cycle of the cleanup's minute
 // (a create that went on after the test gave up shows up late), and fails the test naming every one it cannot prove
-// gone, and the create's outcome where it never could be read. A read that could not tell is asked again, never taken
-// for gone.
+// gone, and the create's outcome where it never could be read. An access point is given up only on EFS's 404 twice,
+// a cycle apart, since a new one can answer 404 before it is visible; a read that could not tell is asked again; and
+// each call has a bound of its own, so one slow answer leaves the others their turn.
 func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem, deployment string,
 	owner agentauth.Owner, made string,
 ) {
@@ -360,9 +410,21 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem, dep
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Minute)
 	defer cancel()
 
-	pending := map[string]error{}
+	call := func(f func(context.Context) error) error {
+		c, done := context.WithTimeout(ctx, 10*time.Second)
+		defer done()
+
+		return f(c)
+	}
+
+	type obligation struct {
+		absent int
+		last   error
+	}
+
+	pending := map[string]*obligation{}
 	if made != "" {
-		pending[made] = nil
+		pending[made] = &obligation{}
 	}
 
 	listed := made != ""
@@ -371,37 +433,56 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem, dep
 
 	for {
 		if made == "" {
-			aps, err := client.AccessPoints(ctx, fileSystem)
-			if err == nil {
+			var aps []efshome.AccessPoint
+
+			listErr = call(func(c context.Context) error {
+				var err error
+				aps, err = client.AccessPoints(c, fileSystem)
+
+				return err
+			})
+			if listErr == nil {
 				listed = true
 
 				for _, ap := range aps {
-					if _, known := pending[ap.ID]; !known && efshome.TokenOwnedBy(ap.ClientToken, deployment,
-						fileSystem, owner) {
-						pending[ap.ID] = nil
+					if efshome.TokenOwnedBy(ap.ClientToken, deployment, fileSystem, owner) {
+						if ob, known := pending[ap.ID]; known {
+							ob.absent = 0
+						} else {
+							pending[ap.ID] = &obligation{}
+						}
 					}
 				}
 			}
-
-			listErr = err
 		}
 
-		for id := range pending {
-			_, err := client.DescribeAccessPoint(ctx, id)
-			if errors.Is(err, awsefs.ErrAccessPointNotFound) {
-				delete(pending, id)
+		for id, ob := range pending {
+			err := call(func(c context.Context) error {
+				_, err := client.DescribeAccessPoint(c, id)
 
-				continue
-			}
+				return err
+			})
 
-			if err == nil {
-				if derr := client.DeleteAccessPoint(ctx, id); derr != nil &&
-					!errors.Is(derr, awsefs.ErrAccessPointNotFound) {
+			switch {
+			case notFound(err):
+				ob.absent++
+				if ob.absent >= 2 {
+					delete(pending, id)
+
+					continue
+				}
+			case err == nil:
+				ob.absent = 0
+
+				if derr := call(func(c context.Context) error { return client.DeleteAccessPoint(c, id) }); derr != nil &&
+					!notFound(derr) {
 					err = derr
 				}
+			default:
+				ob.absent = 0
 			}
 
-			pending[id] = err
+			ob.last = err
 		}
 
 		// DONE only once every known one is gone and, where the create never answered, the file system was listed;
@@ -412,8 +493,9 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem, dep
 
 		select {
 		case <-ctx.Done():
-			for id, err := range pending {
-				t.Errorf("LEFT: access point %s could not be proved gone (last answer: %v); delete it by id", id, err)
+			for id, ob := range pending {
+				t.Errorf("LEFT: access point %s could not be proved gone (last answer: %v); delete it by id", id,
+					ob.last)
 			}
 
 			if made == "" {
