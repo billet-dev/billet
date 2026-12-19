@@ -36,6 +36,7 @@ import (
 	"github.com/billet-dev/billet/internal/endpoint"
 	"github.com/billet-dev/billet/internal/node"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeending"
 	"github.com/billet-dev/billet/internal/provenance"
 	"github.com/billet-dev/billet/internal/usage"
 	"github.com/billet-dev/billet/internal/version"
@@ -129,7 +130,12 @@ type Client struct {
 	// giving it a new identity each time would make every reconnect look like a
 	// second host.
 	incarnation string
-	reqTimeout  time.Duration
+	// custodySecret is this process's custody secret, whose hash each registration says, and
+	// predecessors the secrets of its host's earlier processes, which a custody claim presents
+	// (#2332). Zero and none where the node keeps no custody file.
+	custodySecret nodeending.CustodySecret
+	predecessors  []nodeending.CustodySecret
+	reqTimeout    time.Duration
 	// ceiling is the newest wire this client offers, zero for nodeapi.Version: set only
 	// by SetWireCeilingForTest, so a test can stand a node of an older wire against a
 	// real plane.
@@ -226,6 +232,12 @@ type Options struct {
 	// certificate against the name it dialled (wirecert's ClientTLS fixes it),
 	// and two controllers have two names.
 	Targets []Target
+
+	// CustodySecret is this process's custody secret, whose hash each registration says, and
+	// Predecessors the secrets of its host's earlier processes, newest first, which a custody
+	// claim presents (#2332). Zero and none say nothing.
+	CustodySecret nodeending.CustodySecret
+	Predecessors  []nodeending.CustodySecret
 }
 
 // Target is one controller a node may register with.
@@ -310,9 +322,11 @@ func New(opts Options) (*Client, error) {
 	}
 
 	c := &Client{
-		node:        opts.Node,
-		incarnation: incarnation,
-		reqTimeout:  opts.RequestTimeout,
+		node:          opts.Node,
+		incarnation:   incarnation,
+		custodySecret: opts.CustodySecret,
+		predecessors:  slices.Clone(opts.Predecessors),
+		reqTimeout:    opts.RequestTimeout,
 		// READ HERE, ONCE, FOR THE LIFE OF THIS NODE. See installedDigest.
 		installedDigest: installedDigest(),
 	}
@@ -1202,6 +1216,22 @@ func (c *Client) pollNextController() {
 	}
 }
 
+// predecessorsFor is what a custody claim presents of the host's earlier processes' secrets: none
+// below VersionPredecessorCustody, whose strict decoder refuses the field, and at most
+// MaxPredecessors.
+func (c *Client) predecessorsFor() []string {
+	if int(c.wire.Load()) < nodeapi.VersionPredecessorCustody || len(c.predecessors) == 0 {
+		return nil
+	}
+
+	out := make([]string, 0, min(len(c.predecessors), nodeapi.MaxPredecessors))
+	for _, s := range c.predecessors[:min(len(c.predecessors), nodeapi.MaxPredecessors)] {
+		out = append(out, s.Reveal())
+	}
+
+	return out
+}
+
 // currentTarget is the controller a request about to be sent goes to, and the
 // registration it belongs to, read together under the lock a registration
 // publishes both under.
@@ -1484,7 +1514,7 @@ func (c *Client) claimCustodyBatch(ctx context.Context, leaseIDs []string) ([]st
 		var res nodeapi.ClaimCustodyResponse
 
 		err := c.doAt(ctx, c.targets[at], http.MethodPost, c.nodePath("/custody"),
-			nodeapi.ClaimCustodyRequest{LeaseIDs: leaseIDs}, &res)
+			nodeapi.ClaimCustodyRequest{LeaseIDs: leaseIDs, Predecessors: c.predecessorsFor()}, &res)
 		if err == nil {
 			c.regMu.Lock()
 			c.current.Store(int64(at))
@@ -2248,6 +2278,12 @@ func (c *Client) doStatus(ctx context.Context, at *target, method, path string, 
 	// process that made it, which is what lets the control plane tell a restart
 	// from a second host wearing the same name.
 	req.Header.Set(nodeapi.HeaderIncarnation, c.incarnation)
+
+	// A REGISTRATION SAYS ITS CUSTODY HASH (#2332), never its secret: a header, which a plane
+	// that reads none it does not know ignores, so it is sent at every version.
+	if path == "/v1/register" && !c.custodySecret.IsZero() {
+		req.Header.Set(nodeapi.HeaderCustodyHash, c.custodySecret.Hash())
+	}
 
 	if held, ok := ctx.Value(destroysRunningKey{}).(string); ok && held != "" {
 		req.Header.Set(nodeapi.HeaderDestroysRunning, held)

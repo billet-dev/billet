@@ -1,0 +1,186 @@
+package nodeending
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"path/filepath"
+	"time"
+
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/regularfile"
+)
+
+const (
+	// CustodyFileName is where each recent node process's custody secret is kept (#2332):
+	// root's alone, beside the ending record and under its lock, never in the record, which
+	// `billet node ending show` prints.
+	CustodyFileName = "custody-secrets.json"
+	// CustodySchema is the custody file's format.
+	CustodySchema = 1
+	// maxCustody is how many processes' secrets the file keeps: a process's own and the newest
+	// earlier ones a claim may name.
+	maxCustody = 9
+	// custodySecretSize is a custody secret's length, nodeapi.CustodySecretSize.
+	custodySecretSize = 32
+)
+
+// CustodySecret is a node process's custody secret (#2332): random bytes kept only in its host's
+// custody file, whose SHA-256 the process registers with, and which a later process of the host
+// presents to prove that a lease the earlier one was given is this host's own. A credential: it
+// renders redacted wherever it is printed or logged, and only Reveal and Hash read it.
+type CustodySecret struct {
+	b [custodySecretSize]byte
+}
+
+// NewCustodySecret mints a custody secret.
+func NewCustodySecret() (CustodySecret, error) {
+	var s CustodySecret
+
+	if _, err := rand.Read(s.b[:]); err != nil {
+		return CustodySecret{}, fmt.Errorf("mint a custody secret: %w", err)
+	}
+
+	return s, nil
+}
+
+// IsZero reports whether s is no secret.
+func (s CustodySecret) IsZero() bool { return s.b == [custodySecretSize]byte{} }
+
+// Reveal is s in hex, for the one request that presents it (a custody claim).
+func (s CustodySecret) Reveal() string { return hex.EncodeToString(s.b[:]) }
+
+// Hash is the hex SHA-256 of s, which a process registers with.
+func (s CustodySecret) Hash() string {
+	sum := sha256.Sum256(s.b[:])
+
+	return hex.EncodeToString(sum[:])
+}
+
+func (CustodySecret) String() string               { return "[redacted]" }
+func (CustodySecret) GoString() string             { return "[redacted]" }
+func (CustodySecret) Format(f fmt.State, _ rune)   { _, _ = io.WriteString(f, "[redacted]") }
+func (CustodySecret) LogValue() slog.Value         { return slog.StringValue("[redacted]") }
+func (CustodySecret) MarshalJSON() ([]byte, error) { return []byte(`"[redacted]"`), nil }
+func (CustodySecret) MarshalText() ([]byte, error) { return []byte("[redacted]"), nil }
+
+// custodyEntry is one process's secret, named as its ending entry names it.
+type custodyEntry struct {
+	BootID    string    `json:"boot_id"`
+	PID       int       `json:"pid"`
+	StartedAt time.Time `json:"started_at"`
+	Secret    string    `json:"secret"`
+}
+
+// custodyFile is the newest processes' secrets, oldest first.
+type custodyFile struct {
+	Schema  int            `json:"schema"`
+	Entries []custodyEntry `json:"entries"`
+}
+
+// Custody records s as this handle's process's custody secret, and answers the secrets of the
+// newest earlier node processes on this host, newest first, at most limit (#2332). Called once a
+// process, as its entry begins: its own secret is recorded after the earlier ones are read, so it
+// is never among them. A file that cannot be read is an error, never none: a process that cannot
+// keep its secret is one whose leases no later process can prove its host's own, and the caller
+// decides whether to go on.
+func (h *Handle) Custody(s CustodySecret, limit int) ([]CustodySecret, error) {
+	if s.IsZero() {
+		return nil, errors.New("record a custody secret: the secret is empty")
+	}
+
+	unlock, err := lock(h.dir)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	file, err := readCustody(h.dir)
+	if err != nil {
+		return nil, err
+	}
+
+	var earlier []CustodySecret
+
+	for i := len(file.Entries) - 1; i >= 0 && len(earlier) < limit; i-- {
+		secret, ok := parseSecret(file.Entries[i].Secret)
+		if !ok {
+			return nil, fmt.Errorf("%s holds a custody secret that is not one", filepath.Join(h.dir, CustodyFileName))
+		}
+
+		earlier = append(earlier, secret)
+	}
+
+	file.Schema = CustodySchema
+	file.Entries = append(file.Entries, custodyEntry{
+		BootID: h.key.BootID, PID: h.key.PID, StartedAt: h.key.StartedAt, Secret: s.Reveal(),
+	})
+
+	if n := len(file.Entries); n > maxCustody {
+		file.Entries = file.Entries[n-maxCustody:]
+	}
+
+	if _, err := (durablefile.Installer{}).Install(h.dir, CustodyFileName, 0o600, func(w io.Writer) error {
+		return json.NewEncoder(w).Encode(file)
+	}); err != nil {
+		return nil, fmt.Errorf("record this process's custody secret: %w", err)
+	}
+
+	return earlier, nil
+}
+
+// readCustody reads the custody file in dir, owned by its reader and writable by no one else; a
+// missing file is none.
+func readCustody(dir string) (custodyFile, error) {
+	path := filepath.Join(dir, CustodyFileName)
+
+	f, info, err := regularfile.Open(path, regularfile.Options{NoFollow: true})
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return custodyFile{Schema: CustodySchema}, nil
+	case err != nil:
+		return custodyFile{}, fmt.Errorf("read %s: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	if err := ownedByReader(info); err != nil {
+		return custodyFile{}, fmt.Errorf("%s: %w", path, err)
+	}
+
+	body, err := regularfile.ReadAllLimited(f, path, maxBytes)
+	if err != nil {
+		return custodyFile{}, fmt.Errorf("read %s: %w", path, err)
+	}
+
+	var file custodyFile
+	if err := json.Unmarshal(body, &file); err != nil {
+		return custodyFile{}, fmt.Errorf("%s is not a custody file: %w", path, err)
+	}
+
+	if file.Schema != CustodySchema {
+		return custodyFile{}, fmt.Errorf("%s has schema %d, want %d", path, file.Schema, CustodySchema)
+	}
+
+	return file, nil
+}
+
+// parseSecret reads a secret's hex.
+func parseSecret(s string) (CustodySecret, bool) {
+	var secret CustodySecret
+
+	if len(s) != hex.EncodedLen(custodySecretSize) {
+		return CustodySecret{}, false
+	}
+
+	if _, err := hex.Decode(secret.b[:], []byte(s)); err != nil || secret.IsZero() {
+		return CustodySecret{}, false
+	}
+
+	return secret, true
+}

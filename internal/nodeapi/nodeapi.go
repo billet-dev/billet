@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 132
+	Version = 133
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1681,6 +1681,20 @@ const (
 	// it only at it; a sweep command carries its marker at every version, which an older node,
 	// decoding a command leniently, ignores. MinVersion does not move.
 	VersionInventoryDated = 132
+
+	// VersionPredecessorCustody is the version from which a custody claim may prove that a lease
+	// another process of this node was given is this host's own (#2332), so a process superseded
+	// before its recovery holds what a crashed predecessor on its host left running.
+	//
+	// THE PROOF IS A SECRET, NEVER AN INCARNATION, which logs, status and the ledger show: every
+	// process mints a custody secret kept only in its root-owned ending entry, and sends its
+	// SHA-256 at registration in HeaderCustodyHash, which the plane records on what it gives that
+	// process. A claim names its host's earlier processes' secrets (ClaimCustodyRequest.Predecessors),
+	// and the plane moves a lease to the claimant only where one of them hashes to the hash its owner
+	// registered with, and that owner is not the node's current process. The header is sent at every
+	// version, which an older plane ignores; the request's field is sent only at it, since an older
+	// plane's strict decoder refuses it. MinVersion does not move.
+	VersionPredecessorCustody = 133
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id
@@ -2106,6 +2120,12 @@ type RegisterResponse struct {
 // registration is where an incarnation is CLAIMED; this is how each later
 // request proves it is still the process that claimed it.
 const HeaderIncarnation = "Billet-Incarnation"
+
+// HeaderCustodyHash is a registration's custody hash (VersionPredecessorCustody): the hex SHA-256
+// of the registering process's custody secret, which the plane records on what it gives that
+// process, so a later process of this host may prove a lease it left is the host's own. A header,
+// so an older plane, which reads none it does not know, registers the node as it always did.
+const HeaderCustodyHash = "Billet-Custody-Hash"
 
 // HeaderChannelDial carries, on a relay channel's dial, the dialling process's own
 // number for it: one more than its last dial, from 1. THE NODE NUMBERS IT, before the

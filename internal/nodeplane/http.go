@@ -2,6 +2,8 @@ package nodeplane
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1492,7 +1494,8 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	res, err := h.plane.register(r.Context(), req, intent, negotiated, nodeWire)
+	res, err := h.plane.register(r.Context(), req, intent, negotiated, nodeWire,
+		r.Header.Get(nodeapi.HeaderCustodyHash))
 	if err == nil {
 		h.plane.registered(req.Node)
 	}
@@ -1801,6 +1804,29 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// EACH PREDECESSOR'S SECRET IS HASHED HERE, and only its hash goes further (#2332): the
+	// secret is a credential, quoted nowhere.
+	if len(req.Predecessors) > nodeapi.MaxPredecessors {
+		writeErr(w, http.StatusForbidden, nodeapi.CodeRefused,
+			fmt.Sprintf("a claim names %d predecessors, more than the %d one may", len(req.Predecessors),
+				nodeapi.MaxPredecessors))
+
+		return
+	}
+
+	proofs := make([][sha256.Size]byte, 0, len(req.Predecessors))
+
+	for _, secret := range req.Predecessors {
+		raw, err := hex.DecodeString(secret)
+		if err != nil || len(raw) != nodeapi.CustodySecretSize {
+			writeErr(w, http.StatusBadRequest, nodeapi.CodeRefused, "a predecessor's custody secret is not one")
+
+			return
+		}
+
+		proofs = append(proofs, sha256.Sum256(raw))
+	}
+
 	claims := make([]CustodyClaim, 0, len(req.LeaseIDs))
 
 	for _, id := range req.LeaseIDs {
@@ -1829,7 +1855,7 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	held, added := h.plane.ClaimCustody(node, incarnation, claims)
+	held, added := h.plane.ClaimCustody(node, incarnation, claims, proofs...)
 
 	// A LEASE THAT ENDED WHILE THIS CLAIM WAS IN HAND has been forgotten already, and
 	// nothing else would ever name the record just written. Asked after the write, so a

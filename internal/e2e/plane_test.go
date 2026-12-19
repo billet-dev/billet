@@ -1280,7 +1280,7 @@ func startNodeLoop(t *testing.T, log *slog.Logger, addr string, np nodeProcess) 
 		}
 	}
 
-	nc, err := app.NewNodeClient(&config.Config{Node: nodeCfg}, np.identity)
+	nc, err := app.NewNodeClient(&config.Config{Node: nodeCfg}, np.identity, app.NodeCustody{})
 	if err != nil {
 		t.Fatalf("app.NewNodeClient: %v", err)
 	}

@@ -1472,6 +1472,13 @@ func (r *Runner) destroyStray(ctx context.Context, name string) (strayCleanup, e
 	return strayCleanup{confirmed: true, evidence: custodyEvidence{observed: true}}, nil
 }
 
+// custodyClaimer is a ledger over the wire, whose custody claim moves to this process the leases
+// its host's earlier processes were given, where it proves them its own (#2332). The in-process
+// ledger has no superseded processes, and none.
+type custodyClaimer interface {
+	ClaimCustody(ctx context.Context, leaseIDs []string) ([]string, error)
+}
+
 // survivor is a running job a recovery adopted, whose adoption is settled once every survivor is
 // held.
 type survivor struct {
@@ -1541,6 +1548,28 @@ func (r *Runner) recoverSuperseded(
 	workspaces, err := r.workspaceComputes(ctx)
 	if err != nil {
 		workspaces = nil
+	}
+
+	// A CRASHED PREDECESSOR'S LEASES ARE CLAIMED FIRST (#2332): the plane records what an earlier
+	// process of this host was given as that process's, which no later one may read, until a
+	// custody claim proves, by that process's custody secret, that the lease is this host's own.
+	// What it moves is then read and adopted below; what it does not stays refused there.
+	if claimer, ok := r.alloc.(custodyClaimer); ok {
+		var ids []string
+
+		for _, inst := range instances {
+			leaseID, ours := provider.LeaseOf(inst.Name)
+			if _, ws := workspaces[leaseID]; ours && !ws && inst.Running && !held[leaseID] {
+				ids = append(ids, leaseID)
+			}
+		}
+
+		if len(ids) > 0 {
+			if _, err := claimer.ClaimCustody(ctx, ids); err != nil {
+				r.log.Warn("superseded, and could not claim what this host's earlier processes left running; "+
+					"each is read on its own below", "error", err)
+			}
+		}
 	}
 
 	var adopted int

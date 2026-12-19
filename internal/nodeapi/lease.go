@@ -198,7 +198,18 @@ const MaxCustodyClaim = 4096
 // see nodeplane.Plane.ClaimCustody.
 type ClaimCustodyRequest struct {
 	LeaseIDs []string `json:"lease_ids"`
+	// Predecessors are the hex custody secrets of this host's earlier processes
+	// (VersionPredecessorCustody), at most MaxPredecessors, each proving a lease one of them was
+	// given is this host's own (#2332).
+	Predecessors []string `json:"predecessors,omitempty"`
 }
+
+// MaxPredecessors is the most custody secrets a claim names: the newest of its host's earlier
+// processes, which a crash leaves running work behind.
+const MaxPredecessors = 8
+
+// CustodySecretSize is a custody secret's length in bytes (#2332).
+const CustodySecretSize = 32
 
 // ClaimCustodyResponse is what the claim established: the leases this process holds
 // on this controller now. A lease it does not name is asked about again.

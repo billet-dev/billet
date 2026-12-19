@@ -1,0 +1,8 @@
+{
+  "lease_ids": [
+    "ClaimCustodyRequest.lease_ids[0]"
+  ],
+  "predecessors": [
+    "ClaimCustodyRequest.predecessors[0]"
+  ]
+}
