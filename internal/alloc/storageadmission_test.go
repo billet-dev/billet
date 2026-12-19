@@ -476,8 +476,18 @@ func TestUnderAStorageLimitAGoldenIsBuiltOnlyWhereItsDiskIsRead(t *testing.T) {
 
 	a, _ := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(config.TiB)}))
 
+	// JUST BELOW THE WIRE, as a host of the version before it is.
+	reg := testRegistration(wsHost, config.ProviderFirecracker)
+	reg.VCPU, reg.Memory = 8, 16*config.GiB
+	reg.WireMax, reg.WireVersion = RootBytesGoldenWireVersion-1, RootBytesGoldenWireVersion-1
+	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+
+	if _, err := a.RegisterNode(ctx, reg); err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+
 	if _, _, err := a.RequestGoldenBuild(ctx, repo); !errors.Is(err, ErrNoCapacity) {
-		t.Fatalf("a repository's build under a limit on a host below the wire: %v, want ErrNoCapacity", err)
+		t.Fatalf("a repository's build under a limit on a host just below the wire: %v, want ErrNoCapacity", err)
 	}
 
 	registerRootReader(t, a)

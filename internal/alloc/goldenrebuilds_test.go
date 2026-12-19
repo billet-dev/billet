@@ -697,7 +697,8 @@ func TestUnderAStorageLimitAnUnreadGoldenIsNeverPublished(t *testing.T) {
 			got.State, got.PublishedAt, got.Detail)
 	}
 
-	if copies, err := a.GoldenCopies(ctx, g.ID); err != nil || len(copies) != 1 {
+	if copies, err := a.GoldenCopies(ctx, g.ID); err != nil || len(copies) != 1 ||
+		copies[g.Node] != workspace.CopyPresent {
 		t.Errorf("the unread golden's copies are %v (%v), want its node's, for its removal", copies, err)
 	}
 
