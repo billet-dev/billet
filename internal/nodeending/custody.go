@@ -10,8 +10,8 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/billet-dev/billet/internal/durablefile"
@@ -111,6 +111,8 @@ var errCustodyUnusable = errors.New("the custody file is unusable")
 // EVERY EARLIER PROCESS IT ANSWERS HAS ENDED: a node holds its state directory's lock, beside which
 // this file lives, for its whole life, so the process recording here began only once every earlier
 // one had let it go. Its secrets prove a lease the host's own, never one a live process still holds.
+// That rests on the lock: a copy of a state directory run beside its original, which only
+// allow_unlocked_deployment permits and warns of, could hold a live process's secret.
 func (h *Handle) Custody(s CustodySecret, limit int) ([]CustodySecret, error) {
 	if s.IsZero() {
 		return nil, errors.New("record a custody secret: the secret is empty")
@@ -170,14 +172,12 @@ func (h *Handle) Custody(s CustodySecret, limit int) ([]CustodySecret, error) {
 func readCustody(dir string) (custodyFile, error) {
 	path := filepath.Join(dir, CustodyFileName)
 
-	f, info, err := regularfile.Open(path, regularfile.Options{NoFollow: true})
+	f, info, err := openCustody(path, regularfile.Options{NoFollow: true})
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return custodyFile{Schema: CustodySchema}, nil
-	case errors.Is(err, regularfile.ErrNotRegular) || errors.Is(err, syscall.ELOOP):
-		return custodyFile{}, fmt.Errorf("%w: %s: %w", errCustodyUnusable, path, err)
 	case err != nil:
-		return custodyFile{}, fmt.Errorf("read %s: %w", path, err)
+		return custodyFile{}, unopened(path, err)
 	}
 	defer func() { _ = f.Close() }()
 
@@ -204,12 +204,42 @@ func readCustody(dir string) (custodyFile, error) {
 		return custodyFile{}, fmt.Errorf("%w: %s is not a custody file: %w", errCustodyUnusable, path, err)
 	}
 
-	if file.Schema != CustodySchema {
+	// A NEWER SCHEMA IS A NEWER BUILD'S, which a downgrade must not destroy: could-not-tell.
+	switch {
+	case file.Schema > CustodySchema:
+		return custodyFile{}, fmt.Errorf("%s has schema %d, newer than this build's %d", path, file.Schema,
+			CustodySchema)
+	case file.Schema != CustodySchema:
 		return custodyFile{}, fmt.Errorf("%w: %s has schema %d, want %d", errCustodyUnusable, path, file.Schema,
 			CustodySchema)
 	}
 
 	return file, nil
+}
+
+// openCustody opens the custody file; a test fails it as a transient error would.
+var openCustody = regularfile.Open
+
+// unopened classifies a custody file that could not be opened by what the path itself says, read
+// under the record's lock (#2332): not a regular file (a link, a FIFO), not its reader's own, or
+// readable or writable by others is unusable, and replaced; a directory, which no rename replaces,
+// and a regular file of its own that merely failed to open are could-not-tell, and kept.
+func unopened(path string, err error) error {
+	st, lerr := os.Lstat(path)
+	switch {
+	case lerr != nil, st.IsDir():
+		return fmt.Errorf("read %s: %w", path, err)
+	case !st.Mode().IsRegular():
+		return fmt.Errorf("%w: %s is not a regular file: %w", errCustodyUnusable, path, err)
+	case st.Mode().Perm()&0o077 != 0:
+		return fmt.Errorf("%w: %s is readable by others (mode %o)", errCustodyUnusable, path, st.Mode().Perm())
+	}
+
+	if oerr := ownedByReader(st); oerr != nil {
+		return fmt.Errorf("%w: %s: %w", errCustodyUnusable, path, oerr)
+	}
+
+	return fmt.Errorf("read %s: %w", path, err)
 }
 
 // parseSecret reads a secret's hex.

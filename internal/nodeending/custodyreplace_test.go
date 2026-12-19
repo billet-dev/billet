@@ -25,7 +25,7 @@ func TestAnUnreadableCustodyFileIsReplaced(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, CustodyFileName)
 
-		if err := os.WriteFile(path, []byte(tc.body), tc.mode); err != nil {
+		if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
 			t.Fatalf("%s: write: %v", tc.name, err)
 		}
 
