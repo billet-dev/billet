@@ -895,6 +895,60 @@ func TestADialReachesTheEngineOnlyThroughItsSessionsBridge(t *testing.T) {
 	}
 }
 
+// A NODE'S NEXT PROCESS ADOPTS A SESSION ITS LAST ONE LEFT RUNNING (#2255): a restart, drained or
+// not, leaves a session's MicroVM running, and a provider made anew over the same state lists it
+// running, reaches its engine on a bridge it dials again from the run's record, and settles it on
+// TERMINATED.
+func TestANodesNextProcessAdoptsASessionItsLastLeftRunning(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-adopted", nil)
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE LAST PROCESS EXITS: its bridge connections end with it, and nothing of its MicroVM does.
+	r.p.dropConns(spec.Name)
+
+	next, err := New(r.p.cfg)
+	if err != nil {
+		t.Fatalf("the next process: %v", err)
+	}
+
+	t.Cleanup(func() { next.dropConns(spec.Name) })
+
+	insts, err := next.List(t.Context())
+	if err != nil || len(insts) != 1 || insts[0].Name != spec.Name || !insts[0].Running {
+		t.Fatalf("the next process listed %+v, %v; want the session it adopts running", insts, err)
+	}
+
+	s, err := next.DialBrowser(t.Context(), spec.Name, spec.Browser.SessionID, guestbrowser.ControlPort)
+	if err != nil {
+		t.Fatalf("the next process could not reach the adopted session's engine: %v", err)
+	}
+
+	if _, err := s.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+
+	got := make([]byte, 4)
+	if _, err := io.ReadFull(s, got); err != nil || string(got) != "ping" {
+		t.Errorf("the adopted session's engine answered %q, %v", got, err)
+	}
+
+	_ = s.Close()
+
+	if td, err := next.Destroy(t.Context(), spec.Name); err != nil || td != provider.TeardownStopped {
+		t.Errorf("the next process settled the adopted session: %v, %v; want stopped", td, err)
+	}
+
+	if _, found, err := next.rs.get(spec.Name); err != nil || found {
+		t.Errorf("the adopted session's record after its settle: found %v, %v; want gone", found, err)
+	}
+}
+
 // A SESSION'S GUEST LOG IS READ WHOLE ON ITS OWN BRIDGE, and one longer than its bound refused.
 func TestASessionsGuestLogIsReadWholeAndBounded(t *testing.T) {
 	t.Parallel()
