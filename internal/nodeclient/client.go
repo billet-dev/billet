@@ -76,7 +76,20 @@ var ErrUnauthenticated = errors.New("nodeclient: this node did not prove who it 
 // same leases. It is a configuration mistake — one certificate bundle copied to
 // two machines, or one name written into two config files — and an operator has
 // to fix it.
-var ErrSuperseded = errors.New("nodeclient: another process is registered as this node")
+//
+// MARKED (Superseded) for the node runtime, which cannot import this package and
+// must keep the verdict through a recovery (#1169), as noAnswer is marked.
+var ErrSuperseded error = supersededError{}
+
+// supersededError is ErrSuperseded.
+type supersededError struct{}
+
+func (supersededError) Error() string {
+	return "nodeclient: another process is registered as this node"
+}
+
+// Superseded marks the verdict for a package that cannot import this one (#1169).
+func (supersededError) Superseded() {}
 
 // Client talks to a control plane.
 type Client struct {

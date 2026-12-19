@@ -1472,6 +1472,115 @@ func (r *Runner) destroyStray(ctx context.Context, name string) (strayCleanup, e
 	return strayCleanup{confirmed: true, evidence: custodyEvidence{observed: true}}, nil
 }
 
+// planeSuperseded is the node wire's verdict that another process holds this node's name, as
+// nodeclient marks it without this package importing it (#1169).
+type planeSuperseded interface {
+	error
+	Superseded()
+}
+
+// supersededByPlane is whether err carries that verdict.
+func supersededByPlane(err error) bool {
+	var s planeSuperseded
+
+	return errors.As(err, &s)
+}
+
+// recoverSuperseded recovers what a process another one superseded may still maintain, and
+// answers the verdict whatever else fails (#1169).
+//
+// ONCE SUPERSEDED, the routes a recovery reads its sets through (the inventory, the launched
+// and the quarantined leases, the workspace computes) answer superseded, so a recovery that
+// stopped there adopted nothing, and the drain that follows held an empty custody map while a
+// job an earlier process left ran on this host, which the replacement, on another host under the
+// same name, cannot see. So each running instance's lease is read on its own, through the route
+// a process may maintain its own leases by: a lease the plane lets this incarnation read, bound
+// to this node and neither terminal nor short of launched, is adopted into custody as the main
+// path adopts it; one the plane refuses (another process's), one gone, or one that could not be
+// read is left alone, neither adopted nor destroyed. Nothing is destroyed: no list was accepted.
+//
+// AND THE VERDICT IS THE ANSWER, so the loop drains rather than registering again, which would
+// take the name back: a later failure for another reason is logged, never answered in its place.
+func (r *Runner) recoverSuperseded(ctx context.Context, instances []*provider.Instance, verdict error) error {
+	held := r.heldLeases()
+
+	var adopted int
+
+	// SETTLED ONCE EVERY SURVIVOR IS HELD, a forced release last, as the main path's are.
+	type survivor struct {
+		adoption
+		lease *alloc.Lease
+		inst  *provider.Instance
+	}
+
+	var pending []survivor
+
+	defer func() {
+		for _, settling := range []bool{false, true} {
+			for _, s := range pending {
+				if (s.forced != nil) != settling {
+					continue
+				}
+
+				if err := r.completeAdoption(ctx, s.adoption, s.lease, s.inst); err != nil {
+					r.log.Warn("could not settle the force release of an adopted job; the next tend tries again",
+						"name", s.inst.Name, "lease", s.lease.ID, "error", err)
+				}
+			}
+		}
+	}()
+
+	for _, inst := range instances {
+		leaseID, ours := provider.LeaseOf(inst.Name)
+		if !ours || !inst.Running || held[leaseID] {
+			continue
+		}
+
+		lease, err := r.alloc.Lease(ctx, leaseID)
+		if err != nil {
+			r.log.Warn("superseded, so not adopting a running instance the control plane does not "+
+				"confirm this process may maintain", "name", inst.Name, "lease", leaseID, "error", err)
+
+			continue
+		}
+
+		switch lease.Phase {
+		case alloc.PhaseLaunching, alloc.PhaseOnline, alloc.PhaseBusy, alloc.PhaseCustody, alloc.PhaseTeardown,
+			alloc.PhaseQuarantine:
+		default:
+			continue
+		}
+
+		if lease.Node != r.node {
+			continue
+		}
+
+		var a adoption
+		if lease.Phase == alloc.PhaseQuarantine {
+			a, err = r.takeQuarantinedCustody(ctx, lease, inst)
+		} else {
+			a, err = r.takeCustody(ctx, lease, inst, true)
+		}
+
+		pending = append(pending, survivor{adoption: a, lease: lease, inst: inst})
+
+		if err != nil {
+			r.log.Warn("superseded, and could not adopt a running job this process may maintain",
+				"name", inst.Name, "lease", leaseID, "error", err)
+
+			continue
+		}
+
+		adopted++
+
+		r.log.Info("superseded; adopted a running job this process may still maintain, held until it "+
+			"finishes", "name", inst.Name, "instance", inst.ID, "lease", leaseID)
+	}
+
+	return fmt.Errorf("node: another process holds this node's name; adopted the %d running job(s) the "+
+		"control plane says this process may still maintain: %w", adopted, verdict)
+}
+
 // unknownBeforeRecovery answers a destroy of a request this process has no entry for, before
 // a recovery succeeded (#1172).
 //
@@ -1634,7 +1743,16 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 		return nil
 	}
 
+	// SUPERSEDED IS A VERDICT, KEPT WHATEVER FAILS AFTER (#1169): see recoverSuperseded.
+	if supersededByPlane(reported) {
+		return r.recoverSuperseded(ctx, instances, reported)
+	}
+
 	open, err := r.alloc.LaunchedLeaseIDs(ctx, r.node)
+	if supersededByPlane(err) {
+		return r.recoverSuperseded(ctx, instances, err)
+	}
+
 	if err != nil {
 		return fmt.Errorf("node: list leases still open on %s: %w", r.node, err)
 	}
@@ -1646,6 +1764,10 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 	// launched set saw that job as an orphan and destroyed it, which fails a build
 	// GitHub will not requeue.
 	held, err := r.alloc.QuarantinedLeaseIDs(ctx, r.node)
+	if supersededByPlane(err) {
+		return r.recoverSuperseded(ctx, instances, err)
+	}
+
 	if err != nil {
 		return fmt.Errorf("node: list quarantined leases on %s: %w", r.node, err)
 	}
@@ -1655,6 +1777,10 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 	// is destroyed, and a failure stops the recovery with nothing destroyed, because
 	// "could not tell" is not "none".
 	workspaces, err := r.workspaceComputes(ctx)
+	if supersededByPlane(err) {
+		return r.recoverSuperseded(ctx, instances, err)
+	}
+
 	if err != nil {
 		return err
 	}
@@ -1736,6 +1862,12 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 				// a force-killed job, which is the single worst thing this function
 				// can do. Recovery aborts instead; the caller treats that as fatal
 				// and nothing has been destroyed.
+				// SUPERSEDED PART WAY, the rest is recovered as a superseded process may: what
+				// is already adopted stays held, and the verdict is kept (#1169).
+				if supersededByPlane(err) {
+					return r.recoverSuperseded(ctx, instances, err)
+				}
+
 				return fmt.Errorf("node: read the lease of surviving instance %s: %w", inst.Name, err)
 
 			default:
