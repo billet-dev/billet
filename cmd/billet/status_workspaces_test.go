@@ -230,6 +230,13 @@ func TestStatusSaysWhatBecameOfAnUnrestorableGoldensRebuild(t *testing.T) {
 		"failed": {golden: workspace.Golden{ID: "aaaa", Kind: workspace.GoldenRepository},
 			rebuild: &workspace.Golden{ID: "bbbb", State: workspace.GoldenFailed, Detail: "the warm-up failed"},
 			want:    "its rebuild bbbb failed (the warm-up failed); its scope is asked another 6h after it was"},
+		"retired unpublished (#516)": {golden: workspace.Golden{ID: "aaaa", Kind: workspace.GoldenRepository},
+			rebuild: &workspace.Golden{ID: "bbbb", State: workspace.GoldenRemoved, Detail: "its disk was not read"},
+			want: "its rebuild bbbb is removed, never published (its disk was not read); its scope is asked another " +
+				"6h after it was"},
+		"removed once published": {golden: workspace.Golden{ID: "aaaa", Kind: workspace.GoldenRepository},
+			rebuild: &workspace.Golden{ID: "bbbb", State: workspace.GoldenRemoved, PublishedAt: "2026-12-19T00:00:00Z",
+				Detail: "retired"}, want: "its rebuild bbbb is removed"},
 		"a runner's": {golden: workspace.Golden{ID: "aaaa", Kind: workspace.GoldenRunner}, want: "rebuild it"},
 	} {
 		got := strings.Join(unplaceableGoldenLines([]alloc.GoldenUnplaceable{

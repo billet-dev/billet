@@ -903,6 +903,7 @@ type WriteOps interface {
 	SetWorkspaceGenerationEndedHolders(ctx context.Context, arg ledgerdb.SetWorkspaceGenerationEndedHoldersParams) (int64, error)
 	SetWorkspaceClone(ctx context.Context, arg ledgerdb.SetWorkspaceCloneParams) (int64, error)
 	RecordWorkspaceVolumeBytes(ctx context.Context, arg ledgerdb.RecordWorkspaceVolumeBytesParams) (int64, error)
+	RecordGoldenDiskBytes(ctx context.Context, arg ledgerdb.RecordGoldenDiskBytesParams) (int64, error)
 	RecheckWorkspaceReservation(ctx context.Context, arg ledgerdb.RecheckWorkspaceReservationParams) error
 	SetWorkspaceCheckoutBranch(ctx context.Context, arg ledgerdb.SetWorkspaceCheckoutBranchParams) (int64, error)
 	SetWorkspaceHomeUnsettled(ctx context.Context, arg ledgerdb.SetWorkspaceHomeUnsettledParams) (int64, error)

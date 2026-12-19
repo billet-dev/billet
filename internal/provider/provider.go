@@ -293,6 +293,9 @@ type Instance struct {
 	// running VMM, read it from the device attached (#516): the size it was created at, which no
 	// later VMM changes; 0 where none was read.
 	CheckoutBytes int64
+	// RootBytes is the size of the root disk a find of a running VMM read from its device (#516), its
+	// golden's disk size; 0 where none was read.
+	RootBytes int64
 
 	// Interface is the host's end of the instance's network as its backend recorded it before the
 	// guest ran, and InterfaceRouted says it is a routed interface (a workspace's veth) rather than a

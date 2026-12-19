@@ -3828,9 +3828,29 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 	// may be a jail its host rebooted under, whose slot names a device number since given to another.
 	if run.running && run.observed {
 		inst.CheckoutBytes = p.attachedCheckoutBytes(j)
+		inst.RootBytes = p.rootDiskBytes(j)
 	}
 
 	return inst, true, nil
+}
+
+// rootDiskBytes is the size of the root disk j's VMM holds, read from the host device its shape records
+// as its root (#516), written by every launch, and only while the chroot's root node is still that
+// device: a node the VMM's account could have put there in its place says nothing. Its golden's disk,
+// a clone of which a restore never resizes. 0 where the shape names no device, the node is another
+// device, or its size could not be read, which says nothing; a find is never failed for it.
+func (p *Provider) rootDiskBytes(j jail) int64 {
+	shape, err := shapeOf(j)
+	if err != nil || shape.Device == "" || !p.slotHolds(j.rootDiskPath(), shape.Device) {
+		return 0
+	}
+
+	size, err := p.deviceBytes(shape.Device)
+	if err != nil || size <= 0 {
+		return 0
+	}
+
+	return size
 }
 
 // attachedCheckoutBytes is the size of the checkout j's VMM holds attached, read from its device as

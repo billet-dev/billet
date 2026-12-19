@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,6 +48,26 @@ func TestACaptureIsPublishedAsReadOnlyCopiesARestoreAccepts(t *testing.T) {
 	}
 	vmm.mu.Unlock()
 
+	// ITS BUILDER'S ROOT IS READ AS THE CAPTURE FLUSHES IT (#516), from the device its shape records,
+	// while the chroot's root node is still that device: the golden's disk, on its evidence.
+	const diskBytes = int64(8) << 30
+
+	j := h.p.jailFor(theInstance)
+
+	shape, err := shapeOf(j)
+	if err != nil || shape.Device == "" {
+		t.Fatalf("the builder's shape names no root device: %+v (%v)", shape, err)
+	}
+
+	h.p.slotHolds = func(slot, device string) bool { return slot == j.rootDiskPath() && device == shape.Device }
+	h.p.deviceBytes = func(device string) (int64, error) {
+		if device != shape.Device {
+			return 0, fmt.Errorf("asked of %s, not the builder's root", device)
+		}
+
+		return diskBytes, nil
+	}
+
 	evidence, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope)
 	if err != nil {
 		t.Fatalf("Capture: %v", err)
@@ -54,6 +75,10 @@ func TestACaptureIsPublishedAsReadOnlyCopiesARestoreAccepts(t *testing.T) {
 
 	if state := vmm.currentState(); state != statePaused {
 		t.Errorf("after a capture the guest is %s, want it left paused", state)
+	}
+
+	if evidence.RootBytes != diskBytes {
+		t.Errorf("the capture's evidence says its builder's root is %d, want %d", evidence.RootBytes, diskBytes)
 	}
 
 	dir := filepath.Join(h.p.snapshotsDir(), "gold-1")

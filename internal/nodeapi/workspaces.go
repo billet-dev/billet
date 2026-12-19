@@ -1354,6 +1354,10 @@ type GoldenDisk struct {
 // an outcome read out of prose is how a reworded error releases capacity a VMM is
 // still using.
 type WorkspaceResult struct {
+	// RootBytes, from VersionRootBytes, is the size of the root disk a found running VMM holds, read
+	// from its device (#516): its golden's disk size, which the plane records on the golden. 0 where
+	// none was read.
+	RootBytes int64 `json:"root_bytes,omitempty"`
 	// CheckoutBytes, from VersionWorkspaceVolumeBytes, is the size of a workspace's checkout as
 	// a launch or a fork that started it, or a find of its VMM, read it from its device (#516):
 	// the size it was created at, which the plane records as its charge. 0 where none was read.

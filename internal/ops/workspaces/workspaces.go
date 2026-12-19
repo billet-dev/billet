@@ -855,6 +855,16 @@ func printGolden(out io.Writer, g workspace.Golden) {
 	if g.RootDisk > 0 {
 		fmt.Fprintf(out, "  root:         %s\n", g.RootDisk)
 	}
+
+	// ITS DISK AS A CAPTURE OR A FIND READ IT (#516), every workspace of it's root charge.
+	if g.Kind == workspace.GoldenRepository || g.Kind == workspace.GoldenBase {
+		disk := "not read yet"
+		if g.DiskBytes > 0 {
+			disk = config.ByteSize(g.DiskBytes).String()
+		}
+
+		fmt.Fprintf(out, "  disk:         %s\n", disk)
+	}
 	fmt.Fprintf(out, "  state:        %s\n", g.State)
 	fmt.Fprintf(out, "  node:         %s, store %s, shared %t\n", dash(g.Node), dash(g.StoreID), g.Shared)
 	fmt.Fprintf(out, "  builder:      %s\n", g.BuilderCompute)
