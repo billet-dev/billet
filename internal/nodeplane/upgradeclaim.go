@@ -128,7 +128,7 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 	// host's, whether its own write ends, fails or never starts. It is numbered, so only the
 	// newest report accepted stamps (#2256).
 	n.claimSeq++
-	seq, arrived := n.claimSeq, p.now()
+	seq, arrived := n.claimSeq, arrivalOf(ctx, p.now())
 	n.claimAt, n.claimNone = time.Time{}, false
 
 	p.mu.Unlock()
@@ -183,9 +183,10 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 // claimKept stamps a claim the ledger holds with when the plane accepted its report, and whether it
 // was none, for the process and registration that reported it, and only as the newest report it
 // accepted under them: an older report kept after a newer one was accepted stamps nothing, and
-// neither does one whose request ended meanwhile. ACCEPTED, NEVER KEPT: a report read before an
-// idle stop's cordon is accepted within its request's life, however long its write and this lock
-// then take (#2256).
+// neither does one whose request ended meanwhile. ARRIVED, NEVER KEPT: the time its request reached
+// its route, before the guard's lock, so a report read before an idle stop's cordon is stamped
+// within its request's life, however long the plane's lock, its write and this lock then take
+// (#2256).
 func (p *Plane) claimKept(ctx context.Context, name, incarnation string, epoch int64, seq uint64, arrived time.Time,
 	none bool,
 ) {
