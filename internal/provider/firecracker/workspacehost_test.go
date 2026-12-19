@@ -405,11 +405,22 @@ func TestALaunchAnswersTheSizeItReadItsCheckoutAt(t *testing.T) {
 		t.Errorf("the launch answered %+v, want its checkout read at %d", inst, theCheckoutBytes)
 	}
 
-	// AND A FIND OF ITS VMM READS THE CHECKOUT IT HOLDS, which measures one no launch read.
+	// AND A FIND OF ITS VMM READS THE CHECKOUT IT HOLDS, which measures one no launch read, and its ROOT,
+	// from the device its chroot's root disk node names (#516).
+	const rootBytes = int64(8) << 30
+
+	h.p.nodeDeviceBytes = func(node string) (int64, error) {
+		if node != h.p.jailFor(theInstance).rootDiskPath() {
+			return 0, fmt.Errorf("asked of %s, not the root disk node", node)
+		}
+
+		return rootBytes, nil
+	}
+
 	found, ok, err := h.p.Find(t.Context(), theInstance)
-	if err != nil || !ok || found.CheckoutBytes != theCheckoutBytes {
-		t.Errorf("a find of the launched VMM answered %+v (%t, %v), want its checkout read at %d", found, ok, err,
-			theCheckoutBytes)
+	if err != nil || !ok || found.CheckoutBytes != theCheckoutBytes || found.RootBytes != rootBytes {
+		t.Errorf("a find of the launched VMM answered %+v (%t, %v), want its checkout read at %d and its root at %d",
+			found, ok, err, theCheckoutBytes, rootBytes)
 	}
 
 	// ONE TAKEN TO RUN BECAUSE ITS STATE COULD NOT BE READ READS NONE: its socket answers nothing and
@@ -421,7 +432,7 @@ func TestALaunchAnswersTheSizeItReadItsCheckoutAt(t *testing.T) {
 	h.p.cgroupStateFn = func(jail) (cgroupState, error) { return cgroupPopulated, errors.New("permission denied") }
 
 	if found, ok, err := h.p.Find(t.Context(), theInstance); err != nil || !ok || !found.Running ||
-		found.RunningObserved || found.CheckoutBytes != 0 {
+		found.RunningObserved || found.CheckoutBytes != 0 || found.RootBytes != 0 {
 		t.Errorf("a find of a VMM not observed running answered %+v (%t, %v), want it running, unobserved, no size",
 			found, ok, err)
 	}

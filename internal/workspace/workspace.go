@@ -861,8 +861,12 @@ type Golden struct {
 	// RootDisk is the root size the golden's builder was launched at (#1895), which every
 	// restore of it runs on; zero is the image's own size.
 	RootDisk config.ByteSize
-	Evidence GoldenEvidence
-	State    GoldenState
+	// DiskBytes is the size of its disk as a find read it from the root of a VMM restored from it, or
+	// of its build's (#516): every workspace of it is charged it for its root, a clone of its disk. 0 is
+	// a size the ledger cannot tell.
+	DiskBytes int64
+	Evidence  GoldenEvidence
+	State     GoldenState
 	// Shared says the golden was made fetchable through its store; until it is, only
 	// a host holding a copy restores it.
 	Shared bool

@@ -1851,6 +1851,7 @@ func (c *Controller) settleSentStart(ctx context.Context, ws workspace.Workspace
 	// THE SIZE OF THE CHECKOUT ITS VMM HOLDS, as any find of a running VMM is recorded (#516): a
 	// start held here may never be sent again, and its checkout is charged meanwhile.
 	c.foundCheckout(ctx, cmp, foundCheckoutBytes(c.wireOf(cmp.Node), res.Workspace))
+	c.foundRoot(ctx, cmp, foundRootBytes(c.wireOf(cmp.Node), res.Workspace))
 
 	// HELD, SAID ONCE: nothing ends it on a timer; what refused it passing sends its start
 	// again, and a removal its owner or an operator asks ends it.

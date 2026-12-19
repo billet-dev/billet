@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 132
+	Version = 133
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1681,6 +1681,15 @@ const (
 	// it only at it; a sweep command carries its marker at every version, which an older node,
 	// decoding a command leniently, ignores. MinVersion does not move.
 	VersionInventoryDated = 132
+
+	// VersionRootBytes is the version from which a find of a running VMM answers the size of the
+	// root disk it holds, read from its device (WorkspaceResult.RootBytes, #516): a workspace's or a
+	// golden build's root, a clone of its golden's disk, which a restore never resizes, so the plane
+	// records it as that golden's disk size, every workspace of the golden's root charge.
+	//
+	// REPORTED, NEVER REFUSED: below it a find answers no size, which the plane reads as one it cannot
+	// tell, and the node's client drops the field. MinVersion does not move.
+	VersionRootBytes = 133
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id

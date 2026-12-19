@@ -406,6 +406,9 @@ type Provider struct {
 	// deviceBytes is a mapped block device's size (blockDeviceBytes), which a
 	// workspace's guest is told its checkout has. A seam for the same reason.
 	deviceBytes func(device string) (int64, error)
+	// nodeDeviceBytes reads the size of the block device a device node names, wherever the node is
+	// (a jail's root disk, #516); a test answers it.
+	nodeDeviceBytes func(node string) (int64, error)
 	// flushing is each device's write-back in flight before a detach, closed when it
 	// ends (flushBefore), and unreported each device's lost writes no detach has been
 	// told yet; diskSeq reads a device's kernel disk sequence number (readDiskSeq),
@@ -790,6 +793,7 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 	p.slotHolds = sameBlockDevice
 	p.openDisk = openDiskDevice
 	p.deviceBytes = blockDeviceBytes
+	p.nodeDeviceBytes = blockNodeBytes
 	p.diskSeq = readDiskSeq
 	p.processStart = hostProcessStart
 	p.openHandle = openVMMHandle
@@ -3828,9 +3832,23 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 	// may be a jail its host rebooted under, whose slot names a device number since given to another.
 	if run.running && run.observed {
 		inst.CheckoutBytes = p.attachedCheckoutBytes(j)
+		inst.RootBytes = p.rootDiskBytes(j)
 	}
 
 	return inst, true, nil
+}
+
+// rootDiskBytes is the size of the root disk j's VMM holds, read from the device its chroot's root disk
+// node names (#516): its golden's disk, a clone of which a restore never resizes. Asked only of a VMM
+// observed running. 0 where the node is no block device or its size could not be read, which says
+// nothing; a find is never failed for it.
+func (p *Provider) rootDiskBytes(j jail) int64 {
+	size, err := p.nodeDeviceBytes(j.rootDiskPath())
+	if err != nil || size <= 0 {
+		return 0
+	}
+
+	return size
 }
 
 // attachedCheckoutBytes is the size of the checkout j's VMM holds attached, read from its device as

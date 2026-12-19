@@ -1337,8 +1337,9 @@ func goldenFrom(r ledgerdb.Golden) workspace.Golden {
 		RetiredAt: r.RetiredAt, RemovedAt: r.RemovedAt, Detail: r.Detail, Network: r.Network,
 		Application: r.Application, ApplicationCommit: r.ApplicationCommit, ApplicationDigest: r.ApplicationDigest,
 		Rebuild: r.Rebuild, Sizes: r.Sizes, Components: components, BarrierRevision: int(r.BarrierRevision),
-		Chrome:   workspace.GoldenChrome(r.Chrome),
-		RootDisk: config.ByteSize(r.RootBytes),
+		Chrome:    workspace.GoldenChrome(r.Chrome),
+		RootDisk:  config.ByteSize(r.RootBytes),
+		DiskBytes: r.DiskBytes,
 		Evidence: workspace.GoldenEvidence{
 			Deployment: r.Deployment, Builder: r.BuilderCompute, Scope: r.Scope, Disk: r.Disk,
 			Fingerprint: r.Fingerprint, Record: r.RecordDigest, State: r.StateDigest, Memory: r.MemoryDigest,

@@ -37,9 +37,9 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 	switch {
 	case !limits.LimitsStorage():
 		fmt.Fprintf(env.Stdout, "storage  workspaces' storage is not limited (server.workspaces.max_storage and "+
-			"max_storage_per_owner are unset); open checkouts are charged %s\n", charged)
+			"max_storage_per_owner are unset); open workspaces' disks are charged %s\n", charged)
 	default:
-		line := "storage  open checkouts are charged " + charged
+		line := "storage  open workspaces' disks are charged " + charged
 
 		if limits.MaxStorage > 0 {
 			line += " of server.workspaces.max_storage " + limits.MaxStorage.Approx()
@@ -66,7 +66,7 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 
 	named := make([]string, 0, len(charges.Named))
 	for _, u := range charges.Named {
-		named = append(named, fmt.Sprintf("%s (%s, %s's, %s)", u.ID, u.Name, u.Owner, u.State))
+		named = append(named, u.String())
 	}
 
 	if more := charges.Unknown - int64(len(charges.Named)); more > 0 {

@@ -289,6 +289,11 @@ func (h *harness) publish(t *testing.T) {
 		err = h.a.RecordNodeFingerprint(ctx, host, h.epoch, image, fingerprint)
 	}
 
+	// ITS DISK READ, as a find of its build would read it (#516).
+	if err == nil {
+		err = h.a.RecordGoldenDiskBytes(ctx, g.ID, int64(8*config.GiB))
+	}
+
 	if err != nil {
 		t.Fatalf("publish the golden: %v", err)
 	}

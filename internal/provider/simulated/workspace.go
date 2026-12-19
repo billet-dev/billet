@@ -554,6 +554,15 @@ func (h *Host) SetVolumeBytes(volume string, size int64) error {
 	return nil
 }
 
+// SetRootBytes is the root disk size a find of a workspace's VMM answers from now on (#516), its
+// golden's disk size; 0, the default, reads none.
+func (h *Host) SetRootBytes(size int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.rootBytes = size
+}
+
 // SetFindsReadCheckouts is whether a find of a workspace's VMM answers the size of the checkout it
 // holds (#516), as it does by default: the harness turns it off to see what a launch alone read.
 func (h *Host) SetFindsReadCheckouts(read bool) {

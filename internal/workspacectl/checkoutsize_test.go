@@ -75,3 +75,32 @@ func TestAFindsCheckoutSizeIsBelievedOnlyOfAVMMItFoundRunning(t *testing.T) {
 		}
 	}
 }
+
+// A FIND'S ROOT SIZE IS BELIEVED ONLY OF A VMM IT FOUND RUNNING, AT THE WIRE THAT SAYS IT (#516), and
+// only as a size a device can have.
+func TestAFindsRootSizeIsBelievedOnlyOfAVMMItFoundRunning(t *testing.T) {
+	t.Parallel()
+
+	const size = int64(1) << 33
+
+	at := nodeapi.VersionRootBytes
+
+	for _, tc := range []struct {
+		name string
+		wire int
+		res  *nodeapi.WorkspaceResult
+		want int64
+	}{
+		{"found running at the wire", at, &nodeapi.WorkspaceResult{Found: true, Running: true, RootBytes: size}, size},
+		{"found running below the wire", at - 1, &nodeapi.WorkspaceResult{Found: true, Running: true,
+			RootBytes: size}, 0},
+		{"found not running", at, &nodeapi.WorkspaceResult{Found: true, RootBytes: size}, 0},
+		{"not found", at, &nodeapi.WorkspaceResult{Running: true, RootBytes: size}, 0},
+		{"no whole sectors", at, &nodeapi.WorkspaceResult{Found: true, Running: true, RootBytes: size + 1}, 0},
+		{"no answer", at, nil, 0},
+	} {
+		if got := foundRootBytes(tc.wire, tc.res); got != tc.want {
+			t.Errorf("%s: believed %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}

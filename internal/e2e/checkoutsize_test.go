@@ -84,3 +84,41 @@ func TestAFindMeasuresACheckoutNoStartRead(t *testing.T) {
 		return workspaceIn(t, s, ws.ID).VolumeBytes == size
 	})
 }
+
+// A FIND OF A RUNNING WORKSPACE'S VMM RECORDS ITS GOLDEN'S DISK SIZE (#516), through the plane, the wire
+// and the node as they run: the root it holds is a clone of its golden's disk, which charges every
+// workspace of the golden for its root.
+func TestAFindRecordsAGoldensDiskFromAWorkspacesRoot(t *testing.T) {
+	host := simulated.NewHost()
+	gate := &gatedProvider{}
+
+	s := newStack(t, workspaceStackOpts(host, gate)...)
+	stop := s.run(t)
+	defer stop()
+
+	golden := buildGolden(t, s)
+
+	if golden.DiskBytes != 0 {
+		t.Fatalf("a golden none of whose VMMs was read has its disk at %d", golden.DiskBytes)
+	}
+
+	const size = int64(8) << 30
+
+	host.SetRootBytes(size)
+
+	ws, err := s.scheduler.Workspaces().Create(t.Context(), workspacectl.CreateRequest{
+		Owner: "octocat", Organisation: "acme", Repository: "acme/test", Name: "rooted",
+		GoldenID: golden.ID, By: "octocat",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	awaitWorkspace(t, s, ws.ID, workspace.StateRunning)
+
+	waitUntil(t, "a find to read the golden's disk", func() bool {
+		g, err := s.alloc.Golden(t.Context(), golden.ID)
+
+		return err == nil && g.DiskBytes == size
+	})
+}

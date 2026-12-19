@@ -23,6 +23,19 @@ func storageCreate(t *testing.T, a *Allocator, g workspace.Golden, name, owner s
 	return ws, err
 }
 
+// readDisk records g's disk as a find read it at 8 GiB, and answers g so.
+func readDisk(t *testing.T, a *Allocator, g workspace.Golden) workspace.Golden {
+	t.Helper()
+
+	if err := a.RecordGoldenDiskBytes(t.Context(), g.ID, int64(8*config.GiB)); err != nil {
+		t.Fatalf("RecordGoldenDiskBytes: %v", err)
+	}
+
+	g.DiskBytes = int64(8 * config.GiB)
+
+	return g
+}
+
 // openWorkspaces is how many workspaces the ledger holds open.
 func openWorkspaces(t *testing.T, a *Allocator) int {
 	t.Helper()
@@ -70,21 +83,22 @@ func TestAStorageLimitRefusesAWorkspaceWhoseChargeCannotBeTold(t *testing.T) {
 	t.Parallel()
 
 	a, epoch := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(1 * config.TiB)}))
-	g := publishedGolden(t, a, epoch)
+	g := readDisk(t, a, publishedGolden(t, a, epoch))
 
 	_, err := storageCreate(t, a, g, "unsized", "octocat", 583231)
 	refusedForStorage(t, a, err, "did not say the size it creates a workspace's checkout at", 0)
 }
 
-// A DEPLOYMENT'S STORAGE LIMIT ADMITS A CREATE ONLY WHILE WHAT EVERY OPEN WORKSPACE'S CHECKOUT IS
-// CHARGED, ITS RESERVATION AND ITS READ ALIKE, LEAVES ROOM FOR IT (#516), and one past it is refused
-// recording nothing, whoever's it is.
+// A DEPLOYMENT'S STORAGE LIMIT ADMITS A CREATE ONLY WHILE WHAT EVERY OPEN WORKSPACE'S DISKS ARE
+// CHARGED, ITS CHECKOUT'S RESERVATION OR READ AND ITS GOLDEN'S DISK, LEAVES ROOM FOR IT (#516): 40 read
+// and 8 of root, then 32 reserved and 8, fit 96; a third 40 does not, and is refused recording nothing,
+// whoever's it is.
 func TestADeploymentsStorageLimitAdmitsOnlyWhatFits(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	a, epoch := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(80 * config.GiB)}))
-	g := publishedGolden(t, a, epoch)
+	a, epoch := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(96 * config.GiB)}))
+	g := readDisk(t, a, publishedGolden(t, a, epoch))
 
 	sizedWorkspaceHost(t, a, int64(32*config.GiB))
 
@@ -101,7 +115,7 @@ func TestADeploymentsStorageLimitAdmitsOnlyWhatFits(t *testing.T) {
 	}
 
 	if _, err := storageCreate(t, a, g, "second", "hubot", 99); err != nil {
-		t.Fatalf("a create within the limit (40 GiB read, 32 reserved, 80 allowed) answered %v", err)
+		t.Fatalf("a create within the limit (48 GiB charged, 40 more, 96 allowed) answered %v", err)
 	}
 
 	_, err = storageCreate(t, a, g, "third", "octocat", 583231)
@@ -118,7 +132,7 @@ func TestAStorageLimitRefusesWhileAChargeItSumsCannotBeTold(t *testing.T) {
 	t.Parallel()
 
 	a, epoch := newWorkspaceAllocator(t)
-	g := publishedGolden(t, a, epoch)
+	g := readDisk(t, a, publishedGolden(t, a, epoch))
 
 	// MADE BEFORE ANY LIMIT, on a node that said no size: its charge cannot be told.
 	unknown, _ := createWorkspace(t, a, g, "unknown")
@@ -136,8 +150,8 @@ func TestAStorageLimitRefusesWhileAChargeItSumsCannotBeTold(t *testing.T) {
 func TestAnOwnersStorageLimitSumsThatOwnersWorkspacesAlone(t *testing.T) {
 	t.Parallel()
 
-	a, epoch := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{PerOwner: int64(64 * config.GiB)}))
-	g := publishedGolden(t, a, epoch)
+	a, epoch := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{PerOwner: int64(80 * config.GiB)}))
+	g := readDisk(t, a, publishedGolden(t, a, epoch))
 
 	sizedWorkspaceHost(t, a, int64(32*config.GiB))
 
@@ -148,7 +162,7 @@ func TestAnOwnersStorageLimitSumsThatOwnersWorkspacesAlone(t *testing.T) {
 	}
 
 	_, err := storageCreate(t, a, g, "three", "octocat", 583231)
-	refusedForStorage(t, a, err, "octocat's open workspaces' checkouts", 2)
+	refusedForStorage(t, a, err, "octocat's open workspaces' disks", 2)
 
 	if _, err := storageCreate(t, a, g, "theirs", "hubot", 99); err != nil {
 		t.Fatalf("another owner's create answered %v", err)
@@ -228,13 +242,14 @@ func TestAStartAskedAgainHoldsItsReservationToItsNode(t *testing.T) {
 }
 
 // A MEASURED CHARGE, NOT ITS RESERVATION, IS WHAT A LIMIT SUMS (#516): a workspace reserved 32 GiB and
-// read at 40 leaves a 64 GiB limit no room for a second 32, which 32 and 32 would have fitted.
+// read at 40, with 8 of root, leaves an 80 GiB limit no room for a second 32 and 8, which 32 and 32
+// with their roots would have fitted.
 func TestALimitSumsAMeasuredChargeOverItsReservation(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	a, epoch := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(64 * config.GiB)}))
-	g := publishedGolden(t, a, epoch)
+	a, epoch := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(80 * config.GiB)}))
+	g := readDisk(t, a, publishedGolden(t, a, epoch))
 
 	sizedWorkspaceHost(t, a, int64(32*config.GiB))
 
@@ -296,5 +311,86 @@ func TestTheAllocatorRefusesStorageLimitsConfigWould(t *testing.T) {
 			WithStorageLimits(limits)); err == nil || !strings.Contains(err.Error(), "max_storage") {
 			t.Errorf("an allocator holding %+v was built (%v)", limits, err)
 		}
+	}
+}
+
+// UNDER A STORAGE LIMIT A WORKSPACE OF A GOLDEN WHOSE DISK NO FIND HAS READ IS REFUSED (#516): its
+// root's charge cannot be told, and the refusal names the golden; once read, it is admitted.
+func TestAStorageLimitRefusesAWorkspaceOfAGoldenNotRead(t *testing.T) {
+	t.Parallel()
+
+	a, epoch := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(1 * config.TiB)}))
+	g := publishedGolden(t, a, epoch)
+
+	sizedWorkspaceHost(t, a, int64(32*config.GiB))
+
+	_, err := storageCreate(t, a, g, "unread", "octocat", 583231)
+	refusedForStorage(t, a, err, "golden "+g.ID+"'s disk has not been read", 0)
+
+	readDisk(t, a, g)
+
+	if _, err := storageCreate(t, a, g, "read", "octocat", 583231); err != nil {
+		t.Fatalf("a create of a golden whose disk was read answered %v", err)
+	}
+}
+
+// A WORKSPACE OF A GOLDEN WHOSE DISK NO FIND HAS READ IS A CHARGE THE LEDGER CANNOT TELL (#516): it is
+// named as such, its golden with it, and refuses what a limit would sum it into.
+func TestAWorkspaceOfAGoldenNotReadIsNamedUnknown(t *testing.T) {
+	t.Parallel()
+
+	a, epoch := newWorkspaceAllocator(t)
+	g := publishedGolden(t, a, epoch)
+
+	sizedWorkspaceHost(t, a, int64(32*config.GiB))
+
+	// MADE BEFORE ANY LIMIT: its checkout is reserved, its root is not read.
+	ws, _ := createWorkspace(t, a, g, "rootless")
+
+	charges, err := a.WorkspaceStorageCharges(t.Context())
+	if err != nil {
+		t.Fatalf("WorkspaceStorageCharges: %v", err)
+	}
+
+	if charges.Unknown != 1 || len(charges.Named) != 1 || !charges.Named[0].RootUnknown ||
+		charges.Named[0].Golden != g.ID || charges.Charged != int64(32*config.GiB) {
+		t.Fatalf("the sums are %+v; want 32 GiB charged and the workspace named unknown for its golden %s", charges,
+			g.ID)
+	}
+
+	if got := charges.Named[0].String(); !strings.Contains(got, ws.ID) ||
+		!strings.Contains(got, "golden "+g.ID+"'s disk not read") {
+		t.Errorf("the workspace is named %q", got)
+	}
+
+	readDisk(t, a, g)
+
+	if charges, err = a.WorkspaceStorageCharges(t.Context()); err != nil || charges.Unknown != 0 ||
+		charges.Charged != int64(40*config.GiB) {
+		t.Errorf("once its golden's disk is read the sums are %+v (%v), want 40 GiB and nothing unknown", charges, err)
+	}
+}
+
+// A FIND'S READ OF A GOLDEN'S DISK IS RECORDED AS ONE (#516), without moving the golden, and a size that
+// is no size is refused.
+func TestAGoldensDiskIsRecordedAsReadAndNoSizeIsRefused(t *testing.T) {
+	t.Parallel()
+
+	a, epoch := newWorkspaceAllocator(t)
+	g := publishedGolden(t, a, epoch)
+
+	for _, size := range []int64{0, -1} {
+		if err := a.RecordGoldenDiskBytes(t.Context(), g.ID, size); err == nil {
+			t.Errorf("a golden's disk read at %d was recorded", size)
+		}
+	}
+
+	if err := a.RecordGoldenDiskBytes(t.Context(), g.ID, int64(10*config.GiB)); err != nil {
+		t.Fatalf("RecordGoldenDiskBytes: %v", err)
+	}
+
+	got, err := a.Golden(t.Context(), g.ID)
+	if err != nil || got.DiskBytes != int64(10*config.GiB) || got.State != g.State {
+		t.Errorf("the golden is %+v (%v), want its disk at 10 GiB and its state %s", got, err, g.State)
 	}
 }

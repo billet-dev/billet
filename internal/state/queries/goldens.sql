@@ -15,7 +15,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome
+       rebuild, root_bytes, sizes, chrome, disk_bytes
   FROM goldens WHERE id = @id;
 
 -- name: ListGoldens :many
@@ -23,7 +23,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome
+       rebuild, root_bytes, sizes, chrome, disk_bytes
   FROM goldens
  WHERE (CAST(@include_removed AS BIGINT) = 1 OR state NOT IN ('removed', 'failed'))
  ORDER BY created_at DESC, id
@@ -36,7 +36,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome
+       rebuild, root_bytes, sizes, chrome, disk_bytes
   FROM goldens
  WHERE state = 'published'
  ORDER BY created_at, id;
@@ -47,7 +47,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome
+       rebuild, root_bytes, sizes, chrome, disk_bytes
   FROM goldens
  WHERE state IN ('building', 'publishing', 'retired', 'removing')
  ORDER BY created_at, id;
@@ -141,3 +141,9 @@ ON CONFLICT (golden_id) DO NOTHING;
 SELECT output, recorded_at
   FROM golden_build_outputs
  WHERE golden_id = @golden_id;
+
+-- name: RecordGoldenDiskBytes :execrows
+-- The size a find read a golden's disk at (#516): the root of a VMM restored from it, or of the build
+-- that made it, read from its device, which is the root ceiling of every workspace of the golden. An
+-- observation, recorded whenever it differs.
+UPDATE goldens SET disk_bytes = @disk_bytes WHERE id = @id AND disk_bytes <> @disk_bytes;
