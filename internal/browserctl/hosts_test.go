@@ -404,7 +404,8 @@ func persistingReleasedAway(t *testing.T) (*contextHarness, browser.Session) {
 // A PERSISTING SESSION'S READ IS HELD FOR HALF ITS SAVE'S BOUND AT MOST (#2316): its profile, its end
 // user's sign-in, outranks a record that decides nothing. With its node away past the first half of
 // save_timeout, the read is settled unread and the save is asked, keeping the second half; with its
-// node back within it, the read is asked first, then the save, which is kept.
+// node back within it, the read is asked first, then the save, which is kept; and with its node back
+// only past it, the read is never asked.
 func TestAPersistingSessionsReadIsHeldForHalfItsSavesBoundAtMost(t *testing.T) {
 	t.Parallel()
 
@@ -452,6 +453,26 @@ func TestAPersistingSessionsReadIsHeldForHalfItsSavesBoundAtMost(t *testing.T) {
 
 	if v := back.view(t); v.Status != browser.StatusReady {
 		t.Errorf("the context once its node is back reads %s with %+v, want ready", v.Status, v.Newest)
+	}
+
+	// BACK ONLY PAST IT, no pass between: the read is never asked, so the save keeps the rest.
+	late, missed := persistingReleasedAway(t)
+
+	late.advance(time.Minute + time.Second)
+	setOffline(late.harness, false)
+	late.pass(t)
+
+	if n := late.wire.count(nodeapi.CommandBrowserHosts); n != 0 {
+		t.Errorf("a node back past half its session's save's bound was asked the hosts %d times", n)
+	}
+
+	if rec, ok, err := late.a.SessionHostRecordOf(t.Context(), missed.ID); err != nil || !ok ||
+		rec.State != alloc.HostsNotRecord || rec.Reason != alloc.HostsUnread {
+		t.Errorf("the record of a node back past its bound is %+v, %t, %v; want unrecorded, unread", rec, ok, err)
+	}
+
+	if n := late.wire.count(nodeapi.CommandBrowserSave); n == 0 {
+		t.Errorf("a node back past its bound was not asked the save: %v", kindsAsked(late.harness))
 	}
 }
 

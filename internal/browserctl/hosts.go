@@ -98,8 +98,9 @@ func (c *Controller) readHosts(ctx context.Context, s browser.Session, cmp works
 	// ITS NODE AWAY IS NO READ (#2316): a node restarting, or withdrawn for an upgrade, is no target,
 	// and its one read spent on it would be settled unread for good though the node is back in a
 	// moment. The read stays owed while the release waits for the node anyway, its stop needing it
-	// too, and only past hostsAwaitNode from the release's request is it settled unread.
-	if c.away(cmp.Node) {
+	// too, and only past its bound (readBy) is it settled unread. The bound holds a node that
+	// comes back too: past it, the read is never asked, so a save keeps what is left of its own.
+	if c.away(cmp.Node) || (!s.RequestedAt.IsZero() && !c.now().Before(c.readBy(s))) {
 		return c.awaitNode(ctx, s)
 	}
 
@@ -167,11 +168,10 @@ func (c *Controller) away(node string) bool {
 	return !present
 }
 
-// awaitNode answers whether s's read stays owed for its node, away: true within hostsAwaitNode of its
-// release's request, and past it the read is settled unread and the release goes on. A persisting
-// session's is held only for the first half of its save's bound: its profile, its end user's
-// sign-in, outranks a record that decides nothing, and its save keeps the second half.
-func (c *Controller) awaitNode(ctx context.Context, s browser.Session) bool {
+// readBy is when s's read, owed for a node that was away, is settled unread rather than asked:
+// hostsAwaitNode from its release's request, or for a persisting session half its save's bound
+// if that is sooner.
+func (c *Controller) readBy(s browser.Session) time.Time {
 	until := s.RequestedAt.Add(hostsAwaitNode)
 	if s.Persist {
 		if half := c.saveBound(s).Add(-c.saveTimeout() / 2); half.Before(until) {
@@ -179,7 +179,15 @@ func (c *Controller) awaitNode(ctx context.Context, s browser.Session) bool {
 		}
 	}
 
-	if c.now().Before(until) {
+	return until
+}
+
+// awaitNode answers whether s's read stays owed for its node, away: true within hostsAwaitNode of its
+// release's request, and past it the read is settled unread and the release goes on. A persisting
+// session's is held only for the first half of its save's bound: its profile, its end user's
+// sign-in, outranks a record that decides nothing, and its save keeps the second half.
+func (c *Controller) awaitNode(ctx context.Context, s browser.Session) bool {
+	if c.now().Before(c.readBy(s)) {
 		return true
 	}
 
