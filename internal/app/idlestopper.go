@@ -159,9 +159,9 @@ func (s *idleStopper) once(ctx context.Context) bool {
 }
 
 // settle undoes a stop an earlier process, or this one, recorded and did not see through. It
-// answers whether none is recorded now, and whether one was read at all; a stop that cannot be
-// read, or one held, is not settled.
-func (s *idleStopper) settle(ctx context.Context) (settled, recorded bool) {
+// answers whether none is recorded now, and then whether one was read at all; a stop that cannot
+// be read, or one held, is not settled.
+func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 	st, found, err := s.ledger.RecordedIdleStop(ctx)
 	if err != nil {
 		s.log.Warn("the idle stop could not read the stop it recorded; the host stays up", "error", err)

@@ -200,19 +200,3 @@ func (j *idleJudge) judge(ctx context.Context) idlestop.Verdict {
 
 	return v
 }
-
-// run judges every idleEvery until ctx ends.
-func (j *idleJudge) run(ctx context.Context) {
-	tick := time.NewTicker(idleEvery)
-	defer tick.Stop()
-
-	for {
-		j.judge(ctx)
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-	}
-}

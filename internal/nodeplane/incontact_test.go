@@ -2,11 +2,11 @@ package nodeplane
 
 import (
 	"context"
-	"github.com/billet-dev/billet/internal/nodeapi"
-	"github.com/billet-dev/billet/internal/upgradeclaim"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/upgradeclaim"
 )
 
 // THE PLANE'S WORD ON A NODE (#2256): registered, it is in contact at its registration, its
