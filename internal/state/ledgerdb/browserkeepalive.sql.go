@@ -278,6 +278,28 @@ func (q *Queries) ReadBrowserKeepAliveRun(ctx context.Context, id string) (Brows
 	return i, err
 }
 
+const readEarliestBrowserKeepAlive = `-- name: ReadEarliestBrowserKeepAlive :one
+SELECT CAST(COUNT(*) AS BIGINT) AS slots, CAST(COALESCE(MIN(next_at), '') AS TEXT) AS next_at
+  FROM browser_keepalive_schedules
+ WHERE paused_reason = ''
+`
+
+type ReadEarliestBrowserKeepAliveRow struct {
+	Slots  int64
+	NextAt string
+}
+
+// The earliest slot of any keep-alive not paused, and how many there are (#2256): when the
+// idle stop's host must be awake again. A slot past due and held back by the deployment's cap
+// is among them, and reads as owed now. The count tells none apart from a slot written empty,
+// which sorts first and is no time at all.
+func (q *Queries) ReadEarliestBrowserKeepAlive(ctx context.Context) (ReadEarliestBrowserKeepAliveRow, error) {
+	row := q.db.QueryRowContext(ctx, readEarliestBrowserKeepAlive)
+	var i ReadEarliestBrowserKeepAliveRow
+	err := row.Scan(&i.Slots, &i.NextAt)
+	return i, err
+}
+
 const setBrowserKeepAliveRunAnswer = `-- name: SetBrowserKeepAliveRunAnswer :execrows
 UPDATE browser_keepalive_runs SET answer = $1, reason = $2
  WHERE id = $3 AND answer = ''
