@@ -1123,7 +1123,17 @@ func checkTartHost(ctx context.Context, env cli.Env, cfg *config.Config, skipNet
 	// keeps the report honest for one built any other way.
 	tartCfg.Normalize()
 
-	p, err := tart.New(deploymentid.Preflight, tart.WithConfig(tartCfg))
+	// THE ACCOUNT'S DEFAULT STORE, as the node's start reads it, so what the check says a first start would
+	// refuse is what it would (#1460); an account whose home cannot be looked up is said so below.
+	opts := []tart.Option{tart.WithConfig(tartCfg)}
+
+	accountHome, homeErr := tart.AccountHome()
+	if homeErr == nil {
+		opts = append(opts, tart.WithDefaultStore(tart.AccountDefaultStore(accountHome)),
+			tart.WithAccountLock(tart.AccountStoreLock(accountHome)))
+	}
+
+	p, err := tart.New(deploymentid.Preflight, opts...)
 	if err != nil {
 		return err
 	}
@@ -1134,6 +1144,31 @@ func checkTartHost(ctx context.Context, env cli.Env, cfg *config.Config, skipNet
 	}
 
 	fmt.Fprintf(env.Stdout, "tart     %s, %d local VMs\n", report.Version, report.VMs)
+
+	// WHERE THE STORE IS, AND WHAT IT WEARS (#1460): every image, clone and job's disk is written there.
+	switch {
+	case report.StoreMount != "":
+		fmt.Fprintf(env.Stdout, "         volume   %s on %s, an APFS volume of its own with ownership on "+
+			"(node.tart.storage_dir)\n", report.Store, report.StoreMount)
+	case report.StoreOnBootVolume:
+		fmt.Fprintf(env.Stdout, "         volume   %s is on the boot volume, whose disk cannot be replaced; "+
+			"node.tart.storage_dir puts the store on an external APFS volume, whose ownership is turned on first "+
+			"with `sudo diskutil enableOwnership <volume>`\n", report.Store)
+	}
+
+	// WHETHER THE NODE WOULD START ON THIS STORE (#1460), read and changing nothing: a node refuses any store
+	// but the one it recorded, and the line names the command that moves it. Said, not failed, since a move is
+	// made with the node stopped, after this check.
+	switch problem, err := p.StoreRecordProblem(ctx, cfg.Node.StateDir); {
+	case homeErr != nil:
+		fmt.Fprintf(env.Stdout, "         record   could not tell whether the node would start on %s: %v\n",
+			report.Store, homeErr)
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "         record   could not tell whether the node would start on %s: %v\n",
+			report.Store, err)
+	case problem != "":
+		fmt.Fprintf(env.Stdout, "         record   %s\n", problem)
+	}
 
 	// SAID EVERY TIME, like softnet's grant. Which billets serialize against each
 	// other is decided by TART_HOME, so two processes that disagree about the

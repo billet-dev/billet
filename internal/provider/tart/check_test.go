@@ -474,3 +474,31 @@ func TestSoftnetThatCannotBeAskedIsNotAssumedToBlockTheHost(t *testing.T) {
 		t.Fatalf("an unaskable softnet was assumed to block the host: ok=%v why=%q", ok, why)
 	}
 }
+
+// A CHECK REPORTS A CONFIGURED STORE'S VOLUME AND FAILS ONE THAT WENT AWAY (#1460): the volume it was proved on is
+// named, and a volume no longer the one the provider was built with fails the check, as it fails every act of the
+// node's.
+func TestCheckHostReportsTheStoresVolume(t *testing.T) {
+	s := newStub(t)
+
+	p := newProvider(t, s)
+	p.goos = "darwin"
+	v := externalVolume()
+	p.volume, p.readVolume = &v, func(string) (storeVolume, error) { return externalVolume(), nil }
+
+	report, err := p.CheckHost(t.Context())
+	if err != nil || report.Store != p.home || report.StoreMount != v.Mount || report.StoreOnBootVolume {
+		t.Fatalf("CheckHost = %+v, %v; want the store on %s", report, err, v.Mount)
+	}
+
+	p.readVolume = func(string) (storeVolume, error) {
+		gone := externalVolume()
+		gone.Device++
+
+		return gone, nil
+	}
+
+	if _, err := p.CheckHost(t.Context()); !errors.Is(err, errStoreVolume) {
+		t.Fatalf("a check of a store whose volume was replugged answered %v; want it failed", err)
+	}
+}

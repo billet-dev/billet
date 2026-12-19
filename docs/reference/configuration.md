@@ -286,7 +286,7 @@ The EFS file system this node carries its workspaces' owners' homes to when `ser
 
 ### `node.tart` (optional)
 
-`untrusted_isolation` (`softnet`; absent means untrusted work is refused, and naming it makes `billet check` fatal until softnet is setuid root), `untrusted_dns`.
+`untrusted_isolation` (`softnet`; absent means untrusted work is refused, and naming it makes `billet check` fatal until softnet is setuid root), `untrusted_dns`, `storage_dir` (an absolute path where tart's whole store lives, every image, clone and job's disk, on an APFS volume of its own with ownership on, never the boot volume; absent, the store is `TART_HOME` or `~/.tart` as before; a node starts only on the store it recorded last, so a change of it is made with `billet node tart-store accept`; [#1460](https://github.com/billet-dev/billet/issues/1460), [The store on a drive of its own](../deploying/mac-tart.md#the-store-on-a-drive-of-its-own)).
 
 ### `node.ec2` (required for ec2)
 

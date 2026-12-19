@@ -11,3 +11,7 @@ Part of the `billet-providers-local` skill. Each rule is stated in full, with th
 **A cancelled command is not a returned one.** `exec.CommandContext` kills the process and then `Wait` blocks until the output pipes close, which anything the process spawned holds open: a `tart list` whose child slept sixty seconds took all sixty despite a 300ms deadline. `cmd.WaitDelay` is what makes a bound real.
 
 **Never quote the guest.** A launch failure destroys the VM, so naming `billet-runner.log` points at a machine that no longer exists, and quoting its head lets a job (dispatched the moment the runner registers) choose the bytes billet prints.
+
+## Where the contract is tested
+
+There is no shared contract suite; each backend carries its own tests of the contract points above (refusal of unknown and untrusted work, `List` erroring rather than answering short, an idempotent and proving `Destroy`, the name shape, identity scoping, the registration off argv and out of every log). `docker/realdocker_test.go`, `firecracker/realfirecracker_test.go` (`TestTheRealHostIdentityIsOneNewWillAccept`, launch and destroy leave nothing), `tart/realtart_test.go` (lifecycle, error phrasings, list shape, two deployments kept apart, the store lock ignored by tart), `tart/realguest_test.go` (Linux `setsid` and macOS perl, softnet resolver, Xcode).

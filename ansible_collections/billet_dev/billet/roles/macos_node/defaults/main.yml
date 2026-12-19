@@ -23,6 +23,15 @@ billet_macos_node_platform: "{{ ansible_facts['system'] | default('') }}"
 # every running job: 88200 seconds is the agents' own ExitTimeOut, so the bound
 # is that plus a margin, and a job that outlives it is still running when the
 # role gives up (the role then says so and changes nothing further).
+# THE VOLUMES A TART STORE'S DIRECTORY IS NEVER MADE ON (#1460): the boot
+# volume's system and data halves. The store's directory is made only under a
+# parent on a device none of these is on, so a mount point a drive left behind
+# empty on the internal disk is never filled. Overridable for the role's own
+# gate, which runs on Linux.
+billet_macos_node_boot_volumes:
+  - /
+  - /System/Volumes/Data
+
 billet_macos_node_check_timeout: 300
 billet_macos_node_up_timeout: 900
 billet_macos_node_down_timeout: 90000
