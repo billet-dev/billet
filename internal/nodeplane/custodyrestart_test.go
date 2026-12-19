@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -87,8 +88,8 @@ func registerHashed(t *testing.T, srv *httptest.Server, node, incarnation string
 	}
 }
 
-// launchedOn reserves a lease and binds it to node, whose current process the ledger then records
-// as its holder.
+// launchedOn reserves a lease, binds it to node, whose current process the ledger then records as
+// its launch, and runs it to busy, so a registration on a new plane adopts it.
 func launchedOn(t *testing.T, a *alloc.Allocator, node string) string {
 	t.Helper()
 
@@ -101,7 +102,25 @@ func launchedOn(t *testing.T, a *alloc.Allocator, node string) string {
 		t.Fatalf("bind: %v", err)
 	}
 
+	advanceTo(t, a, lease.ID, alloc.PhaseAssigned, alloc.PhaseLaunching, alloc.PhaseOnline, alloc.PhaseBusy)
+
 	return lease.ID
+}
+
+// advanceTo moves a lease through phases, each at its epoch then.
+func advanceTo(t *testing.T, a *alloc.Allocator, id string, phases ...alloc.Phase) {
+	t.Helper()
+
+	for _, phase := range phases {
+		lease, err := a.Lease(t.Context(), id)
+		if err != nil {
+			t.Fatalf("read lease %s before %s: %v", id, phase, err)
+		}
+
+		if err := a.Advance(t.Context(), id, lease.Epoch, phase); err != nil {
+			t.Fatalf("advance %s to %s: %v", id, phase, err)
+		}
+	}
 }
 
 // claimProved makes a proved claim of leases over srv as incarnation, presenting secrets.
@@ -128,14 +147,31 @@ func claimProved(t *testing.T, srv *httptest.Server, incarnation string, leases 
 	return res.Held
 }
 
-// A PREDECESSOR'S LEASE STAYS PROVABLE ACROSS A CONTROLLER RESTART (#2340). The first process of n1
-// registers with its custody hash and is given a lease; the controller restarts, so its memory of the
-// owner and the hash is gone; a second process of the host registers, and a replacement takes the name.
-// The second's proved claim, presenting the first's secret, holds the lease on the ledger's word: its
-// holder and the hash kept for it. Another secret holds nothing, and a lease the replacement holds is
-// never moved, even on the replacement's own secret.
-func TestAPredecessorsLeaseIsProvableAcrossAControllerRestart(t *testing.T) {
-	t.Parallel()
+// renew heartbeats lease id over srv as incarnation, answering the status and the error code.
+func renew(t *testing.T, a *alloc.Allocator, srv *httptest.Server, incarnation, id string) (int, string) {
+	t.Helper()
+
+	lease, err := a.Lease(t.Context(), id)
+	if err != nil {
+		t.Fatalf("read lease %s: %v", id, err)
+	}
+
+	status, body := wirePost(t, srv, fmt.Sprintf("/v1/nodes/n1/leases/%s/heartbeat", id), incarnation, nil,
+		nodeapi.HeartbeatRequest{Epoch: lease.Epoch})
+
+	var res nodeapi.ErrorResponse
+	if status != http.StatusNoContent {
+		if err := json.Unmarshal(body, &res); err != nil {
+			t.Fatalf("decode the heartbeat's refusal %d: %v (%s)", status, err, body)
+		}
+	}
+
+	return status, res.Code
+}
+
+// openLedger is a throwaway ledger's allocator.
+func openLedger(t *testing.T) *alloc.Allocator {
+	t.Helper()
 
 	db, err := state.Open(t.Context(), ledgertest.Dir(t))
 	if err != nil {
@@ -148,65 +184,160 @@ func TestAPredecessorsLeaseIsProvableAcrossAControllerRestart(t *testing.T) {
 		t.Fatalf("alloc.New: %v", err)
 	}
 
+	return a
+}
+
+// A PREDECESSOR'S RUNNING LEASE STAYS PROVABLE ACROSS A CONTROLLER RESTART, BY ITS LAUNCH (#2340).
+// The first process of n1 registers with its custody hash and is given a lease, which runs; later
+// processes take the name, and the lease goes into custody, which rewrites its holder to the current
+// one. The controller restarts and the current process registers first, adopting the lease as a
+// guess; the claimant, a process superseded before the restart, never registers again. Its proved
+// claim holds the lease only on the first process's secret, the one its launch recorded: not another,
+// and not the current process's, whose name the rewritten holder carries. Once it holds it, it alone
+// renews it, and the adopter is told the lease is held elsewhere.
+func TestAPredecessorsLeaseIsProvableAcrossAControllerRestart(t *testing.T) {
+	t.Parallel()
+
+	a := openLedger(t)
+
 	first := bytes.Repeat([]byte{1}, nodeapi.CustodySecretSize)
-	replacement := bytes.Repeat([]byte{2}, nodeapi.CustodySecretSize)
+	current := bytes.Repeat([]byte{2}, nodeapi.CustodySecretSize)
 	other := bytes.Repeat([]byte{3}, nodeapi.CustodySecretSize)
 
 	_, before := planeOver(t, a)
 	registerHashed(t, before, "n1", "first", first)
 	predecessors := launchedOn(t, a, "n1")
+	registerHashed(t, before, "n1", "second", nil)
+	registerHashed(t, before, "n1", "current", current)
+	advanceTo(t, a, predecessors, alloc.PhaseCustody)
 
-	// THE CONTROLLER RESTARTS: a new plane over the same ledger, remembering nothing.
+	lease, err := a.Lease(t.Context(), predecessors)
+	if err != nil {
+		t.Fatalf("read the predecessor's lease: %v", err)
+	}
+
+	if lease.HolderIncarnation != "current" {
+		t.Fatalf("custody left the lease's holder %q; the test needs it rewritten to the current process",
+			lease.HolderIncarnation)
+	}
+
+	// THE CONTROLLER RESTARTS: a new plane over the same ledger, remembering nothing, and the current
+	// process registers on it first, adopting what the ledger says runs on n1.
 	_, after := planeOver(t, a)
-	registerHashed(t, after, "n1", "second", nil)
-	registerHashed(t, after, "n1", "current", replacement)
-	currents := launchedOn(t, a, "n1")
+	registerHashed(t, after, "n1", "current", current)
+
+	if status, code := renew(t, a, after, "current", predecessors); status != http.StatusNoContent {
+		t.Fatalf("the adopter's renewal before any claim answered %d %s, want it admitted", status, code)
+	}
 
 	if held := claimProved(t, after, "second", []string{predecessors}, other); len(held) != 0 {
 		t.Fatalf("a proved claim on another secret held %v", held)
 	}
 
-	if held := claimProved(t, after, "second", []string{currents}, replacement); len(held) != 0 {
-		t.Fatalf("a proved claim moved the current process's lease, held %v", held)
+	if held := claimProved(t, after, "second", []string{predecessors}, current); len(held) != 0 {
+		t.Fatalf("a proved claim on the current process's secret, the rewritten holder's, held %v", held)
 	}
 
 	if held := claimProved(t, after, "second", []string{predecessors}, first); !slices.Equal(held, []string{predecessors}) {
-		t.Fatalf("after the restart, a proved claim on the predecessor's secret held %v, want its lease", held)
+		t.Fatalf("after the restart, a proved claim on the launching process's secret held %v, want its lease", held)
+	}
+
+	if status, code := renew(t, a, after, "second", predecessors); status != http.StatusNoContent {
+		t.Fatalf("the claimant's renewal answered %d %s, want it admitted", status, code)
+	}
+
+	if status, code := renew(t, a, after, "current", predecessors); status != http.StatusConflict ||
+		code != nodeapi.CodeHeldElsewhere {
+		t.Fatalf("the adopter's renewal after the claim answered %d %q, want %d %q", status, code,
+			http.StatusConflict, nodeapi.CodeHeldElsewhere)
 	}
 }
 
-// A CUSTODY HASH NO CLAIM CAN NEED IS FORGOTTEN (#2340): a process that is neither its node's current
-// one nor the holder of an open lease on it has its hash pruned at its node's next registration, and
-// one that holds an open lease keeps it.
-func TestACustodyHashNoClaimCanNeedIsForgotten(t *testing.T) {
+// THE CURRENT PROCESS'S LEASE NEVER MOVES ON ITS LAUNCH, EVEN BEFORE IT REGISTERS AGAIN (#2340). A
+// lease launched by the node's current process is refused to a proved claim on that process's own
+// secret, on a plane that knows the current process and on one restarted before anyone registered,
+// where only the ledger says which process is current.
+func TestTheCurrentProcesssLeaseNeverMovesOnItsLaunch(t *testing.T) {
 	t.Parallel()
 
-	db, err := state.Open(t.Context(), ledgertest.Dir(t))
-	if err != nil {
-		t.Fatalf("state.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	a := openLedger(t)
+	current := bytes.Repeat([]byte{2}, nodeapi.CustodySecretSize)
 
-	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 64, MaxMemory: 256 * config.GiB}, []config.Tier{testTier()})
-	if err != nil {
-		t.Fatalf("alloc.New: %v", err)
+	_, before := planeOver(t, a)
+	registerHashed(t, before, "n1", "second", nil)
+	registerHashed(t, before, "n1", "current", current)
+	currents := launchedOn(t, a, "n1")
+
+	if held := claimProved(t, before, "second", []string{currents}, current); len(held) != 0 {
+		t.Fatalf("a proved claim moved the current process's lease on a plane that knows it, held %v", held)
 	}
+
+	_, unregistered := planeOver(t, a)
+	if held := claimProved(t, unregistered, "second", []string{currents}, current); len(held) != 0 {
+		t.Fatalf("a proved claim moved the current process's lease before it registered again, held %v", held)
+	}
+}
+
+// A LEASE'S LAUNCH IS WRITTEN AT ITS BINDING AND KEPT (#2340): the process the binding gave it to and
+// that process's custody hash, unchanged by a later process's registration or by custody, which
+// rewrites the holder.
+func TestALeasesLaunchIsWrittenAtItsBindingAndKept(t *testing.T) {
+	t.Parallel()
+
+	a := openLedger(t)
+	first := bytes.Repeat([]byte{1}, nodeapi.CustodySecretSize)
+	sum := sha256.Sum256(first)
 
 	_, srv := planeOver(t, a)
+	registerHashed(t, srv, "n1", "first", first)
+	id := launchedOn(t, a, "n1")
+	registerHashed(t, srv, "n1", "later", bytes.Repeat([]byte{4}, nodeapi.CustodySecretSize))
+	advanceTo(t, a, id, alloc.PhaseCustody)
 
-	registerHashed(t, srv, "n1", "holds", bytes.Repeat([]byte{1}, nodeapi.CustodySecretSize))
-	launchedOn(t, a, "n1")
-	registerHashed(t, srv, "n1", "idle", bytes.Repeat([]byte{2}, nodeapi.CustodySecretSize))
-	registerHashed(t, srv, "n1", "now", bytes.Repeat([]byte{3}, nodeapi.CustodySecretSize))
+	launch, err := a.LeaseLaunch(t.Context(), id)
+	if err != nil {
+		t.Fatalf("read the lease's launch: %v", err)
+	}
+
+	want := alloc.LeaseLaunch{Incarnation: "first", CustodyHash: hex.EncodeToString(sum[:]), Current: "later"}
+	if launch != want {
+		t.Fatalf("the lease's launch is %+v, want %+v", launch, want)
+	}
+}
+
+// A DELIVERY IS NEVER OVERRIDDEN BY A LAUNCH (#2340): a lease this plane delivered to another process
+// of the node, with its request, is not moved by a proved claim on the ledger's launch; one held by
+// an adoption alone, by the launching process's own delivery, or by no record, is.
+func TestALaunchOverridesAnAdoptionAndNeverADelivery(t *testing.T) {
+	t.Parallel()
+
+	secret := bytes.Repeat([]byte{1}, nodeapi.CustodySecretSize)
+	sum := sha256.Sum256(secret)
+	claim := CustodyClaim{LeaseID: "l", RequestID: 7, Launch: &LedgerLaunch{Incarnation: "first", CustodyHash: sum,
+		Current: "current"}}
+	proofs := [][sha256.Size]byte{sum}
+	current := &node{incarnation: "current"}
 
 	for _, tc := range []struct {
-		incarnation string
-		kept        bool
+		name  string
+		owner leaseOwner
+		taken bool
+		want  bool
 	}{
-		{"holds", true}, {"idle", false}, {"now", true},
+		{"no record", leaseOwner{}, false, true},
+		{"an adoption", leaseOwner{node: "n1", incarnation: "current"}, true, true},
+		{"the launching process's own delivery", leaseOwner{node: "n1", incarnation: "first", requestID: 7}, true, true},
+		{"a delivery to another process", leaseOwner{node: "n1", incarnation: "current", requestID: 7}, true, false},
+		{"another node's record", leaseOwner{node: "n2", incarnation: "x"}, true, false},
 	} {
-		if _, kept, err := a.NodeCustodyHash(t.Context(), "n1", tc.incarnation); err != nil || kept != tc.kept {
-			t.Errorf("%s's custody hash kept %v (%v), want %v", tc.incarnation, kept, err, tc.kept)
+		if got := provedByLaunch(claim, tc.owner, tc.taken, "n1", "second", current, proofs); got != tc.want {
+			t.Errorf("%s: moved %v, want %v", tc.name, got, tc.want)
 		}
+	}
+
+	// THE PLANE'S OWN WORD ON WHICH PROCESS IS CURRENT REFUSES TOO, where it knows a registration
+	// the ledger's read, taken before the plane's lock, did not.
+	if provedByLaunch(claim, leaseOwner{}, false, "n1", "second", &node{incarnation: "first"}, proofs) {
+		t.Error("a lease launched by the process the plane holds current was moved")
 	}
 }

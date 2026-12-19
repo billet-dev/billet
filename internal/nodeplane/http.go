@@ -1862,15 +1862,27 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 		if placed == node {
 			claim := CustodyClaim{LeaseID: id, RequestID: lease.RequestID}
 
-			// A PROVED CLAIM IS ALSO JUDGED BY THE LEDGER'S HOLDER AND ITS KEPT HASH (#2340), read
-			// here, outside the plane's lock. A read that fails leaves the claim to the plane's own
-			// record alone: could-not-tell proves nothing.
-			if req.ProvedOnly && lease.HolderIncarnation != "" {
-				if hashes, ok := h.store.(custodyHashes); ok {
-					if hash, kept, err := hashes.NodeCustodyHash(r.Context(), node, lease.HolderIncarnation); err == nil && kept {
-						if hh, ok := parseCustodyHash(hash); ok {
-							claim.Holder, claim.HolderHash = lease.HolderIncarnation, hh
-						}
+			// A PROVED CLAIM IS ALSO JUDGED BY THE LEDGER'S LAUNCH (#2340), read here, outside the
+			// plane's lock, in one read with the node's current process. A read that fails is
+			// could-not-tell, answered as such, never a silent "not held".
+			if req.ProvedOnly {
+				if launches, ok := h.store.(leaseLaunches); ok {
+					launch, err := launches.LeaseLaunch(r.Context(), id)
+					switch {
+					case errors.Is(err, alloc.ErrLeaseNotFound):
+						continue
+					case err != nil:
+						// COULD NOT TELL, said as such: a deadline here is the ledger's, not the
+						// caller's, and writeStoreErr would answer it with nothing.
+						writeErr(w, http.StatusServiceUnavailable, "",
+							"the ledger did not answer for lease "+id+"'s launch")
+
+						return
+					}
+
+					claim.Launch = &LedgerLaunch{Incarnation: launch.Incarnation, Current: launch.Current}
+					if hh, ok := parseCustodyHash(launch.CustodyHash); ok {
+						claim.Launch.CustodyHash = hh
 					}
 				}
 			}
@@ -1907,9 +1919,9 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, nodeapi.ClaimCustodyResponse{Version: nodeapi.Version, Held: held})
 }
 
-// custodyHashes is a lease store that keeps each node process's custody hash (#2340).
-type custodyHashes interface {
-	NodeCustodyHash(ctx context.Context, node, incarnation string) (string, bool, error)
+// leaseLaunches is a lease store that keeps each lease's launch (#2340).
+type leaseLaunches interface {
+	LeaseLaunch(ctx context.Context, leaseID string) (alloc.LeaseLaunch, error)
 }
 
 func (h *handler) markFailure(w http.ResponseWriter, r *http.Request) {
@@ -3626,6 +3638,8 @@ func writeStoreErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrSuperseded):
 		writeErr(w, http.StatusConflict, nodeapi.CodeSuperseded, err.Error())
+	case errors.Is(err, ErrHeldElsewhere):
+		writeErr(w, http.StatusConflict, nodeapi.CodeHeldElsewhere, err.Error())
 	case errors.Is(err, ErrNotEntitled), errors.Is(err, ErrRefused):
 		writeErr(w, http.StatusForbidden, nodeapi.CodeRefused, err.Error())
 	case errors.Is(err, ErrTakeCustody):

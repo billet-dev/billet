@@ -1843,10 +1843,19 @@ func (a *Allocator) Bind(ctx context.Context, leaseID string, epoch int64, node 
 			return fmt.Errorf("alloc: read the incarnation of node %s: %w", node, err)
 		}
 
+		// AND THAT PROCESS'S CUSTODY HASH, from the same row in the same transaction, recorded with
+		// it as the lease's launch, once (#2340).
+		hash, err := state.WriteQueries(tx).ReadNodeCustodyHash(ctx, node)
+		if err != nil {
+			return fmt.Errorf("alloc: read the custody hash of node %s: %w", node, err)
+		}
+
 		if err := state.WriteQueries(tx).BindLease(ctx, ledgerdb.BindLeaseParams{
 			Node:              sql.NullString{String: node, Valid: true},
 			ChosenProvider:    registered,
 			HolderIncarnation: holder,
+			LaunchIncarnation: holder,
+			LaunchCustodyHash: hash,
 			ID:                leaseID,
 			Epoch:             epoch,
 		}); err != nil {
@@ -3156,23 +3165,12 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 			return fmt.Errorf("alloc: register node %s: %w", name, err)
 		}
 
-		// ITS CUSTODY HASH, WITH IT (#2340), and the hashes of this node's processes no claim can
-		// still need forgotten in the same transaction: neither its current process nor the holder
-		// of an open lease on it.
-		if incarnation := strings.TrimSpace(reg.Incarnation); incarnation != "" {
-			if hash := strings.TrimSpace(reg.CustodyHash); hash != "" {
-				if err := q.RecordNodeCustodyHash(ctx, ledgerdb.RecordNodeCustodyHashParams{
-					Node: name, Incarnation: incarnation, Hash: hash, RecordedAt: now,
-				}); err != nil {
-					return fmt.Errorf("alloc: record node %s's custody hash: %w", name, err)
-				}
-			}
-
-			if err := q.PruneNodeCustodyHashes(ctx, ledgerdb.PruneNodeCustodyHashesParams{
-				Node: name, Current: incarnation,
-			}); err != nil {
-				return fmt.Errorf("alloc: prune node %s's custody hashes: %w", name, err)
-			}
+		// ITS CUSTODY HASH, WITH ITS INCARNATION (#2340): what a lease bound to this process is
+		// recorded launched with. A process that said none has none, never its predecessor's.
+		if err := q.SetNodeCustodyHash(ctx, ledgerdb.SetNodeCustodyHashParams{
+			Name: name, CustodyHash: strings.TrimSpace(reg.CustodyHash),
+		}); err != nil {
+			return fmt.Errorf("alloc: record node %s's custody hash: %w", name, err)
 		}
 
 		suspends := reg.SuspendsWorkspaces && reg.RunsWorkspaces && reg.WireVersion >= SuspendsWireVersion

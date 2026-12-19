@@ -19,7 +19,7 @@ func TestTheSubjectIndexesDropOnlyOverlongSubjects(t *testing.T) {
 	t.Parallel()
 
 	// THE FIXTURE IS WRITTEN JUST BEFORE THAT MIGRATION, never after: rewindNewest takes
-	// back the newest (172, node_custody_hashes), and this test takes back the rest (171,
+	// back the newest (172, lease_launch), and this test takes back the rest (171,
 	// workspace_reservations_unchecked, 170, workspace_volume_reserved, 169,
 	// workspace_volume_bytes, 168, home_removal_events, 167, home_removal_target, 166, context_blob_attempt, 165,
 	// golden_chrome, 164, keepalive_runs_application, 163,

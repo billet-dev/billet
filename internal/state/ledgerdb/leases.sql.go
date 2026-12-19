@@ -59,14 +59,17 @@ func (q *Queries) BackfillLeaseFailureReason(ctx context.Context, arg BackfillLe
 
 const bindLease = `-- name: BindLease :exec
 UPDATE leases SET node = $1, chosen_provider = $2,
-       holder_incarnation = $3
- WHERE id = $4 AND epoch = $5
+       holder_incarnation = $3,
+       launch_incarnation = $4, launch_custody_hash = $5
+ WHERE id = $6 AND epoch = $7
 `
 
 type BindLeaseParams struct {
 	Node              sql.NullString
 	ChosenProvider    string
 	HolderIncarnation string
+	LaunchIncarnation string
+	LaunchCustodyHash string
 	ID                string
 	Epoch             int64
 }
@@ -80,11 +83,17 @@ type BindLeaseParams struct {
 // the process that is launching this compute. A report compares it with the
 // node's current incarnation to say whether the process that was given the
 // work is still the one the deployment talks to. It decides nothing.
+//
+// launch_incarnation AND launch_custody_hash ARE WRITTEN HERE ALONE (#2340): the process a binding
+// gave the lease to and the custody hash it registered with, which holder_incarnation, rewritten on
+// the way into custody or teardown, cannot say. Bind runs this only for a lease bound to no node.
 func (q *Queries) BindLease(ctx context.Context, arg BindLeaseParams) error {
 	_, err := q.db.ExecContext(ctx, bindLease,
 		arg.Node,
 		arg.ChosenProvider,
 		arg.HolderIncarnation,
+		arg.LaunchIncarnation,
+		arg.LaunchCustodyHash,
 		arg.ID,
 		arg.Epoch,
 	)
@@ -1034,6 +1043,27 @@ func (q *Queries) ReadLeaseJob(ctx context.Context, id string) (ReadLeaseJobRow,
 	row := q.db.QueryRowContext(ctx, readLeaseJob, id)
 	var i ReadLeaseJobRow
 	err := row.Scan(&i.Tier, &i.RunID, &i.RequestID)
+	return i, err
+}
+
+const readLeaseLaunch = `-- name: ReadLeaseLaunch :one
+SELECT l.launch_incarnation, l.launch_custody_hash, COALESCE(n.incarnation, '') AS current_incarnation
+  FROM leases l LEFT JOIN nodes n ON n.name = l.node
+ WHERE l.id = $1
+`
+
+type ReadLeaseLaunchRow struct {
+	LaunchIncarnation  string
+	LaunchCustodyHash  string
+	CurrentIncarnation string
+}
+
+// A lease's write-once launch facts and its node's current process, read together (#2340): what a
+// proved custody claim is judged by once the plane that delivered the lease is gone.
+func (q *Queries) ReadLeaseLaunch(ctx context.Context, id string) (ReadLeaseLaunchRow, error) {
+	row := q.db.QueryRowContext(ctx, readLeaseLaunch, id)
+	var i ReadLeaseLaunchRow
+	err := row.Scan(&i.LaunchIncarnation, &i.LaunchCustodyHash, &i.CurrentIncarnation)
 	return i, err
 }
 

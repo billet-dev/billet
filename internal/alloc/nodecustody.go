@@ -7,35 +7,40 @@ import (
 	"fmt"
 
 	"github.com/billet-dev/billet/internal/state"
-	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
-// NodeCustodyHash is the custody hash a node process registered with (#2340), the hex SHA-256 of
-// its custody secret, and whether the ledger holds one: a process that registered none, or whose
-// hash was pruned once no claim could need it, holds none. A read that fails is an error, never
-// none.
-func (a *Allocator) NodeCustodyHash(ctx context.Context, node, incarnation string) (string, bool, error) {
-	var hash string
+// LeaseLaunch is what the ledger keeps of a lease's launch (#2340): the process it was first bound
+// to and the custody hash that process registered with, both written once, beside the node's
+// current process.
+type LeaseLaunch struct {
+	Incarnation string
+	CustodyHash string
+	Current     string
+}
+
+// LeaseLaunch reads a lease's launch facts and its node's current process in one read. A lease the
+// ledger does not hold is ErrLeaseNotFound, and a read that fails is an error, never none.
+func (a *Allocator) LeaseLaunch(ctx context.Context, leaseID string) (LeaseLaunch, error) {
+	var out LeaseLaunch
 
 	err := a.db.View(ctx, func(q querier) error {
-		h, err := state.ReadQueries(q).NodeCustodyHash(ctx, ledgerdb.NodeCustodyHashParams{
-			Node: node, Incarnation: incarnation,
-		})
+		row, err := state.ReadQueries(q).ReadLeaseLaunch(ctx, leaseID)
 		if err != nil {
 			return err
 		}
 
-		hash = h
+		out = LeaseLaunch{Incarnation: row.LaunchIncarnation, CustodyHash: row.LaunchCustodyHash,
+			Current: row.CurrentIncarnation}
 
 		return nil
 	})
 
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return "", false, nil
+		return LeaseLaunch{}, fmt.Errorf("%w: %s", ErrLeaseNotFound, leaseID)
 	case err != nil:
-		return "", false, fmt.Errorf("alloc: read node %s's custody hash: %w", node, err)
+		return LeaseLaunch{}, fmt.Errorf("alloc: read lease %s's launch: %w", leaseID, err)
 	}
 
-	return hash, true, nil
+	return out, nil
 }

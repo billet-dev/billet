@@ -15,9 +15,11 @@ import (
 // newestMigration is the version rewindNewest takes back off a ledger.
 const newestMigration = 172
 
-// undoNodeCustodyHashes is what migration 172 added, taken back with its record.
-var undoNodeCustodyHashes = []string{
-	`DROP TABLE node_custody_hashes`,
+// undoLeaseLaunch is what migration 172 added, taken back with its record.
+var undoLeaseLaunch = []string{
+	`ALTER TABLE leases DROP COLUMN launch_custody_hash`,
+	`ALTER TABLE leases DROP COLUMN launch_incarnation`,
+	`ALTER TABLE nodes DROP COLUMN custody_hash`,
 	`DELETE FROM schema_migrations WHERE version = 172`,
 }
 
@@ -751,7 +753,7 @@ func rewindNewest(t *testing.T, db *DB) {
 	}
 
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
-		for _, stmt := range undoNodeCustodyHashes {
+		for _, stmt := range undoLeaseLaunch {
 			if _, err := tx.ExecContext(t.Context(), stmt); err != nil {
 				return fmt.Errorf("%s: %w", stmt, err)
 			}

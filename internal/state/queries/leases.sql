@@ -73,8 +73,13 @@ UPDATE leases
 -- the process that is launching this compute. A report compares it with the
 -- node's current incarnation to say whether the process that was given the
 -- work is still the one the deployment talks to. It decides nothing.
+--
+-- launch_incarnation AND launch_custody_hash ARE WRITTEN HERE ALONE (#2340): the process a binding
+-- gave the lease to and the custody hash it registered with, which holder_incarnation, rewritten on
+-- the way into custody or teardown, cannot say. Bind runs this only for a lease bound to no node.
 UPDATE leases SET node = @node, chosen_provider = @chosen_provider,
-       holder_incarnation = @holder_incarnation
+       holder_incarnation = @holder_incarnation,
+       launch_incarnation = @launch_incarnation, launch_custody_hash = @launch_custody_hash
  WHERE id = @id AND epoch = @epoch;
 
 -- name: ResizeLease :exec
@@ -431,3 +436,10 @@ SELECT l.tier, CAST(COUNT(*) AS BIGINT) AS open_leases
 -- Everything one tier holds, live host or not.
 SELECT CAST(COUNT(*) AS BIGINT) FROM leases
  WHERE tier = @tier AND phase NOT IN ('done','failed');
+
+-- name: ReadLeaseLaunch :one
+-- A lease's write-once launch facts and its node's current process, read together (#2340): what a
+-- proved custody claim is judged by once the plane that delivered the lease is gone.
+SELECT l.launch_incarnation, l.launch_custody_hash, COALESCE(n.incarnation, '') AS current_incarnation
+  FROM leases l LEFT JOIN nodes n ON n.name = l.node
+ WHERE l.id = @id;
