@@ -225,8 +225,8 @@ func TestReadyWaitsForRecoveryAndADrainStillAnswers(t *testing.T) {
 }
 
 // WHAT A RECOVERY ESTABLISHED IS KEPT BEFORE ANY WORK IS TAKEN (#1081): a Recovered
-// that fails is a recovery not finished, so the node is not Ready and registers and
-// recovers again until it is kept.
+// that fails is a recovery not finished, so the node is not Ready, and it drains on the
+// registration it has and recovers again until it is kept (#1172).
 func TestARecoveryWhoseRecordCannotBeKeptTakesNoWork(t *testing.T) {
 	t.Parallel()
 

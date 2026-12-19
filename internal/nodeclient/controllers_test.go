@@ -52,6 +52,8 @@ type controller struct {
 	supersede func(path string, n int) bool
 	// respond, when it returns true for a request, has answered it.
 	respond func(w http.ResponseWriter, r *http.Request) bool
+	// cutPolls counts the polls the node hung up on before the plane answered.
+	cutPolls atomic.Int64
 }
 
 func newController(t *testing.T, opts ...nodeplane.Option) *controller {
@@ -113,6 +115,10 @@ func newController(t *testing.T, opts ...nodeplane.Option) *controller {
 		}
 
 		inner.ServeHTTP(w, r)
+
+		if r.URL.Path == "/v1/nodes/n1/poll" && r.Context().Err() != nil {
+			c.cutPolls.Add(1)
+		}
 	}))
 	t.Cleanup(c.srv.Close)
 
@@ -671,11 +677,27 @@ func TestAStopSupersededBeforeItsDrainNeverRegistersAgain(t *testing.T) {
 	// THE ORDINARY LOOP'S RECOVERY FAILS UNTIL THE STOP, whose own recovery is the one
 	// superseded: one superseded before the stop drains from the ordinary loop. The
 	// refusal holds throughout, so no answer falls between the two.
-	var stopped atomic.Bool
+	var (
+		stopped      atomic.Bool
+		pollsAtStop  atomic.Int64
+		supersededAt atomic.Bool
+	)
 
 	a.mu.Lock()
 	a.unavailable = func(path string, _ int) bool { return path == launched }
-	a.supersede = func(path string, _ int) bool { return path == launched && stopped.Load() }
+	a.supersede = func(path string, _ int) bool {
+		if path != launched || !stopped.Load() {
+			return false
+		}
+
+		// THE STOP'S OWN RECOVERY, answered superseded: the recovering serve before the
+		// stop has returned, so every poll counted from here is the stop's (#1172).
+		if !supersededAt.Swap(true) {
+			pollsAtStop.Store(int64(a.sent("/v1/nodes/n1/poll")))
+		}
+
+		return true
+	}
 	a.mu.Unlock()
 
 	c, err := nodeclient.New(nodeclient.Options{Node: "n1", Targets: []nodeclient.Target{
@@ -693,7 +715,6 @@ func TestAStopSupersededBeforeItsDrainNeverRegistersAgain(t *testing.T) {
 
 	waitFor(t, func() bool { return a.sent(launched) >= 2 })
 
-	polls := a.sent("/v1/nodes/n1/poll")
 	cancel()
 	stopped.Store(true)
 
@@ -706,7 +727,11 @@ func TestAStopSupersededBeforeItsDrainNeverRegistersAgain(t *testing.T) {
 		t.Fatal("the drain's worker was still serving 10s into a stop superseded before it")
 	}
 
-	if n := a.sent("/v1/nodes/n1/poll") - polls; n != 0 {
+	if !supersededAt.Load() {
+		t.Fatal("the stop's recovery was never answered superseded")
+	}
+
+	if n := int64(a.sent("/v1/nodes/n1/poll")) - pollsAtStop.Load(); n != 0 {
 		t.Fatalf("a superseded stop polled %d times", n)
 	}
 

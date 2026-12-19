@@ -1116,6 +1116,15 @@ func (r *Runner) destroy(ctx context.Context, requestID int64) error {
 				dispatch.ErrCustody, leaseID)
 		}
 
+		// UNKNOWN BEFORE A RECOVERY SUCCEEDED IS COULD-NOT-TELL (#1172): this process has
+		// not yet adopted what an earlier one left, so a request it has no entry for may
+		// still have compute here. A failure keeps the lease and the plane asks again;
+		// success would release it with no proof the compute is gone.
+		if !r.recovered.Load() {
+			return fmt.Errorf("node: request %d is unknown to this process, which has not yet "+
+				"recovered what this host runs, so whether its compute is gone cannot be told", requestID)
+		}
+
 		// Idempotent: a request nothing was started for is success, because this
 		// runs on redelivered completions, on shutdown, and after a failure.
 		return nil

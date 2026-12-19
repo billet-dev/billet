@@ -221,8 +221,10 @@ type LoopOptions struct {
 	// images is what every registration of this process says of its guest images.
 	images *guestImages
 	// recoverDue, set only by recoverWhileDraining, says a failed recovery is due to be tried
-	// again, which ends serve between polls (#1172).
-	recoverDue func() bool
+	// again, which ends serve between polls (#1172); unansweredPolls is the count of polls in
+	// a row no controller answered, kept across its serves.
+	recoverDue      func() bool
+	unansweredPolls *int
 	// MemoryGuard is what this node's memory guard holds its purchases to (#754), and
 	// ReadMemory what reads its host's memory and the launches it has in progress,
 	// false when it cannot tell; both nil for a node that is not guarded.
@@ -821,6 +823,7 @@ func recoverWhileDraining(
 	startWatcher func(),
 ) (recoveryOutcome, error) {
 	drained := false
+	unanswered := 0
 
 	for {
 		err := compute.Recover(ctx)
@@ -866,7 +869,20 @@ func recoverWhileDraining(
 		// registers again with that list, which the plane refuses where an operator sees why.
 		if errors.Is(err, ErrRefused) {
 			log.Warn("the control plane refused what this host lists; registering again with it",
-				"error", err)
+				"error", err, "retry_in", backoff)
+
+			if !sleep(ctx, backoff) {
+				return 0, ctx.Err()
+			}
+
+			return registerAgain, nil
+		}
+
+		// A RECOVERY NO CONTROLLER ANSWERED, where there is another, is the controller lost:
+		// registering tries each, as a drain's recovery does (recoverBeforeDrain).
+		if c.Controllers() > 1 && errors.Is(err, errNoAnswer) {
+			log.Warn("the control plane did not answer this node's recovery; registering again, with "+
+				"whichever controller serves", "error", err)
 
 			return registerAgain, nil
 		}
@@ -881,6 +897,7 @@ func recoverWhileDraining(
 		due := time.Now().Add(backoff)
 		serving := opts
 		serving.recoverDue = func() bool { return !time.Now().Before(due) }
+		serving.unansweredPolls = &unanswered
 
 		err = serve(ctx, c, compute, log, serving, true)
 		if ctx.Err() != nil {
@@ -1993,8 +2010,14 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	// Before launches overlapped all three ran on this goroutine.
 	var custody sync.Mutex
 
-	// unanswered counts the polls in a row the controller gave no answer to.
-	unanswered := 0
+	// unanswered counts the polls in a row the controller gave no answer to: this serve's, or,
+	// while a failed recovery drains, every serve's of its registration (#1172), since each
+	// ends after one or two polls and a count that started over would never find the
+	// controller lost.
+	unanswered := new(int)
+	if opts.unansweredPolls != nil {
+		unanswered = opts.unansweredPolls
+	}
 
 	// gained says a sweep found this node can do more with workspaces than it registered,
 	// and imagesGained that it holds guest images it has not said, or has said nothing of
@@ -2243,16 +2266,16 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			// ledger blinked says it is there.
 			switch {
 			case c.Controllers() > 1 && errors.Is(err, errNoAnswer):
-				unanswered++
+				*unanswered++
 
-				if unanswered >= lostAfter {
+				if *unanswered >= lostAfter {
 					log.Warn("lost the control plane; registering again, with whichever controller serves",
 						"control_plane", c.Endpoint().String(), "error", err)
 
 					return fmt.Errorf("%w: %w", errControlPlaneLost, err)
 				}
 			default:
-				unanswered = 0
+				*unanswered = 0
 			}
 
 			// A POLL THAT FAILS IS ORDINARY. The control plane may be restarting or
@@ -2266,7 +2289,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			continue
 		}
 
-		unanswered = 0
+		*unanswered = 0
 
 		if !ok {
 			// A LONG POLL IS ALSO THE CUSTODY CLOCK. Whole-host orphan inventory is

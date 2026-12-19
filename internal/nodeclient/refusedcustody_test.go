@@ -178,7 +178,9 @@ func startRefused(t *testing.T, a *refusing, stopAtRefusal bool, bases ...string
 	run := runRefusable(t, c, newFollowingCompute(c))
 	run.watch = w
 
-	waitFor(t, func() bool { return a.sent(launchedRoute) >= 1 })
+	// SAMPLED ONCE IT DRAINS on its first registration, so a recovery has failed and been
+	// answered by then.
+	waitFor(t, func() bool { return a.sent(pollRoute) >= 1 })
 
 	if run.ready() {
 		t.Fatal("a process whose recovery failed opened its caches, so the drain's opening cannot be seen")
