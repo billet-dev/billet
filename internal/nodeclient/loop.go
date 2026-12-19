@@ -987,19 +987,21 @@ func drainRefused(ctx context.Context, c *Client, compute Compute, log *slog.Log
 		}()
 	}
 
-	go func() {
-		select {
-		case <-ctx.Done():
-			log.Warn("stopping, but not handing over: the next process cannot see what runs here, so this " +
-				"refused one keeps it renewed until it finishes; send a second signal to stop waiting")
-		case <-drainCtx.Done():
-		}
-	}()
-
 	var (
 		serving sync.WaitGroup
 		custody atomic.Bool
 	)
+
+	serving.Go(func() {
+		select {
+		case <-ctx.Done():
+			if drainCtx.Err() == nil {
+				log.Warn("stopping, but not handing over: the next process cannot see what runs here, so " +
+					"this refused one keeps it renewed until it finishes; send a second signal to stop waiting")
+			}
+		case <-drainCtx.Done():
+		}
+	})
 
 	serving.Go(func() {
 		for drainCtx.Err() == nil {
@@ -1457,10 +1459,11 @@ const withdrawAttempts = 3
 // withdraw tells the control plane this node will not poll again.
 //
 // ONLY ONCE THE NODE HOLDS NOTHING IT IS STILL SERVING, which is why it is
-// called from stopGracefully alone and after its wait. A node that says it is
-// leaving while a launch is in flight would have its queued commands answered
-// "nothing started" by the plane while its own report was about to say
-// otherwise.
+// called only after a drain's wait and its serving worker are over: stopGracefully's
+// and a refused process's (drainRefused). A node that says it is leaving while a
+// launch is in flight would have its queued commands answered "nothing started" by
+// the plane while its own report was about to say otherwise. Compute it started
+// may still run, as after a second signal; a withdrawal touches no lease.
 //
 // BEST EFFORT, AND SAID SO. What a withdrawal buys is placement moving to the
 // other hosts at once rather than after the silence window; what it can never

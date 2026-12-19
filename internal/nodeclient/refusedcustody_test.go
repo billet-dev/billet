@@ -29,7 +29,8 @@ const (
 
 // refusing is a controller whose registrations are refused for good once armed, counted, and
 // whose custody claims are answered and kept. It holds a withdrawal's answer until a poll
-// arrives or two seconds pass, so a poll sent once the withdrawal began is waited for.
+// arrives or half a second passes, many of the loop's poll windows and backoffs, so a poll sent
+// once the withdrawal began is waited for.
 type refusing struct {
 	*controller
 
@@ -72,7 +73,7 @@ func refusingController(t *testing.T) *refusing {
 
 			select {
 			case <-r.polled:
-			case <-time.After(2 * time.Second):
+			case <-time.After(500 * time.Millisecond):
 			}
 		}
 
@@ -83,14 +84,15 @@ func refusingController(t *testing.T) *refusing {
 	return r
 }
 
-// watch is a node's transport that says what the node sent: a poll sent once a withdrawal
-// began, whether a refused registration carried guest disks, and, once armed, a stop as soon as
-// a refusal is read.
+// watch is a node's transport, on a transport of its own, that says what the node sent: a poll
+// sent once a withdrawal began, whether a refused registration carried guest disks, and, once
+// armed, a stop as soon as a refusal is read.
 type watch struct {
-	withdrawing atomic.Bool
-	pollsAfter  atomic.Int64
-	refusedWith atomic.Value // bool: the last refused registration carried guest disks
-	onRefusal   atomic.Pointer[func()]
+	next         http.Transport
+	withdrawing  atomic.Bool
+	pollsAfter   atomic.Int64
+	refusedDisks atomic.Bool
+	onRefusal    atomic.Pointer[func()]
 }
 
 func (w *watch) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -115,9 +117,11 @@ func (w *watch) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 
-	res, err := http.DefaultTransport.RoundTrip(req)
+	res, err := w.next.RoundTrip(req)
 	if err == nil && req.URL.Path == registerRoute && res.StatusCode == http.StatusForbidden {
-		w.refusedWith.Store(carriedDisks)
+		if carriedDisks {
+			w.refusedDisks.Store(true)
+		}
 
 		if stop := w.onRefusal.Load(); stop != nil {
 			(*stop)()
@@ -141,6 +145,8 @@ func (w *watch) client(t *testing.T, bases ...string) *nodeclient.Client {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+
+	t.Cleanup(w.next.CloseIdleConnections)
 
 	return c
 }
@@ -296,11 +302,19 @@ func TestARefusalReadWithAStopStillDrainsAsRefused(t *testing.T) {
 	if n := run.compute.supersededCount(); n != 0 {
 		t.Errorf("a refused process stopped as it was refused handed its work to custody %d times", n)
 	}
+
+	if n := a.sent(withdrawRoute); n != 1 {
+		t.Errorf("a refused process stopped as it was refused withdrew %d times, want once", n)
+	}
+
+	if n := run.watch.pollsAfter.Load(); n != 0 {
+		t.Errorf("a refused process stopped as it was refused polled %d times once its withdrawal began", n)
+	}
 }
 
-// A REFUSAL IS STILL REGISTER'S ANSWER WHEN A STOP CUT SHORT THE RETRY IT LED TO (#1168): a
-// registration that carried its guest disks is asked again without them, and a stop read with
-// the refusal fails that retry.
+// A STOP DOES NOT CUT SHORT THE RETRY A REFUSAL LED TO (#1168): a registration that carried its
+// guest disks is asked again without them, whatever a stop read with the refusal says, and the
+// plane's verdict on that retry is the answer.
 func TestARefusalIsStillTheAnswerWhenAStopCutsItsRetryShort(t *testing.T) {
 	a := refusingController(t)
 	w := &watch{}
@@ -319,12 +333,16 @@ func TestARefusalIsStillTheAnswerWhenAStopCutsItsRetryShort(t *testing.T) {
 
 	err := c.Register(ctx, disksRegistration())
 
-	if carried, _ := w.refusedWith.Load().(bool); !carried {
+	if !w.refusedDisks.Load() {
 		t.Fatal("the refused registration carried no guest disks, so nothing was retried")
 	}
 
 	if !errors.Is(err, nodeclient.ErrRefused) {
-		t.Fatalf("a refusal whose retry a stop cut short answered %v, want the refusal", err)
+		t.Fatalf("a refusal whose retry came after a stop answered %v, want the plane's refusal", err)
+	}
+
+	if n := a.refused.Load(); n < 2 {
+		t.Fatalf("the plane refused %d registrations, want the retry asked as well", n)
 	}
 }
 
