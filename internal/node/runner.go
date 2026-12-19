@@ -2465,6 +2465,12 @@ func (r *Runner) adoptQuarantined(ctx context.Context, leaseID string, inst *pro
 
 	a, err := r.takeQuarantinedCustody(ctx, lease, inst)
 
+	// ANOTHER PROCESS OF THIS NODE HOLDS IT ON A PROVED CLAIM (#2340): not this process's to adopt,
+	// and nothing to fail on every sweep; the instance stays, its capacity charged.
+	if errors.Is(err, dispatch.ErrHeldElsewhere) {
+		return nil
+	}
+
 	return errors.Join(err, r.completeAdoption(ctx, a, lease, inst))
 }
 

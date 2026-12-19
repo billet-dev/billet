@@ -696,19 +696,14 @@ func (h *handler) guardLease(next http.HandlerFunc, admitEnded bool) http.Handle
 
 		byOwner, err := h.plane.AuthorizeLease(node, incarnation, lease)
 
-		// HELD ELSEWHERE FENCES ONLY WHAT WOULD RENEW OR CHANGE THE LEASE, and only while its claimant
-		// holds it (#2340). The current process may still read it, as its recovery reads every lease
-		// its host runs, admitted as membership is, through the ledger's placement below. And a lease
-		// quarantined and lapsed, which nobody renewed by its expiry, so its claimant stopped, is the
-		// current process's to take back, once, under the plane's lock; its claimant is then told it is
-		// held elsewhere. A read that fails keeps the refusal.
-		if errors.Is(err, ErrHeldElsewhere) && !h.leaseIsOver(r, lease) {
-			switch {
-			case r.Method == http.MethodGet && h.plane.CheckIncarnation(node, incarnation) == nil:
-				byOwner, err = false, nil
-			case h.quarantineLapsed(r, lease) && h.plane.TakeReaped(node, incarnation, lease):
-				byOwner, err = true, nil
-			}
+		// HELD ELSEWHERE FENCES ONLY WHAT WOULD RENEW OR CHANGE THE LEASE (#2340). The current process
+		// may still read it, as its recovery reads every lease its host runs, admitted as membership
+		// is, through the ledger's placement below. Nothing hands it back to the current process while
+		// this plane holds the claim: no time proves its claimant stopped, so a claimant that stops
+		// leaves the lease charged for an operator, who `billet leases` and `billet check` tell.
+		if errors.Is(err, ErrHeldElsewhere) && !h.leaseIsOver(r, lease) &&
+			r.Method == http.MethodGet {
+			byOwner, err = false, nil
 		}
 
 		if err != nil {
@@ -792,21 +787,6 @@ func (h *handler) leaseIsOver(r *http.Request, leaseID string) bool {
 	_, err := h.store.Lease(r.Context(), leaseID)
 
 	return errors.Is(err, alloc.ErrLeaseNotFound)
-}
-
-// quarantineLapsed reports whether the ledger holds a lease quarantined and unrenewed past its
-// expiry; a store that could not answer, or keeps no such record, says no.
-func (h *handler) quarantineLapsed(r *http.Request, leaseID string) bool {
-	lapses, ok := h.store.(interface {
-		QuarantineLapsed(ctx context.Context, leaseID string) (bool, error)
-	})
-	if !ok {
-		return false
-	}
-
-	lapsed, err := lapses.QuarantineLapsed(r.Context(), leaseID)
-
-	return err == nil && lapsed
 }
 
 // endedOnThisNode reports whether an ended lease's job was attributed to this
@@ -1945,6 +1925,21 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 		if _, err := h.store.Lease(lookup, id); errors.Is(err, alloc.ErrLeaseNotFound) {
 			h.plane.ForgetLease(node, id)
 			held = slices.DeleteFunc(held, func(heldID string) bool { return heldID == id })
+
+			continue
+		}
+
+		// A PROVED MOVE IS RECORDED ON THE LEASE (#2340), naming its claimant, which alone may renew it
+		// now: what an operator is told a lease its claimant stopped renewing by. It decides nothing,
+		// so a write that fails is said and the claim stands.
+		if req.ProvedOnly {
+			if holders, ok := h.store.(provedHolders); ok {
+				if err := holders.RecordProvedHolder(lookup, id, incarnation); err != nil {
+					h.log.Warn("could not record the process a proved custody claim moved a lease to; "+
+						"billet leases will not name it if it stops renewing", "node", node, "lease", id,
+						"incarnation", incarnation, "error", err)
+				}
+			}
 		}
 	}
 
@@ -1955,6 +1950,17 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 type leaseLaunches interface {
 	LeaseLaunch(ctx context.Context, leaseID string) (alloc.LeaseLaunch, error)
 }
+
+// provedHolders is a lease store that records the process a proved claim moved a lease to (#2340).
+type provedHolders interface {
+	RecordProvedHolder(ctx context.Context, leaseID, holder string) error
+}
+
+// THE PRODUCTION STORE KEEPS BOTH, or a proved claim judges nothing by the ledger and names nobody.
+var (
+	_ leaseLaunches = (*alloc.Allocator)(nil)
+	_ provedHolders = (*alloc.Allocator)(nil)
+)
 
 func (h *handler) markFailure(w http.ResponseWriter, r *http.Request) {
 	var req nodeapi.MarkFailureRequest

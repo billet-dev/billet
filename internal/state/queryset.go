@@ -183,7 +183,7 @@ type ReadOps interface {
 	PoolHostReleased(ctx context.Context, name string) (bool, error)
 	ReadNodeCustodyHash(ctx context.Context, name string) (string, error)
 	ReadLeaseLaunch(ctx context.Context, id string) (ledgerdb.ReadLeaseLaunchRow, error)
-	LeaseQuarantineLapsed(ctx context.Context, arg ledgerdb.LeaseQuarantineLapsedParams) (int64, error)
+	ListFencedUnrenewed(ctx context.Context, cutoff string) ([]ledgerdb.ListFencedUnrenewedRow, error)
 	CountNodeHoldings(ctx context.Context, node string) (ledgerdb.CountNodeHoldingsRow, error)
 	ReadNodeCordon(ctx context.Context, name string) (ledgerdb.ReadNodeCordonRow, error)
 	ListCordonClearanceTargets(ctx context.Context) ([]ledgerdb.ListCordonClearanceTargetsRow, error)
@@ -840,6 +840,7 @@ type WriteOps interface {
 	UpsertNodeCacheStore(ctx context.Context, arg ledgerdb.UpsertNodeCacheStoreParams) (int64, error)
 	UpsertNodeRegistration(ctx context.Context, arg ledgerdb.UpsertNodeRegistrationParams) (int64, error)
 	SetNodeCustodyHash(ctx context.Context, arg ledgerdb.SetNodeCustodyHashParams) error
+	RecordLeaseProvedHolder(ctx context.Context, arg ledgerdb.RecordLeaseProvedHolderParams) error
 	UpsertPendingCompletion(ctx context.Context, arg ledgerdb.UpsertPendingCompletionParams) error
 	UpsertScaleSet(ctx context.Context, arg ledgerdb.UpsertScaleSetParams) error
 	WithdrawNode(ctx context.Context, arg ledgerdb.WithdrawNodeParams) (int64, error)

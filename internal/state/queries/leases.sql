@@ -437,12 +437,20 @@ SELECT l.tier, CAST(COUNT(*) AS BIGINT) AS open_leases
 SELECT CAST(COUNT(*) AS BIGINT) FROM leases
  WHERE tier = @tier AND phase NOT IN ('done','failed');
 
--- name: LeaseQuarantineLapsed :one
--- Whether a lease is quarantined and nobody renewed it by its expiry (#2340): the reaper's own rule
--- for a holder that stopped heartbeating, which it does not apply to quarantine again, read where a
--- proved claim's fence lets its node's current process take a lapsed lease back.
-SELECT CAST(COUNT(*) AS BIGINT) FROM leases
- WHERE id = @id AND phase = 'quarantine' AND expires_at <= @cutoff;
+-- name: RecordLeaseProvedHolder :exec
+-- The process a proved custody claim moved an open lease to, and when (#2340): what `billet leases`
+-- and `billet check` name a lease fenced to a claimant by. It decides nothing.
+UPDATE leases SET proved_holder = @proved_holder, proved_at = @proved_at
+ WHERE id = @id AND phase NOT IN ('done','failed');
+
+-- name: ListFencedUnrenewed :many
+-- Open leases a proved custody claim moved and nobody renewed by their expiry (#2340): the plane
+-- hands none back to another process on time alone, so each waits for an operator. Read through
+-- the reaper's index on an open lease's expiry.
+SELECT id, tier, COALESCE(node, '') AS node, phase, proved_holder, proved_at, heartbeat_at
+  FROM leases
+ WHERE phase NOT IN ('done','failed') AND expires_at <= @cutoff AND proved_holder <> ''
+ ORDER BY expires_at;
 
 -- name: ReadLeaseLaunch :one
 -- A lease's write-once launch facts and its node's current process, read together (#2340): what a

@@ -184,6 +184,10 @@ func cmdStatus(ctx context.Context, env cli.Env, args []string) error {
 	// slot an operator finds taken with nothing below saying why.
 	fleetops.PrintReplacedHolders(ctx, env, a)
 
+	// AND ONE A PROVED CUSTODY CLAIM FENCED TO A PROCESS THAT STOPPED RENEWING IT (#2340), which
+	// nothing hands back on time alone.
+	fleetops.PrintFencedUnrenewed(ctx, env, a)
+
 	if len(held) == 0 {
 		fmt.Fprintln(env.Stdout, "held      none")
 

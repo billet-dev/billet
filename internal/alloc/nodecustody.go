@@ -19,24 +19,54 @@ type LeaseLaunch struct {
 	Current     string
 }
 
-// QuarantineLapsed reports whether a lease is quarantined and nobody renewed it by its expiry, on
-// this allocator's clock, as the reaper judges a holder that stopped heartbeating (#2340).
-func (a *Allocator) QuarantineLapsed(ctx context.Context, leaseID string) (bool, error) {
-	var n int64
+// RecordProvedHolder records the process a proved custody claim moved an open lease to, now
+// (#2340). It decides nothing; it is what an operator is told a fenced lease by.
+func (a *Allocator) RecordProvedHolder(ctx context.Context, leaseID, holder string) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if err := state.WriteQueries(tx).RecordLeaseProvedHolder(ctx, ledgerdb.RecordLeaseProvedHolderParams{
+			ProvedHolder: holder, ProvedAt: ts(a.now().UTC()), ID: leaseID,
+		}); err != nil {
+			return fmt.Errorf("alloc: record lease %s's proved holder: %w", leaseID, err)
+		}
+
+		return nil
+	})
+}
+
+// FencedLease is an open lease a proved custody claim moved that nobody renewed by its expiry
+// (#2340): charged, its compute unconfirmed, waiting for an operator.
+type FencedLease struct {
+	ID, Tier, Node, Phase string
+	// Holder is the process the claim moved it to, and ProvedAt when.
+	Holder, ProvedAt string
+	// LastRenewed is when anything last renewed it.
+	LastRenewed string
+}
+
+// FencedUnrenewed lists the open leases a proved custody claim moved that nobody renewed by their
+// expiry, on this allocator's clock.
+func (a *Allocator) FencedUnrenewed(ctx context.Context) ([]FencedLease, error) {
+	var out []FencedLease
 
 	err := a.db.View(ctx, func(q querier) error {
-		var err error
-		n, err = state.ReadQueries(q).LeaseQuarantineLapsed(ctx, ledgerdb.LeaseQuarantineLapsedParams{
-			ID: leaseID, Cutoff: ts(a.now().UTC()),
-		})
+		rows, err := state.ReadQueries(q).ListFencedUnrenewed(ctx, ts(a.now().UTC()))
+		if err != nil {
+			return err
+		}
 
-		return err
+		out = make([]FencedLease, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, FencedLease{ID: r.ID, Tier: r.Tier, Node: r.Node, Phase: r.Phase,
+				Holder: r.ProvedHolder, ProvedAt: r.ProvedAt, LastRenewed: r.HeartbeatAt})
+		}
+
+		return nil
 	})
 	if err != nil {
-		return false, fmt.Errorf("alloc: read whether lease %s lapsed in quarantine: %w", leaseID, err)
+		return nil, fmt.Errorf("alloc: list leases fenced to a claimant and unrenewed: %w", err)
 	}
 
-	return n > 0, nil
+	return out, nil
 }
 
 // LeaseLaunch reads a lease's launch facts and its node's current process in one read. A lease the

@@ -488,26 +488,6 @@ func (q *Queries) InsertLease(ctx context.Context, arg InsertLeaseParams) error 
 	return err
 }
 
-const leaseQuarantineLapsed = `-- name: LeaseQuarantineLapsed :one
-SELECT CAST(COUNT(*) AS BIGINT) FROM leases
- WHERE id = $1 AND phase = 'quarantine' AND expires_at <= $2
-`
-
-type LeaseQuarantineLapsedParams struct {
-	ID     string
-	Cutoff string
-}
-
-// Whether a lease is quarantined and nobody renewed it by its expiry (#2340): the reaper's own rule
-// for a holder that stopped heartbeating, which it does not apply to quarantine again, read where a
-// proved claim's fence lets its node's current process take a lapsed lease back.
-func (q *Queries) LeaseQuarantineLapsed(ctx context.Context, arg LeaseQuarantineLapsedParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, leaseQuarantineLapsed, arg.ID, arg.Cutoff)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const listExpiredLeases = `-- name: ListExpiredLeases :many
 SELECT id, tier, node, target_node, macos_slot, chosen_provider, phase, vcpu, memory,
        requested_vcpu, requested_memory, instance_type, site, price_micros_per_hour,
@@ -610,6 +590,57 @@ func (q *Queries) ListExpiredLeases(ctx context.Context, arg ListExpiredLeasesPa
 			&i.Epoch,
 			&i.RunID,
 			&i.RequestID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFencedUnrenewed = `-- name: ListFencedUnrenewed :many
+SELECT id, tier, COALESCE(node, '') AS node, phase, proved_holder, proved_at, heartbeat_at
+  FROM leases
+ WHERE phase NOT IN ('done','failed') AND expires_at <= $1 AND proved_holder <> ''
+ ORDER BY expires_at
+`
+
+type ListFencedUnrenewedRow struct {
+	ID           string
+	Tier         string
+	Node         string
+	Phase        string
+	ProvedHolder string
+	ProvedAt     string
+	HeartbeatAt  string
+}
+
+// Open leases a proved custody claim moved and nobody renewed by their expiry (#2340): the plane
+// hands none back to another process on time alone, so each waits for an operator. Read through
+// the reaper's index on an open lease's expiry.
+func (q *Queries) ListFencedUnrenewed(ctx context.Context, cutoff string) ([]ListFencedUnrenewedRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFencedUnrenewed, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFencedUnrenewedRow
+	for rows.Next() {
+		var i ListFencedUnrenewedRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Tier,
+			&i.Node,
+			&i.Phase,
+			&i.ProvedHolder,
+			&i.ProvedAt,
+			&i.HeartbeatAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1142,6 +1173,24 @@ type RecordLeaseGitHubTargetParams struct {
 // no row.
 func (q *Queries) RecordLeaseGitHubTarget(ctx context.Context, arg RecordLeaseGitHubTargetParams) error {
 	_, err := q.db.ExecContext(ctx, recordLeaseGitHubTarget, arg.GithubTarget, arg.ID, arg.Epoch)
+	return err
+}
+
+const recordLeaseProvedHolder = `-- name: RecordLeaseProvedHolder :exec
+UPDATE leases SET proved_holder = $1, proved_at = $2
+ WHERE id = $3 AND phase NOT IN ('done','failed')
+`
+
+type RecordLeaseProvedHolderParams struct {
+	ProvedHolder string
+	ProvedAt     string
+	ID           string
+}
+
+// The process a proved custody claim moved an open lease to, and when (#2340): what `billet leases`
+// and `billet check` name a lease fenced to a claimant by. It decides nothing.
+func (q *Queries) RecordLeaseProvedHolder(ctx context.Context, arg RecordLeaseProvedHolderParams) error {
+	_, err := q.db.ExecContext(ctx, recordLeaseProvedHolder, arg.ProvedHolder, arg.ProvedAt, arg.ID)
 	return err
 }
 

@@ -17,6 +17,8 @@ const newestMigration = 173
 
 // undoLeaseLaunch is what migration 173 added, taken back with its record.
 var undoLeaseLaunch = []string{
+	`ALTER TABLE leases DROP COLUMN proved_at`,
+	`ALTER TABLE leases DROP COLUMN proved_holder`,
 	`ALTER TABLE leases DROP COLUMN launch_custody_hash`,
 	`ALTER TABLE leases DROP COLUMN launch_incarnation`,
 	`ALTER TABLE nodes DROP COLUMN custody_hash`,

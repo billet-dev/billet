@@ -356,46 +356,44 @@ func TestAPredecessorsLeaseIsProvableAcrossAControllerRestart(t *testing.T) {
 			"%d %q, want %d %q", status, code, http.StatusConflict, nodeapi.CodeHeldElsewhere)
 	}
 
-	// AND ONCE IT LAPSES, nobody having renewed it by its expiry since its claimant stopped, the current
-	// process takes it back as an adoption, and the claimant is then told it is held elsewhere: exactly
-	// one renews it.
+	// AND NO TIME HANDS IT BACK: once its claimant stops renewing it, the current process is still
+	// refused, and the lease is listed for an operator, naming its claimant, until something renews it.
+	if fenced, err := a.FencedUnrenewed(t.Context()); err != nil || len(fenced) != 0 {
+		t.Fatalf("while its claimant renews it, the leases fenced and unrenewed are %+v (%v), want none", fenced, err)
+	}
+
 	clock.nanos.Add(int64(2 * leaseTTL))
 
-	if status, code := renew(t, a, after, "current", predecessors); status != http.StatusNoContent {
-		t.Fatalf("the current process's renewal of the lease reaped since the claim answered %d %q, want it "+
-			"admitted", status, code)
-	}
-
-	if status, code := renew(t, a, after, "second", predecessors); status != http.StatusConflict ||
+	if status, code := renew(t, a, after, "current", predecessors); status != http.StatusConflict ||
 		code != nodeapi.CodeHeldElsewhere {
-		t.Fatalf("the claimant's renewal after the current process took the reaped lease back answered %d %q, "+
-			"want %d %q", status, code, http.StatusConflict, nodeapi.CodeHeldElsewhere)
+		t.Fatalf("the current process's renewal once its claimant stopped answered %d %q, want %d %q", status,
+			code, http.StatusConflict, nodeapi.CodeHeldElsewhere)
 	}
 
-	if status, code := renew(t, a, after, "current", predecessors); status != http.StatusNoContent {
-		t.Fatalf("the current process's next renewal answered %d %q, want it admitted", status, code)
+	fenced, err := a.FencedUnrenewed(t.Context())
+	if err != nil || len(fenced) != 1 || fenced[0].ID != predecessors || fenced[0].Holder != "second" ||
+		fenced[0].Node != "n1" || fenced[0].ProvedAt == "" {
+		t.Fatalf("once its claimant stopped, the leases fenced and unrenewed are %+v (%v), want the lease, "+
+			"naming its claimant", fenced, err)
 	}
 
-	if owner, ok := ownerOf(plane, predecessors); !ok || owner.incarnation != "current" || owner.requestID != 0 ||
-		owner.proved {
-		t.Fatalf("after the take the lease is held by %+v (%v), want the current process's adoption, with no "+
-			"request a destroy's empty answer would confirm", owner, ok)
+	if owner, ok := ownerOf(plane, predecessors); !ok || owner.incarnation != "second" || !owner.proved {
+		t.Fatalf("once its claimant stopped, the lease is held by %+v (%v), want the claimant's proved record still",
+			owner, ok)
 	}
 
-	// THE CLAIMANT TAKES NOTHING BACK, by its proof or by reading it.
-	if held := claimProved(t, after, "second", []string{predecessors}, first); len(held) != 0 {
-		t.Fatalf("the reaped claimant's proved claim took the lease back: %v", held)
+	if status, code := renew(t, a, after, "second", predecessors); status != http.StatusNoContent {
+		t.Fatalf("the claimant's renewal after a pause answered %d %q, want it admitted", status, code)
 	}
 
-	if status, _ := wireGet(t, after, "/v1/nodes/n1/leases/"+predecessors, "second"); status == http.StatusOK {
-		t.Fatal("the reaped claimant's read of the lease was admitted, want it refused")
+	if fenced, err := a.FencedUnrenewed(t.Context()); err != nil || len(fenced) != 0 {
+		t.Fatalf("once renewed again, the leases fenced and unrenewed are %+v (%v), want none", fenced, err)
 	}
 }
 
-// A LEASE QUARANTINED BEFORE ITS PROVED CLAIM STAYS THE CLAIMANT'S WHILE IT RENEWS IT (#2340): the
-// controller was down longer than a lease's TTL, so the reaper quarantined it before the claim. Once
-// the claimant renews it, as its recovery's adoption does, the quarantine is no way out for the
-// current process; only a lapse since is.
+// A LEASE QUARANTINED BEFORE ITS PROVED CLAIM STAYS THE CLAIMANT'S (#2340): the controller was down
+// longer than a lease's TTL, so the reaper quarantined it before the claim. The quarantine is no way
+// out for the current process.
 func TestALeaseQuarantinedBeforeItsProvedClaimStaysTheClaimants(t *testing.T) {
 	t.Parallel()
 

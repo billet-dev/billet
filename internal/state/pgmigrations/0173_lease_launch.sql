@@ -13,6 +13,11 @@
 -- process is current then, so it does not say whose compute it is, and these do. Only a hash is
 -- kept, never the secret, which never leaves its host.
 --
+-- leases.proved_holder and proved_at are the process a proved claim moved the lease to and when:
+-- that process alone may renew it while the plane holds the claim, and no time hands it back, so a
+-- claimant that stops leaves the lease charged for an operator. They are what `billet leases` and
+-- `billet check` name such a lease by; they decide nothing.
+--
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
 -- Reformat one tab and every ledger that applied this migration refuses to open.
 
@@ -26,4 +31,12 @@ ALTER TABLE leases ADD COLUMN launch_incarnation text NOT NULL DEFAULT '';
 
 -- +billet:statement
 ALTER TABLE leases ADD COLUMN launch_custody_hash text NOT NULL DEFAULT '';
+-- +billet:end
+
+-- +billet:statement
+ALTER TABLE leases ADD COLUMN proved_holder text NOT NULL DEFAULT '';
+-- +billet:end
+
+-- +billet:statement
+ALTER TABLE leases ADD COLUMN proved_at text NOT NULL DEFAULT '';
 -- +billet:end

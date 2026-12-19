@@ -594,9 +594,6 @@ type leaseOwner struct {
 	// current one included, which may hold it by an adoption (AuthorizeLease), so exactly one renews
 	// it. A plain claim (#685) is the claimant's word alone and locks nobody out.
 	proved bool
-	// reapedFrom is the claimant a reap took the lease back from (TakeReaped), which is told the
-	// lease is held elsewhere and lets its hold go, so exactly one process renews it.
-	reapedFrom string
 }
 
 // Option configures a Plane.
@@ -2902,12 +2899,6 @@ func (p *Plane) claimCustody(
 		id := claim.LeaseID
 		owner, taken := p.owners[id]
 
-		// A CLAIMANT A REAP TOOK THE LEASE FROM TAKES NOTHING BACK (#2340), by its word or its proof:
-		// it stopped renewing, and the current process holds it now.
-		if taken && owner.node == node && owner.reapedFrom != "" && owner.reapedFrom == incarnation {
-			continue
-		}
-
 		// THE LEDGER'S LAUNCH DECIDES A LEASE THIS PLANE HOLDS BY ADOPTION ALONE, OR NOT AT ALL (#2340):
 		// a restart or a failover forgot who was given it, and the first process to register since
 		// adopted it as a guess. Its launch, written once, says whose compute it is: it moves on a proof
@@ -2988,32 +2979,6 @@ func provedByLaunch(
 	return provesCustody(proofs, l.CustodyHash)
 }
 
-// TakeReaped moves a lease a proved claim holds to the node's current process, where the caller read
-// from the ledger that it is quarantined and lapsed, nobody having renewed it by its expiry: its
-// claimant stopped (#2340). The claimant is then told the lease is held elsewhere. It reports whether
-// it moved it; anything else moves nothing.
-func (p *Plane) TakeReaped(node, incarnation, leaseID string) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	owner, owned := p.owners[leaseID]
-	n, registered := p.nodes[node]
-
-	if !owned || !owner.proved || owner.node != node ||
-		!registered || n.incarnation == "" || n.incarnation != incarnation || owner.incarnation == incarnation {
-		return false
-	}
-
-	// AN ADOPTION, WITH NO REQUEST: the current process holds nothing of it yet, so a destroy it
-	// answers "nothing here" is no confirmation that the compute is gone, as for any adoption.
-	p.owners[leaseID] = leaseOwner{
-		node: node, incarnation: incarnation, seq: owner.seq,
-		custodyHash: p.custodyHashes[[2]string{node, incarnation}], reapedFrom: owner.incarnation,
-	}
-
-	return true
-}
-
 // MayMutateLease reports whether this process may change a lease's fate.
 //
 // THE CURRENT PROCESS, OR THE ONE THAT WAS GIVEN THE LAUNCH. Anything else is a
@@ -3050,12 +3015,6 @@ func (p *Plane) AuthorizeLease(node, incarnation, leaseID string) (bool, error) 
 	owner, owned := p.owners[leaseID]
 	if owned && owner.node == node && owner.incarnation == incarnation {
 		return true, nil
-	}
-
-	// A CLAIMANT A REAP TOOK THE LEASE BACK FROM LETS IT GO (#2340), so exactly one process renews it.
-	if owned && owner.node == node && owner.reapedFrom != "" && owner.reapedFrom == incarnation {
-		return false, fmt.Errorf("%w: lease %s was reaped since process %s's proved claim and is held by "+
-			"process %s of node %q", ErrHeldElsewhere, leaseID, incarnation, owner.incarnation, node)
 	}
 
 	// A LEASE A PROVED CLAIM MOVED IS ITS CLAIMANT'S ALONE (#2340): the node's current process,
