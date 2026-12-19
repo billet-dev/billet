@@ -49,6 +49,8 @@ func TestACustodyFileIsReplacedOnlyOnProofItIsUnusable(t *testing.T) {
 		replaced bool
 	}{
 		{name: "a symlink", replaced: true, plant: func(t *testing.T, path string) {
+			t.Helper()
+
 			target := filepath.Join(t.TempDir(), "target")
 			if err := os.WriteFile(target, []byte("the target"), 0o600); err != nil {
 				t.Fatal(err)
@@ -65,21 +67,29 @@ func TestACustodyFileIsReplacedOnlyOnProofItIsUnusable(t *testing.T) {
 			})
 		}},
 		{name: "a FIFO", replaced: true, plant: func(t *testing.T, path string) {
+			t.Helper()
+
 			if err := syscall.Mkfifo(path, 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}},
 		{name: "past the bound", replaced: true, plant: func(t *testing.T, path string) {
+			t.Helper()
+
 			if err := os.WriteFile(path, bytes.Repeat([]byte(" "), maxBytes+1), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}},
 		{name: "a directory", plant: func(t *testing.T, path string) {
+			t.Helper()
+
 			if err := os.Mkdir(path, 0o700); err != nil {
 				t.Fatal(err)
 			}
 		}},
 		{name: "a newer schema", plant: func(t *testing.T, path string) {
+			t.Helper()
+
 			if err := os.WriteFile(path, []byte(`{"schema":2,"entries":[]}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
