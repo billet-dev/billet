@@ -1136,4 +1136,22 @@ func TestAHoldAnotherProcessClaimedIsLetGoWithNothingDestroyed(t *testing.T) {
 	if again != renewals {
 		t.Errorf("the adopter renewed the lease %d more times after letting it go", again-renewals)
 	}
+
+	// ITS NEXT RECOVERY, at a registration again, finds the job still running and leaves it to the
+	// claimant: it neither fails, nor adopts it, nor destroys it.
+	if err := adopter.Recover(t.Context()); err != nil {
+		t.Fatalf("a recovery after letting the hold go = %v, want the job left to its claimant", err)
+	}
+
+	if err := adopter.Tend(t.Context()); err != nil {
+		t.Fatalf("Tend after the recovery: %v", err)
+	}
+
+	if held := adopter.heldLeases(); len(held) != 0 {
+		t.Errorf("after its recovery the adopter holds %v", held)
+	}
+
+	if len(h.p.destroyAttempts) != 0 {
+		t.Errorf("the recovery destroyed %v, want nothing", h.p.destroyAttempts)
+	}
 }

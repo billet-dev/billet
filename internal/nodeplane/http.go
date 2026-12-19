@@ -695,6 +695,17 @@ func (h *handler) guardLease(next http.HandlerFunc, admitEnded bool) http.Handle
 		lease := r.PathValue("lease")
 
 		byOwner, err := h.plane.AuthorizeLease(node, incarnation, lease)
+
+		// HELD ELSEWHERE FENCES ONLY WHAT WOULD RENEW OR CHANGE THE LEASE, and only while its claimant
+		// holds it (#2340). The current process may still read it, as its recovery reads every lease
+		// its host runs, and a lease the ledger quarantined, whose claimant stopped renewing it, is the
+		// current process's to adopt again; either is then admitted as membership is, through the
+		// ledger's placement below. A read that fails keeps the refusal.
+		if errors.Is(err, ErrHeldElsewhere) && !h.leaseIsOver(r, lease) &&
+			(r.Method == http.MethodGet || h.leaseQuarantined(r, lease)) {
+			byOwner, err = false, nil
+		}
+
 		if err != nil {
 			// A SUPERSEDED PROCESS ASKING ABOUT A LEASE THAT IS OVER GETS THE
 			// LEDGER'S ANSWER, not the plane's. The ownership record ends with the
@@ -711,7 +722,8 @@ func (h *handler) guardLease(next http.HandlerFunc, admitEnded bool) http.Handle
 			// the process that superseded this one has gone: "register again" is not
 			// something a superseded process may do, so that answer would hold it for
 			// as long as nothing registers, over a lease that is already over.
-			if (errors.Is(err, ErrSuperseded) || errors.Is(err, ErrUnregistered)) && h.leaseIsOver(r, lease) {
+			if (errors.Is(err, ErrSuperseded) || errors.Is(err, ErrUnregistered) || errors.Is(err, ErrHeldElsewhere)) &&
+				h.leaseIsOver(r, lease) {
 				if admitEnded && h.endedOnThisNode(r, lease, node) {
 					next(w, r)
 
@@ -775,6 +787,14 @@ func (h *handler) leaseIsOver(r *http.Request, leaseID string) bool {
 	_, err := h.store.Lease(r.Context(), leaseID)
 
 	return errors.Is(err, alloc.ErrLeaseNotFound)
+}
+
+// leaseQuarantined reports whether the ledger holds a lease quarantined; a store that could not
+// answer is not one.
+func (h *handler) leaseQuarantined(r *http.Request, leaseID string) bool {
+	l, err := h.store.Lease(r.Context(), leaseID)
+
+	return err == nil && l.Phase == alloc.PhaseQuarantine
 }
 
 // endedOnThisNode reports whether an ended lease's job was attributed to this

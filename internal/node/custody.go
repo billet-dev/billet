@@ -608,6 +608,11 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 			}
 			r.mu.Unlock()
 
+			// ITS MEASUREMENT GOES WITH IT, as a superseded process's does: the claimant measures it.
+			if c.measured.CompareAndSwap(true, false) {
+				r.forgetMonitoring(c.name)
+			}
+
 			return nil
 		}
 

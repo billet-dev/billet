@@ -223,8 +223,13 @@ func TestAPredecessorsLeaseIsProvableAcrossAControllerRestart(t *testing.T) {
 
 	// THE CONTROLLER RESTARTS: a new plane over the same ledger, remembering nothing, and the current
 	// process registers on it first, adopting what the ledger says runs on n1.
-	_, after := planeOver(t, a)
+	plane, after := planeOver(t, a)
 	registerHashed(t, after, "n1", "current", current)
+
+	if owner, ok := ownerOf(plane, predecessors); !ok || owner.incarnation != "current" || owner.requestID != 0 {
+		t.Fatalf("the restarted plane holds the lease by %+v (%v), want the current process's adoption, "+
+			"which is what the claim must override", owner, ok)
+	}
 
 	if status, code := renew(t, a, after, "current", predecessors); status != http.StatusNoContent {
 		t.Fatalf("the adopter's renewal before any claim answered %d %s, want it admitted", status, code)
@@ -246,11 +251,62 @@ func TestAPredecessorsLeaseIsProvableAcrossAControllerRestart(t *testing.T) {
 		t.Fatalf("the claimant's renewal answered %d %s, want it admitted", status, code)
 	}
 
+	if owner, ok := ownerOf(plane, predecessors); !ok || owner.incarnation != "second" || !owner.proved {
+		t.Fatalf("after the claim the lease is held by %+v (%v), want the claimant's proved record", owner, ok)
+	}
+
 	if status, code := renew(t, a, after, "current", predecessors); status != http.StatusConflict ||
 		code != nodeapi.CodeHeldElsewhere {
 		t.Fatalf("the adopter's renewal after the claim answered %d %q, want %d %q", status, code,
 			http.StatusConflict, nodeapi.CodeHeldElsewhere)
 	}
+
+	// THE FENCE IS THE CURRENT PROCESS'S ALONE: any other process of the node is refused as it always
+	// was, superseded.
+	if status, code := renew(t, a, after, "first", predecessors); status != http.StatusConflict ||
+		code != nodeapi.CodeSuperseded {
+		t.Fatalf("another superseded process's renewal answered %d %q, want %d %q", status, code,
+			http.StatusConflict, nodeapi.CodeSuperseded)
+	}
+
+	// THE CURRENT PROCESS MAY STILL READ IT, as its recovery reads every lease its host runs.
+	if status, body := wireGet(t, after, "/v1/nodes/n1/leases/"+predecessors, "current"); status != http.StatusOK {
+		t.Fatalf("the current process's read of the lease answered %d: %s", status, body)
+	}
+
+	// AND ONCE THE LEDGER QUARANTINES IT, its claimant having stopped renewing, the current process may
+	// adopt it again: the fence's way out.
+	advanceTo(t, a, predecessors, alloc.PhaseQuarantine)
+
+	if status, code := renew(t, a, after, "current", predecessors); status != http.StatusNoContent {
+		t.Fatalf("the current process's renewal of the quarantined lease answered %d %q, want it admitted",
+			status, code)
+	}
+}
+
+// wireGet reads path over srv as incarnation, answering the status and body.
+func wireGet(t *testing.T, srv *httptest.Server, path, incarnation string) (int, []byte) {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+path, nil)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+
+	req.Header.Set(nodeapi.HeaderIncarnation, incarnation)
+
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("get %s: %v", path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	var out bytes.Buffer
+	if _, err := out.ReadFrom(resp.Body); err != nil {
+		t.Fatalf("read %s's answer: %v", path, err)
+	}
+
+	return resp.StatusCode, out.Bytes()
 }
 
 // THE CURRENT PROCESS'S LEASE NEVER MOVES ON ITS LAUNCH, EVEN BEFORE IT REGISTERS AGAIN (#2340). A

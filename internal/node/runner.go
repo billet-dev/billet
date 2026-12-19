@@ -1916,6 +1916,14 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 				} else {
 					a, err = r.takeCustody(ctx, lease, inst, true)
 				}
+				// ANOTHER PROCESS OF THIS NODE HOLDS IT ON A PROVED CLAIM (#2340): not this process's to
+				// adopt, destroy or fail on. Whatever the take left in custody, Tend lets go.
+				if errors.Is(err, dispatch.ErrHeldElsewhere) {
+					r.log.Info("a surviving instance's lease is held by another process of this node; leaving "+
+						"it to that process", "name", inst.Name, "lease", leaseID)
+
+					continue
+				}
 				pending = append(pending, survivor{adoption: a, lease: lease, inst: inst})
 				// SUPERSEDED AT THE TAKE, the rest as a superseded process may (#1169).
 				if supersededByPlane(err) {

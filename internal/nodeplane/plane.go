@@ -2850,7 +2850,8 @@ type LedgerLaunch struct {
 // word of a process that holds the compute, so the claim wins; the current process
 // may hold the compute too, on a shared machine or a remote backend, and goes on
 // being admitted to it as the node's current process, which is the state a
-// supersession on the plane before left them in.
+// supersession on the plane before left them in. Not after a proved claim (#2340), which
+// proves the claimant's host holds it: the current process is then told it is held elsewhere.
 //
 // A claim takes nothing another process was given. A launch this plane delivered
 // stays with the process it went to, an earlier claim or adoption by a process that
@@ -3016,12 +3017,16 @@ func (p *Plane) AuthorizeLease(node, incarnation, leaseID string) (bool, error) 
 		return true, nil
 	}
 
-	// A LEASE A PROVED CLAIM MOVED IS ITS CLAIMANT'S ALONE (#2340): its node's other processes, its
-	// current one included, which may have adopted it as a guess, are refused, so exactly one renews
-	// it, and the refusal tells the asker to let its hold go without destroying anything.
+	// A LEASE A PROVED CLAIM MOVED IS ITS CLAIMANT'S ALONE (#2340): the node's current process,
+	// which may have adopted it as a guess and would otherwise be admitted by membership below, is
+	// told so, and lets its hold go without destroying anything; its other processes are refused below
+	// as they always were. The route's guard decides what still admits it (guardLease).
 	if owned && owner.node == node && owner.proved {
-		return false, fmt.Errorf("%w: lease %s is held by process %s of node %q on its proved custody claim, "+
-			"and this request came from %s", ErrHeldElsewhere, leaseID, owner.incarnation, node, incarnation)
+		if n, ok := p.nodes[node]; ok && n.incarnation != "" && n.incarnation == incarnation {
+			return false, fmt.Errorf("%w: lease %s is held by process %s of node %q on its proved custody "+
+				"claim, and this request came from %s", ErrHeldElsewhere, leaseID, owner.incarnation, node,
+				incarnation)
+		}
 	}
 
 	// AND AN OWNER THAT NAMES ANOTHER HOST ENDS IT HERE, rather than falling
