@@ -195,7 +195,12 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 		waited = true
 
 		if !asked {
-			unexpected = fmt.Errorf("ceph-fuse ended before it was asked to: %w: %s", err,
+			status := "exit 0"
+			if err != nil {
+				status = err.Error()
+			}
+
+			unexpected = fmt.Errorf("ceph-fuse ended before it was asked to (%s): %s", status,
 				strings.TrimSpace(out.String()))
 		}
 	}
@@ -258,6 +263,7 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 			return nil
 		}
 
+		wasAsked := asked
 		asked = true
 
 		// A CONTAINER IS KILLED BY ITS NAME: killing its docker client would leave it running.
@@ -267,7 +273,10 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 			}
 		}
 
-		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		// ONE ALREADY DONE was not ended by this kill: its end, taken once Wait returns, is still its own.
+		if err := cmd.Process.Kill(); errors.Is(err, os.ErrProcessDone) {
+			asked = wasAsked
+		} else if err != nil {
 			return fmt.Errorf("kill ceph-fuse: %w", err)
 		}
 
@@ -286,7 +295,8 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 		// as an unmount or a kill is actually asked.
 		awaitExit(0)
 
-		if gently && stillMounted() {
+		// AN END THAT CAME AS THE TABLE WAS READ is still its own: taken once more just before the unmount is asked.
+		if gently && stillMounted() && !awaitExit(0) {
 			asked = true
 
 			if err := fusermount("-u", dir); err != nil {

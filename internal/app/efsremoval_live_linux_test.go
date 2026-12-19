@@ -132,7 +132,11 @@ type invocation struct {
 
 func (v invocation) Empty(ctx context.Context, home agentauth.EFSHome, notAfter time.Time,
 ) (nodeapi.HomeEmptiedAnswer, error) {
-	v.at.target = home.AccessPoint
+	// THE EMPTIER IS ASKED FOR THE ACCESS POINT DISPATCHED, nothing else.
+	if home.AccessPoint != v.at.target {
+		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("the emptier was asked for %s and the plane dispatched %q",
+			home.AccessPoint, v.at.target)
+	}
 
 	v.o.mu.Lock()
 	allow := v.o.allow
@@ -281,7 +285,12 @@ func (p liveEmptyPlane) WorkspaceCommand(ctx context.Context, node string, kind 
 
 	// THIS EMPTYING'S OWN RECORD, finished with what the node's path answered the plane, its refusals and its
 	// check of the answer included.
+	// THE ACCESS POINT THE PLANE DISPATCHED, recorded before the node's path can refuse the emptying unstarted (a
+	// window ended as it arrived), which the removal asks again.
 	var at emptyAttempt
+	if body.HomeEmpty != nil && body.HomeEmpty.EFS != nil {
+		at.target = body.HomeEmpty.EFS.AccessPoint
+	}
 
 	answer, err := noderuntime.EmptyHome(ctx, invocation{o: p.emptier, at: &at}, body)
 
