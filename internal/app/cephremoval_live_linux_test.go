@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -234,6 +235,42 @@ func mountedAt(path string) (bool, error) {
 	return false, nil
 }
 
+// topMountAt is the topmost mount at path in this process's mount table (the last line naming it, since a mount
+// stacked later is listed later): its mount id and its filesystem type, and whether there is one. A table it cannot
+// read is an error, never no mount.
+func topMountAt(path string) (string, string, bool, error) {
+	table, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return "", "", false, err
+	}
+
+	return topMountIn(string(table), path)
+}
+
+// topMountIn is topMountAt over a mount table's text.
+func topMountIn(table, path string) (string, string, bool, error) {
+	var id, fstype string
+
+	found := false
+
+	for line := range strings.SplitSeq(table, "\n") {
+		point, ok := mountPointOf(line)
+		if !ok || point != path {
+			continue
+		}
+
+		// THE TYPE FOLLOWS THE " - " SEPARATOR, after the optional fields.
+		_, after, ok := strings.Cut(line, " - ")
+		if !ok {
+			return "", "", false, fmt.Errorf("a mount table line at %s has no separator", path)
+		}
+
+		id, fstype, found = strings.Split(line, " ")[0], strings.Split(after, " ")[0], true
+	}
+
+	return id, fstype, found, nil
+}
+
 // mountPointOf is the mount point a line of /proc/self/mountinfo names, decoded: its fifth field, the fields split on
 // the table's own separator, an ASCII space, never on other whitespace a path may hold unescaped.
 func mountPointOf(line string) (string, bool) {
@@ -298,7 +335,12 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 		return err
 	}
 
-	dir, err := filepath.EvalSymlinks(made)
+	abs, err := filepath.Abs(made)
+	if err != nil {
+		return errors.Join(err, os.Remove(made))
+	}
+
+	dir, err := filepath.EvalSymlinks(abs)
 	if err != nil {
 		return errors.Join(err, os.Remove(made))
 	}
@@ -429,15 +471,51 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 		return nil
 	}
 
+	// ourMount is the mount id the session saw ceph-fuse's mount come up under, at the directory.
+	var ourMount atomic.Pointer[string]
+
 	// detach unmounts dir lazily as root (umount2 with MNT_DETACH), within a bound of its own. A ceph-fuse in a
 	// container leaves the host a propagated copy of its mount, and once the container goes the kernel does not
 	// propagate the unmount of the namespace that went to its peers: `fusermount -uz` left that copy in the table,
 	// and a root lazy unmount removed it (measured on ubuntu-01, 2026-12-19). A directory that is no mount answers
 	// EINVAL, which is nothing to undo.
+	//
+	// ONLY THE RUN'S OWN MOUNT: the topmost mount at the directory must be ceph-fuse's and, once the session saw it
+	// come up, that very mount by its id; a table that cannot be read detaches nothing, and the unmount follows no
+	// link. One detach at a time: one that has not answered is never asked over, and its state is kept.
+	var detaching chan error
+
 	detach := func() error {
+		if detaching != nil {
+			select {
+			case err := <-detaching:
+				detaching = nil
+				if err != nil && !errors.Is(err, unix.EINVAL) {
+					return fmt.Errorf("an earlier detach of %s: %w", dir, err)
+				}
+			default:
+				return fmt.Errorf("an earlier detach of %s has not answered", dir)
+			}
+		}
+
+		id, fstype, found, err := topMountAt(dir)
+
+		switch {
+		case err != nil:
+			return fmt.Errorf("the mount table could not be read, so %s is not detached: %w", dir, err)
+		case !found:
+			return nil
+		case fstype != "fuse.ceph-fuse":
+			return fmt.Errorf("the mount on top of %s is %s, not this run's ceph-fuse; it is not detached", dir, fstype)
+		}
+
+		if own := ourMount.Load(); own != nil && *own != id {
+			return fmt.Errorf("the mount on top of %s is mount %s, not this run's %s; it is not detached", dir, id, *own)
+		}
+
 		done := make(chan error, 1)
 
-		go func() { done <- unix.Unmount(dir, unix.MNT_DETACH) }()
+		go func() { done <- unix.Unmount(dir, unix.MNT_DETACH|unix.UMOUNT_NOFOLLOW) }()
 
 		select {
 		case err := <-done:
@@ -447,6 +525,8 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 
 			return nil
 		case <-time.After(20 * time.Second):
+			detaching = done
+
 			return fmt.Errorf("detach %s did not answer within 20s", dir)
 		}
 	}
@@ -459,23 +539,29 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 	}
 
 	// removeContainer kills and removes the container by its label, whatever its docker client did: a client that
-	// ended can leave its container running, and a ceph-fuse in it mounting late. Settled once, its answer kept,
-	// failure included, so a second ask never spends a second budget.
+	// ended can leave its container running, and a ceph-fuse in it mounting late. Its success is kept; a failure is
+	// asked again once more at most, so the cleanup's budget holds two settlings, never more.
 	var (
-		settled   bool
-		settleErr error
+		settled  bool
+		attempts int
+		lastErr  error
 	)
 
 	removeContainer := func() error {
-		if label == "" {
+		if label == "" || settled {
 			return nil
 		}
 
-		if !settled {
-			settled, settleErr = true, settleContainers(ctx, label, false)
+		if attempts >= 2 {
+			return lastErr
 		}
 
-		return settleErr
+		attempts++
+
+		lastErr = settleContainers(ctx, label, false)
+		settled = lastErr == nil
+
+		return lastErr
 	}
 
 	// kill ends ceph-fuse and reaps it: its container found by its label and removed by its id (killing its client
@@ -572,7 +658,9 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 		session <- func() error {
 			// THE MOUNT, by the table, within a minute.
 			for deadline := time.Now().Add(time.Minute); ; {
-				if m, err := mountedAt(dir); err == nil && m {
+				if id, fstype, found, err := topMountAt(dir); err == nil && found && fstype == "fuse.ceph-fuse" {
+					ourMount.Store(&id)
+
 					break
 				}
 
@@ -615,7 +703,7 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 		case sErr := <-session:
 			tErr := teardown(false)
 
-			return errors.Join(why, unexpected, sErr, killErr, tErr)
+			return errors.Join(why, unexpected, sErr, killErr, detachErr, tErr)
 		case <-time.After(30 * time.Second):
 			tErr := teardown(false)
 
@@ -1042,5 +1130,37 @@ func TestAMountPointIsReadFromItsMountinfoLineWhole(t *testing.T) {
 
 	if _, ok := mountPointOf("36 35 98:0 /"); ok {
 		t.Error("a line of four fields named a mount point")
+	}
+}
+
+// THE TOPMOST MOUNT AT A PATH, its id and its type, is the last line naming it, its type read after the " - "
+// separator whatever optional fields come before it; a path no line names has none, and a line naming it without the
+// separator is an error, never a mount taken as the run's.
+func TestTheTopmostMountAtAPathIsReadWithItsIdAndType(t *testing.T) {
+	t.Parallel()
+
+	table := strings.Join([]string{
+		"21 1 0:20 / / rw,relatime shared:1 - ext4 /dev/md0 rw",
+		"512 21 0:90 / /tmp/billet-cephfs-home-1 rw,nosuid shared:300 - tmpfs tmpfs rw",
+		"513 512 0:91 / /tmp/billet-cephfs-home-1 rw,nosuid shared:301 master:7 - fuse.ceph-fuse ceph-fuse rw",
+		"514 21 0:92 / /tmp/other rw - fuse.ceph-fuse ceph-fuse rw",
+	}, "\n")
+
+	for path, want := range map[string]struct {
+		id, fstype string
+		found      bool
+	}{
+		"/tmp/billet-cephfs-home-1": {"513", "fuse.ceph-fuse", true},
+		"/tmp/other":                {"514", "fuse.ceph-fuse", true},
+		"/tmp/none":                 {"", "", false},
+	} {
+		id, fstype, found, err := topMountIn(table, path)
+		if err != nil || id != want.id || fstype != want.fstype || found != want.found {
+			t.Errorf("topMountIn(%s) = %q, %q, %v, %v; want %+v", path, id, fstype, found, err, want)
+		}
+	}
+
+	if _, _, _, err := topMountIn("515 21 0:93 / /tmp/x rw shared:1 fuse.ceph-fuse ceph-fuse rw", "/tmp/x"); err == nil {
+		t.Error("a line with no separator was read as a mount")
 	}
 }
