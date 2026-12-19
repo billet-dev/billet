@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/upgradeclaim"
@@ -122,6 +123,14 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 
 	epoch, wire := n.ledgerEpoch, n.wireVersion
 
+	// A REPORT ACCEPTED FORGETS THE LAST ONE'S STAMP AT ONCE, before anything that can end it:
+	// the ledger may still hold the last report's claim, which this one says is no longer the
+	// host's, whether its own write ends, fails or never starts. It is numbered, so only the
+	// newest report accepted stamps (#2256).
+	n.claimSeq++
+	seq, arrived := n.claimSeq, arrivalOf(ctx, p.now())
+	n.claimAt, n.claimNone = time.Time{}, false
+
 	p.mu.Unlock()
 
 	if wire < nodeapi.VersionUpgradeClaim {
@@ -145,8 +154,12 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 		return err
 	}
 
+	none := claim.State == upgradeclaim.StateNone
+
 	want := writtenClaim{epoch: epoch, claim: encoded}
 	if p.claims.cached(name) == want {
+		p.claimKept(ctx, name, incarnation, epoch, seq, arrived, none)
+
 		return nil
 	}
 
@@ -162,8 +175,30 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 	}
 
 	p.claims.remember(name, &want)
+	p.claimKept(ctx, name, incarnation, epoch, seq, arrived, none)
 
 	return nil
+}
+
+// claimKept stamps a claim the ledger holds with when the plane accepted its report, and whether it
+// was none, for the process and registration that reported it, and only as the newest report it
+// accepted under them: an older report kept after a newer one was accepted stamps nothing, and
+// neither does one whose request ended meanwhile. ARRIVED, NEVER KEPT: the time its request reached
+// its route, before the guard's lock, so a report read before an idle stop's cordon is stamped
+// within its request's life, however long the plane's lock, its write and this lock then take
+// (#2256).
+func (p *Plane) claimKept(ctx context.Context, name, incarnation string, epoch int64, seq uint64, arrived time.Time,
+	none bool,
+) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	n, ok := p.nodes[name]
+	if !ok || n.incarnation != incarnation || n.ledgerEpoch != epoch || n.claimSeq != seq || ctx.Err() != nil {
+		return
+	}
+
+	n.claimAt, n.claimNone = arrived, none
 }
 
 // upgradeClaim keeps one report of a node's host's upgrade claim

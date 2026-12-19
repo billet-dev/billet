@@ -1,0 +1,498 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/awsscheduler"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/idlestop"
+	"github.com/billet-dev/billet/internal/nodeapi"
+)
+
+// The idle stop's bounds (#2256).
+const (
+	// idleClaimMargin is how long after its cordon a claim the plane kept must have arrived to be
+	// one the node read after the cordon: the node reads the converge guard before it sends a
+	// report, and a report's request lives at most one interval (nodeclient's reportUpgradeClaim),
+	// so one kept later than that past the cordon was read after it. It narrows a converge racing
+	// the stop and cannot close it, which the host's own guard does (#2329).
+	idleClaimMargin = nodeapi.UpgradeClaimEvery + 10*time.Second
+	// idleClaimWithin is how long a stop waits for such a report: two of the node's intervals
+	// past the margin, and some.
+	idleClaimWithin = idleClaimMargin + 2*nodeapi.UpgradeClaimEvery + 15*time.Second
+	// idleClaimPoll is how often the stop looks for it.
+	idleClaimPoll = 2 * time.Second
+	// idleLandWithin is how long after EC2 was asked to stop the host the controller waits to be
+	// ended by the host's shutdown: a stop took 15.8 to 19.3 s (measured 2026-12-19), and one
+	// still running past this did not land.
+	idleLandWithin = 3 * time.Minute
+	// idleStopAsks is how many times EC2 is asked, each after the whole proof again.
+	idleStopAsks = 3
+	// idleAskWithin bounds one ask of EC2, its client's own retries among it.
+	idleAskWithin = 15 * time.Second
+	// idleAskApart is the pause between two asks.
+	idleAskApart = 5 * time.Second
+	// idleUndoWithin bounds each part of an undo: the wake's delete, and the ledger's end apart.
+	idleUndoWithin = 45 * time.Second
+	// idleWakeAge is how long Scheduler keeps retrying a wake whose start failed.
+	idleWakeAge = time.Hour
+	// idleRetryAfter is how long after a stop that did not see itself through the next may begin,
+	// doubling with each that follows up to idleRetryMax, so a Scheduler or an EC2 that keeps
+	// failing cordons the deployment's node only now and then, never back to back.
+	idleRetryAfter = 15 * time.Minute
+	idleRetryMax   = 4 * time.Hour
+)
+
+// idleStopLedger is what the stop writes and reads of its own record.
+type idleStopLedger interface {
+	BeginIdleStop(ctx context.Context, plan alloc.IdleStopPlan) (alloc.IdleStop, error)
+	AdvanceIdleStop(ctx context.Context, s alloc.IdleStop, to string) (alloc.IdleStop, error)
+	EndIdleStop(ctx context.Context, s alloc.IdleStop) (bool, error)
+	RecordedIdleStop(ctx context.Context) (alloc.IdleStop, bool, error)
+}
+
+// wakeScheduler writes, reads and deletes one-time wakes (awsscheduler).
+type wakeScheduler interface {
+	Create(ctx context.Context, w awsscheduler.Wake) (string, error)
+	Get(ctx context.Context, name, group string) (awsscheduler.Schedule, error)
+	Delete(ctx context.Context, name, group string) error
+}
+
+// instanceStopper stops this host's instance (awsinstance).
+type instanceStopper interface {
+	Stop(ctx context.Context, instance string) (string, error)
+}
+
+// idleStopper settles what an earlier idle stop left (#2256 part B2) and, where its
+// configuration lets it, stops its host once its judge proves the deployment idle. Only the
+// controller runs it.
+//
+// THE ORDER IS THE SAFETY. The host authority's exclusion first, so no operator command that
+// holds it is under way and none takes it until the stop is asked; then the intent and its own
+// cordon, one transaction, so a later start undoes exactly that; then a claim report the node
+// read after the cordon, and every condition proved again with that cordon alone set aside and
+// standing; then the wake, written and read back; and the whole proof again immediately before
+// each ask of EC2, the edge read last. Anything that fails before EC2 was asked is undone whole;
+// once EC2 was asked, whatever it answered, the wake is never deleted, since a stop that lands
+// without it never wakes, and the cordon holds until the stop has had its time to land.
+type idleStopper struct {
+	// judge proves the deployment idle; nil where this controller only settles.
+	judge *idleJudge
+	// mayStop says a stop may be begun: false where the configuration names no wake, or the
+	// host's authority cannot be taken, and earlier stops are only settled.
+	mayStop bool
+	ledger  idleStopLedger
+	// exclusion takes the host authority's exclusion without waiting, answering its release.
+	exclusion func(ctx context.Context) (func() error, error)
+	wake      wakeScheduler
+	ec2       instanceStopper
+	cfg       config.IdleStopWakeConfig
+	// instance answers this host's EC2 instance id.
+	instance func(ctx context.Context) (string, error)
+	// bootID answers this boot's id.
+	bootID func() (string, error)
+	// now and started are the controller's clock and when it began to serve.
+	now     func() time.Time
+	started time.Time
+	// sleep waits d or until ctx ends, answering ctx's error then.
+	sleep func(ctx context.Context, d time.Duration) error
+	log   *slog.Logger
+
+	// tries counts the stops begun since one last saw itself through, and nextTry is when the
+	// next may begin.
+	tries   int
+	nextTry time.Time
+	// committed is when the stop under way saw its record and cordon committed, by this
+	// controller's clock: its claim's margin counts from there, never from the cordon's own time,
+	// which is read before the transaction that commits it.
+	committed time.Time
+}
+
+// run settles and judges every idleEvery until ctx ends; a stopper with no judge does nothing
+// more once nothing is recorded, and waits for ctx, since its loop's early end would read as one
+// that stopped doing its job.
+func (s *idleStopper) run(ctx context.Context) {
+	tick := time.NewTicker(idleEvery)
+	defer tick.Stop()
+
+	for {
+		if done := s.once(ctx); done {
+			<-ctx.Done()
+
+			return
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// once settles any stop recorded, and otherwise judges and, where it may, stops. It answers
+// whether a stopper with no judge is done.
+func (s *idleStopper) once(ctx context.Context) bool {
+	settled, recorded := s.settle(ctx)
+
+	switch {
+	case !settled:
+		return false
+	case s.judge == nil:
+		return !recorded
+	}
+
+	if v := s.judge.judge(ctx); v.Stop && s.mayStop && !s.now().Before(s.nextTry) {
+		s.stop(ctx, v)
+
+		// A STOP THAT RETURNS DID NOT SEE ITSELF THROUGH, since one that did ends this process.
+		s.tries++
+		s.nextTry = s.now().Add(min(idleRetryAfter<<min(s.tries-1, 8), idleRetryMax))
+	}
+
+	return false
+}
+
+// settle undoes a stop an earlier process, or this one, recorded and did not see through. It
+// answers whether none is recorded now, and then whether one was read at all; a stop that cannot
+// be read, or one held, is not settled.
+func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
+	st, found, err := s.ledger.RecordedIdleStop(ctx)
+	if err != nil {
+		s.log.Warn("the idle stop could not read the stop it recorded; the host stays up", "error", err)
+
+		return false, true
+	}
+
+	if !found {
+		return true, false
+	}
+
+	boot, err := s.bootID()
+	if err != nil {
+		s.log.Warn("the idle stop could not read this boot's id, so cannot tell whether its host stopped; "+
+			"its cordon stays", "error", err)
+
+		return false, true
+	}
+
+	switch {
+	case boot != st.BootID:
+		// THE HOST BOOTED AGAIN, and its cordon is lifted; its wake is deleted only where the stop
+		// never asked EC2. A reboot of the guest's own proves nothing of a stop EC2 was asked for,
+		// which may land yet, and a wake left starts a running host to no effect and deletes itself
+		// once it has fired.
+		s.undo(ctx, st, st.Phase != alloc.IdleStopStopAsked, "the host was started again after its idle stop")
+	case st.Phase != alloc.IdleStopStopAsked:
+		// THE STOP WAS NEVER ASKED of EC2: a controller ended mid-way, on this boot.
+		s.undo(ctx, st, true, "an idle stop ended before it asked EC2 to stop its host")
+	case s.now().Sub(s.started) < idleLandWithin:
+		// ASKED, ON THIS BOOT, BY A CONTROLLER SINCE RESTARTED: the stop may land yet, so its
+		// cordon holds until it has had the time to.
+		return false, true
+	default:
+		// ASKED, AND THIS HOST STILL RUNS LONG AFTER: the stop did not land. Its wake is kept,
+		// which starts a running host to no effect, since a stop that lands late still wakes.
+		s.undo(ctx, st, false, "an idle stop EC2 was asked for did not stop its host")
+	}
+
+	return false, true
+}
+
+// stop carries out a verdict to stop.
+func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
+	release, err := s.exclusion(ctx)
+	if err != nil {
+		s.log.Info("the host's authority is held, by an operator's command or a retirement; the host stays up",
+			"error", err)
+
+		return
+	}
+
+	defer func() {
+		if err := release(); err != nil {
+			s.log.Warn("could not release the host's authority after an idle stop", "error", err)
+		}
+	}()
+
+	instance, err := s.instance(ctx)
+	if err != nil {
+		s.log.Warn("the idle stop could not read this host's instance id; the host stays up", "error", err)
+
+		return
+	}
+
+	boot, err := s.bootID()
+	if err != nil {
+		s.log.Warn("the idle stop could not read this boot's id; the host stays up", "error", err)
+
+		return
+	}
+
+	// THE WAKE AT SCHEDULER'S OWN PRECISION, a whole second, so every lead the stop measures is the
+	// schedule's own.
+	wake := v.Wake.UTC().Truncate(time.Second)
+
+	node := s.judge.node
+	if node == "" || v.Wake.IsZero() {
+		s.log.Warn("the idle stop's verdict named no node or no wake; the host stays up")
+
+		return
+	}
+
+	since := s.now()
+	name := fmt.Sprintf("%s-%020d", s.cfg.Prefix, since.UnixNano())
+
+	st, err := s.ledger.BeginIdleStop(ctx, alloc.IdleStopPlan{
+		Node: node, Schedule: name, Group: s.cfg.Group, Instance: instance, BootID: boot, WakeAt: wake,
+	})
+	if err != nil {
+		s.log.Info("the idle stop could not begin; the host stays up", "error", err)
+
+		return
+	}
+
+	s.committed = s.now()
+
+	s.log.Info("the deployment is idle; its host is stopping", "node", node, "wake", st.WakeAt, "schedule", name)
+
+	if why := s.prove(ctx, st, since); why != "" {
+		s.undo(ctx, st, false, why)
+
+		return
+	}
+
+	w := awsscheduler.Wake{
+		Name: name, Group: st.Group, At: st.WakeAt, Instance: instance, RoleARN: s.cfg.Role,
+		DeadLetterARN: s.cfg.DeadLetter, Retries: awsscheduler.MaxRetries, MaxAge: idleWakeAge,
+	}
+
+	if why := s.writeWake(ctx, w); why != "" {
+		s.undo(ctx, st, true, why)
+
+		return
+	}
+
+	if st, err = s.ledger.AdvanceIdleStop(ctx, st, alloc.IdleStopWakeWritten); err != nil {
+		s.undo(ctx, st, true, "the idle stop could not record its wake: "+err.Error())
+
+		return
+	}
+
+	// EVERY CONDITION AGAIN, the ledger first and the edge last: what arrived while the wake was
+	// written is not let through.
+	if why := s.reprove(ctx, st, since); why != "" {
+		s.undo(ctx, st, true, why)
+
+		return
+	}
+
+	if st, err = s.ledger.AdvanceIdleStop(ctx, st, alloc.IdleStopStopAsked); err != nil {
+		s.undo(ctx, st, true, "the idle stop could not record its ask: "+err.Error())
+
+		return
+	}
+
+	s.ask(ctx, st, instance, since)
+}
+
+// prove waits for a claim the node read after the stop's cordon, then proves every condition
+// again: "" when it may go on, else why not.
+func (s *idleStopper) prove(ctx context.Context, st alloc.IdleStop, since time.Time) string {
+	deadline := s.now().Add(idleClaimWithin)
+
+	for {
+		if why := s.quiet(since); why != "" {
+			return why
+		}
+
+		// THE BOUND AFTER THE READ, so neither a poll that woke late nor a read that waited on the
+		// plane takes a report that came after it.
+		claimed := s.claimSince(st)
+
+		if !s.now().Before(deadline) {
+			return "the node reported no upgrade claim it read after the cordon"
+		}
+
+		if claimed {
+			break
+		}
+
+		if err := s.sleep(ctx, min(idleClaimPoll, deadline.Sub(s.now()))); err != nil {
+			return "the controller is stopping"
+		}
+	}
+
+	return s.reprove(ctx, st, since)
+}
+
+// claimSince says the plane keeps, as the newest report of the stop's node's present process and
+// registration, a claim of none the node read after the stop's cordon was committed, the plane
+// holding the node as the judge last proved it: at the registration the ledger held, in contact,
+// alone and running nothing. False where the plane gives no word.
+func (s *idleStopper) claimSince(st alloc.IdleStop) bool {
+	c, held := s.judge.plane.ContactOf(st.Node)
+
+	return held && !s.committed.IsZero() && c.Epoch == s.judge.nodeEpoch && c.InContact && c.RunsNothing &&
+		c.Alone && c.ClaimNone && c.ClaimAt.After(s.committed.Add(idleClaimMargin))
+}
+
+// reprove judges again, with the stop's own cordon set aside and required to stand: the same
+// node, idle, its claim still one read since the cordon, a wake no earlier than the one recorded,
+// that recorded wake still far enough ahead to be the host's, and the edge quiet since the stop
+// began. "" when it may go on, else why not.
+func (s *idleStopper) reprove(ctx context.Context, st alloc.IdleStop, since time.Time) string {
+	began := s.now()
+	v := idlestop.Judge(s.judge.facts(ctx, &st), s.judge.after)
+
+	switch {
+	case !v.Stop:
+		reasons := make([]string, 0, len(v.Reasons))
+		for _, r := range v.Reasons {
+			reasons = append(reasons, string(r))
+		}
+
+		return fmt.Sprintf("the deployment is not idle on a second look: %v", reasons)
+	case s.judge.node != st.Node:
+		return "the deployment's node is not the one the stop cordoned"
+	case !s.claimSince(st):
+		return "the node's claim read since the cordon is no longer the one the plane keeps"
+	case v.Wake.Before(st.WakeAt):
+		return "work came due before the wake the stop recorded"
+	}
+
+	if why := s.quiet(since); why != "" {
+		return why
+	}
+
+	// THE BOUNDS ONCE EVERY PART IS READ, the edge last among them.
+	switch now := s.now(); {
+	case now.Sub(began) > idleObserveWithin:
+		// ITS PARTS READ TOO FAR APART to be one moment's.
+		return "the second look took too long to judge"
+	case st.WakeAt.Sub(now) < idlestop.MinWakeLead:
+		return "the wake the stop recorded is too near to be the host's"
+	}
+
+	return ""
+}
+
+// quiet says whether the edge served nothing since the stop began: "" when it did not.
+func (s *idleStopper) quiet(since time.Time) string {
+	e := s.judge.edge.load()
+	if e == nil {
+		return "the edge is not served"
+	}
+
+	if inFlight, last := e.Activity(); inFlight != 0 || last.After(since) {
+		return "the edge served a request while the host was stopping"
+	}
+
+	return ""
+}
+
+// writeWake writes w and reads it back: "" once Scheduler answers it as written, else why not.
+// Whatever the create answered, the read decides.
+func (s *idleStopper) writeWake(ctx context.Context, w awsscheduler.Wake) string {
+	_, cerr := s.wake.Create(ctx, w)
+
+	got, err := s.wake.Get(ctx, w.Name, w.Group)
+	if err != nil {
+		return fmt.Sprintf("the wake could not be read back (its create answered %v): %v", cerr, err)
+	}
+
+	if !got.Is(w) {
+		return "the wake read back is not the one written"
+	}
+
+	return ""
+}
+
+// ask asks EC2 to stop the instance, each time only once the whole proof holds again, and waits
+// to be ended by the stop. Before the first ask a failed proof undoes the stop whole; after it,
+// whatever EC2 answered, the wake is kept and the cordon held for the stop's time to land.
+func (s *idleStopper) ask(ctx context.Context, st alloc.IdleStop, instance string, since time.Time) {
+	asked := false
+
+	for attempt := range idleStopAsks {
+		if attempt > 0 {
+			if err := s.sleep(ctx, idleAskApart); err != nil {
+				break
+			}
+		}
+
+		if why := s.reprove(ctx, st, since); why != "" {
+			if !asked {
+				s.undo(ctx, st, true, why)
+
+				return
+			}
+
+			s.log.Info("the idle stop asks EC2 no more", "reason", why)
+
+			break
+		}
+
+		askCtx, cancel := context.WithTimeout(ctx, idleAskWithin)
+		state, err := s.ec2.Stop(askCtx, instance)
+		cancel()
+
+		asked = true
+
+		if err == nil {
+			s.log.Info("EC2 is stopping this host", "instance", instance, "state", state, "wake", st.WakeAt)
+
+			break
+		}
+
+		// NOT EVEN A REFUSAL IS PROOF NOTHING WAS DONE: an earlier ask, or the client's own retry
+		// of this one, may have been taken with its answer lost.
+		s.log.Warn("EC2 did not say it is stopping this host", "error", err)
+	}
+
+	// THE HOST'S SHUTDOWN ENDS THIS PROCESS: one still running past the bound was not stopped.
+	if s.sleep(ctx, idleLandWithin) != nil {
+		return
+	}
+
+	s.undo(ctx, st, false, "this host still runs after EC2 was asked to stop it")
+}
+
+// undo lifts the stop's own cordon and forgets it, deleting its wake first where deleteWake
+// says the stop never asked EC2. Each part runs to its own bound on a context that ended.
+func (s *idleStopper) undo(ctx context.Context, st alloc.IdleStop, deleteWake bool, why string) {
+	base := context.WithoutCancel(ctx)
+
+	s.log.Info("the idle stop is undone; the host stays up", "reason", why, "schedule", st.Schedule)
+
+	if deleteWake {
+		dctx, cancel := context.WithTimeout(base, idleUndoWithin)
+		err := s.wake.Delete(dctx, st.Schedule, st.Group)
+
+		cancel()
+
+		if err != nil && !errors.Is(err, awsscheduler.ErrNotFound) {
+			// A WAKE LEFT BEHIND STARTS A RUNNING HOST, which does nothing; it is said and left.
+			s.log.Warn("the idle stop's wake could not be deleted; it will start a running host, which does "+
+				"nothing", "schedule", st.Schedule, "error", err)
+		}
+	}
+
+	ectx, cancel := context.WithTimeout(base, idleUndoWithin)
+	defer cancel()
+
+	lifted, err := s.ledger.EndIdleStop(ectx, st)
+
+	switch {
+	case err != nil:
+		s.log.Warn("the idle stop could not lift its cordon; the next pass tries again", "error", err)
+	case !lifted:
+		s.log.Info("the idle stop's cordon was lifted already, or replaced by an operator's, which stays",
+			"node", st.Node)
+	}
+}

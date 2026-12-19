@@ -1,5 +1,7 @@
 package nodeplane
 
+import "time"
+
 // Contact is the plane's word on a node, for a browser deployment's idle stop (#2256).
 type Contact struct {
 	// Epoch is the registration the plane holds the node at.
@@ -15,12 +17,21 @@ type Contact struct {
 	// Alone says the plane holds this node and no other, and no other is registering: a second
 	// node registering is not yet in the ledger the judge read beside this.
 	Alone bool
+	// ClaimAt is when the plane accepted the newest upgrade claim the node's present process
+	// reported under this registration, once it is kept, by the plane's clock, zero while a newer
+	// report is unkept or for none; ClaimNone says that claim was none.
+	ClaimAt   time.Time
+	ClaimNone bool
 }
 
 // ContactOf answers the plane's word on name, read under one lock, false for a node it does not
-// hold. It decides nothing of the plane's own expiry.
+// hold, and false while the plane's lock is held: the plane holds it across ledger work, and an
+// idle stop that waited for it would hold its cordon with it, so a busy plane is could-not-tell,
+// which keeps the host up. It decides nothing of the plane's own expiry.
 func (p *Plane) ContactOf(name string) (Contact, bool) {
-	p.mu.Lock()
+	if !p.mu.TryLock() {
+		return Contact{}, false
+	}
 	defer p.mu.Unlock()
 
 	n, ok := p.nodes[name]
@@ -28,7 +39,10 @@ func (p *Plane) ContactOf(name string) (Contact, bool) {
 		return Contact{}, false
 	}
 
-	c := Contact{Epoch: n.ledgerEpoch, RunsNothing: n.inventoryKnown && len(n.inventory) == 0, Alone: len(p.nodes) == 1}
+	c := Contact{
+		Epoch: n.ledgerEpoch, RunsNothing: n.inventoryKnown && len(n.inventory) == 0, Alone: len(p.nodes) == 1,
+		ClaimAt: n.claimAt, ClaimNone: n.claimNone,
+	}
 
 	for other := range p.registering {
 		if other != name {

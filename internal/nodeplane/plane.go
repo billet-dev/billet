@@ -379,6 +379,13 @@ type node struct {
 	// merely because some inventory exists.
 	inventoryKnown bool
 	inventory      map[string]bool
+	// claimAt is when the plane last kept an upgrade claim this process reported under this
+	// registration, by the plane's clock, zero for none, and claimNone whether that claim was
+	// none: an idle stop asks for a none kept after its own cordon (#2256). claimSeq numbers the
+	// reports accepted under this registration, so only the newest stamps.
+	claimAt   time.Time
+	claimNone bool
+	claimSeq  uint64
 
 	// ledgerEpoch is the fencing token the ledger gave this registration.
 	//
@@ -2057,6 +2064,9 @@ func (p *Plane) register(
 	// while a replacement is registering or a newer inventory is being adopted.
 	n.inventoryKnown = false
 	n.inventory = nil
+	// NOR DOES A CLAIM KEPT BEFORE IT say anything of this registration: the next report
+	// under it stamps its own.
+	n.claimAt, n.claimNone = time.Time{}, false
 	if req.InventoryKnown {
 		adopt := true
 

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -278,6 +279,37 @@ func TestAScheduleIsTheWakeOnlyWhenEveryFieldIs(t *testing.T) {
 				t.Errorf("a schedule with %s reads as the wake", name)
 			}
 		})
+	}
+}
+
+// SCHEDULEOF IS WHAT SCHEDULER ANSWERS FOR A WAKE IT TOOK, field for field the measured Get's
+// answer but for the ARN Scheduler assigns, so a stand-in that answers it answers as Scheduler
+// does, and Is holds it to its wake and to no other.
+func TestScheduleOfIsWhatSchedulerAnswersForAWake(t *testing.T) {
+	t.Parallel()
+
+	w := aWake()
+	f := &fake{answers: []func(http.ResponseWriter){answerJSON(getBody(w))}}
+
+	read, err := client(t, f).Get(t.Context(), w.Name, w.Group)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	read.ARN = ""
+	if got := ScheduleOf(w); !reflect.DeepEqual(got, read) {
+		t.Fatalf("ScheduleOf is\n  %+v\nScheduler answered\n  %+v", got, read)
+	}
+
+	if !ScheduleOf(w).Is(w) {
+		t.Error("ScheduleOf a wake is not that wake")
+	}
+
+	other := w
+	other.At = w.At.Add(time.Second)
+
+	if ScheduleOf(other).Is(w) {
+		t.Error("ScheduleOf another wake is this one")
 	}
 }
 

@@ -16,11 +16,16 @@ import (
 )
 
 type fakeIdleLedger struct {
-	l   alloc.IdleLedger
-	err error
+	l     alloc.IdleLedger
+	err   error
+	reads int
 }
 
-func (f *fakeIdleLedger) IdleLedger(context.Context) (alloc.IdleLedger, error) { return f.l, f.err }
+func (f *fakeIdleLedger) IdleLedger(context.Context) (alloc.IdleLedger, error) {
+	f.reads++
+
+	return f.l, f.err
+}
 
 type fakeActivity struct {
 	n    int
@@ -110,11 +115,13 @@ func TestAnOperatorALeaseAndAGoldenReachTheJudge(t *testing.T) {
 	}{
 		"a barrier":        {func(l *alloc.IdleLedger) { l.BarrierOpen = true }, idlestop.ReasonOperator},
 		"admission sealed": {func(l *alloc.IdleLedger) { l.AdmissionOpen = false }, idlestop.ReasonOperator},
-		"a cordon":         {func(l *alloc.IdleLedger) { l.Cordoned = 1 }, idlestop.ReasonOperator},
-		"a lease":          {func(l *alloc.IdleLedger) { l.OpenLeases = 1 }, idlestop.ReasonLease},
-		"a golden":         {func(l *alloc.IdleLedger) { l.Unsettled = 1 }, idlestop.ReasonGolden},
-		"a compute":        {func(l *alloc.IdleLedger) { l.OpenComputes = 1 }, idlestop.ReasonCompute},
-		"a rollout":        {func(l *alloc.IdleLedger) { l.RolloutOpen = true }, idlestop.ReasonRollout},
+		"a cordon": {func(l *alloc.IdleLedger) {
+			l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "2026-12-19T00:00:00Z"}}
+		}, idlestop.ReasonOperator},
+		"a lease":   {func(l *alloc.IdleLedger) { l.OpenLeases = 1 }, idlestop.ReasonLease},
+		"a golden":  {func(l *alloc.IdleLedger) { l.Unsettled = 1 }, idlestop.ReasonGolden},
+		"a compute": {func(l *alloc.IdleLedger) { l.OpenComputes = 1 }, idlestop.ReasonCompute},
+		"a rollout": {func(l *alloc.IdleLedger) { l.RolloutOpen = true }, idlestop.ReasonRollout},
 	} {
 		ledger := quietLedger(`{"state":"none"}`, true)
 		tc.change(&ledger.l)

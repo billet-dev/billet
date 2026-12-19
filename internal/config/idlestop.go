@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 )
 
@@ -14,6 +15,62 @@ type IdleStopConfig struct {
 	// After is how long nothing must have happened (no request, no session, no build) before
 	// the host stops. At least 5m, at most 24h.
 	After string `yaml:"after"`
+	// Wake is the schedule that starts the host again. Without it the controller judges its
+	// deployment idle and says so, and stops nothing.
+	Wake *IdleStopWakeConfig `yaml:"wake,omitempty"`
+}
+
+// IdleStopWakeConfig is `server.idle_stop.wake`: the EventBridge Scheduler one-time schedule an
+// idle stop writes before it stops its host, which starts the host again for its next due work.
+// The host's own role may stop that one instance and write schedules under Prefix alone, and
+// pass Role (#2256).
+type IdleStopWakeConfig struct {
+	// Role is the IAM role Scheduler assumes to start the instance, by its ARN.
+	Role string `yaml:"role"`
+	// Group is the schedule group its schedules are written in, Scheduler's default group when
+	// empty.
+	Group string `yaml:"group,omitempty"`
+	// Prefix begins every schedule's name it writes, and names no other's.
+	Prefix string `yaml:"prefix"`
+	// DeadLetter is the SQS queue, by its ARN, a wake whose start keeps failing lands in, or "".
+	DeadLetter string `yaml:"dead_letter,omitempty"`
+}
+
+// IdleWakeSuffixLen is how many characters an idle stop appends to the prefix to name one
+// schedule: "-" and the stop's time in 20 digits of nanoseconds.
+const IdleWakeSuffixLen = 21
+
+// The shapes EventBridge Scheduler holds a wake's names to (its model, read 2026-12-19): a
+// schedule's name is at most 64 of these characters, IdleWakeSuffixLen of them a stop's own.
+var (
+	idleWakeRoleRe   = regexp.MustCompile(`^arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]+$`)
+	idleWakeNameRe   = regexp.MustCompile(`^[0-9a-zA-Z_.-]{1,64}$`)
+	idleWakePrefixRe = regexp.MustCompile(`^[0-9a-zA-Z_.-]{1,43}$`)
+	idleWakeQueueRe  = regexp.MustCompile(`^arn:aws[a-z-]*:sqs:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,80}$`)
+)
+
+// validate names each field of the wake that EventBridge Scheduler would refuse.
+func (w *IdleStopWakeConfig) validate() []error {
+	var errs []error
+
+	if !idleWakeRoleRe.MatchString(w.Role) {
+		errs = append(errs, fmt.Errorf("server.idle_stop.wake.role %q is not an IAM role's ARN", w.Role))
+	}
+
+	if w.Group != "" && !idleWakeNameRe.MatchString(w.Group) {
+		errs = append(errs, fmt.Errorf("server.idle_stop.wake.group %q is not a schedule group's name", w.Group))
+	}
+
+	if !idleWakePrefixRe.MatchString(w.Prefix) {
+		errs = append(errs, fmt.Errorf("server.idle_stop.wake.prefix %q is not 1 to 43 of a-z, A-Z, 0-9, '_', '.' "+
+			"and '-', which every schedule's name it writes begins with", w.Prefix))
+	}
+
+	if w.DeadLetter != "" && !idleWakeQueueRe.MatchString(w.DeadLetter) {
+		errs = append(errs, fmt.Errorf("server.idle_stop.wake.dead_letter %q is not an SQS queue's ARN", w.DeadLetter))
+	}
+
+	return errs
 }
 
 // The bounds on idle_stop.after.
@@ -50,6 +107,10 @@ func (c *Config) validateIdleStop() []error {
 
 	if _, err := c.Server.IdleStop.AfterDuration(); err != nil {
 		errs = append(errs, err)
+	}
+
+	if c.Server.IdleStop.Wake != nil {
+		errs = append(errs, c.Server.IdleStop.Wake.validate()...)
 	}
 
 	for _, refusal := range []struct {
