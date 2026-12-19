@@ -76,6 +76,8 @@ On AWS, `terraform/modules/billet/modules/state-rds-postgres` provisions the dat
 - **PostgreSQL 13 or later.** Nothing here needs anything newer; the test suite runs 18.
 - **Storage whose commit is fast, for a large fleet.** Every billet write is one commit through a single writer, so a commit's latency is most of what a write costs. On a PostgreSQL on its own EBS gp3 volume, the fleet [ADR-023](../reference/decisions/adr-023-fleet-envelope.md) commits to (256 hosts, 4,096 open leases) kept the writer busy 50% of the time, against 23% with the database on NVMe ([the write budget record](../reference/records/ledger-write-budget.md), 2026-10-25). A smaller fleet needs nothing special.
 
+- **On a database shared with heavy DDL, consider `vacuum_truncate = off` (PostgreSQL 18).** billet's writer gives each statement 50 ms to get its locks (`lock_timeout`). When autovacuum truncates the empty tail of a system catalog, it holds an exclusive lock that any statement needing that catalog waits on. A statement that waits past 50 ms fails, and the operation it belonged to answers could-not-tell: a start or a retirement step that can be tried again, never a wrong answer. billet's own schema is stable, so its catalogs rarely shrink, and most deployments never meet this. A database where something else creates and drops many tables can. With the setting off, autovacuum still reclaims space for reuse and only stops shrinking the files. billet's own PostgreSQL tests, which drop whole schemas all the time, hit it, and run with it off ([#853](https://github.com/billet-dev/billet/issues/853)).
+
 billet does **not** need any extension.
 
 ### Backing it up, and putting it back

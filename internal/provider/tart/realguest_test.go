@@ -173,7 +173,7 @@ func removeGuest(t *testing.T, p *Provider, name string) {
 	}
 
 	// THE STORE IS THE OPERATOR'S, so the run log the start wrote under it goes too.
-	p.removeRunLog(name)
+	p.dropRunLog(name)
 }
 
 // guestSays runs a command in the guest and returns its stdout.

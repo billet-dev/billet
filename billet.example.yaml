@@ -1196,6 +1196,15 @@ node:
   #   # resolver cannot look up a name.
   #   #
   #   # untrusted_dns: [1.1.1.1, 8.8.8.8]
+  #   #
+  #   # WHERE TART'S WHOLE STORE LIVES: every image, clone and job's disk. A Mac's
+  #   # internal SSD is soldered, and a node's VM writes wear it out (one wrote
+  #   # 1.6 drive writes a day); this puts them on a drive you can replace. It must
+  #   # be a directory on an APFS volume of its own with ownership on (external
+  #   # drives mount ignoring it: `sudo diskutil enableOwnership <volume>`), never
+  #   # the boot volume. Absent, the store is TART_HOME or ~/.tart.
+  #   #
+  #   # storage_dir: /Volumes/Builds/tart
 
   # THE SITE'S STORAGE. Golden images, the per-job root clone taken from one, and
   # every cache in the plane are RBD images in a Ceph cluster on the nodes' own

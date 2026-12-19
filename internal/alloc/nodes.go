@@ -207,8 +207,9 @@ var ErrWithdrawalStale = errors.New(
 // THE OPPOSITE OF NodeGone IN WHAT IT PROVES, and the same in what it writes.
 // NodeGone is the control plane giving up on a host it can no longer hear — an
 // observation about the jobs on it, which is why it marks them disrupted. This
-// is the host itself saying, after it released its last lease, that it will not
-// poll again. Nothing is being observed about anybody's job, so nothing is
+// is the host itself saying, once it stopped serving, that it will not poll again;
+// compute it started may still run (a stop's second signal, a refused process's
+// drain), and its leases are its next process's to adopt. Nothing is being observed about anybody's job, so nothing is
 // marked; and nothing is released, because a withdrawal only stops NEW work
 // being aimed here — a lease escrowed against this host in the last instant is
 // answered "nothing started" by the plane and handed back by the listener,

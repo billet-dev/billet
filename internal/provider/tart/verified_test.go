@@ -12,10 +12,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/provider"
 )
 
@@ -940,7 +942,7 @@ func setMacOS(t *testing.T, s *stub, p *Provider, guestOS string) {
 
 	dir := filepath.Dir(s.bin)
 	writeExecutable(t, filepath.Join(dir, "ps"),
-		"#!/bin/sh\ncat \""+filepath.Join(dir, "ps.out")+"\" 2>/dev/null\nexit 0\n")
+		"#!/bin/sh\necho '    1 /sbin/launchd'\ncat \""+filepath.Join(dir, "ps.out")+"\" 2>/dev/null\nexit 0\n")
 	writeExecutable(t, filepath.Join(dir, "lsof"),
 		"#!/bin/sh\ncat \""+filepath.Join(dir, "lsof-")+"$(basename \"$4\")\" 2>/dev/null\n")
 	p.ps = filepath.Join(dir, "ps")
@@ -2847,6 +2849,73 @@ func TestAProbeWithNoCustodyFileAndARunningProcessIsNotDeleted(t *testing.T) {
 	}
 }
 
+// A PROBE'S TEARDOWN READS A GUEST'S NAME AS A DECISION DOES (#1460): a tart process whose command names tart twice,
+// names no guest, or puts a flag where the name is, may be the probe, so a probe with no custody file is kept; and a
+// process table of nothing, or a custody file that cannot be looked at, proves nothing either.
+func TestAProbesTeardownReadsAGuestsNameAsADecisionDoes(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		ps      string
+		emptyPS bool
+		custody bool
+	}{
+		"tart named twice":       {ps: "111 /Volumes/tart run Tools/bin/tart run PROBE --no-graphics\n"},
+		"no guest's name":        {ps: "111 /opt/homebrew/bin/tart run\n"},
+		"a flag first":           {ps: "111 /opt/homebrew/bin/tart run --no-graphics PROBE\n"},
+		"no verb":                {ps: "111 /opt/homebrew/bin/tart\n"},
+		"a flag before its verb": {ps: "111 /opt/homebrew/bin/tart --verbose run PROBE\n"},
+		"a table of nothing":     {emptyPS: true},
+		"a custody file that cannot be looked at": {custody: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s, p := verifiedStub(t)
+			setMacOS(t, s, p, guestDarwin)
+
+			probe := p.probeName(verifiedRef)
+
+			if _, err := p.run(t.Context(), "clone", "ghcr.io/x/y", probe); err != nil {
+				t.Fatal(err)
+			}
+
+			ps := []byte(strings.ReplaceAll(tc.ps, "PROBE", probe))
+			if err := os.WriteFile(filepath.Join(filepath.Dir(s.bin), "ps.out"), ps, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if tc.emptyPS {
+				p.ps = scriptPS(t, "exit 0")
+			}
+
+			if tc.custody {
+				// THE CUSTODY FILE'S DIRECTORY A FILE, so looking at the custody file fails, and not as absent.
+				if err := os.RemoveAll(p.billetPath("")); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.WriteFile(filepath.Clean(p.billetPath("")), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			err := p.endProbe(t.Context(), probe)
+			if err == nil {
+				t.Fatal("endProbe proved a probe ended on evidence that cannot be read")
+			}
+
+			if tc.custody && !strings.Contains(err.Error(), "look for the probe's custody file") {
+				t.Fatalf("endProbe with a custody file that cannot be looked at: %v; want it refused for that", err)
+			}
+
+			if _, serr := os.Stat(p.vmDir(probe)); serr != nil {
+				t.Fatalf("it was deleted: %v", serr)
+			}
+		})
+	}
+}
+
 // A PRIVATE STORE A CRASH LEFT GOES WITH THE NEXT VERIFICATION OF ITS IMAGE, under its lock,
 // whether or not that verification pulls anything.
 func TestAPrivateStoreACrashLeftIsRemovedByTheNextVerification(t *testing.T) {
@@ -2893,7 +2962,9 @@ func TestAFailedVerificationKeepsItsBaseOnAnAbsenceThatMayNotLast(t *testing.T) 
 
 	p.installer.SyncDir = func(string) error { return errors.New("the directory would not sync") }
 
-	p.discardUnrecordedBase(t.Context(), verifiedRef, base)
+	if err := p.discardUnrecordedBase(t.Context(), verifiedRef, base); err == nil {
+		t.Fatal("a discard whose absence would not sync answered nothing")
+	}
 
 	if _, err := os.Stat(p.vmDir(base)); err != nil {
 		t.Fatalf("the base went: %v", err)
@@ -2901,7 +2972,9 @@ func TestAFailedVerificationKeepsItsBaseOnAnAbsenceThatMayNotLast(t *testing.T) 
 
 	p.installer.SyncDir = nil
 
-	p.discardUnrecordedBase(t.Context(), verifiedRef, base)
+	if err := p.discardUnrecordedBase(t.Context(), verifiedRef, base); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := os.Stat(p.vmDir(base)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the base stayed once the absence was durable: %v", err)
@@ -3837,5 +3910,272 @@ func TestAVerificationThatReadTheRecordGoesOnToItsCleanup(t *testing.T) {
 
 	if !cleaned {
 		t.Fatal("it never reached its cleanup")
+	}
+}
+
+// A CONFIGURED STORE KEEPS ITS PRIVATE STORES AT ITS OWN TOP (#1460): a verification on a node whose store is on a
+// volume of its own pulls in billet's dot-directory at the top of that store, never under node.state_dir, which
+// stays on the internal disk, so the base moves into tart's store by a rename on one filesystem; the private store
+// is gone once the base is.
+func TestAConfiguredStoreKeepsItsPrivateStoresAtItsOwnTop(t *testing.T) {
+	t.Parallel()
+
+	s, p := verifiedStub(t)
+
+	// BOUND BUT UNCONFIGURED, its private stores stay under node.state_dir, where an earlier billet left them.
+	v := externalVolume()
+	p.volume, p.readVolume = &v, func(string) (storeVolume, error) { return externalVolume(), nil }
+
+	if got, want := p.privateStore(verifiedRef), filepath.Join(p.stateDir, "tart-private",
+		p.owner+"-"+hashName(config.TartImageKey(verifiedRef))); got != want {
+		t.Fatalf("an unconfigured store's private store is %s; want %s", got, want)
+	}
+
+	p.cfg.StorageDir = p.home
+
+	store := p.privateStore(verifiedRef)
+	if want := filepath.Join(p.home, ".billet", "tart-private",
+		p.owner+"-"+hashName(config.TartImageKey(verifiedRef))); store != want {
+		t.Fatalf("a configured store's private store is %s; want %s", store, want)
+	}
+
+	rec := mustVerify(t, p)
+
+	pulls := envLines(t, s, "pull")
+	if len(pulls) != 1 || !strings.HasPrefix(pulls[0], store+"|") {
+		t.Fatalf("pulls = %v; want one, in %s", pulls, store)
+	}
+
+	if _, err := os.Stat(store); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the private store is still there: %v", err)
+	}
+
+	if _, err := os.Stat(p.vmDir(rec.Base)); err != nil {
+		t.Fatalf("the base is not in the shared store: %v", err)
+	}
+}
+
+// A BASE IN A STORE THAT WENT AWAY IS NOT RECORDED INVALID (#1460): a base whose files cannot be found once the
+// store's volume is no longer the one the node started with answers could-not-tell, and its record keeps no mark,
+// so the base is whole again once the drive is back.
+func TestABaseInAStoreThatWentAwayIsNotRecordedInvalid(t *testing.T) {
+	t.Parallel()
+
+	_, p := verifiedStub(t)
+	rec := mustVerify(t, p)
+
+	v := externalVolume()
+	p.volume = &v
+	p.readVolume = func(string) (storeVolume, error) {
+		gone := externalVolume()
+		gone.Device++
+
+		return gone, nil
+	}
+
+	if err := os.RemoveAll(p.vmDir(rec.Base)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := p.compareBase(t.Context(), *rec); !errors.Is(err, errStoreVolume) {
+		t.Fatalf("a base missed in a store that went away: %v; want could-not-tell", err)
+	}
+
+	st, err := p.loadVerifiedState()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var kept []VerifiedRecord
+
+	for _, r := range st.verified.Records {
+		if r.Base == rec.Base {
+			kept = append(kept, r)
+		}
+	}
+
+	if len(kept) != 1 || kept[0].Invalid != "" {
+		t.Fatalf("the base's records after a store that went away: %+v; want exactly one, still valid", kept)
+	}
+}
+
+// A VERDICT FOUND AS THE STORE WENT AWAY IS THE HOST'S (#1460): an image refused as stacked once the store's volume
+// changed under its clone is no verdict on its bytes, so the refresh tries it again rather than leaving it a week.
+func TestAVerdictFoundAsTheStoreWentAwayIsNotRecorded(t *testing.T) {
+	t.Parallel()
+
+	s, p := verifiedStub(t)
+
+	if err := os.WriteFile(s.cloneStacked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	v := externalVolume()
+	p.volume = &v
+	p.cfg.StorageDir = p.home
+	p.readVolume = func(string) (storeVolume, error) {
+		now := externalVolume()
+
+		if argv, err := os.ReadFile(s.argvLog); err == nil && strings.Contains(string(argv), "clone") {
+			now.Device++
+		}
+
+		return now, nil
+	}
+
+	if _, err := p.Verify(t.Context(), verifyOpts()); err == nil {
+		t.Fatal("verified a stacked image")
+	}
+
+	due, err := p.ImageDue(t.Context(), verifiedTier)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !due.Verify || strings.Contains(due.Why, "failed its verification") {
+		t.Fatalf("ImageDue = %+v; a verdict found as the store went away was recorded", due)
+	}
+
+	st, err := p.loadVerifiedState()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(st.verified.Failed) != 0 {
+		t.Fatalf("a failed digest was stored: %+v", st.verified.Failed)
+	}
+
+	// THE STACKED CHECK WAS REACHED, after the store changed under its clone.
+	if argv, err := os.ReadFile(s.argvLog); err != nil || !strings.Contains(string(argv), "clone") {
+		t.Fatalf("the verification never cloned (%v)", err)
+	}
+}
+
+// A STORE'S FAILURE IS NEVER THE IMAGE'S, wherever it was wrapped as a verdict (#1460).
+func TestAStoresFailureIsNeverAVerdictOnTheImage(t *testing.T) {
+	t.Parallel()
+
+	if isImageVerdict(imageVerdict{fmt.Errorf("the probe's guest did not answer: %w", errStoreVolume)}) {
+		t.Fatal("a verdict wrapping a store that changed is the image's")
+	}
+
+	if !isImageVerdict(imageVerdict{errors.New("the image is stacked")}) {
+		t.Fatal("a verdict on the image is not the image's")
+	}
+}
+
+// A GUEST ASKED THROUGH A STORE THAT CHANGED IS NOT WAITED OUT (#1460): the asking ends at once, saying the store,
+// never a guest that did not answer, which past its agent becomes a verdict on the image.
+func TestAGuestAskedThroughAStoreThatChangedIsNotWaitedOut(t *testing.T) {
+	t.Parallel()
+
+	v := externalVolume()
+	p := &Provider{home: t.TempDir(), tart: "/nonexistent/tart", volume: &v, execRetry: time.Hour,
+		readVolume: func(string) (storeVolume, error) {
+			gone := externalVolume()
+			gone.Device++
+
+			return gone, nil
+		}}
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	if _, err := p.retryGuest(ctx, "billet-probe", probeCheck{name: "its agent", script: "exit 0"}); !errors.Is(err,
+		errStoreVolume) || ctx.Err() != nil {
+		t.Fatalf("retryGuest = %v (context %v); want the store's error at once", err, ctx.Err())
+	}
+}
+
+// A VERIFICATION'S DELETE SAYS A STORE THAT WENT AWAY AFTER IT (#1460): the store changing only once tart has deleted
+// the VM, the run log is kept and the delete answers could-not-tell, so a verdict reached before is not the image's.
+func TestAVerificationsDeleteSaysAStoreThatWentAwayAfterIt(t *testing.T) {
+	t.Parallel()
+
+	s, p := verifiedStub(t)
+
+	const name = "billetbase-x-1"
+	if _, err := p.run(t.Context(), "clone", "ghcr.io/x/y", name); err != nil {
+		t.Fatal(err)
+	}
+
+	v := externalVolume()
+	p.volume = &v
+	p.readVolume = func(string) (storeVolume, error) {
+		now := externalVolume()
+
+		if argv, err := os.ReadFile(s.argvLog); err == nil && strings.Contains(string(argv), "delete") {
+			now.Device++
+		}
+
+		return now, nil
+	}
+
+	if err := p.deleteOwnedVM(t.Context(), name); !errors.Is(err, errStoreVolume) {
+		t.Fatalf("a delete whose store went away after tart's delete: %v; want could-not-tell", err)
+	}
+}
+
+// A BASE IS RECORDED INVALID ONLY IN THE STORE PROVED UNDER THE RECORDS' LOCK (#1460): a store proved before the lock
+// and gone by the time it is held leaves the base valid.
+func TestABaseIsRecordedInvalidOnlyInTheStoreProvedUnderTheRecordsLock(t *testing.T) {
+	t.Parallel()
+
+	_, p := verifiedStub(t)
+	rec := mustVerify(t, p)
+
+	if err := os.RemoveAll(p.vmDir(rec.Base)); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE READING BEFORE THE RECORDS' LOCK FINDS THE STORE; EVERY ONE AFTER FINDS IT GONE, and the one that does is
+	// proved to be made while the records' lock is held, by a descriptor of its own that cannot take it.
+	var (
+		reads        atomic.Int32
+		underTheLock atomic.Bool
+	)
+
+	v := externalVolume()
+	p.volume = &v
+	p.readVolume = func(string) (storeVolume, error) {
+		now := externalVolume()
+		if reads.Add(1) > 1 {
+			now.Device++
+
+			if f, err := os.Open(filepath.Join(p.stateDir, recordLock)); err == nil {
+				if free, ferr := tryFlock(f, syscall.LOCK_EX); ferr == nil && !free {
+					underTheLock.Store(true)
+				}
+
+				_ = f.Close()
+			}
+		}
+
+		return now, nil
+	}
+
+	if err := p.compareBase(t.Context(), *rec); !errors.Is(err, errStoreVolume) {
+		t.Fatalf("a base compared as its store went away under the records' lock: %v; want could-not-tell", err)
+	}
+
+	if !underTheLock.Load() {
+		t.Fatal("the store was not asked again while the records' lock was held")
+	}
+
+	st, err := p.loadVerifiedState()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var kept []VerifiedRecord
+
+	for _, r := range st.verified.Records {
+		if r.Base == rec.Base {
+			kept = append(kept, r)
+		}
+	}
+
+	if len(kept) != 1 || kept[0].Invalid != "" {
+		t.Fatalf("the base's records: %+v; want exactly one, still valid", kept)
 	}
 }

@@ -142,7 +142,7 @@ func TestTheNodesProviderIsBuiltOnlyOverItsJailRoot(t *testing.T) {
 		Firecracker: &config.FirecrackerConfig{ChrootBase: moved},
 	}}
 
-	if _, err := nodeProvider(t.Context(), cfg, jailRootDeployment); err == nil ||
+	if _, err := nodeProvider(t.Context(), cfg, jailRootDeployment, false); err == nil ||
 		!strings.Contains(err.Error(), "chroot_base moved") {
 		t.Errorf("nodeProvider over a moved base = %v, want its refusal", err)
 	}

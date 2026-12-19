@@ -118,6 +118,11 @@ func (p *Provider) storeLockPath() string {
 // that the check and the act are one. There is no degraded mode and no config
 // knob, so a caller that cannot take it does not act.
 func (p *Provider) lockStore(ctx context.Context, why string) (func(), error) {
+	// THE STORE THE NODE STARTED WITH (#1460), before its lock is made or taken.
+	if err := p.checkStore(); err != nil {
+		return nil, err
+	}
+
 	path := p.storeLockPath()
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -145,6 +150,14 @@ func (p *Provider) lockStore(ctx context.Context, why string) (func(), error) {
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
+			// READ AGAIN AFTER THE WAIT (#1460): the lock is of the store the node started with only if the store
+			// still is.
+			if err := p.checkStore(); err != nil {
+				p.unlockStore(f, path)
+
+				return nil, err
+			}
+
 			return func() { p.unlockStore(f, path) }, nil
 		}
 
@@ -293,7 +306,8 @@ func (p *Provider) deleteProvenOurs(ctx context.Context, id string) error {
 		return fmt.Errorf("delete %s: %w", id, err)
 	}
 
-	p.removeRunLog(id)
+	// THE VM IS ALREADY PROVED ABSENT: its log kept is housekeeping, said in the log.
+	p.dropRunLog(id)
 
 	return nil
 }
