@@ -21,7 +21,7 @@ fail() {
 # its install is run once (#2335).
 if ! sh /usr/local/lib/billet-container-apt.sh install /tmp/billet.deb \
     >/tmp/apt.log 2>&1; then
-    tail -30 /tmp/apt.log >&2
+    cat /tmp/apt.log >&2
     fail "the package did not install"
 fi
 

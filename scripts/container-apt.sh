@@ -13,18 +13,22 @@
 # to 44 s at about 1 MB/s, while every archive.ubuntu.com update took 4 s at 8 MB/s.
 # package-lifecycle's sandboxes container was killed at its 600 s apt bound three times
 # that day with systemd never started (#2335). So the archive is asked alone, and the
-# mirror alone only when the archive's update or download fails or lands no index: the
-# outage the second source exists for (2026-09-11) is still survived, and the mirror is
-# never in the path while the archive answers. arm64's image names only the ports
-# archive, which has no second mirror, and asks it on both passes.
+# mirror alone only when the archive's update or download fails or lands no index, so
+# the mirror is never in the path while the archive answers. It is a weak fallback for
+# the outage it exists for (2026-09-11): with the archive black-holed it crawled in four
+# of six attempts the same day, and two of three bootstraps never reached systemd; a
+# better second source is #2315's. arm64's image names only the ports archive, which
+# has no second mirror, and asks it on both passes.
 #
 # ONLY THE FETCH IS RETRIED. Each attempt updates and downloads what the install needs
-# (--download-only, which runs no maintainer script); the install itself runs once, from
-# what was downloaded (--no-download), and its failure is the script's, never another
-# attempt's: a package whose postinst fails once and passes when run again is a broken
-# package, and a retried install would call it installed. Nothing between the download
-# and the install runs an update or dpkg, after either of which the image's
-# docker-clean empties /var/cache/apt/archives.
+# (--download-only, which runs no maintainer script); the install itself runs once, and
+# its failure is the script's, never another attempt's: a package whose postinst fails
+# once and passes when run again is a broken package, and a retried install would call
+# it installed. Nothing between the download and the install runs an update or dpkg,
+# after either of which the image's docker-clean empties /var/cache/apt/archives, so
+# the install fetches nothing. It is not --no-download, which cannot install a local
+# .deb after a download: "Internal Error, Pathname to install is not absolute",
+# measured on ubuntu:24.04 on 2026-12-19.
 #
 # TWO PASSES OVER THE SOURCES, each update, download and install bounded at 120 s (130 s
 # with the kill's grace), about two and a half times the mirror's ordinary time: a crawl
@@ -55,6 +59,17 @@ if [ "${1:-}" != install ] || [ $# -lt 2 ]; then
 fi
 shift
 
+# A PACKAGE IS A NAME OR A FILE, never an option, which could change what the install
+# does (--simulate installs nothing and exits 0).
+for package in "$@"; do
+    case "${package}" in
+        -* | "")
+            echo "container-apt: ${package} is not a package" >&2
+            exit 2
+            ;;
+    esac
+done
+
 # THE IMAGE'S OWN SOURCES, kept once outside sources.list.d (apt reads every file
 # there), so each attempt rewrites them from what the image shipped, never from the
 # attempt before.
@@ -62,23 +77,38 @@ if [ ! -f "${original}" ]; then
     cp "${sources}" "${original}"
 fi
 
-# THE SOURCES ARE ONES THIS SCRIPT KNOWS, or nothing is asked: a rewrite that matched
-# nothing would ask the image's own sources four times and say it had asked kernel.org.
+# THE SOURCES ARE EXACTLY ONES THIS SCRIPT KNOWS, or nothing is asked: every URIs field
+# is read, and the image's are amd64's archive and security pockets or arm64's ports
+# archive (in two stanzas, measured on ubuntu:24.04 on 2026-12-19) and nothing else. A
+# rewrite that matched nothing would ask the image's own sources and say it had asked
+# kernel.org, and a URI beside them would be asked beside the one source chosen. A
+# field continued on a following line is not one this script rewrites. An unreadable
+# file fails the assignment, never reads as a layout.
 archive_line='^URIs: http://archive[.]ubuntu[.]com/ubuntu/$'
 security_line='^URIs: http://security[.]ubuntu[.]com/ubuntu/$'
 ports_line='^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$'
-names() {
-    grep -q "$1" "${original}"
-}
+layout=$(awk '
+    /^URIs:/ { if (!($0 in seen)) { seen[$0] = 1; distinct++ }; field = 1; next }
+    /^[ \t]/ { if (field) continued = 1; next }
+    { field = 0 }
+    END {
+        a = "URIs: http://archive.ubuntu.com/ubuntu/"
+        s = "URIs: http://security.ubuntu.com/ubuntu/"
+        p = "URIs: http://ports.ubuntu.com/ubuntu-ports/"
+        if (continued) print "unknown"
+        else if (distinct == 2 && (a in seen) && (s in seen)) print "amd64"
+        else if (distinct == 1 && (p in seen)) print "ports"
+        else print "unknown"
+    }' "${original}")
 
-if names "${archive_line}" && names "${security_line}"; then
-    passes="archive kernel.org archive kernel.org"
-elif names "${ports_line}" && ! names "${archive_line}"; then
-    passes="ports ports"
-else
-    echo "container-apt: ${original} names no Ubuntu sources this script knows" >&2
-    exit 1
-fi
+case "${layout}" in
+    amd64) passes="archive kernel.org archive kernel.org" ;;
+    ports) passes="ports ports" ;;
+    *)
+        echo "container-apt: ${original} names no Ubuntu sources this script knows" >&2
+        exit 1
+        ;;
+esac
 
 # apt runs one apt-get call under its bound, with the host's CA where the container was
 # given it; -v names the command a bound killed, -k kills a dpkg that shrugs off TERM.
@@ -131,7 +161,7 @@ for source in ${passes}; do
         if apt install --download-only -y "$@"; then
             echo "container-apt: $(date -u +%H:%M:%S) installing $* from ${source}"
 
-            if apt install --no-download -y "$@"; then
+            if apt install -y "$@"; then
                 echo "container-apt: $(date -u +%H:%M:%S) installed from ${source}"
                 exit 0
             fi
