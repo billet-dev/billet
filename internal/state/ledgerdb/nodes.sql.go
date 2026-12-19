@@ -1126,6 +1126,24 @@ func (q *Queries) MarkNodeNotLive(ctx context.Context, arg MarkNodeNotLiveParams
 	return err
 }
 
+const nodeCustodyHash = `-- name: NodeCustodyHash :one
+SELECT hash FROM node_custody_hashes WHERE node = $1 AND incarnation = $2
+`
+
+type NodeCustodyHashParams struct {
+	Node        string
+	Incarnation string
+}
+
+// The custody hash a node process registered with (#2340), which a proved claim judges a lease
+// that process holds against once the plane that recorded it is gone.
+func (q *Queries) NodeCustodyHash(ctx context.Context, arg NodeCustodyHashParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, nodeCustodyHash, arg.Node, arg.Incarnation)
+	var hash string
+	err := row.Scan(&hash)
+	return hash, err
+}
+
 const poolHostReleased = `-- name: PoolHostReleased :one
 SELECT EXISTS(SELECT 1 FROM pool_orders p
                WHERE (p.node_name = $1 OR 'pool-' || p.order_id = $1)
@@ -1142,6 +1160,27 @@ func (q *Queries) PoolHostReleased(ctx context.Context, name string) (bool, erro
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const pruneNodeCustodyHashes = `-- name: PruneNodeCustodyHashes :exec
+DELETE FROM node_custody_hashes
+ WHERE node_custody_hashes.node = $1 AND node_custody_hashes.incarnation <> $2
+   AND node_custody_hashes.incarnation NOT IN (
+       SELECT l.holder_incarnation FROM leases l
+        WHERE l.node || '' = CAST($1 AS TEXT) AND l.phase NOT IN ('done','failed'))
+`
+
+type PruneNodeCustodyHashesParams struct {
+	Node    string
+	Current string
+}
+
+// Forget the custody hash of every process of a node that is neither its current one nor the
+// holder of an open lease on it (#2340): no claim can still need it. `node || ”`, as
+// ListLeaseIDsOnNode has it, so SQLite reads the open leases' index, not every lease the node held.
+func (q *Queries) PruneNodeCustodyHashes(ctx context.Context, arg PruneNodeCustodyHashesParams) error {
+	_, err := q.db.ExecContext(ctx, pruneNodeCustodyHashes, arg.Node, arg.Current)
+	return err
 }
 
 const readLeaseTargetSize = `-- name: ReadLeaseTargetSize :one
@@ -1460,6 +1499,33 @@ func (q *Queries) RecordCordonClearanceRun(ctx context.Context, arg RecordCordon
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const recordNodeCustodyHash = `-- name: RecordNodeCustodyHash :exec
+INSERT INTO node_custody_hashes (node, incarnation, hash, recorded_at)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (node, incarnation) DO UPDATE SET hash = excluded.hash, recorded_at = excluded.recorded_at
+`
+
+type RecordNodeCustodyHashParams struct {
+	Node        string
+	Incarnation string
+	Hash        string
+	RecordedAt  string
+}
+
+// Record the custody hash a node process registered with (#2340), in its registration's own
+// transaction: the hex SHA-256 of a secret it keeps on its host, which a later process of the host
+// presents to prove a lease this one was given is the host's own. The same process registering
+// again keeps its row, its hash being the same.
+func (q *Queries) RecordNodeCustodyHash(ctx context.Context, arg RecordNodeCustodyHashParams) error {
+	_, err := q.db.ExecContext(ctx, recordNodeCustodyHash,
+		arg.Node,
+		arg.Incarnation,
+		arg.Hash,
+		arg.RecordedAt,
+	)
+	return err
 }
 
 const recordNodeGuestImages = `-- name: RecordNodeGuestImages :exec

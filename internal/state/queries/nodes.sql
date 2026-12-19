@@ -680,3 +680,27 @@ SELECT id, kind, workspace_id, golden_id, phase
   FROM workspace_computes
  WHERE node = @node AND phase NOT IN ('gone', 'refused')
  ORDER BY id;
+
+-- name: RecordNodeCustodyHash :exec
+-- Record the custody hash a node process registered with (#2340), in its registration's own
+-- transaction: the hex SHA-256 of a secret it keeps on its host, which a later process of the host
+-- presents to prove a lease this one was given is the host's own. The same process registering
+-- again keeps its row, its hash being the same.
+INSERT INTO node_custody_hashes (node, incarnation, hash, recorded_at)
+VALUES (@node, @incarnation, @hash, @recorded_at)
+ON CONFLICT (node, incarnation) DO UPDATE SET hash = excluded.hash, recorded_at = excluded.recorded_at;
+
+-- name: PruneNodeCustodyHashes :exec
+-- Forget the custody hash of every process of a node that is neither its current one nor the
+-- holder of an open lease on it (#2340): no claim can still need it. `node || ''`, as
+-- ListLeaseIDsOnNode has it, so SQLite reads the open leases' index, not every lease the node held.
+DELETE FROM node_custody_hashes
+ WHERE node_custody_hashes.node = @node AND node_custody_hashes.incarnation <> @current
+   AND node_custody_hashes.incarnation NOT IN (
+       SELECT l.holder_incarnation FROM leases l
+        WHERE l.node || '' = CAST(@node AS TEXT) AND l.phase NOT IN ('done','failed'));
+
+-- name: NodeCustodyHash :one
+-- The custody hash a node process registered with (#2340), which a proved claim judges a lease
+-- that process holds against once the plane that recorded it is gone.
+SELECT hash FROM node_custody_hashes WHERE node = @node AND incarnation = @incarnation;

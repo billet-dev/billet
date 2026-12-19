@@ -19,8 +19,21 @@ func TestMigration171ForgetsADispatchedUnreadReservation(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 
-	// AT 170, JUST BEFORE THE MIGRATION UNDER TEST, which the open below applies again.
+	// AT 170, JUST BEFORE THE MIGRATION UNDER TEST, which the open below applies again:
+	// rewindNewest takes back the newest, and this takes back 171 itself.
 	rewindNewest(t, db)
+
+	if err := db.Tx(ctx, func(tx *sql.Tx) error {
+		for _, stmt := range undoWorkspaceReservationsUnchecked {
+			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatalf("rewind to 170: %v", err)
+	}
 
 	const gib = int64(1) << 30
 

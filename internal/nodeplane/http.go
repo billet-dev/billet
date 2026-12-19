@@ -1860,7 +1860,22 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if placed == node {
-			claims = append(claims, CustodyClaim{LeaseID: id, RequestID: lease.RequestID})
+			claim := CustodyClaim{LeaseID: id, RequestID: lease.RequestID}
+
+			// A PROVED CLAIM IS ALSO JUDGED BY THE LEDGER'S HOLDER AND ITS KEPT HASH (#2340), read
+			// here, outside the plane's lock. A read that fails leaves the claim to the plane's own
+			// record alone: could-not-tell proves nothing.
+			if req.ProvedOnly && lease.HolderIncarnation != "" {
+				if hashes, ok := h.store.(custodyHashes); ok {
+					if hash, kept, err := hashes.NodeCustodyHash(r.Context(), node, lease.HolderIncarnation); err == nil && kept {
+						if hh, ok := parseCustodyHash(hash); ok {
+							claim.Holder, claim.HolderHash = lease.HolderIncarnation, hh
+						}
+					}
+				}
+			}
+
+			claims = append(claims, claim)
 		}
 	}
 
@@ -1890,6 +1905,11 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, nodeapi.ClaimCustodyResponse{Version: nodeapi.Version, Held: held})
+}
+
+// custodyHashes is a lease store that keeps each node process's custody hash (#2340).
+type custodyHashes interface {
+	NodeCustodyHash(ctx context.Context, node, incarnation string) (string, bool, error)
 }
 
 func (h *handler) markFailure(w http.ResponseWriter, r *http.Request) {

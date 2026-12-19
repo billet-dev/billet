@@ -2332,6 +2332,11 @@ type NodeRegistration struct {
 	// to say whether the process holding a lease is the one the host runs now.
 	// Nothing authorises anything from it.
 	Incarnation string
+	// CustodyHash is the hex SHA-256 of the custody secret this process registered with
+	// (#2340, #2332), or empty for one that said none: kept with the incarnation, so a later
+	// process of its host may prove a lease this one holds is the host's own after the plane that
+	// heard it is gone. Only a proved claim reads it.
+	CustodyHash string
 	// CodeBuildFleet is the reserved-capacity fleet this node's builds run on, or
 	// empty for on-demand compute.
 	//
@@ -3149,6 +3154,25 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: register node %s: %w", name, err)
+		}
+
+		// ITS CUSTODY HASH, WITH IT (#2340), and the hashes of this node's processes no claim can
+		// still need forgotten in the same transaction: neither its current process nor the holder
+		// of an open lease on it.
+		if incarnation := strings.TrimSpace(reg.Incarnation); incarnation != "" {
+			if hash := strings.TrimSpace(reg.CustodyHash); hash != "" {
+				if err := q.RecordNodeCustodyHash(ctx, ledgerdb.RecordNodeCustodyHashParams{
+					Node: name, Incarnation: incarnation, Hash: hash, RecordedAt: now,
+				}); err != nil {
+					return fmt.Errorf("alloc: record node %s's custody hash: %w", name, err)
+				}
+			}
+
+			if err := q.PruneNodeCustodyHashes(ctx, ledgerdb.PruneNodeCustodyHashesParams{
+				Node: name, Current: incarnation,
+			}); err != nil {
+				return fmt.Errorf("alloc: prune node %s's custody hashes: %w", name, err)
+			}
 		}
 
 		suspends := reg.SuspendsWorkspaces && reg.RunsWorkspaces && reg.WireVersion >= SuspendsWireVersion

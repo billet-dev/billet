@@ -1826,6 +1826,12 @@ func (p *Plane) register(
 		// node the plane will never send one.
 		capability := negotiatedWorkspaces(req.Workspaces, negotiated)
 		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = capability.Runs, capability.Builds, capability.Store
+
+		// ITS CUSTODY HASH, KEPT IN THE LEDGER WITH IT (#2340), so a predecessor's lease stays provable
+		// across this controller's restart. Only one the plane can read.
+		if h, ok := parseCustodyHash(custodyHash); ok {
+			reg.CustodyHash = hex.EncodeToString(h[:])
+		}
 		reg.SaidRunsWorkspaces = capability.Runs
 		reg.SuspendsWorkspaces, reg.ForksWorkspaces = capability.Suspends, capability.Forks
 		reg.SaidSuspends = capability.Runs && req.Workspaces != nil && req.Workspaces.Suspends &&
@@ -2808,9 +2814,15 @@ func (p *Plane) adoptOwnershipLocked(
 
 // CustodyClaim is a lease a superseded process says it holds, which the ledger
 // places on its node, and the request the ledger says it was launched under.
+//
+// Holder and HolderHash are, for a proved claim, the process the ledger records as holding the
+// lease (holder_incarnation) and the custody hash the ledger keeps for it (#2340): what the claim
+// is judged by where this plane holds no owner record with a hash, after a restart or a failover.
 type CustodyClaim struct {
-	LeaseID   string
-	RequestID int64
+	LeaseID    string
+	RequestID  int64
+	Holder     string
+	HolderHash [sha256.Size]byte
 }
 
 // ClaimCustody records that a superseded process holds these leases, restoring on
@@ -2869,6 +2881,17 @@ func (p *Plane) claimCustody(
 	for _, claim := range claims {
 		id := claim.LeaseID
 		owner, taken := p.owners[id]
+
+		// THE LEDGER IS THE AUTHORITY WHERE THIS PLANE HOLDS NO OWNER WITH A HASH (#2340): a restart
+		// or a failover forgot it, and the ledger's holder and the hash kept for it say the same thing
+		// the record would have, judged by the same rule below.
+		if provedOnly && claim.Holder != "" && claim.HolderHash != ([sha256.Size]byte{}) &&
+			(!taken || owner.custodyHash == ([sha256.Size]byte{})) &&
+			(!taken || owner.incarnation == claim.Holder) {
+			owner = leaseOwner{node: node, incarnation: claim.Holder, requestID: owner.requestID, seq: owner.seq,
+				custodyHash: claim.HolderHash}
+			taken = true
+		}
 
 		switch {
 		// A PROVED CLAIM RECORDS NO LEASE WITH NO OWNER: no proof covers one, and a recovery
