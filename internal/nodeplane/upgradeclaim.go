@@ -128,7 +128,7 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 	// host's, whether its own write ends, fails or never starts. It is numbered, so only the
 	// newest report accepted stamps (#2256).
 	n.claimSeq++
-	seq := n.claimSeq
+	seq, arrived := n.claimSeq, p.now()
 	n.claimAt, n.claimNone = time.Time{}, false
 
 	p.mu.Unlock()
@@ -158,7 +158,7 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 
 	want := writtenClaim{epoch: epoch, claim: encoded}
 	if p.claims.cached(name) == want {
-		p.claimKept(name, incarnation, epoch, seq, none)
+		p.claimKept(ctx, name, incarnation, epoch, seq, arrived, none)
 
 		return nil
 	}
@@ -175,24 +175,29 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 	}
 
 	p.claims.remember(name, &want)
-	p.claimKept(name, incarnation, epoch, seq, none)
+	p.claimKept(ctx, name, incarnation, epoch, seq, arrived, none)
 
 	return nil
 }
 
-// claimKept stamps the arrival of a claim the ledger holds, and whether it was none, for the
-// process and registration that reported it, and only as the newest report it accepted under
-// them: an older report kept after a newer one was accepted stamps nothing.
-func (p *Plane) claimKept(name, incarnation string, epoch int64, seq uint64, none bool) {
+// claimKept stamps a claim the ledger holds with when the plane accepted its report, and whether it
+// was none, for the process and registration that reported it, and only as the newest report it
+// accepted under them: an older report kept after a newer one was accepted stamps nothing, and
+// neither does one whose request ended meanwhile. ACCEPTED, NEVER KEPT: a report read before an
+// idle stop's cordon is accepted within its request's life, however long its write and this lock
+// then take (#2256).
+func (p *Plane) claimKept(ctx context.Context, name, incarnation string, epoch int64, seq uint64, arrived time.Time,
+	none bool,
+) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	n, ok := p.nodes[name]
-	if !ok || n.incarnation != incarnation || n.ledgerEpoch != epoch || n.claimSeq != seq {
+	if !ok || n.incarnation != incarnation || n.ledgerEpoch != epoch || n.claimSeq != seq || ctx.Err() != nil {
 		return
 	}
 
-	n.claimAt, n.claimNone = p.now(), none
+	n.claimAt, n.claimNone = arrived, none
 }
 
 // upgradeClaim keeps one report of a node's host's upgrade claim

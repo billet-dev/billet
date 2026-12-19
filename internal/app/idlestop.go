@@ -86,8 +86,10 @@ type idleJudge struct {
 	log        *slog.Logger
 	last       idlestop.Verdict
 	judged     bool
-	// node is the one node the last observation read, "" when it read none or several.
-	node string
+	// node is the one node the last observation read, "" when it read none or several, and
+	// nodeEpoch the registration the ledger held it at.
+	node      string
+	nodeEpoch int64
 }
 
 // facts reads what the judge decides from, each part marked unread when it could not be read.
@@ -100,7 +102,7 @@ type idleJudge struct {
 func (j *idleJudge) facts(ctx context.Context, own *alloc.IdleStop) idlestop.Facts {
 	f := idlestop.Facts{StartedAt: j.started}
 	began := j.now()
-	j.node = ""
+	j.node, j.nodeEpoch = "", 0
 
 	l, err := j.ledger.IdleLedger(ctx)
 	if err != nil {
@@ -118,7 +120,7 @@ func (j *idleJudge) facts(ctx context.Context, own *alloc.IdleStop) idlestop.Fac
 
 		if len(l.Nodes) == 1 {
 			n := l.Nodes[0]
-			j.node = n.Name
+			j.node, j.nodeEpoch = n.Name, n.Epoch
 
 			// THE ONE NODE IS THIS HOST'S ONLY AS BOTH THE LEDGER AND THE PLANE HOLD IT, at one
 			// registration, the plane having heard from it within its contact window, and only

@@ -315,7 +315,7 @@ func (s *idleStopper) prove(ctx context.Context, st alloc.IdleStop, since time.T
 			break
 		}
 
-		if err := s.sleep(ctx, idleClaimPoll); err != nil {
+		if err := s.sleep(ctx, min(idleClaimPoll, deadline.Sub(s.now()))); err != nil {
 			return "the controller is stopping"
 		}
 	}
@@ -324,8 +324,9 @@ func (s *idleStopper) prove(ctx context.Context, st alloc.IdleStop, since time.T
 }
 
 // claimSince says the plane keeps, as the newest report of the stop's node's present process and
-// registration, a claim of none the node read after the stop's cordon; false where the cordon's
-// time cannot be read.
+// registration, a claim of none the node read after the stop's cordon, the plane holding the node
+// as the judge last proved it: at the registration the ledger held, in contact, alone and running
+// nothing. False where the cordon's time cannot be read, or the plane gives no word.
 func (s *idleStopper) claimSince(st alloc.IdleStop) bool {
 	cordoned, err := time.Parse(time.RFC3339Nano, st.CordonedAt)
 	if err != nil {
@@ -334,7 +335,8 @@ func (s *idleStopper) claimSince(st alloc.IdleStop) bool {
 
 	c, held := s.judge.plane.ContactOf(st.Node)
 
-	return held && c.ClaimNone && c.ClaimAt.After(cordoned.Add(idleClaimMargin))
+	return held && c.Epoch == s.judge.nodeEpoch && c.InContact && c.RunsNothing && c.Alone && c.ClaimNone &&
+		c.ClaimAt.After(cordoned.Add(idleClaimMargin))
 }
 
 // reprove judges again, with the stop's own cordon set aside and required to stand: the same
@@ -359,14 +361,22 @@ func (s *idleStopper) reprove(ctx context.Context, st alloc.IdleStop, since time
 		return "the node's claim read since the cordon is no longer the one the plane keeps"
 	case v.Wake.Before(st.WakeAt):
 		return "work came due before the wake the stop recorded"
-	case st.WakeAt.Sub(s.now()) < idlestop.MinWakeLead:
-		return "the wake the stop recorded is too near to be the host's"
-	case s.now().Sub(began) > idleObserveWithin:
-		// ITS PARTS READ TOO FAR APART to be one moment's.
-		return "the second look took too long to judge"
 	}
 
-	return s.quiet(since)
+	if why := s.quiet(since); why != "" {
+		return why
+	}
+
+	// THE BOUNDS ONCE EVERY PART IS READ, the edge last among them.
+	switch now := s.now(); {
+	case now.Sub(began) > idleObserveWithin:
+		// ITS PARTS READ TOO FAR APART to be one moment's.
+		return "the second look took too long to judge"
+	case st.WakeAt.Sub(now) < idlestop.MinWakeLead:
+		return "the wake the stop recorded is too near to be the host's"
+	}
+
+	return ""
 }
 
 // quiet says whether the edge served nothing since the stop began: "" when it did not.

@@ -117,6 +117,11 @@ func (a *Allocator) UncordonNodeAt(ctx context.Context, name, cordonedAt string)
 			return fmt.Errorf("alloc: read node %s: %w", name, err)
 		}
 
+		// A RESUME OF ANOTHER CORDON lifts nothing, as the uncordon below would answer it.
+		if cordonedAt != "" && cordonedAt != row.CordonedAt {
+			return nil
+		}
+
 		// AN IDLE STOP EC2 WAS ASKED FOR KEEPS ITS CORDON until the stop has landed or its controller
 		// has seen it did not (#2256): lifted, the host would take a session its stop then ends.
 		if err := idleStopHolds(ctx, q, name, row); err != nil {

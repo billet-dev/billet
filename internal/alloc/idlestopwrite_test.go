@@ -302,6 +302,11 @@ func TestAResumeLeavesTheCordonOfAStopEC2WasAskedFor(t *testing.T) {
 		}
 	}
 
+	// A RESUME OF ANOTHER CORDON is answered as one, lifting nothing, never refused.
+	if lifted, err := a.UncordonNodeAt(ctx, "host-a", "2026-01-01T00:00:00Z"); err != nil || lifted {
+		t.Errorf("a resume of another cordon during the stop: %t, %v; want nothing lifted and no error", lifted, err)
+	}
+
 	if cordons := cordonsOf(t, a); len(cordons) != 1 || cordons[0].CordonedAt != st.CordonedAt {
 		t.Fatalf("the stop's cordon reads %+v after a refused resume", cordons)
 	}

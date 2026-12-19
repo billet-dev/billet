@@ -131,22 +131,22 @@ func TestAClaimIsStampedForItsReporterAlone(t *testing.T) {
 		return c
 	}
 
-	p.claimKept("host", "process-b", epoch, 2, true)
-	p.claimKept("host", "process-a", epoch+1, 2, true)
-	p.claimKept("other", "process-a", epoch, 2, true)
-	p.claimKept("host", "process-a", epoch, 1, true)
+	p.claimKept(t.Context(), "host", "process-b", epoch, 2, clock.now(), true)
+	p.claimKept(t.Context(), "host", "process-a", epoch+1, 2, clock.now(), true)
+	p.claimKept(t.Context(), "other", "process-a", epoch, 2, clock.now(), true)
+	p.claimKept(t.Context(), "host", "process-a", epoch, 1, clock.now(), true)
 
 	if c := read(); !c.ClaimAt.IsZero() {
 		t.Fatalf("a claim another process, registration or older report made was stamped: %+v", c)
 	}
 
-	p.claimKept("host", "process-a", epoch, 2, true)
+	p.claimKept(t.Context(), "host", "process-a", epoch, 2, clock.now(), true)
 
 	if c := read(); c.ClaimAt.IsZero() || !c.ClaimNone {
 		t.Fatalf("its own newest report's none reads %+v, want stamped none", c)
 	}
 
-	p.claimKept("host", "process-a", epoch, 2, false)
+	p.claimKept(t.Context(), "host", "process-a", epoch, 2, clock.now(), false)
 
 	if c := read(); c.ClaimAt.IsZero() || c.ClaimNone {
 		t.Fatalf("its own newest report's held reads %+v, want stamped and not none", c)
@@ -188,5 +188,62 @@ func TestAReportEndedBeforeItsTurnForgetsTheLastStamp(t *testing.T) {
 
 	if c, _ := p.ContactOf("host"); !c.ClaimAt.IsZero() {
 		t.Fatalf("after a report that ended before its turn the last none reads kept: %+v", c)
+	}
+}
+
+// A CLAIM IS STAMPED WITH WHEN ITS REPORT WAS ACCEPTED (#2256), however long its write and the
+// plane's lock took after; and one whose request ended before its stamp stamps nothing.
+func TestAClaimIsStampedWithItsAcceptance(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	p := testPlane(t, WithClock(clock.now), WithRegistrar(newLedger()))
+
+	register(t, p, "host", config.ProviderDocker)
+
+	p.mu.Lock()
+	n := p.nodes["host"]
+	n.incarnation, n.claimSeq = "process-a", 1
+	epoch := n.ledgerEpoch
+	p.mu.Unlock()
+
+	accepted := clock.now()
+	clock.advancePastSilence()
+
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	p.claimKept(ended, "host", "process-a", epoch, 1, accepted, true)
+
+	if c, _ := p.ContactOf("host"); !c.ClaimAt.IsZero() {
+		t.Fatalf("a report whose request ended was stamped: %+v", c)
+	}
+
+	p.claimKept(t.Context(), "host", "process-a", epoch, 1, accepted, true)
+
+	if c, _ := p.ContactOf("host"); !c.ClaimAt.Equal(accepted) {
+		t.Fatalf("a report kept long after it was accepted reads %s, want its acceptance %s", c.ClaimAt, accepted)
+	}
+}
+
+// A BUSY PLANE GIVES NO WORD ON A NODE (#2256): an idle stop that waited for its lock would hold
+// its cordon as long as the plane's ledger work, so it answers not held, which keeps the host up.
+func TestABusyPlaneGivesNoWord(t *testing.T) {
+	t.Parallel()
+
+	p := testPlane(t)
+
+	register(t, p, "host", config.ProviderDocker)
+
+	p.mu.Lock()
+	_, held := p.ContactOf("host")
+	p.mu.Unlock()
+
+	if held {
+		t.Fatal("a plane whose lock is held gave its word on a node")
+	}
+
+	if _, held := p.ContactOf("host"); !held {
+		t.Fatal("a plane whose lock is free gave no word on a node it holds")
 	}
 }

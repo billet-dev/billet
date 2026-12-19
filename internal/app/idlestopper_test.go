@@ -413,6 +413,16 @@ func TestAStopThatCannotGoOnIsUndoneWhole(t *testing.T) {
 				}
 			}
 		}, afterWake, "the node's claim read since the cordon is no longer the one the plane keeps"},
+		"a final edge read past the bound": {func(r *stopRig) {
+			r.onAdvance = func(to string) {
+				if to == alloc.IdleStopWakeWritten {
+					// THE JUDGE'S OWN EDGE READ QUICK, THE LAST ONE SLOW, its answer still quiet.
+					ref := &edgeActivityRef{}
+					ref.store(&slowEdge{mutableActivity: r.edge, r: r, quick: 1}, make(chan struct{}))
+					r.s.judge.edge = ref
+				}
+			}
+		}, afterWake, "the second look took too long to judge"},
 		"a second look that took too long": {func(r *stopRig) {
 			r.onAdvance = func(to string) {
 				if to == alloc.IdleStopWakeWritten {
@@ -863,4 +873,96 @@ func TestAWakeIsRecordedToTheSecond(t *testing.T) {
 		!r.written[0].At.Equal(r.record.WakeAt) {
 		t.Fatalf("the wake recorded is %+v and written %+v, want %s", r.record, r.written, idleNow.Add(55*time.Minute))
 	}
+}
+
+// flippingPlane is the rig's plane, giving its word as the rig's for good reads, then as flip
+// changes it, its last claim still stamped.
+type flippingPlane struct {
+	fakePlane
+	good  int
+	reads int
+	flip  func(*nodeplane.Contact)
+}
+
+func (f *flippingPlane) ContactOf(name string) (nodeplane.Contact, bool) {
+	c, held := f.fakePlane.ContactOf(name)
+
+	f.reads++
+	if f.reads > f.good {
+		f.flip(&c)
+	}
+
+	return c, held
+}
+
+// THE CLAIM'S READ HOLDS THE NODE AS THE JUDGE PROVED IT (#2256): a registration begun or moved,
+// an instance it runs, or another node beside it, between the judge's read and the claim's a
+// moment later, ends the stop, its last claim still stamped.
+func TestTheClaimsReadHoldsTheNodeAsProved(t *testing.T) {
+	t.Parallel()
+
+	for name, flip := range map[string]func(*nodeplane.Contact){
+		"a registration begun":   func(c *nodeplane.Contact) { c.InContact = false },
+		"a registration moved":   func(c *nodeplane.Contact) { c.Epoch++ },
+		"an instance it runs":    func(c *nodeplane.Contact) { c.RunsNothing = false },
+		"another node beside it": func(c *nodeplane.Contact) { c.Alone = false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newStopRig(t)
+			r.verdict()
+			r.onAdvance = func(to string) {
+				if to == alloc.IdleStopWakeWritten {
+					r.s.judge.plane = &flippingPlane{fakePlane: r.plane, good: 1, flip: flip}
+				}
+			}
+			r.s.once(t.Context())
+
+			if got, want := r.said(), "exclusion, begin, create, get, advance wake_written, delete, end, release"; got != want {
+				t.Fatalf("the stop did\n  %s\nwant\n  %s\n%s", got, want, r.log.String())
+			}
+
+			r.undoneFor("the node's claim read since the cordon is no longer the one the plane keeps")
+		})
+	}
+}
+
+// THE CLAIM'S WAIT KEEPS TO ITS BOUND: a node that never reports holds the stop's cordon no longer
+// than the wait promises, its last sleep cut to what is left.
+func TestTheClaimsWaitKeepsToItsBound(t *testing.T) {
+	t.Parallel()
+
+	r := newStopRig(t)
+	r.verdict()
+	r.claimReport = false
+	r.s.once(t.Context())
+
+	var waited time.Duration
+	for _, d := range r.slept {
+		waited += d
+	}
+
+	if waited != idleClaimWithin {
+		t.Errorf("the stop waited %s for a claim, want exactly its bound %s", waited, idleClaimWithin)
+	}
+
+	r.undoneFor("the node reported no upgrade claim it read after the cordon")
+}
+
+// slowEdge is the rig's edge, its reads after the quick ones taking past an observation's bound.
+type slowEdge struct {
+	*mutableActivity
+	r     *stopRig
+	quick int
+	reads int
+}
+
+func (e *slowEdge) Activity() (int, time.Time) {
+	e.reads++
+	if e.reads > e.quick {
+		e.r.advance(idleObserveWithin + time.Second)
+	}
+
+	return e.mutableActivity.Activity()
 }
