@@ -107,6 +107,10 @@ type idleStopper struct {
 	// next may begin.
 	tries   int
 	nextTry time.Time
+	// committed is when the stop under way saw its record and cordon committed, by this
+	// controller's clock: its claim's margin counts from there, never from the cordon's own time,
+	// which is read before the transaction that commits it.
+	committed time.Time
 }
 
 // run settles and judges every idleEvery until ctx ends; a stopper with no judge does nothing
@@ -179,9 +183,11 @@ func (s *idleStopper) settle(ctx context.Context) (settled, recorded bool) {
 
 	switch {
 	case boot != st.BootID:
-		// THE HOST STOPPED AND WAS STARTED AGAIN: its wake fired or another started it, so the
-		// wake is due nothing more, and its cordon is lifted.
-		s.undo(ctx, st, true, "the host was started again after its idle stop")
+		// THE HOST BOOTED AGAIN, and its cordon is lifted; its wake is deleted only where the stop
+		// never asked EC2. A reboot of the guest's own proves nothing of a stop EC2 was asked for,
+		// which may land yet, and a wake left starts a running host to no effect and deletes itself
+		// once it has fired.
+		s.undo(ctx, st, st.Phase != alloc.IdleStopStopAsked, "the host was started again after its idle stop")
 	case st.Phase != alloc.IdleStopStopAsked:
 		// THE STOP WAS NEVER ASKED of EC2: a controller ended mid-way, on this boot.
 		s.undo(ctx, st, true, "an idle stop ended before it asked EC2 to stop its host")
@@ -250,6 +256,8 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 
 		return
 	}
+
+	s.committed = s.now()
 
 	s.log.Info("the deployment is idle; its host is stopping", "node", node, "wake", st.WakeAt, "schedule", name)
 
@@ -324,19 +332,14 @@ func (s *idleStopper) prove(ctx context.Context, st alloc.IdleStop, since time.T
 }
 
 // claimSince says the plane keeps, as the newest report of the stop's node's present process and
-// registration, a claim of none the node read after the stop's cordon, the plane holding the node
-// as the judge last proved it: at the registration the ledger held, in contact, alone and running
-// nothing. False where the cordon's time cannot be read, or the plane gives no word.
+// registration, a claim of none the node read after the stop's cordon was committed, the plane
+// holding the node as the judge last proved it: at the registration the ledger held, in contact,
+// alone and running nothing. False where the plane gives no word.
 func (s *idleStopper) claimSince(st alloc.IdleStop) bool {
-	cordoned, err := time.Parse(time.RFC3339Nano, st.CordonedAt)
-	if err != nil {
-		return false
-	}
-
 	c, held := s.judge.plane.ContactOf(st.Node)
 
-	return held && c.Epoch == s.judge.nodeEpoch && c.InContact && c.RunsNothing && c.Alone && c.ClaimNone &&
-		c.ClaimAt.After(cordoned.Add(idleClaimMargin))
+	return held && !s.committed.IsZero() && c.Epoch == s.judge.nodeEpoch && c.InContact && c.RunsNothing &&
+		c.Alone && c.ClaimNone && c.ClaimAt.After(s.committed.Add(idleClaimMargin))
 }
 
 // reprove judges again, with the stop's own cordon set aside and required to stand: the same

@@ -52,6 +52,8 @@ type stopRig struct {
 	onAdvance func(to string)
 	// shutdownOnLand ends the stop's wait for the host to stop, as its shutdown would.
 	shutdownOnLand bool
+	// beginTakes is how long the stop's record takes to commit, its cordon's time read before.
+	beginTakes time.Duration
 
 	written   []awsscheduler.Wake
 	schedule  *awsscheduler.Wake
@@ -165,6 +167,7 @@ func (r *stopRig) BeginIdleStop(_ context.Context, plan alloc.IdleStopPlan) (all
 	r.record = &st
 	r.idle.l.Cordons = append(r.idle.l.Cordons, alloc.IdleCordon{Node: plan.Node, CordonedAt: at, Actor: alloc.IdleStopActor})
 	r.events = append(r.events, "begin")
+	r.advance(r.beginTakes)
 
 	return st, nil
 }
@@ -622,11 +625,12 @@ func TestAnEarlierStopIsSettledByWhatItDid(t *testing.T) {
 		want        string
 		kept        bool
 	}{
-		"stopped and started again": {alloc.IdleStopStopAsked, "boot-2", time.Minute, "delete, end", false},
-		"cordoned on this boot":     {alloc.IdleStopCordoned, "boot-1", time.Minute, "delete, end", false},
-		"wake written on this boot": {alloc.IdleStopWakeWritten, "boot-1", time.Minute, "delete, end", false},
-		"asked, may land yet":       {alloc.IdleStopStopAsked, "boot-1", time.Minute, "", true},
-		"asked, did not land":       {alloc.IdleStopStopAsked, "boot-1", idleLandWithin, "end", false},
+		"asked, then booted again":   {alloc.IdleStopStopAsked, "boot-2", time.Minute, "end", false},
+		"written, then booted again": {alloc.IdleStopWakeWritten, "boot-2", time.Minute, "delete, end", false},
+		"cordoned on this boot":      {alloc.IdleStopCordoned, "boot-1", time.Minute, "delete, end", false},
+		"wake written on this boot":  {alloc.IdleStopWakeWritten, "boot-1", time.Minute, "delete, end", false},
+		"asked, may land yet":        {alloc.IdleStopStopAsked, "boot-1", time.Minute, "", true},
+		"asked, did not land":        {alloc.IdleStopStopAsked, "boot-1", idleLandWithin, "end", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -708,8 +712,9 @@ func TestAControllerThatNoLongerStopsStillSettles(t *testing.T) {
 		t.Fatal("a stopper was done on the pass that settled a stop")
 	}
 
-	if r.said() != "delete, end" || r.record != nil || len(r.idle.l.Cordons) != 0 || r.schedule != nil {
-		t.Fatalf("settling did %q, leaving %+v, %v and %v", r.said(), r.record, r.idle.l.Cordons, r.schedule)
+	if r.said() != "end" || r.record != nil || len(r.idle.l.Cordons) != 0 || r.schedule == nil {
+		t.Fatalf("settling did %q, leaving %+v, %v and %v; want its cordon lifted and its wake kept", r.said(),
+			r.record, r.idle.l.Cordons, r.schedule)
 	}
 
 	if done := r.s.once(t.Context()); !done {
@@ -965,4 +970,24 @@ func (e *slowEdge) Activity() (int, time.Time) {
 	}
 
 	return e.mutableActivity.Activity()
+}
+
+// THE CLAIM'S MARGIN COUNTS FROM THE COMMIT (#2256): a stop whose record took a minute to commit
+// waits for a claim the node read after that, never one read in the minute its cordon was
+// invisible to everyone else.
+func TestTheClaimsMarginCountsFromTheCommit(t *testing.T) {
+	t.Parallel()
+
+	r := newStopRig(t)
+	r.verdict()
+	r.beginTakes = time.Minute
+	r.s.once(t.Context())
+
+	if !strings.Contains(r.said(), "create") {
+		t.Fatalf("the stop did %s\n%s", r.said(), r.log.String())
+	}
+
+	if committed := idleNow.Add(time.Minute); !r.createdAt.After(committed.Add(idleClaimMargin)) {
+		t.Errorf("the wake was written at %s, within %s of the commit at %s", r.createdAt, idleClaimMargin, committed)
+	}
 }
