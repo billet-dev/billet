@@ -12,11 +12,15 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/alloc"
@@ -29,6 +33,8 @@ import (
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/nodeplane"
 	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // emptyAttempt is one emptying the plane carried to the node: the access point it named, whether the real emptier
@@ -417,6 +423,181 @@ func (c *createdIDs) ids() ([]string, []string) {
 	return append([]string(nil), c.made...), append([]string(nil), c.tokens...)
 }
 
+// liveTree is what the live tests fill an owner's home with, as the paths a listing of it answers, sorted:
+// directories, files, a link (never followed, its target the host's) and a directory its owner may not write, which
+// an emptying must make writable to empty. An emptying counts every one of them.
+var liveTree = []string{".claude", ".claude/projects", ".claude/projects/session.jsonl", ".claude/settings.json",
+	"link", "locked", "locked/secret", "notes.txt"}
+
+// fillLiveHome makes liveTree under the home's root, a descriptor, following no link.
+func fillLiveHome(_ context.Context, root int) error {
+	for _, d := range []string{".claude", ".claude/projects", "locked"} {
+		if err := unix.Mkdirat(root, d, 0o700); err != nil {
+			return fmt.Errorf("make %s: %w", d, err)
+		}
+	}
+
+	for _, f := range []string{".claude/projects/session.jsonl", ".claude/settings.json", "locked/secret", "notes.txt"} {
+		fd, err := unix.Openat(root, f, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+		if err != nil {
+			return fmt.Errorf("make %s: %w", f, err)
+		}
+
+		_, werr := unix.Write(fd, []byte("billet live test\n"))
+
+		if err := errors.Join(werr, unix.Close(fd)); err != nil {
+			return fmt.Errorf("write %s: %w", f, err)
+		}
+	}
+
+	if err := unix.Symlinkat("/etc/passwd", root, "link"); err != nil {
+		return fmt.Errorf("make link: %w", err)
+	}
+
+	// A DIRECTORY ITS OWNER MAY NOT WRITE, made so last, once what it holds is in it.
+	if err := unix.Fchmodat(root, "locked", 0o500, 0); err != nil {
+		return fmt.Errorf("lock locked: %w", err)
+	}
+
+	return nil
+}
+
+// listLiveHome is every path under the home's root, a descriptor, sorted, following no link.
+func listLiveHome(root int) ([]string, error) {
+	var out []string
+
+	var walk func(dir int, prefix string) error
+
+	walk = func(dir int, prefix string) error {
+		dup, err := unix.Openat(dir, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+
+		f := os.NewFile(uintptr(dup), "home-dir")
+		names, err := f.Readdirnames(-1)
+		_ = f.Close()
+
+		if err != nil {
+			return err
+		}
+
+		for _, n := range names {
+			p := path.Join(prefix, n)
+			out = append(out, p)
+
+			var st unix.Stat_t
+			if err := unix.Fstatat(dir, n, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+				return err
+			}
+
+			if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+				continue
+			}
+
+			sub, err := unix.Openat(dir, n, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			if err != nil {
+				return err
+			}
+
+			err = walk(sub, p)
+			_ = unix.Close(sub)
+
+			if err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}
+
+	if err := walk(root, ""); err != nil {
+		return nil, err
+	}
+
+	slices.Sort(out)
+
+	return out, nil
+}
+
+// throughLiveHome runs do on owner's home at ap through the node's own path to it, as an emptying reaches it: a
+// credential the homes mint for that access point alone (session, a hex id, names it), the tunnel, and the home
+// mounted in a namespace of its own with its root proved uid's; do in Empty's place.
+func throughLiveHome(ctx context.Context, homes *EFSHomes, nodeCfg config.NodeEFSHomesConfig, dir string,
+	owner agentauth.Owner, ap alloc.EFSHomeAccessPoint, uid int64, session string,
+	do func(ctx context.Context, root int) error,
+) error {
+	name, err := efshome.SessionName(owner, session)
+	if err != nil {
+		return err
+	}
+
+	delivery, err := homes.deliver(ctx, owner, ap, uid, name)
+	if err != nil {
+		return fmt.Errorf("mint the home's credential: %w", err)
+	}
+
+	node := newEFSHomes(nodeCfg)
+	node.emptyDir = dir
+	node.emptyNFS = func(walk, hard context.Context, d string, port int, u int64) (homeempty.Result, error) {
+		return homeempty.InNFS(walk, hard, d, port, u, func(c context.Context, root int) (homeempty.Result, error) {
+			if err := do(c, root); err != nil {
+				return homeempty.Result{}, err
+			}
+
+			return homeempty.Result{Outcome: homeempty.Emptied}, nil
+		})
+	}
+
+	_, err = noderuntime.EmptyHome(ctx, node, nodeapi.WorkspaceCommand{HomeEmpty: &nodeapi.HomeEmpty{
+		EFS: delivery.EFS, NotAfter: time.Now().Add(2 * time.Minute)}})
+
+	return err
+}
+
+// holdLiveHome gives owner a workspace that is not destroyed, which holds their home: a golden built and published
+// through the controller, as runningWorkspace makes one, and a workspace created from it for owner's ids.
+func holdLiveHome(t *testing.T, ctl *workspacectl.Controller, a *alloc.Allocator, owner agentauth.Owner) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	g, b, err := a.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
+		Scope: "acme/web", RepositoryID: 7777, Image: "img@g1", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "live",
+	})
+	if err != nil {
+		t.Fatalf("RequestGoldenBuild: %v", err)
+	}
+
+	epoch, err := a.MarkComputeLaunching(ctx, b.ID, b.Epoch, "inc-1")
+	if err != nil {
+		t.Fatalf("MarkComputeLaunching: %v", err)
+	}
+
+	if epoch, err = a.MarkComputeRunning(ctx, b.ID, epoch); err != nil {
+		t.Fatalf("MarkComputeRunning: %v", err)
+	}
+
+	if err := a.RecordGoldenEvidence(ctx, b.ID, epoch, "inc-1", ctlDeployment, workspace.GoldenEvidence{
+		Deployment: ctlDeployment, Builder: b.ID, Scope: g.Scope, Disk: "golden-" + b.ID + "@g1",
+		Fingerprint: "sha256:fp", Record: "sha256:r", State: "sha256:s", Memory: "sha256:m",
+	}); err != nil {
+		t.Fatalf("RecordGoldenEvidence: %v", err)
+	}
+
+	for range 3 {
+		if err := ctl.Pass(ctx); err != nil {
+			t.Logf("a pass reported: %v", err)
+		}
+	}
+
+	if _, _, err := a.CreateWorkspace(ctx, alloc.CreateRequest{Owner: "held", Organisation: "acme",
+		OwnerID: owner.User, OrganisationID: owner.Org, RepositoryID: 7777, Repository: "acme/web", Name: "held",
+		GoldenID: g.ID, CreatedBy: "live"}); err != nil {
+		t.Fatalf("CreateWorkspace for the held owner: %v", err)
+	}
+}
+
 // liveOwner is an owner of this run's own: the test's organisation and a random user, so that no other run's home,
 // whose directory is /homes/<org>/<user>, is ever this run's.
 func liveOwner(t *testing.T) agentauth.Owner {
@@ -430,25 +611,25 @@ func liveOwner(t *testing.T) agentauth.Owner {
 	return agentauth.Owner{Org: 2268, User: int64(binary.BigEndian.Uint64(b[:])>>2) + 1}
 }
 
-// A HOME IS REMOVED FROM ITS OPERATOR'S COMMAND, AGAINST A REAL EFS FILE SYSTEM (#2268): the operator's
+// A HOME IS REMOVED FROM ITS OPERATOR'S COMMAND, AGAINST A REAL EFS FILE SYSTEM (#2268, #1465): the operator's
 // RemoveHomeRemoval, as `billet workspaces homes remove` runs it, against a ledger bound to its deployment by that
 // deployment's controller claim, tags the owner's access point, asks the control plane over its real operator socket
 // to empty the home, which the relay carries to the node's own emptying on this host (the tunnel under the credential
 // the homes minted, the home mounted in a namespace of its own and walked empty), deletes the access point only on
-// that answer, and records the removal done only on EFS's AccessPointNotFound by id. The test holds the emptying to
-// have run for this run's access point and answered emptied, the ledger to record the removal done for it, and EFS
-// to say the access point is gone.
+// that answer, and records the removal done only on EFS's AccessPointNotFound by id.
 //
-// THE HOME HOLDS ITS ROOT ALONE: a new home is made for the run, so the walk removes nothing and the proof is of the
-// path (the relay, the tunnel, the mount, the walk's read back and the delete on its answer), not of a tree's
-// removal, which homeempty's own tests make and walk on real files.
+// #1465's done-when, on EFS: two owners of the run's own, each home filled with liveTree through its owner's access
+// point. The one a workspace holds is refused before anything is tagged or emptied, and its home is listed intact.
+// The other's is removed: its emptyings removed the tree whole, the last answered emptied while the removal was still
+// open, the ledger records it done, EFS says its access point is gone, and the home, listed through a fresh access
+// point the homes make again at the same path and uid, holds nothing. Every fill and listing runs through the node's
+// own path to the home, under a credential minted for that access point alone.
 //
 // It runs as root, since the emptying mounts the home, against resources its caller made in a development account:
 // an encrypted file system with billet's deny-only policy, a mount target this host reaches, and a client role the
-// caller may assume that may mount and write through any access point of it. It makes one owner's home, of an owner
-// made for this run alone, and removes nothing else: should the run stop before its delete, its cleanup deletes
-// that one access point by id and fails the test if it cannot prove it gone. The caller's credential is in the
-// environment:
+// caller may assume that may mount and write through any access point of it. It makes the homes of two owners made
+// for this run alone, and removes nothing else: its cleanup deletes every access point its creates made, by id, and
+// fails the test naming any it cannot prove gone. The caller's credential is in the environment:
 //
 //	BILLET_LIVE_EFS_REMOVAL=1 BILLET_LIVE_EFS_REGION=us-west-2 \
 //	BILLET_LIVE_EFS_FS=fs-... BILLET_LIVE_EFS_ROLE=arn:aws:iam::...:role/... \
@@ -486,8 +667,12 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, a, wire, db, _ := controllerWithAllocator(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+	ctl, a, wire, db, _ := controllerWithAllocator(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, nil, nil)
+
+	// TWO OWNERS OF THIS RUN'S OWN: one whose home is removed, and one a workspace holds, whose removal is refused.
+	owner, held := liveOwner(t), liveOwner(t)
+	holdLiveHome(t, ctl, a, held)
 
 	if _, err := db.ClaimController(t.Context(), "live-efs-removal", deployment); err != nil {
 		t.Fatalf("claim the controller: %v", err)
@@ -498,8 +683,10 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	cfg.Server.Workspaces = &config.WorkspacesConfig{Homes: &config.HomesConfig{Backend: config.HomesEFS,
 		EFS: &efsCfg}}
 
-	owner := liveOwner(t)
-	t.Logf("this run is deployment %s, owner %d/%d", deployment, owner.Org, owner.User)
+	t.Logf("this run is deployment %s, owner %d/%d, held owner %d/%d", deployment, owner.Org, owner.User, held.Org,
+		held.User)
+
+	nodeCfg := config.NodeEFSHomesConfig{Region: region, FileSystemID: fsID}
 
 	homes, err := NewEFSHomes(efsCfg, deployment, a)
 	if err != nil {
@@ -532,7 +719,7 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	wire.emptyFails = true
 	wire.mu.Unlock()
 
-	node := newEFSHomes(config.NodeEFSHomesConfig{Region: region, FileSystemID: fsID})
+	node := newEFSHomes(nodeCfg)
 	node.emptyDir = t.TempDir()
 
 	// THE NODE'S CONSTRUCTOR INSTALLS THE REAL MOUNT AND WALK, which the observer wraps and never replaces.
@@ -603,20 +790,88 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		removeLiveAccessPoints(t, client, fsID, made, tokens, created.rejections(), present, proved)
 	})
 
-	ap, _, err := homes.Ensure(runCtx, owner)
+	ap, uid, err := homes.Ensure(runCtx, owner)
 	if err != nil {
 		t.Fatalf("make the owner's home: %v", err)
 	}
 
-	// THIS RUN'S OWN CREATE MADE IT, never an access point the homes adopted, which this test never empties.
-	if made, tokens := created.ids(); len(tokens) == 0 || !slices.Contains(made, ap.ID) {
-		t.Fatalf("the owner's home %s was not made by this run's create (created %v under %v); it is not emptied",
-			ap.ID, made, tokens)
+	heldAP, heldUID, err := homes.Ensure(runCtx, held)
+	if err != nil {
+		t.Fatalf("make the held owner's home: %v", err)
 	}
 
-	if why, rejected := created.rejections()[ap.ID]; rejected {
-		t.Fatalf("the owner's home %s was described as not this run's (%s); it is not emptied", ap.ID, why)
+	// THIS RUN'S OWN CREATE MADE EACH, never an access point the homes adopted, which this test never touches.
+	for _, made := range []alloc.EFSHomeAccessPoint{ap, heldAP} {
+		if ids, tokens := created.ids(); len(tokens) == 0 || !slices.Contains(ids, made.ID) {
+			t.Fatalf("home %s was not made by this run's create (created %v under %v); nothing is written to it",
+				made.ID, ids, tokens)
+		}
+
+		if why, rejected := created.rejections()[made.ID]; rejected {
+			t.Fatalf("home %s was described as not this run's (%s); nothing is written to it", made.ID, why)
+		}
 	}
+
+	// EACH HOME FILLED through its owner's own access point, as the node reaches it.
+	for _, h := range []struct {
+		owner agentauth.Owner
+		ap    alloc.EFSHomeAccessPoint
+		uid   int64
+	}{{owner, ap, uid}, {held, heldAP, heldUID}} {
+		if err := throughLiveHome(runCtx, homes, nodeCfg, t.TempDir(), h.owner, h.ap, h.uid, "f111",
+			fillLiveHome); err != nil {
+			t.Fatalf("fill home %s: %v", h.ap.ID, err)
+		}
+	}
+
+	listed := func(o agentauth.Owner, at alloc.EFSHomeAccessPoint, u int64, session string) []string {
+		t.Helper()
+
+		var got []string
+
+		if err := throughLiveHome(runCtx, homes, nodeCfg, t.TempDir(), o, at, u, session,
+			func(_ context.Context, root int) error {
+				var err error
+				got, err = listLiveHome(root)
+
+				return err
+			}); err != nil {
+			t.Fatalf("list home %s: %v", at.ID, err)
+		}
+
+		return got
+	}
+
+	if got := listed(held, heldAP, heldUID, "1157"); !slices.Equal(got, liveTree) {
+		t.Fatalf("the held owner's home holds %v once filled; want %v", got, liveTree)
+	}
+
+	// REFUSED WHILE A WORKSPACE HOLDS THE HOME, before anything is tagged or emptied: no removal is recorded, the
+	// access point carries no removal's tag, no emptying was carried to a node, and the home holds what it held.
+	if _, err := RemoveHomeRemoval(runCtx, cfg, a, db, held.Org, held.User, "operator live", ""); !errors.Is(err,
+		alloc.ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "not destroyed") {
+		t.Fatalf("the held owner's removal answered %v; want it refused for their workspace", err)
+	}
+
+	if _, open, err := a.OpenHomeRemoval(t.Context(), held.Org, held.User); err != nil || open {
+		t.Fatalf("a refused removal left an open record: %v, %v", open, err)
+	}
+
+	if described, err := created.DescribeAccessPoint(runCtx, heldAP.ID); err != nil {
+		t.Fatalf("describe the held owner's home after the refusal: %v", err)
+	} else if tag, tagged := described.Tags[efshome.TagRemoval]; tagged {
+		t.Fatalf("a refused removal tagged the held owner's home %s=%s", efshome.TagRemoval, tag)
+	}
+
+	if attempts := observed.seen(); len(attempts) != 0 {
+		t.Fatalf("a refused removal carried %d emptying(s) to a node: %+v", len(attempts), attempts)
+	}
+
+	if got := listed(held, heldAP, heldUID, "1158"); !slices.Equal(got, liveTree) {
+		t.Fatalf("the held owner's home holds %v after the refused removal; want it intact, %v", got, liveTree)
+	}
+
+	t.Logf("MEASURED: a removal of a home a workspace holds was refused, the home intact (%d entries)", len(liveTree))
 
 	present = ap.ID
 	observed.permit(ap.ID)
@@ -660,18 +915,27 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	}
 
 	// EVERY EMPTYING, not only the last: each reached the real emptier for this run's home once EFS showed its
-	// removal's authority on it (the removal's id and the run that claimed it), none removing anything; and the last,
-	// the answer the delete followed, emptied.
+	// removal's authority on it (the removal's id and the run that claimed it), its one walk read back whole and
+	// counted as the node answered it; together they removed the home's tree whole; and the last, the answer the
+	// delete followed, emptied.
 	authority := recorded.ID + "." + recorded.Run
 
+	var removed int64
+
 	for i, at := range attempts {
-		if at.target != ap.ID || !at.reached || !at.tagged || at.tag != authority || at.answer.Removed != 0 ||
-			at.real.Removed != 0 ||
-			(at.mounted && (at.walks != 1 || at.walkFailed != "" ||
-				at.walked != (homeempty.Result{Outcome: homeempty.Emptied}))) {
-			t.Errorf("emptying %d: %+v; want it for %s, reaching the emptier tagged %s=%s, any walk of it one, emptied, "+
-				"read back whole and removing nothing", i, at, ap.ID, efshome.TagRemoval, authority)
+		if at.target != ap.ID || !at.reached || !at.tagged || at.tag != authority ||
+			(at.failed == "" && at.answer.Removed != at.real.Removed) ||
+			(at.mounted && (at.walks != 1 || at.walkFailed != "" || at.walked.Removed != at.real.Removed ||
+				at.walked.Outcome != homeempty.Emptied && at.walked.Outcome != homeempty.Partial)) {
+			t.Errorf("emptying %d: %+v; want it for %s, reaching the emptier tagged %s=%s, any walk of it one, read "+
+				"back whole and counted as answered", i, at, ap.ID, efshome.TagRemoval, authority)
 		}
+
+		removed += at.walked.Removed
+	}
+
+	if removed != int64(len(liveTree)) {
+		t.Errorf("the emptyings removed %d entries; want the home's %d (%v)", removed, len(liveTree), liveTree)
 	}
 
 	// THE LAST, the answer the delete followed: the real emptier's own emptied, and the node's word the same.
@@ -681,11 +945,11 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 	if last := attempts[len(attempts)-1]; last.failed != "" || last.realFailed != "" ||
 		last.real.Outcome != nodeapi.HomeEmptyDone || last.answer != last.real || !last.mounted ||
-		last.walkFailed != "" || last.walked != (homeempty.Result{Outcome: homeempty.Emptied}) ||
+		last.walkFailed != "" || last.walked.Outcome != homeempty.Emptied ||
 		!last.openAtAnswer || last.runAtAnswer != recorded.Run {
-		t.Fatalf("the last emptying: %+v; want the home mounted and walked emptied, removing nothing, the real "+
-			"emptier's %s answered as it was, while the removal was still open and admitted under run %s", last,
-			nodeapi.HomeEmptyDone, recorded.Run)
+		t.Fatalf("the last emptying: %+v; want the home mounted and walked emptied, the real emptier's %s answered "+
+			"as it was, while the removal was still open and admitted under run %s", last, nodeapi.HomeEmptyDone,
+			recorded.Run)
 	}
 
 	// GONE BY EFS'S OWN WORD, by id: a 404 naming AccessPointNotFound, as the removal itself decides it.
@@ -695,6 +959,40 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	}
 
 	proved = true
+
+	// LISTED THROUGH A FRESH ACCESS POINT, which the homes make for the owner again at the same path and uid: the home
+	// holds nothing. EFS answers the owner's token AlreadyExists for a few seconds after a delete (measured
+	// 2026-12-13), so the homes are asked again for up to a minute.
+	var (
+		fresh    alloc.EFSHomeAccessPoint
+		freshUID int64
+	)
+
+	for deadline := time.Now().Add(time.Minute); ; {
+		fresh, freshUID, err = homes.Ensure(runCtx, owner)
+		if err == nil || time.Now().After(deadline) {
+			break
+		}
+
+		time.Sleep(5 * time.Second)
+	}
+
+	if err != nil {
+		t.Fatalf("make the owner's home again: %v", err)
+	}
+
+	if ids, _ := created.ids(); fresh.ID == ap.ID || freshUID != uid || !slices.Contains(ids, fresh.ID) {
+		t.Fatalf("the owner's home made again is %s forcing %d (created %v); want a fresh access point of this run's "+
+			"own, not %s, forcing the same uid %d", fresh.ID, freshUID, ids, ap.ID, uid)
+	}
+
+	if got := listed(owner, fresh, freshUID, "f2e5"); len(got) != 0 {
+		t.Fatalf("the owner's home through a fresh access point %s holds %v after its removal; want nothing", fresh.ID,
+			got)
+	}
+
+	t.Logf("MEASURED: a filled home (%d entries) removed, listed through a fresh access point %s holding nothing",
+		len(liveTree), fresh.ID)
 }
 
 // removeLiveAccessPoints deletes this run's access points: every one the create path learned (made), and, where it
