@@ -69,6 +69,9 @@ var (
 		// THIS HOST'S PROCESSES' RECORDS ALONE (#1536): restored elsewhere, a record whose lock
 		// file is missing reads as its process gone, and a live import's lock would be removed.
 		"publish-locks": "the publish locks this host's running processes took",
+		// THIS HOST'S PROCESSES' CUSTODY SECRETS ALONE (#2332): a credential proving a lease this
+		// host's own, which no other host may hold; a restored node, without them, proves none.
+		"custody-secrets.json": "the custody secrets this host's processes kept",
 	}
 )
 

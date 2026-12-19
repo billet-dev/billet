@@ -36,6 +36,7 @@ import (
 	"github.com/billet-dev/billet/internal/endpoint"
 	"github.com/billet-dev/billet/internal/node"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeending"
 	"github.com/billet-dev/billet/internal/provenance"
 	"github.com/billet-dev/billet/internal/usage"
 	"github.com/billet-dev/billet/internal/version"
@@ -129,7 +130,12 @@ type Client struct {
 	// giving it a new identity each time would make every reconnect look like a
 	// second host.
 	incarnation string
-	reqTimeout  time.Duration
+	// custodySecret is this process's custody secret, whose hash each registration says, and
+	// predecessors the secrets of its host's earlier processes, which a custody claim presents
+	// (#2332). Zero and none where the node keeps no custody file.
+	custodySecret nodeending.CustodySecret
+	predecessors  []nodeending.CustodySecret
+	reqTimeout    time.Duration
 	// ceiling is the newest wire this client offers, zero for nodeapi.Version: set only
 	// by SetWireCeilingForTest, so a test can stand a node of an older wire against a
 	// real plane.
@@ -226,6 +232,12 @@ type Options struct {
 	// certificate against the name it dialled (wirecert's ClientTLS fixes it),
 	// and two controllers have two names.
 	Targets []Target
+
+	// CustodySecret is this process's custody secret, whose hash each registration says, and
+	// Predecessors the secrets of its host's earlier processes, newest first, which a custody
+	// claim presents (#2332). Zero and none say nothing.
+	CustodySecret nodeending.CustodySecret
+	Predecessors  []nodeending.CustodySecret
 }
 
 // Target is one controller a node may register with.
@@ -310,9 +322,11 @@ func New(opts Options) (*Client, error) {
 	}
 
 	c := &Client{
-		node:        opts.Node,
-		incarnation: incarnation,
-		reqTimeout:  opts.RequestTimeout,
+		node:          opts.Node,
+		incarnation:   incarnation,
+		custodySecret: opts.CustodySecret,
+		predecessors:  slices.Clone(opts.Predecessors),
+		reqTimeout:    opts.RequestTimeout,
 		// READ HERE, ONCE, FOR THE LIFE OF THIS NODE. See installedDigest.
 		installedDigest: installedDigest(),
 	}
@@ -1200,6 +1214,81 @@ func (c *Client) pollNextController() {
 	if len(c.targets) > 1 {
 		c.current.Store((c.current.Load() + 1) % int64(len(c.targets)))
 	}
+}
+
+// ClaimPredecessors is the custody claim a superseded recovery makes before it adopts (#2332): it
+// presents the secrets of this host's earlier processes and moves to this process only a lease
+// whose owner registered the hash of one of them (ProvedOnly), so a lease a crashed predecessor of
+// this host was given becomes this process's to adopt, and nothing else moves. It answers what this
+// process holds of them.
+//
+// SENT AT EVERY VERSION AND NEVER SENT AGAIN WITHOUT THE PROOF: a plane below
+// VersionPredecessorCustody refuses the fields, and its refusal is the answer, since the claim
+// without them is the one that moves what no proof covers. A host with no earlier processes
+// claims nothing.
+func (c *Client) ClaimPredecessors(ctx context.Context, leaseIDs []string) ([]string, error) {
+	if len(c.predecessors) == 0 || len(leaseIDs) == 0 {
+		return nil, nil
+	}
+
+	secrets := make([]string, 0, min(len(c.predecessors), nodeapi.MaxPredecessors))
+	for _, s := range c.predecessors[:min(len(c.predecessors), nodeapi.MaxPredecessors)] {
+		secrets = append(secrets, s.Reveal())
+	}
+
+	var (
+		held []string
+		errs []error
+	)
+
+	for batch := range slices.Chunk(leaseIDs, nodeapi.MaxCustodyClaim) {
+		got, err := c.claimPredecessorsBatch(ctx, batch, secrets)
+		if err != nil {
+			errs = append(errs, err)
+
+			continue
+		}
+
+		held = append(held, got...)
+	}
+
+	return held, errors.Join(errs...)
+}
+
+// claimPredecessorsBatch is one proved claim, from the controller this process has.
+func (c *Client) claimPredecessorsBatch(ctx context.Context, leaseIDs, secrets []string) ([]string, error) {
+	start := int(c.current.Load())
+
+	var errs []error
+
+	for i := range c.targets {
+		at := (start + i) % len(c.targets)
+
+		var res nodeapi.ClaimCustodyResponse
+
+		err := c.doAt(ctx, c.targets[at], http.MethodPost, c.nodePath("/custody"),
+			nodeapi.ClaimCustodyRequest{LeaseIDs: leaseIDs, Predecessors: secrets, ProvedOnly: true}, &res)
+		if err == nil {
+			c.regMu.Lock()
+			c.current.Store(int64(at))
+
+			if res.Version > 0 {
+				c.wire.Store(int64(min(res.Version, nodeapi.Version)))
+			}
+
+			c.regMu.Unlock()
+
+			return res.Held, nil
+		}
+
+		if !errors.Is(err, errNoAnswer) {
+			return nil, err
+		}
+
+		errs = append(errs, err)
+	}
+
+	return nil, errors.Join(errs...)
 }
 
 // currentTarget is the controller a request about to be sent goes to, and the
@@ -2248,6 +2337,12 @@ func (c *Client) doStatus(ctx context.Context, at *target, method, path string, 
 	// process that made it, which is what lets the control plane tell a restart
 	// from a second host wearing the same name.
 	req.Header.Set(nodeapi.HeaderIncarnation, c.incarnation)
+
+	// A REGISTRATION SAYS ITS CUSTODY HASH (#2332), never its secret: a header, which a plane
+	// that reads none it does not know ignores, so it is sent at every version.
+	if path == "/v1/register" && !c.custodySecret.IsZero() {
+		req.Header.Set(nodeapi.HeaderCustodyHash, c.custodySecret.Hash())
+	}
 
 	if held, ok := ctx.Value(destroysRunningKey{}).(string); ok && held != "" {
 		req.Header.Set(nodeapi.HeaderDestroysRunning, held)

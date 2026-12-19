@@ -30,6 +30,27 @@ type supersededLedger struct {
 
 	mine   map[string]bool
 	unread bool
+
+	// claimable are the leases a custody claim moves to this process, as the plane moves a crashed
+	// predecessor's on its proved secret (#2332); claimed is what claims named.
+	claimable map[string]bool
+	claimed   []string
+}
+
+// ClaimPredecessors moves to this process what is claimable, as the plane moves what a proof covers.
+func (l *supersededLedger) ClaimPredecessors(_ context.Context, leaseIDs []string) ([]string, error) {
+	l.claimed = append(l.claimed, leaseIDs...)
+
+	var held []string
+
+	for _, id := range leaseIDs {
+		if l.claimable[id] {
+			l.mine[id] = true
+			held = append(held, id)
+		}
+	}
+
+	return held, nil
 }
 
 func (l *supersededLedger) Reconcile(ctx context.Context, node string, running []string, at time.Time) (int, error) {
@@ -173,5 +194,61 @@ func TestARecoveryNeverAnsweredSupersededHasNoVerdict(t *testing.T) {
 	err = r.Recover(t.Context())
 	if err == nil || supersededByPlane(err) || !errors.Is(err, errUnanswered) {
 		t.Fatalf("a recovery whose plane did not answer answered %v, want that, and no verdict", err)
+	}
+}
+
+// A SUPERSEDED RECOVERY CLAIMS FIRST WHAT ITS HOST'S EARLIER PROCESSES LEFT (#2332): a lease a
+// crashed predecessor was given is no one's this process may read until its claim proves it the
+// host's own; claimed, it is adopted, and one the claim does not move stays alone.
+func TestASupersededRecoveryClaimsWhatACrashedPredecessorLeft(t *testing.T) {
+	t.Parallel()
+
+	p := &fakeProvider{kind: config.ProviderDocker}
+	a, host := newAllocatorWithHost(t)
+
+	earlier := New(a, host, &fakeJIT{setID: 7}, p, nil)
+	if err := earlier.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	var leases []string
+
+	for range 2 {
+		lease := assignedLease(t, a)
+
+		assigned, err := a.Lease(t.Context(), lease.ID)
+		if err != nil {
+			t.Fatalf("read the lease: %v", err)
+		}
+
+		if err := earlier.Launch(t.Context(), lease, dockerSpec(),
+			Job{RequestID: assigned.RequestID, Event: "push"}); err != nil {
+			t.Fatalf("Launch: %v", err)
+		}
+
+		leases = append(leases, lease.ID)
+	}
+
+	superseded := errTestSuperseded{}
+	ledger := &supersededLedger{
+		Allocator: a, inventory: superseded, launched: superseded, quarantined: superseded,
+		mine: map[string]bool{}, claimable: map[string]bool{leases[0]: true},
+	}
+	r := New(ledger, host, &fakeJIT{setID: 7}, p, nil)
+
+	if err := r.Recover(t.Context()); !supersededByPlane(err) {
+		t.Fatalf("a superseded recovery answered %v, want the superseded verdict", err)
+	}
+
+	if got := slices.Sorted(slices.Values(ledger.claimed)); !slices.Equal(got, slices.Sorted(slices.Values(leases))) {
+		t.Errorf("the recovery claimed %v, want every running instance's lease %v", got, leases)
+	}
+
+	if got := r.CustodyLeases(); !slices.Equal(got, leases[:1]) {
+		t.Errorf("the recovery holds %v in custody, want only %v, the lease its claim moved", got, leases[:1])
+	}
+
+	if len(p.destroyed) != 0 {
+		t.Errorf("a superseded recovery destroyed %v", p.destroyed)
 	}
 }

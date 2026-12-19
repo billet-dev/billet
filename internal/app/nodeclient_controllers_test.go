@@ -64,7 +64,7 @@ func TestEachControllerIsVerifiedAgainstItsOwnName(t *testing.T) {
 		},
 	}}
 
-	client, err := NewNodeClient(cfg, identity)
+	client, err := NewNodeClient(cfg, identity, NodeCustody{})
 	if err != nil {
 		t.Fatalf("NewNodeClient: %v", err)
 	}

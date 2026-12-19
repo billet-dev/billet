@@ -232,7 +232,7 @@ func serveDev(ctx context.Context, o DevBrowsersOptions, cp *ControlPlane, dirs 
 	}
 
 	nc, err := NewNodeClient(&config.Config{Node: &config.NodeConfig{Name: devNodeName,
-		ServerAddr: "http://" + wire.Addr}}, nil)
+		ServerAddr: "http://" + wire.Addr}}, nil, NodeCustody{})
 	if err != nil {
 		return err
 	}
