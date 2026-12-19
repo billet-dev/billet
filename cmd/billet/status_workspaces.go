@@ -278,6 +278,10 @@ func rebuildWords(g *alloc.GoldenUnplaceable) string {
 		}
 
 		return fmt.Sprintf("its rebuild %s failed (%s); its scope is asked another 6h after it was", r.ID, detail)
+	case r.PublishedAt == "" && r.Detail != "":
+		// RETIRED WITHOUT EVER BEING PUBLISHED, saying why (#516: a disk unread under a storage limit).
+		return fmt.Sprintf("its rebuild %s is %s, never published (%s); its scope is asked another 6h after it was",
+			r.ID, r.State, r.Detail)
 	default:
 		return fmt.Sprintf("its rebuild %s is %s", r.ID, r.State)
 	}

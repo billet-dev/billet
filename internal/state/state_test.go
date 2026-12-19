@@ -1155,6 +1155,7 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
 		for _, stmt := range []string{
 			`DROP TABLE idle_stop`,
+			`ALTER TABLE goldens DROP COLUMN disk_bytes`,
 			`ALTER TABLE workspaces DROP COLUMN reserved_volume_bytes`,
 			`ALTER TABLE workspaces DROP COLUMN volume_bytes`,
 			`ALTER TABLE nodes DROP COLUMN workspace_volume_bytes`,

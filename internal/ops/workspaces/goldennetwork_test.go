@@ -152,6 +152,18 @@ func TestAGoldenIsShownWithItsDefaultNetwork(t *testing.T) {
 			golden: workspace.Golden{ID: "g1", Kind: workspace.GoldenBrowser},
 			absent: "network:",
 		},
+		"a disk read (#516)": {
+			golden: workspace.Golden{ID: "g1", DiskBytes: 8 << 30},
+			want:   "disk:         8GiB",
+		},
+		"a disk not read": {
+			golden: workspace.Golden{ID: "g1", Kind: workspace.GoldenBase},
+			want:   "disk:         not read yet",
+		},
+		"a runner golden's disk": {
+			golden: workspace.Golden{ID: "g1", Kind: workspace.GoldenRunner},
+			absent: "disk:",
+		},
 	} {
 		var out bytes.Buffer
 
