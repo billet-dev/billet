@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/billet-dev/billet/internal/durablefile"
@@ -89,17 +90,27 @@ type custodyFile struct {
 	Entries []custodyEntry `json:"entries"`
 }
 
-// ErrCustodyReplaced is a custody file that could not be read, replaced by one holding this
-// process's secret alone: its earlier processes' secrets are lost, which is how a host was before
-// it kept any, and never a host that keeps none from then on.
-var ErrCustodyReplaced = errors.New("the custody file could not be read and was replaced")
+// ErrCustodyReplaced is a custody file proved unusable, replaced by one holding this process's
+// secret alone: its earlier processes' secrets are lost, which is how a host was before it kept
+// any, and never a host that keeps none from then on.
+var ErrCustodyReplaced = errors.New("the custody file was unusable and was replaced")
+
+// errCustodyUnusable marks a custody file proved unusable: not a custody file, not its reader's own,
+// readable or writable by anyone else, or not a regular file. A read that failed says none of
+// those, and could-not-tell never replaces what may be good.
+var errCustodyUnusable = errors.New("the custody file is unusable")
 
 // Custody records s as this handle's process's custody secret, and answers the secrets of the
 // newest earlier node processes on this host, newest first, at most limit (#2332). Called once a
 // process, as its entry begins: its own secret is recorded after the earlier ones are read, so it
-// is never among them. A file that cannot be read (not its reader's own, readable or writable by
-// anyone else, or not a custody file) is replaced and answered with ErrCustodyReplaced and no
-// earlier secrets; one that cannot be written is an error.
+// is never among them. A file proved unusable (not its reader's own, readable or writable by
+// anyone else, not a regular file, or not a custody file) is replaced and answered with
+// ErrCustodyReplaced and no earlier secrets; one that could not be read, or written, is an error,
+// and nothing is written over it.
+//
+// EVERY EARLIER PROCESS IT ANSWERS HAS ENDED: a node holds its state directory's lock, beside which
+// this file lives, for its whole life, so the process recording here began only once every earlier
+// one had let it go. Its secrets prove a lease the host's own, never one a live process still holds.
 func (h *Handle) Custody(s CustodySecret, limit int) ([]CustodySecret, error) {
 	if s.IsZero() {
 		return nil, errors.New("record a custody secret: the secret is empty")
@@ -112,13 +123,17 @@ func (h *Handle) Custody(s CustodySecret, limit int) ([]CustodySecret, error) {
 	defer unlock()
 
 	file, unread := readCustody(h.dir)
+	if unread != nil && !errors.Is(unread, errCustodyUnusable) {
+		return nil, unread
+	}
 
 	var earlier []CustodySecret
 
 	for i := len(file.Entries) - 1; unread == nil && i >= 0 && len(earlier) < limit; i-- {
 		secret, ok := parseSecret(file.Entries[i].Secret)
 		if !ok {
-			unread = fmt.Errorf("%s holds a custody secret that is not one", filepath.Join(h.dir, CustodyFileName))
+			unread = fmt.Errorf("%w: %s holds a custody secret that is not one", errCustodyUnusable,
+				filepath.Join(h.dir, CustodyFileName))
 		}
 
 		earlier = append(earlier, secret)
@@ -159,32 +174,39 @@ func readCustody(dir string) (custodyFile, error) {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return custodyFile{Schema: CustodySchema}, nil
+	case errors.Is(err, regularfile.ErrNotRegular) || errors.Is(err, syscall.ELOOP):
+		return custodyFile{}, fmt.Errorf("%w: %s: %w", errCustodyUnusable, path, err)
 	case err != nil:
 		return custodyFile{}, fmt.Errorf("read %s: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
 
 	if err := ownedByReader(info); err != nil {
-		return custodyFile{}, fmt.Errorf("%s: %w", path, err)
+		return custodyFile{}, fmt.Errorf("%w: %s: %w", errCustodyUnusable, path, err)
 	}
 
 	// A CREDENTIAL ANYONE ELSE COULD READ IS ONE ANOTHER PROCESS MAY HOLD.
 	if info.Mode().Perm()&0o077 != 0 {
-		return custodyFile{}, fmt.Errorf("%s is readable by others (mode %o)", path, info.Mode().Perm())
+		return custodyFile{}, fmt.Errorf("%w: %s is readable by others (mode %o)", errCustodyUnusable, path,
+			info.Mode().Perm())
 	}
 
 	body, err := regularfile.ReadAllLimited(f, path, maxBytes)
-	if err != nil {
+	switch {
+	case errors.Is(err, regularfile.ErrTooLarge):
+		return custodyFile{}, fmt.Errorf("%w: %s: %w", errCustodyUnusable, path, err)
+	case err != nil:
 		return custodyFile{}, fmt.Errorf("read %s: %w", path, err)
 	}
 
 	var file custodyFile
 	if err := json.Unmarshal(body, &file); err != nil {
-		return custodyFile{}, fmt.Errorf("%s is not a custody file: %w", path, err)
+		return custodyFile{}, fmt.Errorf("%w: %s is not a custody file: %w", errCustodyUnusable, path, err)
 	}
 
 	if file.Schema != CustodySchema {
-		return custodyFile{}, fmt.Errorf("%s has schema %d, want %d", path, file.Schema, CustodySchema)
+		return custodyFile{}, fmt.Errorf("%w: %s has schema %d, want %d", errCustodyUnusable, path, file.Schema,
+			CustodySchema)
 	}
 
 	return file, nil

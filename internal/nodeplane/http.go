@@ -1806,6 +1806,15 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 
 	// EACH PREDECESSOR'S SECRET IS HASHED HERE, and only its hash goes further (#2332): the
 	// secret is a credential, quoted nowhere.
+	// A SECRET RIDES ONLY ON A PROVED CLAIM, the one kind that reads it: on the claim of what a
+	// process holds it would prove nothing, and its caller could think it had.
+	if len(req.Predecessors) > 0 != req.ProvedOnly {
+		writeErr(w, http.StatusBadRequest, nodeapi.CodeRefused,
+			"a proved claim names its predecessors' secrets, and only a proved claim does")
+
+		return
+	}
+
 	if len(req.Predecessors) > nodeapi.MaxPredecessors {
 		writeErr(w, http.StatusForbidden, nodeapi.CodeRefused,
 			fmt.Sprintf("a claim names %d predecessors, more than the %d one may", len(req.Predecessors),
@@ -1855,9 +1864,13 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	held, added := h.plane.ClaimCustody(node, incarnation, claims)
+	// ONE CLAIM, CHOSEN BY THE REQUEST: the claim of what a process holds moves what no proof
+	// covers, so a proved claim never runs it, even first.
+	var held, added []string
 	if req.ProvedOnly {
 		held, added = h.plane.ClaimCustodyProved(node, incarnation, claims, proofs)
+	} else {
+		held, added = h.plane.ClaimCustody(node, incarnation, claims)
 	}
 
 	// A LEASE THAT ENDED WHILE THIS CLAIM WAS IN HAND has been forgotten already, and

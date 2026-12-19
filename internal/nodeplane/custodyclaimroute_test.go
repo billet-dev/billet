@@ -74,11 +74,13 @@ func registerOver(t *testing.T, srv *httptest.Server, incarnation, custodyHash s
 	}
 }
 
-// A PROVED CLAIM OVER THE WIRE MOVES A CRASHED PREDECESSOR'S LEASE, AND THE ROUTE REFUSES A PROOF
-// IT CANNOT READ (#2332): the first process registers its custody hash in its header and is given
-// l1; a second process of its host, superseded by a replacement, presents the first's secret in a
-// proved claim and holds l1. A secret that is not hex, one of the wrong length, and more
-// predecessors than one claim may name are each refused before anything is judged.
+// A PROVED CLAIM OVER THE WIRE MOVES A CRASHED PREDECESSOR'S LEASE AND NOTHING ELSE, AND THE ROUTE
+// REFUSES A PROOF IT CANNOT READ (#2332): the first process registers its custody hash in its header
+// and is given l1; a second process of its host, superseded by a replacement, presents the first's
+// secret in a proved claim naming l1, the replacement's request-less adoption l2 and l3, which no
+// one owns, and holds l1 alone. A secret that is not hex, one of the wrong length, more predecessors
+// than one claim may name, and either field without the other are each refused before anything is
+// judged.
 func TestAProvedClaimOverTheWireMovesACrashedPredecessorsLease(t *testing.T) {
 	t.Parallel()
 
@@ -131,30 +133,36 @@ func TestAProvedClaimOverTheWireMovesACrashedPredecessorsLease(t *testing.T) {
 	registerOver(t, srv, "second", "")
 	registerOver(t, srv, "current", "")
 
+	p.AdoptOwnership("n1", "current", []string{"l2"})
+
 	for _, tc := range []struct {
 		name         string
 		predecessors []string
+		plain        bool
 		status       int
 	}{
 		{name: "not hex", predecessors: []string{strings.Repeat("z", 64)}, status: http.StatusBadRequest},
 		{name: "the wrong length", predecessors: []string{hex.EncodeToString(secret[:16])}, status: http.StatusBadRequest},
 		{name: "too many", predecessors: slices.Repeat([]string{hex.EncodeToString(secret)}, nodeapi.MaxPredecessors+1),
 			status: http.StatusForbidden},
+		{name: "secrets on a plain claim", predecessors: []string{hex.EncodeToString(secret)}, plain: true,
+			status: http.StatusBadRequest},
+		{name: "a proved claim with no secret", status: http.StatusBadRequest},
 	} {
 		status, body := post(t, srv, "/v1/nodes/n1/custody", "second", nil, nodeapi.ClaimCustodyRequest{
-			LeaseIDs: []string{"l1"}, Predecessors: tc.predecessors, ProvedOnly: true,
+			LeaseIDs: []string{"l1"}, Predecessors: tc.predecessors, ProvedOnly: !tc.plain,
 		})
 		if status != tc.status {
 			t.Errorf("%s: the claim answered %d (%s), want %d", tc.name, status, body, tc.status)
 		}
 
-		if bytes.Contains(body, []byte(tc.predecessors[0])) {
+		if len(tc.predecessors) > 0 && bytes.Contains(body, []byte(tc.predecessors[0])) {
 			t.Errorf("%s: the refusal quoted the secret", tc.name)
 		}
 	}
 
 	status, body := post(t, srv, "/v1/nodes/n1/custody", "second", nil, nodeapi.ClaimCustodyRequest{
-		LeaseIDs: []string{"l1"}, Predecessors: []string{hex.EncodeToString(secret)}, ProvedOnly: true,
+		LeaseIDs: []string{"l1", "l2", "l3"}, Predecessors: []string{hex.EncodeToString(secret)}, ProvedOnly: true,
 	})
 	if status != http.StatusOK {
 		t.Fatalf("the proved claim answered %d: %s", status, body)
@@ -162,6 +170,14 @@ func TestAProvedClaimOverTheWireMovesACrashedPredecessorsLease(t *testing.T) {
 
 	var res nodeapi.ClaimCustodyResponse
 	if err := json.Unmarshal(body, &res); err != nil || !slices.Equal(res.Held, []string{"l1"}) {
-		t.Fatalf("the proved claim held %v (%v), want l1", res.Held, err)
+		t.Fatalf("the proved claim held %v (%v), want l1 alone", res.Held, err)
+	}
+
+	if !p.OwnsForTest("l2", "n1", "current") {
+		t.Error("a proved claim moved the current process's request-less adoption")
+	}
+
+	if p.OwnsForTest("l3", "n1", "second") {
+		t.Error("a proved claim recorded a lease no one owned to the claimant")
 	}
 }
