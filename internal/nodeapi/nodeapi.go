@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 132
+	Version = 133
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1681,6 +1681,26 @@ const (
 	// it only at it; a sweep command carries its marker at every version, which an older node,
 	// decoding a command leniently, ignores. MinVersion does not move.
 	VersionInventoryDated = 132
+
+	// VersionPredecessorCustody is the version from which a superseded recovery may prove that a
+	// lease another process of this node was given is this host's own (#2332), so a process
+	// superseded before its recovery holds what a crashed predecessor on its host left running.
+	//
+	// THE PROOF IS A SECRET, NEVER AN INCARNATION, which logs, status and the ledger show: every
+	// process mints a custody secret kept only in its host's root-only custody file, beside its
+	// ending record and never in it, and sends its SHA-256 at registration in HeaderCustodyHash,
+	// which the plane records, by node and incarnation, on what it gives that process. A recovery's
+	// proved claim (ClaimCustodyRequest.ProvedOnly) names its host's earlier processes' secrets
+	// (Predecessors), and the plane moves a lease to the claimant only where one of them hashes to the
+	// hash its owner registered with and that owner is not the node's current process; a proved claim
+	// moves nothing else, as the claim of what a process holds would. What it proves is a lease's host,
+	// for a claim: the lease routes admit a request naming the owner's incarnation, as they always did.
+	//
+	// The header is sent at every version, which an older plane ignores, so an older plane is
+	// reported: it records no hash, and refuses a proved claim, whose refusal is the answer, never a
+	// plain claim sent in its place. The claim of what a process holds carries no secret. An older node
+	// sends neither, and a plane at it behaves as below it. MinVersion does not move.
+	VersionPredecessorCustody = 133
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id
@@ -2106,6 +2126,12 @@ type RegisterResponse struct {
 // registration is where an incarnation is CLAIMED; this is how each later
 // request proves it is still the process that claimed it.
 const HeaderIncarnation = "Billet-Incarnation"
+
+// HeaderCustodyHash is a registration's custody hash (VersionPredecessorCustody): the hex SHA-256
+// of the registering process's custody secret, which the plane records on what it gives that
+// process, so a later process of this host may prove a lease it left is the host's own. A header,
+// so an older plane, which reads none it does not know, registers the node as it always did.
+const HeaderCustodyHash = "Billet-Custody-Hash"
 
 // HeaderChannelDial carries, on a relay channel's dial, the dialling process's own
 // number for it: one more than its last dial, from 1. THE NODE NUMBERS IT, before the

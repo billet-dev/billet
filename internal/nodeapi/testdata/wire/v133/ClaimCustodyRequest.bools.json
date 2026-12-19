@@ -1,0 +1,11 @@
+{
+  "ClaimCustodyRequest.proved_only": {
+    "lease_ids": [
+      "ClaimCustodyRequest.lease_ids[0]"
+    ],
+    "predecessors": [
+      "ClaimCustodyRequest.predecessors[0]"
+    ],
+    "proved_only": true
+  }
+}
