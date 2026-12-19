@@ -60,7 +60,7 @@ func recordOf(t *testing.T, a *Allocator) (IdleStop, bool) {
 var idleWriteNow = time.Date(2026, 12, 19, 18, 0, 0, 0, time.UTC)
 
 var idlePlan = IdleStopPlan{
-	Node: "host-a", Schedule: "dev-wake-1", Instance: "i-0123456789abcdef0", BootID: "boot-1",
+	Node: "host-a", Schedule: "dev-wake-1", Group: "dev-group", Instance: "i-0123456789abcdef0", BootID: "boot-1",
 	WakeAt: time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC),
 }
 
@@ -79,7 +79,8 @@ func TestAnIdleStopTakesItsOwnCordonWithItsRecord(t *testing.T) {
 		t.Fatalf("BeginIdleStop: %v", err)
 	}
 
-	if st.Phase != IdleStopCordoned || st.Node != "host-a" || st.CordonedAt == "" || st.BeganAt != st.CordonedAt ||
+	if st.Phase != IdleStopCordoned || st.Node != "host-a" || st.Group != "dev-group" || st.CordonedAt == "" ||
+		st.BeganAt != st.CordonedAt ||
 		st.Epoch <= 0 || st.Epoch != a.ControllerEpoch() || !st.WakeAt.Equal(idlePlan.WakeAt) {
 		t.Fatalf("the stop begun reads %+v", st)
 	}
@@ -192,12 +193,11 @@ func TestAnIdleStopIsRefusedWhereItCannotTakeItsOwnCordon(t *testing.T) {
 }
 
 // AN IDLE STOP'S END LIFTS ITS OWN CORDON ALONE: one an operator lifted and took again is the
-// operator's, and stays, while the stop is forgotten.
+// operator's, even at the same instant, and stays, while the stop is forgotten.
 func TestAnIdleStopsEndLiftsOnlyItsOwnCordon(t *testing.T) {
 	t.Parallel()
 
-	clock := &keepAliveClock{now: idleWriteNow}
-	a := idleStopAllocator(t, true, clock)
+	a := idleStopAllocator(t, true, &keepAliveClock{now: idleWriteNow})
 	ctx := t.Context()
 
 	st, err := a.BeginIdleStop(ctx, idlePlan)
@@ -209,7 +209,7 @@ func TestAnIdleStopsEndLiftsOnlyItsOwnCordon(t *testing.T) {
 		t.Fatalf("UncordonNode: %v", err)
 	}
 
-	clock.advance(time.Minute)
+	// THE SAME INSTANT ON THE CLOCK: the operator's cordon is told from the stop's by its actor.
 
 	if err := a.CordonNode(ctx, "host-a", "operator"); err != nil {
 		t.Fatalf("CordonNode: %v", err)
@@ -226,5 +226,49 @@ func TestAnIdleStopsEndLiftsOnlyItsOwnCordon(t *testing.T) {
 
 	if _, found := recordOf(t, a); found {
 		t.Error("the stop is still recorded after its end")
+	}
+}
+
+// AN IDLE STOP MOVES ONLY WHILE ITS OWN CORDON STANDS: one an operator lifted, or replaced with
+// theirs, goes no further, and its phase stays as recorded.
+func TestAnIdleStopMovesOnlyWhileItsCordonStands(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(t *testing.T, a *Allocator){
+		"lifted": func(t *testing.T, a *Allocator) {
+			t.Helper()
+
+			if _, err := a.UncordonNode(t.Context(), "host-a"); err != nil {
+				t.Fatalf("UncordonNode: %v", err)
+			}
+		},
+		"replaced": func(t *testing.T, a *Allocator) {
+			t.Helper()
+
+			if _, err := a.UncordonNode(t.Context(), "host-a"); err != nil {
+				t.Fatalf("UncordonNode: %v", err)
+			}
+
+			if err := a.CordonNode(t.Context(), "host-a", "operator"); err != nil {
+				t.Fatalf("CordonNode: %v", err)
+			}
+		},
+	} {
+		a := idleStopAllocator(t, true, &keepAliveClock{now: idleWriteNow})
+
+		st, err := a.BeginIdleStop(t.Context(), idlePlan)
+		if err != nil {
+			t.Fatalf("BeginIdleStop: %v", err)
+		}
+
+		change(t, a)
+
+		if _, err := a.AdvanceIdleStop(t.Context(), st, IdleStopWakeWritten); !errors.Is(err, ErrIdleStopGone) {
+			t.Errorf("a stop whose cordon was %s moved on: %v", name, err)
+		}
+
+		if recorded, _ := recordOf(t, a); recorded.Phase != IdleStopCordoned {
+			t.Errorf("a stop whose cordon was %s reads phase %q", name, recorded.Phase)
+		}
 	}
 }

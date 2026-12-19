@@ -126,17 +126,30 @@ func TestAClaimIsStampedForItsReporterAlone(t *testing.T) {
 		return !c.ClaimAt.IsZero()
 	}
 
-	p.claimKept("host", "process-b", epoch)
-	p.claimKept("host", "process-a", epoch+1)
-	p.claimKept("other", "process-a", epoch)
+	p.claimKept("host", "process-b", epoch, true)
+	p.claimKept("host", "process-a", epoch+1, true)
+	p.claimKept("other", "process-a", epoch, true)
 
 	if stamped() {
 		t.Fatal("a claim another process, or another registration, reported was stamped as this one's")
 	}
 
-	p.claimKept("host", "process-a", epoch)
+	p.claimKept("host", "process-a", epoch, true)
 
 	if !stamped() {
 		t.Fatal("a claim its own process and registration reported was not stamped")
+	}
+
+	// ANOTHER'S REPORT BEGUN FORGETS NOTHING; ITS OWN DOES.
+	p.claimKept("host", "process-b", epoch, false)
+
+	if !stamped() {
+		t.Fatal("another process's report forgot this one's stamp")
+	}
+
+	p.claimKept("host", "process-a", epoch, false)
+
+	if stamped() {
+		t.Fatal("a newer report of the same process did not forget the last one's stamp")
 	}
 }

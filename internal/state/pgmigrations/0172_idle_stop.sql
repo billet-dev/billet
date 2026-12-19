@@ -9,6 +9,7 @@ CREATE TABLE idle_stop (
 	node             text NOT NULL CHECK (node <> ''),
 	cordoned_at      text NOT NULL CHECK (cordoned_at <> ''),
 	schedule         text NOT NULL CHECK (schedule <> ''),
+	schedule_group   text NOT NULL,
 	wake_at          text NOT NULL CHECK (wake_at <> ''),
 	instance         text NOT NULL CHECK (instance <> ''),
 	boot_id          text NOT NULL CHECK (boot_id <> ''),

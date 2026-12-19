@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/upgradeclaim"
@@ -145,9 +146,13 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 		return err
 	}
 
+	// A NEWER REPORT FORGETS WHEN THE LAST WAS KEPT until it is kept itself: one whose write fails
+	// leaves the ledger the last report's claim, which this report says is no longer the host's.
+	p.claimKept(name, incarnation, epoch, false)
+
 	want := writtenClaim{epoch: epoch, claim: encoded}
 	if p.claims.cached(name) == want {
-		p.claimKept(name, incarnation, epoch)
+		p.claimKept(name, incarnation, epoch, true)
 
 		return nil
 	}
@@ -164,19 +169,27 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 	}
 
 	p.claims.remember(name, &want)
-	p.claimKept(name, incarnation, epoch)
+	p.claimKept(name, incarnation, epoch, true)
 
 	return nil
 }
 
 // claimKept stamps the arrival of a claim the ledger holds, for the process and registration
-// that reported it, and for no other the plane may hold by now.
-func (p *Plane) claimKept(name, incarnation string, epoch int64) {
+// that reported it, and for no other the plane may hold by now; kept false forgets the stamp
+// while a newer report from them is written.
+func (p *Plane) claimKept(name, incarnation string, epoch int64, kept bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if n, ok := p.nodes[name]; ok && n.incarnation == incarnation && n.ledgerEpoch == epoch {
+	n, ok := p.nodes[name]
+	if !ok || n.incarnation != incarnation || n.ledgerEpoch != epoch {
+		return
+	}
+
+	if kept {
 		n.claimAt = p.now()
+	} else {
+		n.claimAt = time.Time{}
 	}
 }
 

@@ -1,6 +1,7 @@
 package nodeplane_test
 
 import (
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -100,5 +101,45 @@ func TestAKeptClaimIsStampedForItsRegistration(t *testing.T) {
 
 	if at := claimAt(); !at.Equal(fresh) {
 		t.Fatalf("the new process's claim reads kept at %s, want %s", at, fresh)
+	}
+}
+
+// A NEWER REPORT WHOSE WRITE FAILS LEAVES NO CLAIM STAMPED (#2256): the ledger may still hold the
+// earlier report's none, which the newer one says is no longer the host's, so nothing reads as
+// kept until a report is.
+func TestANewerReportWhoseWriteFailsLeavesNoClaimStamped(t *testing.T) {
+	t.Parallel()
+
+	reg := &fakeRegistrar{}
+	p, base := serve(t, &fakeStore{}, nodeplane.WithRegistrar(reg))
+	c := dial(t, base)
+
+	claimAt := func() time.Time {
+		t.Helper()
+
+		contact, held := p.ContactOf("n1")
+		if !held {
+			t.Fatal("the plane does not hold n1")
+		}
+
+		return contact.ClaimAt
+	}
+
+	if err := c.ReportUpgradeClaim(t.Context(), nodeapi.UpgradeClaimRequest{State: "none"}); err != nil {
+		t.Fatalf("ReportUpgradeClaim: %v", err)
+	}
+
+	if claimAt().IsZero() {
+		t.Fatal("a kept claim was not stamped")
+	}
+
+	reg.failClaims(errors.New("the commit's answer was lost"))
+
+	if err := c.ReportUpgradeClaim(t.Context(), heldReport); err == nil {
+		t.Fatal("a report the ledger did not take answered nil")
+	}
+
+	if at := claimAt(); !at.IsZero() {
+		t.Fatalf("after a newer report's failed write the earlier claim reads kept at %s", at)
 	}
 }

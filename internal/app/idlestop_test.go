@@ -16,11 +16,16 @@ import (
 )
 
 type fakeIdleLedger struct {
-	l   alloc.IdleLedger
-	err error
+	l     alloc.IdleLedger
+	err   error
+	reads int
 }
 
-func (f *fakeIdleLedger) IdleLedger(context.Context) (alloc.IdleLedger, error) { return f.l, f.err }
+func (f *fakeIdleLedger) IdleLedger(context.Context) (alloc.IdleLedger, error) {
+	f.reads++
+
+	return f.l, f.err
+}
 
 type fakeActivity struct {
 	n    int

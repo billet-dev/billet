@@ -872,39 +872,40 @@ func (c *Controller) Schedule(
 		// controller sends, since a delivery's record is a write the claim's fence holds.
 		c.loops.Background("application webhooks", newWebhookDeliverer(cp.cfg, cp.allocator, cp.deployment).Run)
 
-		// AND THE IDLE STOP'S JUDGE (#2256), where the config names one: only the controller
-		// judges, since it alone serves the edge and carries the sessions it reads.
-		if cp.cfg.Server.IdleStop != nil {
-			after, err := cp.cfg.Server.IdleStop.AfterDuration()
+		// AND THE IDLE STOP (#2256), on the controller alone, since it alone serves the edge and
+		// carries the sessions it reads. WHATEVER THE CONFIGURATION SAYS NOW, a stop an earlier
+		// process recorded is settled: its cordon lifted, and its wake deleted where it may be, so
+		// removing idle_stop, or its wake, never strands what one left.
+		host, dir := newIdleStopHost(), cp.cfg.Server.IdentityDir
+		stopper := &idleStopper{
+			ledger: cp.allocator, wake: host, ec2: host, instance: host.Instance, bootID: thisBootID,
+			now: time.Now, started: time.Now(), sleep: sleepCtx, log: slog.Default().With("loop", "idle stop"),
+			exclusion: func(ctx context.Context) (func() error, error) { return cp.host.AuthorityLock(ctx, dir) },
+		}
+
+		if idle := cp.cfg.Server.IdleStop; idle != nil {
+			after, err := idle.AfterDuration()
 			if err != nil {
 				return nil, err
 			}
 
-			judge := &idleJudge{ledger: cp.allocator, plane: wire.nodes, edge: cp.edgeActivity, after: after, now: time.Now,
-				started: time.Now(), log: slog.Default().With("loop", "idle stop"),
+			stopper.judge = &idleJudge{ledger: cp.allocator, plane: wire.nodes, edge: cp.edgeActivity, after: after,
+				now: time.Now, started: stopper.started, log: stopper.log,
 				keepAlives: cp.cfg.Server.Browsers.Contexts != nil && cp.cfg.Server.Browsers.Contexts.KeepAlive != nil}
 
 			// THE STOP ONLY WITH A WAKE, and only where this host's authority can be taken: without
 			// either the judge says what it finds and stops nothing.
-			switch wake := cp.cfg.Server.IdleStop.Wake; {
-			case wake == nil:
-				c.loops.Background("idle stop", judge.run)
+			switch {
+			case idle.Wake == nil:
 			case cp.host.AuthorityLock == nil:
-				judge.log.Warn("server.idle_stop.wake is set, but this control plane cannot take its host's " +
+				stopper.log.Warn("server.idle_stop.wake is set, but this control plane cannot take its host's " +
 					"authority, so it judges and stops nothing")
-				c.loops.Background("idle stop", judge.run)
 			default:
-				host, dir := newIdleStopHost(), cp.cfg.Server.IdentityDir
-				stopper := &idleStopper{
-					judge: judge, ledger: cp.allocator, wake: host, ec2: host, cfg: *wake,
-					exclusion: func(ctx context.Context) (func() error, error) {
-						return cp.host.AuthorityLock(ctx, dir)
-					},
-					instance: host.Instance, bootID: thisBootID, sleep: sleepCtx, log: judge.log,
-				}
-				c.loops.Background("idle stop", stopper.run)
+				stopper.cfg, stopper.mayStop = *idle.Wake, true
 			}
 		}
+
+		c.loops.Background("idle stop", stopper.run)
 	}
 
 	// AND THE SCHEDULES (#1321), on a loop of their own: only the controller fires a slot

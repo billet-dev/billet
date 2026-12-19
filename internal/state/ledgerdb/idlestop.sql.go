@@ -45,16 +45,17 @@ func (q *Queries) DeleteIdleStop(ctx context.Context, beganAt string) (int64, er
 }
 
 const insertIdleStop = `-- name: InsertIdleStop :exec
-INSERT INTO idle_stop (id, phase, node, cordoned_at, schedule, wake_at, instance, boot_id, controller_epoch,
-                       began_at)
+INSERT INTO idle_stop (id, phase, node, cordoned_at, schedule, schedule_group, wake_at, instance, boot_id,
+                       controller_epoch, began_at)
 VALUES (1, 'cordoned', $1, $2, $3, $4, $5, $6, $7,
-        $8)
+        $8, $9)
 `
 
 type InsertIdleStopParams struct {
 	Node            string
 	CordonedAt      string
 	Schedule        string
+	ScheduleGroup   string
 	WakeAt          string
 	Instance        string
 	BootID          string
@@ -69,6 +70,7 @@ func (q *Queries) InsertIdleStop(ctx context.Context, arg InsertIdleStopParams) 
 		arg.Node,
 		arg.CordonedAt,
 		arg.Schedule,
+		arg.ScheduleGroup,
 		arg.WakeAt,
 		arg.Instance,
 		arg.BootID,
@@ -79,7 +81,7 @@ func (q *Queries) InsertIdleStop(ctx context.Context, arg InsertIdleStopParams) 
 }
 
 const readIdleStop = `-- name: ReadIdleStop :one
-SELECT phase, node, cordoned_at, schedule, wake_at, instance, boot_id, controller_epoch, began_at
+SELECT phase, node, cordoned_at, schedule, schedule_group, wake_at, instance, boot_id, controller_epoch, began_at
   FROM idle_stop WHERE id = 1
 `
 
@@ -88,6 +90,7 @@ type ReadIdleStopRow struct {
 	Node            string
 	CordonedAt      string
 	Schedule        string
+	ScheduleGroup   string
 	WakeAt          string
 	Instance        string
 	BootID          string
@@ -105,6 +108,7 @@ func (q *Queries) ReadIdleStop(ctx context.Context) (ReadIdleStopRow, error) {
 		&i.Node,
 		&i.CordonedAt,
 		&i.Schedule,
+		&i.ScheduleGroup,
 		&i.WakeAt,
 		&i.Instance,
 		&i.BootID,

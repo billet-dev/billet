@@ -6,8 +6,9 @@
 -- the host again. Before it cordons its node, writes that schedule or asks EC2 to stop, it records
 -- here what it is about to do, in the transaction that takes its cordon, so the controller that
 -- starts next (on the same host, after the wake) undoes exactly what this stop did and nothing
--- else: the cordon taken at cordoned_at, never an operator's taken before or after it, and the
--- schedule named schedule, never another.
+-- else: the cordon taken at cordoned_at under the idle stop's actor, never an operator's taken
+-- before or after it, and the schedule named schedule in schedule_group (Scheduler's default group
+-- when empty), never another, whatever the configuration says by then.
 --
 -- phase says how far the stop went: cordoned (the node is cordoned and nothing outside the ledger
 -- was asked), wake_written (the schedule was written and read back), stop_asked (EC2 was asked to
@@ -30,6 +31,7 @@ CREATE TABLE idle_stop (
 	node             TEXT NOT NULL CHECK (node <> ''),
 	cordoned_at      TEXT NOT NULL CHECK (cordoned_at <> ''),
 	schedule         TEXT NOT NULL CHECK (schedule <> ''),
+	schedule_group   TEXT NOT NULL,
 	wake_at          TEXT NOT NULL CHECK (wake_at <> ''),
 	instance         TEXT NOT NULL CHECK (instance <> ''),
 	boot_id          TEXT NOT NULL CHECK (boot_id <> ''),

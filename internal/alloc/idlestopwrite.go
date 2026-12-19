@@ -42,9 +42,10 @@ type IdleStop struct {
 	Phase string
 	// Node is the host it cordoned, and CordonedAt the cordon it took, the only one it lifts.
 	Node, CordonedAt string
-	// Schedule is the wake's name, the only schedule it deletes, and WakeAt its time.
-	Schedule string
-	WakeAt   time.Time
+	// Schedule is the wake's name and Group its schedule group ("" for Scheduler's default), the
+	// only schedule it deletes, and WakeAt its time.
+	Schedule, Group string
+	WakeAt          time.Time
 	// Instance is the EC2 instance it stops, and BootID the boot it was begun on.
 	Instance, BootID string
 	// Epoch is the controller claim it was begun under.
@@ -55,8 +56,8 @@ type IdleStop struct {
 
 // IdleStopPlan is what an idle stop will do, recorded before it does any of it.
 type IdleStopPlan struct {
-	Node, Schedule, Instance, BootID string
-	WakeAt                           time.Time
+	Node, Schedule, Group, Instance, BootID string
+	WakeAt                                  time.Time
 }
 
 // BeginIdleStop records an idle stop and takes its cordon of its node, in one transaction, so
@@ -117,14 +118,14 @@ func (a *Allocator) BeginIdleStop(ctx context.Context, plan IdleStopPlan) (IdleS
 		wake := plan.WakeAt.UTC().Format(timestampFormat)
 
 		if err := q.InsertIdleStop(ctx, ledgerdb.InsertIdleStopParams{
-			Node: plan.Node, CordonedAt: at, Schedule: plan.Schedule, WakeAt: wake, Instance: plan.Instance,
-			BootID: plan.BootID, ControllerEpoch: epoch, BeganAt: at,
+			Node: plan.Node, CordonedAt: at, Schedule: plan.Schedule, ScheduleGroup: plan.Group, WakeAt: wake,
+			Instance: plan.Instance, BootID: plan.BootID, ControllerEpoch: epoch, BeganAt: at,
 		}); err != nil {
 			return fmt.Errorf("alloc: record the idle stop: %w", err)
 		}
 
 		out = IdleStop{
-			Phase: IdleStopCordoned, Node: plan.Node, CordonedAt: at, Schedule: plan.Schedule,
+			Phase: IdleStopCordoned, Node: plan.Node, CordonedAt: at, Schedule: plan.Schedule, Group: plan.Group,
 			WakeAt: plan.WakeAt.UTC(), Instance: plan.Instance, BootID: plan.BootID, Epoch: epoch, BeganAt: at,
 		}
 
@@ -134,14 +135,24 @@ func (a *Allocator) BeginIdleStop(ctx context.Context, plan IdleStopPlan) (IdleS
 	return out, err
 }
 
-// AdvanceIdleStop moves s to its next phase, to, answering it as recorded.
+// AdvanceIdleStop moves s to its next phase, to, answering it as recorded, and only while its own
+// cordon stands: a stop whose cordon an operator lifted, or replaced with theirs, goes no further.
 func (a *Allocator) AdvanceIdleStop(ctx context.Context, s IdleStop, to string) (IdleStop, error) {
 	if !validIdleStopStep(s.Phase, to) {
 		return s, fmt.Errorf("%w: an idle stop does not move from %q to %q", ErrIdleStopGone, s.Phase, to)
 	}
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
-		n, err := state.WriteQueries(tx).AdvanceIdleStop(ctx, ledgerdb.AdvanceIdleStopParams{
+		q := state.WriteQueries(tx)
+
+		switch own, err := ownCordon(ctx, q, s); {
+		case err != nil:
+			return err
+		case !own:
+			return fmt.Errorf("%w: its cordon of %s was lifted or replaced", ErrIdleStopGone, s.Node)
+		}
+
+		n, err := q.AdvanceIdleStop(ctx, ledgerdb.AdvanceIdleStopParams{
 			ToPhase: to, BeganAt: s.BeganAt, FromPhase: s.Phase,
 		})
 		if err != nil {
@@ -161,6 +172,21 @@ func (a *Allocator) AdvanceIdleStop(ctx context.Context, s IdleStop, to string) 
 	s.Phase = to
 
 	return s, nil
+}
+
+// ownCordon says the cordon s took still stands: its node cordoned at its time, under the idle
+// stop's actor.
+func ownCordon(ctx context.Context, q state.WriteOps, s IdleStop) (bool, error) {
+	row, err := q.ReadNodeCordon(ctx, s.Node)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("alloc: read node %s's cordon: %w", s.Node, err)
+	}
+
+	return row.CordonedAt == s.CordonedAt && row.CordonActor == IdleStopActor, nil
 }
 
 // validIdleStopStep says from may move to to: each phase to the next, and no other way.
@@ -188,8 +214,13 @@ func (a *Allocator) EndIdleStop(ctx context.Context, s IdleStop) (bool, error) {
 			return fmt.Errorf("%w: begun at %s", ErrIdleStopGone, s.BeganAt)
 		}
 
-		// ITS OWN CORDON ALONE, by the time it was taken: an operator's, taken after this one was
-		// lifted by hand, is theirs.
+		// ITS OWN CORDON ALONE, by its time and its actor: an operator's, taken after this one was
+		// lifted by hand, is theirs, whatever its time.
+		own, err := ownCordon(ctx, q, s)
+		if err != nil || !own {
+			return err
+		}
+
 		cleared, err := q.UncordonNode(ctx, ledgerdb.UncordonNodeParams{Name: s.Node, CordonedAt: s.CordonedAt})
 		if err != nil {
 			return fmt.Errorf("alloc: lift the idle stop's cordon of %s: %w", s.Node, err)
@@ -228,7 +259,8 @@ func (a *Allocator) RecordedIdleStop(ctx context.Context) (IdleStop, bool, error
 		}
 
 		out = IdleStop{
-			Phase: row.Phase, Node: row.Node, CordonedAt: row.CordonedAt, Schedule: row.Schedule, WakeAt: wake,
+			Phase: row.Phase, Node: row.Node, CordonedAt: row.CordonedAt, Schedule: row.Schedule,
+			Group: row.ScheduleGroup, WakeAt: wake,
 			Instance: row.Instance, BootID: row.BootID, Epoch: row.ControllerEpoch, BeganAt: row.BeganAt,
 		}
 		found = true

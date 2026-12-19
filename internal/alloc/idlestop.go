@@ -36,9 +36,9 @@ type IdleLedger struct {
 	Nodes []IdleNode
 }
 
-// IdleCordon is one host's cordon: the host and when the cordon that stands was taken.
+// IdleCordon is one host's cordon: the host, when the cordon that stands was taken, and by whom.
 type IdleCordon struct {
-	Node, CordonedAt string
+	Node, CordonedAt, Actor string
 }
 
 // IdleNode is one host as the idle stop reads it.
@@ -191,7 +191,7 @@ func (a *Allocator) IdleLedger(ctx context.Context) (IdleLedger, error) {
 		// EVERY CORDON, of a host decommissioned too: a forced decommission keeps the cordon
 		// an operator took, and an operator's cordon is an operator at work.
 		for _, c := range cordoned {
-			out.Cordons = append(out.Cordons, IdleCordon{Node: c.Name, CordonedAt: c.CordonedAt})
+			out.Cordons = append(out.Cordons, IdleCordon{Node: c.Name, CordonedAt: c.CordonedAt, Actor: c.CordonActor})
 		}
 
 		return nil

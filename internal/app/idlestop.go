@@ -158,16 +158,21 @@ func (j *idleJudge) facts(ctx context.Context, own *alloc.IdleStop) idlestop.Fac
 	return f
 }
 
-// othersCordon says a host is cordoned by anything but the idle stop own: an operator's
-// cordon, or its own taken at another time, is an operator at work.
+// othersCordon says a host is cordoned by anything but the idle stop own, or, with a stop under
+// way, that its own cordon no longer stands: an operator's cordon, one taken at another time or
+// by another actor, and an operator who lifted the stop's, are each an operator at work.
 func othersCordon(cordons []alloc.IdleCordon, own *alloc.IdleStop) bool {
+	ownStands := false
+
 	for _, c := range cordons {
-		if own == nil || c.Node != own.Node || c.CordonedAt != own.CordonedAt {
+		if own == nil || c.Node != own.Node || c.CordonedAt != own.CordonedAt || c.Actor != alloc.IdleStopActor {
 			return true
 		}
+
+		ownStands = true
 	}
 
-	return false
+	return own != nil && !ownStands
 }
 
 // judge reads and judges once, saying the verdict when it differs from the last.
