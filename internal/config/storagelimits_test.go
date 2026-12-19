@@ -29,7 +29,7 @@ func TestTheStorageLimitsAreCheckedAtLoad(t *testing.T) {
 	} {
 		w := &WorkspacesConfig{MaxStorage: tc.total, MaxStoragePerOwner: tc.owner}
 
-		errs := w.storageLimitErrors()
+		errs := StorageLimitErrors(w.MaxStorage, w.MaxStoragePerOwner)
 
 		switch {
 		case tc.wantErr == "" && len(errs) != 0:

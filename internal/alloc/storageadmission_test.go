@@ -257,3 +257,44 @@ func TestALimitSumsAMeasuredChargeOverItsReservation(t *testing.T) {
 		t.Errorf("a refusal touched the workspace it summed: %d read, %s", got.VolumeBytes, got.State)
 	}
 }
+
+// A START HANDED TO A PROCESS THAT NAMES NONE PROVES NOTHING OF WHO CREATES ITS CHECKOUT (#516): its
+// reservation is a size the ledger cannot tell, however its node's registration matches.
+func TestAnUnnamedProcessHoldsNoReservation(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, epoch := newWorkspaceAllocator(t)
+	g := publishedGolden(t, a, epoch)
+
+	sizedWorkspaceHost(t, a, int64(32*config.GiB))
+
+	ws, c := createWorkspace(t, a, g, "unnamed")
+
+	sizedWorkspaceHostAs(t, a, int64(48*config.GiB), "")
+
+	if _, err := a.MarkComputeLaunching(ctx, c.ID, c.Epoch, ""); err != nil {
+		t.Fatalf("MarkComputeLaunching: %v", err)
+	}
+
+	if got := wsOf(t, a, ws.ID).ReservedVolumeBytes; got != 0 {
+		t.Errorf("a start handed to an unnamed process is reserved %d, want a size the ledger cannot tell", got)
+	}
+}
+
+// THE ALLOCATOR HOLDS ITS STORAGE LIMITS TO CONFIG'S RULE (#516): a negative one, or one owner's past
+// everyone's, is refused where it is built, never taken as no bound.
+func TestTheAllocatorRefusesStorageLimitsConfigWould(t *testing.T) {
+	t.Parallel()
+
+	for _, limits := range []StorageLimits{
+		{Deployment: -1},
+		{PerOwner: -1},
+		{Deployment: int64(64 * config.GiB), PerOwner: int64(128 * config.GiB)},
+	} {
+		if _, err := New(openTestLedger(t), Limits{MaxVCPU: 8, MaxMemory: 16 * config.GiB}, nil,
+			WithStorageLimits(limits)); err == nil || !strings.Contains(err.Error(), "max_storage") {
+			t.Errorf("an allocator holding %+v was built (%v)", limits, err)
+		}
+	}
+}

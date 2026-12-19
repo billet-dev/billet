@@ -53,6 +53,13 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 		fmt.Fprintln(env.Stdout, line)
 	}
 
+	// A NODE THAT SAID NO CHECKOUT SIZE: every workspace placed on it is refused under a limit.
+	if len(charges.UnsizedNodes) > 0 && limits.LimitsStorage() {
+		fmt.Fprintf(env.Stdout, "storage  node(s) %s run workspaces and said no size they create a checkout at, so "+
+			"the storage limit refuses every workspace placed on them; upgrade them\n",
+			strings.Join(charges.UnsizedNodes, ", "))
+	}
+
 	if charges.Unknown == 0 {
 		return
 	}

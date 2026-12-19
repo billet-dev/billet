@@ -636,6 +636,12 @@ func New(db *state.DB, limits Limits, tiers []config.Tier, opts ...Option) (*All
 		return nil, errors.New("alloc: clock must not be nil")
 	}
 
+	// THE STORAGE LIMITS ARE HELD TO CONFIG'S OWN RULE (#516): a negative one would bound nothing.
+	if errs := config.StorageLimitErrors(config.ByteSize(a.storage.Deployment),
+		config.ByteSize(a.storage.PerOwner)); len(errs) > 0 {
+		return nil, fmt.Errorf("alloc: %w", errors.Join(errs...))
+	}
+
 	return a, nil
 }
 

@@ -150,7 +150,7 @@ func (c *Config) validateWorkspaces() []error {
 		errs = append(errs, fmt.Errorf("server.workspaces.max_vcpu must not be negative, got %d", w.MaxVCPU))
 	}
 
-	errs = append(errs, w.storageLimitErrors()...)
+	errs = append(errs, StorageLimitErrors(w.MaxStorage, w.MaxStoragePerOwner)...)
 
 	if w.MaxMemory < 0 {
 		errs = append(errs, fmt.Errorf("server.workspaces.max_memory must not be negative, got %s", w.MaxMemory))
@@ -196,16 +196,17 @@ func (w *WorkspacesConfig) networkOnly() bool {
 	return reflect.ValueOf(rest).IsZero()
 }
 
-// storageLimitErrors checks server.workspaces.max_storage and max_storage_per_owner (#516): neither
-// negative, neither below the smallest checkout a node creates, which no workspace could fit, and
-// one owner's no more than everyone's.
-func (w *WorkspacesConfig) storageLimitErrors() []error {
+// StorageLimitErrors checks server.workspaces.max_storage (total) and max_storage_per_owner
+// (perOwner) (#516): neither negative, neither below the smallest checkout a node creates, which no
+// workspace could fit, and one owner's no more than everyone's. The allocator holds its own limits to
+// it as well.
+func StorageLimitErrors(total, perOwner ByteSize) []error {
 	var errs []error
 
 	for _, limit := range []struct {
 		name string
 		size ByteSize
-	}{{"max_storage", w.MaxStorage}, {"max_storage_per_owner", w.MaxStoragePerOwner}} {
+	}{{"max_storage", total}, {"max_storage_per_owner", perOwner}} {
 		switch {
 		case limit.size < 0:
 			errs = append(errs, fmt.Errorf("server.workspaces.%s must not be negative, got %s; absent is no bound",
@@ -217,9 +218,9 @@ func (w *WorkspacesConfig) storageLimitErrors() []error {
 		}
 	}
 
-	if w.MaxStorage > 0 && w.MaxStoragePerOwner > w.MaxStorage {
+	if total > 0 && perOwner > total {
 		errs = append(errs, fmt.Errorf("server.workspaces.max_storage_per_owner (%s) is more than max_storage (%s), "+
-			"which bounds every owner together", w.MaxStoragePerOwner, w.MaxStorage))
+			"which bounds every owner together", perOwner, total))
 	}
 
 	return errs

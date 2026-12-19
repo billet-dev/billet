@@ -669,3 +669,10 @@ SELECT id, name, owner, state
 -- size read, which a reservation never overwrites.
 UPDATE workspaces SET reserved_volume_bytes = @reserved_volume_bytes
  WHERE id = @id AND state = 'creating' AND volume_bytes = 0;
+
+-- name: ListUnsizedWorkspaceNodes :many
+-- The live nodes that run workspaces and said no size they create a checkout at (#516): under a
+-- storage limit, every workspace placed on one is refused, which `billet check` names.
+SELECT name FROM nodes
+ WHERE live = 1 AND runs_workspaces = 1 AND workspace_volume_bytes = 0
+ ORDER BY name;

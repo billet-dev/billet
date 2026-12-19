@@ -1023,6 +1023,37 @@ func (q *Queries) ListStoreHosts(ctx context.Context, storeID string) ([]ListSto
 	return items, nil
 }
 
+const listUnsizedWorkspaceNodes = `-- name: ListUnsizedWorkspaceNodes :many
+SELECT name FROM nodes
+ WHERE live = 1 AND runs_workspaces = 1 AND workspace_volume_bytes = 0
+ ORDER BY name
+`
+
+// The live nodes that run workspaces and said no size they create a checkout at (#516): under a
+// storage limit, every workspace placed on one is refused, which `billet check` names.
+func (q *Queries) ListUnsizedWorkspaceNodes(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listUnsizedWorkspaceNodes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkspaceComputeStores = `-- name: ListWorkspaceComputeStores :many
 SELECT DISTINCT store_id FROM workspace_computes
  WHERE workspace_id = $1 AND store_id <> ''

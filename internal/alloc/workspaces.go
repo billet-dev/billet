@@ -1175,7 +1175,7 @@ func recheckReservationTx(ctx context.Context, q state.WriteOps, c workspace.Com
 	}
 
 	reserved := int64(0)
-	if nodeBytes > 0 && registered == incarnation {
+	if nodeBytes > 0 && incarnation != "" && registered == incarnation {
 		reserved = max(ws.ReservedVolumeBytes, nodeBytes)
 	}
 

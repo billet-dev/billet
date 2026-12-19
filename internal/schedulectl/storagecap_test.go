@@ -23,7 +23,7 @@ func TestARunTheStorageLimitRefusesIsRefusedForIt(t *testing.T) {
 
 	run := h.only(t)
 	if run.State != schedule.RunEnded || run.Outcome != schedule.OutcomeRefused || run.Reason != schedule.ReasonStorageCap ||
-		run.WorkspaceID != "" {
+		run.WorkspaceID != "" || run.Admitted {
 		t.Fatalf("a run its storage limit refuses is %+v, want ended refused for storage_cap with no workspace", run)
 	}
 }

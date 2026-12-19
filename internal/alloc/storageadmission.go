@@ -127,6 +127,9 @@ func unknownNames(rows []ledgerdb.ListWorkspacesOfUnknownChargeRow, total int64)
 type StorageCharges struct {
 	Charged, Unknown int64
 	Named            []UnknownCharge
+	// UnsizedNodes are the live nodes that run workspaces and said no size they create a checkout at,
+	// on which a storage limit refuses every workspace placed.
+	UnsizedNodes []string
 }
 
 // UnknownCharge is a workspace charged a size the ledger cannot tell.
@@ -151,6 +154,10 @@ func (a *Allocator) WorkspaceStorageCharges(ctx context.Context) (StorageCharges
 		}
 
 		out = StorageCharges{Charged: sum.Charged, Unknown: sum.Unknown}
+
+		if out.UnsizedNodes, err = q.ListUnsizedWorkspaceNodes(ctx); err != nil {
+			return fmt.Errorf("alloc: read which nodes said no checkout size: %w", err)
+		}
 
 		if sum.Unknown == 0 {
 			return nil

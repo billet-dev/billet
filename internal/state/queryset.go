@@ -393,6 +393,7 @@ type ReadOps interface {
 	ReadNodeWorkspaceVolumeBytes(ctx context.Context, name string) (int64, error)
 	SumWorkspaceCharges(ctx context.Context, arg ledgerdb.SumWorkspaceChargesParams) (ledgerdb.SumWorkspaceChargesRow, error)
 	ListWorkspacesOfUnknownCharge(ctx context.Context, arg ledgerdb.ListWorkspacesOfUnknownChargeParams) ([]ledgerdb.ListWorkspacesOfUnknownChargeRow, error)
+	ListUnsizedWorkspaceNodes(ctx context.Context) ([]string, error)
 	ReadWorkspace(ctx context.Context, id string) (ledgerdb.Workspace, error)
 	ReadWorkspaceCompute(ctx context.Context, id string) (ledgerdb.WorkspaceCompute, error)
 	ReadWorkspaceGeneration(ctx context.Context, id string) (ledgerdb.WorkspaceGeneration, error)
