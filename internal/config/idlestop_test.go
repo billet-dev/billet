@@ -66,7 +66,8 @@ func TestAnIdleStopIsRefusedWhereItsHostIsNotAlone(t *testing.T) {
 		config, want string
 	}{
 		"jobs":       {strings.Replace(base, "  jobs: false\n", "  jobs: true\n", 1), "runs jobs"},
-		"remote":     {strings.Replace(base, "listen: 127.0.0.1:7717", "listen: 0.0.0.0:7717", 1), "not loopback"},
+		"remote":     {strings.Replace(base, "listen: 127.0.0.1:7717", "listen: 0.0.0.0:7717", 1), "not a literal loopback"},
+		"localhost":  {strings.Replace(base, "listen: 127.0.0.1:7717", "listen: localhost:7717", 1), "not a literal loopback"},
 		"postgresql": {idleStopPostgres(t, base), "keeps its ledger on postgres"},
 		"no browsers": {strings.Replace(base, "  browsers:\n    golden_images: [chrome@verified]\n", "", 1),
 			"runs no browser sessions"},

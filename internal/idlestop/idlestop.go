@@ -108,7 +108,8 @@ type Facts struct {
 	Nodes         int
 	LiveNode      bool
 	NodeClaimNone bool
-	// NodeInventoryAt is when the one node's report of what it runs arrived.
+	// NodeInventoryAt is when the one node's report of what it runs arrived; one in the future,
+	// a clock set back since, is no age at all.
 	NodeInventoryAt time.Time
 }
 
@@ -151,7 +152,8 @@ func Judge(f Facts, after time.Duration) Verdict {
 
 	if !f.Node {
 		add(ReasonUnread)
-	} else if f.Nodes != 1 || !f.LiveNode || !f.NodeClaimNone || f.Now.Sub(f.NodeInventoryAt) > InventoryWithin {
+	} else if age := f.Now.Sub(f.NodeInventoryAt); f.Nodes != 1 || !f.LiveNode || !f.NodeClaimNone || age < 0 ||
+		age > InventoryWithin {
 		add(ReasonNode)
 	}
 

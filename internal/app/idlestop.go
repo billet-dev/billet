@@ -10,6 +10,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/idlestop"
+	"github.com/billet-dev/billet/internal/nodeplane"
 	"github.com/billet-dev/billet/internal/upgradeclaim"
 )
 
@@ -62,10 +63,11 @@ type idleLedger interface {
 	IdleLedger(ctx context.Context) (alloc.IdleLedger, error)
 }
 
-// idlePlane is the plane's word on a node: the registration it holds it at, and whether it has
-// heard from it within its contact window.
+// idlePlane is the plane's word on a node: the registration it holds it at, whether it has heard
+// from it within its contact window, and whether its own view of the node's inventory is whole
+// and empty.
 type idlePlane interface {
-	InContact(name string) (int64, bool)
+	ContactOf(name string) (nodeplane.Contact, bool)
 }
 
 // idleJudge judges, on the controller alone, whether its browser deployment's host may stop
@@ -112,8 +114,8 @@ func (j *idleJudge) facts(ctx context.Context) idlestop.Facts {
 			// as a lambda-microvm node that said under that registration it runs nothing: a node
 			// the plane has forgotten, or holds at another registration, or that still runs an
 			// instance (the ledger's or not), is not idle.
-			epoch, inContact := j.plane.InContact(n.Name)
-			f.LiveNode = n.Live && inContact && epoch == n.Epoch &&
+			contact, held := j.plane.ContactOf(n.Name)
+			f.LiveNode = n.Live && held && contact.InContact && contact.Epoch == n.Epoch && contact.RunsNothing &&
 				n.Provider == string(config.ProviderLambdaMicroVM) && n.Inventory && n.Running == 0
 			f.NodeInventoryAt = n.InventoryAt
 

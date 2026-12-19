@@ -64,6 +64,7 @@ func TestEachConditionAloneKeepsTheHostUp(t *testing.T) {
 		"a node's claim not none":      {func(f *Facts) { f.NodeClaimNone = false }, ReasonNode},
 		"no inventory reported":        {func(f *Facts) { f.NodeInventoryAt = time.Time{} }, ReasonNode},
 		"an inventory gone stale":      {func(f *Facts) { f.NodeInventoryAt = now.Add(-InventoryWithin - time.Second) }, ReasonNode},
+		"an inventory from the future": {func(f *Facts) { f.NodeInventoryAt = now.Add(time.Second) }, ReasonNode},
 		"a keep-alive due soon":        {func(f *Facts) { f.NextKeepAlive = now.Add(MinWakeLead - time.Second) }, ReasonDueSoon},
 		"a webhook due soon":           {func(f *Facts) { f.NextWebhook = now.Add(MinWakeLead - time.Second) }, ReasonDueSoon},
 		"an alert due soon":            {func(f *Facts) { f.NextAlert = now.Add(MinWakeLead + StartupLead - time.Second) }, ReasonDueSoon},
@@ -166,5 +167,32 @@ func TestAControllerRunsMinAwakeBeforeItsHostMayStop(t *testing.T) {
 
 	if v := Judge(f, 5*time.Minute); !v.Stop {
 		t.Errorf("a 5m window, started MinAwake ago: %+v, want a stop", v)
+	}
+}
+
+// THE WINDOW IS THE CONFIGURED ONE where it is longer than MinAwake: an hour's window keeps a host
+// up for a start or a request within its hour, and lets it stop past it.
+func TestTheWindowIsTheConfiguredOne(t *testing.T) {
+	t.Parallel()
+
+	f := idle()
+	f.StartedAt, f.LastRequest = now.Add(-2*time.Hour), now.Add(-2*time.Hour)
+
+	if v := Judge(f, time.Hour); !v.Stop {
+		t.Fatalf("an hour's window, everything two hours ago: %+v, want a stop", v)
+	}
+
+	started := f
+	started.StartedAt = now.Add(-30 * time.Minute)
+
+	if v := Judge(started, time.Hour); v.Stop || !slices.Equal(v.Reasons, []Reason{ReasonStarted}) {
+		t.Errorf("an hour's window, started half an hour ago: %+v, want the host up, started recently", v)
+	}
+
+	asked := f
+	asked.LastRequest = now.Add(-30 * time.Minute)
+
+	if v := Judge(asked, time.Hour); v.Stop || !slices.Equal(v.Reasons, []Reason{ReasonRequest}) {
+		t.Errorf("an hour's window, asked half an hour ago: %+v, want the host up for the request", v)
 	}
 }

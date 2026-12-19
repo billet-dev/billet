@@ -57,8 +57,8 @@ func (c *Config) validateIdleStop() []error {
 		what string
 	}{
 		{c.Server.RunsJobs(), "runs jobs (set server.jobs: false): a job's runner is not the plane's to stop under"},
-		{!isLoopbackHostPort(c.Server.Listen), "listens for nodes on " + c.Server.Listen +
-			", not loopback, so its node may be another host the stop would not stop with it"},
+		{!literalLoopback(c.Server.Listen), "listens for nodes on " + c.Server.Listen +
+			", not a literal loopback address, so its node may be another host the stop would not stop with it"},
 		{c.Server.LedgerBackend() != StateSQLite, "keeps its ledger on " + string(c.Server.LedgerBackend()) +
 			", which another controller may share"},
 		{c.Server.Workspaces != nil, "runs workspaces (server.workspaces), which an idle stop does not know"},

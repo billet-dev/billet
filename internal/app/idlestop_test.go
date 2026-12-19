@@ -12,6 +12,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/idlestop"
+	"github.com/billet-dev/billet/internal/nodeplane"
 )
 
 type fakeIdleLedger struct {
@@ -28,17 +29,18 @@ type fakeActivity struct {
 
 func (f fakeActivity) Activity() (int, time.Time) { return f.n, f.last }
 
-// fakePlane holds the nodes it is given in contact, each at its registration's epoch; a
-// negative epoch is a node held and out of contact.
-type fakePlane map[string]int64
+// fakePlane holds the nodes it is given, each as its contact says.
+type fakePlane map[string]nodeplane.Contact
 
-func (f fakePlane) InContact(name string) (int64, bool) {
-	epoch, ok := f[name]
-	if epoch < 0 {
-		return -epoch, false
-	}
+func (f fakePlane) ContactOf(name string) (nodeplane.Contact, bool) {
+	c, ok := f[name]
 
-	return epoch, ok
+	return c, ok
+}
+
+// inContact is a node the plane holds at epoch, heard from lately, running nothing.
+func inContact(epoch int64) nodeplane.Contact {
+	return nodeplane.Contact{Epoch: epoch, InContact: true, RunsNothing: true}
 }
 
 var idleNow = time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
@@ -49,7 +51,7 @@ func idleJudgeOver(ledger *fakeIdleLedger, log *bytes.Buffer) *idleJudge {
 	edge := &edgeActivityRef{}
 	edge.store(fakeActivity{last: idleNow.Add(-15 * time.Minute)}, make(chan struct{}))
 
-	return &idleJudge{ledger: ledger, plane: fakePlane{"host": 3}, edge: edge, after: 15 * time.Minute,
+	return &idleJudge{ledger: ledger, plane: fakePlane{"host": inContact(3)}, edge: edge, after: 15 * time.Minute,
 		now:     func() time.Time { return idleNow },
 		started: idleNow.Add(-15 * time.Minute), log: slog.New(slog.NewTextHandler(log, nil))}
 }
@@ -71,12 +73,17 @@ func TestTheOneNodeIsThisHostsOnlyAsLedgerAndPlaneHoldIt(t *testing.T) {
 
 	for name, change := range map[string]func(*idleJudge, *fakeIdleLedger){
 		"forgotten by the plane":       func(j *idleJudge, _ *fakeIdleLedger) { j.plane = fakePlane{} },
-		"at another registration":      func(j *idleJudge, _ *fakeIdleLedger) { j.plane = fakePlane{"host": 4} },
+		"at another registration":      func(j *idleJudge, _ *fakeIdleLedger) { j.plane = fakePlane{"host": inContact(4)} },
 		"of another provider":          func(_ *idleJudge, l *fakeIdleLedger) { l.l.Nodes[0].Provider = "firecracker" },
 		"out of contact by the ledger": func(_ *idleJudge, l *fakeIdleLedger) { l.l.Nodes[0].Live = false },
-		"out of contact by the plane":  func(j *idleJudge, _ *fakeIdleLedger) { j.plane = fakePlane{"host": -3} },
-		"with no inventory reported":   func(_ *idleJudge, l *fakeIdleLedger) { l.l.Nodes[0].Inventory = false },
-		"running an instance":          func(_ *idleJudge, l *fakeIdleLedger) { l.l.Nodes[0].Running = 1 },
+		"out of contact by the plane": func(j *idleJudge, _ *fakeIdleLedger) {
+			j.plane = fakePlane{"host": nodeplane.Contact{Epoch: 3, RunsNothing: true}}
+		},
+		"with no inventory reported": func(_ *idleJudge, l *fakeIdleLedger) { l.l.Nodes[0].Inventory = false },
+		"running an instance":        func(_ *idleJudge, l *fakeIdleLedger) { l.l.Nodes[0].Running = 1 },
+		"running by the plane's word": func(j *idleJudge, _ *fakeIdleLedger) {
+			j.plane = fakePlane{"host": nodeplane.Contact{Epoch: 3, InContact: true}}
+		},
 	} {
 		ledger := quietLedger(`{"state":"none"}`, true)
 		j := idleJudgeOver(ledger, &log)
@@ -304,5 +311,27 @@ func TestTheEdgeIsReadAfterTheLedger(t *testing.T) {
 
 	if v := j.judge(t.Context()); v.Stop || len(v.Reasons) != 1 || v.Reasons[0] != idlestop.ReasonRequest {
 		t.Errorf("a request begun during the ledger's read: %+v, want the host up for it", v)
+	}
+}
+
+// A REQUEST ENDED WITHIN THE WINDOW KEEPS THE HOST UP, nothing in flight: a window of an hour,
+// a request ended half an hour ago.
+func TestARequestEndedWithinTheWindowKeepsTheHostUp(t *testing.T) {
+	t.Parallel()
+
+	var log bytes.Buffer
+
+	j := idleJudgeOver(quietLedger(`{"state":"none"}`, true), &log)
+	j.after, j.started = time.Hour, idleNow.Add(-2*time.Hour)
+	j.edge.store(fakeActivity{last: idleNow.Add(-30 * time.Minute)}, make(chan struct{}))
+
+	if v := j.judge(t.Context()); v.Stop || len(v.Reasons) != 1 || v.Reasons[0] != idlestop.ReasonRequest {
+		t.Errorf("a request ended half an hour into an hour's window: %+v, want the host up for it", v)
+	}
+
+	j.edge.store(fakeActivity{last: idleNow.Add(-time.Hour)}, make(chan struct{}))
+
+	if v := j.judge(t.Context()); !v.Stop {
+		t.Errorf("a request ended an hour ago: %+v, want a stop", v)
 	}
 }

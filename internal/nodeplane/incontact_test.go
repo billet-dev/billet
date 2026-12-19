@@ -6,38 +6,62 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 )
 
-// A NODE IS IN CONTACT WHILE THE PLANE HEARS FROM IT (#2256): registered, it is in contact at its
-// registration; silent past the plane's window, it is not, though nothing expired it; a node the
-// plane never held is not.
-func TestANodeIsInContactWhileThePlaneHearsFromIt(t *testing.T) {
+// THE PLANE'S WORD ON A NODE (#2256): registered, it is in contact at its registration, its
+// inventory unknown until its process supplies one; a whole inventory naming nothing runs
+// nothing, one naming an instance does not; registered again, it is at its new registration;
+// registering, or silent past the plane's window though nothing expired it, it is not in contact;
+// and a node the plane never held is not held.
+func TestThePlanesWordOnANode(t *testing.T) {
 	t.Parallel()
 
 	clock := newTestClock()
 	ledger := newLedger()
 	p := testPlane(t, WithClock(clock.now), WithRegistrar(ledger))
 
-	if _, ok := p.InContact("never-seen"); ok {
-		t.Error("a node the plane never held reads in contact")
+	if _, held := p.ContactOf("never-seen"); held {
+		t.Error("a node the plane never held reads held")
 	}
 
 	register(t, p, "host", config.ProviderDocker)
 
-	target, held := p.WorkspaceTargetOf("host")
-	if !held {
-		t.Fatal("a registered node is not a target")
-	}
-
-	if epoch, ok := p.InContact("host"); !ok || epoch != target.LedgerEpoch || epoch != ledger.currentEpoch() || epoch == 0 {
-		t.Errorf("a node just registered reads epoch %d in contact %t, want the ledger's %d in contact", epoch, ok,
+	first, held := p.ContactOf("host")
+	if !held || !first.InContact || first.Epoch != ledger.currentEpoch() || first.Epoch == 0 {
+		t.Fatalf("a node just registered reads %+v (held %t), want in contact at the ledger's %d", first, held,
 			ledger.currentEpoch())
 	}
 
-	// REGISTERED AGAIN, IT IS IN CONTACT AT ITS NEW REGISTRATION.
+	if first.RunsNothing {
+		t.Error("a node that supplied no inventory reads as running nothing")
+	}
+
+	setInventory := func(known bool, names ...string) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+
+		n := p.nodes["host"]
+		n.inventoryKnown, n.inventory = known, map[string]bool{}
+
+		for _, name := range names {
+			n.inventory[name] = true
+		}
+	}
+
+	setInventory(true)
+
+	if c, _ := p.ContactOf("host"); !c.RunsNothing {
+		t.Error("a node whose whole inventory names nothing does not read as running nothing")
+	}
+
+	setInventory(true, "microvm-1")
+
+	if c, _ := p.ContactOf("host"); c.RunsNothing {
+		t.Error("a node whose inventory names an instance reads as running nothing")
+	}
+
 	register(t, p, "host", config.ProviderDocker)
 
-	if epoch, ok := p.InContact("host"); !ok || epoch != ledger.currentEpoch() || epoch == target.LedgerEpoch {
-		t.Errorf("a node registered again reads epoch %d in contact %t, want the ledger's new %d", epoch, ok,
-			ledger.currentEpoch())
+	if c, _ := p.ContactOf("host"); !c.InContact || c.Epoch != ledger.currentEpoch() || c.Epoch == first.Epoch {
+		t.Errorf("a node registered again reads %+v, want in contact at the ledger's new %d", c, ledger.currentEpoch())
 	}
 
 	// A REGISTRATION IN FLIGHT IS NOT CONTACT: its node is the one being replaced.
@@ -45,18 +69,17 @@ func TestANodeIsInContactWhileThePlaneHearsFromIt(t *testing.T) {
 	p.registering["host"]++
 	p.mu.Unlock()
 
-	if _, ok := p.InContact("host"); ok {
+	if c, _ := p.ContactOf("host"); c.InContact {
 		t.Error("a node registering again reads in contact")
 	}
 
 	p.mu.Lock()
-	p.registering["host"]--
 	delete(p.registering, "host")
 	p.mu.Unlock()
 
 	clock.advancePastSilence()
 
-	if _, ok := p.InContact("host"); ok {
+	if c, _ := p.ContactOf("host"); c.InContact {
 		t.Error("a node silent past the plane's window reads in contact")
 	}
 }
