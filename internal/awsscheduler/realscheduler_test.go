@@ -55,7 +55,7 @@ func TestRealSchedulerKeepsAWakeAsAsked(t *testing.T) {
 	}
 
 	if s, err := c.Get(ctx, w.Name, ""); err != nil || !s.Is(w) {
-		t.Fatalf("the created wake read back as %+v, %v", s, err)
+		t.Fatalf("the created wake read back differing in %v, %v", differs(s, w), err)
 	}
 
 	if _, err := c.Create(ctx, w); !errors.Is(err, ErrConflict) {
@@ -72,7 +72,7 @@ func TestRealSchedulerKeepsAWakeAsAsked(t *testing.T) {
 
 	s, err := c.Get(ctx, w.Name, "")
 	if err != nil || !s.Is(moved) || s.Is(w) {
-		t.Fatalf("the updated wake read back as %+v, %v", s, err)
+		t.Fatalf("the updated wake read back differing in %v, %v", differs(s, moved), err)
 	}
 
 	if err := c.Delete(ctx, w.Name, ""); err != nil {
@@ -86,4 +86,25 @@ func TestRealSchedulerKeepsAWakeAsAsked(t *testing.T) {
 	if err := c.Delete(ctx, w.Name, ""); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a second delete: %v, want %v", err, ErrNotFound)
 	}
+}
+
+// differs names the fields of s that are not w's, never their values: what Scheduler answered
+// is not quoted, a mismatched input least of all.
+func differs(s Schedule, w Wake) []string {
+	var out []string
+
+	for name, same := range map[string]bool{
+		"name": s.Name == w.Name, "group": s.Group == w.group(), "expression": s.Expression == w.expression(),
+		"timezone": s.Timezone == "UTC", "state": s.State == "ENABLED", "kms key": s.KMSKey == "",
+		"after completion": s.ActionAfterCompletion == "DELETE", "flexible mode": s.FlexibleMode == "OFF",
+		"flexible window": s.FlexibleWindow == nil, "target": s.TargetARN == StartInstancesTarget,
+		"role": s.RoleARN == w.RoleARN, "input": s.Input == w.input(), "dead letter": s.DeadLetterARN == w.DeadLetterARN,
+		"retries": s.Retries == w.Retries, "age": s.MaxAge == w.MaxAge,
+	} {
+		if !same {
+			out = append(out, name)
+		}
+	}
+
+	return out
 }

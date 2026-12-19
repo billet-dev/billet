@@ -16,7 +16,9 @@
 // off is invoked within a minute of its time, and at least once (AWS's EventBridge
 // Scheduler user guide, read 2026-12-19): Is proves what was asked, not the second it
 // fires, so a caller counts a minute of lateness and a start asked twice, which EC2 takes as
-// one, into what it asks for.
+// one, into what it asks for. An update made close to a schedule's time can still be invoked
+// as the schedule it replaced (the user guide's troubleshooting, read 2026-12-19), which no
+// read back excludes: a caller moves a wake only while it is well ahead of its time.
 //
 // NOTHING AN ANSWER WROTE IS QUOTED. A refusal is its status and a code the service's model
 // names, never its message.
@@ -50,6 +52,8 @@ import (
 
 const (
 	service = "scheduler"
+	// dialTimeout bounds one connection's dial and its TLS handshake.
+	dialTimeout = 10 * time.Second
 	// timeout bounds one call: a single small request.
 	timeout = 30 * time.Second
 	// maxBody bounds what is read back: a schedule is a few kilobytes.
@@ -148,6 +152,11 @@ var knownCodes = map[string]bool{
 // scheduleARNRe is a schedule's ARN as the service's model writes it.
 var scheduleARNRe = regexp.MustCompile(`^arn:aws[a-z-]*:scheduler:[a-z0-9-]+:\d{12}:schedule/[0-9a-zA-Z_.-]+/[0-9a-zA-Z_.-]+$`)
 
+// isScheduleARN answers whether arn is the ARN of the schedule name in group.
+func isScheduleARN(arn, group, name string) bool {
+	return scheduleARNRe.MatchString(arn) && strings.HasSuffix(arn, ":schedule/"+group+"/"+name)
+}
+
 // nameRe is a schedule's and a group's name as the service's model writes it.
 var nameRe = regexp.MustCompile(`^[0-9a-zA-Z_.-]{1,64}$`)
 
@@ -179,6 +188,9 @@ type Wake struct {
 	Retries int
 	MaxAge  time.Duration
 }
+
+// isARN answers whether arn is w's schedule's.
+func (w Wake) isARN(arn string) bool { return isScheduleARN(arn, w.group(), w.Name) }
 
 func (w Wake) group() string {
 	if w.Group == "" {
@@ -259,7 +271,8 @@ type deadLetter struct {
 }
 
 // body is w as a create or update request: a one-time schedule, deleted by Scheduler once
-// it has run, with no flexible window, so it fires at At and no later.
+// it has run, with no flexible window, so it is due at At (and fired, as the package says,
+// within a minute of it).
 func (w Wake) body() wire {
 	b := wire{
 		GroupName:                  w.Group,
@@ -326,9 +339,12 @@ type Client struct {
 	http     *http.Client
 	endpoint string
 	region   string
-	creds    awscreds.Source
-	clock    func() time.Time
-	sleep    func(context.Context, time.Duration) error
+	// credentials is the credential source's one method, held as a function so no rendering of
+	// the client, its fallback for a verb it does not know among them, walks into what the
+	// source holds.
+	credentials func(context.Context) (awssig.Credentials, error)
+	clock       func() time.Time
+	sleep       func(context.Context, time.Duration) error
 }
 
 // New builds a client for region; an empty endpoint is the regional one.
@@ -343,6 +359,12 @@ func New(region, endpoint string, creds awscreds.Source, httpClient *http.Client
 		// an idle stop, so a fresh connection each costs nothing.
 		httpClient = &http.Client{Timeout: timeout, Transport: &http.Transport{
 			Proxy: http.ProxyFromEnvironment, DisableKeepAlives: true, ForceAttemptHTTP2: false,
+			// A DIAL AND A HANDSHAKE ARE BOUNDED OF THEIR OWN: the transport finishes one
+			// begun for a request that ended, so an endpoint that takes the connection and
+			// never answers its handshake would otherwise hold it.
+			DialContext:           (&net.Dialer{Timeout: dialTimeout}).DialContext,
+			TLSHandshakeTimeout:   dialTimeout,
+			ResponseHeaderTimeout: timeout,
 		}}
 	}
 
@@ -353,7 +375,7 @@ func New(region, endpoint string, creds awscreds.Source, httpClient *http.Client
 		endpoint = Endpoint(region)
 	}
 
-	return &Client{http: &hc, endpoint: strings.TrimRight(endpoint, "/"), region: region, creds: creds,
+	return &Client{http: &hc, endpoint: strings.TrimRight(endpoint, "/"), region: region, credentials: creds.Credentials,
 		clock: time.Now, sleep: sleepCtx}
 }
 
@@ -399,7 +421,7 @@ func (c *Client) Create(ctx context.Context, w Wake) (string, error) {
 		return "", err
 	}
 
-	if out.ScheduleArn == "" {
+	if !w.isARN(out.ScheduleArn) {
 		return "", ErrBadAnswer
 	}
 
@@ -424,7 +446,7 @@ func (c *Client) Update(ctx context.Context, w Wake) error {
 		return err
 	}
 
-	if out.ScheduleArn == "" {
+	if !w.isARN(out.ScheduleArn) {
 		return ErrBadAnswer
 	}
 
@@ -449,8 +471,7 @@ func (c *Client) Get(ctx context.Context, name, group string) (Schedule, error) 
 		wantGroup = "default"
 	}
 
-	if got.Name != name || got.GroupName != wantGroup || !scheduleARNRe.MatchString(got.Arn) ||
-		!strings.HasSuffix(got.Arn, ":schedule/"+wantGroup+"/"+name) {
+	if got.Name != name || got.GroupName != wantGroup || !isScheduleARN(got.Arn, wantGroup, name) {
 		return Schedule{}, ErrBadAnswer
 	}
 
@@ -571,7 +592,7 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 // once is one signed request: its status, and its body or, for a refusal, its status and
 // its code.
 func (c *Client) once(ctx context.Context, method, target string, payload []byte) (int, []byte, *APIError, error) {
-	creds, err := c.creds.Credentials(ctx)
+	creds, err := c.credentials(ctx)
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("awsscheduler: aws credentials: %w", err)
 	}

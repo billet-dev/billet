@@ -130,6 +130,10 @@ func TestAnAnswerThatIsNotThisStopIsAnError(t *testing.T) {
 		"still running":    stopping(instance, "running"),
 		"not xml":          answer(200, "ok"),
 		"no instances":     answer(200, `<StopInstancesResponse><instancesSet/></StopInstancesResponse>`),
+		"two instances": answer(200, `<StopInstancesResponse><instancesSet><item><instanceId>`+instance+
+			`</instanceId><currentState><name>stopping</name></currentState></item><item><instanceId>`+
+			`i-0f3a9c2b7d1e4a5b7</instanceId><currentState><name>stopping</name></currentState></item>`+
+			`</instancesSet></StopInstancesResponse>`),
 		"another answer": answer(200, `<StartInstancesResponse><instancesSet><item><instanceId>`+instance+
 			`</instanceId><currentState><name>stopping</name></currentState></item></instancesSet></StartInstancesResponse>`),
 	} {
@@ -284,6 +288,16 @@ func TestTheClientRendersItsEndpointAlone(t *testing.T) {
 			t.Errorf("a rendering is %s", got)
 		}
 	}
+
+	// THE VERBS A CLIENT DOES NOT KNOW, given as data so vet does not refuse them: Go's fallback
+	// for one prints the value's fields without asking it to render itself.
+	for _, verb := range []string{"%p", "%w", "%x", "%t", "%q"} {
+		for _, got := range []string{fmt.Sprintf(verb, *c), fmt.Sprintf(verb, c)} {
+			if strings.Contains(got, secret) || strings.Contains(got, "AKID") {
+				t.Errorf("%s renders the credential: %s", verb, got)
+			}
+		}
+	}
 }
 
 // THE DEFAULT CLIENT KEEPS NO IDLE CONNECTION, which the transport would otherwise read
@@ -293,6 +307,11 @@ func TestTheDefaultClientKeepsNoIdleConnection(t *testing.T) {
 
 	tr, ok := New("us-west-2", "", awscreds.Static(awssig.Credentials{}), nil).http.Transport.(*http.Transport)
 	if !ok || !tr.DisableKeepAlives {
-		t.Errorf("the default client's transport is %T, keep-alives off %t; want them off", tr, ok && tr.DisableKeepAlives)
+		t.Fatalf("the default client's transport is %T, keep-alives off %t; want them off", tr, ok && tr.DisableKeepAlives)
+	}
+
+	if tr.DialContext == nil || tr.TLSHandshakeTimeout != dialTimeout || tr.ResponseHeaderTimeout != timeout {
+		t.Errorf("the default transport's dial is set %t, handshake bound %s, header bound %s; want both bounded",
+			tr.DialContext != nil, tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout)
 	}
 }

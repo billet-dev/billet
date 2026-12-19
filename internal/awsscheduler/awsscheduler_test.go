@@ -21,6 +21,8 @@ import (
 )
 
 const (
+	// arnBody is a create's or an update's answer for aWake.
+	arnBody  = `{"ScheduleArn":"arn:aws:scheduler:us-west-2:123456789012:schedule/billet/billet-wake"}`
 	roleARN  = "arn:aws:iam::123456789012:role/billet-wake"
 	queueARN = "arn:aws:sqs:us-west-2:123456789012:billet-wake-dlq"
 	secret   = "SECRETsecretSECRETsecret"
@@ -198,7 +200,7 @@ func TestAWakeOffItsShapeIsNeverSent(t *testing.T) {
 			w := aWake()
 			change(&w)
 
-			f := &fake{answers: []func(http.ResponseWriter){answerJSON(`{"ScheduleArn":"x"}`)}}
+			f := &fake{answers: []func(http.ResponseWriter){answerJSON(arnBody)}}
 			c := client(t, f)
 
 			if _, err := c.Create(t.Context(), w); !errors.Is(err, ErrInvalidWake) {
@@ -248,6 +250,7 @@ func TestAScheduleIsTheWakeOnlyWhenEveryFieldIs(t *testing.T) {
 		"disabled":              {`"State":"ENABLED"`, `"State":"DISABLED"`},
 		"kept after it runs":    {`"ActionAfterCompletion":"DELETE"`, `"ActionAfterCompletion":"NONE"`},
 		"a flexible window":     {`"MaximumWindowInMinutes":null,"Mode":"OFF"`, `"MaximumWindowInMinutes":15,"Mode":"FLEXIBLE"`},
+		"flexible alone":        {`"MaximumWindowInMinutes":null,"Mode":"OFF"`, `"MaximumWindowInMinutes":null,"Mode":"FLEXIBLE"`},
 		"a window left set":     {`"MaximumWindowInMinutes":null`, `"MaximumWindowInMinutes":15`},
 		"another target":        {`aws-sdk:ec2:startInstances`, `aws-sdk:ec2:terminateInstances`},
 		"another role":          {`role/billet-wake"`, `role/other"`},
@@ -352,9 +355,19 @@ func TestAnAnswerNamingNoScheduleIsNotARead(t *testing.T) {
 		}
 	}
 
-	f := &fake{answers: []func(http.ResponseWriter){answerJSON(`{}`)}}
-	if err := client(t, f).Update(t.Context(), aWake()); !errors.Is(err, ErrBadAnswer) {
-		t.Errorf("an update answered without an ARN: %v, want %v", err, ErrBadAnswer)
+	for _, body := range []string{`{}`, `{"ScheduleArn":"x"}`,
+		strings.Replace(arnBody, "schedule/billet/billet-wake", "schedule/billet/other", 1),
+		strings.Replace(arnBody, "schedule/billet/billet-wake", "schedule/default/billet-wake", 1),
+	} {
+		f := &fake{answers: []func(http.ResponseWriter){answerJSON(body)}}
+		if err := client(t, f).Update(t.Context(), aWake()); !errors.Is(err, ErrBadAnswer) {
+			t.Errorf("an update answered %s: %v, want %v", body, err, ErrBadAnswer)
+		}
+
+		g := &fake{answers: []func(http.ResponseWriter){answerJSON(body)}}
+		if _, err := client(t, g).Create(t.Context(), aWake()); !errors.Is(err, ErrBadAnswer) {
+			t.Errorf("a create answered %s: %v, want %v", body, err, ErrBadAnswer)
+		}
 	}
 }
 
@@ -535,12 +548,12 @@ func TestAnAnswerThatIsNotSchedulersIsAnError(t *testing.T) {
 func TestAnUpdateReplacesTheScheduleWhole(t *testing.T) {
 	t.Parallel()
 
-	create := &fake{answers: []func(http.ResponseWriter){answerJSON(`{"ScheduleArn":"x"}`)}}
+	create := &fake{answers: []func(http.ResponseWriter){answerJSON(arnBody)}}
 	if _, err := client(t, create).Create(t.Context(), aWake()); err != nil {
 		t.Fatal(err)
 	}
 
-	update := &fake{answers: []func(http.ResponseWriter){answerJSON(`{"ScheduleArn":"x"}`)}}
+	update := &fake{answers: []func(http.ResponseWriter){answerJSON(arnBody)}}
 	if err := client(t, update).Update(t.Context(), aWake()); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
@@ -580,8 +593,8 @@ func TestAChangeAskedAgainCarriesTheSameClientToken(t *testing.T) {
 	t.Parallel()
 
 	f := &fake{answers: []func(http.ResponseWriter){
-		refuse(500, "InternalServerException"), answerJSON(`{"ScheduleArn":"x"}`), answerJSON(`{"ScheduleArn":"x"}`),
-		refuse(500, "InternalServerException"), answerJSON(`{"ScheduleArn":"x"}`),
+		refuse(500, "InternalServerException"), answerJSON(arnBody), answerJSON(arnBody),
+		refuse(500, "InternalServerException"), answerJSON(arnBody),
 	}}
 	c := client(t, f)
 
@@ -634,6 +647,15 @@ func TestAChangeAskedAgainCarriesTheSameClientToken(t *testing.T) {
 		t.Errorf("a delete asked again was %+v; want the same query, its token among it", dels)
 	}
 
+	another := &fake{answers: []func(http.ResponseWriter){answerJSON("")}}
+	if err := client(t, another).Delete(t.Context(), "billet-wake", "billet"); err != nil {
+		t.Fatal(err)
+	}
+
+	if another.requests()[0].query == d.requests()[0].query {
+		t.Error("two deletes carried one client token")
+	}
+
 	del := d.requests()[0]
 	if del.method != http.MethodDelete || del.path != "/schedules/billet-wake" || len(del.body) != 0 {
 		t.Errorf("the delete was %s %s with %q", del.method, del.path, del.body)
@@ -651,7 +673,16 @@ func TestTheClientRendersItsEndpointAlone(t *testing.T) {
 
 	c := New("us-west-2", "", awscreds.Static(awssig.Credentials{AccessKeyID: "AKID", SecretAccessKey: secret}), nil)
 
-	for _, got := range []string{c.String(), fmt.Sprintf("%+v", c), fmt.Sprintf("%#v", *c), fmt.Sprintf("%d", *c)} {
+	renderings := []string{c.String(), fmt.Sprintf("%+v", c), fmt.Sprintf("%#v", *c), fmt.Sprintf("%d", *c),
+		fmt.Sprintf("%v", []*Client{c}), fmt.Sprintf("%+v", map[string]Client{"c": *c})}
+
+	// THE VERBS A CLIENT DOES NOT KNOW, given as data so vet does not refuse them: Go's fallback
+	// for one prints the value's fields without asking it to render itself.
+	for _, verb := range []string{"%p", "%w", "%x", "%t", "%q"} {
+		renderings = append(renderings, fmt.Sprintf(verb, *c), fmt.Sprintf(verb, c))
+	}
+
+	for _, got := range renderings {
 		if strings.Contains(got, secret) || strings.Contains(got, "AKID") {
 			t.Errorf("a rendering holds the credential: %s", got)
 		}
@@ -672,6 +703,11 @@ func TestTheDefaultClientKeepsNoIdleConnection(t *testing.T) {
 
 	tr, ok := New("us-west-2", "", awscreds.Static(awssig.Credentials{}), nil).http.Transport.(*http.Transport)
 	if !ok || !tr.DisableKeepAlives {
-		t.Errorf("the default client's transport is %T, keep-alives off %t; want them off", tr, ok && tr.DisableKeepAlives)
+		t.Fatalf("the default client's transport is %T, keep-alives off %t; want them off", tr, ok && tr.DisableKeepAlives)
+	}
+
+	if tr.DialContext == nil || tr.TLSHandshakeTimeout != dialTimeout || tr.ResponseHeaderTimeout != timeout {
+		t.Errorf("the default transport's dial is set %t, handshake bound %s, header bound %s; want both bounded",
+			tr.DialContext != nil, tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout)
 	}
 }

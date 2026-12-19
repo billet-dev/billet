@@ -37,6 +37,8 @@ const (
 	service = "ec2"
 	// version is the EC2 API version billet's other EC2 calls are under.
 	version = "2016-11-15"
+	// dialTimeout bounds one connection's dial and its TLS handshake.
+	dialTimeout = 10 * time.Second
 	// timeout bounds one call.
 	timeout = 30 * time.Second
 	// maxBody bounds what is read back: one instance's state change.
@@ -118,9 +120,12 @@ type Client struct {
 	http     *http.Client
 	endpoint string
 	region   string
-	creds    awscreds.Source
-	clock    func() time.Time
-	sleep    func(context.Context, time.Duration) error
+	// credentials is the credential source's one method, held as a function so no rendering of
+	// the client, its fallback for a verb it does not know among them, walks into what the
+	// source holds.
+	credentials func(context.Context) (awssig.Credentials, error)
+	clock       func() time.Time
+	sleep       func(context.Context, time.Duration) error
 }
 
 // New builds a client for region; an empty endpoint is the regional one.
@@ -134,6 +139,12 @@ func New(region, endpoint string, creds awscreds.Source, httpClient *http.Client
 		// bytes an idle connection receives unasked, and a stop is asked once an idle stop.
 		httpClient = &http.Client{Timeout: timeout, Transport: &http.Transport{
 			Proxy: http.ProxyFromEnvironment, DisableKeepAlives: true, ForceAttemptHTTP2: false,
+			// A DIAL AND A HANDSHAKE ARE BOUNDED OF THEIR OWN: the transport finishes one
+			// begun for a request that ended, so an endpoint that takes the connection and
+			// never answers its handshake would otherwise hold it.
+			DialContext:           (&net.Dialer{Timeout: dialTimeout}).DialContext,
+			TLSHandshakeTimeout:   dialTimeout,
+			ResponseHeaderTimeout: timeout,
 		}}
 	}
 
@@ -144,7 +155,7 @@ func New(region, endpoint string, creds awscreds.Source, httpClient *http.Client
 		endpoint = Endpoint(region)
 	}
 
-	return &Client{http: &hc, endpoint: endpoint, region: region, creds: creds, clock: time.Now,
+	return &Client{http: &hc, endpoint: endpoint, region: region, credentials: creds.Credentials, clock: time.Now,
 		sleep: func(ctx context.Context, d time.Duration) error {
 			t := time.NewTimer(d)
 			defer t.Stop()
@@ -234,7 +245,7 @@ func stoppedState(answer []byte, instance string) (string, error) {
 
 // once is one signed request: its status, and its body or, for a refusal, its code.
 func (c *Client) once(ctx context.Context, body []byte) (int, []byte, *APIError, error) {
-	creds, err := c.creds.Credentials(ctx)
+	creds, err := c.credentials(ctx)
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("awsinstance: aws credentials: %w", err)
 	}
