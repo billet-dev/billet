@@ -648,9 +648,13 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 	}
 
 	type obligation struct {
-		seen   bool
-		absent int
-		last   error
+		// seen is the access point found present; owned, described as this run's (on fileSystem, with a token
+		// it submitted); reported, its reappearance after a proved removal already failed the test.
+		seen     bool
+		owned    bool
+		reported bool
+		absent   int
+		last     error
 	}
 
 	// A RUN THAT SUBMITTED NO CREATE made nothing, and its cleanup reaches nothing.
@@ -670,7 +674,11 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 	answered := len(made) > 0
 	listed := answered
 
-	var listErr error
+	var (
+		listErr   error
+		recovered []string
+		done      = map[string]bool{}
+	)
 
 	for {
 		if !answered {
@@ -685,13 +693,18 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 			if listErr == nil {
 				listed = true
 
+				// A LISTING DISCOVERS, and decides nothing of an id already known: it lags a deletion, so it neither
+				// resets an id's run of 404s by id nor brings back one already proved gone.
 				for _, ap := range aps {
-					if slices.Contains(tokens, ap.ClientToken) {
-						if ob, known := pending[ap.ID]; known {
-							ob.seen, ob.absent = true, 0
-						} else {
-							pending[ap.ID] = &obligation{seen: true}
-						}
+					if !slices.Contains(tokens, ap.ClientToken) || done[ap.ID] {
+						continue
+					}
+
+					if ob, known := pending[ap.ID]; known {
+						ob.seen = true
+					} else {
+						pending[ap.ID] = &obligation{seen: true}
+						recovered = append(recovered, ap.ID)
 					}
 				}
 			}
@@ -712,11 +725,20 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 				ob.absent++
 				if ob.seen && ob.absent >= 2 {
 					delete(pending, id)
+					done[id] = true
 
 					continue
 				}
 			case err == nil:
 				ob.seen, ob.absent = true, 0
+
+				// FOUND AGAIN AFTER ITS REMOVAL WAS PROVED: the test fails on EFS's describe of that id alone, before
+				// anything else of the description is read.
+				if proved && id == present && !ob.reported {
+					ob.reported = true
+
+					t.Errorf("access point %s is there after its removal was proved gone", id)
+				}
 
 				// ONLY THIS RUN'S, by EFS's own description of it: one described as another's is reported and left
 				// untouched; one whose description leaves out its file system or token is asked again.
@@ -733,9 +755,7 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 					continue
 				}
 
-				if proved {
-					t.Errorf("access point %s is there after its removal was proved gone; deleting it", id)
-				}
+				ob.owned = true
 
 				if derr := call(func(c context.Context) error { return client.DeleteAccessPoint(c, id) }); derr != nil &&
 					!notFound(derr) {
@@ -757,19 +777,20 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 		select {
 		case <-ctx.Done():
 			for id, ob := range pending {
-				if ob.seen {
-					t.Errorf("LEFT: access point %s could not be proved gone (last answer: %v); delete it by id", id,
-						ob.last)
+				if ob.owned {
+					t.Errorf("LEFT: access point %s, described as this run's, could not be proved gone (last answer: "+
+						"%v); delete it by id", id, ob.last)
 				} else {
-					t.Errorf("LEFT?: access point %s was never seen present (last answer: %v); before deleting it, "+
-						"confirm it is on %s with one of this run's client tokens %v", id, ob.last, fileSystem, tokens)
+					t.Errorf("LEFT?: access point %s was never described as this run's (seen present: %v, last answer: "+
+						"%v); before deleting it, confirm it is on %s with one of this run's client tokens %v", id,
+						ob.seen, ob.last, fileSystem, tokens)
 				}
 			}
 
 			if !answered {
-				t.Errorf("no access point id was recovered for this run's create (client tokens %v); access points "+
-					"on %s carrying them were looked for until the cleanup's minute ended (listed: %v, last listing: "+
-					"%v)", tokens, fileSystem, listed, listErr)
+				t.Errorf("the create path learned no access point id for this run's create (client tokens %v); the "+
+					"cleanup's listings of %s recovered %v (listed: %v, last listing: %v)", tokens, fileSystem,
+					recovered, listed, listErr)
 			}
 
 			return
