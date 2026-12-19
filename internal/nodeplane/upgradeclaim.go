@@ -147,6 +147,8 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 
 	want := writtenClaim{epoch: epoch, claim: encoded}
 	if p.claims.cached(name) == want {
+		p.claimKept(name, incarnation, epoch)
+
 		return nil
 	}
 
@@ -162,8 +164,20 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 	}
 
 	p.claims.remember(name, &want)
+	p.claimKept(name, incarnation, epoch)
 
 	return nil
+}
+
+// claimKept stamps the arrival of a claim the ledger holds, for the process and registration
+// that reported it, and for no other the plane may hold by now.
+func (p *Plane) claimKept(name, incarnation string, epoch int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if n, ok := p.nodes[name]; ok && n.incarnation == incarnation && n.ledgerEpoch == epoch {
+		n.claimAt = p.now()
+	}
 }
 
 // upgradeClaim keeps one report of a node's host's upgrade claim

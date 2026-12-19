@@ -21,10 +21,10 @@ type IdleLedger struct {
 	// retired or being removed.
 	Unsettled int
 	// RolloutOpen says a rollout is open; BarrierOpen that an operator's drain asked the
-	// fleet's compute barrier; Cordoned counts the hosts not decommissioned an operator holds
-	// out of placement.
+	// fleet's compute barrier; Cordons are every host held out of placement, an operator's
+	// or an idle stop's own, each by the cordon that stands.
 	RolloutOpen, BarrierOpen bool
-	Cordoned                 int
+	Cordons                  []IdleCordon
 	// AdmissionOpen says admission is open: a sealed one is an operator's drain, with or
 	// without its wait.
 	AdmissionOpen bool
@@ -34,6 +34,11 @@ type IdleLedger struct {
 	NextKeepAlive, NextWebhook, NextAlert time.Time
 	// Nodes are the hosts registered and not decommissioned.
 	Nodes []IdleNode
+}
+
+// IdleCordon is one host's cordon: the host and when the cordon that stands was taken.
+type IdleCordon struct {
+	Node, CordonedAt string
 }
 
 // IdleNode is one host as the idle stop reads it.
@@ -185,7 +190,9 @@ func (a *Allocator) IdleLedger(ctx context.Context) (IdleLedger, error) {
 
 		// EVERY CORDON, of a host decommissioned too: a forced decommission keeps the cordon
 		// an operator took, and an operator's cordon is an operator at work.
-		out.Cordoned = len(cordoned)
+		for _, c := range cordoned {
+			out.Cordons = append(out.Cordons, IdleCordon{Node: c.Name, CordonedAt: c.CordonedAt})
+		}
 
 		return nil
 	})

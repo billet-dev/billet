@@ -102,3 +102,41 @@ func TestThePlanesWordOnANode(t *testing.T) {
 		t.Error("a node silent past the plane's window reads in contact")
 	}
 }
+
+// A CLAIM IS STAMPED FOR THE PROCESS AND REGISTRATION THAT REPORTED IT ALONE (#2256): one whose
+// write the ledger kept after another process registered under the name, or after the name's
+// registration moved, stamps nothing.
+func TestAClaimIsStampedForItsReporterAlone(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	p := testPlane(t, WithClock(clock.now), WithRegistrar(newLedger()))
+
+	register(t, p, "host", config.ProviderDocker)
+
+	p.mu.Lock()
+	n := p.nodes["host"]
+	n.incarnation = "process-a"
+	epoch := n.ledgerEpoch
+	p.mu.Unlock()
+
+	stamped := func() bool {
+		c, _ := p.ContactOf("host")
+
+		return !c.ClaimAt.IsZero()
+	}
+
+	p.claimKept("host", "process-b", epoch)
+	p.claimKept("host", "process-a", epoch+1)
+	p.claimKept("other", "process-a", epoch)
+
+	if stamped() {
+		t.Fatal("a claim another process, or another registration, reported was stamped as this one's")
+	}
+
+	p.claimKept("host", "process-a", epoch)
+
+	if !stamped() {
+		t.Fatal("a claim its own process and registration reported was not stamped")
+	}
+}

@@ -318,6 +318,16 @@ type Schedule struct {
 	MaxAge  time.Duration
 }
 
+// ScheduleOf is the schedule Scheduler holds once it took w as written: what a Get answers
+// for it, which Is holds to w. A stand-in for Scheduler answers it.
+func ScheduleOf(w Wake) Schedule {
+	return Schedule{
+		Name: w.Name, Group: w.group(), Expression: w.expression(), Timezone: "UTC", State: "ENABLED",
+		ActionAfterCompletion: "DELETE", FlexibleMode: "OFF", TargetARN: StartInstancesTarget, RoleARN: w.RoleARN,
+		Input: w.input(), DeadLetterARN: w.DeadLetterARN, Retries: w.Retries, MaxAge: w.MaxAge,
+	}
+}
+
 // Is answers whether s is exactly the schedule w asks for: the same name and group, due at
 // w's second in UTC, enabled, deleted once it has run, with no flexible window, sending
 // StartInstances exactly w's input (byte for byte, so no field beside the one instance, a

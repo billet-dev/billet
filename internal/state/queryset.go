@@ -307,6 +307,7 @@ type ReadOps interface {
 	ReadEarliestOwedWebhookDelivery(ctx context.Context) (ledgerdb.ReadEarliestOwedWebhookDeliveryRow, error)
 	ReadEarliestPendingAlertNotice(ctx context.Context) (ledgerdb.ReadEarliestPendingAlertNoticeRow, error)
 	ReadNodeInventoryReport(ctx context.Context, node string) (ledgerdb.ReadNodeInventoryReportRow, error)
+	ReadIdleStop(ctx context.Context) (ledgerdb.ReadIdleStopRow, error)
 	ReadRolloutNodeProgress(ctx context.Context, arg ledgerdb.ReadRolloutNodeProgressParams) (ledgerdb.ReadRolloutNodeProgressRow, error)
 	TotalUsage(ctx context.Context) (ledgerdb.TotalUsageRow, error)
 	UsageByNode(ctx context.Context) ([]ledgerdb.UsageByNodeRow, error)
@@ -674,6 +675,9 @@ type WriteOps interface {
 	MarkNodeDraining(ctx context.Context, arg ledgerdb.MarkNodeDrainingParams) (int64, error)
 	CordonNode(ctx context.Context, arg ledgerdb.CordonNodeParams) (ledgerdb.CordonNodeRow, error)
 	UncordonNode(ctx context.Context, arg ledgerdb.UncordonNodeParams) (int64, error)
+	InsertIdleStop(ctx context.Context, arg ledgerdb.InsertIdleStopParams) error
+	AdvanceIdleStop(ctx context.Context, arg ledgerdb.AdvanceIdleStopParams) (int64, error)
+	DeleteIdleStop(ctx context.Context, beganAt string) (int64, error)
 	RecordCordonClearanceRun(ctx context.Context, arg ledgerdb.RecordCordonClearanceRunParams) (int64, error)
 	EndCordonClearanceRun(ctx context.Context, name string) error
 	MarkNodeNotLive(ctx context.Context, arg ledgerdb.MarkNodeNotLiveParams) error

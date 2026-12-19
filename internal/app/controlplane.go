@@ -883,7 +883,27 @@ func (c *Controller) Schedule(
 			judge := &idleJudge{ledger: cp.allocator, plane: wire.nodes, edge: cp.edgeActivity, after: after, now: time.Now,
 				started: time.Now(), log: slog.Default().With("loop", "idle stop"),
 				keepAlives: cp.cfg.Server.Browsers.Contexts != nil && cp.cfg.Server.Browsers.Contexts.KeepAlive != nil}
-			c.loops.Background("idle stop", judge.run)
+
+			// THE STOP ONLY WITH A WAKE, and only where this host's authority can be taken: without
+			// either the judge says what it finds and stops nothing.
+			switch wake := cp.cfg.Server.IdleStop.Wake; {
+			case wake == nil:
+				c.loops.Background("idle stop", judge.run)
+			case cp.host.AuthorityLock == nil:
+				judge.log.Warn("server.idle_stop.wake is set, but this control plane cannot take its host's " +
+					"authority, so it judges and stops nothing")
+				c.loops.Background("idle stop", judge.run)
+			default:
+				host, dir := newIdleStopHost(), cp.cfg.Server.IdentityDir
+				stopper := &idleStopper{
+					judge: judge, ledger: cp.allocator, wake: host, ec2: host, cfg: *wake,
+					exclusion: func(ctx context.Context) (func() error, error) {
+						return cp.host.AuthorityLock(ctx, dir)
+					},
+					instance: host.Instance, bootID: thisBootID, sleep: sleepCtx, log: judge.log,
+				}
+				c.loops.Background("idle stop", stopper.run)
+			}
 		}
 	}
 
