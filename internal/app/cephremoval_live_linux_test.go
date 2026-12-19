@@ -161,12 +161,17 @@ func liveImageWithoutVolumes(ctx context.Context, image string) (string, error) 
 		return "", fmt.Errorf("docker image inspect %s answered %q, not an id and its config", image, out)
 	}
 
-	var cfg struct {
+	// A CONFIG THAT IS THERE: JSON's null would leave a struct untouched and pass, so a pointer is read and held.
+	var cfg *struct {
 		Volumes map[string]json.RawMessage `json:"Volumes"`
 	}
 
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		return "", fmt.Errorf("read image %s's config: %w", image, err)
+	}
+
+	if cfg == nil {
+		return "", fmt.Errorf("image %s has no config to read its volumes from (%q)", image, raw)
 	}
 
 	if len(cfg.Volumes) != 0 {
