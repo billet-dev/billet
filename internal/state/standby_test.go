@@ -357,8 +357,13 @@ func TestAStandbyMigratesOnlyAtPromotion(t *testing.T) {
 		t.Fatal("a standby migrated a ledger it holds no exclusion for")
 	}
 
-	if _, err := standby.AwaitController(
-		promoteCtx(t), "standby", testDeployment, nil); err != nil {
+	// A BOUND MEANT FOR A WHOLE-SET MIGRATION, which this promotion runs over an empty schema
+	// (#1146): it took 13.8 s on PostgreSQL 16 unloaded (2026-12-01), against promoteCtx's 20, which
+	// stays for waits on an incumbent's claim. There is none here, so it claims at once.
+	promotion, cancelPromotion := context.WithTimeout(t.Context(), startupTimeout)
+	defer cancelPromotion()
+
+	if _, err := standby.AwaitController(promotion, "standby", testDeployment, nil); err != nil {
 		t.Fatalf("the standby could not promote: %v", err)
 	}
 
