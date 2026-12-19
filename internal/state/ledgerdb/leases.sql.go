@@ -488,6 +488,26 @@ func (q *Queries) InsertLease(ctx context.Context, arg InsertLeaseParams) error 
 	return err
 }
 
+const leaseQuarantineLapsed = `-- name: LeaseQuarantineLapsed :one
+SELECT CAST(COUNT(*) AS BIGINT) FROM leases
+ WHERE id = $1 AND phase = 'quarantine' AND expires_at <= $2
+`
+
+type LeaseQuarantineLapsedParams struct {
+	ID     string
+	Cutoff string
+}
+
+// Whether a lease is quarantined and nobody renewed it by its expiry (#2340): the reaper's own rule
+// for a holder that stopped heartbeating, which it does not apply to quarantine again, read where a
+// proved claim's fence lets its node's current process take a lapsed lease back.
+func (q *Queries) LeaseQuarantineLapsed(ctx context.Context, arg LeaseQuarantineLapsedParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, leaseQuarantineLapsed, arg.ID, arg.Cutoff)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listExpiredLeases = `-- name: ListExpiredLeases :many
 SELECT id, tier, node, target_node, macos_slot, chosen_provider, phase, vcpu, memory,
        requested_vcpu, requested_memory, instance_type, site, price_micros_per_hour,

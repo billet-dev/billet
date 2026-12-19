@@ -594,10 +594,6 @@ type leaseOwner struct {
 	// current one included, which may hold it by an adoption (AuthorizeLease), so exactly one renews
 	// it. A plain claim (#685) is the claimant's word alone and locks nobody out.
 	proved bool
-	// provedEpoch is the lease's epoch the ledger held when the proved claim was judged: a later
-	// one means the reaper quarantined it since, its claimant having stopped renewing, which is the
-	// one way the node's current process takes it back (TakeReaped).
-	provedEpoch int64
 	// reapedFrom is the claimant a reap took the lease back from (TakeReaped), which is told the
 	// lease is held elsewhere and lets its hold go, so exactly one process renews it.
 	reapedFrom string
@@ -2839,8 +2835,6 @@ type CustodyClaim struct {
 	LeaseID   string
 	RequestID int64
 	Launch    *LedgerLaunch
-	// Epoch is the lease's epoch as the ledger held it when the claim was read.
-	Epoch int64
 }
 
 // LedgerLaunch is a lease's launch as the ledger keeps it (#2340).
@@ -2908,6 +2902,12 @@ func (p *Plane) claimCustody(
 		id := claim.LeaseID
 		owner, taken := p.owners[id]
 
+		// A CLAIMANT A REAP TOOK THE LEASE FROM TAKES NOTHING BACK (#2340), by its word or its proof:
+		// it stopped renewing, and the current process holds it now.
+		if taken && owner.node == node && owner.reapedFrom != "" && owner.reapedFrom == incarnation {
+			continue
+		}
+
 		// THE LEDGER'S LAUNCH DECIDES A LEASE THIS PLANE HOLDS BY ADOPTION ALONE, OR NOT AT ALL (#2340):
 		// a restart or a failover forgot who was given it, and the first process to register since
 		// adopted it as a guess. Its launch, written once, says whose compute it is: it moves on a proof
@@ -2918,7 +2918,6 @@ func (p *Plane) claimCustody(
 			p.owners[id] = leaseOwner{
 				node: node, incarnation: incarnation, requestID: claim.RequestID, seq: owner.seq,
 				custodyHash: p.custodyHashes[[2]string{node, incarnation}], proved: provedOnly,
-				provedEpoch: claim.Epoch,
 			}
 			held = append(held, id)
 			added = append(added, id)
@@ -2956,7 +2955,6 @@ func (p *Plane) claimCustody(
 		p.owners[id] = leaseOwner{
 			node: node, incarnation: incarnation, requestID: claim.RequestID, seq: owner.seq,
 			custodyHash: p.custodyHashes[[2]string{node, incarnation}], proved: provedOnly,
-			provedEpoch: claim.Epoch,
 		}
 		held = append(held, id)
 		added = append(added, id)
@@ -2990,24 +2988,26 @@ func provedByLaunch(
 	return provesCustody(proofs, l.CustodyHash)
 }
 
-// TakeReaped moves a lease a proved claim holds to the node's current process, where the ledger's
-// epoch for it, read by the caller, is past the one the claim was judged at: the reaper quarantined
-// it since, its claimant having stopped renewing (#2340). The claimant is then told the lease is held
-// elsewhere. It reports whether it moved it; anything else moves nothing.
-func (p *Plane) TakeReaped(node, incarnation, leaseID string, epoch int64) bool {
+// TakeReaped moves a lease a proved claim holds to the node's current process, where the caller read
+// from the ledger that it is quarantined and lapsed, nobody having renewed it by its expiry: its
+// claimant stopped (#2340). The claimant is then told the lease is held elsewhere. It reports whether
+// it moved it; anything else moves nothing.
+func (p *Plane) TakeReaped(node, incarnation, leaseID string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	owner, owned := p.owners[leaseID]
 	n, registered := p.nodes[node]
 
-	if !owned || !owner.proved || owner.node != node || epoch <= owner.provedEpoch ||
+	if !owned || !owner.proved || owner.node != node ||
 		!registered || n.incarnation == "" || n.incarnation != incarnation || owner.incarnation == incarnation {
 		return false
 	}
 
+	// AN ADOPTION, WITH NO REQUEST: the current process holds nothing of it yet, so a destroy it
+	// answers "nothing here" is no confirmation that the compute is gone, as for any adoption.
 	p.owners[leaseID] = leaseOwner{
-		node: node, incarnation: incarnation, requestID: owner.requestID, seq: owner.seq,
+		node: node, incarnation: incarnation, seq: owner.seq,
 		custodyHash: p.custodyHashes[[2]string{node, incarnation}], reapedFrom: owner.incarnation,
 	}
 

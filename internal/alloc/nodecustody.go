@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // LeaseLaunch is what the ledger keeps of a lease's launch (#2340): the process it was first bound
@@ -16,6 +17,26 @@ type LeaseLaunch struct {
 	Incarnation string
 	CustodyHash string
 	Current     string
+}
+
+// QuarantineLapsed reports whether a lease is quarantined and nobody renewed it by its expiry, on
+// this allocator's clock, as the reaper judges a holder that stopped heartbeating (#2340).
+func (a *Allocator) QuarantineLapsed(ctx context.Context, leaseID string) (bool, error) {
+	var n int64
+
+	err := a.db.View(ctx, func(q querier) error {
+		var err error
+		n, err = state.ReadQueries(q).LeaseQuarantineLapsed(ctx, ledgerdb.LeaseQuarantineLapsedParams{
+			ID: leaseID, Cutoff: ts(a.now().UTC()),
+		})
+
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("alloc: read whether lease %s lapsed in quarantine: %w", leaseID, err)
+	}
+
+	return n > 0, nil
 }
 
 // LeaseLaunch reads a lease's launch facts and its node's current process in one read. A lease the

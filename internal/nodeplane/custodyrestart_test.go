@@ -102,7 +102,12 @@ func launchedOn(t *testing.T, a *alloc.Allocator, node string) string {
 		t.Fatalf("bind: %v", err)
 	}
 
-	advanceTo(t, a, lease.ID, alloc.PhaseAssigned, alloc.PhaseLaunching, alloc.PhaseOnline, alloc.PhaseBusy)
+	// ASSIGNED A REQUEST, as GitHub's job assigns one, which a claim carries into its record.
+	if err := a.Assign(t.Context(), lease.ID, lease.Epoch, 1, 42); err != nil {
+		t.Fatalf("assign: %v", err)
+	}
+
+	advanceTo(t, a, lease.ID, alloc.PhaseLaunching, alloc.PhaseOnline, alloc.PhaseBusy)
 
 	return lease.ID
 }
@@ -336,10 +341,25 @@ func TestAPredecessorsLeaseIsProvableAcrossAControllerRestart(t *testing.T) {
 		t.Fatalf("the current process's read of the lease answered %d: %s", status, body)
 	}
 
-	// AND ONCE THE REAPER QUARANTINES IT SINCE THE CLAIM, its claimant having stopped renewing, the
-	// current process takes it back, and the claimant is then told it is held elsewhere: exactly one
-	// renews it.
+	// A QUARANTINE ITS CLAIMANT RENEWS IS NO WAY OUT: a live claimant that missed one renewal adopts the
+	// quarantined lease at its new epoch, as its fenced renewal does, and keeps it.
 	reaped(t, a, clock, predecessors)
+
+	if status, code := renew(t, a, after, "second", predecessors); status != http.StatusNoContent {
+		t.Fatalf("the live claimant's renewal at the quarantine's epoch answered %d %q, want it admitted",
+			status, code)
+	}
+
+	if status, code := renew(t, a, after, "current", predecessors); status != http.StatusConflict ||
+		code != nodeapi.CodeHeldElsewhere {
+		t.Fatalf("the current process's renewal of a lease its live claimant renewed past the reap answered "+
+			"%d %q, want %d %q", status, code, http.StatusConflict, nodeapi.CodeHeldElsewhere)
+	}
+
+	// AND ONCE IT LAPSES, nobody having renewed it by its expiry since its claimant stopped, the current
+	// process takes it back as an adoption, and the claimant is then told it is held elsewhere: exactly
+	// one renews it.
+	clock.nanos.Add(int64(2 * leaseTTL))
 
 	if status, code := renew(t, a, after, "current", predecessors); status != http.StatusNoContent {
 		t.Fatalf("the current process's renewal of the lease reaped since the claim answered %d %q, want it "+
@@ -355,11 +375,27 @@ func TestAPredecessorsLeaseIsProvableAcrossAControllerRestart(t *testing.T) {
 	if status, code := renew(t, a, after, "current", predecessors); status != http.StatusNoContent {
 		t.Fatalf("the current process's next renewal answered %d %q, want it admitted", status, code)
 	}
+
+	if owner, ok := ownerOf(plane, predecessors); !ok || owner.incarnation != "current" || owner.requestID != 0 ||
+		owner.proved {
+		t.Fatalf("after the take the lease is held by %+v (%v), want the current process's adoption, with no "+
+			"request a destroy's empty answer would confirm", owner, ok)
+	}
+
+	// THE CLAIMANT TAKES NOTHING BACK, by its proof or by reading it.
+	if held := claimProved(t, after, "second", []string{predecessors}, first); len(held) != 0 {
+		t.Fatalf("the reaped claimant's proved claim took the lease back: %v", held)
+	}
+
+	if status, _ := wireGet(t, after, "/v1/nodes/n1/leases/"+predecessors, "second"); status == http.StatusOK {
+		t.Fatal("the reaped claimant's read of the lease was admitted, want it refused")
+	}
 }
 
-// A LEASE QUARANTINED BEFORE ITS PROVED CLAIM STAYS THE CLAIMANT'S (#2340): the controller was down
-// longer than a lease's TTL, so the reaper quarantined it before the claim, which the claim's epoch
-// records. The quarantine is no way out for the current process then; only a reap since the claim is.
+// A LEASE QUARANTINED BEFORE ITS PROVED CLAIM STAYS THE CLAIMANT'S WHILE IT RENEWS IT (#2340): the
+// controller was down longer than a lease's TTL, so the reaper quarantined it before the claim. Once
+// the claimant renews it, as its recovery's adoption does, the quarantine is no way out for the
+// current process; only a lapse since is.
 func TestALeaseQuarantinedBeforeItsProvedClaimStaysTheClaimants(t *testing.T) {
 	t.Parallel()
 
@@ -372,6 +408,10 @@ func TestALeaseQuarantinedBeforeItsProvedClaimStaysTheClaimants(t *testing.T) {
 	first := bytes.Repeat([]byte{1}, nodeapi.CustodySecretSize)
 	if held := claimProved(t, after, "second", []string{id}, first); !slices.Equal(held, []string{id}) {
 		t.Fatalf("a proved claim of the quarantined lease held %v, want it", held)
+	}
+
+	if status, code := renew(t, a, after, "second", id); status != http.StatusNoContent {
+		t.Fatalf("the claimant's first renewal answered %d %q, want it admitted", status, code)
 	}
 
 	if status, code := renew(t, a, after, "current", id); status != http.StatusConflict ||

@@ -437,6 +437,13 @@ SELECT l.tier, CAST(COUNT(*) AS BIGINT) AS open_leases
 SELECT CAST(COUNT(*) AS BIGINT) FROM leases
  WHERE tier = @tier AND phase NOT IN ('done','failed');
 
+-- name: LeaseQuarantineLapsed :one
+-- Whether a lease is quarantined and nobody renewed it by its expiry (#2340): the reaper's own rule
+-- for a holder that stopped heartbeating, which it does not apply to quarantine again, read where a
+-- proved claim's fence lets its node's current process take a lapsed lease back.
+SELECT CAST(COUNT(*) AS BIGINT) FROM leases
+ WHERE id = @id AND phase = 'quarantine' AND expires_at <= @cutoff;
+
 -- name: ReadLeaseLaunch :one
 -- A lease's write-once launch facts and its node's current process, read together (#2340): what a
 -- proved custody claim is judged by once the plane that delivered the lease is gone.
