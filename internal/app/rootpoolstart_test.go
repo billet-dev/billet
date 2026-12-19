@@ -83,7 +83,7 @@ func TestANodeIsNotStartedWithoutAPoolItsRegistryRecordsOn(t *testing.T) {
 	} {
 		before := entries(t, c.dir)
 
-		_, err := nodeProvider(t.Context(), nodeWithout(c.dir, false), jailRootDeployment)
+		_, err := nodeProvider(t.Context(), nodeWithout(c.dir, false), jailRootDeployment, false)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: nodeProvider without its pool = %v, want a refusal saying %q", c.name, err, c.want)
 		}
@@ -95,7 +95,7 @@ func TestANodeIsNotStartedWithoutAPoolItsRegistryRecordsOn(t *testing.T) {
 
 	// NOT REFUSED FOR THE POOL: a node with no registry goes on to its jails, and one
 	// configured with its pool to its store.
-	if _, err := nodeProvider(t.Context(), nodeWithout(t.TempDir(), false), jailRootDeployment); err != nil &&
+	if _, err := nodeProvider(t.Context(), nodeWithout(t.TempDir(), false), jailRootDeployment, false); err != nil &&
 		strings.Contains(err.Error(), "root_pool") {
 		t.Errorf("a node with no registry was refused for its pool: %v", err)
 	}
@@ -104,12 +104,12 @@ func TestANodeIsNotStartedWithoutAPoolItsRegistryRecordsOn(t *testing.T) {
 	// as surely.
 	docker := &config.Config{Node: &config.NodeConfig{Name: "epyc-1", Provider: config.ProviderDocker,
 		StateDir: recorded(t, true)}}
-	if _, err := nodeProvider(t.Context(), docker, jailRootDeployment); err == nil ||
+	if _, err := nodeProvider(t.Context(), docker, jailRootDeployment, false); err == nil ||
 		!strings.Contains(err.Error(), "still records 1 root disk(s)") {
 		t.Errorf("a Docker node over a pool's records = %v, want the refusal", err)
 	}
 
-	if _, err := nodeProvider(t.Context(), nodeWithout(recorded(t, true), true), jailRootDeployment); err == nil ||
+	if _, err := nodeProvider(t.Context(), nodeWithout(recorded(t, true), true), jailRootDeployment, false); err == nil ||
 		!strings.Contains(err.Error(), "node.ceph is missing") {
 		t.Errorf("a node configured with its pool = %v, want it to go on to its store", err)
 	}

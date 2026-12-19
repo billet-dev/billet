@@ -226,11 +226,15 @@ func openPinnedArchive(stateDir, platform, version, want string) (*os.File, erro
 func (p *Provider) execStream(ctx context.Context, name string, r io.Reader, argv ...string) error {
 	args := append([]string{"exec", "-i", name}, argv...)
 
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
 	// #nosec G204 -- operator-configured binary, billet-built arguments, no shell
 	// on the host side.
 	cmd := exec.CommandContext(ctx, p.tart, args...)
 	cmd.WaitDelay = commandWaitDelay
-	cmd.Env = append(os.Environ(), "TART_HOME="+p.home)
+	cmd.Env = storeEnv(p.home)
 	cmd.Stdin = r
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard

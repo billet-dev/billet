@@ -249,6 +249,24 @@ type Provider struct {
 	softnetStat func(string) (os.FileMode, uint32, error)
 	// owner is the deployment identity written into every VM billet creates.
 	owner string
+	// volume is what the configured store's volume was proved as when the provider was built, nil for a store
+	// that is not configured; readVolume reads a store's volume, which a test replaces (#1460).
+	volume     *storeVolume
+	readVolume func(string) (storeVolume, error)
+	// volumeMu guards volume's pinned directories, which checkStore records as each first appears.
+	volumeMu sync.Mutex
+
+	// recordsStore is a node's own provider, the one that records its first store (#1460); bound says the store
+	// has been held to its record, once, under bindMu. defaultStore is the account's store where none is
+	// configured, which a first record proves holds no guest.
+	recordsStore bool
+	bound        bool
+	bindMu       sync.Mutex
+	defaultStore string
+	// accountLock names the account's one tart store, held shared by accountHeld for this process's life.
+	accountLock string
+	accountHeld *os.File
+
 	// home is TART_HOME — where tart keeps vms/<name>/ directories. Resolved
 	// once at construction so every read of an ownership marker and every write
 	// of a run log agrees with the tart binary about which store they share.
@@ -458,6 +476,11 @@ func WithHome(dir string) Option {
 	return func(p *Provider) { p.home = dir }
 }
 
+// withStoreVolumes reads a configured store's volume through read, which a test gives.
+func withStoreVolumes(read func(string) (storeVolume, error)) Option {
+	return func(p *Provider) { p.readVolume = read }
+}
+
 // WithStateDir sets node.state_dir, where verified images are recorded.
 func WithStateDir(dir string) Option {
 	return func(p *Provider) { p.stateDir = dir }
@@ -466,6 +489,29 @@ func WithStateDir(dir string) Option {
 // WithMacOSLimit sets how this node's macOS limit is read. See Provider.macOSLimit.
 func WithMacOSLimit(read func() (int, bool, error)) Option {
 	return func(p *Provider) { p.macOSLimit = read }
+}
+
+// WithAccountLock names the account's one tart store's lock at path (#1460): a provider that binds its store holds
+// it for the process's life, refusing a store another running billet of the account does not use, and an accept
+// holds it exclusively.
+func WithAccountLock(path string) Option {
+	return func(p *Provider) { p.accountLock = path }
+}
+
+// WithProcessTable reads the host's processes through ps and names each one's executable through path. For a
+// test, whose census must not read the processes of whatever host runs it.
+func WithProcessTable(ps string, path func(pid int) (string, error)) Option {
+	return func(p *Provider) { p.ps, p.processPath = ps, path }
+}
+
+// withLsof names the lsof a provider asks who holds a file, for a test.
+func withLsof(path string) Option {
+	return func(p *Provider) { p.lsof = path }
+}
+
+// WithDefaultStore names the account's default store, where tart keeps it when none is configured (#1460).
+func WithDefaultStore(dir string) Option {
+	return func(p *Provider) { p.defaultStore = dir }
 }
 
 // New builds a tart provider. owner names this billet deployment and is written
@@ -524,9 +570,49 @@ func New(owner string, opts ...Option) (*Provider, error) {
 		return nil, fmt.Errorf("tart: %w", errors.Join(errs...))
 	}
 
+	// THE CONFIGURED STORE IS THE ONE HOME (#1460): every command that runs tart is built from the same
+	// configuration, so the node, the image commands and the check never disagree about the store, and a
+	// TART_HOME in the environment naming another is refused rather than winning or losing quietly.
+	if dir := p.cfg.StorageDir; dir != "" {
+		if env := os.Getenv("TART_HOME"); env != "" && filepath.Clean(env) != dir {
+			return nil, fmt.Errorf("tart: TART_HOME is %s and node.tart.storage_dir is %s; unset TART_HOME, "+
+				"since the configured store is the one every tart command billet runs uses", env, dir)
+		}
+
+		if p.home != "" && p.home != dir {
+			return nil, fmt.Errorf("tart: the provider was given the store %s and node.tart.storage_dir is %s",
+				p.home, dir)
+		}
+
+		p.home = dir
+
+		// PROVED A VOLUME OF ITS OWN BEFORE ANYTHING USES IT, and recorded, so every act after is held to the
+		// mount the node started with; never a fallback to the internal disk.
+		if p.readVolume == nil {
+			p.readVolume = readStoreVolume
+		}
+
+		v, err := p.readVolume(dir)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s could not be read: %w", errStoreVolume, dir, err)
+		}
+
+		if err := judgeStoreVolume(dir, v); err != nil {
+			return nil, err
+		}
+
+		p.volume = &v
+	}
+
 	if p.home == "" {
 		if env := os.Getenv("TART_HOME"); env != "" {
-			p.home = env
+			// ONE PATH POLICY FOR EVERY STORE (#1460): absolute and clean, as a configured one and the record are, so a
+			// store the check passes is one its first record takes.
+			if !filepath.IsAbs(env) {
+				return nil, fmt.Errorf("tart: TART_HOME is %s, which is not an absolute path", env)
+			}
+
+			p.home = filepath.Clean(env)
 		} else {
 			home, err := os.UserHomeDir()
 			if err != nil {
@@ -535,6 +621,19 @@ func New(owner string, opts ...Option) (*Provider, error) {
 
 			p.home = filepath.Join(home, ".tart")
 		}
+	}
+
+	// ONE PATH POLICY FOR EVERY STORE (#1460), however it was named (configured, TART_HOME, HOME's .tart, or given):
+	// absolute and clean, as the record requires, so the store a check passes is one its first record takes and no
+	// working directory decides which store a process reaches.
+	if !filepath.IsAbs(p.home) {
+		return nil, fmt.Errorf("tart: the store %s is not an absolute path", p.home)
+	}
+
+	p.home = filepath.Clean(p.home)
+
+	if p.readVolume == nil {
+		p.readVolume = readStoreVolume
 	}
 
 	return p, nil
@@ -562,9 +661,15 @@ func (p *Provider) Pull(ctx context.Context, ref string, progress io.Writer) err
 		return errors.New("tart: pull: no image reference given")
 	}
 
+	// INTO THE STORE THE NODE STARTED WITH (#1460), never a volume that took its place.
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
 	// #nosec G204 -- the binary is operator configuration and the reference comes
 	// from this deployment's own tier catalogue. There is no shell.
 	cmd := exec.CommandContext(ctx, p.tart, "pull", ref)
+	cmd.Env = storeEnv(p.home)
 	cmd.WaitDelay = commandWaitDelay
 	cmd.Stdout = progress
 	cmd.Stderr = progress
@@ -705,6 +810,11 @@ func (p *Provider) netFlags(trust provider.TrustClass) ([]string, error) {
 // one job becomes two runners.
 func (p *Provider) Launch(ctx context.Context, spec provider.Spec) (*Instance, error) {
 	if err := provider.CheckJobOnly("tart", spec); err != nil {
+		return nil, err
+	}
+
+	// NO GUEST ON ANOTHER VOLUME THAN THE STORE'S (#1460), nor on the internal disk once the store's went away.
+	if err := p.checkStore(); err != nil {
 		return nil, err
 	}
 
@@ -1386,6 +1496,11 @@ const startGatePoll = 50 * time.Millisecond
 
 // startRun starts `tart run` detached, and returns a channel closed when it exits.
 func (p *Provider) startRun(name string, held []*os.File, netFlags ...string) (<-chan struct{}, error) {
+	// THE GUEST STARTS FROM THE STORE THE NODE STARTED WITH (#1460), its run log there too.
+	if err := p.checkStore(); err != nil {
+		return nil, err
+	}
+
 	logPath := p.runLogPath(name)
 
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
@@ -1417,6 +1532,7 @@ func (p *Provider) startRun(name string, held []*os.File, netFlags ...string) (<
 	// every guest's lifetime to one billet invocation — the exact coupling the
 	// detachment above exists to remove.
 	cmd := exec.Command(p.tart, args...)
+	cmd.Env = storeEnv(p.home)
 	cmd.Stdout = out
 	cmd.Stderr = out
 	cmd.ExtraFiles = held
@@ -1914,9 +2030,24 @@ func (p *Provider) runLogPath(name string) string {
 
 // removeRunLog drops a deleted VM's run log. The VM is gone either way, so a log that
 // cannot be removed is reported and fails nothing.
-func (p *Provider) removeRunLog(name string) {
+func (p *Provider) removeRunLog(name string) error {
+	// ONLY FROM THE STORE THE NODE STARTED WITH (#1460), proved after whatever command came before: a log left is
+	// the next deletion's to remove, and the store's failure is said to a caller that decides from it.
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
 	if err := os.Remove(p.runLogPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		p.log.Warn("could not remove a deleted VM's run log", "vm", name, "error", err)
+	}
+
+	return nil
+}
+
+// dropRunLog is removeRunLog where a teardown is already decided: a log kept is housekeeping, said in the log.
+func (p *Provider) dropRunLog(name string) {
+	if err := p.removeRunLog(name); err != nil {
+		p.log.Warn("kept a deleted VM's run log, since the store is not proved the node's", "vm", name, "error", err)
 	}
 }
 
@@ -1963,7 +2094,8 @@ func (p *Provider) removeAbsentVMRunLog(ctx context.Context, name string) {
 		return
 	}
 
-	p.removeRunLog(name)
+	// A LEASE'S TEARDOWN IS ALREADY DECIDED: its log kept is housekeeping, said in the log.
+	p.dropRunLog(name)
 }
 
 // launchStatus reports what BILLET's launcher recorded about this launch, in
@@ -2331,11 +2463,17 @@ func provedAnswer(last string) string {
 // execStdin runs `tart exec -i` with the given stdin. The stdin is a credential
 // on the delivery path, so it is never logged and never in argv.
 func (p *Provider) execStdin(ctx context.Context, name, stdin string, argv ...string) error {
+	// A GUEST IN THE STORE THE NODE STARTED WITH (#1460), never one of a volume that took its place.
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
 	args := append([]string{"exec", "-i", name}, argv...)
 
 	// #nosec G204 -- operator-configured binary, billet-built arguments, no shell
 	// on the host side.
 	cmd := exec.CommandContext(ctx, p.tart, args...)
+	cmd.Env = storeEnv(p.home)
 	cmd.WaitDelay = commandWaitDelay
 	cmd.Stdin = strings.NewReader(stdin)
 
@@ -2377,6 +2515,11 @@ func (p *Provider) Destroy(ctx context.Context, id string) (provider.Teardown, e
 		return provider.TeardownRequested, errors.New("tart: destroy needs a VM name")
 	}
 
+	// A STORE ON ANOTHER VOLUME NOW proves nothing of the guest's (#1460): a guest absent from it is not gone.
+	if err := p.checkStore(); err != nil {
+		return provider.TeardownRequested, err
+	}
+
 	if _, ok := provider.LeaseOf(strings.TrimSuffix(id, stagingSuffix)); !ok {
 		return provider.TeardownRequested, fmt.Errorf(
 			"tart: refusing to destroy %q, which is not a billet instance name", id)
@@ -2384,6 +2527,12 @@ func (p *Provider) Destroy(ctx context.Context, id string) (provider.Teardown, e
 
 	unlock := p.lockName(id)
 	defer unlock()
+
+	// AGAIN UNDER THE NAME'S LOCK, which it may have waited for (#1460): a VM absent from a store that is not the
+	// one the node started with proves nothing of the guest.
+	if err := p.checkStore(); err != nil {
+		return provider.TeardownRequested, err
+	}
 
 	if _, err := os.Stat(p.vmDir(id)); errors.Is(err, os.ErrNotExist) {
 		// No directory is no VM — tart's local store is a directory — but only
@@ -2405,6 +2554,12 @@ func (p *Provider) Destroy(ctx context.Context, id string) (provider.Teardown, e
 					"VM directory but `tart list` still reports one; billet's TART_HOME and "+
 					"tart's disagree about where VMs live", id)
 			}
+		}
+
+		// THE STORE STILL THE ONE THE NODE STARTED WITH after the directory was missed and the listing agreed, or
+		// the absence is no proof (#1460).
+		if err := p.checkStore(); err != nil {
+			return provider.TeardownRequested, err
 		}
 
 		// A DELETE INTERRUPTED BEFORE ITS LOG WENT, or a VM an operator removed, leaves
@@ -2636,6 +2791,12 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 // Serializing List against Launch instead would block inventory for the minutes
 // a registration delivery legitimately takes.
 func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
+	// THE STORE'S VOLUME STILL THE ONE THE NODE STARTED WITH (#1460), or an error: a volume gone would list as no
+	// guests, and reconciliation frees every lease absent from a list.
+	if err := p.checkStore(); err != nil {
+		return nil, err
+	}
+
 	vms, err := p.list(ctx)
 	if err != nil {
 		return nil, err
@@ -2692,6 +2853,12 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 			// reason — the caller destroys what is not.
 			Running: vm.Running || !strings.EqualFold(vm.State, "stopped"),
 		})
+	}
+
+	// AND AFTER THE LISTING, which may have waited on the start gate and read the markers since (#1460): a list is
+	// answered only for the store the node started with, whatever came of it meanwhile.
+	if err := p.checkStore(); err != nil {
+		return nil, err
 	}
 
 	return instances, nil
@@ -2965,6 +3132,11 @@ func (p *Provider) reportCorpse(name string) {
 // when it decides whose compute a VM is, and the rename that exposes the VM
 // under its lease name must not become durable before the marker does.
 func (p *Provider) writeOwner(name string) error {
+	// A MARKER IN THE STORE THE NODE STARTED WITH (#1460), never one written beside a guest of another volume.
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
 	path := filepath.Join(p.vmDir(name), ownerMarker)
 
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -3062,9 +3234,16 @@ func (p *Provider) discardStaging(ctx context.Context, staging string) {
 // come back on stdout, narration on stderr, and a combined buffer corrupts any
 // value the first time narration appears.
 func (p *Provider) run(ctx context.Context, args ...string) (string, error) {
+	// EVERY TART COMMAND AGAINST THE STORE THE NODE STARTED WITH (#1460), its volume read again first, and the
+	// store named in its environment.
+	if err := p.checkStore(); err != nil {
+		return "", err
+	}
+
 	// #nosec G204 -- the binary is operator configuration and every argument is
 	// built here from typed config, never from job or workflow input. No shell.
 	cmd := exec.CommandContext(ctx, p.tart, args...)
+	cmd.Env = storeEnv(p.home)
 
 	// A CANCELLED COMMAND MUST ACTUALLY RETURN. CommandContext kills the process
 	// it started, and Wait then blocks until the output pipes close — which a

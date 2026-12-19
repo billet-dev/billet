@@ -642,7 +642,13 @@ func PullTartImages(ctx context.Context, env cli.Env, cfg *config.Config, only s
 	// carries a marker saying whose it is; a pull writes into tart's shared OCI
 	// cache, which every deployment on this Mac reads and none owns. So this is
 	// the same placeholder `billet check` uses, for the same reason.
-	p, err := tart.New(deploymentid.Preflight, tart.WithLogger(slog.Default()))
+	// THE NODE'S OWN STORE (#1460): pulled where its launches read, from the configuration it starts with.
+	var tartCfg config.TartConfig
+	if cfg.Node != nil && cfg.Node.Tart != nil {
+		tartCfg = *cfg.Node.Tart
+	}
+
+	p, err := tart.New(deploymentid.Preflight, tart.WithLogger(slog.Default()), tart.WithConfig(tartCfg))
 	if err != nil {
 		return err
 	}

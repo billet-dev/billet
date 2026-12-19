@@ -277,7 +277,7 @@ func (n *Node) open(ctx context.Context, bundle *wirecert.Bundle) error {
 	// DEPLOYMENT (#1085), before anything is built over it (#1336): the base its range is
 	// registered on is the one its uid claims are under. A probe beside the running node
 	// only checks: it is refused where the node would be.
-	p, err := nodeProvider(ctx, cfg, n.deployment, func() error {
+	p, err := nodeProvider(ctx, cfg, n.deployment, n.probe, func() error {
 		release, err := registerJailUIDs(cfg, n.deployment, n.jailUIDs, n.probe)
 		n.jailHeld = release
 
@@ -954,6 +954,13 @@ func serverHostname(addr string) (string, error) {
 	return u.Hostname(), nil
 }
 
+// tartAccountHome is the account's home, by its uid; a variable so a test can give its own.
+var tartAccountHome = tart.AccountHome
+
+// tartProcessTable is the ps and the executable lookup a tart provider's census reads; a variable so a test's census
+// reads a table of its own, never the processes of whatever host runs it.
+var tartProcessTable = func() (string, func(int) (string, error)) { return "/bin/ps", jobusage.ProcessPath }
+
 // NewProbeProvider is NewProvider for a probe's microVM, owned by owner so the node's sweep
 // leaves it, whose root disks' discards are recorded for the node's own deployment (#1518), so
 // the node's purge deletes them; recorded for owner, no purge would.
@@ -1078,10 +1085,22 @@ func NewProvider(cfg *config.Config, deployment string, storeOptions ...ceph.Opt
 
 		stateDir := cfg.Node.StateDir
 
+		// THE STORE THE NODE LAST USED, AND THE ACCOUNT'S ONE (#1460): the node and its verifications, both built
+		// here, are held to the store recorded under the state directory and to the one every running billet of
+		// this account uses, the account's home named by its uid, never the environment's. The node binds it at
+		// its start (nodeProvider), a verification as it verifies, and a report never.
+		accountHome, err := tartAccountHome()
+		if err != nil {
+			return nil, err
+		}
+
 		return tart.New(deployment,
 			tart.WithLogger(slog.Default()),
 			tart.WithConfig(tartCfg),
 			tart.WithStateDir(stateDir),
+			tart.WithAccountLock(tart.AccountStoreLock(accountHome)),
+			tart.WithDefaultStore(tart.AccountDefaultStore(accountHome)),
+			tart.WithProcessTable(tartProcessTable()),
 			// READ AT EACH START OF A GUEST, because the node records it at every
 			// registration, after this provider is built.
 			tart.WithMacOSLimit(func() (int, bool, error) {

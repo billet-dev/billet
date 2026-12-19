@@ -38,7 +38,8 @@ const (
 	// baseSuspended is what `tart run` would resume instead of booting cold.
 	baseSuspended = "state.vzvmsave"
 
-	// privateStores holds, under node.state_dir, the stores remote images are pulled in.
+	// privateStores holds the stores remote images are pulled in: under node.state_dir, or in billet's
+	// directory at the top of a configured store (privateStore).
 	privateStores = "tart-private"
 )
 
@@ -57,8 +58,18 @@ func (p *Provider) probeName(key string) string {
 	return probePrefix + p.owner + "-" + hashName(key)
 }
 
-// privateStore is where one image's verification pulls, this deployment's alone.
+// privateStore is where one image's verification pulls, this deployment's alone: under node.state_dir, or, where
+// the store is configured on a volume of its own (#1460), in billet's dot-directory at the top of that store, so the
+// base moves into tart's store by a rename on one filesystem while node.state_dir stays on the internal disk. tart
+// reads only vms/ and cache/ of its store, so a dot-directory at its top is not listed, where a dot-named one inside
+// vms/ is (measured on macos-01, tart 2.41.1, 2026-12-18).
 func (p *Provider) privateStore(key string) string {
+	// BY THE CONFIGURATION, never by whether the store was bound: an unconfigured store keeps its private stores
+	// under node.state_dir, where an earlier billet left them.
+	if p.cfg.StorageDir != "" {
+		return filepath.Join(p.home, storeStateDir, privateStores, p.owner+"-"+hashName(key))
+	}
+
 	return filepath.Join(p.stateDir, privateStores, p.owner+"-"+hashName(key))
 }
 
@@ -84,11 +95,16 @@ func (p *Provider) runShared(ctx context.Context, args ...string) (string, error
 // runIn runs tart against one store with automatic pruning off, streaming to progress
 // when one is given.
 func (p *Provider) runIn(ctx context.Context, home string, progress io.Writer, args ...string) (string, error) {
+	if err := p.checkStore(); err != nil {
+		return "", err
+	}
+
 	// #nosec G204 -- the binary is operator configuration and every argument is built
 	// here, from typed config and validated names. No shell.
+	// THE STORE THE NODE STARTED WITH (#1460), whose volume a private store at its top shares.
 	cmd := exec.CommandContext(ctx, p.tart, args...)
 	cmd.WaitDelay = commandWaitDelay
-	cmd.Env = append(os.Environ(), "TART_HOME="+home, "TART_NO_AUTO_PRUNE=1")
+	cmd.Env = storeEnv(home, "TART_NO_AUTO_PRUNE=1")
 
 	var stdout, stderr strings.Builder
 
@@ -324,6 +340,11 @@ func (p *Provider) moveVMDirectory(ctx context.Context, from, to string) error {
 
 	defer tartLock.release()
 
+	// THE STORE THE LOCKS WERE TAKEN IN IS THE ONE THE RENAME LANDS IN (#1460), read after both waits.
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
 	if _, err := os.Lstat(to); err == nil {
 		return fmt.Errorf("a VM already carries the name %s", filepath.Base(to))
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -379,6 +400,10 @@ func (p *Provider) makeBase(
 
 	// A SAVED SUSPENSION WOULD BE RESUMED, and the probe would prove a resume rather
 	// than the cold boot every job whose clone loses that state makes.
+	if err := p.checkStore(); err != nil {
+		return nil, err
+	}
+
 	if err := os.Remove(filepath.Join(p.vmDir(staging), baseSuspended)); err != nil &&
 		!errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("remove the base's saved suspension: %w", err)
@@ -441,11 +466,17 @@ func (p *Provider) makeBase(
 // the shared store could replace a digest another deployment pins or evict an entry
 // another deployment's unverified tier uses, since tart re-points the cache entry it was
 // asked for at whatever the registry returns.
-func (p *Provider) pullIntoStaging(ctx context.Context, key, digest, staging string, progress io.Writer) error {
+func (p *Provider) pullIntoStaging(
+	ctx context.Context, key, digest, staging string, progress io.Writer,
+) (err error) {
 	store := p.privateStore(key)
 
-	if err := os.RemoveAll(store); err != nil {
+	if err := p.removePrivateStore(key); err != nil {
 		return fmt.Errorf("remove an earlier private store: %w", err)
+	}
+
+	if err := p.checkStore(); err != nil {
+		return err
 	}
 
 	if err := os.MkdirAll(store, 0o700); err != nil {
@@ -453,9 +484,15 @@ func (p *Provider) pullIntoStaging(ctx context.Context, key, digest, staging str
 	}
 
 	defer func() {
-		if err := os.RemoveAll(store); err != nil {
+		if rerr := p.removePrivateStore(key); rerr != nil {
 			p.log.Error("could not remove a private tart store; the next verification of this "+
-				"image removes it", "path", store, "error", err)
+				"image removes it", "path", store, "error", rerr)
+
+			// A STORE THAT WENT AWAY, SEEN ONLY HERE, is carried with what the pull answered (#1460), so a verdict
+			// it reached is not taken for the image's.
+			if errors.Is(rerr, errStoreVolume) {
+				err = errors.Join(err, rerr)
+			}
 		}
 	}()
 
@@ -501,7 +538,7 @@ func (p *Provider) pullIntoStaging(ctx context.Context, key, digest, staging str
 // it boots and marks the base invalid, because tart or an operator changed what was
 // probed. Hashing tens of gigabytes on every launch is what this avoids.
 func (p *Provider) cloneBase(ctx context.Context, rec VerifiedRecord, target string) error {
-	held, err := lockPath(ctx, p.baseLockPath(rec.Base), syscall.LOCK_SH, p.storeLockWindow)
+	held, err := p.lockStoreFile(ctx, p.baseLockPath(rec.Base), syscall.LOCK_SH, p.storeLockWindow)
 	if err != nil {
 		return fmt.Errorf("lock base %s: %w", rec.Base, err)
 	}
@@ -550,8 +587,19 @@ func (p *Provider) compareBase(ctx context.Context, rec VerifiedRecord) error {
 		return nil
 	}
 
+	// A BASE MISSED OR CHANGED IN A STORE THAT IS NO LONGER THE ONE THE NODE STARTED WITH is could-not-tell, never
+	// recorded invalid (#1460): a drive that went away would otherwise spoil a base that is whole on it.
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
 	why := "its files are not the ones billet probed"
 	if err := p.withRecords(ctx, func(st *verifiedState) (bool, error) {
+		// PROVED AGAIN UNDER THE RECORDS' LOCK, which can be waited for.
+		if err := p.checkStore(); err != nil {
+			return false, err
+		}
+
 		for i := range st.verified.Records {
 			if st.verified.Records[i].Base == rec.Base {
 				st.verified.Records[i].Invalid = why
@@ -611,15 +659,15 @@ func (p *Provider) deleteOwnedVM(ctx context.Context, name string) error {
 		return fmt.Errorf("delete %s: %w", name, err)
 	}
 
-	p.removeRunLog(name)
-
-	return nil
+	// ITS RUN LOG IS REMOVED ONLY FROM THE STORE THE NODE STARTED WITH (#1460), proved after the delete, and a store
+	// that went away is said to the verification, never lost.
+	return p.removeRunLog(name)
 }
 
 // deleteBase removes a finished base under its own exclusive lock, so a launch that
 // resolved it before it was dropped still completes its clone first.
 func (p *Provider) deleteBase(ctx context.Context, base string) error {
-	held, err := lockPath(ctx, p.baseLockPath(base), syscall.LOCK_EX, p.storeLockWindow)
+	held, err := p.lockStoreFile(ctx, p.baseLockPath(base), syscall.LOCK_EX, p.storeLockWindow)
 	if err != nil {
 		return fmt.Errorf("lock base %s to delete it: %w", base, err)
 	}
