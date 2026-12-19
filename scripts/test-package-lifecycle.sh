@@ -65,7 +65,7 @@ fi
 # does not serve it, never from both, since a crawling mirror held a mixed-source
 # install to its bound three times on 2026-12-19. Its remove reaches no source.
 docker run --rm --platform "linux/${package_arch}" --volume "${deb_path}:/tmp/billet.deb:ro" -v /etc/ssl/certs/ca-certificates.crt:/usr/local/share/billet-host-ca.crt:ro -v "$(pwd)/scripts/container-apt.sh:/usr/local/lib/billet-container-apt.sh:ro" ubuntu:24.04 sh -euxc '
-    APT="timeout -v -k 10 600 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::CAInfo=/usr/local/share/billet-host-ca.crt"
+    APT="timeout -v -k 10 600 apt-get -o Dir::Etc::sourcelist=/etc/apt/billet-container-apt.sources -o Dir::Etc::sourceparts=/dev/null"
     mkdir /etc/needrestart
     sh /usr/local/lib/billet-container-apt.sh install /tmp/billet.deb
     getent passwd billet-gateway

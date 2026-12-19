@@ -18,9 +18,11 @@ import (
 // lands); a download or an install ok or fail. An install of a local
 // .deb with --no-download fails, as apt's did after a download on ubuntu:24.04
 // (2026-12-19). Every call is recorded with the bound it ran under and each of its
-// arguments; an answer the scenario lacks is a failure.
+// arguments; an answer the scenario lacks is a failure. A scripted failure exits 100;
+// any other unsuccessful exit is the fake's own fault, recorded in FAULTS.
 const fakeAptGet = `#!/bin/sh
 set -eu
+trap 'rc=$?; case $rc in 0 | 100) ;; *) echo "apt-get fault $rc" >>"$FAULTS" ;; esac' EXIT
 step=
 nodownload=
 deb=
@@ -49,7 +51,7 @@ answer=$(awk -v s="$source" -v v="$step" -v i="$(( ${n:-0} + 1 ))" \
 case "$step:$answer" in
     update:ok) : >"$LISTS/${source}_InRelease" ;;
     update:failindex) : >"$LISTS/${source}_InRelease"; exit 100 ;;
-    update:dirindex) mkdir "$LISTS/${source}_InRelease" ;;
+    update:dirindex) mkdir "$LISTS/${source}_InRelease"; echo "$source dirindex" >>"$EVIDENCE" ;;
     update:noindex | download:ok | install:ok) ;;
     *) exit 100 ;;
 esac
@@ -59,7 +61,7 @@ esac
 // timeout does within its bound; anything else it is asked to run is refused.
 const fakeTimeout = `#!/bin/sh
 if [ "$5" != "$APT_FAKE" ]; then
-    echo "fake timeout asked to run $5" >&2
+    echo "timeout asked to run $5" >>"$FAULTS"
     exit 99
 fi
 BOUND="$1 $2 $3 $4"
@@ -68,8 +70,18 @@ shift 4
 exec "$@"
 `
 
+// fakeDpkg answers --print-architecture with DPKG_ARCH, and refuses anything else.
+const fakeDpkg = `#!/bin/sh
+if [ "$*" != --print-architecture ]; then
+    echo "dpkg asked $*" >>"$FAULTS"
+    exit 99
+fi
+echo "$DPKG_ARCH"
+`
+
 // aptUtilities is every command container-apt.sh and the fakes run, the only ones on
-// the fixture's PATH, so no real apt-get, timeout or dpkg can be reached by name.
+// the fixture's PATH beside the fake dpkg, so no real apt-get, timeout or dpkg can be
+// reached by name.
 var aptUtilities = []string{"awk", "cat", "date", "find", "grep", "mkdir", "rm", "sed", "sh", "tr"}
 
 // aptFixture is a container's apt as container-apt.sh sees it, in a directory of the
@@ -77,7 +89,9 @@ var aptUtilities = []string{"awk", "cat", "date", "find", "grep", "mkdir", "rm",
 type aptFixture struct {
 	t                                         *testing.T
 	sources, lists, osRelease, calls, bin, ca string
-	scenario, aptGet, timeout, arch           string
+	scenario, aptGet, timeout, faults         string
+	evidence                                  string
+	arch, dpkgArch                            string
 }
 
 func newAptFixture(t *testing.T, arch string, ca bool) *aptFixture {
@@ -90,7 +104,8 @@ func newAptFixture(t *testing.T, arch string, ca bool) *aptFixture {
 		osRelease: filepath.Join(dir, "os-release"), calls: filepath.Join(dir, "calls"),
 		bin: filepath.Join(dir, "bin"), ca: filepath.Join(dir, "ca.crt"),
 		scenario: filepath.Join(dir, "scenario"), aptGet: filepath.Join(dir, "apt-get"),
-		timeout: filepath.Join(dir, "timeout"),
+		timeout: filepath.Join(dir, "timeout"), faults: filepath.Join(dir, "faults"),
+		evidence: filepath.Join(dir, "evidence"), dpkgArch: "none",
 	}
 
 	for _, d := range []string{f.lists, filepath.Join(f.lists, "partial"), f.bin} {
@@ -126,6 +141,7 @@ func newAptFixture(t *testing.T, arch string, ca bool) *aptFixture {
 
 	writeExecutable(t, f.aptGet, fakeAptGet)
 	writeExecutable(t, f.timeout, fakeTimeout)
+	writeExecutable(t, filepath.Join(f.bin, "dpkg"), fakeDpkg)
 
 	return f
 }
@@ -152,20 +168,30 @@ func (f *aptFixture) run(scenario string, args ...string) aptRun {
 	cmd.Env = []string{
 		"PATH=" + f.bin, "LC_ALL=C",
 		"BILLET_APT_SOURCES=" + f.sources, "BILLET_APT_LISTS=" + f.lists,
-		"BILLET_APT_OS_RELEASE=" + f.osRelease, "BILLET_APT_ARCH=" + f.arch,
+		"BILLET_APT_OS_RELEASE=" + f.osRelease,
 		"BILLET_APT_CA=" + f.ca, "BILLET_APT_GET=" + f.aptGet, "BILLET_APT_TIMEOUT=" + f.timeout,
 		"APT_FAKE=" + f.aptGet, "SOURCES=" + f.sources, "LISTS=" + f.lists,
-		"CALLS=" + f.calls, "SCENARIO=" + f.scenario,
+		"CALLS=" + f.calls, "SCENARIO=" + f.scenario, "FAULTS=" + f.faults,
+		"EVIDENCE=" + f.evidence, "DPKG_ARCH=" + f.dpkgArch,
+	}
+	if f.arch != "" {
+		cmd.Env = append(cmd.Env, "BILLET_APT_ARCH="+f.arch)
 	}
 
 	out, err := cmd.CombinedOutput()
 
 	r := aptRun{out: string(out)}
 
-	// A COMMAND THE FIXTURE'S PATH LACKS fails the fake that ran it, which the script
-	// would read as an answer; it is the test's failure instead.
+	// A FAKE'S OWN FAULT, or a command the fixture's PATH lacks, would read to the script
+	// as a scripted answer; it is the test's failure instead.
 	if strings.Contains(r.out, "not found") {
 		f.t.Fatalf("a command was not found on the fixture's PATH:\n%s", r.out)
+	}
+
+	if faults, err := os.ReadFile(f.faults); err == nil {
+		f.t.Fatalf("a fake failed on its own:\n%s\n%s", faults, r.out)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		f.t.Fatal(err)
 	}
 
 	var exit *exec.ExitError
@@ -205,7 +231,7 @@ func (f *aptFixture) read(path string) string {
 // script's sources as apt's only source list, and the CA where one was given.
 func (f *aptFixture) args(ca bool, own ...string) string {
 	v := []string{"-q", "-o", "Acquire::Retries=3", "-o", "Acquire::http::Timeout=30",
-		"-o", "Dir::Etc::sourcelist=" + f.sources, "-o", "Dir::Etc::sourceparts=-"}
+		"-o", "Dir::Etc::sourcelist=" + f.sources, "-o", "Dir::Etc::sourceparts=/dev/null"}
 	if ca {
 		v = append(v, "-o", "Acquire::https::CAInfo="+f.ca)
 	}
@@ -228,10 +254,15 @@ func (r aptRun) steps() string {
 
 // sourcesFor is the deb822 file the script writes for a place on noble.
 func sourcesFor(main, security string) string {
-	return "Types: deb\nURIs: " + main + "\nSuites: noble noble-updates noble-backports\n" +
+	return sourcesOn("noble", main, security)
+}
+
+// sourcesOn is the deb822 file the script writes for a place on a release.
+func sourcesOn(release, main, security string) string {
+	return "Types: deb\nURIs: " + main + "\nSuites: " + release + " " + release + "-updates " + release + "-backports\n" +
 		"Components: main universe restricted multiverse\n" +
 		"Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n\n" +
-		"Types: deb\nURIs: " + security + "\nSuites: noble-security\n" +
+		"Types: deb\nURIs: " + security + "\nSuites: " + release + "-security\n" +
 		"Components: main universe restricted multiverse\n" +
 		"Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n"
 }
@@ -302,9 +333,12 @@ func TestALocalPackageIsInstalledOnce(t *testing.T) {
 				t.Fatalf("the calls were %s, want %s", got, c.want)
 			}
 
-			last := r.calls[len(r.calls)-1]
-			if !strings.HasSuffix(last, " "+f.args(true, "install", "-y", "/tmp/billet.deb")) {
-				t.Errorf("the install asked %s", last)
+			n := len(r.calls)
+			for i, own := range [][]string{{"update"}, {"install", "--download-only", "-y", "/tmp/billet.deb"},
+				{"install", "-y", "/tmp/billet.deb"}} {
+				if c := r.calls[n-3+i]; !strings.HasSuffix(c, " "+f.args(true, own...)) {
+					t.Errorf("call %d asked %s", n-3+i, c)
+				}
 			}
 		})
 	}
@@ -461,6 +495,10 @@ func TestAnIndexThatIsNotAFileIsNone(t *testing.T) {
 	if got := r.steps(); got != want {
 		t.Errorf("the calls were %s, want %s", got, want)
 	}
+
+	if got := f.read(f.evidence); got != "archive dirindex\n" {
+		t.Errorf("the archive's update left %q, want the directory it was scripted to", got)
+	}
 }
 
 // THE HOST'S CA IS NAMED TO APT ON EVERY CALL WHERE THE CONTAINER WAS GIVEN IT, and on
@@ -530,7 +568,7 @@ func TestSourcesItCannotNameAreRefused(t *testing.T) {
 		"another architecture": {arch: "riscv64", says: "no Ubuntu sources for architecture riscv64"},
 		"no release":           {arch: "amd64", osRelease: ptr("ID=ubuntu\n"), says: "names no release"},
 		"a release not a name": {arch: "amd64", osRelease: ptr("VERSION_CODENAME=noble x\n"), says: "names no release"},
-		"no os-release":        {arch: "amd64", osRelease: ptr(""), says: ""},
+		"no os-release":        {arch: "amd64", osRelease: ptr(""), says: "os-release"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -568,7 +606,8 @@ func TestAnOptionIsNotAPackage(t *testing.T) {
 	t.Parallel()
 
 	for _, args := range [][]string{{"install", "--simulate", "systemd"}, {"install", "systemd", "-s"},
-		{"install", ""}, {"install", "dbus-"}} {
+		{"install", ""}, {"install", "dbus-"}, {"install", "?false"}, {"install", "~F"}, {"install", "a"},
+		{"install", "Systemd"}, {"install", "/tmp/billet.txt"}, {"install", "systemd", "dbus:amd64"}} {
 		f := newAptFixture(t, "amd64", false)
 
 		r := f.run("archive update ok\narchive download ok\narchive install ok\n", args...)
@@ -601,5 +640,57 @@ func TestAnInstallOfNothingIsRefused(t *testing.T) {
 		if _, err := os.Stat(f.sources); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("container-apt %v wrote sources: %v", args, err)
 		}
+	}
+}
+
+// THE ARCHITECTURE IS DPKG'S where nothing names another: an arm64 container asks the
+// ports archive.
+func TestTheArchitectureIsDpkgs(t *testing.T) {
+	t.Parallel()
+
+	f := newAptFixture(t, "", false)
+	f.dpkgArch = "arm64"
+
+	r := f.run("ports update ok\nports download ok\nports install ok\n", "install", "systemd")
+	if r.code != 0 || r.steps() != "ports update, ports download, ports install" {
+		t.Fatalf("exit %d, calls %s\n%s", r.code, r.steps(), r.out)
+	}
+}
+
+// THE RELEASE IS THE IMAGE'S, read from its os-release, never assumed.
+func TestTheReleaseIsTheImages(t *testing.T) {
+	t.Parallel()
+
+	f := newAptFixture(t, "amd64", false)
+	if err := os.WriteFile(f.osRelease, []byte("ID=ubuntu\nVERSION_CODENAME=plucky\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	r := f.run("archive update ok\narchive download ok\narchive install ok\n", "install", "systemd")
+	if r.code != 0 {
+		t.Fatalf("container-apt exited %d:\n%s", r.code, r.out)
+	}
+
+	if got, want := f.read(f.sources), sourcesOn("plucky", "https://archive.ubuntu.com/ubuntu/", "https://security.ubuntu.com/ubuntu/"); got != want {
+		t.Errorf("the sources written are\n%s\nwant\n%s", got, want)
+	}
+}
+
+// A LITERAL PACKAGE NAME OR A .deb'S ABSOLUTE PATH IS A PACKAGE: digits, plus signs,
+// dots and inner hyphens included.
+func TestPackageNamesAreAccepted(t *testing.T) {
+	t.Parallel()
+
+	f := newAptFixture(t, "amd64", false)
+
+	args := []string{"install", "systemd-sysv", "libc6", "g++", "libstdc++6", "dbus.x", "/tmp/billet_1.0_amd64.deb"}
+
+	r := f.run("archive update ok\narchive download ok\narchive install ok\n", args...)
+	if r.code != 0 || r.steps() != "archive update, archive download, archive install" {
+		t.Fatalf("exit %d, calls %s\n%s", r.code, r.steps(), r.out)
+	}
+
+	if want := " " + f.args(false, append([]string{"install", "-y"}, args[1:]...)...); !strings.HasSuffix(r.calls[2], want) {
+		t.Errorf("the install asked %s", r.calls[2])
 	}
 }

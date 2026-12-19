@@ -22,7 +22,8 @@
 #
 # APT READS NOTHING BUT THE SOURCE THIS SCRIPT WROTE. Each attempt writes one deb822
 # file naming that attempt's source for this release and architecture, and every call
-# names it as apt's only source list with no source parts, so nothing the image ships
+# names it as apt's only source list with no source parts (/dev/null, which apt reads
+# as none; "-" would be a directory relative to /etc/apt), so nothing the image ships
 # in sources.list or sources.list.d (in whatever spelling or state) is ever asked; the
 # image's own files are left as they are.
 #
@@ -32,9 +33,9 @@
 # once and passes when run again is a broken package, and a retried install would call
 # it installed. Nothing between the download and the install runs an update or dpkg,
 # after either of which the image's docker-clean empties /var/cache/apt/archives, so
-# the install should fetch nothing. It is not --no-download, which cannot install a
-# local .deb after a download: "Internal Error, Pathname to install is not absolute",
-# measured on ubuntu:24.04 on 2026-12-19.
+# the install should find everything downloaded and fetch nothing. It is not
+# --no-download, which cannot install a local .deb after a download: "Internal Error,
+# Pathname to install is not absolute", measured on ubuntu:24.04 on 2026-12-19.
 #
 # TWO PASSES OVER THE SOURCES, each update, download and install bounded at 120 s (130 s
 # with the kill's grace), about two and a half times the mirror's ordinary time: a crawl
@@ -66,11 +67,15 @@ if [ "${1:-}" != install ] || [ $# -lt 2 ]; then
 fi
 shift
 
-# A PACKAGE IS A NAME OR A FILE, never an option or a removal, either of which could
-# change what the install does (--simulate installs nothing and exits 0, dbus- removes).
+# A PACKAGE IS A NAME OR A FILE: an absolute path to a .deb, or a literal Debian package
+# name (two or more of a-z, 0-9, +, . and -, beginning with a letter or digit), never an
+# option, a removal or a pattern, any of which could change what the install does or
+# select nothing and succeed (--simulate installs nothing and exits 0, dbus- removes,
+# ?false matches nothing).
 for package in "$@"; do
     case "${package}" in
-        -* | *- | "")
+        /*.deb) ;;
+        "" | ? | [!a-z0-9]* | *[!a-z0-9+.-]* | *-)
             echo "container-apt: ${package} is not a package" >&2
             exit 2
             ;;
@@ -106,7 +111,7 @@ apt() {
 
     "${timeout_cmd}" -v -k 10 "${bound}" "${apt_get}" -q -o Acquire::Retries=3 \
         -o Acquire::http::Timeout=30 -o "Dir::Etc::sourcelist=${sources}" \
-        -o Dir::Etc::sourceparts=- "$@"
+        -o Dir::Etc::sourceparts=/dev/null "$@"
 }
 
 # use writes the sources for one place, over HTTPS: the release's pockets in the main
@@ -158,8 +163,14 @@ for source in ${passes}; do
 
     echo "container-apt: $(date -u +%H:%M:%S) updating from ${source}"
 
-    if apt update && [ -n "$(find "${lists}" -maxdepth 1 -type f -name '*InRelease')" ]
-    then
+    # A FAILED READ OF THE LISTS IS THE SCRIPT'S FAILURE, never a missing index: the
+    # find is an assignment of its own, where set -e applies.
+    landed=
+    if apt update; then
+        landed=$(find "${lists}" -maxdepth 1 -type f -name '*InRelease')
+    fi
+
+    if [ -n "${landed}" ]; then
         echo "container-apt: $(date -u +%H:%M:%S) downloading $* from ${source}"
 
         if apt install --download-only -y "$@"; then
