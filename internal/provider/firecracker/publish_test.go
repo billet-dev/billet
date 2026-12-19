@@ -48,17 +48,8 @@ func TestACaptureIsPublishedAsReadOnlyCopiesARestoreAccepts(t *testing.T) {
 	}
 	vmm.mu.Unlock()
 
-	evidence, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope)
-	if err != nil {
-		t.Fatalf("Capture: %v", err)
-	}
-
-	if state := vmm.currentState(); state != statePaused {
-		t.Errorf("after a capture the guest is %s, want it left paused", state)
-	}
-
-	// ITS BUILDER'S ROOT IS STILL ITS OWN ONCE THE CAPTURE RETURNS, so the node reads the golden's disk then
-	// (#516): from the device its shape records, while the chroot's root node is still that device.
+	// ITS BUILDER'S ROOT IS READ AS THE CAPTURE FLUSHES IT (#516), from the device its shape records,
+	// while the chroot's root node is still that device: the golden's disk, on its evidence.
 	const diskBytes = int64(8) << 30
 
 	j := h.p.jailFor(theInstance)
@@ -77,8 +68,17 @@ func TestACaptureIsPublishedAsReadOnlyCopiesARestoreAccepts(t *testing.T) {
 		return diskBytes, nil
 	}
 
-	if got := h.p.RootDiskBytes(t.Context(), theInstance); got != diskBytes {
-		t.Errorf("after its capture the builder's root reads %d, want %d", got, diskBytes)
+	evidence, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope)
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+
+	if state := vmm.currentState(); state != statePaused {
+		t.Errorf("after a capture the guest is %s, want it left paused", state)
+	}
+
+	if evidence.RootBytes != diskBytes {
+		t.Errorf("the capture's evidence says its builder's root is %d, want %d", evidence.RootBytes, diskBytes)
 	}
 
 	dir := filepath.Join(h.p.snapshotsDir(), "gold-1")

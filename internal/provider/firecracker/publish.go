@@ -368,6 +368,9 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 		return provider.SnapshotEvidence{}, err
 	}
 
+	// ITS SIZE, read from the device just flushed while this capture holds it (#516): the golden's disk.
+	rootBytes := p.rootDiskBytes(j)
+
 	disk, err := goldens.PublishRoot(ctx, id, goldenName, generation, map[string]string{
 		"deployment": p.owner, "node": p.nodeName, "snapshot": snapshot, "scope": scope, "builder": lease,
 	})
@@ -411,6 +414,7 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 
 			ev.BarrierRevision = revision
 			ev.Chrome = chrome
+			ev.RootBytes = rootBytes
 
 			return ev, err
 		}
@@ -434,6 +438,7 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 
 	ev.BarrierRevision = revision
 	ev.Chrome = chrome
+	ev.RootBytes = rootBytes
 
 	return ev, nil
 }

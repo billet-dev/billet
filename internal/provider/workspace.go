@@ -507,13 +507,6 @@ type WorkspaceHost interface {
 	CheckoutMayHoldData(ctx context.Context, volume string) (bool, error)
 }
 
-// RootDiskReader is a provider that reads the size of the root disk an instance holds from its device
-// (#516): a golden build's at its capture, the size of the golden's disk it becomes. 0 where it could
-// not be read, which says nothing.
-type RootDiskReader interface {
-	RootDiskBytes(ctx context.Context, instance string) int64
-}
-
 // WorkspaceVolumeSizer is a WorkspaceHost that says the size it creates a workspace's checkout
 // at (#516), which its node registers: the ceiling of what a checkout it creates may hold,
 // since it is never resized. A host without it says no size.

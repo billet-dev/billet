@@ -150,6 +150,9 @@ type StorageCharges struct {
 	// UnsizedNodes are the live nodes that run workspaces and said no size they create a checkout at,
 	// on which a storage limit refuses every workspace placed.
 	UnsizedNodes []string
+	// UnreadGoldens are the published goldens a workspace is created from (a repository's and the
+	// base) whose disk no capture or find has read, from which a storage limit refuses every create.
+	UnreadGoldens []string
 }
 
 // UnknownCharge is a workspace charged a size the ledger cannot tell: its checkout's, or, where
@@ -184,6 +187,18 @@ func (a *Allocator) WorkspaceStorageCharges(ctx context.Context) (StorageCharges
 
 		if out.UnsizedNodes, err = q.ListUnsizedWorkspaceNodes(ctx); err != nil {
 			return fmt.Errorf("alloc: read which nodes said no checkout size: %w", err)
+		}
+
+		published, err := q.ListPublishedGoldens(ctx)
+		if err != nil {
+			return fmt.Errorf("alloc: read which goldens' disks are read: %w", err)
+		}
+
+		for i := range published {
+			g := goldenFrom(published[i])
+			if g.DiskBytes <= 0 && (g.Kind == workspace.GoldenRepository || g.Kind == workspace.GoldenBase) {
+				out.UnreadGoldens = append(out.UnreadGoldens, g.ID)
+			}
 		}
 
 		if sum.Unknown == 0 {

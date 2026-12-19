@@ -2,6 +2,7 @@ package alloc
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -347,6 +348,7 @@ func TestAWorkspaceOfAGoldenNotReadIsNamedUnknown(t *testing.T) {
 
 	a, epoch := newWorkspaceAllocator(t)
 	g := publishedGolden(t, a, epoch)
+	other := readDisk(t, a, publishedGolden(t, a, epoch))
 
 	sizedWorkspaceHost(t, a, int64(32*config.GiB))
 
@@ -369,11 +371,25 @@ func TestAWorkspaceOfAGoldenNotReadIsNamedUnknown(t *testing.T) {
 		t.Errorf("the workspace is named %q", got)
 	}
 
+	if !slices.Contains(charges.UnreadGoldens, g.ID) {
+		t.Errorf("the golden whose disk is not read is not named: %v", charges.UnreadGoldens)
+	}
+
+	// UNDER A LIMIT IT REFUSES A CREATE FROM ANOTHER GOLDEN, READ, until it is read itself.
+	a.storage = StorageLimits{Deployment: int64(config.TiB)}
+
+	_, err = storageCreate(t, a, other, "second", "hubot", 99)
+	refusedForStorage(t, a, err, ws.ID, 1)
+
 	readDisk(t, a, g)
 
 	if charges, err = a.WorkspaceStorageCharges(t.Context()); err != nil || charges.Unknown != 0 ||
-		charges.Charged != int64(40*config.GiB) {
+		charges.Charged != int64(40*config.GiB) || slices.Contains(charges.UnreadGoldens, g.ID) {
 		t.Errorf("once its golden's disk is read the sums are %+v (%v), want 40 GiB and nothing unknown", charges, err)
+	}
+
+	if _, err := storageCreate(t, a, other, "second", "hubot", 99); err != nil {
+		t.Errorf("once every disk is read a create that fits was refused: %v", err)
 	}
 }
 

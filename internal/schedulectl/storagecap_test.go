@@ -10,12 +10,13 @@ import (
 
 // A RUN WHOSE WORKSPACE A STORAGE LIMIT REFUSES IS REFUSED FOR IT (#516), said as storage_cap and
 // never as a workspace that failed: the harness's own workspace, its owner's, reserves the 32 GiB
-// its node creates a checkout at and its golden's 8 GiB disk, which is all its owner's limit allows.
+// its node creates a checkout at and its golden's 8 GiB disk, and the run's would take as much again,
+// past its owner's 72 GiB, which the two checkouts alone would fit.
 func TestARunTheStorageLimitRefusesIsRefusedForIt(t *testing.T) {
 	t.Parallel()
 
 	h := newHarnessSealed(t, schedule.EndDestroy, 0, true, alloc.WithStorageLimits(alloc.StorageLimits{
-		PerOwner: 40 << 30,
+		PerOwner: 72 << 30,
 	}))
 
 	h.clock.set(time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC))

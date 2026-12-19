@@ -865,11 +865,9 @@ func (r *Runner) goldenCapture(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		// (#1109): the guest's word.
 		out.GoldenChrome = ev.Chrome
 
-		// THE SIZE OF ITS BUILDER'S ROOT, the golden's disk (#516), so a golden is measured before it
-		// is published.
-		if reader, ok := r.provider.(provider.RootDiskReader); ok {
-			out.RootBytes = max(reader.RootDiskBytes(ctx, name), 0)
-		}
+		// THE SIZE OF ITS BUILDER'S ROOT, the golden's disk, as its capture read it (#516), so a golden
+		// is measured before it is published.
+		out.RootBytes = max(ev.RootBytes, 0)
 	}
 
 	if err != nil {

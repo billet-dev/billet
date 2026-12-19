@@ -209,6 +209,9 @@ func (p *Provider) captureLocked(r *record, builder, snapshot, scope string) (pr
 
 	p.host.goldens[snapshot] = &goldenRecord{owner: p.owner, evidence: ev, image: r.image}
 
+	// ITS BUILDER'S ROOT, read as its capture flushed it (#516), a fresh capture's alone.
+	ev.RootBytes = p.host.rootBytes
+
 	return ev, nil
 }
 
@@ -552,21 +555,6 @@ func (h *Host) SetVolumeBytes(volume string, size int64) error {
 	v.bytes = size
 
 	return nil
-}
-
-var _ provider.RootDiskReader = (*Provider)(nil)
-
-// RootDiskBytes is the root disk size SetRootBytes set, for an instance of this deployment's that
-// exists (#516), as a capture reads its builder's; 0 for none.
-func (p *Provider) RootDiskBytes(_ context.Context, instance string) int64 {
-	p.host.mu.Lock()
-	defer p.host.mu.Unlock()
-
-	if r, ok := p.host.instances[instance]; !ok || r.owner != p.owner {
-		return 0
-	}
-
-	return p.host.rootBytes
 }
 
 // SetRootBytes is the root disk size a find of a workspace's VMM answers from now on (#516), its

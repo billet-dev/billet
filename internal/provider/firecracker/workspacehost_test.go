@@ -429,15 +429,6 @@ func TestALaunchAnswersTheSizeItReadItsCheckoutAt(t *testing.T) {
 			found, ok, err, theCheckoutBytes, rootBytes)
 	}
 
-	// A CAPTURE READS THE ROOT AS A FIND DOES (#516), and nothing of an instance not here.
-	if got := h.p.RootDiskBytes(t.Context(), theInstance); got != rootBytes {
-		t.Errorf("a capture's read of the root answered %d, want %d", got, rootBytes)
-	}
-
-	if got := h.p.RootDiskBytes(t.Context(), "no-such-instance"); got != 0 {
-		t.Errorf("a capture's read of no instance answered %d", got)
-	}
-
 	// ONE TAKEN TO RUN BECAUSE ITS STATE COULD NOT BE READ READS NONE: its socket answers nothing and
 	// its cgroup cannot be read, so it may be a jail its host rebooted under.
 	vmm.mu.Lock()

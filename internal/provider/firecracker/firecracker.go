@@ -3834,19 +3834,6 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 	return inst, true, nil
 }
 
-var _ provider.RootDiskReader = (*Provider)(nil)
-
-// RootDiskBytes is the size of the root disk instance's VMM holds, read from its recorded root device
-// as a find reads it (#516); 0 where there is no such instance here or it could not be read.
-func (p *Provider) RootDiskBytes(_ context.Context, instance string) int64 {
-	j, found, err := p.findJail(instance)
-	if err != nil || !found {
-		return 0
-	}
-
-	return p.rootDiskBytes(j)
-}
-
 // rootDiskBytes is the size of the root disk j's VMM holds, read from the host device its shape records
 // as its root (#516), written by every launch, and only while the chroot's root node is still that
 // device: a node the VMM's account could have put there in its place says nothing. Its golden's disk,

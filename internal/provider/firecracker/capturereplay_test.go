@@ -83,14 +83,18 @@ func TestACaptureAskedAgainAfterItPublishedAnswersWhatItPublished(t *testing.T) 
 	h.disk.components = []string{"claude-code", "codex"}
 	h.disk.mu.Unlock()
 
+	const diskBytes = int64(8) << 30
+
+	h.p.deviceBytes = func(string) (int64, error) { return diskBytes, nil }
+
 	first, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope)
 	if err != nil {
 		t.Fatalf("Capture: %v", err)
 	}
 
-	if vmm.currentState() != statePaused || first.BarrierRevision != 7 {
-		t.Fatalf("the first capture left its guest %s, revision %d; want it paused at revision 7",
-			vmm.currentState(), first.BarrierRevision)
+	if vmm.currentState() != statePaused || first.BarrierRevision != 7 || first.RootBytes != diskBytes {
+		t.Fatalf("the first capture left its guest %s, revision %d, its root read at %d; want it paused at "+
+			"revision 7 with its root at %d", vmm.currentState(), first.BarrierRevision, first.RootBytes, diskBytes)
 	}
 
 	quietOnceCaptured(h, vmm)
@@ -105,6 +109,14 @@ func TestACaptureAskedAgainAfterItPublishedAnswersWhatItPublished(t *testing.T) 
 	if err != nil {
 		t.Fatalf("Capture asked again after it published: %v", err)
 	}
+
+	// EXCEPT ITS ROOT'S SIZE (#516), which only a capture that holds the device it flushed reads: the
+	// device a replay would read may since be another's.
+	if again.RootBytes != 0 {
+		t.Errorf("the capture asked again says its root is %d, want none said", again.RootBytes)
+	}
+
+	first.RootBytes = 0
 
 	if !sameEvidence(first, again) {
 		t.Errorf("the capture asked again answered %+v, want what it published, %+v", again, first)
