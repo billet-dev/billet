@@ -220,7 +220,7 @@ func TestAThrottleWhoseBodyBreaksOffIsAskedAgain(t *testing.T) {
 
 		if hj, ok := w.(http.Hijacker); ok {
 			if conn, _, err := hj.Hijack(); err == nil {
-				_ = conn.Close() //nolint:errcheck // Ended on purpose.
+				_ = conn.Close()
 			}
 		}
 	}
