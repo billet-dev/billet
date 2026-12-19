@@ -251,6 +251,9 @@ type Allocator struct {
 	// (server.workspaces.network.egress.require_own_address, #1437, #1511); see
 	// WithOwnAddressRequired.
 	requireOwnAddress bool
+	// storage bounds what open workspaces' checkouts are charged (WithStorageLimits, #516); zero
+	// in either is no bound.
+	storage StorageLimits
 	// browserSites are the sites a browser session is placed at (WithBrowserSites), nil for every
 	// site.
 	browserSites []string

@@ -382,6 +382,11 @@ server:
   #   golden_images: [acme-web@verified]
   #   max_vcpu: 8
   #   max_memory: 16GiB
+  #   # WHAT WORKSPACES' CHECKOUTS MAY BE CHARGED (#516): every open workspace's
+  #   # together, and one owner's. A create or a fork past either is refused, as is
+  #   # one while a charge either sums cannot be told; absent is no bound.
+  #   max_storage: 2TiB
+  #   max_storage_per_owner: 256GiB
   #   network:
   #     egress:
   #       # HOW FAR A WORKSPACE REACHES (#1320): none (GitHub's endpoints and its

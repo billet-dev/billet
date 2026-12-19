@@ -434,6 +434,12 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			return fmt.Errorf("alloc: read the checkout size node %s creates: %w", node, err)
 		}
 
+		// ADMITTED AGAINST THE STORAGE LIMITS IN THE TRANSACTION THAT RECORDS IT (#516), so two
+		// creates cannot both take the last of it; a refusal records nothing.
+		if err := a.admitStorageTx(ctx, q, req.OwnerID, req.Owner, node, reserved); err != nil {
+			return err
+		}
+
 		wsID, err := newLeaseID()
 		if err != nil {
 			return err
@@ -1119,12 +1125,57 @@ func (a *Allocator) MarkComputeLaunching(ctx context.Context, id string, epoch i
 				return fmt.Errorf("alloc: record that a start of workspace %s was handed to a host: %w",
 					c.WorkspaceID, err)
 			}
+
+			if err := recheckReservationTx(ctx, q, c); err != nil {
+				return err
+			}
 		}
 
 		return nil
 	})
 
 	return next, err
+}
+
+// recheckReservationTx holds what is reserved for a creating workspace's checkout, not yet read, to
+// the node its start is handed to now (#516): the process placement read may have registered again
+// at another size before this one takes the start, and the checkout is created at whatever this
+// node says. A larger size raises the reservation; a node that says none makes it a size the ledger
+// cannot tell, never a figure that understates it. Nothing reserved is left so. It refuses nothing:
+// the workspace was admitted when it was placed, and a reservation that grows past a limit is
+// reported by the sums, never acted on.
+func recheckReservationTx(ctx context.Context, q state.WriteOps, c workspace.Compute) error {
+	ws, err := readWorkspaceTx(ctx, q, c.WorkspaceID)
+	if err != nil {
+		return err
+	}
+
+	if ws.State != workspace.StateCreating || ws.CurrentCompute != c.ID || ws.VolumeBytes > 0 ||
+		ws.ReservedVolumeBytes <= 0 {
+		return nil
+	}
+
+	nodeBytes, err := q.ReadNodeWorkspaceVolumeBytes(ctx, c.Node)
+	if err != nil {
+		return fmt.Errorf("alloc: read the checkout size node %s creates: %w", c.Node, err)
+	}
+
+	reserved := int64(0)
+	if nodeBytes > 0 {
+		reserved = max(ws.ReservedVolumeBytes, nodeBytes)
+	}
+
+	if reserved == ws.ReservedVolumeBytes {
+		return nil
+	}
+
+	if err := q.RecheckWorkspaceReservation(ctx, ledgerdb.RecheckWorkspaceReservationParams{
+		ID: ws.ID, ReservedVolumeBytes: reserved,
+	}); err != nil {
+		return fmt.Errorf("alloc: hold workspace %s's reservation to the node its start is handed to: %w", ws.ID, err)
+	}
+
+	return nil
 }
 
 // MarkComputeUnattempted records a start the node declined before asking its provider
