@@ -819,17 +819,22 @@ func (c *Client) Register(ctx context.Context, reg Registration) error {
 		// loop would register twice on every turn without polling (GuestContractUnsaid,
 		// GuestDisksUnsaid): a node that has not said reads could-not-tell. Recorded with the
 		// registration the retry's acceptance publishes, under the same lock.
+		//
+		// AND FINISHED WHATEVER A STOP SAYS (#1168), each request bounded by the client's own
+		// deadline: the answer is then the plane's verdict on what was asked, never a
+		// cancellation standing in for a refusal (which the caller drains) or for an acceptance.
+		retry := context.WithoutCancel(ctx)
 		if errors.Is(err, ErrRefused) && send.disks {
 			send.disks, send.disksRefused = false, true
-			err = c.registerWith(ctx, at, reg, send)
+			err = c.registerWith(retry, at, reg, send)
 		}
 		if errors.Is(err, ErrRefused) && send.contract {
 			send.contract, send.contractRefused = false, true
-			err = c.registerWith(ctx, at, reg, send)
+			err = c.registerWith(retry, at, reg, send)
 		}
 		if errors.Is(err, ErrRefused) && send.images {
 			send.images = false
-			err = c.registerWith(ctx, at, reg, send)
+			err = c.registerWith(retry, at, reg, send)
 		}
 		if err == nil {
 			return nil
@@ -1168,6 +1173,19 @@ func (c *Client) forgetRegistration(sentUnder int64) {
 
 	if c.generation == sentUnder {
 		c.wire.Store(0)
+	}
+}
+
+// pollNextController sends this process's requests to the controller after the one it has,
+// without registering (#1168): a process refused registration for good finds which
+// controller serves by polling it, whose answer (unregistered, or polls served) is that
+// controller's word. It changes nothing a registration published but where requests go.
+func (c *Client) pollNextController() {
+	c.regMu.Lock()
+	defer c.regMu.Unlock()
+
+	if len(c.targets) > 1 {
+		c.current.Store((c.current.Load() + 1) % int64(len(c.targets)))
 	}
 }
 
