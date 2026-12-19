@@ -191,7 +191,7 @@ func TestAConfigurationInstalledAfterTheStartChangesNothingTheNodePublishes(t *t
 			}
 
 			// THE PRODUCTION CONSTRUCTOR, then the recording transport.
-			client, err := app.NewNodeClient(cfgA, nil)
+			client, err := app.NewNodeClient(cfgA, nil, app.NodeCustody{})
 			if err != nil {
 				t.Fatal(err)
 			}

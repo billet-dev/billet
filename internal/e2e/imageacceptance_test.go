@@ -53,7 +53,7 @@ func TestTheControlPlanesImageAcceptanceReachesANode(t *testing.T) {
 
 	nc, err := app.NewNodeClient(&config.Config{Node: &config.NodeConfig{
 		Name: "e2e-host", ServerAddr: "http://" + c.wire.Addr,
-	}}, nil)
+	}}, nil, app.NodeCustody{})
 	if err != nil {
 		t.Fatalf("app.NewNodeClient: %v", err)
 	}

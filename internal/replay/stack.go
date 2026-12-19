@@ -64,7 +64,7 @@ func (n *nodeStarter) start(parent context.Context, h Host) func() {
 	t.Helper()
 	nc, err := app.NewNodeClient(&config.Config{Node: &config.NodeConfig{
 		Name: h.Name, ServerAddr: "http://" + n.addr,
-	}}, nil)
+	}}, nil, app.NodeCustody{})
 	if err != nil {
 		t.Fatalf("NewNodeClient(%s): %v", h.Name, err)
 	}

@@ -637,9 +637,9 @@ func TestTheNodeCommandAndTheRecordWriterUseOneConstructionEach(t *testing.T) {
 
 	// THE CLIENT IS BUILT WHERE THE NODE IS ASSEMBLED, through the shared
 	// constructor and with the identity the certificate gave, from which it
-	// makes each controller's TLS: one NewNodeClient(cfg, identity) in
-	// (*Node).open, and no nodeclient.New anywhere in node.go but the
-	// constructor itself.
+	// makes each controller's TLS, and the custody its ending record kept (#2332): one
+	// NewNodeClient(cfg, identity, n.custody) in (*Node).open, and no nodeclient.New
+	// anywhere in node.go but the constructor itself.
 	for name, fn := range app {
 		if n := calls(fn, "nodeclient", "New"); name != "NewNodeClient" && n != 0 {
 			t.Errorf("internal/app's %s calls nodeclient.New %d times beside NewNodeClient", name, n)
@@ -662,11 +662,13 @@ func TestTheNodeCommandAndTheRecordWriterUseOneConstructionEach(t *testing.T) {
 			return true
 		}
 
-		if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "NewNodeClient" && len(call.Args) == 2 {
+		if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "NewNodeClient" && len(call.Args) == 3 {
 			cfg, cfgOK := call.Args[0].(*ast.Ident)
 			conf, confOK := call.Args[1].(*ast.Ident)
+			custody, custodyOK := call.Args[2].(*ast.SelectorExpr)
 
-			if cfgOK && confOK && cfg.Name == "cfg" && conf.Name == "identity" {
+			if cfgOK && confOK && custodyOK && cfg.Name == "cfg" && conf.Name == "identity" &&
+				custody.Sel.Name == "custody" {
 				shared++
 			}
 		}
@@ -675,7 +677,7 @@ func TestTheNodeCommandAndTheRecordWriterUseOneConstructionEach(t *testing.T) {
 	})
 
 	if shared != 1 {
-		t.Errorf("(*Node).open builds its client with NewNodeClient(cfg, identity) %d times, want once", shared)
+		t.Errorf("(*Node).open builds its client with NewNodeClient(cfg, identity, n.custody) %d times, want once", shared)
 	}
 
 	// THE PATH REACHES THE LOOP, link by link: cmdNode hands Run the host

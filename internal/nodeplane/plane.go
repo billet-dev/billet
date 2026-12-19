@@ -10,6 +10,9 @@ package nodeplane
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -111,6 +114,12 @@ type Plane struct {
 	// said they will never poll again. adoptOwnershipLocked hands what one of them
 	// owned to the node's next process when that process's inventory holds it.
 	withdrawn map[string]map[string]bool
+	// custodyHashes is each registered process's custody hash, by its node and incarnation
+	// (VersionPredecessorCustody, #2332), never by incarnation alone, which is no secret and
+	// another node could register under: what a later process of its host proves a lease it was
+	// given is the host's own by. Copied onto each ownership record as it is written, so pruning a
+	// process no longer current that owns nothing loses no proof.
+	custodyHashes map[[2]string][sha256.Size]byte
 
 	log *slog.Logger
 	now func() time.Time
@@ -583,6 +592,10 @@ type leaseOwner struct {
 	// seq is when a launch's delivery made this record (Plane.ownerSeq), and zero
 	// for one an adoption or a claim made, which every destroy of its request ends.
 	seq uint64
+	// custodyHash is the custody hash the owning process registered with, zero when it
+	// registered none: what a later process of its host proves the lease is the host's
+	// own by (#2332).
+	custodyHash [sha256.Size]byte
 }
 
 // Option configures a Plane.
@@ -1331,7 +1344,7 @@ func (p *Plane) Register(
 	intent := p.beginRegistration(req.Node)
 	defer p.finishRegistration(req.Node, intent)
 
-	resp, err := p.register(ctx, req, intent, negotiated, nodeWire)
+	resp, err := p.register(ctx, req, intent, negotiated, nodeWire, "")
 	if err == nil {
 		p.registered(req.Node)
 	}
@@ -1750,7 +1763,7 @@ func negotiatedGuestDisks(raw config.GuestDisks, negotiated int) config.GuestDis
 // here, so this cannot be reached by a request that has not already been judged.
 func (p *Plane) register(
 	ctx context.Context, req nodeapi.RegisterRequest, intent registrationIntent,
-	negotiated int, nodeWire nodeapi.Range,
+	negotiated int, nodeWire nodeapi.Range, custodyHash string,
 ) (nodeapi.RegisterResponse, error) {
 	if req.InventoryKnown && p.registrar != nil {
 		if err := checkInventoryPlacement(ctx, req.Node, req.Instances, p.registrar); err != nil {
@@ -1978,6 +1991,18 @@ func (p *Plane) register(
 	// absent header, arriving through registration instead.
 	if req.Incarnation != "" {
 		n.incarnation = req.Incarnation
+
+		// ITS CUSTODY HASH, where it sent one a plane can read (#2332). An unreadable one is
+		// none: its leases are then the host's own to no later process, as before.
+		if h, ok := parseCustodyHash(custodyHash); ok {
+			if p.custodyHashes == nil {
+				p.custodyHashes = make(map[[2]string][sha256.Size]byte)
+			}
+
+			p.custodyHashes[[2]string{req.Node, req.Incarnation}] = h
+		}
+
+		p.pruneCustodyHashesLocked()
 	}
 	// THE NEGOTIATED VERSION IS KEPT IN BOTH PLACES, and they answer different
 	// questions. The ledger's copy is what `billet status` reads, since that runs
@@ -2740,10 +2765,15 @@ func (p *Plane) adoptOwnershipLocked(
 		owner, taken := p.owners[id]
 		switch {
 		case !taken:
-			p.owners[id] = leaseOwner{node: node, incarnation: incarnation}
+			p.owners[id] = leaseOwner{
+				node: node, incarnation: incarnation, custodyHash: p.custodyHashes[[2]string{node, incarnation}],
+			}
 		case inventoryKnown && owner.node == node && owner.incarnation != incarnation &&
 			p.withdrawn[node][owner.incarnation]:
-			p.owners[id] = leaseOwner{node: node, incarnation: incarnation, requestID: owner.requestID, seq: owner.seq}
+			p.owners[id] = leaseOwner{
+				node: node, incarnation: incarnation, requestID: owner.requestID, seq: owner.seq,
+				custodyHash: p.custodyHashes[[2]string{node, incarnation}],
+			}
 		}
 	}
 
@@ -2809,8 +2839,31 @@ type CustodyClaim struct {
 // is not current stays with it, and another host's lease stays that host's. Each is
 // not granted, and asked again.
 //
+// A LEASE A CRASHED PREDECESSOR WAS GIVEN IS THE ONE EXCEPTION (#2332): where the claimant
+// presents a custody secret (proofs, each a secret's SHA-256) matching the custody hash the
+// lease's owner registered with, and that owner is not the node's current process, the claimant
+// has proved its host holds that process's own custody file, so the lease is this host's own and
+// moves to it. Knowing the secret is the proof, never naming an incarnation, which logs and the
+// ledger show; the node's current process is never a predecessor, since its lease is its own.
+//
 // It answers what the claimant now holds, and which of those this call recorded.
 func (p *Plane) ClaimCustody(node, incarnation string, claims []CustodyClaim) ([]string, []string) {
+	return p.claimCustody(node, incarnation, claims, nil, false)
+}
+
+// ClaimCustodyProved is a superseded recovery's claim (ClaimCustodyRequest.ProvedOnly, #2332): it
+// moves a lease only on a proof, as ClaimCustody does a crashed predecessor's, and answers what the
+// claimant already holds; nothing else moves, since a recovery names every instance its host runs,
+// among which a lease with no owner, or the current process's own adoption, is no proof's.
+func (p *Plane) ClaimCustodyProved(
+	node, incarnation string, claims []CustodyClaim, proofs [][sha256.Size]byte,
+) ([]string, []string) {
+	return p.claimCustody(node, incarnation, claims, proofs, true)
+}
+
+func (p *Plane) claimCustody(
+	node, incarnation string, claims []CustodyClaim, proofs [][sha256.Size]byte, provedOnly bool,
+) ([]string, []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -2828,7 +2881,9 @@ func (p *Plane) ClaimCustody(node, incarnation string, claims []CustodyClaim) ([
 		owner, taken := p.owners[id]
 
 		switch {
-		case !taken:
+		// A PROVED CLAIM RECORDS NO LEASE WITH NO OWNER: no proof covers one, and a recovery
+		// names every instance its host runs.
+		case !taken && !provedOnly:
 		case owner.node != node:
 			continue
 		case owner.incarnation == incarnation:
@@ -2842,13 +2897,20 @@ func (p *Plane) ClaimCustody(node, incarnation string, claims []CustodyClaim) ([
 			held = append(held, id)
 
 			continue
+		case taken && (current == nil || current.incarnation != owner.incarnation) &&
+			provesCustody(proofs, owner.custodyHash):
+		case provedOnly:
+			continue
 		case owner.requestID != 0:
 			continue
 		case current == nil || current.incarnation != owner.incarnation:
 			continue
 		}
 
-		p.owners[id] = leaseOwner{node: node, incarnation: incarnation, requestID: claim.RequestID, seq: owner.seq}
+		p.owners[id] = leaseOwner{
+			node: node, incarnation: incarnation, requestID: claim.RequestID, seq: owner.seq,
+			custodyHash: p.custodyHashes[[2]string{node, incarnation}],
+		}
 		held = append(held, id)
 		added = append(added, id)
 	}
@@ -3470,6 +3532,7 @@ func (p *Plane) takeLocked(n *node, incarnation string, holding []string) (nodea
 				node:        n.name,
 				incarnation: incarnation,
 				requestID:   pend.cmd.RequestIDOf(),
+				custodyHash: p.custodyHashes[[2]string{n.name, incarnation}],
 			}
 		}
 
@@ -3776,6 +3839,60 @@ func (p *Plane) pruneWithdrawnLocked() {
 		}
 		if len(gone) == 0 {
 			delete(p.withdrawn, node)
+		}
+	}
+}
+
+// parseCustodyHash reads a registration's HeaderCustodyHash: 64 hex digits, or nothing.
+func parseCustodyHash(s string) ([sha256.Size]byte, bool) {
+	var h [sha256.Size]byte
+
+	if len(s) != hex.EncodedLen(sha256.Size) {
+		return h, false
+	}
+
+	if _, err := hex.Decode(h[:], []byte(s)); err != nil {
+		return h, false
+	}
+
+	return h, h != [sha256.Size]byte{}
+}
+
+// provesCustody reports whether a proof matches a recorded custody hash, compared in constant
+// time; a zero hash, a process that registered none, is matched by nothing.
+func provesCustody(proofs [][sha256.Size]byte, recorded [sha256.Size]byte) bool {
+	if recorded == ([sha256.Size]byte{}) {
+		return false
+	}
+
+	matched := 0
+
+	for _, proof := range proofs {
+		matched |= subtle.ConstantTimeCompare(proof[:], recorded[:])
+	}
+
+	return matched == 1
+}
+
+// pruneCustodyHashesLocked forgets the custody hash of a process that is no node's current one
+// and owns nothing: every ownership record holds its own copy. Caller holds p.mu.
+func (p *Plane) pruneCustodyHashesLocked() {
+	if len(p.custodyHashes) == 0 {
+		return
+	}
+
+	keep := make(map[[2]string]bool, len(p.nodes)+len(p.owners))
+	for _, n := range p.nodes {
+		keep[[2]string{n.name, n.incarnation}] = true
+	}
+
+	for _, owner := range p.owners {
+		keep[[2]string{owner.node, owner.incarnation}] = true
+	}
+
+	for key := range p.custodyHashes {
+		if !keep[key] {
+			delete(p.custodyHashes, key)
 		}
 	}
 }

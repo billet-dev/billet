@@ -89,11 +89,30 @@ func (t *Tunnel) Probe(ctx context.Context) ([]ProbeResult, error) {
 
 	// A PROBE ITS CALLER GAVE UP ON IS NO OBSERVATION: what ran out were the caller's, not
 	// the targets', and its timeouts would replace an answer that was.
-	if err := ctx.Err(); err != nil {
+	if err := ended(ctx, time.Now()); err != nil {
 		return nil, err
 	}
 
 	return out, nil
+}
+
+// ended is ctx's end: its error, or, once its deadline has passed, DeadlineExceeded (#2310). A
+// deadline's context is told it ended on a goroutine of its own, while Go 1.26's dialer fails
+// with an i/o timeout without waiting for it: net.partialDeadline answers errTimeout to a dial
+// begun past the deadline, and netFD.connect puts the deadline on the socket, which the poller
+// can trip first (read in its source, 2026-12-19, after the failure in #2310). So a context
+// whose deadline has passed may not yet say so; the time says it either way. A deadline from a
+// wall time is compared by the wall clock, which a step can move; every caller's is a timeout.
+func ended(ctx context.Context, now time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	if deadline, ok := ctx.Deadline(); ok && !now.Before(deadline) {
+		return context.DeadlineExceeded
+	}
+
+	return nil
 }
 
 // probeOne is one target's outcome: "" for a NULL call answered with success.
@@ -130,9 +149,10 @@ func (t *Tunnel) probeOne(ctx context.Context, target netip.Addr, conf *tls.Conf
 	return ""
 }
 
-// timedOut is ProbeTimeout once the probe's bound has passed, and reason otherwise.
+// timedOut is ProbeTimeout once the probe's bound has passed, by its context or by its
+// deadline's time (ended), and reason otherwise.
 func timedOut(ctx context.Context, reason string) string {
-	if ctx.Err() != nil {
+	if ended(ctx, time.Now()) != nil {
 		return ProbeTimeout
 	}
 

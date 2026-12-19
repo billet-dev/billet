@@ -915,7 +915,7 @@ func TestEveryNodeWireClientSendsTheConfiguredName(t *testing.T) {
 	}
 
 	nc, err := app.NewNodeClient(&config.Config{Node: &config.NodeConfig{Name: "n", ServerAddr: base}},
-		identityOnDisk(t, bundle))
+		identityOnDisk(t, bundle), app.NodeCustody{})
 	if err != nil {
 		t.Fatalf("NewNodeClient: %v", err)
 	}
