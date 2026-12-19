@@ -661,16 +661,25 @@ jobs:
       # (runs 46859366763 and 46893185056; #1241). A service container takes no
       # command line, so the setting is written and the container restarted, and
       # the step proves the server came back with it.
+      #
+      # AND NO AUTOVACUUM TRUNCATION (#853). The suites drop and recreate whole schemas,
+      # so autovacuum truncates the catalogs' empty tails, under an ACCESS EXCLUSIVE lock
+      # a writer's statement waits on past its 50 ms lock_timeout (55P03): seen on
+      # pg_constraint on release/v0.85, 2026-12-18 (run 50396443289). vacuum_truncate=off
+      # (PostgreSQL 18) turns off only that truncation; vacuum still reclaims space.
       - name: Give PostgreSQL room for the suites' parallel migrations
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
           psql "$BILLET_TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET max_locks_per_transaction = 1024'
+          psql "$BILLET_TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET vacuum_truncate = off'
           docker restart "$PG_CONTAINER" >/dev/null
           for _ in $(seq 60); do pg_isready -q -h 127.0.0.1 -U billet && break; sleep 1; done
           got=$(psql "$BILLET_TEST_POSTGRES_DSN" -tAc 'SHOW max_locks_per_transaction')
           [ "$got" = 1024 ] || { echo "max_locks_per_transaction is $got after the restart, want 1024" >&2; exit 1; }
+          got=$(psql "$BILLET_TEST_POSTGRES_DSN" -tAc 'SHOW vacuum_truncate')
+          [ "$got" = off ] || { echo "vacuum_truncate is $got after the restart, want off" >&2; exit 1; }
       - name: Test the ledger backend against PostgreSQL
         run: CGO_ENABLED=1 go test -race -count=1 -timeout 35m -vet=off ./internal/state/
       - name: Test the capacity suite against PostgreSQL
@@ -792,10 +801,13 @@ jobs:
         run: |
           set -euo pipefail
           psql "$BILLET_TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET max_locks_per_transaction = 1024'
+          psql "$BILLET_TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET vacuum_truncate = off'
           docker restart "$PG_CONTAINER" >/dev/null
           for _ in $(seq 60); do pg_isready -q -h 127.0.0.1 -U billet && break; sleep 1; done
           got=$(psql "$BILLET_TEST_POSTGRES_DSN" -tAc 'SHOW max_locks_per_transaction')
           [ "$got" = 1024 ] || { echo "max_locks_per_transaction is $got after the restart, want 1024" >&2; exit 1; }
+          got=$(psql "$BILLET_TEST_POSTGRES_DSN" -tAc 'SHOW vacuum_truncate')
+          [ "$got" = off ] || { echo "vacuum_truncate is $got after the restart, want off" >&2; exit 1; }
       - name: Test the command suite against PostgreSQL
         run: |
           set -o pipefail
@@ -899,10 +911,13 @@ jobs:
       # 55P03 lock timeout inspecting the ledger's schema, and nothing said what held
       # the lock. The writer's lock_timeout is 50 ms, so a wait is logged from 20 ms
       # (deadlock_timeout), with each DDL statement and its pid beside it; the server's
-      # log is printed only when a shard fails.
+      # log is printed only when a shard fails. What it found: autovacuum truncating
+      # pg_constraint (run 50396443289), which vacuum_truncate=off turns off, as at
+      # test-postgres's step "Give PostgreSQL room".
       - name: Log the server's lock waits and DDL (#853)
         run: |
-          for setting in "log_lock_waits = on" "deadlock_timeout = '20ms'" "log_statement = 'ddl'"; do
+          for setting in "log_lock_waits = on" "deadlock_timeout = '20ms'" "log_statement = 'ddl'" \
+            "vacuum_truncate = off"; do
             docker exec "${{ job.services.postgres.id }}" psql -U billet -d billet -v ON_ERROR_STOP=1 \
               -qc "ALTER SYSTEM SET $setting"
           done
@@ -1742,7 +1757,7 @@ jobs:
           go test -c -o "$RUNNER_TEMP/billet-command.test" ./internal/ops/host
           go test -c -o "$RUNNER_TEMP/regularfile.test" ./internal/regularfile
           go test -c -o "$RUNNER_TEMP/retirement.test" ./internal/retirement
-          retirement_postgres=$(docker run -d --rm -p 127.0.0.1::5432 -e POSTGRES_USER=billet -e POSTGRES_PASSWORD=billet -e POSTGRES_DB=billet postgres:18-alpine)
+          retirement_postgres=$(docker run -d --rm -p 127.0.0.1::5432 -e POSTGRES_USER=billet -e POSTGRES_PASSWORD=billet -e POSTGRES_DB=billet postgres:18-alpine -c vacuum_truncate=off)
           trap 'docker stop "$retirement_postgres" >/dev/null' EXIT
           retirement_postgres_ready=false
           for attempt in {1..60}; do
