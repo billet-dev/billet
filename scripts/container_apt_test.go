@@ -1,6 +1,7 @@
 package scripts_test
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,9 +9,9 @@ import (
 	"testing"
 )
 
-// ubuntuSources is ubuntu:24.04's own deb822 sources, as the package containers start
-// with them, and a ports source as arm64's image has.
-const ubuntuSources = `Types: deb
+// amd64Sources is ubuntu:24.04's own deb822 sources on amd64, as the package containers
+// start with them.
+const amd64Sources = `Types: deb
 URIs: http://archive.ubuntu.com/ubuntu/
 Suites: noble noble-updates noble-backports
 Components: main universe restricted multiverse
@@ -21,164 +22,282 @@ URIs: http://security.ubuntu.com/ubuntu/
 Suites: noble-security
 Components: main universe restricted multiverse
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+`
 
-Types: deb
+// portsSources is the same image's sources on arm64, which name only the ports archive.
+const portsSources = `Types: deb
 URIs: http://ports.ubuntu.com/ubuntu-ports/
-Suites: noble
-Components: main
+Suites: noble noble-updates noble-backports noble-security
+Components: main universe restricted multiverse
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 `
 
-// fakeAptGet answers as the scenario file says for the source the sources file names:
-// "<source> update ok|noindex|fail..." and "<source> install ok|fail...", one per line,
-// a source being archive or kernel.org, the Nth answer for the Nth such call and the
-// last for any after; every call is recorded with the bound it ran under and the URIs
-// it was asked under.
+// fakeAptGet answers as the scenario file says for the source the sources file names
+// (archive, kernel.org or ports) and the step it was asked (update, download for
+// --download-only, install for --no-download): "<source> <step> <answer>...", one line
+// each, the Nth answer for the Nth such call and the last for any after. An update
+// answers ok (an index lands), noindex (exit 0, none lands), fail (exit 100, none
+// lands) or failindex (exit 100, an index lands); a download or an install ok or fail.
+// Every call is recorded with the bound it ran under, each of its arguments, and the
+// URIs it was asked under; an answer the scenario lacks is a failure.
 const fakeAptGet = `#!/bin/sh
 set -eu
-verb=
+step=
 for arg in "$@"; do
-    case "$arg" in update | install) verb=$arg ;; esac
+    case "$arg" in
+        update) step=update ;;
+        --download-only) step=download ;;
+        --no-download) step=install ;;
+    esac
 done
 case "$(cat "$SOURCES")" in
     *mirrors.edge.kernel.org*) source=kernel.org ;;
+    *ports.ubuntu.com*) source=ports ;;
     *) source=archive ;;
 esac
-n=$(grep -c "^$source $verb " "$CALLS" 2>/dev/null) || true
-printf '%s %s %s bound=[%s] | %s\n' "$source" "$verb" "$*" "$BOUND" \
-    "$(grep '^URIs:' "$SOURCES" | tr '\n' ' ')" >>"$CALLS"
-answer=$(awk -v s="$source" -v v="$verb" -v i="$(( ${n:-0} + 1 ))" \
+n=$(grep -c "^$source $step " "$CALLS" 2>/dev/null) || true
+printf '%s %s bound=[%s] args=[|%s] uris=[%s]\n' "$source" "$step" "$BOUND" \
+    "$(printf '%s|' "$@")" "$(grep '^URIs:' "$SOURCES" | tr '\n' ' ')" >>"$CALLS"
+answer=$(awk -v s="$source" -v v="$step" -v i="$(( ${n:-0} + 1 ))" \
     '$1 == s && $2 == v { k = 2 + i; if (k > NF) k = NF; print $k }' "$SCENARIO")
-case "$verb:$answer" in
+case "$step:$answer" in
     update:ok) : >"$LISTS/${source}_InRelease" ;;
-    update:noindex | install:ok) ;;
+    update:failindex) : >"$LISTS/${source}_InRelease"; exit 100 ;;
+    update:noindex | download:ok | install:ok) ;;
     *) exit 100 ;;
 esac
 `
 
-// fakeTimeout hands "-v -k 10 N" to what it runs as BOUND and runs it, as timeout does
-// within its bound.
+// fakeTimeout runs only the fake apt-get, handing "-v -k 10 N" to it as BOUND, as
+// timeout does within its bound; anything else it is asked to run is refused.
 const fakeTimeout = `#!/bin/sh
+if [ "$5" != "$APT_FAKE" ]; then
+    echo "fake timeout asked to run $5" >&2
+    exit 99
+fi
 BOUND="$1 $2 $3 $4"
 export BOUND
 shift 4
 exec "$@"
 `
 
-type aptRun struct {
-	calls   []string
-	sources string
-	out     string
-	err     error
+// aptFixture is a container's apt as container-apt.sh sees it, in a directory of the
+// test's own, with fakes named by absolute path and an environment built from nothing,
+// so nothing reaches a real apt-get or a real apt directory.
+type aptFixture struct {
+	t                                    *testing.T
+	dir, sources, original, lists, calls string
+	scenario, aptGet, timeout, ca        string
 }
 
-// runContainerApt runs container-apt.sh install with a scenario, against fakes named by
-// absolute path, so nothing falls through to a real apt-get.
-func runContainerApt(t *testing.T, scenario string, ca bool, pre func(lists string)) aptRun {
+func newAptFixture(t *testing.T, sources string, ca bool) *aptFixture {
 	t.Helper()
 
 	dir := t.TempDir()
-	sources, lists := filepath.Join(dir, "ubuntu.sources"), filepath.Join(dir, "lists")
-	calls, scenarioFile := filepath.Join(dir, "calls"), filepath.Join(dir, "scenario")
+	f := &aptFixture{
+		t: t, dir: dir,
+		sources: filepath.Join(dir, "ubuntu.sources"), original: filepath.Join(dir, "image.sources"),
+		lists: filepath.Join(dir, "lists"), calls: filepath.Join(dir, "calls"),
+		scenario: filepath.Join(dir, "scenario"), aptGet: filepath.Join(dir, "apt-get"),
+		timeout: filepath.Join(dir, "timeout"), ca: filepath.Join(dir, "ca.crt"),
+	}
 
-	if err := os.Mkdir(lists, 0o700); err != nil {
+	if err := os.Mkdir(f.lists, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	for path, body := range map[string]string{sources: ubuntuSources, scenarioFile: scenario,
-		filepath.Join(lists, "lock"): ""} {
+	for path, body := range map[string]string{f.sources: sources, filepath.Join(f.lists, "lock"): "held"} {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	if pre != nil {
-		pre(lists)
-	}
-
-	aptGet, timeout := filepath.Join(dir, "apt-get"), filepath.Join(dir, "timeout")
-	writeExecutable(t, aptGet, fakeAptGet)
-	writeExecutable(t, timeout, fakeTimeout)
-
-	caPath := filepath.Join(dir, "ca.crt")
 	if ca {
-		if err := os.WriteFile(caPath, []byte("ca"), 0o600); err != nil {
+		if err := os.WriteFile(f.ca, []byte("ca"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	cmd := exec.CommandContext(t.Context(), "sh", "container-apt.sh", "install", "systemd", "dbus")
-	cmd.Env = append(os.Environ(), "BILLET_APT_SOURCES="+sources, "BILLET_APT_LISTS="+lists,
-		"BILLET_APT_GET="+aptGet, "BILLET_APT_TIMEOUT="+timeout, "BILLET_APT_CA="+caPath, "BILLET_APT_ORIGINAL="+filepath.Join(dir, "image.sources"),
-		"SOURCES="+sources, "LISTS="+lists, "CALLS="+calls, "SCENARIO="+scenarioFile)
+	writeExecutable(t, f.aptGet, fakeAptGet)
+	writeExecutable(t, f.timeout, fakeTimeout)
+
+	return f
+}
+
+type aptRun struct {
+	calls []string
+	out   string
+	code  int
+}
+
+// run runs container-apt.sh with args under a scenario, its call record emptied first.
+func (f *aptFixture) run(scenario string, args ...string) aptRun {
+	f.t.Helper()
+
+	if err := os.WriteFile(f.scenario, []byte(scenario), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+
+	if err := os.RemoveAll(f.calls); err != nil {
+		f.t.Fatal(err)
+	}
+
+	cmd := exec.CommandContext(f.t.Context(), "/bin/sh", append([]string{"container-apt.sh"}, args...)...)
+	cmd.Env = []string{
+		"PATH=/usr/bin:/bin", "LC_ALL=C",
+		"BILLET_APT_SOURCES=" + f.sources, "BILLET_APT_LISTS=" + f.lists,
+		"BILLET_APT_ORIGINAL=" + f.original, "BILLET_APT_CA=" + f.ca,
+		"BILLET_APT_GET=" + f.aptGet, "BILLET_APT_TIMEOUT=" + f.timeout,
+		"APT_FAKE=" + f.aptGet, "SOURCES=" + f.sources, "LISTS=" + f.lists,
+		"CALLS=" + f.calls, "SCENARIO=" + f.scenario,
+	}
 
 	out, err := cmd.CombinedOutput()
 
-	var run aptRun
+	r := aptRun{out: string(out)}
 
-	run.out, run.err = string(out), err
+	var exit *exec.ExitError
 
-	if body, rerr := os.ReadFile(calls); rerr == nil {
-		run.calls = strings.Split(strings.TrimSpace(string(body)), "\n")
+	switch {
+	case err == nil:
+	case errors.As(err, &exit):
+		r.code = exit.ExitCode()
+	default:
+		f.t.Fatalf("container-apt did not run: %v", err)
 	}
 
-	if body, rerr := os.ReadFile(sources); rerr == nil {
-		run.sources = string(body)
+	body, err := os.ReadFile(f.calls)
+
+	switch {
+	case err == nil:
+		r.calls = strings.Split(strings.TrimSpace(string(body)), "\n")
+	case !errors.Is(err, os.ErrNotExist):
+		f.t.Fatal(err)
 	}
 
-	return run
+	return r
 }
 
-// sourceOf is the source and verb of each recorded call.
-func sourceOf(calls []string) []string {
-	out := make([]string, 0, len(calls))
+func (f *aptFixture) read(path string) string {
+	f.t.Helper()
 
-	for _, c := range calls {
-		f := strings.Fields(c)
-		if len(f) >= 2 {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+
+	return string(body)
+}
+
+// steps is each call's source and step, in order.
+func (r aptRun) steps() string {
+	out := make([]string, 0, len(r.calls))
+
+	for _, c := range r.calls {
+		if f := strings.Fields(c); len(f) >= 2 {
 			out = append(out, f[0]+" "+f[1])
 		}
 	}
 
-	return out
+	return strings.Join(out, ", ")
 }
 
-// THE ARCHIVE ALONE SERVES AN INSTALL IT CAN (#2335): one update and one install, both
-// from archive.ubuntu.com over HTTPS, with no mirror named in any call, the security
-// pocket from security.ubuntu.com and the ports source from its HTTPS archive.
+// installs runs systemd and dbus's install through container-apt.sh.
+func (f *aptFixture) installs(scenario string) aptRun {
+	return f.run(scenario, "install", "systemd", "dbus")
+}
+
+// THE ARCHIVE ALONE SERVES AN INSTALL IT CAN (#2335): its update, a download and one
+// install from what was downloaded, each under the 120 s bound, from archive.ubuntu.com
+// and security.ubuntu.com over HTTPS, with no mirror named in any call, apt's lock
+// kept.
 func TestTheArchiveAloneServesAnInstallItCan(t *testing.T) {
 	t.Parallel()
 
-	run := runContainerApt(t, "archive update ok\narchive install ok\n", false, nil)
-	if run.err != nil {
-		t.Fatalf("container-apt: %v\n%s", run.err, run.out)
+	f := newAptFixture(t, amd64Sources, false)
+
+	r := f.installs("archive update ok\narchive download ok\narchive install ok\n")
+	if r.code != 0 {
+		t.Fatalf("container-apt exited %d:\n%s", r.code, r.out)
 	}
 
-	if got := strings.Join(sourceOf(run.calls), ", "); got != "archive update, archive install" {
-		t.Fatalf("the calls were %s, want the archive's update then install", got)
+	if got := r.steps(); got != "archive update, archive download, archive install" {
+		t.Fatalf("the calls were %s, want the archive's update, download and install", got)
 	}
 
-	for _, c := range run.calls {
+	for _, c := range r.calls {
+		if !strings.Contains(c, " bound=[-v -k 10 120] ") {
+			t.Errorf("a call ran outside its 120 s bound: %s", c)
+		}
+
 		if strings.Contains(c, "kernel.org") || strings.Contains(c, "http://") {
 			t.Errorf("a call named a mirror or plain http: %s", c)
 		}
 	}
 
-	for _, want := range []string{"URIs: https://archive.ubuntu.com/ubuntu/\n", "URIs: https://security.ubuntu.com/ubuntu/\n",
-		"URIs: https://ports.ubuntu.com/ubuntu-ports/\n"} {
-		if !strings.Contains(run.sources, want) {
-			t.Errorf("the sources left hold no %q:\n%s", want, run.sources)
+	if !strings.Contains(r.calls[1], "|install|--download-only|-y|systemd|dbus|]") ||
+		!strings.Contains(r.calls[2], "|install|--no-download|-y|systemd|dbus|]") {
+		t.Errorf("the download and install asked\n%s\n%s\nwant each package its own argument", r.calls[1], r.calls[2])
+	}
+
+	sources := f.read(f.sources)
+	for _, want := range []string{"URIs: https://archive.ubuntu.com/ubuntu/\n", "URIs: https://security.ubuntu.com/ubuntu/\n"} {
+		if !strings.Contains(sources, want) {
+			t.Errorf("the sources left hold no %q:\n%s", want, sources)
 		}
 	}
 
-	if !strings.Contains(run.calls[1], "install -y systemd dbus") {
-		t.Errorf("the install asked %s, want the packages named", run.calls[1])
+	if got := f.read(filepath.Join(f.lists, "lock")); got != "held" {
+		t.Errorf("apt's lock was %q after the run, want it kept", got)
 	}
+}
 
-	for _, c := range run.calls {
-		if !strings.Contains(c, " bound=[-v -k 10 150] ") {
-			t.Errorf("a call ran outside its 150 s bound: %s", c)
-		}
+// THE MIRROR ALONE IS ASKED ONLY WHEN THE ARCHIVE DOES NOT SERVE: an update that fails,
+// one that lands no index (apt's exit 0 for an index it could not fetch), one that
+// fails having landed one, or a download that fails each moves to the kernel.org mirror
+// alone, for both the archive and the security pocket, the archive's own install never
+// asked.
+func TestTheMirrorAloneIsAskedOnlyWhenTheArchiveDoesNotServe(t *testing.T) {
+	t.Parallel()
+
+	const mirror = "kernel.org update, kernel.org download, kernel.org install"
+
+	for name, c := range map[string]struct{ archive, want string }{
+		"an update that fails":         {"archive update fail\n", "archive update, " + mirror},
+		"an update with no index":      {"archive update noindex\n", "archive update, " + mirror},
+		"an update that fails indexed": {"archive update failindex\n", "archive update, " + mirror},
+		"a download that fails": {"archive update ok\narchive download fail\n",
+			"archive update, archive download, " + mirror},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newAptFixture(t, amd64Sources, false)
+
+			r := f.installs(c.archive + "kernel.org update ok\nkernel.org download ok\nkernel.org install ok\n")
+			if r.code != 0 {
+				t.Fatalf("container-apt exited %d:\n%s", r.code, r.out)
+			}
+
+			if got := r.steps(); got != c.want {
+				t.Fatalf("the calls were %s, want %s", got, c.want)
+			}
+
+			for _, call := range r.calls {
+				if strings.HasPrefix(call, "kernel.org") && (strings.Contains(call, "archive.ubuntu.com") ||
+					strings.Contains(call, "security.ubuntu.com")) {
+					t.Errorf("the mirror was asked beside the archive: %s", call)
+				}
+			}
+
+			if sources := f.read(f.sources); strings.Count(sources, "URIs: https://mirrors.edge.kernel.org/ubuntu/\n") != 2 {
+				t.Errorf("the sources left are\n%s\nwant the mirror for both pockets", sources)
+			}
+
+			if !strings.Contains(r.out, "installed from kernel.org") {
+				t.Errorf("the output does not say which source served:\n%s", r.out)
+			}
+		})
 	}
 }
 
@@ -187,138 +306,216 @@ func TestTheArchiveAloneServesAnInstallItCan(t *testing.T) {
 func TestASecondPassAsksEachSourceAgain(t *testing.T) {
 	t.Parallel()
 
-	run := runContainerApt(t, "archive update fail ok\narchive install ok\nkernel.org update fail\n", false, nil)
-	if run.err != nil {
-		t.Fatalf("container-apt: %v\n%s", run.err, run.out)
+	f := newAptFixture(t, amd64Sources, false)
+
+	r := f.installs("archive update fail ok\narchive download ok\narchive install ok\nkernel.org update fail\n")
+	if r.code != 0 {
+		t.Fatalf("container-apt exited %d:\n%s", r.code, r.out)
 	}
 
-	if got := strings.Join(sourceOf(run.calls), ", "); got != "archive update, kernel.org update, archive update, archive install" {
-		t.Fatalf("the calls were %s, want the archive, the mirror, then the archive again", got)
+	want := "archive update, kernel.org update, archive update, archive download, archive install"
+	if got := r.steps(); got != want {
+		t.Fatalf("the calls were %s, want %s", got, want)
 	}
 
-	if !strings.Contains(run.out, "installed from archive") {
-		t.Errorf("the output does not say which source served:\n%s", run.out)
+	if !strings.Contains(r.out, "installed from archive") {
+		t.Errorf("the output does not say which source served:\n%s", r.out)
 	}
 }
 
-// THE MIRROR ALONE IS ASKED ONLY WHEN THE ARCHIVE DOES NOT SERVE: an update that fails,
-// one that lands no index (apt's exit 0 for an index it could not fetch), or an install
-// that fails each moves to the kernel.org mirror alone, for both the archive and the
-// security pocket, the ports source unchanged.
-func TestTheMirrorAloneIsAskedOnlyWhenTheArchiveDoesNotServe(t *testing.T) {
+// AN INSTALL THAT FAILS IS THE SCRIPT'S FAILURE, never another attempt's: a package
+// whose maintainer script fails once and passes when run again would otherwise be
+// called installed.
+func TestAnInstallThatFailsIsNotRetried(t *testing.T) {
 	t.Parallel()
 
-	for name, archive := range map[string]string{
-		"an update that fails":    "archive update fail\n",
-		"an update with no index": "archive update noindex\n",
-		"an install that fails":   "archive update ok\narchive install fail\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+	f := newAptFixture(t, amd64Sources, false)
 
-			run := runContainerApt(t, archive+"kernel.org update ok\nkernel.org install ok\n", false, nil)
-			if run.err != nil {
-				t.Fatalf("container-apt: %v\n%s", run.err, run.out)
-			}
+	r := f.installs("archive update ok\narchive download ok\narchive install fail ok\nkernel.org update ok\n" +
+		"kernel.org download ok\nkernel.org install ok\n")
+	if r.code != 1 || !strings.Contains(r.out, "the install of systemd dbus failed") {
+		t.Fatalf("a failed install: exit %d\n%s", r.code, r.out)
+	}
 
-			calls := sourceOf(run.calls)
-			if len(calls) < 2 || calls[len(calls)-2] != "kernel.org update" || calls[len(calls)-1] != "kernel.org install" {
-				t.Fatalf("the calls were %v, want the mirror's update then install last", calls)
-			}
-
-			for _, c := range run.calls {
-				if strings.HasPrefix(c, "kernel.org") && (strings.Contains(c, "archive.ubuntu.com") ||
-					strings.Contains(c, "security.ubuntu.com")) {
-					t.Errorf("the mirror was asked beside the archive: %s", c)
-				}
-			}
-
-			if strings.Count(run.sources, "URIs: https://mirrors.edge.kernel.org/ubuntu/\n") != 2 ||
-				!strings.Contains(run.sources, "URIs: https://ports.ubuntu.com/ubuntu-ports/\n") {
-				t.Errorf("the sources left are\n%s\nwant the mirror for both pockets and the ports archive", run.sources)
-			}
-
-			if !strings.Contains(run.out, "installed from kernel.org") {
-				t.Errorf("the output does not say which source served:\n%s", run.out)
-			}
-		})
+	if got := r.steps(); got != "archive update, archive download, archive install" {
+		t.Errorf("the calls were %s, want nothing after the failed install", got)
 	}
 }
 
-// NO SOURCE THAT SERVES IS A FAILURE THAT SAYS SO, and an index an earlier attempt left
-// is never the next attempt's: the archive's index, its install failing, does not stand
-// for a mirror whose update landed none.
+// NO SOURCE THAT SERVES IS A FAILURE THAT SAYS SO, after two passes, and an index an
+// earlier attempt left is never the next attempt's: the archive's index, its download
+// failing, does not stand for a mirror whose update landed none.
 func TestNoSourceThatServesIsAFailure(t *testing.T) {
 	t.Parallel()
 
-	run := runContainerApt(t, "archive update ok\narchive install fail\nkernel.org update noindex\n", false, nil)
+	f := newAptFixture(t, amd64Sources, false)
 
-	var exit *exec.ExitError
-	if !asExitError(run.err, &exit) || exit.ExitCode() != 1 || !strings.Contains(run.out, "no source served the install") {
-		t.Fatalf("no source serving: %v\n%s", run.err, run.out)
+	r := f.installs("archive update ok\narchive download fail\nkernel.org update noindex\n")
+	if r.code != 1 || !strings.Contains(r.out, "no source served the download") {
+		t.Fatalf("no source serving: exit %d\n%s", r.code, r.out)
 	}
 
-	want := "archive update, archive install, kernel.org update, archive update, archive install, kernel.org update"
-	if got := strings.Join(sourceOf(run.calls), ", "); got != want {
-		t.Errorf("the calls were %s, want two passes and the mirror's install never asked over the archive's index", got)
+	want := "archive update, archive download, kernel.org update, archive update, archive download, kernel.org update"
+	if got := r.steps(); got != want {
+		t.Errorf("the calls were %s, want %s", got, want)
 	}
 }
 
 // AN INDEX LEFT BEFORE THE FIRST ATTEMPT IS NOT ITS: an update that lands none falls to
-// the next source whatever the lists directory held, its lock kept.
+// the next source whatever the lists directory held, apt's lock kept.
 func TestAnIndexLeftBeforeTheFirstAttemptIsNotIts(t *testing.T) {
 	t.Parallel()
 
-	run := runContainerApt(t, "archive update noindex\nkernel.org update ok\nkernel.org install ok\n", false,
-		func(lists string) {
-			if err := os.WriteFile(filepath.Join(lists, "stale_InRelease"), nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-		})
-	if run.err != nil {
-		t.Fatalf("container-apt: %v\n%s", run.err, run.out)
+	f := newAptFixture(t, amd64Sources, false)
+	if err := os.WriteFile(filepath.Join(f.lists, "stale_InRelease"), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	if got := sourceOf(run.calls); len(got) != 3 || got[1] != "kernel.org update" {
-		t.Errorf("the calls were %v, want the archive's update, then the mirror", got)
+	r := f.installs("archive update noindex\nkernel.org update ok\nkernel.org download ok\nkernel.org install ok\n")
+	if r.code != 0 {
+		t.Fatalf("container-apt exited %d:\n%s", r.code, r.out)
+	}
+
+	want := "archive update, kernel.org update, kernel.org download, kernel.org install"
+	if got := r.steps(); got != want {
+		t.Errorf("the calls were %s, want %s", got, want)
+	}
+
+	if got := f.read(filepath.Join(f.lists, "lock")); got != "held" {
+		t.Errorf("apt's lock was %q after the run, want it kept", got)
 	}
 }
 
-// THE HOST'S CA IS NAMED TO APT WHERE THE CONTAINER WAS GIVEN IT, and never where not.
+// THE HOST'S CA IS NAMED TO APT ON EVERY CALL WHERE THE CONTAINER WAS GIVEN IT, and on
+// none where not.
 func TestTheHostsCAIsNamedWhereItWasGiven(t *testing.T) {
 	t.Parallel()
 
-	with := runContainerApt(t, "archive update ok\narchive install ok\n", true, nil)
-	if with.err != nil || !strings.Contains(with.calls[0], "Acquire::https::CAInfo=") {
-		t.Errorf("with a CA: %v, calls %v; want it named", with.err, with.calls)
+	const scenario = "archive update fail\nkernel.org update ok\nkernel.org download ok\nkernel.org install ok\n"
+
+	with := newAptFixture(t, amd64Sources, true)
+
+	r := with.installs(scenario)
+	if r.code != 0 || len(r.calls) != 4 {
+		t.Fatalf("with a CA: exit %d, calls %v\n%s", r.code, r.calls, r.out)
 	}
 
-	without := runContainerApt(t, "archive update ok\narchive install ok\n", false, nil)
-	if without.err != nil || strings.Contains(without.calls[0], "CAInfo") {
-		t.Errorf("without a CA: %v, calls %v; want none named", without.err, without.calls)
+	for _, c := range r.calls {
+		if !strings.Contains(c, "|-o|Acquire::https::CAInfo="+with.ca+"|") {
+			t.Errorf("a call with a CA given named it not: %s", c)
+		}
+	}
+
+	r = newAptFixture(t, amd64Sources, false).installs(scenario)
+	if r.code != 0 || len(r.calls) != 4 {
+		t.Fatalf("without a CA: exit %d, calls %v\n%s", r.code, r.calls, r.out)
+	}
+
+	for _, c := range r.calls {
+		if strings.Contains(c, "CAInfo") {
+			t.Errorf("a call with no CA given named one: %s", c)
+		}
 	}
 }
 
-// A CALL THAT NAMES NO PACKAGE IS REFUSED, and nothing is asked.
+// ARM64'S PORTS ARCHIVE IS ASKED ON BOTH PASSES over HTTPS, and the run never says it
+// asked a mirror it did not.
+func TestThePortsArchiveIsAskedOnBothPasses(t *testing.T) {
+	t.Parallel()
+
+	f := newAptFixture(t, portsSources, false)
+
+	r := f.installs("ports update fail ok\nports download ok\nports install ok\n")
+	if r.code != 0 {
+		t.Fatalf("container-apt exited %d:\n%s", r.code, r.out)
+	}
+
+	if got := r.steps(); got != "ports update, ports update, ports download, ports install" {
+		t.Fatalf("the calls were %s, want the ports archive twice", got)
+	}
+
+	if sources := f.read(f.sources); !strings.Contains(sources, "URIs: https://ports.ubuntu.com/ubuntu-ports/\n") {
+		t.Errorf("the sources left are\n%s\nwant the ports archive over HTTPS", sources)
+	}
+
+	if strings.Contains(r.out, "kernel.org") || !strings.Contains(r.out, "updating from ports") {
+		t.Errorf("the output names another source than the one asked:\n%s", r.out)
+	}
+
+	r = newAptFixture(t, portsSources, false).installs("ports update fail\n")
+	if r.code != 1 || r.steps() != "ports update, ports update" {
+		t.Errorf("a ports archive that never serves: exit %d, calls %s", r.code, r.steps())
+	}
+}
+
+// SOURCES THIS SCRIPT DOES NOT KNOW ARE REFUSED BEFORE ANYTHING IS ASKED: a rewrite
+// that matched nothing would ask the image's own sources and say it had asked the
+// mirror.
+func TestSourcesItDoesNotKnowAreRefused(t *testing.T) {
+	t.Parallel()
+
+	for name, sources := range map[string]string{
+		"already https":      strings.ReplaceAll(amd64Sources, "http://", "https://"),
+		"no security pocket": strings.ReplaceAll(amd64Sources, "http://security.ubuntu.com", "http://elsewhere.example"),
+		"empty":              "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newAptFixture(t, sources, false)
+
+			r := f.installs("archive update ok\narchive download ok\narchive install ok\n")
+			if r.code != 1 || !strings.Contains(r.out, "names no Ubuntu sources this script knows") {
+				t.Errorf("unknown sources: exit %d\n%s", r.code, r.out)
+			}
+
+			if len(r.calls) != 0 {
+				t.Errorf("unknown sources asked %v", r.calls)
+			}
+		})
+	}
+}
+
+// A SECOND RUN IN THE SAME CONTAINER starts from the image's own sources, which the
+// first kept, and asks the archive first again.
+func TestASecondRunStartsFromTheImagesSources(t *testing.T) {
+	t.Parallel()
+
+	f := newAptFixture(t, amd64Sources, false)
+
+	const scenario = "archive update fail\nkernel.org update ok\nkernel.org download ok\nkernel.org install ok\n"
+	if r := f.installs(scenario); r.code != 0 {
+		t.Fatalf("the first run exited %d:\n%s", r.code, r.out)
+	}
+
+	if got := f.read(f.original); got != amd64Sources {
+		t.Fatalf("the image's sources were kept as\n%s", got)
+	}
+
+	r := f.installs(scenario)
+	if r.code != 0 || r.steps() != "archive update, kernel.org update, kernel.org download, kernel.org install" {
+		t.Errorf("the second run: exit %d, calls %s\n%s", r.code, r.steps(), r.out)
+	}
+}
+
+// A CALL THAT NAMES NO PACKAGE IS REFUSED, and nothing is asked or written.
 func TestAnInstallOfNothingIsRefused(t *testing.T) {
 	t.Parallel()
 
-	cmd := exec.CommandContext(t.Context(), "sh", "container-apt.sh", "install")
-	cmd.Env = append(os.Environ(), "BILLET_APT_GET=/nonexistent", "BILLET_APT_TIMEOUT=/nonexistent")
+	for _, args := range [][]string{{"install"}, {}, {"remove", "systemd"}} {
+		f := newAptFixture(t, amd64Sources, false)
 
-	out, err := cmd.CombinedOutput()
+		r := f.run("archive update ok\n", args...)
+		if r.code != 2 || !strings.Contains(r.out, "usage") {
+			t.Errorf("container-apt %v: exit %d\n%s", args, r.code, r.out)
+		}
 
-	var exit *exec.ExitError
-	if !asExitError(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), "usage") {
-		t.Errorf("an install of nothing: %v\n%s", err, out)
+		if len(r.calls) != 0 || f.read(f.sources) != amd64Sources {
+			t.Errorf("container-apt %v asked %v or rewrote the sources", args, r.calls)
+		}
+
+		if _, err := os.Stat(f.original); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("container-apt %v kept the image's sources: %v", args, err)
+		}
 	}
-}
-
-func asExitError(err error, target **exec.ExitError) bool {
-	e, ok := err.(*exec.ExitError) //nolint:errorlint // CombinedOutput returns it unwrapped.
-	if ok {
-		*target = e
-	}
-
-	return ok
 }

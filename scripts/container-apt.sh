@@ -13,24 +13,32 @@
 # to 44 s at about 1 MB/s, while every archive.ubuntu.com update took 4 s at 8 MB/s.
 # package-lifecycle's sandboxes container was killed at its 600 s apt bound three times
 # that day with systemd never started (#2335). So the archive is asked alone, and the
-# mirror alone only when the archive's update or install fails or lands no index: the
+# mirror alone only when the archive's update or download fails or lands no index: the
 # outage the second source exists for (2026-09-11) is still survived, and the mirror is
-# never in the path while the archive answers.
+# never in the path while the archive answers. arm64's image names only the ports
+# archive, which has no second mirror, and asks it on both passes.
 #
-# TWO PASSES OVER THE TWO SOURCES, each update and each install bounded at 150 s, about
-# three times the mirror's ordinary time: a crawl is one connection's, and the next
-# attempt minutes later was measured whole. Four attempts end within 1200 s, inside the
-# wait test-unit-sandboxes.sh gives the bootstrap. Each attempt says when it began and
-# which source it asked, and apt prints its own Get and Err lines, each naming its host,
-# so a failure names the source and the call. arm64's ports archive has no second
-# mirror and is asked on every attempt.
+# ONLY THE FETCH IS RETRIED. Each attempt updates and downloads what the install needs
+# (--download-only, which runs no maintainer script); the install itself runs once, from
+# what was downloaded (--no-download), and its failure is the script's, never another
+# attempt's: a package whose postinst fails once and passes when run again is a broken
+# package, and a retried install would call it installed. Nothing between the download
+# and the install runs an update or dpkg, after either of which the image's
+# docker-clean empties /var/cache/apt/archives.
+#
+# TWO PASSES OVER THE SOURCES, each update, download and install bounded at 120 s (130 s
+# with the kill's grace), about two and a half times the mirror's ordinary time: a crawl
+# is one connection's, and the next attempt minutes later was measured whole. Four
+# attempts and the install end within 1170 s, inside the 1260 s test-unit-sandboxes.sh
+# gives the bootstrap. Each step says when it began and which source it asked, and apt
+# prints its own Get and Err lines, each naming its host, so a failure names the source
+# and the call.
 #
 # The variables are for its test: BILLET_APT_SOURCES (the deb822 file), BILLET_APT_LISTS
 # (apt's lists directory), BILLET_APT_ORIGINAL (where the image's own sources are
 # kept), BILLET_APT_CA (the host's CA bundle, named to apt only where it exists),
 # BILLET_APT_GET and BILLET_APT_TIMEOUT (the commands, absolute in a test so nothing
-# falls through to the real ones), and BILLET_APT_BOUND (seconds an update, or an
-# install, may take).
+# falls through to the real ones), and BILLET_APT_BOUND (seconds a step may take).
 set -eu
 
 sources=${BILLET_APT_SOURCES:-/etc/apt/sources.list.d/ubuntu.sources}
@@ -39,7 +47,7 @@ original=${BILLET_APT_ORIGINAL:-/etc/apt/billet-image-ubuntu.sources}
 ca=${BILLET_APT_CA:-/usr/local/share/billet-host-ca.crt}
 apt_get=${BILLET_APT_GET:-apt-get}
 timeout_cmd=${BILLET_APT_TIMEOUT:-timeout}
-bound=${BILLET_APT_BOUND:-150}
+bound=${BILLET_APT_BOUND:-120}
 
 if [ "${1:-}" != install ] || [ $# -lt 2 ]; then
     echo "usage: container-apt.sh install PACKAGE..." >&2
@@ -52,6 +60,24 @@ shift
 # attempt before.
 if [ ! -f "${original}" ]; then
     cp "${sources}" "${original}"
+fi
+
+# THE SOURCES ARE ONES THIS SCRIPT KNOWS, or nothing is asked: a rewrite that matched
+# nothing would ask the image's own sources four times and say it had asked kernel.org.
+archive_line='^URIs: http://archive[.]ubuntu[.]com/ubuntu/$'
+security_line='^URIs: http://security[.]ubuntu[.]com/ubuntu/$'
+ports_line='^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$'
+names() {
+    grep -q "$1" "${original}"
+}
+
+if names "${archive_line}" && names "${security_line}"; then
+    passes="archive kernel.org archive kernel.org"
+elif names "${ports_line}" && ! names "${archive_line}"; then
+    passes="ports ports"
+else
+    echo "container-apt: ${original} names no Ubuntu sources this script knows" >&2
+    exit 1
 fi
 
 # apt runs one apt-get call under its bound, with the host's CA where the container was
@@ -68,7 +94,7 @@ apt() {
 # use points every Ubuntu source at one place, over HTTPS.
 use() {
     case "$1" in
-        archive)
+        archive | ports)
             archive=https://archive.ubuntu.com/ubuntu/
             security=https://security.ubuntu.com/ubuntu/
             ;;
@@ -76,36 +102,47 @@ use() {
             archive=https://mirrors.edge.kernel.org/ubuntu/
             security=https://mirrors.edge.kernel.org/ubuntu/
             ;;
+        *)
+            echo "container-apt: no source named $1" >&2
+            exit 1
+            ;;
     esac
 
     ports=https://ports.ubuntu.com/ubuntu-ports/
-    sed -e "s,^URIs: http://archive[.]ubuntu[.]com/ubuntu/\$,URIs: ${archive}," \
-        -e "s,^URIs: http://security[.]ubuntu[.]com/ubuntu/\$,URIs: ${security}," \
-        -e "s,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/\$,URIs: ${ports}," \
+    sed -e "s,${archive_line},URIs: ${archive}," \
+        -e "s,${security_line},URIs: ${security}," \
+        -e "s,${ports_line},URIs: ${ports}," \
         "${original}" >"${sources}"
 }
 
-for mirror in archive kernel.org archive kernel.org; do
-    use "${mirror}"
+for source in ${passes}; do
+    use "${source}"
 
     # NO INDEX FROM AN EARLIER ATTEMPT counts for this one: apt reports an index it
     # could not fetch only as a warning, exit 0, so an index landing is what says it
     # updated.
     find "${lists}" -maxdepth 1 -type f ! -name lock -exec rm -f {} +
 
-    echo "container-apt: $(date -u +%H:%M:%S) updating from ${mirror}"
+    echo "container-apt: $(date -u +%H:%M:%S) updating from ${source}"
 
     if apt update && ls "${lists}"/*InRelease >/dev/null 2>&1; then
-        echo "container-apt: $(date -u +%H:%M:%S) installing $* from ${mirror}"
+        echo "container-apt: $(date -u +%H:%M:%S) downloading $* from ${source}"
 
-        if apt install -y "$@"; then
-            echo "container-apt: $(date -u +%H:%M:%S) installed from ${mirror}"
-            exit 0
+        if apt install --download-only -y "$@"; then
+            echo "container-apt: $(date -u +%H:%M:%S) installing $* from ${source}"
+
+            if apt install --no-download -y "$@"; then
+                echo "container-apt: $(date -u +%H:%M:%S) installed from ${source}"
+                exit 0
+            fi
+
+            echo "container-apt: the install of $* failed" >&2
+            exit 1
         fi
     fi
 
-    echo "container-apt: $(date -u +%H:%M:%S) ${mirror} did not serve the install" >&2
+    echo "container-apt: $(date -u +%H:%M:%S) ${source} did not serve the download" >&2
 done
 
-echo "container-apt: no source served the install" >&2
+echo "container-apt: no source served the download" >&2
 exit 1

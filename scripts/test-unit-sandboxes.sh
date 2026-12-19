@@ -82,9 +82,10 @@ container=$(docker run -d --name "${name}" --privileged --cgroupns=host \
     'sh /usr/local/lib/billet-container-apt.sh install systemd systemd-sysv dbus && exec /lib/systemd/systemd' \
     )
 
-# LONGER THAN THE BOOTSTRAP IT WAITS FOR, as in test-systemd-lifecycle.sh: two sources
-# tried in turn, each an update and an install bounded at 300s, come before systemd
-# (1200s), and a container that has exited ends the wait as a verdict.
+# LONGER THAN THE BOOTSTRAP IT WAITS FOR, as in test-systemd-lifecycle.sh: four
+# attempts over two sources, each an update and a download, then one install, each
+# bounded at 120s and 10s more for the kill, come before systemd (1170s), and a
+# container that has exited ends the wait as a verdict.
 printf 'waiting for systemd in the container'
 state=
 i=0
