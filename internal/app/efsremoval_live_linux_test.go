@@ -43,10 +43,12 @@ import (
 // was reached, the removal tag EFS showed on the access point just before, and what the node's path answered the
 // plane, its own words where it failed.
 type emptyAttempt struct {
-	target  string
-	reached bool
-	tag     string
-	tagged  bool
+	target string
+	// received is the access point the emptier was asked for, "" where the node's path refused before asking it.
+	received string
+	reached  bool
+	tag      string
+	tagged   bool
 	// real and realFailed are what the real emptier itself answered, before the node's path checked it.
 	real       nodeapi.HomeEmptiedAnswer
 	realFailed string
@@ -132,7 +134,10 @@ type invocation struct {
 
 func (v invocation) Empty(ctx context.Context, home agentauth.EFSHome, notAfter time.Time,
 ) (nodeapi.HomeEmptiedAnswer, error) {
-	// THE EMPTIER IS ASKED FOR THE ACCESS POINT DISPATCHED, nothing else.
+	// THE EMPTIER IS ASKED FOR THE ACCESS POINT DISPATCHED, nothing else: what it received is kept, so a mismatch
+	// the removal then asks again past is still seen.
+	v.at.received = home.AccessPoint
+
 	if home.AccessPoint != v.at.target {
 		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("the emptier was asked for %s and the plane dispatched %q",
 			home.AccessPoint, v.at.target)
@@ -1309,7 +1314,8 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	// AN ATTEMPT THAT FAILED BEFORE ITS WALK BEGAN removed nothing, and is one the removal asks again: only its
 	// target and, where it reached the emptier, its tag are held.
 	for i, at := range attempts {
-		if at.target != ap.ID || (at.reached && (!at.tagged || at.tag != authority)) ||
+		if at.target != ap.ID || (at.received != "" && at.received != at.target) ||
+			(at.reached && (!at.tagged || at.tag != authority)) ||
 			(at.walkerRan && (!at.reached || at.walks != 1 || at.walkFailed != "" ||
 				(at.failed == "" && at.answer.Removed != at.real.Removed) || at.walked.Removed != at.real.Removed ||
 				at.walked.Outcome != homeempty.Emptied && at.walked.Outcome != homeempty.Partial)) {
