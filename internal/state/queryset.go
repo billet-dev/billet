@@ -956,6 +956,7 @@ type WriteOps interface {
 	SetBrowserContextStrict(ctx context.Context, arg ledgerdb.SetBrowserContextStrictParams) (int64, error)
 	PinBrowserContextEgress(ctx context.Context, arg ledgerdb.PinBrowserContextEgressParams) (int64, error)
 	MarkBrowserSessionHostsAsked(ctx context.Context, arg ledgerdb.MarkBrowserSessionHostsAskedParams) (int64, error)
+	UnmarkBrowserSessionHostsAsked(ctx context.Context, sessionID string) (int64, error)
 	SettleBrowserSessionHostRecord(ctx context.Context, arg ledgerdb.SettleBrowserSessionHostRecordParams) (int64, error)
 	InsertBrowserSessionHost(ctx context.Context, arg ledgerdb.InsertBrowserSessionHostParams) error
 	ForgetBrowserSessionHostsBefore(ctx context.Context, arg ledgerdb.ForgetBrowserSessionHostsBeforeParams) (int64, error)
