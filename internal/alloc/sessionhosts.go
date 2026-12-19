@@ -322,6 +322,18 @@ func (a *Allocator) AskSessionHosts(ctx context.Context, sessionID string) (bool
 	return marked, err
 }
 
+// UnaskSessionHosts gives back a session's read its node was proved never handed (#2316): a
+// record asked goes back to be read, so the read is owed, not spent; one settled is kept.
+func (a *Allocator) UnaskSessionHosts(ctx context.Context, sessionID string) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := state.WriteQueries(tx).UnmarkBrowserSessionHostsAsked(ctx, sessionID); err != nil {
+			return fmt.Errorf("alloc: give back session %s's host read: %w", sessionID, err)
+		}
+
+		return nil
+	})
+}
+
 // SettleSessionHosts settles a session's record with what its browser answered, once: a record
 // settled already keeps its first settlement. Each host is kept only where
 // application.ParseAllowedHost admits it as it was given, at most MaxSessionHosts of them; the

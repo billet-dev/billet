@@ -36,6 +36,13 @@ UPDATE browser_session_host_records
    SET state = 'asked', read_at = CAST(@at AS TEXT)
  WHERE session_id = @session_id AND state = '';
 
+-- name: UnmarkBrowserSessionHostsAsked :execrows
+-- Gives back a read its node was proved never handed (#2316): a record asked goes back to be read,
+-- and only one asked; one settled is kept.
+UPDATE browser_session_host_records
+   SET state = '', read_at = ''
+ WHERE session_id = @session_id AND state = 'asked';
+
 -- name: SettleBrowserSessionHostRecord :execrows
 -- Settles a record recorded or unrecorded, once: the first settlement is kept.
 UPDATE browser_session_host_records
