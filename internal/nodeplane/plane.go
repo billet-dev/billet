@@ -2033,21 +2033,41 @@ func (p *Plane) register(
 	n.inventoryKnown = false
 	n.inventory = nil
 	if req.InventoryKnown {
+		adopt := true
+
 		if p.registrar != nil {
-			if freed, err := p.registrar.ResolveQuarantineFor(
-				ctx, req.Node, req.Instances, n.ledgerEpoch, registrationListed(negotiated, p.inventoryNow())); err != nil {
+			freed, err := p.registrar.ResolveQuarantineFor(
+				ctx, req.Node, req.Instances, n.ledgerEpoch, registrationListed(negotiated, p.inventoryNow()))
+
+			switch {
+			case errors.Is(err, alloc.ErrQuarantineUnresolved):
 				// Best effort: failing registration over accounting cleanup would keep
 				// a healthy host out of the fleet. The exact inventory is still kept,
 				// and a completion retries the same fenced reconciliation before it can
 				// accept absence.
 				p.log.Warn("could not reconcile quarantined capacity with what this host "+
 					"reports running", "node", req.Node, "error", err)
-			} else if freed > 0 {
+			case err != nil:
+				// THE CLEANUP IS BEST EFFORT, THE AUTHORITY IS NOT (#1173), as at /reconcile.
+				// A failure before the resolver's body ran (the controller's claim lost or
+				// unreadable, its transaction not begun or not committed) is this
+				// controller's authority not established, and an inventory adopted under it
+				// would be marked known for completions on a claim it may have lost. So it
+				// is left unknown, as a registration that carried none leaves it, and
+				// adopts nothing.
+				p.log.Warn("could not establish this controller's authority to reconcile what this "+
+					"host reports running, so its inventory stays unknown", "node", req.Node, "error", err)
+
+				adopt = false
+			case freed > 0:
 				p.log.Info("freed capacity held for compute this host is no longer running",
 					"node", req.Node, "leases", freed)
 			}
 		}
-		p.adoptOwnershipLocked(req.Node, req.Incarnation, req.Instances, true, nil)
+
+		if adopt {
+			p.adoptOwnershipLocked(req.Node, req.Incarnation, req.Instances, true, nil)
+		}
 	}
 
 	return p.wireResponse(negotiated, req), nil

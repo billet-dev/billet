@@ -3,6 +3,7 @@ package nodeplane
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/workspace"
 )
 
@@ -191,6 +193,54 @@ func TestInventoryPlacementReadsLeaveThePlaneAvailableAndRecheckIncarnation(t *t
 				}
 			} else if err != nil || owned != (tc.incarnation != "") || resolutions != 1 {
 				t.Fatalf("current inventory err=%v owned=%v resolutions=%d", err, owned, resolutions)
+			}
+		})
+	}
+}
+
+// A REGISTRATION WHOSE RESOLUTION COULD NOT ESTABLISH THE CLAIM ADOPTS NOTHING (#1173).
+//
+// The quarantine resolver's cleanup is best effort, its authority is not, as at /reconcile. A
+// failure inside its transaction (alloc.ErrQuarantineUnresolved) still adopts the inventory, so a
+// healthy host stays in the fleet. A failure before its body ran, the controller's claim lost or
+// unreadable, leaves the inventory unknown and adopts no lease from it, as a registration that
+// carried none does; a resolution that succeeded adopts it.
+func TestARegistrationWhoseResolutionCouldNotEstablishTheClaimAdoptsNothing(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		err   error
+		known bool
+	}{
+		{"resolved", nil, true},
+		{"the cleanup failed", fmt.Errorf("%w: a statement failed", alloc.ErrQuarantineUnresolved), true},
+		{"the claim was lost", state.ErrLeadershipLost, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			reg := placementRegistrar{
+				lease: &alloc.Lease{ID: "l1", Node: "n1"},
+				resolve: func(context.Context, string, []string, int64) (int, error) {
+					return 0, tc.err
+				},
+			}
+			p := New(slog.New(slog.DiscardHandler), deployment, time.Minute, WithRegistrar(reg))
+
+			if _, err := p.Register(t.Context(), nodeapi.RegisterRequest{
+				Version: nodeapi.Version, Node: "n1", Incarnation: "first",
+				Provider: config.ProviderDocker, Deployment: deployment,
+				VCPU: 8, Memory: 32 * config.GiB, InventoryKnown: true, Instances: []string{"l1"},
+			}); err != nil {
+				t.Fatalf("register: %v", err)
+			}
+
+			_, owned := p.OwnerOfLease("l1")
+
+			if known := p.reconciledNode("n1"); known != tc.known || owned != tc.known {
+				t.Errorf("the registration left its inventory known %v and adopted its lease %v, want both %v",
+					known, owned, tc.known)
 			}
 		})
 	}
