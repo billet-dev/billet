@@ -529,6 +529,10 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		// reach is when the count matters most.
 		reportOwedHomeKeys(ctx, env, a)
 
+		// WHAT WORKSPACES' CHECKOUTS ARE CHARGED, AND AGAINST WHICH LIMIT (#516): a deployment that
+		// sets none is told so, and one that sets one is told which workspaces it cannot sum.
+		reportWorkspaceStorage(ctx, env, cfg, a)
+
 		// A HOME CONFINED TO ITS OWNER, OR NO WORKSPACE (#1176): the file system's policy,
 		// encryption, access points, mount targets and the client role's mint, each proved.
 		if err := checkEFSHomes(ctx, env, cfg, a, skipNetworkProbes); err != nil {

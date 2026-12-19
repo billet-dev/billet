@@ -599,6 +599,8 @@ func (c *Controller) start(ctx context.Context, run schedule.Run) error {
 	switch {
 	case errors.Is(err, alloc.ErrOwnerCap):
 		return c.close(ctx, run, schedule.OutcomeRefused, schedule.ReasonWorkspaceCap)
+	case errors.Is(err, alloc.ErrStorageCap):
+		return c.close(ctx, run, schedule.OutcomeRefused, schedule.ReasonStorageCap)
 	case errors.Is(err, alloc.ErrStartWindowPassed):
 		return c.close(ctx, run, schedule.OutcomeFailed, c.windowPassed(run))
 	case errors.Is(err, alloc.ErrScheduleChanged):

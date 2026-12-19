@@ -148,6 +148,7 @@ const (
 	ReasonGoldenStale        RunReason = "golden_stale"
 	ReasonModeUnsaved        RunReason = "mode_unsaved"
 	ReasonScheduleUnreadable RunReason = "schedule_unreadable"
+	ReasonStorageCap         RunReason = "storage_cap"
 )
 
 // RunAgentState is what a run's agent's hooks last recorded doing, as its guest reported it: the guest's

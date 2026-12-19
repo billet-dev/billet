@@ -251,6 +251,9 @@ type Allocator struct {
 	// (server.workspaces.network.egress.require_own_address, #1437, #1511); see
 	// WithOwnAddressRequired.
 	requireOwnAddress bool
+	// storage bounds what open workspaces' checkouts are charged (WithStorageLimits, #516); zero
+	// in either is no bound.
+	storage StorageLimits
 	// browserSites are the sites a browser session is placed at (WithBrowserSites), nil for every
 	// site.
 	browserSites []string
@@ -631,6 +634,12 @@ func New(db *state.DB, limits Limits, tiers []config.Tier, opts ...Option) (*All
 
 	if a.now == nil {
 		return nil, errors.New("alloc: clock must not be nil")
+	}
+
+	// THE STORAGE LIMITS ARE HELD TO CONFIG'S OWN RULE (#516): a negative one would bound nothing.
+	if errs := config.StorageLimitErrors(config.ByteSize(a.storage.Deployment),
+		config.ByteSize(a.storage.PerOwner)); len(errs) > 0 {
+		return nil, fmt.Errorf("alloc: %w", errors.Join(errs...))
 	}
 
 	return a, nil

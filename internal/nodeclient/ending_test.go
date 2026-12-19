@@ -309,9 +309,11 @@ func TestANodeThatNeverRecoveredDidNotDrain(t *testing.T) {
 
 		err := runAndStop(t, c, compute, endingOpts(rec, ready), func() bool { return compute.aliveCount() == 1 },
 			func(cancel context.CancelFunc) {
+				// PAST ONE MORE THAN the base: the recovering serve's own tend (#1172) may
+				// already be under way as the stop arrives.
 				base := compute.tended()
 				cancel()
-				waitFor(t, func() bool { return compute.tended() > base })
+				waitFor(t, func() bool { return compute.tended() > base+1 })
 
 				if got := rec.list(); len(got) != 0 {
 					t.Errorf("the loop reported %q while it was still waiting", got)

@@ -33,12 +33,20 @@ func TestARegistrationsCheckoutSizeIsRecordedOnlyFromANodeThatRunsWorkspaces(t *
 	}
 }
 
-// sizedWorkspaceHost registers wsHost again saying it creates checkouts at bytes, its fingerprint
-// recorded under the new registration.
+// sizedWorkspaceHost registers wsHost again saying it creates checkouts at bytes, as the process
+// wsHolder, its fingerprint recorded under the new registration.
 func sizedWorkspaceHost(t *testing.T, a *Allocator, bytes int64) {
 	t.Helper()
 
+	sizedWorkspaceHostAs(t, a, bytes, wsHolder)
+}
+
+// sizedWorkspaceHostAs is sizedWorkspaceHost as the process incarnation.
+func sizedWorkspaceHostAs(t *testing.T, a *Allocator, bytes int64, incarnation string) {
+	t.Helper()
+
 	reg := testRegistration(wsHost, config.ProviderFirecracker)
+	reg.Incarnation = incarnation
 	reg.VCPU, reg.Memory = 8, 16*config.GiB
 	reg.WireMax, reg.WireVersion = WorkspaceWireVersion, WorkspaceWireVersion
 	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore

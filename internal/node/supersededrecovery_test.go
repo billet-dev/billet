@@ -1,0 +1,177 @@
+package node
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+)
+
+// errTestSuperseded is the node wire's superseded verdict, marked as nodeclient marks it (a
+// package this one's tests cannot import, since it imports this one).
+type errTestSuperseded struct{}
+
+func (errTestSuperseded) Error() string { return "another process is registered as this node" }
+func (errTestSuperseded) Superseded()   {}
+
+// supersededLedger is the allocator as a superseded process meets it over the wire: the
+// inventory and the launched and quarantined sets answer what each is set to (superseded, unread,
+// or, nil, the ledger's own answer), and a lease answers only where this process may still
+// maintain it (mine); any other lease is refused superseded, or, while unread is set, goes
+// unanswered.
+type supersededLedger struct {
+	*alloc.Allocator
+
+	inventory, launched, quarantined error
+
+	mine   map[string]bool
+	unread bool
+}
+
+func (l *supersededLedger) Reconcile(ctx context.Context, node string, running []string, at time.Time) (int, error) {
+	if l.inventory != nil {
+		return 0, l.inventory
+	}
+
+	return l.Allocator.Reconcile(ctx, node, running, at)
+}
+
+func (l *supersededLedger) LaunchedLeaseIDs(ctx context.Context, node string) (map[string]bool, error) {
+	if l.launched != nil {
+		return nil, l.launched
+	}
+
+	return l.Allocator.LaunchedLeaseIDs(ctx, node)
+}
+
+func (l *supersededLedger) QuarantinedLeaseIDs(ctx context.Context, node string) (map[string]bool, error) {
+	if l.quarantined != nil {
+		return nil, l.quarantined
+	}
+
+	return l.Allocator.QuarantinedLeaseIDs(ctx, node)
+}
+
+func (l *supersededLedger) Lease(ctx context.Context, leaseID string) (*alloc.Lease, error) {
+	switch {
+	case l.mine[leaseID]:
+		return l.Allocator.Lease(ctx, leaseID)
+	case l.unread:
+		return nil, errUnanswered
+	default:
+		return nil, errTestSuperseded{}
+	}
+}
+
+// A RECOVERY THAT LEARNS IT WAS SUPERSEDED KEEPS THAT VERDICT AND RECOVERS WHAT IT MAY (#1169).
+//
+// Two jobs an earlier process left run here. The plane answers one of this recovery's reads
+// superseded, wherever it comes, and lets it read only the lease of the job it may still maintain:
+// that job is adopted into custody, the other is left alone, nothing is destroyed, and the
+// recovery answers the verdict, so the loop drains rather than registering again. A read that then
+// fails for another reason (the launched set, as the issue has it, or a lease) does not take the
+// verdict's place.
+func TestASupersededRecoveryKeepsTheVerdictAndAdoptsWhatItMayMaintain(t *testing.T) {
+	t.Parallel()
+
+	superseded := errTestSuperseded{}
+
+	for _, tc := range []struct {
+		name                             string
+		inventory, launched, quarantined error
+		unread                           bool
+	}{
+		{name: "every set superseded", inventory: superseded, launched: superseded, quarantined: superseded},
+		{name: "every set superseded, the other lease unread", inventory: superseded, launched: superseded,
+			quarantined: superseded, unread: true},
+		{name: "the inventory superseded, the launched set unread", inventory: superseded,
+			launched: errUnanswered, quarantined: errUnanswered},
+		{name: "the inventory accepted, the launched set superseded", launched: superseded, quarantined: superseded},
+	} {
+		unread := tc.unread
+		p := &fakeProvider{kind: config.ProviderDocker}
+		a, host := newAllocatorWithHost(t)
+
+		earlier := New(a, host, &fakeJIT{setID: 7}, p, nil)
+		if err := earlier.Recover(t.Context()); err != nil {
+			t.Fatalf("Recover: %v", err)
+		}
+
+		var leases []string
+
+		for range 2 {
+			lease := assignedLease(t, a)
+
+			assigned, err := a.Lease(t.Context(), lease.ID)
+			if err != nil {
+				t.Fatalf("read the lease: %v", err)
+			}
+
+			if err := earlier.Launch(t.Context(), lease, dockerSpec(),
+				Job{RequestID: assigned.RequestID, Event: "push"}); err != nil {
+				t.Fatalf("Launch: %v", err)
+			}
+
+			leases = append(leases, lease.ID)
+		}
+
+		ledger := &supersededLedger{
+			Allocator: a, inventory: tc.inventory, launched: tc.launched, quarantined: tc.quarantined,
+			mine: map[string]bool{leases[0]: true}, unread: unread,
+		}
+		r := New(ledger, host, &fakeJIT{setID: 7}, p, nil)
+
+		err := r.Recover(t.Context())
+		if !supersededByPlane(err) {
+			t.Fatalf("%s: a superseded recovery answered %v, want the superseded verdict", tc.name, err)
+		}
+
+		if got := r.CustodyLeases(); !slices.Equal(got, leases[:1]) {
+			t.Errorf("%s: the superseded recovery holds %v in custody, want only %v, the lease it may "+
+				"maintain", tc.name, got, leases[:1])
+		}
+
+		if len(p.destroyed) != 0 {
+			t.Errorf("%s: a superseded recovery destroyed %v", tc.name, p.destroyed)
+		}
+	}
+}
+
+// A RECOVERY ANSWERED NOTHING BUT FAILURES IS NO VERDICT: an unread set is could-not-tell, and the
+// recovery answers that failure, not supersession (#1169).
+func TestARecoveryNeverAnsweredSupersededHasNoVerdict(t *testing.T) {
+	t.Parallel()
+
+	p := &fakeProvider{kind: config.ProviderDocker}
+	a, host := newAllocatorWithHost(t)
+
+	earlier := New(a, host, &fakeJIT{setID: 7}, p, nil)
+	if err := earlier.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	lease := assignedLease(t, a)
+
+	assigned, err := a.Lease(t.Context(), lease.ID)
+	if err != nil {
+		t.Fatalf("read the lease: %v", err)
+	}
+
+	if err := earlier.Launch(t.Context(), lease, dockerSpec(), Job{RequestID: assigned.RequestID, Event: "push"}); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+
+	ledger := &answeringLedger{Allocator: a}
+	ledger.down.Store(true)
+
+	r := New(ledger, host, &fakeJIT{setID: 7}, p, nil)
+
+	err = r.Recover(t.Context())
+	if err == nil || supersededByPlane(err) || !errors.Is(err, errUnanswered) {
+		t.Fatalf("a recovery whose plane did not answer answered %v, want that, and no verdict", err)
+	}
+}

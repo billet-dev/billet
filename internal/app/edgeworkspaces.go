@@ -300,6 +300,12 @@ func workspaceRefusal(err error, repository string) error {
 		return refuse(http.StatusServiceUnavailable, api.CodeUnavailable, "the workspace is not running now, so "+
 			"what its checkout holds cannot be read, and it was not removed: remove it with discard to lose whatever "+
 			"it holds, or resume it and ask again")
+	case errors.Is(err, alloc.ErrStorageCap):
+		// NEVER THE LEDGER'S WORDS (#516): they name other owners' workspaces, nodes and what the whole
+		// deployment is charged, which a person is not shown; the operator's `billet check` says which.
+		return refuse(http.StatusConflict, api.CodeConflict,
+			"the storage this deployment allows its workspaces, or one owner's, would be passed, or what it holds "+
+				"cannot be told now; an operator's `billet check` says which")
 	case errors.Is(err, alloc.ErrWorkspaceRefused):
 		return refuse(http.StatusConflict, api.CodeConflict, ledgerWords(err))
 	}
