@@ -452,8 +452,10 @@ func (c *Controller) saveBound(s browser.Session) time.Time {
 // its version READY or failed, or no save begun that ever can be, after which its compute
 // is stopped. A session that never ran has nothing to save. NOTHING HERE OUTLIVES THE
 // SAVE'S BOUND: past it the save fails, and each node command and transfer is held to
-// it, so a save never holds the session's capacity past save_timeout.
-func (c *Controller) saved(ctx context.Context, s browser.Session, cmp workspace.Compute) (bool, error) {
+// it, so a save never holds the session's capacity past save_timeout. Without dispatch it
+// asks its node nothing (a save stops the browser, and a recording session's owed host read
+// must find it running, #2316): it begins the save and judges its bound alone.
+func (c *Controller) saved(ctx context.Context, s browser.Session, cmp workspace.Compute, dispatch bool) (bool, error) {
 	if !s.Persist || s.StartedAt.IsZero() || cmp.Phase != workspace.PhaseRunning {
 		return true, nil
 	}
@@ -507,6 +509,10 @@ func (c *Controller) saved(ctx context.Context, s browser.Session, cmp workspace
 	// would misread.
 	bounded, cancel := context.WithTimeout(ctx, v.SaveBy.Sub(c.now()))
 	defer cancel()
+
+	if !dispatch {
+		return false, nil
+	}
 
 	if v.PlainDigest == "" {
 		kept, err := c.askSave(bounded, s, cmp, v)

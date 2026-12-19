@@ -111,9 +111,12 @@ func (c *Controller) readHosts(ctx context.Context, s browser.Session, cmp works
 			Browser: &nodeapi.BrowserStart{Session: s.ID, Launch: s.Launch}},
 		nodeplane.WorkspaceDispatch{Provider: cmp.Provider, MinWire: nodeapi.VersionBrowserRecordHosts})
 
-	// A READ ITS NODE WAS PROVED NEVER HANDED (it withdrew between the check above and the
-	// dispatch) is given back, owed as one whose node is away, never spent on nothing.
-	if err == nil && !res.OK && res.Workspace != nil && res.Workspace.NotAttempted {
+	// A READ ITS NODE WAS PROVED NEVER HANDED (it withdrew, or came back, between the check
+	// above and the dispatch) is given back, owed again, never spent on nothing; but not to a
+	// node now present that cannot record hosts (a process at an older wire, which the plane
+	// refuses the command too), whose read would never be taken.
+	if err == nil && !res.OK && res.Workspace != nil && res.Workspace.NotAttempted &&
+		c.mayTakeHosts(cmp.Node) {
 		if uerr := c.alloc.UnaskSessionHosts(ctx, s.ID); uerr != nil {
 			c.log.Warn("a browser session's host read its node never took could not be given back",
 				"session", s.ID, "error", uerr)
@@ -146,6 +149,14 @@ func (c *Controller) readHosts(ctx context.Context, s browser.Session, cmp works
 	c.settleHosts(ctx, s, read)
 
 	return false
+}
+
+// mayTakeHosts answers whether node may yet take a host read: it is away (and may come back
+// at any wire), or present at a wire that records hosts.
+func (c *Controller) mayTakeHosts(node string) bool {
+	target, present := c.wire.WorkspaceTargetOf(node)
+
+	return !present || target.Wire >= nodeapi.VersionBrowserRecordHosts
 }
 
 // awaitNode answers whether s's read stays owed for its node, away: true within hostsAwaitNode of its

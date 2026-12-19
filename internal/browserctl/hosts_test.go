@@ -2,6 +2,7 @@ package browserctl
 
 import (
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -302,12 +303,11 @@ func TestAReadItsNodeWasNeverHandedIsGivenBack(t *testing.T) {
 	}
 }
 
-// A PERSISTING SESSION'S SAVE IS STILL STEPPED WHILE ITS READ IS OWED (#2316): the release holds back
-// only its stop, so its save's own bound (save_timeout) is still judged and a save past it lets its
-// context's writer go as before. The harness hides the node as a target and still delivers its
-// commands, so the save is seen asked; against a real plane a node away is asked nothing, and the
-// save settles by its bound.
-func TestAPersistingSessionsSaveIsSteppedWhileItsReadIsOwed(t *testing.T) {
+// A PERSISTING SESSION'S SAVE IS JUDGED, NOT ASKED, WHILE ITS READ IS OWED (#2316): a save stops
+// the browser, so none is dispatched while the read waits for its node; but the save is begun and
+// held to its own bound (save_timeout), so one past it lets its context's writer go as before, its
+// read still owed and its compute left running.
+func TestAPersistingSessionsSaveIsJudgedNotAskedWhileItsReadIsOwed(t *testing.T) {
 	t.Parallel()
 
 	h := newContextHarness(t)
@@ -329,17 +329,63 @@ func TestAPersistingSessionsSaveIsSteppedWhileItsReadIsOwed(t *testing.T) {
 	}
 
 	h.pass(t)
+	h.advance(3 * time.Minute)
+	h.pass(t)
 
-	if n := h.wire.count(nodeapi.CommandBrowserSave); n == 0 {
-		t.Errorf("a persisting session's save was not stepped while its read was owed: %v", kindsAsked(h.harness))
+	if n := h.wire.count(nodeapi.CommandBrowserSave); n != 0 {
+		t.Errorf("a save was asked %d times while its session's read was owed", n)
+	}
+
+	if v := h.view(t); v.Status != browser.StatusFailed || v.Newest == nil ||
+		!strings.Contains(v.Newest.Reason, "save_timeout") {
+		t.Errorf("the context past its save's bound reads %s with %+v, want its save failed at save_timeout",
+			v.Status, v.Newest)
 	}
 
 	if rec, ok, err := h.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || !ok || rec.State != alloc.HostsToRead {
-		t.Errorf("the record while its node is away is %+v, %t, %v; want still to read", rec, ok, err)
+		t.Errorf("the record past its save's bound is %+v, %t, %v; want still to read", rec, ok, err)
 	}
 
 	if phase := sessionPhase(t, h.harness, s.ID); phase != workspace.PhaseRunning {
 		t.Errorf("the compute while its read is owed is %s, want running", phase)
+	}
+}
+
+// A READ A NODE TOO OLD REFUSES IS SPENT, NOT OWED (#2316): a node present at a wire that records no
+// hosts is answered not attempted by the plane, and the read is settled unread at once, the release
+// going on, never held for a node that would never take it.
+func TestAReadANodeTooOldRefusesIsSpent(t *testing.T) {
+	t.Parallel()
+
+	h := recordingHarness(t, func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+		return nodeapi.CommandResult{Error: "this command needs a newer wire; it was not delivered",
+			Workspace: &nodeapi.WorkspaceResult{NotAttempted: true}}
+	})
+
+	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	h.pass(t)
+
+	h.wire.mu.Lock()
+	h.wire.wire = nodeapi.VersionBrowserRecordHosts - 1
+	h.wire.mu.Unlock()
+
+	if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	h.pass(t)
+
+	if rec, ok, err := h.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || !ok ||
+		rec.State != alloc.HostsNotRecord || rec.Reason != alloc.HostsUnread {
+		t.Errorf("the record a node too old refused is %+v, %t, %v; want unrecorded, unread", rec, ok, err)
+	}
+
+	if phase := sessionPhase(t, h, s.ID); phase == workspace.PhaseRunning {
+		t.Errorf("the compute after a read a node too old refused is still running, want its release gone on")
 	}
 }
 
