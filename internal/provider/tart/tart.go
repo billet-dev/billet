@@ -2010,6 +2010,14 @@ func (p *Provider) runLogPath(name string) string {
 // removeRunLog drops a deleted VM's run log. The VM is gone either way, so a log that
 // cannot be removed is reported and fails nothing.
 func (p *Provider) removeRunLog(name string) {
+	// ONLY FROM THE STORE THE NODE STARTED WITH (#1460), proved after whatever command came before: a log left is
+	// the next deletion's to remove.
+	if err := p.checkStore(); err != nil {
+		p.log.Warn("kept a deleted VM's run log, since the store is not proved the node's", "vm", name, "error", err)
+
+		return
+	}
+
 	if err := os.Remove(p.runLogPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		p.log.Warn("could not remove a deleted VM's run log", "vm", name, "error", err)
 	}

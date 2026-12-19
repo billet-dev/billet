@@ -279,28 +279,50 @@ func (p *Provider) bind(ctx context.Context, record bool) error {
 
 	defer func() { _ = guard.Close() }()
 
-	p.recordsStore = record
-
-	if err := p.bindStore(ctx); err != nil {
+	// PROVED AGAIN AFTER THE GUARD'S WAIT, and judged, before anything is made in it: a drive gone meanwhile leaves
+	// its mount point, where an id would otherwise be written on the internal disk, and an unconfigured store whose
+	// vms/ is a link is refused here.
+	if err := p.checkStore(); err != nil {
 		return err
 	}
 
-	id, has, err := readStoreID(p.home)
-	if err == nil && !has {
-		err = fmt.Errorf("%s has no id after it was bound", p.home)
-	}
-
+	id, err := makeStoreID(p.home)
 	if err != nil {
 		return err
 	}
 
+	// THE ACCOUNT'S STORE HELD BEFORE ANY RECORD IS MADE: a start refused for another store the account runs
+	// records nothing.
 	if err := p.holdAccountStore(id); err != nil {
+		return err
+	}
+
+	p.recordsStore = record
+
+	if err := p.bindStore(ctx, id); err != nil {
+		_ = p.accountHeld.Close()
+		p.accountHeld = nil
+
 		return err
 	}
 
 	p.bound = true
 
 	return nil
+}
+
+// HoldStore holds a provider that runs beside its node, an upgrade's probe, to the store the node recorded and the
+// account's store, recording nothing (#1460).
+func (p *Provider) HoldStore(ctx context.Context) error {
+	return p.bind(ctx, false)
+}
+
+// HasStoreRecord says whether a node has recorded its store, for an accept that defers a first record to the
+// node's own start.
+func HasStoreRecord(stateDir string) (bool, error) {
+	_, recorded, err := readStoreRecord(stateDir)
+
+	return recorded, err
 }
 
 // acceptCommand is how an operator moves a node to another store, as every refusal names it.
@@ -310,13 +332,8 @@ const acceptCommand = "`billet node tart-store accept`"
 // another path, or without the recorded id, is refused; a verification records nothing, and only a node's own start
 // records its first store, once no guest of billet's runs from any store but this one and the account's default
 // store holds none.
-func (p *Provider) bindStore(ctx context.Context) error {
+func (p *Provider) bindStore(ctx context.Context, id string) error {
 	rec, recorded, err := readStoreRecord(p.stateDir)
-	if err != nil {
-		return err
-	}
-
-	id, err := makeStoreID(p.home)
 	if err != nil {
 		return err
 	}
@@ -346,11 +363,20 @@ func (p *Provider) bindStore(ctx context.Context) error {
 		return err
 	}
 
+	// THE STORE STILL THE ONE PROVED, with the id carried through, immediately before its record is made.
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
+	if now, has, err := readStoreID(p.home); err != nil || !has || now != id {
+		return fmt.Errorf("%w: %s's id is not the one bound", errStoreVolume, p.home)
+	}
+
 	err = writeStoreRecord(p.stateDir, StoreRecord{Schema: storeRecordSchema, Store: p.home, ID: id,
 		Proof: StoreProofFirstStart, At: p.now().UTC()}, true)
 	if errors.Is(err, fs.ErrExist) {
 		// ANOTHER RECORDED FIRST: held to it as to any record.
-		return p.bindStore(ctx)
+		return p.bindStore(ctx, id)
 	}
 
 	return err
@@ -372,8 +398,15 @@ func (p *Provider) proveNoGuestElsewhere(ctx context.Context) error {
 
 	var elsewhere []string
 
-	for _, name := range running {
-		if !slices.Contains(here, name) {
+	for i, name := range running {
+		// A NAME IS NOT A GUEST: a probe's name is the same in every store of a deployment, and a name running twice
+		// is in two stores at once, so either refuses; only a lease's, running once, is matched to this store's.
+		switch {
+		case strings.HasPrefix(name, probePrefix):
+			elsewhere = append(elsewhere, name+" (a probe, whose store cannot be told)")
+		case i > 0 && running[i-1] == name:
+			elsewhere = append(elsewhere, name+" (running twice)")
+		case !slices.Contains(here, name):
 			elsewhere = append(elsewhere, name)
 		}
 	}
@@ -469,7 +502,7 @@ func (p *Provider) billetGuestsRunning(ctx context.Context) ([]string, error) {
 		init = init || pid == 1
 
 		command = strings.TrimSpace(command)
-		if !p.isTartGuestCommand(command) {
+		if tartWords(command) == 0 {
 			continue
 		}
 
@@ -486,12 +519,12 @@ func (p *Provider) billetGuestsRunning(ctx context.Context) ([]string, error) {
 			continue
 		}
 
-		name, known := guestNameOf(command)
+		name, guest, known := guestNameOf(command)
 
 		switch {
 		case !known:
-			running = append(running, fmt.Sprintf("a tart guest whose name cannot be read (pid %d)", pid))
-		case isBilletGuest(name):
+			running = append(running, fmt.Sprintf("a tart process whose command cannot be read (pid %d)", pid))
+		case guest && isBilletGuest(name):
 			running = append(running, name)
 		}
 	}
@@ -502,36 +535,84 @@ func (p *Provider) billetGuestsRunning(ctx context.Context) ([]string, error) {
 
 	slices.Sort(running)
 
-	return slices.Compact(running), nil
+	return running, nil
 }
 
-// guestNameOf reads a tart guest's name from its command for a decision: the word after `tart run` or `tart create`,
-// where that word is there and is not a flag; anything else cannot be read.
-func guestNameOf(command string) (string, bool) {
-	fields := strings.Fields(command)
+// tartWords counts the words of a command that name tart's executable.
+func tartWords(command string) int {
+	n := 0
 
-	for i, f := range fields {
-		if filepath.Base(f) != "tart" || i+2 >= len(fields) {
-			continue
+	for _, f := range strings.Fields(command) {
+		if filepath.Base(f) == "tart" {
+			n++
 		}
-
-		if verb := fields[i+1]; verb != "run" && verb != "create" {
-			continue
-		}
-
-		if name := fields[i+2]; !strings.HasPrefix(name, "-") {
-			return name, true
-		}
-
-		return "", false
 	}
 
-	return "", false
+	return n
+}
+
+// guestNameOf reads a tart process's command for a decision: exactly one word names tart's executable, and the
+// word after it is its verb; a guest is `run` or `create`, whose name is the next word where that is there and is
+// not a flag. Any other verb is no guest, and anything else (tart named twice, as an executable path with spaces in
+// it can make it, no verb, or a guest with no name) cannot be read.
+func guestNameOf(command string) (string, bool, bool) {
+	fields := strings.Fields(command)
+
+	at := -1
+
+	for i, f := range fields {
+		if filepath.Base(f) == "tart" {
+			if at >= 0 {
+				return "", false, false
+			}
+
+			at = i
+		}
+	}
+
+	if at < 0 || at+1 >= len(fields) {
+		return "", false, false
+	}
+
+	if verb := fields[at+1]; verb != "run" && verb != "create" {
+		return "", false, !strings.HasPrefix(verb, "-")
+	}
+
+	if at+2 >= len(fields) || strings.HasPrefix(fields[at+2], "-") {
+		return "", true, false
+	}
+
+	return fields[at+2], true, true
+}
+
+// openAccountFile opens one of the account's lock files, held to being a regular file of this account's with one
+// link, since one is truncated and written: a hard link to another file would be that file.
+func openAccountFile(path string) (*os.File, error) {
+	f, err := openLockFile(path)
+	if err != nil {
+		return nil, err
+	}
+
+	var st syscall.Stat_t
+	if err := syscall.Fstat(int(f.Fd()), &st); err != nil {
+		_ = f.Close()
+
+		return nil, err
+	}
+
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || int(st.Uid) != os.Getuid() || st.Nlink != 1 {
+		_ = f.Close()
+
+		return nil, fmt.Errorf("%s is not a lock file of this account's alone (a regular file it owns, with one "+
+			"link)", path)
+	}
+
+	return f, nil
 }
 
 // accountGuard takes the account's guard, which every decision about the account's store is made under.
 func (p *Provider) accountGuard() (*os.File, error) {
-	guard, err := openLockFile(p.accountLock + ".guard")
+	guard, err := openAccountFile(p.accountLock + ".guard")
 	if err != nil {
 		return nil, fmt.Errorf("tart: open the account's store guard %s: %w", p.accountLock, err)
 	}
@@ -551,7 +632,7 @@ func (p *Provider) accountGuard() (*os.File, error) {
 // verification; one whose store is another is refused while any holder runs. The caller holds the guard, so no two
 // processes decide at once and the file names the store every holder holds.
 func (p *Provider) holdAccountStore(id string) error {
-	f, err := openLockFile(p.accountLock)
+	f, err := openAccountFile(p.accountLock)
 	if err != nil {
 		return fmt.Errorf("tart: open the account's store lock %s: %w", p.accountLock, err)
 	}
@@ -648,11 +729,16 @@ func AccountDefaultStore(home string) string {
 }
 
 // StoreRecordProblem says what a node's start would refuse of its store, read and changing nothing, for
-// `billet check`: empty when the store is the one recorded, or when none is recorded yet.
-func (p *Provider) StoreRecordProblem(stateDir string) (string, error) {
+// `billet check`: empty when the store is the one recorded, or, with none recorded yet, when its first record's
+// proof would hold as things are now.
+func (p *Provider) StoreRecordProblem(ctx context.Context, stateDir string) (string, error) {
 	rec, recorded, err := readStoreRecord(stateDir)
-	if err != nil || !recorded {
+	if err != nil {
 		return "", err
+	}
+
+	if !recorded {
+		return firstStartProblem(p.proveNoGuestElsewhere(ctx)), nil
 	}
 
 	id, has, err := readStoreID(p.home)
@@ -670,6 +756,16 @@ func (p *Provider) StoreRecordProblem(stateDir string) (string, error) {
 	}
 
 	return "", nil
+}
+
+// firstStartProblem says a first start's refusal as the check reports it: a refusal is a problem the check says,
+// never a failure of the check.
+func firstStartProblem(refusal error) string {
+	if refusal == nil {
+		return ""
+	}
+
+	return "the node has no record of its tart store yet, and its first start would be refused: " + refusal.Error()
 }
 
 // AcceptedStore is what `billet node tart-store accept` did: the store now recorded, the one it replaced and the
@@ -706,7 +802,7 @@ func AcceptStore(ctx context.Context, owner string, cfg config.TartConfig, state
 
 	defer func() { _ = guard.Close() }()
 
-	held, err := openLockFile(p.accountLock)
+	held, err := openAccountFile(p.accountLock)
 	if err != nil {
 		return AcceptedStore{}, fmt.Errorf("tart: open the account's store lock %s: %w", p.accountLock, err)
 	}

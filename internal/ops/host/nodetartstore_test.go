@@ -101,6 +101,13 @@ func TestATartStoreIsAcceptedOnlyWhileNoNodeRunsAndSaysItsProof(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// STOPPED, WITH NO STORE RECORDED YET: asked before every start, the first record is the node's own start's.
+	if out, err := run("accept", "--config", cfgPath, "--if-stopped"); err != nil ||
+		!strings.Contains(out, "no record of its tart store yet") || len(asked) != 0 {
+		t.Fatalf("a stopped node with no record asked --if-stopped answered %v and printed %q, and asked %v", err,
+			out, asked)
+	}
+
 	answer = tart.AcceptedStore{Record: tart.StoreRecord{Store: store, Proof: tart.StoreProofNoGuest},
 		Old: "/Volumes/Old/tart"}
 

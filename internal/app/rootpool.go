@@ -44,7 +44,7 @@ const rootPoolOpenTimeout = 5 * time.Minute
 // deployment, before anything is built over it: a node's start registers its jail uids
 // there (#1336), on the base its uid claims are under.
 func nodeProvider(
-	ctx context.Context, cfg *config.Config, deployment string, afterBase ...func() error,
+	ctx context.Context, cfg *config.Config, deployment string, probe bool, afterBase ...func() error,
 ) (provider.Provider, error) {
 	// NEVER WITHOUT A POOL ITS REGISTRY STILL RECORDS ROOT DISKS OR ORIGINS ON (#1573), asked
 	// before anything is recorded: only the pool's purge removes a volume and only its
@@ -85,9 +85,14 @@ func nodeProvider(
 		}
 
 		// A NODE'S OWN TART PROVIDER RECORDS ITS STORE (#1460), here, where the node holds its state directory,
-		// and is held to it before anything uses it.
+		// and is held to it before anything uses it; an upgrade's probe, beside the running node, records nothing.
 		if p, ok := prov.(*tart.Provider); ok {
-			if err := p.RecordStore(ctx); err != nil {
+			hold := p.RecordStore
+			if probe {
+				hold = p.HoldStore
+			}
+
+			if err := hold(ctx); err != nil {
 				return nil, err
 			}
 		}

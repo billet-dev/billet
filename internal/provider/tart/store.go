@@ -52,9 +52,11 @@ var errStoreVolume = errors.New("tart: the configured store is not on its own vo
 // store exists to keep the internal disk's writes off it, and never a volume mounted ignoring ownership, on which
 // every account on the Mac could write the store and an owner's check passes for anyone.
 func judgeStoreVolume(dir string, v storeVolume) error {
+	if err := judgeStoreStructure(dir, v); err != nil {
+		return err
+	}
+
 	switch {
-	case !v.IsDir:
-		return fmt.Errorf("%w: %s is not a directory", errStoreVolume, dir)
 	case v.RootFS || v.Mount == "/" || strings.HasPrefix(v.Mount, "/System/Volumes/"):
 		return fmt.Errorf("%w: %s is on the boot volume (mounted at %s); put it on a volume of its own, such as an "+
 			"external drive, which is what node.tart.storage_dir is for", errStoreVolume, dir, v.Mount)
@@ -65,6 +67,20 @@ func judgeStoreVolume(dir string, v storeVolume) error {
 		return fmt.Errorf("%w: %s is on a volume mounted ignoring ownership, so every account on this Mac could "+
 			"write the store; turn ownership on with `sudo diskutil enableOwnership %s`", errStoreVolume, dir,
 			v.Mount)
+	}
+
+	return nil
+}
+
+// judgeStoreStructure judges what every bound store is held to, configured or not (#1460): a directory of this
+// account's whose vms/, cache/, tmp/ and .billet/ are directories of its own on its own device, never a link or a
+// volume mounted inside it, since a link's own inode stays the same while what it points at goes away, and a vms/
+// that is one would answer an empty inventory for a drive that went. A vms/ linked to an external drive is what
+// node.tart.storage_dir replaces.
+func judgeStoreStructure(dir string, v storeVolume) error {
+	switch {
+	case !v.IsDir:
+		return fmt.Errorf("%w: %s is not a directory", errStoreVolume, dir)
 	case v.UID != uint32(os.Getuid()):
 		return fmt.Errorf("%w: %s is owned by uid %d, not this node's account (uid %d)", errStoreVolume, dir, v.UID,
 			os.Getuid())
@@ -74,7 +90,8 @@ func judgeStoreVolume(dir string, v storeVolume) error {
 		switch {
 		case sub.IsLink || !sub.IsDir:
 			return fmt.Errorf("%w: %s/%s is not a directory of the store's own, so what is written there could be on "+
-				"another volume", errStoreVolume, dir, sub.Name)
+				"another volume; to keep the store on another drive, set node.tart.storage_dir to a directory there",
+				errStoreVolume, dir, sub.Name)
 		case sub.Device != v.Device:
 			return fmt.Errorf("%w: %s/%s is on another device than the store, a volume mounted inside it",
 				errStoreVolume, dir, sub.Name)
@@ -126,6 +143,8 @@ func (p *Provider) checkStore() error {
 		if err := judgeStoreVolume(p.home, now); err != nil {
 			return err
 		}
+	} else if err := judgeStoreStructure(p.home, now); err != nil {
+		return err
 	}
 
 	// EACH OF THE STORE'S DIRECTORIES IS PINNED BY ITS INODE once seen: one replaced on the same volume while guests
@@ -136,6 +155,7 @@ func (p *Provider) checkStore() error {
 			continue
 		}
 
+		// BY INODE: a directory now on another device than the store's is refused by the judge above.
 		if is, ok := subdirNamed(now.Subdirs, was.Name); !ok || is.Inode != was.Inode {
 			return fmt.Errorf("%w: %s/%s is not the directory it was when the node started; restart the node once "+
 				"the store is the one it should be", errStoreVolume, p.home, was.Name)

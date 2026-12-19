@@ -196,7 +196,9 @@ func (p *Provider) precheckGuest(ctx context.Context, key string, opts VerifyOpt
 	return nil
 }
 
-func (p *Provider) verify(ctx context.Context, opts VerifyOptions, attempted *string) (*VerifiedRecord, error) {
+func (p *Provider) verify(
+	ctx context.Context, opts VerifyOptions, attempted *string,
+) (_ *VerifiedRecord, err error) {
 	if p.stateDir == "" {
 		return nil, errors.New("tart: verify: this provider was built without node.state_dir")
 	}
@@ -379,7 +381,10 @@ func (p *Provider) verify(ctx context.Context, opts VerifyOptions, attempted *st
 			cleanCtx, cancel := cleanupContext(ctx)
 			defer cancel()
 
-			p.discardUnrecordedBase(cleanCtx, key, rec.Base)
+			// A STORE THAT WENT AWAY, SEEN ONLY HERE, is carried with what the verification answered (#1460).
+			if derr := p.discardUnrecordedBase(cleanCtx, key, rec.Base); errors.Is(derr, errStoreVolume) {
+				err = errors.Join(err, derr)
+			}
 		}
 	}()
 
@@ -413,6 +418,12 @@ func (p *Provider) verify(ctx context.Context, opts VerifyOptions, attempted *st
 	var dropped []string
 
 	if err := p.withRecords(ctx, func(st *verifiedState) (bool, error) {
+		// A BASE IS PUBLISHED ONLY IN THE STORE THE NODE STARTED WITH (#1460), proved under the records' lock,
+		// which can be waited for; nothing of the records changes otherwise.
+		if err := p.checkStore(); err != nil {
+			return false, err
+		}
+
 		img := st.image(key)
 		if img.UnpromoteEpoch != epoch {
 			return false, errors.New("this image was unpromoted while it was being verified, and a " +
@@ -497,7 +508,7 @@ func (p *Provider) keepPending(ctx context.Context, key string, rec *VerifiedRec
 // reports a directory sync that failed after its rename, and deleting then would leave a
 // launch resolving a base that is gone. Kept when that cannot be told, for the next
 // verification, which reads them again.
-func (p *Provider) discardUnrecordedBase(ctx context.Context, key, base string) {
+func (p *Provider) discardUnrecordedBase(ctx context.Context, key, base string) error {
 	named := false
 
 	err := p.withRecords(ctx, func(st *verifiedState) (bool, error) {
@@ -526,17 +537,21 @@ func (p *Provider) discardUnrecordedBase(ctx context.Context, key, base string) 
 		p.log.Error("could not read the records to tell whether a base is named, so it is kept; the "+
 			"next verification of its image removes it if none names it", "vm", base, "error", err)
 
-		return
+		return err
 	}
 
 	if named {
-		return
+		return nil
 	}
 
 	if err := p.deleteBase(ctx, base); err != nil {
 		p.log.Error("could not remove a base no record names; the next verification of its image "+
 			"removes it", "vm", base, "error", err)
+
+		return err
 	}
+
+	return nil
 }
 
 // cleanupContext is what cleanup runs on once its caller has ended: a fresh bound, covering
@@ -1240,6 +1255,11 @@ func (p *Provider) Unpromote(ctx context.Context, image, base string) ([]string,
 	var dropped []string
 
 	err := p.withRecords(ctx, func(st *verifiedState) (bool, error) {
+		// ONLY IN THE STORE THE NODE STARTED WITH (#1460), proved under the records' lock.
+		if err := p.checkStore(); err != nil {
+			return false, err
+		}
+
 		var target *VerifiedRecord
 
 		records := st.recordsOf(key)

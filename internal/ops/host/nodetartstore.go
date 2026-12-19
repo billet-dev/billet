@@ -71,6 +71,22 @@ func nodeTartStore(ctx context.Context, env cli.Env, args []string,
 		}
 	}()
 
+	// A STORE NOT YET RECORDED IS THE NODE'S OWN START'S TO RECORD, under its stronger proof, when this is asked
+	// before every start: only an operator's accept records one in its place.
+	if *ifStopped {
+		recorded, err := tart.HasStoreRecord(cfg.Node.StateDir)
+		if err != nil {
+			return fmt.Errorf("billet node tart-store accept: %w", err)
+		}
+
+		if !recorded {
+			_, err = fmt.Fprintln(env.Stdout, "The node has no record of its tart store yet; its start records "+
+				"its first, so there is nothing to accept.")
+
+			return err
+		}
+	}
+
 	var tartCfg config.TartConfig
 	if cfg.Node.Tart != nil {
 		tartCfg = *cfg.Node.Tart

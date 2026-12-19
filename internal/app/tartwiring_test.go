@@ -56,7 +56,17 @@ func TestANodesTartProviderReadsItsStateDirectory(t *testing.T) {
 		}
 	}
 
-	if _, err := nodeProvider(t.Context(), cfg, "0123456789abcdef0123456789abcdef"); err != nil {
+	// AN UPGRADE'S PROBE, beside the running node, records nothing; it shares the account's store with the node
+	// that follows, the same store.
+	if _, err := nodeProvider(t.Context(), cfg, "0123456789abcdef0123456789abcdef", true); err != nil {
+		t.Fatalf("a probe's provider: %v", err)
+	}
+
+	if _, err := os.Stat(record); err == nil {
+		t.Fatal("an upgrade's probe recorded the node's store")
+	}
+
+	if _, err := nodeProvider(t.Context(), cfg, "0123456789abcdef0123456789abcdef", false); err != nil {
 		t.Fatalf("the node's provider: %v", err)
 	}
 

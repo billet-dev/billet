@@ -64,7 +64,9 @@ func (p *Provider) probeName(key string) string {
 // reads only vms/ and cache/ of its store, so a dot-directory at its top is not listed, where a dot-named one inside
 // vms/ is (measured on macos-01, tart 2.41.1, 2026-12-18).
 func (p *Provider) privateStore(key string) string {
-	if p.volume != nil {
+	// BY THE CONFIGURATION, never by whether the store was bound: an unconfigured store keeps its private stores
+	// under node.state_dir, where an earlier billet left them.
+	if p.cfg.StorageDir != "" {
 		return filepath.Join(p.home, storeStateDir, privateStores, p.owner+"-"+hashName(key))
 	}
 
@@ -488,7 +490,7 @@ func (p *Provider) pullIntoStaging(
 
 			// A STORE THAT WENT AWAY, SEEN ONLY HERE, is carried with what the pull answered (#1460), so a verdict
 			// it reached is not taken for the image's.
-			if errors.Is(rerr, errStoreVolume) && err != nil {
+			if errors.Is(rerr, errStoreVolume) {
 				err = errors.Join(err, rerr)
 			}
 		}

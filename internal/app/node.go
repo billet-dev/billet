@@ -277,7 +277,7 @@ func (n *Node) open(ctx context.Context, bundle *wirecert.Bundle) error {
 	// DEPLOYMENT (#1085), before anything is built over it (#1336): the base its range is
 	// registered on is the one its uid claims are under. A probe beside the running node
 	// only checks: it is refused where the node would be.
-	p, err := nodeProvider(ctx, cfg, n.deployment, func() error {
+	p, err := nodeProvider(ctx, cfg, n.deployment, n.probe, func() error {
 		release, err := registerJailUIDs(cfg, n.deployment, n.jailUIDs, n.probe)
 		n.jailHeld = release
 

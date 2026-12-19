@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/provider"
 )
 
@@ -2893,7 +2894,9 @@ func TestAFailedVerificationKeepsItsBaseOnAnAbsenceThatMayNotLast(t *testing.T) 
 
 	p.installer.SyncDir = func(string) error { return errors.New("the directory would not sync") }
 
-	p.discardUnrecordedBase(t.Context(), verifiedRef, base)
+	if err := p.discardUnrecordedBase(t.Context(), verifiedRef, base); err == nil {
+		t.Fatal("a discard whose absence would not sync answered nothing")
+	}
 
 	if _, err := os.Stat(p.vmDir(base)); err != nil {
 		t.Fatalf("the base went: %v", err)
@@ -2901,7 +2904,9 @@ func TestAFailedVerificationKeepsItsBaseOnAnAbsenceThatMayNotLast(t *testing.T) 
 
 	p.installer.SyncDir = nil
 
-	p.discardUnrecordedBase(t.Context(), verifiedRef, base)
+	if err := p.discardUnrecordedBase(t.Context(), verifiedRef, base); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := os.Stat(p.vmDir(base)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the base stayed once the absence was durable: %v", err)
@@ -3848,14 +3853,22 @@ func TestAConfiguredStoreKeepsItsPrivateStoresAtItsOwnTop(t *testing.T) {
 	t.Parallel()
 
 	s, p := verifiedStub(t)
+
+	// BOUND BUT UNCONFIGURED, its private stores stay under node.state_dir, where an earlier billet left them.
 	v := externalVolume()
 	p.volume, p.readVolume = &v, func(string) (storeVolume, error) { return externalVolume(), nil }
 
+	if got, want := p.privateStore(verifiedRef), filepath.Join(p.stateDir, "tart-private",
+		p.owner+"-"+hashName(config.TartImageKey(verifiedRef))); got != want {
+		t.Fatalf("an unconfigured store's private store is %s; want %s", got, want)
+	}
+
+	p.cfg.StorageDir = p.home
+
 	store := p.privateStore(verifiedRef)
-	if !strings.HasPrefix(store, filepath.Join(p.home, storeStateDir)+string(filepath.Separator)) ||
-		strings.HasPrefix(store, p.stateDir) {
-		t.Fatalf("a configured store's private store is %s; want it under %s, not %s", store,
-			filepath.Join(p.home, storeStateDir), p.stateDir)
+	if want := filepath.Join(p.home, ".billet", "tart-private",
+		p.owner+"-"+hashName(config.TartImageKey(verifiedRef))); store != want {
+		t.Fatalf("a configured store's private store is %s; want %s", store, want)
 	}
 
 	rec := mustVerify(t, p)

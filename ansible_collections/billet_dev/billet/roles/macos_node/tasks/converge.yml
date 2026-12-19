@@ -203,6 +203,25 @@
 - name: Make the tart store's directory the configuration names
   when: billet_macos_node_tart_store | length > 0
   block:
+    # LITERAL PATHS ONLY: stat expands a $ or a leading ~ in a path and mkdir,
+    # given its argument unexpanded, does not, so the two would be about
+    # different directories; and no boot volume at all would prove nothing.
+    - name: Refuse a tart store path the role cannot read literally
+      ansible.builtin.fail:
+        msg: >-
+          node.tart.storage_dir is {{ billet_macos_node_tart_store }}, which
+          holds a $ or begins with ~, so the role cannot read it as billet does;
+          spell it as the absolute path it is. Nothing was made.
+      when: ('$' in billet_macos_node_tart_store) or (billet_macos_node_tart_store is match('~'))
+
+    - name: Refuse an empty list of boot volumes
+      ansible.builtin.fail:
+        msg: >-
+          billet_macos_node_boot_volumes is empty, so whether the tart store's
+          directory would be made on the boot volume cannot be told. Nothing
+          was made.
+      when: billet_macos_node_boot_volumes | length == 0
+
     - name: Look for the tart store's directory
       ansible.builtin.stat:
         path: "{{ billet_macos_node_tart_store }}"
@@ -374,9 +393,9 @@
   ansible.builtin.debug:
     msg: >-
       {{ ('The rendered configuration differs from ' ~ billet_macos_node_config_path
-          ~ ': a converge checks it, asks billet whether the node reads what changes, and unless billet answers keep runs `billet local down` (a drain, which waits for every running job); it then installs it and runs `billet local up`.')
+          ~ ': a converge checks it, asks billet whether the node reads what changes, and unless billet answers keep runs `billet local down` (a drain, which waits for every running job); it then installs it, runs `billet node tart-store accept --if-stopped` (which a stopped node with a recorded store answers by proving it left its old store, or refuses), and runs `billet local up`.')
          if billet_macos_node_changes | bool
-         else (billet_macos_node_config_path ~ ' already holds the rendered configuration: a converge runs `billet local up` alone, which starts nothing already running.') }}
+         else (billet_macos_node_config_path ~ ' already holds the rendered configuration: a converge runs `billet node tart-store accept --if-stopped`, which a running node answers as nothing to accept, and `billet local up`, which starts nothing already running.') }}
   when: ansible_check_mode
 
 # THE DRAIN, against the configuration the agents are running now. It waits
@@ -443,9 +462,9 @@
       - node
       - tart-store
       - accept
+      - --if-stopped
       - --config
       - "{{ billet_macos_node_config_path }}"
-      - --if-stopped
   environment:
     PATH: "{{ billet_macos_node_path }}"
   register: billet_macos_node_accept
@@ -466,7 +485,12 @@
   when:
     - billet_macos_node_accept is not skipped
     - billet_macos_node_accept.rc != 0
-    - not (billet_macos_node_accept.stderr | default('') is search('unexpected argument "tart-store"'))
+    # AN OLDER BILLET'S REFUSAL OF THE WORD, exactly as it says it and with the
+    # status it exits with: any other refusal, whatever it mentions, refuses.
+    - >-
+      not (billet_macos_node_accept.rc == 1
+      and (billet_macos_node_accept.stderr | default('') | trim)
+      == 'billet: unexpected argument "tart-store"')
 
 - name: Start and prove the node
   ansible.builtin.command:
