@@ -1116,6 +1116,12 @@ func (r *Runner) destroy(ctx context.Context, requestID int64) error {
 				dispatch.ErrCustody, leaseID)
 		}
 
+		// UNKNOWN BEFORE A RECOVERY SUCCEEDED, a request whose lease the ledger charges
+		// here is could-not-tell (#1172). See unknownBeforeRecovery.
+		if !r.recovered.Load() {
+			return r.unknownBeforeRecovery(ctx, requestID)
+		}
+
 		// Idempotent: a request nothing was started for is success, because this
 		// runs on redelivered completions, on shutdown, and after a failure.
 		return nil
@@ -1465,6 +1471,64 @@ func (r *Runner) destroyStray(ctx context.Context, name string) (strayCleanup, e
 
 	return strayCleanup{confirmed: true, evidence: custodyEvidence{observed: true}}, nil
 }
+
+// unknownBeforeRecovery answers a destroy of a request this process has no entry for, before
+// a recovery succeeded (#1172).
+//
+// THIS PROCESS HAS NOT YET ADOPTED WHAT AN EARLIER ONE LEFT, so a request whose lease the
+// ledger charges to this node, launched or quarantined, may still have compute here unseen:
+// that is could-not-tell, a failure, which keeps the lease while the plane asks again, where
+// success would release it with no proof the compute is gone. A read that fails is
+// could-not-tell too. ANY OTHER REQUEST IS SUCCESS, as after a recovery: the plane sends a
+// destroy whose owner it does not know to every node, and one recovering node answering
+// could-not-tell to all of them would fail every such destroy in the fleet.
+func (r *Runner) unknownBeforeRecovery(ctx context.Context, requestID int64) error {
+	cannot := func(why string, err error) error {
+		return fmt.Errorf("node: request %d is unknown to this process, which has not yet recovered what "+
+			"this host runs, and %s, so whether its compute is gone cannot be told: %w", requestID, why, err)
+	}
+
+	open, err := r.alloc.LaunchedLeaseIDs(ctx, r.node)
+	if err != nil {
+		return cannot("the leases launched here could not be read", err)
+	}
+
+	held, err := r.alloc.QuarantinedLeaseIDs(ctx, r.node)
+	if err != nil {
+		return cannot("the leases quarantined here could not be read", err)
+	}
+
+	charged := make(map[string]bool, len(open)+len(held))
+	for id := range open {
+		charged[id] = true
+	}
+
+	for id := range held {
+		charged[id] = true
+	}
+
+	for id := range charged {
+		// GONE SINCE THE LIST, it is no longer charged here; any other failure is could-not-tell.
+		l, err := r.alloc.Lease(ctx, id)
+		if errors.Is(err, alloc.ErrLeaseNotFound) {
+			continue
+		}
+
+		if err != nil {
+			return cannot("a lease charged here could not be read", err)
+		}
+
+		if l.RequestID == requestID {
+			return cannot("its lease "+id+" is charged here", errUnrecoveredRequest)
+		}
+	}
+
+	return nil
+}
+
+// errUnrecoveredRequest is a request whose lease the ledger charges to a node that has not yet
+// recovered what its host runs (#1172).
+var errUnrecoveredRequest = errors.New("node: the request's lease is charged to this node")
 
 // Recover is recoverLeftovers, and records the first that succeeds: until one
 // has, this process has not looked at what an earlier run left, so it cannot

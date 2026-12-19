@@ -162,8 +162,10 @@ type refusedRun struct {
 }
 
 // startRefused runs the loop against a and then the bases after it, and returns once a, having
-// accepted its first registration and failed its recovery, has refused it and it has polled a
-// since. A stopAtRefusal run is stopped as the refusal is read.
+// accepted its first registration, has refused the registration that follows and it has polled
+// a since. Its recovery fails until a is armed, so it drains on that first registration (#1172),
+// then succeeds, so it registers again to take work, which a refuses. A stopAtRefusal run is
+// stopped as the refusal is read.
 func startRefused(t *testing.T, a *refusing, stopAtRefusal bool, bases ...string) (*nodeclient.Client, *refusedRun) {
 	t.Helper()
 
@@ -176,7 +178,9 @@ func startRefused(t *testing.T, a *refusing, stopAtRefusal bool, bases ...string
 	run := runRefusable(t, c, newFollowingCompute(c))
 	run.watch = w
 
-	waitFor(t, func() bool { return a.sent(launchedRoute) >= 1 })
+	// SAMPLED ONCE IT DRAINS on its first registration, so a recovery has failed and been
+	// answered by then.
+	waitFor(t, func() bool { return a.sent(pollRoute) >= 1 })
 
 	if run.ready() {
 		t.Fatal("a process whose recovery failed opened its caches, so the drain's opening cannot be seen")
@@ -189,6 +193,10 @@ func startRefused(t *testing.T, a *refusing, stopAtRefusal bool, bases ...string
 
 	a.armed.Store(true)
 
+	a.mu.Lock()
+	a.unavailable = nil
+	a.mu.Unlock()
+
 	waitFor(t, func() bool { return a.refused.Load() >= 1 })
 	polled := a.sent(pollRoute)
 	waitFor(t, func() bool { return a.sent(pollRoute) > polled+2 })
@@ -198,7 +206,7 @@ func startRefused(t *testing.T, a *refusing, stopAtRefusal bool, bases ...string
 
 // A PROCESS REFUSED WHILE THE PLANE STILL HOLDS IT KEEPS ANSWERING IT (#1168).
 //
-// Its recovery failed, so it registers again, and that registration is refused for good; the plane
+// Its recovery succeeded after failing, so it registers again, refused for good; the plane
 // still holds this process, so everything addressed to its node reaches it. It keeps polling in
 // draining mode: the plane's broadcast is answered, a launch is refused as draining and a destroy
 // reaches its compute; nothing goes to custody; it never registers again; its caches are opened. A
