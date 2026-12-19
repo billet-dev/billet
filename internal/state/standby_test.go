@@ -357,13 +357,12 @@ func TestAStandbyMigratesOnlyAtPromotion(t *testing.T) {
 		t.Fatal("a standby migrated a ledger it holds no exclusion for")
 	}
 
-	// A BOUND MEANT FOR A WHOLE-SET MIGRATION, which this promotion runs over an empty schema
-	// (#1146): it took 13.8 s on PostgreSQL 16 unloaded (2026-12-01), against promoteCtx's 20, which
-	// stays for waits on an incumbent's claim. There is none here, so it claims at once.
-	promotion, cancelPromotion := context.WithTimeout(t.Context(), startupTimeout)
-	defer cancelPromotion()
-
-	if _, err := standby.AwaitController(promotion, "standby", testDeployment, nil); err != nil {
+	// CLAIMED ON THE TEST'S OWN CONTEXT, as the bounded test below does (#1146): its
+	// migration over an empty schema is the whole set, which took 13.8 s on PostgreSQL 16
+	// unloaded (2026-12-01) against promoteCtx's 20, and with no deadline of its own it
+	// runs under the open's whole-set budget. Nothing holds the claim, so a held one
+	// fails at once rather than after a wait.
+	if _, err := standby.ClaimController(t.Context(), "standby", testDeployment); err != nil {
 		t.Fatalf("the standby could not promote: %v", err)
 	}
 
