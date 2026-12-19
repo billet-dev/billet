@@ -176,6 +176,43 @@ func TestAnOwedWebhookDeliveryIsDue(t *testing.T) {
 		t.Errorf("a delivery owed now reads due at %v", l.NextWebhook)
 	}
 
+	// TWO OWED AT DISTINCT RETRY TIMES, NEITHER ITS CREATION: the earliest retry is due, and once
+	// it settles the next is.
+	sooner, later := time.Now().Add(time.Hour), time.Now().Add(3*time.Hour)
+
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(t.Context(), `UPDATE application_webhook_deliveries SET next_at = $1`,
+			ts(later)); err != nil {
+			return err
+		}
+
+		_, err := tx.ExecContext(t.Context(), `INSERT INTO application_webhook_deliveries (event_id, application_id,
+			event_type, state, attempts, next_at, last_error, created_at, settled_at)
+			SELECT event_id || '-2', application_id, event_type, 'pending', 0, $1, '', created_at, ''
+			  FROM application_webhook_deliveries`, ts(sooner))
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if l, err := a.IdleLedger(t.Context()); err != nil || !l.NextWebhook.Equal(sooner) {
+		t.Errorf("two owed, at %v and %v: the next reads %v, %v; want the sooner", sooner, later, l.NextWebhook, err)
+	}
+
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE application_webhook_deliveries SET state = 'delivered'
+			 WHERE next_at = $1`, ts(sooner))
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if l, err := a.IdleLedger(t.Context()); err != nil || !l.NextWebhook.Equal(later) {
+		t.Errorf("with the sooner settled the next reads %v, %v; want %v", l.NextWebhook, err, later)
+	}
+
 	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(t.Context(), `UPDATE application_webhook_deliveries SET state = 'delivered'`)
 
@@ -185,7 +222,7 @@ func TestAnOwedWebhookDeliveryIsDue(t *testing.T) {
 	}
 
 	if l, err := a.IdleLedger(t.Context()); err != nil || !l.NextWebhook.IsZero() {
-		t.Errorf("with its delivery settled the next webhook reads %v, %v; want none", l.NextWebhook, err)
+		t.Errorf("with every delivery settled the next webhook reads %v, %v; want none", l.NextWebhook, err)
 	}
 }
 

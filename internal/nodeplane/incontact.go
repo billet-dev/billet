@@ -12,6 +12,9 @@ type Contact struct {
 	// plane and it named nothing: the plane's own view, which a ledger write that failed, or a
 	// registration that replaced the inventory and failed after, leaves apart from the ledger's.
 	RunsNothing bool
+	// Alone says the plane holds this node and no other, and no other is registering: a second
+	// node registering is not yet in the ledger the judge read beside this.
+	Alone bool
 }
 
 // ContactOf answers the plane's word on name, read under one lock, false for a node it does not
@@ -25,7 +28,13 @@ func (p *Plane) ContactOf(name string) (Contact, bool) {
 		return Contact{}, false
 	}
 
-	c := Contact{Epoch: n.ledgerEpoch, RunsNothing: n.inventoryKnown && len(n.inventory) == 0}
+	c := Contact{Epoch: n.ledgerEpoch, RunsNothing: n.inventoryKnown && len(n.inventory) == 0, Alone: len(p.nodes) == 1}
+
+	for other := range p.registering {
+		if other != name {
+			c.Alone = false
+		}
+	}
 
 	if _, registering := p.registering[name]; !registering {
 		c.InContact = !n.lastSeen.Before(p.now().Add(-p.staleAfter()))

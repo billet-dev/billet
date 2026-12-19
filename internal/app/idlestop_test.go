@@ -40,7 +40,7 @@ func (f fakePlane) ContactOf(name string) (nodeplane.Contact, bool) {
 
 // inContact is a node the plane holds at epoch, heard from lately, running nothing.
 func inContact(epoch int64) nodeplane.Contact {
-	return nodeplane.Contact{Epoch: epoch, InContact: true, RunsNothing: true}
+	return nodeplane.Contact{Epoch: epoch, InContact: true, RunsNothing: true, Alone: true}
 }
 
 var idleNow = time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
@@ -77,12 +77,15 @@ func TestTheOneNodeIsThisHostsOnlyAsLedgerAndPlaneHoldIt(t *testing.T) {
 		"of another provider":          func(_ *idleJudge, l *fakeIdleLedger) { l.l.Nodes[0].Provider = "firecracker" },
 		"out of contact by the ledger": func(_ *idleJudge, l *fakeIdleLedger) { l.l.Nodes[0].Live = false },
 		"out of contact by the plane": func(j *idleJudge, _ *fakeIdleLedger) {
-			j.plane = fakePlane{"host": nodeplane.Contact{Epoch: 3, RunsNothing: true}}
+			j.plane = fakePlane{"host": nodeplane.Contact{Epoch: 3, RunsNothing: true, Alone: true}}
 		},
 		"with no inventory reported": func(_ *idleJudge, l *fakeIdleLedger) { l.l.Nodes[0].Inventory = false },
 		"running an instance":        func(_ *idleJudge, l *fakeIdleLedger) { l.l.Nodes[0].Running = 1 },
 		"running by the plane's word": func(j *idleJudge, _ *fakeIdleLedger) {
-			j.plane = fakePlane{"host": nodeplane.Contact{Epoch: 3, InContact: true}}
+			j.plane = fakePlane{"host": nodeplane.Contact{Epoch: 3, InContact: true, Alone: true}}
+		},
+		"beside another the plane holds": func(j *idleJudge, _ *fakeIdleLedger) {
+			j.plane = fakePlane{"host": nodeplane.Contact{Epoch: 3, InContact: true, RunsNothing: true}}
 		},
 	} {
 		ledger := quietLedger(`{"state":"none"}`, true)
@@ -110,6 +113,8 @@ func TestAnOperatorALeaseAndAGoldenReachTheJudge(t *testing.T) {
 		"a cordon":         {func(l *alloc.IdleLedger) { l.Cordoned = 1 }, idlestop.ReasonOperator},
 		"a lease":          {func(l *alloc.IdleLedger) { l.OpenLeases = 1 }, idlestop.ReasonLease},
 		"a golden":         {func(l *alloc.IdleLedger) { l.Unsettled = 1 }, idlestop.ReasonGolden},
+		"a compute":        {func(l *alloc.IdleLedger) { l.OpenComputes = 1 }, idlestop.ReasonCompute},
+		"a rollout":        {func(l *alloc.IdleLedger) { l.RolloutOpen = true }, idlestop.ReasonRollout},
 	} {
 		ledger := quietLedger(`{"state":"none"}`, true)
 		tc.change(&ledger.l)

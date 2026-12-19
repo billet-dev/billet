@@ -116,6 +116,7 @@ func (j *idleJudge) facts(ctx context.Context) idlestop.Facts {
 			// instance (the ledger's or not), is not idle.
 			contact, held := j.plane.ContactOf(n.Name)
 			f.LiveNode = n.Live && held && contact.InContact && contact.Epoch == n.Epoch && contact.RunsNothing &&
+				contact.Alone &&
 				n.Provider == string(config.ProviderLambdaMicroVM) && n.Inventory && n.Running == 0
 			f.NodeInventoryAt = n.InventoryAt
 

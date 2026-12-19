@@ -25,7 +25,7 @@ func TestThePlanesWordOnANode(t *testing.T) {
 	register(t, p, "host", config.ProviderDocker)
 
 	first, held := p.ContactOf("host")
-	if !held || !first.InContact || first.Epoch != ledger.currentEpoch() || first.Epoch == 0 {
+	if !held || !first.InContact || first.Epoch != ledger.currentEpoch() || first.Epoch == 0 || !first.Alone {
 		t.Fatalf("a node just registered reads %+v (held %t), want in contact at the ledger's %d", first, held,
 			ledger.currentEpoch())
 	}
@@ -62,6 +62,25 @@ func TestThePlanesWordOnANode(t *testing.T) {
 
 	if c, _ := p.ContactOf("host"); !c.InContact || c.Epoch != ledger.currentEpoch() || c.Epoch == first.Epoch {
 		t.Errorf("a node registered again reads %+v, want in contact at the ledger's new %d", c, ledger.currentEpoch())
+	}
+
+	// ANOTHER NODE REGISTERING, OR HELD, AND THIS ONE IS NOT ALONE.
+	p.mu.Lock()
+	p.registering["other"]++
+	p.mu.Unlock()
+
+	if c, _ := p.ContactOf("host"); c.Alone || !c.InContact {
+		t.Errorf("beside another node registering: %+v, want in contact and not alone", c)
+	}
+
+	p.mu.Lock()
+	delete(p.registering, "other")
+	p.mu.Unlock()
+
+	register(t, p, "other", config.ProviderDocker)
+
+	if c, _ := p.ContactOf("host"); c.Alone {
+		t.Errorf("beside another node held: %+v, want not alone", c)
 	}
 
 	// A REGISTRATION IN FLIGHT IS NOT CONTACT: its node is the one being replaced.
