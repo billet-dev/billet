@@ -101,44 +101,63 @@ type HomeEmptier interface {
 	Empty(ctx context.Context, home agentauth.EFSHome, notAfter time.Time) (nodeapi.HomeEmptiedAnswer, error)
 }
 
-// homeEmpty answers the plane's emptying of an owner's EFS home, refusing one that is not
-// whole, a node that attaches no EFS home, and an answer outside the closed set.
+// homeEmpty answers the plane's emptying of an owner's EFS home through this node's EFS homes (EmptyHome).
 func (r *Runner) homeEmpty(ctx context.Context, cmd nodeapi.WorkspaceCommand, out *nodeapi.WorkspaceResult) error {
-	if cmd.HomeEmpty == nil {
-		return errors.New("the emptying names no home")
+	// NONE WHERE THE NODE ATTACHES NO EFS HOME, which EmptyHome refuses.
+	var emptier HomeEmptier
+	if e, ok := r.homes[config.HomesEFS].(HomeEmptier); ok {
+		emptier = e
 	}
 
-	if err := cmd.HomeEmpty.Check(); err != nil {
-		return fmt.Errorf("the emptying is refused: %w", err)
-	}
-
-	emptier, ok := r.homes[config.HomesEFS].(HomeEmptier)
-	if !ok {
-		return fmt.Errorf("%w: an EFS home", errNoHomes)
-	}
-
-	home, err := efsHomeOf(*cmd.HomeEmpty.EFS)
+	got, err := EmptyHome(ctx, emptier, cmd)
 	if err != nil {
-		return fmt.Errorf("the emptying is refused: %w", err)
-	}
-
-	// TAKEN PAST ITS WINDOW, IT NEVER STARTS: its removal may be abandoned by then.
-	if !time.Now().Before(cmd.HomeEmpty.NotAfter) {
-		return errors.New("the emptying is refused: its window ended before this node took it")
-	}
-
-	got, err := emptier.Empty(ctx, home, cmd.HomeEmpty.NotAfter)
-	if err != nil {
-		return fmt.Errorf("empty the owner's EFS home: %w", err)
-	}
-
-	if err := got.Check(); err != nil {
 		return err
 	}
 
 	out.HomeEmptied = &got
 
 	return nil
+}
+
+// EmptyHome answers an emptying of an owner's EFS home through emptier, as a node answers CommandHomeEmpty,
+// refusing one that is not whole, a node that attaches no EFS home (a nil emptier), one taken past its window, and
+// an answer outside the closed set. The one path a node's emptying takes; a live test of a removal carries its
+// emptying through it too.
+func EmptyHome(ctx context.Context, emptier HomeEmptier, cmd nodeapi.WorkspaceCommand,
+) (nodeapi.HomeEmptiedAnswer, error) {
+	if cmd.HomeEmpty == nil {
+		return nodeapi.HomeEmptiedAnswer{}, errors.New("the emptying names no home")
+	}
+
+	if err := cmd.HomeEmpty.Check(); err != nil {
+		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("the emptying is refused: %w", err)
+	}
+
+	if emptier == nil {
+		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("%w: an EFS home", errNoHomes)
+	}
+
+	home, err := efsHomeOf(*cmd.HomeEmpty.EFS)
+	if err != nil {
+		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("the emptying is refused: %w", err)
+	}
+
+	// TAKEN PAST ITS WINDOW, IT NEVER STARTS: its removal may be abandoned by then.
+	if !time.Now().Before(cmd.HomeEmpty.NotAfter) {
+		return nodeapi.HomeEmptiedAnswer{}, errors.New("the emptying is refused: its window ended before this node " +
+			"took it")
+	}
+
+	got, err := emptier.Empty(ctx, home, cmd.HomeEmpty.NotAfter)
+	if err != nil {
+		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("empty the owner's EFS home: %w", err)
+	}
+
+	if err := got.Check(); err != nil {
+		return nodeapi.HomeEmptiedAnswer{}, err
+	}
+
+	return got, nil
 }
 
 // HomeAttachment is a home attached for one compute.
