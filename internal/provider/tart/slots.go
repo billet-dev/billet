@@ -225,7 +225,8 @@ func (p *Provider) sweepTokens() {
 			continue
 		}
 
-		if free, err := tryFlock(f, syscall.LOCK_EX); err == nil && free {
+		// REMOVED ONLY FROM THE STORE THE NODE STARTED WITH (#1460), proved once the token is free.
+		if free, err := tryFlock(f, syscall.LOCK_EX); err == nil && free && p.checkStore() == nil {
 			_ = os.Remove(path)
 		}
 
@@ -237,7 +238,13 @@ func (p *Provider) sweepTokens() {
 // its yield request on every way out.
 func (p *Provider) admitLaunch(ctx context.Context, name string, limit int) (*guestClaim, error) {
 	request := p.billetPath(yieldPrefix + name)
-	defer func() { _ = os.Remove(request) }()
+
+	// REMOVED ONLY FROM THE STORE THE NODE STARTED WITH (#1460): a request left is the next admission's to remove.
+	defer func() {
+		if p.checkStore() == nil {
+			_ = os.Remove(request)
+		}
+	}()
 
 	waitCtx, cancel := context.WithTimeout(ctx, p.yieldWait)
 	defer cancel()
@@ -259,6 +266,11 @@ func (p *Provider) admitLaunch(ctx context.Context, name string, limit int) (*gu
 
 		for _, probe := range probes {
 			removed, cerr := p.removeOrphanProbe(ctx, probe)
+			if errors.Is(cerr, errStoreVolume) {
+				// NOTHING MORE IS WRITTEN IN A STORE THAT CHANGED (#1460).
+				return nil, cerr
+			}
+
 			if cerr != nil {
 				p.log.Warn("could not remove a probe no verification owns", "vm", probe, "error", cerr)
 			}
@@ -295,6 +307,11 @@ type yieldRequest struct {
 }
 
 func (p *Provider) writeYieldRequest(path, name string) error {
+	// ONLY IN THE STORE THE NODE STARTED WITH (#1460).
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
 	body, err := json.Marshal(yieldRequest{Name: name, At: p.now().UTC()})
 	if err != nil {
 		return err

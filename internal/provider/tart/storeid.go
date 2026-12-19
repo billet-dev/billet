@@ -255,21 +255,8 @@ func (p *Provider) bind(ctx context.Context, record bool) error {
 			"account's lock, and one of them was not given")
 	}
 
-	// AN UNCONFIGURED STORE MAY NOT BE THERE YET, since tart makes ~/.tart only once it first runs; a configured
-	// one was proved when the provider was built.
-	if p.cfg.StorageDir == "" {
-		if err := os.MkdirAll(p.home, 0o700); err != nil {
-			return fmt.Errorf("tart: make the store %s: %w", p.home, err)
-		}
-	}
-
-	if p.volume == nil {
-		v, err := p.readVolume(p.home)
-		if err != nil {
-			return fmt.Errorf("%w: %s could not be read: %w", errStoreVolume, p.home, err)
-		}
-
-		p.volume = &v
+	if err := p.captureStore(); err != nil {
+		return err
 	}
 
 	guard, err := p.accountGuard()
@@ -307,6 +294,30 @@ func (p *Provider) bind(ctx context.Context, record bool) error {
 	}
 
 	p.bound = true
+
+	return nil
+}
+
+// captureStore reads the store's identity where the provider was built without it, an unconfigured store's, which
+// tart may not have made yet (it makes ~/.tart only once it first runs): a configured one was proved when the
+// provider was built. What it reads is judged by the next checkStore.
+func (p *Provider) captureStore() error {
+	if p.volume != nil {
+		return nil
+	}
+
+	if p.cfg.StorageDir == "" {
+		if err := os.MkdirAll(p.home, 0o700); err != nil {
+			return fmt.Errorf("tart: make the store %s: %w", p.home, err)
+		}
+	}
+
+	v, err := p.readVolume(p.home)
+	if err != nil {
+		return fmt.Errorf("%w: %s could not be read: %w", errStoreVolume, p.home, err)
+	}
+
+	p.volume = &v
 
 	return nil
 }
@@ -349,6 +360,13 @@ func (p *Provider) bindStore(ctx context.Context, id string) error {
 				"billet's runs from it, run %s", errStoreMoved, p.home, acceptCommand)
 		}
 
+		// EVERY START OF A NODE, not only its first: a record is no proof that the node's guests are its store's,
+		// since a state directory the node used before can be named again while a guest it launched from another
+		// store since runs on.
+		if p.recordsStore {
+			return p.proveRunningHere(ctx, false)
+		}
+
 		return nil
 	}
 
@@ -385,36 +403,8 @@ func (p *Provider) bindStore(ctx context.Context, id string) error {
 // proveNoGuestElsewhere proves, for a node with no record of its store, that every guest of billet's the host runs
 // is one of this store's, and that the account's default store, where it is another, holds none.
 func (p *Provider) proveNoGuestElsewhere(ctx context.Context) error {
-	running, err := p.billetGuestsRunning(ctx)
-	if err != nil {
-		return fmt.Errorf("%w: this node has no record of its store, and the host's processes could not be read "+
-			"whole to prove no guest of billet's runs from another: %w", errStoreMoved, err)
-	}
-
-	here, err := storeGuests(p.home)
-	if err != nil {
-		return fmt.Errorf("%w: read the guests of %s: %w", errStoreMoved, p.home, err)
-	}
-
-	var elsewhere []string
-
-	for i, name := range running {
-		// A NAME IS NOT A GUEST: a probe's name is the same in every store of a deployment, and a name running twice
-		// is in two stores at once, so either refuses; only a lease's, running once, is matched to this store's.
-		switch {
-		case strings.HasPrefix(name, probePrefix):
-			elsewhere = append(elsewhere, name+" (a probe, whose store cannot be told)")
-		case i > 0 && running[i-1] == name:
-			elsewhere = append(elsewhere, name+" (running twice)")
-		case !slices.Contains(here, name):
-			elsewhere = append(elsewhere, name)
-		}
-	}
-
-	if len(elsewhere) > 0 {
-		return fmt.Errorf("%w: this node has no record of its store, and the host runs billet's %s, which %s does "+
-			"not hold; once they are stopped, run %s", errStoreMoved, strings.Join(elsewhere, ", "), p.home,
-			acceptCommand)
+	if err := p.proveRunningHere(ctx, true); err != nil {
+		return err
 	}
 
 	if p.defaultStore == "" || p.defaultStore == p.home {
@@ -431,6 +421,43 @@ func (p *Provider) proveNoGuestElsewhere(ctx context.Context) error {
 		return fmt.Errorf("%w: this node has no record of its store, is configured for %s, and %s holds billet's "+
 			"%s; once nothing of billet's runs from %s, run %s", errStoreMoved, p.home, p.defaultStore,
 			strings.Join(left, ", "), p.defaultStore, acceptCommand)
+	}
+
+	return nil
+}
+
+// proveRunningHere proves every guest of billet's the host runs is one this store holds, from the host's whole
+// process table: a name running twice is in two stores at once and refuses, and so, for a first record, does any
+// probe, since a probe's name is the same in every store of a deployment and a record is what tells the stores
+// apart; with a record, a probe is matched to this store's like a lease.
+func (p *Provider) proveRunningHere(ctx context.Context, first bool) error {
+	running, err := p.billetGuestsRunning(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: the host's processes could not be read whole to prove no guest of billet's runs "+
+			"from another store than %s: %w", errStoreMoved, p.home, err)
+	}
+
+	here, err := storeGuests(p.home)
+	if err != nil {
+		return fmt.Errorf("%w: read the guests of %s: %w", errStoreMoved, p.home, err)
+	}
+
+	var elsewhere []string
+
+	for i, name := range running {
+		switch {
+		case first && strings.HasPrefix(name, probePrefix):
+			elsewhere = append(elsewhere, name+" (a probe, whose store cannot be told)")
+		case i > 0 && running[i-1] == name:
+			elsewhere = append(elsewhere, name+" (running twice)")
+		case !slices.Contains(here, name):
+			elsewhere = append(elsewhere, name)
+		}
+	}
+
+	if len(elsewhere) > 0 {
+		return fmt.Errorf("%w: the host runs billet's %s, which %s does not hold; once they are stopped, run %s",
+			errStoreMoved, strings.Join(elsewhere, ", "), p.home, acceptCommand)
 	}
 
 	return nil
@@ -461,6 +488,11 @@ func storeGuests(home string) ([]string, error) {
 
 // isBilletGuest is whether a VM's name is a lease's or a probe's, the two that run.
 func isBilletGuest(name string) bool {
+	// A STAGING CLONE IS NEVER LAUNCHED (Launch refuses the name, and List leaves it out), so it is no guest.
+	if strings.HasSuffix(name, stagingSuffix) {
+		return false
+	}
+
 	_, lease := provider.LeaseOf(name)
 
 	return lease || strings.HasPrefix(name, probePrefix)
@@ -483,6 +515,16 @@ func (p *Provider) billetGuestsRunning(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("%s: %w: %s", p.ps, err, strings.TrimSpace(stderr.String()))
 	}
 
+	// A TABLE IS WHOLE ONLY AS PS LEFT IT WITH NOTHING TO SAY: a word on its error stream, or a last row with no
+	// end, is a table that may be missing what matters.
+	if stderr.Len() > 0 {
+		return nil, fmt.Errorf("%s said something on its error stream, so its table may not be whole", p.ps)
+	}
+
+	if out := stdout.String(); out != "" && !strings.HasSuffix(out, "\n") {
+		return nil, fmt.Errorf("%s answered a last row with no end, so its table may not be whole", p.ps)
+	}
+
 	var (
 		running []string
 		init    bool
@@ -502,7 +544,11 @@ func (p *Provider) billetGuestsRunning(ctx context.Context) ([]string, error) {
 		init = init || pid == 1
 
 		command = strings.TrimSpace(command)
-		if tartWords(command) == 0 {
+
+		// A COMMAND PS COULD NOT READ is shown as its executable's name in parentheses, so it is asked of its
+		// executable like one that names tart.
+		opaque := strings.HasPrefix(command, "(") && strings.HasSuffix(command, ")")
+		if tartWords(command) == 0 && !opaque {
 			continue
 		}
 
@@ -522,7 +568,7 @@ func (p *Provider) billetGuestsRunning(ctx context.Context) ([]string, error) {
 		name, guest, known := guestNameOf(command)
 
 		switch {
-		case !known:
+		case opaque || !known:
 			running = append(running, fmt.Sprintf("a tart process whose command cannot be read (pid %d)", pid))
 		case guest && isBilletGuest(name):
 			running = append(running, name)
@@ -738,6 +784,10 @@ func (p *Provider) StoreRecordProblem(ctx context.Context, stateDir string) (str
 	}
 
 	if !recorded {
+		if problem := p.storeProblem(); problem != "" {
+			return problem, nil
+		}
+
 		return firstStartProblem(p.proveNoGuestElsewhere(ctx)), nil
 	}
 
@@ -756,6 +806,35 @@ func (p *Provider) StoreRecordProblem(ctx context.Context, stateDir string) (str
 	}
 
 	return "", nil
+}
+
+// storeProblem says, reading only, what a node's start would refuse of the store itself before any record is asked:
+// one that is there but is not judged a store of its own, or whose id is not one billet wrote. One not there yet
+// is a store tart would make.
+func (p *Provider) storeProblem() string {
+	v, err := p.readVolume(p.home)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && p.cfg.StorageDir == "":
+		return ""
+	case err != nil:
+		return fmt.Sprintf("%s could not be read: %v", p.home, err)
+	}
+
+	judge := judgeStoreStructure
+	if p.cfg.StorageDir != "" {
+		judge = judgeStoreVolume
+	}
+
+	if err := judge(p.home, v); err != nil {
+		return err.Error()
+	}
+
+	if _, _, err := readStoreID(p.home); err != nil {
+		return err.Error()
+	}
+
+	return ""
 }
 
 // firstStartProblem says a first start's refusal as the check reports it: a refusal is a problem the check says,
@@ -793,6 +872,11 @@ func AcceptStore(ctx context.Context, owner string, cfg config.TartConfig, state
 	if p.accountLock == "" {
 		return AcceptedStore{}, errors.New("tart: an accept is made under the account's store lock, and none " +
 			"was given")
+	}
+
+	// THE STORE ACCEPTED IS JUDGED AS A START WOULD JUDGE IT, so no store is recorded that the start refuses.
+	if err := p.captureStore(); err != nil {
+		return AcceptedStore{}, err
 	}
 
 	guard, err := p.accountGuard()
@@ -853,12 +937,40 @@ func AcceptStore(ctx context.Context, owner string, cfg config.TartConfig, state
 		return AcceptedStore{}, err
 	}
 
+	// STILL THE STORE PROVED, its id the one made, immediately before it is recorded.
+	if err := p.checkStore(); err != nil {
+		return AcceptedStore{}, err
+	}
+
+	if now, has, err := readStoreID(p.home); err != nil || !has || now != id {
+		return AcceptedStore{}, fmt.Errorf("%w: %s's id is not the one made", errStoreVolume, p.home)
+	}
+
 	next := StoreRecord{Schema: storeRecordSchema, Store: p.home, ID: id, Proof: proof, At: p.now().UTC()}
 	if err := writeStoreRecord(stateDir, next, false); err != nil {
 		return AcceptedStore{}, err
 	}
 
 	return AcceptedStore{Record: next, Old: old.Store}, nil
+}
+
+// ownInventory reads a store's identity and whether its own directories are its own, as a bound store's are
+// judged; not judged is a store whose listing cannot be vouched for.
+func (p *Provider) ownInventory(home string) (storeVolume, bool) {
+	v, err := p.readVolume(home)
+	if err != nil || judgeStoreStructure(home, v) != nil {
+		return storeVolume{}, false
+	}
+
+	return v, true
+}
+
+// sameInventory is whether two readings of a store name the same store and the same vms/.
+func sameInventory(a, b storeVolume) bool {
+	va, oka := subdirNamed(a.Subdirs, "vms")
+	vb, okb := subdirNamed(b.Subdirs, "vms")
+
+	return a.Device == b.Device && a.Inode == b.Inode && oka == okb && va == vb
 }
 
 // isStore is whether the store a record names reads as itself, by its id: an id that cannot be read, or another,
@@ -879,7 +991,7 @@ func listedGuests(home string) ([]string, bool) {
 
 // proveStoreLeft proves nothing of billet's runs from the store a node last used, and names how.
 func (p *Provider) proveStoreLeft(ctx context.Context, old StoreRecord) (string, error) {
-	if proof, ok, err := proveByID(old); err != nil || ok {
+	if proof, ok, err := p.proveByID(old); err != nil || ok {
 		return proof, err
 	}
 
@@ -901,15 +1013,23 @@ func (p *Provider) proveStoreLeft(ctx context.Context, old StoreRecord) (string,
 
 // proveByID proves the old store left by reading it as itself: its id the one recorded before its guests are
 // listed and after, and none listed. Not ok, with no error, is a store that cannot be read as itself.
-func proveByID(old StoreRecord) (string, bool, error) {
+func (p *Provider) proveByID(old StoreRecord) (string, bool, error) {
 	if old.ID == "" || old.Store == "" || !isStore(old) {
+		return "", false, nil
+	}
+
+	// ITS INVENTORY ITS OWN: its vms/ no link and no other volume, and the same directory before the listing and
+	// after it, since a store's id says nothing of what is mounted over or linked from its vms/.
+	before, judged := p.ownInventory(old.Store)
+	if !judged {
 		return "", false, nil
 	}
 
 	guests, listed := listedGuests(old.Store)
 
 	// STILL ITSELF AFTER THE LISTING: a volume gone between the two answers no listing at all.
-	if !listed || !isStore(old) {
+	if after, judgedAfter := p.ownInventory(old.Store); !listed || !judgedAfter || !isStore(old) ||
+		!sameInventory(before, after) {
 		return "", false, nil
 	}
 

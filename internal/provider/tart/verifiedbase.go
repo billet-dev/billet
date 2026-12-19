@@ -654,14 +654,9 @@ func (p *Provider) deleteOwnedVM(ctx context.Context, name string) error {
 		return fmt.Errorf("delete %s: %w", name, err)
 	}
 
-	// ITS RUN LOG IS REMOVED ONLY FROM THE STORE THE NODE STARTED WITH (#1460), proved after the delete.
-	if err := p.checkStore(); err != nil {
-		return err
-	}
-
-	p.removeRunLog(name)
-
-	return nil
+	// ITS RUN LOG IS REMOVED ONLY FROM THE STORE THE NODE STARTED WITH (#1460), proved after the delete, and a store
+	// that went away is said to the verification, never lost.
+	return p.removeRunLog(name)
 }
 
 // deleteBase removes a finished base under its own exclusive lock, so a launch that

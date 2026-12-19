@@ -234,6 +234,11 @@ func (p *Provider) verify(
 		return nil, fmt.Errorf("tart: verify %s: another verification of this image is running: %w", key, err)
 	}
 
+	// THE LOCK IS OF THE STORE THE NODE STARTED WITH ONLY IF IT STILL IS, after its wait (#1460).
+	if err := p.checkStore(); err != nil {
+		return nil, err
+	}
+
 	// BEFORE ANYTHING THAT CAN FAIL FOR A REASON OF ITS OWN, a registry that is down among them:
 	// on a node whose file names no tier, this is what the refresh tries again from.
 	// FROM THE FIRST READ, not from just before the pull: an unpromote during the cleanup or a
@@ -356,7 +361,10 @@ func (p *Provider) verify(
 	}
 
 	if stale != "" {
-		if err := p.deleteBase(ctx, stale); err != nil {
+		if err := p.deleteBase(ctx, stale); errors.Is(err, errStoreVolume) {
+			// A STORE THAT WENT AWAY IS SAID, never verified past (#1460).
+			return nil, fmt.Errorf("tart: verify %s: %w", key, err)
+		} else if err != nil {
 			p.log.Error("could not remove a base no record names; the next verification of its "+
 				"image removes it", "vm", stale, "error", err)
 		}
@@ -693,6 +701,11 @@ func (p *Provider) runProbe(
 	if err := waitFlock(ctx, custody, syscall.LOCK_EX, lockSettle); err != nil {
 		return "", fmt.Errorf("something still holds the probe's custody file, so its guest may "+
 			"still be running: %w", err)
+	}
+
+	// THE CUSTODY IS OF THE STORE THE NODE STARTED WITH ONLY IF IT STILL IS, after its wait (#1460).
+	if err := p.checkStore(); err != nil {
+		return "", err
 	}
 
 	claim, err := p.claimGuest(ctx, probe, rec.GuestOS, true)

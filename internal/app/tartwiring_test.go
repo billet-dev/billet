@@ -28,6 +28,19 @@ func TestANodesTartProviderReadsItsStateDirectory(t *testing.T) {
 
 	t.Cleanup(func() { tartAccountHome = was })
 
+	// A CENSUS OF THE TEST'S OWN: pid 1 and nothing of tart's, whatever the host running it runs.
+	ps := filepath.Join(t.TempDir(), "ps")
+	if err := forkSafeWriteFile(ps, []byte("#!/bin/sh\necho '    1 /sbin/launchd'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	wasTable := tartProcessTable
+	tartProcessTable = func() (string, func(int) (string, error)) {
+		return ps, func(int) (string, error) { return "/sbin/launchd", nil }
+	}
+
+	t.Cleanup(func() { tartProcessTable = wasTable })
+
 	cfg := &config.Config{Node: &config.NodeConfig{
 		Provider: config.ProviderTart,
 		StateDir: t.TempDir(),
@@ -64,6 +77,11 @@ func TestANodesTartProviderReadsItsStateDirectory(t *testing.T) {
 
 	if _, err := os.Stat(record); err == nil {
 		t.Fatal("an upgrade's probe recorded the node's store")
+	}
+
+	// AND IT HOLDS THE ACCOUNT'S STORE, as any billet of the account running on it does.
+	if held, err := os.ReadFile(lockPath); err != nil || !strings.Contains(string(held), filepath.Join(home, ".tart")) {
+		t.Fatalf("the probe's account lock reads %q, %v; want it to name the store", held, err)
 	}
 
 	if _, err := nodeProvider(t.Context(), cfg, "0123456789abcdef0123456789abcdef", false); err != nil {

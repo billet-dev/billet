@@ -3944,6 +3944,7 @@ func TestAVerdictFoundAsTheStoreWentAwayIsNotRecorded(t *testing.T) {
 
 	v := externalVolume()
 	p.volume = &v
+	p.cfg.StorageDir = p.home
 	p.readVolume = func(string) (storeVolume, error) {
 		now := externalVolume()
 
@@ -4015,5 +4016,34 @@ func TestAGuestAskedThroughAStoreThatChangedIsNotWaitedOut(t *testing.T) {
 	if _, err := p.retryGuest(ctx, "billet-probe", probeCheck{name: "its agent", script: "exit 0"}); !errors.Is(err,
 		errStoreVolume) || ctx.Err() != nil {
 		t.Fatalf("retryGuest = %v (context %v); want the store's error at once", err, ctx.Err())
+	}
+}
+
+// A VERIFICATION'S DELETE SAYS A STORE THAT WENT AWAY AFTER IT (#1460): the store changing only once tart has deleted
+// the VM, the run log is kept and the delete answers could-not-tell, so a verdict reached before is not the image's.
+func TestAVerificationsDeleteSaysAStoreThatWentAwayAfterIt(t *testing.T) {
+	t.Parallel()
+
+	s, p := verifiedStub(t)
+
+	const name = "billetbase-x-1"
+	if _, err := p.run(t.Context(), "clone", "ghcr.io/x/y", name); err != nil {
+		t.Fatal(err)
+	}
+
+	v := externalVolume()
+	p.volume = &v
+	p.readVolume = func(string) (storeVolume, error) {
+		now := externalVolume()
+
+		if argv, err := os.ReadFile(s.argvLog); err == nil && strings.Contains(string(argv), "delete") {
+			now.Device++
+		}
+
+		return now, nil
+	}
+
+	if err := p.deleteOwnedVM(t.Context(), name); !errors.Is(err, errStoreVolume) {
+		t.Fatalf("a delete whose store went away after tart's delete: %v; want could-not-tell", err)
 	}
 }

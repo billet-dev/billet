@@ -306,7 +306,8 @@ func (p *Provider) deleteProvenOurs(ctx context.Context, id string) error {
 		return fmt.Errorf("delete %s: %w", id, err)
 	}
 
-	p.removeRunLog(id)
+	// THE VM IS ALREADY PROVED ABSENT: its log kept is housekeeping, said in the log.
+	p.dropRunLog(id)
 
 	return nil
 }

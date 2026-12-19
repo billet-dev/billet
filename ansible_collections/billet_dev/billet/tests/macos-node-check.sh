@@ -271,6 +271,7 @@ run "a dry run diffs and runs nothing" pass -- --check -e "@$work/config-b.yml"
 cmp -s "$conf" "$work/before.yaml" || { echo "FAIL: a dry run changed the configuration" >&2; exit 1; }
 grep -q '^+  max_vcpu: 16$' "$work/out.log" || { echo "FAIL: a dry run printed no diff" >&2; exit 1; }
 grep -q 'runs `billet local down`' "$work/out.log" || { echo "FAIL: a dry run did not say a converge would drain" >&2; exit 1; }
+grep -q 'billet node tart-store accept --if-stopped' "$work/out.log" || { echo "FAIL: a dry run did not say a converge would accept the store" >&2; exit 1; }
 
 # 8. `local up` refusing after the replacement: the run fails, says where the
 #    previous configuration is, and does not claim the node is stopped.

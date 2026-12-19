@@ -498,8 +498,9 @@ func WithAccountLock(path string) Option {
 	return func(p *Provider) { p.accountLock = path }
 }
 
-// withProcessTable reads the host's processes through ps and names each one's executable through path, for a test.
-func withProcessTable(ps string, path func(pid int) (string, error)) Option {
+// WithProcessTable reads the host's processes through ps and names each one's executable through path. For a
+// test, whose census must not read the processes of whatever host runs it.
+func WithProcessTable(ps string, path func(pid int) (string, error)) Option {
 	return func(p *Provider) { p.ps, p.processPath = ps, path }
 }
 
@@ -2009,17 +2010,24 @@ func (p *Provider) runLogPath(name string) string {
 
 // removeRunLog drops a deleted VM's run log. The VM is gone either way, so a log that
 // cannot be removed is reported and fails nothing.
-func (p *Provider) removeRunLog(name string) {
+func (p *Provider) removeRunLog(name string) error {
 	// ONLY FROM THE STORE THE NODE STARTED WITH (#1460), proved after whatever command came before: a log left is
-	// the next deletion's to remove.
+	// the next deletion's to remove, and the store's failure is said to a caller that decides from it.
 	if err := p.checkStore(); err != nil {
-		p.log.Warn("kept a deleted VM's run log, since the store is not proved the node's", "vm", name, "error", err)
-
-		return
+		return err
 	}
 
 	if err := os.Remove(p.runLogPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		p.log.Warn("could not remove a deleted VM's run log", "vm", name, "error", err)
+	}
+
+	return nil
+}
+
+// dropRunLog is removeRunLog where a teardown is already decided: a log kept is housekeeping, said in the log.
+func (p *Provider) dropRunLog(name string) {
+	if err := p.removeRunLog(name); err != nil {
+		p.log.Warn("kept a deleted VM's run log, since the store is not proved the node's", "vm", name, "error", err)
 	}
 }
 
@@ -2066,7 +2074,8 @@ func (p *Provider) removeAbsentVMRunLog(ctx context.Context, name string) {
 		return
 	}
 
-	p.removeRunLog(name)
+	// A LEASE'S TEARDOWN IS ALREADY DECIDED: its log kept is housekeeping, said in the log.
+	p.dropRunLog(name)
 }
 
 // launchStatus reports what BILLET's launcher recorded about this launch, in

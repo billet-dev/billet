@@ -957,6 +957,10 @@ func serverHostname(addr string) (string, error) {
 // tartAccountHome is the account's home, by its uid; a variable so a test can give its own.
 var tartAccountHome = tart.AccountHome
 
+// tartProcessTable is the ps and the executable lookup a tart provider's census reads; a variable so a test's census
+// reads a table of its own, never the processes of whatever host runs it.
+var tartProcessTable = func() (string, func(int) (string, error)) { return "/bin/ps", jobusage.ProcessPath }
+
 // NewProbeProvider is NewProvider for a probe's microVM, owned by owner so the node's sweep
 // leaves it, whose root disks' discards are recorded for the node's own deployment (#1518), so
 // the node's purge deletes them; recorded for owner, no purge would.
@@ -1096,6 +1100,7 @@ func NewProvider(cfg *config.Config, deployment string, storeOptions ...ceph.Opt
 			tart.WithStateDir(stateDir),
 			tart.WithAccountLock(tart.AccountStoreLock(accountHome)),
 			tart.WithDefaultStore(tart.AccountDefaultStore(accountHome)),
+			tart.WithProcessTable(tartProcessTable()),
 			// READ AT EACH START OF A GUEST, because the node records it at every
 			// registration, after this provider is built.
 			tart.WithMacOSLimit(func() (int, bool, error) {
