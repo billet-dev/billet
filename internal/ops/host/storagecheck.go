@@ -26,7 +26,7 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 
 	charges, err := a.WorkspaceStorageCharges(ctx)
 	if err != nil {
-		fmt.Fprintf(env.Stdout, "storage  what workspaces' checkouts are charged could not be read: %v\n", err)
+		fmt.Fprintf(env.Stdout, "storage  what workspaces' disks are charged could not be read: %v\n", err)
 
 		return
 	}
@@ -37,9 +37,9 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 	switch {
 	case !limits.LimitsStorage():
 		fmt.Fprintf(env.Stdout, "storage  workspaces' storage is not limited (server.workspaces.max_storage and "+
-			"max_storage_per_owner are unset); open checkouts are charged %s\n", charged)
+			"max_storage_per_owner are unset); open workspaces' disks are charged %s\n", charged)
 	default:
-		line := "storage  open checkouts are charged " + charged
+		line := "storage  open workspaces' disks are charged " + charged
 
 		if limits.MaxStorage > 0 {
 			line += " of server.workspaces.max_storage " + limits.MaxStorage.Approx()
@@ -60,13 +60,20 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 			strings.Join(charges.UnsizedNodes, ", "))
 	}
 
+	// A GOLDEN WHOSE DISK NO CAPTURE OR FIND READ: a create from it is refused under a limit.
+	if len(charges.UnreadGoldens) > 0 && limits.LimitsStorage() {
+		fmt.Fprintf(env.Stdout, "storage  golden(s) %s: no capture or find has read their disk, so the storage "+
+			"limit refuses every create from them; start or resume a workspace of each on a node at wire 134 "+
+			"or newer, or build each again there\n", strings.Join(charges.UnreadGoldens, ", "))
+	}
+
 	if charges.Unknown == 0 {
 		return
 	}
 
 	named := make([]string, 0, len(charges.Named))
 	for _, u := range charges.Named {
-		named = append(named, fmt.Sprintf("%s (%s, %s's, %s)", u.ID, u.Name, u.Owner, u.State))
+		named = append(named, u.String())
 	}
 
 	if more := charges.Unknown - int64(len(charges.Named)); more > 0 {
@@ -79,6 +86,6 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 	}
 
 	fmt.Fprintf(env.Stdout, "storage  %d open workspaces are charged a size this ledger cannot tell, %s: %s; "+
-		"resume or start each so its checkout is read, or remove it\n", charges.Unknown, consequence,
+		"resume or start each on a node at wire 134 or newer so its checkout and its golden's disk are read, or remove it\n", charges.Unknown, consequence,
 		strings.Join(named, ", "))
 }

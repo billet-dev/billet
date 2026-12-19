@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 133
+	Version = 134
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1701,6 +1701,18 @@ const (
 	// plain claim sent in its place. The claim of what a process holds carries no secret. An older node
 	// sends neither, and a plane at it behaves as below it. MinVersion does not move.
 	VersionPredecessorCustody = 133
+
+	// VersionRootBytes is the version from which a find of a running VMM answers the size of the
+	// root disk it holds, read from its device (WorkspaceResult.RootBytes, #516): a workspace's or a
+	// golden build's root, a clone of its golden's disk, which a restore never resizes, so the plane
+	// records it as that golden's disk size, every workspace of the golden's root charge.
+	//
+	// A golden build's capture answers the size of its builder's root too.
+	//
+	// REPORTED, NEVER REFUSED: below it a find answers no size, which the plane reads as one it cannot
+	// tell, and the node's client drops the field. MinVersion does not move; under a storage limit a
+	// repository's or the base golden is built only on a host at it (alloc.RootBytesGoldenWireVersion).
+	VersionRootBytes = 134
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id

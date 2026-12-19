@@ -1,8 +1,11 @@
 package e2e
 
 import (
+	"errors"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/provider/simulated"
 	"github.com/billet-dev/billet/internal/workspace"
 	"github.com/billet-dev/billet/internal/workspacectl"
@@ -83,4 +86,111 @@ func TestAFindMeasuresACheckoutNoStartRead(t *testing.T) {
 	waitUntil(t, "a find to read the checkout's size", func() bool {
 		return workspaceIn(t, s, ws.ID).VolumeBytes == size
 	})
+}
+
+// A FIND OF A RUNNING WORKSPACE'S VMM RECORDS ITS GOLDEN'S DISK SIZE (#516), through the plane, the wire
+// and the node as they run: the root it holds is a clone of its golden's disk, which charges every
+// workspace of the golden for its root.
+func TestAFindRecordsAGoldensDiskFromAWorkspacesRoot(t *testing.T) {
+	host := simulated.NewHost()
+	gate := &gatedProvider{}
+
+	s := newStack(t, workspaceStackOpts(host, gate)...)
+	stop := s.run(t)
+	defer stop()
+
+	golden := buildGolden(t, s)
+
+	if golden.DiskBytes != 0 {
+		t.Fatalf("a golden none of whose VMMs was read has its disk at %d", golden.DiskBytes)
+	}
+
+	const size = int64(8) << 30
+
+	host.SetRootBytes(size)
+
+	ws, err := s.scheduler.Workspaces().Create(t.Context(), workspacectl.CreateRequest{
+		Owner: "octocat", Organisation: "acme", Repository: "acme/test", Name: "rooted",
+		GoldenID: golden.ID, By: "octocat",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	awaitWorkspace(t, s, ws.ID, workspace.StateRunning)
+
+	waitUntil(t, "a find to read the golden's disk", func() bool {
+		g, err := s.alloc.Golden(t.Context(), golden.ID)
+
+		return err == nil && g.DiskBytes == size
+	})
+}
+
+// A GOLDEN IS PUBLISHED WITH ITS DISK READ AT ITS CAPTURE (#516), from its builder's root, through the
+// plane, the wire and the node as they run: the first workspace of it is admitted under a storage limit
+// without waiting for a find of one of its own.
+func TestAGoldenIsPublishedWithItsDiskReadAtItsCapture(t *testing.T) {
+	host := simulated.NewHost()
+	gate := &gatedProvider{}
+
+	s := newStack(t, workspaceStackOpts(host, gate)...)
+	stop := s.run(t)
+	defer stop()
+
+	const size = int64(8) << 30
+
+	host.SetRootBytes(size)
+
+	golden := buildGolden(t, s)
+
+	if golden.State != workspace.GoldenPublished || golden.DiskBytes != size {
+		t.Fatalf("a golden whose builder's root was read at its capture is %s with its disk at %d, want "+
+			"published at %d", golden.State, golden.DiskBytes, size)
+	}
+}
+
+// A STORAGE LIMIT ADMITS A CREATE BY WHAT ITS DISKS MAY HOLD, END TO END (#516): its node registers the
+// size it creates a checkout at, its golden's capture reads its disk, and the deployment's limit admits
+// a workspace whose checkout and root fit it and refuses, for storage, the next one whose checkout would
+// still fit beside it but not its root: the open workspace's root and the new one's are both summed.
+func TestAStorageLimitAdmitsACreateByWhatItsDisksMayHold(t *testing.T) {
+	host := simulated.NewHost()
+	gate := &gatedProvider{}
+
+	const checkout, root = int64(32) << 30, int64(8) << 30
+
+	// SAID BEFORE THE NODE REGISTERS, which is when it says its checkout size.
+	host.SetCheckoutBytes(checkout)
+	host.SetRootBytes(root)
+
+	s := newStack(t, append(workspaceStackOpts(host, gate), withAlsoConfigure(func(c *config.Config) {
+		c.Server.Workspaces.MaxStorage = config.ByteSize(2*checkout + root)
+	}))...)
+	stop := s.run(t)
+	defer stop()
+
+	golden := buildGolden(t, s)
+	if golden.DiskBytes != root {
+		t.Fatalf("the golden was published with its disk at %d, want %d", golden.DiskBytes, root)
+	}
+
+	create := func(name string) (workspace.Workspace, error) {
+		return s.scheduler.Workspaces().Create(t.Context(), workspacectl.CreateRequest{
+			Owner: "octocat", Organisation: "acme", Repository: "acme/test", Name: name,
+			GoldenID: golden.ID, By: "octocat",
+		})
+	}
+
+	first, err := create("fits")
+	if err != nil {
+		t.Fatalf("a create whose checkout and root fit the limit: %v", err)
+	}
+
+	if _, err := create("past"); !errors.Is(err, alloc.ErrStorageCap) {
+		t.Fatalf("a create past the limit answered %v, want a refusal for storage", err)
+	}
+
+	if got := workspaceIn(t, s, first.ID); got.State == workspace.StateFailed {
+		t.Errorf("the refusal touched the workspace it summed: %s", got.State)
+	}
 }

@@ -20,13 +20,13 @@ func TestStatusSaysWhatWorkspacesStorageIsChargedAndAgainstWhat(t *testing.T) {
 		want    string
 	}{
 		{"no limit", &config.WorkspacesConfig{}, alloc.StorageCharges{Charged: int64(64 * config.GiB)},
-			"storage   open checkouts charged 64GiB; not limited (server.workspaces sets no max_storage or " +
+			"storage   open workspaces' disks charged 64GiB; not limited (server.workspaces sets no max_storage or " +
 				"max_storage_per_owner)"},
 		{"both limits", &config.WorkspacesConfig{MaxStorage: 2 * config.TiB, MaxStoragePerOwner: 256 * config.GiB},
 			alloc.StorageCharges{Charged: int64(64 * config.GiB)},
-			"storage   open checkouts charged 64GiB of max_storage 2TiB, each owner held to 256GiB"},
+			"storage   open workspaces' disks charged 64GiB of max_storage 2TiB, each owner held to 256GiB"},
 		{"unknown", &config.WorkspacesConfig{MaxStorage: 2 * config.TiB}, alloc.StorageCharges{Unknown: 3},
-			"storage   open checkouts charged 0B of max_storage 2TiB; 3 charged a size this ledger cannot tell " +
+			"storage   open workspaces' disks charged 0B of max_storage 2TiB; 3 charged a size this ledger cannot tell " +
 				"(billet check names them)"},
 	} {
 		if got := storageStatusLine(tc.w, tc.charges); got != tc.want {

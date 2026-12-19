@@ -1412,15 +1412,19 @@ func TestAFindSaysTheSizeOfTheCheckoutItsInstanceHolds(t *testing.T) {
 	cmd := aLaunch()
 	name := provider.InstanceName(cmd.Compute)
 
-	for _, tc := range []struct{ read, said int64 }{{1 << 35, 1 << 35}, {0, 0}, {-1, 0}} {
+	for _, tc := range []struct{ read, said, rootRead, rootSaid int64 }{
+		{1 << 35, 1 << 35, 1 << 33, 1 << 33},
+		{0, 0, 0, 0},
+		{-1, 0, -(1 << 33), 0},
+	} {
 		r, _ := launchingRunner(t, map[string]*provider.Instance{name: {ID: name, Name: name, Running: true,
-			RunningObserved: true, CheckoutBytes: tc.read}})
+			RunningObserved: true, CheckoutBytes: tc.read, RootBytes: tc.rootRead}})
 
 		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceFind, cmd, false)
 		if !res.OK || res.Workspace == nil || !res.Workspace.Found || !res.Workspace.Running ||
-			res.Workspace.CheckoutBytes != tc.said {
-			t.Errorf("a find of an instance holding a checkout read at %d = %+v (%s), want found saying %d", tc.read,
-				res.Workspace, res.Error, tc.said)
+			res.Workspace.CheckoutBytes != tc.said || res.Workspace.RootBytes != tc.rootSaid {
+			t.Errorf("a find of an instance holding a checkout read at %d and a root at %d = %+v (%s), want found "+
+				"saying %d and %d", tc.read, tc.rootRead, res.Workspace, res.Error, tc.said, tc.rootSaid)
 		}
 	}
 

@@ -281,6 +281,11 @@ func (h *harness) publish(t *testing.T) {
 		err = h.a.MarkComputeGone(ctx, b.ID, next, workspace.ProofTeardownStopped, "")
 	}
 
+	// ITS DISK READ, as its capture reads it, before it is published (#516).
+	if err == nil {
+		err = h.a.RecordGoldenDiskBytes(ctx, g.ID, int64(8*config.GiB))
+	}
+
 	if err == nil {
 		err = h.a.PublishGolden(ctx, g.ID)
 	}

@@ -640,27 +640,31 @@ UPDATE workspaces SET egress_closed = '', egress_closed_since = '', egress_close
    AND EXISTS (SELECT 1 FROM workspace_computes c WHERE c.id = @current_compute AND c.node = @node);
 
 -- name: SumWorkspaceCharges :one
--- What every open workspace's checkout is charged together, or one owner's where by_owner is 1
--- (#516): its size as its device was read where one was read, else what was reserved for it; and how
--- many are charged a size the ledger cannot tell, neither read nor reserved, which no sum may read as
--- none. Open is every workspace not destroyed, whose storage is discarded on proof, nor failed,
--- which never dispatched a VMM that could have made a checkout.
-SELECT CAST(COALESCE(SUM(CASE WHEN volume_bytes > 0 THEN volume_bytes ELSE reserved_volume_bytes END), 0)
-            AS BIGINT) AS charged,
-       CAST(COALESCE(SUM(CASE WHEN volume_bytes = 0 AND reserved_volume_bytes = 0 THEN 1 ELSE 0 END), 0)
-            AS BIGINT) AS unknown
-  FROM workspaces
- WHERE state NOT IN ('destroyed', 'failed')
-   AND (CAST(@by_owner AS BIGINT) = 0 OR owner_id = @owner_id);
+-- What every open workspace's disks are charged together, or one owner's where by_owner is 1
+-- (#516): its checkout's size as its device was read where one was read, else what was reserved for
+-- it, and its root's, its golden's disk size as a find read it; and how many are charged a size the
+-- ledger cannot tell, either part neither read nor reserved, which no sum may read as none. Open is
+-- every workspace not destroyed, whose storage is discarded on proof, nor failed, which never
+-- dispatched a VMM that could have made a disk.
+SELECT CAST(COALESCE(SUM(CASE WHEN w.volume_bytes > 0 THEN w.volume_bytes ELSE w.reserved_volume_bytes END
+                         + COALESCE(g.disk_bytes, 0)), 0) AS BIGINT) AS charged,
+       CAST(COALESCE(SUM(CASE WHEN (w.volume_bytes = 0 AND w.reserved_volume_bytes = 0)
+                               OR COALESCE(g.disk_bytes, 0) = 0 THEN 1 ELSE 0 END), 0) AS BIGINT) AS unknown
+  FROM workspaces w LEFT JOIN goldens g ON g.id = w.golden_id
+ WHERE w.state NOT IN ('destroyed', 'failed')
+   AND (CAST(@by_owner AS BIGINT) = 0 OR w.owner_id = @owner_id);
 
 -- name: ListWorkspacesOfUnknownCharge :many
--- The open workspaces whose checkout is charged a size the ledger cannot tell (#516), oldest first,
--- bounded: what a refusal and `billet check` name, so an operator knows which to resume.
-SELECT id, name, owner, state
-  FROM workspaces
- WHERE state NOT IN ('destroyed', 'failed') AND volume_bytes = 0 AND reserved_volume_bytes = 0
-   AND (CAST(@by_owner AS BIGINT) = 0 OR owner_id = @owner_id)
- ORDER BY created_at, id
+-- The open workspaces charged a size the ledger cannot tell (#516), oldest first, bounded, and
+-- whether it is their root's, their golden's disk not yet read: what a refusal and `billet check`
+-- name, so an operator knows which to resume, or which golden's VMM to start.
+SELECT w.id, w.name, w.owner, w.state, w.golden_id,
+       CAST(CASE WHEN COALESCE(g.disk_bytes, 0) = 0 THEN 1 ELSE 0 END AS BIGINT) AS root_unknown
+  FROM workspaces w LEFT JOIN goldens g ON g.id = w.golden_id
+ WHERE w.state NOT IN ('destroyed', 'failed')
+   AND ((w.volume_bytes = 0 AND w.reserved_volume_bytes = 0) OR COALESCE(g.disk_bytes, 0) = 0)
+   AND (CAST(@by_owner AS BIGINT) = 0 OR w.owner_id = @owner_id)
+ ORDER BY w.created_at, w.id
  LIMIT CAST(@max_rows AS BIGINT);
 
 -- name: RecheckWorkspaceReservation :exec

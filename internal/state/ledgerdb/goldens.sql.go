@@ -234,7 +234,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome
+       rebuild, root_bytes, sizes, chrome, disk_bytes
   FROM goldens
  WHERE (CAST($1 AS BIGINT) = 1 OR state NOT IN ('removed', 'failed'))
  ORDER BY created_at DESC, id
@@ -292,6 +292,7 @@ func (q *Queries) ListGoldens(ctx context.Context, arg ListGoldensParams) ([]Gol
 			&i.RootBytes,
 			&i.Sizes,
 			&i.Chrome,
+			&i.DiskBytes,
 		); err != nil {
 			return nil, err
 		}
@@ -311,7 +312,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome
+       rebuild, root_bytes, sizes, chrome, disk_bytes
   FROM goldens
  WHERE state = 'published'
  ORDER BY created_at, id
@@ -365,6 +366,7 @@ func (q *Queries) ListPublishedGoldens(ctx context.Context) ([]Golden, error) {
 			&i.RootBytes,
 			&i.Sizes,
 			&i.Chrome,
+			&i.DiskBytes,
 		); err != nil {
 			return nil, err
 		}
@@ -384,7 +386,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome
+       rebuild, root_bytes, sizes, chrome, disk_bytes
   FROM goldens
  WHERE state IN ('building', 'publishing', 'retired', 'removing')
  ORDER BY created_at, id
@@ -437,6 +439,7 @@ func (q *Queries) ListUnsettledGoldens(ctx context.Context) ([]Golden, error) {
 			&i.RootBytes,
 			&i.Sizes,
 			&i.Chrome,
+			&i.DiskBytes,
 		); err != nil {
 			return nil, err
 		}
@@ -467,7 +470,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome
+       rebuild, root_bytes, sizes, chrome, disk_bytes
   FROM goldens WHERE id = $1
 `
 
@@ -511,6 +514,7 @@ func (q *Queries) ReadGolden(ctx context.Context, id string) (Golden, error) {
 		&i.RootBytes,
 		&i.Sizes,
 		&i.Chrome,
+		&i.DiskBytes,
 	)
 	return i, err
 }
@@ -530,6 +534,27 @@ type RecordGoldenChromeParams struct {
 // #1109): only on a browser golden, only over not said, so a word once recorded is never changed.
 func (q *Queries) RecordGoldenChrome(ctx context.Context, arg RecordGoldenChromeParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, recordGoldenChrome, arg.Chrome, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const recordGoldenDiskBytes = `-- name: RecordGoldenDiskBytes :execrows
+UPDATE goldens SET disk_bytes = $1 WHERE id = $2 AND disk_bytes < $1
+`
+
+type RecordGoldenDiskBytesParams struct {
+	DiskBytes int64
+	ID        string
+}
+
+// The size a find read a golden's disk at (#516): the root of a VMM restored from it, or of the build
+// that made it, read from its device, which is the root ceiling of every workspace of the golden. An
+// observation, recorded only where it is more than what was read before: a golden's disk never
+// changes, so a smaller read is no truer, and never lowers every workspace of it's charge.
+func (q *Queries) RecordGoldenDiskBytes(ctx context.Context, arg RecordGoldenDiskBytesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordGoldenDiskBytes, arg.DiskBytes, arg.ID)
 	if err != nil {
 		return 0, err
 	}

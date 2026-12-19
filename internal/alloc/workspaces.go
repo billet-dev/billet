@@ -436,7 +436,7 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 
 		// ADMITTED AGAINST THE STORAGE LIMITS IN THE TRANSACTION THAT RECORDS IT (#516), so two
 		// creates cannot both take the last of it; a refusal records nothing.
-		if err := a.admitStorageTx(ctx, q, req.OwnerID, req.Owner, node, reserved); err != nil {
+		if err := a.admitStorageTx(ctx, q, req.OwnerID, req.Owner, node, reserved, golden); err != nil {
 			return err
 		}
 

@@ -28,9 +28,9 @@ func printWorkspaceStorage(ctx context.Context, env cli.Env, a *alloc.Allocator,
 	fmt.Fprintln(env.Stdout, storageStatusLine(cfg.Server.Workspaces, charges))
 }
 
-// storageStatusLine renders what open checkouts are charged against w's storage limits.
+// storageStatusLine renders what open workspaces' disks are charged against w's storage limits.
 func storageStatusLine(w *config.WorkspacesConfig, charges alloc.StorageCharges) string {
-	line := "storage   open checkouts charged " + config.ByteSize(charges.Charged).Approx()
+	line := "storage   open workspaces' disks charged " + config.ByteSize(charges.Charged).Approx()
 
 	switch {
 	case !w.LimitsStorage():

@@ -75,3 +75,59 @@ func TestAFindsCheckoutSizeIsBelievedOnlyOfAVMMItFoundRunning(t *testing.T) {
 		}
 	}
 }
+
+// A FIND'S ROOT SIZE IS BELIEVED ONLY OF A VMM IT FOUND RUNNING, AT THE WIRE THAT SAYS IT (#516), and
+// only as a size a device can have.
+func TestAFindsRootSizeIsBelievedOnlyOfAVMMItFoundRunning(t *testing.T) {
+	t.Parallel()
+
+	const size = int64(1) << 33
+
+	at := nodeapi.VersionRootBytes
+
+	for _, tc := range []struct {
+		name string
+		wire int
+		res  *nodeapi.WorkspaceResult
+		want int64
+	}{
+		{"found running at the wire", at, &nodeapi.WorkspaceResult{Found: true, Running: true, RootBytes: size}, size},
+		{"found running below the wire", at - 1, &nodeapi.WorkspaceResult{Found: true, Running: true,
+			RootBytes: size}, 0},
+		{"found not running", at, &nodeapi.WorkspaceResult{Found: true, RootBytes: size}, 0},
+		{"not found", at, &nodeapi.WorkspaceResult{Running: true, RootBytes: size}, 0},
+		{"no whole sectors", at, &nodeapi.WorkspaceResult{Found: true, Running: true, RootBytes: size + 1}, 0},
+		{"no answer", at, nil, 0},
+	} {
+		if got := foundRootBytes(tc.wire, tc.res); got != tc.want {
+			t.Errorf("%s: believed %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A CAPTURE'S ROOT SIZE IS BELIEVED ONLY FROM A PROCESS AT THE WIRE THAT SAYS IT, AS A DEVICE CAN HAVE IT
+// (#516): the golden's disk, recorded before its evidence.
+func TestACapturesRootSizeIsBelievedOnlyAtItsWire(t *testing.T) {
+	t.Parallel()
+
+	const size = int64(1) << 33
+
+	at := nodeapi.VersionRootBytes
+
+	for _, tc := range []struct {
+		name string
+		wire int
+		res  *nodeapi.WorkspaceResult
+		want int64
+	}{
+		{"at the wire", at, &nodeapi.WorkspaceResult{RootBytes: size}, size},
+		{"below the wire", at - 1, &nodeapi.WorkspaceResult{RootBytes: size}, 0},
+		{"no whole sectors", at, &nodeapi.WorkspaceResult{RootBytes: size + 1}, 0},
+		{"none read", at, &nodeapi.WorkspaceResult{}, 0},
+		{"no answer", at, nil, 0},
+	} {
+		if got := capturedRootBytes(tc.wire, tc.res); got != tc.want {
+			t.Errorf("%s: believed %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
