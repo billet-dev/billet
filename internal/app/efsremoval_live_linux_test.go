@@ -60,6 +60,9 @@ type emptyAttempt struct {
 type observedEmptier struct {
 	real *efsHomes
 	efs  *awsefs.Client
+	// created and fileSystem are what an access point is judged this run's by.
+	created    *createdIDs
+	fileSystem string
 	// one holds one emptying through the real emptier at a time, its mount observed alone.
 	one sync.Mutex
 
@@ -85,6 +88,13 @@ func (o *observedEmptier) emptyThrough(ctx context.Context, wrap func(emptyNFS) 
 	defer func() { o.real.emptyNFS = installed }()
 
 	return o.real.Empty(ctx, home, notAfter)
+}
+
+// tokens is every client token this run's create submitted.
+func (o *observedEmptier) tokens() []string {
+	_, tokens := o.created.ids()
+
+	return tokens
 }
 
 // permit names the one access point this run may empty.
@@ -135,6 +145,13 @@ func (v invocation) Empty(ctx context.Context, home agentauth.EFSHome, notAfter 
 	ap, err := v.o.efs.DescribeAccessPoint(ctx, home.AccessPoint)
 	if err != nil {
 		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("describe %s before its emptying: %w", home.AccessPoint, err)
+	}
+
+	// ONLY THIS RUN'S, by the same description: one contradicting it is rejected for good and never emptied.
+	if why := contradiction(ap, v.o.fileSystem, v.o.tokens()); why != "" {
+		v.o.created.reject(home.AccessPoint, why)
+
+		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("%s is described as not this run's: %s", home.AccessPoint, why)
 	}
 
 	v.at.tag, v.at.tagged = ap.Tags[efshome.TagRemoval]
@@ -274,15 +291,73 @@ func (p liveEmptyPlane) WorkspaceCommand(ctx context.Context, node string, kind 
 	return res, dispatch.Incarnation, nil
 }
 
+// contradiction is the field of ap's description that says it is not this run's (on fileSystem, with one of tokens),
+// "" for none; a field the description leaves out contradicts nothing.
+func contradiction(ap efshome.AccessPoint, fileSystem string, tokens []string) string {
+	switch {
+	case ap.FileSystemID != "" && ap.FileSystemID != fileSystem:
+		return fmt.Sprintf("its file system %q", ap.FileSystemID)
+	case ap.ClientToken != "" && !slices.Contains(tokens, ap.ClientToken):
+		return "its client token, not one this run submitted"
+	default:
+		return ""
+	}
+}
+
 // createdIDs is the homes' EFS with every client token a create submitted, and every access point the create path
 // learned under one (a create's answer, the one a 409 names, or one a listing finds by that token), caught as it was
 // learned, so a create the homes then failed on is still known by its id; and cleanup reaches only those tokens.
 type createdIDs struct {
 	efsAPI
 
-	mu     sync.Mutex
-	tokens []string
-	made   []string
+	fileSystem string
+
+	mu       sync.Mutex
+	tokens   []string
+	made     []string
+	rejected map[string]string
+}
+
+func (c *createdIDs) DescribeAccessPoint(ctx context.Context, id string) (efshome.AccessPoint, error) {
+	ap, err := c.efsAPI.DescribeAccessPoint(ctx, id)
+	if err == nil {
+		c.mu.Lock()
+		tokens := append([]string(nil), c.tokens...)
+		c.mu.Unlock()
+
+		if why := contradiction(ap, c.fileSystem, tokens); why != "" {
+			c.reject(id, why)
+		}
+	}
+
+	return ap, err
+}
+
+// reject keeps id as an access point a description contradicted, for good.
+func (c *createdIDs) reject(id, why string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.rejected == nil {
+		c.rejected = map[string]string{}
+	}
+
+	if _, known := c.rejected[id]; !known {
+		c.rejected[id] = why
+	}
+}
+
+// rejections is every access point a description contradicted, and why.
+func (c *createdIDs) rejections() map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	out := make(map[string]string, len(c.rejected))
+	for id, why := range c.rejected {
+		out[id] = why
+	}
+
+	return out
 }
 
 func (c *createdIDs) CreateAccessPoint(ctx context.Context, spec efshome.Spec, clientToken string,
@@ -473,7 +548,7 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatal("newEFSHomes installs a mount and walk other than homeempty.EmptyNFS")
 	}
 
-	observed := &observedEmptier{real: node, efs: client}
+	observed := &observedEmptier{real: node, efs: client, fileSystem: fsID}
 
 	discard := slog.New(slog.DiscardHandler)
 	gate := &emptyGate{}
@@ -522,8 +597,9 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	// answered whatever the homes then made of it, else by its client token, which is this run's alone (a
 	// deployment minted for it and a random owner). Once the removal is proved, the access point found again is a
 	// failure of the test, never only a leftover.
-	created := &createdIDs{efsAPI: homes.efs}
+	created := &createdIDs{efsAPI: homes.efs, fileSystem: fsID}
 	homes.efs = created
+	observed.created = created
 
 	var (
 		proved  bool
@@ -532,7 +608,7 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 	t.Cleanup(func() {
 		made, tokens := created.ids()
-		removeLiveAccessPoints(t, client, fsID, made, tokens, present, proved)
+		removeLiveAccessPoints(t, client, fsID, made, tokens, created.rejections(), present, proved)
 	})
 
 	ap, _, err := homes.Ensure(runCtx, owner)
@@ -594,9 +670,10 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 	for i, at := range attempts {
 		if at.target != ap.ID || !at.reached || !at.tagged || at.tag != authority || at.answer.Removed != 0 ||
-			at.real.Removed != 0 || (at.mounted && (at.walkFailed != "" || at.walked.Removed != 0)) {
-			t.Errorf("emptying %d: %+v; want it for %s, reaching the emptier tagged %s=%s, any walk of it whole and "+
-				"removing nothing", i, at, ap.ID, efshome.TagRemoval, authority)
+			at.real.Removed != 0 ||
+			(at.mounted && (at.walkFailed != "" || at.walked != (homeempty.Result{Outcome: homeempty.Emptied}))) {
+			t.Errorf("emptying %d: %+v; want it for %s, reaching the emptier tagged %s=%s, any walk of it emptied, "+
+				"read back whole and removing nothing", i, at, ap.ID, efshome.TagRemoval, authority)
 		}
 	}
 
@@ -633,7 +710,7 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 // never seen is asked after until the minute ends. A read that could not tell is asked again, and each call has a
 // bound of its own, so one slow answer leaves the others their turn.
 func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem string, made, tokens []string,
-	present string, proved bool,
+	rejectedBefore map[string]string, present string, proved bool,
 ) {
 	t.Helper()
 
@@ -662,12 +739,24 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 		return
 	}
 
-	pending := map[string]*obligation{}
-	for _, id := range made {
-		pending[id] = &obligation{seen: id == present}
+	// REJECTED FOR GOOD: an access point a description contradicted at any time in the test is reported and never
+	// deleted, whatever a later description says.
+	rejected := map[string]bool{}
+
+	for id, why := range rejectedBefore {
+		rejected[id] = true
+
+		t.Errorf("access point %s was described as not this run's (%s); left untouched", id, why)
 	}
 
-	if present != "" && pending[present] == nil {
+	pending := map[string]*obligation{}
+	for _, id := range made {
+		if !rejected[id] {
+			pending[id] = &obligation{seen: id == present}
+		}
+	}
+
+	if present != "" && pending[present] == nil && !rejected[present] {
 		pending[present] = &obligation{seen: true}
 	}
 
@@ -678,7 +767,6 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 		listErr   error
 		recovered []string
 		done      = map[string]bool{}
-		rejected  = map[string]bool{}
 	)
 
 	for {
@@ -741,11 +829,9 @@ func removeLiveAccessPoints(t *testing.T, client *awsefs.Client, fileSystem stri
 
 				// ONLY THIS RUN'S, by EFS's own description of it: one described as another's is reported and left
 				// untouched; one whose description leaves out its file system or token is asked again.
-				switch {
-				case (ap.FileSystemID != "" && ap.FileSystemID != fileSystem) ||
-					(ap.ClientToken != "" && !slices.Contains(tokens, ap.ClientToken)):
-					t.Errorf("access point %s is described on %q with a client token not this run's; left untouched",
-						id, ap.FileSystemID)
+				switch why := contradiction(ap, fileSystem, tokens); {
+				case why != "":
+					t.Errorf("access point %s is described as not this run's (%s); left untouched", id, why)
 					delete(pending, id)
 
 					rejected[id] = true
