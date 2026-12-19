@@ -127,11 +127,12 @@ func (c *Controller) readHosts(ctx context.Context, s browser.Session, cmp works
 		backCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostsGiveBackWithin)
 		defer cancel()
 
+		// WAITED FOR EITHER WAY: a give-back that failed leaves the record asked, which the next
+		// pass settles unread, and one whose commit's answer was lost leaves it to read, owed,
+		// which going on to the stop now would leave nothing to ask.
 		if uerr := c.alloc.UnaskSessionHosts(backCtx, s.ID); uerr != nil {
 			c.log.Warn("a browser session's host read its node never took could not be given back",
 				"session", s.ID, "error", uerr)
-
-			return false
 		}
 
 		return c.awaitNode(ctx, s)
