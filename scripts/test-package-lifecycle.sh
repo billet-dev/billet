@@ -49,25 +49,25 @@ fi
 # apt-get update could not fetch is only a WARNING to it, exit 0, measured against
 # a black-holed proxy; so every update is followed by a check that at least one
 # InRelease landed in /var/lib/apt/lists, which is the failure it is, here rather
-# than two commands later as "openssl has no installation candidate". Not
-# Error-Mode=any: with TWO sources on amd64 (archive.ubuntu.com, then a kernel.org
-# mirror; apt reads them as two repositories and takes a package from whichever
-# lists it; arm64's ports archive has no second mirror there and keeps one, HTTPS)
-# a strict update fails while EITHER is down, measured on a fleet guest 2026-09-11,
-# which is the outage this shape exists to survive.
+# than two commands later as "openssl has no installation candidate". The second
+# source (a kernel.org mirror on amd64; arm64's ports archive has none) exists to
+# survive an archive outage, measured on a fleet guest 2026-09-11, and is now asked
+# only after the archive, never beside it (container-apt.sh, #2335).
 # APT OVER HTTPS, with the host's CA bundle (the image carries none) mounted BESIDE
 # the container's own bundle path and named to apt (Acquire::https::CAInfo), never
 # OVER it: ca-certificates' postinst rewrites /etc/ssl/certs/ca-certificates.crt,
 # and a read-only mount there fails the install of every package that pulls it in
 # (measured 2026-09-11: dpkg error processing ca-certificates (--configure)). See
 # billet-shell-gates, the mirror outage of 2026-09-11.
-docker run --rm --platform "linux/${package_arch}" --volume "${deb_path}:/tmp/billet.deb:ro" -v /etc/ssl/certs/ca-certificates.crt:/usr/local/share/billet-host-ca.crt:ro ubuntu:24.04 sh -euxc '
-    sed -i -e "s,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/," -e "s,^URIs: http://security[.]ubuntu[.]com/ubuntu/$,URIs: https://security.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/," -e "s,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/," /etc/apt/sources.list.d/ubuntu.sources
+#
+# ONE SOURCE AT A TIME (container-apt.sh, #2335): the package is installed from
+# archive.ubuntu.com alone, and from the kernel.org mirror alone only if the archive
+# does not serve it, never from both, since a crawling mirror held a mixed-source
+# install to its bound three times on 2026-12-19. Its remove reaches no source.
+docker run --rm --platform "linux/${package_arch}" --volume "${deb_path}:/tmp/billet.deb:ro" -v /etc/ssl/certs/ca-certificates.crt:/usr/local/share/billet-host-ca.crt:ro -v "$(pwd)/scripts/container-apt.sh:/usr/local/lib/billet-container-apt.sh:ro" ubuntu:24.04 sh -euxc '
     APT="timeout -v -k 10 600 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::CAInfo=/usr/local/share/billet-host-ca.crt"
-    ${APT} update
-    ls /var/lib/apt/lists/*InRelease >/dev/null
     mkdir /etc/needrestart
-    ${APT} install --yes /tmp/billet.deb
+    sh /usr/local/lib/billet-container-apt.sh install /tmp/billet.deb
     getent passwd billet-gateway
     test "$(stat -c %U:%G:%a /etc/billet-gateway)" = root:billet-gateway:750
     test -f /usr/lib/systemd/system/billet-gateway.service
