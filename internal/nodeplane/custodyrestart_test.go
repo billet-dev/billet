@@ -341,6 +341,14 @@ func TestAPredecessorsLeaseIsProvableAcrossAControllerRestart(t *testing.T) {
 		t.Fatalf("the current process's read of the lease answered %d: %s", status, body)
 	}
 
+	// A LEASE PAST ITS EXPIRY THAT THE REAPER HAS NOT QUARANTINED IS NOT LISTED YET: a forced release
+	// is refused while it is in custody, and the reaper is about to quarantine it.
+	clock.nanos.Add(int64(2 * leaseTTL))
+
+	if fenced, err := a.FencedUnrenewed(t.Context()); err != nil || len(fenced) != 0 {
+		t.Fatalf("before the reap, the leases fenced and unrenewed are %+v (%v), want none", fenced, err)
+	}
+
 	// A QUARANTINE ITS CLAIMANT RENEWS IS NO WAY OUT: a live claimant that missed one renewal adopts the
 	// quarantined lease at its new epoch, as its fenced renewal does, and keeps it.
 	reaped(t, a, clock, predecessors)
