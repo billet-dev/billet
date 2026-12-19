@@ -315,3 +315,31 @@ func TestTheDefaultClientKeepsNoIdleConnection(t *testing.T) {
 			tr.DialContext != nil, tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout)
 	}
 }
+
+// A CREDENTIAL SOURCE'S FAILURE IS SAID IN FIXED WORDS, keeping only a cancellation, and
+// nothing is sent.
+func TestACredentialFailureIsSaidInFixedWords(t *testing.T) {
+	t.Parallel()
+
+	for name, failure := range map[string]error{
+		"a refusal it quoted": errors.New("sts said: " + secret),
+		"a cancellation":      fmt.Errorf("%s: %w", secret, context.Canceled),
+	} {
+		f := &fake{answers: []func(http.ResponseWriter){stopping(instance, "stopping")}}
+		c := client(t, f)
+		c.credentials = func(context.Context) (awssig.Credentials, error) { return awssig.Credentials{}, failure }
+
+		_, err := c.Stop(t.Context(), instance)
+		if !errors.Is(err, ErrCredentials) || strings.Contains(err.Error(), secret) {
+			t.Errorf("%s: %v, want %v quoting nothing", name, err, ErrCredentials)
+		}
+
+		if errors.Is(failure, context.Canceled) != errors.Is(err, context.Canceled) {
+			t.Errorf("%s: the cancellation was not kept: %v", name, err)
+		}
+
+		if n := f.count(); n != 0 {
+			t.Errorf("%s: %d requests were sent", name, n)
+		}
+	}
+}

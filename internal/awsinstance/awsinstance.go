@@ -247,7 +247,7 @@ func stoppedState(answer []byte, instance string) (string, error) {
 func (c *Client) once(ctx context.Context, body []byte) (int, []byte, *APIError, error) {
 	creds, err := c.credentials(ctx)
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("awsinstance: aws credentials: %w", err)
+		return 0, nil, nil, credentialFailure(err)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -337,4 +337,21 @@ func transportFailure(ctx context.Context, err error) error {
 	}
 
 	return errors.New("awsinstance: the request failed before EC2 answered")
+}
+
+// ErrCredentials is a failure to resolve this host's AWS credentials.
+var ErrCredentials = errors.New("awsinstance: this host's AWS credentials could not be had")
+
+// credentialFailure is a failure to resolve credentials in fixed words, keeping only
+// cancellation and an elapsed deadline: what the credential source said (an STS refusal it
+// quoted among it) is its own, and nothing of it is read as this service's.
+func credentialFailure(err error) error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return fmt.Errorf("%w: %w", ErrCredentials, context.Canceled)
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("%w: %w", ErrCredentials, context.DeadlineExceeded)
+	default:
+		return ErrCredentials
+	}
 }

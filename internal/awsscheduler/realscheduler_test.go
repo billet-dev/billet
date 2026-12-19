@@ -41,6 +41,8 @@ func TestRealSchedulerKeepsAWakeAsAsked(t *testing.T) {
 		Instance: "i-0f3a9c2b7d1e4a5b6", RoleARN: role, Retries: 3, MaxAge: time.Hour,
 	}
 
+	t.Logf("schedule %s", w.Name)
+
 	t.Cleanup(func() {
 		cctx, ccancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Minute)
 		defer ccancel()

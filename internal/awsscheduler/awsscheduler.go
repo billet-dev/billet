@@ -307,8 +307,11 @@ type Schedule struct {
 	FlexibleMode          string
 	FlexibleWindow        *int
 	TargetARN, RoleARN    string
-	Input                 string
-	DeadLetterARN         string
+	// Input is what the target sends, whatever Scheduler holds: it is compared, never
+	// rendered (Schedule's renderings leave it out), since a schedule that is not the wake can
+	// carry anything there.
+	Input         string
+	DeadLetterARN string
 	// Retries and MaxAge are the target's retry policy, -1 and 0 where Scheduler answered
 	// none, which no wake has.
 	Retries int
@@ -594,7 +597,7 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 func (c *Client) once(ctx context.Context, method, target string, payload []byte) (int, []byte, *APIError, error) {
 	creds, err := c.credentials(ctx)
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("awsscheduler: aws credentials: %w", err)
+		return 0, nil, nil, credentialFailure(err)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -701,3 +704,38 @@ func errorCode(h http.Header, body []byte) string {
 
 	return code
 }
+
+// ErrCredentials is a failure to resolve this host's AWS credentials.
+var ErrCredentials = errors.New("awsscheduler: this host's AWS credentials could not be had")
+
+// credentialFailure is a failure to resolve credentials in fixed words, keeping only
+// cancellation and an elapsed deadline: what the credential source said (an STS refusal it
+// quoted among it) is its own, and nothing of it is read as this service's.
+func credentialFailure(err error) error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return fmt.Errorf("%w: %w", ErrCredentials, context.Canceled)
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("%w: %w", ErrCredentials, context.DeadlineExceeded)
+	default:
+		return ErrCredentials
+	}
+}
+
+// String renders s without its input.
+func (s Schedule) String() string {
+	return fmt.Sprintf("awsscheduler.Schedule{ARN=%s Name=%s Group=%s Expression=%s Timezone=%s KMSKey=%t State=%s "+
+		"ActionAfterCompletion=%s FlexibleMode=%s Window=%t Target=%s Role=%s Input=[omitted] DeadLetter=%s Retries=%d "+
+		"MaxAge=%s}", s.ARN, s.Name, s.Group, s.Expression, s.Timezone, s.KMSKey != "", s.State,
+		s.ActionAfterCompletion, s.FlexibleMode, s.FlexibleWindow != nil, s.TargetARN, s.RoleARN, s.DeadLetterARN,
+		s.Retries, s.MaxAge)
+}
+
+// GoString covers %#v.
+func (s Schedule) GoString() string { return s.String() }
+
+// Format catches every verb.
+func (s Schedule) Format(f fmt.State, _ rune) { fmt.Fprint(f, s.String()) }
+
+// LogValue is the slog-safe rendering.
+func (s Schedule) LogValue() slog.Value { return slog.StringValue(s.String()) }

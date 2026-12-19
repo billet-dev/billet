@@ -568,7 +568,8 @@ func TestAnUpdateReplacesTheScheduleWhole(t *testing.T) {
 	}
 }
 
-// withoutToken is body with its client token taken out, which must be there.
+// withoutToken is body with its client token taken out, which must be there, as canonical
+// JSON, so a number and a string of its digits differ.
 func withoutToken(t *testing.T, body []byte) string {
 	t.Helper()
 
@@ -583,7 +584,12 @@ func withoutToken(t *testing.T, body []byte) string {
 
 	delete(m, "ClientToken")
 
-	return fmt.Sprint(m)
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(b)
 }
 
 // A CHANGE ASKED AGAIN CARRIES ITS FIRST ATTEMPT'S CLIENT TOKEN, so Scheduler takes the two
@@ -709,5 +715,100 @@ func TestTheDefaultClientKeepsNoIdleConnection(t *testing.T) {
 	if tr.DialContext == nil || tr.TLSHandshakeTimeout != dialTimeout || tr.ResponseHeaderTimeout != timeout {
 		t.Errorf("the default transport's dial is set %t, handshake bound %s, header bound %s; want both bounded",
 			tr.DialContext != nil, tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout)
+	}
+}
+
+// A WAKE'S TIME IS SAID IN UTC, whatever zone it was given in.
+func TestAWakesTimeIsSaidInUTC(t *testing.T) {
+	t.Parallel()
+
+	w := aWake()
+	w.At = time.Date(2026, 12, 19, 22, 30, 15, 0, time.FixedZone("PST", -8*3600))
+
+	f := &fake{answers: []func(http.ResponseWriter){answerJSON(arnBody)}}
+	if _, err := client(t, f).Create(t.Context(), w); err != nil {
+		t.Fatal(err)
+	}
+
+	if body := string(f.requests()[0].body); !strings.Contains(body, `"ScheduleExpression":"at(2026-12-20T06:30:15)"`) {
+		t.Errorf("a wake at 22:30:15 PST was sent as %s, want at(2026-12-20T06:30:15)", body)
+	}
+}
+
+// A SCHEDULE READ BACK IS NOT A WAKE OF ANOTHER NAME OR GROUP, compared by Is itself.
+func TestAScheduleIsNotAWakeOfAnotherNameOrGroup(t *testing.T) {
+	t.Parallel()
+
+	w := aWake()
+
+	f := &fake{answers: []func(http.ResponseWriter){answerJSON(getBody(w))}}
+
+	s, err := client(t, f).Get(t.Context(), w.Name, w.Group)
+	if err != nil || !s.Is(w) {
+		t.Fatalf("Get: %v, %v", s, err)
+	}
+
+	other := w
+	other.Name = "billet-other"
+
+	if s.Is(other) {
+		t.Error("a schedule reads as a wake of another name")
+	}
+
+	other = w
+	other.Group = "other"
+
+	if s.Is(other) {
+		t.Error("a schedule reads as a wake of another group")
+	}
+}
+
+// A SCHEDULE RENDERS WITHOUT ITS INPUT, which a schedule that is not the wake can fill with
+// anything.
+func TestAScheduleRendersWithoutItsInput(t *testing.T) {
+	t.Parallel()
+
+	s := Schedule{Name: "billet-wake", Input: `{"InstanceIds":["i-0f3a9c2b7d1e4a5b6"],"x":"` + secret + `"}`}
+
+	var b strings.Builder
+	slog.New(slog.NewTextHandler(&b, nil)).Info("x", "schedule", s)
+
+	renderings := []string{s.String(), fmt.Sprintf("%+v", s), fmt.Sprintf("%#v", s), b.String()}
+	for _, verb := range []string{"%v", "%s", "%d", "%q"} {
+		renderings = append(renderings, fmt.Sprintf(verb, s), fmt.Sprintf(verb, &s))
+	}
+
+	for _, got := range renderings {
+		if strings.Contains(got, secret) || strings.Contains(got, "InstanceIds") {
+			t.Errorf("a rendering holds the input: %s", got)
+		}
+	}
+}
+
+// A CREDENTIAL SOURCE'S FAILURE IS SAID IN FIXED WORDS, keeping only a cancellation: what the
+// source said (an STS refusal it quoted among it) is never quoted, and nothing is sent.
+func TestACredentialFailureIsSaidInFixedWords(t *testing.T) {
+	t.Parallel()
+
+	for name, failure := range map[string]error{
+		"a refusal it quoted": errors.New("sts said: " + secret),
+		"a cancellation":      fmt.Errorf("%s: %w", secret, context.Canceled),
+	} {
+		f := &fake{answers: []func(http.ResponseWriter){answerJSON(arnBody)}}
+		c := client(t, f)
+		c.credentials = func(context.Context) (awssig.Credentials, error) { return awssig.Credentials{}, failure }
+
+		_, err := c.Create(t.Context(), aWake())
+		if !errors.Is(err, ErrCredentials) || strings.Contains(err.Error(), secret) {
+			t.Errorf("%s: %v, want %v quoting nothing", name, err, ErrCredentials)
+		}
+
+		if errors.Is(failure, context.Canceled) != errors.Is(err, context.Canceled) {
+			t.Errorf("%s: the cancellation was not kept: %v", name, err)
+		}
+
+		if n := len(f.requests()); n != 0 {
+			t.Errorf("%s: %d requests were sent", name, n)
+		}
 	}
 }
