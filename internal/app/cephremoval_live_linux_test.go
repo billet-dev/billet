@@ -46,15 +46,24 @@ func mountedAt(path string) (bool, error) {
 		return false, err
 	}
 
-	// SPLIT ON THE TABLE'S OWN SEPARATOR, an ASCII space, never on other whitespace a path may hold unescaped.
 	for line := range strings.SplitSeq(string(table), "\n") {
-		fields := strings.Split(line, " ")
-		if len(fields) > 4 && unescapeMountField(fields[4]) == path {
+		if point, ok := mountPointOf(line); ok && point == path {
 			return true, nil
 		}
 	}
 
 	return false, nil
+}
+
+// mountPointOf is the mount point a line of /proc/self/mountinfo names, decoded: its fifth field, the fields split on
+// the table's own separator, an ASCII space, never on other whitespace a path may hold unescaped.
+func mountPointOf(line string) (string, bool) {
+	fields := strings.Split(line, " ")
+	if len(fields) <= 4 {
+		return "", false
+	}
+
+	return unescapeMountField(fields[4]), true
 }
 
 // unescapeMountField decodes the kernel's octal escapes (\040 for a space, and so on) in a mount table field.
@@ -130,9 +139,22 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 	go func() { exited <- cmd.Wait() }()
 
 	var (
-		waited  bool
-		exitErr error
+		waited bool
+		// asked is set once this call asked ceph-fuse to end (an unmount or a kill); an end before it is its own,
+		// and unexpected is what it said.
+		asked      bool
+		unexpected error
 	)
+
+	// took records ceph-fuse's end, its error and output read only once Wait has returned.
+	took := func(err error) {
+		waited = true
+
+		if !asked {
+			unexpected = fmt.Errorf("ceph-fuse ended before it was asked to: %w: %s", err,
+				strings.TrimSpace(out.String()))
+		}
+	}
 
 	// awaitExit takes ceph-fuse's end within d, false where it has not ended.
 	awaitExit := func(d time.Duration) bool {
@@ -141,8 +163,8 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 		}
 
 		select {
-		case exitErr = <-exited:
-			waited = true
+		case err := <-exited:
+			took(err)
 		case <-time.After(d):
 		}
 
@@ -181,6 +203,8 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 			return nil
 		}
 
+		asked = true
+
 		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			return fmt.Errorf("kill ceph-fuse: %w", err)
 		}
@@ -195,6 +219,11 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 	// teardown is the one sequence that undoes the mount, touching no mounted filesystem.
 	teardown := func(gently bool) error {
 		var errs []error
+
+		// AN END ALREADY THERE is ceph-fuse's own, taken before anything here asks it to end.
+		awaitExit(0)
+
+		asked = true
 
 		if gently && stillMounted() {
 			if err := fusermount("-u", dir); err != nil {
@@ -285,23 +314,15 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 
 	select {
 	case err := <-session:
-		// CEPH-FUSE ENDED AS THE SESSION ANSWERED, before anything asked it to: its error and output are kept, since
-		// they may be why the work failed.
-		select {
-		case exitErr = <-exited:
-			waited = true
+		// AN END OF CEPH-FUSE'S OWN, as the session answered or before the teardown asked, is kept: it may be why
+		// the work failed.
+		tErr := teardown(true)
 
-			return errors.Join(err, fmt.Errorf("ceph-fuse ended under the session: %w: %s", exitErr,
-				strings.TrimSpace(out.String())), teardown(false))
-		default:
-		}
+		return errors.Join(err, unexpected, tErr)
+	case err := <-exited:
+		took(err)
 
-		return errors.Join(err, teardown(true))
-	case exitErr = <-exited:
-		waited = true
-
-		return abandoned(fmt.Errorf("ceph-fuse ended under the session: %w: %s", exitErr,
-			strings.TrimSpace(out.String())))
+		return abandoned(unexpected)
 	case <-sessionCtx.Done():
 		return abandoned(errors.New("the work on the home outlasted its bound"))
 	}
@@ -412,6 +433,12 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatal("the control plane's CephFS homes client removes nothing")
 	}
 
+	// THE IDENTITY MAY REMOVE A HOME, proved before anything is made: one with the caps from before removal could make
+	// both homes and remove neither, the test's or its cleanup's.
+	if err := remover.RemovalAvailable(ctx); err != nil {
+		t.Fatalf("the provisioning identity cannot remove a home (it needs ceph.ProvisioningCaps): %v", err)
+	}
+
 	computes := map[agentauth.Owner]string{owner: liveCephComputeOwner, held: liveCephComputeHeld}
 
 	// ARMED FOR AN OWNER only once their home is proved absent before this run gave them anything: every incarnation
@@ -424,31 +451,55 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 2*time.Minute)
 		defer cancel()
 
-		for o, compute := range computes {
-			if !armed[o] {
-				continue
+		// IN ROUNDS, every owner asked in each and a pause between them, so a command that failed once is asked
+		// again within the budget: the key revoked first, then the incarnation read fresh before each removal, and
+		// the owner done only once the cluster says the home is absent.
+		pending := map[agentauth.Owner]error{}
+
+		for o := range computes {
+			if armed[o] {
+				pending[o] = errors.New("not asked")
+			}
+		}
+
+		for len(pending) > 0 && cleanupCtx.Err() == nil {
+			for o := range pending {
+				if err := homes.homes.Revoke(cleanupCtx, o, computes[o]); err != nil {
+					pending[o] = fmt.Errorf("revoke its key for %s: %w", computes[o], err)
+
+					continue
+				}
+
+				incarnation, err := remover.Incarnation(cleanupCtx, o)
+				if err == nil && incarnation != "" {
+					err = remover.Remove(cleanupCtx, o, incarnation, liveCephReady)
+				}
+
+				if err == nil {
+					incarnation, err = remover.Incarnation(cleanupCtx, o)
+				}
+
+				switch {
+				case err != nil:
+					pending[o] = err
+				case incarnation != "":
+					pending[o] = fmt.Errorf("incarnation %s still there", incarnation)
+				default:
+					delete(pending, o)
+				}
 			}
 
-			if err := homes.homes.Revoke(cleanupCtx, o, compute); err != nil {
-				t.Errorf("LEFT: revoke %s's key for %s: %v; its home %s is left for the cluster's owner", o, compute, err,
-					homes.homes.Name(o))
-
-				continue
+			if len(pending) > 0 {
+				select {
+				case <-cleanupCtx.Done():
+				case <-time.After(5 * time.Second):
+				}
 			}
+		}
 
-			incarnation, err := remover.Incarnation(cleanupCtx, o)
-			if err == nil && incarnation != "" {
-				err = remover.Remove(cleanupCtx, o, incarnation, liveCephReady)
-			}
-
-			if err == nil {
-				incarnation, err = remover.Incarnation(cleanupCtx, o)
-			}
-
-			if err != nil || incarnation != "" {
-				t.Errorf("LEFT: subvolume %s in %s/%s could not be proved absent (incarnation %q, %v)",
-					homes.homes.Name(o), cephCfg.FS, cephCfg.Group, incarnation, err)
-			}
+		for o, err := range pending {
+			t.Errorf("LEFT: %s's subvolume %s in %s/%s (and its key for %s) could not be proved gone: %v", o,
+				homes.homes.Name(o), cephCfg.FS, cephCfg.Group, computes[o], err)
 		}
 	})
 
@@ -606,5 +657,25 @@ func TestAMountTableFieldIsDecodedAsTheKernelEscapesIt(t *testing.T) {
 		if got := unescapeMountField(field); got != want {
 			t.Errorf("unescapeMountField(%q) = %q, want %q", field, got, want)
 		}
+	}
+}
+
+// A MOUNTINFO LINE'S MOUNT POINT is its fifth field split on ASCII spaces alone, so a path holding a non-breaking
+// space, which the kernel does not escape, is read whole, and one holding an escaped space is decoded.
+func TestAMountPointIsReadFromItsMountinfoLineWhole(t *testing.T) {
+	t.Parallel()
+
+	for line, want := range map[string]string{
+		"36 35 98:0 / /tmp/billet-cephfs-home-1 rw,relatime shared:1 - fuse ceph-fuse rw": "/tmp/billet-cephfs-home-1",
+		"36 35 98:0 / /tmp/a\u00a0b rw,relatime - fuse ceph-fuse rw":                      "/tmp/a\u00a0b",
+		"36 35 98:0 / /tmp/a\\040b rw,relatime - fuse ceph-fuse rw":                       "/tmp/a b",
+	} {
+		if got, ok := mountPointOf(line); !ok || got != want {
+			t.Errorf("mountPointOf(%q) = %q, %v; want %q", line, got, ok, want)
+		}
+	}
+
+	if _, ok := mountPointOf("36 35 98:0 /"); ok {
+		t.Error("a line of four fields named a mount point")
 	}
 }

@@ -812,6 +812,29 @@ func holdLiveHome(t *testing.T, ctl *workspacectl.Controller, a *alloc.Allocator
 	}
 }
 
+// ensureLive is homes.Ensure asked again for up to a minute within ctx: a new access point can answer not found for a
+// moment after its create, and the owner's token AlreadyExists for a few seconds after a delete (measured 2026-12-13),
+// both of which the homes answer as errors to be asked again.
+func ensureLive(ctx context.Context, homes *EFSHomes, owner agentauth.Owner) (alloc.EFSHomeAccessPoint, int64,
+	error,
+) {
+	c, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+
+	for {
+		ap, uid, err := homes.Ensure(c, owner)
+		if err == nil || c.Err() != nil || errors.Is(err, workspacectl.ErrHomeRefused) {
+			return ap, uid, err
+		}
+
+		select {
+		case <-c.Done():
+			return ap, uid, err
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
 // ownedLive is nil for an access point no description this run read contradicted, and says why otherwise; nothing
 // under one contradicted is ever emptied.
 func ownedLive(created *createdIDs, id string) error {
@@ -1016,12 +1039,12 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 			proved)
 	})
 
-	ap, uid, err := homes.Ensure(runCtx, owner)
+	ap, uid, err := ensureLive(runCtx, homes, owner)
 	if err != nil {
 		t.Fatalf("make the owner's home: %v", err)
 	}
 
-	heldAP, heldUID, err := homes.Ensure(runCtx, held)
+	heldAP, heldUID, err := ensureLive(runCtx, homes, held)
 	if err != nil {
 		t.Fatalf("make the held owner's home: %v", err)
 	}
@@ -1167,6 +1190,9 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 	if described, err := created.DescribeAccessPoint(runCtx, heldAP.ID); err != nil {
 		t.Fatalf("describe the held owner's home after the refusal: %v", err)
+	} else if described.Tags == nil {
+		t.Fatalf("the held owner's home %s was described with no tag list it could read; whether a refused removal "+
+			"tagged it cannot be told", heldAP.ID)
 	} else if tag, tagged := described.Tags[efshome.TagRemoval]; tagged {
 		t.Fatalf("a refused removal tagged the held owner's home %s=%s", efshome.TagRemoval, tag)
 	}
@@ -1301,20 +1327,7 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		freshUID int64
 	)
 
-	freshCtx, cancelFresh := context.WithTimeout(runCtx, time.Minute)
-	defer cancelFresh()
-
-	for {
-		fresh, freshUID, err = homes.Ensure(freshCtx, owner)
-		if err == nil || freshCtx.Err() != nil {
-			break
-		}
-
-		select {
-		case <-freshCtx.Done():
-		case <-time.After(5 * time.Second):
-		}
-	}
+	fresh, freshUID, err = ensureLive(runCtx, homes, owner)
 
 	if err != nil {
 		t.Fatalf("make the owner's home again: %v", err)
