@@ -12,6 +12,12 @@
 // request; only Get, compared field by field with Schedule.Is, says the schedule that will
 // fire is the one asked for, which the idle stop requires before it stops its host.
 //
+// WHEN IT FIRES IS SCHEDULER'S, TO THE MINUTE. A one-time schedule with its flexible window
+// off is invoked within a minute of its time, and at least once (AWS's EventBridge
+// Scheduler user guide, read 2026-12-19): Is proves what was asked, not the second it
+// fires, so a caller counts a minute of lateness and a start asked twice, which EC2 takes as
+// one, into what it asks for.
+//
 // NOTHING AN ANSWER WROTE IS QUOTED. A refusal is its status and a code the service's model
 // names, never its message.
 //
@@ -212,10 +218,6 @@ func (w Wake) expression() string {
 // an id's shape, so nothing in it needs escaping.
 func (w Wake) input() string { return `{"InstanceIds":["` + w.Instance + `"]}` }
 
-type startInput struct {
-	InstanceIDs []string `json:"InstanceIds"`
-}
-
 // wire is a schedule as Scheduler takes and answers it, for the fields a Wake sets.
 type wire struct {
 	ClientToken                string         `json:"ClientToken,omitempty"`
@@ -244,8 +246,8 @@ type target struct {
 }
 
 type retryPolicy struct {
-	MaximumEventAgeInSeconds int `json:"MaximumEventAgeInSeconds"`
-	MaximumRetryAttempts     int `json:"MaximumRetryAttempts"`
+	MaximumEventAgeInSeconds *int `json:"MaximumEventAgeInSeconds"`
+	MaximumRetryAttempts     *int `json:"MaximumRetryAttempts"`
 }
 
 type deadLetter struct {
@@ -265,7 +267,7 @@ func (w Wake) body() wire {
 		Target: target{
 			Arn: StartInstancesTarget, RoleArn: w.RoleARN, Input: w.input(),
 			RetryPolicy: &retryPolicy{
-				MaximumEventAgeInSeconds: int(w.MaxAge / time.Second), MaximumRetryAttempts: w.Retries,
+				MaximumEventAgeInSeconds: new(int(w.MaxAge / time.Second)), MaximumRetryAttempts: new(w.Retries),
 			},
 		},
 	}
@@ -288,23 +290,19 @@ type Schedule struct {
 	TargetARN, RoleARN    string
 	Input                 string
 	DeadLetterARN         string
-	Retries               int
-	MaxAge                time.Duration
+	// Retries and MaxAge are the target's retry policy, -1 and 0 where Scheduler answered
+	// none, which no wake has.
+	Retries int
+	MaxAge  time.Duration
 }
 
-// Is answers whether s is exactly the schedule w asks for: the same name and group, firing
-// at w's second in UTC, enabled, deleted once it has run, with no flexible window, starting
-// w's instance alone through w's role, retried as w says and landing where w says. Anything
-// else, a field Scheduler added among it, is not w's. A schedule with no retry policy reads
-// as an age of 0, which no wake has.
+// Is answers whether s is exactly the schedule w asks for: the same name and group, due at
+// w's second in UTC, enabled, deleted once it has run, with no flexible window, sending
+// StartInstances exactly w's input (byte for byte, so no field beside the one instance, a
+// DryRun among them, rides along) through w's role, retried as w says and landing where w
+// says. Anything else is not w's.
 func (s Schedule) Is(w Wake) bool {
-	var in startInput
-	if err := json.Unmarshal([]byte(s.Input), &in); err != nil || len(in.InstanceIDs) != 1 ||
-		in.InstanceIDs[0] != w.Instance {
-		return false
-	}
-
-	return s.Name == w.Name && s.Group == w.group() &&
+	return s.Input == w.input() && s.Name == w.Name && s.Group == w.group() &&
 		s.Expression == w.expression() && s.Timezone == "UTC" &&
 		s.State == "ENABLED" && s.ActionAfterCompletion == "DELETE" &&
 		s.FlexibleMode == "OFF" && s.FlexibleWindow == nil &&
@@ -405,7 +403,19 @@ func (c *Client) Update(ctx context.Context, w Wake) error {
 	body := w.body()
 	body.ClientToken = clientToken()
 
-	return c.call(ctx, http.MethodPut, "/schedules/"+w.Name, nil, body, nil)
+	var out struct {
+		ScheduleArn string `json:"ScheduleArn"`
+	}
+
+	if err := c.call(ctx, http.MethodPut, "/schedules/"+w.Name, nil, body, &out); err != nil {
+		return err
+	}
+
+	if out.ScheduleArn == "" {
+		return ErrBadAnswer
+	}
+
+	return nil
 }
 
 // Get reads the schedule name in group ("" the default group). One Scheduler does not hold
@@ -420,6 +430,16 @@ func (c *Client) Get(ctx context.Context, name, group string) (Schedule, error) 
 		return Schedule{}, err
 	}
 
+	// THE SCHEDULE ASKED FOR, or no answer: one naming another, or none, is not a read.
+	wantGroup := group
+	if wantGroup == "" {
+		wantGroup = "default"
+	}
+
+	if got.Name != name || got.GroupName != wantGroup || got.Arn == "" {
+		return Schedule{}, ErrBadAnswer
+	}
+
 	s := Schedule{
 		ARN: got.Arn, Name: got.Name, Group: got.GroupName,
 		Expression: got.ScheduleExpression, Timezone: got.ScheduleExpressionTimezone,
@@ -432,9 +452,11 @@ func (c *Client) Get(ctx context.Context, name, group string) (Schedule, error) 
 		s.DeadLetterARN = got.Target.DeadLetterConfig.Arn
 	}
 
-	if p := got.Target.RetryPolicy; p != nil {
-		s.Retries = p.MaximumRetryAttempts
-		s.MaxAge = time.Duration(p.MaximumEventAgeInSeconds) * time.Second
+	s.Retries = -1
+
+	if p := got.Target.RetryPolicy; p != nil && p.MaximumRetryAttempts != nil && p.MaximumEventAgeInSeconds != nil {
+		s.Retries = *p.MaximumRetryAttempts
+		s.MaxAge = time.Duration(*p.MaximumEventAgeInSeconds) * time.Second
 	}
 
 	return s, nil
@@ -540,7 +562,8 @@ func (c *Client) once(ctx context.Context, method, target string, payload []byte
 
 	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(payload))
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("awsscheduler: build the request: %w", err)
+		// FIXED WORDS: the error quotes the URL, an endpoint a caller chose among it.
+		return 0, nil, nil, errors.New("awsscheduler: the request could not be built")
 	}
 
 	req.ContentLength = int64(len(payload))

@@ -26,6 +26,8 @@ type fake struct {
 	mu      sync.Mutex
 	forms   []url.Values
 	auths   []string
+	methods []string
+	paths   []string
 	answers []func(http.ResponseWriter)
 }
 
@@ -39,6 +41,8 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.forms = append(f.forms, form)
 	f.auths = append(f.auths, r.Header.Get("Authorization"))
+	f.methods = append(f.methods, r.Method)
+	f.paths = append(f.paths, r.URL.Path+"?"+r.URL.RawQuery)
 	answer := f.answers[0]
 	if len(f.answers) > 1 {
 		f.answers = f.answers[1:]
@@ -105,10 +109,10 @@ func TestAStopAsksForOneInstanceAndAnswersItsState(t *testing.T) {
 			t.Fatalf("Stop: %q, %v; want %q", got, err, state)
 		}
 
-		form := f.forms[0]
-		if form.Get("Action") != "StopInstances" || form.Get("Version") != version ||
-			form.Get("InstanceId.1") != instance || len(form) != 3 {
-			t.Errorf("the request was %v", form)
+		want := url.Values{"Action": {"StopInstances"}, "Version": {"2016-11-15"}, "InstanceId.1": {instance}}
+		if len(f.forms) != 1 || f.forms[0].Encode() != want.Encode() || f.methods[0] != http.MethodPost ||
+			f.paths[0] != "/?" {
+			t.Errorf("the requests were %v %v %v", f.methods, f.paths, f.forms)
 		}
 
 		if !strings.Contains(f.auths[0], "/us-west-2/ec2/aws4_request") {
@@ -175,12 +179,21 @@ func TestARefusalIsItsCodeAndNothingItWrote(t *testing.T) {
 func TestAThrottleIsAskedAgainWithinItsBound(t *testing.T) {
 	t.Parallel()
 
-	f := &fake{answers: []func(http.ResponseWriter){
-		refuse(503, "RequestLimitExceeded"), refuse(500, "InternalError"), stopping(instance, "stopping"),
-	}}
+	for name, first := range map[string]func(http.ResponseWriter){
+		"a throttle":     refuse(400, "RequestLimitExceeded"),
+		"a bare 429":     answer(http.StatusTooManyRequests, ""),
+		"a 500":          refuse(500, "InternalError"),
+		"an unknown 5xx": refuse(503, "Something.New"),
+	} {
+		f := &fake{answers: []func(http.ResponseWriter){first, stopping(instance, "stopping")}}
 
-	if got, err := client(t, f).Stop(t.Context(), instance); err != nil || got != "stopping" {
-		t.Fatalf("Stop after a throttle and a 500: %q, %v", got, err)
+		if got, err := client(t, f).Stop(t.Context(), instance); err != nil || got != "stopping" {
+			t.Errorf("%s, then a stop: %q, %v", name, got, err)
+		}
+
+		if n := f.count(); n != 2 {
+			t.Errorf("%s: asked %d times, want 2", name, n)
+		}
 	}
 
 	always := &fake{answers: []func(http.ResponseWriter){refuse(500, "InternalError")}}
@@ -189,8 +202,8 @@ func TestAThrottleIsAskedAgainWithinItsBound(t *testing.T) {
 		t.Fatal("a stop never answered was taken as one")
 	}
 
-	if n := always.count(); n != maxAttempts {
-		t.Errorf("asked %d times, want %d", n, maxAttempts)
+	if n := always.count(); n != 3 {
+		t.Errorf("asked %d times, want 3", n)
 	}
 }
 

@@ -2194,9 +2194,13 @@ linters:
       # THE SAME, FOR THE IDLE STOP'S TWO CLIENTS (#2256). realscheduler_test.go and
       # realinstance_test.go, the opt-in live tests, read the region an operator names from
       # their environment into the client, which builds the request's URL, and gosec follows
-      # it to the sink and, for EC2's XML answer, to its decode. Linted without those two
-      # files the packages have no G704 or G709 finding (2026-12-19).
-      - path: (^|/)internal/(awsscheduler/awsscheduler|awsinstance/awsinstance)\.go$
+      # it to the sink and, for EC2's XML answer, to its decode (G709, EC2's client alone).
+      # Linted without those two files the packages have no such finding (2026-12-19).
+      - path: (^|/)internal/awsscheduler/awsscheduler\.go$
+        linters:
+          - gosec
+        text: G704
+      - path: (^|/)internal/awsinstance/awsinstance\.go$
         linters:
           - gosec
         text: G70[49]

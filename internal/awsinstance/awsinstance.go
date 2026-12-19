@@ -192,7 +192,7 @@ func (c *Client) Stop(ctx context.Context, instance string) (string, error) {
 			return stoppedState(answer, instance)
 		}
 
-		if status < 500 && apiErr.Code != ErrThrottled.Code {
+		if status < 500 && status != http.StatusTooManyRequests && apiErr.Code != ErrThrottled.Code {
 			return "", apiErr
 		}
 
@@ -238,7 +238,8 @@ func (c *Client) once(ctx context.Context, body []byte) (int, []byte, *APIError,
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("awsinstance: build the request: %w", err)
+		// FIXED WORDS: the error quotes the URL, an endpoint a caller chose among it.
+		return 0, nil, nil, errors.New("awsinstance: the request could not be built")
 	}
 
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")

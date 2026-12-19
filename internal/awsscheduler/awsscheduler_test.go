@@ -1,6 +1,7 @@
 package awsscheduler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -162,8 +163,11 @@ func TestACreateIsOneOneTimeScheduleThatStartsOneInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if fmt.Sprint(body) != fmt.Sprint(wantBody) {
-		t.Errorf("the body was\n%s\nwant\n%s", got[0].body, want)
+	gotJSON, _ := json.Marshal(body)      //nolint:errcheck,errchkjson // A map decoded from JSON.
+	wantJSON, _ := json.Marshal(wantBody) //nolint:errcheck,errchkjson // As above.
+
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Errorf("the body was\n%s\nwant\n%s", gotJSON, wantJSON)
 	}
 }
 
@@ -219,26 +223,23 @@ func TestAScheduleIsTheWakeOnlyWhenEveryFieldIs(t *testing.T) {
 
 	w := aWake()
 
-	read := func(t *testing.T, body string) Schedule {
+	read := func(t *testing.T, body string) (Schedule, error) {
 		t.Helper()
 
 		f := &fake{answers: []func(http.ResponseWriter){answerJSON(body)}}
 
 		s, err := client(t, f).Get(t.Context(), w.Name, w.Group)
-		if err != nil {
-			t.Fatalf("Get: %v", err)
-		}
 
 		if got := f.requests(); len(got) != 1 || got[0].method != http.MethodGet ||
 			got[0].path != "/schedules/billet-wake" || got[0].query != "groupName=billet" {
 			t.Fatalf("the request was %+v", got)
 		}
 
-		return s
+		return s, err
 	}
 
-	if s := read(t, getBody(w)); !s.Is(w) {
-		t.Fatalf("the measured answer for the wake is %+v, which is not the wake", s)
+	if s, err := read(t, getBody(w)); err != nil || !s.Is(w) {
+		t.Fatalf("the measured answer for the wake is %+v, %v, which is not the wake", s, err)
 	}
 
 	for name, edit := range map[string][2]string{
@@ -257,6 +258,8 @@ func TestAScheduleIsTheWakeOnlyWhenEveryFieldIs(t *testing.T) {
 		"fewer retries":         {`"MaximumRetryAttempts":10`, `"MaximumRetryAttempts":0`},
 		"another age":           {`"MaximumEventAgeInSeconds":3600`, `"MaximumEventAgeInSeconds":60`},
 		"no retry policy":       {`"RetryPolicy":{"MaximumEventAgeInSeconds":3600,"MaximumRetryAttempts":10}`, `"RetryPolicy":null`},
+		"no retry attempts":     {`"MaximumRetryAttempts":10`, `"MaximumRetryAttempts":null`},
+		"a dry run":             {`\"]}","KinesisParameters"`, `\"],\"DryRun\":true}","KinesisParameters"`},
 		"another schedule name": {`"Name":"billet-wake"`, `"Name":"other"`},
 		"another group":         {`"GroupName":"billet"`, `"GroupName":"default"`},
 	} {
@@ -268,10 +271,51 @@ func TestAScheduleIsTheWakeOnlyWhenEveryFieldIs(t *testing.T) {
 				t.Fatalf("the answer has no %q to change", edit[0])
 			}
 
-			if s := read(t, strings.Replace(body, edit[0], edit[1], 1)); s.Is(w) {
+			if s, err := read(t, strings.Replace(body, edit[0], edit[1], 1)); err == nil && s.Is(w) {
 				t.Errorf("a schedule with %s reads as the wake", name)
 			}
 		})
+	}
+}
+
+// A SCHEDULE ANSWERED WITH NO RETRY ATTEMPTS IS NOT A WAKE OF NONE: a field Scheduler
+// answered null is not the zero a wake asked for.
+func TestARetryPolicyScheduledAnsweredWithoutAttemptsIsNoWakesOfNone(t *testing.T) {
+	t.Parallel()
+
+	w := aWake()
+	w.Retries = 0
+
+	body := strings.Replace(getBody(aWake()), `"MaximumRetryAttempts":10`, `"MaximumRetryAttempts":null`, 1)
+
+	f := &fake{answers: []func(http.ResponseWriter){answerJSON(body)}}
+
+	s, err := client(t, f).Get(t.Context(), w.Name, w.Group)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if s.Is(w) {
+		t.Error("a schedule answered with no retry attempts reads as a wake of none")
+	}
+}
+
+// AN ANSWER NAMING NO SCHEDULE, OR ANOTHER, IS NOT A READ, and an update answered without
+// its schedule's ARN is not an update.
+func TestAnAnswerNamingNoScheduleIsNotARead(t *testing.T) {
+	t.Parallel()
+
+	for _, body := range []string{`{}`, `null`, strings.Replace(getBody(aWake()), `"Arn":"arn:aws:scheduler`, `"Arn":"","x":"`, 1)} {
+		f := &fake{answers: []func(http.ResponseWriter){answerJSON(body)}}
+
+		if s, err := client(t, f).Get(t.Context(), "billet-wake", "billet"); !errors.Is(err, ErrBadAnswer) {
+			t.Errorf("%.40s: %+v, %v; want %v", body, s, err, ErrBadAnswer)
+		}
+	}
+
+	f := &fake{answers: []func(http.ResponseWriter){answerJSON(`{}`)}}
+	if err := client(t, f).Update(t.Context(), aWake()); !errors.Is(err, ErrBadAnswer) {
+		t.Errorf("an update answered without an ARN: %v, want %v", err, ErrBadAnswer)
 	}
 }
 
@@ -341,20 +385,26 @@ func TestARefusalIsItsCodeAndNothingItWrote(t *testing.T) {
 	}
 }
 
-// A THROTTLE OR A 5XX IS ASKED AGAIN, AT MOST maxAttempts TIMES; A REFUSAL IS NOT.
+// A THROTTLE OR A 5XX IS ASKED AGAIN, AT MOST THREE TIMES; A REFUSAL IS NOT. Each way of
+// being a throttle is asked again on its own: a 429, a 400 ThrottlingException and a 5xx.
 func TestAThrottleIsAskedAgainWithinItsBound(t *testing.T) {
 	t.Parallel()
 
-	f := &fake{answers: []func(http.ResponseWriter){
-		refuse(429, "ThrottlingException"), refuse(500, "InternalServerException"), answerJSON(""),
-	}}
+	for name, first := range map[string]func(http.ResponseWriter){
+		"a bare 429":     answerJSON429(),
+		"a throttle":     refuse(400, "ThrottlingException"),
+		"a 500":          refuse(500, "InternalServerException"),
+		"an unknown 5xx": refuse(502, "SomethingNew"),
+	} {
+		f := &fake{answers: []func(http.ResponseWriter){first, answerJSON("")}}
 
-	if err := client(t, f).Delete(t.Context(), "billet-wake", "billet"); err != nil {
-		t.Fatalf("Delete after a throttle and a 500: %v", err)
-	}
+		if err := client(t, f).Delete(t.Context(), "billet-wake", "billet"); err != nil {
+			t.Errorf("%s, then a success: %v", name, err)
+		}
 
-	if n := len(f.requests()); n != 3 {
-		t.Errorf("asked %d times, want 3", n)
+		if n := len(f.requests()); n != 2 {
+			t.Errorf("%s: asked %d times, want 2", name, n)
+		}
 	}
 
 	always := &fake{answers: []func(http.ResponseWriter){refuse(503, "ServiceUnavailableException")}}
@@ -363,9 +413,14 @@ func TestAThrottleIsAskedAgainWithinItsBound(t *testing.T) {
 		t.Fatal("a schedule never answered was deleted")
 	}
 
-	if n := len(always.requests()); n != maxAttempts {
-		t.Errorf("asked %d times, want %d", n, maxAttempts)
+	if n := len(always.requests()); n != 3 {
+		t.Errorf("asked %d times, want 3", n)
 	}
+}
+
+// answerJSON429 is a bare 429 with no code.
+func answerJSON429() func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) { w.WriteHeader(http.StatusTooManyRequests) }
 }
 
 // A REDIRECT IS NEVER FOLLOWED, since the signed request would be replayed to it.
@@ -456,6 +511,7 @@ func TestAChangeAskedAgainCarriesTheSameClientToken(t *testing.T) {
 
 	f := &fake{answers: []func(http.ResponseWriter){
 		refuse(500, "InternalServerException"), answerJSON(`{"ScheduleArn":"x"}`), answerJSON(`{"ScheduleArn":"x"}`),
+		refuse(500, "InternalServerException"), answerJSON(`{"ScheduleArn":"x"}`),
 	}}
 	c := client(t, f)
 
@@ -464,6 +520,10 @@ func TestAChangeAskedAgainCarriesTheSameClientToken(t *testing.T) {
 	}
 
 	if _, err := c.Create(t.Context(), aWake()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.Update(t.Context(), aWake()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -479,9 +539,19 @@ func TestAChangeAskedAgainCarriesTheSameClientToken(t *testing.T) {
 	}
 
 	got := f.requests()
-	if len(got) != 3 || token(got[0]) == "" || token(got[0]) != token(got[1]) || token(got[2]) == token(got[0]) {
-		t.Errorf("the tokens were %q, %q, %q; want the retry's the first's and another change's another",
-			token(got[0]), token(got[1]), token(got[2]))
+	if len(got) != 5 {
+		t.Fatalf("%d requests, want 5", len(got))
+	}
+
+	tokens := []string{token(got[0]), token(got[1]), token(got[2]), token(got[3]), token(got[4])}
+	for _, tk := range tokens {
+		if len(tk) != 32 {
+			t.Fatalf("the tokens were %q; want each of 32 characters", tokens)
+		}
+	}
+
+	if tokens[0] != tokens[1] || tokens[3] != tokens[4] || tokens[2] == tokens[0] || tokens[3] == tokens[2] {
+		t.Errorf("the tokens were %q; want each retry's its first attempt's and each change's its own", tokens)
 	}
 
 	d := &fake{answers: []func(http.ResponseWriter){answerJSON("")}}
@@ -489,9 +559,14 @@ func TestAChangeAskedAgainCarriesTheSameClientToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	q, err := url.ParseQuery(d.requests()[0].query)
+	del := d.requests()[0]
+	if del.method != http.MethodDelete || del.path != "/schedules/billet-wake" || len(del.body) != 0 {
+		t.Errorf("the delete was %s %s with %q", del.method, del.path, del.body)
+	}
+
+	q, err := url.ParseQuery(del.query)
 	if err != nil || len(q.Get("clientToken")) != 32 || q.Get("groupName") != "billet" || len(q) != 2 {
-		t.Errorf("the delete's query was %q", d.requests()[0].query)
+		t.Errorf("the delete's query was %q", del.query)
 	}
 }
 
