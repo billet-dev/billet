@@ -645,6 +645,27 @@ func (q *Queries) ReadApplicationWebhookDelivery(ctx context.Context, eventID st
 	return i, err
 }
 
+const readEarliestOwedWebhookDelivery = `-- name: ReadEarliestOwedWebhookDelivery :one
+SELECT CAST(COUNT(*) AS BIGINT) AS deliveries, CAST(COALESCE(MIN(next_at), '') AS TEXT) AS next_at
+  FROM application_webhook_deliveries
+ WHERE state = 'pending'
+`
+
+type ReadEarliestOwedWebhookDeliveryRow struct {
+	Deliveries int64
+	NextAt     string
+}
+
+// The earliest attempt of any webhook delivery still owed, and how many are (#2256): when the
+// idle stop's host must be awake again to send it, the count telling none apart from an
+// attempt written empty.
+func (q *Queries) ReadEarliestOwedWebhookDelivery(ctx context.Context) (ReadEarliestOwedWebhookDeliveryRow, error) {
+	row := q.db.QueryRowContext(ctx, readEarliestOwedWebhookDelivery)
+	var i ReadEarliestOwedWebhookDeliveryRow
+	err := row.Scan(&i.Deliveries, &i.NextAt)
+	return i, err
+}
+
 const restartApplicationWebhookDeliveries = `-- name: RestartApplicationWebhookDeliveries :execrows
 UPDATE application_webhook_deliveries
    SET next_at = $1, attempts = 0, last_error = ''

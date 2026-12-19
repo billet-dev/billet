@@ -321,6 +321,9 @@ type ServerConfig struct {
 	// Browsers runs application browser sessions and builds their goldens (#1022).
 	// Absent, this control plane starts none. See browsers.go.
 	Browsers *BrowsersConfig `yaml:"browsers,omitempty"`
+	// IdleStop stops this host once the deployment is idle (#2256), for a browser deployment
+	// in development or beta; off unless named.
+	IdleStop *IdleStopConfig `yaml:"idle_stop,omitempty"`
 
 	// AgentAuth is how the control plane obtains a workspace agent's model
 	// credentials for a user without a subscription login (#513). Nil obtains none.
@@ -762,6 +765,7 @@ func (c *Config) validateServer() []error {
 	errs = append(errs, c.validateIdentity()...)
 	errs = append(errs, c.Server.validateTokenBroker()...)
 	errs = append(errs, c.Server.validatePool()...)
+	errs = append(errs, c.validateIdleStop()...)
 	if err := validateHostPort("server.listen", c.Server.Listen); err != nil {
 		errs = append(errs, err)
 	}
