@@ -75,16 +75,16 @@ container=$(docker run -d --name "${name}" --privileged --cgroupns=host \
     -v /etc/ssl/certs/ca-certificates.crt:/usr/local/share/billet-host-ca.crt:ro \
     -e DEBIAN_FRONTEND=noninteractive \
     ubuntu:24.04 sh -c \
-    'sed -i -e "s,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/," -e "s,^URIs: http://security[.]ubuntu[.]com/ubuntu/$,URIs: https://security.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/," -e "s,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/," /etc/apt/sources.list.d/ubuntu.sources && timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::CAInfo=/usr/local/share/billet-host-ca.crt update -qq && ls /var/lib/apt/lists/*InRelease >/dev/null && timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::CAInfo=/usr/local/share/billet-host-ca.crt install -y -qq systemd systemd-sysv dbus >/dev/null && exec /lib/systemd/systemd' \
+    'sed -i -e "s,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/," -e "s,^URIs: http://security[.]ubuntu[.]com/ubuntu/$,URIs: https://security.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/," -e "s,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/," /etc/apt/sources.list.d/ubuntu.sources && timeout -v -k 10 600 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::CAInfo=/usr/local/share/billet-host-ca.crt update -qq && ls /var/lib/apt/lists/*InRelease >/dev/null && timeout -v -k 10 600 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::CAInfo=/usr/local/share/billet-host-ca.crt install -y -qq systemd systemd-sysv dbus >/dev/null && exec /lib/systemd/systemd' \
     )
 
 # LONGER THAN THE BOOTSTRAP IT WAITS FOR, as in test-systemd-lifecycle.sh: two
-# bounded apt calls of up to 300s each come before systemd, and a container that
-# has exited ends the wait as a verdict.
+# bounded apt calls of up to 600s each come before systemd (1200s), and a container
+# that has exited ends the wait as a verdict.
 printf 'waiting for systemd in the container'
 state=
 i=0
-while [ "${i}" -lt 240 ]; do
+while [ "${i}" -lt 420 ]; do
     state=$(docker exec "${name}" systemctl is-system-running 2>/dev/null || true)
     case "${state}" in running | degraded) break ;; esac
     if [ "$(docker inspect -f '{{.State.Running}}' "${name}" 2>/dev/null)" = "false" ]; then

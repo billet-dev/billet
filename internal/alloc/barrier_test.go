@@ -762,7 +762,7 @@ func TestAHostThatReportsComputeBeatsAnEstablishedProof(t *testing.T) {
 	// The host's ordinary sweep now says it holds one instance. No launch, no
 	// re-registration: both fences are exactly where the proof left them.
 	epoch := fenceOf(t, a, "host-a").Epoch
-	if _, err := a.ResolveQuarantineFor(t.Context(), "host-a", []string{"l1"}, epoch); err != nil {
+	if _, err := a.ResolveQuarantineFor(t.Context(), "host-a", []string{"l1"}, epoch, a.InventoryMark()); err != nil {
 		t.Fatalf("ResolveQuarantineFor: %v", err)
 	}
 
@@ -802,7 +802,7 @@ func TestAnEmptyBarrierAnswerSupersedesAnEarlierPositiveInventory(t *testing.T) 
 	barrier := requestBarrier(t, a)
 
 	epoch := fenceOf(t, a, "host-a").Epoch
-	if _, err := a.ResolveQuarantineFor(t.Context(), "host-a", []string{"l1"}, epoch); err != nil {
+	if _, err := a.ResolveQuarantineFor(t.Context(), "host-a", []string{"l1"}, epoch, a.InventoryMark()); err != nil {
 		t.Fatalf("ResolveQuarantineFor: %v", err)
 	}
 
@@ -812,7 +812,7 @@ func TestAnEmptyBarrierAnswerSupersedesAnEarlierPositiveInventory(t *testing.T) 
 
 	// The barrier's own answers go through the same resolver, so an empty one
 	// writes zero here as well as recording the run.
-	if _, err := a.ResolveQuarantineFor(t.Context(), "host-a", nil, epoch); err != nil {
+	if _, err := a.ResolveQuarantineFor(t.Context(), "host-a", nil, epoch, a.InventoryMark()); err != nil {
 		t.Fatalf("ResolveQuarantineFor: %v", err)
 	}
 
@@ -845,7 +845,7 @@ func TestAHostThatSaysItIsRunningIsReportedAsSuchEvenWhenItCannotBeAsked(t *test
 	}
 
 	// Its ordinary sweep says it is running one thing.
-	if _, err := a.ResolveQuarantineFor(t.Context(), "host-old", []string{"l1"}, epoch); err != nil {
+	if _, err := a.ResolveQuarantineFor(t.Context(), "host-old", []string{"l1"}, epoch, a.InventoryMark()); err != nil {
 		t.Fatalf("ResolveQuarantineFor: %v", err)
 	}
 
@@ -1446,7 +1446,7 @@ func TestAReportFromAPreviousIncarnationDoesNotBlockAProof(t *testing.T) {
 	a, clock := barrierAllocator(t)
 
 	// THE HOST SAYS IT IS RUNNING SOMETHING, under its current registration.
-	if _, err := a.Reconcile(t.Context(), "host-a", []string{"lease-x"}); err != nil {
+	if _, err := a.Reconcile(t.Context(), "host-a", []string{"lease-x"}, a.InventoryMark()); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
 

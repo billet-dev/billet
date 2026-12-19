@@ -285,11 +285,7 @@ func New(cfg Config) (*Provider, error) {
 		ends: map[*mux.Session]context.CancelFunc{}, dialing: map[string]*sync.Mutex{}, said: map[string]string{},
 	}
 
-	if err := p.rs.ensure(); err != nil {
-		return nil, err
-	}
-
-	if err := records(p.bs).ensure(); err != nil {
+	if err := establish(cfg.StateDir, p.rs, records(p.bs)); err != nil {
 		return nil, err
 	}
 
@@ -511,6 +507,9 @@ func (p *Provider) Destroy(ctx context.Context, name string) (provider.Teardown,
 		return provider.TeardownRequested, err
 	}
 
+	// ABSENT IN A DIRECTORY THAT IS THERE (a gone one is get's error): billet removed it only once
+	// its MicroVM was proved TERMINATED, and writes it before its run is sent, so none ran or the
+	// one that did is proved ended (#2263).
 	if !found {
 		return provider.TeardownStopped, nil
 	}

@@ -9,6 +9,7 @@ package nodeplane
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -111,10 +112,13 @@ type Plane struct {
 	// owned to the node's next process when that process's inventory holds it.
 	withdrawn map[string]map[string]bool
 
-	log  *slog.Logger
-	now  func() time.Time
-	ttl  time.Duration
-	poll time.Duration
+	log *slog.Logger
+	now func() time.Time
+	// markerIssuer is the id on every inventory marker this plane gives (#1163); it dates a list
+	// only by a marker carrying it.
+	markerIssuer string
+	ttl          time.Duration
+	poll         time.Duration
 	// commandTimeout bounds a caller's wait, NOT the node's work. Expiring it
 	// says the outcome is unknown, never that nothing happened.
 	commandTimeout time.Duration
@@ -756,6 +760,11 @@ func New(log *slog.Logger, deployment string, leaseTTL time.Duration, opts ...Op
 
 	p.channels.claim = p.claimDial
 
+	// AN ID OF THIS PLANE'S OWN for the markers it gives (#1163), so it dates a list only by one on
+	// its own clock: a reading of the system's random source, which a plane started again or another
+	// controller never shares.
+	p.markerIssuer = rand.Text()
+
 	return p
 }
 
@@ -1014,7 +1023,11 @@ type Registrar interface {
 	// The epoch fences it: an overtaken registration must not terminalize a lease
 	// a newer one has just vouched for, using a listing taken before that
 	// container was visible.
-	ResolveQuarantineFor(ctx context.Context, node string, running []string, epoch int64) (int, error)
+	ResolveQuarantineFor(ctx context.Context, node string, running []string, epoch int64,
+		listed time.Time) (int, error)
+	// InventoryMark is now on the clock ResolveQuarantineFor judges a list's date against, the
+	// ledger's: every marker this plane gives and every arrival it dates is read from it (#1163).
+	InventoryMark() time.Time
 
 	// SettleCompletionOnTerminalLease records GitHub's outcome against a lease
 	// something else has already settled, and reports whether it was. It never
@@ -2020,24 +2033,77 @@ func (p *Plane) register(
 	n.inventoryKnown = false
 	n.inventory = nil
 	if req.InventoryKnown {
+		adopt := true
+
 		if p.registrar != nil {
-			if freed, err := p.registrar.ResolveQuarantineFor(
-				ctx, req.Node, req.Instances, n.ledgerEpoch); err != nil {
+			freed, err := p.registrar.ResolveQuarantineFor(
+				ctx, req.Node, req.Instances, n.ledgerEpoch, registrationListed(negotiated, p.inventoryNow()))
+
+			switch {
+			case errors.Is(err, alloc.ErrQuarantineUnresolved):
 				// Best effort: failing registration over accounting cleanup would keep
 				// a healthy host out of the fleet. The exact inventory is still kept,
 				// and a completion retries the same fenced reconciliation before it can
 				// accept absence.
 				p.log.Warn("could not reconcile quarantined capacity with what this host "+
 					"reports running", "node", req.Node, "error", err)
-			} else if freed > 0 {
+			case err != nil:
+				// THE CLEANUP IS BEST EFFORT, THE AUTHORITY IS NOT (#1173), as at /reconcile.
+				// Any failure but one inside the resolver's transaction (the controller's
+				// claim lost or unreadable, its transaction not begun or not committed) is
+				// this controller's authority not established, and an inventory taken under
+				// it would be marked known for completions on a claim it may have lost. So
+				// it is left unknown, as a registration that carried none leaves it. The
+				// listed leases' ownership is still adopted on the wire, by the handler
+				// after this returns, as it must be for live compute the launched set
+				// leaves out; what is withheld is the inventory a completion trusts, and the
+				// takeover of a withdrawn process's leases that only a known one makes,
+				// both until a /reconcile is accepted.
+				p.log.Warn("could not establish this controller's authority to reconcile what this "+
+					"host reports running, so its inventory stays unknown", "node", req.Node, "error", err)
+
+				adopt = false
+			case freed > 0:
 				p.log.Info("freed capacity held for compute this host is no longer running",
 					"node", req.Node, "leases", freed)
 			}
 		}
-		p.adoptOwnershipLocked(req.Node, req.Incarnation, req.Instances, true, nil)
+
+		if adopt {
+			p.adoptOwnershipLocked(req.Node, req.Incarnation, req.Instances, true, nil)
+		}
 	}
 
 	return p.wireResponse(negotiated, req), nil
+}
+
+// inventoryNow is now on the clock a list's date is judged against (#1163): the registrar's, the
+// ledger's, which wrote every lease's expiry; this plane's own where it has none, which judges
+// nothing.
+func (p *Plane) inventoryNow() time.Time {
+	if p.registrar != nil {
+		return p.registrar.InventoryMark()
+	}
+
+	return p.now()
+}
+
+// inventoryMarker is a marker this plane gives (#1163): its own id and now on the ledger's clock.
+func (p *Plane) inventoryMarker() string {
+	return nodeapi.FormatListedAfter(p.markerIssuer, p.inventoryNow())
+}
+
+// registrationListed dates a registration's own list (#1163). From VersionInventoryDated it is
+// undated, zero: the node took it before this registration gave it any marker, so nothing on
+// this plane's clock is known to precede it, and it frees nothing from absence; the node's
+// first reconciliation carries the marker this registration answers. Below it a list is dated
+// by its arrival, as it always was.
+func registrationListed(negotiated int, arrived time.Time) time.Time {
+	if negotiated >= nodeapi.VersionInventoryDated {
+		return time.Time{}
+	}
+
+	return arrived
 }
 
 // wireResponse answers a registration with the version it settled on.
@@ -2059,6 +2125,10 @@ func (p *Plane) wireResponse(negotiated int, req nodeapi.RegisterRequest) nodeap
 
 	if negotiated >= nodeapi.VersionJobLogs {
 		res.LogIndexID = p.logIndexID
+	}
+
+	if negotiated >= nodeapi.VersionInventoryDated {
+		res.ListedAfter = p.inventoryMarker()
 	}
 
 	switch {
@@ -2181,10 +2251,15 @@ var ErrSuperseded = errors.New("nodeplane: another process is registered as this
 // Fenced by the wire rather than by an epoch: this route refuses a superseded
 // incarnation, which is a stronger statement than the registration epoch — it is
 // about the process, not the registration.
+//
+// LISTED DATES THE LIST (#1163): from VersionInventoryDated the marker the process held before
+// it began it, ListedAfter's, which this plane reads and places on its own clock, and zero for
+// one it cannot read or place, which frees nothing from absence; below it the moment it
+// arrived, as it always was.
 func (p *Plane) ReconcileInventory(
-	ctx context.Context, node, incarnation string, running []string,
+	ctx context.Context, node, incarnation string, running []string, listedAfter string,
 ) (int, error) {
-	freed, err := p.reconcileInventory(ctx, node, incarnation, running)
+	freed, err := p.reconcileInventory(ctx, node, incarnation, running, listedAfter)
 	if err != nil {
 		return freed, err
 	}
@@ -2195,7 +2270,7 @@ func (p *Plane) ReconcileInventory(
 }
 
 func (p *Plane) reconcileInventory(
-	ctx context.Context, node, incarnation string, running []string,
+	ctx context.Context, node, incarnation string, running []string, listedAfter string,
 ) (int, error) {
 	if p.registrar == nil {
 		return 0, nil
@@ -2233,7 +2308,8 @@ func (p *Plane) reconcileInventory(
 	// transaction is also what proves this controller still holds the claim, so a
 	// failure before its body ran (the claim lost or unreadable, the transaction not
 	// begun) answers nothing and adopts nothing: could-not-tell is never yes.
-	freed, err := p.registrar.ResolveQuarantineFor(ctx, node, running, n.ledgerEpoch)
+	freed, err := p.registrar.ResolveQuarantineFor(ctx, node, running, n.ledgerEpoch,
+		reconcileListed(n.wireVersion, listedAfter, p.markerIssuer, p.inventoryNow()))
 
 	switch {
 	case errors.Is(err, alloc.ErrQuarantineUnresolved):
@@ -2247,6 +2323,26 @@ func (p *Plane) reconcileInventory(
 	p.adoptOwnershipLocked(node, incarnation, running, true, nil)
 
 	return freed, nil
+}
+
+// reconcileListed dates a reconciliation's list on this plane's clock (#1163): from
+// VersionInventoryDated the marker its process sent, where this plane, issuer, gave it; zero
+// where it sent none this plane can read, one another plane gave (another controller's, before
+// a failover, on a clock that may run ahead of this one's), or one later than now, which frees
+// nothing from absence; below it now, its arrival, as it always was. ALWAYS EARLY OR NOTHING:
+// a list is taken after its marker, so a date from one this plane gave is never later than the
+// list.
+func reconcileListed(wire int, listedAfter, issuer string, now time.Time) time.Time {
+	if wire < nodeapi.VersionInventoryDated {
+		return now
+	}
+
+	gave, listed, ok := nodeapi.ParseListedAfter(listedAfter)
+	if !ok || gave != issuer || listed.After(now) {
+		return time.Time{}
+	}
+
+	return listed
 }
 
 // forgetEndedAdoptions drops a withdrawn process's snapshot adoption on this node

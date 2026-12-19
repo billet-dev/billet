@@ -32,27 +32,14 @@ import (
 // another node is held by the plane: the sweep and recovery destroy an orphan only
 // once it accepted their list, and it refuses a list naming one (#1081).
 
-// WorkspaceComputeReader answers which workspace computes the ledger charges to this
-// node. The wire's client and the in-process allocator both answer it, and an error
-// is could-not-tell.
-type WorkspaceComputeReader interface {
-	OpenWorkspaceComputeIDs(ctx context.Context, node string) (map[string]workspace.Kind, error)
-}
+// The in-process allocator is a node's lease store; the wire's client asserts the same where
+// it is declared.
+var _ LeaseStore = (*alloc.Allocator)(nil)
 
-// The in-process allocator answers it; the wire's client asserts the same where it
-// is declared.
-var _ WorkspaceComputeReader = (*alloc.Allocator)(nil)
-
-// workspaceComputes is the set of instance ids the sweep and recovery must leave
-// alone. A store that cannot answer is one no workspace was ever placed through,
-// which is every test fake; a store that answers an error stops the caller.
+// workspaceComputes is the set of instance ids the sweep and recovery must leave alone, and
+// the only ones a relay stream reaches; a store that answers an error stops the caller.
 func (r *Runner) workspaceComputes(ctx context.Context) (map[string]workspace.Kind, error) {
-	reader, ok := r.alloc.(WorkspaceComputeReader)
-	if !ok {
-		return map[string]workspace.Kind{}, nil
-	}
-
-	open, err := reader.OpenWorkspaceComputeIDs(ctx, r.node)
+	open, err := r.alloc.OpenWorkspaceComputeIDs(ctx, r.node)
 	if err != nil {
 		return nil, fmt.Errorf("node: list the workspace computes the ledger charges to %s: %w", r.node, err)
 	}

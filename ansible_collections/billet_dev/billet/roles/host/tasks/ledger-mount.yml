@@ -247,6 +247,9 @@
     daemon_reload: "{{ billet_ledger_mount_installed is changed }}"
   become: true
   notify: billet unit files changed
+  # A DRY RUN OF A FRESH HOST renders the mount unit without writing it, so systemd
+  # has none to enable: what it would do is the render above.
+  when: not ansible_check_mode or billet_ledger_mount_installed is not changed
 
 - name: Prove the state directory is served by the expected volume
   ansible.builtin.command:

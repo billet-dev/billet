@@ -23,6 +23,7 @@ import (
 	"github.com/billet-dev/billet/internal/dispatch"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // JITSource mints single-use credentials for ephemeral pool registrations and
@@ -118,7 +119,18 @@ type LeaseStore interface {
 	Lease(ctx context.Context, leaseID string) (*alloc.Lease, error)
 	LaunchedLeaseIDs(ctx context.Context, node string) (map[string]bool, error)
 	QuarantinedLeaseIDs(ctx context.Context, node string) (map[string]bool, error)
-	Reconcile(ctx context.Context, node string, running []string) (int, error)
+	// OpenWorkspaceComputeIDs is which workspace computes the ledger charges node, which the
+	// sweep and the recovery leave alone and a relay stream reaches only through; an error is
+	// could-not-tell, and stops the caller. ON THE STORE ITSELF, never asked of it by assertion
+	// (#1164): a store that could not answer was read as charging none, and a workspace's VMM was
+	// then an orphan to the sweep.
+	OpenWorkspaceComputeIDs(ctx context.Context, node string) (map[string]workspace.Kind, error)
+	// Reconcile reports running, a list begun after the moment listedAfter, which InventoryMark
+	// answered before the list was taken (#1163).
+	Reconcile(ctx context.Context, node string, running []string, listedAfter time.Time) (int, error)
+	// InventoryMark is the moment a list begun now is known to be taken after, on the control
+	// plane's clock, and zero where the store holds none: read before the provider is listed.
+	InventoryMark() time.Time
 
 	// LeaseTTL is how long a lease survives without a heartbeat, and it sets the
 	// cadence for renewing held ones. READ FROM THE LEDGER, never assumed: the
@@ -1508,6 +1520,9 @@ func (r *Runner) Idle() bool {
 // has accepted the list they are in, which it refuses when the list names anything
 // the ledger charges to another node (#1081).
 func (r *Runner) recoverLeftovers(ctx context.Context) error {
+	// THE MARK BEFORE THE LIST, so the list is known to be taken after it (#1163).
+	mark := r.alloc.InventoryMark()
+
 	instances, err := r.provider.List(ctx)
 	if err != nil {
 		return fmt.Errorf("node: list what is already running: %w", err)
@@ -1525,7 +1540,7 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 	// as soon as the list is taken, since the plane reads what it omits as absence. An
 	// empty one too: a recovery that succeeds is the plane's acceptance of what this
 	// host lists under its name, which is what its loop's Recovered records.
-	reported := r.reportInventory(ctx, instances)
+	reported := r.reportInventory(ctx, instances, mark)
 
 	// NOT A REASON TO REFUSE WORK. What this closes is storage whose compute the
 	// list just proved absent, and the compute accounting below does not depend
@@ -1962,6 +1977,9 @@ func (r *Runner) Sweep(ctx context.Context) error {
 	// files, and a list that fails at every sweep must not keep one from its record (#513).
 	r.repairHeldMarks(ctx)
 
+	// THE MARK BEFORE THE LIST, so the list is known to be taken after it (#1163).
+	mark := r.alloc.InventoryMark()
+
 	instances, err := r.provider.List(ctx)
 	if err != nil {
 		return fmt.Errorf("node: list running instances: %w", err)
@@ -1986,7 +2004,7 @@ func (r *Runner) Sweep(ctx context.Context) error {
 	// ran under another name lists, so an orphan here is destroyed only once the plane
 	// accepted this very list. Refused or unanswered, every orphan is held and asked
 	// about again at the next sweep.
-	reported := r.reportInventory(ctx, instances)
+	reported := r.reportInventory(ctx, instances, mark)
 	if reported != nil {
 		r.log.Warn("could not tell the control plane what this host is running; capacity for "+
 			"compute it cannot account for stays held, and no orphan is destroyed, until this succeeds",
@@ -2143,8 +2161,9 @@ func (r *Runner) Sweep(ctx context.Context) error {
 	return nil
 }
 
-// reportInventory tells the control plane which leases this host is running.
-func (r *Runner) reportInventory(ctx context.Context, instances []*provider.Instance) error {
+// reportInventory tells the control plane which leases this host is running, a list begun
+// after mark (#1163).
+func (r *Runner) reportInventory(ctx context.Context, instances []*provider.Instance, mark time.Time) error {
 	ids := make([]string, 0, len(instances))
 
 	for _, inst := range instances {
@@ -2153,7 +2172,7 @@ func (r *Runner) reportInventory(ctx context.Context, instances []*provider.Inst
 		}
 	}
 
-	_, err := r.alloc.Reconcile(ctx, r.node, ids)
+	_, err := r.alloc.Reconcile(ctx, r.node, ids, mark)
 
 	return err
 }

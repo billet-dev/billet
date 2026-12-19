@@ -65,10 +65,6 @@ func refusalCode(t *testing.T, err error) string {
 // aJobLease is a job's lease id, shaped as alloc makes one.
 var aJobLease = strings.Repeat("e", workspace.IDLength)
 
-// storeWithNoComputes is a lease store that cannot say which workspace computes the ledger
-// charges this node: the allocator's methods, but not OpenWorkspaceComputeIDs.
-type storeWithNoComputes struct{ LeaseStore }
-
 // A JOB'S TERMINAL IS ONLY A JOB'S: an id that is no lease's is no path into the jails, a
 // compute the ledger charges as a workspace's or a golden build's is not reached under a
 // job's kind, whose tier says nothing about it, and a ledger that cannot say is
@@ -91,8 +87,6 @@ func TestAJobTerminalIsOnlyAJobs(t *testing.T) {
 			store: func(a *alloc.Allocator) LeaseStore {
 				return workspaceLedger{Allocator: a, err: errors.New("no answer")}
 			}},
-		"a store that cannot answer at all": {lease: aJobLease, want: nodeapi.StreamUnavailable,
-			store: func(a *alloc.Allocator) LeaseStore { return storeWithNoComputes{a} }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

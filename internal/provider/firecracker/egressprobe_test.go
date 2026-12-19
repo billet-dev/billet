@@ -1,6 +1,7 @@
 package firecracker
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/egressprobe"
 	"github.com/billet-dev/billet/internal/provider"
 )
 
@@ -206,8 +208,11 @@ func TestProbeEgressDialsThroughTheSessionsNamespaceWithinItsBound(t *testing.T)
 		t.Fatal("a probe to an edge that never answered outlived its bound")
 	}
 
-	// PROBEADMITS REFUSES LOOPBACK, which is no public address: nothing is dialled.
-	strict := &Provider{log: slog.New(slog.DiscardHandler), probeResolve: resolve, probeRoots: roots}
+	// PROBEADMITS REFUSES LOOPBACK, which is no public address: nothing is dialled, and the log says
+	// the kind (#2113).
+	var logged bytes.Buffer
+
+	strict := &Provider{log: slog.New(slog.NewTextHandler(&logged, nil)), probeResolve: resolve, probeRoots: roots}
 	quiet := &recordingNS{fakeNS: &fakeNS{}}
 	if err := strict.probeEgress(t.Context(), spec, quiet); err != nil {
 		t.Errorf("a probe that is not strict, never dialled, answered %v", err)
@@ -215,6 +220,10 @@ func TestProbeEgressDialsThroughTheSessionsNamespaceWithinItsBound(t *testing.T)
 
 	if len(quiet.dialed) != 0 {
 		t.Errorf("a probe to a loopback edge dialled %v", quiet.dialed)
+	}
+
+	if !strings.Contains(logged.String(), "kind="+egressprobe.KindKept) {
+		t.Errorf("a probe to an edge the host keeps sessions from logged %q, want its kind", logged.String())
 	}
 }
 

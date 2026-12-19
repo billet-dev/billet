@@ -2370,8 +2370,9 @@ func (h *handler) reconcile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	freed, err := h.plane.ReconcileInventory(
-		r.Context(), node, r.Header.Get(nodeapi.HeaderIncarnation), req.Instances)
+	incarnation := r.Header.Get(nodeapi.HeaderIncarnation)
+
+	freed, err := h.plane.ReconcileInventory(r.Context(), node, incarnation, req.Instances, req.ListedAfter)
 	if err != nil {
 		writeStoreErr(w, err)
 
@@ -2383,7 +2384,15 @@ func (h *handler) reconcile(w http.ResponseWriter, r *http.Request) {
 			"node", node, "leases", freed)
 	}
 
-	writeJSON(w, http.StatusOK, nodeapi.ReconcileResponse{Freed: freed})
+	res := nodeapi.ReconcileResponse{Freed: freed}
+
+	// THE NEXT LIST'S MARKER, the plane's time as it answers (#1163), to a process at a version
+	// that reads it.
+	if wire, ok := h.plane.NegotiatedWire(node, incarnation); ok && wire >= nodeapi.VersionInventoryDated {
+		res.ListedAfter = h.plane.inventoryMarker()
+	}
+
+	writeJSON(w, http.StatusOK, res)
 }
 
 // withdraw takes a node out of placement because it said it will not poll again.

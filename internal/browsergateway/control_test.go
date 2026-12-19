@@ -2,9 +2,11 @@ package browsergateway
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -15,7 +17,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/egressprobe"
@@ -37,6 +41,28 @@ type controlRig struct {
 	probe     error
 	probed    []string
 	probeLeft time.Duration
+	// logs is what the rig's gateway logged.
+	logs syncLog
+}
+
+// syncLog is a log a server writes from its own goroutines and a test reads.
+type syncLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *syncLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.buf.Write(p)
+}
+
+func (l *syncLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.buf.String()
 }
 
 func (r *controlRig) setRefusals(f func(ctx context.Context, public []netip.Addr) []Refusal) {
@@ -86,7 +112,7 @@ func newControlRigAs(t *testing.T, admit func(int) bool, asRoot bool) *controlRi
 	}
 
 	r := &controlRig{reg: NewRegistry(), path: path, identity: sha256.Sum256([]byte("the gateway's key"))}
-	s := &ControlServer{Registry: r.reg, Identity: r.identity, Admit: admit, Log: slog.New(slog.DiscardHandler),
+	s := &ControlServer{Registry: r.reg, Identity: r.identity, Admit: admit, Log: slog.New(slog.NewTextHandler(&r.logs, nil)),
 		Refusals: func(ctx context.Context, public []netip.Addr) []Refusal {
 			r.refusalsMu.Lock()
 			f := r.refusals
@@ -245,18 +271,109 @@ func TestTheControlChannelTakesOnlyWhatItSpeaks(t *testing.T) {
 	}
 }
 
-// A PEER THE GATEWAY DOES NOT ADMIT IS ANSWERED NOTHING.
-func TestAPeerTheGatewayDoesNotAdmitIsAnsweredNothing(t *testing.T) {
+// A PEER THE GATEWAY DOES NOT ADMIT IS TOLD THAT ALONE (#2273), and its client says it is this
+// account, never a node's key or a message out of bound.
+func TestAPeerTheGatewayDoesNotAdmitIsToldThatAlone(t *testing.T) {
 	t.Parallel()
 
 	r := newControlRig(t, func(int) bool { return false })
 
-	if got := r.ask(t, `{"op":"identity"}`+"\n"); got != "" {
-		t.Errorf("a peer not admitted was answered %q", got)
+	// READ WITHOUT ASKING: the gateway answers a peer it refuses before it reads anything, and closes.
+	c, err := (&net.Dialer{}).DialContext(t.Context(), "unix", r.path)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	if _, err := r.client.Identity(t.Context()); err == nil {
+	if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := io.ReadAll(c)
+	_ = c.Close()
+
+	if err != nil || string(got) != `{"error":"peer"}`+"\n" {
+		t.Errorf("a peer not admitted was answered %q (%v), want the peer refusal alone", got, err)
+	}
+
+	id, err := r.client.Identity(t.Context())
+	if !errors.Is(err, ErrAccountNotAdmitted) || errors.Is(err, ErrNotAdmitted) {
+		t.Fatalf("a node not admitted: %v, want ErrAccountNotAdmitted alone", err)
+	}
+
+	if want := fmt.Sprintf("(uid %d)", os.Geteuid()); !strings.Contains(err.Error(), want) {
+		t.Errorf("the refusal %q does not name the account %s", err, want)
+	}
+
+	if id != ([32]byte{}) {
 		t.Error("a node not admitted learned an identity")
+	}
+}
+
+// failedWrite is a connection whose request cannot be written, as one the gateway closed, and whose
+// reads give what the gateway left before it closed.
+type failedWrite struct{ io.Reader }
+
+var errClosed = errors.New("the gateway closed its end")
+
+func (failedWrite) Write([]byte) (int, error) { return 0, errClosed }
+
+// A WRITE THAT FAILED IS ITS OWN ERROR unless the gateway left a peer refusal to read, which alone
+// replaces it (#2273): never another answer read as success, nor nothing read as a refusal.
+func TestAFailedWriteGivesWayOnlyToAPeerRefusal(t *testing.T) {
+	t.Parallel()
+
+	if _, err := askOn(failedWrite{strings.NewReader(`{"error":"peer"}` + "\n")}, []byte(`{"op":"identity"}`)); !errors.Is(err, ErrAccountNotAdmitted) {
+		t.Errorf("a refusal left before the close: %v, want ErrAccountNotAdmitted", err)
+	}
+
+	for name, left := range map[string]string{
+		"an identity": `{"identity":"` + strings.Repeat("ab", 32) + `"}` + "\n",
+		"a success":   `{}` + "\n",
+		"a refusal":   `{"error":"rule"}` + "\n",
+		"nothing":     "",
+	} {
+		if ans, err := askOn(failedWrite{strings.NewReader(left)}, []byte(`{"op":"identity"}`)); !errors.Is(err, errClosed) ||
+			ans.Identity != "" || ans.Error != "" || ans.Held != nil {
+			t.Errorf("%s left before the close: %+v, %v, want the write's own error and no answer", name, ans, err)
+		}
+	}
+}
+
+// A PEER THAT CLOSES WITHOUT A LINE is said apart from one whose message is out of bound (#2273).
+func TestAPeerThatClosesWithoutALineIsSaidApart(t *testing.T) {
+	t.Parallel()
+
+	if _, err := readControlWithin[controlAnswer](strings.NewReader(""), maxAnswer); !errors.Is(err, ErrControl) ||
+		!strings.Contains(err.Error(), "closed without a message") {
+		t.Errorf("an empty read: %v, want the peer closed without a message", err)
+	}
+
+	// A RESET WITH NOTHING READ, as Linux gives a socket whose peer closed with the request unread.
+	if _, err := readControlWithin[controlAnswer](iotest.ErrReader(syscall.ECONNRESET), maxAnswer); !errors.Is(err, ErrControl) ||
+		errors.Is(err, ErrAccountNotAdmitted) || !strings.Contains(err.Error(), "closed without a message") {
+		t.Errorf("a reset with nothing read: %v, want the peer closed without a message, never a refusal", err)
+	}
+
+	// A RESET AFTER PART OF A LINE is a message cut short, not none.
+	cut := io.MultiReader(strings.NewReader(`{"err`), iotest.ErrReader(syscall.ECONNRESET))
+	if _, err := readControlWithin[controlAnswer](cut, maxAnswer); !errors.Is(err, ErrControl) ||
+		!strings.Contains(err.Error(), "within its bound") {
+		t.Errorf("a reset after part of a line: %v, want one that is not one line", err)
+	}
+
+	// ONE OBJECT OF ITS BOUND AND ITS NEWLINE, a byte over, all of it read: only the length check
+	// refuses it.
+	head, tail := `{"error":"`, `"}`
+	long := head + strings.Repeat("x", maxAnswer-len(head)-len(tail)) + tail + "\n"
+
+	if _, err := readControlWithin[controlAnswer](strings.NewReader(long), maxAnswer); !errors.Is(err, ErrControl) ||
+		!strings.Contains(err.Error(), "within its bound") {
+		t.Errorf("an oversized message: %v, want one out of bound", err)
+	}
+
+	if _, err := readControlWithin[controlAnswer](strings.NewReader(`{"error":""}`), maxAnswer); !errors.Is(err, ErrControl) ||
+		!strings.Contains(err.Error(), "within its bound") {
+		t.Errorf("a message with no end of line: %v, want one that is not one line", err)
 	}
 }
 
@@ -405,6 +522,49 @@ func TestAGatewaysRefusalReachesTheNodeAsItsKind(t *testing.T) {
 
 	if err := r.client.Register(t.Context(), held, nil); !errors.Is(err, ErrRegistrant) {
 		t.Errorf("a session another registrant holds: %v, want ErrRegistrant", err)
+	}
+}
+
+// A PROBE THE GATEWAY COULD NOT PRESENT REACHES THE NODE BY ITS KIND (#2113): the gateway answers
+// "probe_" and the kind, logs it, and the node says it as the same kind, never anything the edge wrote.
+func TestAProbeTheGatewayCouldNotPresentReachesTheNodeByItsKind(t *testing.T) {
+	t.Parallel()
+
+	for kind, failed := range map[string]error{
+		egressprobe.KindKept:       fmt.Errorf("%w: kept", egressprobe.ErrKept),
+		egressprobe.KindUnresolved: fmt.Errorf("%w: none", egressprobe.ErrUnresolved),
+		egressprobe.KindUnreached:  fmt.Errorf("%w: refused", egressprobe.ErrUnreached),
+		egressprobe.KindUnverified: egressprobe.ErrUnverified,
+		egressprobe.KindUnread:     egressprobe.ErrUnread,
+		egressprobe.KindAnswer:     fmt.Errorf("%w: it answered 500", egressprobe.ErrAnswer),
+		egressprobe.KindBound:      fmt.Errorf("egressprobe: bound: %w", context.DeadlineExceeded),
+		egressprobe.KindEnded:      fmt.Errorf("egressprobe: ended: %w", context.Canceled),
+	} {
+		r := newControlRig(t, ownAccount)
+
+		r.refusalsMu.Lock()
+		r.probe = failed
+		r.refusalsMu.Unlock()
+
+		got := r.ask(t, `{"op":"probe","url":"https://edge.example/x","probe":"p"}`+"\n")
+		if want := `{"error":"probe_` + kind + `"}` + "\n"; got != want {
+			t.Errorf("%s: the gateway answered %q, want %q", kind, got, want)
+		}
+
+		err := r.client.Probe(t.Context(), "https://edge.example/x", egressprobe.NewSecret("p"))
+		if egressprobe.Kind(err) != kind || errors.Is(err, egressprobe.ErrRefused) {
+			t.Errorf("%s: the node read %v (kind %q), want that kind", kind, err, egressprobe.Kind(err))
+		}
+
+		// A STOP IS SAID BY NO ORDER the gateway did not establish: it may have raced an answer.
+		if kind == egressprobe.KindEnded && (err == nil || strings.Contains(err.Error(), "before the edge answered")) {
+			t.Errorf("a probe the gateway ended reached the node as %v, which claims an order", err)
+		}
+
+		// SAID ON THE GATEWAY'S SIDE TOO, which saw it.
+		if logs := r.logs.String(); !strings.Contains(logs, "why=probe_"+kind) {
+			t.Errorf("%s: the gateway logged %q, want the kind", kind, logs)
+		}
 	}
 }
 
