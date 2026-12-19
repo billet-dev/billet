@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -190,7 +189,9 @@ func (p *Provider) claimLinuxToken(ctx context.Context, name string) (*guestClai
 
 	defer held.release()
 
-	p.sweepTokens()
+	if err := p.sweepTokens(); err != nil {
+		return nil, err
+	}
 
 	f, err := p.openStoreFile(p.billetPath(tokenPrefix + name))
 	if err != nil {
@@ -213,10 +214,17 @@ func (p *Provider) claimLinuxToken(ctx context.Context, name string) (*guestClai
 
 // sweepTokens removes the tokens of guests whose processes have ended. The caller holds
 // the slot lock. Best effort: a token left behind costs a small file.
-func (p *Provider) sweepTokens() {
+func (p *Provider) sweepTokens() error {
+	// IN THE STORE THE NODE STARTED WITH ONLY (#1460): a store that changed is said, so nothing of the slots is
+	// written after it.
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
+	// A LISTING THAT CANNOT BE READ refuses, as the census that counts these tokens does.
 	names, err := p.billetFiles(tokenPrefix)
 	if err != nil {
-		return
+		return err
 	}
 
 	for _, path := range names {
@@ -225,13 +233,22 @@ func (p *Provider) sweepTokens() {
 			continue
 		}
 
-		// REMOVED ONLY FROM THE STORE THE NODE STARTED WITH (#1460), proved once the token is free.
-		if free, err := tryFlock(f, syscall.LOCK_EX); err == nil && free && p.checkStore() == nil {
+		free, err := tryFlock(f, syscall.LOCK_EX)
+		if err == nil && free {
+			// REMOVED ONLY FROM THE STORE THE NODE STARTED WITH, proved once the token is free.
+			if cerr := p.checkStore(); cerr != nil {
+				_ = f.Close()
+
+				return cerr
+			}
+
 			_ = os.Remove(path)
 		}
 
 		_ = f.Close()
 	}
+
+	return nil
 }
 
 // admitLaunch takes a slot for a job, waiting while a probe gives one up. It removes
@@ -371,7 +388,9 @@ func (p *Provider) admitMacOS(ctx context.Context, name string, limit int) (*os.
 
 	defer held.release()
 
-	p.sweepTokens()
+	if err := p.sweepTokens(); err != nil {
+		return nil, nil, err
+	}
 
 	recorded, err := p.settleSlotCount(limit)
 	if err != nil {
@@ -413,7 +432,7 @@ func (p *Provider) admitMacOS(ctx context.Context, name string, limit int) (*os.
 // allows; the record is rewritten only while no slot is held and every deployment
 // present names one limit, which is how an operator raises or lowers it.
 func (p *Provider) settleSlotCount(limit int) (int, error) {
-	if err := writeSmallFile(p.billetPath(limitPrefix+p.owner), strconv.Itoa(limit)); err != nil {
+	if err := p.writeStoreFile(p.billetPath(limitPrefix+p.owner), strconv.Itoa(limit)); err != nil {
 		return 0, fmt.Errorf("record this deployment's macOS limit: %w", err)
 	}
 
@@ -438,7 +457,7 @@ func (p *Provider) settleSlotCount(limit int) (int, error) {
 
 	raw, err := regularfile.ReadFile(countPath, markerLimit, regularfile.Options{NoFollow: true})
 	if errors.Is(err, os.ErrNotExist) {
-		if err := writeSmallFile(countPath, strconv.Itoa(limit)); err != nil {
+		if err := p.writeStoreFile(countPath, strconv.Itoa(limit)); err != nil {
 			return 0, fmt.Errorf("record the store's macOS slots: %w", err)
 		}
 
@@ -468,7 +487,7 @@ func (p *Provider) settleSlotCount(limit int) (int, error) {
 			"%d; the count changes only while no macOS guest holds a slot", recorded, limit)
 	}
 
-	if err := writeSmallFile(countPath, strconv.Itoa(limit)); err != nil {
+	if err := p.writeStoreFile(countPath, strconv.Itoa(limit)); err != nil {
 		return 0, fmt.Errorf("record the store's macOS slots: %w", err)
 	}
 
@@ -500,6 +519,16 @@ func (p *Provider) deploymentLimits() (map[string]int, error) {
 	}
 
 	return limits, nil
+}
+
+// writeStoreFile is writeSmallFile for a file in the store, written only in the store the node started with (#1460):
+// slot accounting written into a store that took its place would be another store's.
+func (p *Provider) writeStoreFile(path, value string) error {
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
+	return writeSmallFile(path, value)
 }
 
 // writeSmallFile installs a small file through the one durable ordering.
@@ -646,33 +675,20 @@ func (p *Provider) isTartGuestCommand(command string) bool {
 // tartGuests lists the host's live tart guests as pid and command. `ps` sees this user's
 // and other users' commands alike; a failure refuses rather than count none.
 func (p *Provider) tartGuests(ctx context.Context) (map[int]string, error) {
-	// #nosec G204 -- the binary is fixed and the arguments are literals.
-	cmd := exec.CommandContext(ctx, p.ps, "-axww", "-o", "pid=,command=")
-	cmd.WaitDelay = commandWaitDelay
-
-	var stdout, stderr strings.Builder
-
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("%s: %w: %s", p.ps, err, strings.TrimSpace(stderr.String()))
+	// THE ONE STRICT TABLE (#1460): a table that may be missing a row refuses, never admits short.
+	rows, err := p.processTable(ctx, false)
+	if err != nil {
+		return nil, err
 	}
 
 	guests := map[int]string{}
 
-	for line := range strings.Lines(stdout.String()) {
-		field, command, ok := strings.Cut(strings.TrimSpace(line), " ")
-		if !ok {
-			continue
-		}
+	for _, row := range rows {
+		pid, command := row.pid, row.command
 
-		pid, err := strconv.Atoi(field)
-		if err != nil {
-			return nil, fmt.Errorf("%s answered %q, which is not a pid", p.ps, field)
-		}
-
-		command = strings.TrimSpace(command)
-		if !p.isTartGuestCommand(command) {
+		// A COMMAND PS COULD NOT READ is asked of its executable: a tart one is a guest that cannot be named, and
+		// counts.
+		if !p.isTartGuestCommand(command) && !opaqueCommand(command) {
 			continue
 		}
 

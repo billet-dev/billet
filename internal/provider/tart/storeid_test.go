@@ -2,9 +2,11 @@ package tart
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -62,7 +64,8 @@ func volumesByPath(byPath map[string]storeVolume) func(string) (storeVolume, err
 // storeOptions are a provider's on a configured store the test proves a volume of its own, with its own account
 // lock, default store and process table.
 type storeOptions struct {
-	lock, defaultStore, ps string
+	lock, defaultStore, ps, lsof string
+	volumes                      func(string) (storeVolume, error)
 }
 
 func (o storeOptions) with(t *testing.T) storeOptions {
@@ -84,11 +87,21 @@ func (o storeOptions) with(t *testing.T) storeOptions {
 }
 
 func (o storeOptions) options(store, stateDir string) []Option {
-	return []Option{
-		WithConfig(config.TartConfig{StorageDir: store}), WithStateDir(stateDir),
-		withStoreVolumes(func(string) (storeVolume, error) { return externalVolume(), nil }),
+	volumes := o.volumes
+	if volumes == nil {
+		volumes = func(string) (storeVolume, error) { return externalVolume(), nil }
+	}
+
+	opts := []Option{
+		WithConfig(config.TartConfig{StorageDir: store}), WithStateDir(stateDir), withStoreVolumes(volumes),
 		WithAccountLock(o.lock), WithDefaultStore(o.defaultStore), WithProcessTable(o.ps, asTart),
 	}
+
+	if o.lsof != "" {
+		opts = append(opts, withLsof(o.lsof))
+	}
+
+	return opts
 }
 
 // recordStore builds a node's provider on store and records it as the node's start does.
@@ -957,5 +970,213 @@ func TestTheCheckSaysWhatAStartWouldRefuseOfTheStoreItself(t *testing.T) {
 
 	if got := check(externalVolume()); !strings.Contains(got, "holds no store id billet wrote") {
 		t.Fatalf("a store whose id billet did not write: %q; want it said", got)
+	}
+}
+
+// A RECORDED START BELIEVES A RUNNING PROBE IS ITS STORE'S ONLY ON ITS CUSTODY (#1460): a probe's name is the same
+// in every store of a deployment, so one this store holds is its own only once its process holds this store's
+// custody file; lsof saying otherwise, or nothing, refuses the start.
+func TestARecordedStartBelievesARunningProbeOnlyOnItsCustody(t *testing.T) {
+	t.Parallel()
+
+	probe := probePrefix + testOwner + "-abc"
+
+	for name, tc := range map[string]struct {
+		lsof    string
+		refused bool
+	}{
+		"its process holds this store's custody":  {lsof: "echo 42", refused: false},
+		"another process holds it":                {lsof: "echo 77", refused: true},
+		"nothing holds this store's custody file": {lsof: "exit 1", refused: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			stateDir, store := t.TempDir(), t.TempDir()
+
+			first, err := recordStore(t, store, stateDir, storeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_ = first.accountHeld.Close()
+			first.accountHeld = nil
+
+			fakeVM(t, store, probe)
+
+			lsof := filepath.Join(t.TempDir(), "lsof")
+			writeExecutable(t, lsof, "#!/bin/sh\n"+tc.lsof+"\n")
+
+			_, err = recordStore(t, store, stateDir, storeOptions{lsof: lsof,
+				ps: fakePS(t, " 42 tart run "+probe+" --no-graphics\n", false)})
+			if got := errors.Is(err, errStoreMoved); got != tc.refused {
+				t.Fatalf("a recorded start while a probe of this store's name runs: %v; want refused %v", err,
+					tc.refused)
+			}
+		})
+	}
+}
+
+// NOTHING OF THE SLOTS IS WRITTEN IN A STORE THAT CHANGED (#1460): the token sweep answers the store's failure, and a
+// slot count or a deployment's limit is never written past it.
+func TestNothingOfTheSlotsIsWrittenInAStoreThatChanged(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	v := externalVolume()
+	p := &Provider{home: home, volume: &v, log: slog.New(slog.DiscardHandler),
+		readVolume: func(string) (storeVolume, error) {
+			gone := externalVolume()
+			gone.Device++
+
+			return gone, nil
+		}}
+
+	if err := p.sweepTokens(); !errors.Is(err, errStoreVolume) {
+		t.Fatalf("a token sweep in a store that changed: %v; want could-not-tell", err)
+	}
+
+	count := filepath.Join(home, storeStateDir, "slots-count")
+	if err := p.writeStoreFile(count, "2"); !errors.Is(err, errStoreVolume) {
+		t.Fatalf("a slot count written in a store that changed: %v; want could-not-tell", err)
+	}
+
+	if _, err := os.Stat(count); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the slot count was written (%v)", err)
+	}
+}
+
+// SLOT ADMISSION READS THE ONE STRICT TABLE (#1460): a ps that said something on its error stream refuses, and a tart
+// process whose command cannot be read is counted as a guest.
+func TestSlotAdmissionReadsTheOneStrictTable(t *testing.T) {
+	t.Parallel()
+
+	p := &Provider{ps: scriptPS(t, "printf '    1 /sbin/launchd\\n'; echo 'ps: no' >&2"), processPath: asTart}
+
+	if _, err := p.tartGuests(t.Context()); err == nil {
+		t.Fatal("a ps that said something on its error stream was read as whole")
+	}
+
+	p.ps = scriptPS(t, "printf '    1 /sbin/launchd\\n   42 (tart)\\n'")
+
+	guests, err := p.tartGuests(t.Context())
+	if err != nil || guests[42] != "(tart)" {
+		t.Fatalf("tartGuests = %v, %v; want the opaque tart process counted", guests, err)
+	}
+}
+
+// THE CHECK ASKS A RECORDED STORE WHAT ITS START WOULD (#1460): a guest of another store running is said, with the
+// store recorded and matching.
+func TestTheCheckAsksARecordedStoreWhatItsStartWould(t *testing.T) {
+	t.Parallel()
+
+	stateDir, store := t.TempDir(), t.TempDir()
+
+	if _, err := recordStore(t, store, stateDir, storeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := New(testOwner, WithConfig(config.TartConfig{StorageDir: store}),
+		withStoreVolumes(func(string) (storeVolume, error) { return externalVolume(), nil }),
+		WithProcessTable(fakePS(t, " 42 tart run billet-0123456789abcdef0123456789abcdef --no-graphics\n", false),
+			asTart))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	problem, err := p.StoreRecordProblem(t.Context(), stateDir)
+	if err != nil || !strings.Contains(problem, "its start would be refused") {
+		t.Fatalf("StoreRecordProblem of a recorded store while another's guest runs = %q, %v", problem, err)
+	}
+}
+
+// A DEFAULT STORE'S INVENTORY IS ITS OWN BEFORE A FIRST RECORD BELIEVES IT (#1460): one whose vms/ is a link, as a
+// drive that is not there would leave, refuses rather than reading as empty.
+func TestADefaultStoresInventoryIsItsOwnBeforeAFirstRecordBelievesIt(t *testing.T) {
+	t.Parallel()
+
+	defaultStore := t.TempDir()
+	linked := externalVolume()
+	linked.Subdirs = []storeSubdir{{Name: "vms", Device: linked.Device, Inode: 9, IsLink: true}}
+
+	if _, err := recordStore(t, t.TempDir(), t.TempDir(), storeOptions{defaultStore: defaultStore,
+		volumes: volumesByPath(map[string]storeVolume{defaultStore: linked})}); !errors.Is(err, errStoreMoved) {
+		t.Fatalf("a first start beside a default store whose vms/ is a link: %v; want it refused", err)
+	}
+}
+
+// A RUN LOG IS KEPT, AND ITS STORE'S FAILURE SAID, WHERE THE STORE IS NOT PROVED (#1460).
+func TestARunLogIsKeptWhereTheStoreIsNotProved(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	v := externalVolume()
+	p := &Provider{home: home, volume: &v, log: slog.New(slog.DiscardHandler),
+		readVolume: func(string) (storeVolume, error) {
+			gone := externalVolume()
+			gone.Device++
+
+			return gone, nil
+		}}
+
+	log := p.runLogPath("billet-0123456789abcdef0123456789abcdef")
+	if err := os.MkdirAll(filepath.Dir(log), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(log, []byte("a run\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := p.removeRunLog("billet-0123456789abcdef0123456789abcdef"); !errors.Is(err, errStoreVolume) {
+		t.Fatalf("removeRunLog in a store not proved: %v; want could-not-tell", err)
+	}
+
+	if _, err := os.Stat(log); err != nil {
+		t.Fatalf("the run log went: %v", err)
+	}
+}
+
+// AN OLD STORE'S SECOND READING IS ASKED TOO (#1460): a store judged its own before its listing whose vms/ is another
+// directory after it is no proof, and the census decides.
+func TestAnOldStoresSecondReadingIsAskedToo(t *testing.T) {
+	t.Parallel()
+
+	stateDir, old, next := t.TempDir(), t.TempDir(), t.TempDir()
+
+	p, err := recordStore(t, old, stateDir, storeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = p.accountHeld.Close()
+	p.accountHeld = nil
+
+	var reads atomic.Int32
+
+	volumes := func(path string) (storeVolume, error) {
+		v := externalVolume()
+		if path != old {
+			return v, nil
+		}
+
+		inode := uint64(9)
+		if reads.Add(1) > 1 {
+			inode = 10
+		}
+
+		v.Subdirs = []storeSubdir{{Name: "vms", Device: v.Device, Inode: inode, IsDir: true}}
+
+		return v, nil
+	}
+
+	o := storeOptions{lock: p.accountLock}.with(t)
+
+	got, err := AcceptStore(t.Context(), testOwner, config.TartConfig{StorageDir: next}, stateDir,
+		WithAccountLock(o.lock), WithDefaultStore(o.defaultStore), WithProcessTable(o.ps, asTart),
+		withStoreVolumes(volumes))
+	if err != nil || got.Record.Proof != StoreProofNoGuest {
+		t.Fatalf("AcceptStore from an old store whose vms/ changed across its listing = %+v, %v; want the census's "+
+			"proof", got, err)
 	}
 }

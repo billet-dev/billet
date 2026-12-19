@@ -8,6 +8,7 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deploymentid"
+	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/provider/tart"
 	"github.com/billet-dev/billet/internal/state"
 )
@@ -46,6 +47,12 @@ func nodeTartStore(ctx context.Context, env cli.Env, args []string,
 
 	if cfg.Node == nil || cfg.Node.Provider != config.ProviderTart {
 		return errors.New("billet node tart-store accept: a tart store is a tart node's, and this config names none")
+	}
+
+	// THE STATE DIRECTORY DURABLE, its entries named in their parents, before a record in it is acknowledged, as the
+	// node's own start makes it.
+	if err := (durablefile.Installer{}).MkdirAll(cfg.Node.StateDir, 0o750); err != nil {
+		return fmt.Errorf("billet node tart-store accept: the node's state directory: %w", err)
 	}
 
 	// NO NODE PROCESS RUNS ON THIS STATE DIRECTORY while this holds its lock: the node holds it for its life, so

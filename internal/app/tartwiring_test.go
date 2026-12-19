@@ -1,9 +1,12 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/config"
@@ -71,7 +74,8 @@ func TestANodesTartProviderReadsItsStateDirectory(t *testing.T) {
 
 	// AN UPGRADE'S PROBE, beside the running node, records nothing; it shares the account's store with the node
 	// that follows, the same store.
-	if _, err := nodeProvider(t.Context(), cfg, "0123456789abcdef0123456789abcdef", true); err != nil {
+	probe, err := nodeProvider(t.Context(), cfg, "0123456789abcdef0123456789abcdef", true)
+	if err != nil {
 		t.Fatalf("a probe's provider: %v", err)
 	}
 
@@ -79,10 +83,24 @@ func TestANodesTartProviderReadsItsStateDirectory(t *testing.T) {
 		t.Fatal("an upgrade's probe recorded the node's store")
 	}
 
-	// AND IT HOLDS THE ACCOUNT'S STORE, as any billet of the account running on it does.
+	// AND IT HOLDS THE ACCOUNT'S STORE, as any billet of the account running on it does, while it lives: the lock
+	// names the store and no other descriptor takes it whole.
 	if held, err := os.ReadFile(lockPath); err != nil || !strings.Contains(string(held), filepath.Join(home, ".tart")) {
 		t.Fatalf("the probe's account lock reads %q, %v; want it to name the store", held, err)
 	}
+
+	other, err := os.Open(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := syscall.Flock(int(other.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+		t.Fatalf("the account's lock was taken whole beside the probe (%v); want the probe to hold it", err)
+	}
+
+	_ = other.Close()
+
+	runtime.KeepAlive(probe)
 
 	if _, err := nodeProvider(t.Context(), cfg, "0123456789abcdef0123456789abcdef", false); err != nil {
 		t.Fatalf("the node's provider: %v", err)

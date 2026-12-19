@@ -504,6 +504,11 @@ func WithProcessTable(ps string, path func(pid int) (string, error)) Option {
 	return func(p *Provider) { p.ps, p.processPath = ps, path }
 }
 
+// withLsof names the lsof a provider asks who holds a file, for a test.
+func withLsof(path string) Option {
+	return func(p *Provider) { p.lsof = path }
+}
+
 // WithDefaultStore names the account's default store, where tart keeps it when none is configured (#1460).
 func WithDefaultStore(dir string) Option {
 	return func(p *Provider) { p.defaultStore = dir }

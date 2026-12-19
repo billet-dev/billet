@@ -411,6 +411,19 @@ func (p *Provider) proveNoGuestElsewhere(ctx context.Context) error {
 		return nil
 	}
 
+	// THE DEFAULT STORE'S INVENTORY JUDGED ITS OWN BEFORE ITS LISTING IS BELIEVED: a vms/ linked to a drive that is
+	// not there reads as empty. A default store that is not there holds nothing.
+	if _, err := os.Lstat(p.defaultStore); err == nil {
+		if _, judged := p.ownInventory(p.defaultStore); !judged {
+			return fmt.Errorf("%w: whether %s holds a guest of billet's cannot be told, since its vms/ is not a "+
+				"directory of its own; once nothing of billet's runs from it, run %s", errStoreMoved,
+				p.defaultStore, acceptCommand)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: whether %s holds a guest of billet's could not be read: %w", errStoreMoved,
+			p.defaultStore, err)
+	}
+
 	left, err := storeGuests(p.defaultStore)
 	if err != nil {
 		return fmt.Errorf("%w: whether %s holds a guest of billet's could not be read: %w", errStoreMoved,
@@ -444,14 +457,22 @@ func (p *Provider) proveRunningHere(ctx context.Context, first bool) error {
 
 	var elsewhere []string
 
-	for i, name := range running {
+	for i, g := range running {
+		name := g.name
+
 		switch {
+		case !g.known:
+			elsewhere = append(elsewhere, name)
 		case first && strings.HasPrefix(name, probePrefix):
 			elsewhere = append(elsewhere, name+" (a probe, whose store cannot be told)")
-		case i > 0 && running[i-1] == name:
+		case i > 0 && running[i-1].name == name:
 			elsewhere = append(elsewhere, name+" (running twice)")
 		case !slices.Contains(here, name):
 			elsewhere = append(elsewhere, name)
+		case strings.HasPrefix(name, probePrefix) && !p.holdsCustody(ctx, g):
+			// A PROBE'S NAME IS THE SAME IN EVERY STORE OF A DEPLOYMENT, so one this store also holds is this
+			// store's only when its process holds this store's custody file for it.
+			elsewhere = append(elsewhere, name+" (a probe not proved this store's)")
 		}
 	}
 
@@ -461,6 +482,14 @@ func (p *Provider) proveRunningHere(ctx context.Context, first bool) error {
 	}
 
 	return nil
+}
+
+// holdsCustody is whether a running probe's process holds this store's custody file for it, as lsof says; a
+// listing that cannot be read is no proof.
+func (p *Provider) holdsCustody(ctx context.Context, g runningGuest) bool {
+	holders, err := p.openers(ctx, p.custodyPath(g.name))
+
+	return err == nil && slices.Contains(holders, g.pid)
 }
 
 // storeGuests names the VMs of a store's vms/ that are a guest of billet's: a lease's or a probe's. A store with
@@ -502,52 +531,20 @@ func isBilletGuest(name string) bool {
 // guest of billet's, or that cannot be named, from the host's whole process table. The table is whole only when
 // every row is a pid and a command and pid 1 is among them, since a ps that printed part of it, or nothing, says
 // nothing of what it left out; a guest whose name cannot be read is named as such and counts.
-func (p *Provider) billetGuestsRunning(ctx context.Context) ([]string, error) {
-	// #nosec G204 -- the binary is fixed and the arguments are literals.
-	cmd := exec.CommandContext(ctx, p.ps, "-axww", "-o", "pid=,command=")
-	cmd.WaitDelay = commandWaitDelay
-
-	var stdout, stderr strings.Builder
-
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("%s: %w: %s", p.ps, err, strings.TrimSpace(stderr.String()))
+func (p *Provider) billetGuestsRunning(ctx context.Context) ([]runningGuest, error) {
+	rows, err := p.processTable(ctx, true)
+	if err != nil {
+		return nil, err
 	}
 
-	// A TABLE IS WHOLE ONLY AS PS LEFT IT WITH NOTHING TO SAY: a word on its error stream, or a last row with no
-	// end, is a table that may be missing what matters.
-	if stderr.Len() > 0 {
-		return nil, fmt.Errorf("%s said something on its error stream, so its table may not be whole", p.ps)
-	}
+	var running []runningGuest
 
-	if out := stdout.String(); out != "" && !strings.HasSuffix(out, "\n") {
-		return nil, fmt.Errorf("%s answered a last row with no end, so its table may not be whole", p.ps)
-	}
-
-	var (
-		running []string
-		init    bool
-	)
-
-	for line := range strings.Lines(stdout.String()) {
-		field, command, ok := strings.Cut(strings.TrimSpace(line), " ")
-		if !ok {
-			return nil, fmt.Errorf("%s answered a row that is not a pid and a command", p.ps)
-		}
-
-		pid, err := strconv.Atoi(field)
-		if err != nil || pid <= 0 {
-			return nil, fmt.Errorf("%s answered %q, which is not a pid", p.ps, field)
-		}
-
-		init = init || pid == 1
-
-		command = strings.TrimSpace(command)
+	for _, row := range rows {
+		pid, command := row.pid, row.command
 
 		// A COMMAND PS COULD NOT READ is shown as its executable's name in parentheses, so it is asked of its
 		// executable like one that names tart.
-		opaque := strings.HasPrefix(command, "(") && strings.HasSuffix(command, ")")
+		opaque := opaqueCommand(command)
 		if tartWords(command) == 0 && !opaque {
 			continue
 		}
@@ -569,19 +566,96 @@ func (p *Provider) billetGuestsRunning(ctx context.Context) ([]string, error) {
 
 		switch {
 		case opaque || !known:
-			running = append(running, fmt.Sprintf("a tart process whose command cannot be read (pid %d)", pid))
+			running = append(running, runningGuest{
+				name: fmt.Sprintf("a tart process whose command cannot be read (pid %d)", pid), pid: pid})
 		case guest && isBilletGuest(name):
-			running = append(running, name)
+			running = append(running, runningGuest{name: name, pid: pid, known: true})
 		}
 	}
 
-	if !init {
+	slices.SortFunc(running, func(a, b runningGuest) int { return strings.Compare(a.name, b.name) })
+
+	return running, nil
+}
+
+// runningGuest is a guest the census found: its name, or what it is where its name cannot be read, and its pid.
+type runningGuest struct {
+	name  string
+	pid   int
+	known bool
+}
+
+// guestNames names the guests the census found.
+func guestNames(running []runningGuest) []string {
+	names := make([]string, 0, len(running))
+	for _, g := range running {
+		names = append(names, g.name)
+	}
+
+	return names
+}
+
+// psRow is one row of the host's process table.
+type psRow struct {
+	pid     int
+	command string
+}
+
+// processTable reads the host's process table, held to its whole: a word on ps's error stream, a last row with no
+// end, or a row that is not a pid and a command refuses, since a table missing a row may be missing what matters;
+// and where whole is asked, a table with no row for pid 1 is not the host's. The one reader the store's census and
+// slot admission both read (#1460).
+func (p *Provider) processTable(ctx context.Context, whole bool) ([]psRow, error) {
+	// #nosec G204 -- the binary is fixed and the arguments are literals.
+	cmd := exec.CommandContext(ctx, p.ps, "-axww", "-o", "pid=,command=")
+	cmd.WaitDelay = commandWaitDelay
+
+	var stdout, stderr strings.Builder
+
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("%s: %w: %s", p.ps, err, strings.TrimSpace(stderr.String()))
+	}
+
+	if stderr.Len() > 0 {
+		return nil, fmt.Errorf("%s said something on its error stream, so its table may not be whole", p.ps)
+	}
+
+	if out := stdout.String(); out != "" && !strings.HasSuffix(out, "\n") {
+		return nil, fmt.Errorf("%s answered a last row with no end, so its table may not be whole", p.ps)
+	}
+
+	var (
+		rows []psRow
+		init bool
+	)
+
+	for line := range strings.Lines(stdout.String()) {
+		field, command, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok {
+			return nil, fmt.Errorf("%s answered a row that is not a pid and a command", p.ps)
+		}
+
+		pid, err := strconv.Atoi(field)
+		if err != nil || pid <= 0 {
+			return nil, fmt.Errorf("%s answered %q, which is not a pid", p.ps, field)
+		}
+
+		init = init || pid == 1
+		rows = append(rows, psRow{pid: pid, command: strings.TrimSpace(command)})
+	}
+
+	if whole && !init {
 		return nil, fmt.Errorf("%s answered no row for pid 1, so its table is not the host's whole", p.ps)
 	}
 
-	slices.Sort(running)
+	return rows, nil
+}
 
-	return running, nil
+// opaqueCommand is a command ps could not read, shown as its executable's name in parentheses.
+func opaqueCommand(command string) bool {
+	return strings.HasPrefix(command, "(") && strings.HasSuffix(command, ")")
 }
 
 // tartWords counts the words of a command that name tart's executable.
@@ -805,7 +879,22 @@ func (p *Provider) StoreRecordProblem(ctx context.Context, stateDir string) (str
 			"its start is refused until the drive it used is back, or %s", p.home, acceptCommand), nil
 	}
 
-	return "", nil
+	// THE STORE RECORDED IS STILL ASKED OF ITSELF, and what runs of it, as every start asks.
+	if problem := p.storeProblem(); problem != "" {
+		return problem, nil
+	}
+
+	return startProblem(p.proveRunningHere(ctx, false)), nil
+}
+
+// startProblem says a recorded start's refusal as the check reports it: a refusal is a problem the check says,
+// never a failure of the check.
+func startProblem(refusal error) string {
+	if refusal == nil {
+		return ""
+	}
+
+	return "its start would be refused: " + refusal.Error()
 }
 
 // storeProblem says, reading only, what a node's start would refuse of the store itself before any record is asked:
@@ -914,6 +1003,11 @@ func AcceptStore(ctx context.Context, owner string, cfg config.TartConfig, state
 		if id, has, err := readStoreID(p.home); err != nil {
 			return AcceptedStore{}, err
 		} else if has && id == rec.ID {
+			// THE STORE JUDGED AS A START WOULD JUDGE IT, even where nothing is to be accepted.
+			if err := p.checkStore(); err != nil {
+				return AcceptedStore{}, err
+			}
+
 			// RELIED ON ONLY ONCE DURABLE: an accept that failed after publishing it, retried, finds it here.
 			if err := (durablefile.Installer{}).SyncDirectory(stateDir); err != nil {
 				return AcceptedStore{}, err
@@ -1005,7 +1099,7 @@ func (p *Provider) proveStoreLeft(ctx context.Context, old StoreRecord) (string,
 
 	if len(running) > 0 {
 		return "", fmt.Errorf("tart: %s cannot be read as the store this node last used, and the host runs "+
-			"billet's %s; stop them before its node is moved", old.Store, strings.Join(running, ", "))
+			"billet's %s; stop them before its node is moved", old.Store, strings.Join(guestNames(running), ", "))
 	}
 
 	return StoreProofNoGuest, nil

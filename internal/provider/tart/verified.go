@@ -476,7 +476,11 @@ func (p *Provider) verify(
 
 	// AFTER THE RECORD LOCK: a base's lock can wait on a launch's clone. What this could
 	// not remove has no record, so the image's next verification removes it.
-	if err := p.deleteBases(ctx, dropped); err != nil {
+	if err := p.deleteBases(ctx, dropped); errors.Is(err, errStoreVolume) {
+		// THE RECORD STANDS, and the store that went away while older bases were removed is said (#1460).
+		return rec, fmt.Errorf("tart: verified %s and recorded it, but the store was not the node's while its "+
+			"older bases were removed: %w", key, err)
+	} else if err != nil {
 		p.log.Error("could not remove a base no record names", "image", key, "error", err)
 	}
 
@@ -1054,6 +1058,12 @@ func (p *Provider) requireStopped(ctx context.Context, name string) error {
 	}
 
 	for _, command := range guests {
+		// A TART PROCESS WHOSE COMMAND CANNOT BE READ may be this one (#1460).
+		if opaqueCommand(command) {
+			return fmt.Errorf("a tart process whose command cannot be read runs, so whether %s's has ended "+
+				"cannot be proved; stop it with `tart stop %s`", name, name)
+		}
+
 		if guestNameIn(command) == name {
 			return fmt.Errorf("%s has no custody file and its process is running, so nothing here "+
 				"can end it; stop it with `tart stop %s`", name, name)
