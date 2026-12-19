@@ -140,6 +140,87 @@ func TestAHostsReadThatFailsNeverHoldsTheRelease(t *testing.T) {
 	}
 }
 
+// A READ WHOSE NODE IS AWAY STAYS OWED (#2316): a session released while its node restarts is not
+// asked, nor settled unread, and is read once its node is back; past hostsAwaitNode from its release
+// with its node still away, it is settled unread.
+func TestAReadWhoseNodeIsAwayStaysOwed(t *testing.T) {
+	t.Parallel()
+
+	answer := func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+		return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Hosts: &nodeapi.BrowserHosts{
+			Hosts: []nodeapi.BrowserHost{{Host: "www.example.com", Requests: 1, Answered: true}}}}}
+	}
+
+	// RELEASED WHILE ITS NODE RESTARTS, then the node is back.
+	h := recordingHarness(t, answer)
+
+	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	h.pass(t)
+
+	h.wire.mu.Lock()
+	h.wire.offline = true
+	h.wire.mu.Unlock()
+
+	if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	_ = h.passed(t) //nolint:errcheck // the node away fails the release's other steps, which is not the test's
+	_ = h.passed(t) //nolint:errcheck // as above
+
+	if rec, ok, err := h.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || !ok || rec.State != alloc.HostsToRead {
+		t.Fatalf("the record while its node is away is %+v, %t, %v; want still to read", rec, ok, err)
+	}
+
+	if n := h.wire.count(nodeapi.CommandBrowserHosts); n != 0 {
+		t.Fatalf("a node away was asked the hosts %d times", n)
+	}
+
+	h.wire.mu.Lock()
+	h.wire.offline = false
+	h.wire.mu.Unlock()
+
+	h.pass(t)
+	h.pass(t)
+
+	if rec, ok, err := h.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || !ok || rec.State != alloc.HostsRecorded {
+		t.Errorf("the record once its node is back is %+v, %t, %v; want recorded", rec, ok, err)
+	}
+
+	// STILL AWAY PAST ITS BOUND: settled unread.
+	away := recordingHarness(t, answer)
+
+	gone, err := away.c.Start(t.Context(), StartRequest{ApplicationID: away.app.ID})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	away.pass(t)
+
+	away.wire.mu.Lock()
+	away.wire.offline = true
+	away.wire.mu.Unlock()
+
+	if err := away.c.Release(t.Context(), gone.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	_ = away.passed(t) //nolint:errcheck // the node away fails the release's other steps
+
+	away.advance(hostsAwaitNode + time.Second)
+
+	_ = away.passed(t) //nolint:errcheck // as above
+
+	if rec, ok, err := away.a.SessionHostRecordOf(t.Context(), gone.ID); err != nil || !ok ||
+		rec.State != alloc.HostsNotRecord || rec.Reason != alloc.HostsUnread {
+		t.Errorf("the record with its node away past its bound is %+v, %t, %v; want unrecorded, unread", rec, ok, err)
+	}
+}
+
 // A SESSION WHOSE ENGINE OR HOST CANNOT RECORD RUNS UNRECORDED AND SAYS WHY (#1587): an engine
 // that answers its start too old is recorded so, and a host whose process is older than the
 // recording's wire is started without asking, recorded as the node's age; neither is asked its
