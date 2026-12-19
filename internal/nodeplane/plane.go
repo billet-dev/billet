@@ -2049,12 +2049,16 @@ func (p *Plane) register(
 					"reports running", "node", req.Node, "error", err)
 			case err != nil:
 				// THE CLEANUP IS BEST EFFORT, THE AUTHORITY IS NOT (#1173), as at /reconcile.
-				// A failure before the resolver's body ran (the controller's claim lost or
-				// unreadable, its transaction not begun or not committed) is this
-				// controller's authority not established, and an inventory adopted under it
-				// would be marked known for completions on a claim it may have lost. So it
-				// is left unknown, as a registration that carried none leaves it, and
-				// adopts nothing.
+				// Any failure but one inside the resolver's transaction (the controller's
+				// claim lost or unreadable, its transaction not begun or not committed) is
+				// this controller's authority not established, and an inventory taken under
+				// it would be marked known for completions on a claim it may have lost. So
+				// it is left unknown, as a registration that carried none leaves it. The
+				// listed leases' ownership is still adopted on the wire, by the handler
+				// after this returns, as it must be for live compute the launched set
+				// leaves out; what is withheld is the inventory a completion trusts, and the
+				// takeover of a withdrawn process's leases that only a known one makes,
+				// both until a /reconcile is accepted.
 				p.log.Warn("could not establish this controller's authority to reconcile what this "+
 					"host reports running, so its inventory stays unknown", "node", req.Node, "error", err)
 

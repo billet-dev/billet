@@ -198,13 +198,14 @@ func TestInventoryPlacementReadsLeaveThePlaneAvailableAndRecheckIncarnation(t *t
 	}
 }
 
-// A REGISTRATION WHOSE RESOLUTION COULD NOT ESTABLISH THE CLAIM ADOPTS NOTHING (#1173).
+// A REGISTRATION WHOSE RESOLUTION COULD NOT ESTABLISH THE CLAIM LEAVES ITS INVENTORY UNKNOWN
+// (#1173), in the plane's own register; the wire's handler, which every node registers through,
+// is TestARegistrationUnderALostClaimLeavesItsInventoryUnknownOnTheWire.
 //
 // The quarantine resolver's cleanup is best effort, its authority is not, as at /reconcile. A
-// failure inside its transaction (alloc.ErrQuarantineUnresolved) still adopts the inventory, so a
-// healthy host stays in the fleet. A failure before its body ran, the controller's claim lost or
-// unreadable, leaves the inventory unknown and adopts no lease from it, as a registration that
-// carried none does; a resolution that succeeded adopts it.
+// failure inside its transaction (alloc.ErrQuarantineUnresolved) still takes the inventory as
+// known, so a healthy host stays in the fleet. Any other failure, the controller's claim lost or
+// unreadable, leaves it unknown, as a registration that carried none does.
 func TestARegistrationWhoseResolutionCouldNotEstablishTheClaimAdoptsNothing(t *testing.T) {
 	t.Parallel()
 
@@ -216,6 +217,7 @@ func TestARegistrationWhoseResolutionCouldNotEstablishTheClaimAdoptsNothing(t *t
 		{"resolved", nil, true},
 		{"the cleanup failed", fmt.Errorf("%w: a statement failed", alloc.ErrQuarantineUnresolved), true},
 		{"the claim was lost", state.ErrLeadershipLost, false},
+		{"the ledger is a standby's", state.ErrStandby, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -236,11 +238,8 @@ func TestARegistrationWhoseResolutionCouldNotEstablishTheClaimAdoptsNothing(t *t
 				t.Fatalf("register: %v", err)
 			}
 
-			_, owned := p.OwnerOfLease("l1")
-
-			if known := p.reconciledNode("n1"); known != tc.known || owned != tc.known {
-				t.Errorf("the registration left its inventory known %v and adopted its lease %v, want both %v",
-					known, owned, tc.known)
+			if known := p.reconciledNode("n1"); known != tc.known {
+				t.Errorf("the registration left its inventory known %v, want %v", known, tc.known)
 			}
 		})
 	}
