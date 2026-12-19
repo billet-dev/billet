@@ -638,3 +638,41 @@ UPDATE workspaces SET egress_closed = @egress_closed,
 UPDATE workspaces SET egress_closed = '', egress_closed_since = '', egress_closed_compute = ''
  WHERE egress_closed_compute = @current_compute AND egress_closed_compute <> ''
    AND EXISTS (SELECT 1 FROM workspace_computes c WHERE c.id = @current_compute AND c.node = @node);
+
+-- name: SumWorkspaceCharges :one
+-- What every open workspace's checkout is charged together, or one owner's where by_owner is 1
+-- (#516): its size as its device was read where one was read, else what was reserved for it; and how
+-- many are charged a size the ledger cannot tell, neither read nor reserved, which no sum may read as
+-- none. Open is every workspace not destroyed, whose storage is discarded on proof, nor failed,
+-- which never dispatched a VMM that could have made a checkout.
+SELECT CAST(COALESCE(SUM(CASE WHEN volume_bytes > 0 THEN volume_bytes ELSE reserved_volume_bytes END), 0)
+            AS BIGINT) AS charged,
+       CAST(COALESCE(SUM(CASE WHEN volume_bytes = 0 AND reserved_volume_bytes = 0 THEN 1 ELSE 0 END), 0)
+            AS BIGINT) AS unknown
+  FROM workspaces
+ WHERE state NOT IN ('destroyed', 'failed')
+   AND (CAST(@by_owner AS BIGINT) = 0 OR owner_id = @owner_id);
+
+-- name: ListWorkspacesOfUnknownCharge :many
+-- The open workspaces whose checkout is charged a size the ledger cannot tell (#516), oldest first,
+-- bounded: what a refusal and `billet check` name, so an operator knows which to resume.
+SELECT id, name, owner, state
+  FROM workspaces
+ WHERE state NOT IN ('destroyed', 'failed') AND volume_bytes = 0 AND reserved_volume_bytes = 0
+   AND (CAST(@by_owner AS BIGINT) = 0 OR owner_id = @owner_id)
+ ORDER BY created_at, id
+ LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: RecheckWorkspaceReservation :exec
+-- What is reserved for a creating workspace's checkout, not yet read, held to the node its start is
+-- handed to (#516, alloc.recheckReservationTx), in the transaction that hands it over. Never over a
+-- size read, which a reservation never overwrites.
+UPDATE workspaces SET reserved_volume_bytes = @reserved_volume_bytes
+ WHERE id = @id AND state = 'creating' AND volume_bytes = 0;
+
+-- name: ListUnsizedWorkspaceNodes :many
+-- The live nodes that run workspaces and said no size they create a checkout at (#516): under a
+-- storage limit, every workspace placed on one is refused, which `billet check` names.
+SELECT name FROM nodes
+ WHERE live = 1 AND runs_workspaces = 1 AND workspace_volume_bytes = 0
+ ORDER BY name;

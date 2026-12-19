@@ -171,7 +171,19 @@ func NewAllocator(cfg *config.Config, db *state.DB) (*alloc.Allocator, error) {
 // orders the plane's own choices among the hosts these admit and is its alone.
 func placementPolicies(cfg *config.Config) []alloc.Option {
 	return []alloc.Option{alloc.WithOwnAddressRequired(ownAddressRequired(cfg)), alloc.WithBrowserSites(browserSites(cfg)),
-		alloc.WithAllowedHostsRequired(allowedHostsRequired(cfg))}
+		alloc.WithAllowedHostsRequired(allowedHostsRequired(cfg)), alloc.WithStorageLimits(storageLimits(cfg))}
+}
+
+// storageLimits are server.workspaces' bounds on what workspaces' checkouts are charged (#516),
+// none where it sets none.
+func storageLimits(cfg *config.Config) alloc.StorageLimits {
+	if cfg == nil || cfg.Server == nil || cfg.Server.Workspaces == nil {
+		return alloc.StorageLimits{}
+	}
+
+	w := cfg.Server.Workspaces
+
+	return alloc.StorageLimits{Deployment: int64(w.MaxStorage), PerOwner: int64(w.MaxStoragePerOwner)}
 }
 
 // allowedHostsRequired says whether cfg refuses a browser session with no list of allowed

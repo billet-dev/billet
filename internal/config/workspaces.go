@@ -31,6 +31,12 @@ type WorkspacesConfig struct {
 	// restored from it, which runs at exactly that shape.
 	MaxVCPU   int      `yaml:"max_vcpu,omitempty"`
 	MaxMemory ByteSize `yaml:"max_memory,omitempty"`
+	// MaxStorage bounds what every open workspace's checkout is charged together, and
+	// MaxStoragePerOwner what one owner's are (#516, ADR-017): a create or a fork that would
+	// pass either is refused, as is one while any charge either sums cannot be told. Absent or
+	// zero is no bound, as MaxPerOwner's zero is, which `billet check` says.
+	MaxStorage         ByteSize `yaml:"max_storage,omitempty"`
+	MaxStoragePerOwner ByteSize `yaml:"max_storage_per_owner,omitempty"`
 	// Network is every workspace's egress list and preview ports when its request
 	// names none, and the most a request may name (WorkspaceNetwork). Required.
 	Network *WorkspaceNetwork `yaml:"network"`
@@ -144,6 +150,8 @@ func (c *Config) validateWorkspaces() []error {
 		errs = append(errs, fmt.Errorf("server.workspaces.max_vcpu must not be negative, got %d", w.MaxVCPU))
 	}
 
+	errs = append(errs, StorageLimitErrors(w.MaxStorage, w.MaxStoragePerOwner)...)
+
 	if w.MaxMemory < 0 {
 		errs = append(errs, fmt.Errorf("server.workspaces.max_memory must not be negative, got %s", w.MaxMemory))
 	}
@@ -186,4 +194,39 @@ func (w *WorkspacesConfig) networkOnly() bool {
 	rest.Network = nil
 
 	return reflect.ValueOf(rest).IsZero()
+}
+
+// StorageLimitErrors checks server.workspaces.max_storage (total) and max_storage_per_owner
+// (perOwner) (#516): neither negative, neither below the smallest checkout a node creates, which no
+// workspace could fit, and one owner's no more than everyone's. The allocator holds its own limits to
+// it as well.
+func StorageLimitErrors(total, perOwner ByteSize) []error {
+	var errs []error
+
+	for _, limit := range []struct {
+		name string
+		size ByteSize
+	}{{"max_storage", total}, {"max_storage_per_owner", perOwner}} {
+		switch {
+		case limit.size < 0:
+			errs = append(errs, fmt.Errorf("server.workspaces.%s must not be negative, got %s; absent is no bound",
+				limit.name, limit.size))
+		case limit.size > 0 && limit.size < MinWorkspaceVolume:
+			errs = append(errs, fmt.Errorf("server.workspaces.%s is %s, less than the smallest checkout a node "+
+				"creates (%s), so it would refuse every workspace; absent is no bound", limit.name, limit.size,
+				MinWorkspaceVolume))
+		}
+	}
+
+	if total > 0 && perOwner > total {
+		errs = append(errs, fmt.Errorf("server.workspaces.max_storage_per_owner (%s) is more than max_storage (%s), "+
+			"which bounds every owner together", perOwner, total))
+	}
+
+	return errs
+}
+
+// LimitsStorage reports whether server.workspaces bounds workspaces' storage at all (#516).
+func (w *WorkspacesConfig) LimitsStorage() bool {
+	return w != nil && (w.MaxStorage > 0 || w.MaxStoragePerOwner > 0)
 }
