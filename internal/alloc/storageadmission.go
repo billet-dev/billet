@@ -112,7 +112,7 @@ func admitAgainstTx(ctx context.Context, q state.ReadOps, limit, reserved, owner
 		}
 
 		return fmt.Errorf("%w: %w: %d of %s are charged a size this ledger cannot tell (%s), so %s cannot be "+
-			"held to; resume or start each on a node at wire 133 or newer so its checkout and its golden's disk are read, or remove it", ErrWorkspaceRefused,
+			"held to; resume or start each on a node at wire 134 or newer so its checkout and its golden's disk are read, or remove it", ErrWorkspaceRefused,
 			ErrStorageCap, sum.Unknown, what, unknownNames(rows, sum.Unknown), key)
 	}
 

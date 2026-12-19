@@ -46,8 +46,6 @@ CommandResult.usage.series tag omitempty
 CommandResult.usage.series bytes
 CommandResult.workspace tag omitempty
 CommandResult.workspace pointer
-CommandResult.workspace.root_bytes tag omitempty
-CommandResult.workspace.root_bytes int64
 CommandResult.workspace.checkout_bytes tag omitempty
 CommandResult.workspace.checkout_bytes int64
 CommandResult.workspace.hold tag omitempty

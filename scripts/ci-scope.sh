@@ -97,7 +97,7 @@ is_replay_input() {
 		internal/awsquota/* | internal/awss3/* | internal/archivestore/* | internal/awssig/* | internal/awsssm/* | internal/awssts/* | internal/awsefs/* | internal/efshome/* | internal/efstunnel/* | internal/config/* | \
 		internal/deploymentid/* | internal/dispatch/* | internal/durablefile/* | \
 		internal/endpoint/* | internal/fakeactions/* | internal/flightrecorder/* | internal/github/* | internal/guestassets/* | \
-		internal/browser/* | internal/browserctl/* | internal/browsergateway/* | internal/egressprobe/* | internal/microvmegress/* | internal/awsmicrovm/* | internal/guestmicrovm/* | internal/microvmbridge/* | internal/microvmimage/* | internal/schedule/* | internal/schedulectl/* | internal/guestattach/* | internal/guestbrowser/* | internal/guestcgroup/* | internal/guesthold/* | internal/guestreport/* | internal/joblog/* | internal/peercred/* | internal/relay/* | \
+		internal/browser/* | internal/browserctl/* | internal/idlestop/* | internal/browsergateway/* | internal/egressprobe/* | internal/microvmegress/* | internal/awsmicrovm/* | internal/guestmicrovm/* | internal/microvmbridge/* | internal/microvmimage/* | internal/schedule/* | internal/schedulectl/* | internal/guestattach/* | internal/guestbrowser/* | internal/guestcgroup/* | internal/guesthold/* | internal/guestreport/* | internal/joblog/* | internal/peercred/* | internal/relay/* | \
 		internal/awsidentity/* | internal/containerimage/* | internal/egress/* | internal/hostauthority/* | internal/hostsource/* | internal/hosttype/* | internal/imageaccept/* | internal/jobtrace/* | internal/lifeops/* | \
 		internal/importcheck/* | internal/jailuid/* | internal/lease/* | internal/macoslimit/* | internal/metrics/* | internal/notices/* | \
 		internal/node/* | internal/nodeapi/* | internal/nodeclient/* | internal/nodeending/* | internal/nodeplane/* | \
@@ -199,7 +199,7 @@ classify() {
 	.goreleaser.yaml | README.md | LICENSE | billet.example.yaml | \
 		scripts/test-package-lifecycle.sh | scripts/test-restore-rehearsal.sh | scripts/restore-rehearsal.sh | \
 		scripts/test-postgres-restore-rehearsal.sh | scripts/postgres-restore-rehearsal.sh | \
-		scripts/test-unit-sandboxes.sh | scripts/unit-sandboxes.sh)
+		scripts/test-unit-sandboxes.sh | scripts/unit-sandboxes.sh | scripts/container-apt.sh)
 		known=0
 		select_families package_lifecycle
 		;;

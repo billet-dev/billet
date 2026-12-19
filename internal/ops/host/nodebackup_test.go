@@ -522,6 +522,8 @@ func TestTheNodeStateIsSortedByWhatARestoreDoes(t *testing.T) {
 		{"git-mirrors", dir, false, ""},
 		{"npm-registry/x", file, false, ""},
 		{"node.lock", file, false, ""},
+		// A CREDENTIAL THIS HOST'S ALONE (#2332): a restored node proves no lease its own.
+		{"custody-secrets.json", file, false, ""},
 	} {
 		take, class, _ := selectNodeState(tc.rel, tc.entry)
 		if take != tc.take || string(class) != tc.class {

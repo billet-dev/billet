@@ -79,7 +79,9 @@ type Node struct {
 	provider   provider.Provider
 	upgrader   node.ExecUpgrader
 	ending     *nodeending.Handle
-	probe      bool
+	// custody is this process's custody secret and its host's earlier processes' (#2332).
+	custody NodeCustody
+	probe   bool
 	// jailUIDs is the registry this node's jail-uid range is registered in (#1336), and
 	// jailHeld releases its lifetime lock there; nil where it holds none.
 	jailUIDs jailuid.Registry
@@ -156,6 +158,7 @@ func OpenNode(ctx context.Context, cfg *config.Config, opts NodeOptions) (*Node,
 	}
 
 	n.ending = ending
+	n.custody = beginCustody(ending, opts.Probe)
 
 	if err := n.open(ctx, bundle); err != nil {
 		n.endOnClose()
@@ -268,7 +271,7 @@ func (n *Node) open(ctx context.Context, bundle *wirecert.Bundle) error {
 		n.identity = identity
 	}
 
-	client, err := NewNodeClient(cfg, identity)
+	client, err := NewNodeClient(cfg, identity, n.custody)
 	if err != nil {
 		return err
 	}
@@ -1188,7 +1191,7 @@ func NodeBundle(cfg *config.Config) (*wirecert.Bundle, error) {
 // A TLS CONFIG A CONTROLLER, from the one identity: each verifies the
 // certificate it is shown against the name it dialled. A nil identity is the
 // loopback wire, which has no certificates.
-func NewNodeClient(cfg *config.Config, identity *wirecert.Rotating) (*nodeclient.Client, error) {
+func NewNodeClient(cfg *config.Config, identity *wirecert.Rotating, custody NodeCustody) (*nodeclient.Client, error) {
 	addrs := cfg.Node.ControlPlanes()
 	targets := make([]nodeclient.Target, 0, len(addrs))
 
@@ -1208,9 +1211,53 @@ func NewNodeClient(cfg *config.Config, identity *wirecert.Rotating) (*nodeclient
 	}
 
 	return nodeclient.New(nodeclient.Options{
-		Node:    cfg.Node.Name,
-		Targets: targets,
+		Node:          cfg.Node.Name,
+		Targets:       targets,
+		CustodySecret: custody.Secret,
+		Predecessors:  custody.Predecessors,
 	})
+}
+
+// NodeCustody is a node process's custody secret and the secrets of its host's earlier processes,
+// newest first (#2332): what its registrations hash and its custody claims present. The zero value
+// is none, for a client that is no node's process of record.
+type NodeCustody struct {
+	Secret       nodeending.CustodySecret
+	Predecessors []nodeending.CustodySecret
+}
+
+// beginCustody mints this process's custody secret and records it beside its ending entry,
+// answering it with its host's earlier processes' (#2332). A probe keeps none, and a secret that
+// cannot be kept is none, logged: this process's leases are then provable to no later process,
+// which is how every node was before, never a reason to hold the node back.
+func beginCustody(ending *nodeending.Handle, probe bool) NodeCustody {
+	if probe || ending == nil {
+		return NodeCustody{}
+	}
+
+	secret, err := nodeending.NewCustodySecret()
+	if err == nil {
+		var earlier []nodeending.CustodySecret
+
+		earlier, err = ending.Custody(secret, nodeapi.MaxPredecessors)
+		if err == nil {
+			return NodeCustody{Secret: secret, Predecessors: earlier}
+		}
+
+		// REPLACED, this process's secret is kept and no earlier one is known: what an earlier
+		// process left is unprovable, as before any was kept, and this one's is not.
+		if errors.Is(err, nodeending.ErrCustodyReplaced) {
+			slog.Default().Warn("this host's custody file could not be read and was replaced; what earlier "+
+				"node processes left running here cannot be proved this host's own", "error", err)
+
+			return NodeCustody{Secret: secret}
+		}
+	}
+
+	slog.Default().Warn("could not keep this node process's custody secret; a later process of this host "+
+		"cannot prove the work this one was given is the host's own", "error", err)
+
+	return NodeCustody{}
 }
 
 // nodeLaunchConcurrency is how many launches a node of this provider runs at once.

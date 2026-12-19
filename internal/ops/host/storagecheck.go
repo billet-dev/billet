@@ -63,7 +63,7 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 	// A GOLDEN WHOSE DISK NO CAPTURE OR FIND READ: a create from it is refused under a limit.
 	if len(charges.UnreadGoldens) > 0 && limits.LimitsStorage() {
 		fmt.Fprintf(env.Stdout, "storage  golden(s) %s: no capture or find has read their disk, so the storage "+
-			"limit refuses every create from them; start or resume a workspace of each on a node at wire 133 "+
+			"limit refuses every create from them; start or resume a workspace of each on a node at wire 134 "+
 			"or newer, or build each again there\n", strings.Join(charges.UnreadGoldens, ", "))
 	}
 
@@ -86,6 +86,6 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 	}
 
 	fmt.Fprintf(env.Stdout, "storage  %d open workspaces are charged a size this ledger cannot tell, %s: %s; "+
-		"resume or start each on a node at wire 133 or newer so its checkout and its golden's disk are read, or remove it\n", charges.Unknown, consequence,
+		"resume or start each on a node at wire 134 or newer so its checkout and its golden's disk are read, or remove it\n", charges.Unknown, consequence,
 		strings.Join(named, ", "))
 }

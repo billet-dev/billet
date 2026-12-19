@@ -121,6 +121,14 @@ SELECT rule_name, job_key, streak, last_fired_at, cooldown_until
 INSERT INTO alert_outbox (id, rule_name, destination, lease_id, alert_condition, payload, state, next_at, created_at)
 VALUES (@id, @rule_name, @destination, @lease_id, @alert_condition, @payload, 'pending', @next_at, @created_at);
 
+-- name: ReadEarliestPendingAlertNotice :one
+-- The earliest attempt of any alert notice still owed, and how many are (#2256): when the idle
+-- stop's host must be awake again to send it, the count telling none apart from an attempt
+-- written empty.
+SELECT CAST(COUNT(*) AS BIGINT) AS notices, CAST(COALESCE(MIN(next_at), '') AS TEXT) AS next_at
+  FROM alert_outbox
+ WHERE state = 'pending';
+
 -- name: ListDueAlertNotices :many
 -- What one destination is owed now, oldest first and bounded.
 SELECT id, rule_name, lease_id, alert_condition, payload, attempts
