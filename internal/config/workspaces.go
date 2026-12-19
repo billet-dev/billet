@@ -33,8 +33,8 @@ type WorkspacesConfig struct {
 	MaxMemory ByteSize `yaml:"max_memory,omitempty"`
 	// MaxStorage bounds what every open workspace's checkout is charged together, and
 	// MaxStoragePerOwner what one owner's are (#516, ADR-017): a create or a fork that would
-	// pass either is refused, as is one while any charge either sums cannot be told. Absent,
-	// zero, is no bound, which `billet check` says.
+	// pass either is refused, as is one while any charge either sums cannot be told. Absent or
+	// zero is no bound, as MaxPerOwner's zero is, which `billet check` says.
 	MaxStorage         ByteSize `yaml:"max_storage,omitempty"`
 	MaxStoragePerOwner ByteSize `yaml:"max_storage_per_owner,omitempty"`
 	// Network is every workspace's egress list and preview ports when its request

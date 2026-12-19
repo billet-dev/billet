@@ -96,7 +96,7 @@ func admitAgainstTx(ctx context.Context, q state.ReadOps, limit, reserved, owner
 			ErrStorageCap, sum.Unknown, what, unknownNames(rows, sum.Unknown), key)
 	}
 
-	if sum.Charged+reserved > limit {
+	if sum.Charged > limit || reserved > limit-sum.Charged {
 		return fmt.Errorf("%w: %w: %s are charged %s, and this workspace's %s more would pass %s (%s)",
 			ErrWorkspaceRefused, ErrStorageCap, what, config.ByteSize(sum.Charged).Approx(),
 			config.ByteSize(reserved).Approx(), key, config.ByteSize(limit).Approx())

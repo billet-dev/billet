@@ -165,11 +165,14 @@ func TestAReservationIsHeldToTheNodeItsStartIsHandedTo(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		nowSays      int64
+		registeredAs string
 		wantReserved int64
 	}{
-		{"its node now says more", int64(48 * config.GiB), int64(48 * config.GiB)},
-		{"its node now says less", int64(16 * config.GiB), int64(32 * config.GiB)},
-		{"its node now says none", 0, 0},
+		{"its node now says more", int64(48 * config.GiB), wsHolder, int64(48 * config.GiB)},
+		{"its node now says less", int64(16 * config.GiB), wsHolder, int64(32 * config.GiB)},
+		{"its node now says none", 0, wsHolder, 0},
+		// ANOTHER PROCESS REGISTERED SINCE: what it says is nothing of what the one handed the start creates.
+		{"another process registered since", int64(48 * config.GiB), "incarnation-two", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -181,7 +184,7 @@ func TestAReservationIsHeldToTheNodeItsStartIsHandedTo(t *testing.T) {
 
 			ws, c := createWorkspace(t, a, g, "rechecked")
 
-			sizedWorkspaceHost(t, a, tc.nowSays)
+			sizedWorkspaceHostAs(t, a, tc.nowSays, tc.registeredAs)
 
 			if _, err := a.MarkComputeLaunching(ctx, c.ID, c.Epoch, wsHolder); err != nil {
 				t.Fatalf("MarkComputeLaunching: %v", err)
@@ -192,5 +195,65 @@ func TestAReservationIsHeldToTheNodeItsStartIsHandedTo(t *testing.T) {
 					tc.nowSays, got.ReservedVolumeBytes, got.VolumeBytes, tc.wantReserved)
 			}
 		})
+	}
+}
+
+// A START ASKED AGAIN OF THE SAME PROCESS HOLDS ITS RESERVATION TO IT TOO (#516): one launching since
+// before reservations were held to their node is held at its next ask.
+func TestAStartAskedAgainHoldsItsReservationToItsNode(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, epoch := newWorkspaceAllocator(t)
+	g := publishedGolden(t, a, epoch)
+
+	sizedWorkspaceHost(t, a, int64(32*config.GiB))
+
+	ws, c := createWorkspace(t, a, g, "asked-again")
+
+	launching, err := a.MarkComputeLaunching(ctx, c.ID, c.Epoch, wsHolder)
+	if err != nil {
+		t.Fatalf("MarkComputeLaunching: %v", err)
+	}
+
+	sizedWorkspaceHost(t, a, int64(64*config.GiB))
+
+	if _, err := a.MarkComputeLaunching(ctx, c.ID, launching, wsHolder); err != nil {
+		t.Fatalf("MarkComputeLaunching asked again: %v", err)
+	}
+
+	if got := wsOf(t, a, ws.ID).ReservedVolumeBytes; got != int64(64*config.GiB) {
+		t.Errorf("a start asked again of a process now saying 64 GiB is reserved %d, want %d", got, 64*config.GiB)
+	}
+}
+
+// A MEASURED CHARGE, NOT ITS RESERVATION, IS WHAT A LIMIT SUMS (#516): a workspace reserved 32 GiB and
+// read at 40 leaves a 64 GiB limit no room for a second 32, which 32 and 32 would have fitted.
+func TestALimitSumsAMeasuredChargeOverItsReservation(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, epoch := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(64 * config.GiB)}))
+	g := publishedGolden(t, a, epoch)
+
+	sizedWorkspaceHost(t, a, int64(32*config.GiB))
+
+	first, c := createWorkspace(t, a, g, "first")
+
+	launching, err := a.MarkComputeLaunching(ctx, c.ID, c.Epoch, wsHolder)
+	if err != nil {
+		t.Fatalf("MarkComputeLaunching: %v", err)
+	}
+
+	if _, err := a.MarkComputeRunningWithCheckout(ctx, c.ID, launching, int64(40*config.GiB)); err != nil {
+		t.Fatalf("MarkComputeRunningWithCheckout: %v", err)
+	}
+
+	_, err = storageCreate(t, a, g, "second", "hubot", 99)
+	refusedForStorage(t, a, err, "server.workspaces.max_storage", 1)
+
+	if got := wsOf(t, a, first.ID); got.VolumeBytes != int64(40*config.GiB) ||
+		got.State != workspace.StateCreating {
+		t.Errorf("a refusal touched the workspace it summed: %d read, %s", got.VolumeBytes, got.State)
 	}
 }

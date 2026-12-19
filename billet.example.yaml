@@ -384,7 +384,7 @@ server:
   #   max_memory: 16GiB
   #   # WHAT WORKSPACES' CHECKOUTS MAY BE CHARGED (#516): every open workspace's
   #   # together, and one owner's. A create or a fork past either is refused, as is
-  #   # one while a charge either sums cannot be told; absent is no bound.
+  #   # one while a charge either sums cannot be told; absent or 0 is no bound.
   #   max_storage: 2TiB
   #   max_storage_per_owner: 256GiB
   #   network:

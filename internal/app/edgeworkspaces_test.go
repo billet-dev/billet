@@ -442,6 +442,17 @@ func TestARefusalIsWordedHere(t *testing.T) {
 		t.Errorf("the ledger's words are %q", got)
 	}
 
+	// A STORAGE REFUSAL IS NEVER SAID IN THE LEDGER'S WORDS (#516): they name other owners' workspaces,
+	// nodes and what the whole deployment is charged.
+	storage := fmt.Errorf("%w: %w: 2 of every open workspace's checkout are charged a size this ledger cannot "+
+		"tell (w1 (theirs, hubot's, suspended), and 1 more) on node ubuntu-01", alloc.ErrWorkspaceRefused,
+		alloc.ErrStorageCap)
+	if r := refusalOf(t, workspaceRefusal(storage, "acme/web")); r.Status != http.StatusConflict ||
+		!strings.Contains(r.Message, "billet check") || strings.Contains(r.Message, "hubot") ||
+		strings.Contains(r.Message, "w1") || strings.Contains(r.Message, "ubuntu-01") {
+		t.Errorf("a storage refusal answered %+v", r)
+	}
+
 	other := errors.New("database is locked")
 	if got := workspaceRefusal(other, ""); !errors.Is(got, other) {
 		t.Errorf("an error that is no refusal became %v", got)

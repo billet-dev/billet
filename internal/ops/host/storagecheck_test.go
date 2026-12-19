@@ -44,6 +44,10 @@ func TestCheckSaysWhatWorkspacesStorageIsChargedAndAgainstWhat(t *testing.T) {
 		{"a deployment's limit", &config.WorkspacesConfig{MaxStorage: 2 * config.TiB},
 			fakeCharges{charges: alloc.StorageCharges{Charged: int64(64 * config.GiB)}},
 			[]string{"charged 64GiB of server.workspaces.max_storage 2TiB"}, []string{"not limited"}},
+		{"both limits", &config.WorkspacesConfig{MaxStorage: 2 * config.TiB, MaxStoragePerOwner: 256 * config.GiB},
+			fakeCharges{charges: alloc.StorageCharges{}},
+			[]string{"of server.workspaces.max_storage 2TiB", "each owner is held to server.workspaces." +
+				"max_storage_per_owner 256GiB"}, nil},
 		{"an owner's limit", &config.WorkspacesConfig{MaxStoragePerOwner: 256 * config.GiB},
 			fakeCharges{charges: alloc.StorageCharges{}}, []string{"max_storage_per_owner 256GiB"}, nil},
 		{"unknown under a limit", &config.WorkspacesConfig{MaxStorage: 2 * config.TiB}, fakeCharges{charges: unknown},
