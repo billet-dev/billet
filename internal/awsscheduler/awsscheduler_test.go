@@ -318,16 +318,24 @@ func TestARetryPolicyScheduledAnsweredWithoutAttemptsIsNoWakesOfNone(t *testing.
 	w := aWake()
 	w.Retries = 0
 
-	body := strings.Replace(getBody(aWake()), `"MaximumRetryAttempts":10`, `"MaximumRetryAttempts":null`, 1)
+	read := func(attempts string) Schedule {
+		body := strings.Replace(getBody(aWake()), `"MaximumRetryAttempts":10`, `"MaximumRetryAttempts":`+attempts, 1)
 
-	f := &fake{answers: []func(http.ResponseWriter){answerJSON(body)}}
+		f := &fake{answers: []func(http.ResponseWriter){answerJSON(body)}}
 
-	s, err := client(t, f).Get(t.Context(), w.Name, w.Group)
-	if err != nil {
-		t.Fatal(err)
+		s, err := client(t, f).Get(t.Context(), w.Name, w.Group)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return s
 	}
 
-	if s.Is(w) {
+	if !read("0").Is(w) {
+		t.Fatal("a schedule answered with no retries, explicitly, is not a wake of none")
+	}
+
+	if read("null").Is(w) {
 		t.Error("a schedule answered with no retry attempts reads as a wake of none")
 	}
 }
@@ -770,10 +778,18 @@ func TestAScheduleRendersWithoutItsInput(t *testing.T) {
 
 	s := Schedule{Name: "billet-wake", Input: `{"InstanceIds":["i-0f3a9c2b7d1e4a5b6"],"x":"` + secret + `"}`}
 
-	var b strings.Builder
+	var b, j strings.Builder
 	slog.New(slog.NewTextHandler(&b, nil)).Info("x", "schedule", s)
+	slog.New(slog.NewJSONHandler(&j, nil)).Info("x", "nested", map[string]any{"schedules": []Schedule{s}},
+		slog.Group("g", "schedule", s))
 
-	renderings := []string{s.String(), fmt.Sprintf("%+v", s), fmt.Sprintf("%#v", s), b.String()}
+	encoded, err := json.Marshal(map[string]any{"schedule": s, "pointer": &s})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	renderings := []string{s.String(), fmt.Sprintf("%+v", s), fmt.Sprintf("%#v", s), b.String(), j.String(),
+		string(encoded)}
 	for _, verb := range []string{"%v", "%s", "%d", "%q"} {
 		renderings = append(renderings, fmt.Sprintf(verb, s), fmt.Sprintf(verb, &s))
 	}
@@ -810,5 +826,28 @@ func TestACredentialFailureIsSaidInFixedWords(t *testing.T) {
 		if n := len(f.requests()); n != 0 {
 			t.Errorf("%s: %d requests were sent", name, n)
 		}
+	}
+}
+
+// A WAKE'S OWN INSTANCE IS THE ONE ITS SCHEDULE STARTS, whichever it is.
+func TestAWakesOwnInstanceIsTheOneItsScheduleStarts(t *testing.T) {
+	t.Parallel()
+
+	w := aWake()
+	w.Instance = "i-0a1b2c3d"
+
+	f := &fake{answers: []func(http.ResponseWriter){answerJSON(arnBody)}}
+	if _, err := client(t, f).Create(t.Context(), w); err != nil {
+		t.Fatal(err)
+	}
+
+	var body struct {
+		Target struct {
+			Input string `json:"Input"`
+		} `json:"Target"`
+	}
+
+	if err := json.Unmarshal(f.requests()[0].body, &body); err != nil || body.Target.Input != `{"InstanceIds":["i-0a1b2c3d"]}` {
+		t.Errorf("a wake of i-0a1b2c3d sent input %q, %v", body.Target.Input, err)
 	}
 }

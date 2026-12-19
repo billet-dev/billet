@@ -343,3 +343,21 @@ func TestACredentialFailureIsSaidInFixedWords(t *testing.T) {
 		}
 	}
 }
+
+// THE INSTANCE ASKED IS THE ONE STOPPED, whichever it is.
+func TestTheInstanceAskedIsTheOneStopped(t *testing.T) {
+	t.Parallel()
+
+	const other = "i-0a1b2c3d"
+
+	f := &fake{answers: []func(http.ResponseWriter){stopping(other, "stopping")}}
+
+	if got, err := client(t, f).Stop(t.Context(), other); err != nil || got != "stopping" {
+		t.Fatalf("Stop(%s): %q, %v", other, got, err)
+	}
+
+	want := url.Values{"Action": {"StopInstances"}, "Version": {"2016-11-15"}, "InstanceId.1": {other}}
+	if f.forms[0].Encode() != want.Encode() {
+		t.Errorf("a stop of %s sent %v", other, f.forms[0])
+	}
+}

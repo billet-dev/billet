@@ -739,3 +739,6 @@ func (s Schedule) Format(f fmt.State, _ rune) { fmt.Fprint(f, s.String()) }
 
 // LogValue is the slog-safe rendering.
 func (s Schedule) LogValue() slog.Value { return slog.StringValue(s.String()) }
+
+// MarshalJSON is the rendering, as a string, so an encoder leaves the input out as well.
+func (s Schedule) MarshalJSON() ([]byte, error) { return json.Marshal(s.String()) }
