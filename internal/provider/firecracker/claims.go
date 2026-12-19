@@ -750,10 +750,6 @@ type resources struct {
 	// RootStore is the store the root disk's clone was made in, recorded before it was
 	// (#1285); empty for a jail from before it was recorded, or a disk that names none.
 	RootStore string `json:"root_store,omitempty"`
-	// RootDevice is the host device the VMM's root disk node was made of (#516), recorded once it is
-	// attached: a find reads the root's size from it only while the chroot's node is still that
-	// device. Empty for a jail from before it was recorded, whose root no find reads.
-	RootDevice string `json:"root_device,omitempty"`
 	// RootDiscarded names the lease whose root disk, and what its microVM held of its store, is
 	// let go of: a Destroy of that lease after one whose jail would not go skips all of it. The
 	// lease is named, so a record read through another path is never taken as this one's.

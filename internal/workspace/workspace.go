@@ -399,10 +399,6 @@ type Workspace struct {
 	// size the node of the VMM that may create it says it creates one at, or for a recovery the
 	// most of that and what bounded the checkout before, where both are known. 0 is none.
 	ReservedVolumeBytes int64
-	// SuspensionHeld is whether a find of its current VMM last said it still holds the snapshots of the
-	// suspension it resumed from (#516), which may keep up to its whole disks' blocks: while it does, its
-	// disks are charged twice.
-	SuspensionHeld bool
 	// RemovalRefusal is why the last guarded removal was refused when it was carried out,
 	// empty when none was, or a removal was recorded since.
 	RemovalRefusal RemovalRefusal

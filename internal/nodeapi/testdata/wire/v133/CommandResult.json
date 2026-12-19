@@ -36,7 +36,6 @@
   },
   "workspace": {
     "root_bytes": 504553275,
-    "suspension_held": true,
     "checkout_bytes": 1730254340,
     "hold": {
       "state": "CommandResult.workspace.hold.state",

@@ -296,9 +296,6 @@ type Instance struct {
 	// RootBytes is the size of the root disk a find of a running VMM read from its device (#516), its
 	// golden's disk size; 0 where none was read.
 	RootBytes int64
-	// SuspensionHeld is a find's word that the running VMM still holds the snapshots of the suspension it
-	// resumed from (#516), whose removal failed and waits for its next suspension or teardown.
-	SuspensionHeld bool
 
 	// Interface is the host's end of the instance's network as its backend recorded it before the
 	// guest ran, and InterfaceRouted says it is a routed interface (a workspace's veth) rather than a

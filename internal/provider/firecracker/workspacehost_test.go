@@ -406,17 +406,17 @@ func TestALaunchAnswersTheSizeItReadItsCheckoutAt(t *testing.T) {
 	}
 
 	// AND A FIND OF ITS VMM READS THE CHECKOUT IT HOLDS, which measures one no launch read, and its ROOT,
-	// from the host device recorded as its root once attached (#516).
+	// from the host device its shape records as its root (#516).
 	const rootBytes = int64(8) << 30
 
-	res, err := resourcesOf(h.p.jailFor(theInstance))
-	if err != nil || res.RootDevice == "" {
-		t.Fatalf("the launch recorded no root device: %+v (%v)", res, err)
+	shape, err := shapeOf(h.p.jailFor(theInstance))
+	if err != nil || shape.Device == "" || shape.Device == theCheckoutDevice {
+		t.Fatalf("the launch recorded no root device of its own: %+v (%v)", shape, err)
 	}
 
 	checkoutBytes := h.p.deviceBytes
 	h.p.deviceBytes = func(device string) (int64, error) {
-		if device == res.RootDevice {
+		if device == shape.Device {
 			return rootBytes, nil
 		}
 
@@ -424,10 +424,9 @@ func TestALaunchAnswersTheSizeItReadItsCheckoutAt(t *testing.T) {
 	}
 
 	found, ok, err := h.p.Find(t.Context(), theInstance)
-	if err != nil || !ok || found.CheckoutBytes != theCheckoutBytes || found.RootBytes != rootBytes ||
-		found.SuspensionHeld {
-		t.Errorf("a find of the launched VMM answered %+v (%t, %v), want its checkout read at %d, its root at %d "+
-			"and no suspension held", found, ok, err, theCheckoutBytes, rootBytes)
+	if err != nil || !ok || found.CheckoutBytes != theCheckoutBytes || found.RootBytes != rootBytes {
+		t.Errorf("a find of the launched VMM answered %+v (%t, %v), want its checkout read at %d and its root at %d",
+			found, ok, err, theCheckoutBytes, rootBytes)
 	}
 
 	// A CAPTURE READS THE ROOT AS A FIND DOES (#516), and nothing of an instance not here.
@@ -437,27 +436,6 @@ func TestALaunchAnswersTheSizeItReadItsCheckoutAt(t *testing.T) {
 
 	if got := h.p.RootDiskBytes(t.Context(), "no-such-instance"); got != 0 {
 		t.Errorf("a capture's read of no instance answered %d", got)
-	}
-
-	// A RESUME WHOSE SUSPENSION WAS NOT LET GO OF IS SAID HELD, woken or not yet, until its record of the
-	// resume goes.
-	j := h.p.jailFor(theInstance)
-
-	for _, woken := range []bool{false, true} {
-		res.ResumedFrom = &resumedRecord{Workspace: "w", Generation: "g", Woken: woken}
-		if err := h.p.writeResources(j, res); err != nil {
-			t.Fatalf("writeResources: %v", err)
-		}
-
-		if found, ok, err := h.p.Find(t.Context(), theInstance); err != nil || !ok || !found.SuspensionHeld {
-			t.Errorf("a find of a VMM still holding its suspension (woken %t) answered %+v (%t, %v), want it held",
-				woken, found, ok, err)
-		}
-	}
-
-	res.ResumedFrom = nil
-	if err := h.p.writeResources(j, res); err != nil {
-		t.Fatalf("writeResources: %v", err)
 	}
 
 	// ONE TAKEN TO RUN BECAUSE ITS STATE COULD NOT BE READ READS NONE: its socket answers nothing and

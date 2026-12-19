@@ -110,10 +110,7 @@ type Host struct {
 	findsReadNothing bool
 	// rootBytes is the root disk size a find of a workspace's VMM answers (SetRootBytes); 0 reads none.
 	rootBytes int64
-	// suspensionHeld is what a find of a workspace's VMM says of the suspension it resumed from
-	// (SetSuspensionHeld).
-	suspensionHeld bool
-	views          map[string]map[string]string
+	views     map[string]map[string]string
 	// serving is what each guest's ports answer (relay.go).
 	serving map[guestKey]Serve
 	// browsers is what a browser session's guest serves on each port (ServeBrowsers).
@@ -395,7 +392,6 @@ func (p *Provider) Find(ctx context.Context, name string) (*provider.Instance, b
 	if r.workload == provider.WorkloadWorkspace && !p.host.findsReadNothing {
 		inst := p.host.withCheckoutLocked(p.render(r), r.volume)
 		inst.RootBytes = p.host.rootBytes
-		inst.SuspensionHeld = p.host.suspensionHeld
 
 		return inst, true, nil
 	}

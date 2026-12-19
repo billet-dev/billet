@@ -2960,7 +2960,7 @@ func execute(
 			// A ROOT'S SIZE ONLY ON THE WIRE THAT CARRIES IT (#516): a plane below it would refuse the whole
 			// answer, and charges no root.
 			if out.Workspace != nil && negotiated < nodeapi.VersionRootBytes {
-				out.Workspace.RootBytes, out.Workspace.SuspensionHeld = 0, false
+				out.Workspace.RootBytes = 0
 			}
 
 			// A CHECKOUT'S SIZE ONLY ON THE WIRE THAT CARRIES IT (#516): a plane below it would refuse

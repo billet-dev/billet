@@ -569,15 +569,6 @@ func (p *Provider) RootDiskBytes(_ context.Context, instance string) int64 {
 	return p.host.rootBytes
 }
 
-// SetSuspensionHeld is what a find of a workspace's VMM says from now on of whether it still holds the
-// snapshots of the suspension it resumed from (#516).
-func (h *Host) SetSuspensionHeld(held bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	h.suspensionHeld = held
-}
-
 // SetRootBytes is the root disk size a find of a workspace's VMM answers from now on (#516), its
 // golden's disk size; 0, the default, reads none.
 func (h *Host) SetRootBytes(size int64) {

@@ -24,7 +24,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
        start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
-       volume_bytes, reserved_volume_bytes, suspension_held
+       volume_bytes, reserved_volume_bytes
   FROM workspaces WHERE id = @id;
 
 -- name: ListWorkspaces :many
@@ -38,7 +38,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
        start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
-       volume_bytes, reserved_volume_bytes, suspension_held
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
  ORDER BY created_at DESC, id
@@ -56,7 +56,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
        start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
-       volume_bytes, reserved_volume_bytes, suspension_held
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE owner_id = @owner_id AND owner_id > 0
    AND (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
@@ -74,7 +74,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
        start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
-       volume_bytes, reserved_volume_bytes, suspension_held
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE state NOT IN ('destroyed', 'failed')
  ORDER BY created_at, id;
@@ -215,7 +215,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
        start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
-       volume_bytes, reserved_volume_bytes, suspension_held
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE owner_id = @owner_id AND owner_id > 0 AND conversation = @conversation AND conversation <> ''
    AND (CAST(@kept_only AS BIGINT) = 0 OR conversation_home <> '')
@@ -642,13 +642,12 @@ UPDATE workspaces SET egress_closed = '', egress_closed_since = '', egress_close
 -- name: SumWorkspaceCharges :one
 -- What every open workspace's disks are charged together, or one owner's where by_owner is 1
 -- (#516): its checkout's size as its device was read where one was read, else what was reserved for
--- it, and its root's, its golden's disk size as a find read it, each twice while its VMM still holds
--- the snapshots of the suspension it resumed from (suspension_held); and how many are charged a size
--- the ledger cannot tell, either part neither read nor reserved, which no sum may read as none. Open is
+-- it, and its root's, its golden's disk size as a find read it; and how many are charged a size the
+-- ledger cannot tell, either part neither read nor reserved, which no sum may read as none. Open is
 -- every workspace not destroyed, whose storage is discarded on proof, nor failed, which never
 -- dispatched a VMM that could have made a disk.
-SELECT CAST(COALESCE(SUM((CASE WHEN w.volume_bytes > 0 THEN w.volume_bytes ELSE w.reserved_volume_bytes END
-                          + COALESCE(g.disk_bytes, 0)) * (1 + w.suspension_held)), 0) AS BIGINT) AS charged,
+SELECT CAST(COALESCE(SUM(CASE WHEN w.volume_bytes > 0 THEN w.volume_bytes ELSE w.reserved_volume_bytes END
+                         + COALESCE(g.disk_bytes, 0)), 0) AS BIGINT) AS charged,
        CAST(COALESCE(SUM(CASE WHEN (w.volume_bytes = 0 AND w.reserved_volume_bytes = 0)
                                OR COALESCE(g.disk_bytes, 0) = 0 THEN 1 ELSE 0 END), 0) AS BIGINT) AS unknown
   FROM workspaces w LEFT JOIN goldens g ON g.id = w.golden_id
@@ -681,10 +680,3 @@ UPDATE workspaces SET reserved_volume_bytes = @reserved_volume_bytes
 SELECT name FROM nodes
  WHERE live = 1 AND runs_workspaces = 1 AND workspace_volume_bytes = 0
  ORDER BY name;
-
--- name: RecordSuspensionHeld :execrows
--- Whether a find of a workspace's current VMM said it still holds the snapshots of the suspension it
--- resumed from (#516), recorded only of its current VMM and whenever it differs: an observation, which
--- moves no epoch.
-UPDATE workspaces SET suspension_held = @suspension_held
- WHERE id = @id AND current_compute = @current_compute AND suspension_held <> @suspension_held;

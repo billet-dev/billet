@@ -1,6 +1,5 @@
 {
   "root_bytes": 19224237,
-  "suspension_held": true,
   "checkout_bytes": 1189524045,
   "hold": {
     "state": "WorkspaceResult.hold.state",

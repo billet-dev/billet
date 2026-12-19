@@ -859,7 +859,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
        start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
-       volume_bytes, reserved_volume_bytes, suspension_held
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE state NOT IN ('destroyed', 'failed')
  ORDER BY created_at, id
@@ -931,7 +931,6 @@ func (q *Queries) ListOpenWorkspaces(ctx context.Context) ([]Workspace, error) {
 			&i.EgressClosedCompute,
 			&i.VolumeBytes,
 			&i.ReservedVolumeBytes,
-			&i.SuspensionHeld,
 		); err != nil {
 			return nil, err
 		}
@@ -1266,7 +1265,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
        start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
-       volume_bytes, reserved_volume_bytes, suspension_held
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE (CAST($1 AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
  ORDER BY created_at DESC, id
@@ -1344,7 +1343,6 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.EgressClosedCompute,
 			&i.VolumeBytes,
 			&i.ReservedVolumeBytes,
-			&i.SuspensionHeld,
 		); err != nil {
 			return nil, err
 		}
@@ -1423,7 +1421,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
        start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
-       volume_bytes, reserved_volume_bytes, suspension_held
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE owner_id = $1 AND owner_id > 0 AND conversation = $2 AND conversation <> ''
    AND (CAST($3 AS BIGINT) = 0 OR conversation_home <> '')
@@ -1505,7 +1503,6 @@ func (q *Queries) ListWorkspacesOfConversation(ctx context.Context, arg ListWork
 			&i.EgressClosedCompute,
 			&i.VolumeBytes,
 			&i.ReservedVolumeBytes,
-			&i.SuspensionHeld,
 		); err != nil {
 			return nil, err
 		}
@@ -1529,7 +1526,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
        start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
-       volume_bytes, reserved_volume_bytes, suspension_held
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE owner_id = $1 AND owner_id > 0
    AND (CAST($2 AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
@@ -1610,7 +1607,6 @@ func (q *Queries) ListWorkspacesOfOwner(ctx context.Context, arg ListWorkspacesO
 			&i.EgressClosedCompute,
 			&i.VolumeBytes,
 			&i.ReservedVolumeBytes,
-			&i.SuspensionHeld,
 		); err != nil {
 			return nil, err
 		}
@@ -1850,7 +1846,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
        start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
-       volume_bytes, reserved_volume_bytes, suspension_held
+       volume_bytes, reserved_volume_bytes
   FROM workspaces WHERE id = $1
 `
 
@@ -1912,7 +1908,6 @@ func (q *Queries) ReadWorkspace(ctx context.Context, id string) (Workspace, erro
 		&i.EgressClosedCompute,
 		&i.VolumeBytes,
 		&i.ReservedVolumeBytes,
-		&i.SuspensionHeld,
 	)
 	return i, err
 }
@@ -2129,28 +2124,6 @@ func (q *Queries) RecordPastWorkspaceConversation(ctx context.Context, arg Recor
 		arg.EndedAt,
 	)
 	return err
-}
-
-const recordSuspensionHeld = `-- name: RecordSuspensionHeld :execrows
-UPDATE workspaces SET suspension_held = $1
- WHERE id = $2 AND current_compute = $3 AND suspension_held <> $1
-`
-
-type RecordSuspensionHeldParams struct {
-	SuspensionHeld int64
-	ID             string
-	CurrentCompute string
-}
-
-// Whether a find of a workspace's current VMM said it still holds the snapshots of the suspension it
-// resumed from (#516), recorded only of its current VMM and whenever it differs: an observation, which
-// moves no epoch.
-func (q *Queries) RecordSuspensionHeld(ctx context.Context, arg RecordSuspensionHeldParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, recordSuspensionHeld, arg.SuspensionHeld, arg.ID, arg.CurrentCompute)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
 }
 
 const recordWorkspaceActivity = `-- name: RecordWorkspaceActivity :execrows
@@ -2792,8 +2765,8 @@ func (q *Queries) SetWorkspaceViewState(ctx context.Context, arg SetWorkspaceVie
 }
 
 const sumWorkspaceCharges = `-- name: SumWorkspaceCharges :one
-SELECT CAST(COALESCE(SUM((CASE WHEN w.volume_bytes > 0 THEN w.volume_bytes ELSE w.reserved_volume_bytes END
-                          + COALESCE(g.disk_bytes, 0)) * (1 + w.suspension_held)), 0) AS BIGINT) AS charged,
+SELECT CAST(COALESCE(SUM(CASE WHEN w.volume_bytes > 0 THEN w.volume_bytes ELSE w.reserved_volume_bytes END
+                         + COALESCE(g.disk_bytes, 0)), 0) AS BIGINT) AS charged,
        CAST(COALESCE(SUM(CASE WHEN (w.volume_bytes = 0 AND w.reserved_volume_bytes = 0)
                                OR COALESCE(g.disk_bytes, 0) = 0 THEN 1 ELSE 0 END), 0) AS BIGINT) AS unknown
   FROM workspaces w LEFT JOIN goldens g ON g.id = w.golden_id
@@ -2813,9 +2786,8 @@ type SumWorkspaceChargesRow struct {
 
 // What every open workspace's disks are charged together, or one owner's where by_owner is 1
 // (#516): its checkout's size as its device was read where one was read, else what was reserved for
-// it, and its root's, its golden's disk size as a find read it, each twice while its VMM still holds
-// the snapshots of the suspension it resumed from (suspension_held); and how many are charged a size
-// the ledger cannot tell, either part neither read nor reserved, which no sum may read as none. Open is
+// it, and its root's, its golden's disk size as a find read it; and how many are charged a size the
+// ledger cannot tell, either part neither read nor reserved, which no sum may read as none. Open is
 // every workspace not destroyed, whose storage is discarded on proof, nor failed, which never
 // dispatched a VMM that could have made a disk.
 func (q *Queries) SumWorkspaceCharges(ctx context.Context, arg SumWorkspaceChargesParams) (SumWorkspaceChargesRow, error) {

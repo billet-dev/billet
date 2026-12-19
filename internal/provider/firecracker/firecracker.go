@@ -1595,14 +1595,6 @@ func (p *Provider) launch(
 		return nil, err
 	}
 
-	// THE ROOT'S HOST DEVICE, recorded once it is attached (#516): what a find reads the root's size from,
-	// and only while the chroot's root node is still that device.
-	res.RootDevice = device
-
-	if err := p.writeResources(j, res); err != nil {
-		return nil, err
-	}
-
 	// THE SIZE BILLET ASKED FOR, where the guest cannot rewrite it: what a capture of
 	// this microVM is bounded by, and what a restore from it must ask for again.
 	var from *restoredFrom
@@ -3837,22 +3829,12 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 	if run.running && run.observed {
 		inst.CheckoutBytes = p.attachedCheckoutBytes(j)
 		inst.RootBytes = p.rootDiskBytes(j)
-		inst.SuspensionHeld = suspensionHeld(j)
 	}
 
 	return inst, true, nil
 }
 
 var _ provider.RootDiskReader = (*Provider)(nil)
-
-// suspensionHeld says whether j's VMM still holds what kept the suspension it resumed from (#516): its
-// record of the resume stays until its snapshots are removed (finishResumedLocked), woken or not yet.
-// One whose resources cannot be read says nothing.
-func suspensionHeld(j jail) bool {
-	res, err := resourcesOf(j)
-
-	return err == nil && res.ResumedFrom != nil
-}
 
 // RootDiskBytes is the size of the root disk instance's VMM holds, read from its recorded root device
 // as a find reads it (#516); 0 where there is no such instance here or it could not be read.
@@ -3865,18 +3847,18 @@ func (p *Provider) RootDiskBytes(_ context.Context, instance string) int64 {
 	return p.rootDiskBytes(j)
 }
 
-// rootDiskBytes is the size of the root disk j's VMM holds, read from the host device recorded as its
-// root (#516), and only while the chroot's root node is still that device: a node the VMM's account
-// could have put there in its place says nothing. Its golden's disk, a clone of which a restore never
-// resizes. Asked only of a VMM observed running. 0 where no root device is recorded, the node is
-// another device, or its size could not be read, which says nothing; a find is never failed for it.
+// rootDiskBytes is the size of the root disk j's VMM holds, read from the host device its shape records
+// as its root (#516), written by every launch, and only while the chroot's root node is still that
+// device: a node the VMM's account could have put there in its place says nothing. Its golden's disk,
+// a clone of which a restore never resizes. 0 where the shape names no device, the node is another
+// device, or its size could not be read, which says nothing; a find is never failed for it.
 func (p *Provider) rootDiskBytes(j jail) int64 {
-	res, err := resourcesOf(j)
-	if err != nil || res.RootDevice == "" || !p.slotHolds(j.rootDiskPath(), res.RootDevice) {
+	shape, err := shapeOf(j)
+	if err != nil || shape.Device == "" || !p.slotHolds(j.rootDiskPath(), shape.Device) {
 		return 0
 	}
 
-	size, err := p.deviceBytes(res.RootDevice)
+	size, err := p.deviceBytes(shape.Device)
 	if err != nil || size <= 0 {
 		return 0
 	}

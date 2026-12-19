@@ -264,6 +264,12 @@ func TestALimitSumsAMeasuredChargeOverItsReservation(t *testing.T) {
 		t.Fatalf("MarkComputeRunningWithCheckout: %v", err)
 	}
 
+	// ITS CHARGE IS ITS CHECKOUT AS READ AND ITS GOLDEN'S DISK, each once.
+	if charges, err := a.WorkspaceStorageCharges(ctx); err != nil || charges.Charged != int64(48*config.GiB) ||
+		charges.Unknown != 0 {
+		t.Fatalf("the workspaces are charged %+v (%v), want 48 GiB and nothing unknown", charges, err)
+	}
+
 	_, err = storageCreate(t, a, g, "second", "hubot", 99)
 	refusedForStorage(t, a, err, "server.workspaces.max_storage", 1)
 
@@ -407,48 +413,5 @@ func TestAGoldensDiskIsRecordedAsReadAndNoSizeIsRefused(t *testing.T) {
 		if got, err := a.Golden(t.Context(), g.ID); err != nil || got.DiskBytes != tc.want {
 			t.Errorf("a read at %d left the golden's disk at %d (%v), want %d", tc.read, got.DiskBytes, err, tc.want)
 		}
-	}
-}
-
-// A WORKSPACE WHOSE VMM STILL HOLDS THE SUSPENSION IT RESUMED FROM IS CHARGED ITS DISKS TWICE (#516):
-// its snapshots may keep every block its guest writes over, until its next suspension or teardown
-// removes them; recorded only of its current VMM.
-func TestAHeldSuspensionChargesAWorkspacesDisksTwice(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	a, epoch := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(80 * config.GiB)}))
-	g := readDisk(t, a, publishedGolden(t, a, epoch))
-
-	sizedWorkspaceHost(t, a, int64(32*config.GiB))
-
-	first, c := createWorkspace(t, a, g, "first")
-
-	if err := a.RecordSuspensionHeld(ctx, first.ID, c.ID, true); err != nil {
-		t.Fatalf("RecordSuspensionHeld: %v", err)
-	}
-
-	if got := wsOf(t, a, first.ID); !got.SuspensionHeld {
-		t.Fatalf("a held suspension of its current VMM was not recorded: %+v", got)
-	}
-
-	_, err := storageCreate(t, a, g, "second", "hubot", 99)
-	refusedForStorage(t, a, err, "server.workspaces.max_storage", 1)
-
-	// ANOTHER VMM'S WORD CHANGES NOTHING.
-	if err := a.RecordSuspensionHeld(ctx, first.ID, "not-its-vmm", false); err != nil {
-		t.Fatalf("RecordSuspensionHeld: %v", err)
-	}
-
-	if got := wsOf(t, a, first.ID); !got.SuspensionHeld {
-		t.Fatalf("another VMM's word let go of a held suspension: %+v", got)
-	}
-
-	if err := a.RecordSuspensionHeld(ctx, first.ID, c.ID, false); err != nil {
-		t.Fatalf("RecordSuspensionHeld: %v", err)
-	}
-
-	if _, err := storageCreate(t, a, g, "second", "hubot", 99); err != nil {
-		t.Errorf("once its suspension was let go, a create that fits was refused: %v", err)
 	}
 }

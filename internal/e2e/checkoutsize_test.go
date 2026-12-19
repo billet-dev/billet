@@ -121,19 +121,6 @@ func TestAFindRecordsAGoldensDiskFromAWorkspacesRoot(t *testing.T) {
 
 		return err == nil && g.DiskBytes == size
 	})
-
-	// AND WHAT IT SAYS OF THE SUSPENSION ITS VMM STILL HOLDS, which charges the workspace's disks twice.
-	host.SetSuspensionHeld(true)
-
-	waitUntil(t, "a find to record the held suspension", func() bool {
-		return workspaceIn(t, s, ws.ID).SuspensionHeld
-	})
-
-	host.SetSuspensionHeld(false)
-
-	waitUntil(t, "a find to let go of the held suspension", func() bool {
-		return !workspaceIn(t, s, ws.ID).SuspensionHeld
-	})
 }
 
 // A GOLDEN IS PUBLISHED WITH ITS DISK READ AT ITS CAPTURE (#516), from its builder's root, through the

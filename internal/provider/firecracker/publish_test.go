@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,6 +55,30 @@ func TestACaptureIsPublishedAsReadOnlyCopiesARestoreAccepts(t *testing.T) {
 
 	if state := vmm.currentState(); state != statePaused {
 		t.Errorf("after a capture the guest is %s, want it left paused", state)
+	}
+
+	// ITS BUILDER'S ROOT IS STILL ITS OWN ONCE THE CAPTURE RETURNS, so the node reads the golden's disk then
+	// (#516): from the device its shape records, while the chroot's root node is still that device.
+	const diskBytes = int64(8) << 30
+
+	j := h.p.jailFor(theInstance)
+
+	shape, err := shapeOf(j)
+	if err != nil || shape.Device == "" {
+		t.Fatalf("the builder's shape names no root device: %+v (%v)", shape, err)
+	}
+
+	h.p.slotHolds = func(slot, device string) bool { return slot == j.rootDiskPath() && device == shape.Device }
+	h.p.deviceBytes = func(device string) (int64, error) {
+		if device != shape.Device {
+			return 0, fmt.Errorf("asked of %s, not the builder's root", device)
+		}
+
+		return diskBytes, nil
+	}
+
+	if got := h.p.RootDiskBytes(t.Context(), theInstance); got != diskBytes {
+		t.Errorf("after its capture the builder's root reads %d, want %d", got, diskBytes)
 	}
 
 	dir := filepath.Join(h.p.snapshotsDir(), "gold-1")

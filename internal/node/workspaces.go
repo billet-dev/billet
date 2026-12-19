@@ -1959,7 +1959,6 @@ func (r *Runner) workspaceFind(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	if found {
 		out.CheckoutBytes = max(inst.CheckoutBytes, 0)
 		out.RootBytes = max(inst.RootBytes, 0)
-		out.SuspensionHeld = inst.SuspensionHeld
 	}
 
 	// RUNNING ONLY ONCE RELEASED, where the backend can say (#938, #1070): the plane

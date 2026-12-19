@@ -227,18 +227,3 @@ func (a *Allocator) RecordGoldenDiskBytes(ctx context.Context, id string, size i
 		return nil
 	})
 }
-
-// RecordSuspensionHeld records whether a find of workspace id's current VMM, compute, said it still
-// holds the snapshots of the suspension it resumed from (#516): while it does, the workspace's disks
-// are charged twice. An observation of its current VMM only, recorded without moving any epoch.
-func (a *Allocator) RecordSuspensionHeld(ctx context.Context, id, compute string, held bool) error {
-	return a.db.Tx(ctx, func(tx *sql.Tx) error {
-		if _, err := state.WriteQueries(tx).RecordSuspensionHeld(ctx, ledgerdb.RecordSuspensionHeldParams{
-			ID: id, CurrentCompute: compute, SuspensionHeld: boolInt(held),
-		}); err != nil {
-			return fmt.Errorf("alloc: record whether workspace %s's VMM holds a suspension: %w", id, err)
-		}
-
-		return nil
-	})
-}

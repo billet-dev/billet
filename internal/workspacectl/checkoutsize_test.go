@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/billet-dev/billet/internal/nodeapi"
-	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A CHECKOUT'S SIZE IS BELIEVED ONLY FROM A LAUNCH OR A FORK, AT THE WIRE THAT SAYS IT (#516): a
@@ -129,38 +128,6 @@ func TestACapturesRootSizeIsBelievedOnlyAtItsWire(t *testing.T) {
 	} {
 		if got := capturedRootBytes(tc.wire, tc.res); got != tc.want {
 			t.Errorf("%s: believed %d, want %d", tc.name, got, tc.want)
-		}
-	}
-}
-
-// A HELD SUSPENSION IS SAID ONLY OF A WORKSPACE'S VMM FOUND RUNNING, AT THE WIRE THAT SAYS IT (#516); a
-// find of one found running there that says none lets go of it.
-func TestAFindsHeldSuspensionIsBelievedOnlyOfAWorkspacesVMMFoundRunning(t *testing.T) {
-	t.Parallel()
-
-	at := nodeapi.VersionRootBytes
-	vmm := workspace.Compute{ID: "c", Kind: workspace.KindWorkspace, WorkspaceID: "w"}
-	running := func(held bool) *nodeapi.WorkspaceResult {
-		return &nodeapi.WorkspaceResult{Found: true, Running: true, SuspensionHeld: held}
-	}
-
-	for _, tc := range []struct {
-		name             string
-		cmp              workspace.Compute
-		wire             int
-		res              *nodeapi.WorkspaceResult
-		wantHeld, wantOK bool
-	}{
-		{"held at the wire", vmm, at, running(true), true, true},
-		{"none held at the wire", vmm, at, running(false), false, true},
-		{"below the wire", vmm, at - 1, running(true), false, false},
-		{"found not running", vmm, at, &nodeapi.WorkspaceResult{Found: true, SuspensionHeld: true}, false, false},
-		{"a golden build", workspace.Compute{ID: "c", Kind: workspace.KindGoldenBuild, WorkspaceID: "w"}, at,
-			running(true), false, false},
-		{"no answer", vmm, at, nil, false, false},
-	} {
-		if held, ok := foundHeld(tc.cmp, tc.wire, tc.res); held != tc.wantHeld || ok != tc.wantOK {
-			t.Errorf("%s: said %t (%t), want %t (%t)", tc.name, held, ok, tc.wantHeld, tc.wantOK)
 		}
 	}
 }
