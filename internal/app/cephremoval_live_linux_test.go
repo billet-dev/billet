@@ -5,6 +5,8 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -97,7 +99,12 @@ func unescapeMountField(f string) string {
 // mount (or cannot be read), and the directory, which no test removes recursively, removed only once the table shows
 // it is no mount. A session that outlasts its bound, or a ceph-fuse that ends under it, has ceph-fuse killed and the
 // mount detached first, which fails what the session is blocked on, and is joined before the teardown ends.
-func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyringDir string,
+//
+// IN A CONTAINER WHERE image NAMES ONE (a Ceph image holding ceph-fuse, run by docker), so a host that must have
+// nothing installed is changed by nothing: the container is given /dev/fuse, the conf and keyring read-only, the
+// host's network, and the mount directory bound with rshared propagation, so the mount it makes is the host's at
+// that same directory, where the session finds it. Its end is the container's: killed by its name, and removed.
+func throughCephHome(ctx context.Context, conf, image string, home agentauth.Home, keyringDir string,
 	do func(ctx context.Context, root int) error,
 ) error {
 	keyring := filepath.Join(keyringDir, "home.keyring")
@@ -125,10 +132,47 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 
 	var out bytes.Buffer
 
-	cmd := exec.Command("ceph-fuse", "-f", "--conf", conf, "--id", home.Entity, "--keyring", keyring, //nolint:noctx // its end is this call's to judge: killed, then detached
-		"--client_fs", home.FS, "-r", home.Path, dir)
+	fuse := []string{"ceph-fuse", "-f", "--conf", conf, "--id", home.Entity, "--keyring", keyring,
+		"--client_fs", home.FS, "-r", home.Path, dir}
+
+	// THE CONTAINER'S NAME, this mount's alone, by which it is killed and removed.
+	var container string
+
+	if image != "" {
+		var unique [8]byte
+		if _, err := rand.Read(unique[:]); err != nil {
+			return errors.Join(err, os.Remove(dir))
+		}
+
+		container = "billet-cephfs-fuse-" + hex.EncodeToString(unique[:])
+		fuse = append([]string{"docker", "run", "--rm", "--name", container, "--network", "host",
+			"--device", "/dev/fuse", "--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined",
+			"-v", conf + ":" + conf + ":ro", "-v", keyring + ":" + keyring + ":ro",
+			"--mount", "type=bind,src=" + dir + ",dst=" + dir + ",bind-propagation=rshared",
+			image}, fuse...)
+	}
+
+	cmd := exec.Command(fuse[0], fuse[1:]...) //nolint:noctx // its end is this call's to judge: killed, then detached
 	cmd.Stdout, cmd.Stderr = &out, &out
 	cmd.WaitDelay = 10 * time.Second
+
+	// docker runs docker with args within a bound of its own.
+	docker := func(args ...string) error {
+		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer cancel()
+
+		var o bytes.Buffer
+
+		d := exec.CommandContext(c, "docker", args...)
+		d.Stdout, d.Stderr = &o, &o
+		d.WaitDelay = 5 * time.Second
+
+		if err := d.Run(); err != nil {
+			return fmt.Errorf("docker %v: %w: %s", args, err, strings.TrimSpace(o.String()))
+		}
+
+		return nil
+	}
 
 	if err := cmd.Start(); err != nil {
 		return errors.Join(err, os.Remove(dir))
@@ -216,6 +260,13 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 
 		asked = true
 
+		// A CONTAINER IS KILLED BY ITS NAME: killing its docker client would leave it running.
+		if container != "" {
+			if err := docker("kill", container); err == nil && awaitExit(15*time.Second) {
+				return nil
+			}
+		}
+
 		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			return fmt.Errorf("kill ceph-fuse: %w", err)
 		}
@@ -258,6 +309,13 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 
 			if err := fusermount("-uz", dir); err != nil {
 				errs = append(errs, err)
+			}
+		}
+
+		// THE CONTAINER GONE, whatever ended its client: one still there is killed and removed by its name.
+		if container != "" {
+			if err := docker("rm", "-f", container); err != nil && !strings.Contains(err.Error(), "No such container") {
+				errs = append(errs, fmt.Errorf("LEFT?: container %s: %w", container, err))
 			}
 		}
 
@@ -358,7 +416,9 @@ func throughCephHome(ctx context.Context, conf string, home agentauth.Home, keyr
 // records it done, the cluster says the subvolume is absent, and the home given again under the owner's name is
 // another incarnation, a fresh subvolume, which listed through its own key holds nothing.
 //
-// It runs as root with ceph-fuse and fusermount, against the throwaway cluster the real homes tests write to
+// It runs as root with ceph-fuse (on the host, or in a container from the Ceph image BILLET_TEST_CEPHFS_FUSE_IMAGE
+// names, run by docker, so a host that must stay unchanged needs nothing installed) and fusermount, against the
+// throwaway cluster the real homes tests write to
 // (realsandbox.Homes, never production's), with the same variables (BILLET_TEST_CEPHFS_CONF, _FS, _GROUP, _USER,
 // _KEYRING), its identity holding the caps a removal needs (ceph.ProvisioningCaps). Every subvolume it makes is of a
 // deployment minted for this run, and its cleanup, within a deadline of its own, revokes every key it gave and removes
@@ -381,10 +441,25 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Skip("ceph-fuse mounts the homes, which only root may do")
 	}
 
-	// THE MOUNT AND ITS UNDOING, both there before anything is made.
-	for _, bin := range []string{"ceph-fuse", "fusermount"} {
+	// THE MOUNT AND ITS UNDOING, both there before anything is made: ceph-fuse on the host, or docker and the image
+	// it runs ceph-fuse from where BILLET_TEST_CEPHFS_FUSE_IMAGE names one.
+	fuseImage := os.Getenv("BILLET_TEST_CEPHFS_FUSE_IMAGE")
+
+	tools := []string{"ceph-fuse", "fusermount"}
+	if fuseImage != "" {
+		tools = []string{"docker", "fusermount"}
+	}
+
+	for _, bin := range tools {
 		if _, err := exec.LookPath(bin); err != nil {
 			t.Fatalf("%s is needed to fill and list the homes: %v", bin, err)
+		}
+	}
+
+	if fuseImage != "" {
+		if out, err := exec.CommandContext(t.Context(), "docker", "run", "--rm", "--network", "none", fuseImage,
+			"ceph-fuse", "--version").CombinedOutput(); err != nil {
+			t.Fatalf("the image %s does not run ceph-fuse: %v: %s", fuseImage, err, strings.TrimSpace(string(out)))
 		}
 	}
 
@@ -525,7 +600,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 		var got liveListing
 
-		if err := throughCephHome(ctx, conf, home, t.TempDir(), func(_ context.Context, root int) error {
+		if err := throughCephHome(ctx, conf, fuseImage, home, t.TempDir(), func(_ context.Context, root int) error {
 			var err error
 			got, err = listLiveHome(root)
 
@@ -570,7 +645,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 
 		rootOf[o] = before.root
 
-		if err := throughCephHome(ctx, conf, grants[o], t.TempDir(), fillLiveHome); err != nil {
+		if err := throughCephHome(ctx, conf, fuseImage, grants[o], t.TempDir(), fillLiveHome); err != nil {
 			t.Fatalf("fill %s's home: %v", o, err)
 		}
 
