@@ -1,6 +1,7 @@
 package browserctl
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"sync"
@@ -307,6 +308,55 @@ func TestAReadItsNodeWasNeverHandedIsGivenBack(t *testing.T) {
 
 	if rec, ok, err := h.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || !ok || rec.State != alloc.HostsRecorded {
 		t.Errorf("the record once its node took the read is %+v, %t, %v; want recorded", rec, ok, err)
+	}
+}
+
+// A READ GIVEN BACK OUTLIVES ITS PASS'S CANCELLATION (#2316): a controller stopping gracefully
+// cancels the pass whose read the plane then proves undelivered, and the give-back is still
+// written, so the next controller asks the read rather than settling it unread.
+func TestAReadGivenBackOutlivesItsPasssCancellation(t *testing.T) {
+	t.Parallel()
+
+	var (
+		h      *harness
+		cancel context.CancelFunc
+	)
+
+	h = recordingHarness(t, func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+		h.wire.offline = true
+
+		cancel()
+
+		return nodeapi.CommandResult{Error: "no node process took the command",
+			Workspace: &nodeapi.WorkspaceResult{NotAttempted: true}}
+	})
+
+	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	h.pass(t)
+
+	if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	ctx, stop := context.WithCancel(t.Context())
+	cancel = stop
+
+	if err := h.c.Pass(ctx); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+
+	_ = h.c.Wait() //nolint:errcheck // the pass was cancelled, which is the test's
+
+	if n := h.wire.count(nodeapi.CommandBrowserHosts); n != 1 {
+		t.Fatalf("the read was asked %d times, want once", n)
+	}
+
+	if rec, ok, err := h.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || !ok || rec.State != alloc.HostsToRead {
+		t.Errorf("the record after a cancelled pass's undelivered read is %+v, %t, %v; want to read again", rec, ok, err)
 	}
 }
 

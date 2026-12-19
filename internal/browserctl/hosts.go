@@ -19,6 +19,10 @@ import (
 // hostsReadWithin bounds the one read of a releasing session's hosts.
 const hostsReadWithin = 10 * time.Second
 
+// hostsGiveBackWithin bounds the give-back of a read its node never took, which outlives its
+// pass's cancellation.
+const hostsGiveBackWithin = 5 * time.Second
+
 // hostsAwaitNode is how long, from its release's request, a releasing session's read waits owed for
 // a node that is away (a restart, an upgrade's stop), before it is settled unread (#2316): longer
 // than a node's restart, and short of holding a record for a node that is gone.
@@ -116,7 +120,13 @@ func (c *Controller) readHosts(ctx context.Context, s browser.Session, cmp works
 	// still present never took (its queue's bound passed on a busy node, or a process at an
 	// older wire refused it) is spent as before, so the release's save is not held for it.
 	if err == nil && !res.OK && res.Workspace != nil && res.Workspace.NotAttempted && c.away(cmp.Node) {
-		if uerr := c.alloc.UnaskSessionHosts(ctx, s.ID); uerr != nil {
+		// GIVEN BACK THOUGH THE PASS WAS CANCELLED: a controller stopping gracefully is when
+		// the plane proves a queued read undelivered, and a record left asked is settled
+		// unread by whichever controller reads it next.
+		backCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostsGiveBackWithin)
+		defer cancel()
+
+		if uerr := c.alloc.UnaskSessionHosts(backCtx, s.ID); uerr != nil {
 			c.log.Warn("a browser session's host read its node never took could not be given back",
 				"session", s.ID, "error", uerr)
 
