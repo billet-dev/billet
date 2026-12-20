@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/goldenspec"
 	"github.com/billet-dev/billet/internal/guesthold"
@@ -374,17 +375,17 @@ func bringUpCommands(ctx context.Context, spec goldenspec.Spec, checkout string,
 		return failed(ctx)
 	}
 
-	if ctx.Err() != nil {
+	if deadline.Passed(ctx, time.Now()) != nil {
 		return guesthold.RefusedTimedOut
 	}
 
 	return ""
 }
 
-// failed is why a step that failed failed: its bound, when the build's ended, else the
-// build.
+// failed is why a step that failed failed: its bound, when the build's ended, by its deadline's
+// time as well as its context (#2342), else the build.
 func failed(ctx context.Context) string {
-	if ctx.Err() != nil {
+	if deadline.Passed(ctx, time.Now()) != nil {
 		return guesthold.RefusedTimedOut
 	}
 

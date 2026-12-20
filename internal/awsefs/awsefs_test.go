@@ -505,3 +505,26 @@ func TestARemovalsTagIsWrittenAndTakenOffByTheAccessPointsID(t *testing.T) {
 		}
 	}
 }
+
+// deadlineTransport answers every request with a deadline, as a transport whose dial the bound
+// ended does while its request's context has not been told yet.
+type deadlineTransport struct{}
+
+func (deadlineTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, context.DeadlineExceeded
+}
+
+// A REQUEST ENDED BY A DEADLINE ITS CONTEXT HAS NOT BEEN TOLD OF SAYS THE DEADLINE (#2342), never a nil
+// it wrapped: its context's error was nil when the transport's failure was in hand.
+func TestARequestADeadlineEndedSaysTheDeadline(t *testing.T) {
+	t.Parallel()
+
+	c := New("us-west-2", "https://efs.invalid", awscreds.Static(awssig.Credentials{AccessKeyID: "AKIDEXAMPLE",
+		SecretAccessKey: "caller-secret"}), &http.Client{Transport: deadlineTransport{}})
+	c.sleep = func(context.Context, time.Duration) error { return nil }
+
+	_, err := c.DescribeAccessPoint(t.Context(), "fsap-0123456789abcdef0")
+	if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "%!") {
+		t.Fatalf("a request a deadline ended: %v, want the deadline, said whole", err)
+	}
+}

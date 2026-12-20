@@ -13,6 +13,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/goldenspec"
 	"github.com/billet-dev/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/guestsetup"
 )
 
 const stackDeclaration = `version: 1
@@ -424,6 +425,60 @@ func TestAStackRecordIsWrittenWhole(t *testing.T) {
 		}
 	}
 }
+
+// A BUILD THAT CAME UP PAST ITS BOUND IS TIMED OUT, THOUGH ITS CONTEXT HAS NOT BEEN TOLD (#2342): the
+// build's clock past build.timeout says so, as a context's timer would a moment later.
+func TestABuildThatCameUpPastItsBoundIsTimedOut(t *testing.T) {
+	t.Parallel()
+
+	g := aGuest()
+	g.file = []byte(stackDeclaration)
+
+	req := aRequest()
+	req.Digest = goldenspec.FileDigest(g.file)
+
+	sg := aStackGuest()
+	steps := g.steps()
+	steps.Stack = sg.steps()
+
+	past := time.Now().Add(req.Timeout + time.Hour)
+	steps.Now = func() time.Time { return past }
+
+	got := Build(t.Context(), req, theCheckout, steps)
+	if got.State != Failed || got.Reason != guesthold.RefusedTimedOut {
+		t.Errorf("a build that came up past its bound: Build = %+v, want timed out", got)
+	}
+}
+
+// A STEP THAT FAILED AT ITS BOUND IS TIMED OUT, THOUGH ITS CONTEXT HAS NOT BEEN TOLD (#2342), and one
+// that failed within it is the build's.
+func TestAStepThatFailedAtItsBoundIsTimedOut(t *testing.T) {
+	t.Parallel()
+
+	if got := failed(untoldDeadline{t.Context()}); got != guesthold.RefusedTimedOut {
+		t.Errorf("a step that failed past its bound: %q, want timed out", got)
+	}
+
+	within, stop := context.WithTimeout(t.Context(), time.Hour)
+	defer stop()
+
+	if got := failed(within); got != guesthold.RefusedBuild {
+		t.Errorf("a step that failed within its bound: %q, want the build", got)
+	}
+
+	if got := ended(untoldDeadline{t.Context()}, guestsetup.ReasonWarmUpFailed); got != guestsetup.ReasonTimedOut {
+		t.Errorf("a setup step that failed past its bound: %q, want timed out", got)
+	}
+
+	if got := ended(within, guestsetup.ReasonWarmUpFailed); got != guestsetup.ReasonWarmUpFailed {
+		t.Errorf("a setup step that failed within its bound: %q, want its own reason", got)
+	}
+}
+
+// untoldDeadline is a context whose deadline has passed and which has not been told so yet.
+type untoldDeadline struct{ context.Context }
+
+func (untoldDeadline) Deadline() (time.Time, bool) { return time.Unix(1, 0), true }
 
 // A BUILD WHOSE STACK CAME UP IS BUILT, CLAIMING WHAT ITS GUEST READ (#518): the commit its
 // clone holds and the digest of the declaration's bytes, the stack brought up from them.
