@@ -361,9 +361,23 @@ ON CONFLICT (tier) DO UPDATE SET generation = tier_releases.generation + 1;
 -- generation after it, and a drain would trust a count the close made wrong. A View
 -- is one snapshot on either engine (#1098); the statement is one wherever it is read.
 -- The predicate is CountActiveRunnerLeases's, and a test holds them equal.
+--
+-- AND HOW MANY OF THOSE ARE BEING RETIRED WITH NO JOB OF GITHUB'S ON THEM (#1199), in the same
+-- snapshot: a member whose job finished, or that never took one, and whose deregistration is still
+-- being tried serves nothing, though its lease stays charged until its release is proved, and
+-- counted beside the runners that can take a job it suppressed a purchase while GitHub still counted
+-- work waiting. A member retired while its job may still run (a contradictory start quarantined, a
+-- node's removal) is bound to a job whose result is not recorded, and GitHub's count includes that
+-- job, so it is not subtracted.
 SELECT CAST((SELECT COUNT(*) FROM leases l
               WHERE l.tier = @tier AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
                 AND l.deregistered = 0) AS BIGINT) AS active,
+       CAST((SELECT COUNT(*) FROM leases l JOIN pool_runners p ON p.lease_id = l.id
+              WHERE l.tier = @tier AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
+                AND l.deregistered = 0 AND p.tier = @tier AND p.status = 'retiring'
+                AND (p.actual_request_id = 0
+                     OR EXISTS (SELECT 1 FROM job_history h WHERE h.lease_id = l.id AND h.result <> '')))
+            AS BIGINT) AS retiring,
        CAST(COALESCE((SELECT r.generation FROM tier_releases r WHERE r.tier = @tier), 0) AS BIGINT) AS releases;
 
 -- name: ListTierReleases :many

@@ -206,9 +206,9 @@ func TestEveryCloseAdvancesItsTiersReleases(t *testing.T) {
 	generation := func(label string) int64 {
 		t.Helper()
 
-		active, at, err := a.ActiveRunnersAt(t.Context(), label)
+		active, at, err := a.ServingRunnersAt(t.Context(), label)
 		if err != nil {
-			t.Fatalf("ActiveRunnersAt(%s): %v", label, err)
+			t.Fatalf("ServingRunnersAt(%s): %v", label, err)
 		}
 
 		// ONE PREDICATE, written twice: the statement that reads the count with
@@ -263,8 +263,8 @@ func TestEveryCloseAdvancesItsTiersReleases(t *testing.T) {
 		t.Fatalf("MarkDeregistered: %v", err)
 	}
 
-	if active, _, err := a.ActiveRunnersAt(t.Context(), "one"); err != nil || active != 1 {
-		t.Fatalf("ActiveRunnersAt = %d, %v; want the one launching runner still registered", active, err)
+	if active, _, err := a.ServingRunnersAt(t.Context(), "one"); err != nil || active != 1 {
+		t.Fatalf("ServingRunnersAt = %d, %v; want the one launching runner still registered", active, err)
 	}
 
 	if got := generation("one"); got != 0 {
