@@ -43,31 +43,43 @@ const guardPrefix = "billet-guard-"
 // homeGenerationKey is the subvolume metadata key a home's generation is kept under.
 const homeGenerationKey = "billet-generation"
 
-// removingKey is the subvolume metadata key a removal sets, to its own id and the incarnation it was admitted for
-// (`<removal>:<incarnation>`), just before it deletes the home's guard or, for a home without one, before its `rm`
-// (#2244). A home holding it for its own incarnation is never given again (Ensure refuses it): a run whose host
-// stopped after the guard went, its removal abandoned meanwhile, would otherwise `rm` a home given again unguarded.
-// And a guard a removal was admitted with is taken for gone by a run of a removal only where the key is there for
-// that incarnation, so a guard something else deleted refuses every run. A mark naming another incarnation is a
-// stale run's, which marked a home made again after its last read, and counts for nothing.
-const removingKey = "billet-removing"
+// removingKey is the subvolume metadata key a removal of incarnation sets just before it deletes the home's guard,
+// or, for a home without one, before its `rm` (#2244), to removingMark: a key of each incarnation's own, so a stale
+// run's mark, written on a home made again after its last read, lands on its own incarnation's key and never
+// replaces the mark of the home there. A home holding its incarnation's mark at its generation is never given again
+// (Ensure refuses it, before it moves the generation and again just before it gives a key): a run whose host stopped
+// after the guard went, its removal abandoned meanwhile, would otherwise `rm` a home given again unguarded. And a
+// guard a removal was admitted with is taken for gone by a run only where that mark is there at its generation, which
+// only a run sets before it deletes a guard, so a guard something else deleted refuses every run. A mark at another
+// generation (a stale run's, on a home given again since) counts for nothing.
+func removingKey(incarnation string) string { return "billet-removing-" + incarnation }
 
-// removingMark is the mark removal sets on a home of incarnation.
-func removingMark(removal, incarnation string) string { return removal + ":" + incarnation }
+// removingMark is the mark removal sets, admitted at generation ("" for a home that held none).
+func removingMark(removal, generation string) string {
+	if generation == "" {
+		generation = "none"
+	}
 
-// markedFor is whether mark, a home's removingKey, holds for incarnation: false for none or another incarnation's,
+	return removal + ":" + generation
+}
+
+// markedAt is whether mark, a home's removingKey, was set at generation: false for none or another generation's,
 // and an error for a value no removal writes.
-func markedFor(mark, incarnation string) (bool, error) {
+func markedAt(mark, generation string) (bool, error) {
 	if mark == "" {
 		return false, nil
 	}
 
 	removal, marked, ok := strings.Cut(mark, ":")
-	if !ok || !removalIDRe.MatchString(removal) || !config.CephFSIncarnationValid(marked) {
+	if !ok || !removalIDRe.MatchString(removal) || (marked != "none" && !GenerationValid(marked)) {
 		return false, errors.New("ceph: the home's removal mark is not one billet writes")
 	}
 
-	return marked == incarnation, nil
+	if generation == "" {
+		generation = "none"
+	}
+
+	return marked == generation, nil
 }
 
 // removalIDRe is a removal's id as the ledger mints it, which the marker holds.

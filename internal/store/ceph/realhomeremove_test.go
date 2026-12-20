@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -249,7 +250,8 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 		t.Fatalf("a removal refused for its guard left the home as %q; want %s", got, incarnation)
 	}
 
-	if err := h.markRemoving(ctx, h.Name(revoked), removingMark(abandonedRemoval, incarnation)); err != nil {
+	if err := h.markRemoving(ctx, h.Name(revoked), incarnation,
+		removingMark(abandonedRemoval, second.Generation)); err != nil {
 		t.Fatalf("mark the home as an abandoned removal's run would: %v", err)
 	}
 
@@ -333,19 +335,28 @@ const (
 	abandonedRemoval = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
 )
 
-// staleRunRefused holds a removal of o's home as admitted at its ready, after every read it makes, removes the home
-// through another removal and gives it again, then lets the held removal ask: the cluster must refuse it, and the home
-// made since must be there, guarded, as it was made.
+// staleRunRefused holds a removal of o's home as admitted at its second ready, after it marked the home and deleted its
+// guard, removes the home through another removal (which finds the guard gone under that mark, a run's doing) and
+// gives it again, then lets the held removal ask `rm`: the cluster must refuse it for the new home's guard, and the
+// home made since must be there, guarded, as it was made, and still given.
 func staleRunRefused(ctx context.Context, t *testing.T, h *Homes, o agentauth.Owner, admitted HomeState) {
 	t.Helper()
 
 	reached, release := make(chan struct{}), make(chan struct{})
 	stale := make(chan error, 1)
 
+	// ONLY THE SECOND READY IS HELD, just before `rm`, the home marked and its guard deleted: the first answers at
+	// once, since a home made again before the run read it again (R6) is refused there, nothing deleted.
+	var readies atomic.Int32
+
 	go func() {
 		stale <- h.Remove(ctx, o, admitted, abandonedRemoval, func(ctx context.Context) (context.Context, context.CancelFunc,
 			error,
 		) {
+			if readies.Add(1) != 2 {
+				return readyNow(ctx)
+			}
+
 			close(reached)
 
 			select {

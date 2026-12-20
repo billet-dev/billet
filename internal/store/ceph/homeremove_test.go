@@ -89,7 +89,8 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 		t.Fatalf("Remove ran %v; want %q, then the subvolume read absent", cmds, rm)
 	}
 
-	// GONE BETWEEN ITS READ AND ITS REMOVAL, which answers ENOENT, IS REMOVED, on the same proof.
+	// GONE BETWEEN ITS READ AND ITS MARK, which answers ENOENT, IS REMOVED on the same proof, and nothing destructive
+	// is asked of whatever is under the name now (#2244).
 	gone := newHomesFake()
 	gone.answer[rm] = reply{err: cacheExitError{code: exitENOENT, message: "Error ENOENT"}}
 
@@ -100,8 +101,8 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 			gone.mu.Unlock()
 
 			return ctx, func() {}, nil
-		}); err != nil || !slices.Contains(gone.commands(), rm) {
-		t.Fatalf("a home gone before its removal was sent answered %v after %v; want it removed, its rm sent",
+		}); err != nil || slices.Contains(gone.commands(), rm) {
+		t.Fatalf("a home gone before its mark was set answered %v after %v; want it proved gone, no rm sent",
 			err, gone.commands())
 	}
 
@@ -464,11 +465,18 @@ func TestARemovalsProofReadsTheGroupAgain(t *testing.T) {
 	rm := "fs subvolume rm homes " + name + " --group_name billet"
 	getpath := "fs subvolumegroup getpath homes billet"
 
+	readies := 0
+
+	// AT THE SECOND READY, just before `rm`, so the group's answer changes only for the proof after it.
 	err := h.Remove(t.Context(), homeOwner, HomeState{Incarnation: homeIncarnation}, testRemoval,
 		func(ctx context.Context) (context.Context, context.CancelFunc, error) {
-			f.mu.Lock()
-			f.answer[getpath] = reply{out: []byte("\n/volumes/other\n")}
-			f.mu.Unlock()
+			readies++
+
+			if readies == 2 {
+				f.mu.Lock()
+				f.answer[getpath] = reply{out: []byte("\n/volumes/other\n")}
+				f.mu.Unlock()
+			}
 
 			return ctx, func() {}, nil
 		})

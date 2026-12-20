@@ -267,42 +267,43 @@ func (h *Homes) Ensure(ctx context.Context, owner agentauth.Owner, compute strin
 // left unguarded, and anything else fails the start. A `snapshot create` of a name already
 // there exits 0 (measured), so two starts that both made the home make one guard.
 //
-// A HOME BEING REMOVED IS NEVER GIVEN (removingKey), read before anything of it is moved.
+// A HOME BEING REMOVED IS NEVER GIVEN (removingKey): its incarnation's mark at the generation
+// read is refused before anything is moved, and read again once the generation is moved, just
+// before the key, so a removal that marked the home between the two is seen there, as one that
+// marked it after the move sees the generation moved and stops before it deletes anything.
 //
-// A GUARD IS KEPT ONLY ON PROOF NO KEY CAME BEFORE IT: every giving moves the generation
-// before it authorizes, so a generation read empty after the guard was taken (the home read
-// again as the same incarnation) proves no key was given before it; one already there may be
-// another start's, which read the home there after this one made it and gave a key while this
-// one took the guard, so the guard is deleted again and the home is left unguarded, never
-// holding what a key wrote.
+// A GUARD IS NEVER DELETED HERE: a start that made the home takes it, and no start infers it is
+// another's to delete, since nothing the cluster answers says whose a snapshot is. A start that
+// stalled between its `create` and its guard, while another found the home there and gave a key,
+// can take a guard holding what that key wrote: a guard kept until the home's removal, never a
+// home removed (accepted, billet-manager 2026-12-20).
 func (h *Homes) guard(ctx context.Context, name, at string, made bool) error {
 	incarnation, _ := strings.CutPrefix(at, "/volumes/"+h.cfg.Group+"/"+name+"/")
 	if !config.CephFSIncarnationValid(incarnation) {
 		return fmt.Errorf("ceph: the home %s's path does not end with one incarnation", name)
 	}
 
-	mark, err := h.metadata(ctx, name, removingKey)
-
-	var removing bool
+	// E4: THE GENERATION AND THE MARK, before anything is moved.
+	before, err := h.generation(ctx, name)
 	if err == nil {
-		removing, err = markedFor(mark, incarnation)
+		err = h.notBeingRemoved(ctx, name, incarnation, before)
 	}
 
 	switch {
 	case errors.Is(err, ErrRemovalUnavailable):
 		// AN IDENTITY WITHOUT THE CAPS reads no mark, and gives as before (#2244's accepted downgrade).
 	case err != nil:
-		return fmt.Errorf("ceph: whether the home %s is being removed could not be told: %w", name, err)
-	case removing:
-		return fmt.Errorf("%w: the home %s (%s)", ErrHomeBeingRemoved, name, mark)
+		return err
 	}
 
+	// E5.
 	if made {
 		if err := h.takeGuard(ctx, name, incarnation); err != nil {
 			return err
 		}
 	}
 
+	// E6.
 	generation, err := newGeneration()
 	if err != nil {
 		return err
@@ -318,11 +319,38 @@ func (h *Homes) guard(ctx context.Context, name, at string, made bool) error {
 		return fmt.Errorf("ceph: the home %s's generation could not be moved: %w", name, err)
 	}
 
+	// E6.5: THE MARK AGAIN, at the generation read before the move, just before the key.
+	if err := h.notBeingRemoved(ctx, name, incarnation, before); err != nil {
+		return err
+	}
+
+	// E7.
 	return h.markGenerations(ctx)
 }
 
-// takeGuard takes name's guard, the home made empty by this start, and keeps it only on proof
-// no key was given before it (guard).
+// notBeingRemoved is nil unless name, incarnation, holds its incarnation's mark at generation
+// (ErrHomeBeingRemoved); a mark that could not be read is could-not-tell.
+func (h *Homes) notBeingRemoved(ctx context.Context, name, incarnation, generation string) error {
+	mark, err := h.metadata(ctx, name, removingKey(incarnation))
+
+	var removing bool
+	if err == nil {
+		removing, err = markedAt(mark, generation)
+	}
+
+	switch {
+	case errors.Is(err, ErrRemovalUnavailable):
+		return err
+	case err != nil:
+		return fmt.Errorf("ceph: whether the home %s is being removed could not be told: %w", name, err)
+	case removing:
+		return fmt.Errorf("%w: the home %s (%s)", ErrHomeBeingRemoved, name, mark)
+	}
+
+	return nil
+}
+
+// takeGuard takes name's guard, the home made empty by this start (guard).
 func (h *Homes) takeGuard(ctx context.Context, name, incarnation string) error {
 	_, err := h.cmd(ctx, "fs", "subvolume", "snapshot", "create", h.cfg.FS, name, guardName(incarnation),
 		"--group_name", h.cfg.Group)
@@ -332,23 +360,6 @@ func (h *Homes) takeGuard(ctx context.Context, name, incarnation string) error {
 		return nil
 	case err != nil:
 		return fmt.Errorf("ceph: the home %s was made, and its guard could not be taken: %w", name, err)
-	}
-
-	given, err := h.generation(ctx, name)
-	if err == nil {
-		var again string
-		if again, err = h.incarnation(ctx, name); err == nil && again != incarnation {
-			err = fmt.Errorf("ceph: the home %s changed while its guard was taken", name)
-		}
-	}
-
-	switch {
-	case err != nil:
-		// COULD NOT TELL WHETHER A KEY CAME FIRST, so the guard goes: it may hold what that key wrote.
-		return errors.Join(fmt.Errorf("ceph: whether the home %s was given before its guard could not be told: %w",
-			name, err), h.deleteGuard(ctx, name, incarnation))
-	case given != "":
-		return h.deleteGuard(ctx, name, incarnation)
 	}
 
 	return nil
@@ -373,6 +384,36 @@ func (h *Homes) markGenerations(ctx context.Context) error {
 	}
 
 	h.generationsMarked.Store(true)
+
+	return nil
+}
+
+// generationsMovable is nil on proof the identity may read and move a home's generation: each
+// command, asked of a name no home has, read absent first, answering ENOENT (its cap there);
+// EACCES is ErrRemovalUnavailable, and anything else could-not-tell.
+func (h *Homes) generationsMovable(ctx context.Context) error {
+	if err := h.subvolumeAbsent(ctx, removalProbeName); err != nil {
+		return fmt.Errorf("%s was not read absent: %w", removalProbeName, err)
+	}
+
+	for _, command := range [][]string{
+		{"fs", "subvolume", "metadata", "get", h.cfg.FS, removalProbeName, homeGenerationKey},
+		{"fs", "subvolume", "metadata", "set", h.cfg.FS, removalProbeName, homeGenerationKey, "0000000000000000"},
+	} {
+		what := strings.Join(command[:4], " ")
+
+		_, err := h.cmd(ctx, append(command, "--group_name", h.cfg.Group)...)
+
+		switch {
+		case exitedWith(err, exitENOENT):
+		case exitedWith(err, exitEACCES):
+			return fmt.Errorf("%w: `%s` is refused", ErrRemovalUnavailable, what)
+		case err == nil:
+			return fmt.Errorf("%s answered `%s`, which it should not have found", removalProbeName, what)
+		default:
+			return fmt.Errorf("could not tell whether `%s` is granted: %w", what, err)
+		}
+	}
 
 	return nil
 }
@@ -760,17 +801,19 @@ func (h *Homes) Check(ctx context.Context) (HomesReport, error) {
 
 	// BUT NOT WHERE GENERATIONS WERE GIVEN (#2244): an identity whose caps no longer move a home's
 	// generation, in a group whose homes were given them, gives homes again without moving it, so a
-	// removal a restored ledger puts back could be carried out against a home given since.
-	if errors.Is(report.Removal, ErrRemovalUnavailable) {
-		switch given, err := h.generationsGiven(ctx); {
-		case err != nil:
-			errs = append(errs, fmt.Errorf("ceph: whether this group's homes were given generations could not be "+
-				"told, and %s cannot move them: %w", h.cfg.User, err))
-		case given:
-			errs = append(errs, fmt.Errorf("ceph: this group's homes were given generations (%s is there), and %s's "+
-				"caps no longer move them, so a home given now keeps the one it has and a removal a restored ledger "+
-				"puts back could be carried out against it: give %s the caps again (ceph.ProvisioningCaps): %w",
-				generationsMarker, h.cfg.User, h.cfg.User, report.Removal))
+	// removal a restored ledger puts back could be carried out against a home given since. Asked
+	// whatever the removal's probe said, and proved by the generation's own commands: anything but
+	// their proof, where the marker is there or could not be read, fails the check.
+	switch given, err := h.generationsGiven(ctx); {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("ceph: whether this group's homes were given generations could not be "+
+			"told: %w", err))
+	case given:
+		if err := h.generationsMovable(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("ceph: this group's homes were given generations (%s is there), and "+
+				"%s is not proved to move them, so a home given now could keep the one it has and a removal a "+
+				"restored ledger puts back be carried out against it: give %s the caps again "+
+				"(ceph.ProvisioningCaps): %w", generationsMarker, h.cfg.User, h.cfg.User, err))
 		}
 	}
 

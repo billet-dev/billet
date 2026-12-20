@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"sync"
@@ -154,5 +155,64 @@ func TestAnOwnersCephFSRequestIsBoundToItsHomesGuard(t *testing.T) {
 	if _, err := edge.RequestHomeRemoval(ctx, api.WorkspaceOwner{Login: "octocat", ID: 10}, 9); !isRefusal(err,
 		http.StatusConflict) {
 		t.Fatalf("a request bound to a generation of another shape: %v; want it refused", err)
+	}
+}
+
+// twiceReadyRemover asks ready twice, as ceph.Homes.Remove does (before the mark, and just before `rm`), running
+// between before the second; it keeps the second's answer.
+type twiceReadyRemover struct {
+	*heldRemover
+
+	between func()
+	second  error
+}
+
+func (r *twiceReadyRemover) Remove(ctx context.Context, owner agentauth.Owner, admitted ceph.HomeState,
+	removal string, ready func(context.Context) (context.Context, context.CancelFunc, error),
+) error {
+	_, done, err := ready(ctx)
+	if err != nil {
+		return err
+	}
+
+	done()
+
+	r.between()
+
+	if _, done, r.second = ready(ctx); r.second != nil {
+		return r.second
+	}
+
+	done()
+
+	return r.heldRemover.Remove(ctx, owner, admitted, removal, func(ctx context.Context) (context.Context,
+		context.CancelFunc, error,
+	) {
+		return ctx, func() {}, nil
+	})
+}
+
+// A REMOVAL WHOSE RECORD'S GUARD MOVED BETWEEN ITS TWO READIES ASKS NOTHING MORE (#2244): the second ready, just
+// before `rm`, reads the record again and refuses it as one this run's admission never wrote.
+func TestARemovalWhoseGuardMovedBetweenItsReadiesAsksNothingMore(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	homes := &twiceReadyRemover{heldRemover: &heldRemover{}}
+	homes.between = func() {
+		if err := f.db.Tx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE home_removals SET guarded = 1, generation = '0123456789abcdef'`)
+
+			return err
+		}); err != nil {
+			t.Error(err)
+		}
+	}
+
+	_, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
+	if !errors.Is(homes.second, alloc.ErrHomeRemovalDamaged) || homes.removed != 0 || err == nil {
+		t.Fatalf("a removal whose guard moved between its readies: %v, the second ready %v, %d removed; want it "+
+			"refused as damaged, nothing removed", err, homes.second, homes.removed)
 	}
 }

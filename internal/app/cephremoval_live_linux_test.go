@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1344,8 +1345,10 @@ func ownerCannotTouchGuard(incarnation string) func(context.Context, int) error 
 			return names, err
 		}
 
+		alias := regexp.MustCompile(`^_billet-guard-` + regexp.QuoteMeta(incarnation) + `_[1-9][0-9]*$`)
+
 		before, err := listing()
-		if err != nil || len(before) != 1 || !strings.HasPrefix(before[0], "_billet-guard-"+incarnation+"_") {
+		if err != nil || len(before) != 1 || !alias.MatchString(before[0]) {
 			return errors.Join(fmt.Errorf("the home's .snap lists %v; want its one guard, of %s", before,
 				incarnation), err)
 		}
