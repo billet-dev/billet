@@ -85,23 +85,31 @@ func TestServingRunnersCountTheSetAfterARunsOnSwap(t *testing.T) {
 	onSet := KeptSet{Target: "acme", ScaleSetID: 7}
 
 	for name, tc := range map[string]struct {
-		tier, owner                 string
-		set                         int64
-		retire                      bool
-		read                        KeptSet
-		serving, borrowed, elsewere int
+		tier, owner                     string
+		set                             int64
+		retire, ended, done, deregister bool
+		read                            KeptSet
+		serving, borrowed, elsewhere    int
 	}{
-		"its own, not recorded":                  {tier: "linux", read: onSet, serving: 1},
-		"its own, on its set":                    {tier: "linux", set: 7, owner: "acme", read: onSet, serving: 1},
-		"its own, of a set it left":              {tier: "linux", set: 8, owner: "acme", read: onSet, elsewere: 1},
-		"its own, of a set it left, retiring":    {tier: "linux", set: 8, owner: "acme", retire: true, read: onSet},
-		"another tier's, on this set":            {tier: "other", set: 7, owner: "acme", read: onSet, borrowed: 1},
-		"another tier's, on this set, any owner": {tier: "other", set: 7, read: onSet, borrowed: 1},
-		"another tier's, under another owner":    {tier: "other", set: 7, owner: "else", read: onSet},
-		"another tier's, on this set, retiring":  {tier: "other", set: 7, owner: "acme", retire: true, read: onSet},
-		"another tier's, not recorded":           {tier: "other", owner: "acme", read: onSet},
-		"a reader naming no set, its own of 8":   {tier: "linux", set: 8, owner: "acme", serving: 1},
-		"a reader naming no set, another's of 7": {tier: "other", set: 7, owner: "acme"},
+		"its own, not recorded":                               {tier: "linux", read: onSet, serving: 1},
+		"its own, on its set":                                 {tier: "linux", set: 7, owner: "acme", read: onSet, serving: 1},
+		"its own, of a set it left":                           {tier: "linux", set: 8, owner: "acme", read: onSet, elsewhere: 1},
+		"its own, of a set it left, retiring":                 {tier: "linux", set: 8, owner: "acme", retire: true, read: onSet},
+		"another tier's, on this set":                         {tier: "other", set: 7, owner: "acme", read: onSet, borrowed: 1},
+		"another tier's, on this set, any owner":              {tier: "other", set: 7, read: onSet, borrowed: 1},
+		"another tier's, under another owner":                 {tier: "other", set: 7, owner: "else", read: onSet},
+		"another tier's, on this set, retiring":               {tier: "other", set: 7, owner: "acme", retire: true, read: onSet},
+		"another tier's, not recorded":                        {tier: "other", owner: "acme", read: onSet},
+		"a reader naming no set, its own of 8":                {tier: "linux", set: 8, owner: "acme", serving: 1},
+		"a reader naming no set, another's of 7":              {tier: "other", set: 7, owner: "acme"},
+		"a reader naming no set, another's not recorded":      {tier: "other", owner: "acme"},
+		"another tier's, of another set":                      {tier: "other", set: 8, owner: "acme", read: onSet},
+		"a reader naming no owner, another's":                 {tier: "other", set: 7, owner: "acme", read: KeptSet{ScaleSetID: 7}, borrowed: 1},
+		"another tier's, its owner spelled otherwise":         {tier: "other", set: 7, owner: "Acme", read: onSet, borrowed: 1},
+		"its own, of a set it left, deregistered":             {tier: "linux", set: 8, owner: "acme", deregister: true, read: onSet},
+		"its own, of a set it left, released":                 {tier: "linux", set: 8, owner: "acme", done: true, read: onSet},
+		"its own, of a set it left, retiring with its result": {tier: "linux", set: 8, owner: "acme", retire: true, ended: true, read: onSet},
+		"another's, on this set, retiring with its result":    {tier: "other", set: 7, owner: "acme", retire: true, ended: true, read: onSet},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -131,16 +139,39 @@ func TestServingRunnersCountTheSetAfterARunsOnSwap(t *testing.T) {
 				}
 			}
 
+			if tc.ended {
+				if _, err := a.StartPoolRunner(t.Context(), lease.ID, tc.tier, 77, "billet-"+lease.ID, 22, 202, "job",
+					JobIdentity{}); err != nil {
+					t.Fatalf("StartPoolRunner: %v", err)
+				}
+
+				if err := a.RecordJobResult(t.Context(), lease.ID, "succeeded", 202); err != nil {
+					t.Fatalf("RecordJobResult: %v", err)
+				}
+			}
+
 			if tc.retire {
 				if err := a.RetirePoolRunner(t.Context(), lease.ID); err != nil {
 					t.Fatalf("RetirePoolRunner: %v", err)
 				}
 			}
 
+			if tc.deregister {
+				if err := a.MarkDeregistered(t.Context(), lease.ID); err != nil {
+					t.Fatalf("MarkDeregistered: %v", err)
+				}
+			}
+
+			if tc.done {
+				if err := a.Release(t.Context(), lease.ID, lease.Epoch, PhaseDone); err != nil {
+					t.Fatalf("Release: %v", err)
+				}
+			}
+
 			got, err := a.ServingRunnersAt(t.Context(), "linux", tc.read)
-			if err != nil || got.Serving != tc.serving || got.Borrowed != tc.borrowed || got.Elsewhere != tc.elsewere {
+			if err != nil || got.Serving != tc.serving || got.Borrowed != tc.borrowed || got.Elsewhere != tc.elsewhere {
 				t.Fatalf("ServingRunnersAt = %+v, %v; want %d serving, %d borrowed, %d elsewhere", got, err,
-					tc.serving, tc.borrowed, tc.elsewere)
+					tc.serving, tc.borrowed, tc.elsewhere)
 			}
 		})
 	}

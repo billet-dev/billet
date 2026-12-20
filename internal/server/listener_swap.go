@@ -9,6 +9,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/state"
 )
 
@@ -131,12 +132,9 @@ func (l *Listener) handOverCompletion(ctx context.Context, job dispatch.Job, mem
 		return nil
 	}
 
-	if err := l.alloc.RetirePoolRunner(ctx, member.LeaseID); err != nil && !errors.Is(err, alloc.ErrLeaseNotFound) {
-		l.log.Error("could not mark another tier's completed runner for retirement; its tier retires it when "+
-			"it settles the completion", "tier", l.tier, "runner", job.RunnerName, "owner_tier", member.Tier,
-			"error", err)
-	}
-
+	// ITS POOL ROW IS ITS TIER'S TO RETIRE, after that tier holds the completion's cleanup entry, as a
+	// completion of its own is: claimed here, before that entry exists, the tier's next reconcile
+	// would retire it again by another way, and forget the row a redelivery of this message resolves.
 	l.recordJobResult(ctx, job, member.LeaseID, true)
 
 	l.log.Info("a runner another tier holds on this tier's scale set completed its job; its tier settles it",
@@ -223,11 +221,12 @@ func (l *Listener) retireElsewhere(ctx context.Context, runners []alloc.PoolRunn
 }
 
 // handedOver records a completion another tier's listener handed to this one, and wakes the cleanup
-// loop to adopt it.
+// loop to adopt it. Under adoptMu alone, never the listener's mutex, which a heartbeat pass holds
+// across the ledger: the listener handing it over waits on nothing of this one's.
 func (l *Listener) handedOver(launchRequest int64) {
-	l.mu.Lock()
+	l.adoptMu.Lock()
 	l.adopt[launchRequest] = true
-	l.mu.Unlock()
+	l.adoptMu.Unlock()
 
 	select {
 	case l.cleanupWake <- struct{}{}:
@@ -236,15 +235,16 @@ func (l *Listener) handedOver(launchRequest int64) {
 }
 
 // adoptHanded takes the completions handed to this listener into its cleanup, from their durable
-// rows, each only once and only while no entry holds its request: what a restart's restore does
-// for every row, done for these as they arrive. A row not read yet stays asked for.
+// rows, as a restart's restore does for every row, done for these as they arrive. A row not read
+// yet stays asked for. The entry names its runner, so its attempt retires the runner's pool row
+// as a completion of this tier's own does, once the entry holds it.
 func (l *Listener) adoptHanded(ctx context.Context) {
-	l.mu.Lock()
+	l.adoptMu.Lock()
 	asked := make([]int64, 0, len(l.adopt))
 	for request := range l.adopt {
 		asked = append(asked, request)
 	}
-	l.mu.Unlock()
+	l.adoptMu.Unlock()
 
 	if len(asked) == 0 || l.completionStore == nil {
 		return
@@ -258,22 +258,38 @@ func (l *Listener) adoptHanded(ctx context.Context) {
 		return
 	}
 
+	l.adoptMu.Lock()
+	for _, request := range asked {
+		delete(l.adopt, request)
+	}
+	l.adoptMu.Unlock()
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	for _, request := range asked {
-		delete(l.adopt, request)
-
 		for i := range completions {
 			c := &completions[i]
-			if c.RequestID != request || c.Retired || c.LeaseID == "" || l.cleanup[request] != nil {
+			if c.RequestID != request || c.Retired || c.LeaseID == "" {
+				continue
+			}
+
+			job := dispatch.Job{RequestID: c.RequestID, RunID: c.RunID, Result: c.Result,
+				CompletionID: c.MessageID, JobID: c.JobID, Owner: c.JobOwner, Repository: c.JobRepository,
+				WorkflowRef: c.JobWorkflowRef, Event: c.JobEvent, RunnerName: provider.InstanceName(c.LeaseID)}
+
+			// AN OBLIGATION ALREADY HELD FOR THE REQUEST, with no result of GitHub's, takes the handed
+			// one's, so its settle retires the handed row as restore's merge has it do.
+			if entry := l.cleanup[request]; entry != nil {
+				if entry.job.Result == "" {
+					entry.job = job
+				}
+
 				continue
 			}
 
 			l.cleanup[request] = &pendingCleanup{
-				job: dispatch.Job{RequestID: c.RequestID, RunID: c.RunID, Result: c.Result,
-					CompletionID: c.MessageID, JobID: c.JobID, Owner: c.JobOwner, Repository: c.JobRepository,
-					WorkflowRef: c.JobWorkflowRef, Event: c.JobEvent},
+				job:     job,
 				lease:   &alloc.Lease{ID: c.LeaseID, Epoch: c.LeaseEpoch, Node: c.LeaseNode},
 				outcome: alloc.Phase(c.Outcome),
 			}

@@ -413,11 +413,14 @@ type Listener struct {
 	// keptBook.
 	kept keptBook
 	// handoffs carries a completion of a runner another tier holds on this tier's set to that
-	// tier (#2376); handed is what this listener handed over, by message, to acknowledge, and
-	// adopt the launch requests handed to it, which its cleanup loop takes up. Under mu.
+	// tier (#2376); handed is what this listener handed over, by message, to acknowledge, under mu;
+	// adopt the launch requests handed to it, which its cleanup loop takes up.
 	handoffs *handoffs
 	handed   map[int64][]handedCompletion
-	adopt    map[int64]bool
+	// adopt is under adoptMu, never mu, so a listener handing a completion over waits on nothing
+	// of this one's.
+	adoptMu sync.Mutex
+	adopt   map[int64]bool
 	// reinstated is when this listener last reinstated each member busy with its
 	// job unknown, for recheckReinstated, under mu.
 	reinstated map[string]time.Time
