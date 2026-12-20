@@ -2963,6 +2963,13 @@ func execute(
 				out.Workspace.RootBytes = 0
 			}
 
+			// A GOLDEN FAMILY'S SIZE ONLY ON THE WIRE THAT CARRIES IT (#516 stage 4).
+			if out.Workspace != nil && negotiated < nodeapi.VersionGoldenStorage {
+				for i := range out.Workspace.Disks {
+					out.Workspace.Disks[i].Bytes = 0
+				}
+			}
+
 			// A CHECKOUT'S SIZE ONLY ON THE WIRE THAT CARRIES IT (#516): a plane below it would refuse
 			// the whole answer, and charges no size.
 			if out.Workspace != nil && negotiated < nodeapi.VersionWorkspaceVolumeBytes {

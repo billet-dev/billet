@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -547,7 +548,7 @@ func TestAnAnswerIsJudgedByItsBoundFirst(t *testing.T) {
 	shutdown := errors.New("the gateway stops")
 	stopWith(shutdown)
 
-	if err := ended(caused, "as the edge answered"); Kind(err) != KindEnded || !errors.Is(err, shutdown) ||
+	if err := ended(caused, caused.Err(), "as the edge answered"); Kind(err) != KindEnded || !errors.Is(err, shutdown) ||
 		strings.Contains(err.Error(), "bound passed") {
 		t.Errorf("a cancellation with a shutdown as its cause: %v (kind %q), want ended keeping it", err, Kind(err))
 	}
@@ -556,7 +557,7 @@ func TestAnAnswerIsJudgedByItsBoundFirst(t *testing.T) {
 	stoppedAsMismatch, stopAsMismatch := context.WithCancelCause(t.Context())
 	stopAsMismatch(fmt.Errorf("shutdown: %w", ErrMismatch))
 
-	if err := ended(stoppedAsMismatch, "as its edge's name resolved"); Kind(err) != KindEnded ||
+	if err := ended(stoppedAsMismatch, stoppedAsMismatch.Err(), "as its edge's name resolved"); Kind(err) != KindEnded ||
 		errors.Is(err, ErrMismatch) {
 		t.Errorf("a cancellation whose cause names a mismatch: %v (kind %q), want ended", err, Kind(err))
 	}
@@ -564,7 +565,7 @@ func TestAnAnswerIsJudgedByItsBoundFirst(t *testing.T) {
 	stoppedAsDeadline, stopAsDeadline := context.WithCancelCause(t.Context())
 	stopAsDeadline(context.DeadlineExceeded)
 
-	if err := ended(stoppedAsDeadline, "as the edge answered"); Kind(err) != KindEnded ||
+	if err := ended(stoppedAsDeadline, stoppedAsDeadline.Err(), "as the edge answered"); Kind(err) != KindEnded ||
 		errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "bound passed") {
 		t.Errorf("a cancellation with a deadline as its cause: %v (kind %q), want ended", err, Kind(err))
 	}
@@ -573,7 +574,7 @@ func TestAnAnswerIsJudgedByItsBoundFirst(t *testing.T) {
 	passedAsCancel, stopPassed := context.WithDeadlineCause(t.Context(), now.Add(-time.Second), context.Canceled)
 	defer stopPassed()
 
-	if err := ended(passedAsCancel, "as the edge answered"); Kind(err) != KindBound ||
+	if err := ended(passedAsCancel, passedAsCancel.Err(), "as the edge answered"); Kind(err) != KindBound ||
 		errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "bound passed") {
 		t.Errorf("a deadline with a cancellation as its cause: %v (kind %q), want the bound", err, Kind(err))
 	}
@@ -634,5 +635,39 @@ func TestAnAnswerIsJudgedAsItsStatusArrives(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("a probe whose answer's body never came outlived its context")
+	}
+}
+
+// A FAILURE AT THE BOUND IS THE BOUND, WHETHER OR NOT ITS CONTEXT HAS BEEN TOLD YET (#2342): a deadline's
+// context is told on a goroutine of its own, so a dial the poller ended at the deadline, or a resolve
+// cut short, is in hand while the context's Err still says nil. Each is the bound, never an edge that
+// could not be reached or a name that did not resolve; and before the deadline each is what it is.
+func TestAFailureAtTheBoundIsTheBoundBeforeItsContextIsTold(t *testing.T) {
+	t.Parallel()
+
+	atBound := passedDeadline{t.Context()}
+	dialEnded := dialFailure{err: &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}}
+
+	if err := unanswered(atBound, dialEnded); Kind(err) != KindBound || !strings.Contains(err.Error(), "bound passed") {
+		t.Errorf("a dial the poller ended at the bound: %v (kind %q), want the bound", err, Kind(err))
+	}
+
+	within, stop := context.WithDeadline(t.Context(), time.Now().Add(time.Hour))
+	defer stop()
+
+	if err := unanswered(within, dialEnded); Kind(err) != KindUnreached {
+		t.Errorf("a dial that failed within the bound: %v (kind %q), want unreached", err, Kind(err))
+	}
+
+	failing := func(context.Context, string, string) ([]netip.Addr, error) {
+		return nil, &net.DNSError{Err: "i/o timeout", Name: "edge.example", IsTimeout: true}
+	}
+
+	if _, err := address(atBound, "edge.example", failing); Kind(err) != KindBound {
+		t.Errorf("a resolve cut short at the bound: %v (kind %q), want the bound", err, Kind(err))
+	}
+
+	if _, err := address(within, "edge.example", failing); Kind(err) != KindUnresolved {
+		t.Errorf("a resolve that failed within the bound: %v (kind %q), want unresolved", err, Kind(err))
 	}
 }

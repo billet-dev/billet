@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/lease"
 	storecontract "github.com/billet-dev/billet/internal/store"
 )
@@ -33,12 +34,12 @@ type CacheStoreReporter interface {
 }
 
 // GuardStore puts the service's store behind a breaker, before the listener starts.
-// deadline is how long a job waits for it to hand over a volume. A service left
+// wait is how long a job waits for it to hand over a volume. A service left
 // unguarded asks its store as it always did.
-func (s *CacheService) GuardStore(store string, deadline time.Duration) {
+func (s *CacheService) GuardStore(store string, wait time.Duration) {
 	s.storeChanged = make(chan struct{}, 1)
-	s.storeDeadline = deadline
-	s.breaker = newStoreBreaker(store, deadline, s.log, s.signalStoreChange)
+	s.storeDeadline = wait
+	s.breaker = newStoreBreaker(store, wait, s.log, s.signalStoreChange)
 }
 
 func (s *CacheService) signalStoreChange() {
@@ -145,7 +146,9 @@ func (s *CacheService) asked(
 
 	done := s.breaker.watch(storeCall{op: op, who: session.instance}, s.storeDeadline)
 	err := question(askCtx)
-	if ctx.Err() != nil {
+	// THE REQUEST'S END BY ITS DEADLINE'S TIME TOO (#2342): a failure at the request's bound is in
+	// hand before its context's timer says it ended.
+	if deadline.Passed(ctx, time.Now()) != nil {
 		done(context.Canceled)
 
 		return err
@@ -311,8 +314,13 @@ func (s *CacheService) handOver(
 // NOT THROUGH outcome, WHICH READS A CONFLICT ANYWHERE IN THE CHAIN AS AN ANSWER: a retried
 // publication joins its first call's conflict to its second's timeout, and the timeout is
 // the last thing the store did.
-func (s *CacheService) countedPublication(session, op string, err error) {
-	if s.breaker != nil && errors.Is(err, context.DeadlineExceeded) {
+//
+// A TIMEOUT IN EITHER FORM GO GIVES ONE (#2342): a context's, or the poller's on the store's
+// socket, which matches no context error; never a lock another writer holds, whose errno
+// also answers Timeout(). AND NEVER THE REQUEST'S OWN: a publication runs on its guest's
+// request, which names its own deadline, as asked's rule says, judged by its deadline's time.
+func (s *CacheService) countedPublication(ctx context.Context, session, op string, err error) {
+	if s.breaker != nil && deadline.Timeout(err) && deadline.Passed(ctx, time.Now()) == nil {
 		s.breaker.failed(storeCall{op: op, who: session}, lease.CacheStoreTimeout)
 	}
 }
@@ -320,11 +328,11 @@ func (s *CacheService) countedPublication(session, op string, err error) {
 // countedPublish counts the step that moves a key's pointer, whose success, having
 // needed the index lock, settles a probation as a volume handed over does: on a node
 // with no job to ask for a volume, a publication is all that could.
-func (s *CacheService) countedPublish(session string, err error) {
+func (s *CacheService) countedPublish(ctx context.Context, session string, err error) {
 	if err == nil {
 		s.breaker.outcome(storeCall{op: "a cache publication", who: session, decides: true}, nil)
 
 		return
 	}
-	s.countedPublication(session, "a cache publication", err)
+	s.countedPublication(ctx, session, "a cache publication", err)
 }

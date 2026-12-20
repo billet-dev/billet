@@ -59,7 +59,8 @@ const (
 	// CommandGoldenDisks lists the golden families a host's store holds.
 	CommandGoldenDisks CommandKind = "golden_disks"
 	// CommandGoldenReclaim removes golden families from a host's store, on the
-	// ledger's proof that nothing names them.
+	// ledger's proof that nothing names them; from VersionGoldenStorage only from the
+	// store its Store names, where it names one.
 	CommandGoldenReclaim CommandKind = "golden_reclaim"
 	// CommandNodeFingerprint asks a host its compatibility fingerprint for an image.
 	CommandNodeFingerprint CommandKind = "node_fingerprint"
@@ -1346,6 +1347,9 @@ type GoldenDisk struct {
 	Snapshot   string `json:"snapshot,omitempty"`
 	Scope      string `json:"scope,omitempty"`
 	Shared     bool   `json:"shared,omitempty"`
+	// Bytes is the size of its disk's generation as the store provisioned it, 0 for none read
+	// (VersionGoldenStorage, #516 stage 4).
+	Bytes int64 `json:"bytes,omitempty"`
 }
 
 // WorkspaceResult is what a workspace or golden command answers beyond OK.

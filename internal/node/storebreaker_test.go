@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"net"
+	"os"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -159,12 +163,21 @@ func TestWhatTheStoreAnsweredIsNotAFailure(t *testing.T) {
 	})
 }
 
+// A DEADLINE IN EITHER FORM GO GIVES ONE IS A TIMEOUT (#2342): a context's, or the poller's on
+// the store's socket, which matches no context error. A lock another holder has is an error,
+// though its errno answers Timeout().
 func TestADeadlineCountsAsATimeoutAndAnythingElseAsAnError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		for want, err := range map[lease.CacheStoreReason]error{
-			lease.CacheStoreTimeout: fmt.Errorf("wrapped: %w", context.DeadlineExceeded),
-			lease.CacheStoreError:   errStoreGone,
+		for _, tc := range []struct {
+			want lease.CacheStoreReason
+			err  error
+		}{
+			{lease.CacheStoreTimeout, fmt.Errorf("wrapped: %w", context.DeadlineExceeded)},
+			{lease.CacheStoreTimeout, &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}},
+			{lease.CacheStoreError, errStoreGone},
+			{lease.CacheStoreError, &fs.PathError{Op: "flock", Path: "/x", Err: syscall.EWOULDBLOCK}},
 		} {
+			want, err := tc.want, tc.err
 			b, _ := testBreaker()
 			for i := range breakerFailures {
 				b.outcome(aClone(fmt.Sprintf("job-%d", i)), err)

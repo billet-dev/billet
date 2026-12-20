@@ -13,6 +13,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/billet-dev/billet/internal/deadline"
 )
 
 // A NODE'S PROOF THAT IT REACHES ITS EFS HOMES (#1184): for every mount target, a
@@ -96,23 +98,11 @@ func (t *Tunnel) Probe(ctx context.Context) ([]ProbeResult, error) {
 	return out, nil
 }
 
-// ended is ctx's end: its error, or, once its deadline has passed, DeadlineExceeded (#2310). A
-// deadline's context is told it ended on a goroutine of its own, while Go 1.26's dialer fails
-// with an i/o timeout without waiting for it: net.partialDeadline answers errTimeout to a dial
-// begun past the deadline, and netFD.connect puts the deadline on the socket, which the poller
-// can trip first (read in its source, 2026-12-19, after the failure in #2310). So a context
-// whose deadline has passed may not yet say so; the time says it either way. A deadline from a
-// wall time is compared by the wall clock, which a step can move; every caller's is a timeout.
+// ended is ctx's end as of now, by its deadline's time as well as by the context (#2310): see
+// deadline.Passed. A deadline from a wall time is compared by the wall clock, which a step can
+// move; every caller's is a timeout.
 func ended(ctx context.Context, now time.Time) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	if deadline, ok := ctx.Deadline(); ok && !now.Before(deadline) {
-		return context.DeadlineExceeded
-	}
-
-	return nil
+	return deadline.Passed(ctx, now)
 }
 
 // probeOne is one target's outcome: "" for a NULL call answered with success.

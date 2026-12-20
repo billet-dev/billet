@@ -402,6 +402,11 @@ type ReadOps interface {
 	SumWorkspaceCharges(ctx context.Context, arg ledgerdb.SumWorkspaceChargesParams) (ledgerdb.SumWorkspaceChargesRow, error)
 	ListWorkspacesOfUnknownCharge(ctx context.Context, arg ledgerdb.ListWorkspacesOfUnknownChargeParams) ([]ledgerdb.ListWorkspacesOfUnknownChargeRow, error)
 	ListUnsizedWorkspaceNodes(ctx context.Context) ([]string, error)
+	SumGoldenCharges(ctx context.Context) (ledgerdb.SumGoldenChargesRow, error)
+	ListGoldensOfUnknownCharge(ctx context.Context, maxRows int64) ([]ledgerdb.ListGoldensOfUnknownChargeRow, error)
+	ListUnenforcedGoldenStores(ctx context.Context) ([]ledgerdb.ListUnenforcedGoldenStoresRow, error)
+	ReadNodeGoldenStore(ctx context.Context, name string) (ledgerdb.ReadNodeGoldenStoreRow, error)
+	ListUnreadGoldensOfStore(ctx context.Context, storeID string) ([]string, error)
 	ReadWorkspace(ctx context.Context, id string) (ledgerdb.Workspace, error)
 	ReadWorkspaceCompute(ctx context.Context, id string) (ledgerdb.WorkspaceCompute, error)
 	ReadWorkspaceGeneration(ctx context.Context, id string) (ledgerdb.WorkspaceGeneration, error)
@@ -913,6 +918,9 @@ type WriteOps interface {
 	SetWorkspaceClone(ctx context.Context, arg ledgerdb.SetWorkspaceCloneParams) (int64, error)
 	RecordWorkspaceVolumeBytes(ctx context.Context, arg ledgerdb.RecordWorkspaceVolumeBytesParams) (int64, error)
 	RecordGoldenDiskBytes(ctx context.Context, arg ledgerdb.RecordGoldenDiskBytesParams) (int64, error)
+	RecordGoldenDiskBytesByBuilder(ctx context.Context, arg ledgerdb.RecordGoldenDiskBytesByBuilderParams) (int64, error)
+	RecordGoldenStoreListing(ctx context.Context, arg ledgerdb.RecordGoldenStoreListingParams) error
+	MarkGoldenListingUnread(ctx context.Context, arg ledgerdb.MarkGoldenListingUnreadParams) (int64, error)
 	RecheckWorkspaceReservation(ctx context.Context, arg ledgerdb.RecheckWorkspaceReservationParams) error
 	SetWorkspaceCheckoutBranch(ctx context.Context, arg ledgerdb.SetWorkspaceCheckoutBranchParams) (int64, error)
 	SetWorkspaceHomeUnsettled(ctx context.Context, arg ledgerdb.SetWorkspaceHomeUnsettledParams) (int64, error)

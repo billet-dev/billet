@@ -2463,7 +2463,7 @@ func (s *CacheService) publishAcquired(
 	persist := func() error { return s.persistSession(session) }
 	held := holdCandidate(session, attachment.Volume.Key)
 	candidate, err := s.snapshotNamed(ctx, session, attachment.Volume, &held.Name, &held.Unsettled)
-	s.countedPublication(session.instance, "a cache snapshot", err)
+	s.countedPublication(ctx, session.instance, "a cache snapshot", err)
 	if writesLost(err) {
 		err = s.noteWritesLost(session, &attachment.WritesLost, attachment.Volume.Handle, err)
 	}
@@ -2489,7 +2489,7 @@ func (s *CacheService) publishAcquired(
 	})
 	settle(&held.Unsettled, was, err)
 	if !errors.Is(err, errPublicationRefused) {
-		s.countedPublish(session.instance, err)
+		s.countedPublish(ctx, session.instance, err)
 	}
 	// A REFUSAL'S OR A SUPERSEDED CAS COMMIT'S CANDIDATE, which nothing wrote, stays held
 	// for the session's cleanup to give back after every writer is released, never on this
@@ -2569,7 +2569,7 @@ func (s *CacheService) acquireWriter(
 	contended := false
 	for attempt := 0; ; attempt++ {
 		lease, fence, err := s.store.AcquireWriter(ctx, key, holder, cacheWriterTTL)
-		s.countedPublication(holder, "a cache writer", err)
+		s.countedPublication(ctx, holder, "a cache writer", err)
 		if err == nil && attempt > 0 {
 			s.log.Info("acquired the cache writer after waiting",
 				"instance", holder, "key", key,

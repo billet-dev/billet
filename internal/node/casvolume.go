@@ -1137,7 +1137,7 @@ func (s *CacheService) mergeCASVolume(
 	key := hv.Volume.Key
 	lease, fence, err := s.store.AcquireWriter(ctx, key, session.instance+"/"+string(hv.Kind),
 		cacheWriterTTL)
-	s.countedPublication(session.instance, "a cache writer", err)
+	s.countedPublication(ctx, session.instance, "a cache writer", err)
 	if held, ok := errors.AsType[*storecontract.WriterHeldError](err); ok {
 		return "", false, fmt.Errorf("acquire writer: %w: %w", errWriterHeld, held)
 	}
@@ -1159,7 +1159,7 @@ func (s *CacheService) mergeCASVolume(
 		}
 		err = s.store.PublishCAS(ctx, key, current, candidate, lease, fence)
 		settle(&hv.Journal.Unsettled, was, err)
-		s.countedPublish(session.instance, err)
+		s.countedPublish(ctx, session.instance, err)
 		if err != nil {
 			return release(fmt.Errorf("publish: %w", err))
 		}
@@ -1170,13 +1170,13 @@ func (s *CacheService) mergeCASVolume(
 	// snapshot is one step of the publication, counted as every other is.
 	snapshot := func(volume storecontract.Volume) (storecontract.Candidate, error) {
 		candidate, err := s.snapshotNamed(ctx, session, volume, &hv.Journal.CandidateName, &hv.Journal.Unsettled)
-		s.countedPublication(session.instance, "a cache snapshot", err)
+		s.countedPublication(ctx, session.instance, "a cache snapshot", err)
 
 		return candidate, err
 	}
 
 	current, currentErr := s.store.Current(ctx, key)
-	s.countedPublication(session.instance, "a cache lookup", currentErr)
+	s.countedPublication(ctx, session.instance, "a cache lookup", currentErr)
 	if currentErr != nil && !errors.Is(currentErr, storecontract.ErrMiss) {
 		return "", false, release(currentErr)
 	}

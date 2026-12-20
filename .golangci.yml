@@ -1720,11 +1720,24 @@ linters:
             - github.com/billet-dev/billet/internal/peercred
 
         # A BROWSER SESSION'S EGRESS PROBE (#1565, ADR-061): the one request that presents it at its
-        # edge, which a node and the gateway both make; the standard library alone.
+        # edge, which a node and the gateway both make; the standard library, and deadline's one
+        # answer to whether its bound ended it (#2342).
         egressprobe:
           list-mode: strict
           files:
             - "${config-path}/internal/egressprobe/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/billet-dev/billet/internal/deadline$
+
+        # WHETHER AN OPERATION'S BOUND ENDED IT (#2342): the one answer, by the context and by its
+        # deadline's time, and the one test of whether Go said an error is a deadline's; the
+        # standard library alone, so every leaf may judge a bound by it.
+        deadline:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/deadline/**"
             - "!$test"
           allow:
             - $gostd

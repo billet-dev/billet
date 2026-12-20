@@ -28,16 +28,19 @@ func printWorkspaceStorage(ctx context.Context, env cli.Env, a *alloc.Allocator,
 	fmt.Fprintln(env.Stdout, storageStatusLine(cfg.Server.Workspaces, charges))
 }
 
-// storageStatusLine renders what open workspaces' disks are charged against w's storage limits.
+// storageStatusLine renders what open workspaces' disks and goldens' are charged against w's storage
+// limits; goldens count against max_storage alone (#516 stage 4).
 func storageStatusLine(w *config.WorkspacesConfig, charges alloc.StorageCharges) string {
-	line := "storage   open workspaces' disks charged " + config.ByteSize(charges.Charged).Approx()
+	line := "storage   open workspaces' disks charged " + config.ByteSize(charges.Charged).Approx() +
+		", goldens' " + config.ByteSize(charges.GoldensCharged).Approx()
 
 	switch {
 	case !w.LimitsStorage():
 		line += "; not limited (server.workspaces sets no max_storage or max_storage_per_owner)"
 	default:
 		if w.MaxStorage > 0 {
-			line += " of max_storage " + w.MaxStorage.Approx()
+			line += ", together " + config.ByteSize(charges.Total()).Approx() +
+				" of max_storage " + w.MaxStorage.Approx()
 		}
 
 		if w.MaxStoragePerOwner > 0 {
@@ -45,8 +48,13 @@ func storageStatusLine(w *config.WorkspacesConfig, charges alloc.StorageCharges)
 		}
 	}
 
-	if charges.Unknown > 0 {
-		line += fmt.Sprintf("; %d charged a size this ledger cannot tell (billet check names them)", charges.Unknown)
+	if unknown := charges.Unknown + charges.GoldensUnknown; unknown > 0 {
+		line += fmt.Sprintf("; %d charged a size this ledger cannot tell (billet check names them)", unknown)
+	}
+
+	// A STORE NOT YET HELD TO THE LIMIT, per store, and why (#516 stage 4).
+	for _, s := range charges.UnenforcedStores {
+		line += "; goldens not yet held to max_storage in " + s.String()
 	}
 
 	return line
