@@ -250,7 +250,8 @@ func callsIn(fn *ast.FuncDecl, names []string) map[string][]orderedCall {
 
 // headCalls is where each statement directly in block calls name as the statement
 // itself runs: in an if's or a switch's initialiser and condition, or anywhere in a
-// statement with no body of its own; never in a branch, an else, a case or a closure.
+// statement with no body of its own; never in a branch, an else, a case, a closure or
+// the right of a && or ||.
 func headCalls(block *ast.BlockStmt, name string) []token.Pos {
 	var heads []ast.Node
 
@@ -272,28 +273,39 @@ func headCalls(block *ast.BlockStmt, name string) []token.Pos {
 			continue
 		}
 
-		ast.Inspect(head, func(n ast.Node) bool {
-			if _, closure := n.(*ast.FuncLit); closure {
-				return false
-			}
+		var visit func(n ast.Node) bool
 
-			if call, ok := n.(*ast.CallExpr); ok && qualifiedCallee(call) == name {
-				found = append(found, call.Pos())
+		visit = func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.BinaryExpr:
+				// THE RIGHT OF && OR || RUNS ONLY ON THE LEFT'S ANSWER.
+				if x.Op == token.LAND || x.Op == token.LOR {
+					ast.Inspect(x.X, visit)
+					return false
+				}
+			case *ast.CallExpr:
+				if qualifiedCallee(x) == name {
+					found = append(found, x.Pos())
+				}
 			}
 
 			return true
-		})
+		}
+
+		ast.Inspect(head, visit)
 	}
 
 	return found
 }
 
 // noTLSBranch is the body of the statement directly in fn's body that branches on a wire
-// that serves no TLS, nil if there is none.
-func noTLSBranch(fn *ast.FuncDecl) *ast.BlockStmt {
-	for _, stmt := range fn.Body.List {
+// that serves no TLS, and that statement's index there; nil if there is none.
+func noTLSBranch(fn *ast.FuncDecl) (*ast.BlockStmt, int) {
+	for i, stmt := range fn.Body.List {
 		st, ok := stmt.(*ast.IfStmt)
-		if !ok || st.Init != nil || st.Else != nil {
+		if !ok || st.Init != nil {
 			continue
 		}
 
@@ -304,12 +316,32 @@ func noTLSBranch(fn *ast.FuncDecl) *ast.BlockStmt {
 
 		if call, ok := not.X.(*ast.CallExpr); ok {
 			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "WireServesTLS" {
-				return st.Body
+				return st.Body, i
 			}
 		}
 	}
 
-	return nil
+	return nil, -1
+}
+
+// refusesOnErr says whether stmt is `if err != nil { return … }` with nothing else in
+// its branch and no else.
+func refusesOnErr(stmt ast.Stmt) bool {
+	st, ok := stmt.(*ast.IfStmt)
+	if !ok || st.Init != nil || st.Else != nil || len(st.Body.List) != 1 {
+		return false
+	}
+
+	cond, ok := st.Cond.(*ast.BinaryExpr)
+	if !ok || cond.Op != token.NEQ {
+		return false
+	}
+
+	x, okX := cond.X.(*ast.Ident)
+	y, okY := cond.Y.(*ast.Ident)
+	_, returns := st.Body.List[0].(*ast.ReturnStmt)
+
+	return okX && okY && x.Name == "err" && y.Name == "nil" && returns
 }
 
 // TestTheBackupMintsAfterItsLedgerAndHandsTheAuthorityBack holds the order the tests
@@ -324,9 +356,26 @@ func TestTheBackupMintsAfterItsLedgerAndHandsTheAuthorityBack(t *testing.T) {
 	backup := findFunc(t, "runLocalBackup")
 	mint := findFunc(t, "mintLoopbackAuthority")
 
-	branch := noTLSBranch(backup)
+	branch, at := noTLSBranch(backup)
 	if branch == nil {
 		t.Fatal("runLocalBackup has no `if !….WireServesTLS() { … }` directly in its body")
+	}
+
+	// THE MINT ONLY ONCE THE LEDGER'S SOURCE IS PROVED: the statement after the one that
+	// resolves it refuses on its error, and the wire's branch comes after that refusal.
+	resolved := -1
+
+	for i, stmt := range backup.Body.List {
+		if len(headCalls(&ast.BlockStmt{List: []ast.Stmt{stmt}}, "ledgerSource")) > 0 {
+			resolved = i
+		}
+	}
+
+	switch {
+	case resolved < 0 || resolved+1 >= len(backup.Body.List) || !refusesOnErr(backup.Body.List[resolved+1]):
+		t.Error("runLocalBackup does not refuse on ledgerSource's error in the statement right after it")
+	case at <= resolved+1:
+		t.Error("runLocalBackup's branch on a wire that serves no TLS comes before ledgerSource's error is refused")
 	}
 
 	for _, tc := range []struct {
