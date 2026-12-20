@@ -17,6 +17,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 
 - **A test must fail when the code is wrong, and the way to know is to break the code once.**
 - **A mutation harness must prove it changed the file, and a mutant must change behaviour.**
+- **A mutant counts as killed only once it is proved to build.**
 - **Assert the diagnostic, not the shape.**
 - **A discarded error is a vacuous assertion waiting to happen.**
 - **Prove the mechanism is used, not only that it works.**
