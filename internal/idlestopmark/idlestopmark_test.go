@@ -88,6 +88,18 @@ func TestOnlyWhatIsProvedAbsentIsNoRecord(t *testing.T) {
 			t.Helper()
 			write(t, dir, strings.Replace(wholeRecord, `"schema":1`, `"schema":2`, 1))
 		},
+		"a schema spelled as a string": func(t *testing.T, dir string) {
+			t.Helper()
+			write(t, dir, strings.Replace(wholeRecord, `"schema":1`, `"schema":"1"`, 1))
+		},
+		"a vertical tab after the record": func(t *testing.T, dir string) {
+			t.Helper()
+			write(t, dir, wholeRecord+"\v")
+		},
+		"a non-breaking space after the record": func(t *testing.T, dir string) {
+			t.Helper()
+			write(t, dir, wholeRecord+"\u00a0")
+		},
 		"a schema spelled as a fraction": func(t *testing.T, dir string) {
 			t.Helper()
 			write(t, dir, strings.Replace(wholeRecord, `"schema":1`, `"schema":1.0`, 1))
@@ -180,3 +192,35 @@ const (
 	testInstance = "i-0123456789abcdef0"
 	wholeRecord  = `{"schema":1,"boot_id":"8b1e2c4a-3f5d-4e6b-9a7c-0d1e2f3a4b5c","began_at":"2026-12-20T03:00:00Z","instance":"i-0123456789abcdef0"}`
 )
+
+// A REMOVAL GOES THROUGH THE DIRECTORY AS READ OPENS IT: a link at the directory is never followed
+// to remove what is behind it, and a removal of a record already gone still flushes, so it finishes
+// one whose flush an earlier removal could not.
+func TestARemovalFollowsNoLinkAndFlushesEvenWhenGone(t *testing.T) {
+	t.Parallel()
+
+	behind := t.TempDir()
+	write(t, behind, wholeRecord)
+
+	link := filepath.Join(t.TempDir(), "server")
+	if err := os.Symlink(behind, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Remove(link); err == nil {
+		t.Error("a removal through a linked directory was taken")
+	}
+
+	if _, found, err := Read(behind); err != nil || !found {
+		t.Errorf("a removal through a linked directory removed what is behind it (%v, %v)", found, err)
+	}
+
+	dir := t.TempDir()
+	if err := Remove(dir); err != nil {
+		t.Errorf("a removal of a record already gone: %v", err)
+	}
+
+	if err := Remove(filepath.Join(t.TempDir(), "gone")); err != nil {
+		t.Errorf("a removal from no directory: %v", err)
+	}
+}

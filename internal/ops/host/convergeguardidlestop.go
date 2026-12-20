@@ -47,9 +47,9 @@ func idleStopRefusal() (string, bool) {
 }
 
 // idleStopNext is what an operator does about an idle stop that keeps a converge out.
-const idleStopNext = "wait for the server to settle it (its log, loop=\"idle stop\", says when the stop " +
-	"ends), or, with the server stopped and no stop asked of EC2, remove " + idlestopmark.Dir + "/" +
-	idlestopmark.FileName
+const idleStopNext = "wait for the server to settle it (its log, loop=\"idle stop\", says when the host's record " +
+	"is removed), or, with the server stopped and no stop of EC2's still to land (none was asked, or the host has " +
+	"stopped and started since), remove " + idlestopmark.Dir + "/" + idlestopmark.FileName
 
 // withdrawGuard removes the guard this invocation has just published, through the root's
 // descriptor, when it may not begin after all.

@@ -177,6 +177,17 @@ func TestAHoldersRetryIsAskedUnderAnIdleStop(t *testing.T) {
 
 			return guardRun(t, "hold", "--holder", "ci-1")
 		},
+		"prepare --no-change": func(t *testing.T) error {
+			t.Helper()
+
+			o := runPrepare(t, "--holder", "ci-1", "--no-change")
+			if o.str("outcome") != prepareRefused || o.str("reason") != reasonIdleStop {
+				t.Errorf("a prepare --no-change taking up a guard under an idle stop answered %q, %q", o.str("outcome"),
+					o.str("reason"))
+			}
+
+			return o.err
+		},
 		"prepare": func(t *testing.T) error {
 			t.Helper()
 

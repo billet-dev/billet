@@ -4,7 +4,7 @@
 // runs as root and reads no ledger, refuses to begin while it is there. The record outlives the
 // controller's restart, as the stop does.
 //
-// A leaf: the standard library, durablefile and regularfile.
+// A leaf: the standard library, x/sys/unix, durablefile and regularfile.
 package idlestopmark
 
 import (
@@ -20,6 +20,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/regularfile"
@@ -104,22 +106,27 @@ func Write(dir string, m Mark) error {
 	return nil
 }
 
-// Remove removes the record in dir, if there is one, durably: the stop removes it only once its
-// ledger no longer records the stop.
+// Remove removes the record in dir, if there is one, durably, through the directory opened as Read
+// opens it, so a link at dir is never followed to remove an entry elsewhere: the stop removes it only
+// once its ledger no longer records the stop. The directory is flushed even when the record is
+// already gone, so a removal whose flush failed is finished by the next. No directory is nothing to
+// remove.
 func Remove(dir string) error {
-	switch err := os.Remove(filepath.Join(dir, FileName)); {
+	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+
+	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil
 	case err != nil:
+		return fmt.Errorf("idlestopmark: %s is not a directory this removes from", dir)
+	}
+
+	d := os.NewFile(uintptr(fd), dir)
+	defer func() { _ = d.Close() }()
+
+	if err := unix.Unlinkat(fd, FileName, 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("idlestopmark: remove the idle stop's record in %s: %w", dir, err)
 	}
-
-	d, err := os.Open(dir)
-	if err != nil {
-		return fmt.Errorf("idlestopmark: open %s to flush the removal: %w", dir, err)
-	}
-
-	defer func() { _ = d.Close() }()
 
 	if err := d.Sync(); err != nil {
 		return fmt.Errorf("idlestopmark: flush the removal in %s: %w", dir, err)
@@ -203,8 +210,9 @@ func decode(body []byte) (Mark, error) {
 
 		switch key {
 		case "schema":
-			var n json.Number
-			if err := dec.Decode(&n); err != nil || n.String() != "1" {
+			// A NUMBER SPELLED 1, never a string a decoder would read as one.
+			tok, err := dec.Token()
+			if n, ok := tok.(json.Number); err != nil || !ok || n.String() != "1" {
 				return Mark{}, errors.New("idlestopmark: the record is of another schema")
 			}
 
@@ -230,10 +238,12 @@ func decode(body []byte) (Mark, error) {
 		return Mark{}, errors.New("idlestopmark: the record is not whole")
 	}
 
-	// NOTHING AFTER IT BUT SPACE, judged by the bytes left, since a decoder's token stream does not
-	// say whether a stray delimiter follows.
-	if len(bytes.TrimSpace(body[dec.InputOffset():])) != 0 {
-		return Mark{}, errors.New("idlestopmark: the record holds more than a record")
+	// NOTHING AFTER IT BUT JSON'S OWN WHITESPACE, judged by the bytes left, since a decoder's token
+	// stream does not say whether a stray delimiter follows.
+	for _, b := range body[dec.InputOffset():] {
+		if b != ' ' && b != '\t' && b != '\n' && b != '\r' {
+			return Mark{}, errors.New("idlestopmark: the record holds more than a record")
+		}
 	}
 
 	if err := m.check(); err != nil {

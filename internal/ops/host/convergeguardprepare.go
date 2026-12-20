@@ -468,6 +468,20 @@ func prepareUnderLock(ctx context.Context, root *txLock, holder string, m prepar
 		return nil, couldNotTell(err.Error())
 	}
 
+	// A RUN THAT DOES NOT NAME THE GUARD IT HELD is taking one up, in whatever mode, perhaps one an
+	// acquisition interrupted after its publication left unchecked, and is asked too, the flushes it
+	// owed done first (#2329); the guard is kept. A run naming its guard (--expect-id) was admitted
+	// when it took it.
+	if m.expectID == "" {
+		if why, unknown := idleStopRefusal(); why != "" {
+			if unknown {
+				return nil, couldNotTell(why + "; the guard is kept")
+			}
+
+			return nil, refuse(reasonIdleStop, string(claimGuard), why+"; the guard is kept", idleStopNext)
+		}
+	}
+
 	// ADOPTION of a record from before this change.
 	adopted := false
 
@@ -501,19 +515,6 @@ func prepareUnderLock(ctx context.Context, root *txLock, holder string, m prepar
 
 	switch {
 	case m.validate:
-		// A RUN THAT DOES NOT NAME THE GUARD IT HELD is taking one up, perhaps one an acquisition
-		// interrupted after its publication left unchecked, and is asked too (#2329); the guard is
-		// kept. A run naming its guard (--expect-id) was admitted when it took it.
-		if m.expectID == "" {
-			if why, unknown := idleStopRefusal(); why != "" {
-				if unknown {
-					return nil, couldNotTell(why + "; the guard is kept")
-				}
-
-				return nil, refuse(reasonIdleStop, string(claimGuard), why+"; the guard is kept", idleStopNext)
-			}
-		}
-
 		base.Outcome = prepareValidated
 
 		return base, nil

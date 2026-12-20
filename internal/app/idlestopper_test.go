@@ -72,6 +72,11 @@ type stopRig struct {
 	mark      idlestopmark.Mark
 	markErr   error
 	removeErr error
+	// unlinkedErr is a removal that took the record away and could not flush it; readErr says
+	// something at the record's name is no record; removes counts the removals asked.
+	unlinkedErr error
+	readErr     error
+	removes     int
 	// backupOutlives is a backup that answers success only once its bound has passed.
 	backupOutlives bool
 	// backupDropsWake is a wake deleted by someone else while the backup ran, and
@@ -906,6 +911,44 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 		if done := stuck.s.once(t.Context()); !done || stuck.marked {
 			t.Errorf("the next pass did not remove the record (%t) or end the settling (%t)", stuck.marked, done)
 		}
+
+		// A REMOVAL THAT TOOK THE RECORD AND COULD NOT FLUSH IT is owed: the next pass flushes it,
+		// though the record reads as gone.
+		owed := newStopRig(t)
+		owed.s.judge, owed.s.mayStop = nil, false
+		owed.marked, owed.unlinkedErr = true, errors.New("input/output error")
+
+		if done := owed.s.once(t.Context()); done || owed.removes != 1 {
+			t.Fatalf("a removal whose flush failed ended the settling (%t) after %d removals", done, owed.removes)
+		}
+
+		if done := owed.s.once(t.Context()); !done || owed.removes != 2 {
+			t.Errorf("the owed flush was not asked again (%d removals) or the settling not ended (%t)", owed.removes, done)
+		}
+
+		// SOMETHING AT THE RECORD'S NAME THAT IS NO RECORD is not billet's to remove.
+		foreign := newStopRig(t)
+		foreign.s.judge, foreign.s.mayStop = nil, false
+		foreign.readErr = idlestopmark.ErrUnreadable
+		foreign.s.once(t.Context())
+
+		if foreign.removes != 0 || !strings.Contains(foreign.log.String(), "is kept") {
+			t.Errorf("something that is no record was removed (%d) or not said:\n%s", foreign.removes, foreign.log.String())
+		}
+	})
+
+	// A CONTROLLER OF ANOTHER IDENTITY DIRECTORY KEEPS NO RECORD: it takes no stop, and nothing at the
+	// record's name there is billet's.
+	t.Run("a record only in the packaged identity directory", func(t *testing.T) {
+		t.Parallel()
+
+		if _, ok := marksFor("/srv/billet/server").(noMarks); !ok {
+			t.Error("a controller of another identity directory keeps a record")
+		}
+
+		if d, ok := marksFor(idlestopmark.Dir).(dirMarks); !ok || d.dir != idlestopmark.Dir {
+			t.Errorf("the packaged identity directory keeps its record at %+v", marksFor(idlestopmark.Dir))
+		}
 	})
 }
 
@@ -925,10 +968,14 @@ func TestAnEarlierStopIsSettledByWhatItDid(t *testing.T) {
 		// instance is the instance the record names, "" for this host's.
 		instance string
 	}{
-		"asked, then booted again":   {alloc.IdleStopStopAsked, "boot-2", time.Minute, "end, unmark", false, ""},
-		"written, then booted again": {alloc.IdleStopWakeWritten, "boot-2", time.Minute, "end, unmark", false, ""},
-		"cordoned on this boot":      {alloc.IdleStopCordoned, "boot-1", time.Minute, "get, delete, end, unmark", false, ""},
-		"wake written on this boot":  {alloc.IdleStopWakeWritten, "boot-1", time.Minute, "", true, ""},
+		// A BOOT CHANGE PROVES NOTHING OF A STOP EC2 WAS ASKED FOR, which may land yet: held for
+		// its landing time, its cordon and its host record with it (#2329), then ended.
+		"asked, then booted again":            {alloc.IdleStopStopAsked, "boot-2", time.Minute, "", true, ""},
+		"written, then booted again":          {alloc.IdleStopWakeWritten, "boot-2", time.Minute, "", true, ""},
+		"asked, then booted again long ago":   {alloc.IdleStopStopAsked, "boot-2", idleLandWithin, "end, unmark", false, ""},
+		"written, then booted again long ago": {alloc.IdleStopWakeWritten, "boot-2", idleLandWithin, "end, unmark", false, ""},
+		"cordoned on this boot":               {alloc.IdleStopCordoned, "boot-1", time.Minute, "get, delete, end, unmark", false, ""},
+		"wake written on this boot":           {alloc.IdleStopWakeWritten, "boot-1", time.Minute, "", true, ""},
 		"wake written on this boot, long ago": {alloc.IdleStopWakeWritten, "boot-1", idleLandWithin, "end, unmark", false,
 			""},
 		"asked, may land yet": {alloc.IdleStopStopAsked, "boot-1", time.Minute, "", true, ""},
@@ -937,8 +984,8 @@ func TestAnEarlierStopIsSettledByWhatItDid(t *testing.T) {
 		// archive was taken there, so it says nothing of whether EC2 was asked: its wake is kept
 		// whatever instance it names. Only a stop recorded before its wake was keeps none.
 		"cordoned, then booted again": {alloc.IdleStopCordoned, "boot-2", time.Minute, "get, delete, end, unmark", false, ""},
-		"written, restored on another instance": {alloc.IdleStopWakeWritten, "boot-2", time.Minute, "end, unmark", false,
-			"i-0fedcba9876543210"},
+		"written, restored on another instance": {alloc.IdleStopWakeWritten, "boot-2", idleLandWithin, "end, unmark",
+			false, "i-0fedcba9876543210"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1327,6 +1374,15 @@ func (m *rigMarks) Write(mark idlestopmark.Mark) error {
 
 func (m *rigMarks) Remove() error {
 	r := (*stopRig)(m)
+	r.removes++
+
+	if r.unlinkedErr != nil {
+		err := r.unlinkedErr
+		r.unlinkedErr, r.marked = nil, false
+
+		return err
+	}
+
 	if !r.marked {
 		return nil
 	}
@@ -1344,7 +1400,13 @@ func (m *rigMarks) Remove() error {
 	return nil
 }
 
-func (m *rigMarks) Read() (idlestopmark.Mark, bool, error) { return m.mark, m.marked, nil }
+func (m *rigMarks) Read() (idlestopmark.Mark, bool, error) {
+	if m.readErr != nil {
+		return idlestopmark.Mark{}, false, m.readErr
+	}
+
+	return m.mark, m.marked, nil
+}
 
 // markOf is the rig's record of the stop st, as a controller that wrote it would have.
 func (r *stopRig) markOf(st alloc.IdleStop) {
