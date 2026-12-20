@@ -249,6 +249,17 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 		}
 	}
 
+	// THE AUTHORITY, MADE HERE ONLY WHERE THE NODE WIRE SERVES NO TLS (#2379): such a
+	// control plane never reads one, so nothing else mints it, and an archive holds one.
+	// Under the exclusion held above, as the idle stop's backup does; LoadOrCreateCA
+	// refuses an authority its marker says existed and is gone, and a half-written one,
+	// and never replaces either. A wire that serves TLS minted its own at its first start.
+	if !cfg.Server.WireServesTLS() {
+		if _, err := wirecert.LoadOrCreateCA(cfg.Server.IdentityDir, deployment); err != nil {
+			return fmt.Errorf("read the node wire's authority: %w", err)
+		}
+	}
+
 	host, err := os.Hostname()
 	if err != nil {
 		host = ""
