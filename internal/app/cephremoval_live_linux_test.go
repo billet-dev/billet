@@ -45,10 +45,10 @@ func liveCephReady(ctx context.Context) (context.Context, context.CancelFunc, er
 
 // cephCleanupReserve is what the CephFS test's run leaves of its binary's deadline for its endings, the worst they
 // take when the daemon and the cluster both stall: a mount's container settled twice (three minutes), its ceph-fuse
-// waited for and killed (a minute), its detaches and the wait for one outstanding (a minute), the session joined
-// (half a minute), the image check's container settled twice (three minutes), the cluster's cleanup (two minutes),
-// and half a minute to spare.
-const cephCleanupReserve = 11 * time.Minute
+// waited for and killed, twice where a session is abandoned (two minutes), the abandoned session's detach (twenty
+// seconds) and the teardown's detaches (a minute together), the session joined twice (forty seconds), the image
+// check's container settled twice (three minutes), the cluster's cleanup (two minutes), and a minute to spare.
+const cephCleanupReserve = 13 * time.Minute
 
 // liveContainerLabel is the label key every container the CephFS test makes carries, its value one container's alone;
 // the test removes only containers that carry its own value, found by that label, by their ids.
@@ -560,6 +560,10 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 		select {
 		case err = <-detaching:
 		default:
+			if wait <= 0 {
+				return false, fmt.Errorf("an earlier detach of %s has not answered", dir)
+			}
+
 			select {
 			case err = <-detaching:
 			case <-time.After(wait):
@@ -709,15 +713,18 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 			errs = append(errs, err)
 		}
 
-		// TWO DETACHES ASKED AT MOST, each only once the one before it answered: one outstanding is waited for,
-		// bounded, and never asked over, so a retry is never spent on a detach still running.
-		for attempts := 0; attempts < 2; {
-			answered, err := awaitDetach(20 * time.Second)
+		// TWO DETACHES ASKED AT MOST, within one minute together, each only once the one before it answered: one
+		// outstanding is waited for inside that minute and never asked over, so a retry is spent only on an answer,
+		// however late it came, and never on a detach still running.
+		detachesEnd := time.Now().Add(time.Minute)
+
+		for attempts := 0; ; {
+			answered, err := awaitDetach(time.Until(detachesEnd))
 			if err != nil {
 				errs = append(errs, err)
 			}
 
-			if !answered || !stillMounted() {
+			if !answered || attempts == 2 || !time.Now().Before(detachesEnd) || !stillMounted() {
 				break
 			}
 
@@ -726,10 +733,6 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 			if err := detach(); err != nil {
 				errs = append(errs, err)
 			}
-		}
-
-		if _, err := awaitDetach(20 * time.Second); err != nil {
-			errs = append(errs, err)
 		}
 
 		// WHAT IS LEFT, SAID AS IT IS: this run's mount still there, to be unmounted by hand; or a table that could
@@ -813,15 +816,16 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 		case <-time.After(30 * time.Second):
 			tErr := teardown(false)
 
-			// THE TEARDOWN'S CONTAINER REMOVAL may be what ends a session the kill could not, so it is asked again.
+			// THE TEARDOWN'S DETACHES may be what ends a session the first could not, so it is joined once more,
+			// bounded.
 			select {
 			case sErr := <-session:
 				return errors.Join(why, unexpected, sErr, killErr, detachErr, tErr)
-			default:
+			case <-time.After(10 * time.Second):
 			}
 
-			return errors.Join(why, unexpected, errors.New("LEFT: the work on the home did not end once its mount "+
-				"was detached and its container removed"), killErr, detachErr, tErr)
+			return errors.Join(why, unexpected, errors.New("LEFT?: the work on the home was not seen to end once "+
+				"its ceph-fuse was ended and its mount detached"), killErr, detachErr, tErr)
 		}
 	}
 
@@ -908,7 +912,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	}
 
 	if time.Until(runEnd) < 3*time.Minute {
-		t.Fatalf("this test needs -test.timeout of 20m (at least 15m), leaving its endings %s; its run has %s",
+		t.Fatalf("this test needs -test.timeout of 20m (at least 17m), leaving its endings %s; its run has %s",
 			cephCleanupReserve, time.Until(runEnd).Round(time.Second))
 	}
 
@@ -927,12 +931,19 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	}
 
 	// THE IMAGE RUNS CEPH-FUSE, within the run's deadline: created, then started by its id, NEVER A PULL (an image
-	// absent here is a refusal, not a download the host keeps), and settled by its label in a cleanup registered
-	// before it is created, so a container created and never started (which --rm does not remove) is removed too.
+	// absent here is a refusal, not a download the host keeps).
 	if fuseImage != "" {
 		check, err := newLiveLabel()
 		if err != nil {
 			t.Fatal(err)
+		}
+
+		// A CREATE THAT FAILED IS createContainer's to settle, and did; one made is settled by a cleanup registered
+		// before it is started, so a container never started (which --rm does not remove) is removed too.
+		id, err := createContainer(ctx, check, "--rm", "--pull=never", "--network", "none", fuseImage, "ceph-fuse",
+			"--version")
+		if err != nil {
+			t.Fatalf("the image %s, which must be here already, could not be made a container: %v", fuseImage, err)
 		}
 
 		t.Cleanup(func() {
@@ -940,12 +951,6 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 				t.Error(err)
 			}
 		})
-
-		id, err := createContainer(ctx, check, "--rm", "--pull=never", "--network", "none", fuseImage, "ceph-fuse",
-			"--version")
-		if err != nil {
-			t.Fatalf("the image %s, which must be here already, could not be made a container: %v", fuseImage, err)
-		}
 
 		if _, stderr, err := dockerWithin(ctx, time.Minute, "start", "--attach", id); err != nil {
 			t.Fatalf("the image %s does not run ceph-fuse: %v: %s", fuseImage, err, stderr)
