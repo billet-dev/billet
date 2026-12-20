@@ -2,7 +2,6 @@ package hostauthority
 
 import (
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -484,7 +483,24 @@ func TestAnIdleStopsExclusionSaysALockItMayNotOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, err := HeldLock(t.Context(), dir); !errors.Is(err, fs.ErrPermission) {
-		t.Fatalf("a lock this process may not open: %v, want a permission's refusal", err)
+	if _, _, err := HeldLock(t.Context(), dir); !LockUnopenable(err) {
+		t.Fatalf("a lock this process may not open: %v, want it said as unopenable", err)
+	}
+
+	// AND NEVER A HOLD: another command holding the lock is not unopenable.
+	held := filepath.Join(t.TempDir(), "held")
+	if err := os.Mkdir(held, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	release, _, err := HeldLock(t.Context(), held)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = release() })
+
+	if _, _, err := HeldLock(t.Context(), held); err == nil || LockUnopenable(err) {
+		t.Errorf("a lock another command holds: %v, want refused and not unopenable", err)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/regularfile"
 	"github.com/billet-dev/billet/internal/retirement"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/wirecert"
@@ -459,6 +461,14 @@ func HeldLock(ctx context.Context, dir string) (func() error, *wirecert.Authorit
 	}
 
 	return acc.Release, acc.Lock(), nil
+}
+
+// LockUnopenable reports whether err, from HeldLock, is a lock this process may not open, never
+// another command's hold: a permission refused on macOS, or on Linux the reopen of the descriptor
+// the lock was found by, which regularfile quotes rather than wraps (ErrReopen) and which fails as
+// a permission does there (measured on billet-testenv, Ubuntu 24.04, 2026-12-19).
+func LockUnopenable(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, regularfile.ErrReopen)
 }
 
 // ServerAccess is the control plane's own take on the exclusion, with

@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/awsscheduler"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostauthority"
 	"github.com/billet-dev/billet/internal/idlestop"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/wirecert"
@@ -222,7 +222,7 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	release, lock, err := s.exclusion(ctx)
 
 	switch {
-	case errors.Is(err, fs.ErrPermission):
+	case hostauthority.LockUnopenable(err):
 		// NOT ANOTHER COMMAND'S: a lock this server may not open, on a host no installer prepared,
 		// keeps every stop from it until the host is prepared or the lock's ownership repaired.
 		s.log.Warn("the host's authority lock cannot be opened by this server; no idle stop can take it until "+
