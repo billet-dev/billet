@@ -979,7 +979,7 @@ func (s *Server) runTier(ctx context.Context, t *config.Tier, set *ScaleSet, pro
 	}
 	session := s.sessionOpts(t, set, prov)
 	opts := append(s.listenerOpts(prov), WithCachePublication(t.EffectiveCache(), evidence),
-		session[0], session[1],
+		session[0], session[1], session[2],
 		WithPoolLaunchBatch(poolLaunchBatchFor(t)), WithHoldOnFailure(t.HoldDuration()))
 	if !s.foregroundLaunches {
 		opts = append(opts, WithBackgroundLaunches())
@@ -1148,12 +1148,18 @@ func (s *Server) followRemadeScaleSet(ctx context.Context, t *config.Tier, set *
 // sessionOpts is how a tier's listener opens its sessions, through openSession on the tier's set,
 // and which set the last of them was opened on (#2377): written only by openSession, which the
 // listener's reopen runs and hands its answer back from, so it is read after it is written.
-func (s *Server) sessionOpts(t *config.Tier, set *ScaleSet, prov Provisioner) [2]Option {
-	return [2]Option{
+func (s *Server) sessionOpts(t *config.Tier, set *ScaleSet, prov Provisioner) [3]Option {
+	return [3]Option{
 		WithSessionReopen(func(ctx context.Context) (Session, error) {
 			return s.openSession(ctx, t, set, prov)
 		}),
 		WithScaleSetSource(func() int { return set.ID }),
+		// AND ASKED WHILE ITS SESSION STILL ANSWERS: a session open on a deleted set goes on
+		// answering empty polls, so no failed poll says the set was made again (D1, 2026-12-20).
+		// Run on the poll goroutine, as openSession is on a reopen the recovery waits for.
+		WithRemadeCheck(func(ctx context.Context) bool {
+			return s.followRemadeScaleSet(ctx, t, set, prov)
+		}),
 	}
 }
 

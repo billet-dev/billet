@@ -71,6 +71,13 @@ func WithScaleSetID(id int) Option {
 	return func(l *Listener) { l.scaleSetID = int64(id) }
 }
 
+// WithRemadeCheck is the proof a listener asks every remadeCheckEvery that its scale set was made
+// again under another id, true only once the set the listener's next open is made on has moved
+// (#2377): its session is then replaced as a failed one is.
+func WithRemadeCheck(check func(context.Context) bool) Option {
+	return func(l *Listener) { l.remadeCheck = check }
+}
+
 // WithScaleSetSource names the set the listener's last session was opened on, which a reopen may
 // have moved to a set made again under a new id (#2377).
 func WithScaleSetSource(of func() int) Option {

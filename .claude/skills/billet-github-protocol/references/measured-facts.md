@@ -5,6 +5,7 @@ Part of the `billet-github-protocol` skill: what was measured, dated where it wa
 - Session conflict: `409 Conflict`, `RunnerScaleSetSessionConflictException`, for the same owner and for a different one (2026-09-04).
 - An abandoned session: still refused at 60 seconds on eight runs, successor open at 91 on three and 92 on five (2026-09-04, 30-second polls, so the expiry is bracketed rather than named).
 - Cross-session redelivery: the successor was handed the abandoned session's exact message id back (2026-09-04).
+- A scale set deleted under a running control plane (2026-12-20, `TestLiveAssignmentProtocol` D1 on `billet-testbed`, set 189, #2377): a session opened on the deleted set's id is answered `404 Not Found` by the broker, at once and a minute later, neither held nor unusable; a session already open on it goes on answering empty long polls (50 s each), with no error, for at least 15 minutes after the deletion (the window measured), and its close is answered `400 Bad Request`. So no failed poll says a set was deleted, and a listener asks whether its set was made again on a period of its own (`remadeCheckEvery`).
 - The first real long poll ran about 88 seconds against a 90-second lease TTL.
 - JIT config: `Ephemeral = True`, `DisableUpdate = True`.
 - The worst defect in the project called `AcquireJobs` with ids from `JobAssigned` instead of `JobAvailable`, self-consistent on billet's side and wrong on the wire.

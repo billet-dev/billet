@@ -195,6 +195,40 @@ func (l *Listener) openFirstSession(ctx context.Context) error {
 	return nil
 }
 
+// remadeCheckEvery is how often a tier's listener asks whether its scale set was made again under
+// another id (#2377). A session open on a deleted set goes on answering empty polls, for at least 15
+// minutes after the deletion (D1, measured 2026-12-20), so no failed poll says so, and nothing but
+// asking does. Each ask costs two REST calls through the tier's target's App (its runner group, then
+// its set by name): a deployment of n tiers spends 24n calls an hour, a small share of an
+// installation's 5000. A set made again is served within this much more of its deletion.
+const remadeCheckEvery = 5 * time.Minute
+
+// errScaleSetRemade is the cause of a recovery a proof of a set made again started: not a failure of
+// the session, which still answers, but the reason to replace it.
+var errScaleSetRemade = errors.New("server: this tier's scale set was made again under another id")
+
+// remadeDue reports whether the set is asked about now, starting the period at the first pass.
+func (l *Listener) remadeDue() bool {
+	if l.remadeCheck == nil || l.reopen == nil {
+		return false
+	}
+
+	now := l.clock()
+	if l.remadeCheckedAt.IsZero() {
+		l.remadeCheckedAt = now
+
+		return false
+	}
+
+	if now.Sub(l.remadeCheckedAt) < remadeCheckEvery {
+		return false
+	}
+
+	l.remadeCheckedAt = now
+
+	return true
+}
+
 // keptForgetter forgets a scale set's kept assignments, as a teardown does for a deleted set.
 type keptForgetter interface {
 	ForgetKeptAssignments(ctx context.Context, target string, scaleSetID int64) (int64, error)

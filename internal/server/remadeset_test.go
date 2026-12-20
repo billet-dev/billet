@@ -397,3 +397,125 @@ func TestAFollowedSetsWorkIsBoughtForBesideTheOldSetsIdleRunner(t *testing.T) {
 		t.Fatalf("the pool is %+v; want one runner bought for set 202 and the old set's idle runner retired", now)
 	}
 }
+
+// A SET MADE AGAIN IS FOLLOWED THOUGH ITS SESSION STILL ANSWERS (#2377): a session open on a deleted
+// set goes on answering empty polls (D1, 2026-12-20), so the listener asks every remadeCheckEvery on its
+// own clock, never before, and a proof of a new set replaces the session as a failed poll does: the
+// listener reopens on the new set and follows it, forgetting the old set's kept assignments.
+func TestAListenerAsksWhetherItsSetWasRemadeWhileItsSessionStillAnswers(t *testing.T) {
+	t.Parallel()
+
+	db, a := remadeAllocator(t)
+	keepOld(t, a)
+
+	var mu sync.Mutex
+
+	start := time.Date(2026, 12, 20, 22, 0, 0, 0, time.UTC)
+	now, set, asked := start, 101, 0
+
+	polling := make(chan struct{})
+
+	var once sync.Once
+
+	answering := &fakeSession{longPoll: 10 * time.Millisecond, onPoll: func(int) { once.Do(func() { close(polling) }) }}
+	l := NewListener(a, "linux", answering, WithCompletionStore(db), WithGitHubTarget("acme"),
+		WithLogger(slog.New(slog.DiscardHandler)), WithScaleSetID(set),
+		WithClock(func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+
+			return now
+		}),
+		WithScaleSetSource(func() int {
+			mu.Lock()
+			defer mu.Unlock()
+
+			return set
+		}),
+		WithRemadeCheck(func(context.Context) bool {
+			mu.Lock()
+			defer mu.Unlock()
+
+			asked++
+			set = 202
+
+			return true
+		}),
+		WithSessionReopen(func(context.Context) (Session, error) {
+			return &fakeSession{longPoll: 10 * time.Millisecond}, nil
+		}))
+
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+
+	go func() { done <- l.Run(ctx) }()
+
+	t.Cleanup(func() {
+		stop()
+		<-done
+	})
+
+	within, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	select {
+	case <-polling:
+	case <-within.Done():
+		t.Fatal("the listener never polled")
+	}
+
+	// NOT ASKED BEFORE ITS PERIOD, however often it polls.
+	waitUntil(within, t, "several polls", func() bool {
+		answering.acquiredMu.Lock()
+		defer answering.acquiredMu.Unlock()
+
+		return answering.polled >= 5
+	})
+
+	mu.Lock()
+	early := asked
+	now = start.Add(remadeCheckEvery + time.Second)
+	mu.Unlock()
+
+	if early != 0 {
+		t.Fatalf("the set was asked about %d times before its period", early)
+	}
+
+	waitUntil(within, t, "the old set's kept assignment to be forgotten after the set was followed", func() bool {
+		return oldForgotten(t, a)
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if asked != 1 {
+		t.Fatalf("the set was asked about %d times in one period; want once", asked)
+	}
+}
+
+// AND THE CHECK A TIER'S LISTENER IS GIVEN IS THE SERVER'S PROOF (#2377): it moves the tier's set only
+// once GitHub names one of the tier's name under another id, as a failed open's lookup does.
+func TestATiersRemadeCheckIsTheServersProof(t *testing.T) {
+	t.Parallel()
+
+	db, a := remadeAllocator(t)
+	tier := remadeTier()
+	prov := &remadeSets{now: 202, found: &ScaleSet{ID: 202, Name: tier.ScaleSetName(), Group: "billet"}}
+	s := remadeServer(db, prov, 1)
+	set := &ScaleSet{ID: 101, Name: tier.ScaleSetName(), Group: "billet"}
+	session := s.sessionOpts(tier, set, prov)
+
+	l := NewListener(a, "linux", nil, session[0], session[1], session[2])
+	if l.remadeCheck == nil {
+		t.Fatal("the tier's listener was given no check")
+	}
+
+	if !l.remadeCheck(t.Context()) || set.ID != 202 {
+		t.Fatalf("the check answered with the tier's set at %d; want it moved to 202 on GitHub's word", set.ID)
+	}
+
+	// NOTHING MORE TO PROVE: the fake names nothing after its first answer.
+	if l.remadeCheck(t.Context()) || set.ID != 202 {
+		t.Fatalf("a check that found nothing moved the set to %d", set.ID)
+	}
+}
