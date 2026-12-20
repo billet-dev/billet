@@ -498,7 +498,11 @@ func TestAnIdleStopsExclusionSaysALockItMayNotOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Cleanup(func() { _ = release() })
+	t.Cleanup(func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	})
 
 	if _, _, err := HeldLock(t.Context(), held); err == nil || LockUnopenable(err) {
 		t.Errorf("a lock another command holds: %v, want refused and not unopenable", err)
