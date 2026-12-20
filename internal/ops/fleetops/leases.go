@@ -56,6 +56,8 @@ func cmdLeasesHeld(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	PrintFencedUnrenewed(ctx, env, a)
+
 	if len(held) == 0 {
 		fmt.Fprintln(env.Stdout, "Nothing is held: no lease is waiting for compute to be confirmed gone.")
 
@@ -204,6 +206,44 @@ func printReplacedHoldersTo(out io.Writer, orphaned []alloc.ReplacedHolderLease)
 		o := &orphaned[i]
 		fmt.Fprintf(w, "          %s\t%s\t%s\t%s\t%s\t%s ago\n", o.ID, o.Tier, o.Node, o.State,
 			describeHolder(o.Holder), heldFor(o.LastRenewed))
+	}
+
+	_ = w.Flush()
+}
+
+// PrintFencedUnrenewed says which open leases a proved custody claim moved to a superseded process
+// that has stopped renewing them (#2340). The plane hands none back to another process on time
+// alone, so each stays charged, its compute unconfirmed, until an operator acts. Like
+// PrintReplacedHolders it never fails the command.
+func PrintFencedUnrenewed(ctx context.Context, env cli.Env, a *alloc.Allocator) {
+	fenced, err := a.FencedUnrenewed(ctx)
+	if err != nil {
+		fmt.Fprintf(env.Stdout, "fenced    unavailable: %v\n", err)
+
+		return
+	}
+
+	printFencedUnrenewedTo(env.Stdout, fenced)
+}
+
+func printFencedUnrenewedTo(out io.Writer, fenced []alloc.FencedLease) {
+	if len(fenced) == 0 {
+		return
+	}
+
+	fmt.Fprintf(out, "fenced    %d lease(s) a proved custody claim gave to a superseded node process that has\n",
+		len(fenced))
+	fmt.Fprintf(out, "          stopped renewing them. Nothing hands one back on time alone: each stays charged\n")
+	fmt.Fprintf(out, "          until you prove its compute gone (billet leases release <lease> --force) or the\n")
+	fmt.Fprintf(out, "          controller restarts and its node's current process adopts it.\n")
+
+	w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(w, "          LEASE\tTIER\tNODE\tSTATE\tCLAIMANT\tCLAIMED\tLAST RENEWED")
+
+	for i := range fenced {
+		f := &fenced[i]
+		fmt.Fprintf(w, "          %s\t%s\t%s\t%s\t%s\t%s ago\t%s ago\n", f.ID, f.Tier, f.Node, f.Phase,
+			shortIncarnation(f.Holder), heldFor(f.ProvedAt), heldFor(f.LastRenewed))
 	}
 
 	_ = w.Flush()

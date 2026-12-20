@@ -697,6 +697,16 @@ func (h *handler) guardLease(next http.HandlerFunc, admitEnded bool) http.Handle
 		lease := r.PathValue("lease")
 
 		byOwner, err := h.plane.AuthorizeLease(node, incarnation, lease)
+
+		// HELD ELSEWHERE FENCES ONLY WHAT WOULD RENEW OR CHANGE THE LEASE (#2340). The current process
+		// may still read it, as its recovery reads every lease its host runs, admitted as membership
+		// is, through the ledger's placement below. Nothing hands it back to the current process while
+		// this plane holds the claim: no time proves its claimant stopped, so a claimant that stops
+		// leaves the lease charged for an operator, who `billet leases` and `billet check` tell.
+		if errors.Is(err, ErrHeldElsewhere) && r.Method == http.MethodGet && !h.leaseIsOver(r, lease) {
+			byOwner, err = false, nil
+		}
+
 		if err != nil {
 			// A SUPERSEDED PROCESS ASKING ABOUT A LEASE THAT IS OVER GETS THE
 			// LEDGER'S ANSWER, not the plane's. The ownership record ends with the
@@ -713,7 +723,8 @@ func (h *handler) guardLease(next http.HandlerFunc, admitEnded bool) http.Handle
 			// the process that superseded this one has gone: "register again" is not
 			// something a superseded process may do, so that answer would hold it for
 			// as long as nothing registers, over a lease that is already over.
-			if (errors.Is(err, ErrSuperseded) || errors.Is(err, ErrUnregistered)) && h.leaseIsOver(r, lease) {
+			if (errors.Is(err, ErrSuperseded) || errors.Is(err, ErrUnregistered) || errors.Is(err, ErrHeldElsewhere)) &&
+				h.leaseIsOver(r, lease) {
 				if admitEnded && h.endedOnThisNode(r, lease, node) {
 					next(w, r)
 
@@ -1882,7 +1893,34 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if placed == node {
-			claims = append(claims, CustodyClaim{LeaseID: id, RequestID: lease.RequestID})
+			claim := CustodyClaim{LeaseID: id, RequestID: lease.RequestID}
+
+			// A PROVED CLAIM IS ALSO JUDGED BY THE LEDGER'S LAUNCH (#2340), read here, outside the
+			// plane's lock, in one read with the node's current process. A read that fails is
+			// could-not-tell, answered as such, never a silent "not held".
+			if req.ProvedOnly {
+				if launches, ok := h.store.(leaseLaunches); ok {
+					launch, err := launches.LeaseLaunch(r.Context(), id)
+					switch {
+					case errors.Is(err, alloc.ErrLeaseNotFound):
+						continue
+					case err != nil:
+						// COULD NOT TELL, said as such: a deadline here is the ledger's, not the
+						// caller's, and writeStoreErr would answer it with nothing.
+						writeErr(w, http.StatusServiceUnavailable, "",
+							"the ledger did not answer for lease "+id+"'s launch")
+
+						return
+					}
+
+					claim.Launch = &LedgerLaunch{Incarnation: launch.Incarnation, Current: launch.Current}
+					if hh, ok := parseCustodyHash(launch.CustodyHash); ok {
+						claim.Launch.CustodyHash = hh
+					}
+				}
+			}
+
+			claims = append(claims, claim)
 		}
 	}
 
@@ -1908,11 +1946,42 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 		if _, err := h.store.Lease(lookup, id); errors.Is(err, alloc.ErrLeaseNotFound) {
 			h.plane.ForgetLease(node, id)
 			held = slices.DeleteFunc(held, func(heldID string) bool { return heldID == id })
+
+			continue
+		}
+
+		// A PROVED MOVE IS RECORDED ON THE LEASE (#2340), naming its claimant, which alone may renew it
+		// now: what an operator is told a lease its claimant stopped renewing by. It decides nothing,
+		// so a write that fails is said and the claim stands.
+		if req.ProvedOnly {
+			if holders, ok := h.store.(provedHolders); ok {
+				if err := holders.RecordProvedHolder(lookup, id, incarnation); err != nil {
+					h.log.Warn("could not record the process a proved custody claim moved a lease to; "+
+						"billet leases will not name it if it stops renewing", "node", node, "lease", id,
+						"incarnation", incarnation, "error", err)
+				}
+			}
 		}
 	}
 
 	writeJSON(w, http.StatusOK, nodeapi.ClaimCustodyResponse{Version: nodeapi.Version, Held: held})
 }
+
+// leaseLaunches is a lease store that keeps each lease's launch (#2340).
+type leaseLaunches interface {
+	LeaseLaunch(ctx context.Context, leaseID string) (alloc.LeaseLaunch, error)
+}
+
+// provedHolders is a lease store that records the process a proved claim moved a lease to (#2340).
+type provedHolders interface {
+	RecordProvedHolder(ctx context.Context, leaseID, holder string) error
+}
+
+// THE PRODUCTION STORE KEEPS BOTH, or a proved claim judges nothing by the ledger and names nobody.
+var (
+	_ leaseLaunches = (*alloc.Allocator)(nil)
+	_ provedHolders = (*alloc.Allocator)(nil)
+)
 
 func (h *handler) markFailure(w http.ResponseWriter, r *http.Request) {
 	var req nodeapi.MarkFailureRequest
@@ -3628,6 +3697,8 @@ func writeStoreErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrSuperseded):
 		writeErr(w, http.StatusConflict, nodeapi.CodeSuperseded, err.Error())
+	case errors.Is(err, ErrHeldElsewhere):
+		writeErr(w, http.StatusConflict, nodeapi.CodeHeldElsewhere, err.Error())
 	case errors.Is(err, ErrNotEntitled), errors.Is(err, ErrRefused):
 		writeErr(w, http.StatusForbidden, nodeapi.CodeRefused, err.Error())
 	case errors.Is(err, ErrTakeCustody):

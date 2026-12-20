@@ -1916,6 +1916,14 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 				} else {
 					a, err = r.takeCustody(ctx, lease, inst, true)
 				}
+				// ANOTHER PROCESS OF THIS NODE HOLDS IT ON A PROVED CLAIM (#2340): not this process's to
+				// adopt, destroy or fail on. Whatever the take left in custody, Tend lets go.
+				if errors.Is(err, dispatch.ErrHeldElsewhere) {
+					r.log.Info("a surviving instance's lease is held by another process of this node; leaving "+
+						"it to that process", "name", inst.Name, "lease", leaseID)
+
+					continue
+				}
 				pending = append(pending, survivor{adoption: a, lease: lease, inst: inst})
 				// SUPERSEDED AT THE TAKE, the rest as a superseded process may (#1169).
 				if supersededByPlane(err) {
@@ -1939,6 +1947,16 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 
 				continue
 			}
+		}
+
+		// A STOPPED INSTANCE OF AN OPEN LEASE ANOTHER PROCESS OF THIS NODE HOLDS IS ITS (#2340): asked
+		// by a renewal, the only answer that says so, before anything is destroyed. Its holder tends
+		// it; anything else is destroyed as before.
+		if (open[leaseID] || held[leaseID]) && !inst.Running && r.leaseHeldElsewhere(ctx, leaseID) {
+			r.log.Info("a stopped instance's lease is held by another process of this node; leaving it to "+
+				"that process", "name", inst.Name, "lease", leaseID)
+
+			continue
 		}
 
 		// ONE IN CUSTODY IS TEND'S, as the sweep leaves it: an earlier recovery of this
@@ -2457,7 +2475,25 @@ func (r *Runner) adoptQuarantined(ctx context.Context, leaseID string, inst *pro
 
 	a, err := r.takeQuarantinedCustody(ctx, lease, inst)
 
+	// ANOTHER PROCESS OF THIS NODE HOLDS IT ON A PROVED CLAIM (#2340): not this process's to adopt,
+	// and nothing to fail on every sweep; the instance stays, its capacity charged.
+	if errors.Is(err, dispatch.ErrHeldElsewhere) {
+		return nil
+	}
+
 	return errors.Join(err, r.completeAdoption(ctx, a, lease, inst))
+}
+
+// leaseHeldElsewhere reports whether another process of this node holds a lease on a proved custody
+// claim (#2340), asked by renewing it, the one answer that says so; anything else, a failed read
+// included, says no, and the caller goes on as it did before.
+func (r *Runner) leaseHeldElsewhere(ctx context.Context, leaseID string) bool {
+	lease, err := r.alloc.Lease(ctx, leaseID)
+	if err != nil {
+		return false
+	}
+
+	return errors.Is(r.alloc.Heartbeat(ctx, leaseID, lease.Epoch), dispatch.ErrHeldElsewhere)
 }
 
 // takeQuarantinedCustody resolves a quarantined survivor's runner registration

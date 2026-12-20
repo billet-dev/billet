@@ -596,6 +596,11 @@ type leaseOwner struct {
 	// registered none: what a later process of its host proves the lease is the host's
 	// own by (#2332).
 	custodyHash [sha256.Size]byte
+	// proved is a record a proved custody claim made (#2340): the lease is the claimant's on the
+	// proof that its host holds the compute, and no other process of its node may act on it, its
+	// current one included, which may hold it by an adoption (AuthorizeLease), so exactly one renews
+	// it. A plain claim (#685) is the claimant's word alone and locks nobody out.
+	proved bool
 }
 
 // Option configures a Plane.
@@ -1833,6 +1838,12 @@ func (p *Plane) register(
 		// node the plane will never send one.
 		capability := negotiatedWorkspaces(req.Workspaces, negotiated)
 		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = capability.Runs, capability.Builds, capability.Store
+
+		// ITS CUSTODY HASH, KEPT IN THE LEDGER WITH IT (#2340), so a predecessor's lease stays provable
+		// across this controller's restart. Only one the plane can read.
+		if h, ok := parseCustodyHash(custodyHash); ok {
+			reg.CustodyHash = hex.EncodeToString(h[:])
+		}
 		reg.SaidRunsWorkspaces = capability.Runs
 		reg.SuspendsWorkspaces, reg.ForksWorkspaces = capability.Suspends, capability.Forks
 		reg.SaidSuspends = capability.Runs && req.Workspaces != nil && req.Workspaces.Suspends &&
@@ -2273,6 +2284,10 @@ func (p *Plane) answerLocked(pend *pending, res nodeapi.CommandResult) {
 // reconciliation reasons about leases the other one owns.
 var ErrSuperseded = errors.New("nodeplane: another process is registered as this node")
 
+// ErrHeldElsewhere means another process of the asking node holds the lease on a custody claim
+// (#2340), so the asker, which adopted it, may not act on it and lets it go.
+var ErrHeldElsewhere = errors.New("nodeplane: another process of this node holds the lease")
+
 // ReconcileInventory frees capacity held for compute this host says it is not
 // running.
 //
@@ -2552,12 +2567,24 @@ func (p *Plane) forgetForRequestLocked(requestID int64, upTo uint64) {
 // forgetForRequestOn is forgetForRequest for a destroy asked of every node, each of
 // which took it at its own moment: a record on a node is forgotten up to when that
 // node took it, and one no delivery made (seq zero) wherever it is.
-func (p *Plane) forgetForRequestOn(requestID int64, upTo map[string]uint64) {
+func (p *Plane) forgetForRequestOn(requestID int64, upTo map[string]uint64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	proved := false
+
 	for id, owner := range p.owners {
 		if owner.requestID != requestID {
+			continue
+		}
+
+		// A PROVED CLAIM'S RECORD IS NEVER FORGOTTEN BY A BROADCAST'S ANSWERS (#2340): a claim that
+		// landed while the destroy was out moved it to its claimant, and the current process, told
+		// the lease is held elsewhere, lets its hold go and truthfully answers that it has nothing,
+		// which says nothing of the claimant's compute.
+		if owner.proved {
+			proved = true
+
 			continue
 		}
 
@@ -2565,6 +2592,8 @@ func (p *Plane) forgetForRequestOn(requestID int64, upTo map[string]uint64) {
 			delete(p.owners, id)
 		}
 	}
+
+	return !proved
 }
 
 // forgetOwnedBy drops a lease's record if it still names this process, and reports
@@ -2818,9 +2847,22 @@ func (p *Plane) adoptOwnershipLocked(
 
 // CustodyClaim is a lease a superseded process says it holds, which the ledger
 // places on its node, and the request the ledger says it was launched under.
+//
+// Launch is, for a proved claim, what the ledger keeps of the lease's launch (#2340): the process it
+// was first bound to, the custody hash that process registered with, and the node's current process,
+// read together and written once, which a claim is judged by when this plane holds the lease by an
+// adoption alone or not at all (after a restart or a failover).
 type CustodyClaim struct {
 	LeaseID   string
 	RequestID int64
+	Launch    *LedgerLaunch
+}
+
+// LedgerLaunch is a lease's launch as the ledger keeps it (#2340).
+type LedgerLaunch struct {
+	Incarnation string
+	CustodyHash [sha256.Size]byte
+	Current     string
 }
 
 // ClaimCustody records that a superseded process holds these leases, restoring on
@@ -2832,7 +2874,8 @@ type CustodyClaim struct {
 // word of a process that holds the compute, so the claim wins; the current process
 // may hold the compute too, on a shared machine or a remote backend, and goes on
 // being admitted to it as the node's current process, which is the state a
-// supersession on the plane before left them in.
+// supersession on the plane before left them in. Not after a proved claim (#2340), which
+// proves the claimant's host holds it: the current process is then told it is held elsewhere.
 //
 // A claim takes nothing another process was given. A launch this plane delivered
 // stays with the process it went to, an earlier claim or adoption by a process that
@@ -2880,6 +2923,23 @@ func (p *Plane) claimCustody(
 		id := claim.LeaseID
 		owner, taken := p.owners[id]
 
+		// THE LEDGER'S LAUNCH DECIDES A LEASE THIS PLANE HOLDS BY ADOPTION ALONE, OR NOT AT ALL (#2340):
+		// a restart or a failover forgot who was given it, and the first process to register since
+		// adopted it as a guess. Its launch, written once, says whose compute it is: it moves on a proof
+		// of the launching process's secret, where that process is neither the node's current one, by
+		// the ledger and by this plane, nor the claimant. A delivery this plane made to another process
+		// is never overridden.
+		if provedOnly && provedByLaunch(claim, owner, taken, node, incarnation, current, proofs) {
+			p.owners[id] = leaseOwner{
+				node: node, incarnation: incarnation, requestID: claim.RequestID, seq: owner.seq,
+				custodyHash: p.custodyHashes[[2]string{node, incarnation}], proved: provedOnly,
+			}
+			held = append(held, id)
+			added = append(added, id)
+
+			continue
+		}
+
 		switch {
 		// A PROVED CLAIM RECORDS NO LEASE WITH NO OWNER: no proof covers one, and a recovery
 		// names every instance its host runs.
@@ -2909,13 +2969,38 @@ func (p *Plane) claimCustody(
 
 		p.owners[id] = leaseOwner{
 			node: node, incarnation: incarnation, requestID: claim.RequestID, seq: owner.seq,
-			custodyHash: p.custodyHashes[[2]string{node, incarnation}],
+			custodyHash: p.custodyHashes[[2]string{node, incarnation}], proved: provedOnly,
 		}
 		held = append(held, id)
 		added = append(added, id)
 	}
 
 	return held, added
+}
+
+// provedByLaunch reports whether a proved claim moves a lease on the ledger's launch (#2340): the
+// lease has a launch with a hash; its launching process is not the node's current one by the ledger
+// or by this plane, nor the claimant; this plane holds it by no record, or by an adoption (no
+// request), or by the launching process's own; and a presented secret matches the launch's hash.
+func provedByLaunch(
+	claim CustodyClaim, owner leaseOwner, taken bool, node, incarnation string, current *node,
+	proofs [][sha256.Size]byte,
+) bool {
+	l := claim.Launch
+	switch {
+	case l == nil || l.Incarnation == "" || l.CustodyHash == ([sha256.Size]byte{}):
+		return false
+	case l.Incarnation == l.Current || l.Incarnation == incarnation:
+		return false
+	case current != nil && current.incarnation == l.Incarnation:
+		return false
+	case taken && owner.node != node:
+		return false
+	case taken && owner.requestID != 0 && owner.incarnation != l.Incarnation:
+		return false
+	}
+
+	return provesCustody(proofs, l.CustodyHash)
 }
 
 // MayMutateLease reports whether this process may change a lease's fate.
@@ -2954,6 +3039,18 @@ func (p *Plane) AuthorizeLease(node, incarnation, leaseID string) (bool, error) 
 	owner, owned := p.owners[leaseID]
 	if owned && owner.node == node && owner.incarnation == incarnation {
 		return true, nil
+	}
+
+	// A LEASE A PROVED CLAIM MOVED IS ITS CLAIMANT'S ALONE (#2340): the node's current process,
+	// which may have adopted it as a guess and would otherwise be admitted by membership below, is
+	// told so, and lets its hold go without destroying anything; its other processes are refused below
+	// as they always were. The route's guard decides what still admits it (guardLease).
+	if owned && owner.node == node && owner.proved {
+		if n, ok := p.nodes[node]; ok && n.incarnation != "" && n.incarnation == incarnation {
+			return false, fmt.Errorf("%w: lease %s is held by process %s of node %q on its proved custody "+
+				"claim, and this request came from %s", ErrHeldElsewhere, leaseID, owner.incarnation, node,
+				incarnation)
+		}
 	}
 
 	// AND AN OWNER THAT NAMES ANOTHER HOST ENDS IT HERE, rather than falling

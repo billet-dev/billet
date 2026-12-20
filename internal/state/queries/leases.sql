@@ -73,8 +73,13 @@ UPDATE leases
 -- the process that is launching this compute. A report compares it with the
 -- node's current incarnation to say whether the process that was given the
 -- work is still the one the deployment talks to. It decides nothing.
+--
+-- launch_incarnation AND launch_custody_hash ARE WRITTEN HERE ALONE (#2340): the process a binding
+-- gave the lease to and the custody hash it registered with, which holder_incarnation, rewritten on
+-- the way into custody or teardown, cannot say. Bind runs this only for a lease bound to no node.
 UPDATE leases SET node = @node, chosen_provider = @chosen_provider,
-       holder_incarnation = @holder_incarnation
+       holder_incarnation = @holder_incarnation,
+       launch_incarnation = @launch_incarnation, launch_custody_hash = @launch_custody_hash
  WHERE id = @id AND epoch = @epoch;
 
 -- name: ResizeLease :exec
@@ -431,3 +436,27 @@ SELECT l.tier, CAST(COUNT(*) AS BIGINT) AS open_leases
 -- Everything one tier holds, live host or not.
 SELECT CAST(COUNT(*) AS BIGINT) FROM leases
  WHERE tier = @tier AND phase NOT IN ('done','failed');
+
+-- name: RecordLeaseProvedHolder :exec
+-- The process a proved custody claim moved an open lease to, and when (#2340): what `billet leases`
+-- and `billet check` name a lease fenced to a claimant by. It decides nothing.
+UPDATE leases SET proved_holder = @proved_holder, proved_at = @proved_at
+ WHERE id = @id AND phase NOT IN ('done','failed');
+
+-- name: ListFencedUnrenewed :many
+-- Leases a proved custody claim moved that the reaper quarantined and nobody renewed by their
+-- expiry (#2340): the plane hands none back to another process on time alone, so each waits for an
+-- operator, whose forced release a quarantined lease takes. Read through the reaper's index on an
+-- open lease's expiry, whose predicate is repeated so the index serves it.
+SELECT id, tier, COALESCE(node, '') AS node, phase, proved_holder, proved_at, heartbeat_at
+  FROM leases
+ WHERE phase NOT IN ('done','failed') AND phase = 'quarantine' AND expires_at <= @cutoff
+   AND proved_holder <> ''
+ ORDER BY expires_at;
+
+-- name: ReadLeaseLaunch :one
+-- A lease's write-once launch facts and its node's current process, read together (#2340): what a
+-- proved custody claim is judged by once the plane that delivered the lease is gone.
+SELECT l.launch_incarnation, l.launch_custody_hash, COALESCE(n.incarnation, '') AS current_incarnation
+  FROM leases l LEFT JOIN nodes n ON n.name = l.node
+ WHERE l.id = @id;
