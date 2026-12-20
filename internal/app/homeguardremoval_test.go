@@ -23,29 +23,29 @@ type guardedRemover struct {
 
 	mu       sync.Mutex
 	admitted []ceph.HomeState
-	resumed  []bool
+	removals []string
 }
 
 func (g *guardedRemover) State(context.Context, agentauth.Owner) (ceph.HomeState, error) {
 	return g.state, nil
 }
 
-func (g *guardedRemover) Remove(ctx context.Context, owner agentauth.Owner, admitted ceph.HomeState, resumed bool,
+func (g *guardedRemover) Remove(ctx context.Context, owner agentauth.Owner, admitted ceph.HomeState, removal string,
 	ready func(context.Context) (context.Context, context.CancelFunc, error),
 ) error {
 	g.mu.Lock()
 	g.admitted = append(g.admitted, admitted)
-	g.resumed = append(g.resumed, resumed)
+	g.removals = append(g.removals, removal)
 	g.mu.Unlock()
 
-	return g.heldRemover.Remove(ctx, owner, admitted, resumed, ready)
+	return g.heldRemover.Remove(ctx, owner, admitted, removal, ready)
 }
 
 const guardGeneration = "0123456789abcdef"
 
 // A REMOVAL IS HELD TO THE GENERATION AND GUARD ITS HOME WAS READ WITH (#2244): the operator's command admits it
-// bound to the state the cluster answered, records that state, and asks the cluster to remove exactly it, a first
-// run never told a run before it may have deleted the guard.
+// bound to the state the cluster answered, records that state, and asks the cluster to remove exactly it, by its own
+// id, which the cluster's mark names.
 func TestARemovalIsHeldToTheGuardItsHomeWasReadWith(t *testing.T) {
 	t.Parallel()
 
@@ -63,15 +63,15 @@ func TestARemovalIsHeldToTheGuardItsHomeWasReadWith(t *testing.T) {
 		t.Errorf("the removal records guard %+v; want %+v, as its home was read", got.Guard, want)
 	}
 
-	if len(homes.admitted) != 1 || homes.admitted[0] != read || homes.resumed[0] {
-		t.Errorf("the cluster was asked %v, resumed %v; want exactly %+v, once, by a first run", homes.admitted,
-			homes.resumed, read)
+	if len(homes.admitted) != 1 || homes.admitted[0] != read || homes.removals[0] != got.ID {
+		t.Errorf("the cluster was asked %v by %v; want exactly %+v, once, by removal %s", homes.admitted,
+			homes.removals, read, got.ID)
 	}
 }
 
-// A RUN THAT TAKES OVER A DELETING REMOVAL IS TOLD SO (#2244), since the run before it may have deleted the guard
-// before its `rm` failed; it is the only run that is.
-func TestATakeoverIsToldItsGuardMayBeGone(t *testing.T) {
+// A RUN THAT TAKES OVER A DELETING REMOVAL ASKS BY THAT REMOVAL'S ID (#2244), as every run does: whether a guard
+// gone was a run's doing is the cluster's mark's word, never the phase the ledger says.
+func TestATakeoverAsksByItsRemovalsID(t *testing.T) {
 	t.Parallel()
 
 	f := newRunFixture(t)
@@ -80,9 +80,8 @@ func TestATakeoverIsToldItsGuardMayBeGone(t *testing.T) {
 	homes := &guardedRemover{heldRemover: &heldRemover{}, state: ceph.HomeState{Incarnation: homeFirst}}
 
 	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
-	if err != nil || !got.Removed || len(homes.resumed) != 1 || !homes.resumed[0] {
-		t.Fatalf("the takeover: %+v, %v, resumed %v; want it done, told its guard may be gone", got, err,
-			homes.resumed)
+	if err != nil || !got.Removed || len(homes.removals) != 1 || homes.removals[0] != r.ID {
+		t.Fatalf("the takeover: %+v, %v, asked by %v; want it done, asked by %s", got, err, homes.removals, r.ID)
 	}
 }
 

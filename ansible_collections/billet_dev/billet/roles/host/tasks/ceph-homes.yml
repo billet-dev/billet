@@ -307,11 +307,15 @@
         billet_homes_created_identity.rc == 0
         or (billet_homes_unguarded_identity.rc | default(1)) == 0
         or (billet_homes_previous_identity.rc | default(1)) == 0
+    # THE LAST ATTEMPT'S ANSWER, which is why the chain stopped: a mismatch with every set, or another failure.
     fail_msg: >-
-      ceph auth get-or-create client.{{ billet_homes_user }} answered {{ billet_homes_created_identity.rc }}:
-      {{ billet_homes_created_identity.stderr | default('') }}. An identity of that name with other caps is not
+      {% if billet_homes_previous_identity.rc is defined %}{% set last = billet_homes_previous_identity %}{% set caps = 'the caps from before home removal' %}{% elif billet_homes_unguarded_identity.rc is defined %}{% set last = billet_homes_unguarded_identity %}{% set caps = 'the caps from before homes were guarded' %}{% else %}{% set last = billet_homes_created_identity %}{% set caps = 'its caps' %}{% endif %}
+      ceph auth get-or-create client.{{ billet_homes_user }} with {{ caps }} answered {{ last.rc }}:
+      {{ last.stderr | default('') }}.
+      {% if 'does not match' in (last.stderr | default('')) %}An identity of that name with other caps is not
       changed: name an identity of this deployment's own in server.workspaces.homes.cephfs.user, or, if that one is this
-      deployment's, remove it and converge again.
+      deployment's, remove it and converge again.{% else %}It did not say the identity holds other caps, so nothing is
+      concluded of them: see to what it said and converge again.{% endif %}
 
 - name: Say how to let the provisioning identity remove a home
   ansible.builtin.debug:

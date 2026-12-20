@@ -251,12 +251,12 @@ type removerFake struct {
 	availableErr, removeErr error
 	// absent is a home the cluster proves absent: read as none, and removed by nothing, as ceph.Homes answers it;
 	// otherwise the home is there as homeFirst, with guard (#2244). asked is the incarnation Remove was asked for,
-	// askedState the whole state, and resumed what it was told of a run before it.
+	// askedState the whole state, and removal the removal it was asked by.
 	absent     bool
 	guard      ceph.HomeState
 	asked      string
 	askedState ceph.HomeState
-	resumed    bool
+	removal    string
 	// places are what Where answers, one a call, the last again once they run out.
 	places []string
 }
@@ -289,10 +289,10 @@ func (f *removerFake) State(context.Context, agentauth.Owner) (ceph.HomeState, e
 	return ceph.HomeState{Incarnation: homeFirst, Generation: f.guard.Generation, Guarded: f.guard.Guarded}, nil
 }
 
-func (f *removerFake) Remove(ctx context.Context, owner agentauth.Owner, admitted ceph.HomeState, resumed bool,
+func (f *removerFake) Remove(ctx context.Context, owner agentauth.Owner, admitted ceph.HomeState, removal string,
 	ready func(context.Context) (context.Context, context.CancelFunc, error),
 ) error {
-	f.asked, f.askedState, f.resumed = admitted.Incarnation, admitted, resumed
+	f.asked, f.askedState, f.removal = admitted.Incarnation, admitted, removal
 
 	// READY LAST, as the cluster's client asks it, and the removal sent only on its word.
 	_, done, err := ready(ctx)
@@ -506,7 +506,7 @@ func (*heldRemover) State(context.Context, agentauth.Owner) (ceph.HomeState, err
 	return ceph.HomeState{Incarnation: homeFirst}, nil
 }
 
-func (h *heldRemover) Remove(ctx context.Context, _ agentauth.Owner, admitted ceph.HomeState, _ bool,
+func (h *heldRemover) Remove(ctx context.Context, _ agentauth.Owner, admitted ceph.HomeState, _ string,
 	ready func(context.Context) (context.Context, context.CancelFunc, error),
 ) error {
 	incarnation := admitted.Incarnation
@@ -1272,7 +1272,7 @@ func TestARunReadsItsDeadlineItselfBeforeItAsks(t *testing.T) {
 	now := time.Now()
 	removal := alloc.HomeRemoval{ID: "r1", Place: "cephfs fsid homes/billet", Target: homeFirst}
 
-	err := askCephFSRemoval(expiredContext{t.Context()}, homes, removal, homeFirst, false, 9, 10,
+	err := askCephFSRemoval(expiredContext{t.Context()}, homes, removal, homeFirst, 9, 10,
 		now.Add(removalStepFence), func() time.Time { return now }, func(context.Context) error { return nil })
 	if err == nil || homes.removed != 0 {
 		t.Fatalf("an ask under a passed deadline not yet delivered: %v, %d asks; want it refused, nothing asked", err,
@@ -1545,14 +1545,14 @@ func (r loggingRemover) Where(ctx context.Context) (string, error) {
 	return r.heldRemover.Where(ctx)
 }
 
-func (r loggingRemover) Remove(ctx context.Context, owner agentauth.Owner, admitted ceph.HomeState, resumed bool,
+func (r loggingRemover) Remove(ctx context.Context, owner agentauth.Owner, admitted ceph.HomeState, removal string,
 	ready func(context.Context) (context.Context, context.CancelFunc, error),
 ) error {
 	r.mu.Lock()
 	*r.log = append(*r.log, "remove")
 	r.mu.Unlock()
 
-	return r.heldRemover.Remove(ctx, owner, admitted, resumed, ready)
+	return r.heldRemover.Remove(ctx, owner, admitted, removal, ready)
 }
 
 // A RUN CHECKS ITS PLACE AFTER ITS DELETE'S CLAIM (#2274): the cluster's place is read again under the ask's own
@@ -1708,7 +1708,7 @@ func (c *incarnationCluster) State(_ context.Context, owner agentauth.Owner) (ce
 
 // Remove reads the home, matches it and asks ready as ceph.Homes does, then removes WHATEVER HOME IS THERE WHEN IT
 // IS SENT, as a name-only `rm` does: the read and the removal are two commands, never one.
-func (c *incarnationCluster) Remove(ctx context.Context, owner agentauth.Owner, admitted ceph.HomeState, _ bool,
+func (c *incarnationCluster) Remove(ctx context.Context, owner agentauth.Owner, admitted ceph.HomeState, _ string,
 	ready func(context.Context) (context.Context, context.CancelFunc, error),
 ) error {
 	incarnation := admitted.Incarnation
@@ -2198,7 +2198,7 @@ func TestAnOwnersRequestOfARemovedIncarnationIsCouldNotTell(t *testing.T) {
 // does.
 type readylessRemover struct{ *heldRemover }
 
-func (readylessRemover) Remove(context.Context, agentauth.Owner, ceph.HomeState, bool,
+func (readylessRemover) Remove(context.Context, agentauth.Owner, ceph.HomeState, string,
 	func(context.Context) (context.Context, context.CancelFunc, error),
 ) error {
 	return nil

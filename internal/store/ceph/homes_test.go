@@ -55,6 +55,8 @@ type homesFake struct {
 	// billet-generation metadata, which an `rm` takes with it (#2244).
 	snapshots  map[string][]string
 	generation map[string]string
+	// removing is each subvolume's billet-removing mark, which a removal sets (#2244).
+	removing map[string]string
 	// before, when set, is run with a command's joined words before it is answered: a test's move between two
 	// commands of one call.
 	before func(key string)
@@ -81,8 +83,9 @@ func newHomesFake() *homesFake {
 		incarnation: homeIncarnation,
 		snapshots:   map[string][]string{},
 		generation:  map[string]string{},
+		removing:    map[string]string{},
 		// THE REMOVAL PROBE'S NAME IS NO SUBVOLUME, as on a real cluster.
-		removed: map[string]bool{removalProbeName: true},
+		removed: map[string]bool{removalProbeName: true, generationsMarker: true},
 	}
 }
 
@@ -157,7 +160,7 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 		return append(append([]byte("\n"), out...), '\n'), nil
 	case strings.HasPrefix(key, "fs subvolume metadata set homes "):
 		f.mu.Lock()
-		f.generation[words[5]] = words[7]
+		f.metadataOf(words[6])[words[5]] = words[7]
 		f.mu.Unlock()
 
 		return []byte("\n"), nil
@@ -165,7 +168,7 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 		f.mu.Lock()
 		defer f.mu.Unlock()
 
-		g, ok := f.generation[words[5]]
+		g, ok := f.metadataOf(words[6])[words[5]]
 		if !ok {
 			// A KEY NEVER SET: exit 2 with nothing on stderr (measured).
 			return nil, cacheExitError{code: exitENOENT, message: "exit status 2"}
@@ -184,6 +187,7 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 
 		f.removed[words[4]] = true
 		delete(f.generation, words[4])
+		delete(f.removing, words[4])
 
 		return nil, nil
 	case strings.HasPrefix(key, "fs subvolume info") && f.isRemoved(words[4]):
@@ -250,6 +254,18 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 	}
 
 	return nil, fmt.Errorf("homesFake: no answer for %q", key)
+}
+
+// metadataOf is the map a metadata key is kept in, the caller holding f.mu.
+func (f *homesFake) metadataOf(key string) map[string]string {
+	switch key {
+	case homeGenerationKey:
+		return f.generation
+	case removingKey:
+		return f.removing
+	}
+
+	panic("homesFake: no metadata key " + key)
 }
 
 func (f *homesFake) isRemoved(name string) bool {
@@ -326,7 +342,9 @@ func TestEnsureProvisionsAnIsolatedHomeAndProvesItsKey(t *testing.T) {
 		"fs subvolume info homes " + name + " --group_name billet",
 		"fs subvolume create homes " + name + " --group_name billet --size 1073741824 --namespace-isolated --mode 0700",
 		"fs subvolume info homes " + name + " --group_name billet",
+		"fs subvolume metadata get homes " + name + " billet-removing --group_name billet",
 		"fs subvolume metadata set homes " + name + " billet-generation GEN --group_name billet",
+		"fs subvolume create homes " + generationsMarker + " --group_name billet --mode 0000",
 		"fs subvolume authorize homes " + name + " billet-home-homes-billet-" + name + "-" + homeCompute + " --group_name billet --access_level rw",
 		"auth get client.billet-home-homes-billet-" + name + "-" + homeCompute,
 		"fs ls",

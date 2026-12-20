@@ -32,9 +32,9 @@ type homeRemoverClient interface {
 	// State is the owner's home as a removal is admitted for it: its incarnation, "" on proof it is absent
 	// (#2278), its generation and whether it holds its guard (#2244).
 	State(ctx context.Context, owner agentauth.Owner) (ceph.HomeState, error)
-	// Remove removes the owner's home only while it is as admitted, deleting its guard and asking ready last;
-	// resumed says a run of the removal may have deleted the guard already (ceph.Homes.Remove).
-	Remove(ctx context.Context, owner agentauth.Owner, admitted ceph.HomeState, resumed bool,
+	// Remove removes the owner's home only while it is as admitted, marking it as being removed by removal and
+	// deleting its guard under ready, and asking ready again before `rm` (ceph.Homes.Remove).
+	Remove(ctx context.Context, owner agentauth.Owner, admitted ceph.HomeState, removal string,
 		ready func(context.Context) (context.Context, context.CancelFunc, error)) error
 	// Where is the cluster, volume and group a home is reached at, which a removal is
 	// admitted and proved at.
@@ -363,7 +363,7 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 			return nil
 		}
 
-		runErr = askCephFSRemoval(stepCtx, homes, removal, read.Incarnation, takeover, org, user,
+		runErr = askCephFSRemoval(stepCtx, homes, removal, read.Incarnation, org, user,
 			until.Add(removalStepBound-removalStepFence),
 			now, stillHeld)
 	}
@@ -420,7 +420,7 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 // run's deadline is the monotonic clock's, which a step of the wall clock does not move, so the time left
 // is read again on the wall clock just before the cluster is asked, and the ask is bounded by it.
 func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal alloc.HomeRemoval, read string,
-	takeover bool, org, user int64, stop time.Time, now func() time.Time, stillHeld func(context.Context) error,
+	org, user int64, stop time.Time, now func() time.Time, stillHeld func(context.Context) error,
 ) error {
 	// THE TIME LEFT IS AN INSTANT, anchored where it was read: a pause after reading it spends it, rather than
 	// starting it afresh, and a command is not started once it has passed.
@@ -483,9 +483,8 @@ func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal allo
 		asked = ceph.HomeState{}
 	}
 
-	// A RUN THAT TOOK OVER A REMOVAL ANOTHER RUN LEFT DELETING may find its guard gone, that run's doing; a first
-	// run never does (#2244).
-	if err := homes.Remove(askCtx, agentauth.Owner{Org: org, User: user}, asked, takeover, ready); err != nil {
+	// THE HOME MARKED AS BEING REMOVED BY THIS REMOVAL before its guard goes (#2244), which no start gives again.
+	if err := homes.Remove(askCtx, agentauth.Owner{Org: org, User: user}, asked, removal.ID, ready); err != nil {
 		if read == "" && removal.Target != "" && errors.Is(err, ceph.ErrRemovalUnbound) {
 			return fmt.Errorf("%w, so nothing was asked; run the command again with --removal %s, which reads it "+
 				"afresh", ErrHomeAppeared, removal.ID)

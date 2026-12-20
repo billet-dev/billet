@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/billet-dev/billet/internal/config"
@@ -41,6 +43,41 @@ const guardPrefix = "billet-guard-"
 // homeGenerationKey is the subvolume metadata key a home's generation is kept under.
 const homeGenerationKey = "billet-generation"
 
+// removingKey is the subvolume metadata key a removal sets, to its own id and the incarnation it was admitted for
+// (`<removal>:<incarnation>`), just before it deletes the home's guard or, for a home without one, before its `rm`
+// (#2244). A home holding it for its own incarnation is never given again (Ensure refuses it): a run whose host
+// stopped after the guard went, its removal abandoned meanwhile, would otherwise `rm` a home given again unguarded.
+// And a guard a removal was admitted with is taken for gone by a run of a removal only where the key is there for
+// that incarnation, so a guard something else deleted refuses every run. A mark naming another incarnation is a
+// stale run's, which marked a home made again after its last read, and counts for nothing.
+const removingKey = "billet-removing"
+
+// removingMark is the mark removal sets on a home of incarnation.
+func removingMark(removal, incarnation string) string { return removal + ":" + incarnation }
+
+// markedFor is whether mark, a home's removingKey, holds for incarnation: false for none or another incarnation's,
+// and an error for a value no removal writes.
+func markedFor(mark, incarnation string) (bool, error) {
+	if mark == "" {
+		return false, nil
+	}
+
+	removal, marked, ok := strings.Cut(mark, ":")
+	if !ok || !removalIDRe.MatchString(removal) || !config.CephFSIncarnationValid(marked) {
+		return false, errors.New("ceph: the home's removal mark is not one billet writes")
+	}
+
+	return marked == incarnation, nil
+}
+
+// removalIDRe is a removal's id as the ledger mints it, which the marker holds.
+var removalIDRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// ErrHomeBeingRemoved is a start asked to give a home whose removal began deleting it (removingKey): it is never
+// given again, and is removed, by its removal or one asked again.
+var ErrHomeBeingRemoved = errors.New("ceph: the home's removal began deleting it, so it is never given again; " +
+	"carry the removal out, or ask for it again")
+
 // guardName is the guard taken of incarnation.
 func guardName(incarnation string) string { return guardPrefix + incarnation }
 
@@ -51,17 +88,19 @@ var generationRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
 func GenerationValid(g string) bool { return generationRe.MatchString(g) }
 
 // HomeState is a home as a removal is admitted for it: its incarnation, "" for a home proved absent; its
-// generation, "" where its metadata holds none; and whether it holds its guard.
+// generation, "" where its metadata holds none; whether it holds its guard; and whether a removal began deleting it
+// (removingKey), which no admission records and only a run reads.
 type HomeState struct {
 	Incarnation string
 	Generation  string
 	Guarded     bool
+	Removing    bool
 }
 
 // Validate refuses a state no read of a home answers.
 func (s HomeState) Validate() error {
 	switch {
-	case s.Incarnation == "" && (s.Generation != "" || s.Guarded):
+	case s.Incarnation == "" && (s.Generation != "" || s.Guarded || s.Removing):
 		return errors.New("ceph: a home read absent holds no generation and no guard")
 	case s.Incarnation != "" && !config.CephFSIncarnationValid(s.Incarnation):
 		return fmt.Errorf("ceph: %q is no home's incarnation", s.Incarnation)
@@ -82,36 +121,47 @@ func newGeneration() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-// generation is name's generation, "" for none, read with `fs subvolume metadata get`, whose answer with --format
+// generation is name's generation, "" for none (metadata).
+func (h *Homes) generation(ctx context.Context, name string) (string, error) {
+	g, err := h.metadata(ctx, name, homeGenerationKey)
+	if err == nil && g != "" && !GenerationValid(g) {
+		return "", fmt.Errorf("ceph: the home %s's generation is not one billet writes", name)
+	}
+
+	return g, err
+}
+
+// metadata is name's value of key, "" for none, read with `fs subvolume metadata get`, whose answer with --format
 // json is the value between two newlines. Exit 2 is ENOENT both for a key never set (with nothing on stderr) and
 // for a subvolume that is not there (measured), so its "" holds only once the home is read again after it, still
-// there and still the same incarnation, which stateOf, its one caller, does after every read.
-func (h *Homes) generation(ctx context.Context, name string) (string, error) {
-	out, err := h.cmd(ctx, "fs", "subvolume", "metadata", "get", h.cfg.FS, name, homeGenerationKey,
-		"--group_name", h.cfg.Group)
+// there and still the same incarnation, which its callers do. EACCES is ErrRemovalUnavailable.
+func (h *Homes) metadata(ctx context.Context, name, key string) (string, error) {
+	out, err := h.cmd(ctx, "fs", "subvolume", "metadata", "get", h.cfg.FS, name, key, "--group_name", h.cfg.Group)
 
 	switch {
 	case err == nil:
-		g, prefixed := bytes.CutPrefix(out, []byte("\n"))
-		g, suffixed := bytes.CutSuffix(g, []byte("\n"))
+		v, prefixed := bytes.CutPrefix(out, []byte("\n"))
+		v, suffixed := bytes.CutSuffix(v, []byte("\n"))
 
-		if !prefixed || !suffixed || !GenerationValid(string(g)) {
-			return "", fmt.Errorf("ceph: the home %s's generation is not one billet writes", name)
+		if !prefixed || !suffixed || len(v) == 0 || !utf8.Valid(v) || bytes.ContainsAny(v, "\n\r") {
+			return "", fmt.Errorf("ceph: the home %s's %s is not as `metadata get` prints one", name, key)
 		}
 
-		return string(g), nil
+		return string(v), nil
 	case exitedWith(err, exitENOENT):
 		return "", nil
 	case exitedWith(err, exitEACCES):
 		return "", fmt.Errorf("%w: `fs subvolume metadata get` is refused", ErrRemovalUnavailable)
 	default:
-		return "", fmt.Errorf("ceph: the home %s's generation could not be read: %w", name, err)
+		return "", fmt.Errorf("ceph: the home %s's %s could not be read: %w", name, key, err)
 	}
 }
 
 // snapshots is every snapshot name's subvolume holds, from `fs subvolume snapshot ls`, whose answer with --format
-// json is a JSON list of objects naming each, between two newlines (measured). Read strictly: a list of objects of
-// exactly one member, a name, each named once.
+// json is a JSON list of objects naming each, between two newlines (measured). Read strictly, token by token: one
+// array of objects each of exactly one member spelled `name`, a non-empty string, no name twice, and nothing after
+// the array. Go's decoder takes the last of two members of one name and matches names without regard to case, so
+// an object naming two would be read as either; this reads it as neither.
 func (h *Homes) snapshots(ctx context.Context, name string) ([]string, error) {
 	out, err := h.cmd(ctx, "fs", "subvolume", "snapshot", "ls", h.cfg.FS, name, "--group_name", h.cfg.Group)
 
@@ -122,29 +172,58 @@ func (h *Homes) snapshots(ctx context.Context, name string) ([]string, error) {
 		return nil, fmt.Errorf("ceph: the home %s's snapshots could not be listed: %w", name, err)
 	}
 
+	names, err := snapshotNames(out)
+	if err != nil {
+		return nil, fmt.Errorf("ceph: the home %s's snapshots are not listed as `snapshot ls` lists them: %w", name,
+			err)
+	}
+
+	return names, nil
+}
+
+// snapshotNames reads a `snapshot ls` answer strictly (snapshots).
+func snapshotNames(out []byte) ([]string, error) {
 	if !utf8.Valid(out) {
-		return nil, fmt.Errorf("ceph: the home %s's snapshots are not listed as `snapshot ls` lists them", name)
+		return nil, errors.New("it is not UTF-8")
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(out))
-	dec.DisallowUnknownFields()
 
-	var listed []struct {
-		Name *string `json:"name"`
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
+		return nil, errors.New("it is not one JSON array")
 	}
 
-	if err := dec.Decode(&listed); err != nil || dec.More() || listed == nil {
-		return nil, fmt.Errorf("ceph: the home %s's snapshots are not listed as `snapshot ls` lists them", name)
-	}
+	names := []string{}
 
-	names := make([]string, 0, len(listed))
-
-	for _, s := range listed {
-		if s.Name == nil || *s.Name == "" || slices.Contains(names, *s.Name) {
-			return nil, fmt.Errorf("ceph: the home %s's snapshots are not listed as `snapshot ls` lists them", name)
+	for dec.More() {
+		if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+			return nil, errors.New("an entry is not an object")
 		}
 
-		names = append(names, *s.Name)
+		if tok, err := dec.Token(); err != nil || tok != "name" {
+			return nil, errors.New("an entry's one member is not its name")
+		}
+
+		tok, err := dec.Token()
+
+		value, ok := tok.(string)
+		if err != nil || !ok || value == "" || slices.Contains(names, value) {
+			return nil, errors.New("an entry's name is not a string of its own")
+		}
+
+		if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+			return nil, errors.New("an entry holds more than its name")
+		}
+
+		names = append(names, value)
+	}
+
+	if tok, err := dec.Token(); err != nil || tok != json.Delim(']') {
+		return nil, errors.New("its array does not end")
+	}
+
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("something follows its array")
 	}
 
 	return names, nil
