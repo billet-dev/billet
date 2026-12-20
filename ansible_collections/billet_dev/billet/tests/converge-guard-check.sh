@@ -2839,7 +2839,7 @@ expect_state c3d-pg-node-only active absent
 # acquired, staged, settled, whether `controllers` is absent or written `single`.
 plant c3e-pg-single
 p c3e-pg-single 'plant_root; plant_managed v0.10.0'
-a c3e-pg-single -e '{"billet_config": {"server": {"state": {"backend": "postgres"}}}}' -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
+a c3e-pg-single -e '{"billet_config": {"server": {"state": {"backend": "postgres", "postgres": {"dsn_env": "BILLET_STATE_DSN"}}}}, "billet_server_environment": {"BILLET_STATE_DSN": "postgres://u:p@h:5432/billet?sslmode=verify-full&sslrootcert=/x"}}' -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
 ns_case c3e-pg-single escalated
 expect_allowed c3e-pg-single
 expect_fact c3e-pg-single upgrade True
@@ -2848,10 +2848,20 @@ expect_calls c3e-pg-single managed "converge-guard settle --holder h1 --token" 1
 expect_state c3e-pg-single record_release_executable "$(fact c3e-pg-single recovery)/billet.candidate"
 plant c3f-pg-single-named
 p c3f-pg-single-named 'plant_root; plant_managed v0.10.0'
-a c3f-pg-single-named -e '{"billet_config": {"server": {"controllers": "single", "state": {"backend": "postgres"}}}}' -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
+a c3f-pg-single-named -e '{"billet_config": {"server": {"controllers": "single", "state": {"backend": "postgres", "postgres": {"dsn_env": "BILLET_STATE_DSN"}}}}, "billet_server_environment": {"BILLET_STATE_DSN": "postgres://u:p@h:5432/billet"}}' -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
 ns_case c3f-pg-single-named escalated
 expect_allowed c3f-pg-single-named
 expect_fact c3f-pg-single-named upgrade True
+# A SINGLE CONTROLLER WHOSE DSN IS NOT SUPPLIED is refused before anything stops, by the
+# variable's name alone.
+plant c3h-pg-single-no-dsn
+p c3h-pg-single-no-dsn 'plant_root; plant_managed v0.10.0'
+a c3h-pg-single-no-dsn -e '{"billet_config": {"server": {"state": {"backend": "postgres", "postgres": {"dsn_env": "BILLET_STATE_DSN"}}}}, "billet_server_environment": {"BILLET_LEDGER_DSN": "postgres://u:p@h:5432/billet"}}' -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
+ns_case c3h-pg-single-no-dsn escalated
+expect_refused c3h-pg-single-no-dsn "Refuse a single controller's binary change whose DSN is not supplied" "BILLET_STATE_DSN" "which billet_server_environment does not supply"
+grep -qF 'postgres://u:p@h' "$work/cases/c3h-pg-single-no-dsn/out" && fail "c3h-pg-single-no-dsn: the play printed a DSN" "$work/cases/c3h-pg-single-no-dsn/out"
+expect_final c3h-pg-single-no-dsn "the cleanup released the guard"
+expect_state c3h-pg-single-no-dsn active absent
 plant c3b-pg-pre-r
 p c3b-pg-pre-r 'plant_root; plant_pre_r'
 a c3b-pg-pre-r -e '{"billet_config": {"server": {"state": {"backend": "postgres"}}}}'
@@ -2862,12 +2872,12 @@ expect_state c3b-pg-pre-r active absent
 plant c3c-pg-bootstrap
 a c3c-pg-bootstrap -e '{"billet_config": {"server": {"controllers": "active-passive", "state": {"backend": "postgres"}}}}' -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
 ns_case c3c-pg-bootstrap escalated
-expect_refused c3c-pg-bootstrap "Refuse a transactional binary change against an external ledger" "at or after the release that carries the converge guard"
+expect_refused c3c-pg-bootstrap "Refuse a transactional binary change against an external ledger" "its controllers are" "active-passive" "at or after the release that carries the converge guard"
 expect_calls c3c-pg-bootstrap suffix "" 0
 expect_state c3c-pg-bootstrap active absent
 # AND ITS FIRST INSTALL, the bootstrap B3 makes of a SQLite host's.
 plant c3g-pg-single-bootstrap
-a c3g-pg-single-bootstrap -e '{"billet_config": {"server": {"state": {"backend": "postgres"}}}}' -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
+a c3g-pg-single-bootstrap -e '{"billet_config": {"server": {"state": {"backend": "postgres", "postgres": {"dsn_env": "BILLET_STATE_DSN"}}}}, "billet_server_environment": {"BILLET_STATE_DSN": "postgres://u:p@h:5432/billet?sslmode=verify-full&sslrootcert=/x"}}' -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
 ns_case c3g-pg-single-bootstrap escalated
 expect_allowed c3g-pg-single-bootstrap
 expect_fact c3g-pg-single-bootstrap route candidate

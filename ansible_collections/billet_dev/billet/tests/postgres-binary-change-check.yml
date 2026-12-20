@@ -22,6 +22,7 @@
     billet_exclusion_managed_pre_r: false
     billet_exclusion_become: false
     postgres: {backend: postgres, postgres: {dsn_env: BILLET_STATE_DSN}}
+    supplied: {BILLET_STATE_DSN: "postgres://u:p@h:5432/billet?sslmode=verify-full&sslrootcert=/etc/billet/rds-ca-bundle.pem"}
     binary_change_cases:
       - {name: one controller by default, server: {state: "{{ postgres }}"}, refused: false}
       - {name: one controller named single, server: {controllers: single, state: "{{ postgres }}"}, refused: false}
@@ -99,6 +100,28 @@
       - {name: an empty controllers, server: {controllers: "", state: "{{ postgres }}"}, refused: true, says: 'its controllers are ""'}
       - {name: an unknown backend, server: {state: {backend: mysql}}, refused: true, says: "This host's ledger is mysql"}
       - {name: a SQLite ledger, server: {state_dir: /var/lib/billet/server}, refused: false}
+      - {name: one controller with no environment, server: {state: "{{ postgres }}"}, environment: {}, refused: true, says: "BILLET_STATE_DSN"}
+      - {name: one controller whose DSN is under another name, server: {state: "{{ postgres }}"}, environment: {BILLET_LEDGER_DSN: "postgres://x"}, refused: true, says: "which billet_server_environment does not supply"}
+      - {name: one controller whose DSN is empty, server: {state: "{{ postgres }}"}, environment: {BILLET_STATE_DSN: ""}, refused: true, says: "which billet_server_environment does not supply"}
+      - name: a configuration naming no dsn_env
+        server: {state: {backend: postgres}}
+        refused: true
+        says: (no dsn_env)
+      - name: a node host leaving a PostgreSQL configuration for SQLite
+        server: {state_dir: /var/lib/billet/server}
+        installed: {server: {state: "{{ postgres }}"}}
+        enable_server: false
+        refused: true
+        says: names a PostgreSQL ledger and this host does not run its server
+      - name: a node host leaving a PostgreSQL configuration for none
+        installed: {server: {state: "{{ postgres }}"}}
+        enable_server: false
+        refused: true
+        says: names a PostgreSQL ledger and this host does not run its server
+      - {name: a replaced document that is false, server: {state: "{{ postgres }}"}, installed: "false", refused: true, says: "could not be read as one billet takes"}
+      - {name: a replaced document that is 0, server: {state: "{{ postgres }}"}, installed: "0", refused: true, says: "could not be read as one billet takes"}
+      - {name: a replaced document that is null, server: {state: "{{ postgres }}"}, installed: "null", refused: true, says: "could not be read as one billet takes"}
+      - {name: a replaced document that is an empty list, server: {state: "{{ postgres }}"}, installed: "[]", refused: true, says: "could not be read as one billet takes"}
       - {name: no server at all, refused: false, enable_server: false}
   tasks:
     - name: Make a directory of this run's

@@ -41,7 +41,8 @@
 # role's to change in the converge whose inventory drops the pair, moves it to SQLite or
 # takes its server away. The installed configuration is classified as none, sqlite,
 # postgres-single, postgres-pair or unknown (a document, a server or a state that is not a
-# mapping, or a backend the role does not know; an empty file names no server, so none),
+# mapping, or a backend the role does not know; an empty file names no server, so none,
+# while a document that is false, 0, null or a list is not a mapping),
 # and a pair's or an unknown one refuses a
 # binary change here. Only absent names `single` or `sqlite`: an explicit null, false or
 # empty `controllers` is a value the role does not know, never the default.
@@ -61,10 +62,12 @@
 
 - name: Classify the configuration this converge would replace
   vars:
+    billet_preparation_installed_text: >-
+      {{ billet_preparation_installed_config_file.content | b64decode
+         if billet_preparation_installed_config_file.content is defined else '' }}
     billet_preparation_installed: >-
-      {{ ((billet_preparation_installed_config_file.content | b64decode | from_yaml)
-          if billet_preparation_installed_config_file.content is defined else {})
-         | default({}, true) }}
+      {{ {} if billet_preparation_installed_text | trim | length == 0
+         else billet_preparation_installed_text | from_yaml }}
     billet_preparation_installed_server: >-
       {{ billet_preparation_installed.get('server') if billet_preparation_installed is mapping else none }}
     billet_preparation_installed_state: >-
@@ -100,6 +103,25 @@
       docs/deploying/postgres-and-active-passive.md.
   when: billet_preparation_installed_ledger in ['postgres-pair', 'unknown']
 
+# NOR OVER A POSTGRESQL CONFIGURATION THE HOST DOES NOT RUN THE SERVER OF: a host that
+# does not run its server has no controller's place in a rollout's order, whichever of the
+# two configurations names the ledger.
+- name: Refuse a binary change over a PostgreSQL configuration whose server runs elsewhere
+  ansible.builtin.assert:
+    that:
+      - not (billet_binary_upgrade | default(false))
+    fail_msg: >-
+      The configuration this converge replaces ({{ billet_installed_config_path }}) names
+      a PostgreSQL ledger and this host does not run its server, and this role changes
+      no binary over it: billet upgrades a host that runs only its node itself, when a
+      rollout its controller records dispatches the upgrade to that node. For a first
+      install, put {{ billet_exclusion_binary }} in place yourself with billet-server
+      and billet-node STOPPED, then converge this role again. See
+      docs/deploying/postgres-and-active-passive.md.
+  when:
+    - billet_preparation_installed_ledger in ['postgres-single', 'postgres-pair']
+    - not billet_enable_server | bool
+
 - name: Decide whether this host is a PostgreSQL ledger's one controller
   ansible.builtin.set_fact:
     billet_preparation_single_controller: >-
@@ -132,6 +154,40 @@
   when:
     - billet_preparation_state_backend not in ['', 'sqlite']
     - not billet_preparation_single_controller | bool
+
+# AND ITS DSN IS SUPPLIED BEFORE ANYTHING STOPS: the transaction renders the environment
+# file, stops the server and removes the binary before the candidate's check opens the
+# database, and a rollback puts back the binary and configuration but never the file, a
+# credential being nothing a binary change replaces. So the variable the desired
+# configuration names must be in billet_server_environment with a value, said by its name
+# alone: the value is read by a task that logs nothing, and the refusal reads only its
+# answer.
+- name: Note whether a single controller's DSN is supplied
+  vars:
+    billet_preparation_dsn_env: >-
+      {{ ((billet_config.server.state.postgres | default({})).dsn_env | default('')) | string }}
+  ansible.builtin.set_fact:
+    billet_preparation_dsn_supplied: >-
+      {{ billet_preparation_dsn_env in (billet_server_environment | default({}))
+         and (billet_server_environment[billet_preparation_dsn_env] | default('') | string | length > 0) }}
+  no_log: true
+  when:
+    - billet_preparation_single_controller | bool
+    - billet_binary_upgrade | default(false) | bool
+
+- name: Refuse a single controller's binary change whose DSN is not supplied
+  ansible.builtin.assert:
+    that:
+      - billet_preparation_dsn_supplied | bool
+    fail_msg: >-
+      This host's ledger is PostgreSQL and its configuration reads the DSN from
+      {{ ((billet_config.server.state.postgres | default({})).dsn_env | default('(no dsn_env)')) | to_json }},
+      which billet_server_environment does not supply with a value. The role renders that
+      environment for the server unit; set it there before changing the binary, since the
+      transaction stops the server before the candidate can say what it lacks.
+  when:
+    - billet_preparation_single_controller | bool
+    - billet_binary_upgrade | default(false) | bool
 
 # A PRE-R MANAGED BINARY ON A POSTGRESQL CONTROLLER is a controller the role
 # cannot move and cannot hold: refused, naming the same route.
