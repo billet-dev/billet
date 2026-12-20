@@ -1260,7 +1260,7 @@ func (s *CacheService) finalizeActionsCache(
 	}
 	lease, fence, err := s.store.AcquireWriter(ctx, archive.StoreKey,
 		session.instance+"/actions/"+archive.ID, cacheWriterTTL)
-	s.countedPublication(session.instance, "an Actions cache writer", err)
+	s.countedPublication(ctx, session.instance, "an Actions cache writer", err)
 	if err != nil {
 		return nil, err
 	}
@@ -1282,7 +1282,7 @@ func (s *CacheService) finalizeActionsCache(
 	}
 	unsettled := false
 	candidate, err := s.snapshotNamed(ctx, session, archive.Volume, &archive.CandidateName, &unsettled)
-	s.countedPublication(session.instance, "an Actions cache snapshot", err)
+	s.countedPublication(ctx, session.instance, "an Actions cache snapshot", err)
 	if writesLost(err) {
 		err = s.noteWritesLost(session, &archive.WritesLost, archive.Volume.Handle, err)
 	}
@@ -1322,7 +1322,7 @@ func (s *CacheService) publishActionsReceipt(
 		return s.publishObjectReceipt(ctx, session, receipt)
 	}
 	current, err := s.store.Current(ctx, receipt.StoreKey)
-	s.countedPublication(session.instance, "an Actions cache lookup", err)
+	s.countedPublication(ctx, session.instance, "an Actions cache lookup", err)
 	if err == nil {
 		return s.completeReceipt(ctx, session, receipt, current)
 	}
@@ -1351,7 +1351,7 @@ func (s *CacheService) publishActionsReceipt(
 		err = s.store.PublishCAS(ctx, receipt.StoreKey, "", receipt.Candidate,
 			receipt.Lease, receipt.Fence)
 		settle(&receipt.Unsettled, was, err)
-		s.countedPublish(session.instance, err)
+		s.countedPublish(ctx, session.instance, err)
 		if !errors.Is(err, storecontract.ErrConflict) {
 			if err != nil {
 				return nil, err
@@ -1365,7 +1365,7 @@ func (s *CacheService) publishActionsReceipt(
 			return actionsReceiptResponse(receipt)
 		}
 		current, currentErr := s.store.Current(ctx, receipt.StoreKey)
-		s.countedPublication(session.instance, "an Actions cache lookup", currentErr)
+		s.countedPublication(ctx, session.instance, "an Actions cache lookup", currentErr)
 		if currentErr == nil {
 			return s.completeReceipt(ctx, session, receipt, current)
 		}
@@ -1428,7 +1428,7 @@ func (s *CacheService) reacquireReceiptWriter(
 	}
 	lease, fence, err := s.store.AcquireWriter(ctx, receipt.StoreKey,
 		session.instance+"/actions/"+receipt.ID, cacheWriterTTL)
-	s.countedPublication(session.instance, "an Actions cache writer", err)
+	s.countedPublication(ctx, session.instance, "an Actions cache writer", err)
 	if err != nil {
 		return err
 	}

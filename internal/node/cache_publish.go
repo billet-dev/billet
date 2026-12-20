@@ -170,7 +170,7 @@ func (s *CacheService) publishDeferred(
 			return false, err
 		}
 		candidate, err := s.snapshotNamed(ctx, session, attachment.Volume, &journal.CandidateName, &journal.Unsettled)
-		s.countedPublication(session.instance, "a cache snapshot", err)
+		s.countedPublication(ctx, session.instance, "a cache snapshot", err)
 		if errors.Is(err, storecontract.ErrVolumeGone) {
 			// NOTHING IS LEFT TO RETRY: an earlier attempt's failure took the clone,
 			// and that failure is what was logged. Asking again until the window
@@ -227,7 +227,7 @@ func (s *CacheService) publishDeferred(
 
 	candidate := *journal.Candidate
 	current, currentErr := s.store.Current(ctx, key)
-	s.countedPublication(session.instance, "a cache lookup", currentErr)
+	s.countedPublication(ctx, session.instance, "a cache lookup", currentErr)
 	if currentErr == nil && current == candidate.Generation {
 		// A publication a crash interrupted after the pointer moved.
 		journal.Phase = phasePublished
@@ -252,7 +252,7 @@ func (s *CacheService) publishDeferred(
 
 		return abandon(refusal)
 	}
-	s.countedPublish(session.instance, err)
+	s.countedPublish(ctx, session.instance, err)
 	if err != nil {
 		journal.Phase = phaseSnapshotted
 		journal.Attempts++
