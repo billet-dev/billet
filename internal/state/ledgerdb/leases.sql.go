@@ -138,7 +138,10 @@ SELECT CAST((SELECT COUNT(*) FROM leases l
                 AND l.deregistered = 0) AS BIGINT) AS active,
        CAST((SELECT COUNT(*) FROM leases l JOIN pool_runners p ON p.lease_id = l.id
               WHERE l.tier = $1 AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
-                AND l.deregistered = 0 AND p.status = 'retiring') AS BIGINT) AS retiring,
+                AND l.deregistered = 0 AND p.tier = $1 AND p.status = 'retiring'
+                AND (p.actual_request_id = 0
+                     OR EXISTS (SELECT 1 FROM job_history h WHERE h.lease_id = l.id AND h.result <> '')))
+            AS BIGINT) AS retiring,
        CAST(COALESCE((SELECT r.generation FROM tier_releases r WHERE r.tier = $1), 0) AS BIGINT) AS releases
 `
 
@@ -156,10 +159,13 @@ type CountActiveRunnersAtRow struct {
 // is one snapshot on either engine (#1098); the statement is one wherever it is read.
 // The predicate is CountActiveRunnerLeases's, and a test holds them equal.
 //
-// AND HOW MANY OF THOSE A POOL RECORD SAYS ARE BEING RETIRED (#1199), in the same snapshot: a
-// member whose job finished and whose deregistration is still being tried serves nothing, though
-// its lease stays charged until its release is proved, and counted beside the runners that can take
-// a job it suppressed a purchase while GitHub still counted work waiting.
+// AND HOW MANY OF THOSE ARE BEING RETIRED WITH NO JOB OF GITHUB'S ON THEM (#1199), in the same
+// snapshot: a member whose job finished, or that never took one, and whose deregistration is still
+// being tried serves nothing, though its lease stays charged until its release is proved, and
+// counted beside the runners that can take a job it suppressed a purchase while GitHub still counted
+// work waiting. A member retired while its job may still run (a contradictory start quarantined, a
+// node's removal) is bound to a job whose result is not recorded, and GitHub's count includes that
+// job, so it is not subtracted.
 func (q *Queries) CountActiveRunnersAt(ctx context.Context, tier string) (CountActiveRunnersAtRow, error) {
 	row := q.db.QueryRowContext(ctx, countActiveRunnersAt, tier)
 	var i CountActiveRunnersAtRow

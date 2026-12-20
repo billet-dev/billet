@@ -16,7 +16,8 @@ import (
 // exactly one, while the retiring member's lease stays charged until its release is proved.
 func TestARetiringMemberSuppressesNoPurchase(t *testing.T) {
 	tiers := []config.Tier{tier("billet-4vcpu-a")}
-	a := newAllocator(t, alloc.Limits{MaxVCPU: 8, MaxMemory: 64 * config.GiB}, tiers)
+	// ROOM FOR EIGHT, so only the reconciliation's own count, never the ceiling, holds it to one.
+	a := newAllocator(t, alloc.Limits{MaxVCPU: 32, MaxMemory: 256 * config.GiB}, tiers)
 	registry := &fakeRunnerRegistry{err: errors.New("github unavailable")}
 	l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(&fakeRunner{}), WithRunnerRegistry(registry))
 
@@ -66,10 +67,64 @@ func TestARetiringMemberSuppressesNoPurchase(t *testing.T) {
 				"bought for the waiting job", pass, members)
 		}
 
-		usage, err := a.Usage(t.Context())
-		if err != nil || usage.Leases != 2 {
-			t.Fatalf("after reconciliation %d: %d leases (%v); want the retiring member's still charged "+
-				"beside the new one", pass, usage.Leases, err)
+		lease, err := a.Lease(t.Context(), retiring.LeaseID)
+		if err != nil || lease.Phase == alloc.PhaseDone || lease.Phase == alloc.PhaseFailed {
+			t.Fatalf("after reconciliation %d the retiring member's lease is %+v (%v); want it still charged",
+				pass, lease, err)
 		}
+	}
+}
+
+// A DIRECT ASSIGNMENT IS LAUNCHED FOR, NOT RELEASED, BESIDE A RETIRING MEMBER (#1199): the message path
+// counts what covers its assigned work as the reconciliation does, so a member being retired with no job
+// does not cover the new job, and the job's own member is launched for its request.
+func TestADirectAssignmentBesideARetiringMemberIsLaunchedFor(t *testing.T) {
+	tiers := []config.Tier{tier("billet-4vcpu-a")}
+	a := newAllocator(t, alloc.Limits{MaxVCPU: 32, MaxMemory: 256 * config.GiB}, tiers)
+	registry := &fakeRunnerRegistry{err: errors.New("github unavailable")}
+	l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(&fakeRunner{}), WithRunnerRegistry(registry))
+
+	if err := l.refillEscrow(t.Context()); err != nil {
+		t.Fatalf("refill escrow: %v", err)
+	}
+
+	if err := l.handle(t.Context(), &Message{MessageID: 1,
+		Assigned:   []dispatch.Job{{RequestID: 11, RunID: 101, JobID: "job-11"}},
+		Statistics: &Statistics{TotalAssignedJobs: 1}}); err != nil {
+		t.Fatalf("launch pool: %v", err)
+	}
+
+	members, err := a.PoolRunners(t.Context(), tiers[0].Label)
+	if err != nil || len(members) != 1 {
+		t.Fatalf("pool members = %+v, err %v", members, err)
+	}
+
+	if err := l.handle(t.Context(), &Message{MessageID: 2,
+		Completed: []dispatch.Job{{RequestID: 11, RunID: 101, JobID: "job-11",
+			RunnerName: members[0].RunnerName, Result: "Succeeded"}},
+		Statistics: &Statistics{TotalAssignedJobs: 0}}); err != nil {
+		t.Fatalf("completion: %v", err)
+	}
+
+	if err := l.handle(t.Context(), &Message{MessageID: 3,
+		Assigned:   []dispatch.Job{{RequestID: 12, RunID: 102, JobID: "job-12"}},
+		Statistics: &Statistics{TotalAssignedJobs: 1}}); err != nil {
+		t.Fatalf("the second assignment: %v", err)
+	}
+
+	members, err = a.PoolRunners(t.Context(), tiers[0].Label)
+	if err != nil {
+		t.Fatalf("PoolRunners: %v", err)
+	}
+
+	launchedFor := false
+	for _, m := range members {
+		if m.Status != alloc.PoolRunnerRetiring && m.LaunchRequestID == 12 {
+			launchedFor = true
+		}
+	}
+
+	if len(members) != 2 || !launchedFor {
+		t.Fatalf("the pool is %+v; want the retiring member and one launched for request 12", members)
 	}
 }

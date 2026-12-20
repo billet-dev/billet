@@ -630,7 +630,9 @@ func admissionOf(ctx context.Context, a *alloc.Allocator, tier string, log *slog
 }
 
 func (l *Listener) activePoolMembers(ctx context.Context) (int, error) {
-	active, err := l.alloc.ActiveRunnerLeases(ctx, l.tier)
+	// THE RUNNERS THAT CAN SERVE, as a reconciliation counts them (#1199): one definition of what
+	// covers an assigned job.
+	active, _, err := l.alloc.ServingRunnersAt(ctx, l.tier)
 	if err != nil {
 		return 0, fmt.Errorf("server: read runner pool for %s assignment: %w", l.tier, err)
 	}
