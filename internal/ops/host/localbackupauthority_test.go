@@ -188,12 +188,10 @@ func TestABackupOfATLSWireDoesNotMakeAnAuthority(t *testing.T) {
 	}
 }
 
-// orderedCall is one call a structural test looks for: where it is, how many blocks of
-// the function's body it is nested in, and whether it runs later than its statement (a
-// defer, a goroutine or a closure).
+// orderedCall is one call a structural test looks for: where it is, and whether it runs
+// later than its statement (a defer, a goroutine or a closure).
 type orderedCall struct {
 	pos      token.Pos
-	depth    int
 	deferred bool
 }
 
@@ -232,10 +230,8 @@ func callsIn(fn *ast.FuncDecl, names []string) map[string][]orderedCall {
 		if call, ok := n.(*ast.CallExpr); ok && want[qualifiedCallee(call)] {
 			c := orderedCall{pos: call.Pos()}
 
-			for _, outer := range stack[1:] {
+			for _, outer := range stack {
 				switch outer.(type) {
-				case *ast.BlockStmt:
-					c.depth++
 				case *ast.DeferStmt, *ast.GoStmt, *ast.FuncLit:
 					c.deferred = true
 				}
@@ -252,41 +248,118 @@ func callsIn(fn *ast.FuncDecl, names []string) map[string][]orderedCall {
 	return found
 }
 
+// headCalls is where each statement directly in block calls name as the statement
+// itself runs: in an if's or a switch's initialiser and condition, or anywhere in a
+// statement with no body of its own; never in a branch, an else, a case or a closure.
+func headCalls(block *ast.BlockStmt, name string) []token.Pos {
+	var heads []ast.Node
+
+	for _, stmt := range block.List {
+		switch st := stmt.(type) {
+		case *ast.IfStmt:
+			heads = append(heads, st.Init, st.Cond)
+		case *ast.SwitchStmt:
+			heads = append(heads, st.Init, st.Tag)
+		case *ast.AssignStmt, *ast.ExprStmt, *ast.DeclStmt, *ast.ReturnStmt:
+			heads = append(heads, st)
+		}
+	}
+
+	var found []token.Pos
+
+	for _, head := range heads {
+		if head == nil {
+			continue
+		}
+
+		ast.Inspect(head, func(n ast.Node) bool {
+			if _, closure := n.(*ast.FuncLit); closure {
+				return false
+			}
+
+			if call, ok := n.(*ast.CallExpr); ok && qualifiedCallee(call) == name {
+				found = append(found, call.Pos())
+			}
+
+			return true
+		})
+	}
+
+	return found
+}
+
+// noTLSBranch is the body of the statement directly in fn's body that branches on a wire
+// that serves no TLS, nil if there is none.
+func noTLSBranch(fn *ast.FuncDecl) *ast.BlockStmt {
+	for _, stmt := range fn.Body.List {
+		st, ok := stmt.(*ast.IfStmt)
+		if !ok || st.Init != nil || st.Else != nil {
+			continue
+		}
+
+		not, ok := st.Cond.(*ast.UnaryExpr)
+		if !ok || not.Op != token.NOT {
+			continue
+		}
+
+		if call, ok := not.X.(*ast.CallExpr); ok {
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "WireServesTLS" {
+				return st.Body
+			}
+		}
+	}
+
+	return nil
+}
+
 // TestTheBackupMintsAfterItsLedgerAndHandsTheAuthorityBack holds the order the tests
 // above cannot reach without root or a ledger that refuses (#2379): the backup makes the
 // authority only once its ledger's source is resolved and before its archive is written,
 // and the mint reads the identity again, makes the authority, then hands it back. Each is
-// called exactly once, as its statement runs (never deferred, in a goroutine or a
-// closure), and the mint's three steps at the top of its body, so none is skipped on a
-// branch the others take.
+// called exactly once, as its own statement runs: the ledger source, the archive and the
+// mint's three steps directly in their function's body, the mint directly in the branch
+// of a wire that serves no TLS, never in another branch, an else, a defer, a goroutine or
+// a closure.
 func TestTheBackupMintsAfterItsLedgerAndHandsTheAuthorityBack(t *testing.T) {
+	backup := findFunc(t, "runLocalBackup")
+	mint := findFunc(t, "mintLoopbackAuthority")
+
+	branch := noTLSBranch(backup)
+	if branch == nil {
+		t.Fatal("runLocalBackup has no `if !….WireServesTLS() { … }` directly in its body")
+	}
+
 	for _, tc := range []struct {
-		fn       string
-		order    []string
-		maxDepth int
+		fn    *ast.FuncDecl
+		order []string
+		in    map[string]*ast.BlockStmt
 	}{
-		// The mint sits in the branch of a wire that serves no TLS and its error's.
-		{"runLocalBackup", []string{"ledgerSource", "mintLoopbackAuthority", "deployarchive.Write"}, 1},
-		{"mintLoopbackAuthority", []string{"state.PeekDeploymentID", "wirecert.LoadOrCreateCA", "acc.HandBack"}, 0},
+		{backup, []string{"ledgerSource", "mintLoopbackAuthority", "deployarchive.Write"}, map[string]*ast.BlockStmt{
+			"ledgerSource": backup.Body, "mintLoopbackAuthority": branch, "deployarchive.Write": backup.Body,
+		}},
+		{mint, []string{"state.PeekDeploymentID", "wirecert.LoadOrCreateCA", "acc.HandBack"}, map[string]*ast.BlockStmt{
+			"state.PeekDeploymentID": mint.Body, "wirecert.LoadOrCreateCA": mint.Body, "acc.HandBack": mint.Body,
+		}},
 	} {
-		calls := callsIn(findFunc(t, tc.fn), tc.order)
+		fn := tc.fn.Name.Name
+		calls := callsIn(tc.fn, tc.order)
 
 		for i, name := range tc.order {
 			if len(calls[name]) != 1 {
-				t.Fatalf("%s calls %s %d times; want once", tc.fn, name, len(calls[name]))
+				t.Fatalf("%s calls %s %d times; want once", fn, name, len(calls[name]))
 			}
 
 			c := calls[name][0]
 			if c.deferred {
-				t.Errorf("%s calls %s later than its statement (deferred, in a goroutine or a closure)", tc.fn, name)
+				t.Errorf("%s calls %s later than its statement (deferred, in a goroutine or a closure)", fn, name)
 			}
 
-			if name != "mintLoopbackAuthority" && c.depth > 0 || c.depth > tc.maxDepth {
-				t.Errorf("%s calls %s %d blocks deep, where it may be skipped", tc.fn, name, c.depth)
+			if !slices.Contains(headCalls(tc.in[name], name), c.pos) {
+				t.Errorf("%s calls %s somewhere it may be skipped, not as a statement of its own block runs", fn, name)
 			}
 
 			if i > 0 && calls[tc.order[i-1]][0].pos >= c.pos {
-				t.Errorf("%s calls %s before %s; want %v in that order", tc.fn, name, tc.order[i-1], tc.order)
+				t.Errorf("%s calls %s before %s; want %v in that order", fn, name, tc.order[i-1], tc.order)
 			}
 		}
 	}
