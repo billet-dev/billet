@@ -81,7 +81,7 @@ func (l *Listener) readKeptCover(ctx context.Context, desired int) keptCover {
 
 	l.kept.coverReads++
 
-	read, err := l.alloc.KeptCover(ctx, l.tier)
+	read, err := l.alloc.KeptCover(ctx, l.tier, l.keptSet())
 	if err != nil {
 		l.log.Warn("could not count what covers this tier's kept assignments; none buys out of turn "+
 			"until it is counted", "tier", l.tier, "error", err)

@@ -806,3 +806,54 @@ func TestATierThatKeepsNothingReadsNoCover(t *testing.T) {
 			len(st.small.kept.rows), st.small.kept.coverReads)
 	}
 }
+
+// A RUNNER OF THE TIER'S FORMER SCALE SET COVERS NONE OF ITS NEW SET'S WORK (#1198). After two
+// tiers swap `runs_on`, or a scale set is made again, the tier's one busy runner is registered to
+// the set it left, and GitHub's count of the new set holds only the new set's two waiting
+// assignments, one urgent and one fresh. Counted by its tier, the old runner was subtracted from
+// that count as running one of them, the cap kept only the fresh row, and the urgent one bought
+// nothing until the old runner finished.
+func TestARunnerOfTheFormerScaleSetCoversNoneOfTheNewSetsWork(t *testing.T) {
+	t.Parallel()
+
+	st := stageKept(t, 4, false)
+
+	runners, err := st.a.PoolRunners(t.Context(), keptSmall)
+	if err != nil || len(runners) != 1 || runners[0].Status != alloc.PoolRunnerBusy {
+		t.Fatalf("the small tier's pool is %+v, %v; want its one busy runner", runners, err)
+	}
+
+	old, err := st.a.Lease(t.Context(), runners[0].LeaseID)
+	if err != nil {
+		t.Fatalf("read the busy runner's lease: %v", err)
+	}
+
+	if err := st.a.RecordLeaseScaleSet(t.Context(), old.ID, old.Epoch, 999); err != nil {
+		t.Fatalf("record the busy runner's former set: %v", err)
+	}
+
+	fresh := st.start.Add(KeptAssignmentUrgency)
+	if _, err := st.a.KeepAssignments(t.Context(), st.small.keptSet(), []alloc.KeptAssignment{
+		{JobID: "J-fresh", RunID: 11, RequestID: -98, ReceivedAt: fresh},
+	}); err != nil {
+		t.Fatalf("keep the fresh row: %v", err)
+	}
+
+	successor := st.listener(keptSmall)
+	st.clock.set(fresh)
+
+	// TWO WAITING ON THE NEW SET, BY GITHUB'S COUNT, which holds nothing of the old runner's.
+	if err := successor.reconcilePool(t.Context(), 2); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	if open := st.openLeases(t); open != 2 || st.timings.outOfTurn != 1 {
+		t.Fatalf("the urgent assignment left %d runners and %d bought out of turn; want one bought for it",
+			open, st.timings.outOfTurn)
+	}
+
+	if bought := st.lines.with(t, "bought a runner ahead of the admission order"); len(bought) != 1 ||
+		stringAttr(bought[0], "job") != "J-kept" {
+		t.Errorf("logged %v; want the one purchase out of turn, for J-kept", bought)
+	}
+}

@@ -1,6 +1,6 @@
--- migration 179: golden_root_reservations
+-- migration 180: golden_root_reservations
 --
--- The twin of internal/state/migrations/0179_golden_root_reservations.sql; the reasoning is there.
+-- The twin of internal/state/migrations/0180_golden_root_reservations.sql; the reasoning is there.
 
 -- +billet:statement
 ALTER TABLE goldens ADD COLUMN reserved_bytes bigint NOT NULL DEFAULT 0 CHECK (reserved_bytes >= 0);

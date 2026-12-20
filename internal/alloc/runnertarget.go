@@ -59,6 +59,50 @@ func (a *Allocator) RecordLeaseGitHubTarget(ctx context.Context, leaseID string,
 	})
 }
 
+// RecordLeaseScaleSet records the scale set a lease's runner is about to be registered to, by
+// GitHub's id, which the caller has proved is its tier's and mints under (#1198).
+//
+// Fenced on the epoch and written once, as the owner is: the same set again is a retry, and
+// another is ErrConflict, because a lease's runner is registered to one set. What covers a
+// scale set's kept assignments is counted from it.
+func (a *Allocator) RecordLeaseScaleSet(ctx context.Context, leaseID string, epoch, scaleSetID int64) error {
+	if scaleSetID <= 0 {
+		return errors.New("alloc: a lease's scale set must be GitHub's id for it")
+	}
+
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := a.load(ctx, tx, leaseID, epoch); err != nil {
+			return err
+		}
+
+		q := state.WriteQueries(tx)
+
+		recorded, err := q.ReadLeaseScaleSet(ctx, leaseID)
+		if err != nil {
+			return fmt.Errorf("alloc: read the scale set of lease %s: %w", leaseID, err)
+		}
+
+		switch recorded {
+		case scaleSetID:
+			return nil
+		case 0:
+		default:
+			return fmt.Errorf("%w: lease %s's runner is registered to scale set %d, not %d",
+				ErrConflict, leaseID, recorded, scaleSetID)
+		}
+
+		if err := q.RecordLeaseScaleSet(ctx, ledgerdb.RecordLeaseScaleSetParams{
+			ScaleSetID: scaleSetID,
+			ID:         leaseID,
+			Epoch:      epoch,
+		}); err != nil {
+			return fmt.Errorf("alloc: record the scale set of lease %s: %w", leaseID, err)
+		}
+
+		return nil
+	})
+}
+
 // LeaseGitHubTarget reports the GitHub owner a lease's runner was registered
 // on, whatever phase the lease is in. Empty when none was recorded; a lease the
 // ledger has no row for is ErrLeaseNotFound.

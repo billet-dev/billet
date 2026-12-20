@@ -1,4 +1,4 @@
--- migration 179: golden_root_reservations
+-- migration 180: golden_root_reservations
 --
 -- A GOLDEN BUILD IS ADMITTED AGAINST server.workspaces.max_storage BEFORE ANYTHING OF IT IS WRITTEN, AND ITS
 -- NODE REFUSES A ROOT PAST WHAT IT RESERVED (#516 stage 4c, ADR-017). Under the deployment's limit a build placed

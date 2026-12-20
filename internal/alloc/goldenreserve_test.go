@@ -17,7 +17,7 @@ func reserveRequest() GoldenBuildRequest {
 }
 
 // A BUILD FROM BEFORE STAGE 4C, OR PLACED ON A NODE BELOW THE WIRE THAT HOLDS ITS ROOT, RESERVES NOTHING (#516
-// stage 4c): a ledger written before migration 179 holds every building golden so, and a build on an older node
+// stage 4c): a ledger written before migration 180 holds every building golden so, and a build on an older node
 // is placed whatever the limit, charged only once its disk is read, as before; the upgrade refuses nothing.
 func TestABuildBelowTheWireThatHoldsItsRootReservesNothing(t *testing.T) {
 	t.Parallel()
