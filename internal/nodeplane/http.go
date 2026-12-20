@@ -81,6 +81,9 @@ type poolRunnerStore interface {
 	// empty when none was recorded.
 	RecordLeaseGitHubTarget(ctx context.Context, leaseID string, epoch int64, path string) error
 	LeaseGitHubTarget(ctx context.Context, leaseID string) (string, error)
+	// RecordLeaseScaleSet records the scale set a lease's runner is about to be registered
+	// to, fenced and written once, which what covers a set's kept assignments is counted by.
+	RecordLeaseScaleSet(ctx context.Context, leaseID string, epoch, scaleSetID int64) error
 }
 
 // TargetSource is a source that names the GitHub owner its credential is for,
@@ -2783,6 +2786,17 @@ func (h *handler) jitConfig(w http.ResponseWriter, r *http.Request) {
 	path := targetPath(src)
 	if path != "" {
 		if err := pool.RecordLeaseGitHubTarget(r.Context(), leaseID, epoch, path); err != nil {
+			writeStoreErr(w, err)
+
+			return
+		}
+	}
+
+	// THE SET IS DURABLE BEFORE ITS RUNNER EXISTS, as the owner is, and it is the id just proved
+	// the tier's: a runner of the tier's former set covers none of its new set's kept assignments
+	// (#1198). A set GitHub gave no id records nothing, which counts as the tier's.
+	if setID > 0 {
+		if err := pool.RecordLeaseScaleSet(r.Context(), leaseID, epoch, int64(setID)); err != nil {
 			writeStoreErr(w, err)
 
 			return

@@ -129,7 +129,7 @@ type ReadOps interface {
 	ListJoinTokenHashes(ctx context.Context) ([]string, error)
 	ListJoinTokens(ctx context.Context) ([]ledgerdb.ListJoinTokensRow, error)
 	ListKeptAssignments(ctx context.Context, arg ledgerdb.ListKeptAssignmentsParams) ([]ledgerdb.ListKeptAssignmentsRow, error)
-	CountKeptCover(ctx context.Context, tier string) (ledgerdb.CountKeptCoverRow, error)
+	CountKeptCover(ctx context.Context, arg ledgerdb.CountKeptCoverParams) (ledgerdb.CountKeptCoverRow, error)
 	ListLeaseIDsOnNode(ctx context.Context, arg ledgerdb.ListLeaseIDsOnNodeParams) ([]string, error)
 	ListLiveNodeNames(ctx context.Context) ([]string, error)
 	ListNodeInventories(ctx context.Context) ([]ledgerdb.ListNodeInventoriesRow, error)
@@ -287,6 +287,7 @@ type ReadOps interface {
 	ReadLeaseClosure(ctx context.Context, id string) (ledgerdb.ReadLeaseClosureRow, error)
 	ReadLeaseEpoch(ctx context.Context, id string) (int64, error)
 	ReadLeaseGitHubTarget(ctx context.Context, id string) (string, error)
+	ReadLeaseScaleSet(ctx context.Context, id string) (int64, error)
 	ReadLeaseJob(ctx context.Context, id string) (ledgerdb.ReadLeaseJobRow, error)
 	ReadLeaseSettlement(ctx context.Context, id string) (ledgerdb.ReadLeaseSettlementRow, error)
 	ReadLeaseTargetSize(ctx context.Context, id string) (ledgerdb.ReadLeaseTargetSizeRow, error)
@@ -820,6 +821,7 @@ type WriteOps interface {
 	RecordLeaseCacheObservation(ctx context.Context, arg ledgerdb.RecordLeaseCacheObservationParams) error
 	RecordLeaseDisruption(ctx context.Context, arg ledgerdb.RecordLeaseDisruptionParams) error
 	RecordLeaseGitHubTarget(ctx context.Context, arg ledgerdb.RecordLeaseGitHubTargetParams) error
+	RecordLeaseScaleSet(ctx context.Context, arg ledgerdb.RecordLeaseScaleSetParams) error
 	RecordMigration(ctx context.Context, arg ledgerdb.RecordMigrationParams) error
 	RecordNodeRevocation(ctx context.Context, arg ledgerdb.RecordNodeRevocationParams) error
 	ReplaceDeniedEnrollment(ctx context.Context, arg ledgerdb.ReplaceDeniedEnrollmentParams) error

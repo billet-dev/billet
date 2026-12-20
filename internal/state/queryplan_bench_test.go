@@ -84,7 +84,7 @@ func BenchmarkTheOpenLeaseReadsOnALongLedger(b *testing.B) {
 			return err
 		},
 		"CountKeptCover": func(q ReadOps) error {
-			_, err := q.CountKeptCover(ctx, "tier-3")
+			_, err := q.CountKeptCover(ctx, ledgerdb.CountKeptCoverParams{Tier: "tier-3", ScaleSetID: 7, Target: "billet-dev"})
 
 			return err
 		},
