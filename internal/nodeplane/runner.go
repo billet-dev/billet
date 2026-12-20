@@ -532,7 +532,9 @@ func (r *Runner) destroy(ctx context.Context, requestID int64, result string,
 	case confirmed && known:
 		r.plane.forgetForRequest(requestID, upTo)
 	case confirmed:
-		r.plane.forgetForRequestOn(requestID, byNode)
+		// A PROVED CLAIM THAT LANDED WHILE THE BROADCAST WAS OUT holds the compute (#2340), and no
+		// answer here was its claimant's: the destroy is not confirmed.
+		confirmed = r.plane.forgetForRequestOn(requestID, byNode)
 	}
 
 	if len(errs) > 0 {
@@ -567,6 +569,10 @@ func (r *Runner) destroy(ctx context.Context, requestID int64, result string,
 	}
 
 	if !confirmed {
+		if !known {
+			owner, _ = r.plane.OwnerOfRequest(requestID)
+		}
+
 		if result != "" {
 			return completionHolderUnavailable(owner.Node, requestID)
 		}

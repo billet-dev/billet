@@ -252,6 +252,11 @@ const (
 	// CodeForceRelease means an operator asserted that custody's compute is gone.
 	// The node drops its local hold and terminalizes the lease itself.
 	CodeForceRelease = "force_release"
+	// CodeHeldElsewhere means another process of the same node holds the lease on a custody
+	// claim (#2340): the asking process adopted it as a guess and must let it go without
+	// destroying anything, since the compute is the other process's. An older node reads it as
+	// an unknown failure and keeps its hold, renewing nothing, which destroys nothing either.
+	CodeHeldElsewhere = "held_elsewhere"
 	// CodeRefused means the request was understood and rejected — a placement
 	// the server will not allow. Retrying it unchanged cannot help.
 	CodeRefused = "refused"

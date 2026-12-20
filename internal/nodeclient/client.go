@@ -2442,6 +2442,8 @@ func (c *Client) decodeErr(resp *http.Response, sentUnder int64) error {
 		return fmt.Errorf("%w: %s", alloc.ErrNoCapacity, body.Message)
 	case nodeapi.CodeForceRelease:
 		return fmt.Errorf("%w: %s", alloc.ErrForceRelease, body.Message)
+	case nodeapi.CodeHeldElsewhere:
+		return fmt.Errorf("%w: %s", dispatch.ErrHeldElsewhere, body.Message)
 	case nodeapi.CodeUnregistered:
 		// THE CLIENT LEARNS IT FIRST, before any caller can branch on it — and
 		// only about the registration this request was sent under.

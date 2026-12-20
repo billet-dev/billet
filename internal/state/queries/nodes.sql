@@ -680,3 +680,12 @@ SELECT id, kind, workspace_id, golden_id, phase
   FROM workspace_computes
  WHERE node = @node AND phase NOT IN ('gone', 'refused')
  ORDER BY id;
+
+-- name: SetNodeCustodyHash :exec
+-- Record the custody hash the node's current process registered with (#2340), '' for none, in its
+-- registration's own transaction: what a lease bound to it is recorded launched with.
+UPDATE nodes SET custody_hash = @custody_hash WHERE name = @name;
+
+-- name: ReadNodeCustodyHash :one
+-- The custody hash the node's current process registered with, '' for none (#2340).
+SELECT custody_hash FROM nodes WHERE name = @name;

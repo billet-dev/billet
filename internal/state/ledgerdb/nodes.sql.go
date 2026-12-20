@@ -1234,6 +1234,18 @@ func (q *Queries) ReadNodeCordon(ctx context.Context, name string) (ReadNodeCord
 	return i, err
 }
 
+const readNodeCustodyHash = `-- name: ReadNodeCustodyHash :one
+SELECT custody_hash FROM nodes WHERE name = $1
+`
+
+// The custody hash the node's current process registered with, ” for none (#2340).
+func (q *Queries) ReadNodeCustodyHash(ctx context.Context, name string) (string, error) {
+	row := q.db.QueryRowContext(ctx, readNodeCustodyHash, name)
+	var custody_hash string
+	err := row.Scan(&custody_hash)
+	return custody_hash, err
+}
+
 const readNodeEpoch = `-- name: ReadNodeEpoch :one
 SELECT epoch FROM nodes WHERE name = $1
 `
@@ -1504,6 +1516,22 @@ func (q *Queries) RecordNodeUpgradeClaim(ctx context.Context, arg RecordNodeUpgr
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const setNodeCustodyHash = `-- name: SetNodeCustodyHash :exec
+UPDATE nodes SET custody_hash = $1 WHERE name = $2
+`
+
+type SetNodeCustodyHashParams struct {
+	CustodyHash string
+	Name        string
+}
+
+// Record the custody hash the node's current process registered with (#2340), ” for none, in its
+// registration's own transaction: what a lease bound to it is recorded launched with.
+func (q *Queries) SetNodeCustodyHash(ctx context.Context, arg SetNodeCustodyHashParams) error {
+	_, err := q.db.ExecContext(ctx, setNodeCustodyHash, arg.CustodyHash, arg.Name)
+	return err
 }
 
 const uncordonNode = `-- name: UncordonNode :execrows

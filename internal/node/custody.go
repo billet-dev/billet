@@ -518,7 +518,7 @@ func (r *Runner) renewHeld(ctx context.Context) {
 		}
 
 		if errors.Is(err, alloc.ErrLeaseNotFound) || errors.Is(err, alloc.ErrFenced) ||
-			errors.Is(err, alloc.ErrForceRelease) {
+			errors.Is(err, alloc.ErrForceRelease) || errors.Is(err, dispatch.ErrHeldElsewhere) {
 			// Expected once a job finishes: the listener released the lease and Tend
 			// is about to clean up the compute. Not worth a line every few seconds.
 			continue
@@ -595,6 +595,27 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 	// without a renewal having landed. The durable reason needs only the second.
 	heartbeatOK, epochCurrent := false, false
 	if err := r.alloc.Heartbeat(ctx, c.leaseID, c.epoch.Load()); err != nil {
+		// ANOTHER PROCESS OF THIS NODE HOLDS IT ON A CUSTODY CLAIM (#2340), which this one adopted
+		// as a guess: the hold is let go, and nothing is destroyed or released, since the compute is
+		// that process's. The sweep leaves its instance alone while its lease is open here.
+		if errors.Is(err, dispatch.ErrHeldElsewhere) {
+			r.log.Info("another process of this node holds this lease on its custody claim; letting "+
+				"this process's hold go and destroying nothing", "lease", c.leaseID, "name", c.name)
+
+			r.mu.Lock()
+			if r.custody[c.leaseID] == c {
+				delete(r.custody, c.leaseID)
+			}
+			r.mu.Unlock()
+
+			// ITS MEASUREMENT GOES WITH IT, as a superseded process's does: the claimant measures it.
+			if c.measured.CompareAndSwap(true, false) {
+				r.forgetMonitoring(c.name)
+			}
+
+			return nil
+		}
+
 		if errors.Is(err, alloc.ErrForceRelease) {
 			if removeErr := r.ensureRegistrationRemoved(ctx, c); removeErr != nil {
 				return fmt.Errorf("node: remove force-released runner before settlement: %w",

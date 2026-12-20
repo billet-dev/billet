@@ -40,6 +40,9 @@ type recordingLedger struct {
 	// afterRenewal, when set, runs after every renewal the ledger answered,
 	// with its answer, before the answer is returned.
 	afterRenewal func(leaseID string, err error)
+	// heldElsewhere, when set, answers every renewal as the plane answers a process whose adopted
+	// lease another process of its node holds on a custody claim (#2340).
+	heldElsewhere atomic.Bool
 }
 
 func (l *recordingLedger) Lease(ctx context.Context, leaseID string) (*alloc.Lease, error) {
@@ -68,6 +71,9 @@ func (l *recordingLedger) note(event string) {
 
 func (l *recordingLedger) Heartbeat(ctx context.Context, leaseID string, epoch int64) error {
 	l.note("heartbeat " + leaseID)
+	if l.heldElsewhere.Load() {
+		return fmt.Errorf("%w: %s", dispatch.ErrHeldElsewhere, leaseID)
+	}
 	if l.failRenewal.Load() > 0 && l.failRenewal.Add(-1) == 0 {
 		return errors.New("the renewal was lost on the way")
 	}
@@ -1071,5 +1077,89 @@ func TestRecoveryRemovesTheCheckpointsOfComputeThatIsGone(t *testing.T) {
 	}
 	if _, err := os.Stat(other); err != nil {
 		t.Errorf("recovery removed a file that is no checkpoint: %v", err)
+	}
+}
+
+// A HOLD ANOTHER PROCESS OF THIS NODE CLAIMED IS LET GO, AND NOTHING IS DESTROYED (#2340). A process
+// that adopted a running job finds its renewal answered held elsewhere: its tend lets the hold go,
+// releases nothing and destroys nothing, and renews it no more, since the job is the claimant's.
+func TestAHoldAnotherProcessClaimedIsLetGoWithNothingDestroyed(t *testing.T) {
+	h := newHandoverHost(t)
+
+	first, _ := h.process(t)
+	h.launch(t, first)
+
+	adopter, adopterMonitor := h.process(t)
+	if err := adopter.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	if held := adopter.heldLeases(); !held[h.lease.ID] {
+		t.Fatalf("the adopter holds %v, want the running job, or this proves nothing", held)
+	}
+
+	if !adopterMonitor.Measuring(h.name) {
+		t.Fatal("the adopter does not measure the job it adopted, so its forgetting proves nothing")
+	}
+
+	h.rec.heldElsewhere.Store(true)
+
+	if err := adopter.Tend(t.Context()); err != nil {
+		t.Fatalf("Tend = %v, want a hold held elsewhere let go", err)
+	}
+
+	if held := adopter.heldLeases(); len(held) != 0 {
+		t.Errorf("the adopter still holds %v", held)
+	}
+
+	if adopterMonitor.Measuring(h.name) {
+		t.Error("the adopter still measures the job it let go; its claimant measures it")
+	}
+
+	if len(h.p.destroyAttempts) != 0 {
+		t.Errorf("destroyed %v, want nothing", h.p.destroyAttempts)
+	}
+
+	renewals := 0
+	for _, e := range h.rec.sent() {
+		if strings.HasPrefix(e, "release ") {
+			t.Errorf("released the lease: %v", h.rec.sent())
+		}
+		if e == "heartbeat "+h.lease.ID {
+			renewals++
+		}
+	}
+
+	if err := adopter.Tend(t.Context()); err != nil {
+		t.Fatalf("a second Tend: %v", err)
+	}
+
+	again := 0
+	for _, e := range h.rec.sent() {
+		if e == "heartbeat "+h.lease.ID {
+			again++
+		}
+	}
+
+	if again != renewals {
+		t.Errorf("the adopter renewed the lease %d more times after letting it go", again-renewals)
+	}
+
+	// ITS NEXT RECOVERY, at a registration again, finds the job still running and leaves it to the
+	// claimant: it neither fails, nor adopts it, nor destroys it.
+	if err := adopter.Recover(t.Context()); err != nil {
+		t.Fatalf("a recovery after letting the hold go = %v, want the job left to its claimant", err)
+	}
+
+	if err := adopter.Tend(t.Context()); err != nil {
+		t.Fatalf("Tend after the recovery: %v", err)
+	}
+
+	if held := adopter.heldLeases(); len(held) != 0 {
+		t.Errorf("after its recovery the adopter holds %v", held)
+	}
+
+	if len(h.p.destroyAttempts) != 0 {
+		t.Errorf("the recovery destroyed %v, want nothing", h.p.destroyAttempts)
 	}
 }
