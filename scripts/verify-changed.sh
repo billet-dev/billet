@@ -60,6 +60,10 @@
 #   - cmd/billet's two CLI-reference tests, by name, when a Go file that is not a
 #     test changed under internal/ops/ or internal/cli/, where a command's flags
 #     are defined, and cmd/billet is not tested whole (#1479);
+#   - the tree's inventories, by name and uncached, when any Go file changed or any
+#     path is gone: each test outside scripts/ that holds what it finds across
+#     the whole tree, run in its own package unless that package is tested whole
+#     (#2355);
 #   - golangci-lint on the changed packages of the root module, for this
 #     platform, with --allow-serial-runners because its lock is machine-wide and
 #     a second run without it fails rather than waits. Packages, never files: a
@@ -1067,6 +1071,37 @@ if [ "${#cli_paths[@]}" -gt 0 ] && ! contains cmd/billet ${pkg_dirs[@]+"${pkg_di
 		say "cmd/billet holds no Go file, so the CLI reference could not be checked"
 		fail "the CLI reference (no cmd/billet)"
 	fi
+fi
+
+# THE TREE'S INVENTORIES, BY NAME, for any Go file: a test in a package of its own that
+# walks every package's source and holds what it finds (every reader of the backup
+# block, every raw SQL statement, every device map) fails on a change to some other
+# package, which the selection above never tests it for. #2352 added a reader of the
+# backup block in internal/app and broke main on internal/ops/host's inventory of them
+# (#2355). UNCACHED, like the indexes: they read the tree through the filesystem, whose
+# walk the test cache does not record whole. scripts/verify_inventories_test.go fails
+# on a test file that walks the tree from above its package and is neither run here
+# nor exempted there.
+inventory() {
+	local dir=$1
+	shift
+	if contains "$dir" ${pkg_dirs[@]+"${pkg_dirs[@]}"}; then
+		return 0
+	fi
+	if ! has_go "$dir"; then
+		say "$dir holds no Go file, so its inventory could not be run"
+		fail "the inventory in $dir (no Go file)"
+		return 0
+	fi
+	run "the inventory in $dir" go test -count=1 "$@"
+}
+
+if [ "$indexes_due" -eq 1 ]; then
+	inventory internal/ops/host -run '^(TestNoRunningNodeReadsTheBackupBlock)$' ./internal/ops/host
+	inventory internal/app -run '^(TestOnlyTheEvictionPassSweepsTheKernelMappings|TestATargetsCredentialIsChosenInOnePlace)$' ./internal/app
+	inventory internal/state -run '^(TestTheAllowlistTableNamesEveryRawStatement)$' ./internal/state
+	inventory internal/realsandbox -run '^(TestEveryRealTestReachesCephThroughTheGuard)$' ./internal/realsandbox
+	inventory internal/store/ceph -run '^(TestOnlyRbdMapBuildsADeviceMap)$' ./internal/store/ceph
 fi
 
 # The modules to check: every one a changed package or a changed go.mod is in.
