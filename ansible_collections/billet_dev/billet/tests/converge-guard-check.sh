@@ -780,6 +780,75 @@ FAKE
   chmod 0755 "$fakes/$tool"
 done
 
+# SYSTEMD-RUN IN THE NAMESPACE, where there is no bus to start a transient unit on: the
+# role runs `billet check` and `billet status` in the server unit's environment through
+# systemd-run with EnvironmentFile= (billet_check_through_unit_environment, #2359), which
+# this runs as systemd would, in the case's own namespace: the environment file read as
+# systemd reads one (a leading `-` makes it optional; NAME=value lines, the value verbatim,
+# `#` and `;` comments), -E and --setenv applied after it, and the command's exit status
+# returned. Only with BILLET_GATE_SERVICES, as the other service fakes; otherwise the
+# real one.
+cat >"$work/systemd-run-fake.py" <<'PYRUN'
+import os, re, sys
+args = sys.argv[1:]
+env = dict(os.environ)
+files, sets = [], []
+while args and args[0].startswith('-'):
+    a = args.pop(0)
+    if a == '--':
+        break
+    if a in ('-p', '--property', '-E', '--setenv'):
+        value = args.pop(0)
+        (files if a in ('-p', '--property') else sets).append(value)
+    elif a.startswith('--property='):
+        files.append(a.split('=', 1)[1])
+    elif a.startswith('--setenv='):
+        sets.append(a.split('=', 1)[1])
+    elif a in ('--quiet', '--pipe', '--wait', '--collect') or a.startswith(('--service-type=', '--uid=')):
+        continue
+    else:
+        sys.exit('the systemd-run fake does not know ' + a)
+for prop in files:
+    key, _, value = prop.partition('=')
+    if key == 'User':
+        continue
+    if key != 'EnvironmentFile':
+        sys.exit('the systemd-run fake does not know the property ' + key)
+    optional = value.startswith('-')
+    path = value[1:] if optional else value
+    try:
+        text = open(path).read()
+    except FileNotFoundError:
+        if optional:
+            continue
+        sys.exit('systemd-run fake: no environment file ' + path)
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line[0] in '#;':
+            continue
+        name, sep, val = line.partition('=')
+        if sep and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name.strip()):
+            env[name.strip()] = val
+for pair in sets:
+    name, _, val = pair.partition('=')
+    env[name] = val
+if not args:
+    sys.exit('the systemd-run fake was given no command')
+os.execvpe(args[0], args, env)
+PYRUN
+real=$(command -v systemd-run || true)
+cat >"$fakes/systemd-run" <<FAKE
+#!/bin/sh
+if [ -z "\${BILLET_GATE_LOG:-}" ] && [ -r /var/lib/billet-gate.env ]; then . /var/lib/billet-gate.env; fi
+if [ -n "\${BILLET_GATE_SERVICES:-}" ]; then
+  printf 'role=systemd-run\nargv=%s\n---\n' "\$*" >>"\${BILLET_GATE_LOG:-/dev/null}"
+  exec '$python' '$work/systemd-run-fake.py' "\$@"
+fi
+if [ -z '$real' ]; then echo 'systemd-run is unavailable outside the recovery fake' >&2; exit 97; fi
+exec '$real' "\$@"
+FAKE
+chmod 0755 "$fakes/systemd-run"
+
 cat >"$fakes/suffix" <<'FAKE'
 #!/bin/sh
 printf 'role=suffix\nargv0=%s\nargv=%s\nuid=%s\n---\n' "$0" "$*" "$(id -u)" >>"${BILLET_GATE_LOG:-/dev/null}"
