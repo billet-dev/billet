@@ -109,6 +109,17 @@ func (p Provisioner) EnsureScaleSet(
 	return &server.ScaleSet{ID: set.ID, Name: set.Name, Group: set.Group}, nil
 }
 
+// DescribeScaleSet looks a tier's scale set up by its name and runner group without making one, nil
+// when there is none (#2377).
+func (p Provisioner) DescribeScaleSet(ctx context.Context, name, group string) (*server.ScaleSet, error) {
+	set, _, err := p.Client.Describe(ctx, name, group)
+	if err != nil || set == nil {
+		return nil, err
+	}
+
+	return &server.ScaleSet{ID: set.ID, Name: set.Name, Group: set.Group}, nil
+}
+
 // Session opens a long-poll session on one scale set.
 func (p Provisioner) Session(ctx context.Context, scaleSetID int, owner string) (server.Session, error) {
 	return p.Client.Session(ctx, scaleSetID, owner)

@@ -40,6 +40,13 @@ type Provisioner interface {
 	RunnerRegistry
 }
 
+// scaleSetDescriber looks a tier's scale set up by its name and runner group without making one,
+// answering nil when there is none. A provisioner that does not is never asked whether its set was
+// made again (#2377).
+type scaleSetDescriber interface {
+	DescribeScaleSet(ctx context.Context, name, group string) (*ScaleSet, error)
+}
+
 type trustedRunnerGroupValidator interface {
 	ValidateTrustedRunnerGroup(ctx context.Context, group string, wantWorkflows []string) error
 }
@@ -968,6 +975,9 @@ func (s *Server) runTier(ctx context.Context, t *config.Tier, set *ScaleSet, pro
 		WithSessionReopen(func(ctx context.Context) (Session, error) {
 			return s.openSession(ctx, t, set, prov)
 		}),
+		// WHICH SET THE LAST OPEN WAS ON (#2377): written only by openSession, which the listener's
+		// reopen runs and hands its answer back from, so it is read after it is written.
+		WithScaleSetSource(func() int { return set.ID }),
 		WithPoolLaunchBatch(poolLaunchBatchFor(t)), WithHoldOnFailure(t.HoldDuration()))
 	if !s.foregroundLaunches {
 		opts = append(opts, WithBackgroundLaunches())
@@ -1047,6 +1057,13 @@ func (s *Server) openSession(ctx context.Context, t *config.Tier, set *ScaleSet,
 				"to expire it. Queued jobs are not lost while this waits",
 				"tier", t.Label, "runs_on", t.ScaleSetName(), "attempt", attempt, "retry-in", wait)
 		default:
+			// A SET MADE AGAIN UNDER A NEW ID (#2377) is served under it, proved by GitHub naming a set of
+			// the tier's name with another id, never by the open's error, whose words are not measured:
+			// the set the tier opened on is gone, and GitHub gives its jobs to the new one.
+			if s.followRemadeScaleSet(ctx, t, set, prov) {
+				continue
+			}
+
 			return nil, fmt.Errorf("server: open session for tier %s: %w", t.Label, err)
 		}
 
@@ -1064,6 +1081,44 @@ func (s *Server) openSession(ctx context.Context, t *config.Tier, set *ScaleSet,
 		case <-timer.C:
 		}
 	}
+}
+
+// followRemadeScaleSet moves a tier to its scale set when GitHub names one of the tier's name with an
+// id other than the one it opened on, recording it as the tier's before it does, as a start records
+// it, so a teardown removes the set billet serves. Anything else (no describer, nothing by the name,
+// the same id, a lookup or a record that failed) moves nothing, and the open fails as before.
+func (s *Server) followRemadeScaleSet(ctx context.Context, t *config.Tier, set *ScaleSet, prov Provisioner) bool {
+	describer, ok := prov.(scaleSetDescriber)
+	if !ok {
+		return false
+	}
+
+	found, err := describer.DescribeScaleSet(ctx, t.ScaleSetName(), t.RunnerGroup)
+	if err != nil || found == nil || found.ID == set.ID || found.ID == 0 {
+		return false
+	}
+
+	if s.completionStore != nil && len(s.targets) > 0 {
+		target, _ := s.targetFor(t)
+
+		if err := s.completionStore.RecordScaleSet(ctx, state.ScaleSetRecord{
+			Target: target.Config.Path(), RunnerGroup: found.Group, Label: t.ScaleSetName(), ID: found.ID,
+		}); err != nil {
+			s.log.Error("this tier's scale set was made again under a new id, and it could not be recorded, so "+
+				"this tier is not moved to it; asked again at the next failed open", "tier", t.Label,
+				"runs_on", t.ScaleSetName(), "was", set.ID, "now", found.ID, "error", err)
+
+			return false
+		}
+	}
+
+	s.log.Warn("this tier's scale set was made again under a new id; serving it under that id, and the "+
+		"assignments kept for the old one are forgotten, as GitHub gives their jobs to the new one",
+		"tier", t.Label, "runs_on", t.ScaleSetName(), "was", set.ID, "now", found.ID)
+
+	set.ID, set.Group = found.ID, found.Group
+
+	return true
 }
 
 // listenerOpts is what every listener this control plane starts is configured
