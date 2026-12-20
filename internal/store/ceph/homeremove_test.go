@@ -559,15 +559,18 @@ func TestAHomesKeysAreReadStrictly(t *testing.T) {
 	}{
 		"refused by the caps": {r: reply{err: cacheExitError{code: exitEACCES, message: "exit status 13"}},
 			want: "`fs subvolume authorized_list` is refused"},
-		"a failure":          {r: reply{err: cacheExitError{code: 110, message: "exit status 110"}}, want: failed},
-		"a subvolume gone":   {r: reply{err: cacheExitError{code: exitENOENT, message: "exit status 2"}}, want: failed},
-		"null":               {r: reply{out: []byte("\nnull\n")}, want: garbled},
-		"an object":          {r: reply{out: []byte("\n{}\n")}, want: garbled},
-		"nothing":            {r: reply{out: []byte("")}, want: garbled},
-		"an entry of two":    {r: reply{out: []byte(`[{"a": "rw", "b": "r"}]`)}, want: garbled},
-		"an entry of none":   {r: reply{out: []byte(`[{}]`)}, want: garbled},
-		"two lists":          {r: reply{out: []byte("[]\n[]")}, want: garbled},
-		"a level not a word": {r: reply{out: []byte(`[{"a": 1}]`)}, want: garbled},
+		"a failure":            {r: reply{err: cacheExitError{code: 110, message: "exit status 110"}}, want: failed},
+		"a subvolume gone":     {r: reply{err: cacheExitError{code: exitENOENT, message: "exit status 2"}}, want: failed},
+		"null":                 {r: reply{out: []byte("\nnull\n")}, want: garbled},
+		"an object":            {r: reply{out: []byte("\n{}\n")}, want: garbled},
+		"nothing":              {r: reply{out: []byte("")}, want: garbled},
+		"an entry of two":      {r: reply{out: []byte(`[{"a": "rw", "b": "r"}]`)}, want: garbled},
+		"an entry of none":     {r: reply{out: []byte(`[{}]`)}, want: garbled},
+		"two lists":            {r: reply{out: []byte("[]\n[]")}, want: garbled},
+		"a level that is null": {r: reply{out: []byte(`[{"a": null}]`)}, want: garbled},
+		"an id named twice":    {r: reply{out: []byte(`[{"a": "rw", "a": "r"}]`)}, want: garbled},
+		"a list in an entry":   {r: reply{out: []byte(`[["a", "rw"]]`)}, want: garbled},
+		"a level not a word":   {r: reply{out: []byte(`[{"a": 1}]`)}, want: garbled},
 	} {
 		f, h, name := guardedHome(t)
 		f.answer["fs subvolume authorized_list homes "+name] = a.r
@@ -597,16 +600,89 @@ func TestARefusalNamesAHomesKeysBounded(t *testing.T) {
 		f.keys[name] = append(f.keys[name], fmt.Sprintf("billet-home-homes-billet-%s-%032x", name, i))
 	}
 
-	f.keys[name][0] = "Evil\nName"
+	// SORTED FIRST, these are what the refusal names: a valid start with a newline after it, the longest name it
+	// spells, one past it, and an empty one, beside a name it spells.
+	longest := "a" + strings.Repeat("b", 127)
+	f.keys[name] = append(f.keys[name][:7], "", "a\nb", longest, longest+"b")
+	slices.Sort(f.keys[name])
 
 	_, err := removeAsked(t, f, h)
 	if !errors.Is(err, ErrHomeHoldsKeys) {
 		t.Fatalf("Remove = %v; want ErrHomeHoldsKeys", err)
 	}
 
-	if msg := err.Error(); strings.Contains(msg, "Evil") || !strings.Contains(msg, "a name billet does not make") ||
+	msg := err.Error()
+	if strings.Contains(msg, "a\nb") || !strings.Contains(msg, "client."+longest+",") ||
+		strings.Contains(msg, longest+"b") || strings.Count(msg, "a name billet does not make") != 3 ||
 		!strings.Contains(msg, "and 3 more") || !strings.Contains(msg, "has 11") || strings.Count(msg, "client.") != 8 {
-		t.Errorf("a refusal of 11 keys reads %q; want 8 named and 3 more", msg)
+		t.Errorf("a refusal of 11 keys reads %q; want 8 named, the three it does not spell replaced, and 3 more", msg)
+	}
+}
+
+// EVERY HOME IS REFUSED BESIDE A KEY, guarded or not: a home made before guards, and a guarded home whose run resumes
+// with its guard deleted under its own mark, each listed after the mark, nothing deleted.
+func TestEveryHomeIsRefusedBesideAKey(t *testing.T) {
+	t.Parallel()
+
+	for what, setup := range map[string]func(t *testing.T) (*homesFake, *Homes, string){
+		"a home made before guards": func(t *testing.T) (*homesFake, *Homes, string) {
+			t.Helper()
+
+			f := newHomesFake()
+			h := newTestHomes(t, f)
+			name := h.Name(homeOwner)
+
+			return f, h, name
+		},
+		"a guarded home resumed, its guard gone under its mark": func(t *testing.T) (*homesFake, *Homes, string) {
+			t.Helper()
+
+			f, h, name := guardedHome(t)
+			admitted := mustState(t, h)
+			f.mark(name, homeIncarnation, testRemoval, admitted.Generation)
+			f.snapshots[name] = nil
+
+			return f, h, name
+		},
+	} {
+		f, h, name := setup(t)
+		admitted := mustState(t, h)
+
+		if what == "a guarded home resumed, its guard gone under its mark" {
+			admitted.Guarded = true
+		}
+
+		f.keys[name] = []string{h.Entity(name, "0123456789abcdef0123456789abcdef")}
+		before := len(f.commands())
+		err := h.Remove(t.Context(), homeOwner, admitted, testRemoval, readyNow)
+		commands := f.commands()[before:]
+
+		mark := indexOf(commands, "fs subvolume metadata set homes "+name+" billet-removing-")
+		listed := slices.Index(commands, "fs subvolume authorized_list homes "+name+" --group_name billet")
+
+		switch {
+		case !errors.Is(err, ErrHomeHoldsKeys):
+			t.Errorf("%s: Remove = %v; want ErrHomeHoldsKeys", what, err)
+		case mark < 0 || listed <= mark:
+			t.Errorf("%s: listed at %d, marked at %d:\n%s", what, listed, mark, strings.Join(commands, "\n"))
+		case indexOf(commands, "fs subvolume snapshot rm") >= 0 || indexOf(commands, "fs subvolume rm") >= 0:
+			t.Errorf("%s: something was deleted:\n%s", what, strings.Join(commands, "\n"))
+		}
+	}
+}
+
+// A PROBE'S LISTING IS ITS GROUP'S: the removal probe asks `authorized_list` of a name no home has in the homes'
+// own group, and of nothing else.
+func TestTheRemovalProbeListsKeysInItsGroup(t *testing.T) {
+	t.Parallel()
+
+	f := newHomesFake()
+	if err := newTestHomes(t, f).RemovalAvailable(t.Context()); err != nil {
+		t.Fatalf("RemovalAvailable: %v", err)
+	}
+
+	if !slices.Contains(f.commands(), "fs subvolume authorized_list homes "+removalProbeName+" --group_name billet") {
+		t.Errorf("the probe asked %v; want the listing of %s in group billet", f.commands(), removalProbeName)
 	}
 }
 

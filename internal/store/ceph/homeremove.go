@@ -438,23 +438,10 @@ func (h *Homes) holdsNoKey(ctx context.Context, name string) error {
 			err)
 	}
 
-	var listed []map[string]string
-	if err := json.Unmarshal(out, &listed); err != nil || listed == nil {
+	ids, ok := listedKeys(out)
+	if !ok {
 		return fmt.Errorf("ceph: the home %s's keys were not listed as `authorized_list` lists them, so it was not "+
 			"removed", name)
-	}
-
-	var ids []string
-
-	for _, entry := range listed {
-		if len(entry) != 1 {
-			return fmt.Errorf("ceph: the home %s's keys were not listed as `authorized_list` lists them, so it "+
-				"was not removed", name)
-		}
-
-		for id := range entry {
-			ids = append(ids, id)
-		}
 	}
 
 	if len(ids) == 0 {
@@ -478,6 +465,52 @@ func (h *Homes) holdsNoKey(ctx context.Context, name string) error {
 	return fmt.Errorf("%w: the home %s has %d (client.%s%s); revoke each (billet's own are revoked once their "+
 		"compute is proved gone), then run the removal again", ErrHomeHoldsKeys, name, len(ids),
 		strings.Join(shown, ", client."), more)
+}
+
+// listedKeys is the auth ids `authorized_list` printed, read token by token: one JSON list, each entry an object of
+// exactly one member whose value is a string, and nothing after it. A decoder into maps would take a null for a
+// string and fold a member named twice into one.
+func listedKeys(out []byte) ([]string, bool) {
+	var entries []json.RawMessage
+	if err := json.Unmarshal(out, &entries); err != nil || entries == nil {
+		return nil, false
+	}
+
+	ids := make([]string, 0, len(entries))
+
+	for _, entry := range entries {
+		d := json.NewDecoder(bytes.NewReader(entry))
+
+		var tokens []json.Token
+
+		for {
+			tok, err := d.Token()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+
+			if err != nil {
+				return nil, false
+			}
+
+			tokens = append(tokens, tok)
+		}
+
+		if len(tokens) != 4 || tokens[0] != json.Delim('{') || tokens[3] != json.Delim('}') {
+			return nil, false
+		}
+
+		id, isID := tokens[1].(string)
+		_, isLevel := tokens[2].(string)
+
+		if !isID || !isLevel {
+			return nil, false
+		}
+
+		ids = append(ids, id)
+	}
+
+	return ids, true
 }
 
 // entityNameRe is a cephx id a refusal may name: the characters an auth id billet makes is spelled in, bounded,

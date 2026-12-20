@@ -118,6 +118,8 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 		key == "fs subvolume rm homes billet-check-absent --group_name billetx",
 		key == "fs subvolume snapshot rm homes billet-check-absent billet-guard-probe --group_name billetx":
 		return nil, cacheExitError{code: exitEACCES, message: "exit status 13: Error EACCES: access denied"}
+	case strings.HasPrefix(key, "fs subvolume authorized_list ") && !strings.HasSuffix(key, " --group_name billet"):
+		return nil, fmt.Errorf("the fake lists keys only in group billet: %s", key)
 	case key == "fs subvolume rm homes "+removalProbeName+" --group_name billet":
 		return nil, cacheExitError{code: exitENOENT, message: "exit status 2: Error ENOENT: subvolume does not exist"}
 	// A SNAPSHOT'S OR A GENERATION'S COMMAND on a subvolume that is not there: ENOENT, as on 20.2.3 with the caps.

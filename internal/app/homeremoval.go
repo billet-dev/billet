@@ -377,9 +377,11 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 	// THE NAMESPACE IS UNCHECKED, and said so: the purge takes the file system's own objects, and one written into
 	// it raw outlives it, which this control plane holds no cap to list (measured on 20.2.3, 2026-12-20).
 	ns := homes.Namespace(agentauth.Owner{Org: org, User: user})
-	done := fmt.Sprintf("the home's subvolume is removed, which the cluster purges, and no longer read; every key to "+
-		"it was revoked before, and the cluster listed none as it was removed. Its RADOS namespace %s is unchecked: "+
-		"list it with an administrator's key (rados -p <data pool> -N %s ls) and remove what it holds by name", ns, ns)
+	done := fmt.Sprintf("the home's subvolume is proved absent, removed by this run or gone before it, and every key "+
+		"the ledger owed to it was revoked before. Its RADOS namespace %s is unchecked, and every home made again "+
+		"under its name shares it: only while no home of that name is there and the volume reports no pending "+
+		"subvolume deletion, list it with an administrator's key (rados -p <data pool> -N %s ls) and remove what "+
+		"it holds by name", ns, ns)
 
 	switch {
 	case asked && runErr == nil:
