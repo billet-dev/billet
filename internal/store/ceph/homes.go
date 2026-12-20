@@ -1129,19 +1129,20 @@ func (h *Homes) checkNarrow(ctx context.Context) []error {
 }
 
 // provisioningCommands are the volumes module's commands the control plane runs: Ensure's,
-// Revoke's, Remove's (#1465), the guard's and the generation's (#2244) and Check's, and no
-// other, so it cannot list the homes. An identity granted these before Remove's was, or before
+// Revoke's, Remove's (#1465), the guard's and the generation's (#2244), the listing of a home's
+// keys its ledger forgot (#1279) and Check's, and no other. An identity granted these before Remove's was, or before
 // the guard's, is still accepted: its homes are made and revoked as before, unguarded, and
 // Check reports their removal unavailable (RemovalAvailable).
 var provisioningCommands = []string{"fs subvolume create", "fs subvolume info", "fs subvolume authorize",
 	"fs subvolume deauthorize", "fs subvolume evict", "fs subvolume rm", "fs subvolumegroup getpath",
 	"fs subvolume snapshot create", "fs subvolume snapshot rm", "fs subvolume snapshot ls",
-	"fs subvolume metadata set", "fs subvolume metadata get"}
+	"fs subvolume metadata set", "fs subvolume metadata get", "fs subvolume authorized_list"}
 
-// guardCommands are the commands a home's guard and generation need (#2244), which an identity
-// granted its caps before them lacks.
+// guardCommands are the commands the current caps add to those from before guards: a home's guard
+// and generation (#2244), and the read-only listing of a home's keys (#1279), granted with them so
+// an identity's caps change once.
 var guardCommands = []string{"fs subvolume snapshot create", "fs subvolume snapshot rm", "fs subvolume snapshot ls",
-	"fs subvolume metadata set", "fs subvolume metadata get"}
+	"fs subvolume metadata set", "fs subvolume metadata get", "fs subvolume authorized_list"}
 
 // volumeCommands are the listings Check reads to prove the volume is this
 // deployment's alone, granted in the volume and no further.
