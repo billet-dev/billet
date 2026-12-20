@@ -229,3 +229,5 @@ ceb91216299a A guest image build installs the runner its billet source pins, not
 774b8ebe0437 The host role's variables now name the second Apps' key sources (#991 part 4); host-role.md restates the list with billet_workspaces_app_key_srcs and billet_comments_app_key_srcs beside the further targets'.
 28cc8cd8ab13 The host role's update timers now follow billet.yaml's release.automatic as well as billet_automatic_updates (billet_updates_enabled, #2222, #2238), so a converge never re-arms what local up holds off; local-commands.md says it now.
 a150b908407d service-account.yml now includes installed-identity.yml at the early site rather than importing it, since a skipped import at the late site replaced account.yml's reading of the server unit (#2299); the sentence now says so.
+1783443b4572 #2359: the role's transaction now changes a PostgreSQL ledger's binary on its one controller; the sentence that replaces it says which hosts are still refused
+ecc89980d248 #2359: the same rule, rewritten where it said the role's transaction still refuses every PostgreSQL host

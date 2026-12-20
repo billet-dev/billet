@@ -19,9 +19,9 @@
 # Check mode, and the binary is a no-op, so what runs is the role's input
 # validation and its renders. ONE TASK IS EXEMPT and has to be: the no-op is
 # installed at /usr/bin/billet for real, because a check-mode copy writes nothing
-# and the role would then read a first install as the binary change it refuses on
-# this profile. That mutation is refused on a host that already has billet, and
-# undone in the block's `always` — see both, below.
+# and the role would then read a first install as a binary change, whose
+# transaction a check-mode run cannot carry. That mutation is refused on a host that
+# already has billet, and undone in the block's `always` — see both, below.
 - name: Converge a generated PostgreSQL block
   hosts: all
   become: true
@@ -52,15 +52,15 @@
           Expected a generation naming identity_dir and an explicit postgres
           state block, with no state_dir. Without that this play exercises the
           shorthand and proves nothing about the profile it is named for.
-    # THE BINARY IS ALREADY INSTALLED, WHICH IS THE STATE THE REFUSAL POINTS AT.
+    # THE BINARY IS ALREADY INSTALLED, so this play converges the profile's
+    # configuration alone.
     #
-    # A PostgreSQL host cannot take the transactional upgrade path: it snapshots
-    # and restores the state directory, which an external ledger does not have —
-    # and a FIRST INSTALL is a binary change, so a fresh host meets that refusal.
-    # What the refusal tells an operator to do is install /usr/bin/billet
-    # themselves with the services stopped and then converge, and this is that
-    # host: the same bytes the role is handed as its candidate, so
-    # `billet_binary_upgrade` is false and the ordinary converge runs.
+    # A FIRST INSTALL is a binary change, which the role carries out through its
+    # transaction only on a PostgreSQL ledger's one controller (#2359) and which a
+    # check-mode run cannot carry at all; any other PostgreSQL host is refused and
+    # told to install /usr/bin/billet itself with the services stopped, then
+    # converge. This is that host: the same bytes the role is handed as its
+    # candidate, so `billet_binary_upgrade` is false and the ordinary converge runs.
     #
     # OMITTING THE BINARY ENTIRELY DOES NOT WORK, and CI is where that was
     # measured: the role refuses a converge with no binary source and no
@@ -204,7 +204,7 @@
         # refusal in pre_tasks has already established there was nothing here to
         # lose, so this restores the host rather than merely tidying — and it is
         # what leaves /usr/bin/billet absent for the play below, where a FIRST
-        # INSTALL is the binary change the refusal exists for.
+        # INSTALL on a host that does not run the server is refused.
         - name: Remove the binary this play installed
           ansible.builtin.file:
             path: /usr/bin/billet
@@ -212,14 +212,15 @@
           become: true
           check_mode: false
 
-# AND A BINARY CHANGE IS REFUSED, which is the other half of this profile's
-# answer and the reason the play above installs the binary first.
+# AND A BINARY CHANGE IS REFUSED ON A HOST THAT DOES NOT RUN THE LEDGER'S SERVER,
+# which is the other half of this profile's answer.
 #
 # A FIRST INSTALL IS A BINARY CHANGE — there is no installed binary to compare
-# against — so without this refusal a fresh PostgreSQL host failed several
-# irreversible steps into a transaction it cannot finish, with the old binary
-# already removed and the fence already raised. CI is where that was measured:
-# this gate supplied a binary, and the refusal fired exactly as it should.
+# against. The role carries one out on a PostgreSQL ledger's one controller
+# (#2359: `server.controllers` absent or single, the server run here), whose
+# candidate probes the database through a handle that writes and claims nothing;
+# a host whose server is elsewhere has no controller's place in a rollout's
+# controller-first order, so it is refused, and told what to do instead.
 #
 # ITS OWN PLAY, because the assertion is that the ROLE FAILS — which cannot be
 # observed from inside a play whose `roles:` section is the thing failing. A
@@ -263,7 +264,8 @@
           # this is about is the operator meeting a sentence that names the
           # limitation and the way through it. A test asserting only `is failed`
           # would pass against a role that fell over for an unrelated reason.
-          - "'billet upgrades such a host itself' in billet_postgres_refusal"
+          - "'this host does not run its server' in billet_postgres_refusal"
+          - "'billet upgrades any other such host itself' in billet_postgres_refusal"
           - "'billet-upgrade.timer' in billet_postgres_refusal"
           - "'STOPPED' in billet_postgres_refusal"
         fail_msg: >-

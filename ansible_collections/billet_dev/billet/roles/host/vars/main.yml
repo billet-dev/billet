@@ -9,6 +9,21 @@
 # only then — see defaults/main.yml for what it is for.
 billet_server_environment_path: /etc/billet/server.env
 
+# THE PREFIX OF A `billet check` RUN IN THE SERVER UNIT'S ENVIRONMENT (#2359): a
+# transient service that reads the environment file as billet-server.service does
+# (optional, so a host with none runs the same), as root with root's account
+# environment, its output and exit status the caller's. services.yml says why a
+# shell's sourcing is not the same.
+billet_check_through_unit_environment:
+  - systemd-run
+  - --quiet
+  - --pipe
+  - --wait
+  - --collect
+  - --service-type=exec
+  - --property=User=root
+  - "--property=EnvironmentFile=-{{ billet_server_environment_path }}"
+
 # And the marker recording that the role wrote it, so the removal that follows an
 # emptied billet_server_environment can never take a file an operator wrote
 # themselves. The msmtprc sidecar's shape, for the msmtprc sidecar's reason.

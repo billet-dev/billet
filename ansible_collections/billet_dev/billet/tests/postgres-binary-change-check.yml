@@ -1,0 +1,38 @@
+---
+# WHICH POSTGRESQL HOSTS THE ROLE CHANGES THE BINARY OF (#2359), decided by
+# prepare-desired-ledger.yml alone, case by case, without root, a binary or a network.
+#
+# WHY A GATE OF ITS OWN. converge-guard-check.sh's C3 cases hold the same decision
+# through the whole preparation, but they need a mount namespace and root, so they run
+# in CI alone; this is the decision's table where any checkout can run it and break it.
+#
+# The role changes a PostgreSQL ledger's binary on its one controller: the server run
+# here and `server.controllers` absent or `single`. An active-passive pair's host, a host
+# that does not run the server, and a value of `controllers` the role does not know are
+# refused; SQLite and a host with no server are never asked.
+- name: Hold the decision of which PostgreSQL hosts take a binary change
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    billet_exclusion_binary: /usr/bin/billet
+    billet_exclusion_managed_pre_r: false
+    postgres: {backend: postgres, postgres: {dsn_env: BILLET_STATE_DSN}}
+    binary_change_cases:
+      - {name: one controller by default, server: {state: "{{ postgres }}"}, refused: false}
+      - {name: one controller named single, server: {controllers: single, state: "{{ postgres }}"}, refused: false}
+      - {name: one controller with a prepared server, server: {state: "{{ postgres }}"}, prepare_only: true, refused: false}
+      - {name: an active-passive pair's host, server: {controllers: active-passive, state: "{{ postgres }}"}, refused: true, says: "its controllers are active-passive"}
+      - {name: a host that does not run the server, server: {state: "{{ postgres }}"}, enable_server: false, refused: true, says: "this host does not run its server"}
+      - {name: a controllers value the role does not know, server: {controllers: Single, state: "{{ postgres }}"}, refused: true, says: "its controllers are Single"}
+      - {name: an unknown backend, server: {state: {backend: mysql}}, refused: true, says: "This host's ledger is mysql"}
+      - {name: a SQLite ledger, server: {state_dir: /var/lib/billet/server}, refused: false}
+      - {name: no server at all, refused: false, enable_server: false}
+  tasks:
+    - name: Decide each case
+      ansible.builtin.include_tasks: postgres-binary-change-case.yml
+      loop: "{{ binary_change_cases }}"
+      loop_control:
+        loop_var: case
+        label: "{{ case.name }}"
