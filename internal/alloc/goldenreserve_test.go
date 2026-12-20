@@ -687,3 +687,33 @@ func TestACancelledBuildsReservationEndsWithItsRefusedBuilder(t *testing.T) {
 			charged-8<<30)
 	}
 }
+
+// A BUILDER REFUSED WHILE ITS GOLDEN STILL BUILDS FAILS IT OWING NOTHING (#516 stage 4c): its end fails the golden
+// and, refused, settles its family in the same transaction, so its reservation ends with it.
+func TestABuilderRefusedWhileItsGoldenBuildsLeavesItOwingNothing(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, epoch := newWorkspaceAllocator(t)
+
+	readDisk(t, a, publishedGolden(t, a, epoch))
+	listStore(t, a, listingHostAt(t, a, GoldenRootHoldWireVersion), nil, nil)
+	a.storage = StorageLimits{Deployment: int64(config.TiB)}
+
+	g, b, err := a.RequestGoldenBuild(ctx, reserveRequest())
+	if err != nil || g.ReservedBytes != 8<<30 {
+		t.Fatalf("RequestGoldenBuild reserved %d (%v), want 8 GiB", g.ReservedBytes, err)
+	}
+
+	if err := a.MarkComputeRefused(ctx, b.ID, b.Epoch, "nothing started", false); err != nil {
+		t.Fatalf("MarkComputeRefused: %v", err)
+	}
+
+	if got, err := a.Golden(ctx, g.ID); err != nil || got.State != workspace.GoldenFailed {
+		t.Fatalf("the golden is %s (%v), want failed by its builder's end", got.State, err)
+	}
+
+	if charged, _ := goldenCharges(t, a); charged != 8<<30 {
+		t.Errorf("a build whose builder was refused is charged %d all told, want nothing of it", charged-8<<30)
+	}
+}

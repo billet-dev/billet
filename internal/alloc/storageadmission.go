@@ -733,16 +733,24 @@ func (a *Allocator) RefuseGoldenBuildForRoot(ctx context.Context, id string, epo
 			}
 		}
 
-		// WHAT ASKS FOR IT AGAIN, and whether that reserves what its node said: only a size recorded is one.
+		// WHAT ASKS FOR IT AGAIN, and whether that reserves what its node said: only a size recorded is one. The
+		// command comes first and what it cannot repeat is billet check's to say, so a detail bounded to the
+		// ledger's length loses its notes before its command.
 		full := detail
+
+		cmd := GoldenBuildCommand(&golden)
+		if cmd != "" {
+			full += "; ask for it again with " + cmd
+		} else if golden.Kind == workspace.GoldenRunner {
+			full += "; its tier's controller asks for it again"
+		}
+
 		if recorded {
 			full += "; the next build of its image reserves what its node said"
 		}
 
-		if cmd := GoldenBuildCommand(&golden); cmd != "" {
-			full += "; ask for it again with " + cmd + goldenBuildCommandCaveat
-		} else if golden.Kind == workspace.GoldenRunner {
-			full += "; its tier's controller asks for it again"
+		if cmd != "" {
+			full += "; billet check names the flags that command cannot repeat"
 		}
 
 		// THE GOLDEN FIRST, so the builder's end finds it failed and fails it no other way.
