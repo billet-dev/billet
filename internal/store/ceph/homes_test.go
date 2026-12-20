@@ -162,6 +162,9 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 		}
 
 		return append(append([]byte("\n"), out...), '\n'), nil
+	case strings.HasPrefix(key, "fs subvolume authorized_list homes ") && key != "fs subvolume authorized_list homes "+
+		words[4]+" --group_name billet":
+		return nil, fmt.Errorf("the fake lists keys only in volume homes, group billet: %s", key)
 	case strings.HasPrefix(key, "fs subvolume authorized_list homes "):
 		f.mu.Lock()
 		defer f.mu.Unlock()

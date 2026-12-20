@@ -278,7 +278,11 @@ func (f *removerFake) Where(context.Context) (string, error) {
 // testHomeNamespace is the namespace a test's cluster names a home's objects in.
 const testHomeNamespace = "fsvolumens__billet_h0123456789abcdef0123456789abcdef"
 
-func (*removerFake) Namespace(agentauth.Owner) string { return testHomeNamespace }
+func (f *removerFake) Namespace(o agentauth.Owner) string {
+	f.calls = append(f.calls, fmt.Sprintf("namespace org %d user %d", o.Org, o.User))
+
+	return testHomeNamespace
+}
 
 func (f *removerFake) RemovalAvailable(context.Context) error {
 	f.calls = append(f.calls, "available")
@@ -333,7 +337,8 @@ func TestAHomeIsRecordedRemovedOnlyOnTheClustersProof(t *testing.T) {
 			homes.asked, homeFirst)
 	}
 
-	if !slices.Equal(homes.calls, []string{"available", "where", "where", "remove org 9 user 10", "where"}) ||
+	if !slices.Equal(homes.calls, []string{"available", "where", "where", "remove org 9 user 10", "where",
+		"namespace org 9 user 10"}) ||
 		len(a.calls) != 4 || a.calls[0] != "begin cephfs cephfs fsid homes/billet operator" ||
 		a.calls[1] != "claim r1 "+homeFirst || a.calls[2] != "deleting r1" || !strings.HasPrefix(a.calls[3], "finish r1 ") {
 		t.Fatalf("the cluster was asked %v and the ledger %v; want the cap, the admission, the run's claim and its "+

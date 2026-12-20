@@ -521,7 +521,7 @@ func TestAHomeTheClusterListsAKeyOfIsNotRemoved(t *testing.T) {
 	commands, err := removeAsked(t, f, h)
 
 	mark := indexOf(commands, "fs subvolume metadata set homes "+name+" billet-removing-")
-	listed := indexOf(commands, "fs subvolume authorized_list homes "+name+" ")
+	listed := slices.Index(commands, "fs subvolume authorized_list homes "+name+" --group_name billet")
 
 	switch {
 	case !errors.Is(err, ErrHomeHoldsKeys) || !strings.Contains(err.Error(), "client."+entity):
@@ -548,21 +548,26 @@ func TestAHomeTheClusterListsAKeyOfIsNotRemoved(t *testing.T) {
 func TestAHomesKeysAreReadStrictly(t *testing.T) {
 	t.Parallel()
 
+	const (
+		failed  = "could not tell whether the home"
+		garbled = "were not listed as `authorized_list` lists them"
+	)
+
 	for what, a := range map[string]struct {
 		r    reply
-		want error
+		want string
 	}{
 		"refused by the caps": {r: reply{err: cacheExitError{code: exitEACCES, message: "exit status 13"}},
-			want: ErrRemovalUnavailable},
-		"a failure":          {r: reply{err: cacheExitError{code: 110, message: "exit status 110"}}},
-		"a subvolume gone":   {r: reply{err: cacheExitError{code: exitENOENT, message: "exit status 2"}}},
-		"null":               {r: reply{out: []byte("\nnull\n")}},
-		"an object":          {r: reply{out: []byte("\n{}\n")}},
-		"nothing":            {r: reply{out: []byte("")}},
-		"an entry of two":    {r: reply{out: []byte(`[{"a": "rw", "b": "r"}]`)}},
-		"an entry of none":   {r: reply{out: []byte(`[{}]`)}},
-		"two lists":          {r: reply{out: []byte("[]\n[]")}},
-		"a level not a word": {r: reply{out: []byte(`[{"a": 1}]`)}},
+			want: "`fs subvolume authorized_list` is refused"},
+		"a failure":          {r: reply{err: cacheExitError{code: 110, message: "exit status 110"}}, want: failed},
+		"a subvolume gone":   {r: reply{err: cacheExitError{code: exitENOENT, message: "exit status 2"}}, want: failed},
+		"null":               {r: reply{out: []byte("\nnull\n")}, want: garbled},
+		"an object":          {r: reply{out: []byte("\n{}\n")}, want: garbled},
+		"nothing":            {r: reply{out: []byte("")}, want: garbled},
+		"an entry of two":    {r: reply{out: []byte(`[{"a": "rw", "b": "r"}]`)}, want: garbled},
+		"an entry of none":   {r: reply{out: []byte(`[{}]`)}, want: garbled},
+		"two lists":          {r: reply{out: []byte("[]\n[]")}, want: garbled},
+		"a level not a word": {r: reply{out: []byte(`[{"a": 1}]`)}, want: garbled},
 	} {
 		f, h, name := guardedHome(t)
 		f.answer["fs subvolume authorized_list homes "+name] = a.r
@@ -570,12 +575,12 @@ func TestAHomesKeysAreReadStrictly(t *testing.T) {
 		commands, err := removeAsked(t, f, h)
 
 		switch {
-		case err == nil:
-			t.Errorf("%s: Remove = nil; want it refused", what)
-		case a.want != nil && !errors.Is(err, a.want):
-			t.Errorf("%s: Remove = %v; want %v", what, err, a.want)
-		case errors.Is(err, ErrHomeHoldsKeys) && what != "an entry of two":
-			t.Errorf("%s: Remove = %v; want could-not-tell, not keys it read", what, err)
+		case indexOf(commands, "fs subvolume authorized_list homes "+name) < 0:
+			t.Errorf("%s: the keys were never listed:\n%s", what, strings.Join(commands, "\n"))
+		case err == nil || !strings.Contains(err.Error(), a.want) || errors.Is(err, ErrHomeHoldsKeys):
+			t.Errorf("%s: Remove = %v; want it refused saying %q, and not as keys it read", what, err, a.want)
+		case (what == "refused by the caps") != errors.Is(err, ErrRemovalUnavailable):
+			t.Errorf("%s: Remove = %v; only a refusal of the caps is ErrRemovalUnavailable", what, err)
 		case indexOf(commands, "fs subvolume snapshot rm") >= 0 || indexOf(commands, "fs subvolume rm") >= 0:
 			t.Errorf("%s: something was deleted:\n%s", what, strings.Join(commands, "\n"))
 		}
@@ -588,7 +593,7 @@ func TestARefusalNamesAHomesKeysBounded(t *testing.T) {
 	t.Parallel()
 
 	f, h, name := guardedHome(t)
-	for i := range maxListedKeys + 3 {
+	for i := range 11 {
 		f.keys[name] = append(f.keys[name], fmt.Sprintf("billet-home-homes-billet-%s-%032x", name, i))
 	}
 
@@ -600,9 +605,8 @@ func TestARefusalNamesAHomesKeysBounded(t *testing.T) {
 	}
 
 	if msg := err.Error(); strings.Contains(msg, "Evil") || !strings.Contains(msg, "a name billet does not make") ||
-		!strings.Contains(msg, "and 3 more") || !strings.Contains(msg, fmt.Sprintf("has %d", maxListedKeys+3)) ||
-		strings.Count(msg, "client.") != maxListedKeys {
-		t.Errorf("a refusal of %d keys reads %q", maxListedKeys+3, msg)
+		!strings.Contains(msg, "and 3 more") || !strings.Contains(msg, "has 11") || strings.Count(msg, "client.") != 8 {
+		t.Errorf("a refusal of 11 keys reads %q; want 8 named and 3 more", msg)
 	}
 }
 
