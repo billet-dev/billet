@@ -625,7 +625,13 @@ func TestARedeliveredHandOverAfterItsTierSettledItIsAcknowledged(t *testing.T) {
 	var refuse sync.Mutex
 
 	refusing := true
-	st.b.session.(*fakeSession).onDelete = func(int64) error {
+
+	session, ok := st.b.session.(*fakeSession)
+	if !ok {
+		t.Fatalf("tier B's session is a %T", st.b.session)
+	}
+
+	session.onDelete = func(int64) error {
 		refuse.Lock()
 		defer refuse.Unlock()
 
