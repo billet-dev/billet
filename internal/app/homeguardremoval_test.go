@@ -1,0 +1,159 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sync"
+	"testing"
+
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/store/ceph"
+)
+
+// guardedRemover is a held remover whose home reads as state, its generation and guard with its incarnation
+// (#2244), and which keeps what each removal was asked with.
+type guardedRemover struct {
+	*heldRemover
+
+	state ceph.HomeState
+
+	mu       sync.Mutex
+	admitted []ceph.HomeState
+	resumed  []bool
+}
+
+func (g *guardedRemover) State(context.Context, agentauth.Owner) (ceph.HomeState, error) {
+	return g.state, nil
+}
+
+func (g *guardedRemover) Remove(ctx context.Context, owner agentauth.Owner, admitted ceph.HomeState, resumed bool,
+	ready func(context.Context) (context.Context, context.CancelFunc, error),
+) error {
+	g.mu.Lock()
+	g.admitted = append(g.admitted, admitted)
+	g.resumed = append(g.resumed, resumed)
+	g.mu.Unlock()
+
+	return g.heldRemover.Remove(ctx, owner, admitted, resumed, ready)
+}
+
+const guardGeneration = "0123456789abcdef"
+
+// A REMOVAL IS HELD TO THE GENERATION AND GUARD ITS HOME WAS READ WITH (#2244): the operator's command admits it
+// bound to the state the cluster answered, records that state, and asks the cluster to remove exactly it, a first
+// run never told a run before it may have deleted the guard.
+func TestARemovalIsHeldToTheGuardItsHomeWasReadWith(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	read := ceph.HomeState{Incarnation: homeFirst, Generation: guardGeneration, Guarded: true}
+	homes := &guardedRemover{heldRemover: &heldRemover{}, state: read}
+
+	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
+	if err != nil || !got.Removed {
+		t.Fatalf("the removal: %+v, %v; want it done", got, err)
+	}
+
+	if want := (alloc.HomeGuard{Generation: guardGeneration, Guarded: true}); got.Guard != want {
+		t.Errorf("the removal records guard %+v; want %+v, as its home was read", got.Guard, want)
+	}
+
+	if len(homes.admitted) != 1 || homes.admitted[0] != read || homes.resumed[0] {
+		t.Errorf("the cluster was asked %v, resumed %v; want exactly %+v, once, by a first run", homes.admitted,
+			homes.resumed, read)
+	}
+}
+
+// A RUN THAT TAKES OVER A DELETING REMOVAL IS TOLD SO (#2244), since the run before it may have deleted the guard
+// before its `rm` failed; it is the only run that is.
+func TestATakeoverIsToldItsGuardMayBeGone(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	r := f.stagedDeleting(t)
+	homes := &guardedRemover{heldRemover: &heldRemover{}, state: ceph.HomeState{Incarnation: homeFirst}}
+
+	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
+	if err != nil || !got.Removed || len(homes.resumed) != 1 || !homes.resumed[0] {
+		t.Fatalf("the takeover: %+v, %v, resumed %v; want it done, told its guard may be gone", got, err,
+			homes.resumed)
+	}
+}
+
+// A RESUME OF A HOME GIVEN AGAIN SINCE IS REFUSED BEFORE THE CLUSTER IS ASKED (#2244): its generation moved, as a
+// restored ledger's removal would find it, so the removal is left open and nothing is removed.
+func TestAResumeOfAHomeGivenAgainSinceAsksNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	r, err := f.a.BeginCephFSHomeRemoval(ctx, 9, 10, "cephfs fsid homes/billet", homeFirst,
+		alloc.HomeGuard{Generation: guardGeneration, Guarded: true}, "operator ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	homes := &guardedRemover{heldRemover: &heldRemover{},
+		state: ceph.HomeState{Incarnation: homeFirst, Generation: "fedcba9876543210", Guarded: true}}
+
+	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
+	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || len(homes.admitted) != 0 || got.Removed {
+		t.Fatalf("a resume of a home given again since: %+v, %v, asked %v; want it refused, nothing asked", got,
+			err, homes.admitted)
+	}
+
+	if open, found, err := f.a.OpenHomeRemoval(ctx, 9, 10); err != nil || !found || open.ID != r.ID {
+		t.Fatalf("the removal after its refused resume: %+v, %v, %v; want it open", open, found, err)
+	}
+}
+
+// AN OWNER'S CEPHFS REQUEST IS BOUND TO THE GENERATION AND GUARD THE CLUSTER ANSWERED (#2244), as an operator's is.
+func TestAnOwnersCephFSRequestIsBoundToItsHomesGuard(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	if _, err := f.a.EFSHomeUID(ctx, 9, 10, alloc.EFSUIDRequest{Range: config.UIDRange{First: 1000000000,
+		Last: 1000000010}}); err != nil {
+		t.Fatal(err)
+	}
+
+	read := ceph.HomeState{Incarnation: homeFirst, Generation: guardGeneration, Guarded: true}
+	edge := &edgeWorkspaces{a: f.a, now: f.clock.now,
+		homeTarget: func(context.Context, agentauth.Owner) (ownerHome, error) {
+			return ownerHome{backend: config.HomesCephFS, place: "cephfs fsid homes/billet", ceph: read}, nil
+		}}
+
+	if _, err := edge.RequestHomeRemoval(ctx, api.WorkspaceOwner{Login: "octocat", ID: 10}, 9); err != nil {
+		t.Fatalf("the owner's request: %v", err)
+	}
+
+	open, found, err := f.a.OpenHomeRemoval(ctx, 9, 10)
+	if err != nil || !found || open.Target != homeFirst ||
+		open.Guard != (alloc.HomeGuard{Generation: guardGeneration, Guarded: true}) {
+		t.Fatalf("the owner's open removal: %+v, %v, %v; want it bound to %+v", open, found, err, read)
+	}
+
+	// A STATE THE LEDGER NEVER HOLDS (a generation of another shape) opens nothing, answered as a refusal.
+	edge.homeTarget = func(context.Context, agentauth.Owner) (ownerHome, error) {
+		return ownerHome{backend: config.HomesCephFS, place: "cephfs fsid homes/billet",
+			ceph: ceph.HomeState{Incarnation: homeSince, Generation: "NOT-HEX", Guarded: true}}, nil
+	}
+
+	if err := f.a.AbandonHomeRemoval(ctx, open.ID, "operator ana"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := edge.RequestHomeRemoval(ctx, api.WorkspaceOwner{Login: "octocat", ID: 10}, 9); !isRefusal(err,
+		http.StatusConflict) {
+		t.Fatalf("a request bound to a generation of another shape: %v; want it refused", err)
+	}
+}

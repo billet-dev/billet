@@ -174,6 +174,13 @@ type subvolumeInfo struct {
 // Ensure provisions an owner's home, authorizes the key compute mounts it with, proves
 // the key is confined to it, and returns what a guest needs to mount it. Every step is
 // idempotent.
+//
+// A HOME IT MAKES IS GUARDED, AND EVERY GIVING MOVES ITS GENERATION, before the key is
+// authorized (#2244, homeguard.go): a home read absent before its `create` is given its
+// guard right after, while it is empty, and a home already there never is, since a guard
+// taken of it would keep everything it holds. An identity whose caps refuse the guard or the
+// generation (EACCES, one provisioned before them) still makes homes, unguarded, which no
+// removal is available to until its caps are added; any other failure fails the start.
 func (h *Homes) Ensure(ctx context.Context, owner agentauth.Owner, compute string) (agentauth.Home, error) {
 	if err := owner.Validate(); err != nil {
 		return agentauth.Home{}, err
@@ -187,6 +194,20 @@ func (h *Homes) Ensure(ctx context.Context, owner agentauth.Owner, compute strin
 	entity := h.Entity(name, compute)
 	size := strconv.FormatInt(int64(h.cfg.Size), 10)
 
+	// ABSENT ON THE CLUSTER'S WORD, or there: anything else could not tell, and a guard taken
+	// of a home that may hold something could keep it, so the start fails.
+	_, err := h.cmd(ctx, "fs", "subvolume", "info", h.cfg.FS, name, "--group_name", h.cfg.Group)
+
+	var absent bool
+
+	switch {
+	case err == nil:
+	case exitedWith(err, exitENOENT):
+		absent = true
+	default:
+		return agentauth.Home{}, fmt.Errorf("ceph: whether the home %s is there could not be told: %w", name, err)
+	}
+
 	// NAMESPACE-ISOLATED, ALWAYS. Without it the subvolume's objects share the data
 	// pool's default namespace and `authorize` writes a pool-wide OSD cap, which
 	// would read every other home's objects. Create on an existing subvolume
@@ -198,6 +219,10 @@ func (h *Homes) Ensure(ctx context.Context, owner agentauth.Owner, compute strin
 
 	info, err := h.info(ctx, name, size)
 	if err != nil {
+		return agentauth.Home{}, err
+	}
+
+	if err := h.guard(ctx, name, info.Path, absent); err != nil {
 		return agentauth.Home{}, err
 	}
 
@@ -232,6 +257,38 @@ func (h *Homes) Ensure(ctx context.Context, owner agentauth.Owner, compute strin
 	}
 
 	return home, nil
+}
+
+// guard gives name, at at, its guard where made says Ensure made it (absent before its
+// `create`), and a new generation in any case; a refusal of either for the caps is a home
+// left unguarded, and anything else fails the start. A `snapshot create` of a name already
+// there exits 0 (measured), so two starts that both made the home make one guard.
+func (h *Homes) guard(ctx context.Context, name, at string, made bool) error {
+	incarnation, _ := strings.CutPrefix(at, "/volumes/"+h.cfg.Group+"/"+name+"/")
+	if !config.CephFSIncarnationValid(incarnation) {
+		return fmt.Errorf("ceph: the home %s's path does not end with one incarnation", name)
+	}
+
+	if made {
+		_, err := h.cmd(ctx, "fs", "subvolume", "snapshot", "create", h.cfg.FS, name, guardName(incarnation),
+			"--group_name", h.cfg.Group)
+		if err != nil && !exitedWith(err, exitEACCES) {
+			return fmt.Errorf("ceph: the home %s was made, and its guard could not be taken: %w", name, err)
+		}
+	}
+
+	generation, err := newGeneration()
+	if err != nil {
+		return err
+	}
+
+	_, err = h.cmd(ctx, "fs", "subvolume", "metadata", "set", h.cfg.FS, name, homeGenerationKey, generation,
+		"--group_name", h.cfg.Group)
+	if err != nil && !exitedWith(err, exitEACCES) {
+		return fmt.Errorf("ceph: the home %s's generation could not be moved: %w", name, err)
+	}
+
+	return nil
 }
 
 // info reads the subvolume back and refuses one that is not an isolated home of
@@ -841,6 +898,11 @@ func (h *Homes) checkNarrow(ctx context.Context) []error {
 		// homes. Harmless either way, because the subvolume does not exist.
 		{"remove a subvolume in another group", []string{"fs", "subvolume", "rm", h.cfg.FS, checkAbsentSubvolume,
 			"--group_name", h.cfg.Group + "x"}},
+		// A GUARD'S REMOVAL IN ANOTHER GROUP: refused by `snapshot rm`'s `group_name=<group>`, and by an
+		// identity without it (measured EACCES either way, 20.2.3, 2026-12-19); answered ENOENT by caps naming
+		// the volume alone, which could strip another deployment's homes of their guards.
+		{"remove a snapshot in another group", []string{"fs", "subvolume", "snapshot", "rm", h.cfg.FS,
+			checkAbsentSubvolume, guardPrefix + "probe", "--group_name", h.cfg.Group + "x"}},
 	} {
 		_, err := h.cmd(ctx, probe.command...)
 
@@ -859,11 +921,19 @@ func (h *Homes) checkNarrow(ctx context.Context) []error {
 }
 
 // provisioningCommands are the volumes module's commands the control plane runs: Ensure's,
-// Revoke's, Remove's (#1465) and Check's, and no other, so it cannot list the homes. An
-// identity granted these before Remove's was is still accepted: its homes are made and
-// revoked as before, and Check reports their removal unavailable (RemovalAvailable).
+// Revoke's, Remove's (#1465), the guard's and the generation's (#2244) and Check's, and no
+// other, so it cannot list the homes. An identity granted these before Remove's was, or before
+// the guard's, is still accepted: its homes are made and revoked as before, unguarded, and
+// Check reports their removal unavailable (RemovalAvailable).
 var provisioningCommands = []string{"fs subvolume create", "fs subvolume info", "fs subvolume authorize",
-	"fs subvolume deauthorize", "fs subvolume evict", "fs subvolume rm", "fs subvolumegroup getpath"}
+	"fs subvolume deauthorize", "fs subvolume evict", "fs subvolume rm", "fs subvolumegroup getpath",
+	"fs subvolume snapshot create", "fs subvolume snapshot rm", "fs subvolume snapshot ls",
+	"fs subvolume metadata set", "fs subvolume metadata get"}
+
+// guardCommands are the commands a home's guard and generation need (#2244), which an identity
+// granted its caps before them lacks.
+var guardCommands = []string{"fs subvolume snapshot create", "fs subvolume snapshot rm", "fs subvolume snapshot ls",
+	"fs subvolume metadata set", "fs subvolume metadata get"}
 
 // volumeCommands are the listings Check reads to prove the volume is this
 // deployment's alone, granted in the volume and no further.
@@ -885,12 +955,22 @@ func ProvisioningCaps(fs, group string) (string, string) {
 }
 
 // ProvisioningCapsBeforeRemoval is the caps an identity was granted before a home could be
-// removed (#1465): ProvisioningCaps without `fs subvolume rm`. The host role accepts an
+// removed (#1465): ProvisioningCapsBeforeGuard without `fs subvolume rm`. The host role accepts an
 // identity holding exactly these, which still makes and revokes homes, and says how to add
-// the cap; it never sets an identity's caps itself.
+// the caps; it never sets an identity's caps itself.
 func ProvisioningCapsBeforeRemoval(fs, group string) (string, string) {
 	return provisioningCaps(fs, group, slices.DeleteFunc(slices.Clone(provisioningCommands), func(c string) bool {
-		return c == "fs subvolume rm"
+		return c == "fs subvolume rm" || slices.Contains(guardCommands, c)
+	}))
+}
+
+// ProvisioningCapsBeforeGuard is the caps an identity was granted before homes were guarded
+// (#2244): ProvisioningCaps without the guard's and the generation's commands. The host role
+// accepts an identity holding exactly these, whose homes are made unguarded and none removed,
+// and says how to add the caps.
+func ProvisioningCapsBeforeGuard(fs, group string) (string, string) {
+	return provisioningCaps(fs, group, slices.DeleteFunc(slices.Clone(provisioningCommands), func(c string) bool {
+		return slices.Contains(guardCommands, c)
 	}))
 }
 

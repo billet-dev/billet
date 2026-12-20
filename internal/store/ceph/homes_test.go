@@ -2,6 +2,7 @@ package ceph
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -50,6 +51,13 @@ type homesFake struct {
 	answer map[string]reply
 	// incarnation ends every subvolume's info path: the uuid a home is made again under another of.
 	incarnation string
+	// snapshots and generation are each subvolume's snapshots, in the order taken, and its
+	// billet-generation metadata, which an `rm` takes with it (#2244).
+	snapshots  map[string][]string
+	generation map[string]string
+	// before, when set, is run with a command's joined words before it is answered: a test's move between two
+	// commands of one call.
+	before func(key string)
 }
 
 // homeIncarnation is the incarnation a fake's subvolumes answer until a test gives them another.
@@ -71,6 +79,8 @@ func newHomesFake() *homesFake {
 		release:     "20.2.0",
 		answer:      map[string]reply{},
 		incarnation: homeIncarnation,
+		snapshots:   map[string][]string{},
+		generation:  map[string]string{},
 		// THE REMOVAL PROBE'S NAME IS NO SUBVOLUME, as on a real cluster.
 		removed: map[string]bool{removalProbeName: true},
 	}
@@ -85,6 +95,10 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 	words := args[i+1:]
 	key := strings.Join(words, " ")
 
+	if f.before != nil {
+		f.before(key)
+	}
+
 	for prefix, r := range f.answer {
 		if strings.HasPrefix(key, prefix) {
 			return r.out, r.err
@@ -95,14 +109,81 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 	// AN AUTHORIZE OUTSIDE THE HOMES' PREFIX, refused by the cap, as on 20.2.0.
 	case strings.HasPrefix(key, "fs subvolume authorize homes billet-check-absent "),
 		key == "auth get client.billet-home-homes-billetx-probe", key == "fs subvolumegroup getpath homes billetx",
-		key == "fs subvolume rm homes billet-check-absent --group_name billetx":
+		key == "fs subvolume rm homes billet-check-absent --group_name billetx",
+		key == "fs subvolume snapshot rm homes billet-check-absent billet-guard-probe --group_name billetx":
 		return nil, cacheExitError{code: exitEACCES, message: "exit status 13: Error EACCES: access denied"}
 	case key == "fs subvolume rm homes "+removalProbeName+" --group_name billet":
 		return nil, cacheExitError{code: exitENOENT, message: "exit status 2: Error ENOENT: subvolume does not exist"}
+	// A SNAPSHOT'S OR A GENERATION'S COMMAND on a subvolume that is not there: ENOENT, as on 20.2.3 with the caps.
+	case (strings.HasPrefix(key, "fs subvolume snapshot ") || strings.HasPrefix(key, "fs subvolume metadata ")) &&
+		f.isRemoved(words[5]):
+		return nil, cacheExitError{code: exitENOENT, message: "exit status 2: Error ENOENT: subvolume does not exist"}
+	case strings.HasPrefix(key, "fs subvolume snapshot create homes "):
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		// A NAME ALREADY THERE exits 0 and takes nothing (measured).
+		if !slices.Contains(f.snapshots[words[5]], words[6]) {
+			f.snapshots[words[5]] = append(f.snapshots[words[5]], words[6])
+		}
+
+		return []byte("\n"), nil
+	case strings.HasPrefix(key, "fs subvolume snapshot rm homes "):
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		i := slices.Index(f.snapshots[words[5]], words[6])
+		if i < 0 {
+			return nil, cacheExitError{code: exitENOENT, message: "exit status 2: Error ENOENT: snapshot does not exist"}
+		}
+
+		f.snapshots[words[5]] = slices.Delete(f.snapshots[words[5]], i, i+1)
+
+		return []byte("\n"), nil
+	case strings.HasPrefix(key, "fs subvolume snapshot ls homes "):
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		listed := make([]map[string]string, 0, len(f.snapshots[words[5]]))
+		for _, name := range f.snapshots[words[5]] {
+			listed = append(listed, map[string]string{"name": name})
+		}
+
+		out, err := json.MarshalIndent(listed, "", "    ")
+		if err != nil {
+			return nil, err
+		}
+
+		return append(append([]byte("\n"), out...), '\n'), nil
+	case strings.HasPrefix(key, "fs subvolume metadata set homes "):
+		f.mu.Lock()
+		f.generation[words[5]] = words[7]
+		f.mu.Unlock()
+
+		return []byte("\n"), nil
+	case strings.HasPrefix(key, "fs subvolume metadata get homes "):
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		g, ok := f.generation[words[5]]
+		if !ok {
+			// A KEY NEVER SET: exit 2 with nothing on stderr (measured).
+			return nil, cacheExitError{code: exitENOENT, message: "exit status 2"}
+		}
+
+		return []byte("\n" + g + "\n"), nil
 	case strings.HasPrefix(key, "fs subvolume rm homes "):
 		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		// A SNAPSHOT KEEPS IT: ENOTEMPTY (measured).
+		if len(f.snapshots[words[4]]) > 0 {
+			return nil, cacheExitError{code: exitENOTEMPTY, message: "exit status 39: Error ENOTEMPTY: subvolume " +
+				"has snapshots"}
+		}
+
 		f.removed[words[4]] = true
-		f.mu.Unlock()
+		delete(f.generation, words[4])
 
 		return nil, nil
 	case strings.HasPrefix(key, "fs subvolume info") && f.isRemoved(words[4]):
@@ -110,7 +191,13 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 	case strings.HasPrefix(key, "fs subvolumegroup getpath"):
 		// THE GROUP'S PATH BETWEEN NEWLINES, as 20.2.3 prints it with --format json.
 		return []byte("\n/volumes/" + words[4] + "\n"), nil
-	case strings.HasPrefix(key, "fs subvolume create"), strings.HasPrefix(key, "fs subvolume authorize"):
+	case strings.HasPrefix(key, "fs subvolume create"):
+		f.mu.Lock()
+		f.removed[words[4]] = false
+		f.mu.Unlock()
+
+		return nil, nil
+	case strings.HasPrefix(key, "fs subvolume authorize"):
 		return nil, nil
 	case strings.HasPrefix(key, "fs subvolume info"):
 		name := words[4]
@@ -225,10 +312,21 @@ func TestEnsureProvisionsAnIsolatedHomeAndProvesItsKey(t *testing.T) {
 		t.Errorf("the home is not the one provisioned: %#v", home)
 	}
 
+	// A HOME THERE ALREADY, as the fake's is: read there first, given a new generation (its value random, said as
+	// GEN here) before its key, and never a guard.
 	got := f.commands()
+	for i, c := range got {
+		if g, ok := strings.CutPrefix(c, "fs subvolume metadata set homes "+name+" billet-generation "); ok &&
+			GenerationValid(strings.TrimSuffix(g, " --group_name billet")) {
+			got[i] = "fs subvolume metadata set homes " + name + " billet-generation GEN --group_name billet"
+		}
+	}
+
 	want := []string{
+		"fs subvolume info homes " + name + " --group_name billet",
 		"fs subvolume create homes " + name + " --group_name billet --size 1073741824 --namespace-isolated --mode 0700",
 		"fs subvolume info homes " + name + " --group_name billet",
+		"fs subvolume metadata set homes " + name + " billet-generation GEN --group_name billet",
 		"fs subvolume authorize homes " + name + " billet-home-homes-billet-" + name + "-" + homeCompute + " --group_name billet --access_level rw",
 		"auth get client.billet-home-homes-billet-" + name + "-" + homeCompute,
 		"fs ls",
@@ -906,8 +1004,24 @@ func TestTheRoleGrantsTheProvisioningCaps(t *testing.T) {
 	// never changes, are exactly the earlier set.
 	previousMon, previous := ProvisioningCapsBeforeRemoval("FS", "GROUP")
 	if got := render(folded("billet_homes_mgr_caps_before_removal")); got != previous || previousMon != mon ||
-		strings.Contains(previous, "fs subvolume rm") || !strings.Contains(mgr, "fs subvolume rm") {
+		strings.Contains(previous, "fs subvolume rm") || !strings.Contains(mgr, "fs subvolume rm") ||
+		strings.Contains(previous, "snapshot") || strings.Contains(previous, "metadata") {
 		t.Errorf("the role's mgr caps from before removal are\n%s\nand were\n%s", got, previous)
+	}
+
+	// AND THE CAPS FROM BEFORE HOMES WERE GUARDED (#2244): every command but the guard's and the generation's,
+	// which the current caps hold.
+	guardMon, beforeGuard := ProvisioningCapsBeforeGuard("FS", "GROUP")
+	if got := render(folded("billet_homes_mgr_caps_before_guard")); got != beforeGuard || guardMon != mon ||
+		!strings.Contains(beforeGuard, `"fs subvolume rm"`) {
+		t.Errorf("the role's mgr caps from before guards are\n%s\nand were\n%s", got, beforeGuard)
+	}
+
+	for _, c := range guardCommands {
+		if strings.Contains(beforeGuard, `"`+c+`"`) ||
+			!strings.Contains(mgr, `allow command "`+c+`" with vol_name=FS group_name=GROUP,`) {
+			t.Errorf("%s is not exactly what the current caps add to those from before guards", c)
+		}
 	}
 }
 

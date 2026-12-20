@@ -1446,7 +1446,7 @@ func TestAnOwnersRequestRecordsTheirIntentAndAnOperatorCarriesItOut(t *testing.T
 
 	resolve := ownerTargetOf(t, cfg)
 	edge := &edgeWorkspaces{a: f.a, now: f.clock.now,
-		homeTarget: func(ctx context.Context, o agentauth.Owner) (string, string, string, string, error) {
+		homeTarget: func(ctx context.Context, o agentauth.Owner) (ownerHome, error) {
 			targeted++
 
 			return resolve(ctx, o)

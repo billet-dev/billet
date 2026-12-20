@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,18 +16,24 @@ import (
 	"github.com/billet-dev/billet/internal/realsandbox"
 )
 
-// A REAL HOME IS REMOVED ONLY ON PROOF IT IS GONE, AND ONLY BY AN IDENTITY WITH THE CAP
-// (#1465), against a real CephFS volume through Homes as the control plane runs it.
+// A REAL HOME IS REMOVED ONLY ON PROOF IT IS GONE, ONLY BY AN IDENTITY WITH THE CAPS, AND NEVER ONE GIVEN SINCE
+// (#1465, #2278, #2244), against a real CephFS volume through Homes as the control plane runs it.
 //
-// BILLET_TEST_CEPHFS_REMOVAL says which identity the cluster holds: `absent` is one with the
-// caps from before removal (ProvisioningCapsBeforeRemoval), whose probe and removal must be
-// ErrRemovalUnavailable and leave the home there; `present` is one with ProvisioningCaps,
-// whose Check must pass with the new probe, whose removal of a home whose key was revoked
-// must prove it gone, and whose second removal finds it gone. With BILLET_TEST_CEPHFS_MEASURE_KEY=1
-// it also removes a home whose key is still authorized and logs what is left of the key, an
-// entity the provisioning identity cannot remove, named for the cluster's owner to remove with
-// an administrator's key (on 20.2.3, 2026-12-13, the entity survived). Opt-in beside the other
-// real homes test's variables; every subvolume it makes is this run's own deployment's.
+// BILLET_TEST_CEPHFS_REMOVAL says which identity the cluster holds:
+//
+//   - `absent`, one with the caps from before removal (ProvisioningCapsBeforeRemoval), and `unguarded`, one with the
+//     caps from before guards (ProvisioningCapsBeforeGuard): its homes are still made and revoked, unguarded, its probe,
+//     its state's read and its removal are ErrRemovalUnavailable, and the home is left there;
+//   - `present`, one with ProvisioningCaps: its Check passes with the new probes; a home it makes holds its guard and a
+//     generation every Ensure moves; a removal admitted at an earlier generation (a restored ledger's) is refused; a
+//     removal held after its last read while the home is removed and made again is refused by the cluster, for a
+//     guarded home and for one made before guards (a legacy home); a guard gone that no run deleted refuses the
+//     removal unless the run is one that took it over; and a home removed is proved gone.
+//
+// With BILLET_TEST_CEPHFS_MEASURE_KEY=1 it also removes a home whose key is still authorized and logs what is left of
+// the key, an entity the provisioning identity cannot remove, named for the cluster's owner to remove with an
+// administrator's key (on 20.2.3, 2026-12-13, the entity survived). Opt-in beside the other real homes test's
+// variables; every subvolume it makes is this run's own deployment's.
 func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 	conf := realsandbox.Homes(t)
 	if conf == "" {
@@ -34,8 +41,9 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 	}
 
 	expect := os.Getenv("BILLET_TEST_CEPHFS_REMOVAL")
-	if expect != "absent" && expect != "present" {
-		t.Fatalf("BILLET_TEST_CEPHFS_REMOVAL is %q; say absent or present for the identity the cluster holds", expect)
+	if expect != "absent" && expect != "unguarded" && expect != "present" {
+		t.Fatalf("BILLET_TEST_CEPHFS_REMOVAL is %q; say absent, unguarded or present for the identity the cluster "+
+			"holds", expect)
 	}
 
 	user := os.Getenv("BILLET_TEST_CEPHFS_USER")
@@ -64,6 +72,7 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 
 	ctx := t.Context()
 	revoked, kept := agentauth.Owner{Org: 1465, User: 1}, agentauth.Owner{Org: 1465, User: 2}
+	legacy := agentauth.Owner{Org: 1465, User: 3}
 	measureKey := expect == "present" && os.Getenv("BILLET_TEST_CEPHFS_MEASURE_KEY") == "1"
 
 	// measured is set once the deliberate measurement below removed the kept home beside its key, after which that
@@ -72,8 +81,10 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 
 	// CLEANUP FIRST, before anything is made, so a home or key an Ensure that failed partway left is seen to too.
 	t.Cleanup(func() {
-		for _, o := range []agentauth.Owner{revoked, kept} {
-			err := h.Revoke(context.WithoutCancel(ctx), o, realComputeA)
+		ctx := context.WithoutCancel(ctx)
+
+		for _, o := range []agentauth.Owner{revoked, kept, legacy} {
+			err := h.Revoke(ctx, o, realComputeA)
 
 			switch {
 			case err != nil && o == kept && measured:
@@ -90,18 +101,18 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 			}
 
 			// REMOVED WHERE IT CAN BE, so runs do not pile up on the shared cluster: whichever incarnation is there,
-			// which under this run's own deployment is this run's. Where removal is expected, a probe that fails is
-			// a failure of the test, never a home left quietly.
-			available := h.RemovalAvailable(context.WithoutCancel(ctx))
+			// which under this run's own deployment is this run's, its guard with it. Where removal is expected, a
+			// probe that fails is a failure of the test, never a home left quietly.
+			available := h.RemovalAvailable(ctx)
 			if available != nil && expect == "present" {
 				t.Errorf("cleanup could not probe removal for %s: %v; its home is left: subvolume %s", o, available,
 					h.Name(o))
 			}
 
 			if available == nil {
-				incarnation, err := h.Incarnation(context.WithoutCancel(ctx), o)
+				state, err := h.State(ctx, o)
 				if err == nil {
-					err = h.Remove(context.WithoutCancel(ctx), o, incarnation, readyNow)
+					err = h.Remove(ctx, o, state, true, readyNow)
 				}
 
 				if err != nil {
@@ -109,7 +120,7 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 				}
 			}
 
-			if err := h.subvolumeAbsent(context.WithoutCancel(ctx), h.Name(o)); err != nil {
+			if err := h.subvolumeAbsent(ctx, h.Name(o)); err != nil {
 				if expect == "present" {
 					t.Errorf("LEFT for the cluster's owner: subvolume %s in %s/%s (%v)", h.Name(o), cfg.FS, cfg.Group,
 						err)
@@ -121,100 +132,163 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 		}
 	})
 
-	for _, o := range []agentauth.Owner{revoked, kept} {
+	// given is the owner's home made or given again, its key revoked at once: what a start and its end leave.
+	given := func(o agentauth.Owner) {
+		t.Helper()
+
 		if _, err := h.Ensure(ctx, o, realComputeA); err != nil {
 			t.Fatalf("Ensure %s: %v", o, err)
 		}
+
+		if err := h.Revoke(ctx, o, realComputeA); err != nil {
+			t.Fatalf("Revoke %s: %v", o, err)
+		}
 	}
 
-	if err := h.Revoke(ctx, revoked, realComputeA); err != nil {
-		t.Fatalf("Revoke: %v", err)
+	incarnationOf := func(o agentauth.Owner) string {
+		t.Helper()
+
+		incarnation, err := h.Incarnation(ctx, o)
+		if err != nil {
+			t.Fatalf("Incarnation of %s: %v", o, err)
+		}
+
+		return incarnation
 	}
 
-	// THE INCARNATION A REMOVAL IS BOUND TO (#2278), which a start's create on the home that is there keeps.
-	incarnation, err := h.Incarnation(ctx, revoked)
-	if err != nil || incarnation == "" {
-		t.Fatalf("Incarnation of a home made: %q, %v", incarnation, err)
+	given(revoked)
+
+	if _, err := h.Ensure(ctx, kept, realComputeA); err != nil {
+		t.Fatalf("Ensure %s: %v", kept, err)
 	}
 
-	if _, err := h.Ensure(ctx, revoked, realComputeA); err != nil {
-		t.Fatalf("Ensure again: %v", err)
+	incarnation := incarnationOf(revoked)
+	if incarnation == "" {
+		t.Fatal("the home made reads absent")
 	}
-
-	if err := h.Revoke(ctx, revoked, realComputeA); err != nil {
-		t.Fatalf("Revoke again: %v", err)
-	}
-
-	if again, err := h.Incarnation(ctx, revoked); err != nil || again != incarnation {
-		t.Fatalf("MEASURED: the home's incarnation after Ensure again is %q, %v; it was %s", again, err, incarnation)
-	}
-
-	t.Logf("MEASURED: a home's incarnation %s kept across Ensure, authorize and deauthorize", incarnation)
 
 	start := time.Now()
 	available := h.RemovalAvailable(ctx)
 	t.Logf("MEASURED: RemovalAvailable answered %v in %s", available, time.Since(start).Round(time.Millisecond))
 
-	if expect == "absent" {
+	if expect != "present" {
+		// THE CAPS FROM BEFORE: homes made and given again as before, none removed, and nothing changed of them.
+		given(revoked)
+
 		if !errors.Is(available, ErrRemovalUnavailable) {
-			t.Fatalf("an identity without the cap: RemovalAvailable = %v, want ErrRemovalUnavailable", available)
+			t.Fatalf("an identity without the caps: RemovalAvailable = %v, want ErrRemovalUnavailable", available)
 		}
 
-		if err := h.Remove(ctx, revoked, incarnation, readyNow); !errors.Is(err, ErrRemovalUnavailable) {
-			t.Fatalf("an identity without the cap: Remove = %v, want ErrRemovalUnavailable", err)
+		if _, err := h.State(ctx, revoked); !errors.Is(err, ErrRemovalUnavailable) {
+			t.Fatalf("an identity without the caps: State = %v, want ErrRemovalUnavailable", err)
 		}
 
-		if got, err := h.Incarnation(ctx, revoked); err != nil || got != incarnation {
-			t.Fatalf("a refused removal left the home as %q, %v; want it there as %s", got, err, incarnation)
+		err := h.Remove(ctx, revoked, HomeState{Incarnation: incarnation}, false, readyNow)
+		if !errors.Is(err, ErrRemovalUnavailable) {
+			t.Fatalf("an identity without the caps: Remove = %v, want ErrRemovalUnavailable", err)
+		}
+
+		if got := incarnationOf(revoked); got != incarnation {
+			t.Fatalf("a refused removal left the home as %q; want it there as %s", got, incarnation)
 		}
 
 		return
 	}
 
 	if available != nil {
-		t.Fatalf("an identity with the cap: RemovalAvailable = %v", available)
+		t.Fatalf("an identity with the caps: RemovalAvailable = %v", available)
 	}
 
 	if report, err := h.Check(ctx); err != nil || report.Removal != nil {
-		t.Fatalf("Check with the cap: %v, removal %v", err, report.Removal)
+		t.Fatalf("Check with the caps: %v, removal %v", err, report.Removal)
+	}
+
+	// A HOME MADE HOLDS ITS GUARD AND A GENERATION, and the guard is the only snapshot.
+	first, err := h.State(ctx, revoked)
+	if err != nil || first.Incarnation != incarnation || !first.Guarded || !GenerationValid(first.Generation) {
+		t.Fatalf("the state of a home made: %+v, %v; want incarnation %s, guarded, with a generation", first, err,
+			incarnation)
+	}
+
+	t.Logf("MEASURED: a home made holds its guard %s and generation %s", guardName(incarnation), first.Generation)
+
+	// EVERY GIVING MOVES THE GENERATION, AND KEEPS THE INCARNATION AND THE GUARD.
+	given(revoked)
+
+	second, err := h.State(ctx, revoked)
+	if err != nil || second.Incarnation != incarnation || !second.Guarded || second.Generation == first.Generation ||
+		!GenerationValid(second.Generation) {
+		t.Fatalf("the state after a second giving: %+v, %v; want incarnation %s, guarded, a generation moved from %s",
+			second, err, incarnation, first.Generation)
+	}
+
+	// A REMOVAL ADMITTED AT AN EARLIER GENERATION (a ledger restored from before the second giving) is refused, and
+	// the home is left whole.
+	if err := h.Remove(ctx, revoked, first, false, readyNow); !errors.Is(err, ErrHomeGivenSince) {
+		t.Fatalf("a removal admitted at an earlier generation: %v; want ErrHomeGivenSince", err)
+	}
+
+	if now, err := h.State(ctx, revoked); err != nil || now != second {
+		t.Fatalf("a home whose stale removal was refused: %+v, %v; want %+v", now, err, second)
+	}
+
+	// A GUARD GONE THAT NO RUN DELETED refuses a first run, which a run that took the removal over may find gone.
+	if _, err := h.cmd(ctx, "fs", "subvolume", "snapshot", "rm", cfg.FS, h.Name(revoked), guardName(incarnation),
+		"--group_name", cfg.Group); err != nil {
+		t.Fatalf("delete the guard as something else would: %v", err)
+	}
+
+	if err := h.Remove(ctx, revoked, second, false, readyNow); !errors.Is(err, ErrGuardGone) {
+		t.Fatalf("a first run of a removal whose guard is gone: %v; want ErrGuardGone", err)
+	}
+
+	if got := incarnationOf(revoked); got != incarnation {
+		t.Fatalf("a removal refused for its guard left the home as %q; want %s", got, incarnation)
 	}
 
 	start = time.Now()
-	if err := h.Remove(ctx, revoked, incarnation, readyNow); err != nil {
-		t.Fatalf("Remove of a home whose key was revoked: %v", err)
+	if err := h.Remove(ctx, revoked, second, true, readyNow); err != nil {
+		t.Fatalf("a taken-over run of a removal whose guard is gone: %v", err)
 	}
 
 	t.Logf("MEASURED: a home removed and proved gone in %s", time.Since(start).Round(time.Millisecond))
 
-	if err := h.Remove(ctx, revoked, incarnation, readyNow); err != nil {
+	if err := h.Remove(ctx, revoked, second, false, readyNow); err != nil {
 		t.Fatalf("a second Remove of a home already gone: %v", err)
 	}
 
-	// A HOME MADE AGAIN UNDER THE NAME AT ONCE IS ANOTHER INCARNATION (#2278), which the removal of the one gone
-	// refuses, removing nothing.
-	if _, err := h.Ensure(ctx, revoked, realComputeA); err != nil {
-		t.Fatalf("Ensure after the removal: %v", err)
+	// A HOME MADE AGAIN IS ANOTHER INCARNATION, GUARDED, which a removal of the one gone refuses, removing nothing.
+	given(revoked)
+
+	since, err := h.State(ctx, revoked)
+	if err != nil || since.Incarnation == "" || since.Incarnation == incarnation || !since.Guarded {
+		t.Fatalf("the home made again: %+v, %v; want another incarnation than %s, guarded", since, err, incarnation)
 	}
 
-	if err := h.Revoke(ctx, revoked, realComputeA); err != nil {
-		t.Fatalf("Revoke after the removal: %v", err)
-	}
-
-	since, err := h.Incarnation(ctx, revoked)
-	if err != nil || since == "" || since == incarnation {
-		t.Fatalf("MEASURED: the home made again is incarnation %q, %v; the one removed was %s", since, err,
-			incarnation)
-	}
-
-	t.Logf("MEASURED: a home made again at once under its name is incarnation %s, after %s", since, incarnation)
-
-	if err := h.Remove(ctx, revoked, incarnation, readyNow); !errors.Is(err, ErrHomeGivenSince) {
+	if err := h.Remove(ctx, revoked, second, false, readyNow); !errors.Is(err, ErrHomeGivenSince) {
 		t.Fatalf("the removal of the home gone, against the home made since: %v; want ErrHomeGivenSince", err)
 	}
 
-	if got, err := h.Incarnation(ctx, revoked); err != nil || got != since {
-		t.Fatalf("the home made since after a refused removal: %q, %v; want it there as %s", got, err, since)
+	// A RUN HELD AFTER ITS LAST READ, while its home is removed and made again, is refused by the cluster: for a
+	// guarded home its guard is not the new home's, and the new home's own refuses its `rm`.
+	staleRunRefused(ctx, t, h, revoked, since)
+
+	// A LEGACY HOME, made before guards (its subvolume made as an older billet made it) and given since, so it holds a
+	// generation and no guard: a run held the same way is refused by the cluster too, for the home made again after
+	// its removal is guarded.
+	if _, err := h.cmd(ctx, "fs", "subvolume", "create", cfg.FS, h.Name(legacy), "--group_name", cfg.Group, "--size",
+		"104857600", "--namespace-isolated", "--mode", "0700"); err != nil {
+		t.Fatalf("make a home as an older billet did: %v", err)
 	}
+
+	given(legacy)
+
+	old, err := h.State(ctx, legacy)
+	if err != nil || old.Incarnation == "" || old.Guarded || !GenerationValid(old.Generation) {
+		t.Fatalf("a legacy home given: %+v, %v; want unguarded, with a generation", old, err)
+	}
+
+	staleRunRefused(ctx, t, h, legacy, old)
 
 	if !measureKey {
 		return
@@ -226,18 +300,97 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 
 	// A HOME THERE AND ITS KEY THERE, before anything is measured of the two: a home absent removes nothing, and a
 	// key absent proves nothing of what a removal leaves.
-	keptIncarnation, err := h.Incarnation(ctx, kept)
-	if err != nil || keptIncarnation == "" {
-		t.Fatalf("Incarnation of the kept home: %q, %v; want it there", keptIncarnation, err)
+	keptState, err := h.State(ctx, kept)
+	if err != nil || keptState.Incarnation == "" {
+		t.Fatalf("the kept home's state: %+v, %v; want it there", keptState, err)
 	}
 
 	if _, err := h.cmd(ctx, "auth", "get", "client."+entity); err != nil {
 		t.Fatalf("the kept home's key could not be read before the measurement: %v", err)
 	}
 
-	removeErr := h.Remove(ctx, kept, keptIncarnation, readyNow)
+	removeErr := h.Remove(ctx, kept, keptState, false, readyNow)
 	measured = removeErr == nil
 	_, authErr := h.cmd(ctx, "auth", "get", "client."+entity)
 	t.Logf("MEASURED: a removal with a key still authorized answered %v; its entity afterwards: %v "+
 		"(nil is still there)", removeErr, authErr)
+}
+
+// staleRunRefused holds a removal of o's home as admitted at its ready, after every read it makes, removes the home
+// through another removal and gives it again, then lets the held removal ask: the cluster must refuse it, and the home
+// made since must be there, guarded, as it was made.
+func staleRunRefused(ctx context.Context, t *testing.T, h *Homes, o agentauth.Owner, admitted HomeState) {
+	t.Helper()
+
+	reached, release := make(chan struct{}), make(chan struct{})
+	stale := make(chan error, 1)
+
+	go func() {
+		stale <- h.Remove(ctx, o, admitted, false, func(ctx context.Context) (context.Context, context.CancelFunc,
+			error,
+		) {
+			close(reached)
+
+			select {
+			case <-release:
+				return readyNow(ctx)
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			}
+		})
+	}()
+
+	select {
+	case <-reached:
+	case err := <-stale:
+		t.Fatalf("the held run ended before its ready: %v", err)
+	case <-time.After(2 * time.Minute):
+		t.Fatal("the held run did not reach its ready within two minutes")
+	}
+
+	if err := h.Remove(ctx, o, admitted, false, readyNow); err != nil {
+		close(release)
+		t.Fatalf("the removal carried out while the other is held: %v", err)
+	}
+
+	if _, err := h.Ensure(ctx, o, realComputeA); err != nil {
+		close(release)
+		t.Fatalf("Ensure after the removal: %v", err)
+	}
+
+	if err := h.Revoke(ctx, o, realComputeA); err != nil {
+		close(release)
+		t.Fatalf("Revoke after the removal: %v", err)
+	}
+
+	again, err := h.State(ctx, o)
+	if err != nil || again.Incarnation == admitted.Incarnation || !again.Guarded {
+		close(release)
+		t.Fatalf("the home made again: %+v, %v; want another incarnation than %s, guarded", again, err,
+			admitted.Incarnation)
+	}
+
+	close(release)
+
+	var held error
+
+	select {
+	case held = <-stale:
+	case <-time.After(2 * time.Minute):
+		t.Fatal("the held run did not answer within two minutes of its release")
+	}
+
+	if held == nil {
+		t.Fatalf("a run held while its home was removed and made again answered nil; the home made since is %+v",
+			again)
+	}
+
+	t.Logf("MEASURED: a run held while %s's home was removed and made again answered: %v", o, held)
+
+	snapshots, err := h.snapshots(ctx, h.Name(o))
+	if now, stateErr := h.State(ctx, o); stateErr != nil || now != again || err != nil ||
+		!slices.Equal(snapshots, []string{guardName(again.Incarnation)}) {
+		t.Fatalf("the home made since, after the held run asked: %+v, %v, snapshots %v, %v; want %+v holding its "+
+			"guard alone", now, stateErr, snapshots, err, again)
+	}
 }

@@ -18,22 +18,24 @@ SELECT CAST(COUNT(*) AS BIGINT)
 -- name: ReadOpenHomeRemoval :one
 -- An owner's removal that is not yet proved done, if there is one.
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
-       attempted_until, run
+       attempted_until, run, generation, guarded
   FROM home_removals
  WHERE org_id = @org_id AND user_id = @user_id AND state = 'removing';
 
 -- name: ReadHomeRemoval :one
 -- One removal by its id, open or finished.
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
-       attempted_until, run
+       attempted_until, run, generation, guarded
   FROM home_removals
  WHERE id = @id;
 
 -- name: InsertHomeRemoval :exec
--- Records an admitted removal, open, bound to its target (migration 167). The partial unique index
--- refuses a second open one.
-INSERT INTO home_removals (id, org_id, user_id, backend, place, requested_by, requested_at, state, target)
-VALUES (@id, @org_id, @user_id, @backend, @place, @requested_by, @requested_at, 'removing', @target);
+-- Records an admitted removal, open, bound to its target (migration 167) and, for a CephFS home, to its
+-- generation and guard as they were read (migration 174). The partial unique index refuses a second open one.
+INSERT INTO home_removals (id, org_id, user_id, backend, place, requested_by, requested_at, state, target,
+                           generation, guarded)
+VALUES (@id, @org_id, @user_id, @backend, @place, @requested_by, @requested_at, 'removing', @target,
+        @generation, @guarded);
 
 -- name: FinishHomeRemoval :execrows
 -- Records an open removal proved done. Only an open row no run has claimed moves (#2274): one a run holds, or
@@ -94,7 +96,7 @@ UPDATE home_removals
 -- name: ListHomeRemovalsOfOwner :many
 -- An owner's removals, newest first.
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
-       attempted_until, run
+       attempted_until, run, generation, guarded
   FROM home_removals
  WHERE org_id = @org_id AND user_id = @user_id
  ORDER BY requested_at DESC, id DESC
@@ -133,7 +135,7 @@ UPDATE home_removals
 -- Every removal not yet proved done, oldest first, at most row_limit: what an operator reads to see the
 -- removals owners asked for and ones left open.
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
-       attempted_until, run
+       attempted_until, run, generation, guarded
   FROM home_removals
  WHERE state = 'removing'
  ORDER BY requested_at, id

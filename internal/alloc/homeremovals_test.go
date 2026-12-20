@@ -798,7 +798,7 @@ func TestEveryMoveOfARemovalIsKeptInItsTrail(t *testing.T) {
 
 	// ANOTHER'S HOME, which RequestHomeRemoval never asks, since it asks as the owner themselves: held at the
 	// admission all the same.
-	if _, err := a.beginHomeRemoval(ctx, "", 96, 1, config.HomesEFS, efsPlace, "", OwnerActor(2),
+	if _, err := a.beginHomeRemoval(ctx, "", 96, 1, config.HomesEFS, efsPlace, "", HomeGuard{}, OwnerActor(2),
 		fileSystem); !errors.Is(err, ErrHomeRemovalRefused) || !strings.Contains(err.Error(),
 		"their own home's removal alone") {
 		t.Errorf("owner 2 asking for owner 1's home answered %v; want it refused", err)

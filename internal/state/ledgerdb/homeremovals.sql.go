@@ -338,8 +338,10 @@ func (q *Queries) FinishHomeRemovalOfRun(ctx context.Context, arg FinishHomeRemo
 }
 
 const insertHomeRemoval = `-- name: InsertHomeRemoval :exec
-INSERT INTO home_removals (id, org_id, user_id, backend, place, requested_by, requested_at, state, target)
-VALUES ($1, $2, $3, $4, $5, $6, $7, 'removing', $8)
+INSERT INTO home_removals (id, org_id, user_id, backend, place, requested_by, requested_at, state, target,
+                           generation, guarded)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 'removing', $8,
+        $9, $10)
 `
 
 type InsertHomeRemovalParams struct {
@@ -351,10 +353,12 @@ type InsertHomeRemovalParams struct {
 	RequestedBy string
 	RequestedAt string
 	Target      string
+	Generation  string
+	Guarded     int64
 }
 
-// Records an admitted removal, open, bound to its target (migration 167). The partial unique index
-// refuses a second open one.
+// Records an admitted removal, open, bound to its target (migration 167) and, for a CephFS home, to its
+// generation and guard as they were read (migration 174). The partial unique index refuses a second open one.
 func (q *Queries) InsertHomeRemoval(ctx context.Context, arg InsertHomeRemovalParams) error {
 	_, err := q.db.ExecContext(ctx, insertHomeRemoval,
 		arg.ID,
@@ -365,6 +369,8 @@ func (q *Queries) InsertHomeRemoval(ctx context.Context, arg InsertHomeRemovalPa
 		arg.RequestedBy,
 		arg.RequestedAt,
 		arg.Target,
+		arg.Generation,
+		arg.Guarded,
 	)
 	return err
 }
@@ -501,7 +507,7 @@ func (q *Queries) ListHomeRemovalEventsOfOwner(ctx context.Context, arg ListHome
 
 const listHomeRemovalsOfOwner = `-- name: ListHomeRemovalsOfOwner :many
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
-       attempted_until, run
+       attempted_until, run, generation, guarded
   FROM home_removals
  WHERE org_id = $1 AND user_id = $2
  ORDER BY requested_at DESC, id DESC
@@ -539,6 +545,8 @@ func (q *Queries) ListHomeRemovalsOfOwner(ctx context.Context, arg ListHomeRemov
 			&i.Phase,
 			&i.AttemptedUntil,
 			&i.Run,
+			&i.Generation,
+			&i.Guarded,
 		); err != nil {
 			return nil, err
 		}
@@ -555,7 +563,7 @@ func (q *Queries) ListHomeRemovalsOfOwner(ctx context.Context, arg ListHomeRemov
 
 const listOpenHomeRemovals = `-- name: ListOpenHomeRemovals :many
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
-       attempted_until, run
+       attempted_until, run, generation, guarded
   FROM home_removals
  WHERE state = 'removing'
  ORDER BY requested_at, id
@@ -588,6 +596,8 @@ func (q *Queries) ListOpenHomeRemovals(ctx context.Context, rowLimit int64) ([]H
 			&i.Phase,
 			&i.AttemptedUntil,
 			&i.Run,
+			&i.Generation,
+			&i.Guarded,
 		); err != nil {
 			return nil, err
 		}
@@ -676,7 +686,7 @@ func (q *Queries) NoteHomeRemovalOfRun(ctx context.Context, arg NoteHomeRemovalO
 
 const readHomeRemoval = `-- name: ReadHomeRemoval :one
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
-       attempted_until, run
+       attempted_until, run, generation, guarded
   FROM home_removals
  WHERE id = $1
 `
@@ -700,13 +710,15 @@ func (q *Queries) ReadHomeRemoval(ctx context.Context, id string) (HomeRemoval, 
 		&i.Phase,
 		&i.AttemptedUntil,
 		&i.Run,
+		&i.Generation,
+		&i.Guarded,
 	)
 	return i, err
 }
 
 const readOpenHomeRemoval = `-- name: ReadOpenHomeRemoval :one
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
-       attempted_until, run
+       attempted_until, run, generation, guarded
   FROM home_removals
  WHERE org_id = $1 AND user_id = $2 AND state = 'removing'
 `
@@ -735,6 +747,8 @@ func (q *Queries) ReadOpenHomeRemoval(ctx context.Context, arg ReadOpenHomeRemov
 		&i.Phase,
 		&i.AttemptedUntil,
 		&i.Run,
+		&i.Generation,
+		&i.Guarded,
 	)
 	return i, err
 }

@@ -296,19 +296,20 @@ func (h *CephFSHomes) Where(ctx context.Context) (string, error) {
 	return h.homes.Where(ctx)
 }
 
-// Incarnation is owner's home's incarnation as the cluster answers it, or "" on proof it is absent (#2278),
-// through a client that removes homes; one that does not is ErrHomeRemovalUnavailable.
-func (h *CephFSHomes) Incarnation(ctx context.Context, owner agentauth.Owner) (string, error) {
+// State is owner's home as the cluster answers it, for a removal's admission: its incarnation, "" on proof it is
+// absent (#2278), its generation and whether it holds its guard (#2244), through a client that removes homes; one
+// that does not is ErrHomeRemovalUnavailable.
+func (h *CephFSHomes) State(ctx context.Context, owner agentauth.Owner) (ceph.HomeState, error) {
 	if err := h.conf.ensure(); err != nil {
-		return "", err
+		return ceph.HomeState{}, err
 	}
 
 	remover, ok := h.homes.(homeRemoverClient)
 	if !ok {
-		return "", fmt.Errorf("%w: the homes client removes nothing", ErrHomeRemovalUnavailable)
+		return ceph.HomeState{}, fmt.Errorf("%w: the homes client removes nothing", ErrHomeRemovalUnavailable)
 	}
 
-	return remover.Incarnation(ctx, owner)
+	return remover.State(ctx, owner)
 }
 
 // Given is where the key in home was given, in Where's terms.

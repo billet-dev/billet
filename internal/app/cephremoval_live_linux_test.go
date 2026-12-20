@@ -772,6 +772,13 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	t.Cleanup(homes.Close)
 
 	remover, ok := homes.homes.(homeRemoverClient)
+
+	// incarnationOf is the owner's home's incarnation as its state's read answers it.
+	incarnationOf := func(ctx context.Context, o agentauth.Owner) (string, error) {
+		home, err := remover.State(ctx, o)
+
+		return home.Incarnation, err
+	}
 	if !ok {
 		t.Fatal("the control plane's CephFS homes client removes nothing")
 	}
@@ -813,13 +820,16 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 					continue
 				}
 
-				incarnation, err := remover.Incarnation(cleanupCtx, o)
+				home, err := remover.State(cleanupCtx, o)
+				incarnation := home.Incarnation
+
 				if err == nil && incarnation != "" {
-					err = remover.Remove(cleanupCtx, o, incarnation, liveCephReady)
+					// RESUMED, so a guard a refused removal of this run left gone does not hold its cleanup.
+					err = remover.Remove(cleanupCtx, o, home, true, liveCephReady)
 				}
 
 				if err == nil {
-					incarnation, err = remover.Incarnation(cleanupCtx, o)
+					incarnation, err = incarnationOf(cleanupCtx, o)
 				}
 
 				switch {
@@ -882,7 +892,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	grants := map[agentauth.Owner]agentauth.Home{}
 
 	for _, o := range []agentauth.Owner{owner, held} {
-		if before, err := remover.Incarnation(ctx, o); err != nil || before != "" {
+		if before, err := incarnationOf(ctx, o); err != nil || before != "" {
 			t.Fatalf("%s's home before this run gave them anything: incarnation %q, %v; want it absent", o, before, err)
 		}
 
@@ -900,7 +910,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 			t.Fatalf("fill %s's home: %v", o, err)
 		}
 
-		incarnation, err := remover.Incarnation(ctx, o)
+		incarnation, err := incarnationOf(ctx, o)
 		if err != nil || incarnation == "" {
 			t.Fatalf("%s's home once filled: incarnation %q, %v; want it there", o, incarnation, err)
 		}
@@ -923,7 +933,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatalf("a refused removal recorded %+v, %v; want no removal recorded at all", records, err)
 	}
 
-	if got, err := remover.Incarnation(ctx, held); err != nil || got != filledAs[held] {
+	if got, err := incarnationOf(ctx, held); err != nil || got != filledAs[held] {
 		t.Fatalf("the held owner's home after the refused removal: incarnation %q, %v; want %s", got, err,
 			filledAs[held])
 	}
@@ -941,7 +951,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatalf("revoke the owner's key: %v", err)
 	}
 
-	if got, err := remover.Incarnation(ctx, owner); err != nil || got != filledAs[owner] {
+	if got, err := incarnationOf(ctx, owner); err != nil || got != filledAs[owner] {
 		t.Fatalf("the owner's home before its removal: incarnation %q, %v; want the one filled, %s", got, err,
 			filledAs[owner])
 	}
@@ -963,7 +973,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 			recorded, found, err, filledAs[owner])
 	}
 
-	if gone, err := remover.Incarnation(ctx, owner); err != nil || gone != "" {
+	if gone, err := incarnationOf(ctx, owner); err != nil || gone != "" {
 		t.Fatalf("the owner's home after its removal: incarnation %q, %v; want it absent", gone, err)
 	}
 
@@ -973,7 +983,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatalf("the owner's home given again holds %v after its removal; want nothing", got.entries)
 	}
 
-	fresh, err := remover.Incarnation(ctx, owner)
+	fresh, err := incarnationOf(ctx, owner)
 	if err != nil || fresh == "" || fresh == filledAs[owner] {
 		t.Fatalf("the owner's home given again: incarnation %q, %v; want a fresh one, not %s", fresh, err,
 			filledAs[owner])

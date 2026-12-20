@@ -394,6 +394,8 @@ type HomeRemoval struct {
 	Phase          string
 	AttemptedUntil string
 	Run            string
+	Generation     string
+	Guarded        int64
 }
 
 type HomeRemovalEvent struct {

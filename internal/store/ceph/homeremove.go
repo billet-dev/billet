@@ -15,11 +15,17 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 )
 
-// ErrRemovalUnavailable is a provisioning identity whose caps do not include `fs subvolume
-// rm` (#1465): a deployment provisioned before removal was, which still makes homes. Its
-// homes cannot be removed until the cap is added; nothing else about it is wrong.
-var ErrRemovalUnavailable = errors.New("ceph: the homes identity's caps do not include `fs subvolume rm`, so no " +
-	"home can be removed; add it to the identity's mgr caps (ceph.ProvisioningCaps, which the host role grants)")
+// ErrRemovalUnavailable is a provisioning identity whose caps do not include every command a home's removal and its
+// guard need (#1465, #2244): a deployment provisioned before removal was, or before homes were guarded, which still
+// makes homes. Its homes cannot be removed until the caps are added; nothing else about it is wrong.
+var ErrRemovalUnavailable = errors.New("ceph: the homes identity's caps do not include every command a home's " +
+	"removal needs (`fs subvolume rm` and its snapshot and metadata commands), so no home can be removed; add them " +
+	"to the identity's mgr caps (ceph.ProvisioningCaps, which the host role grants and `billet check` prints)")
+
+// ErrGuardGone is a removal admitted for a home that held its guard, which finds the guard gone where no run of the
+// removal could have deleted it (#2244): something else took the home's protection, and nothing is removed.
+var ErrGuardGone = errors.New("ceph: the home's guard, there when its removal was admitted, is gone, and no run " +
+	"of the removal deleted it, so nothing was removed")
 
 // exitENOTEMPTY is Ceph's errno for a subvolume `rm` refuses for its snapshots.
 const exitENOTEMPTY = 39
@@ -28,9 +34,9 @@ const exitENOTEMPTY = 39
 // digits, Name), so it never exists, and the answer is the cap's alone.
 const removalProbeName = "billet-removal-probe"
 
-// RemovalAvailable is nil when the provisioning identity may remove a home's subvolume:
-// its `fs subvolume rm` of a name that cannot exist answers ENOENT. EACCES is
-// ErrRemovalUnavailable; anything else is could-not-tell. It names no home.
+// RemovalAvailable is nil when the provisioning identity may remove a home and keep its guard (#2244): each command
+// a removal and a guard run, asked of a name that cannot exist, answers ENOENT. EACCES is ErrRemovalUnavailable,
+// naming the command; anything else is could-not-tell. It names no home.
 func (h *Homes) RemovalAvailable(ctx context.Context) error {
 	// THE NAME IS READ ABSENT FIRST, so the probe never removes a subvolume that is there,
 	// whoever made it.
@@ -39,21 +45,40 @@ func (h *Homes) RemovalAvailable(ctx context.Context) error {
 			"not read absent in %s/%s: %w", removalProbeName, h.cfg.FS, h.cfg.Group, err)
 	}
 
-	_, err := h.cmd(ctx, "fs", "subvolume", "rm", h.cfg.FS, removalProbeName, "--group_name", h.cfg.Group)
+	// EACH OF THE GUARD'S AND THE GENERATION'S COMMANDS, then `rm`: on a subvolume that is not there each answers
+	// ENOENT with its cap and EACCES without (measured on 20.2.3, 2026-12-19, #2244). The reads first, and `rm`
+	// last, so nothing a probe could change is asked before every read was refused or answered absent.
+	for _, probe := range []struct {
+		what string
+		args []string
+	}{
+		{"fs subvolume metadata get", []string{removalProbeName, homeGenerationKey}},
+		{"fs subvolume snapshot ls", []string{removalProbeName}},
+		{"fs subvolume snapshot rm", []string{removalProbeName, guardPrefix + "probe"}},
+		{"fs subvolume metadata set", []string{removalProbeName, homeGenerationKey, "0000000000000000"}},
+		{"fs subvolume snapshot create", []string{removalProbeName, guardPrefix + "probe"}},
+		{"fs subvolume rm", []string{removalProbeName}},
+	} {
+		what := probe.what
+		command := append(strings.Fields(what), h.cfg.FS)
+		command = append(append(command, probe.args...), "--group_name", h.cfg.Group)
 
-	switch {
-	case err == nil:
-		// A NAME NO HOME HAS WAS THERE AND IS NOW REMOVED: the cap is there, and a
-		// subvolume billet never makes was in its group.
-		return fmt.Errorf("ceph: %s in %s/%s answered a removal it should not have found", removalProbeName,
-			h.cfg.FS, h.cfg.Group)
-	case exitedWith(err, exitENOENT):
-		return nil
-	case exitedWith(err, exitEACCES):
-		return ErrRemovalUnavailable
-	default:
-		return fmt.Errorf("ceph: could not tell whether the homes identity may remove a home: %w", err)
+		_, err := h.cmd(ctx, command...)
+
+		switch {
+		case err == nil:
+			// A NAME NO HOME HAS WAS THERE: the cap is there, and a subvolume billet never makes was in its group.
+			return fmt.Errorf("ceph: %s in %s/%s answered `%s`, which it should not have found", removalProbeName,
+				h.cfg.FS, h.cfg.Group, what)
+		case exitedWith(err, exitENOENT):
+		case exitedWith(err, exitEACCES):
+			return fmt.Errorf("%w: `%s` is refused", ErrRemovalUnavailable, what)
+		default:
+			return fmt.Errorf("ceph: could not tell whether the homes identity may run `%s`: %w", what, err)
+		}
 	}
+
+	return nil
 }
 
 // ErrHomeGivenSince is a removal bound to one incarnation of a home whose subvolume answers another: a home
@@ -76,6 +101,62 @@ func (h *Homes) Incarnation(ctx context.Context, owner agentauth.Owner) (string,
 	}
 
 	return h.incarnation(ctx, h.Name(owner))
+}
+
+// State is owner's home as a removal is admitted for it (#2244): its incarnation, "" on proof it is absent; its
+// generation; and whether it holds its guard (stateOf). Anything else is could-not-tell. Nothing is changed.
+func (h *Homes) State(ctx context.Context, owner agentauth.Owner) (HomeState, error) {
+	if err := owner.Validate(); err != nil {
+		return HomeState{}, err
+	}
+
+	name := h.Name(owner)
+
+	incarnation, err := h.incarnation(ctx, name)
+	if err != nil || incarnation == "" {
+		return HomeState{}, err
+	}
+
+	return h.stateOf(ctx, name, incarnation)
+}
+
+// stateOf is name's state while it is incarnation: its generation, and whether it holds the guard named for
+// incarnation and no other snapshot (one billet never takes, which `rm` refuses for, is could-not-tell), read
+// between two reads of its incarnation, the second proving the others were of it: a generation read absent may be
+// a subvolume gone, and it is none only once the home is read again as the same incarnation.
+func (h *Homes) stateOf(ctx context.Context, name, incarnation string) (HomeState, error) {
+	generation, err := h.generation(ctx, name)
+	if err != nil {
+		return HomeState{}, err
+	}
+
+	snapshots, err := h.snapshots(ctx, name)
+	if err != nil {
+		return HomeState{}, err
+	}
+
+	guarded := false
+
+	for _, snapshot := range snapshots {
+		if snapshot != guardName(incarnation) {
+			return HomeState{}, fmt.Errorf("ceph: the home %s holds a snapshot %q, which billet never takes and "+
+				"which keeps it from being removed; nothing was done", name, snapshot)
+		}
+
+		guarded = true
+	}
+
+	again, err := h.incarnation(ctx, name)
+
+	switch {
+	case err != nil:
+		return HomeState{}, fmt.Errorf("ceph: whether the home %s stayed one incarnation as it was read could not "+
+			"be told: %w", name, err)
+	case again != incarnation:
+		return HomeState{}, fmt.Errorf("%w: the home %s changed while it was read", ErrHomeGivenSince, name)
+	}
+
+	return HomeState{Incarnation: incarnation, Generation: generation, Guarded: guarded}, nil
 }
 
 // incarnation is name's incarnation, or "" on proof it is absent.
@@ -111,11 +192,20 @@ func (h *Homes) incarnation(ctx context.Context, name string) (string, error) {
 	return incarnation, nil
 }
 
-// Remove removes owner's home of incarnation, its subvolume and its files, and nil only on proof the subvolume
-// is gone (subvolumeAbsent). The cluster is asked to remove it only while it answers that incarnation: one
-// answering another is ErrHomeGivenSince, and nothing is removed; for an incarnation of "" (a removal admitted
-// before incarnations were recorded, or of a home absent when it was admitted) it is asked nothing, and only
-// the home's absence is proved. A home already gone is removed, an identity without the cap is
+// Remove removes owner's home as it was admitted, its subvolume and its files, and nil only on proof the subvolume
+// is gone (subvolumeAbsent). The cluster is asked to remove it only while it is that incarnation and generation:
+// another is ErrHomeGivenSince, and nothing is removed; for an incarnation of "" (a removal admitted before
+// incarnations were recorded, or of a home absent when it was admitted) it is asked nothing, and only the home's
+// absence is proved.
+//
+// THE GUARD (#2244): a home admitted holding its guard is removed by deleting that guard, the one named for its
+// admitted incarnation, and then asking `rm`, so a removal that asks after the home was made again names a guard
+// that home does not hold and its `rm` is refused by the cluster. The guard is deleted under ready, never before.
+// A guard admitted and gone is ErrGuardGone unless resumed says a run of this removal may have deleted it (one
+// that took over a removal another run had moved to deleting); a guard there that the removal was not admitted
+// with, or any other snapshot, is could-not-tell, and nothing is removed. A home admitted without a guard (made
+// before guards were, or by an identity without the caps) is protected by its incarnation and generation, read
+// just before ready, and by `rm` refusing any snapshot. A home already gone is removed, an identity without the cap is
 // ErrRemovalUnavailable, and anything else is could-not-tell, after which the home may or may not be there.
 //
 // BETWEEN THE READ AND THE ASK, nothing makes a home under the name: a start records the key it would be given
@@ -130,16 +220,18 @@ func (h *Homes) incarnation(ctx context.Context, name string) (string, error) {
 // A KEY STILL AUTHORIZED IS THE CALLER'S TO REFUSE (alloc.BeginHomeRemoval refuses while any
 // is owed): `rm` succeeds beside one and leaves its entity, which Revoke can no longer remove,
 // since the subvolume it would deauthorize is gone (measured on 20.2.3, 2026-12-13).
-func (h *Homes) Remove(ctx context.Context, owner agentauth.Owner, incarnation string,
+func (h *Homes) Remove(ctx context.Context, owner agentauth.Owner, admitted HomeState, resumed bool,
 	ready func(context.Context) (context.Context, context.CancelFunc, error),
 ) error {
 	if err := owner.Validate(); err != nil {
 		return err
 	}
 
-	if incarnation != "" && !config.CephFSIncarnationValid(incarnation) {
-		return fmt.Errorf("ceph: %q is no home's incarnation, so nothing was asked", incarnation)
+	if err := admitted.Validate(); err != nil {
+		return fmt.Errorf("%w, so nothing was asked", err)
 	}
+
+	incarnation := admitted.Incarnation
 
 	name := h.Name(owner)
 
@@ -165,11 +257,41 @@ func (h *Homes) Remove(ctx context.Context, owner agentauth.Owner, incarnation s
 		return fmt.Errorf("%w: the home %s is %s now", ErrHomeGivenSince, name, found)
 	}
 
+	now, err := h.stateOf(ctx, name, incarnation)
+
+	switch {
+	case err != nil:
+		return err
+	case now.Generation != admitted.Generation:
+		return fmt.Errorf("%w: the home %s was given again since, its generation moved", ErrHomeGivenSince, name)
+	case now.Guarded && !admitted.Guarded:
+		return fmt.Errorf("ceph: the home %s holds a guard its removal was not admitted with, so nothing was "+
+			"removed", name)
+	case admitted.Guarded && !now.Guarded && !resumed:
+		return fmt.Errorf("%w: the home %s", ErrGuardGone, name)
+	}
+
 	ctx, done, err := ready(ctx)
 	if err != nil {
 		return err
 	}
 	defer done()
+
+	// THE GUARD NAMED FOR THE ADMITTED INCARNATION, and no other: gone already is a run of this removal's doing, or
+	// the home made again since, whose `rm` below the cluster refuses for that home's own guard.
+	if now.Guarded {
+		_, err := h.cmd(ctx, "fs", "subvolume", "snapshot", "rm", h.cfg.FS, name, guardName(incarnation),
+			"--group_name", h.cfg.Group)
+
+		switch {
+		case err == nil, exitedWith(err, exitENOENT):
+		case exitedWith(err, exitEACCES):
+			return ErrRemovalUnavailable
+		default:
+			return fmt.Errorf("ceph: could not tell whether the home %s's guard was deleted, so it was not "+
+				"removed: %w", name, err)
+		}
+	}
 
 	_, err = h.cmd(ctx, "fs", "subvolume", "rm", h.cfg.FS, name, "--group_name", h.cfg.Group)
 
@@ -178,8 +300,10 @@ func (h *Homes) Remove(ctx context.Context, owner agentauth.Owner, incarnation s
 	case exitedWith(err, exitEACCES):
 		return ErrRemovalUnavailable
 	case exitedWith(err, exitENOTEMPTY):
-		return fmt.Errorf("ceph: the home %s holds snapshots, which billet never makes, and was not removed: %w",
-			name, err)
+		// A SNAPSHOT IS THERE once its guard is gone: the home made again since, holding its own, or one taken
+		// meanwhile.
+		return fmt.Errorf("ceph: the home %s holds a snapshot once its guard was deleted (a home made again since, "+
+			"or one billet never takes), and was not removed: %w", name, err)
 	default:
 		return fmt.Errorf("ceph: could not tell whether the home %s was removed: %w", name, err)
 	}
