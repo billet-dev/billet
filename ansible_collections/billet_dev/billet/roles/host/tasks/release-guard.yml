@@ -190,7 +190,7 @@
       {{ billet_release_answer is not skipped
          and billet_release_answer.rc | default(-1) == 0
          and (billet_release_answer.stdout | default('') | trim | length > 0)
-         and '\n' not in (billet_release_answer.stdout | default('') | trim) }}
+         and (billet_release_answer.stdout_lines | default([]) | length == 1) }}
 
 - name: Refuse a release that could not ask who holds the guard
   ansible.builtin.assert:

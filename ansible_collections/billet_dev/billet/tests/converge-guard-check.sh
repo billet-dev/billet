@@ -2228,6 +2228,13 @@ a b5r-no-name -e billet_gate_entry=release-guard
 ns_case b5r-no-name escalated
 expect_refused b5r-no-name "Refuse a release that could not ask who holds the guard" "could not say who holds the converge guard" "exit 0"
 expect_guard_kept b5r-no-name h1
+plant b5r-two-names
+p b5r-two-names "plant_root; printf '#!/bin/sh\necho h1\necho h2\nexit 0\n' >/usr/bin/billet; chmod 0755 /usr/bin/billet; plant_recovery $REC_A; plant_guard h1 $ROOT/$REC_A/billet.candidate"
+a b5r-two-names -e billet_gate_entry=release-guard
+ns_case b5r-two-names escalated
+expect_refused b5r-two-names "Refuse a release that could not ask who holds the guard" "could not say who holds the converge guard" "exit 0"
+expect_record_unread b5r-two-names
+expect_guard_kept b5r-two-names h1
 echo "ok   B5r: the release asks the guard's recorded executable without a managed binary, takes no transaction for a guard, and never reads could-not-tell as none"
 
 # B6. A pre-R managed binary and nothing to stage: the legacy protocol, no
