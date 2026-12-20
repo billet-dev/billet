@@ -342,8 +342,9 @@ func warmUp(ctx context.Context, spec goldenspec.Spec, checkout string, d Docker
 		return failed(ctx), true
 	}
 
-	// WITHIN ITS BOUND OR NOT AT ALL: a build that ran past its timeout is never built.
-	if ctx.Err() != nil {
+	// WITHIN ITS BOUND OR NOT AT ALL: a build that ran past its timeout is never built, judged by
+	// its deadline's time too (#2342).
+	if deadline.Passed(ctx, time.Now()) != nil {
 		return guesthold.RefusedTimedOut, true
 	}
 

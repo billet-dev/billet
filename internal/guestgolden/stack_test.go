@@ -426,8 +426,8 @@ func TestAStackRecordIsWrittenWhole(t *testing.T) {
 	}
 }
 
-// A BUILD THAT CAME UP PAST ITS BOUND IS TIMED OUT, THOUGH ITS CONTEXT HAS NOT BEEN TOLD (#2342): the
-// build's clock past build.timeout says so, as a context's timer would a moment later.
+// A BUILD THAT CAME UP PAST ITS BOUND IS TIMED OUT, THOUGH ITS CONTEXT HAS NOT BEEN TOLD (#2342): its
+// deadline's time says so, as a context's timer would a moment later.
 func TestABuildThatCameUpPastItsBoundIsTimedOut(t *testing.T) {
 	t.Parallel()
 
@@ -441,10 +441,7 @@ func TestABuildThatCameUpPastItsBoundIsTimedOut(t *testing.T) {
 	steps := g.steps()
 	steps.Stack = sg.steps()
 
-	past := time.Now().Add(req.Timeout + time.Hour)
-	steps.Now = func() time.Time { return past }
-
-	got := Build(t.Context(), req, theCheckout, steps)
+	got := Build(untoldDeadline{t.Context()}, req, theCheckout, steps)
 	if got.State != Failed || got.Reason != guesthold.RefusedTimedOut {
 		t.Errorf("a build that came up past its bound: Build = %+v, want timed out", got)
 	}

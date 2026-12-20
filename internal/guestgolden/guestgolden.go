@@ -262,9 +262,10 @@ func Build(ctx context.Context, req Request, checkout string, steps Steps) Outco
 		return Outcome{State: Failed, Reason: why, Commit: commit, Digest: digest}
 	}
 
-	// PAST ITS BOUND BY THE BUILD'S CLOCK TOO (#2342): a build that ended just past build.timeout is
-	// timed out, though its context has not been told yet.
-	if deadline.Passed(ctx, steps.now()) != nil {
+	// PAST ITS BOUND BY ITS DEADLINE'S TIME TOO (#2342): a build that ended just past build.timeout is
+	// timed out, though its context has not been told yet. The real clock, the one its context's
+	// deadline was taken on; Steps.Now is the token wait's alone.
+	if deadline.Passed(ctx, time.Now()) != nil {
 		return Outcome{State: Failed, Reason: guesthold.RefusedTimedOut, Commit: commit, Digest: digest}
 	}
 

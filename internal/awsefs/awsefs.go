@@ -264,7 +264,7 @@ func (c *Client) once(ctx context.Context, method, target string, payload []byte
 
 		// THE CONTEXT'S END, OR ITS DEADLINE WHERE IT HAS NOT BEEN TOLD YET (#2342): wrapping a nil
 		// ctx.Err() said nothing.
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, context.Canceled) || deadline.Timeout(err) {
 			end := deadline.Passed(ctx, time.Now())
 			if end == nil {
 				end = context.DeadlineExceeded
