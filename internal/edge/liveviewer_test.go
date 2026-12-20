@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/api"
@@ -706,7 +707,7 @@ func TestAPageWhoseOriginsCannotBeProvedIsFramedNowhere(t *testing.T) {
 			vr.views.origins = map[string][]string{viewerSID: {"https://app.example"}}
 			vr.views.originsGate = make(chan struct{})
 			vr.srv.viewerWait = 50 * time.Millisecond
-		}, id: viewerSID, reads: 1, within: 30 * time.Second},
+		}, id: viewerSID, reads: 1, within: time.Second},
 		"every read slot taken": {set: func(vr *viewRig) {
 			vr.views.origins = map[string][]string{viewerSID: {"https://app.example"}}
 			vr.srv.viewerWait = 50 * time.Millisecond
@@ -736,67 +737,82 @@ func TestAPageWhoseOriginsCannotBeProvedIsFramedNowhere(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			vr := newViewRig(t, true)
-			vr.views.mu.Lock()
-			tc.set(vr)
-			gate := vr.views.originsGate
-			vr.views.mu.Unlock()
-
-			// THE HELD READ LET GO once the page has answered without it, or at the page's
-			// own bound of 30 s, so a page that waited for it fails here by name rather
-			// than at the suite's timeout.
-			var once sync.Once
-
-			release := func() {
-				if gate != nil {
-					once.Do(func() { close(gate) })
-				}
-			}
-
-			guard := time.AfterFunc(30*time.Second, release)
-			t.Cleanup(func() {
-				guard.Stop()
-				release()
-			})
-
-			began := time.Now()
-			rec := vr.page(t, "/browser/sessions/"+tc.id+"/live")
-
-			release()
-
-			if took := time.Since(began); tc.within > 0 && took > tc.within {
-				t.Errorf("the page took %s to answer, its source still reading; want it within %s", took, tc.within)
-			}
-
-			if rec.Code != http.StatusOK || rec.Body.String() != string(liveview.Page) {
-				t.Fatalf("answered %d, %d bytes; want the page", rec.Code, rec.Body.Len())
-			}
-
-			if got := frameAncestors(t, rec); got != "'none'" {
-				t.Errorf("frame-ancestors %q, want 'none'", got)
-			}
-
-			if xfo := rec.Header().Get("X-Frame-Options"); xfo != "DENY" {
-				t.Errorf("X-Frame-Options %q, want DENY", xfo)
-			}
-
-			vr.views.mu.Lock()
-			asked := vr.views.originsAsked
-			vr.views.mu.Unlock()
-
-			if asked != tc.reads {
-				t.Errorf("the ledger was read %d times, want %d", asked, tc.reads)
-			}
-
-			// EVERY READ JOINED before the test ends, a late one among them.
-			waitFor(t, func() bool {
-				vr.views.mu.Lock()
-				defer vr.views.mu.Unlock()
-
-				return vr.views.originsDone == vr.views.originsAsked
+			// IN A BUBBLE, so the page's bound passes only once every goroutine waits: the read is
+			// certain to have been asked, and held at its gate, before the bound answers the page
+			// without it. On the wall clock a loaded runner could schedule the read after its bound,
+			// and the read rightly never starts then (#2353).
+			synctest.Test(t, func(t *testing.T) {
+				framedNowhere(t, tc.set, tc.id, tc.reads, tc.within)
 			})
 		})
 	}
+}
+
+// framedNowhere serves id's page on an edge set by set, and holds it to frame-ancestors 'none'
+// with X-Frame-Options kept, answered within within when that is set, its ledger read exactly reads
+// times by the time it answers.
+func framedNowhere(t *testing.T, set func(*viewRig), id string, reads int, within time.Duration) {
+	t.Helper()
+
+	vr := newOfflineViewRig(t, t.Context(), true)
+	vr.views.mu.Lock()
+	set(vr)
+	gate := vr.views.originsGate
+	vr.views.mu.Unlock()
+
+	// THE HELD READ LET GO once the page has answered without it, or at the page's
+	// own bound of 30 s, so a page that waited for it fails here by name rather
+	// than at the suite's timeout.
+	var once sync.Once
+
+	release := func() {
+		if gate != nil {
+			once.Do(func() { close(gate) })
+		}
+	}
+
+	guard := time.AfterFunc(30*time.Second, release)
+	t.Cleanup(func() {
+		guard.Stop()
+		release()
+	})
+
+	began := time.Now()
+	rec := vr.page(t, "/browser/sessions/"+id+"/live")
+
+	release()
+
+	if took := time.Since(began); within > 0 && took > within {
+		t.Errorf("the page took %s to answer, its source still reading; want it within %s", took, within)
+	}
+
+	if rec.Code != http.StatusOK || rec.Body.String() != string(liveview.Page) {
+		t.Fatalf("answered %d, %d bytes; want the page", rec.Code, rec.Body.Len())
+	}
+
+	if got := frameAncestors(t, rec); got != "'none'" {
+		t.Errorf("frame-ancestors %q, want 'none'", got)
+	}
+
+	if xfo := rec.Header().Get("X-Frame-Options"); xfo != "DENY" {
+		t.Errorf("X-Frame-Options %q, want DENY", xfo)
+	}
+
+	vr.views.mu.Lock()
+	asked := vr.views.originsAsked
+	vr.views.mu.Unlock()
+
+	if asked != reads {
+		t.Errorf("the ledger was read %d times, want %d", asked, reads)
+	}
+
+	// EVERY READ JOINED before the test ends, a late one among them.
+	waitFor(t, func() bool {
+		vr.views.mu.Lock()
+		defer vr.views.mu.Unlock()
+
+		return vr.views.originsDone == vr.views.originsAsked
+	})
 }
 
 // A PAGE TAKES A FREE READ WITHOUT A PLACE IN THE LINE: with every place taken and the
