@@ -103,6 +103,35 @@ func (a *Allocator) RecordLeaseScaleSet(ctx context.Context, leaseID string, epo
 	})
 }
 
+// LeaseRegistration is where a lease's runner was registered, as the node plane recorded it
+// before the mint. Zero fields are not recorded.
+type LeaseRegistration struct {
+	ScaleSetID int64
+	Owner      string
+}
+
+// LeaseRegistration reports where a lease's runner was registered, whatever phase the lease is
+// in; a lease the ledger has no row for is ErrLeaseNotFound.
+func (a *Allocator) LeaseRegistration(ctx context.Context, leaseID string) (LeaseRegistration, error) {
+	var reg LeaseRegistration
+
+	err := a.db.View(ctx, func(q querier) error {
+		row, err := state.ReadQueries(q).ReadLeaseRegistration(ctx, leaseID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: %s", ErrLeaseNotFound, leaseID)
+		}
+		if err != nil {
+			return fmt.Errorf("alloc: read where lease %s's runner was registered: %w", leaseID, err)
+		}
+
+		reg = LeaseRegistration{ScaleSetID: row.ScaleSetID, Owner: row.GithubTarget}
+
+		return nil
+	})
+
+	return reg, err
+}
+
 // LeaseGitHubTarget reports the GitHub owner a lease's runner was registered
 // on, whatever phase the lease is in. Empty when none was recorded; a lease the
 // ledger has no row for is ErrLeaseNotFound.

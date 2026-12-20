@@ -86,6 +86,8 @@ type Server struct {
 	maxCapacity *int
 	// order is the admission order every listener of this control plane shares.
 	order *admissionQueue
+	// handoffs carries a completion between the tiers' listeners after a runs_on swap (#2376).
+	handoffs *handoffs
 	// reapEvery is how often abandoned capacity is reclaimed.
 	reapEvery time.Duration
 	// hurry, when closed, ends every listener's drain wait early.
@@ -468,7 +470,7 @@ func New(
 
 	s := &Server{
 		alloc: a, prov: prov, tiers: tiers, log: log, owner: owner,
-		reapEvery: defaultReapInterval,
+		reapEvery: defaultReapInterval, handoffs: newHandoffs(),
 	}
 
 	for _, opt := range opts {
@@ -1083,7 +1085,7 @@ func (s *Server) listenerOpts(prov Provisioner) []Option {
 	// ALWAYS, and shared: fairness between tiers is a property of the set of
 	// listeners, so a control plane that handed some of them a queue and not
 	// others would be fair about part of its fleet.
-	opts = append(opts, WithAdmissionQueue(s.order))
+	opts = append(opts, WithAdmissionQueue(s.order), WithHandoffs(s.handoffs))
 
 	if s.listenerTimings != nil {
 		opts = append(opts, WithTimings(s.listenerTimings))

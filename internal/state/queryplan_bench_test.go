@@ -74,7 +74,7 @@ func BenchmarkTheOpenLeaseReadsOnALongLedger(b *testing.B) {
 			return err
 		},
 		"CountActiveRunnersAt": func(q ReadOps) error {
-			_, err := q.CountActiveRunnersAt(ctx, "tier-3")
+			_, err := q.CountActiveRunnersAt(ctx, ledgerdb.CountActiveRunnersAtParams{Tier: "tier-3", ScaleSetID: 7, Target: "billet-dev"})
 
 			return err
 		},

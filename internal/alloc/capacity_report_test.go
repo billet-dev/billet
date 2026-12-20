@@ -206,7 +206,8 @@ func TestEveryCloseAdvancesItsTiersReleases(t *testing.T) {
 	generation := func(label string) int64 {
 		t.Helper()
 
-		active, at, err := a.ServingRunnersAt(t.Context(), label)
+		counted, err := a.ServingRunnersAt(t.Context(), label, KeptSet{})
+		active, at := counted.Serving, counted.Releases
 		if err != nil {
 			t.Fatalf("ServingRunnersAt(%s): %v", label, err)
 		}
@@ -263,8 +264,8 @@ func TestEveryCloseAdvancesItsTiersReleases(t *testing.T) {
 		t.Fatalf("MarkDeregistered: %v", err)
 	}
 
-	if active, _, err := a.ServingRunnersAt(t.Context(), "one"); err != nil || active != 1 {
-		t.Fatalf("ServingRunnersAt = %d, %v; want the one launching runner still registered", active, err)
+	if counted, err := a.ServingRunnersAt(t.Context(), "one", KeptSet{}); err != nil || counted.Serving != 1 {
+		t.Fatalf("ServingRunnersAt = %+v, %v; want the one launching runner still registered", counted, err)
 	}
 
 	if got := generation("one"); got != 0 {

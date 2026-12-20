@@ -134,6 +134,9 @@ func (l *Listener) retryCleanup(ctx context.Context) {
 		return
 	}
 
+	// WHAT ANOTHER TIER HANDED OVER FIRST (#2376), so it is due in this same pass.
+	l.adoptHanded(ctx)
+
 	now := time.Now()
 
 	l.mu.Lock()

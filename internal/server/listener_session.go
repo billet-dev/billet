@@ -433,6 +433,9 @@ func (l *Listener) messageHeld() bool {
 func (l *Listener) acknowledgeCompletions(ctx context.Context, msg *Message) {
 	persistCtx, cancel := withoutCancelWithin(ctx, l.releaseGrace)
 	defer cancel()
+	if l.completionStore != nil {
+		l.acknowledgeHanded(persistCtx, msg.MessageID)
+	}
 	for i := range msg.Completed {
 		job := &msg.Completed[i]
 		if l.completionStore != nil {
