@@ -241,7 +241,7 @@ func (sizedCompute) WorkspaceCommand(context.Context, nodeapi.CommandKind, nodea
 	bool,
 ) nodeapi.CommandResult {
 	return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{CheckoutBytes: 1 << 35,
-		RootBytes: 1 << 33, Disks: []nodeapi.GoldenDisk{{Builder: "a", Bytes: 1 << 33}}}}
+		RootBytes: 1 << 33, Disks: []nodeapi.GoldenDisk{{Builder: "a", Bytes: 1 << 33}}, Listed: true}}
 }
 
 // A CHECKOUT'S SIZE IS SAID ONLY ON THE WIRE THAT CARRIES IT (#516): a plane below it would refuse
@@ -300,6 +300,18 @@ func TestACheckoutsSizeIsSaidOnlyOnTheWireThatCarriesIt(t *testing.T) {
 	if err := dec.Decode(&earlier); err != nil || len(earlier.Disks) != 1 || earlier.Disks[0].Builder != "a" {
 		t.Errorf("just below the family size's wire the listing %s decodes strictly as %+v (%v), want the family "+
 			"and no size", encoded, earlier, err)
+	}
+
+	// A LISTING'S WORD THAT IT WAS WHOLE ONLY ON THE WIRE THAT CARRIES IT (#516 stage 4b).
+	if below := execute(t.Context(), &sizedCompute{}, listing, false, nodeapi.VersionGoldenListingProof-1); !below.OK ||
+		below.Workspace == nil || below.Workspace.Listed {
+		t.Errorf("just below the listing proof's wire answered %+v (%s), want nothing said whole", below.Workspace,
+			below.Error)
+	}
+
+	if at := execute(t.Context(), &sizedCompute{}, listing, false, nodeapi.VersionGoldenListingProof); !at.OK ||
+		at.Workspace == nil || !at.Workspace.Listed {
+		t.Errorf("at the listing proof's wire answered %+v (%s), want it said whole", at.Workspace, at.Error)
 	}
 
 	storage := execute(t.Context(), &sizedCompute{}, listing, false, nodeapi.VersionGoldenStorage)

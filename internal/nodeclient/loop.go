@@ -2963,6 +2963,11 @@ func execute(
 				out.Workspace.RootBytes = 0
 			}
 
+			// A LISTING'S WORD THAT IT WAS WHOLE ONLY ON THE WIRE THAT CARRIES IT (#516 stage 4b).
+			if out.Workspace != nil && negotiated < nodeapi.VersionGoldenListingProof {
+				out.Workspace.Listed = false
+			}
+
 			// A GOLDEN FAMILY'S SIZE ONLY ON THE WIRE THAT CARRIES IT (#516 stage 4).
 			if out.Workspace != nil && negotiated < nodeapi.VersionGoldenStorage {
 				for i := range out.Workspace.Disks {

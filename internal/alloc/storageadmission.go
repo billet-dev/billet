@@ -360,6 +360,11 @@ func (a *Allocator) RecordGoldenDiskBytes(ctx context.Context, id string, size i
 // nodeapi.VersionGoldenStorage mirrors it; a test holds the two equal.
 const GoldenDisksWireVersion = 135
 
+// GoldenListingProofWireVersion is the oldest wire whose host's listing of its store is held to the store the
+// plane names and says it was whole (#516 stage 4b): the only listing a failed golden's family's absence from
+// proves it gone. nodeapi.VersionGoldenListingProof mirrors it; a test holds the two equal.
+const GoldenListingProofWireVersion = 136
+
 // maxRootBytes is the largest a golden's disk is believed to be: past it a size is a node's mistake, not a
 // disk, and is never charged as one.
 const maxRootBytes = int64(1) << 50
@@ -446,7 +451,10 @@ func (a *Allocator) NodeBuildsIn(ctx context.Context, node, incarnation string, 
 
 // RecordStoreListing records what node's registration epoch said, listing store at a wire that says each
 // golden family's size, at listedAt (#516 stage 4): each family's size, sizes by its builder, on the
-// goldens built in that store, only where more than was read before; that each golden of unread, the
+// goldens built in that store, only where more than was read before; that each family listed, every
+// builder its whole answer named whatever deployment it said, is still in the store, which a failed golden's
+// owes a proof it is gone of; that each of owed, the failed goldens FailedFamiliesOwingProof read before it was
+// asked, whose family it does not hold, is gone (#516 stage 4b); that each golden of unread, the
 // store's unread goldens as UnreadGoldensOf read them before the listing was asked, is still unread, so a
 // listing that should have read it could not; and that the store was listed, which holds its goldens to
 // server.workspaces.max_storage from then on. In one transaction, and only while epoch is the node's
@@ -454,10 +462,22 @@ func (a *Allocator) NodeBuildsIn(ctx context.Context, node, incarnation string, 
 // registration builds in store: a node registered since may list another store, and its word on this
 // one is none. Whether it was recorded is said; a size that is no size is refused.
 func (a *Allocator) RecordStoreListing(ctx context.Context, node, incarnation string, epoch int64, store string,
-	listedAt time.Time, unread []string, sizes map[string]int64,
+	listedAt time.Time, unread []string, owed []FailedFamily, listed []string, sizes map[string]int64,
 ) (bool, error) {
 	if node == "" || store == "" || epoch <= 0 || listedAt.IsZero() {
 		return false, fmt.Errorf("alloc: a listing of %q by %q at epoch %d cannot be recorded", store, node, epoch)
+	}
+
+	for _, f := range owed {
+		if f.Store != store || f.ID == "" || f.Builder == "" {
+			return false, fmt.Errorf("alloc: a listing of %s cannot settle golden %q of %q", store, f.ID, f.Store)
+		}
+	}
+
+	for _, builder := range listed {
+		if builder == "" {
+			return false, fmt.Errorf("alloc: a listing of %s named a golden family with no builder", store)
+		}
 	}
 
 	for builder, size := range sizes {
@@ -483,6 +503,11 @@ func (a *Allocator) RecordStoreListing(ctx context.Context, node, incarnation st
 			return nil
 		}
 
+		// ONLY A REGISTRATION WHOSE LISTING IS HELD TO ITS STORE SETTLES ANYTHING (#516 stage 4b).
+		if len(owed) > 0 && reg.WireVersion < GoldenListingProofWireVersion {
+			owed = nil
+		}
+
 		q := state.WriteQueries(tx)
 
 		// THE SIZES FIRST: a golden the listing read is never marked as one it could not.
@@ -491,6 +516,34 @@ func (a *Allocator) RecordStoreListing(ctx context.Context, node, incarnation st
 				Builder: builder, StoreID: store, DiskBytes: size,
 			}); err != nil {
 				return fmt.Errorf("alloc: record golden family %s's disk: %w", builder, err)
+			}
+		}
+
+		// A FAILED BUILD'S FAMILY THE LISTING SAYS IS STILL THERE OWES A PROOF THAT IT IS GONE (#516 stage 4b): one
+		// that failed before migration 178 owed nothing until now.
+		held := make(map[string]bool, len(listed))
+
+		for _, builder := range listed {
+			held[builder] = true
+
+			if _, err := q.MarkFailedFamilyPresent(ctx, ledgerdb.MarkFailedFamilyPresentParams{
+				Builder: builder, StoreID: store,
+			}); err != nil {
+				return fmt.Errorf("alloc: mark golden family %s present: %w", builder, err)
+			}
+		}
+
+		// ONE THE LISTING DOES NOT HOLD IS GONE: the store's whole pool, answered whole, by the registration that
+		// builds in it, asked after the golden's builder was proved gone, so nothing could have made it since.
+		for _, f := range owed {
+			if held[f.Builder] {
+				continue
+			}
+
+			if _, err := q.SettleFailedFamily(ctx, ledgerdb.SettleFailedFamilyParams{
+				ID: f.ID, Builder: f.Builder, StoreID: store,
+			}); err != nil {
+				return fmt.Errorf("alloc: settle golden %s's family: %w", f.ID, err)
 			}
 		}
 
@@ -514,4 +567,32 @@ func (a *Allocator) RecordStoreListing(ctx context.Context, node, incarnation st
 	})
 
 	return recorded, err
+}
+
+// FailedFamily is a failed golden whose family is owed a proof that it is gone (#516 stage 4b): its builder,
+// which names the family, and the store it was built in.
+type FailedFamily struct {
+	ID, Builder, Store string
+}
+
+// FailedFamiliesOwingProof is the failed goldens of store whose family is owed a proof that it is gone and whose
+// builder is proved gone (#516 stage 4b): read before a listing of the store is asked, and handed to
+// RecordStoreListing with its answer, which settles each whose family it does not hold.
+func (a *Allocator) FailedFamiliesOwingProof(ctx context.Context, store string) ([]FailedFamily, error) {
+	var out []FailedFamily
+
+	err := a.db.View(ctx, func(tx querier) error {
+		rows, err := state.ReadQueries(tx).ListFailedFamiliesOwingProof(ctx, store)
+		if err != nil {
+			return fmt.Errorf("alloc: list the failed goldens of %s owing their family's proof: %w", store, err)
+		}
+
+		for i := range rows {
+			out = append(out, FailedFamily{ID: rows[i].ID, Builder: rows[i].BuilderCompute, Store: store})
+		}
+
+		return nil
+	})
+
+	return out, err
 }
