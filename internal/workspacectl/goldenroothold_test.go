@@ -156,11 +156,22 @@ func TestARefusedRootFailsItsGoldenNamingWhatAsksForItAgain(t *testing.T) {
 		t.Fatalf("its builder is %s (%v), want refused", builder.Phase, err)
 	}
 
-	next, _, err := a.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
+	next, nextBuilder, err := a.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
 		Scope: "acme/app", RepositoryID: 7777, Image: netImage, VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
 	})
 	if err != nil || next.ReservedBytes != 12<<30 {
 		t.Fatalf("the next build of its image reserved %d (%v), want what its node said, 12 GiB", next.ReservedBytes,
 			err)
+	}
+
+	// AND ITS NODE IS HANDED THAT RESERVATION.
+	sent := &fingerprintWire{}
+	if err := holdController(t, a, epoch, nodeapi.VersionGoldenRootHold, sent).launchBuild(ctx, next,
+		nextBuilder); err != nil {
+		t.Fatalf("launchBuild: %v", err)
+	}
+
+	if len(sent.asked) != 1 || !sent.asked[0].body.RootHeld || sent.asked[0].body.RootReserved != 12<<30 {
+		t.Errorf("the next build was sent %+v, want it held to 12 GiB", sent.asked)
 	}
 }

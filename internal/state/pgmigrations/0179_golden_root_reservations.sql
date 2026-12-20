@@ -15,6 +15,11 @@ ALTER TABLE goldens ADD COLUMN refused_root_bytes bigint NOT NULL DEFAULT 0 CHEC
 -- +billet:end
 
 -- +billet:statement
+ALTER TABLE goldens ADD COLUMN refused_reason text NOT NULL DEFAULT ''
+    CHECK (refused_reason IN ('', 'root_over_reservation', 'store_mismatch', 'root_unheld'));
+-- +billet:end
+
+-- +billet:statement
 CREATE TABLE golden_root_sizes (
 	store_id    text NOT NULL CHECK (store_id <> ''),
 	generation  text NOT NULL CHECK (generation <> ''),
@@ -22,7 +27,7 @@ CREATE TABLE golden_root_sizes (
 	bytes       bigint NOT NULL CHECK (bytes > 0),
 	node        text NOT NULL CHECK (node <> ''),
 	recorded_at text NOT NULL CHECK (recorded_at <> ''),
-	PRIMARY KEY (store_id, generation)
+	PRIMARY KEY (store_id, generation, image)
 );
 -- +billet:end
 

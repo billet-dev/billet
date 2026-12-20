@@ -1156,6 +1156,7 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 		for _, stmt := range []string{
 			`DROP INDEX golden_root_sizes_image_idx`,
 			`DROP TABLE golden_root_sizes`,
+			`ALTER TABLE goldens DROP COLUMN refused_reason`,
 			`ALTER TABLE goldens DROP COLUMN refused_root_bytes`,
 			`ALTER TABLE goldens DROP COLUMN root_held`,
 			`ALTER TABLE goldens DROP COLUMN reserved_bytes`,

@@ -320,7 +320,7 @@ func (p *Provider) Launch(ctx context.Context, spec provider.Spec) (*provider.In
 		// find answers, grown to its requested disk.
 		if spec.RootHeld {
 			p.host.mu.Lock()
-			needed := max(p.host.rootBytes, int64(spec.Disk))
+			needed := max(p.host.rootBytes, spec.Disk.WholeMiB())
 			p.host.mu.Unlock()
 
 			if needed > spec.RootReserved {

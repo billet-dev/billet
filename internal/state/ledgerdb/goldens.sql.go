@@ -41,20 +41,27 @@ func (q *Queries) CountGoldenHolders(ctx context.Context, goldenID string) (Coun
 }
 
 const failGoldenForRoot = `-- name: FailGoldenForRoot :execrows
-UPDATE goldens SET state = 'failed', detail = $1, refused_root_bytes = $2, family_owed = 0
- WHERE id = $3 AND state = 'building'
+UPDATE goldens SET state = 'failed', detail = $1, refused_reason = $2, refused_root_bytes = $3,
+       family_owed = 0
+ WHERE id = $4 AND state = 'building'
 `
 
 type FailGoldenForRootParams struct {
 	Detail string
+	Reason string
 	Bytes  int64
 	ID     string
 }
 
-// That golden id's build was refused by its node for its root, needing bytes where it said (#516 stage 4c):
-// failed, owing no proof its family is gone, since its node proved nothing was started.
+// That golden id's build was refused by its node for its root, for reason, needing bytes where it said (#516
+// stage 4c): failed, owing no proof its family is gone, since its node proved nothing was started.
 func (q *Queries) FailGoldenForRoot(ctx context.Context, arg FailGoldenForRootParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, failGoldenForRoot, arg.Detail, arg.Bytes, arg.ID)
+	result, err := q.db.ExecContext(ctx, failGoldenForRoot,
+		arg.Detail,
+		arg.Reason,
+		arg.Bytes,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -301,7 +308,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
        rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       reserved_bytes, root_held, refused_root_bytes
+       reserved_bytes, root_held, refused_root_bytes, refused_reason
   FROM goldens
  WHERE (CAST($1 AS BIGINT) = 1 OR state NOT IN ('removed', 'failed'))
  ORDER BY created_at DESC, id
@@ -365,6 +372,7 @@ func (q *Queries) ListGoldens(ctx context.Context, arg ListGoldensParams) ([]Gol
 			&i.ReservedBytes,
 			&i.RootHeld,
 			&i.RefusedRootBytes,
+			&i.RefusedReason,
 		); err != nil {
 			return nil, err
 		}
@@ -382,7 +390,7 @@ func (q *Queries) ListGoldens(ctx context.Context, arg ListGoldensParams) ([]Gol
 const listGoldensOfUnknownCharge = `-- name: ListGoldensOfUnknownCharge :many
 SELECT g.id, g.kind, g.state, g.scope, g.store_id
   FROM goldens g
- WHERE g.kind <> 'browser' AND g.disk_bytes = 0 AND g.listing_unread = 1
+ WHERE g.kind <> 'browser' AND g.disk_bytes = 0 AND g.reserved_bytes = 0 AND g.listing_unread = 1
    AND g.state IN ('published', 'retired', 'removing')
    AND EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id)
    AND g.store_id NOT IN (SELECT l.store_id FROM lost_workspace_stores l WHERE l.ended_at = '')
@@ -430,10 +438,10 @@ func (q *Queries) ListGoldensOfUnknownCharge(ctx context.Context, maxRows int64)
 }
 
 const listGoldensRefusedForRoot = `-- name: ListGoldensRefusedForRoot :many
-SELECT g.id, g.kind, g.scope, g.image, g.store_id, g.vcpu, g.memory, g.application, g.refused_root_bytes,
-       g.reserved_bytes, g.detail
+SELECT g.id, g.kind, g.scope, g.image, g.store_id, g.vcpu, g.memory, g.application, g.refused_reason,
+       g.refused_root_bytes, g.reserved_bytes, g.detail
   FROM goldens g
- WHERE g.state = 'failed' AND g.refused_root_bytes > 0
+ WHERE g.state = 'failed' AND g.refused_reason <> ''
    AND NOT EXISTS (SELECT 1 FROM goldens n WHERE n.scope = g.scope AND n.kind = g.kind AND n.vcpu = g.vcpu
                       AND n.memory = g.memory AND n.created_at > g.created_at)
  ORDER BY g.created_at, g.id
@@ -449,6 +457,7 @@ type ListGoldensRefusedForRootRow struct {
 	Vcpu             int64
 	Memory           int64
 	Application      string
+	RefusedReason    string
 	RefusedRootBytes int64
 	ReservedBytes    int64
 	Detail           string
@@ -475,6 +484,7 @@ func (q *Queries) ListGoldensRefusedForRoot(ctx context.Context, maxRows int64) 
 			&i.Vcpu,
 			&i.Memory,
 			&i.Application,
+			&i.RefusedReason,
 			&i.RefusedRootBytes,
 			&i.ReservedBytes,
 			&i.Detail,
@@ -498,7 +508,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
        rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       reserved_bytes, root_held, refused_root_bytes
+       reserved_bytes, root_held, refused_root_bytes, refused_reason
   FROM goldens
  WHERE state = 'published'
  ORDER BY created_at, id
@@ -558,6 +568,7 @@ func (q *Queries) ListPublishedGoldens(ctx context.Context) ([]Golden, error) {
 			&i.ReservedBytes,
 			&i.RootHeld,
 			&i.RefusedRootBytes,
+			&i.RefusedReason,
 		); err != nil {
 			return nil, err
 		}
@@ -584,8 +595,9 @@ SELECT g.store_id,
             OR (g.state = 'failed' AND (g.family_owed = 1 OR EXISTS (
                     SELECT 1 FROM workspace_computes c
                      WHERE c.id = g.builder_compute AND c.phase NOT IN ('gone', 'refused')))))))
+   AND g.reserved_bytes = 0
    AND (NOT EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id)
-        OR (g.disk_bytes = 0 AND g.reserved_bytes = 0 AND g.listing_unread = 0))
+        OR (g.disk_bytes = 0 AND g.listing_unread = 0))
    AND g.store_id NOT IN (SELECT l.store_id FROM lost_workspace_stores l WHERE l.ended_at = '')
  GROUP BY g.store_id
  ORDER BY g.store_id
@@ -626,7 +638,7 @@ func (q *Queries) ListUnenforcedGoldenStores(ctx context.Context) ([]ListUnenfor
 
 const listUnheldGoldenNodes = `-- name: ListUnheldGoldenNodes :many
 SELECT name, wire_version FROM nodes
- WHERE live = 1 AND golden_store <> '' AND wire_version < CAST($1 AS BIGINT)
+ WHERE live = 1 AND builds_goldens = 1 AND golden_store <> '' AND wire_version < CAST($1 AS BIGINT)
  ORDER BY name
 `
 
@@ -701,7 +713,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
        rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       reserved_bytes, root_held, refused_root_bytes
+       reserved_bytes, root_held, refused_root_bytes, refused_reason
   FROM goldens
  WHERE state IN ('building', 'publishing', 'retired', 'removing')
  ORDER BY created_at, id
@@ -760,6 +772,7 @@ func (q *Queries) ListUnsettledGoldens(ctx context.Context) ([]Golden, error) {
 			&i.ReservedBytes,
 			&i.RootHeld,
 			&i.RefusedRootBytes,
+			&i.RefusedReason,
 		); err != nil {
 			return nil, err
 		}
@@ -831,7 +844,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
        rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       reserved_bytes, root_held, refused_root_bytes
+       reserved_bytes, root_held, refused_root_bytes, refused_reason
   FROM goldens WHERE id = $1
 `
 
@@ -881,6 +894,7 @@ func (q *Queries) ReadGolden(ctx context.Context, id string) (Golden, error) {
 		&i.ReservedBytes,
 		&i.RootHeld,
 		&i.RefusedRootBytes,
+		&i.RefusedReason,
 	)
 	return i, err
 }
@@ -1077,8 +1091,9 @@ func (q *Queries) RecordGoldenRevision(ctx context.Context, arg RecordGoldenRevi
 const recordGoldenRootSize = `-- name: RecordGoldenRootSize :exec
 INSERT INTO golden_root_sizes (store_id, generation, image, bytes, node, recorded_at)
 VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (store_id, generation) DO UPDATE SET image = excluded.image, bytes = excluded.bytes,
-    node = excluded.node, recorded_at = excluded.recorded_at
+ON CONFLICT (store_id, generation, image) DO UPDATE
+   SET bytes = CASE WHEN excluded.bytes > golden_root_sizes.bytes THEN excluded.bytes ELSE golden_root_sizes.bytes END,
+       node = excluded.node, recorded_at = excluded.recorded_at
 `
 
 type RecordGoldenRootSizeParams struct {
@@ -1091,7 +1106,7 @@ type RecordGoldenRootSizeParams struct {
 }
 
 // What a node said, refusing a build, that a generation's root is in store_id (#516 stage 4c), with the image
-// the build asked for: the generation is the key, and a generation's root never changes.
+// the build asked for, each pair kept: a generation's root never changes, so the larger said stands.
 func (q *Queries) RecordGoldenRootSize(ctx context.Context, arg RecordGoldenRootSizeParams) error {
 	_, err := q.db.ExecContext(ctx, recordGoldenRootSize,
 		arg.StoreID,
@@ -1183,15 +1198,17 @@ func (q *Queries) SettleFailedFamily(ctx context.Context, arg SettleFailedFamily
 }
 
 const sumGoldenCharges = `-- name: SumGoldenCharges :one
-SELECT CAST(COALESCE(SUM(CASE WHEN EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id)
+SELECT CAST(COALESCE(SUM(CASE WHEN g.reserved_bytes > 0 OR EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id)
                          THEN (CASE WHEN g.state IN ('building', 'publishing', 'failed') AND g.reserved_bytes > g.disk_bytes
-                                    THEN g.reserved_bytes ELSE g.disk_bytes END)
+                                    THEN g.reserved_bytes
+                                    WHEN g.disk_bytes > 0 THEN g.disk_bytes
+                                    ELSE g.reserved_bytes END)
                          ELSE 0 END), 0) AS BIGINT) AS charged,
-       CAST(COALESCE(SUM(CASE WHEN g.disk_bytes = 0 AND g.listing_unread = 1
+       CAST(COALESCE(SUM(CASE WHEN g.disk_bytes = 0 AND g.reserved_bytes = 0 AND g.listing_unread = 1
                                AND EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id)
                          THEN 1 ELSE 0 END), 0) AS BIGINT) AS unknown,
-       CAST(COALESCE(SUM(CASE WHEN NOT EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id)
-                               OR (g.disk_bytes = 0 AND g.reserved_bytes = 0 AND g.listing_unread = 0)
+       CAST(COALESCE(SUM(CASE WHEN g.reserved_bytes = 0 AND (NOT EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id)
+                               OR (g.disk_bytes = 0 AND g.listing_unread = 0))
                          THEN 1 ELSE 0 END), 0) AS BIGINT) AS unenforced
   FROM goldens g
  WHERE g.kind <> 'browser'
@@ -1219,7 +1236,9 @@ type SumGoldenChargesRow struct {
 // disk is unread counts as a size the ledger cannot tell, which no sum may read as none, only once a
 // listing that should have read it could not (listing_unread); before that it too is unenforced. A
 // browser golden holds nothing in a store, and a golden on a store an operator acknowledged lost holds
-// nothing.
+// nothing. A golden whose build reserved its root (#516 stage 4c) is charged that reservation, whether its
+// store was listed or not: the larger of it and its disk until it is published, its disk once read after,
+// and its reservation while its disk is unread, which is the most its root was let hold.
 func (q *Queries) SumGoldenCharges(ctx context.Context) (SumGoldenChargesRow, error) {
 	row := q.db.QueryRowContext(ctx, sumGoldenCharges)
 	var i SumGoldenChargesRow

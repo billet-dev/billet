@@ -124,7 +124,16 @@ func TestABuildOnANodeThatHoldsItsRootReservesItsImagesDisk(t *testing.T) {
 func launchedBuild(t *testing.T, a *Allocator, incarnation string) (workspace.Golden, string, int64) {
 	t.Helper()
 
-	g, c, err := a.RequestGoldenBuild(t.Context(), reserveRequest())
+	return launchedBuildOf(t, a, incarnation, reserveRequest())
+}
+
+// launchedBuildOf is launchedBuild of req.
+func launchedBuildOf(t *testing.T, a *Allocator, incarnation string, req GoldenBuildRequest) (workspace.Golden,
+	string, int64,
+) {
+	t.Helper()
+
+	g, c, err := a.RequestGoldenBuild(t.Context(), req)
 	if err != nil {
 		t.Fatalf("RequestGoldenBuild: %v", err)
 	}
@@ -152,6 +161,8 @@ func TestARootRefusalIsRecordedOnlyFromItsBuildsProcess(t *testing.T) {
 
 	refusal := RootRefusal{Generation: wsImage + "-resolved", Bytes: 12 << 30}
 
+	const over = "root_over_reservation"
+
 	// HANDED TO ANOTHER PROCESS: the golden fails and the builder is refused, and nothing is recorded.
 	first, firstBuilder, firstEpoch := launchedBuild(t, a, "another-process")
 	if !first.RootHeld || first.ReservedBytes != 0 {
@@ -159,20 +170,29 @@ func TestARootRefusalIsRecordedOnlyFromItsBuildsProcess(t *testing.T) {
 			first.ReservedBytes, first.RootHeld)
 	}
 
-	recorded, err := a.RefuseGoldenBuildForRoot(ctx, firstBuilder, firstEpoch, refusal, "test")
+	recorded, err := a.RefuseGoldenBuildForRoot(ctx, firstBuilder, firstEpoch, over, refusal, "test")
 	if err != nil || recorded {
 		t.Fatalf("a refusal from another process answered %t, %v; want the golden failed, nothing recorded",
 			recorded, err)
 	}
 
 	got, err := a.Golden(ctx, first.ID)
-	if err != nil || got.State != workspace.GoldenFailed || got.RefusedRootBytes != 12<<30 || got.Detail != "test" {
-		t.Fatalf("the refused golden is %s, refused at %d with %q (%v), want failed at 12 GiB with its detail",
-			got.State, got.RefusedRootBytes, got.Detail, err)
+	if err != nil || got.State != workspace.GoldenFailed || got.RefusedRootBytes != 12<<30 ||
+		got.RefusedReason != over || !strings.HasPrefix(got.Detail, "test; ask for it again with billet workspaces") ||
+		strings.Contains(got.Detail, "reserves what its node said") {
+		t.Fatalf("the refused golden is %s, refused for %q at %d with %q (%v), want failed at 12 GiB with its detail "+
+			"and command, promising no reservation nothing recorded", got.State, got.RefusedReason,
+			got.RefusedRootBytes, got.Detail, err)
 	}
 
 	if b, err := a.WorkspaceCompute(ctx, firstBuilder); err != nil || b.Phase != workspace.PhaseRefused {
 		t.Fatalf("the refused build's builder is %s (%v), want refused", b.Phase, err)
+	}
+
+	// NAMED FOR BILLET CHECK, its size not learned.
+	if refused, err := a.GoldensRefusedForRoot(ctx); err != nil || len(refused) != 1 || refused[0].ID != first.ID ||
+		refused[0].Learned {
+		t.Fatalf("the goldens refused for their root are %+v (%v), want the first, its size not learned", refused, err)
 	}
 
 	if charged, _ := goldenCharges(t, a); charged != 0 {
@@ -185,19 +205,26 @@ func TestARootRefusalIsRecordedOnlyFromItsBuildsProcess(t *testing.T) {
 	}
 
 	// AT A STALE EPOCH: fenced, and nothing changes.
-	if _, err := a.RefuseGoldenBuildForRoot(ctx, nextBuilder, nextEpoch-1, refusal, "test"); !errors.Is(err,
+	if _, err := a.RefuseGoldenBuildForRoot(ctx, nextBuilder, nextEpoch-1, over, refusal, "test"); !errors.Is(err,
 		ErrFenced) {
 		t.Fatalf("a refusal at a stale epoch answered %v, want it fenced", err)
 	}
 
 	// FROM ITS OWN PROCESS: recorded, and the build after it reserves it.
-	if recorded, err := a.RefuseGoldenBuildForRoot(ctx, nextBuilder, nextEpoch, refusal, "test"); err != nil ||
+	if recorded, err := a.RefuseGoldenBuildForRoot(ctx, nextBuilder, nextEpoch, over, refusal, "test"); err != nil ||
 		!recorded {
 		t.Fatalf("a refusal from its own process answered %t, %v; want it recorded", recorded, err)
 	}
 
+	if got, err := a.Golden(ctx, next.ID); err != nil || !strings.Contains(got.Detail,
+		"the next build of its image reserves what its node said") {
+		t.Fatalf("a refusal whose size was recorded says %q (%v), want it to say the next build reserves it",
+			got.Detail, err)
+	}
+
 	refused, err := a.GoldensRefusedForRoot(ctx)
 	if err != nil || len(refused) != 1 || refused[0].ID != next.ID || refused[0].Needed != 12<<30 ||
+		!refused[0].Learned || refused[0].Reason != over ||
 		refused[0].Command != "billet workspaces goldens build --scope acme/test --image "+wsImage+
 			" --vcpu 2 --memory 4GiB --plain" {
 		t.Fatalf("the goldens refused for their root are %+v (%v), want the latest, needing 12 GiB, with its "+
@@ -219,12 +246,111 @@ func TestARootRefusalIsRecordedOnlyFromItsBuildsProcess(t *testing.T) {
 	}
 
 	// A REFUSAL OF A BUILD THAT RESERVED SOMETHING ENDS ITS CHARGE: nothing was cloned, so it owes nothing.
-	if _, err := a.RefuseGoldenBuildForRoot(ctx, thirdBuilder, thirdEpoch, RootRefusal{}, "test"); err != nil {
+	if _, err := a.RefuseGoldenBuildForRoot(ctx, thirdBuilder, thirdEpoch, "store_mismatch", RootRefusal{}, "test"); err != nil {
 		t.Fatalf("RefuseGoldenBuildForRoot: %v", err)
 	}
 
 	if charged, _ := goldenCharges(t, a); charged != 0 {
 		t.Errorf("a refused build that reserved 12 GiB is still charged %d, want nothing", charged)
+	}
+
+	// THE GENERATION IT RESOLVED FINDS IT TOO, asked for by name, and a pinned generation's refusal erases nothing
+	// the alias learned.
+	byGeneration := reserveRequest()
+	byGeneration.Image = refusal.Generation
+
+	pinned, pinnedBuilder, pinnedEpoch := launchedBuildOf(t, a, wsHolder, byGeneration)
+	if pinned.ReservedBytes != 12<<30 {
+		t.Fatalf("a build of the generation an alias resolved to reserved %d, want the 12 GiB said of it",
+			pinned.ReservedBytes)
+	}
+
+	if _, err := a.RefuseGoldenBuildForRoot(ctx, pinnedBuilder, pinnedEpoch, over,
+		RootRefusal{Generation: refusal.Generation, Bytes: 10 << 30}, "test"); err != nil {
+		t.Fatalf("RefuseGoldenBuildForRoot: %v", err)
+	}
+
+	again, againBuilder, againEpoch := launchedBuild(t, a, wsHolder)
+	if again.ReservedBytes != 12<<30 {
+		t.Errorf("after its generation's own refusal a build of the alias reserved %d, want the 12 GiB still",
+			again.ReservedBytes)
+	}
+
+	// A SMALLER SIZE SAID AGAIN OF THE SAME GENERATION AND IMAGE LEAVES THE LARGER STANDING.
+	if _, err := a.RefuseGoldenBuildForRoot(ctx, againBuilder, againEpoch, over,
+		RootRefusal{Generation: refusal.Generation, Bytes: 6 << 30}, "test"); err != nil {
+		t.Fatalf("RefuseGoldenBuildForRoot: %v", err)
+	}
+
+	if after, _, _ := launchedBuild(t, a, wsHolder); after.ReservedBytes != 12<<30 {
+		t.Errorf("after a smaller size was said again a build of the alias reserved %d, want 12 GiB",
+			after.ReservedBytes)
+	}
+
+	// AND A REASON OUTSIDE THE WIRE'S CLOSED WORDS IS NONE.
+	_, builder, epoch := launchedBuild(t, a, wsHolder)
+	if _, err := a.RefuseGoldenBuildForRoot(ctx, builder, epoch, "root_unmeasured", RootRefusal{},
+		"test"); err == nil || !strings.Contains(err.Error(), "no reason a build's root is refused for") {
+		t.Errorf("a refusal for a root not measured answered %v, want it refused as no reason", err)
+	}
+}
+
+// A BUILD'S RESERVATION COUNTS BEFORE ITS STORE IS FIRST LISTED, AND WHILE ITS DISK IS UNREAD ONCE IT IS
+// PUBLISHED (#516 stage 4c): each is the most its root was let hold, so two builds on a store no listing read yet
+// never both pass the limit, and a golden published with its disk unread is charged its reservation, never
+// nothing.
+func TestAReservationCountsBeforeAListingAndWhileItsDiskIsUnread(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, epoch := newWorkspaceAllocator(t)
+
+	// A GOLDEN OF THE IMAGE, ITS DISK READ AT 8 GIB, on a store no host at the wire listed yet.
+	readDisk(t, a, publishedGolden(t, a, epoch))
+	holding := listingHostAt(t, a, GoldenRootHoldWireVersion)
+
+	a.storage = StorageLimits{Deployment: 12 << 30}
+
+	first, firstBuilder, firstEpoch := launchedBuild(t, a, wsHolder)
+	if first.ReservedBytes != 8<<30 {
+		t.Fatalf("the first build reserved %d, want 8 GiB", first.ReservedBytes)
+	}
+
+	if _, _, err := a.RequestGoldenBuild(ctx, reserveRequest()); !errors.Is(err, ErrStorageCap) {
+		t.Fatalf("a second 8 GiB build under a 12 GiB limit before its store's first listing answered %v, want a "+
+			"refusal for storage", err)
+	}
+
+	// PUBLISHED WITH ITS DISK UNREAD, as a limit set since lets it be: charged its reservation.
+	listStore(t, a, holding, nil, nil)
+
+	running, err := a.MarkComputeRunning(ctx, firstBuilder, firstEpoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.RecordGoldenEvidence(ctx, firstBuilder, running, wsHolder, wsDeployment,
+		evidenceFor(first, firstBuilder)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.MarkComputeGone(ctx, firstBuilder, running, workspace.ProofTeardownStopped, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	a.storage = StorageLimits{}
+
+	if err := a.PublishGolden(ctx, first.ID); err != nil {
+		t.Fatalf("PublishGolden: %v", err)
+	}
+
+	if got, err := a.Golden(ctx, first.ID); err != nil || got.State != workspace.GoldenPublished || got.DiskBytes != 0 {
+		t.Fatalf("the golden is %s with its disk at %d (%v), want published unread", got.State, got.DiskBytes, err)
+	}
+
+	if charged, unknown := goldenCharges(t, a); charged != 16<<30 || unknown != 0 {
+		t.Errorf("with a golden published unread the goldens are charged %d (%d unknown), want both 8 GiB, its "+
+			"reservation among them", charged, unknown)
 	}
 }
 
@@ -242,7 +368,7 @@ func TestARootRefusalSayingNoSizeIsNone(t *testing.T) {
 	for _, bad := range []RootRefusal{
 		{Generation: "", Bytes: 1 << 30}, {Generation: "g", Bytes: -1}, {Generation: "g", Bytes: 1000},
 	} {
-		if _, err := a.RefuseGoldenBuildForRoot(ctx, builder, epoch, bad, "test"); err == nil {
+		if _, err := a.RefuseGoldenBuildForRoot(ctx, builder, epoch, "root_over_reservation", bad, "test"); err == nil {
 			t.Errorf("a refusal %+v was taken", bad)
 		}
 	}

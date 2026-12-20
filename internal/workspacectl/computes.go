@@ -405,8 +405,8 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 		}
 
 		return nil, false, c.ledger.MarkComputeGone(ctx, cmp.ID, epoch, workspace.ProofTeardownStopped, "")
-	case res.Workspace.NothingStarted && kind == nodeapi.CommandGoldenBuild && heldRootRefused(res.Workspace) &&
-		target.Wire >= nodeapi.VersionGoldenRootHold:
+	case target.Wire >= nodeapi.VersionGoldenRootHold && kind == nodeapi.CommandGoldenBuild &&
+		res.Workspace.NothingStarted && heldRootRefused(res.Workspace):
 		// ITS ROOT REFUSED BEFORE ANYTHING WAS CLONED (#516 stage 4c): the builder refused, its golden failed
 		// saying what it needs and the command that asks for it again, and a size it said recorded from this
 		// process alone, all in one transaction.
@@ -773,13 +773,7 @@ func (c *Computes) refuseHeldRoot(ctx context.Context, cmp workspace.Compute, ep
 		refusal = alloc.RootRefusal{}
 	}
 
-	if cmd := alloc.GoldenBuildCommand(&g); cmd != "" {
-		detail += "; ask for it again, reserving what its node said, with " + cmd
-	} else if g.Kind == workspace.GoldenRunner {
-		detail += "; its tier's controller asks for it again, reserving what its node said"
-	}
-
-	recorded, err := c.ledger.RefuseGoldenBuildForRoot(ctx, cmp.ID, epoch, refusal, detail)
+	recorded, err := c.ledger.RefuseGoldenBuildForRoot(ctx, cmp.ID, epoch, string(res.RootRefused), refusal, detail)
 	if err != nil {
 		return err
 	}

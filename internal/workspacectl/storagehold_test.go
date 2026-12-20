@@ -79,13 +79,21 @@ func TestABuildRefusedForStorageIsHeldUntilRoomIsFreed(t *testing.T) {
 		t.Errorf("a build never refused is held %t (%v)", held, err)
 	}
 
+	// A BASELINE THAT COULD NOT BE READ AT THE REFUSAL holds, and is read at the next pass, so room freed after it
+	// still lets the build go.
+	h.held["k"] = storageMark{charged: -1, until: now.Add(time.Hour), owed: "owed"}
+
+	if !holds("owed", now) {
+		t.Fatal("a build whose baseline could not be read was let go")
+	}
+
 	// ROOM FREED: its 8 GiB charge ends with its builder's refusal.
 	epoch, err := a.MarkComputeLaunching(ctx, b.ID, b.Epoch, "one")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := a.RefuseGoldenBuildForRoot(ctx, b.ID, epoch, alloc.RootRefusal{}, "test"); err != nil {
+	if _, err := a.RefuseGoldenBuildForRoot(ctx, b.ID, epoch, "store_mismatch", alloc.RootRefusal{}, "test"); err != nil {
 		t.Fatal(err)
 	}
 

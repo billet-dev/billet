@@ -625,8 +625,9 @@ const GoldenRootHoldWireVersion = 137
 // admitGoldenBuildTx is what req's build, placed on a node of caps, reserves, admitted against the deployment's
 // limit, and whether its node holds its root to it (#516 stage 4c): under that limit, for every kind but a
 // browser golden's, on a node at GoldenRootHoldWireVersion, the most of its requested root size, the largest disk
-// read of a golden of its image in its store, and what a refusal last said its image's root is there; otherwise
-// nothing, and nothing held. In the transaction that places it.
+// read of a golden of its image in its store, and what a refusal last said its image's root is there, its
+// requested size read as its store provisions it (config.ByteSize.WholeMiB); otherwise nothing, and nothing held.
+// In the transaction that places it.
 func (a *Allocator) admitGoldenBuildTx(ctx context.Context, tx querier, req *GoldenBuildRequest,
 	caps workspaceCaps,
 ) (int64, bool, error) {
@@ -646,7 +647,7 @@ func (a *Allocator) admitGoldenBuildTx(ctx context.Context, tx querier, req *Gol
 		return 0, false, fmt.Errorf("alloc: read what %s's root is in %s: %w", req.Image, caps.store, err)
 	}
 
-	reserved := max(int64(req.Disk), floor, said)
+	reserved := max(req.Disk.WholeMiB(), floor, said)
 
 	if err := admitAgainstTx(ctx, q, a.storage.Deployment, reserved, 0, "server.workspaces.max_storage",
 		"every open workspace's disks"); err != nil {
@@ -672,9 +673,13 @@ type RootRefusal struct {
 // image to reserve. The size is recorded only while the builder's node is registered by the process the
 // build was handed to (its holder incarnation), at GoldenRootHoldWireVersion, in that store: what any other
 // said is no word on that store. Whether it was recorded is said.
-func (a *Allocator) RefuseGoldenBuildForRoot(ctx context.Context, id string, epoch int64, refusal RootRefusal,
-	detail string,
+func (a *Allocator) RefuseGoldenBuildForRoot(ctx context.Context, id string, epoch int64, reason string,
+	refusal RootRefusal, detail string,
 ) (bool, error) {
+	if !rootRefusalReasons[reason] {
+		return false, fmt.Errorf("alloc: %q is no reason a build's root is refused for", reason)
+	}
+
 	if refusal.Bytes != 0 && (refusal.Generation == "" || !BelievableRootBytes(refusal.Bytes)) {
 		return false, fmt.Errorf("alloc: a root refusal of generation %q at %d bytes is none", refusal.Generation,
 			refusal.Bytes)
@@ -728,14 +733,26 @@ func (a *Allocator) RefuseGoldenBuildForRoot(ctx context.Context, id string, epo
 			}
 		}
 
+		// WHAT ASKS FOR IT AGAIN, and whether that reserves what its node said: only a size recorded is one.
+		full := detail
+		if recorded {
+			full += "; the next build of its image reserves what its node said"
+		}
+
+		if cmd := GoldenBuildCommand(&golden); cmd != "" {
+			full += "; ask for it again with " + cmd + goldenBuildCommandCaveat
+		} else if golden.Kind == workspace.GoldenRunner {
+			full += "; its tier's controller asks for it again"
+		}
+
 		// THE GOLDEN FIRST, so the builder's end finds it failed and fails it no other way.
 		if _, err := q.FailGoldenForRoot(ctx, ledgerdb.FailGoldenForRootParams{
-			ID: golden.ID, Detail: boundDetail(detail), Bytes: refusal.Bytes,
+			ID: golden.ID, Detail: boundDetail(full), Reason: reason, Bytes: refusal.Bytes,
 		}); err != nil {
 			return fmt.Errorf("alloc: fail golden %s for its root: %w", golden.ID, err)
 		}
 
-		c.Phase, c.Detail, c.GoneAt = workspace.PhaseRefused, boundDetail(detail), ts(a.now())
+		c.Phase, c.Detail, c.GoneAt = workspace.PhaseRefused, boundDetail(full), ts(a.now())
 
 		if _, err := setComputeTx(ctx, q, c); err != nil {
 			return err
@@ -747,6 +764,11 @@ func (a *Allocator) RefuseGoldenBuildForRoot(ctx context.Context, id string, epo
 	return recorded, err
 }
 
+// rootRefusalReasons are the wire's closed words a build's root is refused for, and so failed (#516 stage 4c).
+var rootRefusalReasons = map[string]bool{
+	"root_over_reservation": true, "store_mismatch": true, "root_unheld": true,
+}
+
 // RefusedGolden is a golden failed because its node refused its build's root (#516 stage 4c), which no later
 // build of its scope has followed: what billet check names, with the command that asks for it again.
 type RefusedGolden struct {
@@ -755,10 +777,19 @@ type RefusedGolden struct {
 	VCPU                    int
 	Memory                  config.ByteSize
 	Needed, Reserved        int64
+	// Reason is why its node refused its root, in the wire's closed words; Learned whether a size its node said
+	// is recorded for its image in its store at Needed or more, which the next build of it reserves.
+	Reason  string
+	Learned bool
 	// Command is what asks for it again (GoldenBuildCommand), empty for a tier's runner golden, which its
 	// controller asks again itself.
 	Command string
 }
+
+// goldenBuildCommandCaveat is what GoldenBuildCommand cannot say: a golden records neither the ref its
+// declaration was read at nor whether its network was named by flags.
+const goldenBuildCommandCaveat = " (adding the --ref, and any --egress, --preview-port, --empty-network or " +
+	"--egress-level, its first build was asked with)"
 
 // GoldenBuildCommand is the operator's command that asks for g's build again (#516 stage 4c): its kind, scope,
 // image and shape, and --plain for a repository's golden of its image alone; empty for a tier's runner golden,
@@ -798,7 +829,17 @@ func refusedGoldensTx(ctx context.Context, q state.ReadOps) ([]RefusedGolden, er
 		g := RefusedGolden{ID: rows[i].ID, Scope: rows[i].Scope, Image: rows[i].Image,
 			Store: rows[i].StoreID, Kind: workspace.GoldenKind(rows[i].Kind), VCPU: int(rows[i].Vcpu),
 			Memory: config.ByteSize(rows[i].Memory), Needed: rows[i].RefusedRootBytes,
-			Reserved: rows[i].ReservedBytes}
+			Reserved: rows[i].ReservedBytes, Reason: rows[i].RefusedReason}
+
+		if g.Needed > 0 {
+			said, err := q.ReadGoldenRootSize(ctx, ledgerdb.ReadGoldenRootSizeParams{StoreID: g.Store, Image: g.Image})
+			if err != nil {
+				return nil, fmt.Errorf("alloc: read what %s's root is in %s: %w", g.Image, g.Store, err)
+			}
+
+			g.Learned = said >= g.Needed
+		}
+
 		g.Command = GoldenBuildCommand(&workspace.Golden{Kind: g.Kind, Scope: g.Scope, Image: g.Image,
 			VCPU: g.VCPU, Memory: g.Memory, Application: rows[i].Application})
 		out = append(out, g)

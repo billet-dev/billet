@@ -16,7 +16,8 @@ type storageHolds struct {
 	held map[string]storageMark
 }
 
-// storageMark is what the limit summed when a build was refused, and until when that holds it.
+// storageMark is what the limit summed when a build was refused, and until when that holds it; a charged of -1
+// is a baseline not yet read.
 type storageMark struct {
 	charged, unknown int64
 	until            time.Time
@@ -30,16 +31,29 @@ func newStorageHolds() *storageHolds { return &storageHolds{held: map[string]sto
 // refusedForStorage says err is the deployment's storage limit's refusal of a build.
 func refusedForStorage(err error) bool { return errors.Is(err, alloc.ErrStorageCap) }
 
-// hold records key's build refused for storage at now, held until until or room is freed. What the limit sums
-// is read after the refusal: room freed between the two is seen only at until, never a build asked early.
+// hold records key's build refused for storage at now, held until until or room is freed. It is held before
+// what the limit sums is read, and one that could not be read is read at the next pass, held meanwhile; it is
+// read after the refusal, so room freed between the two is seen only at until, never a build asked early.
 func (h *storageHolds) hold(ctx context.Context, a *alloc.Allocator, key, owed string, until time.Time) error {
+	h.held[key] = storageMark{charged: -1, until: until, owed: owed}
+
+	return h.baseline(ctx, a, key)
+}
+
+// baseline reads what the limit sums into key's hold, where it has none yet.
+func (h *storageHolds) baseline(ctx context.Context, a *alloc.Allocator, key string) error {
+	mark := h.held[key]
+	if mark.charged >= 0 {
+		return nil
+	}
+
 	charges, err := a.WorkspaceStorageCharges(ctx)
 	if err != nil {
 		return err
 	}
 
-	h.held[key] = storageMark{charged: charges.Total(), unknown: charges.Unknown + charges.GoldensUnknown,
-		until: until, owed: owed}
+	mark.charged, mark.unknown = charges.Total(), charges.Unknown+charges.GoldensUnknown
+	h.held[key] = mark
 
 	return nil
 }
@@ -59,6 +73,11 @@ func (h *storageHolds) holds(ctx context.Context, a *alloc.Allocator, key, owed 
 		delete(h.held, key)
 
 		return false, nil
+	}
+
+	// A BASELINE NOT YET READ IS READ NOW, and holds this pass whatever it says.
+	if mark.charged < 0 {
+		return true, h.baseline(ctx, a, key)
 	}
 
 	charges, err := a.WorkspaceStorageCharges(ctx)

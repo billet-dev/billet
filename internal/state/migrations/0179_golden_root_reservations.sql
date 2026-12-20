@@ -13,13 +13,14 @@
 -- that image's root is there; nothing known reserves only the requested size, and the node's refusal says the
 -- rest. A golden is charged the larger of its read disk and its reservation.
 --
--- `refused_root_bytes` is the root size a build's node refused it for, on a golden failed so, which billet check
--- names with the command that asks for it again.
+-- `refused_reason` is why a build's node refused its root, in the wire's closed words, on a golden failed so, and
+-- `refused_root_bytes` the size it said that root needs where it said one: what billet check names, with the
+-- command that asks for it again.
 --
 -- `golden_root_sizes` is what a node said, refusing a build, that an image's root is in a store: by the
--- generation the node resolved, never by the alias asked, with the image asked beside it for the next build of
--- it to reserve; recorded only from the answer of the process the build was handed to, while its registration
--- builds in that store at the wire.
+-- generation the node resolved and the image asked, both kept, so an alias and the generation it resolved to
+-- each find it, and neither's answer erases the other's; recorded only from the answer of the process the
+-- build was handed to, while its registration builds in that store at the wire.
 --
 -- NO FOREIGN KEYS, for the reason migration 86 gives.
 --
@@ -39,6 +40,11 @@ ALTER TABLE goldens ADD COLUMN refused_root_bytes INTEGER NOT NULL DEFAULT 0 CHE
 -- +billet:end
 
 -- +billet:statement
+ALTER TABLE goldens ADD COLUMN refused_reason TEXT NOT NULL DEFAULT ''
+    CHECK (refused_reason IN ('', 'root_over_reservation', 'store_mismatch', 'root_unheld'))
+-- +billet:end
+
+-- +billet:statement
 CREATE TABLE golden_root_sizes (
 	store_id    TEXT NOT NULL CHECK (store_id <> ''),
 	generation  TEXT NOT NULL CHECK (generation <> ''),
@@ -46,7 +52,7 @@ CREATE TABLE golden_root_sizes (
 	bytes       INTEGER NOT NULL CHECK (bytes > 0),
 	node        TEXT NOT NULL CHECK (node <> ''),
 	recorded_at TEXT NOT NULL CHECK (recorded_at <> ''),
-	PRIMARY KEY (store_id, generation)
+	PRIMARY KEY (store_id, generation, image)
 ) STRICT
 -- +billet:end
 

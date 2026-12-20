@@ -334,6 +334,7 @@ type Golden struct {
 	ReservedBytes     int64
 	RootHeld          int64
 	RefusedRootBytes  int64
+	RefusedReason     string
 }
 
 type GoldenCopy struct {

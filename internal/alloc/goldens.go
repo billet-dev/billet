@@ -1373,6 +1373,7 @@ func goldenFrom(r ledgerdb.Golden) workspace.Golden {
 		DiskBytes: r.DiskBytes,
 		// WHAT ITS BUILD RESERVED, AND WHETHER ITS NODE HOLDS IT TO IT (#516 stage 4c).
 		ReservedBytes: r.ReservedBytes, RootHeld: r.RootHeld == 1, RefusedRootBytes: r.RefusedRootBytes,
+		RefusedReason: r.RefusedReason,
 		Evidence: workspace.GoldenEvidence{
 			Deployment: r.Deployment, Builder: r.BuilderCompute, Scope: r.Scope, Disk: r.Disk,
 			Fingerprint: r.Fingerprint, Record: r.RecordDigest, State: r.StateDigest, Memory: r.MemoryDigest,

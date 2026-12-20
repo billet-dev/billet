@@ -16,7 +16,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
        rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       reserved_bytes, root_held, refused_root_bytes
+       reserved_bytes, root_held, refused_root_bytes, refused_reason
   FROM goldens WHERE id = @id;
 
 -- name: ListGoldens :many
@@ -25,7 +25,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
        rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       reserved_bytes, root_held, refused_root_bytes
+       reserved_bytes, root_held, refused_root_bytes, refused_reason
   FROM goldens
  WHERE (CAST(@include_removed AS BIGINT) = 1 OR state NOT IN ('removed', 'failed'))
  ORDER BY created_at DESC, id
@@ -39,7 +39,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
        rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       reserved_bytes, root_held, refused_root_bytes
+       reserved_bytes, root_held, refused_root_bytes, refused_reason
   FROM goldens
  WHERE state = 'published'
  ORDER BY created_at, id;
@@ -51,7 +51,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
        rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       reserved_bytes, root_held, refused_root_bytes
+       reserved_bytes, root_held, refused_root_bytes, refused_reason
   FROM goldens
  WHERE state IN ('building', 'publishing', 'retired', 'removing')
  ORDER BY created_at, id;
@@ -167,16 +167,20 @@ UPDATE goldens SET disk_bytes = @disk_bytes WHERE id = @id AND disk_bytes < @dis
 -- disk is unread counts as a size the ledger cannot tell, which no sum may read as none, only once a
 -- listing that should have read it could not (listing_unread); before that it too is unenforced. A
 -- browser golden holds nothing in a store, and a golden on a store an operator acknowledged lost holds
--- nothing.
-SELECT CAST(COALESCE(SUM(CASE WHEN EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id)
+-- nothing. A golden whose build reserved its root (#516 stage 4c) is charged that reservation, whether its
+-- store was listed or not: the larger of it and its disk until it is published, its disk once read after,
+-- and its reservation while its disk is unread, which is the most its root was let hold.
+SELECT CAST(COALESCE(SUM(CASE WHEN g.reserved_bytes > 0 OR EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id)
                          THEN (CASE WHEN g.state IN ('building', 'publishing', 'failed') AND g.reserved_bytes > g.disk_bytes
-                                    THEN g.reserved_bytes ELSE g.disk_bytes END)
+                                    THEN g.reserved_bytes
+                                    WHEN g.disk_bytes > 0 THEN g.disk_bytes
+                                    ELSE g.reserved_bytes END)
                          ELSE 0 END), 0) AS BIGINT) AS charged,
-       CAST(COALESCE(SUM(CASE WHEN g.disk_bytes = 0 AND g.listing_unread = 1
+       CAST(COALESCE(SUM(CASE WHEN g.disk_bytes = 0 AND g.reserved_bytes = 0 AND g.listing_unread = 1
                                AND EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id)
                          THEN 1 ELSE 0 END), 0) AS BIGINT) AS unknown,
-       CAST(COALESCE(SUM(CASE WHEN NOT EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id)
-                               OR (g.disk_bytes = 0 AND g.reserved_bytes = 0 AND g.listing_unread = 0)
+       CAST(COALESCE(SUM(CASE WHEN g.reserved_bytes = 0 AND (NOT EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id)
+                               OR (g.disk_bytes = 0 AND g.listing_unread = 0))
                          THEN 1 ELSE 0 END), 0) AS BIGINT) AS unenforced
   FROM goldens g
  WHERE g.kind <> 'browser'
@@ -192,7 +196,7 @@ SELECT CAST(COALESCE(SUM(CASE WHEN EXISTS (SELECT 1 FROM golden_store_listings s
 -- max_rows: what a refusal and billet check name.
 SELECT g.id, g.kind, g.state, g.scope, g.store_id
   FROM goldens g
- WHERE g.kind <> 'browser' AND g.disk_bytes = 0 AND g.listing_unread = 1
+ WHERE g.kind <> 'browser' AND g.disk_bytes = 0 AND g.reserved_bytes = 0 AND g.listing_unread = 1
    AND g.state IN ('published', 'retired', 'removing')
    AND EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id)
    AND g.store_id NOT IN (SELECT l.store_id FROM lost_workspace_stores l WHERE l.ended_at = '')
@@ -215,8 +219,9 @@ SELECT g.store_id,
             OR (g.state = 'failed' AND (g.family_owed = 1 OR EXISTS (
                     SELECT 1 FROM workspace_computes c
                      WHERE c.id = g.builder_compute AND c.phase NOT IN ('gone', 'refused')))))))
+   AND g.reserved_bytes = 0
    AND (NOT EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id)
-        OR (g.disk_bytes = 0 AND g.reserved_bytes = 0 AND g.listing_unread = 0))
+        OR (g.disk_bytes = 0 AND g.listing_unread = 0))
    AND g.store_id NOT IN (SELECT l.store_id FROM lost_workspace_stores l WHERE l.ended_at = '')
  GROUP BY g.store_id
  ORDER BY g.store_id;
@@ -295,26 +300,28 @@ SELECT CAST(COALESCE(MAX(bytes), 0) AS BIGINT) AS bytes
 
 -- name: RecordGoldenRootSize :exec
 -- What a node said, refusing a build, that a generation's root is in store_id (#516 stage 4c), with the image
--- the build asked for: the generation is the key, and a generation's root never changes.
+-- the build asked for, each pair kept: a generation's root never changes, so the larger said stands.
 INSERT INTO golden_root_sizes (store_id, generation, image, bytes, node, recorded_at)
 VALUES (@store_id, @generation, @image, @bytes, @node, @recorded_at)
-ON CONFLICT (store_id, generation) DO UPDATE SET image = excluded.image, bytes = excluded.bytes,
-    node = excluded.node, recorded_at = excluded.recorded_at;
+ON CONFLICT (store_id, generation, image) DO UPDATE
+   SET bytes = CASE WHEN excluded.bytes > golden_root_sizes.bytes THEN excluded.bytes ELSE golden_root_sizes.bytes END,
+       node = excluded.node, recorded_at = excluded.recorded_at;
 
 -- name: FailGoldenForRoot :execrows
--- That golden id's build was refused by its node for its root, needing bytes where it said (#516 stage 4c):
--- failed, owing no proof its family is gone, since its node proved nothing was started.
-UPDATE goldens SET state = 'failed', detail = @detail, refused_root_bytes = @bytes, family_owed = 0
+-- That golden id's build was refused by its node for its root, for reason, needing bytes where it said (#516
+-- stage 4c): failed, owing no proof its family is gone, since its node proved nothing was started.
+UPDATE goldens SET state = 'failed', detail = @detail, refused_reason = @reason, refused_root_bytes = @bytes,
+       family_owed = 0
  WHERE id = @id AND state = 'building';
 
 -- name: ListGoldensRefusedForRoot :many
 -- The goldens failed because their node refused their build's root (#516 stage 4c) that no later build of the
 -- same scope, kind and shape has followed, oldest first, at most max_rows: what billet check names, with the command
 -- that asks for each again.
-SELECT g.id, g.kind, g.scope, g.image, g.store_id, g.vcpu, g.memory, g.application, g.refused_root_bytes,
-       g.reserved_bytes, g.detail
+SELECT g.id, g.kind, g.scope, g.image, g.store_id, g.vcpu, g.memory, g.application, g.refused_reason,
+       g.refused_root_bytes, g.reserved_bytes, g.detail
   FROM goldens g
- WHERE g.state = 'failed' AND g.refused_root_bytes > 0
+ WHERE g.state = 'failed' AND g.refused_reason <> ''
    AND NOT EXISTS (SELECT 1 FROM goldens n WHERE n.scope = g.scope AND n.kind = g.kind AND n.vcpu = g.vcpu
                       AND n.memory = g.memory AND n.created_at > g.created_at)
  ORDER BY g.created_at, g.id
@@ -325,5 +332,5 @@ SELECT g.id, g.kind, g.scope, g.image, g.store_id, g.vcpu, g.memory, g.applicati
 -- (#516 stage 4c), as their registration says: under server.workspaces.max_storage a build placed on one is
 -- admitted against nothing and charged only once its disk is read, which billet check says per node.
 SELECT name, wire_version FROM nodes
- WHERE live = 1 AND golden_store <> '' AND wire_version < CAST(@wire AS BIGINT)
+ WHERE live = 1 AND builds_goldens = 1 AND golden_store <> '' AND wire_version < CAST(@wire AS BIGINT)
  ORDER BY name;

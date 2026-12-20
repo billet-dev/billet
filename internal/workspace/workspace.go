@@ -867,10 +867,12 @@ type Golden struct {
 	DiskBytes int64
 	// ReservedBytes is what its build reserved against server.workspaces.max_storage at its placement (#516
 	// stage 4c), and RootHeld whether its node holds the build's root to it, refusing one past it; a golden is
-	// charged the larger of its read disk and its reservation. RefusedRootBytes is the root size its node
-	// refused its build for, on a golden failed so.
+	// charged the larger of its read disk and its reservation. RefusedReason is why its node refused its build's
+	// root, in the wire's closed words, on a golden failed so, and RefusedRootBytes the size it said that root
+	// needs where it said one.
 	ReservedBytes    int64
 	RootHeld         bool
+	RefusedReason    string
 	RefusedRootBytes int64
 	Evidence         GoldenEvidence
 	State            GoldenState

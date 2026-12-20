@@ -1380,9 +1380,22 @@ func (p *Provider) start(
 			err = errors.New("the disk named none")
 		}
 
+		// A HELD BUILD'S STORE IS COULD-NOT-TELL HERE, asked again, never a refusal (#516 stage 4c).
+		if err != nil && spec.RootHeld {
+			err = &provider.RootRefused{Reason: provider.RootUnmeasured, Detail: err.Error()}
+		}
+
 		if err != nil {
 			return nil, errors.Join(fmt.Errorf("firecracker: name the store %s's root disk is made in: %w",
 				spec.Name, err), p.unwindBeforeClone(ctx, j, res))
+		}
+
+		// A HELD BUILD'S ROOT ONLY IN THE STORE IT WAS PLACED IN (#516 stage 4c), as this launch's disk names
+		// it, which a configuration replaced since its node's check may have moved.
+		if spec.RootHeld && id != spec.ExpectedStore {
+			return nil, errors.Join(&provider.RootRefused{Reason: provider.RootStoreMismatch,
+				Detail: fmt.Sprintf("this launch's root disk is in %s, and the build was placed in %s", bounded(id),
+					bounded(spec.ExpectedStore))}, p.unwindBeforeClone(ctx, j, res))
 		}
 
 		res.RootStore = id
@@ -1464,6 +1477,13 @@ func (p *Provider) start(
 				err = fmt.Errorf("resolve the kernel of %s, the generation its alias took next: %w", spec.Image, err)
 			}
 		}
+	}
+
+	// A HOLD THAT REFUSED BEFORE ANY CLONE WAS ASKED LEFT NOTHING TO DISCARD (#516 stage 4c): unwound as a
+	// launch that never cloned, so a store unreadable meanwhile keeps no jail for its next attempt to find.
+	if refused, ok := errors.AsType[nothingCloned](err); ok {
+		return nil, errors.Join(fmt.Errorf("firecracker: root disk for %s: %w", spec.Name, refused.error),
+			p.unwindBeforeClone(ctx, j, res))
 	}
 
 	if err != nil {
@@ -4343,6 +4363,11 @@ func (p *Provider) cloneResolved(
 		var err error
 		if hold != nil {
 			err = hold(ctx, spec.Image)
+
+			// NOTHING CLONED YET ON THE FIRST ATTEMPT: a later one follows a clone that may have left something.
+			if err != nil && attempt == 1 && !disk.GenerationGone(err) {
+				return "", nothingCloned{err}
+			}
 		}
 
 		if err == nil {
@@ -4422,7 +4447,7 @@ func (p *Provider) rootHold(disk RootDisk, spec *provider.Spec) func(ctx context
 				Detail: fmt.Sprintf("read %s's size: %v", bounded(generation), err)}
 		}
 
-		if needed := max(size, int64(spec.Disk)); needed > spec.RootReserved {
+		if needed := max(size, spec.Disk.WholeMiB()); needed > spec.RootReserved {
 			return &provider.RootRefused{Reason: provider.RootOverReservation, Bytes: needed, Generation: generation,
 				Detail: fmt.Sprintf("%s's root needs %d bytes, past the %d its build reserved", bounded(generation),
 					needed, spec.RootReserved)}
@@ -4436,3 +4461,8 @@ var _ provider.RootHolder = (*Provider)(nil)
 
 // HoldsGoldenRoot says a golden build's root is held to its reservation here (#516 stage 4c).
 func (*Provider) HoldsGoldenRoot() {}
+
+// nothingCloned is a hold's refusal before any clone of a launch was asked (#516 stage 4c).
+type nothingCloned struct{ error }
+
+func (e nothingCloned) Unwrap() error { return e.error }

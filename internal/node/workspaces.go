@@ -420,7 +420,7 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 
 	// ITS ROOT HELD TO WHAT IT RESERVED (VersionGoldenRootHold, #516 stage 4c).
 	if cmd.RootHeld {
-		spec.RootHeld, spec.RootReserved = true, cmd.RootReserved
+		spec.RootHeld, spec.RootReserved, spec.ExpectedStore = true, cmd.RootReserved, cmd.Store
 	}
 
 	// AN APPLICATION IS BUILT OR REFUSED, NEVER DROPPED (#518): a backend that brings none up

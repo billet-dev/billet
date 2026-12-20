@@ -102,18 +102,9 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 		}
 	}
 
-	// A GOLDEN ITS NODE REFUSED FOR ITS ROOT, and what asks for it again (#516 stage 4c).
+	// A GOLDEN ITS NODE REFUSED FOR ITS ROOT, why, and what asks for it again (#516 stage 4c).
 	for i := range charges.RefusedGoldens {
-		g := &charges.RefusedGoldens[i]
-
-		again := "its tier's controller asks for it again"
-		if g.Command != "" {
-			again = "ask for it again with " + g.Command
-		}
-
-		fmt.Fprintf(env.Stdout, "storage  golden %s (%s) failed: its node said its root needs %s, past the %s its "+
-			"build reserved; %s, which reserves what its node said\n", g.ID, g.Image,
-			config.ByteSize(g.Needed).Approx(), config.ByteSize(g.Reserved).Approx(), again)
+		fmt.Fprintln(env.Stdout, refusedGoldenLine(&charges.RefusedGoldens[i]))
 	}
 
 	if charges.Unknown == 0 {
@@ -137,4 +128,32 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 	fmt.Fprintf(env.Stdout, "storage  %d open workspaces are charged a size this ledger cannot tell, %s: %s; "+
 		"resume or start each on a node at wire 134 or newer so its checkout and its golden's disk are read, or remove it\n", charges.Unknown, consequence,
 		strings.Join(named, ", "))
+}
+
+// refusedGoldenLine is billet check's line for g, a golden its node refused for its root (#516 stage 4c): why,
+// in the operator's words, and what asks for it again.
+func refusedGoldenLine(g *alloc.RefusedGolden) string {
+	var why string
+
+	switch g.Reason {
+	case "root_over_reservation":
+		why = fmt.Sprintf("its node said its root needs %s, past the %s its build reserved",
+			config.ByteSize(g.Needed).Approx(), config.ByteSize(g.Reserved).Approx())
+		if g.Learned {
+			why += ", which the next build of its image reserves"
+		} else {
+			why += ", which was not recorded, so the next build of its image may be refused the same"
+		}
+	case "store_mismatch":
+		why = "its node is not on the store it was placed in, " + g.Store
+	default:
+		why = "its node's provider holds no build's root to what it reserved"
+	}
+
+	again := "its tier's controller asks for it again"
+	if g.Command != "" {
+		again = "ask for it again with " + g.Command
+	}
+
+	return fmt.Sprintf("storage  golden %s (%s) failed: %s; %s", g.ID, g.Image, why, again)
 }

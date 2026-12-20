@@ -75,7 +75,7 @@ func TestAHeldBuildIsRefusedInItsNodesClosedWords(t *testing.T) {
 			t.Fatalf("%s: the build answered no workspace result (%s)", c.name, res.Error)
 		}
 
-		if launched := len(fake.launched) == 1; launched != c.launched {
+		if want := map[bool]int{false: 0, true: 1}[c.launched]; len(fake.launched) != want {
 			t.Errorf("%s: its provider was asked to launch %d times, want launched %t", c.name, len(fake.launched),
 				c.launched)
 		}
