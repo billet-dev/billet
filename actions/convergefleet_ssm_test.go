@@ -25,6 +25,7 @@ func ssmDebugLine(host string, fields map[string]string) string {
 		"bucket":     "browsers-converge-transfer",
 		"sse":        "aws:kms",
 		"kms":        "alias/browsers-converge-transfer",
+		"plugin":     "@PLUGIN@",
 	}
 	for k, v := range fields {
 		doc[k] = v
@@ -92,10 +93,12 @@ func TestReachAWSSSMProvesEachHostBySessionAndNeverBySSH(t *testing.T) {
 	if err := json.Unmarshal(readRecorded(t, vars), &got); err != nil {
 		t.Fatal(err)
 	}
+	plugin := filepath.Join(f.runnerTm, "billet-ssm-plugin", "usr", "local", "sessionmanagerplugin", "bin", "session-manager-plugin")
 	if got["ansible_aws_ssm_bucket_name"] != "browsers-converge-transfer" ||
 		got["ansible_aws_ssm_bucket_sse_mode"] != "aws:kms" ||
-		got["ansible_aws_ssm_bucket_sse_kms_key_id"] != "alias/browsers-converge-transfer" || len(got) != 3 {
-		t.Errorf("the transfer bucket's variables are %v", got)
+		got["ansible_aws_ssm_bucket_sse_kms_key_id"] != "alias/browsers-converge-transfer" ||
+		got["ansible_aws_ssm_plugin"] != plugin || len(got) != 4 {
+		t.Errorf("reach aws-ssm's variables are %v", got)
 	}
 	// EVERY PASS NAMES THE SAME FILE: the converge, the idempotence proof, the render
 	// and the probe.
@@ -133,6 +136,64 @@ func TestReachAWSSSMProvesEachHostBySessionAndNeverBySSH(t *testing.T) {
 	}
 	if listing != 1 || render != 1 || probe != 1 || passes != 2 {
 		t.Errorf("the run made %d listings, %d renders, %d probes and %d passes, want 1, 1, 1 and 2:\n%s", listing, render, probe, passes, calls)
+	}
+}
+
+// THE VERIFIED PLUGIN IS THE ONE THE CONNECTION RUNS: its path is in the variables every
+// pass names, with or without the bucket's inputs, and a render naming no plugin, or
+// another, is refused before any session.
+func TestReachAWSSSMRunsTheVerifiedPluginAlone(t *testing.T) {
+	t.Parallel()
+
+	t.Run("its path in every run's variables", func(t *testing.T) {
+		t.Parallel()
+		f := newConvergeFixture(t)
+		out, err := f.run(t, ssmRun(convergeRun{}))
+		if err != nil {
+			t.Fatalf("a reachable SSM fleet with the inventory's own bucket was refused: %v\n%s", err, out)
+		}
+		var got map[string]string
+		if err := json.Unmarshal(readRecorded(t, filepath.Join(f.runnerTm, "billet-aws-ssm-vars.json")), &got); err != nil {
+			t.Fatal(err)
+		}
+		want := filepath.Join(f.runnerTm, "billet-ssm-plugin", "usr", "local", "sessionmanagerplugin", "bin", "session-manager-plugin")
+		if got["ansible_aws_ssm_plugin"] != want || len(got) != 1 {
+			t.Errorf("the variables are %v, want the verified plugin %s alone", got, want)
+		}
+		vars := filepath.Join(f.runnerTm, "billet-aws-ssm-vars.json")
+		for _, line := range strings.Split(string(readRecorded(t, f.calls)), "\n") {
+			if (strings.HasPrefix(line, "ansible ") || strings.HasPrefix(line, "ansible-playbook ")) && strings.Count(line, "-e @"+vars) != 1 {
+				t.Errorf("an Ansible call does not name the variables that pin the plugin: %s", line)
+			}
+		}
+	})
+
+	for name, tc := range map[string]struct {
+		run  convergeRun
+		want string
+	}{
+		"a render naming no plugin": {run: ssmRun(convergeRun{
+			debug: ssmDebugLine("cp-1", nil) + "\n" + ssmDebugLine("node-a", map[string]string{"plugin": ""}) + "\n",
+		}), want: "node-a cannot be reached over SSM as rendered: ansible_aws_ssm_plugin is not"},
+		"a render naming the image's plugin": {run: ssmRun(convergeRun{
+			debug: ssmDebugLine("cp-1", nil) + "\n" + ssmDebugLine("node-a", map[string]string{"plugin": "/usr/local/bin/session-manager-plugin"}) + "\n",
+		}), want: "node-a cannot be reached over SSM as rendered: ansible_aws_ssm_plugin is not"},
+		"no verified plugin": {run: ssmRun(convergeRun{noPlugin: true}), want: "reach aws-ssm runs no other"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newConvergeFixture(t)
+			out, err := f.run(t, tc.run)
+			if err == nil {
+				t.Fatalf("%s was accepted:\n%s", name, out)
+			}
+			if !strings.Contains(out, tc.want) {
+				t.Errorf("the refusal does not say %q:\n%s", tc.want, out)
+			}
+			if strings.Contains(string(readRecorded(t, f.calls)), "ansible.builtin.ping") {
+				t.Errorf("a run without the verified plugin opened a session")
+			}
+		})
 	}
 }
 
@@ -360,7 +421,7 @@ case " $* " in
   *" --verify "*)
     sig=""; for a in "$@"; do case "$a" in *.sig) sig=$a ;; esac; done
     if [ "$(cat "$sig")" = "GOOD SIG" ]; then
-      echo "[GNUPG:] GOODSIG 2C4D4AFF6F6757EE AWS SSM Session Manager"
+      echo "[GNUPG:] ${BILLET_FAKE_SIG_STATUS:-GOODSIG} 2C4D4AFF6F6757EE AWS SSM Session Manager"
       echo "[GNUPG:] VALIDSIG ${BILLET_FAKE_SIGNED_BY:-` + fakeSigner + `} 2026-12-11 1796985332 0 4 0 19 8 00 ${BILLET_FAKE_SIGNED_BY:-` + fakeSigner + `}"
       exit 0
     fi
@@ -464,6 +525,8 @@ func TestTheInstallerRefusesAPluginItCannotVerify(t *testing.T) {
 	}{
 		"a bad signature":           {env: []string{"BILLET_FAKE_SIG=FORGED"}, want: "is not signed by AWS's key"},
 		"another signer":            {env: []string{"BILLET_FAKE_SIGNED_BY=" + strings.Repeat("A", 40)}, want: "is not signed by AWS's key"},
+		"a key expired":             {env: []string{"BILLET_FAKE_SIG_STATUS=EXPKEYSIG"}, want: "is not signed by AWS's key"},
+		"a key revoked":             {env: []string{"BILLET_FAKE_SIG_STATUS=REVKEYSIG"}, want: "is not signed by AWS's key"},
 		"another key in the file":   {env: []string{"BILLET_FAKE_KEY_FPR=" + strings.Repeat("B", 40)}, want: "is not exactly the key"},
 		"another package":           {env: []string{"BILLET_FAKE_DEB=SOMETHING ELSE"}, want: "has sha256"},
 		"another version unpacked":  {env: []string{"BILLET_FAKE_PLUGIN_SAYS=1.2.900.0"}, want: "answers version '1.2.900.0'"},

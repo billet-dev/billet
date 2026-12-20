@@ -91,6 +91,8 @@
 # rules for guest disks before account.yml and everything after it, which map
 # or attach the devices those rules keep from the host's probe, and touches no
 # billet service, so the upgrade transaction's order is unchanged around it.
+# server-environment.yml (#2359) resolves the server's environment once and holds it to
+# one line a value, inside the ordinary route, before anything reads it.
 # postgresql-client.yml (#2359) sits between them: after every read-only refusal and the
 # needrestart exclusion, so nothing is installed on a host the converge then refuses, and
 # before the backup a moving pin takes (in main.yml right after it), which copies a
@@ -103,7 +105,8 @@
         ['effective-config.yml', 'service-account.yml', 'upgrade-inspect.yml', 'ledger-mount-name.yml',
          'upgrade-recover.yml', 'upgrade-fresh-converge.yml', 'validate-interpreted-inputs.yml', 'gateway-decide.yml',
          'network-disable.yml',
-         'root-pool-check.yml', 'retirement-node-preflight.yml', 'needrestart.yml', 'postgresql-client.yml',
+         'root-pool-check.yml', 'retirement-node-preflight.yml', 'needrestart.yml', 'server-environment.yml',
+         'postgresql-client.yml',
          'guest-disks.yml',
          'registry-mirrors-fetch.yml',
          'account.yml', 'service-account.yml', 'ledger-mount.yml', 'cache-tls.yml', 'firecracker.yml', 'network.yml',

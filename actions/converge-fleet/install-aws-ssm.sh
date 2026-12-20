@@ -110,7 +110,12 @@ fi
 # THE STATUS LINES, never the human text or the exit status alone: a good signature by
 # the pinned key is VALIDSIG followed by that fingerprint.
 status=$(gpg --batch --status-fd 1 --verify "$stage/session-manager-plugin.deb.sig" "$stage/session-manager-plugin.deb" 2>/dev/null || true)
-if ! grep -q "^\[GNUPG:\] VALIDSIG $signer " <<<"$status"; then
+# A GOOD SIGNATURE BY A KEY IN FORCE: GOODSIG and VALIDSIG with the pinned fingerprint,
+# and none of the lines gpg writes beside VALIDSIG for an expired or revoked key or
+# signature, or for a bad one.
+if ! grep -q "^\[GNUPG:\] VALIDSIG $signer " <<<"$status" ||
+  ! grep -q '^\[GNUPG:\] GOODSIG ' <<<"$status" ||
+  grep -qE '^\[GNUPG:\] (EXPKEYSIG|REVKEYSIG|EXPSIG|BADSIG|ERRSIG) ' <<<"$status"; then
   echo "::error::the Session Manager plugin $plugin_version for $arch is not signed by AWS's key $signer; nothing was installed"
   exit 1
 fi

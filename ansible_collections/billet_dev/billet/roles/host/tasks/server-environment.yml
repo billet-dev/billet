@@ -1,0 +1,44 @@
+---
+# THE SERVER'S ENVIRONMENT, RESOLVED ONCE (#2359). An inventory may name a value by a
+# lookup (the browser-deployment module names the ledger's DSN by its SSM parameter), which
+# Ansible would otherwise resolve again at every read, each a call that could fail midway
+# through a converge. A fact outranks the inventory, so every later read, this host's and
+# another's through hostvars, takes this one answer. A DSN is a credential, so nothing of
+# it is logged.
+- name: Resolve the server's environment once
+  ansible.builtin.set_fact:
+    billet_server_environment: "{{ billet_server_environment }}"
+  no_log: true
+
+# ONE LINE A VALUE, AND A NAME A VARIABLE'S: server.env is written for systemd's
+# EnvironmentFile=, a line per variable with its value verbatim, so a value holding a line
+# break or another control character would write a second variable of its own (an
+# LD_PRELOAD, say) into the server's, the node's and every check's environment. Judged by
+# a task that logs nothing; the refusal reads only the names it found, never a value.
+- name: Judge whether server.env can hold the server's environment
+  vars:
+    billet_environment_control: '[\x00-\x1f\x7f]'
+    billet_environment_name: '^[A-Za-z_][A-Za-z0-9_]*$'
+  ansible.builtin.set_fact:
+    billet_server_environment_unsafe: >-
+      {{ (billet_server_environment | dict2items
+          | selectattr('value', 'string') | selectattr('value', 'search', billet_environment_control)
+          | map(attribute='key') | list)
+         + (billet_server_environment | dict2items | rejectattr('value', 'string') | map(attribute='key') | list) }}
+    billet_server_environment_misnamed: >-
+      {{ billet_server_environment | dict2items | map(attribute='key') | map('string')
+         | reject('match', billet_environment_name) | list | length }}
+  no_log: true
+
+- name: Refuse a server environment server.env cannot hold
+  ansible.builtin.assert:
+    that:
+      - billet_server_environment_unsafe | length == 0
+      - billet_server_environment_misnamed | int == 0
+    fail_msg: >-
+      {{ ('The server environment\'s ' ~ (billet_server_environment_unsafe | join(', '))
+          ~ ' are not each one line of text')
+         if billet_server_environment_unsafe | length > 0
+         else (billet_server_environment_misnamed ~ ' of the server environment\'s names are not each a variable name (letters, digits and underscores)') }}:
+      server.env holds a variable a line, so such a value would write another variable of
+      its own. No value is shown.

@@ -229,6 +229,26 @@ run "the_ci_role_reads_no_parameter_by_default" {
   }
 }
 
+run "a_single_character_wildcard_parameter_is_refused" {
+  command = plan
+
+  variables {
+    readable_parameters = ["arn:aws:ssm:us-west-2:123456789012:parameter/browsers/ledger-???"]
+  }
+
+  expect_failures = [var.readable_parameters]
+}
+
+run "a_policy_variable_parameter_is_refused" {
+  command = plan
+
+  variables {
+    readable_parameters = ["arn:aws:ssm:us-west-2:123456789012:parameter/$${aws:username}/dsn"]
+  }
+
+  expect_failures = [var.readable_parameters]
+}
+
 run "a_wildcard_parameter_is_refused" {
   command = plan
 

@@ -72,8 +72,8 @@ variable "readable_parameters" {
   }
 
   validation {
-    condition     = alltrue([for a in var.readable_parameters : !strcontains(a, "*")])
-    error_message = "readable_parameters names each parameter exactly: a wildcard would let a converge read every value under it."
+    condition     = alltrue([for a in var.readable_parameters : !strcontains(a, "*") && !strcontains(a, "?") && !strcontains(a, "$${")])
+    error_message = "readable_parameters names each parameter exactly: a wildcard (* or ?) would let a converge read every value it matches, and a policy variable ($${...}) one the role's caller chooses."
   }
 }
 

@@ -203,7 +203,9 @@ type convergeRun struct {
 	// ssmBucket and ssmKMS are reach aws-ssm's transfer-bucket inputs, and ping what the
 	// fake ansible answers its ping module with.
 	ssmBucket, ssmKMS, ping string
-	pbExit                  string
+	// noPlugin leaves out the verified plugin install-aws-ssm.sh would have unpacked.
+	noPlugin bool
+	pbExit   string
 	// holder is what the role reads as the converge guard's holder: the run's
 	// own name, exported by prepare.sh and inherited from the environment.
 	holder string
@@ -226,6 +228,21 @@ func (f *convergeFixture) run(t *testing.T, r convergeRun) (string, error) {
 	}
 	if r.debug == "" {
 		r.debug = debugLine("cp-1", "10.0.0.1", 22, "") + "\n" + debugLine("node-a", "10.0.0.2", 22, "") + "\n"
+	}
+	if r.reach == "aws-ssm" {
+		// THE VERIFIED PLUGIN, where install-aws-ssm.sh unpacks it, and its path in the
+		// render wherever a fixture wrote @PLUGIN@.
+		plugin := filepath.Join(f.runnerTm, "billet-ssm-plugin", "usr", "local", "sessionmanagerplugin", "bin", "session-manager-plugin")
+		_ = os.RemoveAll(filepath.Join(f.runnerTm, "billet-ssm-plugin"))
+		if !r.noPlugin {
+			if err := os.MkdirAll(filepath.Dir(plugin), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := forkSafeWriteFile(plugin, []byte("#!/bin/sh\necho 1.2.936.0\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.debug = strings.ReplaceAll(r.debug, "@PLUGIN@", plugin)
 	}
 	if r.recap1 == "" {
 		r.recap1 = cleanRecap("cp-1", "node-a")

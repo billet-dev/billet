@@ -1031,17 +1031,11 @@
       ansible.builtin.import_tasks: needrestart.yml
       when: not billet_retirement_node_ordinary | bool
 
-    # THE SERVER'S ENVIRONMENT, RESOLVED ONCE (#2359), inside the ordinary route, so a
-    # retirement or a recovery that needs none of it never waits on a lookup. An
-    # inventory may name a value by a lookup (the browser-deployment module names the
-    # ledger's DSN by its SSM parameter), which Ansible would otherwise resolve again at
-    # every read, each a call that could fail midway through a converge. A fact outranks
-    # the inventory, so every later read, this host's and another's through hostvars,
-    # takes this one answer. A DSN is a credential, so nothing of it is logged.
-    - name: Resolve the server's environment once
-      ansible.builtin.set_fact:
-        billet_server_environment: "{{ billet_server_environment }}"
-      no_log: true
+    # THE SERVER'S ENVIRONMENT, RESOLVED ONCE AND HELD TO ONE LINE A VALUE (#2359), inside
+    # the ordinary route, so a retirement or a recovery that needs none of it never waits
+    # on a lookup; server-environment.yml says why each.
+    - name: Resolve the server's environment once and refuse one server.env cannot hold
+      ansible.builtin.import_tasks: server-environment.yml
       when: not billet_retirement_node_ordinary | bool
 
     # THE POSTGRESQL CLIENT BEFORE THE BACKUP BELOW, which copies a PostgreSQL ledger with

@@ -195,10 +195,17 @@ if [[ -n $billet_action_extra_vars ]]; then
   args+=(-e "$billet_action_extra_vars")
 fi
 
-# THE TRANSFER BUCKET AND ITS KEY, where the inputs name them (reach aws-ssm): written
-# once to a file every later Ansible call of this run passes, the guard's release
-# included, so no pass reaches a host through another bucket. Both or neither; the
-# inventory may name them itself.
+# REACH aws-ssm's VARIABLES, written once to a file every later Ansible call of this run
+# passes (-e, so no inventory overrides them), the guard's release included:
+#
+# THE PLUGIN install-aws-ssm.sh VERIFIED, by its absolute path. The aws_ssm connection
+# runs /usr/local/bin/session-manager-plugin wherever one is (amazon.aws 12.2.0's
+# connection reads its plugin option, then that path, then PATH, read 2026-12-20), and a
+# hosted runner's image ships one there, so a plugin only put on PATH would be verified
+# and never run.
+#
+# THE TRANSFER BUCKET AND ITS KEY, where the inputs name them, so no pass reaches a host
+# through another bucket. Both or neither; the inventory may name them itself.
 ssm_vars="$billet_action_runner_temp/billet-aws-ssm-vars.json"
 rm -f "$ssm_vars"
 if [[ -n $billet_action_ssm_bucket || -n $billet_action_ssm_kms_key ]]; then
@@ -218,8 +225,18 @@ if [[ -n $billet_action_ssm_bucket || -n $billet_action_ssm_kms_key ]]; then
     echo "::error::aws-ssm-kms-key is not a KMS key id, alias or ARN"
     exit 1
   fi
-  python3 -c 'import json, sys; json.dump({"ansible_aws_ssm_bucket_name": sys.argv[2], "ansible_aws_ssm_bucket_sse_mode": "aws:kms", "ansible_aws_ssm_bucket_sse_kms_key_id": sys.argv[3]}, open(sys.argv[1], "w"))' \
-    "$ssm_vars" "$billet_action_ssm_bucket" "$billet_action_ssm_kms_key"
+fi
+readonly billet_action_ssm_plugin="$billet_action_runner_temp/billet-ssm-plugin/usr/local/sessionmanagerplugin/bin/session-manager-plugin"
+if [[ $billet_action_reach == aws-ssm ]]; then
+  if [[ ! -f $billet_action_ssm_plugin || ! -x $billet_action_ssm_plugin || -L $billet_action_ssm_plugin ]]; then
+    echo "::error::the Session Manager plugin install-aws-ssm.sh verifies is not at $billet_action_ssm_plugin; reach aws-ssm runs no other"
+    exit 1
+  fi
+  python3 -c 'import json, sys
+doc = {"ansible_aws_ssm_plugin": sys.argv[2]}
+if sys.argv[3]:
+    doc.update(ansible_aws_ssm_bucket_name=sys.argv[3], ansible_aws_ssm_bucket_sse_mode="aws:kms", ansible_aws_ssm_bucket_sse_kms_key_id=sys.argv[4])
+json.dump(doc, open(sys.argv[1], "w"))' "$ssm_vars" "$billet_action_ssm_plugin" "$billet_action_ssm_bucket" "$billet_action_ssm_kms_key"
   args+=(-e "@$ssm_vars")
 fi
 
@@ -258,7 +275,7 @@ reach_ssm() {
   local pattern rendered line host json verdict count probe
   pattern=$(paste -sd: "$expected")
   rendered=$(run_ansible ansible "${args[@]}" -o -m debug \
-    -a "msg={{ {'connection': ansible_connection | default('ssh'), 'instance': ansible_aws_ssm_instance_id | default(''), 'region': ansible_aws_ssm_region | default(''), 'bucket': ansible_aws_ssm_bucket_name | default(''), 'sse': ansible_aws_ssm_bucket_sse_mode | default(''), 'kms': ansible_aws_ssm_bucket_sse_kms_key_id | default('')} | to_json }}" \
+    -a "msg={{ {'connection': ansible_connection | default('ssh'), 'instance': ansible_aws_ssm_instance_id | default(''), 'region': ansible_aws_ssm_region | default(''), 'bucket': ansible_aws_ssm_bucket_name | default(''), 'sse': ansible_aws_ssm_bucket_sse_mode | default(''), 'kms': ansible_aws_ssm_bucket_sse_kms_key_id | default(''), 'plugin': ansible_aws_ssm_plugin | default('')} | to_json }}" \
     "$pattern")
   local judged="$billet_action_runner_temp/billet-ssm-judged"
   : >"$judged"
@@ -266,9 +283,9 @@ reach_ssm() {
     [[ -z $line ]] && continue
     host=${line%% *}
     json=${line#*=> }
-    verdict=$(printf '%s' "$json" | python3 "$here/judge-aws-ssm.py")
+    verdict=$(printf '%s' "$json" | python3 "$here/judge-aws-ssm.py" "$billet_action_ssm_plugin")
     if [[ $verdict != ok ]]; then
-      echo "::error::$host cannot be reached over SSM as rendered: ${verdict#bad } is not what the amazon.aws.aws_ssm connection needs (the connection, an instance id, a region, and converge-aws-ssm's transfer bucket with sse mode aws:kms and its key)"
+      echo "::error::$host cannot be reached over SSM as rendered: ${verdict#bad } is not what the amazon.aws.aws_ssm connection needs (the connection, an instance id, a region, converge-aws-ssm's transfer bucket with sse mode aws:kms and its key, and the verified plugin's path)"
       exit 1
     fi
     printf '%s\n' "$host" >>"$judged"

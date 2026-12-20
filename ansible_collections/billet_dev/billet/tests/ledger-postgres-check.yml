@@ -53,6 +53,30 @@
         refused: true
         says: RDS's trust store's
       - {name: no bundle asks nothing, refused: false}
+      # THE SERVER'S ENVIRONMENT, one line a value; no refusal may show a value.
+      - name: a URL DSN with its query's ampersand
+        environment: {BILLET_STATE_DSN: "postgres://u:s3cr3t@h:5432/billet?sslmode=verify-full&sslrootcert=/etc/billet/rds-ca-bundle.pem"}
+        refused: false
+      - name: a key=value DSN with spaces
+        environment: {BILLET_STATE_DSN: "host=h port=5432 password=s3cr3t sslmode=verify-full"}
+        refused: false
+      - {name: no environment at all, environment: {}, refused: false}
+      - name: a value with a line break
+        environment: {BILLET_STATE_DSN: "postgres://u:s3cr3t@h/billet\nLD_PRELOAD=/tmp/x.so"}
+        refused: true
+        says: BILLET_STATE_DSN are not each one line of text
+      - name: a value with a tab
+        environment: {BILLET_STATE_DSN: "postgres://u:s3cr3t@h/billet\tx"}
+        refused: true
+        says: BILLET_STATE_DSN are not each one line of text
+      - name: a value that is not text
+        environment: {BILLET_PORT: 5432}
+        refused: true
+        says: BILLET_PORT are not each one line of text
+      - name: a name that is not a variable's
+        environment: {"BILLET STATE DSN": "s3cr3t"}
+        refused: true
+        says: names are not each a variable name
     ledger_dry_run_cases:
       # THE REPOSITORY IS SWITCHED OFF HERE, so the converge would install nothing: a dry run
       # refuses a missing client as the converge would, rather than promising an install.

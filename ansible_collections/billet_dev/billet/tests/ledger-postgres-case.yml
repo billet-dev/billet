@@ -25,7 +25,17 @@
       vars:
         billet_state_ca_bundle_src: "{{ case.bundle_src | default('') }}"
         billet_state_ca_bundle_url: "{{ case.bundle_url | default('') }}"
-      when: case.major is not defined
+      when:
+        - case.major is not defined
+        - case.environment is not defined
+
+    - name: Converge the server environment's tasks
+      ansible.builtin.include_role:
+        name: billet_dev.billet.host
+        tasks_from: server-environment
+      vars:
+        billet_server_environment: "{{ case.environment }}"
+      when: case.environment is defined
   rescue:
     - name: Note that the case was refused, and what it said
       ansible.builtin.set_fact:
@@ -35,6 +45,7 @@
 - name: Hold the case to how it must end
   ansible.builtin.assert:
     that:
+      - "'s3cr3t' not in ledger_case_message"
       - ledger_case_failed == case.refused
       - not case.refused or case.says in ledger_case_message
     fail_msg: >-

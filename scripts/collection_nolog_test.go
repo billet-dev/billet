@@ -20,10 +20,10 @@ var serverEnvironmentCounted = regexp.MustCompile(
 	`billet_server_environment\s*(\|\s*default\(\{\}\)\s*)?\)?\s*\|\s*length`)
 
 // taskKeysNotLogged are a task's keys whose values Ansible evaluates without printing them:
-// a condition, a register's name, a task's name. Everything else (a module's arguments,
-// vars, a loop) can reach the log.
+// a condition, a register's name. Everything else (a module's arguments, vars, a loop, and
+// the task's name, which is templated and printed even under no_log) can reach the log.
 var taskKeysNotLogged = map[string]bool{
-	"name": true, "when": true, "changed_when": true, "failed_when": true, "until": true,
+	"when": true, "changed_when": true, "failed_when": true, "until": true,
 	"register": true, "tags": true, "become": true, "become_user": true, "delegate_to": true,
 	"check_mode": true, "no_log": true, "retries": true, "delay": true, "run_once": true,
 	"ignore_errors": true, "any_errors_fatal": true,
@@ -39,6 +39,11 @@ func TestNoTaskLogsTheServersEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	handlers, err := filepath.Glob(filepath.Join(root, "roles", "*", "handlers", "*.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = append(files, handlers...)
 	playbooks, err := filepath.Glob(filepath.Join(root, "playbooks", "*.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +83,10 @@ func walkTasks(t *testing.T, file, templates string, n *yaml.Node, hidden bool, 
 			walkTasks(t, file, templates, c, hidden, readers)
 		}
 	case yaml.MappingNode:
-		hidden = hidden || truthy(value(n, "no_log"))
+		// A TASK'S OWN no_log WINS: false un-hides it inside a no_log block.
+		if v := value(n, "no_log"); v != nil {
+			hidden = truthy(v)
+		}
 		nested := false
 		for _, list := range []string{"block", "rescue", "always", "tasks", "pre_tasks", "post_tasks", "handlers"} {
 			if v := value(n, list); v != nil {

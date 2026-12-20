@@ -64,6 +64,9 @@
           ansible.builtin.get_url:
             url: "{{ billet_postgresql_signing_key_url }}"
             dest: "{{ billet_postgresql_stage_dir }}/pgdg.asc"
+            # FETCHED AGAIN EVERY CONVERGE, so a key the project rotated reaches the
+            # verification below rather than a copy staged before it.
+            force: true
             mode: "0600"
             timeout: "{{ billet_fetch_timeout }}"
           register: billet_postgresql_key_fetch
@@ -153,6 +156,29 @@
                 state: present
                 enabled: true
               register: billet_postgresql_repo
+              become: true
+
+            # THE REPOSITORY SUPPLIES THE CLIENT AND WHAT IT NEEDS, and nothing else: its
+            # key is trusted for its own origin (signed_by), and without a pin any package
+            # it publishes, or a newer version of one the host has, would win the next
+            # install or upgrade. The named packages first, since apt takes the first pin a
+            # version matches.
+            - name: Hold the PostgreSQL project's repository to the client's packages
+              ansible.builtin.copy:
+                dest: /etc/apt/preferences.d/billet-pgdg.pref
+                owner: root
+                group: root
+                mode: "0644"
+                content: |
+                  # Written by billet's host role (#2359): the PostgreSQL project's repository
+                  # supplies the ledger's client and what it needs, and nothing else.
+                  Package: postgresql-client-{{ billet_postgresql_client_major }} postgresql-client-common postgresql-common libpq5
+                  Pin: origin "{{ billet_postgresql_apt_uri | urlsplit('hostname') }}"
+                  Pin-Priority: 500
+
+                  Package: *
+                  Pin: origin "{{ billet_postgresql_apt_uri | urlsplit('hostname') }}"
+                  Pin-Priority: -1
               become: true
 
             # REFRESHED WHENEVER THE CLIENT IS NOT YET INSTALLED (asked above), not only
