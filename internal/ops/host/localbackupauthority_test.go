@@ -4,10 +4,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/hostauthority"
 	"github.com/billet-dev/billet/internal/wirecert"
 )
 
@@ -68,9 +70,24 @@ func TestABackupOfALoopbackWireMakesTheAuthorityItCarries(t *testing.T) {
 		t.Fatalf("billet local backup of a loopback wire with no authority yet: %v", err)
 	}
 
-	ca, err := wirecert.LoadOrCreateCA(f.stateDir, f.deployment)
+	// READ BEFORE ANYTHING LOADS IT: a load backfills a missing marker, so the marker is
+	// asked first, and the fingerprint read from the certificate rather than a loader.
+	if _, err := os.Stat(wirecert.AuthorityMarkerPath(f.stateDir)); err != nil {
+		t.Errorf("the backup made an authority without the marker that it exists: %v", err)
+	}
+
+	if names := caFiles(t, f.stateDir); !slices.Contains(names, "ca.crt") || !slices.Contains(names, "ca.key") {
+		t.Fatalf("the backup left %v in the CA directory; want ca.crt and ca.key", names)
+	}
+
+	certPEM, err := os.ReadFile(filepath.Join(wirecert.CADir(f.stateDir), "ca.crt"))
 	if err != nil {
-		t.Fatalf("the authority the backup made does not load: %v", err)
+		t.Fatalf("read the authority's certificate: %v", err)
+	}
+
+	onDisk, err := wirecert.FingerprintOfCAPEM(certPEM)
+	if err != nil {
+		t.Fatalf("the authority's certificate does not read: %v", err)
 	}
 
 	a, err := deployarchive.Open(t.Context(), dest)
@@ -78,13 +95,43 @@ func TestABackupOfALoopbackWireMakesTheAuthorityItCarries(t *testing.T) {
 		t.Fatalf("the archive it wrote does not open: %v", err)
 	}
 
-	if a.Manifest.Authority.Fingerprint != ca.Fingerprint() {
-		t.Errorf("the archive carries authority %q, and the one on disk is %q",
-			a.Manifest.Authority.Fingerprint, ca.Fingerprint())
+	if a.Manifest.Authority.Fingerprint != onDisk {
+		t.Errorf("the archive carries authority %q, and the one on disk is %q", a.Manifest.Authority.Fingerprint, onDisk)
+	}
+}
+
+// TestTheBackupMakesNoAuthorityForAnIdentityThatChanged. The identity the backup peeked
+// before its exclusion is read again under it, and an authority is made only for the
+// deployment the directory holds then: one for another would sit beside an identity it
+// does not belong to.
+func TestTheBackupMakesNoAuthorityForAnIdentityThatChanged(t *testing.T) {
+	stubLifecycleLock(t)
+
+	f := newAuthoritylessBackupFixture(t, "127.0.0.1:7717")
+
+	acc, err := hostauthority.Open(t.Context(), f.stateDir, hostauthority.Intent{Wait: hostauthority.Wait})
+	if err != nil {
+		t.Fatalf("take the exclusion: %v", err)
 	}
 
-	if _, err := os.Stat(wirecert.AuthorityMarkerPath(f.stateDir)); err != nil {
-		t.Errorf("the backup made an authority without the marker that it exists: %v", err)
+	t.Cleanup(func() { _ = acc.Release() })
+
+	other := strings.Repeat("0", len(f.deployment))
+	if other == f.deployment {
+		t.Fatalf("the fixture's deployment %q is the stand-in for another", f.deployment)
+	}
+
+	err = mintLoopbackAuthority(acc, f.stateDir, other)
+	if err == nil || !strings.Contains(err.Error(), "the one this backup began with") {
+		t.Fatalf("making an authority for %s beside %s answered %v; want the refusal", other, f.deployment, err)
+	}
+
+	if names := caFiles(t, f.stateDir); len(names) != 0 {
+		t.Errorf("the refused mint left %v in the CA directory", names)
+	}
+
+	if err := mintLoopbackAuthority(acc, f.stateDir, f.deployment); err != nil {
+		t.Fatalf("making the authority for the deployment the directory holds: %v", err)
 	}
 }
 

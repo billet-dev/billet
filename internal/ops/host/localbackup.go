@@ -249,17 +249,6 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 		}
 	}
 
-	// THE AUTHORITY, MADE HERE ONLY WHERE THE NODE WIRE SERVES NO TLS (#2379): such a
-	// control plane never reads one, so nothing else mints it, and an archive holds one.
-	// Under the exclusion held above, as the idle stop's backup does; LoadOrCreateCA
-	// refuses an authority its marker says existed and is gone, and a half-written one,
-	// and never replaces either. A wire that serves TLS minted its own at its first start.
-	if !cfg.Server.WireServesTLS() {
-		if _, err := wirecert.LoadOrCreateCA(cfg.Server.IdentityDir, deployment); err != nil {
-			return fmt.Errorf("read the node wire's authority: %w", err)
-		}
-	}
-
 	host, err := os.Hostname()
 	if err != nil {
 		host = ""
@@ -294,6 +283,18 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 		fmt.Fprintf(env.Stdout, "         The identity, the authority and any App key are captured anyway, and\n")
 		fmt.Fprintf(env.Stdout, "         this command fails afterwards so the missing ledger is not mistaken for\n")
 		fmt.Fprintf(env.Stdout, "         a backup\n\n")
+	}
+
+	// THE AUTHORITY, MADE HERE ONLY WHERE THE NODE WIRE SERVES NO TLS (#2379): such a
+	// control plane never reads one, so nothing else mints it, and an archive holds one.
+	// Under the exclusion held above and after every check that refuses first, as the idle
+	// stop's backup does; LoadOrCreateCA refuses an authority its marker says existed and
+	// is gone, and a half-written one, and never replaces either. A wire that serves TLS
+	// minted its own at its first start.
+	if !cfg.Server.WireServesTLS() {
+		if err := mintLoopbackAuthority(acc, cfg.Server.IdentityDir, deployment); err != nil {
+			return err
+		}
 	}
 
 	m, err := deployarchive.Write(ctx, deployarchive.BackupRequest{
@@ -784,4 +785,33 @@ func appWords(m deployarchive.Manifest) string {
 	}
 
 	return m.GitHub.String()
+}
+
+// mintLoopbackAuthority makes the node wire's authority for a control plane that never
+// reads one (#2379), under acc, for the deployment the identity directory holds now.
+//
+// THE IDENTITY IS READ AGAIN UNDER THE EXCLUSION: the one the backup peeked before it was
+// taken names the deployment a minted authority is for, and an authority of another
+// deployment's would be written beside an identity it does not belong to. And WHAT ROOT
+// MADE IS HANDED BACK HERE, failing the backup if it cannot be: the service account's next
+// backup, and its server, read the authority, and a key left root's would refuse them.
+func mintLoopbackAuthority(acc *hostauthority.Access, stateDir, deployment string) error {
+	switch id, found, err := state.PeekDeploymentID(stateDir); {
+	case err != nil:
+		return fmt.Errorf("read the deployment identity again before making the node wire's authority: %w", err)
+	case !found:
+		return fmt.Errorf("%s holds no deployment identity any more, so no authority is made for it", stateDir)
+	case id != deployment:
+		return fmt.Errorf("%s now holds deployment %s, not %s, the one this backup began with", stateDir, id, deployment)
+	}
+
+	if _, err := wirecert.LoadOrCreateCA(stateDir, deployment); err != nil {
+		return fmt.Errorf("read the node wire's authority: %w", err)
+	}
+
+	if err := acc.HandBack(); err != nil {
+		return fmt.Errorf("give the node wire's authority to the service account: %w", err)
+	}
+
+	return nil
 }
