@@ -44,22 +44,24 @@ func (q *Queries) CountKeptCover(ctx context.Context, tier string) (CountKeptCov
 
 const endKeptAssignments = `-- name: EndKeptAssignments :execrows
 WITH RECURSIVE slot (n, id, run, rest) AS (
-    SELECT 0, rtrim(substr(CAST($3 AS TEXT), 1, 64)),
-           CAST(substr(CAST($3 AS TEXT), 65, 19) AS BIGINT),
-           substr(CAST($3 AS TEXT), 84)
-     WHERE 0 < CAST($4 AS BIGINT)
+    SELECT 0, rtrim(substr(CAST($4 AS TEXT), 1, 64)),
+           CAST(substr(CAST($4 AS TEXT), 65, 19) AS BIGINT),
+           substr(CAST($4 AS TEXT), 84)
+     WHERE 0 < CAST($5 AS BIGINT)
     UNION ALL
     SELECT n + 1, rtrim(substr(rest, 1, 64)), CAST(substr(rest, 65, 19) AS BIGINT), substr(rest, 84)
-      FROM slot WHERE n + 1 < CAST($4 AS BIGINT)
+      FROM slot WHERE n + 1 < CAST($5 AS BIGINT)
 )
-DELETE FROM kept_assignments
- WHERE target = CAST($1 AS TEXT) AND scale_set_id = CAST($2 AS BIGINT)
+UPDATE kept_assignments SET ended_at = CAST($1 AS TEXT)
+ WHERE target = CAST($2 AS TEXT) AND scale_set_id = CAST($3 AS BIGINT)
+   AND ended_at = ''
    AND EXISTS (SELECT 1 FROM slot
                 WHERE slot.id = kept_assignments.job_id
                   AND (slot.run = 0 OR kept_assignments.run_id = 0 OR slot.run = kept_assignments.run_id))
 `
 
 type EndKeptAssignmentsParams struct {
+	EndedAt    string
 	Target     string
 	ScaleSetID int64
 	Packed     string
@@ -69,9 +71,11 @@ type EndKeptAssignmentsParams struct {
 // End the scale set's kept assignments the packed list names, each a job id space-padded to
 // 64 characters and the run the event named as 19 zero-padded digits, zero for none:
 // GitHub said a runner started each, or that each is over. NEVER ACROSS RUNS: a row
-// and an event that both name a run end together only when it is the same one.
+// and an event that both name a run end together only when it is the same one. ENDED
+// BY ITS TOMBSTONE, never deleted (#1201), and a row already ended is left as it was.
 func (q *Queries) EndKeptAssignments(ctx context.Context, arg EndKeptAssignmentsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, endKeptAssignments,
+		arg.EndedAt,
 		arg.Target,
 		arg.ScaleSetID,
 		arg.Packed,
@@ -83,8 +87,9 @@ func (q *Queries) EndKeptAssignments(ctx context.Context, arg EndKeptAssignments
 	return result.RowsAffected()
 }
 
-const forgetKeptAssignments = `-- name: ForgetKeptAssignments :execrows
+const forgetKeptAssignments = `-- name: ForgetKeptAssignments :many
 DELETE FROM kept_assignments WHERE target = $1 AND scale_set_id = $2
+RETURNING ended_at
 `
 
 type ForgetKeptAssignmentsParams struct {
@@ -92,16 +97,33 @@ type ForgetKeptAssignmentsParams struct {
 	ScaleSetID int64
 }
 
-// Every kept assignment of a scale set GitHub acknowledged deleting.
-func (q *Queries) ForgetKeptAssignments(ctx context.Context, arg ForgetKeptAssignmentsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, forgetKeptAssignments, arg.Target, arg.ScaleSetID)
+// Every kept assignment of a scale set GitHub acknowledged deleting, its tombstones too: no
+// assignment of a scale set that is gone is delivered again. Answers each row's ended_at, so
+// its caller counts the live ones it ended.
+func (q *Queries) ForgetKeptAssignments(ctx context.Context, arg ForgetKeptAssignmentsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, forgetKeptAssignments, arg.Target, arg.ScaleSetID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var ended_at string
+		if err := rows.Scan(&ended_at); err != nil {
+			return nil, err
+		}
+		items = append(items, ended_at)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-const keepAssignments = `-- name: KeepAssignments :exec
+const keepAssignments = `-- name: KeepAssignments :many
 
 WITH RECURSIVE slot (n, rec, rest) AS (
     SELECT 0, substr(CAST($3 AS TEXT), 1, 132),
@@ -119,6 +141,7 @@ SELECT CAST($1 AS TEXT), CAST($2 AS BIGINT),
        substr(rec, 103, 30)
   FROM slot WHERE true
 ON CONFLICT (target, scale_set_id, job_id) DO NOTHING
+RETURNING job_id
 `
 
 type KeepAssignmentsParams struct {
@@ -134,7 +157,9 @@ type KeepAssignmentsParams struct {
 // by any runner, keyed by the scale set's GitHub id within its target. A row is written
 // before the message carrying the assignment is acknowledged, and ended only on
 // GitHub's word: a JobStarted or JobCompleted that names its job id, or the scale set's
-// deletion GitHub acknowledged.
+// deletion GitHub acknowledged. AN ENDED ROW STAYS AS A TOMBSTONE (migration 177, #1201),
+// its ended_at set, so a redelivered assignment of its job is refused by the primary key
+// rather than kept again; every reader of a live row reads ended_at = ”.
 //
 // ONE STATEMENT FOR A MESSAGE'S ROWS, for RecordJobDestinations' reason: a write
 // transaction holds the writer slot (SQLite) or the deployment's write lock
@@ -146,21 +171,41 @@ type KeepAssignmentsParams struct {
 // record), and the recursive list below cuts one off the front at each step, carrying
 // the rest.
 // Record each assignment in the packed list, keeping the first receipt of any already
-// recorded: a redelivered message must not restart an assignment's five minutes.
-func (q *Queries) KeepAssignments(ctx context.Context, arg KeepAssignmentsParams) error {
-	_, err := q.db.ExecContext(ctx, keepAssignments,
+// recorded: a redelivered message must not restart an assignment's five minutes. And
+// refusing one GitHub already ended, whose tombstone holds the key (#1201). Answers the
+// job ids it recorded, so a caller holds only those.
+func (q *Queries) KeepAssignments(ctx context.Context, arg KeepAssignmentsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, keepAssignments,
 		arg.Target,
 		arg.ScaleSetID,
 		arg.Packed,
 		arg.RowCount,
 	)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var job_id string
+		if err := rows.Scan(&job_id); err != nil {
+			return nil, err
+		}
+		items = append(items, job_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listKeptAssignments = `-- name: ListKeptAssignments :many
 SELECT job_id, run_id, request_id, received_at
   FROM kept_assignments
- WHERE target = $1 AND scale_set_id = $2
+ WHERE target = $1 AND scale_set_id = $2 AND ended_at = ''
  ORDER BY received_at, job_id
 `
 
@@ -203,4 +248,18 @@ func (q *Queries) ListKeptAssignments(ctx context.Context, arg ListKeptAssignmen
 		return nil, err
 	}
 	return items, nil
+}
+
+const pruneKeptAssignmentEnds = `-- name: PruneKeptAssignmentEnds :execrows
+DELETE FROM kept_assignments WHERE ended_at <> '' AND ended_at < CAST($1 AS TEXT)
+`
+
+// Forget the tombstones that ended before cutoff (#1201): each outlived every window in which
+// GitHub could still deliver its job's assignment. Read through the partial index on ended_at.
+func (q *Queries) PruneKeptAssignmentEnds(ctx context.Context, cutoff string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneKeptAssignmentEnds, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

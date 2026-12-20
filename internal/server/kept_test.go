@@ -2,6 +2,7 @@ package server
 
 import (
 	"database/sql"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -272,7 +273,7 @@ func TestAStaleKeptAssignmentBuysNothingPastGitHubsCount(t *testing.T) {
 
 	st := stageKept(t, 4, false)
 
-	if err := st.a.KeepAssignments(t.Context(), st.small.keptSet(), []alloc.KeptAssignment{
+	if _, err := st.a.KeepAssignments(t.Context(), st.small.keptSet(), []alloc.KeptAssignment{
 		{JobID: "J-stale", RunID: 3, RequestID: -99, ReceivedAt: st.start.Add(-time.Hour)},
 	}); err != nil {
 		t.Fatalf("keep the stale row: %v", err)
@@ -485,6 +486,69 @@ func TestAStartEndsAKeptAssignmentAndAnotherRunsEventDoesNot(t *testing.T) {
 
 	if got := st.keptJobs(t); len(got) != 0 {
 		t.Fatalf("after its start the ledger keeps %v; want nothing", got)
+	}
+
+	// THE ASSIGNMENT REDELIVERED AFTER ITS START (#1201), as a message whose acknowledgement failed
+	// is: refused by the started row's tombstone, never kept again.
+	if err := st.small.handle(t.Context(), &Message{MessageID: 5, Statistics: &Statistics{TotalAssignedJobs: 2},
+		Assigned: []dispatch.Job{{JobID: "J-kept", RunID: 10}}}); err != nil {
+		t.Fatalf("handle the redelivered assignment: %v", err)
+	}
+
+	if got := st.keptJobs(t); len(got) != 0 {
+		t.Fatalf("a redelivery after its start left %v kept; want nothing", got)
+	}
+}
+
+// AN ASSIGNMENT REDELIVERED AFTER GITHUB CANCELLED IT IS NOT KEPT AGAIN (#1201): M1 assigned the job,
+// M2 cancelled it with no runner, and M1, its acknowledgement having failed, comes again. Kept again,
+// its row would never end, and being fresh it would buy out of turn. The tombstone refuses it,
+// whether the redelivery reaches the listener that ended the row or one started afresh on its ledger.
+func TestAnAssignmentRedeliveredAfterItsCancellationIsNotKeptAgain(t *testing.T) {
+	t.Parallel()
+
+	for _, fresh := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fresh listener %v", fresh), func(t *testing.T) {
+			t.Parallel()
+
+			st := stageKept(t, 4, false)
+
+			if err := st.small.handle(t.Context(), &Message{MessageID: 3, Statistics: &Statistics{TotalAssignedJobs: 2},
+				Completed: []dispatch.Job{{JobID: "J-kept", RunID: 10, Result: "canceled"}}}); err != nil {
+				t.Fatalf("handle the cancellation: %v", err)
+			}
+
+			if got := st.keptJobs(t); len(got) != 0 {
+				t.Fatalf("after its cancellation the ledger keeps %v; want nothing", got)
+			}
+
+			receiver := st.small
+			if fresh {
+				receiver = st.listener(keptSmall)
+			}
+
+			before := st.openLeases(t)
+
+			if err := receiver.handle(t.Context(), &Message{MessageID: 2, Statistics: &Statistics{TotalAssignedJobs: 2},
+				Assigned: []dispatch.Job{{JobID: "J-kept", RunID: 10}}}); err != nil {
+				t.Fatalf("handle the redelivered assignment: %v", err)
+			}
+
+			if got := st.keptJobs(t); len(got) != 0 {
+				t.Fatalf("a redelivery after its cancellation left %v kept; want nothing", got)
+			}
+
+			// AND IT BUYS NOTHING, though its two minutes would have passed.
+			st.clock.set(st.start.Add(2 * KeptAssignmentUrgency))
+
+			if err := receiver.reconcilePool(t.Context(), 2); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+
+			if open := st.openLeases(t); open != before {
+				t.Fatalf("the redelivered assignment bought out of turn: %d runners, want %d", open, before)
+			}
+		})
 	}
 }
 
