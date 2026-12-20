@@ -8,15 +8,15 @@ import (
 )
 
 // ledgerAt75 is a ledger migrated to 75 and no further, so the next open applies
-// migration 76 and every one after it. rewindNewest takes back the newest, 178 (which failed goldens owe their family's proof), and then 177 (a kept assignment's end), 176 (which stores a host listed what goldens hold), 175 (a home's guard and generation), 174 (a lease's launch), 173 (a browser deployment's idle stop), 172 (a golden's disk size), 171 (a reservation never held to its process forgotten), 170 (what is reserved for a workspace's checkout), 169 (the size a workspace's checkout is charged at), 168 (the trail of a home's removal), 167 (the access point a home's removal is bound to), and 166 through 76 are undone.
+// migration 76 and every one after it. rewindNewest takes back the newest, 179 (the scale set a lease's runner is registered to), and then 178 (which failed goldens owe their family's proof), 177 (a kept assignment's end), 176 (which stores a host listed what goldens hold), 175 (a home's guard and generation), 174 (a lease's launch), 173 (a browser deployment's idle stop), 172 (a golden's disk size), 171 (a reservation never held to its process forgotten), 170 (what is reserved for a workspace's checkout), 169 (the size a workspace's checkout is charged at), 168 (the trail of a home's removal), 167 (the access point a home's removal is bound to), and 166 through 76 are undone.
 //
 // IT REFUSES A NEWER BINARY, as rewindNewest does: a migration 151 would be the one
 // rewindNewest took back, and 150 would stay behind on a ledger this test still calls 75.
 func ledgerAt75(t *testing.T) string {
 	t.Helper()
 
-	if latest := LatestSchemaVersion(); latest != 178 {
-		t.Fatalf("this binary's newest migration is %d; ledgerAt75 undoes 178 through 76 and must be "+
+	if latest := LatestSchemaVersion(); latest != 179 {
+		t.Fatalf("this binary's newest migration is %d; ledgerAt75 undoes 179 through 76 and must be "+
 			"taught each migration after 75 before it can stand for a ledger at 75", latest)
 	}
 

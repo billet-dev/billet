@@ -761,11 +761,53 @@ func TestAMintForAReclaimedLaunchIsRefusedBeforeGitHub(t *testing.T) {
 	}
 
 	store.mu.Lock()
-	owner, set := store.leaseTargets["l1"], store.leaseSets["l1"]
+	owner := store.leaseTargets["l1"]
 	store.mu.Unlock()
 
-	if owner != "" || set != 0 {
-		t.Errorf("the reclaimed lease recorded owner %q and scale set %d", owner, set)
+	if owner != "" {
+		t.Errorf("the reclaimed lease recorded owner %q", owner)
+	}
+}
+
+// A MINT FOR A RECLAIMED LAUNCH IS REFUSED BY ITS SCALE SET'S FENCE where no owner is written:
+// a source that names no owner records none, so the set's write is the one ledger fence before
+// GitHub, and it writes nothing for a launch whose lease moved on (#1198).
+func TestAMintForAReclaimedLaunchIsFencedByItsScaleSetWithoutAnOwner(t *testing.T) {
+	t.Parallel()
+
+	store := &fakeStore{lease: &alloc.Lease{ID: "l1", Tier: "tier-a", Node: "n1", Epoch: 1, RequestID: 7}}
+	unnamed := &targetJIT{}
+
+	log := slog.New(slog.DiscardHandler)
+	p := nodeplane.New(log, deployment, time.Minute,
+		nodeplane.WithTierCatalog(twoTargetCatalogue()), nodeplane.WithCommandTimeout(time.Minute))
+
+	srv := httptest.NewServer(nodeplane.Handler(log, p, store, nil,
+		nodeplane.WithTargetJIT(map[string]nodeplane.JITSource{"default": unnamed})))
+	t.Cleanup(srv.Close)
+
+	c := dial(t, srv.URL)
+	queueLaunch(t, p, c, "tier-a")
+
+	store.mu.Lock()
+	store.lease.Epoch = 2
+	store.lease.Phase = alloc.PhaseQuarantine
+	store.mu.Unlock()
+
+	if _, err := c.JITConfig(t.Context(), 7, "billet-l1", "_work"); !errors.Is(err, alloc.ErrFenced) {
+		t.Fatalf("a mint for a launch whose lease was reclaimed: %v, want it fenced", err)
+	}
+
+	if minted, _, _ := unnamed.asked(); len(minted) != 0 {
+		t.Errorf("the source minted %v for a launch whose lease was reclaimed", minted)
+	}
+
+	store.mu.Lock()
+	_, recorded := store.leaseSets["l1"]
+	store.mu.Unlock()
+
+	if recorded {
+		t.Error("the reclaimed lease recorded a scale set")
 	}
 }
 
