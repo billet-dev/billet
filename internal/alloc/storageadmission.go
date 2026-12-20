@@ -806,6 +806,11 @@ func GoldenBuildCommand(g *workspace.Golden) string {
 			cmd += " --plain"
 		}
 
+		// A NAME CAN NAME ANOTHER REPOSITORY SINCE: the one it was built for is said by GitHub's id.
+		if g.RepositoryID > 0 {
+			cmd += fmt.Sprintf(" (for repository id %d, which that name must still name)", g.RepositoryID)
+		}
+
 		return cmd
 	default:
 		return ""
@@ -841,7 +846,8 @@ func refusedGoldensTx(ctx context.Context, q state.ReadOps) ([]RefusedGolden, er
 		}
 
 		if cmd := GoldenBuildCommand(&workspace.Golden{Kind: g.Kind, Scope: g.Scope, Image: g.Image,
-			VCPU: g.VCPU, Memory: g.Memory, Application: rows[i].Application}); cmd != "" {
+			VCPU: g.VCPU, Memory: g.Memory, Application: rows[i].Application,
+			RepositoryID: rows[i].RepositoryID}); cmd != "" {
 			g.Command = cmd + goldenBuildCommandCaveat
 		}
 		out = append(out, g)

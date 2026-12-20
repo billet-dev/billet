@@ -208,7 +208,25 @@ func TestAPlacedBuildRefusedBeforeItsLaunchOwesNothing(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	a, g, b, epoch := limitedBuildAt(t, alloc.StorageLimits{Deployment: int64(config.TiB)}, nodeapi.VersionGoldenRootHold)
+	a, first, _, epoch := limitedBuildAt(t, alloc.StorageLimits{Deployment: int64(config.TiB)},
+		nodeapi.VersionGoldenRootHold)
+
+	// A BUILD RESERVING 8 GIB: its image's disk read at 8 GiB, which the next build reserves.
+	if err := a.RecordGoldenDiskBytes(ctx, first.ID, 8<<30); err != nil {
+		t.Fatal(err)
+	}
+
+	g, b, err := a.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
+		Scope: "acme/app", RepositoryID: 7777, Image: netImage, VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
+	})
+	if err != nil || g.ReservedBytes != 8<<30 {
+		t.Fatalf("RequestGoldenBuild reserved %d (%v), want 8 GiB", g.ReservedBytes, err)
+	}
+
+	before, _, err := a.StorageTotals(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// A ROOT SIZE, as a runner golden's tier gives one.
 	g.RootDisk = 8 * config.GiB
@@ -218,8 +236,14 @@ func TestAPlacedBuildRefusedBeforeItsLaunchOwesNothing(t *testing.T) {
 		t.Fatalf("launchBuild: %v", err)
 	}
 
-	if got, err := a.Golden(ctx, g.ID); err != nil || got.State != workspace.GoldenFailed {
-		t.Fatalf("the golden is %s (%v), want failed", got.State, err)
+	if got, err := a.Golden(ctx, g.ID); err != nil || got.State != workspace.GoldenFailed ||
+		!strings.Contains(got.Detail, "it is built at a root of") {
+		t.Fatalf("the golden is %s with %q (%v), want failed for its root's wire", got.State, got.Detail, err)
+	}
+
+	if after, _, err := a.StorageTotals(ctx); err != nil || after != before-8<<30 {
+		t.Errorf("the storage limit sums %d after the failure (%v), want its 8 GiB reservation gone from %d", after,
+			err, before)
 	}
 
 	if builder, err := a.WorkspaceCompute(ctx, b.ID); err != nil || builder.Phase != workspace.PhaseRefused {

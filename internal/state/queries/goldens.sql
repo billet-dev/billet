@@ -322,7 +322,7 @@ UPDATE goldens SET state = 'failed', detail = @detail, refused_reason = @reason,
 -- same kind and shape, and the same repository by GitHub's id where it is one's, else the same scope, has
 -- followed, oldest first, at most max_rows: what billet check names, with the command
 -- that asks for each again.
-SELECT g.id, g.kind, g.scope, g.image, g.store_id, g.vcpu, g.memory, g.application, g.refused_reason,
+SELECT g.id, g.kind, g.scope, g.repository_id, g.image, g.store_id, g.vcpu, g.memory, g.application, g.refused_reason,
        g.refused_root_bytes, g.reserved_bytes, g.detail
   FROM goldens g
  WHERE g.state = 'failed' AND g.refused_reason <> ''
@@ -350,3 +350,8 @@ UPDATE goldens
        detail = CASE WHEN state = 'building' THEN @detail ELSE detail END,
        family_owed = 0
  WHERE id = @id AND state IN ('building', 'failed');
+
+-- name: ClearFailedFamilyOwed :execrows
+-- Failed golden id owes no proof its family is gone, its builder refused, proved to have started nothing
+-- (#516 stage 4c).
+UPDATE goldens SET family_owed = 0 WHERE id = @id AND state = 'failed';

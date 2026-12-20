@@ -1374,6 +1374,13 @@ func (p *Provider) start(
 	// configured since with another store keeps the jail rather than discard there. One that
 	// cannot be read refuses the launch: a clone it cannot name is one a teardown could not
 	// judge.
+	// A HELD BUILD ONLY ON A DISK THAT NAMES ITS STORE (#516 stage 4c): one that names none cannot be held to it.
+	if _, ok := disk.(RootStores); spec.RootHeld && !ok {
+		return nil, errors.Join(&provider.RootRefused{Reason: provider.RootStoreMismatch,
+			Detail: "this launch's root disk names no store, and the build was placed in " +
+				bounded(spec.ExpectedStore)}, p.unwindBeforeClone(ctx, j, res))
+	}
+
 	if stores, ok := disk.(RootStores); ok {
 		id, err := stores.RootStoreID(ctx)
 		if err == nil && id == "" {
@@ -1440,6 +1447,13 @@ func (p *Provider) start(
 		// the jail never names one place while the disk is in another.
 		first := res.RootStore
 		record := func(store string) error {
+			// A HELD BUILD'S CLONE NEVER MADE IN ANOTHER STORE (#516 stage 4c), refused before it is.
+			if spec.RootHeld && store != spec.ExpectedStore {
+				return &provider.RootRefused{Reason: provider.RootStoreMismatch,
+					Detail: fmt.Sprintf("its clone would be made in %s, and the build was placed in %s", bounded(store),
+						bounded(spec.ExpectedStore))}
+			}
+
 			was := res.RootStore
 			res.RootStore = store
 

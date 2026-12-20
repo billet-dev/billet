@@ -365,7 +365,8 @@ func TestARootRefusalIsRecordedOnlyFromItsBuildsProcess(t *testing.T) {
 	if err != nil || len(refused) != 1 || refused[0].ID != next.ID || refused[0].Needed != 12<<30 ||
 		!refused[0].Learned || refused[0].Reason != over ||
 		refused[0].Command != "billet workspaces goldens build --scope acme/test --image "+wsImage+
-			" --vcpu 2 --memory 4GiB --plain"+goldenBuildCommandCaveat ||
+			" --vcpu 2 --memory 4GiB --plain (for repository id 7777, which that name must still name)"+
+			goldenBuildCommandCaveat ||
 		!strings.Contains(refused[0].Command, "--package-managers") {
 		t.Fatalf("the goldens refused for their root are %+v (%v), want the latest, needing 12 GiB, with its "+
 			"command", refused, err)
@@ -631,5 +632,58 @@ func TestARootSizeKeepsWhoSaidItsLargest(t *testing.T) {
 
 	if bytes, when := recorded(); bytes != 16<<30 || when == first {
 		t.Errorf("after a larger size the record is %d at %s, want 16 GiB at its own time", bytes, when)
+	}
+}
+
+// A BUILD CANCELLED BEFORE ITS BUILDER IS REFUSED OWES NOTHING ONCE IT IS (#516 stage 4c), in either order its
+// end reaches the ledger: a placed builder stopped after its golden was cancelled, and a root refusal arriving
+// after the cancellation. Each builder proved it started nothing, so its reservation ends with it.
+func TestACancelledBuildsReservationEndsWithItsRefusedBuilder(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, epoch := newWorkspaceAllocator(t)
+
+	readDisk(t, a, publishedGolden(t, a, epoch))
+	listStore(t, a, listingHostAt(t, a, GoldenRootHoldWireVersion), nil, nil)
+	a.storage = StorageLimits{Deployment: int64(config.TiB)}
+
+	// STOPPED PLACED AFTER ITS CANCELLATION, as the reconcile pass stops what nothing waits for.
+	placed, placedBuilder, err := a.RequestGoldenBuild(ctx, reserveRequest())
+	if err != nil || placed.ReservedBytes != 8<<30 {
+		t.Fatalf("RequestGoldenBuild reserved %d (%v), want 8 GiB", placed.ReservedBytes, err)
+	}
+
+	if err := a.FailGolden(ctx, placed.ID, workspace.GoldenBuilding, "cancelled"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.MarkComputeRefused(ctx, placedBuilder.ID, placedBuilder.Epoch, "stopped", false); err != nil {
+		t.Fatalf("MarkComputeRefused: %v", err)
+	}
+
+	if charged, _ := goldenCharges(t, a); charged != 8<<30 {
+		t.Errorf("a cancelled build whose placed builder was stopped is charged %d all told, want nothing of it",
+			charged-8<<30)
+	}
+
+	// ITS ROOT REFUSED AFTER ITS CANCELLATION.
+	launched, builder, builderEpoch := launchedBuild(t, a, wsHolder)
+	if err := a.FailGolden(ctx, launched.ID, workspace.GoldenBuilding, "cancelled"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.RefuseGoldenBuildForRoot(ctx, builder, builderEpoch, "root_over_reservation",
+		RootRefusal{Generation: wsImage, Bytes: 12 << 30}, "test"); err != nil {
+		t.Fatalf("RefuseGoldenBuildForRoot: %v", err)
+	}
+
+	if got, err := a.Golden(ctx, launched.ID); err != nil || got.Detail != "cancelled" {
+		t.Fatalf("the cancelled golden says %q (%v), want its cancellation kept", got.Detail, err)
+	}
+
+	if charged, _ := goldenCharges(t, a); charged != 8<<30 {
+		t.Errorf("a cancelled build whose root was refused is charged %d all told, want nothing of it",
+			charged-8<<30)
 	}
 }

@@ -934,6 +934,7 @@ type WriteOps interface {
 	RecordGoldenRootSize(ctx context.Context, arg ledgerdb.RecordGoldenRootSizeParams) error
 	FailGoldenForRoot(ctx context.Context, arg ledgerdb.FailGoldenForRootParams) (int64, error)
 	FailPlacedGoldenBuild(ctx context.Context, arg ledgerdb.FailPlacedGoldenBuildParams) (int64, error)
+	ClearFailedFamilyOwed(ctx context.Context, id string) (int64, error)
 	RecheckWorkspaceReservation(ctx context.Context, arg ledgerdb.RecheckWorkspaceReservationParams) error
 	SetWorkspaceCheckoutBranch(ctx context.Context, arg ledgerdb.SetWorkspaceCheckoutBranchParams) (int64, error)
 	SetWorkspaceHomeUnsettled(ctx context.Context, arg ledgerdb.SetWorkspaceHomeUnsettledParams) (int64, error)

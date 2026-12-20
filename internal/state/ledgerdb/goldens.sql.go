@@ -10,6 +10,20 @@ import (
 	"database/sql"
 )
 
+const clearFailedFamilyOwed = `-- name: ClearFailedFamilyOwed :execrows
+UPDATE goldens SET family_owed = 0 WHERE id = $1 AND state = 'failed'
+`
+
+// Failed golden id owes no proof its family is gone, its builder refused, proved to have started nothing
+// (#516 stage 4c).
+func (q *Queries) ClearFailedFamilyOwed(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearFailedFamilyOwed, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const countGoldenHolders = `-- name: CountGoldenHolders :one
 SELECT CAST((SELECT COUNT(*) FROM workspace_computes c
               WHERE c.golden_id = $1 AND c.kind IN ('workspace', 'browser_session')
@@ -462,7 +476,7 @@ func (q *Queries) ListGoldensOfUnknownCharge(ctx context.Context, maxRows int64)
 }
 
 const listGoldensRefusedForRoot = `-- name: ListGoldensRefusedForRoot :many
-SELECT g.id, g.kind, g.scope, g.image, g.store_id, g.vcpu, g.memory, g.application, g.refused_reason,
+SELECT g.id, g.kind, g.scope, g.repository_id, g.image, g.store_id, g.vcpu, g.memory, g.application, g.refused_reason,
        g.refused_root_bytes, g.reserved_bytes, g.detail
   FROM goldens g
  WHERE g.state = 'failed' AND g.refused_reason <> ''
@@ -478,6 +492,7 @@ type ListGoldensRefusedForRootRow struct {
 	ID               string
 	Kind             string
 	Scope            string
+	RepositoryID     int64
 	Image            string
 	StoreID          string
 	Vcpu             int64
@@ -506,6 +521,7 @@ func (q *Queries) ListGoldensRefusedForRoot(ctx context.Context, maxRows int64) 
 			&i.ID,
 			&i.Kind,
 			&i.Scope,
+			&i.RepositoryID,
 			&i.Image,
 			&i.StoreID,
 			&i.Vcpu,
