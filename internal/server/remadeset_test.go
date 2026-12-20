@@ -157,3 +157,63 @@ func TestAListenerFollowsItsRemadeScaleSetAndForgetsTheOldOnesKeptAssignments(t 
 		t.Fatalf("the old set keeps %+v, %v; want its assignments forgotten", old, err)
 	}
 }
+
+// AND THROUGH A RECOVERY (#2377): a session that fails while the tier serves is reopened on the set made
+// again, and the listener follows it there, forgetting the old set's kept assignments. Not parallel:
+// fastSessionReopen sets the package's backoff.
+func TestAListenerFollowsItsRemadeScaleSetThroughARecovery(t *testing.T) {
+	fastSessionReopen(t)
+
+	db := openState(t)
+	tiers := []config.Tier{tierOf("linux", 2)}
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, tiers)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.KeepAssignments(t.Context(), alloc.KeptSet{Target: "acme", ScaleSetID: 101}, []alloc.KeptAssignment{
+		{JobID: "J-old", RunID: 1, RequestID: -1, ReceivedAt: time.Now()},
+	}); err != nil {
+		t.Fatalf("keep an assignment of the old set: %v", err)
+	}
+
+	var mu sync.Mutex
+
+	set := 101
+	failing := &fakeSession{onGet: func() (*Message, error) { return nil, errBrokerTimedOut }}
+	l := NewListener(a, "linux", failing, WithCompletionStore(db), WithGitHubTarget("acme"),
+		WithLogger(slog.New(slog.DiscardHandler)), WithScaleSetID(set),
+		WithScaleSetSource(func() int {
+			mu.Lock()
+			defer mu.Unlock()
+
+			return set
+		}),
+		WithSessionReopen(func(context.Context) (Session, error) {
+			mu.Lock()
+			set = 202
+			mu.Unlock()
+
+			return &fakeSession{longPoll: 10 * time.Millisecond}, nil
+		}))
+
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+
+	go func() { done <- l.Run(ctx) }()
+
+	t.Cleanup(func() {
+		stop()
+		<-done
+	})
+
+	within, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	waitUntil(within, t, "the old set's kept assignment to be forgotten after the recovery", func() bool {
+		old, err := a.KeptAssignments(t.Context(), alloc.KeptSet{Target: "acme", ScaleSetID: 101})
+
+		return err == nil && len(old) == 0
+	})
+}
