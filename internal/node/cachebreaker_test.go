@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1375,10 +1377,76 @@ func TestAConflictBesideATimeoutStillCounts(t *testing.T) {
 	service := guardedService(t, newHangingStore())
 	joined := errors.Join(storecontract.ErrConflict, fmt.Errorf("rbd: %w", context.DeadlineExceeded))
 	for i := range breakerFailures {
-		service.countedPublication(fmt.Sprintf("job-%d", i), "a cache publication", joined)
+		service.countedPublication(t.Context(), fmt.Sprintf("job-%d", i), "a cache publication", joined)
 	}
 	if !service.breaker.isOpen() {
 		t.Fatal("three publications that timed out left the breaker closed")
+	}
+}
+
+// A PUBLICATION THAT TIMED OUT ON THE STORE'S SOCKET COUNTS, AND ONE A LOCK REFUSED DOES NOT (#2342):
+// the poller's deadline matches no context error, and a lock's errno answers Timeout() too.
+func TestAPublicationTimedOutOnItsSocketCountsAndALockDoesNot(t *testing.T) {
+	t.Parallel()
+
+	locked := guardedService(t, newHangingStore())
+	for i := range breakerFailures {
+		locked.countedPublication(t.Context(), fmt.Sprintf("job-%d", i), "a cache publication",
+			&fs.PathError{Op: "flock", Path: "/x", Err: syscall.EWOULDBLOCK})
+	}
+
+	if locked.breaker.isOpen() {
+		t.Fatal("publications a lock refused opened the breaker")
+	}
+
+	timedOut := guardedService(t, newHangingStore())
+	for i := range breakerFailures {
+		timedOut.countedPublication(t.Context(), fmt.Sprintf("job-%d", i), "a cache publication",
+			&net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded})
+	}
+
+	if !timedOut.breaker.isOpen() {
+		t.Fatal("publications that timed out on the store's socket left the breaker closed")
+	}
+
+	// AND ONE THAT TIMED OUT AT ITS REQUEST'S OWN BOUND DOES NOT, though its context has not been
+	// told yet: a guest names its own deadline.
+	ownBound := guardedService(t, newHangingStore())
+	for i := range breakerFailures {
+		ownBound.countedPublication(deadlinePassedUntold{t.Context()}, fmt.Sprintf("job-%d", i),
+			"a cache publication", &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded})
+	}
+
+	if ownBound.breaker.isOpen() {
+		t.Fatal("publications that timed out at their requests' own bound opened the breaker")
+	}
+}
+
+// A QUESTION ITS REQUEST'S OWN BOUND ENDED COUNTS NOTHING AGAINST THE STORE, THOUGH ITS CONTEXT HAS NOT
+// BEEN TOLD YET (#2342): the failure at the bound is in hand before the context's timer says so.
+func TestAQuestionItsRequestsBoundEndedCountsNothingBeforeItsContextIsTold(t *testing.T) {
+	t.Parallel()
+
+	service := guardedService(t, newHangingStore())
+
+	for i := range breakerFailures {
+		session, _ := anActionsSession(t, service, fmt.Sprintf("billet-bound-%d", i))
+		err := service.asked(deadlinePassedUntold{t.Context()}, session, "a lookup", func(context.Context) error {
+			return &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+		})
+		if err == nil {
+			t.Fatal("the question's failure was lost")
+		}
+	}
+
+	service.breaker.mu.Lock()
+	failures := len(service.breaker.failures)
+	service.breaker.mu.Unlock()
+
+	// OPEN CLEARS THE FAILURES IT OPENED ON, so an empty list alone would also be a breaker opened.
+	if failures != 0 || service.breaker.isOpen() {
+		t.Fatalf("questions their requests' own bound ended counted %d failures against the store (open: %v)",
+			failures, service.breaker.isOpen())
 	}
 }
 
@@ -1518,8 +1586,10 @@ func TestARequestsOwnDeadlineDoesNotCountAgainstTheStore(t *testing.T) {
 		service.breaker.mu.Lock()
 		failures := len(service.breaker.failures)
 		service.breaker.mu.Unlock()
-		if failures != 0 {
-			t.Fatalf("requests' own deadlines counted %d failures against the store", failures)
+		// OPEN CLEARS THE FAILURES IT OPENED ON, so an empty list alone would also be a breaker opened.
+		if failures != 0 || service.breaker.isOpen() {
+			t.Fatalf("requests' own deadlines counted %d failures against the store (open: %v)", failures,
+				service.breaker.isOpen())
 		}
 	})
 }
