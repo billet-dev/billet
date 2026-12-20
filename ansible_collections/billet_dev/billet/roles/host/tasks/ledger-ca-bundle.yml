@@ -106,4 +106,6 @@
   delegate_to: localhost
   become: false
   check_mode: false
-  when: billet_state_ca_bundle_fetch_dir.path is defined
+  when:
+    - not billet_retirement_node_ordinary | bool
+    - billet_state_ca_bundle_fetch_dir.path is defined

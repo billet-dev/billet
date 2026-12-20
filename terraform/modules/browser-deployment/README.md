@@ -154,6 +154,8 @@ The DSN is never Terraform's, since a value Terraform writes is a password in it
 - `billet_state_ca_bundle_url`, RDS's bundle for the region.
 - `billet_postgresql_client_major`, the server's major: the role installs `postgresql-client-<major>` from the PostgreSQL project's repository, its signing key verified against the pinned fingerprint, and refuses a converge whose `pg_dump` is older than the server, since `billet local backup` copies the ledger with it ([Backups](#backups)).
 
+The host is its ledger's one controller (`server.controllers` absent), so the host role installs billet on it and moves its pin through the role's own transaction, as on SQLite ([#2366](https://github.com/billet-dev/billet/pull/2366)): the candidate probes the database through a handle that writes nothing and migrates when it claims, after the transaction commits. The role refuses that binary change unless `billet_server_environment` supplies `BILLET_STATE_DSN` with a value, which the inventory's lookup does.
+
 The DSN crosses the converge's transfer bucket. The SSM connection plugin carries each task's files and arguments through `converge-aws-ssm`'s bucket, so `server.env`'s rendering sits there for the length of its task: SSE-KMS at rest under the bucket's key, removed by the plugin at the task's end, and expired after `transfer_object_expiry_days` where a run was interrupted. Anyone who can read that bucket and decrypt with its key can read the DSN while it is there.
 
 ### Reaching the host to converge it

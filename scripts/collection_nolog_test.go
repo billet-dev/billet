@@ -109,12 +109,7 @@ func readsServerEnvironment(t *testing.T, task *yaml.Node, templates string) boo
 		if taskKeysNotLogged[key] {
 			continue
 		}
-		out, err := yaml.Marshal(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		text := serverEnvironmentCounted.ReplaceAllString(string(out), "")
-		if serverEnvironment.MatchString(text) {
+		if readsInExpressions(v, key == "that") {
 			return true
 		}
 		if key == "ansible.builtin.template" || key == "template" {
@@ -126,7 +121,47 @@ func readsServerEnvironment(t *testing.T, task *yaml.Node, templates string) boo
 			if err != nil {
 				t.Fatalf("template %s: %v", src, err)
 			}
-			if serverEnvironment.MatchString(serverEnvironmentCounted.ReplaceAllString(string(body), "")) {
+			if expressionsRead(string(body)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// jinja is a Jinja expression or statement in a string: what Ansible evaluates, as against
+// prose a message carries around it.
+var jinja = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}`)
+
+// expressionsRead says whether a string's Jinja reads the environment's values.
+func expressionsRead(text string) bool {
+	for _, expr := range jinja.FindAllString(text, -1) {
+		if serverEnvironment.MatchString(serverEnvironmentCounted.ReplaceAllString(expr, "")) {
+			return true
+		}
+	}
+	return false
+}
+
+// readsInExpressions walks a task argument's scalars: an assert's `that` items are bare
+// expressions, read whole; every other string is read only where it holds Jinja, so a
+// message naming the variable in prose reads nothing.
+func readsInExpressions(n *yaml.Node, bare bool) bool {
+	switch n.Kind {
+	case yaml.ScalarNode:
+		if bare {
+			return serverEnvironment.MatchString(serverEnvironmentCounted.ReplaceAllString(n.Value, ""))
+		}
+		return expressionsRead(n.Value)
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if readsInExpressions(n.Content[i+1], n.Content[i].Value == "that") {
+				return true
+			}
+		}
+	default:
+		for _, c := range n.Content {
+			if readsInExpressions(c, bare) {
 				return true
 			}
 		}
