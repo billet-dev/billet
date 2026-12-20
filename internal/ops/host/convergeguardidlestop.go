@@ -7,12 +7,11 @@ import (
 	"github.com/billet-dev/billet/internal/idlestopmark"
 )
 
-// The server's record of an idle stop, where and how the guard reads it, and this boot's id; a test
-// points each at its own.
+// The server's record of an idle stop, where and how the guard reads it; a test points each at its
+// own.
 var (
 	guardIdleStopDir  = idlestopmark.Dir
 	guardIdleStopRead = idlestopmark.Read
-	guardIdleStopBoot = idlestopmark.BootID
 )
 
 // reasonIdleStop is prepare's refusal of a guard while this host's browser deployment may be
@@ -20,19 +19,21 @@ var (
 const reasonIdleStop = "idle-stop"
 
 // errIdleStop is hold's refusal of the same.
-var errIdleStop = errors.New("this host's browser deployment may be stopping it (an idle stop is recorded on this boot)")
+var errIdleStop = errors.New("this host's browser deployment may be stopping it: the server records an idle stop")
 
-// idleStopRefusal is why a converge may not begin on this host now, "" when it may (#2329): the
-// server's record that an idle stop may be under way, written before its ledger records the stop
-// and removed only once it no longer does, on this boot, which is the one a stop EC2 was asked for
-// can land on. A record of another boot is the stop of a host that has since started again. One that
-// cannot be read, or a boot that cannot, is could-not-tell, and refuses.
+// idleStopRefusal is why a converge may not begin on this host now, "" when it may, and whether
+// that is could-not-tell (#2329): the server's record that an idle stop may be under way, written
+// before its ledger records the stop and removed only once the ledger records none. Any record
+// refuses, whatever boot it names: a reboot of the guest's own proves nothing of a stop EC2 was asked
+// for, and the server's first pass after a boot settles a stop by its ledger and removes the record,
+// as that pass does by the same rule. One that cannot be read refuses as could-not-tell. Nothing the
+// record holds is quoted.
 //
 // ASKED ONLY ONCE THE GUARD IS PUBLISHED: the stop writes its record and then reads the claim its
 // node reports, and the guard publishes its claim and then reads the record, so a converge and a
 // stop are ordered by one of them seeing the other. Asked before the publication, both could pass.
 func idleStopRefusal() (string, bool) {
-	mark, found, err := guardIdleStopRead(guardIdleStopDir)
+	_, found, err := guardIdleStopRead(guardIdleStopDir)
 
 	switch {
 	case err != nil:
@@ -42,19 +43,7 @@ func idleStopRefusal() (string, bool) {
 		return "", false
 	}
 
-	boot, err := guardIdleStopBoot()
-	if err != nil {
-		return fmt.Sprintf("an idle stop is recorded in %s, and this boot's id could not be read to tell whether "+
-			"it is this boot's (%v)", guardIdleStopDir, err), true
-	}
-
-	if mark.BootID != boot {
-		return "", false
-	}
-
-	return fmt.Sprintf("an idle stop of %s began at %s on this boot and may yet stop the host; it is settled by "+
-		"the server once the stop ends, or once it is up a few minutes after a stop that did not land",
-		mark.Instance, mark.BeganAt), false
+	return fmt.Sprintf("the server records an idle stop in %s, which may yet stop this host", guardIdleStopDir), false
 }
 
 // idleStopNext is what an operator does about an idle stop that keeps a converge out.
@@ -96,4 +85,21 @@ func refuseUnderIdleStop(root *txLock) error {
 	}
 
 	return fmt.Errorf("%w: %s; no guard is held. Next: %s", errIdleStop, why, idleStopNext)
+}
+
+// refuseKeptUnderIdleStop answers why a guard its holder already has may not be taken up again now,
+// nil when it may: an acquisition interrupted between its publication and its check leaves a guard
+// its holder's retry would otherwise take up unchecked. The guard is KEPT, since a stop that finds it
+// undoes itself, and it may be a converge's under way.
+func refuseKeptUnderIdleStop() error {
+	why, unknown := idleStopRefusal()
+
+	switch {
+	case why == "":
+		return nil
+	case unknown:
+		return fmt.Errorf("could not tell whether an idle stop may stop this host: %s; the guard is kept", why)
+	}
+
+	return fmt.Errorf("%w: %s; the guard is kept. Next: %s", errIdleStop, why, idleStopNext)
 }

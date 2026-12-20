@@ -14,7 +14,7 @@ func TestARecordIsWrittenReadAndRemoved(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	m := New("boot-1", "i-0123456789abcdef0", time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC))
+	m := New(testBoot, "i-0123456789abcdef0", time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC))
 
 	if err := Write(dir, m); err != nil {
 		t.Fatalf("Write: %v", err)
@@ -58,20 +58,43 @@ func TestOnlyWhatIsProvedAbsentIsNoRecord(t *testing.T) {
 	for name, stage := range map[string]func(t *testing.T, dir string){
 		"a member billet never writes": func(t *testing.T, dir string) {
 			t.Helper()
-			write(t, dir, `{"schema":1,"boot_id":"b","began_at":"2026-12-20T03:00:00Z","instance":"i","hush":1}`)
+			write(t, dir, strings.TrimSuffix(wholeRecord, "}")+`,"hush":1}`)
 		},
-		"no boot": func(t *testing.T, dir string) {
+		"a member named twice": func(t *testing.T, dir string) {
 			t.Helper()
-			write(t, dir, `{"schema":1,"boot_id":"","began_at":"2026-12-20T03:00:00Z","instance":"i"}`)
+			write(t, dir, strings.TrimSuffix(wholeRecord, "}")+`,"boot_id":"8b1e2c4a-3f5d-4e6b-9a7c-0d1e2f3a4b5d"}`)
+		},
+		"a member spelled in other case": func(t *testing.T, dir string) {
+			t.Helper()
+			write(t, dir, strings.Replace(wholeRecord, `"boot_id"`, `"Boot_ID"`, 1))
+		},
+		"a member missing": func(t *testing.T, dir string) {
+			t.Helper()
+			write(t, dir, `{"schema":1,"boot_id":"8b1e2c4a-3f5d-4e6b-9a7c-0d1e2f3a4b5c","began_at":"2026-12-20T03:00:00Z"}`)
+		},
+		"a closing delimiter after the record": func(t *testing.T, dir string) {
+			t.Helper()
+			write(t, dir, wholeRecord+"}")
+		},
+		"a boot of no kernel's shape": func(t *testing.T, dir string) {
+			t.Helper()
+			write(t, dir, strings.Replace(wholeRecord, "8b1e2c4a-3f5d-4e6b-9a7c-0d1e2f3a4b5c", "boot-1", 1))
+		},
+		"an instance of no EC2 shape": func(t *testing.T, dir string) {
+			t.Helper()
+			write(t, dir, strings.Replace(wholeRecord, "i-0123456789abcdef0", "hush", 1))
 		},
 		"another schema": func(t *testing.T, dir string) {
 			t.Helper()
-			write(t, dir, `{"schema":2,"boot_id":"b","began_at":"2026-12-20T03:00:00Z","instance":"i"}`)
+			write(t, dir, strings.Replace(wholeRecord, `"schema":1`, `"schema":2`, 1))
+		},
+		"a schema spelled as a fraction": func(t *testing.T, dir string) {
+			t.Helper()
+			write(t, dir, strings.Replace(wholeRecord, `"schema":1`, `"schema":1.0`, 1))
 		},
 		"two records": func(t *testing.T, dir string) {
 			t.Helper()
-			r := `{"schema":1,"boot_id":"b","began_at":"2026-12-20T03:00:00Z","instance":"i"}`
-			write(t, dir, r+r)
+			write(t, dir, wholeRecord+wholeRecord)
 		},
 		"not JSON": func(t *testing.T, dir string) {
 			t.Helper()
@@ -85,7 +108,7 @@ func TestOnlyWhatIsProvedAbsentIsNoRecord(t *testing.T) {
 			t.Helper()
 			// A RECORD WHOLE AT ITS END, so only refusing the link refuses it.
 			elsewhere := t.TempDir()
-			if err := Write(elsewhere, New("b", "i", time.Now())); err != nil {
+			if err := Write(elsewhere, New(testBoot, testInstance, time.Now())); err != nil {
 				t.Fatal(err)
 			}
 			target := filepath.Join(elsewhere, FileName)
@@ -113,9 +136,17 @@ func TestOnlyWhatIsProvedAbsentIsNoRecord(t *testing.T) {
 		}
 	}
 
+	// A DIRECTORY THAT IS A LINK, to one holding a whole record: only refusing the link refuses it.
+	behind := t.TempDir()
+	write(t, behind, wholeRecord)
+
 	link := filepath.Join(t.TempDir(), "server")
-	if err := os.Symlink(t.TempDir(), link); err != nil {
+	if err := os.Symlink(behind, link); err != nil {
 		t.Fatal(err)
+	}
+
+	if _, found, err := Read(behind); err != nil || !found {
+		t.Fatalf("the record behind the link does not read whole (%v, %v), so the link's case proves nothing", found, err)
 	}
 
 	if _, found, err := Read(link); !errors.Is(err, ErrUnreadable) || found {
@@ -127,7 +158,8 @@ func TestOnlyWhatIsProvedAbsentIsNoRecord(t *testing.T) {
 func TestARecordThatNamesNothingIsNotWritten(t *testing.T) {
 	t.Parallel()
 
-	for _, m := range []Mark{New("", "i", time.Now()), New("b", "", time.Now()), New("b c", "i", time.Now())} {
+	for _, m := range []Mark{New("", testInstance, time.Now()), New(testBoot, "", time.Now()),
+		New("boot-1", testInstance, time.Now()), New(testBoot, "i-hush", time.Now())} {
 		if err := Write(t.TempDir(), m); err == nil {
 			t.Errorf("Write(%+v) wrote a record naming nothing", m)
 		}
@@ -141,3 +173,10 @@ func write(t *testing.T, dir, body string) {
 		t.Fatal(err)
 	}
 }
+
+// A boot and an instance as the kernel and EC2 spell them, and a whole record of them.
+const (
+	testBoot     = "8b1e2c4a-3f5d-4e6b-9a7c-0d1e2f3a4b5c"
+	testInstance = "i-0123456789abcdef0"
+	wholeRecord  = `{"schema":1,"boot_id":"8b1e2c4a-3f5d-4e6b-9a7c-0d1e2f3a4b5c","began_at":"2026-12-20T03:00:00Z","instance":"i-0123456789abcdef0"}`
+)

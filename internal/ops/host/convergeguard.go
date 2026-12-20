@@ -426,6 +426,12 @@ func holdGuard(root *txLock, holder, candidate, note string) error {
 			return refuseHeld(shape)
 		}
 
+		// THE HOLDER'S RETRY IS ASKED TOO (#2329): an acquisition interrupted after its publication
+		// left this guard unchecked.
+		if err := refuseKeptUnderIdleStop(); err != nil {
+			return err
+		}
+
 		return validateSameHolder(root, dir, shape, candidate)
 	default:
 		return refuseShape(shape)

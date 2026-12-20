@@ -66,9 +66,12 @@ type stopRig struct {
 	backupBound time.Duration
 	// endErr fails the ledger's end of a stop.
 	endErr error
-	// marked is whether the host's record of a stop is there; markErr fails its write.
-	marked  bool
-	markErr error
+	// marked is whether the host's record of a stop is there, and mark what it says; markErr fails
+	// its write and removeErr its removal.
+	marked    bool
+	mark      idlestopmark.Mark
+	markErr   error
+	removeErr error
 	// backupOutlives is a backup that answers success only once its bound has passed.
 	backupOutlives bool
 	// backupDropsWake is a wake deleted by someone else while the backup ran, and
@@ -776,9 +779,10 @@ func TestAStopRefusedBeforeItsRecordDoesNothing(t *testing.T) {
 			t.Errorf("a stop with %s did %s", name, r.said())
 		}
 
-		// NO HOST RECORD LEFT OF A STOP THE LEDGER NEVER BEGAN.
-		if r.marked {
-			t.Errorf("a stop with %s left the host's record of it: %s", name, r.said())
+		// NO HOST RECORD LEFT OF A STOP THE LEDGER NEVER BEGAN, while one another stop holds is the
+		// ledger's and stays.
+		if want := name == "another stop recorded"; r.marked != want {
+			t.Errorf("a stop with %s left the host's record %t, want %t: %s", name, r.marked, want, r.said())
 		}
 	}
 }
@@ -804,16 +808,35 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 		}
 	})
 
-	t.Run("a begin refused removes its record", func(t *testing.T) {
+	t.Run("a begin refused removes its record, and only that", func(t *testing.T) {
+		t.Parallel()
+
+		for err, removed := range map[error]bool{
+			alloc.ErrIdleStopRefused:                       true,
+			alloc.ErrIdleStopUnderWay:                      false,
+			errors.New("database disk image is malformed"): false,
+		} {
+			r := newStopRig(t)
+			r.verdict()
+			r.beginErr = err
+			r.s.once(t.Context())
+
+			if r.marked == removed {
+				t.Errorf("a begin answered %v did %q, its record removed %t; want removed %t", err, r.said(), !r.marked,
+					removed)
+			}
+		}
+	})
+
+	t.Run("the record names the stop", func(t *testing.T) {
 		t.Parallel()
 
 		r := newStopRig(t)
 		r.verdict()
-		r.beginErr = alloc.ErrIdleStopRefused
 		r.s.once(t.Context())
 
-		if got := r.said(); got != "exclusion, mark, unmark, release" || r.marked {
-			t.Errorf("a refused begin did %q, its record still there %t", got, r.marked)
+		if !r.mark.Names("boot-1", "i-0123456789abcdef0") {
+			t.Errorf("the stop's record names %+v, want this boot's stop of this instance", r.mark)
 		}
 	})
 
@@ -852,8 +875,36 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 		missing.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
 		missing.s.once(t.Context())
 
-		if got := missing.said(); got != "mark" || !missing.marked {
-			t.Errorf("a stop the ledger records with no host record: %q, written %t", got, missing.marked)
+		if got := missing.said(); got != "mark" || !missing.marked || !missing.mark.Names("boot-1", "i-0123456789abcdef0") {
+			t.Errorf("a stop the ledger records with no host record: %q, written %t naming %+v", got, missing.marked,
+				missing.mark)
+		}
+
+		// A RECORD OF ANOTHER STOP beside the ledger's is written over by the ledger's.
+		other := newStopRig(t)
+		other.boot = "boot-1"
+		other.s.started = other.now
+		other.record = &alloc.IdleStop{Phase: alloc.IdleStopStopAsked, Node: "host", CordonedAt: "c", BeganAt: "c",
+			BootID: "boot-1", Instance: "i-0123456789abcdef0", Schedule: "dev-wake-1"}
+		other.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
+		other.marked, other.mark = true, idlestopmark.New("boot-0", "i-0123456789abcdef0", other.now)
+		other.s.once(t.Context())
+
+		if !other.mark.Names("boot-1", "i-0123456789abcdef0") {
+			t.Errorf("a record of another stop was left beside the ledger's: %+v", other.mark)
+		}
+
+		// A REMOVAL THAT FAILS keeps a controller with nothing to judge settling until it succeeds.
+		stuck := newStopRig(t)
+		stuck.s.judge, stuck.s.mayStop = nil, false
+		stuck.marked, stuck.removeErr = true, errors.New("device busy")
+
+		if done := stuck.s.once(t.Context()); done || !stuck.marked {
+			t.Fatalf("a removal that failed ended the settling (%t) or the record (%t)", done, !stuck.marked)
+		}
+
+		if done := stuck.s.once(t.Context()); !done || stuck.marked {
+			t.Errorf("the next pass did not remove the record (%t) or end the settling (%t)", stuck.marked, done)
 		}
 	})
 }
@@ -907,7 +958,7 @@ func TestAnEarlierStopIsSettledByWhatItDid(t *testing.T) {
 			wake := r.s.wakeOf(*r.record)
 			r.schedule = &wake
 			r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "cordon", Actor: alloc.IdleStopActor}}
-			r.marked = true
+			r.markOf(*r.record)
 
 			r.s.once(t.Context())
 
@@ -940,7 +991,7 @@ func TestAnEarlierStopIsSettledByWhatItDid(t *testing.T) {
 		r := newStopRig(t)
 		r.record = &alloc.IdleStop{Phase: alloc.IdleStopCordoned, Node: "host", CordonedAt: "c", BeganAt: "c",
 			BootID: "boot-0", Schedule: "dev-wake-1"}
-		r.marked = true
+		r.markOf(*r.record)
 		change(r)
 		r.s.once(t.Context())
 
@@ -971,7 +1022,7 @@ func TestAControllerThatNoLongerStopsStillSettles(t *testing.T) {
 		BootID: "boot-1", Schedule: "dev-wake-1", Group: "old-group"}
 	r.schedule = &awsscheduler.Wake{Name: "dev-wake-1", Group: "old-group"}
 	r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
-	r.marked = true
+	r.markOf(*r.record)
 
 	if done := r.s.once(t.Context()); done {
 		t.Fatal("a stopper was done on the pass that settled a stop")
@@ -1261,7 +1312,7 @@ func TestTheClaimsMarginCountsFromTheCommit(t *testing.T) {
 // write "mark", a removal of one there "unmark", a removal of none nothing.
 type rigMarks stopRig
 
-func (m *rigMarks) Write(idlestopmark.Mark) error {
+func (m *rigMarks) Write(mark idlestopmark.Mark) error {
 	r := (*stopRig)(m)
 	r.events = append(r.events, "mark")
 
@@ -1269,19 +1320,33 @@ func (m *rigMarks) Write(idlestopmark.Mark) error {
 		return r.markErr
 	}
 
-	r.marked = true
+	r.marked, r.mark = true, mark
 
 	return nil
 }
 
 func (m *rigMarks) Remove() error {
 	r := (*stopRig)(m)
-	if r.marked {
-		r.events = append(r.events, "unmark")
-		r.marked = false
+	if !r.marked {
+		return nil
 	}
+
+	if r.removeErr != nil {
+		err := r.removeErr
+		r.removeErr = nil
+
+		return err
+	}
+
+	r.events = append(r.events, "unmark")
+	r.marked = false
 
 	return nil
 }
 
-func (m *rigMarks) Read() (idlestopmark.Mark, bool, error) { return idlestopmark.Mark{}, m.marked, nil }
+func (m *rigMarks) Read() (idlestopmark.Mark, bool, error) { return m.mark, m.marked, nil }
+
+// markOf is the rig's record of the stop st, as a controller that wrote it would have.
+func (r *stopRig) markOf(st alloc.IdleStop) {
+	r.marked, r.mark = true, idlestopmark.New(st.BootID, st.Instance, r.now)
+}

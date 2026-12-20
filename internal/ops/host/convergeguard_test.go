@@ -61,10 +61,9 @@ func newGuardFixture(t *testing.T) *guardFixture {
 		t.Fatal(err)
 	}
 
-	savedDir, savedRead, savedBoot := guardIdleStopDir, guardIdleStopRead, guardIdleStopBoot
+	savedDir, savedRead := guardIdleStopDir, guardIdleStopRead
 	guardIdleStopDir, guardIdleStopRead = f.server, idlestopmark.Read
-	guardIdleStopBoot = func() (string, error) { return "boot-1", nil }
-	t.Cleanup(func() { guardIdleStopDir, guardIdleStopRead, guardIdleStopBoot = savedDir, savedRead, savedBoot })
+	t.Cleanup(func() { guardIdleStopDir, guardIdleStopRead = savedDir, savedRead })
 
 	savedRoot, savedBinary, savedNow, savedHost := upgradeRoot, installedBinary, guardNow, guardHostname
 	upgradeRoot, installedBinary = f.root, f.binary
@@ -452,6 +451,9 @@ func TestGuardHelperProcess(t *testing.T) {
 
 	upgradeRoot = root
 	installedBinary = os.Getenv(guardHelperBinEnv)
+
+	// THE FIXTURE'S SERVER DIRECTORY, beside its upgrade root, never the host's.
+	guardIdleStopDir = filepath.Join(filepath.Dir(root), "server")
 	guardHostname = func() (string, error) { return "control-01", nil }
 
 	announce := func(line string) {

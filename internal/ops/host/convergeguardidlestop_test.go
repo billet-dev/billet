@@ -12,12 +12,19 @@ import (
 	"github.com/billet-dev/billet/internal/idlestopmark"
 )
 
+// The boots and the instance a record names, as the kernel and EC2 spell them.
+const (
+	thisBoot     = "8b1e2c4a-3f5d-4e6b-9a7c-0d1e2f3a4b5c"
+	earlierBoot  = "8b1e2c4a-3f5d-4e6b-9a7c-0d1e2f3a4b5d"
+	idleInstance = "i-0123456789abcdef0"
+)
+
 // recordIdleStop writes the server's record of an idle stop begun on boot into f's server
 // directory, as the controller writes it.
 func recordIdleStop(t *testing.T, f *guardFixture, boot string) {
 	t.Helper()
 
-	mustOK(t, idlestopmark.Write(f.server, idlestopmark.New(boot, "i-0123456789abcdef0",
+	mustOK(t, idlestopmark.Write(f.server, idlestopmark.New(boot, idleInstance,
 		time.Date(2026, 9, 9, 11, 59, 0, 0, time.UTC))))
 }
 
@@ -30,49 +37,45 @@ func noGuard(t *testing.T, f *guardFixture, what string) {
 	}
 }
 
-// NO CONVERGE BEGINS UNDER AN IDLE STOP (#2329): with the server's record of a stop on this boot,
-// a hold and a prepare each publish their claim, read the record, withdraw the claim and refuse,
-// saying what to do; a record of another boot is a host since started again, and the guard is
-// taken; one that cannot be read refuses as could-not-tell, the claim withdrawn too.
+// NO CONVERGE BEGINS UNDER AN IDLE STOP (#2329): with the server's record of a stop, of this boot or
+// an earlier one, a hold and a prepare each publish their claim, read the record, withdraw the claim
+// and refuse, saying what to do and quoting nothing the record holds; one that cannot be read
+// refuses as could-not-tell, the claim withdrawn too; no server directory is no stop.
 func TestNoConvergeBeginsUnderAnIdleStop(t *testing.T) {
-	t.Run("a hold, this boot's stop", func(t *testing.T) {
-		f := newGuardFixture(t)
-		recordIdleStop(t, f, "boot-1")
+	for _, boot := range []string{thisBoot, earlierBoot} {
+		t.Run("a hold, a stop of boot "+boot[len(boot)-1:], func(t *testing.T) {
+			f := newGuardFixture(t)
+			recordIdleStop(t, f, boot)
 
-		err := guardRun(t, "hold", "--holder", "ci-1")
-		if !errors.Is(err, errIdleStop) || !strings.Contains(err.Error(), "began at 2026-09-09T11:59:00Z") ||
-			!strings.Contains(err.Error(), idlestopmark.FileName) {
-			t.Fatalf("a hold under this boot's idle stop: %v, want refused naming the stop and what to do", err)
-		}
+			err := guardRun(t, "hold", "--holder", "ci-1")
+			if !errors.Is(err, errIdleStop) || !strings.Contains(err.Error(), idlestopmark.FileName) ||
+				!strings.Contains(err.Error(), "no guard is held") {
+				t.Fatalf("a hold under an idle stop: %v, want refused naming what to do", err)
+			}
 
-		noGuard(t, f, "a hold refused under an idle stop")
-	})
+			if strings.Contains(err.Error(), idleInstance) || strings.Contains(err.Error(), "11:59") {
+				t.Errorf("the refusal quotes the record: %v", err)
+			}
 
-	t.Run("a prepare, this boot's stop", func(t *testing.T) {
-		f := newGuardFixture(t)
-		managedScript(t, f, "v0.10.0")
-		recordIdleStop(t, f, "boot-1")
+			noGuard(t, f, "a hold refused under an idle stop")
+		})
 
-		o := runPrepare(t, "--holder", "ci-1", "--validate")
-		mustOutcome(t, o, prepareRefused)
+		t.Run("a prepare, a stop of boot "+boot[len(boot)-1:], func(t *testing.T) {
+			f := newGuardFixture(t)
+			managedScript(t, f, "v0.10.0")
+			recordIdleStop(t, f, boot)
 
-		if o.str("reason") != reasonIdleStop || o.code != 2 || !strings.Contains(o.str("next"), idlestopmark.FileName) {
-			t.Errorf("a prepare under this boot's idle stop answered reason %q, exit %d, next %q", o.str("reason"),
-				o.code, o.str("next"))
-		}
+			o := runPrepare(t, "--holder", "ci-1", "--validate")
+			mustOutcome(t, o, prepareRefused)
 
-		noGuard(t, f, "a prepare refused under an idle stop")
-	})
+			if o.str("reason") != reasonIdleStop || o.code != 2 || !strings.Contains(o.str("next"), idlestopmark.FileName) {
+				t.Errorf("a prepare under an idle stop answered reason %q, exit %d, next %q", o.str("reason"), o.code,
+					o.str("next"))
+			}
 
-	t.Run("another boot's stop", func(t *testing.T) {
-		f := newGuardFixture(t)
-		managedScript(t, f, "v0.10.0")
-		recordIdleStop(t, f, "boot-0")
-
-		mustOutcome(t, runPrepare(t, "--holder", "ci-1", "--validate"), prepareAcquired)
-		mustOK(t, guardRun(t, "release", "--holder", "ci-1"))
-		mustHold(t, "ci-2")
-	})
+			noGuard(t, f, "a prepare refused under an idle stop")
+		})
+	}
 
 	t.Run("a record that cannot be read", func(t *testing.T) {
 		f := newGuardFixture(t)
@@ -95,29 +98,26 @@ func TestNoConvergeBeginsUnderAnIdleStop(t *testing.T) {
 		noGuard(t, f, "a hold beside an unreadable record")
 	})
 
-	t.Run("a boot that cannot be read", func(t *testing.T) {
-		f := newGuardFixture(t)
-		recordIdleStop(t, f, "boot-1")
-		guardIdleStopBoot = func() (string, error) { return "", errors.New("no /proc") }
-
-		if err := guardRun(t, "hold", "--holder", "ci-1"); err == nil || !strings.Contains(err.Error(), "could not tell") {
-			t.Errorf("a hold whose boot cannot be read: %v, want could-not-tell", err)
-		}
-
-		noGuard(t, f, "a hold whose boot cannot be read")
-	})
-
 	t.Run("no server directory", func(t *testing.T) {
 		f := newGuardFixture(t)
 		guardIdleStopDir = filepath.Join(f.parent, "no-server")
 
 		mustHold(t, "ci-1")
 	})
+
+	t.Run("a record removed", func(t *testing.T) {
+		f := newGuardFixture(t)
+		recordIdleStop(t, f, thisBoot)
+		mustOK(t, idlestopmark.Remove(f.server))
+
+		mustHold(t, "ci-1")
+	})
 }
 
-// THE RECORD IS READ ONCE THE CLAIM IS PUBLISHED (#2329): the stop writes its record and then reads
-// the claim, so the guard must publish its claim and then read the record, or both could pass.
-func TestTheGuardReadsTheIdleStopOnceItsClaimIsPublished(t *testing.T) {
+// THE RECORD IS READ ONCE THE CLAIM IS DURABLE (#2329): the stop writes its record and then reads
+// the claim, so the guard must publish its claim, the root flushed last, and only then read the
+// record, or both could pass.
+func TestTheGuardReadsTheIdleStopOnceItsClaimIsDurable(t *testing.T) {
 	for name, begin := range map[string]func(t *testing.T, f *guardFixture){
 		"hold": func(t *testing.T, _ *guardFixture) {
 			t.Helper()
@@ -131,10 +131,25 @@ func TestTheGuardReadsTheIdleStopOnceItsClaimIsPublished(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newGuardFixture(t)
+
+			var ops []guardOp
+
+			guardHook = func(op guardOp) error {
+				ops = append(ops, op)
+
+				return nil
+			}
+
 			reads := 0
 
 			guardIdleStopRead = func(dir string) (idlestopmark.Mark, bool, error) {
 				reads++
+
+				if len(ops) == 0 || ops[len(ops)-1].Kind != "fsync" ||
+					filepath.Clean(ops[len(ops)-1].Path) != filepath.Clean(f.root) {
+					t.Errorf("the idle stop's record was read before the root was flushed over the guard; last "+
+						"operation %v", ops[max(0, len(ops)-1):])
+				}
 
 				if _, err := os.Stat(filepath.Join(f.active(), guardRecordName)); err != nil {
 					t.Errorf("the idle stop's record was read before the guard was published: %v", err)
@@ -152,17 +167,60 @@ func TestTheGuardReadsTheIdleStopOnceItsClaimIsPublished(t *testing.T) {
 	}
 }
 
-// WHAT IS UNDER WAY GOES ON UNDER AN IDLE STOP: a guard taken before the stop is released, and
-// validated again by its holder, since refusing either would strand it.
-func TestAGuardTakenBeforeAnIdleStopIsStillItsHolders(t *testing.T) {
+// AN ACQUISITION INTERRUPTED BETWEEN ITS PUBLICATION AND ITS CHECK leaves a guard its holder's retry
+// takes up: the retry asks too, and refuses, keeping the guard, which a stop that finds it undoes
+// itself for.
+func TestAHoldersRetryIsAskedUnderAnIdleStop(t *testing.T) {
+	for name, retry := range map[string]func(t *testing.T) error{
+		"hold": func(t *testing.T) error {
+			t.Helper()
+
+			return guardRun(t, "hold", "--holder", "ci-1")
+		},
+		"prepare": func(t *testing.T) error {
+			t.Helper()
+
+			o := runPrepare(t, "--holder", "ci-1", "--validate")
+			if o.str("outcome") != prepareRefused || o.str("reason") != reasonIdleStop ||
+				!strings.Contains(o.str("why"), "the guard is kept") {
+				t.Errorf("a prepare taking up a guard under an idle stop answered %q, %q: %s", o.str("outcome"),
+					o.str("reason"), o.str("why"))
+			}
+
+			return o.err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newGuardFixture(t)
+			managedScript(t, f, "v0.10.0")
+
+			// THE INTERRUPTED ACQUISITION: a guard published before the stop's record was written.
+			mustOutcome(t, runPrepare(t, "--holder", "ci-1", "--validate"), prepareAcquired)
+			recordIdleStop(t, f, thisBoot)
+
+			if err := retry(t); err == nil {
+				t.Fatal("the holder's retry under an idle stop took the guard up")
+			}
+
+			if _, err := os.Stat(filepath.Join(f.active(), guardRecordName)); err != nil {
+				t.Errorf("the refused retry withdrew the guard: %v", err)
+			}
+		})
+	}
+}
+
+// WHAT IS UNDER WAY GOES ON UNDER AN IDLE STOP: a run naming the guard it took (--expect-id) is
+// validated again, and the guard is released, since refusing either would strand it.
+func TestAGuardTakenBeforeAnIdleStopIsStillItsRunsToRelease(t *testing.T) {
 	f := newGuardFixture(t)
 	managedScript(t, f, "v0.10.0")
-	mustOutcome(t, runPrepare(t, "--holder", "ci-1", "--validate"), prepareAcquired)
 
-	recordIdleStop(t, f, "boot-1")
+	first := runPrepare(t, "--holder", "ci-1", "--validate")
+	mustOutcome(t, first, prepareAcquired)
 
-	mustOutcome(t, runPrepare(t, "--holder", "ci-1", "--validate"), prepareValidated)
-	mustOK(t, guardRun(t, "hold", "--holder", "ci-1"))
+	recordIdleStop(t, f, thisBoot)
+
+	mustOutcome(t, runPrepare(t, "--holder", "ci-1", "--validate", "--expect-id", first.str("id")), prepareValidated)
 	mustOK(t, guardRun(t, "release", "--holder", "ci-1"))
 	noGuard(t, f, "a release under an idle stop")
 }

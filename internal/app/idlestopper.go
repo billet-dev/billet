@@ -188,17 +188,25 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 
 	if !found {
 		// A RECORD THE LEDGER DOES NOT BACK goes: a stop that never began, or one ended between the
-		// ledger's word and the record's removal.
+		// ledger's word and the record's removal. One that could not be removed keeps this loop
+		// settling, since a record left keeps every converge out.
 		if _, marked, err := s.marks.Read(); err != nil || marked {
-			s.unmark(ctx)
+			if !s.unmark(ctx) {
+				return false, true
+			}
 		}
 
 		return true, false
 	}
 
-	// AND ONE IT DOES IS THERE, written again where a stop recorded before its record was (an
-	// earlier release) or one removed by hand is still the ledger's.
-	if _, marked, err := s.marks.Read(); err == nil && !marked {
+	// AND ONE IT DOES IS THERE, AND IS ITS OWN: written again where a stop recorded before its record
+	// was (an earlier release), where one was removed by hand, or where the record names another stop.
+	switch mark, marked, err := s.marks.Read(); {
+	case err != nil:
+		s.log.Warn("the host's record of a recorded idle stop could not be read; it is written again", "error", err)
+
+		fallthrough
+	case !marked || !mark.Names(st.BootID, st.Instance):
 		if err := s.marks.Write(idlestopmark.New(st.BootID, st.Instance, s.now())); err != nil {
 			s.log.Warn("the host's record of a recorded idle stop could not be written", "error", err)
 		}
@@ -303,7 +311,13 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	})
 	if err != nil {
 		s.log.Info("the idle stop could not begin; the host stays up", "error", err)
-		s.unmark(ctx)
+
+		// REMOVED ONLY WHERE THE LEDGER PROVED IT RECORDS NO STOP: a refusal. One already under way
+		// is the ledger's, and an error that could not tell may have committed; a settling pass
+		// removes the record once the ledger is read to record none.
+		if errors.Is(err, alloc.ErrIdleStopRefused) {
+			s.unmark(ctx)
+		}
 
 		return
 	}
@@ -642,13 +656,17 @@ func (s *idleStopper) undo(ctx context.Context, st alloc.IdleStop, deleteWake bo
 	s.unmark(ectx)
 }
 
-// unmark removes the host's record of a stop the ledger no longer records; one it could not remove
-// keeps the converge guard waiting, and the next pass removes it.
-func (s *idleStopper) unmark(context.Context) {
+// unmark removes the host's record of a stop the ledger no longer records, reporting whether it is
+// gone; one it could not remove keeps the converge guard waiting, and the next pass removes it.
+func (s *idleStopper) unmark(context.Context) bool {
 	if err := s.marks.Remove(); err != nil {
 		s.log.Warn("the host's record of an idle stop could not be removed; a converge waits until the next "+
 			"pass removes it", "error", err)
+
+		return false
 	}
+
+	return true
 }
 
 // idleMarks is where the host's record of an idle stop is kept.

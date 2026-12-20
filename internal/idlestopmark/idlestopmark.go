@@ -1,9 +1,8 @@
 // Package idlestopmark is the host's own record that a browser deployment's idle stop may be
 // under way (#2329): the controller writes it in its state directory before it records the stop in
-// its ledger and removes it once the stop is ended there, and the converge guard, which runs as
-// root and reads no ledger, refuses to begin while it says so. The record outlives the controller's
-// restart, as the stop does, and names the boot it was written on, since a stop EC2 was asked for
-// can land only on that boot.
+// its ledger and removes it once the ledger no longer records one, and the converge guard, which
+// runs as root and reads no ledger, refuses to begin while it is there. The record outlives the
+// controller's restart, as the stop does.
 //
 // A leaf: the standard library, durablefile and regularfile.
 package idlestopmark
@@ -17,7 +16,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/billet-dev/billet/internal/durablefile"
@@ -38,6 +39,13 @@ const schema = 1
 // limit bounds what is read: a record is a few hundred bytes.
 const limit = 4 << 10
 
+var (
+	// bootShape is the kernel's boot id, as /proc spells it.
+	bootShape = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	// instanceShape is an EC2 instance's id.
+	instanceShape = regexp.MustCompile(`^i-([0-9a-f]{8}|[0-9a-f]{17})$`)
+)
+
 // Mark says an idle stop may be under way on this host, begun at BeganAt on the boot BootID, of
 // the instance Instance.
 type Mark struct {
@@ -52,13 +60,16 @@ func New(boot, instance string, began time.Time) Mark {
 	return Mark{Schema: schema, BootID: boot, BeganAt: began.UTC().Format(time.RFC3339Nano), Instance: instance}
 }
 
+// Names reports whether m is the record of a stop begun on boot, of instance.
+func (m Mark) Names(boot, instance string) bool { return m.BootID == boot && m.Instance == instance }
+
 func (m Mark) check() error {
 	switch {
 	case m.Schema != schema:
-		return fmt.Errorf("idlestopmark: schema %d, want %d", m.Schema, schema)
-	case !printable(m.BootID) || m.BootID == "":
+		return errors.New("idlestopmark: the record is of another schema")
+	case !bootShape.MatchString(m.BootID):
 		return errors.New("idlestopmark: the record names no boot")
-	case !printable(m.Instance) || m.Instance == "":
+	case !instanceShape.MatchString(m.Instance):
 		return errors.New("idlestopmark: the record names no instance")
 	}
 
@@ -67,21 +78,6 @@ func (m Mark) check() error {
 	}
 
 	return nil
-}
-
-// printable is a short line of printable ASCII, which a boot id and an instance id are.
-func printable(s string) bool {
-	if len(s) > 128 {
-		return false
-	}
-
-	for _, r := range s {
-		if r < 0x21 || r > 0x7e {
-			return false
-		}
-	}
-
-	return true
 }
 
 // Write installs m in dir durably, readable by its owner and root alone: the stop records it
@@ -135,47 +131,116 @@ func Remove(dir string) error {
 // ErrUnreadable is a record that is there and cannot be read as one: could-not-tell, never no stop.
 var ErrUnreadable = errors.New("idlestopmark: the idle stop's record cannot be read")
 
-// Read reads the record in dir, following no link: found false only where none is there; one that
-// is no regular file, larger than a record, or not exactly a record's members is ErrUnreadable, as
-// is anything that could not be examined. What it holds is never quoted.
+// Read reads the record in dir, following no link at dir or at the record: found false only where
+// none is there, or no directory is; a directory that is a link or no directory, a record that is no
+// regular file, is larger than a record, or is not exactly a record's members each once, is
+// ErrUnreadable, as is anything that could not be examined. What it holds is never quoted.
 func Read(dir string) (Mark, bool, error) {
-	path := filepath.Join(dir, FileName)
-
-	body, err := regularfile.ReadFile(path, limit, regularfile.Options{NoFollow: true})
+	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		// THE DIRECTORY ITSELF, asked: no directory is no server's record, proved (a host with no
-		// control plane), while one that is a link, or no directory, is not a record proved absent.
-		switch info, derr := os.Lstat(dir); {
-		case errors.Is(derr, fs.ErrNotExist):
-			return Mark{}, false, nil
-		case derr != nil || !info.IsDir():
-			return Mark{}, false, fmt.Errorf("%w: its directory %s is not one", ErrUnreadable, dir)
-		}
+		// NO DIRECTORY IS NO SERVER'S RECORD, as on a host with no control plane.
+		return Mark{}, false, nil
+	case err != nil:
+		return Mark{}, false, fmt.Errorf("%w: %s is not a directory this reads", ErrUnreadable, dir)
+	}
 
+	d := os.NewFile(uintptr(fd), dir)
+	defer func() { _ = d.Close() }()
+
+	path := filepath.Join(dir, FileName)
+
+	f, _, err := regularfile.OpenAt(d, FileName)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return Mark{}, false, nil
 	case err != nil:
 		return Mark{}, false, fmt.Errorf("%w: %s: %s", ErrUnreadable, path, reasonOf(err))
 	}
 
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
+	defer func() { _ = f.Close() }()
 
-	var m Mark
-	if err := dec.Decode(&m); err != nil {
-		return Mark{}, false, fmt.Errorf("%w: %s is not a record", ErrUnreadable, path)
+	body, err := regularfile.ReadAllLimited(f, path, limit)
+	if err != nil {
+		return Mark{}, false, fmt.Errorf("%w: %s: %s", ErrUnreadable, path, reasonOf(err))
 	}
 
-	if dec.More() {
-		return Mark{}, false, fmt.Errorf("%w: %s holds more than a record", ErrUnreadable, path)
-	}
-
-	if err := m.check(); err != nil {
+	m, err := decode(body)
+	if err != nil {
 		return Mark{}, false, fmt.Errorf("%w: %s: %s", ErrUnreadable, path, strings.TrimPrefix(err.Error(), "idlestopmark: "))
 	}
 
 	return m, true, nil
+}
+
+// decode reads body as exactly one record: one object of the record's members, each once and spelled
+// as written, nothing after it.
+func decode(body []byte) (Mark, error) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return Mark{}, errors.New("idlestopmark: the record is not an object")
+	}
+
+	var m Mark
+
+	seen := map[string]bool{}
+
+	for dec.More() {
+		tok, err := dec.Token()
+
+		key, ok := tok.(string)
+		if err != nil || !ok || seen[key] {
+			return Mark{}, errors.New("idlestopmark: the record names a member twice, or none")
+		}
+
+		seen[key] = true
+
+		var into *string
+
+		switch key {
+		case "schema":
+			var n json.Number
+			if err := dec.Decode(&n); err != nil || n.String() != "1" {
+				return Mark{}, errors.New("idlestopmark: the record is of another schema")
+			}
+
+			m.Schema = schema
+
+			continue
+		case "boot_id":
+			into = &m.BootID
+		case "began_at":
+			into = &m.BeganAt
+		case "instance":
+			into = &m.Instance
+		default:
+			return Mark{}, errors.New("idlestopmark: the record holds a member billet never writes")
+		}
+
+		if err := dec.Decode(into); err != nil {
+			return Mark{}, errors.New("idlestopmark: a member of the record is not a string")
+		}
+	}
+
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') || len(seen) != 4 {
+		return Mark{}, errors.New("idlestopmark: the record is not whole")
+	}
+
+	// NOTHING AFTER IT BUT SPACE, judged by the bytes left, since a decoder's token stream does not
+	// say whether a stray delimiter follows.
+	if len(bytes.TrimSpace(body[dec.InputOffset():])) != 0 {
+		return Mark{}, errors.New("idlestopmark: the record holds more than a record")
+	}
+
+	if err := m.check(); err != nil {
+		return Mark{}, err
+	}
+
+	return m, nil
 }
 
 // reasonOf is why a read failed, in billet's words alone.
@@ -190,22 +255,4 @@ func reasonOf(err error) string {
 	default:
 		return "could not be read"
 	}
-}
-
-// bootIDPath is where this boot's id is read; a test points it elsewhere.
-var bootIDPath = "/proc/sys/kernel/random/boot_id"
-
-// BootID is this boot's id, as the kernel says it.
-func BootID() (string, error) {
-	raw, err := os.ReadFile(bootIDPath)
-	if err != nil {
-		return "", fmt.Errorf("read this boot's id: %w", err)
-	}
-
-	id := strings.TrimSpace(string(raw))
-	if id == "" {
-		return "", errors.New("this boot's id is empty")
-	}
-
-	return id, nil
 }
