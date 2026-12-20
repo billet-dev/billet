@@ -71,6 +71,11 @@ func TestTheBrowserDeploymentsPlanGateRefusesWhatWouldLoseTheLedger(t *testing.T
 
 	const mod = "module.browsers"
 
+	const (
+		ledgerMod = mod + ".module.ledger[0]"
+		ledgerDB  = ledgerMod + ".aws_db_instance.ledger[0]"
+	)
+
 	held := []map[string]any{
 		change(mod+".aws_instance.host", mod, "", "no-op"),
 		change(mod+".aws_ebs_volume.state", mod, "", "no-op"),
@@ -113,6 +118,22 @@ func TestTheBrowserDeploymentsPlanGateRefusesWhatWouldLoseTheLedger(t *testing.T
 			mod+".aws_instance.host", "no-op")), false},
 		{"another module's instance is replaced", append(with(change(mod+".aws_instance.host", mod, "", "no-op")),
 			change("module.other.aws_instance.runner", "module.other", "", "delete", "create")), true},
+		// THE LEDGER IN POSTGRESQL (#2359), its database in the module's own state-rds-postgres.
+		{"the ledger's database is kept", append(with(change(mod+".aws_instance.host", mod, "", "no-op")),
+			change(ledgerDB, ledgerMod, "", "no-op")), true},
+		{"the ledger's database changes in place", append(with(change(mod+".aws_instance.host", mod, "", "no-op")),
+			change(ledgerDB, ledgerMod, "", "update")), true},
+		{"the ledger's database alone is held", []map[string]any{change(ledgerDB, ledgerMod, "", "no-op")}, true},
+		{"the ledger's database is replaced", append(with(change(mod+".aws_instance.host", mod, "", "no-op")),
+			change(ledgerDB, ledgerMod, "", "delete", "create")), false},
+		{"the ledger's database is deleted", append(with(change(mod+".aws_instance.host", mod, "", "no-op")),
+			change(ledgerDB, ledgerMod, "", "delete")), false},
+		{"the ledger's database is forgotten", append(with(change(mod+".aws_instance.host", mod, "", "no-op")),
+			change(ledgerDB, ledgerMod, "", "forget")), false},
+		{"the ledger's database is moved to the root", append(with(change(mod+".aws_instance.host", mod, "", "no-op")),
+			change("aws_db_instance.ledger[0]", "", ledgerDB, "no-op")), false},
+		{"the ledger's parameter group is replaced", append(with(change(mod+".aws_instance.host", mod, "", "no-op")),
+			change(ledgerMod+".aws_db_parameter_group.ledger[0]", ledgerMod, "", "delete", "create")), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

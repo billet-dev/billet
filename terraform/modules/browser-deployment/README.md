@@ -107,19 +107,21 @@ Every `billet` command in this README runs on the host. `billet local` reads `/e
 
 ## Every plan is read by hand
 
-Terraform's `prevent_destroy` cannot depend on a variable, so the module sets none: a development deployment must be destroyable whole. For a deployment whose ledger matters, the gate is the plan, read before every apply. Save it and refuse it if it deletes, replaces or forgets any volume, volume attachment, instance or KMS key of this module, at any index of the module's name and whatever the resource's name, or if a `moved` block takes one away from the module's name (to the root, or to another module), where nothing of the module's would hold it again. `MOD` is the module's address in your root as the deployment stands before the change, such as `module.browsers` or `module.browsers["blue"]`, and the check refuses to run without it. So a renamed index without a `moved` block is refused, whichever index `MOD` names, and one with a `moved` block to the new index passes:
+Terraform's `prevent_destroy` cannot depend on a variable, so the module sets none: a development deployment must be destroyable whole. For a deployment whose ledger matters, the gate is the plan, read before every apply. Save it and refuse it if it deletes, replaces or forgets any volume, volume attachment, instance or KMS key of this module, or the ledger's database where `ledger` makes one (`aws_db_instance` in its `module.ledger[0]`), at any index of the module's name and whatever the resource's name, or if a `moved` block takes one away from the module's name (to the root, or to another module), where nothing of the module's would hold it again. `MOD` is the module's address in your root as the deployment stands before the change, such as `module.browsers` or `module.browsers["blue"]`, and the check refuses to run without it. So a renamed index without a `moved` block is refused, whichever index `MOD` names, and one with a `moved` block to the new index passes:
 
 ```bash
 set -o pipefail
 rm -f plan
 terraform plan -out plan && terraform show -json plan | jq -e --arg mod "${MOD:?set MOD to the module's address, such as module.browsers}" '
-  def protected: "(aws_ebs_volume|aws_volume_attachment|aws_instance|aws_kms_key)";
+  def protected: "(aws_ebs_volume|aws_volume_attachment|aws_instance|aws_kms_key|aws_db_instance)";
   def key: "(\\[([0-9]+|\"([^\"\\\\]|\\\\.)*\")\\])?";
+  def ledger: "([.]module[.]ledger\\[0\\])?";
   ($mod | sub(key + "$"; "")) as $base
-  | def held($a): ($a | startswith($base)) and ($a | ltrimstr($base) | test("^" + key + "[.]" + protected + "[.]"));
+  | def held($a): ($a | startswith($base)) and ($a | ltrimstr($base) | test("^" + key + ledger + "[.]" + protected + "[.]"));
   def replaced: (.change.actions | index("delete")) or (.change.actions | index("forget"));
   [.resource_changes[] | select(.mode == "managed")] as $managed
-  | [$managed[] | select(((.module_address // "") == $mod and (.type | test("^" + protected + "$")))
+  | [$managed[] | select(((.module_address // "") as $m | $m == $mod or $m == $mod + ".module.ledger[0]")
+      and (.type | test("^" + protected + "$"))
       or ((.previous_address // "") | startswith($mod + ".") and held(.)))] as $here
   | [$managed[] | select(held(.previous_address // "") or held(.address)) | .change.before.id // empty] as $ids
   | [$managed[] | select(held(.previous_address // "") or held(.address))
@@ -129,6 +131,38 @@ terraform plan -out plan && terraform show -json plan | jq -e --arg mod "${MOD:?
 ```
 
 A non-zero exit is a plan to read again, never to apply: it deletes, replaces or forgets one of these, moves one away from the module's name (to the root or to another module, whose next plan this gate would not read as the module's), `MOD` names no module holding them (a typo, or a missing index), or the plan or its rendering failed, which `pipefail` and the removed old plan keep from passing as nothing. A `moved` block that renames one inside the module, or moves it to another index of the module's name, passes. So does a plan that replaces an object elsewhere, unless it is one of these under another address (an `import` of the same instance, volume or key, which a change elsewhere would then replace): the gate refuses any delete or forget of an object whose id the plan shows for one of the module's. A plan that touches none of them passes, whatever it does elsewhere. A change to `billet_version` alone re-renders `billet_config` and replaces nothing.
+
+## A ledger in PostgreSQL
+
+The beta shape's ledger is SQLite on the state volume. `ledger` puts it in PostgreSQL instead (#2359): the deployment's own RDS instance, made by the `billet` module's `state-rds-postgres` in two subnets of its own with no route out, reached on 5432 from the host's group alone, never the gateway instance's, by that group and never an address. Its `engine_version` is the PostgreSQL major the instance runs; `deletion_protection` is on by default, and a destroy takes a final snapshot named `<name>-ledger-final`, which outlives the destroy until you delete it.
+
+```hcl
+module "browsers" {
+  # ...
+  ledger = {
+    engine_version = "18"
+    dsn_parameter  = "/browsers-prod/ledger-dsn"
+  }
+  converge_name = "browsers-prod-converge"
+}
+```
+
+The DSN is never Terraform's, since a value Terraform writes is a password in its state. Make the deployment's own login once, as the RDS-managed master credential (`ledger_master_secret_arn`, which RDS rotates, so a copy of it goes stale), and write its complete DSN into the SecureString parameter `dsn_parameter` names, from a file rather than an argument: `postgres://<login>:<password>@<ledger_endpoint.endpoint>:5432/billet?sslmode=verify-full&sslrootcert=/etc/billet/rds-ca-bundle.pem`. The host role fetches that bundle from RDS's trust store on the converge's runner (`billet_state_ca_bundle_url`) and installs it there.
+
+`converge_inventory` then carries, and only with a ledger:
+
+- `billet_config.server` with `identity_dir: /var/lib/billet/server` and `state: {backend: postgres, postgres: {dsn_env: BILLET_STATE_DSN}}` in place of `state_dir`, which billet refuses beside a `state` block, in both the inventory's `billet_config` and the `billet_config` output. Where you merge the output into a `billet.yaml` that names `server.state_dir`, remove that key: the merge adds, and billet refuses the two together. The state volume is mounted at the identity directory, so the deployment's identity stays on it.
+- `billet_server_environment`, whose `BILLET_STATE_DSN` is an `amazon.aws.ssm_parameter` lookup of the parameter by name, never its value. The converge resolves it once on its runner, through the converge's own credentials, and the role renders it into `/etc/billet/server.env` (0640 root:billet) under `no_log`. Give the converge's role the read: `readable_parameters = [module.browsers.ledger_dsn_parameter_arn]` on `converge-aws-ssm`. A parameter under the account's `aws/ssm` key needs nothing more; one under a key of yours needs `kms:Decrypt` on it beside that.
+- `billet_state_ca_bundle_url`, RDS's bundle for the region.
+- `billet_postgresql_client_major`, the server's major: the role installs `postgresql-client-<major>` from the PostgreSQL project's repository, its signing key verified against the pinned fingerprint, and refuses a converge whose `pg_dump` is older than the server, since `billet local backup` copies the ledger with it ([Backups](#backups)).
+
+The host is its ledger's one controller (`server.controllers` absent), so the host role installs billet on it and moves its pin through the role's own transaction, as on SQLite ([#2366](https://github.com/billet-dev/billet/pull/2366)): the candidate probes the database through a handle that writes nothing and migrates when it claims, after the transaction commits. The role refuses that binary change unless `billet_server_environment` supplies `BILLET_STATE_DSN` with a value, which the inventory's lookup does.
+
+The DSN crosses the converge's transfer bucket. The SSM connection plugin carries each task's files and arguments through `converge-aws-ssm`'s bucket, so `server.env`'s rendering sits there for the length of its task: SSE-KMS at rest under the bucket's key, removed by the plugin at the task's end, and expired after `transfer_object_expiry_days` where a run was interrupted. Anyone who can read that bucket and decrypt with its key can read the DSN while it is there.
+
+### Reaching the host to converge it
+
+`converge-aws-ssm`'s CI role opens a session only on an instance tagged `sh.billet.converge` with that module's `name`. Set `converge_name` to it, and the host (and the gateway's instance, with `gateway_instance`) carry that tag and nothing else of this module's does. Empty, the default, tags neither, and a converge through that module cannot reach them. Every host here is an EC2 instance, so `hybrid_activation = false` on `converge-aws-ssm` makes no SSM activation, which would otherwise be a live enrolment credential no host uses (#2360).
 
 ## Backups
 
@@ -161,8 +195,8 @@ Never replace the state volume itself: a new one is empty, and the ledger, ident
 
 ## What it does not
 
-Install or converge billet on the host (ADR-004 keeps that out of Terraform), mint the deployment's identity, make a PostgreSQL ledger (the beta shape's is SQLite on the state volume; a deployment with two controllers uses the `billet` module's `state-rds-postgres`), or make a golden's MicroVM images: the node makes those, and they are not this module's to destroy. Before a destroy, retire the deployment's browser goldens, or delete the `billet-*` MicroVM images the node made. The connector's network interfaces outlive its delete by about 40 s (measured); the subnets and the sessions' group are deleted after them, the operator's grant kept until then, which the provider's retries on the subnets' delete wait out (inferred, not measured).
+Install or converge billet on the host (ADR-004 keeps that out of Terraform), mint the deployment's identity, make the PostgreSQL ledger's login or write its DSN ([A ledger in PostgreSQL](#a-ledger-in-postgresql); a deployment with two controllers uses the `billet` module's `state-rds-postgres` itself), or make a golden's MicroVM images: the node makes those, and they are not this module's to destroy. Before a destroy, retire the deployment's browser goldens, or delete the `billet-*` MicroVM images the node made. The connector's network interfaces outlive its delete by about 40 s (measured); the subnets and the sessions' group are deleted after them, the operator's grant kept until then, which the provider's retries on the subnets' delete wait out (inferred, not measured).
 
 ## Outputs
 
-`billet_config` is `node.provider: lambda-microvm` and the `node.lambda_microvm` block, `server.jobs: false`, the `server.browsers.contexts` block, the `backup` block and the `release` block pinned to `billet_version`, to merge into the host's `billet.yaml`; the rest (the node's name and budgets, the gateway's socket and account, the `linux/amd64` billet's path) is the operator's. `gateway_converge_inventory` is the `browser_gateway` role's inventory for the gateway's instance, null where the gateway is on the host ([A gateway of its own](#a-gateway-of-its-own)). `converge_inventory` is all of it for the host role: the connection by SSM (`ansible_connection`, `ansible_aws_ssm_instance_id`, `ansible_aws_ssm_region`, only where `session_manager` grants it), `billet_version`, the state volume, the gateway's configuration and this host's own addresses, and the whole `billet.yaml` the module can write, with the node's name and budgets from `node_name`, `max_vcpu` and `max_memory` and the licences `image_components_accepted` names. It holds no secret, since Terraform prints outputs; the converge module's transfer bucket and the control plane's edge are yours to merge over it. The other outputs name each resource.
+`billet_config` is `node.provider: lambda-microvm` and the `node.lambda_microvm` block, `server.jobs: false`, the `server.browsers.contexts` block, the `backup` block and the `release` block pinned to `billet_version`, to merge into the host's `billet.yaml`; the rest (the node's name and budgets, the gateway's socket and account, the `linux/amd64` billet's path) is the operator's. `gateway_converge_inventory` is the `browser_gateway` role's inventory for the gateway's instance, null where the gateway is on the host ([A gateway of its own](#a-gateway-of-its-own)). `converge_inventory` is all of it for the host role: the connection by SSM (`ansible_connection`, `ansible_aws_ssm_instance_id`, `ansible_aws_ssm_region`, only where `session_manager` grants it), `billet_version`, the state volume, the gateway's configuration and this host's own addresses, and the whole `billet.yaml` the module can write, with the node's name and budgets from `node_name`, `max_vcpu` and `max_memory` and the licences `image_components_accepted` names. It holds no secret, since Terraform prints outputs; the converge module's transfer bucket and the control plane's edge are yours to merge over it. With a ledger, `ledger_endpoint`, `ledger_master_secret_arn` and `ledger_dsn_parameter_arn` say where it is, the credential its login is made with, and the parameter `converge-aws-ssm`'s `readable_parameters` names. The other outputs name each resource.
