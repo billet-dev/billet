@@ -29,6 +29,21 @@
     - name: Install the PostgreSQL project's repository and the client
       when: billet_postgresql_apt | bool
       block:
+        # WHETHER THE CLIENT OF THIS MAJOR IS INSTALLED, asked first and in a dry run too:
+        # the refresh below reads it, and so does a dry run deciding whether its converge
+        # would install the client, which only an absent package says.
+        - name: Ask whether the client of the ledger's major is installed
+          ansible.builtin.command:
+            argv:
+              - dpkg-query
+              - --show
+              - '--showformat=${db:Status-Status}'
+              - "postgresql-client-{{ billet_postgresql_client_major }}"
+          register: billet_postgresql_client_installed
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
         - name: Install what verifying the key and adding the repository need
           ansible.builtin.apt:
             name: "{{ billet_postgresql_prerequisites }}"
@@ -140,21 +155,9 @@
               register: billet_postgresql_repo
               become: true
 
-            # REFRESHED WHENEVER THE CLIENT IS NOT YET INSTALLED, not only when the
-            # repository was just added: a refresh that failed after the add leaves a
-            # repository the next converge finds unchanged and an index it never read.
-            - name: Ask whether the client of the ledger's major is installed
-              ansible.builtin.command:
-                argv:
-                  - dpkg-query
-                  - --show
-                  - '--showformat=${db:Status-Status}'
-                  - "postgresql-client-{{ billet_postgresql_client_major }}"
-              register: billet_postgresql_client_installed
-              changed_when: false
-              failed_when: false
-              check_mode: false
-
+            # REFRESHED WHENEVER THE CLIENT IS NOT YET INSTALLED (asked above), not only
+            # when the repository was just added: a refresh that failed after the add leaves
+            # a repository the next converge finds unchanged and an index it never read.
             - name: Refresh the apt cache for the PostgreSQL repository
               ansible.builtin.apt:
                 update_cache: true
@@ -187,17 +190,23 @@
       check_mode: false
 
     # A DRY RUN WHOSE CONVERGE WOULD INSTALL THE CLIENT cannot ask it yet: it says so, and
-    # the real converge asks. Only where the converge installs it: with the repository
-    # switched off, nothing will, and the dry run refuses as the converge would.
-    - name: Report a pg_dump a dry run cannot ask yet
+    # the real converge asks. Only where the converge installs it, which is where the
+    # repository is on and the package of this major is not installed: an older client's
+    # pg_dump answering, or one that does not run beside an installed package, is judged
+    # now, as the converge would judge it.
+    - name: Decide whether a dry run defers to the client's install
+      ansible.builtin.set_fact:
+        billet_postgresql_install_pending: >-
+          {{ ansible_check_mode
+             and billet_postgresql_apt | bool
+             and (billet_postgresql_client_installed.stdout | default('')) != 'installed' }}
+
+    - name: Report a pg_dump a dry run cannot judge yet
       ansible.builtin.debug:
         msg: >-
-          No pg_dump answers on {{ inventory_hostname }} and this is a dry run: the real converge
-          installs postgresql-client-{{ billet_postgresql_client_major }} and then asks it.
-      when:
-        - ansible_check_mode
-        - billet_postgresql_apt | bool
-        - billet_postgresql_pg_dump.rc != 0
+          postgresql-client-{{ billet_postgresql_client_major }} is not installed on {{ inventory_hostname }}
+          and this is a dry run: the real converge installs it and then asks its pg_dump.
+      when: billet_postgresql_install_pending | bool
 
     # IN ORDER, so an answer that is not a version is never compared as one. The shape is
     # YAML single-quoted, never a Jinja string literal, so its escapes are read once.
@@ -215,4 +224,4 @@
              if billet_postgresql_pg_dump.rc == 0 else 'could not be run' }}, and the ledger's server is
           PostgreSQL {{ billet_postgresql_client_major }}: `billet local backup` would refuse to copy it.
           Install postgresql-client-{{ billet_postgresql_client_major }} or newer on the host's PATH.
-      when: not (ansible_check_mode and billet_postgresql_apt | bool and billet_postgresql_pg_dump.rc != 0)
+      when: not billet_postgresql_install_pending | bool

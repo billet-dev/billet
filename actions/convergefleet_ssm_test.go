@@ -43,7 +43,8 @@ func ssmDebugLine(host string, fields map[string]string) string {
 func ssmRun(r convergeRun) convergeRun {
 	r.reach = "aws-ssm"
 	if r.debug == "" {
-		r.debug = ssmDebugLine("cp-1", nil) + "\n" + ssmDebugLine("node-a", nil) + "\n"
+		r.debug = ssmDebugLine("cp-1", map[string]string{"instance": "i-0aaaaaaaaaaaaaaa1"}) + "\n" +
+			ssmDebugLine("node-a", map[string]string{"instance": "i-0bbbbbbbbbbbbbbb2"}) + "\n"
 	}
 	if r.ping == "" {
 		r.ping = `cp-1 | SUCCESS => {"changed": false, "ping": "pong"}` + "\n" +
@@ -122,6 +123,12 @@ func TestReachAWSSSMProvesEachHostBySessionAndNeverBySSH(t *testing.T) {
 			probe++
 		case strings.HasPrefix(line, "ansible-playbook "):
 			passes++
+		}
+	}
+	// THE PROBE NAMES THE LISTED FLEET AS ONE PATTERN, the hosts the playbook will touch.
+	for _, line := range strings.Split(calls, "\n") {
+		if strings.Contains(line, "-m ansible.builtin.ping") && !strings.HasSuffix(line, " -m ansible.builtin.ping cp-1:node-a") {
+			t.Errorf("the probe does not name exactly the listed hosts: %s", line)
 		}
 	}
 	if listing != 1 || render != 1 || probe != 1 || passes != 2 {
@@ -312,7 +319,7 @@ func newInstallFixture(t *testing.T) *installFixture {
 			t.Fatal(err)
 		}
 	}
-	src := filepath.Join(actionDir(t))
+	src := actionDir(t)
 	for _, name := range []string{"install-aws-ssm.sh", "session-manager-plugin.asc"} {
 		body, err := os.ReadFile(filepath.Join(src, name))
 		if err != nil {

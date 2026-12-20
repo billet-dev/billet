@@ -1315,7 +1315,9 @@ run "a_ledger_in_postgresql_is_the_deployments_own" {
       output.converge_inventory.billet_config.server.state.backend == "postgres" &&
       output.converge_inventory.billet_config.server.state.postgres.dsn_env == "BILLET_STATE_DSN" &&
       !contains(keys(output.converge_inventory.billet_config.server), "state_dir") &&
-      yamldecode(output.billet_config).server.state.backend == "postgres"
+      yamldecode(output.billet_config).server.state.backend == "postgres" &&
+      yamldecode(output.billet_config).server.identity_dir == output.converge_inventory.billet_config.server.identity_dir &&
+      jsonencode(yamldecode(output.billet_config).server.state) == jsonencode(output.converge_inventory.billet_config.server.state)
     )
     error_message = "the server's billet.yaml does not name its ledger in PostgreSQL, or names state_dir beside it, which billet refuses"
   }

@@ -113,7 +113,7 @@ output "billet_config" {
           store = { s3 = { bucket = aws_s3_bucket.contexts.bucket, region = local.region, prefix = "contexts" } }
         }
       }
-    }, local.ledger ? { state = local.ledger_state } : {})
+    }, jsondecode(local.ledger ? jsonencode({ identity_dir = "/var/lib/billet/server", state = local.ledger_state }) : "{}"))
 
     # WHERE billet-backup.timer'S ARCHIVES GO (#2237): this module's backups bucket, under its own key.
     backup = {
