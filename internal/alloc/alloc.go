@@ -3582,11 +3582,12 @@ func (a *Allocator) ActiveRunnerLeases(ctx context.Context, tier string) (int, e
 	return int(count), nil
 }
 
-// ActiveRunnersAt is ActiveRunnerLeases with the tier's release generation read
-// in the same statement, so in one snapshot on either engine: the generation a
-// count of the tier's demand made from this number is valid at, which a drain
-// compares with the current one.
-func (a *Allocator) ActiveRunnersAt(ctx context.Context, tier string) (int, int64, error) {
+// ServingRunnersAt is ActiveRunnerLeases less the pool members being retired, which
+// serve nothing though their leases stay charged (#1199), with the tier's release
+// generation read in the same statement, so in one snapshot on either engine: the
+// generation a count of the tier's demand made from this number is valid at, which a
+// drain compares with the current one.
+func (a *Allocator) ServingRunnersAt(ctx context.Context, tier string) (int, int64, error) {
 	var row ledgerdb.CountActiveRunnersAtRow
 
 	err := a.db.View(ctx, func(tx querier) error {
@@ -3600,7 +3601,9 @@ func (a *Allocator) ActiveRunnersAt(ctx context.Context, tier string) (int, int6
 		return 0, 0, fmt.Errorf("alloc: count active runner leases for %s: %w", tier, err)
 	}
 
-	return int(row.Active), row.Releases, nil
+	// A RETIRING MEMBER SERVES NOTHING (#1199): counted, it suppressed a purchase while its
+	// deregistration kept failing, though its lease stays charged until its release is proved.
+	return int(row.Active - row.Retiring), row.Releases, nil
 }
 
 // ServiceableRunnerLeaseIDs reports restart-surviving runner capacity that may
@@ -4421,7 +4424,7 @@ func (a *Allocator) archive(ctx context.Context, tx *sql.Tx, l *Lease, outcome P
 
 	// IN THE SAME TRANSACTION AS THE CLOSE, so no reader sees one without the
 	// other: a drain trusts a listener's count only while this has not moved
-	// since the count was read (ActiveRunnersAt).
+	// since the count was read (ServingRunnersAt).
 	if err := state.WriteQueries(tx).BumpTierReleases(ctx, l.Tier); err != nil {
 		return fmt.Errorf("alloc: count lease %s's close against tier %s: %w", l.ID, l.Tier, err)
 	}

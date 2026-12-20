@@ -136,11 +136,15 @@ const countActiveRunnersAt = `-- name: CountActiveRunnersAt :one
 SELECT CAST((SELECT COUNT(*) FROM leases l
               WHERE l.tier = $1 AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
                 AND l.deregistered = 0) AS BIGINT) AS active,
+       CAST((SELECT COUNT(*) FROM leases l JOIN pool_runners p ON p.lease_id = l.id
+              WHERE l.tier = $1 AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
+                AND l.deregistered = 0 AND p.status = 'retiring') AS BIGINT) AS retiring,
        CAST(COALESCE((SELECT r.generation FROM tier_releases r WHERE r.tier = $1), 0) AS BIGINT) AS releases
 `
 
 type CountActiveRunnersAtRow struct {
 	Active   int64
+	Retiring int64
 	Releases int64
 }
 
@@ -151,10 +155,15 @@ type CountActiveRunnersAtRow struct {
 // generation after it, and a drain would trust a count the close made wrong. A View
 // is one snapshot on either engine (#1098); the statement is one wherever it is read.
 // The predicate is CountActiveRunnerLeases's, and a test holds them equal.
+//
+// AND HOW MANY OF THOSE A POOL RECORD SAYS ARE BEING RETIRED (#1199), in the same snapshot: a
+// member whose job finished and whose deregistration is still being tried serves nothing, though
+// its lease stays charged until its release is proved, and counted beside the runners that can take
+// a job it suppressed a purchase while GitHub still counted work waiting.
 func (q *Queries) CountActiveRunnersAt(ctx context.Context, tier string) (CountActiveRunnersAtRow, error) {
 	row := q.db.QueryRowContext(ctx, countActiveRunnersAt, tier)
 	var i CountActiveRunnersAtRow
-	err := row.Scan(&i.Active, &i.Releases)
+	err := row.Scan(&i.Active, &i.Retiring, &i.Releases)
 	return i, err
 }
 

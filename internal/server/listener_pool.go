@@ -50,7 +50,7 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 
 		return fmt.Errorf("server: refresh runner pool for %s reconciliation: %w", l.tier, err)
 	}
-	active, releases, err := l.alloc.ActiveRunnersAt(ctx, l.tier)
+	active, releases, err := l.alloc.ServingRunnersAt(ctx, l.tier)
 	if err != nil {
 		l.order.keeps(l.tier, keptUnknown)
 
@@ -157,7 +157,7 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 	counted := true
 
 	if launched {
-		if recount, at, err := l.alloc.ActiveRunnersAt(ctx, l.tier); err == nil {
+		if recount, at, err := l.alloc.ServingRunnersAt(ctx, l.tier); err == nil {
 			active, releases = recount, at
 		} else {
 			counted = false
@@ -402,7 +402,7 @@ func (l *Listener) buyKeptOutOfTurn(ctx context.Context, cover keptCover, past [
 // changed, under the date the count already carries; a recount that cannot be
 // read leaves it unknown.
 func (l *Listener) recountDemand(ctx context.Context, desired int) {
-	active, releases, err := l.alloc.ActiveRunnersAt(ctx, l.tier)
+	active, releases, err := l.alloc.ServingRunnersAt(ctx, l.tier)
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
