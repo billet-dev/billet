@@ -58,12 +58,11 @@ func (r *remadeSets) FindScaleSet(_ context.Context, name, group string, labels 
 	r.asked = append(r.asked, [2]string{name, group})
 	r.askedLabels = append(r.askedLabels, slices.Clone(labels))
 
-	if r.describe > 1 {
-		return nil, nil
-	}
-
-	// HELD TO THE LABELS ASKED, as the client holds a set it finds.
-	if r.found != nil && r.labels != nil && !slices.Equal(r.labels, labels) {
+	switch {
+	case r.describe > 1 || r.found == nil && r.findErr == nil:
+		return nil, ErrNoScaleSet
+	case r.found != nil && r.labels != nil && !slices.Equal(r.labels, labels):
+		// HELD TO THE LABELS ASKED, as the client holds a set it finds.
 		return nil, errors.New("scale set has labels billet never asked for")
 	}
 
@@ -81,6 +80,11 @@ func remadeServer(db *state.DB, prov Provisioner, targets int) *Server {
 	return s
 }
 
+// remadeTier is a tier whose runs_on is not its label, so a lookup by the wrong one shows.
+func remadeTier() *config.Tier {
+	return &config.Tier{Label: "linux", RunsOn: "billet-linux", RunnerGroup: "billet"}
+}
+
 // A SET MADE AGAIN IS SERVED UNDER ITS NEW ID, PROVED BY GITHUB NAMING IT (#2377): the open on the old id
 // fails, the tier's set is looked up once by its own name and runner group, found under another id and
 // group, recorded as the tier's, and opened on; the tier's set is moved with it.
@@ -88,7 +92,7 @@ func TestASessionOnARemadeScaleSetOpensOnItsNewID(t *testing.T) {
 	t.Parallel()
 
 	db := openState(t)
-	tier := &config.Tier{Label: "linux", RunnerGroup: "billet"}
+	tier := remadeTier()
 	prov := &remadeSets{now: 202, found: &ScaleSet{ID: 202, Name: tier.ScaleSetName(), Group: "billet"}}
 	s := remadeServer(db, prov, 1)
 
@@ -261,7 +265,7 @@ func TestATiersListenerFollowsTheSetItsOpenMovedTo(t *testing.T) {
 	t.Parallel()
 
 	db, a := remadeAllocator(t)
-	tier := &config.Tier{Label: "linux", RunnerGroup: "billet"}
+	tier := remadeTier()
 	prov := &remadeSets{now: 202, found: &ScaleSet{ID: 202, Name: tier.ScaleSetName(), Group: "billet"}}
 	s := remadeServer(db, prov, 1)
 	set := &ScaleSet{ID: 101, Name: tier.ScaleSetName(), Group: "billet"}

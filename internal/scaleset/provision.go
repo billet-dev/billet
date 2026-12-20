@@ -427,8 +427,11 @@ func (c *Client) Describe(ctx context.Context, name, group string) (*ScaleSet, [
 	return &ScaleSet{ID: existing.ID, Name: existing.Name, Group: group}, labelNames(existing), nil
 }
 
-// FindScaleSet looks a scale set up by its name and runner group without making one, nil when there
-// is none, and holds one it finds to labels as EnsureScaleSet's adoption does: a set someone made
+// ErrNoScaleSet is FindScaleSet's answer that GitHub names no scale set by the name in the group.
+var ErrNoScaleSet = errors.New("scaleset: no scale set by that name")
+
+// FindScaleSet looks a scale set up by its name and runner group without making one, ErrNoScaleSet when
+// there is none, and holds one it finds to labels as EnsureScaleSet's adoption does: a set someone made
 // with the same name and other labels would pull work into a tier never sized for it (#2377).
 func (c *Client) FindScaleSet(ctx context.Context, name, group string, labels []string) (*ScaleSet, error) {
 	group, err := c.groupFor(group)
@@ -451,7 +454,7 @@ func (c *Client) FindScaleSet(ctx context.Context, name, group string, labels []
 	}
 
 	if existing == nil {
-		return nil, nil
+		return nil, fmt.Errorf("%w: %q in group %q", ErrNoScaleSet, name, group)
 	}
 
 	if err := checkLabels(name, existing, labels); err != nil {

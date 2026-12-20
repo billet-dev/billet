@@ -109,11 +109,16 @@ func (p Provisioner) EnsureScaleSet(
 	return &server.ScaleSet{ID: set.ID, Name: set.Name, Group: set.Group}, nil
 }
 
-// FindScaleSet looks a tier's scale set up by its name and runner group without making one, nil when
-// there is none, held to its labels as EnsureScaleSet's adoption holds it (#2377).
+// FindScaleSet looks a tier's scale set up by its name and runner group without making one,
+// server.ErrNoScaleSet when there is none, held to its labels as EnsureScaleSet's adoption holds it
+// (#2377).
 func (p Provisioner) FindScaleSet(ctx context.Context, name, group string, labels []string) (*server.ScaleSet, error) {
 	set, err := p.Client.FindScaleSet(ctx, name, group, labels)
-	if err != nil || set == nil {
+	if errors.Is(err, scaleset.ErrNoScaleSet) {
+		return nil, fmt.Errorf("%w: %w", server.ErrNoScaleSet, err)
+	}
+
+	if err != nil {
 		return nil, err
 	}
 

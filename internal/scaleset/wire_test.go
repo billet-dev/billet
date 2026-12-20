@@ -2,6 +2,7 @@ package scaleset
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -218,8 +219,8 @@ func TestFindScaleSetHoldsASetToItsLabelsAndMakesNone(t *testing.T) {
 					t.Fatalf("FindScaleSet = %+v, %v; want set %d", set, err, tc.want)
 				}
 			default:
-				if err != nil || set != nil {
-					t.Fatalf("FindScaleSet = %+v, %v; want none", set, err)
+				if !errors.Is(err, ErrNoScaleSet) || set != nil {
+					t.Fatalf("FindScaleSet = %+v, %v; want ErrNoScaleSet", set, err)
 				}
 			}
 
