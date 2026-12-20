@@ -167,6 +167,7 @@ func (l *Listener) recoverSession(ctx context.Context, cause error) error {
 		}
 
 		l.install(session)
+		l.followScaleSet(ctx)
 
 		return nil
 	}
@@ -189,8 +190,46 @@ func (l *Listener) openFirstSession(ctx context.Context) error {
 	}
 
 	l.session = session
+	l.followScaleSet(ctx)
 
 	return nil
+}
+
+// keptForgetter forgets a scale set's kept assignments, as a teardown does for a deleted set.
+type keptForgetter interface {
+	ForgetKeptAssignments(ctx context.Context, target string, scaleSetID int64) (int64, error)
+}
+
+// followScaleSet moves this listener to the set its last session was opened on, when that is not
+// the set it served (#2377): a set made again under a new id. The old set's kept assignments are
+// forgotten, since GitHub sends no cancellation for a deleted set's assignments and gives their jobs
+// to the new one (U9), and the rows are read again under the new set. On the poll goroutine alone,
+// which owns the kept book.
+func (l *Listener) followScaleSet(ctx context.Context) {
+	if l.setOf == nil {
+		return
+	}
+
+	id := int64(l.setOf())
+	if id == 0 || id == l.scaleSetID {
+		return
+	}
+
+	old := l.keptSet()
+
+	if forgetter, ok := l.completionStore.(keptForgetter); ok && old.ScaleSetID != 0 {
+		if forgot, err := forgetter.ForgetKeptAssignments(ctx, old.Target, old.ScaleSetID); err != nil {
+			l.log.Warn("could not forget the kept assignments of this tier's old scale set; they stay in the "+
+				"ledger, read under no set this tier serves, so none of them buys anything", "tier", l.tier,
+				"old_set", old.ScaleSetID, "error", err)
+		} else if forgot > 0 {
+			l.log.Info("forgot the kept assignments of this tier's old scale set", "tier", l.tier,
+				"old_set", old.ScaleSetID, "forgot", forgot)
+		}
+	}
+
+	l.scaleSetID = id
+	l.kept.loaded, l.kept.rows = false, nil
 }
 
 // install makes session this listener's, as a restart would find it.
@@ -227,6 +266,9 @@ func (l *Listener) interrupted(ctx context.Context) error {
 
 			if opened.err == nil {
 				l.install(opened.session)
+				// AND FOLLOWED, as every install is (#2377), past the cancellation that ended the wait:
+				// the session it answered is the one the listener goes on polling.
+				l.followScaleSet(context.WithoutCancel(ctx))
 
 				return nil
 			}
@@ -433,6 +475,9 @@ func (l *Listener) messageHeld() bool {
 func (l *Listener) acknowledgeCompletions(ctx context.Context, msg *Message) {
 	persistCtx, cancel := withoutCancelWithin(ctx, l.releaseGrace)
 	defer cancel()
+	if l.completionStore != nil {
+		l.acknowledgeHanded(persistCtx, msg.MessageID)
+	}
 	for i := range msg.Completed {
 		job := &msg.Completed[i]
 		if l.completionStore != nil {
