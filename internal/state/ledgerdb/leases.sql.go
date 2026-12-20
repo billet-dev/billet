@@ -142,13 +142,38 @@ SELECT CAST((SELECT COUNT(*) FROM leases l
                 AND (p.actual_request_id = 0
                      OR EXISTS (SELECT 1 FROM job_history h WHERE h.lease_id = l.id AND h.result <> '')))
             AS BIGINT) AS retiring,
+       CAST((SELECT COUNT(*) FROM leases l LEFT JOIN pool_runners p ON p.lease_id = l.id
+              WHERE l.tier = $1 AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
+                AND l.deregistered = 0 AND CAST($2 AS BIGINT) <> 0
+                AND l.scale_set_id <> 0 AND l.scale_set_id <> $2
+                AND NOT (COALESCE(p.status, '') = 'retiring'
+                         AND (p.actual_request_id = 0
+                              OR EXISTS (SELECT 1 FROM job_history h WHERE h.lease_id = l.id AND h.result <> ''))))
+            AS BIGINT) AS elsewhere,
+       CAST((SELECT COUNT(*) FROM leases l LEFT JOIN pool_runners p ON p.lease_id = l.id
+              WHERE l.tier <> $1 AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
+                AND l.deregistered = 0 AND CAST($2 AS BIGINT) <> 0
+                AND l.scale_set_id = $2
+                AND (CAST($3 AS TEXT) = '' OR l.github_target = '' OR LOWER(l.github_target) = $3)
+                AND NOT (COALESCE(p.status, '') = 'retiring'
+                         AND (p.actual_request_id = 0
+                              OR EXISTS (SELECT 1 FROM job_history h WHERE h.lease_id = l.id AND h.result <> ''))))
+            AS BIGINT) AS borrowed,
        CAST(COALESCE((SELECT r.generation FROM tier_releases r WHERE r.tier = $1), 0) AS BIGINT) AS releases
 `
 
+type CountActiveRunnersAtParams struct {
+	Tier       string
+	ScaleSetID int64
+	Target     string
+}
+
 type CountActiveRunnersAtRow struct {
-	Active   int64
-	Retiring int64
-	Releases int64
+	Active    int64
+	Retiring  int64
+	Elsewhere int64
+	Borrowed  int64
+	Releases  int64
 }
 
 // CountActiveRunnerLeases, and the tier's release generation (zero for a tier
@@ -166,10 +191,25 @@ type CountActiveRunnersAtRow struct {
 // work waiting. A member retired while its job may still run (a contradictory start quarantined, a
 // node's removal) is bound to a job whose result is not recorded, and GitHub's count includes that
 // job, so it is not subtracted.
-func (q *Queries) CountActiveRunnersAt(ctx context.Context, tier string) (CountActiveRunnersAtRow, error) {
-	row := q.db.QueryRowContext(ctx, countActiveRunnersAt, tier)
+//
+// AND, AFTER A RUNS_ON SWAP (#2376), BY THE LISTENER'S SCALE SET: elsewhere, how many of the tier's
+// leases the node plane recorded to a set other than the one the listener serves now, which take
+// none of its set's work (never one being retired as above, so none is counted twice); borrowed,
+// how many other tiers' leases it recorded to this set, which GitHub routes this set's work to and
+// whose running jobs its count of this set holds, the owner compared as the cover compares it. A
+// lease whose set is not recorded is its own tier's, as before, and a listener naming no set
+// (0) counts neither. Borrowed is another tier's, whose closes move that tier's release generation
+// and not this one's, so only a purchase may read it, never the count a drain trusts.
+func (q *Queries) CountActiveRunnersAt(ctx context.Context, arg CountActiveRunnersAtParams) (CountActiveRunnersAtRow, error) {
+	row := q.db.QueryRowContext(ctx, countActiveRunnersAt, arg.Tier, arg.ScaleSetID, arg.Target)
 	var i CountActiveRunnersAtRow
-	err := row.Scan(&i.Active, &i.Retiring, &i.Releases)
+	err := row.Scan(
+		&i.Active,
+		&i.Retiring,
+		&i.Elsewhere,
+		&i.Borrowed,
+		&i.Releases,
+	)
 	return i, err
 }
 
@@ -1132,6 +1172,24 @@ func (q *Queries) ReadLeaseLaunch(ctx context.Context, id string) (ReadLeaseLaun
 	row := q.db.QueryRowContext(ctx, readLeaseLaunch, id)
 	var i ReadLeaseLaunchRow
 	err := row.Scan(&i.LaunchIncarnation, &i.LaunchCustodyHash, &i.CurrentIncarnation)
+	return i, err
+}
+
+const readLeaseRegistration = `-- name: ReadLeaseRegistration :one
+SELECT scale_set_id, github_target FROM leases WHERE id = $1
+`
+
+type ReadLeaseRegistrationRow struct {
+	ScaleSetID   int64
+	GithubTarget string
+}
+
+// Where a lease's runner was registered, as the node plane recorded it before the mint: its scale
+// set (0 not recorded, migration 179) and its owner's path (empty not recorded, migration 64).
+func (q *Queries) ReadLeaseRegistration(ctx context.Context, id string) (ReadLeaseRegistrationRow, error) {
+	row := q.db.QueryRowContext(ctx, readLeaseRegistration, id)
+	var i ReadLeaseRegistrationRow
+	err := row.Scan(&i.ScaleSetID, &i.GithubTarget)
 	return i, err
 }
 

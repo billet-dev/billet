@@ -676,6 +676,33 @@
       changed_when: false
       failed_when: false
 
+    # ON A POSTGRESQL LEDGER THE CANDIDATE CHECKS ITS CONFIGURATION ALONE (#2359), and the
+    # readiness probe below proves the ledger, as billet's own transaction does on an
+    # external ledger. Its full check reads the ledger's tables through the probe's handle,
+    # which migrates nothing, the migration being the candidate's claim's once the
+    # transaction commits: on a database the candidate has not migrated (a first install's
+    # empty one, or one a release behind) that check fails on a table it expects
+    # (measured in #2359's run, 2026-12-20: `relation "nodes" does not exist`), while the
+    # server's --upgrade-probe proves what the probe's handle can, the schema not ahead of
+    # the candidate, the deployment's binding and the release watermark. A candidate that
+    # cannot check a configuration alone is refused here, before anything is replaced again.
+    - name: Decide how the candidate validates against this ledger
+      ansible.builtin.set_fact:
+        billet_check_config_only: >-
+          {{ billet_preparation_state_backend | default('') == 'postgres' }}
+        billet_check_knows_config_only: >-
+          {{ (billet_check_help.stdout | default('')) is search('(?m)^[ \t]+--?config-only([ \t]|$)') or
+             (billet_check_help.stderr | default('')) is search('(?m)^[ \t]+--?config-only([ \t]|$)') }}
+
+    - name: Refuse a PostgreSQL candidate that cannot check its configuration alone
+      ansible.builtin.assert:
+        that:
+          - not billet_check_config_only | bool or billet_check_knows_config_only | bool
+        fail_msg: >-
+          The candidate billet predates `billet check --config-only`, and this host's ledger is
+          PostgreSQL, whose tables the candidate's full check would read before its claim has
+          migrated them. Move this host to a release that checks a configuration alone.
+
     # IN THE SERVER UNIT'S OWN ENVIRONMENT FILE, read by systemd as the unit reads it
     # (billet_check_through_unit_environment, vars/main.yml): on a PostgreSQL ledger the
     # check opens the database through the DSN that file holds (#2359).
@@ -684,9 +711,10 @@
         argv: >-
           {{ billet_check_through_unit_environment
              + ['-E', 'BILLET_MAINTENANCE=1', '/usr/bin/billet', 'check']
-             + (['--maintenance-probe']
-                if 'maintenance-probe' in (billet_check_help.stdout + billet_check_help.stderr)
-                else [])
+             + (['--config-only'] if billet_check_config_only | bool
+                else (['--maintenance-probe']
+                      if 'maintenance-probe' in (billet_check_help.stdout + billet_check_help.stderr)
+                      else []))
              + ['--config', '/etc/billet/billet.yaml'] }}
       register: billet_check
       changed_when: false

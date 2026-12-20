@@ -144,6 +144,16 @@ func (l *Listener) handle(ctx context.Context, msg *Message) error {
 				"result", entry.job.Result)
 			continue
 		}
+		if entry.foreign != nil {
+			job := entry.cleanup
+			job.CompletionID = msg.MessageID
+			if err := l.handOverCompletion(ctx, job, *entry.foreign); err != nil {
+				return err
+			}
+			finished = append(finished, entry.actual)
+
+			continue
+		}
 		if entry.binding != nil {
 			if err := l.restorePoolLease(ctx, *entry.binding); err != nil {
 				return err
@@ -475,11 +485,25 @@ func (l *Listener) identifyStarted(ctx context.Context, job dispatch.Job) (dispa
 	case err != nil:
 		return dispatch.Job{}, fmt.Errorf("server: read pool runner %q: %w", job.RunnerName, err)
 	case member.Tier != l.tier:
-		return dispatch.Job{}, fmt.Errorf("%w: started runner %q belongs to tier %q, not %q",
-			ErrUntrustworthySession, job.RunnerName, member.Tier, l.tier)
+		// A RUNNER OF THIS SET ANOTHER TIER HOLDS SINCE A RUNS_ON SWAP (#2376) is bound to its job
+		// under its own tier, whose listener keeps and renews its lease; anything else of another
+		// tier is a response billet cannot act on, as it was.
+		ours, err := l.runsOnThisSet(ctx, member.LeaseID)
+		if err != nil {
+			return dispatch.Job{}, err
+		}
+		if !ours {
+			return dispatch.Job{}, fmt.Errorf("%w: started runner %q belongs to tier %q, not %q",
+				ErrUntrustworthySession, job.RunnerName, member.Tier, l.tier)
+		}
 	}
 
-	if _, err := l.alloc.StartPoolRunner(ctx, leaseID, l.tier, job.RunnerID,
+	bindTier := l.tier
+	if member.Tier != "" {
+		bindTier = member.Tier
+	}
+
+	if _, err := l.alloc.StartPoolRunner(ctx, leaseID, bindTier, job.RunnerID,
 		job.RunnerName, identified.RequestID, identified.RunID, identified.JobID,
 		alloc.JobIdentity{Owner: job.Owner, Repository: job.Repository,
 			WorkflowRef: job.WorkflowRef, Event: job.Event}); err != nil {
