@@ -188,45 +188,104 @@ func TestABackupOfATLSWireDoesNotMakeAnAuthority(t *testing.T) {
 	}
 }
 
-// firstCalls is the position of the first call to each name in fn's body.
-func firstCalls(fn *ast.FuncDecl) map[string]token.Pos {
-	first := map[string]token.Pos{}
+// orderedCall is one call a structural test looks for: where it is, how many blocks of
+// the function's body it is nested in, and whether it runs later than its statement (a
+// defer, a goroutine or a closure).
+type orderedCall struct {
+	pos      token.Pos
+	depth    int
+	deferred bool
+}
+
+// qualifiedCallee is a call's function as its source names it: a bare name, or a
+// package's or receiver's name, a dot and the selector.
+func qualifiedCallee(call *ast.CallExpr) string {
+	switch fn := call.Fun.(type) {
+	case *ast.Ident:
+		return fn.Name
+	case *ast.SelectorExpr:
+		if x, ok := fn.X.(*ast.Ident); ok {
+			return x.Name + "." + fn.Sel.Name
+		}
+	}
+
+	return ""
+}
+
+// callsIn is every call in fn's body to the names it is asked about.
+func callsIn(fn *ast.FuncDecl, names []string) map[string][]orderedCall {
+	want := map[string]bool{}
+	for _, name := range names {
+		want[name] = true
+	}
+
+	found := map[string][]orderedCall{}
+
+	var stack []ast.Node
 
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		if call, ok := n.(*ast.CallExpr); ok {
-			if name := calleeName(call); name != "" {
-				if _, seen := first[name]; !seen {
-					first[name] = call.Pos()
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+
+		if call, ok := n.(*ast.CallExpr); ok && want[qualifiedCallee(call)] {
+			c := orderedCall{pos: call.Pos()}
+
+			for _, outer := range stack[1:] {
+				switch outer.(type) {
+				case *ast.BlockStmt:
+					c.depth++
+				case *ast.DeferStmt, *ast.GoStmt, *ast.FuncLit:
+					c.deferred = true
 				}
 			}
+
+			found[qualifiedCallee(call)] = append(found[qualifiedCallee(call)], c)
 		}
+
+		stack = append(stack, n)
 
 		return true
 	})
 
-	return first
+	return found
 }
 
 // TestTheBackupMintsAfterItsLedgerAndHandsTheAuthorityBack holds the order the tests
 // above cannot reach without root or a ledger that refuses (#2379): the backup makes the
 // authority only once its ledger's source is resolved and before its archive is written,
-// and the mint reads the identity again, makes the authority, then hands it back.
+// and the mint reads the identity again, makes the authority, then hands it back. Each is
+// called exactly once, as its statement runs (never deferred, in a goroutine or a
+// closure), and the mint's three steps at the top of its body, so none is skipped on a
+// branch the others take.
 func TestTheBackupMintsAfterItsLedgerAndHandsTheAuthorityBack(t *testing.T) {
 	for _, tc := range []struct {
-		fn    string
-		order []string
+		fn       string
+		order    []string
+		maxDepth int
 	}{
-		{"runLocalBackup", []string{"ledgerSource", "mintLoopbackAuthority", "Write"}},
-		{"mintLoopbackAuthority", []string{"PeekDeploymentID", "LoadOrCreateCA", "HandBack"}},
+		// The mint sits in the branch of a wire that serves no TLS and its error's.
+		{"runLocalBackup", []string{"ledgerSource", "mintLoopbackAuthority", "deployarchive.Write"}, 1},
+		{"mintLoopbackAuthority", []string{"state.PeekDeploymentID", "wirecert.LoadOrCreateCA", "acc.HandBack"}, 0},
 	} {
-		first := firstCalls(findFunc(t, tc.fn))
+		calls := callsIn(findFunc(t, tc.fn), tc.order)
 
 		for i, name := range tc.order {
-			if _, ok := first[name]; !ok {
-				t.Fatalf("%s calls no %s", tc.fn, name)
+			if len(calls[name]) != 1 {
+				t.Fatalf("%s calls %s %d times; want once", tc.fn, name, len(calls[name]))
 			}
 
-			if i > 0 && first[tc.order[i-1]] >= first[name] {
+			c := calls[name][0]
+			if c.deferred {
+				t.Errorf("%s calls %s later than its statement (deferred, in a goroutine or a closure)", tc.fn, name)
+			}
+
+			if name != "mintLoopbackAuthority" && c.depth > 0 || c.depth > tc.maxDepth {
+				t.Errorf("%s calls %s %d blocks deep, where it may be skipped", tc.fn, name, c.depth)
+			}
+
+			if i > 0 && calls[tc.order[i-1]][0].pos >= c.pos {
 				t.Errorf("%s calls %s before %s; want %v in that order", tc.fn, name, tc.order[i-1], tc.order)
 			}
 		}
