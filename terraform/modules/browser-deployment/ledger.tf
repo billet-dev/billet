@@ -33,7 +33,7 @@ locals {
   # must be at least.
   ledger_inventory = jsondecode(local.ledger ? jsonencode({
     billet_server_environment = {
-      BILLET_STATE_DSN = "{{ lookup('amazon.aws.ssm_parameter', '${try(var.ledger.dsn_parameter, "")}', region='${local.region}') }}"
+      BILLET_STATE_DSN = "{{ lookup('amazon.aws.ssm_parameter', '${try(var.ledger.dsn_parameter, "")}', region='${local.region}', decrypt=true, on_missing='error', on_denied='error') }}"
     }
     billet_state_ca_bundle_url     = one(module.ledger[*].ssl_bundle_url)
     billet_postgresql_client_major = local.ledger_major

@@ -1322,7 +1322,7 @@ run "a_ledger_in_postgresql_is_the_deployments_own" {
 
   assert {
     condition = (
-      output.converge_inventory.billet_server_environment.BILLET_STATE_DSN == "{{ lookup('amazon.aws.ssm_parameter', '/browsers-test/ledger-dsn', region='eu-west-1') }}" &&
+      output.converge_inventory.billet_server_environment.BILLET_STATE_DSN == "{{ lookup('amazon.aws.ssm_parameter', '/browsers-test/ledger-dsn', region='eu-west-1', decrypt=true, on_missing='error', on_denied='error') }}" &&
       !strcontains(jsonencode(output.converge_inventory), "postgres://") &&
       output.converge_inventory.billet_postgresql_client_major == "18"
     )
