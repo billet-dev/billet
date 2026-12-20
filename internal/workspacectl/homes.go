@@ -452,8 +452,8 @@ func (c *Controller) makeStartHome(ctx context.Context, ws workspace.Workspace, 
 	// THE OBLIGATION BEFORE THE KEY: a record that fails makes no key.
 	// THE GIVE'S BOUND IS ANCHORED BEFORE ITS RECORD, by the wall clock: a process that stopped after the record and
 	// before it took the time would otherwise begin its bound late. The bound is this attempt's; a retry is another.
-	attempt := c.now()
 	attemptMono := time.Now()
+	attempt := c.now()
 
 	if err := c.alloc.RecordComputeHome(ctx, cmp.ID, place, entity, ws.OrganisationID, ws.OwnerID); err != nil {
 		return nodeapi.HomeDelivery{}, fmt.Errorf("record the home's key owed its revocation: %w", err)
