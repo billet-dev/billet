@@ -190,6 +190,19 @@ UPDATE leases SET github_target = @github_target
 -- recorded (migration 64).
 SELECT github_target FROM leases WHERE id = @id;
 
+-- name: RecordLeaseScaleSet :exec
+-- Record the scale set a lease's runner is about to be registered to (#1198).
+--
+-- WRITE-ONCE AND FENCED, as the owner is: the caller reads the column inside the same
+-- transaction and refuses a different set, so the filter only keeps a written value from
+-- ever being replaced, and a reclaimed lease's holder matches no row.
+UPDATE leases SET scale_set_id = @scale_set_id
+ WHERE id = @id AND epoch = @epoch AND scale_set_id = 0;
+
+-- name: ReadLeaseScaleSet :one
+-- The scale set a lease's runner was registered to, 0 when none was recorded (migration 179).
+SELECT scale_set_id FROM leases WHERE id = @id;
+
 -- name: SetLeasePhase :exec
 -- Move a lease to a phase the caller has already validated.
 UPDATE leases SET phase = @phase WHERE id = @id AND epoch = @epoch;

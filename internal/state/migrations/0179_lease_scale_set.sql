@@ -1,0 +1,22 @@
+-- migration 179: lease_scale_set
+--
+-- A KEPT ASSIGNMENT IS COVERED ONLY BY A RUNNER OF ITS OWN SCALE SET (#1198). Kept assignments are
+-- keyed by their scale set, GitHub's id under the target's path (#950, ADR-048), and GitHub's count of
+-- what a set is assigned is that set's alone; what covers them was counted by the tier's label. After
+-- two tiers swap `runs_on`, or a scale set is deleted and made again under a new id, a tier can hold a
+-- busy runner registered to its former set, and that runner was subtracted from what waits on the new
+-- one, so an urgent kept assignment bought nothing until the old runner finished.
+--
+-- `scale_set_id` is the set a lease's runner is registered to, written by the node plane, fenced on the
+-- launch's epoch and once, before it mints the registration, with the id it has just proved is the
+-- tier's and mints under. 0 is a set the ledger cannot tell: a lease written before this migration, a
+-- runner not yet minted, or one billet recovered without minting it; such a lease is counted as the
+-- tier's current set's, as every lease was before, which fails toward buying less, never more. A lease
+-- of another set is still charged to capacity until its release is proved.
+--
+-- Everything between the markers below is PUBLISHED BYTES; the prose is not.
+-- Reformat one tab and every ledger that applied this migration refuses to open.
+
+-- +billet:statement
+ALTER TABLE leases ADD COLUMN scale_set_id INTEGER NOT NULL DEFAULT 0 CHECK (scale_set_id >= 0)
+-- +billet:end

@@ -1135,6 +1135,18 @@ func (q *Queries) ReadLeaseLaunch(ctx context.Context, id string) (ReadLeaseLaun
 	return i, err
 }
 
+const readLeaseScaleSet = `-- name: ReadLeaseScaleSet :one
+SELECT scale_set_id FROM leases WHERE id = $1
+`
+
+// The scale set a lease's runner was registered to, 0 when none was recorded (migration 179).
+func (q *Queries) ReadLeaseScaleSet(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, readLeaseScaleSet, id)
+	var scale_set_id int64
+	err := row.Scan(&scale_set_id)
+	return scale_set_id, err
+}
+
 const reclaimLease = `-- name: ReclaimLease :exec
 UPDATE leases
    SET phase = $1, epoch = epoch + 1,
@@ -1208,6 +1220,27 @@ type RecordLeaseProvedHolderParams struct {
 // and `billet check` name a lease fenced to a claimant by. It decides nothing.
 func (q *Queries) RecordLeaseProvedHolder(ctx context.Context, arg RecordLeaseProvedHolderParams) error {
 	_, err := q.db.ExecContext(ctx, recordLeaseProvedHolder, arg.ProvedHolder, arg.ProvedAt, arg.ID)
+	return err
+}
+
+const recordLeaseScaleSet = `-- name: RecordLeaseScaleSet :exec
+UPDATE leases SET scale_set_id = $1
+ WHERE id = $2 AND epoch = $3 AND scale_set_id = 0
+`
+
+type RecordLeaseScaleSetParams struct {
+	ScaleSetID int64
+	ID         string
+	Epoch      int64
+}
+
+// Record the scale set a lease's runner is about to be registered to (#1198).
+//
+// WRITE-ONCE AND FENCED, as the owner is: the caller reads the column inside the same
+// transaction and refuses a different set, so the filter only keeps a written value from
+// ever being replaced, and a reclaimed lease's holder matches no row.
+func (q *Queries) RecordLeaseScaleSet(ctx context.Context, arg RecordLeaseScaleSetParams) error {
+	_, err := q.db.ExecContext(ctx, recordLeaseScaleSet, arg.ScaleSetID, arg.ID, arg.Epoch)
 	return err
 }
 

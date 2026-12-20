@@ -16,7 +16,15 @@ SELECT CAST(COUNT(*) AS BIGINT) AS active,
        CAST(COALESCE(SUM(CASE WHEN p.status = 'busy' THEN 1 ELSE 0 END), 0) AS BIGINT) AS busy
   FROM leases l LEFT JOIN pool_runners p ON p.lease_id = l.id
  WHERE l.tier = $1 AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity' AND l.deregistered = 0
+   AND (CAST($2 AS BIGINT) = 0 OR l.scale_set_id = 0
+        OR (l.scale_set_id = $2 AND (l.github_target = '' OR LOWER(l.github_target) = $3)))
 `
+
+type CountKeptCoverParams struct {
+	Tier       string
+	ScaleSetID int64
+	Target     string
+}
 
 type CountKeptCoverRow struct {
 	Active  int64
@@ -32,11 +40,18 @@ type CountKeptCoverRow struct {
 // second alone, it made a free runner look claimed and a kept assignment look
 // uncovered (Codex review, 2026-12-02).
 //
+// ONLY THE SET'S OWN RUNNERS (#1198): GitHub's count is the scale set's, so a lease whose runner
+// the node plane registered to another set (a `runs_on` swap, a set made again under a new id),
+// or under another owner, covers none of it and is left out of all three. A lease whose set is
+// not recorded (0: not yet minted, recovered, or written before migration 179) is counted as
+// the set's, as every lease was before, which fails toward buying less; and so is every lease
+// when the caller names no set, a listener built without one.
+//
 // ONE SCAN of the tier's open leases, each with its pool record if it has one: it is
 // read every reconciliation of a tier holding kept assignments, and three scans were
 // as costly as reading the whole pool (2026-12-02).
-func (q *Queries) CountKeptCover(ctx context.Context, tier string) (CountKeptCoverRow, error) {
-	row := q.db.QueryRowContext(ctx, countKeptCover, tier)
+func (q *Queries) CountKeptCover(ctx context.Context, arg CountKeptCoverParams) (CountKeptCoverRow, error) {
+	row := q.db.QueryRowContext(ctx, countKeptCover, arg.Tier, arg.ScaleSetID, arg.Target)
 	var i CountKeptCoverRow
 	err := row.Scan(&i.Active, &i.Claimed, &i.Busy)
 	return i, err

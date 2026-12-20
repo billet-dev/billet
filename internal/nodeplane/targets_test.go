@@ -45,6 +45,8 @@ type targetJIT struct {
 	removed      []string
 	recovered    []string
 	ownerAtMints []string
+	// setAtMints is the scale set the lease recorded as each registration was minted.
+	setAtMints []int64
 	// ownerAtRemoves is the owner the lease recorded as each removal began.
 	ownerAtRemoves []string
 }
@@ -69,6 +71,7 @@ func (j *targetJIT) JITConfig(_ context.Context, _ int, name, _ string) (nodepla
 	if j.store != nil {
 		j.store.mu.Lock()
 		j.ownerAtMints = append(j.ownerAtMints, j.store.leaseTargets["l1"])
+		j.setAtMints = append(j.setAtMints, j.store.leaseSets["l1"])
 		j.store.mu.Unlock()
 	}
 
@@ -482,6 +485,39 @@ func TestAMintRecordsItsOwnerBeforeTheRegistrationExists(t *testing.T) {
 	}
 }
 
+// A MINT RECORDS ITS SCALE SET BEFORE THE REGISTRATION EXISTS, the id the plane proved is the
+// tier's and mints under (#1198): a kept assignment's cover is counted by it, so a runner of a
+// tier's former set covers none of its new set's work.
+func TestAMintRecordsItsScaleSetBeforeTheRegistrationExists(t *testing.T) {
+	t.Parallel()
+
+	store := &fakeStore{lease: &alloc.Lease{ID: "l1", Tier: "tier-a", Node: "n1", Epoch: 1, RequestID: 7}}
+	jitA := &targetJIT{path: ownerA, store: store}
+
+	log := slog.New(slog.DiscardHandler)
+	p := nodeplane.New(log, deployment, time.Minute,
+		nodeplane.WithTierCatalog(twoTargetCatalogue()), nodeplane.WithCommandTimeout(time.Minute))
+
+	srv := httptest.NewServer(nodeplane.Handler(log, p, store, nil,
+		nodeplane.WithTargetJIT(map[string]nodeplane.JITSource{"default": jitA})))
+	t.Cleanup(srv.Close)
+
+	c := dial(t, srv.URL)
+	queueLaunch(t, p, c, "tier-a")
+
+	if _, err := c.JITConfig(t.Context(), 7, "billet-l1", "_work"); err != nil {
+		t.Fatalf("JITConfig: %v", err)
+	}
+
+	jitA.mu.Lock()
+	atMints := append([]int64(nil), jitA.setAtMints...)
+	jitA.mu.Unlock()
+
+	if !slices.Equal(atMints, []int64{7}) {
+		t.Errorf("the lease recorded scale sets %v when the registration was minted, want [7]", atMints)
+	}
+}
+
 // A STORE THAT CANNOT JOURNAL A RUNNER IS REFUSED BEFORE ANYTHING IS MINTED: a
 // registration nothing records is one nothing removes.
 func TestAMintIsRefusedBeforeGitHubWhenItsRunnerCannotBeJournaled(t *testing.T) {
@@ -725,11 +761,11 @@ func TestAMintForAReclaimedLaunchIsRefusedBeforeGitHub(t *testing.T) {
 	}
 
 	store.mu.Lock()
-	owner := store.leaseTargets["l1"]
+	owner, set := store.leaseTargets["l1"], store.leaseSets["l1"]
 	store.mu.Unlock()
 
-	if owner != "" {
-		t.Errorf("the reclaimed lease recorded owner %q", owner)
+	if owner != "" || set != 0 {
+		t.Errorf("the reclaimed lease recorded owner %q and scale set %d", owner, set)
 	}
 }
 
