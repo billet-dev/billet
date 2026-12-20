@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/wirecert"
 )
 
@@ -410,10 +411,13 @@ func (p *actionsProxy) intercept(
 	if err != nil {
 		return
 	}
-	if err := tlsConn.SetDeadline(time.Now().Add(cacheHandlerLimit)); err != nil {
+	// ONE DEADLINE FOR THE GUEST'S CONNECTION AND THE REQUEST'S CONTEXT, so a read the connection's
+	// deadline ended is one the request's bound ended, by its time (#2342).
+	limit := time.Now().Add(cacheHandlerLimit)
+	if err := tlsConn.SetDeadline(limit); err != nil {
 		return
 	}
-	requestCtx, requestCancel := context.WithTimeout(ctx, cacheHandlerLimit)
+	requestCtx, requestCancel := context.WithDeadline(ctx, limit)
 	defer requestCancel()
 	req = req.WithContext(requestCtx)
 
@@ -691,10 +695,12 @@ func (p *actionsProxy) respond(req *http.Request, session *cacheSession) (*http.
 	}
 	// billets says a failure is billet's own to record: not the guest's body, and
 	// not the request's time, whose meaning is not known; `unavailable` outlasts
-	// any later success. A refusal billet decided itself passes nil.
-	billets := func(err error) bool {
+	// any later success. A refusal billet decided itself passes nil. THE REQUEST'S
+	// TIME BY ITS DEADLINE AS WELL AS ITS CONTEXT (#2342): a failure at the bound is in
+	// hand before the context's timer says it ended.
+	billets := func(ctx context.Context, err error) bool {
 		return !errors.Is(err, errActionsBodyCut) && !errors.Is(err, context.Canceled) &&
-			!errors.Is(err, context.DeadlineExceeded) && req.Context().Err() == nil
+			!errors.Is(err, context.DeadlineExceeded) && deadline.Passed(ctx, time.Now()) == nil
 	}
 
 	var replay []byte
@@ -702,7 +708,7 @@ func (p *actionsProxy) respond(req *http.Request, session *cacheSession) (*http.
 		var err error
 		replay, err = io.ReadAll(io.LimitReader(actionsGuestBody{req.Body}, actionsRequestLimit+1))
 		if err != nil {
-			if billets(err) {
+			if billets(req.Context(), err) {
 				observe(req.Context(), alloc.ActionsCacheUnavailable)
 			}
 
@@ -710,7 +716,7 @@ func (p *actionsProxy) respond(req *http.Request, session *cacheSession) (*http.
 				"Actions cache metadata request could not be read"), true
 		}
 		if len(replay) > actionsRequestLimit {
-			if billets(nil) {
+			if billets(req.Context(), nil) {
 				observe(req.Context(), alloc.ActionsCacheUnavailable)
 			}
 
@@ -725,7 +731,7 @@ func (p *actionsProxy) respond(req *http.Request, session *cacheSession) (*http.
 		var err error
 		reservationBound, err = p.service.actionsFinalizeReserved(req.Context(), replay, session)
 		if err != nil {
-			if billets(err) {
+			if billets(req.Context(), err) {
 				observe(req.Context(), alloc.ActionsCacheUnavailable)
 			}
 
@@ -741,7 +747,7 @@ func (p *actionsProxy) respond(req *http.Request, session *cacheSession) (*http.
 				switch {
 				case errors.Is(err, errActionsPublicationDisabled):
 					observe(req.Context(), alloc.ActionsCacheDisabled)
-				case billets(err):
+				case billets(req.Context(), err):
 					observe(req.Context(), alloc.ActionsCacheUnavailable)
 				}
 
@@ -773,7 +779,7 @@ func (p *actionsProxy) respond(req *http.Request, session *cacheSession) (*http.
 			switch {
 			case errors.Is(err, errActionsPublicationDisabled):
 				p.service.observeActions(req.Context(), session, alloc.ActionsCacheDisabled)
-			case billets(err):
+			case billets(req.Context(), err):
 				p.service.observeActions(req.Context(), session, alloc.ActionsCacheUnavailable)
 			}
 
