@@ -332,3 +332,68 @@ func TestAListenerFollowsItsRemadeScaleSetThroughARecovery(t *testing.T) {
 		return oldForgotten(t, a)
 	})
 }
+
+// AND ITS OLD SET'S IDLE RUNNER SERVES IT NO MORE (#2377 review, with #2376's count by set): a runner the
+// node plane recorded to the set the tier left takes none of the new set's work, so once the listener has
+// followed its set the tier buys for the new set's waiting job and retires the old set's idle runner.
+func TestAFollowedSetsWorkIsBoughtForBesideTheOldSetsIdleRunner(t *testing.T) {
+	t.Parallel()
+
+	db, a := remadeAllocator(t)
+	registerHost(t, a)
+
+	set := 101
+	l := NewListener(a, "linux", nil, WithCompletionStore(db), WithGitHubTarget("acme"), WithScaleSetID(set),
+		WithRunner(&launchLog{}), WithScaleSetSource(func() int { return set }),
+		WithSessionReopen(func(context.Context) (Session, error) {
+			set = 202
+
+			return &fakeSession{}, nil
+		}))
+
+	if err := l.reconcilePool(t.Context(), 1); err != nil {
+		t.Fatalf("reconcile on set 101: %v", err)
+	}
+
+	old, err := a.PoolRunners(t.Context(), "linux")
+	if err != nil || len(old) != 1 {
+		t.Fatalf("the pool is %+v, %v; want its one runner of set 101", old, err)
+	}
+
+	lease, err := a.Lease(t.Context(), old[0].LeaseID)
+	if err != nil {
+		t.Fatalf("read the runner's lease: %v", err)
+	}
+
+	if err := a.RecordLeaseScaleSet(t.Context(), lease.ID, lease.Epoch, 101); err != nil {
+		t.Fatalf("record the set the runner was minted on: %v", err)
+	}
+
+	if err := l.openFirstSession(t.Context()); err != nil || l.scaleSetID != 202 {
+		t.Fatalf("openFirstSession: %v, serving %d; want the set made again, 202", err, l.scaleSetID)
+	}
+
+	if err := l.reconcilePool(t.Context(), 1); err != nil {
+		t.Fatalf("reconcile on set 202: %v", err)
+	}
+
+	now, err := a.PoolRunners(t.Context(), "linux")
+	if err != nil {
+		t.Fatalf("PoolRunners: %v", err)
+	}
+
+	var bought, oldIdle int
+
+	for _, r := range now {
+		switch {
+		case r.LeaseID != old[0].LeaseID:
+			bought++
+		case r.Status == alloc.PoolRunnerIdle:
+			oldIdle++
+		}
+	}
+
+	if bought != 1 || oldIdle != 0 {
+		t.Fatalf("the pool is %+v; want one runner bought for set 202 and the old set's idle runner retired", now)
+	}
+}
