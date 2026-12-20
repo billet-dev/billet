@@ -94,6 +94,14 @@ fail() {
   if [ -n "${2:-}" ] && [ -f "$2" ]; then
     if grep -Eq "^(fatal|failed): " "$2"; then
       grep -En -B8 -A25 -m1 "^(fatal|failed): " "$2" >&2
+      # AND THE LAST, where a later failure ended the run after the first was rescued.
+      local first last
+      first=$(grep -En "^(fatal|failed): " "$2" | head -n1 | cut -d: -f1)
+      last=$(grep -En "^(fatal|failed): " "$2" | tail -n1 | cut -d: -f1)
+      if [ "$last" != "$first" ]; then
+        echo "--- the last failure, at line $last:" >&2
+        sed -n "$((last > 8 ? last - 8 : 1)),$((last + 25))p" "$2" >&2
+      fi
     else
       tail -n 60 "$2" >&2
     fi
@@ -780,6 +788,75 @@ FAKE
   chmod 0755 "$fakes/$tool"
 done
 
+# SYSTEMD-RUN IN THE NAMESPACE, where there is no bus to start a transient unit on: the
+# role runs `billet check` and `billet status` in the server unit's environment through
+# systemd-run with EnvironmentFile= (billet_check_through_unit_environment, #2359), which
+# this runs as systemd would, in the case's own namespace: the environment file read as
+# systemd reads one (a leading `-` makes it optional; NAME=value lines, the value verbatim,
+# `#` and `;` comments), -E and --setenv applied after it, and the command's exit status
+# returned. Only with BILLET_GATE_SERVICES, as the other service fakes; otherwise the
+# real one.
+cat >"$work/systemd-run-fake.py" <<'PYRUN'
+import os, re, sys
+args = sys.argv[1:]
+env = dict(os.environ)
+files, sets = [], []
+while args and args[0].startswith('-'):
+    a = args.pop(0)
+    if a == '--':
+        break
+    if a in ('-p', '--property', '-E', '--setenv'):
+        value = args.pop(0)
+        (files if a in ('-p', '--property') else sets).append(value)
+    elif a.startswith('--property='):
+        files.append(a.split('=', 1)[1])
+    elif a.startswith('--setenv='):
+        sets.append(a.split('=', 1)[1])
+    elif a in ('--quiet', '--pipe', '--wait', '--collect') or a.startswith(('--service-type=', '--uid=')):
+        continue
+    else:
+        sys.exit('the systemd-run fake does not know ' + a)
+for prop in files:
+    key, _, value = prop.partition('=')
+    if key == 'User':
+        continue
+    if key != 'EnvironmentFile':
+        sys.exit('the systemd-run fake does not know the property ' + key)
+    optional = value.startswith('-')
+    path = value[1:] if optional else value
+    try:
+        text = open(path).read()
+    except FileNotFoundError:
+        if optional:
+            continue
+        sys.exit('systemd-run fake: no environment file ' + path)
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line[0] in '#;':
+            continue
+        name, sep, val = line.partition('=')
+        if sep and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name.strip()):
+            env[name.strip()] = val
+for pair in sets:
+    name, _, val = pair.partition('=')
+    env[name] = val
+if not args:
+    sys.exit('the systemd-run fake was given no command')
+os.execvpe(args[0], args, env)
+PYRUN
+real=$(command -v systemd-run || true)
+cat >"$fakes/systemd-run" <<FAKE
+#!/bin/sh
+if [ -z "\${BILLET_GATE_LOG:-}" ] && [ -r /var/lib/billet-gate.env ]; then . /var/lib/billet-gate.env; fi
+if [ -n "\${BILLET_GATE_SERVICES:-}" ]; then
+  printf 'role=systemd-run\nargv=%s\n---\n' "\$*" >>"\${BILLET_GATE_LOG:-/dev/null}"
+  exec '$python' '$work/systemd-run-fake.py' "\$@"
+fi
+if [ -z '$real' ]; then echo 'systemd-run is unavailable outside the recovery fake' >&2; exit 97; fi
+exec '$real' "\$@"
+FAKE
+chmod 0755 "$fakes/systemd-run"
+
 cat >"$fakes/suffix" <<'FAKE'
 #!/bin/sh
 printf 'role=suffix\nargv0=%s\nargv=%s\nuid=%s\n---\n' "$0" "$*" "$(id -u)" >>"${BILLET_GATE_LOG:-/dev/null}"
@@ -1077,6 +1154,16 @@ failed_at() {
   awk '/^TASK \[/ { t=$0; sub(/^TASK \[/, "", t); sub(/\] \*+$/, "", t); sub(/^billet_dev\.billet\.host : /, "", t) }
        /^(fatal|failed): / { print t; exit }' "$work/cases/$1/out"
 }
+# The task whose failure ENDED the run: the last fatal one. A role rescues some failures
+# and goes on (a cordon it could not take, for one), so the first fatal task is not always
+# what stopped the play; a refusal's expectation reads the first (failed_at), and a play
+# that should have succeeded is reported by the last, with the first beside it when they
+# differ, so a rescued failure never hides the one that ended the run.
+last_failed_at() {
+  awk '/^TASK \[/ { t=$0; sub(/^TASK \[/, "", t); sub(/\] \*+$/, "", t); sub(/^billet_dev\.billet\.host : /, "", t) }
+       /^(fatal|failed): / { last = t }
+       END { print last }' "$work/cases/$1/out"
+}
 # Only a terminal failure retains a task window. Progress in a later task
 # cannot replace it; keep item details for the decoder to judge an aggregate.
 # ansible-core 2.21.2 default.py (2026-09-14): _task_start caches TASK and
@@ -1136,7 +1223,15 @@ expect_final() {
   done
 }
 expect_allowed() {
-  [ "$status" -eq 0 ] || fail "$1: the play failed at \"$(failed_at "$1")\", want success" "$work/cases/$1/out"
+  if [ "$status" -ne 0 ]; then
+    local first last
+    first=$(failed_at "$1")
+    last=$(last_failed_at "$1")
+    if [ "$first" = "$last" ]; then
+      fail "$1: the play failed at \"$last\", want success" "$work/cases/$1/out"
+    fi
+    fail "$1: the play failed at \"$last\" (its first failure, at \"$first\", was rescued), want success" "$work/cases/$1/out"
+  fi
   echo "ok   $1: allowed"
 }
 facts() { grep -o 'GATE shape=.* end=\.' "$work/cases/$1/out" | tail -1; }
