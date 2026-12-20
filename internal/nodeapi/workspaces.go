@@ -59,7 +59,8 @@ const (
 	// CommandGoldenDisks lists the golden families a host's store holds.
 	CommandGoldenDisks CommandKind = "golden_disks"
 	// CommandGoldenReclaim removes golden families from a host's store, on the
-	// ledger's proof that nothing names them.
+	// ledger's proof that nothing names them; from VersionGoldenStorage only from the
+	// store its Store names, where it names one.
 	CommandGoldenReclaim CommandKind = "golden_reclaim"
 	// CommandNodeFingerprint asks a host its compatibility fingerprint for an image.
 	CommandNodeFingerprint CommandKind = "node_fingerprint"

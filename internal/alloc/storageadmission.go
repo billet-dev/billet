@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -207,6 +208,16 @@ type StorageCharges struct {
 	UnenforcedStores []UnenforcedStore
 }
 
+// Total is what the deployment's limit sums, every open workspace's disks and every golden's held to it,
+// never added past what an int64 holds.
+func (c StorageCharges) Total() int64 {
+	if c.GoldensCharged > math.MaxInt64-c.Charged {
+		return math.MaxInt64
+	}
+
+	return c.Charged + c.GoldensCharged
+}
+
 // UnenforcedStore is a store holding goldens not yet held to server.workspaces.max_storage (#516 stage 4):
 // Goldens of them, and whether a host at GoldenDisksWireVersion has ever listed it (Listed): never, so none
 // of its goldens is, or since, so these are unread ones no listing yet looked for.
@@ -402,12 +413,13 @@ func (a *Allocator) UnreadGoldensOf(ctx context.Context, store string) ([]string
 	return ids, nil
 }
 
-// NodeBuildsIn says whether node's current registration is epoch, at wire, and builds goldens in store
-// (#516 stage 4): what a reclaim of a family from store is held to before its answer proves the family
-// gone. A node never registered is not.
-func (a *Allocator) NodeBuildsIn(ctx context.Context, node string, epoch int64, store string, wire int) (bool,
-	error,
-) {
+// NodeBuildsIn says whether node's current registration is epoch, by the process incarnation, at wire, and
+// builds goldens in store (#516 stage 4): what a reclaim of a family from store is held to before its
+// answer proves the family gone. A node never registered is not, nor is a registration that named no
+// process, whose word a process the plane still holds may be answering.
+func (a *Allocator) NodeBuildsIn(ctx context.Context, node, incarnation string, epoch int64, store string,
+	wire int,
+) (bool, error) {
 	held := false
 
 	err := a.db.View(ctx, func(tx querier) error {
@@ -420,7 +432,8 @@ func (a *Allocator) NodeBuildsIn(ctx context.Context, node string, epoch int64, 
 			return err
 		}
 
-		held = reg.Epoch == epoch && reg.GoldenStore == store && reg.WireVersion >= int64(wire)
+		held = reg.Epoch == epoch && reg.GoldenStore == store && reg.WireVersion >= int64(wire) &&
+			incarnation != "" && reg.Incarnation == incarnation
 
 		return nil
 	})
@@ -437,10 +450,10 @@ func (a *Allocator) NodeBuildsIn(ctx context.Context, node string, epoch int64, 
 // store's unread goldens as UnreadGoldensOf read them before the listing was asked, is still unread, so a
 // listing that should have read it could not; and that the store was listed, which holds its goldens to
 // server.workspaces.max_storage from then on. In one transaction, and only while epoch is the node's
-// current registration, at GoldenDisksWireVersion or newer, and that registration builds in store: a
-// node registered since may list another store, and its word on this one is none. Whether it was
-// recorded is said; a size that is no size is refused.
-func (a *Allocator) RecordStoreListing(ctx context.Context, node string, epoch int64, store string,
+// current registration, by the process incarnation, at GoldenDisksWireVersion or newer, and that
+// registration builds in store: a node registered since may list another store, and its word on this
+// one is none. Whether it was recorded is said; a size that is no size is refused.
+func (a *Allocator) RecordStoreListing(ctx context.Context, node, incarnation string, epoch int64, store string,
 	listedAt time.Time, unread []string, sizes map[string]int64,
 ) (bool, error) {
 	if node == "" || store == "" || epoch <= 0 || listedAt.IsZero() {
@@ -465,7 +478,8 @@ func (a *Allocator) RecordStoreListing(ctx context.Context, node string, epoch i
 			return fmt.Errorf("alloc: read node %s's store: %w", node, err)
 		}
 
-		if reg.Epoch != epoch || reg.GoldenStore != store || reg.WireVersion < GoldenDisksWireVersion {
+		if reg.Epoch != epoch || reg.GoldenStore != store || reg.WireVersion < GoldenDisksWireVersion ||
+			incarnation == "" || reg.Incarnation != incarnation {
 			return nil
 		}
 

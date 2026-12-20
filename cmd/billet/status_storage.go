@@ -39,7 +39,7 @@ func storageStatusLine(w *config.WorkspacesConfig, charges alloc.StorageCharges)
 		line += "; not limited (server.workspaces sets no max_storage or max_storage_per_owner)"
 	default:
 		if w.MaxStorage > 0 {
-			line += ", together " + config.ByteSize(charges.Charged+charges.GoldensCharged).Approx() +
+			line += ", together " + config.ByteSize(charges.Total()).Approx() +
 				" of max_storage " + w.MaxStorage.Approx()
 		}
 

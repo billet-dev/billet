@@ -2,24 +2,33 @@ package node
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provider"
 )
 
-// familySizer is a host whose store says each golden family's size.
+// familySizer is a host whose store says each golden family's size, on store, and records what it reclaimed.
 type familySizer struct {
 	*launchingHost
 
-	disks []provider.GoldenDisk
+	disks     []provider.GoldenDisk
+	store     string
+	reclaimed []string
 }
+
+func (s *familySizer) StoreID(context.Context) (string, error) { return s.store, nil }
 
 func (s *familySizer) GoldenDisks(context.Context) ([]provider.GoldenDisk, error) {
 	return s.disks, nil
 }
 
-func (s *familySizer) ReclaimGolden(context.Context, string) error { return nil }
+func (s *familySizer) ReclaimGolden(_ context.Context, builder string) error {
+	s.reclaimed = append(s.reclaimed, builder)
+
+	return nil
+}
 
 // A HOST SAYS EACH GOLDEN FAMILY'S SIZE AS ITS STORE SAID IT (#516 stage 4), and none for a size that is no
 // size.
@@ -37,5 +46,27 @@ func TestAHostSaysWhatItsStoreHolds(t *testing.T) {
 
 	if len(disks.Disks) != 2 || disks.Disks[0].Bytes != 8<<30 || disks.Disks[1].Bytes != 0 {
 		t.Errorf("the families are said as %+v, want a's 8 GiB and none of b's", disks.Disks)
+	}
+}
+
+// A HOST RECLAIMS A GOLDEN FAMILY ONLY FROM THE STORE ITS PLANE NAMES (#516 stage 4): a family absent from
+// the store it is on now says nothing of the one its golden's disk is in.
+func TestAHostReclaimsOnlyFromTheStoreItsPlaneNames(t *testing.T) {
+	t.Parallel()
+
+	r, host := launchingRunner(t, nil)
+	store := &familySizer{launchingHost: host, store: "ceph:b/pool"}
+	r.provider = store
+
+	var out nodeapi.WorkspaceResult
+	if err := r.goldenReclaim(t.Context(), nodeapi.WorkspaceCommand{Builders: []string{"a"}, Store: "ceph:a/pool"},
+		&out); err == nil || !strings.Contains(err.Error(), "ceph:a/pool") || len(store.reclaimed) != 0 ||
+		len(out.Reclaimed) != 0 {
+		t.Fatalf("a reclaim naming another store answered %v, reclaiming %v", err, store.reclaimed)
+	}
+
+	if err := r.goldenReclaim(t.Context(), nodeapi.WorkspaceCommand{Builders: []string{"a"}, Store: "ceph:b/pool"},
+		&out); err != nil || len(out.Reclaimed) != 1 {
+		t.Fatalf("a reclaim naming its own store answered %v, reclaiming %v", err, out.Reclaimed)
 	}
 }

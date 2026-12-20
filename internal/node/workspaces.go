@@ -955,6 +955,26 @@ func (r *Runner) goldenReclaim(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		return err
 	}
 
+	// ONLY FROM THE STORE THE PLANE NAMES (VersionGoldenStorage, #516 stage 4): a family absent from another
+	// store says nothing of the one the golden's disk is in, and its removal would end the golden's charge.
+	if cmd.Store != "" {
+		ids, err := capability[provider.GoldenStore](r.provider, "say which store it is on")
+		if err != nil {
+			return err
+		}
+
+		id, err := ids.StoreID(ctx)
+		if err != nil {
+			return fmt.Errorf("read which store this node is on, so no golden family of %s is reclaimed here: %w",
+				cmd.Store, err)
+		}
+
+		if id != cmd.Store {
+			return fmt.Errorf("this node is on store %s, not %s, so no golden family of that store is reclaimed here",
+				id, cmd.Store)
+		}
+	}
+
 	var errs []error
 
 	for _, builder := range cmd.Builders {

@@ -680,13 +680,14 @@ func (q *Queries) ReadGolden(ctx context.Context, id string) (Golden, error) {
 }
 
 const readNodeGoldenStore = `-- name: ReadNodeGoldenStore :one
-SELECT golden_store, epoch, wire_version FROM nodes WHERE name = $1
+SELECT golden_store, epoch, wire_version, incarnation FROM nodes WHERE name = $1
 `
 
 type ReadNodeGoldenStoreRow struct {
 	GoldenStore string
 	Epoch       int64
 	WireVersion int64
+	Incarnation string
 }
 
 // The store a node's current registration builds goldens in, that registration's epoch and wire (#516
@@ -695,7 +696,12 @@ type ReadNodeGoldenStoreRow struct {
 func (q *Queries) ReadNodeGoldenStore(ctx context.Context, name string) (ReadNodeGoldenStoreRow, error) {
 	row := q.db.QueryRowContext(ctx, readNodeGoldenStore, name)
 	var i ReadNodeGoldenStoreRow
-	err := row.Scan(&i.GoldenStore, &i.Epoch, &i.WireVersion)
+	err := row.Scan(
+		&i.GoldenStore,
+		&i.Epoch,
+		&i.WireVersion,
+		&i.Incarnation,
+	)
 	return i, err
 }
 

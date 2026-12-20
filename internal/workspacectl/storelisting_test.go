@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -29,6 +30,14 @@ type listingWire struct {
 	absent bool
 	// reclaiming runs once, while the next reclaim is answered.
 	reclaiming func()
+	// reclaims are the fences and bodies every reclaim was asked with.
+	reclaims []reclaimAsk
+}
+
+// reclaimAsk is one reclaim as the plane asked it.
+type reclaimAsk struct {
+	fence nodeplane.WorkspaceDispatch
+	body  nodeapi.WorkspaceCommand
 }
 
 func (w *listingWire) target(node string, wire int, epoch int64) {
@@ -55,7 +64,7 @@ func (w *listingWire) WorkspaceTargetOf(name string) (nodeplane.WorkspaceTarget,
 }
 
 func (w *listingWire) WorkspaceCommand(_ context.Context, node string, kind nodeapi.CommandKind,
-	body nodeapi.WorkspaceCommand, _ nodeplane.WorkspaceDispatch,
+	body nodeapi.WorkspaceCommand, fence nodeplane.WorkspaceDispatch,
 ) (nodeapi.CommandResult, string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -63,6 +72,8 @@ func (w *listingWire) WorkspaceCommand(_ context.Context, node string, kind node
 	switch kind {
 	case nodeapi.CommandGoldenDisks:
 	case nodeapi.CommandGoldenReclaim:
+		w.reclaims = append(w.reclaims, reclaimAsk{fence: fence, body: body})
+
 		if w.reclaiming != nil {
 			w.reclaiming()
 			w.reclaiming = nil
@@ -112,7 +123,7 @@ func registerAt(t *testing.T, a *alloc.Allocator, node string, wire int) int64 {
 	t.Helper()
 
 	epoch, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
-		Name: node, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
+		Name: node, Incarnation: netHolder, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
 		RunsWorkspaces: true, BuildsGoldens: true, GoldenStore: netStore,
 		WireMin: 12, WireMax: wire, WireVersion: wire,
 	})
@@ -208,11 +219,15 @@ func TestAStoreIsHeldToTheLimitOnlyOnceAHostAtTheWireListsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// failing is what a pass that fails must say, none for a pass that must not.
+	failing := ""
+
 	held := func(t *testing.T, step string, unknown int64, stores []alloc.UnenforcedStore) {
 		t.Helper()
 
-		if err := c.reclaimSweep(ctx); err != nil {
-			t.Fatalf("%s: reclaimSweep: %v", step, err)
+		if err := c.reclaimSweep(ctx); (err == nil) != (failing == "") ||
+			(err != nil && !strings.Contains(err.Error(), failing)) {
+			t.Fatalf("%s: reclaimSweep answered %v, want an error saying %q", step, err, failing)
 		}
 
 		charges, err := a.WorkspaceStorageCharges(ctx)
@@ -244,7 +259,11 @@ func TestAStoreIsHeldToTheLimitOnlyOnceAHostAtTheWireListsIt(t *testing.T) {
 	wire.mu.Lock()
 	wire.absent = true
 	wire.mu.Unlock()
+
+	failing = "its answer carried no listing"
 	held(t, "an answer carrying no listing", 0, notYet)
+
+	failing = ""
 
 	wire.mu.Lock()
 	wire.absent = false
@@ -353,5 +372,76 @@ func TestAGoldensRemovalIsRecordedOnlyFromItsStoresRegistration(t *testing.T) {
 
 	if got := removing(); got.State != workspace.GoldenRemoved {
 		t.Errorf("after a reclaim by the registration serving its store the golden is %s, want removed", got.State)
+	}
+
+	// EVERY RECLAIM WAS FENCED TO THE PROCESS ITS REGISTRATION NAMES, AND NAMED THE GOLDEN'S STORE, which a
+	// host at the wire reclaims from alone.
+	wire.mu.Lock()
+	defer wire.mu.Unlock()
+
+	if len(wire.reclaims) != 2 {
+		t.Fatalf("%d reclaims were asked, want 2", len(wire.reclaims))
+	}
+
+	for i, ask := range wire.reclaims {
+		if ask.fence.Incarnation != netHolder || ask.body.Store != g.StoreID {
+			t.Errorf("reclaim %d was asked of %q naming store %q, want %q and %q", i, ask.fence.Incarnation,
+				ask.body.Store, netHolder, g.StoreID)
+		}
+	}
+}
+
+// A LISTING AT THE WIRE THAT CANNOT BE RECORDED LEAVES THE STORE TO THE NEXT HOST OF IT AT THE WIRE (#516
+// stage 4): one whose registration the plane's target no longer names answers, but is no word on the store,
+// and another host of the store that is is asked in the same pass.
+func TestAListingThatCannotBeRecordedLeavesTheStoreToTheNextHost(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	db, err := state.Open(ctx, ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 64, MaxMemory: 128 * config.GiB}, nil)
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	// BOTH AT THE WIRE; THE ONE THAT SORTS FIRST TARGETED UNDER AN EPOCH ITS LEDGER DOES NOT HOLD.
+	const stale = "fc-0"
+
+	wire := &listingWire{targets: map[string]nodeplane.WorkspaceTarget{}}
+	wire.target(stale, nodeapi.VersionGoldenStorage, registerAt(t, a, stale, nodeapi.VersionGoldenStorage)+100)
+	wire.target(netHost, nodeapi.VersionGoldenStorage, registerAt(t, a, netHost, nodeapi.VersionGoldenStorage))
+
+	g := unreadGolden(t, a)
+	wire.say([]nodeapi.GoldenDisk{{Builder: g.BuilderCompute, Deployment: netDeployment}})
+
+	c, err := New(a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+		slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.reclaimSweep(ctx); err != nil {
+		t.Fatalf("reclaimSweep: %v", err)
+	}
+
+	wire.mu.Lock()
+	listed := slices.Clone(wire.listed)
+	wire.mu.Unlock()
+
+	if !slices.Equal(listed, []string{stale, netHost}) {
+		t.Fatalf("the store was asked of %v, want %s and then %s", listed, stale, netHost)
+	}
+
+	charges, err := a.WorkspaceStorageCharges(ctx)
+	if err != nil || charges.GoldensUnknown != 1 || len(charges.UnenforcedStores) != 0 {
+		t.Errorf("after the pass %d goldens are unknown, stores not yet held %+v (%v); want the next host's "+
+			"listing recorded", charges.GoldensUnknown, charges.UnenforcedStores, err)
 	}
 }

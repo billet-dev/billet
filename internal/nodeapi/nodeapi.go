@@ -1717,7 +1717,9 @@ const (
 	// VersionGoldenStorage is the version from which a host of a store says the size of each golden
 	// family it lists (GoldenDisk.Bytes, #516 stage 4), its disk's generation as the store provisioned
 	// it: what a golden is charged against server.workspaces.max_storage once it is read, and the listing
-	// that, once a host at it made one of a store, holds that store's goldens to the limit.
+	// that, once a host at it made one of a store, holds that store's goldens to the limit. From it a host
+	// reclaims a golden family only from the store CommandGoldenReclaim names (WorkspaceCommand.Store), so
+	// a golden's removal, which ends its charge, is proved only of its own store.
 	//
 	// REPORTED, NEVER REFUSED: below it a family says no size, and the node's client drops the field; a
 	// store listed only below it holds none of its goldens to the limit yet. MinVersion does not move.

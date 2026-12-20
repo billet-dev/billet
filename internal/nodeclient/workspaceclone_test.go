@@ -1,7 +1,9 @@
 package nodeclient
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -274,16 +276,33 @@ func TestACheckoutsSizeIsSaidOnlyOnTheWireThatCarriesIt(t *testing.T) {
 		t.Errorf("at the root size's wire answered %+v (%s), want it said", root.Workspace, root.Error)
 	}
 
-	// A GOLDEN FAMILY'S SIZE ONLY ON THE WIRE THAT CARRIES IT (#516 stage 4): the one just below it says
-	// none, and keeps the family itself.
-	storageBelow := execute(t.Context(), &sizedCompute{}, cmd, false, nodeapi.VersionGoldenStorage-1)
-	if !storageBelow.OK || storageBelow.Workspace == nil || len(storageBelow.Workspace.Disks) != 1 ||
-		storageBelow.Workspace.Disks[0].Bytes != 0 {
-		t.Errorf("just below the family size's wire answered %+v (%s), want the family and no size",
-			storageBelow.Workspace, storageBelow.Error)
+	// A GOLDEN FAMILY'S SIZE ONLY ON THE WIRE THAT CARRIES IT (#516 stage 4): a listing just below it says
+	// none, as a plane of that wire's strict decoder reads it, and keeps the family itself.
+	listing := nodeapi.Command{ID: "l2", Kind: nodeapi.CommandGoldenDisks, Workspace: &nodeapi.WorkspaceCommand{}}
+	storageBelow := execute(t.Context(), &sizedCompute{}, listing, false, nodeapi.VersionGoldenStorage-1)
+
+	encoded, err := json.Marshal(storageBelow.Workspace)
+	if err != nil {
+		t.Fatalf("encode the listing: %v", err)
 	}
 
-	storage := execute(t.Context(), &sizedCompute{}, cmd, false, nodeapi.VersionGoldenStorage)
+	var earlier struct {
+		Disks []struct {
+			Builder string `json:"builder"`
+		} `json:"disks"`
+		CheckoutBytes int64 `json:"checkout_bytes"`
+		RootBytes     int64 `json:"root_bytes"`
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(encoded))
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(&earlier); err != nil || len(earlier.Disks) != 1 || earlier.Disks[0].Builder != "a" {
+		t.Errorf("just below the family size's wire the listing %s decodes strictly as %+v (%v), want the family "+
+			"and no size", encoded, earlier, err)
+	}
+
+	storage := execute(t.Context(), &sizedCompute{}, listing, false, nodeapi.VersionGoldenStorage)
 	if !storage.OK || storage.Workspace == nil || len(storage.Workspace.Disks) != 1 ||
 		storage.Workspace.Disks[0].Bytes != 1<<33 {
 		t.Errorf("at the family size's wire answered %+v (%s), want it said", storage.Workspace, storage.Error)

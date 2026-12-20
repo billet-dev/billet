@@ -2,6 +2,7 @@ package alloc
 
 import (
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -65,7 +66,7 @@ func listingHost(t *testing.T, a *Allocator) int64 {
 func listStore(t *testing.T, a *Allocator, epoch int64, unread []string, sizes map[string]int64) {
 	t.Helper()
 
-	recorded, err := a.RecordStoreListing(t.Context(), wsHost, epoch, wsStore, time.Now(), unread, sizes)
+	recorded, err := a.RecordStoreListing(t.Context(), wsHost, wsHolder, epoch, wsStore, time.Now(), unread, sizes)
 	if err != nil || !recorded {
 		t.Fatalf("RecordStoreListing: %t, %v", recorded, err)
 	}
@@ -132,14 +133,32 @@ func TestAGoldenIsChargedUntilItsRemovalIsRecorded(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	a, below := newWorkspaceAllocator(t)
-	g := publishedGolden(t, a, below)
+	a, epoch := newWorkspaceAllocator(t)
+	g := publishedGolden(t, a, epoch)
 	family := map[string]int64{g.BuilderCompute: 20 << 30}
 
-	notRecorded := func(name, node string, epoch int64, store string) {
+	// THE SAME PROCESS, ITS STORE, BELOW THE WIRE; then a registration that named no process.
+	register := func(incarnation string, wire int) int64 {
 		t.Helper()
 
-		recorded, err := a.RecordStoreListing(ctx, node, epoch, store, time.Now(), []string{g.ID}, family)
+		reg := testRegistration(wsHost, config.ProviderFirecracker)
+		reg.Incarnation = incarnation
+		reg.VCPU, reg.Memory = 8, 16*config.GiB
+		reg.WireMax, reg.WireVersion = wire, wire
+		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+
+		e, err := a.RegisterNode(ctx, reg)
+		if err != nil {
+			t.Fatalf("RegisterNode: %v", err)
+		}
+
+		return e
+	}
+
+	notRecorded := func(name, node, incarnation string, epoch int64, store string) {
+		t.Helper()
+
+		recorded, err := a.RecordStoreListing(ctx, node, incarnation, epoch, store, time.Now(), []string{g.ID}, family)
 		if err != nil || recorded {
 			t.Fatalf("a listing %s answered %t, %v; want nothing recorded", name, recorded, err)
 		}
@@ -153,18 +172,22 @@ func TestAGoldenIsChargedUntilItsRemovalIsRecorded(t *testing.T) {
 		}
 	}
 
-	notRecorded("of a registration below the wire", wsHost, below, wsStore)
+	// EACH ITS NODE'S CURRENT REGISTRATION WHEN ASKED, so nothing but what it names refuses it.
+	notRecorded("of a registration below the wire", wsHost, wsHolder, register(wsHolder, WorkspaceWireVersion), wsStore)
+	notRecorded("of a registration that named no process", wsHost, "", register("", GoldenDisksWireVersion), wsStore)
 
 	earlier := listingHost(t, a)
-	epoch := listingHost(t, a)
+	epoch = listingHost(t, a)
 
-	notRecorded("of another store than its node builds in", wsHost, epoch, "ceph:other/pool")
-	notRecorded("of an earlier registration", wsHost, earlier, wsStore)
-	notRecorded("of a later registration", wsHost, epoch+1, wsStore)
-	notRecorded("by a node never registered", "nobody", epoch, wsStore)
+	notRecorded("of another store than its node builds in", wsHost, wsHolder, epoch, "ceph:other/pool")
+	notRecorded("of an earlier registration", wsHost, wsHolder, earlier, wsStore)
+	notRecorded("of a later registration", wsHost, wsHolder, epoch+1, wsStore)
+	notRecorded("by another process than its registration's", wsHost, "another-process", epoch, wsStore)
+	notRecorded("by no process named", wsHost, "", epoch, wsStore)
+	notRecorded("by a node never registered", "nobody", wsHolder, epoch, wsStore)
 
 	for _, size := range []int64{0, -1, 1 << 51, 8<<30 + 1} {
-		if _, err := a.RecordStoreListing(ctx, wsHost, epoch, wsStore, time.Now(), nil,
+		if _, err := a.RecordStoreListing(ctx, wsHost, wsHolder, epoch, wsStore, time.Now(), nil,
 			map[string]int64{g.BuilderCompute: size}); err == nil {
 			t.Errorf("a family's size of %d was recorded", size)
 		}
@@ -384,22 +407,51 @@ func TestANodeBuildsInAStoreOnlyAsItsCurrentRegistrationSays(t *testing.T) {
 	a, _ := newWorkspaceAllocator(t)
 	epoch := listingHost(t, a)
 
+	unnamedReg := testRegistration("unnamed", config.ProviderFirecracker)
+	unnamedReg.Incarnation = ""
+	unnamedReg.WireMax, unnamedReg.WireVersion = GoldenDisksWireVersion, GoldenDisksWireVersion
+	unnamedReg.RunsWorkspaces, unnamedReg.BuildsGoldens, unnamedReg.GoldenStore = true, true, wsStore
+
+	unnamed, err := a.RegisterNode(ctx, unnamedReg)
+	if err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+
 	for _, tc := range []struct {
-		name  string
-		node  string
-		epoch int64
-		store string
-		wire  int
-		want  bool
+		name        string
+		node        string
+		incarnation string
+		epoch       int64
+		store       string
+		wire        int
+		want        bool
 	}{
-		{"its registration", wsHost, epoch, wsStore, GoldenDisksWireVersion, true},
-		{"an earlier registration", wsHost, epoch - 1, wsStore, 0, false},
-		{"another store", wsHost, epoch, "ceph:other/pool", 0, false},
-		{"a wire it is below", wsHost, epoch, wsStore, GoldenDisksWireVersion + 1, false},
-		{"a node never registered", "nobody", epoch, wsStore, 0, false},
+		{"its registration", wsHost, wsHolder, epoch, wsStore, GoldenDisksWireVersion, true},
+		{"an earlier registration", wsHost, wsHolder, epoch - 1, wsStore, 0, false},
+		{"another process", wsHost, "another-process", epoch, wsStore, 0, false},
+		{"no process named", wsHost, "", epoch, wsStore, 0, false},
+		{"another store", wsHost, wsHolder, epoch, "ceph:other/pool", 0, false},
+		{"a wire it is below", wsHost, wsHolder, epoch, wsStore, GoldenDisksWireVersion + 1, false},
+		{"a node never registered", "nobody", wsHolder, epoch, wsStore, 0, false},
+		{"a registration that named no process", "unnamed", "", unnamed, wsStore, 0, false},
 	} {
-		if got, err := a.NodeBuildsIn(ctx, tc.node, tc.epoch, tc.store, tc.wire); err != nil || got != tc.want {
+		if got, err := a.NodeBuildsIn(ctx, tc.node, tc.incarnation, tc.epoch, tc.store, tc.wire); err != nil ||
+			got != tc.want {
 			t.Errorf("%s: NodeBuildsIn = %t (%v), want %t", tc.name, got, err, tc.want)
 		}
+	}
+}
+
+// WHAT THE DEPLOYMENT'S LIMIT SUMS IS NEVER ADDED PAST AN INT64 (#516 stage 4), in what billet check and billet
+// status say.
+func TestTheDeploymentsTotalNeverOverflows(t *testing.T) {
+	t.Parallel()
+
+	if got := (StorageCharges{Charged: 3, GoldensCharged: 4}).Total(); got != 7 {
+		t.Errorf("3 and 4 total %d", got)
+	}
+
+	if got := (StorageCharges{Charged: math.MaxInt64 - 1, GoldensCharged: 4}).Total(); got != math.MaxInt64 {
+		t.Errorf("a total past an int64 is %d, want the most one holds", got)
 	}
 }

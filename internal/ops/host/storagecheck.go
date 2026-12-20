@@ -33,7 +33,7 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 
 	charged := config.ByteSize(charges.Charged).Approx()
 	goldens := config.ByteSize(charges.GoldensCharged).Approx()
-	deployment := config.ByteSize(charges.Charged + charges.GoldensCharged).Approx()
+	deployment := config.ByteSize(charges.Total()).Approx()
 	limits := cfg.Server.Workspaces
 
 	switch {

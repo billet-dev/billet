@@ -245,4 +245,4 @@ ON CONFLICT (store_id) DO UPDATE SET node = excluded.node, listed_at = excluded.
 -- The store a node's current registration builds goldens in, that registration's epoch and wire (#516
 -- stage 4): what a listing of a store, and a reclaim of a family from it, is held to before what it said
 -- is recorded.
-SELECT golden_store, epoch, wire_version FROM nodes WHERE name = @name;
+SELECT golden_store, epoch, wire_version, incarnation FROM nodes WHERE name = @name;

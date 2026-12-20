@@ -430,7 +430,7 @@ func (c *Controller) remove(ctx context.Context, g workspace.Golden) error {
 	// host registered since on another store would say the family is absent from that one, and its removal
 	// would end the golden's charge with its disk still held.
 	res, _, err := c.Ask(ctx, node, nodeapi.CommandGoldenReclaim,
-		nodeapi.WorkspaceCommand{Builders: []string{g.BuilderCompute}},
+		nodeapi.WorkspaceCommand{Builders: []string{g.BuilderCompute}, Store: g.StoreID},
 		nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation})
 	if err != nil {
 		return err
@@ -440,7 +440,7 @@ func (c *Controller) remove(ctx context.Context, g workspace.Golden) error {
 		return fmt.Errorf("reclaim its family on %s: %s", node, res.Error)
 	}
 
-	held, err := c.alloc.NodeBuildsIn(ctx, node, target.LedgerEpoch, g.StoreID, 0)
+	held, err := c.alloc.NodeBuildsIn(ctx, node, target.Incarnation, target.LedgerEpoch, g.StoreID, 0)
 	if err != nil {
 		return err
 	}
@@ -2201,23 +2201,27 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 
 		listedAt := c.now()
 
+		// A MEASURING LISTING IS THE WORD OF THE PROCESS ITS REGISTRATION NAMES, at the wire (#516 stage 4).
+		fence := nodeplane.WorkspaceDispatch{}
+		if measures {
+			fence = nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation, MinWire: nodeapi.VersionGoldenStorage}
+		}
+
 		res, _, err := c.wire.WorkspaceCommand(ctx, n.Name, nodeapi.CommandGoldenDisks, nodeapi.WorkspaceCommand{},
-			nodeplane.WorkspaceDispatch{})
+			fence)
 		if err != nil || !res.OK {
 			errs = append(errs, fmt.Errorf("list golden families on %s: %w", n.Name, resultErr(res, err)))
 
 			continue
 		}
 
-		// AN ANSWER WITH NO LISTING IS NONE, never an empty store (#516 stage 4).
+		// AN ANSWER WITH NO LISTING IS NONE, never an empty store (#516 stage 4): another host of it is asked,
+		// as after one that failed.
 		if res.Workspace == nil {
-			measures = false
-			res.Workspace = &nodeapi.WorkspaceResult{}
-		}
+			errs = append(errs, fmt.Errorf("list golden families on %s: its answer carried no listing", n.Name))
 
-		// A STORE IS ASKED OF ONE HOST THAT ANSWERS: another host of it is tried after
-		// one that failed.
-		asked[n.Store] = true
+			continue
+		}
 
 		named, err := c.alloc.GoldenBuilders(ctx)
 		if err != nil {
@@ -2225,10 +2229,15 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 		}
 
 		// WHAT EACH GOLDEN OF THIS DEPLOYMENT'S HOLDS IN THE STORE (#516 stage 4): read with no VMM running, so
-		// a golden from before its disk was read, a retired one and a runner's are measured too.
-		if measures {
-			c.recordListing(ctx, n.Name, target.LedgerEpoch, n.Store, listedAt, unread, res.Workspace.Disks, named)
-		}
+		// a golden from before its disk was read, a retired one and a runner's are measured too. A listing
+		// that measured nothing it could record leaves the store to another host at the wire.
+		recorded := measures &&
+			c.recordListing(ctx, n.Name, target.Incarnation, target.LedgerEpoch, n.Store, listedAt, unread,
+				res.Workspace.Disks, named)
+
+		// A STORE IS ASKED OF ONE HOST THAT ANSWERS: another host of it is tried after
+		// one that failed, or whose listing at the wire could not be recorded.
+		asked[n.Store] = !measures || recorded
 
 		var reclaim []string
 
@@ -2253,7 +2262,7 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 		}
 
 		res, _, err = c.Ask(ctx, n.Name, nodeapi.CommandGoldenReclaim,
-			nodeapi.WorkspaceCommand{Builders: reclaim}, nodeplane.WorkspaceDispatch{})
+			nodeapi.WorkspaceCommand{Builders: reclaim, Store: n.Store}, nodeplane.WorkspaceDispatch{})
 		if err != nil {
 			errs = append(errs, err)
 
@@ -2720,14 +2729,15 @@ func (c *Controller) pruneSuspendPaces(open []workspace.Workspace) {
 	}
 }
 
-// recordListing records what node's registration epoch said listing store at a wire that says each golden
-// family's size, at listedAt (#516 stage 4): the size of each family of this deployment's that a golden
-// names, that each of unread, read before it was asked, is still unread, and that the store was listed,
-// which holds its goldens to the limit from then on. A size past what a disk can be is left out, as one not
-// read. Nothing it could not write decides anything: it is said, and asked again on the next pass.
-func (c *Controller) recordListing(ctx context.Context, node string, epoch int64, store string, listedAt time.Time,
-	unread []string, disks []nodeapi.GoldenDisk, named map[string]bool,
-) {
+// recordListing records what node's process incarnation of registration epoch said listing store at a wire
+// that says each golden family's size, at listedAt (#516 stage 4): the size of each family of this
+// deployment's that a golden names, that each of unread, read before it was asked, is still unread, and
+// that the store was listed, which holds its goldens to the limit from then on. A size past what a disk can
+// be is left out, as one not read. It says whether it recorded it; nothing it could not write decides
+// anything: it is said, and asked again.
+func (c *Controller) recordListing(ctx context.Context, node, incarnation string, epoch int64, store string,
+	listedAt time.Time, unread []string, disks []nodeapi.GoldenDisk, named map[string]bool,
+) bool {
 	sizes := map[string]int64{}
 
 	for i := range disks {
@@ -2737,16 +2747,18 @@ func (c *Controller) recordListing(ctx context.Context, node string, epoch int64
 		}
 	}
 
-	recorded, err := c.alloc.RecordStoreListing(ctx, node, epoch, store, listedAt, unread, sizes)
+	recorded, err := c.alloc.RecordStoreListing(ctx, node, incarnation, epoch, store, listedAt, unread, sizes)
 	if err != nil {
 		c.log.Warn("could not record what a store's listing said its goldens hold", "store", store, "node", node,
 			"error", err)
 
-		return
+		return false
 	}
 
 	if !recorded {
 		c.log.Info("left a store's listing unrecorded: its node has registered since, or serves another store",
 			"store", store, "node", node)
 	}
+
+	return recorded
 }
