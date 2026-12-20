@@ -5,16 +5,20 @@
 -- family holds that disk in the store after its builder is gone, until the reclaim pass removes it; nothing
 -- charged it in between. `family_owed` marks a failed golden whose family is owed a proof that it is gone: set
 -- when a golden other than a browser golden fails, and for a golden that failed before this migration only
--- once a listing of its store reports its family still present; cleared only by a recorded listing of its
--- store, asked after its builder was proved gone, in which its family is absent. A failed golden owing it is
+-- once a listing of its store at wire 135 or newer reports its family still present; cleared only by a recorded
+-- listing of its store at wire 136 or newer, asked after its builder was proved gone, in which its family is
+-- absent. During a rolling upgrade a host at 135 can find a family, which is then charged until a host at 136
+-- proves it gone. A failed golden owing it is
 -- charged its disk only once its size was read (more than 0), never as a size the ledger cannot tell: a failed
 -- build may never have cloned anything.
 --
 -- ABSENCE IS A PROOF HERE AND NOWHERE ELSE because of what that listing is: the store's whole pool, answered
 -- complete or not at all (a listing that errors, or that a host could not finish, is no answer, and records
--- nothing), recorded only from the process its registration names while that registration builds in that
--- store at wire 135, in one transaction, and judged only of goldens whose builder was proved gone before it
--- was asked, so nothing could have made their family since.
+-- nothing), held by the node to the store it names, its store identity read before and after it (wire 136),
+-- recorded only from the process its registration names while that registration builds in that store, in one
+-- transaction, and judged only of goldens whose builder was proved gone before it was asked, so nothing could
+-- have made their family since. A node whose Ceph configuration is swapped to another cluster and back while
+-- it lists is outside that guarantee.
 --
 -- Every golden that failed before it is left owing nothing, so an upgrade charges nothing the sweep already
 -- reclaimed, and nothing on a store no host can answer for refuses anything.

@@ -2285,9 +2285,13 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 			continue
 		}
 
-		// A SETTLING LISTING THAT DID NOT SAY IT WAS WHOLE SETTLES NOTHING.
+		// A SETTLING LISTING THAT DID NOT SAY IT WAS WHOLE IS NO ANSWER (#516 stage 4b): it records nothing, and
+		// another host of the store is asked.
 		if settles && !res.Workspace.Listed {
-			owed = nil
+			errs = append(errs, fmt.Errorf("list golden families on %s: it did not say its listing of %s was whole",
+				n.Name, n.Store))
+
+			continue
 		}
 
 		named, err := c.alloc.GoldenBuilders(ctx)

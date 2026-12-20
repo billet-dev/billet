@@ -34,8 +34,9 @@ type listingWire struct {
 	reclaiming func()
 	// reclaims are the fences and bodies every reclaim was asked with.
 	reclaims []reclaimAsk
-	// listings are the fences every listing was asked with.
-	listings []nodeplane.WorkspaceDispatch
+	// listings are the fences every listing was asked with, and listingStores the stores each named.
+	listings      []nodeplane.WorkspaceDispatch
+	listingStores []string
 	// refusing are the nodes whose reclaims are refused.
 	refusing map[string]bool
 }
@@ -97,6 +98,7 @@ func (w *listingWire) WorkspaceCommand(_ context.Context, node string, kind node
 
 	w.listed = append(w.listed, node)
 	w.listings = append(w.listings, fence)
+	w.listingStores = append(w.listingStores, body.Store)
 
 	if w.absent {
 		return nodeapi.CommandResult{OK: true}, "", nil
@@ -765,6 +767,16 @@ func TestAFailedBuildsFamilyIsChargedUntilAListingProvesItGone(t *testing.T) {
 	sweep(t, "a listing that finds its family", "")
 	charged(t, "a listing that finds its family", 8<<30)
 
+	// ASKED OF THE PROCESS ITS REGISTRATION NAMES, AT THE WIRE THAT HOLDS IT TO ITS STORE, NAMING THAT STORE.
+	wire.mu.Lock()
+	fence, store := wire.listings[len(wire.listings)-1], wire.listingStores[len(wire.listingStores)-1]
+	wire.mu.Unlock()
+
+	if fence.Incarnation != netHolder || fence.MinWire != nodeapi.VersionGoldenListingProof || store != netStore {
+		t.Fatalf("the settling listing was asked fenced to %+v naming %q, want %s at wire %d naming %s", fence, store,
+			netHolder, nodeapi.VersionGoldenListingProof, netStore)
+	}
+
 	wire.mu.Lock()
 	reclaimed := slices.Clone(wire.reclaims)
 	wire.reclaims = nil
@@ -788,11 +800,11 @@ func TestAFailedBuildsFamilyIsChargedUntilAListingProvesItGone(t *testing.T) {
 	charged(t, "a listing that did not say it was whole", 8<<30)
 	wire.target(netHost, nodeapi.VersionGoldenListingProof, epoch)
 
-	// NOR ONE FROM A PROCESS AT THE WIRE THAT DID NOT SAY IT WAS WHOLE.
+	// NOR ONE FROM A PROCESS AT THE WIRE THAT DID NOT SAY IT WAS WHOLE, which is no answer at all.
 	wire.mu.Lock()
 	wire.unwhole = true
 	wire.mu.Unlock()
-	sweep(t, "a listing at the wire that did not say it was whole", "")
+	sweep(t, "a listing at the wire that did not say it was whole", "did not say its listing")
 	charged(t, "a listing at the wire that did not say it was whole", 8<<30)
 
 	wire.mu.Lock()

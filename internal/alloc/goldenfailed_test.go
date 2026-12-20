@@ -363,7 +363,7 @@ func TestAFailedBrowserGoldenOwesNothing(t *testing.T) {
 		var n int64
 
 		if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
-			return tx.QueryRowContext(ctx, `SELECT family_owed FROM goldens WHERE id = ?`, g.ID).Scan(&n)
+			return tx.QueryRowContext(ctx, `SELECT family_owed FROM goldens WHERE id = $1`, g.ID).Scan(&n)
 		}); err != nil {
 			t.Fatalf("read family_owed: %v", err)
 		}
@@ -373,7 +373,7 @@ func TestAFailedBrowserGoldenOwesNothing(t *testing.T) {
 
 	// A BROWSER GOLDEN'S BUILD, as one placed for a browser site.
 	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE goldens SET kind = 'browser' WHERE id = ?`, g.ID)
+		res, err := tx.ExecContext(ctx, `UPDATE goldens SET kind = 'browser' WHERE id = $1`, g.ID)
 		if err != nil {
 			return err
 		}
@@ -403,5 +403,51 @@ func TestAFailedBrowserGoldenOwesNothing(t *testing.T) {
 
 	if got := owed(); got != 0 {
 		t.Errorf("a failed browser golden a listing named owes %d, want nothing", got)
+	}
+}
+
+// A FAILED GOLDEN'S BUILDER IS PROVED GONE ONLY BY ITS OWN COMPUTE ROW (#516 stage 4b): a row of another kind, or of
+// another golden, under its builder's id, proves nothing, and the golden stays charged, no listing judging it.
+func TestAFailedGoldensBuilderIsProvedGoneOnlyByItsOwnRow(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, set string
+	}{
+		{"a row of another kind", `UPDATE workspace_computes SET kind = 'workspace' WHERE id = $1`},
+		{"a row of another golden", `UPDATE workspace_computes SET golden_id = 'another' WHERE id = $1`},
+	} {
+		ctx := t.Context()
+		a, _ := newWorkspaceAllocator(t)
+		_, b, epoch := failedBuild(t, a)
+
+		if err := a.MarkComputeGone(ctx, b.ID, epoch, workspace.ProofTeardownStopped, ""); err != nil {
+			t.Fatalf("%s: MarkComputeGone: %v", tc.name, err)
+		}
+
+		if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+			res, err := tx.ExecContext(ctx, tc.set, b.ID)
+			if err != nil {
+				return err
+			}
+
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				t.Fatalf("%s: the fixture changed %d rows (%v), want 1", tc.name, n, err)
+			}
+
+			return nil
+		}); err != nil {
+			t.Fatalf("%s: write the fixture: %v", tc.name, err)
+		}
+
+		if got := owing(t, a); len(got) != 0 {
+			t.Errorf("%s: a listing would judge %v, want none", tc.name, got)
+		}
+
+		settle(t, a, listingHost(t, a), nil)
+
+		if charged, _ := goldenCharges(t, a); charged != 8<<30 {
+			t.Errorf("%s: the failed golden is charged %d, want its 8 GiB", tc.name, charged)
+		}
 	}
 }
