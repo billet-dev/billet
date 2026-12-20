@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/lease"
 	storecontract "github.com/billet-dev/billet/internal/store"
 )
@@ -33,12 +34,12 @@ type CacheStoreReporter interface {
 }
 
 // GuardStore puts the service's store behind a breaker, before the listener starts.
-// deadline is how long a job waits for it to hand over a volume. A service left
+// wait is how long a job waits for it to hand over a volume. A service left
 // unguarded asks its store as it always did.
-func (s *CacheService) GuardStore(store string, deadline time.Duration) {
+func (s *CacheService) GuardStore(store string, wait time.Duration) {
 	s.storeChanged = make(chan struct{}, 1)
-	s.storeDeadline = deadline
-	s.breaker = newStoreBreaker(store, deadline, s.log, s.signalStoreChange)
+	s.storeDeadline = wait
+	s.breaker = newStoreBreaker(store, wait, s.log, s.signalStoreChange)
 }
 
 func (s *CacheService) signalStoreChange() {
@@ -311,8 +312,12 @@ func (s *CacheService) handOver(
 // NOT THROUGH outcome, WHICH READS A CONFLICT ANYWHERE IN THE CHAIN AS AN ANSWER: a retried
 // publication joins its first call's conflict to its second's timeout, and the timeout is
 // the last thing the store did.
+//
+// A TIMEOUT IN EITHER FORM GO GIVES ONE (#2342): a context's, or the poller's on the store's
+// socket, which matches no context error; never a lock another writer holds, whose errno
+// also answers Timeout().
 func (s *CacheService) countedPublication(session, op string, err error) {
-	if s.breaker != nil && errors.Is(err, context.DeadlineExceeded) {
+	if s.breaker != nil && deadline.Timeout(err) {
 		s.breaker.failed(storeCall{op: op, who: session}, lease.CacheStoreTimeout)
 	}
 }

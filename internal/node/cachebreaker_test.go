@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1379,6 +1381,32 @@ func TestAConflictBesideATimeoutStillCounts(t *testing.T) {
 	}
 	if !service.breaker.isOpen() {
 		t.Fatal("three publications that timed out left the breaker closed")
+	}
+}
+
+// A PUBLICATION THAT TIMED OUT ON THE STORE'S SOCKET COUNTS, AND ONE A LOCK REFUSED DOES NOT (#2342):
+// the poller's deadline matches no context error, and a lock's errno answers Timeout() too.
+func TestAPublicationTimedOutOnItsSocketCountsAndALockDoesNot(t *testing.T) {
+	t.Parallel()
+
+	locked := guardedService(t, newHangingStore())
+	for i := range breakerFailures {
+		locked.countedPublication(fmt.Sprintf("job-%d", i), "a cache publication",
+			&fs.PathError{Op: "flock", Path: "/x", Err: syscall.EWOULDBLOCK})
+	}
+
+	if locked.breaker.isOpen() {
+		t.Fatal("publications a lock refused opened the breaker")
+	}
+
+	timedOut := guardedService(t, newHangingStore())
+	for i := range breakerFailures {
+		timedOut.countedPublication(fmt.Sprintf("job-%d", i), "a cache publication",
+			&net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded})
+	}
+
+	if !timedOut.breaker.isOpen() {
+		t.Fatal("publications that timed out on the store's socket left the breaker closed")
 	}
 }
 
