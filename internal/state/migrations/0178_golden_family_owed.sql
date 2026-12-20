@@ -1,4 +1,4 @@
--- migration 177: golden_family_owed
+-- migration 178: golden_family_owed
 --
 -- A FAILED GOLDEN'S FAMILY IS CHARGED AGAINST server.workspaces.max_storage UNTIL ITS STORE'S LISTING PROVES IT
 -- GONE (#516 stage 4b, ADR-017). A golden that failed after its capture renamed its builder's root into its

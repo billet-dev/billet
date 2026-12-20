@@ -775,9 +775,10 @@ type WriteOps interface {
 	RecordJobUsage(ctx context.Context, arg ledgerdb.RecordJobUsageParams) (int64, error)
 	RecordJobSeries(ctx context.Context, arg ledgerdb.RecordJobSeriesParams) error
 	RecordJobDestinations(ctx context.Context, arg ledgerdb.RecordJobDestinationsParams) error
-	KeepAssignments(ctx context.Context, arg ledgerdb.KeepAssignmentsParams) error
+	KeepAssignments(ctx context.Context, arg ledgerdb.KeepAssignmentsParams) ([]string, error)
+	PruneKeptAssignmentEnds(ctx context.Context, cutoff string) (int64, error)
 	EndKeptAssignments(ctx context.Context, arg ledgerdb.EndKeptAssignmentsParams) (int64, error)
-	ForgetKeptAssignments(ctx context.Context, arg ledgerdb.ForgetKeptAssignmentsParams) (int64, error)
+	ForgetKeptAssignments(ctx context.Context, arg ledgerdb.ForgetKeptAssignmentsParams) ([]string, error)
 	RecordJobDestinationOpenings(ctx context.Context, arg ledgerdb.RecordJobDestinationOpeningsParams) error
 	RecordJobGuestReport(ctx context.Context, arg ledgerdb.RecordJobGuestReportParams) (int64, error)
 	RecordPushVAPIDKey(ctx context.Context, arg ledgerdb.RecordPushVAPIDKeyParams) (int64, error)

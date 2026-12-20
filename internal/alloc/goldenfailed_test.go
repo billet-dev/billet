@@ -79,7 +79,7 @@ func settle(t *testing.T, a *Allocator, epoch int64, listed []string) {
 	}
 }
 
-// legacy writes every failed golden as migration 177 leaves one that failed before it: owing nothing.
+// legacy writes every failed golden as migration 178 leaves one that failed before it: owing nothing.
 func legacy(t *testing.T, a *Allocator, want int64) {
 	t.Helper()
 
@@ -90,12 +90,12 @@ func legacy(t *testing.T, a *Allocator, want int64) {
 		}
 
 		if n, err := res.RowsAffected(); err != nil || n != want {
-			t.Fatalf("writing the ledger as one from before migration 177 changed %d rows (%v), want %d", n, err, want)
+			t.Fatalf("writing the ledger as one from before migration 178 changed %d rows (%v), want %d", n, err, want)
 		}
 
 		return nil
 	}); err != nil {
-		t.Fatalf("write the ledger as one from before migration 177: %v", err)
+		t.Fatalf("write the ledger as one from before migration 178: %v", err)
 	}
 }
 
@@ -185,7 +185,7 @@ func TestAGoldenFailingNowIsChargedUntilAListingProvesItsFamilyGone(t *testing.T
 	}
 }
 
-// A GOLDEN THAT FAILED BEFORE MIGRATION 177 OWES NOTHING UNTIL A LISTING OF ITS STORE FINDS ITS FAMILY (#516
+// A GOLDEN THAT FAILED BEFORE MIGRATION 178 OWES NOTHING UNTIL A LISTING OF ITS STORE FINDS ITS FAMILY (#516
 // stage 4b): a ledger written before this stage left it owing nothing, so an upgrade charges nothing the sweep
 // already reclaimed; a family a listing reports still present, whatever deployment it says, owes its proof from
 // then on.
@@ -232,7 +232,7 @@ func TestAGoldenThatFailedBeforeOwesNothingUntilAListingFindsItsFamily(t *testin
 	}
 }
 
-// A GOLDEN THAT FAILED BEFORE MIGRATION 177 IS STILL CHARGED WHILE ITS BUILDER RUNS (#516 stage 4b), as before:
+// A GOLDEN THAT FAILED BEFORE MIGRATION 178 IS STILL CHARGED WHILE ITS BUILDER RUNS (#516 stage 4b), as before:
 // owing nothing, its read disk is its running builder's, until that builder is proved gone.
 func TestAGoldenThatFailedBeforeIsChargedWhileItsBuilderRuns(t *testing.T) {
 	t.Parallel()

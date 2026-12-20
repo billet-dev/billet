@@ -1155,6 +1155,8 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
 		for _, stmt := range []string{
 			`ALTER TABLE goldens DROP COLUMN family_owed`,
+			`DROP INDEX kept_assignments_ended_idx`,
+			`ALTER TABLE kept_assignments DROP COLUMN ended_at`,
 			`DROP INDEX goldens_builder_compute_idx`,
 			`ALTER TABLE goldens DROP COLUMN listing_unread`,
 			`DROP TABLE golden_store_listings`,

@@ -648,7 +648,7 @@ type MarkFailedFamilyPresentParams struct {
 }
 
 // That a listing of store_id reported failed golden builder's family still present (#516 stage 4b): it owes
-// a proof that it is gone, which a golden that failed before migration 177 owed nothing of until now.
+// a proof that it is gone, which a golden that failed before migration 178 owed nothing of until now.
 func (q *Queries) MarkFailedFamilyPresent(ctx context.Context, arg MarkFailedFamilyPresentParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, markFailedFamilyPresent, arg.Builder, arg.StoreID)
 	if err != nil {

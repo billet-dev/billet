@@ -4,7 +4,9 @@
 -- by any runner, keyed by the scale set's GitHub id within its target. A row is written
 -- before the message carrying the assignment is acknowledged, and ended only on
 -- GitHub's word: a JobStarted or JobCompleted that names its job id, or the scale set's
--- deletion GitHub acknowledged.
+-- deletion GitHub acknowledged. AN ENDED ROW STAYS AS A TOMBSTONE (migration 177, #1201),
+-- its ended_at set, so a redelivered assignment of its job is refused by the primary key
+-- rather than kept again; every reader of a live row reads ended_at = ''.
 --
 -- ONE STATEMENT FOR A MESSAGE'S ROWS, for RecordJobDestinations' reason: a write
 -- transaction holds the writer slot (SQLite) or the deployment's write lock
@@ -16,9 +18,11 @@
 -- record), and the recursive list below cuts one off the front at each step, carrying
 -- the rest.
 
--- name: KeepAssignments :exec
+-- name: KeepAssignments :many
 -- Record each assignment in the packed list, keeping the first receipt of any already
--- recorded: a redelivered message must not restart an assignment's five minutes.
+-- recorded: a redelivered message must not restart an assignment's five minutes. And
+-- refusing one GitHub already ended, whose tombstone holds the key (#1201). Answers the
+-- job ids it recorded, so a caller holds only those.
 WITH RECURSIVE slot (n, rec, rest) AS (
     SELECT 0, substr(CAST(@packed AS TEXT), 1, 132),
            substr(CAST(@packed AS TEXT), 133)
@@ -34,13 +38,15 @@ SELECT CAST(@target AS TEXT), CAST(@scale_set_id AS BIGINT),
        0 - CAST(substr(rec, 84, 19) AS BIGINT),
        substr(rec, 103, 30)
   FROM slot WHERE true
-ON CONFLICT (target, scale_set_id, job_id) DO NOTHING;
+ON CONFLICT (target, scale_set_id, job_id) DO NOTHING
+RETURNING job_id;
 
 -- name: EndKeptAssignments :execrows
 -- End the scale set's kept assignments the packed list names, each a job id space-padded to
 -- 64 characters and the run the event named as 19 zero-padded digits, zero for none:
 -- GitHub said a runner started each, or that each is over. NEVER ACROSS RUNS: a row
--- and an event that both name a run end together only when it is the same one.
+-- and an event that both name a run end together only when it is the same one. ENDED
+-- BY ITS TOMBSTONE, never deleted (#1201), and a row already ended is left as it was.
 WITH RECURSIVE slot (n, id, run, rest) AS (
     SELECT 0, rtrim(substr(CAST(@packed AS TEXT), 1, 64)),
            CAST(substr(CAST(@packed AS TEXT), 65, 19) AS BIGINT),
@@ -50,8 +56,9 @@ WITH RECURSIVE slot (n, id, run, rest) AS (
     SELECT n + 1, rtrim(substr(rest, 1, 64)), CAST(substr(rest, 65, 19) AS BIGINT), substr(rest, 84)
       FROM slot WHERE n + 1 < CAST(@row_count AS BIGINT)
 )
-DELETE FROM kept_assignments
+UPDATE kept_assignments SET ended_at = CAST(@ended_at AS TEXT)
  WHERE target = CAST(@target AS TEXT) AND scale_set_id = CAST(@scale_set_id AS BIGINT)
+   AND ended_at = ''
    AND EXISTS (SELECT 1 FROM slot
                 WHERE slot.id = kept_assignments.job_id
                   AND (slot.run = 0 OR kept_assignments.run_id = 0 OR slot.run = kept_assignments.run_id));
@@ -60,12 +67,20 @@ DELETE FROM kept_assignments
 -- One scale set's kept assignments, the first received first.
 SELECT job_id, run_id, request_id, received_at
   FROM kept_assignments
- WHERE target = @target AND scale_set_id = @scale_set_id
+ WHERE target = @target AND scale_set_id = @scale_set_id AND ended_at = ''
  ORDER BY received_at, job_id;
 
--- name: ForgetKeptAssignments :execrows
--- Every kept assignment of a scale set GitHub acknowledged deleting.
-DELETE FROM kept_assignments WHERE target = @target AND scale_set_id = @scale_set_id;
+-- name: PruneKeptAssignmentEnds :execrows
+-- Forget the tombstones that ended before cutoff (#1201): each outlived every window in which
+-- GitHub could still deliver its job's assignment. Read through the partial index on ended_at.
+DELETE FROM kept_assignments WHERE ended_at <> '' AND ended_at < CAST(@cutoff AS TEXT);
+
+-- name: ForgetKeptAssignments :many
+-- Every kept assignment of a scale set GitHub acknowledged deleting, its tombstones too: no
+-- assignment of a scale set that is gone is delivered again. Answers each row's ended_at, so
+-- its caller counts the live ones it ended.
+DELETE FROM kept_assignments WHERE target = @target AND scale_set_id = @scale_set_id
+RETURNING ended_at;
 
 -- name: CountKeptCover :one
 -- What a tier's runners cover of its kept assignments, IN ONE STATEMENT: every runner

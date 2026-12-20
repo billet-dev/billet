@@ -47,38 +47,56 @@ const (
 	keptRecordWidth = keptJobIDWidth + 2*keptNumberWidth + keptStampWidth
 )
 
+// KeptTombstoneLife is how long a kept assignment GitHub ended stays as a tombstone, refusing a
+// redelivery of its job's assignment (#1201). AN ASSUMPTION, NOT A MEASUREMENT: how long GitHub
+// redelivers an unacknowledged message is unmeasured, and this holds that none comes later than its
+// job could still be live, 24 hours queued and 5 days running for a self-hosted job
+// (docs.github.com/en/actions/reference/limits, read 2026-12-20). Pruned earlier, a tombstone only
+// reopens the bug it closes: a redelivery kept again, never a row lost. Pruned only by an end, the
+// tombstones are at most those of the last ends, since only an end makes one.
+const KeptTombstoneLife = 24*time.Hour + 5*24*time.Hour
+
 // key is the target as the ledger keys it: in lower case, as GitHub reads a path, so
 // two spellings of one target are one scale set's (Codex review, 2026-12-02).
 func (s KeptSet) key() string {
 	return strings.ToLower(s.Target)
 }
 
-// KeepAssignments records a scale set's kept assignments in one statement. One already
-// recorded keeps its first receipt time, so a redelivered message does not restart
-// its five minutes.
-func (a *Allocator) KeepAssignments(ctx context.Context, set KeptSet, kept []KeptAssignment) error {
+// KeepAssignments records a scale set's kept assignments in one statement, and answers the
+// job ids it recorded. One already recorded keeps its first receipt time, so a redelivered
+// message does not restart its five minutes, and one GitHub already ended is refused by its
+// tombstone (#1201): neither is answered.
+func (a *Allocator) KeepAssignments(ctx context.Context, set KeptSet, kept []KeptAssignment) ([]string, error) {
 	if set.ScaleSetID < 0 {
-		return fmt.Errorf("alloc: a kept assignment's scale set has id %d", set.ScaleSetID)
+		return nil, fmt.Errorf("alloc: a kept assignment's scale set has id %d", set.ScaleSetID)
 	}
 
 	if len(kept) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	packed, err := packKept(kept)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	return a.db.Tx(ctx, func(tx *sql.Tx) error {
-		if err := state.WriteQueries(tx).KeepAssignments(ctx, ledgerdb.KeepAssignmentsParams{
+	var recorded []string
+
+	err = a.db.Tx(ctx, func(tx *sql.Tx) error {
+		recorded, err = state.WriteQueries(tx).KeepAssignments(ctx, ledgerdb.KeepAssignmentsParams{
 			Target: set.key(), ScaleSetID: set.ScaleSetID, Packed: packed, RowCount: int64(len(kept)),
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("alloc: keep %d assignment(s) of scale set %d: %w", len(kept), set.ScaleSetID, err)
 		}
 
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	return recorded, nil
 }
 
 // KeptEnd is GitHub's word that a kept assignment is over: the job id a start or a
@@ -115,11 +133,19 @@ func (a *Allocator) EndKeptAssignments(ctx context.Context, set KeptSet, ends []
 
 	var ended int64
 
+	now := a.now().UTC()
+
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
 
+		// TOMBSTONES PAST THEIR LIFE GO FIRST, every scale set's, through the index on ended_at.
+		if _, err := state.WriteQueries(tx).PruneKeptAssignmentEnds(ctx, ts(now.Add(-KeptTombstoneLife))); err != nil {
+			return fmt.Errorf("alloc: prune ended kept assignments: %w", err)
+		}
+
 		ended, err = state.WriteQueries(tx).EndKeptAssignments(ctx, ledgerdb.EndKeptAssignmentsParams{
-			Target: set.key(), ScaleSetID: set.ScaleSetID, Packed: b.String(), RowCount: int64(len(ends)),
+			EndedAt: ts(now), Target: set.key(), ScaleSetID: set.ScaleSetID, Packed: b.String(),
+			RowCount: int64(len(ends)),
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: end kept assignment(s) of scale set %d: %w", set.ScaleSetID, err)

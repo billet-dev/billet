@@ -657,7 +657,7 @@ func TestAFailedOrphanReclaimIsAskedOfTheNextHost(t *testing.T) {
 }
 
 // A FAILED BUILD'S FAMILY IS CHARGED UNTIL A RECORDED LISTING OF ITS STORE PROVES IT GONE (#516 stage 4b): one that
-// failed before migration 177, its builder gone and its disk unread, owes its proof once a listing at the wire
+// failed before migration 178, its builder gone and its disk unread, owes its proof once a listing at the wire
 // finds its family and says its size; the orphan sweep's own reclaim ends nothing; a listing that fails settles
 // nothing; and a failed golden whose builder was proved gone only while a listing was answered is no golden
 // that listing judges.
@@ -710,7 +710,7 @@ func TestAFailedBuildsFamilyIsChargedUntilAListingProvesItGone(t *testing.T) {
 		return g, b, running
 	}
 
-	// ONE THAT FAILED BEFORE MIGRATION 177, ITS BUILDER GONE, ITS DISK UNREAD.
+	// ONE THAT FAILED BEFORE MIGRATION 178, ITS BUILDER GONE, ITS DISK UNREAD.
 	old, oldBuilder, running := fail("acme/app", 7777)
 
 	if err := a.MarkComputeGone(ctx, oldBuilder.ID, running, workspace.ProofTeardownStopped, ""); err != nil {
@@ -724,12 +724,12 @@ func TestAFailedBuildsFamilyIsChargedUntilAListingProvesItGone(t *testing.T) {
 		}
 
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
-			t.Fatalf("writing the golden as one that failed before migration 177 changed %d rows (%v)", n, err)
+			t.Fatalf("writing the golden as one that failed before migration 178 changed %d rows (%v)", n, err)
 		}
 
 		return nil
 	}); err != nil {
-		t.Fatalf("write the golden as one that failed before migration 177: %v", err)
+		t.Fatalf("write the golden as one that failed before migration 178: %v", err)
 	}
 
 	c, err := New(a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,

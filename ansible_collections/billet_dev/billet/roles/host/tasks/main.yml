@@ -805,19 +805,12 @@
     # line (cmd/billet's status_browsers_test pins its words); any open, or an
     # answer that could not be read, refuses unless
     # billet_browser_upgrade_may_end_sessions says otherwise. A host with no billet
-    # yet has no session to end.
+    # yet has no session to end. IN THE SERVER UNIT'S ENVIRONMENT, read by systemd
+    # (billet_check_through_unit_environment): a shell's sourcing cut a PostgreSQL
+    # ledger's DSN, and status could then not tell whether a session is open (#2359).
     - name: Read the browser sessions open before they would be ended
       ansible.builtin.command:
-        argv:
-          - /bin/sh
-          - -c
-          - >-
-            set -a;
-            if [ -f "$1" ]; then . "$1"; fi;
-            set +a;
-            exec /usr/bin/billet status --config /etc/billet/billet.yaml
-          - billet-status
-          - "{{ billet_server_environment_path }}"
+        argv: "{{ billet_check_through_unit_environment + ['/usr/bin/billet', 'status', '--config', '/etc/billet/billet.yaml'] }}"
       register: billet_browser_sessions_before_upgrade
       changed_when: false
       failed_when: false

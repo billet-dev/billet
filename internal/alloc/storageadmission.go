@@ -520,7 +520,7 @@ func (a *Allocator) RecordStoreListing(ctx context.Context, node, incarnation st
 		}
 
 		// A FAILED BUILD'S FAMILY THE LISTING SAYS IS STILL THERE OWES A PROOF THAT IT IS GONE (#516 stage 4b): one
-		// that failed before migration 177 owed nothing until now.
+		// that failed before migration 178 owed nothing until now.
 		held := make(map[string]bool, len(listed))
 
 		for _, builder := range listed {

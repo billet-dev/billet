@@ -253,7 +253,7 @@ SELECT golden_store, epoch, wire_version, incarnation FROM nodes WHERE name = @n
 
 -- name: MarkFailedFamilyPresent :execrows
 -- That a listing of store_id reported failed golden builder's family still present (#516 stage 4b): it owes
--- a proof that it is gone, which a golden that failed before migration 177 owed nothing of until now.
+-- a proof that it is gone, which a golden that failed before migration 178 owed nothing of until now.
 UPDATE goldens SET family_owed = 1
  WHERE builder_compute = @builder AND store_id = @store_id AND state = 'failed' AND kind <> 'browser';
 
