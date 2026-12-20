@@ -205,7 +205,7 @@ func cmdServer(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []strin
 	//
 	// --dry-run remains for proving the GitHub path while advertising zero.
 
-	return runServer(ctx, env, lc, cfg, *dryRun, *upgradeProbe, *holdProbeFlag)
+	return runServer(ctx, env, lc, cfg, *cfgPath, *dryRun, *upgradeProbe, *holdProbeFlag)
 }
 
 func cmdNode(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []string) error {

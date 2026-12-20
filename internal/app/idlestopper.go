@@ -12,6 +12,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/idlestop"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // The idle stop's bounds (#2256).
@@ -35,6 +36,9 @@ const (
 	idleStopAsks = 3
 	// idleAskWithin bounds one ask of EC2, its client's own retries among it.
 	idleAskWithin = 15 * time.Second
+	// idleBackupWithin bounds the backup a stop takes before it asks EC2: a snapshot or an upload
+	// that hangs undoes the stop rather than holding its cordon.
+	idleBackupWithin = 5 * time.Minute
 	// idleAskApart is the pause between two asks.
 	idleAskApart = 5 * time.Second
 	// idleUndoWithin bounds each part of an undo: the wake's delete, and the ledger's end apart.
@@ -87,11 +91,15 @@ type idleStopper struct {
 	// host's authority cannot be taken, and earlier stops are only settled.
 	mayStop bool
 	ledger  idleStopLedger
-	// exclusion takes the host authority's exclusion without waiting, answering its release.
-	exclusion func(ctx context.Context) (func() error, error)
-	wake      wakeScheduler
-	ec2       instanceStopper
-	cfg       config.IdleStopWakeConfig
+	// exclusion takes the host authority's exclusion without waiting, answering its release and
+	// the authority lock it holds.
+	exclusion func(ctx context.Context) (func() error, *wirecert.AuthorityLock, error)
+	// backup takes the deployment's archive under that lock and proves it held off the host
+	// (#2256 part D), answering its name.
+	backup func(ctx context.Context, lock *wirecert.AuthorityLock) (string, error)
+	wake   wakeScheduler
+	ec2    instanceStopper
+	cfg    config.IdleStopWakeConfig
 	// instance answers this host's EC2 instance id.
 	instance func(ctx context.Context) (string, error)
 	// bootID answers this boot's id.
@@ -206,7 +214,7 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 
 // stop carries out a verdict to stop.
 func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
-	release, err := s.exclusion(ctx)
+	release, lock, err := s.exclusion(ctx)
 	if err != nil {
 		s.log.Info("the host's authority is held, by an operator's command or a retirement; the host stays up",
 			"error", err)
@@ -291,6 +299,22 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 
 		return
 	}
+
+	// THE DEPLOYMENT OFF THE HOST BEFORE THE HOST STOPS (#2256 part D), under the lock the stop
+	// holds: a host that stops and never starts again takes nothing with it. What the backup took
+	// of the clock the proof before each ask weighs again.
+	backupCtx, cancel := context.WithTimeout(ctx, idleBackupWithin)
+	archive, err := s.backup(backupCtx, lock)
+
+	cancel()
+
+	if err != nil {
+		s.undo(ctx, st, true, "the deployment could not be backed up off the host: "+err.Error())
+
+		return
+	}
+
+	s.log.Info("the deployment is backed up off the host before it stops", "archive", archive)
 
 	if st, err = s.ledger.AdvanceIdleStop(ctx, st, alloc.IdleStopStopAsked); err != nil {
 		s.undo(ctx, st, true, "the idle stop could not record its ask: "+err.Error())

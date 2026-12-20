@@ -28,6 +28,7 @@ import (
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/supervise"
 	"github.com/billet-dev/billet/internal/version"
+	"github.com/billet-dev/billet/internal/wirecert"
 	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
@@ -55,6 +56,12 @@ type Host struct {
 	// that it does, where the sealing key commands look (#1530); at epoch zero, that it
 	// is a standby waiting for the claim. Nil records nothing.
 	ClaimRecord func(deployment string, epoch int64) error
+	// IdleStopAccess takes the host authority's exclusion without waiting, answering its
+	// release and the authority lock a backup under it borrows (#2256). Nil stops no host.
+	IdleStopAccess func(ctx context.Context, dir string) (func() error, *wirecert.AuthorityLock, error)
+	// ConfigPath is the billet.yaml this process was started from, which an idle stop's backup
+	// carries for reference; "" carries none.
+	ConfigPath string
 }
 
 // ControlPlaneOptions are how the control plane was invoked, as against what
@@ -880,7 +887,9 @@ func (c *Controller) Schedule(
 		stopper := &idleStopper{
 			ledger: cp.allocator, wake: host, ec2: host, instance: host.Instance, bootID: thisBootID,
 			now: time.Now, started: time.Now(), sleep: sleepCtx, log: slog.Default().With("loop", "idle stop"),
-			exclusion: func(ctx context.Context) (func() error, error) { return cp.host.AuthorityLock(ctx, dir) },
+			exclusion: func(ctx context.Context) (func() error, *wirecert.AuthorityLock, error) {
+				return cp.host.IdleStopAccess(ctx, dir)
+			},
 		}
 
 		if idle := cp.cfg.Server.IdleStop; idle != nil {
@@ -893,15 +902,16 @@ func (c *Controller) Schedule(
 				now: time.Now, started: stopper.started, log: stopper.log,
 				keepAlives: cp.cfg.Server.Browsers.Contexts != nil && cp.cfg.Server.Browsers.Contexts.KeepAlive != nil}
 
-			// THE STOP ONLY WITH A WAKE, and only where this host's authority can be taken: without
-			// either the judge says what it finds and stops nothing.
+			// THE STOP ONLY WITH A WAKE AND A BUCKET TO BACK UP TO, and only where this host's
+			// authority can be taken: without them the judge says what it finds and stops nothing.
 			switch {
 			case idle.Wake == nil:
-			case cp.host.AuthorityLock == nil:
+			case cp.host.IdleStopAccess == nil || cp.cfg.Backup == nil || cp.cfg.Backup.S3 == nil:
 				stopper.log.Warn("server.idle_stop.wake is set, but this control plane cannot take its host's " +
-					"authority, so it judges and stops nothing")
+					"authority or names no backup.s3, so it judges and stops nothing")
 			default:
 				stopper.cfg, stopper.mayStop = *idle.Wake, true
+				stopper.backup = newIdleBackup(cp.cfg, cp.host.ConfigPath, cp.deployment, cp.db).take
 			}
 		}
 

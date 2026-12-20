@@ -19,6 +19,7 @@ import (
 	"github.com/billet-dev/billet/internal/idlestop"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // stopRig is a controller's idle stop over fakes that keep what it did in order: the
@@ -54,6 +55,13 @@ type stopRig struct {
 	shutdownOnLand bool
 	// beginTakes is how long the stop's record takes to commit, its cordon's time read before.
 	beginTakes time.Duration
+	// lock is the authority lock the exclusion lends; backedUpWith the one the backup was handed.
+	lock, backedUpWith *wirecert.AuthorityLock
+	// backupErr is what the backup answers, and backupTakes how long it takes.
+	backupErr   error
+	backupTakes time.Duration
+	// backupBound is how long the backup's context had left when it began, zero for none.
+	backupBound time.Duration
 
 	written   []awsscheduler.Wake
 	schedule  *awsscheduler.Wake
@@ -75,7 +83,8 @@ func newStopRig(t *testing.T) *stopRig {
 	t.Helper()
 
 	r := &stopRig{
-		t: t, now: idleNow, idle: quietLedger(`{"state":"none"}`, true),
+		lock: &wirecert.AuthorityLock{},
+		t:    t, now: idleNow, idle: quietLedger(`{"state":"none"}`, true),
 		plane: fakePlane{"host": inContact(3)}, edge: &mutableActivity{last: idleNow.Add(-15 * time.Minute)},
 		boot: "boot-1", claimReport: true, shutdownOnLand: true,
 	}
@@ -96,14 +105,28 @@ func newStopRig(t *testing.T) *stopRig {
 			Role: "arn:aws:iam::123456789012:role/wake", Group: "billet", Prefix: "dev-wake",
 			DeadLetter: "arn:aws:sqs:us-west-2:123456789012:wake-dlq",
 		},
-		exclusion: func(context.Context) (func() error, error) {
+		exclusion: func(context.Context) (func() error, *wirecert.AuthorityLock, error) {
 			if r.held {
-				return nil, errors.New("held by another command")
+				return nil, nil, errors.New("held by another command")
 			}
 
 			r.events = append(r.events, "exclusion")
 
-			return func() error { r.events = append(r.events, "release"); return nil }, nil
+			return func() error { r.events = append(r.events, "release"); return nil }, r.lock, nil
+		},
+		backup: func(ctx context.Context, lock *wirecert.AuthorityLock) (string, error) {
+			r.events = append(r.events, "backup")
+			r.backedUpWith = lock
+
+			if dl, ok := ctx.Deadline(); ok {
+				r.backupBound = time.Until(dl)
+			}
+
+			if r.backupTakes > 0 {
+				r.advance(r.backupTakes)
+			}
+
+			return "archive-1", r.backupErr
 		},
 		instance: func(context.Context) (string, error) { return "i-0123456789abcdef0", nil },
 		bootID:   func() (string, error) { return r.boot, nil },
@@ -327,7 +350,7 @@ func TestAStopIsCarriedThroughInItsOrder(t *testing.T) {
 	v := r.verdict()
 	r.s.once(t.Context())
 
-	want := "exclusion, begin, create, get, advance wake_written, advance stop_asked, " + askStop + ", release"
+	want := "exclusion, begin, create, get, advance wake_written, backup, advance stop_asked, " + askStop + ", release"
 	if got := r.said(); got != want {
 		t.Fatalf("the stop did\n  %s\nwant\n  %s\n%s", got, want, r.log.String())
 	}
@@ -355,6 +378,14 @@ func TestAStopIsCarriedThroughInItsOrder(t *testing.T) {
 	if last := r.slept[len(r.slept)-1]; last != idleLandWithin {
 		t.Errorf("after the ask the stop waited %s, want %s for the host to stop", last, idleLandWithin)
 	}
+
+	if r.backedUpWith != r.lock || r.lock == nil {
+		t.Errorf("the backup was handed %p, want the exclusion's own lock %p", r.backedUpWith, r.lock)
+	}
+
+	if r.backupBound <= 0 || r.backupBound > idleBackupWithin {
+		t.Errorf("the backup ran with %s left, want at most %s", r.backupBound, idleBackupWithin)
+	}
 }
 
 // A STOP THAT CANNOT GO ON BEFORE EC2 IS ASKED IS UNDONE WHOLE: its cordon lifted, its record
@@ -364,10 +395,11 @@ func TestAStopThatCannotGoOnIsUndoneWhole(t *testing.T) {
 	t.Parallel()
 
 	const (
-		beforeWake = "exclusion, begin, end, release"
-		afterGet   = "exclusion, begin, create, get, delete, end, release"
-		afterWake  = "exclusion, begin, create, get, advance wake_written, delete, end, release"
-		afterAsked = "exclusion, begin, create, get, advance wake_written, advance stop_asked, delete, end, release"
+		afterBackup = "exclusion, begin, create, get, advance wake_written, backup, delete, end, release"
+		beforeWake  = "exclusion, begin, end, release"
+		afterGet    = "exclusion, begin, create, get, delete, end, release"
+		afterWake   = "exclusion, begin, create, get, advance wake_written, delete, end, release"
+		afterAsked  = "exclusion, begin, create, get, advance wake_written, backup, advance stop_asked, delete, end, release"
 	)
 
 	for name, c := range map[string]struct {
@@ -445,6 +477,20 @@ func TestAStopThatCannotGoOnIsUndoneWhole(t *testing.T) {
 				}
 			}
 		}, afterWake, "the node's claim read since the cordon is no longer the one the plane keeps"},
+		"a backup that failed": {func(r *stopRig) { r.backupErr = errors.New("the bucket refused the upload") },
+			afterBackup, "the deployment could not be backed up off the host: the bucket refused the upload"},
+		"a backup that ate the wake's lead": {func(r *stopRig) {
+			// THE DUE WORK GONE, so the judge's own wake is a day off, while the recorded wake is
+			// within its lead once the backup has run.
+			r.idle.l.NextWebhook = idleNow.Add(18 * time.Minute)
+			r.backupTakes = 4 * time.Minute
+			r.onAdvance = func(to string) {
+				if to == alloc.IdleStopWakeWritten {
+					r.idle.l.NextWebhook = time.Time{}
+				}
+			}
+		}, "exclusion, begin, create, get, advance wake_written, backup, advance stop_asked, delete, end, release",
+			"the wake the stop recorded is too near"},
 		"a request as the stop is recorded asked": {func(r *stopRig) {
 			r.onAdvance = func(to string) {
 				if to == alloc.IdleStopStopAsked {

@@ -424,3 +424,37 @@ func TestTheArtefactSetsAreTheProducersOwnNames(t *testing.T) {
 		}
 	}
 }
+
+// AN IDLE STOP'S EXCLUSION LENDS ITS LOCK (#2256 part D): the stop's backup borrows the inner
+// lock the exclusion holds, since a second take in the same process would be refused; it waits
+// for no one, and its release drops the lock.
+func TestAnIdleStopsExclusionLendsTheLockItHolds(t *testing.T) {
+	useRetirementRoot(t)
+
+	dir := filepath.Join(t.TempDir(), "server")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	release, lock, err := HeldLock(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if lock == nil || !locked(t, wirecert.AuthorityLockPath(dir)) {
+		t.Fatalf("HeldLock lent %v without holding the inner lock", lock)
+	}
+
+	if _, _, err := HeldLock(t.Context(), dir); err == nil ||
+		!strings.Contains(err.Error(), "another billet is working on this deployment's certificate authority") {
+		t.Fatalf("a second idle stop's exclusion must be refused at once, got %v", err)
+	}
+
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+
+	if locked(t, wirecert.AuthorityLockPath(dir)) {
+		t.Fatal("the release must drop the lock it lent")
+	}
+}

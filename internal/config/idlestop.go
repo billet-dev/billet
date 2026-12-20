@@ -111,6 +111,12 @@ func (c *Config) validateIdleStop() []error {
 
 	if c.Server.IdleStop.Wake != nil {
 		errs = append(errs, c.Server.IdleStop.Wake.validate()...)
+
+		// A HOST THAT STOPS IS BACKED UP OFF ITSELF FIRST (#2256 part D), or it does not stop.
+		if c.Backup == nil || c.Backup.S3 == nil {
+			errs = append(errs, errors.New("server.idle_stop.wake needs backup.s3: an idle stop backs the deployment "+
+				"up off its host before the host stops, and stops nothing it could not"))
+		}
 	}
 
 	for _, refusal := range []struct {

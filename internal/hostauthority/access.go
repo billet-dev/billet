@@ -445,6 +445,22 @@ func (a *Access) HandBackNamed(dirs, files []string) error {
 	return err
 }
 
+// HeldLock takes the exclusion for dir without waiting, as an idle stop does before it stops its
+// host (#2256), and answers its release and the inner authority lock it holds, which the stop's own
+// backup borrows: a second take of that lock in this process would be denied.
+func HeldLock(ctx context.Context, dir string) (func() error, *wirecert.AuthorityLock, error) {
+	acc, err := Open(ctx, dir, Intent{})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if acc.Lock() == nil {
+		return nil, nil, errors.Join(errors.New("billet: the exclusion holds no authority lock to lend"), acc.Release())
+	}
+
+	return acc.Release, acc.Lock(), nil
+}
+
 // ServerAccess is the control plane's own take on the exclusion, with
 // the one exemption the protocol keeps: an UNPRIVILEGED server on a host no
 // installer has prepared (no record, positively no global lock) starts as it

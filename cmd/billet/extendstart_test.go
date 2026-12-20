@@ -13,7 +13,7 @@ func TestTheServersHostAsksSystemdForTimeToOpen(t *testing.T) {
 	path, listener := notifySocket(t)
 	t.Setenv("NOTIFY_SOCKET", path)
 
-	host := serverHost(processEnv())
+	host := serverHost(processEnv(), "")
 	if host.ExtendStart == nil {
 		t.Fatal("the server's host has no ExtendStart, so the control plane asks systemd for nothing")
 	}

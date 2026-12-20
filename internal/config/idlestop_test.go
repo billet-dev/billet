@@ -156,8 +156,18 @@ func withGitHub(t *testing.T, base string) string {
 }
 
 // idleStopWakeConfig is idleStopConfig with the wake block wake (its lines, each indented under
-// wake).
+// wake) and a bucket to back up to.
 func idleStopWakeConfig(t *testing.T, wake string) string {
+	t.Helper()
+
+	return idleStopWakeOnly(t, wake) + idleBackupBlock
+}
+
+// idleBackupBlock is a backup.s3 block an idle stop's backup goes to.
+const idleBackupBlock = "backup:\n  s3:\n    bucket: dev-backups\n    region: us-west-2\n"
+
+// idleStopWakeOnly is idleStopConfig with the wake block wake and no backup.
+func idleStopWakeOnly(t *testing.T, wake string) string {
 	t.Helper()
 
 	body := idleStopConfig(t, "15m")
@@ -228,5 +238,24 @@ func TestAWakeSchedulerWouldRefuseIsRefused(t *testing.T) {
 			!strings.Contains(err.Error(), "server.idle_stop."+c.names) {
 			t.Errorf("a wake with %s: %v, want refused naming server.idle_stop.%s", name, err, c.names)
 		}
+	}
+}
+
+// A WAKE WITHOUT A BUCKET TO BACK UP TO IS REFUSED (#2256 part D): a host that stops is backed up
+// off itself first, or it does not stop. An idle stop with no wake needs none.
+func TestAWakeWithoutABackupIsRefused(t *testing.T) {
+	t.Parallel()
+
+	if _, err := Load(writeConfig(t, idleStopWakeOnly(t, goodWake))); err == nil ||
+		!strings.Contains(err.Error(), "server.idle_stop.wake needs backup.s3") {
+		t.Errorf("a wake with no backup.s3: %v, want refused naming it", err)
+	}
+
+	if _, err := Load(writeConfig(t, idleStopWakeConfig(t, goodWake))); err != nil {
+		t.Errorf("a wake with backup.s3 was refused: %v", err)
+	}
+
+	if _, err := Load(writeConfig(t, idleStopConfig(t, "15m"))); err != nil {
+		t.Errorf("an idle stop with no wake and no backup was refused: %v", err)
 	}
 }

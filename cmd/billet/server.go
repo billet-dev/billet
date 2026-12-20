@@ -29,10 +29,11 @@ func runServer(
 	ctx context.Context, env cli.Env,
 	lc *cli.Lifecycle,
 	cfg *config.Config,
+	cfgPath string,
 	dryRun, upgradeProbe, holdProbeFlag bool,
 ) error {
 	fenced, err := runControlPlane(ctx, env, lc, cfg, controlPlaneRun{
-		host:      serverHost(env),
+		host:      serverHost(env, cfgPath),
 		targets:   app.NewScaleSetClients,
 		dryRun:    dryRun,
 		probe:     upgradeProbe,
@@ -220,15 +221,17 @@ func serveControlPlane(
 
 // serverHost is what the control plane takes from this process and machine:
 // the identity exclusions the host authority provides, the service manager's
-// notifications, and stdout for the lines an operator reads.
-func serverHost(env cli.Env) app.Host {
+// notifications, stdout for the lines an operator reads, and the config file it was started from.
+func serverHost(env cli.Env, cfgPath string) app.Host {
 	return app.Host{
-		ServerAccess:  hostauthority.ServerWireAccess,
-		AuthorityLock: fleetops.AuthorityLockAccess,
-		Ready:         func() error { return host.NotifyReady(env) },
-		Status:        func(text string) error { return host.NotifyStatus(env, text) },
-		ExtendStart:   host.ExtendStartFor(env),
-		Out:           env.Stdout,
+		ConfigPath:     cfgPath,
+		ServerAccess:   hostauthority.ServerWireAccess,
+		IdleStopAccess: hostauthority.HeldLock,
+		AuthorityLock:  fleetops.AuthorityLockAccess,
+		Ready:          func() error { return host.NotifyReady(env) },
+		Status:         func(text string) error { return host.NotifyStatus(env, text) },
+		ExtendStart:    host.ExtendStartFor(env),
+		Out:            env.Stdout,
 		ClaimRecord: func(deployment string, epoch int64) error {
 			return recordClaim(env, deployment, epoch)
 		},
