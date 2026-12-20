@@ -265,11 +265,12 @@ SELECT g.id, g.builder_compute
   FROM goldens g
  WHERE g.store_id = @store_id AND g.state = 'failed' AND g.family_owed = 1 AND g.kind <> 'browser'
    AND EXISTS (SELECT 1 FROM workspace_computes c
-                WHERE c.id = g.builder_compute AND c.kind = 'golden_build' AND c.phase IN ('gone', 'refused'))
+                WHERE c.id = g.builder_compute AND c.golden_id = g.id AND c.kind = 'golden_build'
+                  AND c.phase IN ('gone', 'refused'))
  ORDER BY g.id;
 
 -- name: SettleFailedFamily :execrows
 -- That a recorded listing of store_id, asked after failed golden id's builder was proved gone, does not hold
 -- its family (#516 stage 4b): it owes nothing from then on.
 UPDATE goldens SET family_owed = 0
- WHERE id = @id AND store_id = @store_id AND state = 'failed' AND family_owed = 1;
+ WHERE id = @id AND builder_compute = @builder AND store_id = @store_id AND state = 'failed' AND family_owed = 1;

@@ -360,6 +360,11 @@ func (a *Allocator) RecordGoldenDiskBytes(ctx context.Context, id string, size i
 // nodeapi.VersionGoldenStorage mirrors it; a test holds the two equal.
 const GoldenDisksWireVersion = 135
 
+// GoldenListingProofWireVersion is the oldest wire whose host's listing of its store is held to the store the
+// plane names and says it was whole (#516 stage 4b): the only listing a failed golden's family's absence from
+// proves it gone. nodeapi.VersionGoldenListingProof mirrors it; a test holds the two equal.
+const GoldenListingProofWireVersion = 136
+
 // maxRootBytes is the largest a golden's disk is believed to be: past it a size is a node's mistake, not a
 // disk, and is never charged as one.
 const maxRootBytes = int64(1) << 50
@@ -469,6 +474,12 @@ func (a *Allocator) RecordStoreListing(ctx context.Context, node, incarnation st
 		}
 	}
 
+	for _, builder := range listed {
+		if builder == "" {
+			return false, fmt.Errorf("alloc: a listing of %s named a golden family with no builder", store)
+		}
+	}
+
 	for builder, size := range sizes {
 		if builder == "" || !BelievableRootBytes(size) {
 			return false, fmt.Errorf("alloc: golden family %q's disk in %s cannot be %d", builder, store, size)
@@ -490,6 +501,11 @@ func (a *Allocator) RecordStoreListing(ctx context.Context, node, incarnation st
 		if reg.Epoch != epoch || reg.GoldenStore != store || reg.WireVersion < GoldenDisksWireVersion ||
 			incarnation == "" || reg.Incarnation != incarnation {
 			return nil
+		}
+
+		// ONLY A REGISTRATION WHOSE LISTING IS HELD TO ITS STORE SETTLES ANYTHING (#516 stage 4b).
+		if len(owed) > 0 && reg.WireVersion < GoldenListingProofWireVersion {
+			owed = nil
 		}
 
 		q := state.WriteQueries(tx)
@@ -524,7 +540,9 @@ func (a *Allocator) RecordStoreListing(ctx context.Context, node, incarnation st
 				continue
 			}
 
-			if _, err := q.SettleFailedFamily(ctx, ledgerdb.SettleFailedFamilyParams{ID: f.ID, StoreID: store}); err != nil {
+			if _, err := q.SettleFailedFamily(ctx, ledgerdb.SettleFailedFamilyParams{
+				ID: f.ID, Builder: f.Builder, StoreID: store,
+			}); err != nil {
 				return fmt.Errorf("alloc: settle golden %s's family: %w", f.ID, err)
 			}
 		}

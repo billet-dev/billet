@@ -156,6 +156,23 @@ func TestAGoldenFailingNowIsChargedUntilAListingProvesItsFamilyGone(t *testing.T
 		t.Fatalf("after listings that were not recorded the failed build is charged %d, want its 8 GiB", charged)
 	}
 
+	// NOR ONE OF A REGISTRATION BELOW THE WIRE THAT HOLDS ITS LISTING TO ITS STORE: it measures, and settles nothing.
+	below := listingHostAt(t, a, GoldenDisksWireVersion)
+	settle(t, a, below, nil)
+
+	if charged, _ := goldenCharges(t, a); charged != 8<<30 {
+		t.Fatalf("after a listing below the wire that holds it to its store the failed build is charged %d, want its "+
+			"8 GiB", charged)
+	}
+
+	// NOR ONE NAMING A FAMILY WITH NO BUILDER.
+	listing = listingHost(t, a)
+
+	if _, err := a.RecordStoreListing(ctx, wsHost, wsHolder, listing, wsStore, time.Now(), nil, owed, []string{""},
+		nil); err == nil {
+		t.Fatal("a listing naming a family with no builder was recorded")
+	}
+
 	settle(t, a, listing, nil)
 
 	if charged, unknown := goldenCharges(t, a); charged != 0 || unknown != 0 {
@@ -281,5 +298,110 @@ func TestAFailedGoldenIsNeverAnUnknownCharge(t *testing.T) {
 
 	if _, err := storageCreate(t, a, g, "beside", "octocat", 583231); err != nil {
 		t.Errorf("a failed golden of no read disk refused a create: %v", err)
+	}
+}
+
+// A FAILED GOLDEN IS SETTLED ONLY BY ITS OWN BUILDER'S ABSENCE (#516 stage 4b): a golden named with another's
+// builder settles neither, whatever the listing holds.
+func TestAFailedGoldenIsSettledOnlyByItsOwnBuildersAbsence(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, _ := newWorkspaceAllocator(t)
+
+	var failed []workspace.Golden
+
+	for range 2 {
+		g, b, epoch := failedBuild(t, a)
+
+		if err := a.MarkComputeGone(ctx, b.ID, epoch, workspace.ProofTeardownStopped, ""); err != nil {
+			t.Fatalf("MarkComputeGone: %v", err)
+		}
+
+		failed = append(failed, g)
+	}
+
+	listing := listingHost(t, a)
+
+	// EACH PAIRED WITH THE OTHER'S BUILDER; the listing holds the first's family and not the second's.
+	swapped := []FailedFamily{
+		{ID: failed[0].ID, Builder: failed[1].BuilderCompute, Store: wsStore},
+		{ID: failed[1].ID, Builder: failed[0].BuilderCompute, Store: wsStore},
+	}
+
+	recorded, err := a.RecordStoreListing(ctx, wsHost, wsHolder, listing, wsStore, time.Now(), nil, swapped,
+		[]string{failed[0].BuilderCompute}, nil)
+	if err != nil || !recorded {
+		t.Fatalf("RecordStoreListing: %t, %v", recorded, err)
+	}
+
+	if got := owing(t, a); !slices.Equal(got, []string{failed[0].ID, failed[1].ID}) &&
+		!slices.Equal(got, []string{failed[1].ID, failed[0].ID}) {
+		t.Errorf("after a listing handed goldens paired with each other's builders, those owing a proof are %v, "+
+			"want both", got)
+	}
+}
+
+// A FAILED BROWSER GOLDEN OWES NOTHING (#516 stage 4b): it holds nothing in a store, so neither its failing nor a
+// listing naming its builder makes it owe a proof its family is gone.
+func TestAFailedBrowserGoldenOwesNothing(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, _ := newWorkspaceAllocator(t)
+
+	g, b, err := a.RequestGoldenBuild(ctx, GoldenBuildRequest{
+		Scope: "acme/test", RepositoryID: 7777, Image: wsImage, VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
+	})
+	if err != nil {
+		t.Fatalf("RequestGoldenBuild: %v", err)
+	}
+
+	owed := func() int64 {
+		t.Helper()
+
+		var n int64
+
+		if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+			return tx.QueryRowContext(ctx, `SELECT family_owed FROM goldens WHERE id = ?`, g.ID).Scan(&n)
+		}); err != nil {
+			t.Fatalf("read family_owed: %v", err)
+		}
+
+		return n
+	}
+
+	// A BROWSER GOLDEN'S BUILD, as one placed for a browser site.
+	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE goldens SET kind = 'browser' WHERE id = ?`, g.ID)
+		if err != nil {
+			return err
+		}
+
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("making the golden a browser golden changed %d rows (%v)", n, err)
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatalf("make the golden a browser golden: %v", err)
+	}
+
+	if err := a.FailGolden(ctx, g.ID, workspace.GoldenBuilding, "test"); err != nil {
+		t.Fatalf("FailGolden: %v", err)
+	}
+
+	if got := owed(); got != 0 {
+		t.Fatalf("a failed browser golden owes %d, want nothing", got)
+	}
+
+	if err := a.MarkComputeGone(ctx, b.ID, b.Epoch, workspace.ProofTeardownStopped, ""); err != nil {
+		t.Fatalf("MarkComputeGone: %v", err)
+	}
+
+	settle(t, a, listingHost(t, a), []string{g.BuilderCompute})
+
+	if got := owed(); got != 0 {
+		t.Errorf("a failed browser golden a listing named owes %d, want nothing", got)
 	}
 }

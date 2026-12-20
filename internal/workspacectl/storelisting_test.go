@@ -27,8 +27,9 @@ type listingWire struct {
 	listed  []string
 	// during runs once, while the next listing is answered.
 	during func()
-	// absent answers a listing OK with no listing in it, and failing answers it refused.
-	absent, failing bool
+	// absent answers a listing OK with no listing in it, failing answers it refused, and unwhole answers it
+	// without saying it was whole, as a node that could not hold it to its store would.
+	absent, failing, unwhole bool
 	// reclaiming runs once, while the next reclaim is answered.
 	reclaiming func()
 	// reclaims are the fences and bodies every reclaim was asked with.
@@ -106,6 +107,9 @@ func (w *listingWire) WorkspaceCommand(_ context.Context, node string, kind node
 			nil
 	}
 
+	// WHOLE, AS A NODE AT THE WIRE THAT HOLDS ITS LISTING TO THE NAMED STORE SAYS IT; netStore is every host's here.
+	listed := body.Store == netStore && w.targets[node].Wire >= nodeapi.VersionGoldenListingProof && !w.unwhole
+
 	if w.during != nil {
 		w.during()
 		w.during = nil
@@ -119,7 +123,7 @@ func (w *listingWire) WorkspaceCommand(_ context.Context, node string, kind node
 		}
 	}
 
-	return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Disks: disks}}, "", nil
+	return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Disks: disks, Listed: listed}}, "", nil
 }
 
 // listCount is how many listings were asked.
@@ -629,7 +633,7 @@ func TestAFailedOrphanReclaimIsAskedOfTheNextHost(t *testing.T) {
 	wire := &listingWire{targets: map[string]nodeplane.WorkspaceTarget{}, refusing: map[string]bool{failing: true}}
 	wire.target(failing, nodeapi.VersionGoldenStorage, registerAt(t, a, failing, nodeapi.VersionGoldenStorage))
 	wire.target(netHost, nodeapi.VersionGoldenStorage, registerAt(t, a, netHost, nodeapi.VersionGoldenStorage))
-	wire.say([]nodeapi.GoldenDisk{{Builder: "orphan-builder", Deployment: netDeployment, Bytes: 8 << 30}})
+	wire.say([]nodeapi.GoldenDisk{{Builder: "0123456789abcdef0123456789abcdef", Deployment: netDeployment, Bytes: 8 << 30}})
 
 	c, err := New(a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
 		slog.New(slog.DiscardHandler))
@@ -645,7 +649,7 @@ func TestAFailedOrphanReclaimIsAskedOfTheNextHost(t *testing.T) {
 	defer wire.mu.Unlock()
 
 	if len(wire.reclaims) != 2 || wire.reclaims[1].fence.Incarnation != "" ||
-		!slices.Equal(wire.reclaims[1].body.Builders, []string{"orphan-builder"}) {
+		!slices.Equal(wire.reclaims[1].body.Builders, []string{"0123456789abcdef0123456789abcdef"}) {
 		t.Errorf("the orphan's reclaims were %+v, want one of each host, the second for the orphan", wire.reclaims)
 	}
 }
@@ -672,9 +676,9 @@ func TestAFailedBuildsFamilyIsChargedUntilAListingProvesItGone(t *testing.T) {
 		t.Fatalf("alloc.New: %v", err)
 	}
 
-	epoch := registerAt(t, a, netHost, nodeapi.VersionGoldenStorage)
+	epoch := registerAt(t, a, netHost, nodeapi.VersionGoldenListingProof)
 	wire := &listingWire{targets: map[string]nodeplane.WorkspaceTarget{}}
-	wire.target(netHost, nodeapi.VersionGoldenStorage, epoch)
+	wire.target(netHost, nodeapi.VersionGoldenListingProof, epoch)
 
 	// fail fails a build of scope; its builder runs, at the epoch answered.
 	fail := func(scope string, repository int64) (workspace.Golden, workspace.Compute, int64) {
@@ -775,6 +779,30 @@ func TestAFailedBuildsFamilyIsChargedUntilAListingProvesItGone(t *testing.T) {
 	wire.say([]nodeapi.GoldenDisk{{Builder: oldBuilder.ID}})
 	sweep(t, "a listing that could not open its family", "")
 	charged(t, "a listing that could not open its family", 8<<30)
+
+	// A LISTING THAT DID NOT SAY IT WAS WHOLE SETTLES NOTHING, as one from a process below the wire that holds it to
+	// its store.
+	wire.say(nil)
+	wire.target(netHost, nodeapi.VersionGoldenStorage, epoch)
+	sweep(t, "a listing that did not say it was whole", "")
+	charged(t, "a listing that did not say it was whole", 8<<30)
+	wire.target(netHost, nodeapi.VersionGoldenListingProof, epoch)
+
+	// NOR ONE FROM A PROCESS AT THE WIRE THAT DID NOT SAY IT WAS WHOLE.
+	wire.mu.Lock()
+	wire.unwhole = true
+	wire.mu.Unlock()
+	sweep(t, "a listing at the wire that did not say it was whole", "")
+	charged(t, "a listing at the wire that did not say it was whole", 8<<30)
+
+	wire.mu.Lock()
+	wire.unwhole = false
+	wire.mu.Unlock()
+
+	// NOR ONE NAMING A FAMILY THAT IS NO BUILDER'S, which is no listing at all.
+	wire.say([]nodeapi.GoldenDisk{{}})
+	sweep(t, "a listing naming a family that is no builder's", "no builder's")
+	charged(t, "a listing naming a family that is no builder's", 8<<30)
 
 	// A LISTING THAT FAILS SETTLES NOTHING.
 	wire.say(nil)

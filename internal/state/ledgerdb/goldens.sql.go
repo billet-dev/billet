@@ -163,7 +163,8 @@ SELECT g.id, g.builder_compute
   FROM goldens g
  WHERE g.store_id = $1 AND g.state = 'failed' AND g.family_owed = 1 AND g.kind <> 'browser'
    AND EXISTS (SELECT 1 FROM workspace_computes c
-                WHERE c.id = g.builder_compute AND c.kind = 'golden_build' AND c.phase IN ('gone', 'refused'))
+                WHERE c.id = g.builder_compute AND c.golden_id = g.id AND c.kind = 'golden_build'
+                  AND c.phase IN ('gone', 'refused'))
  ORDER BY g.id
 `
 
@@ -953,18 +954,19 @@ func (q *Queries) SetGoldenState(ctx context.Context, arg SetGoldenStateParams) 
 
 const settleFailedFamily = `-- name: SettleFailedFamily :execrows
 UPDATE goldens SET family_owed = 0
- WHERE id = $1 AND store_id = $2 AND state = 'failed' AND family_owed = 1
+ WHERE id = $1 AND builder_compute = $2 AND store_id = $3 AND state = 'failed' AND family_owed = 1
 `
 
 type SettleFailedFamilyParams struct {
 	ID      string
+	Builder string
 	StoreID string
 }
 
 // That a recorded listing of store_id, asked after failed golden id's builder was proved gone, does not hold
 // its family (#516 stage 4b): it owes nothing from then on.
 func (q *Queries) SettleFailedFamily(ctx context.Context, arg SettleFailedFamilyParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, settleFailedFamily, arg.ID, arg.StoreID)
+	result, err := q.db.ExecContext(ctx, settleFailedFamily, arg.ID, arg.Builder, arg.StoreID)
 	if err != nil {
 		return 0, err
 	}

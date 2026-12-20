@@ -37,15 +37,22 @@ func unenforced(t *testing.T, a *Allocator) []UnenforcedStore {
 	return charges.UnenforcedStores
 }
 
-// listingHost registers wsHost again at GoldenDisksWireVersion, creating checkouts at 32 GiB, as the
+// listingHost registers wsHost again at GoldenListingProofWireVersion, creating checkouts at 32 GiB, as the
 // process wsHolder with its fingerprint recorded, and answers its epoch.
 func listingHost(t *testing.T, a *Allocator) int64 {
+	t.Helper()
+
+	return listingHostAt(t, a, GoldenListingProofWireVersion)
+}
+
+// listingHostAt is listingHost at wire.
+func listingHostAt(t *testing.T, a *Allocator, wire int) int64 {
 	t.Helper()
 
 	reg := testRegistration(wsHost, config.ProviderFirecracker)
 	reg.Incarnation = wsHolder
 	reg.VCPU, reg.Memory = 8, 16*config.GiB
-	reg.WireMax, reg.WireVersion = GoldenDisksWireVersion, GoldenDisksWireVersion
+	reg.WireMax, reg.WireVersion = wire, wire
 	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
 	reg.SuspendsWorkspaces, reg.WorkspaceVolumeBytes = true, 32<<30
 
@@ -437,12 +444,12 @@ func TestANodeBuildsInAStoreOnlyAsItsCurrentRegistrationSays(t *testing.T) {
 		wire        int
 		want        bool
 	}{
-		{"its registration", wsHost, wsHolder, epoch, wsStore, GoldenDisksWireVersion, true},
+		{"its registration", wsHost, wsHolder, epoch, wsStore, GoldenListingProofWireVersion, true},
 		{"an earlier registration", wsHost, wsHolder, epoch - 1, wsStore, 0, false},
 		{"another process", wsHost, "another-process", epoch, wsStore, 0, false},
 		{"no process named", wsHost, "", epoch, wsStore, 0, false},
 		{"another store", wsHost, wsHolder, epoch, "ceph:other/pool", 0, false},
-		{"a wire it is below", wsHost, wsHolder, epoch, wsStore, GoldenDisksWireVersion + 1, false},
+		{"a wire it is below", wsHost, wsHolder, epoch, wsStore, GoldenListingProofWireVersion + 1, false},
 		{"a node never registered", "nobody", wsHolder, epoch, wsStore, 0, false},
 		{"a registration that named no process", "unnamed", "", unnamed, wsStore, 0, false},
 	} {

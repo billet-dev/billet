@@ -41,7 +41,7 @@ func TestAHostSaysWhatItsStoreHolds(t *testing.T) {
 		disks: []provider.GoldenDisk{{Builder: "a", Bytes: 8 << 30}, {Builder: "b", Bytes: -1}}}
 
 	var disks nodeapi.WorkspaceResult
-	if err := r.goldenDisks(t.Context(), &disks); err != nil {
+	if err := r.goldenDisks(t.Context(), nodeapi.WorkspaceCommand{}, &disks); err != nil {
 		t.Fatalf("goldenDisks: %v", err)
 	}
 
@@ -70,5 +70,34 @@ func TestAHostReclaimsOnlyFromTheStoreItsPlaneNames(t *testing.T) {
 		&out); err != nil || !slices.Equal(out.Reclaimed, []string{"a"}) || !slices.Equal(store.reclaimed, []string{"a"}) {
 		t.Fatalf("a reclaim naming its own store answered %v, saying %v and reclaiming %v", err, out.Reclaimed,
 			store.reclaimed)
+	}
+}
+
+// A HOST'S LISTING OF ITS STORE IS HELD TO THE STORE ITS PLANE NAMES, AND SAYS IT WAS WHOLE (#516 stage 4b): one
+// naming another store is refused, listing nothing; one naming none lists, saying nothing whole.
+func TestAHostsListingIsHeldToTheStoreItsPlaneNames(t *testing.T) {
+	t.Parallel()
+
+	r, host := launchingRunner(t, nil)
+	r.provider = &familySizer{launchingHost: host, store: "ceph:b/pool",
+		disks: []provider.GoldenDisk{{Builder: "a", Bytes: 8 << 30}}}
+
+	var other nodeapi.WorkspaceResult
+	if err := r.goldenDisks(t.Context(), nodeapi.WorkspaceCommand{Store: "ceph:a/pool"}, &other); err == nil ||
+		!strings.Contains(err.Error(), "ceph:a/pool") || other.Listed || len(other.Disks) != 0 {
+		t.Fatalf("a listing naming another store answered %v with %+v, want it refused, listing nothing", err, other)
+	}
+
+	var own nodeapi.WorkspaceResult
+	if err := r.goldenDisks(t.Context(), nodeapi.WorkspaceCommand{Store: "ceph:b/pool"}, &own); err != nil ||
+		!own.Listed || len(own.Disks) != 1 {
+		t.Fatalf("a listing naming its own store answered %v with %+v, want it whole", err, own)
+	}
+
+	var unnamed nodeapi.WorkspaceResult
+	if err := r.goldenDisks(t.Context(), nodeapi.WorkspaceCommand{}, &unnamed); err != nil || unnamed.Listed ||
+		len(unnamed.Disks) != 1 {
+		t.Errorf("a listing naming no store answered %v with %+v, want the families and nothing said whole", err,
+			unnamed)
 	}
 }
