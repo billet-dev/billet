@@ -68,6 +68,26 @@ func (q *Queries) FailGoldenForRoot(ctx context.Context, arg FailGoldenForRootPa
 	return result.RowsAffected()
 }
 
+const failPlacedGoldenBuild = `-- name: FailPlacedGoldenBuild :execrows
+UPDATE goldens SET state = 'failed', detail = $1, family_owed = 0
+ WHERE id = $2 AND state = 'building'
+`
+
+type FailPlacedGoldenBuildParams struct {
+	Detail string
+	ID     string
+}
+
+// That golden id's build failed while its builder was still placed, never handed to a node (#516 stage 4c):
+// failed, owing no proof its family is gone, since nothing of it was started.
+func (q *Queries) FailPlacedGoldenBuild(ctx context.Context, arg FailPlacedGoldenBuildParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, failPlacedGoldenBuild, arg.Detail, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const getGoldenBuildOutput = `-- name: GetGoldenBuildOutput :many
 SELECT output, recorded_at
   FROM golden_build_outputs
@@ -1093,7 +1113,9 @@ INSERT INTO golden_root_sizes (store_id, generation, image, bytes, node, recorde
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (store_id, generation, image) DO UPDATE
    SET bytes = CASE WHEN excluded.bytes > golden_root_sizes.bytes THEN excluded.bytes ELSE golden_root_sizes.bytes END,
-       node = excluded.node, recorded_at = excluded.recorded_at
+       node = CASE WHEN excluded.bytes > golden_root_sizes.bytes THEN excluded.node ELSE golden_root_sizes.node END,
+       recorded_at = CASE WHEN excluded.bytes > golden_root_sizes.bytes THEN excluded.recorded_at
+                          ELSE golden_root_sizes.recorded_at END
 `
 
 type RecordGoldenRootSizeParams struct {
@@ -1106,7 +1128,8 @@ type RecordGoldenRootSizeParams struct {
 }
 
 // What a node said, refusing a build, that a generation's root is in store_id (#516 stage 4c), with the image
-// the build asked for, each pair kept: a generation's root never changes, so the larger said stands.
+// the build asked for, each pair kept: a generation's root never changes, so the larger said stands, with the
+// node that said it and when.
 func (q *Queries) RecordGoldenRootSize(ctx context.Context, arg RecordGoldenRootSizeParams) error {
 	_, err := q.db.ExecContext(ctx, recordGoldenRootSize,
 		arg.StoreID,

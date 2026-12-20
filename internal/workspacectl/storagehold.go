@@ -47,12 +47,12 @@ func (h *storageHolds) baseline(ctx context.Context, a *alloc.Allocator, key str
 		return nil
 	}
 
-	charges, err := a.WorkspaceStorageCharges(ctx)
+	charged, unknown, err := a.StorageTotals(ctx)
 	if err != nil {
 		return err
 	}
 
-	mark.charged, mark.unknown = charges.Total(), charges.Unknown+charges.GoldensUnknown
+	mark.charged, mark.unknown = charged, unknown
 	h.held[key] = mark
 
 	return nil
@@ -80,12 +80,12 @@ func (h *storageHolds) holds(ctx context.Context, a *alloc.Allocator, key, owed 
 		return true, h.baseline(ctx, a, key)
 	}
 
-	charges, err := a.WorkspaceStorageCharges(ctx)
+	charged, unknown, err := a.StorageTotals(ctx)
 	if err != nil {
 		return true, err
 	}
 
-	if charges.Total() < mark.charged || charges.Unknown+charges.GoldensUnknown < mark.unknown {
+	if charged < mark.charged || unknown < mark.unknown {
 		delete(h.held, key)
 
 		return false, nil

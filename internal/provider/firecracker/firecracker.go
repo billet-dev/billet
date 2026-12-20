@@ -4356,6 +4356,17 @@ func (p *Provider) cloneResolved(
 		}
 	}
 
+	// A HELD BUILD THAT ENDS BEFORE ANY CLONE WAS ASKED LEFT NOTHING TO DISCARD (#516 stage 4c), whichever
+	// attempt it ended on: its error says so (nothingCloned), and one after a clone was asked never does.
+	cloned := false
+	fail := func(err error) (string, error) {
+		if hold != nil && !cloned {
+			return "", nothingCloned{err}
+		}
+
+		return "", err
+	}
+
 	for attempt := 1; ; attempt++ {
 		// HELD BEFORE EVERY CLONE, of whatever generation it is (#516 stage 4c): one an alias took after the
 		// first was removed is held as the first was, and one gone before its size was read is resolved again
@@ -4363,14 +4374,11 @@ func (p *Provider) cloneResolved(
 		var err error
 		if hold != nil {
 			err = hold(ctx, spec.Image)
-
-			// NOTHING CLONED YET ON THE FIRST ATTEMPT: a later one follows a clone that may have left something.
-			if err != nil && attempt == 1 && !disk.GenerationGone(err) {
-				return "", nothingCloned{err}
-			}
 		}
 
 		if err == nil {
+			cloned = true
+
 			device, cloneErr := clone(ctx, spec.Image, spec.Name, spec.Disk)
 			if cloneErr == nil {
 				return device, nil
@@ -4380,25 +4388,25 @@ func (p *Provider) cloneResolved(
 		}
 
 		if !disk.GenerationGone(err) || !isAlias(requested) || attempt >= aliasResolveAttempts {
-			return "", err
+			return fail(err)
 		}
 
 		resolved, resolveErr := disk.ResolveGeneration(ctx, requested, GuestContract)
 		if resolveErr != nil {
 			// THE ORIGINAL FAILURE IS THE HEADLINE. Failing to re-resolve is a
 			// consequence of the generation being gone, not a separate problem.
-			return "", errors.Join(err, resolveErr)
+			return fail(errors.Join(err, resolveErr))
 		}
 
 		if resolved == spec.Image {
 			// THE SAME ANSWER, SO RETRYING WOULD LOOP. The generation is gone and the
 			// alias still names it, which is a state a retry cannot improve.
-			return "", err
+			return fail(err)
 		}
 
 		if unrecord != nil {
 			if undoErr := unrecord(); undoErr != nil {
-				return "", errors.Join(err, undoErr)
+				return fail(errors.Join(err, undoErr))
 			}
 		}
 

@@ -781,15 +781,15 @@ type RefusedGolden struct {
 	// is recorded for its image in its store at Needed or more, which the next build of it reserves.
 	Reason  string
 	Learned bool
-	// Command is what asks for it again (GoldenBuildCommand), empty for a tier's runner golden, which its
-	// controller asks again itself.
+	// Command is what asks for it again (GoldenBuildCommand), with the flags it cannot repeat named, empty for
+	// a tier's runner golden, which its controller asks again itself.
 	Command string
 }
 
 // goldenBuildCommandCaveat is what GoldenBuildCommand cannot say: a golden records neither the ref its
 // declaration was read at nor whether its network was named by flags.
-const goldenBuildCommandCaveat = " (adding the --ref, and any --egress, --preview-port, --empty-network or " +
-	"--egress-level, its first build was asked with)"
+const goldenBuildCommandCaveat = " (adding the --ref, and any --egress, --preview-port, --empty-network, " +
+	"--egress-level or --package-managers, its first build was asked with)"
 
 // GoldenBuildCommand is the operator's command that asks for g's build again (#516 stage 4c): its kind, scope,
 // image and shape, and --plain for a repository's golden of its image alone; empty for a tier's runner golden,
@@ -840,8 +840,10 @@ func refusedGoldensTx(ctx context.Context, q state.ReadOps) ([]RefusedGolden, er
 			g.Learned = said >= g.Needed
 		}
 
-		g.Command = GoldenBuildCommand(&workspace.Golden{Kind: g.Kind, Scope: g.Scope, Image: g.Image,
-			VCPU: g.VCPU, Memory: g.Memory, Application: rows[i].Application})
+		if cmd := GoldenBuildCommand(&workspace.Golden{Kind: g.Kind, Scope: g.Scope, Image: g.Image,
+			VCPU: g.VCPU, Memory: g.Memory, Application: rows[i].Application}); cmd != "" {
+			g.Command = cmd + goldenBuildCommandCaveat
+		}
 		out = append(out, g)
 	}
 
@@ -861,4 +863,74 @@ func (a *Allocator) GoldensRefusedForRoot(ctx context.Context) ([]RefusedGolden,
 	})
 
 	return out, err
+}
+
+// FailPlacedGoldenBuild fails golden id's build, whose builder compute is still placed at epoch, never handed to
+// any node, with detail, in one transaction (#516 stage 4c): the builder refused, ending its charge, and the
+// golden failed owing no proof its family is gone, since nothing of it was started; a reservation it took ends
+// with it. A builder no longer placed is refused (ErrBadTransition), for its caller to fail the golden the
+// conservative way.
+func (a *Allocator) FailPlacedGoldenBuild(ctx context.Context, id string, epoch int64, detail string) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		c, err := readComputeTx(ctx, q, id)
+		if err != nil {
+			return err
+		}
+
+		if c.Kind != workspace.KindGoldenBuild || c.GoldenID == "" {
+			return fmt.Errorf("alloc: compute %s is no golden's builder", id)
+		}
+
+		if c.Epoch != epoch {
+			return fmt.Errorf("%w: compute %s is at epoch %d, not %d", ErrFenced, id, c.Epoch, epoch)
+		}
+
+		if c.Phase != workspace.PhasePlaced {
+			return fmt.Errorf("%w: compute %s is %s, not placed", ErrBadTransition, id, c.Phase)
+		}
+
+		if _, err := q.FailPlacedGoldenBuild(ctx, ledgerdb.FailPlacedGoldenBuildParams{
+			ID: c.GoldenID, Detail: boundDetail(detail),
+		}); err != nil {
+			return fmt.Errorf("alloc: fail golden %s: %w", c.GoldenID, err)
+		}
+
+		c.Phase, c.Detail, c.GoneAt = workspace.PhaseRefused, boundDetail(detail), ts(a.now())
+
+		if _, err := setComputeTx(ctx, q, c); err != nil {
+			return err
+		}
+
+		return a.afterComputeEndedTx(ctx, q, c)
+	})
+}
+
+// StorageTotals is what server.workspaces.max_storage sums now, every open workspace's disks and every golden's
+// together, and how many of those charges are a size the ledger cannot tell, read alone (#516 stage 4c): what
+// a build held for storage is let go on, without the report billet check reads.
+func (a *Allocator) StorageTotals(ctx context.Context) (int64, int64, error) {
+	var charged, unknown int64
+
+	err := a.db.View(ctx, func(tx querier) error {
+		q := state.ReadQueries(tx)
+
+		sum, err := q.SumWorkspaceCharges(ctx, ledgerdb.SumWorkspaceChargesParams{})
+		if err != nil {
+			return fmt.Errorf("alloc: sum what open workspaces' checkouts are charged: %w", err)
+		}
+
+		goldens, err := q.SumGoldenCharges(ctx)
+		if err != nil {
+			return fmt.Errorf("alloc: sum what goldens' disks are charged: %w", err)
+		}
+
+		charged = StorageCharges{Charged: sum.Charged, GoldensCharged: goldens.Charged}.Total()
+		unknown = sum.Unknown + goldens.Unknown
+
+		return nil
+	})
+
+	return charged, unknown, err
 }

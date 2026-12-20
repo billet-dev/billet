@@ -86,9 +86,10 @@ func TestAHeldBuildIsRefusedInItsNodesClosedWords(t *testing.T) {
 			}
 
 			if len(fake.launched) == 1 && (fake.launched[0].RootHeld != c.held ||
-				(c.held && fake.launched[0].RootReserved != 8<<30)) {
-				t.Errorf("%s: its provider was handed held %t at %d, want held %t at 8 GiB", c.name,
-					fake.launched[0].RootHeld, fake.launched[0].RootReserved, c.held)
+				(c.held && (fake.launched[0].RootReserved != 8<<30 || fake.launched[0].ExpectedStore != store))) {
+				t.Errorf("%s: its provider was handed held %t at %d in %q, want held %t at 8 GiB in %s", c.name,
+					fake.launched[0].RootHeld, fake.launched[0].RootReserved, fake.launched[0].ExpectedStore, c.held,
+					store)
 			}
 
 			continue

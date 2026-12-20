@@ -80,6 +80,11 @@ func TestABuildIsLaunchedHeldOnlyWhereItsPlacementHeldIt(t *testing.T) {
 					"sent", tc.name, got.State, got.Detail, asked)
 			}
 
+			// NEVER HANDED TO A NODE, IT OWES NOTHING: its builder refused, no family's proof owed.
+			if builder, err := a.WorkspaceCompute(ctx, b.ID); err != nil || builder.Phase != workspace.PhaseRefused {
+				t.Errorf("%s: its builder is %s (%v), want refused", tc.name, builder.Phase, err)
+			}
+
 			continue
 		}
 
@@ -127,6 +132,26 @@ func TestARefusedRootFailsItsGoldenNamingWhatAsksForItAgain(t *testing.T) {
 	b, err := a.WorkspaceCompute(ctx, b.ID)
 	if err != nil || b.Phase != workspace.PhasePlaced {
 		t.Fatalf("its builder is %s (%v), want placed, to be asked again", b.Phase, err)
+	}
+
+	// FROM A NODE BELOW THE WIRE THAT CARRIES IT, a root refusal is no word: the build fails as one that started
+	// nothing, and nothing is learned.
+	lowA, lowG, lowB, lowEpoch := limitedBuildAt(t, limit, nodeapi.VersionGoldenRootHold-1)
+	low := &fingerprintWire{answer: func(kind nodeapi.CommandKind) (nodeapi.CommandResult, bool) {
+		return nodeapi.CommandResult{Error: "over", Workspace: &nodeapi.WorkspaceResult{NothingStarted: true,
+				RootRefused: nodeapi.RootOverReservation, RootNeeded: 12 << 30, RootGeneration: netImage}},
+			kind == nodeapi.CommandGoldenBuild
+	}}
+
+	if err := holdController(t, lowA, lowEpoch, nodeapi.VersionGoldenRootHold-1, low).launchBuild(ctx, lowG,
+		lowB); err != nil {
+		t.Fatalf("launchBuild: %v", err)
+	}
+
+	if got, err := lowA.Golden(ctx, lowG.ID); err != nil || got.State != workspace.GoldenFailed ||
+		got.RefusedReason != "" || got.RefusedRootBytes != 0 {
+		t.Fatalf("a build a node below the wire refused is %s for %q at %d (%v), want failed with no root refusal",
+			got.State, got.RefusedReason, got.RefusedRootBytes, err)
 	}
 
 	// PAST ITS RESERVATION: failed, saying so.

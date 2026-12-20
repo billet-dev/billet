@@ -300,12 +300,15 @@ SELECT CAST(COALESCE(MAX(bytes), 0) AS BIGINT) AS bytes
 
 -- name: RecordGoldenRootSize :exec
 -- What a node said, refusing a build, that a generation's root is in store_id (#516 stage 4c), with the image
--- the build asked for, each pair kept: a generation's root never changes, so the larger said stands.
+-- the build asked for, each pair kept: a generation's root never changes, so the larger said stands, with the
+-- node that said it and when.
 INSERT INTO golden_root_sizes (store_id, generation, image, bytes, node, recorded_at)
 VALUES (@store_id, @generation, @image, @bytes, @node, @recorded_at)
 ON CONFLICT (store_id, generation, image) DO UPDATE
    SET bytes = CASE WHEN excluded.bytes > golden_root_sizes.bytes THEN excluded.bytes ELSE golden_root_sizes.bytes END,
-       node = excluded.node, recorded_at = excluded.recorded_at;
+       node = CASE WHEN excluded.bytes > golden_root_sizes.bytes THEN excluded.node ELSE golden_root_sizes.node END,
+       recorded_at = CASE WHEN excluded.bytes > golden_root_sizes.bytes THEN excluded.recorded_at
+                          ELSE golden_root_sizes.recorded_at END;
 
 -- name: FailGoldenForRoot :execrows
 -- That golden id's build was refused by its node for its root, for reason, needing bytes where it said (#516
@@ -334,3 +337,9 @@ SELECT g.id, g.kind, g.scope, g.image, g.store_id, g.vcpu, g.memory, g.applicati
 SELECT name, wire_version FROM nodes
  WHERE live = 1 AND builds_goldens = 1 AND golden_store <> '' AND wire_version < CAST(@wire AS BIGINT)
  ORDER BY name;
+
+-- name: FailPlacedGoldenBuild :execrows
+-- That golden id's build failed while its builder was still placed, never handed to a node (#516 stage 4c):
+-- failed, owing no proof its family is gone, since nothing of it was started.
+UPDATE goldens SET state = 'failed', detail = @detail, family_owed = 0
+ WHERE id = @id AND state = 'building';

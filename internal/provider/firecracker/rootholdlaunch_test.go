@@ -59,6 +59,61 @@ func TestAHeldBuildsLaunchIsRefusedBeforeItsClone(t *testing.T) {
 		}
 	}
 
+	// AN ALIAS WHOSE GENERATION WENT WHILE ITS SIZE WAS READ, its next past the reservation: refused with nothing
+	// cloned on its second attempt, and no jail left by a store that cannot discard.
+	moved := newHarness(t)
+	moved.disk.resolved, moved.disk.resolvedAfter = "ubuntu-2404-x64@g1", "ubuntu-2404-x64@g2"
+	moved.disk.generationBytes = map[string]int64{"ubuntu-2404-x64@g2": 30 << 30}
+	moved.disk.discardErr = errors.New("the store is unreachable")
+
+	alias := aGoldenBuild()
+	alias.Image = "ubuntu-2404-x64@verified"
+	alias.RootHeld, alias.RootReserved, alias.ExpectedStore = true, 20<<30, store
+
+	_, err := moved.p.Launch(t.Context(), alias)
+	if refused, ok := errors.AsType[*provider.RootRefused](err); !ok || refused.Generation != "ubuntu-2404-x64@g2" {
+		t.Fatalf("an alias moved during its measurement answered %v, want its next generation refused", err)
+	}
+
+	if _, found, err := moved.p.Find(t.Context(), alias.Name); err != nil || found || len(moved.disk.cloned) != 0 {
+		t.Errorf("an alias refused on its second attempt is found %t (%v) with %v cloned, want nothing left", found,
+			err, moved.disk.cloned)
+	}
+
+	// ONE WHOSE FIRST CLONE WAS ASKED, and failed, before its next generation was refused: that clone may have left
+	// something, so a store that cannot discard keeps the jail, custody of what it cannot account for.
+	asked := newHarness(t)
+	asked.disk.resolved, asked.disk.resolvedAfter = "ubuntu-2404-x64@g1", "ubuntu-2404-x64@g2"
+	asked.disk.cloneGone = 1
+	asked.disk.generationBytes = map[string]int64{"ubuntu-2404-x64@g1": 1 << 30, "ubuntu-2404-x64@g2": 30 << 30}
+	asked.disk.discardErr = errors.New("the store is unreachable")
+
+	afterClone := aGoldenBuild()
+	afterClone.Image = "ubuntu-2404-x64@verified"
+	afterClone.RootHeld, afterClone.RootReserved, afterClone.ExpectedStore = true, 20<<30, store
+
+	if _, err := asked.p.Launch(t.Context(), afterClone); err == nil {
+		t.Fatal("a build refused after a clone was asked launched")
+	}
+
+	if _, found, err := asked.p.Find(t.Context(), afterClone.Name); err != nil || !found {
+		t.Errorf("a build refused after a clone was asked is found %t (%v), want its jail kept", found, err)
+	}
+
+	// ITS REQUESTED DISK READ AS ITS STORE PROVISIONS IT: 8 GiB and a sector is a whole MiB more.
+	rounded := newHarness(t)
+	rounded.disk.generationBytes = map[string]int64{"ubuntu-2404-x64@g1": 1 << 30}
+
+	odd := aGoldenBuild()
+	odd.Disk = 8*config.GiB + 512
+	odd.RootHeld, odd.RootReserved, odd.ExpectedStore = true, 8<<30+512, store
+
+	if _, err := rounded.p.Launch(t.Context(), odd); err == nil {
+		t.Fatal("a reservation of exactly its requested disk was taken, which its store rounds up to a whole MiB")
+	} else if refused, ok := errors.AsType[*provider.RootRefused](err); !ok || refused.Bytes != 8<<30+1<<20 {
+		t.Fatalf("a disk a sector past 8 GiB answered %v, want it refused needing 8 GiB and a MiB", err)
+	}
+
 	h := newHarness(t)
 	h.disk.generationBytes = map[string]int64{"ubuntu-2404-x64@g1": 10 << 30}
 

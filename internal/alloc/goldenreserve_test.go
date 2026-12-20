@@ -1,6 +1,7 @@
 package alloc
 
 import (
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -117,6 +118,116 @@ func TestABuildOnANodeThatHoldsItsRootReservesItsImagesDisk(t *testing.T) {
 	if charged, _ := goldenCharges(t, a); charged != 2*8<<30 {
 		t.Errorf("a build whose disk read below its reservation is charged %d all told, want its reservation", charged)
 	}
+
+	// PUBLISHED, ITS READ DISK ALONE: the reservation was a ceiling on what its root could hold.
+	b, err := a.WorkspaceCompute(ctx, g.BuilderCompute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	launching, err := a.MarkComputeLaunching(ctx, b.ID, b.Epoch, wsHolder)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	running, err := a.MarkComputeRunning(ctx, b.ID, launching)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.RecordGoldenEvidence(ctx, b.ID, running, wsHolder, wsDeployment, evidenceFor(g, b.ID)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.MarkComputeGone(ctx, b.ID, running, workspace.ProofTeardownStopped, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.PublishGolden(ctx, g.ID); err != nil {
+		t.Fatalf("PublishGolden: %v", err)
+	}
+
+	if charged, _ := goldenCharges(t, a); charged != 8<<30+6<<30 {
+		t.Errorf("published with its disk read at 6 GiB the build is charged %d all told, want its disk alone",
+			charged-8<<30)
+	}
+}
+
+// A BUILD FAILED WHILE ITS BUILDER IS STILL PLACED, NEVER HANDED TO A NODE, OWES NOTHING (#516 stage 4c): its
+// builder is refused and its golden failed in one transaction, and the reservation it took ends with them; one
+// no longer placed is refused, for its caller to fail it the conservative way.
+func TestAPlacedBuildFailedOwesNothing(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, epoch := newWorkspaceAllocator(t)
+
+	readDisk(t, a, publishedGolden(t, a, epoch))
+	listStore(t, a, listingHostAt(t, a, GoldenRootHoldWireVersion), nil, nil)
+	a.storage = StorageLimits{Deployment: int64(config.TiB)}
+
+	g, b, err := a.RequestGoldenBuild(ctx, reserveRequest())
+	if err != nil || g.ReservedBytes != 8<<30 {
+		t.Fatalf("RequestGoldenBuild reserved %d (%v), want 8 GiB", g.ReservedBytes, err)
+	}
+
+	if err := a.FailPlacedGoldenBuild(ctx, b.ID, b.Epoch-1, "test"); !errors.Is(err, ErrFenced) {
+		t.Fatalf("a failure at a stale epoch answered %v, want it fenced", err)
+	}
+
+	if err := a.FailPlacedGoldenBuild(ctx, b.ID, b.Epoch, "below its wire"); err != nil {
+		t.Fatalf("FailPlacedGoldenBuild: %v", err)
+	}
+
+	got, err := a.Golden(ctx, g.ID)
+	if err != nil || got.State != workspace.GoldenFailed || got.Detail != "below its wire" {
+		t.Fatalf("the golden is %s with %q (%v), want failed saying why", got.State, got.Detail, err)
+	}
+
+	if builder, err := a.WorkspaceCompute(ctx, b.ID); err != nil || builder.Phase != workspace.PhaseRefused {
+		t.Fatalf("its builder is %s (%v), want refused", builder.Phase, err)
+	}
+
+	if charged, _ := goldenCharges(t, a); charged != 8<<30 {
+		t.Errorf("the goldens are charged %d, want the earlier golden's 8 GiB alone", charged)
+	}
+
+	// LAUNCHING, IT MAY HAVE STARTED: refused here.
+	_, launching, launchingEpoch := launchedBuild(t, a, wsHolder)
+	if err := a.FailPlacedGoldenBuild(ctx, launching, launchingEpoch, "test"); !errors.Is(err, ErrBadTransition) {
+		t.Errorf("a launching build's failure here answered %v, want it refused", err)
+	}
+}
+
+// A BUILD'S REQUESTED DISK IS RESERVED AS ITS STORE PROVISIONS IT, ROUNDED UP TO A WHOLE MiB (#516 stage 4c), so a
+// node holding it to that reservation never refuses the root its store would make.
+func TestARequestedDiskIsReservedInWholeMiB(t *testing.T) {
+	t.Parallel()
+
+	a, _ := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(config.TiB)}))
+
+	req := reserveRequest()
+	req.Disk = 8*config.GiB + 512
+
+	var (
+		reserved int64
+		held     bool
+	)
+
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		var err error
+
+		reserved, held, err = a.admitGoldenBuildTx(t.Context(), tx, &req,
+			workspaceCaps{store: wsStore, wire: GoldenRootHoldWireVersion})
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if !held || reserved != 8<<30+1<<20 {
+		t.Errorf("a disk a sector past 8 GiB reserved %d (held %t), want 8 GiB and a MiB, held", reserved, held)
+	}
 }
 
 // launchedBuild asks a build of reserveRequest's and marks its builder launching by incarnation, answering the
@@ -226,7 +337,8 @@ func TestARootRefusalIsRecordedOnlyFromItsBuildsProcess(t *testing.T) {
 	if err != nil || len(refused) != 1 || refused[0].ID != next.ID || refused[0].Needed != 12<<30 ||
 		!refused[0].Learned || refused[0].Reason != over ||
 		refused[0].Command != "billet workspaces goldens build --scope acme/test --image "+wsImage+
-			" --vcpu 2 --memory 4GiB --plain" {
+			" --vcpu 2 --memory 4GiB --plain"+goldenBuildCommandCaveat ||
+		!strings.Contains(refused[0].Command, "--package-managers") {
 		t.Fatalf("the goldens refused for their root are %+v (%v), want the latest, needing 12 GiB, with its "+
 			"command", refused, err)
 	}

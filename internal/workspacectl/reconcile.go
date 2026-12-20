@@ -339,15 +339,23 @@ func (c *Controller) buildBelowItsDiskWire(ctx context.Context, g workspace.Gold
 		return false, nil
 	}
 
+	detail := fmt.Sprintf("under a storage limit it is built only where its capture reads its disk, and its host's "+
+		"node process speaks wire %d, below the %d that does", target.Wire, want)
 	if g.RootHeld {
-		return true, c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("its build reserved its "+
-			"root under a storage limit, and its host's node process speaks wire %d, below the %d that holds it to "+
-			"that", target.Wire, want))
+		detail = fmt.Sprintf("its build reserved its root under a storage limit, and its host's node process speaks "+
+			"wire %d, below the %d that holds it to that", target.Wire, want)
 	}
 
-	return true, c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("under a storage limit it is "+
-		"built only where its capture reads its disk, and its host's node process speaks wire %d, below the %d "+
-		"that does", target.Wire, want))
+	// A BUILDER NEVER HANDED TO A NODE STARTED NOTHING (#516 stage 4c): failed owing nothing, so a reservation it
+	// took ends with it rather than wait on a listing a host below the wire may never make.
+	if b.Phase == workspace.PhasePlaced {
+		err := c.alloc.FailPlacedGoldenBuild(ctx, b.ID, b.Epoch, detail)
+		if !errors.Is(err, alloc.ErrBadTransition) {
+			return true, err
+		}
+	}
+
+	return true, c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, detail)
 }
 
 // publish shares a golden through its store, stops its builder, and publishes it
