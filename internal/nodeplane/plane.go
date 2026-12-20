@@ -451,10 +451,15 @@ type abandonedCmd struct {
 	// leaseID is a launch's lease, for a late failure, which ends that lease's
 	// ownership and no other of its request's.
 	leaseID string
+	// fenced is a command dispatched to one process (pending.expectedIncarnation), whose
+	// late answer is accepted only from the process that took it (#2362).
+	fenced bool
 }
 
 // rememberAbandoned records a command the plane gave up waiting for.
-func (n *node) rememberAbandoned(cmd nodeapi.Command, takenBy string, at time.Time, ownersBefore uint64) {
+func (n *node) rememberAbandoned(cmd nodeapi.Command, takenBy string, at time.Time, ownersBefore uint64,
+	fenced bool,
+) {
 	// ONLY THE KINDS WHOSE LATE ANSWER MEANS SOMETHING. A sweep or a tend result
 	// arriving late tells the plane nothing it acts on, and letting them share a
 	// bounded budget with launches and destroys let a burst of them EVICT a
@@ -493,6 +498,7 @@ func (n *node) rememberAbandoned(cmd nodeapi.Command, takenBy string, at time.Ti
 		requestID:    cmd.RequestIDOf(),
 		at:           at,
 		ownersBefore: ownersBefore,
+		fenced:       fenced,
 	}
 	if cmd.Lease != nil {
 		entry := n.abandoned[cmd.ID]
@@ -1984,7 +1990,8 @@ func (p *Plane) register(
 		// superseded before it reports, and discarding that late result leaves the
 		// ownership record alive after that process exits, so the plane reports custody
 		// forever for a container that has already been removed.
-		n.rememberAbandoned(pend.cmd, pend.incarnation, p.now(), pend.ownersBefore)
+		n.rememberAbandoned(pend.cmd, pend.incarnation, p.now(), pend.ownersBefore,
+			pend.expectedIncarnation != "")
 
 		p.answerLocked(pend, nodeapi.CommandResult{
 			ID:      id,
@@ -3654,6 +3661,11 @@ func (p *Plane) Result(nodeName, incarnation string, res nodeapi.CommandResult) 
 		key := lateResult{node: nodeName, id: res.ID}
 
 		if entry, abandoned := p.lateResults[key]; abandoned {
+			if err := p.answeredByTakerLocked(nodeName, res.ID, entry.fenced, entry.incarnation,
+				incarnation); err != nil {
+				return err
+			}
+
 			delete(p.lateResults, key)
 
 			return p.settleAbandonedLocked(nodeName, entry, res)
@@ -3678,6 +3690,11 @@ func (p *Plane) Result(nodeName, incarnation string, res nodeapi.CommandResult) 
 		// that launch then succeeds and reports, answering with a shrug leaves the
 		// container running under a lease nothing renews.
 		if entry, abandoned := n.abandoned[res.ID]; abandoned {
+			if err := p.answeredByTakerLocked(nodeName, res.ID, entry.fenced, entry.incarnation,
+				incarnation); err != nil {
+				return err
+			}
+
 			delete(n.abandoned, res.ID)
 
 			return p.settleAbandonedLocked(nodeName, entry, res)
@@ -3687,6 +3704,11 @@ func (p *Plane) Result(nodeName, incarnation string, res nodeapi.CommandResult) 
 		// not a launch, or the node may be reporting again after a reconnect.
 		// Refusing would make a node retry something already accounted for.
 		return nil
+	}
+
+	if err := p.answeredByTakerLocked(nodeName, res.ID, pend.expectedIncarnation != "", pend.incarnation,
+		incarnation); err != nil {
+		return err
 	}
 
 	delete(n.inflight, res.ID)
@@ -3722,6 +3744,29 @@ func (p *Plane) Result(nodeName, incarnation string, res nodeapi.CommandResult) 
 	p.answerLocked(pend, res)
 
 	return nil
+}
+
+// answeredByTakerLocked refuses the answer to a command fenced to one process when another
+// process of its node, or one that names none, gave it (#2362).
+//
+// A FENCED COMMAND'S CALLER ACTS ON WHO ANSWERED: a golden's listing is recorded as the
+// fenced registration's word, and a golden's removal ends its storage charge, so an answer
+// carrying the command's id from any other process would be believed as the fenced one's.
+// The refusal consumes nothing: the command stays pending, and the taker's own answer or
+// the command's timeout still decides it. An unfenced command keeps the handover's rule:
+// any process of the node may answer it, since a superseded process draining its custody
+// reports what it took.
+func (p *Plane) answeredByTakerLocked(nodeName, id string, fenced bool, takenBy, answeredBy string) error {
+	if !fenced || takenBy != "" && answeredBy == takenBy {
+		return nil
+	}
+
+	p.log.Warn("refused an answer to a command fenced to the process that took it, from another "+
+		"process of its node; the command waits for its taker's answer or its timeout",
+		"node", nodeName, "command", id, "taken_by", takenBy, "answered_by", answeredBy)
+
+	return fmt.Errorf("%w: command %s for node %q was taken by process %s, to which it was fenced, "+
+		"and process %q answered it", ErrSuperseded, id, nodeName, takenBy, answeredBy)
 }
 
 // drainingRecorder is the ledger's half of a node saying it is draining.
@@ -3868,7 +3913,8 @@ func (p *Plane) Withdraw(ctx context.Context, name, incarnation string) error {
 		// own report was lost — or is still inside the handler, cut on the client
 		// side by the stop signal, which is why the tombstone has to survive the
 		// record it lives on (see lateResults).
-		n.rememberAbandoned(pend.cmd, pend.incarnation, p.now(), pend.ownersBefore)
+		n.rememberAbandoned(pend.cmd, pend.incarnation, p.now(), pend.ownersBefore,
+			pend.expectedIncarnation != "")
 
 		p.answerLocked(pend, nodeapi.CommandResult{
 			ID:      id,

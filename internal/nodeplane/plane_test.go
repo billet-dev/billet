@@ -1512,7 +1512,7 @@ func TestOnlyLaunchesAndDestroysAreTombstoned(t *testing.T) {
 		nodeapi.CommandSweep, nodeapi.CommandTend,
 		nodeapi.CommandLaunch, nodeapi.CommandDestroy,
 	} {
-		n.rememberAbandoned(nodeapi.Command{ID: string(kind), Kind: kind}, "first", time.Now(), 0)
+		n.rememberAbandoned(nodeapi.Command{ID: string(kind), Kind: kind}, "first", time.Now(), 0, false)
 	}
 
 	got := len(n.abandoned)
