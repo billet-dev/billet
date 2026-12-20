@@ -57,6 +57,8 @@ type homesFake struct {
 	generation map[string]string
 	// removing is each subvolume's billet-removing marks, by subvolume and then key, which a removal sets (#2244).
 	removing map[string]map[string]string
+	// keys is each subvolume's authorized auth ids, as `fs subvolume authorized_list` lists them.
+	keys map[string][]string
 	// before, when set, is run with a command's joined words before it is answered: a test's move between two
 	// commands of one call.
 	before func(key string)
@@ -84,6 +86,7 @@ func newHomesFake() *homesFake {
 		snapshots:   map[string][]string{},
 		generation:  map[string]string{},
 		removing:    map[string]map[string]string{},
+		keys:        map[string][]string{},
 		// THE REMOVAL PROBE'S NAME IS NO SUBVOLUME, as on a real cluster.
 		removed: map[string]bool{removalProbeName: true, generationsMarker: true},
 	}
@@ -119,7 +122,8 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 		return nil, cacheExitError{code: exitENOENT, message: "exit status 2: Error ENOENT: subvolume does not exist"}
 	// A SNAPSHOT'S OR A GENERATION'S COMMAND on a subvolume that is not there: ENOENT, as on 20.2.3 with the caps.
 	case (strings.HasPrefix(key, "fs subvolume snapshot ") || strings.HasPrefix(key, "fs subvolume metadata ")) &&
-		f.isRemoved(words[5]):
+		f.isRemoved(words[5]),
+		strings.HasPrefix(key, "fs subvolume authorized_list ") && f.isRemoved(words[4]):
 		return nil, cacheExitError{code: exitENOENT, message: "exit status 2: Error ENOENT: subvolume does not exist"}
 	case strings.HasPrefix(key, "fs subvolume snapshot create homes "):
 		f.mu.Lock()
@@ -150,6 +154,22 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 		listed := make([]map[string]string, 0, len(f.snapshots[words[5]]))
 		for _, name := range f.snapshots[words[5]] {
 			listed = append(listed, map[string]string{"name": name})
+		}
+
+		out, err := json.MarshalIndent(listed, "", "    ")
+		if err != nil {
+			return nil, err
+		}
+
+		return append(append([]byte("\n"), out...), '\n'), nil
+	case strings.HasPrefix(key, "fs subvolume authorized_list homes "):
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		// AS 20.2.3 LISTS THEM with --format json: each auth id to its access level (measured 2026-12-20).
+		listed := make([]map[string]string, 0, len(f.keys[words[4]]))
+		for _, id := range f.keys[words[4]] {
+			listed = append(listed, map[string]string{id: "rw"})
 		}
 
 		out, err := json.MarshalIndent(listed, "", "    ")

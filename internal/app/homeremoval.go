@@ -39,6 +39,8 @@ type homeRemoverClient interface {
 	// Where is the cluster, volume and group a home is reached at, which a removal is
 	// admitted and proved at.
 	Where(ctx context.Context) (string, error)
+	// Namespace is the RADOS namespace the owner's home's objects are in, which its removal does not check.
+	Namespace(owner agentauth.Owner) string
 }
 
 // THE CLUSTER'S CLIENT IS ONE, held here, since a removal finds it by assertion.
@@ -372,8 +374,12 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 	record, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancelRecord()
 
-	const done = "the home's subvolume is removed, which the cluster purges, and no longer read; every key to it " +
-		"was revoked before"
+	// THE NAMESPACE IS UNCHECKED, and said so: the purge takes the file system's own objects, and one written into
+	// it raw outlives it, which this control plane holds no cap to list (measured on 20.2.3, 2026-12-20).
+	ns := homes.Namespace(agentauth.Owner{Org: org, User: user})
+	done := fmt.Sprintf("the home's subvolume is removed, which the cluster purges, and no longer read; every key to "+
+		"it was revoked before, and the cluster listed none as it was removed. Its RADOS namespace %s is unchecked: "+
+		"list it with an administrator's key (rados -p <data pool> -N %s ls) and remove what it holds by name", ns, ns)
 
 	switch {
 	case asked && runErr == nil:

@@ -3,7 +3,9 @@ package ceph
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/agentauth"
@@ -487,5 +489,130 @@ func TestARemovalsProofReadsTheGroupAgain(t *testing.T) {
 	if err == nil || i < 0 || !slices.Contains(cmds[i:], getpath) {
 		t.Fatalf("a removal whose group answered another's path after it: %v after %v; want its rm sent, the group "+
 			"read again, and its absence not proved", err, cmds)
+	}
+}
+
+// removeAsked runs h's removal of f's guarded home, admitted as it reads now, and answers the commands it asked
+// and its error.
+func removeAsked(t *testing.T, f *homesFake, h *Homes) ([]string, error) {
+	t.Helper()
+
+	admitted, err := h.State(t.Context(), homeOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	before := len(f.commands())
+	err = h.Remove(t.Context(), homeOwner, admitted, testRemoval, readyNow)
+
+	return f.commands()[before:], err
+}
+
+// A HOME THE CLUSTER LISTS A KEY OF IS NEVER REMOVED: `rm` would leave the key's entity, holding its namespace's
+// objects once a home is made again under the name. Its keys are read once it is marked, so no start authorizes one
+// after, and before its guard goes, so the home a refusal leaves is guarded as it was.
+func TestAHomeTheClusterListsAKeyOfIsNotRemoved(t *testing.T) {
+	t.Parallel()
+
+	f, h, name := guardedHome(t)
+	entity := h.Entity(name, "0123456789abcdef0123456789abcdef")
+	f.keys[name] = []string{entity}
+
+	commands, err := removeAsked(t, f, h)
+
+	mark := indexOf(commands, "fs subvolume metadata set homes "+name+" billet-removing-")
+	listed := indexOf(commands, "fs subvolume authorized_list homes "+name+" ")
+
+	switch {
+	case !errors.Is(err, ErrHomeHoldsKeys) || !strings.Contains(err.Error(), "client."+entity):
+		t.Errorf("Remove = %v; want ErrHomeHoldsKeys naming client.%s", err, entity)
+	case mark < 0 || listed <= mark:
+		t.Errorf("the keys were listed at %d, the mark at %d; want them listed after it:\n%s", listed, mark,
+			strings.Join(commands, "\n"))
+	case indexOf(commands, "fs subvolume snapshot rm") >= 0 || indexOf(commands, "fs subvolume rm") >= 0:
+		t.Errorf("something was deleted beside a key:\n%s", strings.Join(commands, "\n"))
+	case f.isRemoved(name) || !slices.Contains(f.snapshots[name], guardName(homeIncarnation)):
+		t.Error("the home or its guard is gone")
+	}
+
+	// AND ONCE THE KEY IS REVOKED, the same removal goes on.
+	f.keys[name] = nil
+
+	if _, err := removeAsked(t, f, h); err != nil || !f.isRemoved(name) {
+		t.Errorf("once its key was revoked: %v, removed %v; want it removed", err, f.isRemoved(name))
+	}
+}
+
+// A HOME'S KEYS ARE READ STRICTLY: an answer that is not one list of objects of one auth id each is could-not-tell,
+// never none, and an identity refused the listing is told its removal is unavailable; either way nothing is deleted.
+func TestAHomesKeysAreReadStrictly(t *testing.T) {
+	t.Parallel()
+
+	for what, a := range map[string]struct {
+		r    reply
+		want error
+	}{
+		"refused by the caps": {r: reply{err: cacheExitError{code: exitEACCES, message: "exit status 13"}},
+			want: ErrRemovalUnavailable},
+		"a failure":          {r: reply{err: cacheExitError{code: 110, message: "exit status 110"}}},
+		"a subvolume gone":   {r: reply{err: cacheExitError{code: exitENOENT, message: "exit status 2"}}},
+		"null":               {r: reply{out: []byte("\nnull\n")}},
+		"an object":          {r: reply{out: []byte("\n{}\n")}},
+		"nothing":            {r: reply{out: []byte("")}},
+		"an entry of two":    {r: reply{out: []byte(`[{"a": "rw", "b": "r"}]`)}},
+		"an entry of none":   {r: reply{out: []byte(`[{}]`)}},
+		"two lists":          {r: reply{out: []byte("[]\n[]")}},
+		"a level not a word": {r: reply{out: []byte(`[{"a": 1}]`)}},
+	} {
+		f, h, name := guardedHome(t)
+		f.answer["fs subvolume authorized_list homes "+name] = a.r
+
+		commands, err := removeAsked(t, f, h)
+
+		switch {
+		case err == nil:
+			t.Errorf("%s: Remove = nil; want it refused", what)
+		case a.want != nil && !errors.Is(err, a.want):
+			t.Errorf("%s: Remove = %v; want %v", what, err, a.want)
+		case errors.Is(err, ErrHomeHoldsKeys) && what != "an entry of two":
+			t.Errorf("%s: Remove = %v; want could-not-tell, not keys it read", what, err)
+		case indexOf(commands, "fs subvolume snapshot rm") >= 0 || indexOf(commands, "fs subvolume rm") >= 0:
+			t.Errorf("%s: something was deleted:\n%s", what, strings.Join(commands, "\n"))
+		}
+	}
+}
+
+// A REFUSAL NAMES AT MOST maxListedKeys OF A HOME'S KEYS, AND NONE BILLET DOES NOT SPELL: the listing is the cluster's,
+// and an id an administrator made may hold anything.
+func TestARefusalNamesAHomesKeysBounded(t *testing.T) {
+	t.Parallel()
+
+	f, h, name := guardedHome(t)
+	for i := range maxListedKeys + 3 {
+		f.keys[name] = append(f.keys[name], fmt.Sprintf("billet-home-homes-billet-%s-%032x", name, i))
+	}
+
+	f.keys[name][0] = "Evil\nName"
+
+	_, err := removeAsked(t, f, h)
+	if !errors.Is(err, ErrHomeHoldsKeys) {
+		t.Fatalf("Remove = %v; want ErrHomeHoldsKeys", err)
+	}
+
+	if msg := err.Error(); strings.Contains(msg, "Evil") || !strings.Contains(msg, "a name billet does not make") ||
+		!strings.Contains(msg, "and 3 more") || !strings.Contains(msg, fmt.Sprintf("has %d", maxListedKeys+3)) ||
+		strings.Count(msg, "client.") != maxListedKeys {
+		t.Errorf("a refusal of %d keys reads %q", maxListedKeys+3, msg)
+	}
+}
+
+// A HOME'S NAMESPACE IS ITS GROUP'S AND ITS NAME'S, the one Ensure holds a home's info to, which every incarnation of
+// the home shares (measured on 20.2.3, 2026-12-20).
+func TestAHomesNamespaceIsItsGroupsAndItsNames(t *testing.T) {
+	t.Parallel()
+
+	h := newTestHomes(t, newHomesFake())
+	if got, want := h.Namespace(homeOwner), "fsvolumens__billet_"+h.Name(homeOwner); got != want {
+		t.Errorf("Namespace = %q; want %q", got, want)
 	}
 }

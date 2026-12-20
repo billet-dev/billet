@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -54,6 +56,7 @@ func (h *Homes) RemovalAvailable(ctx context.Context) error {
 	}{
 		{"fs subvolume metadata get", []string{removalProbeName, homeGenerationKey}},
 		{"fs subvolume snapshot ls", []string{removalProbeName}},
+		{"fs subvolume authorized_list", []string{removalProbeName}},
 		{"fs subvolume snapshot rm", []string{removalProbeName, guardPrefix + "probe"}},
 		{"fs subvolume metadata set", []string{removalProbeName, homeGenerationKey, "0000000000000000"}},
 		{"fs subvolume snapshot create", []string{removalProbeName, guardPrefix + "probe"}},
@@ -412,6 +415,75 @@ func oneString(out []byte, member string) (string, error) {
 	return at, nil
 }
 
+// ErrHomeHoldsKeys is a home the cluster lists keys of as it is about to be removed: none is revoked here, and
+// nothing destructive is asked. Each is revoked first, by its compute's proof or by an operator, and the removal
+// run again.
+var ErrHomeHoldsKeys = errors.New("ceph: the home still has keys the cluster lists, so it was not removed")
+
+// maxListedKeys bounds how many of a home's keys a refusal names.
+const maxListedKeys = 8
+
+// holdsNoKey is nil only on the cluster's word that name has no authorized key: `fs subvolume authorized_list`
+// exiting 0 with one JSON list of objects, each one auth id to its access level, and the list empty (measured on
+// 20.2.3, 2026-12-20: `[]` with none, `[{"<auth id>": "rw"}]` with one). An identity without the cap is
+// ErrRemovalUnavailable; anything else, a subvolume gone among it, is could-not-tell.
+func (h *Homes) holdsNoKey(ctx context.Context, name string) error {
+	out, err := h.cmd(ctx, "fs", "subvolume", "authorized_list", h.cfg.FS, name, "--group_name", h.cfg.Group)
+
+	switch {
+	case exitedWith(err, exitEACCES):
+		return fmt.Errorf("%w: `fs subvolume authorized_list` is refused", ErrRemovalUnavailable)
+	case err != nil:
+		return fmt.Errorf("ceph: could not tell whether the home %s still has keys, so it was not removed: %w", name,
+			err)
+	}
+
+	var listed []map[string]string
+	if err := json.Unmarshal(out, &listed); err != nil || listed == nil {
+		return fmt.Errorf("ceph: the home %s's keys were not listed as `authorized_list` lists them, so it was not "+
+			"removed", name)
+	}
+
+	var ids []string
+
+	for _, entry := range listed {
+		if len(entry) != 1 {
+			return fmt.Errorf("ceph: the home %s's keys were not listed as `authorized_list` lists them, so it "+
+				"was not removed", name)
+		}
+
+		for id := range entry {
+			ids = append(ids, id)
+		}
+	}
+
+	if len(ids) == 0 {
+		return nil
+	}
+
+	slices.Sort(ids)
+
+	shown := ids[:min(len(ids), maxListedKeys)]
+	for i, id := range shown {
+		if !entityNameRe.MatchString(id) {
+			shown[i] = "(a name billet does not make)"
+		}
+	}
+
+	more := ""
+	if len(ids) > len(shown) {
+		more = fmt.Sprintf(" and %d more", len(ids)-len(shown))
+	}
+
+	return fmt.Errorf("%w: the home %s has %d (client.%s%s); revoke each (billet's own are revoked once their "+
+		"compute is proved gone), then run the removal again", ErrHomeHoldsKeys, name, len(ids),
+		strings.Join(shown, ", client."), more)
+}
+
+// entityNameRe is a cephx id a refusal may name: the characters an auth id billet makes is spelled in, bounded,
+// since the listing is the cluster's and anyone with the admin key may have authorized an id of any name.
+var entityNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,127}$`)
+
 // ErrHomeHoldsSnapshot is a `rm` the cluster refused for a snapshot the home holds once its guard is gone (ENOTEMPTY):
 // the home made again since, holding its own guard, or a snapshot billet never takes. Nothing was removed.
 var ErrHomeHoldsSnapshot = errors.New("ceph: the cluster refused to remove the home for a snapshot it holds")
@@ -456,6 +528,13 @@ func (h *Homes) markAndUnguard(ctx context.Context, name, incarnation, generatio
 	case moved != generation:
 		return false, fmt.Errorf("%w: the home %s was given again as it was marked, and nothing was deleted",
 			ErrHomeGivenSince, name)
+	}
+
+	// R6.5: NO KEY THE CLUSTER LISTS, read once the home is marked, so no start authorizes one after it. `rm`
+	// leaves a key's entity, which keeps its namespace's objects when a home is made again under the name; a key
+	// the ledger owes is already refused, and this is the cluster's word for every other.
+	if err := h.holdsNoKey(ctx, name); err != nil {
+		return false, err
 	}
 
 	// R7.
