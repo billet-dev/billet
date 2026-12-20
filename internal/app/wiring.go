@@ -147,14 +147,17 @@ var (
 		ValidatePrivatePool(ctx context.Context, group string, scaleSetID int) error
 	} = NodeJIT{}
 	_ server.RunnerInspector = Provisioner{}
-	_ server.RunEvidence     = Provisioner{}
-	_ server.RunEvidence     = NodeJIT{}
-	_ server.QueueTimes      = Provisioner{}
-	_ server.RESTHeadroom    = Provisioner{}
-	_ server.RunReruns       = Provisioner{}
-	_ server.RunQueue        = Provisioner{}
-	_ server.RunRecovery     = Provisioner{}
-	_ server.RunJobSteps     = Provisioner{}
+	// WITHOUT IT A SCALE SET MADE AGAIN UNDER A RUNNING PLANE IS WAITED ON UNTIL A RESTART, since
+	// openSession asserts it on the tier's provisioner (#2377).
+	_ server.ScaleSetDescriber = Provisioner{}
+	_ server.RunEvidence       = Provisioner{}
+	_ server.RunEvidence       = NodeJIT{}
+	_ server.QueueTimes        = Provisioner{}
+	_ server.RESTHeadroom      = Provisioner{}
+	_ server.RunReruns         = Provisioner{}
+	_ server.RunQueue          = Provisioner{}
+	_ server.RunRecovery       = Provisioner{}
+	_ server.RunJobSteps       = Provisioner{}
 	// WITHOUT IT NO JOB'S REPOSITORY IS EVER PROVED, since the sweep asserts it on each
 	// tier's target and passes over a target that reads none (#519).
 	_ server.RunIdentities = Provisioner{}

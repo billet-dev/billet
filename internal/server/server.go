@@ -40,10 +40,10 @@ type Provisioner interface {
 	RunnerRegistry
 }
 
-// scaleSetDescriber looks a tier's scale set up by its name and runner group without making one,
+// ScaleSetDescriber looks a tier's scale set up by its name and runner group without making one,
 // answering nil when there is none. A provisioner that does not is never asked whether its set was
 // made again (#2377).
-type scaleSetDescriber interface {
+type ScaleSetDescriber interface {
 	DescribeScaleSet(ctx context.Context, name, group string) (*ScaleSet, error)
 }
 
@@ -971,13 +971,9 @@ func (s *Server) runTier(ctx context.Context, t *config.Tier, set *ScaleSet, pro
 	if reader, ok := prov.(RunEvidence); ok {
 		evidence = reader
 	}
+	session := s.sessionOpts(t, set, prov)
 	opts := append(s.listenerOpts(prov), WithCachePublication(t.EffectiveCache(), evidence),
-		WithSessionReopen(func(ctx context.Context) (Session, error) {
-			return s.openSession(ctx, t, set, prov)
-		}),
-		// WHICH SET THE LAST OPEN WAS ON (#2377): written only by openSession, which the listener's
-		// reopen runs and hands its answer back from, so it is read after it is written.
-		WithScaleSetSource(func() int { return set.ID }),
+		session[0], session[1],
 		WithPoolLaunchBatch(poolLaunchBatchFor(t)), WithHoldOnFailure(t.HoldDuration()))
 	if !s.foregroundLaunches {
 		opts = append(opts, WithBackgroundLaunches())
@@ -1088,7 +1084,7 @@ func (s *Server) openSession(ctx context.Context, t *config.Tier, set *ScaleSet,
 // it, so a teardown removes the set billet serves. Anything else (no describer, nothing by the name,
 // the same id, a lookup or a record that failed) moves nothing, and the open fails as before.
 func (s *Server) followRemadeScaleSet(ctx context.Context, t *config.Tier, set *ScaleSet, prov Provisioner) bool {
-	describer, ok := prov.(scaleSetDescriber)
+	describer, ok := prov.(ScaleSetDescriber)
 	if !ok {
 		return false
 	}
@@ -1099,7 +1095,11 @@ func (s *Server) followRemadeScaleSet(ctx context.Context, t *config.Tier, set *
 	}
 
 	if s.completionStore != nil && len(s.targets) > 0 {
-		target, _ := s.targetFor(t)
+		// A TIER WHOSE TARGET DOES NOT RESOLVE records nothing under no owner, and moves nothing.
+		target, resolved := s.targetFor(t)
+		if !resolved {
+			return false
+		}
 
 		if err := s.completionStore.RecordScaleSet(ctx, state.ScaleSetRecord{
 			Target: target.Config.Path(), RunnerGroup: found.Group, Label: t.ScaleSetName(), ID: found.ID,
@@ -1119,6 +1119,18 @@ func (s *Server) followRemadeScaleSet(ctx context.Context, t *config.Tier, set *
 	set.ID, set.Group = found.ID, found.Group
 
 	return true
+}
+
+// sessionOpts is how a tier's listener opens its sessions, through openSession on the tier's set,
+// and which set the last of them was opened on (#2377): written only by openSession, which the
+// listener's reopen runs and hands its answer back from, so it is read after it is written.
+func (s *Server) sessionOpts(t *config.Tier, set *ScaleSet, prov Provisioner) [2]Option {
+	return [2]Option{
+		WithSessionReopen(func(ctx context.Context) (Session, error) {
+			return s.openSession(ctx, t, set, prov)
+		}),
+		WithScaleSetSource(func() int { return set.ID }),
+	}
 }
 
 // listenerOpts is what every listener this control plane starts is configured

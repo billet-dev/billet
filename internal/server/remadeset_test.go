@@ -4,19 +4,25 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // These are #2377: a tier's scale set deleted and made again under a new id while the control plane
 // runs.
 
+// errSetGone is what opening a session on a set GitHub no longer holds answers here.
+var errSetGone = errors.New("scale set not reachable")
+
 // remadeSets opens a session only on the set GitHub holds now, and describes the tier's set by name
-// as found (nil is none by that name).
+// as found on its first lookup only (nil is none by that name), so a caller that looks again and
+// again fails on what it was asked rather than spinning.
 type remadeSets struct {
 	fakeProvisioner
 
@@ -26,6 +32,7 @@ type remadeSets struct {
 	findErr  error
 	opened   []int
 	describe int
+	asked    [][2]string
 }
 
 func (r *remadeSets) Session(_ context.Context, id int, _ string) (Session, error) {
@@ -34,32 +41,47 @@ func (r *remadeSets) Session(_ context.Context, id int, _ string) (Session, erro
 
 	r.opened = append(r.opened, id)
 	if id != r.now {
-		return nil, errors.New("scale set not reachable")
+		return nil, errSetGone
 	}
 
 	return &fakeSession{}, nil
 }
 
-func (r *remadeSets) DescribeScaleSet(_ context.Context, _, _ string) (*ScaleSet, error) {
+func (r *remadeSets) DescribeScaleSet(_ context.Context, name, group string) (*ScaleSet, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	r.describe++
+	r.asked = append(r.asked, [2]string{name, group})
+
+	if r.describe > 1 {
+		return nil, nil
+	}
 
 	return r.found, r.findErr
 }
 
+// remadeServer is a control plane serving one target, recording into db.
+func remadeServer(db *state.DB, prov Provisioner, targets int) *Server {
+	s := &Server{log: slog.New(slog.DiscardHandler), owner: "billet", completionStore: db}
+	for i := range targets {
+		s.targets = append(s.targets, Target{Config: config.GitHubTarget{Name: []string{"default", "second"}[i],
+			Org: []string{"acme", "widgets"}[i], InstallationID: int64(7 + i)}, Provisioner: prov})
+	}
+
+	return s
+}
+
 // A SET MADE AGAIN IS SERVED UNDER ITS NEW ID, PROVED BY GITHUB NAMING IT (#2377): the open on the old id
-// fails, the tier's set is looked up by its name, found under another id, recorded as the tier's, and
-// opened on; the set the listener reads is moved with it.
+// fails, the tier's set is looked up once by its own name and runner group, found under another id and
+// group, recorded as the tier's, and opened on; the tier's set is moved with it.
 func TestASessionOnARemadeScaleSetOpensOnItsNewID(t *testing.T) {
 	t.Parallel()
 
 	db := openState(t)
 	tier := &config.Tier{Label: "linux", RunnerGroup: "billet"}
-	prov := &remadeSets{now: 202, found: &ScaleSet{ID: 202, Name: tier.ScaleSetName(), Group: "billet"}}
-	s := &Server{log: slog.New(slog.DiscardHandler), owner: "billet", completionStore: db,
-		targets: []Target{{Config: config.GitHubTarget{Name: "default", Org: "acme", InstallationID: 7}, Provisioner: prov}}}
+	prov := &remadeSets{now: 202, found: &ScaleSet{ID: 202, Name: tier.ScaleSetName(), Group: "moved"}}
+	s := remadeServer(db, prov, 1)
 
 	set := &ScaleSet{ID: 101, Name: tier.ScaleSetName(), Group: "billet"}
 
@@ -67,46 +89,99 @@ func TestASessionOnARemadeScaleSetOpensOnItsNewID(t *testing.T) {
 		t.Fatalf("openSession on a set made again: %v", err)
 	}
 
-	if set.ID != 202 {
-		t.Fatalf("the tier's set is %d after the open; want the new 202", set.ID)
+	if set.ID != 202 || set.Group != "moved" {
+		t.Fatalf("the tier's set is %+v after the open; want 202 in group moved", set)
 	}
 
-	if prov.opened[len(prov.opened)-1] != 202 {
-		t.Fatalf("opened %v; want the last open on 202", prov.opened)
+	if !slices.Equal(prov.opened, []int{101, 202}) || prov.describe != 1 ||
+		prov.asked[0] != [2]string{tier.ScaleSetName(), "billet"} {
+		t.Fatalf("opened %v after %d lookups asking %v; want 101 then 202, one lookup of %s in billet", prov.opened,
+			prov.describe, prov.asked, tier.ScaleSetName())
 	}
 
 	recorded, err := db.ScaleSets(t.Context(), "acme")
-	if err != nil || len(recorded) != 1 || recorded[0].ID != 202 {
-		t.Fatalf("the recorded sets are %+v, %v; want the tier's set recorded under 202", recorded, err)
+	if err != nil || len(recorded) != 1 || recorded[0].ID != 202 || recorded[0].RunnerGroup != "moved" ||
+		recorded[0].Label != tier.ScaleSetName() {
+		t.Fatalf("the recorded sets are %+v, %v; want the tier's set recorded as 202 in group moved", recorded, err)
 	}
 }
 
-// AND NOTHING SHORT OF THAT PROOF MOVES IT: nothing by the tier's name, the same id, or a lookup that
-// failed leave the set as it was and the open's failure as it was, asked once.
+// AND NOTHING SHORT OF THAT PROOF MOVES IT: nothing by the tier's name, the same id, an id of 0, a lookup
+// that failed whatever it answered, a record that failed, or a target the tier does not resolve to leave
+// the set as it was and the open's failure as it was, after one lookup.
 func TestASessionThatFailsWithNoProofOfANewSetMovesNothing(t *testing.T) {
 	t.Parallel()
 
-	for name, prov := range map[string]*remadeSets{
-		"nothing by its name": {now: 0},
-		"the same id":         {now: 0, found: &ScaleSet{ID: 101}},
-		"a lookup failed":     {now: 0, findErr: errors.New("github unavailable")},
+	for name, tc := range map[string]struct {
+		prov    *remadeSets
+		closed  bool
+		targets int
+	}{
+		"nothing by its name":                {prov: &remadeSets{now: 202}},
+		"the same id":                        {prov: &remadeSets{now: 202, found: &ScaleSet{ID: 101}}},
+		"an id of 0":                         {prov: &remadeSets{now: 202, found: &ScaleSet{ID: 0}}},
+		"a lookup failed":                    {prov: &remadeSets{now: 202, found: &ScaleSet{ID: 202}, findErr: errors.New("github unavailable")}},
+		"a record failed":                    {prov: &remadeSets{now: 202, found: &ScaleSet{ID: 202}}, closed: true, targets: 1},
+		"a target the tier resolves to none": {prov: &remadeSets{now: 202, found: &ScaleSet{ID: 202}}, targets: 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			s := &Server{log: slog.New(slog.DiscardHandler), owner: "billet"}
-			set := &ScaleSet{ID: 101}
-
-			if _, err := s.openSession(t.Context(), &config.Tier{Label: "linux"}, set, prov); err == nil {
-				t.Fatal("an open that failed with no proof of a new set was reported as success")
+			db := openState(t)
+			if tc.closed {
+				if err := db.Close(); err != nil {
+					t.Fatalf("close the ledger: %v", err)
+				}
 			}
 
-			if set.ID != 101 || len(prov.opened) != 1 || prov.describe != 1 {
+			s := remadeServer(db, tc.prov, tc.targets)
+			set := &ScaleSet{ID: 101}
+
+			if _, err := s.openSession(t.Context(), &config.Tier{Label: "linux"}, set, tc.prov); !errors.Is(err, errSetGone) {
+				t.Fatalf("openSession = %v; want the open's own failure", err)
+			}
+
+			if set.ID != 101 || len(tc.prov.opened) != 1 || tc.prov.describe != 1 {
 				t.Fatalf("set %d after opening %v and %d lookups; want 101, one open and one lookup", set.ID,
-					prov.opened, prov.describe)
+					tc.prov.opened, tc.prov.describe)
 			}
 		})
 	}
+}
+
+// keepOld keeps one assignment of set 101 under acme, and holds that it was kept.
+func keepOld(t *testing.T, a *alloc.Allocator) {
+	t.Helper()
+
+	kept, err := a.KeepAssignments(t.Context(), alloc.KeptSet{Target: "acme", ScaleSetID: 101}, []alloc.KeptAssignment{
+		{JobID: "J-old", RunID: 1, RequestID: -1, ReceivedAt: time.Now()},
+	})
+	if err != nil || !slices.Equal(kept, []string{"J-old"}) {
+		t.Fatalf("keep an assignment of the old set: %v, %v; want J-old kept", kept, err)
+	}
+}
+
+// oldForgotten reports whether set 101's kept assignments are gone.
+func oldForgotten(t *testing.T, a *alloc.Allocator) bool {
+	t.Helper()
+
+	old, err := a.KeptAssignments(t.Context(), alloc.KeptSet{Target: "acme", ScaleSetID: 101})
+
+	return err == nil && len(old) == 0
+}
+
+// remadeAllocator is a ledger and an allocator of one tier.
+func remadeAllocator(t *testing.T) (*state.DB, *alloc.Allocator) {
+	t.Helper()
+
+	db := openState(t)
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, []config.Tier{tierOf("linux", 2)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return db, a
 }
 
 // A LISTENER FOLLOWS ITS SET TO THE ONE ITS SESSION WAS OPENED ON (#2377), and forgets the old set's kept
@@ -115,13 +190,7 @@ func TestASessionThatFailsWithNoProofOfANewSetMovesNothing(t *testing.T) {
 func TestAListenerFollowsItsRemadeScaleSetAndForgetsTheOldOnesKeptAssignments(t *testing.T) {
 	t.Parallel()
 
-	db := openState(t)
-	tiers := []config.Tier{tierOf("linux", 2)}
-
-	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, tiers)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db, a := remadeAllocator(t)
 
 	set := 101
 	l := NewListener(a, "linux", nil, WithCompletionStore(db), WithGitHubTarget("acme"), WithScaleSetID(set),
@@ -132,13 +201,12 @@ func TestAListenerFollowsItsRemadeScaleSetAndForgetsTheOldOnesKeptAssignments(t 
 			return &fakeSession{}, nil
 		}))
 
-	if _, err := a.KeepAssignments(t.Context(), l.keptSet(), []alloc.KeptAssignment{
-		{JobID: "J-old", RunID: 1, RequestID: -1, ReceivedAt: time.Now()},
-	}); err != nil {
-		t.Fatalf("keep an assignment of the old set: %v", err)
-	}
-
+	keepOld(t, a)
 	l.loadKept(t.Context())
+
+	if !l.kept.loaded || len(l.kept.rows) != 1 {
+		t.Fatalf("the listener holds %+v of the old set's kept rows (loaded %t); want its one", l.kept.rows, l.kept.loaded)
+	}
 
 	if err := l.openFirstSession(t.Context()); err != nil {
 		t.Fatalf("openFirstSession: %v", err)
@@ -152,9 +220,35 @@ func TestAListenerFollowsItsRemadeScaleSetAndForgetsTheOldOnesKeptAssignments(t 
 		t.Fatalf("the listener still holds the old set's kept rows %+v", l.kept.rows)
 	}
 
-	old, err := a.KeptAssignments(t.Context(), alloc.KeptSet{Target: "acme", ScaleSetID: 101})
-	if err != nil || len(old) != 0 {
-		t.Fatalf("the old set keeps %+v, %v; want its assignments forgotten", old, err)
+	if !oldForgotten(t, a) {
+		t.Fatal("the old set's kept assignments are still kept")
+	}
+}
+
+// AND AS THE CONTROL PLANE WIRES IT (#2377): a listener given a tier's session options, opening through
+// openSession on a set made again, serves the set that open moved to.
+func TestATiersListenerFollowsTheSetItsOpenMovedTo(t *testing.T) {
+	t.Parallel()
+
+	db, a := remadeAllocator(t)
+	tier := &config.Tier{Label: "linux", RunnerGroup: "billet"}
+	prov := &remadeSets{now: 202, found: &ScaleSet{ID: 202, Name: tier.ScaleSetName(), Group: "billet"}}
+	s := remadeServer(db, prov, 1)
+	set := &ScaleSet{ID: 101, Name: tier.ScaleSetName(), Group: "billet"}
+	session := s.sessionOpts(tier, set, prov)
+
+	l := NewListener(a, "linux", nil, WithCompletionStore(db), WithGitHubTarget("acme"), WithScaleSetID(set.ID),
+		session[0], session[1])
+
+	keepOld(t, a)
+
+	if err := l.openFirstSession(t.Context()); err != nil {
+		t.Fatalf("openFirstSession: %v", err)
+	}
+
+	if l.scaleSetID != 202 || !oldForgotten(t, a) {
+		t.Fatalf("the listener serves set %d (old set forgotten: %t); want 202 and the old one's rows forgotten",
+			l.scaleSetID, oldForgotten(t, a))
 	}
 }
 
@@ -164,19 +258,8 @@ func TestAListenerFollowsItsRemadeScaleSetAndForgetsTheOldOnesKeptAssignments(t 
 func TestAListenerFollowsItsRemadeScaleSetThroughARecovery(t *testing.T) {
 	fastSessionReopen(t)
 
-	db := openState(t)
-	tiers := []config.Tier{tierOf("linux", 2)}
-
-	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, tiers)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := a.KeepAssignments(t.Context(), alloc.KeptSet{Target: "acme", ScaleSetID: 101}, []alloc.KeptAssignment{
-		{JobID: "J-old", RunID: 1, RequestID: -1, ReceivedAt: time.Now()},
-	}); err != nil {
-		t.Fatalf("keep an assignment of the old set: %v", err)
-	}
+	db, a := remadeAllocator(t)
+	keepOld(t, a)
 
 	var mu sync.Mutex
 
@@ -212,8 +295,6 @@ func TestAListenerFollowsItsRemadeScaleSetThroughARecovery(t *testing.T) {
 	defer cancel()
 
 	waitUntil(within, t, "the old set's kept assignment to be forgotten after the recovery", func() bool {
-		old, err := a.KeptAssignments(t.Context(), alloc.KeptSet{Target: "acme", ScaleSetID: 101})
-
-		return err == nil && len(old) == 0
+		return oldForgotten(t, a)
 	})
 }
