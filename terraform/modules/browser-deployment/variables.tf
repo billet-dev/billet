@@ -287,3 +287,36 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "ledger" {
+  description = "The control plane's ledger in PostgreSQL (#2359): the deployment's own RDS instance, made by state-rds-postgres in this module's VPC, and the SSM SecureString parameter its operator writes a complete DSN into (a login of their own, never the RDS-managed master credential, which rotates). Absent, the ledger is SQLite on the host's state volume. engine_version is the PostgreSQL major (or major.minor) the instance runs, of which the host role installs a client at least as new."
+  type = object({
+    engine_version        = string
+    dsn_parameter         = string
+    instance_class        = optional(string, "db.t4g.micro")
+    allocated_gib         = optional(number, 20)
+    max_allocated_gib     = optional(number, 100)
+    multi_az              = optional(bool, false)
+    backup_retention_days = optional(number, 7)
+    deletion_protection   = optional(bool, true)
+  })
+  default = null
+
+  validation {
+    condition     = var.ledger == null || can(regex("^[0-9]{2}(\\.[0-9]+)?$", var.ledger.engine_version))
+    error_message = "ledger.engine_version is a PostgreSQL major, or major.minor, such as 18 or 18.1."
+  }
+
+  validation {
+    # A PARAMETER'S NAME, never its value: a DSN here would be a password in this module's state.
+    condition     = var.ledger == null || can(regex("^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$", var.ledger.dsn_parameter))
+    error_message = "ledger.dsn_parameter is an SSM parameter's full name, such as /browsers/ledger-dsn: the parameter holding the DSN, never the DSN."
+  }
+}
+
+variable "converge_name" {
+  description = "converge-aws-ssm's name, which the host (and the gateway's instance) carry as the tag sh.billet.converge, the one the converge role's session policy reaches: empty tags neither, and a converge through that module then cannot open a session on them."
+  type        = string
+  default     = ""
+}
+

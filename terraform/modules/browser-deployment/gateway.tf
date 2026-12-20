@@ -162,7 +162,7 @@ resource "aws_instance" "gateway" {
     tags = merge(local.tags, { Name = "${var.name}-gateway-root" })
   }
 
-  tags = merge(local.tags, { Name = "${var.name}-gateway" })
+  tags = merge(local.tags, local.converge_tag, { Name = "${var.name}-gateway" })
 
   depends_on = [aws_vpc_dhcp_options_association.this, aws_route.host_internet]
 

@@ -676,17 +676,48 @@
       changed_when: false
       failed_when: false
 
+    # ON A POSTGRESQL LEDGER THE CANDIDATE CHECKS ITS CONFIGURATION ALONE (#2359), and the
+    # readiness probe below proves the ledger, as billet's own transaction does on an
+    # external ledger. Its full check reads the ledger's tables through the probe's handle,
+    # which migrates nothing, the migration being the candidate's claim's once the
+    # transaction commits: on a database the candidate has not migrated (a first install's
+    # empty one, or one a release behind) that check fails on a table it expects
+    # (measured in #2359's run, 2026-12-20: `relation "nodes" does not exist`), while the
+    # server's --upgrade-probe proves what the probe's handle can, the schema not ahead of
+    # the candidate, the deployment's binding and the release watermark. A candidate that
+    # cannot check a configuration alone is refused here, before anything is replaced again.
+    - name: Decide how the candidate validates against this ledger
+      ansible.builtin.set_fact:
+        billet_check_config_only: >-
+          {{ billet_preparation_state_backend | default('') == 'postgres' }}
+        billet_check_knows_config_only: >-
+          {{ (billet_check_help.stdout | default('')) is search('(?m)^[ \t]+--?config-only([ \t]|$)') or
+             (billet_check_help.stderr | default('')) is search('(?m)^[ \t]+--?config-only([ \t]|$)') }}
+
+    - name: Refuse a PostgreSQL candidate that cannot check its configuration alone
+      ansible.builtin.assert:
+        that:
+          - not billet_check_config_only | bool or billet_check_knows_config_only | bool
+        fail_msg: >-
+          The candidate billet predates `billet check --config-only`, and this host's ledger is
+          PostgreSQL, whose tables the candidate's full check would read before its claim has
+          migrated them. Move this host to a release that checks a configuration alone.
+
+    # IN THE SERVER UNIT'S OWN ENVIRONMENT FILE, read by systemd as the unit reads it
+    # (billet_check_through_unit_environment, vars/main.yml): on a PostgreSQL ledger the
+    # check opens the database through the DSN that file holds (#2359).
     - name: Validate and migrate with the new billet binary as the only ledger writer
-      ansible.builtin.command: >-
-        /usr/bin/billet check
-        {{ '--maintenance-probe'
-           if 'maintenance-probe' in (billet_check_help.stdout + billet_check_help.stderr)
-           else '' }}
-        --config /etc/billet/billet.yaml
+      ansible.builtin.command:
+        argv: >-
+          {{ billet_check_through_unit_environment
+             + ['-E', 'BILLET_MAINTENANCE=1', '/usr/bin/billet', 'check']
+             + (['--config-only'] if billet_check_config_only | bool
+                else (['--maintenance-probe']
+                      if 'maintenance-probe' in (billet_check_help.stdout + billet_check_help.stderr)
+                      else []))
+             + ['--config', '/etc/billet/billet.yaml'] }}
       register: billet_check
       changed_when: false
-      environment:
-        BILLET_MAINTENANCE: "1"
 
     - name: Return the migrated ledger to the control-plane account before restart
       ansible.builtin.file:
@@ -872,39 +903,28 @@
             else 'before its durable commit; the previous binary, configuration, units, ledger, enablement, and active service state were restored'
           }}. The recovery copy remains at {{ billet_upgrade_recovery_dir }}.
 
-# THROUGH A SHELL THAT SOURCES THE ENVIRONMENT FILE, and not because a shell is
-# convenient.
+# IN THE SERVER UNIT'S OWN ENVIRONMENT FILE, READ BY SYSTEMD (#2359).
 #
 # `billet check` opens the ledger, and on a PostgreSQL deployment the connection
 # string comes from the environment variable `server.state.postgres.dsn_env`
-# names — which systemd exports to the SERVICE from an EnvironmentFile, and
-# which Ansible's own command environment knows nothing about. Without this the
-# check reads an empty DSN and refuses, so EVERY converge of a PostgreSQL host
-# failed at this task.
+# names, which systemd exports to the SERVICE from an EnvironmentFile and which
+# Ansible's own command environment knows nothing about. Without it the check reads
+# an empty DSN and refuses, so every converge of a PostgreSQL host would fail here.
 #
-# SOURCED ON THE TARGET rather than passed through Ansible's `environment:`,
-# because the value is a password: sourcing keeps it on the host, out of the task
-# arguments a `-vvv` run prints and out of the controller's memory. The file is
-# 0640 root:billet and this runs as root.
-#
-# An `if` with an explicit test rather than `[ -f X ] && . X`, because a
-# short-circuited `&&` leaves the compound non-zero and the next reader of this
-# line should not have to work out whether that matters.
+# READ ON THE TARGET rather than passed through Ansible's `environment:`, because
+# the value is a password: it stays on the host, out of the command line a `-vvv`
+# run prints and out of the controller's memory. And READ BY SYSTEMD, never sourced
+# by a shell: the file is written for EnvironmentFile=, its values verbatim, and a
+# shell reads it otherwise. Measured on systemd 255.4, 2026-12-20: a URL DSN whose
+# query has `&` came out unset when sourced (the shell ran the assignment as a
+# background job), and a key=value DSN came out as its first word; systemd-run
+# with EnvironmentFile= gave both whole, and the check's exit status back.
 #
 # NOT ON A NODE PREPARED FOR `billet join`: before the join there is no config to
 # check, and after it the config is the join's, which `billet join` checked.
 - name: Validate a billet host whose binary did not change
   ansible.builtin.command:
-    argv:
-      - /bin/sh
-      - -c
-      - >-
-        set -a;
-        if [ -f "$1" ]; then . "$1"; fi;
-        set +a;
-        exec /usr/bin/billet check --config /etc/billet/billet.yaml
-      - billet-check
-      - "{{ billet_server_environment_path }}"
+    argv: "{{ billet_check_through_unit_environment + ['/usr/bin/billet', 'check', '--config', '/etc/billet/billet.yaml'] }}"
   register: billet_check
   changed_when: false
   when:

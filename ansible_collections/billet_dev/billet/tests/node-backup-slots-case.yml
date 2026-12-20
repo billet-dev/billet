@@ -1,0 +1,31 @@
+---
+# One case of unit-parity.yml's node backup slots: node-backup-slots.yml run over what the
+# case says the installed billet and the candidate answered, and its decision held to the
+# case's. An installed billet that is `absent` is a stat that found none (a first install),
+# `unasked` one never inspected (a skipped stat), and either answers nothing to --help.
+- name: Decide this case's node backup units
+  ansible.builtin.include_role:
+    name: billet_dev.billet.host
+    tasks_from: node-backup-slots
+  vars:
+    billet_enable_node: true
+    billet_binary_upgrade: "{{ slots_case.candidate is defined }}"
+    billet_installed_binary: >-
+      {{ {'skipped': true} if slots_case.installed == 'unasked'
+         else {'stat': {'exists': slots_case.installed != 'absent'}} }}
+    billet_node_backup_help: >-
+      {{ {'rc': 0, 'stdout': '  -unless-newer-than duration', 'stderr': ''} if slots_case.installed == 'takes'
+         else {'rc': 0, 'stdout': '  -out string', 'stderr': ''} if slots_case.installed == 'lacks'
+         else {'rc': 127, 'stdout': '', 'stderr': 'timeout: failed to run command: No such file or directory'} }}
+    billet_node_backup_candidate_help: >-
+      {{ {} if slots_case.candidate is not defined
+         else {'rc': 0, 'stdout': '', 'stderr': '  -unless-newer-than duration'} if slots_case.candidate == 'takes'
+         else {'rc': 0, 'stdout': '', 'stderr': '  -out string'} }}
+
+- name: Hold this case's decision
+  ansible.builtin.assert:
+    that:
+      - billet_node_backup_slots | bool == slots_case.slots
+    fail_msg: >-
+      {{ slots_case.name }}: the node backup's units ask at every slot is
+      {{ billet_node_backup_slots | bool }}, and must be {{ slots_case.slots }}.

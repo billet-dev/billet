@@ -1382,7 +1382,8 @@
           - billet_stage_ledger_include.when == '(billet_binary_upgrade | default(false) | bool) or (billet_exclusion_managed_pre_r | default(false) | bool)'
           - "'billet_config' not in (billet_host_stage_tasks | to_json)"
           - billet_preparation_ledger_names.index('Validate the desired controller subtree needed by preparation') < billet_preparation_ledger_names.index('Resolve only the desired ledger operand for preparation')
-          - billet_preparation_ledger_names.index('Resolve only the desired ledger operand for preparation') < billet_preparation_ledger_names.index('Refuse a transactional binary change against an external ledger')
+          - billet_preparation_ledger_names.index('Resolve only the desired ledger operand for preparation') < billet_preparation_ledger_names.index("Decide whether this host is a PostgreSQL ledger's one controller")
+          - billet_preparation_ledger_names.index("Decide whether this host is a PostgreSQL ledger's one controller") < billet_preparation_ledger_names.index('Refuse a transactional binary change against an external ledger')
           - billet_preparation_ledger_names.index('Refuse a transactional binary change against an external ledger') < billet_preparation_ledger_names.index('Refuse a PostgreSQL controller whose binary predates the guard')
           - billet_stage_block_names | last == 'Stage the candidate for the transaction'
           - billet_stage_inner_names == ["Allocate the transaction's recovery directory", 'Stage the immutable candidate binary inside its recovery journal', 'Inspect the journaled candidate billet binary', 'Bind the host transaction to the inspected candidate digest']

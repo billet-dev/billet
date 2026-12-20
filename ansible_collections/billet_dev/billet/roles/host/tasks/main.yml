@@ -805,19 +805,12 @@
     # line (cmd/billet's status_browsers_test pins its words); any open, or an
     # answer that could not be read, refuses unless
     # billet_browser_upgrade_may_end_sessions says otherwise. A host with no billet
-    # yet has no session to end.
+    # yet has no session to end. IN THE SERVER UNIT'S ENVIRONMENT, read by systemd
+    # (billet_check_through_unit_environment): a shell's sourcing cut a PostgreSQL
+    # ledger's DSN, and status could then not tell whether a session is open (#2359).
     - name: Read the browser sessions open before they would be ended
       ansible.builtin.command:
-        argv:
-          - /bin/sh
-          - -c
-          - >-
-            set -a;
-            if [ -f "$1" ]; then . "$1"; fi;
-            set +a;
-            exec /usr/bin/billet status --config /etc/billet/billet.yaml
-          - billet-status
-          - "{{ billet_server_environment_path }}"
+        argv: "{{ billet_check_through_unit_environment + ['/usr/bin/billet', 'status', '--config', '/etc/billet/billet.yaml'] }}"
       register: billet_browser_sessions_before_upgrade
       changed_when: false
       failed_when: false
@@ -853,76 +846,6 @@
         - billet_ends_browser_sessions | default(false) | bool
         - billet_installed_binary.stat.exists | default(false)
         - not billet_browser_upgrade_may_end_sessions | bool
-
-    # A PIN THAT MOVES ON A BROWSER HOST TAKES A BACKUP FIRST, through the deployment
-    # backup's own unit (its account, its sandbox, its upload to backup.s3), before
-    # anything changes: the daily archive can be a day old, and the transaction's
-    # ledger copy is on the root disk and dies with the host. A backup that fails
-    # refuses the converge. Where no backup.s3 is configured, or the unit is not
-    # installed, there is no archive this would carry off the host, and it is skipped.
-    - name: Read whether the deployment backup's unit is installed
-      ansible.builtin.stat:
-        path: /etc/systemd/system/billet-backup.service
-      register: billet_backup_unit_before_upgrade
-      check_mode: false
-      become: true
-      when:
-        - not billet_retirement_node_ordinary | bool
-        - billet_lambda_microvm_node | bool
-        - billet_binary_upgrade | default(false) | bool
-        - billet_installed_binary.stat.exists | default(false)
-        - (billet_effective_config.backup | default({})).s3 is defined
-
-    - name: Back the deployment up before billet is replaced
-      ansible.builtin.systemd_service:
-        name: billet-backup.service
-        state: started
-      become: true
-      when:
-        - not billet_retirement_node_ordinary | bool
-        - billet_lambda_microvm_node | bool
-        - billet_binary_upgrade | default(false) | bool
-        - billet_installed_binary.stat.exists | default(false)
-        - (billet_effective_config.backup | default({})).s3 is defined
-        - billet_backup_unit_before_upgrade.stat.exists | default(false)
-        - not ansible_check_mode
-
-    # A ONESHOT STARTED IS A ONESHOT THAT RAN: systemd returns once it exited, and its
-    # result says whether the backup succeeded.
-    - name: Read whether the backup before billet is replaced succeeded
-      ansible.builtin.command:
-        argv: [systemctl, show, --property=Result, --value, billet-backup.service]
-      register: billet_backup_before_upgrade_result
-      changed_when: false
-      check_mode: false
-      become: true
-      when:
-        - not billet_retirement_node_ordinary | bool
-        - billet_lambda_microvm_node | bool
-        - billet_binary_upgrade | default(false) | bool
-        - billet_installed_binary.stat.exists | default(false)
-        - (billet_effective_config.backup | default({})).s3 is defined
-        - billet_backup_unit_before_upgrade.stat.exists | default(false)
-        - not ansible_check_mode
-
-    - name: Refuse to replace billet when the backup before it failed
-      ansible.builtin.assert:
-        that:
-          - billet_backup_before_upgrade_result.stdout | trim == 'success'
-        fail_msg: >-
-          The deployment backup taken before billet is replaced ended
-          {{ billet_backup_before_upgrade_result.stdout | trim }}, so there is no
-          fresh archive off this host to restore from if the release fails after it
-          commits. Read `journalctl -u billet-backup.service`, fix it, and converge
-          again.
-      when:
-        - not billet_retirement_node_ordinary | bool
-        - billet_lambda_microvm_node | bool
-        - billet_binary_upgrade | default(false) | bool
-        - billet_installed_binary.stat.exists | default(false)
-        - (billet_effective_config.backup | default({})).s3 is defined
-        - billet_backup_unit_before_upgrade.stat.exists | default(false)
-        - not ansible_check_mode
 
     # A GATEWAY THIS ROLE RENDERED IS NEVER LEFT RUNNING UNSAID on a host whose node
     # is no longer lambda-microvm, or whose node's gateway is now on a host of its own
@@ -1107,6 +1030,93 @@
     - name: Exclude billet's services from needrestart
       ansible.builtin.import_tasks: needrestart.yml
       when: not billet_retirement_node_ordinary | bool
+
+    # THE SERVER'S ENVIRONMENT, RESOLVED ONCE AND HELD TO ONE LINE A VALUE (#2359), inside
+    # the ordinary route, so a retirement or a recovery that needs none of it never waits
+    # on a lookup; server-environment.yml says why each.
+    - name: Resolve the server's environment once and refuse one server.env cannot hold
+      ansible.builtin.import_tasks: server-environment.yml
+      when: not billet_retirement_node_ordinary | bool
+
+    # THE POSTGRESQL CLIENT BEFORE THE BACKUP BELOW, which copies a PostgreSQL ledger with
+    # it: a pin that moves takes that backup first, so a client missing or older than the
+    # server would refuse the very converge that installs the newer one. Both after every
+    # read-only refusal above and the needrestart exclusion just above, so nothing is
+    # installed on a host this converge then refuses; its apt calls suspend needrestart's
+    # hook besides.
+    - name: Install the PostgreSQL client the ledger's backup needs
+      ansible.builtin.import_tasks: postgresql-client.yml
+      when: not billet_retirement_node_ordinary | bool
+
+    # A PIN THAT MOVES ON A BROWSER HOST TAKES A BACKUP FIRST, through the deployment
+    # backup's own unit (its account, its sandbox, its upload to backup.s3), before
+    # anything changes: the daily archive can be a day old, and the transaction's
+    # ledger copy is on the root disk and dies with the host. A backup that fails
+    # refuses the converge. Where no backup.s3 is configured, or the unit is not
+    # installed, there is no archive this would carry off the host, and it is skipped.
+    - name: Read whether the deployment backup's unit is installed
+      ansible.builtin.stat:
+        path: /etc/systemd/system/billet-backup.service
+      register: billet_backup_unit_before_upgrade
+      check_mode: false
+      become: true
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - billet_lambda_microvm_node | bool
+        - billet_binary_upgrade | default(false) | bool
+        - billet_installed_binary.stat.exists | default(false)
+        - (billet_effective_config.backup | default({})).s3 is defined
+
+    - name: Back the deployment up before billet is replaced
+      ansible.builtin.systemd_service:
+        name: billet-backup.service
+        state: started
+      become: true
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - billet_lambda_microvm_node | bool
+        - billet_binary_upgrade | default(false) | bool
+        - billet_installed_binary.stat.exists | default(false)
+        - (billet_effective_config.backup | default({})).s3 is defined
+        - billet_backup_unit_before_upgrade.stat.exists | default(false)
+        - not ansible_check_mode
+
+    # A ONESHOT STARTED IS A ONESHOT THAT RAN: systemd returns once it exited, and its
+    # result says whether the backup succeeded.
+    - name: Read whether the backup before billet is replaced succeeded
+      ansible.builtin.command:
+        argv: [systemctl, show, --property=Result, --value, billet-backup.service]
+      register: billet_backup_before_upgrade_result
+      changed_when: false
+      check_mode: false
+      become: true
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - billet_lambda_microvm_node | bool
+        - billet_binary_upgrade | default(false) | bool
+        - billet_installed_binary.stat.exists | default(false)
+        - (billet_effective_config.backup | default({})).s3 is defined
+        - billet_backup_unit_before_upgrade.stat.exists | default(false)
+        - not ansible_check_mode
+
+    - name: Refuse to replace billet when the backup before it failed
+      ansible.builtin.assert:
+        that:
+          - billet_backup_before_upgrade_result.stdout | trim == 'success'
+        fail_msg: >-
+          The deployment backup taken before billet is replaced ended
+          {{ billet_backup_before_upgrade_result.stdout | trim }}, so there is no
+          fresh archive off this host to restore from if the release fails after it
+          commits. Read `journalctl -u billet-backup.service`, fix it, and converge
+          again.
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - billet_lambda_microvm_node | bool
+        - billet_binary_upgrade | default(false) | bool
+        - billet_installed_binary.stat.exists | default(false)
+        - (billet_effective_config.backup | default({})).s3 is defined
+        - billet_backup_unit_before_upgrade.stat.exists | default(false)
+        - not ansible_check_mode
 
     # BEFORE THE NODE STARTS ANY GUEST, and on every converge, so a rule changed by a
     # release is read again and applied to the devices it names (#1719). Not on the

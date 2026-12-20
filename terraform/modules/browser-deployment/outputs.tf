@@ -106,14 +106,14 @@ output "billet_config" {
       version   = var.billet_version
       automatic = false
     }
-    server = {
+    server = merge({
       jobs = false
       browsers = {
         contexts = {
           store = { s3 = { bucket = aws_s3_bucket.contexts.bucket, region = local.region, prefix = "contexts" } }
         }
       }
-    }
+    }, jsondecode(local.ledger ? jsonencode({ identity_dir = "/var/lib/billet/server", state = local.ledger_state }) : "{}"))
 
     # WHERE billet-backup.timer'S ARCHIVES GO (#2237): this module's backups bucket, under its own key.
     backup = {
@@ -163,7 +163,7 @@ locals {
 # bucket (ansible_aws_ssm_bucket_name and its key).
 output "converge_inventory" {
   description = "The host role's inventory for this host, without the converge module's transfer bucket and the control plane's edge, which the operator merges over it. Its SSM connection is named only where session_manager grants it. Holds no secret."
-  value = merge(local.converge_connection, {
+  value = merge(local.converge_connection, local.ledger_inventory, {
     billet_version             = var.billet_version
     billet_firecracker_enabled = false
     billet_ceph_enabled        = false
@@ -171,16 +171,16 @@ output "converge_inventory" {
 
     # NOTHING OF A GATEWAY on a host whose gateway has an instance of its own: the host role renders
     # none beside a node whose gateway names control.
-    billet_gateway_config         = { for k, v in local.local_gateway_config : k => v if !var.gateway_instance }
+    billet_gateway_config = { for k, v in local.local_gateway_config : k => v if !var.gateway_instance }
+
     billet_gateway_host_addresses = [for a in ["${local.host_ip}/32", "${aws_eip.host.public_ip}/32"] : a if !var.gateway_instance]
 
     billet_config = merge(
       {
         release = { version = var.billet_version, automatic = false }
 
-        server = {
+        server = merge(local.server_ledger, {
           listen     = "127.0.0.1:7717"
-          state_dir  = "/var/lib/billet/server"
           max_vcpu   = var.max_vcpu
           max_memory = var.max_memory
           jobs       = false
@@ -192,7 +192,7 @@ output "converge_inventory" {
               store = { s3 = { bucket = aws_s3_bucket.contexts.bucket, region = local.region, prefix = "contexts" } }
             }
           }
-        }
+        })
 
         node = {
           name        = var.node_name
@@ -288,3 +288,19 @@ output "gateway_converge_inventory" {
     billet_gateway_host_addresses = ["${local.gateway_ip}/32", "${aws_eip.host.public_ip}/32"]
   }) : null
 }
+
+output "ledger_dsn_parameter_arn" {
+  description = "The ARN of the SSM parameter the ledger's DSN is read from, for converge-aws-ssm's readable_parameters; null without a ledger."
+  value       = local.ledger ? "arn:${data.aws_partition.this.partition}:ssm:${local.region}:${local.account}:parameter${var.ledger.dsn_parameter}" : null
+}
+
+output "ledger_endpoint" {
+  description = "The ledger's address and port, for the DSN its operator writes into the parameter; null without a ledger."
+  value       = one(module.ledger[*].connection)
+}
+
+output "ledger_master_secret_arn" {
+  description = "The ARN of the RDS-managed master credential, which RDS generates and rotates and Terraform never holds, for making the deployment's own login once; null without a ledger."
+  value       = local.ledger ? module.ledger[0].master_secret_arn : null
+}
+

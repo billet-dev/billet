@@ -1,0 +1,45 @@
+---
+# One case of postgres-binary-change-check.yml: the desired-ledger decision with a binary
+# change staged, over the configuration the case says is installed, and how it ended held
+# to what the case says.
+- name: Forget the last case's ending
+  ansible.builtin.set_fact:
+    binary_change_refused: false
+    binary_change_message: ""
+
+- name: Install the configuration this case replaces
+  ansible.builtin.copy:
+    dest: "{{ work.path }}/installed-{{ case_index }}.yaml"
+    content: "{{ case.installed | to_nice_yaml if case.installed is mapping else case.installed }}"
+    mode: "0600"
+  when: case.installed is defined
+
+- name: Decide the case
+  block:
+    - name: Run the desired ledger's decision with a binary change staged
+      ansible.builtin.include_role:
+        name: billet_dev.billet.host
+        tasks_from: prepare-desired-ledger
+      vars:
+        billet_binary_upgrade: true
+        billet_config: "{{ {'server': case.server} if case.server is defined else {} }}"
+        billet_enable_server: "{{ case.enable_server | default(true) }}"
+        billet_server_prepare_only: "{{ case.prepare_only | default(false) }}"
+        billet_installed_config_path: "{{ work.path }}/installed-{{ case_index }}.yaml"
+        billet_server_environment: "{{ case.environment | default(supplied) }}"
+  rescue:
+    - name: Note that the case was refused, and what it said
+      ansible.builtin.set_fact:
+        binary_change_refused: true
+        binary_change_message: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Hold the case to how it must end
+  ansible.builtin.assert:
+    that:
+      - "'postgres://u:p@h' not in binary_change_message"
+      - binary_change_refused == case.refused
+      - not case.refused or case.says in binary_change_message
+      - case.and_says is not defined or case.and_says in binary_change_message
+    fail_msg: >-
+      {{ case.name }}: {{ 'refused' if binary_change_refused else 'allowed' }}
+      ({{ binary_change_message }}), and it must {{ 'be refused saying ' ~ (case.says | to_json) if case.refused else 'be allowed' }}.

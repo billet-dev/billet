@@ -37,15 +37,22 @@ func unenforced(t *testing.T, a *Allocator) []UnenforcedStore {
 	return charges.UnenforcedStores
 }
 
-// listingHost registers wsHost again at GoldenDisksWireVersion, creating checkouts at 32 GiB, as the
+// listingHost registers wsHost again at GoldenListingProofWireVersion, creating checkouts at 32 GiB, as the
 // process wsHolder with its fingerprint recorded, and answers its epoch.
 func listingHost(t *testing.T, a *Allocator) int64 {
+	t.Helper()
+
+	return listingHostAt(t, a, GoldenListingProofWireVersion)
+}
+
+// listingHostAt is listingHost at wire.
+func listingHostAt(t *testing.T, a *Allocator, wire int) int64 {
 	t.Helper()
 
 	reg := testRegistration(wsHost, config.ProviderFirecracker)
 	reg.Incarnation = wsHolder
 	reg.VCPU, reg.Memory = 8, 16*config.GiB
-	reg.WireMax, reg.WireVersion = GoldenDisksWireVersion, GoldenDisksWireVersion
+	reg.WireMax, reg.WireVersion = wire, wire
 	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
 	reg.SuspendsWorkspaces, reg.WorkspaceVolumeBytes = true, 32<<30
 
@@ -66,7 +73,8 @@ func listingHost(t *testing.T, a *Allocator) int64 {
 func listStore(t *testing.T, a *Allocator, epoch int64, unread []string, sizes map[string]int64) {
 	t.Helper()
 
-	recorded, err := a.RecordStoreListing(t.Context(), wsHost, wsHolder, epoch, wsStore, time.Now(), unread, sizes)
+	recorded, err := a.RecordStoreListing(t.Context(), wsHost, wsHolder, epoch, wsStore, time.Now(), unread, nil, nil,
+		sizes)
 	if err != nil || !recorded {
 		t.Fatalf("RecordStoreListing: %t, %v", recorded, err)
 	}
@@ -158,7 +166,8 @@ func TestAGoldenIsChargedUntilItsRemovalIsRecorded(t *testing.T) {
 	notRecorded := func(name, node, incarnation string, epoch int64, store string) {
 		t.Helper()
 
-		recorded, err := a.RecordStoreListing(ctx, node, incarnation, epoch, store, time.Now(), []string{g.ID}, family)
+		recorded, err := a.RecordStoreListing(ctx, node, incarnation, epoch, store, time.Now(), []string{g.ID}, nil, nil,
+			family)
 		if err != nil || recorded {
 			t.Fatalf("a listing %s answered %t, %v; want nothing recorded", name, recorded, err)
 		}
@@ -187,7 +196,7 @@ func TestAGoldenIsChargedUntilItsRemovalIsRecorded(t *testing.T) {
 	notRecorded("by a node never registered", "nobody", wsHolder, epoch, wsStore)
 
 	for _, size := range []int64{0, -1, 1 << 51, 8<<30 + 1} {
-		if _, err := a.RecordStoreListing(ctx, wsHost, wsHolder, epoch, wsStore, time.Now(), nil,
+		if _, err := a.RecordStoreListing(ctx, wsHost, wsHolder, epoch, wsStore, time.Now(), nil, nil, nil,
 			map[string]int64{g.BuilderCompute: size}); err == nil {
 			t.Errorf("a family's size of %d was recorded", size)
 		}
@@ -224,9 +233,9 @@ func TestAGoldenIsChargedUntilItsRemovalIsRecorded(t *testing.T) {
 	}
 }
 
-// A GOLDEN STILL BUILDING IS CHARGED ONLY ONCE ITS DISK IS READ, AND A FAILED ONE ONLY WHILE ITS BUILDER
-// IS NOT PROVED GONE (#516 stage 4): before its capture its root is its build's, which this stage does
-// not admit, so it is neither charged nor a size that cannot be told, nor one a listing should read.
+// A GOLDEN STILL BUILDING IS CHARGED ONLY ONCE ITS DISK IS READ, AND A FAILED ONE UNTIL ITS FAMILY'S RECLAIM
+// IS PROVED (#516 stages 4 and 4b): before its capture its root is its build's, which this stage does not
+// admit, so it is neither charged nor a size that cannot be told, nor one a listing should read.
 func TestABuildingGoldenIsChargedOnlyOnceItsDiskIsRead(t *testing.T) {
 	t.Parallel()
 
@@ -244,7 +253,8 @@ func TestABuildingGoldenIsChargedOnlyOnceItsDiskIsRead(t *testing.T) {
 		t.Fatalf("a listing should read %v of a build with no disk, want nothing", got)
 	}
 
-	listStore(t, a, listingHost(t, a), []string{g.ID}, nil)
+	listing := listingHost(t, a)
+	listStore(t, a, listing, []string{g.ID}, nil)
 
 	if charged, unknown := goldenCharges(t, a); charged != 0 || unknown != 0 {
 		t.Fatalf("a build with no disk read is charged %d (%d unknown), want nothing", charged, unknown)
@@ -274,8 +284,16 @@ func TestABuildingGoldenIsChargedOnlyOnceItsDiskIsRead(t *testing.T) {
 		t.Fatalf("MarkComputeGone: %v", err)
 	}
 
+	// ITS BUILDER GONE, IT IS CHARGED UNTIL ITS FAMILY'S RECLAIM IS PROVED (#516 stage 4b).
+	if charged, _ := goldenCharges(t, a); charged != 8<<30 {
+		t.Fatalf("a failed build whose builder is gone is charged %d, want its disk until its reclaim is proved",
+			charged)
+	}
+
+	settle(t, a, listing, nil)
+
 	if charged, _ := goldenCharges(t, a); charged != 0 {
-		t.Errorf("a failed build whose builder is gone is charged %d, want nothing", charged)
+		t.Errorf("a failed build a listing proved its family gone of is charged %d, want nothing", charged)
 	}
 }
 
@@ -426,12 +444,12 @@ func TestANodeBuildsInAStoreOnlyAsItsCurrentRegistrationSays(t *testing.T) {
 		wire        int
 		want        bool
 	}{
-		{"its registration", wsHost, wsHolder, epoch, wsStore, GoldenDisksWireVersion, true},
+		{"its registration", wsHost, wsHolder, epoch, wsStore, GoldenListingProofWireVersion, true},
 		{"an earlier registration", wsHost, wsHolder, epoch - 1, wsStore, 0, false},
 		{"another process", wsHost, "another-process", epoch, wsStore, 0, false},
 		{"no process named", wsHost, "", epoch, wsStore, 0, false},
 		{"another store", wsHost, wsHolder, epoch, "ceph:other/pool", 0, false},
-		{"a wire it is below", wsHost, wsHolder, epoch, wsStore, GoldenDisksWireVersion + 1, false},
+		{"a wire it is below", wsHost, wsHolder, epoch, wsStore, GoldenListingProofWireVersion + 1, false},
 		{"a node never registered", "nobody", wsHolder, epoch, wsStore, 0, false},
 		{"a registration that named no process", "unnamed", "", unnamed, wsStore, 0, false},
 	} {

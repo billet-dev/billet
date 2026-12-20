@@ -139,7 +139,15 @@ resource "aws_s3_bucket_policy" "transfer" {
 # assumes it is; a bare-metal machine in an office or a rack registers through an
 # activation instead, which is why this module exists rather than a note saying
 # "turn on SSM".
+#
+# NONE WHERE EVERY HOST IS AN EC2 INSTANCE (#2360): an activation no host uses is
+# still a live enrolment credential, in the state and in its outputs, which lets a
+# machine join the account as a managed instance under this role and, since its tag
+# propagates, inside the CI role's session policy. hybrid_activation false makes
+# neither, and an EC2 host is reached by the tag it carries itself.
 resource "aws_iam_role" "managed_instance" {
+  count = var.hybrid_activation ? 1 : 0
+
   name = "${var.name}-managed-instance"
 
   assume_role_policy = jsonencode({
@@ -155,7 +163,9 @@ resource "aws_iam_role" "managed_instance" {
 }
 
 resource "aws_iam_role_policy_attachment" "managed_instance" {
-  role       = aws_iam_role.managed_instance.name
+  count = var.hybrid_activation ? 1 : 0
+
+  role       = aws_iam_role.managed_instance[0].name
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
@@ -163,8 +173,10 @@ resource "aws_iam_role_policy_attachment" "managed_instance" {
 # single-purpose and expiring -- it enrolls a machine as a managed instance and
 # grants nothing else -- but treat the state file accordingly.
 resource "aws_ssm_activation" "hosts" {
+  count = var.hybrid_activation ? 1 : 0
+
   name               = var.name
-  iam_role           = aws_iam_role.managed_instance.name
+  iam_role           = aws_iam_role.managed_instance[0].name
   registration_limit = 20
 
   # PROPAGATED TO EVERY NODE REGISTERED THROUGH THIS ACTIVATION, which is what
@@ -173,6 +185,22 @@ resource "aws_ssm_activation" "hosts" {
   tags = merge(local.tags, { (local.node_tag) = var.name })
 
   depends_on = [aws_iam_role_policy_attachment.managed_instance]
+}
+
+# THE ADDRESSES BEFORE hybrid_activation, kept by a deployment that leaves it on.
+moved {
+  from = aws_iam_role.managed_instance
+  to   = aws_iam_role.managed_instance[0]
+}
+
+moved {
+  from = aws_iam_role_policy_attachment.managed_instance
+  to   = aws_iam_role_policy_attachment.managed_instance[0]
+}
+
+moved {
+  from = aws_ssm_activation.hosts
+  to   = aws_ssm_activation.hosts[0]
 }
 
 # --- the CI role -------------------------------------------------------------
@@ -240,7 +268,7 @@ resource "aws_iam_role_policy" "ci" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Effect   = "Allow"
         Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
@@ -327,6 +355,18 @@ resource "aws_iam_role_policy" "ci" {
         Action   = ["ssm:DescribeInstanceInformation", "ssm:DescribeSessions"]
         Resource = "*"
       },
-    ]
+      ], [
+      # THE PARAMETERS A CONVERGE RESOLVES ON ITS RUNNER (#2359), such as a
+      # PostgreSQL ledger's DSN a browser deployment's inventory names in a lookup:
+      # these and nothing else, read one at a time. A SecureString under the
+      # account's aws/ssm key is decrypted through SSM on the caller's behalf, which
+      # that key's own policy admits; one under a key of yours needs kms:Decrypt
+      # granted beside this.
+      for _ in range(length(var.readable_parameters) > 0 ? 1 : 0) : {
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = var.readable_parameters
+      }
+    ])
   })
 }

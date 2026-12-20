@@ -2221,7 +2221,24 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 		// while it is answered is never one it is held to have missed.
 		measures := canMeasure && !measured[n.Store]
 
-		var unread []string
+		var (
+			unread []string
+			owed   []alloc.FailedFamily
+		)
+
+		// A LISTING SETTLES ONLY AT THE WIRE THAT HOLDS IT TO ITS STORE AND SAYS IT WAS WHOLE (#516 stage 4b).
+		settles := measures && min(n.Wire, target.Wire) >= nodeapi.VersionGoldenListingProof
+
+		if settles {
+			// AND THE FAILED GOLDENS WHOSE BUILDER IS PROVED GONE NOW (#516 stage 4b): nothing can make their family
+			// once this is read, so the listing's not holding it proves it gone.
+			if owed, err = c.alloc.FailedFamiliesOwingProof(ctx, n.Store); err != nil {
+				c.log.Warn("could not read a store's failed goldens; its listing records nothing this pass",
+					"store", n.Store, "error", err)
+
+				measures = false
+			}
+		}
 
 		if measures {
 			if unread, err = c.alloc.UnreadGoldensOf(ctx, n.Store); err != nil {
@@ -2234,14 +2251,20 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 
 		listedAt := c.now()
 
-		// A MEASURING LISTING IS THE WORD OF THE PROCESS ITS REGISTRATION NAMES, at the wire (#516 stage 4).
+		// A MEASURING LISTING IS THE WORD OF THE PROCESS ITS REGISTRATION NAMES, at the wire (#516 stage 4), and a
+		// settling one is held to the store it names (#516 stage 4b).
 		fence := nodeplane.WorkspaceDispatch{}
-		if measures {
+		ask := nodeapi.WorkspaceCommand{}
+
+		switch {
+		case settles:
+			fence = nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation, MinWire: nodeapi.VersionGoldenListingProof}
+			ask.Store = n.Store
+		case measures:
 			fence = nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation, MinWire: nodeapi.VersionGoldenStorage}
 		}
 
-		res, _, err := c.wire.WorkspaceCommand(ctx, n.Name, nodeapi.CommandGoldenDisks, nodeapi.WorkspaceCommand{},
-			fence)
+		res, _, err := c.wire.WorkspaceCommand(ctx, n.Name, nodeapi.CommandGoldenDisks, ask, fence)
 		if err != nil || !res.OK {
 			errs = append(errs, fmt.Errorf("list golden families on %s: %w", n.Name, resultErr(res, err)))
 
@@ -2249,9 +2272,24 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 		}
 
 		// AN ANSWER WITH NO LISTING IS NONE, never an empty store (#516 stage 4): another host of it is asked,
-		// as after one that failed.
+		// as after one that failed; and one naming a family that is no builder's is no listing at all.
 		if res.Workspace == nil {
 			errs = append(errs, fmt.Errorf("list golden families on %s: its answer carried no listing", n.Name))
+
+			continue
+		}
+
+		if err := wholeListing(res.Workspace.Disks); err != nil {
+			errs = append(errs, fmt.Errorf("list golden families on %s: %w", n.Name, err))
+
+			continue
+		}
+
+		// A SETTLING LISTING THAT DID NOT SAY IT WAS WHOLE IS NO ANSWER (#516 stage 4b): it records nothing, and
+		// another host of the store is asked.
+		if settles && !res.Workspace.Listed {
+			errs = append(errs, fmt.Errorf("list golden families on %s: it did not say its listing of %s was whole",
+				n.Name, n.Store))
 
 			continue
 		}
@@ -2265,8 +2303,8 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 		// a golden from before its disk was read, a retired one and a runner's are measured too. A listing
 		// that measured nothing it could record leaves the store to another host at the wire.
 		recorded := measures &&
-			c.recordListing(ctx, n.Name, target.Incarnation, target.LedgerEpoch, n.Store, listedAt, unread,
-				res.Workspace.Disks, named)
+			c.recordListing(ctx, n.Name, target.Incarnation, target.LedgerEpoch, n.Store, listedAt, unread, owed,
+				res.Workspace.Disks)
 
 		if recorded {
 			measured[n.Store] = true
@@ -2777,23 +2815,31 @@ func (c *Controller) pruneSuspendPaces(open []workspace.Workspace) {
 
 // recordListing records what node's process incarnation of registration epoch said listing store at a wire
 // that says each golden family's size, at listedAt (#516 stage 4): the size of each family of this
-// deployment's that a golden names, that each of unread, read before it was asked, is still unread, and
+// deployment's it found, that each of unread, read before it was asked, is still unread, that each of owed,
+// read before it was asked, whose family it does not hold is gone (#516 stage 4b), and
 // that the store was listed, which holds its goldens to the limit from then on. A size past what a disk can
 // be is left out, as one not read. It says whether it recorded it; nothing it could not write decides
 // anything: it is said, and asked again.
 func (c *Controller) recordListing(ctx context.Context, node, incarnation string, epoch int64, store string,
-	listedAt time.Time, unread []string, disks []nodeapi.GoldenDisk, named map[string]bool,
+	listedAt time.Time, unread []string, owed []alloc.FailedFamily, disks []nodeapi.GoldenDisk,
 ) bool {
 	sizes := map[string]int64{}
 
+	// EVERY FAMILY THE LISTING NAMED, WHATEVER DEPLOYMENT IT SAID (#516 stage 4b): one the store could not open says
+	// none, and is still there; a failed build's still there owes its proof, even one whose builder runs.
+	listed := make([]string, 0, len(disks))
+
 	for i := range disks {
 		d := &disks[i]
-		if d.Deployment == c.deployment && named[d.Builder] && alloc.BelievableRootBytes(d.Bytes) {
+		listed = append(listed, d.Builder)
+
+		if d.Deployment == c.deployment && alloc.BelievableRootBytes(d.Bytes) {
 			sizes[d.Builder] = max(sizes[d.Builder], d.Bytes)
 		}
 	}
 
-	recorded, err := c.alloc.RecordStoreListing(ctx, node, incarnation, epoch, store, listedAt, unread, sizes)
+	recorded, err := c.alloc.RecordStoreListing(ctx, node, incarnation, epoch, store, listedAt, unread, owed, listed,
+		sizes)
 	if err != nil {
 		c.log.Warn("could not record what a store's listing said its goldens hold", "store", store, "node", node,
 			"error", err)
@@ -2807,4 +2853,32 @@ func (c *Controller) recordListing(ctx context.Context, node, incarnation string
 	}
 
 	return recorded
+}
+
+// wholeListing refuses a listing of golden families any of which names no builder's family (#516 stage 4b): a
+// builder is a compute's id, 32 lower-case hex digits, and an answer naming anything else is not one whose
+// absences prove anything.
+func wholeListing(disks []nodeapi.GoldenDisk) error {
+	for i := range disks {
+		if !isComputeID(disks[i].Builder) {
+			return fmt.Errorf("it named a golden family %q that is no builder's", disks[i].Builder)
+		}
+	}
+
+	return nil
+}
+
+// isComputeID says whether s has the shape a compute's id has: 32 lower-case hex digits.
+func isComputeID(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+
+	return true
 }

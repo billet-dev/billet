@@ -11,9 +11,9 @@ case "${BILLET_MODE:-}" in
 esac
 
 case "${BILLET_REACH:-none}" in
-  none|cloudflare-warp) ;;
+  none|cloudflare-warp|aws-ssm) ;;
   *)
-    echo "::error::reach must be none or cloudflare-warp, got '${BILLET_REACH}'"
+    echo "::error::reach must be none, cloudflare-warp or aws-ssm, got '${BILLET_REACH}'"
     exit 1
     ;;
 esac

@@ -190,6 +190,24 @@ UPDATE leases SET github_target = @github_target
 -- recorded (migration 64).
 SELECT github_target FROM leases WHERE id = @id;
 
+-- name: RecordLeaseScaleSet :exec
+-- Record the scale set a lease's runner is about to be registered to (#1198).
+--
+-- WRITE-ONCE AND FENCED, as the owner is: the caller reads the column inside the same
+-- transaction and refuses a different set, so the filter only keeps a written value from
+-- ever being replaced, and a reclaimed lease's holder matches no row.
+UPDATE leases SET scale_set_id = @scale_set_id
+ WHERE id = @id AND epoch = @epoch AND scale_set_id = 0;
+
+-- name: ReadLeaseScaleSet :one
+-- The scale set a lease's runner was registered to, 0 when none was recorded (migration 179).
+SELECT scale_set_id FROM leases WHERE id = @id;
+
+-- name: ReadLeaseRegistration :one
+-- Where a lease's runner was registered, as the node plane recorded it before the mint: its scale
+-- set (0 not recorded, migration 179) and its owner's path (empty not recorded, migration 64).
+SELECT scale_set_id, github_target FROM leases WHERE id = @id;
+
 -- name: SetLeasePhase :exec
 -- Move a lease to a phase the caller has already validated.
 UPDATE leases SET phase = @phase WHERE id = @id AND epoch = @epoch;
@@ -361,9 +379,49 @@ ON CONFLICT (tier) DO UPDATE SET generation = tier_releases.generation + 1;
 -- generation after it, and a drain would trust a count the close made wrong. A View
 -- is one snapshot on either engine (#1098); the statement is one wherever it is read.
 -- The predicate is CountActiveRunnerLeases's, and a test holds them equal.
+--
+-- AND HOW MANY OF THOSE ARE BEING RETIRED WITH NO JOB OF GITHUB'S ON THEM (#1199), in the same
+-- snapshot: a member whose job finished, or that never took one, and whose deregistration is still
+-- being tried serves nothing, though its lease stays charged until its release is proved, and
+-- counted beside the runners that can take a job it suppressed a purchase while GitHub still counted
+-- work waiting. A member retired while its job may still run (a contradictory start quarantined, a
+-- node's removal) is bound to a job whose result is not recorded, and GitHub's count includes that
+-- job, so it is not subtracted.
+--
+-- AND, AFTER A RUNS_ON SWAP (#2376), BY THE LISTENER'S SCALE SET: elsewhere, how many of the tier's
+-- leases the node plane recorded to a set other than the one the listener serves now, which take
+-- none of its set's work (never one being retired as above, so none is counted twice); borrowed,
+-- how many other tiers' leases it recorded to this set, which GitHub routes this set's work to and
+-- whose running jobs its count of this set holds, the owner compared as the cover compares it. A
+-- lease whose set is not recorded is its own tier's, as before, and a listener naming no set
+-- (0) counts neither. Borrowed is another tier's, whose closes move that tier's release generation
+-- and not this one's, so only a purchase may read it, never the count a drain trusts.
 SELECT CAST((SELECT COUNT(*) FROM leases l
               WHERE l.tier = @tier AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
                 AND l.deregistered = 0) AS BIGINT) AS active,
+       CAST((SELECT COUNT(*) FROM leases l JOIN pool_runners p ON p.lease_id = l.id
+              WHERE l.tier = @tier AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
+                AND l.deregistered = 0 AND p.tier = @tier AND p.status = 'retiring'
+                AND (p.actual_request_id = 0
+                     OR EXISTS (SELECT 1 FROM job_history h WHERE h.lease_id = l.id AND h.result <> '')))
+            AS BIGINT) AS retiring,
+       CAST((SELECT COUNT(*) FROM leases l LEFT JOIN pool_runners p ON p.lease_id = l.id
+              WHERE l.tier = @tier AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
+                AND l.deregistered = 0 AND CAST(@scale_set_id AS BIGINT) <> 0
+                AND l.scale_set_id <> 0 AND l.scale_set_id <> @scale_set_id
+                AND NOT (COALESCE(p.status, '') = 'retiring'
+                         AND (p.actual_request_id = 0
+                              OR EXISTS (SELECT 1 FROM job_history h WHERE h.lease_id = l.id AND h.result <> ''))))
+            AS BIGINT) AS elsewhere,
+       CAST((SELECT COUNT(*) FROM leases l LEFT JOIN pool_runners p ON p.lease_id = l.id
+              WHERE l.tier <> @tier AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
+                AND l.deregistered = 0 AND CAST(@scale_set_id AS BIGINT) <> 0
+                AND l.scale_set_id = @scale_set_id
+                AND (CAST(@target AS TEXT) = '' OR l.github_target = '' OR LOWER(l.github_target) = @target)
+                AND NOT (COALESCE(p.status, '') = 'retiring'
+                         AND (p.actual_request_id = 0
+                              OR EXISTS (SELECT 1 FROM job_history h WHERE h.lease_id = l.id AND h.result <> ''))))
+            AS BIGINT) AS borrowed,
        CAST(COALESCE((SELECT r.generation FROM tier_releases r WHERE r.tier = @tier), 0) AS BIGINT) AS releases;
 
 -- name: ListTierReleases :many

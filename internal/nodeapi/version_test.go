@@ -263,6 +263,12 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			alloc.DiskGoldenWireVersion)
 	}
 
+	if VersionGoldenListingProof != alloc.GoldenListingProofWireVersion {
+		t.Errorf("nodeapi.VersionGoldenListingProof = %d, alloc.GoldenListingProofWireVersion = %d: a failed "+
+			"golden would be settled by a listing no store was held to", VersionGoldenListingProof,
+			alloc.GoldenListingProofWireVersion)
+	}
+
 	if VersionGoldenStorage != alloc.GoldenDisksWireVersion {
 		t.Errorf("nodeapi.VersionGoldenStorage = %d, alloc.GoldenDisksWireVersion = %d: a refusal would name a "+
 			"wire whose host of a store says no golden's size", VersionGoldenStorage, alloc.GoldenDisksWireVersion)
