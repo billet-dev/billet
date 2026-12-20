@@ -10,10 +10,10 @@
 -- conflict (target, scale_set_id, job_id) then refuses a redelivered assignment of an ended job, with
 -- no lookup of runners or history. Every reader of a live row reads `ended_at = ''`.
 --
--- An ended row is pruned once it has outlived every window in which GitHub could still deliver its
--- job's assignment: a self-hosted job waits in the queue at most 24 hours before it is cancelled, and
--- runs at most 5 days (docs.github.com/en/actions/reference/limits, read 2026-12-20), so 6 days after
--- its end. The partial index serves that prune.
+-- An ended row is pruned 6 days after its end, on the assumption (unmeasured: how long GitHub
+-- redelivers an unacknowledged message is not known) that no redelivery comes later than its job could
+-- still be live, 24 hours queued and 5 days running for a self-hosted job
+-- (docs.github.com/en/actions/reference/limits, read 2026-12-20). The partial index serves that prune.
 --
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
 -- Reformat one tab and every ledger that applied this migration refuses to open.

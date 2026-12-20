@@ -48,10 +48,12 @@ const (
 )
 
 // KeptTombstoneLife is how long a kept assignment GitHub ended stays as a tombstone, refusing a
-// redelivery of its job's assignment (#1201): every window in which GitHub could still deliver it.
-// A self-hosted job waits in the queue at most 24 hours before it is cancelled, and runs at most
-// 5 days (docs.github.com/en/actions/reference/limits, read 2026-12-20). Pruned earlier, a tombstone
-// only reopens the bug it closes: a redelivery kept again, never a row lost.
+// redelivery of its job's assignment (#1201). AN ASSUMPTION, NOT A MEASUREMENT: how long GitHub
+// redelivers an unacknowledged message is unmeasured, and this holds that none comes later than its
+// job could still be live, 24 hours queued and 5 days running for a self-hosted job
+// (docs.github.com/en/actions/reference/limits, read 2026-12-20). Pruned earlier, a tombstone only
+// reopens the bug it closes: a redelivery kept again, never a row lost. Pruned only by an end, the
+// tombstones are at most those of the last ends, since only an end makes one.
 const KeptTombstoneLife = 24*time.Hour + 5*24*time.Hour
 
 // key is the target as the ledger keys it: in lower case, as GitHub reads a path, so
