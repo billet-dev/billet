@@ -1,0 +1,27 @@
+-- migration 177: kept_assignment_ends
+--
+-- A KEPT ASSIGNMENT GITHUB ENDED STAYS AS A TOMBSTONE, so a redelivery of its assignment cannot keep
+-- it again (#1201). A message whose acknowledgement failed is redelivered, and a redelivered
+-- assignment of a job a start or a runnerless cancellation had already ended was kept again with a
+-- fresh receipt. No message named that job again, so the row never ended, and being fresh it could
+-- buy out of turn each pass or push the oldest real row out of the window.
+--
+-- `ended_at` is when GitHub's word ended the row, '' while it is live. KeepAssignments' primary key
+-- conflict (target, scale_set_id, job_id) then refuses a redelivered assignment of an ended job, with
+-- no lookup of runners or history. Every reader of a live row reads `ended_at = ''`.
+--
+-- An ended row is pruned once it has outlived every window in which GitHub could still deliver its
+-- job's assignment: a self-hosted job waits in the queue at most 24 hours before it is cancelled, and
+-- runs at most 5 days (docs.github.com/en/actions/reference/limits, read 2026-12-20), so 6 days after
+-- its end. The partial index serves that prune.
+--
+-- Everything between the markers below is PUBLISHED BYTES; the prose is not.
+-- Reformat one tab and every ledger that applied this migration refuses to open.
+
+-- +billet:statement
+ALTER TABLE kept_assignments ADD COLUMN ended_at TEXT NOT NULL DEFAULT ''
+-- +billet:end
+
+-- +billet:statement
+CREATE INDEX kept_assignments_ended_idx ON kept_assignments(ended_at) WHERE ended_at <> ''
+-- +billet:end

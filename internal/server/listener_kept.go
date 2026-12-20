@@ -153,7 +153,9 @@ func (l *Listener) loadKept(ctx context.Context) {
 
 // keepAssignments records the direct assignments of a message before it is
 // acknowledged: billet owes each a runner from then, and GitHub takes none back.
-// An assignment already kept keeps its first receipt.
+// An assignment already kept keeps its first receipt, and one GitHub already ended (a
+// redelivery of a message whose acknowledgement failed) is refused by its tombstone and
+// not held (#1201).
 //
 // ONLY A DIRECT ASSIGNMENT, which arrives with runner request id 0: an offer's
 // assignment is one billet acquired against escrow it already holds. A job id a
@@ -196,7 +198,8 @@ func (l *Listener) keepAssignments(ctx context.Context, assigned []resolvedJob) 
 		return nil
 	}
 
-	if err := l.alloc.KeepAssignments(ctx, l.keptSet(), kept); err != nil {
+	recorded, err := l.alloc.KeepAssignments(ctx, l.keptSet(), kept)
+	if err != nil {
 		return err
 	}
 
@@ -206,8 +209,11 @@ func (l *Listener) keepAssignments(ctx context.Context, assigned []resolvedJob) 
 
 	added := 0
 
+	// ONLY WHAT THE LEDGER RECORDED: a row it refused is one GitHub already ended, and held here
+	// it would buy for a job no runner will take.
 	for _, k := range kept {
-		if slices.ContainsFunc(l.kept.rows, func(r alloc.KeptAssignment) bool { return r.JobID == k.JobID }) {
+		if !slices.Contains(recorded, k.JobID) ||
+			slices.ContainsFunc(l.kept.rows, func(r alloc.KeptAssignment) bool { return r.JobID == k.JobID }) {
 			continue
 		}
 
