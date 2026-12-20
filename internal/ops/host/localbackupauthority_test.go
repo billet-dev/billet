@@ -2,6 +2,8 @@ package host
 
 import (
 	"errors"
+	"go/ast"
+	"go/token"
 	"os"
 	"path/filepath"
 	"slices"
@@ -183,5 +185,50 @@ func TestABackupOfATLSWireDoesNotMakeAnAuthority(t *testing.T) {
 
 	if names := caFiles(t, f.stateDir); len(names) != 0 {
 		t.Errorf("the backup of a TLS wire made %v", names)
+	}
+}
+
+// firstCalls is the position of the first call to each name in fn's body.
+func firstCalls(fn *ast.FuncDecl) map[string]token.Pos {
+	first := map[string]token.Pos{}
+
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if name := calleeName(call); name != "" {
+				if _, seen := first[name]; !seen {
+					first[name] = call.Pos()
+				}
+			}
+		}
+
+		return true
+	})
+
+	return first
+}
+
+// TestTheBackupMintsAfterItsLedgerAndHandsTheAuthorityBack holds the order the tests
+// above cannot reach without root or a ledger that refuses (#2379): the backup makes the
+// authority only once its ledger's source is resolved and before its archive is written,
+// and the mint reads the identity again, makes the authority, then hands it back.
+func TestTheBackupMintsAfterItsLedgerAndHandsTheAuthorityBack(t *testing.T) {
+	for _, tc := range []struct {
+		fn    string
+		order []string
+	}{
+		{"runLocalBackup", []string{"ledgerSource", "mintLoopbackAuthority", "Write"}},
+		{"mintLoopbackAuthority", []string{"PeekDeploymentID", "LoadOrCreateCA", "HandBack"}},
+	} {
+		first := firstCalls(findFunc(t, tc.fn))
+
+		for i, name := range tc.order {
+			if _, ok := first[name]; !ok {
+				t.Fatalf("%s calls no %s", tc.fn, name)
+			}
+
+			if i > 0 && first[tc.order[i-1]] >= first[name] {
+				t.Errorf("%s calls %s before %s; want %v in that order", tc.fn, name, tc.order[i-1], tc.order)
+			}
+		}
 	}
 }
