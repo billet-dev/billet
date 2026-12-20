@@ -92,8 +92,16 @@ func TestAHeldBuildsLaunchIsRefusedBeforeItsClone(t *testing.T) {
 	afterClone.Image = "ubuntu-2404-x64@verified"
 	afterClone.RootHeld, afterClone.RootReserved, afterClone.ExpectedStore = true, 20<<30, store
 
-	if _, err := asked.p.Launch(t.Context(), afterClone); err == nil {
-		t.Fatal("a build refused after a clone was asked launched")
+	_, err = asked.p.Launch(t.Context(), afterClone)
+	if refused, ok := errors.AsType[*provider.RootRefused](err); !ok || refused.Reason != provider.RootOverReservation ||
+		refused.Generation != "ubuntu-2404-x64@g2" || refused.Bytes != 30<<30 {
+		t.Fatalf("a build refused after a clone was asked answered %v, want its next generation refused needing "+
+			"30 GiB", err)
+	}
+
+	if asked.disk.cloneGone != 0 || len(asked.disk.cloned) != 0 {
+		t.Fatalf("its first generation's clone was asked %d more times and %v cloned, want it asked once and "+
+			"nothing cloned", -asked.disk.cloneGone, asked.disk.cloned)
 	}
 
 	if _, found, err := asked.p.Find(t.Context(), afterClone.Name); err != nil || !found {

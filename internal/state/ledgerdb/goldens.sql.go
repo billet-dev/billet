@@ -69,8 +69,11 @@ func (q *Queries) FailGoldenForRoot(ctx context.Context, arg FailGoldenForRootPa
 }
 
 const failPlacedGoldenBuild = `-- name: FailPlacedGoldenBuild :execrows
-UPDATE goldens SET state = 'failed', detail = $1, family_owed = 0
- WHERE id = $2 AND state = 'building'
+UPDATE goldens
+   SET state = 'failed',
+       detail = CASE WHEN state = 'building' THEN $1 ELSE detail END,
+       family_owed = 0
+ WHERE id = $2 AND state IN ('building', 'failed')
 `
 
 type FailPlacedGoldenBuildParams struct {
@@ -79,7 +82,8 @@ type FailPlacedGoldenBuildParams struct {
 }
 
 // That golden id's build failed while its builder was still placed, never handed to a node (#516 stage 4c):
-// failed, owing no proof its family is gone, since nothing of it was started.
+// failed with detail, owing no proof its family is gone, since nothing of it was started; one already failed
+// meanwhile (cancelled) keeps its own detail and owes nothing either.
 func (q *Queries) FailPlacedGoldenBuild(ctx context.Context, arg FailPlacedGoldenBuildParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, failPlacedGoldenBuild, arg.Detail, arg.ID)
 	if err != nil {
@@ -462,8 +466,10 @@ SELECT g.id, g.kind, g.scope, g.image, g.store_id, g.vcpu, g.memory, g.applicati
        g.refused_root_bytes, g.reserved_bytes, g.detail
   FROM goldens g
  WHERE g.state = 'failed' AND g.refused_reason <> ''
-   AND NOT EXISTS (SELECT 1 FROM goldens n WHERE n.scope = g.scope AND n.kind = g.kind AND n.vcpu = g.vcpu
-                      AND n.memory = g.memory AND n.created_at > g.created_at)
+   AND NOT EXISTS (SELECT 1 FROM goldens n WHERE n.kind = g.kind AND n.vcpu = g.vcpu
+                      AND n.memory = g.memory AND n.created_at > g.created_at
+                      AND (CASE WHEN g.repository_id > 0 THEN n.repository_id = g.repository_id
+                                ELSE n.scope = g.scope END))
  ORDER BY g.created_at, g.id
  LIMIT CAST($1 AS BIGINT)
 `
@@ -484,7 +490,8 @@ type ListGoldensRefusedForRootRow struct {
 }
 
 // The goldens failed because their node refused their build's root (#516 stage 4c) that no later build of the
-// same scope, kind and shape has followed, oldest first, at most max_rows: what billet check names, with the command
+// same kind and shape, and the same repository by GitHub's id where it is one's, else the same scope, has
+// followed, oldest first, at most max_rows: what billet check names, with the command
 // that asks for each again.
 func (q *Queries) ListGoldensRefusedForRoot(ctx context.Context, maxRows int64) ([]ListGoldensRefusedForRootRow, error) {
 	rows, err := q.db.QueryContext(ctx, listGoldensRefusedForRoot, maxRows)

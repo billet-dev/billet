@@ -277,7 +277,7 @@ func (c *Controller) launchBuild(ctx context.Context, g workspace.Golden, b work
 		minWire = nodeapi.VersionGoldenDisk
 
 		if target, ok := c.wire.WorkspaceTargetOf(b.Node); ok && target.Wire < nodeapi.VersionGoldenDisk {
-			return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("it is built at a root of "+
+			return c.failUnlaunched(ctx, g, b, fmt.Sprintf("it is built at a root of "+
 				"%s, and its host's node process speaks wire %d, below the %d that builds at one", g.RootDisk,
 				target.Wire, nodeapi.VersionGoldenDisk))
 		}
@@ -346,16 +346,7 @@ func (c *Controller) buildBelowItsDiskWire(ctx context.Context, g workspace.Gold
 			"wire %d, below the %d that holds it to that", target.Wire, want)
 	}
 
-	// A BUILDER NEVER HANDED TO A NODE STARTED NOTHING (#516 stage 4c): failed owing nothing, so a reservation it
-	// took ends with it rather than wait on a listing a host below the wire may never make.
-	if b.Phase == workspace.PhasePlaced {
-		err := c.alloc.FailPlacedGoldenBuild(ctx, b.ID, b.Epoch, detail)
-		if !errors.Is(err, alloc.ErrBadTransition) {
-			return true, err
-		}
-	}
-
-	return true, c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, detail)
+	return true, c.failUnlaunched(ctx, g, b, detail)
 }
 
 // publish shares a golden through its store, stops its builder, and publishes it
@@ -2911,4 +2902,19 @@ func isComputeID(s string) bool {
 	}
 
 	return true
+}
+
+// failUnlaunched fails g's build, refused before its launch was sent to b's node, with detail. A builder never
+// handed to a node started nothing (#516 stage 4c): it is refused and its golden failed owing nothing, so a
+// reservation it took ends with it rather than wait on a listing a host below the wire may never make. One
+// already launching may have started, and is failed the conservative way.
+func (c *Controller) failUnlaunched(ctx context.Context, g workspace.Golden, b workspace.Compute, detail string) error {
+	if b.Phase == workspace.PhasePlaced {
+		err := c.alloc.FailPlacedGoldenBuild(ctx, b.ID, b.Epoch, detail)
+		if !errors.Is(err, alloc.ErrBadTransition) {
+			return err
+		}
+	}
+
+	return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, detail)
 }

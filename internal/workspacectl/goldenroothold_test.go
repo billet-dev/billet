@@ -200,3 +200,33 @@ func TestARefusedRootFailsItsGoldenNamingWhatAsksForItAgain(t *testing.T) {
 		t.Errorf("the next build was sent %+v, want it held to 12 GiB", sent.asked)
 	}
 }
+
+// EVERY CHECK BEFORE A BUILD'S LAUNCH FAILS A BUILDER STILL PLACED OWING NOTHING (#516 stage 4c): a runner golden
+// built at its tier's disk on a process now below the wire that builds at one ends its reservation at once,
+// with no listing.
+func TestAPlacedBuildRefusedBeforeItsLaunchOwesNothing(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, g, b, epoch := limitedBuildAt(t, alloc.StorageLimits{Deployment: int64(config.TiB)}, nodeapi.VersionGoldenRootHold)
+
+	// A ROOT SIZE, as a runner golden's tier gives one.
+	g.RootDisk = 8 * config.GiB
+
+	w := &fingerprintWire{}
+	if err := holdController(t, a, epoch, nodeapi.VersionGoldenDisk-1, w).launchBuild(ctx, g, b); err != nil {
+		t.Fatalf("launchBuild: %v", err)
+	}
+
+	if got, err := a.Golden(ctx, g.ID); err != nil || got.State != workspace.GoldenFailed {
+		t.Fatalf("the golden is %s (%v), want failed", got.State, err)
+	}
+
+	if builder, err := a.WorkspaceCompute(ctx, b.ID); err != nil || builder.Phase != workspace.PhaseRefused {
+		t.Fatalf("its builder is %s (%v), want refused, owing nothing", builder.Phase, err)
+	}
+
+	if len(w.asked) != 0 {
+		t.Errorf("its host was sent %+v, want nothing", w.asked)
+	}
+}

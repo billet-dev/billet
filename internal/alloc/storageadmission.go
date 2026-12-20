@@ -868,8 +868,8 @@ func (a *Allocator) GoldensRefusedForRoot(ctx context.Context) ([]RefusedGolden,
 // FailPlacedGoldenBuild fails golden id's build, whose builder compute is still placed at epoch, never handed to
 // any node, with detail, in one transaction (#516 stage 4c): the builder refused, ending its charge, and the
 // golden failed owing no proof its family is gone, since nothing of it was started; a reservation it took ends
-// with it. A builder no longer placed is refused (ErrBadTransition), for its caller to fail the golden the
-// conservative way.
+// with it. A golden failed meanwhile (cancelled) keeps its detail and owes nothing either. A builder no longer
+// placed is refused (ErrBadTransition), for its caller to fail the golden the conservative way.
 func (a *Allocator) FailPlacedGoldenBuild(ctx context.Context, id string, epoch int64, detail string) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)

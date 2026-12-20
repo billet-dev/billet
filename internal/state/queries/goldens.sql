@@ -319,14 +319,17 @@ UPDATE goldens SET state = 'failed', detail = @detail, refused_reason = @reason,
 
 -- name: ListGoldensRefusedForRoot :many
 -- The goldens failed because their node refused their build's root (#516 stage 4c) that no later build of the
--- same scope, kind and shape has followed, oldest first, at most max_rows: what billet check names, with the command
+-- same kind and shape, and the same repository by GitHub's id where it is one's, else the same scope, has
+-- followed, oldest first, at most max_rows: what billet check names, with the command
 -- that asks for each again.
 SELECT g.id, g.kind, g.scope, g.image, g.store_id, g.vcpu, g.memory, g.application, g.refused_reason,
        g.refused_root_bytes, g.reserved_bytes, g.detail
   FROM goldens g
  WHERE g.state = 'failed' AND g.refused_reason <> ''
-   AND NOT EXISTS (SELECT 1 FROM goldens n WHERE n.scope = g.scope AND n.kind = g.kind AND n.vcpu = g.vcpu
-                      AND n.memory = g.memory AND n.created_at > g.created_at)
+   AND NOT EXISTS (SELECT 1 FROM goldens n WHERE n.kind = g.kind AND n.vcpu = g.vcpu
+                      AND n.memory = g.memory AND n.created_at > g.created_at
+                      AND (CASE WHEN g.repository_id > 0 THEN n.repository_id = g.repository_id
+                                ELSE n.scope = g.scope END))
  ORDER BY g.created_at, g.id
  LIMIT CAST(@max_rows AS BIGINT);
 
@@ -340,6 +343,10 @@ SELECT name, wire_version FROM nodes
 
 -- name: FailPlacedGoldenBuild :execrows
 -- That golden id's build failed while its builder was still placed, never handed to a node (#516 stage 4c):
--- failed, owing no proof its family is gone, since nothing of it was started.
-UPDATE goldens SET state = 'failed', detail = @detail, family_owed = 0
- WHERE id = @id AND state = 'building';
+-- failed with detail, owing no proof its family is gone, since nothing of it was started; one already failed
+-- meanwhile (cancelled) keeps its own detail and owes nothing either.
+UPDATE goldens
+   SET state = 'failed',
+       detail = CASE WHEN state = 'building' THEN @detail ELSE detail END,
+       family_owed = 0
+ WHERE id = @id AND state IN ('building', 'failed');

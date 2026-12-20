@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/workspace"
@@ -190,6 +191,33 @@ func TestAPlacedBuildFailedOwesNothing(t *testing.T) {
 
 	if charged, _ := goldenCharges(t, a); charged != 8<<30 {
 		t.Errorf("the goldens are charged %d, want the earlier golden's 8 GiB alone", charged)
+	}
+
+	// CANCELLED MEANWHILE, its builder still placed: it keeps its own detail, and owes nothing either.
+	cancelled, cancelledBuilder, err := a.RequestGoldenBuild(ctx, reserveRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.FailGolden(ctx, cancelled.ID, workspace.GoldenBuilding, "cancelled"); err != nil {
+		t.Fatal(err)
+	}
+
+	if charged, _ := goldenCharges(t, a); charged != 2*8<<30 {
+		t.Fatalf("a cancelled build owing its family's proof is charged %d all told, want its reservation too", charged)
+	}
+
+	if err := a.FailPlacedGoldenBuild(ctx, cancelledBuilder.ID, cancelledBuilder.Epoch, "below its wire"); err != nil {
+		t.Fatalf("FailPlacedGoldenBuild of a cancelled build: %v", err)
+	}
+
+	if got, err := a.Golden(ctx, cancelled.ID); err != nil || got.State != workspace.GoldenFailed ||
+		got.Detail != "cancelled" {
+		t.Fatalf("the cancelled golden is %s with %q (%v), want failed, its detail kept", got.State, got.Detail, err)
+	}
+
+	if charged, _ := goldenCharges(t, a); charged != 8<<30 {
+		t.Errorf("a cancelled build never handed to a node is still charged %d all told, want nothing of it", charged)
 	}
 
 	// LAUNCHING, IT MAY HAVE STARTED: refused here.
@@ -487,5 +515,121 @@ func TestARootRefusalSayingNoSizeIsNone(t *testing.T) {
 
 	if got, err := a.Golden(ctx, g.ID); err != nil || got.State != workspace.GoldenBuilding {
 		t.Errorf("after refusals that said nothing the build is %s (%v), want still building", got.State, err)
+	}
+}
+
+// A REFUSED GOLDEN IS FOLLOWED BY A LATER BUILD OF ITS REPOSITORY, BY GITHUB'S ID, WHATEVER ITS NAME (#516 stage
+// 4c): a rename's build follows it, and another repository taking its old name does not.
+func TestARefusedGoldenIsFollowedByItsRepositorysNextBuild(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, _ := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(config.TiB)}))
+
+	listStore(t, a, listingHostAt(t, a, GoldenRootHoldWireVersion), nil, nil)
+
+	g, builder, epoch := launchedBuild(t, a, wsHolder)
+	if _, err := a.RefuseGoldenBuildForRoot(ctx, builder, epoch, "store_mismatch", RootRefusal{}, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	named := func() []string {
+		t.Helper()
+
+		refused, err := a.GoldensRefusedForRoot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var ids []string
+		for i := range refused {
+			ids = append(ids, refused[i].ID)
+		}
+
+		return ids
+	}
+
+	// ANOTHER REPOSITORY UNDER ITS OLD NAME follows nothing of it.
+	other := reserveRequest()
+	other.RepositoryID = 8888
+
+	if _, _, err := a.RequestGoldenBuild(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+
+	if ids := named(); len(ids) != 1 || ids[0] != g.ID {
+		t.Fatalf("after another repository's build under its name the refused goldens are %v, want %s", ids, g.ID)
+	}
+
+	// ITS OWN, RENAMED, follows it.
+	renamed := reserveRequest()
+	renamed.Scope = "acme/renamed"
+
+	if _, _, err := a.RequestGoldenBuild(ctx, renamed); err != nil {
+		t.Fatal(err)
+	}
+
+	if ids := named(); len(ids) != 0 {
+		t.Errorf("after its repository's build under a new name the refused goldens are %v, want none", ids)
+	}
+}
+
+// A SIZE SAID AGAIN SMALLER KEEPS THE LARGER, WITH THE NODE AND TIME THAT SAID IT (#516 stage 4c); a larger takes
+// all three.
+func TestARootSizeKeepsWhoSaidItsLargest(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, _ := newWorkspaceAllocator(t, WithStorageLimits(StorageLimits{Deployment: int64(config.TiB)}))
+
+	listStore(t, a, listingHostAt(t, a, GoldenRootHoldWireVersion), nil, nil)
+
+	const generation = wsImage + "-resolved"
+
+	at := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	say := func(when time.Time, bytes int64) {
+		t.Helper()
+
+		a.now = func() time.Time { return when }
+
+		_, builder, epoch := launchedBuild(t, a, wsHolder)
+		if _, err := a.RefuseGoldenBuildForRoot(ctx, builder, epoch, "root_over_reservation",
+			RootRefusal{Generation: generation, Bytes: bytes}, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	recorded := func() (int64, string) {
+		t.Helper()
+
+		var (
+			bytes int64
+			when  string
+		)
+
+		if err := a.db.Reader().QueryRowContext(ctx, `SELECT bytes, recorded_at FROM golden_root_sizes
+			 WHERE store_id = $1 AND generation = $2 AND image = $3`, wsStore, generation, wsImage).Scan(&bytes,
+			&when); err != nil {
+			t.Fatal(err)
+		}
+
+		return bytes, when
+	}
+
+	say(at, 12<<30)
+
+	_, first := recorded()
+
+	say(at.Add(time.Hour), 6<<30)
+
+	if bytes, when := recorded(); bytes != 12<<30 || when != first {
+		t.Errorf("after a smaller size the record is %d at %s, want 12 GiB at %s", bytes, when, first)
+	}
+
+	say(at.Add(2*time.Hour), 16<<30)
+
+	if bytes, when := recorded(); bytes != 16<<30 || when == first {
+		t.Errorf("after a larger size the record is %d at %s, want 16 GiB at its own time", bytes, when)
 	}
 }
