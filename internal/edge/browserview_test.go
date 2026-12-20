@@ -291,6 +291,21 @@ func newViewRig(t *testing.T, input bool) *viewRig {
 func newViewRigIn(t *testing.T, base context.Context, input bool) *viewRig {
 	t.Helper()
 
+	vr := newOfflineViewRig(t, base, input)
+
+	ts := httptest.NewServer(vr.h)
+	t.Cleanup(ts.Close)
+
+	vr.url = ts.URL
+
+	return vr
+}
+
+// newOfflineViewRig is newViewRigIn without its listener, so a test about time can run it in a
+// synctest bubble, where nothing may wait on a real socket; its pages are served by vr.h alone.
+func newOfflineViewRig(t *testing.T, base context.Context, input bool) *viewRig {
+	t.Helper()
+
 	r := &keyRig{rig: newRig(t, nil), keys: newMemKeys()}
 	views := newFakeViews(context.WithoutCancel(base), input)
 	t.Cleanup(views.stop)
@@ -317,10 +332,7 @@ func newViewRigIn(t *testing.T, base context.Context, input bool) *viewRig {
 
 	r.srv, r.h = srv, srv.Handler()
 
-	ts := httptest.NewServer(r.h)
-	t.Cleanup(ts.Close)
-
-	return &viewRig{keyRig: r, views: views, url: ts.URL}
+	return &viewRig{keyRig: r, views: views}
 }
 
 // open dials session s1's view offering token, as a viewer's browser does.
