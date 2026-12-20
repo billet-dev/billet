@@ -2872,7 +2872,10 @@ ns_case c3g-pg-single-bootstrap escalated
 expect_allowed c3g-pg-single-bootstrap
 expect_fact c3g-pg-single-bootstrap route candidate
 expect_fact c3g-pg-single-bootstrap acquired True
-expect_state c3g-pg-single-bootstrap record_release_executable "$(fact c3g-pg-single-bootstrap recovery)/billet.candidate"
+rec=$(fact c3g-pg-single-bootstrap recovery)
+expect_calls c3g-pg-single-bootstrap candidate "converge-guard settle --holder h1 --token" 1
+expect_state c3g-pg-single-bootstrap record_release_executable "$rec/billet.candidate"
+expect_state c3g-pg-single-bootstrap record_preparing False
 # C4. A fresh process over a preparing guard: validated; a refusal releases nothing.
 plant c4-preparing-rerun
 p c4-preparing-rerun 'plant_root; plant_managed v0.10.1; plant_guard h1 /usr/bin/billet preparing'

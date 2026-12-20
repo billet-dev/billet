@@ -43,12 +43,50 @@
         server: {state: "{{ postgres }}"}
         installed: {server: {controllers: active-passive, state: "{{ postgres }}"}}
         refused: true
-        says: the configuration it replaces is an active-passive pair's
+        says: is an active-passive PostgreSQL pair's
+      - name: a pair's controller whose inventory moves it to SQLite
+        server: {state_dir: /var/lib/billet/server}
+        installed: {server: {controllers: active-passive, state: "{{ postgres }}"}}
+        refused: true
+        says: is an active-passive PostgreSQL pair's
+      - name: a pair's controller whose inventory takes its server away
+        installed: {server: {controllers: active-passive, state: "{{ postgres }}"}}
+        enable_server: false
+        refused: true
+        says: is an active-passive PostgreSQL pair's
+      - name: a pair's controller with an explicit null for controllers
+        server: {state: "{{ postgres }}"}
+        installed: {server: {controllers: null, state: "{{ postgres }}"}}
+        refused: true
+        says: is an active-passive PostgreSQL pair's
       - name: a configuration it replaces that is not a mapping
         server: {state: "{{ postgres }}"}
         installed: just a string
         refused: true
-        says: the configuration it replaces is an active-passive pair's or could not be read
+        says: could not be read as one billet takes
+      - name: a replaced server that is not a mapping
+        server: {state_dir: /var/lib/billet/server}
+        installed: {server: [one, two]}
+        refused: true
+        says: could not be read as one billet takes
+      - name: a replaced state that is not a mapping
+        server: {state: "{{ postgres }}"}
+        installed: {server: {state: postgres}}
+        refused: true
+        says: could not be read as one billet takes
+      - name: a replaced backend the role does not know
+        server: {state: "{{ postgres }}"}
+        installed: {server: {state: {backend: mysql}}}
+        refused: true
+        says: could not be read as one billet takes
+      - name: an empty configuration replaced
+        server: {state: "{{ postgres }}"}
+        installed: ""
+        refused: false
+      - name: a single controller's configuration moved to SQLite
+        server: {state_dir: /var/lib/billet/server}
+        installed: {server: {state: "{{ postgres }}"}}
+        refused: false
       - name: a host that does not run the server
         server: {state: "{{ postgres }}"}
         enable_server: false

@@ -14,15 +14,24 @@ billet_server_environment_path: /etc/billet/server.env
 # (optional, so a host with none runs the same), as root with root's account
 # environment, its output and exit status the caller's. services.yml says why a
 # shell's sourcing is not the same.
-billet_check_through_unit_environment:
-  - systemd-run
-  - --quiet
-  - --pipe
-  - --wait
-  - --collect
-  - --service-type=exec
-  - --property=User=root
-  - "--property=EnvironmentFile=-{{ billet_server_environment_path }}"
+#
+# THE FILE ONLY WHERE THE UNIT NAMES IT: the server unit names its environment file only
+# while billet_server_environment holds something, so a file left on the host with an
+# empty mapping is read by neither, and a check never passes on a DSN the server will
+# not have. Optional, as a converge that adds the mapping reads the browser sessions
+# before it renders the file.
+billet_check_through_unit_environment: >-
+  {{ ['systemd-run', '--quiet', '--pipe', '--wait', '--collect', '--service-type=exec',
+      '--property=User=root']
+     + (['--property=EnvironmentFile=-' ~ billet_server_environment_path]
+        if billet_server_environment | default({}) | length > 0 else []) }}
+
+# WHERE THE CONFIGURATION A CONVERGE REPLACES IS READ FROM by the preparation's decision
+# of which PostgreSQL hosts take a binary change (prepare-desired-ledger.yml): the
+# installed billet.yaml, the file the transaction replaces. A role variable, so an
+# inventory cannot point the decision at another file; the decision's test names a file
+# of its own through include_role's vars.
+billet_installed_config_path: /etc/billet/billet.yaml
 
 # And the marker recording that the role wrote it, so the removal that follows an
 # emptied billet_server_environment can never take a file an operator wrote

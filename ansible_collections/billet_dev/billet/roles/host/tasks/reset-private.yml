@@ -54,6 +54,7 @@
     billet_cordon_salvaged: false
     billet_preparation_state_backend: ""
     billet_preparation_single_controller: false
+    billet_preparation_installed_ledger: ""
     billet_github_key_required: false
     billet_github_key_managed: false
     billet_github_key_path: ""

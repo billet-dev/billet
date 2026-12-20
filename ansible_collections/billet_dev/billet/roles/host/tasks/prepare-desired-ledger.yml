@@ -36,43 +36,76 @@
 # which a converge of one of its hosts would run outside of, and a host that does not run
 # the server has no controller's place in that order.
 #
-# AND SO WAS THE CONFIGURATION THIS CONVERGE REPLACES: a pair's controller whose inventory
-# drops `controllers` in the same converge that changes its binary is still that pair's
-# until the new configuration runs. Only absent names `single`: an explicit null, false or
-# empty string is a value the role does not know, never the default.
+# AND SO WAS THE CONFIGURATION THIS CONVERGE REPLACES, whatever it installs: a pair's
+# controller is that pair's until the new configuration runs, so its binary is not this
+# role's to change in the converge whose inventory drops the pair, moves it to SQLite or
+# takes its server away. The installed configuration is classified as none, sqlite,
+# postgres-single, postgres-pair or unknown (a document, a server or a state that is not a
+# mapping, or a backend the role does not know; an empty file names no server, so none),
+# and a pair's or an unknown one refuses a
+# binary change here. Only absent names `single` or `sqlite`: an explicit null, false or
+# empty `controllers` is a value the role does not know, never the default.
 - name: Inspect the configuration this converge would replace
   ansible.builtin.stat:
     path: "{{ billet_installed_config_path }}"
   register: billet_preparation_installed_config
   check_mode: false
   become: "{{ billet_exclusion_become | default(true) | bool }}"
-  when: billet_preparation_state_backend == 'postgres'
 
 - name: Read the configuration this converge would replace
   ansible.builtin.slurp:
     src: "{{ billet_installed_config_path }}"
   register: billet_preparation_installed_config_file
   become: "{{ billet_exclusion_become | default(true) | bool }}"
-  when:
-    - billet_preparation_state_backend == 'postgres'
-    - billet_preparation_installed_config.stat.exists | default(false)
+  when: billet_preparation_installed_config.stat.exists
 
-- name: Decide whether this host is a PostgreSQL ledger's one controller
+- name: Classify the configuration this converge would replace
   vars:
     billet_preparation_installed: >-
-      {{ (billet_preparation_installed_config_file.content | b64decode | from_yaml)
-         if billet_preparation_installed_config_file.content is defined else {} }}
+      {{ ((billet_preparation_installed_config_file.content | b64decode | from_yaml)
+          if billet_preparation_installed_config_file.content is defined else {})
+         | default({}, true) }}
     billet_preparation_installed_server: >-
       {{ billet_preparation_installed.get('server') if billet_preparation_installed is mapping else none }}
+    billet_preparation_installed_state: >-
+      {{ billet_preparation_installed_server.get('state', {})
+         if billet_preparation_installed_server is mapping else none }}
+    billet_preparation_installed_backend: >-
+      {{ (billet_preparation_installed_state.get('backend') or 'sqlite')
+         if billet_preparation_installed_state is mapping else none }}
+  ansible.builtin.set_fact:
+    billet_preparation_installed_ledger: >-
+      {{ 'unknown' if billet_preparation_installed is not mapping
+         else 'none' if 'server' not in billet_preparation_installed
+         else 'unknown' if billet_preparation_installed_server is not mapping
+                           or billet_preparation_installed_state is not mapping
+         else 'sqlite' if billet_preparation_installed_backend == 'sqlite'
+         else 'unknown' if billet_preparation_installed_backend != 'postgres'
+         else 'postgres-single' if billet_preparation_installed_server.get('controllers', 'single') == 'single'
+         else 'postgres-pair' }}
+
+- name: Refuse a binary change over a PostgreSQL pair's configuration or one not understood
+  ansible.builtin.assert:
+    that:
+      - not (billet_binary_upgrade | default(false))
+    fail_msg: >-
+      The configuration this converge replaces ({{ billet_installed_config_path }})
+      {{ "is an active-passive PostgreSQL pair's" if billet_preparation_installed_ledger == 'postgres-pair'
+         else 'could not be read as one billet takes (a document, server or state that is not a mapping, or a ledger backend the role does not know)' }},
+      and this role changes no binary over it: a pair's controller is that pair's until
+      a new configuration runs, and billet-upgrade.timer moves it, controller first,
+      through `billet host-upgrade --from-rollout`. Move this host's binary that way, or
+      put {{ billet_exclusion_binary }} in place yourself with billet-server and
+      billet-node STOPPED, then converge this role again. See
+      docs/deploying/postgres-and-active-passive.md.
+  when: billet_preparation_installed_ledger in ['postgres-pair', 'unknown']
+
+- name: Decide whether this host is a PostgreSQL ledger's one controller
   ansible.builtin.set_fact:
     billet_preparation_single_controller: >-
       {{ billet_preparation_state_backend == 'postgres'
          and billet_config.server.get('controllers', 'single') == 'single'
-         and billet_enable_server | bool
-         and billet_preparation_installed is mapping
-         and (billet_preparation_installed_server is not mapping
-              or (billet_preparation_installed_server.get('state') or {}).get('backend') != 'postgres'
-              or billet_preparation_installed_server.get('controllers', 'single') == 'single') }}
+         and billet_enable_server | bool }}
 
 - name: Refuse a transactional binary change against an external ledger
   ansible.builtin.assert:
@@ -82,10 +115,7 @@
       This host's ledger is {{ billet_preparation_state_backend }}
       {{- (', its controllers are ' ~ (billet_config.server.get('controllers', 'single') | to_json))
           if billet_preparation_state_backend == 'postgres' and billet_enable_server | bool else '' }}
-      {{- ' and this host does not run its server' if not billet_enable_server | bool else '' }}
-      {{- ", and the configuration it replaces is an active-passive pair's or could not be read"
-          if billet_preparation_state_backend == 'postgres' and billet_enable_server | bool
-             and billet_config.server.get('controllers', 'single') == 'single' else '' }},
+      {{- ' and this host does not run its server' if not billet_enable_server | bool else '' }},
       and this role changes the binary of a PostgreSQL ledger's host only where
       it is that ledger's one controller (`server.controllers` absent or single
       now and in the configuration it replaces, the server run here).
@@ -115,5 +145,7 @@
       transaction cannot move. Put a billet at or after the release that carries
       the converge guard in place by the package or by `billet host-upgrade`,
       with billet-server and billet-node STOPPED, then converge again.
-  when: billet_preparation_state_backend not in ['', 'sqlite']
+  when: >-
+    billet_preparation_state_backend not in ['', 'sqlite']
+    or billet_preparation_installed_ledger in ['postgres-single', 'postgres-pair']
 
