@@ -94,6 +94,14 @@ fail() {
   if [ -n "${2:-}" ] && [ -f "$2" ]; then
     if grep -Eq "^(fatal|failed): " "$2"; then
       grep -En -B8 -A25 -m1 "^(fatal|failed): " "$2" >&2
+      # AND THE LAST, where a later failure ended the run after the first was rescued.
+      local first last
+      first=$(grep -En "^(fatal|failed): " "$2" | head -n1 | cut -d: -f1)
+      last=$(grep -En "^(fatal|failed): " "$2" | tail -n1 | cut -d: -f1)
+      if [ "$last" != "$first" ]; then
+        echo "--- the last failure, at line $last:" >&2
+        sed -n "$((last > 8 ? last - 8 : 1)),$((last + 25))p" "$2" >&2
+      fi
     else
       tail -n 60 "$2" >&2
     fi
@@ -1146,6 +1154,16 @@ failed_at() {
   awk '/^TASK \[/ { t=$0; sub(/^TASK \[/, "", t); sub(/\] \*+$/, "", t); sub(/^billet_dev\.billet\.host : /, "", t) }
        /^(fatal|failed): / { print t; exit }' "$work/cases/$1/out"
 }
+# The task whose failure ENDED the run: the last fatal one. A role rescues some failures
+# and goes on (a cordon it could not take, for one), so the first fatal task is not always
+# what stopped the play; a refusal's expectation reads the first (failed_at), and a play
+# that should have succeeded is reported by the last, with the first beside it when they
+# differ, so a rescued failure never hides the one that ended the run.
+last_failed_at() {
+  awk '/^TASK \[/ { t=$0; sub(/^TASK \[/, "", t); sub(/\] \*+$/, "", t); sub(/^billet_dev\.billet\.host : /, "", t) }
+       /^(fatal|failed): / { last = t }
+       END { print last }' "$work/cases/$1/out"
+}
 # Only a terminal failure retains a task window. Progress in a later task
 # cannot replace it; keep item details for the decoder to judge an aggregate.
 # ansible-core 2.21.2 default.py (2026-09-14): _task_start caches TASK and
@@ -1205,7 +1223,15 @@ expect_final() {
   done
 }
 expect_allowed() {
-  [ "$status" -eq 0 ] || fail "$1: the play failed at \"$(failed_at "$1")\", want success" "$work/cases/$1/out"
+  if [ "$status" -ne 0 ]; then
+    local first last
+    first=$(failed_at "$1")
+    last=$(last_failed_at "$1")
+    if [ "$first" = "$last" ]; then
+      fail "$1: the play failed at \"$last\", want success" "$work/cases/$1/out"
+    fi
+    fail "$1: the play failed at \"$last\" (its first failure, at \"$first\", was rescued), want success" "$work/cases/$1/out"
+  fi
   echo "ok   $1: allowed"
 }
 facts() { grep -o 'GATE shape=.* end=\.' "$work/cases/$1/out" | tail -1; }
