@@ -1720,8 +1720,7 @@ const (
 	// that, once a host at it made one of a store, holds that store's goldens to the limit.
 	//
 	// REPORTED, NEVER REFUSED: below it a family says no size, and the node's client drops the field; a
-	// store listed only below it holds nothing of its goldens' unread disks to the limit yet. MinVersion
-	// does not move.
+	// store listed only below it holds none of its goldens to the limit yet. MinVersion does not move.
 	VersionGoldenStorage = 135
 )
 

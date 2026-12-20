@@ -82,15 +82,14 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 		}
 
 		fmt.Fprintf(env.Stdout, "storage  %d goldens' disks are a size this ledger cannot tell, %s: %s; a listing "+
-			"of each one's store since it was published could not read it, so remove it, or have a host of its "+
-			"store at wire %d or newer read it on its next pass\n", charges.GoldensUnknown, consequence,
+			"of each one's store that should have read it could not, so remove it, or have a host of its store at "+
+			"wire %d or newer read it on its next pass\n", charges.GoldensUnknown, consequence,
 			strings.Join(charges.NamedGoldens, ", "), alloc.GoldenDisksWireVersion)
 	}
 
-	// A STORE WHOSE GOLDENS' UNREAD DISKS ARE NOT YET HELD TO THE LIMIT, per store, and why (#516 stage 4).
+	// A STORE WHOSE GOLDENS ARE NOT YET HELD TO THE LIMIT, per store, and why (#516 stage 4).
 	for _, s := range charges.UnenforcedStores {
-		fmt.Fprintf(env.Stdout, "storage  goldens' unread disks are not yet held to server.workspaces.max_storage "+
-			"in store %s\n", s)
+		fmt.Fprintf(env.Stdout, "storage  goldens are not yet held to server.workspaces.max_storage in store %s\n", s)
 	}
 
 	if charges.Unknown == 0 {

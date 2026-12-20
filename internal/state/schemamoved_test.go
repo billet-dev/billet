@@ -17,6 +17,8 @@ const newestMigration = 175
 
 // undoGoldenStoreListings is what migration 175 added, taken back with its record.
 var undoGoldenStoreListings = []string{
+	`DROP INDEX goldens_builder_compute_idx`,
+	`ALTER TABLE goldens DROP COLUMN listing_unread`,
 	`DROP TABLE golden_store_listings`,
 	`DELETE FROM schema_migrations WHERE version = 175`,
 }

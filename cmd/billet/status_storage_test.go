@@ -33,10 +33,10 @@ func TestStatusSaysWhatWorkspacesStorageIsChargedAndAgainstWhat(t *testing.T) {
 		{"stores not yet held to the limit", &config.WorkspacesConfig{MaxStorage: 2 * config.TiB},
 			alloc.StorageCharges{UnenforcedStores: []alloc.UnenforcedStore{{Store: "ceph:a/pool", Goldens: 2},
 				{Store: "ceph:b/pool", Goldens: 1, Listed: true}}},
-			"storage   open workspaces' disks charged 0B, goldens' 0B, together 0B of max_storage 2TiB; goldens' unread " +
-				"disks not yet held to max_storage in ceph:a/pool: 2 goldens, held to the limit once a host of it at " +
-				"wire 135 or newer lists it; goldens' unread disks not yet held to max_storage in ceph:b/pool: 1 " +
-				"goldens published since its last listing, read on its next"},
+			"storage   open workspaces' disks charged 0B, goldens' 0B, together 0B of max_storage 2TiB; goldens not yet " +
+				"held to max_storage in ceph:a/pool: 2 goldens, held to the limit once a host of it at wire 135 or " +
+				"newer lists it; goldens not yet held to max_storage in ceph:b/pool: 1 goldens with unread disks " +
+				"published or retired since its last listing, read on its next"},
 		{"unknown", &config.WorkspacesConfig{MaxStorage: 2 * config.TiB}, alloc.StorageCharges{Unknown: 3},
 			"storage   open workspaces' disks charged 0B, goldens' 0B, together 0B of max_storage 2TiB; 3 charged a size this ledger cannot tell " +
 				"(billet check names them)"},

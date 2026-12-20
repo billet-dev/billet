@@ -36,32 +36,58 @@ func unenforced(t *testing.T, a *Allocator) []UnenforcedStore {
 	return charges.UnenforcedStores
 }
 
-// listStore records wsHost's registration epoch listing wsStore at at, saying sizes, and fails t unless it
-// was recorded.
-func listStore(t *testing.T, a *Allocator, epoch int64, at time.Time, sizes map[string]int64) {
+// listingHost registers wsHost again at GoldenDisksWireVersion, creating checkouts at 32 GiB, as the
+// process wsHolder with its fingerprint recorded, and answers its epoch.
+func listingHost(t *testing.T, a *Allocator) int64 {
 	t.Helper()
 
-	recorded, err := a.RecordStoreListing(t.Context(), wsHost, epoch, wsStore, at, sizes)
+	reg := testRegistration(wsHost, config.ProviderFirecracker)
+	reg.Incarnation = wsHolder
+	reg.VCPU, reg.Memory = 8, 16*config.GiB
+	reg.WireMax, reg.WireVersion = GoldenDisksWireVersion, GoldenDisksWireVersion
+	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+	reg.SuspendsWorkspaces, reg.WorkspaceVolumeBytes = true, 32<<30
+
+	epoch, err := a.RegisterNode(t.Context(), reg)
+	if err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+
+	if err := a.RecordNodeFingerprint(t.Context(), wsHost, epoch, wsImage, wsFingerprint); err != nil {
+		t.Fatalf("RecordNodeFingerprint: %v", err)
+	}
+
+	return epoch
+}
+
+// listStore records wsHost's registration epoch listing wsStore, unread being the goldens it should have
+// read, saying sizes, and fails t unless it was recorded.
+func listStore(t *testing.T, a *Allocator, epoch int64, unread []string, sizes map[string]int64) {
+	t.Helper()
+
+	recorded, err := a.RecordStoreListing(t.Context(), wsHost, epoch, wsStore, time.Now(), unread, sizes)
 	if err != nil || !recorded {
 		t.Fatalf("RecordStoreListing: %t, %v", recorded, err)
 	}
 }
 
-// publishedAt is when g was published, as the ledger wrote it.
-func publishedAt(t *testing.T, g workspace.Golden) time.Time {
+// unreadOf is what a listing of wsStore should read now, as UnreadGoldensOf reads it before one is asked.
+func unreadOf(t *testing.T, a *Allocator) []string {
 	t.Helper()
 
-	at, err := time.Parse(timestampFormat, g.PublishedAt)
+	ids, err := a.UnreadGoldensOf(t.Context(), wsStore)
 	if err != nil {
-		t.Fatalf("golden %s's publication %q: %v", g.ID, g.PublishedAt, err)
+		t.Fatalf("UnreadGoldensOf: %v", err)
 	}
 
-	return at
+	return ids
 }
 
-// GOLDENS COUNT AGAINST THE DEPLOYMENT'S LIMIT AND NO OWNER'S (#516 stage 4): a golden has no owner, so
-// what its disk holds is summed only into max_storage, beside every open workspace's disks.
-func TestGoldensFillTheDeploymentsLimitAndNoOwnersLimit(t *testing.T) {
+// GOLDENS COUNT AGAINST THE DEPLOYMENT'S LIMIT AND NO OWNER'S, AND ONLY ONCE THEIR STORE IS LISTED (#516
+// stage 4): a golden has no owner, so its disk is summed only into max_storage, beside every open workspace's
+// disks; before a host of its store at the wire lists it, even a golden whose disk was read counts nothing,
+// so a controller upgraded ahead of its nodes refuses no create it admitted before.
+func TestGoldensFillTheDeploymentsLimitOnceTheirStoreIsListed(t *testing.T) {
 	t.Parallel()
 
 	const checkout = int64(32) << 30
@@ -69,17 +95,23 @@ func TestGoldensFillTheDeploymentsLimitAndNoOwnersLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		limits StorageLimits
+		listed bool
 		admit  bool
 	}{
-		// ONE GOLDEN, ITS DISK, AND A WORKSPACE OF IT: checkout + root + the golden's own disk.
-		{"the deployment's limit without room for the golden", StorageLimits{Deployment: checkout + 2*8<<30 - 1}, false},
-		{"the deployment's limit with room", StorageLimits{Deployment: checkout + 2*8<<30}, true},
-		{"an owner's limit, which counts no golden", StorageLimits{PerOwner: checkout + 8<<30}, true},
+		// ONE GOLDEN, ITS DISK, AND A WORKSPACE OF IT: checkout + root, and the golden's own disk once listed.
+		{"the deployment's limit before the store is listed", StorageLimits{Deployment: checkout + 8<<30}, false, true},
+		{"the deployment's limit without room for the golden", StorageLimits{Deployment: checkout + 2*8<<30 - 1}, true,
+			false},
+		{"the deployment's limit with room", StorageLimits{Deployment: checkout + 2*8<<30}, true, true},
+		{"an owner's limit, which counts no golden", StorageLimits{PerOwner: checkout + 8<<30}, true, true},
 	} {
 		a, epoch := limitedWorkspaceAllocator(t, tc.limits)
 		g := readDisk(t, a, publishedGolden(t, a, epoch))
 
-		sizedWorkspaceHost(t, a, checkout)
+		epoch = listingHost(t, a)
+		if tc.listed {
+			listStore(t, a, epoch, nil, nil)
+		}
 
 		_, err := storageCreate(t, a, g, "one", "octocat", 583231)
 
@@ -94,50 +126,54 @@ func TestGoldensFillTheDeploymentsLimitAndNoOwnersLimit(t *testing.T) {
 }
 
 // A GOLDEN IS CHARGED ITS DISK AS ITS STORE'S LISTING READ IT, UNTIL ITS REMOVAL IS RECORDED (#516 stage 4),
-// through its retirement and removal; a listing by a node that does not now build in the store, or of
-// another registration, records nothing.
+// through its retirement and removal; a listing by a node that does not now build in the store at the wire,
+// or of another registration, records nothing.
 func TestAGoldenIsChargedUntilItsRemovalIsRecorded(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	a, earlier := newWorkspaceAllocator(t)
-	g := publishedGolden(t, a, earlier)
-	after := publishedAt(t, g).Add(time.Hour)
-	epoch := sizedWorkspaceHost(t, a, 32<<30)
+	a, below := newWorkspaceAllocator(t)
+	g := publishedGolden(t, a, below)
+	family := map[string]int64{g.BuilderCompute: 20 << 30}
 
-	for _, tc := range []struct {
-		name         string
-		node, store  string
-		epoch        int64
-		wantRecorded bool
-	}{
-		{"of another store than its node builds in", wsHost, "ceph:other/pool", epoch, false},
-		{"of an earlier registration", wsHost, wsStore, earlier, false},
-		{"of a later registration", wsHost, wsStore, epoch + 1, false},
-		{"by a node never registered", "nobody", wsStore, epoch, false},
-	} {
-		recorded, err := a.RecordStoreListing(ctx, tc.node, tc.epoch, tc.store, after,
-			map[string]int64{g.BuilderCompute: 20 << 30})
-		if err != nil || recorded != tc.wantRecorded {
-			t.Fatalf("a listing %s answered %t, %v; want nothing recorded", tc.name, recorded, err)
+	notRecorded := func(name, node string, epoch int64, store string) {
+		t.Helper()
+
+		recorded, err := a.RecordStoreListing(ctx, node, epoch, store, time.Now(), []string{g.ID}, family)
+		if err != nil || recorded {
+			t.Fatalf("a listing %s answered %t, %v; want nothing recorded", name, recorded, err)
 		}
 
 		if got, err := a.Golden(ctx, g.ID); err != nil || got.DiskBytes != 0 {
-			t.Fatalf("a listing %s recorded the golden's disk at %d (%v)", tc.name, got.DiskBytes, err)
+			t.Fatalf("a listing %s recorded the golden's disk at %d (%v)", name, got.DiskBytes, err)
+		}
+
+		if charged, unknown := goldenCharges(t, a); charged != 0 || unknown != 0 {
+			t.Fatalf("a listing %s left the goldens charged %d (%d unknown), want nothing", name, charged, unknown)
 		}
 	}
 
+	notRecorded("of a registration below the wire", wsHost, below, wsStore)
+
+	earlier := listingHost(t, a)
+	epoch := listingHost(t, a)
+
+	notRecorded("of another store than its node builds in", wsHost, epoch, "ceph:other/pool")
+	notRecorded("of an earlier registration", wsHost, earlier, wsStore)
+	notRecorded("of a later registration", wsHost, epoch+1, wsStore)
+	notRecorded("by a node never registered", "nobody", epoch, wsStore)
+
 	for _, size := range []int64{0, -1, 1 << 51, 8<<30 + 1} {
-		if _, err := a.RecordStoreListing(ctx, wsHost, epoch, wsStore, after,
+		if _, err := a.RecordStoreListing(ctx, wsHost, epoch, wsStore, time.Now(), nil,
 			map[string]int64{g.BuilderCompute: size}); err == nil {
 			t.Errorf("a family's size of %d was recorded", size)
 		}
 	}
 
-	listStore(t, a, epoch, after, map[string]int64{g.BuilderCompute: 10 << 30})
+	listStore(t, a, epoch, []string{g.ID}, map[string]int64{g.BuilderCompute: 10 << 30})
 
-	if charged, _ := goldenCharges(t, a); charged != 10<<30 {
-		t.Fatalf("a published golden whose store said 10 GiB is charged %d", charged)
+	if charged, unknown := goldenCharges(t, a); charged != 10<<30 || unknown != 0 {
+		t.Fatalf("a published golden whose store said 10 GiB is charged %d (%d unknown)", charged, unknown)
 	}
 
 	if err := a.RetireGolden(ctx, g.ID); err != nil {
@@ -167,12 +203,12 @@ func TestAGoldenIsChargedUntilItsRemovalIsRecorded(t *testing.T) {
 
 // A GOLDEN STILL BUILDING IS CHARGED ONLY ONCE ITS DISK IS READ, AND A FAILED ONE ONLY WHILE ITS BUILDER
 // IS NOT PROVED GONE (#516 stage 4): before its capture its root is its build's, which this stage does
-// not admit, so it is neither charged nor a size that cannot be told.
+// not admit, so it is neither charged nor a size that cannot be told, nor one a listing should read.
 func TestABuildingGoldenIsChargedOnlyOnceItsDiskIsRead(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	a, epoch := newWorkspaceAllocator(t)
+	a, _ := newWorkspaceAllocator(t)
 
 	g, b, err := a.RequestGoldenBuild(ctx, GoldenBuildRequest{
 		Scope: "acme/test", RepositoryID: 7777, Image: wsImage, VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
@@ -181,20 +217,18 @@ func TestABuildingGoldenIsChargedOnlyOnceItsDiskIsRead(t *testing.T) {
 		t.Fatalf("RequestGoldenBuild: %v", err)
 	}
 
+	if got := unreadOf(t, a); len(got) != 0 {
+		t.Fatalf("a listing should read %v of a build with no disk, want nothing", got)
+	}
+
+	listStore(t, a, listingHost(t, a), []string{g.ID}, nil)
+
 	if charged, unknown := goldenCharges(t, a); charged != 0 || unknown != 0 {
 		t.Fatalf("a build with no disk read is charged %d (%d unknown), want nothing", charged, unknown)
 	}
 
 	if got := unenforced(t, a); len(got) != 0 {
 		t.Fatalf("a build with no disk read is said not yet held in %+v, want counted nowhere", got)
-	}
-
-	// NOR ONCE ITS STORE IS LISTED: a listing could not have read a disk its capture has not made.
-	listStore(t, a, epoch, time.Now().Add(time.Hour), nil)
-
-	if charged, unknown := goldenCharges(t, a); charged != 0 || unknown != 0 {
-		t.Fatalf("a build with no disk read is charged %d (%d unknown) once its store is listed, want nothing",
-			charged, unknown)
 	}
 
 	if err := a.RecordGoldenDiskBytes(ctx, g.ID, 8<<30); err != nil {
@@ -222,11 +256,11 @@ func TestABuildingGoldenIsChargedOnlyOnceItsDiskIsRead(t *testing.T) {
 	}
 }
 
-// A GOLDEN'S UNREAD DISK IS HELD TO THE LIMIT ONLY ONCE A LISTING OF ITS STORE, ASKED SINCE IT WAS
-// PUBLISHED, COULD NOT READ IT (#516 stage 4): a controller upgraded ahead of its nodes refuses nothing new
-// until a host of the store at the wire lists it, and says per store why; once listed, the golden is a
-// charge that cannot be told, which refuses what the deployment's limit sums, until a listing reads it.
-func TestAnUnreadGoldenIsHeldToTheLimitOnlyOnceItsStoreIsListed(t *testing.T) {
+// A GOLDEN'S UNREAD DISK IS HELD TO THE LIMIT ONLY ONCE A LISTING THAT SHOULD HAVE READ IT COULD NOT (#516
+// stage 4): one asked after the golden was read as unread, never one asked before, whatever the clocks say;
+// until then it refuses nothing and the store says so; once it is so marked it is a charge that cannot be
+// told, which refuses what the deployment's limit sums, until a listing reads it.
+func TestAnUnreadGoldenIsHeldToTheLimitOnlyOnceAListingMissesIt(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
@@ -241,54 +275,56 @@ func TestAnUnreadGoldenIsHeldToTheLimitOnlyOnceItsStoreIsListed(t *testing.T) {
 	}
 
 	a.storage = StorageLimits{Deployment: int64(config.TiB)}
-	epoch = sizedWorkspaceHost(t, a, 32<<30)
+	epoch = listingHost(t, a)
 
 	if _, err := storageCreate(t, a, g, "before", "octocat", 583231); err != nil {
 		t.Fatalf("before its store was listed, an unread golden refused a create: %v", err)
 	}
 
-	if got := unenforced(t, a); !slices.Equal(got, []UnenforcedStore{{Store: wsStore, Goldens: 1}}) {
-		t.Fatalf("before its store was listed the unenforced stores are %+v, want %s's one golden", got, wsStore)
+	if got := unenforced(t, a); !slices.Equal(got, []UnenforcedStore{{Store: wsStore, Goldens: 2}}) {
+		t.Fatalf("before its store was listed the unenforced stores are %+v, want both of %s's goldens", got, wsStore)
 	}
 
-	// A LISTING ASKED BEFORE IT WAS PUBLISHED SHOULD NEVER HAVE SEEN IT: still not held, said as listed.
-	listStore(t, a, epoch, publishedAt(t, old).Add(-time.Hour), nil)
+	if got := unreadOf(t, a); !slices.Equal(got, []string{old.ID}) {
+		t.Fatalf("a listing should read %v, want the unread golden %s alone", got, old.ID)
+	}
+
+	// A LISTING THAT WAS NOT LOOKING FOR IT, as one asked before it was published: still not held.
+	listStore(t, a, epoch, nil, nil)
 
 	if got := unenforced(t, a); !slices.Equal(got, []UnenforcedStore{{Store: wsStore, Goldens: 1, Listed: true}}) {
-		t.Fatalf("after a listing older than it the unenforced stores are %+v, want it said listed", got)
+		t.Fatalf("after a listing not looking for it the unenforced stores are %+v, want it alone, listed", got)
 	}
 
-	if _, unknown := goldenCharges(t, a); unknown != 0 {
-		t.Fatalf("after a listing older than it %d goldens are unknown, want none", unknown)
+	if charged, unknown := goldenCharges(t, a); charged != 8<<30 || unknown != 0 {
+		t.Fatalf("after a listing not looking for it the goldens are charged %d (%d unknown), want the read "+
+			"one's 8 GiB alone", charged, unknown)
 	}
 
-	if _, err := storageCreate(t, a, g, "older", "octocat", 583231); err != nil {
-		t.Fatalf("after a listing older than it, an unread golden refused a create: %v", err)
+	if _, err := storageCreate(t, a, g, "unlooked", "octocat", 583231); err != nil {
+		t.Fatalf("after a listing not looking for it, an unread golden refused a create: %v", err)
 	}
 
-	listStore(t, a, epoch, publishedAt(t, g).Add(time.Hour), nil)
+	listStore(t, a, epoch, unreadOf(t, a), nil)
 
 	if _, unknown := goldenCharges(t, a); unknown != 1 {
-		t.Fatalf("once a listing since its publication could not read it, %d goldens are unknown, want 1", unknown)
+		t.Fatalf("once a listing that should have read it could not, %d goldens are unknown, want 1", unknown)
 	}
 
 	if got := unenforced(t, a); len(got) != 0 {
-		t.Fatalf("once listed the unenforced stores are %+v, want none", got)
+		t.Fatalf("once missed the unenforced stores are %+v, want none", got)
+	}
+
+	if got := unreadOf(t, a); len(got) != 0 {
+		t.Fatalf("a listing should read %v of goldens already missed, want nothing", got)
 	}
 
 	if _, err := storageCreate(t, a, g, "unknown", "octocat", 583231); !errors.Is(err, ErrStorageCap) ||
 		!strings.Contains(err.Error(), old.ID) {
-		t.Fatalf("once listed, a create answered %v, want a storage refusal naming %s", err, old.ID)
+		t.Fatalf("once missed, a create answered %v, want a storage refusal naming %s", err, old.ID)
 	}
 
-	// AN EARLIER LISTING ANSWERED LATE NEVER MOVES IT BACK.
-	listStore(t, a, epoch, publishedAt(t, old).Add(-2*time.Hour), nil)
-
-	if _, unknown := goldenCharges(t, a); unknown != 1 {
-		t.Fatalf("after a late earlier listing %d goldens are unknown, want still 1", unknown)
-	}
-
-	listStore(t, a, epoch, publishedAt(t, g).Add(2*time.Hour), map[string]int64{old.BuilderCompute: 8 << 30})
+	listStore(t, a, epoch, nil, map[string]int64{old.BuilderCompute: 8 << 30})
 
 	if charged, unknown := goldenCharges(t, a); charged != 16<<30 || unknown != 0 {
 		t.Fatalf("once read, the goldens are charged %d (%d unknown), want 16 GiB", charged, unknown)
@@ -308,13 +344,13 @@ func TestAGoldenOnALostStoreIsChargedNothing(t *testing.T) {
 	ctx := t.Context()
 	a, epoch := newWorkspaceAllocator(t)
 	g := readDisk(t, a, publishedGolden(t, a, epoch))
-	unread := publishedGolden(t, a, epoch)
+	publishedGolden(t, a, epoch)
 
-	listStore(t, a, epoch, publishedAt(t, unread).Add(time.Hour), nil)
+	listStore(t, a, listingHost(t, a), unreadOf(t, a), nil)
 
 	if charged, unknown := goldenCharges(t, a); charged != 8<<30 || unknown != 1 {
-		t.Fatalf("the goldens are charged %d (%d unknown), want the read one's 8 GiB and the unread one, "+
-			"published last, unknown", charged, unknown)
+		t.Fatalf("the goldens are charged %d (%d unknown), want the read one's 8 GiB and the unread one unknown",
+			charged, unknown)
 	}
 
 	if got, err := a.Golden(ctx, g.ID); err != nil || got.DiskBytes != 8<<30 {
@@ -332,5 +368,38 @@ func TestAGoldenOnALostStoreIsChargedNothing(t *testing.T) {
 
 	if charged, unknown := goldenCharges(t, a); charged != 0 || unknown != 0 {
 		t.Errorf("goldens on a store acknowledged lost are charged %d (%d unknown), want nothing", charged, unknown)
+	}
+
+	if got := unenforced(t, a); len(got) != 0 {
+		t.Errorf("goldens on a store acknowledged lost are said not yet held in %+v, want counted nowhere", got)
+	}
+}
+
+// A NODE'S REGISTRATION BUILDS IN A STORE ONLY AT ITS EPOCH, IN THAT STORE, AT THE WIRE ASKED (#516 stage 4):
+// what a reclaim's answer is held to before a golden's removal is recorded.
+func TestANodeBuildsInAStoreOnlyAsItsCurrentRegistrationSays(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, _ := newWorkspaceAllocator(t)
+	epoch := listingHost(t, a)
+
+	for _, tc := range []struct {
+		name  string
+		node  string
+		epoch int64
+		store string
+		wire  int
+		want  bool
+	}{
+		{"its registration", wsHost, epoch, wsStore, GoldenDisksWireVersion, true},
+		{"an earlier registration", wsHost, epoch - 1, wsStore, 0, false},
+		{"another store", wsHost, epoch, "ceph:other/pool", 0, false},
+		{"a wire it is below", wsHost, epoch, wsStore, GoldenDisksWireVersion + 1, false},
+		{"a node never registered", "nobody", epoch, wsStore, 0, false},
+	} {
+		if got, err := a.NodeBuildsIn(ctx, tc.node, tc.epoch, tc.store, tc.wire); err != nil || got != tc.want {
+			t.Errorf("%s: NodeBuildsIn = %t (%v), want %t", tc.name, got, err, tc.want)
+		}
 	}
 }

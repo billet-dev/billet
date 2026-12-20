@@ -25,6 +25,10 @@ type listingWire struct {
 	listed  []string
 	// during runs once, while the next listing is answered.
 	during func()
+	// absent answers a listing OK with no listing in it.
+	absent bool
+	// reclaiming runs once, while the next reclaim is answered.
+	reclaiming func()
 }
 
 func (w *listingWire) target(node string, wire int, epoch int64) {
@@ -51,16 +55,29 @@ func (w *listingWire) WorkspaceTargetOf(name string) (nodeplane.WorkspaceTarget,
 }
 
 func (w *listingWire) WorkspaceCommand(_ context.Context, node string, kind nodeapi.CommandKind,
-	_ nodeapi.WorkspaceCommand, _ nodeplane.WorkspaceDispatch,
+	body nodeapi.WorkspaceCommand, _ nodeplane.WorkspaceDispatch,
 ) (nodeapi.CommandResult, string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if kind != nodeapi.CommandGoldenDisks {
+	switch kind {
+	case nodeapi.CommandGoldenDisks:
+	case nodeapi.CommandGoldenReclaim:
+		if w.reclaiming != nil {
+			w.reclaiming()
+			w.reclaiming = nil
+		}
+
+		return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Reclaimed: body.Builders}}, "", nil
+	default:
 		return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{}}, "", nil
 	}
 
 	w.listed = append(w.listed, node)
+
+	if w.absent {
+		return nodeapi.CommandResult{OK: true}, "", nil
+	}
 
 	if w.during != nil {
 		w.during()
@@ -222,8 +239,18 @@ func TestAStoreIsHeldToTheLimitOnlyOnceAHostAtTheWireListsIt(t *testing.T) {
 	wire.target(netHost, nodeapi.VersionGoldenStorage, epoch)
 	held(t, "a process at the wire under an earlier registration's epoch", 0, notYet)
 
-	// THE HOST AT THE WIRE, ASKED BEFORE THE ONE BELOW IT THAT SORTS FIRST, LISTS IT WITHOUT READING THE GOLDEN.
+	// AN ANSWER AT THE WIRE THAT CARRIES NO LISTING IS NONE, never an empty store.
 	wire.target(netHost, nodeapi.VersionGoldenStorage, next)
+	wire.mu.Lock()
+	wire.absent = true
+	wire.mu.Unlock()
+	held(t, "an answer carrying no listing", 0, notYet)
+
+	wire.mu.Lock()
+	wire.absent = false
+	wire.mu.Unlock()
+
+	// THE HOST AT THE WIRE, ASKED BEFORE THE ONE BELOW IT THAT SORTS FIRST, LISTS IT WITHOUT READING THE GOLDEN.
 	wire.say([]nodeapi.GoldenDisk{{Builder: g.BuilderCompute, Deployment: netDeployment}})
 	held(t, "a listing at the wire that could not read it", 1, nil)
 
@@ -250,4 +277,81 @@ func TestAStoreIsHeldToTheLimitOnlyOnceAHostAtTheWireListsIt(t *testing.T) {
 	held(t, "a golden published while its store was listed", 0,
 		[]alloc.UnenforcedStore{{Store: netStore, Goldens: 1, Listed: true}})
 	held(t, "the next listing, which could not read it", 1, nil)
+}
+
+// A GOLDEN'S REMOVAL IS RECORDED ONLY FROM A RECLAIM ANSWERED BY A REGISTRATION STILL BUILDING IN ITS STORE
+// (#516 stage 4): a host that registered again while it answered says nothing of the store the golden's
+// disk is in, so its charge stays until a reclaim of the registration that serves it now.
+func TestAGoldensRemovalIsRecordedOnlyFromItsStoresRegistration(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	db, err := state.Open(ctx, ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 64, MaxMemory: 128 * config.GiB}, nil)
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	epoch := registerAt(t, a, netHost, nodeapi.VersionGoldenStorage)
+	wire := &listingWire{targets: map[string]nodeplane.WorkspaceTarget{}}
+	wire.target(netHost, nodeapi.VersionGoldenStorage, epoch)
+
+	g := unreadGolden(t, a)
+
+	if err := a.RetireGolden(ctx, g.ID); err != nil {
+		t.Fatalf("RetireGolden: %v", err)
+	}
+
+	if err := a.BeginGoldenRemoval(ctx, g.ID); err != nil {
+		t.Fatalf("BeginGoldenRemoval: %v", err)
+	}
+
+	c, err := New(a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+		slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	removing := func() workspace.Golden {
+		t.Helper()
+
+		got, err := a.Golden(ctx, g.ID)
+		if err != nil {
+			t.Fatalf("Golden: %v", err)
+		}
+
+		return got
+	}
+
+	var again int64
+
+	wire.mu.Lock()
+	wire.reclaiming = func() { again = registerAt(t, a, netHost, nodeapi.VersionGoldenStorage) }
+	wire.mu.Unlock()
+
+	if err := c.remove(ctx, removing()); err == nil {
+		t.Fatal("a reclaim answered by a host that registered again while it answered was believed")
+	}
+
+	if got := removing(); got.State != workspace.GoldenRemoving {
+		t.Fatalf("after a reclaim answered across a registration the golden is %s, want still removing", got.State)
+	}
+
+	// THE REGISTRATION THAT SERVES IT NOW, ASKED AGAIN, PROVES IT.
+	wire.target(netHost, nodeapi.VersionGoldenStorage, again)
+
+	if err := c.remove(ctx, removing()); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	if got := removing(); got.State != workspace.GoldenRemoved {
+		t.Errorf("after a reclaim by the registration serving its store the golden is %s, want removed", got.State)
+	}
 }

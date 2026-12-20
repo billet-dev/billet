@@ -62,8 +62,8 @@ func TestCheckSaysWhatWorkspacesStorageIsChargedAndAgainstWhat(t *testing.T) {
 			fakeCharges{charges: alloc.StorageCharges{UnenforcedStores: []alloc.UnenforcedStore{
 				{Store: "ceph:a/pool", Goldens: 2}, {Store: "ceph:b/pool", Goldens: 1, Listed: true}}}},
 			[]string{"not yet held to server.workspaces.max_storage in store ceph:a/pool: 2 goldens, held to the limit " +
-				"once a host of it at wire 135 or newer lists it", "in store ceph:b/pool: 1 goldens published since " +
-				"its last listing"}, []string{"cannot tell"}},
+				"once a host of it at wire 135 or newer lists it", "in store ceph:b/pool: 1 goldens with unread disks " +
+				"published or retired since its last listing"}, []string{"cannot tell"}},
 		{"both limits", &config.WorkspacesConfig{MaxStorage: 2 * config.TiB, MaxStoragePerOwner: 256 * config.GiB},
 			fakeCharges{charges: alloc.StorageCharges{}},
 			[]string{"of server.workspaces.max_storage 2TiB", "each owner is held to server.workspaces." +

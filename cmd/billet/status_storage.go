@@ -54,7 +54,7 @@ func storageStatusLine(w *config.WorkspacesConfig, charges alloc.StorageCharges)
 
 	// A STORE NOT YET HELD TO THE LIMIT, per store, and why (#516 stage 4).
 	for _, s := range charges.UnenforcedStores {
-		line += "; goldens' unread disks not yet held to max_storage in " + s.String()
+		line += "; goldens not yet held to max_storage in " + s.String()
 	}
 
 	return line

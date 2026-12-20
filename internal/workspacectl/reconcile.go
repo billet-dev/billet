@@ -421,14 +421,33 @@ func (c *Controller) remove(ctx context.Context, g workspace.Golden) error {
 		return nil
 	}
 
+	target, ok := c.wire.WorkspaceTargetOf(node)
+	if !ok {
+		return nil
+	}
+
+	// ONE PROCESS, OF A REGISTRATION BUILDING IN THE GOLDEN'S STORE, ANSWERS FOR ITS FAMILY (#516 stage 4): a
+	// host registered since on another store would say the family is absent from that one, and its removal
+	// would end the golden's charge with its disk still held.
 	res, _, err := c.Ask(ctx, node, nodeapi.CommandGoldenReclaim,
-		nodeapi.WorkspaceCommand{Builders: []string{g.BuilderCompute}}, nodeplane.WorkspaceDispatch{})
+		nodeapi.WorkspaceCommand{Builders: []string{g.BuilderCompute}},
+		nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation})
 	if err != nil {
 		return err
 	}
 
 	if !res.OK || !slices.Contains(res.Workspace.Reclaimed, g.BuilderCompute) {
 		return fmt.Errorf("reclaim its family on %s: %s", node, res.Error)
+	}
+
+	held, err := c.alloc.NodeBuildsIn(ctx, node, target.LedgerEpoch, g.StoreID, 0)
+	if err != nil {
+		return err
+	}
+
+	if !held {
+		return fmt.Errorf("reclaim its family on %s: its node registered since, or builds in another store than "+
+			"%s, so its answer proves nothing of that store; asked again on the next pass", node, g.StoreID)
 	}
 
 	return c.alloc.FinishGoldenRemoval(ctx, g.ID)
@@ -2165,16 +2184,35 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 			continue
 		}
 
-		// WHEN IT WAS ASKED, before its answer: a golden published while it answered is never one its
-		// listing should have seen.
+		// WHAT ITS LISTING SHOULD READ, read before it is asked (#516 stage 4): a golden published or retired
+		// while it is answered is never one it is held to have missed.
+		measures := min(n.Wire, target.Wire) >= nodeapi.VersionGoldenStorage
+
+		var unread []string
+
+		if measures {
+			if unread, err = c.alloc.UnreadGoldensOf(ctx, n.Store); err != nil {
+				c.log.Warn("could not read a store's unread goldens; its listing records nothing this pass",
+					"store", n.Store, "error", err)
+
+				measures = false
+			}
+		}
+
 		listedAt := c.now()
 
-		res, _, err := c.Ask(ctx, n.Name, nodeapi.CommandGoldenDisks, nodeapi.WorkspaceCommand{},
+		res, _, err := c.wire.WorkspaceCommand(ctx, n.Name, nodeapi.CommandGoldenDisks, nodeapi.WorkspaceCommand{},
 			nodeplane.WorkspaceDispatch{})
 		if err != nil || !res.OK {
 			errs = append(errs, fmt.Errorf("list golden families on %s: %w", n.Name, resultErr(res, err)))
 
 			continue
+		}
+
+		// AN ANSWER WITH NO LISTING IS NONE, never an empty store (#516 stage 4).
+		if res.Workspace == nil {
+			measures = false
+			res.Workspace = &nodeapi.WorkspaceResult{}
 		}
 
 		// A STORE IS ASKED OF ONE HOST THAT ANSWERS: another host of it is tried after
@@ -2188,8 +2226,8 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 
 		// WHAT EACH GOLDEN OF THIS DEPLOYMENT'S HOLDS IN THE STORE (#516 stage 4): read with no VMM running, so
 		// a golden from before its disk was read, a retired one and a runner's are measured too.
-		if min(n.Wire, target.Wire) >= nodeapi.VersionGoldenStorage {
-			c.recordListing(ctx, n.Name, target.LedgerEpoch, n.Store, listedAt, res.Workspace.Disks, named)
+		if measures {
+			c.recordListing(ctx, n.Name, target.LedgerEpoch, n.Store, listedAt, unread, res.Workspace.Disks, named)
 		}
 
 		var reclaim []string
@@ -2683,12 +2721,12 @@ func (c *Controller) pruneSuspendPaces(open []workspace.Workspace) {
 }
 
 // recordListing records what node's registration epoch said listing store at a wire that says each golden
-// family's size, asked at listedAt (#516 stage 4): the size of each family of this deployment's that a
-// golden names, and that the store was listed, which holds its goldens' unread disks to the limit from then
-// on. A size past what a disk can be is left out, as one not read. Nothing it could not write decides
-// anything: it is said, and asked again on the next pass.
+// family's size, at listedAt (#516 stage 4): the size of each family of this deployment's that a golden
+// names, that each of unread, read before it was asked, is still unread, and that the store was listed,
+// which holds its goldens to the limit from then on. A size past what a disk can be is left out, as one not
+// read. Nothing it could not write decides anything: it is said, and asked again on the next pass.
 func (c *Controller) recordListing(ctx context.Context, node string, epoch int64, store string, listedAt time.Time,
-	disks []nodeapi.GoldenDisk, named map[string]bool,
+	unread []string, disks []nodeapi.GoldenDisk, named map[string]bool,
 ) {
 	sizes := map[string]int64{}
 
@@ -2699,7 +2737,7 @@ func (c *Controller) recordListing(ctx context.Context, node string, epoch int64
 		}
 	}
 
-	recorded, err := c.alloc.RecordStoreListing(ctx, node, epoch, store, listedAt, sizes)
+	recorded, err := c.alloc.RecordStoreListing(ctx, node, epoch, store, listedAt, unread, sizes)
 	if err != nil {
 		c.log.Warn("could not record what a store's listing said its goldens hold", "store", store, "node", node,
 			"error", err)
