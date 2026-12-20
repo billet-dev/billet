@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/billet-dev/billet/internal/agentauth"
@@ -50,8 +49,6 @@ type Homes struct {
 	ceph       string
 	run        runner
 	wait       time.Duration
-	// generationsMarked is set once this process made the generations marker (markGenerations).
-	generationsMarked atomic.Bool
 }
 
 // HomesOption configures Homes.
@@ -185,6 +182,18 @@ type subvolumeInfo struct {
 // generation (EACCES, one provisioned before them) still makes homes, unguarded, which no
 // removal is available to until its caps are added; any other failure fails the start.
 func (h *Homes) Ensure(ctx context.Context, owner agentauth.Owner, compute string) (agentauth.Home, error) {
+	return h.EnsureFenced(ctx, owner, compute, func(context.Context) error { return nil })
+}
+
+// EnsureFenced is Ensure asking ready before each change it makes of the cluster (#2244): the subvolume's `create`
+// (E2), its guard (E5), its generation (E6) and the key's authorize (E8). ready is nil only while the caller may
+// still give the key: a control plane's proves it still holds its claim and the key is still owed
+// (alloc.ProveComputeHomeOwed), so a give whose process stopped across a controller's handover changes nothing once
+// its successor revoked the key or a removal was admitted. Ensure, its unfenced form, is for a caller that holds no
+// claim to lose: tests and the real homes tests.
+func (h *Homes) EnsureFenced(ctx context.Context, owner agentauth.Owner, compute string,
+	ready func(context.Context) error,
+) (agentauth.Home, error) {
 	if err := owner.Validate(); err != nil {
 		return agentauth.Home{}, err
 	}
@@ -215,6 +224,11 @@ func (h *Homes) Ensure(ctx context.Context, owner agentauth.Owner, compute strin
 	// pool's default namespace and `authorize` writes a pool-wide OSD cap, which
 	// would read every other home's objects. Create on an existing subvolume
 	// re-applies the size and mode (measured), so this converges a changed quota.
+	// E2, FENCED.
+	if err := ready(ctx); err != nil {
+		return agentauth.Home{}, err
+	}
+
 	if _, err := h.cmd(ctx, "fs", "subvolume", "create", h.cfg.FS, name, "--group_name", h.cfg.Group,
 		"--size", size, "--namespace-isolated", "--mode", "0700"); err != nil {
 		return agentauth.Home{}, fmt.Errorf("ceph: create the home %s: %w", name, err)
@@ -225,13 +239,18 @@ func (h *Homes) Ensure(ctx context.Context, owner agentauth.Owner, compute strin
 		return agentauth.Home{}, err
 	}
 
-	if err := h.guard(ctx, name, info.Path, absent); err != nil {
+	if err := h.guard(ctx, name, info.Path, absent, ready); err != nil {
 		return agentauth.Home{}, err
 	}
 
 	// `authorize` PRINTS NOTHING (measured), so the key is read back below with the
 	// caps it carries, which is the proof. A second authorize of the same entity
 	// keeps its key.
+	// E8, FENCED.
+	if err := ready(ctx); err != nil {
+		return agentauth.Home{}, err
+	}
+
 	if _, err := h.cmd(ctx, "fs", "subvolume", "authorize", h.cfg.FS, name, entity, "--group_name", h.cfg.Group,
 		"--access_level", "rw"); err != nil {
 		return agentauth.Home{}, fmt.Errorf("ceph: authorize the home %s's key: %w", name, err)
@@ -277,45 +296,62 @@ func (h *Homes) Ensure(ctx context.Context, owner agentauth.Owner, compute strin
 // stalled between its `create` and its guard, while another found the home there and gave a key,
 // can take a guard holding what that key wrote: a guard kept until the home's removal, never a
 // home removed (accepted, billet-manager 2026-12-20).
-func (h *Homes) guard(ctx context.Context, name, at string, made bool) error {
+func (h *Homes) guard(ctx context.Context, name, at string, made bool, ready func(context.Context) error) error {
 	incarnation, _ := strings.CutPrefix(at, "/volumes/"+h.cfg.Group+"/"+name+"/")
 	if !config.CephFSIncarnationValid(incarnation) {
 		return fmt.Errorf("ceph: the home %s's path does not end with one incarnation", name)
 	}
 
-	// E4: THE GENERATION AND THE MARK, before anything is moved.
+	// E4: THE GENERATION AND THE MARK, before anything is moved. AN IDENTITY WHOSE CAPS REFUSE THE GENERATION'S READ
+	// gives as before, moving nothing of it (#2244's accepted downgrade), decided here once: a generation is never
+	// written by a start that could not read it.
 	before, err := h.generation(ctx, name)
+	if errors.Is(err, ErrRemovalUnavailable) {
+		if !made {
+			return nil
+		}
+
+		if err := ready(ctx); err != nil {
+			return err
+		}
+
+		return h.takeGuard(ctx, name, incarnation)
+	}
+
 	if err == nil {
 		err = h.notBeingRemoved(ctx, name, incarnation, before)
 	}
 
-	switch {
-	case errors.Is(err, ErrRemovalUnavailable):
-		// AN IDENTITY WITHOUT THE CAPS reads no mark, and gives as before (#2244's accepted downgrade).
-	case err != nil:
+	if err != nil {
 		return err
 	}
 
-	// E5.
+	// E5, FENCED.
 	if made {
+		if err := ready(ctx); err != nil {
+			return err
+		}
+
 		if err := h.takeGuard(ctx, name, incarnation); err != nil {
 			return err
 		}
 	}
 
-	// E6.
+	// E6, FENCED.
 	generation, err := newGeneration()
 	if err != nil {
+		return err
+	}
+
+	if err := ready(ctx); err != nil {
 		return err
 	}
 
 	_, err = h.cmd(ctx, "fs", "subvolume", "metadata", "set", h.cfg.FS, name, homeGenerationKey, generation,
 		"--group_name", h.cfg.Group)
 
-	switch {
-	case exitedWith(err, exitEACCES):
-		return nil
-	case err != nil:
+	if err != nil {
+		// AN IDENTITY THAT READ THE GENERATION AND MAY NOT WRITE IT is no identity billet's caps make.
 		return fmt.Errorf("ceph: the home %s's generation could not be moved: %w", name, err)
 	}
 
@@ -328,19 +364,17 @@ func (h *Homes) guard(ctx context.Context, name, at string, made bool) error {
 	return h.markGenerations(ctx)
 }
 
-// notBeingRemoved is nil unless name, incarnation, holds its incarnation's mark at generation
+// notBeingRemoved is nil unless name, incarnation, holds the mark of a removal at generation
 // (ErrHomeBeingRemoved); a mark that could not be read is could-not-tell.
 func (h *Homes) notBeingRemoved(ctx context.Context, name, incarnation, generation string) error {
-	mark, err := h.metadata(ctx, name, removingKey(incarnation))
+	mark, err := h.metadata(ctx, name, removingKey(incarnation, generation))
 
 	var removing bool
 	if err == nil {
-		removing, err = markedAt(mark, generation)
+		removing, err = marked(mark)
 	}
 
 	switch {
-	case errors.Is(err, ErrRemovalUnavailable):
-		return err
 	case err != nil:
 		return fmt.Errorf("ceph: whether the home %s is being removed could not be told: %w", name, err)
 	case removing:
@@ -372,18 +406,14 @@ func (h *Homes) takeGuard(ctx context.Context, name, incarnation string) error {
 // takes it back. It is empty, mode 0000, and no key is ever given to it.
 const generationsMarker = "billet-generations"
 
-// markGenerations makes the generations marker, once a process.
+// markGenerations makes the generations marker, at every giving that moved a generation: a `create` of it there
+// already changes nothing (measured), and a marker made once a process would be missed by a cluster the process
+// reached later.
 func (h *Homes) markGenerations(ctx context.Context) error {
-	if h.generationsMarked.Load() {
-		return nil
-	}
-
 	if _, err := h.cmd(ctx, "fs", "subvolume", "create", h.cfg.FS, generationsMarker, "--group_name", h.cfg.Group,
 		"--mode", "0000"); err != nil {
 		return fmt.Errorf("ceph: the homes' generations marker could not be made: %w", err)
 	}
-
-	h.generationsMarked.Store(true)
 
 	return nil
 }

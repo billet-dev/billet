@@ -293,7 +293,7 @@ func (f *homesFake) mark(name, incarnation, removal, generation string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.setMetadata(name, removingKey(incarnation), removingMark(removal, generation))
+	f.setMetadata(name, removingKey(incarnation, generation), removal)
 }
 
 func (f *homesFake) isRemoved(name string) bool {
@@ -371,9 +371,9 @@ func TestEnsureProvisionsAnIsolatedHomeAndProvesItsKey(t *testing.T) {
 		"fs subvolume create homes " + name + " --group_name billet --size 1073741824 --namespace-isolated --mode 0700",
 		"fs subvolume info homes " + name + " --group_name billet",
 		"fs subvolume metadata get homes " + name + " billet-generation --group_name billet",
-		"fs subvolume metadata get homes " + name + " " + removingKey(homeIncarnation) + " --group_name billet",
+		"fs subvolume metadata get homes " + name + " " + removingKey(homeIncarnation, "") + " --group_name billet",
 		"fs subvolume metadata set homes " + name + " billet-generation GEN --group_name billet",
-		"fs subvolume metadata get homes " + name + " " + removingKey(homeIncarnation) + " --group_name billet",
+		"fs subvolume metadata get homes " + name + " " + removingKey(homeIncarnation, "") + " --group_name billet",
 		"fs subvolume create homes " + generationsMarker + " --group_name billet --mode 0000",
 		"fs subvolume authorize homes " + name + " billet-home-homes-billet-" + name + "-" + homeCompute + " --group_name billet --access_level rw",
 		"auth get client.billet-home-homes-billet-" + name + "-" + homeCompute,

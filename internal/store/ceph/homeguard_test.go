@@ -74,8 +74,9 @@ func TestEnsureGuardsAHomeItMakesAndMovesItsGenerationEachGiving(t *testing.T) {
 	}
 }
 
-// AN IDENTITY WITHOUT THE CAPS STILL MAKES HOMES, UNGUARDED; ANY OTHER FAILURE OF THE GUARD, THE GENERATION OR THE
-// READ BEFORE THE CREATE FAILS THE START BEFORE ANY KEY IS GIVEN.
+// AN IDENTITY WITHOUT THE CAPS STILL MAKES HOMES, UNGUARDED, whose guard or generation commands are all refused;
+// ANY OTHER FAILURE OF THE GUARD, THE GENERATION OR THE READ BEFORE THE CREATE, a generation read and its write
+// refused among them, FAILS THE START BEFORE ANY KEY IS GIVEN.
 func TestEnsureFailsBeforeAKeyWhereItsGuardCouldNotBeTold(t *testing.T) {
 	t.Parallel()
 
@@ -87,10 +88,11 @@ func TestEnsureFailsBeforeAKeyWhereItsGuardCouldNotBeTold(t *testing.T) {
 		answer reply
 		ok     bool
 	}{
-		"a guard refused for the caps":      {"fs subvolume snapshot create", denied, true},
-		"a generation refused for the caps": {"fs subvolume metadata set", denied, true},
-		"a guard that could not be told":    {"fs subvolume snapshot create", broken, false},
-		"a generation not moved":            {"fs subvolume metadata set", broken, false},
+		"a guard refused for the caps":            {"fs subvolume snapshot create", denied, true},
+		"the generation's caps gone":              {"fs subvolume metadata", denied, true},
+		"a generation read and its write refused": {"fs subvolume metadata set", denied, false},
+		"a guard that could not be told":          {"fs subvolume snapshot create", broken, false},
+		"a generation not moved":                  {"fs subvolume metadata set", broken, false},
 	} {
 		f := newHomesFake()
 		h := newTestHomes(t, f)
@@ -151,8 +153,8 @@ func TestAGuardedHomeIsRemovedByItsGuardUnderReadyThenRm(t *testing.T) {
 	commands := f.commands()[before:]
 	metadata := indexOf(commands, "fs subvolume metadata get homes "+name+" billet-generation")
 	listed := indexOf(commands, "fs subvolume snapshot ls homes "+name)
-	mark := indexOf(commands, "fs subvolume metadata set homes "+name+" "+removingKey(homeIncarnation)+" "+
-		removingMark(testRemoval, admitted.Generation)+" ")
+	mark := indexOf(commands, "fs subvolume metadata set homes "+name+" "+
+		removingKey(homeIncarnation, admitted.Generation)+" "+testRemoval+" ")
 	guard := indexOf(commands, "fs subvolume snapshot rm homes "+name+" "+guardName(homeIncarnation)+" ")
 	rm := indexOf(commands, "fs subvolume rm homes "+name)
 
@@ -523,9 +525,36 @@ func TestAMarkThatFindsTheHomeChangedDeletesNothing(t *testing.T) {
 	before := len(f.commands())
 	err := h.Remove(t.Context(), homeOwner, admitted, testRemoval, readyNow)
 
-	if commands := f.commands()[before:]; err != nil || indexOf(commands, "fs subvolume snapshot rm") >= 0 ||
+	commands := f.commands()[before:]
+	mark := indexOf(commands, setMark(name))
+
+	if err != nil || mark < 0 || indexOf(commands, "fs subvolume snapshot rm") >= 0 ||
+		indexOf(commands, "fs subvolume rm") >= 0 ||
+		indexOf(commands[mark+1:], "fs subvolumegroup getpath homes billet") < 0 ||
+		indexOf(commands[mark+1:], "fs subvolume info homes "+name) < 0 {
+		t.Errorf("a home gone as it was marked: %v after %v; want its absence proved after the mark, nothing deleted",
+			err, commands)
+	}
+
+	// GONE AS IT WAS MARKED, AND THERE AGAIN BY ITS PROOF: not proved gone, and nothing deleted.
+	f, h, name = guardedHome(t)
+	admitted = mustState(t, h)
+	f.before = func(key string) {
+		switch {
+		case strings.HasPrefix(key, setMark(name)):
+			f.removed[name] = true
+		case f.isRemoved(name) && strings.HasPrefix(key, "fs subvolumegroup getpath"):
+			f.before = nil
+			f.removed[name] = false
+		}
+	}
+
+	before = len(f.commands())
+	err = h.Remove(t.Context(), homeOwner, admitted, testRemoval, readyNow)
+
+	if commands := f.commands()[before:]; err == nil || indexOf(commands, "fs subvolume snapshot rm") >= 0 ||
 		indexOf(commands, "fs subvolume rm") >= 0 {
-		t.Errorf("a home gone as it was marked: %v after %v; want its absence proved, nothing deleted", err, commands)
+		t.Errorf("a home there again by its proof: %v after %v; want could-not-tell, nothing deleted", err, commands)
 	}
 
 	// GIVEN AGAIN AS IT WAS MARKED.
@@ -568,6 +597,33 @@ func TestAMarkThatFindsTheHomeChangedDeletesNothing(t *testing.T) {
 		t.Errorf("a legacy home made again as it was marked: %v after %v; want ErrHomeGivenSince, no rm", err, commands)
 	}
 
+	// MADE AGAIN, UNGUARDED, BETWEEN ITS GENERATION'S READ AND ITS INCARNATION'S, a home made before generations, as a
+	// make whose guard never came would leave it: the generation read first, the incarnation then, so the home there
+	// now is seen as another and nothing is asked of it.
+	f = newHomesFake()
+	h = newTestHomes(t, f)
+	name = h.Name(homeOwner)
+	admitted = mustState(t, h)
+	marked := false
+	f.before = func(key string) {
+		switch {
+		case strings.HasPrefix(key, setMark(name)):
+			marked = true
+		case marked && strings.HasPrefix(key, "fs subvolume metadata get homes "+name+" billet-generation"):
+			f.before = nil
+			f.incarnation = "0f7c3d1e-8a2b-4c5d-9e6f-a1b2c3d4e5f6"
+		}
+	}
+
+	before = len(f.commands())
+	err = h.Remove(t.Context(), homeOwner, admitted, testRemoval, readyNow)
+
+	if commands := f.commands()[before:]; !errors.Is(err, ErrHomeGivenSince) ||
+		indexOf(commands, "fs subvolume rm") >= 0 {
+		t.Errorf("a legacy home made again as its generation was read again: %v after %v; want ErrHomeGivenSince, "+
+			"no rm", err, commands)
+	}
+
 	// A SECOND READY THAT REFUSES.
 	f, h, name = guardedHome(t)
 	admitted = mustState(t, h)
@@ -600,8 +656,8 @@ func TestAMarkThatFindsTheHomeChangedDeletesNothing(t *testing.T) {
 	}
 }
 
-// A GROUP WHOSE HOMES WERE GIVEN GENERATIONS SAYS SO ON THE CLUSTER (#2244): the first giving that moves one makes
-// the generations marker, once a process; and Check fails where the marker is there and the identity's caps no longer
+// A GROUP WHOSE HOMES WERE GIVEN GENERATIONS SAYS SO ON THE CLUSTER (#2244): every giving that moves one makes the
+// generations marker, a `create` there already changing nothing; and Check fails where the marker is there and the identity's caps no longer
 // move generations, warns only where it is not, and fails where whether it is there could not be told.
 func TestAGroupGivenGenerationsHoldsItsIdentityToTheirCaps(t *testing.T) {
 	t.Parallel()
@@ -619,8 +675,9 @@ func TestAGroupGivenGenerationsHoldsItsIdentityToTheirCaps(t *testing.T) {
 		}
 	}
 
-	if marks != 1 || f.isRemoved(generationsMarker) {
-		t.Fatalf("the marker was made %d times, there %v; want once, there", marks, !f.isRemoved(generationsMarker))
+	// AT EVERY GIVING THAT MOVED A GENERATION: the guarded home's first and its second.
+	if marks != 2 || f.isRemoved(generationsMarker) {
+		t.Fatalf("the marker was made %d times, there %v; want at each of the two givings, there", marks, !f.isRemoved(generationsMarker))
 	}
 
 	refused := reply{err: cacheExitError{code: exitEACCES, message: "exit status 13"}}
@@ -638,6 +695,10 @@ func TestAGroupGivenGenerationsHoldsItsIdentityToTheirCaps(t *testing.T) {
 			answers: map[string]reply{"fs subvolume metadata get homes " + removalProbeName: refused}},
 		"given, the generation's probe stalled": {there: true, fails: true,
 			answers: map[string]reply{"fs subvolume metadata get homes " + removalProbeName: stalled}},
+		"given, the generation's write refused": {there: true, fails: true,
+			answers: map[string]reply{"fs subvolume metadata set homes " + removalProbeName: refused}},
+		"given, the generation's write stalled": {there: true, fails: true,
+			answers: map[string]reply{"fs subvolume metadata set homes " + removalProbeName: stalled}},
 		"given, only a snapshot's removal refused": {there: true, fails: false,
 			answers: map[string]reply{"fs subvolume snapshot rm homes " + removalProbeName: refused}},
 		"never given, the caps gone": {there: false, fails: false,
@@ -699,4 +760,90 @@ func mustState(t *testing.T, h *Homes) HomeState {
 	}
 
 	return state
+}
+
+// ENSURE ASKS ITS FENCE BEFORE EACH CHANGE IT MAKES (#2244): before the subvolume's `create`, its guard, its
+// generation and the key's authorize, in that order; a fence that refuses at any of them stops that change and every
+// one after it, so a give whose caller lost its claim changes nothing more of the cluster.
+func TestEnsureAsksItsFenceBeforeEachChange(t *testing.T) {
+	t.Parallel()
+
+	changes := []string{"fs subvolume create homes h", "fs subvolume snapshot create", "fs subvolume metadata set",
+		"fs subvolume authorize"}
+
+	for refuse := 1; refuse <= len(changes); refuse++ {
+		f := newHomesFake()
+		h := newTestHomes(t, f)
+		f.removed[h.Name(homeOwner)] = true
+		asked := 0
+
+		_, err := h.EnsureFenced(t.Context(), homeOwner, homeCompute, func(context.Context) error {
+			asked++
+
+			if asked == refuse {
+				return errors.New("the claim is lost")
+			}
+
+			return nil
+		})
+
+		commands := f.commands()
+
+		if err == nil || asked != refuse {
+			t.Errorf("refused at fence %d: Ensure = %v after %d asks; want it refused there", refuse, err, asked)
+		}
+
+		for i, change := range changes {
+			sent := indexOf(commands, change) >= 0
+			if want := i < refuse-1; sent != want {
+				t.Errorf("refused at fence %d: %q sent %v; want %v:\n%s", refuse, change, sent, want,
+					strings.Join(commands, "\n"))
+			}
+		}
+	}
+}
+
+// A RUN HELD AT ITS FIRST READY WHILE ITS HOME IS REMOVED AND MADE AGAIN CHANGES NOTHING OF THE NEW HOME (#2244): its
+// mark lands under the old incarnation's key, where nothing reads it, its read again finds another incarnation and
+// stops before any delete, and the new home is still given.
+func TestARunHeldBeforeItsMarkChangesNothingOfTheHomeMadeSince(t *testing.T) {
+	t.Parallel()
+
+	const since = "0f7c3d1e-8a2b-4c5d-9e6f-a1b2c3d4e5f6"
+
+	f, h, name := guardedHome(t)
+	admitted := mustState(t, h)
+	readies := 0
+
+	err := h.Remove(t.Context(), homeOwner, admitted, testRemoval, func(ctx context.Context) (context.Context,
+		context.CancelFunc, error,
+	) {
+		readies++
+
+		// THE HOME REMOVED AND MADE AGAIN, guarded, while this run waited at its first ready.
+		if readies == 1 {
+			f.mu.Lock()
+			f.incarnation = since
+			f.snapshots[name] = []string{guardName(since)}
+			f.generation[name] = "fedcba9876543210"
+			f.mu.Unlock()
+		}
+
+		return readyNow(ctx)
+	})
+
+	if !errors.Is(err, ErrHomeGivenSince) || indexOf(f.commands(), "fs subvolume snapshot rm") >= 0 ||
+		indexOf(f.commands(), "fs subvolume rm homes "+name) >= 0 {
+		t.Fatalf("a run held before its mark: %v after %v; want ErrHomeGivenSince, nothing deleted", err, f.commands())
+	}
+
+	// THE NEW HOME READS UNMARKED AND GUARDED, so a start gives it (the fake's keys name the first incarnation's path,
+	// so its Ensure is held to that elsewhere; what decides here is the mark, which Ensure reads as State does).
+	if got := mustState(t, h); got != (HomeState{Incarnation: since, Generation: "fedcba9876543210", Guarded: true}) {
+		t.Errorf("the home made since, after the held run marked it: %+v; want it unmarked, guarded", got)
+	}
+
+	if err := h.notBeingRemoved(t.Context(), name, since, "fedcba9876543210"); err != nil {
+		t.Errorf("a start of the home made since: %v; want it not refused", err)
+	}
 }

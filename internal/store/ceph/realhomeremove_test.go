@@ -250,8 +250,7 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 		t.Fatalf("a removal refused for its guard left the home as %q; want %s", got, incarnation)
 	}
 
-	if err := h.markRemoving(ctx, h.Name(revoked), incarnation,
-		removingMark(abandonedRemoval, second.Generation)); err != nil {
+	if err := h.markRemoving(ctx, h.Name(revoked), incarnation, second.Generation, abandonedRemoval); err != nil {
 		t.Fatalf("mark the home as an abandoned removal's run would: %v", err)
 	}
 

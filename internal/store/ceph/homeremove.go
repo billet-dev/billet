@@ -130,13 +130,13 @@ func (h *Homes) stateOf(ctx context.Context, name, incarnation string) (HomeStat
 		return HomeState{}, err
 	}
 
-	mark, err := h.metadata(ctx, name, removingKey(incarnation))
+	// THE MARK AT THE GENERATION READ: one at another is a stale run's, on a home given again since, under its own key.
+	mark, err := h.metadata(ctx, name, removingKey(incarnation, generation))
 	if err != nil {
 		return HomeState{}, err
 	}
 
-	// THE MARK COUNTS ONLY AT THE GENERATION READ: one at another is a stale run's, on a home given again since.
-	removing, err := markedAt(mark, generation)
+	removing, err := marked(mark)
 	if err != nil {
 		return HomeState{}, fmt.Errorf("%w: %s", err, name)
 	}
@@ -428,25 +428,28 @@ func (h *Homes) markAndUnguard(ctx context.Context, name, incarnation, generatio
 	guarded bool,
 ) (bool, error) {
 	// R5.
-	switch err := h.markRemoving(ctx, name, incarnation, removingMark(removal, generation)); {
+	switch err := h.markRemoving(ctx, name, incarnation, generation, removal); {
 	case errors.Is(err, errHomeGone):
 		return true, nil
 	case err != nil:
 		return false, err
 	}
 
-	// R6.
-	again, err := h.incarnation(ctx, name)
+	// R6: THE GENERATION, THEN THE INCARNATION, so a generation read absent for a subvolume gone is seen as that.
+	moved, err := h.generation(ctx, name)
 
-	var moved string
-	if err == nil && again == incarnation {
-		moved, err = h.generation(ctx, name)
+	var again string
+	if err == nil {
+		again, err = h.incarnation(ctx, name)
 	}
 
 	switch {
 	case err != nil:
 		return false, fmt.Errorf("ceph: the home %s was marked, and whether it is still the one admitted could not "+
 			"be told, so nothing was deleted: %w", name, err)
+	case again == "":
+		// GONE AS IT WAS READ AGAIN: its absence is proved, and nothing destructive asked.
+		return true, nil
 	case again != incarnation:
 		return false, fmt.Errorf("%w: the home %s changed as it was marked, and nothing was deleted",
 			ErrHomeGivenSince, name)
@@ -466,10 +469,11 @@ func (h *Homes) markAndUnguard(ctx context.Context, name, incarnation, generatio
 // errHomeGone is a mark's set answered ENOENT: the subvolume is not there.
 var errHomeGone = errors.New("ceph: the home is not there")
 
-// markRemoving sets name's incarnation's removingKey to mark (removingMark, #2244); a home not there is errHomeGone.
-func (h *Homes) markRemoving(ctx context.Context, name, incarnation, mark string) error {
-	_, err := h.cmd(ctx, "fs", "subvolume", "metadata", "set", h.cfg.FS, name, removingKey(incarnation), mark,
-		"--group_name", h.cfg.Group)
+// markRemoving sets name's removingKey for incarnation at generation to removal (#2244); a home not there is
+// errHomeGone.
+func (h *Homes) markRemoving(ctx context.Context, name, incarnation, generation, removal string) error {
+	_, err := h.cmd(ctx, "fs", "subvolume", "metadata", "set", h.cfg.FS, name, removingKey(incarnation, generation),
+		removal, "--group_name", h.cfg.Group)
 
 	switch {
 	case err == nil:

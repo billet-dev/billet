@@ -1106,7 +1106,8 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	grant := func(o agentauth.Owner) agentauth.Home {
 		t.Helper()
 
-		home, err := homes.homes.Ensure(ctx, o, computes[o])
+		// NO CLAIM TO LOSE: this test gives the key itself, not through a controller, so its fence holds.
+		home, err := homes.homes.EnsureFenced(ctx, o, computes[o], func(context.Context) error { return nil })
 		if err != nil {
 			t.Fatalf("give %s a key to their home: %v", o, err)
 		}

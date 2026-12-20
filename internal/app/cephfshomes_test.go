@@ -29,7 +29,9 @@ const (
 // fakeCephClient is the cluster as CephFSHomes asks it: it answers each Where in turn
 // from wheres (the last answer repeating), and records each revocation.
 type fakeCephClient struct {
-	mu        sync.Mutex
+	mu sync.Mutex
+	// fenced counts the gives that asked their fence (EnsureFenced).
+	fenced    int
 	wheres    []string
 	asked     int
 	revokeErr error
@@ -63,6 +65,21 @@ func (*fakeCephClient) Name(owner agentauth.Owner) string {
 
 func (*fakeCephClient) Entity(name, compute string) string {
 	return "billet-home-homes-billet-" + name + "-" + compute
+}
+
+// EnsureFenced asks ready before anything, as ceph.Homes does before its first change, and is Ensure on its word.
+func (f *fakeCephClient) EnsureFenced(ctx context.Context, owner agentauth.Owner, compute string,
+	ready func(context.Context) error,
+) (agentauth.Home, error) {
+	f.mu.Lock()
+	f.fenced++
+	f.mu.Unlock()
+
+	if err := ready(ctx); err != nil {
+		return agentauth.Home{}, err
+	}
+
+	return f.Ensure(ctx, owner, compute)
 }
 
 func (f *fakeCephClient) Ensure(_ context.Context, owner agentauth.Owner, compute string) (agentauth.Home, error) {

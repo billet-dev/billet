@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 const (
@@ -136,5 +137,85 @@ func TestARecordsGuardIsHeldToWhatTheLedgerWrites(t *testing.T) {
 		if _, err := got.Window(); !errors.Is(err, ErrHomeRemovalDamaged) {
 			t.Errorf("%s: Window = %v; want ErrHomeRemovalDamaged", what, err)
 		}
+	}
+}
+
+// A START OR A RENEWAL MAY CHANGE A HOME ONLY WHILE ITS KEY IS OWED (#2244): the fence a give asks before each change
+// it would make of the cluster holds while the compute is charged and its key's record owed, for the owner and entity
+// recorded, and refuses once the key is revoked (a successor's move a stale give across a handover finds), at another
+// place or entity, and under an open removal.
+func TestAGiveIsFencedOnItsKeyStillOwed(t *testing.T) {
+	a, epoch := newWorkspaceAllocator(t)
+	g := publishedGolden(t, a, epoch)
+	_, c := runningWorkspace(t, a, g, "fenced")
+	ctx := t.Context()
+
+	if err := a.ProveComputeHomeOwed(ctx, c.ID, homePlace, homeEntity, 51, 52); !errors.Is(err,
+		ErrComputeHomeNotOwed) {
+		t.Fatalf("a key never recorded: %v; want ErrComputeHomeNotOwed", err)
+	}
+
+	if err := a.RecordComputeHome(ctx, c.ID, homePlace, homeEntity, 51, 52); err != nil {
+		t.Fatalf("RecordComputeHome: %v", err)
+	}
+
+	if err := a.ProveComputeHomeOwed(ctx, c.ID, homePlace, homeEntity, 51, 52); err != nil {
+		t.Fatalf("a key owed: %v; want the give fenced through", err)
+	}
+
+	// A RECORD NOT OWED, whatever its compute's phase (one the ledger never writes beside a charged compute, read as
+	// the record says), is no key a give may still make.
+	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE workspace_compute_homes SET state = 'revoked' WHERE compute_id = $1`,
+			c.ID)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.ProveComputeHomeOwed(ctx, c.ID, homePlace, homeEntity, 51, 52); !errors.Is(err,
+		ErrComputeHomeNotOwed) {
+		t.Errorf("a record revoked: %v; want ErrComputeHomeNotOwed", err)
+	}
+
+	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE workspace_compute_homes SET state = 'owed' WHERE compute_id = $1`,
+			c.ID)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for what, err := range map[string]error{
+		"another place":  a.ProveComputeHomeOwed(ctx, c.ID, "cephfs other homes/billet", homeEntity, 51, 52),
+		"another entity": a.ProveComputeHomeOwed(ctx, c.ID, homePlace, homeEntity+"x", 51, 52),
+		"another owner":  a.ProveComputeHomeOwed(ctx, c.ID, homePlace, homeEntity, 51, 53),
+	} {
+		if !errors.Is(err, ErrComputeHomeNotOwed) {
+			t.Errorf("%s: %v; want ErrComputeHomeNotOwed", what, err)
+		}
+	}
+
+	if err := a.MarkComputeGone(ctx, c.ID, c.Epoch, workspace.ProofInventoryAbsent, ""); err != nil {
+		t.Fatalf("MarkComputeGone: %v", err)
+	}
+
+	if err := a.ProveComputeHomeOwed(ctx, c.ID, homePlace, homeEntity, 51, 52); !errors.Is(err,
+		ErrComputeHomeNotOwed) {
+		t.Errorf("a compute proved gone: %v; want ErrComputeHomeNotOwed", err)
+	}
+
+	if err := a.MarkComputeHomeRevoked(ctx, c.ID, homePlace); err != nil {
+		t.Fatalf("MarkComputeHomeRevoked: %v", err)
+	}
+
+	if _, err := a.BeginHomeRemoval(ctx, 51, 52, config.HomesCephFS, testPlace, "", "operator"); err != nil {
+		t.Fatalf("BeginHomeRemoval: %v", err)
+	}
+
+	if err := a.ProveComputeHomeOwed(ctx, c.ID, homePlace, homeEntity, 51, 52); !errors.Is(err, ErrHomeRemovalOpen) {
+		t.Errorf("under an open removal: %v; want ErrHomeRemovalOpen", err)
 	}
 }

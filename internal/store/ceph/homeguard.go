@@ -11,7 +11,6 @@ import (
 	"io"
 	"regexp"
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/billet-dev/billet/internal/config"
@@ -43,43 +42,34 @@ const guardPrefix = "billet-guard-"
 // homeGenerationKey is the subvolume metadata key a home's generation is kept under.
 const homeGenerationKey = "billet-generation"
 
-// removingKey is the subvolume metadata key a removal of incarnation sets just before it deletes the home's guard,
-// or, for a home without one, before its `rm` (#2244), to removingMark: a key of each incarnation's own, so a stale
-// run's mark, written on a home made again after its last read, lands on its own incarnation's key and never
-// replaces the mark of the home there. A home holding its incarnation's mark at its generation is never given again
-// (Ensure refuses it, before it moves the generation and again just before it gives a key): a run whose host stopped
-// after the guard went, its removal abandoned meanwhile, would otherwise `rm` a home given again unguarded. And a
-// guard a removal was admitted with is taken for gone by a run only where that mark is there at its generation, which
-// only a run sets before it deletes a guard, so a guard something else deleted refuses every run. A mark at another
-// generation (a stale run's, on a home given again since) counts for nothing.
-func removingKey(incarnation string) string { return "billet-removing-" + incarnation }
-
-// removingMark is the mark removal sets, admitted at generation ("" for a home that held none).
-func removingMark(removal, generation string) string {
+// removingKey is the subvolume metadata key a removal of incarnation admitted at generation ("" for a home that held
+// none, spelled `none`) sets, to its own id, just before it deletes the home's guard or, for a home without one,
+// before its `rm` (#2244): a key of each incarnation's and each generation's own, so a stale run's mark, written on a
+// home made again or given again after its last read, lands on a key of its own and never replaces the live mark,
+// and no later write of any value takes the mark back. A home holding the key for its incarnation at its generation
+// is never given again (Ensure refuses it, before it moves the generation and again just before it gives a key): a
+// run whose host stopped after the guard went, its removal abandoned meanwhile, would otherwise `rm` a home given
+// again unguarded. And a guard a removal was admitted with is taken for gone by a run only where that key is there,
+// which only a run sets before it deletes a guard, so a guard something else deleted refuses every run.
+func removingKey(incarnation, generation string) string {
 	if generation == "" {
 		generation = "none"
 	}
 
-	return removal + ":" + generation
+	return "billet-removing-" + incarnation + "-" + generation
 }
 
-// markedAt is whether mark, a home's removingKey, was set at generation: false for none or another generation's,
-// and an error for a value no removal writes.
-func markedAt(mark, generation string) (bool, error) {
-	if mark == "" {
+// marked is whether mark, a removingKey's value, says a removal marked the home: false for none, and an error for a
+// value no removal writes.
+func marked(mark string) (bool, error) {
+	switch {
+	case mark == "":
 		return false, nil
-	}
-
-	removal, marked, ok := strings.Cut(mark, ":")
-	if !ok || !removalIDRe.MatchString(removal) || (marked != "none" && !GenerationValid(marked)) {
+	case !removalIDRe.MatchString(mark):
 		return false, errors.New("ceph: the home's removal mark is not one billet writes")
 	}
 
-	if generation == "" {
-		generation = "none"
-	}
-
-	return marked == generation, nil
+	return true, nil
 }
 
 // removalIDRe is a removal's id as the ledger mints it, which the marker holds.

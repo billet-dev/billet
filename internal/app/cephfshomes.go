@@ -38,7 +38,8 @@ type CephFSHomes struct {
 type cephHomesClient interface {
 	Name(owner agentauth.Owner) string
 	Entity(name, compute string) string
-	Ensure(ctx context.Context, owner agentauth.Owner, compute string) (agentauth.Home, error)
+	EnsureFenced(ctx context.Context, owner agentauth.Owner, compute string,
+		ready func(context.Context) error) (agentauth.Home, error)
 	Revoke(ctx context.Context, owner agentauth.Owner, compute string) error
 	Where(ctx context.Context) (string, error)
 	WhereOf(fsid string) string
@@ -247,11 +248,20 @@ func (*CephFSHomes) Named(_ context.Context, ws workspace.Workspace) (nodeapi.Ho
 		Owner: nodeapi.HomeOwner{Org: ws.OrganisationID, User: ws.OwnerID}}, true, nil
 }
 
-// Home provisions ws's owner's home and authorizes the key cmp mounts it with, proved
-// confined to it. The controller records the key owed before it asks.
+// Home is HomeFenced with nothing to fence: the workspace controller asks HomeFenced
+// (workspacectl.HomeFencer), and this is the plain Homes method a caller with no claim to lose has.
 func (h *CephFSHomes) Home(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute) (nodeapi.HomeDelivery,
 	error,
 ) {
+	return h.HomeFenced(ctx, ws, cmp, func(context.Context) error { return nil })
+}
+
+// HomeFenced provisions ws's owner's home and authorizes the key cmp mounts it with, proved
+// confined to it, asking ready before each change it makes of the cluster (ceph.Homes.EnsureFenced,
+// #2244). The controller records the key owed before it asks.
+func (h *CephFSHomes) HomeFenced(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute,
+	ready func(context.Context) error,
+) (nodeapi.HomeDelivery, error) {
 	// BY GITHUB'S IDS ONLY: a home named after a login would follow the name to whoever
 	// takes it next, so an owner the ledger has no ids for has no home.
 	if ws.OrganisationID <= 0 || ws.OwnerID <= 0 {
@@ -265,7 +275,7 @@ func (h *CephFSHomes) Home(ctx context.Context, ws workspace.Workspace, cmp work
 		return nodeapi.HomeDelivery{}, err
 	}
 
-	home, err := h.homes.Ensure(ctx, owner, cmp.ID)
+	home, err := h.homes.EnsureFenced(ctx, owner, cmp.ID, ready)
 
 	switch {
 	case errors.Is(err, ceph.ErrNotACompute):

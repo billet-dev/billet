@@ -102,6 +102,53 @@ func (a *Allocator) RecordComputeHome(ctx context.Context, compute, place, entit
 	})
 }
 
+// ErrComputeHomeNotOwed is a key whose record is not owed, or not there: a start or a renewal that asks for it no
+// longer may give it, since its compute's key was revoked, or was never recorded at that place.
+var ErrComputeHomeNotOwed = errors.New("the compute's key to its home is not owed, so it may not be given")
+
+// ProveComputeHomeOwed is nil while a start or a renewal may still change compute's home on the cluster and give its
+// key at place (#2244): in a write transaction, which holds the controller's claim at its epoch (a controller that
+// lost it is refused), no removal of org/user's home is open, compute is still charged, and its key's record at
+// place is there, owed, for org/user as entity. A successor that revoked the key, or a removal admitted since, is
+// what a stale start or renewal across a controller's handover finds here before each change it would make.
+func (a *Allocator) ProveComputeHomeOwed(ctx context.Context, compute, place, entity string, org, user int64) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		open, err := q.ReadOpenHomeRemoval(ctx, ledgerdb.ReadOpenHomeRemovalParams{OrgID: org, UserID: user})
+
+		switch {
+		case err == nil:
+			return fmt.Errorf("%w: removal %s", ErrHomeRemovalOpen, open.ID)
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("alloc: read owner %d/%d's open home removal: %w", org, user, err)
+		}
+
+		c, err := readComputeTx(ctx, q, compute)
+		if err != nil {
+			return err
+		}
+
+		if c.Kind != workspace.KindWorkspace || !c.Phase.Charged() {
+			return fmt.Errorf("%w: compute %s is a %s, %s", ErrComputeHomeNotOwed, compute, c.Kind, c.Phase)
+		}
+
+		rows, err := q.ListComputeHomes(ctx, compute)
+		if err != nil {
+			return fmt.Errorf("alloc: read compute %s's homes: %w", compute, err)
+		}
+
+		for i := range rows {
+			if r := &rows[i]; r.Place == place && r.State == "owed" && r.OwnerOrg == org && r.OwnerUser == user &&
+				r.Entity == entity {
+				return nil
+			}
+		}
+
+		return fmt.Errorf("%w: compute %s at %s", ErrComputeHomeNotOwed, compute, place)
+	})
+}
+
 // ComputeHomes is every place compute's key was recorded as may be given.
 func (a *Allocator) ComputeHomes(ctx context.Context, compute string) ([]ComputeHome, error) {
 	var out []ComputeHome
