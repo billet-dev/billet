@@ -507,3 +507,25 @@ func TestAHomesConfSnapshotIsRemovedAlone(t *testing.T) {
 		t.Errorf("a snapshot alone in its directory left the directory: %v", err)
 	}
 }
+
+// THE ADAPTER HANDS THE CLUSTER'S CLIENT THE CONTROLLER'S OWN FENCE (#2244): a fence that refuses gives nothing, the
+// client asked through it and ensuring nothing.
+func TestTheCephFSHomesAdapterHandsOnTheControllersFence(t *testing.T) {
+	t.Parallel()
+
+	client := &fakeCephClient{wheres: []string{"cephfs 3ca15a40-d93c-4e23-8289-ff75d0d39b85 homes/billet"}}
+	homes := &CephFSHomes{homes: client}
+	refused := errors.New("the claim is lost")
+
+	_, err := homes.HomeFenced(t.Context(), workspace.Workspace{OrganisationID: 9, OwnerID: 10},
+		workspace.Compute{ID: "0123456789abcdef0123456789abcdef"}, func(context.Context) error { return refused })
+
+	client.mu.Lock()
+	fenced, ensured := client.fenced, len(client.ensured)
+	client.mu.Unlock()
+
+	if !errors.Is(err, refused) || fenced != 1 || ensured != 0 {
+		t.Errorf("a give its fence refused: %v, fenced %d, ensured %d; want the refusal, asked once, nothing ensured",
+			err, fenced, ensured)
+	}
+}

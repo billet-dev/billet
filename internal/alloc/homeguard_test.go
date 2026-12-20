@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 	"github.com/billet-dev/billet/internal/workspace"
 )
 
@@ -217,5 +219,52 @@ func TestAGiveIsFencedOnItsKeyStillOwed(t *testing.T) {
 
 	if err := a.ProveComputeHomeOwed(ctx, c.ID, homePlace, homeEntity, 51, 52); !errors.Is(err, ErrHomeRemovalOpen) {
 		t.Errorf("under an open removal: %v; want ErrHomeRemovalOpen", err)
+	}
+}
+
+// A GIVE'S FENCE IS A WRITE AT THE CONTROLLER'S EPOCH (#2244): a controller whose successor claimed the ledger is
+// refused there (ErrLeadershipLost) though the key is still owed, which is what a give stopped across a handover
+// finds before its next change of the cluster.
+func TestAGivesFenceRefusesAControllerItsSuccessorReplaced(t *testing.T) {
+	ctx := t.Context()
+	db, admin := openTestLedgerPair(t, true)
+
+	a, err := New(db, Limits{MaxVCPU: 8, MaxMemory: 16 * config.GiB}, []config.Tier{tier("small", 2, 4*config.GiB)},
+		WithRelease(testRelease))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if _, err := db.ClaimController(ctx, "incumbent", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); err != nil {
+		t.Fatalf("ClaimController: %v", err)
+	}
+
+	reg := testRegistration(wsHost, config.ProviderFirecracker)
+	reg.VCPU, reg.Memory = 8, 16*config.GiB
+	reg.WireMax, reg.WireVersion = WorkspaceWireVersion, WorkspaceWireVersion
+	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+	reg.SuspendsWorkspaces = true
+
+	epoch, err := a.RegisterNode(ctx, reg)
+	if err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+
+	g := publishedGolden(t, a, epoch)
+	_, c := runningWorkspace(t, a, g, "handed-over")
+
+	if err := a.RecordComputeHome(ctx, c.ID, homePlace, homeEntity, 51, 52); err != nil {
+		t.Fatalf("RecordComputeHome: %v", err)
+	}
+
+	if err := a.ProveComputeHomeOwed(ctx, c.ID, homePlace, homeEntity, 51, 52); err != nil {
+		t.Fatalf("under its own claim: %v; want the give fenced through", err)
+	}
+
+	ledgertest.StageSuccessor(t, admin, "successor")
+
+	if err := a.ProveComputeHomeOwed(ctx, c.ID, homePlace, homeEntity, 51, 52); !errors.Is(err,
+		state.ErrLeadershipLost) {
+		t.Errorf("after its successor claimed the ledger: %v; want ErrLeadershipLost", err)
 	}
 }

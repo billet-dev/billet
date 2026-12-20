@@ -847,3 +847,123 @@ func TestARunHeldBeforeItsMarkChangesNothingOfTheHomeMadeSince(t *testing.T) {
 		t.Errorf("a start of the home made since: %v; want it not refused", err)
 	}
 }
+
+// A START THAT COULD NOT READ THE GENERATION NEVER WRITES ONE (#2244): its identity's path is decided at its first
+// read, so one whose read is refused and whose write would be let through moves nothing, and gives as before.
+func TestAStartThatCouldNotReadTheGenerationNeverWritesOne(t *testing.T) {
+	t.Parallel()
+
+	f, h, name := guardedHome(t)
+	given := f.generation[name]
+	f.answer["fs subvolume metadata get homes "+name+" billet-generation"] = reply{err: cacheExitError{
+		code: exitEACCES, message: "exit status 13"}}
+	before := len(f.commands())
+
+	if _, err := h.Ensure(t.Context(), homeOwner, homeCompute); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+
+	if commands := f.commands()[before:]; indexOf(commands, "fs subvolume metadata set") >= 0 ||
+		f.generation[name] != given {
+		t.Errorf("a start whose generation's read was refused: %v, generation %s; want no write, %s", commands,
+			f.generation[name], given)
+	}
+}
+
+// A LIVE MARK SURVIVES A STALE RUN'S (#2244): a removal at the home's generation G2 marked it; a stale run admitted
+// at G1 marks it under G1's key, which leaves G2's as it was, so a start still finds the home being removed.
+func TestALiveMarkSurvivesAStaleRunsMark(t *testing.T) {
+	t.Parallel()
+
+	f, h, name := guardedHome(t)
+	live := f.generation[name]
+	f.mark(name, homeIncarnation, testRemoval, live)
+
+	if err := h.markRemoving(t.Context(), name, homeIncarnation, "0123456789abcdef", "fedcba9876543210fedcba9876543210"); err != nil {
+		t.Fatalf("the stale run's mark: %v", err)
+	}
+
+	if got, _ := f.getMetadata(name, removingKey(homeIncarnation, live)); got != testRemoval {
+		t.Errorf("the live mark reads %q after the stale run's; want %q", got, testRemoval)
+	}
+
+	if _, err := h.Ensure(t.Context(), homeOwner, homeCompute); !errors.Is(err, ErrHomeBeingRemoved) {
+		t.Errorf("a start after the stale run's mark: %v; want ErrHomeBeingRemoved", err)
+	}
+}
+
+// A HOME GONE AS IT WAS READ AGAIN, ITS MARK SET, IS PROVED GONE, AND ONE THERE AGAIN BY ITS PROOF IS NOT (R6, #2244).
+func TestAHomeGoneAsItWasReadAgainIsProvedGone(t *testing.T) {
+	t.Parallel()
+
+	for what, back := range map[string]bool{"gone": false, "there again by its proof": true} {
+		f, h, name := guardedHome(t)
+		admitted := mustState(t, h)
+		marked, readAgain := false, false
+		f.before = func(key string) {
+			switch {
+			case strings.HasPrefix(key, "fs subvolume metadata set homes "+name+" billet-removing-"):
+				marked = true
+			case marked && !readAgain && strings.HasPrefix(key, "fs subvolume info homes "+name):
+				// GONE AFTER ITS GENERATION WAS READ AGAIN, BEFORE ITS INCARNATION WAS.
+				readAgain = true
+				f.removed[name] = true
+				f.snapshots[name] = nil
+			case readAgain && back && strings.HasPrefix(key, "fs subvolumegroup getpath"):
+				f.before = nil
+				f.removed[name] = false
+			}
+		}
+
+		before := len(f.commands())
+		err := h.Remove(t.Context(), homeOwner, admitted, testRemoval, readyNow)
+		commands := f.commands()[before:]
+
+		switch {
+		case indexOf(commands, "fs subvolume snapshot rm") >= 0 || indexOf(commands, "fs subvolume rm") >= 0:
+			t.Errorf("%s: something was deleted: %v", what, commands)
+		case !back && err != nil:
+			t.Errorf("%s: Remove = %v; want the home proved gone", what, err)
+		case back && err == nil:
+			t.Errorf("%s: Remove = nil; want could-not-tell", what)
+		}
+	}
+}
+
+// AN INFO NAMING TWO PATHS IS REFUSED BEFORE ANYTHING OF THE GENERATION IS READ OR MOVED (#2244): read strictly, as a
+// removal reads it, so no start acts on an incarnation whose mark it would never read.
+func TestAnInfoNamingTwoPathsIsRefusedBeforeTheGeneration(t *testing.T) {
+	t.Parallel()
+
+	f, h, name := guardedHome(t)
+	f.answer["fs subvolume info homes "+name] = reply{out: []byte(`{"bytes_quota": 1073741824, "data_pool": ` +
+		`"cephfs.homes.data", "path": "/volumes/billet/` + name + `/` + homeIncarnation + `", "Path": ` +
+		`"/volumes/billet/` + name + `/0f7c3d1e-8a2b-4c5d-9e6f-a1b2c3d4e5f6", "pool_namespace": ` +
+		`"fsvolumens__billet_` + name + `", "state": "complete", "type": "subvolume"}`)}
+	before := len(f.commands())
+
+	_, err := h.Ensure(t.Context(), homeOwner, homeCompute)
+	if commands := f.commands()[before:]; err == nil || indexOf(commands, "fs subvolume metadata") >= 0 ||
+		indexOf(commands, "fs subvolume authorize") >= 0 {
+		t.Errorf("an info naming two paths: %v after %v; want it refused before the generation", err, commands)
+	}
+}
+
+// THE GENERATIONS MARKER IS MADE BEFORE THE GENERATION IT RECORDS (#2244): a write that then fails leaves the marker
+// there, the safe side, so no home of the group ever holds a generation its group's marker does not say.
+func TestTheGenerationsMarkerComesBeforeItsGeneration(t *testing.T) {
+	t.Parallel()
+
+	f, h, name := guardedHome(t)
+	f.removed[generationsMarker] = true
+	f.answer["fs subvolume metadata set homes "+name+" billet-generation"] = reply{err: cacheExitError{code: 110,
+		message: "exit status 110"}}
+
+	if _, err := h.Ensure(t.Context(), homeOwner, homeCompute); err == nil {
+		t.Fatal("Ensure = nil; want its generation's failed write to fail it")
+	}
+
+	if f.isRemoved(generationsMarker) {
+		t.Error("the generation's write was asked with the marker not there")
+	}
+}

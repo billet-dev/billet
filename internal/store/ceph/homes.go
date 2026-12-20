@@ -347,6 +347,12 @@ func (h *Homes) guard(ctx context.Context, name, at string, made bool, ready fun
 		return err
 	}
 
+	// E7 BEFORE THE WRITE IT RECORDS: a generation is never on a home of the group while its marker is not, so Check
+	// never misses a group whose homes were given one; a marker made for a write that then failed is the safe side.
+	if err := h.markGenerations(ctx); err != nil {
+		return err
+	}
+
 	_, err = h.cmd(ctx, "fs", "subvolume", "metadata", "set", h.cfg.FS, name, homeGenerationKey, generation,
 		"--group_name", h.cfg.Group)
 
@@ -356,12 +362,7 @@ func (h *Homes) guard(ctx context.Context, name, at string, made bool, ready fun
 	}
 
 	// E6.5: THE MARK AGAIN, at the generation read before the move, just before the key.
-	if err := h.notBeingRemoved(ctx, name, incarnation, before); err != nil {
-		return err
-	}
-
-	// E7.
-	return h.markGenerations(ctx)
+	return h.notBeingRemoved(ctx, name, incarnation, before)
 }
 
 // notBeingRemoved is nil unless name, incarnation, holds the mark of a removal at generation
@@ -478,6 +479,13 @@ func (h *Homes) info(ctx context.Context, name, size string) (subvolumeInfo, err
 	var info subvolumeInfo
 	if err := json.Unmarshal(out, &info); err != nil {
 		return subvolumeInfo{}, fmt.Errorf("ceph: the home %s's info is not what `fs subvolume info` prints", name)
+	}
+
+	// ITS PATH READ STRICTLY, as a removal reads it (oneString): Go's decoder takes the last of two members of one
+	// name and matches names without regard to case, so an answer naming two paths would name an incarnation whose
+	// mark this start never reads, nor the removal's (#2244).
+	if at, err := oneString(out, "path"); err != nil || at != info.Path {
+		return subvolumeInfo{}, fmt.Errorf("ceph: the home %s's info does not name one path", name)
 	}
 
 	// THE NAMESPACE MUST NAME THE GROUP. A key's OSD cap names its namespace, and a

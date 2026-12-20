@@ -450,6 +450,10 @@ func (c *Controller) makeStartHome(ctx context.Context, ws workspace.Workspace, 
 	entity := r.Entity(owner, cmp.ID)
 
 	// THE OBLIGATION BEFORE THE KEY: a record that fails makes no key.
+	// THE GIVE'S BOUND IS ANCHORED BEFORE ITS RECORD, by the wall clock: a process that stopped after the record and
+	// before it took the time would otherwise begin its bound late. The bound is this attempt's; a retry is another.
+	attempt := c.now().Round(0)
+
 	if err := c.alloc.RecordComputeHome(ctx, cmp.ID, place, entity, ws.OrganisationID, ws.OwnerID); err != nil {
 		return nodeapi.HomeDelivery{}, fmt.Errorf("record the home's key owed its revocation: %w", err)
 	}
@@ -457,17 +461,30 @@ func (c *Controller) makeStartHome(ctx context.Context, ws workspace.Workspace, 
 	// FENCED (#2244): each change the store makes for this key is asked only while the key is still owed, by a
 	// write transaction at this controller's epoch, and only within its bound by the wall clock, so a start whose
 	// process stopped across a handover changes nothing once its successor revoked the key or a removal was admitted.
-	recorded := c.now().Round(0)
-
 	var home nodeapi.HomeDelivery
+
+	// within is the bound read now: never past it, nor before the attempt (a clock stepped back proves nothing).
+	within := func() error {
+		if elapsed := c.now().Round(0).Sub(attempt); elapsed < 0 || elapsed > homeFenceBound {
+			return errStaleGive
+		}
+
+		return nil
+	}
 
 	if f, fenced := c.homes.(HomeFencer); fenced {
 		home, err = f.HomeFenced(ctx, ws, cmp, func(ctx context.Context) error {
-			if c.now().Round(0).Sub(recorded) > homeFenceBound {
-				return errStaleGive
+			if err := within(); err != nil {
+				return err
 			}
 
-			return c.alloc.ProveComputeHomeOwed(ctx, cmp.ID, place, entity, ws.OrganisationID, ws.OwnerID)
+			if err := c.alloc.ProveComputeHomeOwed(ctx, cmp.ID, place, entity, ws.OrganisationID,
+				ws.OwnerID); err != nil {
+				return err
+			}
+
+			// AND AGAIN AFTER THE PROOF, which a stop inside it would otherwise outlast.
+			return within()
 		})
 	} else {
 		home, err = c.homes.Home(ctx, ws, cmp)

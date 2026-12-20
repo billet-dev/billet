@@ -1025,6 +1025,11 @@ func TestAStartsGiveIsFencedByTheController(t *testing.T) {
 		) {
 			clock.advance(3 * time.Minute)
 		}, want: errors.New("outlasted its bound")},
+		"its clock stepped back": {between: func(_ *testing.T, _ *alloc.Allocator, clock *tokenClock,
+			_ workspace.Compute,
+		) {
+			clock.advance(-time.Minute)
+		}, want: errors.New("outlasted its bound")},
 		"its compute proved gone": {between: func(t *testing.T, a *alloc.Allocator, _ *tokenClock,
 			cmp workspace.Compute,
 		) {
