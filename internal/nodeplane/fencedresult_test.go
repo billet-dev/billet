@@ -1,8 +1,10 @@
 package nodeplane
 
 import (
+	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,23 +53,23 @@ func TestAFencedCommandIsAnsweredOnlyByTheProcessThatTookIt(t *testing.T) {
 		t.Fatalf("the fenced process polled %+v, %t, %v; want the destroy", cmd, took, err)
 	}
 
+	// EACH ANSWER SAYS WHOSE IT IS, so the one the caller is given names its process.
 	for _, other := range []string{"another", ""} {
-		if err := p.Result("n1", other, nodeapi.CommandResult{ID: cmd.ID, OK: true}); !errors.Is(err, ErrSuperseded) {
+		if err := p.Result("n1", other, nodeapi.CommandResult{ID: cmd.ID, Error: "from " + other}); !errors.Is(err, ErrSuperseded) {
 			t.Fatalf("an answer from process %q: %v, want ErrSuperseded", other, err)
 		}
 
-		select {
-		case res := <-answered:
-			t.Fatalf("process %q's answer was taken as the taker's: %+v", other, res)
-		default:
+		if inflight := p.InflightForTest("n1"); inflight != 1 {
+			t.Fatalf("process %q's refused answer left %d commands in flight; want the destroy still waiting",
+				other, inflight)
 		}
 	}
 
-	if err := p.Result("n1", "taker", nodeapi.CommandResult{ID: cmd.ID, OK: true}); err != nil {
+	if err := p.Result("n1", "taker", nodeapi.CommandResult{ID: cmd.ID, OK: true, Error: ""}); err != nil {
 		t.Fatalf("the taker's answer: %v", err)
 	}
 
-	if res := <-answered; !res.OK || res.Error != "" {
+	if res := <-answered; !res.OK || res.Error != "" || res.ID != cmd.ID {
 		t.Fatalf("the destroy answered %+v; want the taker's success", res)
 	}
 }
@@ -163,16 +165,18 @@ func TestAFencedDestroysLateAnswerIsTakenOnlyFromItsTaker(t *testing.T) {
 		t.Fatalf("register the replacement: %v", err)
 	}
 
-	if err := <-done; err == nil {
-		t.Fatal("a destroy abandoned in flight by a re-registration reported success")
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "re-registered while this command was in flight") {
+		t.Fatalf("a destroy abandoned in flight by a re-registration: %v, want it said so", err)
 	}
 
-	if err := p.Result("n1", "second", nodeapi.CommandResult{ID: cmd.ID, OK: true}); !errors.Is(err, ErrSuperseded) {
-		t.Fatalf("the replacement's answer to the holder's destroy: %v, want ErrSuperseded", err)
-	}
+	for _, other := range []string{"second", ""} {
+		if err := p.Result("n1", other, nodeapi.CommandResult{ID: cmd.ID, OK: true}); !errors.Is(err, ErrSuperseded) {
+			t.Fatalf("process %q's answer to the holder's destroy: %v, want ErrSuperseded", other, err)
+		}
 
-	if !p.OwnsForTest("l1", "n1", "first") {
-		t.Fatal("the replacement's answer to the holder's destroy ended the holder's ownership")
+		if !p.OwnsForTest("l1", "n1", "first") {
+			t.Fatalf("process %q's answer to the holder's destroy ended the holder's ownership", other)
+		}
 	}
 
 	if err := p.Result("n1", "first", nodeapi.CommandResult{ID: cmd.ID, OK: true}); err != nil {
@@ -231,16 +235,18 @@ func TestAFencedDestroysLateAnswerAfterAWithdrawalIsTakenOnlyFromItsTaker(t *tes
 		t.Fatalf("Withdraw: %v", err)
 	}
 
-	if err := <-destroyed; err == nil {
-		t.Fatal("a destroy in flight when its node withdrew was reported as done")
+	if err := <-destroyed; err == nil || !strings.Contains(err.Error(), "withdrew") {
+		t.Fatalf("a destroy in flight when its node withdrew: %v, want it said so", err)
 	}
 
-	if err := p.Result("n1", "p2", nodeapi.CommandResult{ID: destroy.ID, OK: true}); !errors.Is(err, ErrSuperseded) {
-		t.Fatalf("another process's late answer to the withdrawn node's destroy: %v, want ErrSuperseded", err)
-	}
+	for _, other := range []string{"p2", ""} {
+		if err := p.Result("n1", other, nodeapi.CommandResult{ID: destroy.ID, OK: true}); !errors.Is(err, ErrSuperseded) {
+			t.Fatalf("process %q's late answer to the withdrawn node's destroy: %v, want ErrSuperseded", other, err)
+		}
 
-	if !p.OwnsForTest("l1", "n1", "p1") {
-		t.Fatal("another process's late answer ended the taker's ownership")
+		if !p.OwnsForTest("l1", "n1", "p1") {
+			t.Fatalf("process %q's late answer ended the taker's ownership", other)
+		}
 	}
 
 	if err := p.Result("n1", "p1", nodeapi.CommandResult{ID: destroy.ID, OK: true}); err != nil {
@@ -249,5 +255,78 @@ func TestAFencedDestroysLateAnswerAfterAWithdrawalIsTakenOnlyFromItsTaker(t *tes
 
 	if p.OwnsForTest("l1", "n1", "p1") {
 		t.Error("the taker's own late success left its ownership behind")
+	}
+}
+
+// AND ONE ITS CALLER STOPPED WAITING FOR (#2362): a fenced destroy whose caller gave up is
+// tombstoned as fenced, so only its taker's late success ends the ownership it proves gone.
+func TestAFencedDestroyItsCallerGaveUpOnIsAnsweredOnlyByItsTaker(t *testing.T) {
+	t.Parallel()
+
+	p, _ := deliverLaunch(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		done <- p.NewRunner().DestroyCompletedBound(
+			ctx, 7, "Succeeded", "l1", "n1", 1, alloc.PhaseDone, dispatch.CacheAuthority{})
+	}()
+
+	var cmd nodeapi.Command
+
+	for deadline := time.Now().Add(60 * time.Second); ; {
+		got, took, err := p.Poll(t.Context(), "n1", "first")
+		if err != nil {
+			t.Fatalf("poll: %v", err)
+		}
+
+		if took {
+			cmd = got
+
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("the holder's fenced destroy was never delivered")
+		}
+	}
+
+	if cmd.Kind != nodeapi.CommandDestroy {
+		t.Fatalf("the holder polled a %s; want its fenced destroy", cmd.Kind)
+	}
+
+	// THE LAUNCH deliverLaunch delivered stays in flight beside it, unanswered.
+	before := p.InflightForTest("n1")
+
+	cancel()
+
+	if err := <-done; err == nil {
+		t.Fatal("a destroy its caller gave up on reported success")
+	}
+
+	if inflight := p.InflightForTest("n1"); inflight != before-1 {
+		t.Fatalf("%d commands in flight after the destroy was given up on, %d before; want it no longer in "+
+			"flight", inflight, before)
+	}
+
+	for _, other := range []string{"second", ""} {
+		if err := p.Result("n1", other, nodeapi.CommandResult{ID: cmd.ID, OK: true}); !errors.Is(err, ErrSuperseded) {
+			t.Fatalf("process %q's late answer to the holder's destroy: %v, want ErrSuperseded", other, err)
+		}
+
+		if !p.OwnsForTest("l1", "n1", "first") {
+			t.Fatalf("process %q's late answer ended the holder's ownership", other)
+		}
+	}
+
+	if err := p.Result("n1", "first", nodeapi.CommandResult{ID: cmd.ID, OK: true}); err != nil {
+		t.Fatalf("the holder's late answer: %v", err)
+	}
+
+	if p.OwnsForTest("l1", "n1", "first") {
+		t.Error("the holder's own late success left its ownership behind")
 	}
 }
