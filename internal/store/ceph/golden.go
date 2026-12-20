@@ -1651,12 +1651,17 @@ func (c *Client) sourceGenerationLive(ctx context.Context, clone string) error {
 }
 
 // familyBytes is the largest of a golden family's generations' provisioned sizes (#516 stage 4), or 0 where
-// that largest is past what a disk can be: the family is then unread, never measured at a smaller
-// generation's size nor wrapped negative.
+// any generation's size is unread (none, or absent from rbd's answer) or the largest is past what a disk
+// can be: the family is then unread, never measured at a size another generation may pass, nor wrapped
+// negative.
 func familyBytes(snaps []snapshot) int64 {
 	var largest uint64
 
 	for _, snap := range snaps {
+		if snap.Size == 0 {
+			return 0
+		}
+
 		largest = max(largest, snap.Size)
 	}
 

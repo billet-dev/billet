@@ -420,7 +420,12 @@ func (c *Controller) remove(ctx context.Context, g workspace.Golden) error {
 	// the golden's removal, and its charge, for the others.
 	var errs []error
 
-	for _, node := range c.storeNodes(ctx, g.StoreID, false, nodeapi.VersionWorkspaces) {
+	nodes, err := c.storeNodes(ctx, g.StoreID, nodeapi.VersionWorkspaces)
+	if err != nil {
+		return err
+	}
+
+	for _, node := range nodes {
 		proved, err := c.reclaimFamily(ctx, g, node)
 		if err != nil {
 			errs = append(errs, err)
@@ -436,31 +441,32 @@ func (c *Controller) remove(ctx context.Context, g workspace.Golden) error {
 	return errors.Join(errs...)
 }
 
-// storeNodes is every host registered now whose golden store is store, and that runs workspaces when runs
-// is set (a workspace's storage is discarded only by one), by name.
-func (c *Controller) storeNodes(ctx context.Context, store string, runs bool, minWire int) []string {
+// storeNodes is every host in contact whose golden store is store, at minWire or newer, drained or not, by
+// name: a cordoned host still reclaims, so the only host left on a store never holds a golden's removal,
+// and its charge, while it drains.
+func (c *Controller) storeNodes(ctx context.Context, store string, minWire int) ([]string, error) {
 	if store == "" {
-		return nil
+		return nil, nil
 	}
 
-	nodes, err := c.alloc.WorkspaceNodes(ctx)
+	hosts, err := c.alloc.StoreHosts(ctx, store)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 
 	var out []string
 
-	for _, n := range nodes {
-		if n.Store != store || n.Wire < minWire || (runs && !n.Runs) {
+	for _, h := range hosts {
+		if h.Wire < minWire {
 			continue
 		}
 
-		if _, ok := c.wire.WorkspaceTargetOf(n.Name); ok {
-			out = append(out, n.Name)
+		if _, ok := c.wire.WorkspaceTargetOf(h.Name); ok {
+			out = append(out, h.Name)
 		}
 	}
 
-	return out
+	return out, nil
 }
 
 // reclaimFamily asks node to reclaim g's family and says whether its answer proves the family gone from g's
@@ -2197,18 +2203,23 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 	var errs []error
 
 	for _, n := range nodes {
-		if n.Store == "" || measured[n.Store] || n.Wire < nodeapi.VersionWorkspaces || (!n.Builds && !n.Runs) {
+		if n.Store == "" || n.Wire < nodeapi.VersionWorkspaces || (!n.Builds && !n.Runs) {
 			continue
 		}
 
 		target, ok := c.wire.WorkspaceTargetOf(n.Name)
-		if !ok || (reclaimed[n.Store] && min(n.Wire, target.Wire) < nodeapi.VersionGoldenStorage) {
+		if !ok {
+			continue
+		}
+
+		canMeasure := min(n.Wire, target.Wire) >= nodeapi.VersionGoldenStorage
+		if reclaimed[n.Store] && (measured[n.Store] || !canMeasure) {
 			continue
 		}
 
 		// WHAT ITS LISTING SHOULD READ, read before it is asked (#516 stage 4): a golden published or retired
 		// while it is answered is never one it is held to have missed.
-		measures := min(n.Wire, target.Wire) >= nodeapi.VersionGoldenStorage
+		measures := canMeasure && !measured[n.Store]
 
 		var unread []string
 
@@ -2257,14 +2268,14 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 			c.recordListing(ctx, n.Name, target.Incarnation, target.LedgerEpoch, n.Store, listedAt, unread,
 				res.Workspace.Disks, named)
 
-		measured[n.Store] = recorded
+		if recorded {
+			measured[n.Store] = true
+		}
 
-		// A STORE'S RECLAIM IS ASKED OF ONE HOST THAT ANSWERS: another is tried after one that failed.
+		// A STORE'S RECLAIM IS DONE BY ONE HOST THAT DOES IT WHOLE: another is tried after one that failed.
 		if reclaimed[n.Store] {
 			continue
 		}
-
-		reclaimed[n.Store] = true
 
 		var reclaim []string
 
@@ -2285,6 +2296,8 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 		}
 
 		if len(reclaim) == 0 {
+			reclaimed[n.Store] = true
+
 			continue
 		}
 
@@ -2303,7 +2316,13 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 
 		if !res.OK {
 			errs = append(errs, fmt.Errorf("reclaim on %s: %s", n.Name, res.Error))
+
+			continue
 		}
+
+		reclaimed[n.Store] = !slices.ContainsFunc(reclaim, func(b string) bool {
+			return !slices.Contains(res.Workspace.Reclaimed, b)
+		})
 	}
 
 	return errors.Join(errs...)

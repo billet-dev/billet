@@ -116,16 +116,20 @@ func (w *listingWire) WorkspaceCommand(_ context.Context, node string, kind node
 	return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Disks: disks}}, "", nil
 }
 
-// lastListed is the node asked to list most recently.
-func (w *listingWire) lastListed() string {
+// listCount is how many listings were asked.
+func (w *listingWire) listCount() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if len(w.listed) == 0 {
-		return ""
-	}
+	return len(w.listed)
+}
 
-	return w.listed[len(w.listed)-1]
+// listedSince is the nodes asked to list since the first n listings.
+func (w *listingWire) listedSince(n int) []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return slices.Clone(w.listed[n:])
 }
 
 // registerAt registers node, building in netStore, at wire, and answers its epoch.
@@ -255,6 +259,11 @@ func TestAStoreIsHeldToTheLimitOnlyOnceAHostAtTheWireListsIt(t *testing.T) {
 
 	held(t, "every host below the wire", 0, notYet)
 
+	// ONE OF THEM LISTED IT, ITS RECLAIM DONE: no other host below the wire is asked what it could not measure.
+	if got := wire.listedSince(0); !slices.Equal(got, []string{older}) {
+		t.Fatalf("with every host below the wire the store was listed by %v, want %s alone", got, older)
+	}
+
 	// A REGISTRATION AT THE WIRE WHOSE PROCESS THE WIRE STILL NAMES BELOW IT, then one it names at it under the
 	// earlier registration's epoch: neither is the word of the registration that would record it.
 	next := registerAt(t, a, netHost, nodeapi.VersionGoldenStorage)
@@ -279,12 +288,15 @@ func TestAStoreIsHeldToTheLimitOnlyOnceAHostAtTheWireListsIt(t *testing.T) {
 	wire.absent = false
 	wire.mu.Unlock()
 
-	// THE HOST AT THE WIRE, ASKED BEFORE THE ONE BELOW IT THAT SORTS FIRST, LISTS IT WITHOUT READING THE GOLDEN.
+	// THE HOST AT THE WIRE, ASKED BEFORE THE ONE BELOW IT THAT SORTS FIRST, LISTS IT WITHOUT READING THE GOLDEN,
+	// and once it has, and the store has nothing to reclaim, the one below it is not asked.
 	wire.say([]nodeapi.GoldenDisk{{Builder: g.BuilderCompute, Deployment: netDeployment}})
+
+	before := wire.listCount()
 	held(t, "a listing at the wire that could not read it", 1, nil)
 
-	if got := wire.lastListed(); got != netHost {
-		t.Fatalf("the store was listed by %q, want %s, the host at the wire", got, netHost)
+	if got := wire.listedSince(before); !slices.Equal(got, []string{netHost}) {
+		t.Fatalf("the pass listed the store by %v, want %s alone, the host at the wire", got, netHost)
 	}
 
 	// A MEASURING LISTING IS ASKED OF THE PROCESS ITS REGISTRATION NAMES, AT THE WIRE.
@@ -529,5 +541,105 @@ func TestAGoldensRemovalIsAskedOfEachHostOfItsStore(t *testing.T) {
 
 	if len(wire.reclaims) != 2 {
 		t.Errorf("%d reclaims were asked (%v), want one of each host", len(wire.reclaims), asked)
+	}
+}
+
+// A GOLDEN'S REMOVAL IS ASKED OF ITS STORE'S ONLY HOST WHILE IT IS CORDONED (#516 stage 4): a host that drains
+// still reclaims, so the golden's charge never outlives its disk because no host of its store takes work.
+func TestAGoldensRemovalIsAskedOfACordonedHost(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	db, err := state.Open(ctx, ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 64, MaxMemory: 128 * config.GiB}, nil)
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	wire := &listingWire{targets: map[string]nodeplane.WorkspaceTarget{}}
+	wire.target(netHost, nodeapi.VersionGoldenStorage, registerAt(t, a, netHost, nodeapi.VersionGoldenStorage))
+
+	g := unreadGolden(t, a)
+
+	if err := a.RetireGolden(ctx, g.ID); err != nil {
+		t.Fatalf("RetireGolden: %v", err)
+	}
+
+	if err := a.BeginGoldenRemoval(ctx, g.ID); err != nil {
+		t.Fatalf("BeginGoldenRemoval: %v", err)
+	}
+
+	if err := a.CordonNode(ctx, netHost, "ops"); err != nil {
+		t.Fatalf("CordonNode: %v", err)
+	}
+
+	if g, err = a.Golden(ctx, g.ID); err != nil {
+		t.Fatalf("Golden: %v", err)
+	}
+
+	c, err := New(a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+		slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.remove(ctx, g); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	if got, err := a.Golden(ctx, g.ID); err != nil || got.State != workspace.GoldenRemoved {
+		t.Errorf("with its store's only host cordoned, the golden is %s (%v), want removed", got.State, err)
+	}
+}
+
+// AN ORPHAN RECLAIM A HOST FAILED IS ASKED OF THE NEXT HOST OF ITS STORE (#516 stage 4), even once the store
+// is measured: one host that cannot reclaim never keeps a family no golden names in the store for good.
+func TestAFailedOrphanReclaimIsAskedOfTheNextHost(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	db, err := state.Open(ctx, ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 64, MaxMemory: 128 * config.GiB}, nil)
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	const failing = "fc-0"
+
+	wire := &listingWire{targets: map[string]nodeplane.WorkspaceTarget{}, refusing: map[string]bool{failing: true}}
+	wire.target(failing, nodeapi.VersionGoldenStorage, registerAt(t, a, failing, nodeapi.VersionGoldenStorage))
+	wire.target(netHost, nodeapi.VersionGoldenStorage, registerAt(t, a, netHost, nodeapi.VersionGoldenStorage))
+	wire.say([]nodeapi.GoldenDisk{{Builder: "orphan-builder", Deployment: netDeployment, Bytes: 8 << 30}})
+
+	c, err := New(a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+		slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.reclaimSweep(ctx); err == nil || !strings.Contains(err.Error(), failing) {
+		t.Fatalf("reclaimSweep answered %v, want the failed reclaim on %s said", err, failing)
+	}
+
+	wire.mu.Lock()
+	defer wire.mu.Unlock()
+
+	if len(wire.reclaims) != 2 || wire.reclaims[1].fence.Incarnation != "" ||
+		!slices.Equal(wire.reclaims[1].body.Builders, []string{"orphan-builder"}) {
+		t.Errorf("the orphan's reclaims were %+v, want one of each host, the second for the orphan", wire.reclaims)
 	}
 }
