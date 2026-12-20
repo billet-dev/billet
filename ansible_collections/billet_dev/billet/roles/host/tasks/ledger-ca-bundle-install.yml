@@ -1,0 +1,32 @@
+---
+# THE LEDGER'S CERTIFICATE BUNDLE ONTO THE HOST, once the configuration that names it has
+# been validated and rendered (ledger-ca-bundle.yml fetched and judged it before anything
+# was replaced), and the controller's copy removed whatever the install did.
+- name: Install the ledger's certificate bundle and remove the controller's copy
+  block:
+    # ONE INSTALL, whichever the source, so what the server's restart reads of it
+    # (services.yml) is this task's register alone.
+    - name: Install the ledger's certificate bundle
+      ansible.builtin.copy:
+        src: >-
+          {{ billet_state_ca_bundle_src if billet_state_ca_bundle_src | length > 0
+             else billet_state_ca_bundle_fetch_dir.path ~ '/bundle.pem' }}
+        dest: "{{ billet_state_ca_bundle_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: billet_state_ca_bundle_install
+      become: true
+      when:
+        - billet_state_ca_bundle_src | length > 0 or billet_state_ca_bundle_url | length > 0
+        - not billet_retirement_node_ordinary | bool
+  always:
+    - name: Remove the fetched bundle from the controller
+      ansible.builtin.file:
+        path: "{{ billet_state_ca_bundle_fetch_dir.path }}"
+        state: absent
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      changed_when: false
+      when: billet_state_ca_bundle_fetch_dir.path is defined

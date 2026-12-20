@@ -53,6 +53,9 @@
     billet_node_cordon_warning: ""
     billet_cordon_salvaged: false
     billet_preparation_state_backend: ""
+    billet_postgresql_install_pending: false
+    billet_check_config_only: false
+    billet_check_knows_config_only: false
     billet_preparation_single_controller: false
     billet_preparation_installed_ledger: ""
     billet_preparation_dsn_supplied: false

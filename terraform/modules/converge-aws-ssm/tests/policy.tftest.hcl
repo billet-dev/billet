@@ -159,3 +159,103 @@ run "the_transfer_bucket_does_not_retain_a_deleted_key" {
     error_message = "the transfer bucket is not fully closed to public access"
   }
 }
+
+# NO ACTIVATION WHERE NO HOST USES ONE (#2360): neither the activation nor its
+# managed-instance role, and both outputs null, so no enrolment credential is in
+# the state for an EC2-only deployment.
+run "no_activation_is_made_where_none_is_asked" {
+  command = apply
+
+  variables {
+    hybrid_activation = false
+  }
+
+  assert {
+    condition = (
+      length(aws_ssm_activation.hosts) == 0 &&
+      length(aws_iam_role.managed_instance) == 0 &&
+      output.activation_id == null &&
+      output.activation_code == null
+    )
+    error_message = "an EC2-only deployment was given an activation, its role, or an activation code in its outputs"
+  }
+}
+
+run "the_activation_stays_by_default" {
+  command = apply
+
+  assert {
+    condition     = length(aws_ssm_activation.hosts) == 1 && length(aws_iam_role.managed_instance) == 1
+    error_message = "a deployment that did not opt out lost its activation"
+  }
+}
+
+# THE PARAMETERS A CONVERGE RESOLVES (#2359), read one by one and nothing else; none
+# by default.
+run "the_ci_role_reads_the_parameters_named_alone" {
+  command = apply
+
+  variables {
+    readable_parameters = ["arn:aws:ssm:us-west-2:123456789012:parameter/browsers/ledger-dsn"]
+  }
+
+  assert {
+    condition = length([
+      for st in jsondecode(aws_iam_role_policy.ci.policy).Statement : st
+      if contains(try(tolist(st.Action), [st.Action]), "ssm:GetParameter")
+      && jsonencode(st.Resource) == jsonencode(["arn:aws:ssm:us-west-2:123456789012:parameter/browsers/ledger-dsn"])
+    ]) == 1
+    error_message = "the CI role does not read exactly the parameters named"
+  }
+
+  assert {
+    condition = length([
+      for st in jsondecode(aws_iam_role_policy.ci.policy).Statement : st
+      if anytrue([for a in try(tolist(st.Action), [st.Action]) : startswith(a, "ssm:GetParameter") && a != "ssm:GetParameter"])
+    ]) == 0
+    error_message = "the CI role reads parameters by path or in bulk"
+  }
+}
+
+run "the_ci_role_reads_no_parameter_by_default" {
+  command = apply
+
+  assert {
+    condition = length([
+      for st in jsondecode(aws_iam_role_policy.ci.policy).Statement : st
+      if anytrue([for a in try(tolist(st.Action), [st.Action]) : startswith(a, "ssm:GetParameter")])
+    ]) == 0
+    error_message = "the CI role reads a parameter it was not given"
+  }
+}
+
+run "a_single_character_wildcard_parameter_is_refused" {
+  command = plan
+
+  variables {
+    readable_parameters = ["arn:aws:ssm:us-west-2:123456789012:parameter/browsers/ledger-???"]
+  }
+
+  expect_failures = [var.readable_parameters]
+}
+
+run "a_policy_variable_parameter_is_refused" {
+  command = plan
+
+  variables {
+    readable_parameters = ["arn:aws:ssm:us-west-2:123456789012:parameter/$${aws:username}/dsn"]
+  }
+
+  expect_failures = [var.readable_parameters]
+}
+
+run "a_wildcard_parameter_is_refused" {
+  command = plan
+
+  variables {
+    readable_parameters = ["arn:aws:ssm:us-west-2:123456789012:parameter/browsers/*"]
+  }
+
+  expect_failures = [var.readable_parameters]
+}
+

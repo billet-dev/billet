@@ -1,0 +1,17 @@
+# What reach aws-ssm installs (#2359), each pinned. install-aws-ssm.sh reads NAME=value
+# lines and nothing else; a line it does not know is refused.
+#
+# The Session Manager plugin's package for each architecture is verified twice: by AWS's
+# signature, under the key session-manager-plugin.asc holds, which gpg must answer
+# VALIDSIG with the signer fingerprint below, and by its digest. The key is AWS's
+# published Linux signer key (docs.aws.amazon.com, "Verify the signature of the Session
+# Manager plugin", read 2026-12-20); both packages of 1.2.936.0 were downloaded and
+# verified under it on 2026-12-20, which is where the digests come from. A new version
+# is pinned the same way: download, verify, then record its digests.
+amazon_aws=12.2.0
+boto3=1.45.5
+botocore=1.45.5
+session_manager_plugin=1.2.936.0
+session_manager_plugin_signer=7959637124CE093AD501D47A2C4D4AFF6F6757EE
+session_manager_plugin_sha256_amd64=f042771a760edf8397c05bcd163179b60016ef2c374cab8df3d9da91e5da6200
+session_manager_plugin_sha256_arm64=487b4480f4f15855f2fe92c83688e727adabd8eba13b89b7e919318cb3c6ca35
