@@ -114,7 +114,11 @@ func TestTheBackupMakesNoAuthorityForAnIdentityThatChanged(t *testing.T) {
 		t.Fatalf("take the exclusion: %v", err)
 	}
 
-	t.Cleanup(func() { _ = acc.Release() })
+	t.Cleanup(func() {
+		if err := acc.Release(); err != nil {
+			t.Errorf("release the exclusion: %v", err)
+		}
+	})
 
 	other := strings.Repeat("0", len(f.deployment))
 	if other == f.deployment {
