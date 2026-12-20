@@ -11,8 +11,8 @@ import (
 // WHAT COVERS A SCALE SET'S KEPT ASSIGNMENTS IS ITS OWN RUNNERS, WHATEVER TIER HOLDS THEM (#1198). A
 // lease whose runner the plane registered to another set, or to the same id under another owner,
 // covers none of them and counts in none of the three sums, and one another tier holds since a swap
-// is counted, which fails toward buying less (its own start would still stop the reading listener as
-// another tier's member); one whose set is not recorded is counted as its own tier's set's, as every lease was
+// covers them (its start is recorded under its own tier and its completion handed to it, #2376); one
+// whose set is not recorded is counted as its own tier's set's, as every lease was
 // before, and so is every lease of the tier when the reader names no set. A lease with no
 // pool record still counts as a runner, never as claimed.
 func TestAKeptAssignmentIsCoveredOnlyByItsOwnScaleSetsRunners(t *testing.T) {

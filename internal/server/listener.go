@@ -412,6 +412,12 @@ type Listener struct {
 	// kept is the tier's kept assignments (#950), the poll goroutine's alone; see
 	// keptBook.
 	kept keptBook
+	// handoffs carries a completion of a runner another tier holds on this tier's set to that
+	// tier (#2376); handed is what this listener handed over, by message, to acknowledge, and
+	// adopt the launch requests handed to it, which its cleanup loop takes up. Under mu.
+	handoffs *handoffs
+	handed   map[int64][]handedCompletion
+	adopt    map[int64]bool
 	// reinstated is when this listener last reinstated each member busy with its
 	// job unknown, for recheckReinstated, under mu.
 	reinstated map[string]time.Time
@@ -518,6 +524,8 @@ func NewListener(a *alloc.Allocator, tier string, session Session, opts ...Optio
 		runningJobs:   make(map[int64]actualJobIdentity),
 		running:       make(map[int64]*alloc.Lease),
 		adopted:       make(map[string]bool),
+		handed:        make(map[int64][]handedCompletion),
+		adopt:         make(map[int64]bool),
 		acquiring:     make(map[int64]*promise),
 		cleanup:       make(map[int64]*pendingCleanup),
 		destroying:    make(map[int64]bool),
@@ -583,6 +591,13 @@ func (l *Listener) Run(ctx context.Context) error {
 	}
 
 	defer l.stopKeptWake()
+
+	// BEFORE THE RESTORE, so a completion another tier hands over meanwhile is either restored or
+	// noticed, never neither.
+	if l.handoffs != nil {
+		l.handoffs.join(l)
+		defer l.handoffs.leave(l)
+	}
 
 	if err := l.restoreCompletions(ctx); err != nil {
 		return err

@@ -95,9 +95,8 @@ RETURNING ended_at;
 -- and it routes the set's work to the set's runners, so a lease whose runner the node plane
 -- registered to another set (a `runs_on` swap, a set made again under a new id), or under another
 -- owner, covers none of it and is left out of all three, and one another tier holds since a swap
--- is counted, which fails toward buying less: the reading tier's listener still refuses a start or
--- completion naming another tier's member as an untrustworthy session, until the swap's old runners
--- are drained. A lease whose set is not recorded (0: not yet minted, recovered, or written before
+-- covers it: the reading tier's listener records its start under its own tier and hands its
+-- completion to that tier, which keeps and settles its lease (#2376). A lease whose set is not recorded (0: not yet minted, recovered, or written before
 -- migration 179) is counted as its own tier's set's, as every lease was before, which fails toward
 -- buying less; and so is every lease of the tier when the caller names no set, a listener built
 -- without one. A caller naming no owner compares none.
