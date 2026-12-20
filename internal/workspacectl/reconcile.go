@@ -2147,6 +2147,10 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 		return err
 	}
 
+	// A HOST THAT SAYS WHAT ITS STORE HOLDS FIRST (#516 stage 4): a store is asked of one host a pass, and an
+	// older one answering first would leave its families' sizes unread on every pass.
+	slices.SortStableFunc(nodes, func(x, y alloc.WorkspaceNode) int { return y.Wire - x.Wire })
+
 	asked := map[string]bool{}
 
 	var errs []error
@@ -2156,9 +2160,14 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 			continue
 		}
 
-		if _, ok := c.wire.WorkspaceTargetOf(n.Name); !ok {
+		target, ok := c.wire.WorkspaceTargetOf(n.Name)
+		if !ok {
 			continue
 		}
+
+		// WHEN IT WAS ASKED, before its answer: a golden published while it answered is never one its
+		// listing should have seen.
+		listedAt := c.now()
 
 		res, _, err := c.Ask(ctx, n.Name, nodeapi.CommandGoldenDisks, nodeapi.WorkspaceCommand{},
 			nodeplane.WorkspaceDispatch{})
@@ -2175,6 +2184,12 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 		named, err := c.alloc.GoldenBuilders(ctx)
 		if err != nil {
 			return err
+		}
+
+		// WHAT EACH GOLDEN OF THIS DEPLOYMENT'S HOLDS IN THE STORE (#516 stage 4): read with no VMM running, so
+		// a golden from before its disk was read, a retired one and a runner's are measured too.
+		if min(n.Wire, target.Wire) >= nodeapi.VersionGoldenStorage {
+			c.recordListing(ctx, n.Name, target.LedgerEpoch, n.Store, listedAt, res.Workspace.Disks, named)
 		}
 
 		var reclaim []string
@@ -2664,5 +2679,36 @@ func (c *Controller) pruneSuspendPaces(open []workspace.Workspace) {
 		if !suspending[id] {
 			delete(c.suspendPaces, id)
 		}
+	}
+}
+
+// recordListing records what node's registration epoch said listing store at a wire that says each golden
+// family's size, asked at listedAt (#516 stage 4): the size of each family of this deployment's that a
+// golden names, and that the store was listed, which holds its goldens' unread disks to the limit from then
+// on. A size past what a disk can be is left out, as one not read. Nothing it could not write decides
+// anything: it is said, and asked again on the next pass.
+func (c *Controller) recordListing(ctx context.Context, node string, epoch int64, store string, listedAt time.Time,
+	disks []nodeapi.GoldenDisk, named map[string]bool,
+) {
+	sizes := map[string]int64{}
+
+	for i := range disks {
+		d := &disks[i]
+		if d.Deployment == c.deployment && named[d.Builder] && alloc.BelievableRootBytes(d.Bytes) {
+			sizes[d.Builder] = max(sizes[d.Builder], d.Bytes)
+		}
+	}
+
+	recorded, err := c.alloc.RecordStoreListing(ctx, node, epoch, store, listedAt, sizes)
+	if err != nil {
+		c.log.Warn("could not record what a store's listing said its goldens hold", "store", store, "node", node,
+			"error", err)
+
+		return
+	}
+
+	if !recorded {
+		c.log.Info("left a store's listing unrecorded: its node has registered since, or serves another store",
+			"store", store, "node", node)
 	}
 }

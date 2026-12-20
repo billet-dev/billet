@@ -942,6 +942,7 @@ func (r *Runner) goldenDisks(ctx context.Context, out *nodeapi.WorkspaceResult) 
 		d := &disks[idx]
 		out.Disks = append(out.Disks, nodeapi.GoldenDisk{
 			Builder: d.Builder, Deployment: d.Deployment, Snapshot: d.Snapshot, Scope: d.Scope, Shared: d.Shared,
+			Bytes: max(d.Bytes, 0),
 		})
 	}
 

@@ -263,6 +263,11 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			alloc.DiskGoldenWireVersion)
 	}
 
+	if VersionGoldenStorage != alloc.GoldenDisksWireVersion {
+		t.Errorf("nodeapi.VersionGoldenStorage = %d, alloc.GoldenDisksWireVersion = %d: a refusal would name a "+
+			"wire whose host of a store says no golden's size", VersionGoldenStorage, alloc.GoldenDisksWireVersion)
+	}
+
 	if VersionRootBytes != alloc.RootBytesGoldenWireVersion {
 		t.Errorf("nodeapi.VersionRootBytes = %d, alloc.RootBytesGoldenWireVersion = %d: a host between the two "+
 			"would be placed, under a storage limit, a build whose capture says no size of its disk",

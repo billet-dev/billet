@@ -307,6 +307,55 @@ func (q *Queries) ListGoldens(ctx context.Context, arg ListGoldensParams) ([]Gol
 	return items, nil
 }
 
+const listGoldensOfUnknownCharge = `-- name: ListGoldensOfUnknownCharge :many
+SELECT g.id, g.kind, g.state, g.scope, g.store_id
+  FROM goldens g
+ WHERE g.kind <> 'browser' AND g.disk_bytes = 0 AND g.state IN ('published', 'retired', 'removing')
+   AND EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id AND s.listed_at > CASE WHEN g.published_at <> '' THEN g.published_at ELSE g.retired_at END)
+   AND g.store_id NOT IN (SELECT l.store_id FROM lost_workspace_stores l WHERE l.ended_at = '')
+ ORDER BY g.created_at, g.id
+ LIMIT CAST($1 AS BIGINT)
+`
+
+type ListGoldensOfUnknownChargeRow struct {
+	ID      string
+	Kind    string
+	State   string
+	Scope   string
+	StoreID string
+}
+
+// The goldens SumGoldenCharges counts as charged a size the ledger cannot tell, oldest first, at most
+// max_rows: what a refusal and billet check name.
+func (q *Queries) ListGoldensOfUnknownCharge(ctx context.Context, maxRows int64) ([]ListGoldensOfUnknownChargeRow, error) {
+	rows, err := q.db.QueryContext(ctx, listGoldensOfUnknownCharge, maxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListGoldensOfUnknownChargeRow
+	for rows.Next() {
+		var i ListGoldensOfUnknownChargeRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.State,
+			&i.Scope,
+			&i.StoreID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPublishedGoldens = `-- name: ListPublishedGoldens :many
 SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id, snapshot,
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
@@ -368,6 +417,52 @@ func (q *Queries) ListPublishedGoldens(ctx context.Context) ([]Golden, error) {
 			&i.Chrome,
 			&i.DiskBytes,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnenforcedGoldenStores = `-- name: ListUnenforcedGoldenStores :many
+SELECT g.store_id,
+       CAST(COUNT(*) AS BIGINT) AS goldens,
+       CAST(CASE WHEN EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id) THEN 1 ELSE 0 END
+           AS BIGINT) AS listed
+  FROM goldens g
+ WHERE g.kind <> 'browser' AND g.disk_bytes = 0 AND g.state IN ('published', 'retired', 'removing')
+   AND NOT EXISTS (SELECT 1 FROM golden_store_listings s
+                    WHERE s.store_id = g.store_id AND s.listed_at > CASE WHEN g.published_at <> '' THEN g.published_at ELSE g.retired_at END)
+   AND g.store_id NOT IN (SELECT l.store_id FROM lost_workspace_stores l WHERE l.ended_at = '')
+ GROUP BY g.store_id
+ ORDER BY g.store_id
+`
+
+type ListUnenforcedGoldenStoresRow struct {
+	StoreID string
+	Goldens int64
+	Listed  int64
+}
+
+// Each store holding goldens whose disk is unread that SumGoldenCharges does not yet hold to the limit
+// (#516 stage 4), with how many, and whether a host at the wire that says it has ever listed the store:
+// never, or not since some of them were published. What billet check and billet status say per store.
+func (q *Queries) ListUnenforcedGoldenStores(ctx context.Context) ([]ListUnenforcedGoldenStoresRow, error) {
+	rows, err := q.db.QueryContext(ctx, listUnenforcedGoldenStores)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnenforcedGoldenStoresRow
+	for rows.Next() {
+		var i ListUnenforcedGoldenStoresRow
+		if err := rows.Scan(&i.StoreID, &i.Goldens, &i.Listed); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -519,6 +614,24 @@ func (q *Queries) ReadGolden(ctx context.Context, id string) (Golden, error) {
 	return i, err
 }
 
+const readNodeGoldenStore = `-- name: ReadNodeGoldenStore :one
+SELECT golden_store, epoch FROM nodes WHERE name = $1
+`
+
+type ReadNodeGoldenStoreRow struct {
+	GoldenStore string
+	Epoch       int64
+}
+
+// The store a node's current registration builds goldens in, and that registration's epoch (#516 stage 4):
+// what a listing of a store is held to before what it said is recorded, in the transaction that records it.
+func (q *Queries) ReadNodeGoldenStore(ctx context.Context, name string) (ReadNodeGoldenStoreRow, error) {
+	row := q.db.QueryRowContext(ctx, readNodeGoldenStore, name)
+	var i ReadNodeGoldenStoreRow
+	err := row.Scan(&i.GoldenStore, &i.Epoch)
+	return i, err
+}
+
 const recordGoldenChrome = `-- name: RecordGoldenChrome :execrows
 UPDATE goldens
    SET chrome = $1
@@ -555,6 +668,27 @@ type RecordGoldenDiskBytesParams struct {
 // changes, so a smaller read is no truer, and never lowers every workspace of it's charge.
 func (q *Queries) RecordGoldenDiskBytes(ctx context.Context, arg RecordGoldenDiskBytesParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, recordGoldenDiskBytes, arg.DiskBytes, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const recordGoldenDiskBytesByBuilder = `-- name: RecordGoldenDiskBytesByBuilder :execrows
+UPDATE goldens SET disk_bytes = $1
+ WHERE builder_compute = $2 AND store_id = $3 AND disk_bytes < $1
+`
+
+type RecordGoldenDiskBytesByBuilderParams struct {
+	DiskBytes int64
+	Builder   string
+	StoreID   string
+}
+
+// The size a store said a golden family's disk is (#516 stage 4), named by its builder, in the store it
+// was built in, as RecordGoldenDiskBytes records a find's read: only where it is more than was read before.
+func (q *Queries) RecordGoldenDiskBytesByBuilder(ctx context.Context, arg RecordGoldenDiskBytesByBuilderParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordGoldenDiskBytesByBuilder, arg.DiskBytes, arg.Builder, arg.StoreID)
 	if err != nil {
 		return 0, err
 	}
@@ -623,6 +757,27 @@ func (q *Queries) RecordGoldenRevision(ctx context.Context, arg RecordGoldenRevi
 	return result.RowsAffected()
 }
 
+const recordGoldenStoreListing = `-- name: RecordGoldenStoreListing :exec
+INSERT INTO golden_store_listings (store_id, node, listed_at)
+VALUES ($1, $2, $3)
+ON CONFLICT (store_id) DO UPDATE SET node = excluded.node, listed_at = excluded.listed_at
+ WHERE excluded.listed_at > golden_store_listings.listed_at
+`
+
+type RecordGoldenStoreListingParams struct {
+	StoreID  string
+	Node     string
+	ListedAt string
+}
+
+// That a host at the wire that says what goldens hold listed store_id, asked at listed_at (#516 stage 4),
+// in the transaction that records the sizes it said: from then on the store's goldens published before it
+// are held to the limit. A listing asked earlier than the one recorded never moves it back.
+func (q *Queries) RecordGoldenStoreListing(ctx context.Context, arg RecordGoldenStoreListingParams) error {
+	_, err := q.db.ExecContext(ctx, recordGoldenStoreListing, arg.StoreID, arg.Node, arg.ListedAt)
+	return err
+}
+
 const setGoldenState = `-- name: SetGoldenState :execrows
 UPDATE goldens
    SET state = $1, published_at = $2, retired_at = $3,
@@ -655,6 +810,48 @@ func (q *Queries) SetGoldenState(ctx context.Context, arg SetGoldenStateParams) 
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const sumGoldenCharges = `-- name: SumGoldenCharges :one
+SELECT CAST(COALESCE(SUM(g.disk_bytes), 0) AS BIGINT) AS charged,
+       CAST(COALESCE(SUM(CASE WHEN g.disk_bytes = 0 AND EXISTS (
+                SELECT 1 FROM golden_store_listings s
+                 WHERE s.store_id = g.store_id AND s.listed_at > CASE WHEN g.published_at <> '' THEN g.published_at ELSE g.retired_at END) THEN 1 ELSE 0 END), 0)
+           AS BIGINT) AS unknown,
+       CAST(COALESCE(SUM(CASE WHEN g.disk_bytes = 0 AND NOT EXISTS (
+                SELECT 1 FROM golden_store_listings s
+                 WHERE s.store_id = g.store_id AND s.listed_at > CASE WHEN g.published_at <> '' THEN g.published_at ELSE g.retired_at END) THEN 1 ELSE 0 END), 0)
+           AS BIGINT) AS unenforced
+  FROM goldens g
+ WHERE g.kind <> 'browser'
+   AND (g.state IN ('published', 'retired', 'removing')
+        OR (g.disk_bytes > 0 AND (g.state IN ('building', 'publishing')
+            OR (g.state = 'failed' AND EXISTS (
+                    SELECT 1 FROM workspace_computes c
+                     WHERE c.id = g.builder_compute AND c.phase NOT IN ('gone', 'refused'))))))
+   AND g.store_id NOT IN (SELECT l.store_id FROM lost_workspace_stores l WHERE l.ended_at = '')
+`
+
+type SumGoldenChargesRow struct {
+	Charged    int64
+	Unknown    int64
+	Unenforced int64
+}
+
+// What every golden still holding its disk in a store is charged together (#516 stage 4): its disk's size
+// as a capture, a find or its store's listing read it. A published, retired or removing golden holds its
+// disk until its removal is recorded; one still building or publishing, or failed while its builder is not
+// proved gone, is charged only once its disk was read (before that its root is its build's, which this
+// stage does not charge). A golden whose disk is unread counts as a size the ledger cannot tell, which no
+// sum may read as none, only once a listing of its store at the wire that says it, asked since the golden
+// was published, could not read it; before that it is not yet held to the limit (unenforced). A browser
+// golden holds nothing in a store, and a golden on a store an operator acknowledged lost holds nothing.
+// A golden never published (retired in its publication's place) is timed from its retirement.
+func (q *Queries) SumGoldenCharges(ctx context.Context) (SumGoldenChargesRow, error) {
+	row := q.db.QueryRowContext(ctx, sumGoldenCharges)
+	var i SumGoldenChargesRow
+	err := row.Scan(&i.Charged, &i.Unknown, &i.Unenforced)
+	return i, err
 }
 
 const upsertGoldenCopy = `-- name: UpsertGoldenCopy :exec

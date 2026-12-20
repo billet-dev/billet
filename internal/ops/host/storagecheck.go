@@ -32,17 +32,23 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 	}
 
 	charged := config.ByteSize(charges.Charged).Approx()
+	goldens := config.ByteSize(charges.GoldensCharged).Approx()
+	deployment := config.ByteSize(charges.Charged + charges.GoldensCharged).Approx()
 	limits := cfg.Server.Workspaces
 
 	switch {
 	case !limits.LimitsStorage():
 		fmt.Fprintf(env.Stdout, "storage  workspaces' storage is not limited (server.workspaces.max_storage and "+
-			"max_storage_per_owner are unset); open workspaces' disks are charged %s\n", charged)
+			"max_storage_per_owner are unset); open workspaces' disks are charged %s, goldens' %s\n", charged,
+			goldens)
 	default:
-		line := "storage  open workspaces' disks are charged " + charged
+		line := "storage  open workspaces' disks are charged " + charged + " and goldens' " + goldens
 
+		// A GOLDEN HAS NO OWNER, so the deployment's limit alone sums it (#516 stage 4).
 		if limits.MaxStorage > 0 {
-			line += " of server.workspaces.max_storage " + limits.MaxStorage.Approx()
+			line += ", together " + deployment + " of server.workspaces.max_storage " + limits.MaxStorage.Approx() +
+				" (a rebuild's golden is charged once its disk is read, beside the one it replaces until that " +
+				"one's removal is proved, so it needs room for both)"
 		}
 
 		if limits.MaxStoragePerOwner > 0 {
@@ -65,6 +71,26 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 		fmt.Fprintf(env.Stdout, "storage  golden(s) %s: no capture or find has read their disk, so the storage "+
 			"limit refuses every create from them; start or resume a workspace of each on a node at wire 134 "+
 			"or newer, or build each again there\n", strings.Join(charges.UnreadGoldens, ", "))
+	}
+
+	// A GOLDEN OF UNKNOWN CHARGE: every create and fork the deployment's limit sums is refused.
+	if charges.GoldensUnknown > 0 {
+		consequence := "which server.workspaces.max_storage, once set, refuses every create and fork for until " +
+			"each is read"
+		if limits.MaxStorage > 0 {
+			consequence = "so server.workspaces.max_storage refuses every create and fork until each is read"
+		}
+
+		fmt.Fprintf(env.Stdout, "storage  %d goldens' disks are a size this ledger cannot tell, %s: %s; a listing "+
+			"of each one's store since it was published could not read it, so remove it, or have a host of its "+
+			"store at wire %d or newer read it on its next pass\n", charges.GoldensUnknown, consequence,
+			strings.Join(charges.NamedGoldens, ", "), alloc.GoldenDisksWireVersion)
+	}
+
+	// A STORE WHOSE GOLDENS' UNREAD DISKS ARE NOT YET HELD TO THE LIMIT, per store, and why (#516 stage 4).
+	for _, s := range charges.UnenforcedStores {
+		fmt.Fprintf(env.Stdout, "storage  goldens' unread disks are not yet held to server.workspaces.max_storage "+
+			"in store %s\n", s)
 	}
 
 	if charges.Unknown == 0 {

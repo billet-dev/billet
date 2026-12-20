@@ -34,15 +34,15 @@ func TestARegistrationsCheckoutSizeIsRecordedOnlyFromANodeThatRunsWorkspaces(t *
 }
 
 // sizedWorkspaceHost registers wsHost again saying it creates checkouts at bytes, as the process
-// wsHolder, its fingerprint recorded under the new registration.
-func sizedWorkspaceHost(t *testing.T, a *Allocator, bytes int64) {
+// wsHolder, its fingerprint recorded under the new registration, and answers its epoch.
+func sizedWorkspaceHost(t *testing.T, a *Allocator, bytes int64) int64 {
 	t.Helper()
 
-	sizedWorkspaceHostAs(t, a, bytes, wsHolder)
+	return sizedWorkspaceHostAs(t, a, bytes, wsHolder)
 }
 
 // sizedWorkspaceHostAs is sizedWorkspaceHost as the process incarnation.
-func sizedWorkspaceHostAs(t *testing.T, a *Allocator, bytes int64, incarnation string) {
+func sizedWorkspaceHostAs(t *testing.T, a *Allocator, bytes int64, incarnation string) int64 {
 	t.Helper()
 
 	reg := testRegistration(wsHost, config.ProviderFirecracker)
@@ -60,6 +60,8 @@ func sizedWorkspaceHostAs(t *testing.T, a *Allocator, bytes int64, incarnation s
 	if err := a.RecordNodeFingerprint(t.Context(), wsHost, e, wsImage, wsFingerprint); err != nil {
 		t.Fatalf("RecordNodeFingerprint: %v", err)
 	}
+
+	return e
 }
 
 // A WORKSPACE'S CHECKOUT IS CHARGED ONLY THE SIZE ITS START READ IT AT, IN THE TRANSACTION THAT

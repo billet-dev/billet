@@ -43,7 +43,27 @@ func TestCheckSaysWhatWorkspacesStorageIsChargedAndAgainstWhat(t *testing.T) {
 			[]string{"storage  workspaces' storage is not limited", "charged 64GiB"}, []string{"cannot tell"}},
 		{"a deployment's limit", &config.WorkspacesConfig{MaxStorage: 2 * config.TiB},
 			fakeCharges{charges: alloc.StorageCharges{Charged: int64(64 * config.GiB)}},
-			[]string{"charged 64GiB of server.workspaces.max_storage 2TiB"}, []string{"not limited"}},
+			[]string{"charged 64GiB and goldens' 0B, together 64GiB of server.workspaces.max_storage 2TiB",
+				"beside the one it replaces"}, []string{"not limited"}},
+		{"goldens summed into the deployment's limit (#516 stage 4)", &config.WorkspacesConfig{MaxStorage: 2 * config.TiB},
+			fakeCharges{charges: alloc.StorageCharges{Charged: int64(64 * config.GiB), GoldensCharged: int64(16 * config.GiB)}},
+			[]string{"disks are charged 64GiB and goldens' 16GiB, together 80GiB of server.workspaces.max_storage 2TiB"},
+			[]string{"not yet held"}},
+		{"goldens of unknown charge under the limit", &config.WorkspacesConfig{MaxStorage: 2 * config.TiB},
+			fakeCharges{charges: alloc.StorageCharges{GoldensUnknown: 2, NamedGoldens: []string{"g1 (repository, " +
+				"published, acme/app, in ceph:a/pool), and 1 more"}}},
+			[]string{"2 goldens' disks are a size this ledger cannot tell, so server.workspaces.max_storage refuses " +
+				"every create and fork", "g1 (repository, published, acme/app, in ceph:a/pool), and 1 more",
+				"read it on its next pass"}, nil},
+		{"goldens of unknown charge with no limit", &config.WorkspacesConfig{},
+			fakeCharges{charges: alloc.StorageCharges{GoldensUnknown: 1, NamedGoldens: []string{"g1"}}},
+			[]string{"which server.workspaces.max_storage, once set, refuses"}, nil},
+		{"stores not yet held to the limit", &config.WorkspacesConfig{MaxStorage: 2 * config.TiB},
+			fakeCharges{charges: alloc.StorageCharges{UnenforcedStores: []alloc.UnenforcedStore{
+				{Store: "ceph:a/pool", Goldens: 2}, {Store: "ceph:b/pool", Goldens: 1, Listed: true}}}},
+			[]string{"not yet held to server.workspaces.max_storage in store ceph:a/pool: 2 goldens, held to the limit " +
+				"once a host of it at wire 135 or newer lists it", "in store ceph:b/pool: 1 goldens published since " +
+				"its last listing"}, []string{"cannot tell"}},
 		{"both limits", &config.WorkspacesConfig{MaxStorage: 2 * config.TiB, MaxStoragePerOwner: 256 * config.GiB},
 			fakeCharges{charges: alloc.StorageCharges{}},
 			[]string{"of server.workspaces.max_storage 2TiB", "each owner is held to server.workspaces." +

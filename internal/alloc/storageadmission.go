@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/state"
@@ -89,9 +90,9 @@ func (a *Allocator) admitStorageTx(ctx context.Context, q state.ReadOps, ownerID
 	return nil
 }
 
-// admitAgainstTx holds reserved bytes more to limit, against what open workspaces' checkouts are
-// charged (one owner's where ownerID is set, everyone's where it is 0); key and what name the limit
-// and what it sums in a refusal.
+// admitAgainstTx holds reserved bytes more to limit, against what open workspaces' disks are charged
+// (one owner's where ownerID is set, everyone's where it is 0) and, for the deployment's limit, what every
+// golden's disk is (#516 stage 4); key and what name the limit and what it sums in a refusal.
 func admitAgainstTx(ctx context.Context, q state.ReadOps, limit, reserved, ownerID int64, key, what string) error {
 	byOwner := int64(0)
 	if ownerID > 0 {
@@ -101,6 +102,28 @@ func admitAgainstTx(ctx context.Context, q state.ReadOps, limit, reserved, owner
 	sum, err := q.SumWorkspaceCharges(ctx, ledgerdb.SumWorkspaceChargesParams{ByOwner: byOwner, OwnerID: ownerID})
 	if err != nil {
 		return fmt.Errorf("alloc: sum what %s are charged: %w", what, err)
+	}
+
+	// A GOLDEN HAS NO OWNER: it counts against the deployment's limit alone.
+	if ownerID == 0 {
+		goldens, err := q.SumGoldenCharges(ctx)
+		if err != nil {
+			return fmt.Errorf("alloc: sum what goldens' disks are charged: %w", err)
+		}
+
+		if goldens.Unknown > 0 {
+			rows, err := q.ListGoldensOfUnknownCharge(ctx, unknownChargesNamed)
+			if err != nil {
+				return fmt.Errorf("alloc: name the goldens of unknown charge: %w", err)
+			}
+
+			return fmt.Errorf("%w: %w: %d goldens' disks are a size this ledger cannot tell (%s): a listing of "+
+				"each one's store since it was published could not read it, so %s cannot be held to; remove it, "+
+				"or have its store's host at wire %d or newer read it on its next pass", ErrWorkspaceRefused,
+				ErrStorageCap, goldens.Unknown, unknownGoldenNames(rows, goldens.Unknown), key, GoldenDisksWireVersion)
+		}
+
+		sum.Charged += goldens.Charged
 	}
 
 	if sum.Unknown > 0 {
@@ -114,6 +137,10 @@ func admitAgainstTx(ctx context.Context, q state.ReadOps, limit, reserved, owner
 		return fmt.Errorf("%w: %w: %d of %s are charged a size this ledger cannot tell (%s), so %s cannot be "+
 			"held to; resume or start each on a node at wire 134 or newer so its checkout and its golden's disk are read, or remove it", ErrWorkspaceRefused,
 			ErrStorageCap, sum.Unknown, what, unknownNames(rows, sum.Unknown), key)
+	}
+
+	if ownerID == 0 {
+		what += " and every golden's disk"
 	}
 
 	if sum.Charged > limit || reserved > limit-sum.Charged {
@@ -162,6 +189,34 @@ type StorageCharges struct {
 	// UnreadGoldens are the published goldens a workspace is created from (a repository's and the
 	// base) whose disk no capture or find has read, from which a storage limit refuses every create.
 	UnreadGoldens []string
+	// GoldensCharged is what every golden still holding its disk in a store is charged together where
+	// its disk was read, GoldensUnknown how many are held to the limit at a size the ledger cannot tell,
+	// and NamedGoldens the oldest of those (#516 stage 4): counted against server.workspaces.max_storage
+	// alone.
+	GoldensCharged, GoldensUnknown int64
+	NamedGoldens                   []string
+	// UnenforcedStores are the stores holding goldens whose unread disks are not yet held to the limit,
+	// since no host at GoldenDisksWireVersion has listed the store since they were published.
+	UnenforcedStores []UnenforcedStore
+}
+
+// UnenforcedStore is a store whose goldens' unread disks are not yet held to server.workspaces.max_storage
+// (#516 stage 4): Goldens of them, and whether a host at GoldenDisksWireVersion has ever listed it (Listed),
+// so they were published since its last listing, or never.
+type UnenforcedStore struct {
+	Store   string
+	Goldens int64
+	Listed  bool
+}
+
+// String says the store, how many, and why.
+func (u UnenforcedStore) String() string {
+	if u.Listed {
+		return fmt.Sprintf("%s: %d goldens published since its last listing, read on its next", u.Store, u.Goldens)
+	}
+
+	return fmt.Sprintf("%s: %d goldens, held to the limit once a host of it at wire %d or newer lists it",
+		u.Store, u.Goldens, GoldenDisksWireVersion)
 }
 
 // UnknownCharge is a workspace charged a size the ledger cannot tell: its checkout's, or, where
@@ -196,6 +251,34 @@ func (a *Allocator) WorkspaceStorageCharges(ctx context.Context) (StorageCharges
 
 		if out.UnsizedNodes, err = q.ListUnsizedWorkspaceNodes(ctx); err != nil {
 			return fmt.Errorf("alloc: read which nodes said no checkout size: %w", err)
+		}
+
+		goldens, err := q.SumGoldenCharges(ctx)
+		if err != nil {
+			return fmt.Errorf("alloc: sum what goldens' disks are charged: %w", err)
+		}
+
+		out.GoldensCharged, out.GoldensUnknown = goldens.Charged, goldens.Unknown
+
+		if goldens.Unknown > 0 {
+			rows, err := q.ListGoldensOfUnknownCharge(ctx, unknownChargesNamed)
+			if err != nil {
+				return fmt.Errorf("alloc: name the goldens of unknown charge: %w", err)
+			}
+
+			out.NamedGoldens = []string{unknownGoldenNames(rows, goldens.Unknown)}
+		}
+
+		if goldens.Unenforced > 0 {
+			stores, err := q.ListUnenforcedGoldenStores(ctx)
+			if err != nil {
+				return fmt.Errorf("alloc: read which stores' goldens are not yet held to the limit: %w", err)
+			}
+
+			for _, s := range stores {
+				out.UnenforcedStores = append(out.UnenforcedStores, UnenforcedStore{Store: s.StoreID,
+					Goldens: s.Goldens, Listed: s.Listed == 1})
+			}
 		}
 
 		published, err := q.ListPublishedGoldens(ctx)
@@ -250,4 +333,102 @@ func (a *Allocator) RecordGoldenDiskBytes(ctx context.Context, id string, size i
 
 		return nil
 	})
+}
+
+// GoldenDisksWireVersion is the oldest wire whose host of a store says each golden family's size as it
+// lists the store (#516 stage 4): the listing that reads a golden whose disk no capture or find read, and
+// that, once made of a store, holds its goldens' unread disks to server.workspaces.max_storage.
+// nodeapi.VersionGoldenStorage mirrors it; a test holds the two equal.
+const GoldenDisksWireVersion = 135
+
+// maxRootBytes is the largest a golden's disk is believed to be: past it a size is a node's mistake, not a
+// disk, and is never charged as one.
+const maxRootBytes = int64(1) << 50
+
+// BelievableRootBytes says whether size can be a root's or a golden's disk: more than none, at most
+// maxRootBytes, and whole sectors.
+func BelievableRootBytes(size int64) bool {
+	return size > 0 && size <= maxRootBytes && size%512 == 0
+}
+
+// unknownGoldenNames names rows, each as id (kind, state, scope, store), and says how many of total it
+// left out.
+func unknownGoldenNames(rows []ledgerdb.ListGoldensOfUnknownChargeRow, total int64) string {
+	names := make([]string, 0, len(rows)+1)
+
+	for i := range rows {
+		kind := rows[i].Kind
+		if kind == "" {
+			kind = "repository"
+		}
+
+		names = append(names, fmt.Sprintf("%s (%s, %s, %s, in %s)", rows[i].ID, kind, rows[i].State, rows[i].Scope,
+			rows[i].StoreID))
+	}
+
+	if more := total - int64(len(rows)); more > 0 {
+		names = append(names, fmt.Sprintf("and %d more", more))
+	}
+
+	return strings.Join(names, ", ")
+}
+
+// RecordStoreListing records what node's registration epoch said, listing store at a wire that says each
+// golden family's size, asked at listedAt (#516 stage 4): each family's size, sizes by its builder, on
+// the goldens built in that store, only where more than was read before; and that the store was listed,
+// which holds every golden of it published before listedAt to server.workspaces.max_storage from then
+// on. In one transaction, and only while epoch is the node's current registration and that registration
+// builds in store: a node registered since may list another store, and its word on this one is none.
+// Whether it was recorded is said; a size that is no size is refused.
+func (a *Allocator) RecordStoreListing(ctx context.Context, node string, epoch int64, store string,
+	listedAt time.Time, sizes map[string]int64,
+) (bool, error) {
+	if node == "" || store == "" || epoch <= 0 || listedAt.IsZero() {
+		return false, fmt.Errorf("alloc: a listing of %q by %q at epoch %d cannot be recorded", store, node, epoch)
+	}
+
+	for builder, size := range sizes {
+		if builder == "" || !BelievableRootBytes(size) {
+			return false, fmt.Errorf("alloc: golden family %q's disk in %s cannot be %d", builder, store, size)
+		}
+	}
+
+	recorded := false
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		reg, err := state.ReadQueries(tx).ReadNodeGoldenStore(ctx, node)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+
+		if err != nil {
+			return fmt.Errorf("alloc: read node %s's store: %w", node, err)
+		}
+
+		if reg.Epoch != epoch || reg.GoldenStore != store {
+			return nil
+		}
+
+		q := state.WriteQueries(tx)
+
+		for builder, size := range sizes {
+			if _, err := q.RecordGoldenDiskBytesByBuilder(ctx, ledgerdb.RecordGoldenDiskBytesByBuilderParams{
+				Builder: builder, StoreID: store, DiskBytes: size,
+			}); err != nil {
+				return fmt.Errorf("alloc: record golden family %s's disk: %w", builder, err)
+			}
+		}
+
+		if err := q.RecordGoldenStoreListing(ctx, ledgerdb.RecordGoldenStoreListingParams{
+			StoreID: store, Node: node, ListedAt: ts(listedAt),
+		}); err != nil {
+			return fmt.Errorf("alloc: record that %s listed %s: %w", node, store, err)
+		}
+
+		recorded = true
+
+		return nil
+	})
+
+	return recorded, err
 }

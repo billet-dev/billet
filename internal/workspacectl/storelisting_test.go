@@ -1,0 +1,253 @@
+package workspacectl
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"sync"
+	"testing"
+
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/workspace"
+)
+
+// listingWire answers CommandGoldenDisks with disks, as each node's process at the wire and registration
+// epoch targets names, and every other command OK; it records which nodes were asked to list.
+type listingWire struct {
+	mu      sync.Mutex
+	targets map[string]nodeplane.WorkspaceTarget
+	disks   []nodeapi.GoldenDisk
+	listed  []string
+	// during runs once, while the next listing is answered.
+	during func()
+}
+
+func (w *listingWire) target(node string, wire int, epoch int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.targets[node] = nodeplane.WorkspaceTarget{Node: node, Incarnation: netHolder, LedgerEpoch: epoch, Wire: wire}
+}
+
+func (w *listingWire) say(disks []nodeapi.GoldenDisk) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.disks = disks
+}
+
+func (w *listingWire) WorkspaceTargetOf(name string) (nodeplane.WorkspaceTarget, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	t, ok := w.targets[name]
+
+	return t, ok
+}
+
+func (w *listingWire) WorkspaceCommand(_ context.Context, node string, kind nodeapi.CommandKind,
+	_ nodeapi.WorkspaceCommand, _ nodeplane.WorkspaceDispatch,
+) (nodeapi.CommandResult, string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if kind != nodeapi.CommandGoldenDisks {
+		return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{}}, "", nil
+	}
+
+	w.listed = append(w.listed, node)
+
+	if w.during != nil {
+		w.during()
+		w.during = nil
+	}
+
+	disks := slices.Clone(w.disks)
+	// A PROCESS BELOW THE WIRE SAYS NO SIZE, as its client drops the field.
+	if w.targets[node].Wire < nodeapi.VersionGoldenStorage {
+		for i := range disks {
+			disks[i].Bytes = 0
+		}
+	}
+
+	return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Disks: disks}}, "", nil
+}
+
+// lastListed is the node asked to list most recently.
+func (w *listingWire) lastListed() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if len(w.listed) == 0 {
+		return ""
+	}
+
+	return w.listed[len(w.listed)-1]
+}
+
+// registerAt registers node, building in netStore, at wire, and answers its epoch.
+func registerAt(t *testing.T, a *alloc.Allocator, node string, wire int) int64 {
+	t.Helper()
+
+	epoch, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
+		Name: node, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
+		RunsWorkspaces: true, BuildsGoldens: true, GoldenStore: netStore,
+		WireMin: 12, WireMax: wire, WireVersion: wire,
+	})
+	if err != nil {
+		t.Fatalf("RegisterNode at %d: %v", wire, err)
+	}
+
+	return epoch
+}
+
+// unreadGolden carries a repository golden's build on netHost through every step the controller takes
+// until it is published, or, under a storage limit, retired in its place since its capture read no disk.
+func unreadGolden(t *testing.T, a *alloc.Allocator) workspace.Golden {
+	t.Helper()
+
+	ctx := t.Context()
+
+	g, b, err := a.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
+		Scope: "acme/app", RepositoryID: 7777, Image: netImage, VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
+	})
+	if err != nil {
+		t.Fatalf("RequestGoldenBuild: %v", err)
+	}
+
+	next, err := a.MarkComputeLaunching(ctx, b.ID, b.Epoch, netHolder)
+	if err == nil {
+		next, err = a.MarkComputeRunning(ctx, b.ID, next)
+	}
+
+	if err == nil {
+		err = a.RecordGoldenEvidence(ctx, b.ID, next, netHolder, netDeployment, workspace.GoldenEvidence{
+			Deployment: netDeployment, Builder: b.ID, Scope: g.Scope, Disk: "golden@g1", Fingerprint: netFingerprint,
+			Record: "sha256:r", State: "sha256:s", Memory: "sha256:m",
+		})
+	}
+
+	if err == nil {
+		err = a.MarkComputeGone(ctx, b.ID, next, workspace.ProofTeardownStopped, "")
+	}
+
+	if err == nil {
+		err = a.PublishGolden(ctx, g.ID)
+	}
+
+	if err != nil {
+		t.Fatalf("carry the golden's build: %v", err)
+	}
+
+	if g, err = a.Golden(ctx, g.ID); err != nil || g.DiskBytes != 0 ||
+		(g.State != workspace.GoldenPublished && g.State != workspace.GoldenRetired) {
+		t.Fatalf("the golden is %s at %d (%v), want published or retired, unread", g.State, g.DiskBytes, err)
+	}
+
+	return g
+}
+
+// A CONTROLLER AT WIRE 135 OVER NODES AT 134 HOLDS NO STORE'S UNREAD GOLDENS TO THE LIMIT UNTIL A HOST OF IT
+// AT THE WIRE LISTS IT (#516 stage 4), and says so per store: a listing by a process below the wire, or by
+// a registration other than the one asked, records nothing; a host at the wire is asked before one below it;
+// once one lists the store an unread golden is a charge that cannot be told, until a listing reads it.
+func TestAStoreIsHeldToTheLimitOnlyOnceAHostAtTheWireListsIt(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	db, err := state.Open(ctx, ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 64, MaxMemory: 128 * config.GiB}, nil,
+		alloc.WithStorageLimits(alloc.StorageLimits{Deployment: int64(config.TiB)}))
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	// BOTH HOSTS OF THE STORE AT 134, the one that sorts first by name included.
+	const older = "fc-0"
+
+	wire := &listingWire{targets: map[string]nodeplane.WorkspaceTarget{}}
+	wire.target(older, nodeapi.VersionGoldenStorage-1, registerAt(t, a, older, nodeapi.VersionGoldenStorage-1))
+	epoch := registerAt(t, a, netHost, nodeapi.VersionGoldenStorage-1)
+	wire.target(netHost, nodeapi.VersionGoldenStorage-1, epoch)
+
+	g := unreadGolden(t, a)
+	wire.say([]nodeapi.GoldenDisk{{Builder: g.BuilderCompute, Deployment: netDeployment, Bytes: 10 << 30}})
+
+	c, err := New(a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+		slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	held := func(t *testing.T, step string, unknown int64, stores []alloc.UnenforcedStore) {
+		t.Helper()
+
+		if err := c.reclaimSweep(ctx); err != nil {
+			t.Fatalf("%s: reclaimSweep: %v", step, err)
+		}
+
+		charges, err := a.WorkspaceStorageCharges(ctx)
+		if err != nil {
+			t.Fatalf("%s: WorkspaceStorageCharges: %v", step, err)
+		}
+
+		if charges.GoldensUnknown != unknown || !slices.Equal(charges.UnenforcedStores, stores) {
+			t.Fatalf("%s: %d goldens unknown, stores not yet held %+v; want %d and %+v", step,
+				charges.GoldensUnknown, charges.UnenforcedStores, unknown, stores)
+		}
+	}
+
+	notYet := []alloc.UnenforcedStore{{Store: netStore, Goldens: 1}}
+
+	held(t, "every host below the wire", 0, notYet)
+
+	// A REGISTRATION AT THE WIRE WHOSE PROCESS THE WIRE STILL NAMES BELOW IT, then one it names at it under the
+	// earlier registration's epoch: neither is the word of the registration that would record it.
+	next := registerAt(t, a, netHost, nodeapi.VersionGoldenStorage)
+	wire.target(netHost, nodeapi.VersionGoldenStorage-1, next)
+	held(t, "a process below the wire under a registration at it", 0, notYet)
+
+	wire.target(netHost, nodeapi.VersionGoldenStorage, epoch)
+	held(t, "a process at the wire under an earlier registration's epoch", 0, notYet)
+
+	// THE HOST AT THE WIRE, ASKED BEFORE THE ONE BELOW IT THAT SORTS FIRST, LISTS IT WITHOUT READING THE GOLDEN.
+	wire.target(netHost, nodeapi.VersionGoldenStorage, next)
+	wire.say([]nodeapi.GoldenDisk{{Builder: g.BuilderCompute, Deployment: netDeployment}})
+	held(t, "a listing at the wire that could not read it", 1, nil)
+
+	if got := wire.lastListed(); got != netHost {
+		t.Fatalf("the store was listed by %q, want %s, the host at the wire", got, netHost)
+	}
+
+	// A FAMILY OF ANOTHER DEPLOYMENT'S, OR SAID PAST WHAT A DISK CAN BE, READS NOTHING.
+	wire.say([]nodeapi.GoldenDisk{{Builder: g.BuilderCompute, Deployment: "someone-else", Bytes: 10 << 30},
+		{Builder: g.BuilderCompute, Deployment: netDeployment, Bytes: 1 << 51}})
+	held(t, "a listing saying only what is not the golden's", 1, nil)
+
+	wire.say([]nodeapi.GoldenDisk{{Builder: g.BuilderCompute, Deployment: netDeployment, Bytes: 10 << 30}})
+	held(t, "a listing that read it", 0, nil)
+
+	if got, err := a.Golden(ctx, g.ID); err != nil || got.DiskBytes != 10<<30 {
+		t.Fatalf("the golden's disk is %d (%v), want the 10 GiB its store's listing said", got.DiskBytes, err)
+	}
+
+	// A GOLDEN PUBLISHED WHILE A LISTING IS ANSWERED IS NONE IT SHOULD HAVE SEEN: not yet held, until the next.
+	wire.mu.Lock()
+	wire.during = func() { unreadGolden(t, a) }
+	wire.mu.Unlock()
+	held(t, "a golden published while its store was listed", 0,
+		[]alloc.UnenforcedStore{{Store: netStore, Goldens: 1, Listed: true}})
+	held(t, "the next listing, which could not read it", 1, nil)
+}

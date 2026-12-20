@@ -687,6 +687,9 @@ type Golden struct {
 	// but rbd cannot open (an interrupted move the purge finishes, or a removal cut
 	// short), whose empty fields mean nothing.
 	Read bool
+	// Bytes is the largest of its generations' provisioned sizes (#516 stage 4): the size of the disk
+	// every clone of it is restored at. 0 where it has none, or its listing said none.
+	Bytes int64
 }
 
 // errGoldenUnopenable is a golden's disk the pool lists but rbd cannot open.
@@ -897,6 +900,10 @@ func (c *Client) readGolden(ctx context.Context, g *Golden) (bool, error) {
 
 	for _, snap := range snaps {
 		g.Generations = append(g.Generations, snap.Name)
+		// A SIZE PAST WHAT A DISK CAN BE IS NO SIZE: left unread rather than wrapped negative.
+		if snap.Size <= 1<<62 {
+			g.Bytes = max(g.Bytes, int64(snap.Size))
+		}
 	}
 
 	children, err := c.goldenChildren(ctx, disk)

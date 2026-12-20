@@ -148,3 +148,78 @@ SELECT output, recorded_at
 -- observation, recorded only where it is more than what was read before: a golden's disk never
 -- changes, so a smaller read is no truer, and never lowers every workspace of it's charge.
 UPDATE goldens SET disk_bytes = @disk_bytes WHERE id = @id AND disk_bytes < @disk_bytes;
+
+-- name: SumGoldenCharges :one
+-- What every golden still holding its disk in a store is charged together (#516 stage 4): its disk's size
+-- as a capture, a find or its store's listing read it. A published, retired or removing golden holds its
+-- disk until its removal is recorded; one still building or publishing, or failed while its builder is not
+-- proved gone, is charged only once its disk was read (before that its root is its build's, which this
+-- stage does not charge). A golden whose disk is unread counts as a size the ledger cannot tell, which no
+-- sum may read as none, only once a listing of its store at the wire that says it, asked since the golden
+-- was published, could not read it; before that it is not yet held to the limit (unenforced). A browser
+-- golden holds nothing in a store, and a golden on a store an operator acknowledged lost holds nothing.
+-- A golden never published (retired in its publication's place) is timed from its retirement.
+SELECT CAST(COALESCE(SUM(g.disk_bytes), 0) AS BIGINT) AS charged,
+       CAST(COALESCE(SUM(CASE WHEN g.disk_bytes = 0 AND EXISTS (
+                SELECT 1 FROM golden_store_listings s
+                 WHERE s.store_id = g.store_id AND s.listed_at > CASE WHEN g.published_at <> '' THEN g.published_at ELSE g.retired_at END) THEN 1 ELSE 0 END), 0)
+           AS BIGINT) AS unknown,
+       CAST(COALESCE(SUM(CASE WHEN g.disk_bytes = 0 AND NOT EXISTS (
+                SELECT 1 FROM golden_store_listings s
+                 WHERE s.store_id = g.store_id AND s.listed_at > CASE WHEN g.published_at <> '' THEN g.published_at ELSE g.retired_at END) THEN 1 ELSE 0 END), 0)
+           AS BIGINT) AS unenforced
+  FROM goldens g
+ WHERE g.kind <> 'browser'
+   AND (g.state IN ('published', 'retired', 'removing')
+        OR (g.disk_bytes > 0 AND (g.state IN ('building', 'publishing')
+            OR (g.state = 'failed' AND EXISTS (
+                    SELECT 1 FROM workspace_computes c
+                     WHERE c.id = g.builder_compute AND c.phase NOT IN ('gone', 'refused'))))))
+   AND g.store_id NOT IN (SELECT l.store_id FROM lost_workspace_stores l WHERE l.ended_at = '');
+
+-- name: ListGoldensOfUnknownCharge :many
+-- The goldens SumGoldenCharges counts as charged a size the ledger cannot tell, oldest first, at most
+-- max_rows: what a refusal and billet check name.
+SELECT g.id, g.kind, g.state, g.scope, g.store_id
+  FROM goldens g
+ WHERE g.kind <> 'browser' AND g.disk_bytes = 0 AND g.state IN ('published', 'retired', 'removing')
+   AND EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id AND s.listed_at > CASE WHEN g.published_at <> '' THEN g.published_at ELSE g.retired_at END)
+   AND g.store_id NOT IN (SELECT l.store_id FROM lost_workspace_stores l WHERE l.ended_at = '')
+ ORDER BY g.created_at, g.id
+ LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: ListUnenforcedGoldenStores :many
+-- Each store holding goldens whose disk is unread that SumGoldenCharges does not yet hold to the limit
+-- (#516 stage 4), with how many, and whether a host at the wire that says it has ever listed the store:
+-- never, or not since some of them were published. What billet check and billet status say per store.
+SELECT g.store_id,
+       CAST(COUNT(*) AS BIGINT) AS goldens,
+       CAST(CASE WHEN EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id) THEN 1 ELSE 0 END
+           AS BIGINT) AS listed
+  FROM goldens g
+ WHERE g.kind <> 'browser' AND g.disk_bytes = 0 AND g.state IN ('published', 'retired', 'removing')
+   AND NOT EXISTS (SELECT 1 FROM golden_store_listings s
+                    WHERE s.store_id = g.store_id AND s.listed_at > CASE WHEN g.published_at <> '' THEN g.published_at ELSE g.retired_at END)
+   AND g.store_id NOT IN (SELECT l.store_id FROM lost_workspace_stores l WHERE l.ended_at = '')
+ GROUP BY g.store_id
+ ORDER BY g.store_id;
+
+-- name: RecordGoldenDiskBytesByBuilder :execrows
+-- The size a store said a golden family's disk is (#516 stage 4), named by its builder, in the store it
+-- was built in, as RecordGoldenDiskBytes records a find's read: only where it is more than was read before.
+UPDATE goldens SET disk_bytes = @disk_bytes
+ WHERE builder_compute = @builder AND store_id = @store_id AND disk_bytes < @disk_bytes;
+
+-- name: RecordGoldenStoreListing :exec
+-- That a host at the wire that says what goldens hold listed store_id, asked at listed_at (#516 stage 4),
+-- in the transaction that records the sizes it said: from then on the store's goldens published before it
+-- are held to the limit. A listing asked earlier than the one recorded never moves it back.
+INSERT INTO golden_store_listings (store_id, node, listed_at)
+VALUES (@store_id, @node, @listed_at)
+ON CONFLICT (store_id) DO UPDATE SET node = excluded.node, listed_at = excluded.listed_at
+ WHERE excluded.listed_at > golden_store_listings.listed_at;
+
+-- name: ReadNodeGoldenStore :one
+-- The store a node's current registration builds goldens in, and that registration's epoch (#516 stage 4):
+-- what a listing of a store is held to before what it said is recorded, in the transaction that records it.
+SELECT golden_store, epoch FROM nodes WHERE name = @name;

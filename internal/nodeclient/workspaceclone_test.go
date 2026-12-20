@@ -239,7 +239,7 @@ func (sizedCompute) WorkspaceCommand(context.Context, nodeapi.CommandKind, nodea
 	bool,
 ) nodeapi.CommandResult {
 	return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{CheckoutBytes: 1 << 35,
-		RootBytes: 1 << 33}}
+		RootBytes: 1 << 33, Disks: []nodeapi.GoldenDisk{{Builder: "a", Bytes: 1 << 33}}}}
 }
 
 // A CHECKOUT'S SIZE IS SAID ONLY ON THE WIRE THAT CARRIES IT (#516): a plane below it would refuse
@@ -272,6 +272,21 @@ func TestACheckoutsSizeIsSaidOnlyOnTheWireThatCarriesIt(t *testing.T) {
 	root := execute(t.Context(), &sizedCompute{}, cmd, false, nodeapi.VersionRootBytes)
 	if !root.OK || root.Workspace == nil || root.Workspace.RootBytes != 1<<33 {
 		t.Errorf("at the root size's wire answered %+v (%s), want it said", root.Workspace, root.Error)
+	}
+
+	// A GOLDEN FAMILY'S SIZE ONLY ON THE WIRE THAT CARRIES IT (#516 stage 4): the one just below it says
+	// none, and keeps the family itself.
+	storageBelow := execute(t.Context(), &sizedCompute{}, cmd, false, nodeapi.VersionGoldenStorage-1)
+	if !storageBelow.OK || storageBelow.Workspace == nil || len(storageBelow.Workspace.Disks) != 1 ||
+		storageBelow.Workspace.Disks[0].Bytes != 0 {
+		t.Errorf("just below the family size's wire answered %+v (%s), want the family and no size",
+			storageBelow.Workspace, storageBelow.Error)
+	}
+
+	storage := execute(t.Context(), &sizedCompute{}, cmd, false, nodeapi.VersionGoldenStorage)
+	if !storage.OK || storage.Workspace == nil || len(storage.Workspace.Disks) != 1 ||
+		storage.Workspace.Disks[0].Bytes != 1<<33 {
+		t.Errorf("at the family size's wire answered %+v (%s), want it said", storage.Workspace, storage.Error)
 	}
 }
 

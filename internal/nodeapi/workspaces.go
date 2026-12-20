@@ -1346,6 +1346,9 @@ type GoldenDisk struct {
 	Snapshot   string `json:"snapshot,omitempty"`
 	Scope      string `json:"scope,omitempty"`
 	Shared     bool   `json:"shared,omitempty"`
+	// Bytes is the size of its disk's generation as the store provisioned it, 0 for none read
+	// (VersionGoldenStorage, #516 stage 4).
+	Bytes int64 `json:"bytes,omitempty"`
 }
 
 // WorkspaceResult is what a workspace or golden command answers beyond OK.
