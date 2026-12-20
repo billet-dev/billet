@@ -191,8 +191,8 @@ const listFailedGoldensOwingProof = `-- name: ListFailedGoldensOwingProof :many
 SELECT g.id, g.builder_compute, g.store_id
   FROM goldens g
  WHERE g.state = 'failed' AND g.family_owed = 1 AND g.kind <> 'browser'
-   AND NOT EXISTS (SELECT 1 FROM workspace_computes c
-                    WHERE c.id = g.builder_compute AND c.phase NOT IN ('gone', 'refused'))
+   AND EXISTS (SELECT 1 FROM workspace_computes c
+                WHERE c.id = g.builder_compute AND c.kind = 'golden_build' AND c.phase IN ('gone', 'refused'))
    AND g.store_id NOT IN (SELECT l.store_id FROM lost_workspace_stores l WHERE l.ended_at = '')
  ORDER BY g.family_tried_at, g.created_at, g.id
  LIMIT CAST($1 AS BIGINT)
@@ -204,8 +204,8 @@ type ListFailedGoldensOwingProofRow struct {
 	StoreID        string
 }
 
-// The failed goldens whose family's reclaim is owed a proof and whose builder is proved gone (#516 stage
-// 4b), the least recently tried first, at most max_rows: what the golden pass asks a host of each one's
+// The failed goldens whose family's reclaim is owed a proof and whose builder its own row proves gone (#516
+// stage 4b; a golden whose builder's row is missing stays charged), the least recently tried first, at most max_rows: what the golden pass asks a host of each one's
 // store to reclaim. A browser golden holds nothing in a store, and one on a store acknowledged lost holds
 // nothing either, so neither is asked.
 func (q *Queries) ListFailedGoldensOwingProof(ctx context.Context, maxRows int64) ([]ListFailedGoldensOwingProofRow, error) {
@@ -704,8 +704,8 @@ type MarkFailedFamilyTriedParams struct {
 	ID      string
 }
 
-// That the golden pass asked for failed golden id's family's proof at tried_at, whatever came of it (#516
-// stage 4b): it is asked again after every other one owed has been.
+// That the golden pass asked every host of failed golden id's store for its family's proof at tried_at and none
+// gave it (#516 stage 4b): it is asked again after every other one owed has been.
 func (q *Queries) MarkFailedFamilyTried(ctx context.Context, arg MarkFailedFamilyTriedParams) error {
 	_, err := q.db.ExecContext(ctx, markFailedFamilyTried, arg.TriedAt, arg.ID)
 	return err

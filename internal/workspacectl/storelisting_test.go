@@ -693,9 +693,16 @@ func TestAFailedBuildsFamilyIsChargedUntilItsStoresRegistrationProvesItsReclaim(
 
 	// AS ONE THAT FAILED BEFORE MIGRATION 177 IT OWES NOTHING.
 	if err := db.Tx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE goldens SET family_owed = 0 WHERE id = ?`, g.ID)
+		res, err := tx.ExecContext(ctx, `UPDATE goldens SET family_owed = 0 WHERE id = ?`, g.ID)
+		if err != nil {
+			return err
+		}
 
-		return err
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("writing the golden as one that failed before migration 177 changed %d rows (%v)", n, err)
+		}
+
+		return nil
 	}); err != nil {
 		t.Fatalf("write the golden as one that failed before migration 177: %v", err)
 	}
@@ -768,11 +775,16 @@ func TestAFailedBuildsFamilyIsChargedUntilItsStoresRegistrationProvesItsReclaim(
 	wire.reclaiming = func() { again = registerAt(t, a, netHost, nodeapi.VersionGoldenStorage) }
 	wire.mu.Unlock()
 
-	if err := c.goldens(ctx); err == nil {
-		t.Fatal("a reclaim answered by a host that registered again while it answered was believed")
+	if err := c.goldens(ctx); err == nil || !strings.Contains(err.Error(), "registered since") {
+		t.Fatalf("a reclaim answered by a host that registered again while it answered answered %v, want it refused",
+			err)
 	}
 
 	charged(t, "after a reclaim answered across a registration", 8<<30)
+
+	if got := reclaims(); len(got) != 1 || got[0].fence.Incarnation != netHolder {
+		t.Fatalf("the golden pass asked %+v, want one reclaim fenced to %s", got, netHolder)
+	}
 
 	// ITS ASK IS RECORDED, so it waits behind every other owed one before it is asked again.
 	var tried string
@@ -792,11 +804,10 @@ func TestAFailedBuildsFamilyIsChargedUntilItsStoresRegistrationProvesItsReclaim(
 
 	charged(t, "after its reclaim was proved", 0)
 
-	for i, ask := range reclaims() {
-		if ask.fence.Incarnation != netHolder || ask.body.Store != netStore ||
-			!slices.Equal(ask.body.Builders, []string{b.ID}) {
-			t.Errorf("the golden pass's reclaim %d was asked of %q naming store %q for %v, want %s, %s and %s", i,
-				ask.fence.Incarnation, ask.body.Store, ask.body.Builders, netHolder, netStore, b.ID)
-		}
+	got := reclaims()
+	if len(got) != 1 || got[0].fence.Incarnation != netHolder || got[0].body.Store != netStore ||
+		!slices.Equal(got[0].body.Builders, []string{b.ID}) {
+		t.Errorf("the golden pass that proved it asked %+v, want one reclaim of %s fenced to %s naming %s", got, b.ID,
+			netHolder, netStore)
 	}
 }

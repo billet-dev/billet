@@ -2830,27 +2830,21 @@ func (c *Controller) recordListing(ctx context.Context, node, incarnation string
 // orphan sweep's own reclaim, which nothing fences, never ends a charge. A family already gone answers as
 // reclaimed, its absence proved by the store's own listing.
 func (c *Controller) settleFailedFamilies(ctx context.Context) error {
+	// A PASS'S SETTLEMENT IS BOUNDED FROM ITS READ, whatever its hosts take to answer: what it does not reach
+	// waits for the next, and nothing else the pass does waits behind a slow store.
+	ctx, cancel := context.WithTimeout(ctx, failedFamiliesBudget)
+	defer cancel()
+
 	owed, err := c.alloc.FailedFamiliesOwingProof(ctx)
 	if err != nil {
 		return err
 	}
-
-	// A PASS'S SETTLEMENT IS BOUNDED, whatever its hosts take to answer: what it does not reach waits for the
-	// next, the least recently tried first, and nothing else the pass does waits behind a slow store.
-	ctx, cancel := context.WithTimeout(ctx, failedFamiliesBudget)
-	defer cancel()
 
 	var errs []error
 
 	for _, f := range owed {
 		if ctx.Err() != nil {
 			break
-		}
-
-		if err := c.alloc.FailedFamilyTried(ctx, f.ID); err != nil {
-			errs = append(errs, fmt.Errorf("golden %s: %w", f.ID, err))
-
-			continue
 		}
 
 		if err := c.settleFailedFamily(ctx, f); err != nil {
@@ -2861,10 +2855,17 @@ func (c *Controller) settleFailedFamilies(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// failedFamiliesBudget bounds how long one pass spends asking for failed goldens' families' proofs.
-const failedFamiliesBudget = 2 * time.Minute
+// failedFamiliesBudget bounds how long one pass spends asking for failed goldens' families' proofs, and
+// failedFamilyHostBudget how long one host of a store is given to answer, so a host that never answers holds
+// back neither the next host of its store nor the next golden.
+const (
+	failedFamiliesBudget   = 2 * time.Minute
+	failedFamilyHostBudget = 30 * time.Second
+)
 
-// settleFailedFamily asks each host of f's store in turn to reclaim its family, and records the first proof.
+// settleFailedFamily asks each host of f's store in turn to reclaim its family, and records the first proof;
+// once every host was asked and none gave it, it records the ask, so f waits behind every other owed golden.
+// A golden the pass's bound cut short records nothing, and keeps its place.
 func (c *Controller) settleFailedFamily(ctx context.Context, f alloc.FailedFamily) error {
 	nodes, err := c.storeNodes(ctx, f.Store, nodeapi.VersionWorkspaces)
 	if err != nil {
@@ -2876,7 +2877,15 @@ func (c *Controller) settleFailedFamily(ctx context.Context, f alloc.FailedFamil
 	var errs []error
 
 	for _, node := range nodes {
-		proved, err := c.reclaimFamily(ctx, g, node)
+		if ctx.Err() != nil {
+			return errors.Join(append(errs, ctx.Err())...)
+		}
+
+		hostCtx, cancel := context.WithTimeout(ctx, failedFamilyHostBudget)
+		proved, err := c.reclaimFamily(hostCtx, g, node)
+
+		cancel()
+
 		if err != nil {
 			errs = append(errs, err)
 
@@ -2886,6 +2895,14 @@ func (c *Controller) settleFailedFamily(ctx context.Context, f alloc.FailedFamil
 		if proved {
 			return c.alloc.SettleFailedFamily(ctx, f.ID)
 		}
+	}
+
+	if ctx.Err() != nil {
+		return errors.Join(append(errs, ctx.Err())...)
+	}
+
+	if err := c.alloc.FailedFamilyTried(ctx, f.ID); err != nil {
+		errs = append(errs, err)
 	}
 
 	return errors.Join(errs...)

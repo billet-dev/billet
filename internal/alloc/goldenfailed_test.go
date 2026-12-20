@@ -248,3 +248,42 @@ func TestTheFailedGoldensOwingAProofAreAskedTheLeastRecentlyTriedFirst(t *testin
 		t.Errorf("after the oldest were tried the next ask is %v, want %s first", next, ids[maxFailedFamilies])
 	}
 }
+
+// A GOLDEN THAT FAILED BEFORE MIGRATION 177 IS STILL CHARGED WHILE ITS BUILDER RUNS (#516 stage 4b), as before:
+// owing nothing, its read disk is its running builder's, until that builder is proved gone.
+func TestAGoldenThatFailedBeforeIsChargedWhileItsBuilderRuns(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, _ := newWorkspaceAllocator(t)
+	_, b, epoch := failedBuild(t, a)
+
+	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE goldens SET family_owed = 0 WHERE state = 'failed'`)
+		if err != nil {
+			return err
+		}
+
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("the ledger written as one from before migration 177 changed %d rows (%v), want 1", n, err)
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatalf("write the ledger as one from before migration 177: %v", err)
+	}
+
+	listStore(t, a, listingHost(t, a), nil, nil)
+
+	if charged, _ := goldenCharges(t, a); charged != 8<<30 {
+		t.Fatalf("a golden that failed before, its builder running, is charged %d, want its 8 GiB", charged)
+	}
+
+	if err := a.MarkComputeGone(ctx, b.ID, epoch, workspace.ProofTeardownStopped, ""); err != nil {
+		t.Fatalf("MarkComputeGone: %v", err)
+	}
+
+	if charged, _ := goldenCharges(t, a); charged != 0 {
+		t.Errorf("a golden that failed before, its builder gone and its family never found, is charged %d", charged)
+	}
+}

@@ -17,6 +17,7 @@ const newestMigration = 177
 
 // undoGoldenFamilyOwed is what migration 177 added, taken back with its record.
 var undoGoldenFamilyOwed = []string{
+	`DROP INDEX goldens_family_owed_idx`,
 	`ALTER TABLE goldens DROP COLUMN family_tried_at`,
 	`ALTER TABLE goldens DROP COLUMN family_owed`,
 	`DELETE FROM schema_migrations WHERE version = 177`,
