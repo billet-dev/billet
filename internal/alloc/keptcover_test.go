@@ -11,7 +11,8 @@ import (
 // WHAT COVERS A SCALE SET'S KEPT ASSIGNMENTS IS ITS OWN RUNNERS, WHATEVER TIER HOLDS THEM (#1198). A
 // lease whose runner the plane registered to another set, or to the same id under another owner,
 // covers none of them and counts in none of the three sums, and one another tier holds since a swap
-// covers them; one whose set is not recorded is counted as its own tier's set's, as every lease was
+// is counted, which fails toward buying less (its own start would still stop the reading listener as
+// another tier's member); one whose set is not recorded is counted as its own tier's set's, as every lease was
 // before, and so is every lease of the tier when the reader names no set. A lease with no
 // pool record still counts as a runner, never as claimed.
 func TestAKeptAssignmentIsCoveredOnlyByItsOwnScaleSetsRunners(t *testing.T) {
@@ -35,6 +36,7 @@ func TestAKeptAssignmentIsCoveredOnlyByItsOwnScaleSetsRunners(t *testing.T) {
 		"a reader naming no set":                                     {set: 8, owner: "acme", read: KeptSet{}, want: KeptCover{Active: 1, Claimed: 1, Busy: 1}},
 		"no pool record, a set not recorded":                         {noPool: true, read: smallSet, want: KeptCover{Active: 1}},
 		"no pool record, another set":                                {set: 8, noPool: true, read: smallSet},
+		"a reader's owner spelled otherwise":                         {set: 7, owner: "acme", read: KeptSet{Target: "Acme", ScaleSetID: 7}, want: KeptCover{Active: 1, Claimed: 1, Busy: 1}},
 		"another tier's runner of the set":                           {tier: "large", set: 7, owner: "acme", read: smallSet, want: KeptCover{Active: 1, Claimed: 1, Busy: 1}},
 		"another tier's runner, its set not recorded":                {tier: "large", owner: "acme", read: smallSet},
 		"another tier's runner, a reader naming no set":              {tier: "large", set: 7, owner: "acme", read: KeptSet{}},

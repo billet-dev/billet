@@ -49,6 +49,8 @@ type targetJIT struct {
 	setAtMints []int64
 	// ownerAtRemoves is the owner the lease recorded as each removal began.
 	ownerAtRemoves []string
+	// unnumbered describes the scale set with no id, as GitHub never has for one it found.
+	unnumbered bool
 }
 
 func (j *targetJIT) GitHubTarget() string { return j.path }
@@ -58,6 +60,10 @@ func (j *targetJIT) Describe(_ context.Context, name, _ string) (*nodeplane.JITS
 	defer j.mu.Unlock()
 
 	j.described = append(j.described, name)
+
+	if j.unnumbered {
+		return &nodeplane.JITSet{Name: name}, nil, nil
+	}
 
 	return &nodeplane.JITSet{ID: 7, Name: name}, nil, nil
 }
@@ -766,6 +772,42 @@ func TestAMintForAReclaimedLaunchIsRefusedBeforeGitHub(t *testing.T) {
 
 	if owner != "" {
 		t.Errorf("the reclaimed lease recorded owner %q", owner)
+	}
+}
+
+// A SCALE SET WITH NO ID RECORDS NOTHING AND REFUSES NO MINT (#1198): a lease whose set is not
+// recorded counts as its own tier's, as every lease did before, and the ledger refuses no id as a set.
+func TestAMintOfASetWithNoIDRecordsNoSet(t *testing.T) {
+	t.Parallel()
+
+	store := &fakeStore{lease: &alloc.Lease{ID: "l1", Tier: "tier-a", Node: "n1", Epoch: 1, RequestID: 7}}
+	jitA := &targetJIT{path: ownerA, store: store, unnumbered: true}
+
+	log := slog.New(slog.DiscardHandler)
+	p := nodeplane.New(log, deployment, time.Minute,
+		nodeplane.WithTierCatalog(twoTargetCatalogue()), nodeplane.WithCommandTimeout(time.Minute))
+
+	srv := httptest.NewServer(nodeplane.Handler(log, p, store, nil,
+		nodeplane.WithTargetJIT(map[string]nodeplane.JITSource{"default": jitA})))
+	t.Cleanup(srv.Close)
+
+	c := dial(t, srv.URL)
+	queueLaunch(t, p, c)
+
+	if _, err := c.JITConfig(t.Context(), 0, "billet-l1", "_work"); err != nil {
+		t.Fatalf("JITConfig of a set with no id: %v", err)
+	}
+
+	if minted, _, _ := jitA.asked(); len(minted) != 1 {
+		t.Errorf("the source minted %v; want the one registration", minted)
+	}
+
+	store.mu.Lock()
+	_, recorded := store.leaseSets["l1"]
+	store.mu.Unlock()
+
+	if recorded {
+		t.Error("a set with no id was recorded on the lease")
 	}
 }
 
