@@ -316,6 +316,19 @@ func (p *Provider) Launch(ctx context.Context, spec provider.Spec) (*provider.In
 	}
 
 	if spec.Workload == provider.WorkloadGoldenBuild {
+		// HELD TO ITS RESERVATION AS FIRECRACKER HOLDS IT (#516 stage 4c): its generation's size is the root a
+		// find answers, grown to its requested disk.
+		if spec.RootHeld {
+			p.host.mu.Lock()
+			needed := max(p.host.rootBytes, int64(spec.Disk))
+			p.host.mu.Unlock()
+
+			if needed > spec.RootReserved {
+				return nil, &provider.RootRefused{Reason: provider.RootOverReservation, Bytes: needed,
+					Generation: spec.Image + "@simulated", Detail: fmt.Sprintf("its root needs %d bytes", needed)}
+			}
+		}
+
 		inst, err := p.launchUntilStopped(ctx, spec, "", "")
 		if err == nil && spec.Application != nil {
 			p.recordApplication(spec.Name, *spec.Application)
@@ -507,3 +520,8 @@ func (p *Provider) render(r *record) *provider.Instance {
 		Terminal:        !running,
 	}
 }
+
+var _ provider.RootHolder = (*Provider)(nil)
+
+// HoldsGoldenRoot says a golden build's root is held to its reservation here (#516 stage 4c).
+func (*Provider) HoldsGoldenRoot() {}

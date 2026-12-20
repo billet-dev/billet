@@ -117,32 +117,41 @@ func listed(t *testing.T, p provider.Provider, name string) bool {
 	return false
 }
 
-// buildGolden builds a golden of acme/test and waits until it is published.
+// buildGolden builds a golden of acme/test and waits until it is published. Under a storage limit, a first
+// build its node refused for its root, its image's size not yet known, is built again once, reserving what the
+// node said (#516 stage 4c), as an operator would.
 func buildGolden(t *testing.T, s *stack) workspace.Golden {
 	t.Helper()
 
 	ctl := s.scheduler.Workspaces()
 
-	g, err := ctl.BuildGolden(t.Context(), alloc.GoldenBuildRequest{
-		Scope: "acme/test", Image: workspaceImage, VCPU: workspaceVCPU, Memory: workspaceMemory,
-		RequestedBy: "e2e",
-	}, workspacectl.DeclarationRead{})
-	if err != nil {
-		t.Fatalf("BuildGolden: %v", err)
-	}
+	var got workspace.Golden
 
-	waitUntil(t, "golden "+g.ID+" to be published", func() bool {
-		got, err := s.alloc.Golden(t.Context(), g.ID)
+	for attempt := 1; ; attempt++ {
+		g, err := ctl.BuildGolden(t.Context(), alloc.GoldenBuildRequest{
+			Scope: "acme/test", Image: workspaceImage, VCPU: workspaceVCPU, Memory: workspaceMemory,
+			RequestedBy: "e2e",
+		}, workspacectl.DeclarationRead{})
 		if err != nil {
-			t.Fatalf("read golden: %v", err)
+			t.Fatalf("BuildGolden: %v", err)
 		}
 
-		return got.State == workspace.GoldenPublished
-	})
+		waitUntil(t, "golden "+g.ID+" to be published", func() bool {
+			got, err = s.alloc.Golden(t.Context(), g.ID)
+			if err != nil {
+				t.Fatalf("read golden: %v", err)
+			}
 
-	got, err := s.alloc.Golden(t.Context(), g.ID)
-	if err != nil {
-		t.Fatalf("read golden: %v", err)
+			return got.State == workspace.GoldenPublished || got.State == workspace.GoldenFailed
+		})
+
+		if got.State == workspace.GoldenPublished {
+			break
+		}
+
+		if attempt > 1 || got.RefusedRootBytes == 0 {
+			t.Fatalf("golden %s failed: %s", got.ID, got.Detail)
+		}
 	}
 
 	// AND ITS HOST'S FINGERPRINT, which a workspace of it is placed by.

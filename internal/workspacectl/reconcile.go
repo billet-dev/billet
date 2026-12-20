@@ -290,15 +290,31 @@ func (c *Controller) launchBuild(ctx context.Context, g workspace.Golden, b work
 	}
 
 	_, _, err := c.StartAt(ctx, b, nodeapi.CommandGoldenBuild,
-		nodeapi.WorkspaceCommand{Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Disk: g.RootDisk,
-			BrowserGolden: checksChrome(g)}, max(minWire, c.rootBytesWire(g)))
+		heldRoot(g, nodeapi.WorkspaceCommand{Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Disk: g.RootDisk,
+			BrowserGolden: checksChrome(g)}), max(minWire, c.rootBytesWire(g)))
 
 	return err
+}
+
+// heldRoot is body holding g's build's root to what it reserved, in the store it was placed in, where its
+// placement held it (#516 stage 4c); body as it is otherwise.
+func heldRoot(g workspace.Golden, body nodeapi.WorkspaceCommand) nodeapi.WorkspaceCommand {
+	if g.RootHeld {
+		body.RootHeld, body.RootReserved, body.Store = true, g.ReservedBytes, g.StoreID
+	}
+
+	return body
 }
 
 // rootBytesWire is the wire g's build is launched and captured at under a storage limit (#516), as it
 // was placed: one whose capture reads its disk, for a golden a workspace is created from. 0 otherwise.
 func (c *Controller) rootBytesWire(g workspace.Golden) int {
+	// A BUILD WHOSE PLACEMENT HELD ITS ROOT IS LAUNCHED ONLY WHERE IT IS HELD (#516 stage 4c), whatever the
+	// limit says now: it was admitted for what it reserved, and a node that does not hold it could clone more.
+	if g.RootHeld {
+		return nodeapi.VersionGoldenRootHold
+	}
+
 	if c.alloc.StorageLimits().ReadsGoldenDisk(g.Kind) {
 		return nodeapi.VersionRootBytes
 	}
@@ -321,6 +337,12 @@ func (c *Controller) buildBelowItsDiskWire(ctx context.Context, g workspace.Gold
 	target, ok := c.wire.WorkspaceTargetOf(b.Node)
 	if !ok || target.Wire >= want {
 		return false, nil
+	}
+
+	if g.RootHeld {
+		return true, c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("its build reserved its "+
+			"root under a storage limit, and its host's node process speaks wire %d, below the %d that holds it to "+
+			"that", target.Wire, want))
 	}
 
 	return true, c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("under a storage limit it is "+

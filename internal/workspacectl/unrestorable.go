@@ -78,6 +78,15 @@ func (r *Rebuilds) unrestorable(ctx context.Context, settings config.GoldenSetti
 			continue
 		}
 
+		// REFUSED FOR STORAGE, ASKED AGAIN ONLY ONCE ROOM IS FREED (#516 stage 4c).
+		if held, err := r.storage.holds(ctx, r.alloc, unrestorableKey(g.ID), "", now); held || err != nil {
+			if err != nil {
+				return err
+			}
+
+			continue
+		}
+
 		// A BUILD OF ITS SCOPE THAT BUILDS HOLDS IT, the rebuild loop's among them: it answers this too,
 		// and two builds of one scope would race to be its newest. A rebuild that loop only owes does not,
 		// since it may wait for rebuilds to be on, its interval or a declaration that opts in, which a
@@ -136,6 +145,13 @@ func (r *Rebuilds) unrestorable(ctx context.Context, settings config.GoldenSetti
 			r.unrestorableWaits[g.ID] = now.Add(settings.Poll)
 			r.log.Info("a golden no host can restore waits to be rebuilt", "golden", g.ID, "scope", g.Scope,
 				"reason", err)
+		case refusedForStorage(err):
+			r.log.Warn("a golden no host can restore waits for storage to be rebuilt; it is asked again once room "+
+				"is freed", "golden", g.ID, "scope", g.Scope, "reason", err)
+
+			if herr := r.storage.hold(ctx, r.alloc, unrestorableKey(g.ID), "", now.Add(unrestorableEvery)); herr != nil {
+				return herr
+			}
 		case err != nil:
 			// REFUSED, asked again only after the bound, since its admission asked GitHub; THE LEDGER'S
 			// OWN NO, a write that failed, after a poll. Each is said.

@@ -92,6 +92,30 @@ func reportWorkspaceStorage(ctx context.Context, env cli.Env, cfg *config.Config
 		fmt.Fprintf(env.Stdout, "storage  goldens are not yet held to server.workspaces.max_storage in store %s\n", s)
 	}
 
+	// A NODE THAT HOLDS NO BUILD'S ROOT, per node (#516 stage 4c): a build placed on it is admitted against
+	// nothing and charged only once its disk is read.
+	if limits.MaxStorage > 0 {
+		for _, n := range charges.UnheldNodes {
+			fmt.Fprintf(env.Stdout, "storage  node %s builds goldens below wire %d, so a golden build placed on it "+
+				"is not admitted against server.workspaces.max_storage and is charged only once its disk is read; "+
+				"upgrade it\n", n, alloc.GoldenRootHoldWireVersion)
+		}
+	}
+
+	// A GOLDEN ITS NODE REFUSED FOR ITS ROOT, and what asks for it again (#516 stage 4c).
+	for i := range charges.RefusedGoldens {
+		g := &charges.RefusedGoldens[i]
+
+		again := "its tier's controller asks for it again"
+		if g.Command != "" {
+			again = "ask for it again with " + g.Command
+		}
+
+		fmt.Fprintf(env.Stdout, "storage  golden %s (%s) failed: its node said its root needs %s, past the %s its "+
+			"build reserved; %s, which reserves what its node said\n", g.ID, g.Image,
+			config.ByteSize(g.Needed).Approx(), config.ByteSize(g.Reserved).Approx(), again)
+	}
+
 	if charges.Unknown == 0 {
 		return
 	}

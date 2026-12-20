@@ -197,6 +197,12 @@ type StorageCharges struct {
 	// UnreadGoldens are the published goldens a workspace is created from (a repository's and the
 	// base) whose disk no capture or find has read, from which a storage limit refuses every create.
 	UnreadGoldens []string
+	// RefusedGoldens are the goldens failed because their node refused their build's root, which no later
+	// build of their scope and shape has followed (#516 stage 4c), each with the command that asks for it
+	// again; UnheldNodes the live nodes that build goldens below GoldenRootHoldWireVersion, by name and wire,
+	// on which a build is admitted against nothing and charged only once its disk is read.
+	RefusedGoldens []RefusedGolden
+	UnheldNodes    []string
 	// GoldensCharged is what every golden still holding its disk in a store is charged together where
 	// its disk was read, GoldensUnknown how many are held to the limit at a size the ledger cannot tell,
 	// and NamedGoldens the oldest of those (#516 stage 4): counted against server.workspaces.max_storage
@@ -298,6 +304,19 @@ func (a *Allocator) WorkspaceStorageCharges(ctx context.Context) (StorageCharges
 				out.UnenforcedStores = append(out.UnenforcedStores, UnenforcedStore{Store: s.StoreID,
 					Goldens: s.Goldens, Listed: s.Listed == 1})
 			}
+		}
+
+		if out.RefusedGoldens, err = refusedGoldensTx(ctx, q); err != nil {
+			return err
+		}
+
+		unheld, err := q.ListUnheldGoldenNodes(ctx, GoldenRootHoldWireVersion)
+		if err != nil {
+			return fmt.Errorf("alloc: read which nodes hold no golden build's root: %w", err)
+		}
+
+		for _, n := range unheld {
+			out.UnheldNodes = append(out.UnheldNodes, fmt.Sprintf("%s (wire %d)", n.Name, n.WireVersion))
 		}
 
 		published, err := q.ListPublishedGoldens(ctx)
@@ -592,6 +611,212 @@ func (a *Allocator) FailedFamiliesOwingProof(ctx context.Context, store string) 
 		}
 
 		return nil
+	})
+
+	return out, err
+}
+
+// GoldenRootHoldWireVersion is the oldest wire whose node holds a golden build's root to what it reserved and to
+// the store it was placed in, refusing before anything is cloned a root past it or another store (#516 stage 4c):
+// the wire a build is admitted against server.workspaces.max_storage at. nodeapi.VersionGoldenRootHold mirrors
+// it; a test holds the two equal.
+const GoldenRootHoldWireVersion = 137
+
+// admitGoldenBuildTx is what req's build, placed on a node of caps, reserves, admitted against the deployment's
+// limit, and whether its node holds its root to it (#516 stage 4c): under that limit, for every kind but a
+// browser golden's, on a node at GoldenRootHoldWireVersion, the most of its requested root size, the largest disk
+// read of a golden of its image in its store, and what a refusal last said its image's root is there; otherwise
+// nothing, and nothing held. In the transaction that places it.
+func (a *Allocator) admitGoldenBuildTx(ctx context.Context, tx querier, req *GoldenBuildRequest,
+	caps workspaceCaps,
+) (int64, bool, error) {
+	if a.storage.Deployment <= 0 || req.Kind == workspace.GoldenBrowser || caps.wire < GoldenRootHoldWireVersion {
+		return 0, false, nil
+	}
+
+	q := state.ReadQueries(tx)
+
+	floor, err := q.ReadGoldenDiskFloor(ctx, ledgerdb.ReadGoldenDiskFloorParams{StoreID: caps.store, Image: req.Image})
+	if err != nil {
+		return 0, false, fmt.Errorf("alloc: read the disks of %s's goldens in %s: %w", req.Image, caps.store, err)
+	}
+
+	said, err := q.ReadGoldenRootSize(ctx, ledgerdb.ReadGoldenRootSizeParams{StoreID: caps.store, Image: req.Image})
+	if err != nil {
+		return 0, false, fmt.Errorf("alloc: read what %s's root is in %s: %w", req.Image, caps.store, err)
+	}
+
+	reserved := max(int64(req.Disk), floor, said)
+
+	if err := admitAgainstTx(ctx, q, a.storage.Deployment, reserved, 0, "server.workspaces.max_storage",
+		"every open workspace's disks"); err != nil {
+		return 0, false, fmt.Errorf("a golden build of %s reserving %s: %w", req.Image,
+			config.ByteSize(reserved).Approx(), err)
+	}
+
+	return reserved, true, nil
+}
+
+// RootRefusal is what a golden build's node said refusing its root before anything was cloned (#516 stage 4c):
+// for a root past its reservation, the generation its image resolved to and the size that generation's root
+// needs; nothing for a refusal of its store or its provider.
+type RootRefusal struct {
+	Generation string
+	Bytes      int64
+}
+
+// RefuseGoldenBuildForRoot records, in one transaction, that compute id, a golden's builder at epoch, was
+// refused by its node for its root before anything was cloned (#516 stage 4c): the builder refused, ending its
+// charge; its golden failed with detail, owing no proof its family is gone; and a size the refusal said
+// recorded as its image's root in the golden's store, by the generation it resolved, for the next build of the
+// image to reserve. The size is recorded only while the builder's node is registered by the process the
+// build was handed to (its holder incarnation), at GoldenRootHoldWireVersion, in that store: what any other
+// said is no word on that store. Whether it was recorded is said.
+func (a *Allocator) RefuseGoldenBuildForRoot(ctx context.Context, id string, epoch int64, refusal RootRefusal,
+	detail string,
+) (bool, error) {
+	if refusal.Bytes != 0 && (refusal.Generation == "" || !BelievableRootBytes(refusal.Bytes)) {
+		return false, fmt.Errorf("alloc: a root refusal of generation %q at %d bytes is none", refusal.Generation,
+			refusal.Bytes)
+	}
+
+	recorded := false
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		recorded = false
+
+		q := state.WriteQueries(tx)
+
+		c, err := readComputeTx(ctx, q, id)
+		if err != nil {
+			return err
+		}
+
+		if c.Kind != workspace.KindGoldenBuild || c.GoldenID == "" {
+			return fmt.Errorf("alloc: compute %s is no golden's builder", id)
+		}
+
+		if c.Epoch != epoch {
+			return fmt.Errorf("%w: compute %s is at epoch %d, not %d", ErrFenced, id, c.Epoch, epoch)
+		}
+
+		if !computeMayMove(c.Phase, workspace.PhaseRefused) {
+			return fmt.Errorf("%w: compute %s: %s -> %s", ErrBadTransition, id, c.Phase, workspace.PhaseRefused)
+		}
+
+		golden, err := readGoldenTx(ctx, q, c.GoldenID)
+		if err != nil {
+			return err
+		}
+
+		if refusal.Bytes > 0 {
+			reg, err := state.ReadQueries(tx).ReadNodeGoldenStore(ctx, c.Node)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("alloc: read node %s's store: %w", c.Node, err)
+			}
+
+			if err == nil && c.HolderIncarnation != "" && reg.Incarnation == c.HolderIncarnation &&
+				reg.GoldenStore == golden.StoreID && reg.WireVersion >= GoldenRootHoldWireVersion {
+				if err := q.RecordGoldenRootSize(ctx, ledgerdb.RecordGoldenRootSizeParams{
+					StoreID: golden.StoreID, Generation: refusal.Generation, Image: golden.Image,
+					Bytes: refusal.Bytes, Node: c.Node, RecordedAt: ts(a.now()),
+				}); err != nil {
+					return fmt.Errorf("alloc: record %s's root in %s: %w", refusal.Generation, golden.StoreID, err)
+				}
+
+				recorded = true
+			}
+		}
+
+		// THE GOLDEN FIRST, so the builder's end finds it failed and fails it no other way.
+		if _, err := q.FailGoldenForRoot(ctx, ledgerdb.FailGoldenForRootParams{
+			ID: golden.ID, Detail: boundDetail(detail), Bytes: refusal.Bytes,
+		}); err != nil {
+			return fmt.Errorf("alloc: fail golden %s for its root: %w", golden.ID, err)
+		}
+
+		c.Phase, c.Detail, c.GoneAt = workspace.PhaseRefused, boundDetail(detail), ts(a.now())
+
+		if _, err := setComputeTx(ctx, q, c); err != nil {
+			return err
+		}
+
+		return a.afterComputeEndedTx(ctx, q, c)
+	})
+
+	return recorded, err
+}
+
+// RefusedGolden is a golden failed because its node refused its build's root (#516 stage 4c), which no later
+// build of its scope has followed: what billet check names, with the command that asks for it again.
+type RefusedGolden struct {
+	ID, Scope, Image, Store string
+	Kind                    workspace.GoldenKind
+	VCPU                    int
+	Memory                  config.ByteSize
+	Needed, Reserved        int64
+	// Command is what asks for it again (GoldenBuildCommand), empty for a tier's runner golden, which its
+	// controller asks again itself.
+	Command string
+}
+
+// GoldenBuildCommand is the operator's command that asks for g's build again (#516 stage 4c): its kind, scope,
+// image and shape, and --plain for a repository's golden of its image alone; empty for a tier's runner golden,
+// which the control plane asks again itself, and for a browser golden, which no storage limit holds.
+func GoldenBuildCommand(g *workspace.Golden) string {
+	shape := fmt.Sprintf("--image %s --vcpu %d --memory %s", g.Image, g.VCPU, g.Memory)
+
+	switch g.Kind {
+	case workspace.GoldenBase:
+		return "billet workspaces goldens build --base " + shape
+	case workspace.GoldenRepository:
+		cmd := "billet workspaces goldens build --scope " + g.Scope + " " + shape
+		if g.Application == "" {
+			cmd += " --plain"
+		}
+
+		return cmd
+	default:
+		return ""
+	}
+}
+
+// goldensRefusedNamed bounds how many refused goldens billet check names.
+const goldensRefusedNamed = 10
+
+// refusedGoldensTx is the goldens failed because their node refused their build's root that no later build
+// of their scope and shape has followed (#516 stage 4c), oldest first.
+func refusedGoldensTx(ctx context.Context, q state.ReadOps) ([]RefusedGolden, error) {
+	rows, err := q.ListGoldensRefusedForRoot(ctx, goldensRefusedNamed)
+	if err != nil {
+		return nil, fmt.Errorf("alloc: list the goldens refused for their root: %w", err)
+	}
+
+	out := make([]RefusedGolden, 0, len(rows))
+
+	for i := range rows {
+		g := RefusedGolden{ID: rows[i].ID, Scope: rows[i].Scope, Image: rows[i].Image,
+			Store: rows[i].StoreID, Kind: workspace.GoldenKind(rows[i].Kind), VCPU: int(rows[i].Vcpu),
+			Memory: config.ByteSize(rows[i].Memory), Needed: rows[i].RefusedRootBytes,
+			Reserved: rows[i].ReservedBytes}
+		g.Command = GoldenBuildCommand(&workspace.Golden{Kind: g.Kind, Scope: g.Scope, Image: g.Image,
+			VCPU: g.VCPU, Memory: g.Memory, Application: rows[i].Application})
+		out = append(out, g)
+	}
+
+	return out, nil
+}
+
+// GoldensRefusedForRoot is refusedGoldensTx's answer, read on its own.
+func (a *Allocator) GoldensRefusedForRoot(ctx context.Context) ([]RefusedGolden, error) {
+	var out []RefusedGolden
+
+	err := a.db.View(ctx, func(tx querier) error {
+		var err error
+
+		out, err = refusedGoldensTx(ctx, state.ReadQueries(tx))
+
+		return err
 	})
 
 	return out, err

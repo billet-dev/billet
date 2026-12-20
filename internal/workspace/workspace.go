@@ -865,8 +865,15 @@ type Golden struct {
 	// of its build's (#516): every workspace of it is charged it for its root, a clone of its disk. 0 is
 	// a size the ledger cannot tell.
 	DiskBytes int64
-	Evidence  GoldenEvidence
-	State     GoldenState
+	// ReservedBytes is what its build reserved against server.workspaces.max_storage at its placement (#516
+	// stage 4c), and RootHeld whether its node holds the build's root to it, refusing one past it; a golden is
+	// charged the larger of its read disk and its reservation. RefusedRootBytes is the root size its node
+	// refused its build for, on a golden failed so.
+	ReservedBytes    int64
+	RootHeld         bool
+	RefusedRootBytes int64
+	Evidence         GoldenEvidence
+	State            GoldenState
 	// Shared says the golden was made fetchable through its store; until it is, only
 	// a host holding a copy restores it.
 	Shared bool

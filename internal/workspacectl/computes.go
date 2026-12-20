@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/guesthold"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/nodeplane"
@@ -404,6 +405,12 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 		}
 
 		return nil, false, c.ledger.MarkComputeGone(ctx, cmp.ID, epoch, workspace.ProofTeardownStopped, "")
+	case res.Workspace.NothingStarted && kind == nodeapi.CommandGoldenBuild && heldRootRefused(res.Workspace) &&
+		target.Wire >= nodeapi.VersionGoldenRootHold:
+		// ITS ROOT REFUSED BEFORE ANYTHING WAS CLONED (#516 stage 4c): the builder refused, its golden failed
+		// saying what it needs and the command that asks for it again, and a size it said recorded from this
+		// process alone, all in one transaction.
+		return nil, false, c.refuseHeldRoot(ctx, cmp, epoch, res.Workspace)
 	case res.Workspace.NothingStarted:
 		// A HOST THAT NO LONGER HOLDS THE GOLDEN is recorded so, in the transaction that
 		// refuses the start, so that no later create of an unshared golden is placed
@@ -722,4 +729,64 @@ func (c *Computes) EnsureGolden(ctx context.Context, node string, g workspace.Go
 	}
 
 	return true, c.ledger.MarkGoldenCopy(ctx, g.ID, node, workspace.CopyPresent)
+}
+
+// heldRootRefused says res is a golden build's root refused for good (#516 stage 4c): past its reservation, on
+// another store, or on a provider that holds none. A root its node could not measure is not attempted instead.
+func heldRootRefused(res *nodeapi.WorkspaceResult) bool {
+	switch res.RootRefused {
+	case nodeapi.RootOverReservation, nodeapi.RootStoreMismatch, nodeapi.RootUnheld:
+		return true
+	default:
+		return false
+	}
+}
+
+// refuseHeldRoot records cmp's golden build refused for its root as res says (#516 stage 4c).
+func (c *Computes) refuseHeldRoot(ctx context.Context, cmp workspace.Compute, epoch int64,
+	res *nodeapi.WorkspaceResult,
+) error {
+	g, err := c.ledger.Golden(ctx, cmp.GoldenID)
+	if err != nil {
+		return err
+	}
+
+	var (
+		refusal alloc.RootRefusal
+		detail  string
+	)
+
+	switch res.RootRefused {
+	case nodeapi.RootOverReservation:
+		refusal = alloc.RootRefusal{Generation: res.RootGeneration, Bytes: res.RootNeeded}
+		detail = fmt.Sprintf("its node refused its root before cloning it: %s needs %s, and its build reserved %s",
+			res.RootGeneration, config.ByteSize(res.RootNeeded).Approx(), config.ByteSize(g.ReservedBytes).Approx())
+	case nodeapi.RootStoreMismatch:
+		detail = "its node refused its root before cloning it: the node is not on the store it was placed in, " +
+			g.StoreID
+	default:
+		detail = "its node refused its root before cloning it: its provider holds no build's root to what it reserved"
+	}
+
+	// A SIZE THE NODE SAID THAT IS NO SIZE fails the golden all the same, and records nothing.
+	if refusal.Bytes != 0 && (refusal.Generation == "" || !alloc.BelievableRootBytes(refusal.Bytes)) {
+		refusal = alloc.RootRefusal{}
+	}
+
+	if cmd := alloc.GoldenBuildCommand(&g); cmd != "" {
+		detail += "; ask for it again, reserving what its node said, with " + cmd
+	} else if g.Kind == workspace.GoldenRunner {
+		detail += "; its tier's controller asks for it again, reserving what its node said"
+	}
+
+	recorded, err := c.ledger.RefuseGoldenBuildForRoot(ctx, cmp.ID, epoch, refusal, detail)
+	if err != nil {
+		return err
+	}
+
+	c.log.Warn("a golden's build was refused for its root; the golden failed", "golden", g.ID, "compute", cmp.ID,
+		"node", cmp.Node, "reason", res.RootRefused, "needed", res.RootNeeded, "reserved", g.ReservedBytes,
+		"size_recorded", recorded)
+
+	return nil
 }

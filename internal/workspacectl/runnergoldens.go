@@ -47,6 +47,8 @@ type RunnerGoldens struct {
 	asked     map[string]string
 	failures  map[string]int
 	waitUntil map[string]time.Time
+	// storage holds a tier's build the deployment's storage limit refused until room is freed (#516 stage 4c).
+	storage *storageHolds
 
 	// stale is what nodes reported of the goldens their launches named, and staleUntil when a tier's
 	// stale golden may next be replaced: hosts on different generations each call another golden
@@ -164,7 +166,7 @@ func NewRunnerGoldens(a *alloc.Allocator, tiers []config.Tier, copier GoldenCopi
 
 	r := &RunnerGoldens{alloc: a, tiers: forking, copier: copier, log: log, now: time.Now, every: runnerGoldenTick,
 		asked: map[string]string{}, failures: map[string]int{}, waitUntil: map[string]time.Time{},
-		staleUntil: map[string]time.Time{}}
+		staleUntil: map[string]time.Time{}, storage: newStorageHolds()}
 	for _, opt := range opts {
 		opt(r)
 	}
@@ -333,6 +335,11 @@ func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensVi
 		return errors.Join(errs...)
 	}
 
+	// REFUSED FOR STORAGE, ASKED AGAIN ONLY ONCE ROOM IS FREED (#516 stage 4c).
+	if held, err := r.storage.holds(ctx, r.alloc, t.Label, "", r.now()); held || err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+
 	g, _, err := r.alloc.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
 		Kind: workspace.GoldenRunner, Tier: t.Label, Image: image, VCPU: t.VCPU, Memory: t.Memory, Disk: t.Disk,
 		RequestedBy: "billet: tier " + t.Label + " starts from a snapshot",
@@ -354,6 +361,14 @@ func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensVi
 
 		r.log.Info("a tier's runner golden's build waits; its runners start cold meanwhile", "tier", t.Label,
 			"error", err, "retry_at", r.waitUntil[t.Label])
+	case refusedForStorage(err):
+		// NOT ASKED AGAIN EVERY PASS: nothing is freed by asking (#516 stage 4c).
+		r.log.Warn("a tier's runner golden's build waits for storage; it is asked again once room is freed; its "+
+			"runners start cold meanwhile", "tier", t.Label, "reason", err)
+
+		if herr := r.storage.hold(ctx, r.alloc, t.Label, "", r.now().Add(runnerRetryMost)); herr != nil {
+			errs = append(errs, herr)
+		}
 	case errors.Is(err, alloc.ErrWorkspaceRefused):
 		r.failed(t, "its build was refused", err.Error())
 	default:

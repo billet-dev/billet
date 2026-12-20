@@ -1453,7 +1453,7 @@ func (p *Provider) start(
 
 		resolvedFor := spec.Image
 
-		device, err = p.cloneResolved(ctx, disk, requested, &spec, record, unrecord)
+		device, err = p.cloneResolved(ctx, disk, requested, &spec, record, unrecord, p.rootHold(disk, &spec))
 
 		// THE KERNEL OF THE GENERATION CLONED, NOT THE ONE FIRST RESOLVED (#1501): an alias whose
 		// generation was removed before its clone takes the next, which may have been verified
@@ -4327,6 +4327,7 @@ func (p *Provider) cloneResolved(
 	spec *provider.Spec,
 	record func(store string) error,
 	unrecord func() error,
+	hold func(ctx context.Context, generation string) error,
 ) (string, error) {
 	clone := disk.CloneRoot
 	if recording, ok := disk.(RecordingRootDisk); ok && record != nil {
@@ -4336,9 +4337,21 @@ func (p *Provider) cloneResolved(
 	}
 
 	for attempt := 1; ; attempt++ {
-		device, err := clone(ctx, spec.Image, spec.Name, spec.Disk)
+		// HELD BEFORE EVERY CLONE, of whatever generation it is (#516 stage 4c): one an alias took after the
+		// first was removed is held as the first was, and one gone before its size was read is resolved again
+		// as a clone of it would be.
+		var err error
+		if hold != nil {
+			err = hold(ctx, spec.Image)
+		}
+
 		if err == nil {
-			return device, nil
+			device, cloneErr := clone(ctx, spec.Image, spec.Name, spec.Disk)
+			if cloneErr == nil {
+				return device, nil
+			}
+
+			err = cloneErr
 		}
 
 		if !disk.GenerationGone(err) || !isAlias(requested) || attempt >= aliasResolveAttempts {
@@ -4378,3 +4391,48 @@ func isAlias(image string) bool {
 
 	return !found || generation == VerifiedAlias
 }
+
+// generationSizer is a root disk that says a generation's provisioned size (#516 stage 4c).
+type generationSizer interface {
+	GenerationBytes(ctx context.Context, image string) (int64, error)
+}
+
+// rootHold is what holds spec's root to its reservation before each clone (#516 stage 4c), nil where it holds
+// nothing: the generation's provisioned size, grown to spec.Disk, past spec.RootReserved is refused with what it
+// needs, and a size disk cannot say is refused as unmeasured; nothing is cloned either way.
+func (p *Provider) rootHold(disk RootDisk, spec *provider.Spec) func(ctx context.Context, generation string) error {
+	if !spec.RootHeld {
+		return nil
+	}
+
+	return func(ctx context.Context, generation string) error {
+		sizer, ok := disk.(generationSizer)
+		if !ok {
+			return &provider.RootRefused{Reason: provider.RootUnmeasured, Generation: generation,
+				Detail: "this node's root disk says no generation's size"}
+		}
+
+		size, err := sizer.GenerationBytes(ctx, generation)
+		if err != nil && disk.GenerationGone(err) {
+			return err
+		}
+
+		if err != nil || size <= 0 {
+			return &provider.RootRefused{Reason: provider.RootUnmeasured, Generation: generation,
+				Detail: fmt.Sprintf("read %s's size: %v", bounded(generation), err)}
+		}
+
+		if needed := max(size, int64(spec.Disk)); needed > spec.RootReserved {
+			return &provider.RootRefused{Reason: provider.RootOverReservation, Bytes: needed, Generation: generation,
+				Detail: fmt.Sprintf("%s's root needs %d bytes, past the %d its build reserved", bounded(generation),
+					needed, spec.RootReserved)}
+		}
+
+		return nil
+	}
+}
+
+var _ provider.RootHolder = (*Provider)(nil)
+
+// HoldsGoldenRoot says a golden build's root is held to its reservation here (#516 stage 4c).
+func (*Provider) HoldsGoldenRoot() {}

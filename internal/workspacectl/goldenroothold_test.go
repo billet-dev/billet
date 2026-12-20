@@ -1,0 +1,166 @@
+package workspacectl
+
+import (
+	"log/slog"
+	"strings"
+	"testing"
+
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/workspace"
+)
+
+// holdController is a controller over a, reaching netHost as the process "one" at wire through w.
+func holdController(t *testing.T, a *alloc.Allocator, epoch int64, wire int, w *fingerprintWire) *Controller {
+	t.Helper()
+
+	w.targets = map[string]nodeplane.WorkspaceTarget{
+		netHost: {Node: netHost, Incarnation: "one", LedgerEpoch: epoch, Wire: wire},
+	}
+
+	c, err := New(a, w, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+		slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return c
+}
+
+// A BUILD IS LAUNCHED HELD ONLY WHERE ITS PLACEMENT HELD IT, AND THEN ONLY ON A PROCESS THAT HOLDS IT (#516 stage
+// 4c): one placed on a node below the wire, a ledger's from before it among them, is launched as before, with no
+// hold and no floor at the wire that holds one, though its node speaks it now; one placed on a node at the wire
+// is sent its reservation and its store fenced to that wire, and failed, sent nothing, where the process that
+// replaced it is below it.
+func TestABuildIsLaunchedHeldOnlyWhereItsPlacementHeldIt(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	limit := alloc.StorageLimits{Deployment: int64(config.TiB)}
+
+	for _, tc := range []struct {
+		name           string
+		placedAt, wire int
+		held, failed   bool
+		fence          int
+	}{
+		{"placed below the wire, its node now at it", nodeapi.VersionGoldenRootHold - 1, nodeapi.VersionGoldenRootHold,
+			false, false, nodeapi.VersionRootBytes},
+		{"placed at the wire", nodeapi.VersionGoldenRootHold, nodeapi.VersionGoldenRootHold, true, false,
+			nodeapi.VersionGoldenRootHold},
+		{"placed at the wire, its process now below it", nodeapi.VersionGoldenRootHold,
+			nodeapi.VersionGoldenRootHold - 1, true, true, 0},
+	} {
+		a, g, b, epoch := limitedBuildAt(t, limit, tc.placedAt)
+		if g.RootHeld != tc.held {
+			t.Fatalf("%s: the build was placed held %t, want %t", tc.name, g.RootHeld, tc.held)
+		}
+
+		w := &fingerprintWire{}
+		c := holdController(t, a, epoch, tc.wire, w)
+
+		if err := c.launchBuild(ctx, g, b); err != nil {
+			t.Fatalf("%s: launchBuild: %v", tc.name, err)
+		}
+
+		got, err := a.Golden(ctx, g.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		w.mu.Lock()
+		asked := append([]fingerprintAsk(nil), w.asked...)
+		w.mu.Unlock()
+
+		if tc.failed {
+			if got.State != workspace.GoldenFailed || !strings.Contains(got.Detail, "holds it") || len(asked) != 0 {
+				t.Errorf("%s: the golden is %s (%q), and its host was sent %+v; want it failed saying why, nothing "+
+					"sent", tc.name, got.State, got.Detail, asked)
+			}
+
+			continue
+		}
+
+		if len(asked) != 1 || asked[0].kind != nodeapi.CommandGoldenBuild || asked[0].fence.MinWire != tc.fence {
+			t.Fatalf("%s: its host was sent %+v, want one build fenced to wire %d", tc.name, asked, tc.fence)
+		}
+
+		body := asked[0].body
+		if tc.held && (!body.RootHeld || body.RootReserved != g.ReservedBytes || body.Store != netStore) {
+			t.Errorf("%s: the build was sent holding %t to %d in %q, want held to %d in %s", tc.name, body.RootHeld,
+				body.RootReserved, body.Store, g.ReservedBytes, netStore)
+		}
+
+		if !tc.held && (body.RootHeld || body.RootReserved != 0 || body.Store != "") {
+			t.Errorf("%s: a build placed unheld was sent holding %t to %d in %q, want nothing held", tc.name,
+				body.RootHeld, body.RootReserved, body.Store)
+		}
+	}
+}
+
+// A ROOT ITS NODE REFUSED PAST ITS RESERVATION FAILS ITS GOLDEN, SAYING WHAT IT NEEDS AND THE COMMAND THAT ASKS
+// FOR IT AGAIN, AND THE NEXT BUILD OF ITS IMAGE RESERVES WHAT THE NODE SAID (#516 stage 4c); a root its node
+// could not measure is not attempted, its golden still building and its builder placed, to be asked again.
+func TestARefusedRootFailsItsGoldenNamingWhatAsksForItAgain(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	limit := alloc.StorageLimits{Deployment: int64(config.TiB)}
+
+	// NOT MEASURED: asked again.
+	a, g, b, epoch := limitedBuildAt(t, limit, nodeapi.VersionGoldenRootHold)
+	w := &fingerprintWire{answer: func(kind nodeapi.CommandKind) (nodeapi.CommandResult, bool) {
+		return nodeapi.CommandResult{Error: "unmeasured", Workspace: &nodeapi.WorkspaceResult{NothingStarted: true,
+			NotAttempted: true, RootRefused: nodeapi.RootUnmeasured}}, kind == nodeapi.CommandGoldenBuild
+	}}
+
+	if err := holdController(t, a, epoch, nodeapi.VersionGoldenRootHold, w).launchBuild(ctx, g, b); err != nil {
+		t.Fatalf("launchBuild: %v", err)
+	}
+
+	if got, err := a.Golden(ctx, g.ID); err != nil || got.State != workspace.GoldenBuilding {
+		t.Fatalf("a build whose root its node could not measure is %s (%v), want still building", got.State, err)
+	}
+
+	b, err := a.WorkspaceCompute(ctx, b.ID)
+	if err != nil || b.Phase != workspace.PhasePlaced {
+		t.Fatalf("its builder is %s (%v), want placed, to be asked again", b.Phase, err)
+	}
+
+	// PAST ITS RESERVATION: failed, saying so.
+	w.answer = func(kind nodeapi.CommandKind) (nodeapi.CommandResult, bool) {
+		return nodeapi.CommandResult{Error: "over", Workspace: &nodeapi.WorkspaceResult{NothingStarted: true,
+				RootRefused: nodeapi.RootOverReservation, RootNeeded: 12 << 30, RootGeneration: netImage}},
+			kind == nodeapi.CommandGoldenBuild
+	}
+
+	if err := holdController(t, a, epoch, nodeapi.VersionGoldenRootHold, w).launchBuild(ctx, g, b); err != nil {
+		t.Fatalf("launchBuild: %v", err)
+	}
+
+	got, err := a.Golden(ctx, g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "billet workspaces goldens build --scope acme/app --image " + netImage + " --vcpu 2 --memory 4GiB --plain"
+	if got.State != workspace.GoldenFailed || got.RefusedRootBytes != 12<<30 || !strings.Contains(got.Detail,
+		"needs 12GiB") || !strings.Contains(got.Detail, want) {
+		t.Fatalf("the refused golden is %s at %d, %q; want failed at 12 GiB naming %q", got.State,
+			got.RefusedRootBytes, got.Detail, want)
+	}
+
+	if builder, err := a.WorkspaceCompute(ctx, b.ID); err != nil || builder.Phase != workspace.PhaseRefused {
+		t.Fatalf("its builder is %s (%v), want refused", builder.Phase, err)
+	}
+
+	next, _, err := a.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
+		Scope: "acme/app", RepositoryID: 7777, Image: netImage, VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
+	})
+	if err != nil || next.ReservedBytes != 12<<30 {
+		t.Fatalf("the next build of its image reserved %d (%v), want what its node said, 12 GiB", next.ReservedBytes,
+			err)
+	}
+}

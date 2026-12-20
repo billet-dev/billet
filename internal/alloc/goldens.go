@@ -478,6 +478,14 @@ func (a *Allocator) placeGoldenBuildTx(ctx context.Context, tx *sql.Tx, p *prepa
 
 	chosen = caps[node]
 
+	// UNDER THE DEPLOYMENT'S LIMIT, A COUNTED BUILD ON A NODE THAT HOLDS ITS ROOT TO WHAT IT RESERVES IS ADMITTED
+	// BEFORE ANYTHING OF IT IS WRITTEN (#516 stage 4c); one on an older node is charged from its capture, as
+	// before.
+	reserved, held, err := a.admitGoldenBuildTx(ctx, tx, &p.req, chosen)
+	if err != nil {
+		return workspace.Golden{}, workspace.Compute{}, err
+	}
+
 	registered, err := q.ReadNodeProvider(ctx, node)
 	if err != nil {
 		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("alloc: read node %s's provider: %w", node, err)
@@ -505,6 +513,7 @@ func (a *Allocator) placeGoldenBuildTx(ctx context.Context, tx *sql.Tx, p *prepa
 		Snapshot: goldenID, State: workspace.GoldenBuilding, RequestedBy: p.req.RequestedBy, CreatedAt: now,
 		Network: p.network, Application: p.req.Application, ApplicationCommit: p.req.ApplicationCommit,
 		ApplicationDigest: p.req.ApplicationDigest, Rebuild: p.req.Rebuild, Sizes: p.req.Sizes, RootDisk: p.req.Disk,
+		ReservedBytes: reserved, RootHeld: held,
 	}
 
 	if err := q.InsertGolden(ctx, ledgerdb.InsertGoldenParams{
@@ -514,7 +523,7 @@ func (a *Allocator) placeGoldenBuildTx(ctx context.Context, tx *sql.Tx, p *prepa
 		CreatedAt: now, RepositoryID: golden.RepositoryID, Kind: string(golden.Kind), Network: golden.Network,
 		Application: golden.Application, ApplicationCommit: golden.ApplicationCommit,
 		ApplicationDigest: golden.ApplicationDigest, Rebuild: golden.Rebuild, RootBytes: int64(golden.RootDisk),
-		Sizes: golden.Sizes,
+		Sizes: golden.Sizes, ReservedBytes: reserved, RootHeld: boolInt(held),
 	}); err != nil {
 		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("alloc: record golden of %s: %w", p.req.Scope, err)
 	}
@@ -1362,6 +1371,8 @@ func goldenFrom(r ledgerdb.Golden) workspace.Golden {
 		Chrome:    workspace.GoldenChrome(r.Chrome),
 		RootDisk:  config.ByteSize(r.RootBytes),
 		DiskBytes: r.DiskBytes,
+		// WHAT ITS BUILD RESERVED, AND WHETHER ITS NODE HOLDS IT TO IT (#516 stage 4c).
+		ReservedBytes: r.ReservedBytes, RootHeld: r.RootHeld == 1, RefusedRootBytes: r.RefusedRootBytes,
 		Evidence: workspace.GoldenEvidence{
 			Deployment: r.Deployment, Builder: r.BuilderCompute, Scope: r.Scope, Disk: r.Disk,
 			Fingerprint: r.Fingerprint, Record: r.RecordDigest, State: r.StateDigest, Memory: r.MemoryDigest,

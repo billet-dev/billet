@@ -132,9 +132,9 @@ func (c *Controller) launchApplicationBuild(ctx context.Context, g workspace.Gol
 		return err
 	}
 
-	_, _, err = c.StartAt(ctx, b, nodeapi.CommandGoldenBuild, nodeapi.WorkspaceCommand{
+	_, _, err = c.StartAt(ctx, b, nodeapi.CommandGoldenBuild, heldRoot(g, nodeapi.WorkspaceCommand{
 		Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Application: app,
-	}, max(app.Wire(), nodeapi.VersionBuildRefusal, c.rootBytesWire(g)))
+	}), max(app.Wire(), nodeapi.VersionBuildRefusal, c.rootBytesWire(g)))
 
 	return err
 }
