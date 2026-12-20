@@ -38,7 +38,8 @@ What the action installs on the runner: `ansible-core` at the version pinned in 
 | `playbook` | Default `billet_dev.billet.fleet`, the collection's playbook. |
 | `known-hosts` | A committed file pinning every host's key. Required with `reach: cloudflare-warp`, because a hosted runner holds no pins; the action never runs `ssh-keyscan`. Lines are appended to the runner user's `known_hosts`, never replacing it. |
 | `ssh-private-key` | The private half of the key `ssh_access` installs for the converge. Written 0600 under `RUNNER_TEMP` and exported as `ANSIBLE_PRIVATE_KEY_FILE`. |
-| `reach` | `none` (the runner already reaches the hosts, Route A) or `cloudflare-warp` (Route D: enrol as a WARP client with a service token). |
+| `reach` | `none` (the runner already reaches the hosts, Route A), `cloudflare-warp` (Route D: enrol as a WARP client with a service token), or `aws-ssm` (EC2 instances through AWS Systems Manager sessions under the caller's own role; [below](#reaching-ec2-instances-through-ssm)). |
+| `aws-ssm-bucket`, `aws-ssm-kms-key` | With `reach: aws-ssm`: `converge-aws-ssm`'s transfer bucket and its key alias (its `transfer_bucket` and `transfer_bucket_kms_key` outputs), given together; leave both empty where the inventory names them. |
 | `cloudflare-team-name`, `cloudflare-service-token-id`, `cloudflare-service-token-secret` | Route D's team and the two halves of the token the `converge-cloudflare-warp` module created. |
 | `environment` | `NAME=value` lines exported into `ansible-playbook`'s environment and never its argv: the per-host connector tokens `BILLET_CLOUDFLARED_TOKEN_<HOST>` and `BILLET_WARP_CONNECTOR_TOKEN_<HOST>`, and anything else a role reads from the environment. |
 | `github-app-private-key` | For a control plane's first converge only: written 0600, exported as `BILLET_GITHUB_PRIVATE_KEY_PATH`, deleted when the job ends. |
@@ -58,9 +59,52 @@ Outputs: `recap` (the recap rows of the last pass) and `billet-ref` (the ref thi
 6. Whatever happened, and before the credentials are shredded, releases the converge guard this run holds, over the same inventory and `--limit`. A check releases nothing, because the role takes no guard in check mode. A host held by another name is left alone and reported; a host holding nothing is not an error; a run that never reached a host releases nothing. A guard nobody releases stands until a person removes it, and every later converge and every rollout dispatch on that host refuses while it does.
 7. Whatever happened, removes the key files it wrote and, only when this run enrolled a WARP device, deletes that registration and its `mdm.xml`; with `reach: none` nothing WARP-related is touched. A client enrolled through `mdm.xml` is a managed deployment and **may not delete its own registration** — it answers `Operation not authorized in this context`, and removing `mdm.xml` and restarting `warp-svc` first does not lift that: it discards the client's local registration, so the delete has nothing left to ask about while the device entry survives untouched (measured 2026-09-19 on `ubuntu-24.04`). The step reports the device id at warning level and does not fail, because nothing the runner can do would change it and the runner holds nothing after the job; the device entry goes by the Zero Trust device inactivity policy, or by the dashboard or API sooner.
 
+## Reaching EC2 instances through SSM
+
+`reach: aws-ssm` converges hosts that no SSH reaches: EC2 instances such as a [browser deployment](../../terraform/modules/browser-deployment/README.md)'s host, each reached through an AWS Systems Manager session, every file a task sends carried through `converge-aws-ssm`'s transfer bucket ([#2359](https://github.com/billet-dev/billet/issues/2359)). The inventory names each host's `ansible_connection: amazon.aws.aws_ssm`, `ansible_aws_ssm_instance_id` and `ansible_aws_ssm_region` (the browser deployment's `converge_inventory` output does), and the job assumes `converge-aws-ssm`'s CI role before the action runs. The action asks for no AWS credential of its own.
+
+```yaml
+jobs:
+  converge:
+    runs-on: ubuntu-24.04                # or an arm64 runner: the plugin is installed for either
+    permissions:
+      id-token: write                    # the OIDC token the role is assumed with
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.CONVERGE_ROLE_ARN }}   # converge-aws-ssm's ci_role_arn
+          aws-region: us-west-2
+      - uses: billet-dev/billet/actions/converge-fleet@<release>
+        with:
+          mode: check                    # then converge, from the same ref
+          inventory: browsers/inventory.yml
+          reach: aws-ssm
+          aws-ssm-bucket: ${{ vars.CONVERGE_TRANSFER_BUCKET }}
+          aws-ssm-kms-key: ${{ vars.CONVERGE_TRANSFER_KMS_KEY }}
+```
+
+`converge-aws-ssm`'s CI role trusts one OIDC subject exactly: by default the branch its `github_branch` names (`repo:<owner>/<repo>:ref:refs/heads/<branch>`), so the job runs on that branch. A job that names a GitHub `environment:` presents `repo:<owner>/<repo>:environment:<name>` instead, and a repository created after 2026-07-15 presents ids rather than names; either trusts the role only through the module's `github_subject`. The role's session policy reaches only instances tagged `sh.billet.converge` with that module's `name` (the browser deployment's `converge_name`). A value a converge resolves on its runner, such as a PostgreSQL ledger's DSN by an `amazon.aws.ssm_parameter` lookup, is read with that role, so the role is given it (`readable_parameters`).
+
+What `reach: aws-ssm` changes, and nothing else does:
+
+- **It installs** `boto3` and `botocore` into the action's venv, the `amazon.aws` collection beside `ansible.posix`, and AWS's Session Manager plugin, each at the version `aws-ssm.pins` names. The plugin's Debian package for the runner's architecture is fetched from its versioned path and kept only when gpg, in a keyring of this run's holding the signer key `session-manager-plugin.asc` (AWS's published Linux signer key, its fingerprint pinned), answers `VALIDSIG` with that fingerprint for the package's detached signature, and its sha256 is the pinned digest. It is unpacked with `dpkg-deb -x` under `RUNNER_TEMP`, never installed as root, and must answer the pinned version before its directory goes on the path.
+- **It pins no host key**: SSH is never opened, and a `known-hosts` input is refused.
+- **It proves each host by a session**: each listed host's rendered connection must be `amazon.aws.aws_ssm` with an instance id, a region, and a transfer bucket with `aws:kms` and its key, judged by name and never printed, and then one `ping` module over that connection, which opens a session and carries the module through the bucket, must answer `SUCCESS` from every host before the playbook runs.
+- **It passes the bucket to every pass**: the `aws-ssm-bucket` and `aws-ssm-kms-key` inputs are written once to a file every Ansible call of the run names (`-e @…`), the guard's release included, so no pass reaches a host through another bucket.
+
+Everything else (the modes, the guard's hold and release, the idempotence proof, the cleanup) is the SSH path's, unchanged.
+
+**A task's files and arguments cross the transfer bucket.** The plugin puts what each task sends to its host in the bucket and removes it when the task ends, SSE-KMS at rest under the bucket's key, so a credential a task carries, such as the rendering of `/etc/billet/server.env`, is in the bucket for the length of its task, and until the bucket's lifecycle expires it where a run was interrupted. Whoever may read the bucket and decrypt with its key may read it then.
+
 ## Reading a failed run
 
 - *Refuse an unknown mode and a billet-managed runner*: the job is on a billet label. Move it to a hosted runner or one billet does not manage.
+- *Install what an SSM session needs*: a pin could not be installed (pip, Galaxy, or the plugin's download), or the plugin was not signed by the pinned key, did not match its pinned digest, or answered another version; the step says which, and nothing has touched a host.
+- *Converge*, with `reach: aws-ssm`, before ansible-playbook: a host's rendered connection lacks what the SSM connection needs (the message names the variable), or a host answered no session: the role may not start one on it (its `sh.billet.converge` tag), its agent is not online in Systems Manager, the bucket or its key refused the role, or the plugin could not run.
 - *Join the Zero Trust network*: the service token could not enrol (expired, or the module's enrolment policy is not attached to the WARP enrolment application), or the signing key did not match the pin.
 - *Converge*, before ansible-playbook: no host matched the playbook; an inventory SSH option disables host-key checking; or an address did not answer, which with Route D is one of three things (the device did not enrol; the Gateway rule does not admit the destination for `non_identity@`, which Gateway's network log names; the device profile's split tunnel excludes it).
 - *Converge*, inside ansible-playbook: `Permission denied (publickey)` means the converge key is not on that host yet (the first converge installs it from a laptop with the break-glass key); `REMOTE HOST IDENTIFICATION HAS CHANGED` means a host was reinstalled and its pin must be refreshed out of band; anything inside a billet role is the role refusing the inventory, and its message is specific.

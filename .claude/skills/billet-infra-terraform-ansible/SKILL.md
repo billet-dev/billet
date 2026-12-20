@@ -60,6 +60,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A Mac's configuration is converged by `macos_node`, as the node account, and a change the node reads is a drain.**
 - **The connector roles read a bearer token per host from the environment and refuse what a healthy-looking mistake would hide.**
 - **`actions/converge-fleet` is the consumer's one pin, and the collection it runs is the checkout it runs from.**
+- **`reach: aws-ssm` proves each host by a session, installs only what it verified, and passes one transfer bucket to every pass (#2359).**
 - **`ssh_access` never hardens a host its own converge leaves with no way in, and that refusal is not gated.**
 - **The guest resolver refuses private answers and caps its cache at five minutes.**
 - **The guest firewall's `billet egress resolver` rule is what lets a redirected query reach a node's resolver.**

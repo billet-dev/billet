@@ -103,6 +103,9 @@ exit "${BILLET_FAKE_PB_EXIT:-0}"
 		"ansible": `#!/bin/sh
 printf 'ansible %s\n' "$*" >>"$BILLET_FAKE_CALLS"
 env -0 >"$BILLET_FAKE_ANSIBLE_ENV"
+case " $* " in
+  *" ansible.builtin.ping "*) cat "$BILLET_FAKE_PING" 2>/dev/null; exit 0 ;;
+esac
 cat "$BILLET_FAKE_DEBUG"
 `,
 		"nc": `#!/bin/sh
@@ -197,7 +200,10 @@ type convergeRun struct {
 	mode, inventory, playbook, knownHosts, reach, sshKey, environment, appKey, extraVars, limit, prove string
 	listHosts, debug, recap1, recap2                                                                   string
 	ncFail, runnerName                                                                                 string
-	pbExit                                                                                             string
+	// ssmBucket and ssmKMS are reach aws-ssm's transfer-bucket inputs, and ping what the
+	// fake ansible answers its ping module with.
+	ssmBucket, ssmKMS, ping string
+	pbExit                  string
 	// holder is what the role reads as the converge guard's holder: the run's
 	// own name, exported by prepare.sh and inherited from the environment.
 	holder string
@@ -258,6 +264,9 @@ func (f *convergeFixture) run(t *testing.T, r convergeRun) (string, error) {
 		"BILLET_FAKE_RECAP_1=" + write("recap1", r.recap1),
 		"BILLET_FAKE_RECAP_2=" + write("recap2", r.recap2),
 		"BILLET_FAKE_NC_FAIL=" + r.ncFail,
+		"BILLET_FAKE_PING=" + write("ping", r.ping),
+		"BILLET_AWS_SSM_BUCKET=" + r.ssmBucket,
+		"BILLET_AWS_SSM_KMS_KEY=" + r.ssmKMS,
 		"BILLET_FAKE_PB_EXIT=" + r.pbExit,
 		"BILLET_MODE=" + r.mode,
 		"BILLET_INVENTORY=" + r.inventory,
@@ -710,7 +719,7 @@ func TestPrepareRefusesABilletManagedRunnerAndAnUnknownMode(t *testing.T) {
 	}{
 		"billet runner": {mode: "check", runner: "billet-lease-abc123", want: "a runner billet itself manages"},
 		"unknown mode":  {mode: "apply", want: "mode must be check or converge"},
-		"unknown reach": {mode: "check", reach: "ssm", want: "reach must be none or cloudflare-warp"},
+		"unknown reach": {mode: "check", reach: "ssm", want: "reach must be none, cloudflare-warp or aws-ssm"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
