@@ -68,6 +68,13 @@ func verifyFixtureNamed(t *testing.T, name string) (dir, bin string) {
 		hookWrite(t, dir, rel, body)
 	}
 
+	// THE TREE'S INVENTORIES, each a package of its own whose named tests record that they ran.
+	for _, inv := range fixtureInventories {
+		pkg := filepath.Base(inv.dir)
+		hookWrite(t, dir, inv.dir+"/inv.go", "package "+pkg+"\n\nfunc Inv() int { return 1 }\n")
+		hookWrite(t, dir, inv.dir+"/inv_test.go", fakeInventory(pkg, inv.tests))
+	}
+
 	if err := os.MkdirAll(filepath.Join(dir, "scripts", "gates"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +174,41 @@ func main() {
 }
 `
 
+// fixtureInventories is three of verify-changed.sh's inventories, each package and the tests it
+// runs there by name, in the script's order; the fixture holds no other inventory's package, which
+// verify then says it does not run.
+var fixtureInventories = []struct {
+	dir   string
+	tests []string
+}{
+	{"internal/app", []string{"TestNoPostgresOpenOutsideTheAssemblyEscapesTheBudget",
+		"TestOnlyTheEvictionPassSweepsTheKernelMappings", "TestATargetsCredentialIsChosenInOnePlace"}},
+	{"internal/ops/host", []string{"TestNoRunningNodeReadsTheBackupBlock"}},
+	{"internal/state", []string{"TestTheAllowlistTableNamesEveryRawStatement", "TestOnlyTheTestLedgerMigratesShortOfTheSchema",
+		"TestOnlyTheTestLedgerStretchesTheStartupBudget"}},
+}
+
+// fakeInventory is an inventory package's tests in the fixture: each named one records its
+// package and name in FAKE_INVENTORY_LOG, and fails where FAKE_INVENTORY_FAIL names its package;
+// any other fails, so a run that tested the package whole shows.
+func fakeInventory(pkg string, tests []string) string {
+	var b strings.Builder
+
+	b.WriteString("package " + pkg + "\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"testing\"\n)\n\n")
+	b.WriteString("func record(t *testing.T) {\n\tif err := exec.Command(\"sh\", \"-c\", " +
+		"\"printf '%s\\\\n' \\\"$1\\\" >>\\\"$FAKE_INVENTORY_LOG\\\"\", \"sh\", \"" + pkg +
+		" \"+t.Name()).Run(); err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif os.Getenv(\"FAKE_INVENTORY_FAIL\") == \"" + pkg +
+		"\" {\n\t\tt.Fatal(\"fixture: an inventory that finds something unregistered\")\n\t}\n}\n\n")
+
+	for _, name := range tests {
+		b.WriteString("func " + name + "(t *testing.T) { record(t) }\n\n")
+	}
+
+	b.WriteString("func TestTheWholePackage(t *testing.T) { t.Fatal(\"" + pkg + " was tested whole\") }\n")
+
+	return b.String()
+}
+
 // fakeCLIReference is the fixture's cmd/billet tests: the two the CLI reference is
 // held by record their names in FAKE_CLI_LOG, and the first fails when
 // FAKE_CLI_REFERENCE is fail; any other test of the package fails, so a run that
@@ -247,7 +289,8 @@ func verifyCommand(t *testing.T, dir, bin string, extraEnv ...string) *exec.Cmd 
 	}
 
 	env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"FAKE_BILLETLINT_LOG="+filepath.Join(bin, "billetlint.argv"), "FAKE_CLI_LOG="+filepath.Join(bin, "cli.argv"))
+		"FAKE_BILLETLINT_LOG="+filepath.Join(bin, "billetlint.argv"), "FAKE_CLI_LOG="+filepath.Join(bin, "cli.argv"),
+		"FAKE_INVENTORY_LOG="+filepath.Join(bin, "inventory.argv"))
 	env = append(env, extraEnv...)
 	cmd.Env = env
 
@@ -558,6 +601,93 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 		if got := recorded(t, bin, "billetlint"); got != "" {
 			t.Errorf("a billetlint that did not build ran: %q", got)
 		}
+	})
+
+	// THE TREE'S INVENTORIES RUN FOR ANY GO CHANGE, by name in their own packages, which
+	// nothing else selects (#2355): a change to a package no inventory is in runs each.
+	t.Run("any Go change runs every inventory of the tree by name", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "e/e.go", "package e\n\nfunc E() int { return 2 }\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 0, "TestNoRunningNodeReadsTheBackupBlock)$ ./internal/ops/host",
+			"internal/store/ceph holds no Go file here, so its inventory is not run", "every check that ran passed")
+
+		var want strings.Builder
+		for _, inv := range fixtureInventories {
+			for _, name := range inv.tests {
+				want.WriteString(filepath.Base(inv.dir) + " " + name + "\n")
+			}
+		}
+
+		if got := recorded(t, bin, "inventory"); got != want.String() {
+			t.Errorf("the inventories ran as %q, want %q\n%s", got, want.String(), out)
+		}
+
+		// UNCACHED: a second run with nothing changed since runs them again, since a walk of the
+		// tree is a read the test cache does not record whole.
+		code, out = runVerify(t, dir, bin)
+		wantVerify(t, out, code, 0, "every check that ran passed")
+
+		if got := recorded(t, bin, "inventory"); got != want.String()+want.String() {
+			t.Errorf("a second run's inventories ran as %q, want each again\n%s", got, out)
+		}
+	})
+
+	// AN INVENTORY'S OWN PACKAGE TESTED WHOLE still runs it by name, uncached, since a whole suite
+	// may answer from the test cache; every other inventory runs too, and a change that is no Go
+	// file and removes nothing runs none.
+	t.Run("an inventory's package tested whole still runs it by name, and no Go change runs none", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "internal/state/inv.go", "package state\n\nfunc Inv() int { return 2 }\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 1, "state was tested whole", "FAILED: the root module: go test",
+			"TestTheAllowlistTableNamesEveryRawStatement|TestOnlyTheTestLedgerMigratesShortOfTheSchema|"+
+				"TestOnlyTheTestLedgerStretchesTheStartupBudget)$ ./internal/state")
+
+		got := recorded(t, bin, "inventory")
+
+		for _, inv := range fixtureInventories {
+			for _, name := range inv.tests {
+				line := filepath.Base(inv.dir) + " " + name + "\n"
+
+				// internal/state's named tests ran in its whole suite and by name besides.
+				want := 1
+				if inv.dir == "internal/state" {
+					want = 2
+				}
+
+				if n := strings.Count(got, line); n != want {
+					t.Errorf("%s ran %d times, want %d: %q", strings.TrimSpace(line), n, want, got)
+				}
+			}
+		}
+
+		dir, bin = verifyFixture(t)
+		hookWrite(t, dir, "docs/index.rst", "Fixture\n=======\n\nMore.\n")
+
+		code, out = runVerify(t, dir, bin)
+		wantVerify(t, out, code, 0, "every check that ran passed")
+
+		if got := recorded(t, bin, "inventory"); got != "" {
+			t.Errorf("a change to no Go file ran the inventories: %q", got)
+		}
+	})
+
+	// AN INVENTORY THAT FAILS FAILS THE RUN, by its own name.
+	t.Run("an inventory that fails fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "e/e.go", "package e\n\nfunc E() int { return 2 }\n")
+
+		code, out := runVerify(t, dir, bin, "FAKE_INVENTORY_FAIL=host")
+		wantVerify(t, out, code, 1, "an inventory that finds something unregistered", "FAILED: the tree's inventories")
 	})
 
 	// A COMMAND'S FLAGS CHANGE IN ITS FAMILY OR THE COMMAND LINE, and the tests that hold
