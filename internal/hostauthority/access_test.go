@@ -2,6 +2,7 @@ package hostauthority
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -456,5 +457,34 @@ func TestAnIdleStopsExclusionLendsTheLockItHolds(t *testing.T) {
 
 	if locked(t, wirecert.AuthorityLockPath(dir)) {
 		t.Fatal("the release must drop the lock it lent")
+	}
+}
+
+// A LOCK THIS PROCESS MAY NOT OPEN IS SAID SO: an unprivileged server on a host no installer
+// prepared, its lock root's, takes no idle stop's exclusion, and the refusal is a permission's, not
+// another command's hold.
+func TestAnIdleStopsExclusionSaysALockItMayNotOpen(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens any lock")
+	}
+
+	useRetirementRoot(t)
+
+	dir := filepath.Join(t.TempDir(), "server")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	lock := wirecert.AuthorityLockPath(dir)
+	if err := os.MkdirAll(filepath.Dir(lock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(lock, nil, 0o000); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := HeldLock(t.Context(), dir); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("a lock this process may not open: %v, want a permission's refusal", err)
 	}
 }

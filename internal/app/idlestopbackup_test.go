@@ -303,7 +303,7 @@ func TestAnIdleStopsBackupRefusesWhatItCannotProve(t *testing.T) {
 			}
 
 			r.backup.tempDir = keys
-		}, true, ErrKeyArchivePlacement.Error()},
+		}, true, "an archive of the other kind"},
 		"a temporary directory that leads into the identity directory": {func(t *testing.T, r *idleBackupRig) {
 			t.Helper()
 
@@ -318,7 +318,7 @@ func TestAnIdleStopsBackupRefusesWhatItCannotProve(t *testing.T) {
 
 				return os.RemoveAll(dir)
 			}
-		}, true, "the identity directory"},
+		}, true, "where a ledger's archive is never made"},
 		"a copy that could not be removed": {func(_ *testing.T, r *idleBackupRig) {
 			r.backup.remove = func(dir string) error {
 				return errors.Join(os.RemoveAll(dir), errors.New("device busy"))
@@ -498,9 +498,11 @@ func TestAnIdleStopIsAssembledOnlyWhereNothingStaysOnItsHost(t *testing.T) {
 	access := func(context.Context, string) (func() error, *wirecert.AuthorityLock, error) { return nil, nil, nil }
 	good := func() *config.Config {
 		return &config.Config{
-			Server: &config.ServerConfig{Browsers: &config.BrowsersConfig{Contexts: &config.BrowserContextsConfig{
-				Store: config.BrowserContextStore{S3: &config.ObjectStoreS3{Bucket: "ctx", Region: "us-west-2"}},
-			}}},
+			Server: &config.ServerConfig{Jobs: new(false), Browsers: &config.BrowsersConfig{
+				Contexts: &config.BrowserContextsConfig{
+					Store: config.BrowserContextStore{S3: &config.ObjectStoreS3{Bucket: "ctx", Region: "us-west-2"}},
+				},
+			}},
 			Backup: &config.BackupConfig{S3: &config.BackupS3Config{Bucket: "b", Region: "us-west-2"}},
 		}
 	}
@@ -511,6 +513,22 @@ func TestAnIdleStopIsAssembledOnlyWhereNothingStaysOnItsHost(t *testing.T) {
 
 	if why := idleStopRefusal(good(), Host{}); !strings.Contains(why, "cannot take its host's authority") {
 		t.Errorf("a control plane with no authority to take: %q", why)
+	}
+
+	// WHAT ITS BACKUP ASSUMES, held whichever way it was assembled: no App key to carry, and a
+	// ledger copied through its own handle.
+	withGitHub := good()
+	withGitHub.GitHub = &config.GitHubConfig{Org: "acme", AppID: 1, InstallationID: 2}
+
+	if why := idleStopRefusal(withGitHub, Host{IdleStopAccess: access}); !strings.Contains(why, "serves GitHub") {
+		t.Errorf("a control plane that serves GitHub: %q, want refused", why)
+	}
+
+	onPostgres := good()
+	onPostgres.Server.State = &config.StateConfig{Backend: config.StatePostgres}
+
+	if why := idleStopRefusal(onPostgres, Host{IdleStopAccess: access}); !strings.Contains(why, "keeps its ledger on") {
+		t.Errorf("a control plane on PostgreSQL: %q, want refused", why)
 	}
 
 	for name, change := range map[string]func(*config.Config){
@@ -525,5 +543,16 @@ func TestAnIdleStopIsAssembledOnlyWhereNothingStaysOnItsHost(t *testing.T) {
 		if why := idleStopRefusal(cfg, Host{IdleStopAccess: access}); !strings.Contains(why, "leaves something on its host") {
 			t.Errorf("%s: %q, want refused", name, why)
 		}
+	}
+}
+
+// A PARENT THAT HOLDS THE IDENTITY DIRECTORY IS NO REFUSAL: the archive made in it is the identity
+// directory's sibling, held to the whole rule on its own.
+func TestAnIdleStopsBackupIsMadeBesideTheIdentityDirectory(t *testing.T) {
+	r := newIdleBackupRig(t)
+	r.backup.tempDir = filepath.Dir(r.dir)
+
+	if _, err := r.backup.take(t.Context(), r.lock); err != nil {
+		t.Fatalf("a backup made beside the identity directory: %v", err)
 	}
 }

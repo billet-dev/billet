@@ -16,6 +16,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deployarchive"
 	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/sealing"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/wirecert"
 )
@@ -94,7 +95,7 @@ func (b *idleBackup) take(ctx context.Context, lock *wirecert.AuthorityLock) (st
 		return "", fmt.Errorf("resolve the archive's parent directory: %w", err)
 	}
 
-	if err := archivePlace(parent, b.stateDir); err != nil {
+	if err := parentPlace(parent, b.stateDir); err != nil {
 		return "", err
 	}
 
@@ -288,6 +289,15 @@ func idleStopRefusal(cfg *config.Config, host Host) string {
 		return "cannot take its host's authority"
 	}
 
+	// WHAT ITS BACKUP ASSUMES: no App key to carry, and a ledger it copies through its own handle.
+	if !cfg.ServesNoGitHub() {
+		return "serves GitHub, whose App keys an idle stop's backup does not carry"
+	}
+
+	if cfg.Server.LedgerBackend() != config.StateSQLite {
+		return "keeps its ledger on " + string(cfg.Server.LedgerBackend()) + ", which an idle stop's backup does not copy"
+	}
+
 	if errs := cfg.IdleWakeStoreRefusals(); len(errs) > 0 {
 		return "leaves something on its host: " + errors.Join(errs...).Error()
 	}
@@ -314,4 +324,29 @@ func (b *idleBackup) configUnchanged() error {
 	}
 
 	return nil
+}
+
+// parentPlace refuses parent, which exists, as where a ledger's archive's directory is made: inside
+// the identity directory, the packaged key collection or a key archive, by the paths as they
+// resolve. A parent that holds one of them is no refusal, since the directory made in it is their
+// sibling, which archivePlace then holds to the whole rule.
+func parentPlace(parent, identityDir string) error {
+	resolved, err := resolveExisting(parent)
+	if err != nil {
+		return err
+	}
+
+	for _, protected := range []string{identityDir, PackagedSealingKeyBackupDir} {
+		p, err := resolveExisting(protected)
+		if err != nil {
+			return err
+		}
+
+		if inside(resolved, p) {
+			return fmt.Errorf("%w: %s is inside %s, where a ledger's archive is never made", ErrKeyArchivePlacement,
+				parent, protected)
+		}
+	}
+
+	return notInsideKind(parent, resolved, sealing.ArchiveKind)
 }
