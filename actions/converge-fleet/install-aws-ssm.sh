@@ -31,6 +31,14 @@ while IFS= read -r line || [[ -n $line ]]; do
     echo "::error::aws-ssm.pins line $n is not name=value"
     exit 1
   fi
+  case "${BASH_REMATCH[1]}" in
+    amazon_aws | boto3 | botocore | session_manager_plugin | session_manager_plugin_signer | \
+      session_manager_plugin_sha256_amd64 | session_manager_plugin_sha256_arm64) ;;
+    *)
+      echo "::error::aws-ssm.pins line $n names ${BASH_REMATCH[1]}, which is not a pin this installer reads"
+      exit 1
+      ;;
+  esac
   if [[ $seen == *" ${BASH_REMATCH[1]} "* ]]; then
     echo "::error::aws-ssm.pins names ${BASH_REMATCH[1]} twice"
     exit 1

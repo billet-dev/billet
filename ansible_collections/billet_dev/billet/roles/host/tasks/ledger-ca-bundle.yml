@@ -26,6 +26,9 @@
 
 # FETCHED ON THE CONTROLLER, so the target needs no egress of its own, and in a dry run
 # too: it changes nothing on the host, and the copy below can then say what it would do.
+# NONE OF IT IS A CHANGE: a directory of the converge's own, a download into it and its
+# removal happen on every pass, and only the copy onto the host says whether the host
+# changed, or the second pass of a converge that proves itself idempotent would fail.
 - name: Fetch the ledger's certificate bundle from RDS's trust store
   when:
     - billet_state_ca_bundle_url | length > 0
@@ -39,6 +42,7 @@
       delegate_to: localhost
       become: false
       check_mode: false
+      changed_when: false
 
     - name: Fetch RDS's certificate bundle on the controller
       ansible.builtin.get_url:
@@ -53,6 +57,7 @@
       delegate_to: localhost
       become: false
       check_mode: false
+      changed_when: false
 
     # CERTIFICATES AND NOTHING ELSE: one or more whole PEM certificate blocks, so neither a
     # page an intermediary answered with nor a key is ever installed as a trust anchor.
@@ -74,6 +79,7 @@
       delegate_to: localhost
       become: false
       check_mode: false
+      changed_when: false
       when: billet_state_ca_bundle_fetch_dir.path is defined
 
     - name: Fail the converge whose bundle could not be fetched
@@ -106,6 +112,7 @@
   delegate_to: localhost
   become: false
   check_mode: false
+  changed_when: false
   when:
     - not billet_retirement_node_ordinary | bool
     - billet_state_ca_bundle_fetch_dir.path is defined

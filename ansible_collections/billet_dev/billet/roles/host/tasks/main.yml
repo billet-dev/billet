@@ -17,17 +17,6 @@
 - name: Prepare the exclusion before anything changes this host
   ansible.builtin.import_tasks: prepare-exclusion.yml
 
-# THE SERVER'S ENVIRONMENT, RESOLVED ONCE (#2359). An inventory may name a value by a
-# lookup (the browser-deployment module names the ledger's DSN by its SSM parameter), which
-# Ansible would otherwise resolve again at every read of the variable, each a call that
-# could fail midway through a converge. A fact outranks the inventory, so every later read,
-# this host's and another's through hostvars, takes this one answer. A DSN is a
-# credential, so nothing of it is logged.
-- name: Resolve the server's environment once
-  ansible.builtin.set_fact:
-    billet_server_environment: "{{ billet_server_environment }}"
-  no_log: true
-
 # Fresh retirement reads the original public policy before routing masks it.
 # Start-capable tasks consume billet_server_should_run after the classifier
 # derives effective enablement; masking cannot authorize a fresh request.
@@ -858,6 +847,28 @@
         - billet_installed_binary.stat.exists | default(false)
         - not billet_browser_upgrade_may_end_sessions | bool
 
+    # THE SERVER'S ENVIRONMENT, RESOLVED ONCE (#2359), inside the ordinary route, so a
+    # retirement or a recovery that needs none of it never waits on a lookup. An
+    # inventory may name a value by a lookup (the browser-deployment module names the
+    # ledger's DSN by its SSM parameter), which Ansible would otherwise resolve again at
+    # every read, each a call that could fail midway through a converge. A fact outranks
+    # the inventory, so every later read, this host's and another's through hostvars,
+    # takes this one answer. A DSN is a credential, so nothing of it is logged.
+    - name: Resolve the server's environment once
+      ansible.builtin.set_fact:
+        billet_server_environment: "{{ billet_server_environment }}"
+      no_log: true
+      when: not billet_retirement_node_ordinary | bool
+
+    # THE POSTGRESQL CLIENT BEFORE THE BACKUP BELOW, which copies a PostgreSQL ledger with
+    # it: a pin that moves takes that backup first, so a client missing or older than the
+    # server would refuse the very converge that installs the newer one. Its apt calls
+    # suspend needrestart's hook, as needrestart.yml (later) would keep it from billet's
+    # services.
+    - name: Install the PostgreSQL client the ledger's backup needs
+      ansible.builtin.import_tasks: postgresql-client.yml
+      when: not billet_retirement_node_ordinary | bool
+
     # A PIN THAT MOVES ON A BROWSER HOST TAKES A BACKUP FIRST, through the deployment
     # backup's own unit (its account, its sandbox, its upload to backup.s3), before
     # anything changes: the daily archive can be a day old, and the transaction's
@@ -1117,10 +1128,6 @@
     # retained route, whose writes are admitted one destination at a time.
     - name: Keep the host's udev from reading what guests write
       ansible.builtin.import_tasks: guest-disks.yml
-      when: not billet_retirement_node_ordinary | bool
-
-    - name: Install the PostgreSQL client the ledger's backup needs
-      ansible.builtin.import_tasks: postgresql-client.yml
       when: not billet_retirement_node_ordinary | bool
 
     # BEFORE ANYTHING BELOW STOPS THE NODE, and never on the retained route, whose

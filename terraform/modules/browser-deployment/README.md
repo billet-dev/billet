@@ -107,19 +107,21 @@ Every `billet` command in this README runs on the host. `billet local` reads `/e
 
 ## Every plan is read by hand
 
-Terraform's `prevent_destroy` cannot depend on a variable, so the module sets none: a development deployment must be destroyable whole. For a deployment whose ledger matters, the gate is the plan, read before every apply. Save it and refuse it if it deletes, replaces or forgets any volume, volume attachment, instance or KMS key of this module, at any index of the module's name and whatever the resource's name, or if a `moved` block takes one away from the module's name (to the root, or to another module), where nothing of the module's would hold it again. `MOD` is the module's address in your root as the deployment stands before the change, such as `module.browsers` or `module.browsers["blue"]`, and the check refuses to run without it. So a renamed index without a `moved` block is refused, whichever index `MOD` names, and one with a `moved` block to the new index passes:
+Terraform's `prevent_destroy` cannot depend on a variable, so the module sets none: a development deployment must be destroyable whole. For a deployment whose ledger matters, the gate is the plan, read before every apply. Save it and refuse it if it deletes, replaces or forgets any volume, volume attachment, instance or KMS key of this module, or the ledger's database where `ledger` makes one (`aws_db_instance` in its `module.ledger[0]`), at any index of the module's name and whatever the resource's name, or if a `moved` block takes one away from the module's name (to the root, or to another module), where nothing of the module's would hold it again. `MOD` is the module's address in your root as the deployment stands before the change, such as `module.browsers` or `module.browsers["blue"]`, and the check refuses to run without it. So a renamed index without a `moved` block is refused, whichever index `MOD` names, and one with a `moved` block to the new index passes:
 
 ```bash
 set -o pipefail
 rm -f plan
 terraform plan -out plan && terraform show -json plan | jq -e --arg mod "${MOD:?set MOD to the module's address, such as module.browsers}" '
-  def protected: "(aws_ebs_volume|aws_volume_attachment|aws_instance|aws_kms_key)";
+  def protected: "(aws_ebs_volume|aws_volume_attachment|aws_instance|aws_kms_key|aws_db_instance)";
   def key: "(\\[([0-9]+|\"([^\"\\\\]|\\\\.)*\")\\])?";
+  def ledger: "([.]module[.]ledger\\[0\\])?";
   ($mod | sub(key + "$"; "")) as $base
-  | def held($a): ($a | startswith($base)) and ($a | ltrimstr($base) | test("^" + key + "[.]" + protected + "[.]"));
+  | def held($a): ($a | startswith($base)) and ($a | ltrimstr($base) | test("^" + key + ledger + "[.]" + protected + "[.]"));
   def replaced: (.change.actions | index("delete")) or (.change.actions | index("forget"));
   [.resource_changes[] | select(.mode == "managed")] as $managed
-  | [$managed[] | select(((.module_address // "") == $mod and (.type | test("^" + protected + "$")))
+  | [$managed[] | select(((.module_address // "") as $m | $m == $mod or $m == $mod + ".module.ledger[0]")
+      and (.type | test("^" + protected + "$"))
       or ((.previous_address // "") | startswith($mod + ".") and held(.)))] as $here
   | [$managed[] | select(held(.previous_address // "") or held(.address)) | .change.before.id // empty] as $ids
   | [$managed[] | select(held(.previous_address // "") or held(.address))

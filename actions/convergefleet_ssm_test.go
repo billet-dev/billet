@@ -103,8 +103,29 @@ func TestReachAWSSSMProvesEachHostBySessionAndNeverBySSH(t *testing.T) {
 			t.Errorf("a playbook pass did not name the transfer bucket's variables:\n%s", inv)
 		}
 	}
-	if !strings.Contains(calls, "-m ansible.builtin.ping") || strings.Count(calls, "@"+vars) < 4 {
-		t.Errorf("the render and the probe did not name the transfer bucket's variables:\n%s", calls)
+	// EACH CALL BY ITS OPERATION: the listing, the render, the probe, the converge and the
+	// idempotence proof, each naming the file exactly once.
+	var listing, render, probe, passes int
+	for _, line := range strings.Split(calls, "\n") {
+		if !strings.HasPrefix(line, "ansible ") && !strings.HasPrefix(line, "ansible-playbook ") {
+			continue
+		}
+		if n := strings.Count(line, "-e @"+vars); n != 1 {
+			t.Errorf("an Ansible call names the transfer bucket's variables %d times: %s", n, line)
+		}
+		switch {
+		case strings.Contains(line, "--list-hosts"):
+			listing++
+		case strings.Contains(line, "-m debug"):
+			render++
+		case strings.Contains(line, "-m ansible.builtin.ping"):
+			probe++
+		case strings.HasPrefix(line, "ansible-playbook "):
+			passes++
+		}
+	}
+	if listing != 1 || render != 1 || probe != 1 || passes != 2 {
+		t.Errorf("the run made %d listings, %d renders, %d probes and %d passes, want 1, 1, 1 and 2:\n%s", listing, render, probe, passes, calls)
 	}
 }
 
@@ -467,6 +488,7 @@ func TestTheInstallerRefusesPinsItCannotRead(t *testing.T) {
 		"a malformed line": {body: whole + "boto3 1.45.5\n", want: "line 8 is not name=value"},
 		"a name twice":     {body: whole + "amazon_aws=12.1.0\n", want: "names amazon_aws twice"},
 		"a pin missing":    {body: strings.Replace(whole, "botocore=1.45.5\n", "", 1), want: "names no botocore"},
+		"a name it lacks":  {body: whole + "aiobotocore=2.23.0\n", want: "line 8 names aiobotocore, which is not a pin"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -500,6 +522,16 @@ func TestTheShippedPinsAreWhole(t *testing.T) {
 			t.Fatalf("a pin line is not name=value: %q", line)
 		}
 		got[name] = value
+	}
+	want := []string{"amazon_aws", "boto3", "botocore", "session_manager_plugin", "session_manager_plugin_signer",
+		"session_manager_plugin_sha256_amd64", "session_manager_plugin_sha256_arm64"}
+	if len(got) != len(want) {
+		t.Errorf("the shipped pins name %d values, want exactly %v: %v", len(got), want, got)
+	}
+	for _, name := range want {
+		if got[name] == "" {
+			t.Errorf("the shipped pins name no %s", name)
+		}
 	}
 	for _, arch := range []string{"amd64", "arm64"} {
 		d := got["session_manager_plugin_sha256_"+arch]

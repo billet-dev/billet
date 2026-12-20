@@ -10,15 +10,16 @@
 # RDS's trust store.
 #
 # TWICE, by ledger-postgres-check.sh: a converge, and a dry run (--check), whose cases are
-# its own, since a dry run that would install the client cannot ask it yet and says so.
+# its own. A dry run whose converge would install the client cannot ask it yet and says
+# so; with the repository off, as here, nothing would install it, so it refuses.
 #
 # WITHOUT ROOT OR A NETWORK. The repository path is switched off (billet_postgresql_apt),
 # the PATH the check asks pg_dump by is a directory of this run's holding a fake, and no
 # bundle case reaches the copy.
 #
 # WHAT THIS CANNOT PROVE, stated: the repository, its key and the package on a real host,
-# and the fetch of RDS's bundle and its check, which #2359's run in the development
-# account proves.
+# a dry run deferring to that install, and the fetch of RDS's bundle and its check, which
+# #2359's run in the development account proves.
 - name: Hold the host's PostgreSQL client and ledger bundle to their refusals
   hosts: localhost
   connection: local
@@ -53,7 +54,9 @@
         says: RDS's trust store's
       - {name: no bundle asks nothing, refused: false}
     ledger_dry_run_cases:
-      - {name: a dry run whose client is not installed yet, major: "18", path: none, refused: false}
+      # THE REPOSITORY IS SWITCHED OFF HERE, so the converge would install nothing: a dry run
+      # refuses a missing client as the converge would, rather than promising an install.
+      - {name: a dry run with no client and nothing to install it, major: "18", path: none, refused: true, says: "could not be run"}
       - {name: a dry run with an older client, major: "18", path: old, refused: true, says: "pg_dump answered"}
       - {name: a dry run with a client of the server's major, major: "18", path: new, refused: false}
   tasks:
