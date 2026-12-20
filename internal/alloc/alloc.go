@@ -1843,10 +1843,19 @@ func (a *Allocator) Bind(ctx context.Context, leaseID string, epoch int64, node 
 			return fmt.Errorf("alloc: read the incarnation of node %s: %w", node, err)
 		}
 
+		// AND THAT PROCESS'S CUSTODY HASH, from the same row in the same transaction, recorded with
+		// it as the lease's launch, once (#2340).
+		hash, err := state.WriteQueries(tx).ReadNodeCustodyHash(ctx, node)
+		if err != nil {
+			return fmt.Errorf("alloc: read the custody hash of node %s: %w", node, err)
+		}
+
 		if err := state.WriteQueries(tx).BindLease(ctx, ledgerdb.BindLeaseParams{
 			Node:              sql.NullString{String: node, Valid: true},
 			ChosenProvider:    registered,
 			HolderIncarnation: holder,
+			LaunchIncarnation: holder,
+			LaunchCustodyHash: hash,
 			ID:                leaseID,
 			Epoch:             epoch,
 		}); err != nil {
@@ -2332,6 +2341,11 @@ type NodeRegistration struct {
 	// to say whether the process holding a lease is the one the host runs now.
 	// Nothing authorises anything from it.
 	Incarnation string
+	// CustodyHash is the hex SHA-256 of the custody secret this process registered with
+	// (#2340, #2332), or empty for one that said none: kept with the incarnation, so a later
+	// process of its host may prove a lease this one holds is the host's own after the plane that
+	// heard it is gone. Only a proved claim reads it.
+	CustodyHash string
 	// CodeBuildFleet is the reserved-capacity fleet this node's builds run on, or
 	// empty for on-demand compute.
 	//
@@ -3149,6 +3163,14 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: register node %s: %w", name, err)
+		}
+
+		// ITS CUSTODY HASH, WITH ITS INCARNATION (#2340): what a lease bound to this process is
+		// recorded launched with. A process that said none has none, never its predecessor's.
+		if err := q.SetNodeCustodyHash(ctx, ledgerdb.SetNodeCustodyHashParams{
+			Name: name, CustodyHash: strings.TrimSpace(reg.CustodyHash),
+		}); err != nil {
+			return fmt.Errorf("alloc: record node %s's custody hash: %w", name, err)
 		}
 
 		suspends := reg.SuspendsWorkspaces && reg.RunsWorkspaces && reg.WireVersion >= SuspendsWireVersion

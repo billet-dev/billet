@@ -13,7 +13,7 @@ const (
 	guardGeneration  = "0123456789abcdef"
 )
 
-// A CEPHFS REMOVAL RECORDS THE GENERATION AND GUARD ITS HOME WAS READ WITH (#2244, migration 174), read back as
+// A CEPHFS REMOVAL RECORDS THE GENERATION AND GUARD ITS HOME WAS READ WITH (#2244, migration 175), read back as
 // written, and an admission no read of a home answers is refused, nothing recorded: a generation of another shape,
 // or a guard on an EFS removal or on a home read absent.
 func TestACephFSRemovalRecordsItsHomesGuard(t *testing.T) {

@@ -1,4 +1,4 @@
--- The twin of internal/state/migrations/0174_home_removal_guard.sql; the reasoning is there.
+-- The twin of internal/state/migrations/0175_home_removal_guard.sql; the reasoning is there.
 -- +billet:statement
 ALTER TABLE home_removals ADD COLUMN generation text NOT NULL DEFAULT '';
 -- +billet:end

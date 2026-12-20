@@ -64,7 +64,7 @@ type HomeRemoval struct {
 	AttemptedUntil string
 	// Run is the run of its operator's command that last claimed it, '' for none.
 	Run string
-	// Guard is the CephFS home's generation and guard as its admission read them (#2244, migration 174), the zero
+	// Guard is the CephFS home's generation and guard as its admission read them (#2244, migration 175), the zero
 	// HomeGuard for an EFS removal, a home read absent, and a removal admitted before they were recorded.
 	Guard HomeGuard
 }

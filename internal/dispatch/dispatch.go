@@ -65,6 +65,11 @@ type BoundCompletionAwareRunner interface {
 // still running on it.
 var ErrCustody = errors.New("dispatch: the runner is holding this lease's capacity")
 
+// ErrHeldElsewhere means another process of this node holds the lease on a custody claim
+// (#2340): a hold this process took by adopting it is let go, and nothing is destroyed, since the
+// compute is that process's.
+var ErrHeldElsewhere = errors.New("dispatch: another process of this node holds the lease")
+
 // LaunchWithdrawer is a Runner that can take back a launch no host has taken yet.
 //
 // WithdrawLaunch reports whether it did; a launch already handed to a host is never

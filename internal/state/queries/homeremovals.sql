@@ -31,7 +31,7 @@ SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, d
 
 -- name: InsertHomeRemoval :exec
 -- Records an admitted removal, open, bound to its target (migration 167) and, for a CephFS home, to its
--- generation and guard as they were read (migration 174). The partial unique index refuses a second open one.
+-- generation and guard as they were read (migration 175). The partial unique index refuses a second open one.
 INSERT INTO home_removals (id, org_id, user_id, backend, place, requested_by, requested_at, state, target,
                            generation, guarded)
 VALUES (@id, @org_id, @user_id, @backend, @place, @requested_by, @requested_at, 'removing', @target,

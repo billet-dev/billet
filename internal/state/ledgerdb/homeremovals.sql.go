@@ -358,7 +358,7 @@ type InsertHomeRemovalParams struct {
 }
 
 // Records an admitted removal, open, bound to its target (migration 167) and, for a CephFS home, to its
-// generation and guard as they were read (migration 174). The partial unique index refuses a second open one.
+// generation and guard as they were read (migration 175). The partial unique index refuses a second open one.
 func (q *Queries) InsertHomeRemoval(ctx context.Context, arg InsertHomeRemovalParams) error {
 	_, err := q.db.ExecContext(ctx, insertHomeRemoval,
 		arg.ID,

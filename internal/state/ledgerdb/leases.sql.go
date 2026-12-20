@@ -59,14 +59,17 @@ func (q *Queries) BackfillLeaseFailureReason(ctx context.Context, arg BackfillLe
 
 const bindLease = `-- name: BindLease :exec
 UPDATE leases SET node = $1, chosen_provider = $2,
-       holder_incarnation = $3
- WHERE id = $4 AND epoch = $5
+       holder_incarnation = $3,
+       launch_incarnation = $4, launch_custody_hash = $5
+ WHERE id = $6 AND epoch = $7
 `
 
 type BindLeaseParams struct {
 	Node              sql.NullString
 	ChosenProvider    string
 	HolderIncarnation string
+	LaunchIncarnation string
+	LaunchCustodyHash string
 	ID                string
 	Epoch             int64
 }
@@ -80,11 +83,17 @@ type BindLeaseParams struct {
 // the process that is launching this compute. A report compares it with the
 // node's current incarnation to say whether the process that was given the
 // work is still the one the deployment talks to. It decides nothing.
+//
+// launch_incarnation AND launch_custody_hash ARE WRITTEN HERE ALONE (#2340): the process a binding
+// gave the lease to and the custody hash it registered with, which holder_incarnation, rewritten on
+// the way into custody or teardown, cannot say. Bind runs this only for a lease bound to no node.
 func (q *Queries) BindLease(ctx context.Context, arg BindLeaseParams) error {
 	_, err := q.db.ExecContext(ctx, bindLease,
 		arg.Node,
 		arg.ChosenProvider,
 		arg.HolderIncarnation,
+		arg.LaunchIncarnation,
+		arg.LaunchCustodyHash,
 		arg.ID,
 		arg.Epoch,
 	)
@@ -595,6 +604,59 @@ func (q *Queries) ListExpiredLeases(ctx context.Context, arg ListExpiredLeasesPa
 	return items, nil
 }
 
+const listFencedUnrenewed = `-- name: ListFencedUnrenewed :many
+SELECT id, tier, COALESCE(node, '') AS node, phase, proved_holder, proved_at, heartbeat_at
+  FROM leases
+ WHERE phase NOT IN ('done','failed') AND phase = 'quarantine' AND expires_at <= $1
+   AND proved_holder <> ''
+ ORDER BY expires_at
+`
+
+type ListFencedUnrenewedRow struct {
+	ID           string
+	Tier         string
+	Node         string
+	Phase        string
+	ProvedHolder string
+	ProvedAt     string
+	HeartbeatAt  string
+}
+
+// Leases a proved custody claim moved that the reaper quarantined and nobody renewed by their
+// expiry (#2340): the plane hands none back to another process on time alone, so each waits for an
+// operator, whose forced release a quarantined lease takes. Read through the reaper's index on an
+// open lease's expiry, whose predicate is repeated so the index serves it.
+func (q *Queries) ListFencedUnrenewed(ctx context.Context, cutoff string) ([]ListFencedUnrenewedRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFencedUnrenewed, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFencedUnrenewedRow
+	for rows.Next() {
+		var i ListFencedUnrenewedRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Tier,
+			&i.Node,
+			&i.Phase,
+			&i.ProvedHolder,
+			&i.ProvedAt,
+			&i.HeartbeatAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLeaseIDsOnNode = `-- name: ListLeaseIDsOnNode :many
 SELECT id FROM leases
  WHERE node || '' = CAST($1 AS TEXT)
@@ -1037,6 +1099,27 @@ func (q *Queries) ReadLeaseJob(ctx context.Context, id string) (ReadLeaseJobRow,
 	return i, err
 }
 
+const readLeaseLaunch = `-- name: ReadLeaseLaunch :one
+SELECT l.launch_incarnation, l.launch_custody_hash, COALESCE(n.incarnation, '') AS current_incarnation
+  FROM leases l LEFT JOIN nodes n ON n.name = l.node
+ WHERE l.id = $1
+`
+
+type ReadLeaseLaunchRow struct {
+	LaunchIncarnation  string
+	LaunchCustodyHash  string
+	CurrentIncarnation string
+}
+
+// A lease's write-once launch facts and its node's current process, read together (#2340): what a
+// proved custody claim is judged by once the plane that delivered the lease is gone.
+func (q *Queries) ReadLeaseLaunch(ctx context.Context, id string) (ReadLeaseLaunchRow, error) {
+	row := q.db.QueryRowContext(ctx, readLeaseLaunch, id)
+	var i ReadLeaseLaunchRow
+	err := row.Scan(&i.LaunchIncarnation, &i.LaunchCustodyHash, &i.CurrentIncarnation)
+	return i, err
+}
+
 const reclaimLease = `-- name: ReclaimLease :exec
 UPDATE leases
    SET phase = $1, epoch = epoch + 1,
@@ -1092,6 +1175,24 @@ type RecordLeaseGitHubTargetParams struct {
 // no row.
 func (q *Queries) RecordLeaseGitHubTarget(ctx context.Context, arg RecordLeaseGitHubTargetParams) error {
 	_, err := q.db.ExecContext(ctx, recordLeaseGitHubTarget, arg.GithubTarget, arg.ID, arg.Epoch)
+	return err
+}
+
+const recordLeaseProvedHolder = `-- name: RecordLeaseProvedHolder :exec
+UPDATE leases SET proved_holder = $1, proved_at = $2
+ WHERE id = $3 AND phase NOT IN ('done','failed')
+`
+
+type RecordLeaseProvedHolderParams struct {
+	ProvedHolder string
+	ProvedAt     string
+	ID           string
+}
+
+// The process a proved custody claim moved an open lease to, and when (#2340): what `billet leases`
+// and `billet check` name a lease fenced to a claimant by. It decides nothing.
+func (q *Queries) RecordLeaseProvedHolder(ctx context.Context, arg RecordLeaseProvedHolderParams) error {
+	_, err := q.db.ExecContext(ctx, recordLeaseProvedHolder, arg.ProvedHolder, arg.ProvedAt, arg.ID)
 	return err
 }
 

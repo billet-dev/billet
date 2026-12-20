@@ -1,4 +1,4 @@
--- migration 174: home_removal_guard
+-- migration 175: home_removal_guard
 --
 -- A CEPHFS HOME'S REMOVAL IS HELD TO THE HOME AS IT WAS ADMITTED (#2244). Its incarnation (`target`,
 -- migration 167) says which subvolume it was, and a subvolume made again under the name is another; but
