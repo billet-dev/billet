@@ -427,6 +427,43 @@ func (c *Client) Describe(ctx context.Context, name, group string) (*ScaleSet, [
 	return &ScaleSet{ID: existing.ID, Name: existing.Name, Group: group}, labelNames(existing), nil
 }
 
+// ErrNoScaleSet is FindScaleSet's answer that GitHub names no scale set by the name in the group.
+var ErrNoScaleSet = errors.New("scaleset: no scale set by that name")
+
+// FindScaleSet looks a scale set up by its name and runner group without making one, ErrNoScaleSet when
+// there is none, and holds one it finds to labels as EnsureScaleSet's adoption does: a set someone made
+// with the same name and other labels would pull work into a tier never sized for it (#2377).
+func (c *Client) FindScaleSet(ctx context.Context, name, group string, labels []string) (*ScaleSet, error) {
+	group, err := c.groupFor(group)
+	if err != nil {
+		return nil, err
+	}
+
+	rg, err := c.gh.GetRunnerGroupByName(ctx, group)
+	if err != nil {
+		return nil, fmt.Errorf("scaleset: find runner group %q: %w", group, c.tokens.named(err))
+	}
+
+	if rg == nil {
+		return nil, fmt.Errorf("scaleset: runner group %q does not exist", group)
+	}
+
+	existing, err := c.gh.GetRunnerScaleSet(ctx, rg.ID, name)
+	if err != nil {
+		return nil, fmt.Errorf("scaleset: look up scale set %q: %w", name, c.tokens.named(err))
+	}
+
+	if existing == nil {
+		return nil, fmt.Errorf("%w: %q in group %q", ErrNoScaleSet, name, group)
+	}
+
+	if err := checkLabels(name, existing, labels); err != nil {
+		return nil, err
+	}
+
+	return &ScaleSet{ID: existing.ID, Name: existing.Name, Group: group}, nil
+}
+
 // labelNames pulls the plain names off a scale set's typed labels.
 func labelNames(set *gh.RunnerScaleSet) []string {
 	out := make([]string, 0, len(set.Labels))

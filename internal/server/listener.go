@@ -407,8 +407,10 @@ type Listener struct {
 	offline offlineWatch
 	now     func() time.Time
 	// scaleSetID is GitHub's id for this tier's scale set (WithScaleSetID), which kept
-	// assignments are keyed by beside githubTarget.
+	// assignments are keyed by beside githubTarget, and setOf the set its last session was
+	// opened on (WithScaleSetSource), which it follows after every open (#2377).
 	scaleSetID int64
+	setOf      func() int
 	// kept is the tier's kept assignments (#950), the poll goroutine's alone; see
 	// keptBook.
 	kept keptBook

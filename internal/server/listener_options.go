@@ -71,6 +71,12 @@ func WithScaleSetID(id int) Option {
 	return func(l *Listener) { l.scaleSetID = int64(id) }
 }
 
+// WithScaleSetSource names the set the listener's last session was opened on, which a reopen may
+// have moved to a set made again under a new id (#2377).
+func WithScaleSetSource(of func() int) Option {
+	return func(l *Listener) { l.setOf = of }
+}
+
 func WithRunnerRegistry(registry RunnerRegistry) Option {
 	return func(l *Listener) { l.registry = registry }
 }
