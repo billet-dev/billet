@@ -105,7 +105,20 @@ func (l *Listener) handOverCompletion(ctx context.Context, job dispatch.Job, mem
 			ErrUntrustworthySession, l.tier, member.Tier, job.RunnerName)
 	}
 
+	// A LEASE ITS TIER HAS ALREADY CLOSED owes nothing but this message's acknowledgement: a
+	// redelivery after the tier settled the hand-over (a refused acknowledgement, a poisoned sibling
+	// completion, a restart), or a lease another proof closed first, as restorePoolLease answers a
+	// closed lease of a tier's own.
 	lease, err := l.alloc.Lease(ctx, member.LeaseID)
+	if errors.Is(err, alloc.ErrLeaseNotFound) {
+		l.mu.Lock()
+		l.handed[job.CompletionID] = append(l.handed[job.CompletionID],
+			handedCompletion{tier: member.Tier, request: member.LaunchRequestID})
+		l.mu.Unlock()
+
+		return nil
+	}
+
 	if err != nil {
 		return fmt.Errorf("server: read tier %s's lease %s to hand its completion over: %w",
 			member.Tier, member.LeaseID, err)
@@ -279,10 +292,15 @@ func (l *Listener) adoptHanded(ctx context.Context) {
 				WorkflowRef: c.JobWorkflowRef, Event: c.JobEvent, RunnerName: provider.InstanceName(c.LeaseID)}
 
 			// AN OBLIGATION ALREADY HELD FOR THE REQUEST, with no result of GitHub's, takes the handed
-			// one's, so its settle retires the handed row as restore's merge has it do.
+			// one's, and its lease where it holds none, so its settle retires the handed row and
+			// destroys by the lease's binding, as restore's merge has it do.
 			if entry := l.cleanup[request]; entry != nil {
 				if entry.job.Result == "" {
 					entry.job = job
+					if entry.lease == nil {
+						entry.lease = &alloc.Lease{ID: c.LeaseID, Epoch: c.LeaseEpoch, Node: c.LeaseNode}
+						entry.outcome = alloc.Phase(c.Outcome)
+					}
 				}
 
 				continue

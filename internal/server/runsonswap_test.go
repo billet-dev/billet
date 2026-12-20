@@ -30,9 +30,15 @@ type swapNodes struct {
 
 	mu        sync.Mutex
 	destroyed []int64
+	// during runs inside each destroy, before it is recorded.
+	during func()
 }
 
 func (n *swapNodes) Destroy(_ context.Context, requestID int64) error {
+	if n.during != nil {
+		n.during()
+	}
+
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
@@ -61,14 +67,15 @@ type swapStage struct {
 	srv    *Server
 }
 
-// stageSwap stages the swap with the runner's lease recording set (0 records none) under owner.
-func stageSwap(t *testing.T, set int64, owner string) *swapStage {
+// stageSwap stages the swap with the runner's lease recording set X under no owner.
+func stageSwap(t *testing.T) *swapStage {
 	t.Helper()
 
-	return stageSwapAs(t, set, owner, "", setX)
+	return stageSwapAs(t, setX, "", "", setX)
 }
 
-// stageSwapAs stages it with tier B's listener under its owner on its set (0 names none).
+// stageSwapAs stages it with the runner's lease recording set (0 records none) under owner, and tier
+// B's listener under bOwner on bSet (0 names none).
 func stageSwapAs(t *testing.T, set int64, owner, bOwner string, bSet int) *swapStage {
 	t.Helper()
 
@@ -164,7 +171,7 @@ func (st *swapStage) completion() *Message {
 func TestAStartOfTheSwappedTiersRunnerIsBoundUnderItsOwnTier(t *testing.T) {
 	t.Parallel()
 
-	st := stageSwap(t, setX, "")
+	st := stageSwap(t)
 
 	if err := st.b.handle(t.Context(), &Message{MessageID: 1, Statistics: &Statistics{TotalAssignedJobs: 1},
 		Started: []dispatch.Job{{RunnerID: 4242, RunnerName: st.runner.RunnerName, JobID: "J-x", RunID: 9}}}); err != nil {
@@ -179,8 +186,8 @@ func TestAStartOfTheSwappedTiersRunnerIsBoundUnderItsOwnTier(t *testing.T) {
 	// TIER A'S RUNNER RUNS THE JOB GITHUB COUNTS, SO TIER B BUYS NOTHING FOR IT, and still publishes it
 	// waiting: another tier's runner lowers a purchase, never the demand a drain trusts, which moves
 	// with this tier's release generation alone.
-	if own, err := st.a.PoolRunners(t.Context(), swapB); err != nil || len(own) != 0 {
-		t.Fatalf("tier B's pool is %+v, %v; want nothing bought for the job tier A's runner runs", own, err)
+	if bought, err := st.a.ActiveRunnerLeases(t.Context(), swapB); err != nil || bought != 0 {
+		t.Fatalf("tier B holds %d runner leases, %v; want none bought for the job tier A's runner runs", bought, err)
 	}
 
 	st.b.mu.Lock()
@@ -222,7 +229,7 @@ func TestAStartOfTheSwappedTiersRunnerUnderItsOwnerSpelledOtherwise(t *testing.T
 func TestACompletionOfTheSwappedTiersRunnerIsSettledByItsOwnTier(t *testing.T) {
 	t.Parallel()
 
-	st := stageSwap(t, setX, "")
+	st := stageSwap(t)
 	st.bind(t)
 
 	if err := st.b.handle(t.Context(), st.completion()); err != nil {
@@ -244,6 +251,13 @@ func TestACompletionOfTheSwappedTiersRunnerIsSettledByItsOwnTier(t *testing.T) {
 		t.Fatalf("tier A's lease records %q, %v; want GitHub's result from the completion tier B heard", result, err)
 	}
 
+	// RETIRED BY ITS TIER AS IT DESTROYS IT, under the entry that names it.
+	var during alloc.PoolRunner
+
+	st.nodes.during = func() {
+		during, _ = st.a.PoolRunnerByName(context.WithoutCancel(t.Context()), st.runner.RunnerName)
+	}
+
 	// NOTHING SETTLED BEFORE TIER A HAS IT: its lease open, nothing destroyed.
 	if released(t, st.a, st.runner.LeaseID) || len(st.nodes.destroys()) != 0 {
 		t.Fatalf("tier A's lease was settled before its tier adopted the completion: destroyed %v", st.nodes.destroys())
@@ -261,6 +275,10 @@ func TestACompletionOfTheSwappedTiersRunnerIsSettledByItsOwnTier(t *testing.T) {
 			st.runner.LaunchRequestID)
 	}
 
+	if during.Status != alloc.PoolRunnerRetiring {
+		t.Fatalf("tier A's runner was %+v while its tier destroyed it; want it retiring", during)
+	}
+
 	if left, err := st.db.PendingCompletions(t.Context(), swapA); err != nil || len(left) != 0 {
 		t.Fatalf("tier A's pending completions are %+v, %v once settled and acknowledged; want none", left, err)
 	}
@@ -276,7 +294,7 @@ func TestACompletionOfTheSwappedTiersRunnerIsSettledByItsOwnTier(t *testing.T) {
 func TestAHandedCompletionIsRestoredByItsTiersNextListener(t *testing.T) {
 	t.Parallel()
 
-	st := stageSwap(t, setX, "")
+	st := stageSwap(t)
 	st.bind(t)
 
 	if err := st.b.handle(t.Context(), st.completion()); err != nil {
@@ -345,7 +363,7 @@ func TestAnotherTiersRunnerTheRecordDoesNotPutOnThisSetStillStopsTheListener(t *
 func TestATierRetiresItsIdleRunnerOfTheSetItLeft(t *testing.T) {
 	t.Parallel()
 
-	st := stageSwap(t, setX, "")
+	st := stageSwap(t)
 
 	// ONE WANTED ON SET Y: counted as serving it, the old runner would be no surplus, and nothing
 	// would be bought.
@@ -384,7 +402,7 @@ func TestATierRetiresItsIdleRunnerOfTheSetItLeft(t *testing.T) {
 func TestASwappedTierBuysForItsNewSetBesideItsBusyRunnerOfTheOld(t *testing.T) {
 	t.Parallel()
 
-	st := stageSwap(t, setX, "")
+	st := stageSwap(t)
 	st.bind(t)
 
 	if err := st.after.reconcilePool(t.Context(), 1); err != nil {
@@ -426,7 +444,7 @@ func (l *Listener) waitForLaunches(t *testing.T) {
 func TestAReconcileBetweenAHandOverAndItsAdoptionRetiresNothing(t *testing.T) {
 	t.Parallel()
 
-	st := stageSwap(t, setX, "")
+	st := stageSwap(t)
 	st.bind(t)
 
 	if err := st.b.handle(t.Context(), st.completion()); err != nil {
@@ -469,10 +487,16 @@ func TestAReconcileBetweenAHandOverAndItsAdoptionRetiresNothing(t *testing.T) {
 func TestARunningTierSettlesWhatAnotherTierHandsOver(t *testing.T) {
 	t.Parallel()
 
-	st := stageSwap(t, setX, "")
+	st := stageSwap(t)
 	st.bind(t)
 
-	running := NewListener(st.a, swapA, &fakeSession{longPoll: 20 * time.Millisecond},
+	// HANDED OVER ONLY ONCE RUN IS POLLING, past its restore, so only the notice's adoption can take it.
+	polling := make(chan struct{})
+
+	var once sync.Once
+
+	running := NewListener(st.a, swapA, &fakeSession{longPoll: 20 * time.Millisecond,
+		onPoll: func(int) { once.Do(func() { close(polling) }) }},
 		append(st.srv.listenerOpts(nil), WithScaleSetID(setY), WithBackgroundLaunches())...)
 
 	ctx, stop := context.WithCancel(t.Context())
@@ -497,6 +521,12 @@ func TestARunningTierSettlesWhatAnotherTierHandsOver(t *testing.T) {
 		return st.srv.handoffs.byTier[swapA] == running
 	})
 
+	select {
+	case <-polling:
+	case <-within.Done():
+		t.Fatal("tier A's running listener never polled")
+	}
+
 	if err := st.b.handle(t.Context(), st.completion()); err != nil {
 		t.Fatalf("tier B's hand-over: %v", err)
 	}
@@ -511,7 +541,7 @@ func TestARunningTierSettlesWhatAnotherTierHandsOver(t *testing.T) {
 func TestASymmetricSwapSettlesEachTiersRunnerUnderItsOwnTier(t *testing.T) {
 	t.Parallel()
 
-	st := stageSwap(t, setX, "")
+	st := stageSwap(t)
 	st.bind(t)
 
 	// TIER B'S RUNNER, LAUNCHED ON SET Y BEFORE THE SWAP and bound to its job.
@@ -561,5 +591,84 @@ func TestASymmetricSwapSettlesEachTiersRunnerUnderItsOwnTier(t *testing.T) {
 		if !released(t, st.a, lease) {
 			t.Fatalf("lease %s is still open; want each tier's runner settled by its own tier", lease)
 		}
+	}
+
+	destroyed := st.nodes.destroys()
+	slices.Sort(destroyed)
+
+	want := []int64{st.runner.LaunchRequestID, runnersB[0].LaunchRequestID}
+	slices.Sort(want)
+
+	if !slices.Equal(destroyed, want) {
+		t.Fatalf("destroyed %v; want each runner once, by its own tier's launch request %v", destroyed, want)
+	}
+
+	for _, tier := range []string{swapA, swapB} {
+		if left, err := st.db.PendingCompletions(t.Context(), tier); err != nil || len(left) != 0 {
+			t.Fatalf("tier %s's pending completions are %+v, %v; want none once settled and acknowledged",
+				tier, left, err)
+		}
+	}
+}
+
+// A REDELIVERY AFTER ITS TIER SETTLED THE HAND-OVER OWES ONLY ITS ACKNOWLEDGEMENT (#2376 review round two,
+// P1). Tier B's acknowledgement is refused, so GitHub redelivers its message after tier A has destroyed and
+// released the runner's lease: the closed lease is answered as restorePoolLease answers one of a tier's
+// own, and the redelivery is acknowledged under tier A, which forgets the rows. A stale notice of a
+// settled row adopts nothing.
+func TestARedeliveredHandOverAfterItsTierSettledItIsAcknowledged(t *testing.T) {
+	t.Parallel()
+
+	st := stageSwap(t)
+	st.bind(t)
+
+	var refuse sync.Mutex
+
+	refusing := true
+	st.b.session.(*fakeSession).onDelete = func(int64) error {
+		refuse.Lock()
+		defer refuse.Unlock()
+
+		if refusing {
+			return errors.New("acknowledgement refused")
+		}
+
+		return nil
+	}
+
+	if err := st.b.handle(t.Context(), st.completion()); err == nil || sessionFatal(err) {
+		t.Fatalf("tier B's hand-over with its acknowledgement refused: %v, want an unacknowledged message", err)
+	}
+
+	st.after.retryCleanup(t.Context())
+	st.after.attempts.Wait()
+
+	if !released(t, st.a, st.runner.LeaseID) {
+		t.Fatal("tier A's lease is still open; want it settled before the redelivery")
+	}
+
+	// A STALE NOTICE OF THE SETTLED ROW: nothing is adopted again.
+	st.after.handedOver(st.runner.LaunchRequestID)
+	st.after.retryCleanup(t.Context())
+	st.after.attempts.Wait()
+
+	if destroyed := st.nodes.destroys(); len(destroyed) != 1 {
+		t.Fatalf("destroyed %v; want the one settle, nothing adopted again", destroyed)
+	}
+
+	refuse.Lock()
+	refusing = false
+	refuse.Unlock()
+
+	if err := st.b.handle(t.Context(), st.completion()); err != nil {
+		t.Fatalf("the redelivery after tier A settled the hand-over: %v, want it acknowledged", err)
+	}
+
+	if left, err := st.db.PendingCompletions(t.Context(), swapA); err != nil || len(left) != 0 {
+		t.Fatalf("tier A's pending completions are %+v, %v; want none once the redelivery is acknowledged", left, err)
+	}
+
+	if member, err := st.a.PoolRunnerByName(t.Context(), st.runner.RunnerName); !errors.Is(err, alloc.ErrLeaseNotFound) {
+		t.Fatalf("tier A's runner is %+v, %v; want it forgotten once acknowledged", member, err)
 	}
 }
