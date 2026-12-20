@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -634,5 +635,39 @@ func TestAnAnswerIsJudgedAsItsStatusArrives(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("a probe whose answer's body never came outlived its context")
+	}
+}
+
+// A FAILURE AT THE BOUND IS THE BOUND, WHETHER OR NOT ITS CONTEXT HAS BEEN TOLD YET (#2342): a deadline's
+// context is told on a goroutine of its own, so a dial the poller ended at the deadline, or a resolve
+// cut short, is in hand while the context's Err still says nil. Each is the bound, never an edge that
+// could not be reached or a name that did not resolve; and before the deadline each is what it is.
+func TestAFailureAtTheBoundIsTheBoundBeforeItsContextIsTold(t *testing.T) {
+	t.Parallel()
+
+	atBound := passedDeadline{t.Context()}
+	dialEnded := dialFailure{err: &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}}
+
+	if err := unanswered(atBound, dialEnded); Kind(err) != KindBound || !strings.Contains(err.Error(), "bound passed") {
+		t.Errorf("a dial the poller ended at the bound: %v (kind %q), want the bound", err, Kind(err))
+	}
+
+	within, stop := context.WithDeadline(t.Context(), time.Now().Add(time.Hour))
+	defer stop()
+
+	if err := unanswered(within, dialEnded); Kind(err) != KindUnreached {
+		t.Errorf("a dial that failed within the bound: %v (kind %q), want unreached", err, Kind(err))
+	}
+
+	failing := func(context.Context, string, string) ([]netip.Addr, error) {
+		return nil, &net.DNSError{Err: "i/o timeout", Name: "edge.example", IsTimeout: true}
+	}
+
+	if _, err := address(atBound, "edge.example", failing); Kind(err) != KindBound {
+		t.Errorf("a resolve cut short at the bound: %v (kind %q), want the bound", err, Kind(err))
+	}
+
+	if _, err := address(within, "edge.example", failing); Kind(err) != KindUnresolved {
+		t.Errorf("a resolve that failed within the bound: %v (kind %q), want unresolved", err, Kind(err))
 	}
 }

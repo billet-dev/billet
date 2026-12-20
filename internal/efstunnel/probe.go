@@ -13,6 +13,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/billet-dev/billet/internal/deadline"
 )
 
 // A NODE'S PROOF THAT IT REACHES ITS EFS HOMES (#1184): for every mount target, a
@@ -104,15 +106,7 @@ func (t *Tunnel) Probe(ctx context.Context) ([]ProbeResult, error) {
 // whose deadline has passed may not yet say so; the time says it either way. A deadline from a
 // wall time is compared by the wall clock, which a step can move; every caller's is a timeout.
 func ended(ctx context.Context, now time.Time) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	if deadline, ok := ctx.Deadline(); ok && !now.Before(deadline) {
-		return context.DeadlineExceeded
-	}
-
-	return nil
+	return deadline.Passed(ctx, now)
 }
 
 // probeOne is one target's outcome: "" for a NULL call answered with success.
