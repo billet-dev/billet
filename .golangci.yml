@@ -1624,6 +1624,7 @@ linters:
             - github.com/billet-dev/billet/internal/guesthold$
             - github.com/billet-dev/billet/internal/guestsetup$
             - github.com/billet-dev/billet/internal/gueststack$
+            - github.com/billet-dev/billet/internal/deadline$
 
         # AN APPLICATION'S GOLDEN AS ITS REPOSITORY DECLARES IT (#518) is words and rules the
         # plane, the node and the guest each hold a declaration to: the standard library, the

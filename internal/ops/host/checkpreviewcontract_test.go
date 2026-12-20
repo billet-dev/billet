@@ -13,8 +13,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/cli"
@@ -326,5 +328,25 @@ func TestTheEndpointIsReadAtAnAddressAndNeverQuoted(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "planted-secret-value") ||
 		!strings.Contains(err.Error(), "could not be read whole") {
 		t.Errorf("a body that failed as it was read was read as %v; want the check's own words", err)
+	}
+}
+
+// A SCRAPE A DEADLINE ENDED IS SAID TO HAVE NOT ANSWERED WITHIN ITS BUDGET (#2342), the poller's
+// deadline on its dial included, which is a *net.OpError too and matches no context error; a dial
+// refused is an endpoint unreached.
+func TestAScrapeADeadlineEndedSaysItsBudget(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"a context's deadline":   {fmt.Errorf("scrape: %w", context.DeadlineExceeded), "did not answer within"},
+		"the poller's, dialling": {&net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}, "did not answer within"},
+		"a dial refused":         {&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}, "could not be reached"},
+	} {
+		if got := scrapeFailure(tc.err); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: %q, want it to say %q", name, got, tc.want)
+		}
 	}
 }
