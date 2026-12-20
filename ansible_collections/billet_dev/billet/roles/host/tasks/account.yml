@@ -737,25 +737,10 @@
     - billet_server_environment | length > 0
     - not billet_retirement_node_ordinary | bool
 
-# THE LEDGER'S TRUST ANCHOR, when the ledger is somewhere that needs one.
-#
-# 0644 root:root, deliberately: it is a set of PUBLIC certificate authorities, so
-# the file that must be readable is exactly the one with nothing to hide — and
-# giving it the 0640 the credential beside it gets would be security theatre that
-# an operator later has to debug. WORLD-READABLE IS THE POINT for a trust anchor;
-# what matters is that only root can WRITE it.
+# THE LEDGER'S TRUST ANCHOR, when the ledger is somewhere that needs one: in a file of its
+# own, so its refusals are exercised alone (tests/ledger-postgres-check.yml).
 - name: Install the ledger's certificate bundle
-  ansible.builtin.copy:
-    src: "{{ billet_state_ca_bundle_src }}"
-    dest: "{{ billet_state_ca_bundle_path }}"
-    owner: root
-    group: root
-    mode: "0644"
-  register: billet_state_ca_bundle_install
-  become: true
-  when:
-    - billet_state_ca_bundle_src | length > 0
-    - not billet_retirement_node_ordinary | bool
+  ansible.builtin.import_tasks: ledger-ca-bundle.yml
 
 # WHOSE FILE IT IS, recorded beside it — the msmtprc sidecar's shape, for the
 # same reason: the removal below must never take a file an operator wrote

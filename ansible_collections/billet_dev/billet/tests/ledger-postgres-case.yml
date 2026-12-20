@@ -1,0 +1,42 @@
+---
+# One case of ledger-postgres-check.yml: the client's tasks, or the bundle's, converged with
+# the case's inputs, and how it ended held to what the case says.
+- name: Forget the last case's ending
+  ansible.builtin.set_fact:
+    ledger_case_failed: false
+    ledger_case_message: ""
+
+- name: Converge the case
+  block:
+    - name: Converge the client's tasks
+      ansible.builtin.include_role:
+        name: billet_dev.billet.host
+        tasks_from: postgresql-client
+      vars:
+        billet_postgresql_client_major: "{{ case.major }}"
+        billet_postgresql_apt: false
+        billet_postgresql_unit_path: "{{ work.path }}/{{ case.path }}"
+      when: case.major is defined
+
+    - name: Converge the bundle's tasks
+      ansible.builtin.include_role:
+        name: billet_dev.billet.host
+        tasks_from: ledger-ca-bundle
+      vars:
+        billet_state_ca_bundle_src: "{{ case.bundle_src | default('') }}"
+        billet_state_ca_bundle_url: "{{ case.bundle_url | default('') }}"
+      when: case.major is not defined
+  rescue:
+    - name: Note that the case was refused, and what it said
+      ansible.builtin.set_fact:
+        ledger_case_failed: true
+        ledger_case_message: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Hold the case to how it must end
+  ansible.builtin.assert:
+    that:
+      - ledger_case_failed == case.refused
+      - not case.refused or case.says in ledger_case_message
+    fail_msg: >-
+      {{ case.name }}: {{ 'refused' if ledger_case_failed else 'converged' }}
+      ({{ ledger_case_message }}), and it must {{ 'be refused saying ' ~ (case.says | to_json) if case.refused else 'converge' }}.

@@ -1,0 +1,195 @@
+---
+# THE POSTGRESQL CLIENT A LEDGER IN POSTGRESQL NEEDS, where billet_postgresql_client_major
+# names its server's major (#2359). The control plane reaches its ledger without it, but
+# `billet local backup` carries the ledger as pg_dump's copy and refuses a pg_dump older
+# than the server (internal/pgdump), and a distribution's own client is often older: Ubuntu
+# 24.04 ships 16. So the client of that major comes from the PostgreSQL project's own
+# repository, trusted only after its signing key is verified against the pinned
+# fingerprint, staged root-only before it lands at the trusted path (the
+# cloudflared_connector role's shape, for the same reason). Then the pg_dump billet would
+# find, by the server unit's PATH, is asked its version, and a converge whose pg_dump is
+# older than the server is refused: a deployment that cannot take a backup must not look
+# converged.
+#
+# EMPTY DOES NOTHING: a SQLite ledger needs no client, and an operator who installs one
+# themselves leaves it empty.
+
+- name: Refuse a PostgreSQL major that is not one
+  ansible.builtin.assert:
+    that:
+      - billet_postgresql_client_major | string is match('^[1-9][0-9]$')
+    fail_msg: >-
+      billet_postgresql_client_major is {{ billet_postgresql_client_major | string | to_json }}:
+      it names the ledger server's PostgreSQL major, such as 18, or is empty.
+  when: billet_postgresql_client_major | string | length > 0
+
+- name: Install the PostgreSQL client of the ledger's major
+  when: billet_postgresql_client_major | string | length > 0
+  block:
+    - name: Install the PostgreSQL project's repository and the client
+      when: billet_postgresql_apt | bool
+      block:
+        - name: Install what verifying the key and adding the repository need
+          ansible.builtin.apt:
+            name: "{{ billet_postgresql_prerequisites }}"
+            state: present
+          when: billet_postgresql_prerequisites | length > 0
+          become: true
+
+        - name: Create a private staging directory for the PostgreSQL signing key
+          ansible.builtin.file:
+            path: "{{ billet_postgresql_stage_dir }}"
+            state: directory
+            mode: "0700"
+          become: true
+
+        - name: Stage the PostgreSQL package signing key
+          ansible.builtin.get_url:
+            url: "{{ billet_postgresql_signing_key_url }}"
+            dest: "{{ billet_postgresql_stage_dir }}/pgdg.asc"
+            mode: "0600"
+            timeout: "{{ billet_fetch_timeout }}"
+          register: billet_postgresql_key_fetch
+          until: billet_postgresql_key_fetch is succeeded
+          retries: "{{ billet_fetch_retries }}"
+          delay: "{{ billet_fetch_retry_delay }}"
+          # NOT IN A DRY RUN: get_url fetches in check mode to compare, and fails where the
+          # staging directory the dry run did not create is absent.
+          when: not ansible_check_mode
+          become: true
+
+        - name: Inspect the staged PostgreSQL signing key
+          ansible.builtin.stat:
+            path: "{{ billet_postgresql_stage_dir }}/pgdg.asc"
+          register: billet_postgresql_staged_key
+          check_mode: false
+          become: true
+
+        - name: Inspect whether the verification's tools are installed
+          ansible.builtin.command:
+            argv: [sh, -c, 'command -v gpg >/dev/null && python3 -c "import debian"']
+          register: billet_postgresql_tools
+          changed_when: false
+          failed_when: false
+          check_mode: false
+          when: ansible_check_mode
+
+        # A DRY RUN VERIFIES ONLY A KEY THAT IS THERE, with the tools to read it: a
+        # verification of a file that does not exist is not one, so it says so and
+        # predicts nothing of the repository or the package.
+        - name: Report what a dry run cannot verify without the staged key or its tools
+          ansible.builtin.debug:
+            msg: >-
+              {{ 'No PostgreSQL signing key is staged' if not billet_postgresql_staged_key.stat.exists
+                 else 'gpg or python3-debian is not installed' }} on {{ inventory_hostname }}
+              and this is a dry run: the real converge fetches and verifies it before trusting
+              the repository, then installs postgresql-client-{{ billet_postgresql_client_major }}.
+          when:
+            - ansible_check_mode
+            - not billet_postgresql_staged_key.stat.exists or billet_postgresql_tools.rc != 0
+
+        - name: Verify the signing key, trust the repository and install the client
+          when: not (ansible_check_mode and (not billet_postgresql_staged_key.stat.exists or billet_postgresql_tools.rc != 0))
+          block:
+            - name: Read the staged PostgreSQL signing key's fingerprint
+              ansible.builtin.command:
+                argv: [gpg, --show-keys, --with-colons, "{{ billet_postgresql_stage_dir }}/pgdg.asc"]
+              register: billet_postgresql_key
+              changed_when: false
+              check_mode: false
+              become: true
+
+            - name: Verify the PostgreSQL package signing key
+              ansible.builtin.assert:
+                that:
+                  - (billet_postgresql_key.stdout_lines | default([]) | select('match', '^pub:') | list | length) == 1
+                  - ((billet_postgresql_key.stdout_lines | default([]) | select('match', '^fpr:::::::::') | list | first) | default(''))
+                    == ('fpr:::::::::' ~ billet_postgresql_signing_fingerprint ~ ':')
+                fail_msg: >-
+                  The PostgreSQL package signing key is not exactly one primary key with the
+                  pinned fingerprint {{ billet_postgresql_signing_fingerprint }}. Refusing to add
+                  the repository. Either the download was intercepted or the project rotated its
+                  key: confirm against the key Ubuntu's own postgresql-common ships
+                  (/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc) before updating
+                  billet_postgresql_signing_fingerprint.
+
+            # NOT GATED ON `creates:`, which would freeze the keyring: a rotated key would
+            # download, verify and never reach the trusted path.
+            - name: Install the verified PostgreSQL signing key
+              ansible.builtin.copy:
+                src: "{{ billet_postgresql_stage_dir }}/pgdg.asc"
+                dest: "{{ billet_postgresql_keyring_path }}"
+                remote_src: true
+                owner: root
+                group: root
+                mode: "0644"
+              become: true
+
+            - name: Add the PostgreSQL project's apt repository
+              ansible.builtin.deb822_repository:
+                name: billet-pgdg
+                types: [deb]
+                uris: "{{ billet_postgresql_apt_uri }}"
+                suites: ["{{ billet_postgresql_apt_suite }}"]
+                components: [main]
+                signed_by: "{{ billet_postgresql_keyring_path }}"
+                state: present
+                enabled: true
+              register: billet_postgresql_repo
+              become: true
+
+            - name: Refresh the apt cache for the PostgreSQL repository
+              ansible.builtin.apt:
+                update_cache: true
+              when: billet_postgresql_repo is changed
+              become: true
+
+            - name: Install the PostgreSQL client of the ledger's major
+              ansible.builtin.apt:
+                name: "postgresql-client-{{ billet_postgresql_client_major }}"
+                state: present
+              register: billet_postgresql_client_install
+              become: true
+
+    # THE pg_dump BILLET WOULD RUN, found as it finds it: by PATH, the server unit's
+    # (systemd's default), never a versioned directory. Debian's pg_dump is a wrapper that
+    # runs the newest client installed, so an older distribution client beside this one
+    # changes nothing.
+    - name: Ask the pg_dump billet would run its version
+      ansible.builtin.command:
+        argv: [pg_dump, --version]
+      environment:
+        PATH: "{{ billet_postgresql_unit_path }}"
+      register: billet_postgresql_pg_dump
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # A DRY RUN WHOSE CONVERGE WOULD INSTALL THE CLIENT cannot ask it yet: it says so, and
+    # the real converge asks.
+    - name: Report a pg_dump a dry run cannot ask yet
+      ansible.builtin.debug:
+        msg: >-
+          No pg_dump answers on {{ inventory_hostname }} and this is a dry run: the real converge
+          installs postgresql-client-{{ billet_postgresql_client_major }} and then asks it.
+      when:
+        - ansible_check_mode
+        - billet_postgresql_pg_dump.rc != 0
+
+    # IN ORDER, so an answer that is not a version is never compared as one. The shape is
+    # YAML single-quoted, never a Jinja string literal, so its escapes are read once.
+    - name: Refuse a pg_dump older than the ledger's server
+      vars:
+        billet_postgresql_version_shape: '^pg_dump \(PostgreSQL\) ([1-9][0-9]*)[.]'
+      ansible.builtin.assert:
+        that:
+          - billet_postgresql_pg_dump.rc == 0
+          - (billet_postgresql_pg_dump.stdout | default('')) is match(billet_postgresql_version_shape)
+          - ((billet_postgresql_pg_dump.stdout | regex_search(billet_postgresql_version_shape, '\\1') | first) | int)
+            >= (billet_postgresql_client_major | int)
+        fail_msg: >-
+          {{ inventory_hostname }}'s pg_dump {{ ('answered ' ~ (billet_postgresql_pg_dump.stdout | default('') | truncate(80) | to_json))
+             if billet_postgresql_pg_dump.rc == 0 else 'could not be run' }}, and the ledger's server is
+          PostgreSQL {{ billet_postgresql_client_major }}: `billet local backup` would refuse to copy it.
+          Install postgresql-client-{{ billet_postgresql_client_major }} or newer on the host's PATH.
+      when: not (ansible_check_mode and billet_postgresql_pg_dump.rc != 0)

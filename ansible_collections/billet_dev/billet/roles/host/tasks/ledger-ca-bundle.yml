@@ -1,0 +1,109 @@
+---
+# THE LEDGER'S TRUST ANCHOR, when the ledger is somewhere that needs one.
+#
+# 0644 root:root, deliberately: it is a set of PUBLIC certificate authorities, so
+# the file that must be readable is exactly the one with nothing to hide. What
+# matters is that only root can WRITE it.
+#
+# THE SHAPES ARE YAML SINGLE-QUOTED, never Jinja string literals, so no escape of
+# theirs is unescaped twice.
+
+# ONE SOURCE: a file the operator staged, or RDS's trust store by its URL.
+- name: Refuse a certificate bundle named two ways, or by a URL that is not RDS's
+  vars:
+    billet_state_ca_bundle_url_shape: '^https://truststore[.]pki[.]rds[.]amazonaws[.]com/[a-z0-9-]+/[a-z0-9-]+-bundle[.]pem$'
+  ansible.builtin.assert:
+    that:
+      - billet_state_ca_bundle_src | length == 0 or billet_state_ca_bundle_url | length == 0
+      - >-
+        billet_state_ca_bundle_url | length == 0
+        or billet_state_ca_bundle_url is match(billet_state_ca_bundle_url_shape)
+    fail_msg: >-
+      billet_state_ca_bundle_src and billet_state_ca_bundle_url are one source or the other, and a URL
+      is RDS's trust store's (https://truststore.pki.rds.amazonaws.com/REGION/REGION-bundle.pem, as
+      state-rds-postgres reports it); stage any other bundle as a file through billet_state_ca_bundle_src.
+  when: billet_state_ca_bundle_src | length > 0 or billet_state_ca_bundle_url | length > 0
+
+# FETCHED ON THE CONTROLLER, so the target needs no egress of its own, and in a dry run
+# too: it changes nothing on the host, and the copy below can then say what it would do.
+- name: Fetch the ledger's certificate bundle from RDS's trust store
+  when:
+    - billet_state_ca_bundle_url | length > 0
+    - not billet_retirement_node_ordinary | bool
+  block:
+    - name: Make a directory of this converge's for the fetched bundle
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: -billet-ledger-ca
+      register: billet_state_ca_bundle_fetch_dir
+      delegate_to: localhost
+      become: false
+      check_mode: false
+
+    - name: Fetch RDS's certificate bundle on the controller
+      ansible.builtin.get_url:
+        url: "{{ billet_state_ca_bundle_url }}"
+        dest: "{{ billet_state_ca_bundle_fetch_dir.path }}/bundle.pem"
+        mode: "0600"
+        timeout: "{{ billet_fetch_timeout }}"
+      register: billet_state_ca_bundle_fetch
+      until: billet_state_ca_bundle_fetch is succeeded
+      retries: "{{ billet_fetch_retries }}"
+      delay: "{{ billet_fetch_retry_delay }}"
+      delegate_to: localhost
+      become: false
+      check_mode: false
+
+    # CERTIFICATES AND NOTHING ELSE: one or more whole PEM certificate blocks, so neither a
+    # page an intermediary answered with nor a key is ever installed as a trust anchor.
+    - name: Refuse a fetched bundle that is not certificates alone
+      vars:
+        billet_state_ca_bundle_pem_shape: '^(-----BEGIN CERTIFICATE-----\r?\n([A-Za-z0-9+/=]+\r?\n)+-----END CERTIFICATE-----\r?\n[ \t\r\n]*)+$'
+      ansible.builtin.assert:
+        that:
+          - >-
+            lookup('ansible.builtin.file', billet_state_ca_bundle_fetch_dir.path ~ '/bundle.pem', rstrip=false)
+            is match(billet_state_ca_bundle_pem_shape)
+        fail_msg: >-
+          What {{ billet_state_ca_bundle_url }} answered is not PEM certificates alone; nothing was installed.
+  rescue:
+    - name: Remove the fetched bundle after a refusal
+      ansible.builtin.file:
+        path: "{{ billet_state_ca_bundle_fetch_dir.path }}"
+        state: absent
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      when: billet_state_ca_bundle_fetch_dir.path is defined
+
+    - name: Fail the converge whose bundle could not be fetched
+      ansible.builtin.fail:
+        msg: >-
+          The ledger's certificate bundle could not be fetched from {{ billet_state_ca_bundle_url }}
+          and held to being certificates: {{ ansible_failed_result.msg | default('') }}
+
+# ONE INSTALL, whichever the source, so what the server's restart reads of it
+# (services.yml) is this task's register alone.
+- name: Install the ledger's certificate bundle
+  ansible.builtin.copy:
+    src: >-
+      {{ billet_state_ca_bundle_src if billet_state_ca_bundle_src | length > 0
+         else billet_state_ca_bundle_fetch_dir.path ~ '/bundle.pem' }}
+    dest: "{{ billet_state_ca_bundle_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+  register: billet_state_ca_bundle_install
+  become: true
+  when:
+    - billet_state_ca_bundle_src | length > 0 or billet_state_ca_bundle_url | length > 0
+    - not billet_retirement_node_ordinary | bool
+
+- name: Remove the fetched bundle from the controller
+  ansible.builtin.file:
+    path: "{{ billet_state_ca_bundle_fetch_dir.path }}"
+    state: absent
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  when: billet_state_ca_bundle_fetch_dir.path is defined

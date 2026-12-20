@@ -1413,6 +1413,13 @@ jobs:
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh browser-host-check
 
+      # A ledger in PostgreSQL's host side (#2359): the client a backup needs, refused
+      # where its pg_dump is older than the server, none, or not a version, and the
+      # ledger's bundle refused where it is named twice or by a URL not RDS's.
+      - name: Hold a PostgreSQL ledger's client and bundle to their refusals
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh ledger-postgres-check
+
       # A host that runs the browser gateway alone (#2200): the browser_gateway role
       # for real on the runner's systemd, refusing what it cannot run, reloading for a
       # node, and restarting only where the gateway holds no session or is told to.
