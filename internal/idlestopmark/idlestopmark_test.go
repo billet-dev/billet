@@ -1,0 +1,143 @@
+package idlestopmark
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A RECORD WRITTEN IS READ BACK WHOLE, and removed is gone; a second removal is no error.
+func TestARecordIsWrittenReadAndRemoved(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	m := New("boot-1", "i-0123456789abcdef0", time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC))
+
+	if err := Write(dir, m); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	info, err := os.Stat(filepath.Join(dir, FileName))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the record is %v (%v), want its owner's alone", info, err)
+	}
+
+	got, found, err := Read(dir)
+	if err != nil || !found || got != m {
+		t.Fatalf("Read = %+v, %v, %v; want %+v", got, found, err, m)
+	}
+
+	for range 2 {
+		if err := Remove(dir); err != nil {
+			t.Fatalf("Remove: %v", err)
+		}
+	}
+
+	if _, found, err := Read(dir); err != nil || found {
+		t.Errorf("a removed record reads %v, %v; want none, proved", found, err)
+	}
+}
+
+// NONE IS THERE ONLY WHERE NONE IS PROVED: an empty directory, or no directory, which no server
+// wrote a record in; anything else that is not a record is unreadable, never none, and quotes
+// nothing it holds.
+func TestOnlyWhatIsProvedAbsentIsNoRecord(t *testing.T) {
+	t.Parallel()
+
+	if _, found, err := Read(t.TempDir()); err != nil || found {
+		t.Errorf("an empty directory: %v, %v; want none", found, err)
+	}
+
+	if _, found, err := Read(filepath.Join(t.TempDir(), "gone")); err != nil || found {
+		t.Errorf("no directory: %v, %v; want none", found, err)
+	}
+
+	for name, stage := range map[string]func(t *testing.T, dir string){
+		"a member billet never writes": func(t *testing.T, dir string) {
+			t.Helper()
+			write(t, dir, `{"schema":1,"boot_id":"b","began_at":"2026-12-20T03:00:00Z","instance":"i","hush":1}`)
+		},
+		"no boot": func(t *testing.T, dir string) {
+			t.Helper()
+			write(t, dir, `{"schema":1,"boot_id":"","began_at":"2026-12-20T03:00:00Z","instance":"i"}`)
+		},
+		"another schema": func(t *testing.T, dir string) {
+			t.Helper()
+			write(t, dir, `{"schema":2,"boot_id":"b","began_at":"2026-12-20T03:00:00Z","instance":"i"}`)
+		},
+		"two records": func(t *testing.T, dir string) {
+			t.Helper()
+			r := `{"schema":1,"boot_id":"b","began_at":"2026-12-20T03:00:00Z","instance":"i"}`
+			write(t, dir, r+r)
+		},
+		"not JSON": func(t *testing.T, dir string) {
+			t.Helper()
+			write(t, dir, "hush")
+		},
+		"larger than a record": func(t *testing.T, dir string) {
+			t.Helper()
+			write(t, dir, strings.Repeat("hush", limit))
+		},
+		"a link": func(t *testing.T, dir string) {
+			t.Helper()
+			// A RECORD WHOLE AT ITS END, so only refusing the link refuses it.
+			elsewhere := t.TempDir()
+			if err := Write(elsewhere, New("b", "i", time.Now())); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(elsewhere, FileName)
+			if err := os.Symlink(target, filepath.Join(dir, FileName)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a directory": func(t *testing.T, dir string) {
+			t.Helper()
+			if err := os.Mkdir(filepath.Join(dir, FileName), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		dir := t.TempDir()
+		stage(t, dir)
+
+		_, found, err := Read(dir)
+		if !errors.Is(err, ErrUnreadable) || found {
+			t.Errorf("%s: %v, %v; want unreadable", name, found, err)
+		}
+
+		if err != nil && strings.Contains(err.Error(), "hush") {
+			t.Errorf("%s: the refusal quotes the record: %v", name, err)
+		}
+	}
+
+	link := filepath.Join(t.TempDir(), "server")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, found, err := Read(link); !errors.Is(err, ErrUnreadable) || found {
+		t.Errorf("a directory that is a link: %v, %v; want unreadable", found, err)
+	}
+}
+
+// A RECORD THAT NAMES NOTHING IS NEVER WRITTEN.
+func TestARecordThatNamesNothingIsNotWritten(t *testing.T) {
+	t.Parallel()
+
+	for _, m := range []Mark{New("", "i", time.Now()), New("b", "", time.Now()), New("b c", "i", time.Now())} {
+		if err := Write(t.TempDir(), m); err == nil {
+			t.Errorf("Write(%+v) wrote a record naming nothing", m)
+		}
+	}
+}
+
+func write(t *testing.T, dir, body string) {
+	t.Helper()
+
+	if err := os.WriteFile(filepath.Join(dir, FileName), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

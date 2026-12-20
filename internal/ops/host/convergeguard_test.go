@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/billet-dev/billet/internal/idlestopmark"
 )
 
 // THE CONVERGE GUARD'S FIXTURES, from the list Codex reviewed five times
@@ -31,6 +33,8 @@ import (
 type guardFixture struct {
 	parent, root, binary string
 	binarySHA            string
+	// server is the server's state directory, where an idle stop's record is read.
+	server string
 }
 
 func newGuardFixture(t *testing.T) *guardFixture {
@@ -50,6 +54,17 @@ func newGuardFixture(t *testing.T) *guardFixture {
 	}
 
 	f.binarySHA = sum
+
+	// NO IDLE STOP, unless a test records one: the server's directory is the fixture's, and empty.
+	f.server = filepath.Join(parent, "server")
+	if err := os.Mkdir(f.server, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	savedDir, savedRead, savedBoot := guardIdleStopDir, guardIdleStopRead, guardIdleStopBoot
+	guardIdleStopDir, guardIdleStopRead = f.server, idlestopmark.Read
+	guardIdleStopBoot = func() (string, error) { return "boot-1", nil }
+	t.Cleanup(func() { guardIdleStopDir, guardIdleStopRead, guardIdleStopBoot = savedDir, savedRead, savedBoot })
 
 	savedRoot, savedBinary, savedNow, savedHost := upgradeRoot, installedBinary, guardNow, guardHostname
 	upgradeRoot, installedBinary = f.root, f.binary

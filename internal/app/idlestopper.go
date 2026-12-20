@@ -12,6 +12,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/hostauthority"
 	"github.com/billet-dev/billet/internal/idlestop"
+	"github.com/billet-dev/billet/internal/idlestopmark"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/wirecert"
 )
@@ -102,9 +103,12 @@ type idleStopper struct {
 	backup func(ctx context.Context, lock *wirecert.AuthorityLock) (string, error)
 	// backupWithin bounds the backup, idleBackupWithin when zero.
 	backupWithin time.Duration
-	wake         wakeScheduler
-	ec2          instanceStopper
-	cfg          config.IdleStopWakeConfig
+	// marks is the host's own record that a stop may be under way, which the converge guard reads
+	// (#2329): written before the ledger records a stop, removed only once it no longer does.
+	marks idleMarks
+	wake  wakeScheduler
+	ec2   instanceStopper
+	cfg   config.IdleStopWakeConfig
 	// instance answers this host's EC2 instance id.
 	instance func(ctx context.Context) (string, error)
 	// bootID answers this boot's id.
@@ -183,7 +187,21 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 	}
 
 	if !found {
+		// A RECORD THE LEDGER DOES NOT BACK goes: a stop that never began, or one ended between the
+		// ledger's word and the record's removal.
+		if _, marked, err := s.marks.Read(); err != nil || marked {
+			s.unmark(ctx)
+		}
+
 		return true, false
+	}
+
+	// AND ONE IT DOES IS THERE, written again where a stop recorded before its record was (an
+	// earlier release) or one removed by hand is still the ledger's.
+	if _, marked, err := s.marks.Read(); err == nil && !marked {
+		if err := s.marks.Write(idlestopmark.New(st.BootID, st.Instance, s.now())); err != nil {
+			s.log.Warn("the host's record of a recorded idle stop could not be written", "error", err)
+		}
 	}
 
 	boot, err := s.bootID()
@@ -271,11 +289,21 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	since := s.now()
 	name := fmt.Sprintf("%s-%020d", s.cfg.Prefix, since.UnixNano())
 
+	// THE HOST'S RECORD BEFORE THE LEDGER'S (#2329): the converge guard publishes its claim and then
+	// reads this record, and the stop writes it and then reads the claim its node reports, so a
+	// converge and a stop are ordered by one of them seeing the other. No record, no stop.
+	if err := s.marks.Write(idlestopmark.New(boot, instance, since)); err != nil {
+		s.log.Warn("the idle stop could not write the host's record of it; the host stays up", "error", err)
+
+		return
+	}
+
 	st, err := s.ledger.BeginIdleStop(ctx, alloc.IdleStopPlan{
 		Node: node, Schedule: name, Group: s.cfg.Group, Instance: instance, BootID: boot, WakeAt: wake,
 	})
 	if err != nil {
 		s.log.Info("the idle stop could not begin; the host stays up", "error", err)
+		s.unmark(ctx)
 
 		return
 	}
@@ -602,9 +630,37 @@ func (s *idleStopper) undo(ctx context.Context, st alloc.IdleStop, deleteWake bo
 
 	switch {
 	case err != nil:
+		// THE RECORD STAYS while the ledger's does: the next pass tries again.
 		s.log.Warn("the idle stop could not lift its cordon; the next pass tries again", "error", err)
+
+		return
 	case !lifted:
 		s.log.Info("the idle stop's cordon was lifted already, or replaced by an operator's, which stays",
 			"node", st.Node)
 	}
+
+	s.unmark(ectx)
 }
+
+// unmark removes the host's record of a stop the ledger no longer records; one it could not remove
+// keeps the converge guard waiting, and the next pass removes it.
+func (s *idleStopper) unmark(context.Context) {
+	if err := s.marks.Remove(); err != nil {
+		s.log.Warn("the host's record of an idle stop could not be removed; a converge waits until the next "+
+			"pass removes it", "error", err)
+	}
+}
+
+// idleMarks is where the host's record of an idle stop is kept.
+type idleMarks interface {
+	Write(m idlestopmark.Mark) error
+	Remove() error
+	Read() (idlestopmark.Mark, bool, error)
+}
+
+// dirMarks keeps the record in the controller's identity directory.
+type dirMarks struct{ dir string }
+
+func (d dirMarks) Write(m idlestopmark.Mark) error        { return idlestopmark.Write(d.dir, m) }
+func (d dirMarks) Remove() error                          { return idlestopmark.Remove(d.dir) }
+func (d dirMarks) Read() (idlestopmark.Mark, bool, error) { return idlestopmark.Read(d.dir) }

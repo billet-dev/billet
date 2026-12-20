@@ -1695,6 +1695,15 @@ func TestTheGuardPrepareFixturesAreTheCommandsOwn(t *testing.T) {
 
 			return []string{"--holder", "ci-1", "--recovery"}
 		},
+		// AN IDLE STOP ON THIS BOOT (#2329): the claim published, the record read, the claim
+		// withdrawn, and the refusal naming what to do.
+		"refused-idle-stop": func(t *testing.T, f *guardFixture) []string {
+			t.Helper()
+			managedScript(t, f, "v0.10.0")
+			recordIdleStop(t, f, "boot-1")
+
+			return []string{"--holder", "ci-1", "--validate"}
+		},
 		"refused-held": func(t *testing.T, f *guardFixture) []string {
 			t.Helper()
 			managedScript(t, f, "v0.10.0")

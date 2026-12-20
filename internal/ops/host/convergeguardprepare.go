@@ -575,6 +575,20 @@ func acquireGuard(ctx context.Context, root *txLock, holder string, m prepareMod
 		return nil, couldNotTell(err.Error())
 	}
 
+	// NO CONVERGE UNDER AN IDLE STOP (#2329), asked once the claim is published, and the guard
+	// withdrawn again if one may be stopping this host.
+	if why, unknown := idleStopRefusal(); why != "" {
+		if err := withdrawGuard(root); err != nil {
+			return nil, couldNotTell(why + "; and the guard just published could not be withdrawn: " + err.Error())
+		}
+
+		if unknown {
+			return nil, couldNotTell(why + "; no guard is held")
+		}
+
+		return nil, refuse(reasonIdleStop, string(claimNone), why+"; no guard is held", idleStopNext)
+	}
+
 	answer := &prepareAnswer{
 		Outcome: prepareAcquired, ID: id, Holder: holder, ClaimedAt: record.ClaimedAt, Hostname: hostname,
 		Preparing: true, Token: token, Note: m.note,

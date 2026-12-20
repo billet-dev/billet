@@ -463,7 +463,12 @@ func holdGuard(root *txLock, holder, candidate, note string) error {
 
 	record.ReleaseExecutable, record.ReleaseExecutableSHA256 = path, sum
 
-	return publishGuard(root, record)
+	if err := publishGuard(root, record); err != nil {
+		return err
+	}
+
+	// NO CONVERGE UNDER AN IDLE STOP (#2329), asked once the claim is published.
+	return refuseUnderIdleStop(root)
 }
 
 // publishGuard writes a guard durably, in the one order, relative to the root.

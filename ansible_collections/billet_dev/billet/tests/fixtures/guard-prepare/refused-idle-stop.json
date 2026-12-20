@@ -1,0 +1,7 @@
+{
+  "outcome": "refused",
+  "reason": "idle-stop",
+  "shape": "none",
+  "why": "an idle stop of i-0123456789abcdef0 began at 2026-09-09T11:59:00Z on this boot and may yet stop the host; it is settled by the server once the stop ends, or once it is up a few minutes after a stop that did not land; no guard is held",
+  "next": "wait for the server to settle it (its log, loop=\"idle stop\", says when the stop ends), or, with the server stopped and no stop asked of EC2, remove /var/lib/billet/server/idle-stop.json"
+}

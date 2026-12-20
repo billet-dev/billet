@@ -17,6 +17,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/idlestopmark"
 	"github.com/billet-dev/billet/internal/regularfile"
 	"github.com/billet-dev/billet/internal/sealing"
 	"github.com/billet-dev/billet/internal/state"
@@ -498,7 +499,7 @@ func TestAnIdleStopIsAssembledOnlyWhereNothingStaysOnItsHost(t *testing.T) {
 	access := func(context.Context, string) (func() error, *wirecert.AuthorityLock, error) { return nil, nil, nil }
 	good := func() *config.Config {
 		return &config.Config{
-			Server: &config.ServerConfig{Jobs: new(false), Browsers: &config.BrowsersConfig{
+			Server: &config.ServerConfig{Jobs: new(false), IdentityDir: idlestopmark.Dir, Browsers: &config.BrowsersConfig{
 				Contexts: &config.BrowserContextsConfig{
 					Store: config.BrowserContextStore{S3: &config.ObjectStoreS3{Bucket: "ctx", Region: "us-west-2"}},
 				},
@@ -522,6 +523,14 @@ func TestAnIdleStopIsAssembledOnlyWhereNothingStaysOnItsHost(t *testing.T) {
 
 	if why := idleStopRefusal(withGitHub, Host{IdleStopAccess: access}); !strings.Contains(why, "serves GitHub") {
 		t.Errorf("a control plane that serves GitHub: %q, want refused", why)
+	}
+
+	// WHERE THE CONVERGE GUARD LOOKS, and nowhere else (#2329).
+	elsewhere := good()
+	elsewhere.Server.IdentityDir = "/srv/billet/server"
+
+	if why := idleStopRefusal(elsewhere, Host{IdleStopAccess: access}); !strings.Contains(why, "where the converge guard") {
+		t.Errorf("a control plane keeping its identity elsewhere: %q, want refused", why)
 	}
 
 	onPostgres := good()
