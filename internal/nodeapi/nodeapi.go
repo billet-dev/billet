@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 135
+	Version = 136
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1724,6 +1724,17 @@ const (
 	// REPORTED, NEVER REFUSED: below it a family says no size, and the node's client drops the field; a
 	// store listed only below it holds none of its goldens to the limit yet. MinVersion does not move.
 	VersionGoldenStorage = 135
+
+	// VersionGoldenListingProof is the version from which a host's listing of its store's golden families
+	// (CommandGoldenDisks) is held to the store the plane names (WorkspaceCommand.Store), its provider's store
+	// identity read before and after the enumeration, and says it was whole (WorkspaceResult.Listed): a family
+	// such a listing does not hold is gone from that store, what a failed golden's charge ends on (#516 stage
+	// 4b).
+	//
+	// REPORTED, NEVER REFUSED: below it a listing names no store it was held to and says nothing whole, and the
+	// node's client drops the field; the plane measures from it as at VersionGoldenStorage and settles nothing
+	// from it. MinVersion does not move.
+	VersionGoldenListingProof = 136
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id

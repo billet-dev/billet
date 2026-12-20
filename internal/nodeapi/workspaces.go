@@ -1449,6 +1449,9 @@ type WorkspaceResult struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 	// Disks are the golden families a store holds.
 	Disks []GoldenDisk `json:"disks,omitempty"`
+	// Listed says a listing of golden families (CommandGoldenDisks) enumerated the store WorkspaceCommand.Store
+	// named, whole, its store identity the same before and after (VersionGoldenListingProof, #516 stage 4b).
+	Listed bool `json:"listed,omitempty"`
 	// Reclaimed are the families a reclaim removed.
 	Reclaimed []string `json:"reclaimed,omitempty"`
 	// Browser is a browser session's start (CommandBrowserLaunch).

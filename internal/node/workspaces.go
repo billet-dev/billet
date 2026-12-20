@@ -178,7 +178,7 @@ func (r *Runner) WorkspaceCommand(
 	case nodeapi.CommandGoldenRemove:
 		err = r.goldenRemove(ctx, cmd, res.Workspace)
 	case nodeapi.CommandGoldenDisks:
-		err = r.goldenDisks(ctx, res.Workspace)
+		err = r.goldenDisks(ctx, cmd, res.Workspace)
 	case nodeapi.CommandGoldenReclaim:
 		err = r.goldenReclaim(ctx, cmd, res.Workspace)
 	case nodeapi.CommandNodeFingerprint:
@@ -927,15 +927,31 @@ func (r *Runner) goldenCall(cmd nodeapi.WorkspaceCommand, out *nodeapi.Workspace
 	return err
 }
 
-func (r *Runner) goldenDisks(ctx context.Context, out *nodeapi.WorkspaceResult) error {
+func (r *Runner) goldenDisks(ctx context.Context, cmd nodeapi.WorkspaceCommand, out *nodeapi.WorkspaceResult) error {
 	reclaimer, err := capability[provider.GoldenReclaimer](r.provider, "list golden disks")
 	if err != nil {
 		return err
 	}
 
+	// HELD TO THE STORE THE PLANE NAMES, before and after the enumeration (VersionGoldenListingProof, #516 stage
+	// 4b): a listing of another store, or of one that changed under it, says nothing of the named one's families.
+	if cmd.Store != "" {
+		if err := r.listingStore(ctx, cmd.Store); err != nil {
+			return err
+		}
+	}
+
 	disks, err := reclaimer.GoldenDisks(ctx)
 	if err != nil {
 		return err
+	}
+
+	if cmd.Store != "" {
+		if err := r.listingStore(ctx, cmd.Store); err != nil {
+			return err
+		}
+
+		out.Listed = true
 	}
 
 	for idx := range disks {
@@ -944,6 +960,27 @@ func (r *Runner) goldenDisks(ctx context.Context, out *nodeapi.WorkspaceResult) 
 			Builder: d.Builder, Deployment: d.Deployment, Snapshot: d.Snapshot, Scope: d.Scope, Shared: d.Shared,
 			Bytes: max(d.Bytes, 0),
 		})
+	}
+
+	return nil
+}
+
+// listingStore refuses unless this node's provider says it is on store.
+func (r *Runner) listingStore(ctx context.Context, store string) error {
+	ids, err := capability[provider.GoldenStore](r.provider, "say which store it is on")
+	if err != nil {
+		return err
+	}
+
+	id, err := ids.StoreID(ctx)
+	if err != nil {
+		return fmt.Errorf("read which store this node is on, so its golden families are not listed as %s's: %w",
+			store, err)
+	}
+
+	if id != store {
+		return fmt.Errorf("this node is on store %s, not %s, so its golden families are not listed as that store's",
+			id, store)
 	}
 
 	return nil
