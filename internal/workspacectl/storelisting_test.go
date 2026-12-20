@@ -32,6 +32,10 @@ type listingWire struct {
 	reclaiming func()
 	// reclaims are the fences and bodies every reclaim was asked with.
 	reclaims []reclaimAsk
+	// listings are the fences every listing was asked with.
+	listings []nodeplane.WorkspaceDispatch
+	// refusing are the nodes whose reclaims are refused.
+	refusing map[string]bool
 }
 
 // reclaimAsk is one reclaim as the plane asked it.
@@ -74,6 +78,11 @@ func (w *listingWire) WorkspaceCommand(_ context.Context, node string, kind node
 	case nodeapi.CommandGoldenReclaim:
 		w.reclaims = append(w.reclaims, reclaimAsk{fence: fence, body: body})
 
+		if w.refusing[node] {
+			return nodeapi.CommandResult{OK: false, Error: "could not read which store this node is on",
+				Workspace: &nodeapi.WorkspaceResult{}}, "", nil
+		}
+
 		if w.reclaiming != nil {
 			w.reclaiming()
 			w.reclaiming = nil
@@ -85,6 +94,7 @@ func (w *listingWire) WorkspaceCommand(_ context.Context, node string, kind node
 	}
 
 	w.listed = append(w.listed, node)
+	w.listings = append(w.listings, fence)
 
 	if w.absent {
 		return nodeapi.CommandResult{OK: true}, "", nil
@@ -277,6 +287,16 @@ func TestAStoreIsHeldToTheLimitOnlyOnceAHostAtTheWireListsIt(t *testing.T) {
 		t.Fatalf("the store was listed by %q, want %s, the host at the wire", got, netHost)
 	}
 
+	// A MEASURING LISTING IS ASKED OF THE PROCESS ITS REGISTRATION NAMES, AT THE WIRE.
+	wire.mu.Lock()
+	fence := wire.listings[len(wire.listings)-1]
+	wire.mu.Unlock()
+
+	if fence.Incarnation != netHolder || fence.MinWire != nodeapi.VersionGoldenStorage {
+		t.Fatalf("the measuring listing was asked fenced to %+v, want %s at wire %d", fence, netHolder,
+			nodeapi.VersionGoldenStorage)
+	}
+
 	// A FAMILY OF ANOTHER DEPLOYMENT'S, OR SAID PAST WHAT A DISK CAN BE, READS NOTHING.
 	wire.say([]nodeapi.GoldenDisk{{Builder: g.BuilderCompute, Deployment: "someone-else", Bytes: 10 << 30},
 		{Builder: g.BuilderCompute, Deployment: netDeployment, Bytes: 1 << 51}})
@@ -443,5 +463,71 @@ func TestAListingThatCannotBeRecordedLeavesTheStoreToTheNextHost(t *testing.T) {
 	if err != nil || charges.GoldensUnknown != 1 || len(charges.UnenforcedStores) != 0 {
 		t.Errorf("after the pass %d goldens are unknown, stores not yet held %+v (%v); want the next host's "+
 			"listing recorded", charges.GoldensUnknown, charges.UnenforcedStores, err)
+	}
+}
+
+// A HOST OF ITS STORE THAT CANNOT PROVE ITS STORE NEVER HOLDS A GOLDEN'S REMOVAL FOR ANOTHER THAT CAN (#516
+// stage 4): each is asked in turn, and the first proof records the removal.
+func TestAGoldensRemovalIsAskedOfEachHostOfItsStore(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	db, err := state.Open(ctx, ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 64, MaxMemory: 128 * config.GiB}, nil)
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	const unprovable = "fc-0"
+
+	wire := &listingWire{targets: map[string]nodeplane.WorkspaceTarget{}, refusing: map[string]bool{unprovable: true}}
+	wire.target(unprovable, nodeapi.VersionGoldenStorage, registerAt(t, a, unprovable, nodeapi.VersionGoldenStorage))
+	wire.target(netHost, nodeapi.VersionGoldenStorage, registerAt(t, a, netHost, nodeapi.VersionGoldenStorage))
+
+	g := unreadGolden(t, a)
+
+	if err := a.RetireGolden(ctx, g.ID); err != nil {
+		t.Fatalf("RetireGolden: %v", err)
+	}
+
+	if err := a.BeginGoldenRemoval(ctx, g.ID); err != nil {
+		t.Fatalf("BeginGoldenRemoval: %v", err)
+	}
+
+	if g, err = a.Golden(ctx, g.ID); err != nil {
+		t.Fatalf("Golden: %v", err)
+	}
+
+	c, err := New(a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+		slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.remove(ctx, g); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	if got, err := a.Golden(ctx, g.ID); err != nil || got.State != workspace.GoldenRemoved {
+		t.Fatalf("with one host of its store that could prove it, the golden is %s (%v), want removed", got.State, err)
+	}
+
+	wire.mu.Lock()
+	defer wire.mu.Unlock()
+
+	var asked []string
+	for _, ask := range wire.reclaims {
+		asked = append(asked, ask.fence.Incarnation)
+	}
+
+	if len(wire.reclaims) != 2 {
+		t.Errorf("%d reclaims were asked (%v), want one of each host", len(wire.reclaims), asked)
 	}
 }

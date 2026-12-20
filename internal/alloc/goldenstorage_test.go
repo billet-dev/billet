@@ -119,7 +119,7 @@ func TestGoldensFillTheDeploymentsLimitOnceTheirStoreIsListed(t *testing.T) {
 		switch {
 		case tc.admit && err != nil:
 			t.Errorf("%s: a create that fits was refused: %v", tc.name, err)
-		case !tc.admit && (!errors.Is(err, ErrStorageCap) || !strings.Contains(err.Error(), "every golden's disk")):
+		case !tc.admit && (!errors.Is(err, ErrStorageCap) || !strings.Contains(err.Error(), "the goldens' disks held to it")):
 			t.Errorf("%s: a create the golden leaves no room for answered %v, want a storage refusal summing it",
 				tc.name, err)
 		}

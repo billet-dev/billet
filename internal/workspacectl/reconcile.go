@@ -416,54 +416,39 @@ func (c *Controller) remove(ctx context.Context, g workspace.Golden) error {
 		return nil
 	}
 
-	node, ok := c.storeNode(ctx, g.StoreID, false, nodeapi.VersionWorkspaces)
-	if !ok {
-		return nil
+	// EACH HOST OF ITS STORE IN TURN, the first proof winning: one that cannot prove its store never holds
+	// the golden's removal, and its charge, for the others.
+	var errs []error
+
+	for _, node := range c.storeNodes(ctx, g.StoreID, false, nodeapi.VersionWorkspaces) {
+		proved, err := c.reclaimFamily(ctx, g, node)
+		if err != nil {
+			errs = append(errs, err)
+
+			continue
+		}
+
+		if proved {
+			return c.alloc.FinishGoldenRemoval(ctx, g.ID)
+		}
 	}
 
-	target, ok := c.wire.WorkspaceTargetOf(node)
-	if !ok {
-		return nil
-	}
-
-	// ONE PROCESS, OF A REGISTRATION BUILDING IN THE GOLDEN'S STORE, ANSWERS FOR ITS FAMILY (#516 stage 4): a
-	// host registered since on another store would say the family is absent from that one, and its removal
-	// would end the golden's charge with its disk still held.
-	res, _, err := c.Ask(ctx, node, nodeapi.CommandGoldenReclaim,
-		nodeapi.WorkspaceCommand{Builders: []string{g.BuilderCompute}, Store: g.StoreID},
-		nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation})
-	if err != nil {
-		return err
-	}
-
-	if !res.OK || !slices.Contains(res.Workspace.Reclaimed, g.BuilderCompute) {
-		return fmt.Errorf("reclaim its family on %s: %s", node, res.Error)
-	}
-
-	held, err := c.alloc.NodeBuildsIn(ctx, node, target.Incarnation, target.LedgerEpoch, g.StoreID, 0)
-	if err != nil {
-		return err
-	}
-
-	if !held {
-		return fmt.Errorf("reclaim its family on %s: its node registered since, or builds in another store than "+
-			"%s, so its answer proves nothing of that store; asked again on the next pass", node, g.StoreID)
-	}
-
-	return c.alloc.FinishGoldenRemoval(ctx, g.ID)
+	return errors.Join(errs...)
 }
 
-// storeNode is a host registered now whose golden store is store, and that runs
-// workspaces when runs is set (a workspace's storage is discarded only by one).
-func (c *Controller) storeNode(ctx context.Context, store string, runs bool, minWire int) (string, bool) {
+// storeNodes is every host registered now whose golden store is store, and that runs workspaces when runs
+// is set (a workspace's storage is discarded only by one), by name.
+func (c *Controller) storeNodes(ctx context.Context, store string, runs bool, minWire int) []string {
 	if store == "" {
-		return "", false
+		return nil
 	}
 
 	nodes, err := c.alloc.WorkspaceNodes(ctx)
 	if err != nil {
-		return "", false
+		return nil
 	}
+
+	var out []string
 
 	for _, n := range nodes {
 		if n.Store != store || n.Wire < minWire || (runs && !n.Runs) {
@@ -471,11 +456,45 @@ func (c *Controller) storeNode(ctx context.Context, store string, runs bool, min
 		}
 
 		if _, ok := c.wire.WorkspaceTargetOf(n.Name); ok {
-			return n.Name, true
+			out = append(out, n.Name)
 		}
 	}
 
-	return "", false
+	return out
+}
+
+// reclaimFamily asks node to reclaim g's family and says whether its answer proves the family gone from g's
+// store (#516 stage 4): one process, of a registration building in that store, answers for it, so a host
+// registered since on another store, which would say the family is absent from that one, never ends the
+// golden's charge with its disk still held.
+func (c *Controller) reclaimFamily(ctx context.Context, g workspace.Golden, node string) (bool, error) {
+	target, ok := c.wire.WorkspaceTargetOf(node)
+	if !ok {
+		return false, nil
+	}
+
+	res, _, err := c.Ask(ctx, node, nodeapi.CommandGoldenReclaim,
+		nodeapi.WorkspaceCommand{Builders: []string{g.BuilderCompute}, Store: g.StoreID},
+		nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation})
+	if err != nil {
+		return false, err
+	}
+
+	if !res.OK || !slices.Contains(res.Workspace.Reclaimed, g.BuilderCompute) {
+		return false, fmt.Errorf("reclaim its family on %s: %s", node, res.Error)
+	}
+
+	held, err := c.alloc.NodeBuildsIn(ctx, node, target.Incarnation, target.LedgerEpoch, g.StoreID, 0)
+	if err != nil {
+		return false, err
+	}
+
+	if !held {
+		return false, fmt.Errorf("reclaim its family on %s: its node registered since, or builds in another store "+
+			"than %s, so its answer proves nothing of that store; asked again on the next pass", node, g.StoreID)
+	}
+
+	return true, nil
 }
 
 // settleWithoutDiscard finishes a destroy on a proof that needs no discard, when the
@@ -2170,17 +2189,20 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 	// older one answering first would leave its families' sizes unread on every pass.
 	slices.SortStableFunc(nodes, func(x, y alloc.WorkspaceNode) int { return y.Wire - x.Wire })
 
-	asked := map[string]bool{}
+	// A STORE'S RECLAIM IS DONE BY ONE HOST THAT ANSWERS, its measurement by one at the wire whose listing is
+	// recorded: every host of it is tried until both are done, or until only hosts that cannot measure are left
+	// once its reclaim is.
+	reclaimed, measured := map[string]bool{}, map[string]bool{}
 
 	var errs []error
 
 	for _, n := range nodes {
-		if n.Store == "" || asked[n.Store] || n.Wire < nodeapi.VersionWorkspaces || (!n.Builds && !n.Runs) {
+		if n.Store == "" || measured[n.Store] || n.Wire < nodeapi.VersionWorkspaces || (!n.Builds && !n.Runs) {
 			continue
 		}
 
 		target, ok := c.wire.WorkspaceTargetOf(n.Name)
-		if !ok {
+		if !ok || (reclaimed[n.Store] && min(n.Wire, target.Wire) < nodeapi.VersionGoldenStorage) {
 			continue
 		}
 
@@ -2235,9 +2257,14 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 			c.recordListing(ctx, n.Name, target.Incarnation, target.LedgerEpoch, n.Store, listedAt, unread,
 				res.Workspace.Disks, named)
 
-		// A STORE IS ASKED OF ONE HOST THAT ANSWERS: another host of it is tried after
-		// one that failed, or whose listing at the wire could not be recorded.
-		asked[n.Store] = !measures || recorded
+		measured[n.Store] = recorded
+
+		// A STORE'S RECLAIM IS ASKED OF ONE HOST THAT ANSWERS: another is tried after one that failed.
+		if reclaimed[n.Store] {
+			continue
+		}
+
+		reclaimed[n.Store] = true
 
 		var reclaim []string
 

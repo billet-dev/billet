@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -66,7 +67,8 @@ func TestAHostReclaimsOnlyFromTheStoreItsPlaneNames(t *testing.T) {
 	}
 
 	if err := r.goldenReclaim(t.Context(), nodeapi.WorkspaceCommand{Builders: []string{"a"}, Store: "ceph:b/pool"},
-		&out); err != nil || len(out.Reclaimed) != 1 {
-		t.Fatalf("a reclaim naming its own store answered %v, reclaiming %v", err, out.Reclaimed)
+		&out); err != nil || !slices.Equal(out.Reclaimed, []string{"a"}) || !slices.Equal(store.reclaimed, []string{"a"}) {
+		t.Fatalf("a reclaim naming its own store answered %v, saying %v and reclaiming %v", err, out.Reclaimed,
+			store.reclaimed)
 	}
 }

@@ -148,7 +148,7 @@ func admitAgainstTx(ctx context.Context, q state.ReadOps, limit, reserved, owner
 	}
 
 	if ownerID == 0 {
-		what += " and every golden's disk"
+		what += " and the goldens' disks held to it"
 	}
 
 	if sum.Charged > limit || reserved > limit-sum.Charged {

@@ -900,11 +900,9 @@ func (c *Client) readGolden(ctx context.Context, g *Golden) (bool, error) {
 
 	for _, snap := range snaps {
 		g.Generations = append(g.Generations, snap.Name)
-		// A SIZE PAST WHAT A DISK CAN BE IS NO SIZE: left unread rather than wrapped negative.
-		if snap.Size <= 1<<62 {
-			g.Bytes = max(g.Bytes, int64(snap.Size))
-		}
 	}
+
+	g.Bytes = familyBytes(snaps)
 
 	children, err := c.goldenChildren(ctx, disk)
 	if err != nil {
@@ -1650,4 +1648,21 @@ func (c *Client) sourceGenerationLive(ctx context.Context, clone string) error {
 	}
 
 	return nil
+}
+
+// familyBytes is the largest of a golden family's generations' provisioned sizes (#516 stage 4), or 0 where
+// that largest is past what a disk can be: the family is then unread, never measured at a smaller
+// generation's size nor wrapped negative.
+func familyBytes(snaps []snapshot) int64 {
+	var largest uint64
+
+	for _, snap := range snaps {
+		largest = max(largest, snap.Size)
+	}
+
+	if largest > 1<<62 {
+		return 0
+	}
+
+	return int64(largest)
 }
