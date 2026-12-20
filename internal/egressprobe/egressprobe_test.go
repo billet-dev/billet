@@ -548,7 +548,7 @@ func TestAnAnswerIsJudgedByItsBoundFirst(t *testing.T) {
 	shutdown := errors.New("the gateway stops")
 	stopWith(shutdown)
 
-	if err := ended(caused, "as the edge answered"); Kind(err) != KindEnded || !errors.Is(err, shutdown) ||
+	if err := ended(caused, caused.Err(), "as the edge answered"); Kind(err) != KindEnded || !errors.Is(err, shutdown) ||
 		strings.Contains(err.Error(), "bound passed") {
 		t.Errorf("a cancellation with a shutdown as its cause: %v (kind %q), want ended keeping it", err, Kind(err))
 	}
@@ -557,7 +557,7 @@ func TestAnAnswerIsJudgedByItsBoundFirst(t *testing.T) {
 	stoppedAsMismatch, stopAsMismatch := context.WithCancelCause(t.Context())
 	stopAsMismatch(fmt.Errorf("shutdown: %w", ErrMismatch))
 
-	if err := ended(stoppedAsMismatch, "as its edge's name resolved"); Kind(err) != KindEnded ||
+	if err := ended(stoppedAsMismatch, stoppedAsMismatch.Err(), "as its edge's name resolved"); Kind(err) != KindEnded ||
 		errors.Is(err, ErrMismatch) {
 		t.Errorf("a cancellation whose cause names a mismatch: %v (kind %q), want ended", err, Kind(err))
 	}
@@ -565,7 +565,7 @@ func TestAnAnswerIsJudgedByItsBoundFirst(t *testing.T) {
 	stoppedAsDeadline, stopAsDeadline := context.WithCancelCause(t.Context())
 	stopAsDeadline(context.DeadlineExceeded)
 
-	if err := ended(stoppedAsDeadline, "as the edge answered"); Kind(err) != KindEnded ||
+	if err := ended(stoppedAsDeadline, stoppedAsDeadline.Err(), "as the edge answered"); Kind(err) != KindEnded ||
 		errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "bound passed") {
 		t.Errorf("a cancellation with a deadline as its cause: %v (kind %q), want ended", err, Kind(err))
 	}
@@ -574,7 +574,7 @@ func TestAnAnswerIsJudgedByItsBoundFirst(t *testing.T) {
 	passedAsCancel, stopPassed := context.WithDeadlineCause(t.Context(), now.Add(-time.Second), context.Canceled)
 	defer stopPassed()
 
-	if err := ended(passedAsCancel, "as the edge answered"); Kind(err) != KindBound ||
+	if err := ended(passedAsCancel, passedAsCancel.Err(), "as the edge answered"); Kind(err) != KindBound ||
 		errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "bound passed") {
 		t.Errorf("a deadline with a cancellation as its cause: %v (kind %q), want the bound", err, Kind(err))
 	}

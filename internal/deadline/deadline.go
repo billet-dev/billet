@@ -12,12 +12,12 @@ package deadline
 import (
 	"context"
 	"errors"
-	"net"
+	"os"
 	"time"
 )
 
 // Passed is ctx's end as of now: its own error where it says one, else context.DeadlineExceeded
-// where its deadline is not after now, else nil.
+// where its deadline is not after now, else nil. Only this says an operation's own bound ended it.
 func Passed(ctx context.Context, now time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -30,19 +30,13 @@ func Passed(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-// Timeout reports whether err is a deadline's, in any of the forms Go says one in: a context's
-// deadline, or a net.Error that is a timeout, which a file's or a socket's deadline is
-// (os.ErrDeadlineExceeded is a net.Error whose Timeout is true, though it matches no context error).
+// Timeout reports whether Go said err is a deadline's: a context's (net's errTimeout matches it), or
+// the poller's on a file or a socket (os.ErrDeadlineExceeded), wherever either is in err's chain.
+//
+// NOTHING ELSE, though more answers Timeout() true: a syscall.Errno does for EAGAIN, EWOULDBLOCK
+// and ETIMEDOUT (a lock another holder has, a connect the kernel gave up on), and a resolver or a
+// TLS handshake says its own. And A DEADLINE, NOT THIS OPERATION'S BOUND: a deadline the code set on
+// a socket itself gives the same error, which only Passed tells apart.
 func Timeout(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	if errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-
-	ne, ok := errors.AsType[net.Error](err)
-
-	return ok && ne.Timeout()
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)
 }

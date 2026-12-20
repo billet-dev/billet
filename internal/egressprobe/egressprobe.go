@@ -118,14 +118,9 @@ func Kind(err error) string {
 }
 
 // ended is ctx's end, when: its bound passed, or it ended otherwise (a stop, never said as a timeout),
-// its cause kept, so the words and the kind agree. A deadline that passed before its context was told
-// so is the bound (#2342).
-func ended(ctx context.Context, when string) error {
-	end := deadline.Passed(ctx, time.Now())
-	if end == nil {
-		end = context.DeadlineExceeded
-	}
-
+// its cause kept, so the words and the kind agree. end is ctx's end as its caller judged it
+// (deadline.Passed), so a deadline that passed before its context was told so is the bound (#2342).
+func ended(ctx context.Context, end error, when string) error {
 	words := "egressprobe: the probe ended " + when
 	if errors.Is(end, context.DeadlineExceeded) {
 		words = "egressprobe: the probe's bound passed " + when
@@ -181,8 +176,8 @@ func (d dialFailure) Unwrap() error { return d.err }
 // poller's own, or net's errTimeout) is in hand before the context's timer says it ended, and is the
 // bound, never an edge that could not be reached.
 func unanswered(ctx context.Context, err error) error {
-	if deadline.Passed(ctx, time.Now()) != nil {
-		return ended(ctx, "before the edge answered")
+	if end := deadline.Passed(ctx, time.Now()); end != nil {
+		return ended(ctx, end, "before the edge answered")
 	}
 
 	if dial, ok := errors.AsType[dialFailure](err); ok {
@@ -353,7 +348,7 @@ func judge(ctx context.Context, now time.Time, status int) error {
 	// A CANCELLATION THE CONTEXT ALREADY SAYS comes first: a stop is never said as the bound, even
 	// where its answer was read past the deadline.
 	if err := ctx.Err(); err != nil && !errors.Is(err, context.DeadlineExceeded) {
-		return ended(ctx, "as the edge answered")
+		return ended(ctx, err, "as the edge answered")
 	}
 
 	// BY THE TIME ALONE, not deadline.Passed: an answer read before the deadline stands though its
@@ -389,11 +384,11 @@ func address(ctx context.Context, host string,
 
 	addrs, err := resolve(ctx, "ip4", host)
 
-	switch {
-	case deadline.Passed(ctx, time.Now()) != nil:
+	switch end := deadline.Passed(ctx, time.Now()); {
+	case end != nil:
 		// THE BOUND, never a name that did not resolve: a resolver cut short says nothing of the name,
 		// whether or not its context has been told yet (#2342).
-		return netip.Addr{}, ended(ctx, "as its edge's name resolved")
+		return netip.Addr{}, ended(ctx, end, "as its edge's name resolved")
 	case err != nil:
 		return netip.Addr{}, fmt.Errorf("%w: %w", ErrUnresolved, err)
 	}
