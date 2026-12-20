@@ -69,8 +69,8 @@ func wirePost(t *testing.T, srv *httptest.Server, path, incarnation string, head
 	return resp.StatusCode, out.Bytes()
 }
 
-// registerHashed registers node as incarnation over srv, saying secret's hash where it is not nil.
-func registerHashed(t *testing.T, srv *httptest.Server, node, incarnation string, secret []byte) {
+// registerHashed registers n1 as incarnation over srv, saying secret's hash where it is not nil.
+func registerHashed(t *testing.T, srv *httptest.Server, incarnation string, secret []byte) {
 	t.Helper()
 
 	header := map[string]string{}
@@ -80,17 +80,17 @@ func registerHashed(t *testing.T, srv *httptest.Server, node, incarnation string
 	}
 
 	status, body := wirePost(t, srv, "/v1/register", incarnation, header, nodeapi.RegisterRequest{
-		Version: nodeapi.Version, Node: node, Provider: config.ProviderDocker,
+		Version: nodeapi.Version, Node: "n1", Provider: config.ProviderDocker,
 		Deployment: deployment, Incarnation: incarnation, VCPU: 8, Memory: 32 * config.GiB,
 	})
 	if status != http.StatusOK {
-		t.Fatalf("register %s as %s answered %d: %s", node, incarnation, status, body)
+		t.Fatalf("register n1 as %s answered %d: %s", incarnation, status, body)
 	}
 }
 
-// launchedOn reserves a lease, binds it to node, whose current process the ledger then records as
+// launchedOn reserves a lease, binds it to n1, whose current process the ledger then records as
 // its launch, and runs it to busy, so a registration on a new plane adopts it.
-func launchedOn(t *testing.T, a *alloc.Allocator, node string) string {
+func launchedOn(t *testing.T, a *alloc.Allocator) string {
 	t.Helper()
 
 	lease, err := a.Reserve(t.Context(), testTier().Label)
@@ -98,7 +98,7 @@ func launchedOn(t *testing.T, a *alloc.Allocator, node string) string {
 		t.Fatalf("reserve: %v", err)
 	}
 
-	if err := a.Bind(t.Context(), lease.ID, lease.Epoch, node); err != nil {
+	if err := a.Bind(t.Context(), lease.ID, lease.Epoch, "n1"); err != nil {
 		t.Fatalf("bind: %v", err)
 	}
 
@@ -128,8 +128,9 @@ func advanceTo(t *testing.T, a *alloc.Allocator, id string, phases ...alloc.Phas
 	}
 }
 
-// claimProved makes a proved claim of leases over srv as incarnation, presenting secrets.
-func claimProved(t *testing.T, srv *httptest.Server, incarnation string, leases []string, secrets ...[]byte) []string {
+// claimProved makes a proved claim of leases over srv as the claimant, process "second", presenting
+// secrets.
+func claimProved(t *testing.T, srv *httptest.Server, leases []string, secrets ...[]byte) []string {
 	t.Helper()
 
 	presented := make([]string, 0, len(secrets))
@@ -137,7 +138,7 @@ func claimProved(t *testing.T, srv *httptest.Server, incarnation string, leases 
 		presented = append(presented, hex.EncodeToString(s))
 	}
 
-	status, body := wirePost(t, srv, "/v1/nodes/n1/custody", incarnation, nil, nodeapi.ClaimCustodyRequest{
+	status, body := wirePost(t, srv, "/v1/nodes/n1/custody", "second", nil, nodeapi.ClaimCustodyRequest{
 		LeaseIDs: leases, Predecessors: presented, ProvedOnly: true,
 	})
 	if status != http.StatusOK {
@@ -241,14 +242,14 @@ func adoptedAfterRestart(t *testing.T, a *alloc.Allocator) (*Plane, *httptest.Se
 	t.Helper()
 
 	_, before := planeOver(t, a)
-	registerHashed(t, before, "n1", "first", bytes.Repeat([]byte{1}, nodeapi.CustodySecretSize))
-	id := launchedOn(t, a, "n1")
-	registerHashed(t, before, "n1", "second", nil)
-	registerHashed(t, before, "n1", "current", bytes.Repeat([]byte{2}, nodeapi.CustodySecretSize))
+	registerHashed(t, before, "first", bytes.Repeat([]byte{1}, nodeapi.CustodySecretSize))
+	id := launchedOn(t, a)
+	registerHashed(t, before, "second", nil)
+	registerHashed(t, before, "current", bytes.Repeat([]byte{2}, nodeapi.CustodySecretSize))
 	advanceTo(t, a, id, alloc.PhaseCustody)
 
 	plane, after := planeOver(t, a)
-	registerHashed(t, after, "n1", "current", bytes.Repeat([]byte{2}, nodeapi.CustodySecretSize))
+	registerHashed(t, after, "current", bytes.Repeat([]byte{2}, nodeapi.CustodySecretSize))
 
 	return plane, after, id
 }
@@ -272,10 +273,10 @@ func TestAPredecessorsLeaseIsProvableAcrossAControllerRestart(t *testing.T) {
 	other := bytes.Repeat([]byte{3}, nodeapi.CustodySecretSize)
 
 	_, before := planeOver(t, a)
-	registerHashed(t, before, "n1", "first", first)
-	predecessors := launchedOn(t, a, "n1")
-	registerHashed(t, before, "n1", "second", nil)
-	registerHashed(t, before, "n1", "current", current)
+	registerHashed(t, before, "first", first)
+	predecessors := launchedOn(t, a)
+	registerHashed(t, before, "second", nil)
+	registerHashed(t, before, "current", current)
 	advanceTo(t, a, predecessors, alloc.PhaseCustody)
 
 	lease, err := a.Lease(t.Context(), predecessors)
@@ -291,7 +292,7 @@ func TestAPredecessorsLeaseIsProvableAcrossAControllerRestart(t *testing.T) {
 	// THE CONTROLLER RESTARTS: a new plane over the same ledger, remembering nothing, and the current
 	// process registers on it first, adopting what the ledger says runs on n1.
 	plane, after := planeOver(t, a)
-	registerHashed(t, after, "n1", "current", current)
+	registerHashed(t, after, "current", current)
 
 	if owner, ok := ownerOf(plane, predecessors); !ok || owner.incarnation != "current" || owner.requestID != 0 {
 		t.Fatalf("the restarted plane holds the lease by %+v (%v), want the current process's adoption, "+
@@ -302,15 +303,15 @@ func TestAPredecessorsLeaseIsProvableAcrossAControllerRestart(t *testing.T) {
 		t.Fatalf("the adopter's renewal before any claim answered %d %s, want it admitted", status, code)
 	}
 
-	if held := claimProved(t, after, "second", []string{predecessors}, other); len(held) != 0 {
+	if held := claimProved(t, after, []string{predecessors}, other); len(held) != 0 {
 		t.Fatalf("a proved claim on another secret held %v", held)
 	}
 
-	if held := claimProved(t, after, "second", []string{predecessors}, current); len(held) != 0 {
+	if held := claimProved(t, after, []string{predecessors}, current); len(held) != 0 {
 		t.Fatalf("a proved claim on the current process's secret, the rewritten holder's, held %v", held)
 	}
 
-	if held := claimProved(t, after, "second", []string{predecessors}, first); !slices.Equal(held, []string{predecessors}) {
+	if held := claimProved(t, after, []string{predecessors}, first); !slices.Equal(held, []string{predecessors}) {
 		t.Fatalf("after the restart, a proved claim on the launching process's secret held %v, want its lease", held)
 	}
 
@@ -412,7 +413,7 @@ func TestALeaseQuarantinedBeforeItsProvedClaimStaysTheClaimants(t *testing.T) {
 	reaped(t, a, clock, id)
 
 	first := bytes.Repeat([]byte{1}, nodeapi.CustodySecretSize)
-	if held := claimProved(t, after, "second", []string{id}, first); !slices.Equal(held, []string{id}) {
+	if held := claimProved(t, after, []string{id}, first); !slices.Equal(held, []string{id}) {
 		t.Fatalf("a proved claim of the quarantined lease held %v, want it", held)
 	}
 
@@ -435,7 +436,7 @@ func TestALeaseQuarantinedBeforeItsProvedClaimStaysTheClaimants(t *testing.T) {
 func wireGet(t *testing.T, srv *httptest.Server, path, incarnation string) (int, []byte) {
 	t.Helper()
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+path, nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+path, http.NoBody)
 	if err != nil {
 		t.Fatalf("request: %v", err)
 	}
@@ -467,16 +468,16 @@ func TestTheCurrentProcesssLeaseNeverMovesOnItsLaunch(t *testing.T) {
 	current := bytes.Repeat([]byte{2}, nodeapi.CustodySecretSize)
 
 	_, before := planeOver(t, a)
-	registerHashed(t, before, "n1", "second", nil)
-	registerHashed(t, before, "n1", "current", current)
-	currents := launchedOn(t, a, "n1")
+	registerHashed(t, before, "second", nil)
+	registerHashed(t, before, "current", current)
+	currents := launchedOn(t, a)
 
-	if held := claimProved(t, before, "second", []string{currents}, current); len(held) != 0 {
+	if held := claimProved(t, before, []string{currents}, current); len(held) != 0 {
 		t.Fatalf("a proved claim moved the current process's lease on a plane that knows it, held %v", held)
 	}
 
 	_, unregistered := planeOver(t, a)
-	if held := claimProved(t, unregistered, "second", []string{currents}, current); len(held) != 0 {
+	if held := claimProved(t, unregistered, []string{currents}, current); len(held) != 0 {
 		t.Fatalf("a proved claim moved the current process's lease before it registered again, held %v", held)
 	}
 }
@@ -492,9 +493,9 @@ func TestALeasesLaunchIsWrittenAtItsBindingAndKept(t *testing.T) {
 	sum := sha256.Sum256(first)
 
 	_, srv := planeOver(t, a)
-	registerHashed(t, srv, "n1", "first", first)
-	id := launchedOn(t, a, "n1")
-	registerHashed(t, srv, "n1", "later", bytes.Repeat([]byte{4}, nodeapi.CustodySecretSize))
+	registerHashed(t, srv, "first", first)
+	id := launchedOn(t, a)
+	registerHashed(t, srv, "later", bytes.Repeat([]byte{4}, nodeapi.CustodySecretSize))
 	advanceTo(t, a, id, alloc.PhaseCustody)
 
 	launch, err := a.LeaseLaunch(t.Context(), id)
