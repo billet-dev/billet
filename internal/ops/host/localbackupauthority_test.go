@@ -12,6 +12,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/deployarchive"
 	"github.com/billet-dev/billet/internal/hostauthority"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/wirecert"
 )
 
@@ -134,6 +135,42 @@ func TestTheBackupMakesNoAuthorityForAnIdentityThatChanged(t *testing.T) {
 
 	if names := caFiles(t, f.stateDir); len(names) != 0 {
 		t.Errorf("the refused mint left %v in the CA directory", names)
+	}
+
+	// AN IDENTITY THAT CANNOT BE READ, OR IS GONE, IS REFUSED TOO, never taken as the one
+	// peeked: the directory's word is what the authority is made for.
+	idPath := state.DeploymentIDPath(f.stateDir)
+
+	held, err := os.ReadFile(idPath)
+	if err != nil {
+		t.Fatalf("read the identity: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		stage func() error
+		says  string
+	}{
+		{"unreadable", func() error { return os.WriteFile(idPath, []byte("not a deployment id\n"), 0o600) },
+			"read the deployment identity again"},
+		{"gone", func() error { return os.Remove(idPath) }, "holds no deployment identity any more"},
+	} {
+		if err := tc.stage(); err != nil {
+			t.Fatalf("stage an identity that is %s: %v", tc.name, err)
+		}
+
+		err := mintLoopbackAuthority(acc, f.stateDir, f.deployment)
+		if err == nil || !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("making an authority beside an identity that is %s answered %v; want %q", tc.name, err, tc.says)
+		}
+
+		if names := caFiles(t, f.stateDir); len(names) != 0 {
+			t.Errorf("the mint refused for an identity that is %s left %v", tc.name, names)
+		}
+	}
+
+	if err := os.WriteFile(idPath, held, 0o600); err != nil {
+		t.Fatalf("put the identity back: %v", err)
 	}
 
 	if err := mintLoopbackAuthority(acc, f.stateDir, f.deployment); err != nil {
