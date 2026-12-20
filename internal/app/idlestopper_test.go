@@ -64,6 +64,9 @@ type stopRig struct {
 	backupBound time.Duration
 	// backupOutlives is a backup that answers success only once its bound has passed.
 	backupOutlives bool
+	// backupDropsWake is a wake deleted by someone else while the backup ran, and
+	// backupReplacesWake one replaced by another's.
+	backupDropsWake, backupReplacesWake bool
 
 	written   []awsscheduler.Wake
 	schedule  *awsscheduler.Wake
@@ -119,6 +122,14 @@ func newStopRig(t *testing.T) *stopRig {
 		backup: func(ctx context.Context, lock *wirecert.AuthorityLock) (string, error) {
 			r.events = append(r.events, "backup")
 			r.backedUpWith = lock
+
+			if r.backupDropsWake {
+				r.schedule = nil
+			}
+
+			if r.backupReplacesWake {
+				r.getOther = true
+			}
 
 			if r.backupOutlives {
 				<-ctx.Done()
@@ -358,7 +369,7 @@ func TestAStopIsCarriedThroughInItsOrder(t *testing.T) {
 	v := r.verdict()
 	r.s.once(t.Context())
 
-	want := "exclusion, begin, create, get, advance wake_written, backup, advance stop_asked, " + askStop + ", release"
+	want := "exclusion, begin, create, get, advance wake_written, backup, get, advance stop_asked, " + askStop + ", release"
 	if got := r.said(); got != want {
 		t.Fatalf("the stop did\n  %s\nwant\n  %s\n%s", got, want, r.log.String())
 	}
@@ -407,7 +418,7 @@ func TestAStopThatCannotGoOnIsUndoneWhole(t *testing.T) {
 		beforeWake  = "exclusion, begin, end, release"
 		afterGet    = "exclusion, begin, create, get, delete, end, release"
 		afterWake   = "exclusion, begin, create, get, advance wake_written, delete, end, release"
-		afterAsked  = "exclusion, begin, create, get, advance wake_written, backup, advance stop_asked, delete, end, release"
+		afterAsked  = "exclusion, begin, create, get, advance wake_written, backup, get, advance stop_asked, delete, end, release"
 	)
 
 	for name, c := range map[string]struct {
@@ -487,6 +498,12 @@ func TestAStopThatCannotGoOnIsUndoneWhole(t *testing.T) {
 		}, afterWake, "the node's claim read since the cordon is no longer the one the plane keeps"},
 		"a backup that failed": {func(r *stopRig) { r.backupErr = errors.New("the bucket refused the upload") },
 			afterBackup, "the deployment could not be backed up off the host: the bucket refused the upload"},
+		"a wake gone while the backup ran": {func(r *stopRig) { r.backupDropsWake = true },
+			"exclusion, begin, create, get, advance wake_written, backup, get, delete, end, release",
+			"the wake could not be read again"},
+		"a wake replaced while the backup ran": {func(r *stopRig) { r.backupReplacesWake = true },
+			"exclusion, begin, create, get, advance wake_written, backup, get, delete, end, release",
+			"the wake read again is not the one written"},
 		"a backup that answered after its bound": {func(r *stopRig) {
 			r.backupOutlives = true
 			r.s.backupWithin = time.Millisecond
@@ -501,7 +518,7 @@ func TestAStopThatCannotGoOnIsUndoneWhole(t *testing.T) {
 					r.idle.l.NextWebhook = time.Time{}
 				}
 			}
-		}, "exclusion, begin, create, get, advance wake_written, backup, advance stop_asked, delete, end, release",
+		}, "exclusion, begin, create, get, advance wake_written, backup, get, advance stop_asked, delete, end, release",
 			"the wake the stop recorded is too near"},
 		"a request as the stop is recorded asked": {func(r *stopRig) {
 			r.onAdvance = func(to string) {
@@ -688,13 +705,15 @@ func TestAnEarlierStopIsSettledByWhatItDid(t *testing.T) {
 		unnamed  bool
 	}{
 		"asked, then booted again":   {alloc.IdleStopStopAsked, "boot-2", time.Minute, "end", false, "", false},
-		"written, then booted again": {alloc.IdleStopWakeWritten, "boot-2", time.Minute, "delete, end", false, "", false},
+		"written, then booted again": {alloc.IdleStopWakeWritten, "boot-2", time.Minute, "end", false, "", false},
 		"cordoned on this boot":      {alloc.IdleStopCordoned, "boot-1", time.Minute, "delete, end", false, "", false},
-		"wake written on this boot":  {alloc.IdleStopWakeWritten, "boot-1", time.Minute, "delete, end", false, "", false},
+		"wake written on this boot":  {alloc.IdleStopWakeWritten, "boot-1", time.Minute, "end", false, "", false},
 		"asked, may land yet":        {alloc.IdleStopStopAsked, "boot-1", time.Minute, "", true, "", false},
 		"asked, did not land":        {alloc.IdleStopStopAsked, "boot-1", idleLandWithin, "end", false, "", false},
-		// A RESTORED LEDGER'S RECORD says nothing of whether its stop asked EC2, since its archive was
-		// taken before: its wake is kept, on another instance or one this host cannot name.
+		// A RECORD WRITTEN BEFORE ITS ASK may have come with a restored or recovered ledger, whose
+		// archive was taken there, so it says nothing of whether EC2 was asked: its wake is kept
+		// whatever instance it names. Only a stop recorded before its wake was keeps none.
+		"cordoned, then booted again": {alloc.IdleStopCordoned, "boot-2", time.Minute, "delete, end", false, "", false},
 		"written, restored on another instance": {alloc.IdleStopWakeWritten, "boot-2", time.Minute, "end", false,
 			"i-0fedcba9876543210", false},
 		"written, on a host that cannot name itself": {alloc.IdleStopWakeWritten, "boot-2", time.Minute, "end",

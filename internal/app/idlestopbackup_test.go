@@ -155,7 +155,7 @@ func (r *idleBackupRig) leftBehind(t *testing.T) []string {
 func TestAnIdleStopsBackupIsProvedHeldByTheBucket(t *testing.T) {
 	r := newIdleBackupRig(t)
 
-	body := []byte("server:\n  listen: 127.0.0.1:7717\n")
+	body := []byte(idleConfig(r.dir))
 	r.backup.configPath = filepath.Join(t.TempDir(), "billet.yaml")
 
 	if err := os.WriteFile(r.backup.configPath, body, 0o600); err != nil {
@@ -233,9 +233,38 @@ func TestAnIdleStopsBackupRefusesWhatItCannotProve(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, true, "read the node wire's authority"},
+		// ABOVE EVERY SMALL ENTRY AND BELOW THE LEDGER, so it is the ledger refused.
 		"an entry past what a restore fetches": {func(_ *testing.T, r *idleBackupRig) {
-			r.backup.maxEntry = 64
-		}, true, "more than a restore fetches"},
+			r.backup.maxEntry = 64 << 10
+		}, true, "the archive's " + deployarchive.EntryLedger + " is "},
+		"an identity gone since the controller started": {func(t *testing.T, r *idleBackupRig) {
+			t.Helper()
+
+			if err := os.Remove(filepath.Join(r.dir, "deployment-id")); err != nil {
+				t.Fatal(err)
+			}
+		}, true, "identity is gone"},
+		"another identity since the controller started": {func(t *testing.T, r *idleBackupRig) {
+			t.Helper()
+
+			r.backup.deployment = "0123456789abcdef0123456789abcdef"
+		}, true, "not 0123456789abcdef0123456789abcdef"},
+		"a config its next start would refuse": {func(t *testing.T, r *idleBackupRig) {
+			t.Helper()
+
+			r.backup.configPath = filepath.Join(t.TempDir(), "billet.yaml")
+			if err := os.WriteFile(r.backup.configPath, []byte("server:\n  listen: 127.0.0.1:7717\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, true, "no longer reads as a valid billet config"},
+		"a config of another identity directory": {func(t *testing.T, r *idleBackupRig) {
+			t.Helper()
+
+			r.backup.configPath = filepath.Join(t.TempDir(), "billet.yaml")
+			if err := os.WriteFile(r.backup.configPath, []byte(idleConfig(t.TempDir())), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, true, "no longer names this deployment's identity directory"},
 		"a config that is not a regular file": {func(t *testing.T, r *idleBackupRig) {
 			t.Helper()
 
@@ -248,7 +277,7 @@ func TestAnIdleStopsBackupRefusesWhatItCannotProve(t *testing.T) {
 			if err := os.WriteFile(r.backup.configPath, []byte("server: hush\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-		}, true, "no longer reads as a billet config"},
+		}, true, "no longer reads as a valid billet config"},
 		"a temporary directory that leads into the identity directory": {func(t *testing.T, r *idleBackupRig) {
 			t.Helper()
 
@@ -258,6 +287,11 @@ func TestAnIdleStopsBackupRefusesWhatItCannotProve(t *testing.T) {
 			}
 
 			r.backup.tempDir = link
+			r.backup.remove = func(dir string) error {
+				t.Errorf("an archive's directory %s was made under a parent that leads into the identity directory", dir)
+
+				return os.RemoveAll(dir)
+			}
 		}, true, "the identity directory"},
 		"a copy that could not be removed": {func(_ *testing.T, r *idleBackupRig) {
 			r.backup.remove = func(dir string) error {
@@ -303,7 +337,7 @@ func TestAnIdleStopsBackupRefusesWhatItCannotProve(t *testing.T) {
 				t.Errorf("the refused backup left %v on the host", left)
 			}
 
-			if name == "a sealing key file" && len(r.bucket.objects) != 0 {
+			if !slices.Contains([]string{"a bucket that refuses", "another manifest", "a copy that could not be removed"}, name) && len(r.bucket.objects) != 0 {
 				t.Errorf("a ledger waiting on a key file was uploaded: %v", bucketKeys(r.bucket.objects))
 			}
 		})
@@ -350,5 +384,44 @@ func TestAnIdleStopsBackupCarriesALedgerSealedInKMS(t *testing.T) {
 	if err != nil || !archived || len(dangling) != 0 || len(keys) != 1 || keys[0].Provider != alloc.SealingAWSKMS {
 		t.Errorf("the bucket's archive names keys %+v (dangling %v, archived %v, %v), want the KMS key alone",
 			keys, dangling, archived, err)
+	}
+}
+
+// idleConfig is a valid config of a deployment that serves no GitHub, whose identity directory is
+// dir.
+func idleConfig(dir string) string {
+	return "server:\n  listen: 127.0.0.1:7717\n  state_dir: " + dir + "\n  max_vcpu: 8\n  max_memory: 32GiB\n" +
+		"  jobs: false\n"
+}
+
+// A RETIRED KEY FILE THAT WRAPS NOTHING IS NO KEY THE LEDGER WAITS ON: a deployment that moved
+// into KMS and retired its file is backed up, as `local backup` holds it.
+func TestAnIdleStopsBackupPassesOverARetiredKeyFile(t *testing.T) {
+	withFakeKMS(t)
+
+	r := newIdleBackupRig(t)
+	cfg := &config.Config{Server: &config.ServerConfig{IdentityDir: r.dir}}
+
+	file, _, _, err := MintSealingKey(t.Context(), r.a, r.dir, r.deployment, "test")
+	if err != nil {
+		t.Fatalf("MintSealingKey: %v", err)
+	}
+
+	if _, _, err := RotateToKMSSealingKey(t.Context(), r.a, SealingRing(t.Context(), cfg, r.deployment, r.a), r.dir,
+		kmsKeyARN, "test", nil); err != nil {
+		t.Fatalf("RotateToKMSSealingKey: %v", err)
+	}
+
+	// STILL WAITED ON before it is retired, as the previous key.
+	if _, err := r.backup.take(t.Context(), r.lock); !errors.Is(err, ErrIdleBackupKeyFiles) {
+		t.Fatalf("a previous key file: %v, want ErrIdleBackupKeyFiles", err)
+	}
+
+	if _, err := RetireSealingKey(t.Context(), r.a, r.dir, r.deployment, file, "test"); err != nil {
+		t.Fatalf("RetireSealingKey: %v", err)
+	}
+
+	if _, err := r.backup.take(t.Context(), r.lock); err != nil {
+		t.Errorf("a retired key file that wraps nothing kept the backup: %v", err)
 	}
 }

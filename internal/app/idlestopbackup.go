@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -69,7 +70,18 @@ func (b *idleBackup) take(ctx context.Context, lock *wirecert.AuthorityLock) (st
 		return "", errors.New("an idle stop's backup needs the authority lock its stop holds")
 	}
 
-	dir, err := os.MkdirTemp(b.tempDir, "billet-idle-stop-")
+	// NOTHING MADE INSIDE THE IDENTITY DIRECTORY, by the paths as they resolve: the parent is
+	// proved before the archive's directory is made in it, and that directory after.
+	parent := b.tempDir
+	if parent == "" {
+		parent = os.TempDir()
+	}
+
+	if err := outsideIdentity(parent, b.stateDir); err != nil {
+		return "", err
+	}
+
+	dir, err := os.MkdirTemp(parent, "billet-idle-stop-")
 	if err != nil {
 		return "", fmt.Errorf("make the archive's directory: %w", err)
 	}
@@ -93,17 +105,26 @@ func (b *idleBackup) take(ctx context.Context, lock *wirecert.AuthorityLock) (st
 
 // takeInto is take's work in dir, the archive's directory, which take removes.
 func (b *idleBackup) takeInto(ctx context.Context, lock *wirecert.AuthorityLock, dir string) (string, error) {
-	// NEVER INSIDE THE IDENTITY DIRECTORY, by the paths as they resolve, whatever links lead there.
-	resolved, err := resolveExisting(dir)
-	if err != nil {
+	if err := outsideIdentity(dir, b.stateDir); err != nil {
 		return "", err
 	}
 
-	if err := disjoint(dir, resolved, "the identity directory", []string{b.stateDir}); err != nil {
-		return "", err
+	// THE IDENTITY THE CONTROLLER STARTED WITH, still on disk: an archive of another, or of none,
+	// would back up a deployment its next start does not open.
+	switch id, found, err := state.PeekDeploymentID(b.stateDir); {
+	case err != nil:
+		return "", fmt.Errorf("read the deployment's identity: %w", err)
+	case !found:
+		return "", errors.New("the deployment's identity is gone from its identity directory")
+	case id != b.deployment:
+		return "", fmt.Errorf("the identity directory now holds deployment %s, not %s, the one this controller "+
+			"started with", id, b.deployment)
 	}
 
-	var body []byte
+	var (
+		body []byte
+		err  error
+	)
 
 	if b.configPath != "" {
 		// A REGULAR FILE, BOUNDED, and opened without waiting on a FIFO: the stop holds its cordon
@@ -112,10 +133,17 @@ func (b *idleBackup) takeInto(ctx context.Context, lock *wirecert.AuthorityLock,
 			return "", fmt.Errorf("read %s: %w", b.configPath, err)
 		}
 
-		// THE BYTES ARCHIVED ARE A CONFIG, as `local backup` holds them; what the parser said of
-		// them is not repeated, since it may quote them.
-		if _, err := config.ParseUnvalidated(b.configPath, body); err != nil {
-			return "", fmt.Errorf("%s no longer reads as a billet config", b.configPath)
+		// THE BYTES ARCHIVED ARE A CONFIG THE NEXT START TAKES, validated whole, and of this
+		// deployment's identity directory: a file changed since this controller started that its
+		// next start would refuse keeps the host up. What the parser said is not repeated, since it
+		// may quote the file.
+		cfg, err := config.Parse(b.configPath, body)
+		if err != nil {
+			return "", fmt.Errorf("%s no longer reads as a valid billet config", b.configPath)
+		}
+
+		if cfg.Server == nil || cfg.Server.IdentityDir != b.stateDir {
+			return "", fmt.Errorf("%s no longer names this deployment's identity directory", b.configPath)
 		}
 	}
 
@@ -206,7 +234,9 @@ func keysTravelApart(ctx context.Context, dir string) error {
 		return fmt.Errorf("read the ledger's sealing keys: %w", err)
 	}
 
-	if len(files) > 0 {
+	// A RETIRED KEY FILE READ TO WRAP NOTHING is carried by no one and needed by nothing, as
+	// `local backup` holds it.
+	if slices.ContainsFunc(files, WaitedOn) {
 		return ErrIdleBackupKeyFiles
 	}
 
@@ -226,4 +256,15 @@ func newIdleBackup(cfg *config.Config, configPath, deployment string, db *state.
 		store: func() (idleArchiveStore, error) { return archivestore.NewS3(*cfg.Backup.S3, awscreds.Default()) },
 		now:   time.Now, hostname: host,
 	}
+}
+
+// outsideIdentity refuses path, which exists, inside the identity directory or holding it, by the
+// paths as they resolve, whatever links lead there.
+func outsideIdentity(path, identityDir string) error {
+	resolved, err := resolveExisting(path)
+	if err != nil {
+		return err
+	}
+
+	return disjoint(path, resolved, "the identity directory", []string{identityDir})
 }
