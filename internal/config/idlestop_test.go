@@ -259,3 +259,56 @@ func TestAWakeWithoutABackupIsRefused(t *testing.T) {
 		t.Errorf("an idle stop with no wake and no backup was refused: %v", err)
 	}
 }
+
+// WHAT A STOP LEAVES ITS HOST WITH IS OFF IT IN AWS (#2256 part D): a backup at an endpoint of its
+// own, or browser contexts kept in a directory on the host or at an endpoint of their own, could be
+// on the very host that stops. Contexts in an AWS bucket are taken.
+func TestAWakeRefusesWhatCouldStayOnItsHost(t *testing.T) {
+	t.Parallel()
+
+	const browsersLine = "  browsers:\n    golden_images: [chrome@verified]\n"
+
+	withContexts := func(t *testing.T, store string) string {
+		t.Helper()
+
+		body := idleStopWakeConfig(t, goodWake)
+
+		with := strings.Replace(body, browsersLine, browsersLine+"    contexts:\n      store:\n"+store+
+			"      save_timeout: 5m\n", 1)
+		if with == body {
+			t.Fatal("the fixture's browsers block has changed, so no contexts were put in it")
+		}
+
+		return with
+	}
+
+	for name, tc := range map[string]struct {
+		body func(t *testing.T) string
+		want string
+	}{
+		"a backup at an endpoint of its own": {func(t *testing.T) string {
+			t.Helper()
+
+			return idleStopWakeOnly(t, goodWake) + idleBackupBlock + "    endpoint: http://127.0.0.1:9000\n"
+		}, "needs backup.s3 in AWS, without an endpoint"},
+		"contexts in a directory": {func(t *testing.T) string {
+			t.Helper()
+
+			return withContexts(t, "        directory: /var/lib/billet/contexts\n")
+		}, "keeps browser contexts in a directory"},
+		"contexts at an endpoint of their own": {func(t *testing.T) string {
+			t.Helper()
+
+			return withContexts(t, "        s3:\n          bucket: ctx\n          region: us-west-2\n"+
+				"          endpoint: http://127.0.0.1:9000\n")
+		}, "keeps browser contexts at an endpoint of its own"},
+	} {
+		if _, err := Load(writeConfig(t, tc.body(t))); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Load = %v, want refused naming %q", name, err, tc.want)
+		}
+	}
+
+	if _, err := Load(writeConfig(t, withContexts(t, "        s3:\n          bucket: ctx\n          region: us-west-2\n"))); err != nil {
+		t.Errorf("contexts in an AWS bucket were refused: %v", err)
+	}
+}

@@ -97,9 +97,11 @@ type idleStopper struct {
 	// backup takes the deployment's archive under that lock and proves it held off the host
 	// (#2256 part D), answering its name.
 	backup func(ctx context.Context, lock *wirecert.AuthorityLock) (string, error)
-	wake   wakeScheduler
-	ec2    instanceStopper
-	cfg    config.IdleStopWakeConfig
+	// backupWithin bounds the backup, idleBackupWithin when zero.
+	backupWithin time.Duration
+	wake         wakeScheduler
+	ec2          instanceStopper
+	cfg          config.IdleStopWakeConfig
 	// instance answers this host's EC2 instance id.
 	instance func(ctx context.Context) (string, error)
 	// bootID answers this boot's id.
@@ -195,7 +197,8 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 		// never asked EC2. A reboot of the guest's own proves nothing of a stop EC2 was asked for,
 		// which may land yet, and a wake left starts a running host to no effect and deletes itself
 		// once it has fired.
-		s.undo(ctx, st, st.Phase != alloc.IdleStopStopAsked, "the host was started again after its idle stop")
+		s.undo(ctx, st, st.Phase != alloc.IdleStopStopAsked && s.recordedHere(ctx, st),
+			"the host was started again after its idle stop")
 	case st.Phase != alloc.IdleStopStopAsked:
 		// THE STOP WAS NEVER ASKED of EC2: a controller ended mid-way, on this boot.
 		s.undo(ctx, st, true, "an idle stop ended before it asked EC2 to stop its host")
@@ -210,6 +213,22 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 	}
 
 	return false, true
+}
+
+// recordedHere reports whether st was recorded on this very instance, so its phase is this
+// ledger's own word. A record of another instance, or one whose instance cannot be read, came
+// with a restored ledger, whose archive was taken before its stop asked EC2 and says nothing of
+// whether it did: its wake may be the only thing that starts that host, and is kept.
+func (s *idleStopper) recordedHere(ctx context.Context, st alloc.IdleStop) bool {
+	here, err := s.instance(ctx)
+	if err != nil || here != st.Instance {
+		s.log.Warn("an idle stop recorded on another instance, or on one this host cannot name, came with a "+
+			"restored ledger; its wake is kept", "recorded", st.Instance, "here", here, "error", err)
+
+		return false
+	}
+
+	return true
 }
 
 // stop carries out a verdict to stop.
@@ -303,8 +322,17 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	// THE DEPLOYMENT OFF THE HOST BEFORE THE HOST STOPS (#2256 part D), under the lock the stop
 	// holds: a host that stops and never starts again takes nothing with it. What the backup took
 	// of the clock the proof before each ask weighs again.
-	backupCtx, cancel := context.WithTimeout(ctx, idleBackupWithin)
+	within := s.backupWithin
+	if within == 0 {
+		within = idleBackupWithin
+	}
+
+	backupCtx, cancel := context.WithTimeout(ctx, within)
 	archive, err := s.backup(backupCtx, lock)
+
+	if err == nil {
+		err = backupCtx.Err()
+	}
 
 	cancel()
 

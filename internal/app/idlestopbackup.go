@@ -12,6 +12,7 @@ import (
 	"github.com/billet-dev/billet/internal/awscreds"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/regularfile"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/wirecert"
 )
@@ -47,7 +48,15 @@ type idleBackup struct {
 	tempDir  string
 	now      func() time.Time
 	hostname string
+	// remove removes the archive's directory once it is uploaded or refused (os.RemoveAll).
+	remove func(string) error
+	// maxEntry bounds every entry the bucket is to hold, archivestore.MaxObject when zero.
+	maxEntry int64
 }
+
+// idleConfigLimit bounds the config file a stop's backup reads, as an archive bounds every
+// entry but the ledger.
+const idleConfigLimit = 1 << 20
 
 // ErrIdleBackupKeyFiles is a ledger whose sealing keys an idle stop's backup cannot carry.
 var ErrIdleBackupKeyFiles = errors.New("the ledger waits on sealing keys held in files, which never travel with " +
@@ -65,29 +74,79 @@ func (b *idleBackup) take(ctx context.Context, lock *wirecert.AuthorityLock) (st
 		return "", fmt.Errorf("make the archive's directory: %w", err)
 	}
 
-	// GONE WHATEVER HAPPENED: once proved held the bucket is the backup, and a copy not proved
-	// held is no backup the stop may rest on.
-	defer func() { _ = os.RemoveAll(dir) }()
+	name, err := b.takeInto(ctx, lock, dir)
+
+	// GONE WHATEVER HAPPENED, and a copy that could not be removed fails the backup: once proved
+	// held the bucket is the backup, a copy not proved held is no backup the stop may rest on, and
+	// a copy left holds the ledger and the authority's key on a disk the stop leaves behind.
+	remove := b.remove
+	if remove == nil {
+		remove = os.RemoveAll
+	}
+
+	if rerr := remove(dir); rerr != nil {
+		return "", errors.Join(err, fmt.Errorf("remove the archive's copy on this host: %w", rerr))
+	}
+
+	return name, err
+}
+
+// takeInto is take's work in dir, the archive's directory, which take removes.
+func (b *idleBackup) takeInto(ctx context.Context, lock *wirecert.AuthorityLock, dir string) (string, error) {
+	// NEVER INSIDE THE IDENTITY DIRECTORY, by the paths as they resolve, whatever links lead there.
+	resolved, err := resolveExisting(dir)
+	if err != nil {
+		return "", err
+	}
+
+	if err := disjoint(dir, resolved, "the identity directory", []string{b.stateDir}); err != nil {
+		return "", err
+	}
 
 	var body []byte
 
 	if b.configPath != "" {
-		if body, err = os.ReadFile(b.configPath); err != nil {
+		// A REGULAR FILE, BOUNDED, and opened without waiting on a FIFO: the stop holds its cordon
+		// meanwhile.
+		if body, err = regularfile.ReadFile(b.configPath, idleConfigLimit, regularfile.Options{}); err != nil {
 			return "", fmt.Errorf("read %s: %w", b.configPath, err)
 		}
 
-		// THE BYTES ARCHIVED ARE A CONFIG, as `local backup` holds them.
+		// THE BYTES ARCHIVED ARE A CONFIG, as `local backup` holds them; what the parser said of
+		// them is not repeated, since it may quote them.
 		if _, err := config.ParseUnvalidated(b.configPath, body); err != nil {
-			return "", fmt.Errorf("%s no longer reads as a billet config: %w", b.configPath, err)
+			return "", fmt.Errorf("%s no longer reads as a billet config", b.configPath)
 		}
 	}
 
-	_, err = deployarchive.Write(ctx, deployarchive.BackupRequest{
+	// THE AUTHORITY, MADE ONLY WHERE THERE IS NONE AT ALL: a control plane that serves its node
+	// wire on loopback alone never reads one, and an archive holds one. One controller holds this
+	// SQLite ledger and adopted any authority its identity store kept before it scheduled, so this
+	// mints no rival; a half-written authority is refused, never replaced.
+	if _, err := wirecert.LoadOrCreateCA(b.stateDir, b.deployment); err != nil {
+		return "", fmt.Errorf("read the node wire's authority: %w", err)
+	}
+
+	m, err := deployarchive.Write(ctx, deployarchive.BackupRequest{
 		Dest: dir, StateDir: b.stateDir, ConfigPath: b.configPath, DeploymentID: b.deployment, NoGitHub: true,
 		ConfigBody: body, Snapshot: b.snapshot, Now: b.now, Hostname: b.hostname, Authority: lock,
 	})
 	if err != nil {
 		return "", fmt.Errorf("write the archive: %w", err)
+	}
+
+	// WHAT THE BUCKET HOLDS IS WHAT A RESTORE CAN FETCH: an entry past the store's bound would
+	// upload and then fail the restore it is for.
+	limit := b.maxEntry
+	if limit == 0 {
+		limit = archivestore.MaxObject
+	}
+
+	for _, f := range m.Files {
+		if f.Size > limit {
+			return "", fmt.Errorf("the archive's %s is %d bytes, more than a restore fetches (%d)", f.Path, f.Size,
+				limit)
+		}
 	}
 
 	if err := keysTravelApart(ctx, dir); err != nil {

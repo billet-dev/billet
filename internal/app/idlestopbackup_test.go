@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/regularfile"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/state/ledgertest"
 	"github.com/billet-dev/billet/internal/wirecert"
@@ -93,8 +95,9 @@ func newIdleBackupRig(t *testing.T) *idleBackupRig {
 		t.Fatalf("DeploymentID: %v", err)
 	}
 
-	if _, err := wirecert.LoadOrCreateCA(dir, deployment); err != nil {
-		t.Fatalf("LoadOrCreateCA: %v", err)
+	// NO AUTHORITY: a control plane serving its node wire on loopback alone never makes one.
+	if _, err := os.Lstat(wirecert.AuthorityPath(dir, "ca.crt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the seeded ledger already holds an authority (%v), so nothing tests a loopback plane's", err)
 	}
 
 	tier := config.Tier{Label: "t", Provider: config.ProviderDocker, GuestOS: config.GuestLinux, VCPU: 2,
@@ -166,6 +169,11 @@ func TestAnIdleStopsBackupIsProvedHeldByTheBucket(t *testing.T) {
 
 	prefix := r.bucket.Prefix(r.deployment) + name
 
+	// THE AUTHORITY IS MADE AND CARRIED, for a plane that never served one.
+	if _, err := os.Lstat(wirecert.AuthorityPath(r.dir, "ca.crt")); err != nil {
+		t.Errorf("the backup made no authority to carry: %v", err)
+	}
+
 	if got := r.bucket.objects[path.Join(prefix, deployarchive.EntryConfig)]; !bytes.Equal(got, body) {
 		t.Errorf("the bucket's %s is %q, want the config the controller started from", deployarchive.EntryConfig, got)
 	}
@@ -214,6 +222,48 @@ func TestAnIdleStopsBackupRefusesWhatItCannotProve(t *testing.T) {
 			r.bucket.manifest = []byte(`{"schema":3}`)
 		}, true, "is not the archive's"},
 		"no lock": {func(*testing.T, *idleBackupRig) {}, false, "needs the authority lock"},
+		"a half-written authority": {func(t *testing.T, r *idleBackupRig) {
+			t.Helper()
+
+			if _, err := wirecert.LoadOrCreateCA(r.dir, r.deployment); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.Remove(wirecert.AuthorityPath(r.dir, "ca.crt")); err != nil {
+				t.Fatal(err)
+			}
+		}, true, "read the node wire's authority"},
+		"an entry past what a restore fetches": {func(_ *testing.T, r *idleBackupRig) {
+			r.backup.maxEntry = 64
+		}, true, "more than a restore fetches"},
+		"a config that is not a regular file": {func(t *testing.T, r *idleBackupRig) {
+			t.Helper()
+
+			r.backup.configPath = t.TempDir()
+		}, true, regularfile.ErrNotRegular.Error()},
+		"a config that no longer parses": {func(t *testing.T, r *idleBackupRig) {
+			t.Helper()
+
+			r.backup.configPath = filepath.Join(t.TempDir(), "billet.yaml")
+			if err := os.WriteFile(r.backup.configPath, []byte("server: hush\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, true, "no longer reads as a billet config"},
+		"a temporary directory that leads into the identity directory": {func(t *testing.T, r *idleBackupRig) {
+			t.Helper()
+
+			link := filepath.Join(t.TempDir(), "tmp")
+			if err := os.Symlink(r.dir, link); err != nil {
+				t.Fatal(err)
+			}
+
+			r.backup.tempDir = link
+		}, true, "the identity directory"},
+		"a copy that could not be removed": {func(_ *testing.T, r *idleBackupRig) {
+			r.backup.remove = func(dir string) error {
+				return errors.Join(os.RemoveAll(dir), errors.New("device busy"))
+			}
+		}, true, "remove the archive's copy on this host"},
 		"a sealing key file": {func(t *testing.T, r *idleBackupRig) {
 			t.Helper()
 
@@ -231,8 +281,22 @@ func TestAnIdleStopsBackupRefusesWhatItCannotProve(t *testing.T) {
 				lock = nil
 			}
 
-			if got, err := r.backup.take(t.Context(), lock); err == nil || !strings.Contains(err.Error(), tc.want) {
+			got, err := r.backup.take(t.Context(), lock)
+			if err == nil || got != "" || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("take = %q, %v; want refused with %q", got, err, tc.want)
+			}
+
+			if strings.Contains(err.Error(), "hush") {
+				t.Errorf("the refusal quotes the config: %v", err)
+			}
+
+			left, err := os.ReadDir(r.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if slices.ContainsFunc(left, func(e os.DirEntry) bool { return strings.HasPrefix(e.Name(), "billet-idle-stop-") }) {
+				t.Errorf("the backup left an archive in the identity directory")
 			}
 
 			if left := r.leftBehind(t); len(left) != 0 {

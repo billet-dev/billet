@@ -113,9 +113,27 @@ func (c *Config) validateIdleStop() []error {
 		errs = append(errs, c.Server.IdleStop.Wake.validate()...)
 
 		// A HOST THAT STOPS IS BACKED UP OFF ITSELF FIRST (#2256 part D), or it does not stop.
-		if c.Backup == nil || c.Backup.S3 == nil {
+		// AND OFF IT IN AWS: an endpoint of its own may be a store on the very host that stops.
+		switch {
+		case c.Backup == nil || c.Backup.S3 == nil:
 			errs = append(errs, errors.New("server.idle_stop.wake needs backup.s3: an idle stop backs the deployment "+
 				"up off its host before the host stops, and stops nothing it could not"))
+		case c.Backup.S3.Endpoint != "":
+			errs = append(errs, errors.New("server.idle_stop.wake needs backup.s3 in AWS, without an endpoint, which "+
+				"could be a store on the very host it stops"))
+		}
+
+		// WHAT THE ARCHIVE DOES NOT CARRY IS OFF THE HOST TOO: a browser context's sealed versions are
+		// kept beside the ledger, never in it.
+		if ctxs := c.Server.Browsers; ctxs != nil && ctxs.Contexts != nil {
+			switch store := ctxs.Contexts.Store; {
+			case store.Directory != "":
+				errs = append(errs, errors.New("server.idle_stop.wake keeps browser contexts in a directory on the host "+
+					"it stops (server.browsers.contexts.store.directory), which its backup does not carry"))
+			case store.S3 != nil && store.S3.Endpoint != "":
+				errs = append(errs, errors.New("server.idle_stop.wake keeps browser contexts at an endpoint of its own "+
+					"(server.browsers.contexts.store.s3.endpoint), which could be on the very host it stops"))
+			}
 		}
 	}
 
