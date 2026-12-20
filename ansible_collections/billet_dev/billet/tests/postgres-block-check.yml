@@ -265,8 +265,8 @@
           # limitation and the way through it. A test asserting only `is failed`
           # would pass against a role that fell over for an unrelated reason.
           - "'this host does not run its server' in billet_postgres_refusal"
-          - "'billet upgrades any other such host itself' in billet_postgres_refusal"
-          - "'billet-upgrade.timer' in billet_postgres_refusal"
+          - "'when a rollout its controller records dispatches the upgrade to that node' in billet_postgres_refusal"
+          - "'billet-upgrade.timer' not in billet_postgres_refusal"
           - "'STOPPED' in billet_postgres_refusal"
         fail_msg: >-
           Expected the role to refuse a binary change on a host whose ledger is

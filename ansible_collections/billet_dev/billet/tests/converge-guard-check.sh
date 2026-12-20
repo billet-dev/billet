@@ -2825,7 +2825,7 @@ plant c3-pg
 p c3-pg 'plant_root; plant_managed v0.10.0'
 a c3-pg -e '{"billet_config": {"server": {"controllers": "active-passive", "state": {"backend": "postgres"}}}}' -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
 ns_case c3-pg escalated
-expect_refused c3-pg "Refuse a transactional binary change against an external ledger" "its controllers are active-passive" "at or after the release that carries the converge guard"
+expect_refused c3-pg "Refuse a transactional binary change against an external ledger" "its controllers are" "active-passive" "at or after the release that carries the converge guard"
 expect_final c3-pg "the cleanup released the guard"
 expect_state c3-pg active absent
 plant c3d-pg-node-only

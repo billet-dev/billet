@@ -35,12 +35,44 @@
 # HOST IS STILL REFUSED: an active-passive pair moves controller first through a rollout,
 # which a converge of one of its hosts would run outside of, and a host that does not run
 # the server has no controller's place in that order.
+#
+# AND SO WAS THE CONFIGURATION THIS CONVERGE REPLACES: a pair's controller whose inventory
+# drops `controllers` in the same converge that changes its binary is still that pair's
+# until the new configuration runs. Only absent names `single`: an explicit null, false or
+# empty string is a value the role does not know, never the default.
+- name: Inspect the configuration this converge would replace
+  ansible.builtin.stat:
+    path: "{{ billet_installed_config_path }}"
+  register: billet_preparation_installed_config
+  check_mode: false
+  become: "{{ billet_exclusion_become | default(true) | bool }}"
+  when: billet_preparation_state_backend == 'postgres'
+
+- name: Read the configuration this converge would replace
+  ansible.builtin.slurp:
+    src: "{{ billet_installed_config_path }}"
+  register: billet_preparation_installed_config_file
+  become: "{{ billet_exclusion_become | default(true) | bool }}"
+  when:
+    - billet_preparation_state_backend == 'postgres'
+    - billet_preparation_installed_config.stat.exists | default(false)
+
 - name: Decide whether this host is a PostgreSQL ledger's one controller
+  vars:
+    billet_preparation_installed: >-
+      {{ (billet_preparation_installed_config_file.content | b64decode | from_yaml)
+         if billet_preparation_installed_config_file.content is defined else {} }}
+    billet_preparation_installed_server: >-
+      {{ billet_preparation_installed.get('server') if billet_preparation_installed is mapping else none }}
   ansible.builtin.set_fact:
     billet_preparation_single_controller: >-
       {{ billet_preparation_state_backend == 'postgres'
-         and (billet_config.server.get('controllers') | default('single', true)) == 'single'
-         and billet_enable_server | bool }}
+         and billet_config.server.get('controllers', 'single') == 'single'
+         and billet_enable_server | bool
+         and billet_preparation_installed is mapping
+         and (billet_preparation_installed_server is not mapping
+              or (billet_preparation_installed_server.get('state') or {}).get('backend') != 'postgres'
+              or billet_preparation_installed_server.get('controllers', 'single') == 'single') }}
 
 - name: Refuse a transactional binary change against an external ledger
   ansible.builtin.assert:
@@ -48,14 +80,19 @@
       - not (billet_binary_upgrade | default(false))
     fail_msg: >-
       This host's ledger is {{ billet_preparation_state_backend }}
-      {{- ', its controllers are ' ~ (billet_config.server.get('controllers') | string)
+      {{- (', its controllers are ' ~ (billet_config.server.get('controllers', 'single') | to_json))
           if billet_preparation_state_backend == 'postgres' and billet_enable_server | bool else '' }}
-      {{- ' and this host does not run its server' if not billet_enable_server | bool else '' }},
+      {{- ' and this host does not run its server' if not billet_enable_server | bool else '' }}
+      {{- ", and the configuration it replaces is an active-passive pair's or could not be read"
+          if billet_preparation_state_backend == 'postgres' and billet_enable_server | bool
+             and billet_config.server.get('controllers', 'single') == 'single' else '' }},
       and this role changes the binary of a PostgreSQL ledger's host only where
-      it is that ledger's one controller (`server.controllers` absent or single,
-      the server run here). billet upgrades any other such host itself:
-      billet-upgrade.timer runs `billet host-upgrade --from-rollout` against the
-      rollout the ledger records, controller first. For a first install, put
+      it is that ledger's one controller (`server.controllers` absent or single
+      now and in the configuration it replaces, the server run here).
+      {{ 'billet upgrades any other such host itself: billet-upgrade.timer runs `billet host-upgrade --from-rollout` against the rollout the ledger records, controller first.'
+         if billet_enable_server | bool else
+         'billet upgrades a host that runs only its node itself, when a rollout its controller records dispatches the upgrade to that node.' }}
+      For a first install, put
       {{ billet_exclusion_binary }} in place yourself, at or after the release
       that carries the converge guard, with billet-server and billet-node
       STOPPED, then converge this role again; with the binary already in place

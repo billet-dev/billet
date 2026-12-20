@@ -134,6 +134,12 @@ billet_adopt_existing_service_account: false
 # authority (status `stopped` or later). Nothing reads it before that file runs.
 billet_authority_closed: false
 billet_enable_server: true
+
+# WHERE THE CONFIGURATION A CONVERGE REPLACES IS READ FROM by the preparation's decision
+# of which PostgreSQL hosts take a binary change (prepare-desired-ledger.yml): the
+# installed billet.yaml. Not an operator's to move; the decision's test points it at a
+# file of its own.
+billet_installed_config_path: /etc/billet/billet.yaml
 # Prepare a control-plane host WITHOUT commissioning it: the ledger volume is
 # formatted, mounted and proved, the units are installed with their mount fence,
 # and BOTH billet-server and billet-node are left installed, disabled and HELD by
