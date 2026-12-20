@@ -59,9 +59,10 @@ type Host struct {
 	// IdleStopAccess takes the host authority's exclusion without waiting, answering its
 	// release and the authority lock a backup under it borrows (#2256). Nil stops no host.
 	IdleStopAccess func(ctx context.Context, dir string) (func() error, *wirecert.AuthorityLock, error)
-	// ConfigPath is the billet.yaml this process was started from, which an idle stop's backup
-	// carries for reference; "" carries none.
+	// ConfigPath is the billet.yaml this process was started from and ConfigBody the bytes it read
+	// there and runs on, which an idle stop's backup carries and holds the file to; "" carries none.
 	ConfigPath string
+	ConfigBody []byte
 }
 
 // ControlPlaneOptions are how the control plane was invoked, as against what
@@ -904,14 +905,15 @@ func (c *Controller) Schedule(
 
 			// THE STOP ONLY WITH A WAKE AND A BUCKET TO BACK UP TO, and only where this host's
 			// authority can be taken: without them the judge says what it finds and stops nothing.
-			switch {
-			case idle.Wake == nil:
-			case cp.host.IdleStopAccess == nil || cp.cfg.Backup == nil || cp.cfg.Backup.S3 == nil:
-				stopper.log.Warn("server.idle_stop.wake is set, but this control plane cannot take its host's " +
-					"authority or names no backup.s3, so it judges and stops nothing")
-			default:
-				stopper.cfg, stopper.mayStop = *idle.Wake, true
-				stopper.backup = newIdleBackup(cp.cfg, cp.host.ConfigPath, cp.deployment, cp.db).take
+			if idle.Wake != nil {
+				if why := idleStopRefusal(cp.cfg, cp.host); why != "" {
+					stopper.log.Warn("server.idle_stop.wake is set, but this control plane " + why +
+						", so it judges and stops nothing")
+				} else {
+					stopper.cfg, stopper.mayStop = *idle.Wake, true
+					stopper.backup = newIdleBackup(cp.cfg, cp.host.ConfigPath, cp.host.ConfigBody, cp.deployment,
+						cp.db).take
+				}
 			}
 		}
 

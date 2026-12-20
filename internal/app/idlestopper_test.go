@@ -128,7 +128,9 @@ func newStopRig(t *testing.T) *stopRig {
 			}
 
 			if r.backupReplacesWake {
-				r.getOther = true
+				replaced := *r.schedule
+				replaced.At = replaced.At.Add(time.Hour)
+				r.schedule = &replaced
 			}
 
 			if r.backupOutlives {
@@ -501,8 +503,9 @@ func TestAStopThatCannotGoOnIsUndoneWhole(t *testing.T) {
 		"a wake gone while the backup ran": {func(r *stopRig) { r.backupDropsWake = true },
 			"exclusion, begin, create, get, advance wake_written, backup, get, delete, end, release",
 			"the wake could not be read again"},
+		// ANOTHER'S WAKE IS KEPT: the stop undoes itself and deletes nothing it did not write.
 		"a wake replaced while the backup ran": {func(r *stopRig) { r.backupReplacesWake = true },
-			"exclusion, begin, create, get, advance wake_written, backup, get, delete, end, release",
+			"exclusion, begin, create, get, advance wake_written, backup, get, end, release",
 			"the wake read again is not the one written"},
 		"a backup that answered after its bound": {func(r *stopRig) {
 			r.backupOutlives = true
@@ -553,9 +556,12 @@ func TestAStopThatCannotGoOnIsUndoneWhole(t *testing.T) {
 
 			r.undoneFor(c.why)
 
-			if r.record != nil || r.schedule != nil || len(r.idle.l.Cordons) != 0 {
-				t.Errorf("after the undo the record is %+v, the wake %v and the cordons %v; want none left",
-					r.record, r.schedule, r.idle.l.Cordons)
+			// ANOTHER'S WAKE, replaced under the stop's name, is the one thing an undo leaves.
+			theirs := name == "a wake replaced while the backup ran"
+
+			if r.record != nil || (r.schedule != nil) != theirs || len(r.idle.l.Cordons) != 0 {
+				t.Errorf("after the undo the record is %+v, the wake %v and the cordons %v; want none left but "+
+					"another's wake (%t)", r.record, r.schedule, r.idle.l.Cordons, theirs)
 			}
 		})
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deployarchive"
 	"github.com/billet-dev/billet/internal/regularfile"
+	"github.com/billet-dev/billet/internal/sealing"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/state/ledgertest"
 	"github.com/billet-dev/billet/internal/wirecert"
@@ -30,6 +31,8 @@ type idleBucket struct {
 	objects  map[string][]byte
 	refuse   error
 	manifest []byte
+	// onPut runs once, at the first put.
+	onPut func()
 }
 
 func (b *idleBucket) Put(_ context.Context, key string, body []byte) error {
@@ -38,6 +41,11 @@ func (b *idleBucket) Put(_ context.Context, key string, body []byte) error {
 
 	if b.refuse != nil {
 		return b.refuse
+	}
+
+	if b.onPut != nil {
+		b.onPut()
+		b.onPut = nil
 	}
 
 	if _, ok := b.objects[key]; ok {
@@ -156,7 +164,7 @@ func TestAnIdleStopsBackupIsProvedHeldByTheBucket(t *testing.T) {
 	r := newIdleBackupRig(t)
 
 	body := []byte(idleConfig(r.dir))
-	r.backup.configPath = filepath.Join(t.TempDir(), "billet.yaml")
+	r.backup.configPath, r.backup.configBody = filepath.Join(t.TempDir(), "billet.yaml"), body
 
 	if err := os.WriteFile(r.backup.configPath, body, 0o600); err != nil {
 		t.Fatal(err)
@@ -249,35 +257,53 @@ func TestAnIdleStopsBackupRefusesWhatItCannotProve(t *testing.T) {
 
 			r.backup.deployment = "0123456789abcdef0123456789abcdef"
 		}, true, "not 0123456789abcdef0123456789abcdef"},
-		"a config its next start would refuse": {func(t *testing.T, r *idleBackupRig) {
+		"a config changed since the controller started": {func(t *testing.T, r *idleBackupRig) {
 			t.Helper()
 
-			r.backup.configPath = filepath.Join(t.TempDir(), "billet.yaml")
-			if err := os.WriteFile(r.backup.configPath, []byte("server:\n  listen: 127.0.0.1:7717\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}, true, "no longer reads as a valid billet config"},
-		"a config of another identity directory": {func(t *testing.T, r *idleBackupRig) {
-			t.Helper()
-
-			r.backup.configPath = filepath.Join(t.TempDir(), "billet.yaml")
-			if err := os.WriteFile(r.backup.configPath, []byte(idleConfig(t.TempDir())), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}, true, "no longer names this deployment's identity directory"},
-		"a config that is not a regular file": {func(t *testing.T, r *idleBackupRig) {
-			t.Helper()
-
-			r.backup.configPath = t.TempDir()
-		}, true, regularfile.ErrNotRegular.Error()},
-		"a config that no longer parses": {func(t *testing.T, r *idleBackupRig) {
-			t.Helper()
-
-			r.backup.configPath = filepath.Join(t.TempDir(), "billet.yaml")
+			r.backup.configPath, r.backup.configBody = filepath.Join(t.TempDir(), "billet.yaml"), []byte(idleConfig(r.dir))
 			if err := os.WriteFile(r.backup.configPath, []byte("server: hush\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-		}, true, "no longer reads as a valid billet config"},
+		}, true, "has changed since this controller started"},
+		"a config changed while the archive was uploaded": {func(t *testing.T, r *idleBackupRig) {
+			t.Helper()
+
+			body := []byte(idleConfig(r.dir))
+			r.backup.configPath, r.backup.configBody = filepath.Join(t.TempDir(), "billet.yaml"), body
+
+			if err := os.WriteFile(r.backup.configPath, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			r.bucket.onPut = func() {
+				if err := os.WriteFile(r.backup.configPath, []byte("server: hush\n"), 0o600); err != nil {
+					t.Error(err)
+				}
+			}
+		}, true, "has changed since this controller started"},
+		"a config that is not a regular file": {func(t *testing.T, r *idleBackupRig) {
+			t.Helper()
+
+			r.backup.configPath, r.backup.configBody = t.TempDir(), []byte(idleConfig(r.dir))
+		}, true, regularfile.ErrNotRegular.Error()},
+		"an identity that is no identity": {func(t *testing.T, r *idleBackupRig) {
+			t.Helper()
+
+			if err := os.WriteFile(filepath.Join(r.dir, "deployment-id"), []byte("hush\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, true, "could not be read as one"},
+		"a temporary directory inside a key archive": {func(t *testing.T, r *idleBackupRig) {
+			t.Helper()
+
+			keys := t.TempDir()
+			if err := os.WriteFile(filepath.Join(keys, "manifest.json"), []byte(`{"kind":"`+sealing.ArchiveKind+`"}`),
+				0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			r.backup.tempDir = keys
+		}, true, ErrKeyArchivePlacement.Error()},
 		"a temporary directory that leads into the identity directory": {func(t *testing.T, r *idleBackupRig) {
 			t.Helper()
 
@@ -337,7 +363,8 @@ func TestAnIdleStopsBackupRefusesWhatItCannotProve(t *testing.T) {
 				t.Errorf("the refused backup left %v on the host", left)
 			}
 
-			if !slices.Contains([]string{"a bucket that refuses", "another manifest", "a copy that could not be removed"}, name) && len(r.bucket.objects) != 0 {
+			if !slices.Contains([]string{"a bucket that refuses", "another manifest", "a copy that could not be removed",
+				"a config changed while the archive was uploaded"}, name) && len(r.bucket.objects) != 0 {
 				t.Errorf("a ledger waiting on a key file was uploaded: %v", bucketKeys(r.bucket.objects))
 			}
 		})
@@ -423,5 +450,80 @@ func TestAnIdleStopsBackupPassesOverARetiredKeyFile(t *testing.T) {
 
 	if _, err := r.backup.take(t.Context(), r.lock); err != nil {
 		t.Errorf("a retired key file that wraps nothing kept the backup: %v", err)
+	}
+}
+
+// ONE SPELLING OF THE ARCHIVE'S PLACE: a parent spelled through a link and "..", which a lexical
+// cleaning reads as another directory than the kernel does, still has the archive made, written
+// and removed in the one directory the filesystem resolves it to, and nothing is left in either.
+func TestAnIdleStopsBackupLeavesNothingUnderAParentSpelledThroughALink(t *testing.T) {
+	r := newIdleBackupRig(t)
+
+	scratch, other := t.TempDir(), t.TempDir()
+	child := filepath.Join(other, "child")
+
+	if err := os.Mkdir(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(child, filepath.Join(scratch, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	r.backup.tempDir = filepath.Join(scratch, "link") + "/.."
+
+	if _, err := r.backup.take(t.Context(), r.lock); err != nil {
+		t.Fatalf("take: %v", err)
+	}
+
+	for _, dir := range []string{scratch, other} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "billet-idle-stop-") {
+				t.Errorf("the backup left %s in %s", e.Name(), dir)
+			}
+		}
+	}
+}
+
+// THE ASSEMBLY HOLDS THE SAME RULE AS THE CONFIG: a control plane assembled in code, whatever its
+// config says, stops its host only where it can take its authority and leaves nothing on it.
+func TestAnIdleStopIsAssembledOnlyWhereNothingStaysOnItsHost(t *testing.T) {
+	t.Parallel()
+
+	access := func(context.Context, string) (func() error, *wirecert.AuthorityLock, error) { return nil, nil, nil }
+	good := func() *config.Config {
+		return &config.Config{
+			Server: &config.ServerConfig{Browsers: &config.BrowsersConfig{Contexts: &config.BrowserContextsConfig{
+				Store: config.BrowserContextStore{S3: &config.ObjectStoreS3{Bucket: "ctx", Region: "us-west-2"}},
+			}}},
+			Backup: &config.BackupConfig{S3: &config.BackupS3Config{Bucket: "b", Region: "us-west-2"}},
+		}
+	}
+
+	if why := idleStopRefusal(good(), Host{IdleStopAccess: access}); why != "" {
+		t.Errorf("a control plane that leaves nothing on its host was refused: %s", why)
+	}
+
+	if why := idleStopRefusal(good(), Host{}); !strings.Contains(why, "cannot take its host's authority") {
+		t.Errorf("a control plane with no authority to take: %q", why)
+	}
+
+	for name, change := range map[string]func(*config.Config){
+		"no backup":            func(c *config.Config) { c.Backup = nil },
+		"a backup endpoint":    func(c *config.Config) { c.Backup.S3.Endpoint = "http://127.0.0.1:9000" },
+		"a contexts directory": func(c *config.Config) { c.Server.Browsers.Contexts.Store = config.BrowserContextStore{Directory: "/x"} },
+		"a contexts endpoint":  func(c *config.Config) { c.Server.Browsers.Contexts.Store.S3.Endpoint = "http://127.0.0.1:9000" },
+	} {
+		cfg := good()
+		change(cfg)
+
+		if why := idleStopRefusal(cfg, Host{IdleStopAccess: access}); !strings.Contains(why, "leaves something on its host") {
+			t.Errorf("%s: %q, want refused", name, why)
+		}
 	}
 }

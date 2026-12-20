@@ -29,11 +29,11 @@ func runServer(
 	ctx context.Context, env cli.Env,
 	lc *cli.Lifecycle,
 	cfg *config.Config,
-	cfgPath string,
+	cfgPath string, cfgBody []byte,
 	dryRun, upgradeProbe, holdProbeFlag bool,
 ) error {
 	fenced, err := runControlPlane(ctx, env, lc, cfg, controlPlaneRun{
-		host:      serverHost(env, cfgPath),
+		host:      serverHost(env, cfgPath, cfgBody),
 		targets:   app.NewScaleSetClients,
 		dryRun:    dryRun,
 		probe:     upgradeProbe,
@@ -221,10 +221,12 @@ func serveControlPlane(
 
 // serverHost is what the control plane takes from this process and machine:
 // the identity exclusions the host authority provides, the service manager's
-// notifications, stdout for the lines an operator reads, and the config file it was started from.
-func serverHost(env cli.Env, cfgPath string) app.Host {
+// notifications, stdout for the lines an operator reads, and the config file it was started from
+// with the bytes it read there.
+func serverHost(env cli.Env, cfgPath string, cfgBody []byte) app.Host {
 	return app.Host{
 		ConfigPath:     cfgPath,
+		ConfigBody:     cfgBody,
 		ServerAccess:   hostauthority.ServerWireAccess,
 		IdleStopAccess: hostauthority.HeldLock,
 		AuthorityLock:  fleetops.AuthorityLockAccess,

@@ -1,10 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -41,6 +43,8 @@ type idleArchiveStore interface {
 // no file and needs none.
 type idleBackup struct {
 	stateDir, deployment, configPath string
+	// configBody is what this controller read at configPath and runs on.
+	configBody []byte
 	// snapshot writes a consistent copy of the ledger to an absolute path (state.DB.SnapshotInto).
 	snapshot func(ctx context.Context, path string) error
 	// store builds the bucket the archive goes to.
@@ -70,14 +74,27 @@ func (b *idleBackup) take(ctx context.Context, lock *wirecert.AuthorityLock) (st
 		return "", errors.New("an idle stop's backup needs the authority lock its stop holds")
 	}
 
-	// NOTHING MADE INSIDE THE IDENTITY DIRECTORY, by the paths as they resolve: the parent is
-	// proved before the archive's directory is made in it, and that directory after.
+	// NOTHING MADE WHERE A LEDGER'S ARCHIVE MAY NOT BE, by the paths as they resolve: the parent
+	// is proved before the archive's directory is made in it, and that directory after. ONE
+	// SPELLING OF IT, the one the filesystem resolves to, for the proof, the archive and its
+	// removal alike: a parent spelled through a link and "..", which a lexical cleaning reads as
+	// another directory than the kernel does, would put the archive where neither was proved nor
+	// removed.
 	parent := b.tempDir
 	if parent == "" {
 		parent = os.TempDir()
 	}
 
-	if err := outsideIdentity(parent, b.stateDir); err != nil {
+	parent, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return "", fmt.Errorf("resolve the archive's parent directory: %w", err)
+	}
+
+	if parent, err = filepath.Abs(parent); err != nil {
+		return "", fmt.Errorf("resolve the archive's parent directory: %w", err)
+	}
+
+	if err := archivePlace(parent, b.stateDir); err != nil {
 		return "", err
 	}
 
@@ -105,7 +122,7 @@ func (b *idleBackup) take(ctx context.Context, lock *wirecert.AuthorityLock) (st
 
 // takeInto is take's work in dir, the archive's directory, which take removes.
 func (b *idleBackup) takeInto(ctx context.Context, lock *wirecert.AuthorityLock, dir string) (string, error) {
-	if err := outsideIdentity(dir, b.stateDir); err != nil {
+	if err := archivePlace(dir, b.stateDir); err != nil {
 		return "", err
 	}
 
@@ -113,7 +130,9 @@ func (b *idleBackup) takeInto(ctx context.Context, lock *wirecert.AuthorityLock,
 	// would back up a deployment its next start does not open.
 	switch id, found, err := state.PeekDeploymentID(b.stateDir); {
 	case err != nil:
-		return "", fmt.Errorf("read the deployment's identity: %w", err)
+		// NOT QUOTED: what is at the identity's name may be anything, a credential put there by
+		// mistake among it, and this reason is logged.
+		return "", errors.New("the deployment's identity could not be read as one")
 	case !found:
 		return "", errors.New("the deployment's identity is gone from its identity directory")
 	case id != b.deployment:
@@ -121,30 +140,10 @@ func (b *idleBackup) takeInto(ctx context.Context, lock *wirecert.AuthorityLock,
 			"started with", id, b.deployment)
 	}
 
-	var (
-		body []byte
-		err  error
-	)
-
-	if b.configPath != "" {
-		// A REGULAR FILE, BOUNDED, and opened without waiting on a FIFO: the stop holds its cordon
-		// meanwhile.
-		if body, err = regularfile.ReadFile(b.configPath, idleConfigLimit, regularfile.Options{}); err != nil {
-			return "", fmt.Errorf("read %s: %w", b.configPath, err)
-		}
-
-		// THE BYTES ARCHIVED ARE A CONFIG THE NEXT START TAKES, validated whole, and of this
-		// deployment's identity directory: a file changed since this controller started that its
-		// next start would refuse keeps the host up. What the parser said is not repeated, since it
-		// may quote the file.
-		cfg, err := config.Parse(b.configPath, body)
-		if err != nil {
-			return "", fmt.Errorf("%s no longer reads as a valid billet config", b.configPath)
-		}
-
-		if cfg.Server == nil || cfg.Server.IdentityDir != b.stateDir {
-			return "", fmt.Errorf("%s no longer names this deployment's identity directory", b.configPath)
-		}
+	// THE CONFIG THIS CONTROLLER RUNS ON, still the file's: a file changed since it started is
+	// one its next start reads instead, which this archive would not describe.
+	if err := b.configUnchanged(); err != nil {
+		return "", err
 	}
 
 	// THE AUTHORITY, MADE ONLY WHERE THERE IS NONE AT ALL: a control plane that serves its node
@@ -157,7 +156,7 @@ func (b *idleBackup) takeInto(ctx context.Context, lock *wirecert.AuthorityLock,
 
 	m, err := deployarchive.Write(ctx, deployarchive.BackupRequest{
 		Dest: dir, StateDir: b.stateDir, ConfigPath: b.configPath, DeploymentID: b.deployment, NoGitHub: true,
-		ConfigBody: body, Snapshot: b.snapshot, Now: b.now, Hostname: b.hostname, Authority: lock,
+		ConfigBody: b.configBody, Snapshot: b.snapshot, Now: b.now, Hostname: b.hostname, Authority: lock,
 	})
 	if err != nil {
 		return "", fmt.Errorf("write the archive: %w", err)
@@ -210,6 +209,11 @@ func (b *idleBackup) takeInto(ctx context.Context, lock *wirecert.AuthorityLock,
 		return "", fmt.Errorf("the bucket's manifest at %s is not the archive's", prefix)
 	}
 
+	// AND STILL THE FILE'S once the archive is held, since the upload took time.
+	if err := b.configUnchanged(); err != nil {
+		return "", err
+	}
+
 	return a.Name(), nil
 }
 
@@ -245,26 +249,69 @@ func keysTravelApart(ctx context.Context, dir string) error {
 
 // newIdleBackup is the backup a controller's idle stop takes of cfg's deployment, its ledger copied
 // from db, its archive sent to cfg's backup.s3 with this host's own credentials.
-func newIdleBackup(cfg *config.Config, configPath, deployment string, db *state.DB) *idleBackup {
+func newIdleBackup(cfg *config.Config, configPath string, configBody []byte, deployment string, db *state.DB,
+) *idleBackup {
 	host, err := os.Hostname()
 	if err != nil {
 		host = ""
 	}
 
 	return &idleBackup{
-		stateDir: cfg.Server.IdentityDir, deployment: deployment, configPath: configPath, snapshot: db.SnapshotInto,
-		store: func() (idleArchiveStore, error) { return archivestore.NewS3(*cfg.Backup.S3, awscreds.Default()) },
-		now:   time.Now, hostname: host,
+		stateDir: cfg.Server.IdentityDir, deployment: deployment, configPath: configPath, configBody: configBody,
+		snapshot: db.SnapshotInto,
+		store:    func() (idleArchiveStore, error) { return archivestore.NewS3(*cfg.Backup.S3, awscreds.Default()) },
+		now:      time.Now, hostname: host,
 	}
 }
 
-// outsideIdentity refuses path, which exists, inside the identity directory or holding it, by the
-// paths as they resolve, whatever links lead there.
-func outsideIdentity(path, identityDir string) error {
+// archivePlace refuses path, which exists, as a place for a ledger's archive: inside the identity
+// directory or holding it, or where `local backup` refuses one (inside or holding the packaged
+// key collection, inside a key archive, beside one), by the paths as they resolve.
+func archivePlace(path, identityDir string) error {
 	resolved, err := resolveExisting(path)
 	if err != nil {
 		return err
 	}
 
-	return disjoint(path, resolved, "the identity directory", []string{identityDir})
+	if err := disjoint(path, resolved, "the identity directory", []string{identityDir}); err != nil {
+		return err
+	}
+
+	return CheckLedgerArchiveDestination(path, PackagedSealingKeyBackupDir)
+}
+
+// idleStopRefusal says why a control plane assembled with cfg and host may not stop its host idle,
+// "" when it may: one that cannot take its host's authority, or whose config leaves something on
+// the host, whichever way it was assembled (config.IdleWakeStoreRefusals).
+func idleStopRefusal(cfg *config.Config, host Host) string {
+	if host.IdleStopAccess == nil {
+		return "cannot take its host's authority"
+	}
+
+	if errs := cfg.IdleWakeStoreRefusals(); len(errs) > 0 {
+		return "leaves something on its host: " + errors.Join(errs...).Error()
+	}
+
+	return ""
+}
+
+// configUnchanged refuses a config file that no longer holds the bytes this controller read at its
+// start, read as a bounded regular file so a FIFO cannot hold the stop's cordon. What it holds is
+// never quoted.
+func (b *idleBackup) configUnchanged() error {
+	if b.configPath == "" {
+		return nil
+	}
+
+	body, err := regularfile.ReadFile(b.configPath, idleConfigLimit, regularfile.Options{})
+	if err != nil {
+		return fmt.Errorf("read %s: %w", b.configPath, err)
+	}
+
+	if !bytes.Equal(body, b.configBody) {
+		return fmt.Errorf("%s has changed since this controller started; it stops only on the config it runs, "+
+			"so restart it", b.configPath)
+	}
+
+	return nil
 }

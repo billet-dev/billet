@@ -318,6 +318,10 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 		err = backupCtx.Err()
 	}
 
+	if dl, ok := backupCtx.Deadline(); err == nil && ok && !time.Now().Before(dl) {
+		err = context.DeadlineExceeded
+	}
+
 	cancel()
 
 	if err != nil {
@@ -331,8 +335,9 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	// THE WAKE READ AGAIN, after the minutes the backup took: what starts the host is proved there
 	// immediately before the stop is recorded asked, the ledger, the clock and the edge proved
 	// again before each ask.
-	if why := s.readWake(ctx, w); why != "" {
-		s.undo(ctx, st, true, why)
+	if why, replaced := s.readWake(ctx, w); why != "" {
+		// A WAKE PROVED ANOTHER'S is not deleted: someone replaced it, and it is theirs.
+		s.undo(ctx, st, !replaced, why)
 
 		return
 	}
@@ -458,18 +463,19 @@ func (s *idleStopper) writeWake(ctx context.Context, w awsscheduler.Wake) string
 	return ""
 }
 
-// readWake reads w back: "" while Scheduler still answers it as written, else why not.
-func (s *idleStopper) readWake(ctx context.Context, w awsscheduler.Wake) string {
+// readWake reads w back: "" while Scheduler still answers it as written, else why not, and
+// whether Scheduler answered another schedule under its name.
+func (s *idleStopper) readWake(ctx context.Context, w awsscheduler.Wake) (string, bool) {
 	got, err := s.wake.Get(ctx, w.Name, w.Group)
 	if err != nil {
-		return "the wake could not be read again: " + err.Error()
+		return "the wake could not be read again: " + err.Error(), false
 	}
 
 	if !got.Is(w) {
-		return "the wake read again is not the one written"
+		return "the wake read again is not the one written", true
 	}
 
-	return ""
+	return "", false
 }
 
 // ask asks EC2 to stop the instance, each time only once the whole proof holds again, and waits
