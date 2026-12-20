@@ -467,24 +467,25 @@ func (h *Homes) holdsNoKey(ctx context.Context, name string) error {
 		strings.Join(shown, ", client."), more)
 }
 
-// listedKeys is the auth ids `authorized_list` printed, read token by token: valid UTF-8, one JSON list, each entry
-// an object of exactly one member whose value is a string, and nothing after it. A decoder into maps would take a
-// null for a string and fold a member named twice into one, and one into strings would take a byte that is no
-// character for the replacement character.
+// listedKeys is the auth ids `authorized_list` printed, read through one decoder token by token and refused at the
+// first token out of place: valid UTF-8, one JSON list, each entry an object of exactly one member whose value is a
+// string, and nothing after the list. A decoder into maps would take a null for a string and fold a member named
+// twice into one, and one into strings would take a byte that is no character for the replacement character.
 func listedKeys(out []byte) ([]string, bool) {
 	if !utf8.Valid(out) {
 		return nil, false
 	}
 
-	var entries []json.RawMessage
-	if err := json.Unmarshal(out, &entries); err != nil || entries == nil {
+	d := json.NewDecoder(bytes.NewReader(out))
+
+	if tok, err := d.Token(); err != nil || tok != json.Delim('[') {
 		return nil, false
 	}
 
-	ids := make([]string, 0, len(entries))
+	ids := []string{}
 
-	for _, entry := range entries {
-		id, ok := listedKey(entry)
+	for d.More() {
+		id, ok := listedKey(d)
 		if !ok {
 			return nil, false
 		}
@@ -492,46 +493,40 @@ func listedKeys(out []byte) ([]string, bool) {
 		ids = append(ids, id)
 	}
 
-	return ids, true
-}
-
-// listedKey is one entry's auth id: its four tokens read in order, `{`, a name, a string and `}`, each refused as it
-// is read, then nothing after them.
-func listedKey(entry json.RawMessage) (string, bool) {
-	d := json.NewDecoder(bytes.NewReader(entry))
-
-	var id string
-
-	for i := range 4 {
-		tok, err := d.Token()
-		if err != nil {
-			return "", false
-		}
-
-		switch i {
-		case 0:
-			if tok != json.Delim('{') {
-				return "", false
-			}
-		case 1:
-			name, ok := tok.(string)
-			if !ok {
-				return "", false
-			}
-
-			id = name
-		case 2:
-			if _, ok := tok.(string); !ok {
-				return "", false
-			}
-		case 3:
-			if tok != json.Delim('}') {
-				return "", false
-			}
-		}
+	if tok, err := d.Token(); err != nil || tok != json.Delim(']') {
+		return nil, false
 	}
 
 	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return nil, false
+	}
+
+	return ids, true
+}
+
+// listedKey is the next entry's auth id from d: `{`, a name, a string and `}`, each refused as it is read.
+func listedKey(d *json.Decoder) (string, bool) {
+	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+		return "", false
+	}
+
+	tok, err := d.Token()
+	if err != nil {
+		return "", false
+	}
+
+	id, ok := tok.(string)
+	if !ok {
+		return "", false
+	}
+
+	if tok, err := d.Token(); err != nil {
+		return "", false
+	} else if _, ok := tok.(string); !ok {
+		return "", false
+	}
+
+	if tok, err := d.Token(); err != nil || tok != json.Delim('}') {
 		return "", false
 	}
 
