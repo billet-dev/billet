@@ -412,12 +412,12 @@ const (
 	ownerB = "someone/widgets"
 )
 
-// queueLaunch queues a launch of lease l1 on n1 and takes it from the queue,
+// queueLaunch queues a launch of tier-a's lease l1 on n1 and takes it from the queue,
 // so the node holds the command that entitles it to the lease's registration.
-func queueLaunch(t *testing.T, p *nodeplane.Plane, c *nodeclient.Client, tier string) {
+func queueLaunch(t *testing.T, p *nodeplane.Plane, c *nodeclient.Client) {
 	t.Helper()
 
-	lease := &alloc.Lease{ID: "l1", Tier: tier, Node: "n1", Epoch: 1,
+	lease := &alloc.Lease{ID: "l1", Tier: "tier-a", Node: "n1", Epoch: 1,
 		RequestID: 7, VCPU: 2, Memory: 8 * config.GiB, GuestOS: config.GuestLinux,
 		Providers: []config.ProviderKind{config.ProviderDocker}}
 
@@ -461,7 +461,7 @@ func TestAMintRecordsItsOwnerBeforeTheRegistrationExists(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	c := dial(t, srv.URL)
-	queueLaunch(t, p, c, "tier-a")
+	queueLaunch(t, p, c)
 
 	if _, err := c.JITConfig(t.Context(), 7, "billet-l1", "_work"); err != nil {
 		t.Fatalf("JITConfig: %v", err)
@@ -503,7 +503,7 @@ func TestAMintRecordsItsScaleSetBeforeTheRegistrationExists(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	c := dial(t, srv.URL)
-	queueLaunch(t, p, c, "tier-a")
+	queueLaunch(t, p, c)
 
 	if _, err := c.JITConfig(t.Context(), 7, "billet-l1", "_work"); err != nil {
 		t.Fatalf("JITConfig: %v", err)
@@ -538,7 +538,7 @@ func TestAMintIsRefusedBeforeGitHubWhenItsRunnerCannotBeJournaled(t *testing.T) 
 	t.Cleanup(srv.Close)
 
 	c := dial(t, srv.URL)
-	queueLaunch(t, p, c, "tier-a")
+	queueLaunch(t, p, c)
 
 	_, err := c.JITConfig(t.Context(), 7, "billet-l1", "_work")
 	if err == nil || !strings.Contains(err.Error(), "cannot preserve runner identity") {
@@ -744,7 +744,7 @@ func TestAMintForAReclaimedLaunchIsRefusedBeforeGitHub(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	c := dial(t, srv.URL)
-	queueLaunch(t, p, c, "tier-a")
+	queueLaunch(t, p, c)
 
 	// THE REAPER RECLAIMS THE LEASE after the command was given: its epoch moves on.
 	store.mu.Lock()
@@ -787,7 +787,7 @@ func TestAMintForAReclaimedLaunchIsFencedByItsScaleSetWithoutAnOwner(t *testing.
 	t.Cleanup(srv.Close)
 
 	c := dial(t, srv.URL)
-	queueLaunch(t, p, c, "tier-a")
+	queueLaunch(t, p, c)
 
 	store.mu.Lock()
 	store.lease.Epoch = 2
