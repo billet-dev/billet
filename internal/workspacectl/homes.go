@@ -53,6 +53,23 @@ type Homes interface {
 // compute's key is recorded owed in the ledger before it is made (alloc.RecordComputeHome),
 // and revoked by the control plane once its compute is proved gone (#1214), whatever its
 // node did or could not do: no node is relied on to revoke.
+// HomeFencer is Homes that asks ready before each change it makes of its store for a start's
+// home (#2244): a CephFS home's `create`, its guard, its generation and its key. ready is nil
+// only while the start may still give that key.
+type HomeFencer interface {
+	HomeFenced(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute,
+		ready func(context.Context) error) (nodeapi.HomeDelivery, error)
+}
+
+// homeFenceBound is how long, by the wall clock, a start may go on changing its home's store
+// after it recorded the key owed: a process that stopped longer (a host suspended across a
+// controller's handover) changes nothing more, whatever its monotonic clock says.
+const homeFenceBound = 2 * time.Minute
+
+// errStaleGive is a start's give past homeFenceBound.
+var errStaleGive = errors.New("the start's give of its home outlasted its bound by the wall clock, so it changes " +
+	"nothing more; the next start gives it")
+
 type HomeRevoker interface {
 	// Where is where a key made now would be given, as its obligation is recorded; an
 	// error is could-not-tell, on which nothing is made.
@@ -433,11 +450,52 @@ func (c *Controller) makeStartHome(ctx context.Context, ws workspace.Workspace, 
 	entity := r.Entity(owner, cmp.ID)
 
 	// THE OBLIGATION BEFORE THE KEY: a record that fails makes no key.
+	// THE GIVE'S BOUND IS ANCHORED BEFORE ITS RECORD, by the wall clock: a process that stopped after the record and
+	// before it took the time would otherwise begin its bound late. The bound is this attempt's; a retry is another.
+	attemptMono := time.Now()
+	attempt := c.now()
+
 	if err := c.alloc.RecordComputeHome(ctx, cmp.ID, place, entity, ws.OrganisationID, ws.OwnerID); err != nil {
 		return nodeapi.HomeDelivery{}, fmt.Errorf("record the home's key owed its revocation: %w", err)
 	}
 
-	home, err := c.homes.Home(ctx, ws, cmp)
+	// FENCED (#2244): each change the store makes for this key is asked only while the key is still owed, by a
+	// write transaction at this controller's epoch, and only within its bound by the wall clock, so a start whose
+	// process stopped across a handover changes nothing once its successor revoked the key or a removal was admitted.
+	var home nodeapi.HomeDelivery
+
+	// within is the bound read now, by the wall clock and by this process's monotonic clock both: never past it, and
+	// never before the last reading (a clock stepped back proves nothing).
+	last := attempt.Round(0)
+	within := func() error {
+		now := c.now().Round(0)
+		if now.Before(last) || now.Sub(attempt.Round(0)) > homeFenceBound || time.Since(attemptMono) > homeFenceBound {
+			return errStaleGive
+		}
+
+		last = now
+
+		return nil
+	}
+
+	if f, fenced := c.homes.(HomeFencer); fenced {
+		home, err = f.HomeFenced(ctx, ws, cmp, func(ctx context.Context) error {
+			if err := within(); err != nil {
+				return err
+			}
+
+			if err := c.alloc.ProveComputeHomeOwed(ctx, cmp.ID, place, entity, ws.OrganisationID,
+				ws.OwnerID); err != nil {
+				return err
+			}
+
+			// AND AGAIN AFTER THE PROOF, which a stop inside it would otherwise outlast.
+			return within()
+		})
+	} else {
+		home, err = c.homes.Home(ctx, ws, cmp)
+	}
+
 	if err != nil {
 		return nodeapi.HomeDelivery{}, err
 	}

@@ -356,3 +356,31 @@ func bindLedger(t *testing.T, cfgPath string, db *state.DB) {
 		t.Fatal(err)
 	}
 }
+
+// A CEPHFS REMOVAL IS LISTED WITH WHAT IT IS BOUND TO WHOLE (#2244): its incarnation, the generation and whether its
+// home held its guard, which a removal carried out by hand compares before it deletes anything.
+func TestACephFSRemovalIsListedWithItsGenerationAndGuard(t *testing.T) {
+	t.Parallel()
+
+	for what, c := range map[string]struct {
+		guard alloc.HomeGuard
+		want  string
+	}{
+		"guarded": {alloc.HomeGuard{Generation: "0123456789abcdef", Guarded: true},
+			"bound to 630acf60-1373-4b66-97ea-36306f84bb09 (generation 0123456789abcdef, guarded)"},
+		"made before guards": {alloc.HomeGuard{},
+			"bound to 630acf60-1373-4b66-97ea-36306f84bb09 (generation none, unguarded)"},
+		"a generation alone": {alloc.HomeGuard{Generation: "0123456789abcdef"},
+			"(generation 0123456789abcdef, unguarded)"},
+	} {
+		var out bytes.Buffer
+
+		printHomeRemoval(cli.Env{Stdout: &out, Stderr: &out}, &alloc.HomeRemoval{ID: "r1", Org: 9, User: 7,
+			Backend: config.HomesCephFS, Place: "cephfs fsid homes/billet",
+			Target: "630acf60-1373-4b66-97ea-36306f84bb09", Open: true, Guard: c.guard})
+
+		if !strings.Contains(out.String(), c.want) {
+			t.Errorf("%s: the removal is listed as\n%s\nwant %q", what, out.String(), c.want)
+		}
+	}
+}

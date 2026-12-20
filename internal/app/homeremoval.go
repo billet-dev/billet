@@ -29,10 +29,12 @@ var ErrHomeGoneUnrecorded = errors.New("app: the home is proved gone, and its re
 // Homes, or a test's.
 type homeRemoverClient interface {
 	RemovalAvailable(ctx context.Context) error
-	// Incarnation is the owner's home's incarnation, or "" on proof it is absent (#2278).
-	Incarnation(ctx context.Context, owner agentauth.Owner) (string, error)
-	// Remove removes the owner's home only while it is incarnation, asking ready last (ceph.Homes.Remove).
-	Remove(ctx context.Context, owner agentauth.Owner, incarnation string,
+	// State is the owner's home as a removal is admitted for it: its incarnation, "" on proof it is absent
+	// (#2278), its generation and whether it holds its guard (#2244).
+	State(ctx context.Context, owner agentauth.Owner) (ceph.HomeState, error)
+	// Remove removes the owner's home only while it is as admitted, marking it as being removed by removal and
+	// deleting its guard under ready, and asking ready again before `rm` (ceph.Homes.Remove).
+	Remove(ctx context.Context, owner agentauth.Owner, admitted ceph.HomeState, removal string,
 		ready func(context.Context) (context.Context, context.CancelFunc, error)) error
 	// Where is the cluster, volume and group a home is reached at, which a removal is
 	// admitted and proved at.
@@ -44,10 +46,10 @@ var _ homeRemoverClient = (*ceph.Homes)(nil)
 
 // homeRemovalLedger is what a removal asks of the ledger: the allocator, or a test's.
 type homeRemovalLedger interface {
-	BeginHomeRemoval(ctx context.Context, org, user int64, backend, place, target, by string) (alloc.HomeRemoval,
-		error)
-	ResumeHomeRemoval(ctx context.Context, id string, org, user int64, backend, place, target, by string) (
-		alloc.HomeRemoval, error)
+	BeginCephFSHomeRemoval(ctx context.Context, org, user int64, place, incarnation string, guard alloc.HomeGuard,
+		by string) (alloc.HomeRemoval, error)
+	ResumeCephFSHomeRemoval(ctx context.Context, id string, org, user int64, place, incarnation string,
+		guard alloc.HomeGuard, by string) (alloc.HomeRemoval, error)
 	OpenHomeRemoval(ctx context.Context, org, user int64) (alloc.HomeRemoval, bool, error)
 	ClaimHomeRemovalRun(ctx context.Context, id, target, run string, until time.Time) error
 	ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, target, run string, until time.Time) error
@@ -230,24 +232,27 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 			fmt.Errorf("where the home is reached could not be told: %w", err))
 	}
 
-	begin := a.BeginHomeRemoval
+	begin := a.BeginCephFSHomeRemoval
 	if expect != "" {
-		begin = func(ctx context.Context, org, user int64, backend, place, target, by string) (alloc.HomeRemoval,
-			error) {
-			return a.ResumeHomeRemoval(ctx, expect, org, user, backend, place, target, by)
+		begin = func(ctx context.Context, org, user int64, place, incarnation string, guard alloc.HomeGuard,
+			by string,
+		) (alloc.HomeRemoval, error) {
+			return a.ResumeCephFSHomeRemoval(ctx, expect, org, user, place, incarnation, guard, by)
 		}
 	}
 
 	// BOUND TO THE HOME THERE NOW (#2278), by its incarnation, read before it is admitted: a home made again
 	// under the same name is another, which this removal is never carried out against. None for a home absent,
-	// and a resume that reads none finishes only on its absence's proof.
-	incarnation, err := homes.Incarnation(ctx, agentauth.Owner{Org: org, User: user})
+	// and a resume that reads none finishes only on its absence's proof. AND TO ITS GENERATION AND GUARD (#2244),
+	// read with it: a home given again since is refused, and a guarded home's guard is what its run deletes.
+	read, err := homes.State(ctx, agentauth.Owner{Org: org, User: user})
 	if err != nil {
 		return beforeAdmission(ctx, a, org, user, expect,
 			fmt.Errorf("which home the owner has could not be told: %w", err))
 	}
 
-	removal, err := begin(ctx, org, user, config.HomesCephFS, place, incarnation, by)
+	removal, err := begin(ctx, org, user, place, read.Incarnation,
+		alloc.HomeGuard{Generation: read.Generation, Guarded: read.Guarded}, by)
 
 	switch {
 	case err != nil && removal.ID != "":
@@ -334,7 +339,7 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 				return fmt.Errorf("%w: removal %s is no longer this run's at its delete, so the cluster was asked "+
 					"nothing", alloc.ErrHomeRemovalRefused, removal.ID)
 			case current.Org != removal.Org || current.User != removal.User || current.Backend != removal.Backend ||
-				current.Place != removal.Place || current.Target != removal.Target ||
+				current.Place != removal.Place || current.Target != removal.Target || current.Guard != removal.Guard ||
 				current.RequestedBy != removal.RequestedBy || current.RequestedAt != removal.RequestedAt:
 				// WHAT ITS ADMISSION WROTE, NEVER MOVED: a record naming another owner or place now is no removal this
 				// run may carry out, whatever its run says.
@@ -358,7 +363,7 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 			return nil
 		}
 
-		runErr = askCephFSRemoval(stepCtx, homes, removal, incarnation, org, user,
+		runErr = askCephFSRemoval(stepCtx, homes, removal, read.Incarnation, org, user,
 			until.Add(removalStepBound-removalStepFence),
 			now, stillHeld)
 	}
@@ -472,12 +477,14 @@ func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal allo
 	// home it was asked for, and is refused for an operator to abandon. AND ONLY ONE THIS RUN READ THERE: a run that
 	// read the home absent when it began proves its absence and removes nothing, so a removal it went on with,
 	// opened since for a home given since, is never carried out on that read.
-	asked := removal.Target
+	asked := ceph.HomeState{Incarnation: removal.Target, Generation: removal.Guard.Generation,
+		Guarded: removal.Guard.Guarded}
 	if read == "" {
-		asked = ""
+		asked = ceph.HomeState{}
 	}
 
-	if err := homes.Remove(askCtx, agentauth.Owner{Org: org, User: user}, asked, ready); err != nil {
+	// THE HOME MARKED AS BEING REMOVED BY THIS REMOVAL before its guard goes (#2244), which no start gives again.
+	if err := homes.Remove(askCtx, agentauth.Owner{Org: org, User: user}, asked, removal.ID, ready); err != nil {
 		if read == "" && removal.Target != "" && errors.Is(err, ceph.ErrRemovalUnbound) {
 			return fmt.Errorf("%w, so nothing was asked; run the command again with --removal %s, which reads it "+
 				"afresh", ErrHomeAppeared, removal.ID)
@@ -542,6 +549,10 @@ const (
 // efsRemovalLedger is what an EFS home's removal asks of the ledger: the allocator, or a test's.
 type efsRemovalLedger interface {
 	homeRemovalLedger
+	BeginHomeRemoval(ctx context.Context, org, user int64, backend, place, target, by string) (alloc.HomeRemoval,
+		error)
+	ResumeHomeRemoval(ctx context.Context, id string, org, user int64, backend, place, target, by string) (
+		alloc.HomeRemoval, error)
 	WorkspaceNodes(ctx context.Context) ([]alloc.WorkspaceNode, error)
 	EFSHomeProbes(ctx context.Context) ([]alloc.EFSHomeProbe, error)
 	HomeRemoval(ctx context.Context, id string) (alloc.HomeRemoval, bool, error)

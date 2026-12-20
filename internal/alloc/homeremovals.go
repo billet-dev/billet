@@ -64,6 +64,35 @@ type HomeRemoval struct {
 	AttemptedUntil string
 	// Run is the run of its operator's command that last claimed it, '' for none.
 	Run string
+	// Guard is the CephFS home's generation and guard as its admission read them (#2244, migration 175), the zero
+	// HomeGuard for an EFS removal, a home read absent, and a removal admitted before they were recorded.
+	Guard HomeGuard
+}
+
+// HomeGuard is what a CephFS home's removal is held to beside its incarnation (#2244): the generation the home's
+// metadata held, which every giving of a key moves ("" for none), and whether it held its guard, a snapshot taken
+// while it was empty, which the removal deletes just before `rm` so a run that asks after the home was made again
+// is refused by the cluster.
+type HomeGuard struct {
+	Generation string
+	Guarded    bool
+}
+
+// homeGenerationRe is a generation as a home's metadata holds one: 16 lower-case hex digits.
+var homeGenerationRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
+// check refuses a guard no read of a CephFS home answers for backend and target.
+func (g HomeGuard) check(backend, target string) error {
+	switch {
+	case g == HomeGuard{}:
+		return nil
+	case backend != config.HomesCephFS || target == "":
+		return errors.New("only a CephFS home read there is held to a generation or a guard")
+	case g.Generation != "" && !homeGenerationRe.MatchString(g.Generation):
+		return fmt.Errorf("generation %q is not 16 lower-case hex digits", g.Generation)
+	}
+
+	return nil
 }
 
 // ErrHomeRemovalDamaged is a removal whose record holds what this ledger never writes: a phase none of
@@ -142,6 +171,10 @@ func (r HomeRemoval) Window() (time.Time, error) {
 	case r.Backend == config.HomesCephFS && r.Target != "" && !config.CephFSIncarnationValid(r.Target):
 		// A CEPHFS REMOVAL IS BOUND TO ITS HOME'S INCARNATION (#2278), or to none.
 		return damaged(fmt.Sprintf("incarnation %q", r.Target))
+	case r.Guard.check(r.Backend, r.Target) != nil:
+		// A GENERATION AND A GUARD ARE A CEPHFS HOME'S, read there (#2244).
+		return damaged(fmt.Sprintf("generation %q and guard %v, which %v", r.Guard.Generation, r.Guard.Guarded,
+			r.Guard.check(r.Backend, r.Target)))
 	case r.Backend == config.HomesCephFS && r.Phase == HomeRemovalEmptied:
 		// A CEPHFS REMOVAL'S RUN MOVES IT FROM ADMITTED TO DELETING ALONE (#2274).
 		return damaged("cephfs record, which carries an EFS removal's phase emptied")
@@ -403,6 +436,7 @@ func homeRemovalOf(r *ledgerdb.HomeRemoval) HomeRemoval {
 		RequestedAt: r.RequestedAt, Open: r.State == "removing", Abandoned: r.State == "abandoned",
 		Removed: r.State == "removed", Detail: r.Detail,
 		FinishedAt: r.FinishedAt, Target: r.Target, Phase: r.Phase, AttemptedUntil: r.AttemptedUntil, Run: r.Run,
+		Guard: HomeGuard{Generation: r.Generation, Guarded: r.Guarded == 1},
 	}
 }
 
@@ -453,7 +487,38 @@ func (a *Allocator) BeginHomeRemovalAs(ctx context.Context, org, user int64, bac
 			"point where it admits it", ErrHomeRemovalRefused)
 	}
 
-	return a.beginHomeRemoval(ctx, "", org, user, backend, place, target, actor, "")
+	return a.beginHomeRemoval(ctx, "", org, user, backend, place, target, HomeGuard{}, actor, "")
+}
+
+// BeginCephFSHomeRemoval is BeginHomeRemoval of a CephFS home bound to its incarnation and to guard, its
+// generation and guard as they were read with it (#2244), asked by operator by. A CephFS removal begun through
+// BeginHomeRemoval is bound to neither, as one admitted before they were recorded, which a run refuses for a
+// home that holds its guard.
+func (a *Allocator) BeginCephFSHomeRemoval(ctx context.Context, org, user int64, place, incarnation string,
+	guard HomeGuard, by string,
+) (HomeRemoval, error) {
+	return a.beginHomeRemoval(ctx, "", org, user, config.HomesCephFS, place, incarnation, guard, OperatorActor(by), "")
+}
+
+// ResumeCephFSHomeRemoval is ResumeHomeRemoval of a CephFS home read as incarnation and guard (#2244): refused
+// while the home was given again since (its generation moved), or holds a guard the removal was not admitted
+// with. A guard the removal was admitted with and that is gone now resumes, for its run to judge.
+func (a *Allocator) ResumeCephFSHomeRemoval(ctx context.Context, id string, org, user int64, place, incarnation string,
+	guard HomeGuard, by string,
+) (HomeRemoval, error) {
+	if strings.TrimSpace(id) == "" {
+		return HomeRemoval{}, fmt.Errorf("%w: it names no removal to resume", ErrHomeRemovalRefused)
+	}
+
+	return a.beginHomeRemoval(ctx, id, org, user, config.HomesCephFS, place, incarnation, guard, OperatorActor(by), "")
+}
+
+// RequestCephFSHomeRemoval is RequestHomeRemoval of the owner's CephFS home, bound to its incarnation and guard
+// as the control plane read them before it asked (#2244).
+func (a *Allocator) RequestCephFSHomeRemoval(ctx context.Context, org, user int64, place, incarnation string,
+	guard HomeGuard,
+) (HomeRemoval, error) {
+	return a.beginHomeRemoval(ctx, "", org, user, config.HomesCephFS, place, incarnation, guard, OwnerActor(user), "")
 }
 
 // RequestHomeRemoval is the owner org/user's own request for their home's removal (#1465): admitted as an
@@ -472,7 +537,8 @@ func (a *Allocator) RequestHomeRemoval(ctx context.Context, org, user int64, bac
 		return HomeRemoval{}, fmt.Errorf("%w: only an EFS home's request names a file system", ErrHomeRemovalRefused)
 	}
 
-	return a.beginHomeRemoval(ctx, "", org, user, backend, place, incarnation, OwnerActor(user), fileSystem)
+	return a.beginHomeRemoval(ctx, "", org, user, backend, place, incarnation, HomeGuard{}, OwnerActor(user),
+		fileSystem)
 }
 
 // ErrNoAccessPointRecorded is an owner's request for an EFS home the ledger records no access point of
@@ -490,7 +556,7 @@ func (a *Allocator) ResumeHomeRemoval(ctx context.Context, id string, org, user 
 		return HomeRemoval{}, fmt.Errorf("%w: it names no removal to resume", ErrHomeRemovalRefused)
 	}
 
-	return a.beginHomeRemoval(ctx, id, org, user, backend, place, target, OperatorActor(by), "")
+	return a.beginHomeRemoval(ctx, id, org, user, backend, place, target, HomeGuard{}, OperatorActor(by), "")
 }
 
 // ErrHomeReadStale is a CephFS removal asked for an incarnation of the home a removal has since carried out
@@ -505,7 +571,7 @@ var ErrHomeAlreadyRemoved = errors.New("the home was removed already, and none h
 // beginHomeRemoval is BeginHomeRemovalAs, held to the open removal expect where it names one; an owner's
 // EFS request names fileSystem, and its target is read where it is admitted.
 func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, user int64, backend, place,
-	target string, actor HomeRemovalActor, fileSystem string,
+	target string, guard HomeGuard, actor HomeRemovalActor, fileSystem string,
 ) (HomeRemoval, error) {
 	if err := actor.check(); err != nil {
 		return HomeRemoval{}, err
@@ -522,6 +588,10 @@ func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, us
 	}
 
 	by := actor.String()
+
+	if err := guard.check(backend, target); err != nil {
+		return HomeRemoval{}, fmt.Errorf("%w: %w", ErrHomeRemovalRefused, err)
+	}
 
 	switch {
 	case backend == config.HomesCephFS && target != "" && !config.CephFSIncarnationValid(target):
@@ -626,6 +696,15 @@ func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, us
 				"read as %q; read it again by that removal's id (--removal %s), never by a command that names none, "+
 				"and abandon the removal only if the home is still another", ErrHomeRemovalRefused, open.ID,
 				open.Target, target, open.ID)
+		case resume && backend == config.HomesCephFS && open.Backend == backend && open.Place == place &&
+			target != "" && (open.Generation != guard.Generation || (open.Guarded == 0 && guard.Guarded)):
+			// THE SAME INCARNATION GIVEN AGAIN SINCE (its generation moved, a restored ledger's removal), or holding
+			// a guard this removal was not admitted with (#2244): not the home it was asked for. A guard admitted
+			// and gone now resumes, for its run to judge whether a run of it deleted it.
+			return fmt.Errorf("%w: removal %s of this owner's home was admitted at generation %q, guarded %v, and "+
+				"their home was read at generation %q, guarded %v: it was given again since; abandon the removal and "+
+				"ask again", ErrHomeRemovalRefused, open.ID, open.Generation, open.Guarded == 1, guard.Generation,
+				guard.Guarded)
 		case resume && backend == config.HomesCephFS && open.Backend == backend && open.Place == place:
 		case resume && open.Backend == backend && open.Place == place && open.Target != target:
 			// BOUND FOR GOOD: a removal never acts on another access point than the one it was
@@ -700,13 +779,19 @@ func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, us
 		}
 
 		now := ts(a.now())
+		guarded := int64(0)
+		if guard.Guarded {
+			guarded = 1
+		}
+
 		if err := q.InsertHomeRemoval(ctx, ledgerdb.InsertHomeRemovalParams{ID: id, OrgID: org, UserID: user,
-			Backend: backend, Place: place, RequestedBy: by, RequestedAt: now, Target: target}); err != nil {
+			Backend: backend, Place: place, RequestedBy: by, RequestedAt: now, Target: target,
+			Generation: guard.Generation, Guarded: guarded}); err != nil {
 			return fmt.Errorf("alloc: record owner %d/%d's home removal: %w", org, user, err)
 		}
 
 		out = HomeRemoval{ID: id, Org: org, User: user, Backend: backend, Place: place, RequestedBy: by,
-			RequestedAt: now, Open: true, Target: target, Phase: HomeRemovalAdmitted}
+			RequestedAt: now, Open: true, Target: target, Phase: HomeRemovalAdmitted, Guard: guard}
 
 		admitted := ledgerdb.HomeRemoval{ID: id, OrgID: org, UserID: user}
 		if err := recordRemovalEventTx(ctx, q, &admitted, now, HomeRemovalRequested, actor,

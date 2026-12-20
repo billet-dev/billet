@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1000,6 +1001,13 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	t.Cleanup(homes.Close)
 
 	remover, ok := homes.homes.(homeRemoverClient)
+
+	// incarnationOf is the owner's home's incarnation as its state's read answers it.
+	incarnationOf := func(ctx context.Context, o agentauth.Owner) (string, error) {
+		home, err := remover.State(ctx, o)
+
+		return home.Incarnation, err
+	}
 	if !ok {
 		t.Fatal("the control plane's CephFS homes client removes nothing")
 	}
@@ -1041,13 +1049,16 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 					continue
 				}
 
-				incarnation, err := remover.Incarnation(cleanupCtx, o)
+				home, err := remover.State(cleanupCtx, o)
+				incarnation := home.Incarnation
+
 				if err == nil && incarnation != "" {
-					err = remover.Remove(cleanupCtx, o, incarnation, liveCephReady)
+					// A REMOVAL OF THE CLEANUP'S OWN, which marks the home as any run does.
+					err = remover.Remove(cleanupCtx, o, home, liveCleanupRemoval, liveCephReady)
 				}
 
 				if err == nil {
-					incarnation, err = remover.Incarnation(cleanupCtx, o)
+					incarnation, err = incarnationOf(cleanupCtx, o)
 				}
 
 				switch {
@@ -1095,7 +1106,8 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	grant := func(o agentauth.Owner) agentauth.Home {
 		t.Helper()
 
-		home, err := homes.homes.Ensure(ctx, o, computes[o])
+		// NO CLAIM TO LOSE: this test gives the key itself, not through a controller, so its fence holds.
+		home, err := homes.homes.EnsureFenced(ctx, o, computes[o], func(context.Context) error { return nil })
 		if err != nil {
 			t.Fatalf("give %s a key to their home: %v", o, err)
 		}
@@ -1110,7 +1122,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	grants := map[agentauth.Owner]agentauth.Home{}
 
 	for _, o := range []agentauth.Owner{owner, held} {
-		if before, err := remover.Incarnation(ctx, o); err != nil || before != "" {
+		if before, err := incarnationOf(ctx, o); err != nil || before != "" {
 			t.Fatalf("%s's home before this run gave them anything: incarnation %q, %v; want it absent", o, before, err)
 		}
 
@@ -1128,7 +1140,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 			t.Fatalf("fill %s's home: %v", o, err)
 		}
 
-		incarnation, err := remover.Incarnation(ctx, o)
+		incarnation, err := incarnationOf(ctx, o)
 		if err != nil || incarnation == "" {
 			t.Fatalf("%s's home once filled: incarnation %q, %v; want it there", o, incarnation, err)
 		}
@@ -1138,6 +1150,18 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		if got := listed(grants[o]); got.root != rootOf[o] || !slices.Equal(got.entries, liveTree) {
 			t.Fatalf("%s's home holds %+v once filled; want its root %s and %v", o, got, rootOf[o], liveTree)
 		}
+	}
+
+	// THE OWNER'S OWN KEY CANNOT TOUCH ITS HOME'S GUARD (#2244): mounted with it, the home's `.snap` lists the guard
+	// its start took, a snapshot the owner makes there is refused, and so is the guard's removal; the cluster still
+	// says the home holds it afterwards.
+	if err := throughCephHome(ctx, conf, fuseImage, grants[owner], t.TempDir(),
+		ownerCannotTouchGuard(filledAs[owner])); err != nil {
+		t.Fatalf("%s's own key and its home's guard: %v", owner, err)
+	}
+
+	if home, err := remover.State(ctx, owner); err != nil || !home.Guarded || home.Incarnation != filledAs[owner] {
+		t.Fatalf("%s's home once its owner tried its guard: %+v, %v; want it guarded, as filled", owner, home, err)
 	}
 
 	// REFUSED WHILE A WORKSPACE HOLDS THE HOME, before anything is removed: no removal is recorded, the subvolume is
@@ -1151,7 +1175,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatalf("a refused removal recorded %+v, %v; want no removal recorded at all", records, err)
 	}
 
-	if got, err := remover.Incarnation(ctx, held); err != nil || got != filledAs[held] {
+	if got, err := incarnationOf(ctx, held); err != nil || got != filledAs[held] {
 		t.Fatalf("the held owner's home after the refused removal: incarnation %q, %v; want %s", got, err,
 			filledAs[held])
 	}
@@ -1169,7 +1193,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatalf("revoke the owner's key: %v", err)
 	}
 
-	if got, err := remover.Incarnation(ctx, owner); err != nil || got != filledAs[owner] {
+	if got, err := incarnationOf(ctx, owner); err != nil || got != filledAs[owner] {
 		t.Fatalf("the owner's home before its removal: incarnation %q, %v; want the one filled, %s", got, err,
 			filledAs[owner])
 	}
@@ -1191,7 +1215,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 			recorded, found, err, filledAs[owner])
 	}
 
-	if gone, err := remover.Incarnation(ctx, owner); err != nil || gone != "" {
+	if gone, err := incarnationOf(ctx, owner); err != nil || gone != "" {
 		t.Fatalf("the owner's home after its removal: incarnation %q, %v; want it absent", gone, err)
 	}
 
@@ -1201,7 +1225,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 		t.Fatalf("the owner's home given again holds %v after its removal; want nothing", got.entries)
 	}
 
-	fresh, err := remover.Incarnation(ctx, owner)
+	fresh, err := incarnationOf(ctx, owner)
 	if err != nil || fresh == "" || fresh == filledAs[owner] {
 		t.Fatalf("the owner's home given again: incarnation %q, %v; want a fresh one, not %s", fresh, err,
 			filledAs[owner])
@@ -1281,5 +1305,76 @@ func TestTheMountsAtAPathAreCountedAndOnlyOneIsRead(t *testing.T) {
 
 	if _, _, _, err := soleMountIn("515 21 0:93 / /tmp/x rw shared:1 fuse.ceph-fuse ceph-fuse rw", "/tmp/x"); err == nil {
 		t.Error("a line with no separator was read as a mount")
+	}
+}
+
+// liveCleanupRemoval is the removal the CephFS live test's cleanup removes a home it left by.
+const liveCleanupRemoval = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+
+// ownerCannotTouchGuard is run on a home of incarnation's root mounted with its owner's own key (#2244): the home's
+// `.snap` must list exactly its one guard, as its owner sees it (`_billet-guard-<incarnation>_<inode>`, measured on
+// 20.2.3, 2026-12-19); the owner's `mkdir` there must be refused for permission (EACCES or EPERM), and its `rmdir` of
+// the guard refused as invalid (EINVAL), as measured, never another failure a broken mount would give; and the
+// listing must be whole afterwards, nothing added and nothing gone. A home's key carries no `s` on its MDS cap, which
+// is what refuses both.
+func ownerCannotTouchGuard(incarnation string) func(context.Context, int) error {
+	return func(_ context.Context, root int) error {
+		snap, err := unix.Openat(root, ".snap", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return fmt.Errorf("open the home's .snap: %w", err)
+		}
+		defer unix.Close(snap)
+
+		// listing reads the whole of .snap through a descriptor of its own, closed when it is read, so the one held
+		// here is never closed under it.
+		listing := func() ([]string, error) {
+			dup, err := unix.FcntlInt(uintptr(snap), unix.F_DUPFD_CLOEXEC, 0)
+			if err != nil {
+				return nil, err
+			}
+
+			f := os.NewFile(uintptr(dup), ".snap")
+			defer f.Close()
+
+			if _, err := f.Seek(0, 0); err != nil {
+				return nil, err
+			}
+
+			names, err := f.Readdirnames(-1)
+			slices.Sort(names)
+
+			return names, err
+		}
+
+		alias := regexp.MustCompile(`^_billet-guard-` + regexp.QuoteMeta(incarnation) + `_[1-9][0-9]*$`)
+
+		before, err := listing()
+		if err != nil || len(before) != 1 || !alias.MatchString(before[0]) {
+			return errors.Join(fmt.Errorf("the home's .snap lists %v; want its one guard, of %s", before,
+				incarnation), err)
+		}
+
+		switch err := unix.Mkdirat(snap, "owner-made", 0o700); {
+		case err == nil:
+			// THE SNAPSHOT IT MADE, taken back so the home's removal is not refused for it.
+			return errors.Join(errors.New("the owner's own key made a snapshot of its home"),
+				unix.Unlinkat(snap, "owner-made", unix.AT_REMOVEDIR))
+		case !errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EPERM):
+			return fmt.Errorf("the owner's mkdir in .snap failed otherwise than refused: %w", err)
+		}
+
+		switch err := unix.Unlinkat(snap, before[0], unix.AT_REMOVEDIR); {
+		case err == nil:
+			return errors.New("the owner's own key removed its home's guard")
+		case !errors.Is(err, unix.EINVAL):
+			return fmt.Errorf("the owner's rmdir of the guard failed otherwise than refused: %w", err)
+		}
+
+		after, err := listing()
+		if err != nil || !slices.Equal(after, before) {
+			return errors.Join(fmt.Errorf("the home's .snap lists %v once its owner tried; want %v", after, before), err)
+		}
+
+		return nil
 	}
 }
