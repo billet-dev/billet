@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/goldenspec"
 	"github.com/billet-dev/billet/internal/guestclone"
@@ -261,7 +262,10 @@ func Build(ctx context.Context, req Request, checkout string, steps Steps) Outco
 		return Outcome{State: Failed, Reason: why, Commit: commit, Digest: digest}
 	}
 
-	if ctx.Err() != nil {
+	// PAST ITS BOUND BY ITS DEADLINE'S TIME TOO (#2342): a build that ended just past build.timeout is
+	// timed out, though its context has not been told yet. The real clock, the one its context's
+	// deadline was taken on; Steps.Now is the token wait's alone.
+	if deadline.Passed(ctx, time.Now()) != nil {
 		return Outcome{State: Failed, Reason: guesthold.RefusedTimedOut, Commit: commit, Digest: digest}
 	}
 
@@ -276,18 +280,18 @@ func Build(ctx context.Context, req Request, checkout string, steps Steps) Outco
 // build's own timeout, and reports whether it does. A look that could not tell looks
 // again; only a token held ends the wait early.
 func awaitToken(ctx context.Context, req Request, steps Steps) bool {
-	deadline := steps.now().Add(min(TokenWait, req.Timeout))
+	until := steps.now().Add(min(TokenWait, req.Timeout))
 
 	for {
 		// THE DEADLINE FIRST: a guest paused across it that finds a token on waking took it
 		// past its bound.
-		if !steps.now().Before(deadline) {
+		if !steps.now().Before(until) {
 			return false
 		}
 
 		// AND AGAIN ONCE ONE IS SEEN: a guest paused during the look took it past its bound.
 		if held, err := steps.TokenHeld(); err == nil && held {
-			return steps.now().Before(deadline) && ctx.Err() == nil
+			return steps.now().Before(until) && ctx.Err() == nil
 		}
 
 		pause := time.NewTimer(cmp.Or(steps.Poll, tokenPoll))

@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -502,6 +504,42 @@ func TestARemovalsTagIsWrittenAndTakenOffByTheAccessPointsID(t *testing.T) {
 
 		if err := c.UntagAccessPoint(t.Context(), bad, "billet:removal"); err == nil {
 			t.Errorf("an untag of %q was sent", bad)
+		}
+	}
+}
+
+// failingTransport answers every request with its error, as a transport whose dial a deadline or a
+// cancellation ended does.
+type failingTransport struct{ err error }
+
+func (f failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, f.err
+}
+
+// A REQUEST ENDED BY A DEADLINE ITS CONTEXT HAS NOT BEEN TOLD OF SAYS THE DEADLINE (#2342), never a nil
+// it wrapped: its context's error was nil when the transport's failure was in hand.
+func TestARequestADeadlineEndedSaysTheDeadline(t *testing.T) {
+	t.Parallel()
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		err  error
+		want error
+	}{
+		"a context's deadline, untold":    {t.Context(), context.DeadlineExceeded, context.DeadlineExceeded},
+		"the poller's deadline, untold":   {t.Context(), &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}, context.DeadlineExceeded},
+		"a cancellation the context says": {cancelled, context.Canceled, context.Canceled},
+	} {
+		c := New("us-west-2", "https://efs.invalid", awscreds.Static(awssig.Credentials{AccessKeyID: "AKIDEXAMPLE",
+			SecretAccessKey: "caller-secret"}), &http.Client{Transport: failingTransport{err: tc.err}})
+		c.sleep = func(context.Context, time.Duration) error { return nil }
+
+		_, err := c.DescribeAccessPoint(tc.ctx, "fsap-0123456789abcdef0")
+		if !errors.Is(err, tc.want) || strings.Contains(err.Error(), "%!") {
+			t.Errorf("%s: %v, want %v, said whole", name, err, tc.want)
 		}
 	}
 }

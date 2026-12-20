@@ -34,6 +34,7 @@ import (
 	"github.com/billet-dev/billet/internal/awscreds"
 	"github.com/billet-dev/billet/internal/awssig"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/efshome"
 )
 
@@ -261,8 +262,15 @@ func (c *Client) once(ctx context.Context, method, target string, payload []byte
 			return 0, nil, nil, ErrRedirected
 		}
 
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return 0, nil, nil, fmt.Errorf("awsefs: %w", ctx.Err())
+		// THE CONTEXT'S END, OR ITS DEADLINE WHERE IT HAS NOT BEEN TOLD YET (#2342): wrapping a nil
+		// ctx.Err() said nothing.
+		if errors.Is(err, context.Canceled) || deadline.Timeout(err) {
+			end := deadline.Passed(ctx, time.Now())
+			if end == nil {
+				end = context.DeadlineExceeded
+			}
+
+			return 0, nil, nil, fmt.Errorf("awsefs: %w", end)
 		}
 
 		return 0, nil, nil, errors.New("awsefs: the request failed before EFS answered")
