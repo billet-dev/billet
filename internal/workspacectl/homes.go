@@ -452,7 +452,8 @@ func (c *Controller) makeStartHome(ctx context.Context, ws workspace.Workspace, 
 	// THE OBLIGATION BEFORE THE KEY: a record that fails makes no key.
 	// THE GIVE'S BOUND IS ANCHORED BEFORE ITS RECORD, by the wall clock: a process that stopped after the record and
 	// before it took the time would otherwise begin its bound late. The bound is this attempt's; a retry is another.
-	attempt := c.now().Round(0)
+	attempt := c.now()
+	attemptMono := time.Now()
 
 	if err := c.alloc.RecordComputeHome(ctx, cmp.ID, place, entity, ws.OrganisationID, ws.OwnerID); err != nil {
 		return nodeapi.HomeDelivery{}, fmt.Errorf("record the home's key owed its revocation: %w", err)
@@ -463,11 +464,16 @@ func (c *Controller) makeStartHome(ctx context.Context, ws workspace.Workspace, 
 	// process stopped across a handover changes nothing once its successor revoked the key or a removal was admitted.
 	var home nodeapi.HomeDelivery
 
-	// within is the bound read now: never past it, nor before the attempt (a clock stepped back proves nothing).
+	// within is the bound read now, by the wall clock and by this process's monotonic clock both: never past it, and
+	// never before the last reading (a clock stepped back proves nothing).
+	last := attempt.Round(0)
 	within := func() error {
-		if elapsed := c.now().Round(0).Sub(attempt); elapsed < 0 || elapsed > homeFenceBound {
+		now := c.now().Round(0)
+		if now.Before(last) || now.Sub(attempt.Round(0)) > homeFenceBound || time.Since(attemptMono) > homeFenceBound {
 			return errStaleGive
 		}
+
+		last = now
 
 		return nil
 	}

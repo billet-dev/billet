@@ -762,14 +762,14 @@ func mustState(t *testing.T, h *Homes) HomeState {
 	return state
 }
 
-// ENSURE ASKS ITS FENCE BEFORE EACH CHANGE IT MAKES (#2244): before the subvolume's `create`, its guard, its
-// generation and the key's authorize, in that order; a fence that refuses at any of them stops that change and every
+// ENSURE ASKS ITS FENCE BEFORE EACH CHANGE IT MAKES (#2244): before the subvolume's `create`, its guard, the group's
+// generations marker, its generation and the key's authorize, in that order; a fence that refuses at any of them stops that change and every
 // one after it, so a give whose caller lost its claim changes nothing more of the cluster.
 func TestEnsureAsksItsFenceBeforeEachChange(t *testing.T) {
 	t.Parallel()
 
-	changes := []string{"fs subvolume create homes h", "fs subvolume snapshot create", "fs subvolume metadata set",
-		"fs subvolume authorize"}
+	changes := []string{"fs subvolume create homes h", "fs subvolume snapshot create",
+		"fs subvolume create homes " + generationsMarker, "fs subvolume metadata set", "fs subvolume authorize"}
 
 	for refuse := 1; refuse <= len(changes); refuse++ {
 		f := newHomesFake()
@@ -910,8 +910,12 @@ func TestAHomeGoneAsItWasReadAgainIsProvedGone(t *testing.T) {
 				f.removed[name] = true
 				f.snapshots[name] = nil
 			case readAgain && back && strings.HasPrefix(key, "fs subvolumegroup getpath"):
+				// MADE AGAIN BY ITS PROOF: another incarnation, holding nothing of the one gone.
 				f.before = nil
 				f.removed[name] = false
+				f.incarnation = "0f7c3d1e-8a2b-4c5d-9e6f-a1b2c3d4e5f6"
+				delete(f.generation, name)
+				delete(f.removing, name)
 			}
 		}
 

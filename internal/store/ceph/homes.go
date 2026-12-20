@@ -353,6 +353,12 @@ func (h *Homes) guard(ctx context.Context, name, at string, made bool, ready fun
 		return err
 	}
 
+	// THE FENCE AGAIN, just before the write: the marker's command is a change of its own, and what its successor
+	// did while it ran is seen here.
+	if err := ready(ctx); err != nil {
+		return err
+	}
+
 	_, err = h.cmd(ctx, "fs", "subvolume", "metadata", "set", h.cfg.FS, name, homeGenerationKey, generation,
 		"--group_name", h.cfg.Group)
 
