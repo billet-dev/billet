@@ -1,4 +1,4 @@
--- migration 175: golden_store_listings
+-- migration 176: golden_store_listings
 --
 -- A STORE'S GOLDENS ARE HELD TO server.workspaces.max_storage ONLY ONCE A HOST THAT SAYS WHAT THEY HOLD
 -- HAS LISTED IT (#516 stage 4, ADR-017). A golden still holding its disk in a store counts against the

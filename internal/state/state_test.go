@@ -1157,6 +1157,8 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 			`DROP INDEX goldens_builder_compute_idx`,
 			`ALTER TABLE goldens DROP COLUMN listing_unread`,
 			`DROP TABLE golden_store_listings`,
+			`ALTER TABLE home_removals DROP COLUMN guarded`,
+			`ALTER TABLE home_removals DROP COLUMN generation`,
 			`ALTER TABLE leases DROP COLUMN proved_at`,
 			`ALTER TABLE leases DROP COLUMN proved_holder`,
 			`ALTER TABLE leases DROP COLUMN launch_custody_hash`,

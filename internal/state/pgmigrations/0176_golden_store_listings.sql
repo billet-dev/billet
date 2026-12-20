@@ -1,6 +1,6 @@
--- migration 175: golden_store_listings
+-- migration 176: golden_store_listings
 --
--- The twin of internal/state/migrations/0175_golden_store_listings.sql; the reasoning is there.
+-- The twin of internal/state/migrations/0176_golden_store_listings.sql; the reasoning is there.
 
 -- +billet:statement
 CREATE TABLE golden_store_listings (

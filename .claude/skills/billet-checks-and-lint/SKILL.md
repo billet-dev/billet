@@ -16,6 +16,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 ### The gate and CI: [references/gate.md](references/gate.md)
 
 - **A session verifies what it changed with `scripts/gates/verify.sh`; the full gate is CI's.**
+- **A test that walks every package's source runs, by name, for any Go change (#2355).**
 - **Before an admin merge, every session runs the one pre-merge gate, `scripts/gates/premerge.sh <base>`, on billet-testenv, in a gate slot.**
 - **Premerge races the packages whose own non-test Go changed, under the heavy lock, and tests a changed ledger against a throwaway PostgreSQL of CI's image (#2068).**
 - **A green `scripts/gates/check.sh` is necessary, not sufficient.**

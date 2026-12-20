@@ -187,5 +187,6 @@ var pgMigrationsAreFrozen = map[int]struct{ Name, Sum string }{
 	172: {"golden_disk_bytes", "725adbb22a4b2afb07950478ed4f8dedb86dc023abc957e09b4bc2d9d0fb695c"},
 	173: {"idle_stop", "7f6be4fc258b0d9c247fee439fbcea69774fa552156ba00426df021c2d92188f"},
 	174: {"lease_launch", "daaa3dcfa34862438381ea2b25486aa73bc7d845f36fd98ac87a0d4b3aa0e2d0"},
-	175: {"golden_store_listings", "3cbcad120fad7ba24c67c9c40c171fb0af8a2a2db3ad5a9b32a93013880d350d"},
+	175: {"home_removal_guard", "b385e11d56f4e5895831b9f3d6fc558dcd6f0b4e9225c5680698bbb98f52d610"},
+	176: {"golden_store_listings", "3cbcad120fad7ba24c67c9c40c171fb0af8a2a2db3ad5a9b32a93013880d350d"},
 }

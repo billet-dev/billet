@@ -10,6 +10,9 @@ import (
 )
 
 // readyNow lets a removal go under the context it was asked under.
+// testRemoval is the removal a test's Remove is asked for.
+const testRemoval = "0123456789abcdef0123456789abcdef"
+
 func readyNow(ctx context.Context) (context.Context, context.CancelFunc, error) {
 	return ctx, func() {}, nil
 }
@@ -76,7 +79,7 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 	name := h.Name(homeOwner)
 	rm := "fs subvolume rm homes " + name + " --group_name billet"
 
-	if err := h.Remove(t.Context(), homeOwner, homeIncarnation, readyNow); err != nil {
+	if err := h.Remove(t.Context(), homeOwner, HomeState{Incarnation: homeIncarnation}, testRemoval, readyNow); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 
@@ -86,19 +89,20 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 		t.Fatalf("Remove ran %v; want %q, then the subvolume read absent", cmds, rm)
 	}
 
-	// GONE BETWEEN ITS READ AND ITS REMOVAL, which answers ENOENT, IS REMOVED, on the same proof.
+	// GONE BETWEEN ITS READ AND ITS MARK, which answers ENOENT, IS REMOVED on the same proof, and nothing destructive
+	// is asked of whatever is under the name now (#2244).
 	gone := newHomesFake()
 	gone.answer[rm] = reply{err: cacheExitError{code: exitENOENT, message: "Error ENOENT"}}
 
-	if err := newTestHomes(t, gone).Remove(t.Context(), homeOwner, homeIncarnation,
+	if err := newTestHomes(t, gone).Remove(t.Context(), homeOwner, HomeState{Incarnation: homeIncarnation}, testRemoval,
 		func(ctx context.Context) (context.Context, context.CancelFunc, error) {
 			gone.mu.Lock()
 			gone.removed[name] = true
 			gone.mu.Unlock()
 
 			return ctx, func() {}, nil
-		}); err != nil || !slices.Contains(gone.commands(), rm) {
-		t.Fatalf("a home gone before its removal was sent answered %v after %v; want it removed, its rm sent",
+		}); err != nil || slices.Contains(gone.commands(), rm) {
+		t.Fatalf("a home gone before its mark was set answered %v after %v; want it proved gone, no rm sent",
 			err, gone.commands())
 	}
 
@@ -106,7 +110,7 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 	back := newHomesFake()
 	back.answer[rm] = reply{err: cacheExitError{code: exitENOENT, message: "Error ENOENT"}}
 
-	if err := newTestHomes(t, back).Remove(t.Context(), homeOwner, homeIncarnation, readyNow); err == nil {
+	if err := newTestHomes(t, back).Remove(t.Context(), homeOwner, HomeState{Incarnation: homeIncarnation}, testRemoval, readyNow); err == nil {
 		t.Fatal("a removal answered ENOENT, the home read there after it, was reported removed")
 	}
 
@@ -127,7 +131,7 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 		f := newHomesFake()
 		setup(f)
 
-		err := newTestHomes(t, f).Remove(t.Context(), homeOwner, homeIncarnation, readyNow)
+		err := newTestHomes(t, f).Remove(t.Context(), homeOwner, HomeState{Incarnation: homeIncarnation}, testRemoval, readyNow)
 		if err == nil {
 			t.Errorf("%s: reported the home removed", what)
 		}
@@ -137,7 +141,7 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 		}
 	}
 
-	if err := h.Remove(t.Context(), agentauth.Owner{}, homeIncarnation, readyNow); err == nil {
+	if err := h.Remove(t.Context(), agentauth.Owner{}, HomeState{Incarnation: homeIncarnation}, testRemoval, readyNow); err == nil {
 		t.Error("an owner who is not GitHub's ids was removed")
 	}
 }
@@ -269,7 +273,7 @@ func TestARemovalIsAskedOnlyOfTheIncarnationItNames(t *testing.T) {
 		f := newHomesFake()
 		f.removed[name] = c.absent
 
-		err := newTestHomes(t, f).Remove(t.Context(), homeOwner, c.incarnation, readyNow)
+		err := newTestHomes(t, f).Remove(t.Context(), homeOwner, HomeState{Incarnation: c.incarnation}, testRemoval, readyNow)
 
 		switch {
 		case c.want == nil && err != nil:
@@ -285,7 +289,7 @@ func TestARemovalIsAskedOnlyOfTheIncarnationItNames(t *testing.T) {
 
 	// A WORD THAT IS NO INCARNATION ASKS NOTHING AT ALL.
 	f := newHomesFake()
-	if err := newTestHomes(t, f).Remove(t.Context(), homeOwner, "fsap-0123456789abcdef0", readyNow); err == nil ||
+	if err := newTestHomes(t, f).Remove(t.Context(), homeOwner, HomeState{Incarnation: "fsap-0123456789abcdef0"}, testRemoval, readyNow); err == nil ||
 		len(f.commands()) != 0 {
 		t.Errorf("a removal naming no incarnation's spelling answered %v after %v", err, f.commands())
 	}
@@ -306,7 +310,7 @@ func TestARemovalAsksReadyAfterItsReadAndBeforeItsRemoval(t *testing.T) {
 
 	refused := errors.New("the run no longer holds the removal")
 
-	err := h.Remove(t.Context(), homeOwner, homeIncarnation,
+	err := h.Remove(t.Context(), homeOwner, HomeState{Incarnation: homeIncarnation}, testRemoval,
 		func(context.Context) (context.Context, context.CancelFunc, error) {
 			before = f.commands()
 
@@ -324,7 +328,7 @@ func TestARemovalAsksReadyAfterItsReadAndBeforeItsRemoval(t *testing.T) {
 	absent := newHomesFake()
 	absent.removed[name] = true
 
-	if err := newTestHomes(t, absent).Remove(t.Context(), homeOwner, homeIncarnation,
+	if err := newTestHomes(t, absent).Remove(t.Context(), homeOwner, HomeState{Incarnation: homeIncarnation}, testRemoval,
 		func(context.Context) (context.Context, context.CancelFunc, error) {
 			return nil, nil, refused
 		}); !errors.Is(err, refused) {
@@ -345,7 +349,7 @@ func TestARemovalAsksReadyAfterItsReadAndBeforeItsRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := h.Remove(t.Context(), homeOwner, homeIncarnation,
+	if err := h.Remove(t.Context(), homeOwner, HomeState{Incarnation: homeIncarnation}, testRemoval,
 		func(ctx context.Context) (context.Context, context.CancelFunc, error) {
 			return context.WithValue(ctx, key{}, "ready"), func() {}, nil
 		}); err != nil {
@@ -397,7 +401,7 @@ func TestARemovalWhoseReadCouldNotBeToldAsksNothing(t *testing.T) {
 
 		readies := 0
 
-		err := newTestHomes(t, f).Remove(t.Context(), homeOwner, homeIncarnation,
+		err := newTestHomes(t, f).Remove(t.Context(), homeOwner, HomeState{Incarnation: homeIncarnation}, testRemoval,
 			func(ctx context.Context) (context.Context, context.CancelFunc, error) {
 				readies++
 
@@ -435,7 +439,7 @@ func TestARemovalReadsTheHomeAgainNeverRemembersIt(t *testing.T) {
 
 	readies := 0
 
-	err = h.Remove(t.Context(), homeOwner, first, func(ctx context.Context) (context.Context, context.CancelFunc, error) {
+	err = h.Remove(t.Context(), homeOwner, HomeState{Incarnation: first}, testRemoval, func(ctx context.Context) (context.Context, context.CancelFunc, error) {
 		readies++
 
 		return ctx, func() {}, nil
@@ -461,11 +465,18 @@ func TestARemovalsProofReadsTheGroupAgain(t *testing.T) {
 	rm := "fs subvolume rm homes " + name + " --group_name billet"
 	getpath := "fs subvolumegroup getpath homes billet"
 
-	err := h.Remove(t.Context(), homeOwner, homeIncarnation,
+	readies := 0
+
+	// AT THE SECOND READY, just before `rm`, so the group's answer changes only for the proof after it.
+	err := h.Remove(t.Context(), homeOwner, HomeState{Incarnation: homeIncarnation}, testRemoval,
 		func(ctx context.Context) (context.Context, context.CancelFunc, error) {
-			f.mu.Lock()
-			f.answer[getpath] = reply{out: []byte("\n/volumes/other\n")}
-			f.mu.Unlock()
+			readies++
+
+			if readies == 2 {
+				f.mu.Lock()
+				f.answer[getpath] = reply{out: []byte("\n/volumes/other\n")}
+				f.mu.Unlock()
+			}
 
 			return ctx, func() {}, nil
 		})
