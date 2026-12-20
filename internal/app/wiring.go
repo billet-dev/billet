@@ -109,10 +109,10 @@ func (p Provisioner) EnsureScaleSet(
 	return &server.ScaleSet{ID: set.ID, Name: set.Name, Group: set.Group}, nil
 }
 
-// DescribeScaleSet looks a tier's scale set up by its name and runner group without making one, nil
-// when there is none (#2377).
-func (p Provisioner) DescribeScaleSet(ctx context.Context, name, group string) (*server.ScaleSet, error) {
-	set, _, err := p.Client.Describe(ctx, name, group)
+// FindScaleSet looks a tier's scale set up by its name and runner group without making one, nil when
+// there is none, held to its labels as EnsureScaleSet's adoption holds it (#2377).
+func (p Provisioner) FindScaleSet(ctx context.Context, name, group string, labels []string) (*server.ScaleSet, error) {
+	set, err := p.Client.FindScaleSet(ctx, name, group, labels)
 	if err != nil || set == nil {
 		return nil, err
 	}

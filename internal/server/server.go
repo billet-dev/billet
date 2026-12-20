@@ -41,10 +41,11 @@ type Provisioner interface {
 }
 
 // ScaleSetDescriber looks a tier's scale set up by its name and runner group without making one,
-// answering nil when there is none. A provisioner that does not is never asked whether its set was
-// made again (#2377).
+// answering nil when there is none, and refusing one whose labels are not the ones given, as
+// EnsureScaleSet's adoption refuses it. A provisioner that does not is never asked whether its set
+// was made again (#2377).
 type ScaleSetDescriber interface {
-	DescribeScaleSet(ctx context.Context, name, group string) (*ScaleSet, error)
+	FindScaleSet(ctx context.Context, name, group string, labels []string) (*ScaleSet, error)
 }
 
 type trustedRunnerGroupValidator interface {
@@ -1089,8 +1090,24 @@ func (s *Server) followRemadeScaleSet(ctx context.Context, t *config.Tier, set *
 		return false
 	}
 
-	found, err := describer.DescribeScaleSet(ctx, t.ScaleSetName(), t.RunnerGroup)
-	if err != nil || found == nil || found.ID == set.ID || found.ID == 0 {
+	// THE LABELS A START ADOPTS A SET BY (reconcile's EnsureScaleSet), so a running plane and a
+	// restarted one take the same set or neither.
+	found, err := describer.FindScaleSet(ctx, t.ScaleSetName(), t.RunnerGroup, []string{t.ScaleSetName()})
+
+	switch {
+	case err != nil:
+		s.log.Warn("this tier's session could not be opened, and whether its scale set was made again could not "+
+			"be read; it is asked again at the next failed open", "tier", t.Label, "runs_on", t.ScaleSetName(),
+			"scale_set", set.ID, "error", err)
+
+		return false
+	case found == nil:
+		s.log.Warn("this tier's session could not be opened, and GitHub names no scale set of its name; it is "+
+			"asked again at the next failed open, and a restart makes the set again", "tier", t.Label,
+			"runs_on", t.ScaleSetName(), "scale_set", set.ID)
+
+		return false
+	case found.ID == set.ID || found.ID == 0:
 		return false
 	}
 

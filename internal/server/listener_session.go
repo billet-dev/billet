@@ -219,8 +219,9 @@ func (l *Listener) followScaleSet(ctx context.Context) {
 
 	if forgetter, ok := l.completionStore.(keptForgetter); ok && old.ScaleSetID != 0 {
 		if forgot, err := forgetter.ForgetKeptAssignments(ctx, old.Target, old.ScaleSetID); err != nil {
-			l.log.Warn("could not forget the kept assignments of this tier's old scale set; they are never read "+
-				"again, so none of them buys anything", "tier", l.tier, "old_set", old.ScaleSetID, "error", err)
+			l.log.Warn("could not forget the kept assignments of this tier's old scale set; they stay in the "+
+				"ledger, read under no set this tier serves, so none of them buys anything", "tier", l.tier,
+				"old_set", old.ScaleSetID, "error", err)
 		} else if forgot > 0 {
 			l.log.Info("forgot the kept assignments of this tier's old scale set", "tier", l.tier,
 				"old_set", old.ScaleSetID, "forgot", forgot)
@@ -265,6 +266,9 @@ func (l *Listener) interrupted(ctx context.Context) error {
 
 			if opened.err == nil {
 				l.install(opened.session)
+				// AND FOLLOWED, as every install is (#2377), past the cancellation that ended the wait:
+				// the session it answered is the one the listener goes on polling.
+				l.followScaleSet(context.WithoutCancel(ctx))
 
 				return nil
 			}

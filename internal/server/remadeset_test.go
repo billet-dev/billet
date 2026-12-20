@@ -33,6 +33,9 @@ type remadeSets struct {
 	opened   []int
 	describe int
 	asked    [][2]string
+	// labels is what the set found carries, nil being the labels asked; askedLabels what it was asked.
+	labels      []string
+	askedLabels [][]string
 }
 
 func (r *remadeSets) Session(_ context.Context, id int, _ string) (Session, error) {
@@ -47,15 +50,21 @@ func (r *remadeSets) Session(_ context.Context, id int, _ string) (Session, erro
 	return &fakeSession{}, nil
 }
 
-func (r *remadeSets) DescribeScaleSet(_ context.Context, name, group string) (*ScaleSet, error) {
+func (r *remadeSets) FindScaleSet(_ context.Context, name, group string, labels []string) (*ScaleSet, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	r.describe++
 	r.asked = append(r.asked, [2]string{name, group})
+	r.askedLabels = append(r.askedLabels, slices.Clone(labels))
 
 	if r.describe > 1 {
 		return nil, nil
+	}
+
+	// HELD TO THE LABELS ASKED, as the client holds a set it finds.
+	if r.found != nil && r.labels != nil && !slices.Equal(r.labels, labels) {
+		return nil, errors.New("scale set has labels billet never asked for")
 	}
 
 	return r.found, r.findErr
@@ -80,29 +89,35 @@ func TestASessionOnARemadeScaleSetOpensOnItsNewID(t *testing.T) {
 
 	db := openState(t)
 	tier := &config.Tier{Label: "linux", RunnerGroup: "billet"}
-	prov := &remadeSets{now: 202, found: &ScaleSet{ID: 202, Name: tier.ScaleSetName(), Group: "moved"}}
+	prov := &remadeSets{now: 202, found: &ScaleSet{ID: 202, Name: tier.ScaleSetName(), Group: "billet"}}
 	s := remadeServer(db, prov, 1)
 
 	set := &ScaleSet{ID: 101, Name: tier.ScaleSetName(), Group: "billet"}
+
+	if err := db.RecordScaleSet(t.Context(), state.ScaleSetRecord{Target: "acme", RunnerGroup: "billet",
+		Label: tier.ScaleSetName(), ID: 101}); err != nil {
+		t.Fatalf("record the set the tier started on: %v", err)
+	}
 
 	if _, err := s.openSession(t.Context(), tier, set, prov); err != nil {
 		t.Fatalf("openSession on a set made again: %v", err)
 	}
 
-	if set.ID != 202 || set.Group != "moved" {
-		t.Fatalf("the tier's set is %+v after the open; want 202 in group moved", set)
+	if set.ID != 202 {
+		t.Fatalf("the tier's set is %+v after the open; want 202", set)
 	}
 
 	if !slices.Equal(prov.opened, []int{101, 202}) || prov.describe != 1 ||
-		prov.asked[0] != [2]string{tier.ScaleSetName(), "billet"} {
+		prov.asked[0] != [2]string{tier.ScaleSetName(), "billet"} ||
+		!slices.Equal(prov.askedLabels[0], []string{tier.ScaleSetName()}) {
 		t.Fatalf("opened %v after %d lookups asking %v; want 101 then 202, one lookup of %s in billet", prov.opened,
 			prov.describe, prov.asked, tier.ScaleSetName())
 	}
 
 	recorded, err := db.ScaleSets(t.Context(), "acme")
-	if err != nil || len(recorded) != 1 || recorded[0].ID != 202 || recorded[0].RunnerGroup != "moved" ||
+	if err != nil || len(recorded) != 1 || recorded[0].ID != 202 || recorded[0].RunnerGroup != "billet" ||
 		recorded[0].Label != tier.ScaleSetName() {
-		t.Fatalf("the recorded sets are %+v, %v; want the tier's set recorded as 202 in group moved", recorded, err)
+		t.Fatalf("the recorded sets are %+v, %v; want the row of the set it started on replaced by 202", recorded, err)
 	}
 }
 
@@ -117,10 +132,12 @@ func TestASessionThatFailsWithNoProofOfANewSetMovesNothing(t *testing.T) {
 		closed  bool
 		targets int
 	}{
-		"nothing by its name":                {prov: &remadeSets{now: 202}},
-		"the same id":                        {prov: &remadeSets{now: 202, found: &ScaleSet{ID: 101}}},
-		"an id of 0":                         {prov: &remadeSets{now: 202, found: &ScaleSet{ID: 0}}},
-		"a lookup failed":                    {prov: &remadeSets{now: 202, found: &ScaleSet{ID: 202}, findErr: errors.New("github unavailable")}},
+		"nothing by its name": {prov: &remadeSets{now: 202}},
+		"the same id":         {prov: &remadeSets{now: 202, found: &ScaleSet{ID: 101}}},
+		"an id of 0":          {prov: &remadeSets{now: 202, found: &ScaleSet{ID: 0}}},
+		"a lookup failed":     {prov: &remadeSets{now: 202, found: &ScaleSet{ID: 202}, findErr: errors.New("github unavailable")}},
+		"another set of its name, with other labels": {prov: &remadeSets{now: 202, found: &ScaleSet{ID: 202},
+			labels: []string{"linux", "gpu"}}, targets: 1},
 		"a record failed":                    {prov: &remadeSets{now: 202, found: &ScaleSet{ID: 202}}, closed: true, targets: 1},
 		"a target the tier resolves to none": {prov: &remadeSets{now: 202, found: &ScaleSet{ID: 202}}, targets: 2},
 	} {
@@ -202,6 +219,13 @@ func TestAListenerFollowsItsRemadeScaleSetAndForgetsTheOldOnesKeptAssignments(t 
 		}))
 
 	keepOld(t, a)
+
+	if kept, err := a.KeepAssignments(t.Context(), alloc.KeptSet{Target: "acme", ScaleSetID: 202}, []alloc.KeptAssignment{
+		{JobID: "J-new", RunID: 2, RequestID: -2, ReceivedAt: time.Now()},
+	}); err != nil || !slices.Equal(kept, []string{"J-new"}) {
+		t.Fatalf("keep an assignment of the new set: %v, %v; want J-new kept", kept, err)
+	}
+
 	l.loadKept(t.Context())
 
 	if !l.kept.loaded || len(l.kept.rows) != 1 {
@@ -222,6 +246,12 @@ func TestAListenerFollowsItsRemadeScaleSetAndForgetsTheOldOnesKeptAssignments(t 
 
 	if !oldForgotten(t, a) {
 		t.Fatal("the old set's kept assignments are still kept")
+	}
+
+	// AND ONLY THE OLD SET'S: an assignment the new set gave since is kept.
+	newer, err := a.KeptAssignments(t.Context(), alloc.KeptSet{Target: "acme", ScaleSetID: 202})
+	if err != nil || len(newer) != 1 || newer[0].JobID != "J-new" {
+		t.Fatalf("the new set keeps %+v, %v; want its J-new still kept", newer, err)
 	}
 }
 

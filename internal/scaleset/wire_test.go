@@ -172,3 +172,62 @@ func TestEnsureScaleSetRefusesForeignLabels(t *testing.T) {
 		t.Errorf("the error does not name the offending label: %v", err)
 	}
 }
+
+// FINDING A SET HOLDS IT TO ITS LABELS AS ADOPTING ONE DOES (#2377), and makes none: a set of the name
+// with labels billet never asked for is refused, one with them is answered, and none by the name is
+// nil, with nothing created in any case.
+func TestFindScaleSetHoldsASetToItsLabelsAndMakesNone(t *testing.T) {
+	for name, tc := range map[string]struct {
+		labels []string
+		found  bool
+		want   int
+		refuse string
+	}{
+		"its own labels":   {labels: []string{"billet-4vcpu", "self-hosted"}, found: true, want: 9},
+		"a label it lacks": {labels: []string{"billet-4vcpu", "self-hosted", "gpu"}, found: true, refuse: "gpu"},
+		"none by its name": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeActions(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.Contains(r.URL.Path, "runnergroups"):
+					writeJSON(t, w, listJSON(map[string]any{"id": 1, "name": "billet"}))
+				case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "runnerscalesets") && tc.found:
+					writeJSON(t, w, listJSON(scaleSetJSON(9, tc.labels...)))
+				case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "runnerscalesets"):
+					writeJSON(t, w, listJSON())
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+
+			client, err := New(fake.config(t), nil)
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+
+			set, err := client.FindScaleSet(t.Context(), "billet-4vcpu", "billet", []string{"billet-4vcpu", "self-hosted"})
+
+			switch {
+			case tc.refuse != "":
+				if err == nil || !strings.Contains(err.Error(), tc.refuse) {
+					t.Fatalf("FindScaleSet = %+v, %v; want a refusal naming %s", set, err, tc.refuse)
+				}
+			case tc.found:
+				if err != nil || set == nil || set.ID != tc.want {
+					t.Fatalf("FindScaleSet = %+v, %v; want set %d", set, err, tc.want)
+				}
+			default:
+				if err != nil || set != nil {
+					t.Fatalf("FindScaleSet = %+v, %v; want none", set, err)
+				}
+			}
+
+			for _, c := range fake.calls("runnerscalesets") {
+				if c.Method != http.MethodGet {
+					t.Errorf("FindScaleSet made a %s call; want it to read only", c.Method)
+				}
+			}
+		})
+	}
+}
