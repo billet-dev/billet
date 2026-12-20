@@ -299,3 +299,8 @@ output "ledger_endpoint" {
   value       = one(module.ledger[*].connection)
 }
 
+output "ledger_master_secret_arn" {
+  description = "The ARN of the RDS-managed master credential, which RDS generates and rotates and Terraform never holds, for making the deployment's own login once; null without a ledger."
+  value       = local.ledger ? module.ledger[0].master_secret_arn : null
+}
+
