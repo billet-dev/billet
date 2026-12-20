@@ -629,7 +629,7 @@ if [ "$pinned" -eq 1 ]; then
 fi
 step lint-custom "$here/lint-custom.sh"
 step "the skills and the reader map" ${nice_cmd[@]+"${nice_cmd[@]}"} go test -count=1 \
-	-run '^(TestEverySkillSentenceIsKeptOrDroppedWithAReason|TestEverySkillFollowsTheRepositoryRules|TestTheSkillRulesRefuseWhatTheyDescribe|TestTheRepositorysReadersAreSelected|TestADirectoryReadCrossingANestedPackageIsARead|TestEveryDeclaredReaderExists)$' ./scripts
+	-run '^(TestEverySkillSentenceIsKeptOrDroppedWithAReason|TestEverySkillFollowsTheRepositoryRules|TestTheSkillRulesRefuseWhatTheyDescribe|TestTheRepositorysReadersAreSelected|TestADirectoryReadCrossingANestedPackageIsARead|TestEveryDeclaredReaderExists|TestEveryInventoryOfTheTreeIsRunForAnyGoChange)$' ./scripts
 step "the CLI reference" ${nice_cmd[@]+"${nice_cmd[@]}"} go test -count=1 \
 	-run '^(TestTheCLIReferenceMatchesTheCommands|TestEveryDocumentedCommandDispatchesToItsFlagSet)$' ./cmd/billet
 if [ -n "$docs_diff$docs_new" ]; then
