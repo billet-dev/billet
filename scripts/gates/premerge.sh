@@ -686,7 +686,7 @@ host_role_checks() {
 # retained-drift.json and runs the role's refusals, validations and operand producers
 # on localhost, writing only into temporary directories of its own and refusing a
 # witness that would reach beyond one; unit-parity; fetch-retry-check; and the two
-# scenarios that only render (ledger-mount-render, postgres-profile). The scenarios
+# scenarios that only render (ledger-mount-render, postgres-profile, postgres-binary-change-check). The scenarios
 # left to CI converge the role, a binary or a service, which this host must not have
 # done to it. ansible-core is held to the collection's pin, which a PR that moves the
 # pin meets only once billet-testenv's ansible-core is moved to it (its README's owner
@@ -700,7 +700,7 @@ if [ -n "$collection_diff$collection_new" ]; then
 		say "ansible-core is not the collection's pinned ${ansible_pin:-(unread)} (${ansible_version%%$'\n'*}); its scenarios are not run"
 		failed+=("ansible-core at its pin")
 	else
-		for scenario in retirement-node-shape unit-parity fetch-retry-check ledger-mount-render postgres-profile; do
+		for scenario in retirement-node-shape unit-parity fetch-retry-check ledger-mount-render postgres-profile postgres-binary-change-check; do
 			step "the collection's $scenario" "$here/scenario.sh" "$scenario"
 		done
 		host_role_checks
