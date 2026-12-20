@@ -265,7 +265,7 @@ func premergeSteps(base, changed string, docs bool, collection collectionChecks)
 
 	if collection >= everyCheck {
 		for _, scenario := range []string{"retirement-node-shape", "unit-parity", "fetch-retry-check",
-			"ledger-mount-render", "postgres-profile"} {
+			"ledger-mount-render", "postgres-profile", "postgres-binary-change-check"} {
 			steps = append(steps, "scenario"+argv(scenario))
 		}
 	}
