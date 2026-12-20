@@ -110,11 +110,13 @@ func TestLiveAssignmentProtocol(t *testing.T) {
 
 // protocolProbe is one measurement's session, dispatcher and record.
 type protocolProbe struct {
-	t        *testing.T
-	client   *scaleset.Client
-	set      *scaleset.ScaleSet
-	start    time.Time
-	dispatch *dispatcher
+	// setDeleted says the measurement deleted its own set (D1), so none is left for a teardown.
+	setDeleted bool
+	t          *testing.T
+	client     *scaleset.Client
+	set        *scaleset.ScaleSet
+	start      time.Time
+	dispatch   *dispatcher
 
 	mu      sync.Mutex
 	report  *protocolReport
@@ -224,8 +226,10 @@ func (p *protocolProbe) finish() {
 		}
 	}
 
-	p.cleanup(fmt.Sprintf("scale set %q (id %d) is left for `billet teardown --tier %s`",
-		p.set.Name, p.set.ID, p.set.Name))
+	if !p.setDeleted {
+		p.cleanup(fmt.Sprintf("scale set %q (id %d) is left for `billet teardown --tier %s`",
+			p.set.Name, p.set.ID, p.set.Name))
+	}
 
 	p.mu.Lock()
 	p.report.EndedAt = time.Now().UTC()
@@ -992,7 +996,11 @@ func (p *protocolProbe) measureD1() {
 	}
 
 	deletedAt := time.Now()
+	p.setDeleted = true
 	p.find("deleted_at", deletedAt.UTC())
+	// THE FIRST SESSION IS STILL OPEN while the deleted id is opened on, so a refusal as held (409)
+	// could be that session's, not the deletion's; a 404 is neither.
+	p.find("first_session_open_during_open_on_deleted_id", true)
 
 	// A SESSION OPEN ON THE DELETED ID, at once and again after a minute: what billet's openSession
 	// is answered.
@@ -1045,6 +1053,10 @@ func (p *protocolProbe) measureD1() {
 		case errors.Is(err, server.ErrNoMessage):
 			failures = 0
 			event.Error = fmt.Sprintf("empty after %s", time.Since(began).Round(time.Second))
+		case err != nil && ctx.Err() != nil:
+			// THE PROBE'S OWN BOUND, not GitHub's failure: said apart and not counted.
+			event.Error = fmt.Sprintf("the probe's own bound ended the poll after %s: %v",
+				time.Since(began).Round(time.Second), err)
 		case err != nil:
 			failures++
 			event.Error = fmt.Sprintf("failed after %s: %v", time.Since(began).Round(time.Second), err)

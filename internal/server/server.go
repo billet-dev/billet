@@ -979,7 +979,7 @@ func (s *Server) runTier(ctx context.Context, t *config.Tier, set *ScaleSet, pro
 	}
 	session := s.sessionOpts(t, set, prov)
 	opts := append(s.listenerOpts(prov), WithCachePublication(t.EffectiveCache(), evidence),
-		session[0], session[1], session[2],
+		session[0], session[1], session[2], // every one of sessionOpts', which TestEverySessionOptReachesRunTier holds
 		WithPoolLaunchBatch(poolLaunchBatchFor(t)), WithHoldOnFailure(t.HoldDuration()))
 	if !s.foregroundLaunches {
 		opts = append(opts, WithBackgroundLaunches())
@@ -1101,15 +1101,14 @@ func (s *Server) followRemadeScaleSet(ctx context.Context, t *config.Tier, set *
 
 	switch {
 	case errors.Is(err, ErrNoScaleSet):
-		s.log.Warn("this tier's session could not be opened, and GitHub names no scale set of its name; it is "+
-			"asked again at the next failed open, and a restart makes the set again", "tier", t.Label,
+		s.log.Warn("GitHub names no scale set of this tier's name, so the tier's set was deleted and not made "+
+			"again; this tier gets no work until it is, and a restart makes it again", "tier", t.Label,
 			"runs_on", t.ScaleSetName(), "scale_set", set.ID)
 
 		return false
 	case err != nil:
-		s.log.Warn("this tier's session could not be opened, and whether its scale set was made again could not "+
-			"be read; it is asked again at the next failed open", "tier", t.Label, "runs_on", t.ScaleSetName(),
-			"scale_set", set.ID, "error", err)
+		s.log.Warn("could not read whether this tier's scale set was made again under a new id; it is asked "+
+			"again", "tier", t.Label, "runs_on", t.ScaleSetName(), "scale_set", set.ID, "error", err)
 
 		return false
 	case found == nil:
@@ -1129,7 +1128,7 @@ func (s *Server) followRemadeScaleSet(ctx context.Context, t *config.Tier, set *
 			Target: target.Config.Path(), RunnerGroup: found.Group, Label: t.ScaleSetName(), ID: found.ID,
 		}); err != nil {
 			s.log.Error("this tier's scale set was made again under a new id, and it could not be recorded, so "+
-				"this tier is not moved to it; asked again at the next failed open", "tier", t.Label,
+				"this tier is not moved to it; it is asked again", "tier", t.Label,
 				"runs_on", t.ScaleSetName(), "was", set.ID, "now", found.ID, "error", err)
 
 			return false
@@ -1146,8 +1145,10 @@ func (s *Server) followRemadeScaleSet(ctx context.Context, t *config.Tier, set *
 }
 
 // sessionOpts is how a tier's listener opens its sessions, through openSession on the tier's set,
-// and which set the last of them was opened on (#2377): written only by openSession, which the
-// listener's reopen runs and hands its answer back from, so it is read after it is written.
+// which set the last of them was opened on, and the check whether that set was made again (#2377).
+// The set is written by openSession, on the goroutine the listener's reopen runs it on and hands its
+// answer back from, and by the check, on the poll goroutine, never at once: the listener asks the
+// check only while no recovery, and so no open, is under way.
 func (s *Server) sessionOpts(t *config.Tier, set *ScaleSet, prov Provisioner) [3]Option {
 	return [3]Option{
 		WithSessionReopen(func(ctx context.Context) (Session, error) {
