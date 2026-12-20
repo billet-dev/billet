@@ -10,8 +10,10 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/awsscheduler"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostauthority"
 	"github.com/billet-dev/billet/internal/idlestop"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // The idle stop's bounds (#2256).
@@ -35,6 +37,11 @@ const (
 	idleStopAsks = 3
 	// idleAskWithin bounds one ask of EC2, its client's own retries among it.
 	idleAskWithin = 15 * time.Second
+	// idleBackupWithin bounds the backup a stop takes before it asks EC2: a backup that answers
+	// after it undoes the stop. The bound is cooperative: the snapshot and the upload end on it,
+	// a local file's hashing or sync does not, and a backup is never abandoned while it holds the
+	// authority lock it borrowed.
+	idleBackupWithin = 5 * time.Minute
 	// idleAskApart is the pause between two asks.
 	idleAskApart = 5 * time.Second
 	// idleUndoWithin bounds each part of an undo: the wake's delete, and the ledger's end apart.
@@ -87,11 +94,17 @@ type idleStopper struct {
 	// host's authority cannot be taken, and earlier stops are only settled.
 	mayStop bool
 	ledger  idleStopLedger
-	// exclusion takes the host authority's exclusion without waiting, answering its release.
-	exclusion func(ctx context.Context) (func() error, error)
-	wake      wakeScheduler
-	ec2       instanceStopper
-	cfg       config.IdleStopWakeConfig
+	// exclusion takes the host authority's exclusion without waiting, answering its release and
+	// the authority lock it holds.
+	exclusion func(ctx context.Context) (func() error, *wirecert.AuthorityLock, error)
+	// backup takes the deployment's archive under that lock and proves it held off the host
+	// (#2256 part D), answering its name.
+	backup func(ctx context.Context, lock *wirecert.AuthorityLock) (string, error)
+	// backupWithin bounds the backup, idleBackupWithin when zero.
+	backupWithin time.Duration
+	wake         wakeScheduler
+	ec2          instanceStopper
+	cfg          config.IdleStopWakeConfig
 	// instance answers this host's EC2 instance id.
 	instance func(ctx context.Context) (string, error)
 	// bootID answers this boot's id.
@@ -183,22 +196,22 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 
 	switch {
 	case boot != st.BootID:
-		// THE HOST BOOTED AGAIN, and its cordon is lifted; its wake is deleted only where the stop
-		// never asked EC2. A reboot of the guest's own proves nothing of a stop EC2 was asked for,
-		// which may land yet, and a wake left starts a running host to no effect and deletes itself
-		// once it has fired.
-		s.undo(ctx, st, st.Phase != alloc.IdleStopStopAsked, "the host was started again after its idle stop")
-	case st.Phase != alloc.IdleStopStopAsked:
-		// THE STOP WAS NEVER ASKED of EC2: a controller ended mid-way, on this boot.
+		// THE HOST BOOTED AGAIN, and its cordon is lifted. A reboot of the guest's own proves
+		// nothing of a stop EC2 was asked for, which may land yet, and a wake left starts a running
+		// host to no effect and deletes itself once it has fired.
+		s.undo(ctx, st, st.Phase == alloc.IdleStopCordoned, "the host was started again after its idle stop")
+	case st.Phase == alloc.IdleStopCordoned:
+		// THE STOP NEVER WROTE ITS WAKE, so never asked EC2: a controller ended mid-way.
 		s.undo(ctx, st, true, "an idle stop ended before it asked EC2 to stop its host")
 	case s.now().Sub(s.started) < idleLandWithin:
-		// ASKED, ON THIS BOOT, BY A CONTROLLER SINCE RESTARTED: the stop may land yet, so its
-		// cordon holds until it has had the time to.
+		// ASKED, OR MAYBE ASKED, ON THIS BOOT, BY A CONTROLLER SINCE RESTARTED: a record with its wake
+		// written may be a recovered ledger's, archived before its ask, so it lands as an asked one
+		// does, its cordon held until the stop has had the time to.
 		return false, true
 	default:
-		// ASKED, AND THIS HOST STILL RUNS LONG AFTER: the stop did not land. Its wake is kept,
-		// which starts a running host to no effect, since a stop that lands late still wakes.
-		s.undo(ctx, st, false, "an idle stop EC2 was asked for did not stop its host")
+		// ASKED, OR MAYBE, AND THIS HOST STILL RUNS LONG AFTER: the stop did not land. Its wake is
+		// kept, which starts a running host to no effect, since a stop that lands late still wakes.
+		s.undo(ctx, st, false, "an idle stop EC2 may have been asked for did not stop its host")
 	}
 
 	return false, true
@@ -206,8 +219,18 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 
 // stop carries out a verdict to stop.
 func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
-	release, err := s.exclusion(ctx)
-	if err != nil {
+	release, lock, err := s.exclusion(ctx)
+
+	switch {
+	case hostauthority.LockUnopenable(err):
+		// NOT ANOTHER COMMAND'S: a lock this server may not open, on a host no installer prepared,
+		// keeps every stop from it until the host is prepared or the lock's ownership repaired.
+		s.log.Warn("the host's authority lock cannot be opened by this server; no idle stop can take it until "+
+			"the host is prepared (billet local up) or the lock's ownership is repaired; the host stays up",
+			"error", err)
+
+		return
+	case err != nil:
 		s.log.Info("the host's authority is held, by an operator's command or a retirement; the host stays up",
 			"error", err)
 
@@ -292,13 +315,51 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 		return
 	}
 
+	// THE DEPLOYMENT OFF THE HOST BEFORE THE HOST STOPS (#2256 part D), under the lock the stop
+	// holds: a host that stops and never starts again takes nothing with it. What the backup took
+	// of the clock the proof before each ask weighs again.
+	within := s.backupWithin
+	if within == 0 {
+		within = idleBackupWithin
+	}
+
+	backupCtx, cancel := context.WithTimeout(ctx, within)
+	archive, err := s.backup(backupCtx, lock)
+
+	if err == nil {
+		err = backupCtx.Err()
+	}
+
+	if dl, ok := backupCtx.Deadline(); err == nil && ok && !time.Now().Before(dl) {
+		err = context.DeadlineExceeded
+	}
+
+	cancel()
+
+	if err != nil {
+		s.undo(ctx, st, true, "the deployment could not be backed up off the host: "+err.Error())
+
+		return
+	}
+
+	s.log.Info("the deployment is backed up off the host before it stops", "archive", archive)
+
+	// THE WAKE READ AGAIN, after the minutes the backup took: what starts the host is proved there
+	// immediately before the stop is recorded asked, the ledger, the clock and the edge proved
+	// again before each ask.
+	if why := s.readWake(ctx, w); why != "" {
+		s.undo(ctx, st, true, why)
+
+		return
+	}
+
 	if st, err = s.ledger.AdvanceIdleStop(ctx, st, alloc.IdleStopStopAsked); err != nil {
 		s.undo(ctx, st, true, "the idle stop could not record its ask: "+err.Error())
 
 		return
 	}
 
-	s.ask(ctx, st, instance, since)
+	s.ask(ctx, st, w, since)
 }
 
 // prove waits for a claim the node read after the stop's cordon, then proves every condition
@@ -413,11 +474,25 @@ func (s *idleStopper) writeWake(ctx context.Context, w awsscheduler.Wake) string
 	return ""
 }
 
+// readWake reads w back: "" while Scheduler still answers it as written, else why not.
+func (s *idleStopper) readWake(ctx context.Context, w awsscheduler.Wake) string {
+	got, err := s.wake.Get(ctx, w.Name, w.Group)
+	if err != nil {
+		return "the wake could not be read again: " + err.Error()
+	}
+
+	if !got.Is(w) {
+		return "the wake read again is not the one written"
+	}
+
+	return ""
+}
+
 // ask asks EC2 to stop the instance, each time only once the whole proof holds again, and waits
 // to be ended by the stop. Before the first ask a failed proof undoes the stop whole; after it,
 // whatever EC2 answered, the wake is kept and the cordon held for the stop's time to land.
-func (s *idleStopper) ask(ctx context.Context, st alloc.IdleStop, instance string, since time.Time) {
-	asked := false
+func (s *idleStopper) ask(ctx context.Context, st alloc.IdleStop, w awsscheduler.Wake, since time.Time) {
+	asked, instance := false, w.Instance
 
 	for attempt := range idleStopAsks {
 		if attempt > 0 {
@@ -426,7 +501,14 @@ func (s *idleStopper) ask(ctx context.Context, st alloc.IdleStop, instance strin
 			}
 		}
 
-		if why := s.reprove(ctx, st, since); why != "" {
+		// THE WAKE, THEN THE LEDGER AND THE EDGE, before every ask: a host is never asked to stop
+		// with nothing proved to start it again.
+		why := s.readWake(ctx, w)
+		if why == "" {
+			why = s.reprove(ctx, st, since)
+		}
+
+		if why != "" {
 			if !asked {
 				s.undo(ctx, st, true, why)
 
@@ -463,6 +545,43 @@ func (s *idleStopper) ask(ctx context.Context, st alloc.IdleStop, instance strin
 	s.undo(ctx, st, false, "this host still runs after EC2 was asked to stop it")
 }
 
+// deleteOwnWake deletes the stop's wake only once Scheduler answers, under its name, the very wake
+// the stop wrote: another's under that name, one that cannot be read, or one this controller can no
+// longer describe (its wake configuration gone) is left. A WAKE LEFT BEHIND STARTS A RUNNING HOST,
+// which does nothing, and deletes itself once it has fired; one deleted that was not ours strands
+// whatever it was to start.
+func (s *idleStopper) deleteOwnWake(ctx context.Context, st alloc.IdleStop) {
+	got, err := s.wake.Get(ctx, st.Schedule, st.Group)
+
+	switch {
+	case errors.Is(err, awsscheduler.ErrNotFound):
+		return
+	case err != nil:
+		s.log.Warn("the idle stop's wake could not be read to delete it; it is left, and will start a running "+
+			"host, which does nothing", "schedule", st.Schedule, "error", err)
+
+		return
+	case !got.Is(s.wakeOf(st)):
+		s.log.Warn("the schedule under the idle stop's wake's name is not the wake it wrote; it is left",
+			"schedule", st.Schedule)
+
+		return
+	}
+
+	if err := s.wake.Delete(ctx, st.Schedule, st.Group); err != nil && !errors.Is(err, awsscheduler.ErrNotFound) {
+		s.log.Warn("the idle stop's wake could not be deleted; it will start a running host, which does "+
+			"nothing", "schedule", st.Schedule, "error", err)
+	}
+}
+
+// wakeOf is the wake the stop st wrote, as this controller's wake configuration describes it.
+func (s *idleStopper) wakeOf(st alloc.IdleStop) awsscheduler.Wake {
+	return awsscheduler.Wake{
+		Name: st.Schedule, Group: st.Group, At: st.WakeAt, Instance: st.Instance, RoleARN: s.cfg.Role,
+		DeadLetterARN: s.cfg.DeadLetter, Retries: awsscheduler.MaxRetries, MaxAge: idleWakeAge,
+	}
+}
+
 // undo lifts the stop's own cordon and forgets it, deleting its wake first where deleteWake
 // says the stop never asked EC2. Each part runs to its own bound on a context that ended.
 func (s *idleStopper) undo(ctx context.Context, st alloc.IdleStop, deleteWake bool, why string) {
@@ -472,15 +591,8 @@ func (s *idleStopper) undo(ctx context.Context, st alloc.IdleStop, deleteWake bo
 
 	if deleteWake {
 		dctx, cancel := context.WithTimeout(base, idleUndoWithin)
-		err := s.wake.Delete(dctx, st.Schedule, st.Group)
-
+		s.deleteOwnWake(dctx, st)
 		cancel()
-
-		if err != nil && !errors.Is(err, awsscheduler.ErrNotFound) {
-			// A WAKE LEFT BEHIND STARTS A RUNNING HOST, which does nothing; it is said and left.
-			s.log.Warn("the idle stop's wake could not be deleted; it will start a running host, which does "+
-				"nothing", "schedule", st.Schedule, "error", err)
-		}
 	}
 
 	ectx, cancel := context.WithTimeout(base, idleUndoWithin)

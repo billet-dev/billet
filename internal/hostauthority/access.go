@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/billet-dev/billet/internal/lifeops"
+	"github.com/billet-dev/billet/internal/regularfile"
 	"github.com/billet-dev/billet/internal/retirement"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/wirecert"
@@ -443,6 +445,30 @@ func (a *Access) HandBackNamed(dirs, files []string) error {
 	_, err = repairPaths(a.dir, targets, acct.UID, acct.GID)
 
 	return err
+}
+
+// HeldLock takes the exclusion for dir without waiting, as an idle stop does before it stops its
+// host (#2256), and answers its release and the inner authority lock it holds, which the stop's own
+// backup borrows: a second take of that lock in this process would be denied.
+func HeldLock(ctx context.Context, dir string) (func() error, *wirecert.AuthorityLock, error) {
+	acc, err := Open(ctx, dir, Intent{})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if acc.Lock() == nil {
+		return nil, nil, errors.Join(errors.New("billet: the exclusion holds no authority lock to lend"), acc.Release())
+	}
+
+	return acc.Release, acc.Lock(), nil
+}
+
+// LockUnopenable reports whether err, from HeldLock, is a lock this process may not open, never
+// another command's hold: a permission refused on macOS, or on Linux the reopen of the descriptor
+// the lock was found by, which regularfile quotes rather than wraps (ErrReopen) and which fails as
+// a permission does there (measured on billet-testenv, Ubuntu 24.04, 2026-12-19).
+func LockUnopenable(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, regularfile.ErrReopen)
 }
 
 // ServerAccess is the control plane's own take on the exclusion, with

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/billet-dev/billet/internal/idlestop"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // stopRig is a controller's idle stop over fakes that keep what it did in order: the
@@ -54,6 +56,18 @@ type stopRig struct {
 	shutdownOnLand bool
 	// beginTakes is how long the stop's record takes to commit, its cordon's time read before.
 	beginTakes time.Duration
+	// lock is the authority lock the exclusion lends; backedUpWith the one the backup was handed.
+	lock, backedUpWith *wirecert.AuthorityLock
+	// backupErr is what the backup answers, and backupTakes how long it takes.
+	backupErr   error
+	backupTakes time.Duration
+	// backupBound is how long the backup's context had left when it began, zero for none.
+	backupBound time.Duration
+	// backupOutlives is a backup that answers success only once its bound has passed.
+	backupOutlives bool
+	// backupDropsWake is a wake deleted by someone else while the backup ran, and
+	// backupReplacesWake one replaced by another's.
+	backupDropsWake, backupReplacesWake bool
 
 	written   []awsscheduler.Wake
 	schedule  *awsscheduler.Wake
@@ -75,7 +89,8 @@ func newStopRig(t *testing.T) *stopRig {
 	t.Helper()
 
 	r := &stopRig{
-		t: t, now: idleNow, idle: quietLedger(`{"state":"none"}`, true),
+		lock: &wirecert.AuthorityLock{},
+		t:    t, now: idleNow, idle: quietLedger(`{"state":"none"}`, true),
 		plane: fakePlane{"host": inContact(3)}, edge: &mutableActivity{last: idleNow.Add(-15 * time.Minute)},
 		boot: "boot-1", claimReport: true, shutdownOnLand: true,
 	}
@@ -96,14 +111,44 @@ func newStopRig(t *testing.T) *stopRig {
 			Role: "arn:aws:iam::123456789012:role/wake", Group: "billet", Prefix: "dev-wake",
 			DeadLetter: "arn:aws:sqs:us-west-2:123456789012:wake-dlq",
 		},
-		exclusion: func(context.Context) (func() error, error) {
+		exclusion: func(context.Context) (func() error, *wirecert.AuthorityLock, error) {
 			if r.held {
-				return nil, errors.New("held by another command")
+				return nil, nil, errors.New("held by another command")
 			}
 
 			r.events = append(r.events, "exclusion")
 
-			return func() error { r.events = append(r.events, "release"); return nil }, nil
+			return func() error { r.events = append(r.events, "release"); return nil }, r.lock, nil
+		},
+		backup: func(ctx context.Context, lock *wirecert.AuthorityLock) (string, error) {
+			r.events = append(r.events, "backup")
+			r.backedUpWith = lock
+
+			if r.backupDropsWake {
+				r.schedule = nil
+			}
+
+			if r.backupReplacesWake {
+				replaced := *r.schedule
+				replaced.At = replaced.At.Add(time.Hour)
+				r.schedule = &replaced
+			}
+
+			if r.backupOutlives {
+				<-ctx.Done()
+
+				return "archive-1", nil
+			}
+
+			if dl, ok := ctx.Deadline(); ok {
+				r.backupBound = time.Until(dl)
+			}
+
+			if r.backupTakes > 0 {
+				r.advance(r.backupTakes)
+			}
+
+			return "archive-1", r.backupErr
 		},
 		instance: func(context.Context) (string, error) { return "i-0123456789abcdef0", nil },
 		bootID:   func() (string, error) { return r.boot, nil },
@@ -314,7 +359,7 @@ func (r *stopRig) undoneFor(why string) {
 	}
 }
 
-const askStop = "stop i-0123456789abcdef0"
+const askStop = "get, stop i-0123456789abcdef0"
 
 // A STOP CARRIED THROUGH (#2256 part B2): the exclusion, the record with its cordon, a claim the
 // node read after the cordon, the wake written and read back, each phase recorded before the
@@ -327,7 +372,7 @@ func TestAStopIsCarriedThroughInItsOrder(t *testing.T) {
 	v := r.verdict()
 	r.s.once(t.Context())
 
-	want := "exclusion, begin, create, get, advance wake_written, advance stop_asked, " + askStop + ", release"
+	want := "exclusion, begin, create, get, advance wake_written, backup, get, advance stop_asked, " + askStop + ", release"
 	if got := r.said(); got != want {
 		t.Fatalf("the stop did\n  %s\nwant\n  %s\n%s", got, want, r.log.String())
 	}
@@ -355,6 +400,14 @@ func TestAStopIsCarriedThroughInItsOrder(t *testing.T) {
 	if last := r.slept[len(r.slept)-1]; last != idleLandWithin {
 		t.Errorf("after the ask the stop waited %s, want %s for the host to stop", last, idleLandWithin)
 	}
+
+	if r.backedUpWith != r.lock || r.lock == nil {
+		t.Errorf("the backup was handed %p, want the exclusion's own lock %p", r.backedUpWith, r.lock)
+	}
+
+	if r.s.backupWithin != 0 || r.backupBound <= 0 || r.backupBound > idleBackupWithin {
+		t.Errorf("the backup ran with %s left, want at most %s", r.backupBound, idleBackupWithin)
+	}
 }
 
 // A STOP THAT CANNOT GO ON BEFORE EC2 IS ASKED IS UNDONE WHOLE: its cordon lifted, its record
@@ -364,10 +417,13 @@ func TestAStopThatCannotGoOnIsUndoneWhole(t *testing.T) {
 	t.Parallel()
 
 	const (
-		beforeWake = "exclusion, begin, end, release"
-		afterGet   = "exclusion, begin, create, get, delete, end, release"
-		afterWake  = "exclusion, begin, create, get, advance wake_written, delete, end, release"
-		afterAsked = "exclusion, begin, create, get, advance wake_written, advance stop_asked, delete, end, release"
+		afterBackup = "exclusion, begin, create, get, advance wake_written, backup, get, delete, end, release"
+		beforeWake  = "exclusion, begin, end, release"
+		// A WAKE NOT PROVED THE STOP'S OWN IS LEFT: the undo reads it again and deletes nothing it
+		// cannot describe as the one it wrote.
+		afterGet   = "exclusion, begin, create, get, get, end, release"
+		afterWake  = "exclusion, begin, create, get, advance wake_written, get, delete, end, release"
+		afterAsked = "exclusion, begin, create, get, advance wake_written, backup, get, advance stop_asked, get, get, delete, end, release"
 	)
 
 	for name, c := range map[string]struct {
@@ -445,6 +501,30 @@ func TestAStopThatCannotGoOnIsUndoneWhole(t *testing.T) {
 				}
 			}
 		}, afterWake, "the node's claim read since the cordon is no longer the one the plane keeps"},
+		"a backup that failed": {func(r *stopRig) { r.backupErr = errors.New("the bucket refused the upload") },
+			afterBackup, "the deployment could not be backed up off the host: the bucket refused the upload"},
+		"a wake gone while the backup ran": {func(r *stopRig) { r.backupDropsWake = true },
+			"exclusion, begin, create, get, advance wake_written, backup, get, get, end, release",
+			"the wake could not be read again"},
+		// ANOTHER'S WAKE IS KEPT: the stop undoes itself and deletes nothing it did not write.
+		"a wake replaced while the backup ran": {func(r *stopRig) { r.backupReplacesWake = true },
+			"exclusion, begin, create, get, advance wake_written, backup, get, get, end, release",
+			"the wake read again is not the one written"},
+		"a backup that answered after its bound": {func(r *stopRig) {
+			r.backupOutlives = true
+			r.s.backupWithin = time.Millisecond
+		}, afterBackup, "the deployment could not be backed up off the host: context deadline exceeded"},
+		"a backup that ate the wake's lead": {func(r *stopRig) {
+			// THE DUE WORK GONE, so the judge's own wake is a day off, while the recorded wake is
+			// within its lead once the backup has run.
+			r.idle.l.NextWebhook = idleNow.Add(18 * time.Minute)
+			r.backupTakes = 4 * time.Minute
+			r.onAdvance = func(to string) {
+				if to == alloc.IdleStopWakeWritten {
+					r.idle.l.NextWebhook = time.Time{}
+				}
+			}
+		}, afterAsked, "the wake the stop recorded is too near"},
 		"a request as the stop is recorded asked": {func(r *stopRig) {
 			r.onAdvance = func(to string) {
 				if to == alloc.IdleStopStopAsked {
@@ -478,9 +558,14 @@ func TestAStopThatCannotGoOnIsUndoneWhole(t *testing.T) {
 
 			r.undoneFor(c.why)
 
-			if r.record != nil || r.schedule != nil || len(r.idle.l.Cordons) != 0 {
-				t.Errorf("after the undo the record is %+v, the wake %v and the cordons %v; want none left",
-					r.record, r.schedule, r.idle.l.Cordons)
+			// A SCHEDULE NOT PROVED THE STOP'S OWN is the one thing an undo leaves: another's under its
+			// name, or one Scheduler answered as other than written or not at all.
+			theirs := slices.Contains([]string{"a wake replaced while the backup ran", "a wake not read back",
+				"a wake read back as another"}, name)
+
+			if r.record != nil || (r.schedule != nil) != theirs || len(r.idle.l.Cordons) != 0 {
+				t.Errorf("after the undo the record is %+v, the wake %v and the cordons %v; want none left but "+
+					"another's wake (%t)", r.record, r.schedule, r.idle.l.Cordons, theirs)
 			}
 		})
 	}
@@ -589,6 +674,78 @@ func TestOnceEC2WasAskedTheWakeIsKept(t *testing.T) {
 	}
 }
 
+// NO ASK WITHOUT ITS WAKE (#2256 part D): a wake gone or replaced between two asks of EC2 ends the
+// asking, since a host stopped with nothing to start it again stays stopped; what was asked already
+// still lands, the stop deleting nothing.
+func TestNoAskOfEC2GoesWithoutItsWake(t *testing.T) {
+	t.Parallel()
+
+	for name, gone := range map[string]func(r *stopRig){
+		"a wake deleted between two asks": func(r *stopRig) { r.schedule = nil },
+		"a wake replaced between two asks": func(r *stopRig) {
+			replaced := *r.schedule
+			replaced.At = replaced.At.Add(time.Hour)
+			r.schedule = &replaced
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newStopRig(t)
+			r.verdict()
+			r.stopErrs = []error{errors.New("awsinstance: the connection ended")}
+			r.shutdownOnLand = false
+			r.onSleep = func(d time.Duration) {
+				if d == idleAskApart {
+					gone(r)
+				}
+			}
+
+			r.s.once(t.Context())
+
+			if got := strings.Count(r.said(), askStop); got != 1 {
+				t.Errorf("EC2 was asked %d times with its wake gone, want once: %s", got, r.said())
+			}
+
+			if strings.Contains(r.said(), "delete") {
+				t.Errorf("a stop EC2 was asked for deleted a wake: %s", r.said())
+			}
+
+			if !strings.Contains(r.log.String(), "the wake could not be read again") &&
+				!strings.Contains(r.log.String(), "the wake read again is not the one written") {
+				t.Errorf("the stop did not say why it asked no more:\n%s", r.log.String())
+			}
+
+			if n := slices.Index(r.slept, idleLandWithin); n < 0 || n != len(r.slept)-1 {
+				t.Errorf("the stop waited %v, want its landing bound last", r.slept)
+			}
+		})
+	}
+}
+
+// A LOCK THIS SERVER MAY NOT OPEN IS SAID SO, never as another command's hold: no stop takes it
+// until the host is prepared or its ownership repaired, and nothing is recorded.
+func TestALockTheServerMayNotOpenIsSaidSo(t *testing.T) {
+	t.Parallel()
+
+	r := newStopRig(t)
+	r.verdict()
+	r.s.exclusion = func(context.Context) (func() error, *wirecert.AuthorityLock, error) {
+		return nil, nil, fmt.Errorf("open the authority lock: %w", fs.ErrPermission)
+	}
+
+	r.s.once(t.Context())
+
+	if r.said() != "" || r.record != nil {
+		t.Fatalf("a stop whose lock could not be opened did %q", r.said())
+	}
+
+	if log := r.log.String(); !strings.Contains(log, "cannot be opened by this server") ||
+		strings.Contains(log, "held, by an operator's command") {
+		t.Errorf("the stop did not say its lock cannot be opened:\n%s", log)
+	}
+}
+
 // A STOP REFUSED BEFORE ITS RECORD DOES NOTHING: no cordon, no wake, no stop. So does a verdict
 // to stop where the configuration names no wake.
 func TestAStopRefusedBeforeItsRecordDoesNothing(t *testing.T) {
@@ -624,13 +781,23 @@ func TestAnEarlierStopIsSettledByWhatItDid(t *testing.T) {
 		upFor       time.Duration
 		want        string
 		kept        bool
+		// instance is the instance the record names, "" for this host's.
+		instance string
 	}{
-		"asked, then booted again":   {alloc.IdleStopStopAsked, "boot-2", time.Minute, "end", false},
-		"written, then booted again": {alloc.IdleStopWakeWritten, "boot-2", time.Minute, "delete, end", false},
-		"cordoned on this boot":      {alloc.IdleStopCordoned, "boot-1", time.Minute, "delete, end", false},
-		"wake written on this boot":  {alloc.IdleStopWakeWritten, "boot-1", time.Minute, "delete, end", false},
-		"asked, may land yet":        {alloc.IdleStopStopAsked, "boot-1", time.Minute, "", true},
-		"asked, did not land":        {alloc.IdleStopStopAsked, "boot-1", idleLandWithin, "end", false},
+		"asked, then booted again":   {alloc.IdleStopStopAsked, "boot-2", time.Minute, "end", false, ""},
+		"written, then booted again": {alloc.IdleStopWakeWritten, "boot-2", time.Minute, "end", false, ""},
+		"cordoned on this boot":      {alloc.IdleStopCordoned, "boot-1", time.Minute, "get, delete, end", false, ""},
+		"wake written on this boot":  {alloc.IdleStopWakeWritten, "boot-1", time.Minute, "", true, ""},
+		"wake written on this boot, long ago": {alloc.IdleStopWakeWritten, "boot-1", idleLandWithin, "end", false,
+			""},
+		"asked, may land yet": {alloc.IdleStopStopAsked, "boot-1", time.Minute, "", true, ""},
+		"asked, did not land": {alloc.IdleStopStopAsked, "boot-1", idleLandWithin, "end", false, ""},
+		// A RECORD WRITTEN BEFORE ITS ASK may have come with a restored or recovered ledger, whose
+		// archive was taken there, so it says nothing of whether EC2 was asked: its wake is kept
+		// whatever instance it names. Only a stop recorded before its wake was keeps none.
+		"cordoned, then booted again": {alloc.IdleStopCordoned, "boot-2", time.Minute, "get, delete, end", false, ""},
+		"written, restored on another instance": {alloc.IdleStopWakeWritten, "boot-2", time.Minute, "end", false,
+			"i-0fedcba9876543210"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -638,12 +805,17 @@ func TestAnEarlierStopIsSettledByWhatItDid(t *testing.T) {
 			r := newStopRig(t)
 			r.boot = c.boot
 			r.s.started = r.now.Add(-c.upFor)
-			wake := awsscheduler.Wake{Name: "dev-wake-1", Group: "old-group"}
-			r.schedule = &wake
+			instance := "i-0123456789abcdef0"
+			if c.instance != "" {
+				instance = c.instance
+			}
+
 			r.record = &alloc.IdleStop{
 				Phase: c.phase, Node: "host", CordonedAt: "cordon", Schedule: "dev-wake-1", Group: "old-group",
-				WakeAt: r.now.Add(time.Hour), Instance: "i-0123456789abcdef0", BootID: "boot-1", BeganAt: "cordon",
+				WakeAt: r.now.Add(time.Hour), Instance: instance, BootID: "boot-1", BeganAt: "cordon",
 			}
+			wake := r.s.wakeOf(*r.record)
+			r.schedule = &wake
 			r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "cordon", Actor: alloc.IdleStopActor}}
 
 			r.s.once(t.Context())
@@ -924,7 +1096,7 @@ func TestTheClaimsReadHoldsTheNodeAsProved(t *testing.T) {
 			}
 			r.s.once(t.Context())
 
-			if got, want := r.said(), "exclusion, begin, create, get, advance wake_written, delete, end, release"; got != want {
+			if got, want := r.said(), "exclusion, begin, create, get, advance wake_written, get, delete, end, release"; got != want {
 				t.Fatalf("the stop did\n  %s\nwant\n  %s\n%s", got, want, r.log.String())
 			}
 

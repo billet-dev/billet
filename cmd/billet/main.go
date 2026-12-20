@@ -184,7 +184,13 @@ func cmdServer(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []strin
 		return errors.New("billet server: --upgrade-probe-hold needs --upgrade-probe")
 	}
 
-	cfg, err := config.Load(*cfgPath)
+	// THE BYTES READ ONCE, as config.Load reads them: an idle stop holds the file to what this
+	// process runs on.
+	cfgBody, err := os.ReadFile(*cfgPath)
+	if err != nil {
+		return fmt.Errorf("read config %s: %w", *cfgPath, err)
+	}
+	cfg, err := config.Parse(*cfgPath, cfgBody)
 	if err != nil {
 		return err
 	}
@@ -205,7 +211,7 @@ func cmdServer(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []strin
 	//
 	// --dry-run remains for proving the GitHub path while advertising zero.
 
-	return runServer(ctx, env, lc, cfg, *dryRun, *upgradeProbe, *holdProbeFlag)
+	return runServer(ctx, env, lc, cfg, *cfgPath, cfgBody, *dryRun, *upgradeProbe, *holdProbeFlag)
 }
 
 func cmdNode(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []string) error {
