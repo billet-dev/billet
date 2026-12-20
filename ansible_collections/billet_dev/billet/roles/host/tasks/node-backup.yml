@@ -47,17 +47,9 @@
     - not billet_interrupted_upgrade | default(false) | bool
     - not ansible_check_mode
 
-- name: Note whether the node host backup may ask at every slot of the night
-  vars:
-    billet_node_backup_installed_takes: >-
-      {{ '-unless-newer-than' in ((billet_node_backup_help.stdout | default('')) ~ (billet_node_backup_help.stderr | default(''))) }}
-    billet_node_backup_candidate_takes: >-
-      {{ '-unless-newer-than' in ((billet_node_backup_candidate_help.stdout | default('')) ~ (billet_node_backup_candidate_help.stderr | default(''))) }}
-  ansible.builtin.set_fact:
-    billet_node_backup_slots: >-
-      {{ (billet_node_backup_installed_takes | bool or not (billet_installed_binary.stat.exists | default(true) | bool))
-         and (not (billet_binary_upgrade | default(false) | bool) or billet_node_backup_candidate_takes | bool) }}
-  when: billet_enable_node | bool
+# THE DECISION ITSELF, a file of its own so unit-parity.yml holds it case by case.
+- name: Decide whether the node host backup may ask at every slot of the night
+  ansible.builtin.import_tasks: node-backup-slots.yml
 
 - name: Install the node host backup units
   ansible.builtin.template:

@@ -1,0 +1,16 @@
+---
+# Whether the node host backup's units ask at every slot of the night with
+# --unless-newer-than (#1696), from what node-backup.yml asked the installed billet and
+# the candidate, and whether there is an installed billet at all (stage-candidate.yml's
+# stat): see node-backup.yml for the rule. Held case by case by unit-parity.yml.
+- name: Note whether the node host backup may ask at every slot of the night
+  vars:
+    billet_node_backup_installed_takes: >-
+      {{ '-unless-newer-than' in ((billet_node_backup_help.stdout | default('')) ~ (billet_node_backup_help.stderr | default(''))) }}
+    billet_node_backup_candidate_takes: >-
+      {{ '-unless-newer-than' in ((billet_node_backup_candidate_help.stdout | default('')) ~ (billet_node_backup_candidate_help.stderr | default(''))) }}
+  ansible.builtin.set_fact:
+    billet_node_backup_slots: >-
+      {{ (billet_node_backup_installed_takes | bool or not (billet_installed_binary.stat.exists | default(true) | bool))
+         and (not (billet_binary_upgrade | default(false) | bool) or billet_node_backup_candidate_takes | bool) }}
+  when: billet_enable_node | bool
