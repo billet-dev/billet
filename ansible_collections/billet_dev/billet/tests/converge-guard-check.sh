@@ -2124,12 +2124,24 @@ echo "ok   B5: a host with no billet converges unheld only while it still has no
 # B5r. THE RELEASE OF A GUARD NO MANAGED BINARY CAN ASK FOR (#2380): a first install's
 # rolled-back transaction leaves no /usr/bin/billet and the guard it took still held,
 # and the release used to say "nothing was held" and leave it. It now asks the
-# executable the guard records, proved as the preparation proves it; a host with no
-# binary and no guard has nothing held; one whose binary predates the guard asks the
-# record too; and a binary that answers neither a name nor errNoGuard's words fails the
-# release, never reads as none.
+# executable the guard records, proved as the preparation proves it, beside a guard
+# directory alone (never a transaction's file or symlink); a host with no binary and no
+# guard, or a binary that predates the guard and no guard, has nothing held; and an
+# answer that is neither one name nor errNoGuard's words fails the release, never reads
+# as none, and leaves the guard as it was.
+GUARD_ID=0123456789abcdef0123456789abcdef
 expect_out() { # case fragment
   grep -qF -- "$2" "$work/cases/$1/out" || fail "$1: the output does not say: $2" "$work/cases/$1/out"
+}
+expect_guard_kept() { # case holder
+  expect_state "$1" record file
+  expect_state "$1" record_holder "$2"
+  expect_state "$1" record_id "$GUARD_ID"
+  expect_no_task "$1" "Release the guard this converge holds"
+}
+expect_record_unread() { # case
+  expect_no_task "$1" "Inspect the guard's record before anything answers for it"
+  expect_no_task "$1" "Read who holds the converge guard through its recorded executable"
 }
 plant b5r-absent-held
 p b5r-absent-held "plant_root; plant_recovery $REC_A; plant_guard h1 $ROOT/$REC_A/billet.candidate"
@@ -2138,6 +2150,7 @@ ns_case b5r-absent-held escalated
 expect_allowed b5r-absent-held
 expect_ran b5r-absent-held "Read who holds the converge guard through its recorded executable"
 expect_ran b5r-absent-held "Release the guard this converge holds"
+expect_calls b5r-absent-held candidate "converge-guard release --holder h1" 1
 expect_state b5r-absent-held managed absent
 expect_state b5r-absent-held active absent
 plant b5r-absent-other
@@ -2146,28 +2159,76 @@ a b5r-absent-other -e billet_gate_entry=release-guard
 ns_case b5r-absent-other escalated
 expect_allowed b5r-absent-other
 expect_out b5r-absent-other "is held as h2, not as h1"
-expect_state b5r-absent-other active dir
+expect_guard_kept b5r-absent-other h2
 plant b5r-absent-none
 p b5r-absent-none 'plant_root'
 a b5r-absent-none -e billet_gate_entry=release-guard
 ns_case b5r-absent-none escalated
 expect_allowed b5r-absent-none
 expect_out b5r-absent-none "No converge guard is held on this host"
-expect_no_task b5r-absent-none "Read the executable the guard records"
+expect_record_unread b5r-absent-none
+# A TRANSACTION'S CLAIM IS NOT A GUARD: an `active` that is a regular file (the legacy
+# transaction's) or a symlink (a transaction's pointer) is never read as a guard's record,
+# and with no managed binary there is no guard to release; the claim is left as it is.
+plant b5r-absent-file
+p b5r-absent-file "plant_root; printf 'legacy transaction\n' >$ROOT/active; chmod 0600 $ROOT/active"
+a b5r-absent-file -e billet_gate_entry=release-guard
+ns_case b5r-absent-file escalated
+expect_allowed b5r-absent-file
+expect_out b5r-absent-file "No converge guard is held on this host"
+expect_record_unread b5r-absent-file
+expect_state b5r-absent-file active file
+plant b5r-absent-symlink
+p b5r-absent-symlink "plant_root; plant_recovery $REC_A; ln -sT $ROOT/$REC_A $ROOT/active"
+a b5r-absent-symlink -e billet_gate_entry=release-guard
+ns_case b5r-absent-symlink escalated
+expect_allowed b5r-absent-symlink
+expect_out b5r-absent-symlink "No converge guard is held on this host"
+expect_record_unread b5r-absent-symlink
+expect_state b5r-absent-symlink active symlink
 plant b5r-pre-r-held
 p b5r-pre-r-held "plant_root; plant_pre_r; plant_recovery $REC_A; plant_guard h1 $ROOT/$REC_A/billet.candidate"
 a b5r-pre-r-held -e billet_gate_entry=release-guard
 ns_case b5r-pre-r-held escalated
 expect_allowed b5r-pre-r-held
+expect_calls b5r-pre-r-held pre-r "converge-guard holder" 1
 expect_ran b5r-pre-r-held "Read who holds the converge guard through its recorded executable"
+expect_calls b5r-pre-r-held candidate "converge-guard release --holder h1" 1
 expect_state b5r-pre-r-held active absent
+# A BINARY THAT PREDATES THE GUARD BESIDE NO GUARD holds nothing: the action's release runs
+# on every host it named, including the ones that never took a guard.
+plant b5r-pre-r-none
+p b5r-pre-r-none 'plant_root; plant_pre_r'
+a b5r-pre-r-none -e billet_gate_entry=release-guard
+ns_case b5r-pre-r-none escalated
+expect_allowed b5r-pre-r-none
+expect_calls b5r-pre-r-none pre-r "converge-guard holder" 1
+expect_out b5r-pre-r-none "No converge guard is held on this host"
+expect_record_unread b5r-pre-r-none
+# A DIAGNOSTIC FOLLOWED BY THE BOUND'S KILL is not the pre-R observation: could-not-tell.
+plant b5r-pre-r-hang
+p b5r-pre-r-hang "plant_root; plant_pre_r; plant_recovery $REC_A; plant_guard h1 $ROOT/$REC_A/billet.candidate"
+e b5r-pre-r-hang "BILLET_GATE_PRE_R_HANG=holder"
+a b5r-pre-r-hang -e billet_gate_entry=release-guard -e billet_guard_timeout=2
+ns_case b5r-pre-r-hang escalated
+expect_refused b5r-pre-r-hang "Refuse a release that could not ask who holds the guard" "could not say who holds the converge guard" "exit 124"
+expect_record_unread b5r-pre-r-hang
+expect_guard_kept b5r-pre-r-hang h1
 plant b5r-cannot-ask
 p b5r-cannot-ask "plant_root; printf '#!/bin/sh\necho the store is unreachable >&2\nexit 3\n' >/usr/bin/billet; chmod 0755 /usr/bin/billet; plant_recovery $REC_A; plant_guard h1 $ROOT/$REC_A/billet.candidate"
 a b5r-cannot-ask -e billet_gate_entry=release-guard
 ns_case b5r-cannot-ask escalated
 expect_refused b5r-cannot-ask "Refuse a release that could not ask who holds the guard" "could not say who holds the converge guard" "exit 3" "the store is unreachable"
-expect_state b5r-cannot-ask active dir
-echo "ok   B5r: the release asks the guard's recorded executable without a managed binary, and never reads could-not-tell as none"
+expect_record_unread b5r-cannot-ask
+expect_guard_kept b5r-cannot-ask h1
+# EXIT 0 WITH NO NAME names nobody: could-not-tell, never "another name holds this host".
+plant b5r-no-name
+p b5r-no-name "plant_root; printf '#!/bin/sh\nexit 0\n' >/usr/bin/billet; chmod 0755 /usr/bin/billet; plant_recovery $REC_A; plant_guard h1 $ROOT/$REC_A/billet.candidate"
+a b5r-no-name -e billet_gate_entry=release-guard
+ns_case b5r-no-name escalated
+expect_refused b5r-no-name "Refuse a release that could not ask who holds the guard" "could not say who holds the converge guard" "exit 0"
+expect_guard_kept b5r-no-name h1
+echo "ok   B5r: the release asks the guard's recorded executable without a managed binary, takes no transaction for a guard, and never reads could-not-tell as none"
 
 # B6. A pre-R managed binary and nothing to stage: the legacy protocol, no
 # call but the closing re-ask; a binary that moved or a guard that appeared
