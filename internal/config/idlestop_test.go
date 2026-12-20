@@ -156,8 +156,18 @@ func withGitHub(t *testing.T, base string) string {
 }
 
 // idleStopWakeConfig is idleStopConfig with the wake block wake (its lines, each indented under
-// wake).
+// wake) and a bucket to back up to.
 func idleStopWakeConfig(t *testing.T, wake string) string {
+	t.Helper()
+
+	return idleStopWakeOnly(t, wake) + idleBackupBlock
+}
+
+// idleBackupBlock is a backup.s3 block an idle stop's backup goes to.
+const idleBackupBlock = "backup:\n  s3:\n    bucket: dev-backups\n    region: us-west-2\n"
+
+// idleStopWakeOnly is idleStopConfig with the wake block wake and no backup.
+func idleStopWakeOnly(t *testing.T, wake string) string {
 	t.Helper()
 
 	body := idleStopConfig(t, "15m")
@@ -228,5 +238,77 @@ func TestAWakeSchedulerWouldRefuseIsRefused(t *testing.T) {
 			!strings.Contains(err.Error(), "server.idle_stop."+c.names) {
 			t.Errorf("a wake with %s: %v, want refused naming server.idle_stop.%s", name, err, c.names)
 		}
+	}
+}
+
+// A WAKE WITHOUT A BUCKET TO BACK UP TO IS REFUSED (#2256 part D): a host that stops is backed up
+// off itself first, or it does not stop. An idle stop with no wake needs none.
+func TestAWakeWithoutABackupIsRefused(t *testing.T) {
+	t.Parallel()
+
+	if _, err := Load(writeConfig(t, idleStopWakeOnly(t, goodWake))); err == nil ||
+		!strings.Contains(err.Error(), "server.idle_stop.wake needs backup.s3") {
+		t.Errorf("a wake with no backup.s3: %v, want refused naming it", err)
+	}
+
+	if _, err := Load(writeConfig(t, idleStopWakeConfig(t, goodWake))); err != nil {
+		t.Errorf("a wake with backup.s3 was refused: %v", err)
+	}
+
+	if _, err := Load(writeConfig(t, idleStopConfig(t, "15m"))); err != nil {
+		t.Errorf("an idle stop with no wake and no backup was refused: %v", err)
+	}
+}
+
+// WHAT A STOP LEAVES ITS HOST WITH IS OFF IT IN AWS (#2256 part D): a backup at an endpoint of its
+// own, or browser contexts kept in a directory on the host or at an endpoint of their own, could be
+// on the very host that stops. Contexts in an AWS bucket are taken.
+func TestAWakeRefusesWhatCouldStayOnItsHost(t *testing.T) {
+	t.Parallel()
+
+	const browsersLine = "  browsers:\n    golden_images: [chrome@verified]\n"
+
+	withContexts := func(t *testing.T, store string) string {
+		t.Helper()
+
+		body := idleStopWakeConfig(t, goodWake)
+
+		with := strings.Replace(body, browsersLine, browsersLine+"    contexts:\n      store:\n"+store+
+			"      save_timeout: 5m\n", 1)
+		if with == body {
+			t.Fatal("the fixture's browsers block has changed, so no contexts were put in it")
+		}
+
+		return with
+	}
+
+	for name, tc := range map[string]struct {
+		body func(t *testing.T) string
+		want string
+	}{
+		"a backup at an endpoint of its own": {func(t *testing.T) string {
+			t.Helper()
+
+			return idleStopWakeOnly(t, goodWake) + idleBackupBlock + "    endpoint: http://127.0.0.1:9000\n"
+		}, "needs backup.s3 in AWS, without an endpoint"},
+		"contexts in a directory": {func(t *testing.T) string {
+			t.Helper()
+
+			return withContexts(t, "        directory: /var/lib/billet/contexts\n")
+		}, "keeps browser contexts in a directory"},
+		"contexts at an endpoint of their own": {func(t *testing.T) string {
+			t.Helper()
+
+			return withContexts(t, "        s3:\n          bucket: ctx\n          region: us-west-2\n"+
+				"          endpoint: http://127.0.0.1:9000\n")
+		}, "keeps browser contexts at an endpoint of its own"},
+	} {
+		if _, err := Load(writeConfig(t, tc.body(t))); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Load = %v, want refused naming %q", name, err, tc.want)
+		}
+	}
+
+	if _, err := Load(writeConfig(t, withContexts(t, "        s3:\n          bucket: ctx\n          region: us-west-2\n"))); err != nil {
+		t.Errorf("contexts in an AWS bucket were refused: %v", err)
 	}
 }

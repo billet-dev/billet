@@ -40,6 +40,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 
 - **An archive on the disk it protects is not a backup, and billet owns both ends of one narrow hop.**
 - **The packaged backup directory keeps seven archives, and an older one goes only when the bucket lists it complete.** Fewer when the disk is short: room for two of the newest is kept free (#802).
+- **An idle stop's backup is the bucket's: taken under the lock its stop holds, proved held by the bucket's manifest, never left on the host, and never of a ledger whose keys are files (#2256).**
 - **A remote record may not name a local file that is not durable yet.**
 - **A durable file is not a file nothing else will delete.**
 

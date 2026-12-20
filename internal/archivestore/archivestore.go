@@ -46,13 +46,13 @@ import (
 	"github.com/billet-dev/billet/internal/deployarchive"
 )
 
-// maxObject bounds what this package will read into memory.
+// MaxObject bounds what this package will read into memory.
 //
 // Every archive entry but the ledger is a few kilobytes; a ledger is a few
 // megabytes on a busy deployment and has no useful bound of its own, so this is
 // generous rather than tight. Without it, an object that is not what it claims
 // to be is read whole before anything notices.
-const maxObject = 512 << 20
+const MaxObject = 512 << 20
 
 // maxListing bounds one page of a bucket listing.
 const maxListing = 8 << 20
@@ -267,14 +267,14 @@ func (s S3) Get(ctx context.Context, key string) ([]byte, error) {
 		return nil, s.refusalError("GET", key, refusal, response)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxObject+1))
+	body, err := io.ReadAll(io.LimitReader(response.Body, MaxObject+1))
 	if err != nil {
 		return nil, fmt.Errorf("archivestore: read %s: %w", key, err)
 	}
 
-	if len(body) > maxObject {
+	if len(body) > MaxObject {
 		return nil, fmt.Errorf("archivestore: %s is larger than %d bytes, which no archive entry "+
-			"is", key, maxObject)
+			"is", key, MaxObject)
 	}
 
 	return body, nil
