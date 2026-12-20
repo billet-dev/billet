@@ -1154,6 +1154,9 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 	// data. The declarations themselves are checked structurally elsewhere.
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
 		for _, stmt := range []string{
+			`DROP INDEX goldens_builder_compute_idx`,
+			`ALTER TABLE goldens DROP COLUMN listing_unread`,
+			`DROP TABLE golden_store_listings`,
 			`ALTER TABLE home_removals DROP COLUMN guarded`,
 			`ALTER TABLE home_removals DROP COLUMN generation`,
 			`ALTER TABLE leases DROP COLUMN proved_at`,
