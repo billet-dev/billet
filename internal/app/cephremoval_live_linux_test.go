@@ -70,13 +70,30 @@ func dockerWithin(ctx context.Context, d time.Duration, args ...string) (string,
 	return strings.TrimSpace(stdout.String()), strings.TrimSpace(stderr.String()), err
 }
 
-// settleContainers removes every container carrying label and proves none left, within a minute and a half of its
-// own whatever ctx's deadline (a teardown's must not be cut short), every docker command and pause inside that budget:
+// settleContainers is settleContainersOnce asked a second time where the first did not prove every container
+// carrying label gone, so a daemon that recovers just past one budget is still asked: every container the test makes
+// is settled this way, created, started or not, and nowhere a third time.
+func settleContainers(ctx context.Context, label string, watch bool) error {
+	first := settleContainersOnce(ctx, label, watch)
+	if first == nil {
+		return nil
+	}
+
+	if second := settleContainersOnce(ctx, label, watch); second != nil {
+		return errors.Join(first, second)
+	}
+
+	return nil
+}
+
+// settleContainersOnce removes every container carrying label and proves none left, within a minute and a half of
+// its own whatever ctx's deadline (a teardown's must not be cut short), every docker command and pause inside that
+// budget:
 // listed by the label alone (`docker ps -aq`, which answers ids or nothing, never prose to be matched), each found
 // removed by its id with its anonymous volumes, and done only on two consecutive listings that answer nothing and
 // complete within the budget. Where watch says a create's outcome is unknown (the daemon may still register its
 // container), the last of those listings must also begin after a minute's watch. Anything else is LEFT?.
-func settleContainers(ctx context.Context, label string, watch bool) error {
+func settleContainersOnce(ctx context.Context, label string, watch bool) error {
 	began := time.Now()
 	watchUntil := began
 
@@ -415,9 +432,7 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 	if startErr != nil {
 		var settledErr error
 		if label != "" {
-			if settledErr = settleContainers(ctx, label, false); settledErr != nil {
-				settledErr = settleContainers(ctx, label, false)
-			}
+			settledErr = settleContainers(ctx, label, false)
 		}
 
 		return errors.Join(startErr, settledErr, os.Remove(dir))
@@ -533,28 +548,36 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 	// answered is never asked over, and its answer is kept for the teardown, which waits for it.
 	var detaching chan error
 
-	// earlierDetach takes an earlier detach's answer, waiting for it at most wait.
-	earlierDetach := func(wait time.Duration) error {
+	// awaitDetach takes an earlier detach's answer, waiting for it at most wait: whether it answered (true where none
+	// is outstanding), and what it answered.
+	awaitDetach := func(wait time.Duration) (bool, error) {
 		if detaching == nil {
-			return nil
+			return true, nil
 		}
+
+		var err error
 
 		select {
-		case err := <-detaching:
-			detaching = nil
-			if err != nil && !errors.Is(err, unix.EINVAL) {
-				return fmt.Errorf("an earlier detach of %s: %w", dir, err)
+		case err = <-detaching:
+		default:
+			select {
+			case err = <-detaching:
+			case <-time.After(wait):
+				return false, fmt.Errorf("an earlier detach of %s has not answered", dir)
 			}
-
-			return nil
-		case <-time.After(wait):
-			return fmt.Errorf("an earlier detach of %s has not answered", dir)
 		}
+
+		detaching = nil
+		if err != nil && !errors.Is(err, unix.EINVAL) {
+			return true, fmt.Errorf("an earlier detach of %s: %w", dir, err)
+		}
+
+		return true, nil
 	}
 
 	detach := func() error {
 		if detaching != nil {
-			return earlierDetach(0)
+			return fmt.Errorf("an earlier detach of %s has not answered, so none is asked again", dir)
 		}
 
 		owned, err := ownMount()
@@ -592,30 +615,23 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 	}
 
 	// removeContainer kills and removes the container by its label, whatever its docker client did: a client that
-	// ended can leave its container running, and a ceph-fuse in it mounting late. Its success is kept; a failure is
-	// asked again once more at most, so the cleanup's budget holds two settlings, never more, and the teardown, which
-	// asks it last, spends whatever is left of the two.
+	// ended can leave its container running, and a ceph-fuse in it mounting late. Settled once (settleContainers'
+	// two settlings), its answer kept, so a second ask never spends a second budget.
 	var (
-		settled  bool
-		attempts int
-		lastErr  error
+		settled   bool
+		settleErr error
 	)
 
 	removeContainer := func() error {
-		if label == "" || settled {
+		if label == "" {
 			return nil
 		}
 
-		if attempts >= 2 {
-			return lastErr
+		if !settled {
+			settled, settleErr = true, settleContainers(ctx, label, false)
 		}
 
-		attempts++
-
-		lastErr = settleContainers(ctx, label, false)
-		settled = lastErr == nil
-
-		return lastErr
+		return settleErr
 	}
 
 	// kill ends ceph-fuse and reaps it: its container found by its label and removed by its id (killing its client
@@ -690,28 +706,43 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 		}
 
 		if err := removeContainer(); err != nil {
-			if err := removeContainer(); err != nil {
-				errs = append(errs, err)
-			}
+			errs = append(errs, err)
 		}
 
-		for range 2 {
-			if !stillMounted() {
+		// TWO DETACHES ASKED AT MOST, each only once the one before it answered: one outstanding is waited for,
+		// bounded, and never asked over, so a retry is never spent on a detach still running.
+		for attempts := 0; attempts < 2; {
+			answered, err := awaitDetach(20 * time.Second)
+			if err != nil {
+				errs = append(errs, err)
+			}
+
+			if !answered || !stillMounted() {
 				break
 			}
+
+			attempts++
 
 			if err := detach(); err != nil {
 				errs = append(errs, err)
 			}
 		}
 
-		// A DETACH STILL OUTSTANDING is waited for, once and bounded, so its answer is this run's to report.
-		if err := earlierDetach(20 * time.Second); err != nil {
+		if _, err := awaitDetach(20 * time.Second); err != nil {
 			errs = append(errs, err)
 		}
 
-		if stillMounted() {
-			return errors.Join(append(errs, fmt.Errorf("LEFT: %s is still mounted; unmount it by hand", dir))...)
+		// WHAT IS LEFT, SAID AS IT IS: this run's mount still there, to be unmounted by hand; or a table that could
+		// not be read, a stack or another mount, which this run never unmounts and no one should on its word.
+		owned, err := ownMount()
+
+		switch {
+		case err != nil:
+			return errors.Join(append(errs, fmt.Errorf("LEFT?: %s was not unmounted, and is not removed: %w", dir,
+				err))...)
+		case owned:
+			return errors.Join(append(errs, fmt.Errorf("LEFT: %s is still mounted by this run's ceph-fuse; unmount "+
+				"it by hand", dir))...)
 		}
 
 		// THE DIRECTORY MADE, AND NOTHING PUT AT ITS PATH SINCE, which only root could do.
@@ -782,8 +813,15 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 		case <-time.After(30 * time.Second):
 			tErr := teardown(false)
 
+			// THE TEARDOWN'S CONTAINER REMOVAL may be what ends a session the kill could not, so it is asked again.
+			select {
+			case sErr := <-session:
+				return errors.Join(why, unexpected, sErr, killErr, detachErr, tErr)
+			default:
+			}
+
 			return errors.Join(why, unexpected, errors.New("LEFT: the work on the home did not end once its mount "+
-				"was detached"), killErr, detachErr, tErr)
+				"was detached and its container removed"), killErr, detachErr, tErr)
 		}
 	}
 
@@ -870,7 +908,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	}
 
 	if time.Until(runEnd) < 3*time.Minute {
-		t.Fatalf("this test needs -test.timeout of at least 14m, leaving its endings %s; its run has %s",
+		t.Fatalf("this test needs -test.timeout of 20m (at least 15m), leaving its endings %s; its run has %s",
 			cephCleanupReserve, time.Until(runEnd).Round(time.Second))
 	}
 
