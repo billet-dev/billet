@@ -252,10 +252,13 @@ func TestACompletionOfTheSwappedTiersRunnerIsSettledByItsOwnTier(t *testing.T) {
 	}
 
 	// RETIRED BY ITS TIER AS IT DESTROYS IT, under the entry that names it.
-	var during alloc.PoolRunner
+	var (
+		during    alloc.PoolRunner
+		duringErr error
+	)
 
 	st.nodes.during = func() {
-		during, _ = st.a.PoolRunnerByName(context.WithoutCancel(t.Context()), st.runner.RunnerName)
+		during, duringErr = st.a.PoolRunnerByName(context.WithoutCancel(t.Context()), st.runner.RunnerName)
 	}
 
 	// NOTHING SETTLED BEFORE TIER A HAS IT: its lease open, nothing destroyed.
@@ -275,8 +278,8 @@ func TestACompletionOfTheSwappedTiersRunnerIsSettledByItsOwnTier(t *testing.T) {
 			st.runner.LaunchRequestID)
 	}
 
-	if during.Status != alloc.PoolRunnerRetiring {
-		t.Fatalf("tier A's runner was %+v while its tier destroyed it; want it retiring", during)
+	if duringErr != nil || during.Status != alloc.PoolRunnerRetiring {
+		t.Fatalf("tier A's runner was %+v, %v while its tier destroyed it; want it retiring", during, duringErr)
 	}
 
 	if left, err := st.db.PendingCompletions(t.Context(), swapA); err != nil || len(left) != 0 {
