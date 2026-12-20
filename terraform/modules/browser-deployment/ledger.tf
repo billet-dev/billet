@@ -87,7 +87,7 @@ resource "aws_vpc_security_group_egress_rule" "host_out_ledger" {
   count = local.ledger ? 1 : 0
 
   security_group_id            = aws_security_group.host.id
-  description                  = "PostgreSQL to the deployment's ledger"
+  description                  = "PostgreSQL to the deployment ledger"
   ip_protocol                  = "tcp"
   from_port                    = 5432
   to_port                      = 5432

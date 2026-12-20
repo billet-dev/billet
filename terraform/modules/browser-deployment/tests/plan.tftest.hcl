@@ -1309,6 +1309,13 @@ run "a_ledger_in_postgresql_is_the_deployments_own" {
     error_message = "the host reaches its ledger by an address rather than by the ledger's own group"
   }
 
+  # EC2 REFUSES A RULE DESCRIPTION outside its set (no apostrophe among it), at apply and
+  # never at plan: #2359's run met it.
+  assert {
+    condition     = can(regex("^[a-zA-Z0-9. _:/()#,@+=&;{}!$$*\\[\\]-]{0,255}$", aws_vpc_security_group_egress_rule.host_out_ledger[0].description))
+    error_message = "the ledger's egress rule carries a description EC2 refuses"
+  }
+
   assert {
     condition = (
       output.converge_inventory.billet_config.server.identity_dir == "/var/lib/billet/server" &&
