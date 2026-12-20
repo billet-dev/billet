@@ -78,7 +78,7 @@ jobs:
         with:
           role-to-assume: ${{ vars.CONVERGE_ROLE_ARN }}   # converge-aws-ssm's ci_role_arn
           aws-region: us-west-2
-      - uses: billet-dev/billet/actions/converge-fleet@<release>
+      - uses: billet-dev/billet/actions/converge-fleet@main   # a release's copy names its tag
         with:
           mode: check                    # then converge, from the same ref
           inventory: browsers/inventory.yml
