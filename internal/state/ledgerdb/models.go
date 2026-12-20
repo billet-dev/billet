@@ -330,6 +330,7 @@ type Golden struct {
 	Chrome            string
 	DiskBytes         int64
 	ListingUnread     int64
+	FamilyOwed        int64
 }
 
 type GoldenCopy struct {

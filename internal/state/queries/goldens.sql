@@ -15,7 +15,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread
+       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed
   FROM goldens WHERE id = @id;
 
 -- name: ListGoldens :many
@@ -23,7 +23,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread
+       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed
   FROM goldens
  WHERE (CAST(@include_removed AS BIGINT) = 1 OR state NOT IN ('removed', 'failed'))
  ORDER BY created_at DESC, id
@@ -36,7 +36,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread
+       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed
   FROM goldens
  WHERE state = 'published'
  ORDER BY created_at, id;
@@ -47,7 +47,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread
+       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed
   FROM goldens
  WHERE state IN ('building', 'publishing', 'retired', 'removing')
  ORDER BY created_at, id;
@@ -80,9 +80,11 @@ UPDATE goldens
 
 -- name: SetGoldenState :execrows
 -- Move a golden from exactly the state it was read in.
+-- A golden that fails owes its family's reclaim a proof from then on (#516 stage 4b).
 UPDATE goldens
    SET state = @to_state, published_at = @published_at, retired_at = @retired_at,
-       removed_at = @removed_at, detail = @detail
+       removed_at = @removed_at, detail = @detail,
+       family_owed = CASE WHEN @to_state = 'failed' THEN 1 ELSE family_owed END
  WHERE id = @id AND state = @from_state;
 
 -- name: MarkGoldenShared :exec
@@ -154,8 +156,9 @@ UPDATE goldens SET disk_bytes = @disk_bytes WHERE id = @id AND disk_bytes < @dis
 -- as a capture, a find or its store's listing read it, but only once a host at the wire that says what
 -- goldens hold has listed its store (golden_store_listings); before that the store's goldens count nothing
 -- (unenforced). A published, retired or removing golden holds its disk until its removal is recorded; one
--- still building or publishing, or failed while its builder is not proved gone, is charged only once its
--- disk was read (before that its root is its build's, which this stage does not charge). A golden whose
+-- still building or publishing, or failed while its builder is not proved gone or while it owes its family's
+-- reclaim a proof (family_owed, #516 stage 4b), is charged only once its disk was read, never as a size the
+-- ledger cannot tell (a build may never have cloned anything). A golden whose
 -- disk is unread counts as a size the ledger cannot tell, which no sum may read as none, only once a
 -- listing that should have read it could not (listing_unread); before that it too is unenforced. A
 -- browser golden holds nothing in a store, and a golden on a store an operator acknowledged lost holds
@@ -172,9 +175,9 @@ SELECT CAST(COALESCE(SUM(CASE WHEN EXISTS (SELECT 1 FROM golden_store_listings s
  WHERE g.kind <> 'browser'
    AND (g.state IN ('published', 'retired', 'removing')
         OR (g.disk_bytes > 0 AND (g.state IN ('building', 'publishing')
-            OR (g.state = 'failed' AND EXISTS (
+            OR (g.state = 'failed' AND (g.family_owed = 1 OR EXISTS (
                     SELECT 1 FROM workspace_computes c
-                     WHERE c.id = g.builder_compute AND c.phase NOT IN ('gone', 'refused'))))))
+                     WHERE c.id = g.builder_compute AND c.phase NOT IN ('gone', 'refused')))))))
    AND g.store_id NOT IN (SELECT l.store_id FROM lost_workspace_stores l WHERE l.ended_at = '');
 
 -- name: ListGoldensOfUnknownCharge :many
@@ -202,9 +205,9 @@ SELECT g.store_id,
  WHERE g.kind <> 'browser'
    AND (g.state IN ('published', 'retired', 'removing')
         OR (g.disk_bytes > 0 AND (g.state IN ('building', 'publishing')
-            OR (g.state = 'failed' AND EXISTS (
+            OR (g.state = 'failed' AND (g.family_owed = 1 OR EXISTS (
                     SELECT 1 FROM workspace_computes c
-                     WHERE c.id = g.builder_compute AND c.phase NOT IN ('gone', 'refused'))))))
+                     WHERE c.id = g.builder_compute AND c.phase NOT IN ('gone', 'refused')))))))
    AND (NOT EXISTS (SELECT 1 FROM golden_store_listings s WHERE s.store_id = g.store_id)
         OR (g.disk_bytes = 0 AND g.listing_unread = 0))
    AND g.store_id NOT IN (SELECT l.store_id FROM lost_workspace_stores l WHERE l.ended_at = '')
@@ -246,3 +249,29 @@ ON CONFLICT (store_id) DO UPDATE SET node = excluded.node, listed_at = excluded.
 -- stage 4): what a listing of a store, and a reclaim of a family from it, is held to before what it said
 -- is recorded.
 SELECT golden_store, epoch, wire_version, incarnation FROM nodes WHERE name = @name;
+
+-- name: ListFailedBuildersOfStore :many
+-- The builders of every failed golden of store_id (#516 stage 4b): a family a listing of the store reports
+-- present that is one of these is a failed build's, which owes its reclaim a proof from then on.
+SELECT builder_compute AS builder FROM goldens WHERE store_id = @store_id AND state = 'failed' ORDER BY builder_compute;
+
+-- name: MarkFailedFamilyPresent :execrows
+-- That a listing of store_id reported failed golden builder's family still present (#516 stage 4b): it owes
+-- its reclaim a proof, which a golden that failed before migration 177 owed nothing of until now.
+UPDATE goldens SET family_owed = 1
+ WHERE builder_compute = @builder AND store_id = @store_id AND state = 'failed';
+
+-- name: ListFailedGoldensOwingProof :many
+-- The failed goldens whose family's reclaim is owed a proof and whose builder is proved gone (#516 stage
+-- 4b), oldest first, at most max_rows: what the golden pass asks a host of each one's store to reclaim.
+SELECT g.id, g.builder_compute, g.store_id
+  FROM goldens g
+ WHERE g.state = 'failed' AND g.family_owed = 1
+   AND NOT EXISTS (SELECT 1 FROM workspace_computes c
+                    WHERE c.id = g.builder_compute AND c.phase NOT IN ('gone', 'refused'))
+ ORDER BY g.created_at, g.id
+ LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: SettleFailedFamily :execrows
+-- That failed golden id's family's reclaim was proved (#516 stage 4b): it owes nothing from then on.
+UPDATE goldens SET family_owed = 0 WHERE id = @id AND state = 'failed' AND family_owed = 1;

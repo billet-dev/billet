@@ -66,7 +66,7 @@ func listingHost(t *testing.T, a *Allocator) int64 {
 func listStore(t *testing.T, a *Allocator, epoch int64, unread []string, sizes map[string]int64) {
 	t.Helper()
 
-	recorded, err := a.RecordStoreListing(t.Context(), wsHost, wsHolder, epoch, wsStore, time.Now(), unread, sizes)
+	recorded, err := a.RecordStoreListing(t.Context(), wsHost, wsHolder, epoch, wsStore, time.Now(), unread, nil, sizes)
 	if err != nil || !recorded {
 		t.Fatalf("RecordStoreListing: %t, %v", recorded, err)
 	}
@@ -158,7 +158,8 @@ func TestAGoldenIsChargedUntilItsRemovalIsRecorded(t *testing.T) {
 	notRecorded := func(name, node, incarnation string, epoch int64, store string) {
 		t.Helper()
 
-		recorded, err := a.RecordStoreListing(ctx, node, incarnation, epoch, store, time.Now(), []string{g.ID}, family)
+		recorded, err := a.RecordStoreListing(ctx, node, incarnation, epoch, store, time.Now(), []string{g.ID}, nil,
+			family)
 		if err != nil || recorded {
 			t.Fatalf("a listing %s answered %t, %v; want nothing recorded", name, recorded, err)
 		}
@@ -187,7 +188,7 @@ func TestAGoldenIsChargedUntilItsRemovalIsRecorded(t *testing.T) {
 	notRecorded("by a node never registered", "nobody", wsHolder, epoch, wsStore)
 
 	for _, size := range []int64{0, -1, 1 << 51, 8<<30 + 1} {
-		if _, err := a.RecordStoreListing(ctx, wsHost, wsHolder, epoch, wsStore, time.Now(), nil,
+		if _, err := a.RecordStoreListing(ctx, wsHost, wsHolder, epoch, wsStore, time.Now(), nil, nil,
 			map[string]int64{g.BuilderCompute: size}); err == nil {
 			t.Errorf("a family's size of %d was recorded", size)
 		}
@@ -224,9 +225,9 @@ func TestAGoldenIsChargedUntilItsRemovalIsRecorded(t *testing.T) {
 	}
 }
 
-// A GOLDEN STILL BUILDING IS CHARGED ONLY ONCE ITS DISK IS READ, AND A FAILED ONE ONLY WHILE ITS BUILDER
-// IS NOT PROVED GONE (#516 stage 4): before its capture its root is its build's, which this stage does
-// not admit, so it is neither charged nor a size that cannot be told, nor one a listing should read.
+// A GOLDEN STILL BUILDING IS CHARGED ONLY ONCE ITS DISK IS READ, AND A FAILED ONE UNTIL ITS FAMILY'S RECLAIM
+// IS PROVED (#516 stages 4 and 4b): before its capture its root is its build's, which this stage does not
+// admit, so it is neither charged nor a size that cannot be told, nor one a listing should read.
 func TestABuildingGoldenIsChargedOnlyOnceItsDiskIsRead(t *testing.T) {
 	t.Parallel()
 
@@ -274,8 +275,18 @@ func TestABuildingGoldenIsChargedOnlyOnceItsDiskIsRead(t *testing.T) {
 		t.Fatalf("MarkComputeGone: %v", err)
 	}
 
+	// ITS BUILDER GONE, IT IS CHARGED UNTIL ITS FAMILY'S RECLAIM IS PROVED (#516 stage 4b).
+	if charged, _ := goldenCharges(t, a); charged != 8<<30 {
+		t.Fatalf("a failed build whose builder is gone is charged %d, want its disk until its reclaim is proved",
+			charged)
+	}
+
+	if err := a.SettleFailedFamily(ctx, g.ID); err != nil {
+		t.Fatalf("SettleFailedFamily: %v", err)
+	}
+
 	if charged, _ := goldenCharges(t, a); charged != 0 {
-		t.Errorf("a failed build whose builder is gone is charged %d, want nothing", charged)
+		t.Errorf("a failed build whose family's reclaim is proved is charged %d, want nothing", charged)
 	}
 }
 

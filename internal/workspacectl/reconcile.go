@@ -52,6 +52,11 @@ func (c *Controller) goldens(ctx context.Context) error {
 		}
 	}
 
+	// A FAILED BUILD'S FAMILY IS CHARGED UNTIL ITS RECLAIM IS PROVED (#516 stage 4b).
+	if err := c.settleFailedFamilies(ctx); err != nil {
+		errs = append(errs, err)
+	}
+
 	// A BUILD THAT ENDED, failed or captured, has its tokens revoked and is forgotten, and so is
 	// when its guest first answered unfit (#2157).
 	c.settleBuildTokens(building)
@@ -2786,14 +2791,25 @@ func (c *Controller) recordListing(ctx context.Context, node, incarnation string
 ) bool {
 	sizes := map[string]int64{}
 
+	var present []string
+
 	for i := range disks {
 		d := &disks[i]
-		if d.Deployment == c.deployment && named[d.Builder] && alloc.BelievableRootBytes(d.Bytes) {
+		if d.Deployment != c.deployment {
+			continue
+		}
+
+		// A FAMILY NO GOLDEN NAMES, a failed build's among them (#516 stage 4b): still in the store.
+		if !named[d.Builder] {
+			present = append(present, d.Builder)
+		}
+
+		if alloc.BelievableRootBytes(d.Bytes) {
 			sizes[d.Builder] = max(sizes[d.Builder], d.Bytes)
 		}
 	}
 
-	recorded, err := c.alloc.RecordStoreListing(ctx, node, incarnation, epoch, store, listedAt, unread, sizes)
+	recorded, err := c.alloc.RecordStoreListing(ctx, node, incarnation, epoch, store, listedAt, unread, present, sizes)
 	if err != nil {
 		c.log.Warn("could not record what a store's listing said its goldens hold", "store", store, "node", node,
 			"error", err)
@@ -2807,4 +2823,46 @@ func (c *Controller) recordListing(ctx context.Context, node, incarnation string
 	}
 
 	return recorded
+}
+
+// settleFailedFamilies asks a host of each failed golden's store whose family's reclaim is owed a proof to
+// reclaim it, and records the proof of the first that proves it (#516 stage 4b): the proof a golden's removal
+// takes, a reclaim answered by the process its registration names, building in the golden's store, so the
+// orphan sweep's own reclaim, which nothing fences, never ends a charge. A family already gone answers as
+// reclaimed, its absence proved by the store's own listing.
+func (c *Controller) settleFailedFamilies(ctx context.Context) error {
+	owed, err := c.alloc.FailedFamiliesOwingProof(ctx)
+	if err != nil {
+		return err
+	}
+
+	var errs []error
+
+	for _, f := range owed {
+		nodes, err := c.storeNodes(ctx, f.Store, nodeapi.VersionWorkspaces)
+		if err != nil {
+			return err
+		}
+
+		g := workspace.Golden{ID: f.ID, BuilderCompute: f.Builder, StoreID: f.Store}
+
+		for _, node := range nodes {
+			proved, err := c.reclaimFamily(ctx, g, node)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("golden %s: %w", f.ID, err))
+
+				continue
+			}
+
+			if proved {
+				if err := c.alloc.SettleFailedFamily(ctx, f.ID); err != nil {
+					return err
+				}
+
+				break
+			}
+		}
+	}
+
+	return errors.Join(errs...)
 }

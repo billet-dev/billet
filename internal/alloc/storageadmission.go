@@ -446,7 +446,9 @@ func (a *Allocator) NodeBuildsIn(ctx context.Context, node, incarnation string, 
 
 // RecordStoreListing records what node's registration epoch said, listing store at a wire that says each
 // golden family's size, at listedAt (#516 stage 4): each family's size, sizes by its builder, on the
-// goldens built in that store, only where more than was read before; that each golden of unread, the
+// goldens built in that store, only where more than was read before; that each of present, the families
+// of this deployment's it listed that no golden still names, is still in the store, which a failed
+// golden's owes its reclaim a proof of (#516 stage 4b); that each golden of unread, the
 // store's unread goldens as UnreadGoldensOf read them before the listing was asked, is still unread, so a
 // listing that should have read it could not; and that the store was listed, which holds its goldens to
 // server.workspaces.max_storage from then on. In one transaction, and only while epoch is the node's
@@ -454,7 +456,7 @@ func (a *Allocator) NodeBuildsIn(ctx context.Context, node, incarnation string, 
 // registration builds in store: a node registered since may list another store, and its word on this
 // one is none. Whether it was recorded is said; a size that is no size is refused.
 func (a *Allocator) RecordStoreListing(ctx context.Context, node, incarnation string, epoch int64, store string,
-	listedAt time.Time, unread []string, sizes map[string]int64,
+	listedAt time.Time, unread, present []string, sizes map[string]int64,
 ) (bool, error) {
 	if node == "" || store == "" || epoch <= 0 || listedAt.IsZero() {
 		return false, fmt.Errorf("alloc: a listing of %q by %q at epoch %d cannot be recorded", store, node, epoch)
@@ -494,6 +496,16 @@ func (a *Allocator) RecordStoreListing(ctx context.Context, node, incarnation st
 			}
 		}
 
+		// A FAILED BUILD'S FAMILY THE LISTING SAYS IS STILL THERE OWES ITS RECLAIM A PROOF (#516 stage 4b): one
+		// that failed before migration 177 owed nothing until now.
+		for _, builder := range present {
+			if _, err := q.MarkFailedFamilyPresent(ctx, ledgerdb.MarkFailedFamilyPresentParams{
+				Builder: builder, StoreID: store,
+			}); err != nil {
+				return fmt.Errorf("alloc: mark golden family %s present: %w", builder, err)
+			}
+		}
+
 		for _, id := range unread {
 			if _, err := q.MarkGoldenListingUnread(ctx, ledgerdb.MarkGoldenListingUnreadParams{
 				ID: id, StoreID: store,
@@ -514,4 +526,47 @@ func (a *Allocator) RecordStoreListing(ctx context.Context, node, incarnation st
 	})
 
 	return recorded, err
+}
+
+// FailedFamily is a failed golden whose family's reclaim is owed a proof (#516 stage 4b): its builder, which
+// names the family, and the store it was built in.
+type FailedFamily struct {
+	ID, Builder, Store string
+}
+
+// maxFailedFamilies bounds how many failed goldens' families one pass asks to be reclaimed.
+const maxFailedFamilies = 16
+
+// FailedFamiliesOwingProof is the failed goldens whose builder is proved gone and whose family's reclaim is
+// owed a proof (#516 stage 4b), oldest first, at most maxFailedFamilies.
+func (a *Allocator) FailedFamiliesOwingProof(ctx context.Context) ([]FailedFamily, error) {
+	var out []FailedFamily
+
+	err := a.db.View(ctx, func(tx querier) error {
+		rows, err := state.ReadQueries(tx).ListFailedGoldensOwingProof(ctx, maxFailedFamilies)
+		if err != nil {
+			return fmt.Errorf("alloc: list the failed goldens owing their family's reclaim: %w", err)
+		}
+
+		for i := range rows {
+			out = append(out, FailedFamily{ID: rows[i].ID, Builder: rows[i].BuilderCompute, Store: rows[i].StoreID})
+		}
+
+		return nil
+	})
+
+	return out, err
+}
+
+// SettleFailedFamily records that failed golden id's family's reclaim was proved (#516 stage 4b), which ends
+// its charge; its caller holds the proof, a reclaim answered by a process of a registration building in its
+// store.
+func (a *Allocator) SettleFailedFamily(ctx context.Context, id string) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := state.WriteQueries(tx).SettleFailedFamily(ctx, id); err != nil {
+			return fmt.Errorf("alloc: settle golden %s's family: %w", id, err)
+		}
+
+		return nil
+	})
 }
