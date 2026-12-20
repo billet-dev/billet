@@ -315,6 +315,9 @@ type GoldenDisk struct {
 	// zero value, is could-not-tell: a golden the store lists but cannot open, whose
 	// empty fields (who published it, its generations and clones) mean nothing.
 	Read bool
+	// Bytes is the size of its disk's generation as the store provisioned it (#516 stage 4), 0 where it
+	// was not read.
+	Bytes int64
 }
 
 // GoldenHolder reports what still runs from a golden: the instances on this node

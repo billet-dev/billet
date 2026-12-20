@@ -329,6 +329,7 @@ type Golden struct {
 	Sizes             string
 	Chrome            string
 	DiskBytes         int64
+	ListingUnread     int64
 }
 
 type GoldenCopy struct {

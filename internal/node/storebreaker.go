@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/lease"
 	storecontract "github.com/billet-dev/billet/internal/store"
 )
@@ -161,8 +162,9 @@ func (b *storeBreaker) outcome(call storeCall, err error) {
 		return
 	}
 
+	// A TIMEOUT IN EITHER FORM GO GIVES ONE (#2342), the poller's on the store's socket among them.
 	reason := lease.CacheStoreError
-	if errors.Is(err, context.DeadlineExceeded) {
+	if deadline.Timeout(err) {
 		reason = lease.CacheStoreTimeout
 	}
 	b.failed(call, reason)

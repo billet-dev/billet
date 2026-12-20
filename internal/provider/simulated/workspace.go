@@ -303,6 +303,7 @@ func (p *Provider) GoldenDisks(ctx context.Context) ([]provider.GoldenDisk, erro
 		out = append(out, provider.GoldenDisk{
 			Builder: g.evidence.Builder, Deployment: g.owner, Snapshot: snapshot,
 			Scope: g.evidence.Scope, Generations: []string{g.evidence.Disk}, Shared: g.shared,
+			Bytes: p.host.familyBytes,
 		})
 	}
 
@@ -563,6 +564,15 @@ func (h *Host) SetVolumeBytes(volume string, size int64) error {
 	v.bytes = size
 
 	return nil
+}
+
+// SetFamilyBytes is the size every golden family this host's store lists says from now on (#516 stage 4);
+// 0, the default, says none.
+func (h *Host) SetFamilyBytes(size int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.familyBytes = size
 }
 
 // SetRootBytes is the root disk size a find of a workspace's VMM answers from now on (#516), its

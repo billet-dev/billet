@@ -1493,6 +1493,13 @@ jobs:
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh postgres-profile
 
+      # Which PostgreSQL hosts the role changes the binary of (#2359): a ledger's one
+      # controller takes it, an active-passive pair's host or one not running the
+      # server is refused, decided case by case without root.
+      - name: Hold which PostgreSQL hosts take a binary change
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh postgres-binary-change-check
+
       # The runner itself is the fresh host: no billet account, binary or
       # units. The packaged postinstall pre-creates the account everywhere
       # else, so this is the one place CI sees an operator's first dry run.
