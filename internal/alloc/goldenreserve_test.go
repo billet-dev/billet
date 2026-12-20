@@ -204,14 +204,27 @@ func TestARootRefusalIsRecordedOnlyFromItsBuildsProcess(t *testing.T) {
 			"command", refused, err)
 	}
 
-	third, _, err := a.RequestGoldenBuild(ctx, reserveRequest())
-	if err != nil || third.ReservedBytes != 12<<30 {
-		t.Fatalf("after a recorded refusal the next build reserved %d (%v), want 12 GiB", third.ReservedBytes, err)
+	third, thirdBuilder, thirdEpoch := launchedBuild(t, a, wsHolder)
+	if third.ReservedBytes != 12<<30 {
+		t.Fatalf("after a recorded refusal the next build reserved %d, want 12 GiB", third.ReservedBytes)
 	}
 
 	if refused, err := a.GoldensRefusedForRoot(ctx); err != nil || len(refused) != 0 {
 		t.Errorf("once a later build followed, the goldens refused for their root are %+v (%v), want none", refused,
 			err)
+	}
+
+	if charged, _ := goldenCharges(t, a); charged != 12<<30 {
+		t.Fatalf("a build reserving 12 GiB is charged %d, want 12 GiB", charged)
+	}
+
+	// A REFUSAL OF A BUILD THAT RESERVED SOMETHING ENDS ITS CHARGE: nothing was cloned, so it owes nothing.
+	if _, err := a.RefuseGoldenBuildForRoot(ctx, thirdBuilder, thirdEpoch, RootRefusal{}, "test"); err != nil {
+		t.Fatalf("RefuseGoldenBuildForRoot: %v", err)
+	}
+
+	if charged, _ := goldenCharges(t, a); charged != 0 {
+		t.Errorf("a refused build that reserved 12 GiB is still charged %d, want nothing", charged)
 	}
 }
 
@@ -226,7 +239,9 @@ func TestARootRefusalSayingNoSizeIsNone(t *testing.T) {
 
 	g, builder, epoch := launchedBuild(t, a, wsHolder)
 
-	for _, bad := range []RootRefusal{{Generation: "", Bytes: 1 << 30}, {Generation: "g", Bytes: -1}} {
+	for _, bad := range []RootRefusal{
+		{Generation: "", Bytes: 1 << 30}, {Generation: "g", Bytes: -1}, {Generation: "g", Bytes: 1000},
+	} {
 		if _, err := a.RefuseGoldenBuildForRoot(ctx, builder, epoch, bad, "test"); err == nil {
 			t.Errorf("a refusal %+v was taken", bad)
 		}
