@@ -570,6 +570,9 @@ func TestAHomesKeysAreReadStrictly(t *testing.T) {
 		"a level that is null": {r: reply{out: []byte(`[{"a": null}]`)}, want: garbled},
 		"an id named twice":    {r: reply{out: []byte(`[{"a": "rw", "a": "r"}]`)}, want: garbled},
 		"a list in an entry":   {r: reply{out: []byte(`[["a", "rw"]]`)}, want: garbled},
+		"a byte no character":  {r: reply{out: []byte("[{\"a\": \"r\xffw\"}]")}, want: garbled},
+		"a number past float":  {r: reply{out: []byte(`[{"a": 1e999}]`)}, want: garbled},
+		"a long entry":         {r: reply{out: []byte(`[{"a": [0, 0, 0, 0, 0, 0]}]`)}, want: garbled},
 		"a level not a word":   {r: reply{out: []byte(`[{"a": 1}]`)}, want: garbled},
 	} {
 		f, h, name := guardedHome(t)
@@ -677,12 +680,31 @@ func TestTheRemovalProbeListsKeysInItsGroup(t *testing.T) {
 	t.Parallel()
 
 	f := newHomesFake()
-	if err := newTestHomes(t, f).RemovalAvailable(t.Context()); err != nil {
+	f.group = "billety"
+
+	cfg := homesConfig()
+	cfg.Group = "billety"
+
+	h, err := NewHomes(cfg, homesDeployment, withHomesRunner(f.run))
+	if err != nil {
+		t.Fatalf("NewHomes: %v", err)
+	}
+
+	if err := h.RemovalAvailable(t.Context()); err != nil {
 		t.Fatalf("RemovalAvailable: %v", err)
 	}
 
-	if !slices.Contains(f.commands(), "fs subvolume authorized_list homes "+removalProbeName+" --group_name billet") {
-		t.Errorf("the probe asked %v; want the listing of %s in group billet", f.commands(), removalProbeName)
+	var listings []string
+
+	for _, c := range f.commands() {
+		if strings.HasPrefix(c, "fs subvolume authorized_list ") {
+			listings = append(listings, c)
+		}
+	}
+
+	if want := "fs subvolume authorized_list homes " + removalProbeName + " --group_name billety"; len(listings) != 1 ||
+		listings[0] != want {
+		t.Errorf("the probe listed %v; want exactly %q", listings, want)
 	}
 }
 
@@ -694,5 +716,35 @@ func TestAHomesNamespaceIsItsGroupsAndItsNames(t *testing.T) {
 	h := newTestHomes(t, newHomesFake())
 	if got, want := h.Namespace(homeOwner), "fsvolumens__billet_"+h.Name(homeOwner); got != want {
 		t.Errorf("Namespace = %q; want %q", got, want)
+	}
+}
+
+// A HOME'S KEYS ARE LISTED IN ITS OWN GROUP: a deployment whose homes are in another group than the default lists
+// that group's home, and the keys it holds refuse.
+func TestAHomesKeysAreListedInItsGroup(t *testing.T) {
+	t.Parallel()
+
+	f := newHomesFake()
+	f.group = "billety"
+
+	cfg := homesConfig()
+	cfg.Group = "billety"
+
+	h, err := NewHomes(cfg, homesDeployment, withHomesRunner(f.run))
+	if err != nil {
+		t.Fatalf("NewHomes: %v", err)
+	}
+
+	name := h.Name(homeOwner)
+	f.keys[name] = []string{"billet-home-homes-billety-" + name + "-" + homeCompute}
+
+	if err := h.holdsNoKey(t.Context(), name); !errors.Is(err, ErrHomeHoldsKeys) {
+		t.Errorf("a home of group billety holding a key: %v; want ErrHomeHoldsKeys", err)
+	}
+
+	f.keys[name] = nil
+
+	if err := h.holdsNoKey(t.Context(), name); err != nil {
+		t.Errorf("a home of group billety holding none: %v", err)
 	}
 }

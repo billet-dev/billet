@@ -57,8 +57,10 @@ type homesFake struct {
 	generation map[string]string
 	// removing is each subvolume's billet-removing marks, by subvolume and then key, which a removal sets (#2244).
 	removing map[string]map[string]string
-	// keys is each subvolume's authorized auth ids, as `fs subvolume authorized_list` lists them.
-	keys map[string][]string
+	// keys is each subvolume's authorized auth ids, as `fs subvolume authorized_list` lists them, in group, the
+	// homes' group the fake answers a listing for ("billet" when unset).
+	keys  map[string][]string
+	group string
 	// before, when set, is run with a command's joined words before it is answered: a test's move between two
 	// commands of one call.
 	before func(key string)
@@ -118,9 +120,9 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 		key == "fs subvolume rm homes billet-check-absent --group_name billetx",
 		key == "fs subvolume snapshot rm homes billet-check-absent billet-guard-probe --group_name billetx":
 		return nil, cacheExitError{code: exitEACCES, message: "exit status 13: Error EACCES: access denied"}
-	case strings.HasPrefix(key, "fs subvolume authorized_list ") && !strings.HasSuffix(key, " --group_name billet"):
-		return nil, fmt.Errorf("the fake lists keys only in group billet: %s", key)
-	case key == "fs subvolume rm homes "+removalProbeName+" --group_name billet":
+	case strings.HasPrefix(key, "fs subvolume authorized_list ") && !strings.HasSuffix(key, " --group_name "+f.homesGroup()):
+		return nil, fmt.Errorf("the fake lists keys only in group %s: %s", f.homesGroup(), key)
+	case key == "fs subvolume rm homes "+removalProbeName+" --group_name "+f.homesGroup():
 		return nil, cacheExitError{code: exitENOENT, message: "exit status 2: Error ENOENT: subvolume does not exist"}
 	// A SNAPSHOT'S OR A GENERATION'S COMMAND on a subvolume that is not there: ENOENT, as on 20.2.3 with the caps.
 	case (strings.HasPrefix(key, "fs subvolume snapshot ") || strings.HasPrefix(key, "fs subvolume metadata ")) &&
@@ -165,8 +167,8 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 
 		return append(append([]byte("\n"), out...), '\n'), nil
 	case strings.HasPrefix(key, "fs subvolume authorized_list homes ") && key != "fs subvolume authorized_list homes "+
-		words[4]+" --group_name billet":
-		return nil, fmt.Errorf("the fake lists keys only in volume homes, group billet: %s", key)
+		words[4]+" --group_name "+f.homesGroup():
+		return nil, fmt.Errorf("the fake lists keys only in volume homes, group %s: %s", f.homesGroup(), key)
 	case strings.HasPrefix(key, "fs subvolume authorized_list homes "):
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -345,6 +347,15 @@ func (f *homesFake) commands() []string {
 func homesConfig() config.CephFSHomesConfig {
 	return config.CephFSHomesConfig{ConfPath: "/etc/ceph/site.conf", FS: "homes", Group: "billet",
 		User: "billet-homes", KeyringPath: "/etc/ceph/ceph.client.billet-homes.keyring", Size: config.GiB}
+}
+
+// homesGroup is the group the fake answers the homes' listings for.
+func (f *homesFake) homesGroup() string {
+	if f.group == "" {
+		return "billet"
+	}
+
+	return f.group
 }
 
 func newTestHomes(t *testing.T, f *homesFake) *Homes {

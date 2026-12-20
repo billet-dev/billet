@@ -379,9 +379,10 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 	ns := homes.Namespace(agentauth.Owner{Org: org, User: user})
 	done := fmt.Sprintf("the home's subvolume is proved absent, removed by this run or gone before it, and every key "+
 		"the ledger owed to it was revoked before. Its RADOS namespace %s is unchecked, and every home made again "+
-		"under its name shares it: only while no home of that name is there and the volume reports no pending "+
-		"subvolume deletion, list it with an administrator's key (rados -p <data pool> -N %s ls) and remove what "+
-		"it holds by name", ns, ns)
+		"under its name shares it: only with the control plane stopped, so nothing makes the home again, while no "+
+		"home of that name is there and the volume reports no pending subvolume deletion, list it with an "+
+		"administrator's key (rados -p <data pool> -N %s ls) and remove what it holds by name; otherwise leave it",
+		ns, ns)
 
 	switch {
 	case asked && runErr == nil:
