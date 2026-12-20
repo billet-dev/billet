@@ -230,7 +230,8 @@ func TestTheCachePoolsGoldensAreListedWhole(t *testing.T) {
 		goldenPool + GoldenPrefix + thirdBuilder + "-state": `{"billet.golden.deployment":"dep-1"}`,
 	})
 	f.answer["snap ls"] = byImage(map[string]string{
-		goldenPool + testGolden:                  `[{"id":4,"name":"g20261021030405","size":1}]`,
+		goldenPool + testGolden: `[{"id":4,"name":"g20261021030405","size":8589934592},` +
+			`{"id":5,"name":"g20261021030406","size":1}]`,
 		goldenPool + GoldenPrefix + otherBuilder: `[]`,
 	})
 	f.answer["children"] = byImage(map[string]string{
@@ -249,7 +250,9 @@ func TestTheCachePoolsGoldensAreListedWhole(t *testing.T) {
 		{
 			Builder: testBuilder, Disk: true, Shared: true, Files: true,
 			Meta:        map[string]string{"deployment": "dep-1", "snapshot": "gold-1", "builder": testBuilder},
-			Generations: []string{"g20261021030405"}, Children: []string{"billet-cache/billet-fork"},
+			Generations: []string{"g20261021030405", "g20261021030406"}, Children: []string{"billet-cache/billet-fork"},
+			// ITS DISK'S SIZE, the largest of its generations' as the store provisioned them (#516 stage 4).
+			Bytes: 8 << 30,
 		},
 		// A DISK THAT VANISHED between the listing and its reading: aaaa… was listed
 		// and the table answers absent for it.
@@ -266,6 +269,7 @@ func TestTheCachePoolsGoldensAreListedWhole(t *testing.T) {
 	for i := range want {
 		g, w := goldens[i], want[i]
 		if g.Builder != w.Builder || g.Disk != w.Disk || g.Shared != w.Shared || g.Files != w.Files || !g.Read ||
+			g.Bytes != w.Bytes ||
 			!mapsEqual(g.Meta, w.Meta) || !slices.Equal(g.Generations, w.Generations) ||
 			!slices.Equal(g.Children, w.Children) {
 			t.Errorf("golden %d = %+v, want %+v", i, g, w)
