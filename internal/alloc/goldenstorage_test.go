@@ -66,7 +66,8 @@ func listingHost(t *testing.T, a *Allocator) int64 {
 func listStore(t *testing.T, a *Allocator, epoch int64, unread []string, sizes map[string]int64) {
 	t.Helper()
 
-	recorded, err := a.RecordStoreListing(t.Context(), wsHost, wsHolder, epoch, wsStore, time.Now(), unread, nil, sizes)
+	recorded, err := a.RecordStoreListing(t.Context(), wsHost, wsHolder, epoch, wsStore, time.Now(), unread, nil, nil,
+		sizes)
 	if err != nil || !recorded {
 		t.Fatalf("RecordStoreListing: %t, %v", recorded, err)
 	}
@@ -158,7 +159,7 @@ func TestAGoldenIsChargedUntilItsRemovalIsRecorded(t *testing.T) {
 	notRecorded := func(name, node, incarnation string, epoch int64, store string) {
 		t.Helper()
 
-		recorded, err := a.RecordStoreListing(ctx, node, incarnation, epoch, store, time.Now(), []string{g.ID}, nil,
+		recorded, err := a.RecordStoreListing(ctx, node, incarnation, epoch, store, time.Now(), []string{g.ID}, nil, nil,
 			family)
 		if err != nil || recorded {
 			t.Fatalf("a listing %s answered %t, %v; want nothing recorded", name, recorded, err)
@@ -188,7 +189,7 @@ func TestAGoldenIsChargedUntilItsRemovalIsRecorded(t *testing.T) {
 	notRecorded("by a node never registered", "nobody", wsHolder, epoch, wsStore)
 
 	for _, size := range []int64{0, -1, 1 << 51, 8<<30 + 1} {
-		if _, err := a.RecordStoreListing(ctx, wsHost, wsHolder, epoch, wsStore, time.Now(), nil, nil,
+		if _, err := a.RecordStoreListing(ctx, wsHost, wsHolder, epoch, wsStore, time.Now(), nil, nil, nil,
 			map[string]int64{g.BuilderCompute: size}); err == nil {
 			t.Errorf("a family's size of %d was recorded", size)
 		}
@@ -245,7 +246,8 @@ func TestABuildingGoldenIsChargedOnlyOnceItsDiskIsRead(t *testing.T) {
 		t.Fatalf("a listing should read %v of a build with no disk, want nothing", got)
 	}
 
-	listStore(t, a, listingHost(t, a), []string{g.ID}, nil)
+	listing := listingHost(t, a)
+	listStore(t, a, listing, []string{g.ID}, nil)
 
 	if charged, unknown := goldenCharges(t, a); charged != 0 || unknown != 0 {
 		t.Fatalf("a build with no disk read is charged %d (%d unknown), want nothing", charged, unknown)
@@ -281,12 +283,10 @@ func TestABuildingGoldenIsChargedOnlyOnceItsDiskIsRead(t *testing.T) {
 			charged)
 	}
 
-	if err := a.SettleFailedFamily(ctx, g.ID); err != nil {
-		t.Fatalf("SettleFailedFamily: %v", err)
-	}
+	settle(t, a, listing, nil)
 
 	if charged, _ := goldenCharges(t, a); charged != 0 {
-		t.Errorf("a failed build whose family's reclaim is proved is charged %d, want nothing", charged)
+		t.Errorf("a failed build a listing proved its family gone of is charged %d, want nothing", charged)
 	}
 }
 

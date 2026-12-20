@@ -52,11 +52,6 @@ func (c *Controller) goldens(ctx context.Context) error {
 		}
 	}
 
-	// A FAILED BUILD'S FAMILY IS CHARGED UNTIL ITS RECLAIM IS PROVED (#516 stage 4b).
-	if err := c.settleFailedFamilies(ctx); err != nil {
-		errs = append(errs, err)
-	}
-
 	// A BUILD THAT ENDED, failed or captured, has its tokens revoked and is forgotten, and so is
 	// when its guest first answered unfit (#2157).
 	c.settleBuildTokens(building)
@@ -2226,7 +2221,21 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 		// while it is answered is never one it is held to have missed.
 		measures := canMeasure && !measured[n.Store]
 
-		var unread []string
+		var (
+			unread []string
+			owed   []alloc.FailedFamily
+		)
+
+		if measures {
+			// AND THE FAILED GOLDENS WHOSE BUILDER IS PROVED GONE NOW (#516 stage 4b): nothing can make their family
+			// once this is read, so the listing's not holding it proves it gone.
+			if owed, err = c.alloc.FailedFamiliesOwingProof(ctx, n.Store); err != nil {
+				c.log.Warn("could not read a store's failed goldens; its listing records nothing this pass",
+					"store", n.Store, "error", err)
+
+				measures = false
+			}
+		}
 
 		if measures {
 			if unread, err = c.alloc.UnreadGoldensOf(ctx, n.Store); err != nil {
@@ -2270,7 +2279,7 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 		// a golden from before its disk was read, a retired one and a runner's are measured too. A listing
 		// that measured nothing it could record leaves the store to another host at the wire.
 		recorded := measures &&
-			c.recordListing(ctx, n.Name, target.Incarnation, target.LedgerEpoch, n.Store, listedAt, unread,
+			c.recordListing(ctx, n.Name, target.Incarnation, target.LedgerEpoch, n.Store, listedAt, unread, owed,
 				res.Workspace.Disks)
 
 		if recorded {
@@ -2782,33 +2791,31 @@ func (c *Controller) pruneSuspendPaces(open []workspace.Workspace) {
 
 // recordListing records what node's process incarnation of registration epoch said listing store at a wire
 // that says each golden family's size, at listedAt (#516 stage 4): the size of each family of this
-// deployment's it found, that each of unread, read before it was asked, is still unread, and
+// deployment's it found, that each of unread, read before it was asked, is still unread, that each of owed,
+// read before it was asked, whose family it does not hold is gone (#516 stage 4b), and
 // that the store was listed, which holds its goldens to the limit from then on. A size past what a disk can
 // be is left out, as one not read. It says whether it recorded it; nothing it could not write decides
 // anything: it is said, and asked again.
 func (c *Controller) recordListing(ctx context.Context, node, incarnation string, epoch int64, store string,
-	listedAt time.Time, unread []string, disks []nodeapi.GoldenDisk,
+	listedAt time.Time, unread []string, owed []alloc.FailedFamily, disks []nodeapi.GoldenDisk,
 ) bool {
 	sizes := map[string]int64{}
 
-	var present []string
+	// EVERY FAMILY THE LISTING NAMED, WHATEVER DEPLOYMENT IT SAID (#516 stage 4b): one the store could not open says
+	// none, and is still there; a failed build's still there owes its proof, even one whose builder runs.
+	listed := make([]string, 0, len(disks))
 
 	for i := range disks {
 		d := &disks[i]
-		if d.Deployment != c.deployment {
-			continue
-		}
+		listed = append(listed, d.Builder)
 
-		// EVERY FAMILY OF THIS DEPLOYMENT'S IT FOUND, named or not (#516 stage 4b): a failed build's still in the
-		// store owes its reclaim a proof, even one whose builder still runs.
-		present = append(present, d.Builder)
-
-		if alloc.BelievableRootBytes(d.Bytes) {
+		if d.Deployment == c.deployment && alloc.BelievableRootBytes(d.Bytes) {
 			sizes[d.Builder] = max(sizes[d.Builder], d.Bytes)
 		}
 	}
 
-	recorded, err := c.alloc.RecordStoreListing(ctx, node, incarnation, epoch, store, listedAt, unread, present, sizes)
+	recorded, err := c.alloc.RecordStoreListing(ctx, node, incarnation, epoch, store, listedAt, unread, owed, listed,
+		sizes)
 	if err != nil {
 		c.log.Warn("could not record what a store's listing said its goldens hold", "store", store, "node", node,
 			"error", err)
@@ -2822,88 +2829,4 @@ func (c *Controller) recordListing(ctx context.Context, node, incarnation string
 	}
 
 	return recorded
-}
-
-// settleFailedFamilies asks a host of each failed golden's store whose family's reclaim is owed a proof to
-// reclaim it, and records the proof of the first that proves it (#516 stage 4b): the proof a golden's removal
-// takes, a reclaim answered by the process its registration names, building in the golden's store, so the
-// orphan sweep's own reclaim, which nothing fences, never ends a charge. A family already gone answers as
-// reclaimed, its absence proved by the store's own listing.
-func (c *Controller) settleFailedFamilies(ctx context.Context) error {
-	// A PASS'S SETTLEMENT IS BOUNDED FROM ITS READ, whatever its hosts take to answer: what it does not reach
-	// waits for the next, and nothing else the pass does waits behind a slow store.
-	ctx, cancel := context.WithTimeout(ctx, failedFamiliesBudget)
-	defer cancel()
-
-	owed, err := c.alloc.FailedFamiliesOwingProof(ctx)
-	if err != nil {
-		return err
-	}
-
-	var errs []error
-
-	for _, f := range owed {
-		if ctx.Err() != nil {
-			break
-		}
-
-		if err := c.settleFailedFamily(ctx, f); err != nil {
-			errs = append(errs, fmt.Errorf("golden %s: %w", f.ID, err))
-		}
-	}
-
-	return errors.Join(errs...)
-}
-
-// failedFamiliesBudget bounds how long one pass spends asking for failed goldens' families' proofs, and
-// failedFamilyHostBudget how long one host of a store is given to answer, so a host that never answers holds
-// back neither the next host of its store nor the next golden.
-const (
-	failedFamiliesBudget   = 2 * time.Minute
-	failedFamilyHostBudget = 30 * time.Second
-)
-
-// settleFailedFamily asks each host of f's store in turn to reclaim its family, and records the first proof;
-// once every host was asked and none gave it, it records the ask, so f waits behind every other owed golden.
-// A golden the pass's bound cut short records nothing, and keeps its place.
-func (c *Controller) settleFailedFamily(ctx context.Context, f alloc.FailedFamily) error {
-	nodes, err := c.storeNodes(ctx, f.Store, nodeapi.VersionWorkspaces)
-	if err != nil {
-		return err
-	}
-
-	g := workspace.Golden{ID: f.ID, BuilderCompute: f.Builder, StoreID: f.Store}
-
-	var errs []error
-
-	for _, node := range nodes {
-		if ctx.Err() != nil {
-			return errors.Join(append(errs, ctx.Err())...)
-		}
-
-		hostCtx, cancel := context.WithTimeout(ctx, failedFamilyHostBudget)
-		proved, err := c.reclaimFamily(hostCtx, g, node)
-
-		cancel()
-
-		if err != nil {
-			errs = append(errs, err)
-
-			continue
-		}
-
-		if proved {
-			return c.alloc.SettleFailedFamily(ctx, f.ID)
-		}
-	}
-
-	if ctx.Err() != nil {
-		return errors.Join(append(errs, ctx.Err())...)
-	}
-
-	if err := c.alloc.FailedFamilyTried(ctx, f.ID); err != nil {
-		errs = append(errs, err)
-	}
-
-	return errors.Join(errs...)
 }

@@ -158,66 +158,33 @@ func (q *Queries) InsertGoldenBuildOutput(ctx context.Context, arg InsertGoldenB
 	return err
 }
 
-const listFailedBuildersOfStore = `-- name: ListFailedBuildersOfStore :many
-SELECT builder_compute AS builder FROM goldens WHERE store_id = $1 AND state = 'failed' ORDER BY builder_compute
-`
-
-// The builders of every failed golden of store_id (#516 stage 4b): a family a listing of the store reports
-// present that is one of these is a failed build's, which owes its reclaim a proof from then on.
-func (q *Queries) ListFailedBuildersOfStore(ctx context.Context, storeID string) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listFailedBuildersOfStore, storeID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var builder string
-		if err := rows.Scan(&builder); err != nil {
-			return nil, err
-		}
-		items = append(items, builder)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listFailedGoldensOwingProof = `-- name: ListFailedGoldensOwingProof :many
-SELECT g.id, g.builder_compute, g.store_id
+const listFailedFamiliesOwingProof = `-- name: ListFailedFamiliesOwingProof :many
+SELECT g.id, g.builder_compute
   FROM goldens g
- WHERE g.state = 'failed' AND g.family_owed = 1 AND g.kind <> 'browser'
+ WHERE g.store_id = $1 AND g.state = 'failed' AND g.family_owed = 1 AND g.kind <> 'browser'
    AND EXISTS (SELECT 1 FROM workspace_computes c
                 WHERE c.id = g.builder_compute AND c.kind = 'golden_build' AND c.phase IN ('gone', 'refused'))
-   AND g.store_id NOT IN (SELECT l.store_id FROM lost_workspace_stores l WHERE l.ended_at = '')
- ORDER BY g.family_tried_at, g.created_at, g.id
- LIMIT CAST($1 AS BIGINT)
+ ORDER BY g.id
 `
 
-type ListFailedGoldensOwingProofRow struct {
+type ListFailedFamiliesOwingProofRow struct {
 	ID             string
 	BuilderCompute string
-	StoreID        string
 }
 
-// The failed goldens whose family's reclaim is owed a proof and whose builder its own row proves gone (#516
-// stage 4b; a golden whose builder's row is missing stays charged), the least recently tried first, at most max_rows: what the golden pass asks a host of each one's
-// store to reclaim. A browser golden holds nothing in a store, and one on a store acknowledged lost holds
-// nothing either, so neither is asked.
-func (q *Queries) ListFailedGoldensOwingProof(ctx context.Context, maxRows int64) ([]ListFailedGoldensOwingProofRow, error) {
-	rows, err := q.db.QueryContext(ctx, listFailedGoldensOwingProof, maxRows)
+// The failed goldens of store_id whose family is owed a proof that it is gone and whose builder its own row
+// proves gone (#516 stage 4b; a golden whose builder's row is missing stays charged): read before a listing of
+// the store is asked, so nothing can have made their family since, and settled by that listing's absence of it.
+func (q *Queries) ListFailedFamiliesOwingProof(ctx context.Context, storeID string) ([]ListFailedFamiliesOwingProofRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFailedFamiliesOwingProof, storeID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListFailedGoldensOwingProofRow
+	var items []ListFailedFamiliesOwingProofRow
 	for rows.Next() {
-		var i ListFailedGoldensOwingProofRow
-		if err := rows.Scan(&i.ID, &i.BuilderCompute, &i.StoreID); err != nil {
+		var i ListFailedFamiliesOwingProofRow
+		if err := rows.Scan(&i.ID, &i.BuilderCompute); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -307,8 +274,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       family_tried_at
+       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed
   FROM goldens
  WHERE (CAST($1 AS BIGINT) = 1 OR state NOT IN ('removed', 'failed'))
  ORDER BY created_at DESC, id
@@ -369,7 +335,6 @@ func (q *Queries) ListGoldens(ctx context.Context, arg ListGoldensParams) ([]Gol
 			&i.DiskBytes,
 			&i.ListingUnread,
 			&i.FamilyOwed,
-			&i.FamilyTriedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -439,8 +404,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       family_tried_at
+       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed
   FROM goldens
  WHERE state = 'published'
  ORDER BY created_at, id
@@ -497,7 +461,6 @@ func (q *Queries) ListPublishedGoldens(ctx context.Context) ([]Golden, error) {
 			&i.DiskBytes,
 			&i.ListingUnread,
 			&i.FamilyOwed,
-			&i.FamilyTriedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -603,8 +566,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       family_tried_at
+       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed
   FROM goldens
  WHERE state IN ('building', 'publishing', 'retired', 'removing')
  ORDER BY created_at, id
@@ -660,7 +622,6 @@ func (q *Queries) ListUnsettledGoldens(ctx context.Context) ([]Golden, error) {
 			&i.DiskBytes,
 			&i.ListingUnread,
 			&i.FamilyOwed,
-			&i.FamilyTriedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -677,7 +638,7 @@ func (q *Queries) ListUnsettledGoldens(ctx context.Context) ([]Golden, error) {
 
 const markFailedFamilyPresent = `-- name: MarkFailedFamilyPresent :execrows
 UPDATE goldens SET family_owed = 1
- WHERE builder_compute = $1 AND store_id = $2 AND state = 'failed'
+ WHERE builder_compute = $1 AND store_id = $2 AND state = 'failed' AND kind <> 'browser'
 `
 
 type MarkFailedFamilyPresentParams struct {
@@ -686,29 +647,13 @@ type MarkFailedFamilyPresentParams struct {
 }
 
 // That a listing of store_id reported failed golden builder's family still present (#516 stage 4b): it owes
-// its reclaim a proof, which a golden that failed before migration 177 owed nothing of until now.
+// a proof that it is gone, which a golden that failed before migration 177 owed nothing of until now.
 func (q *Queries) MarkFailedFamilyPresent(ctx context.Context, arg MarkFailedFamilyPresentParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, markFailedFamilyPresent, arg.Builder, arg.StoreID)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
-}
-
-const markFailedFamilyTried = `-- name: MarkFailedFamilyTried :exec
-UPDATE goldens SET family_tried_at = $1 WHERE id = $2 AND state = 'failed'
-`
-
-type MarkFailedFamilyTriedParams struct {
-	TriedAt string
-	ID      string
-}
-
-// That the golden pass asked every host of failed golden id's store for its family's proof at tried_at and none
-// gave it (#516 stage 4b): it is asked again after every other one owed has been.
-func (q *Queries) MarkFailedFamilyTried(ctx context.Context, arg MarkFailedFamilyTriedParams) error {
-	_, err := q.db.ExecContext(ctx, markFailedFamilyTried, arg.TriedAt, arg.ID)
-	return err
 }
 
 const markGoldenListingUnread = `-- name: MarkGoldenListingUnread :execrows
@@ -747,8 +692,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       family_tried_at
+       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed
   FROM goldens WHERE id = $1
 `
 
@@ -795,7 +739,6 @@ func (q *Queries) ReadGolden(ctx context.Context, id string) (Golden, error) {
 		&i.DiskBytes,
 		&i.ListingUnread,
 		&i.FamilyOwed,
-		&i.FamilyTriedAt,
 	)
 	return i, err
 }
@@ -975,7 +918,7 @@ const setGoldenState = `-- name: SetGoldenState :execrows
 UPDATE goldens
    SET state = $1, published_at = $2, retired_at = $3,
        removed_at = $4, detail = $5,
-       family_owed = CASE WHEN $1 = 'failed' THEN 1 ELSE family_owed END
+       family_owed = CASE WHEN $1 = 'failed' AND kind <> 'browser' THEN 1 ELSE family_owed END
  WHERE id = $6 AND state = $7
 `
 
@@ -990,7 +933,8 @@ type SetGoldenStateParams struct {
 }
 
 // Move a golden from exactly the state it was read in.
-// A golden that fails owes its family's reclaim a proof from then on (#516 stage 4b).
+// A golden that fails owes a proof its family is gone from then on (#516 stage 4b); a browser golden holds
+// nothing in a store, and owes nothing.
 func (q *Queries) SetGoldenState(ctx context.Context, arg SetGoldenStateParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setGoldenState,
 		arg.ToState,
@@ -1008,12 +952,19 @@ func (q *Queries) SetGoldenState(ctx context.Context, arg SetGoldenStateParams) 
 }
 
 const settleFailedFamily = `-- name: SettleFailedFamily :execrows
-UPDATE goldens SET family_owed = 0 WHERE id = $1 AND state = 'failed' AND family_owed = 1
+UPDATE goldens SET family_owed = 0
+ WHERE id = $1 AND store_id = $2 AND state = 'failed' AND family_owed = 1
 `
 
-// That failed golden id's family's reclaim was proved (#516 stage 4b): it owes nothing from then on.
-func (q *Queries) SettleFailedFamily(ctx context.Context, id string) (int64, error) {
-	result, err := q.db.ExecContext(ctx, settleFailedFamily, id)
+type SettleFailedFamilyParams struct {
+	ID      string
+	StoreID string
+}
+
+// That a recorded listing of store_id, asked after failed golden id's builder was proved gone, does not hold
+// its family (#516 stage 4b): it owes nothing from then on.
+func (q *Queries) SettleFailedFamily(ctx context.Context, arg SettleFailedFamilyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, settleFailedFamily, arg.ID, arg.StoreID)
 	if err != nil {
 		return 0, err
 	}

@@ -27,8 +27,8 @@ type listingWire struct {
 	listed  []string
 	// during runs once, while the next listing is answered.
 	during func()
-	// absent answers a listing OK with no listing in it.
-	absent bool
+	// absent answers a listing OK with no listing in it, and failing answers it refused.
+	absent, failing bool
 	// reclaiming runs once, while the next reclaim is answered.
 	reclaiming func()
 	// reclaims are the fences and bodies every reclaim was asked with.
@@ -99,6 +99,11 @@ func (w *listingWire) WorkspaceCommand(_ context.Context, node string, kind node
 
 	if w.absent {
 		return nodeapi.CommandResult{OK: true}, "", nil
+	}
+
+	if w.failing {
+		return nodeapi.CommandResult{OK: false, Error: "rbd ls timed out", Workspace: &nodeapi.WorkspaceResult{}}, "",
+			nil
 	}
 
 	if w.during != nil {
@@ -645,12 +650,12 @@ func TestAFailedOrphanReclaimIsAskedOfTheNextHost(t *testing.T) {
 	}
 }
 
-// A FAILED BUILD'S FAMILY IS CHARGED UNTIL ITS RECLAIM IS PROVED BY THE REGISTRATION THAT SERVES ITS STORE (#516
-// stage 4b): one that failed before migration 177, whose builder still runs when a listing at the wire finds
-// its family and says its size, owes its proof from then on; once its builder is gone the orphan sweep's own
-// reclaim, which nothing fences, ends nothing; a host that registered again while it answered the golden
-// pass's fenced reclaim proves nothing; the registration serving the store does.
-func TestAFailedBuildsFamilyIsChargedUntilItsStoresRegistrationProvesItsReclaim(t *testing.T) {
+// A FAILED BUILD'S FAMILY IS CHARGED UNTIL A RECORDED LISTING OF ITS STORE PROVES IT GONE (#516 stage 4b): one that
+// failed before migration 177, its builder gone and its disk unread, owes its proof once a listing at the wire
+// finds its family and says its size; the orphan sweep's own reclaim ends nothing; a listing that fails settles
+// nothing; and a failed golden whose builder was proved gone only while a listing was answered is no golden
+// that listing judges.
+func TestAFailedBuildsFamilyIsChargedUntilAListingProvesItGone(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
@@ -671,29 +676,43 @@ func TestAFailedBuildsFamilyIsChargedUntilItsStoresRegistrationProvesItsReclaim(
 	wire := &listingWire{targets: map[string]nodeplane.WorkspaceTarget{}}
 	wire.target(netHost, nodeapi.VersionGoldenStorage, epoch)
 
-	g, b, err := a.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
-		Scope: "acme/app", RepositoryID: 7777, Image: netImage, VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
-	})
-	if err != nil {
-		t.Fatalf("RequestGoldenBuild: %v", err)
+	// fail fails a build of scope; its builder runs, at the epoch answered.
+	fail := func(scope string, repository int64) (workspace.Golden, workspace.Compute, int64) {
+		t.Helper()
+
+		g, b, err := a.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
+			Scope: scope, RepositoryID: repository, Image: netImage, VCPU: 2, Memory: 4 * config.GiB,
+			RequestedBy: "test",
+		})
+		if err != nil {
+			t.Fatalf("RequestGoldenBuild: %v", err)
+		}
+
+		running, err := a.MarkComputeLaunching(ctx, b.ID, b.Epoch, netHolder)
+		if err == nil {
+			running, err = a.MarkComputeRunning(ctx, b.ID, running)
+		}
+
+		if err == nil {
+			err = a.FailGolden(ctx, g.ID, workspace.GoldenBuilding, "test")
+		}
+
+		if err != nil {
+			t.Fatalf("fail the golden's build: %v", err)
+		}
+
+		return g, b, running
 	}
 
-	running, err := a.MarkComputeLaunching(ctx, b.ID, b.Epoch, netHolder)
-	if err == nil {
-		running, err = a.MarkComputeRunning(ctx, b.ID, running)
+	// ONE THAT FAILED BEFORE MIGRATION 177, ITS BUILDER GONE, ITS DISK UNREAD.
+	old, oldBuilder, running := fail("acme/app", 7777)
+
+	if err := a.MarkComputeGone(ctx, oldBuilder.ID, running, workspace.ProofTeardownStopped, ""); err != nil {
+		t.Fatalf("MarkComputeGone: %v", err)
 	}
 
-	if err == nil {
-		err = a.FailGolden(ctx, g.ID, workspace.GoldenBuilding, "test")
-	}
-
-	if err != nil {
-		t.Fatalf("fail the golden's build: %v", err)
-	}
-
-	// AS ONE THAT FAILED BEFORE MIGRATION 177 IT OWES NOTHING.
 	if err := db.Tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE goldens SET family_owed = 0 WHERE id = ?`, g.ID)
+		res, err := tx.ExecContext(ctx, `UPDATE goldens SET family_owed = 0 WHERE id = ?`, old.ID)
 		if err != nil {
 			return err
 		}
@@ -727,87 +746,72 @@ func TestAFailedBuildsFamilyIsChargedUntilItsStoresRegistrationProvesItsReclaim(
 		}
 	}
 
-	reclaims := func() []reclaimAsk {
-		wire.mu.Lock()
-		defer wire.mu.Unlock()
+	sweep := func(t *testing.T, step string, failing string) {
+		t.Helper()
 
-		asked := wire.reclaims
-		wire.reclaims = nil
-
-		return asked
+		if err := c.reclaimSweep(ctx); (err == nil) != (failing == "") ||
+			(err != nil && !strings.Contains(err.Error(), failing)) {
+			t.Fatalf("%s: reclaimSweep answered %v, want an error saying %q", step, err, failing)
+		}
 	}
 
-	// ITS BUILDER STILL RUNS WHEN A LISTING AT THE WIRE FINDS ITS FAMILY AND SAYS ITS SIZE.
-	wire.say([]nodeapi.GoldenDisk{{Builder: b.ID, Deployment: netDeployment, Bytes: 8 << 30}})
-
-	if err := c.reclaimSweep(ctx); err != nil {
-		t.Fatalf("reclaimSweep: %v", err)
-	}
-
-	charged(t, "its builder running", 8<<30)
-
-	if got := reclaims(); len(got) != 0 {
-		t.Fatalf("a family whose builder runs was asked to be reclaimed: %+v", got)
-	}
-
-	if err := a.MarkComputeGone(ctx, b.ID, running, workspace.ProofTeardownStopped, ""); err != nil {
-		t.Fatalf("MarkComputeGone: %v", err)
-	}
-
-	charged(t, "its builder gone", 8<<30)
-
-	// THE ORPHAN SWEEP RECLAIMS IT, AND ENDS NOTHING.
-	if err := c.reclaimSweep(ctx); err != nil {
-		t.Fatalf("reclaimSweep: %v", err)
-	}
-
-	if got := reclaims(); len(got) != 1 || got[0].fence.Incarnation != "" ||
-		!slices.Equal(got[0].body.Builders, []string{b.ID}) {
-		t.Fatalf("the orphan sweep asked %+v, want one unfenced reclaim of %s", got, b.ID)
-	}
-
-	charged(t, "after the orphan sweep's reclaim", 8<<30)
-
-	// A HOST THAT REGISTERED AGAIN WHILE IT ANSWERED THE GOLDEN PASS PROVES NOTHING.
-	var again int64
+	// A LISTING AT THE WIRE FINDS ITS FAMILY AND SAYS ITS SIZE: it owes its proof, charged its disk; the orphan
+	// sweep reclaims it, unfenced, and that ends nothing.
+	wire.say([]nodeapi.GoldenDisk{{Builder: oldBuilder.ID, Deployment: netDeployment, Bytes: 8 << 30}})
+	sweep(t, "a listing that finds its family", "")
+	charged(t, "a listing that finds its family", 8<<30)
 
 	wire.mu.Lock()
-	wire.reclaiming = func() { again = registerAt(t, a, netHost, nodeapi.VersionGoldenStorage) }
+	reclaimed := slices.Clone(wire.reclaims)
+	wire.reclaims = nil
 	wire.mu.Unlock()
 
-	if err := c.goldens(ctx); err == nil || !strings.Contains(err.Error(), "registered since") {
-		t.Fatalf("a reclaim answered by a host that registered again while it answered answered %v, want it refused",
-			err)
+	if len(reclaimed) != 1 || reclaimed[0].fence.Incarnation != "" ||
+		!slices.Equal(reclaimed[0].body.Builders, []string{oldBuilder.ID}) {
+		t.Fatalf("the orphan sweep asked %+v, want one unfenced reclaim of %s", reclaimed, oldBuilder.ID)
 	}
 
-	charged(t, "after a reclaim answered across a registration", 8<<30)
+	// A FAMILY THE STORE COULD NOT OPEN, which says no deployment, is still there.
+	wire.say([]nodeapi.GoldenDisk{{Builder: oldBuilder.ID}})
+	sweep(t, "a listing that could not open its family", "")
+	charged(t, "a listing that could not open its family", 8<<30)
 
-	if got := reclaims(); len(got) != 1 || got[0].fence.Incarnation != netHolder {
-		t.Fatalf("the golden pass asked %+v, want one reclaim fenced to %s", got, netHolder)
+	// A LISTING THAT FAILS SETTLES NOTHING.
+	wire.say(nil)
+	wire.mu.Lock()
+	wire.failing = true
+	wire.mu.Unlock()
+	sweep(t, "a listing that failed", "rbd ls timed out")
+	charged(t, "a listing that failed", 8<<30)
+
+	wire.mu.Lock()
+	wire.failing = false
+	wire.mu.Unlock()
+
+	// ANOTHER, FAILING NOW, ITS DISK READ, WHOSE BUILDER IS PROVED GONE ONLY WHILE THE NEXT LISTING IS ANSWERED:
+	// that listing, which holds neither family, proves the first gone and judges nothing of the second.
+	late, lateBuilder, lateRunning := fail("acme/other", 7778)
+
+	if err := a.RecordGoldenDiskBytes(ctx, late.ID, 4<<30); err != nil {
+		t.Fatalf("RecordGoldenDiskBytes: %v", err)
 	}
 
-	// ITS ASK IS RECORDED, so it waits behind every other owed one before it is asked again.
-	var tried string
+	wire.mu.Lock()
+	wire.during = func() {
+		if err := a.MarkComputeGone(ctx, lateBuilder.ID, lateRunning, workspace.ProofTeardownStopped, ""); err != nil {
+			t.Errorf("MarkComputeGone: %v", err)
+		}
+	}
+	wire.mu.Unlock()
 
-	if err := db.Tx(ctx, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx, `SELECT family_tried_at FROM goldens WHERE id = ?`, g.ID).Scan(&tried)
-	}); err != nil || tried == "" {
-		t.Fatalf("after the golden pass asked for its proof its ask was recorded at %q (%v), want a time", tried, err)
+	sweep(t, "a listing holding neither family", "")
+	charged(t, "a listing holding neither family", 4<<30)
+
+	if got, err := a.Golden(ctx, old.ID); err != nil || got.State != workspace.GoldenFailed {
+		t.Fatalf("the earlier golden is %s (%v), want still failed", got.State, err)
 	}
 
-	// THE REGISTRATION SERVING ITS STORE, ASKED BY THE GOLDEN PASS, PROVES IT.
-	wire.target(netHost, nodeapi.VersionGoldenStorage, again)
-
-	if err := c.goldens(ctx); err != nil {
-		t.Fatalf("goldens: %v", err)
-	}
-
-	charged(t, "after its reclaim was proved", 0)
-
-	got := reclaims()
-	if len(got) != 1 || got[0].fence.Incarnation != netHolder || got[0].body.Store != netStore ||
-		!slices.Equal(got[0].body.Builders, []string{b.ID}) {
-		t.Errorf("the golden pass that proved it asked %+v, want one reclaim of %s fenced to %s naming %s", got, b.ID,
-			netHolder, netStore)
-	}
+	// THE NEXT LISTING, ASKED ONCE ITS BUILDER WAS GONE, PROVES THE SECOND GONE.
+	sweep(t, "the next listing", "")
+	charged(t, "the next listing", 0)
 }

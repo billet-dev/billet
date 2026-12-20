@@ -407,8 +407,7 @@ type ReadOps interface {
 	ListUnenforcedGoldenStores(ctx context.Context) ([]ledgerdb.ListUnenforcedGoldenStoresRow, error)
 	ReadNodeGoldenStore(ctx context.Context, name string) (ledgerdb.ReadNodeGoldenStoreRow, error)
 	ListUnreadGoldensOfStore(ctx context.Context, storeID string) ([]string, error)
-	ListFailedBuildersOfStore(ctx context.Context, storeID string) ([]string, error)
-	ListFailedGoldensOwingProof(ctx context.Context, maxRows int64) ([]ledgerdb.ListFailedGoldensOwingProofRow, error)
+	ListFailedFamiliesOwingProof(ctx context.Context, storeID string) ([]ledgerdb.ListFailedFamiliesOwingProofRow, error)
 	ReadWorkspace(ctx context.Context, id string) (ledgerdb.Workspace, error)
 	ReadWorkspaceCompute(ctx context.Context, id string) (ledgerdb.WorkspaceCompute, error)
 	ReadWorkspaceGeneration(ctx context.Context, id string) (ledgerdb.WorkspaceGeneration, error)
@@ -924,8 +923,7 @@ type WriteOps interface {
 	RecordGoldenStoreListing(ctx context.Context, arg ledgerdb.RecordGoldenStoreListingParams) error
 	MarkGoldenListingUnread(ctx context.Context, arg ledgerdb.MarkGoldenListingUnreadParams) (int64, error)
 	MarkFailedFamilyPresent(ctx context.Context, arg ledgerdb.MarkFailedFamilyPresentParams) (int64, error)
-	SettleFailedFamily(ctx context.Context, id string) (int64, error)
-	MarkFailedFamilyTried(ctx context.Context, arg ledgerdb.MarkFailedFamilyTriedParams) error
+	SettleFailedFamily(ctx context.Context, arg ledgerdb.SettleFailedFamilyParams) (int64, error)
 	RecheckWorkspaceReservation(ctx context.Context, arg ledgerdb.RecheckWorkspaceReservationParams) error
 	SetWorkspaceCheckoutBranch(ctx context.Context, arg ledgerdb.SetWorkspaceCheckoutBranchParams) (int64, error)
 	SetWorkspaceHomeUnsettled(ctx context.Context, arg ledgerdb.SetWorkspaceHomeUnsettledParams) (int64, error)

@@ -1,22 +1,23 @@
 -- migration 177: golden_family_owed
 --
--- A FAILED GOLDEN'S FAMILY IS CHARGED AGAINST server.workspaces.max_storage UNTIL ITS RECLAIM IS PROVED (#516
--- stage 4b, ADR-017). A golden that failed after its capture renamed its builder's root into its family
--- holds that disk in the store after its builder is gone, until a reclaim removes it; nothing charged it
--- in between. `family_owed` marks a failed golden whose family is owed a proof of its reclaim: set when a
--- golden fails, and for a golden that failed before this migration only once a listing of its store
--- reports its family still present; cleared only on a reclaim of its family answered by a process of a
--- registration building in its store. A failed golden owing it is charged its disk only once its size was
--- read (more than 0), never as a size the ledger cannot tell: a failed build may never have cloned
--- anything.
+-- A FAILED GOLDEN'S FAMILY IS CHARGED AGAINST server.workspaces.max_storage UNTIL ITS STORE'S LISTING PROVES IT
+-- GONE (#516 stage 4b, ADR-017). A golden that failed after its capture renamed its builder's root into its
+-- family holds that disk in the store after its builder is gone, until the reclaim pass removes it; nothing
+-- charged it in between. `family_owed` marks a failed golden whose family is owed a proof that it is gone: set
+-- when a golden other than a browser golden fails, and for a golden that failed before this migration only
+-- once a listing of its store reports its family still present; cleared only by a recorded listing of its
+-- store, asked after its builder was proved gone, in which its family is absent. A failed golden owing it is
+-- charged its disk only once its size was read (more than 0), never as a size the ledger cannot tell: a failed
+-- build may never have cloned anything.
+--
+-- ABSENCE IS A PROOF HERE AND NOWHERE ELSE because of what that listing is: the store's whole pool, answered
+-- complete or not at all (a listing that errors, or that a host could not finish, is no answer, and records
+-- nothing), recorded only from the process its registration names while that registration builds in that
+-- store at wire 135, in one transaction, and judged only of goldens whose builder was proved gone before it
+-- was asked, so nothing could have made their family since.
 --
 -- Every golden that failed before it is left owing nothing, so an upgrade charges nothing the sweep already
 -- reclaimed, and nothing on a store no host can answer for refuses anything.
---
--- `family_tried_at` is when the golden pass last asked every host of a failed golden's store for its proof
--- and none gave it: the pass takes the least recently tried first, so goldens whose stores no host answers
--- for never hold the rest back, and one the pass's bound cut short keeps its place. The partial index is the
--- order the pass reads them in.
 --
 -- NO FOREIGN KEYS, for the reason migration 86 gives.
 --
@@ -25,13 +26,4 @@
 
 -- +billet:statement
 ALTER TABLE goldens ADD COLUMN family_owed INTEGER NOT NULL DEFAULT 0 CHECK (family_owed IN (0, 1))
--- +billet:end
-
--- +billet:statement
-ALTER TABLE goldens ADD COLUMN family_tried_at TEXT NOT NULL DEFAULT ''
--- +billet:end
-
--- +billet:statement
-CREATE INDEX goldens_family_owed_idx ON goldens(family_tried_at, created_at, id)
- WHERE state = 'failed' AND family_owed = 1
 -- +billet:end
