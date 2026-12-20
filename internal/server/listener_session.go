@@ -202,9 +202,9 @@ func (l *Listener) openFirstSession(ctx context.Context) error {
 }
 
 // remadeCheckEvery is how often a tier's listener asks whether its scale set was made again under
-// another id (#2377). A session open on a deleted set goes on answering empty polls, for at least 15
-// minutes after the deletion (D1, measured 2026-12-20), so no failed poll says so, and nothing but
-// asking does. Each ask is two calls to the Actions service with the target's token (its runner group,
+// another id (#2377). A session open on a deleted set goes on answering empty polls for about an hour,
+// until its refresh falls due and is refused (D1, measured 2026-12-20: 1h0m54s after it opened), so a
+// failed poll says so only that late, and asking says so within this period. Each ask is two calls to the Actions service with the target's token (its runner group,
 // then its set by name), so a deployment of n tiers makes 24n an hour, a budget not measured; a set
 // made again is served within this much more of its deletion.
 const remadeCheckEvery = 5 * time.Minute
