@@ -353,7 +353,7 @@ func serverPaths(_ cli.Env, cfg *config.Config, cfgPath string) []unitpath.Need 
 		unitpath.Need{Path: state.DirectoryLockPath(dir), Access: unitpath.Lock,
 			Why: "the exclusive lock the control plane holds on its directory, beside the identity it founds",
 			Take: func(context.Context) (func() error, error) {
-				if _, err := state.DeploymentID(dir); err != nil {
+				if _, err := state.ServerDeploymentID(dir, cfg.Server.DeploymentID); err != nil {
 					return nil, err
 				}
 

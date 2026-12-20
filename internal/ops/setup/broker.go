@@ -136,7 +136,7 @@ func brokerClientKey(ctx context.Context, env cli.Env, args []string) error {
 			"(`billet local prepare`)")
 	}
 
-	deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
+	deployment, err := state.ServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if err != nil {
 		return err
 	}

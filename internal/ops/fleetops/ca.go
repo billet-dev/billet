@@ -264,7 +264,7 @@ func CAIssue(ctx context.Context, env cli.Env, args []string) (err error) {
 
 	defer func() { err = errors.Join(err, acc.Release()) }()
 
-	deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
+	deployment, err := state.ServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if err != nil {
 		return err
 	}
@@ -449,7 +449,7 @@ func cmdCAShow(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
+	deployment, err := state.ServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if err != nil {
 		return errors.Join(err, acc.Release())
 	}

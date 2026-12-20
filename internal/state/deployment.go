@@ -133,6 +133,42 @@ func writeDeploymentID(path, stateDir, id string) error {
 // directory's containers are labelled with the old identity, and quietly
 // relabelling the node would orphan every one of them.
 func AdoptDeploymentID(stateDir, id string) (string, error) {
+	return adoptDeploymentID(stateDir, id, func(path, have string) error {
+		return fmt.Errorf(
+			"state: %s says this host belongs to deployment %s, but it was given a certificate "+
+				"for %s. Billet will not relabel it: the compute it is already managing carries "+
+				"the old identity and would become invisible to both installations. Point "+
+				"node.state_dir somewhere new to join a different deployment",
+			path, have, id)
+	})
+}
+
+// ErrDeploymentIDMismatch is a control plane's identity directory holding another
+// deployment's identity than the one its configuration names (#2367).
+var ErrDeploymentIDMismatch = errors.New("the identity directory holds another deployment's identity")
+
+// ServerDeploymentID is a control plane's identity. With none configured it is the one
+// its identity directory holds, minted at first use (DeploymentID). With one configured
+// (server.deployment_id, #2367) the directory adopts it where it holds none and is
+// refused where it holds another, through the one write a joining node's adoption uses:
+// nothing is ever relabelled, since what billet made is labelled with the identity it had.
+func ServerDeploymentID(stateDir, configured string) (string, error) {
+	if configured == "" {
+		return DeploymentID(stateDir)
+	}
+
+	return adoptDeploymentID(stateDir, configured, func(path, have string) error {
+		return fmt.Errorf(
+			"state: %w: %s holds deployment %s, and server.deployment_id names %s. Billet will not "+
+				"relabel it: what it made carries the identity it has, and the ledger is bound to it. "+
+				"Set server.deployment_id to %s, or point the identity directory at the deployment it names",
+			ErrDeploymentIDMismatch, path, have, configured, have)
+	})
+}
+
+// adoptDeploymentID records id where stateDir holds no identity, answers id where it holds
+// the same, and answers mismatch's error where it holds another.
+func adoptDeploymentID(stateDir, id string, mismatch func(path, have string) error) (string, error) {
 	if err := validDeploymentID(id); err != nil {
 		return "", fmt.Errorf("state: adopt deployment id %q: %w", id, err)
 	}
@@ -146,12 +182,7 @@ func AdoptDeploymentID(stateDir, id string) (string, error) {
 			return id, nil
 		}
 
-		return "", fmt.Errorf(
-			"state: %s says this host belongs to deployment %s, but it was given a certificate "+
-				"for %s. Billet will not relabel it: the compute it is already managing carries "+
-				"the old identity and would become invisible to both installations. Point "+
-				"node.state_dir somewhere new to join a different deployment",
-			path, have, id)
+		return "", mismatch(path, have)
 	}
 
 	if !os.IsNotExist(err) {
@@ -166,7 +197,7 @@ func AdoptDeploymentID(stateDir, id string) (string, error) {
 		if os.IsExist(err) {
 			// Another process won the race and wrote one. Re-read rather than
 			// assume it wrote the same thing.
-			return AdoptDeploymentID(stateDir, id)
+			return adoptDeploymentID(stateDir, id, mismatch)
 		}
 
 		return "", err
