@@ -211,3 +211,40 @@ func TestAFailedGoldenIsNeverAnUnknownCharge(t *testing.T) {
 		t.Errorf("a failed golden of no read disk refused a create: %v", err)
 	}
 }
+
+// THE FAILED GOLDENS OWING A PROOF ARE ASKED THE LEAST RECENTLY TRIED FIRST (#516 stage 4b): goldens whose
+// stores no host answers for, tried and still owed, never hold back one that came after them.
+func TestTheFailedGoldensOwingAProofAreAskedTheLeastRecentlyTriedFirst(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, _ := newWorkspaceAllocator(t)
+
+	var ids []string
+
+	for range maxFailedFamilies + 1 {
+		g, b, epoch := failedBuild(t, a)
+
+		if err := a.MarkComputeGone(ctx, b.ID, epoch, workspace.ProofTeardownStopped, ""); err != nil {
+			t.Fatalf("MarkComputeGone: %v", err)
+		}
+
+		ids = append(ids, g.ID)
+	}
+
+	first := owing(t, a)
+	if len(first) != maxFailedFamilies || slices.Contains(first, ids[maxFailedFamilies]) {
+		t.Fatalf("the first ask is %v, want the %d oldest", first, maxFailedFamilies)
+	}
+
+	// EACH OF THEM TRIED AND STILL OWED, as ones whose stores no host answers for.
+	for _, id := range first {
+		if err := a.FailedFamilyTried(ctx, id); err != nil {
+			t.Fatalf("FailedFamilyTried: %v", err)
+		}
+	}
+
+	if next := owing(t, a); len(next) == 0 || next[0] != ids[maxFailedFamilies] {
+		t.Errorf("after the oldest were tried the next ask is %v, want %s first", next, ids[maxFailedFamilies])
+	}
+}

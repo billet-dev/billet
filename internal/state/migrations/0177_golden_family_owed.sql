@@ -13,6 +13,10 @@
 -- Every golden that failed before it is left owing nothing, so an upgrade charges nothing the sweep already
 -- reclaimed, and nothing on a store no host can answer for refuses anything.
 --
+-- `family_tried_at` is when the golden pass last asked for a failed golden's proof, whatever came of it: the
+-- pass takes the least recently tried first, so goldens whose stores no host answers for never hold the rest
+-- back.
+--
 -- NO FOREIGN KEYS, for the reason migration 86 gives.
 --
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
@@ -20,4 +24,8 @@
 
 -- +billet:statement
 ALTER TABLE goldens ADD COLUMN family_owed INTEGER NOT NULL DEFAULT 0 CHECK (family_owed IN (0, 1))
+-- +billet:end
+
+-- +billet:statement
+ALTER TABLE goldens ADD COLUMN family_tried_at TEXT NOT NULL DEFAULT ''
 -- +billet:end

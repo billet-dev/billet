@@ -331,6 +331,7 @@ type Golden struct {
 	DiskBytes         int64
 	ListingUnread     int64
 	FamilyOwed        int64
+	FamilyTriedAt     string
 }
 
 type GoldenCopy struct {

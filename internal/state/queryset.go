@@ -925,6 +925,7 @@ type WriteOps interface {
 	MarkGoldenListingUnread(ctx context.Context, arg ledgerdb.MarkGoldenListingUnreadParams) (int64, error)
 	MarkFailedFamilyPresent(ctx context.Context, arg ledgerdb.MarkFailedFamilyPresentParams) (int64, error)
 	SettleFailedFamily(ctx context.Context, id string) (int64, error)
+	MarkFailedFamilyTried(ctx context.Context, arg ledgerdb.MarkFailedFamilyTriedParams) error
 	RecheckWorkspaceReservation(ctx context.Context, arg ledgerdb.RecheckWorkspaceReservationParams) error
 	SetWorkspaceCheckoutBranch(ctx context.Context, arg ledgerdb.SetWorkspaceCheckoutBranchParams) (int64, error)
 	SetWorkspaceHomeUnsettled(ctx context.Context, arg ledgerdb.SetWorkspaceHomeUnsettledParams) (int64, error)

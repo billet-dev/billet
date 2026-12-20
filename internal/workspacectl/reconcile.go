@@ -2271,7 +2271,7 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 		// that measured nothing it could record leaves the store to another host at the wire.
 		recorded := measures &&
 			c.recordListing(ctx, n.Name, target.Incarnation, target.LedgerEpoch, n.Store, listedAt, unread,
-				res.Workspace.Disks, named)
+				res.Workspace.Disks)
 
 		if recorded {
 			measured[n.Store] = true
@@ -2782,12 +2782,12 @@ func (c *Controller) pruneSuspendPaces(open []workspace.Workspace) {
 
 // recordListing records what node's process incarnation of registration epoch said listing store at a wire
 // that says each golden family's size, at listedAt (#516 stage 4): the size of each family of this
-// deployment's that a golden names, that each of unread, read before it was asked, is still unread, and
+// deployment's it found, that each of unread, read before it was asked, is still unread, and
 // that the store was listed, which holds its goldens to the limit from then on. A size past what a disk can
 // be is left out, as one not read. It says whether it recorded it; nothing it could not write decides
 // anything: it is said, and asked again.
 func (c *Controller) recordListing(ctx context.Context, node, incarnation string, epoch int64, store string,
-	listedAt time.Time, unread []string, disks []nodeapi.GoldenDisk, named map[string]bool,
+	listedAt time.Time, unread []string, disks []nodeapi.GoldenDisk,
 ) bool {
 	sizes := map[string]int64{}
 
@@ -2799,10 +2799,9 @@ func (c *Controller) recordListing(ctx context.Context, node, incarnation string
 			continue
 		}
 
-		// A FAMILY NO GOLDEN NAMES, a failed build's among them (#516 stage 4b): still in the store.
-		if !named[d.Builder] {
-			present = append(present, d.Builder)
-		}
+		// EVERY FAMILY OF THIS DEPLOYMENT'S IT FOUND, named or not (#516 stage 4b): a failed build's still in the
+		// store owes its reclaim a proof, even one whose builder still runs.
+		present = append(present, d.Builder)
 
 		if alloc.BelievableRootBytes(d.Bytes) {
 			sizes[d.Builder] = max(sizes[d.Builder], d.Bytes)
@@ -2836,31 +2835,56 @@ func (c *Controller) settleFailedFamilies(ctx context.Context) error {
 		return err
 	}
 
+	// A PASS'S SETTLEMENT IS BOUNDED, whatever its hosts take to answer: what it does not reach waits for the
+	// next, the least recently tried first, and nothing else the pass does waits behind a slow store.
+	ctx, cancel := context.WithTimeout(ctx, failedFamiliesBudget)
+	defer cancel()
+
 	var errs []error
 
 	for _, f := range owed {
-		nodes, err := c.storeNodes(ctx, f.Store, nodeapi.VersionWorkspaces)
-		if err != nil {
-			return err
+		if ctx.Err() != nil {
+			break
 		}
 
-		g := workspace.Golden{ID: f.ID, BuilderCompute: f.Builder, StoreID: f.Store}
+		if err := c.alloc.FailedFamilyTried(ctx, f.ID); err != nil {
+			errs = append(errs, fmt.Errorf("golden %s: %w", f.ID, err))
 
-		for _, node := range nodes {
-			proved, err := c.reclaimFamily(ctx, g, node)
-			if err != nil {
-				errs = append(errs, fmt.Errorf("golden %s: %w", f.ID, err))
+			continue
+		}
 
-				continue
-			}
+		if err := c.settleFailedFamily(ctx, f); err != nil {
+			errs = append(errs, fmt.Errorf("golden %s: %w", f.ID, err))
+		}
+	}
 
-			if proved {
-				if err := c.alloc.SettleFailedFamily(ctx, f.ID); err != nil {
-					return err
-				}
+	return errors.Join(errs...)
+}
 
-				break
-			}
+// failedFamiliesBudget bounds how long one pass spends asking for failed goldens' families' proofs.
+const failedFamiliesBudget = 2 * time.Minute
+
+// settleFailedFamily asks each host of f's store in turn to reclaim its family, and records the first proof.
+func (c *Controller) settleFailedFamily(ctx context.Context, f alloc.FailedFamily) error {
+	nodes, err := c.storeNodes(ctx, f.Store, nodeapi.VersionWorkspaces)
+	if err != nil {
+		return err
+	}
+
+	g := workspace.Golden{ID: f.ID, BuilderCompute: f.Builder, StoreID: f.Store}
+
+	var errs []error
+
+	for _, node := range nodes {
+		proved, err := c.reclaimFamily(ctx, g, node)
+		if err != nil {
+			errs = append(errs, err)
+
+			continue
+		}
+
+		if proved {
+			return c.alloc.SettleFailedFamily(ctx, f.ID)
 		}
 	}
 

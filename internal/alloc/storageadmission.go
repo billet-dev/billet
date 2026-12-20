@@ -538,7 +538,8 @@ type FailedFamily struct {
 const maxFailedFamilies = 16
 
 // FailedFamiliesOwingProof is the failed goldens whose builder is proved gone and whose family's reclaim is
-// owed a proof (#516 stage 4b), oldest first, at most maxFailedFamilies.
+// owed a proof (#516 stage 4b), the least recently tried first (FailedFamilyTried), at most
+// maxFailedFamilies.
 func (a *Allocator) FailedFamiliesOwingProof(ctx context.Context) ([]FailedFamily, error) {
 	var out []FailedFamily
 
@@ -565,6 +566,20 @@ func (a *Allocator) SettleFailedFamily(ctx context.Context, id string) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		if _, err := state.WriteQueries(tx).SettleFailedFamily(ctx, id); err != nil {
 			return fmt.Errorf("alloc: settle golden %s's family: %w", id, err)
+		}
+
+		return nil
+	})
+}
+
+// FailedFamilyTried records that the golden pass asked for failed golden id's family's proof now, whatever
+// came of it (#516 stage 4b), so the goldens whose stores no host answers for never hold the rest back.
+func (a *Allocator) FailedFamilyTried(ctx context.Context, id string) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if err := state.WriteQueries(tx).MarkFailedFamilyTried(ctx, ledgerdb.MarkFailedFamilyTriedParams{
+			ID: id, TriedAt: ts(a.now()),
+		}); err != nil {
+			return fmt.Errorf("alloc: record golden %s's family tried: %w", id, err)
 		}
 
 		return nil

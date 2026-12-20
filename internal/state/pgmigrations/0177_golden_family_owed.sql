@@ -5,3 +5,7 @@
 -- +billet:statement
 ALTER TABLE goldens ADD COLUMN family_owed bigint NOT NULL DEFAULT 0 CHECK (family_owed IN (0, 1));
 -- +billet:end
+
+-- +billet:statement
+ALTER TABLE goldens ADD COLUMN family_tried_at text NOT NULL DEFAULT '';
+-- +billet:end

@@ -15,7 +15,8 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed
+       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
+       family_tried_at
   FROM goldens WHERE id = @id;
 
 -- name: ListGoldens :many
@@ -23,7 +24,8 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed
+       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
+       family_tried_at
   FROM goldens
  WHERE (CAST(@include_removed AS BIGINT) = 1 OR state NOT IN ('removed', 'failed'))
  ORDER BY created_at DESC, id
@@ -36,7 +38,8 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed
+       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
+       family_tried_at
   FROM goldens
  WHERE state = 'published'
  ORDER BY created_at, id;
@@ -47,7 +50,8 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed
+       rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
+       family_tried_at
   FROM goldens
  WHERE state IN ('building', 'publishing', 'retired', 'removing')
  ORDER BY created_at, id;
@@ -263,14 +267,22 @@ UPDATE goldens SET family_owed = 1
 
 -- name: ListFailedGoldensOwingProof :many
 -- The failed goldens whose family's reclaim is owed a proof and whose builder is proved gone (#516 stage
--- 4b), oldest first, at most max_rows: what the golden pass asks a host of each one's store to reclaim.
+-- 4b), the least recently tried first, at most max_rows: what the golden pass asks a host of each one's
+-- store to reclaim. A browser golden holds nothing in a store, and one on a store acknowledged lost holds
+-- nothing either, so neither is asked.
 SELECT g.id, g.builder_compute, g.store_id
   FROM goldens g
- WHERE g.state = 'failed' AND g.family_owed = 1
+ WHERE g.state = 'failed' AND g.family_owed = 1 AND g.kind <> 'browser'
    AND NOT EXISTS (SELECT 1 FROM workspace_computes c
                     WHERE c.id = g.builder_compute AND c.phase NOT IN ('gone', 'refused'))
- ORDER BY g.created_at, g.id
+   AND g.store_id NOT IN (SELECT l.store_id FROM lost_workspace_stores l WHERE l.ended_at = '')
+ ORDER BY g.family_tried_at, g.created_at, g.id
  LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: MarkFailedFamilyTried :exec
+-- That the golden pass asked for failed golden id's family's proof at tried_at, whatever came of it (#516
+-- stage 4b): it is asked again after every other one owed has been.
+UPDATE goldens SET family_tried_at = @tried_at WHERE id = @id AND state = 'failed';
 
 -- name: SettleFailedFamily :execrows
 -- That failed golden id's family's reclaim was proved (#516 stage 4b): it owes nothing from then on.
