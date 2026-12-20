@@ -1,0 +1,130 @@
+---
+# A LEDGER IN POSTGRESQL'S HOST SIDE (#2359): the client a backup needs and the ledger's
+# certificate bundle, each converge ending the way it must.
+#
+# WHY A GATE OF ITS OWN. No other scenario names a client major or a bundle URL, so every
+# other gate takes the "nothing asked, nothing done" branch, and each refusal here could be
+# deleted with everything green. The refusals are the point: a pg_dump older than the
+# server (`billet local backup` would refuse to copy it), none at all, an answer that is not
+# a version, a major that is not one, and a bundle named two ways or by a URL that is not
+# RDS's trust store.
+#
+# TWICE, by ledger-postgres-check.sh: a converge, and a dry run (--check), whose cases are
+# its own. A dry run whose converge would install the client cannot ask it yet and says
+# so; with the repository off, as here, nothing would install it, so it refuses.
+#
+# WITHOUT ROOT OR A NETWORK. The repository path is switched off (billet_postgresql_apt),
+# the PATH the check asks pg_dump by is a directory of this run's holding a fake, and no
+# bundle case reaches the copy.
+#
+# WHAT THIS CANNOT PROVE, stated: the repository, its key and the package on a real host,
+# a dry run deferring to that install, and the fetch of RDS's bundle and its check, which
+# #2359's run in the development account proves.
+- name: Hold the host's PostgreSQL client and ledger bundle to their refusals
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    billet_retirement_node_ordinary: false
+    ledger_cases:
+      - {name: a client of the server's major, major: "18", path: new, refused: false}
+      - {name: a newer client, major: "18", path: newer, refused: false}
+      - {name: no major asks nothing, major: "", path: none, refused: false}
+      - {name: an older client, major: "18", path: old, refused: true, says: "pg_dump answered"}
+      - {name: no client, major: "18", path: none, refused: true, says: "could not be run"}
+      - {name: an answer that is not a version, major: "18", path: garbage, refused: true, says: "pg_dump answered"}
+      - {name: a major that is not one, major: "18.1", path: new, refused: true, says: "names the ledger server's PostgreSQL major"}
+      - name: a bundle named twice
+        bundle_src: /nonexistent/bundle.pem
+        bundle_url: https://truststore.pki.rds.amazonaws.com/us-west-2/us-west-2-bundle.pem
+        refused: true
+        says: one source or the other
+      - name: a bundle URL that is not RDS's
+        bundle_url: https://example.com/us-west-2/us-west-2-bundle.pem
+        refused: true
+        says: RDS's trust store's
+      - name: a bundle URL over http
+        bundle_url: http://truststore.pki.rds.amazonaws.com/us-west-2/us-west-2-bundle.pem
+        refused: true
+        says: RDS's trust store's
+      - name: a bundle URL naming another file
+        bundle_url: https://truststore.pki.rds.amazonaws.com/us-west-2/../etc/passwd
+        refused: true
+        says: RDS's trust store's
+      - {name: no bundle asks nothing, refused: false}
+      # THE SERVER'S ENVIRONMENT, one line a value; no refusal may show a value.
+      - name: a URL DSN with its query's ampersand
+        environment: {BILLET_STATE_DSN: "postgres://u:s3cr3t@h:5432/billet?sslmode=verify-full&sslrootcert=/etc/billet/rds-ca-bundle.pem"}
+        refused: false
+      - name: a key=value DSN with spaces
+        environment: {BILLET_STATE_DSN: "host=h port=5432 password=s3cr3t sslmode=verify-full"}
+        refused: false
+      - {name: no environment at all, environment: {}, refused: false}
+      - name: a value with a line break
+        environment: {BILLET_STATE_DSN: "postgres://u:s3cr3t@h/billet\nLD_PRELOAD=/tmp/x.so"}
+        refused: true
+        says: BILLET_STATE_DSN are not each one line of text
+      - name: a value with a tab
+        environment: {BILLET_STATE_DSN: "postgres://u:s3cr3t@h/billet\tx"}
+        refused: true
+        says: BILLET_STATE_DSN are not each one line of text
+      - name: a value that is not text
+        environment: {BILLET_PORT: 5432}
+        refused: true
+        says: BILLET_PORT are not each one line of text
+      - name: a name that is not a variable's
+        environment: {"BILLET STATE DSN": "s3cr3t"}
+        refused: true
+        says: names are not each a variable name
+    ledger_dry_run_cases:
+      # THE REPOSITORY IS SWITCHED OFF HERE, so the converge would install nothing: a dry run
+      # refuses a missing client as the converge would, rather than promising an install.
+      - {name: a dry run with no client and nothing to install it, major: "18", path: none, refused: true, says: "could not be run"}
+      - {name: a dry run with an older client, major: "18", path: old, refused: true, says: "pg_dump answered"}
+      - {name: a dry run with a client of the server's major, major: "18", path: new, refused: false}
+  tasks:
+    - name: Make a directory of this run's
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: -ledger-postgres-check
+      register: work
+      check_mode: false
+
+    - name: Run every case
+      block:
+        - name: Make a directory for each answer, and one with no pg_dump
+          ansible.builtin.file:
+            path: "{{ work.path }}/{{ item }}"
+            state: directory
+            mode: "0755"
+          loop: [new, newer, old, garbage, none]
+          check_mode: false
+
+        - name: Write a pg_dump for each answer
+          ansible.builtin.copy:
+            dest: "{{ work.path }}/{{ item.dir }}/pg_dump"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              [ "$1" = --version ] || exit 64
+              printf '%s\n' '{{ item.answer }}'
+          loop:
+            - {dir: new, answer: "pg_dump (PostgreSQL) 18.1 (Ubuntu 18.1-1.pgdg24.04+2)"}
+            - {dir: newer, answer: "pg_dump (PostgreSQL) 19.0"}
+            - {dir: old, answer: "pg_dump (PostgreSQL) 16.11 (Ubuntu 16.11-0ubuntu0.24.04.1)"}
+            - {dir: garbage, answer: "pg_dump 18"}
+          check_mode: false
+
+        - name: Converge each case
+          ansible.builtin.include_tasks: ledger-postgres-case.yml
+          loop: "{{ ledger_dry_run_cases if ansible_check_mode else ledger_cases }}"
+          loop_control:
+            loop_var: case
+            label: "{{ case.name }}"
+      always:
+        - name: Remove this run's directory
+          ansible.builtin.file:
+            path: "{{ work.path }}"
+            state: absent
+          check_mode: false

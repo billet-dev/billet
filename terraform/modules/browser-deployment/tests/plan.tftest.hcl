@@ -1281,3 +1281,106 @@ run "a_node_key_that_is_not_a_digest_is_refused" {
 
   expect_failures = [var.gateway_nodes]
 }
+
+# A LEDGER IN POSTGRESQL (#2359): the deployment's own RDS instance in subnets of its own, reached from
+# the host's group alone on 5432; the server's identity directory and state block, never state_dir
+# beside it; and the inventory naming the DSN's parameter in a lookup, never a DSN, with the bundle
+# and the client's major.
+run "a_ledger_in_postgresql_is_the_deployments_own" {
+  command = plan
+
+  variables {
+    ledger = {
+      engine_version = "18"
+      dsn_parameter  = "/browsers-test/ledger-dsn"
+    }
+  }
+
+  assert {
+    condition     = length(aws_subnet.ledger) == 2 && length(module.ledger) == 1
+    error_message = "a ledger was asked for and the deployment made no database of its own, or no subnets for it"
+  }
+
+  assert {
+    condition = (
+      aws_vpc_security_group_egress_rule.host_out_ledger[0].from_port == 5432 &&
+      aws_vpc_security_group_egress_rule.host_out_ledger[0].cidr_ipv4 == null
+    )
+    error_message = "the host reaches its ledger by an address rather than by the ledger's own group"
+  }
+
+  # EC2 REFUSES A RULE DESCRIPTION outside its set (no apostrophe among it), at apply and
+  # never at plan: #2359's run met it.
+  assert {
+    condition     = can(regex("^[a-zA-Z0-9. _:/()#,@+=&;{}!$$*\\[\\]-]{0,255}$", aws_vpc_security_group_egress_rule.host_out_ledger[0].description))
+    error_message = "the ledger's egress rule carries a description EC2 refuses"
+  }
+
+  assert {
+    condition = (
+      output.converge_inventory.billet_config.server.identity_dir == "/var/lib/billet/server" &&
+      output.converge_inventory.billet_config.server.state.backend == "postgres" &&
+      output.converge_inventory.billet_config.server.state.postgres.dsn_env == "BILLET_STATE_DSN" &&
+      !contains(keys(output.converge_inventory.billet_config.server), "state_dir") &&
+      yamldecode(output.billet_config).server.state.backend == "postgres" &&
+      yamldecode(output.billet_config).server.identity_dir == output.converge_inventory.billet_config.server.identity_dir &&
+      jsonencode(yamldecode(output.billet_config).server.state) == jsonencode(output.converge_inventory.billet_config.server.state)
+    )
+    error_message = "the server's billet.yaml does not name its ledger in PostgreSQL, or names state_dir beside it, which billet refuses"
+  }
+
+  assert {
+    condition = (
+      output.converge_inventory.billet_server_environment.BILLET_STATE_DSN == "{{ lookup('amazon.aws.ssm_parameter', '/browsers-test/ledger-dsn', region='eu-west-1', decrypt=true, on_missing='error', on_denied='error') }}" &&
+      !strcontains(jsonencode(output.converge_inventory), "postgres://") &&
+      output.converge_inventory.billet_postgresql_client_major == "18"
+    )
+    error_message = "the inventory does not name the DSN's parameter in a lookup the converge resolves, carries a DSN, or does not name the client's major"
+  }
+}
+
+# NO LEDGER, NOTHING OF ONE: the inventory carries no server environment that would override an
+# operator's, and SQLite stays in its state directory.
+run "without_a_ledger_the_inventory_names_none" {
+  command = plan
+
+  assert {
+    condition = (
+      length(aws_subnet.ledger) == 0 && length(module.ledger) == 0 &&
+      !contains(keys(output.converge_inventory), "billet_server_environment") &&
+      !contains(keys(output.converge_inventory), "billet_postgresql_client_major") &&
+      output.converge_inventory.billet_config.server.state_dir == "/var/lib/billet/server"
+    )
+    error_message = "a deployment with no ledger made one, or its inventory names a server environment"
+  }
+}
+
+# THE CONVERGE'S TAG ON THE INSTANCES A SESSION IS OPENED ON, and on nothing else.
+run "the_converge_name_tags_the_instances_alone" {
+  command = plan
+
+  variables {
+    converge_name    = "browsers-converge"
+    gateway_instance = true
+  }
+
+  assert {
+    condition = (
+      aws_instance.host.tags["sh.billet.converge"] == "browsers-converge" &&
+      aws_instance.gateway[0].tags["sh.billet.converge"] == "browsers-converge" &&
+      !contains(keys(aws_ebs_volume.state.tags), "sh.billet.converge") &&
+      !contains(keys(aws_vpc.this.tags), "sh.billet.converge")
+    )
+    error_message = "the converge's tag is not on the host, or is on more than the instances"
+  }
+}
+
+run "no_converge_name_tags_nothing" {
+  command = plan
+
+  assert {
+    condition     = !contains(keys(aws_instance.host.tags), "sh.billet.converge")
+    error_message = "the host carries a converge's tag no converge_name asked for"
+  }
+}
+

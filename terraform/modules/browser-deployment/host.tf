@@ -31,7 +31,7 @@ resource "aws_instance" "host" {
     tags = merge(local.tags, { Name = "${var.name}-root" })
   }
 
-  tags = merge(local.tags, { Name = "${var.name}-host" })
+  tags = merge(local.tags, local.converge_tag, { Name = "${var.name}-host" })
 
   depends_on = [aws_vpc_dhcp_options_association.this, aws_route.host_internet]
 
