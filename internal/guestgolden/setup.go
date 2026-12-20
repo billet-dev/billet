@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/goldenspec"
 	"github.com/billet-dev/billet/internal/guestclone"
 	"github.com/billet-dev/billet/internal/guestsetup"
@@ -149,8 +150,11 @@ func (s SetupSteps) setup(ctx context.Context, checkout string, began time.Time)
 // ended is why a step failed under ctx: past its bound where ctx ended at its deadline,
 // stopped where its guest stopped it (its unit's stop, its guest's shutdown), else why, the
 // step's own failure. A stop is never laid on the repository, nor a bound on a stop.
+//
+// THE BOUND BY ITS DEADLINE'S TIME TOO (#2342): a step that failed at it is in hand before its
+// context's timer says so.
 func ended(ctx context.Context, why guestsetup.Reason) guestsetup.Reason {
-	switch err := ctx.Err(); {
+	switch err := deadline.Passed(ctx, time.Now()); {
 	case errors.Is(err, context.DeadlineExceeded):
 		return guestsetup.ReasonTimedOut
 	case errors.Is(err, context.Canceled):

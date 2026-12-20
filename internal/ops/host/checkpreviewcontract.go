@@ -19,6 +19,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deadline"
 )
 
 // strippedFamily is the counter the edge reports a breach of the preview contract on.
@@ -191,7 +192,9 @@ func localAddress(ip net.IP) bool {
 func scrapeFailure(err error) string {
 	op, isOp := errors.AsType[*net.OpError](err)
 	switch {
-	case errors.Is(err, context.DeadlineExceeded):
+	// A DEADLINE IN EITHER FORM GO GIVES ONE, before the dial (#2342): a dial the poller ended
+	// at the budget is an *net.OpError too, and is the budget, not an endpoint unreached.
+	case deadline.Timeout(err):
 		return "did not answer within " + scrapeBudget.String()
 	case isOp && op.Op == "dial":
 		return "could not be reached (is the control plane running?)"

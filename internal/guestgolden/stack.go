@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/goldenspec"
 	"github.com/billet-dev/billet/internal/guesthold"
@@ -341,8 +342,9 @@ func warmUp(ctx context.Context, spec goldenspec.Spec, checkout string, d Docker
 		return failed(ctx), true
 	}
 
-	// WITHIN ITS BOUND OR NOT AT ALL: a build that ran past its timeout is never built.
-	if ctx.Err() != nil {
+	// WITHIN ITS BOUND OR NOT AT ALL: a build that ran past its timeout is never built, judged by
+	// its deadline's time too (#2342).
+	if deadline.Passed(ctx, time.Now()) != nil {
 		return guesthold.RefusedTimedOut, true
 	}
 
@@ -374,17 +376,17 @@ func bringUpCommands(ctx context.Context, spec goldenspec.Spec, checkout string,
 		return failed(ctx)
 	}
 
-	if ctx.Err() != nil {
+	if deadline.Passed(ctx, time.Now()) != nil {
 		return guesthold.RefusedTimedOut
 	}
 
 	return ""
 }
 
-// failed is why a step that failed failed: its bound, when the build's ended, else the
-// build.
+// failed is why a step that failed failed: its bound, when the build's ended, by its deadline's
+// time as well as its context (#2342), else the build.
 func failed(ctx context.Context) string {
-	if ctx.Err() != nil {
+	if deadline.Passed(ctx, time.Now()) != nil {
 		return guesthold.RefusedTimedOut
 	}
 
