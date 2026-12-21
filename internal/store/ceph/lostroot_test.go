@@ -156,7 +156,9 @@ func TestALostRootIsJudgedAgainBeforeItsMove(t *testing.T) {
 
 	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		if words, _ := fakeArgs(args); words[0] == "status" {
-			if statuses++; statuses == 2 {
+			statuses++
+
+			if statuses == 2 {
 				f.mu.Lock()
 				f.watched[name] = true
 				f.mu.Unlock()

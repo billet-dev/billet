@@ -44,6 +44,7 @@ var (
 	_ firecracker.WorkspaceVolumes      = poolRootDisk{}
 	_ firecracker.WorkspaceViews        = poolRootDisk{}
 	_ firecracker.WorkspaceSuspensions  = poolRootDisk{}
+	_ firecracker.LostRoots             = poolRootDisk{}
 
 	// A JOB'S DISK ON THE POOL MAKES ITS CLONE IN THE STORE WHEN THE POOL CANNOT TAKE IT,
 	// recording the store first.

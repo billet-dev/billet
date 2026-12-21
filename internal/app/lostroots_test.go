@@ -1,0 +1,211 @@
+package app
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspacectl"
+)
+
+const lostRootHost = "ctl-other"
+
+// lostMidSuspend is a workspace whose host was lost while it suspended it, decommissioned, and its VMM asserted gone,
+// with another host of its store in contact at wire: its root, still in the store, carries the suspension.
+func lostMidSuspend(t *testing.T, wire int) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire, workspace.Workspace) {
+	t.Helper()
+
+	ctx := t.Context()
+	ctl, a, w := controllerOver(t)
+	ws := runningWorkspace(t, ctl, a)
+
+	sealable(t, a)
+	atAgentWire(t, a, w, nodeapi.Version)
+
+	w.mu.Lock()
+	w.suspendLost = true
+	w.mu.Unlock()
+
+	if err := ctl.Request(ctx, ws.ID, workspace.RequestSuspend, "test"); err != nil {
+		t.Fatalf("request a suspend: %v", err)
+	}
+
+	passes(t, ctl, 1)
+
+	if gens, err := a.Generations(ctx, ws.ID); err != nil || len(gens) != 1 || gens[0].State != workspace.GenerationWriting {
+		t.Fatalf("the suspend whose answer was lost left %+v (%v), want one generation writing", gens, err)
+	}
+
+	if _, err := a.RegisterNode(ctx, alloc.NodeRegistration{
+		Name: lostRootHost, GoldenStore: ctlStore, Provider: config.ProviderFirecracker, VCPU: 16,
+		Memory: 64 * config.GiB, WireMin: nodeapi.MinVersion, WireMax: wire, WireVersion: wire, RunsWorkspaces: true,
+		BuildsGoldens: true, SuspendsWorkspaces: true,
+	}); err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+
+	w.mu.Lock()
+	w.others, w.offline, w.rootCarries = []string{lostRootHost}, map[string]bool{ctlNode: true}, true
+	w.wires[lostRootHost] = wire
+	w.mu.Unlock()
+
+	if _, err := a.Decommission(ctx, alloc.DecommissionRequest{Node: ctlNode, Actor: "ops", Force: true}); err != nil {
+		t.Fatalf("Decommission: %v", err)
+	}
+
+	c, err := a.WorkspaceCompute(ctx, ws.CurrentCompute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.MarkComputeGone(ctx, c.ID, c.Epoch, workspace.ProofOperatorForced, "ops"); err != nil {
+		t.Fatalf("MarkComputeGone: %v", err)
+	}
+
+	return ctl, a, w, ws
+}
+
+// lostRootAsks is every ask to discard a lost root, and the hosts asked.
+func (w *scriptedWire) lostRootAsks() ([]nodeapi.WorkspaceCommand, []string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	var (
+		asks []nodeapi.WorkspaceCommand
+		to   []string
+	)
+
+	for i := range w.asked {
+		if w.asked[i].Kind == nodeapi.CommandLostRootDiscard {
+			asks, to = append(asks, *w.asked[i].Workspace), append(to, w.to[i])
+		}
+	}
+
+	return asks, to
+}
+
+// A HOST LOST MID-SUSPEND, ITS WORKSPACE THEN DESTROYED, FINISHES (#2336): the suspension's discard is refused while
+// the lost root carries it, so the destroy waits for that root, which goes on the destroy's decision and not on its
+// end. Before anybody decides anything the root is asked of nobody.
+func TestADestroyAfterAHostLostMidSuspendFinishes(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	ctl, a, w, ws := lostMidSuspend(t, nodeapi.Version)
+
+	passes(t, ctl, 3)
+
+	if asks, _ := w.lostRootAsks(); len(asks) != 0 {
+		t.Fatalf("a root nobody had given up was asked for: %+v", asks)
+	}
+
+	if err := ctl.Request(ctx, ws.ID, workspace.RequestDestroy, "test"); err != nil {
+		t.Fatalf("request a destroy: %v", err)
+	}
+
+	if got := settleTo(t, ctl, ws.ID, a, workspace.StateDestroyed); got.State != workspace.StateDestroyed {
+		t.Fatalf("the workspace is %s, want destroyed", got.State)
+	}
+
+	gens, err := a.Generations(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	asks, to := w.lostRootAsks()
+	if len(asks) != 1 || to[0] != lostRootHost || asks[0].Compute != ws.CurrentCompute || asks[0].Store != ctlStore ||
+		len(asks[0].Generations) != 1 || asks[0].Generations[0] != gens[0].ID {
+		t.Errorf("the lost root was asked for as %+v of %v, want once of %s, naming its store and its suspension", asks, to,
+			lostRootHost)
+	}
+
+	if roots, err := a.LostRoots(ctx); err != nil || len(roots) != 0 {
+		t.Errorf("after its proof the ledger owes %+v (%v)", roots, err)
+	}
+}
+
+// A RECOVERY REFUSED FOR HAVING NO GOLDEN GIVES NOTHING UP (#2336): neither the suspension nor the root that carries it
+// is asked for; and one nothing refuses gives up both, the root first.
+func TestARecoveryGivesUpALostRootOnlyOnceNothingRefusesIt(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	ctl, a, w, ws := lostMidSuspend(t, nodeapi.Version)
+
+	if err := a.RetireGolden(ctx, ws.GoldenID); err != nil {
+		t.Fatalf("RetireGolden: %v", err)
+	}
+
+	if err := a.RequestRecover(ctx, ws.ID, "octocat"); err != nil {
+		t.Fatalf("RequestRecover: %v", err)
+	}
+
+	passes(t, ctl, 3)
+
+	got, err := a.Workspace(ctx, ws.ID)
+	if err != nil || got.Request != workspace.RequestNone || !strings.Contains(got.Recovery, "its recovery was refused") {
+		t.Fatalf("a recovery with no golden is %s asking %q for %q (%v), want it refused", got.State, got.Request,
+			got.Recovery, err)
+	}
+
+	if asks, _ := w.lostRootAsks(); len(asks) != 0 || w.count(nodeapi.CommandWorkspaceDiscard) != 0 {
+		t.Errorf("a refused recovery asked for the lost root %+v and %d discards, want nothing given up", asks,
+			w.count(nodeapi.CommandWorkspaceDiscard))
+	}
+
+	ctl, a, w, ws = lostMidSuspend(t, nodeapi.Version)
+
+	if err := a.RequestRecover(ctx, ws.ID, "octocat"); err != nil {
+		t.Fatalf("RequestRecover: %v", err)
+	}
+
+	passes(t, ctl, 3)
+
+	if asks, _ := w.lostRootAsks(); len(asks) != 1 {
+		t.Errorf("a recovery nothing refused asked for the lost root %d times, want once", len(asks))
+	}
+}
+
+// A LOST ROOT REFUSED IS SAID AND LEFT, NOT ASKED FOR ON EVERY PASS, AND NO HOST BELOW ITS WIRE IS ASKED (#2336).
+func TestALostRootRefusedStaysOwedAndSaysWhy(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	ctl, a, w, ws := lostMidSuspend(t, nodeapi.Version)
+
+	w.mu.Lock()
+	w.lostRootWhy = "it is open by client.7"
+	w.mu.Unlock()
+
+	if err := ctl.Request(ctx, ws.ID, workspace.RequestDestroy, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	passes(t, ctl, 4)
+
+	if asks, _ := w.lostRootAsks(); len(asks) != 1 {
+		t.Errorf("a refused root was asked for %d times in four passes, want once until its pace allows another", len(asks))
+	}
+
+	if roots, err := a.LostRoots(ctx); err != nil || len(roots) != 1 || roots[0].Detail != "it is open by client.7" {
+		t.Errorf("the ledger owes %+v (%v), want the root and why it is still there", roots, err)
+	}
+
+	ctl, a, w, ws = lostMidSuspend(t, nodeapi.VersionLostRootDiscard-1)
+
+	if err := ctl.Request(ctx, ws.ID, workspace.RequestDestroy, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	passes(t, ctl, 3)
+
+	asks, _ := w.lostRootAsks()
+	if roots, err := a.LostRoots(ctx); err != nil || len(asks) != 0 || len(roots) != 1 ||
+		!strings.Contains(roots[0].Detail, "no host of its store at wire 138 or newer") {
+		t.Errorf("with only an older host the root was asked for %d times and is %+v (%v), want it owed and said", len(asks),
+			roots, err)
+	}
+}

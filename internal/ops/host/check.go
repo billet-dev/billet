@@ -536,6 +536,9 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		// sets none is told so, and one that sets one is told which workspaces it cannot sum.
 		reportWorkspaceStorage(ctx, env, cfg, a)
 
+		// THE ROOT DISKS LOST HOSTS LEFT, AND WHY ANY IS STILL THERE (#2336).
+		reportLostRoots(ctx, env, a)
+
 		// A HOME CONFINED TO ITS OWNER, OR NO WORKSPACE (#1176): the file system's policy,
 		// encryption, access points, mount targets and the client role's mint, each proved.
 		if err := checkEFSHomes(ctx, env, cfg, a, skipNetworkProbes); err != nil {

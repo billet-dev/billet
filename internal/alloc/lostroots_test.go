@@ -50,9 +50,9 @@ func lostRootOf(t *testing.T, a *Allocator, compute string) (LostRoot, bool) {
 		t.Fatalf("LostRoots: %v", err)
 	}
 
-	for _, r := range roots {
-		if r.Compute == compute {
-			return r, true
+	for i := range roots {
+		if roots[i].Compute == compute {
+			return roots[i], true
 		}
 	}
 

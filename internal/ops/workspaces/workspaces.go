@@ -424,7 +424,8 @@ func request(ctx context.Context, env cli.Env, cfgPath, id string, req workspace
 func forceGone(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet workspaces force-gone", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
-	by := fs.String("by", "", "the operator asserting it, recorded with the release (required)")
+	by := fs.String("by", "", "the operator asserting it, recorded with the release (required); its root disk is "+
+		"then discarded from its store, so a VMM still running on a host cut off from the store loses it")
 
 	id, err := oneID(fs, args, "billet workspaces force-gone <compute> --by NAME")
 	if err != nil {
@@ -451,6 +452,14 @@ func forceGone(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	fmt.Fprintf(env.Stdout, "Released compute %s on %s on your assertion that it is gone.\n", c.ID, c.Node)
+
+	// WHAT THE ASSERTION LEADS TO (#2336), said where it is made: nothing asks again before the disk goes.
+	if c.StoreID != "" {
+		fmt.Fprintf(env.Stdout, "Its root disk will be discarded from %s by another host of that store, once nothing it "+
+			"carries is wanted; its checkout is kept. If its VMM is in fact still running on a host cut off from the "+
+			"store, that VMM loses its root disk: power the host off. `billet check` says what is still to be "+
+			"discarded.\n", c.StoreID)
+	}
 
 	return nil
 }

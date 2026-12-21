@@ -33,6 +33,19 @@ A compute lease has no TTL. Silence from a host proves nothing about a VMM there
 
 A launch whose answer was lost stays charged, and the controller asks again; a destroy the backend only accepted stays charged, and it is asked again until a later answer proves the VMM gone.
 
+## A lost host's root disks
+
+A compute released with `force-gone` was never torn down by its own host, so its root disk, a clone in the shared store, is still there. From wire 138 the controller asks another host of that store to discard it ([#2336](https://github.com/billet-dev/billet/issues/2336)): at most four a pass, each asked again every ten minutes while something stands in its way. Every one discarded is logged with its compute and its store, and `billet status` and `billet check` say how many are left and why.
+
+**`force-gone` therefore leads to a deletion.** The host asked refuses while anything has the disk open, but a host cut off from the store shows nothing open, its watch having lapsed, though its VMM may still run. If you assert such a VMM gone, it loses its root disk. Power the host off first. The checkout is a separate volume and is never touched by this.
+
+What a root carries decides when it may go:
+- a suspension its workspace might still need holds it, until the workspace is destroyed, its recovery is asked for and nothing refuses it, or a later VMM of it has run;
+- a golden's builder holds its until the golden is past its build and publication. One lost in the middle of a capture carries a snapshot no record names, so it is refused and stays listed for you to decide;
+- a disk with a clone, or with a snapshot billet does not know to be finished with, is refused.
+
+The first controller at this release also finds the disks of every host lost before it, and discards them the same way.
+
 ## Only an explicit request stops one
 
 Suspend, resume and destroy are requests that name the workspace, made by its owner or an operator, recorded in the ledger and carried out by the controller:
