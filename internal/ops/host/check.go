@@ -671,6 +671,9 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 			if cfg.Node.Provider.RunsOnHost() {
 				cacheFailure = errors.Join(cacheFailure, checkDriveWear(ctx, env, cfg, isRoot(), hostDriveWearOps))
 			}
+
+			// AND WHETHER A PROVED HOLDER'S CUSTODY SECRET WAS DROPPED (#2391), which decides nothing.
+			checkCustodyKept(env, cfg, isRoot(), hostCustodyDropped)
 		}
 
 		var bundle *wirecert.Bundle

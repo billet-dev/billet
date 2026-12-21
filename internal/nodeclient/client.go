@@ -135,7 +135,9 @@ type Client struct {
 	// (#2332). Zero and none where the node keeps no custody file.
 	custodySecret nodeending.CustodySecret
 	predecessors  []nodeending.CustodySecret
-	reqTimeout    time.Duration
+	// onProvedHolding is Options.OnProvedHolding.
+	onProvedHolding func()
+	reqTimeout      time.Duration
 	// ceiling is the newest wire this client offers, zero for nodeapi.Version: set only
 	// by SetWireCeilingForTest, so a test can stand a node of an older wire against a
 	// real plane.
@@ -238,6 +240,11 @@ type Options struct {
 	// claim presents (#2332). Zero and none say nothing.
 	CustodySecret nodeending.CustodySecret
 	Predecessors  []nodeending.CustodySecret
+
+	// OnProvedHolding is called whenever a proved custody claim this process makes holds something
+	// (#2391): the process is then a proved holder, whose secret a later process of its host must keep to
+	// prove it ended. Nil does nothing.
+	OnProvedHolding func()
 }
 
 // Target is one controller a node may register with.
@@ -322,11 +329,12 @@ func New(opts Options) (*Client, error) {
 	}
 
 	c := &Client{
-		node:          opts.Node,
-		incarnation:   incarnation,
-		custodySecret: opts.CustodySecret,
-		predecessors:  slices.Clone(opts.Predecessors),
-		reqTimeout:    opts.RequestTimeout,
+		node:            opts.Node,
+		incarnation:     incarnation,
+		custodySecret:   opts.CustodySecret,
+		predecessors:    slices.Clone(opts.Predecessors),
+		onProvedHolding: opts.OnProvedHolding,
+		reqTimeout:      opts.RequestTimeout,
 		// READ HERE, ONCE, FOR THE LIFE OF THIS NODE. See installedDigest.
 		installedDigest: installedDigest(),
 	}
@@ -1251,6 +1259,11 @@ func (c *Client) ClaimPredecessors(ctx context.Context, leaseIDs []string) ([]st
 		}
 
 		held = append(held, got...)
+	}
+
+	// A PROVED HOLDER NOW (#2391), whatever else failed: what it holds is fenced to it.
+	if len(held) > 0 && c.onProvedHolding != nil {
+		c.onProvedHolding()
 	}
 
 	return held, errors.Join(errs...)

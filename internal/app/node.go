@@ -1222,10 +1222,11 @@ func NewNodeClient(cfg *config.Config, identity *wirecert.Rotating, custody Node
 	}
 
 	return nodeclient.New(nodeclient.Options{
-		Node:          cfg.Node.Name,
-		Targets:       targets,
-		CustodySecret: custody.Secret,
-		Predecessors:  custody.Predecessors,
+		Node:            cfg.Node.Name,
+		Targets:         targets,
+		CustodySecret:   custody.Secret,
+		Predecessors:    custody.Predecessors,
+		OnProvedHolding: custody.Keep,
 	})
 }
 
@@ -1235,6 +1236,9 @@ func NewNodeClient(cfg *config.Config, identity *wirecert.Rotating, custody Node
 type NodeCustody struct {
 	Secret       nodeending.CustodySecret
 	Predecessors []nodeending.CustodySecret
+	// Keep marks this process's secret kept once it is a proved holder (#2391), so it outlives any number
+	// of later starts of its host; nil keeps nothing.
+	Keep func()
 }
 
 // beginCustody mints this process's custody secret and records it beside its ending entry,
@@ -1252,16 +1256,18 @@ func beginCustody(ending *nodeending.Handle, probe bool) NodeCustody {
 
 		earlier, err = ending.Custody(secret, nodeapi.MaxPredecessors)
 		if err == nil {
-			return NodeCustody{Secret: secret, Predecessors: earlier}
+			return NodeCustody{Secret: secret, Predecessors: earlier, Keep: keepCustody(ending)}
 		}
 
 		// REPLACED, this process's secret is kept and no earlier one is known: what an earlier
-		// process left is unprovable, as before any was kept, and this one's is not.
+		// process left is unprovable, as before any was kept, and this one's is not. A lease fenced to
+		// an earlier process can no longer be exited by any later one (#2391).
 		if errors.Is(err, nodeending.ErrCustodyReplaced) {
-			slog.Default().Warn("this host's custody file could not be read and was replaced; what earlier "+
-				"node processes left running here cannot be proved this host's own", "error", err)
+			slog.Default().Error("this host's custody file could not be read and was replaced; what earlier "+
+				"node processes left running here cannot be proved this host's own, and a lease fenced to one "+
+				"of them can no longer be exited by a later node process, only by an operator", "error", err)
 
-			return NodeCustody{Secret: secret}
+			return NodeCustody{Secret: secret, Keep: keepCustody(ending)}
 		}
 	}
 
@@ -1269,6 +1275,25 @@ func beginCustody(ending *nodeending.Handle, probe bool) NodeCustody {
 		"cannot prove the work this one was given is the host's own", "error", err)
 
 	return NodeCustody{}
+}
+
+// keepCustody marks this process's custody secret kept (#2391), saying what it could not: a secret that
+// cannot be kept is one a crash loop may rotate out, and a pin that pushed out an older one leaves a lease
+// fenced to that one exitable only by an operator.
+func keepCustody(ending *nodeending.Handle) func() {
+	return func() {
+		err := ending.KeepCustody()
+
+		switch {
+		case errors.Is(err, nodeending.ErrKeptDropped):
+			slog.Default().Error("this host keeps no more proved holders' custody secrets, and dropped the oldest; "+
+				"a lease fenced to that process can no longer be exited by a later node process, only by an "+
+				"operator", "error", err)
+		case err != nil:
+			slog.Default().Warn("could not keep this node process's custody secret; a later process of this host "+
+				"may not be able to prove it ended", "error", err)
+		}
+	}
 }
 
 // nodeLaunchConcurrency is how many launches a node of this provider runs at once.

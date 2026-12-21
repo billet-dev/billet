@@ -854,3 +854,66 @@ func TestAProcessNamingNothingClaimsNothing(t *testing.T) {
 		t.Fatal("the process did not stop once it held nothing")
 	}
 }
+
+// emptyClaims answers every claim holding nothing.
+func emptyClaims(w http.ResponseWriter, r *http.Request) bool {
+	if r.URL.Path != custodyRoute {
+		return false
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	if err := json.NewEncoder(w).Encode(nodeapi.ClaimCustodyResponse{Version: nodeapi.Version}); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
+
+	return true
+}
+
+// A PROVED CLAIM THAT HOLDS SOMETHING SAYS ITS PROCESS IS A PROVED HOLDER, AND ONE THAT HOLDS NOTHING DOES NOT
+// (#2391): the node keeps its custody secret only when a lease is fenced to it, and a plain claim, which proves
+// nothing, never says so.
+func TestAProvedClaimThatHoldsSomethingSaysSo(t *testing.T) {
+	t.Parallel()
+
+	_, predecessor := custodySecrets(t)
+
+	for _, tc := range []struct {
+		name    string
+		respond func(http.ResponseWriter, *http.Request) bool
+		proved  bool
+		want    int
+	}{
+		{name: "a proved claim that holds a lease", respond: (&claimsHeard{}).respond, proved: true, want: 1},
+		{name: "a proved claim that holds nothing", respond: emptyClaims, proved: true},
+		{name: "a plain claim that holds a lease", respond: (&claimsHeard{}).respond},
+	} {
+		a := newController(t)
+
+		a.mu.Lock()
+		a.respond = tc.respond
+		a.mu.Unlock()
+
+		var said int
+
+		c, err := nodeclient.New(nodeclient.Options{Node: "n1", Base: a.srv.URL,
+			Predecessors: []nodeending.CustodySecret{predecessor}, OnProvedHolding: func() { said++ }})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		if tc.proved {
+			_, err = c.ClaimPredecessors(t.Context(), []string{"l1"})
+		} else {
+			_, err = c.ClaimCustody(t.Context(), []string{"l1"})
+		}
+
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+
+		if said != tc.want {
+			t.Errorf("%s said its process a proved holder %d times, want %d", tc.name, said, tc.want)
+		}
+	}
+}

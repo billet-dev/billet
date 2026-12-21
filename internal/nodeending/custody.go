@@ -28,6 +28,9 @@ const (
 	// maxCustody is how many processes' secrets the file keeps: a process's own and the newest
 	// earlier ones a claim may name (nodeapi.MaxPredecessors).
 	maxCustody = 33
+	// maxKept is how many kept entries the file holds at most (#2391): a process that became a proved
+	// holder keeps its secret past any number of later starts, until this many newer ones are kept.
+	maxKept = 16
 	// custodySecretSize is a custody secret's length, nodeapi.CustodySecretSize.
 	custodySecretSize = 32
 )
@@ -76,18 +79,76 @@ func (CustodySecret) Format(f fmt.State, _ rune) {
 	io.WriteString(f, "[redacted]")
 }
 
-// custodyEntry is one process's secret, named as its ending entry names it.
+// custodyEntry is one process's secret, named as its ending entry names it. Kept is a process that
+// became a proved custody claim's holder (#2391): a later process of the host proves it ended only by
+// its secret, so its entry outlives the newest maxCustody's rotation. An older build ignores it.
 type custodyEntry struct {
 	BootID    string    `json:"boot_id"`
 	PID       int       `json:"pid"`
 	StartedAt time.Time `json:"started_at"`
 	Secret    string    `json:"secret"`
+	Kept      bool      `json:"kept,omitempty"`
 }
 
-// custodyFile is the newest processes' secrets, oldest first.
+// trimCustody keeps the newest maxKept kept entries and, beside them, the newest unkept ones up to
+// maxCustody in all, oldest first as entries are; and answers how many kept entries it dropped.
+func trimCustody(entries []custodyEntry) ([]custodyEntry, int) {
+	keep := make([]bool, len(entries))
+	kept, total := 0, 0
+
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].Kept && kept < maxKept {
+			keep[i] = true
+			kept++
+			total++
+		}
+	}
+
+	for i := len(entries) - 1; i >= 0 && total < maxCustody; i-- {
+		if !keep[i] && !entries[i].Kept {
+			keep[i] = true
+			total++
+		}
+	}
+
+	out := make([]custodyEntry, 0, total)
+	dropped := 0
+
+	for i, e := range entries {
+		switch {
+		case keep[i]:
+			out = append(out, e)
+		case e.Kept:
+			dropped++
+		}
+	}
+
+	return out, dropped
+}
+
+// presented is the order a claim names the file's secrets in: the kept entries first, newest first,
+// then the rest, newest first, so a proved holder's secret is among the at most limit a claim names.
+func presented(entries []custodyEntry) []custodyEntry {
+	out := make([]custodyEntry, 0, len(entries))
+
+	for _, kept := range []bool{true, false} {
+		for i := len(entries) - 1; i >= 0; i-- {
+			if entries[i].Kept == kept {
+				out = append(out, entries[i])
+			}
+		}
+	}
+
+	return out
+}
+
+// custodyFile is the newest processes' secrets, oldest first, and how many kept entries a full set of
+// them has dropped (#2391), which `billet check` names: a lease fenced to such a process can no longer be
+// exited by a later one.
 type custodyFile struct {
-	Schema  int            `json:"schema"`
-	Entries []custodyEntry `json:"entries"`
+	Schema      int            `json:"schema"`
+	Entries     []custodyEntry `json:"entries"`
+	DroppedKept int            `json:"dropped_kept,omitempty"`
 }
 
 // ErrCustodyReplaced is a custody file proved unusable, replaced by one holding this process's
@@ -131,8 +192,13 @@ func (h *Handle) Custody(s CustodySecret, limit int) ([]CustodySecret, error) {
 
 	var earlier []CustodySecret
 
-	for i := len(file.Entries) - 1; unread == nil && i >= 0 && len(earlier) < limit; i-- {
-		secret, ok := parseSecret(file.Entries[i].Secret)
+	// KEPT ENTRIES FIRST (#2391), so a proved holder's secret is presented however many starts came after.
+	for _, e := range presented(file.Entries) {
+		if unread != nil || len(earlier) >= limit {
+			break
+		}
+
+		secret, ok := parseSecret(e.Secret)
 		if !ok {
 			unread = fmt.Errorf("%w: %s holds a custody secret that is not one", errCustodyUnusable,
 				filepath.Join(h.dir, CustodyFileName))
@@ -150,9 +216,10 @@ func (h *Handle) Custody(s CustodySecret, limit int) ([]CustodySecret, error) {
 		BootID: h.key.BootID, PID: h.key.PID, StartedAt: h.key.StartedAt, Secret: s.Reveal(),
 	})
 
-	if n := len(file.Entries); n > maxCustody {
-		file.Entries = file.Entries[n-maxCustody:]
-	}
+	var dropped int
+
+	file.Entries, dropped = trimCustody(file.Entries)
+	file.DroppedKept += dropped
 
 	if _, err := (durablefile.Installer{}).Install(h.dir, CustodyFileName, 0o600, func(w io.Writer) error {
 		return json.NewEncoder(w).Encode(file)
@@ -165,6 +232,73 @@ func (h *Handle) Custody(s CustodySecret, limit int) ([]CustodySecret, error) {
 	}
 
 	return earlier, nil
+}
+
+// KeepCustody marks this handle's process's custody entry kept (#2391): the process became a proved
+// custody claim's holder, so a later process of the host proves it ended only by its secret, which must
+// outlive any number of later starts. Called whenever such a claim holds something, so idempotent. A file
+// that cannot be read, or that holds no entry of this process (its Custody was never recorded, or the file
+// was replaced since), is an error, and nothing is written.
+func (h *Handle) KeepCustody() error {
+	unlock, err := lock(h.dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	file, err := readCustody(h.dir)
+	if err != nil {
+		return fmt.Errorf("keep this process's custody secret: %w", err)
+	}
+
+	found := false
+
+	for i := range file.Entries {
+		e := &file.Entries[i]
+		if e.BootID == h.key.BootID && e.PID == h.key.PID && e.StartedAt.Equal(h.key.StartedAt) {
+			if e.Kept {
+				return nil
+			}
+
+			e.Kept, found = true, true
+		}
+	}
+
+	if !found {
+		return errors.New("keep this process's custody secret: the custody file holds no entry of this process")
+	}
+
+	var dropped int
+
+	file.Entries, dropped = trimCustody(file.Entries)
+	file.DroppedKept += dropped
+
+	if _, err := (durablefile.Installer{}).Install(h.dir, CustodyFileName, 0o600, func(w io.Writer) error {
+		return json.NewEncoder(w).Encode(file)
+	}); err != nil {
+		return fmt.Errorf("keep this process's custody secret: %w", err)
+	}
+
+	if dropped > 0 {
+		return fmt.Errorf("%w: %d kept, the most a host keeps", ErrKeptDropped, maxKept)
+	}
+
+	return nil
+}
+
+// ErrKeptDropped is a kept entry dropped because the host keeps no more (#2391): a lease fenced to that
+// process can no longer be exited by a later process of the host, only by an operator.
+var ErrKeptDropped = errors.New("an earlier proved holder's custody secret was dropped")
+
+// CustodyDropped reads how many kept entries the custody file in dir has dropped (#2391), for `billet
+// check`; a missing file has dropped none, and one that cannot be read is an error.
+func CustodyDropped(dir string) (int, error) {
+	file, err := readCustody(dir)
+	if err != nil {
+		return 0, err
+	}
+
+	return file.DroppedKept, nil
 }
 
 // readCustody reads the custody file in dir, owned by its reader and writable by no one else; a
