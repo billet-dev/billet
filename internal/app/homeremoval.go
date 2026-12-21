@@ -39,6 +39,9 @@ type homeRemoverClient interface {
 	// Where is the cluster, volume and group a home is reached at, which a removal is
 	// admitted and proved at.
 	Where(ctx context.Context) (string, error)
+	// PinWhere binds every command ctx's operation runs to one cluster and answers where homes are reached there
+	// (#2369, ceph.Homes.PinWhere).
+	PinWhere(ctx context.Context) (context.Context, string, error)
 }
 
 // THE CLUSTER'S CLIENT IS ONE, held here, since a removal finds it by assertion.
@@ -436,10 +439,15 @@ func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal allo
 	defer cancel()
 
 	// THE PLACE AGAIN, after any wait and the delete's claim and under the ask's own deadline: a control plane
-	// that reaches another cluster now would ask it, where the removal's home is not.
-	if err := samePlace(askCtx, homes, removal.Place, "so the cluster was asked nothing"); err != nil {
+	// that reaches another cluster now would ask it, where the removal's home is not. AND BOUND THERE (#2369):
+	// every command the removal and its proof run is sent that cluster's monitors alone, so a configuration moved
+	// while it runs can never have it remove another cluster's home.
+	pinned, where, err := homes.PinWhere(askCtx)
+	if err := placeIs(where, err, removal.Place, "so the cluster was asked nothing"); err != nil {
 		return err
 	}
+
+	askCtx = pinned
 
 	// READY IS ASKED BY THE CLUSTER'S CLIENT AFTER IT HAS READ THE HOME AND BEFORE ITS REMOVAL IS SENT, so what can
 	// lapse while the cluster is read (the run's claim, the wall clock's time) is checked after every answer and
@@ -518,6 +526,12 @@ func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal allo
 func samePlace(ctx context.Context, homes homeRemoverClient, place, follows string) error {
 	where, err := homes.Where(ctx)
 
+	return placeIs(where, err, place, follows)
+}
+
+// placeIs is nil where where, read with err, is place; otherwise it says where it is reached, or that that could
+// not be read, and what follows from it.
+func placeIs(where string, err error, place, follows string) error {
 	switch {
 	case err != nil:
 		return fmt.Errorf("where the home is reached could not be read, %s: %w", follows, err)

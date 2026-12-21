@@ -313,7 +313,7 @@ func (p *Provider) admitSuspend(ctx context.Context, j jail, res *resources, ins
 			provider.ErrSuspendAborted, instance, bounded(j.execName), p.execName)
 	}
 
-	if err := p.rootStoreHolds(ctx, instance, *res); err != nil {
+	if _, err := p.rootStoreHolds(ctx, instance, *res); err != nil {
 		return guestShape{}, fmt.Errorf("%w: %w", provider.ErrSuspendAborted, err)
 	}
 

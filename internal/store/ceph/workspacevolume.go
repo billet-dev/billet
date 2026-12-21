@@ -444,6 +444,13 @@ func (c *Client) unmapByName(ctx context.Context, handle, name string, n int) er
 // purge deletes it. Only deployment's, and only one nothing has open; one already gone
 // is success, but only as the pool's listing says.
 func (c *Client) DiscardWorkspaceVolume(ctx context.Context, name, deployment string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkWorkspaceCall(name, deployment); err != nil {
 		return err
 	}

@@ -286,6 +286,13 @@ func (c *Client) FreeGeneration(ctx context.Context, name string, at time.Time) 
 // says "not there" is believed only once the clone's own snapshot listing, or the pool's
 // listing of images, says so.
 func (c *Client) RemoveRootGeneration(ctx context.Context, name, generation string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkBuilderClone(name); err != nil {
 		return err
 	}
@@ -1012,6 +1019,13 @@ func (c *Client) goldenChildren(ctx context.Context, disk string) ([]string, err
 // IDEMPOTENT: each step finds what an earlier, interrupted reclaim left. A disk
 // already gone leaves only the shared files to remove.
 func (c *Client) ReclaimGolden(ctx context.Context, builder, deployment string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if !isLeaseID(builder) {
 		return fmt.Errorf("ceph: %s does not name a golden's builder", bounded(builder))
 	}
@@ -1296,6 +1310,11 @@ func goldenTrashName(name string) bool {
 // whose store is the same, because on AWS metal each host runs a Ceph of its own
 // (ADR-030) and a golden captured there can never be read elsewhere.
 func (c *Client) StoreID(ctx context.Context) (string, error) {
+	// UNDER A PIN, THE PINNED STORE (#2369): every command the operation runs reaches its cluster alone.
+	if p := pinOf(ctx, c); p != nil {
+		return c.storeIDOf(p.fsid), nil
+	}
+
 	out, err := c.cephCmd(ctx, false, "fsid")
 	if err != nil {
 		return "", fmt.Errorf("ceph: read the cluster's fsid as client.%s: %w", c.cfg.User, err)
@@ -1307,7 +1326,7 @@ func (c *Client) StoreID(ctx context.Context) (string, error) {
 			bounded(fsid))
 	}
 
-	return "ceph:" + fsid + "/" + c.cfg.CachePool, nil
+	return c.storeIDOf(fsid), nil
 }
 
 // RootStoreID names the store a root disk's clone is made in, StoreID's answer, asked of the
@@ -1315,6 +1334,23 @@ func (c *Client) StoreID(ctx context.Context) (string, error) {
 // since with another cluster or pool never discards a clone there in its stead.
 func (c *Client) RootStoreID(ctx context.Context) (string, error) {
 	return c.StoreID(ctx)
+}
+
+// PinRootStore answers ctx bound to the cluster c's configuration names now (#2369), once that cluster is proved
+// the store recorded, the one name's root disk was made in, as RootStoreHolds proves it: a teardown of the disk
+// then discards it there whatever the configuration does meanwhile. Another store, or one that cannot be read,
+// is refused, and the context comes back unbound.
+func (c *Client) PinRootStore(ctx context.Context, name, recorded string) (context.Context, error) {
+	pinned, now, err := c.PinStore(ctx)
+	if err != nil {
+		return ctx, err
+	}
+
+	if now != recorded {
+		return ctx, fmt.Errorf("ceph: %s was made in %s, and this node's store is %s", name, recorded, now)
+	}
+
+	return pinned, nil
 }
 
 // RootStoreHolds answers nil when the store a teardown of name acts on is recorded, the one

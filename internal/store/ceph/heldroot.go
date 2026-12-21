@@ -73,6 +73,13 @@ func (c *Client) heldRootDevice(ctx context.Context, name string, rdev uint64) (
 // reads again), then moved to the trash as DiscardRoot moves one. A proof it cannot make
 // unmaps nothing. Called only once the VMM that wrote it is proved gone.
 func (c *Client) DiscardRootHeld(ctx context.Context, name string, rdev uint64) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	device, err := c.heldRootDevice(ctx, name, rdev)
 	if err != nil {
 		return err

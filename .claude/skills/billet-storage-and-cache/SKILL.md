@@ -47,6 +47,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A workspace's checkout is `workspace-<id>` in the cache pool, mapped on one host at a time and never swept (#976).**
 - **A credential home's key is handed out only once its caps read back exactly confined, and a home's storage is bounded by its pool's quota, never its own (#513).**
 - **A person's home is removed only through a record of its removal, admitted while nothing holds it, and done only on the cluster's proof (#1465).**
+- **An operation that removes something, or is held to a named store, is pinned to one cluster by its monitors, never by its configuration (#2369).**
 
 ### A store of whole objects, on EC2: [references/objects.md](references/objects.md)
 

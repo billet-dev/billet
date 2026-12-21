@@ -357,6 +357,14 @@ type GoldenStore interface {
 	StoreID(ctx context.Context) (string, error)
 }
 
+// StorePinner is a provider whose store operations can be bound to one cluster (#2369): PinStore answers ctx
+// bound so that every store command an operation runs under it reaches the cluster its configuration names now,
+// and that cluster's store as GoldenStore.StoreID names it, for the caller to hold to the store it expects and
+// refuse another. A provider without one has no store a configuration could move under an operation.
+type StorePinner interface {
+	PinStore(ctx context.Context) (context.Context, string, error)
+}
+
 // GoldenApplication is the application a golden's build brings up in its guest (#518): the
 // declaration's canonical encoding, the commit it was read at and the file's digest, and the
 // repository by its name and GitHub's id. The guest clones that commit, compares the file's

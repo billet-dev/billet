@@ -110,6 +110,16 @@ func (d poolRootDisk) DiscardRootRecorded(ctx context.Context, name, recorded st
 	return d.store.DiscardRoot(ctx, name)
 }
 
+// PinStore binds through to the store, the one client every disk of the pool's is (#2369).
+func (d poolRootDisk) PinStore(ctx context.Context) (context.Context, string, error) {
+	return d.store.PinStore(ctx)
+}
+
+// PinRootStore is the pool's judgement, as RootStoreHolds is: its own volumes bind nothing (#2369).
+func (d poolRootDisk) PinRootStore(ctx context.Context, name, recorded string) (context.Context, error) {
+	return d.thin.PinRootStore(ctx, name, recorded)
+}
+
 // RootStoreID names the store, where a launch not chosen through RootDiskFor makes its clone.
 func (d poolRootDisk) RootStoreID(ctx context.Context) (string, error) {
 	return d.store.RootStoreID(ctx)

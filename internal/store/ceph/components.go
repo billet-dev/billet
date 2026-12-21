@@ -157,6 +157,13 @@ func (c *Client) ResolveCompletionRoot(ctx context.Context, ref, guestContract s
 // SAFE UNDER A CLONE, because billet requires clone v2, under which removing a
 // snapshot that still has a clone moves it to the trash until the clone is gone.
 func (c *Client) RemoveCompletionRoots(ctx context.Context, image, owner string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkCloneName(image); err != nil {
 		return err
 	}

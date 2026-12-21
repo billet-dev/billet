@@ -602,6 +602,13 @@ func (c *Client) ReturnSuspendedRoot(ctx context.Context, root, deployment, gene
 // trash (which keeps no image with a snapshot). Answers nil only once both are proved gone; a
 // root no longer in the pool took no snapshot of generation with it (snapshotLeftWith).
 func (c *Client) RemoveResumedSnapshot(ctx context.Context, root, deployment, generation string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	return c.UnsnapshotSuspension(ctx, root, deployment, generation)
 }
 
@@ -613,6 +620,13 @@ func (c *Client) RemoveResumedSnapshot(ctx context.Context, root, deployment, ge
 // carrying another deployment's or another workspace's suspension, or none, is refused, as is
 // one anything has open.
 func (c *Client) DiscardSuspended(ctx context.Context, generation, deployment, workspace string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if !isLeaseID(generation) || !isLeaseID(workspace) {
 		return fmt.Errorf("ceph: %s of %s does not name a workspace's suspension", bounded(generation),
 			bounded(workspace))
@@ -753,6 +767,13 @@ func (c *Client) VolumeGenerationClean(ctx context.Context, volume, deployment, 
 // the listing shows it gone. A volume the pool no longer holds holds none: a discarded volume's
 // snapshots go with it (DiscardWorkspaceVolume).
 func (c *Client) RemoveVolumeGeneration(ctx context.Context, volume, deployment, generation string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkVolumeGenerationCall(volume, deployment, generation); err != nil {
 		return err
 	}

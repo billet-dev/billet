@@ -34,6 +34,8 @@ const (
 // fakeStore is the site's Ceph store as a Disk sees it.
 type fakeStore struct {
 	mu sync.Mutex
+	// boundReleases says, for each origin released, whether it ran under a context this store bound (#2369).
+	boundReleases []bool
 	// origins is each origin in the pool and its generation.
 	origins map[string]string
 	created int
@@ -174,9 +176,11 @@ func (s *fakeStore) MapOrigin(_ context.Context, generation, name string) (*ceph
 	return &ceph.OriginDevice{Path: "/dev/rbd" + strconv.Itoa(len(s.mapped)), Size: s.size}, nil
 }
 
-func (s *fakeStore) ReleaseOrigin(_ context.Context, name string) error {
+func (s *fakeStore) ReleaseOrigin(ctx context.Context, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	s.boundReleases = append(s.boundReleases, ctx.Value(storePin{}) != nil)
 
 	if s.releaseErr != nil {
 		return s.releaseErr
@@ -3696,4 +3700,17 @@ func (h *fakeHost) closeLoop(t *testing.T, loop string) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// storePin marks a context a fakeStore bound.
+type storePin struct{}
+
+// PinStore binds ctx to this store, as the Ceph client binds an operation to one cluster (#2369).
+func (s *fakeStore) PinStore(ctx context.Context) (context.Context, string, error) {
+	id, err := s.StoreID(ctx)
+	if err != nil {
+		return ctx, "", err
+	}
+
+	return context.WithValue(ctx, storePin{}, true), id, nil
 }

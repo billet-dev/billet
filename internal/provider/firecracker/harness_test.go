@@ -393,6 +393,10 @@ func (v *fakeVMM) bodyPut(path string) (map[string]any, bool) {
 type fakeDisk struct {
 	mu sync.Mutex
 
+	// boundClones and boundDiscards say, for each clone and discard, whether it ran under a context this disk
+	// bound to its store (#2369).
+	boundClones, boundDiscards []bool
+
 	// generationBytes is each generation's provisioned size, by its exact reference (#516 stage 4c); one not
 	// in it is gone, and the alias resolves to resolvedAfter from then on.
 	generationBytes map[string]int64
@@ -1045,10 +1049,12 @@ func (d *fakeDisk) ResolveGeneration(_ context.Context, image, contract string) 
 }
 
 func (d *fakeDisk) CloneRoot(
-	_ context.Context, image, name string, capacity config.ByteSize,
+	ctx context.Context, image, name string, capacity config.ByteSize,
 ) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+
+	d.boundClones = append(d.boundClones, ctx.Value(diskPin{}) != nil)
 
 	if d.onClone != nil {
 		d.onClone()
@@ -1076,11 +1082,12 @@ func (d *fakeDisk) CloneRoot(
 	return d.device, nil
 }
 
-func (d *fakeDisk) DiscardRoot(_ context.Context, name string) error {
+func (d *fakeDisk) DiscardRoot(ctx context.Context, name string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	d.discarded = append(d.discarded, name)
+	d.boundDiscards = append(d.boundDiscards, ctx.Value(diskPin{}) != nil)
 
 	// A ROOT STILL CARRYING A SUSPENSION GOES TO THE TRASH WITH IT, where the store's purge
 	// keeps it for a person (#514): refused here, so a teardown that reaches one fails.
@@ -2537,3 +2544,25 @@ const (
 	thisBoot    = "6f1c2f0e-3d4b-4c8e-9a1b-2c3d4e5f6a7b"
 	anotherBoot = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 )
+
+// diskPin marks a context a fakeDisk bound to its store.
+type diskPin struct{}
+
+// PinStore binds ctx to this disk's store, as the Ceph client binds an operation to one cluster (#2369).
+func (d *fakeDisk) PinStore(ctx context.Context) (context.Context, string, error) {
+	id, err := d.RootStoreID(ctx)
+	if err != nil {
+		return ctx, "", err
+	}
+
+	return context.WithValue(ctx, diskPin{}, true), id, nil
+}
+
+// PinRootStore binds ctx to the store recorded once RootStoreHolds proves it (#2369).
+func (d *fakeDisk) PinRootStore(ctx context.Context, name, recorded string) (context.Context, error) {
+	if err := d.RootStoreHolds(ctx, name, recorded); err != nil {
+		return ctx, err
+	}
+
+	return context.WithValue(ctx, diskPin{}, true), nil
+}

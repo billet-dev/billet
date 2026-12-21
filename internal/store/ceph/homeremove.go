@@ -256,6 +256,13 @@ func (h *Homes) Remove(ctx context.Context, owner agentauth.Owner, admitted Home
 
 	name := h.Name(owner)
 
+	// ONE CLUSTER FOR EVERY STEP (#2369): the home read, marked and removed where the removal began, its caller
+	// holding that place to the one the removal was admitted at.
+	ctx, _, err := h.PinWhere(ctx)
+	if err != nil {
+		return err
+	}
+
 	found, err := h.incarnation(ctx, name)
 
 	switch {

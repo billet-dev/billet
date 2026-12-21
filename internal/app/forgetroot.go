@@ -94,6 +94,15 @@ type poolStoreJudge struct{ cephRootDisk }
 
 var _ firecracker.RootStores = poolStoreJudge{}
 
+// PinRootStore is the pool's judgement, as RootStoreHolds is: its own volumes bind nothing (#2369).
+func (d poolStoreJudge) PinRootStore(ctx context.Context, name, recorded string) (context.Context, error) {
+	if recorded == thinroot.RootStore {
+		return ctx, nil
+	}
+
+	return d.cephRootDisk.PinRootStore(ctx, name, recorded)
+}
+
 // RootStoreHolds is the pool's judgement: its own volumes held, a store's clone only in the store now.
 func (d poolStoreJudge) RootStoreHolds(ctx context.Context, name, recorded string) error {
 	if recorded == thinroot.RootStore {

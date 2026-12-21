@@ -40,6 +40,7 @@ func poolDiskUnderTest(t *testing.T) (poolRootDisk, string, func() []string) {
 	script := `#!/bin/sh
 echo "$*" >> ` + log + `
 case "$*" in
+*"mon dump"*) echo '{"fsid":"` + poolTestFSID + `","mons":[{"name":"a","public_addrs":{"addrvec":[{"type":"v2","addr":"127.0.0.1:3300"}]}}]}' ;;
 *"device list"*) echo '[]' ;;
 *fsid*) echo ` + poolTestFSID + ` ;;
 *) exit 0 ;;
@@ -391,7 +392,7 @@ func TestAPoolNodesDiskHasEveryCapabilityTheProviderAsksFor(t *testing.T) {
 	// the store (#1554). Nor is a generation's size read from it: a golden build's root is the store's
 	// (#516 stage 4c).
 	has(reflect.TypeFor[*thinroot.Disk](), "a job's root disk on a pool node", onLaunch, "completionRootResolver",
-		"GoldenRootDisk", "HeldRootDisk", "WorkspaceSuspensions", "generationSizer")
+		"GoldenRootDisk", "HeldRootDisk", "WorkspaceSuspensions", "generationSizer", "storeBinder")
 	has(reflect.TypeFor[cephRootDisk](), "the store's root disk on a pool node", onLaunch, "RecordingRootDisk")
 }
 

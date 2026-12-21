@@ -283,6 +283,13 @@ func (c *Client) mapRoot(ctx context.Context, name string) (string, error) {
 // exactly one. An unmapped device left behind pins the image, and the remove then
 // fails for a reason that names neither.
 func (c *Client) DiscardRoot(ctx context.Context, name string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkCloneName(name); err != nil {
 		return err
 	}

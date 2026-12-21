@@ -289,6 +289,13 @@ func (c *Client) undoOriginMap(ctx context.Context, name string, held *OriginDev
 // asked, so a table that cannot say whose a row is refuses the release. One call at
 // a time per name, with MapOrigin, as MapOrigin says.
 func (c *Client) ReleaseOrigin(ctx context.Context, name string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkOriginName(name); err != nil {
 		return err
 	}

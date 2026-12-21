@@ -1374,6 +1374,24 @@ func (p *Provider) start(
 	// configured since with another store keeps the jail rather than discard there. One that
 	// cannot be read refuses the launch: a clone it cannot name is one a teardown could not
 	// judge.
+	// A HELD BUILD BOUND TO THE STORE IT WAS PLACED IN (#2369): its store's id, its generation's size, its clone and
+	// what an alias retry resolves answered by that cluster alone, whatever the configuration does meanwhile.
+	if binder, ok := disk.(storeBinder); ok && spec.RootHeld {
+		pinned, id, err := binder.PinStore(ctx)
+
+		switch {
+		case err != nil:
+			return nil, errors.Join(&provider.RootRefused{Reason: provider.RootUnmeasured, Detail: err.Error()},
+				p.unwindBeforeClone(ctx, j, res))
+		case id != spec.ExpectedStore:
+			return nil, errors.Join(&provider.RootRefused{Reason: provider.RootStoreMismatch,
+				Detail: fmt.Sprintf("this launch's root disk is in %s, and the build was placed in %s", bounded(id),
+					bounded(spec.ExpectedStore))}, p.unwindBeforeClone(ctx, j, res))
+		}
+
+		ctx = pinned
+	}
+
 	// A HELD BUILD ONLY ON A DISK THAT NAMES ITS STORE (#516 stage 4c): one that names none cannot be held to it.
 	if _, ok := disk.(RootStores); spec.RootHeld && !ok {
 		return nil, errors.Join(&provider.RootRefused{Reason: provider.RootStoreMismatch,
@@ -3220,7 +3238,8 @@ func (p *Provider) releaseStorage(ctx context.Context, j jail, id string, res *r
 	// node configured since with another cluster, pool or root disk would discard a clone,
 	// or forget a fork's view, there, find it absent, and let the jail go while the clone
 	// stays with nothing naming it. One it cannot tell keeps the jail too.
-	if err := p.rootStoreHolds(ctx, j.id, *res); err != nil {
+	ctx, err := p.rootStoreHolds(ctx, j.id, *res)
+	if err != nil {
 		return err
 	}
 
@@ -3737,7 +3756,8 @@ func (p *Provider) unwind(
 	// A launch captures nothing, so its record names no capture's generation; one that
 	// did is removed first all the same, as Destroy removes it. ONLY IN THE STORE THE CLONE
 	// WAS MADE IN (#1285).
-	if err := p.rootStoreHolds(ctx, j.id, res); err != nil {
+	ctx, err = p.rootStoreHolds(ctx, j.id, res)
+	if err != nil {
 		failures = append(failures, err)
 
 		return errors.Join(failures...)
@@ -4488,3 +4508,29 @@ func (*Provider) HoldsGoldenRoot() {}
 type nothingCloned struct{ error }
 
 func (e nothingCloned) Unwrap() error { return e.error }
+
+// storeBinder is a root disk whose store operations can be bound to one cluster (#2369).
+type storeBinder interface {
+	PinStore(ctx context.Context) (context.Context, string, error)
+}
+
+// RootStorePinner is a root disk that binds a teardown of a root disk to the store recorded as the one it was made
+// in (#2369): ctx bound to that store's cluster once it is proved the store recorded, as RootStoreHolds proves it,
+// so that the discard that follows is answered there however the configuration moves.
+type RootStorePinner interface {
+	PinRootStore(ctx context.Context, name, recorded string) (context.Context, error)
+}
+
+var _ provider.StorePinner = (*Provider)(nil)
+
+// PinStore binds ctx's store operations to the cluster this node's disk names now and answers its store (#2369),
+// where the disk binds; one that binds nothing answers its store unbound.
+func (p *Provider) PinStore(ctx context.Context) (context.Context, string, error) {
+	if binder, ok := p.disk.(storeBinder); ok {
+		return binder.PinStore(ctx)
+	}
+
+	id, err := p.StoreID(ctx)
+
+	return ctx, id, err
+}

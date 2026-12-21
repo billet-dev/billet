@@ -746,12 +746,22 @@ func TestRevokeEvictsThenRemovesTheKey(t *testing.T) {
 
 	name := h.Name(homeOwner)
 	if got := f.commands(); !slices.Equal(got, []string{
+		"mon dump",
 		"fs subvolume deauthorize homes " + name + " billet-home-homes-billet-" + name + "-" + homeCompute + " --group_name billet",
 		"fs subvolume evict homes " + name + " --group_name billet --auth_id billet-home-homes-billet-" + name + "-" + homeCompute,
 		"auth get client.billet-home-homes-billet-" + name + "-" + homeCompute,
 	}) {
 		t.Errorf("commands: %q", got)
 	}
+
+	// EVERY COMMAND AFTER ITS PIN SENT THE PINNED CLUSTER'S MONITORS ALONE (#2369).
+	f.mu.Lock()
+	for _, call := range f.calls[1:] {
+		if len(call) < 2 || call[0] != "-m" || !strings.Contains(call[1], "10.20.0.5:6789") {
+			t.Errorf("the revocation ran %q, not sent its pinned cluster's monitors", call)
+		}
+	}
+	f.mu.Unlock()
 
 	// ENOENT FROM THE VOLUMES MODULE IS ANSWERED BY THE KEY'S OWN ABSENCE: gone, it is
 	// revoked; still there (the subvolume missing, say), it is not.

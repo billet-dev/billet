@@ -372,11 +372,12 @@ func (p *Provider) discardLifecycleRoot(ctx context.Context, id string, root lif
 	case root.store != "":
 		// PROVED RIGHT BEFORE THE DISCARD, which on a disk that discards by name alone asks
 		// nothing again: a store not proved this node's keeps the lifecycle record.
-		if err := p.lifecycleStoreHolds(ctx, id, root.store); err != nil {
+		pinned, err := p.lifecycleStoreHolds(ctx, id, root.store)
+		if err != nil {
 			return rootKeptOr(failures, err)
 		}
 
-		if err := p.discardRootOf(ctx, id, root.store); err != nil {
+		if err := p.discardRootOf(pinned, id, root.store); err != nil {
 			failures = append(failures,
 				fmt.Errorf("firecracker: discard the root disk of %s in %s: %w", id, root.store, err))
 		}
@@ -407,20 +408,35 @@ func rootKeptOr(failures []error, kept error) error {
 // lifecycleStoreHolds answers nil when id's root disk, its jail gone and its root record
 // naming store, would be discarded where it was made; errRootKept otherwise, or when that
 // cannot be told.
-func (p *Provider) lifecycleStoreHolds(ctx context.Context, id, store string) error {
-	stores, ok := p.disk.(RootStores)
-	if !ok {
-		return fmt.Errorf("%w: %s's root disk was made in %s, and this node's root disk cannot say where it is "+
-			"kept now; its lifecycle record is kept until a node with that store destroys it", errRootKept, id, store)
-	}
-
-	if err := stores.RootStoreHolds(ctx, id, store); err != nil {
+//
+// AND ANSWERS CTX BOUND TO THAT STORE (#2369), where the disk binds, for the discard that follows.
+func (p *Provider) lifecycleStoreHolds(ctx context.Context, id, store string) (context.Context, error) {
+	kept := func(err error) error {
 		return fmt.Errorf("%w: %s's root disk was made in %s and is not discarded here; its lifecycle record is "+
 			"kept until a node with that store destroys it, or a person removes the disk there and runs "+
 			"`billet node forget-root %s`: %w", errRootKept, id, store, id, err)
 	}
 
-	return nil
+	if pinner, ok := p.disk.(RootStorePinner); ok {
+		pinned, err := pinner.PinRootStore(ctx, id, store)
+		if err != nil {
+			return ctx, kept(err)
+		}
+
+		return pinned, nil
+	}
+
+	stores, ok := p.disk.(RootStores)
+	if !ok {
+		return ctx, fmt.Errorf("%w: %s's root disk was made in %s, and this node's root disk cannot say where it is "+
+			"kept now; its lifecycle record is kept until a node with that store destroys it", errRootKept, id, store)
+	}
+
+	if err := stores.RootStoreHolds(ctx, id, store); err != nil {
+		return ctx, kept(err)
+	}
+
+	return ctx, nil
 }
 
 // replaceFile writes contents to path, a file in dir, as writeResources writes a jail's:

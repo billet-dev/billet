@@ -172,6 +172,13 @@ func (c *Client) allChildren(ctx context.Context, snapshot string) ([]string, er
 func (c *Client) ReapUntracked( //nolint:nonamedreturns // the deferred release reports through the return value
 	ctx context.Context, image string, plan []UntrackedSnapshot, pinned []string,
 ) (removed []string, err error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return nil, pinErr
+	}
+
 	name, _, _ := strings.Cut(strings.TrimSpace(image), "@")
 
 	lock, err := c.TakePublishLock(ctx, time.Now())
