@@ -114,6 +114,18 @@ func (h *Homes) Name(owner agentauth.Owner) string {
 	return "h" + hex.EncodeToString(sum[:16])
 }
 
+// Namespace is the RADOS namespace an owner's home's objects are in: its group's and its name's, and so the same for
+// every incarnation of the home, which a removal's purge empties of the file system's own objects and of nothing
+// written into it raw.
+func (h *Homes) Namespace(owner agentauth.Owner) string {
+	return h.namespaceOf(h.Name(owner))
+}
+
+// namespaceOf is the namespace of the home named name, as the volumes module names one on Ceph 20.
+func (h *Homes) namespaceOf(name string) string {
+	return "fsvolumens__" + h.cfg.Group + "_" + name
+}
+
 // Entity is the cephx name of the key one compute mounts a home with, without
 // `client.`: under the prefix the provisioning identity may read back, which names its
 // volume and group, then the home and the compute.
@@ -529,7 +541,7 @@ func (h *Homes) info(ctx context.Context, name, size string) (subvolumeInfo, err
 	// was refused (measured 2026-11-30). A group holds no '_' (config's rule), so the
 	// group-qualified name cannot be forged by splitting a group and a name otherwise.
 	// It is read and held to that form, never derived and used.
-	wantNamespace := "fsvolumens__" + h.cfg.Group + "_" + name
+	wantNamespace := h.namespaceOf(name)
 
 	switch {
 	case info.State != "complete" || info.Type != "subvolume":
