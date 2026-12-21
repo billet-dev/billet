@@ -181,27 +181,6 @@ func refuseForeignBinding(ctx context.Context, be backend, q Querier, expected s
 	return nil
 }
 
-// expectedDeployment is the identity this process's identity directory holds, or "" where it holds none: a fresh
-// host has nothing a ledger's binding could disagree with. What could not be read is never none. Read once, at
-// open, and kept on the handle (DB.expected), so nothing compared later re-reads a file that may have changed.
-func (db *DB) expectedDeployment() (string, error) {
-	if db.stateDir == "" {
-		return "", nil
-	}
-
-	id, found, err := PeekDeploymentID(db.stateDir)
-	if err != nil {
-		return "", fmt.Errorf("state: which deployment this process is could not be told, so the ledger was neither "+
-			"migrated nor served: %w", err)
-	}
-
-	if !found {
-		return "", nil
-	}
-
-	return id, nil
-}
-
 // verifyBindingFirst is the binding's read for a handle that migrates nothing (a standby, a probe, an operator
 // command that could not take the exclusion, an inspection, a completion): before the handle is returned, so
 // nothing announces itself ready, or acts, against another deployment's ledger (#2392).
@@ -228,4 +207,32 @@ func (db *DB) claimDeploymentAgrees(deployment string) error {
 	}
 
 	return nil
+}
+
+// WithServerDeployment names the deployment a control plane's configuration says it is (server.deployment_id,
+// #2367), "" for none: the open holds its identity directory to it (another there is ErrDeploymentIDMismatch) and,
+// where the directory holds none yet, holds the ledger's binding to it rather than to nothing (#2392).
+func WithServerDeployment(configured string) OpenOption {
+	return func(m *openMode) { m.serverDeployment = configured }
+}
+
+// expectedDeploymentFor is the deployment an open in stateDir is held to: the identity its directory holds, which
+// must be the configured one where one is configured, or the configured one where the directory holds none; ""
+// where neither says. What could not be read is never none.
+func expectedDeploymentFor(stateDir, configured string) (string, error) {
+	if stateDir == "" {
+		return configured, nil
+	}
+
+	id, found, err := PeekServerDeploymentID(stateDir, configured)
+	if err != nil {
+		return "", fmt.Errorf("state: which deployment this process is could not be told, so the ledger was neither "+
+			"migrated nor served: %w", err)
+	}
+
+	if !found {
+		return configured, nil
+	}
+
+	return id, nil
 }

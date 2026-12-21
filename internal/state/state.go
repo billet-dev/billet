@@ -260,6 +260,11 @@ type openMode struct {
 	// OpenInspect.
 	inspect bool
 
+	// serverDeployment is the configured deployment (server.deployment_id,
+	// #2367) the open's identity is held to, "" for none. See
+	// WithServerDeployment.
+	serverDeployment string
+
 	// completion marks a handle that WRITES ONE ROW AND CHANGES NOTHING ELSE
 	// about the ledger: no controller claim and no migration, the schema
 	// verified as exactly this binary's and the watermark checked, never
@@ -450,7 +455,7 @@ func openDir(
 	// WHICH DEPLOYMENT THIS PROCESS IS, read once, before anything of the ledger is read or changed, and kept on
 	// the handle: every comparison after it, a promotion's migration included, uses this answer and never a file
 	// read again (#2392).
-	expected, err := (&DB{stateDir: stateDir}).expectedDeployment()
+	expected, err := expectedDeploymentFor(stateDir, mode.serverDeployment)
 	if err != nil {
 		return nil, errors.Join(err, lock.release())
 	}

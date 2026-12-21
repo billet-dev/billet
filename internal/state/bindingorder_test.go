@@ -335,3 +335,57 @@ func TestASQLiteBindingTableIsFoundInAnyCase(t *testing.T) {
 		t.Errorf("bindingTableExists of Deployment_Binding = %t, %v; want it found", exists, err)
 	}
 }
+
+// A CONFIGURED DEPLOYMENT HOLDS THE OPEN WHERE THE IDENTITY DIRECTORY HOLDS NONE (#2392, #2367): a fresh host's
+// operator open, configured as one deployment, of a ledger one migration behind that another deployment bound, is
+// refused with nothing applied; and an identity directory holding another than the configured one is refused at the
+// open. Not parallel: the side-effect seam is package state.
+func TestAConfiguredDeploymentHoldsAnOpenWithNoIdentity(t *testing.T) {
+	const configured = "0123456789abcdef0123456789abcdef"
+
+	dir := t.TempDir()
+
+	db, err := Open(t.Context(), dir, WithSchemaThrough(LatestSchemaVersion()-1))
+	if err != nil {
+		t.Fatalf("open one behind: %v", err)
+	}
+
+	bindRaw(t, db)
+
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	if err := os.Remove(filepath.Join(dir, deploymentIDFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("remove the identity: %v", err)
+	}
+
+	var openErr error
+
+	ops := sideEffects(t, func() {
+		db, openErr = OpenAdmin(t.Context(), dir, WithServerDeployment(configured))
+		if openErr == nil {
+			_ = db.Close()
+		}
+	})
+
+	if !errors.Is(openErr, ErrForeignLedger) || slices.Contains(ops, "apply") {
+		t.Errorf("a fresh host's open configured as %s, the ledger bound to another: %v, side effects %v; want "+
+			"ErrForeignLedger and nothing applied", configured, openErr, ops)
+	}
+
+	// AN IDENTITY DIRECTORY HOLDING ANOTHER THAN THE CONFIGURED ONE.
+	other := t.TempDir()
+	if _, err := DeploymentID(other); err != nil {
+		t.Fatalf("DeploymentID: %v", err)
+	}
+
+	if db, err := Open(t.Context(), other, WithServerDeployment(configured)); !errors.Is(err, ErrDeploymentIDMismatch) {
+		if err == nil {
+			_ = db.Close()
+		}
+
+		t.Errorf("an open whose identity directory holds another than the configured deployment: %v; want "+
+			"ErrDeploymentIDMismatch", err)
+	}
+}
