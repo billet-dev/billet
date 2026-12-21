@@ -290,7 +290,8 @@ func TestARestartedControllerHoldsALostRootUntilTheRecoveryPassesAgain(t *testin
 }
 
 // A RECOVERY ITS BEGINNING WOULD REFUSE GIVES NOTHING UP (#2336): its golden is published and no host left can restore it,
-// which only placing it finds, so that is asked before the root and the suspension go.
+// which only placing it finds, so that is asked before the root and the suspension go. The suspension is a whole one, its
+// host lost before it stopped the VMM: one never finished is nothing to lose.
 func TestARecoveryWithAStaleGoldenGivesNothingUp(t *testing.T) {
 	t.Parallel()
 
@@ -304,6 +305,11 @@ func TestARecoveryWithAStaleGoldenGivesNothingUp(t *testing.T) {
 
 	// THE HOST LEFT SAID ANOTHER FINGERPRINT, under the registration it holds now.
 	if err := db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE workspace_generations SET state = 'complete' WHERE workspace_id = '`+
+			ws.ID+`'`); err != nil {
+			return err
+		}
+
 		if _, err := tx.ExecContext(ctx, `DELETE FROM node_fingerprints WHERE node = '`+lostRootHost+`'`); err != nil {
 			return err
 		}
@@ -332,7 +338,12 @@ func TestARecoveryWithAStaleGoldenGivesNothingUp(t *testing.T) {
 			got.Recovery, err)
 	}
 
-	if asks, _ := w.lostRootAsks(); len(asks) != 0 {
-		t.Errorf("a recovery its beginning refused gave up the lost root: %+v", asks)
+	if asks, _ := w.lostRootAsks(); len(asks) != 0 || w.count(nodeapi.CommandWorkspaceDiscard) != 0 {
+		t.Errorf("a recovery its beginning refused asked for the lost root %+v and %d discards, want nothing given up", asks,
+			w.count(nodeapi.CommandWorkspaceDiscard))
+	}
+
+	if gens, err := a.Generations(ctx, ws.ID); err != nil || len(gens) != 1 || gens[0].State != workspace.GenerationComplete {
+		t.Errorf("after a refused recovery its suspension is %+v (%v), want it as it was", gens, err)
 	}
 }

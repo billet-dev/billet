@@ -115,7 +115,7 @@ func TestARealLostRootIsDiscardedOnlyWhenNothingWantsIt(t *testing.T) {
 	// THE DEVICE UNMAPPED IS PROVED THE ONE THIS MAP MADE, by its pool, its image and its cluster, never by its number.
 	fsid := strings.TrimSuffix(strings.TrimPrefix(realStoreID(t, c), "ceph:"), "/"+cfg.CachePool)
 	attr := func(name string) string {
-		raw, err := os.ReadFile(filepath.Join("/sys/bus/rbd/devices", strings.TrimPrefix(device, "/dev/rbd"), name))
+		raw, err := os.ReadFile(filepath.Join(realRBDDevices, strings.TrimPrefix(device, "/dev/rbd"), name))
 		if err != nil {
 			t.Fatalf("read %s's %s, so it is left mapped for a person: %v", device, name, err)
 		}
@@ -178,20 +178,21 @@ func TestARealLostRootIsDiscardedOnlyWhenNothingWantsIt(t *testing.T) {
 	must("trash", "rm", cfg.CachePool+"/"+realTrashID(t, must("--format", "json", "trash", "ls", cfg.CachePool), name))
 }
 
+// realRBDDevices is where the kernel names the images it maps.
+const realRBDDevices = "/sys/bus/rbd/devices"
+
 // realMappingOf is the kernel's device id of the image named name, a fresh one of this test's own, and whether there is
 // one; a table that cannot be read fails the test.
 func realMappingOf(t *testing.T, name string) (string, bool) {
 	t.Helper()
 
-	const devices = "/sys/bus/rbd/devices"
-
-	entries, err := os.ReadDir(devices)
+	entries, err := os.ReadDir(realRBDDevices)
 	if err != nil && !os.IsNotExist(err) {
 		t.Fatalf("read the kernel's rbd devices: %v", err)
 	}
 
 	for _, e := range entries {
-		raw, err := os.ReadFile(filepath.Join(devices, e.Name(), "name"))
+		raw, err := os.ReadFile(filepath.Join(realRBDDevices, e.Name(), "name"))
 
 		switch {
 		case os.IsNotExist(err):

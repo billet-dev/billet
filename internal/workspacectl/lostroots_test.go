@@ -287,7 +287,7 @@ func TestAPassAsksForAFewLostRootsAndStopsAtSilence(t *testing.T) {
 	}
 
 	if err := db.Tx(ctx, func(tx *sql.Tx) error {
-		for i := range lostRootsAPass + 1 {
+		for i := range lostRootsAPass + 2 {
 			if _, err := tx.ExecContext(ctx, fmt.Sprintf(`INSERT INTO workspace_computes
 				(id, kind, node, provider, store_id, vcpu, memory, phase, gone_proof, created_at)
 				VALUES ('%032d', 'browser_session', 'n', 'firecracker', '%s', 1, 1, 'gone', 'operator_forced', 't')`, i, netStore)); err != nil {
@@ -324,15 +324,16 @@ func TestAPassAsksForAFewLostRootsAndStopsAtSilence(t *testing.T) {
 		t.Errorf("a pass whose first ask got no answer = %v after %d asks, want its failure and one", err, wire.asked)
 	}
 
-	if roots := owed(); len(roots) != lostRootsAPass+1 ||
+	if roots := owed(); len(roots) != lostRootsAPass+2 ||
 		!strings.Contains(roots[len(roots)-1].Detail, "answer could not be told") {
 		t.Errorf("after silence the ledger owes %+v, want every root and the one asked for last, saying so", roots)
 	}
 
 	wire.lost, wire.asked = false, 0
 
-	// THE FOUR NEVER ASKED FOR, and then none, the fifth asked for too lately.
-	for pass, want := range []int{lostRootsAPass, lostRootsAPass} {
+	// FIVE ARE DUE: a pass asks for four, the next for the fifth, and the one after for none, the sixth asked for too
+	// lately.
+	for pass, want := range []int{lostRootsAPass, lostRootsAPass + 1, lostRootsAPass + 1} {
 		if err := c.discardLostRoots(ctx); err != nil || wire.asked != want {
 			t.Errorf("pass %d brought the asks to %d (%v), want %d", pass, wire.asked, err, want)
 		}
@@ -342,6 +343,6 @@ func TestAPassAsksForAFewLostRootsAndStopsAtSilence(t *testing.T) {
 	c.now = func() time.Time { return later.Add(time.Minute) }
 
 	if err := c.discardLostRoots(ctx); err != nil || len(owed()) != 0 {
-		t.Errorf("once its pace allowed it the fifth was not discarded: %+v (%v)", owed(), err)
+		t.Errorf("once its pace allowed it the sixth was not discarded: %+v (%v)", owed(), err)
 	}
 }
