@@ -101,7 +101,7 @@ func TestAPinnedOperationIsAnsweredByItsClusterAlone(t *testing.T) {
 	h := &twoClusters{live: "A"}
 	c := pinClient(t, h)
 
-	pinned, store, err := c.PinStore(ctx)
+	pinned, store, err := c.PinStore(ctx, "")
 	if err != nil || store != c.storeIDOf(pinFSIDA) {
 		t.Fatalf("PinStore = %q, %v; want cluster A's store", store, err)
 	}
@@ -146,7 +146,7 @@ func TestAPinnedOperationIsAnsweredByItsClusterAlone(t *testing.T) {
 	before := len(h.calls)
 	h.mu.Unlock()
 
-	again, store, err := c.PinStore(pinned)
+	again, store, err := c.PinStore(pinned, "")
 	if err != nil || store != c.storeIDOf(pinFSIDA) || again != pinned {
 		t.Errorf("pinning a pinned context answered %q (%v), want A's, the same context", store, err)
 	}
@@ -168,7 +168,7 @@ func TestAPinnedOperationRefusesACommandNotBuiltFromItsIdentity(t *testing.T) {
 	h := &twoClusters{live: "A"}
 	c := pinClient(t, h)
 
-	pinned, _, err := c.PinStore(t.Context())
+	pinned, _, err := c.PinStore(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,6 +238,10 @@ func TestAMonitorMapIsPinnedOnlyWhole(t *testing.T) {
 		"a name, no address":  `{"fsid":"` + pinFSIDA + `","mons":[{"name":"a","public_addrs":{"addrvec":[{"type":"v2","addr":"mon-a:3300"}]}}]}`,
 		"another protocol":    `{"fsid":"` + pinFSIDA + `","mons":[{"name":"a","public_addrs":{"addrvec":[{"type":"v3","addr":"10.0.0.1:3300"}]}}]}`,
 		"a word in the addr":  `{"fsid":"` + pinFSIDA + `","mons":[{"name":"a","public_addrs":{"addrvec":[{"type":"v2","addr":"10.0.0.1:3300,v1:9.9.9.9:6789"}]}}]}`,
+		"the fsid twice":      `{"fsid":"` + pinFSIDB + `","fsid":"` + pinFSIDA + `","mons":[{"name":"a","public_addrs":{"addrvec":[{"type":"v2","addr":"10.0.0.1:3300"}]}}]}`,
+		"the fsid in a case":  `{"FSID":"` + pinFSIDB + `","fsid":"` + pinFSIDA + `","mons":[{"name":"a","public_addrs":{"addrvec":[{"type":"v2","addr":"10.0.0.1:3300"}]}}]}`,
+		"the mons twice":      `{"fsid":"` + pinFSIDA + `","mons":[],"mons":[{"name":"a","public_addrs":{"addrvec":[{"type":"v2","addr":"10.0.0.1:3300"}]}}]}`,
+		"the mons in a case":  `{"fsid":"` + pinFSIDA + `","Mons":[{"name":"a","public_addrs":{"addrvec":[{"type":"v2","addr":"10.0.0.1:3300"}]}}],"mons":[{"name":"a","public_addrs":{"addrvec":[{"type":"v2","addr":"10.0.0.1:3300"}]}}]}`,
 	} {
 		if p, err := pinFrom(nil, []byte(out)); err == nil {
 			t.Errorf("%s: pinned %+v", name, p)
@@ -252,7 +256,7 @@ func TestAPinIsItsClientsAlone(t *testing.T) {
 
 	first, second := &twoClusters{live: "A"}, &twoClusters{live: "B"}
 
-	pinned, _, err := pinClient(t, first).PinStore(t.Context())
+	pinned, _, err := pinClient(t, first).PinStore(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,5 +274,75 @@ func TestAPinIsItsClientsAlone(t *testing.T) {
 		if slices.Contains(call, "-m") {
 			t.Errorf("another client ran %v, sent the first client's pinned monitors", call)
 		}
+	}
+}
+
+// A PIN TO A STORE AN OPERATION DOES NOT EXPECT IS REFUSED, NEVER ADOPTED (#2369): its context comes back unbound,
+// and a later pin expecting the store it is asks again.
+func TestAPinOfAnotherStoreIsRefused(t *testing.T) {
+	t.Parallel()
+
+	h := &twoClusters{live: "B"}
+	c := pinClient(t, h)
+
+	ctx := t.Context()
+
+	got, store, err := c.PinStore(ctx, c.storeIDOf(pinFSIDA))
+	if !errors.Is(err, ErrStoreElsewhere) || store != "" || pinOf(got, c) != nil {
+		t.Fatalf("a pin of B expecting A answered %q, bound %t, %v; want it refused, unbound", store,
+			pinOf(got, c) != nil, err)
+	}
+
+	if _, store, err := c.PinStore(ctx, c.storeIDOf(pinFSIDB)); err != nil || store != c.storeIDOf(pinFSIDB) {
+		t.Errorf("a pin expecting B answered %q, %v; want B", store, err)
+	}
+}
+
+// A MONITOR MAP IS REUSED ONLY FOR THE SAME EXPECTED STORE, WITHIN pinReuse, AND DROPPED ON ANY COMMAND THAT FAILS
+// UNDER IT (#2369): it bounds how often `mon dump` runs and decides nothing.
+func TestAMonitorMapIsReusedOnlyAsBoundedAndDroppedOnAFailure(t *testing.T) {
+	t.Parallel()
+
+	h := &twoClusters{live: "A"}
+	c := pinClient(t, h)
+	ctx := t.Context()
+
+	dumps := func() int {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		n := 0
+
+		for _, call := range h.calls {
+			if slices.Contains(call, "dump") {
+				n++
+			}
+		}
+
+		return n
+	}
+
+	if _, _, err := c.PinStore(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	pinned, _, err := c.PinStore(ctx, "")
+	if err != nil || dumps() != 1 {
+		t.Fatalf("a second pin within the window asked the monitor map %d times (%v), want once", dumps(), err)
+	}
+
+	// ANOTHER EXPECTED STORE IS ASKED AFRESH.
+	if _, _, err := c.PinStore(ctx, c.storeIDOf(pinFSIDA)); err != nil || dumps() != 2 {
+		t.Fatalf("a pin expecting a store asked the monitor map %d times (%v), want afresh", dumps(), err)
+	}
+
+	// A COMMAND THAT FAILS UNDER A PIN DROPS WHAT WAS REUSED.
+	if _, err := c.exec(pinned, c.bin, append(c.identity(), "unknown")); err == nil {
+		t.Fatal("the fake answered a command it does not know")
+	}
+
+	if _, _, err := c.PinStore(ctx, ""); err != nil || dumps() != 3 {
+		t.Errorf("after a command failed under a pin the monitor map was asked %d times (%v), want afresh", dumps(),
+			err)
 	}
 }

@@ -242,6 +242,8 @@ type Client struct {
 	// readMonMap reads the monitor map an operation is pinned to (#2369), nil meaning the cluster is asked
 	// (`ceph mon dump`); only a test's runner sets it (withRunner), to one its fake can answer.
 	readMonMap func(ctx context.Context) ([]byte, error)
+	// pins is the monitor maps this client read within pinReuse, by the store each was expected to be (#2369).
+	pins pinCache
 }
 
 func (c *Client) now() time.Time {

@@ -258,6 +258,13 @@ func (c *Client) observeHeartbeat(ctx context.Context, image, cookie string) (he
 
 // TakePublishLock claims the right to write the golden image.
 func (c *Client) TakePublishLock(ctx context.Context, now time.Time) (*PublishLock, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return nil, pinErr
+	}
+
 	image := c.cfg.ImagePool + "/" + LockImageName
 	cookie, err := publishCookie(now)
 	if err != nil {

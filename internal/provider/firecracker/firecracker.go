@@ -1377,7 +1377,8 @@ func (p *Provider) start(
 	// A HELD BUILD BOUND TO THE STORE IT WAS PLACED IN (#2369): its store's id, its generation's size, its clone and
 	// what an alias retry resolves answered by that cluster alone, whatever the configuration does meanwhile.
 	if binder, ok := disk.(storeBinder); ok && spec.RootHeld {
-		pinned, id, err := binder.PinStore(ctx)
+		// NONE EXPECTED HERE, so a store that is not its own is told from one that cannot be read.
+		pinned, id, err := binder.PinStore(ctx, "")
 
 		switch {
 		case err != nil:
@@ -3289,6 +3290,18 @@ func (p *Provider) releaseStorage(ctx context.Context, j jail, id string, res *r
 // discardRootOf discards the root disk id where its jail recorded it made, through a
 // disk that acts on that record, and otherwise as the disk discards any.
 func (p *Provider) discardRootOf(ctx context.Context, id, recorded string) error {
+	// BOUND TO THE STORE RECORDED (#2369), where the disk binds: proved it, and discarded there alone, whoever
+	// asked (a teardown, or an alias retry's undo of a store it recorded).
+	if pinner, ok := p.disk.(RootStorePinner); ok && recorded != "" {
+		pinned, err := pinner.PinRootStore(ctx, id, recorded)
+		if err != nil {
+			return fmt.Errorf("firecracker: %s's root disk was made in %s, and is not discarded here: %w", id,
+				recorded, err)
+		}
+
+		ctx = pinned
+	}
+
 	// THROUGH THE DEVICE HELD FOR IT, without writing it back (#1554), or as before.
 	if done, err := p.discardHeldRoot(ctx, id); done || err != nil {
 		return err
@@ -4511,7 +4524,7 @@ func (e nothingCloned) Unwrap() error { return e.error }
 
 // storeBinder is a root disk whose store operations can be bound to one cluster (#2369).
 type storeBinder interface {
-	PinStore(ctx context.Context) (context.Context, string, error)
+	PinStore(ctx context.Context, expected string) (context.Context, string, error)
 }
 
 // RootStorePinner is a root disk that binds a teardown of a root disk to the store recorded as the one it was made
@@ -4525,12 +4538,15 @@ var _ provider.StorePinner = (*Provider)(nil)
 
 // PinStore binds ctx's store operations to the cluster this node's disk names now and answers its store (#2369),
 // where the disk binds; one that binds nothing answers its store unbound.
-func (p *Provider) PinStore(ctx context.Context) (context.Context, string, error) {
+func (p *Provider) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
 	if binder, ok := p.disk.(storeBinder); ok {
-		return binder.PinStore(ctx)
+		return binder.PinStore(ctx, expected)
 	}
 
 	id, err := p.StoreID(ctx)
+	if err == nil && expected != "" && id != expected {
+		return ctx, "", fmt.Errorf("firecracker: this node's store is %s, not %s", id, expected)
+	}
 
 	return ctx, id, err
 }

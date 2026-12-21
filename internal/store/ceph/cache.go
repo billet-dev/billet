@@ -411,6 +411,13 @@ func (c *Client) Create(
 	key string,
 	sizeBytes int64,
 ) (storecontract.Volume, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return storecontract.Volume{}, pinErr
+	}
+
 	if err := checkCacheKey(key); err != nil {
 		return storecontract.Volume{}, err
 	}
@@ -496,6 +503,13 @@ func (c *Client) AcquireWriter(
 	key, holder string,
 	ttl time.Duration,
 ) (storecontract.WriterLease, storecontract.FencingToken, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return storecontract.WriterLease{}, 0, pinErr
+	}
+
 	return c.acquireWriterAt(ctx, key, holder, ttl, time.Now())
 }
 
@@ -562,6 +576,13 @@ func (c *Client) ReleaseWriter(
 	lease storecontract.WriterLease,
 	fence storecontract.FencingToken,
 ) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	return c.releaseWriterAt(ctx, lease, fence, time.Now())
 }
 
@@ -601,6 +622,13 @@ func (c *Client) Snapshot(
 	ctx context.Context,
 	volume storecontract.Volume,
 ) (storecontract.Candidate, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return storecontract.Candidate{}, pinErr
+	}
+
 	return c.snapshotAt(ctx, volume, time.Now())
 }
 
@@ -635,6 +663,13 @@ func (c *Client) SnapshotAs(
 	volume storecontract.Volume,
 	name string,
 ) (storecontract.Candidate, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return storecontract.Candidate{}, pinErr
+	}
+
 	return c.snapshotAsAt(ctx, volume, name, time.Now())
 }
 
@@ -1130,6 +1165,13 @@ func (c *Client) PublishCAS(
 	lease storecontract.WriterLease,
 	fence storecontract.FencingToken,
 ) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	return c.publishCASAt(ctx, key, expected, candidate, lease, fence, time.Now())
 }
 
@@ -1268,6 +1310,13 @@ func (c *Client) Clone(
 	ctx context.Context,
 	key, generation string,
 ) (storecontract.Volume, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return storecontract.Volume{}, pinErr
+	}
+
 	if err := checkCacheKey(key); err != nil {
 		return storecontract.Volume{}, err
 	}
@@ -1411,6 +1460,13 @@ func (c *Client) Clone(
 // writable volume published under target (#1720): Clone's, its active lease held under
 // source, which a candidate of it, recorded under target's key, does not need.
 func (c *Client) CloneAs(ctx context.Context, source, generation, target string) (storecontract.Volume, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return storecontract.Volume{}, pinErr
+	}
+
 	if err := checkCacheKey(target); err != nil {
 		return storecontract.Volume{}, err
 	}
@@ -1460,6 +1516,13 @@ func (c *Client) RenewActive(
 	volume storecontract.Volume,
 	until time.Time,
 ) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	now := time.Now()
 	if volume.Lease.ID == "" || !now.Before(until) {
 		return errors.New("ceph: an active cache renewal needs an identity and a future expiry")

@@ -335,6 +335,13 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 	// with what the capture asked so a capture asked again answers it.
 	rootBytes := p.rootDiskBytes(j)
 
+	// BOUND TO THE STORE ITS ROOT WAS MADE IN FOR THE WHOLE CAPTURE (#2369): its generation, its publication and a
+	// withdrawal of either are that cluster's, whatever the configuration does meanwhile.
+	ctx, err = p.rootStoreHolds(ctx, j.id, res)
+	if err != nil {
+		return provider.SnapshotEvidence{}, fmt.Errorf("firecracker: capture %s: %w", j.id, err)
+	}
+
 	generation, err := p.recordCaptureGeneration(ctx, goldens, j, res,
 		captureRecord{Snapshot: snapshot, Scope: scope, Revision: revision, Chrome: chrome, RootBytes: rootBytes})
 	if err != nil {

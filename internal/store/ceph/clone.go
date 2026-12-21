@@ -108,6 +108,13 @@ func (c *Client) ResolveGeneration(ctx context.Context, image, guestContract str
 func (c *Client) CloneRoot(
 	ctx context.Context, image, name string, capacity config.ByteSize,
 ) (string, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return "", pinErr
+	}
+
 	if !snapshotSpec.MatchString(image) {
 		return "", fmt.Errorf("ceph: %s is not a golden image reference: billet clones a "+
 			"named SNAPSHOT, written image@snapshot (for example ubuntu-2404-x64@g1), because "+

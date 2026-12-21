@@ -1013,7 +1013,7 @@ func (r *Runner) storePinned(ctx context.Context, store string) (context.Context
 		return ctx, nil
 	}
 
-	pinned, id, err := pinner.PinStore(ctx)
+	pinned, id, err := pinner.PinStore(ctx, store)
 	if err != nil {
 		return ctx, fmt.Errorf("bind this node's store operations to %s: %w", store, err)
 	}
@@ -2575,7 +2575,8 @@ func (r *Runner) rootHeldIn(ctx context.Context, store string, out *nodeapi.Work
 
 	// BOUND TO ITS STORE (#2369), where the provider binds: read there, and the launch's every command after.
 	if pinner, ok := r.provider.(provider.StorePinner); ok {
-		pinned, _, err := pinner.PinStore(ctx)
+		// NONE EXPECTED HERE, so a store that is not the build's is told from one that cannot be read, below.
+		pinned, _, err := pinner.PinStore(ctx, "")
 		if err != nil {
 			out.RootRefused = nodeapi.RootUnmeasured
 

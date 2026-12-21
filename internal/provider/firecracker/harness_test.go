@@ -2549,20 +2549,34 @@ const (
 type diskPin struct{}
 
 // PinStore binds ctx to this disk's store, as the Ceph client binds an operation to one cluster (#2369).
-func (d *fakeDisk) PinStore(ctx context.Context) (context.Context, string, error) {
+func (d *fakeDisk) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	// A CONTEXT BOUND ALREADY ASKS NOTHING, as the Ceph client's pin answers its own.
+	if pinned, ok := ctx.Value(diskPin{}).(string); ok && (expected == "" || pinned == expected) {
+		return ctx, pinned, nil
+	}
+
 	id, err := d.RootStoreID(ctx)
 	if err != nil {
 		return ctx, "", err
 	}
 
-	return context.WithValue(ctx, diskPin{}, true), id, nil
+	if expected != "" && id != expected {
+		return ctx, "", errors.New("the store is " + id + ", not " + expected)
+	}
+
+	return context.WithValue(ctx, diskPin{}, id), id, nil
 }
 
 // PinRootStore binds ctx to the store recorded once RootStoreHolds proves it (#2369).
 func (d *fakeDisk) PinRootStore(ctx context.Context, name, recorded string) (context.Context, error) {
+	// A CONTEXT BOUND ALREADY TO THE STORE RECORDED ASKS NOTHING, as the Ceph client's pin answers its own.
+	if pinned, ok := ctx.Value(diskPin{}).(string); ok && pinned == recorded {
+		return ctx, nil
+	}
+
 	if err := d.RootStoreHolds(ctx, name, recorded); err != nil {
 		return ctx, err
 	}
 
-	return context.WithValue(ctx, diskPin{}, true), nil
+	return context.WithValue(ctx, diskPin{}, recorded), nil
 }

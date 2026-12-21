@@ -131,9 +131,22 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 					return out, err
 				}
 
-				c, err := New(cfg, WithBinary(bin), WithClaimOwner("billet-real-test/"+t.Name()), withRunner(run))
+				// ITS PINS READ FROM ITS OWN CLUSTER, NEVER A TEST'S STAND-IN (#2369): withRunner gives a runner the
+				// loopback map a fake answers, and this runner is real.
+				c, err := New(cfg, WithBinary(bin), WithClaimOwner("billet-real-test/"+t.Name()), withRunner(run),
+					withMonMap(nil))
 				if err != nil {
 					t.Fatalf("New: %v", err)
+				}
+
+				// AND HELD TO THE CLUSTER THE SANDBOX PROVED, before anything is made or purged.
+				fsid, err := realsandbox.ConfFSID(cfg.ConfPath)
+				if err != nil {
+					t.Fatalf("read the sandbox cluster's fsid: %v", err)
+				}
+
+				if _, _, err := c.PinStore(t.Context(), c.storeIDOf(fsid)); err != nil {
+					t.Fatalf("the operations would be pinned to a cluster that is not the sandbox's: %v", err)
 				}
 
 				name, image := realBuilderClone(t, cfg.CachePool)

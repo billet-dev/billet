@@ -1,6 +1,7 @@
 package ceph
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,8 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 )
 
 // A PINNED OPERATION RUNS EVERY COMMAND AGAINST ONE CLUSTER (#2369). Each `ceph` and `rbd` subprocess reads its
@@ -22,7 +25,10 @@ import (
 // under a pin can only fail authentication, which is a refusal, never another cluster's answer.
 //
 // So a pin is taken by one `ceph mon dump`, whose fsid names the operation's store and whose every monitor's
-// address vector is then given as `-m` to each command the operation runs under the pinned context.
+// address vector is then given as `-m` to each command the operation runs under the pinned context. A map read for
+// the same client and the same expected store within pinReuse is reused rather than read again, and dropped on any
+// command that fails under it: it bounds how often `mon dump` runs, and never stands in for comparing the store,
+// which every pin with an expected store does itself.
 
 // pinned is one operation's binding of one client to one cluster: its fsid and the `-m` that reaches its
 // monitors alone.
@@ -80,15 +86,21 @@ var errNotAMonMap = errors.New("ceph: the monitor map is not what `mon dump` pri
 
 // pinFrom is the pin out, a `mon dump --format json`'s answer, takes for owner: its fsid, and every monitor's
 // address vector, each address an address and a port of the msgr1 or msgr2 protocol, as `-m` takes them. An
-// answer naming no fsid, no monitor, a monitor with no address, or anything else is none.
+// answer naming no fsid, no monitor, a monitor with no address, an fsid or a monitor list named twice or in
+// another case (which Go's decoder would take either of), or anything else is none.
 func pinFrom(owner any, out []byte) (*pinned, error) {
-	var m monMap
-	if err := json.Unmarshal(out, &m); err != nil {
-		return nil, errNotAMonMap
+	fsid, err := oneString(out, "fsid")
+	if err != nil || !isFSID(fsid) {
+		return nil, fmt.Errorf("%w: it names no one fsid", errNotAMonMap)
 	}
 
-	if !isFSID(m.FSID) {
-		return nil, fmt.Errorf("%w: it names no fsid", errNotAMonMap)
+	if err := oneMember(out, "mons"); err != nil {
+		return nil, fmt.Errorf("%w: %w", errNotAMonMap, err)
+	}
+
+	var m monMap
+	if err := json.Unmarshal(out, &m); err != nil || m.FSID != fsid {
+		return nil, errNotAMonMap
 	}
 
 	if len(m.Mons) == 0 {
@@ -124,14 +136,67 @@ func pinFrom(owner any, out []byte) (*pinned, error) {
 	return &pinned{owner: owner, fsid: m.FSID, mons: strings.Join(vecs, ",")}, nil
 }
 
+// pinReuse is how long a client reuses a monitor map it read for one expected store before reading it again.
+const pinReuse = 10 * time.Second
+
+// ErrStoreElsewhere is a pin whose cluster is not the store its operation expects: refused, never adopted.
+var ErrStoreElsewhere = errors.New("ceph: this node's store is not the one the operation expects")
+
+// pinCache is a client's monitor maps read within pinReuse, by the store each was expected to be ("" for none):
+// it bounds how often `mon dump` runs, and is dropped whole on any command that fails under a pin.
+type pinCache struct {
+	mu      sync.Mutex
+	entries map[string]cachedPin
+}
+
+type cachedPin struct {
+	p  *pinned
+	at time.Time
+}
+
+func (pc *pinCache) get(expected string, now time.Time) *pinned {
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+
+	e, ok := pc.entries[expected]
+	if !ok || now.Sub(e.at) >= pinReuse || now.Before(e.at) {
+		return nil
+	}
+
+	return e.p
+}
+
+func (pc *pinCache) put(expected string, p *pinned, now time.Time) {
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+
+	if pc.entries == nil {
+		pc.entries = map[string]cachedPin{}
+	}
+
+	pc.entries[expected] = cachedPin{p: p, at: now}
+}
+
+func (pc *pinCache) drop() {
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+
+	pc.entries = nil
+}
+
 // PinStore binds every command ctx's operation runs on c to one cluster (#2369), the one c's configuration names
-// now, and answers that context with the store it is bound to, as StoreID names it, for its caller to hold to the
-// store it expects: a pin of another store is refused by its caller, never adopted. A context already pinned for
-// c answers its pin's store and asks nothing. An answer that cannot be read is could-not-tell, and the context it
-// was given comes back unpinned, never used.
-func (c *Client) PinStore(ctx context.Context) (context.Context, string, error) {
+// now, and answers that context with the store it is bound to, as StoreID names it. Where expected names a store,
+// a cluster that is not it is refused (ErrStoreElsewhere), never adopted, and its caller may compare again; ""
+// binds to whichever it is. A context already pinned for c answers its pin's store, held to expected the same way,
+// and asks nothing. An answer that cannot be read is could-not-tell, and the context it was given comes back
+// unpinned, never used.
+func (c *Client) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
 	if p := pinOf(ctx, c); p != nil {
-		return ctx, c.storeIDOf(p.fsid), nil
+		return c.heldTo(ctx, ctx, p, expected)
+	}
+
+	if p := c.pins.get(expected, time.Now()); p != nil {
+		return c.heldTo(ctx, withPin(ctx, p), p, expected)
 	}
 
 	read := c.readMonMap
@@ -149,14 +214,33 @@ func (c *Client) PinStore(ctx context.Context) (context.Context, string, error) 
 		return ctx, "", err
 	}
 
-	return withPin(ctx, p), c.storeIDOf(p.fsid), nil
+	pinned, store, err := c.heldTo(ctx, withPin(ctx, p), p, expected)
+	if err == nil {
+		c.pins.put(expected, p, time.Now())
+	}
+
+	return pinned, store, err
+}
+
+// heldTo answers pinned and p's store where p is expected's, or "" expects none; the unpinned context and a
+// refusal otherwise.
+func (c *Client) heldTo(unpinned, pinned context.Context, p *pinned, expected string) (context.Context, string,
+	error,
+) {
+	store := c.storeIDOf(p.fsid)
+	if expected != "" && store != expected {
+		return unpinned, "", fmt.Errorf("%w: it is %s, and the operation expects %s", ErrStoreElsewhere, store,
+			expected)
+	}
+
+	return pinned, store, nil
 }
 
 // pinOperation is ctx bound to one cluster for one of c's own operations that removes or discards something,
 // whose steps (what it reads, then what it removes) must all be answered by the cluster it began on (#2369); a
 // context its caller pinned already is kept.
 func (c *Client) pinOperation(ctx context.Context) (context.Context, error) {
-	ctx, _, err := c.PinStore(ctx)
+	ctx, _, err := c.PinStore(ctx, "")
 
 	return ctx, err
 }
@@ -187,14 +271,20 @@ func (c *Client) pinnedArgs(ctx context.Context, args []string) ([]string, error
 	return append([]string{"-m", p.mons}, args...), nil
 }
 
-// exec runs one ceph or rbd command of ctx's operation: the one place every one of c's commands is started.
+// exec runs one ceph or rbd command of ctx's operation: the one place every one of c's commands is started. A
+// command that fails under a pin drops the client's reused monitor maps, which may be why.
 func (c *Client) exec(ctx context.Context, bin string, args []string) ([]byte, error) {
 	args, err := c.pinnedArgs(ctx, args)
 	if err != nil {
 		return nil, err
 	}
 
-	return c.run(ctx, bin, args)
+	out, err := c.run(ctx, bin, args)
+	if err != nil && pinOf(ctx, c) != nil {
+		c.pins.drop()
+	}
+
+	return out, err
 }
 
 // execStream is exec for a command whose input and output are streams.
@@ -204,7 +294,12 @@ func (c *Client) execStream(ctx context.Context, bin string, args []string, in i
 		return err
 	}
 
-	return c.stream(ctx, bin, args, in, out)
+	err = c.stream(ctx, bin, args, in, out)
+	if err != nil && pinOf(ctx, c) != nil {
+		c.pins.drop()
+	}
+
+	return err
 }
 
 // fakeMonMapFSID is the cluster a test runner's operations are pinned to (fakeMonMap).
@@ -224,4 +319,47 @@ func withMonMap(read func(ctx context.Context) ([]byte, error)) Option {
 	return func(c *Client) {
 		c.readMonMap = read
 	}
+}
+
+// oneMember refuses out unless it is one JSON object naming member once, and in no other case: Go's decoder takes
+// either of two and any case, so an answer naming it twice could be read as whichever it holds.
+func oneMember(out []byte, member string) error {
+	dec := json.NewDecoder(bytes.NewReader(out))
+
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return errors.New("it is not one JSON object")
+	}
+
+	seen := 0
+
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return errors.New("a member's name could not be read")
+		}
+
+		key, ok := tok.(string)
+		if !ok {
+			return errors.New("a member's name is not a string")
+		}
+
+		if strings.EqualFold(key, member) {
+			if key != member {
+				return fmt.Errorf("it names %s as %s", member, key)
+			}
+
+			seen++
+		}
+
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return fmt.Errorf("its %s could not be read", key)
+		}
+	}
+
+	if seen != 1 {
+		return fmt.Errorf("it names its %s %d times", member, seen)
+	}
+
+	return nil
 }

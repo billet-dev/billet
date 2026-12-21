@@ -196,6 +196,11 @@ func completeImage(
 		return completion{}, err
 	}
 
+	// ONE CLUSTER FOR THE WHOLE COMPLETION (#2369): its root made, imported and cleaned up in that cluster alone.
+	if ctx, err = pinStore(ctx, store); err != nil {
+		return completion{}, err
+	}
+
 	deployment, err := verifyDeploymentID(cfg)
 	if err != nil {
 		return completion{}, err

@@ -2185,7 +2185,7 @@ func (d *Disk) lock(ctx context.Context) (func(), error) {
 
 // storePinner is a store whose operations can be bound to one cluster (#2369), as the Ceph client's are.
 type storePinner interface {
-	PinStore(ctx context.Context) (context.Context, string, error)
+	PinStore(ctx context.Context, expected string) (context.Context, string, error)
 }
 
 // pinnedStore answers ctx bound to one cluster for an operation that releases origins in store (#2369), and the
@@ -2194,7 +2194,7 @@ type storePinner interface {
 // as it did.
 func pinnedStore(ctx context.Context, store Store) (context.Context, string, error) {
 	if pinner, ok := store.(storePinner); ok {
-		return pinner.PinStore(ctx)
+		return pinner.PinStore(ctx, "")
 	}
 
 	id, err := store.StoreID(ctx)
@@ -2210,7 +2210,7 @@ func boundStore(ctx context.Context, store Store) (context.Context, error) {
 		return ctx, nil
 	}
 
-	pinned, _, err := pinner.PinStore(ctx)
+	pinned, _, err := pinner.PinStore(ctx, "")
 
 	return pinned, err
 }
@@ -2223,7 +2223,16 @@ func (d *Disk) PinRootStore(ctx context.Context, name, recorded string) (context
 		return ctx, nil
 	}
 
-	pinned, now, err := pinnedStore(ctx, d.store)
+	if pinner, ok := d.store.(storePinner); ok {
+		pinned, _, err := pinner.PinStore(ctx, recorded)
+		if err != nil {
+			return ctx, fmt.Errorf("thinroot: %s was made in %s: %w", name, recorded, err)
+		}
+
+		return pinned, nil
+	}
+
+	now, err := d.store.StoreID(ctx)
 	if err != nil {
 		return ctx, err
 	}
@@ -2232,5 +2241,5 @@ func (d *Disk) PinRootStore(ctx context.Context, name, recorded string) (context
 		return ctx, fmt.Errorf("thinroot: %s was made in %s, and this node's store is %s", name, recorded, now)
 	}
 
-	return pinned, nil
+	return ctx, nil
 }

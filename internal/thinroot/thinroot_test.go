@@ -3706,10 +3706,14 @@ func (h *fakeHost) closeLoop(t *testing.T, loop string) {
 type storePin struct{}
 
 // PinStore binds ctx to this store, as the Ceph client binds an operation to one cluster (#2369).
-func (s *fakeStore) PinStore(ctx context.Context) (context.Context, string, error) {
+func (s *fakeStore) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
 	id, err := s.StoreID(ctx)
 	if err != nil {
 		return ctx, "", err
+	}
+
+	if expected != "" && id != expected {
+		return ctx, "", errors.New("the store is " + id + ", not " + expected)
 	}
 
 	return context.WithValue(ctx, storePin{}, true), id, nil

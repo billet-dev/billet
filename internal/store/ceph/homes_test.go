@@ -403,6 +403,7 @@ func TestEnsureProvisionsAnIsolatedHomeAndProvesItsKey(t *testing.T) {
 	}
 
 	want := []string{
+		"mon dump",
 		"fs subvolume info homes " + name + " --group_name billet",
 		"fs subvolume create homes " + name + " --group_name billet --size 1073741824 --namespace-isolated --mode 0700",
 		"fs subvolume info homes " + name + " --group_name billet",

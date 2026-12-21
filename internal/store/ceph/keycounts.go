@@ -694,6 +694,13 @@ type QuotaMark struct {
 // writes only what changes, for at most quotaMarkBudget, a key at a time, answering
 // ErrQuotaMarkBudget with what it marked once it stops there.
 func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []QuotaMark) ([]string, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return nil, pinErr
+	}
+
 	wanted := map[string]time.Time{}
 	for _, m := range take {
 		if err := checkCacheKey(m.Key); err != nil {

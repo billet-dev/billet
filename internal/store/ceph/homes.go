@@ -241,6 +241,13 @@ func (h *Homes) EnsureFenced(ctx context.Context, owner agentauth.Owner, compute
 		return agentauth.Home{}, ErrNotACompute
 	}
 
+	// ONE CLUSTER FOR EVERY STEP (#2369), once the request is one: what it reads and what it changes are answered
+	// by the cluster it began on.
+	ctx, _, pinErr := h.PinWhere(ctx)
+	if pinErr != nil {
+		return agentauth.Home{}, pinErr
+	}
+
 	name := h.Name(owner)
 	entity := h.Entity(name, compute)
 	size := strconv.FormatInt(int64(h.cfg.Size), 10)
@@ -839,6 +846,13 @@ type HomesReport struct {
 // A FAILED READ IS NOT A PASS. Every question here is yes, no or could not tell,
 // and the last fails the check the way no does.
 func (h *Homes) Check(ctx context.Context) (HomesReport, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, _, pinErr := h.PinWhere(ctx)
+	if pinErr != nil {
+		return HomesReport{}, pinErr
+	}
+
 	report := HomesReport{FS: h.cfg.FS, Group: h.cfg.Group, PoolQuota: map[string]int64{}}
 
 	pools, err := h.dataPools(ctx)

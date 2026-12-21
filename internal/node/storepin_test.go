@@ -24,9 +24,13 @@ type pinningSizer struct {
 	listedBound, reclaimedBound []bool
 }
 
-func (s *pinningSizer) PinStore(ctx context.Context) (context.Context, string, error) {
+func (s *pinningSizer) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
 	if s.pinErr != nil {
 		return ctx, "", s.pinErr
+	}
+
+	if expected != "" && s.pinned != expected {
+		return ctx, "", errors.New("the store is " + s.pinned + ", not " + expected)
 	}
 
 	return context.WithValue(ctx, pinMark{}, true), s.pinned, nil

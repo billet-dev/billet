@@ -469,3 +469,9 @@ func confShown(path string) string {
 func nonEmpty(s []string) []string {
 	return slices.DeleteFunc(slices.Clone(s), func(v string) bool { return v == "" })
 }
+
+// ConfFSID is the fsid the Ceph configuration at path names, which Ceph proved is the cluster it reaches: a test
+// pins an operation to that cluster (#2369) by it.
+func ConfFSID(path string) (string, error) {
+	return confFSID(path)
+}

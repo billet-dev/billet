@@ -89,6 +89,13 @@ const maxGoldenMeta = 256
 func (c *Client) PublishRoot( //nolint:nonamedreturns // the deferred release of the generation lock reports through the return value
 	ctx context.Context, name, golden, generation string, meta map[string]string,
 ) (ref string, err error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return "", pinErr
+	}
+
 	if err := checkBuilderClone(name); err != nil {
 		return "", err
 	}
@@ -582,6 +589,13 @@ func (c *Client) undoPause(ctx context.Context, d time.Duration) {
 // IDEMPOTENT ON THE RENAME, which a retry after a partial withdrawal meets: a golden
 // already gone with the clone back under its name is a rename already done.
 func (c *Client) WithdrawRoot(ctx context.Context, ref, name string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	golden, generation, err := splitGolden(ref)
 	if err != nil {
 		return err
@@ -615,6 +629,13 @@ func (c *Client) withdrawOnce(ctx context.Context, golden, generation, name stri
 // NEVER GROWN: a restored guest's kernel has the filesystem mounted at the size it
 // had at capture.
 func (c *Client) CloneGolden(ctx context.Context, ref, name string) (string, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return "", pinErr
+	}
+
 	if _, _, err := splitGolden(ref); err != nil {
 		return "", err
 	}
@@ -1341,13 +1362,9 @@ func (c *Client) RootStoreID(ctx context.Context) (string, error) {
 // then discards it there whatever the configuration does meanwhile. Another store, or one that cannot be read,
 // is refused, and the context comes back unbound.
 func (c *Client) PinRootStore(ctx context.Context, name, recorded string) (context.Context, error) {
-	pinned, now, err := c.PinStore(ctx)
+	pinned, _, err := c.PinStore(ctx, recorded)
 	if err != nil {
-		return ctx, err
-	}
-
-	if now != recorded {
-		return ctx, fmt.Errorf("ceph: %s was made in %s, and this node's store is %s", name, recorded, now)
+		return ctx, fmt.Errorf("ceph: %s was made in %s: %w", name, recorded, err)
 	}
 
 	return pinned, nil

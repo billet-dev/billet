@@ -282,7 +282,11 @@ func TestTheHomesCheckAsksThroughOneSnapshotOfTheConf(t *testing.T) {
 	stub := "#!/bin/sh\nnext=\nfor a in \"$@\"; do\n" +
 		"  if [ \"$next\" = 1 ]; then printf '%s %s\\n' \"$a\" \"$(/usr/bin/head -n 1 \"$a\")\" >> " + log + "; next=; fi\n" +
 		"  if [ \"$a\" = --conf ]; then next=1; fi\n" +
-		"done\necho '[{\"name\":\"homes\",\"metadata_pool\":\"homes.meta\",\"data_pools\":[\"homes.data\"]}]'\n"
+		"done\n" +
+		// THE MONITOR MAP AN OPERATION IS BOUND TO ONE CLUSTER BY (#2369), answered whole.
+		"case \"$*\" in *\"mon dump\"*) echo '{\"fsid\":\"3ca15a40-d93c-4e23-8289-ff75d0d39b85\",\"mons\":" +
+		"[{\"name\":\"a\",\"public_addrs\":{\"addrvec\":[{\"type\":\"v2\",\"addr\":\"10.20.0.5:3300\"}]}}]}'; exit 0 ;; esac\n" +
+		"echo '[{\"name\":\"homes\",\"metadata_pool\":\"homes.meta\",\"data_pools\":[\"homes.data\"]}]'\n"
 	if err := forkSafeWriteFile(filepath.Join(dir, "ceph"), []byte(stub), 0o700); err != nil {
 		t.Fatalf("write the ceph stub: %v", err)
 	}

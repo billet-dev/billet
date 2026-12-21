@@ -111,8 +111,8 @@ func (d poolRootDisk) DiscardRootRecorded(ctx context.Context, name, recorded st
 }
 
 // PinStore binds through to the store, the one client every disk of the pool's is (#2369).
-func (d poolRootDisk) PinStore(ctx context.Context) (context.Context, string, error) {
-	return d.store.PinStore(ctx)
+func (d poolRootDisk) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	return d.store.PinStore(ctx, expected)
 }
 
 // PinRootStore is the pool's judgement, as RootStoreHolds is: its own volumes bind nothing (#2369).

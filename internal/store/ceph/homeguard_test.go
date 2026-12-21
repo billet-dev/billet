@@ -115,7 +115,7 @@ func TestEnsureFailsBeforeAKeyWhereItsGuardCouldNotBeTold(t *testing.T) {
 	f.answer["fs subvolume info"] = reply{err: cacheExitError{code: 110, message: "exit status 110"}}
 
 	if _, err := newTestHomes(t, f).Ensure(t.Context(), homeOwner, homeCompute); err == nil ||
-		len(f.commands()) != 1 {
+		!slices.Equal(f.commands()[:min(1, len(f.commands()))], []string{"mon dump"}) || len(f.commands()) != 2 {
 		t.Errorf("a home not read before its create: %v after %v; want a failure and nothing more asked", err,
 			f.commands())
 	}

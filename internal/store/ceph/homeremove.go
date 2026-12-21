@@ -40,6 +40,13 @@ const removalProbeName = "billet-removal-probe"
 // a removal and a guard run, asked of a name that cannot exist, answers ENOENT. EACCES is ErrRemovalUnavailable,
 // naming the command; anything else is could-not-tell. It names no home.
 func (h *Homes) RemovalAvailable(ctx context.Context) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, _, pinErr := h.PinWhere(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	// THE NAME IS READ ABSENT FIRST, so the probe never removes a subvolume that is there,
 	// whoever made it.
 	if err := h.subvolumeAbsent(ctx, removalProbeName); err != nil {

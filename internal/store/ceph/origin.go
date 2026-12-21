@@ -62,6 +62,13 @@ func OriginPrefixFor(deployment, node string) string {
 // pool as a new origin under prefix (OriginPrefixFor), records the generation on
 // it, and answers its name. A clone it may have made is removed if it fails.
 func (c *Client) CreateOrigin(ctx context.Context, prefix, generation string) (string, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return "", pinErr
+	}
+
 	if !snapshotSpec.MatchString(generation) {
 		return "", fmt.Errorf("ceph: %s is not a generation, written image@snapshot", bounded(generation))
 	}
