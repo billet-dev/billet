@@ -1291,6 +1291,43 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 		}
 	})
 
+	// A DIRECTORY THAT NEVER FLUSHES STRANDS NO CORDON, and begins no stop: the ledger's stop is held for
+	// its landing time, then settled, and nothing new begins until a flush succeeds.
+	t.Run("a directory that never flushes strands no cordon and begins no stop", func(t *testing.T) {
+		t.Parallel()
+
+		r := newStopRig(t)
+		r.boot = "boot-1"
+		r.s.started = r.now
+		r.flushErr = errors.New("input/output error")
+		r.record = &alloc.IdleStop{Phase: alloc.IdleStopCordoned, Node: "host", CordonedAt: "c", BeganAt: "c",
+			BootID: "boot-1", Instance: "i-0123456789abcdef0", Schedule: "dev-wake-1"}
+		r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
+
+		r.s.once(t.Context())
+
+		if r.record == nil {
+			t.Fatalf("a stop was settled before it had the time to land: %s", r.said())
+		}
+
+		r.now = r.now.Add(idleLandWithin)
+		r.s.once(t.Context())
+
+		if r.record != nil || len(r.idle.l.Cordons) != 0 {
+			t.Fatalf("a directory that never flushes stranded the stop (%+v) and its cordon (%v)", r.record,
+				r.idle.l.Cordons)
+		}
+
+		idle := newStopRig(t)
+		idle.verdict()
+		idle.flushErr = errors.New("input/output error")
+		idle.s.once(t.Context())
+
+		if got := idle.said(); got != "" || idle.record != nil {
+			t.Errorf("a stop began over a directory never flushed: %q, %+v", got, idle.record)
+		}
+	})
+
 	// A STOP PUBLISHES ITS RECORD ONLY INTO A VACANT NAME: something put there after it read the name
 	// is never written over, and the stop begins nothing.
 	t.Run("a stop's record never replaces what appeared at its name", func(t *testing.T) {
@@ -1428,9 +1465,6 @@ func TestAnEarlierStopIsSettledByWhatItDid(t *testing.T) {
 
 	for name, change := range map[string]func(r *stopRig){
 		"an unreadable record": func(r *stopRig) { r.s.ledger = unreadableStops{r} },
-		"an unreadable boot": func(r *stopRig) {
-			r.s.bootID = func() (string, error) { return "", errors.New("no /proc") }
-		},
 	} {
 		r := newStopRig(t)
 		r.record = &alloc.IdleStop{Phase: alloc.IdleStopCordoned, Node: "host", CordonedAt: "c", BeganAt: "c",
@@ -1443,6 +1477,35 @@ func TestAnEarlierStopIsSettledByWhatItDid(t *testing.T) {
 			t.Errorf("%s did %q, read the judge's ledger %d times and left the record %+v; want everything held",
 				name, r.said(), r.idle.reads, r.record)
 		}
+	}
+}
+
+// A BOOT THAT CANNOT BE READ ONLY GOES UNSAID (#2329): what settles a stop is its time to land, so its
+// cordon is held until then and lifted after, whether or not this boot's id reads.
+func TestAnUnreadableBootStrandsNoCordon(t *testing.T) {
+	t.Parallel()
+
+	r := newStopRig(t)
+	r.s.judge, r.s.mayStop = nil, false
+	r.s.started = r.now
+	r.s.bootID = func() (string, error) { return "", errors.New("no /proc") }
+	r.record = &alloc.IdleStop{Phase: alloc.IdleStopStopAsked, Node: "host", CordonedAt: "c", BeganAt: "c",
+		BootID: "boot-0", Schedule: "dev-wake-1"}
+	r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
+	r.markOf(*r.record)
+
+	r.s.once(t.Context())
+
+	if r.said() != "" || r.record == nil {
+		t.Fatalf("a stop that may yet land was settled: %q", r.said())
+	}
+
+	r.now = r.now.Add(idleLandWithin)
+	r.s.once(t.Context())
+
+	if r.said() != "end, unmark" || r.record != nil || !strings.Contains(r.log.String(), "this boot's id could not be read") {
+		t.Errorf("past its landing the stop did %q, leaving %+v; want settled, the boot said unread:\n%s", r.said(),
+			r.record, r.log.String())
 	}
 }
 

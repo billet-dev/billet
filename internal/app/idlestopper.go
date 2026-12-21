@@ -32,9 +32,8 @@ const (
 	// idleClaimPoll is how often the stop looks for it.
 	idleClaimPoll = 2 * time.Second
 	// idleLandWithin is how long after EC2 was asked to stop the host the controller waits to be
-	// ended by the host's shutdown: a stop took 15.8 to 19.3 s (measured 2026-12-19), and one
-	// still running past this did not land.
-	idleLandWithin = 3 * time.Minute
+	// ended by the host's shutdown, as the converge guard counts it.
+	idleLandWithin = idlestopmark.LandWithin
 	// idleStopAsks is how many times EC2 is asked, each after the whole proof again.
 	idleStopAsks = 3
 	// idleAskWithin bounds one ask of EC2, its client's own retries among it.
@@ -189,6 +188,9 @@ func (s *idleStopper) once(ctx context.Context) bool {
 // answers whether none is recorded now, and then whether one was read at all; a stop that cannot
 // be read, or one held, is not settled.
 func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
+	// WHILE A STOP ASKED BEFORE THIS PROCESS STARTED MAY YET LAND, nothing a start finds is settled.
+	landing := s.now().Sub(s.started) < idleLandWithin
+
 	// WHAT AN EARLIER PROCESS LEFT UNFLUSHED is flushed before anything is judged of it: a record
 	// whose write, or a removal whose unlink, landed with its flush failed reads the same as a
 	// durable one.
@@ -199,14 +201,20 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 			// begins beside and the reader takes for no record of billet's.
 			s.log.Warn("the host's idle-stop record's directory is no directory billet keeps a record in; no idle "+
 				"stop begins beside it", "error", err)
+
+			s.flushed = true
 		case err != nil:
-			s.log.Warn("the host's idle-stop record's directory could not be flushed; the next pass flushes it",
-				"error", err)
+			s.log.Warn("the host's idle-stop record's directory could not be flushed; the next pass flushes it, and "+
+				"no idle stop begins until one does", "error", err)
 
-			return false, true
+			// PAST A LANDING the ledger's stop is settled all the same, so a directory that never
+			// flushes does not strand its cordon.
+			if landing {
+				return false, true
+			}
+		default:
+			s.flushed = true
 		}
-
-		s.flushed = true
 	}
 
 	st, found, err := s.ledger.RecordedIdleStop(ctx)
@@ -235,7 +243,7 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 			s.log.Warn("the host's idle-stop record could not be read; it is read again next pass", "error", err)
 
 			return false, true
-		case marked && s.now().Sub(s.started) < idleLandWithin:
+		case marked && landing:
 			// AN UNBACKED RECORD A START FINDS is held as an asked stop is: a ledger recovered from
 			// before its stop no longer records one EC2 may have been asked for, and the record is
 			// the only word of it left. A stop this process refused or undid removes its own.
@@ -246,14 +254,13 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 			}
 		}
 
-		return true, false
+		// NOT SETTLED UNTIL THE DIRECTORY IS FLUSHED ONCE, so no stop begins over what may not last.
+		return s.flushed, !s.flushed
 	}
 
 	// AND ONE IT DOES IS THERE: written where a stop recorded before its record was (an earlier
 	// release), or one was removed by hand. WHAT IS THERE IS NEVER WRITTEN OVER, whatever it is: it
 	// keeps a converge out as the ledger's own record would, and settling removes a record of billet's.
-	landing := s.now().Sub(s.started) < idleLandWithin
-
 	switch mark, marked, err := s.marks.Read(); {
 	case errors.Is(err, idlestopmark.ErrNotARecord):
 		s.log.Warn("something at the host's idle-stop record's name is no record of billet's; it is kept, and "+
@@ -295,17 +302,9 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 		default:
 			// PAST A STOP'S LANDING THERE IS NOTHING LEFT TO KEEP A CONVERGE OUT FOR, so a directory
 			// that takes no record does not strand the cordon.
-			s.log.Warn("the host's record of a recorded idle stop could not be written; the stop is settled "+
-				"without it, its time to land past", "error", err)
+			s.log.Warn("the host's record of a recorded idle stop could not be written; its time to "+
+				"land past, the stop is settled next without it", "error", err)
 		}
-	}
-
-	boot, err := s.bootID()
-	if err != nil {
-		s.log.Warn("the idle stop could not read this boot's id, so cannot tell whether its host stopped; "+
-			"its cordon stays", "error", err)
-
-		return false, true
 	}
 
 	switch {
@@ -313,21 +312,28 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 		// THE STOP NEVER WROTE ITS WAKE, so never asked EC2, on this boot or another: a controller
 		// ended mid-way, or the host booted again before the stop went further.
 		s.undo(ctx, st, true, "an idle stop ended before it asked EC2 to stop its host")
-	case s.now().Sub(s.started) < idleLandWithin:
+	case landing:
 		// ASKED, OR MAYBE ASKED, BY A CONTROLLER SINCE RESTARTED, ON THIS BOOT OR AFTER A BOOT: a
 		// record with its wake written may be a recovered ledger's, archived before its ask, and a
 		// reboot of the guest's own proves nothing of a stop EC2 was asked for, which may land yet.
 		// So it lands as an asked one does, its cordon and its host record held (which keep a
 		// converge out, #2329) until the stop has had the time to.
 		return false, true
-	case boot != st.BootID:
-		// THE HOST BOOTED AGAIN, and its cordon is lifted once a stop has had the time to land. Its
-		// wake is kept, which starts a running host to no effect and deletes itself once it fired.
-		s.undo(ctx, st, false, "the host was started again after its idle stop")
 	default:
-		// ASKED, OR MAYBE, AND THIS HOST STILL RUNS LONG AFTER: the stop did not land. Its wake is
-		// kept, which starts a running host to no effect, since a stop that lands late still wakes.
-		s.undo(ctx, st, false, "an idle stop EC2 may have been asked for did not stop its host")
+		// ITS TIME TO LAND IS PAST AND THIS HOST RUNS: its cordon is lifted, whatever boot this is, which
+		// only names what happened. Its wake is kept, which starts a running host to no effect, since a
+		// stop that lands late still wakes.
+		why := "an idle stop EC2 may have been asked for did not stop its host"
+
+		switch boot, err := s.bootID(); {
+		case err != nil:
+			why = "an idle stop EC2 may have been asked for is past its time to land, and this boot's id could not " +
+				"be read to tell whether its host was started again"
+		case boot != st.BootID:
+			why = "the host was started again after its idle stop"
+		}
+
+		s.undo(ctx, st, false, why)
 	}
 
 	return false, true

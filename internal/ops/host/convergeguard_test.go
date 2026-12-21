@@ -63,10 +63,12 @@ func newGuardFixture(t *testing.T) *guardFixture {
 
 	savedDir, savedRead, savedUnits, savedStat := guardIdleStopDir, guardIdleStopRead, guardIdleStopUnits,
 		guardIdleStopStat
+	savedUptime := guardUptimeFile
 	guardIdleStopDir, guardIdleStopRead, guardIdleStopUnits = f.server, idlestopmark.Read, t.TempDir()
 	t.Cleanup(func() {
 		guardIdleStopDir, guardIdleStopRead, guardIdleStopUnits, guardIdleStopStat = savedDir, savedRead,
 			savedUnits, savedStat
+		guardUptimeFile = savedUptime
 	})
 
 	savedRoot, savedBinary, savedNow, savedHost := upgradeRoot, installedBinary, guardNow, guardHostname

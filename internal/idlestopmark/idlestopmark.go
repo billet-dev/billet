@@ -42,6 +42,10 @@ func Packaged(dir string) bool { return filepath.IsAbs(dir) && filepath.Clean(di
 // schema is the record's format.
 const schema = 1
 
+// LandWithin is how long a stop EC2 was asked for may yet end its host: one took 15.8 to 19.3 s
+// (measured 2026-12-19), and a host still running past this was not stopped by it.
+const LandWithin = 3 * time.Minute
+
 // limit bounds what is read: a record is a few hundred bytes.
 const limit = 4 << 10
 

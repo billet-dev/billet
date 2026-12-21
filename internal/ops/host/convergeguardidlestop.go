@@ -4,13 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/billet-dev/billet/internal/idlestopmark"
-	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // The server's record of an idle stop, where and how the guard reads it, where the host role renders
@@ -21,6 +21,7 @@ var (
 	guardIdleStopRead  = idlestopmark.Read
 	guardIdleStopUnits = "/etc/systemd/system"
 	guardIdleStopStat  = syscall.Stat
+	guardUptimeFile    = "/proc/uptime"
 )
 
 // reasonIdleStop is prepare's refusal of a guard while this host's browser deployment may be
@@ -36,9 +37,9 @@ var errIdleStop = errors.New("this host's browser deployment may be stopping it:
 // had the time to land. Any record refuses, whatever boot it names: a reboot of the guest's own
 // proves nothing of a stop EC2 was asked for, and a server that starts holds any record it finds for
 // that time before it settles anything. One that cannot be read refuses as could-not-tell, and so
-// does none where a volume belongs at the record's directory and is not proved there both before and
-// after the read, since an empty mount point, or another volume, says nothing of its record. Nothing
-// the record holds is quoted.
+// does none where a volume belongs at the record's directory and nothing is mounted there before the
+// read or after it, while a stop asked before this boot may yet land, since an empty mount point says
+// nothing of its record. Nothing the record holds is quoted.
 //
 // ASKED ONLY ONCE THE GUARD IS PUBLISHED: the stop writes its record and then reads the claim its
 // node reports, and the guard publishes its claim and then reads the record, so a converge and a
@@ -46,7 +47,7 @@ var errIdleStop = errors.New("this host's browser deployment may be stopping it:
 func idleStopRefusal() (string, bool) {
 	// THE VOLUME BEFORE THE READ AND AGAIN AFTER IT: one mounted in between would be proved of an
 	// absence read beneath it.
-	before, why := recordVolume()
+	why := volumeUnmounted()
 
 	_, found, err := guardIdleStopRead(guardIdleStopDir)
 
@@ -59,120 +60,76 @@ func idleStopRefusal() (string, bool) {
 			false
 	}
 
-	if why != "" {
-		return why, true
+	if why == "" {
+		why = volumeUnmounted()
 	}
 
-	after, why := recordVolume()
-
-	switch {
-	case why != "":
-		return why, true
-	case after != before:
-		return fmt.Sprintf("what is mounted at %s changed as the server's record of an idle stop was read",
-			guardIdleStopDir), true
-	}
-
-	return "", false
+	return why, why != ""
 }
 
-// volumeID is the directory the record is read in, by its device and inode; zero where no volume
-// belongs there.
-type volumeID struct{ dev, ino string }
-
-// recordVolume identifies the volume that belongs at the record's directory, zero where none does, or
-// says why it is not proved there: the host role renders a mount unit for it (its name systemd's
-// escape of the path) and a server unit that requires that one.
-func recordVolume() (volumeID, string) {
+// volumeUnmounted is why finding no record proves nothing, "" when it may: the host role renders a
+// mount unit for the volume the record's directory is on (its name systemd's escape of the path), and
+// nothing is mounted there. Which volume is mounted is the role's to prove (ledger-mount.yml), and a
+// host with no such unit is asked nothing.
+//
+// ONLY WHILE A STOP ASKED BEFORE THIS BOOT MAY YET LAND: a server never runs without the volume it
+// requires, so on a boot that never mounted it any stop was asked before, and lands within its time of
+// the boot or not at all. Past that the converge goes on, since it is what mounts the volume: the role
+// writes the unit before it starts it, so an adoption whose mount failed leaves this same host. A
+// volume mounted this boot and unmounted by hand after a stop was asked passes too (#2413).
+func volumeUnmounted() string {
 	name := mountUnit(guardIdleStopDir)
 	unit := filepath.Join(guardIdleStopUnits, name)
 
-	body, err := regularfile.ReadFile(unit, unitLimit, regularfile.Options{})
-	if errors.Is(err, fs.ErrNotExist) {
-		return volumeID{}, unitRequired(name)
-	}
-
-	if err != nil {
-		return volumeID{}, fmt.Sprintf("the mount unit %s could not be read (%v)", unit, err)
-	}
-
-	unmounted := fmt.Sprintf("the volume %s names is not mounted at %s, so its record of an idle stop could not be "+
-		"read; mount it (systemctl start %s)", unit, guardIdleStopDir, name)
-
-	var here, parent, device syscall.Stat_t
-
-	if err := guardIdleStopStat(guardIdleStopDir, &here); errors.Is(err, fs.ErrNotExist) {
-		return volumeID{}, unmounted
-	} else if err != nil {
-		return volumeID{}, fmt.Sprintf("what is mounted at %s could not be read (%v)", guardIdleStopDir, err)
-	}
-
-	if err := guardIdleStopStat(filepath.Dir(guardIdleStopDir), &parent); err != nil {
-		return volumeID{}, fmt.Sprintf("what is mounted at %s could not be read (%v)", guardIdleStopDir, err)
-	}
-
-	if here.Dev == parent.Dev {
-		return volumeID{}, unmounted
-	}
-
-	// THE VERY DEVICE THE UNIT NAMES, where it is the role's shape: an ext4 filesystem's device is its
-	// block device's. A unit of an operator's own may name a filesystem of which that is not so, and is
-	// held to a mount point alone.
-	what, kind := unitValue(body, "What"), unitValue(body, "Type")
-	if kind == "ext4" && filepath.IsAbs(what) {
-		if err := guardIdleStopStat(what, &device); err != nil {
-			return volumeID{}, fmt.Sprintf("the volume %s names could not be read (%v), so what is mounted at %s is "+
-				"not proved to be it", unit, err, guardIdleStopDir)
-		}
-
-		if here.Dev != device.Rdev {
-			return volumeID{}, fmt.Sprintf("what is mounted at %s is not the volume %s names, whose record of an "+
-				"idle stop could not be read", guardIdleStopDir, unit)
-		}
-	}
-
-	return volumeID{dev: fmt.Sprint(here.Dev), ino: fmt.Sprint(here.Ino)}, ""
-}
-
-// unitLimit bounds a unit file the guard reads.
-const unitLimit = 64 << 10
-
-// unitRequired is why a missing mount unit name proves nothing, "" when it proves no volume belongs
-// there: the installed server unit still requires it.
-func unitRequired(name string) string {
-	unit := filepath.Join(guardIdleStopUnits, serverUnit)
-
-	body, err := regularfile.ReadFile(unit, unitLimit, regularfile.Options{})
-
-	switch {
+	switch _, err := os.Lstat(unit); {
 	case errors.Is(err, fs.ErrNotExist):
 		return ""
 	case err != nil:
-		return fmt.Sprintf("whether the server requires a volume at %s could not be read (%s: %v)", guardIdleStopDir,
-			unit, err)
+		return fmt.Sprintf("whether a volume belongs at %s could not be read (%s: %v)", guardIdleStopDir, unit, err)
 	}
 
-	for line := range strings.Lines(string(body)) {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "Requires="); ok && slices.Contains(strings.Fields(v), name) {
-			return fmt.Sprintf("%s requires %s, which is not there, so whether its volume records an idle stop could "+
-				"not be read", unit, name)
-		}
+	var here, parent syscall.Stat_t
+
+	err := guardIdleStopStat(guardIdleStopDir, &here)
+	if err == nil {
+		err = guardIdleStopStat(filepath.Dir(guardIdleStopDir), &parent)
+	}
+
+	switch {
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return fmt.Sprintf("whether a volume is mounted at %s could not be read (%v)", guardIdleStopDir, err)
+	case err == nil && here.Dev != parent.Dev:
+		return ""
+	}
+
+	switch up, err := uptime(); {
+	case err != nil:
+		return fmt.Sprintf("the volume %s names is not mounted at %s, and how long this host has been up could not "+
+			"be read (%v), so an idle stop asked before its boot may yet stop it", unit, guardIdleStopDir, err)
+	case up < idlestopmark.LandWithin:
+		return fmt.Sprintf("the volume %s names is not mounted at %s, so its record of an idle stop could not be "+
+			"read, and one asked before this boot may yet stop this host; run again once it has been up %s, or "+
+			"mount it (systemctl start %s)", unit, guardIdleStopDir, idlestopmark.LandWithin, name)
 	}
 
 	return ""
 }
 
-// unitValue is the last value body gives key, "" where it gives none.
-func unitValue(body []byte, key string) string {
-	value := ""
-
-	for line := range strings.Lines(string(body)) {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), key+"="); ok {
-			value = strings.TrimSpace(v)
-		}
+// uptime is how long this host has been up, as the kernel says.
+func uptime() (time.Duration, error) {
+	body, err := os.ReadFile(guardUptimeFile)
+	if err != nil {
+		return 0, err
 	}
 
-	return value
+	first, _, _ := strings.Cut(strings.TrimSpace(string(body)), " ")
+
+	up, err := time.ParseDuration(first + "s")
+	if err != nil || up < 0 {
+		return 0, fmt.Errorf("%s is not an uptime", guardUptimeFile)
+	}
+
+	return up, nil
 }
 
 // mountUnit is the name of a mount unit at dir, as the host role writes it (ledger-mount-name.yml):

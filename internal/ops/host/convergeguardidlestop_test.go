@@ -115,23 +115,28 @@ func TestNoConvergeBeginsUnderAnIdleStop(t *testing.T) {
 	})
 }
 
-// The devices a staged host's directories are on: the root disk's, the ledger volume's and another's.
+// The devices a staged host's directories are on: the root disk's and the ledger volume's.
 const (
 	rootDisk = iota + 1
 	ledgerDisk
-	otherDisk
 )
 
-// ledgerDevice is the volume's path in the staged mount unit.
-const ledgerDevice = "/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol0123456789abcdef0"
+// upFor is a host the kernel says has been up for seconds.
+func upFor(t *testing.T, seconds string) {
+	t.Helper()
 
-// volumeHost is f's host with the role's mount unit for a volume at the record's directory, the disk
-// mounted there as mounted says at each stat.
+	guardUptimeFile = filepath.Join(t.TempDir(), "uptime")
+	mustOK(t, os.WriteFile(guardUptimeFile, []byte(seconds+" 1.00\n"), 0o600))
+}
+
+// volumeHost is f's host, just booted, with the role's mount unit for a volume at the record's
+// directory, the disk mounted there as mounted says at each stat.
 func volumeHost(t *testing.T, f *guardFixture, mounted func() int) {
 	t.Helper()
 
 	mustOK(t, os.WriteFile(filepath.Join(guardIdleStopUnits, mountUnit(f.server)),
-		[]byte("[Mount]\nWhat="+ledgerDevice+"\nWhere="+f.server+"\nType=ext4\n"), 0o644))
+		[]byte("[Mount]\nWhere="+f.server+"\n"), 0o644))
+	upFor(t, "42.17")
 
 	guardIdleStopStat = func(path string, st *syscall.Stat_t) error {
 		switch path {
@@ -139,8 +144,6 @@ func volumeHost(t *testing.T, f *guardFixture, mounted func() int) {
 			st.Dev = stagedDev(mounted())
 		case filepath.Dir(f.server):
 			st.Dev = stagedDev(rootDisk)
-		case ledgerDevice:
-			st.Rdev = stagedDev(ledgerDisk)
 		default:
 			return syscall.ENOENT
 		}
@@ -149,11 +152,11 @@ func volumeHost(t *testing.T, f *guardFixture, mounted func() int) {
 	}
 }
 
-// NO RECORD IS PROVED ONLY ON THE VOLUME IT IS KEPT ON (#2329): where the host role mounts a volume at
-// the record's directory, finding none admits a converge only with that volume there, before the read
-// and after it. An empty mount point, another disk, or one mounted as the guard read says nothing of
-// the volume's record; nor does a mount unit that is gone while the server still requires it.
-func TestNoRecordIsProvedOnlyOnItsVolume(t *testing.T) {
+// NO RECORD IS PROVED ONLY ON A MOUNTED VOLUME (#2329): where the host role mounts a volume at
+// the record's directory, finding none admits a converge only with something mounted there before the
+// read and after it, since an empty mount point says nothing of the volume's record. No host without
+// that mount unit is asked.
+func TestNoRecordIsProvedOnlyOnAMountedVolume(t *testing.T) {
 	refused := func(t *testing.T, f *guardFixture, names string) {
 		t.Helper()
 
@@ -190,11 +193,25 @@ func TestNoRecordIsProvedOnlyOnItsVolume(t *testing.T) {
 		refused(t, f, "not mounted")
 	})
 
-	t.Run("another disk", func(t *testing.T) {
+	// AN ADOPTION WHOSE MOUNT FAILED LEAVES THE UNIT AND NO MOUNT, and the next converge is what mounts
+	// it: once no stop asked before the boot can still land, the guard lets it.
+	t.Run("nothing mounted, up past a landing", func(t *testing.T) {
 		f := stage(t)
-		volumeHost(t, f, func() int { return otherDisk })
+		volumeHost(t, f, func() int { return rootDisk })
+		upFor(t, "179.99")
+		refused(t, f, "not mounted")
 
-		refused(t, f, "is not the volume")
+		upFor(t, "180.00")
+		mustHold(t, "ci-1")
+	})
+
+	t.Run("nothing mounted, up for who knows how long", func(t *testing.T) {
+		for _, says := range []string{"5.0.0", "soon", "-5.00"} {
+			f := stage(t)
+			volumeHost(t, f, func() int { return rootDisk })
+			upFor(t, says)
+			refused(t, f, "how long this host has been up could not be read")
+		}
 	})
 
 	t.Run("mounted as the record was read", func(t *testing.T) {
@@ -235,29 +252,19 @@ func TestNoRecordIsProvedOnlyOnItsVolume(t *testing.T) {
 		mustOutcome(t, o, prepareRefused)
 	})
 
-	t.Run("a unit gone that the server requires", func(t *testing.T) {
+	// WHAT THE ROLE LEAVES ON ORDINARY HOSTS IS NEVER REFUSED: a server unit that requires a mount
+	// unit an interrupted adoption has not written yet, and a retired server's mask.
+	t.Run("an adoption not finished", func(t *testing.T) {
 		f := stage(t)
 		mustOK(t, os.WriteFile(filepath.Join(guardIdleStopUnits, serverUnit),
 			[]byte("[Unit]\nRequires="+mountUnit(f.server)+"\n"), 0o644))
 
-		refused(t, f, "which is not there")
-	})
-
-	t.Run("a server that requires no volume", func(t *testing.T) {
-		stage(t)
-		mustOK(t, os.WriteFile(filepath.Join(guardIdleStopUnits, serverUnit),
-			[]byte("[Unit]\nRequires=network-online.target\n"), 0o644))
-
 		mustHold(t, "ci-1")
 	})
 
-	// AN OPERATOR'S OWN MOUNT UNIT, of a filesystem whose device is no block device's, is held to a
-	// mount point alone.
-	t.Run("an operator's own filesystem", func(t *testing.T) {
-		f := stage(t)
-		volumeHost(t, f, func() int { return otherDisk })
-		mustOK(t, os.WriteFile(filepath.Join(guardIdleStopUnits, mountUnit(f.server)),
-			[]byte("[Mount]\nWhat="+ledgerDevice+"\nType=btrfs\n"), 0o644))
+	t.Run("a masked server", func(t *testing.T) {
+		stage(t)
+		mustOK(t, os.Symlink("/dev/null", filepath.Join(guardIdleStopUnits, serverUnit)))
 
 		mustHold(t, "ci-1")
 	})
