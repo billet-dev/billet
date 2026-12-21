@@ -315,11 +315,17 @@ func TestACaptureNamesWhatItsGenerationCarries(t *testing.T) {
 	}
 
 	h.disk.mu.Lock()
-	asked := slices.Clone(h.disk.componentsAsked)
+	asked, bound := slices.Clone(h.disk.componentsAsked), slices.Clone(h.disk.componentsBound)
 	h.disk.mu.Unlock()
 
 	if len(asked) != 1 || asked[0] != shape.Image || shape.Image == "" {
 		t.Errorf("the components asked were %v, want the generation the builder booted (%q)", asked, shape.Image)
+	}
+
+	// READ IN THE STORE ITS ROOT WAS MADE IN (#2397), as the rest of the capture is.
+	res, err := resourcesOf(h.p.jailFor(theInstance))
+	if err != nil || res.RootStore == "" || !slices.Equal(bound, []string{res.RootStore}) {
+		t.Errorf("the components were read bound to %v (%v), want the root's store %q", bound, err, res.RootStore)
 	}
 
 	// UNREADABLE: refused, nothing paused.

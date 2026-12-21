@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -152,6 +153,57 @@ func TestAHeldBuildWhoseStoreIsElsewhereIsAMismatch(t *testing.T) {
 		var out nodeapi.WorkspaceResult
 		if _, err := r.rootHeldIn(t.Context(), store, &out); err == nil || out.RootRefused != c.want {
 			t.Errorf("%s: a held build's store answered %v, refused %q; want %q", name, err, out.RootRefused, c.want)
+		}
+	}
+}
+
+// sharingSizer is a pinningSizer that shares a golden, recording whether each share ran bound.
+type sharingSizer struct {
+	*pinningSizer
+
+	sharedBound []bool
+}
+
+func (s *sharingSizer) ShareGolden(ctx context.Context, _ string, _ provider.SnapshotEvidence) error {
+	s.sharedBound = append(s.sharedBound, ctx.Value(pinMark{}) != nil)
+
+	return nil
+}
+
+// A GOLDEN'S SHARE IS BOUND TO THE STORE ITS PLANE RECORDED THE DISK IN (#2397): shared in that cluster alone, and
+// refused, nothing shared, on a node in another; a plane that names none is answered as before, unbound.
+func TestAGoldensShareIsBoundToTheStoreItsPlaneNames(t *testing.T) {
+	t.Parallel()
+
+	const store = "ceph:a/pool"
+
+	newHost := func(t *testing.T, pinned string) (*Runner, *sharingSizer) {
+		t.Helper()
+
+		r, host := launchingRunner(t, nil)
+		s := &sharingSizer{pinningSizer: &pinningSizer{familySizer: &familySizer{launchingHost: host, store: store},
+			pinned: pinned}}
+		r.provider = s
+
+		return r, s
+	}
+
+	for name, c := range map[string]struct {
+		pinned, store string
+		shared        []bool
+	}{
+		"in its store":      {store, store, []bool{true}},
+		"in another store":  {"ceph:b/pool", store, nil},
+		"named by no plane": {store, "", []bool{false}},
+	} {
+		r, s := newHost(t, c.pinned)
+
+		var out nodeapi.WorkspaceResult
+
+		err := r.goldenShare(t.Context(), nodeapi.WorkspaceCommand{Snapshot: "gold-1",
+			Golden: &nodeapi.SnapshotEvidence{}, Store: c.store}, &out)
+		if (err == nil) != (c.shared != nil) || !slices.Equal(s.sharedBound, c.shared) {
+			t.Errorf("%s: the share answered %v, shared bound %v; want %v", name, err, s.sharedBound, c.shared)
 		}
 	}
 }

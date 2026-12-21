@@ -203,3 +203,84 @@ func TestALaunchHeldToAStoreBootsNothingOfAnothers(t *testing.T) {
 	own.p.disk = poolLikeDisk{RootDisk: own.disk, fake: own.disk, store: "ceph:a/billet-cache"}
 	own.launchSpec(t, spec)
 }
+
+// A SUSPENSION THAT FINISHES A WOKEN RESUME'S CLEANUP FIRST IS BOUND FROM THE CLEANUP ON (#2369, #2397): what the
+// cleanup lets go of, what the suspension snapshots and what it renames are all the root's store's, each step
+// bound to it.
+func TestASuspensionFinishingAResumeIsBoundFromItsCleanup(t *testing.T) {
+	t.Parallel()
+
+	h, _, _, _, _ := suspendTestHarness(t)
+
+	j := h.p.jailFor(theInstance)
+
+	res, err := resourcesOf(j)
+	if err != nil || res.RootStore == "" {
+		t.Fatalf("the workspace's root records the store %q (%v), want one", res.RootStore, err)
+	}
+
+	res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension, Woken: true}
+	if err := h.p.writeResources(j, res); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	}); err != nil {
+		t.Fatalf("SuspendWorkspace: %v", err)
+	}
+
+	h.disk.mu.Lock()
+	calls := slices.Clone(h.disk.suspensionStores)
+	h.disk.mu.Unlock()
+
+	if !slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, "unresume ") }) ||
+		!slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, "snapshot ") }) {
+		t.Fatalf("the suspension asked %v, want its resume's cleanup and its own snapshot", calls)
+	}
+
+	for _, c := range calls {
+		if !strings.HasSuffix(c, "@"+res.RootStore) {
+			t.Errorf("the suspension's %q ran bound elsewhere than its root's store %s", c, res.RootStore)
+		}
+	}
+}
+
+// A SUSPENSION WHOSE STORE CANNOT BE BOUND IS ABORTED BEFORE IT FINISHES A WOKEN RESUME'S CLEANUP (#2369): begun
+// nowhere, said aborted, and nothing of the resume's let go of.
+func TestASuspensionWhoseStoreCannotBeBoundTouchesNoResume(t *testing.T) {
+	t.Parallel()
+
+	h, _, _, _, _ := suspendTestHarness(t)
+
+	j := h.p.jailFor(theInstance)
+
+	res, err := resourcesOf(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension, Woken: true}
+	if err := h.p.writeResources(j, res); err != nil {
+		t.Fatal(err)
+	}
+
+	h.disk.mu.Lock()
+	h.disk.rootStoreErr = errors.New("ceph: read the monitor map: timed out")
+	h.disk.mu.Unlock()
+
+	_, _, err = h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	})
+	if !errors.Is(err, provider.ErrSuspendAborted) {
+		t.Fatalf("a suspension whose store cannot be bound answered %v, want it aborted", err)
+	}
+
+	h.disk.mu.Lock()
+	calls := slices.Clone(h.disk.suspensionStores)
+	h.disk.mu.Unlock()
+
+	if len(calls) != 0 {
+		t.Errorf("the aborted suspension asked the store %v, want nothing", calls)
+	}
+}

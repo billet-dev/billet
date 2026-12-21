@@ -79,6 +79,10 @@ type fakeStore struct {
 	// afterPin runs once a pin is taken, with no lock held, to move the configuration under a bound operation.
 	own      string
 	afterPin func()
+	// resolves and kernels are what an alias resolves to and a generation is paired with, asked unbound, and
+	// boundResolves and boundKernels what they are asked bound, when set: another cluster's answers (#2397).
+	resolves, boundResolves map[string]string
+	kernels, boundKernels   map[string]string
 }
 
 // moveStore stands the node started again on a configuration moved to another store, id: the origins of the
@@ -143,12 +147,34 @@ func newFakeStore() *fakeStore {
 	return &fakeStore{origins: map[string]string{}, size: 10 << 30}
 }
 
-func (s *fakeStore) ResolveGeneration(_ context.Context, image, _ string) (string, error) {
+func (s *fakeStore) ResolveGeneration(ctx context.Context, image, _ string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	answers := s.resolves
+	if _, bound := ctx.Value(storePin{}).(string); bound && s.boundResolves != nil {
+		answers = s.boundResolves
+	}
+
+	if resolved, ok := answers[image]; ok {
+		return resolved, nil
+	}
+
 	return image, nil
 }
 
-func (s *fakeStore) KernelFor(context.Context, string, string) (string, bool, error) {
-	return "", false, nil
+func (s *fakeStore) KernelFor(ctx context.Context, image, generation string) (string, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	answers := s.kernels
+	if _, bound := ctx.Value(storePin{}).(string); bound && s.boundKernels != nil {
+		answers = s.boundKernels
+	}
+
+	kernel, ok := answers[image+"@"+generation]
+
+	return kernel, ok, nil
 }
 
 func (s *fakeStore) GenerationGone(err error) bool { return errors.Is(err, ceph.ErrNoSuchImage) }
@@ -3829,5 +3855,58 @@ func TestAFallbackCloneIsBoundToTheStoreItRecords(t *testing.T) {
 	if recorded == "" || !slices.Equal(bound, []string{recorded}) || asked != 1 {
 		t.Errorf("the fallback's clones ran bound to %v with its store asked %d times, want one clone bound to the "+
 			"store recorded, %q, and one ask", bound, asked, recorded)
+	}
+}
+
+// A FALLBACK MAKES NO ROOT OF A GENERATION ANOTHER CLUSTER CHOSE (#2397): what the launch read of its generation
+// unbound, the alias it was resolved from and the kernel it is paired with, is asked again where the root would be
+// made, and a store that answers otherwise is refused, nothing recorded or cloned; one that answers the same is
+// cloned as before.
+func TestAFallbackMakesNoRootOfAGenerationAnotherClusterChose(t *testing.T) {
+	t.Parallel()
+
+	const (
+		full  = "0 2097152 thin-pool 1 10/4096 16384000/16384000 - out_of_data_space discard_passdown error_if_no_space - 1024"
+		alias = "ubuntu-2404-x64@verified"
+	)
+
+	for name, c := range map[string]struct {
+		boundResolves, boundKernels map[string]string
+		made                        bool
+	}{
+		"the same there":           {nil, nil, true},
+		"its alias another there":  {map[string]string{alias: "ubuntu-2404-x64@g9"}, nil, false},
+		"its kernel another there": {nil, map[string]string{generation: "vmlinux-other"}, false},
+	} {
+		h := newHarness(t)
+		h.host.status = full
+
+		h.store.mu.Lock()
+		h.store.resolves = map[string]string{alias: generation}
+		h.store.kernels = map[string]string{generation: "vmlinux-one"}
+		h.store.boundResolves, h.store.boundKernels = c.boundResolves, c.boundKernels
+		h.store.mu.Unlock()
+
+		resolved, err := h.disk.ResolveGeneration(t.Context(), alias, "contract")
+		if err != nil || resolved != generation {
+			t.Fatalf("%s: the alias resolved to %q (%v), want %s", name, resolved, err, generation)
+		}
+
+		image, gen, _ := strings.Cut(generation, "@")
+		if _, _, err := h.disk.KernelFor(t.Context(), image, gen); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA))
+
+		h.store.mu.Lock()
+		recorded, cloned := h.store.recorded[nameA], len(h.store.cloned)
+		h.store.mu.Unlock()
+
+		if made := err == nil && recorded != "" && cloned == 1; made != c.made ||
+			(!c.made && (recorded != "" || cloned != 0)) {
+			t.Errorf("%s: the fallback answered %v, recorded %q and cloned %d; want made %t", name, err, recorded,
+				cloned, c.made)
+		}
 	}
 }

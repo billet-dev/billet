@@ -284,6 +284,14 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 		record.Network = network
 	}
 
+	// BOUND TO THE STORE ITS ROOT WAS MADE IN FOR THE WHOLE CAPTURE (#2369, #2397), before anything of the store
+	// is read: its name's freedom, its generation's liveness and what it carries, its generation, its
+	// publication and a withdrawal of either are that cluster's, whatever the configuration does meanwhile.
+	ctx, err = p.rootStoreHolds(ctx, j.id, res)
+	if err != nil {
+		return provider.SnapshotEvidence{}, fmt.Errorf("firecracker: capture %s: %w", j.id, err)
+	}
+
 	// THE NAME FREE, BEFORE THE GUEST IS PAUSED: PublishRoot refuses a name a reclaim
 	// retired, for good, and finding that out after the pause would have stopped the
 	// guest for nothing.
@@ -334,13 +342,6 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 	// ITS ROOT'S SIZE, read while its running VMM holds that device (#516): the golden's disk, recorded
 	// with what the capture asked so a capture asked again answers it.
 	rootBytes := p.rootDiskBytes(j)
-
-	// BOUND TO THE STORE ITS ROOT WAS MADE IN FOR THE WHOLE CAPTURE (#2369): its generation, its publication and a
-	// withdrawal of either are that cluster's, whatever the configuration does meanwhile.
-	ctx, err = p.rootStoreHolds(ctx, j.id, res)
-	if err != nil {
-		return provider.SnapshotEvidence{}, fmt.Errorf("firecracker: capture %s: %w", j.id, err)
-	}
 
 	generation, err := p.recordCaptureGeneration(ctx, goldens, j, res,
 		captureRecord{Snapshot: snapshot, Scope: scope, Revision: revision, Chrome: chrome, RootBytes: rootBytes})

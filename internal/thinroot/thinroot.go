@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -79,6 +80,11 @@ type Disk struct {
 	// device held open. Under trimsMu, never the lock's mutex.
 	trimsMu sync.Mutex
 	trims   map[string]chan struct{}
+
+	// reads is what launches read of each generation through the store, unbound (#2397), which a fallback asks
+	// again where its root would be made.
+	readsMu sync.Mutex
+	reads   map[string]generationRead
 
 	// now is the clock the record of launches made in the store is dated by; nil is the
 	// host's. A test steers it to write the host role's fixtures (#1497).
@@ -595,14 +601,100 @@ func markedVolumes(reg *thinpool.Registry) []string {
 	return lost
 }
 
-// ResolveGeneration asks the store.
+// ResolveGeneration asks the store, and remembers the alias a generation was resolved from (#2397), which a
+// fallback to the store asks again where its clone is made.
 func (d *Disk) ResolveGeneration(ctx context.Context, image, guestContract string) (string, error) {
-	return d.store.ResolveGeneration(ctx, image, guestContract)
+	resolved, err := d.store.ResolveGeneration(ctx, image, guestContract)
+	if err == nil && resolved != image {
+		d.read(resolved, func(r *generationRead) { r.alias, r.contract = image, guestContract })
+	}
+
+	return resolved, err
+}
+
+// generationRead is what a launch read of a generation through the store, unbound, before its root's disk was
+// chosen (#2397): the alias it was resolved from, and the kernel it is paired with.
+type generationRead struct {
+	alias, contract string
+	kernel          string
+	kernelFound     bool
+	kernelRead      bool
+}
+
+// read updates what was read of generation, an image@generation reference.
+func (d *Disk) read(generation string, update func(*generationRead)) {
+	d.readsMu.Lock()
+	defer d.readsMu.Unlock()
+
+	if d.reads == nil {
+		d.reads = map[string]generationRead{}
+	}
+
+	r := d.reads[generation]
+	update(&r)
+	d.reads[generation] = r
+}
+
+// readOf is what was read of generation, and whether anything was.
+func (d *Disk) readOf(generation string) (generationRead, bool) {
+	d.readsMu.Lock()
+	defer d.readsMu.Unlock()
+
+	r, ok := d.reads[generation]
+
+	return r, ok
+}
+
+// sameWhereBound refuses a clone of generation in the store pinned binds to unless what the launch read of it
+// unbound is what that store answers (#2397): its alias resolving to it, its kernel the one it is paired with.
+// So a fallback never makes a root of a generation another cluster chose, or paired with another kernel.
+func (d *Disk) sameWhereBound(pinned context.Context, generation, store string) error {
+	read, ok := d.readOf(generation)
+	if !ok {
+		return nil
+	}
+
+	if read.alias != "" {
+		again, err := d.store.ResolveGeneration(pinned, read.alias, read.contract)
+
+		switch {
+		case err != nil:
+			return fmt.Errorf("thinroot: whether %s resolves to %s in %s could not be told: %w", read.alias,
+				generation, store, err)
+		case again != generation:
+			return fmt.Errorf("thinroot: %s resolved to %s for this launch, and to %s in %s, where its root would "+
+				"be made", read.alias, generation, again, store)
+		}
+	}
+
+	if read.kernelRead {
+		image, gen, _ := strings.Cut(generation, "@")
+
+		kernel, found, err := d.store.KernelFor(pinned, image, gen)
+
+		switch {
+		case err != nil:
+			return fmt.Errorf("thinroot: which kernel %s is paired with in %s could not be told: %w", generation,
+				store, err)
+		case kernel != read.kernel || found != read.kernelFound:
+			return fmt.Errorf("thinroot: %s was read paired with the kernel %q for this launch, and is paired with "+
+				"%q in %s, where its root would be made", generation, read.kernel, kernel, store)
+		}
+	}
+
+	return nil
 }
 
 // KernelFor asks the store.
 func (d *Disk) KernelFor(ctx context.Context, image, generation string) (string, bool, error) {
-	return d.store.KernelFor(ctx, image, generation)
+	kernel, found, err := d.store.KernelFor(ctx, image, generation)
+	if err == nil {
+		d.read(image+"@"+generation, func(r *generationRead) {
+			r.kernel, r.kernelFound, r.kernelRead = kernel, found, true
+		})
+	}
+
+	return kernel, found, err
 }
 
 // GenerationGone asks the store, whose errors CloneRoot wraps.
@@ -1327,6 +1419,12 @@ func (d *Disk) cloneInStore(
 	if err != nil {
 		return "", fmt.Errorf("thinroot: the store %s would be made in cannot be named, so it is not made: %w", name,
 			err)
+	}
+
+	// WHAT THE LAUNCH READ UNBOUND, ASKED AGAIN WHERE THE ROOT WOULD BE MADE (#2397), before it is recorded: a
+	// fallback is rare, and a launch the pool takes asks nothing more.
+	if err := d.sameWhereBound(pinned, generation, store); err != nil {
+		return "", err
 	}
 
 	if err := record(store); err != nil {

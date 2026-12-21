@@ -2059,8 +2059,9 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 		// restored by every host of its store and not only where a copy is.
 		if !g.Shared && g.State == workspace.GoldenPublished {
 			if _, ok := c.wire.WorkspaceTargetOf(g.Node); ok {
+				// IN THE STORE ITS DISK WAS RECORDED IN (#2397), which a node on another refuses.
 				res, _, err := c.Ask(ctx, g.Node, nodeapi.CommandGoldenShare, nodeapi.WorkspaceCommand{
-					Snapshot: g.Snapshot, Golden: goldenEvidence(*g),
+					Snapshot: g.Snapshot, Golden: goldenEvidence(*g), Store: g.StoreID,
 				}, nodeplane.WorkspaceDispatch{})
 				if err == nil && res.OK {
 					errs = append(errs, c.alloc.MarkGoldenShared(ctx, g.ID))

@@ -398,8 +398,11 @@ type fakeDisk struct {
 	boundClones, boundDiscards []bool
 	discardStores              []string
 	// snapshotStores is the store each suspension's snapshot was bound to, "" for none (#2369), and
-	// resolveStores the same of each generation and kernel resolved.
-	snapshotStores, resolveStores []string
+	// resolveStores the same of each generation and kernel resolved, and resumeStores of each resume's
+	// checkout check and root rename (#2397).
+	snapshotStores, resolveStores, resumeStores []string
+	// suspensionStores is each suspension call, as "call@store", the store its context bound it to (#2397).
+	suspensionStores []string
 	// storeReads counts the times this disk was asked which store it is on, a pin's read among them (#2369).
 	storeReads int
 
@@ -420,6 +423,8 @@ type fakeDisk struct {
 	componentsErr        error
 	componentsUnrecorded bool
 	componentsAsked      []string
+	// componentsBound is the store each components read was bound to, "" for none (#2397).
+	componentsBound []string
 
 	// chrome is the digest of Chrome's directory each generation's completion said (#1109), none
 	// when empty; chromeErr fails reading it, and chromeAsked is each ref asked.
@@ -796,11 +801,12 @@ func (d *fakeDisk) GoldenSourceLive(context.Context, string) error {
 	return d.sourceErr
 }
 
-func (d *fakeDisk) GenerationComponents(_ context.Context, ref string) ([]string, bool, error) {
+func (d *fakeDisk) GenerationComponents(ctx context.Context, ref string) ([]string, bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	d.componentsAsked = append(d.componentsAsked, ref)
+	d.componentsBound = append(d.componentsBound, boundStoreOf(ctx))
 
 	switch {
 	case d.componentsErr != nil:
@@ -2588,7 +2594,7 @@ func (d *fakeDisk) PinStore(ctx context.Context, expected string) (context.Conte
 	}
 
 	if expected != "" && id != expected {
-		return ctx, "", errors.New("the store is " + id + ", not " + expected)
+		return ctx, "", fmt.Errorf("the store is %s, not %s: %w", id, expected, storeElsewhereErr{})
 	}
 
 	return context.WithValue(ctx, diskPin{}, id), id, nil

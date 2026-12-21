@@ -359,8 +359,9 @@ func (c *Controller) publish(ctx context.Context, g workspace.Golden) error {
 
 	if b.Phase.Charged() {
 		if _, ok := c.wire.WorkspaceTargetOf(g.Node); ok {
+			// IN THE STORE ITS DISK WAS RECORDED IN (#2397), which a node on another refuses.
 			res, _, err := c.Ask(ctx, g.Node, nodeapi.CommandGoldenShare, nodeapi.WorkspaceCommand{
-				Snapshot: g.Snapshot, Golden: goldenEvidence(g),
+				Snapshot: g.Snapshot, Golden: goldenEvidence(g), Store: g.StoreID,
 			}, nodeplane.WorkspaceDispatch{})
 			if err != nil || !res.OK {
 				// SHARING ONLY LETS ANOTHER HOST FETCH IT: the golden is restorable where

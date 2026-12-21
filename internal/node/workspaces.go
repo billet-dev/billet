@@ -946,6 +946,18 @@ func (r *Runner) goldenShare(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 		return err
 	}
 
+	// BOUND TO THE STORE THE PLANE RECORDED THE GOLDEN'S DISK IN (#2397), where it names one: its files are shared
+	// in that cluster alone, and a node on another refuses rather than share them where no host of the golden's
+	// store would find them. A plane that names none is answered as before.
+	if cmd.Store != "" {
+		pinned, err := r.storePinned(ctx, cmd.Store)
+		if err != nil {
+			return err
+		}
+
+		ctx = pinned
+	}
+
 	return r.goldenCall(cmd, out, func(want provider.SnapshotEvidence) error {
 		return sharer.ShareGolden(ctx, cmd.Snapshot, want)
 	})

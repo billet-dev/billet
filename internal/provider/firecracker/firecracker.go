@@ -1129,7 +1129,22 @@ func (p *Provider) start(
 		// golden of the generation the alias resolves to here now, so a newer verified image reaches
 		// forked runners once their golden is built again.
 		if forked && isAlias(spec.Image) {
-			current, err := p.launchDisk(rootUseOf(spec, false)).ResolveGeneration(ctx, spec.Image, GuestContract)
+			// BOUND TO THE STORE ITS CLONE IS MADE IN (#2397), before the alias is resolved: what the alias names
+			// here now, and the golden's disk the fork clones, are that one cluster's, whatever the configuration
+			// does meanwhile. Resolved on that disk, as the newest verified generation of its pool.
+			restoreDisk := p.launchDisk(rootUseOf(spec, true))
+
+			if binder, ok := restoreDisk.(storeBinder); ok {
+				pinned, _, err := binder.PinStore(ctx, "")
+				if err != nil {
+					return nil, fmt.Errorf("firecracker: could not tell whether %s's golden %s is of the generation "+
+						"%s resolves to: %w", spec.Name, snapshot, bounded(spec.Image), err)
+				}
+
+				ctx = pinned
+			}
+
+			current, err := restoreDisk.ResolveGeneration(ctx, spec.Image, GuestContract)
 			if err != nil {
 				return nil, fmt.Errorf("firecracker: could not tell whether %s's golden %s is of the generation "+
 					"%s resolves to: %w", spec.Name, snapshot, bounded(spec.Image), err)

@@ -91,6 +91,14 @@ func (p *Provider) ResumeWorkspace(
 		return nil, err
 	}
 
+	// BOUND TO THE STORE ITS SUSPENSION WAS MADE IN (#2397), before anything of it is read, claimed, renamed or
+	// woken: its checkout's check, its root's rename, the launch, the wake and an unwind are all that one
+	// cluster's, whatever the configuration does meanwhile. Another store never clears, and is refused; one that
+	// cannot be read is asked again.
+	if ctx, err = p.bindResume(ctx, spec, src.rec); err != nil {
+		return nil, fmt.Errorf("firecracker: generation %s is not resumed on this host: %w", want.Generation, err)
+	}
+
 	inst, found, err := p.Find(ctx, spec.Name)
 	if err != nil {
 		return nil, fmt.Errorf("firecracker: %w: %w", provider.ErrWorkspaceNotReady, err)
@@ -697,6 +705,29 @@ func homeWhere(recorded string) string {
 
 // resumeHostReady refuses a host that cannot make a resume's scratch, has no room for one the
 // size rec's memory needs, or holds its root disks in another store than rec's.
+// bindResume is ctx bound to the store rec was made in, where the resume's disk binds and the record names one: a
+// store measured to be another is errSnapshotIncompatible, never asked again, and one that cannot be read is
+// provider.ErrWorkspaceNotReady.
+func (p *Provider) bindResume(ctx context.Context, spec provider.Spec, rec generationRecord) (context.Context, error) {
+	binder, ok := p.launchDisk(rootUseOf(spec, true)).(storeBinder)
+	if !ok || rec.RootStore == "" {
+		return ctx, nil
+	}
+
+	pinned, _, err := binder.PinStore(ctx, rec.RootStore)
+
+	switch {
+	case err == nil:
+		return pinned, nil
+	case provider.IsStoreElsewhere(err):
+		return ctx, fmt.Errorf("%w: its suspension was made in the store %s: %w", errSnapshotIncompatible,
+			bounded(rec.RootStore), err)
+	default:
+		return ctx, fmt.Errorf("%w: bind it to the store %s: %w", provider.ErrWorkspaceNotReady,
+			bounded(rec.RootStore), err)
+	}
+}
+
 func (p *Provider) resumeHostReady(ctx context.Context, spec provider.Spec, rec generationRecord) error {
 	if err := p.ScratchReady(); err != nil {
 		return err

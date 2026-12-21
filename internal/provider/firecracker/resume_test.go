@@ -366,6 +366,11 @@ func TestAResumeThatCannotBeItsGenerationIsRefusedUnclaimed(t *testing.T) {
 		"another host": {func(r *resumeHarness, _ *provider.Spec, _ *provider.GenerationEvidence, _ *provider.GenerationSealer) {
 			r.p.hostKernel = func() (string, error) { return "6.8.0 #2 SMP PREEMPT_DYNAMIC", nil }
 		}, "differs from this host"},
+		"another store": {func(r *resumeHarness, _ *provider.Spec, _ *provider.GenerationEvidence, _ *provider.GenerationSealer) {
+			r.disk.mu.Lock()
+			r.disk.rootStore = "ceph:other/billet-cache"
+			r.disk.mu.Unlock()
+		}, "its suspension was made in the store"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1074,5 +1079,25 @@ func TestAVMMNeverRestoredIsReleased(t *testing.T) {
 
 	if released, err := h.p.RestoredReleased(t.Context(), inst.ID); err != nil || !released {
 		t.Errorf("RestoredReleased of a VMM never restored = %t, %v; want released", released, err)
+	}
+}
+
+// A RESUME IS BOUND TO THE STORE ITS SUSPENSION WAS MADE IN (#2397): its checkout's check and its root's rename
+// are that cluster's, the one its record names, whatever the configuration does meanwhile.
+func TestAResumeIsBoundToItsSuspensionsStore(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t)
+
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil {
+		t.Fatalf("ResumeWorkspace: %v", err)
+	}
+
+	r.disk.mu.Lock()
+	stores := slices.Clone(r.disk.resumeStores)
+	r.disk.mu.Unlock()
+
+	if len(stores) < 2 || slices.ContainsFunc(stores, func(s string) bool { return s != "ceph:fake/billet-cache" }) {
+		t.Errorf("the resume's checkout check and rename ran bound to %v, want each to its suspension's store", stores)
 	}
 }
