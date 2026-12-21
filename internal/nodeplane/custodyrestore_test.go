@@ -77,9 +77,9 @@ var (
 )
 
 // deliveredOn reserves a lease for n1, binds and assigns it (request 42), and delivers its launch over
-// plane to incarnation, which takes it, so the plane records it as that process's own delivery; then runs
-// it to busy.
-func deliveredOn(t *testing.T, a *alloc.Allocator, plane *Plane, incarnation string) string {
+// plane to process "first", which takes it, so the plane records it as that process's own delivery; then
+// runs it to busy.
+func deliveredOn(t *testing.T, a *alloc.Allocator, plane *Plane) string {
 	t.Helper()
 
 	reserved, err := a.Reserve(t.Context(), testTier().Label)
@@ -90,6 +90,8 @@ func deliveredOn(t *testing.T, a *alloc.Allocator, plane *Plane, incarnation str
 	if err := a.Bind(t.Context(), reserved.ID, reserved.Epoch, "n1"); err != nil {
 		t.Fatalf("bind: %v", err)
 	}
+
+	const incarnation = "first"
 
 	if err := a.Assign(t.Context(), reserved.ID, reserved.Epoch, 1, 42); err != nil {
 		t.Fatalf("assign: %v", err)
@@ -151,7 +153,7 @@ func provedBeforeRestart(t *testing.T, a *alloc.Allocator, claimantHash bool) st
 
 	before, srv := planeOver(t, a)
 	registerHashed(t, srv, "first", firstSecret)
-	id := deliveredOn(t, a, before, "first")
+	id := deliveredOn(t, a, before)
 
 	var said []byte
 	if claimantHash {
@@ -352,7 +354,7 @@ func TestAClaimSayingAHashForTheClaimantChangesNothing(t *testing.T) {
 
 	before, srv := planeOver(t, b)
 	registerHashed(t, srv, "first", firstSecret)
-	moved := deliveredOn(t, b, before, "first")
+	moved := deliveredOn(t, b, before)
 	registerHashed(t, srv, "second", claimSecret)
 	registerHashed(t, srv, "current", currentSecret)
 	advanceTo(t, b, moved, alloc.PhaseCustody)
@@ -464,6 +466,16 @@ type recordFailing struct {
 	hideProved atomic.Bool
 	// afterRead, when set, runs after each read of a lease's launch and of a node's proved leases.
 	afterRead func()
+	// hashUnkept refuses every write of a process's registered custody hash.
+	hashUnkept atomic.Bool
+}
+
+func (s *recordFailing) RecordCustodyHash(ctx context.Context, node, incarnation, custodyHash string) error {
+	if s.hashUnkept.Load() {
+		return errors.New("the ledger refused the write")
+	}
+
+	return s.Allocator.RecordCustodyHash(ctx, node, incarnation, custodyHash)
 }
 
 func (s *recordFailing) LeaseLaunch(ctx context.Context, leaseID string) (alloc.LeaseLaunch, error) {
@@ -539,7 +551,7 @@ func TestAProvedMoveWhoseRecordFailedIsRecordedByTheNextClaim(t *testing.T) {
 
 	before, srv := planeOverStore(t, store)
 	registerHashed(t, srv, "first", firstSecret)
-	id := deliveredOn(t, a, before, "first")
+	id := deliveredOn(t, a, before)
 	registerHashed(t, srv, "second", claimSecret)
 	registerHashed(t, srv, "current", currentSecret)
 	advanceTo(t, a, id, alloc.PhaseCustody)
@@ -721,7 +733,7 @@ func TestAClaimWhoseClaimantsHashCannotBeReadIsRefused(t *testing.T) {
 
 	before, srv := planeOverStore(t, store)
 	registerHashed(t, srv, "first", firstSecret)
-	id := deliveredOn(t, a, before, "first")
+	id := deliveredOn(t, a, before)
 	registerHashed(t, srv, "second", claimSecret)
 	registerHashed(t, srv, "current", currentSecret)
 	advanceTo(t, a, id, alloc.PhaseCustody)
@@ -780,6 +792,45 @@ func TestARecordThisPlaneMadeIsNotReplaced(t *testing.T) {
 
 	if owner, ok := ownerOf(plane, id); !ok || owner.incarnation != "second" || !owner.proved {
 		t.Errorf("a proved record with no request was replaced by %+v (%v)", owner, ok)
+	}
+
+	// NOR A RECORD WITH A REQUEST, a delivery or a claim this plane took, proved or not.
+	plane.mu.Lock()
+	plane.owners[id] = leaseOwner{node: "n1", incarnation: "fifth", requestID: 42}
+	plane.mu.Unlock()
+
+	claimAs(t, after, "third", nil, []string{id})
+
+	if owner, ok := ownerOf(plane, id); !ok || owner.incarnation != "fifth" || owner.proved {
+		t.Errorf("a record with a request was replaced by %+v (%v)", owner, ok)
+	}
+}
+
+// A PROCESS KEEPS THE FIRST HASH IT REGISTERED WITH, ON THE PLANE AS IN THE LEDGER (#2345): where the
+// ledger could not keep it, a registration under its name saying another is not refused, and does not
+// replace the hash the plane heard first.
+func TestAProcessKeepsTheFirstHashItRegisteredWith(t *testing.T) {
+	t.Parallel()
+
+	a := openLedger(t)
+	store := &recordFailing{Allocator: a}
+	store.hashUnkept.Store(true)
+
+	plane, srv := planeOverStore(t, store)
+	registerHashed(t, srv, "current", currentSecret)
+
+	if kept, err := a.CustodyHashOf(t.Context(), "n1", "current"); err != nil || kept != "" {
+		t.Fatalf("the ledger keeps %q (%v), want nothing, or this proves nothing", kept, err)
+	}
+
+	registerHashed(t, srv, "current", madeUpSecret)
+
+	plane.mu.Lock()
+	heard := plane.custodyHashes[[2]string{"n1", "current"}]
+	plane.mu.Unlock()
+
+	if heard != sha256.Sum256(currentSecret) {
+		t.Errorf("the plane holds the process's hash as %x, want the first it registered with", heard)
 	}
 }
 
