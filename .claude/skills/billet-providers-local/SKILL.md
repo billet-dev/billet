@@ -68,6 +68,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A capture names its generation, and records it in the builder's jail, before it asks for it (#1267).**
 - **A capture asked again after it published answers what it published, asking its paused guest nothing (#1434).**
 - **A jail that would not go keeps its claims, and its removal takes what says whose it is last (#1284).**
+- **A golden build's start asked again finishes the teardown its failed launch kept, only on the backend's proof (#2383).**
 - **A VMM is stopped by its cgroup, which it cannot leave, and proved gone only by it (#1392).**
 - **A root disk is discarded only in the store its jail records it was made in (#1285).**
 - **A lease's root record outlives its jail, and a cleanup with no jail acts only on it (#1494).**

@@ -287,8 +287,34 @@ func (r *Runner) alreadyStarted(ctx context.Context, name string) (bool, error) 
 		return false, fmt.Errorf("%s exists and whether it runs cannot be told, so it is neither started nor "+
 			"absent", name)
 	default:
-		return false, fmt.Errorf("%s exists and is not running, so it is neither started nor absent", name)
+		return false, fmt.Errorf("%w: %s", errFoundNotRunning, name)
 	}
+}
+
+// errFoundNotRunning is an instance a start asked again finds there and, by its backend's word, not running:
+// neither started nor absent.
+var errFoundNotRunning = errors.New("the instance exists and is not running, so it is neither started nor absent")
+
+// endNotRunning finishes the teardown of an instance a golden build's start asked again finds there and not
+// running (#2383): a launch that failed after its clone was asked keeps its jail, custody of what that clone
+// may have left, when its store cannot discard it, and every start asked again meets that jail. Its backend's
+// Destroy discards it once its store answers, and only its proof that the instance is gone lets the start go
+// on; anything less is could-not-tell, asked again. Not running, by the backend's own word (a backend that
+// cannot tell reports running), so nothing executing is destroyed.
+func (r *Runner) endNotRunning(ctx context.Context, name string) error {
+	teardown, err := r.provider.Destroy(ctx, name)
+	if err != nil {
+		return fmt.Errorf("%w, and its teardown could not be finished: %w", errFoundNotRunning, err)
+	}
+
+	if teardown != provider.TeardownStopped {
+		return fmt.Errorf("%w, and its teardown was asked but not proved", errFoundNotRunning)
+	}
+
+	r.log.Info("finished the teardown of a golden build's instance a launch left not running; starting it again",
+		"name", name)
+
+	return nil
 }
 
 // resumeStarted reports whether a resume asked again finds the VMM it started released:
@@ -461,7 +487,15 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 	// it said before decides what a failure proves.
 	learning := cmd.Application != nil && ownAddressLearned(r.provider) != nil
 
-	if started, err := r.alreadyStarted(ctx, name); err != nil || started {
+	started, err := r.alreadyStarted(ctx, name)
+
+	// A LAUNCH THAT FAILED AND KEPT WHAT IT MAY HAVE LEFT (#2383) is finished here, once its backend can, and
+	// the build started again; never while it cannot be proved gone.
+	if errors.Is(err, errFoundNotRunning) {
+		err = r.endNotRunning(ctx, name)
+	}
+
+	if err != nil || started {
 		return err
 	}
 
