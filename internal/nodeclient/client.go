@@ -2338,9 +2338,10 @@ func (c *Client) doStatus(ctx context.Context, at *target, method, path string, 
 	// from a second host wearing the same name.
 	req.Header.Set(nodeapi.HeaderIncarnation, c.incarnation)
 
-	// A REGISTRATION SAYS ITS CUSTODY HASH (#2332), never its secret: a header, which a plane
-	// that reads none it does not know ignores, so it is sent at every version.
-	if path == "/v1/register" && !c.custodySecret.IsZero() {
+	// A REGISTRATION SAYS ITS CUSTODY HASH (#2332), and so does a custody claim (#2345), which a
+	// plane records a proved move under; never its secret: a header, which a plane that reads none
+	// it does not know ignores, so it is sent at every version.
+	if (path == "/v1/register" || path == c.nodePath("/custody")) && !c.custodySecret.IsZero() {
 		req.Header.Set(nodeapi.HeaderCustodyHash, c.custodySecret.Hash())
 	}
 

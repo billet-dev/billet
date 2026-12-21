@@ -53,7 +53,7 @@ func (a *Allocator) ProvedLeases(ctx context.Context, node string) ([]ProvedLeas
 	var out []ProvedLease
 
 	err := a.db.View(ctx, func(q querier) error {
-		rows, err := state.ReadQueries(q).ListProvedLeases(ctx, sql.NullString{String: node, Valid: true})
+		rows, err := state.ReadQueries(q).ListProvedLeases(ctx, node)
 		if err != nil {
 			return err
 		}

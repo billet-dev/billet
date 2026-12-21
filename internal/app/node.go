@@ -306,6 +306,13 @@ func (n *Node) open(ctx context.Context, bundle *wirecert.Bundle) error {
 	return nil
 }
 
+// THE CLIENT MAKES A NODE'S CUSTODY CLAIMS, which the runner asks for by an interface of its own and
+// skips where its store has none: an exit claim (#2347) that silently stopped would hold a lease fenced to
+// an ended process for good.
+var _ interface {
+	ClaimPredecessors(ctx context.Context, leaseIDs []string) ([]string, error)
+} = (*nodeclient.Client)(nil)
+
 // NewNodeRunner is the node runtime over provider p, reaching its control plane
 // through client.
 //

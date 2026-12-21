@@ -183,7 +183,7 @@ type ReadOps interface {
 	PoolHostReleased(ctx context.Context, name string) (bool, error)
 	ReadNodeCustodyHash(ctx context.Context, name string) (string, error)
 	ReadLeaseLaunch(ctx context.Context, id string) (ledgerdb.ReadLeaseLaunchRow, error)
-	ListProvedLeases(ctx context.Context, node sql.NullString) ([]ledgerdb.ListProvedLeasesRow, error)
+	ListProvedLeases(ctx context.Context, node string) ([]ledgerdb.ListProvedLeasesRow, error)
 	ListFencedUnrenewed(ctx context.Context, cutoff string) ([]ledgerdb.ListFencedUnrenewedRow, error)
 	CountNodeHoldings(ctx context.Context, node string) (ledgerdb.CountNodeHoldingsRow, error)
 	ReadNodeCordon(ctx context.Context, name string) (ledgerdb.ReadNodeCordonRow, error)

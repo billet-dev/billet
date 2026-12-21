@@ -834,7 +834,7 @@ func (q *Queries) ListOpenLeasesForHold(ctx context.Context, maxRows int64) ([]L
 const listProvedLeases = `-- name: ListProvedLeases :many
 SELECT id, request_id, proved_holder, proved_custody_hash
   FROM leases
- WHERE phase NOT IN ('done','failed') AND node = $1 AND proved_holder <> ''
+ WHERE node || '' = CAST($1 AS TEXT) AND phase NOT IN ('done','failed') AND proved_holder <> ''
  ORDER BY id
 `
 
@@ -847,8 +847,9 @@ type ListProvedLeasesRow struct {
 
 // A node's open leases a proved custody claim moved (#2345), each with its request, its claimant and
 // the custody hash that claimant registered with: what the node's registration restores their fences
-// from, quarantined ones included, which the launched set leaves out.
-func (q *Queries) ListProvedLeases(ctx context.Context, node sql.NullString) ([]ListProvedLeasesRow, error) {
+// from, quarantined ones included, which the launched set leaves out. `node || ”`, as
+// ListLeaseIDsOnNode says, so SQLite reads the open leases' index, not every lease the node held.
+func (q *Queries) ListProvedLeases(ctx context.Context, node string) ([]ListProvedLeasesRow, error) {
 	rows, err := q.db.QueryContext(ctx, listProvedLeases, node)
 	if err != nil {
 		return nil, err

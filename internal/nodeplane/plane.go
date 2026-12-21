@@ -2746,50 +2746,83 @@ type ProvedOwner struct {
 }
 
 // AdoptOwnershipRestoring is AdoptOwnershipKeeping that restores, where this plane holds no record of
-// a lease, the fence a proved custody claim put on it, from the ledger (#2345): the claimant, not the
-// registering process, is its owner, marked proved, so AuthorizeLease answers the registrant
-// held_elsewhere as it did before the controller restarted, and exactly one process renews it. A move the
-// ledger keeps no hash of (before migration 180) is not restored, since no proof could lift its fence.
+// a lease or only the registrant's own adoption (its inventory's, with no request), the fence a proved
+// custody claim put on it, from the ledger (#2345): the claimant is its owner, marked proved, so
+// AuthorizeLease answers the registrant held_elsewhere as it did before the controller restarted, and
+// exactly one process renews it; where the registrant is the claimant, its own record is restored, with
+// its request, so no superseded process's plain claim takes it. A move the ledger keeps no hash of (before
+// migration 180) is not restored, since no proof could lift its fence.
 func (p *Plane) AdoptOwnershipRestoring(
 	node, incarnation string, leaseIDs []string, keep map[string]bool, proved map[string]ProvedOwner,
 ) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	// FIRST, so the registrant's own adoption below finds the lease held and leaves it.
+	// BEFORE the registrant's adoption below, which then finds the lease held and leaves it; and over the
+	// adoption its registration's inventory already made, which is a guess.
 	if n := p.nodes[node]; n != nil && n.incarnation == incarnation {
 		if p.owners == nil {
 			p.owners = make(map[string]leaseOwner, len(proved))
 		}
 
 		for id, pr := range proved {
+			owner, taken := p.owners[id]
+			adopted := taken && owner.node == node && owner.incarnation == incarnation && owner.requestID == 0
+
 			// A MOVE WITH NO RECORDED HASH (before migration 180) IS NOT RESTORED: its fence would have no
-			// proof that could ever lift it.
-			if _, taken := p.owners[id]; taken || pr.Incarnation == "" || pr.Incarnation == incarnation ||
-				pr.CustodyHash == ([sha256.Size]byte{}) {
+			// proof that could ever lift it. A RECORD THIS PLANE MADE IS NOT REPLACED, but a guess is.
+			if (taken && !adopted) || pr.Incarnation == "" || pr.CustodyHash == ([sha256.Size]byte{}) {
 				continue
 			}
 
 			p.owners[id] = leaseOwner{node: node, incarnation: pr.Incarnation, requestID: pr.RequestID,
-				custodyHash: pr.CustodyHash, proved: true}
+				custodyHash: pr.CustodyHash, proved: true, seq: owner.seq}
 		}
 	}
 
 	p.adoptOwnershipLocked(node, incarnation, leaseIDs, false, keep)
 }
 
-// CustodyHashOf is the custody hash a process of a node registered with, in the ledger's spelling,
-// empty when this plane knows none.
-func (p *Plane) CustodyHashOf(node, incarnation string) string {
+// NoteCustodyHash is the custody hash a process says on its custody claim (#2345), kept where this plane
+// knows none for it: a superseded process registered before this plane's restart, or its hash was pruned
+// as it held nothing. A hash its registration said is never replaced. The hash names only the process's
+// own secret, so a wrong one costs nobody but that process.
+func (p *Plane) NoteCustodyHash(node, incarnation string, hash [sha256.Size]byte) {
+	if hash == ([sha256.Size]byte{}) {
+		return
+	}
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	h, ok := p.custodyHashes[[2]string{node, incarnation}]
-	if !ok || h == ([sha256.Size]byte{}) {
-		return ""
+	key := [2]string{node, incarnation}
+	if known := p.custodyHashes[key]; known != ([sha256.Size]byte{}) {
+		return
 	}
 
-	return hex.EncodeToString(h[:])
+	if p.custodyHashes == nil {
+		p.custodyHashes = make(map[[2]string][sha256.Size]byte)
+	}
+
+	p.custodyHashes[key] = hash
+}
+
+// Holding is who this plane says holds a lease: its node and process, whether a proved custody claim
+// moved it there, and the custody hash its holder is known by, in the ledger's spelling (empty for none).
+func (p *Plane) Holding(leaseID string) (node, incarnation string, proved bool, hash string, ok bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	owner, ok := p.owners[leaseID]
+	if !ok {
+		return "", "", false, "", false
+	}
+
+	if owner.custodyHash != ([sha256.Size]byte{}) {
+		hash = hex.EncodeToString(owner.custodyHash[:])
+	}
+
+	return owner.node, owner.incarnation, owner.proved, hash, true
 }
 
 // AdoptOwnershipWithInventory atomically restores owners and records whether
@@ -3026,8 +3059,22 @@ func (p *Plane) claimCustody(
 			// learned it was superseded, and a destroy cannot find it without one.
 			if owner.requestID == 0 {
 				owner.requestID = claim.RequestID
-				p.owners[id] = owner
 			}
+
+			// A HASH LEARNT SINCE (#2345), its claim's header after a prune or a restart, and a fence the
+			// ledger keeps for it, are taken into its own record.
+			if owner.custodyHash == ([sha256.Size]byte{}) {
+				owner.custodyHash = p.custodyHashes[[2]string{node, incarnation}]
+			}
+
+			if restored, provedHash := provedClaimant(claim, incarnation); restored && !owner.proved {
+				owner.proved = true
+				if owner.custodyHash == ([sha256.Size]byte{}) {
+					owner.custodyHash = provedHash
+				}
+			}
+
+			p.owners[id] = owner
 
 			held = append(held, id)
 
@@ -3081,6 +3128,10 @@ func provedByLaunch(
 	case taken && owner.node != node:
 		return false
 	case taken && owner.requestID != 0 && owner.incarnation != l.Incarnation:
+		return false
+	// A PROVED HOLDER IS MOVED ONLY ON ITS OWN SECRET (#2347), never on its launch's, whatever request
+	// its record carries.
+	case taken && owner.proved && owner.incarnation != l.Incarnation:
 		return false
 	}
 

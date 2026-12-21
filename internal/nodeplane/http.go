@@ -1607,6 +1607,24 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request) {
 
 	h.plane.AdoptOwnershipRestoring(req.Node, req.Incarnation, open, quarantined, proved)
 
+	// A LEASE THE LEDGER FENCES TO ANOTHER PROCESS THAT THIS PLANE GAVE THE REGISTRANT (#2345), on its
+	// claimant's withdrawal, is recorded as the registrant's, so a later restart fences it to nobody gone.
+	if holders, ok := h.store.(provedHolders); ok {
+		for id, pr := range proved {
+			n, holder, _, hash, held := h.plane.Holding(id)
+			if !held || n != req.Node || holder != req.Incarnation || pr.Incarnation == req.Incarnation ||
+				pr.CustodyHash == ([sha256.Size]byte{}) {
+				continue
+			}
+
+			if err := holders.RecordProvedHolder(r.Context(), id, holder, hash); err != nil {
+				h.log.Warn("could not record a lease a withdrawn claimant's process left as the registrant's; a "+
+					"restarted control plane may fence it to the withdrawn process", "node", req.Node, "lease", id,
+					"error", err)
+			}
+		}
+	}
+
 	h.log.Info("node registered",
 		"node", req.Node, "provider", req.Provider, "guest_os", req.GuestOS)
 
@@ -1900,7 +1918,14 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 		proofs = append(proofs, sha256.Sum256(raw))
 	}
 
+	// THE CLAIMANT'S OWN HASH, said beside every claim (#2345), kept where this plane knows none: what a
+	// proved move is recorded under, and what its fence is restored and lifted by.
+	if said, ok := parseCustodyHash(r.Header.Get(nodeapi.HeaderCustodyHash)); ok {
+		h.plane.NoteCustodyHash(node, incarnation, said)
+	}
+
 	claims := make([]CustodyClaim, 0, len(req.LeaseIDs))
+	launches := make(map[string]*LedgerLaunch, len(req.LeaseIDs))
 
 	for _, id := range req.LeaseIDs {
 		lease, err := h.store.Lease(r.Context(), id)
@@ -1956,6 +1981,7 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 
+			launches[id] = claim.Launch
 			claims = append(claims, claim)
 		}
 	}
@@ -1986,17 +2012,29 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// A PROVED MOVE IS RECORDED ON THE LEASE (#2340), naming its claimant, which alone may renew it
-		// now: what an operator is told a lease its claimant stopped renewing by. It decides nothing,
-		// so a write that fails is said and the claim stands.
-		if req.ProvedOnly {
-			if holders, ok := h.store.(provedHolders); ok {
-				if err := holders.RecordProvedHolder(lookup, id, incarnation,
-					h.plane.CustodyHashOf(node, incarnation)); err != nil {
-					h.log.Warn("could not record the process a proved custody claim moved a lease to; "+
-						"billet leases will not name it if it stops renewing", "node", node, "lease", id,
-						"incarnation", incarnation, "error", err)
-				}
+	}
+
+	// A PROVED HOLDING IS RECORDED ON THE LEASE (#2340, #2345), naming its claimant and the hash it is
+	// known by: what an operator is told a lease its claimant stopped renewing by, and what a restarted
+	// plane restores its fence from. Written wherever the ledger says otherwise, at the move and at every
+	// claim after it, so a write that failed, or a hash learnt since, is put right by the claimant's next
+	// claim; a failure is said and the claim stands. A known hash is never written over with none.
+	if holders, ok := h.store.(provedHolders); ok {
+		for _, id := range held {
+			n, holder, proved, hash, ok := h.plane.Holding(id)
+			if !ok || !proved || n != node || holder != incarnation {
+				continue
+			}
+
+			if l := launches[id]; l != nil && l.ProvedBy == incarnation &&
+				(hash == "" || hash == hex.EncodeToString(l.ProvedHash[:])) {
+				continue
+			}
+
+			if err := holders.RecordProvedHolder(lookup, id, incarnation, hash); err != nil {
+				h.log.Warn("could not record the process a proved custody claim moved a lease to; a "+
+					"restarted control plane will not fence the lease to it until its next claim lands",
+					"node", node, "lease", id, "incarnation", incarnation, "error", err)
 			}
 		}
 	}

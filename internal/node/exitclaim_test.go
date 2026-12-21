@@ -2,10 +2,15 @@ package node
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/dispatch"
 )
 
 // claimingLedger is the handover host's ledger answering the exit claim (#2347) as the plane does: a
@@ -17,6 +22,10 @@ type claimingLedger struct {
 	mu      sync.Mutex
 	moves   bool
 	claimed [][]string
+	// err is what a claim answers beside what it held, as the client joins a batch's failures.
+	err error
+	// onMove runs when a claim moves the lease, where something other than renewal said held elsewhere.
+	onMove func()
 }
 
 func (l *claimingLedger) ClaimPredecessors(_ context.Context, leaseIDs []string) ([]string, error) {
@@ -25,12 +34,16 @@ func (l *claimingLedger) ClaimPredecessors(_ context.Context, leaseIDs []string)
 
 	l.claimed = append(l.claimed, slices.Clone(leaseIDs))
 	if !l.moves {
-		return nil, nil
+		return nil, l.err
 	}
 
 	l.heldElsewhere.Store(false)
 
-	return slices.Clone(leaseIDs), nil
+	if l.onMove != nil {
+		l.onMove()
+	}
+
+	return slices.Clone(leaseIDs), l.err
 }
 
 // claims is every exit claim made so far.
@@ -170,7 +183,8 @@ func TestAnUnlockedNodeNeverMakesTheExitClaim(t *testing.T) {
 }
 
 // A RECOVERY TAKES A SURVIVOR WHOSE CLAIMANT ENDED ON THE EXIT CLAIM (#2347): its take is answered held
-// elsewhere, the claim moves the lease, and the take is made again and adopts it.
+// elsewhere, the claim moves the lease, and the take is made again and adopts it, measured as an adopted
+// job is: a take refused and not made again would hold it unmeasured.
 func TestARecoveryTakesASurvivorWhoseClaimantEnded(t *testing.T) {
 	h := newHandoverHost(t)
 	ledger := &claimingLedger{recordingLedger: h.rec, moves: true}
@@ -180,8 +194,9 @@ func TestARecoveryTakesASurvivorWhoseClaimantEnded(t *testing.T) {
 
 	h.rec.heldElsewhere.Store(true)
 
-	current := New(ledger, h.host, &fakeJIT{setID: 7}, h.p, nil, WithMonitor(runningMonitor(t, h.root)),
-		WithUsageCheckpoints(h.dir))
+	m := runningMonitor(t, h.root)
+	current := New(ledger, h.host, &fakeJIT{setID: 7}, h.p, nil, WithMonitor(m), WithUsageCheckpoints(h.dir))
+
 	if err := current.Recover(t.Context()); err != nil {
 		t.Fatalf("Recover = %v, want the survivor taken on the exit claim", err)
 	}
@@ -194,7 +209,85 @@ func TestARecoveryTakesASurvivorWhoseClaimantEnded(t *testing.T) {
 		t.Errorf("the recovery holds %v, want the survivor", held)
 	}
 
+	if !m.Measuring(h.name) {
+		t.Error("the recovery does not measure the survivor it took on the exit claim; its adoption was not made")
+	}
+
 	if len(h.p.destroyAttempts) != 0 {
 		t.Errorf("destroyed %v, want nothing", h.p.destroyAttempts)
+	}
+}
+
+// AN EXIT CLAIM THAT FAILED KEEPS NOTHING (#2347): a client's answer is what it held beside the
+// failures it joined, and a failure is could-not-tell, so the hold is let go as if nothing moved.
+func TestAnExitClaimThatFailedKeepsNothing(t *testing.T) {
+	h, ledger, adopter := exitHost(t, true)
+	ledger.err = errors.New("one batch of the claim was not answered")
+
+	if err := adopter.Tend(t.Context()); err != nil {
+		t.Fatalf("Tend = %v, want the hold let go", err)
+	}
+
+	if len(ledger.claims()) != 1 {
+		t.Errorf("the exit claim was made %d times, want once", len(ledger.claims()))
+	}
+
+	if held := adopter.heldLeases(); len(held) != 0 {
+		t.Errorf("after a failed exit claim the process still holds %v", held)
+	}
+
+	if len(h.p.destroyAttempts) != 0 {
+		t.Errorf("destroyed %v, want nothing", h.p.destroyAttempts)
+	}
+}
+
+// A SWEEP TAKES A QUARANTINED LEASE WHOSE CLAIMANT ENDED ON THE EXIT CLAIM (#2347): the take of its
+// runner is answered held elsewhere, the claim moves the lease, and the take is made again and adopts it.
+func TestASweepTakesAQuarantinedLeaseWhoseClaimantEnded(t *testing.T) {
+	p := &fakeProvider{kind: config.ProviderDocker}
+	a, host := newAllocatorWithHost(t)
+	r := New(a, host, &fakeJIT{setID: 7}, p, nil)
+	lease := assignedLease(t, a)
+
+	if err := r.Launch(t.Context(), lease, dockerSpec(), Job{RequestID: 11, Event: "push"}); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+
+	if err := a.ExpireForTest(t.Context(), lease.ID); err != nil {
+		t.Fatalf("expire: %v", err)
+	}
+
+	if _, err := a.Reap(t.Context()); err != nil {
+		t.Fatalf("Reap: %v", err)
+	}
+
+	jit := &fakeJIT{setID: 7, recoverErr: fmt.Errorf("%w: lease %s", dispatch.ErrHeldElsewhere, lease.ID)}
+	ledger := &claimingLedger{recordingLedger: &recordingLedger{Allocator: a}, moves: true,
+		onMove: func() { jit.recoverErr = nil }}
+	current := New(ledger, host, jit, p, nil)
+
+	instances, err := p.List(t.Context())
+	if err != nil || len(instances) != 1 {
+		t.Fatalf("the host lists %d instances (%v), want the job's", len(instances), err)
+	}
+
+	if err := current.adoptQuarantined(t.Context(), lease.ID, instances[0]); err != nil {
+		t.Fatalf("adoptQuarantined = %v, want the lease taken on the exit claim", err)
+	}
+
+	if got := ledger.claims(); !slices.EqualFunc(got, [][]string{{lease.ID}}, slices.Equal) {
+		t.Fatalf("the exit claims made were %v, want one of the lease", got)
+	}
+
+	if len(jit.recoverCalls) != 2 {
+		t.Errorf("the runner was taken %d times, want twice: refused, then again on the claim", len(jit.recoverCalls))
+	}
+
+	if held := current.heldLeases(); !held[lease.ID] {
+		t.Errorf("the sweep holds %v, want the quarantined lease", held)
+	}
+
+	if len(p.destroyAttempts) != 0 {
+		t.Errorf("destroyed %v, want nothing", p.destroyAttempts)
 	}
 }

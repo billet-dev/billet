@@ -45,25 +45,31 @@ func TestAnUnlockedNodesRunnerMakesNoExitClaim(t *testing.T) {
 		t.Fatal("node.go declares no (*Node).Run")
 	}
 
-	gated, built := 0, false
+	// THE GATE IS A STATEMENT OF RUN'S OWN BODY, nested under nothing else, and comes before the runner
+	// is built from the options, or it reaches nothing.
+	var gate, build token.Pos
+
+	gated := 0
+
+	for _, stmt := range run.Body.List {
+		if s, ok := stmt.(*ast.IfStmt); ok && render(s.Cond) == "cfg.Node.AllowUnlockedDeployment" &&
+			len(s.Body.List) == 1 && s.Else == nil && s.Init == nil &&
+			render(s.Body.List[0]) == "runnerOpts = append(runnerOpts, node.WithUnlockedCustody())" {
+			gated++
+			gate = s.Pos()
+		}
+	}
 
 	ast.Inspect(run.Body, func(n ast.Node) bool {
-		switch s := n.(type) {
-		case *ast.IfStmt:
-			if render(s.Cond) == "cfg.Node.AllowUnlockedDeployment" && len(s.Body.List) == 1 &&
-				render(s.Body.List[0]) == "runnerOpts = append(runnerOpts, node.WithUnlockedCustody())" &&
-				s.Else == nil {
-				gated++
-			}
-		case *ast.CallExpr:
-			if render(s.Fun) == "NewNodeRunner" && len(s.Args) == 5 && render(s.Args[4]) == "runnerOpts" &&
-				s.Ellipsis.IsValid() {
-				built = true
-			}
+		if s, ok := n.(*ast.CallExpr); ok && render(s.Fun) == "NewNodeRunner" && len(s.Args) == 5 &&
+			render(s.Args[4]) == "runnerOpts" && s.Ellipsis.IsValid() {
+			build = s.Pos()
 		}
 
 		return true
 	})
+
+	built := build.IsValid() && gate.IsValid() && gate < build
 
 	calls := 0
 
@@ -81,6 +87,6 @@ func TestAnUnlockedNodesRunnerMakesNoExitClaim(t *testing.T) {
 	}
 
 	if !built {
-		t.Error("(*Node).Run does not build its runner with runnerOpts, so the option reaches nothing")
+		t.Error("(*Node).Run does not build its runner with runnerOpts after the gate, so the option reaches nothing")
 	}
 }

@@ -507,10 +507,11 @@ UPDATE leases SET proved_holder = @proved_holder, proved_at = @proved_at,
 -- name: ListProvedLeases :many
 -- A node's open leases a proved custody claim moved (#2345), each with its request, its claimant and
 -- the custody hash that claimant registered with: what the node's registration restores their fences
--- from, quarantined ones included, which the launched set leaves out.
+-- from, quarantined ones included, which the launched set leaves out. `node || ''`, as
+-- ListLeaseIDsOnNode says, so SQLite reads the open leases' index, not every lease the node held.
 SELECT id, request_id, proved_holder, proved_custody_hash
   FROM leases
- WHERE phase NOT IN ('done','failed') AND node = @node AND proved_holder <> ''
+ WHERE node || '' = CAST(@node AS TEXT) AND phase NOT IN ('done','failed') AND proved_holder <> ''
  ORDER BY id;
 
 -- name: ListFencedUnrenewed :many
