@@ -52,6 +52,13 @@ const e2fsckUncorrected = 4
 // lineage is at its limit or unrecorded, and a damaged result says nothing about
 // the generation it was made from.
 func (c *Client) GenerationDamaged(ctx context.Context, key, generation string) (bool, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return false, pinErr
+	}
+
 	if err := checkCacheKey(key); err != nil {
 		return false, err
 	}
@@ -205,6 +212,13 @@ func (c *Client) generationMap(d mappedDevice, pool string) bool {
 // without that lock sweeps nothing (errNoMapLock), since what it would unmap may be
 // another process's read in progress.
 func (c *Client) SweepGenerationMaps(ctx context.Context) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if c.mapLock == "" {
 		return errNoMapLock
 	}

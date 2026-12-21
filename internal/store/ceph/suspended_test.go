@@ -90,7 +90,7 @@ func fakeArgs(args []string) ([]string, map[string]string) {
 	valued := map[string]bool{
 		"--id": true, "--conf": true, "--keyring": true, "--format": true, "-p": true, "--image-id": true,
 		"--from-snap": true, "-o": true, "--rbd_blocklist_on_break_lock": true, "--image-feature": true,
-		"--snap": true,
+		"--snap": true, "-m": true,
 	}
 
 	var words []string

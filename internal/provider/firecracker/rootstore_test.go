@@ -96,6 +96,11 @@ type emptyStoreDisk struct{ *fakeDisk }
 
 func (emptyStoreDisk) RootStoreID(context.Context) (string, error) { return "", nil }
 
+// PinStore answers the store RootStoreID does, none, as one client answers both (#2369).
+func (emptyStoreDisk) PinStore(ctx context.Context, _ string) (context.Context, string, error) {
+	return ctx, "", nil
+}
+
 // storeRecordingDisk is a root disk that makes its clone in store, recording it through the
 // launch's callback first (#707); recordedAt is the jail's record when the clone was
 // asked, and recordedDiscards each discard by the jail's record.
@@ -422,8 +427,9 @@ func TestAForkLetsGoOfItsViewOnlyWhereItsDiskWasMade(t *testing.T) {
 	}
 }
 
-// A FAILED LAUNCH'S ROOT DISK IS DISCARDED ONLY IN THE STORE IT WAS MADE IN TOO (#1285): its
-// unwind keeps the jail, which names the clone, rather than discard in another store.
+// A FAILED LAUNCH'S ROOT DISK IS DISCARDED ONLY IN THE STORE IT WAS MADE IN TOO (#1285): bound to it from the
+// launch's start (#2369), its unwind discards there, by that store's monitors, though the configuration has since
+// named another, and never in the other.
 func TestAnUnwindDiscardsOnlyInTheStoreItsRootDiskWasMadeIn(t *testing.T) {
 	t.Parallel()
 
@@ -442,20 +448,20 @@ func TestAnUnwindDiscardsOnlyInTheStoreItsRootDiskWasMadeIn(t *testing.T) {
 	}
 
 	if _, err := h.p.Launch(t.Context(), aSpec()); err == nil ||
-		!strings.Contains(err.Error(), "the store is ceph:bbbb/billet-cache now") {
-		t.Fatalf("a launch whose store changed before its unwind = %v, want the unwind refused for it", err)
+		!strings.Contains(err.Error(), "Operation not permitted") {
+		t.Fatalf("a launch refused its bridge = %v, want it failed for that", err)
 	}
 
 	h.disk.mu.Lock()
 	discarded := slices.Contains(h.disk.discarded, theInstance)
+	stores := slices.Clone(h.disk.discardStores)
 	h.disk.mu.Unlock()
 
-	if discarded {
-		t.Fatal("a failed launch's root disk was discarded in a store other than the one it was made in")
-	}
-
-	if _, err := os.Stat(h.p.jailFor(theInstance).dir()); err != nil {
-		t.Fatalf("the jail that names the clone went: %v", err)
+	if !discarded || len(stores) == 0 || slices.ContainsFunc(stores, func(s string) bool {
+		return s != "ceph:aaaa/billet-cache"
+	}) {
+		t.Fatalf("a failed launch's root disk was discarded %t, bound to %v; want it discarded in the store it was "+
+			"made in alone", discarded, stores)
 	}
 }
 
@@ -684,6 +690,19 @@ func (d *retryingDisk) CloneRootRecording(
 	}
 
 	return d.CloneRoot(ctx, image, name, capacity)
+}
+
+// PinStore binds nothing, as a thin pool's disk, whose root is its own until it falls back to a store, binds
+// nothing at a launch (#2369): it answers the store RootStoreID names.
+func (d *retryingDisk) PinStore(ctx context.Context, _ string) (context.Context, string, error) {
+	id, err := d.RootStoreID(ctx)
+
+	return ctx, id, err
+}
+
+// PinRootStore proves the store recorded holds name and binds nothing, as PinStore.
+func (d *retryingDisk) PinRootStore(ctx context.Context, name, recorded string) (context.Context, error) {
+	return ctx, d.RootStoreHolds(ctx, name, recorded)
 }
 
 func (d *retryingDisk) DiscardRootRecorded(ctx context.Context, name, recorded string) error {

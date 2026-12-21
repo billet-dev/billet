@@ -54,6 +54,13 @@ func (c *Client) ImportGeneration(
 	image, rawPath, machine, runnerVersion, kernel, guestContract string,
 	now time.Time,
 ) (string, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return "", pinErr
+	}
+
 	return c.ImportCompletedGeneration(ctx, image, rawPath, machine, runnerVersion, kernel,
 		guestContract, nil, now)
 }
@@ -68,6 +75,13 @@ func (c *Client) ImportCompletedGeneration(
 	components *GenerationComponents,
 	now time.Time,
 ) (string, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return "", pinErr
+	}
+
 	return c.importSnapshot(ctx, GenerationPrefix, image, rawPath, machine, runnerVersion, kernel,
 		guestContract, components, "", now)
 }
@@ -81,6 +95,13 @@ func (c *Client) ImportCompletionRoot(
 	image, rawPath, machine, runnerVersion, kernel, guestContract, owner string,
 	now time.Time,
 ) (string, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return "", pinErr
+	}
+
 	if strings.TrimSpace(owner) == "" {
 		return "", fmt.Errorf("ceph: a completion root needs an owner, or no pull could remove it")
 	}

@@ -34,6 +34,10 @@ const (
 // fakeStore is the site's Ceph store as a Disk sees it.
 type fakeStore struct {
 	mu sync.Mutex
+	// boundReleases says, for each origin released, whether it ran under a context this store bound (#2369), and
+	// cloneStores the store each clone made in the store was bound to, "" for none.
+	boundReleases []bool
+	cloneStores   []string
 	// origins is each origin in the pool and its generation.
 	origins map[string]string
 	created int
@@ -70,13 +74,21 @@ type fakeStore struct {
 	id        string
 	elsewhere map[string]map[string]string
 	onStoreID func(asked int)
+	// own is the store this client first found, its store for its life, as the Ceph client's is (#2369): every
+	// later StoreID and pin of another is refused, until moveStore, which stands a node started again; and
+	// afterPin runs once a pin is taken, with no lock held, to move the configuration under a bound operation.
+	own      string
+	afterPin func()
 }
 
-// moveStore stands the node's configuration moved to another store, id: the origins of the
-// one it had are set aside as that store's, and id's own become the ones there.
+// moveStore stands the node started again on a configuration moved to another store, id: the origins of the
+// one it had are set aside as that store's, and id's own become the ones there, and its client's store is the one
+// it finds next.
 func (s *fakeStore) moveStore(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	s.own = ""
 
 	if s.elsewhere == nil {
 		s.elsewhere = map[string]map[string]string{}
@@ -103,9 +115,16 @@ func (s *fakeStore) heldElsewhere(id, origin string) bool {
 	return ok
 }
 
-func (s *fakeStore) CloneRoot(_ context.Context, image, name string, _ config.ByteSize) (string, error) {
+func (s *fakeStore) CloneRoot(ctx context.Context, image, name string, _ config.ByteSize) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	bound := ""
+	if id, ok := ctx.Value(storePin{}).(string); ok {
+		bound = id
+	}
+
+	s.cloneStores = append(s.cloneStores, bound)
 
 	if s.recorded[name] == "" {
 		s.unrecorded = append(s.unrecorded, name)
@@ -174,12 +193,22 @@ func (s *fakeStore) MapOrigin(_ context.Context, generation, name string) (*ceph
 	return &ceph.OriginDevice{Path: "/dev/rbd" + strconv.Itoa(len(s.mapped)), Size: s.size}, nil
 }
 
-func (s *fakeStore) ReleaseOrigin(_ context.Context, name string) error {
+func (s *fakeStore) ReleaseOrigin(ctx context.Context, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.boundReleases = append(s.boundReleases, ctx.Value(storePin{}) != nil)
+
 	if s.releaseErr != nil {
 		return s.releaseErr
+	}
+
+	// RELEASED IN THE STORE IT IS BOUND TO, whatever the configuration names now.
+	if bound, ok := ctx.Value(storePin{}).(string); ok && bound != cmp.Or(s.id, "ceph:fake/billet-cache") {
+		delete(s.elsewhere[bound], name)
+		s.released = append(s.released, name+"@"+bound)
+
+		return nil
 	}
 
 	delete(s.origins, name)
@@ -224,10 +253,25 @@ func (s *fakeStore) PurgeTrash(context.Context) (int, error) {
 	return 0, nil
 }
 
-func (s *fakeStore) StoreID(context.Context) (string, error) {
+func (s *fakeStore) StoreID(ctx context.Context) (string, error) {
+	// UNDER A BINDING, ITS STORE, asked of nothing, as the Ceph client's StoreID answers its pin (#2369).
+	if bound, ok := ctx.Value(storePin{}).(string); ok {
+		return bound, nil
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	id, err := s.readStoreLocked()
+	if err != nil {
+		return "", err
+	}
+
+	return id, s.ownLocked(id)
+}
+
+// readStoreLocked asks the configuration which store it names, as the client's command does.
+func (s *fakeStore) readStoreLocked() (string, error) {
 	s.storeIDs++
 
 	if s.onStoreID != nil {
@@ -239,6 +283,19 @@ func (s *fakeStore) StoreID(context.Context) (string, error) {
 	}
 
 	return cmp.Or(s.id, "ceph:fake/billet-cache"), nil
+}
+
+// ownLocked holds this client to id, the first store it accepted, as the client's ownStore does.
+func (s *fakeStore) ownLocked(id string) error {
+	if s.own == "" {
+		s.own = id
+	}
+
+	if id != s.own {
+		return errors.New("the store is " + id + ", and this client's operations are in " + s.own)
+	}
+
+	return nil
 }
 
 func (s *fakeStore) RemoveRootGeneration(_ context.Context, name, generation string) error {
@@ -3695,5 +3752,82 @@ func (h *fakeHost) closeLoop(t *testing.T, loop string) {
 		if err := h.tearDownLoop(loop); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// storePin marks a context a fakeStore bound.
+type storePin struct{}
+
+// PinStore binds ctx to this store, as the Ceph client binds an operation to one cluster (#2369): a context bound
+// already answers its binding and asks nothing, and the store is held to the client's own.
+func (s *fakeStore) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	if bound, ok := ctx.Value(storePin{}).(string); ok {
+		if expected != "" && bound != expected {
+			return ctx, "", errors.New("the operation is bound to " + bound + ", not " + expected)
+		}
+
+		return ctx, bound, nil
+	}
+
+	// THE STORE EXPECTED COMPARED BEFORE IT IS ACCEPTED, as the client's heldTo compares it: a refused store is
+	// never adopted as the client's own.
+	s.mu.Lock()
+	id, err := s.readStoreLocked()
+
+	switch {
+	case err != nil:
+	case expected != "" && id != expected:
+		err = errors.New("the store is " + id + ", not " + expected)
+	default:
+		err = s.ownLocked(id)
+	}
+
+	after := s.afterPin
+	s.mu.Unlock()
+
+	if err != nil {
+		return ctx, "", err
+	}
+
+	if after != nil {
+		after()
+	}
+
+	return context.WithValue(ctx, storePin{}, id), id, nil
+}
+
+// A LAUNCH THE POOL CANNOT TAKE IS RECORDED IN, AND CLONED IN, ONE CLUSTER (#2369): the store recorded for it and
+// the clone made there are that one cluster's, whatever its configuration does between them, and its store asked
+// once.
+func TestAFallbackCloneIsBoundToTheStoreItRecords(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.host.status = "0 2097152 thin-pool 1 10/4096 16384000/16384000 - out_of_data_space discard_passdown " +
+		"error_if_no_space - 1024"
+
+	// THE CONFIGURATION MOVED ONCE THE STORE IS RECORDED, before the clone is asked.
+	record := h.recorder(nameA)
+	moving := func(store string) error {
+		err := record(store)
+
+		h.store.mu.Lock()
+		h.store.id = otherStore
+		h.store.mu.Unlock()
+
+		return err
+	}
+
+	if _, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, moving); err != nil {
+		t.Fatal(err)
+	}
+
+	h.store.mu.Lock()
+	bound, asked, recorded := slices.Clone(h.store.cloneStores), h.store.storeIDs, h.store.recorded[nameA]
+	h.store.mu.Unlock()
+
+	if recorded == "" || !slices.Equal(bound, []string{recorded}) || asked != 1 {
+		t.Errorf("the fallback's clones ran bound to %v with its store asked %d times, want one clone bound to the "+
+			"store recorded, %q, and one ask", bound, asked, recorded)
 	}
 }

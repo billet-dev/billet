@@ -2726,3 +2726,45 @@ func TestARunThatCouldNotReadTheHomeNamesTheRemovalOpen(t *testing.T) {
 		t.Fatalf("the open removal reads %+v, %v; want it untouched", after, err)
 	}
 }
+
+// PinWhere answers Where, pinning nothing: a fake has one cluster.
+func (f *removerFake) PinWhere(ctx context.Context) (context.Context, string, error) {
+	where, err := f.Where(ctx)
+
+	return ctx, where, err
+}
+
+// PinWhere answers Where, pinning nothing: a fake has one cluster.
+func (h *heldRemover) PinWhere(ctx context.Context) (context.Context, string, error) {
+	where, err := h.Where(ctx)
+
+	return ctx, where, err
+}
+
+// PinWhere answers Where, pinning nothing: a fake has one cluster.
+func (r loggingRemover) PinWhere(ctx context.Context) (context.Context, string, error) {
+	where, err := r.Where(ctx)
+
+	return ctx, where, err
+}
+
+// PinWhere answers Where, pinning nothing: a fake has one cluster.
+func (r liveRemover) PinWhere(ctx context.Context) (context.Context, string, error) {
+	where, err := r.Where(ctx)
+
+	return ctx, where, err
+}
+
+// PinWhere answers Where, pinning nothing: a fake has one cluster.
+func (c *incarnationCluster) PinWhere(ctx context.Context) (context.Context, string, error) {
+	where, err := c.Where(ctx)
+
+	return ctx, where, err
+}
+
+// PinWhere answers Where, pinning nothing: a fake has one cluster.
+func (r *ownerHomeReader) PinWhere(ctx context.Context) (context.Context, string, error) {
+	where, err := r.Where(ctx)
+
+	return ctx, where, err
+}

@@ -213,7 +213,16 @@ func realTrashEntries(ctx context.Context, t *testing.T, bin string, cfg config.
 func realRemoveByID(t *testing.T, bin string, cfg config.CephConfig, id string, names ...string) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 3*time.Minute)
+	realRemoveByIDIn(t.Context(), t, bin, cfg, id, names...)
+}
+
+// realRemoveByIDIn is realRemoveByID under ctx, whose sandbox binding (bindSandbox) its every command carries.
+func realRemoveByIDIn(ctx context.Context, t *testing.T, bin string, cfg config.CephConfig, id string,
+	names ...string,
+) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 	defer cancel()
 
 	rbd := func(args ...string) ([]byte, error) { return realRBD(ctx, bin, cfg, args...) }

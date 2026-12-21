@@ -514,12 +514,16 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 	}
 
 	if cmd.RootHeld {
-		if err := r.rootHeldIn(ctx, cmd.Store, out); err != nil {
+		pinned, err := r.rootHeldIn(ctx, cmd.Store, out)
+		if err != nil {
 			out.NothingStarted = r.nothingStarted(ctx, name)
 			out.NotAttempted = out.NothingStarted && out.RootRefused == nodeapi.RootUnmeasured
 
 			return err
 		}
+
+		// ITS CLONE BOUND TO THE STORE IT WAS PLACED IN (#2369), every command of its launch answered there.
+		ctx = pinned
 	}
 
 	if _, err := r.provider.Launch(ctx, spec); err != nil {
@@ -994,7 +998,16 @@ func (r *Runner) goldenDisks(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 
 	// HELD TO THE STORE THE PLANE NAMES, before and after the enumeration (VersionGoldenListingProof, #516 stage
 	// 4b): a listing of another store, or of one that changed under it, says nothing of the named one's families.
+	// AND BOUND TO IT (#2369): its two reads of the store and the enumeration between them are answered by one
+	// cluster.
 	if cmd.Store != "" {
+		pinned, err := r.storePinned(ctx, cmd.Store)
+		if err != nil {
+			return err
+		}
+
+		ctx = pinned
+
 		if err := r.listingStore(ctx, cmd.Store); err != nil {
 			return err
 		}
@@ -1022,6 +1035,28 @@ func (r *Runner) goldenDisks(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 	}
 
 	return nil
+}
+
+// storePinned is ctx bound to the one cluster store is (#2369), where this node's provider binds its store
+// operations, so that what an operation held to store reads and what it removes are answered by that cluster
+// alone, however the host's configuration moves while it runs; a provider that binds none has nothing to move.
+// A binding to another store is refused, and one that cannot be read is could-not-tell.
+func (r *Runner) storePinned(ctx context.Context, store string) (context.Context, error) {
+	pinner, ok := r.provider.(provider.StorePinner)
+	if !ok {
+		return ctx, nil
+	}
+
+	pinned, id, err := pinner.PinStore(ctx, store)
+	if err != nil {
+		return ctx, fmt.Errorf("bind this node's store operations to %s: %w", store, err)
+	}
+
+	if id != store {
+		return ctx, fmt.Errorf("this node is on store %s, not %s, so nothing of that store is done here", id, store)
+	}
+
+	return pinned, nil
 }
 
 // listingStore refuses unless this node's provider says it is on store.
@@ -1054,6 +1089,14 @@ func (r *Runner) goldenReclaim(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	// ONLY FROM THE STORE THE PLANE NAMES (VersionGoldenStorage, #516 stage 4): a family absent from another
 	// store says nothing of the one the golden's disk is in, and its removal would end the golden's charge.
 	if cmd.Store != "" {
+		// BOUND TO IT (#2369): every family is read and removed in the cluster the plane named.
+		pinned, err := r.storePinned(ctx, cmd.Store)
+		if err != nil {
+			return err
+		}
+
+		ctx = pinned
+
 		ids, err := capability[provider.GoldenStore](r.provider, "say which store it is on")
 		if err != nil {
 			return err
@@ -1317,11 +1360,14 @@ func (r *Runner) workspaceLaunch(
 	// so in a store it is not on. With no instance there its VMM is proved gone and the
 	// checkout is kept for a person to recover; with one, it cannot tell.
 	if cmd.Store != "" {
-		if err := r.onStore(ctx, cmd.Store, "claimed"); err != nil {
+		pinned, err := r.onStore(ctx, cmd.Store, "claimed")
+		if err != nil {
 			out.Stopped = !started
 
 			return err
 		}
+
+		ctx = pinned
 	}
 
 	// A FORK ONLY WHERE ITS COPY CAN BE MADE, AND ONLY OF A VIEW IT NAMES WHOLE, refused
@@ -1741,9 +1787,12 @@ func (r *Runner) workspaceView(ctx context.Context, cmd nodeapi.WorkspaceCommand
 
 	// ITS CHECKOUT ONLY IN THE STORE THE VIEW NAMES (#1085).
 	if cmd.Store != "" {
-		if err := r.onStore(ctx, cmd.Store, "viewed"); err != nil {
+		pinned, err := r.onStore(ctx, cmd.Store, "viewed")
+		if err != nil {
 			return err
 		}
+
+		ctx = pinned
 	}
 
 	snap, err := host.TakeView(ctx, name, cmd.Workspace, cmd.View)
@@ -1767,9 +1816,12 @@ func (r *Runner) workspaceReleaseView(ctx context.Context, cmd nodeapi.Workspace
 	// A VIEW IS RELEASED ONLY IN THE STORE IT WAS TAKEN IN: one this node's store does not
 	// hold is not gone for that.
 	if cmd.Store != "" {
-		if err := r.onStore(ctx, cmd.Store, "released"); err != nil {
+		pinned, err := r.onStore(ctx, cmd.Store, "released")
+		if err != nil {
 			return err
 		}
+
+		ctx = pinned
 	}
 
 	return host.ReleaseView(ctx, provider.CheckoutView{ID: cmd.View, Workspace: cmd.ViewWorkspace, Snap: cmd.ViewSnap})
@@ -2108,9 +2160,12 @@ func (r *Runner) workspaceDiscard(ctx context.Context, cmd nodeapi.WorkspaceComm
 		return errors.New("the discard names no store, so the checkout is not discarded here")
 	}
 
-	if err := r.onStore(ctx, cmd.Store, "discarded"); err != nil {
+	pinned, err := r.onStore(ctx, cmd.Store, "discarded")
+	if err != nil {
 		return err
 	}
+
+	ctx = pinned
 
 	// A DISCARD KEEPING ITS CHECKOUT (#1688) DISCARDS ITS GENERATIONS ALONE, on a backend that
 	// can, or nothing: the checkout is what a recovery starts the workspace on again.
@@ -2477,25 +2532,32 @@ func secretsResult(secrets provider.SecretsOutcome, out *nodeapi.WorkspaceResult
 	}
 }
 
-// onStore refuses unless this node's provider says it is on store: a checkout in one
-// store is never claimed, mapped or discarded from another (#1085).
-func (r *Runner) onStore(ctx context.Context, store, what string) error {
+// onStore refuses unless this node's provider says it is on store, and answers ctx bound to that store's cluster
+// (#2369): a checkout in one store is never claimed, mapped or discarded from another (#1085), nor in another by
+// a configuration moved while the operation runs.
+func (r *Runner) onStore(ctx context.Context, store, what string) (context.Context, error) {
 	ids, err := capability[provider.GoldenStore](r.provider, "say which store it is on")
 	if err != nil {
-		return err
+		return ctx, err
 	}
 
-	id, err := ids.StoreID(ctx)
+	pinned, err := r.storePinned(ctx, store)
 	if err != nil {
-		return fmt.Errorf("read which store this node is on, so the checkout in %s is not %s here: %w", store, what,
-			err)
+		return ctx, fmt.Errorf("the checkout in %s is not %s here: %w", store, what, err)
+	}
+
+	id, err := ids.StoreID(pinned)
+	if err != nil {
+		return ctx, fmt.Errorf("read which store this node is on, so the checkout in %s is not %s here: %w", store,
+			what, err)
 	}
 
 	if id != store {
-		return fmt.Errorf("this node is on store %s, and the checkout is in %s, so it is not %s here", id, store, what)
+		return ctx, fmt.Errorf("this node is on store %s, and the checkout is in %s, so it is not %s here", id, store,
+			what)
 	}
 
-	return nil
+	return pinned, nil
 }
 
 func wireSnapshotEvidence(e provider.SnapshotEvidence) nodeapi.SnapshotEvidence {
@@ -2529,32 +2591,51 @@ func providerGenerationEvidence(e nodeapi.GenerationEvidence) provider.Generatio
 // rootHeldIn refuses a held golden build (#516 stage 4c) on a provider that holds no root, or on a node whose
 // store, as it registers it (provider.GoldenStore, read as a listing reads it), is not store: said in out's
 // closed words, a store it could not read as could-not-tell.
-func (r *Runner) rootHeldIn(ctx context.Context, store string, out *nodeapi.WorkspaceResult) error {
+func (r *Runner) rootHeldIn(ctx context.Context, store string, out *nodeapi.WorkspaceResult) (context.Context,
+	error,
+) {
 	if _, ok := r.provider.(provider.RootHolder); !ok {
 		out.RootRefused = nodeapi.RootUnheld
 
-		return errors.New("this node's provider holds no golden build's root to what it reserved")
+		return ctx, errors.New("this node's provider holds no golden build's root to what it reserved")
 	}
 
 	ids, ok := r.provider.(provider.GoldenStore)
 	if !ok {
 		out.RootRefused = nodeapi.RootStoreMismatch
 
-		return errors.New("this node's provider says no store it is on, and the build was placed in one")
+		return ctx, errors.New("this node's provider says no store it is on, and the build was placed in one")
+	}
+
+	// BOUND TO ITS STORE (#2369), where the provider binds: read there, and the launch's every command after.
+	if pinner, ok := r.provider.(provider.StorePinner); ok {
+		// NONE EXPECTED HERE, so a store that is not the build's is told from one that cannot be read, below.
+		pinned, _, err := pinner.PinStore(ctx, "")
+		if err != nil {
+			// A STORE MEASURED TO BE ANOTHER IS A MISMATCH, never could-not-tell asked again.
+			out.RootRefused = nodeapi.RootUnmeasured
+			if provider.IsStoreElsewhere(err) {
+				out.RootRefused = nodeapi.RootStoreMismatch
+			}
+
+			return ctx, fmt.Errorf("bind this node's store operations to %s: %w", store, err)
+		}
+
+		ctx = pinned
 	}
 
 	id, err := ids.StoreID(ctx)
 	if err != nil {
 		out.RootRefused = nodeapi.RootUnmeasured
 
-		return fmt.Errorf("read which store this node is on: %w", err)
+		return ctx, fmt.Errorf("read which store this node is on: %w", err)
 	}
 
 	if id != store {
 		out.RootRefused = nodeapi.RootStoreMismatch
 
-		return fmt.Errorf("this node is on store %s, and the build was placed in %s", id, store)
+		return ctx, fmt.Errorf("this node is on store %s, and the build was placed in %s", id, store)
 	}
 
-	return nil
+	return ctx, nil
 }

@@ -213,6 +213,13 @@ func (c *Client) Reap( //nolint:nonamedreturns // the deferred release reports t
 	plan []Reapable,
 	retention Retention,
 ) (removed []string, err error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return nil, pinErr
+	}
+
 	name, _, _ := strings.Cut(strings.TrimSpace(image), "@")
 	if name == "" {
 		return nil, fmt.Errorf("ceph: no image to reap generations of")

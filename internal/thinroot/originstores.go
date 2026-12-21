@@ -293,6 +293,13 @@ func (d *Disk) releaseUnread(ctx context.Context, reg *thinpool.Registry, origin
 		return false, err
 	}
 
+	// ONE CLUSTER FOR THE RELEASE (#2369), once there is one to ask of: where the origin is, its release and the
+	// store asked after it.
+	ctx, err = boundStore(ctx, d.store)
+	if err != nil {
+		return false, fmt.Errorf("thinroot: bind the release of %s to this node's store: %w", origin, err)
+	}
+
 	elsewhere, store, err := d.originElsewhere(ctx, reg, records, origin)
 	if err != nil {
 		return false, err
