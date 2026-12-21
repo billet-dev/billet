@@ -460,7 +460,7 @@ func TestAStopThatCannotGoOnIsUndoneWhole(t *testing.T) {
 		why    string
 	}{
 		"no claim read after the cordon": {func(r *stopRig) { r.claimReport = false }, beforeWake,
-			"the node reported no upgrade claim it read after the cordon"},
+			"the node reported no upgrade claim it read since it was asked"},
 		"a request while it waits for the claim": {func(r *stopRig) {
 			r.onSleep = func(time.Duration) { r.edge.last = r.now }
 		}, beforeWake, "the edge served a request"},
@@ -502,9 +502,9 @@ func TestAStopThatCannotGoOnIsUndoneWhole(t *testing.T) {
 		"a final edge read past the bound": {func(r *stopRig) {
 			r.onAdvance = func(to string) {
 				if to == alloc.IdleStopWakeWritten {
-					// THE JUDGE'S OWN EDGE READ QUICK, THE LAST ONE SLOW, its answer still quiet.
+					// THE CLAIM'S TWO EDGE READS AND THE JUDGE'S QUICK, THE LAST ONE SLOW, its answer still quiet.
 					ref := &edgeActivityRef{}
-					ref.store(&slowEdge{mutableActivity: r.edge, r: r, quick: 1}, make(chan struct{}))
+					ref.store(&slowEdge{mutableActivity: r.edge, r: r, quick: 3}, make(chan struct{}))
 					r.s.judge.edge = ref
 				}
 			}
@@ -555,7 +555,7 @@ func TestAStopThatCannotGoOnIsUndoneWhole(t *testing.T) {
 					r.edge.last = r.now.Add(time.Second)
 				}
 			}
-		}, afterAsked, "not idle on a second look: [request]"},
+		}, afterAsked, "the edge served a request while the host was stopping"},
 		"its wake too near once the ask is recorded": {func(r *stopRig) {
 			r.idle.l.NextWebhook = idleNow.Add(18 * time.Minute)
 			r.onAdvance = func(to string) {
@@ -659,7 +659,7 @@ func TestOnceEC2WasAskedTheWakeIsKept(t *testing.T) {
 			if d == idleAskApart {
 				r.edge.last = r.now
 			}
-		}, 1, "not idle on a second look: [request]"},
+		}, 1, "the edge served a request while the host was stopping"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
