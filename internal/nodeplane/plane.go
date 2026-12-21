@@ -2755,9 +2755,8 @@ type ProvedOwner struct {
 
 // AdoptOwnershipRestoring is AdoptOwnershipKeeping after a registration that restored the fences the
 // ledger keeps on the node's leases (proved, #2345, restored by register under the lock that made the
-// registrant current): a restored record of a lease neither leaseIDs nor keep names, one that ended since
-// proved was read, is dropped; and a lease the ledger fences to another process that this plane holds
-// as the registrant's (its claimant withdrew) is marked the registrant's proved holding.
+// registrant current): a lease the ledger fences to another process that this plane holds as the
+// registrant's (its claimant withdrew) is marked the registrant's proved holding.
 func (p *Plane) AdoptOwnershipRestoring(
 	node, incarnation string, leaseIDs []string, keep map[string]bool, proved map[string]ProvedOwner,
 ) {
@@ -2765,21 +2764,6 @@ func (p *Plane) AdoptOwnershipRestoring(
 	defer p.mu.Unlock()
 
 	p.adoptOwnershipLocked(node, incarnation, leaseIDs, false, keep)
-
-	// A RESTORED RECORD OF A LEASE THAT ENDED SINCE ITS FENCE WAS READ is dropped: its request keeps it
-	// from every prune of adoptions, and a relaunch of the request could be routed to it.
-	open := make(map[string]bool, len(leaseIDs))
-	for _, id := range leaseIDs {
-		open[id] = true
-	}
-
-	for id, pr := range proved {
-		owner, ok := p.owners[id]
-		if ok && !open[id] && !keep[id] && owner.node == node && owner.proved &&
-			owner.incarnation == pr.Incarnation && owner.requestID == pr.RequestID {
-			delete(p.owners, id)
-		}
-	}
 
 	// A LEASE THE LEDGER FENCES TO ANOTHER PROCESS THAT THIS PLANE HOLDS AS THE REGISTRANT'S (its claimant
 	// withdrew) is the registrant's proved holding, as the ledger will record it, so the two agree.

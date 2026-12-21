@@ -1631,6 +1631,15 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request) {
 
 	h.plane.AdoptOwnershipRestoring(req.Node, req.Incarnation, open, quarantined, proved)
 
+	// A FENCE RESTORED FOR A LEASE THAT ENDED WHILE THE REGISTRATION WAS IN HAND is forgotten, asked
+	// again of the ledger after the record was written, as a claim's is: its request keeps it from every
+	// prune of adoptions, and a relaunch of the request could be routed to it. A read that fails keeps it.
+	for id := range proved {
+		if _, err := h.store.Lease(r.Context(), id); errors.Is(err, alloc.ErrLeaseNotFound) {
+			h.plane.ForgetLease(req.Node, id)
+		}
+	}
+
 	// A LEASE THE LEDGER FENCES TO ANOTHER PROCESS THAT THIS PLANE GAVE THE REGISTRANT (#2345), on its
 	// claimant's withdrawal, is recorded as the registrant's, so a later restart fences it to nobody gone;
 	// only over the record read above.

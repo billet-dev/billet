@@ -462,6 +462,17 @@ type recordFailing struct {
 	hashUnread atomic.Bool
 	// hideProved answers that the node has no proved leases.
 	hideProved atomic.Bool
+	// afterRead, when set, runs after each read of a lease's launch and of a node's proved leases.
+	afterRead func()
+}
+
+func (s *recordFailing) LeaseLaunch(ctx context.Context, leaseID string) (alloc.LeaseLaunch, error) {
+	launch, err := s.Allocator.LeaseLaunch(ctx, leaseID)
+	if s.afterRead != nil {
+		s.afterRead()
+	}
+
+	return launch, err
 }
 
 func (s *recordFailing) CustodyHashOf(ctx context.Context, node, incarnation string) (string, error) {
@@ -496,7 +507,12 @@ func (s *recordFailing) ProvedLeases(ctx context.Context, node string) ([]alloc.
 		return nil, nil
 	}
 
-	return s.Allocator.ProvedLeases(ctx, node)
+	leases, err := s.Allocator.ProvedLeases(ctx, node)
+	if s.afterRead != nil {
+		s.afterRead()
+	}
+
+	return leases, err
 }
 
 // planeOverStore is planeOver with store in front of its allocator's ledger.
@@ -764,6 +780,57 @@ func TestARecordThisPlaneMadeIsNotReplaced(t *testing.T) {
 
 	if owner, ok := ownerOf(plane, id); !ok || owner.incarnation != "second" || !owner.proved {
 		t.Errorf("a proved record with no request was replaced by %+v (%v)", owner, ok)
+	}
+}
+
+// A FENCE RESTORED FOR A LEASE THAT ENDED WHILE IT WAS IN HAND IS FORGOTTEN (#2345): the lease is
+// released between the read of its fence and the record the restore writes, at a claim and at a
+// registration, and the plane keeps no record of it after either.
+func TestAFenceRestoredForALeaseThatEndedIsForgotten(t *testing.T) {
+	t.Parallel()
+
+	for _, at := range []string{"a claim", "a registration"} {
+		a := openLedger(t)
+		id := provedBeforeRestart(t, a, true)
+
+		store := &recordFailing{Allocator: a}
+
+		var once atomic.Bool
+
+		store.afterRead = func() {
+			if !once.CompareAndSwap(false, true) {
+				return
+			}
+
+			lease, err := a.Lease(t.Context(), id)
+			if err != nil {
+				t.Errorf("%s: read the lease to end it: %v", at, err)
+
+				return
+			}
+
+			if err := a.Release(t.Context(), id, lease.Epoch, alloc.PhaseFailed); err != nil {
+				t.Errorf("%s: end the lease: %v", at, err)
+			}
+		}
+
+		plane, after := planeOverStore(t, store)
+
+		if at == "a claim" {
+			if held := claimAs(t, after, "third", nil, []string{id}); len(held) != 0 {
+				t.Errorf("%s: the claim held %v, want nothing", at, held)
+			}
+		} else {
+			registerHashed(t, after, "current", currentSecret)
+		}
+
+		if !once.Load() {
+			t.Fatalf("%s: the lease was never ended, or this proves nothing", at)
+		}
+
+		if owner, ok := ownerOf(plane, id); ok {
+			t.Errorf("%s: the plane keeps %+v for a lease that ended", at, owner)
+		}
 	}
 }
 
