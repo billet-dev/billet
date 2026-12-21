@@ -6,6 +6,16 @@ The AWS infrastructure for a billet deployment that runs applications' browser s
 
 A browser-only deployment shares nothing with any other billet deployment: no host, ledger, sealing key, KMS key, network route, GitHub App, credential or operator access. So this module takes no input that could name another deployment's resources (a key, a VPC, a role, a bucket): it creates its own of each, and its grants scope by the owner tag's presence, which is sound because it is the one billet deployment in its account. Put each deployment (development, beta, production) in an account of its own.
 
+## Its identity is chosen before billet starts
+
+The deployment's identity (the 32 hex characters billet labels everything it makes with) is chosen by this module, kept in its state, and output as `deployment_id` ([#2367](https://github.com/billet-dev/billet/issues/2367)). Both renderings of `billet.yaml` name it as `server.deployment_id`, so billet adopts it at its first start, and refuses to start beside an identity directory holding another. A restore or a recovery refuses a backup of another deployment. Nothing is ever relabelled.
+
+A deployment made by an earlier release of this module already has an identity, minted by billet at its first start. Before applying this release to it, pass that identity in, or the module chooses a new one and billet refuses to start:
+
+```hcl
+  deployment_id = "<the 32 characters of /var/lib/billet/server/deployment-id on its host>"
+```
+
 ## Usage
 
 Pin the module to the billet release the deployment runs, the same version `billet_version` names (on main the source names `main`; a release's copy of this file names its tag):

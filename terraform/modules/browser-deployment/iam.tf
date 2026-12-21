@@ -4,9 +4,18 @@ data "aws_region" "this" {}
 
 data "aws_partition" "this" {}
 
+# A NEW DEPLOYMENT'S IDENTITY, chosen once and kept in state; an existing deployment names its own.
+resource "random_id" "deployment" {
+  count       = var.deployment_id == null ? 1 : 0
+  byte_length = 16
+}
+
 locals {
   account = data.aws_caller_identity.this.account_id
-  region  = data.aws_region.this.region
+
+  # THE IDENTITY billet.yaml names (server.deployment_id) and the IAM is scoped to.
+  deployment_id = var.deployment_id != null ? var.deployment_id : random_id.deployment[0].hex
+  region        = data.aws_region.this.region
 
   # EVERY GRANT IS THE GENERATOR'S (internal/tfpolicy's TestTerraformBrowserDeploymentPolicyMatchesGenerator
   # holds each file to `billet init iam`'s output), read and its placeholders replaced: the account

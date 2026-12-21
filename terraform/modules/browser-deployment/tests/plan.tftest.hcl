@@ -143,6 +143,15 @@ override_resource {
   values          = { id = "vol-0state" }
 }
 
+# THE IDENTITY A NEW DEPLOYMENT IS GIVEN (#2367), fixed so a plan can read it.
+mock_provider "random" {}
+
+override_resource {
+  target          = random_id.deployment
+  override_during = plan
+  values          = { hex = "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e" }
+}
+
 variables {
   name           = "browsers-test"
   billet_version = "v0.79.0"
@@ -1384,3 +1393,49 @@ run "no_converge_name_tags_nothing" {
   }
 }
 
+# THE DEPLOYMENT'S IDENTITY (#2367): a new deployment's is the one the module chose, and both of
+# billet.yaml's renderings name it, which billet adopts at its first start and the grants are scoped to.
+run "a_new_deployment_names_the_identity_the_module_chose" {
+  command = plan
+
+  assert {
+    condition     = length(random_id.deployment) == 1 && output.deployment_id == "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+    error_message = "a deployment given no identity was not given the one the module chose"
+  }
+
+  assert {
+    condition = (
+      yamldecode(output.billet_config).server.deployment_id == output.deployment_id &&
+      output.converge_inventory.billet_config.server.deployment_id == output.deployment_id
+    )
+    error_message = "billet.yaml's renderings do not name the deployment's identity"
+  }
+}
+
+run "an_existing_deployment_keeps_its_identity" {
+  command = plan
+
+  variables {
+    deployment_id = "0123456789abcdef0123456789abcdef"
+  }
+
+  assert {
+    condition = (
+      length(random_id.deployment) == 0 &&
+      output.deployment_id == "0123456789abcdef0123456789abcdef" &&
+      yamldecode(output.billet_config).server.deployment_id == "0123456789abcdef0123456789abcdef" &&
+      output.converge_inventory.billet_config.server.deployment_id == "0123456789abcdef0123456789abcdef"
+    )
+    error_message = "a deployment's own identity was replaced, or not named in billet.yaml"
+  }
+}
+
+run "an_identity_billet_would_not_mint_is_refused" {
+  command = plan
+
+  variables {
+    deployment_id = "0123456789ABCDEF0123456789abcdef"
+  }
+
+  expect_failures = [var.deployment_id]
+}
