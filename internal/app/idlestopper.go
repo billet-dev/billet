@@ -252,12 +252,12 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 	case err != nil:
 		s.log.Warn("the host's record of a recorded idle stop could not be read; it is read again next pass",
 			"error", err)
-	case marked && s.now().Sub(s.started) < idleLandWithin:
+	case marked && !s.markOwed && s.now().Sub(s.started) < idleLandWithin:
 		// ANY RECORD A START FINDS is held unchanged, the ledger's stop with it, whatever phase the
 		// ledger says and whichever stop it names: a ledger recovered from before a later stop records
 		// an earlier one, on the same boot as often as not, since one that never asked EC2 left the
 		// host running, and the record may be the only word of a stop EC2 was asked for that may land
-		// yet.
+		// yet. A record this process wrote and owes a flush is its own, and written again.
 		return false, true
 	case !marked || !mark.Names(st.BootID, st.Instance) || s.markOwed:
 		s.markOwed = true

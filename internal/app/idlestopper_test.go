@@ -1215,11 +1215,12 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 	})
 }
 
-// AN EARLIER STOP IS SETTLED AT A START, BY WHAT IT DID (#2256 part B2): on another boot its host
-// stopped and was started again, so its wake is deleted, in the group it was written in, and its
-// cordon lifted; on this boot one that never asked EC2 is undone whole; one EC2 was asked for
-// holds its cordon while it may land, then lifts it and keeps its wake; and one the start cannot
-// read, or a boot it cannot read, holds everything. Nothing is judged while one is recorded.
+// AN EARLIER STOP IS SETTLED AT A START, BY WHAT IT DID (#2256 part B2): one that never asked EC2 is
+// undone whole, its wake deleted in the group it was written in; one EC2 was asked for, or may have
+// been, holds its cordon while it may land, then lifts it and keeps its wake; and one the start
+// cannot read, or a boot it cannot read, holds everything. A record the start finds holds every one
+// of them for a stop's landing time whatever its phase (#2329), since a recovered ledger's stop may
+// stand beside a later stop's record. Nothing is judged while one is recorded.
 func TestAnEarlierStopIsSettledByWhatItDid(t *testing.T) {
 	t.Parallel()
 
@@ -1237,8 +1238,10 @@ func TestAnEarlierStopIsSettledByWhatItDid(t *testing.T) {
 		"written, then booted again":          {alloc.IdleStopWakeWritten, "boot-2", time.Minute, "", true, ""},
 		"asked, then booted again long ago":   {alloc.IdleStopStopAsked, "boot-2", idleLandWithin, "end, unmark", false, ""},
 		"written, then booted again long ago": {alloc.IdleStopWakeWritten, "boot-2", idleLandWithin, "end, unmark", false, ""},
-		"cordoned on this boot":               {alloc.IdleStopCordoned, "boot-1", time.Minute, "get, delete, end, unmark", false, ""},
-		"wake written on this boot":           {alloc.IdleStopWakeWritten, "boot-1", time.Minute, "", true, ""},
+		"cordoned on this boot":               {alloc.IdleStopCordoned, "boot-1", time.Minute, "", true, ""},
+		"cordoned on this boot, long ago": {alloc.IdleStopCordoned, "boot-1", idleLandWithin, "get, delete, end, unmark",
+			false, ""},
+		"wake written on this boot": {alloc.IdleStopWakeWritten, "boot-1", time.Minute, "", true, ""},
 		"wake written on this boot, long ago": {alloc.IdleStopWakeWritten, "boot-1", idleLandWithin, "end, unmark", false,
 			""},
 		"asked, may land yet": {alloc.IdleStopStopAsked, "boot-1", time.Minute, "", true, ""},
@@ -1246,7 +1249,9 @@ func TestAnEarlierStopIsSettledByWhatItDid(t *testing.T) {
 		// A RECORD WRITTEN BEFORE ITS ASK may have come with a restored or recovered ledger, whose
 		// archive was taken there, so it says nothing of whether EC2 was asked: its wake is kept
 		// whatever instance it names. Only a stop recorded before its wake was keeps none.
-		"cordoned, then booted again": {alloc.IdleStopCordoned, "boot-2", time.Minute, "get, delete, end, unmark", false, ""},
+		"cordoned, then booted again": {alloc.IdleStopCordoned, "boot-2", time.Minute, "", true, ""},
+		"cordoned, then booted again long ago": {alloc.IdleStopCordoned, "boot-2", idleLandWithin,
+			"get, delete, end, unmark", false, ""},
 		"written, restored on another instance": {alloc.IdleStopWakeWritten, "boot-2", idleLandWithin, "end, unmark",
 			false, "i-0fedcba9876543210"},
 	} {
