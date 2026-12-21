@@ -2787,6 +2787,31 @@ expect_state b11-record-moved record_release_executable "$ROOT/$REC_A/billet.can
 expect_final b11-record-moved "no cleanup was attempted"
 echo "ok   B11: a record re-bound under the second call refuses and is kept"
 
+# B11i. NO CONVERGE UNDER AN IDLE STOP, AND NONE LOCKED OUT BY A MOUNT IT IS THERE TO MAKE (#2329).
+# The server's record of a stop refuses the first call, the claim it published withdrawn. The host
+# role writes the ledger volume's mount unit before it starts it, so an adoption whose mount failed
+# leaves the unit with nothing mounted, which is also a stopped host come back without its volume:
+# refused while a stop asked before the boot may yet land, and past that acquired, so the converge can
+# finish the mount. The uptime is the case's own, bound over the kernel's in its namespace.
+adoption='plant_root; plant_managed v0.10.0; mkdir -p /etc/systemd/system /var/lib/billet/server; printf "[Mount]\nWhat=/dev/disk/by-id/none\nWhere=/var/lib/billet/server\nType=ext4\n" >/etc/systemd/system/var-lib-billet-server.mount'
+plant b11i-stop
+p b11i-stop 'plant_root; plant_managed v0.10.0; mkdir -p /var/lib/billet/server; printf "%s\n" "{\"schema\":1,\"boot_id\":\"8b1e2c4a-3f5d-4e6b-9a7c-0d1e2f3a4b5c\",\"began_at\":\"2026-12-20T03:00:00Z\",\"instance\":\"i-0123456789abcdef0\"}" >/var/lib/billet/server/idle-stop.json'
+ns_case b11i-stop escalated
+expect_refused b11i-stop "Refuse the preparation's answer" "records an idle stop"
+expect_state b11i-stop active absent
+plant b11i-adoption
+p b11i-adoption "$adoption"'; printf "3600.00 1.00\n" >"$MNT/uptime"; mount --bind "$MNT/uptime" /proc/uptime'
+ns_case b11i-adoption escalated
+expect_allowed b11i-adoption
+expect_fact b11i-adoption acquired True
+expect_calls b11i-adoption managed "converge-guard settle --holder h1 --token" 1
+plant b11i-booted
+p b11i-booted "$adoption"'; printf "42.17 1.00\n" >"$MNT/uptime"; mount --bind "$MNT/uptime" /proc/uptime'
+ns_case b11i-booted escalated
+expect_refused b11i-booted "Refuse the preparation's answer" "is not mounted at" "run again once it has been up"
+expect_state b11i-booted active absent
+echo "ok   B11i: a recorded idle stop refuses a converge and leaves no guard, a host just booted without its ledger volume waits, and an adoption whose mount failed is converged again"
+
 # B12. The answer corrupted, one member at a time: the parser names the
 # member; a corrupted first answer leaves the guard (no token known); a
 # corrupted second answer after `acquired` is cleaned up.
