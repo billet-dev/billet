@@ -37,6 +37,13 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 	// NEVER PRODUCTION'S CLUSTER OR POOLS (#1701), refused before anything is made.
 	cfg := realsandbox.Ceph(t, realsandbox.StoreCeph)
 
+	// THE FSID THE SANDBOX PROVED ITS CONFIGURATION REACHES, read as it admitted it, which every operation of the
+	// test is pinned to (#2369).
+	sandboxFSID, err := realsandbox.ConfFSID(cfg.ConfPath)
+	if err != nil {
+		t.Fatalf("read the sandbox cluster's fsid: %v", err)
+	}
+
 	must := func(args ...string) string {
 		t.Helper()
 
@@ -139,13 +146,10 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 					t.Fatalf("New: %v", err)
 				}
 
-				// AND HELD TO THE CLUSTER THE SANDBOX PROVED, before anything is made or purged.
-				fsid, err := realsandbox.ConfFSID(cfg.ConfPath)
+				// AND HELD TO THE CLUSTER THE SANDBOX PROVED, before anything is made or purged, every operation
+				// of the test run under that one binding.
+				pinned, _, err := c.PinStore(t.Context(), c.storeIDOf(sandboxFSID))
 				if err != nil {
-					t.Fatalf("read the sandbox cluster's fsid: %v", err)
-				}
-
-				if _, _, err := c.PinStore(t.Context(), c.storeIDOf(fsid)); err != nil {
 					t.Fatalf("the operations would be pinned to a cluster that is not the sandbox's: %v", err)
 				}
 
@@ -165,7 +169,7 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 				t.Cleanup(func() {
 					realRemoveByID(t, bin, cfg, id, name, claim)
 
-					if err := c.forgetClaimIntent(context.WithoutCancel(t.Context()), id); err != nil {
+					if err := c.forgetClaimIntent(context.WithoutCancel(pinned), id); err != nil {
 						t.Errorf("cleanup: %v", err)
 					}
 				})
@@ -173,7 +177,7 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 				must("--rbd_blocklist_on_break_lock", "false", "snap", "create", image+"@"+c.NameGeneration(time.Now()))
 				must("--rbd_blocklist_on_break_lock", "false", "trash", "mv", image)
 
-				settled, err := c.settleCarriedGenerations(t.Context(), name, id)
+				settled, err := c.settleCarriedGenerations(pinned, name, id)
 				t.Logf("the claim = %t, %v", settled, err)
 				t.Logf("the trash after the kill: %s", must("--format", "json", "trash", "ls", "--all", cfg.CachePool))
 
@@ -212,7 +216,7 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 						time.Sleep(15 * time.Second)
 					}
 
-					n, err := c.PurgeTrash(t.Context())
+					n, err := c.PurgeTrash(pinned)
 					t.Logf("purge pass %d at %s: %d purged, %v", pass+1, time.Since(started).Round(time.Second), n,
 						err)
 				}

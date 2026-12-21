@@ -26,9 +26,10 @@ import (
 //
 // So a pin is taken by one `ceph mon dump`, whose fsid names the operation's store and whose every monitor's
 // address vector is then given as `-m` to each command the operation runs under the pinned context. A map read for
-// the same client and the same expected store within pinReuse is reused rather than read again, and dropped on any
-// command that fails under it: it bounds how often `mon dump` runs, and never stands in for comparing the store,
-// which every pin with an expected store does itself.
+// the same client and the same named expected store within pinReuse is reused rather than read again, and dropped
+// on any command that fails under it: it bounds how often `mon dump` runs, and never stands in for comparing the
+// store, which every such pin does itself. A pin that names no store is never reused by another operation: what
+// one answered is no word on the cluster the next would bind to, had the configuration moved and moved back.
 
 // pinned is one operation's binding of one client to one cluster: its fsid and the `-m` that reaches its
 // monitors alone.
@@ -142,11 +143,13 @@ const pinReuse = 10 * time.Second
 // ErrStoreElsewhere is a pin whose cluster is not the store its operation expects: refused, never adopted.
 var ErrStoreElsewhere = errors.New("ceph: this node's store is not the one the operation expects")
 
-// pinCache is a client's monitor maps read within pinReuse, by the store each was expected to be ("" for none):
-// it bounds how often `mon dump` runs, and is dropped whole on any command that fails under a pin.
+// pinCache is a client's monitor maps read within pinReuse, by the store each was expected to be, never one read
+// expecting none: it bounds how often `mon dump` runs, and is dropped whole on any command that fails under a pin.
 type pinCache struct {
 	mu      sync.Mutex
 	entries map[string]cachedPin
+	// learned is the store the cache's own operations last found this client on (pinCacheOperation).
+	learned string
 }
 
 type cachedPin struct {
@@ -195,8 +198,10 @@ func (c *Client) PinStore(ctx context.Context, expected string) (context.Context
 		return c.heldTo(ctx, ctx, p, expected)
 	}
 
-	if p := c.pins.get(expected, time.Now()); p != nil {
-		return c.heldTo(ctx, withPin(ctx, p), p, expected)
+	if expected != "" {
+		if p := c.pins.get(expected, time.Now()); p != nil {
+			return c.heldTo(ctx, withPin(ctx, p), p, expected)
+		}
 	}
 
 	read := c.readMonMap
@@ -215,7 +220,7 @@ func (c *Client) PinStore(ctx context.Context, expected string) (context.Context
 	}
 
 	pinned, store, err := c.heldTo(ctx, withPin(ctx, p), p, expected)
-	if err == nil {
+	if err == nil && expected != "" {
 		c.pins.put(expected, p, time.Now())
 	}
 
@@ -234,6 +239,34 @@ func (c *Client) heldTo(unpinned, pinned context.Context, p *pinned, expected st
 	}
 
 	return pinned, store, nil
+}
+
+// pinCacheOperation is pinOperation for the cache's own operations at a job's start and end (#2369), which run
+// once a job: bound to the store this client last found itself on, so its monitor map is reused within pinReuse
+// and the store compared every time, rather than `mon dump` asked once a job (134 ms measured, 2026-12-21). A
+// store the configuration has moved from is refused for the operation that finds it, and forgotten, so the next
+// learns where the client is now; nothing of one store's is acted on in another.
+func (c *Client) pinCacheOperation(ctx context.Context) (context.Context, error) {
+	if pinOf(ctx, c) != nil {
+		return ctx, nil
+	}
+
+	c.pins.mu.Lock()
+	learned := c.pins.learned
+	c.pins.mu.Unlock()
+
+	pinned, store, err := c.PinStore(ctx, learned)
+
+	c.pins.mu.Lock()
+	switch {
+	case errors.Is(err, ErrStoreElsewhere):
+		c.pins.learned = ""
+	case err == nil:
+		c.pins.learned = store
+	}
+	c.pins.mu.Unlock()
+
+	return pinned, err
 }
 
 // pinOperation is ctx bound to one cluster for one of c's own operations that removes or discards something,

@@ -298,8 +298,10 @@ func TestAPinOfAnotherStoreIsRefused(t *testing.T) {
 	}
 }
 
-// A MONITOR MAP IS REUSED ONLY FOR THE SAME EXPECTED STORE, WITHIN pinReuse, AND DROPPED ON ANY COMMAND THAT FAILS
-// UNDER IT (#2369): it bounds how often `mon dump` runs and decides nothing.
+// A MONITOR MAP IS REUSED ONLY FOR THE SAME NAMED EXPECTED STORE, WITHIN pinReuse, AND DROPPED ON ANY COMMAND THAT
+// FAILS UNDER IT (#2369): it bounds how often `mon dump` runs and decides nothing. A pin that names no store is
+// never reused by another operation, so a configuration moved between two of them binds the second to where it is
+// now.
 func TestAMonitorMapIsReusedOnlyAsBoundedAndDroppedOnAFailure(t *testing.T) {
 	t.Parallel()
 
@@ -322,18 +324,27 @@ func TestAMonitorMapIsReusedOnlyAsBoundedAndDroppedOnAFailure(t *testing.T) {
 		return n
 	}
 
-	if _, _, err := c.PinStore(ctx, ""); err != nil {
+	expectA := c.storeIDOf(pinFSIDA)
+
+	if _, _, err := c.PinStore(ctx, expectA); err != nil {
 		t.Fatal(err)
 	}
 
-	pinned, _, err := c.PinStore(ctx, "")
+	pinned, _, err := c.PinStore(ctx, expectA)
 	if err != nil || dumps() != 1 {
-		t.Fatalf("a second pin within the window asked the monitor map %d times (%v), want once", dumps(), err)
+		t.Fatalf("a second pin of A within the window asked the monitor map %d times (%v), want once", dumps(), err)
 	}
 
-	// ANOTHER EXPECTED STORE IS ASKED AFRESH.
-	if _, _, err := c.PinStore(ctx, c.storeIDOf(pinFSIDA)); err != nil || dumps() != 2 {
-		t.Fatalf("a pin expecting a store asked the monitor map %d times (%v), want afresh", dumps(), err)
+	// A PIN THAT NAMES NO STORE IS ASKED AFRESH, AND ITS ANSWER NEVER REUSED.
+	if _, _, err := c.PinStore(ctx, ""); err != nil || dumps() != 2 {
+		t.Fatalf("a pin naming no store asked the monitor map %d times (%v), want afresh", dumps(), err)
+	}
+
+	h.moveTo("B")
+
+	if _, store, err := c.PinStore(ctx, ""); err != nil || store != c.storeIDOf(pinFSIDB) || dumps() != 3 {
+		t.Fatalf("an operation after the configuration moved to B was bound to %q (%v) after %d reads, want B, read "+
+			"afresh", store, err, dumps())
 	}
 
 	// A COMMAND THAT FAILS UNDER A PIN DROPS WHAT WAS REUSED.
@@ -341,8 +352,60 @@ func TestAMonitorMapIsReusedOnlyAsBoundedAndDroppedOnAFailure(t *testing.T) {
 		t.Fatal("the fake answered a command it does not know")
 	}
 
-	if _, _, err := c.PinStore(ctx, ""); err != nil || dumps() != 3 {
-		t.Errorf("after a command failed under a pin the monitor map was asked %d times (%v), want afresh", dumps(),
-			err)
+	if _, _, err := c.PinStore(ctx, expectA); !errors.Is(err, ErrStoreElsewhere) || dumps() != 4 {
+		t.Errorf("after a command failed under a pin, a pin of A read the monitor map %d times (%v), want afresh, "+
+			"and B refused", dumps(), err)
+	}
+}
+
+// THE CACHE'S OWN OPERATIONS REUSE A MONITOR MAP FOR THE STORE THEY LAST FOUND, AND REFUSE ONE THE CONFIGURATION
+// MOVED FROM (#2369): once a job's start and end are not each a `mon dump`, and an operation that finds its client
+// on another store acts on neither, the next binding to where the client is now.
+func TestTheCachesOperationsReuseTheirStoreAndRefuseAMove(t *testing.T) {
+	t.Parallel()
+
+	h := &twoClusters{live: "A"}
+	c := pinClient(t, h)
+	ctx := t.Context()
+
+	dumps := func() int {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		n := 0
+
+		for _, call := range h.calls {
+			if slices.Contains(call, "dump") {
+				n++
+			}
+		}
+
+		return n
+	}
+
+	for range 3 {
+		if _, err := c.pinCacheOperation(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if dumps() != 2 {
+		t.Fatalf("three cache operations read the monitor map %d times, want twice: learned, then reused", dumps())
+	}
+
+	h.moveTo("B")
+	c.pins.drop()
+
+	if _, err := c.pinCacheOperation(ctx); !errors.Is(err, ErrStoreElsewhere) {
+		t.Fatalf("a cache operation after the client moved to B answered %v, want it refused", err)
+	}
+
+	pinned, err := c.pinCacheOperation(ctx)
+	if err != nil {
+		t.Fatalf("the next cache operation answered %v, want it bound where the client is now", err)
+	}
+
+	if got, err := c.StoreID(pinned); err != nil || got != c.storeIDOf(pinFSIDB) {
+		t.Errorf("the next cache operation is bound to %q (%v), want B's store", got, err)
 	}
 }

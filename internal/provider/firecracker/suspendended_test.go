@@ -195,3 +195,24 @@ func TestAnUndoWhoseVMMCannotBeToldIsNoEndedOne(t *testing.T) {
 		t.Errorf("the jail no longer records the scratch and the suspension: %+v, %v", res, err)
 	}
 }
+
+// AN ENDED VMM IS SAID ENDED HOWEVER ITS STORE ANSWERS (#2369): what binds a suspension to the store its root
+// was made in is asked only after the checks that read this host alone, so a cluster that cannot be read hides
+// no VMM proved ended, and its workspace is still recorded as needing recovery.
+func TestAnEndedVMMIsSaidEndedWhateverItsStoreAnswers(t *testing.T) {
+	t.Parallel()
+
+	h, _, _, _, _ := suspendTestHarness(t)
+	h.p.cgroupStateFn = func(jail) (cgroupState, error) { return cgroupEmpty, nil }
+
+	h.disk.mu.Lock()
+	h.disk.rootStoreErr = errors.New("ceph: read the monitor map: timed out")
+	h.disk.mu.Unlock()
+
+	_, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	})
+	if !errors.Is(err, provider.ErrSuspendVMMEnded) {
+		t.Fatalf("a suspension of an ended VMM, its store unreadable, = %v; want refused for its VMM's end", err)
+	}
+}

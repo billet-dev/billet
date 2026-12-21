@@ -566,3 +566,53 @@ func TestAPlaneTooOldToSayIsAskedNothing(t *testing.T) {
 		t.Errorf("asked %v and took %v of a plane too old to say", old.asked, holder.marks)
 	}
 }
+
+// evictPin marks a context a bindingHolder bound.
+type evictPin struct{}
+
+// bindingHolder is an evictingHolder whose store binds an operation to one cluster, and records whether its marks
+// and its eviction ran bound (#2369).
+type bindingHolder struct {
+	*evictingHolder
+	bound []bool
+}
+
+func (b *bindingHolder) PinStore(ctx context.Context, _ string) (context.Context, string, error) {
+	return context.WithValue(ctx, evictPin{}, true), "ceph:fsid/billet-cache", nil
+}
+
+func (b *bindingHolder) SetQuotaMarks(ctx context.Context, scopes []string, take []ceph.QuotaMark,
+) ([]string, error) {
+	b.bound = append(b.bound, ctx.Value(evictPin{}) != nil)
+
+	return b.evictingHolder.SetQuotaMarks(ctx, scopes, take)
+}
+
+func (b *bindingHolder) Evict(ctx context.Context, age time.Duration) error {
+	b.bound = append(b.bound, ctx.Value(evictPin{}) != nil)
+
+	return b.evictingHolder.Evict(ctx, age)
+}
+
+// THE EVICTION PASS MARKS AND EVICTS UNDER ONE BINDING (#2369): what its quotas read, what it marks and what the
+// eviction that follows removes are one cluster's, whatever the configuration does meanwhile.
+func TestTheEvictionPassMarksAndEvictsBoundToOneCluster(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	key := refKeyOf("acme/api", "a")
+
+	store := &bindingHolder{evictingHolder: &evictingHolder{quotaHolder: &quotaHolder{
+		quotas: map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 1 << 30},
+		report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{{Key: key, Current: "billet-cache/cache-g-1-x",
+			LastUsed: now.Add(-9 * time.Hour)}}},
+		count: ceph.KeyByteCount{Bytes: map[string]int64{key: 4 << 30}},
+	}}}
+
+	evictPass(t.Context(), store, func(context.Context) error { return nil }, make(chan struct{}), quotaNamespace,
+		nil, slog.New(slog.DiscardHandler))
+
+	if !slices.Equal(store.bound, []bool{true, true}) {
+		t.Errorf("the marks and the eviction ran bound %v, want both bound", store.bound)
+	}
+}

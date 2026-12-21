@@ -394,8 +394,13 @@ type fakeDisk struct {
 	mu sync.Mutex
 
 	// boundClones and boundDiscards say, for each clone and discard, whether it ran under a context this disk
-	// bound to its store (#2369).
+	// bound to its store (#2369), and discardStores the store each discard was bound to, "" for none.
 	boundClones, boundDiscards []bool
+	discardStores              []string
+	// snapshotStores is the store each suspension's snapshot was bound to, "" for none (#2369).
+	snapshotStores []string
+	// storeReads counts the times this disk was asked which store it is on, a pin's read among them (#2369).
+	storeReads int
 
 	// generationBytes is each generation's provisioned size, by its exact reference (#516 stage 4c); one not
 	// in it is gone, and the alias resolves to resolvedAfter from then on.
@@ -598,9 +603,20 @@ func (d *fakeDisk) calledStore() []string {
 	return append([]string(nil), d.storeCalls...)
 }
 
+// boundStoreOf is the store a fakeDisk bound ctx to, "" for none.
+func boundStoreOf(ctx context.Context) string {
+	if bound, ok := ctx.Value(diskPin{}).(string); ok {
+		return bound
+	}
+
+	return ""
+}
+
 func (d *fakeDisk) RootStoreID(context.Context) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+
+	d.storeReads++
 
 	if d.rootStoreErr != nil {
 		return "", d.rootStoreErr
@@ -1088,6 +1104,7 @@ func (d *fakeDisk) DiscardRoot(ctx context.Context, name string) error {
 
 	d.discarded = append(d.discarded, name)
 	d.boundDiscards = append(d.boundDiscards, ctx.Value(diskPin{}) != nil)
+	d.discardStores = append(d.discardStores, boundStoreOf(ctx))
 
 	// A ROOT STILL CARRYING A SUSPENSION GOES TO THE TRASH WITH IT, where the store's purge
 	// keeps it for a person (#514): refused here, so a teardown that reaches one fails.

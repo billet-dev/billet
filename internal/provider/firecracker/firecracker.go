@@ -1374,25 +1374,6 @@ func (p *Provider) start(
 	// configured since with another store keeps the jail rather than discard there. One that
 	// cannot be read refuses the launch: a clone it cannot name is one a teardown could not
 	// judge.
-	// A HELD BUILD BOUND TO THE STORE IT WAS PLACED IN (#2369): its store's id, its generation's size, its clone and
-	// what an alias retry resolves answered by that cluster alone, whatever the configuration does meanwhile.
-	if binder, ok := disk.(storeBinder); ok && spec.RootHeld {
-		// NONE EXPECTED HERE, so a store that is not its own is told from one that cannot be read.
-		pinned, id, err := binder.PinStore(ctx, "")
-
-		switch {
-		case err != nil:
-			return nil, errors.Join(&provider.RootRefused{Reason: provider.RootUnmeasured, Detail: err.Error()},
-				p.unwindBeforeClone(ctx, j, res))
-		case id != spec.ExpectedStore:
-			return nil, errors.Join(&provider.RootRefused{Reason: provider.RootStoreMismatch,
-				Detail: fmt.Sprintf("this launch's root disk is in %s, and the build was placed in %s", bounded(id),
-					bounded(spec.ExpectedStore))}, p.unwindBeforeClone(ctx, j, res))
-		}
-
-		ctx = pinned
-	}
-
 	// A HELD BUILD ONLY ON A DISK THAT NAMES ITS STORE (#516 stage 4c): one that names none cannot be held to it.
 	if _, ok := disk.(RootStores); spec.RootHeld && !ok {
 		return nil, errors.Join(&provider.RootRefused{Reason: provider.RootStoreMismatch,
@@ -1401,7 +1382,24 @@ func (p *Provider) start(
 	}
 
 	if stores, ok := disk.(RootStores); ok {
-		id, err := stores.RootStoreID(ctx)
+		// BOUND TO THE STORE IT NAMES, where the disk binds (#2369): the store recorded, the size read, the clone,
+		// what an alias retry resolves and an unwind's discard are all that one cluster's, read once, whatever the
+		// configuration does meanwhile. Its pin answers the store as RootStoreID does, in its place.
+		var (
+			id  string
+			err error
+		)
+
+		if binder, ok := disk.(storeBinder); ok {
+			var pinned context.Context
+
+			if pinned, id, err = binder.PinStore(ctx, ""); err == nil {
+				ctx = pinned
+			}
+		} else {
+			id, err = stores.RootStoreID(ctx)
+		}
+
 		if err == nil && id == "" {
 			err = errors.New("the disk named none")
 		}

@@ -704,14 +704,31 @@ func evictPass(ctx context.Context, storage cacheEvictor, reapGitMirrors func(co
 		return
 	}
 
+	// ONE CLUSTER FROM THE QUOTAS READ TO THE EVICTION THAT FOLLOWS (#2369), where the store binds: what the
+	// quotas mark is what that cluster holds, and the eviction removes it there alone.
+	evictCtx := ctx
+
+	if binder, ok := storage.(storeBinder); ok {
+		pinned, _, err := binder.PinStore(ctx, "")
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Warn("could not bind the cache's eviction to this node's store; will retry", "error", err)
+			}
+
+			return
+		}
+
+		evictCtx = pinned
+	}
+
 	// A REPOSITORY'S PULL REQUESTS' CACHES PAST ITS QUOTA ARE MARKED FIRST (#1720), so the
 	// full pass that follows removes them by the proofs it takes of everything it removes.
-	holdRefQuotas(ctx, storage, namespace, time.Now(), closed, log)
+	holdRefQuotas(evictCtx, storage, namespace, time.Now(), closed, log)
 
 	// AND ON EBS-S3 THEIR GO CACHES, counted exactly, dropped by this pass itself (#1748).
-	holdObjectRefQuotas(ctx, storage, namespace, time.Now(), log)
+	holdObjectRefQuotas(evictCtx, storage, namespace, time.Now(), log)
 
-	if err := storage.Evict(ctx, cacheEvictionAge); err != nil && ctx.Err() == nil {
+	if err := storage.Evict(evictCtx, cacheEvictionAge); err != nil && ctx.Err() == nil {
 		log.Warn("could not evict expired cache generations; will retry", "error", err)
 	}
 	if err := reapGitMirrors(ctx); err != nil && ctx.Err() == nil {
@@ -796,4 +813,9 @@ func CacheSessionNames(cfg *config.Config) func() (func(name string) bool, error
 
 		return records.Mentions, nil
 	}
+}
+
+// storeBinder is a store whose operations can be bound to one cluster (#2369), as the Ceph client's are.
+type storeBinder interface {
+	PinStore(ctx context.Context, expected string) (context.Context, string, error)
 }

@@ -131,23 +131,18 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 
 	workspace := res.Workspace.WorkspaceID
 
-	// BOUND TO THE STORE ITS ROOT WAS MADE IN (#2369), before anything of a suspension is read, finished or undone:
-	// what it snapshots, renames and removes is that cluster's, whatever the configuration does meanwhile. A store
-	// not held is refused, as admitSuspend refuses it; one begun before is left for its next ask.
-	pinned, err := p.rootStoreHolds(ctx, req.Instance, res)
-	if err != nil {
-		if res.Suspend == nil {
-			err = fmt.Errorf("%w: %w", provider.ErrSuspendAborted, err)
-		}
-
-		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w", err)
-	}
-
-	ctx = pinned
-
 	// ASKED AGAIN: a suspension its jail records is finished when its record is durable, and
 	// undone when it is not.
 	if s := res.Suspend; s != nil {
+		// BOUND TO THE STORE ITS ROOT WAS MADE IN (#2369), before anything of it is read, finished or undone:
+		// what it snapshots, renames and removes is that cluster's. A store not held leaves it for its next ask.
+		pinned, err := p.rootStoreHolds(ctx, req.Instance, res)
+		if err != nil {
+			return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w", err)
+		}
+
+		ctx = pinned
+
 		if err := s.check(res); err != nil {
 			return provider.GenerationEvidence{}, err
 		}
@@ -210,6 +205,17 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 	if err != nil {
 		return provider.GenerationEvidence{}, err
 	}
+
+	// BOUND TO THE STORE ITS ROOT WAS MADE IN (#2369), as admitSuspend proved it, before anything of the
+	// suspension is touched: what it snapshots, renames and removes is that cluster's, whatever the configuration
+	// does meanwhile. Asked after the checks that read this host alone, so a VMM proved ended is said so however
+	// the cluster answers.
+	pinned, err := p.rootStoreHolds(ctx, req.Instance, res)
+	if err != nil {
+		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w: %w", provider.ErrSuspendAborted, err)
+	}
+
+	ctx = pinned
 
 	// ITS ROOM HELD UNTIL ITS CAPTURE RETURNS, beside every other suspension's and resume's (#1687).
 	release, err := p.reserveRoom(shape.Memory)
