@@ -1094,10 +1094,53 @@ func TestAResumeIsBoundToItsSuspensionsStore(t *testing.T) {
 	}
 
 	r.disk.mu.Lock()
-	stores := slices.Clone(r.disk.resumeStores)
+	stores, kernels := slices.Clone(r.disk.resumeStores), slices.Clone(r.disk.resolveStores)
 	r.disk.mu.Unlock()
 
 	if len(stores) < 2 || slices.ContainsFunc(stores, func(s string) bool { return s != "ceph:fake/billet-cache" }) {
 		t.Errorf("the resume's checkout check and rename ran bound to %v, want each to its suspension's store", stores)
+	}
+
+	// ITS KERNEL TOO, READ UNDER THE BINDING, never before it.
+	if len(kernels) == 0 || slices.ContainsFunc(kernels, func(s string) bool { return s != "ceph:fake/billet-cache" }) {
+		t.Errorf("the resume's kernel was read bound to %v, want each read to its suspension's store", kernels)
+	}
+}
+
+// A RESUME WHOSE STORE IS MEASURED ELSEWHERE IS REFUSED FOR GOOD BEFORE ANYTHING OF THE STORE IS READ (#2397): as
+// an incompatible generation, never asked again, its kernel never read from a cluster that is not its own.
+func TestAResumeElsewhereIsRefusedBeforeItReadsTheStore(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t)
+
+	r.disk.mu.Lock()
+	r.disk.rootStore = "ceph:other/billet-cache"
+	before := len(r.disk.kernelAsked)
+	r.disk.mu.Unlock()
+
+	_, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{})
+	if !errors.Is(err, errSnapshotIncompatible) || errors.Is(err, provider.ErrWorkspaceNotReady) {
+		t.Fatalf("a resume whose store is elsewhere answered %v, want it incompatible, never asked again", err)
+	}
+
+	r.disk.mu.Lock()
+	kernels := slices.Clone(r.disk.kernelAsked[before:])
+	r.disk.mu.Unlock()
+
+	if len(kernels) != 0 {
+		t.Errorf("the refused resume read the kernels %v, want none", kernels)
+	}
+
+	// AND ONE WHOSE STORE CANNOT BE READ IS ASKED AGAIN.
+	unread := newResumeHarness(t)
+
+	unread.disk.mu.Lock()
+	unread.disk.rootStoreErr = errors.New("ceph: read the monitor map: timed out")
+	unread.disk.mu.Unlock()
+
+	if _, err := unread.p.ResumeWorkspace(t.Context(), aResumeSpec(t), unread.ev, hexSealer{}); !errors.Is(err,
+		provider.ErrWorkspaceNotReady) || errors.Is(err, errSnapshotIncompatible) {
+		t.Errorf("a resume whose store cannot be read answered %v, want it asked again", err)
 	}
 }

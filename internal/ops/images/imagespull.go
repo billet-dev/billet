@@ -282,6 +282,15 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 		return err
 	}
 
+	// ONE CLUSTER FOR THE WHOLE PULL (#2397), bound through its publisher before anything of the store is read or
+	// removed: the dead locks it sweeps, its completion's cleanup and boot, its import and its verification all hold
+	// to it, through every client they open. Could-not-tell, judged with the architectures' read below: a node that
+	// has not registered goes on to its kernel, unbound.
+	pinned, bindErr := pinStore(ctx, store)
+	if bindErr == nil {
+		ctx = pinned
+	}
+
 	// EVERY PUBLISH LOCK THIS PROCESS TAKES IS RECORDED, from its first (the architectures'
 	// below), and one a killed process left is removed by its record before this one asks for
 	// it, rather than every publisher refusing for six hours (#1536).
@@ -297,7 +306,13 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	// the kernel it needs to start, which imports nothing: there it is said, and the
 	// pull goes on to the kernel alone, whatever this node accepts (#730).
 	var unlearned error
-	if err := learnImageArchitectures(ctx, env, store, image); err != nil {
+
+	err = bindErr
+	if err == nil {
+		err = learnImageArchitectures(ctx, env, store, image)
+	}
+
+	if err != nil {
 		registered, regErr := registeredWithItsControlPlane(cfg)
 		if regErr != nil || registered {
 			return err

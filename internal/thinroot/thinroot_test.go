@@ -3858,11 +3858,11 @@ func TestAFallbackCloneIsBoundToTheStoreItRecords(t *testing.T) {
 	}
 }
 
-// A FALLBACK MAKES NO ROOT OF A GENERATION ANOTHER CLUSTER CHOSE (#2397): what the launch read of its generation
-// unbound, the alias it was resolved from and the kernel it is paired with, is asked again where the root would be
-// made, and a store that answers otherwise is refused, nothing recorded or cloned; one that answers the same is
-// cloned as before.
-func TestAFallbackMakesNoRootOfAGenerationAnotherClusterChose(t *testing.T) {
+// A LAUNCH ON THE POOL IS BOUND TO ONE CLUSTER FROM ITS FIRST QUESTION OF THE STORE (#2397): its pin answers the
+// pool as where its root is made, and binds the store's client, so what its alias resolves to, the kernel it is
+// paired with and, where the pool cannot take it, its clone in the store are all that one cluster's, the store
+// asked once; a launch expected in a store is never one on the pool.
+func TestALaunchOnThePoolIsBoundFromItsFirstQuestion(t *testing.T) {
 	t.Parallel()
 
 	const (
@@ -3870,43 +3870,45 @@ func TestAFallbackMakesNoRootOfAGenerationAnotherClusterChose(t *testing.T) {
 		alias = "ubuntu-2404-x64@verified"
 	)
 
-	for name, c := range map[string]struct {
-		boundResolves, boundKernels map[string]string
-		made                        bool
-	}{
-		"the same there":           {nil, nil, true},
-		"its alias another there":  {map[string]string{alias: "ubuntu-2404-x64@g9"}, nil, false},
-		"its kernel another there": {nil, map[string]string{generation: "vmlinux-other"}, false},
-	} {
-		h := newHarness(t)
-		h.host.status = full
+	h := newHarness(t)
+	h.host.status = full
 
-		h.store.mu.Lock()
-		h.store.resolves = map[string]string{alias: generation}
-		h.store.kernels = map[string]string{generation: "vmlinux-one"}
-		h.store.boundResolves, h.store.boundKernels = c.boundResolves, c.boundKernels
-		h.store.mu.Unlock()
+	h.store.mu.Lock()
+	h.store.resolves = map[string]string{alias: "ubuntu-2404-x64@g-unbound"}
+	h.store.boundResolves = map[string]string{alias: generation}
+	h.store.kernels = map[string]string{generation: "vmlinux-unbound"}
+	h.store.boundKernels = map[string]string{generation: "vmlinux-bound"}
+	h.store.mu.Unlock()
 
-		resolved, err := h.disk.ResolveGeneration(t.Context(), alias, "contract")
-		if err != nil || resolved != generation {
-			t.Fatalf("%s: the alias resolved to %q (%v), want %s", name, resolved, err, generation)
-		}
+	pinned, store, err := h.disk.PinStore(t.Context(), "")
+	if err != nil || store != RootStore {
+		t.Fatalf("PinStore = %q, %v; want the pool's store, bound", store, err)
+	}
 
-		image, gen, _ := strings.Cut(generation, "@")
-		if _, _, err := h.disk.KernelFor(t.Context(), image, gen); err != nil {
-			t.Fatal(err)
-		}
+	if resolved, err := h.disk.ResolveGeneration(pinned, alias, "contract"); err != nil || resolved != generation {
+		t.Errorf("the alias resolved to %q (%v) under the launch's binding, want the bound store's %s", resolved, err,
+			generation)
+	}
 
-		_, err = h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA))
+	image, gen, _ := strings.Cut(generation, "@")
+	if kernel, _, err := h.disk.KernelFor(pinned, image, gen); err != nil || kernel != "vmlinux-bound" {
+		t.Errorf("the kernel read %q (%v) under the launch's binding, want the bound store's", kernel, err)
+	}
 
-		h.store.mu.Lock()
-		recorded, cloned := h.store.recorded[nameA], len(h.store.cloned)
-		h.store.mu.Unlock()
+	if _, err := h.disk.CloneRootRecording(pinned, generation, nameA, 0, h.recorder(nameA)); err != nil {
+		t.Fatal(err)
+	}
 
-		if made := err == nil && recorded != "" && cloned == 1; made != c.made ||
-			(!c.made && (recorded != "" || cloned != 0)) {
-			t.Errorf("%s: the fallback answered %v, recorded %q and cloned %d; want made %t", name, err, recorded,
-				cloned, c.made)
-		}
+	h.store.mu.Lock()
+	bound, asked, recorded := slices.Clone(h.store.cloneStores), h.store.storeIDs, h.store.recorded[nameA]
+	h.store.mu.Unlock()
+
+	if recorded == "" || !slices.Equal(bound, []string{recorded}) || asked != 1 {
+		t.Errorf("the fallback cloned bound to %v, recorded %q, its store asked %d times; want one clone bound to "+
+			"the store recorded, asked once", bound, recorded, asked)
+	}
+
+	if _, _, err := h.disk.PinStore(t.Context(), "ceph:fake/billet-cache"); err == nil {
+		t.Error("a launch expected in a store was bound to the pool")
 	}
 }

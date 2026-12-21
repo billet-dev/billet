@@ -403,8 +403,9 @@ type fakeDisk struct {
 	snapshotStores, resolveStores, resumeStores []string
 	// suspensionStores is each suspension call, as "call@store", the store its context bound it to (#2397).
 	suspensionStores []string
-	// storeReads counts the times this disk was asked which store it is on, a pin's read among them (#2369).
-	storeReads int
+	// storeReads counts the times this disk was asked which store it is on unbound, a pin's read among them
+	// (#2369); one under a binding answers it and is not counted. pins counts the pins taken (PinStore).
+	storeReads, pins int
 
 	// generationBytes is each generation's provisioned size, by its exact reference (#516 stage 4c); one not
 	// in it is gone, and the alias resolves to resolvedAfter from then on.
@@ -618,7 +619,12 @@ func boundStoreOf(ctx context.Context) string {
 	return ""
 }
 
-func (d *fakeDisk) RootStoreID(context.Context) (string, error) {
+func (d *fakeDisk) RootStoreID(ctx context.Context) (string, error) {
+	// UNDER A BINDING, ITS STORE, asked of nothing, as the Ceph client's StoreID answers its pin (#2397).
+	if bound := boundStoreOf(ctx); bound != "" {
+		return bound, nil
+	}
+
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -2587,6 +2593,10 @@ func (d *fakeDisk) PinStore(ctx context.Context, expected string) (context.Conte
 
 		return ctx, pinned, nil
 	}
+
+	d.mu.Lock()
+	d.pins++
+	d.mu.Unlock()
 
 	id, err := d.RootStoreID(ctx)
 	if err != nil {

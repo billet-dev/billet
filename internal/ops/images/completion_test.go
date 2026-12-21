@@ -1296,18 +1296,34 @@ func TestACompletionHoldsItsProbeAndItsImportToItsStore(t *testing.T) {
 	}
 
 	run.fixture.publisher.mu.Lock()
-	pinned := slices.Clone(run.fixture.publisher.pinnedTo)
+	pinned, imported := slices.Clone(run.fixture.publisher.pinnedTo), slices.Clone(run.fixture.publisher.importedBound)
 	run.fixture.publisher.mu.Unlock()
 
-	if !slices.Equal(pinned, []string{completionStoreA}) {
-		t.Errorf("the import bound the pull's client to %v, want the completion's store alone", pinned)
+	if !slices.Equal(imported, []string{completionStoreA}) {
+		t.Errorf("the completion root was imported bound to %v, want the completion's store alone", imported)
+	}
+
+	// THE PULL BOUND THROUGH ITS PUBLISHER FIRST, AND ITS IMPORT HELD TO THAT STORE.
+	if !slices.Equal(pinned, []string{"", completionStoreA}) {
+		t.Errorf("the pull's client was bound %v, want bound first and then held to %s", pinned, completionStoreA)
 	}
 }
 
-// A COMPLETION WHOSE PULL'S CLIENT IS IN ANOTHER STORE IMPORTS NOTHING (#2397): the image as published is never
-// imported into a cluster the completion is not bound to.
+// A COMPLETION WHOSE PULL'S CLIENT IS IN ANOTHER STORE TOUCHES NOTHING (#2397): bound through the pull's
+// publisher, the completion's own client in another store is refused before its leftovers are removed or a root is
+// chosen, whether a verified generation would boot it or the image as published would be imported for it.
 func TestACompletionWhosePullIsElsewhereImportsNothing(t *testing.T) {
-	store := &fakeCompletionStore{}
+	for name, store := range map[string]*fakeCompletionStore{
+		"the image as published": {},
+		"a verified generation":  {verified: ceph.Generation{Name: "g20260901000000"}, found: true},
+	} {
+		t.Run(name, func(t *testing.T) { completionElsewhere(t, store) })
+	}
+}
+
+func completionElsewhere(t *testing.T, store *fakeCompletionStore) {
+	t.Helper()
+
 	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
 	run.fixture.publisher.store = "ceph:b/billet-cache"
 
@@ -1319,7 +1335,8 @@ func TestACompletionWhosePullIsElsewhereImportsNothing(t *testing.T) {
 	seen := len(run.fixture.publisher.seen)
 	run.fixture.publisher.mu.Unlock()
 
-	if seen != 0 || len(run.backend.launched) != 0 {
-		t.Errorf("the refused completion imported %d and launched %d, want nothing", seen, len(run.backend.launched))
+	if seen != 0 || len(run.backend.launched) != 0 || len(store.removed) != 0 {
+		t.Errorf("the refused completion imported %d, launched %d and removed %v, want nothing", seen,
+			len(run.backend.launched), store.removed)
 	}
 }

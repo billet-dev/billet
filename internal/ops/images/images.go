@@ -1739,6 +1739,11 @@ func cmdImagesPromote(ctx context.Context, env cli.Env, args []string, verified 
 			return err
 		}
 
+		// ONE CLUSTER FROM THE CHECK TO THE MARK (#2397): the generation checked complete is the one marked.
+		if ctx, err = pinStore(ctx, reader); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+
 		accepted, err := acceptedComponents(cfg)
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
@@ -2781,8 +2786,14 @@ type storeBinder interface {
 
 // pinStore is ctx bound to the one cluster store's configuration names now, where store binds (#2369); ctx as it
 // was for one that binds nothing. The store it bound to is the command's (boundStoreOf): every other client the
-// command opens is bound to it (pinTo), and a probe it launches is held to it.
+// command opens is bound to it (pinTo), and a probe it launches is held to it. Where ctx is bound already, by the
+// command that runs this one (a pull's verification, a refresh's pull), store is held to that binding instead,
+// never bound anew (#2397).
 func pinStore(ctx context.Context, store any) (context.Context, error) {
+	if boundStoreOf(ctx) != "" {
+		return pinTo(ctx, store)
+	}
+
 	binder, ok := store.(storeBinder)
 	if !ok {
 		return ctx, nil
@@ -2801,9 +2812,11 @@ type boundStoreKey struct{}
 
 // boundStoreOf is the store ctx's operation is bound to (pinStore), "" where none is.
 func boundStoreOf(ctx context.Context) string {
-	id, _ := ctx.Value(boundStoreKey{}).(string) //nolint:errcheck // a context bound to none answers "".
+	if id, ok := ctx.Value(boundStoreKey{}).(string); ok {
+		return id
+	}
 
-	return id
+	return ""
 }
 
 // pinTo is ctx with another of the command's clients, store, bound to the store its operation is bound to
