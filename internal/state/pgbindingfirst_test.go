@@ -24,9 +24,8 @@ func TestPostgresHandlesRefuseAnotherDeploymentsLedger(t *testing.T) {
 		t.Fatalf("ClaimController: %v", err)
 	}
 
-	if err := db.Close(); err != nil {
-		t.Fatalf("close: %v", err)
-	}
+	// THE BINDER STAYS OPEN, holding the controller exclusion, so an operator's open verifies rather than migrates.
+	t.Cleanup(func() { _ = db.Close() })
 
 	opens := map[string]func(ctx context.Context, dir string) (*DB, error){
 		"a standby": func(ctx context.Context, dir string) (*DB, error) {
@@ -35,8 +34,11 @@ func TestPostgresHandlesRefuseAnotherDeploymentsLedger(t *testing.T) {
 		"the upgrade probe": func(ctx context.Context, dir string) (*DB, error) {
 			return OpenPostgresProbe(ctx, dir, dsn)
 		},
-		"an operator's open": func(ctx context.Context, dir string) (*DB, error) {
+		"an operator's open beside the controller": func(ctx context.Context, dir string) (*DB, error) {
 			return OpenPostgresAdmin(ctx, dir, dsn)
+		},
+		"a completion": func(ctx context.Context, dir string) (*DB, error) {
+			return OpenPostgresCompletion(ctx, dir, dsn)
 		},
 	}
 

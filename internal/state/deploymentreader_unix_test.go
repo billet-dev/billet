@@ -3,7 +3,6 @@
 package state
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,8 +121,13 @@ func TestAnIdentityBehindALinkIsRead(t *testing.T) {
 		t.Errorf("ProbeDeploymentID = %v; want IdentityPresent", got)
 	}
 
-	if _, err := AdoptDeploymentID(dir, "fedcba9876543210fedcba9876543210"); err == nil {
-		t.Error("AdoptDeploymentID of another id = nil; want it refused")
+	if id, err := AdoptDeploymentID(dir, validTestID); err != nil || id != validTestID {
+		t.Errorf("AdoptDeploymentID of the id behind the link = %q, %v; want it adopted", id, err)
+	}
+
+	if _, err := AdoptDeploymentID(dir, "fedcba9876543210fedcba9876543210"); err == nil ||
+		!strings.Contains(err.Error(), "belongs to deployment "+validTestID) {
+		t.Errorf("AdoptDeploymentID of another id = %v; want it refused as another deployment's", err)
 	}
 }
 
@@ -142,11 +146,12 @@ func TestAnIdentityIsAbsentOnlyWhenItsNameIs(t *testing.T) {
 		t.Errorf("ProbeDeploymentID of an empty directory = %v; want IdentityAbsent", got)
 	}
 
-	if _, err := DeploymentID(dir); err != nil {
-		t.Errorf("DeploymentID of an empty directory: %v; want one minted", err)
+	minted, err := DeploymentID(dir)
+	if err != nil {
+		t.Fatalf("DeploymentID of an empty directory: %v; want one minted", err)
 	}
 
-	if _, err := os.Lstat(filepath.Join(dir, deploymentIDFile)); errors.Is(err, os.ErrNotExist) {
-		t.Error("no identity was written")
+	if id, found, err := PeekDeploymentID(dir); err != nil || !found || id != minted {
+		t.Errorf("PeekDeploymentID after the mint = %q, %t, %v; want %s", id, found, err, minted)
 	}
 }

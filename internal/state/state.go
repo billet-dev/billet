@@ -351,7 +351,8 @@ func (m openMode) with(opts []OpenOption) openMode {
 
 // onOpenSideEffect observes every mutation an open can make on the host or the
 // ledger, named by operation: "mkdir", "chmod", "lock", "integrity", "claim",
-// "migrate" and "watermark". Nil in production; a test sets it to prove an
+// "migrate", "apply" (one numbered migration's statements about to run) and
+// "watermark". Nil in production; a test sets it to prove an
 // inspection makes none of them, which no assertion on the state afterwards
 // can, since an implementation that mutated and restored would pass that.
 var onOpenSideEffect func(op string)
@@ -2185,6 +2186,8 @@ func (db *DB) migrate(ctx context.Context, mode openMode) (*SchemaMoved, error) 
 			if mode.schemaThrough > 0 && m.Version > mode.schemaThrough {
 				continue
 			}
+			noteOpenSideEffect("apply")
+
 			// THE ONE PLACE THIS PACKAGE STILL EXECUTES SQL IT DID NOT NAME, and it
 			// cannot be otherwise: these are the published statement bytes, read from
 			// a file at run time. Generating a call for them would mean knowing them

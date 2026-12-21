@@ -73,6 +73,9 @@ func TestALedgerBoundToAnotherIsNeverMigrated(t *testing.T) {
 		"an operator's open": func(ctx context.Context, dir string) (*state.DB, error) {
 			return state.OpenAdmin(ctx, dir)
 		},
+		"the maintenance open": func(ctx context.Context, dir string) (*state.DB, error) {
+			return state.OpenMaintenance(ctx, dir)
+		},
 	} {
 		dir := ledgertest.DirOneBehind(t)
 		bindTo(t, dir, behind, otherDeployment)
@@ -114,30 +117,58 @@ func TestALedgerBoundToAnotherIsNeverMigrated(t *testing.T) {
 	}
 }
 
-// A HANDLE THAT MIGRATES NOTHING IS REFUSED BEFORE IT IS HANDED BACK (#2392): an inspection and the maintenance probe
-// of a ledger bound to another deployment each refuse, so nothing reports or announces anything against it.
+// A HANDLE THAT MIGRATES NOTHING IS REFUSED BEFORE IT IS HANDED BACK (#2392): an inspection, and an operator's open
+// while a controller holds the directory (which verifies rather than migrates), of a ledger bound to another
+// deployment each refuse, so nothing reports or acts against it; bound to their own, each opens.
 func TestAHandleThatMigratesNothingRefusesAnotherDeploymentsLedger(t *testing.T) {
 	t.Parallel()
 
-	for what, open := range map[string]func(ctx context.Context, dir string) (*state.DB, error){
-		"an inspection": func(ctx context.Context, dir string) (*state.DB, error) {
-			return state.OpenInspect(ctx, dir)
-		},
-		"the maintenance probe": func(ctx context.Context, dir string) (*state.DB, error) {
-			return state.OpenMaintenance(ctx, dir)
-		},
-	} {
+	for _, bound := range []string{otherDeployment, ""} {
+		// AN INSPECTION.
 		dir := ledgertest.Dir(t)
-		bindTo(t, dir, 0, otherDeployment)
+		bindTo(t, dir, 0, bound)
 
-		db, err := open(t.Context(), dir)
+		db, err := state.OpenInspect(t.Context(), dir)
 		if err == nil {
 			_ = db.Close()
 		}
 
-		if !errors.Is(err, state.ErrForeignLedger) {
-			t.Errorf("%s of a ledger bound to another: %v; want ErrForeignLedger", what, err)
+		if foreign := bound != ""; errors.Is(err, state.ErrForeignLedger) != foreign || (!foreign && err != nil) {
+			t.Errorf("an inspection of a ledger bound to %q: %v", bound, err)
 		}
+
+		// AN OPERATOR'S OPEN WHILE A CONTROLLER HOLDS THE DIRECTORY: the controller binds the ledger as it holds it.
+		dir = ledgertest.Dir(t)
+
+		own, err := state.DeploymentID(dir)
+		if err != nil {
+			t.Fatalf("DeploymentID: %v", err)
+		}
+
+		holder, err := state.Open(t.Context(), dir)
+		if err != nil {
+			t.Fatalf("the controller's open: %v", err)
+		}
+
+		binding := bound
+		if binding == "" {
+			binding = own
+		}
+
+		if _, err := holder.ClaimController(t.Context(), "holder", binding); err != nil {
+			t.Fatalf("ClaimController: %v", err)
+		}
+
+		db, err = state.OpenAdmin(t.Context(), dir)
+		if err == nil {
+			_ = db.Close()
+		}
+
+		if foreign := bound != ""; errors.Is(err, state.ErrForeignLedger) != foreign || (!foreign && err != nil) {
+			t.Errorf("an operator's open beside a controller, the ledger bound to %q: %v", bound, err)
+		}
+
+		_ = holder.Close()
 	}
 }
 
