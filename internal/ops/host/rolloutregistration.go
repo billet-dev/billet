@@ -203,7 +203,7 @@ func awaitRegistration(ctx context.Context, store *rollout.Store, cfg *config.Co
 		// snapshot's binding is compared with, and a host whose identity
 		// moved under the polls is refused at the poll that sees it. An
 		// identity that is ABSENT proves nothing, so it confirms nothing.
-		identity, found, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
+		identity, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 		if err != nil {
 			return nil, nil, endpointUnknown(endpointReasonUnexamined, "read the deployment identity: "+err.Error(), "", "")
 		}

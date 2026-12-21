@@ -117,13 +117,13 @@ Every `billet` command in this README runs on the host. `billet local` reads `/e
 
 ## Every plan is read by hand
 
-Terraform's `prevent_destroy` cannot depend on a variable, so the module sets none: a development deployment must be destroyable whole. For a deployment whose ledger matters, the gate is the plan, read before every apply. Save it and refuse it if it deletes, replaces or forgets any volume, volume attachment, instance or KMS key of this module, or the ledger's database where `ledger` makes one (`aws_db_instance` in its `module.ledger[0]`), at any index of the module's name and whatever the resource's name, or if a `moved` block takes one away from the module's name (to the root, or to another module), where nothing of the module's would hold it again. `MOD` is the module's address in your root as the deployment stands before the change, such as `module.browsers` or `module.browsers["blue"]`, and the check refuses to run without it. So a renamed index without a `moved` block is refused, whichever index `MOD` names, and one with a `moved` block to the new index passes:
+Terraform's `prevent_destroy` cannot depend on a variable, so the module sets none: a development deployment must be destroyable whole. For a deployment whose ledger matters, the gate is the plan, read before every apply. Save it and refuse it if it deletes, replaces or forgets any volume, volume attachment, instance or KMS key of this module, the identity it chose (`random_id`), or the ledger's database where `ledger` makes one (`aws_db_instance` in its `module.ledger[0]`), at any index of the module's name and whatever the resource's name, or if a `moved` block takes one away from the module's name (to the root, or to another module), where nothing of the module's would hold it again. `MOD` is the module's address in your root as the deployment stands before the change, such as `module.browsers` or `module.browsers["blue"]`, and the check refuses to run without it. So a renamed index without a `moved` block is refused, whichever index `MOD` names, and one with a `moved` block to the new index passes:
 
 ```bash
 set -o pipefail
 rm -f plan
 terraform plan -out plan && terraform show -json plan | jq -e --arg mod "${MOD:?set MOD to the module's address, such as module.browsers}" '
-  def protected: "(aws_ebs_volume|aws_volume_attachment|aws_instance|aws_kms_key|aws_db_instance)";
+  def protected: "(aws_ebs_volume|aws_volume_attachment|aws_instance|aws_kms_key|aws_db_instance|random_id)";
   def key: "(\\[([0-9]+|\"([^\"\\\\]|\\\\.)*\")\\])?";
   def ledger: "([.]module[.]ledger\\[0\\])?";
   ($mod | sub(key + "$"; "")) as $base
@@ -181,7 +181,7 @@ The DSN crosses the converge's transfer bucket. The SSM connection plugin carrie
 To restore onto a new host, whether the volume was lost or a fresh deployment takes its state over, nothing on the new host may make a deployment of its own first, since a restore refuses a commissioned one:
 
 1. Make sure the old host can no longer start billet: for a planned move, drain it (`billet drain --node <name> --wait`), take a last backup (`billet local backup`), and stop and disable both of its services; otherwise it is stopped and its volume gone or detached.
-2. Take the inventory again from the apply that made the new host and its blank volume (`converge_inventory` names the instance and the volume, which are new), keeping the buckets and keys the archive was written to, and converge the new host with it and `billet_server_prepare_only: true`, so its `billet.yaml` names the same `backup.s3` and both of billet's services are installed and held, never started.
+2. Take the inventory again from the apply that made the new host and its blank volume (`converge_inventory` names the instance and the volume, which are new), keeping the buckets and keys the archive was written to, and converge the new host with it and `billet_server_prepare_only: true`. Where a fresh deployment's Terraform state takes the backup over, its `deployment_id` must be the archive's (its manifest's, which `billet local restore --dry-run` prints): the module would otherwise choose another, beside which the restore refuses the archive and billet refuses to start. Converge it so its `billet.yaml` names the same `backup.s3` and both of billet's services are installed and held, never started.
 3. `billet local restore --from-backup latest --dry-run`, then `billet local restore --from-backup latest --old-controller-fenced`, on the new host.
 4. Converge it again without `billet_server_prepare_only`.
 
@@ -205,7 +205,7 @@ Never replace the state volume itself: a new one is empty, and the ledger, ident
 
 ## What it does not
 
-Install or converge billet on the host (ADR-004 keeps that out of Terraform), mint the deployment's identity, make the PostgreSQL ledger's login or write its DSN ([A ledger in PostgreSQL](#a-ledger-in-postgresql); a deployment with two controllers uses the `billet` module's `state-rds-postgres` itself), or make a golden's MicroVM images: the node makes those, and they are not this module's to destroy. Before a destroy, retire the deployment's browser goldens, or delete the `billet-*` MicroVM images the node made. The connector's network interfaces outlive its delete by about 40 s (measured); the subnets and the sessions' group are deleted after them, the operator's grant kept until then, which the provider's retries on the subnets' delete wait out (inferred, not measured).
+Install or converge billet on the host (ADR-004 keeps that out of Terraform), change the deployment's identity once billet holds one (the module chooses it and keeps it, and a pinned `deployment_id` stays pinned across every later apply), make the PostgreSQL ledger's login or write its DSN ([A ledger in PostgreSQL](#a-ledger-in-postgresql); a deployment with two controllers uses the `billet` module's `state-rds-postgres` itself), or make a golden's MicroVM images: the node makes those, and they are not this module's to destroy. Before a destroy, retire the deployment's browser goldens, or delete the `billet-*` MicroVM images the node made. The connector's network interfaces outlive its delete by about 40 s (measured); the subnets and the sessions' group are deleted after them, the operator's grant kept until then, which the provider's retries on the subnets' delete wait out (inferred, not measured).
 
 ## Outputs
 

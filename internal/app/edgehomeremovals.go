@@ -86,7 +86,7 @@ func ownerHomeTargetWith(cfg *config.Config, deployment string, open func(config
 		}, nil
 	case config.HomesCephFS:
 		if deployment == "" {
-			read, err := homesDeployment(cfg.Server.IdentityDir)
+			read, err := homesDeployment(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 			if err != nil {
 				return nil, err
 			}

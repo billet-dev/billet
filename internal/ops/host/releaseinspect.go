@@ -1813,7 +1813,7 @@ func inspectHostSection(cfg *config.Config, regID registrationIdentity) inspectH
 		host.DeploymentID = known(nil)
 		host.Authority = known(nil)
 	} else {
-		id, found, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
+		id, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 		switch {
 		case err != nil:
 			host.DeploymentID = unknown(err.Error())

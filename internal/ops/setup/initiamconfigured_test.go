@@ -49,9 +49,11 @@ func TestInitIAMScopesToTheDeploymentTheConfigNames(t *testing.T) {
 		t.Fatalf("stage another deployment's identity: %v", err)
 	}
 
-	got, err := resolveDeploymentOwner(cfgFor(held), "", false)
-	if err == nil || !strings.Contains(err.Error(), other) || !strings.Contains(err.Error(), named) {
-		t.Fatalf("a config naming %s beside a directory holding %s answered %q, %v; want a refusal naming both",
-			named, other, got, err)
+	for _, flag := range []string{"", named} {
+		got, err := resolveDeploymentOwner(cfgFor(held), flag, false)
+		if err == nil || !strings.Contains(err.Error(), other) || !strings.Contains(err.Error(), named) {
+			t.Fatalf("a config naming %s beside a directory holding %s, --deployment %q, answered %q, %v; "+
+				"want a refusal naming both", named, other, flag, got, err)
+		}
 	}
 }

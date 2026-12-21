@@ -670,10 +670,14 @@ func observeRetireConfig(path string) (*installedConfigObservation, *retireRefus
 
 // retireIdentity is the deployment identity, peeked and never minted, read
 // under the identity exclusion the caller holds.
-func retireIdentity(dir string) (string, *retireRefusal) {
-	identity, ok, err := state.PeekDeploymentID(dir)
+func retireIdentity(dir, configured string) (string, *retireRefusal) {
+	identity, ok, err := state.PeekServerDeploymentID(dir, configured)
 
 	switch {
+	// ANOTHER DEPLOYMENT THAN THE CONFIGURED ONE (#2367) is no unknown but a refusal: this
+	// controller would refuse to start beside it.
+	case errors.Is(err, state.ErrDeploymentIDMismatch):
+		return "", retireRefuse(retireReasonIdentity, err.Error(), "")
 	case err != nil:
 		return "", retireUnknown(retireReasonIdentity, "read the deployment identity: "+err.Error(), "")
 	case !ok:
@@ -834,7 +838,7 @@ func retireReserve(ctx context.Context, m retireMode) (any, *retireRefusal) {
 	}
 
 	return withIdentityAccess(ctx, cfg.Server.IdentityDir, func() (any, *retireRefusal) {
-		identity, r := retireIdentity(cfg.Server.IdentityDir)
+		identity, r := retireIdentity(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 		if r != nil {
 			return nil, r
 		}
@@ -986,7 +990,7 @@ func retireAbandon(ctx context.Context, m retireMode) (any, *retireRefusal) {
 	}
 
 	return withIdentityAccess(ctx, cfg.Server.IdentityDir, func() (any, *retireRefusal) {
-		identity, r := retireIdentity(cfg.Server.IdentityDir)
+		identity, r := retireIdentity(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 		if r != nil {
 			return nil, r
 		}
@@ -1116,7 +1120,7 @@ func retireCompleteRow(ctx context.Context, env cli.Env, m retireMode) (any, *re
 	cfg := obs.cfg
 
 	return withIdentityAccess(ctx, cfg.Server.IdentityDir, func() (any, *retireRefusal) {
-		identity, r := retireIdentity(cfg.Server.IdentityDir)
+		identity, r := retireIdentity(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 		if r != nil {
 			return nil, r
 		}

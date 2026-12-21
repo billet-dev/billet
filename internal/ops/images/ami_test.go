@@ -331,3 +331,27 @@ func TestThePrintedVerifyCommandCarriesTheDeployment(t *testing.T) {
 		t.Errorf("with no deployment the printed command is %q, want %q", got, want)
 	}
 }
+
+// THE CONFIGURED DEPLOYMENT, BEFORE ANY IS ON DISK (#2367): a build tags the identity
+// server.deployment_id names, the one `billet init iam --builder` scopes its policy to
+// before billet's first start, rather than the account-wide form that policy refuses.
+func TestTheBuilderOwnerReadsTheConfiguredDeployment(t *testing.T) {
+	const id = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "billet.yaml")
+	body := amiNodeConfig(filepath.Join(dir, "node")) + "server:\n  listen: 127.0.0.1:7717\n  state_dir: " +
+		filepath.Join(dir, "server") + "\n  deployment_id: " + id + "\n  jobs: false\n  max_vcpu: 4\n  max_memory: 8GiB\n"
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := builderOwner(processEnv(), cfgPath, "", "billet-runner-1")
+	if err != nil {
+		t.Fatalf("builderOwner: %v", err)
+	}
+
+	if want := "billet-ami-build-" + id + "-billet-runner-1"; got != want {
+		t.Errorf("the builder is tagged %q, want %q", got, want)
+	}
+}

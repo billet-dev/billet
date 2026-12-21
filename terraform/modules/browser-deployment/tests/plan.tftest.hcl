@@ -1399,7 +1399,7 @@ run "a_new_deployment_names_the_identity_the_module_chose" {
   command = plan
 
   assert {
-    condition     = length(random_id.deployment) == 1 && output.deployment_id == "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+    condition     = output.deployment_id == "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
     error_message = "a deployment given no identity was not given the one the module chose"
   }
 
@@ -1421,12 +1421,19 @@ run "an_existing_deployment_keeps_its_identity" {
 
   assert {
     condition = (
-      length(random_id.deployment) == 0 &&
       output.deployment_id == "0123456789abcdef0123456789abcdef" &&
       yamldecode(output.billet_config).server.deployment_id == "0123456789abcdef0123456789abcdef" &&
       output.converge_inventory.billet_config.server.deployment_id == "0123456789abcdef0123456789abcdef"
     )
     error_message = "a deployment's own identity was replaced, or not named in billet.yaml"
+  }
+
+  # THE IDENTITY THE MODULE CHOSE OUTLIVES A PIN: one that existed only while deployment_id was null
+  # would be destroyed by pinning it and a new one chosen by unpinning it, beside a billet that
+  # refuses any but the first.
+  assert {
+    condition     = random_id.deployment.byte_length == 16
+    error_message = "pinning the identity takes away the one the module chose, which unpinning would then choose again"
   }
 }
 

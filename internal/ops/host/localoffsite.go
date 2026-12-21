@@ -86,7 +86,7 @@ func reportBackupAge(ctx context.Context, env cli.Env, cfg *config.Config, skipN
 	// answering it with "every deployment" would report a NEIGHBOUR's recent
 	// backup as this host's newest, hiding a stale or missing one on the exact
 	// host whose identity is already in trouble.
-	deployment, _, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
+	deployment, _, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if err != nil {
 		fmt.Fprintf(env.Stdout, "backup   UNCHECKED: this host's deployment identity could not be read (%v),\n",
 			err)

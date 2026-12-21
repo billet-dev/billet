@@ -2,10 +2,12 @@ package host
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // nameDeployment writes server.deployment_id into f's configuration (#2367).
@@ -28,49 +30,69 @@ func nameDeployment(t *testing.T, f backupFixture, id string) {
 	}
 }
 
+// anotherDeployment is a valid identity that is not id.
+func anotherDeployment(t *testing.T, id string) string {
+	t.Helper()
+
+	other := strings.Repeat("e", len(id))
+	if other == id {
+		t.Fatalf("the deployment %s is the stand-in for another", id)
+	}
+
+	return other
+}
+
+// requireRefusalNames holds err to a refusal naming each of want.
+func requireRefusalNames(t *testing.T, what string, err error, want ...string) {
+	t.Helper()
+
+	if err == nil {
+		t.Fatalf("%s succeeded; want its refusal", what)
+	}
+
+	for _, w := range want {
+		if !strings.Contains(err.Error(), w) {
+			t.Errorf("%s's refusal does not name %s: %v", what, w, err)
+		}
+	}
+}
+
 // TestARestoreRefusesABackupOfAnotherDeploymentThanTheConfigNames: a host whose
 // configuration names its deployment (server.deployment_id, #2367) takes no backup of
-// another, through restore's own planner, and installs nothing; the dry run says so too.
+// another, through restore's own planner, the dry run and the restore alike, and installs
+// nothing: no identity, ledger, authority or App key, and no fence.
 func TestARestoreRefusesABackupOfAnotherDeploymentThanTheConfigNames(t *testing.T) {
 	stubLifecycleLock(t)
 
 	src := newBackupFixture(t, true)
 	archive := backupInto(t, src)
-
-	tgt := newBackupFixture(t, false)
-	clearAppKey(t, tgt)
-
-	other := strings.Repeat("e", len(src.deployment))
-	if other == src.deployment {
-		t.Fatalf("the source's deployment %s is the stand-in for another", src.deployment)
-	}
-
-	nameDeployment(t, tgt, other)
+	other := anotherDeployment(t, src.deployment)
 
 	for _, dry := range []bool{true, false} {
+		tgt := newBackupFixture(t, false)
+		clearAppKey(t, tgt)
+		nameDeployment(t, tgt, other)
+
 		args := []string{"--config", tgt.configPath, "--from", archive, "--old-controller-fenced"}
 		if dry {
 			args = append(args, "--dry-run")
 		}
 
 		err := cmdLocalRestore(t.Context(), processEnv(), args)
-		if err == nil {
-			t.Fatalf("a restore (dry run %v) of deployment %s beside a config naming %s succeeded",
-				dry, src.deployment, other)
+		requireRefusalNames(t, "a restore (dry run "+map[bool]string{true: "yes", false: "no"}[dry]+")", err,
+			src.deployment, other, "server.deployment_id")
+
+		if probe := state.ProbeDeploymentID(tgt.stateDir); probe != state.IdentityAbsent {
+			t.Fatalf("a refused restore (dry run %v) left the identity %v; want it absent", dry, probe)
 		}
 
-		for _, want := range []string{src.deployment, other, "server.deployment_id"} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("the refusal (dry run %v) does not name %s: %v", dry, want, err)
+		for _, path := range []string{
+			filepath.Join(tgt.stateDir, "billet.db"), wirecert.CADir(tgt.stateDir),
+			wirecert.AuthorityMarkerPath(tgt.stateDir), tgt.keyPath, state.MaintenanceFencePath(tgt.stateDir),
+		} {
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				t.Errorf("a refused restore (dry run %v) left %s (%v)", dry, path, err)
 			}
-		}
-
-		if probe := state.ProbeDeploymentID(tgt.stateDir); probe == state.IdentityPresent {
-			t.Fatalf("a refused restore (dry run %v) installed a deployment identity", dry)
-		}
-
-		if _, err := os.Lstat(state.MaintenanceFencePath(tgt.stateDir)); !os.IsNotExist(err) {
-			t.Fatalf("a refused restore (dry run %v) fenced the ledger: %v", dry, err)
 		}
 	}
 }
@@ -96,5 +118,36 @@ func TestARestoreTakesTheBackupOfTheDeploymentTheConfigNames(t *testing.T) {
 	id, found, err := state.PeekDeploymentID(tgt.stateDir)
 	if err != nil || !found || id != src.deployment {
 		t.Fatalf("restored identity %q (found %v, %v); want %s", id, found, err, src.deployment)
+	}
+}
+
+// TestARecoveryRefusesABackupOfAnotherDeploymentThanTheConfigNames: recover builds its own
+// target, and over the deployment's own populated host whose configuration names another
+// it is refused by the same planner, its ledger left exactly as it was.
+func TestARecoveryRefusesABackupOfAnotherDeploymentThanTheConfigNames(t *testing.T) {
+	stubLifecycleLock(t)
+
+	f := newBackupFixture(t, true)
+	archive := backupInto(t, f)
+	other := anotherDeployment(t, f.deployment)
+	nameDeployment(t, f, other)
+
+	before := digestOf(t, filepath.Join(f.stateDir, "billet.db"))
+
+	err := cmdLocalRecover(t.Context(), processEnv(), []string{
+		"--config", f.configPath, "--from", archive, "--old-controller-fenced",
+	})
+	requireRefusalNames(t, "a recovery", err, f.deployment, other, "server.deployment_id")
+
+	if after := digestOf(t, filepath.Join(f.stateDir, "billet.db")); after != before {
+		t.Fatal("a refused recovery changed the ledger")
+	}
+
+	if id, _, err := state.PeekDeploymentID(f.stateDir); err != nil || id != f.deployment {
+		t.Fatalf("a refused recovery left the identity %q (%v); want %s untouched", id, err, f.deployment)
+	}
+
+	if _, err := os.Lstat(state.MaintenanceFencePath(f.stateDir)); !os.IsNotExist(err) {
+		t.Fatalf("a refused recovery fenced the ledger: %v", err)
 	}
 }

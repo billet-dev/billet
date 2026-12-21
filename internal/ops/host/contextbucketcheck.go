@@ -68,7 +68,7 @@ func reportContextBucket(ctx context.Context, env cli.Env, cfg *config.Config, s
 		return
 	}
 
-	deployment, found, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
+	deployment, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 
 	switch {
 	case err != nil:

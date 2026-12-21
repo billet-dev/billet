@@ -92,3 +92,69 @@ func TestTheConfiguredIdentityIsHeldToTheMintedShape(t *testing.T) {
 		}
 	}
 }
+
+// TestAConfiguredIdentityNeverNamesAMalformedFileAnotherDeployment: an identity file that
+// is empty or not an identity is refused as what it is, with the recovery advice, and
+// never as another deployment's, whose remedy would be to configure it.
+func TestAConfiguredIdentityNeverNamesAMalformedFileAnotherDeployment(t *testing.T) {
+	for _, body := range []string{"", "\n", "not-an-identity\n", strings.ToUpper(otherID) + "\n"} {
+		dir := t.TempDir()
+
+		if err := os.WriteFile(DeploymentIDPath(dir), []byte(body), 0o600); err != nil {
+			t.Fatalf("write the identity file: %v", err)
+		}
+
+		_, err := ServerDeploymentID(dir, configuredID)
+		if err == nil || errors.Is(err, ErrDeploymentIDMismatch) || !strings.Contains(err.Error(), recoverIdentityAdvice) {
+			t.Errorf("an identity file holding %q answered %v; want a malformed identity's refusal, never a mismatch", body, err)
+		}
+	}
+}
+
+// TestALinkToNothingIsRefusedNotRetriedForever: an identity file that is a link to nothing
+// reads as absent and refuses its creation as existing; adopting and minting each try again
+// once and then refuse, rather than racing themselves forever.
+func TestALinkToNothingIsRefusedNotRetriedForever(t *testing.T) {
+	for name, found := range map[string]func(string) error{
+		"adopt": func(dir string) error { _, err := ServerDeploymentID(dir, configuredID); return err },
+		"mint":  func(dir string) error { _, err := ServerDeploymentID(dir, ""); return err },
+	} {
+		dir := t.TempDir()
+
+		if err := os.Symlink(filepath.Join(dir, "nowhere"), DeploymentIDPath(dir)); err != nil {
+			t.Fatalf("plant a link to nothing: %v", err)
+		}
+
+		err := found(dir)
+		if err == nil || !strings.Contains(err.Error(), "cannot be read as a deployment identity") {
+			t.Errorf("%s beside a link to nothing answered %v; want its refusal", name, err)
+		}
+	}
+}
+
+// TestPeekingHoldsTheIdentityToTheConfiguredOne: the read that never mints answers the
+// identity held, nothing where none is, and refuses another than the configured one.
+func TestPeekingHoldsTheIdentityToTheConfiguredOne(t *testing.T) {
+	empty := t.TempDir()
+
+	if id, found, err := PeekServerDeploymentID(empty, configuredID); err != nil || found || id != "" {
+		t.Fatalf("an empty directory peeked %q, %v, %v; want nothing found", id, found, err)
+	}
+
+	if _, err := os.Stat(DeploymentIDPath(empty)); !os.IsNotExist(err) {
+		t.Fatalf("a peek made an identity: %v", err)
+	}
+
+	held := t.TempDir()
+	if _, err := AdoptDeploymentID(held, otherID); err != nil {
+		t.Fatalf("stage an identity: %v", err)
+	}
+
+	if id, found, err := PeekServerDeploymentID(held, ""); err != nil || !found || id != otherID {
+		t.Fatalf("with none configured the peek answered %q, %v, %v; want %s", id, found, err, otherID)
+	}
+
+	if _, _, err := PeekServerDeploymentID(held, configuredID); !errors.Is(err, ErrDeploymentIDMismatch) {
+		t.Fatalf("a peek beside another than the configured identity answered %v; want ErrDeploymentIDMismatch", err)
+	}
+}

@@ -12,12 +12,12 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deploymentid"
 	"github.com/billet-dev/billet/internal/provider/ec2"
 	"github.com/billet-dev/billet/internal/runnerrelease"
-	"github.com/billet-dev/billet/internal/state"
 )
 
 // defaultRunnerVersion is the actions/runner release a build installs unless told
@@ -629,16 +629,16 @@ func builderOwner(env cli.Env, cfgPath, deployment, name string) (string, error)
 		return "", fmt.Errorf("--config %s: %w", cfgPath, err)
 	}
 
+	// THE IDENTITY `billet init iam --builder` SCOPES TO: one a state directory holds, or
+	// before billet's first start the one server.deployment_id names (#2367).
 	if err == nil {
-		for _, dir := range cfg.DeploymentStateDirs() {
-			id, found, err := state.PeekDeploymentID(dir)
-			if err != nil {
-				return "", err
-			}
+		id, _, err := app.PeekConfiguredDeployment(cfg, true)
+		if err != nil {
+			return "", err
+		}
 
-			if found {
-				return ec2.BuilderOwner(id, name), nil
-			}
+		if id != "" {
+			return ec2.BuilderOwner(id, name), nil
 		}
 	}
 

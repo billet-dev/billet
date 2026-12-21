@@ -806,8 +806,14 @@ func NodeDeploymentID(cfg *config.Config, bundle *wirecert.Bundle) (string, erro
 		// role runs first mints the identity, and the other reads that same file.
 		dir := cfg.Server.IdentityDir
 
-		return nodeDeploymentIDBeside(dir, func() (string, error) { return state.DeploymentID(dir) },
-			func() (string, bool, error) { return state.PeekDeploymentID(dir) }, nodeIdentityWait, nodeIdentityPoll)
+		// THE CONFIGURED IDENTITY (server.deployment_id, #2367) is the one founded or waited
+		// for: a node first on a fresh host adopts it rather than minting another the server
+		// would then refuse, and one beside another deployment's refuses as the server does.
+		configured := cfg.Server.DeploymentID
+
+		return nodeDeploymentIDBeside(dir, func() (string, error) { return state.ServerDeploymentID(dir, configured) },
+			func() (string, bool, error) { return state.PeekServerDeploymentID(dir, configured) },
+			nodeIdentityWait, nodeIdentityPoll)
 	}
 
 	// A node whose file says nothing about the control plane it dials. Its own
@@ -842,7 +848,7 @@ func PeekNodeDeploymentID(cfg *config.Config) (string, bool, error) {
 	}
 
 	if cfg.Server != nil {
-		return state.PeekDeploymentID(cfg.Server.IdentityDir)
+		return state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	}
 
 	return state.PeekDeploymentID(cfg.Node.StateDir)

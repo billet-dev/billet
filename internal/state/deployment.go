@@ -169,6 +169,13 @@ func ServerDeploymentID(stateDir, configured string) (string, error) {
 // adoptDeploymentID records id where stateDir holds no identity, answers id where it holds
 // the same, and answers mismatch's error where it holds another.
 func adoptDeploymentID(stateDir, id string, mismatch func(path, have string) error) (string, error) {
+	return adoptDeploymentIDOnce(stateDir, id, mismatch, false)
+}
+
+// adoptDeploymentIDOnce is adoptDeploymentID, raced at most once: a second creation that
+// finds a name it then cannot read is no race but a name that is no identity (a link to
+// nothing), refused rather than retried forever.
+func adoptDeploymentIDOnce(stateDir, id string, mismatch func(path, have string) error, raced bool) (string, error) {
 	if err := validDeploymentID(id); err != nil {
 		return "", fmt.Errorf("state: adopt deployment id %q: %w", id, err)
 	}
@@ -182,6 +189,15 @@ func adoptDeploymentID(stateDir, id string, mismatch func(path, have string) err
 			return id, nil
 		}
 
+		// A FILE THAT IS NO IDENTITY IS NOT ANOTHER DEPLOYMENT'S, and is never named one.
+		if have == "" {
+			return "", fmt.Errorf("state: %s is empty. %s", path, recoverIdentityAdvice)
+		}
+
+		if err := validDeploymentID(have); err != nil {
+			return "", fmt.Errorf("state: %s: %w. %s", path, err, recoverIdentityAdvice)
+		}
+
 		return "", mismatch(path, have)
 	}
 
@@ -190,20 +206,40 @@ func adoptDeploymentID(stateDir, id string, mismatch func(path, have string) err
 	}
 
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return "", fmt.Errorf("state: create state dir %s: %w", stateDir, err)
+		return "", fmt.Errorf("state: create state dir %s: %w", stateDir, notCreated{err})
 	}
 
 	if err := writeDeploymentID(path, stateDir, id); err != nil {
 		if os.IsExist(err) {
+			if raced {
+				return "", fmt.Errorf("state: %s exists and cannot be read as a deployment identity (a link "+
+					"to nothing?). %s", path, recoverIdentityAdvice)
+			}
+
 			// Another process won the race and wrote one. Re-read rather than
 			// assume it wrote the same thing.
-			return adoptDeploymentID(stateDir, id, mismatch)
+			return adoptDeploymentIDOnce(stateDir, id, mismatch, true)
 		}
 
 		return "", err
 	}
 
 	return id, nil
+}
+
+// PeekServerDeploymentID reads a control plane's identity without minting one, as
+// PeekDeploymentID does, and refuses an identity directory holding another than the
+// configured one (server.deployment_id, #2367) with ErrDeploymentIDMismatch: a command
+// acting on what it finds must never act as another deployment than the one the
+// configuration names. found is false where none is held yet.
+func PeekServerDeploymentID(stateDir, configured string) (string, bool, error) {
+	id, found, err := PeekDeploymentID(stateDir)
+	if err != nil || !found || configured == "" || id == configured {
+		return id, found, err
+	}
+
+	return "", false, fmt.Errorf("state: %w: %s holds deployment %s, and server.deployment_id names %s",
+		ErrDeploymentIDMismatch, DeploymentIDPath(stateDir), id, configured)
 }
 
 // PeekDeploymentID reads the deployment identity WITHOUT minting one, for a
@@ -252,6 +288,11 @@ func PeekDeploymentID(stateDir string) (string, bool, error) {
 // host-wide lock on the id, so running the copy alongside the original fails as
 // a lock conflict.
 func DeploymentID(stateDir string) (string, error) {
+	return deploymentIDOnce(stateDir, false)
+}
+
+// deploymentIDOnce is DeploymentID, raced at most once, for adoptDeploymentIDOnce's reason.
+func deploymentIDOnce(stateDir string, raced bool) (string, error) {
 	path := filepath.Join(stateDir, deploymentIDFile)
 
 	existing, err := os.ReadFile(path)
@@ -286,9 +327,14 @@ func DeploymentID(stateDir string) (string, error) {
 
 	if err := writeDeploymentID(path, stateDir, id); err != nil {
 		if os.IsExist(err) {
+			if raced {
+				return "", fmt.Errorf("state: %s exists and cannot be read as a deployment identity (a link "+
+					"to nothing?). %s", path, recoverIdentityAdvice)
+			}
+
 			// Another process won the race. The loser re-reads the winner's, so the
 			// two never label compute with different values.
-			return DeploymentID(stateDir)
+			return deploymentIDOnce(stateDir, true)
 		}
 
 		return "", err

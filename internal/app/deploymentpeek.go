@@ -25,15 +25,40 @@ func AuthorizeOwner(cfg *config.Config, bundle *wirecert.Bundle) (string, error)
 		return bundle.Deployment()
 	}
 
+	// AN ESTABLISHED IDENTITY ALONE: a destructive caller never acts as the configured one
+	// before anything was made under it.
+	id, _, err := PeekConfiguredDeployment(cfg, false)
+
+	return id, err
+}
+
+// PeekConfiguredDeployment is this configuration's deployment identity, read and never
+// minted: the first its state directories hold, each refused with
+// state.ErrDeploymentIDMismatch where it is not the one server.deployment_id names (#2367),
+// so no command acts as another deployment than the configuration's. Where none is held
+// yet, it answers the configured identity when orConfigured asks for it (a policy or a
+// build that must name the deployment before billet's first start), and "" otherwise.
+// found says the identity was read from a state directory.
+func PeekConfiguredDeployment(cfg *config.Config, orConfigured bool) (string, bool, error) {
+	configured := ""
+	if cfg.Server != nil {
+		configured = cfg.Server.DeploymentID
+	}
+
 	for _, dir := range cfg.DeploymentStateDirs() {
-		id, found, err := state.PeekDeploymentID(dir)
+		id, found, err := state.PeekServerDeploymentID(dir, configured)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
+
 		if found {
-			return id, nil
+			return id, true, nil
 		}
 	}
 
-	return "", nil
+	if orConfigured {
+		return configured, false, nil
+	}
+
+	return "", false, nil
 }

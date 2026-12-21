@@ -4,9 +4,10 @@ data "aws_region" "this" {}
 
 data "aws_partition" "this" {}
 
-# A NEW DEPLOYMENT'S IDENTITY, chosen once and kept in state; an existing deployment names its own.
+# THE IDENTITY THE MODULE CHOSE, kept in state whatever deployment_id says: one that existed only
+# while the input was null would be destroyed by pinning it and a new one chosen by unpinning it,
+# beside a billet that refuses any but the first. An existing deployment names its own instead.
 resource "random_id" "deployment" {
-  count       = var.deployment_id == null ? 1 : 0
   byte_length = 16
 }
 
@@ -14,7 +15,7 @@ locals {
   account = data.aws_caller_identity.this.account_id
 
   # THE IDENTITY billet.yaml names (server.deployment_id) and the IAM is scoped to.
-  deployment_id = var.deployment_id != null ? var.deployment_id : random_id.deployment[0].hex
+  deployment_id = var.deployment_id != null ? var.deployment_id : random_id.deployment.hex
   region        = data.aws_region.this.region
 
   # EVERY GRANT IS THE GENERATOR'S (internal/tfpolicy's TestTerraformBrowserDeploymentPolicyMatchesGenerator

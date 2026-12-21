@@ -657,6 +657,7 @@ func TestTheDerivationDropsWhatALoopbackRunCannotCarry(t *testing.T) {
 server:
   listen: 10.0.0.5:7717
   state_dir: /var/lib/billet/server
+  deployment_id: 0123456789abcdef0123456789abcdef
   bootstrap_listen: 10.0.0.5:7718
   node_tls_hosts:
     - billet.internal
@@ -691,6 +692,7 @@ tiers:
 		key     string
 	}{
 		{mappingValue(root, "server"), "bootstrap_listen"},
+		{mappingValue(root, "server"), "deployment_id"},
 		{mappingValue(root, "server"), "node_tls_hosts"},
 		{mappingValue(root, "server"), "tls_router"},
 		{mappingValue(root, "node"), "tls"},
@@ -718,6 +720,8 @@ tiers:
 				"have presented nothing"},
 		{server, "node_tls_hosts",
 			"a certificate minted for names this loopback run never serves"},
+		{server, "deployment_id",
+			"the real deployment's identity (#2367), which the run's own control plane, minting its own, would refuse to start beside"},
 		{server, "tls_router",
 			"mutual TLS on a loopback wire, which the plain node this run derives could not reach"},
 		{node, "tls",

@@ -17,7 +17,6 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deploymentid"
 	"github.com/billet-dev/billet/internal/provider/ec2"
-	"github.com/billet-dev/billet/internal/state"
 )
 
 // cmdInitIAM prints the IAM policy an ec2 node's role needs, derived from the
@@ -435,38 +434,27 @@ func resolveDeploymentOwner(cfg *config.Config, flag string, accountWide bool) (
 			return "", fmt.Errorf("--deployment: %w", err)
 		}
 
-		if configured != "" && configured != flag {
+		// WITH NO CONFIGURED IDENTITY THE FLAG BEATS THE STATE DIRECTORY, as it always did; with
+		// one, it must be that one, and no state directory may hold another.
+		if configured == "" {
+			return flag, nil
+		}
+
+		if configured != flag {
 			return "", fmt.Errorf("--deployment %s and server.deployment_id %s name two deployments; "+
 				"pass the one the config names, or none", flag, configured)
 		}
-
-		return flag, nil
 	}
 
-	if configured != "" {
-		for _, dir := range cfg.DeploymentStateDirs() {
-			id, found, err := state.PeekDeploymentID(dir)
-			if err != nil {
-				return "", err
-			}
-
-			if found && id != configured {
-				return "", fmt.Errorf("%s holds deployment %s, and server.deployment_id names %s; billet will "+
-					"refuse to start beside it, so no policy is printed for either", dir, id, configured)
-			}
-		}
-
-		return configured, nil
+	// ONE A STATE DIRECTORY HOLDS, each held to the configured one (billet would refuse to start
+	// beside another), or before billet's first start the configured one.
+	id, _, err := app.PeekConfiguredDeployment(cfg, true)
+	if err != nil {
+		return "", fmt.Errorf("%w; billet refuses to start beside it, so no policy is printed", err)
 	}
 
-	for _, dir := range cfg.DeploymentStateDirs() {
-		id, found, err := state.PeekDeploymentID(dir)
-		if err != nil {
-			return "", err
-		}
-		if found {
-			return id, nil
-		}
+	if id != "" {
+		return id, nil
 	}
 
 	return "", errors.New("could not determine this deployment's identity: it is not in the " +
