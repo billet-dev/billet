@@ -630,6 +630,13 @@ func (c *Client) RecordRefQuota(ctx context.Context, scope string, bytes int64) 
 		return fmt.Errorf("ceph: a ref quota needs a scope and a size above zero, not %q and %d", scope, bytes)
 	}
 
+	// IN THE CLIENT'S OWN STORE (#2369): a quota is what its eviction removes by, so it is written where this
+	// node's eviction runs, never where the configuration has moved.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	key := refQuotaKey(scope)
 
 	var recorded refQuota

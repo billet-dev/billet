@@ -137,9 +137,9 @@ func TestAPinnedOperationIsAnsweredByItsClusterAlone(t *testing.T) {
 		t.Errorf("the pinned operation's listing ran %v, want it sent A's monitors first", last)
 	}
 
-	// AN OPERATION NOT PINNED FOLLOWS THE CONFIGURATION.
-	if got, err := c.StoreID(ctx); err != nil || got != c.storeIDOf(pinFSIDB) {
-		t.Errorf("an operation not pinned reads store %q (%v), want B's", got, err)
+	// AN OPERATION NOT PINNED ASKS THE CONFIGURATION, WHICH NAMES ANOTHER STORE THAN THE CLIENT'S OWN NOW.
+	if got, err := c.StoreID(ctx); !errors.Is(err, ErrStoreElsewhere) {
+		t.Errorf("an operation not pinned reads store %q (%v), want B's refused as another store", got, err)
 	}
 
 	// A CONTEXT PINNED ALREADY ASKS NOTHING AGAIN.
@@ -353,10 +353,11 @@ func TestAClientActsOnOneStoreForItsLife(t *testing.T) {
 	inherited := withPin(ctx, &pinned{owner: c, fsid: b.fsid, mons: b.mons})
 
 	for name, try := range map[string]func() error{
-		"an anonymous pin": func() error { _, _, err := c.PinStore(ctx, ""); return err },
-		"a pin of B":       func() error { _, _, err := c.PinStore(ctx, storeB); return err },
-		"an operation's":   func() error { _, err := c.pinOperation(ctx); return err },
-		"a pin carried in": func() error { _, _, err := c.PinStore(inherited, ""); return err },
+		"an anonymous pin":    func() error { _, _, err := c.PinStore(ctx, ""); return err },
+		"a pin of B":          func() error { _, _, err := c.PinStore(ctx, storeB); return err },
+		"an operation's":      func() error { _, err := c.pinOperation(ctx); return err },
+		"a pin carried in":    func() error { _, _, err := c.PinStore(inherited, ""); return err },
+		"its store's id read": func() error { _, err := c.StoreID(ctx); return err },
 	} {
 		if err := try(); !errors.Is(err, ErrStoreElsewhere) {
 			t.Errorf("%s after the configuration moved to B answered %v, want it refused", name, err)
@@ -424,5 +425,21 @@ func TestAMissKeepsTheMonitorMapAndAnyOtherFailureDropsIt(t *testing.T) {
 		if kept := c.pins.get(store, time.Now()) != nil; kept != tc.kept {
 			t.Errorf("after %s under a pin the map was kept %t, want %t", tc.name, kept, tc.kept)
 		}
+	}
+}
+
+// A STORE MEASURED TO BE ANOTHER SAYS SO TO A CALLER THAT CANNOT NAME ITS SENTINEL (#2369): a provider tells it from
+// a store that could not be read by its StoreElsewhere, and errors.Is still finds ErrStoreElsewhere.
+func TestAStoreElsewhereSaysSo(t *testing.T) {
+	t.Parallel()
+
+	h := &twoClusters{live: "B"}
+	c := pinClient(t, h)
+
+	_, _, err := c.PinStore(t.Context(), c.storeIDOf(pinFSIDA))
+
+	var said interface{ StoreElsewhere() bool }
+	if !errors.Is(err, ErrStoreElsewhere) || !errors.As(err, &said) || !said.StoreElsewhere() {
+		t.Errorf("a pin of B expecting A answered %v, want ErrStoreElsewhere saying StoreElsewhere", err)
 	}
 }

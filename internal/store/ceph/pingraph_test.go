@@ -218,26 +218,20 @@ func unpinnedMethods(files []*ast.File) []string {
 			})
 	}
 
-	// contextLike says e is a context by its look: a name a context goes by, or a call of the context package's.
-	contextLike := func(e ast.Expr) bool {
-		switch e := e.(type) {
-		case *ast.Ident:
-			return e.Name == "ctx" || strings.HasSuffix(e.Name, "Ctx")
-		case *ast.CallExpr:
-			sel, ok := e.Fun.(*ast.SelectorExpr)
+	// argBuilders build a command's arguments and run nothing, so a destructive word in them is not a call that
+	// reaches a command.
+	argBuilders := map[string]bool{"append": true, "noBlocklist": true}
 
-			return ok && isIdent(sel.X, "context")
-		}
-
-		return false
-	}
-
-	// keepsCtx says nothing in stmts assigns ctx but from ctx itself, and every call in them that reaches a
-	// destructive command, by its name or its own words, is given ctx or a context made from it: a name assigned
-	// first from a derived call (a cleanup's `context.WithTimeout(context.WithoutCancel(ctx), …)`), every context
-	// constructor taking its parent first.
-	keepsCtx := func(stmts []ast.Stmt) bool {
+	// keepsCtx says, walking stmts in order, that ctx is never assigned but from itself, and every call that reaches a
+	// destructive command, by its name or by a destructive word anywhere in its arguments, is given as its first
+	// argument ctx or a context made from it: a name assigned from a derived call (a cleanup's
+	// `context.WithTimeout(context.WithoutCancel(ctx), …)`), trusted only until it is assigned anything else, every
+	// context constructor taking its parent first.
+	keepsCtx := func(stmts []ast.Stmt, recv string) bool {
 		names := map[string]bool{"ctx": true}
+
+		// locals are the method's own closures, whose bodies the walk checks where they are written.
+		locals := map[string]bool{}
 
 		var derived func(e ast.Expr) bool
 		derived = func(e ast.Expr) bool {
@@ -250,25 +244,6 @@ func unpinnedMethods(files []*ast.File) []string {
 			return ok && len(call.Args) > 0 && derived(call.Args[0])
 		}
 
-		for grew := true; grew; {
-			grew = false
-
-			for _, s := range stmts {
-				ast.Inspect(s, func(n ast.Node) bool {
-					as, ok := n.(*ast.AssignStmt)
-					if !ok || len(as.Rhs) == 0 || !derived(as.Rhs[0]) {
-						return true
-					}
-
-					if id, ok := as.Lhs[0].(*ast.Ident); ok && id.Name != "ctx" && id.Name != "_" && !names[id.Name] {
-						names[id.Name], grew = true, true
-					}
-
-					return true
-				})
-			}
-		}
-
 		kept := true
 
 		for _, s := range stmts {
@@ -276,46 +251,53 @@ func unpinnedMethods(files []*ast.File) []string {
 				switch n := n.(type) {
 				case *ast.AssignStmt:
 					for i, l := range n.Lhs {
-						if !isIdent(l, "ctx") {
+						id, ok := l.(*ast.Ident)
+						if !ok || id.Name == "_" {
 							continue
 						}
 
 						rhs := n.Rhs[0]
 						if len(n.Rhs) == len(n.Lhs) {
 							rhs = n.Rhs[i]
+						} else if i > 0 {
+							// A CALL'S LATER RESULTS (a cancel, an error) are no context of it.
+							names[id.Name] = false
+
+							continue
 						}
 
-						if !derived(rhs) {
+						if _, ok := rhs.(*ast.FuncLit); ok {
+							locals[id.Name] = true
+						}
+
+						isDerived := derived(rhs)
+						if id.Name == "ctx" && !isDerived {
 							kept = false
 						}
+
+						names[id.Name] = isDerived
 					}
 				case *ast.CallExpr:
-					name := ""
+					// BY NAME, ONLY THE PACKAGE'S OWN FUNCTIONS AND THE RECEIVER'S METHODS: another package's
+					// function of the same name (slices.Clone) is judged by its words alone.
+					name, local := "", false
 
 					switch f := n.Fun.(type) {
 					case *ast.Ident:
-						name = f.Name
+						name, local = f.Name, true
 					case *ast.SelectorExpr:
-						name = f.Sel.Name
+						if isIdent(f.X, recv) {
+							name = f.Sel.Name
+						}
 					}
 
-					words := slices.ContainsFunc(n.Args, func(a ast.Expr) bool {
-						lit, ok := a.(*ast.BasicLit)
-						if !ok || lit.Kind != token.STRING {
-							return false
-						}
+					if argBuilders[name] || (local && locals[name]) {
+						return kept
+					}
 
-						w, err := strconv.Unquote(lit.Value)
+					words := slices.ContainsFunc(n.Args, func(a ast.Expr) bool { return destructive(a) })
 
-						return err == nil && destructiveWords[w]
-					})
-
-					// A CONTEXT IT IS GIVEN THAT IS NOT THE PIN'S: a name a context goes by, or one of the
-					// context package's, that is not derived. A call given none builds arguments, as noBlocklist
-					// does, and runs nothing.
-					if (reaches[name] || words) && slices.ContainsFunc(n.Args, func(a ast.Expr) bool {
-						return contextLike(a) && !derived(a)
-					}) {
+					if (reaches[name] || words) && len(n.Args) > 0 && !derived(n.Args[0]) {
 						kept = false
 					}
 				}
@@ -345,7 +327,7 @@ func unpinnedMethods(files []*ast.File) []string {
 
 			for i, stmt := range list {
 				if errName, ok := pinsCtx(stmt, f.recvName); ok {
-					pinned = i+1 < len(list) && guards(list[i+1], errName) && keepsCtx(list[i+2:])
+					pinned = i+1 < len(list) && guards(list[i+1], errName) && keepsCtx(list[i+2:], f.recvName)
 
 					break
 				}
@@ -414,6 +396,7 @@ func TestTheCheckTakesOnlyAPinThatBinds(t *testing.T) {
 	t.Parallel()
 
 	const head = "package ceph\nimport \"context\"\ntype Client struct{}\n" +
+		"func noBlocklist(args ...string) []string { return args }\n" +
 		"func (c *Client) pinOperation(ctx context.Context) (context.Context, error) { return ctx, nil }\n" +
 		"func (c *Client) run(ctx context.Context, args ...string) error { return nil }\n"
 
@@ -449,6 +432,16 @@ func TestTheCheckTakesOnlyAPinThatBinds(t *testing.T) {
 			"return c.run(ctx, \"rm\", \"x\")", false},
 		"removing under another context": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
 			"_ = ctx\nreturn c.run(context.Background(), \"rm\", \"x\")", false},
+		"its words built apart": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
+			"_ = ctx\nreturn c.run(context.Background(), noBlocklist(\"trash\", \"mv\", \"x\")...)", false},
+		"a cleanup's context replaced": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
+			"cleanupCtx := context.WithoutCancel(ctx)\ncleanupCtx = context.Background()\n" +
+			"return c.run(cleanupCtx, \"rm\", \"x\")", false},
+		"a context by another name": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
+			"_ = ctx\ncleanup := context.Background()\nreturn c.run(cleanup, \"rm\", \"x\")", false},
+		"a cleanup's context kept": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
+			"cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 0)\ndefer cancel()\n" +
+			"return c.run(cleanupCtx, \"rm\", \"x\")", true},
 	} {
 		src := head + "func (c *Client) Remove(ctx context.Context) error {\n" + c.body + "\n}\n"
 

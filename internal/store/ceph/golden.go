@@ -1347,7 +1347,14 @@ func (c *Client) StoreID(ctx context.Context) (string, error) {
 			bounded(fsid))
 	}
 
-	return c.storeIDOf(fsid), nil
+	// HELD TO THE CLIENT'S OWN STORE (#2369), as every pin of it is: a store recorded from this answer is the one
+	// its pinned operations act on, never another the configuration has moved to.
+	store := c.storeIDOf(fsid)
+	if err := c.ownStore(store); err != nil {
+		return "", err
+	}
+
+	return store, nil
 }
 
 // RootStoreID names the store a root disk's clone is made in, StoreID's answer, asked of the

@@ -1,6 +1,7 @@
 package firecracker
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -94,5 +95,38 @@ func TestASuspensionIsBoundToItsRootsStore(t *testing.T) {
 	if len(stores) == 0 || slices.ContainsFunc(stores, func(s string) bool { return s != res.RootStore }) {
 		t.Errorf("the suspension's snapshots were bound to %v, want every one to its root's store %s", stores,
 			res.RootStore)
+	}
+}
+
+// storeElsewhereErr is a store's refusal of a cluster it measured to be another store, as the Ceph client says so.
+type storeElsewhereErr struct{}
+
+func (storeElsewhereErr) Error() string {
+	return "ceph: this node's store is not the one the operation expects"
+}
+func (storeElsewhereErr) StoreElsewhere() bool { return true }
+
+// A HELD BUILD WHOSE STORE IS MEASURED TO BE ANOTHER IS REFUSED AS A MISMATCH, NEVER AS COULD-NOT-TELL (#2369): its
+// binding's refusal of another store ends the build, while a store that cannot be read is asked again.
+func TestAHeldLaunchOnAStoreElsewhereIsAMismatch(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		err  error
+		want string
+	}{
+		"measured elsewhere": {storeElsewhereErr{}, provider.RootStoreMismatch},
+		"unreadable":         {errors.New("ceph: read the monitor map: timed out"), provider.RootUnmeasured},
+	} {
+		h := newHarness(t)
+		h.disk.rootStoreErr = c.err
+
+		spec := aGoldenBuild()
+		spec.RootHeld, spec.RootReserved, spec.ExpectedStore = true, 20<<30, "ceph:fake/billet-cache"
+
+		_, err := h.p.Launch(t.Context(), spec)
+		if refused, ok := errors.AsType[*provider.RootRefused](err); !ok || refused.Reason != c.want {
+			t.Errorf("%s: a held launch answered %v, want it refused %s", name, err, c.want)
+		}
 	}
 }

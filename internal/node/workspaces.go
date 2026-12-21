@@ -2578,7 +2578,11 @@ func (r *Runner) rootHeldIn(ctx context.Context, store string, out *nodeapi.Work
 		// NONE EXPECTED HERE, so a store that is not the build's is told from one that cannot be read, below.
 		pinned, _, err := pinner.PinStore(ctx, "")
 		if err != nil {
+			// A STORE MEASURED TO BE ANOTHER IS A MISMATCH, never could-not-tell asked again.
 			out.RootRefused = nodeapi.RootUnmeasured
+			if provider.IsStoreElsewhere(err) {
+				out.RootRefused = nodeapi.RootStoreMismatch
+			}
 
 			return ctx, fmt.Errorf("bind this node's store operations to %s: %w", store, err)
 		}

@@ -116,3 +116,42 @@ func TestAListingAndAReclaimRunBoundToTheStoreTheirPlaneNames(t *testing.T) {
 		}
 	}
 }
+
+// holdingSizer is a pinningSizer whose provider holds a golden build's root to what it reserved.
+type holdingSizer struct{ *pinningSizer }
+
+func (holdingSizer) HoldsGoldenRoot() {}
+
+// elsewhere is a store's refusal of a cluster it measured to be another store, as the Ceph client's says so.
+type elsewhere struct{}
+
+func (elsewhere) Error() string {
+	return "ceph: this node's store is not the one the operation expects"
+}
+func (elsewhere) StoreElsewhere() bool { return true }
+
+// A HELD BUILD WHOSE STORE IS MEASURED TO BE ANOTHER IS A MISMATCH, NEVER COULD-NOT-TELL (#2369): its binding's
+// refusal of another store ends the build as the comparison would, while a store that cannot be read is asked
+// again.
+func TestAHeldBuildWhoseStoreIsElsewhereIsAMismatch(t *testing.T) {
+	t.Parallel()
+
+	const store = "ceph:a/pool"
+
+	for name, c := range map[string]struct {
+		err  error
+		want nodeapi.RootRefusal
+	}{
+		"measured elsewhere": {elsewhere{}, nodeapi.RootStoreMismatch},
+		"unreadable":         {errors.New("mon dump timed out"), nodeapi.RootUnmeasured},
+	} {
+		r, host := launchingRunner(t, nil)
+		r.provider = holdingSizer{&pinningSizer{familySizer: &familySizer{launchingHost: host, store: store},
+			pinErr: c.err}}
+
+		var out nodeapi.WorkspaceResult
+		if _, err := r.rootHeldIn(t.Context(), store, &out); err == nil || out.RootRefused != c.want {
+			t.Errorf("%s: a held build's store answered %v, refused %q; want %q", name, err, out.RootRefused, c.want)
+		}
+	}
+}

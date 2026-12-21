@@ -34,23 +34,15 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 	}
 
 	bin := os.Getenv("BILLET_CEPH_RBD")
-	// NEVER PRODUCTION'S CLUSTER OR POOLS (#1701), refused before anything is made.
-	cfg := realsandbox.Ceph(t, realsandbox.StoreCeph)
-
-	// THE FSID THE SANDBOX PROVED ITS CONFIGURATION REACHES, read as it admitted it, which every operation of the
-	// test is pinned to (#2369).
-	sandboxFSID, err := realsandbox.ConfFSID(cfg.ConfPath)
-	if err != nil {
-		t.Fatalf("read the sandbox cluster's fsid: %v", err)
-	}
-
-	// EVERY RAW COMMAND OF THE TEST TOO, its setup, its reads and its cleanup's removal among them.
-	bindSandbox(t, bin, cfg, sandboxFSID)
+	// NEVER PRODUCTION'S CLUSTER OR POOLS (#1701), refused before anything is made; and the fsid it proved, read
+	// once as it admitted it, which every operation of the test, a raw command or billet's, is bound to (#2369).
+	cfg, sandboxFSID := realsandbox.CephProved(t, realsandbox.StoreCeph)
+	raw := bindSandbox(t.Context(), t, bin, cfg, sandboxFSID)
 
 	must := func(args ...string) string {
 		t.Helper()
 
-		out, err := realRBD(t.Context(), bin, cfg, args...)
+		out, err := realRBD(raw, bin, cfg, args...)
 		if err != nil {
 			t.Fatalf("rbd %v: %v: %s", args, err, out)
 		}
@@ -61,7 +53,7 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 	intents := cfg.CachePool + "/" + claimIntentsImage
 
 	// THE INTENTS IMAGE IS THIS TEST'S ONLY ON THE CLUSTER'S WORD THAT IT WAS ABSENT, never on a read that failed.
-	statOut, statErr := realRBD(t.Context(), bin, cfg, "info", intents)
+	statOut, statErr := realRBD(raw, bin, cfg, "info", intents)
 	if statErr != nil && (!isNoSuchFile(statErr) || !strings.Contains(statErr.Error(), "error opening image")) {
 		t.Fatalf("could not tell whether %s exists: %v: %s", intents, statErr, statOut)
 	}
@@ -70,7 +62,7 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 
 	// THE INTENTS IMAGE GOES ONLY IF THIS TEST MADE IT AND IT HOLDS NOTHING.
 	t.Cleanup(func() {
-		ctx := context.WithoutCancel(t.Context())
+		ctx := context.WithoutCancel(raw)
 
 		if intentsBefore {
 			return
@@ -176,7 +168,7 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 				id, claim := info.ID, c.trashClaimName(info.ID, name)
 
 				t.Cleanup(func() {
-					realRemoveByID(t, bin, cfg, id, name, claim)
+					realRemoveByIDIn(raw, t, bin, cfg, id, name, claim)
 
 					if err := c.forgetClaimIntent(context.WithoutCancel(pinned), id); err != nil {
 						t.Errorf("cleanup: %v", err)
@@ -217,7 +209,7 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 				started := time.Now()
 
 				for pass := range 8 {
-					if done(t, bin, c, id, claim) {
+					if done(raw, t, bin, c, id, claim) {
 						break
 					}
 
@@ -230,7 +222,7 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 						err)
 				}
 
-				if !done(t, bin, c, id, claim) {
+				if !done(raw, t, bin, c, id, claim) {
 					t.Fatalf("the claim of %s was not finished by its intent: trash %s, pool %s", id,
 						must("--format", "json", "trash", "ls", "--all", cfg.CachePool),
 						must("--format", "json", "ls", cfg.CachePool))
@@ -242,25 +234,25 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 
 // done says whether the claim of the trash entry id is finished: the purge deleted the entry by its
 // id, the pool holds no claim, and its intent is forgotten.
-func done(t *testing.T, bin string, c *Client, id, claim string) bool {
+func done(ctx context.Context, t *testing.T, bin string, c *Client, id, claim string) bool {
 	t.Helper()
 
 	cfg := c.cfg
 
-	if slices.ContainsFunc(realTrashEntries(t.Context(), t, bin, cfg), func(e cacheTrashImage) bool {
+	if slices.ContainsFunc(realTrashEntries(ctx, t, bin, cfg), func(e cacheTrashImage) bool {
 		return e.ID == id
 	}) {
 		return false
 	}
 
-	pool, err := realRBD(t.Context(), bin, cfg, "--format", "json", "ls", cfg.CachePool)
+	pool, err := realRBD(ctx, bin, cfg, "--format", "json", "ls", cfg.CachePool)
 	if err != nil || strings.Contains(string(pool), `"`+claim+`"`) {
 		return false
 	}
 
 	// NO KEY OF THE ID AT ALL, by the image's own listing: a key that does not parse is not one read
 	// leaves out.
-	listing, err := realRBD(t.Context(), bin, cfg, "--format", "json", "image-meta", "list", c.claimIntentsHandle())
+	listing, err := realRBD(ctx, bin, cfg, "--format", "json", "image-meta", "list", c.claimIntentsHandle())
 	if err != nil {
 		return false
 	}

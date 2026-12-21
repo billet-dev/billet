@@ -196,9 +196,10 @@ func TestAnOriginFromBeforeStoresIsPlacedByTheListing(t *testing.T) {
 	}
 }
 
-// A RELEASE WHOSE STORE MOVED WHILE IT RAN KEEPS THE ORIGIN (#1503): it may have been asked of
-// another store, so it stays owed its release where it was made.
-func TestAReleaseWhoseStoreMovedKeepsTheOrigin(t *testing.T) {
+// A RELEASE IS ANSWERED IN THE STORE IT IS BOUND TO, HOWEVER THE CONFIGURATION MOVES WHILE IT RUNS (#1503, #2369):
+// bound before anything of it is read, where the origin is, its release and the store asked after it are that one
+// cluster's, so the origin it released there is forgotten, never kept owed in a store it was not asked of.
+func TestAReleaseIsAnsweredInTheStoreItIsBoundTo(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
@@ -213,8 +214,7 @@ func TestAReleaseWhoseStoreMovedKeepsTheOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// THE STORE ASKED AFTER THE RELEASE ANSWERS ANOTHER: the next question after the one the
-	// release is judged by.
+	// THE CONFIGURATION MOVED ONCE THE RELEASE IS BOUND: every question after the binding's own.
 	h.store.mu.Lock()
 	asked := h.store.storeIDs
 	h.store.onStoreID = func(n int) {
@@ -228,8 +228,13 @@ func TestAReleaseWhoseStoreMovedKeepsTheOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if kept := keptOf(t, h); len(kept) != 1 || kept[0] != (OriginRecord{origin, generation, theStore}) {
-		t.Fatalf("an origin whose store moved during its release is kept as %+v, want it owed in %s", kept, theStore)
+	h.store.mu.Lock()
+	released, bound := slices.Contains(h.store.released, origin), slices.Clone(h.store.boundReleases)
+	h.store.mu.Unlock()
+
+	if !released || len(bound) == 0 || slices.Contains(bound, false) || len(keptOf(t, h)) != 0 {
+		t.Fatalf("the origin was released %t, bound %v, and kept as %+v; want it released bound in %s and forgotten",
+			released, bound, keptOf(t, h), theStore)
 	}
 }
 

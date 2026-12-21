@@ -1166,9 +1166,10 @@ func TestASharedFileThatCannotBeOpenedWithoutItsDiskIsLeft(t *testing.T) {
 	}
 }
 
-// A ROOT DISK'S STORE IS ASKED OF THE CLUSTER AT EVERY LAUNCH AND EVERY TEARDOWN (#1285): a
-// configuration replaced under a running process sends every command to the cluster it names,
-// so a launch records, and a teardown judges, the cluster it is asking now.
+// A ROOT DISK'S STORE IS ASKED OF THE CLUSTER AT EVERY LAUNCH AND EVERY TEARDOWN (#1285), AND IS ITS CLIENT'S ONE
+// STORE FOR ITS LIFE (#2369): a configuration replaced under a running process names another cluster, which the
+// client refuses as its own, so a launch records no store there and a teardown is held in neither, until the
+// process starts again on it; and the store it was is asked again, never remembered from a launch.
 func TestARootDisksStoreIsAskedOfTheClusterEachTime(t *testing.T) {
 	t.Parallel()
 
@@ -1191,25 +1192,23 @@ func TestARootDisksStoreIsAskedOfTheClusterEachTime(t *testing.T) {
 		t.Fatalf("RootStoreID = %q, %v, want %s", got, err, a)
 	}
 
-	// THE CLUSTER ANSWERS ANOTHER NOW: a launch records it, and a teardown sees it.
+	// THE CLUSTER ANSWERS ANOTHER NOW: no launch records it, and no teardown is held in either.
 	f.answer["fsid"] = answering("11111111-972e-11f1-8000-7cc255e29d6d\n", nil)
 
-	if got, err := c.RootStoreID(t.Context()); err != nil || got != b {
-		t.Fatalf("RootStoreID after the cluster changed = %q, %v, want %s", got, err, b)
+	if got, err := c.RootStoreID(t.Context()); !errors.Is(err, ErrStoreElsewhere) {
+		t.Fatalf("RootStoreID after the cluster changed = %q, %v, want it refused as another store", got, err)
 	}
 
-	if err := c.RootStoreHolds(t.Context(), "billet-0123456789abcdef", a); err == nil {
-		t.Fatal("a teardown held in a store the cluster no longer is")
+	for _, recorded := range []string{a, b} {
+		if err := c.RootStoreHolds(t.Context(), "billet-0123456789abcdef", recorded); err == nil {
+			t.Fatalf("a teardown recorded in %s held while the cluster is another than the client's", recorded)
+		}
 	}
 
-	if err := c.RootStoreHolds(t.Context(), "billet-0123456789abcdef", b); err != nil {
-		t.Fatalf("a teardown in the store the cluster is did not hold: %v", err)
-	}
-
-	// AND AGAIN WITH NO LAUNCH BETWEEN: a teardown asks the cluster itself.
+	// AND BACK: the cluster asked again holds a teardown in the client's own store.
 	f.answer["fsid"] = answering("56ce464e-972e-11f1-8000-7cc255e29d6d\n", nil)
 
-	if err := c.RootStoreHolds(t.Context(), "billet-0123456789abcdef", b); err == nil {
-		t.Fatal("a teardown held on the answer a launch was given, not the cluster's now")
+	if err := c.RootStoreHolds(t.Context(), "billet-0123456789abcdef", a); err != nil {
+		t.Fatalf("a teardown in the store the cluster is again did not hold: %v", err)
 	}
 }

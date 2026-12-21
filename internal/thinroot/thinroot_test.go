@@ -74,13 +74,19 @@ type fakeStore struct {
 	id        string
 	elsewhere map[string]map[string]string
 	onStoreID func(asked int)
+	// own is the store this client first found, its store for its life, as the Ceph client's is (#2369): every
+	// later StoreID and pin of another is refused, until moveStore, which stands a node started again.
+	own string
 }
 
-// moveStore stands the node's configuration moved to another store, id: the origins of the
-// one it had are set aside as that store's, and id's own become the ones there.
+// moveStore stands the node started again on a configuration moved to another store, id: the origins of the
+// one it had are set aside as that store's, and id's own become the ones there, and its client's store is the one
+// it finds next.
 func (s *fakeStore) moveStore(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	s.own = ""
 
 	if s.elsewhere == nil {
 		s.elsewhere = map[string]map[string]string{}
@@ -237,7 +243,12 @@ func (s *fakeStore) PurgeTrash(context.Context) (int, error) {
 	return 0, nil
 }
 
-func (s *fakeStore) StoreID(context.Context) (string, error) {
+func (s *fakeStore) StoreID(ctx context.Context) (string, error) {
+	// UNDER A BINDING, ITS STORE, asked of nothing, as the Ceph client's StoreID answers its pin (#2369).
+	if bound, ok := ctx.Value(storePin{}).(string); ok {
+		return bound, nil
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -251,7 +262,17 @@ func (s *fakeStore) StoreID(context.Context) (string, error) {
 		return "", s.storeIDErr
 	}
 
-	return cmp.Or(s.id, "ceph:fake/billet-cache"), nil
+	id := cmp.Or(s.id, "ceph:fake/billet-cache")
+
+	if s.own == "" {
+		s.own = id
+	}
+
+	if id != s.own {
+		return "", errors.New("the store is " + id + ", and this client's operations are in " + s.own)
+	}
+
+	return id, nil
 }
 
 func (s *fakeStore) RemoveRootGeneration(_ context.Context, name, generation string) error {
@@ -3714,8 +3735,17 @@ func (h *fakeHost) closeLoop(t *testing.T, loop string) {
 // storePin marks a context a fakeStore bound.
 type storePin struct{}
 
-// PinStore binds ctx to this store, as the Ceph client binds an operation to one cluster (#2369).
+// PinStore binds ctx to this store, as the Ceph client binds an operation to one cluster (#2369): a context bound
+// already answers its binding and asks nothing, and the store is held to the client's own.
 func (s *fakeStore) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	if bound, ok := ctx.Value(storePin{}).(string); ok {
+		if expected != "" && bound != expected {
+			return ctx, "", errors.New("the operation is bound to " + bound + ", not " + expected)
+		}
+
+		return ctx, bound, nil
+	}
+
 	id, err := s.StoreID(ctx)
 	if err != nil {
 		return ctx, "", err
@@ -3738,7 +3768,19 @@ func TestAFallbackCloneIsBoundToTheStoreItRecords(t *testing.T) {
 	h.host.status = "0 2097152 thin-pool 1 10/4096 16384000/16384000 - out_of_data_space discard_passdown " +
 		"error_if_no_space - 1024"
 
-	if _, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA)); err != nil {
+	// THE CONFIGURATION MOVED ONCE THE STORE IS RECORDED, before the clone is asked.
+	record := h.recorder(nameA)
+	moving := func(store string) error {
+		err := record(store)
+
+		h.store.mu.Lock()
+		h.store.id = otherStore
+		h.store.mu.Unlock()
+
+		return err
+	}
+
+	if _, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, moving); err != nil {
 		t.Fatal(err)
 	}
 

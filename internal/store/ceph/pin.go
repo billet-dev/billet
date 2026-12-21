@@ -148,6 +148,22 @@ const pinReuse = 10 * time.Second
 // ErrStoreElsewhere is a pin whose cluster is not the store its operation expects: refused, never adopted.
 var ErrStoreElsewhere = errors.New("ceph: this node's store is not the one the operation expects")
 
+// storeElsewhere is the refusal of a cluster that answered as another store than the one expected: errors.Is
+// ErrStoreElsewhere, and StoreElsewhere says so to a caller that cannot import this package (a provider's, through
+// provider.IsStoreElsewhere), so a store measured to be another is told from one that could not be read.
+type storeElsewhere struct {
+	found, expected, why string
+}
+
+func (e storeElsewhere) Error() string {
+	return fmt.Sprintf("%v: it is %s, and %s %s", ErrStoreElsewhere, e.found, e.why, e.expected)
+}
+
+func (e storeElsewhere) Is(target error) bool { return target == ErrStoreElsewhere }
+
+// StoreElsewhere says this is a store measured to be another than expected.
+func (storeElsewhere) StoreElsewhere() bool { return true }
+
 // pinCache is a client's monitor maps read within pinReuse, by the store each was expected to be, never one read
 // expecting none: it bounds how often `mon dump` runs, and is dropped whole on any command that fails under a pin.
 type pinCache struct {
@@ -243,8 +259,7 @@ func (c *Client) heldTo(unpinned, pinned context.Context, p *pinned, expected st
 ) {
 	store := c.storeIDOf(p.fsid)
 	if expected != "" && store != expected {
-		return unpinned, "", fmt.Errorf("%w: it is %s, and the operation expects %s", ErrStoreElsewhere, store,
-			expected)
+		return unpinned, "", storeElsewhere{found: store, expected: expected, why: "the operation expects"}
 	}
 
 	if err := c.ownStore(store); err != nil {
@@ -265,8 +280,8 @@ func (c *Client) ownStore(store string) error {
 	}
 
 	if c.pins.own != store {
-		return fmt.Errorf("%w: it is %s, and this client's operations are in %s until it is started again",
-			ErrStoreElsewhere, store, c.pins.own)
+		return storeElsewhere{found: store, expected: c.pins.own,
+			why: "this client's operations are, until it is started again, in"}
 	}
 
 	return nil

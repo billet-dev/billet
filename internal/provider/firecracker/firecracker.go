@@ -1382,8 +1382,12 @@ func (p *Provider) start(
 			err = errors.New("the disk named none")
 		}
 
-		// A HELD BUILD'S STORE IS COULD-NOT-TELL HERE, asked again, never a refusal (#516 stage 4c).
-		if err != nil && spec.RootHeld {
+		// A HELD BUILD'S STORE IS COULD-NOT-TELL HERE, asked again, never a refusal (#516 stage 4c), unless
+		// it was measured to be another store, which is a mismatch (#2369).
+		switch {
+		case err != nil && spec.RootHeld && provider.IsStoreElsewhere(err):
+			err = &provider.RootRefused{Reason: provider.RootStoreMismatch, Detail: err.Error()}
+		case err != nil && spec.RootHeld:
 			err = &provider.RootRefused{Reason: provider.RootUnmeasured, Detail: err.Error()}
 		}
 
