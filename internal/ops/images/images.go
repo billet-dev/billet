@@ -340,10 +340,10 @@ func checkImageCompatible(
 }
 
 func compatibilityBootFailure(image string, floating bool, err error) error {
-	// A STORE THAT COULD NOT BE HELD TO SAYS NOTHING OF THE GUEST (#2397): could-not-tell, never a request for a
-	// replacement, which a host upgrade would pull into whichever cluster its configuration names by then.
-	// So does a verification that booted nothing, its lock not held or an earlier probe not cleared.
-	if errors.Is(err, errStoreNotHeld) || errors.Is(err, errNothingBooted) || provider.IsStoreElsewhere(err) {
+	// ONLY WHAT IS SAID OF THE IMAGE ITSELF ASKS FOR A REPLACEMENT (#2397): anything else is could-not-tell, since a
+	// host upgrade answers a request with a pull, into whichever cluster its configuration names by then. A launch
+	// refused for its store is this host's word and not the image's.
+	if !errors.Is(err, errImageFailed) || provider.IsStoreElsewhere(err) {
 		return fmt.Errorf("billet images compatible: whether %s passes a compatibility boot could not be told: %w",
 			image, err)
 	}
@@ -965,7 +965,7 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	// hash that appears nowhere else.
 	lock, err := takeProbeLock(cfg.Node.LockDir, deployment)
 	if err != nil {
-		return fmt.Errorf("%w: %w", errNothingBooted, err)
+		return err
 	}
 
 	defer func() {
@@ -985,10 +985,10 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	// record below: the report the verdict rests on is authenticated by this
 	// run's own secret, so a verdict that passed is this run's guest's boot.
 	if err := lock.hold(); err != nil {
-		return fmt.Errorf("%w: %w", errNothingBooted, err)
+		return err
 	}
 
-	if err := clearLeftoverProbe(ctx, prov, provider.InstanceName(lease)); err != nil {
+	if err := destroyProbe(ctx, prov, provider.InstanceName(lease)); err != nil {
 		return err
 	}
 
@@ -1246,7 +1246,7 @@ func runGuestProbe(
 	}
 
 	if err := hold(); err != nil {
-		return probeResult{verdict: fmt.Errorf("%w: %w", errNothingBooted, err), gone: true}
+		return probeResult{verdict: err, gone: true}
 	}
 
 	if _, err := prov.Launch(ctx, spec); err != nil {
@@ -1258,7 +1258,7 @@ func runGuestProbe(
 		gone, cleanup := destroy(name)
 
 		return probeResult{
-			verdict: fmt.Errorf("%s: %s did not launch: %w", probe.command, probe.image, err),
+			verdict: imageFailed(fmt.Errorf("%s: %s did not launch: %w", probe.command, probe.image, err)),
 			cleanup: cleanup,
 			gone:    gone,
 		}
@@ -1345,7 +1345,7 @@ func awaitProbeReport(
 
 	select {
 	case body := <-report:
-		return probe.check(body, secret)
+		return imageFailed(probe.check(body, secret))
 
 	case err := <-serveErr:
 		// THE LISTENER DIED, WHICH IS NOT THE IMAGE'S FAULT. Without this the wait
@@ -1355,26 +1355,26 @@ func awaitProbeReport(
 			"nothing here can say whether %s works: %w", probe.command, probe.image, err)
 
 	case <-timer.C:
-		return fmt.Errorf("%s: %s booted and never reported back within %s, %s",
-			probe.command, probe.image, probe.wait, probe.silent)
+		return imageFailed(fmt.Errorf("%s: %s booted and never reported back within %s, %s",
+			probe.command, probe.image, probe.wait, probe.silent))
 
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-// errNothingBooted is a verification that booted nothing for a reason that is this host's and not the image's: its
-// probe lock was not held, or what an earlier run left could not be cleared.
-var errNothingBooted = errors.New("nothing was booted")
+// errImageFailed is a verification's word on the image itself: its launch failed, its guest's report was judged
+// broken or never came, or it lacks what the deployment accepts. Nothing else a verification fails for, a store
+// or a lock not held, a listener, a cleanup, a record not written, says anything of the image (#2397).
+var errImageFailed = errors.New("the image did not pass")
 
-// clearLeftoverProbe destroys what an earlier verification left under name, before this one boots: whatever refuses
-// it, it says nothing of the image (#2397).
-func clearLeftoverProbe(ctx context.Context, prov provider.Provider, name string) error {
-	if err := destroyProbe(ctx, prov, name); err != nil {
-		return fmt.Errorf("%w: %w", errNothingBooted, err)
+// imageFailed is err as the image's own failure, nil for none.
+func imageFailed(err error) error {
+	if err == nil {
+		return nil
 	}
 
-	return nil
+	return fmt.Errorf("%w: %w", errImageFailed, err)
 }
 
 // destroyProbe removes a verification's microVM, asking first whether there is one.

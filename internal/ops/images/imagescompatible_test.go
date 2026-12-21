@@ -15,6 +15,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/provider/firecracker"
 	"github.com/billet-dev/billet/internal/store/ceph"
 )
@@ -82,7 +83,7 @@ func TestExactPinMismatchCannotBeRepairedByPromotingAnotherGeneration(t *testing
 
 func TestFailedLegacyExactPinCompatibilityBootRequiresAPinChange(t *testing.T) {
 	err := compatibilityBootFailure("ubuntu-2404-x64@g20260815033431", false,
-		os.ErrDeadlineExceeded)
+		imageFailed(os.ErrDeadlineExceeded))
 
 	if got := cli.ExitStatus(err); got == 2 {
 		t.Fatalf("exact-pin boot failure exit status = %d, which asks the role to pull an unused replacement", got)
@@ -94,7 +95,7 @@ func TestFailedLegacyExactPinCompatibilityBootRequiresAPinChange(t *testing.T) {
 
 func TestFailedFloatingCompatibilityBootRequestsAReplacement(t *testing.T) {
 	err := compatibilityBootFailure("ubuntu-2404-x64@g20260815033431", true,
-		os.ErrDeadlineExceeded)
+		imageFailed(os.ErrDeadlineExceeded))
 
 	if got := cli.ExitStatus(err); got != 2 {
 		t.Fatalf("floating boot failure exit status = %d, want replacement status 2", got)
@@ -421,9 +422,9 @@ func TestAStoreNotHeldNeverAsksForAReplacement(t *testing.T) {
 	_, unread := pinStore(t.Context(), unreadableStore{})
 
 	for name, cause := range map[string]error{"elsewhere": elsewhere, "unreadable": unread,
-		"a leftover probe elsewhere": fmt.Errorf("destroy the probe: %w", probeElsewhere{}),
-		"a leftover probe not cleared": clearLeftoverProbe(t.Context(),
-			&completionBackend{t: t, destroyErr: errors.New("release the claims: no space left")}, "probe")} {
+		"a leftover probe elsewhere":   fmt.Errorf("destroy the probe: %w", probeElsewhere{}),
+		"a leftover probe not cleared": errors.New("release the claims: no space left"),
+		"a launch refused its store":   imageFailed(probeElsewhere{})} {
 		if cause == nil {
 			t.Errorf("%s: the store was held to", name)
 
@@ -627,12 +628,68 @@ func TestAProbeWhoseLockIsLostBootsNothing(t *testing.T) {
 
 	err := verifyGuestImage(t.Context(), processEnv(), backend, "billet0", 0, "ubuntu-2404-x64@g20260815033431",
 		"lease", 1<<30, time.Second, func() error { return errProbeLockContended })
-	if !errors.Is(err, errNothingBooted) || len(backend.launched) != 0 {
+	if err == nil || errors.Is(err, errImageFailed) || len(backend.launched) != 0 {
 		t.Fatalf("a probe whose lock is lost answered %v and launched %d, want nothing booted", err,
 			len(backend.launched))
 	}
 
 	if got := cli.ExitStatus(compatibilityBootFailure("ubuntu-2404-x64@g20260815033431", true, err)); got == 2 {
 		t.Error("a lost lock asked for a replacement image")
+	}
+}
+
+// A GUEST THAT PASSED WHOSE PROBE COULD NOT BE CLEANED UP, AND A LISTENER THAT COULD NOT START, SAY NOTHING OF THE
+// IMAGE (#2397), while a guest that never reported does: only the last asks for a replacement.
+func TestOnlyTheImagesOwnFailureAsksForAReplacement(t *testing.T) {
+	const image = "ubuntu-2404-x64@g20260815033431"
+
+	listen := listenGuestReport
+	t.Cleanup(func() { listenGuestReport = listen })
+
+	run := func(backend *completionBackend, listenErr error, check func(string, string) error,
+		hold func() error,
+	) error {
+		listenGuestReport = func(_ context.Context, _ string, _ int, _ string, report chan<- string,
+		) (*http.Server, string, <-chan error, error) {
+			backend.reports = report
+
+			return &http.Server{ReadHeaderTimeout: time.Second}, "127.0.0.1:7719", nil, listenErr
+		}
+
+		probe := verificationProbe(processEnv(), image, "lease", 1<<30, 50*time.Millisecond)
+		probe.check = check
+		result := runGuestProbe(t.Context(), processEnv(), backend, "billet0", 0, probe, hold)
+
+		return compatibilityBootFailure(image, true, errors.Join(result.verdict, result.cleanup))
+	}
+
+	passes := func(string, string) error { return nil }
+	stopped := func(report string) *completionBackend {
+		return &completionBackend{t: t, report: report, destroyTeardown: provider.TeardownStopped}
+	}
+
+	asked := 0
+	lostAfter := func() error {
+		asked++
+		if asked == 1 {
+			return nil
+		}
+
+		return errProbeLockContended
+	}
+
+	for name, c := range map[string]struct {
+		err         error
+		replacement bool
+	}{
+		"passed, its lock lost before its cleanup": {run(stopped("ok"), nil, passes, lostAfter), false},
+		"its listener could not start":             {run(stopped("ok"), errors.New("address in use"), passes, nil), false},
+		"never reported":                           {run(stopped(""), nil, passes, nil), true},
+		"reported broken": {run(stopped("ok"), nil,
+			func(string, string) error { return errors.New("docker is not running") }, nil), true},
+	} {
+		if got := cli.ExitStatus(c.err) == 2; got != c.replacement {
+			t.Errorf("%s: answered %v, asking for a replacement %t, want %t", name, c.err, got, c.replacement)
+		}
 	}
 }

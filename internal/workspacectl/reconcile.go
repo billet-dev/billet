@@ -296,11 +296,13 @@ func (c *Controller) launchBuild(ctx context.Context, g workspace.Golden, b work
 	return err
 }
 
-// heldRoot is body holding g's build's root to what it reserved, in the store it was placed in, where its
-// placement held it (#516 stage 4c); body as it is otherwise.
+// heldRoot is body naming the store g's build was placed in, which its node boots it from or refuses (#2397),
+// whatever the build is, and holding its root to what it reserved where its placement held it (#516 stage 4c).
 func heldRoot(g workspace.Golden, body nodeapi.WorkspaceCommand) nodeapi.WorkspaceCommand {
+	body.Store = g.StoreID
+
 	if g.RootHeld {
-		body.RootHeld, body.RootReserved, body.Store = true, g.ReservedBytes, g.StoreID
+		body.RootHeld, body.RootReserved = true, g.ReservedBytes
 	}
 
 	return body

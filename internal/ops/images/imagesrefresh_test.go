@@ -29,8 +29,8 @@ type fakeRefreshStore struct {
 	reads *[]string
 }
 
-// refreshPin marks a context a fakeRefreshStore bound, by its store.
-type refreshPin struct{}
+// refreshPin marks a context a fakeRefreshStore bound, by the client, which is its record of reads.
+type refreshPin struct{ client *[]string }
 
 func (s fakeRefreshStore) read(ctx context.Context) {
 	if s.reads == nil {
@@ -38,7 +38,7 @@ func (s fakeRefreshStore) read(ctx context.Context) {
 	}
 
 	bound := ""
-	if store, ok := ctx.Value(refreshPin{}).(string); ok {
+	if store, ok := ctx.Value(refreshPin{s.reads}).(string); ok {
 		bound = store
 	}
 
@@ -51,7 +51,7 @@ func (s fakeRefreshStore) PinStore(ctx context.Context, expected string) (contex
 		return ctx, "", errors.New("the store is " + s.store + ", not " + expected)
 	}
 
-	return context.WithValue(ctx, refreshPin{}, s.store), s.store, nil
+	return context.WithValue(ctx, refreshPin{s.reads}, s.store), s.store, nil
 }
 
 func (s fakeRefreshStore) NewestGeneration(ctx context.Context, _ string) (ceph.Generation, bool, error) {
@@ -390,8 +390,9 @@ func TestARefreshOnAHostWithNoNodeHasNothingToDo(t *testing.T) {
 func TestARefreshIsBoundFromWhatIsDueToWhatIsReaped(t *testing.T) {
 	var reads []string
 
-	run := stageRefresh(t, fakeRefreshStore{newest: older, found: true, store: "ceph:a/billet-cache", reads: &reads},
-		channelBuilt)
+	run := stageRefresh(t, fakeRefreshStore{newest: newer, found: true, store: "ceph:a/billet-cache", reads: &reads,
+		components: &ceph.GenerationComponents{LeftOut: []string{"google-chrome"},
+			Installed: map[string]string{"google-chrome": "155"}}}, channelBuilt)
 
 	if err := cmdImagesRefresh(t.Context(), processEnv(), []string{"--config", firecrackerRefreshConfig(t, "")}); err != nil {
 		t.Fatalf("refresh: %v", err)
@@ -401,8 +402,8 @@ func TestARefreshIsBoundFromWhatIsDueToWhatIsReaped(t *testing.T) {
 		t.Errorf("the refresh's pull and reap were handed bound to %v, want both to its store", run.bound)
 	}
 
-	// AND WHAT DECIDED IT WAS DUE.
-	if len(reads) == 0 || slices.ContainsFunc(reads, func(s string) bool { return s != "ceph:a/billet-cache" }) {
+	// AND WHAT DECIDED IT WAS DUE: the newest generation, and the components it was completed with.
+	if len(reads) != 2 || slices.ContainsFunc(reads, func(s string) bool { return s != "ceph:a/billet-cache" }) {
 		t.Errorf("what was due was read bound to %q, want every read to its store", reads)
 	}
 }

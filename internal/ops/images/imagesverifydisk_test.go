@@ -215,15 +215,7 @@ func TestTheVerifyCommandAsksWhetherItStillHoldsTheLock(t *testing.T) {
 
 		ret, ok := stmt.Body.List[len(stmt.Body.List)-1].(*ast.ReturnStmt)
 
-		if !ok || len(ret.Results) != 1 {
-			return false
-		}
-
-		// RETURNED ITSELF, OR WRAPPED: a fmt.Errorf whose last argument it is.
-		wrap, ok := ret.Results[0].(*ast.CallExpr)
-
-		return isIdent(ret.Results[0], "err") || ok && types.ExprString(wrap.Fun) == "fmt.Errorf" &&
-			len(wrap.Args) > 1 && isIdent(wrap.Args[len(wrap.Args)-1], "err")
+		return ok && len(ret.Results) == 1 && isIdent(ret.Results[0], "err")
 	}
 
 	var acts []string
@@ -239,8 +231,8 @@ func TestTheVerifyCommandAsksWhetherItStillHoldsTheLock(t *testing.T) {
 			switch {
 			case isHold(n.Fun):
 				acts = append(acts, "hold")
-			case isIdent(n.Fun, "clearLeftoverProbe"):
-				acts = append(acts, "clearLeftoverProbe")
+			case isIdent(n.Fun, "destroyProbe"):
+				acts = append(acts, "destroyProbe")
 			case isIdent(n.Fun, "verifyGuestImage"):
 				acts = append(acts, "verifyGuestImage")
 				handed = len(n.Args) == 10 && isHold(n.Args[9])
@@ -254,7 +246,7 @@ func TestTheVerifyCommandAsksWhetherItStillHoldsTheLock(t *testing.T) {
 		return true
 	})
 
-	want := []string{"guard", "hold", "clearLeftoverProbe", "verifyGuestImage", "RecordVerification"}
+	want := []string{"guard", "hold", "destroyProbe", "verifyGuestImage", "RecordVerification"}
 	if !slices.Equal(acts, want) || !handed {
 		t.Fatalf("cmdImagesVerify acts in the order %q and hands verifyGuestImage lock.hold: %v; want %q and true",
 			acts, handed, want)
@@ -277,7 +269,7 @@ func TestTheVerifyCommandAsksWhetherItStillHoldsTheLock(t *testing.T) {
 
 		call, ok := assign.Rhs[0].(*ast.CallExpr)
 
-		return ok && isIdent(call.Fun, "clearLeftoverProbe")
+		return ok && isIdent(call.Fun, "destroyProbe")
 	}
 
 	adjacent := false

@@ -524,6 +524,18 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 
 		// ITS CLONE BOUND TO THE STORE IT WAS PLACED IN (#2369), every command of its launch answered there.
 		ctx = pinned
+	} else if cmd.Store != "" {
+		// AND ONE HOLDING NOTHING BOOTS FROM THE STORE IT WAS PLACED IN ALL THE SAME (#2397): a node registered since
+		// on another cluster refuses it for good, and one that cannot read its cluster is asked again.
+		pinned, err := r.storePinned(ctx, cmd.Store)
+		if err != nil {
+			out.NothingStarted = r.nothingStarted(ctx, name)
+			out.NotAttempted = out.NothingStarted && !provider.IsStoreElsewhere(err)
+
+			return err
+		}
+
+		ctx, spec.ExpectedStore = pinned, cmd.Store
 	}
 
 	if _, err := r.provider.Launch(ctx, spec); err != nil {
@@ -967,6 +979,16 @@ func (r *Runner) goldenFetch(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 	fetcher, err := capability[provider.GoldenFetcher](r.provider, "fetch a golden")
 	if err != nil {
 		return err
+	}
+
+	// EVERY FILE OF IT FROM THE STORE THE PLANE NAMES (#2397), where it names one.
+	if cmd.Store != "" {
+		pinned, err := r.storePinned(ctx, cmd.Store)
+		if err != nil {
+			return err
+		}
+
+		ctx = pinned
 	}
 
 	return r.goldenCall(cmd, out, func(want provider.SnapshotEvidence) error {

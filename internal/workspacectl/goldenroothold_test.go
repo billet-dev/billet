@@ -98,9 +98,9 @@ func TestABuildIsLaunchedHeldOnlyWhereItsPlacementHeldIt(t *testing.T) {
 				body.RootReserved, body.Store, g.ReservedBytes, netStore)
 		}
 
-		if !tc.held && (body.RootHeld || body.RootReserved != 0 || body.Store != "") {
-			t.Errorf("%s: a build placed unheld was sent holding %t to %d in %q, want nothing held", tc.name,
-				body.RootHeld, body.RootReserved, body.Store)
+		if !tc.held && (body.RootHeld || body.RootReserved != 0 || body.Store != netStore) {
+			t.Errorf("%s: a build placed unheld was sent holding %t to %d in %q, want nothing held, in %s", tc.name,
+				body.RootHeld, body.RootReserved, body.Store, netStore)
 		}
 	}
 }
@@ -252,5 +252,24 @@ func TestAPlacedBuildRefusedBeforeItsLaunchOwesNothing(t *testing.T) {
 
 	if len(w.asked) != 0 {
 		t.Errorf("its host was sent %+v, want nothing", w.asked)
+	}
+}
+
+// A FETCH NAMES THE STORE ITS GOLDEN IS IN (#2397), which the host reads every file of it from.
+func TestAFetchNamesItsGoldensStore(t *testing.T) {
+	t.Parallel()
+
+	a, g, _, epoch := limitedBuildAt(t, alloc.StorageLimits{}, nodeapi.VersionGoldenRootHold)
+	w := &fingerprintWire{answer: func(nodeapi.CommandKind) (nodeapi.CommandResult, bool) {
+		return nodeapi.CommandResult{Error: "not here"}, true
+	}}
+	c := holdController(t, a, epoch, nodeapi.VersionGoldenRootHold, w)
+
+	if ready, err := c.EnsureGolden(t.Context(), netHost, g); ready || err == nil {
+		t.Fatalf("a refused fetch answered ready %t, %v", ready, err)
+	}
+
+	if len(w.asked) != 1 || w.asked[0].kind != nodeapi.CommandGoldenFetch || w.asked[0].body.Store != netStore {
+		t.Errorf("the host was asked %+v, want one fetch of a golden in %s", w.asked, netStore)
 	}
 }

@@ -561,9 +561,9 @@ func refuseIncomplete(ctx context.Context, store componentsReader, command, imag
 	}
 
 	if missing, _ := completionGap(record, found, accepted); len(missing) > 0 {
-		return fmt.Errorf("%s: %s@%s lacks %s, which this deployment accepts, so it is not marked "+
+		return imageFailed(fmt.Errorf("%s: %s@%s lacks %s, which this deployment accepts, so it is not marked "+
 			"verified; `billet images pull` completes a new generation of the image",
-			command, image, generation, strings.Join(missing, ", "))
+			command, image, generation, strings.Join(missing, ", ")))
 	}
 
 	return nil

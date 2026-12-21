@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provider"
 )
@@ -221,9 +222,23 @@ func (s *fingerprintingSizer) Fingerprint(ctx context.Context, _ string) (string
 	return "sha256:fp", nil
 }
 
-// A FINGERPRINT IS ANSWERED OF THE STORE ITS PLANE NAMES (#2397), bound to it, and refused on a node in another,
-// nothing read; a plane that names none is answered as before.
-func TestAFingerprintIsBoundToTheStoreItsPlaneNames(t *testing.T) {
+func (s *fingerprintingSizer) GoldenFingerprint(ctx context.Context, _ string, _ provider.SnapshotEvidence) (string,
+	error,
+) {
+	s.asked = append(s.asked, ctx.Value(pinMark{}) != nil)
+
+	return "sha256:golden", nil
+}
+
+func (s *fingerprintingSizer) FetchGolden(ctx context.Context, _ string, _ provider.SnapshotEvidence) error {
+	s.asked = append(s.asked, ctx.Value(pinMark{}) != nil)
+
+	return nil
+}
+
+// A FINGERPRINT, OF AN IMAGE OR OF A GOLDEN, AND A FETCH ARE ANSWERED OF THE STORE THEIR PLANE NAMES (#2397), bound to
+// it, and refused on a node in another, nothing read; a plane that names none is answered as before.
+func TestAFingerprintAndAFetchAreBoundToTheStoreTheirPlaneNames(t *testing.T) {
 	t.Parallel()
 
 	const store = "ceph:a/pool"
@@ -236,16 +251,97 @@ func TestAFingerprintIsBoundToTheStoreItsPlaneNames(t *testing.T) {
 		"in another store":  {"ceph:b/pool", store, nil},
 		"named by no plane": {store, "", []bool{false}},
 	} {
-		r, host := launchingRunner(t, nil)
-		s := &fingerprintingSizer{pinningSizer: &pinningSizer{
-			familySizer: &familySizer{launchingHost: host, store: store}, pinned: c.pinned}}
-		r.provider = s
+		image := nodeapi.WorkspaceCommand{Image: "golden", Store: c.store}
+		golden := nodeapi.WorkspaceCommand{Snapshot: "gold-1", Golden: &nodeapi.SnapshotEvidence{}, Store: c.store}
 
-		var out nodeapi.WorkspaceResult
+		for command, run := range map[string]func(*Runner, *nodeapi.WorkspaceResult) error{
+			"an image's fingerprint": func(r *Runner, out *nodeapi.WorkspaceResult) error {
+				return r.fingerprint(t.Context(), image, out)
+			},
+			"a golden's fingerprint": func(r *Runner, out *nodeapi.WorkspaceResult) error {
+				return r.fingerprint(t.Context(), golden, out)
+			},
+			"a fetch": func(r *Runner, out *nodeapi.WorkspaceResult) error {
+				return r.goldenFetch(t.Context(), golden, out)
+			},
+		} {
+			r, host := launchingRunner(t, nil)
+			s := &fingerprintingSizer{pinningSizer: &pinningSizer{
+				familySizer: &familySizer{launchingHost: host, store: store}, pinned: c.pinned}}
+			r.provider = s
 
-		err := r.fingerprint(t.Context(), nodeapi.WorkspaceCommand{Image: "golden", Store: c.store}, &out)
-		if (err == nil) != (c.asked != nil) || !slices.Equal(s.asked, c.asked) {
-			t.Errorf("%s: the fingerprint answered %v, asked bound %v; want %v", name, err, s.asked, c.asked)
+			var out nodeapi.WorkspaceResult
+
+			err := run(r, &out)
+			if (err == nil) != (c.asked != nil) || !slices.Equal(s.asked, c.asked) {
+				t.Errorf("%s, %s: answered %v, asked bound %v; want %v", command, name, err, s.asked, c.asked)
+			}
+		}
+	}
+}
+
+// buildingHost is a host whose store binds an operation to one cluster, or refuses it with pinErr, and records
+// whether each launch ran bound.
+type buildingHost struct {
+	*fakeProvider
+
+	pinErr error
+	bound  []bool
+}
+
+func (h *buildingHost) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	if h.pinErr != nil {
+		return ctx, "", h.pinErr
+	}
+
+	return context.WithValue(ctx, pinMark{}, true), expected, nil
+}
+
+func (h *buildingHost) Launch(ctx context.Context, spec provider.Spec) (*provider.Instance, error) {
+	h.bound = append(h.bound, ctx.Value(pinMark{}) != nil)
+
+	return h.fakeProvider.Launch(ctx, spec)
+}
+
+// A GOLDEN'S BUILD HOLDING NO ROOT BOOTS FROM THE STORE IT WAS PLACED IN OR NOT AT ALL (#2397): bound to it and
+// expecting it, refused for good by a node on another cluster, and asked again of one that cannot read its own,
+// nothing launched by either.
+func TestAnUnheldBuildBootsFromTheStoreItWasPlacedIn(t *testing.T) {
+	t.Parallel()
+
+	const store = "ceph:a/pool"
+
+	for name, c := range map[string]struct {
+		pinErr       error
+		notAttempted bool
+	}{
+		"in its store":     {nil, false},
+		"in another store": {elsewhere{}, false},
+		"unreadable":       {errors.New("mon dump timed out"), true},
+	} {
+		host := &buildingHost{fakeProvider: &fakeProvider{kind: config.ProviderFirecracker,
+			live: map[string]*provider.Instance{}}, pinErr: c.pinErr}
+		a, node := newAllocatorWithHost(t)
+		r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, host, nil)
+
+		cmd := aBuild()
+		cmd.Store = store
+
+		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandGoldenBuild, cmd, false)
+
+		if c.pinErr == nil {
+			if !res.OK || !slices.Equal(host.bound, []bool{true}) || host.launched[0].ExpectedStore != store {
+				t.Errorf("%s: the build answered %s, launched bound %v; want one launch bound to its store", name,
+					res.Error, host.bound)
+			}
+
+			continue
+		}
+
+		if res.OK || len(host.bound) != 0 || !res.Workspace.NothingStarted ||
+			res.Workspace.NotAttempted != c.notAttempted {
+			t.Errorf("%s: the build answered %+v having launched %d; want nothing started, not attempted %t", name,
+				res.Workspace, len(host.bound), c.notAttempted)
 		}
 	}
 }
