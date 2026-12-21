@@ -11,6 +11,9 @@
 -- A TABLE OF ITS OWN, not columns of workspace_computes: a compute's row is moved by its own state
 -- machine, and this moves after that has ended.
 --
+-- THE COMPUTES ASSERTED GONE ARE INDEXED BY THAT ALONE: the controller asks for them on every pass, and the ledger
+-- keeps every compute there ever was.
+--
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
 -- Reformat one tab and every ledger that applied this migration refuses to open.
 
@@ -22,4 +25,9 @@ CREATE TABLE workspace_root_discards (
 	discarded_at TEXT NOT NULL DEFAULT '',
 	detail       TEXT NOT NULL DEFAULT ''
 ) STRICT
+-- +billet:end
+
+-- +billet:statement
+CREATE INDEX workspace_computes_forced_idx ON workspace_computes(id)
+	WHERE gone_proof = 'operator_forced'
 -- +billet:end

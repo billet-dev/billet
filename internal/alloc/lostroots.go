@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/state/ledgerdb"
 	"github.com/billet-dev/billet/internal/workspace"
@@ -21,14 +22,22 @@ type LostRoot struct {
 	// Node is the host it was lost with, and Store the one it is in.
 	Node, Store string
 	GoneAt      string
-	// AskedAt is when a host was last asked to discard it, empty for never, and Detail what stood in the way.
-	AskedAt, Detail string
+	// AskedAt is when a host was last asked to discard it, empty for never, AskedNode that host, empty where none
+	// could be asked, and Detail what stood in the way.
+	AskedAt, AskedNode, Detail string
 	// Held is a disk that may carry something still wanted, which is never discarded.
 	Held bool
 	// Recovering is a held disk whose workspace's recovery is asked for at WorkspaceEpoch with every VMM of it
 	// proved gone: discarded only once its caller found nothing that would refuse the recovery.
 	Recovering     bool
 	WorkspaceEpoch int64
+}
+
+// LeavesARoot says whether c, asserted gone by an operator, left a root disk in a store for another host to discard: a
+// Firecracker compute's is an image of the store its hosts share, and no other backend's is.
+func LeavesARoot(c workspace.Compute) bool {
+	return c.Phase == workspace.PhaseGone && c.GoneProof == workspace.ProofOperatorForced && c.StoreID != "" &&
+		c.Provider == config.ProviderFirecracker
 }
 
 // LostRoots lists every root disk owed a discard, the one asked longest ago first, held ones among them.
@@ -44,7 +53,7 @@ func (a *Allocator) LostRoots(ctx context.Context) ([]LostRoot, error) {
 		for i := range rows {
 			r := &rows[i]
 			out = append(out, LostRoot{Compute: r.ID, Kind: workspace.Kind(r.Kind), Workspace: r.WorkspaceID,
-				Golden: r.GoldenID, Node: r.Node, Store: r.StoreID, GoneAt: r.GoneAt, AskedAt: r.AskedAt,
+				Golden: r.GoldenID, Node: r.Node, Store: r.StoreID, GoneAt: r.GoneAt, AskedAt: r.AskedAt, AskedNode: r.AskedNode,
 				Detail: r.Detail, Held: r.Held != 0, Recovering: r.Recovering != 0, WorkspaceEpoch: r.WorkspaceEpoch})
 		}
 
@@ -100,9 +109,8 @@ func (a *Allocator) FinishLostRoot(ctx context.Context, compute, node string) er
 			return err
 		}
 
-		if c.Phase != workspace.PhaseGone || c.GoneProof != workspace.ProofOperatorForced {
-			return fmt.Errorf("%w: compute %s was not released on an operator's assertion, so its root is its own "+
-				"host's to discard", ErrWorkspaceRefused, compute)
+		if !LeavesARoot(c) {
+			return fmt.Errorf("%w: compute %s left no root disk another host discards", ErrWorkspaceRefused, compute)
 		}
 
 		if _, err := q.FinishLostRoot(ctx, ledgerdb.FinishLostRootParams{

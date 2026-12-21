@@ -11,3 +11,8 @@ CREATE TABLE workspace_root_discards (
 	detail       text NOT NULL DEFAULT ''
 );
 -- +billet:end
+
+-- +billet:statement
+CREATE INDEX workspace_computes_forced_idx ON workspace_computes(id)
+	WHERE gone_proof = 'operator_forced';
+-- +billet:end

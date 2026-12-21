@@ -100,12 +100,23 @@ func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error 
 		return err
 	}
 
-	// ITS GENERATIONS ARE GIVEN UP ONLY ONCE NOTHING ABOVE REFUSED IT (#2336): a recovery with no golden to start from
-	// leaves them as they were. A root its lost host left, which carries one, is discarded from here too
-	// (discardLostRoots), since its generation's discard waits for that root.
-	c.noteRecoveryAdmitted(ws)
+	baseImage := ""
+	if c.cfg != nil {
+		baseImage = c.cfg.BaseImage
+	}
 
+	// NOTHING IS GIVEN UP FOR A RECOVERY THAT WOULD BE REFUSED (#2336): its beginning's own checks are asked first, and
+	// only one that would begin, or that waits for room alone, discards its generations and the root its lost host left,
+	// which carries one and whose discard its own waits for (discardLostRoots). What changes between the two is all that
+	// can still refuse it after.
 	if !c.recoveryDiscarded(ws) {
+		if err := c.alloc.CanRecover(ctx, ws.ID, ws.Epoch, golden.ID, baseImage); err != nil &&
+			(errors.Is(err, alloc.ErrGoldenStale) || !errors.Is(err, alloc.ErrNoCapacity)) {
+			return c.recoveryNotBegun(ctx, ws, golden.ID, err)
+		}
+
+		c.noteRecoveryAdmitted(ws)
+
 		done, err := c.discardForRecovery(ctx, ws)
 		if err != nil || !done {
 			return err
@@ -114,24 +125,25 @@ func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error 
 		c.noteRecoveryDiscarded(ws)
 	}
 
-	baseImage := ""
-	if c.cfg != nil {
-		baseImage = c.cfg.BaseImage
+	if _, err := c.alloc.BeginRecover(ctx, ws.ID, ws.Epoch, golden.ID, baseImage, c.recoveryResumes(ws)); err != nil {
+		return c.recoveryNotBegun(ctx, ws, golden.ID, err)
 	}
 
-	_, err = c.alloc.BeginRecover(ctx, ws.ID, ws.Epoch, golden.ID, baseImage, c.recoveryResumes(ws))
+	c.forgetRecoveryDiscarded(ws.ID)
 
+	return nil
+}
+
+// recoveryNotBegun answers why ws's recovery from golden did not begin, or would not: refused where waiting would not
+// carry it out, and otherwise left to the next pass.
+func (c *Controller) recoveryNotBegun(ctx context.Context, ws workspace.Workspace, golden string, err error) error {
 	switch {
-	case err == nil:
-		c.forgetRecoveryDiscarded(ws.ID)
-
-		return nil
 	case errors.Is(err, alloc.ErrGoldenStale):
 		// A GOLDEN NO HOST CAN RESTORE ANY MORE is rebuilt, never waited for.
 		return c.refuseRecovery(ctx, ws, err.Error())
 	case errors.Is(err, alloc.ErrNoCapacity):
 		// ROOM IS WAITED FOR, and said each pass.
-		c.log.Warn("a workspace's recovery waits for room", "workspace", ws.ID, "golden", golden.ID, "error", err)
+		c.log.Warn("a workspace's recovery waits for room", "workspace", ws.ID, "golden", golden, "error", err)
 
 		return nil
 	case errors.Is(err, alloc.ErrFenced):
@@ -145,7 +157,7 @@ func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error 
 }
 
 // refuseRecovery answers ws's recovery, which waiting would not carry out, saying why, so its owner
-// decides again; its generations may be discarded already, and are invalid once a recovery begins.
+// decides again; its generations are as they were, unless what refused it came only after its checks had passed.
 func (c *Controller) refuseRecovery(ctx context.Context, ws workspace.Workspace, why string) error {
 	c.forgetRecoveryDiscarded(ws.ID)
 	c.log.Warn("a workspace's recovery was refused", "workspace", ws.ID, "why", why)

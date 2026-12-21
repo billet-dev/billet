@@ -1,8 +1,10 @@
 package host
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/cli"
@@ -32,6 +34,12 @@ func reportLostRoots(ctx context.Context, env cli.Env, a lostRootsLedger) {
 
 	fmt.Fprintf(env.Stdout, "roots    %s\n", LostRootsLine(roots))
 
+	// THOSE SOMETHING STANDS IN THE WAY OF FIRST, so a long list never hides why.
+	roots = slices.Clone(roots)
+	slices.SortStableFunc(roots, func(x, y alloc.LostRoot) int {
+		return cmp.Compare(min(len(y.Detail), 1), min(len(x.Detail), 1))
+	})
+
 	for i := range roots {
 		if i == lostRootsNamed {
 			fmt.Fprintf(env.Stdout, "roots    and %d more\n", len(roots)-lostRootsNamed)
@@ -50,22 +58,24 @@ func LostRootsLine(roots []alloc.LostRoot) string {
 
 	for i := range roots {
 		switch {
-		case roots[i].Held:
+		case roots[i].Held && (!roots[i].Recovering || roots[i].Detail == ""):
 			held++
 		case roots[i].Detail != "":
 			stuck++
 		}
 	}
 
-	return fmt.Sprintf("%d root disk(s) lost hosts left in their stores: %d waiting their turn, %d refused when last "+
-		"asked, %d held by a suspension or a golden that may still be wanted", len(roots), len(roots)-held-stuck, stuck,
+	return fmt.Sprintf("%d root disk(s) lost hosts left in their stores: %d waiting their turn, %d not discarded when "+
+		"last tried, %d held by a suspension or a golden that may still be wanted", len(roots), len(roots)-held-stuck, stuck,
 		held)
 }
 
 // lostRootWhy is why one is still there. A held one's reason is what holds it now, whatever an earlier ask said.
 func lostRootWhy(r *alloc.LostRoot) string {
 	switch {
-	case r.Recovering:
+	case r.Held && r.Recovering && r.Detail != "":
+		return r.Detail + " (asked " + r.AskedAt + "); its workspace's recovery waits for it"
+	case r.Held && r.Recovering:
 		return "it carries a suspension its workspace's recovery gives up, once nothing refuses the recovery"
 	case r.Held && r.Workspace != "":
 		return "it carries a suspension workspace " + r.Workspace + " may still need; recover or destroy that workspace"

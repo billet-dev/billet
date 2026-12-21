@@ -46,11 +46,14 @@ func TestCheckSaysWhichLostRootsAreLeftAndWhy(t *testing.T) {
 		{Compute: "c-open", Node: "h1", Store: "s1", Detail: "it is open by client.7", AskedAt: "T1"},
 		{Compute: "c-held", Node: "h1", Store: "s1", Workspace: "ws-9", Held: true, Detail: "an old answer"},
 		{Compute: "c-build", Node: "h1", Store: "s1", Golden: "g-3", Held: true},
+		{Compute: "c-wait", Node: "h1", Store: "s1", Workspace: "ws-7", Held: true, Recovering: true,
+			Detail: "it holds a snapshot", AskedAt: "T2"},
 		{Compute: "c-rec", Node: "h1", Store: "s1", Workspace: "ws-8", Held: true, Recovering: true},
 	}})
 
 	for _, want := range []string{
-		"5 root disk(s) lost hosts left in their stores: 1 waiting their turn, 1 refused when last asked, 3 held",
+		"6 root disk(s) lost hosts left in their stores: 1 waiting their turn, 2 not discarded when last tried, 3 held",
+		"c-wait, lost with h1, in s1: it holds a snapshot (asked T2); its workspace's recovery waits for it",
 		"c-new, lost with h1, in s1: not asked for yet",
 		"c-open, lost with h1, in s1: it is open by client.7 (asked T1)",
 		"c-held, lost with h1, in s1: it carries a suspension workspace ws-9 may still need",
@@ -67,7 +70,10 @@ func TestCheckSaysWhichLostRootsAreLeftAndWhy(t *testing.T) {
 		many[i] = alloc.LostRoot{Compute: fmt.Sprintf("c%d", i)}
 	}
 
-	if got := say(fakeLostRoots{roots: many}); !strings.Contains(got, "and 3 more") || strings.Contains(got, "c10,") {
-		t.Errorf("a long list was said as %q, want ten named and the rest counted", got)
+	many[len(many)-1].Detail = "it is stuck"
+
+	if got := say(fakeLostRoots{roots: many}); !strings.Contains(got, "and 3 more") || strings.Contains(got, "c10,") ||
+		!strings.Contains(got, "it is stuck") {
+		t.Errorf("a long list was said as %q, want ten named, the stuck one among them, and the rest counted", got)
 	}
 }

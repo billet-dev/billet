@@ -533,3 +533,16 @@ func fieldCount(list *ast.FieldList) int {
 
 	return n
 }
+
+// A LOST HOST'S ROOT IS THE STORE'S TO JUDGE ON A POOL NODE TOO (#2336): an answer without asking it would be recorded
+// as the disk's proof.
+func TestAPoolNodeAsksTheStoreForALostRoot(t *testing.T) {
+	t.Parallel()
+
+	d, _, _ := poolDiskUnderTest(t)
+
+	if err := d.DiscardLostRoot(t.Context(), "../x", "dep", nil); err == nil ||
+		!strings.Contains(err.Error(), "does not name a compute whose root disk is discarded") {
+		t.Errorf("a lost root's discard = %v, want the store's own refusal", err)
+	}
+}

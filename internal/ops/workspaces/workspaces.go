@@ -451,6 +451,11 @@ func forceGone(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	// AS THE LEDGER HOLDS IT NOW: one already gone by its own host's proof is that proof's, and leaves nothing.
+	if c, err = a.WorkspaceCompute(ctx, c.ID); err != nil {
+		return err
+	}
+
 	printForcedGone(env.Stdout, c)
 
 	return nil
@@ -461,7 +466,7 @@ func printForcedGone(w io.Writer, c workspace.Compute) {
 	fmt.Fprintf(w, "Released compute %s on %s on your assertion that it is gone.\n", c.ID, c.Node)
 
 	// WHAT THE ASSERTION LEADS TO (#2336), said where it is made: nothing asks again before the disk goes.
-	if c.StoreID != "" {
+	if alloc.LeavesARoot(c) {
 		fmt.Fprintf(w, "Its root disk will be discarded from %s by another host of that store, once nothing it "+
 			"carries is wanted; its checkout is kept. If its VMM is in fact still running on a host cut off from the "+
 			"store, that VMM loses its root disk: power the host off. `billet check` says what is still to be "+

@@ -200,12 +200,18 @@ func TestARecoveryWithNoGoldenIsAnsweredWithItsReason(t *testing.T) {
 	}
 
 	launches := wire.count(nodeapi.CommandWorkspaceLaunch)
+	discards := wire.count(nodeapi.CommandWorkspaceDiscard)
 
 	if err := a.RequestRecover(ctx, ws.ID, "octocat"); err != nil {
 		t.Fatalf("RequestRecover: %v", err)
 	}
 
 	passes(t, ctl, 4)
+
+	// NOTHING GIVEN UP FOR IT (#2336): its generation is claimed, which a recovery that began would discard.
+	if n := wire.count(nodeapi.CommandWorkspaceDiscard) - discards; n != 0 {
+		t.Errorf("a recovery refused for having no golden discarded its generations %d times", n)
+	}
 
 	got, err := a.Workspace(ctx, ws.ID)
 	if err != nil || got.State != workspace.StateNeedsRecovery || got.Request != workspace.RequestNone ||

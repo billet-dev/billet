@@ -145,39 +145,94 @@ func TestALostRootStillWantedIsLeftWhole(t *testing.T) {
 
 // A WATCHER THAT CAME WHILE ITS SNAPSHOTS WERE REMOVED KEEPS THE DISK (#2336), since the move to the trash ignores one;
 // and a move that said it was done and left the disk listed proves nothing.
-func TestALostRootIsJudgedAgainBeforeItsMove(t *testing.T) {
+func TestALostRootIsJudgedAgainAroundItsMove(t *testing.T) {
 	t.Parallel()
 
-	f := newSuspendFake(t)
-	c := suspendClient(t, f)
-	name := f.lostRoot(nil)
-	inner := c.run
-	statuses := 0
+	for _, tc := range []struct {
+		name string
+		// on runs as the verb begins, and answered says the fake's own answer is replaced by success.
+		verb     string
+		on       func(*suspendFake, string)
+		answered bool
+		want     string
+	}{
+		{name: "opened as its snapshot goes", verb: "snap rm", on: func(f *suspendFake, n string) { f.watched[n] = true },
+			want: "is open by"},
+		{name: "a move that did nothing", verb: "trash mv", answered: true, want: "so it is not taken for gone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
-		if words, _ := fakeArgs(args); words[0] == "status" {
-			statuses++
+			f := newSuspendFake(t)
+			c := suspendClient(t, f)
+			name := f.lostRoot(nil, testSuspension)
+			inner := c.run
 
-			if statuses == 2 {
-				f.mu.Lock()
-				f.watched[name] = true
-				f.mu.Unlock()
+			c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
+				if words, _ := fakeArgs(args); strings.HasPrefix(strings.Join(words, " "), tc.verb) {
+					if tc.on != nil {
+						f.mu.Lock()
+						tc.on(f, name)
+						f.mu.Unlock()
+					}
+
+					if tc.answered {
+						return nil, nil
+					}
+				}
+
+				return inner(ctx, bin, args)
 			}
+
+			err := c.DiscardLostRoot(t.Context(), testLostCompute, testDeployment, []string{testSuspension})
+			if err == nil || !strings.Contains(err.Error(), tc.want) || f.images[name] == nil {
+				t.Errorf("DiscardLostRoot = %v with the disk %+v, want it kept, saying %q", err, f.images[name], tc.want)
+			}
+		})
+	}
+}
+
+// AN ANSWER THAT IS NONE IS NEVER AN EMPTY ONE (#2336): rbd's null for the clones or the snapshots, and a snapshot with
+// no name; and a call that names nothing usable asks the store nothing.
+func TestALostRootsUnreadableAnswersRefuse(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ verb, answer, want string }{
+		{"children", "null", "a json list of the clones"},
+		{"snap ls", "null", "a json snapshot list"},
+		{"snap ls", `[{"id":1}]`, "with no name"},
+	} {
+		f := newSuspendFake(t)
+		c := suspendClient(t, f)
+		name := f.lostRoot(nil)
+		inner := c.run
+
+		c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
+			if words, _ := fakeArgs(args); strings.HasPrefix(strings.Join(words, " "), tc.verb) {
+				return []byte(tc.answer), nil
+			}
+
+			return inner(ctx, bin, args)
 		}
 
-		return inner(ctx, bin, args)
+		if err := c.DiscardLostRoot(t.Context(), testLostCompute, testDeployment, nil); err == nil ||
+			!strings.Contains(err.Error(), tc.want) || f.images[name] == nil {
+			t.Errorf("%s answering %s = %v, want a refusal saying %q", tc.verb, tc.answer, err, tc.want)
+		}
 	}
 
-	if err := c.DiscardLostRoot(t.Context(), testLostCompute, testDeployment, nil); err == nil ||
-		!errors.Is(err, ErrWorkspaceVolumeInUse) || f.images[name] == nil {
-		t.Errorf("a root opened before its move = %v, want it kept", err)
-	}
-
-	for _, bad := range []struct{ compute, deployment, generation string }{
-		{"../x", testDeployment, testSuspension}, {testLostCompute, " ", testSuspension}, {testLostCompute, testDeployment, "g@1"},
+	for _, bad := range []struct{ compute, deployment, generation, want string }{
+		{"../x", testDeployment, testSuspension, "does not name a compute"},
+		{testLostCompute, " ", testSuspension, "for the deployment that made it"},
+		{testLostCompute, testDeployment, "g@1", "does not name a suspension's generation"},
 	} {
-		if err := c.DiscardLostRoot(t.Context(), bad.compute, bad.deployment, []string{bad.generation}); err == nil {
-			t.Errorf("a discard of %+v was carried out", bad)
+		f := newSuspendFake(t)
+		c := suspendClient(t, f)
+		name := f.lostRoot(nil)
+
+		if err := c.DiscardLostRoot(t.Context(), bad.compute, bad.deployment, []string{bad.generation}); err == nil ||
+			!strings.Contains(err.Error(), bad.want) || f.images[name] == nil {
+			t.Errorf("a discard of %+v = %v, want a refusal saying %q", bad, err, bad.want)
 		}
 	}
 }

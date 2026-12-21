@@ -17,6 +17,7 @@ const newestMigration = 182
 
 // undoWorkspaceRootDiscards is what migration 182 added, taken back with its record.
 var undoWorkspaceRootDiscards = []string{
+	`DROP INDEX workspace_computes_forced_idx`,
 	`DROP TABLE workspace_root_discards`,
 	`DELETE FROM schema_migrations WHERE version = 182`,
 }

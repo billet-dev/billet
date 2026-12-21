@@ -2160,9 +2160,22 @@ func (r *Runner) lostRootDiscard(ctx context.Context, cmd nodeapi.WorkspaceComma
 		return errors.New("the discard names no compute or no store, so no root disk is discarded here")
 	}
 
-	pinned, err := r.onStore(ctx, cmd.Store, "touched")
+	pinned, err := r.storePinned(ctx, cmd.Store)
+	if err != nil {
+		return fmt.Errorf("the lost root disk in %s is not discarded here: %w", cmd.Store, err)
+	}
+
+	ids, err := capability[provider.GoldenStore](r.provider, "say which store it is on")
 	if err != nil {
 		return err
+	}
+
+	switch id, err := ids.StoreID(pinned); {
+	case err != nil:
+		return fmt.Errorf("read which store this node is on, so the lost root disk in %s is not discarded here: %w",
+			cmd.Store, err)
+	case id != cmd.Store:
+		return fmt.Errorf("this node is on store %s, not %s, so the lost root disk is not discarded here", id, cmd.Store)
 	}
 
 	return discarder.DiscardLostRoot(pinned, cmd.Compute, cmd.Generations)

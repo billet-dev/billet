@@ -47,7 +47,7 @@ func TestALostRootIsDiscardedOnlyInTheStoreNamed(t *testing.T) {
 	}{
 		{name: "its store", cmd: nodeapi.WorkspaceCommand{Compute: compute, Store: here, Generations: gens}},
 		{name: "another store", cmd: nodeapi.WorkspaceCommand{Compute: compute, Store: "ceph:fsid/pool-b", Generations: gens},
-			want: "not touched here"},
+			want: "is not discarded here"},
 		{name: "no store", cmd: nodeapi.WorkspaceCommand{Compute: compute}, want: "names no compute or no store"},
 		{name: "no compute", cmd: nodeapi.WorkspaceCommand{Store: here}, want: "names no compute or no store"},
 		{name: "a backend that cannot", cmd: nodeapi.WorkspaceCommand{Compute: compute, Store: here}, plain: true,
@@ -66,19 +66,20 @@ func TestALostRootIsDiscardedOnlyInTheStoreNamed(t *testing.T) {
 			}
 
 			a, node := newAllocatorWithHost(t)
-			err := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, backend, nil).lostRootDiscard(t.Context(), tc.cmd)
+			res := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, backend, nil).WorkspaceCommand(t.Context(),
+				nodeapi.CommandLostRootDiscard, tc.cmd, false)
 
 			if tc.want == "" {
-				if err != nil || host.asked != 1 || host.compute != compute || !slices.Equal(host.generations, gens) {
+				if !res.OK || host.asked != 1 || host.compute != compute || !slices.Equal(host.generations, gens) {
 					t.Errorf("the backend was asked %d times for %s with %v (%v)", host.asked, host.compute,
-						host.generations, err)
+						host.generations, res.Error)
 				}
 
 				return
 			}
 
-			if err == nil || !strings.Contains(err.Error(), tc.want) || host.asked != 0 {
-				t.Errorf("lostRootDiscard = %v after %d asks, want a refusal saying %q and none", err, host.asked, tc.want)
+			if res.OK || !strings.Contains(res.Error, tc.want) || host.asked != 0 {
+				t.Errorf("the command answered %q after %d asks, want a refusal saying %q and none", res.Error, host.asked, tc.want)
 			}
 		})
 	}

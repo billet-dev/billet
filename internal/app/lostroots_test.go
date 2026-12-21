@@ -1,6 +1,7 @@
 package app
 
 import (
+	"database/sql"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/workspace"
 	"github.com/billet-dev/billet/internal/workspacectl"
 )
@@ -19,8 +21,20 @@ const lostRootHost = "ctl-other"
 func lostMidSuspend(t *testing.T, wire int) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire, workspace.Workspace) {
 	t.Helper()
 
+	ctl, a, w, _, ws := lostMidSuspendOnLedger(t, wire)
+
+	return ctl, a, w, ws
+}
+
+// lostMidSuspendOnLedger is lostMidSuspend, and the ledger's handle.
+func lostMidSuspendOnLedger(t *testing.T, wire int) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire,
+	*state.DB, workspace.Workspace,
+) {
+	t.Helper()
+
 	ctx := t.Context()
-	ctl, a, w := controllerOver(t)
+	ctl, a, w, db, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}})
 	ws := runningWorkspace(t, ctl, a)
 
 	sealable(t, a)
@@ -66,7 +80,7 @@ func lostMidSuspend(t *testing.T, wire int) (*workspacectl.Controller, *alloc.Al
 		t.Fatalf("MarkComputeGone: %v", err)
 	}
 
-	return ctl, a, w, ws
+	return ctl, a, w, db, ws
 }
 
 // lostRootAsks is every ask to discard a lost root, and the hosts asked.
@@ -129,7 +143,7 @@ func TestADestroyAfterAHostLostMidSuspendFinishes(t *testing.T) {
 }
 
 // A RECOVERY REFUSED FOR HAVING NO GOLDEN GIVES NOTHING UP (#2336): neither the suspension nor the root that carries it
-// is asked for; and one nothing refuses gives up both, the root first.
+// is asked for; and one that waits for room alone gives the root up, its request still outstanding.
 func TestARecoveryGivesUpALostRootOnlyOnceNothingRefusesIt(t *testing.T) {
 	t.Parallel()
 
@@ -165,8 +179,12 @@ func TestARecoveryGivesUpALostRootOnlyOnceNothingRefusesIt(t *testing.T) {
 
 	passes(t, ctl, 3)
 
+	if got, err := a.Workspace(ctx, ws.ID); err != nil || got.Request != workspace.RequestRecover {
+		t.Fatalf("the recovery is %s asking %q (%v), want it waiting for room", got.State, got.Request, err)
+	}
+
 	if asks, _ := w.lostRootAsks(); len(asks) != 1 {
-		t.Errorf("a recovery nothing refused asked for the lost root %d times, want once", len(asks))
+		t.Errorf("a recovery waiting for room alone asked for the lost root %d times, want once", len(asks))
 	}
 }
 
@@ -268,5 +286,53 @@ func TestARestartedControllerHoldsALostRootUntilTheRecoveryPassesAgain(t *testin
 				t.Errorf("the restarted controller brought the asks to %d, want %d", len(asks), want)
 			}
 		})
+	}
+}
+
+// A RECOVERY ITS BEGINNING WOULD REFUSE GIVES NOTHING UP (#2336): its golden is published and no host left can restore it,
+// which only placing it finds, so that is asked before the root and the suspension go.
+func TestARecoveryWithAStaleGoldenGivesNothingUp(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	ctl, a, w, db, ws := lostMidSuspendOnLedger(t, nodeapi.Version)
+
+	g, err := a.Golden(ctx, ws.GoldenID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// THE HOST LEFT SAID ANOTHER FINGERPRINT, under the registration it holds now.
+	if err := db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM node_fingerprints WHERE node = '`+lostRootHost+`'`); err != nil {
+			return err
+		}
+
+		_, err := tx.ExecContext(ctx, `INSERT INTO node_fingerprints (node, image, fingerprint, node_epoch, observed_at)
+			SELECT name, '`+g.FingerprintKey()+`', 'sha256:another', epoch, 't' FROM nodes WHERE name = '`+lostRootHost+`'`)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.CanRecover(ctx, ws.ID, ws.Epoch, g.ID, ""); err == nil {
+		t.Fatal("a recovery nobody asked for could begin")
+	}
+
+	if err := a.RequestRecover(ctx, ws.ID, "octocat"); err != nil {
+		t.Fatal(err)
+	}
+
+	passes(t, ctl, 3)
+
+	got, err := a.Workspace(ctx, ws.ID)
+	if err != nil || got.Request != workspace.RequestNone || !strings.Contains(got.Recovery, "its recovery was refused") {
+		t.Fatalf("a recovery from a stale golden is %s asking %q for %q (%v), want it refused", got.State, got.Request,
+			got.Recovery, err)
+	}
+
+	if asks, _ := w.lostRootAsks(); len(asks) != 0 {
+		t.Errorf("a recovery its beginning refused gave up the lost root: %+v", asks)
 	}
 }

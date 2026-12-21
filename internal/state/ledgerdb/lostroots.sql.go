@@ -12,7 +12,7 @@ import (
 const finishLostRoot = `-- name: FinishLostRoot :execrows
 INSERT INTO workspace_root_discards (compute_id, asked_at, node, discarded_at)
 SELECT c.id, $1, $2, $1 FROM workspace_computes c
- WHERE c.id = $3 AND c.phase = 'gone' AND c.gone_proof = 'operator_forced'
+ WHERE c.id = $3 AND c.phase = 'gone' AND c.gone_proof = 'operator_forced' AND c.provider = 'firecracker'
 ON CONFLICT (compute_id) DO UPDATE SET asked_at = excluded.asked_at, node = excluded.node,
        discarded_at = excluded.discarded_at, detail = ''
  WHERE workspace_root_discards.discarded_at = ''
@@ -71,6 +71,7 @@ const listLostRoots = `-- name: ListLostRoots :many
 SELECT c.id, c.kind, c.workspace_id, c.golden_id, c.node, c.store_id, c.gone_at,
        CAST(COALESCE(d.asked_at, '') AS TEXT) AS asked_at,
        CAST(COALESCE(d.detail, '') AS TEXT) AS detail,
+       CAST(COALESCE(d.node, '') AS TEXT) AS asked_node,
        CAST(COALESCE(w.epoch, 0) AS BIGINT) AS workspace_epoch,
        CAST(CASE WHEN w.state = 'needs_recovery' AND w.request = 'recover'
                   AND NOT EXISTS (SELECT 1 FROM workspace_computes o
@@ -100,7 +101,7 @@ SELECT c.id, c.kind, c.workspace_id, c.golden_id, c.node, c.store_id, c.gone_at,
   FROM workspace_computes c
   LEFT JOIN workspaces w ON w.id = c.workspace_id AND c.kind = 'workspace'
   LEFT JOIN workspace_root_discards d ON d.compute_id = c.id
- WHERE c.phase = 'gone' AND c.gone_proof = 'operator_forced' AND c.store_id <> ''
+ WHERE c.phase = 'gone' AND c.gone_proof = 'operator_forced' AND c.store_id <> '' AND c.provider = 'firecracker'
    AND COALESCE(d.discarded_at, '') = ''
    AND NOT EXISTS (SELECT 1 FROM lost_workspace_stores s WHERE s.store_id = c.store_id AND s.ended_at = '')
  ORDER BY COALESCE(d.asked_at, ''), c.id
@@ -116,6 +117,7 @@ type ListLostRootsRow struct {
 	GoneAt         string
 	AskedAt        string
 	Detail         string
+	AskedNode      string
 	WorkspaceEpoch int64
 	Recovering     int64
 	Held           int64
@@ -123,7 +125,8 @@ type ListLostRootsRow struct {
 
 // The root disks a lost host left in its store (#2336).
 // Every root disk no host's teardown discarded and no host has since proved gone: its compute was released on
-// an operator's assertion (operator_forced), in a store recorded and not acknowledged lost. held is 1 while
+// an operator's assertion (operator_forced), in a store recorded and not acknowledged lost, on Firecracker, whose
+// root disks alone are images of a shared store. held is 1 while
 // something the disk carries may still be wanted, and such a disk is never discarded:
 //
 // A WORKSPACE'S, while a suspension's generation it may carry (the compute was its source, resumed it or
@@ -161,6 +164,7 @@ func (q *Queries) ListLostRoots(ctx context.Context) ([]ListLostRootsRow, error)
 			&i.GoneAt,
 			&i.AskedAt,
 			&i.Detail,
+			&i.AskedNode,
 			&i.WorkspaceEpoch,
 			&i.Recovering,
 			&i.Held,

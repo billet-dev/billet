@@ -2,11 +2,15 @@ package workspacectl
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
@@ -25,6 +29,9 @@ type poolWire struct {
 	mu     sync.Mutex
 	target nodeplane.WorkspaceTarget
 	pool   map[string][]string
+	// lost loses every answer about a lost root, and asked counts those asks.
+	lost  bool
+	asked int
 }
 
 func (w *poolWire) WorkspaceTargetOf(name string) (nodeplane.WorkspaceTarget, bool) {
@@ -59,6 +66,12 @@ func (w *poolWire) WorkspaceCommand(_ context.Context, _ string, kind nodeapi.Co
 			res.Workspace.Reclaimed = append(res.Workspace.Reclaimed, b)
 		}
 	case nodeapi.CommandLostRootDiscard:
+		w.asked++
+
+		if w.lost {
+			return nodeapi.CommandResult{}, "", errors.New("the answer was not heard in time")
+		}
+
 		if slices.ContainsFunc(w.pool["billet-"+body.Compute], func(s string) bool {
 			return !slices.Contains(body.Generations, s)
 		}) {
@@ -202,5 +215,133 @@ func TestALostBuildersRootAndItsFamilyNeverTakeEachOthersDisk(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// WHETHER A LOST ROOT MAY BE ASKED FOR NOW (#2336): a held one only for a recovery this process found refused by nothing,
+// at the epoch it found it at, which a controller that restarted has not; and none sooner than its pace.
+func TestALostRootIsDueOnlyOnceNothingHoldsIt(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	ago := func(d time.Duration) string { return now.Add(-d).Format(time.RFC3339Nano) }
+
+	for _, tc := range []struct {
+		name string
+		root alloc.LostRoot
+		// admitted is the epoch this process admitted the recovery at, none for one that restarted.
+		admitted int64
+		want     bool
+	}{
+		{name: "never asked for", want: true},
+		{name: "held", root: alloc.LostRoot{Held: true}},
+		{name: "held, a recovery this process never checked", root: alloc.LostRoot{Held: true, Recovering: true, WorkspaceEpoch: 7}},
+		{name: "held, one it checked at another epoch", root: alloc.LostRoot{Held: true, Recovering: true, WorkspaceEpoch: 7}, admitted: 6},
+		{name: "held, one it checked", root: alloc.LostRoot{Held: true, Recovering: true, WorkspaceEpoch: 7}, admitted: 7, want: true},
+		{name: "held, checked, no recovery asked now", root: alloc.LostRoot{Held: true, WorkspaceEpoch: 7}, admitted: 7},
+		{name: "asked just under its pace ago", root: alloc.LostRoot{AskedAt: ago(10*time.Minute - time.Second)}},
+		{name: "asked its pace ago", root: alloc.LostRoot{AskedAt: ago(10 * time.Minute)}, want: true},
+		{name: "asked at a time still to come", root: alloc.LostRoot{AskedAt: ago(-time.Hour)}, want: true},
+	} {
+		c := &Controller{now: func() time.Time { return now }}
+		tc.root.Workspace = "w1"
+
+		if tc.admitted != 0 {
+			c.noteRecoveryAdmitted(workspace.Workspace{ID: "w1", Epoch: tc.admitted})
+		}
+
+		if got := c.lostRootDue(&tc.root); got != tc.want {
+			t.Errorf("%s: due %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
+// THE STORE'S HOSTS ARE ASKED IN TURN (#2336), so one that cannot answer never keeps another from being asked.
+func TestALostRootsStoresHostsAreAskedInTurn(t *testing.T) {
+	t.Parallel()
+
+	nodes := []string{"a", "b", "c"}
+	for last, want := range map[string]string{"": "a", "a": "b", "b": "c", "c": "a", "bb": "c", "gone": "a"} {
+		if got := lostRootHost(nodes, last); got != want {
+			t.Errorf("after %q the host asked is %s, want %s", last, got, want)
+		}
+	}
+}
+
+// A PASS ASKS FOR A FEW, THE NEXT FOR THE REST, AND ONE THAT GETS NO ANSWER ENDS IT WITH THE ROOT STILL OWED (#2336).
+func TestAPassAsksForAFewLostRootsAndStopsAtSilence(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	db, err := state.Open(ctx, ledgertest.Dir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 64, MaxMemory: 128 * config.GiB}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.Tx(ctx, func(tx *sql.Tx) error {
+		for i := range lostRootsAPass + 1 {
+			if _, err := tx.ExecContext(ctx, fmt.Sprintf(`INSERT INTO workspace_computes
+				(id, kind, node, provider, store_id, vcpu, memory, phase, gone_proof, created_at)
+				VALUES ('%032d', 'browser_session', 'n', 'firecracker', '%s', 1, 1, 'gone', 'operator_forced', 't')`, i, netStore)); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	wire := &poolWire{lost: true, pool: map[string][]string{}, target: nodeplane.WorkspaceTarget{Node: netHost,
+		Incarnation: netHolder, LedgerEpoch: registerAt(t, a, netHost, nodeapi.Version), Wire: nodeapi.Version}}
+
+	c, err := New(a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+		slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	owed := func() []alloc.LostRoot {
+		t.Helper()
+
+		roots, err := a.LostRoots(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return roots
+	}
+
+	if err := c.discardLostRoots(ctx); err == nil || wire.asked != 1 {
+		t.Errorf("a pass whose first ask got no answer = %v after %d asks, want its failure and one", err, wire.asked)
+	}
+
+	if roots := owed(); len(roots) != lostRootsAPass+1 ||
+		!strings.Contains(roots[len(roots)-1].Detail, "answer could not be told") {
+		t.Errorf("after silence the ledger owes %+v, want every root and the one asked for last, saying so", roots)
+	}
+
+	wire.lost, wire.asked = false, 0
+
+	// THE FOUR NEVER ASKED FOR, and then none, the fifth asked for too lately.
+	for pass, want := range []int{lostRootsAPass, lostRootsAPass} {
+		if err := c.discardLostRoots(ctx); err != nil || wire.asked != want {
+			t.Errorf("pass %d brought the asks to %d (%v), want %d", pass, wire.asked, err, want)
+		}
+	}
+
+	later := time.Now().Add(lostRootEvery)
+	c.now = func() time.Time { return later.Add(time.Minute) }
+
+	if err := c.discardLostRoots(ctx); err != nil || len(owed()) != 0 {
+		t.Errorf("once its pace allowed it the fifth was not discarded: %+v (%v)", owed(), err)
 	}
 }
