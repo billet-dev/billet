@@ -63,6 +63,11 @@ if [[ -n ${BILLET_LIMIT:-} ]]; then
   # guard is not its to release — a failure that says nothing.
   args+=(--limit "$BILLET_LIMIT")
 fi
+# THE SAME TRANSFER BUCKET THE CONVERGE USED, under reach aws-ssm: converge.sh wrote the
+# inputs' bucket and key here, and a release through any other would be refused by it.
+if [[ -f $billet_release_runner_temp/billet-aws-ssm-vars.json ]]; then
+  args+=(-e "@$billet_release_runner_temp/billet-aws-ssm-vars.json")
+fi
 
 echo "releasing the converge guard held as $holder"
 

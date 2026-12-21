@@ -2963,6 +2963,23 @@ func execute(
 				out.Workspace.RootBytes = 0
 			}
 
+			// A BUILD'S ROOT REFUSAL ONLY ON THE WIRE THAT CARRIES IT (#516 stage 4c).
+			if out.Workspace != nil && negotiated < nodeapi.VersionGoldenRootHold {
+				out.Workspace.RootRefused, out.Workspace.RootNeeded, out.Workspace.RootGeneration = "", 0, ""
+			}
+
+			// A LISTING'S WORD THAT IT WAS WHOLE ONLY ON THE WIRE THAT CARRIES IT (#516 stage 4b).
+			if out.Workspace != nil && negotiated < nodeapi.VersionGoldenListingProof {
+				out.Workspace.Listed = false
+			}
+
+			// A GOLDEN FAMILY'S SIZE ONLY ON THE WIRE THAT CARRIES IT (#516 stage 4).
+			if out.Workspace != nil && negotiated < nodeapi.VersionGoldenStorage {
+				for i := range out.Workspace.Disks {
+					out.Workspace.Disks[i].Bytes = 0
+				}
+			}
+
 			// A CHECKOUT'S SIZE ONLY ON THE WIRE THAT CARRIES IT (#516): a plane below it would refuse
 			// the whole answer, and charges no size.
 			if out.Workspace != nil && negotiated < nodeapi.VersionWorkspaceVolumeBytes {

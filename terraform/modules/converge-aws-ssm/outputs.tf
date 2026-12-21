@@ -1,11 +1,11 @@
 output "activation_id" {
-  description = "The SSM activation id a host registers with."
-  value       = aws_ssm_activation.hosts.id
+  description = "The SSM activation id a host registers with; null with hybrid_activation false."
+  value       = one(aws_ssm_activation.hosts[*].id)
 }
 
 output "activation_code" {
-  description = "The SSM activation code a host registers with. Single-purpose and expiring, and still a registration secret: it is in Terraform state."
-  value       = aws_ssm_activation.hosts.activation_code
+  description = "The SSM activation code a host registers with; null with hybrid_activation false. Single-purpose and expiring, and still a registration secret: it is in Terraform state."
+  value       = one(aws_ssm_activation.hosts[*].activation_code)
   sensitive   = true
 }
 

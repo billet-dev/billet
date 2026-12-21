@@ -330,7 +330,7 @@ type Listener struct {
 	// (dateEmptyAnswer). Guarded by mu; reported, never scheduled on.
 	answeredAt time.Time
 	// demandReleases is the tier's release generation read with the runner
-	// count waitingFor was made from (alloc.ActiveRunnersAt).
+	// count waitingFor was made from (alloc.ServingRunnersAt).
 	demandReleases int64
 	// observedAt is when GitHub last vouched for observed: a poll sent with the
 	// advertisement withdrawn returned empty. Zero until one has, and again from
@@ -407,11 +407,26 @@ type Listener struct {
 	offline offlineWatch
 	now     func() time.Time
 	// scaleSetID is GitHub's id for this tier's scale set (WithScaleSetID), which kept
-	// assignments are keyed by beside githubTarget.
+	// assignments are keyed by beside githubTarget, and setOf the set its last session was
+	// opened on (WithScaleSetSource), which it follows after every open (#2377).
 	scaleSetID int64
+	setOf      func() int
+	// remadeCheck proves the tier's set was made again (WithRemadeCheck), asked every
+	// remadeCheckEvery from remadeCheckedAt on the poll goroutine.
+	remadeCheck     func(context.Context) bool
+	remadeCheckedAt time.Time
 	// kept is the tier's kept assignments (#950), the poll goroutine's alone; see
 	// keptBook.
 	kept keptBook
+	// handoffs carries a completion of a runner another tier holds on this tier's set to that
+	// tier (#2376); handed is what this listener handed over, by message, to acknowledge, under mu;
+	// adopt the launch requests handed to it, which its cleanup loop takes up.
+	handoffs *handoffs
+	handed   map[int64][]handedCompletion
+	// adopt is under adoptMu, never mu, so a listener handing a completion over waits on nothing
+	// of this one's.
+	adoptMu sync.Mutex
+	adopt   map[int64]bool
 	// reinstated is when this listener last reinstated each member busy with its
 	// job unknown, for recheckReinstated, under mu.
 	reinstated map[string]time.Time
@@ -518,6 +533,8 @@ func NewListener(a *alloc.Allocator, tier string, session Session, opts ...Optio
 		runningJobs:   make(map[int64]actualJobIdentity),
 		running:       make(map[int64]*alloc.Lease),
 		adopted:       make(map[string]bool),
+		handed:        make(map[int64][]handedCompletion),
+		adopt:         make(map[int64]bool),
 		acquiring:     make(map[int64]*promise),
 		cleanup:       make(map[int64]*pendingCleanup),
 		destroying:    make(map[int64]bool),
@@ -583,6 +600,13 @@ func (l *Listener) Run(ctx context.Context) error {
 	}
 
 	defer l.stopKeptWake()
+
+	// BEFORE THE RESTORE, so a completion another tier hands over meanwhile is either restored or
+	// noticed, never neither.
+	if l.handoffs != nil {
+		l.handoffs.join(l)
+		defer l.handoffs.leave(l)
+	}
 
 	if err := l.restoreCompletions(ctx); err != nil {
 		return err
@@ -1048,6 +1072,15 @@ func (l *Listener) Run(ctx context.Context) error {
 		// in.
 		l.forceDestroy(pollCtx)
 		l.stepped(&step, StepForceDestroy)
+
+		// A SET MADE AGAIN IS FOLLOWED THOUGH ITS SESSION STILL ANSWERS (#2377): proved by the
+		// check, it replaces the session as a failed poll does, below. Never while a recovery is
+		// under way, whose open may be moving the set, nor by a process no longer the controller.
+		if !draining && l.recoverCause == nil && !l.fenced() && l.remadeDue() && l.askRemade(pollCtx) {
+			l.recoverCause = errScaleSetRemade
+		}
+
+		l.stepped(&step, StepRemadeCheck)
 
 		if !draining {
 			// RECONCILED EVEN WHILE QUIESCED, but to GITHUB'S OWN ASSIGNED COUNT

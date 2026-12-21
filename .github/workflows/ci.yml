@@ -1413,6 +1413,13 @@ jobs:
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh browser-host-check
 
+      # A ledger in PostgreSQL's host side (#2359): the client a backup needs, refused
+      # where its pg_dump is older than the server, none, or not a version, and the
+      # ledger's bundle refused where it is named twice or by a URL not RDS's.
+      - name: Hold a PostgreSQL ledger's client and bundle to their refusals
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh ledger-postgres-check
+
       # A host that runs the browser gateway alone (#2200): the browser_gateway role
       # for real on the runner's systemd, refusing what it cannot run, reloading for a
       # node, and restarting only where the gateway holds no session or is told to.
@@ -1485,6 +1492,13 @@ jobs:
       - name: Prove the host role converges a PostgreSQL deployment
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh postgres-profile
+
+      # Which PostgreSQL hosts the role changes the binary of (#2359): a ledger's one
+      # controller takes it, an active-passive pair's host or one not running the
+      # server is refused, decided case by case without root.
+      - name: Hold which PostgreSQL hosts take a binary change
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh postgres-binary-change-check
 
       # The runner itself is the fresh host: no billet account, binary or
       # units. The packaged postinstall pre-creates the account everywhere

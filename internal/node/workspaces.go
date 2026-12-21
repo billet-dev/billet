@@ -178,7 +178,7 @@ func (r *Runner) WorkspaceCommand(
 	case nodeapi.CommandGoldenRemove:
 		err = r.goldenRemove(ctx, cmd, res.Workspace)
 	case nodeapi.CommandGoldenDisks:
-		err = r.goldenDisks(ctx, res.Workspace)
+		err = r.goldenDisks(ctx, cmd, res.Workspace)
 	case nodeapi.CommandGoldenReclaim:
 		err = r.goldenReclaim(ctx, cmd, res.Workspace)
 	case nodeapi.CommandNodeFingerprint:
@@ -287,8 +287,34 @@ func (r *Runner) alreadyStarted(ctx context.Context, name string) (bool, error) 
 		return false, fmt.Errorf("%s exists and whether it runs cannot be told, so it is neither started nor "+
 			"absent", name)
 	default:
-		return false, fmt.Errorf("%s exists and is not running, so it is neither started nor absent", name)
+		return false, fmt.Errorf("%w: %s", errFoundNotRunning, name)
 	}
+}
+
+// errFoundNotRunning is an instance a start asked again finds there and, by its backend's word, not running:
+// neither started nor absent.
+var errFoundNotRunning = errors.New("the instance exists and is not running, so it is neither started nor absent")
+
+// endNotRunning ends what a golden build's failed launch kept, which its start asked again finds there and
+// not running (#2383): a launch that failed after its clone was asked keeps its jail, custody of what that
+// clone may have left, while its store cannot discard it, and every start asked again met that jail and
+// stopped. Only the backend ends it (provider.FailedBuildEnder), judging again under the hold its launches
+// take that no VMM of it is there and no capture of it was asked, and discarding its root once its store
+// answers; only its proof lets the start go on. A backend without it, or a refusal, is could-not-tell, asked
+// again, as before.
+func (r *Runner) endNotRunning(ctx context.Context, name string) error {
+	ender, ok := r.provider.(provider.FailedBuildEnder)
+	if !ok {
+		return fmt.Errorf("%w: %s", errFoundNotRunning, name)
+	}
+
+	if err := ender.EndFailedBuild(ctx, name); err != nil {
+		return fmt.Errorf("%w: %s, and what its launch kept could not be ended: %w", errFoundNotRunning, name, err)
+	}
+
+	r.log.Info("ended what a golden build's failed launch kept; starting it again", "name", name)
+
+	return nil
 }
 
 // resumeStarted reports whether a resume asked again finds the VMM it started released:
@@ -418,6 +444,11 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 		GoldenBrowser: cmd.BrowserGolden,
 	}
 
+	// ITS ROOT HELD TO WHAT IT RESERVED (VersionGoldenRootHold, #516 stage 4c).
+	if cmd.RootHeld {
+		spec.RootHeld, spec.RootReserved, spec.ExpectedStore = true, cmd.RootReserved, cmd.Store
+	}
+
 	// AN APPLICATION IS BUILT OR REFUSED, NEVER DROPPED (#518): a backend that brings none up
 	// would build the image alone under a golden recording one, so the build is refused
 	// before anything is asked of it, and answered as one that started nothing.
@@ -456,7 +487,15 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 	// it said before decides what a failure proves.
 	learning := cmd.Application != nil && ownAddressLearned(r.provider) != nil
 
-	if started, err := r.alreadyStarted(ctx, name); err != nil || started {
+	started, err := r.alreadyStarted(ctx, name)
+
+	// A LAUNCH THAT FAILED AND KEPT WHAT IT MAY HAVE LEFT (#2383) is finished here, once its backend can, and
+	// the build started again; never while it cannot be proved gone.
+	if errors.Is(err, errFoundNotRunning) {
+		err = r.endNotRunning(ctx, name)
+	}
+
+	if err != nil || started {
 		return err
 	}
 
@@ -474,7 +513,23 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 		return err
 	}
 
+	if cmd.RootHeld {
+		if err := r.rootHeldIn(ctx, cmd.Store, out); err != nil {
+			out.NothingStarted = r.nothingStarted(ctx, name)
+			out.NotAttempted = out.NothingStarted && out.RootRefused == nodeapi.RootUnmeasured
+
+			return err
+		}
+	}
+
 	if _, err := r.provider.Launch(ctx, spec); err != nil {
+		// A ROOT REFUSED BEFORE ANYTHING WAS CLONED SAYS WHY, in the wire's closed words (#516 stage 4c).
+		refused, isRoot := errors.AsType[*provider.RootRefused](err)
+		if isRoot {
+			out.RootRefused = nodeapi.RootRefusal(refused.Reason)
+			out.RootNeeded, out.RootGeneration = refused.Bytes, refused.Generation
+		}
+
 		// A BUILD REFUSED FOR AN ADDRESS ITS NODE CANNOT VOUCH FOR SAYS NOTHING OF IT (#1509): its
 		// answer goes stale with the clock, so a launch begun fresh can be refused for it, and the
 		// build is asked again rather than ended.
@@ -482,6 +537,10 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 			ownAddressLearned(r.provider) == nil) {
 			out.NothingStarted = r.nothingStarted(ctx, name)
 		}
+
+		// A SIZE OR A STORE IT COULD NOT READ IS COULD-NOT-TELL, asked again, never a refusal.
+		out.NotAttempted = out.NotAttempted || (isRoot && out.NothingStarted &&
+			out.RootRefused == nodeapi.RootUnmeasured)
 
 		return fmt.Errorf("start golden build %s: %w", name, err)
 	}
@@ -927,10 +986,18 @@ func (r *Runner) goldenCall(cmd nodeapi.WorkspaceCommand, out *nodeapi.Workspace
 	return err
 }
 
-func (r *Runner) goldenDisks(ctx context.Context, out *nodeapi.WorkspaceResult) error {
+func (r *Runner) goldenDisks(ctx context.Context, cmd nodeapi.WorkspaceCommand, out *nodeapi.WorkspaceResult) error {
 	reclaimer, err := capability[provider.GoldenReclaimer](r.provider, "list golden disks")
 	if err != nil {
 		return err
+	}
+
+	// HELD TO THE STORE THE PLANE NAMES, before and after the enumeration (VersionGoldenListingProof, #516 stage
+	// 4b): a listing of another store, or of one that changed under it, says nothing of the named one's families.
+	if cmd.Store != "" {
+		if err := r.listingStore(ctx, cmd.Store); err != nil {
+			return err
+		}
 	}
 
 	disks, err := reclaimer.GoldenDisks(ctx)
@@ -938,11 +1005,41 @@ func (r *Runner) goldenDisks(ctx context.Context, out *nodeapi.WorkspaceResult) 
 		return err
 	}
 
+	if cmd.Store != "" {
+		if err := r.listingStore(ctx, cmd.Store); err != nil {
+			return err
+		}
+
+		out.Listed = true
+	}
+
 	for idx := range disks {
 		d := &disks[idx]
 		out.Disks = append(out.Disks, nodeapi.GoldenDisk{
 			Builder: d.Builder, Deployment: d.Deployment, Snapshot: d.Snapshot, Scope: d.Scope, Shared: d.Shared,
+			Bytes: max(d.Bytes, 0),
 		})
+	}
+
+	return nil
+}
+
+// listingStore refuses unless this node's provider says it is on store.
+func (r *Runner) listingStore(ctx context.Context, store string) error {
+	ids, err := capability[provider.GoldenStore](r.provider, "say which store it is on")
+	if err != nil {
+		return err
+	}
+
+	id, err := ids.StoreID(ctx)
+	if err != nil {
+		return fmt.Errorf("read which store this node is on, so its golden families are not listed as %s's: %w",
+			store, err)
+	}
+
+	if id != store {
+		return fmt.Errorf("this node is on store %s, not %s, so its golden families are not listed as that store's",
+			id, store)
 	}
 
 	return nil
@@ -952,6 +1049,26 @@ func (r *Runner) goldenReclaim(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	reclaimer, err := capability[provider.GoldenReclaimer](r.provider, "reclaim a golden")
 	if err != nil {
 		return err
+	}
+
+	// ONLY FROM THE STORE THE PLANE NAMES (VersionGoldenStorage, #516 stage 4): a family absent from another
+	// store says nothing of the one the golden's disk is in, and its removal would end the golden's charge.
+	if cmd.Store != "" {
+		ids, err := capability[provider.GoldenStore](r.provider, "say which store it is on")
+		if err != nil {
+			return err
+		}
+
+		id, err := ids.StoreID(ctx)
+		if err != nil {
+			return fmt.Errorf("read which store this node is on, so no golden family of %s is reclaimed here: %w",
+				cmd.Store, err)
+		}
+
+		if id != cmd.Store {
+			return fmt.Errorf("this node is on store %s, not %s, so no golden family of that store is reclaimed here",
+				id, cmd.Store)
+		}
 	}
 
 	var errs []error
@@ -2407,4 +2524,37 @@ func providerGenerationEvidence(e nodeapi.GenerationEvidence) provider.Generatio
 		Workspace: e.Workspace, Generation: e.Generation, Source: e.Source, Fingerprint: e.Fingerprint,
 		Record: e.Record, State: e.State, Memory: e.Memory, SystemSnap: e.SystemSnap, VolumeSnap: e.VolumeSnap,
 	}
+}
+
+// rootHeldIn refuses a held golden build (#516 stage 4c) on a provider that holds no root, or on a node whose
+// store, as it registers it (provider.GoldenStore, read as a listing reads it), is not store: said in out's
+// closed words, a store it could not read as could-not-tell.
+func (r *Runner) rootHeldIn(ctx context.Context, store string, out *nodeapi.WorkspaceResult) error {
+	if _, ok := r.provider.(provider.RootHolder); !ok {
+		out.RootRefused = nodeapi.RootUnheld
+
+		return errors.New("this node's provider holds no golden build's root to what it reserved")
+	}
+
+	ids, ok := r.provider.(provider.GoldenStore)
+	if !ok {
+		out.RootRefused = nodeapi.RootStoreMismatch
+
+		return errors.New("this node's provider says no store it is on, and the build was placed in one")
+	}
+
+	id, err := ids.StoreID(ctx)
+	if err != nil {
+		out.RootRefused = nodeapi.RootUnmeasured
+
+		return fmt.Errorf("read which store this node is on: %w", err)
+	}
+
+	if id != store {
+		out.RootRefused = nodeapi.RootStoreMismatch
+
+		return fmt.Errorf("this node is on store %s, and the build was placed in %s", id, store)
+	}
+
+	return nil
 }

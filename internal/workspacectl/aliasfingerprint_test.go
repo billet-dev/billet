@@ -20,6 +20,8 @@ type fingerprintWire struct {
 	mu      sync.Mutex
 	targets map[string]nodeplane.WorkspaceTarget
 	asked   []fingerprintAsk
+	// answer, where set, is what a command of kind is answered in place of a share's and a fingerprint's.
+	answer func(kind nodeapi.CommandKind) (nodeapi.CommandResult, bool)
 }
 
 type fingerprintAsk struct {
@@ -45,6 +47,12 @@ func (w *fingerprintWire) WorkspaceCommand(_ context.Context, node string, kind 
 	defer w.mu.Unlock()
 
 	w.asked = append(w.asked, fingerprintAsk{node: node, kind: kind, body: body, fence: fence})
+
+	if w.answer != nil {
+		if res, ok := w.answer(kind); ok {
+			return res, w.targets[node].Incarnation, nil
+		}
+	}
 
 	return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Fingerprint: "sha256:of-" + node}},
 		w.targets[node].Incarnation, nil

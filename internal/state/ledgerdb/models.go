@@ -329,6 +329,12 @@ type Golden struct {
 	Sizes             string
 	Chrome            string
 	DiskBytes         int64
+	ListingUnread     int64
+	FamilyOwed        int64
+	ReservedBytes     int64
+	RootHeld          int64
+	RefusedRootBytes  int64
+	RefusedReason     string
 }
 
 type GoldenCopy struct {
@@ -394,6 +400,8 @@ type HomeRemoval struct {
 	Phase          string
 	AttemptedUntil string
 	Run            string
+	Generation     string
+	Guarded        int64
 }
 
 type HomeRemovalEvent struct {

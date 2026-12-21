@@ -263,6 +263,22 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			alloc.DiskGoldenWireVersion)
 	}
 
+	if VersionGoldenRootHold != alloc.GoldenRootHoldWireVersion {
+		t.Errorf("nodeapi.VersionGoldenRootHold = %d, alloc.GoldenRootHoldWireVersion = %d: a build would be admitted "+
+			"on a node that does not hold its root to it", VersionGoldenRootHold, alloc.GoldenRootHoldWireVersion)
+	}
+
+	if VersionGoldenListingProof != alloc.GoldenListingProofWireVersion {
+		t.Errorf("nodeapi.VersionGoldenListingProof = %d, alloc.GoldenListingProofWireVersion = %d: a failed "+
+			"golden would be settled by a listing no store was held to", VersionGoldenListingProof,
+			alloc.GoldenListingProofWireVersion)
+	}
+
+	if VersionGoldenStorage != alloc.GoldenDisksWireVersion {
+		t.Errorf("nodeapi.VersionGoldenStorage = %d, alloc.GoldenDisksWireVersion = %d: a refusal would name a "+
+			"wire whose host of a store says no golden's size", VersionGoldenStorage, alloc.GoldenDisksWireVersion)
+	}
+
 	if VersionRootBytes != alloc.RootBytesGoldenWireVersion {
 		t.Errorf("nodeapi.VersionRootBytes = %d, alloc.RootBytesGoldenWireVersion = %d: a host between the two "+
 			"would be placed, under a storage limit, a build whose capture says no size of its disk",

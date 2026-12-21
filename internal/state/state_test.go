@@ -1154,6 +1154,23 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 	// data. The declarations themselves are checked structurally elsewhere.
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
 		for _, stmt := range []string{
+			`DROP TABLE node_custody_hashes`,
+			`ALTER TABLE leases DROP COLUMN proved_custody_hash`,
+			`DROP INDEX golden_root_sizes_image_idx`,
+			`DROP TABLE golden_root_sizes`,
+			`ALTER TABLE goldens DROP COLUMN refused_reason`,
+			`ALTER TABLE goldens DROP COLUMN refused_root_bytes`,
+			`ALTER TABLE goldens DROP COLUMN root_held`,
+			`ALTER TABLE goldens DROP COLUMN reserved_bytes`,
+			`ALTER TABLE leases DROP COLUMN scale_set_id`,
+			`ALTER TABLE goldens DROP COLUMN family_owed`,
+			`DROP INDEX kept_assignments_ended_idx`,
+			`ALTER TABLE kept_assignments DROP COLUMN ended_at`,
+			`DROP INDEX goldens_builder_compute_idx`,
+			`ALTER TABLE goldens DROP COLUMN listing_unread`,
+			`DROP TABLE golden_store_listings`,
+			`ALTER TABLE home_removals DROP COLUMN guarded`,
+			`ALTER TABLE home_removals DROP COLUMN generation`,
 			`ALTER TABLE leases DROP COLUMN proved_at`,
 			`ALTER TABLE leases DROP COLUMN proved_holder`,
 			`ALTER TABLE leases DROP COLUMN launch_custody_hash`,

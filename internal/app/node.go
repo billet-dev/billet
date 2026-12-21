@@ -306,6 +306,13 @@ func (n *Node) open(ctx context.Context, bundle *wirecert.Bundle) error {
 	return nil
 }
 
+// THE CLIENT MAKES A NODE'S CUSTODY CLAIMS, which the runner asks for by an interface of its own and
+// skips where its store has none: an exit claim (#2347) that silently stopped would hold a lease fenced to
+// an ended process for good.
+var _ interface {
+	ClaimPredecessors(ctx context.Context, leaseIDs []string) ([]string, error)
+} = (*nodeclient.Client)(nil)
+
 // NewNodeRunner is the node runtime over provider p, reaching its control plane
 // through client.
 //
@@ -462,6 +469,10 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 		node.WithBrowserProfiles(filepath.Join(cfg.Node.StateDir, browserProfilesDir))}
 	if cacheService != nil {
 		runnerOpts = append(runnerOpts, node.WithCacheService(cacheService))
+	}
+	// A NODE THAT MAY NOT HOLD ITS STATE DIRECTORY'S LOCK PROVES NO EARLIER PROCESS ENDED (#2347).
+	if cfg.Node.AllowUnlockedDeployment {
+		runnerOpts = append(runnerOpts, node.WithUnlockedCustody())
 	}
 	if cfg.Node.RegistryMirrors != nil {
 		runnerOpts = append(runnerOpts, node.WithRegistryMirrors(*cfg.Node.RegistryMirrors,

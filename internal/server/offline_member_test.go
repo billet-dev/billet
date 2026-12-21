@@ -631,9 +631,12 @@ func TestRetiringTheRunnerThatCoveredAJobCountsItAsWaiting(t *testing.T) {
 
 	f.l.reportCapacity(t.Context(), nil, "")
 
-	if between := report(); between.Unstarted == nil || *between.Unstarted != 0 {
-		t.Fatalf("between the attempts the job was published as %v waiting, want the none a held lease "+
-			"covers, or the retry has nothing to prove", between.Unstarted)
+	// BETWEEN THE ATTEMPTS THE JOB IS ONE WAITING (#1199): the member being retired serves nothing,
+	// though its lease stays charged, so it covers no job, and a drain reading this count never
+	// calls the deployment drained while the job has no runner.
+	if between := report(); between.Unstarted == nil || *between.Unstarted != 1 {
+		t.Fatalf("between the attempts the job was published as %v waiting, want one: a member being "+
+			"retired covers nothing", between.Unstarted)
 	}
 
 	reg.err = nil

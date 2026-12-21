@@ -408,10 +408,24 @@ func printHomeRemoval(env cli.Env, r *alloc.HomeRemoval) {
 	}
 
 	// WHAT IT IS BOUND TO, which a removal carried out by hand is held to (#2278): an EFS removal's access point,
-	// a CephFS removal's home's incarnation.
+	// a CephFS removal's home's incarnation, with its generation and whether it held its guard (#2244).
 	bound := r.Target
 	if bound == "" {
 		bound = "nothing"
+	}
+
+	if r.Backend == config.HomesCephFS && r.Target != "" {
+		generation := r.Guard.Generation
+		if generation == "" {
+			generation = "none"
+		}
+
+		guarded := "unguarded"
+		if r.Guard.Guarded {
+			guarded = "guarded"
+		}
+
+		bound += " (generation " + generation + ", " + guarded + ")"
 	}
 
 	fmt.Fprintf(env.Stdout, "%s  owner %d/%d  %s at %s bound to %s  asked %s by %s  %s\n  %s\n", r.ID, r.Org, r.User,

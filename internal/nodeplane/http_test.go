@@ -362,6 +362,8 @@ type fakeStore struct {
 	retired []string
 	// leaseTargets is the GitHub owner recorded on each lease, by lease id.
 	leaseTargets map[string]string
+	// leaseSets is the scale set recorded on each lease, by lease id.
+	leaseSets map[string]int64
 	// guests are the guest reports recorded, with the epoch each arrived under.
 	guests []reportedGuest
 }
@@ -574,6 +576,26 @@ func (f *fakeStore) RecordLeaseGitHubTarget(_ context.Context, leaseID string, e
 		f.leaseTargets = make(map[string]string)
 	}
 	f.leaseTargets[leaseID] = path
+	return nil
+}
+
+// RecordLeaseScaleSet keeps alloc's rules: fenced on the lease's epoch, and written once.
+func (f *fakeStore) RecordLeaseScaleSet(_ context.Context, leaseID string, epoch, scaleSetID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if scaleSetID <= 0 {
+		return errors.New("alloc: a lease's scale set must be GitHub's id for it")
+	}
+	if f.lease != nil && f.lease.ID == leaseID && f.lease.Epoch != epoch {
+		return alloc.ErrFenced
+	}
+	if prior := f.leaseSets[leaseID]; prior != 0 && prior != scaleSetID {
+		return alloc.ErrConflict
+	}
+	if f.leaseSets == nil {
+		f.leaseSets = make(map[string]int64)
+	}
+	f.leaseSets[leaseID] = scaleSetID
 	return nil
 }
 

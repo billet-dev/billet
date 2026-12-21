@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/billet-dev/billet/internal/deadline"
 )
 
 // Within bounds a probe: it never holds a session's start longer.
@@ -116,14 +118,15 @@ func Kind(err error) string {
 }
 
 // ended is ctx's end, when: its bound passed, or it ended otherwise (a stop, never said as a timeout),
-// its cause kept, so the words and the kind agree.
-func ended(ctx context.Context, when string) error {
+// its cause kept, so the words and the kind agree. end is ctx's end as its caller judged it
+// (deadline.Passed), so a deadline that passed before its context was told so is the bound (#2342).
+func ended(ctx context.Context, end error, when string) error {
 	words := "egressprobe: the probe ended " + when
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if errors.Is(end, context.DeadlineExceeded) {
 		words = "egressprobe: the probe's bound passed " + when
 	}
 
-	return &endError{words: words, end: ctx.Err(), cause: context.Cause(ctx)}
+	return &endError{words: words, end: end, cause: context.Cause(ctx)}
 }
 
 // endError is a probe's context's end: its chain is the context's own error alone, which its kind is
@@ -168,9 +171,13 @@ func (d dialFailure) Unwrap() error { return d.err }
 
 // unanswered is a request that failed, said by its kind: the context's own end as it is, a failed
 // dial with its error, and nothing else of what the far end sent or presented.
+//
+// THE BOUND BY ITS TIME AS WELL AS BY THE CONTEXT (#2342): a dial failing at the deadline (the
+// poller's own, or net's errTimeout) is in hand before the context's timer says it ended, and is the
+// bound, never an edge that could not be reached.
 func unanswered(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
-		return ended(ctx, "before the edge answered")
+	if end := deadline.Passed(ctx, time.Now()); end != nil {
+		return ended(ctx, end, "before the edge answered")
 	}
 
 	if dial, ok := errors.AsType[dialFailure](err); ok {
@@ -341,11 +348,13 @@ func judge(ctx context.Context, now time.Time, status int) error {
 	// A CANCELLATION THE CONTEXT ALREADY SAYS comes first: a stop is never said as the bound, even
 	// where its answer was read past the deadline.
 	if err := ctx.Err(); err != nil && !errors.Is(err, context.DeadlineExceeded) {
-		return ended(ctx, "as the edge answered")
+		return ended(ctx, err, "as the edge answered")
 	}
 
-	deadline, hasDeadline := ctx.Deadline()
-	if hasDeadline && !now.Before(deadline) {
+	// BY THE TIME ALONE, not deadline.Passed: an answer read before the deadline stands though its
+	// context was told it passed by the time it is judged.
+	bound, hasDeadline := ctx.Deadline()
+	if hasDeadline && !now.Before(bound) {
 		return fmt.Errorf("egressprobe: the probe's bound passed as the edge answered: %w", context.DeadlineExceeded)
 	}
 
@@ -375,10 +384,11 @@ func address(ctx context.Context, host string,
 
 	addrs, err := resolve(ctx, "ip4", host)
 
-	switch {
-	case ctx.Err() != nil:
-		// THE BOUND, never a name that did not resolve: a resolver cut short says nothing of the name.
-		return netip.Addr{}, ended(ctx, "as its edge's name resolved")
+	switch end := deadline.Passed(ctx, time.Now()); {
+	case end != nil:
+		// THE BOUND, never a name that did not resolve: a resolver cut short says nothing of the name,
+		// whether or not its context has been told yet (#2342).
+		return netip.Addr{}, ended(ctx, end, "as its edge's name resolved")
 	case err != nil:
 		return netip.Addr{}, fmt.Errorf("%w: %w", ErrUnresolved, err)
 	}

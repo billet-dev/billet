@@ -3582,25 +3582,47 @@ func (a *Allocator) ActiveRunnerLeases(ctx context.Context, tier string) (int, e
 	return int(count), nil
 }
 
-// ActiveRunnersAt is ActiveRunnerLeases with the tier's release generation read
-// in the same statement, so in one snapshot on either engine: the generation a
-// count of the tier's demand made from this number is valid at, which a drain
-// compares with the current one.
-func (a *Allocator) ActiveRunnersAt(ctx context.Context, tier string) (int, int64, error) {
+// ServingRunners is what serves a tier's scale set, counted in one snapshot.
+type ServingRunners struct {
+	// Serving is the tier's own runners that serve its set: ActiveRunnerLeases less the pool
+	// members being retired with no job (#1199) and those the node plane recorded to a set the
+	// tier no longer serves (#2376). What a count of the tier's demand is made from.
+	Serving int
+	// Borrowed is other tiers' runners recorded to this tier's set since a runs_on swap (#2376),
+	// which GitHub routes its work to. Their closes move their own tiers' release generations, not
+	// this one's, so only a purchase may count them, never the demand a drain trusts.
+	Borrowed int
+	// Releases is the tier's release generation, the one a count of its demand is valid at, which
+	// a drain compares with the current one.
+	Releases int64
+	// Elsewhere is how many of the tier's runners the node plane recorded to a set it no longer
+	// serves, which Serving leaves out; more than none says there are some to retire.
+	Elsewhere int
+}
+
+// ServingRunnersAt counts what serves a tier's scale set (set naming the set the tier serves now;
+// a zero set counts every runner of the tier as its own, and borrows none).
+func (a *Allocator) ServingRunnersAt(ctx context.Context, tier string, set KeptSet) (ServingRunners, error) {
 	var row ledgerdb.CountActiveRunnersAtRow
 
 	err := a.db.View(ctx, func(tx querier) error {
 		var err error
 
-		row, err = state.ReadQueries(tx).CountActiveRunnersAt(ctx, tier)
+		row, err = state.ReadQueries(tx).CountActiveRunnersAt(ctx, ledgerdb.CountActiveRunnersAtParams{
+			Tier: tier, ScaleSetID: set.ScaleSetID, Target: set.key(),
+		})
 
 		return err
 	})
 	if err != nil {
-		return 0, 0, fmt.Errorf("alloc: count active runner leases for %s: %w", tier, err)
+		return ServingRunners{}, fmt.Errorf("alloc: count active runner leases for %s: %w", tier, err)
 	}
 
-	return int(row.Active), row.Releases, nil
+	// A RETIRING MEMBER SERVES NOTHING (#1199): counted, it suppressed a purchase while its
+	// deregistration kept failing, though its lease stays charged until its release is proved.
+	// NOR DOES ONE OF A SET THE TIER LEFT (#2376), which suppressed the new set's purchases.
+	return ServingRunners{Serving: int(row.Active - row.Retiring - row.Elsewhere), Borrowed: int(row.Borrowed),
+		Releases: row.Releases, Elsewhere: int(row.Elsewhere)}, nil
 }
 
 // ServiceableRunnerLeaseIDs reports restart-surviving runner capacity that may
@@ -4421,7 +4443,7 @@ func (a *Allocator) archive(ctx context.Context, tx *sql.Tx, l *Lease, outcome P
 
 	// IN THE SAME TRANSACTION AS THE CLOSE, so no reader sees one without the
 	// other: a drain trusts a listener's count only while this has not moved
-	// since the count was read (ActiveRunnersAt).
+	// since the count was read (ServingRunnersAt).
 	if err := state.WriteQueries(tx).BumpTierReleases(ctx, l.Tier); err != nil {
 		return fmt.Errorf("alloc: count lease %s's close against tier %s: %w", l.ID, l.Tier, err)
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
 var _ api.HomeRemovals = (*edgeWorkspaces)(nil)
@@ -28,8 +29,14 @@ var _ api.HomeRemovals = (*edgeWorkspaces)(nil)
 // admission reads (alloc.RequestHomeRemoval), and for CephFS the home's incarnation as the cluster answers it,
 // "" for a home it proves absent (#2278). An *api.Refusal is an answer for the person; any other error is
 // could-not-tell.
-type homeTargetOf func(ctx context.Context, owner agentauth.Owner) (backend, place, fileSystem, incarnation string,
-	err error)
+type homeTargetOf func(ctx context.Context, owner agentauth.Owner) (ownerHome, error)
+
+// ownerHome is where an owner's home is, for their own request to remove it: its backend and place, an EFS home's
+// file system, and a CephFS home's incarnation, generation and guard as the cluster answered them (#2278, #2244).
+type ownerHome struct {
+	backend, place, fileSystem string
+	ceph                       ceph.HomeState
+}
 
 // refuseHomeRemovedAlready is a request after a removal of the owner's home there was carried out, before
 // any start gave them another.
@@ -73,8 +80,9 @@ func ownerHomeTargetWith(cfg *config.Config, deployment string, open func(config
 	case config.HomesEFS:
 		efs := *cfg.Server.Workspaces.Homes.EFS
 
-		return func(context.Context, agentauth.Owner) (string, string, string, string, error) {
-			return config.HomesEFS, config.EFSHomesPlace(efs.Region, efs.FileSystemID), efs.FileSystemID, "", nil
+		return func(context.Context, agentauth.Owner) (ownerHome, error) {
+			return ownerHome{backend: config.HomesEFS, place: config.EFSHomesPlace(efs.Region, efs.FileSystemID),
+				fileSystem: efs.FileSystemID}, nil
 		}, nil
 	case config.HomesCephFS:
 		if deployment == "" {
@@ -86,16 +94,16 @@ func ownerHomeTargetWith(cfg *config.Config, deployment string, open func(config
 			deployment = read
 		}
 
-		return func(ctx context.Context, owner agentauth.Owner) (string, string, string, string, error) {
+		return func(ctx context.Context, owner agentauth.Owner) (ownerHome, error) {
 			homes, closeHomes, err := open(*cfg.Server.Workspaces.Homes.CephFS, deployment)
 			if err != nil {
-				return "", "", "", "", err
+				return ownerHome{}, err
 			}
 			defer closeHomes()
 
-			place, incarnation, err := cephFSOwnerTarget(ctx, homes, owner)
+			place, state, err := cephFSOwnerTarget(ctx, homes, owner)
 
-			return config.HomesCephFS, place, "", incarnation, err
+			return ownerHome{backend: config.HomesCephFS, place: place, ceph: state}, err
 		}, nil
 	default:
 		return nil, fmt.Errorf("%w: server.workspaces.homes names no backend", ErrHomeRemovalUnavailable)
@@ -105,26 +113,27 @@ func ownerHomeTargetWith(cfg *config.Config, deployment string, open func(config
 // cephFSHomeReader is what an owner's CephFS request reads of the cluster: CephFSHomes, or a test's.
 type cephFSHomeReader interface {
 	Where(ctx context.Context) (string, error)
-	Incarnation(ctx context.Context, owner agentauth.Owner) (string, error)
+	State(ctx context.Context, owner agentauth.Owner) (ceph.HomeState, error)
 }
 
 // cephFSOwnerTarget is where owner's CephFS home is: the place the cluster is reached at, and the home there now by
-// its incarnation (#2278), "" on proof it is absent, so the request is bound to it and never carried out against
-// one made again under its name. Anything that could not be read is could-not-tell.
-func cephFSOwnerTarget(ctx context.Context, homes cephFSHomeReader, owner agentauth.Owner) (string, string,
+// its incarnation (#2278), "" on proof it is absent, and its generation and guard (#2244), so the request is bound
+// to it and never carried out against one made again under its name, nor one given again since. Anything that
+// could not be read is could-not-tell.
+func cephFSOwnerTarget(ctx context.Context, homes cephFSHomeReader, owner agentauth.Owner) (string, ceph.HomeState,
 	error,
 ) {
 	place, err := homes.Where(ctx)
 	if err != nil {
-		return "", "", err
+		return "", ceph.HomeState{}, err
 	}
 
-	incarnation, err := homes.Incarnation(ctx, owner)
+	state, err := homes.State(ctx, owner)
 	if err != nil {
-		return "", "", err
+		return "", ceph.HomeState{}, err
 	}
 
-	return place, incarnation, nil
+	return place, state, nil
 }
 
 var (
@@ -162,7 +171,7 @@ func (e *edgeWorkspaces) RequestHomeRemoval(ctx context.Context, owner api.Works
 		return homeRemovalRecordOf(&open), nil
 	}
 
-	backend, place, fileSystem, incarnation, err := e.homeTarget(ctx, agentauth.Owner{Org: org, User: owner.ID})
+	home, err := e.homeTarget(ctx, agentauth.Owner{Org: org, User: owner.ID})
 	if err != nil {
 		// A REFUSAL IS THE PERSON'S ANSWER; ANYTHING ELSE IS COULD-NOT-TELL, said apart and never as a refusal.
 		if refused, ok := errors.AsType[*api.Refusal](err); ok {
@@ -175,7 +184,14 @@ func (e *edgeWorkspaces) RequestHomeRemoval(ctx context.Context, owner api.Works
 		return api.HomeRemovalRecord{}, refuseHomeUnread
 	}
 
-	r, err := e.a.RequestHomeRemoval(ctx, org, owner.ID, backend, place, fileSystem, incarnation)
+	var r alloc.HomeRemoval
+
+	if home.backend == config.HomesCephFS {
+		r, err = e.a.RequestCephFSHomeRemoval(ctx, org, owner.ID, home.place, home.ceph.Incarnation,
+			alloc.HomeGuard{Generation: home.ceph.Generation, Guarded: home.ceph.Guarded})
+	} else {
+		r, err = e.a.RequestHomeRemoval(ctx, org, owner.ID, home.backend, home.place, home.fileSystem, "")
+	}
 
 	switch {
 	case errors.Is(err, alloc.ErrNoAccessPointRecorded):

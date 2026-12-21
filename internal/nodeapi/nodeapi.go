@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 134
+	Version = 137
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1713,6 +1713,40 @@ const (
 	// tell, and the node's client drops the field. MinVersion does not move; under a storage limit a
 	// repository's or the base golden is built only on a host at it (alloc.RootBytesGoldenWireVersion).
 	VersionRootBytes = 134
+
+	// VersionGoldenStorage is the version from which a host of a store says the size of each golden
+	// family it lists (GoldenDisk.Bytes, #516 stage 4), its disk's generation as the store provisioned
+	// it: what a golden is charged against server.workspaces.max_storage once it is read, and the listing
+	// that, once a host at it made one of a store, holds that store's goldens to the limit. From it a host
+	// reclaims a golden family only from the store CommandGoldenReclaim names (WorkspaceCommand.Store), so
+	// a golden's removal, which ends its charge, is proved only of its own store.
+	//
+	// REPORTED, NEVER REFUSED: below it a family says no size, and the node's client drops the field; a
+	// store listed only below it holds none of its goldens to the limit yet. MinVersion does not move.
+	VersionGoldenStorage = 135
+
+	// VersionGoldenListingProof is the version from which a host's listing of its store's golden families
+	// (CommandGoldenDisks) is held to the store the plane names (WorkspaceCommand.Store), its provider's store
+	// identity read before and after the enumeration, and says it was whole (WorkspaceResult.Listed): a family
+	// such a listing does not hold is gone from that store, what a failed golden's charge ends on (#516 stage
+	// 4b).
+	//
+	// REPORTED, NEVER REFUSED: below it a listing names no store it was held to and says nothing whole, and the
+	// node's client drops the field; the plane measures from it as at VersionGoldenStorage and settles nothing
+	// from it. MinVersion does not move.
+	VersionGoldenListingProof = 136
+
+	// VersionGoldenRootHold is the version from which a golden build's node holds its root to what the build
+	// reserved and to the store it was placed in (WorkspaceCommand.RootHeld, RootReserved and Store, #516 stage
+	// 4c): before anything is cloned, it refuses a root past the reservation, a store other than the one named,
+	// or a root whose size it cannot read, answering nothing started with a closed reason
+	// (WorkspaceResult.RootRefused) and, for a root past its reservation, what that root needs and the
+	// generation it resolved. Under server.workspaces.max_storage a build is admitted against the limit only on
+	// a node at it.
+	//
+	// REPORTED, NEVER REFUSED: below it a node holds nothing, the node's client drops the result's fields, and
+	// the plane admits no build placed there, charging it from its capture. MinVersion does not move.
+	VersionGoldenRootHold = 137
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id

@@ -2,6 +2,7 @@ package server
 
 import (
 	"database/sql"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -272,7 +273,7 @@ func TestAStaleKeptAssignmentBuysNothingPastGitHubsCount(t *testing.T) {
 
 	st := stageKept(t, 4, false)
 
-	if err := st.a.KeepAssignments(t.Context(), st.small.keptSet(), []alloc.KeptAssignment{
+	if _, err := st.a.KeepAssignments(t.Context(), st.small.keptSet(), []alloc.KeptAssignment{
 		{JobID: "J-stale", RunID: 3, RequestID: -99, ReceivedAt: st.start.Add(-time.Hour)},
 	}); err != nil {
 		t.Fatalf("keep the stale row: %v", err)
@@ -485,6 +486,69 @@ func TestAStartEndsAKeptAssignmentAndAnotherRunsEventDoesNot(t *testing.T) {
 
 	if got := st.keptJobs(t); len(got) != 0 {
 		t.Fatalf("after its start the ledger keeps %v; want nothing", got)
+	}
+
+	// THE ASSIGNMENT REDELIVERED AFTER ITS START (#1201), as a message whose acknowledgement failed
+	// is: refused by the started row's tombstone, never kept again.
+	if err := st.small.handle(t.Context(), &Message{MessageID: 5, Statistics: &Statistics{TotalAssignedJobs: 2},
+		Assigned: []dispatch.Job{{JobID: "J-kept", RunID: 10}}}); err != nil {
+		t.Fatalf("handle the redelivered assignment: %v", err)
+	}
+
+	if got := st.keptJobs(t); len(got) != 0 {
+		t.Fatalf("a redelivery after its start left %v kept; want nothing", got)
+	}
+}
+
+// AN ASSIGNMENT REDELIVERED AFTER GITHUB CANCELLED IT IS NOT KEPT AGAIN (#1201): M1 assigned the job,
+// M2 cancelled it with no runner, and M1, its acknowledgement having failed, comes again. Kept again,
+// its row would never end, and being fresh it would buy out of turn. The tombstone refuses it,
+// whether the redelivery reaches the listener that ended the row or one started afresh on its ledger.
+func TestAnAssignmentRedeliveredAfterItsCancellationIsNotKeptAgain(t *testing.T) {
+	t.Parallel()
+
+	for _, fresh := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fresh listener %v", fresh), func(t *testing.T) {
+			t.Parallel()
+
+			st := stageKept(t, 4, false)
+
+			if err := st.small.handle(t.Context(), &Message{MessageID: 3, Statistics: &Statistics{TotalAssignedJobs: 2},
+				Completed: []dispatch.Job{{JobID: "J-kept", RunID: 10, Result: "canceled"}}}); err != nil {
+				t.Fatalf("handle the cancellation: %v", err)
+			}
+
+			if got := st.keptJobs(t); len(got) != 0 {
+				t.Fatalf("after its cancellation the ledger keeps %v; want nothing", got)
+			}
+
+			receiver := st.small
+			if fresh {
+				receiver = st.listener(keptSmall)
+			}
+
+			before := st.openLeases(t)
+
+			if err := receiver.handle(t.Context(), &Message{MessageID: 2, Statistics: &Statistics{TotalAssignedJobs: 2},
+				Assigned: []dispatch.Job{{JobID: "J-kept", RunID: 10}}}); err != nil {
+				t.Fatalf("handle the redelivered assignment: %v", err)
+			}
+
+			if got := st.keptJobs(t); len(got) != 0 {
+				t.Fatalf("a redelivery after its cancellation left %v kept; want nothing", got)
+			}
+
+			// AND IT BUYS NOTHING, though its two minutes would have passed.
+			st.clock.set(st.start.Add(2 * KeptAssignmentUrgency))
+
+			if err := receiver.reconcilePool(t.Context(), 2); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+
+			if open := st.openLeases(t); open != before {
+				t.Fatalf("the redelivered assignment bought out of turn: %d runners, want %d", open, before)
+			}
+		})
 	}
 }
 
@@ -740,5 +804,56 @@ func TestATierThatKeepsNothingReadsNoCover(t *testing.T) {
 	if len(st.small.kept.rows) == 0 || st.small.kept.coverReads == 0 {
 		t.Fatalf("a tier keeping %d row(s) read its cover %d time(s); want it read",
 			len(st.small.kept.rows), st.small.kept.coverReads)
+	}
+}
+
+// A RUNNER OF THE TIER'S FORMER SCALE SET COVERS NONE OF ITS NEW SET'S WORK (#1198). After two
+// tiers swap `runs_on`, or a scale set is made again, the tier's one busy runner is registered to
+// the set it left, and GitHub's count of the new set holds only the new set's two waiting
+// assignments, one urgent and one fresh. Counted by its tier, the old runner was subtracted from
+// that count as running one of them, the cap kept only the fresh row, and the urgent one bought
+// nothing until the old runner finished.
+func TestARunnerOfTheFormerScaleSetCoversNoneOfTheNewSetsWork(t *testing.T) {
+	t.Parallel()
+
+	st := stageKept(t, 4, false)
+
+	runners, err := st.a.PoolRunners(t.Context(), keptSmall)
+	if err != nil || len(runners) != 1 || runners[0].Status != alloc.PoolRunnerBusy {
+		t.Fatalf("the small tier's pool is %+v, %v; want its one busy runner", runners, err)
+	}
+
+	old, err := st.a.Lease(t.Context(), runners[0].LeaseID)
+	if err != nil {
+		t.Fatalf("read the busy runner's lease: %v", err)
+	}
+
+	if err := st.a.RecordLeaseScaleSet(t.Context(), old.ID, old.Epoch, 999); err != nil {
+		t.Fatalf("record the busy runner's former set: %v", err)
+	}
+
+	fresh := st.start.Add(KeptAssignmentUrgency)
+	if _, err := st.a.KeepAssignments(t.Context(), st.small.keptSet(), []alloc.KeptAssignment{
+		{JobID: "J-fresh", RunID: 11, RequestID: -98, ReceivedAt: fresh},
+	}); err != nil {
+		t.Fatalf("keep the fresh row: %v", err)
+	}
+
+	successor := st.listener(keptSmall)
+	st.clock.set(fresh)
+
+	// TWO WAITING ON THE NEW SET, BY GITHUB'S COUNT, which holds nothing of the old runner's.
+	if err := successor.reconcilePool(t.Context(), 2); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	if open := st.openLeases(t); open != 2 || st.timings.outOfTurn != 1 {
+		t.Fatalf("the urgent assignment left %d runners and %d bought out of turn; want one bought for it",
+			open, st.timings.outOfTurn)
+	}
+
+	if bought := st.lines.with(t, "bought a runner ahead of the admission order"); len(bought) != 1 ||
+		stringAttr(bought[0], "job") != "J-kept" {
+		t.Errorf("logged %v; want the one purchase out of turn, for J-kept", bought)
 	}
 }

@@ -95,7 +95,7 @@ is_replay_input() {
 		internal/cloudenergy/* | internal/edge/* | internal/humanize/* | internal/jobrecord/* | internal/prcomment/* | internal/rightsize/* | internal/oidc/* | \
 		internal/webauth/* | internal/webpush/* | internal/websocket/* | internal/mcp/* | \
 		internal/awsquota/* | internal/awss3/* | internal/archivestore/* | internal/awssig/* | internal/awsssm/* | internal/awssts/* | internal/awsefs/* | internal/efshome/* | internal/efstunnel/* | internal/config/* | \
-		internal/deploymentid/* | internal/dispatch/* | internal/durablefile/* | \
+		internal/deadline/* | internal/deploymentid/* | internal/dispatch/* | internal/durablefile/* | \
 		internal/endpoint/* | internal/fakeactions/* | internal/flightrecorder/* | internal/github/* | internal/guestassets/* | \
 		internal/browser/* | internal/browserctl/* | internal/idlestop/* | internal/idlestopmark/* | internal/awsscheduler/* | internal/awsinstance/* | internal/browsergateway/* | internal/egressprobe/* | internal/microvmegress/* | internal/awsmicrovm/* | internal/guestmicrovm/* | internal/microvmbridge/* | internal/microvmimage/* | internal/schedule/* | internal/schedulectl/* | internal/guestattach/* | internal/guestbrowser/* | internal/guestcgroup/* | internal/guesthold/* | internal/guestreport/* | internal/joblog/* | internal/peercred/* | internal/relay/* | \
 		internal/awsidentity/* | internal/containerimage/* | internal/egress/* | internal/hostauthority/* | internal/hostsource/* | internal/hosttype/* | internal/imageaccept/* | internal/jobtrace/* | internal/lifeops/* | \

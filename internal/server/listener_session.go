@@ -107,10 +107,16 @@ func (l *Listener) recoverSession(ctx context.Context, cause error) error {
 		l.sessionFailures++
 		delay := reopenDelay(l.sessionFailures)
 
-		l.log.Error("this tier's message session failed after the client's own retries, so "+
-			"GitHub is not assigning it work; reopening it. Every other tier keeps serving, "+
-			"and this one keeps its running jobs and their leases",
-			"tier", l.tier, "failures", l.sessionFailures, "retry_in", delay, "error", cause)
+		// A SET MADE AGAIN is a reason to replace a session that still answers, not its failure.
+		if errors.Is(cause, errScaleSetRemade) {
+			l.log.Warn("replacing this tier's message session, because its scale set was made again under a "+
+				"new id; it keeps its running jobs and their leases", "tier", l.tier, "retry_in", delay)
+		} else {
+			l.log.Error("this tier's message session failed after the client's own retries, so "+
+				"GitHub is not assigning it work; reopening it. Every other tier keeps serving, "+
+				"and this one keeps its running jobs and their leases",
+				"tier", l.tier, "failures", l.sessionFailures, "retry_in", delay, "error", cause)
+		}
 
 		timer := time.NewTimer(delay)
 
@@ -167,6 +173,7 @@ func (l *Listener) recoverSession(ctx context.Context, cause error) error {
 		}
 
 		l.install(session)
+		l.followScaleSet(ctx)
 
 		return nil
 	}
@@ -189,8 +196,92 @@ func (l *Listener) openFirstSession(ctx context.Context) error {
 	}
 
 	l.session = session
+	l.followScaleSet(ctx)
 
 	return nil
+}
+
+// remadeCheckEvery is how often a tier's listener asks whether its scale set was made again under
+// another id (#2377). A session open on a deleted set goes on answering empty polls for about an hour,
+// until its refresh falls due and is refused (D1, measured 2026-12-20: 1h0m54s after it opened), so a
+// failed poll says so only that late, and asking says so within this period. Each ask is two calls to the Actions service with the target's token (its runner group,
+// then its set by name), so a deployment of n tiers makes 24n an hour, a budget not measured; a set
+// made again is served within this much more of its deletion.
+const remadeCheckEvery = 5 * time.Minute
+
+// remadeAskWithin bounds one ask, which runs on the poll goroutine through a client that serializes
+// its target's calls: a slow lookup holds this tier's poll and that target's other calls no longer.
+const remadeAskWithin = 30 * time.Second
+
+// askRemade asks the check within its bound.
+func (l *Listener) askRemade(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, remadeAskWithin)
+	defer cancel()
+
+	return l.remadeCheck(ctx)
+}
+
+// errScaleSetRemade is the cause of a recovery a proof of a set made again started: not a failure of
+// the session, which still answers, but the reason to replace it.
+var errScaleSetRemade = errors.New("server: this tier's scale set was made again under another id")
+
+// remadeDue reports whether the set is asked about now, starting the period at the first pass.
+func (l *Listener) remadeDue() bool {
+	if l.remadeCheck == nil || l.reopen == nil {
+		return false
+	}
+
+	now := l.clock()
+	if l.remadeCheckedAt.IsZero() {
+		l.remadeCheckedAt = now
+
+		return false
+	}
+
+	if now.Sub(l.remadeCheckedAt) < remadeCheckEvery {
+		return false
+	}
+
+	l.remadeCheckedAt = now
+
+	return true
+}
+
+// keptForgetter forgets a scale set's kept assignments, as a teardown does for a deleted set.
+type keptForgetter interface {
+	ForgetKeptAssignments(ctx context.Context, target string, scaleSetID int64) (int64, error)
+}
+
+// followScaleSet moves this listener to the set its last session was opened on, when that is not
+// the set it served (#2377): a set made again under a new id. The old set's kept assignments are
+// forgotten, since GitHub sends no cancellation for a deleted set's assignments and gives their jobs
+// to the new one (U9), and the rows are read again under the new set. On the poll goroutine alone,
+// which owns the kept book.
+func (l *Listener) followScaleSet(ctx context.Context) {
+	if l.setOf == nil {
+		return
+	}
+
+	id := int64(l.setOf())
+	if id == 0 || id == l.scaleSetID {
+		return
+	}
+
+	old := l.keptSet()
+
+	if forgetter, ok := l.completionStore.(keptForgetter); ok && old.ScaleSetID != 0 {
+		if forgot, err := forgetter.ForgetKeptAssignments(ctx, old.Target, old.ScaleSetID); err != nil {
+			l.log.Warn("could not forget the kept assignments of this tier's old scale set; they stay in the "+
+				"ledger, read under no set this tier serves, so none of them buys anything", "tier", l.tier,
+				"old_set", old.ScaleSetID, "error", err)
+		} else if forgot > 0 {
+			l.log.Info("forgot the kept assignments of this tier's old scale set", "tier", l.tier,
+				"old_set", old.ScaleSetID, "forgot", forgot)
+		}
+	}
+
+	l.scaleSetID = id
+	l.kept.loaded, l.kept.rows = false, nil
 }
 
 // install makes session this listener's, as a restart would find it.
@@ -227,6 +318,9 @@ func (l *Listener) interrupted(ctx context.Context) error {
 
 			if opened.err == nil {
 				l.install(opened.session)
+				// AND FOLLOWED, as every install is (#2377), past the cancellation that ended the wait:
+				// the session it answered is the one the listener goes on polling.
+				l.followScaleSet(context.WithoutCancel(ctx))
 
 				return nil
 			}
@@ -433,6 +527,9 @@ func (l *Listener) messageHeld() bool {
 func (l *Listener) acknowledgeCompletions(ctx context.Context, msg *Message) {
 	persistCtx, cancel := withoutCancelWithin(ctx, l.releaseGrace)
 	defer cancel()
+	if l.completionStore != nil {
+		l.acknowledgeHanded(persistCtx, msg.MessageID)
+	}
 	for i := range msg.Completed {
 		job := &msg.Completed[i]
 		if l.completionStore != nil {

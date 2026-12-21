@@ -29,7 +29,10 @@ type resolvedJob struct {
 	actual     actualJobIdentity
 	cleanup    dispatch.Job
 	binding    *alloc.PoolRunner
-	held       []actualJobIdentity
+	// foreign is a completion's runner another tier holds on this tier's scale set (#2376), whose
+	// completion is handed to that tier rather than settled here.
+	foreign *alloc.PoolRunner
+	held    []actualJobIdentity
 	// detached is a runner-less completion whose request is the launch identity
 	// of a pool runner GitHub gave another job, or a job not yet known: the
 	// completion is not that runner's, and settling it would end the other job.
@@ -191,9 +194,22 @@ func (l *Listener) resolveActualJob(ctx context.Context, job dispatch.Job, mode 
 		binding, err := l.alloc.PoolRunnerByName(ctx, job.RunnerName)
 		switch {
 		case err == nil:
-			if binding.Tier != l.tier || binding.LaunchRequestID == 0 {
+			// ANOTHER TIER'S RUNNER IS THIS SET'S ONLY ON THE PLANE'S RECORD (#2376), and only its
+			// completion is: a commitment of this listener's is never another tier's lease.
+			foreign := false
+			if binding.Tier != l.tier && mode == resolveCompletion && binding.LaunchRequestID != 0 {
+				ours, err := l.runsOnThisSet(ctx, binding.LeaseID)
+				if err != nil {
+					return out, err
+				}
+				foreign = ours
+			}
+			if binding.Tier != l.tier && !foreign || binding.LaunchRequestID == 0 {
 				return out, fmt.Errorf("%w: runner %q belongs to tier %q",
 					ErrUntrustworthySession, job.RunnerName, binding.Tier)
+			}
+			if foreign {
+				out.foreign = &binding
 			}
 			if mode == resolveCommitment && binding.ActualRequestID != 0 {
 				actual = dispatch.Job{RequestID: binding.ActualRequestID, JobID: binding.JobID, RunID: binding.RunID}

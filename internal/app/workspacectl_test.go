@@ -401,7 +401,8 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 			res.Workspace.GoldenChrome = w.chrome
 		}
 	case nodeapi.CommandGoldenDisks:
-		res.Workspace.Disks = w.disks
+		// WHOLE WHERE IT NAMED A STORE, as a node at VersionGoldenListingProof says of its own (#516 stage 4b).
+		res.Workspace.Disks, res.Workspace.Listed = w.disks, body.Store != ""
 	case nodeapi.CommandGoldenReclaim:
 		res.Workspace.Reclaimed = body.Builders
 	case nodeapi.CommandNodeFingerprint:

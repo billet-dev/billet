@@ -94,6 +94,14 @@ fail() {
   if [ -n "${2:-}" ] && [ -f "$2" ]; then
     if grep -Eq "^(fatal|failed): " "$2"; then
       grep -En -B8 -A25 -m1 "^(fatal|failed): " "$2" >&2
+      # AND THE LAST, where a later failure ended the run after the first was rescued.
+      local first last
+      first=$(grep -En "^(fatal|failed): " "$2" | head -n1 | cut -d: -f1)
+      last=$(grep -En "^(fatal|failed): " "$2" | tail -n1 | cut -d: -f1)
+      if [ "$last" != "$first" ]; then
+        echo "--- the last failure, at line $last:" >&2
+        sed -n "$((last > 8 ? last - 8 : 1)),$((last + 25))p" "$2" >&2
+      fi
     else
       tail -n 60 "$2" >&2
     fi
@@ -780,6 +788,75 @@ FAKE
   chmod 0755 "$fakes/$tool"
 done
 
+# SYSTEMD-RUN IN THE NAMESPACE, where there is no bus to start a transient unit on: the
+# role runs `billet check` and `billet status` in the server unit's environment through
+# systemd-run with EnvironmentFile= (billet_check_through_unit_environment, #2359), which
+# this runs as systemd would, in the case's own namespace: the environment file read as
+# systemd reads one (a leading `-` makes it optional; NAME=value lines, the value verbatim,
+# `#` and `;` comments), -E and --setenv applied after it, and the command's exit status
+# returned. Only with BILLET_GATE_SERVICES, as the other service fakes; otherwise the
+# real one.
+cat >"$work/systemd-run-fake.py" <<'PYRUN'
+import os, re, sys
+args = sys.argv[1:]
+env = dict(os.environ)
+files, sets = [], []
+while args and args[0].startswith('-'):
+    a = args.pop(0)
+    if a == '--':
+        break
+    if a in ('-p', '--property', '-E', '--setenv'):
+        value = args.pop(0)
+        (files if a in ('-p', '--property') else sets).append(value)
+    elif a.startswith('--property='):
+        files.append(a.split('=', 1)[1])
+    elif a.startswith('--setenv='):
+        sets.append(a.split('=', 1)[1])
+    elif a in ('--quiet', '--pipe', '--wait', '--collect') or a.startswith(('--service-type=', '--uid=')):
+        continue
+    else:
+        sys.exit('the systemd-run fake does not know ' + a)
+for prop in files:
+    key, _, value = prop.partition('=')
+    if key == 'User':
+        continue
+    if key != 'EnvironmentFile':
+        sys.exit('the systemd-run fake does not know the property ' + key)
+    optional = value.startswith('-')
+    path = value[1:] if optional else value
+    try:
+        text = open(path).read()
+    except FileNotFoundError:
+        if optional:
+            continue
+        sys.exit('systemd-run fake: no environment file ' + path)
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line[0] in '#;':
+            continue
+        name, sep, val = line.partition('=')
+        if sep and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name.strip()):
+            env[name.strip()] = val
+for pair in sets:
+    name, _, val = pair.partition('=')
+    env[name] = val
+if not args:
+    sys.exit('the systemd-run fake was given no command')
+os.execvpe(args[0], args, env)
+PYRUN
+real=$(command -v systemd-run || true)
+cat >"$fakes/systemd-run" <<FAKE
+#!/bin/sh
+if [ -z "\${BILLET_GATE_LOG:-}" ] && [ -r /var/lib/billet-gate.env ]; then . /var/lib/billet-gate.env; fi
+if [ -n "\${BILLET_GATE_SERVICES:-}" ]; then
+  printf 'role=systemd-run\nargv=%s\n---\n' "\$*" >>"\${BILLET_GATE_LOG:-/dev/null}"
+  exec '$python' '$work/systemd-run-fake.py' "\$@"
+fi
+if [ -z '$real' ]; then echo 'systemd-run is unavailable outside the recovery fake' >&2; exit 97; fi
+exec '$real' "\$@"
+FAKE
+chmod 0755 "$fakes/systemd-run"
+
 cat >"$fakes/suffix" <<'FAKE'
 #!/bin/sh
 printf 'role=suffix\nargv0=%s\nargv=%s\nuid=%s\n---\n' "$0" "$*" "$(id -u)" >>"${BILLET_GATE_LOG:-/dev/null}"
@@ -1077,6 +1154,16 @@ failed_at() {
   awk '/^TASK \[/ { t=$0; sub(/^TASK \[/, "", t); sub(/\] \*+$/, "", t); sub(/^billet_dev\.billet\.host : /, "", t) }
        /^(fatal|failed): / { print t; exit }' "$work/cases/$1/out"
 }
+# The task whose failure ENDED the run: the last fatal one. A role rescues some failures
+# and goes on (a cordon it could not take, for one), so the first fatal task is not always
+# what stopped the play; a refusal's expectation reads the first (failed_at), and a play
+# that should have succeeded is reported by the last, with the first beside it when they
+# differ, so a rescued failure never hides the one that ended the run.
+last_failed_at() {
+  awk '/^TASK \[/ { t=$0; sub(/^TASK \[/, "", t); sub(/\] \*+$/, "", t); sub(/^billet_dev\.billet\.host : /, "", t) }
+       /^(fatal|failed): / { last = t }
+       END { print last }' "$work/cases/$1/out"
+}
 # Only a terminal failure retains a task window. Progress in a later task
 # cannot replace it; keep item details for the decoder to judge an aggregate.
 # ansible-core 2.21.2 default.py (2026-09-14): _task_start caches TASK and
@@ -1136,7 +1223,15 @@ expect_final() {
   done
 }
 expect_allowed() {
-  [ "$status" -eq 0 ] || fail "$1: the play failed at \"$(failed_at "$1")\", want success" "$work/cases/$1/out"
+  if [ "$status" -ne 0 ]; then
+    local first last
+    first=$(failed_at "$1")
+    last=$(last_failed_at "$1")
+    if [ "$first" = "$last" ]; then
+      fail "$1: the play failed at \"$last\", want success" "$work/cases/$1/out"
+    fi
+    fail "$1: the play failed at \"$last\" (its first failure, at \"$first\", was rescued), want success" "$work/cases/$1/out"
+  fi
   echo "ok   $1: allowed"
 }
 facts() { grep -o 'GATE shape=.* end=\.' "$work/cases/$1/out" | tail -1; }
@@ -2026,6 +2121,122 @@ expect_final b5d-guard-appeared "no cleanup was attempted"
 expect_state b5d-guard-appeared record_holder h2
 echo "ok   B5: a host with no billet converges unheld only while it still has none and no claim appeared"
 
+# B5r. THE RELEASE OF A GUARD NO MANAGED BINARY CAN ASK FOR (#2380): a first install's
+# rolled-back transaction leaves no /usr/bin/billet and the guard it took still held,
+# and the release used to say "nothing was held" and leave it. It now asks the
+# executable the guard records, proved as the preparation proves it, beside a guard
+# directory alone (never a transaction's file or symlink); a host with no binary and no
+# guard, or a binary that predates the guard and no guard, has nothing held; and an
+# answer that is neither one name nor errNoGuard's words fails the release, never reads
+# as none, and leaves the guard as it was.
+GUARD_ID=0123456789abcdef0123456789abcdef
+expect_out() { # case fragment
+  grep -qF -- "$2" "$work/cases/$1/out" || fail "$1: the output does not say: $2" "$work/cases/$1/out"
+}
+expect_guard_kept() { # case holder
+  expect_state "$1" record file
+  expect_state "$1" record_holder "$2"
+  expect_state "$1" record_id "$GUARD_ID"
+  expect_no_task "$1" "Release the guard this converge holds"
+}
+expect_record_unread() { # case
+  expect_no_task "$1" "Inspect the guard's record before anything answers for it"
+  expect_no_task "$1" "Read who holds the converge guard through its recorded executable"
+}
+plant b5r-absent-held
+p b5r-absent-held "plant_root; plant_recovery $REC_A; plant_guard h1 $ROOT/$REC_A/billet.candidate"
+a b5r-absent-held -e billet_gate_entry=release-guard
+ns_case b5r-absent-held escalated
+expect_allowed b5r-absent-held
+expect_ran b5r-absent-held "Read who holds the converge guard through its recorded executable"
+expect_ran b5r-absent-held "Release the guard this converge holds"
+expect_calls b5r-absent-held candidate "converge-guard release --holder h1" 1
+expect_state b5r-absent-held managed absent
+expect_state b5r-absent-held active absent
+plant b5r-absent-other
+p b5r-absent-other "plant_root; plant_recovery $REC_A; plant_guard h2 $ROOT/$REC_A/billet.candidate"
+a b5r-absent-other -e billet_gate_entry=release-guard
+ns_case b5r-absent-other escalated
+expect_allowed b5r-absent-other
+expect_out b5r-absent-other "is held as h2, not as h1"
+expect_guard_kept b5r-absent-other h2
+plant b5r-absent-none
+p b5r-absent-none 'plant_root'
+a b5r-absent-none -e billet_gate_entry=release-guard
+ns_case b5r-absent-none escalated
+expect_allowed b5r-absent-none
+expect_out b5r-absent-none "No converge guard is held on this host"
+expect_record_unread b5r-absent-none
+# A TRANSACTION'S CLAIM IS NOT A GUARD: an `active` that is a regular file (the legacy
+# transaction's) or a symlink (a transaction's pointer) is never read as a guard's record,
+# and with no managed binary there is no guard to release; the claim is left as it is.
+plant b5r-absent-file
+p b5r-absent-file "plant_root; printf 'legacy transaction\n' >$ROOT/active; chmod 0600 $ROOT/active"
+a b5r-absent-file -e billet_gate_entry=release-guard
+ns_case b5r-absent-file escalated
+expect_allowed b5r-absent-file
+expect_out b5r-absent-file "No converge guard is held on this host"
+expect_record_unread b5r-absent-file
+expect_state b5r-absent-file active file
+plant b5r-absent-symlink
+p b5r-absent-symlink "plant_root; plant_recovery $REC_A; ln -sT $ROOT/$REC_A $ROOT/active"
+a b5r-absent-symlink -e billet_gate_entry=release-guard
+ns_case b5r-absent-symlink escalated
+expect_allowed b5r-absent-symlink
+expect_out b5r-absent-symlink "No converge guard is held on this host"
+expect_record_unread b5r-absent-symlink
+expect_state b5r-absent-symlink active symlink
+plant b5r-pre-r-held
+p b5r-pre-r-held "plant_root; plant_pre_r; plant_recovery $REC_A; plant_guard h1 $ROOT/$REC_A/billet.candidate"
+a b5r-pre-r-held -e billet_gate_entry=release-guard
+ns_case b5r-pre-r-held escalated
+expect_allowed b5r-pre-r-held
+expect_calls b5r-pre-r-held pre-r "converge-guard holder" 1
+expect_ran b5r-pre-r-held "Read who holds the converge guard through its recorded executable"
+expect_calls b5r-pre-r-held candidate "converge-guard release --holder h1" 1
+expect_state b5r-pre-r-held active absent
+# A BINARY THAT PREDATES THE GUARD BESIDE NO GUARD holds nothing: the action's release runs
+# on every host it named, including the ones that never took a guard.
+plant b5r-pre-r-none
+p b5r-pre-r-none 'plant_root; plant_pre_r'
+a b5r-pre-r-none -e billet_gate_entry=release-guard
+ns_case b5r-pre-r-none escalated
+expect_allowed b5r-pre-r-none
+expect_calls b5r-pre-r-none pre-r "converge-guard holder" 1
+expect_out b5r-pre-r-none "No converge guard is held on this host"
+expect_record_unread b5r-pre-r-none
+# A DIAGNOSTIC FOLLOWED BY THE BOUND'S KILL is not the pre-R observation: could-not-tell.
+plant b5r-pre-r-hang
+p b5r-pre-r-hang "plant_root; plant_pre_r; plant_recovery $REC_A; plant_guard h1 $ROOT/$REC_A/billet.candidate"
+e b5r-pre-r-hang "BILLET_GATE_PRE_R_HANG=holder"
+a b5r-pre-r-hang -e billet_gate_entry=release-guard -e billet_guard_timeout=2
+ns_case b5r-pre-r-hang escalated
+expect_refused b5r-pre-r-hang "Refuse a release that could not ask who holds the guard" "could not say who holds the converge guard" "exit 124"
+expect_record_unread b5r-pre-r-hang
+expect_guard_kept b5r-pre-r-hang h1
+plant b5r-cannot-ask
+p b5r-cannot-ask "plant_root; printf '#!/bin/sh\necho the store is unreachable >&2\nexit 3\n' >/usr/bin/billet; chmod 0755 /usr/bin/billet; plant_recovery $REC_A; plant_guard h1 $ROOT/$REC_A/billet.candidate"
+a b5r-cannot-ask -e billet_gate_entry=release-guard
+ns_case b5r-cannot-ask escalated
+expect_refused b5r-cannot-ask "Refuse a release that could not ask who holds the guard" "could not say who holds the converge guard" "exit 3" "the store is unreachable"
+expect_record_unread b5r-cannot-ask
+expect_guard_kept b5r-cannot-ask h1
+# EXIT 0 WITH NO NAME names nobody: could-not-tell, never "another name holds this host".
+plant b5r-no-name
+p b5r-no-name "plant_root; printf '#!/bin/sh\nexit 0\n' >/usr/bin/billet; chmod 0755 /usr/bin/billet; plant_recovery $REC_A; plant_guard h1 $ROOT/$REC_A/billet.candidate"
+a b5r-no-name -e billet_gate_entry=release-guard
+ns_case b5r-no-name escalated
+expect_refused b5r-no-name "Refuse a release that could not ask who holds the guard" "could not say who holds the converge guard" "exit 0"
+expect_guard_kept b5r-no-name h1
+plant b5r-two-names
+p b5r-two-names "plant_root; printf '#!/bin/sh\necho h1\necho h2\nexit 0\n' >/usr/bin/billet; chmod 0755 /usr/bin/billet; plant_recovery $REC_A; plant_guard h1 $ROOT/$REC_A/billet.candidate"
+a b5r-two-names -e billet_gate_entry=release-guard
+ns_case b5r-two-names escalated
+expect_refused b5r-two-names "Refuse a release that could not ask who holds the guard" "could not say who holds the converge guard" "exit 0"
+expect_record_unread b5r-two-names
+expect_guard_kept b5r-two-names h1
+echo "ok   B5r: the release asks the guard's recorded executable without a managed binary, takes no transaction for a guard, and never reads could-not-tell as none"
+
 # B6. A pre-R managed binary and nothing to stage: the legacy protocol, no
 # call but the closing re-ask; a binary that moved or a guard that appeared
 # refuses.
@@ -2817,14 +3028,51 @@ ns_case c2c-fetch escalated
 expect_refused c2c-fetch "Download the pinned billet release" "404"
 expect_final c2c-fetch "the cleanup released the guard" "is now none"
 expect_state c2c-fetch active absent
-# C3. The PostgreSQL refusals: a capable host holds and releases; a pre-R host holds nothing.
+# C3. The PostgreSQL refusals: a binary change on a PostgreSQL ledger's host is the
+# role's only where the host is its one controller (#2359); an active-passive pair's
+# host or one that does not run the server holds and releases, and a pre-R host holds
+# nothing.
 plant c3-pg
 p c3-pg 'plant_root; plant_managed v0.10.0'
-a c3-pg -e '{"billet_config": {"server": {"state": {"backend": "postgres"}}}}' -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
+a c3-pg -e '{"billet_config": {"server": {"controllers": "active-passive", "state": {"backend": "postgres"}}}}' -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
 ns_case c3-pg escalated
-expect_refused c3-pg "Refuse a transactional binary change against an external ledger" "at or after the release that carries the converge guard"
+expect_refused c3-pg "Refuse a transactional binary change against an external ledger" "its controllers are" "active-passive" "at or after the release that carries the converge guard"
 expect_final c3-pg "the cleanup released the guard"
 expect_state c3-pg active absent
+plant c3d-pg-node-only
+p c3d-pg-node-only 'plant_root; plant_managed v0.10.0'
+a c3d-pg-node-only -e '{"billet_config": {"server": {"state": {"backend": "postgres"}}}}' -e billet_enable_server=false -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
+ns_case c3d-pg-node-only escalated
+expect_refused c3d-pg-node-only "Refuse a transactional binary change against an external ledger" "this host does not run its server"
+expect_final c3d-pg-node-only "the cleanup released the guard"
+expect_state c3d-pg-node-only active absent
+# A POSTGRESQL LEDGER'S ONE CONTROLLER takes the binary change as a SQLite host does:
+# acquired, staged, settled, whether `controllers` is absent or written `single`.
+plant c3e-pg-single
+p c3e-pg-single 'plant_root; plant_managed v0.10.0'
+a c3e-pg-single -e '{"billet_config": {"server": {"state": {"backend": "postgres", "postgres": {"dsn_env": "BILLET_STATE_DSN"}}}}, "billet_server_environment": {"BILLET_STATE_DSN": "postgres://u:p@h:5432/billet?sslmode=verify-full&sslrootcert=/x"}}' -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
+ns_case c3e-pg-single escalated
+expect_allowed c3e-pg-single
+expect_fact c3e-pg-single upgrade True
+expect_fact c3e-pg-single held True
+expect_calls c3e-pg-single managed "converge-guard settle --holder h1 --token" 1
+expect_state c3e-pg-single record_release_executable "$(fact c3e-pg-single recovery)/billet.candidate"
+plant c3f-pg-single-named
+p c3f-pg-single-named 'plant_root; plant_managed v0.10.0'
+a c3f-pg-single-named -e '{"billet_config": {"server": {"controllers": "single", "state": {"backend": "postgres", "postgres": {"dsn_env": "BILLET_STATE_DSN"}}}}, "billet_server_environment": {"BILLET_STATE_DSN": "postgres://u:p@h:5432/billet"}}' -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
+ns_case c3f-pg-single-named escalated
+expect_allowed c3f-pg-single-named
+expect_fact c3f-pg-single-named upgrade True
+# A SINGLE CONTROLLER WHOSE DSN IS NOT SUPPLIED is refused before anything stops, by the
+# variable's name alone.
+plant c3h-pg-single-no-dsn
+p c3h-pg-single-no-dsn 'plant_root; plant_managed v0.10.0'
+a c3h-pg-single-no-dsn -e '{"billet_config": {"server": {"state": {"backend": "postgres", "postgres": {"dsn_env": "BILLET_STATE_DSN"}}}}, "billet_server_environment": {"BILLET_LEDGER_DSN": "postgres://u:p@h:5432/billet"}}' -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
+ns_case c3h-pg-single-no-dsn escalated
+expect_refused c3h-pg-single-no-dsn "Refuse a single controller's binary change whose DSN is not supplied" "BILLET_STATE_DSN" "which billet_server_environment does not supply"
+grep -qF 'postgres://u:p@h' "$work/cases/c3h-pg-single-no-dsn/out" && fail "c3h-pg-single-no-dsn: the play printed a DSN" "$work/cases/c3h-pg-single-no-dsn/out"
+expect_final c3h-pg-single-no-dsn "the cleanup released the guard"
+expect_state c3h-pg-single-no-dsn active absent
 plant c3b-pg-pre-r
 p c3b-pg-pre-r 'plant_root; plant_pre_r'
 a c3b-pg-pre-r -e '{"billet_config": {"server": {"state": {"backend": "postgres"}}}}'
@@ -2833,11 +3081,22 @@ expect_refused c3b-pg-pre-r "Refuse a PostgreSQL controller whose binary predate
 expect_final c3b-pg-pre-r "no cleanup was attempted"
 expect_state c3b-pg-pre-r active absent
 plant c3c-pg-bootstrap
-a c3c-pg-bootstrap -e '{"billet_config": {"server": {"state": {"backend": "postgres"}}}}' -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
+a c3c-pg-bootstrap -e '{"billet_config": {"server": {"controllers": "active-passive", "state": {"backend": "postgres"}}}}' -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
 ns_case c3c-pg-bootstrap escalated
-expect_refused c3c-pg-bootstrap "Refuse a transactional binary change against an external ledger" "at or after the release that carries the converge guard"
+expect_refused c3c-pg-bootstrap "Refuse a transactional binary change against an external ledger" "its controllers are" "active-passive" "at or after the release that carries the converge guard"
 expect_calls c3c-pg-bootstrap suffix "" 0
 expect_state c3c-pg-bootstrap active absent
+# AND ITS FIRST INSTALL, the bootstrap B3 makes of a SQLite host's.
+plant c3g-pg-single-bootstrap
+a c3g-pg-single-bootstrap -e '{"billet_config": {"server": {"state": {"backend": "postgres", "postgres": {"dsn_env": "BILLET_STATE_DSN"}}}}, "billet_server_environment": {"BILLET_STATE_DSN": "postgres://u:p@h:5432/billet?sslmode=verify-full&sslrootcert=/x"}}' -e "billet_binary_src=$bins/wrap-candidate-v0.10.1"
+ns_case c3g-pg-single-bootstrap escalated
+expect_allowed c3g-pg-single-bootstrap
+expect_fact c3g-pg-single-bootstrap route candidate
+expect_fact c3g-pg-single-bootstrap acquired True
+rec=$(fact c3g-pg-single-bootstrap recovery)
+expect_calls c3g-pg-single-bootstrap candidate "converge-guard settle --holder h1 --token" 1
+expect_state c3g-pg-single-bootstrap record_release_executable "$rec/billet.candidate"
+expect_state c3g-pg-single-bootstrap record_preparing False
 # C4. A fresh process over a preparing guard: validated; a refusal releases nothing.
 plant c4-preparing-rerun
 p c4-preparing-rerun 'plant_root; plant_managed v0.10.1; plant_guard h1 /usr/bin/billet preparing'

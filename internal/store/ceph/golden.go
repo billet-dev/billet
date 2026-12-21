@@ -687,6 +687,9 @@ type Golden struct {
 	// but rbd cannot open (an interrupted move the purge finishes, or a removal cut
 	// short), whose empty fields mean nothing.
 	Read bool
+	// Bytes is the largest of its generations' provisioned sizes (#516 stage 4): the size of the disk
+	// every clone of it is restored at. 0 where it has none, or its listing said none.
+	Bytes int64
 }
 
 // errGoldenUnopenable is a golden's disk the pool lists but rbd cannot open.
@@ -898,6 +901,8 @@ func (c *Client) readGolden(ctx context.Context, g *Golden) (bool, error) {
 	for _, snap := range snaps {
 		g.Generations = append(g.Generations, snap.Name)
 	}
+
+	g.Bytes = familyBytes(snaps)
 
 	children, err := c.goldenChildren(ctx, disk)
 	if err != nil {
@@ -1643,4 +1648,42 @@ func (c *Client) sourceGenerationLive(ctx context.Context, clone string) error {
 	}
 
 	return nil
+}
+
+// familyBytes is the largest of a golden family's generations' provisioned sizes (#516 stage 4), or 0 where
+// any generation's size is unread (none, or absent from rbd's answer) or the largest is past what a disk
+// can be: the family is then unread, never measured at a size another generation may pass, nor wrapped
+// negative.
+func familyBytes(snaps []snapshot) int64 {
+	var largest uint64
+
+	for _, snap := range snaps {
+		if snap.Size == 0 {
+			return 0
+		}
+
+		largest = max(largest, snap.Size)
+	}
+
+	if largest > 1<<62 {
+		return 0
+	}
+
+	return int64(largest)
+}
+
+// GenerationBytes is the provisioned size of image's generation, written name@generation, in the image pool
+// (#516 stage 4c): what a golden build's root, cloned from it, holds before it is grown. One the pool does not
+// hold is ErrNoSuchImage, a generation gone (GenerationGone), as a clone of it would say.
+func (c *Client) GenerationBytes(ctx context.Context, image string) (int64, error) {
+	if !snapshotSpec.MatchString(image) {
+		return 0, fmt.Errorf("ceph: %s names no generation", bounded(image))
+	}
+
+	size, err := c.imageSize(ctx, c.cfg.ImagePool+"/"+image)
+	if errors.Is(err, ErrNoSuchGolden) {
+		return 0, fmt.Errorf("%w: %s", ErrNoSuchImage, bounded(image))
+	}
+
+	return size, err
 }

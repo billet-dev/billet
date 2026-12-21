@@ -710,6 +710,13 @@ func TestACutOrCancelledCallIsNotRecordedAsAFailure(t *testing.T) {
 			return actionsRequestForTest(t, http.MethodPost, "https://"+actionsResultsHost+actionsFinalizePath,
 				strings.Repeat(" ", actionsRequestLimit+1)).WithContext(ctx)
 		},
+		// THE BOUND BY ITS TIME (#2342): its deadline passed, and its context has not been told yet.
+		"oversized metadata past its deadline": func(t *testing.T) *http.Request {
+			t.Helper()
+
+			return actionsRequestForTest(t, http.MethodPost, "https://"+actionsResultsHost+actionsFinalizePath,
+				strings.Repeat(" ", actionsRequestLimit+1)).WithContext(deadlinePassedUntold{t.Context()})
+		},
 		"cancelled finalization": func(t *testing.T) *http.Request {
 			t.Helper()
 			ctx, cancel := context.WithCancel(t.Context())
@@ -848,3 +855,9 @@ func TestAPolicyRefusalIsAnsweredPromptlyUnderABusyLock(t *testing.T) {
 		t.Fatalf("a refused blob under a busy lock: %+v; want a local 502", got)
 	}
 }
+
+// deadlinePassedUntold is a context whose deadline has passed and which has not been told so yet, as
+// a deadline's context stands between the time and its timer's goroutine.
+type deadlinePassedUntold struct{ context.Context }
+
+func (deadlinePassedUntold) Deadline() (time.Time, bool) { return time.Unix(1, 0), true }

@@ -75,6 +75,41 @@ billet_server_environment: {}
 # who manages the file themselves.
 billet_state_ca_bundle_src: ""
 
+# OR FETCHED FROM RDS'S TRUST STORE (#2359): the URL state-rds-postgres reports as
+# `ssl_bundle_url`, which the browser-deployment module's converge_inventory names. It is
+# fetched on the converge's controller, over HTTPS verified by the controller's own trust
+# store, held to being certificates and nothing else, and handed over the connection
+# Ansible already has, so the target still needs no egress of its own. Only a URL of
+# https://truststore.pki.rds.amazonaws.com/ is taken: anything else is a file an operator
+# stages themselves, through billet_state_ca_bundle_src. One or the other, never both.
+billet_state_ca_bundle_url: ""
+
+# THE POSTGRESQL CLIENT OF THE LEDGER SERVER'S MAJOR (#2359), such as 18: installed from
+# the PostgreSQL project's repository (postgresql-client.yml says why), and a converge
+# refused whose pg_dump is older, since `billet local backup` copies the ledger with it.
+# Empty, for SQLite or an operator's own client, installs and checks nothing.
+billet_postgresql_client_major: ""
+
+# THE REPOSITORY IT COMES FROM, trusted only by the pinned key. The fingerprint was read
+# from the key at billet_postgresql_signing_key_url and matched against the key Ubuntu's
+# own postgresql-common (257build1.1, noble) ships in its signed archive, 2026-12-20.
+billet_postgresql_signing_fingerprint: B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+billet_postgresql_signing_key_url: https://www.postgresql.org/media/keys/ACCC4CF8.asc
+billet_postgresql_apt_uri: https://apt.postgresql.org/pub/repos/apt
+billet_postgresql_apt_suite: "{{ ansible_facts['distribution_release'] }}-pgdg"
+billet_postgresql_prerequisites: [gnupg, python3-debian]
+billet_postgresql_stage_dir: /var/cache/billet-provision
+billet_postgresql_keyring_path: /etc/apt/keyrings/billet-pgdg.asc
+
+# Whether the client comes from that repository at all. False, for a host whose packages
+# come from a mirror of the operator's own, installs nothing and still refuses a pg_dump
+# older than the server.
+billet_postgresql_apt: true
+
+# THE PATH billet's server unit runs with (systemd's default), by which the version check
+# finds pg_dump as billet would.
+billet_postgresql_unit_path: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
 # The TLS material an EC2 node.cache uses to terminate HTTPS for guests across the
 # VPC. Optional: leave unset to install the certificate and key yourself. Only an
 # ec2 node with a node.cache reads them.

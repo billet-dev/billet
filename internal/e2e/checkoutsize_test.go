@@ -151,8 +151,9 @@ func TestAGoldenIsPublishedWithItsDiskReadAtItsCapture(t *testing.T) {
 
 // A STORAGE LIMIT ADMITS A CREATE BY WHAT ITS DISKS MAY HOLD, END TO END (#516): its node registers the
 // size it creates a checkout at, its golden's capture reads its disk, and the deployment's limit admits
-// a workspace whose checkout and root fit it and refuses, for storage, the next one whose checkout would
-// still fit beside it but not its root: the open workspace's root and the new one's are both summed.
+// a workspace whose checkout and root fit beside the golden's disk and refuses, for storage, the next one
+// that fits only if one of them is left out: the open workspace's root, the new one's, and the golden's
+// own disk are all summed (#516 stage 4).
 func TestAStorageLimitAdmitsACreateByWhatItsDisksMayHold(t *testing.T) {
 	host := simulated.NewHost()
 	gate := &gatedProvider{}
@@ -164,14 +165,17 @@ func TestAStorageLimitAdmitsACreateByWhatItsDisksMayHold(t *testing.T) {
 	host.SetRootBytes(root)
 
 	s := newStack(t, append(workspaceStackOpts(host, gate), withAlsoConfigure(func(c *config.Config) {
-		c.Server.Workspaces.MaxStorage = config.ByteSize(2*checkout + root)
+		c.Server.Workspaces.MaxStorage = config.ByteSize(2*checkout + 2*root)
 	}))...)
 	stop := s.run(t)
 	defer stop()
 
+	// ITS FIRST BUILD IS REFUSED BY ITS NODE WITH ITS ROOT'S SIZE, AND THE ONE AFTER RESERVES IT (#516 stage
+	// 4c): admitted against the limit before anything of it was cloned.
 	golden := buildGolden(t, s)
-	if golden.DiskBytes != root {
-		t.Fatalf("the golden was published with its disk at %d, want %d", golden.DiskBytes, root)
+	if golden.DiskBytes != root || !golden.RootHeld || golden.ReservedBytes != root {
+		t.Fatalf("the golden was published with its disk at %d, reserving %d (held %t), want %d held", golden.DiskBytes,
+			golden.ReservedBytes, golden.RootHeld, root)
 	}
 
 	create := func(name string) (workspace.Workspace, error) {
@@ -192,5 +196,39 @@ func TestAStorageLimitAdmitsACreateByWhatItsDisksMayHold(t *testing.T) {
 
 	if got := workspaceIn(t, s, first.ID); got.State == workspace.StateFailed {
 		t.Errorf("the refusal touched the workspace it summed: %s", got.State)
+	}
+}
+
+// A STORE SAYS WHAT A GOLDEN HOLDS IN IT, WITH NO VMM RUNNING (#516 stage 4), through the plane, the wire
+// and the node as they run: a golden whose capture read no disk, as one from before its disk was read, is
+// measured by the plane's pass over its store, which lists its family's size, and the store is held to the
+// limit from that listing on.
+func TestAStoreSaysWhatAGoldenHoldsWithNoVMMRunning(t *testing.T) {
+	host := simulated.NewHost()
+	gate := &gatedProvider{}
+
+	s := newStack(t, workspaceStackOpts(host, gate)...)
+	stop := s.run(t)
+	defer stop()
+
+	golden := buildGolden(t, s)
+	if golden.DiskBytes != 0 {
+		t.Fatalf("a golden whose capture read nothing has its disk at %d", golden.DiskBytes)
+	}
+
+	const size = int64(8) << 30
+
+	host.SetFamilyBytes(size)
+
+	waitUntil(t, "the plane's pass over the store to record the golden's disk", func() bool {
+		g, err := s.alloc.Golden(t.Context(), golden.ID)
+
+		return err == nil && g.DiskBytes == size
+	})
+
+	charges, err := s.alloc.WorkspaceStorageCharges(t.Context())
+	if err != nil || charges.GoldensCharged != size || len(charges.UnenforcedStores) != 0 {
+		t.Errorf("once listed the goldens are charged %d with stores not yet held %+v (%v), want %d and none",
+			charges.GoldensCharged, charges.UnenforcedStores, err, size)
 	}
 }

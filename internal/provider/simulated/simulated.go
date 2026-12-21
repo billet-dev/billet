@@ -110,7 +110,10 @@ type Host struct {
 	findsReadNothing bool
 	// rootBytes is the root disk size a find of a workspace's VMM answers (SetRootBytes); 0 reads none.
 	rootBytes int64
-	views     map[string]map[string]string
+	// familyBytes is the size every golden family the store lists says (SetFamilyBytes); 0 says none (#516
+	// stage 4).
+	familyBytes int64
+	views       map[string]map[string]string
 	// serving is what each guest's ports answer (relay.go).
 	serving map[guestKey]Serve
 	// browsers is what a browser session's guest serves on each port (ServeBrowsers).
@@ -313,6 +316,19 @@ func (p *Provider) Launch(ctx context.Context, spec provider.Spec) (*provider.In
 	}
 
 	if spec.Workload == provider.WorkloadGoldenBuild {
+		// HELD TO ITS RESERVATION AS FIRECRACKER HOLDS IT (#516 stage 4c): its generation's size is the root a
+		// find answers, grown to its requested disk.
+		if spec.RootHeld {
+			p.host.mu.Lock()
+			needed := max(p.host.rootBytes, spec.Disk.WholeMiB())
+			p.host.mu.Unlock()
+
+			if needed > spec.RootReserved {
+				return nil, &provider.RootRefused{Reason: provider.RootOverReservation, Bytes: needed,
+					Generation: spec.Image + "@simulated", Detail: fmt.Sprintf("its root needs %d bytes", needed)}
+			}
+		}
+
 		inst, err := p.launchUntilStopped(ctx, spec, "", "")
 		if err == nil && spec.Application != nil {
 			p.recordApplication(spec.Name, *spec.Application)
@@ -504,3 +520,8 @@ func (p *Provider) render(r *record) *provider.Instance {
 		Terminal:        !running,
 	}
 }
+
+var _ provider.RootHolder = (*Provider)(nil)
+
+// HoldsGoldenRoot says a golden build's root is held to its reservation here (#516 stage 4c).
+func (*Provider) HoldsGoldenRoot() {}

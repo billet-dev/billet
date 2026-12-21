@@ -31,14 +31,14 @@ func TestAKeptAssignmentKeepsItsFirstReceiptAndEndsByItsJobID(t *testing.T) {
 		{JobID: "c4c8102e-dad1-51db-9fb9-16a53854de10", RunID: 46792319453, RequestID: -7, ReceivedAt: first.Add(time.Second)},
 		{JobID: "75c016c2-defc-56fa-a440-42e68ae328d3", RunID: 46792325346, RequestID: -3, ReceivedAt: first},
 	}
-	if err := a.KeepAssignments(t.Context(), smallSet, kept); err != nil {
+	if _, err := a.KeepAssignments(t.Context(), smallSet, kept); err != nil {
 		t.Fatalf("KeepAssignments: %v", err)
 	}
 
 	// THE SAME ASSIGNMENTS AGAIN, LATER, as a redelivery brings them.
 	redelivered := []KeptAssignment{kept[0], kept[1]}
 	redelivered[0].ReceivedAt, redelivered[1].ReceivedAt = later, later
-	if err := a.KeepAssignments(t.Context(), smallSet, redelivered); err != nil {
+	if _, err := a.KeepAssignments(t.Context(), smallSet, redelivered); err != nil {
 		t.Fatalf("KeepAssignments (redelivered): %v", err)
 	}
 
@@ -101,7 +101,7 @@ func TestAMessagesKeptAssignmentsAreWrittenWhole(t *testing.T) {
 		ids = append(ids, KeptEnd{JobID: id, RunID: int64(1000 + i)})
 	}
 
-	if err := a.KeepAssignments(t.Context(), smallSet, kept); err != nil {
+	if _, err := a.KeepAssignments(t.Context(), smallSet, kept); err != nil {
 		t.Fatalf("KeepAssignments: %v", err)
 	}
 
@@ -139,7 +139,7 @@ func TestAKeptAssignmentARecordCannotCarryIsRefused(t *testing.T) {
 		"no receipt":      {JobID: "j", RequestID: -1},
 		"a negative run":  {JobID: "j", RunID: -1, RequestID: -1, ReceivedAt: at},
 	} {
-		if err := a.KeepAssignments(t.Context(), smallSet, []KeptAssignment{k}); err == nil {
+		if _, err := a.KeepAssignments(t.Context(), smallSet, []KeptAssignment{k}); err == nil {
 			t.Errorf("KeepAssignments with %s was accepted", name)
 		}
 	}
@@ -158,7 +158,7 @@ func TestAJobIDOfTheWholeWidthIsCarriedWhole(t *testing.T) {
 		[]config.Tier{tier("small", 2, 8*config.GiB)})
 	at := time.Date(2026, 12, 2, 2, 5, 0, 0, time.UTC)
 
-	if err := a.KeepAssignments(t.Context(), smallSet, nil); err != nil {
+	if _, err := a.KeepAssignments(t.Context(), smallSet, nil); err != nil {
 		t.Fatalf("an empty batch: %v", err)
 	}
 
@@ -170,7 +170,7 @@ func TestAJobIDOfTheWholeWidthIsCarriedWhole(t *testing.T) {
 		{JobID: strings.Repeat("w", keptJobIDWidth), RunID: 1, RequestID: -9223372036854775807, ReceivedAt: at},
 		{JobID: "after", RunID: 9223372036854775807, RequestID: -2, ReceivedAt: at.Add(time.Nanosecond)},
 	}
-	if err := a.KeepAssignments(t.Context(), smallSet, kept); err != nil {
+	if _, err := a.KeepAssignments(t.Context(), smallSet, kept); err != nil {
 		t.Fatalf("KeepAssignments: %v", err)
 	}
 
@@ -193,7 +193,7 @@ func TestATargetsSpellingsKeyOneScaleSet(t *testing.T) {
 		[]config.Tier{tier("small", 2, 8*config.GiB)})
 	at := time.Date(2026, 12, 2, 2, 5, 0, 0, time.UTC)
 
-	if err := a.KeepAssignments(t.Context(), KeptSet{Target: "Acme/Widgets", ScaleSetID: 7}, []KeptAssignment{
+	if _, err := a.KeepAssignments(t.Context(), KeptSet{Target: "Acme/Widgets", ScaleSetID: 7}, []KeptAssignment{
 		{JobID: "a", RunID: 1, RequestID: -1, ReceivedAt: at},
 		{JobID: "b", RunID: 2, RequestID: -2, ReceivedAt: at},
 	}); err != nil {
@@ -222,16 +222,17 @@ func TestAnEndOfAnotherRunEndsNoKeptAssignment(t *testing.T) {
 		[]config.Tier{tier("small", 2, 8*config.GiB)})
 	at := time.Date(2026, 12, 2, 2, 5, 0, 0, time.UTC)
 
+	// A JOB OF ITS OWN EACH CASE: an ended row's tombstone refuses its job id being kept again (#1201).
 	for _, c := range []struct {
 		end   KeptEnd
 		ended int64
 	}{
-		{KeptEnd{JobID: "j", RunID: 99}, 0},
-		{KeptEnd{JobID: "j", RunID: 10}, 1},
-		{KeptEnd{JobID: "j"}, 1},
+		{KeptEnd{JobID: "j99", RunID: 99}, 0},
+		{KeptEnd{JobID: "j10", RunID: 10}, 1},
+		{KeptEnd{JobID: "j0"}, 1},
 	} {
-		if err := a.KeepAssignments(t.Context(), smallSet, []KeptAssignment{
-			{JobID: "j", RunID: 10, RequestID: -1, ReceivedAt: at},
+		if _, err := a.KeepAssignments(t.Context(), smallSet, []KeptAssignment{
+			{JobID: c.end.JobID, RunID: 10, RequestID: -1, ReceivedAt: at},
 		}); err != nil {
 			t.Fatalf("KeepAssignments: %v", err)
 		}
@@ -239,5 +240,84 @@ func TestAnEndOfAnotherRunEndsNoKeptAssignment(t *testing.T) {
 		if ended, err := a.EndKeptAssignments(t.Context(), smallSet, []KeptEnd{c.end}); err != nil || ended != c.ended {
 			t.Fatalf("ending run 10's row with %+v ended %d, %v; want %d", c.end, ended, err, c.ended)
 		}
+	}
+}
+
+// AN ENDED KEPT ASSIGNMENT REFUSES ITS REDELIVERY UNTIL ITS TOMBSTONE OUTLIVES IT (#1201): a message whose
+// acknowledgement failed brings the assignment again after a start or a runnerless cancellation ended it,
+// and keeping it again would hold a row no message ends. Ending it again changes nothing; once
+// KeptTombstoneLife has passed, the next end prunes it, and only then may its job id be kept again.
+func TestAnEndedKeptAssignmentRefusesItsRedeliveryUntilItsTombstoneOutlivesIt(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	a := newAllocator(t, Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB},
+		[]config.Tier{tier("small", 2, 8*config.GiB)}, WithClock(clock.Now))
+	job := KeptAssignment{JobID: "c4c8102e-dad1-51db-9fb9-16a53854de10", RunID: 46792319453, RequestID: -7,
+		ReceivedAt: clock.Now()}
+	other := KeptAssignment{JobID: "75c016c2-defc-56fa-a440-42e68ae328d3", RunID: 46792325346, RequestID: -3,
+		ReceivedAt: clock.Now()}
+
+	recorded, err := a.KeepAssignments(t.Context(), smallSet, []KeptAssignment{job})
+	if err != nil || !reflect.DeepEqual(recorded, []string{job.JobID}) {
+		t.Fatalf("KeepAssignments = %v, %v; want the job recorded", recorded, err)
+	}
+
+	if ended, err := a.EndKeptAssignments(t.Context(), smallSet, []KeptEnd{{JobID: job.JobID, RunID: job.RunID}}); err != nil || ended != 1 {
+		t.Fatalf("EndKeptAssignments = %d, %v; want the row ended", ended, err)
+	}
+
+	// THE REDELIVERY, beside a job never kept, which is recorded.
+	clock.advance(time.Minute)
+
+	redelivered := job
+	redelivered.ReceivedAt = clock.Now()
+
+	recorded, err = a.KeepAssignments(t.Context(), smallSet, []KeptAssignment{redelivered, other})
+	if err != nil || !reflect.DeepEqual(recorded, []string{other.JobID}) {
+		t.Fatalf("a redelivery beside a new assignment: KeepAssignments = %v, %v; want only the new one", recorded, err)
+	}
+
+	rows, err := a.KeptAssignments(t.Context(), smallSet)
+	if err != nil || len(rows) != 1 || rows[0].JobID != other.JobID {
+		t.Fatalf("the live rows are %+v (%v), want only the new assignment", rows, err)
+	}
+
+	if ended, err := a.EndKeptAssignments(t.Context(), smallSet, []KeptEnd{{JobID: job.JobID}}); err != nil || ended != 0 {
+		t.Fatalf("ending an ended row again: %d, %v; want nothing", ended, err)
+	}
+
+	// JUST BEFORE ITS LIFE ENDS, the tombstone still refuses the job.
+	clock.advance(KeptTombstoneLife - 2*time.Minute)
+
+	if _, err := a.EndKeptAssignments(t.Context(), smallSet, []KeptEnd{{JobID: other.JobID}}); err != nil {
+		t.Fatalf("EndKeptAssignments: %v", err)
+	}
+
+	if recorded, err := a.KeepAssignments(t.Context(), smallSet, []KeptAssignment{redelivered}); err != nil || len(recorded) != 0 {
+		t.Fatalf("a redelivery within the tombstone's life: KeepAssignments = %v, %v; want it refused", recorded, err)
+	}
+
+	// PAST IT, the next end prunes it, and the job id may be kept again.
+	clock.advance(2 * time.Minute)
+
+	if _, err := a.EndKeptAssignments(t.Context(), smallSet, []KeptEnd{{JobID: other.JobID}}); err != nil {
+		t.Fatalf("EndKeptAssignments: %v", err)
+	}
+
+	if recorded, err := a.KeepAssignments(t.Context(), smallSet, []KeptAssignment{redelivered}); err != nil ||
+		!reflect.DeepEqual(recorded, []string{job.JobID}) {
+		t.Fatalf("a job id past its tombstone's life: KeepAssignments = %v, %v; want it recorded", recorded, err)
+	}
+
+	// A SCALE SET'S DELETION FORGETS ITS TOMBSTONES TOO, counting only the live rows it ended: the
+	// job kept again is live, and the other's row is a tombstone.
+	if gone, err := a.db.ForgetKeptAssignments(t.Context(), smallSet.Target, smallSet.ScaleSetID); err != nil || gone != 1 {
+		t.Fatalf("ForgetKeptAssignments = %d, %v; want the one live row", gone, err)
+	}
+
+	if recorded, err := a.KeepAssignments(t.Context(), smallSet, []KeptAssignment{other}); err != nil ||
+		!reflect.DeepEqual(recorded, []string{other.JobID}) {
+		t.Fatalf("after the scale set was forgotten: KeepAssignments = %v, %v; want the tombstone gone too", recorded, err)
 	}
 }
