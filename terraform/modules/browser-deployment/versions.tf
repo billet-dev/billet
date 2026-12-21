@@ -9,5 +9,11 @@ terraform {
       # a session's MicroVM leaves through.
       version = ">= 6.61"
     }
+    # THE DEPLOYMENT'S IDENTITY (#2367): 16 random bytes chosen once and kept in state, so the
+    # IAM can name the owner tag's value before billet first starts.
+    random = {
+      source  = "hashicorp/random"
+      version = ">= 3.6"
+    }
   }
 }

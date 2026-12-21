@@ -16,29 +16,8 @@
             "sh.billet.owner"
           ]
         },
-        "Null": {
-          "aws:RequestTag/sh.billet.owner": "false"
-        }
-      }
-    },
-    {
-      "Sid": "BilletMicroVMImageTag",
-      "Effect": "Allow",
-      "Action": [
-        "lambda:TagResource"
-      ],
-      "Resource": [
-        "*"
-      ],
-      "Condition": {
-        "ForAllValues:StringEquals": {
-          "aws:TagKeys": [
-            "sh.billet.owner"
-          ]
-        },
-        "Null": {
-          "aws:RequestTag/sh.billet.owner": "false",
-          "aws:ResourceTag/sh.billet.owner": "true"
+        "StringEquals": {
+          "aws:RequestTag/sh.billet.owner": "decafbaddecafbaddecafbaddecafbad"
         }
       }
     },
@@ -57,9 +36,9 @@
             "sh.billet.owner"
           ]
         },
-        "Null": {
-          "aws:RequestTag/sh.billet.owner": "false",
-          "aws:ResourceTag/sh.billet.owner": "false"
+        "StringEquals": {
+          "aws:RequestTag/sh.billet.owner": "decafbaddecafbaddecafbaddecafbad",
+          "aws:ResourceTag/sh.billet.owner": "decafbaddecafbaddecafbaddecafbad"
         }
       }
     },

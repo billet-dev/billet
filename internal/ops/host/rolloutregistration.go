@@ -128,6 +128,13 @@ func cmdRolloutRegistration(ctx context.Context, env cli.Env, args []string) err
 	}
 
 	db, err := openStateInspect(ctx, cfg, dsn)
+
+	// ANOTHER DEPLOYMENT THAN THE CONFIGURED ONE (#2367), proved at the open as at a poll, is the same
+	// trust refusal, never a generic failure to read the state.
+	if errors.Is(err, state.ErrDeploymentIDMismatch) {
+		return answerEndpointRefusal(env, endpointRefuse(endpointReasonTrust, err.Error(), "", ""))
+	}
+
 	if err != nil {
 		return fmt.Errorf("server state: %w", err)
 	}
@@ -203,8 +210,12 @@ func awaitRegistration(ctx context.Context, store *rollout.Store, cfg *config.Co
 		// snapshot's binding is compared with, and a host whose identity
 		// moved under the polls is refused at the poll that sees it. An
 		// identity that is ABSENT proves nothing, so it confirms nothing.
-		identity, found, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
-		if err != nil {
+		identity, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
+		switch {
+		// ANOTHER DEPLOYMENT THAN THE CONFIGURED ONE (#2367) is proved, and no trust a poll may extend.
+		case errors.Is(err, state.ErrDeploymentIDMismatch):
+			return nil, nil, endpointRefuse(endpointReasonTrust, err.Error(), "", "")
+		case err != nil:
 			return nil, nil, endpointUnknown(endpointReasonUnexamined, "read the deployment identity: "+err.Error(), "", "")
 		}
 

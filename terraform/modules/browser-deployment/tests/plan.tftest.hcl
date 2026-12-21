@@ -143,6 +143,22 @@ override_resource {
   values          = { id = "vol-0state" }
 }
 
+# THE IDENTITY A NEW DEPLOYMENT IS GIVEN (#2367), fixed so a plan can read it.
+mock_provider "random" {}
+
+override_resource {
+  target          = random_id.deployment
+  override_during = plan
+  values          = { hex = "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e" }
+}
+
+# THE IDENTITY FIXED AT THE FIRST APPLY, as its state would hold it: the one the module chose.
+override_resource {
+  target          = terraform_data.deployment_id
+  override_during = plan
+  values          = { output = "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e" }
+}
+
 variables {
   name           = "browsers-test"
   billet_version = "v0.79.0"
@@ -213,9 +229,11 @@ run "every_grant_is_the_generators_with_its_placeholders_replaced" {
   assert {
     condition = alltrue([for p in [aws_iam_role_policy.host_node.policy, aws_iam_role_policy.host_controller.policy,
       aws_iam_role_policy.image_builder.policy, aws_iam_role_policy.build.policy] :
-    !strcontains(p, "000000000000") && !strcontains(p, "us-west-2") && length(regexall("TF[A-Z]+|tf[a-z]+bucket", p)) == 0])
+      !strcontains(p, "000000000000") && !strcontains(p, "us-west-2") && length(regexall("TF[A-Z]+|tf[a-z]+bucket", p)) == 0 &&
+    !strcontains(p, "decafbad")])
     error_message = "a grant still names a placeholder the module replaces"
   }
+
 
   assert {
     condition     = strcontains(aws_iam_role_policy.host_node.policy, "arn:aws:lambda:eu-west-1:123456789012:network-connector:browsers-test")
@@ -1384,3 +1402,155 @@ run "no_converge_name_tags_nothing" {
   }
 }
 
+# THE DEPLOYMENT'S IDENTITY (#2367): fixed at the first apply, from deployment_id or the one the module
+# chose, and named by both of billet.yaml's renderings, which billet adopts at its first start and the
+# grants are scoped to.
+run "a_new_deployment_names_the_identity_the_module_chose" {
+  command = plan
+
+  assert {
+    condition     = terraform_data.deployment_id.input == random_id.deployment.hex
+    error_message = "a deployment given no identity is not given the one the module chose"
+  }
+
+  assert {
+    condition = (
+      output.deployment_id == "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e" &&
+      yamldecode(output.billet_config).server.deployment_id == output.deployment_id &&
+      output.converge_inventory.billet_config.server.deployment_id == output.deployment_id
+    )
+    error_message = "billet.yaml's renderings do not name the deployment's identity"
+  }
+}
+
+run "an_existing_deployment_keeps_its_identity" {
+  command = plan
+
+  variables {
+    deployment_id = "0123456789abcdef0123456789abcdef"
+  }
+
+  override_resource {
+    target          = terraform_data.deployment_id
+    override_during = plan
+    values          = { output = "0123456789abcdef0123456789abcdef" }
+  }
+
+  assert {
+    condition = (
+      terraform_data.deployment_id.input == "0123456789abcdef0123456789abcdef" &&
+      output.deployment_id == "0123456789abcdef0123456789abcdef" &&
+      yamldecode(output.billet_config).server.deployment_id == "0123456789abcdef0123456789abcdef" &&
+      output.converge_inventory.billet_config.server.deployment_id == "0123456789abcdef0123456789abcdef"
+    )
+    error_message = "a deployment's own identity was replaced, or not named in billet.yaml"
+  }
+
+  # THE IDENTITY THE MODULE WOULD CHOOSE OUTLIVES A PIN, kept in state rather than counted by it.
+  assert {
+    condition     = random_id.deployment.byte_length == 16
+    error_message = "pinning the identity takes away the one the module would choose"
+  }
+}
+
+# THE IDENTITY OUTLIVES ITS INPUT: a deployment pinned to its own identity at its first apply keeps it
+# when the pin is dropped, rather than taking the one the module would have chosen.
+run "an_identity_outlives_its_dropped_pin" {
+  command = plan
+
+  override_resource {
+    target          = terraform_data.deployment_id
+    override_during = plan
+    values          = { output = "0123456789abcdef0123456789abcdef" }
+  }
+
+  assert {
+    condition = (
+      output.deployment_id == "0123456789abcdef0123456789abcdef" &&
+      yamldecode(output.billet_config).server.deployment_id == "0123456789abcdef0123456789abcdef"
+    )
+    error_message = "dropping the pin renders the identity the module would have chosen, not the one the deployment has"
+  }
+}
+
+# A PIN NAMING ANOTHER IDENTITY THAN THE ONE FIXED is refused, never rendered.
+run "a_pin_naming_another_identity_is_refused" {
+  command = plan
+
+  variables {
+    deployment_id = "0123456789abcdef0123456789abcdef"
+  }
+
+  expect_failures = [output.deployment_id]
+}
+
+run "an_identity_billet_would_not_mint_is_refused" {
+  command = plan
+
+  variables {
+    deployment_id = "0123456789ABCDEF0123456789abcdef"
+  }
+
+  expect_failures = [var.deployment_id]
+}
+
+# THE MICROVM GRANTS ARE THIS DEPLOYMENT'S BY THE OWNER TAG'S VALUE (#2367), measured honoured by every
+# action they scope, each statement's condition naming the identity the deployment HAS (fixed here
+# apart from the one the module would choose, so naming the chosen one fails), and its code
+# artifacts under that identity's prefix alone.
+run "the_microvm_grants_name_the_deployments_identity" {
+  command = plan
+
+  override_resource {
+    target          = terraform_data.deployment_id
+    override_during = plan
+    values          = { output = "0123456789abcdef0123456789abcdef" }
+  }
+
+  assert {
+    condition = (
+      [for st in jsondecode(aws_iam_role_policy.host_node.policy).Statement : st.Condition if st.Sid == "BilletMicroVMRun"][0] ==
+      { StringEquals = { "aws:ResourceTag/sh.billet.owner" = "0123456789abcdef0123456789abcdef" } } &&
+      [for st in jsondecode(aws_iam_role_policy.host_node.policy).Statement : st.Condition if st.Sid == "BilletMicroVMImageDelete"][0] ==
+      { StringEquals = { "aws:ResourceTag/sh.billet.owner" = "0123456789abcdef0123456789abcdef" } }
+    )
+    error_message = "the node's MicroVM run and image delete are not scoped to the deployment's identity by value"
+  }
+
+  assert {
+    condition = (
+      [for st in jsondecode(aws_iam_role_policy.host_node.policy).Statement : st.Resource if st.Sid == "BilletMicroVMArtifacts"][0] ==
+      ["arn:aws:s3:::browsers-test-artifacts-123456789012/billet-microvm-images/0123456789abcdef0123456789abcdef/billet-*"]
+    )
+    error_message = "the node's code artifacts are not under its own identity's prefix"
+  }
+
+  assert {
+    condition = (
+      [for st in jsondecode(aws_iam_role_policy.image_builder.policy).Statement : st.Condition.StringEquals if st.Sid == "BilletMicroVMImageCreate"][0] ==
+      { "aws:RequestTag/sh.billet.owner" = "0123456789abcdef0123456789abcdef" } &&
+      [for st in jsondecode(aws_iam_role_policy.image_builder.policy).Statement : st.Condition.StringEquals if st.Sid == "BilletMicroVMImageTagOwn"][0] ==
+      { "aws:RequestTag/sh.billet.owner" = "0123456789abcdef0123456789abcdef", "aws:ResourceTag/sh.billet.owner" = "0123456789abcdef0123456789abcdef" } &&
+      length([for st in jsondecode(aws_iam_role_policy.image_builder.policy).Statement : st if st.Sid == "BilletMicroVMImageTag"]) == 0
+    )
+    error_message = "the builder's create and tagging are not scoped to the deployment's identity by value, or it may tag an untagged image"
+  }
+}
+
+# A DEPLOYMENT NAMED THE OWNER PLACEHOLDER keeps its own names in its grants: the identity is put in
+# before any real name is, so it never rewrites one.
+run "a_name_spelling_the_owner_placeholder_is_kept" {
+  command = plan
+
+  variables {
+    name = "decafbaddecafbaddecafbaddecafbad"
+  }
+
+  assert {
+    condition = (
+      [for st in jsondecode(aws_iam_role_policy.host_node.policy).Statement : st.Resource if st.Sid == "BilletMicroVMArtifacts"][0] ==
+      ["arn:aws:s3:::decafbaddecafbaddecafbaddecafbad-artifacts-123456789012/billet-microvm-images/5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/billet-*"]
+    )
+    error_message = "a deployment named the owner placeholder had its bucket's name rewritten in its grant"
+  }
+}

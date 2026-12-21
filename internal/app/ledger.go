@@ -352,9 +352,19 @@ func openOperatorLedgerWith(ctx context.Context, cfg *config.Config, dsn state.D
 // ledger migrated before the binding existed carries no binding either. Both are
 // ordinary and both answer yes; what is refused is two answers that disagree.
 func VerifyLedgerIdentity(ctx context.Context, cfg *config.Config, db *state.DB) error {
-	deployment, ok, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
-	if err != nil || !ok {
+	deployment, ok, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
+	if err != nil {
 		return err
+	}
+
+	// A CONFIGURED IDENTITY IS THIS DEPLOYMENT'S BEFORE ANY FILE SAYS SO (#2367): a fresh host
+	// pointed at another deployment's ledger is refused as one holding the file would be.
+	if !ok {
+		if cfg.Server.DeploymentID == "" {
+			return nil
+		}
+
+		deployment = cfg.Server.DeploymentID
 	}
 
 	return db.VerifyDeploymentBinding(ctx, deployment)

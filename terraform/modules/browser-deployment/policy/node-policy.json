@@ -36,8 +36,8 @@
         "arn:aws:lambda:us-west-2:000000000000:microvm-image:billet-*"
       ],
       "Condition": {
-        "Null": {
-          "aws:ResourceTag/sh.billet.owner": "false"
+        "StringEquals": {
+          "aws:ResourceTag/sh.billet.owner": "decafbaddecafbaddecafbaddecafbad"
         }
       }
     },
@@ -118,8 +118,8 @@
         "arn:aws:lambda:us-west-2:000000000000:microvm-image:billet-*"
       ],
       "Condition": {
-        "Null": {
-          "aws:ResourceTag/sh.billet.owner": "false"
+        "StringEquals": {
+          "aws:ResourceTag/sh.billet.owner": "decafbaddecafbaddecafbaddecafbad"
         }
       }
     },
@@ -131,7 +131,7 @@
         "s3:PutObject"
       ],
       "Resource": [
-        "arn:aws:s3:::tfartifactbucket/billet-microvm-images/*/billet-*"
+        "arn:aws:s3:::tfartifactbucket/billet-microvm-images/decafbaddecafbaddecafbaddecafbad/billet-*"
       ]
     }
   ]
