@@ -6,7 +6,7 @@ Converge a billet fleet from GitHub Actions with one `uses:` line. The action re
 - uses: actions/checkout@v6
   with:
     fetch-depth: 0                    # each host's recorded inventory is judged against this history
-- uses: billet-dev/billet/actions/converge-fleet@main
+- uses: billet-dev/billet/actions/converge-fleet@v0.87.0
   with:
     mode: check                       # or converge
     inventory: fleet/inventory.yml
@@ -78,7 +78,7 @@ jobs:
         with:
           role-to-assume: ${{ vars.CONVERGE_ROLE_ARN }}   # converge-aws-ssm's ci_role_arn
           aws-region: us-west-2
-      - uses: billet-dev/billet/actions/converge-fleet@main   # a release's copy names its tag
+      - uses: billet-dev/billet/actions/converge-fleet@v0.87.0   # a release's copy names its tag
         with:
           mode: check                    # then converge, from the same ref
           inventory: browsers/inventory.yml
