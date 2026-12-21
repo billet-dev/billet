@@ -379,11 +379,11 @@ type fakeCompletionStore struct {
 	bound []string
 }
 
-// completionPin marks a context a completion's fake client bound, by its store.
-type completionPin struct{ client string }
+// completionPin marks a context a completion's fake client bound, by that very client, as production's pins are.
+type completionPin struct{ client any }
 
 // boundBy is the store ctx bound client to, "" for none.
-func boundBy(ctx context.Context, client string) string {
+func boundBy(ctx context.Context, client any) string {
 	if store, ok := ctx.Value(completionPin{client}).(string); ok {
 		return store
 	}
@@ -405,11 +405,11 @@ func (f *fakeCompletionStore) PinStore(ctx context.Context, expected string) (co
 		return ctx, "", errors.New("the store is " + store + ", not " + expected)
 	}
 
-	return context.WithValue(ctx, completionPin{"store"}, store), store, nil
+	return context.WithValue(ctx, completionPin{f}, store), store, nil
 }
 
 func (f *fakeCompletionStore) RemoveCompletionRoots(ctx context.Context, image, owner string) error {
-	f.bound = append(f.bound, "remove@"+boundBy(ctx, "store"))
+	f.bound = append(f.bound, "remove@"+boundBy(ctx, f))
 	f.removed = append(f.removed, image+" by "+owner)
 	if f.onRemove != nil {
 		f.onRemove()
@@ -420,13 +420,13 @@ func (f *fakeCompletionStore) RemoveCompletionRoots(ctx context.Context, image, 
 
 func (f *fakeCompletionStore) NewestVerifiedForContract(ctx context.Context, _, _ string,
 ) (ceph.Generation, bool, error) {
-	f.bound = append(f.bound, "newest@"+boundBy(ctx, "store"))
+	f.bound = append(f.bound, "newest@"+boundBy(ctx, f))
 
 	return f.verified, f.found, nil
 }
 
 func (f *fakeCompletionStore) Kernel(ctx context.Context, _, _ string) (string, bool, error) {
-	f.bound = append(f.bound, "kernel@"+boundBy(ctx, "store"))
+	f.bound = append(f.bound, "kernel@"+boundBy(ctx, f))
 
 	return f.kernel, f.kernel != "", nil
 }
@@ -467,11 +467,11 @@ func (b *completionBackend) PinStore(ctx context.Context, expected string) (cont
 		return ctx, "", errors.New("the provider's store is " + store + ", not " + expected)
 	}
 
-	return context.WithValue(ctx, completionPin{"provider"}, store), store, nil
+	return context.WithValue(ctx, completionPin{b}, store), store, nil
 }
 
 func (b *completionBackend) Launch(ctx context.Context, spec provider.Spec) (*provider.Instance, error) {
-	b.bound = append(b.bound, "launch@"+boundBy(ctx, "provider"))
+	b.bound = append(b.bound, "launch@"+boundBy(ctx, b))
 
 	if b.onLaunch != nil {
 		b.onLaunch()
@@ -487,7 +487,7 @@ func (b *completionBackend) Launch(ctx context.Context, spec provider.Spec) (*pr
 }
 
 func (b *completionBackend) Destroy(ctx context.Context, _ string) (provider.Teardown, error) {
-	b.bound = append(b.bound, "destroy@"+boundBy(ctx, "provider"))
+	b.bound = append(b.bound, "destroy@"+boundBy(ctx, b))
 
 	b.events = append(b.events, "destroy")
 	if b.destroyErr != nil {
@@ -1393,5 +1393,43 @@ func completionElsewhere(t *testing.T, store *fakeCompletionStore) {
 	if seen != 0 || len(run.backend.launched) != 0 || len(store.removed) != 0 {
 		t.Errorf("the refused completion imported %d, launched %d and removed %v, want nothing", seen,
 			len(run.backend.launched), store.removed)
+	}
+}
+
+// A COMPLETION WHOSE PROVIDER IS IN ANOTHER STORE CLEANS UP AND LAUNCHES NOTHING (#2397), though every other client
+// is in the completion's own.
+func TestACompletionWhoseProviderIsElsewhereTouchesNoProbe(t *testing.T) {
+	store := &fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.fixture.publisher.store = completionStoreA
+	run.backend.store = "ceph:b/billet-cache"
+
+	if err := run.pull(t); !errors.Is(err, errStoreNotHeld) {
+		t.Fatalf("a completion whose provider is in another store answered %v, want it refused as not held", err)
+	}
+
+	if len(run.backend.bound) != 0 || len(run.backend.launched) != 0 {
+		t.Errorf("the refused completion asked its provider %v and launched %d, want nothing", run.backend.bound,
+			len(run.backend.launched))
+	}
+}
+
+// A COMPLETION ON A VERIFIED GENERATION READS ITS KERNEL UNDER THE SAME BINDING (#2397), every step in its order.
+func TestACompletionOnAVerifiedGenerationIsBoundAtEveryStep(t *testing.T) {
+	store := &fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.fixture.publisher.store = completionStoreA
+
+	if err := run.pull(t); err != nil {
+		t.Fatalf("images pull: %v", err)
+	}
+
+	at := "@" + completionStoreA
+	if want := []string{"remove" + at, "newest" + at, "kernel" + at}; !slices.Equal(store.bound, want) {
+		t.Errorf("the completion asked its store %v, want %v", store.bound, want)
+	}
+
+	if want := []string{"destroy" + at, "launch" + at, "destroy" + at}; !slices.Equal(run.backend.bound, want) {
+		t.Errorf("the completion asked its provider %v, want %v", run.backend.bound, want)
 	}
 }

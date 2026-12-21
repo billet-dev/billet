@@ -711,12 +711,13 @@ func homeWhere(recorded string) string {
 
 // resumeHostReady refuses a host that cannot make a resume's scratch, has no room for one the
 // size rec's memory needs, or holds its root disks in another store than rec's.
-// bindResume is ctx bound to the store rec was made in, where the resume's disk binds and the record names one: a
+// bindResume is ctx bound to the store rec was made in, where the resume's disk binds, or, for a record naming none,
+// to the store its disk is in now, which proves nothing of where it was made (resumeHostReady judges that): a
 // store measured to be another is errSnapshotIncompatible, never asked again, and one that cannot be read is
 // provider.ErrWorkspaceNotReady.
 func (p *Provider) bindResume(ctx context.Context, spec provider.Spec, rec generationRecord) (context.Context, error) {
 	binder, ok := p.launchDisk(rootUseOf(spec, true)).(storeBinder)
-	if !ok || rec.RootStore == "" {
+	if !ok {
 		return ctx, nil
 	}
 
@@ -729,7 +730,7 @@ func (p *Provider) bindResume(ctx context.Context, spec provider.Spec, rec gener
 		return ctx, fmt.Errorf("%w: its suspension was made in the store %s: %w", errSnapshotIncompatible,
 			bounded(rec.RootStore), err)
 	default:
-		return ctx, fmt.Errorf("%w: bind it to the store %s: %w", provider.ErrWorkspaceNotReady,
+		return ctx, fmt.Errorf("%w: bind it to its suspension's store (%q): %w", provider.ErrWorkspaceNotReady,
 			bounded(rec.RootStore), err)
 	}
 }

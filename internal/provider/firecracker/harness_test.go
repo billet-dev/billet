@@ -2628,6 +2628,15 @@ func (d *fakeDisk) PinRootStore(ctx context.Context, name, recorded string) (con
 	}
 
 	if err := d.RootStoreHolds(ctx, name, recorded); err != nil {
+		d.mu.Lock()
+		unread := d.rootStoreErr != nil
+		d.mu.Unlock()
+
+		// A STORE MEASURED TO BE ANOTHER SAYS SO, as the Ceph client's pin does; one that cannot be read does not.
+		if !unread {
+			err = fmt.Errorf("%w: %w", err, storeElsewhereErr{})
+		}
+
 		return ctx, err
 	}
 

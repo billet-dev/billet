@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -250,6 +251,20 @@ type fakeCompatibleStore struct {
 	generation string
 	resolveErr error
 	resolved   []string
+	// store is the store this client binds a check to (#2397), and bound the store each contract read ran bound to.
+	store string
+	bound []string
+}
+
+// compatiblePin marks a context a fakeCompatibleStore bound, by that client.
+type compatiblePin struct{ client *fakeCompatibleStore }
+
+func (f *fakeCompatibleStore) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	if expected != "" && expected != f.store {
+		return ctx, "", errors.New("the store is " + f.store + ", not " + expected)
+	}
+
+	return context.WithValue(ctx, compatiblePin{f}, f.store), f.store, nil
 }
 
 func (f *fakeCompatibleStore) NewestVerifiedForContract(context.Context, string, string) (ceph.Generation, bool, error) {
@@ -274,7 +289,14 @@ func (f *fakeCompatibleStore) VerifiedGenerations(context.Context, string) (map[
 	return map[string]bool{f.generation: true}, nil
 }
 
-func (f *fakeCompatibleStore) GuestContract(context.Context, string, string) (string, bool, error) {
+func (f *fakeCompatibleStore) GuestContract(ctx context.Context, _, _ string) (string, bool, error) {
+	bound := ""
+	if store, ok := ctx.Value(compatiblePin{f}).(string); ok {
+		bound = store
+	}
+
+	f.bound = append(f.bound, bound)
+
 	return firecracker.GuestContract, true, nil
 }
 
@@ -317,12 +339,8 @@ func TestImagesCompatibleRefusesAnExactPinOfAnotherMachine(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &fakeCompatibleStore{generation: generation, resolveErr: tc.resolveErr}
 
-			restore := openCompatibleStore
-			t.Cleanup(func() { openCompatibleStore = restore })
-			openCompatibleStore = func(*config.Config) (compatibleStore, error) { return store, nil }
-
 			var out strings.Builder
-			err := checkImageCompatible(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, &config.Config{},
+			err := checkImageCompatible(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, store,
 				"", exact, time.Minute)
 
 			if len(store.resolved) != 1 || store.resolved[0] != exact {
@@ -353,4 +371,86 @@ func TestImagesCompatibleRefusesAnExactPinOfAnotherMachine(t *testing.T) {
 			}
 		})
 	}
+}
+
+// EVERY IMAGE OF ONE COMPATIBILITY CHECK IS ASKED OF ONE CLUSTER (#2397): the store is opened and bound once, so a
+// configuration that moves between two images leaves the second asked of the first's.
+func TestEveryImageOfACompatibilityCheckIsAskedOfOneCluster(t *testing.T) {
+	const generation = "g20260815033431"
+
+	a := &fakeCompatibleStore{generation: generation, store: "ceph:a/billet-cache"}
+	b := &fakeCompatibleStore{generation: generation, store: "ceph:b/billet-cache"}
+	opened := 0
+
+	restore := openCompatibleStore
+	t.Cleanup(func() { openCompatibleStore = restore })
+	openCompatibleStore = func(*config.Config) (compatibleStore, error) {
+		opened++
+		if opened > 1 {
+			return b, nil
+		}
+
+		return a, nil
+	}
+
+	var out strings.Builder
+
+	refresh, err := checkImagesCompatible(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, &config.Config{}, "",
+		[]string{"one@" + generation, "two@" + generation}, time.Minute)
+	if err != nil || len(refresh) != 0 {
+		t.Fatalf("checkImagesCompatible = %v, %v; want both images compatible", refresh, err)
+	}
+
+	if !slices.Equal(a.bound, []string{a.store, a.store}) || len(b.bound) != 0 {
+		t.Errorf("the images were asked of A bound to %v and of B %v, want both of A, bound", a.bound, b.bound)
+	}
+}
+
+// A STORE A VERIFICATION COULD NOT BE HELD TO ASKS FOR NO REPLACEMENT (#2397), measured to be another, unreadable
+// or in another image pool: a host upgrade reads exit 2 as leave to pull, and none of these says anything of the
+// guest.
+func TestAStoreNotHeldNeverAsksForAReplacement(t *testing.T) {
+	bound, err := pinStore(t.Context(), bindingStore{"ceph:a/billet-cache"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, elsewhere := pinTo(bound, bindingStore{"ceph:b/billet-cache"})
+	_, unread := pinStore(t.Context(), unreadableStore{})
+
+	pool := func(name string) *config.Config {
+		return &config.Config{Node: &config.NodeConfig{Ceph: &config.CephConfig{ImagePool: name}}}
+	}
+
+	held, err := holdImagePool(t.Context(), pool("images"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := holdImagePool(held, pool("images")); err != nil {
+		t.Errorf("a nested command in the same image pool was refused: %v", err)
+	}
+
+	_, moved := holdImagePool(held, pool("others"))
+
+	for name, cause := range map[string]error{"elsewhere": elsewhere, "unreadable": unread, "another pool": moved} {
+		if cause == nil {
+			t.Errorf("%s: the store was held to", name)
+
+			continue
+		}
+
+		err := compatibilityBootFailure("ubuntu-2404-x64@g20260815033431", true,
+			fmt.Errorf("billet images verify: %w", cause))
+		if got := cli.ExitStatus(err); got == 2 || !errors.Is(err, errStoreNotHeld) {
+			t.Errorf("%s: the refusal exits %d (%v), want could-not-tell, never a replacement asked", name, got, err)
+		}
+	}
+}
+
+// unreadableStore is a store whose cluster cannot be read.
+type unreadableStore struct{}
+
+func (unreadableStore) PinStore(ctx context.Context, _ string) (context.Context, string, error) {
+	return ctx, "", errors.New("ceph: read the monitor map: timed out")
 }

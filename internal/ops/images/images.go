@@ -140,19 +140,9 @@ func cmdImagesCompatible(ctx context.Context, env cli.Env, args []string) error 
 		return errors.New("billet images compatible: no image given and no firecracker tier names one")
 	}
 
-	refresh := make([]string, 0, len(images))
-	for _, image := range images {
-		err := checkImageCompatible(ctx, env, cfg, *cfgPath, image, *wait)
-		if err == nil {
-			continue
-		}
-		if cli.ExitStatus(err) != 2 {
-			return err
-		}
-
-		name, _, _ := strings.Cut(image, "@")
-		refresh = append(refresh, name)
-		fmt.Fprintln(env.Stdout, err)
+	refresh, err := checkImagesCompatible(ctx, env, cfg, *cfgPath, images, *wait)
+	if err != nil {
+		return err
 	}
 
 	if len(refresh) == 0 {
@@ -165,6 +155,47 @@ func cmdImagesCompatible(ctx context.Context, env cli.Env, args []string) error 
 	}
 
 	return &cli.ExitError{Code: 2, Msg: fmt.Sprintf("%d configured guest image(s) need a compatible generation", len(refresh))}
+}
+
+// checkImagesCompatible answers the bare names of images that need a compatible generation.
+//
+// ONE CLUSTER FOR EVERY IMAGE (#2397), through one client bound before the first is looked up: a configuration
+// that moves between two images is never answered by two clusters, neither of which holds what every tier boots,
+// and a verification a check runs holds to the same binding, so it boots and records the generation the check read.
+func checkImagesCompatible(
+	ctx context.Context, env cli.Env, cfg *config.Config, cfgPath string, images []string, wait time.Duration,
+) ([]string, error) {
+	store, err := openCompatibleStore(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	if ctx, err = holdImagePool(ctx, cfg); err != nil {
+		return nil, fmt.Errorf("billet images compatible: %w", err)
+	}
+
+	if ctx, err = pinStore(ctx, store); err != nil {
+		return nil, fmt.Errorf("billet images compatible: %w", err)
+	}
+
+	refresh := make([]string, 0, len(images))
+
+	for _, image := range images {
+		err := checkImageCompatible(ctx, env, store, cfgPath, image, wait)
+		if err == nil {
+			continue
+		}
+
+		if cli.ExitStatus(err) != 2 {
+			return nil, err
+		}
+
+		name, _, _ := strings.Cut(image, "@")
+		refresh = append(refresh, name)
+		fmt.Fprintln(env.Stdout, err)
+	}
+
+	return refresh, nil
 }
 
 // compatibleStore is what checkImageCompatible asks of the cluster.
@@ -205,7 +236,7 @@ func refuseForeignPin(ctx context.Context, store compatibleStore, exact string) 
 
 func checkImageCompatible(
 	ctx context.Context, env cli.Env,
-	cfg *config.Config,
+	store compatibleStore,
 	cfgPath, image string,
 	wait time.Duration,
 ) error {
@@ -213,17 +244,6 @@ func checkImageCompatible(
 	if !found || name == "" || generation == "" {
 		return fmt.Errorf("billet images compatible: %q does not name an exact generation or @%s",
 			image, ceph.Verified)
-	}
-
-	store, err := openCompatibleStore(cfg)
-	if err != nil {
-		return err
-	}
-
-	// ONE CLUSTER FROM THE GENERATION CHOSEN TO THE BOOT THAT PROVES IT (#2397): the verification below holds to
-	// this binding, so it boots and records the generation this check read.
-	if ctx, err = pinStore(ctx, store); err != nil {
-		return fmt.Errorf("billet images compatible: %w", err)
 	}
 
 	floating := generation == ceph.Verified
@@ -324,6 +344,13 @@ func checkImageCompatible(
 }
 
 func compatibilityBootFailure(image string, floating bool, err error) error {
+	// A STORE THAT COULD NOT BE HELD TO SAYS NOTHING OF THE GUEST (#2397): could-not-tell, never a request for a
+	// replacement, which a host upgrade would pull into whichever cluster its configuration names by then.
+	if errors.Is(err, errStoreNotHeld) {
+		return fmt.Errorf("billet images compatible: whether %s passes a compatibility boot could not be told: %w",
+			image, err)
+	}
+
 	if !floating {
 		return fmt.Errorf("%s is an exact pin with no recorded guest contract and did not pass a compatibility boot; update the exact generation pin before upgrading: %w",
 			image, err)
@@ -827,6 +854,10 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	if cfg.Node.Provider != config.ProviderFirecracker {
 		return fmt.Errorf("billet images verify: this node's provider is %s, and only firecracker "+
 			"boots a guest image; run this on a machine that runs microVMs", cfg.Node.Provider)
+	}
+
+	if ctx, err = holdImagePool(ctx, cfg); err != nil {
+		return fmt.Errorf("billet images verify: %w", err)
 	}
 
 	var override config.ByteSize
@@ -1893,6 +1924,10 @@ func cmdImagesReap(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	if ctx, err = holdImagePool(ctx, cfg); err != nil {
+		return fmt.Errorf("billet images reap: %w", err)
+	}
+
 	// ONE CLUSTER FROM THE PLAN TO THE LAST REMOVAL (#2369): what the reap reads, what it removes and which
 	// kernels it judges unneeded are that cluster's, whatever the configuration does meanwhile.
 	if ctx, err = pinStore(ctx, store); err != nil {
@@ -2818,10 +2853,40 @@ func pinStore(ctx context.Context, store any) (context.Context, error) {
 
 	pinned, id, err := binder.PinStore(ctx, "")
 	if err != nil {
-		return ctx, fmt.Errorf("bind the operation to this node's store: %w", err)
+		return ctx, fmt.Errorf("%w: bind the operation to this node's store: %w", errStoreNotHeld, err)
 	}
 
 	return context.WithValue(pinned, boundStoreKey{}, id), nil
+}
+
+// errStoreNotHeld is a command that could not be held to one store, a cluster measured to be another, one that
+// could not be read, or an image pool that changed: no word on any image.
+var errStoreNotHeld = errors.New("the command could not be held to one store")
+
+// imagePoolKey is the context key under which a command carries the image pool its operation is in.
+type imagePoolKey struct{}
+
+// holdImagePool is ctx held to cfg's image pool, or a refusal where the command that runs this one is in another
+// (#2397). A store's identity is its cluster and its cache pool, so a binding alone lets a configuration read again
+// by a nested command name another image pool of the same cluster, and a generation be verified, or generations
+// reaped, that the outer command never read.
+func holdImagePool(ctx context.Context, cfg *config.Config) (context.Context, error) {
+	pool := ""
+	if cfg.Node != nil && cfg.Node.Ceph != nil {
+		pool = cfg.Node.Ceph.ImagePool
+	}
+
+	held, ok := ctx.Value(imagePoolKey{}).(string)
+	if !ok {
+		return context.WithValue(ctx, imagePoolKey{}, pool), nil
+	}
+
+	if held != pool {
+		return ctx, fmt.Errorf("%w: the configuration names the image pool %q now, and the operation began in %q",
+			errStoreNotHeld, pool, held)
+	}
+
+	return ctx, nil
 }
 
 // boundStoreKey is the context key under which a command carries the store its operation is bound to.
@@ -2849,7 +2914,8 @@ func pinTo(ctx context.Context, store any) (context.Context, error) {
 
 	pinned, _, err := binder.PinStore(ctx, expected)
 	if err != nil {
-		return ctx, fmt.Errorf("bind another of the operation's clients to its store %s: %w", expected, err)
+		return ctx, fmt.Errorf("%w: bind another of the operation's clients to its store %s: %w", errStoreNotHeld,
+			expected, err)
 	}
 
 	return pinned, nil

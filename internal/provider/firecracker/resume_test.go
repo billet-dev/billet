@@ -1144,3 +1144,16 @@ func TestAResumeElsewhereIsRefusedBeforeItReadsTheStore(t *testing.T) {
 		t.Errorf("a resume whose store cannot be read answered %v, want it asked again", err)
 	}
 }
+
+// A RESUME OF A RECORD NAMING NO STORE IS BOUND ALL THE SAME (#2397), to the store its disk is in now, so nothing of
+// it is read unbound; that the record names none is still judged by resumeHostReady.
+func TestAResumeOfARecordNamingNoStoreIsBound(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t)
+
+	ctx, err := r.p.bindResume(t.Context(), aResumeSpec(t), generationRecord{})
+	if err != nil || boundStoreOf(ctx) != "ceph:fake/billet-cache" {
+		t.Errorf("a resume naming no store was bound to %q (%v), want its disk's store", boundStoreOf(ctx), err)
+	}
+}

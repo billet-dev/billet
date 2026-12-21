@@ -286,6 +286,10 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	// removed: the dead locks it sweeps, its completion's cleanup and boot, its import and its verification all hold
 	// to it, through every client they open. Could-not-tell, judged with the architectures' read below: a node that
 	// has not registered goes on to its kernel, unbound.
+	if ctx, err = holdImagePool(ctx, cfg); err != nil {
+		return fmt.Errorf("billet images pull: %w", err)
+	}
+
 	pinned, bindErr := pinStore(ctx, store)
 	if bindErr == nil {
 		ctx = pinned
