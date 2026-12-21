@@ -463,6 +463,10 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 	if cacheService != nil {
 		runnerOpts = append(runnerOpts, node.WithCacheService(cacheService))
 	}
+	// A NODE THAT MAY NOT HOLD ITS STATE DIRECTORY'S LOCK PROVES NO EARLIER PROCESS ENDED (#2347).
+	if cfg.Node.AllowUnlockedDeployment {
+		runnerOpts = append(runnerOpts, node.WithUnlockedCustody())
+	}
 	if cfg.Node.RegistryMirrors != nil {
 		runnerOpts = append(runnerOpts, node.WithRegistryMirrors(*cfg.Node.RegistryMirrors,
 			func() (string, error) { return NodeRegistryMirrorsCA(cfg.Node) }))

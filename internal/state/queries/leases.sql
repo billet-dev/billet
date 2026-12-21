@@ -496,10 +496,22 @@ SELECT CAST(COUNT(*) AS BIGINT) FROM leases
  WHERE tier = @tier AND phase NOT IN ('done','failed');
 
 -- name: RecordLeaseProvedHolder :exec
--- The process a proved custody claim moved an open lease to, and when (#2340): what `billet leases`
--- and `billet check` name a lease fenced to a claimant by. It decides nothing.
-UPDATE leases SET proved_holder = @proved_holder, proved_at = @proved_at
+-- The process a proved custody claim moved an open lease to, when, and the custody hash it registered
+-- with (#2340, #2345): what `billet leases` and `billet check` name a lease fenced to a claimant by,
+-- what a restarted plane restores the claimant's fence from, and what a later process of its host
+-- proves it gone by.
+UPDATE leases SET proved_holder = @proved_holder, proved_at = @proved_at,
+       proved_custody_hash = @proved_custody_hash
  WHERE id = @id AND phase NOT IN ('done','failed');
+
+-- name: ListProvedLeases :many
+-- A node's open leases a proved custody claim moved (#2345), each with its request, its claimant and
+-- the custody hash that claimant registered with: what the node's registration restores their fences
+-- from, quarantined ones included, which the launched set leaves out.
+SELECT id, request_id, proved_holder, proved_custody_hash
+  FROM leases
+ WHERE phase NOT IN ('done','failed') AND node = @node AND proved_holder <> ''
+ ORDER BY id;
 
 -- name: ListFencedUnrenewed :many
 -- Leases a proved custody claim moved that the reaper quarantined and nobody renewed by their
@@ -515,6 +527,7 @@ SELECT id, tier, COALESCE(node, '') AS node, phase, proved_holder, proved_at, he
 -- name: ReadLeaseLaunch :one
 -- A lease's write-once launch facts and its node's current process, read together (#2340): what a
 -- proved custody claim is judged by once the plane that delivered the lease is gone.
-SELECT l.launch_incarnation, l.launch_custody_hash, COALESCE(n.incarnation, '') AS current_incarnation
+SELECT l.launch_incarnation, l.launch_custody_hash, COALESCE(n.incarnation, '') AS current_incarnation,
+       l.proved_holder, l.proved_custody_hash
   FROM leases l LEFT JOIN nodes n ON n.name = l.node
  WHERE l.id = @id;

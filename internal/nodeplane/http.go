@@ -1523,6 +1523,34 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// AND WHAT A PROVED CUSTODY CLAIM MOVED (#2345), whose claimant's fence the adoption restores
+	// before the registrant is given anything: refused, like the reads above, when it cannot be read.
+	var proved map[string]ProvedOwner
+
+	if holders, ok := h.store.(provedHolders); ok {
+		leases, err := holders.ProvedLeases(r.Context(), req.Node)
+		if err != nil {
+			h.log.Warn("could not read which leases a proved custody claim moved on this node; refusing the "+
+				"registration rather than letting it adopt a lease fenced to another process",
+				"node", req.Node, "error", err)
+
+			writeErr(w, http.StatusServiceUnavailable, "", fmt.Sprintf(
+				"could not read the leases a proved claim moved on %s: %v", req.Node, err))
+
+			return
+		}
+
+		proved = make(map[string]ProvedOwner, len(leases))
+		for _, l := range leases {
+			owner := ProvedOwner{Incarnation: l.Holder, RequestID: l.RequestID}
+			if hh, ok := parseCustodyHash(l.CustodyHash); ok {
+				owner.CustodyHash = hh
+			}
+
+			proved[l.ID] = owner
+		}
+	}
+
 	if req.InventoryKnown {
 		if err := checkInventoryPlacement(r.Context(), req.Node, req.Instances, h.store); err != nil {
 			writeStoreErr(w, err)
@@ -1577,7 +1605,7 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request) {
 		open = append(open, id)
 	}
 
-	h.plane.AdoptOwnershipKeeping(req.Node, req.Incarnation, open, quarantined)
+	h.plane.AdoptOwnershipRestoring(req.Node, req.Incarnation, open, quarantined, proved)
 
 	h.log.Info("node registered",
 		"node", req.Node, "provider", req.Provider, "guest_os", req.GuestOS)
@@ -1898,10 +1926,11 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 		if placed == node {
 			claim := CustodyClaim{LeaseID: id, RequestID: lease.RequestID}
 
-			// A PROVED CLAIM IS ALSO JUDGED BY THE LEDGER'S LAUNCH (#2340), read here, outside the
-			// plane's lock, in one read with the node's current process. A read that fails is
-			// could-not-tell, answered as such, never a silent "not held".
-			if req.ProvedOnly {
+			// A CLAIM IS ALSO JUDGED BY THE LEDGER'S LAUNCH (#2340) AND ITS PROVED HOLDER (#2345), read
+			// here, outside the plane's lock, in one read with the node's current process: a proved
+			// claim by the launch, a plain one restored as proved where the ledger names its claimant.
+			// A read that fails is could-not-tell, answered as such, never a silent "not held".
+			{
 				if launches, ok := h.store.(leaseLaunches); ok {
 					launch, err := launches.LeaseLaunch(r.Context(), id)
 					switch {
@@ -1916,9 +1945,13 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 						return
 					}
 
-					claim.Launch = &LedgerLaunch{Incarnation: launch.Incarnation, Current: launch.Current}
+					claim.Launch = &LedgerLaunch{Incarnation: launch.Incarnation, Current: launch.Current,
+						ProvedBy: launch.ProvedHolder}
 					if hh, ok := parseCustodyHash(launch.CustodyHash); ok {
 						claim.Launch.CustodyHash = hh
+					}
+					if hh, ok := parseCustodyHash(launch.ProvedCustodyHash); ok {
+						claim.Launch.ProvedHash = hh
 					}
 				}
 			}
@@ -1958,7 +1991,8 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 		// so a write that fails is said and the claim stands.
 		if req.ProvedOnly {
 			if holders, ok := h.store.(provedHolders); ok {
-				if err := holders.RecordProvedHolder(lookup, id, incarnation); err != nil {
+				if err := holders.RecordProvedHolder(lookup, id, incarnation,
+					h.plane.CustodyHashOf(node, incarnation)); err != nil {
 					h.log.Warn("could not record the process a proved custody claim moved a lease to; "+
 						"billet leases will not name it if it stops renewing", "node", node, "lease", id,
 						"incarnation", incarnation, "error", err)
@@ -1975,9 +2009,11 @@ type leaseLaunches interface {
 	LeaseLaunch(ctx context.Context, leaseID string) (alloc.LeaseLaunch, error)
 }
 
-// provedHolders is a lease store that records the process a proved claim moved a lease to (#2340).
+// provedHolders is a lease store that records the process a proved claim moved a lease to (#2340),
+// with the custody hash it registered with, and lists a node's leases so moved (#2345).
 type provedHolders interface {
-	RecordProvedHolder(ctx context.Context, leaseID, holder string) error
+	RecordProvedHolder(ctx context.Context, leaseID, holder, custodyHash string) error
+	ProvedLeases(ctx context.Context, node string) ([]alloc.ProvedLease, error)
 }
 
 // THE PRODUCTION STORE KEEPS BOTH, or a proved claim judges nothing by the ledger and names nobody.

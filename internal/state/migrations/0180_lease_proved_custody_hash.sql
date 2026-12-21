@@ -1,0 +1,22 @@
+-- migration 180: lease_proved_custody_hash
+--
+-- A PROVED CUSTODY CLAIM'S FENCE SURVIVES A CONTROLLER (#2345), AND ITS ONE WAY OUT IS A PROOF (#2347).
+-- A proved claim (#2332, #2340) moves a lease to its claimant, a superseded process of the node, which
+-- alone may renew it: the node's current process is answered held_elsewhere. The plane kept that mark
+-- in its memory alone, so a restarted or promoted controller let the current process adopt the lease
+-- again beside its claimant. `proved_holder` (migration 174) named the claimant and decided nothing;
+-- `proved_custody_hash` is the custody hash that claimant registered with, written with it by the
+-- proved move, which the plane restores the claimant's fence from at the node's next registration or
+-- its claim. And it is the claimant's secret a later process of its host presents to take the lease on
+-- (a node holds its state directory's lock for its whole life, so a process that knows an earlier
+-- one's secret began after that one ended): the proof the claimant is gone, never a time.
+--
+-- Empty is not recorded: a lease no proved claim moved, or one moved before this migration, whose
+-- fence lives in the plane's memory alone, as before.
+--
+-- Everything between the markers below is PUBLISHED BYTES; the prose is not.
+-- Reformat one tab and every ledger that applied this migration refuses to open.
+
+-- +billet:statement
+ALTER TABLE leases ADD COLUMN proved_custody_hash TEXT NOT NULL DEFAULT ''
+-- +billet:end

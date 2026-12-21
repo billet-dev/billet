@@ -245,6 +245,10 @@ type Runner struct {
 	// capacity quietly climbed to six times its budget once already.
 	ttl func() time.Duration
 
+	// unlockedCustody is a node run with allow_unlocked_deployment (WithUnlockedCustody), which
+	// makes no exit claim (#2347): the proof that an earlier process of its host has ended is the state
+	// directory's lock, which such a node may not hold.
+	unlockedCustody bool
 	// maxCustody optionally bounds how long compute may be held. Zero means no
 	// bound; see DefaultMaxCustody for why that is the default.
 	maxCustody time.Duration
@@ -302,6 +306,13 @@ type Option func(*Runner)
 // worse than one that was never claimed.
 func WithMaxCustody(d time.Duration) Option {
 	return func(r *Runner) { r.maxCustody = d }
+}
+
+// WithUnlockedCustody marks a node run with allow_unlocked_deployment, which makes no exit claim on
+// a lease fenced to another process (#2347): a copy of its state directory run beside it could hold
+// a live process's custody secret, so presenting one proves nothing ended.
+func WithUnlockedCustody() Option {
+	return func(r *Runner) { r.unlockedCustody = true }
 }
 
 // WithCacheService gives Firecracker guests the node-local sticky-disk endpoint.
@@ -1479,6 +1490,44 @@ type custodyClaimer interface {
 	ClaimPredecessors(ctx context.Context, leaseIDs []string) ([]string, error)
 }
 
+// claimFromEndedHolder makes this process's one exit claim on a lease the plane answered held
+// elsewhere, for an instance it holds (#2347): a proved custody claim with its host's earlier processes'
+// secrets, which moves the lease to it only where its claimant is among them. A node holds its state
+// directory's lock for its whole life, so a process that knows an earlier one's secret began after that
+// one ended: the claimant is proved gone, never timed out. A claimant still running is not among them,
+// and nothing moves. It answers whether this process holds the lease now.
+func (r *Runner) claimFromEndedHolder(ctx context.Context, leaseID string) bool {
+	if r.unlockedCustody {
+		r.log.Info("another process of this node holds this lease on its custody claim, and this node runs "+
+			"with allow_unlocked_deployment, so it cannot prove that process ended; leaving it",
+			"lease", leaseID)
+
+		return false
+	}
+
+	claimer, ok := r.alloc.(custodyClaimer)
+	if !ok {
+		return false
+	}
+
+	held, err := claimer.ClaimPredecessors(ctx, []string{leaseID})
+	if err != nil {
+		r.log.Warn("could not claim a lease another process of this node held, by that process's secret; "+
+			"leaving it to that process", "lease", leaseID, "error", err)
+
+		return false
+	}
+
+	if !slices.Contains(held, leaseID) {
+		return false
+	}
+
+	r.log.Info("the process that held this lease on its custody claim has ended, proved by its secret; "+
+		"this process holds it now", "lease", leaseID)
+
+	return true
+}
+
 // survivor is a running job a recovery adopted, whose adoption is settled once every survivor is
 // held.
 type survivor struct {
@@ -1911,10 +1960,17 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 			default:
 				var a adoption
 				var err error
-				if lease.Phase == alloc.PhaseQuarantine {
-					a, err = r.takeQuarantinedCustody(ctx, lease, inst)
-				} else {
-					a, err = r.takeCustody(ctx, lease, inst, true)
+				take := func() (adoption, error) {
+					if lease.Phase == alloc.PhaseQuarantine {
+						return r.takeQuarantinedCustody(ctx, lease, inst)
+					}
+
+					return r.takeCustody(ctx, lease, inst, true)
+				}
+				a, err = take()
+				// ITS CLAIMANT ENDED (#2347): taken again once this process holds the lease on the proof.
+				if errors.Is(err, dispatch.ErrHeldElsewhere) && r.claimFromEndedHolder(ctx, leaseID) {
+					a, err = take()
 				}
 				// ANOTHER PROCESS OF THIS NODE HOLDS IT ON A PROVED CLAIM (#2340): not this process's to
 				// adopt, destroy or fail on. Whatever the take left in custody, Tend lets go.
@@ -2474,6 +2530,11 @@ func (r *Runner) adoptQuarantined(ctx context.Context, leaseID string, inst *pro
 	}
 
 	a, err := r.takeQuarantinedCustody(ctx, lease, inst)
+
+	// ITS CLAIMANT ENDED (#2347): taken again once this process holds the lease on the proof.
+	if errors.Is(err, dispatch.ErrHeldElsewhere) && r.claimFromEndedHolder(ctx, leaseID) {
+		a, err = r.takeQuarantinedCustody(ctx, lease, inst)
+	}
 
 	// ANOTHER PROCESS OF THIS NODE HOLDS IT ON A PROVED CLAIM (#2340): not this process's to adopt,
 	// and nothing to fail on every sweep; the instance stays, its capacity charged.

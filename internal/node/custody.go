@@ -599,6 +599,12 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 		// as a guess: the hold is let go, and nothing is destroyed or released, since the compute is
 		// that process's. The sweep leaves its instance alone while its lease is open here.
 		if errors.Is(err, dispatch.ErrHeldElsewhere) {
+			// UNLESS THAT PROCESS ENDED (#2347), proved by its secret: then the hold is this process's,
+			// renewed from the next pass.
+			if r.claimFromEndedHolder(ctx, c.leaseID) {
+				return nil
+			}
+
 			r.log.Info("another process of this node holds this lease on its custody claim; letting "+
 				"this process's hold go and destroying nothing", "lease", c.leaseID, "name", c.name)
 
