@@ -229,8 +229,20 @@ run "every_grant_is_the_generators_with_its_placeholders_replaced" {
   assert {
     condition = alltrue([for p in [aws_iam_role_policy.host_node.policy, aws_iam_role_policy.host_controller.policy,
       aws_iam_role_policy.image_builder.policy, aws_iam_role_policy.build.policy] :
-    !strcontains(p, "000000000000") && !strcontains(p, "us-west-2") && length(regexall("TF[A-Z]+|tf[a-z]+bucket", p)) == 0])
+      !strcontains(p, "000000000000") && !strcontains(p, "us-west-2") && length(regexall("TF[A-Z]+|tf[a-z]+bucket", p)) == 0 &&
+    !strcontains(p, "decafbad")])
     error_message = "a grant still names a placeholder the module replaces"
+  }
+
+  # THE MICROVM GRANTS ARE THIS DEPLOYMENT'S BY THE OWNER TAG'S VALUE (#2367), measured honoured by every
+  # action they scope: the node's run, read, token, end and delete, and the builder's create and tagging.
+  assert {
+    condition = (
+      length(regexall("\"aws:ResourceTag/sh.billet.owner\": \"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\"", aws_iam_role_policy.host_node.policy)) == 2 &&
+      length(regexall("\"aws:RequestTag/sh.billet.owner\": \"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\"", aws_iam_role_policy.image_builder.policy)) == 2 &&
+      !strcontains(aws_iam_role_policy.host_node.policy, "\"Null\"") && !strcontains(aws_iam_role_policy.image_builder.policy, "\"Null\"")
+    )
+    error_message = "the MicroVM grants are not scoped to this deployment's identity by the owner tag's value"
   }
 
   assert {

@@ -28,17 +28,22 @@ const (
 	browserSealingPlaceholder   = "arn:aws:kms:us-west-2:000000000000:key/TFSEALINGKEY"
 	browserBackupsPlaceholder   = "tfbackupsbucket"
 	browserBackupKeyPlaceholder = "arn:aws:kms:us-west-2:000000000000:key/TFBACKUPKEY"
+	// browserOwnerPlaceholder is the deployment identity the MicroVM grants are scoped to (#2367): a
+	// valid one, holding neither the account's nor the region's placeholder, so the module replaces it
+	// after both and a real identity is never rewritten by them.
+	browserOwnerPlaceholder = "decafbaddecafbaddecafbaddecafbad"
 )
 
 // browserDeploymentPolicyCases are the module's four principals' grants, each what `billet init iam`
 // prints for a lambda-microvm node and its control plane on one host (ADR-057's beta shape): the
 // node's, the image builder it assumes, the build role Lambda builds as, and the control plane's
-// contexts bucket, sealing key and backups bucket under its own key (#2237). Ownership is by the owner tag's presence, since the module's
-// deployment is the one billet deployment in its account (#2201).
+// contexts bucket, sealing key and backups bucket under its own key (#2237). Ownership is by the owner tag's value, the
+// deployment identity the module fixes before billet first starts (#2367), measured honoured by every MicroVM action
+// these grants scope on 2026-12-21.
 func browserDeploymentPolicyCases() map[string]awspolicy.Inputs {
 	return map[string]awspolicy.Inputs{
 		"node-policy.json": {
-			Partition: "aws", Region: browserRegionPlaceholder, NoCompute: true,
+			Partition: "aws", Region: browserRegionPlaceholder, NoCompute: true, Owner: browserOwnerPlaceholder,
 			LambdaMicroVM: &awspolicy.LambdaMicroVM{
 				Account: browserAccountPlaceholder, EgressConnector: browserConnectorPlaceholder,
 				Build: &awspolicy.LambdaMicroVMBuild{
@@ -48,6 +53,7 @@ func browserDeploymentPolicyCases() map[string]awspolicy.Inputs {
 		},
 		"image-builder-policy.json": {
 			Partition: "aws", DNSSuffix: "amazonaws.com", Region: browserRegionPlaceholder, NoCompute: true,
+			Owner: browserOwnerPlaceholder,
 			LambdaMicroVMImageBuilder: &awspolicy.LambdaMicroVMImageBuilder{BuildRole: browserBuildRolePlaceholder},
 		},
 		"build-role-policy.json": {
@@ -118,7 +124,7 @@ func TestTheBrowserDeploymentModuleReplacesEveryPlaceholder(t *testing.T) {
 	for _, p := range []string{`"` + browserAccountPlaceholder + `"`, `"` + browserRegionPlaceholder + `"`,
 		":network-connector:TFCONNECTOR", ":role/TFIMAGEBUILDER", ":role/TFBUILDROLE", ":key/TFSEALINGKEY",
 		":key/TFBACKUPKEY", `"` + browserArtifactsPlaceholder + `"`, `"` + browserContextsPlaceholder + `"`,
-		`"` + browserBackupsPlaceholder + `"`} {
+		`"` + browserBackupsPlaceholder + `"`, `"` + browserOwnerPlaceholder + `"`} {
 		if !strings.Contains(string(main), p) {
 			t.Errorf("iam.tf does not replace %s", p)
 		}
