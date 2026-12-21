@@ -56,7 +56,13 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 	}
 
 	intents := cfg.CachePool + "/" + claimIntentsImage
-	_, statErr := realRBD(t.Context(), bin, cfg, "info", intents)
+
+	// THE INTENTS IMAGE IS THIS TEST'S ONLY ON THE CLUSTER'S WORD THAT IT WAS ABSENT, never on a read that failed.
+	statOut, statErr := realRBD(t.Context(), bin, cfg, "info", intents)
+	if statErr != nil && !isNoSuchFile(fmt.Errorf("%w: %s", statErr, statOut)) {
+		t.Fatalf("could not tell whether %s exists: %v: %s", intents, statErr, statOut)
+	}
+
 	intentsBefore := statErr == nil
 
 	// THE INTENTS IMAGE GOES ONLY IF THIS TEST MADE IT AND IT HOLDS NOTHING.

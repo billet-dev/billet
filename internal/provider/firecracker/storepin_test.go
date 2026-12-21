@@ -21,11 +21,17 @@ func TestAHeldClonesAndADiscardRunBoundToTheirStore(t *testing.T) {
 	h.launchSpec(t, spec)
 
 	h.disk.mu.Lock()
-	clones := slices.Clone(h.disk.boundClones)
+	clones, resolves := slices.Clone(h.disk.boundClones), slices.Clone(h.disk.resolveStores)
 	h.disk.mu.Unlock()
 
 	if len(clones) != 1 || !clones[0] {
 		t.Fatalf("the held build's clones ran bound %v, want its one clone bound", clones)
+	}
+
+	// ITS GENERATION AND ITS KERNEL RESOLVED UNDER THE SAME BINDING, before anything of the store is read.
+	if len(resolves) == 0 || slices.ContainsFunc(resolves, func(s string) bool { return s != spec.ExpectedStore }) {
+		t.Errorf("the held build's generation and kernel were resolved bound to %v, want each to %s", resolves,
+			spec.ExpectedStore)
 	}
 
 	// ITS STORE READ ONCE, its pin's read in the place of the read a launch always made (#2369): the clone and
@@ -70,6 +76,11 @@ func TestASuspensionIsBoundToItsRootsStore(t *testing.T) {
 
 	h, _, _, _, _ := suspendTestHarness(t)
 
+	res, err := resourcesOf(h.p.jailFor(theInstance))
+	if err != nil || res.RootStore == "" {
+		t.Fatalf("the workspace's root records the store %q (%v), want one", res.RootStore, err)
+	}
+
 	if _, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	}); err != nil {
@@ -80,7 +91,8 @@ func TestASuspensionIsBoundToItsRootsStore(t *testing.T) {
 	stores := slices.Clone(h.disk.snapshotStores)
 	h.disk.mu.Unlock()
 
-	if len(stores) == 0 || slices.Contains(stores, "") {
-		t.Errorf("the suspension's snapshots were bound to %v, want every one to its root's store", stores)
+	if len(stores) == 0 || slices.ContainsFunc(stores, func(s string) bool { return s != res.RootStore }) {
+		t.Errorf("the suspension's snapshots were bound to %v, want every one to its root's store %s", stores,
+			res.RootStore)
 	}
 }

@@ -34,8 +34,9 @@ const (
 // fakeStore is the site's Ceph store as a Disk sees it.
 type fakeStore struct {
 	mu sync.Mutex
-	// boundReleases says, for each origin released, whether it ran under a context this store bound (#2369).
-	boundReleases []bool
+	// boundReleases says, for each origin released, whether it ran under a context this store bound (#2369), and
+	// boundClones the same of each clone made in the store.
+	boundReleases, boundClones []bool
 	// origins is each origin in the pool and its generation.
 	origins map[string]string
 	created int
@@ -105,9 +106,11 @@ func (s *fakeStore) heldElsewhere(id, origin string) bool {
 	return ok
 }
 
-func (s *fakeStore) CloneRoot(_ context.Context, image, name string, _ config.ByteSize) (string, error) {
+func (s *fakeStore) CloneRoot(ctx context.Context, image, name string, _ config.ByteSize) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	s.boundClones = append(s.boundClones, ctx.Value(storePin{}) != nil)
 
 	if s.recorded[name] == "" {
 		s.unrecorded = append(s.unrecorded, name)
@@ -3717,4 +3720,28 @@ func (s *fakeStore) PinStore(ctx context.Context, expected string) (context.Cont
 	}
 
 	return context.WithValue(ctx, storePin{}, true), id, nil
+}
+
+// A LAUNCH THE POOL CANNOT TAKE IS RECORDED IN, AND CLONED IN, ONE CLUSTER (#2369): the store recorded for it and
+// the clone made there are that one cluster's, whatever its configuration does between them, and its store asked
+// once.
+func TestAFallbackCloneIsBoundToTheStoreItRecords(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.host.status = "0 2097152 thin-pool 1 10/4096 16384000/16384000 - out_of_data_space discard_passdown " +
+		"error_if_no_space - 1024"
+
+	if _, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA)); err != nil {
+		t.Fatal(err)
+	}
+
+	h.store.mu.Lock()
+	bound, asked := slices.Clone(h.store.boundClones), h.store.storeIDs
+	h.store.mu.Unlock()
+
+	if !slices.Equal(bound, []bool{true}) || asked != 1 {
+		t.Errorf("the fallback's clones ran bound %v with its store asked %d times, want one clone bound and one "+
+			"ask", bound, asked)
+	}
 }

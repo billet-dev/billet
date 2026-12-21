@@ -397,8 +397,9 @@ type fakeDisk struct {
 	// bound to its store (#2369), and discardStores the store each discard was bound to, "" for none.
 	boundClones, boundDiscards []bool
 	discardStores              []string
-	// snapshotStores is the store each suspension's snapshot was bound to, "" for none (#2369).
-	snapshotStores []string
+	// snapshotStores is the store each suspension's snapshot was bound to, "" for none (#2369), and
+	// resolveStores the same of each generation and kernel resolved.
+	snapshotStores, resolveStores []string
 	// storeReads counts the times this disk was asked which store it is on, a pin's read among them (#2369).
 	storeReads int
 
@@ -1047,9 +1048,11 @@ func (d *fakeDisk) goldenCalls() (published, withdrawn, cloned []string) {
 // resolve stands in for the store turning `@verified` into a generation. The fake
 // answers with whatever it is given unless a test says otherwise, because almost
 // every test is about something else.
-func (d *fakeDisk) ResolveGeneration(_ context.Context, image, contract string) (string, error) {
+func (d *fakeDisk) ResolveGeneration(ctx context.Context, image, contract string) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+
+	d.resolveStores = append(d.resolveStores, boundStoreOf(ctx))
 	d.resolvedContract = contract
 	d.resolvedImages = append(d.resolvedImages, image)
 
@@ -1127,9 +1130,11 @@ func (d *fakeDisk) DiscardRoot(ctx context.Context, name string) error {
 	return d.discardErr
 }
 
-func (d *fakeDisk) KernelFor(_ context.Context, image, generation string) (string, bool, error) {
+func (d *fakeDisk) KernelFor(ctx context.Context, image, generation string) (string, bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+
+	d.resolveStores = append(d.resolveStores, boundStoreOf(ctx))
 
 	d.kernelAsked = append(d.kernelAsked, image+"@"+generation)
 
@@ -2567,8 +2572,13 @@ type diskPin struct{}
 
 // PinStore binds ctx to this disk's store, as the Ceph client binds an operation to one cluster (#2369).
 func (d *fakeDisk) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
-	// A CONTEXT BOUND ALREADY ASKS NOTHING, as the Ceph client's pin answers its own.
-	if pinned, ok := ctx.Value(diskPin{}).(string); ok && (expected == "" || pinned == expected) {
+	// A CONTEXT BOUND ALREADY ASKS NOTHING, as the Ceph client's pin answers its own, and is held to expected the
+	// same way: never bound again elsewhere.
+	if pinned, ok := ctx.Value(diskPin{}).(string); ok {
+		if expected != "" && pinned != expected {
+			return ctx, "", errors.New("the operation is bound to " + pinned + ", not " + expected)
+		}
+
 		return ctx, pinned, nil
 	}
 
@@ -2586,8 +2596,13 @@ func (d *fakeDisk) PinStore(ctx context.Context, expected string) (context.Conte
 
 // PinRootStore binds ctx to the store recorded once RootStoreHolds proves it (#2369).
 func (d *fakeDisk) PinRootStore(ctx context.Context, name, recorded string) (context.Context, error) {
-	// A CONTEXT BOUND ALREADY TO THE STORE RECORDED ASKS NOTHING, as the Ceph client's pin answers its own.
-	if pinned, ok := ctx.Value(diskPin{}).(string); ok && pinned == recorded {
+	// A CONTEXT BOUND ALREADY ASKS NOTHING, as the Ceph client's pin answers its own, and one bound elsewhere is
+	// refused, never bound again.
+	if pinned, ok := ctx.Value(diskPin{}).(string); ok {
+		if pinned != recorded {
+			return ctx, errors.New("the operation is bound to " + pinned + ", not " + recorded)
+		}
+
 		return ctx, nil
 	}
 

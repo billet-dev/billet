@@ -201,21 +201,21 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w: %w", provider.ErrSuspendAborted, err)
 	}
 
-	shape, err := p.admitSuspend(ctx, j, &res, req.Instance)
-	if err != nil {
-		return provider.GenerationEvidence{}, err
-	}
-
-	// BOUND TO THE STORE ITS ROOT WAS MADE IN (#2369), as admitSuspend proved it, before anything of the
-	// suspension is touched: what it snapshots, renames and removes is that cluster's, whatever the configuration
-	// does meanwhile. Asked after the checks that read this host alone, so a VMM proved ended is said so however
-	// the cluster answers.
+	// BOUND TO THE STORE ITS ROOT WAS MADE IN (#2369), before its admission finishes a woken resume's cleanup and
+	// before anything of the suspension is touched: what either snapshots, renames and removes is that cluster's,
+	// whatever the configuration does meanwhile. Asked after the checks that read this host alone, so a VMM proved
+	// ended is said so however the cluster answers, and a store not held aborts this suspension, begun nowhere.
 	pinned, err := p.rootStoreHolds(ctx, req.Instance, res)
 	if err != nil {
 		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w: %w", provider.ErrSuspendAborted, err)
 	}
 
 	ctx = pinned
+
+	shape, err := p.admitSuspend(ctx, j, &res, req.Instance)
+	if err != nil {
+		return provider.GenerationEvidence{}, err
+	}
 
 	// ITS ROOM HELD UNTIL ITS CAPTURE RETURNS, beside every other suspension's and resume's (#1687).
 	release, err := p.reserveRoom(shape.Memory)

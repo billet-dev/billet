@@ -1317,9 +1317,9 @@ func (d *Disk) cloneInStore(
 	record func(store string) error,
 ) (string, error) {
 	// ASKED WITH NO LOCK HELD, RIGHT BEFORE THE RECORD: a store slow to answer holds up
-	// no volume's clone or discard, and the store recorded is the one the clone is
-	// asked of next.
-	store, err := d.store.StoreID(ctx)
+	// no volume's clone or discard. BOUND WHERE THE STORE BINDS (#2369): the store recorded
+	// is the one the clone is made in, whatever its configuration does meanwhile.
+	pinned, store, err := pinnedStore(ctx, d.store)
 	if err == nil && store == "" {
 		err = errors.New("the store named none")
 	}
@@ -1333,7 +1333,7 @@ func (d *Disk) cloneInStore(
 		return "", fmt.Errorf("thinroot: record that %s is made in %s, before it is: %w", name, store, err)
 	}
 
-	device, err := d.store.CloneRoot(ctx, generation, name, capacity)
+	device, err := d.store.CloneRoot(pinned, generation, name, capacity)
 	if err != nil {
 		return "", err
 	}

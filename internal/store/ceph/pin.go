@@ -148,7 +148,8 @@ var ErrStoreElsewhere = errors.New("ceph: this node's store is not the one the o
 type pinCache struct {
 	mu      sync.Mutex
 	entries map[string]cachedPin
-	// learned is the store the cache's own operations last found this client on (pinCacheOperation).
+	// learned is the store the cache's own operations first found this client on (pinCacheOperation), for the
+	// process's life.
 	learned string
 }
 
@@ -242,10 +243,11 @@ func (c *Client) heldTo(unpinned, pinned context.Context, p *pinned, expected st
 }
 
 // pinCacheOperation is pinOperation for the cache's own operations at a job's start and end (#2369), which run
-// once a job: bound to the store this client last found itself on, so its monitor map is reused within pinReuse
-// and the store compared every time, rather than `mon dump` asked once a job (134 ms measured, 2026-12-21). A
-// store the configuration has moved from is refused for the operation that finds it, and forgotten, so the next
-// learns where the client is now; nothing of one store's is acted on in another.
+// once a job: bound to the store this client's cache first found itself on, so its monitor map is reused within
+// pinReuse and the store compared every time, rather than `mon dump` asked once a job (134 ms measured,
+// 2026-12-21). That store is the cache's for the process's life, as its volumes, candidates and writers are: a
+// configuration moved to another store is refused for every operation, a retry of one begun in the first among
+// them, until the node is started again on it. Nothing of one store's is acted on in another.
 func (c *Client) pinCacheOperation(ctx context.Context) (context.Context, error) {
 	if pinOf(ctx, c) != nil {
 		return ctx, nil
@@ -256,17 +258,24 @@ func (c *Client) pinCacheOperation(ctx context.Context) (context.Context, error)
 	c.pins.mu.Unlock()
 
 	pinned, store, err := c.PinStore(ctx, learned)
+	if err != nil || learned != "" {
+		return pinned, err
+	}
 
+	// THE FIRST TO LEARN IT DECIDES IT, under the lock, and one that found another store meanwhile is refused.
 	c.pins.mu.Lock()
-	switch {
-	case errors.Is(err, ErrStoreElsewhere):
-		c.pins.learned = ""
-	case err == nil:
+	defer c.pins.mu.Unlock()
+
+	if c.pins.learned == "" {
 		c.pins.learned = store
 	}
-	c.pins.mu.Unlock()
 
-	return pinned, err
+	if c.pins.learned != store {
+		return ctx, fmt.Errorf("%w: it is %s, and this cache's operations are in %s", ErrStoreElsewhere, store,
+			c.pins.learned)
+	}
+
+	return pinned, nil
 }
 
 // pinOperation is ctx bound to one cluster for one of c's own operations that removes or discards something,
@@ -305,7 +314,7 @@ func (c *Client) pinnedArgs(ctx context.Context, args []string) ([]string, error
 }
 
 // exec runs one ceph or rbd command of ctx's operation: the one place every one of c's commands is started. A
-// command that fails under a pin drops the client's reused monitor maps, which may be why.
+// command that fails under a pin drops the client's reused monitor maps, which may be why (dropOnFailure).
 func (c *Client) exec(ctx context.Context, bin string, args []string) ([]byte, error) {
 	args, err := c.pinnedArgs(ctx, args)
 	if err != nil {
@@ -313,11 +322,18 @@ func (c *Client) exec(ctx context.Context, bin string, args []string) ([]byte, e
 	}
 
 	out, err := c.run(ctx, bin, args)
-	if err != nil && pinOf(ctx, c) != nil {
-		c.pins.drop()
-	}
+	c.dropOnFailure(ctx, err)
 
 	return out, err
+}
+
+// dropOnFailure drops c's reused monitor maps once a command under c's pin failed, unless its failure is the
+// pinned cluster's own answer that what it named does not exist (isNoSuchFile), which says nothing against the
+// map: a cache's miss, asked at most jobs' start, keeps the map it proved.
+func (c *Client) dropOnFailure(ctx context.Context, err error) {
+	if err != nil && pinOf(ctx, c) != nil && !isNoSuchFile(err) {
+		c.pins.drop()
+	}
 }
 
 // execStream is exec for a command whose input and output are streams.
@@ -328,9 +344,7 @@ func (c *Client) execStream(ctx context.Context, bin string, args []string, in i
 	}
 
 	err = c.stream(ctx, bin, args, in, out)
-	if err != nil && pinOf(ctx, c) != nil {
-		c.pins.drop()
-	}
+	c.dropOnFailure(ctx, err)
 
 	return err
 }

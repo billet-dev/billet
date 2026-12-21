@@ -567,29 +567,57 @@ func TestAPlaneTooOldToSayIsAskedNothing(t *testing.T) {
 	}
 }
 
-// evictPin marks a context a bindingHolder bound.
+// evictPin marks a context a bindingHolder bound, by the number of the binding.
 type evictPin struct{}
 
-// bindingHolder is an evictingHolder whose store binds an operation to one cluster, and records whether its marks
-// and its eviction ran bound (#2369).
+// bindingHolder is an evictingHolder whose store binds an operation to one cluster, each binding a number of its
+// own, and records which binding each quota read, mark and eviction ran under, 0 for none (#2369).
 type bindingHolder struct {
 	*evictingHolder
-	bound []bool
+	pins  int
+	bound []int
 }
 
 func (b *bindingHolder) PinStore(ctx context.Context, _ string) (context.Context, string, error) {
-	return context.WithValue(ctx, evictPin{}, true), "ceph:fsid/billet-cache", nil
+	if _, ok := ctx.Value(evictPin{}).(int); ok {
+		return ctx, "ceph:fsid/billet-cache", nil
+	}
+
+	b.pins++
+
+	return context.WithValue(ctx, evictPin{}, b.pins), "ceph:fsid/billet-cache", nil
+}
+
+func (b *bindingHolder) note(ctx context.Context) {
+	n := 0
+	if bound, ok := ctx.Value(evictPin{}).(int); ok {
+		n = bound
+	}
+
+	b.bound = append(b.bound, n)
+}
+
+func (b *bindingHolder) RefQuotas(ctx context.Context) (map[string]int64, int, error) {
+	b.note(ctx)
+
+	return b.evictingHolder.RefQuotas(ctx)
+}
+
+func (b *bindingHolder) KeyGenerations(ctx context.Context) (ceph.GenerationReport, error) {
+	b.note(ctx)
+
+	return b.evictingHolder.KeyGenerations(ctx)
 }
 
 func (b *bindingHolder) SetQuotaMarks(ctx context.Context, scopes []string, take []ceph.QuotaMark,
 ) ([]string, error) {
-	b.bound = append(b.bound, ctx.Value(evictPin{}) != nil)
+	b.note(ctx)
 
 	return b.evictingHolder.SetQuotaMarks(ctx, scopes, take)
 }
 
 func (b *bindingHolder) Evict(ctx context.Context, age time.Duration) error {
-	b.bound = append(b.bound, ctx.Value(evictPin{}) != nil)
+	b.note(ctx)
 
 	return b.evictingHolder.Evict(ctx, age)
 }
@@ -612,7 +640,10 @@ func TestTheEvictionPassMarksAndEvictsBoundToOneCluster(t *testing.T) {
 	evictPass(t.Context(), store, func(context.Context) error { return nil }, make(chan struct{}), quotaNamespace,
 		nil, slog.New(slog.DiscardHandler))
 
-	if !slices.Equal(store.bound, []bool{true, true}) {
-		t.Errorf("the marks and the eviction ran bound %v, want both bound", store.bound)
+	// EVERY READ, MARK AND EVICTION UNDER THE ONE BINDING.
+	if len(store.bound) < 4 || slices.ContainsFunc(store.bound, func(n int) bool { return n != 1 }) ||
+		store.pins != 1 {
+		t.Errorf("the quotas' reads, the marks and the eviction ran under bindings %v of %d, want all under the "+
+			"one", store.bound, store.pins)
 	}
 }

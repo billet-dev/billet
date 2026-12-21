@@ -692,6 +692,19 @@ func (d *retryingDisk) CloneRootRecording(
 	return d.CloneRoot(ctx, image, name, capacity)
 }
 
+// PinStore binds nothing, as a thin pool's disk, whose root is its own until it falls back to a store, binds
+// nothing at a launch (#2369): it answers the store RootStoreID names.
+func (d *retryingDisk) PinStore(ctx context.Context, _ string) (context.Context, string, error) {
+	id, err := d.RootStoreID(ctx)
+
+	return ctx, id, err
+}
+
+// PinRootStore proves the store recorded holds name and binds nothing, as PinStore.
+func (d *retryingDisk) PinRootStore(ctx context.Context, name, recorded string) (context.Context, error) {
+	return ctx, d.RootStoreHolds(ctx, name, recorded)
+}
+
 func (d *retryingDisk) DiscardRootRecorded(ctx context.Context, name, recorded string) error {
 	d.mu.Lock()
 	d.discarded = append(d.discarded, name+"@"+recorded)

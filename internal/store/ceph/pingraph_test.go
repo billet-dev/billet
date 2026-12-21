@@ -31,13 +31,15 @@ var pinCalls = map[string]bool{"pinOperation": true, "pinCacheOperation": true, 
 
 // unpinnedMethods are the exported methods of Client and Homes in files whose call graph, by name (every function
 // of a name a call names taken as called, which can only add reach), reaches a destructive command and that do
-// not bind their operation first: a top-level statement assigning a pin's context to ctx, unconditionally, with
-// an error guard at once after it, and nothing before it that reaches a destructive command, by a call or by a
-// command's own words.
+// not bind their operation first: a top-level statement assigning to ctx a pin the method's own receiver takes of
+// ctx, unconditionally, with an error guard at once after it, nothing before it, in its arguments or in its guard
+// that reaches a destructive command, by a call or by a command's own words, and ctx never assigned again but
+// from itself.
 func unpinnedMethods(files []*ast.File) []string {
 	type fn struct {
-		decl *ast.FuncDecl
-		recv string
+		decl     *ast.FuncDecl
+		recv     string
+		recvName string
 	}
 
 	funcs := map[string][]fn{}
@@ -49,16 +51,20 @@ func unpinnedMethods(files []*ast.File) []string {
 				continue
 			}
 
-			recv := ""
+			recv, recvName := "", ""
 			if fd.Recv != nil && len(fd.Recv.List) == 1 {
 				if star, ok := fd.Recv.List[0].Type.(*ast.StarExpr); ok {
 					if id, ok := star.X.(*ast.Ident); ok {
 						recv = id.Name
 					}
 				}
+
+				if len(fd.Recv.List[0].Names) == 1 {
+					recvName = fd.Recv.List[0].Names[0].Name
+				}
 			}
 
-			funcs[fd.Name.Name] = append(funcs[fd.Name.Name], fn{decl: fd, recv: recv})
+			funcs[fd.Name.Name] = append(funcs[fd.Name.Name], fn{decl: fd, recv: recv, recvName: recvName})
 		}
 	}
 
@@ -130,20 +136,43 @@ func unpinnedMethods(files []*ast.File) []string {
 		}
 	}
 
-	// pinsCtx says stmt assigns a pin's context to ctx, and names the error it assigns beside it.
-	pinsCtx := func(stmt ast.Stmt) (string, bool) {
+	// reachesDestructive says n reaches a destructive command, by a call or by a command's own words.
+	reachesDestructive := func(n ast.Node) bool {
+		if destructive(n) {
+			return true
+		}
+
+		for _, c := range callees(n) {
+			if reaches[c] {
+				return true
+			}
+		}
+
+		return false
+	}
+
+	isIdent := func(e ast.Expr, name string) bool {
+		id, ok := e.(*ast.Ident)
+
+		return ok && id.Name == name
+	}
+
+	// pinsCtx says stmt assigns to ctx a pin recv takes of ctx, reaching nothing destructive in its arguments, and
+	// names the error it assigns beside it.
+	pinsCtx := func(stmt ast.Stmt, recv string) (string, bool) {
 		as, ok := stmt.(*ast.AssignStmt)
 		if !ok || len(as.Rhs) != 1 || len(as.Lhs) < 2 {
 			return "", false
 		}
 
 		call, ok := as.Rhs[0].(*ast.CallExpr)
-		if !ok {
+		if !ok || len(call.Args) == 0 || !isIdent(call.Args[0], "ctx") ||
+			slices.ContainsFunc(call.Args, func(a ast.Expr) bool { return reachesDestructive(a) }) {
 			return "", false
 		}
 
 		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || !pinCalls[sel.Sel.Name] {
+		if !ok || !pinCalls[sel.Sel.Name] || !isIdent(sel.X, recv) {
 			return "", false
 		}
 
@@ -181,11 +210,55 @@ func unpinnedMethods(files []*ast.File) []string {
 			return false
 		}
 
-		return len(is.Body.List) > 0 && slices.ContainsFunc(is.Body.List, func(s ast.Stmt) bool {
-			_, ok := s.(*ast.ReturnStmt)
+		return is.Else == nil && !reachesDestructive(is.Body) &&
+			slices.ContainsFunc(is.Body.List, func(s ast.Stmt) bool {
+				_, ok := s.(*ast.ReturnStmt)
 
-			return ok
-		})
+				return ok
+			})
+	}
+
+	// keepsCtx says nothing in stmts assigns ctx but from ctx itself, so the pin's binding is never lost.
+	keepsCtx := func(stmts []ast.Stmt) bool {
+		kept := true
+
+		for _, s := range stmts {
+			ast.Inspect(s, func(n ast.Node) bool {
+				as, ok := n.(*ast.AssignStmt)
+				if !ok {
+					return kept
+				}
+
+				for i, l := range as.Lhs {
+					if !isIdent(l, "ctx") {
+						continue
+					}
+
+					rhs := as.Rhs[0]
+					if len(as.Rhs) == len(as.Lhs) {
+						rhs = as.Rhs[i]
+					}
+
+					mentions := false
+
+					ast.Inspect(rhs, func(n ast.Node) bool {
+						if isIdent(asExpr(n), "ctx") {
+							mentions = true
+						}
+
+						return !mentions
+					})
+
+					if !mentions {
+						kept = false
+					}
+				}
+
+				return kept
+			})
+		}
+
+		return kept
 	}
 
 	var unpinned []string
@@ -205,20 +278,15 @@ func unpinnedMethods(files []*ast.File) []string {
 			list := f.decl.Body.List
 
 			for i, stmt := range list {
-				if errName, ok := pinsCtx(stmt); ok {
-					pinned = i+1 < len(list) && guards(list[i+1], errName)
+				if errName, ok := pinsCtx(stmt, f.recvName); ok {
+					pinned = i+1 < len(list) && guards(list[i+1], errName) && keepsCtx(list[i+2:])
 
 					break
 				}
 
-				reachedFirst := destructive(stmt)
-				for _, c := range callees(stmt) {
-					if reaches[c] || pinCalls[c] {
-						reachedFirst = true
-					}
-				}
-
-				if reachedFirst {
+				if reachesDestructive(stmt) || slices.ContainsFunc(callees(stmt), func(c string) bool {
+					return pinCalls[c]
+				}) {
 					break
 				}
 			}
@@ -232,6 +300,15 @@ func unpinnedMethods(files []*ast.File) []string {
 	sort.Strings(unpinned)
 
 	return unpinned
+}
+
+// asExpr is n as an expression, nil if it is not one.
+func asExpr(n ast.Node) ast.Expr {
+	if e, ok := n.(ast.Expr); ok {
+		return e
+	}
+
+	return nil
 }
 
 // EVERY EXPORTED METHOD THAT REACHES A DESTRUCTIVE COMMAND BINDS ITS OPERATION TO ONE CLUSTER BEFORE ANYTHING THAT
@@ -298,6 +375,18 @@ func TestTheCheckTakesOnlyAPinThatBinds(t *testing.T) {
 		"deferred": {"defer c.pinOperation(ctx)\nreturn c.run(ctx, \"rm\", \"x\")", false},
 		"after a removal": {"if err := c.run(ctx, \"rm\", \"x\"); err != nil { return err }\n" +
 			"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\nreturn c.run(ctx, \"ls\")", false},
+		"another client's": {"other := &Client{}\nctx, err := other.pinOperation(ctx)\nif err != nil { return err }\n" +
+			"return c.run(ctx, \"rm\", \"x\")", false},
+		"of another context": {"ctx, err := c.pinOperation(context.Background())\nif err != nil { return err }\n" +
+			"return c.run(ctx, \"rm\", \"x\")", false},
+		"removing in its guard": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return c.run(ctx, \"rm\", \"x\") }\n" +
+			"return c.run(ctx, \"rm\", \"y\")", false},
+		"its binding dropped": {"orig := ctx\nctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
+			"ctx = orig\nreturn c.run(ctx, \"rm\", \"x\")", false},
+		"its binding dropped for another": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
+			"ctx = context.Background()\nreturn c.run(ctx, \"rm\", \"x\")", false},
+		"derived from its binding": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
+			"ctx = context.WithoutCancel(ctx)\nreturn c.run(ctx, \"rm\", \"x\")", true},
 	} {
 		src := head + "func (c *Client) Remove(ctx context.Context) error {\n" + c.body + "\n}\n"
 

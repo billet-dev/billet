@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const (
@@ -358,10 +359,11 @@ func TestAMonitorMapIsReusedOnlyAsBoundedAndDroppedOnAFailure(t *testing.T) {
 	}
 }
 
-// THE CACHE'S OWN OPERATIONS REUSE A MONITOR MAP FOR THE STORE THEY LAST FOUND, AND REFUSE ONE THE CONFIGURATION
-// MOVED FROM (#2369): once a job's start and end are not each a `mon dump`, and an operation that finds its client
-// on another store acts on neither, the next binding to where the client is now.
-func TestTheCachesOperationsReuseTheirStoreAndRefuseAMove(t *testing.T) {
+// THE CACHE'S OWN OPERATIONS REUSE A MONITOR MAP FOR THE STORE THEY FIRST FOUND, AND REFUSE EVERY OTHER FOR THE
+// PROCESS'S LIFE (#2369): a job's start and end are not each a `mon dump`, and once the configuration moves to
+// another store every cache operation is refused, a retry of one begun in the first among them, so nothing the
+// cache made in one store is acted on in another; the move is the cache's only after a restart.
+func TestTheCachesOperationsKeepTheirStoreAndRefuseAMove(t *testing.T) {
 	t.Parallel()
 
 	h := &twoClusters{live: "A"}
@@ -396,16 +398,52 @@ func TestTheCachesOperationsReuseTheirStoreAndRefuseAMove(t *testing.T) {
 	h.moveTo("B")
 	c.pins.drop()
 
-	if _, err := c.pinCacheOperation(ctx); !errors.Is(err, ErrStoreElsewhere) {
-		t.Fatalf("a cache operation after the client moved to B answered %v, want it refused", err)
+	for try := range 3 {
+		if _, err := c.pinCacheOperation(ctx); !errors.Is(err, ErrStoreElsewhere) {
+			t.Fatalf("cache operation %d after the client moved to B answered %v, want it refused", try+1, err)
+		}
 	}
+
+	// AND BACK: the store it first found is its own again.
+	h.moveTo("A")
 
 	pinned, err := c.pinCacheOperation(ctx)
 	if err != nil {
-		t.Fatalf("the next cache operation answered %v, want it bound where the client is now", err)
+		t.Fatalf("a cache operation once the client is back on A answered %v, want it bound there", err)
 	}
 
-	if got, err := c.StoreID(pinned); err != nil || got != c.storeIDOf(pinFSIDB) {
-		t.Errorf("the next cache operation is bound to %q (%v), want B's store", got, err)
+	if got, err := c.StoreID(pinned); err != nil || got != c.storeIDOf(pinFSIDA) {
+		t.Errorf("the cache operation is bound to %q (%v), want A's store", got, err)
+	}
+}
+
+// A CLUSTER'S OWN "NO SUCH ENTRY" KEEPS THE MONITOR MAP IT PROVED, AND ANY OTHER FAILURE DROPS IT (#2369): a cache's
+// miss at a job's start costs the next job no `mon dump`, and a failure that may be the map's own is never reused.
+func TestAMissKeepsTheMonitorMapAndAnyOtherFailureDropsIt(t *testing.T) {
+	t.Parallel()
+
+	h := &twoClusters{live: "A"}
+	c := pinClient(t, h)
+	store := c.storeIDOf(pinFSIDA)
+
+	pinned, _, err := c.PinStore(t.Context(), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		kept bool
+	}{
+		{"a miss", cacheExitError{code: 2, message: "rbd: failed to get metadata: (2) No such file or directory"}, true},
+		{"a refusal", cacheExitError{code: 13, message: "rbd: error connecting: (13) Permission denied"}, false},
+	} {
+		c.pins.put(store, pinOf(pinned, c), time.Now())
+		c.dropOnFailure(pinned, tc.err)
+
+		if kept := c.pins.get(store, time.Now()) != nil; kept != tc.kept {
+			t.Errorf("after %s under a pin the map was kept %t, want %t", tc.name, kept, tc.kept)
+		}
 	}
 }

@@ -1347,29 +1347,6 @@ func (p *Provider) start(
 		suspensions = chosen
 	}
 
-	image, err := p.resolveRoot(ctx, disk, spec)
-	if err != nil {
-		return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
-	}
-
-	spec.Image = image
-
-	// WHICH KERNEL THIS GENERATION WAS VERIFIED AGAINST, resolved before anything
-	// is placed in the jail. A node-wide kernel is a default, not a decision: an
-	// operator who points one config at two generations that need different kernels
-	// has no way to be right, and the resulting failure lands inside a job rather
-	// than at launch.
-	kernel, err := p.kernelForOn(ctx, disk, spec.Image)
-	if err != nil {
-		return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
-	}
-
-	// THE KERNEL ITS RECORD WAS PROVED AGAINST, before its generation was claimed.
-	if resume != nil && kernel != resume.kernel {
-		return nil, errors.Join(fmt.Errorf("firecracker: %s's resume resolves the kernel %s, and its generation was "+
-			"proved against %s", spec.Name, kernel, resume.kernel), p.unwindBeforeClone(ctx, j, res))
-	}
-
 	// THE STORE THE CLONE IS MADE IN, RECORDED BEFORE IT IS (#1285), so a teardown by a node
 	// configured since with another store keeps the jail rather than discard there. One that
 	// cannot be read refuses the launch: a clone it cannot name is one a teardown could not
@@ -1382,9 +1359,10 @@ func (p *Provider) start(
 	}
 
 	if stores, ok := disk.(RootStores); ok {
-		// BOUND TO THE STORE IT NAMES, where the disk binds (#2369): the store recorded, the size read, the clone,
-		// what an alias retry resolves and an unwind's discard are all that one cluster's, read once, whatever the
-		// configuration does meanwhile. Its pin answers the store as RootStoreID does, in its place.
+		// BOUND TO THE STORE IT NAMES, where the disk binds (#2369), before anything of the store is read: the
+		// generation `@verified` resolves to, its kernel, the store recorded, the size read, the clone, what an alias
+		// retry resolves and an unwind's discard are all that one cluster's, read once, whatever the configuration
+		// does meanwhile. Its pin answers the store as RootStoreID does, in its place.
 		var (
 			id  string
 			err error
@@ -1434,6 +1412,29 @@ func (p *Provider) start(
 		return nil, errors.Join(fmt.Errorf("firecracker: %s's suspension was made in the store %s, and this node's "+
 			"root disk is in %s", spec.Name, bounded(resume.rec.RootStore), bounded(res.RootStore)),
 			p.unwindBeforeClone(ctx, j, res))
+	}
+
+	image, err := p.resolveRoot(ctx, disk, spec)
+	if err != nil {
+		return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
+	}
+
+	spec.Image = image
+
+	// WHICH KERNEL THIS GENERATION WAS VERIFIED AGAINST, resolved before anything
+	// is placed in the jail. A node-wide kernel is a default, not a decision: an
+	// operator who points one config at two generations that need different kernels
+	// has no way to be right, and the resulting failure lands inside a job rather
+	// than at launch.
+	kernel, err := p.kernelForOn(ctx, disk, spec.Image)
+	if err != nil {
+		return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
+	}
+
+	// THE KERNEL ITS RECORD WAS PROVED AGAINST, before its generation was claimed.
+	if resume != nil && kernel != resume.kernel {
+		return nil, errors.Join(fmt.Errorf("firecracker: %s's resume resolves the kernel %s, and its generation was "+
+			"proved against %s", spec.Name, kernel, resume.kernel), p.unwindBeforeClone(ctx, j, res))
 	}
 
 	// AND IN THE ROOT RECORD, WHICH OUTLIVES THE JAIL (#1494), before any clone is asked for:

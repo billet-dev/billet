@@ -704,10 +704,20 @@ func evictPass(ctx context.Context, storage cacheEvictor, reapGitMirrors func(co
 		return
 	}
 
-	// ONE CLUSTER FROM THE QUOTAS READ TO THE EVICTION THAT FOLLOWS (#2369), where the store binds: what the
-	// quotas mark is what that cluster holds, and the eviction removes it there alone.
-	evictCtx := ctx
+	evictStore(ctx, storage, namespace, closed, log)
 
+	// THE HOST'S OWN MIRRORS, whatever the store answered.
+	if err := reapGitMirrors(ctx); err != nil && ctx.Err() == nil {
+		log.Warn("could not reap unused git mirrors; will retry", "error", err)
+	}
+}
+
+// evictStore holds the store's repositories to their quotas and evicts what has expired, all on one cluster from
+// the quotas read to the eviction that follows (#2369), where the store binds: what the quotas mark is what that
+// cluster holds, and the eviction removes it there alone. A store that cannot be bound is left for the next pass.
+func evictStore(ctx context.Context, storage cacheEvictor, namespace string, closed closedPullsAsker,
+	log *slog.Logger,
+) {
 	if binder, ok := storage.(storeBinder); ok {
 		pinned, _, err := binder.PinStore(ctx, "")
 		if err != nil {
@@ -718,21 +728,18 @@ func evictPass(ctx context.Context, storage cacheEvictor, reapGitMirrors func(co
 			return
 		}
 
-		evictCtx = pinned
+		ctx = pinned
 	}
 
 	// A REPOSITORY'S PULL REQUESTS' CACHES PAST ITS QUOTA ARE MARKED FIRST (#1720), so the
 	// full pass that follows removes them by the proofs it takes of everything it removes.
-	holdRefQuotas(evictCtx, storage, namespace, time.Now(), closed, log)
+	holdRefQuotas(ctx, storage, namespace, time.Now(), closed, log)
 
 	// AND ON EBS-S3 THEIR GO CACHES, counted exactly, dropped by this pass itself (#1748).
-	holdObjectRefQuotas(evictCtx, storage, namespace, time.Now(), log)
+	holdObjectRefQuotas(ctx, storage, namespace, time.Now(), log)
 
-	if err := storage.Evict(evictCtx, cacheEvictionAge); err != nil && ctx.Err() == nil {
+	if err := storage.Evict(ctx, cacheEvictionAge); err != nil && ctx.Err() == nil {
 		log.Warn("could not evict expired cache generations; will retry", "error", err)
-	}
-	if err := reapGitMirrors(ctx); err != nil && ctx.Err() == nil {
-		log.Warn("could not reap unused git mirrors; will retry", "error", err)
 	}
 }
 
