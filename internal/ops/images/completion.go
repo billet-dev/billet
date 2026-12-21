@@ -450,6 +450,11 @@ func runCompletion(
 		return completion{}, true, err
 	}
 
+	// ITS DISK HELD TO THE COMPLETION'S STORE (#2397) before anything of it is cleaned up or launched.
+	if ctx, err = pinTo(ctx, prov); err != nil {
+		return completion{}, true, fmt.Errorf("billet images pull: %w", err)
+	}
+
 	lease, err := probeLeaseID(deployment)
 	if err != nil {
 		return completion{}, true, err

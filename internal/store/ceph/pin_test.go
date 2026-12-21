@@ -517,3 +517,24 @@ func TestAMapWhoseMonitorsMovedFailsOnceAndIsReadAgain(t *testing.T) {
 		t.Errorf("the operation after the map was read again listed %d, %v; want it to succeed", n, err)
 	}
 }
+
+// A CLIENT'S OWN MAP IS REUSED FOR TEN MINUTES, AND NO LONGER (#2397): just before the bound it is reused, and at it
+// the next pin reads the monitors again.
+func TestAClientsOwnMapIsReusedForTenMinutes(t *testing.T) {
+	t.Parallel()
+
+	var pc pinCache
+
+	p := &pinned{fsid: pinFSIDA, mons: pinMonsA}
+	at := time.Date(2026, 12, 21, 6, 0, 0, 0, time.UTC)
+
+	pc.put("ceph:a/billet-cache", p, at)
+
+	if pc.get("ceph:a/billet-cache", at.Add(10*time.Minute-time.Second)) != p {
+		t.Error("the map was not reused a second before ten minutes")
+	}
+
+	if pc.get("ceph:a/billet-cache", at.Add(10*time.Minute)) != nil {
+		t.Error("the map was reused at ten minutes")
+	}
+}

@@ -658,7 +658,12 @@ func (d *fakeDisk) RootStoreHolds(_ context.Context, name, recorded string) erro
 	return nil
 }
 
-func (d *fakeDisk) StoreID(context.Context) (string, error) {
+func (d *fakeDisk) StoreID(ctx context.Context) (string, error) {
+	// UNDER A BINDING, ITS STORE, asked of nothing, as the Ceph client's StoreID answers its pin (#2397).
+	if bound := boundStoreOf(ctx); bound != "" {
+		return bound, nil
+	}
+
 	if err := d.storeCall("id", ""); err != nil {
 		return "", err
 	}
@@ -2588,7 +2593,7 @@ func (d *fakeDisk) PinStore(ctx context.Context, expected string) (context.Conte
 	// same way: never bound again elsewhere.
 	if pinned, ok := ctx.Value(diskPin{}).(string); ok {
 		if expected != "" && pinned != expected {
-			return ctx, "", errors.New("the operation is bound to " + pinned + ", not " + expected)
+			return ctx, "", fmt.Errorf("the operation is bound to %s, not %s: %w", pinned, expected, storeElsewhereErr{})
 		}
 
 		return ctx, pinned, nil
@@ -2616,7 +2621,7 @@ func (d *fakeDisk) PinRootStore(ctx context.Context, name, recorded string) (con
 	// refused, never bound again.
 	if pinned, ok := ctx.Value(diskPin{}).(string); ok {
 		if pinned != recorded {
-			return ctx, errors.New("the operation is bound to " + pinned + ", not " + recorded)
+			return ctx, fmt.Errorf("the operation is bound to %s, not %s: %w", pinned, recorded, storeElsewhereErr{})
 		}
 
 		return ctx, nil

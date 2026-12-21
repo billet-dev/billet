@@ -220,6 +220,12 @@ func checkImageCompatible(
 		return err
 	}
 
+	// ONE CLUSTER FROM THE GENERATION CHOSEN TO THE BOOT THAT PROVES IT (#2397): the verification below holds to
+	// this binding, so it boots and records the generation this check read.
+	if ctx, err = pinStore(ctx, store); err != nil {
+		return fmt.Errorf("billet images compatible: %w", err)
+	}
+
 	floating := generation == ceph.Verified
 	var verified bool
 	if floating {
@@ -897,6 +903,12 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	prov, err := app.NewProbeProvider(cfg, probeDeployment(deployment), deployment)
 	if err != nil {
 		return err
+	}
+
+	// ITS DISK HELD TO THE COMMAND'S STORE (#2397) before anything of it is cleaned up or launched: a probe an
+	// earlier run left is destroyed, and this one launched and torn down, in that cluster alone.
+	if ctx, err = pinTo(ctx, prov); err != nil {
+		return fmt.Errorf("billet images verify: %w", err)
 	}
 
 	lease, err := probeLeaseID(deployment)
@@ -1758,6 +1770,11 @@ func cmdImagesPromote(ctx context.Context, env cli.Env, args []string, verified 
 	store, err := ceph.New(*cfg.Node.Ceph)
 	if err != nil {
 		return err
+	}
+
+	// THE MARK IN THE CLUSTER THE CHECK WAS (#2397), its writer held to the reader's binding.
+	if ctx, err = pinStore(ctx, store); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
 	}
 
 	if verified {

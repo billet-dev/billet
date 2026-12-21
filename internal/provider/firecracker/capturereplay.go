@@ -103,8 +103,9 @@ func (p *Provider) replayCapture(ctx context.Context, id, snapshot, scope string
 		return provider.SnapshotEvidence{}, false, err
 	}
 
-	// READ IN THE STORE ITS ROOT WAS MADE IN (#2397), as the capture it answers again read it.
-	ctx, err := p.rootStoreHolds(ctx, id, held)
+	// READ WHERE GOLDENS ARE KEPT, BOUND AS THE CAPTURE IT ANSWERS AGAIN WAS (#2397), a record naming no store
+	// among it.
+	ctx, err := p.captureBound(ctx, id, held)
 	if err != nil {
 		return provider.SnapshotEvidence{}, true, fmt.Errorf("firecracker: capture %s again: %w", id, err)
 	}

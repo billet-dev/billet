@@ -712,6 +712,8 @@ type recordingPublisher struct {
 	store         string
 	pinnedTo      []string
 	importedBound []string
+	// pinErr is what every binding of this client answers, when set: a store that cannot be bound.
+	pinErr error
 
 	// onImport runs INSIDE the import, before anything is recorded.
 	//
@@ -1300,6 +1302,10 @@ func (p *recordingPublisher) PinStore(ctx context.Context, expected string) (con
 	defer p.mu.Unlock()
 
 	p.pinnedTo = append(p.pinnedTo, expected)
+
+	if p.pinErr != nil {
+		return ctx, "", p.pinErr
+	}
 
 	if p.store == "" {
 		return ctx, "", nil

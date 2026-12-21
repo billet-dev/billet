@@ -296,7 +296,12 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	// it, rather than every publisher refusing for six hours (#1536).
 	releaseRecords := holdPublishLockRecords(env, publishLockRecordsDir(cfg))
 	defer releaseRecords()
-	sweepDeadPublishLocks(ctx, env, publishLockRecordsDir(cfg), store)
+
+	// ONLY BOUND (#2397): a sweep of a store the pull could not bind to removes nothing, and forgets no record of
+	// a lock it would have asked of another cluster.
+	if bindErr == nil {
+		sweepDeadPublishLocks(ctx, env, publishLockRecordsDir(cfg), store)
+	}
 
 	// BEFORE ANYTHING IS DOWNLOADED: an import the image's generations refuse is
 	// known now, and a refresh that would meet it every day costs a gigabytes-long
@@ -412,6 +417,44 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 		plan       completionPlan
 	)
 
+	// A NODE THAT HAS NOT REGISTERED INSTALLS THE KERNEL AND IMPORTS NOTHING, for why.
+	// Its first pull is what puts the kernel its configuration names on the
+	// host, and the node cannot start, so cannot register, without one; a
+	// generation imported without what the deployment accepts, or into a store the
+	// pull could not bind to (#2397), could be booted by a tier pinning it, so none is.
+	kernelOnly := func(why error) error {
+		lock, lerr := takeKernelDirLock(ctx, env, *kernelDir,
+			"install the kernel a node that has not registered starts with")
+		if lerr != nil {
+			return lerr
+		}
+
+		kernel, kerr := installKernel(kernelInstaller, manifest, dir, *kernelDir)
+		if rerr := lock.release(); rerr != nil {
+			fmt.Fprintf(env.Stdout, "warning: the kernel directory lock was not released: %v\n", rerr)
+		}
+
+		if kerr != nil {
+			return fmt.Errorf("billet images pull: the kernel could not be kept: %w", kerr)
+		}
+
+		// AN ANSWER, NOT A FAILURE (#730): this is what a first pull on a node that
+		// has not registered is for, and the converge that runs it must go on to
+		// start the node, which cannot register otherwise. Exit 2 tells it from a
+		// pull that failed, which a script or a monitor must still see.
+		return &cli.ExitError{Code: 2, Err: why, Msg: fmt.Sprintf("billet images pull: installed the "+
+			"kernel %s, and imported no generation: %v; point node.firecracker.kernel_image at that "+
+			"kernel unless the path it names already holds one, so the node can start and register; "+
+			"once it has, `billet images pull --verify %s` imports a generation (with automatic "+
+			"updates on, its daily refresh timer does too)", kernel, why, image)}
+	}
+
+	// NO GENERATION IMPORTED UNBOUND, of any schema (#2397): a store the pull could not bind to, which only a node
+	// that has not registered goes on past, gets the kernel alone.
+	if bindErr != nil {
+		return kernelOnly(bindErr)
+	}
+
 	if manifest.Schema == imagesource.SchemaV3 {
 		accepted, err := acceptedComponents(cfg)
 		if err != nil && !errors.Is(err, errAcceptanceUnknown) {
@@ -423,36 +466,8 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 			err = unlearned
 		}
 
-		// A NODE THAT HAS NOT REGISTERED INSTALLS THE KERNEL AND IMPORTS NOTHING.
-		// Its first pull is what puts the kernel its configuration names on the
-		// host, and the node cannot start, so cannot register, without one; a
-		// generation imported without what the deployment accepts could be booted
-		// by a tier pinning it, so none is.
 		if err != nil {
-			lock, lerr := takeKernelDirLock(ctx, env, *kernelDir,
-				"install the kernel a node that has not registered starts with")
-			if lerr != nil {
-				return lerr
-			}
-
-			kernel, kerr := installKernel(kernelInstaller, manifest, dir, *kernelDir)
-			if rerr := lock.release(); rerr != nil {
-				fmt.Fprintf(env.Stdout, "warning: the kernel directory lock was not released: %v\n", rerr)
-			}
-
-			if kerr != nil {
-				return fmt.Errorf("billet images pull: the kernel could not be kept: %w", kerr)
-			}
-
-			// AN ANSWER, NOT A FAILURE (#730): this is what a first pull on a node that
-			// has not registered is for, and the converge that runs it must go on to
-			// start the node, which cannot register otherwise. Exit 2 tells it from a
-			// pull that failed, which a script or a monitor must still see.
-			return &cli.ExitError{Code: 2, Err: err, Msg: fmt.Sprintf("billet images pull: installed the "+
-				"kernel %s, and imported no generation: %v; point node.firecracker.kernel_image at that "+
-				"kernel unless the path it names already holds one, so the node can start and register; "+
-				"once it has, `billet images pull --verify %s` imports a generation (with automatic "+
-				"updates on, its daily refresh timer does too)", kernel, err, image)}
+			return kernelOnly(err)
 		}
 
 		plan = planCompletion(manifest, accepted)
