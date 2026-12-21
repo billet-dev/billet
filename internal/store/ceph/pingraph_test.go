@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -218,6 +219,20 @@ func unpinnedMethods(files []*ast.File) []string {
 			})
 	}
 
+	// takesContext says e is a callback that takes a context, which the call it is given hands one.
+	takesContext := func(e ast.Expr) bool {
+		lit, ok := e.(*ast.FuncLit)
+		if !ok || lit.Type.Params == nil {
+			return false
+		}
+
+		return slices.ContainsFunc(lit.Type.Params.List, func(f *ast.Field) bool {
+			sel, ok := f.Type.(*ast.SelectorExpr)
+
+			return ok && isIdent(sel.X, "context") && sel.Sel.Name == "Context"
+		})
+	}
+
 	// argBuilders build a command's arguments and run nothing, so a destructive word in them is not a call that
 	// reaches a command.
 	argBuilders := map[string]bool{"append": true, "noBlocklist": true}
@@ -246,8 +261,43 @@ func unpinnedMethods(files []*ast.File) []string {
 
 		kept := true
 
+		// TRUST IS SCOPED: what a block grants (a name made derived inside an if, a loop or a case) ends with it,
+		// and what it revokes outlives it, so no branch establishes a context the code after it relies on.
+		type frame struct {
+			node  ast.Node
+			saved map[string]bool
+		}
+
+		var stack []frame
+
 		for _, s := range stmts {
 			ast.Inspect(s, func(n ast.Node) bool {
+				if n == nil {
+					top := stack[len(stack)-1]
+					stack = stack[:len(stack)-1]
+
+					if top.saved != nil {
+						for name, d := range names {
+							if !d && top.saved[name] {
+								top.saved[name] = false
+							}
+						}
+
+						names = top.saved
+					}
+
+					return true
+				}
+
+				var saved map[string]bool
+
+				switch n.(type) {
+				case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause:
+					saved = maps.Clone(names)
+				}
+
+				stack = append(stack, frame{node: n, saved: saved})
+
 				switch n := n.(type) {
 				case *ast.AssignStmt:
 					for i, l := range n.Lhs {
@@ -298,6 +348,25 @@ func unpinnedMethods(files []*ast.File) []string {
 					words := slices.ContainsFunc(n.Args, func(a ast.Expr) bool { return destructive(a) })
 
 					if (reaches[name] || words) && len(n.Args) > 0 && !derived(n.Args[0]) {
+						kept = false
+					}
+
+					// A CONTEXT MADE FROM NOTHING, given to anything, and a callback that takes a context given
+					// to a call that is not handed the pin's: whatever builds the command, it runs unbound.
+					if slices.ContainsFunc(n.Args, func(a ast.Expr) bool {
+						c, ok := a.(*ast.CallExpr)
+						if !ok {
+							return false
+						}
+
+						sel, ok := c.Fun.(*ast.SelectorExpr)
+
+						return ok && isIdent(sel.X, "context") && (sel.Sel.Name == "Background" || sel.Sel.Name == "TODO")
+					}) {
+						kept = false
+					}
+
+					if slices.ContainsFunc(n.Args, takesContext) && (len(n.Args) == 0 || !derived(n.Args[0])) {
 						kept = false
 					}
 				}
@@ -398,7 +467,8 @@ func TestTheCheckTakesOnlyAPinThatBinds(t *testing.T) {
 	const head = "package ceph\nimport \"context\"\ntype Client struct{}\n" +
 		"func noBlocklist(args ...string) []string { return args }\n" +
 		"func (c *Client) pinOperation(ctx context.Context) (context.Context, error) { return ctx, nil }\n" +
-		"func (c *Client) run(ctx context.Context, args ...string) error { return nil }\n"
+		"func (c *Client) run(ctx context.Context, args ...string) error { return nil }\n" +
+		"func (c *Client) undo(ctx context.Context, f func(context.Context) error) error { return f(ctx) }\n"
 
 	for name, c := range map[string]struct {
 		body string
@@ -439,6 +509,18 @@ func TestTheCheckTakesOnlyAPinThatBinds(t *testing.T) {
 			"return c.run(cleanupCtx, \"rm\", \"x\")", false},
 		"a context by another name": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
 			"_ = ctx\ncleanup := context.Background()\nreturn c.run(cleanup, \"rm\", \"x\")", false},
+		"its arguments built apart": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
+			"_ = ctx\nargs := noBlocklist(\"trash\", \"mv\", \"x\")\nreturn c.run(context.Background(), args...)", false},
+		"a rollback handed another context": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
+			"_ = ctx\nreturn c.undo(nil, func(ctx context.Context) error { return c.run(ctx, \"rm\", \"x\") })", false},
+		"a rollback handed the pin's": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
+			"return c.undo(ctx, func(ctx context.Context) error { return c.run(ctx, \"rm\", \"x\") })", true},
+		"a context trusted on one branch": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
+			"var cleanup context.Context\nif ctx.Err() == nil {\ncleanup = ctx\n}\nreturn c.run(cleanup, \"rm\", \"x\")",
+			false},
+		"a cleanup's context in its own block": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
+			"if ctx.Err() == nil {\ncleanupCtx := context.WithoutCancel(ctx)\nreturn c.run(cleanupCtx, \"rm\", \"x\")\n}\n" +
+			"return nil", true},
 		"a cleanup's context kept": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
 			"cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 0)\ndefer cancel()\n" +
 			"return c.run(cleanupCtx, \"rm\", \"x\")", true},

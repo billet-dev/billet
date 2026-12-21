@@ -1211,4 +1211,11 @@ func TestARootDisksStoreIsAskedOfTheClusterEachTime(t *testing.T) {
 	if err := c.RootStoreHolds(t.Context(), "billet-0123456789abcdef", a); err != nil {
 		t.Fatalf("a teardown in the store the cluster is again did not hold: %v", err)
 	}
+
+	// AND A TEARDOWN RECORDED IN ANOTHER STORE THAN THE ONE MEASURED IS NOT HELD, by the comparison itself.
+	if err := c.RootStoreHolds(t.Context(), "billet-0123456789abcdef", b); err == nil ||
+		errors.Is(err, ErrStoreElsewhere) {
+		t.Fatalf("a teardown recorded in %s on a cluster measured as %s answered %v, want it refused by the comparison",
+			b, a, err)
+	}
 }

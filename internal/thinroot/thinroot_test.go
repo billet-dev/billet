@@ -75,8 +75,10 @@ type fakeStore struct {
 	elsewhere map[string]map[string]string
 	onStoreID func(asked int)
 	// own is the store this client first found, its store for its life, as the Ceph client's is (#2369): every
-	// later StoreID and pin of another is refused, until moveStore, which stands a node started again.
-	own string
+	// later StoreID and pin of another is refused, until moveStore, which stands a node started again; and
+	// afterPin runs once a pin is taken, with no lock held, to move the configuration under a bound operation.
+	own      string
+	afterPin func()
 }
 
 // moveStore stands the node started again on a configuration moved to another store, id: the origins of the
@@ -201,6 +203,14 @@ func (s *fakeStore) ReleaseOrigin(ctx context.Context, name string) error {
 		return s.releaseErr
 	}
 
+	// RELEASED IN THE STORE IT IS BOUND TO, whatever the configuration names now.
+	if bound, ok := ctx.Value(storePin{}).(string); ok && bound != cmp.Or(s.id, "ceph:fake/billet-cache") {
+		delete(s.elsewhere[bound], name)
+		s.released = append(s.released, name+"@"+bound)
+
+		return nil
+	}
+
 	delete(s.origins, name)
 	s.released = append(s.released, name)
 
@@ -252,6 +262,16 @@ func (s *fakeStore) StoreID(ctx context.Context) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	id, err := s.readStoreLocked()
+	if err != nil {
+		return "", err
+	}
+
+	return id, s.ownLocked(id)
+}
+
+// readStoreLocked asks the configuration which store it names, as the client's command does.
+func (s *fakeStore) readStoreLocked() (string, error) {
 	s.storeIDs++
 
 	if s.onStoreID != nil {
@@ -262,17 +282,20 @@ func (s *fakeStore) StoreID(ctx context.Context) (string, error) {
 		return "", s.storeIDErr
 	}
 
-	id := cmp.Or(s.id, "ceph:fake/billet-cache")
+	return cmp.Or(s.id, "ceph:fake/billet-cache"), nil
+}
 
+// ownLocked holds this client to id, the first store it accepted, as the client's ownStore does.
+func (s *fakeStore) ownLocked(id string) error {
 	if s.own == "" {
 		s.own = id
 	}
 
 	if id != s.own {
-		return "", errors.New("the store is " + id + ", and this client's operations are in " + s.own)
+		return errors.New("the store is " + id + ", and this client's operations are in " + s.own)
 	}
 
-	return id, nil
+	return nil
 }
 
 func (s *fakeStore) RemoveRootGeneration(_ context.Context, name, generation string) error {
@@ -3746,13 +3769,28 @@ func (s *fakeStore) PinStore(ctx context.Context, expected string) (context.Cont
 		return ctx, bound, nil
 	}
 
-	id, err := s.StoreID(ctx)
+	// THE STORE EXPECTED COMPARED BEFORE IT IS ACCEPTED, as the client's heldTo compares it: a refused store is
+	// never adopted as the client's own.
+	s.mu.Lock()
+	id, err := s.readStoreLocked()
+
+	switch {
+	case err != nil:
+	case expected != "" && id != expected:
+		err = errors.New("the store is " + id + ", not " + expected)
+	default:
+		err = s.ownLocked(id)
+	}
+
+	after := s.afterPin
+	s.mu.Unlock()
+
 	if err != nil {
 		return ctx, "", err
 	}
 
-	if expected != "" && id != expected {
-		return ctx, "", errors.New("the store is " + id + ", not " + expected)
+	if after != nil {
+		after()
 	}
 
 	return context.WithValue(ctx, storePin{}, id), id, nil

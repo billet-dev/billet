@@ -214,13 +214,18 @@ func TestAReleaseIsAnsweredInTheStoreItIsBoundTo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// THE CONFIGURATION MOVED ONCE THE RELEASE IS BOUND: every question after the binding's own.
+	// THE CONFIGURATION MOVED THE MOMENT THE RELEASE IS BOUND, to a store holding an origin of the same name.
 	h.store.mu.Lock()
-	asked := h.store.storeIDs
-	h.store.onStoreID = func(n int) {
-		if n > asked+1 {
-			h.store.id = otherStore
-		}
+	h.store.elsewhere = map[string]map[string]string{otherStore: {origin: "b's"}}
+	h.store.afterPin = func() {
+		h.store.mu.Lock()
+		defer h.store.mu.Unlock()
+
+		h.store.elsewhere[theStore] = h.store.origins
+		h.store.origins = h.store.elsewhere[otherStore]
+		delete(h.store.elsewhere, otherStore)
+		h.store.id = otherStore
+		h.store.afterPin = nil
 	}
 	h.store.mu.Unlock()
 
@@ -229,12 +234,16 @@ func TestAReleaseIsAnsweredInTheStoreItIsBoundTo(t *testing.T) {
 	}
 
 	h.store.mu.Lock()
-	released, bound := slices.Contains(h.store.released, origin), slices.Clone(h.store.boundReleases)
+	moved := h.store.id == otherStore
+	releasedInA := slices.Contains(h.store.released, origin+"@"+theStore)
+	_, stillInA := h.store.elsewhere[theStore][origin]
+	_, keptInB := h.store.origins[origin]
 	h.store.mu.Unlock()
 
-	if !released || len(bound) == 0 || slices.Contains(bound, false) || len(keptOf(t, h)) != 0 {
-		t.Fatalf("the origin was released %t, bound %v, and kept as %+v; want it released bound in %s and forgotten",
-			released, bound, keptOf(t, h), theStore)
+	if !moved || !releasedInA || stillInA || !keptInB || len(keptOf(t, h)) != 0 {
+		t.Fatalf("moved %t: the origin was released in %s %t (still there %t), B's kept %t, owed %+v; want it "+
+			"released in %s alone and forgotten", moved, theStore, releasedInA, stillInA, keptInB, keptOf(t, h),
+			theStore)
 	}
 }
 
