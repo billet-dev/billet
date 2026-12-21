@@ -835,7 +835,6 @@ const listProvedLeases = `-- name: ListProvedLeases :many
 SELECT id, request_id, proved_holder, proved_custody_hash
   FROM leases
  WHERE node || '' = CAST($1 AS TEXT) AND phase NOT IN ('done','failed') AND proved_holder <> ''
- ORDER BY id
 `
 
 type ListProvedLeasesRow struct {
@@ -1318,10 +1317,11 @@ func (q *Queries) RecordLeaseGitHubTarget(ctx context.Context, arg RecordLeaseGi
 	return err
 }
 
-const recordLeaseProvedHolder = `-- name: RecordLeaseProvedHolder :exec
+const recordLeaseProvedHolder = `-- name: RecordLeaseProvedHolder :execrows
 UPDATE leases SET proved_holder = $1, proved_at = $2,
        proved_custody_hash = $3
  WHERE id = $4 AND phase NOT IN ('done','failed')
+   AND proved_holder = $5 AND proved_custody_hash = $6
 `
 
 type RecordLeaseProvedHolderParams struct {
@@ -1329,20 +1329,28 @@ type RecordLeaseProvedHolderParams struct {
 	ProvedAt          string
 	ProvedCustodyHash string
 	ID                string
+	ReadHolder        string
+	ReadCustodyHash   string
 }
 
 // The process a proved custody claim moved an open lease to, when, and the custody hash it registered
 // with (#2340, #2345): what `billet leases` and `billet check` name a lease fenced to a claimant by,
 // what a restarted plane restores the claimant's fence from, and what a later process of its host
-// proves it gone by.
-func (q *Queries) RecordLeaseProvedHolder(ctx context.Context, arg RecordLeaseProvedHolderParams) error {
-	_, err := q.db.ExecContext(ctx, recordLeaseProvedHolder,
+// proves it gone by. Only over the record its writer read, so a slower write never undoes a move made
+// since; no row is that.
+func (q *Queries) RecordLeaseProvedHolder(ctx context.Context, arg RecordLeaseProvedHolderParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordLeaseProvedHolder,
 		arg.ProvedHolder,
 		arg.ProvedAt,
 		arg.ProvedCustodyHash,
 		arg.ID,
+		arg.ReadHolder,
+		arg.ReadCustodyHash,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const recordLeaseScaleSet = `-- name: RecordLeaseScaleSet :exec

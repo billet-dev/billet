@@ -495,14 +495,16 @@ SELECT l.tier, CAST(COUNT(*) AS BIGINT) AS open_leases
 SELECT CAST(COUNT(*) AS BIGINT) FROM leases
  WHERE tier = @tier AND phase NOT IN ('done','failed');
 
--- name: RecordLeaseProvedHolder :exec
+-- name: RecordLeaseProvedHolder :execrows
 -- The process a proved custody claim moved an open lease to, when, and the custody hash it registered
 -- with (#2340, #2345): what `billet leases` and `billet check` name a lease fenced to a claimant by,
 -- what a restarted plane restores the claimant's fence from, and what a later process of its host
--- proves it gone by.
+-- proves it gone by. Only over the record its writer read, so a slower write never undoes a move made
+-- since; no row is that.
 UPDATE leases SET proved_holder = @proved_holder, proved_at = @proved_at,
        proved_custody_hash = @proved_custody_hash
- WHERE id = @id AND phase NOT IN ('done','failed');
+ WHERE id = @id AND phase NOT IN ('done','failed')
+   AND proved_holder = @read_holder AND proved_custody_hash = @read_custody_hash;
 
 -- name: ListProvedLeases :many
 -- A node's open leases a proved custody claim moved (#2345), each with its request, its claimant and
@@ -511,8 +513,7 @@ UPDATE leases SET proved_holder = @proved_holder, proved_at = @proved_at,
 -- ListLeaseIDsOnNode says, so SQLite reads the open leases' index, not every lease the node held.
 SELECT id, request_id, proved_holder, proved_custody_hash
   FROM leases
- WHERE node || '' = CAST(@node AS TEXT) AND phase NOT IN ('done','failed') AND proved_holder <> ''
- ORDER BY id;
+ WHERE node || '' = CAST(@node AS TEXT) AND phase NOT IN ('done','failed') AND proved_holder <> '';
 
 -- name: ListFencedUnrenewed :many
 -- Leases a proved custody claim moved that the reaper quarantined and nobody renewed by their

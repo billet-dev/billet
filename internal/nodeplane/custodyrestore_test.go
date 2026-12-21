@@ -18,13 +18,13 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/dispatch"
 	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
-// claimAs makes a custody claim of leases over srv as incarnation, saying own's hash as the node's client
-// does on every claim (none where own is nil, as an older node): a proved one presenting secrets, or, with
-// none, the plain claim a superseded process sends of what it holds.
-func claimAs(t *testing.T, srv *httptest.Server, incarnation string, own []byte, leases []string,
+// claimAs makes a custody claim of leases over srv as incarnation, with header beside it: a proved one
+// presenting secrets, or, with none, the plain claim a superseded process sends of what it holds.
+func claimAs(t *testing.T, srv *httptest.Server, incarnation string, header map[string]string, leases []string,
 	secrets ...[]byte,
 ) []string {
 	t.Helper()
@@ -32,11 +32,6 @@ func claimAs(t *testing.T, srv *httptest.Server, incarnation string, own []byte,
 	req := nodeapi.ClaimCustodyRequest{LeaseIDs: leases, ProvedOnly: len(secrets) > 0}
 	for _, s := range secrets {
 		req.Predecessors = append(req.Predecessors, hex.EncodeToString(s))
-	}
-
-	header := map[string]string{}
-	if own != nil {
-		header[nodeapi.HeaderCustodyHash] = hashOf(own)
 	}
 
 	status, body := wirePost(t, srv, "/v1/nodes/n1/custody", incarnation, header, req)
@@ -78,32 +73,108 @@ var (
 	firstSecret   = bytes.Repeat([]byte{1}, nodeapi.CustodySecretSize)
 	claimSecret   = bytes.Repeat([]byte{4}, nodeapi.CustodySecretSize)
 	currentSecret = bytes.Repeat([]byte{2}, nodeapi.CustodySecretSize)
+	madeUpSecret  = bytes.Repeat([]byte{9}, nodeapi.CustodySecretSize)
 )
 
-// provedBeforeRestart is n1's lease launched by "first", moved by "second"'s proved claim to it on a
-// controller that then stops: "current" is the node's current process, which the claim fenced out.
-// "second" registered saying no hash, so the plane knows its hash only from its claim's header, as a
-// restarted plane, or one that pruned it, does.
-func provedBeforeRestart(t *testing.T, a *alloc.Allocator) string {
+// deliveredOn reserves a lease for n1, binds and assigns it (request 42), and delivers its launch over
+// plane to incarnation, which takes it, so the plane records it as that process's own delivery; then runs
+// it to busy.
+func deliveredOn(t *testing.T, a *alloc.Allocator, plane *Plane, incarnation string) string {
 	t.Helper()
 
-	_, before := planeOver(t, a)
-	registerHashed(t, before, "first", firstSecret)
-	id := launchedOn(t, a)
-	registerHashed(t, before, "second", nil)
-	registerHashed(t, before, "current", currentSecret)
+	reserved, err := a.Reserve(t.Context(), testTier().Label)
+	if err != nil {
+		t.Fatalf("reserve: %v", err)
+	}
+
+	if err := a.Bind(t.Context(), reserved.ID, reserved.Epoch, "n1"); err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+
+	if err := a.Assign(t.Context(), reserved.ID, reserved.Epoch, 1, 42); err != nil {
+		t.Fatalf("assign: %v", err)
+	}
+
+	lease, err := a.Lease(t.Context(), reserved.ID)
+	if err != nil {
+		t.Fatalf("read lease: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+
+	go func() {
+		//nolint:errcheck // the launch's answer is not what these tests are about; its delivery is
+		_ = plane.NewRunner().Launch(ctx, lease, dispatch.Job{RequestID: 42})
+	}()
+
+	deadline := time.Now().Add(60 * time.Second)
+
+	for {
+		_, took, err := plane.Poll(t.Context(), "n1", incarnation)
+		if err != nil {
+			t.Fatalf("poll: %v", err)
+		}
+
+		if took {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("the launch was never delivered")
+		}
+	}
+
+	if owner, ok := ownerOf(plane, lease.ID); !ok || owner.incarnation != incarnation || owner.requestID != 42 {
+		t.Fatalf("the delivery recorded %+v (%v), want %s's own delivery of request 42", owner, ok, incarnation)
+	}
+
+	advanceTo(t, a, lease.ID, alloc.PhaseLaunching, alloc.PhaseOnline, alloc.PhaseBusy)
+
+	return lease.ID
+}
+
+// provedBeforeRestart is n1's lease delivered to "first", moved by "second"'s proved claim to it on a
+// controller that then stops: "current" is the node's current process, which the claim fenced out. As
+// in a deployment, "second" registered with its hash and, holding nothing, was forgotten by the plane
+// when "current" registered, so its move is recorded under the hash the ledger kept for its registration.
+// claimantHash says whether "second" registered saying its hash.
+func provedBeforeRestart(t *testing.T, a *alloc.Allocator, claimantHash bool) string {
+	t.Helper()
+
+	before, srv := planeOver(t, a)
+	registerHashed(t, srv, "first", firstSecret)
+	id := deliveredOn(t, a, before, "first")
+
+	var said []byte
+	if claimantHash {
+		said = claimSecret
+	}
+
+	registerHashed(t, srv, "second", said)
+	registerHashed(t, srv, "current", currentSecret)
 	advanceTo(t, a, id, alloc.PhaseCustody)
 
-	if held := claimAs(t, before, "second", claimSecret, []string{id}, firstSecret); !slices.Equal(held, []string{id}) {
+	if before.KnowsCustodyHash("n1", "second") {
+		t.Fatal("the plane still knows the claimant's hash after the current process registered; the test " +
+			"needs it forgotten, as a deployment's plane forgets it")
+	}
+
+	if held := claimAs(t, srv, "second", nil, []string{id}, firstSecret); !slices.Equal(held, []string{id}) {
 		t.Fatalf("the proved claim held %v, want the lease", held)
 	}
 
-	launch, err := a.LeaseLaunch(t.Context(), id)
-	if err != nil || launch.ProvedHolder != "second" || launch.ProvedCustodyHash != hashOf(claimSecret) {
-		t.Fatalf("the ledger keeps the proved move as %+v (%v), want its claimant and the hash it said", launch, err)
+	want := ""
+	if claimantHash {
+		want = hashOf(claimSecret)
 	}
 
-	if status, code := renew(t, a, before, "current", id); status != http.StatusConflict ||
+	launch, err := a.LeaseLaunch(t.Context(), id)
+	if err != nil || launch.ProvedHolder != "second" || launch.ProvedCustodyHash != want {
+		t.Fatalf("the ledger keeps the proved move as %+v (%v), want its claimant and the hash %q", launch, err, want)
+	}
+
+	if status, code := renew(t, a, srv, "current", id); status != http.StatusConflict ||
 		code != nodeapi.CodeHeldElsewhere {
 		t.Fatalf("before the restart the current process's renewal answered %d %q, want it held elsewhere",
 			status, code)
@@ -128,9 +199,9 @@ func wantFenced(t *testing.T, a *alloc.Allocator, srv *httptest.Server, plane *P
 	}
 
 	if owner, ok := ownerOf(plane, id); !ok || owner.incarnation != "second" || !owner.proved ||
-		owner.custodyHash != sha256.Sum256(claimSecret) {
-		t.Errorf("%s, the plane holds the lease by %+v (%v), want the claimant's proved record with its hash",
-			when, owner, ok)
+		owner.custodyHash != sha256.Sum256(claimSecret) || owner.requestID != 42 {
+		t.Errorf("%s, the plane holds the lease by %+v (%v), want the claimant's proved record with its hash "+
+			"and request", when, owner, ok)
 	}
 }
 
@@ -146,7 +217,7 @@ func TestAProvedClaimsFenceSurvivesAControllerRestart(t *testing.T) {
 			t.Parallel()
 
 			a := openLedger(t)
-			id := provedBeforeRestart(t, a)
+			id := provedBeforeRestart(t, a, true)
 
 			for _, restart := range []string{"after one restart", "after a second restart"} {
 				plane, after := planeOver(t, a)
@@ -156,8 +227,16 @@ func TestAProvedClaimsFenceSurvivesAControllerRestart(t *testing.T) {
 					registerHashed(t, after, "current", currentSecret)
 				case "registers listing it":
 					registerListing(t, after, "current", currentSecret, id)
+
+					plane.mu.Lock()
+					listed := plane.nodes["n1"] != nil && plane.nodes["n1"].inventoryKnown
+					plane.mu.Unlock()
+
+					if !listed {
+						t.Fatalf("%s, the registration's inventory was not taken; the test needs it", restart)
+					}
 				default:
-					if held := claimAs(t, after, "second", claimSecret, []string{id}); !slices.Equal(held, []string{id}) {
+					if held := claimAs(t, after, "second", nil, []string{id}); !slices.Equal(held, []string{id}) {
 						t.Fatalf("%s, the claimant's plain claim held %v, want the lease", restart, held)
 					}
 
@@ -179,22 +258,22 @@ func TestALeaseWhoseClaimantEndedMovesOnItsSecret(t *testing.T) {
 	t.Parallel()
 
 	a := openLedger(t)
-	id := provedBeforeRestart(t, a)
+	id := provedBeforeRestart(t, a, true)
 
 	plane, after := planeOver(t, a)
 	registerHashed(t, after, "current", currentSecret)
 
-	if held := claimAs(t, after, "current", currentSecret, []string{id}, firstSecret); len(held) != 0 {
+	if held := claimAs(t, after, "current", nil, []string{id}, firstSecret); len(held) != 0 {
 		t.Fatalf("a claim on the launching process's secret, the claimant alive, held %v", held)
 	}
 
-	if held := claimAs(t, after, "current", currentSecret, []string{id}); len(held) != 0 {
+	if held := claimAs(t, after, "current", nil, []string{id}); len(held) != 0 {
 		t.Fatalf("a plain claim by the current process held %v", held)
 	}
 
 	wantFenced(t, a, after, plane, id, "while the claimant runs")
 
-	if held := claimAs(t, after, "current", currentSecret, []string{id}, firstSecret, claimSecret); !slices.Equal(held, []string{id}) {
+	if held := claimAs(t, after, "current", nil, []string{id}, firstSecret, claimSecret); !slices.Equal(held, []string{id}) {
 		t.Fatalf("a claim on the claimant's secret held %v, want the lease", held)
 	}
 
@@ -219,7 +298,7 @@ func TestALeaseWhoseClaimantEndedMovesOnItsSecret(t *testing.T) {
 	_, again := planeOver(t, a)
 	registerHashed(t, again, "current", currentSecret)
 
-	if held := claimAs(t, again, "second", claimSecret, []string{id}); len(held) != 0 {
+	if held := claimAs(t, again, "second", nil, []string{id}); len(held) != 0 {
 		t.Errorf("after another restart the ended claimant's plain claim held %v", held)
 	}
 
@@ -229,31 +308,48 @@ func TestALeaseWhoseClaimantEndedMovesOnItsSecret(t *testing.T) {
 	}
 }
 
-// A MOVE RECORDED WITHOUT A HASH IS NOT RESTORED (#2345): before migration 180, or from a node that says
-// none on its claim, the ledger keeps the claimant and no hash, and a fence restored from it could never
-// be lifted by a proof, so after a restart the current process is admitted as it was, by its
-// registration or beside the claimant's plain claim.
+// A NAME IS NEVER A PROOF (#2345): a claim saying a hash for the claimant's process, as anything holding
+// the node's certificate could, names nothing the plane keeps. The claimant's hash is its registration's
+// alone, so a secret made up for it moves nothing, and the claimant's own still does.
+func TestAClaimSayingAHashForTheClaimantChangesNothing(t *testing.T) {
+	t.Parallel()
+
+	a := openLedger(t)
+	id := provedBeforeRestart(t, a, true)
+
+	plane, after := planeOver(t, a)
+
+	said := map[string]string{nodeapi.HeaderCustodyHash: hashOf(madeUpSecret)}
+	if held := claimAs(t, after, "second", said, []string{id}); !slices.Equal(held, []string{id}) {
+		t.Fatalf("the plain claim saying a made-up hash held %v, want the lease", held)
+	}
+
+	registerHashed(t, after, "current", currentSecret)
+	wantFenced(t, a, after, plane, id, "after a claim said a made-up hash")
+
+	if held := claimAs(t, after, "current", nil, []string{id}, madeUpSecret); len(held) != 0 {
+		t.Fatalf("a claim on the made-up secret held %v", held)
+	}
+
+	if launch, err := a.LeaseLaunch(t.Context(), id); err != nil || launch.ProvedCustodyHash != hashOf(claimSecret) {
+		t.Fatalf("the ledger keeps %+v (%v), want the claimant's registered hash", launch, err)
+	}
+
+	if held := claimAs(t, after, "current", nil, []string{id}, claimSecret); !slices.Equal(held, []string{id}) {
+		t.Fatalf("a claim on the claimant's own secret held %v, want the lease", held)
+	}
+}
+
+// A MOVE RECORDED WITHOUT A HASH IS NOT RESTORED (#2345): before migration 180, or by a claimant whose
+// registration said none or is not kept, the ledger keeps the claimant and no hash, and a fence restored
+// from it could never be lifted by a proof, so after a restart the current process is admitted as it was,
+// by its registration or beside the claimant's plain claim, and the ledger is left as it was.
 func TestAMoveRecordedWithoutAHashIsNotRestored(t *testing.T) {
 	t.Parallel()
 
 	for _, claimantFirst := range []bool{false, true} {
 		a := openLedger(t)
-
-		_, before := planeOver(t, a)
-		registerHashed(t, before, "first", firstSecret)
-		id := launchedOn(t, a)
-		registerHashed(t, before, "second", nil)
-		registerHashed(t, before, "current", currentSecret)
-		advanceTo(t, a, id, alloc.PhaseCustody)
-
-		if held := claimAs(t, before, "second", nil, []string{id}, firstSecret); !slices.Equal(held, []string{id}) {
-			t.Fatalf("an older node's proved claim held %v, want the lease", held)
-		}
-
-		launch, err := a.LeaseLaunch(t.Context(), id)
-		if err != nil || launch.ProvedHolder != "second" || launch.ProvedCustodyHash != "" {
-			t.Fatalf("an older node's proved move is kept as %+v (%v), want its claimant and no hash", launch, err)
-		}
+		id := provedBeforeRestart(t, a, false)
 
 		plane, after := planeOver(t, a)
 		if claimantFirst {
@@ -278,24 +374,64 @@ func TestAMoveRecordedWithoutAHashIsNotRestored(t *testing.T) {
 			t.Errorf("claimant first %v: the plane holds the lease by %+v (%v), want %s's record, not proved",
 				claimantFirst, owner, ok, want)
 		}
+
+		if launch, err := a.LeaseLaunch(t.Context(), id); err != nil || launch.ProvedHolder != "second" ||
+			launch.ProvedCustodyHash != "" {
+			t.Errorf("claimant first %v: the ledger keeps %+v (%v), want the hashless move left as it was",
+				claimantFirst, launch, err)
+		}
 	}
 }
 
-// recordFailing is a's store whose next fail records of a proved holder fail, and whose proved leases'
-// read fails while unreadable is set.
+// A FENCE IS RESTORED WITH THE LEDGER'S HASH WHERE THE CLAIMANT'S REGISTRATION IS NOT KEPT (#2345): its
+// plain claim on a restarted plane restores it under the hash the move recorded.
+func TestAFenceIsRestoredWithTheLedgersHashAlone(t *testing.T) {
+	t.Parallel()
+
+	a := openLedger(t)
+	id := provedBeforeRestart(t, a, false)
+
+	if wrote, err := a.RecordProvedHolder(t.Context(), id, alloc.ProvedHolding{Holder: "second"},
+		alloc.ProvedHolding{Holder: "second", CustodyHash: hashOf(claimSecret)}); err != nil || !wrote {
+		t.Fatalf("record the move's hash: %v %v", wrote, err)
+	}
+
+	if kept, err := a.CustodyHashOf(t.Context(), "n1", "second"); err != nil || kept != "" {
+		t.Fatalf("the claimant's registration keeps %q (%v), want none, or this proves nothing", kept, err)
+	}
+
+	plane, after := planeOver(t, a)
+	if held := claimAs(t, after, "second", nil, []string{id}); !slices.Equal(held, []string{id}) {
+		t.Fatalf("the claimant's plain claim held %v, want the lease", held)
+	}
+
+	registerHashed(t, after, "current", currentSecret)
+	wantFenced(t, a, after, plane, id, "after the restart")
+}
+
+// recordFailing is a's store whose next fail records of a proved holder fail, which counts the records
+// written, and whose proved leases' read fails while unreadable is set.
 type recordFailing struct {
 	*alloc.Allocator
 
 	fail       atomic.Int32
+	written    atomic.Int32
 	unreadable atomic.Bool
 }
 
-func (s *recordFailing) RecordProvedHolder(ctx context.Context, leaseID, holder, custodyHash string) error {
+func (s *recordFailing) RecordProvedHolder(ctx context.Context, leaseID string,
+	read, now alloc.ProvedHolding,
+) (bool, error) {
 	if s.fail.Load() > 0 && s.fail.Add(-1) >= 0 {
-		return errors.New("the ledger refused the write")
+		return false, errors.New("the ledger refused the write")
 	}
 
-	return s.Allocator.RecordProvedHolder(ctx, leaseID, holder, custodyHash)
+	wrote, err := s.Allocator.RecordProvedHolder(ctx, leaseID, read, now)
+	if wrote {
+		s.written.Add(1)
+	}
+
+	return wrote, err
 }
 
 func (s *recordFailing) ProvedLeases(ctx context.Context, node string) ([]alloc.ProvedLease, error) {
@@ -319,24 +455,25 @@ func planeOverStore(t *testing.T, store *recordFailing) (*Plane, *httptest.Serve
 	return p, srv
 }
 
-// A PROVED MOVE WHOSE RECORD FAILED IS RECORDED BY ITS CLAIMANT'S NEXT CLAIM (#2345): the fence then
-// survives a restart, though the write at the move was refused.
+// A PROVED MOVE WHOSE RECORD FAILED IS RECORDED BY ITS CLAIMANT'S NEXT CLAIM, AND A RECORD THAT MATCHES
+// IS NOT WRITTEN AGAIN (#2345): the fence then survives a restart, though the write at the move was
+// refused, and a claim every few seconds rewrites nothing, its proved_at included.
 func TestAProvedMoveWhoseRecordFailedIsRecordedByTheNextClaim(t *testing.T) {
 	t.Parallel()
 
 	a := openLedger(t)
 	store := &recordFailing{Allocator: a}
 
-	_, before := planeOverStore(t, store)
-	registerHashed(t, before, "first", firstSecret)
-	id := launchedOn(t, a)
-	registerHashed(t, before, "second", nil)
-	registerHashed(t, before, "current", currentSecret)
+	before, srv := planeOverStore(t, store)
+	registerHashed(t, srv, "first", firstSecret)
+	id := deliveredOn(t, a, before, "first")
+	registerHashed(t, srv, "second", claimSecret)
+	registerHashed(t, srv, "current", currentSecret)
 	advanceTo(t, a, id, alloc.PhaseCustody)
 
 	store.fail.Store(1)
 
-	if held := claimAs(t, before, "second", claimSecret, []string{id}, firstSecret); !slices.Equal(held, []string{id}) {
+	if held := claimAs(t, srv, "second", nil, []string{id}, firstSecret); !slices.Equal(held, []string{id}) {
 		t.Fatalf("the proved claim held %v, want the lease", held)
 	}
 
@@ -344,7 +481,7 @@ func TestAProvedMoveWhoseRecordFailedIsRecordedByTheNextClaim(t *testing.T) {
 		t.Fatalf("the refused write left %+v (%v), want nothing recorded, or this proves nothing", launch, err)
 	}
 
-	if held := claimAs(t, before, "second", claimSecret, []string{id}); !slices.Equal(held, []string{id}) {
+	if held := claimAs(t, srv, "second", nil, []string{id}); !slices.Equal(held, []string{id}) {
 		t.Fatalf("the claimant's next plain claim held %v, want the lease", held)
 	}
 
@@ -353,18 +490,29 @@ func TestAProvedMoveWhoseRecordFailedIsRecordedByTheNextClaim(t *testing.T) {
 		t.Fatalf("after the next claim the ledger keeps %+v (%v), want the claimant and its hash", launch, err)
 	}
 
+	written := store.written.Load()
+
+	if held := claimAs(t, srv, "second", nil, []string{id}); !slices.Equal(held, []string{id}) {
+		t.Fatalf("the claimant's third claim held %v, want the lease", held)
+	}
+
+	if store.written.Load() != written {
+		t.Errorf("a claim the ledger's record already matched wrote it %d more times", store.written.Load()-written)
+	}
+
 	plane, after := planeOver(t, a)
 	registerHashed(t, after, "current", currentSecret)
 	wantFenced(t, a, after, plane, id, "after the restart")
 }
 
-// A REGISTRATION THAT CANNOT READ WHAT A PROVED CLAIM MOVED IS REFUSED (#2345): could-not-tell is never
-// "nothing moved", which would let the registrant adopt a lease fenced to another process.
+// A REGISTRATION THAT CANNOT READ WHAT A PROVED CLAIM MOVED IS REFUSED BEFORE IT IS TAKEN (#2345):
+// could-not-tell is never "nothing moved", which would let the registrant adopt a lease fenced to another
+// process.
 func TestARegistrationThatCannotReadProvedLeasesIsRefused(t *testing.T) {
 	t.Parallel()
 
 	a := openLedger(t)
-	id := provedBeforeRestart(t, a)
+	id := provedBeforeRestart(t, a, true)
 
 	store := &recordFailing{Allocator: a}
 	store.unreadable.Store(true)
@@ -382,6 +530,14 @@ func TestARegistrationThatCannotReadProvedLeasesIsRefused(t *testing.T) {
 			status, body)
 	}
 
+	plane.mu.Lock()
+	registered := plane.nodes["n1"]
+	plane.mu.Unlock()
+
+	if registered != nil {
+		t.Errorf("the refused registration made %q the node's process", registered.incarnation)
+	}
+
 	if owner, ok := ownerOf(plane, id); ok {
 		t.Errorf("the refused registration left %+v holding the lease", owner)
 	}
@@ -394,7 +550,7 @@ func TestANonClaimantsPlainClaimRestoresNoFence(t *testing.T) {
 	t.Parallel()
 
 	a := openLedger(t)
-	id := provedBeforeRestart(t, a)
+	id := provedBeforeRestart(t, a, true)
 
 	plane, after := planeOver(t, a)
 
@@ -407,13 +563,39 @@ func TestANonClaimantsPlainClaimRestoresNoFence(t *testing.T) {
 	}
 }
 
-// A LEASE A WITHDRAWN CLAIMANT LEFT TO THE REGISTRANT IS RECORDED AS THE REGISTRANT'S (#2345): its next
-// restart fences it to nobody gone.
+// A RECORD THIS PLANE MADE IS NOT REPLACED BY THE LEDGER'S (#2345): the plane holds the lease as the
+// claimant's proved move, the ledger names another, and the current process's registration leaves the
+// plane's record alone.
+func TestARecordThisPlaneMadeIsNotReplaced(t *testing.T) {
+	t.Parallel()
+
+	a := openLedger(t)
+	id := provedBeforeRestart(t, a, true)
+
+	plane, after := planeOver(t, a)
+	if held := claimAs(t, after, "second", nil, []string{id}); !slices.Equal(held, []string{id}) {
+		t.Fatalf("the claimant's plain claim held %v, want the lease", held)
+	}
+
+	if wrote, err := a.RecordProvedHolder(t.Context(), id,
+		alloc.ProvedHolding{Holder: "second", CustodyHash: hashOf(claimSecret)},
+		alloc.ProvedHolding{Holder: "fourth", CustodyHash: hashOf(madeUpSecret)}); err != nil || !wrote {
+		t.Fatalf("name another holder in the ledger: %v %v", wrote, err)
+	}
+
+	registerHashed(t, after, "current", currentSecret)
+	wantFenced(t, a, after, plane, id, "after the ledger named another")
+}
+
+// A LEASE A WITHDRAWN CLAIMANT LEFT TO THE REGISTRANT IS THE REGISTRANT'S PROVED HOLDING, ON THE PLANE AND
+// IN THE LEDGER (#2345): its next restart fences it to nobody gone. A proved claimant is superseded, and
+// a superseded process's withdrawal is refused, so the plane's withdrawn mark is set here as the plane
+// sets it.
 func TestALeaseAWithdrawnClaimantLeftIsRecordedAsTheRegistrants(t *testing.T) {
 	t.Parallel()
 
 	a := openLedger(t)
-	id := provedBeforeRestart(t, a)
+	id := provedBeforeRestart(t, a, true)
 
 	plane, after := planeOver(t, a)
 	registerHashed(t, after, "current", currentSecret)
@@ -425,9 +607,9 @@ func TestALeaseAWithdrawnClaimantLeftIsRecordedAsTheRegistrants(t *testing.T) {
 
 	registerListing(t, after, "current", currentSecret, id)
 
-	if owner, ok := ownerOf(plane, id); !ok || owner.incarnation != "current" {
-		t.Fatalf("the withdrawn claimant's lease is held by %+v (%v), want the registrant's, or this proves nothing",
-			owner, ok)
+	if owner, ok := ownerOf(plane, id); !ok || owner.incarnation != "current" || !owner.proved ||
+		owner.custodyHash != sha256.Sum256(currentSecret) {
+		t.Fatalf("the withdrawn claimant's lease is held by %+v (%v), want the registrant's proved record", owner, ok)
 	}
 
 	launch, err := a.LeaseLaunch(t.Context(), id)
@@ -443,20 +625,15 @@ func TestALeaseAWithdrawnClaimantLeftIsRecordedAsTheRegistrants(t *testing.T) {
 	}
 }
 
-// A PROVED LEASE OF A QUARANTINE IS RESTORED, AND ANOTHER NODE'S IS NOT (#2345): the registration reads
-// the node's own proved leases, quarantined ones included.
-func TestAQuarantinedProvedLeaseIsRestoredAndAnotherNodesIsNot(t *testing.T) {
+// A PROVED LEASE OF A QUARANTINE IS RESTORED (#2345): the registration reads the node's proved leases,
+// quarantined ones included.
+func TestAQuarantinedProvedLeaseIsRestored(t *testing.T) {
 	t.Parallel()
 
 	clock := newTestClock()
 	a := openLedgerOn(t, clock)
-	id := provedBeforeRestart(t, a)
+	id := provedBeforeRestart(t, a, true)
 	reaped(t, a, clock, id)
-
-	leases, err := a.ProvedLeases(t.Context(), "n2")
-	if err != nil || len(leases) != 0 {
-		t.Fatalf("another node's proved leases are %+v (%v), want none", leases, err)
-	}
 
 	plane, after := planeOver(t, a)
 	registerHashed(t, after, "current", currentSecret)
@@ -469,5 +646,31 @@ func TestAQuarantinedProvedLeaseIsRestoredAndAnotherNodesIsNot(t *testing.T) {
 		code != nodeapi.CodeHeldElsewhere {
 		t.Errorf("the current process's renewal of the quarantined lease answered %d %q, want it held elsewhere",
 			status, code)
+	}
+}
+
+// A PROVED HOLDER IS MOVED ONLY ON ITS OWN SECRET, NEVER ITS LAUNCH'S, WHATEVER REQUEST ITS RECORD CARRIES
+// (#2347): a proved record with no request is no adoption.
+func TestAProvedHolderIsNeverMovedOnItsLaunch(t *testing.T) {
+	t.Parallel()
+
+	launch := &LedgerLaunch{Incarnation: "first", CustodyHash: sha256.Sum256(firstSecret), Current: "current"}
+	claim := CustodyClaim{LeaseID: "l1", Launch: launch}
+	proofs := [][sha256.Size]byte{sha256.Sum256(firstSecret)}
+	current := &node{name: "n1", incarnation: "current"}
+
+	for _, tc := range []struct {
+		name  string
+		owner leaseOwner
+		want  bool
+	}{
+		{name: "an adoption", owner: leaseOwner{node: "n1", incarnation: "current"}, want: true},
+		{name: "a proved holder with no request", owner: leaseOwner{node: "n1", incarnation: "second", proved: true}},
+		{name: "a proved holder with a request", owner: leaseOwner{node: "n1", incarnation: "second", proved: true,
+			requestID: 42}},
+	} {
+		if got := provedByLaunch(claim, tc.owner, true, "n1", "third", current, proofs); got != tc.want {
+			t.Errorf("%s: provedByLaunch = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

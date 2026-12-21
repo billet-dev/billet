@@ -1525,7 +1525,10 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request) {
 
 	// AND WHAT A PROVED CUSTODY CLAIM MOVED (#2345), whose claimant's fence the adoption restores
 	// before the registrant is given anything: refused, like the reads above, when it cannot be read.
-	var proved map[string]ProvedOwner
+	var (
+		proved   map[string]ProvedOwner
+		recorded map[string]alloc.ProvedHolding
+	)
 
 	if holders, ok := h.store.(provedHolders); ok {
 		leases, err := holders.ProvedLeases(r.Context(), req.Node)
@@ -1541,7 +1544,11 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request) {
 		}
 
 		proved = make(map[string]ProvedOwner, len(leases))
+		recorded = make(map[string]alloc.ProvedHolding, len(leases))
+
 		for _, l := range leases {
+			recorded[l.ID] = alloc.ProvedHolding{Holder: l.Holder, CustodyHash: l.CustodyHash}
+
 			owner := ProvedOwner{Incarnation: l.Holder, RequestID: l.RequestID}
 			if hh, ok := parseCustodyHash(l.CustodyHash); ok {
 				owner.CustodyHash = hh
@@ -1562,6 +1569,7 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request) {
 		r.Header.Get(nodeapi.HeaderCustodyHash))
 	if err == nil {
 		h.plane.registered(req.Node)
+		h.keepCustodyHash(r.Context(), req.Node, req.Incarnation, r.Header.Get(nodeapi.HeaderCustodyHash))
 	}
 
 	if err != nil {
@@ -1608,16 +1616,18 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request) {
 	h.plane.AdoptOwnershipRestoring(req.Node, req.Incarnation, open, quarantined, proved)
 
 	// A LEASE THE LEDGER FENCES TO ANOTHER PROCESS THAT THIS PLANE GAVE THE REGISTRANT (#2345), on its
-	// claimant's withdrawal, is recorded as the registrant's, so a later restart fences it to nobody gone.
+	// claimant's withdrawal, is recorded as the registrant's, so a later restart fences it to nobody gone;
+	// only over the record read above.
 	if holders, ok := h.store.(provedHolders); ok {
 		for id, pr := range proved {
-			n, holder, _, hash, held := h.plane.Holding(id)
-			if !held || n != req.Node || holder != req.Incarnation || pr.Incarnation == req.Incarnation ||
-				pr.CustodyHash == ([sha256.Size]byte{}) {
+			holding, held := h.plane.Holding(id)
+			if !held || !holding.Proved || holding.Node != req.Node || holding.Incarnation != req.Incarnation ||
+				pr.Incarnation == req.Incarnation || pr.CustodyHash == ([sha256.Size]byte{}) {
 				continue
 			}
 
-			if err := holders.RecordProvedHolder(r.Context(), id, holder, hash); err != nil {
+			if _, err := holders.RecordProvedHolder(r.Context(), id, recorded[id],
+				alloc.ProvedHolding{Holder: holding.Incarnation, CustodyHash: holding.Hash}); err != nil {
 				h.log.Warn("could not record a lease a withdrawn claimant's process left as the registrant's; a "+
 					"restarted control plane may fence it to the withdrawn process", "node", req.Node, "lease", id,
 					"error", err)
@@ -1918,14 +1928,8 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 		proofs = append(proofs, sha256.Sum256(raw))
 	}
 
-	// THE CLAIMANT'S OWN HASH, said beside every claim (#2345), kept where this plane knows none: what a
-	// proved move is recorded under, and what its fence is restored and lifted by.
-	if said, ok := parseCustodyHash(r.Header.Get(nodeapi.HeaderCustodyHash)); ok {
-		h.plane.NoteCustodyHash(node, incarnation, said)
-	}
-
 	claims := make([]CustodyClaim, 0, len(req.LeaseIDs))
-	launches := make(map[string]*LedgerLaunch, len(req.LeaseIDs))
+	read := make(map[string]alloc.ProvedHolding, len(req.LeaseIDs))
 
 	for _, id := range req.LeaseIDs {
 		lease, err := h.store.Lease(r.Context(), id)
@@ -1978,11 +1982,32 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 					if hh, ok := parseCustodyHash(launch.ProvedCustodyHash); ok {
 						claim.Launch.ProvedHash = hh
 					}
+
+					read[id] = alloc.ProvedHolding{Holder: launch.ProvedHolder, CustodyHash: launch.ProvedCustodyHash}
 				}
 			}
 
-			launches[id] = claim.Launch
 			claims = append(claims, claim)
+		}
+	}
+
+	// THE CLAIMANT'S HASH, AS ITS REGISTRATION SAID IT (#2345), where this plane knows none: a superseded
+	// process's is forgotten once it holds nothing, and a restarted plane never heard it. Never a claim's
+	// own word, which would let any holder of the node's certificate name another process's hash. Read
+	// only for a claim of a lease placed on this node; a read that fails is could-not-tell.
+	if len(claims) > 0 && !h.plane.KnowsCustodyHash(node, incarnation) {
+		if keeper, ok := h.store.(custodyHashKeeper); ok {
+			kept, err := keeper.CustodyHashOf(r.Context(), node, incarnation)
+			if err != nil {
+				writeErr(w, http.StatusServiceUnavailable, "",
+					"the ledger did not answer for the claiming process's custody hash")
+
+				return
+			}
+
+			if hh, ok := parseCustodyHash(kept); ok {
+				h.plane.NoteCustodyHash(node, incarnation, hh)
+			}
 		}
 	}
 
@@ -2014,24 +2039,26 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 
 	}
 
-	// A PROVED HOLDING IS RECORDED ON THE LEASE (#2340, #2345), naming its claimant and the hash it is
-	// known by: what an operator is told a lease its claimant stopped renewing by, and what a restarted
-	// plane restores its fence from. Written wherever the ledger says otherwise, at the move and at every
-	// claim after it, so a write that failed, or a hash learnt since, is put right by the claimant's next
-	// claim; a failure is said and the claim stands. A known hash is never written over with none.
+	// A PROVED HOLDING IS RECORDED ON THE LEASE (#2340, #2345), naming its claimant and the hash it
+	// registered with: what an operator is told a lease its claimant stopped renewing by, and what a
+	// restarted plane restores its fence from. Written wherever the ledger says otherwise, at the move and
+	// at a superseded claimant's every claim after it, so a write that failed is put right by its next
+	// claim; and only over the record this claim read, so a slower write never undoes a move made since. A
+	// failure is said and the claim stands. A known hash is never written over with none.
 	if holders, ok := h.store.(provedHolders); ok {
 		for _, id := range held {
-			n, holder, proved, hash, ok := h.plane.Holding(id)
-			if !ok || !proved || n != node || holder != incarnation {
+			holding, ok := h.plane.Holding(id)
+			was, readIt := read[id]
+			if !ok || !readIt || !holding.Proved || holding.Node != node || holding.Incarnation != incarnation {
 				continue
 			}
 
-			if l := launches[id]; l != nil && l.ProvedBy == incarnation &&
-				(hash == "" || hash == hex.EncodeToString(l.ProvedHash[:])) {
+			if was.Holder == incarnation && (holding.Hash == "" || holding.Hash == was.CustodyHash) {
 				continue
 			}
 
-			if err := holders.RecordProvedHolder(lookup, id, incarnation, hash); err != nil {
+			if _, err := holders.RecordProvedHolder(lookup, id, was,
+				alloc.ProvedHolding{Holder: incarnation, CustodyHash: holding.Hash}); err != nil {
 				h.log.Warn("could not record the process a proved custody claim moved a lease to; a "+
 					"restarted control plane will not fence the lease to it until its next claim lands",
 					"node", node, "lease", id, "incarnation", incarnation, "error", err)
@@ -2048,17 +2075,47 @@ type leaseLaunches interface {
 }
 
 // provedHolders is a lease store that records the process a proved claim moved a lease to (#2340),
-// with the custody hash it registered with, and lists a node's leases so moved (#2345).
+// with the custody hash it registered with, over the record its caller read, and lists a node's leases
+// so moved (#2345).
 type provedHolders interface {
-	RecordProvedHolder(ctx context.Context, leaseID, holder, custodyHash string) error
+	RecordProvedHolder(ctx context.Context, leaseID string, read, now alloc.ProvedHolding) (bool, error)
 	ProvedLeases(ctx context.Context, node string) ([]alloc.ProvedLease, error)
 }
 
-// THE PRODUCTION STORE KEEPS BOTH, or a proved claim judges nothing by the ledger and names nobody.
+// custodyHashKeeper is a store that keeps each node process's custody hash as its registration said it
+// (#2345).
+type custodyHashKeeper interface {
+	RecordCustodyHash(ctx context.Context, node, incarnation, custodyHash string) error
+	CustodyHashOf(ctx context.Context, node, incarnation string) (string, error)
+}
+
+// THE PRODUCTION STORE KEEPS ALL THREE, or a proved claim judges nothing by the ledger and names nobody.
 var (
-	_ leaseLaunches = (*alloc.Allocator)(nil)
-	_ provedHolders = (*alloc.Allocator)(nil)
+	_ leaseLaunches     = (*alloc.Allocator)(nil)
+	_ provedHolders     = (*alloc.Allocator)(nil)
+	_ custodyHashKeeper = (*alloc.Allocator)(nil)
 )
+
+// keepCustodyHash keeps the custody hash a registration said (#2345), in the ledger's spelling: what a
+// proved move by this process is recorded under. One that cannot be kept is said, and the registration
+// stands: a move by the process is then recorded without a hash and not restored, as before #2345.
+func (h *handler) keepCustodyHash(ctx context.Context, node, incarnation, said string) {
+	hh, ok := parseCustodyHash(said)
+	if !ok {
+		return
+	}
+
+	keeper, ok := h.store.(custodyHashKeeper)
+	if !ok {
+		return
+	}
+
+	if err := keeper.RecordCustodyHash(ctx, node, incarnation, hex.EncodeToString(hh[:])); err != nil {
+		h.log.Warn("could not keep a node process's custody hash; a lease a proved claim moves to it will "+
+			"not be fenced to it across a controller restart", "node", node, "incarnation", incarnation,
+			"error", err)
+	}
+}
 
 func (h *handler) markFailure(w http.ResponseWriter, r *http.Request) {
 	var req nodeapi.MarkFailureRequest

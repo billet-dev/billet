@@ -20,8 +20,6 @@ import (
 type sentClaim struct {
 	predecessors []string
 	provedOnly   bool
-	// said is the custody hash its header said (#2345).
-	said string
 }
 
 // custodyWatch records what a controller was sent: a registration's custody hash and body, and
@@ -61,8 +59,7 @@ func watching(t *testing.T, a *controller, w *custodyWatch, refuse bool) {
 				t.Errorf("decode the claim: %v", err)
 			}
 
-			w.claims = append(w.claims, sentClaim{predecessors: claim.Predecessors, provedOnly: claim.ProvedOnly,
-				said: r.Header.Get(nodeapi.HeaderCustodyHash)})
+			w.claims = append(w.claims, sentClaim{predecessors: claim.Predecessors, provedOnly: claim.ProvedOnly})
 
 			if refuse && (len(claim.Predecessors) > 0 || claim.ProvedOnly) {
 				rw.Header().Set("Content-Type", "application/json")
@@ -94,9 +91,9 @@ func custodySecrets(t *testing.T) (nodeending.CustodySecret, nodeending.CustodyS
 	return secret, predecessor
 }
 
-// A REGISTRATION AND EVERY CUSTODY CLAIM SAY ITS CUSTODY HASH, AND ONLY THE PROVED CLAIM PRESENTS ITS
-// PREDECESSORS' SECRETS (#2332, #2345): the hash is sent at every version, in a header an older plane
-// ignores, and never the secret; the claim of what a process holds carries no secret, sent every few seconds as it is,
+// A REGISTRATION SAYS ITS CUSTODY HASH, AND ONLY THE PROVED CLAIM PRESENTS ITS PREDECESSORS'
+// SECRETS (#2332): the hash is sent at every version, in a header an older plane ignores, and never
+// the secret; the claim of what a process holds carries no secret, sent every few seconds as it is,
 // and the proved claim a superseded recovery makes carries them and asks to move nothing else.
 func TestACustodyHashIsSaidAndOnlyTheProvedClaimPresentsSecrets(t *testing.T) {
 	t.Parallel()
@@ -144,13 +141,6 @@ func TestACustodyHashIsSaidAndOnlyTheProvedClaimPresentsSecrets(t *testing.T) {
 			return a.provedOnly == b.provedOnly && slices.Equal(a.predecessors, b.predecessors)
 		}) {
 			t.Errorf("wire %d: the claims carried %+v, want the held claim bare and the proved one proved", wire, w.claims)
-		}
-
-		// EVERY CLAIM SAYS THE PROCESS'S OWN HASH (#2345), what a plane records a proved move under.
-		for i, claim := range w.claims {
-			if claim.said != secret.Hash() {
-				t.Errorf("wire %d: claim %d said custody hash %q, want the process's own", wire, i, claim.said)
-			}
 		}
 
 		w.mu.Unlock()

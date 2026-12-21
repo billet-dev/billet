@@ -17,6 +17,7 @@ const newestMigration = 180
 
 // undoLeaseProvedCustodyHash is what migration 180 added, taken back with its record.
 var undoLeaseProvedCustodyHash = []string{
+	`DROP TABLE node_custody_hashes`,
 	`ALTER TABLE leases DROP COLUMN proved_custody_hash`,
 	`DELETE FROM schema_migrations WHERE version = 180`,
 }

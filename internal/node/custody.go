@@ -601,7 +601,9 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 		if errors.Is(err, dispatch.ErrHeldElsewhere) {
 			// UNLESS THAT PROCESS ENDED (#2347), proved by its secret: then the hold is this process's,
 			// renewed from the next pass.
-			if r.claimFromEndedHolder(ctx, c.leaseID) {
+			// AND A CLAIM WHOSE ANSWER WAS NOT READ keeps the hold too, renewing nothing, for the next pass
+			// to ask again: the plane may have moved it here.
+			if moved, err := r.claimFromEndedHolder(ctx, c.leaseID); moved || err != nil {
 				return nil
 			}
 

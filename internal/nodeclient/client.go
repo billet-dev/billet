@@ -1216,11 +1216,12 @@ func (c *Client) pollNextController() {
 	}
 }
 
-// ClaimPredecessors is the custody claim a superseded recovery makes before it adopts (#2332): it
+// ClaimPredecessors is the custody claim a superseded recovery makes before it adopts (#2332), and the
+// exit claim the node's current process makes of a lease another of its processes holds (#2347): it
 // presents the secrets of this host's earlier processes and moves to this process only a lease
-// whose owner registered the hash of one of them (ProvedOnly), so a lease a crashed predecessor of
-// this host was given becomes this process's to adopt, and nothing else moves. It answers what this
-// process holds of them.
+// whose owner registered the hash of one of them (ProvedOnly), so a lease a crashed or ended
+// predecessor of this host was given or claimed becomes this process's, and nothing else moves. It
+// answers what this process holds of them.
 //
 // SENT AT EVERY VERSION AND NEVER SENT AGAIN WITHOUT THE PROOF: a plane below
 // VersionPredecessorCustody refuses the fields, and its refusal is the answer, since the claim
@@ -2338,10 +2339,9 @@ func (c *Client) doStatus(ctx context.Context, at *target, method, path string, 
 	// from a second host wearing the same name.
 	req.Header.Set(nodeapi.HeaderIncarnation, c.incarnation)
 
-	// A REGISTRATION SAYS ITS CUSTODY HASH (#2332), and so does a custody claim (#2345), which a
-	// plane records a proved move under; never its secret: a header, which a plane that reads none
-	// it does not know ignores, so it is sent at every version.
-	if (path == "/v1/register" || path == c.nodePath("/custody")) && !c.custodySecret.IsZero() {
+	// A REGISTRATION SAYS ITS CUSTODY HASH (#2332), never its secret: a header, which a plane
+	// that reads none it does not know ignores, so it is sent at every version.
+	if path == "/v1/register" && !c.custodySecret.IsZero() {
 		req.Header.Set(nodeapi.HeaderCustodyHash, c.custodySecret.Hash())
 	}
 

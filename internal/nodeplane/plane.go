@@ -2781,12 +2781,30 @@ func (p *Plane) AdoptOwnershipRestoring(
 	}
 
 	p.adoptOwnershipLocked(node, incarnation, leaseIDs, false, keep)
+
+	// A LEASE THE LEDGER FENCES TO ANOTHER PROCESS THAT THIS PLANE HOLDS AS THE REGISTRANT'S (its claimant
+	// withdrew) is the registrant's proved holding, as the ledger will record it, so the two agree.
+	if n := p.nodes[node]; n != nil && n.incarnation == incarnation {
+		for id, pr := range proved {
+			owner, ok := p.owners[id]
+			if !ok || owner.node != node || owner.incarnation != incarnation || owner.proved ||
+				pr.Incarnation == incarnation || pr.CustodyHash == ([sha256.Size]byte{}) {
+				continue
+			}
+
+			owner.proved = true
+			if owner.custodyHash == ([sha256.Size]byte{}) {
+				owner.custodyHash = p.custodyHashes[[2]string{node, incarnation}]
+			}
+
+			p.owners[id] = owner
+		}
+	}
 }
 
-// NoteCustodyHash is the custody hash a process says on its custody claim (#2345), kept where this plane
-// knows none for it: a superseded process registered before this plane's restart, or its hash was pruned
-// as it held nothing. A hash its registration said is never replaced. The hash names only the process's
-// own secret, so a wrong one costs nobody but that process.
+// NoteCustodyHash is the custody hash a process registered with as the ledger keeps it (#2345), kept where
+// this plane knows none for it: a superseded process registered before this plane's restart, or its hash
+// was pruned as it held nothing. A hash this plane heard at a registration is never replaced.
 func (p *Plane) NoteCustodyHash(node, incarnation string, hash [sha256.Size]byte) {
 	if hash == ([sha256.Size]byte{}) {
 		return
@@ -2807,22 +2825,39 @@ func (p *Plane) NoteCustodyHash(node, incarnation string, hash [sha256.Size]byte
 	p.custodyHashes[key] = hash
 }
 
-// Holding is who this plane says holds a lease: its node and process, whether a proved custody claim
+// KnowsCustodyHash reports whether this plane knows the custody hash a node process registered with.
+func (p *Plane) KnowsCustodyHash(node, incarnation string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.custodyHashes[[2]string{node, incarnation}] != [sha256.Size]byte{}
+}
+
+// LeaseHolding is who this plane says holds a lease: its node and process, whether a proved custody claim
 // moved it there, and the custody hash its holder is known by, in the ledger's spelling (empty for none).
-func (p *Plane) Holding(leaseID string) (node, incarnation string, proved bool, hash string, ok bool) {
+type LeaseHolding struct {
+	Node        string
+	Incarnation string
+	Proved      bool
+	Hash        string
+}
+
+// Holding is a lease's holding as this plane records it, and whether it records one.
+func (p *Plane) Holding(leaseID string) (LeaseHolding, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	owner, ok := p.owners[leaseID]
 	if !ok {
-		return "", "", false, "", false
+		return LeaseHolding{}, false
 	}
 
+	out := LeaseHolding{Node: owner.node, Incarnation: owner.incarnation, Proved: owner.proved}
 	if owner.custodyHash != ([sha256.Size]byte{}) {
-		hash = hex.EncodeToString(owner.custodyHash[:])
+		out.Hash = hex.EncodeToString(owner.custodyHash[:])
 	}
 
-	return owner.node, owner.incarnation, owner.proved, hash, true
+	return out, true
 }
 
 // AdoptOwnershipWithInventory atomically restores owners and records whether
@@ -3059,22 +3094,8 @@ func (p *Plane) claimCustody(
 			// learned it was superseded, and a destroy cannot find it without one.
 			if owner.requestID == 0 {
 				owner.requestID = claim.RequestID
+				p.owners[id] = owner
 			}
-
-			// A HASH LEARNT SINCE (#2345), its claim's header after a prune or a restart, and a fence the
-			// ledger keeps for it, are taken into its own record.
-			if owner.custodyHash == ([sha256.Size]byte{}) {
-				owner.custodyHash = p.custodyHashes[[2]string{node, incarnation}]
-			}
-
-			if restored, provedHash := provedClaimant(claim, incarnation); restored && !owner.proved {
-				owner.proved = true
-				if owner.custodyHash == ([sha256.Size]byte{}) {
-					owner.custodyHash = provedHash
-				}
-			}
-
-			p.owners[id] = owner
 
 			held = append(held, id)
 

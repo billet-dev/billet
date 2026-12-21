@@ -23,20 +23,85 @@ type LeaseLaunch struct {
 	ProvedCustodyHash string
 }
 
+// ProvedHolding is a lease's proved holder and the custody hash it registered with, as the ledger keeps
+// them (#2345); empty for none.
+type ProvedHolding struct {
+	Holder      string
+	CustodyHash string
+}
+
 // RecordProvedHolder records the process a proved custody claim moved an open lease to, now, and
 // the custody hash it registered with (#2340, #2345): what an operator is told a fenced lease by,
 // what a restarted plane restores the claimant's fence from, and what a later process of its host
-// proves it gone by. An empty hash records a claimant whose hash the plane does not know.
-func (a *Allocator) RecordProvedHolder(ctx context.Context, leaseID, holder, custodyHash string) error {
-	return a.db.Tx(ctx, func(tx *sql.Tx) error {
-		if err := state.WriteQueries(tx).RecordLeaseProvedHolder(ctx, ledgerdb.RecordLeaseProvedHolderParams{
-			ProvedHolder: holder, ProvedAt: ts(a.now().UTC()), ProvedCustodyHash: custodyHash, ID: leaseID,
-		}); err != nil {
+// proves it gone by. An empty hash records a claimant whose registration is not kept. It writes only
+// over read, the record its caller read, and answers whether it wrote: a move made since is never undone.
+func (a *Allocator) RecordProvedHolder(ctx context.Context, leaseID string, read, now ProvedHolding) (bool, error) {
+	var wrote bool
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		n, err := state.WriteQueries(tx).RecordLeaseProvedHolder(ctx, ledgerdb.RecordLeaseProvedHolderParams{
+			ProvedHolder: now.Holder, ProvedAt: ts(a.now().UTC()), ProvedCustodyHash: now.CustodyHash, ID: leaseID,
+			ReadHolder: read.Holder, ReadCustodyHash: read.CustodyHash,
+		})
+		if err != nil {
 			return fmt.Errorf("alloc: record lease %s's proved holder: %w", leaseID, err)
+		}
+
+		wrote = n > 0
+
+		return nil
+	})
+
+	return wrote, err
+}
+
+// RecordCustodyHash keeps a node process's custody hash as its registration said it (#2345), the first
+// said for it, and forgets the node's others but its newest 64 and its open leases' proved holders'.
+func (a *Allocator) RecordCustodyHash(ctx context.Context, node, incarnation, custodyHash string) error {
+	if custodyHash == "" {
+		return nil
+	}
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+		if err := q.RecordNodeCustodyHash(ctx, ledgerdb.RecordNodeCustodyHashParams{
+			Node: node, Incarnation: incarnation, CustodyHash: custodyHash, RegisteredAt: ts(a.now().UTC()),
+		}); err != nil {
+			return err
+		}
+
+		return q.PruneNodeCustodyHashes(ctx, node)
+	})
+	if err != nil {
+		return fmt.Errorf("alloc: keep node %s's process %s's custody hash: %w", node, incarnation, err)
+	}
+
+	return nil
+}
+
+// CustodyHashOf is the custody hash a node process registered with, as kept (#2345); empty where none is.
+func (a *Allocator) CustodyHashOf(ctx context.Context, node, incarnation string) (string, error) {
+	var hash string
+
+	err := a.db.View(ctx, func(q querier) error {
+		rows, err := state.ReadQueries(q).ReadProcessCustodyHash(ctx, ledgerdb.ReadProcessCustodyHashParams{
+			Node: node, Incarnation: incarnation,
+		})
+		if err != nil {
+			return err
+		}
+
+		if len(rows) > 0 {
+			hash = rows[0]
 		}
 
 		return nil
 	})
+	if err != nil {
+		return "", fmt.Errorf("alloc: read node %s's process %s's custody hash: %w", node, incarnation, err)
+	}
+
+	return hash, nil
 }
 
 // ProvedLease is an open lease a proved custody claim moved, as the ledger keeps it (#2345).

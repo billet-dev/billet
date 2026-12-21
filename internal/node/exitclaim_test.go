@@ -218,26 +218,37 @@ func TestARecoveryTakesASurvivorWhoseClaimantEnded(t *testing.T) {
 	}
 }
 
-// AN EXIT CLAIM THAT FAILED KEEPS NOTHING (#2347): a client's answer is what it held beside the
-// failures it joined, and a failure is could-not-tell, so the hold is let go as if nothing moved.
-func TestAnExitClaimThatFailedKeepsNothing(t *testing.T) {
-	h, ledger, adopter := exitHost(t, true)
+// AN EXIT CLAIM WHOSE ANSWER WAS NOT READ KEEPS THE HOLD, AND ASKS AGAIN (#2347): a failure is
+// could-not-tell, never "nothing moved", since the plane may have moved the lease here. The hold renews
+// nothing and destroys nothing, and the next pass makes the claim again.
+func TestAnExitClaimWhoseAnswerWasNotReadKeepsTheHold(t *testing.T) {
+	h, ledger, adopter := exitHost(t, false)
 	ledger.err = errors.New("one batch of the claim was not answered")
 
 	if err := adopter.Tend(t.Context()); err != nil {
-		t.Fatalf("Tend = %v, want the hold let go", err)
+		t.Fatalf("Tend = %v, want the hold kept", err)
 	}
 
-	if len(ledger.claims()) != 1 {
-		t.Errorf("the exit claim was made %d times, want once", len(ledger.claims()))
+	if held := adopter.heldLeases(); !held[h.lease.ID] {
+		t.Fatalf("after an exit claim whose answer was not read the process holds %v, want the lease", held)
 	}
 
-	if held := adopter.heldLeases(); len(held) != 0 {
-		t.Errorf("after a failed exit claim the process still holds %v", held)
+	if err := adopter.Tend(t.Context()); err != nil {
+		t.Fatalf("a second Tend: %v", err)
+	}
+
+	if len(ledger.claims()) != 2 {
+		t.Errorf("the exit claim was made %d times in two passes, want once each", len(ledger.claims()))
 	}
 
 	if len(h.p.destroyAttempts) != 0 {
 		t.Errorf("destroyed %v, want nothing", h.p.destroyAttempts)
+	}
+
+	for _, e := range h.rec.sent() {
+		if strings.HasPrefix(e, "release ") {
+			t.Errorf("released the lease: %v", h.rec.sent())
+		}
 	}
 }
 

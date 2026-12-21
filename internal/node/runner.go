@@ -1495,38 +1495,42 @@ type custodyClaimer interface {
 // secrets, which moves the lease to it only where its claimant is among them. A node holds its state
 // directory's lock for its whole life, so a process that knows an earlier one's secret began after that
 // one ended: the claimant is proved gone, never timed out. A claimant still running is not among them,
-// and nothing moves. It answers whether this process holds the lease now.
-func (r *Runner) claimFromEndedHolder(ctx context.Context, leaseID string) bool {
+// and nothing moves. It answers whether this process holds the lease now, and a claim whose answer was
+// not read as could-not-tell (errExitClaimUnread): the plane may have moved it.
+func (r *Runner) claimFromEndedHolder(ctx context.Context, leaseID string) (bool, error) {
 	if r.unlockedCustody {
 		r.log.Info("another process of this node holds this lease on its custody claim, and this node runs "+
 			"with allow_unlocked_deployment, so it cannot prove that process ended; leaving it",
 			"lease", leaseID)
 
-		return false
+		return false, nil
 	}
 
 	claimer, ok := r.alloc.(custodyClaimer)
 	if !ok {
-		return false
+		return false, nil
 	}
 
 	held, err := claimer.ClaimPredecessors(ctx, []string{leaseID})
 	if err != nil {
 		r.log.Warn("could not claim a lease another process of this node held, by that process's secret; "+
-			"leaving it to that process", "lease", leaseID, "error", err)
+			"asking again", "lease", leaseID, "error", err)
 
-		return false
+		return false, fmt.Errorf("%w: %w", errExitClaimUnread, err)
 	}
 
 	if !slices.Contains(held, leaseID) {
-		return false
+		return false, nil
 	}
 
 	r.log.Info("the process that held this lease on its custody claim has ended, proved by its secret; "+
 		"this process holds it now", "lease", leaseID)
 
-	return true
+	return true, nil
 }
+
+// errExitClaimUnread is an exit claim whose answer was not read (#2347): could-not-tell, never "not moved".
+var errExitClaimUnread = errors.New("node: the exit claim's answer was not read")
 
 // survivor is a running job a recovery adopted, whose adoption is settled once every survivor is
 // held.
@@ -1969,8 +1973,10 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 				}
 				a, err = take()
 				// ITS CLAIMANT ENDED (#2347): taken again once this process holds the lease on the proof.
-				if errors.Is(err, dispatch.ErrHeldElsewhere) && r.claimFromEndedHolder(ctx, leaseID) {
-					a, err = take()
+				if errors.Is(err, dispatch.ErrHeldElsewhere) {
+					if moved, _ := r.claimFromEndedHolder(ctx, leaseID); moved {
+						a, err = take()
+					}
 				}
 				// ANOTHER PROCESS OF THIS NODE HOLDS IT ON A PROVED CLAIM (#2340): not this process's to
 				// adopt, destroy or fail on. Whatever the take left in custody, Tend lets go.
@@ -2532,8 +2538,10 @@ func (r *Runner) adoptQuarantined(ctx context.Context, leaseID string, inst *pro
 	a, err := r.takeQuarantinedCustody(ctx, lease, inst)
 
 	// ITS CLAIMANT ENDED (#2347): taken again once this process holds the lease on the proof.
-	if errors.Is(err, dispatch.ErrHeldElsewhere) && r.claimFromEndedHolder(ctx, leaseID) {
-		a, err = r.takeQuarantinedCustody(ctx, lease, inst)
+	if errors.Is(err, dispatch.ErrHeldElsewhere) {
+		if moved, _ := r.claimFromEndedHolder(ctx, leaseID); moved {
+			a, err = r.takeQuarantinedCustody(ctx, lease, inst)
+		}
 	}
 
 	// ANOTHER PROCESS OF THIS NODE HOLDS IT ON A PROVED CLAIM (#2340): not this process's to adopt,
