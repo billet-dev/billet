@@ -9,7 +9,6 @@ import (
 	"github.com/billet-dev/billet/internal/awss3"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
-	"github.com/billet-dev/billet/internal/state"
 )
 
 // codeAccessDenied is S3's refusal of a request its caller is not granted.
@@ -68,7 +67,7 @@ func reportContextBucket(ctx context.Context, env cli.Env, cfg *config.Config, s
 		return
 	}
 
-	deployment, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
+	deployment, found, err := app.ExpectedServerDeployment(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 
 	switch {
 	case err != nil:

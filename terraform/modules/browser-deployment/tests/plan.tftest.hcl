@@ -152,6 +152,13 @@ override_resource {
   values          = { hex = "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e" }
 }
 
+# THE IDENTITY FIXED AT THE FIRST APPLY, as its state would hold it: the one the module chose.
+override_resource {
+  target          = terraform_data.deployment_id
+  override_during = plan
+  values          = { output = "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e" }
+}
+
 variables {
   name           = "browsers-test"
   billet_version = "v0.79.0"
@@ -1393,18 +1400,20 @@ run "no_converge_name_tags_nothing" {
   }
 }
 
-# THE DEPLOYMENT'S IDENTITY (#2367): a new deployment's is the one the module chose, and both of
-# billet.yaml's renderings name it, which billet adopts at its first start and the grants are scoped to.
+# THE DEPLOYMENT'S IDENTITY (#2367): fixed at the first apply, from deployment_id or the one the module
+# chose, and named by both of billet.yaml's renderings, which billet adopts at its first start and the
+# grants are scoped to.
 run "a_new_deployment_names_the_identity_the_module_chose" {
   command = plan
 
   assert {
-    condition     = output.deployment_id == "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
-    error_message = "a deployment given no identity was not given the one the module chose"
+    condition     = terraform_data.deployment_id.input == random_id.deployment.hex
+    error_message = "a deployment given no identity is not given the one the module chose"
   }
 
   assert {
     condition = (
+      output.deployment_id == "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e" &&
       yamldecode(output.billet_config).server.deployment_id == output.deployment_id &&
       output.converge_inventory.billet_config.server.deployment_id == output.deployment_id
     )
@@ -1419,22 +1428,52 @@ run "an_existing_deployment_keeps_its_identity" {
     deployment_id = "0123456789abcdef0123456789abcdef"
   }
 
+  override_resource {
+    target          = terraform_data.deployment_id
+    override_during = plan
+    values          = { output = "0123456789abcdef0123456789abcdef" }
+  }
+
   assert {
     condition = (
+      terraform_data.deployment_id.input == "0123456789abcdef0123456789abcdef" &&
       output.deployment_id == "0123456789abcdef0123456789abcdef" &&
       yamldecode(output.billet_config).server.deployment_id == "0123456789abcdef0123456789abcdef" &&
       output.converge_inventory.billet_config.server.deployment_id == "0123456789abcdef0123456789abcdef"
     )
     error_message = "a deployment's own identity was replaced, or not named in billet.yaml"
   }
+}
 
-  # THE IDENTITY THE MODULE CHOSE OUTLIVES A PIN: one that existed only while deployment_id was null
-  # would be destroyed by pinning it and a new one chosen by unpinning it, beside a billet that
-  # refuses any but the first.
-  assert {
-    condition     = random_id.deployment.byte_length == 16
-    error_message = "pinning the identity takes away the one the module chose, which unpinning would then choose again"
+# THE IDENTITY OUTLIVES ITS INPUT: a deployment pinned to its own identity at its first apply keeps it
+# when the pin is dropped, rather than taking the one the module would have chosen.
+run "an_identity_outlives_its_dropped_pin" {
+  command = plan
+
+  override_resource {
+    target          = terraform_data.deployment_id
+    override_during = plan
+    values          = { output = "0123456789abcdef0123456789abcdef" }
   }
+
+  assert {
+    condition = (
+      output.deployment_id == "0123456789abcdef0123456789abcdef" &&
+      yamldecode(output.billet_config).server.deployment_id == "0123456789abcdef0123456789abcdef"
+    )
+    error_message = "dropping the pin renders the identity the module would have chosen, not the one the deployment has"
+  }
+}
+
+# A PIN NAMING ANOTHER IDENTITY THAN THE ONE FIXED is refused, never rendered.
+run "a_pin_naming_another_identity_is_refused" {
+  command = plan
+
+  variables {
+    deployment_id = "0123456789abcdef0123456789abcdef"
+  }
+
+  expect_failures = [output.deployment_id]
 }
 
 run "an_identity_billet_would_not_mint_is_refused" {

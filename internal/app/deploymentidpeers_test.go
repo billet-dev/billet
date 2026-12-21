@@ -81,6 +81,60 @@ func TestADestructiveOwnerIsNeverAnotherThanTheConfiguredOne(t *testing.T) {
 	}
 }
 
+// TestEveryStateDirectoryIsHeldToTheConfiguredIdentity: with an identity configured, every
+// state directory the configuration names is read before an answer, so a node's directory
+// holding another deployment beside a control plane's holding the configured one refuses.
+func TestEveryStateDirectoryIsHeldToTheConfiguredIdentity(t *testing.T) {
+	t.Parallel()
+
+	server, node := t.TempDir(), t.TempDir()
+
+	if _, err := state.AdoptDeploymentID(server, namedDeployment); err != nil {
+		t.Fatalf("stage the control plane's identity: %v", err)
+	}
+
+	if _, err := state.AdoptDeploymentID(node, foreignDeployment); err != nil {
+		t.Fatalf("stage the node's identity: %v", err)
+	}
+
+	cfg := &config.Config{
+		Server: &config.ServerConfig{IdentityDir: server, DeploymentID: namedDeployment},
+		Node:   &config.NodeConfig{StateDir: node},
+	}
+
+	if id, _, err := PeekConfiguredDeployment(cfg, true); !errors.Is(err, state.ErrDeploymentIDMismatch) {
+		t.Fatalf("a node's directory holding %s beside the configured %s answered %q, %v; want ErrDeploymentIDMismatch",
+			foreignDeployment, namedDeployment, id, err)
+	}
+}
+
+// TestTheExpectedIdentityIsTheConfiguredOneBeforeAnyFileSaysSo: what a control plane's
+// answers are held to (a broker's, a bucket's, a file system's) is, on a fresh host, the
+// configured identity, never "anything goes"; with none configured it is nothing; and
+// beside another deployment's identity it refuses.
+func TestTheExpectedIdentityIsTheConfiguredOneBeforeAnyFileSaysSo(t *testing.T) {
+	t.Parallel()
+
+	empty := t.TempDir()
+
+	if id, found, err := ExpectedServerDeployment(empty, namedDeployment); err != nil || !found || id != namedDeployment {
+		t.Fatalf("a fresh host configured %s expects %q, %v, %v", namedDeployment, id, found, err)
+	}
+
+	if id, found, err := ExpectedServerDeployment(empty, ""); err != nil || found || id != "" {
+		t.Fatalf("a fresh host with none configured expects %q, %v, %v; want nothing", id, found, err)
+	}
+
+	held := t.TempDir()
+	if _, err := state.AdoptDeploymentID(held, foreignDeployment); err != nil {
+		t.Fatalf("stage another deployment's identity: %v", err)
+	}
+
+	if id, _, err := ExpectedServerDeployment(held, namedDeployment); !errors.Is(err, state.ErrDeploymentIDMismatch) {
+		t.Fatalf("beside another deployment's identity the expectation is %q, %v; want ErrDeploymentIDMismatch", id, err)
+	}
+}
+
 // TestAFreshHostIsHeldToTheLedgerOfTheDeploymentItsConfigNames: an operator command on a
 // host whose identity directory holds nothing yet verifies the ledger against the
 // configured identity (#2367), so a fresh host pointed at another deployment's ledger is

@@ -42,6 +42,22 @@ func TestARetirementRefusesAnIdentityTheConfigDoesNotName(t *testing.T) {
 	}
 }
 
+// TestARetirementObservationHoldsBesideAnotherDeployment: the identity a retirement's
+// routes are decided from is held to server.deployment_id (#2367), so another deployment's
+// reads as unreadable, which holds, and never as this host's minted one.
+func TestARetirementObservationHoldsBesideAnotherDeployment(t *testing.T) {
+	dir := heldIdentityDir(t)
+
+	if id, fact, why := observeRetireIdentity(dir, configuredDeployment); id != "" || fact != "unreadable" ||
+		!strings.Contains(why, configuredDeployment) {
+		t.Fatalf("an observation beside another deployment's identity answered %q, %q, %q; want unreadable", id, fact, why)
+	}
+
+	if id, fact, _ := observeRetireIdentity(dir, heldDeployment); id != heldDeployment || fact != "minted" {
+		t.Fatalf("an observation of the configured deployment answered %q, %q; want %s minted", id, fact, heldDeployment)
+	}
+}
+
 // TestARegistrationIsJudgedOnlyAsTheConfiguredDeployment: the deployment a node's
 // registration record is judged against is the control plane's beside it, held to
 // server.deployment_id (#2367), so another deployment's identity names none.

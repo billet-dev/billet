@@ -23,36 +23,45 @@ var rawIdentityReads = map[string]string{
 	"internal/app/devbrowsers.go:ServeDevBrowsers":                 "billet dev browsers' own deployment, built in code",
 	"internal/app/idlestopbackup.go:takeInto":                      "compared with the controller's own identity, founded through ServerDeploymentID",
 	"internal/app/node.go:PeekNodeDeploymentID":                    "the node's own state directory, on a host with no server section",
-	"internal/app/node.go:claimIdentity":                           "the node's own state directory, after it adopted its deployment",
+	"internal/app/node.go:claimIdentity":                           "the node's own state directory, its own deployment's whatever it adopted",
 	"internal/deployarchive/plan.go:committedTarget":               "a restore's target, after checkConfigNamesThisDeployment",
 	"internal/deployarchive/plan.go:planIdentity":                  "a restore's target, compared with the archive, after checkConfigNamesThisDeployment",
 	"internal/ops/host/localbackup.go:mintLoopbackAuthority":       "compared with the identity the backup read through PeekServerDeploymentID",
 	"internal/ops/host/nodethinpool.go:nodeThinPoolAbandon":        "the node's own state directory",
-	"internal/ops/host/serverretire.go:observeRetireIdentity":      "a report of what the directory holds, deciding nothing",
 	"internal/ops/host/serverretire.go:retireAcknowledge":          "a retirement journal's archived copy",
 	"internal/ops/host/serverretiredone.go:retireArchivedIdentity": "a retirement's archived copy",
 	"internal/ops/images/images.go:verifyDeploymentID":             "the node's own state directory",
 }
 
 // TestEveryControlPlaneIdentityReadHonoursTheConfiguredOne: a reference to DeploymentID
-// or PeekDeploymentID anywhere in production code outside this package, a call or a
-// function value, through whatever name the file imports this package as, is one of
-// rawIdentityReads or a failure naming it; and an entry no reference holds any more is
-// stale. So a new command reading a control plane's identity cannot bypass
-// server.deployment_id without saying why here.
+// or PeekDeploymentID in any production Go file of the repository outside this package, a
+// call or a function value, through whatever name the file imports this package as, is
+// one of rawIdentityReads, each of which holds exactly one, or a failure naming it; and
+// an entry no reference holds any more is stale. So a new command reading a control
+// plane's identity cannot bypass server.deployment_id without saying why here.
 func TestEveryControlPlaneIdentityReadHonoursTheConfiguredOne(t *testing.T) {
 	root := filepath.Join("..", "..")
-	found := map[string]bool{}
+	found := map[string]int{}
+	files := 0
 
-	for _, top := range []string{"internal", "cmd", "ee"} {
-		err := filepath.WalkDir(filepath.Join(root, top), func(path string, d fs.DirEntry, err error) error {
+	{
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
+			}
+
+			// NOT A PACKAGE OF THE BINARY: a hidden directory (a worktree, the tools' caches),
+			// fixtures, and the app's JavaScript dependencies.
+			if d.IsDir() && path != root &&
+				(strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata" || d.Name() == "node_modules") {
+				return filepath.SkipDir
 			}
 
 			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return nil
 			}
+
+			files++
 
 			rel, err := filepath.Rel(root, path)
 			if err != nil {
@@ -111,7 +120,7 @@ func TestEveryControlPlaneIdentityReadHonoursTheConfiguredOne(t *testing.T) {
 
 					if x, ok := sel.X.(*ast.Ident); ok && x.Name == name &&
 						(sel.Sel.Name == "DeploymentID" || sel.Sel.Name == "PeekDeploymentID") {
-						found[rel+":"+fn.Name.Name] = true
+						found[rel+":"+fn.Name.Name]++
 					}
 
 					return true
@@ -127,7 +136,7 @@ func TestEveryControlPlaneIdentityReadHonoursTheConfiguredOne(t *testing.T) {
 						if sel, ok := m.(*ast.SelectorExpr); ok {
 							if x, ok := sel.X.(*ast.Ident); ok && x.Name == name &&
 								(sel.Sel.Name == "DeploymentID" || sel.Sel.Name == "PeekDeploymentID") {
-								found[rel+":(package level)"] = true
+								found[rel+":(package level)"]++
 							}
 						}
 
@@ -139,20 +148,31 @@ func TestEveryControlPlaneIdentityReadHonoursTheConfiguredOne(t *testing.T) {
 			return nil
 		})
 		if err != nil {
-			t.Fatalf("walk %s: %v", top, err)
+			t.Fatalf("walk the repository: %v", err)
 		}
+	}
+
+	// THE WALK SAW THE REPOSITORY, or the inventory proves nothing.
+	if files < 1000 {
+		t.Fatalf("the walk read %d production Go files; the repository holds far more", files)
 	}
 
 	var unlisted, stale []string
 
-	for at := range found {
-		if _, ok := rawIdentityReads[at]; !ok {
+	for at, n := range found {
+		_, ok := rawIdentityReads[at]
+
+		switch {
+		case !ok:
 			unlisted = append(unlisted, at)
+		case n != 1:
+			t.Errorf("%s names state.DeploymentID or state.PeekDeploymentID %d times, and rawIdentityReads "+
+				"allows it once: a second raw read inside an allowed function is no less a bypass", at, n)
 		}
 	}
 
 	for at := range rawIdentityReads {
-		if !found[at] {
+		if found[at] == 0 {
 			stale = append(stale, at)
 		}
 	}

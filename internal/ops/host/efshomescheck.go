@@ -16,7 +16,6 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/efshome"
 	"github.com/billet-dev/billet/internal/nodeapi"
-	"github.com/billet-dev/billet/internal/state"
 )
 
 // efsHomesAPI is what checkEFSHomes asks EFS: internal/awsefs's Client, or a test's.
@@ -57,7 +56,7 @@ func checkEFSHomes(ctx context.Context, env cli.Env, cfg *config.Config, uids ef
 
 	// THE DEPLOYMENT EVERY MINT JUDGES THE FILE SYSTEM'S ACCESS POINTS BY: this host's own
 	// identity. One that cannot be read judges them as one deployment's, whichever.
-	deployment, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
+	deployment, found, err := app.ExpectedServerDeployment(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 
 	switch {
 	case err != nil:

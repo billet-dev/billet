@@ -615,6 +615,24 @@ func builderOwner(env cli.Env, cfgPath, deployment, name string) (string, error)
 			return "", fmt.Errorf("--deployment: %w", err)
 		}
 
+		// A CONFIG THAT PINS ITS IDENTITY (server.deployment_id, #2367) holds the flag to it
+		// and to what its state directories hold; a build with no config at all needs none.
+		cfg, err := config.Load(cfgPath)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+		case err != nil:
+			return "", fmt.Errorf("--config %s: %w", cfgPath, err)
+		case cfg.Server != nil && cfg.Server.DeploymentID != "":
+			if cfg.Server.DeploymentID != deployment {
+				return "", fmt.Errorf("--deployment %s and server.deployment_id %s name two deployments; "+
+					"pass the one the config names, or none", deployment, cfg.Server.DeploymentID)
+			}
+
+			if _, _, err := app.PeekConfiguredDeployment(cfg, true); err != nil {
+				return "", err
+			}
+		}
+
 		return ec2.BuilderOwner(deployment, name), nil
 	}
 

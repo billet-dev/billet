@@ -354,4 +354,15 @@ func TestTheBuilderOwnerReadsTheConfiguredDeployment(t *testing.T) {
 	if want := "billet-ami-build-" + id + "-billet-runner-1"; got != want {
 		t.Errorf("the builder is tagged %q, want %q", got, want)
 	}
+
+	// --deployment BESIDE A CONFIG THAT PINS ANOTHER is refused, the same one accepted.
+	if got, err := builderOwner(processEnv(), cfgPath, "fedcba9876543210fedcba9876543210", "billet-runner-1"); err == nil ||
+		!strings.Contains(err.Error(), "name two deployments") {
+		t.Errorf("--deployment beside a config naming another answered %q, %v; want a refusal", got, err)
+	}
+
+	if got, err := builderOwner(processEnv(), cfgPath, id, "billet-runner-1"); err != nil ||
+		got != "billet-ami-build-"+id+"-billet-runner-1" {
+		t.Errorf("--deployment naming the configured identity answered %q, %v", got, err)
+	}
 }

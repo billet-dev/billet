@@ -137,7 +137,9 @@ func TestARecoveryRefusesABackupOfAnotherDeploymentThanTheConfigNames(t *testing
 	err := cmdLocalRecover(t.Context(), processEnv(), []string{
 		"--config", f.configPath, "--from", archive, "--old-controller-fenced",
 	})
-	requireRefusalNames(t, "a recovery", err, f.deployment, other, "server.deployment_id")
+	// THE PLANNER'S OWN WORDS, which the ledger verification's refusal does not say: recover
+	// builds its target in a place of its own, and this is the test that it names the identity.
+	requireRefusalNames(t, "a recovery", err, f.deployment, other, "server.deployment_id", "this backup is of deployment")
 
 	if after := digestOf(t, filepath.Join(f.stateDir, "billet.db")); after != before {
 		t.Fatal("a refused recovery changed the ledger")

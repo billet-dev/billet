@@ -339,9 +339,10 @@ func cmdRolloutStatus(ctx context.Context, env cli.Env, args []string) error {
 	store := rollout.New(db)
 
 	if *asJSON {
-		// PEEKED, NEVER MINTED: an absent identity file is an empty identity, and
+		// PEEKED, NEVER MINTED: an absent identity file is the configured identity
+		// (server.deployment_id, #2367) where one is named and empty otherwise, and
 		// the report then carries the ledger's binding alone.
-		identity, _, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
+		identity, _, err := app.ExpectedServerDeployment(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 		if err != nil {
 			return err
 		}

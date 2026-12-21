@@ -1485,6 +1485,12 @@ func nodeDeploymentIDBeside(dir string, mint func() (string, error), peek func()
 			return id, nil
 		}
 
+		// ANOTHER DEPLOYMENT THAN THE CONFIGURED ONE (#2367) is a proved answer, never a write
+		// still under way: refused at once rather than waited out, and never lost to a later read.
+		if errors.Is(perr, state.ErrDeploymentIDMismatch) {
+			return "", perr
+		}
+
 		if !time.Now().Before(deadline) {
 			if perr != nil {
 				return "", fmt.Errorf("this node cannot make the deployment's identity in %s (%w), and the one the "+

@@ -45,15 +45,28 @@ func PeekConfiguredDeployment(cfg *config.Config, orConfigured bool) (string, bo
 		configured = cfg.Server.DeploymentID
 	}
 
+	// EVERY DIRECTORY IS HELD TO THE CONFIGURED IDENTITY before any answer: a second one
+	// holding another deployment's (a node's directory beside the control plane's) is as wrong
+	// as the first. With none configured, the first one held answers, as it always did.
+	held, foundAny := "", false
+
 	for _, dir := range cfg.DeploymentStateDirs() {
 		id, found, err := state.PeekServerDeploymentID(dir, configured)
 		if err != nil {
 			return "", false, err
 		}
 
-		if found {
-			return id, true, nil
+		if found && !foundAny {
+			held, foundAny = id, true
+
+			if configured == "" {
+				return held, true, nil
+			}
 		}
+	}
+
+	if foundAny {
+		return held, true, nil
 	}
 
 	if orConfigured {
@@ -61,4 +74,17 @@ func PeekConfiguredDeployment(cfg *config.Config, orConfigured bool) (string, bo
 	}
 
 	return "", false, nil
+}
+
+// ExpectedServerDeployment is the identity a control plane's answers are held to, read and never
+// minted: the one its identity directory holds, held to server.deployment_id (#2367), or where it
+// holds none yet the configured one, which is this deployment's before any file says so. found is
+// false only where neither says.
+func ExpectedServerDeployment(dir, configured string) (string, bool, error) {
+	id, found, err := state.PeekServerDeploymentID(dir, configured)
+	if err != nil || found || configured == "" {
+		return id, found, err
+	}
+
+	return configured, true, nil
 }

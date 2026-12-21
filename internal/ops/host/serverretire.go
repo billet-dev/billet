@@ -1393,7 +1393,7 @@ func retireDryRun(ctx context.Context, env cli.Env, m retireMode) (any, *retireR
 
 	if cfg != nil && cfg.Server != nil && cfg.Server.IdentityDir != "" &&
 		strings.TrimSpace(cfg.Server.IdentityDir) == cfg.Server.IdentityDir {
-		identity, report.Identity, identityWhy = observeRetireIdentity(cfg.Server.IdentityDir)
+		identity, report.Identity, identityWhy = observeRetireIdentity(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 		report.Authority = observeRetireAuthority(cfg.Server.IdentityDir)
 	} else if cfg == nil && presence == retirement.JournalAbsent &&
 		(configPresence == "absent" || configPresence == "malformed") {
@@ -1411,7 +1411,7 @@ func retireDryRun(ctx context.Context, env cli.Env, m retireMode) (any, *retireR
 		// established but unresolvable location must hold. Inspecting ledger
 		// contents cannot recover a directory whose location is unknown.
 		dir := filepath.Join(retirement.Root, "server")
-		identity, report.Identity, identityWhy = observeRetireIdentity(dir)
+		identity, report.Identity, identityWhy = observeRetireIdentity(dir, "")
 		report.Authority = observeRetireAuthority(dir)
 	}
 
@@ -1833,8 +1833,10 @@ func retireRolesWord(roles *string) string {
 
 // observeRetireIdentity peeks ONCE, independently of whether a row can be
 // read, so a skipped ledger read cannot conceal a missing deployment key.
-func observeRetireIdentity(dir string) (string, string, string) {
-	identity, present, err := state.PeekDeploymentID(dir)
+func observeRetireIdentity(dir, configured string) (string, string, string) {
+	// HELD TO server.deployment_id (#2367) where a configuration names one: another deployment's
+	// identity is no identity this host's routes may act on, so it reads as unreadable and holds.
+	identity, present, err := state.PeekServerDeploymentID(dir, configured)
 
 	switch {
 	case err != nil:

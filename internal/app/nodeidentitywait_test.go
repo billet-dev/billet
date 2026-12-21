@@ -195,3 +195,31 @@ func TestNodeDeploymentIDWaitsForTheControlPlanesIdentity(t *testing.T) {
 		}
 	})
 }
+
+// A PROVED MISMATCH IS NEVER WAITED OUT (#2367): a node whose peek proves the control plane's
+// identity directory holds another deployment than the configured one refuses at once, after one
+// look, rather than for the whole bound in which a later read could lose the answer.
+func TestANodeRefusesAProvedMismatchAtOnce(t *testing.T) {
+	t.Parallel()
+
+	refused := fmt.Errorf("state: write deployment id: %w %w", state.ErrIdentityNotCreated,
+		&fs.PathError{Op: "open", Path: "x", Err: fs.ErrPermission})
+	mismatch := fmt.Errorf("state: %w: another deployment", state.ErrDeploymentIDMismatch)
+
+	var peeks atomic.Int32
+
+	peek := func() (string, bool, error) { peeks.Add(1); return "", false, mismatch }
+
+	start := time.Now()
+
+	_, err := nodeDeploymentIDBeside("/srv/state", func() (string, error) { return "", refused }, peek,
+		time.Hour, time.Millisecond)
+	if !errors.Is(err, state.ErrDeploymentIDMismatch) || peeks.Load() != 1 {
+		t.Fatalf("a node whose peek proved a mismatch answered %v after %d peeks; want ErrDeploymentIDMismatch after one",
+			err, peeks.Load())
+	}
+
+	if waited := time.Since(start); waited > time.Minute {
+		t.Fatalf("a proved mismatch was waited on for %s", waited)
+	}
+}

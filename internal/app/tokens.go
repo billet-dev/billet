@@ -10,7 +10,6 @@ import (
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/github"
-	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/tokenbroker"
 )
 
@@ -40,7 +39,7 @@ func NewBrokerClient(cfg *config.Config) (*tokenbroker.Client, error) {
 
 	return tokenbroker.NewClient(tokenbroker.ClientOptions{
 		URL: broker.URL, Certificate: cert, Roots: roots,
-		Identity:  func() (string, bool, error) { return state.PeekServerDeploymentID(dir, configured) },
+		Identity:  func() (string, bool, error) { return ExpectedServerDeployment(dir, configured) },
 		GitHubAPI: GitHubAPIBase,
 	}), nil
 }

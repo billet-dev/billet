@@ -4,18 +4,29 @@ data "aws_region" "this" {}
 
 data "aws_partition" "this" {}
 
-# THE IDENTITY THE MODULE CHOSE, kept in state whatever deployment_id says: one that existed only
-# while the input was null would be destroyed by pinning it and a new one chosen by unpinning it,
-# beside a billet that refuses any but the first. An existing deployment names its own instead.
+# THE IDENTITY THE MODULE WOULD CHOOSE, kept in state whatever deployment_id says, so it is never
+# chosen twice. An existing deployment names its own instead.
 resource "random_id" "deployment" {
   byte_length = 16
+}
+
+# THE DEPLOYMENT'S IDENTITY, FIXED AT ITS FIRST APPLY: deployment_id where it was given, else the
+# one chosen above, and never changed by a later input (ignore_changes), since billet refuses any
+# identity but the one it first held. A deployment_id that differs from it is refused at the
+# deployment_id output's precondition; dropping the input keeps it.
+resource "terraform_data" "deployment_id" {
+  input = var.deployment_id != null ? var.deployment_id : random_id.deployment.hex
+
+  lifecycle {
+    ignore_changes = [input]
+  }
 }
 
 locals {
   account = data.aws_caller_identity.this.account_id
 
   # THE IDENTITY billet.yaml names (server.deployment_id) and the IAM is scoped to.
-  deployment_id = var.deployment_id != null ? var.deployment_id : random_id.deployment.hex
+  deployment_id = terraform_data.deployment_id.output
   region        = data.aws_region.this.region
 
   # EVERY GRANT IS THE GENERATOR'S (internal/tfpolicy's TestTerraformBrowserDeploymentPolicyMatchesGenerator

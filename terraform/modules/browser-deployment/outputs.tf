@@ -307,6 +307,11 @@ output "ledger_master_secret_arn" {
 }
 
 output "deployment_id" {
-  description = "The deployment identity billet.yaml names (server.deployment_id) and the MicroVM grants are scoped to: the deployment_id input, or the one the module chose."
+  description = "The deployment identity billet.yaml names (server.deployment_id) and the MicroVM grants are scoped to: fixed at the first apply, from the deployment_id input or the one the module chose."
   value       = local.deployment_id
+
+  precondition {
+    condition     = var.deployment_id == null || var.deployment_id == local.deployment_id
+    error_message = "deployment_id names another identity than the one this deployment was given at its first apply, which billet holds and will not change. Pass that one (the deployment_id output), or none."
+  }
 }
