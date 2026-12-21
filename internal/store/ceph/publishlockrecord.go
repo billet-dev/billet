@@ -59,6 +59,13 @@ func IsPublishCookie(cookie string) bool { return publishCookiePattern.MatchStri
 // what proves them landed; one that does not keeps the lock. A lock held under any other cookie
 // is never touched, nor one when the lock cannot be read.
 func (c *Client) RemoveDeadPublishLock(ctx context.Context, cookie string, wrote []string) (bool, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return false, pinErr
+	}
+
 	if !IsPublishCookie(cookie) {
 		return false, fmt.Errorf("ceph: %q is not a publish lock's cookie", cookie)
 	}

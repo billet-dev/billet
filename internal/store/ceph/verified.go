@@ -34,6 +34,13 @@ func (c *Client) MarkVerified(
 	image, expectedContract string,
 	at time.Time,
 ) (err error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	name, generation, found := strings.Cut(strings.TrimSpace(image), "@")
 	if !found || strings.TrimSpace(generation) == "" {
 		return fmt.Errorf("ceph: %q names no generation to mark verified", image)
@@ -107,6 +114,13 @@ func (c *Client) markVerified(
 // IDEMPOTENT, because the thing an operator does in a hurry should not fail for
 // having already worked.
 func (c *Client) UnmarkVerified(ctx context.Context, image string) (err error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	name, generation, found := strings.Cut(strings.TrimSpace(image), "@")
 	if !found || strings.TrimSpace(generation) == "" {
 		return fmt.Errorf("ceph: %q names no generation to unmark", image)
@@ -311,6 +325,13 @@ func (c *Client) RecordVerification(
 	paired, allowUnpaired bool,
 	at time.Time,
 ) (err error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if kernel == "" && !paired && !allowUnpaired {
 		return fmt.Errorf("ceph: %s@%s booted, but the kernel that proved it is not one "+
 			"billet manages, so nothing can record which kernel this generation needs. "+

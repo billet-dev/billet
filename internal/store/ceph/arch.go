@@ -310,6 +310,13 @@ type ArchLearned struct {
 // image is an error, and so is a publish lock taken to record and not released,
 // beside the entries, which say what was recorded.
 func (c *Client) LearnArchitectures(ctx context.Context, image string) ([]ArchLearned, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return nil, pinErr
+	}
+
 	if err := checkCloneName(image); err != nil {
 		return nil, err
 	}

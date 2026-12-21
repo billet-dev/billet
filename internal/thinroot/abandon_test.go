@@ -93,6 +93,11 @@ func TestAbandonReleasesEveryOriginAndThenForgetsThePool(t *testing.T) {
 		t.Fatalf("the store holds %v, want another node's origin alone", store.origins)
 	}
 
+	// EVERY RELEASE BOUND TO THE STORE THE ABANDON READ (#2369).
+	if len(store.boundReleases) == 0 || slices.Contains(store.boundReleases, false) {
+		t.Errorf("the releases ran bound %v, want every one bound", store.boundReleases)
+	}
+
 	reg, err := thinpool.OpenRegistry(dir)
 	if err != nil {
 		t.Fatal(err)

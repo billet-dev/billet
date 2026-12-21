@@ -1850,6 +1850,12 @@ func cmdImagesReap(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	// ONE CLUSTER FROM THE PLAN TO THE LAST REMOVAL (#2369): what the reap reads, what it removes and which
+	// kernels it judges unneeded are that cluster's, whatever the configuration does meanwhile.
+	if ctx, err = pinStore(ctx, store); err != nil {
+		return err
+	}
+
 	if *untracked {
 		return runUntrackedReap(ctx, env, store, cfg, image, *dryRun)
 	}
@@ -2745,4 +2751,25 @@ func bootsNoStoreImage(kind config.ProviderKind) bool {
 	default:
 		return false
 	}
+}
+
+// storeBinder is a store whose operations can be bound to one cluster (#2369).
+type storeBinder interface {
+	PinStore(ctx context.Context, expected string) (context.Context, string, error)
+}
+
+// pinStore is ctx bound to the one cluster store's configuration names now, where store binds (#2369); ctx as it
+// was for one that binds nothing.
+func pinStore(ctx context.Context, store any) (context.Context, error) {
+	binder, ok := store.(storeBinder)
+	if !ok {
+		return ctx, nil
+	}
+
+	pinned, _, err := binder.PinStore(ctx, "")
+	if err != nil {
+		return ctx, fmt.Errorf("bind the operation to this node's store: %w", err)
+	}
+
+	return pinned, nil
 }

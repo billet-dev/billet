@@ -411,6 +411,13 @@ func (c *Client) Create(
 	key string,
 	sizeBytes int64,
 ) (storecontract.Volume, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return storecontract.Volume{}, pinErr
+	}
+
 	if err := checkCacheKey(key); err != nil {
 		return storecontract.Volume{}, err
 	}
@@ -496,6 +503,13 @@ func (c *Client) AcquireWriter(
 	key, holder string,
 	ttl time.Duration,
 ) (storecontract.WriterLease, storecontract.FencingToken, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return storecontract.WriterLease{}, 0, pinErr
+	}
+
 	return c.acquireWriterAt(ctx, key, holder, ttl, time.Now())
 }
 
@@ -562,6 +576,13 @@ func (c *Client) ReleaseWriter(
 	lease storecontract.WriterLease,
 	fence storecontract.FencingToken,
 ) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	return c.releaseWriterAt(ctx, lease, fence, time.Now())
 }
 
@@ -601,6 +622,13 @@ func (c *Client) Snapshot(
 	ctx context.Context,
 	volume storecontract.Volume,
 ) (storecontract.Candidate, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return storecontract.Candidate{}, pinErr
+	}
+
 	return c.snapshotAt(ctx, volume, time.Now())
 }
 
@@ -635,6 +663,13 @@ func (c *Client) SnapshotAs(
 	volume storecontract.Volume,
 	name string,
 ) (storecontract.Candidate, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return storecontract.Candidate{}, pinErr
+	}
+
 	return c.snapshotAsAt(ctx, volume, name, time.Now())
 }
 
@@ -918,11 +953,11 @@ func (c *Client) compactCacheImage(ctx context.Context, source, destination stri
 	defer cancelCompact()
 	// WITH THE CACHE'S FEATURES, because a clone otherwise takes its source's, and
 	// a compacted lineage of a `layering`-only volume would stay one.
-	if _, err := c.run(compactCtx, c.bin, append(c.identity(), "clone", source, destination,
+	if _, err := c.exec(compactCtx, c.bin, append(c.identity(), "clone", source, destination,
 		"--image-feature", cacheImageFeatures)); err != nil {
 		return fmt.Errorf("ceph: compact cache lineage: %w", nameTaken(err))
 	}
-	if _, err := c.run(compactCtx, c.bin, append(c.identity(),
+	if _, err := c.exec(compactCtx, c.bin, append(c.identity(),
 		noBlocklist("flatten", destination)...)); err != nil {
 		return errors.Join(fmt.Errorf("ceph: compact cache lineage: %w", err),
 			c.removePartialCompaction(ctx, destination))
@@ -938,7 +973,7 @@ func (c *Client) removePartialCompaction(ctx context.Context, image string) erro
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), partialCompactionLimit)
 	defer cancel()
 
-	if _, err := c.run(cleanupCtx, c.bin, append(c.identity(), noBlocklist("rm", image)...)); err != nil &&
+	if _, err := c.exec(cleanupCtx, c.bin, append(c.identity(), noBlocklist("rm", image)...)); err != nil &&
 		!isNoSuchFile(err) {
 		return fmt.Errorf("ceph: remove the partial compaction %s, which is left for eviction: %w", image, err)
 	}
@@ -962,6 +997,13 @@ func (c *Client) removePartialCompaction(ctx context.Context, image string) erro
 // `rbd rm`, AS EVICTION REMOVES A GENERATION, never the trash: rbd refuses an image
 // another client has open, which the trash would not.
 func (c *Client) DiscardCandidate(ctx context.Context, key, name string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkCacheKey(key); err != nil {
 		return err
 	}
@@ -1123,6 +1165,13 @@ func (c *Client) PublishCAS(
 	lease storecontract.WriterLease,
 	fence storecontract.FencingToken,
 ) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	return c.publishCASAt(ctx, key, expected, candidate, lease, fence, time.Now())
 }
 
@@ -1261,6 +1310,13 @@ func (c *Client) Clone(
 	ctx context.Context,
 	key, generation string,
 ) (storecontract.Volume, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return storecontract.Volume{}, pinErr
+	}
+
 	if err := checkCacheKey(key); err != nil {
 		return storecontract.Volume{}, err
 	}
@@ -1404,6 +1460,13 @@ func (c *Client) Clone(
 // writable volume published under target (#1720): Clone's, its active lease held under
 // source, which a candidate of it, recorded under target's key, does not need.
 func (c *Client) CloneAs(ctx context.Context, source, generation, target string) (storecontract.Volume, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return storecontract.Volume{}, pinErr
+	}
+
 	if err := checkCacheKey(target); err != nil {
 		return storecontract.Volume{}, err
 	}
@@ -1453,6 +1516,13 @@ func (c *Client) RenewActive(
 	volume storecontract.Volume,
 	until time.Time,
 ) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	now := time.Now()
 	if volume.Lease.ID == "" || !now.Before(until) {
 		return errors.New("ceph: an active cache renewal needs an identity and a future expiry")
@@ -1503,6 +1573,13 @@ func (c *Client) SizeOf(ctx context.Context, volume storecontract.Volume) (int64
 // Discard unmaps a writable cache clone and moves it to the cache pool's trash,
 // where PurgeTrash deletes it.
 func (c *Client) Discard(ctx context.Context, volume storecontract.Volume) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if volume.Handle == "" {
 		return nil
 	}
@@ -1745,6 +1822,13 @@ const goldenHeldRecheck = time.Minute
 // as done, and one that fails for any other reason does not stop the rest: each
 // failure is reported together at the end.
 func (c *Client) PurgeTrash(ctx context.Context) (int, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return 0, pinErr
+	}
+
 	// ONE PASS AT A TIME, so a pass never reads the held entries another has
 	// taken out to rebuild, and a caller waiting behind a long pass can give up.
 	select {
@@ -2306,6 +2390,13 @@ func (c *Client) retireCacheImage(ctx context.Context, handle string) error {
 // RETENTION. Its key's pointer names a newer one, so no new job reads it, and a
 // job that does hold it holds an active record or a mapping, which keep it.
 func (c *Client) Evict(ctx context.Context, olderThan time.Duration) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if olderThan <= 0 {
 		return errors.New("ceph: cache eviction needs a positive inactivity age")
 	}
@@ -2341,6 +2432,13 @@ func (c *Client) Evict(ctx context.Context, olderThan time.Duration) error {
 // keeps a resume point of its own, so slow failures at the front of its order
 // cannot spend every sweep's budget.
 func (c *Client) EvictSuperseded(ctx context.Context) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	_, err := c.evictInRounds(ctx, supersededGrace, supersededSweepBudget, evictSuperseded, 0)
 
 	return err
@@ -2379,6 +2477,13 @@ func (r PressureReport) Pressed() bool { return r.Read && r.Fill >= r.Threshold 
 // pass. Below the threshold it removes nothing. A fill it cannot read is an error
 // and removes nothing: pressure is never assumed.
 func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return PressureReport{}, pinErr
+	}
+
 	report := PressureReport{Target: c.fillTarget(), Threshold: c.fillTarget()}
 
 	reading, err := c.PoolFill(ctx)

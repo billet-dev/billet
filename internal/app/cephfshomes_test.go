@@ -529,3 +529,10 @@ func TestTheCephFSHomesAdapterHandsOnTheControllersFence(t *testing.T) {
 			err, fenced, ensured)
 	}
 }
+
+// PinWhere answers Where, pinning nothing: a fake has one cluster.
+func (f *fakeCephClient) PinWhere(ctx context.Context) (context.Context, string, error) {
+	where, err := f.Where(ctx)
+
+	return ctx, where, err
+}

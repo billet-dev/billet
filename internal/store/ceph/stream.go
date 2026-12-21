@@ -95,7 +95,7 @@ func (c *Client) streamWithin(
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 
-	return c.stream(ctx, c.bin, append(c.identity(), command...), in, out)
+	return c.execStream(ctx, c.bin, append(c.identity(), command...), in, out)
 }
 
 // countingReader counts what is read through it.

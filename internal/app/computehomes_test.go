@@ -1078,3 +1078,10 @@ func TestAStartsGiveIsFencedByTheController(t *testing.T) {
 		}
 	}
 }
+
+// PinWhere answers Where, pinning nothing: a fake has one cluster.
+func (f *fakeCephHomes) PinWhere(ctx context.Context) (context.Context, string, error) {
+	where, err := f.Where(ctx)
+
+	return ctx, where, err
+}

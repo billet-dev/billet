@@ -43,6 +43,8 @@ type cephHomesClient interface {
 	Revoke(ctx context.Context, owner agentauth.Owner, compute string) error
 	Where(ctx context.Context) (string, error)
 	WhereOf(fsid string) string
+	// PinWhere binds ctx's operation to one cluster and answers where homes are reached there (#2369).
+	PinWhere(ctx context.Context) (context.Context, string, error)
 }
 
 var (
@@ -351,7 +353,8 @@ func (h *CephFSHomes) Revoke(ctx context.Context, owner nodeapi.HomeOwner, compu
 		return err
 	}
 
-	where, err := h.homes.Where(ctx)
+	// BOUND TO WHERE IT IS READ (#2369): the key removed, and its absence proved, at that cluster alone.
+	ctx, where, err := h.homes.PinWhere(ctx)
 
 	switch {
 	case err != nil:
