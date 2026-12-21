@@ -292,7 +292,7 @@ func idleStopRefusal(cfg *config.Config, host Host) string {
 
 	// WHERE THE CONVERGE GUARD LOOKS (#2329): it reads no configuration, so a stop is taken only by
 	// a controller whose identity directory is the packaged one, where its record is written.
-	if cfg.Server == nil || cfg.Server.IdentityDir != idlestopmark.Dir {
+	if cfg.Server == nil || !idlestopmark.Packaged(cfg.Server.IdentityDir) {
 		return "keeps its identity directory away from " + idlestopmark.Dir + ", where the converge guard " +
 			"looks for an idle stop under way"
 	}

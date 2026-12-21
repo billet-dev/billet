@@ -72,11 +72,16 @@ type stopRig struct {
 	mark      idlestopmark.Mark
 	markErr   error
 	removeErr error
-	// unlinkedErr is a removal that took the record away and could not flush it; readErr says
-	// something at the record's name is no record; removes counts the removals asked.
+	// unlinkedErr is a removal that took the record away and could not flush it; readErr is what a
+	// read of the record answers; removes counts the removals asked.
 	unlinkedErr error
 	readErr     error
 	removes     int
+	// landedErr is a write whose record landed and whose flush failed, once; flushErr fails a flush
+	// and flushes counts the flushes asked.
+	landedErr error
+	flushErr  error
+	flushes   int
 	// backupOutlives is a backup that answers success only once its bound has passed.
 	backupOutlives bool
 	// backupDropsWake is a wake deleted by someone else while the backup ran, and
@@ -926,14 +931,151 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 			t.Errorf("the owed flush was not asked again (%d removals) or the settling not ended (%t)", owed.removes, done)
 		}
 
-		// SOMETHING AT THE RECORD'S NAME THAT IS NO RECORD is not billet's to remove.
-		foreign := newStopRig(t)
-		foreign.s.judge, foreign.s.mayStop = nil, false
-		foreign.readErr = idlestopmark.ErrUnreadable
-		foreign.s.once(t.Context())
+	})
 
-		if foreign.removes != 0 || !strings.Contains(foreign.log.String(), "is kept") {
-			t.Errorf("something that is no record was removed (%d) or not said:\n%s", foreign.removes, foreign.log.String())
+	// SOMETHING AT THE RECORD'S NAME THAT IS NO RECORD is not billet's to write over or remove (#2329):
+	// not as a stop begins, not beside a stop the ledger records, not as one is undone; it is said,
+	// and a removal's flush owed is paid without removing it.
+	t.Run("what is no record is kept", func(t *testing.T) {
+		t.Parallel()
+
+		foreign := fmt.Errorf("%w: not a regular file", idlestopmark.ErrNotARecord)
+
+		idle := newStopRig(t)
+		idle.verdict()
+		idle.readErr = foreign
+		idle.s.once(t.Context())
+
+		if got := idle.said(); strings.Contains(got, "mark") || idle.record != nil || idle.removes != 0 {
+			t.Errorf("a stop began beside what is no record: %q, recorded %+v, %d removals", got, idle.record,
+				idle.removes)
+		}
+
+		recorded := newStopRig(t)
+		recorded.boot = "boot-1"
+		recorded.s.started = recorded.now
+		recorded.record = &alloc.IdleStop{Phase: alloc.IdleStopStopAsked, Node: "host", CordonedAt: "c",
+			BeganAt: "c", BootID: "boot-1", Instance: "i-0123456789abcdef0", Schedule: "dev-wake-1"}
+		recorded.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
+		recorded.readErr = foreign
+		recorded.s.once(t.Context())
+
+		if got := recorded.said(); strings.Contains(got, "mark") || !strings.Contains(recorded.log.String(), "is kept") {
+			t.Errorf("what is no record beside the ledger's stop was written over or not said: %q\n%s", got,
+				recorded.log.String())
+		}
+
+		undone := newStopRig(t)
+		undone.s.judge, undone.s.mayStop = nil, false
+		undone.record = &alloc.IdleStop{Phase: alloc.IdleStopCordoned, Node: "host", CordonedAt: "c", BeganAt: "c",
+			BootID: "boot-1", Instance: "i-0123456789abcdef0", Schedule: "dev-wake-1"}
+		undone.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
+		undone.readErr = foreign
+		undone.s.once(t.Context())
+
+		if undone.removes != 0 {
+			t.Errorf("an undo removed what is no record: %d removals: %s", undone.removes, undone.said())
+		}
+
+		owed := newStopRig(t)
+		owed.s.judge, owed.s.mayStop = nil, false
+		owed.marked, owed.unlinkedErr = true, errors.New("input/output error")
+		owed.s.once(t.Context())
+		owed.readErr = foreign
+
+		if done := owed.s.once(t.Context()); !done || owed.removes != 1 || owed.flushes != 1 {
+			t.Errorf("an owed flush beside what is no record: done %t, %d removals, %d flushes; want the flush "+
+				"alone", done, owed.removes, owed.flushes)
+		}
+	})
+
+	// A RECORD THAT COULD NOT BE READ is neither billet's nor another's: nothing is written over or
+	// removed, and the settling goes on until it reads, never ending as though settled.
+	t.Run("a record that cannot be read is read again", func(t *testing.T) {
+		t.Parallel()
+
+		r := newStopRig(t)
+		r.s.judge, r.s.mayStop = nil, false
+		r.marked = true
+		r.readErr = fmt.Errorf("%w: permission denied", idlestopmark.ErrUnreadable)
+
+		if done := r.s.once(t.Context()); done || r.removes != 0 || !r.marked {
+			t.Fatalf("a record that could not be read ended the settling (%t) or was removed (%d)", done, r.removes)
+		}
+
+		r.readErr = nil
+
+		if done := r.s.once(t.Context()); !done || r.marked {
+			t.Errorf("once it read, the record was not removed (%t) or the settling not ended (%t)", r.marked, done)
+		}
+
+		write := newStopRig(t)
+		write.boot = "boot-1"
+		write.s.started = write.now
+		write.record = &alloc.IdleStop{Phase: alloc.IdleStopStopAsked, Node: "host", CordonedAt: "c", BeganAt: "c",
+			BootID: "boot-1", Instance: "i-0123456789abcdef0", Schedule: "dev-wake-1"}
+		write.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
+		write.readErr = fmt.Errorf("%w: input/output error", idlestopmark.ErrUnreadable)
+		write.s.once(t.Context())
+
+		if got := write.said(); strings.Contains(got, "mark") {
+			t.Errorf("a record that could not be read was written over: %q", got)
+		}
+	})
+
+	// AN UNBACKED RECORD A START FINDS IS HELD FOR A STOP'S LANDING (#2329): a ledger recovered from
+	// before its stop no longer records one EC2 may have been asked for.
+	t.Run("an unbacked record a start finds is held while a stop may land", func(t *testing.T) {
+		t.Parallel()
+
+		r := newStopRig(t)
+		r.s.judge, r.s.mayStop = nil, false
+		r.s.started = r.now
+		r.marked = true
+
+		if done := r.s.once(t.Context()); done || !r.marked {
+			t.Fatalf("an unbacked record a start found was removed (%t) or the settling ended (%t)", !r.marked, done)
+		}
+
+		r.now = r.now.Add(idleLandWithin - time.Second)
+
+		if r.s.once(t.Context()); !r.marked {
+			t.Fatal("an unbacked record was removed before a stop had the time to land")
+		}
+
+		r.now = r.now.Add(time.Second)
+
+		if done := r.s.once(t.Context()); !done || r.marked {
+			t.Errorf("an unbacked record was kept past a stop's landing (%t), or the settling not ended (%t)",
+				r.marked, done)
+		}
+	})
+
+	// A WRITE WHOSE FLUSH FAILED IS WRITTEN AGAIN, though its record reads as there, until one is
+	// proved durable; and a rebuilt record names when the ledger says its stop began.
+	t.Run("a record written again until it is durable, naming its stop's beginning", func(t *testing.T) {
+		t.Parallel()
+
+		began := idleNow.Add(-time.Minute).UTC().Format(time.RFC3339Nano)
+
+		r := newStopRig(t)
+		r.boot = "boot-1"
+		r.s.started = r.now
+		r.record = &alloc.IdleStop{Phase: alloc.IdleStopStopAsked, Node: "host", CordonedAt: "c", BeganAt: began,
+			BootID: "boot-1", Instance: "i-0123456789abcdef0", Schedule: "dev-wake-1"}
+		r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
+		r.landedErr = errors.New("input/output error")
+
+		r.s.once(t.Context())
+		r.s.once(t.Context())
+		r.s.once(t.Context())
+
+		if got := r.said(); got != "mark, mark" {
+			t.Errorf("a record whose flush failed was written %q; want once more, then no more", got)
+		}
+
+		if r.mark.BeganAt != began {
+			t.Errorf("the rebuilt record says its stop began %q; the ledger says %q", r.mark.BeganAt, began)
 		}
 	})
 
@@ -946,8 +1088,11 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 			t.Error("a controller of another identity directory keeps a record")
 		}
 
-		if d, ok := marksFor(idlestopmark.Dir).(dirMarks); !ok || d.dir != idlestopmark.Dir {
-			t.Errorf("the packaged identity directory keeps its record at %+v", marksFor(idlestopmark.Dir))
+		// HOWEVER IT IS SPELLED, the packaged directory keeps its record where the guard reads it.
+		for _, dir := range []string{idlestopmark.Dir, idlestopmark.Dir + "/", "/var/lib/billet//server/."} {
+			if d, ok := marksFor(dir).(dirMarks); !ok || d.dir != idlestopmark.Dir {
+				t.Errorf("the packaged identity directory spelled %q keeps its record at %+v", dir, marksFor(dir))
+			}
 		}
 	})
 }
@@ -1369,7 +1514,21 @@ func (m *rigMarks) Write(mark idlestopmark.Mark) error {
 
 	r.marked, r.mark = true, mark
 
+	if r.landedErr != nil {
+		err := r.landedErr
+		r.landedErr = nil
+
+		return err
+	}
+
 	return nil
+}
+
+func (m *rigMarks) Flush() error {
+	r := (*stopRig)(m)
+	r.flushes++
+
+	return r.flushErr
 }
 
 func (m *rigMarks) Remove() error {

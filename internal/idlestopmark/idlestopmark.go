@@ -35,6 +35,10 @@ const FileName = "idle-stop.json"
 // directory is this one, so the guard, which reads no configuration, reads where it is written.
 const Dir = "/var/lib/billet/server"
 
+// Packaged reports whether dir is the packaged identity directory however it is spelled: a
+// controller whose identity directory it is keeps its record at Dir, and no other does.
+func Packaged(dir string) bool { return filepath.IsAbs(dir) && filepath.Clean(dir) == Dir }
+
 // schema is the record's format.
 const schema = 1
 
@@ -75,7 +79,8 @@ func (m Mark) check() error {
 		return errors.New("idlestopmark: the record names no instance")
 	}
 
-	if _, err := time.Parse(time.RFC3339Nano, m.BeganAt); err != nil {
+	// THE TIME AS New SPELLS IT, never a form the parser also takes and billet never writes.
+	if t, err := time.Parse(time.RFC3339Nano, m.BeganAt); err != nil || t.UTC().Format(time.RFC3339Nano) != m.BeganAt {
 		return errors.New("idlestopmark: the record names no time it began")
 	}
 
@@ -135,13 +140,41 @@ func Remove(dir string) error {
 	return nil
 }
 
+// Flush flushes dir, opened as Read opens it, so a removal whose flush failed is made durable
+// without removing anything. No directory is nothing to flush.
+func Flush(dir string) error {
+	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("idlestopmark: %s is not a directory this flushes", dir)
+	}
+
+	d := os.NewFile(uintptr(fd), dir)
+	defer func() { _ = d.Close() }()
+
+	if err := d.Sync(); err != nil {
+		return fmt.Errorf("idlestopmark: flush %s: %w", dir, err)
+	}
+
+	return nil
+}
+
 // ErrUnreadable is a record that is there and cannot be read as one: could-not-tell, never no stop.
 var ErrUnreadable = errors.New("idlestopmark: the idle stop's record cannot be read")
+
+// ErrNotARecord is ErrUnreadable where what is there was read and is not billet's record, or the
+// directory is no directory: not billet's to write over or remove. Any other ErrUnreadable could not
+// be examined, and may be billet's record.
+var ErrNotARecord = fmt.Errorf("%w: what is there is no record of billet's", ErrUnreadable)
 
 // Read reads the record in dir, following no link at dir or at the record: found false only where
 // none is there, or no directory is; a directory that is a link or no directory, a record that is no
 // regular file, is larger than a record, or is not exactly a record's members each once, is
-// ErrUnreadable, as is anything that could not be examined. What it holds is never quoted.
+// ErrNotARecord, and anything that could not be examined is ErrUnreadable alone. What it holds is
+// never quoted.
 func Read(dir string) (Mark, bool, error) {
 	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 
@@ -149,8 +182,10 @@ func Read(dir string) (Mark, bool, error) {
 	case errors.Is(err, fs.ErrNotExist):
 		// NO DIRECTORY IS NO SERVER'S RECORD, as on a host with no control plane.
 		return Mark{}, false, nil
+	case errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP):
+		return Mark{}, false, fmt.Errorf("%w: %s is not a directory this reads", ErrNotARecord, dir)
 	case err != nil:
-		return Mark{}, false, fmt.Errorf("%w: %s is not a directory this reads", ErrUnreadable, dir)
+		return Mark{}, false, fmt.Errorf("%w: %s could not be opened", ErrUnreadable, dir)
 	}
 
 	d := os.NewFile(uintptr(fd), dir)
@@ -164,19 +199,19 @@ func Read(dir string) (Mark, bool, error) {
 	case errors.Is(err, fs.ErrNotExist):
 		return Mark{}, false, nil
 	case err != nil:
-		return Mark{}, false, fmt.Errorf("%w: %s: %s", ErrUnreadable, path, reasonOf(err))
+		return Mark{}, false, fmt.Errorf("%w: %s: %s", kindOf(err), path, reasonOf(err))
 	}
 
 	defer func() { _ = f.Close() }()
 
 	body, err := regularfile.ReadAllLimited(f, path, limit)
 	if err != nil {
-		return Mark{}, false, fmt.Errorf("%w: %s: %s", ErrUnreadable, path, reasonOf(err))
+		return Mark{}, false, fmt.Errorf("%w: %s: %s", kindOf(err), path, reasonOf(err))
 	}
 
 	m, err := decode(body)
 	if err != nil {
-		return Mark{}, false, fmt.Errorf("%w: %s: %s", ErrUnreadable, path, strings.TrimPrefix(err.Error(), "idlestopmark: "))
+		return Mark{}, false, fmt.Errorf("%w: %s: %s", ErrNotARecord, path, strings.TrimPrefix(err.Error(), "idlestopmark: "))
 	}
 
 	return m, true, nil
@@ -251,6 +286,16 @@ func decode(body []byte) (Mark, error) {
 	}
 
 	return m, nil
+}
+
+// kindOf is whether a failed open or read saw what is there to be no record (ErrNotARecord) or
+// could not examine it (ErrUnreadable).
+func kindOf(err error) error {
+	if errors.Is(err, regularfile.ErrNotRegular) || errors.Is(err, regularfile.ErrTooLarge) {
+		return ErrNotARecord
+	}
+
+	return ErrUnreadable
 }
 
 // reasonOf is why a read failed, in billet's words alone.

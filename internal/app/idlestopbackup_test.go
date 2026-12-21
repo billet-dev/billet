@@ -533,6 +533,14 @@ func TestAnIdleStopIsAssembledOnlyWhereNothingStaysOnItsHost(t *testing.T) {
 		t.Errorf("a control plane keeping its identity elsewhere: %q, want refused", why)
 	}
 
+	// THE PACKAGED DIRECTORY HOWEVER SPELLED is where the guard looks, as marksFor keeps it there.
+	spelled := good()
+	spelled.Server.IdentityDir = idlestopmark.Dir + "/"
+
+	if why := idleStopRefusal(spelled, Host{IdleStopAccess: access}); strings.Contains(why, "where the converge guard") {
+		t.Errorf("the packaged identity directory with a trailing slash: %q, want admitted there", why)
+	}
+
 	onPostgres := good()
 	onPostgres.Server.State = &config.StateConfig{Backend: config.StatePostgres}
 

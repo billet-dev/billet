@@ -104,6 +104,11 @@ func TestOnlyWhatIsProvedAbsentIsNoRecord(t *testing.T) {
 			t.Helper()
 			write(t, dir, strings.Replace(wholeRecord, `"schema":1`, `"schema":1.0`, 1))
 		},
+		"a time in another zone": func(t *testing.T, dir string) {
+			t.Helper()
+			// A TIME THE PARSER TAKES and New never writes, since New writes UTC.
+			write(t, dir, strings.Replace(wholeRecord, `"2026-12-20T03:00:00Z"`, `"2026-12-20T04:00:00+01:00"`, 1))
+		},
 		"two records": func(t *testing.T, dir string) {
 			t.Helper()
 			write(t, dir, wholeRecord+wholeRecord)
@@ -139,8 +144,8 @@ func TestOnlyWhatIsProvedAbsentIsNoRecord(t *testing.T) {
 		stage(t, dir)
 
 		_, found, err := Read(dir)
-		if !errors.Is(err, ErrUnreadable) || found {
-			t.Errorf("%s: %v, %v; want unreadable", name, found, err)
+		if !errors.Is(err, ErrNotARecord) || !errors.Is(err, ErrUnreadable) || found {
+			t.Errorf("%s: %v, %v; want no record of billet's, and so unreadable", name, found, err)
 		}
 
 		if err != nil && strings.Contains(err.Error(), "hush") {
@@ -161,8 +166,64 @@ func TestOnlyWhatIsProvedAbsentIsNoRecord(t *testing.T) {
 		t.Fatalf("the record behind the link does not read whole (%v, %v), so the link's case proves nothing", found, err)
 	}
 
-	if _, found, err := Read(link); !errors.Is(err, ErrUnreadable) || found {
-		t.Errorf("a directory that is a link: %v, %v; want unreadable", found, err)
+	if _, found, err := Read(link); !errors.Is(err, ErrNotARecord) || found {
+		t.Errorf("a directory that is a link: %v, %v; want no record of billet's", found, err)
+	}
+}
+
+// WHAT COULD NOT BE EXAMINED IS UNREADABLE AND NEVER CALLED NO RECORD: it may be billet's own, so
+// a controller neither writes over it nor removes it, and asks again.
+func TestWhatCannotBeExaminedIsNotCalledNoRecord(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file its mode refuses to others")
+	}
+
+	dir := t.TempDir()
+	write(t, dir, wholeRecord)
+
+	if err := os.Chmod(filepath.Join(dir, FileName), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	_, found, err := Read(dir)
+	if !errors.Is(err, ErrUnreadable) || errors.Is(err, ErrNotARecord) || found {
+		t.Errorf("a record its mode refuses to read: %v, %v; want unreadable and not called no record", found, err)
+	}
+}
+
+// THE PACKAGED DIRECTORY IS ONE HOWEVER IT IS SPELLED, and no other directory is.
+func TestThePackagedDirectoryIsOneHoweverSpelled(t *testing.T) {
+	t.Parallel()
+
+	for dir, want := range map[string]bool{
+		Dir: true, Dir + "/": true, "/var/lib/billet//server": true, "/var/lib/billet/./server/": true,
+		"/var/lib/billet/server2": false, "var/lib/billet/server": false, "/srv/billet/server": false, "": false,
+	} {
+		if got := Packaged(dir); got != want {
+			t.Errorf("Packaged(%q) = %t, want %t", dir, got, want)
+		}
+	}
+}
+
+// A FLUSH TOUCHES NOTHING IN ITS DIRECTORY, and no directory is nothing to flush.
+func TestAFlushRemovesNothing(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	write(t, dir, wholeRecord)
+
+	if err := Flush(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, found, err := Read(dir); err != nil || !found {
+		t.Errorf("a flush took the record away: %v, %v", found, err)
+	}
+
+	if err := Flush(filepath.Join(t.TempDir(), "gone")); err != nil {
+		t.Errorf("no directory: %v; want nothing to flush", err)
 	}
 }
 
