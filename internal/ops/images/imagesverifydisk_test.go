@@ -231,8 +231,8 @@ func TestTheVerifyCommandAsksWhetherItStillHoldsTheLock(t *testing.T) {
 			switch {
 			case isHold(n.Fun):
 				acts = append(acts, "hold")
-			case isIdent(n.Fun, "destroyProbe"):
-				acts = append(acts, "destroyProbe")
+			case isIdent(n.Fun, "clearLeftoverProbe"):
+				acts = append(acts, "clearLeftoverProbe")
 			case isIdent(n.Fun, "verifyGuestImage"):
 				acts = append(acts, "verifyGuestImage")
 				handed = len(n.Args) == 10 && isHold(n.Args[9])
@@ -246,7 +246,7 @@ func TestTheVerifyCommandAsksWhetherItStillHoldsTheLock(t *testing.T) {
 		return true
 	})
 
-	want := []string{"guard", "hold", "destroyProbe", "verifyGuestImage", "RecordVerification"}
+	want := []string{"guard", "hold", "clearLeftoverProbe", "verifyGuestImage", "RecordVerification"}
 	if !slices.Equal(acts, want) || !handed {
 		t.Fatalf("cmdImagesVerify acts in the order %q and hands verifyGuestImage lock.hold: %v; want %q and true",
 			acts, handed, want)
@@ -269,7 +269,7 @@ func TestTheVerifyCommandAsksWhetherItStillHoldsTheLock(t *testing.T) {
 
 		call, ok := assign.Rhs[0].(*ast.CallExpr)
 
-		return ok && isIdent(call.Fun, "destroyProbe")
+		return ok && isIdent(call.Fun, "clearLeftoverProbe")
 	}
 
 	adjacent := false

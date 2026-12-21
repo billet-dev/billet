@@ -342,8 +342,8 @@ func checkImageCompatible(
 func compatibilityBootFailure(image string, floating bool, err error) error {
 	// A STORE THAT COULD NOT BE HELD TO SAYS NOTHING OF THE GUEST (#2397): could-not-tell, never a request for a
 	// replacement, which a host upgrade would pull into whichever cluster its configuration names by then.
-	// So does what a probe an earlier run left holds of another store, met before anything booted.
-	if errors.Is(err, errStoreNotHeld) || provider.IsStoreElsewhere(err) {
+	// So does a verification that booted nothing, since a probe an earlier run left could not be cleared.
+	if errors.Is(err, errStoreNotHeld) || errors.Is(err, errProbeNotCleared) || provider.IsStoreElsewhere(err) {
 		return fmt.Errorf("billet images compatible: whether %s passes a compatibility boot could not be told: %w",
 			image, err)
 	}
@@ -988,7 +988,7 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	if err := destroyProbe(ctx, prov, provider.InstanceName(lease)); err != nil {
+	if err := clearLeftoverProbe(ctx, prov, provider.InstanceName(lease)); err != nil {
 		return err
 	}
 
@@ -1361,6 +1361,19 @@ func awaitProbeReport(
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// errProbeNotCleared is a verification that booted nothing, since what an earlier run left could not be cleared.
+var errProbeNotCleared = errors.New("what an earlier verification left could not be cleared, so nothing was booted")
+
+// clearLeftoverProbe destroys what an earlier verification left under name, before this one boots: whatever refuses
+// it, it says nothing of the image (#2397).
+func clearLeftoverProbe(ctx context.Context, prov provider.Provider, name string) error {
+	if err := destroyProbe(ctx, prov, name); err != nil {
+		return fmt.Errorf("%w: %w", errProbeNotCleared, err)
+	}
+
+	return nil
 }
 
 // destroyProbe removes a verification's microVM, asking first whether there is one.
@@ -2863,52 +2876,40 @@ func pinStore(ctx context.Context, store any) (context.Context, error) {
 // could not be read, or an image pool that changed: no word on any image.
 var errStoreNotHeld = errors.New("the command could not be held to one store")
 
-// heldConfigKey is the context key under which a command carries what of its configuration it is held to.
+// heldConfigKey is the context key under which a command carries the digest of the configuration it began with.
 type heldConfigKey struct{}
 
-// heldConfig is what a command and every command it runs must agree on: the backend whose images it deals in, and
-// the image pool, which a store's identity, its cluster and its cache pool, does not name.
-type heldConfig struct {
-	provider  config.ProviderKind
-	imagePool string
-}
-
-// loadHeldConfig is config.Load for an image command another may run (#2397): the outermost records what it loaded
-// in the context it answers, and one run under it is refused, before it chooses a backend or asks one anything,
-// where the file names another provider or image pool by then or can no longer be read. A pull or a reap
-// never reaches what the command that ran it did not read.
+// loadHeldConfig is config.Load for an image command another may run (#2397): the outermost records the digest of
+// the file it loaded in the context it answers, and one run under it is refused, before it chooses a backend or
+// asks one anything, where the file is not that one byte for byte or can no longer be read.
+//
+// THE WHOLE FILE, never the fields a store's binding misses: the backend, the image pool, the tiers' pins a reap
+// keeps generations by and the node's name a completion removes roots by each decide what a nested command
+// removes, and the next one added would be missed. An edit under way costs one refused run, asked again.
 func loadHeldConfig(ctx context.Context, path string) (context.Context, *config.Config, error) {
-	held, nested := ctx.Value(heldConfigKey{}).(heldConfig)
+	held, nested := ctx.Value(heldConfigKey{}).([sha256.Size]byte)
 
-	cfg, err := config.Load(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
+		err = fmt.Errorf("read config %s: %w", path, err)
 		if nested {
-			err = fmt.Errorf("%w: read the configuration the operation began with again: %w", errStoreNotHeld, err)
+			err = fmt.Errorf("%w: %w", errStoreNotHeld, err)
 		}
 
 		return ctx, nil, err
 	}
 
-	var now heldConfig
-	if cfg.Node != nil {
-		now.provider = cfg.Node.Provider
-
-		if cfg.Node.Ceph != nil {
-			now.imagePool = cfg.Node.Ceph.ImagePool
-		}
+	now := sha256.Sum256(data)
+	if nested && now != held {
+		return ctx, nil, fmt.Errorf("%w: %s changed since the operation began; run it again", errStoreNotHeld, path)
 	}
 
-	if !nested {
-		return context.WithValue(ctx, heldConfigKey{}, now), cfg, nil
+	cfg, err := config.Parse(path, data)
+	if err != nil {
+		return ctx, nil, err
 	}
 
-	if held != now {
-		return ctx, nil, fmt.Errorf("%w: the configuration names the provider %q and the image pool %q now, and the "+
-			"operation began with %q and %q", errStoreNotHeld, now.provider, now.imagePool, held.provider,
-			held.imagePool)
-	}
-
-	return ctx, cfg, nil
+	return context.WithValue(ctx, heldConfigKey{}, now), cfg, nil
 }
 
 // boundStoreKey is the context key under which a command carries the store its operation is bound to.

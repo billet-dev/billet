@@ -419,7 +419,9 @@ func TestAStoreNotHeldNeverAsksForAReplacement(t *testing.T) {
 	_, unread := pinStore(t.Context(), unreadableStore{})
 
 	for name, cause := range map[string]error{"elsewhere": elsewhere, "unreadable": unread,
-		"a leftover probe elsewhere": fmt.Errorf("destroy the probe: %w", probeElsewhere{})} {
+		"a leftover probe elsewhere": fmt.Errorf("destroy the probe: %w", probeElsewhere{}),
+		"a leftover probe not cleared": clearLeftoverProbe(t.Context(),
+			&completionBackend{t: t, destroyErr: errors.New("release the claims: no space left")}, "probe")} {
 		if cause == nil {
 			t.Errorf("%s: the store was held to", name)
 
@@ -490,6 +492,7 @@ func TestANestedImageCommandIsRefusedWhereTheConfigurationMoved(t *testing.T) {
 		Replace(string(body))
 
 	for name, moved := range map[string]string{
+		"another node name":  strings.Replace(string(body), "name: epyc-1", "name: epyc-2", 1),
 		"another image pool": strings.Replace(string(body), "image_pool: billet-images", "image_pool: others", 1),
 		"another provider":   docker,
 		"unreadable":         "node: [",
@@ -527,5 +530,41 @@ func TestANestedImageCommandIsRefusedWhereTheConfigurationMoved(t *testing.T) {
 
 	if opened != 0 {
 		t.Errorf("the refused commands opened a store %d times, want none", opened)
+	}
+}
+
+// A REFRESH WHOSE CONFIGURATION CHANGES DURING ITS PULL REAPS NOTHING (#2397), driven through the refresh itself: the
+// reap would keep only what the new file pins, so a generation a tier was pinned to when the refresh began could go.
+func TestARefreshWhoseConfigurationChangedReapsNothing(t *testing.T) {
+	reap, reaper := refreshReap, openReapStore
+	run := stageRefresh(t, fakeRefreshStore{newest: older, found: true}, channelBuilt)
+	refreshReap = reap
+
+	t.Cleanup(func() { openReapStore = reaper })
+
+	opened := 0
+	openReapStore = func(*config.Config) (reapStore, error) {
+		opened++
+
+		return nil, errors.New("opened")
+	}
+
+	path := firecrackerRefreshConfig(t, "")
+
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	refreshPull = func(_ context.Context, _ cli.Env, _, image string) error {
+		run.pulled = append(run.pulled, image)
+
+		return os.WriteFile(path, []byte(strings.Replace(string(body), "vcpu: 2", "vcpu: 4", 1)), 0o600)
+	}
+
+	err = cmdImagesRefresh(t.Context(), processEnv(), []string{"--config", path})
+	if !errors.Is(err, errStoreNotHeld) || len(run.pulled) != 1 || opened != 0 {
+		t.Errorf("the refresh answered %v having pulled %v and opened the reap's store %d times; want its reap "+
+			"refused, nothing opened", err, run.pulled, opened)
 	}
 }
