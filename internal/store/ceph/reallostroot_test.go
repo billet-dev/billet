@@ -51,7 +51,7 @@ func TestARealLostRootIsDiscardedOnlyWhenNothingWantsIt(t *testing.T) {
 	}
 
 	// made is an image of a fresh name, removed wherever it is at the end.
-	made := func(make func(image string)) (string, string) {
+	made := func(create func(image string)) (string, string) {
 		t.Helper()
 
 		name, image := realBuilderClone(t, cfg.CachePool)
@@ -71,7 +71,7 @@ func TestARealLostRootIsDiscardedOnlyWhenNothingWantsIt(t *testing.T) {
 			realRemoveClone(ctx, t, bin, cfg, name)
 		})
 
-		make(image)
+		create(image)
 
 		return name, image
 	}
