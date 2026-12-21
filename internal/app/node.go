@@ -1222,11 +1222,11 @@ func NewNodeClient(cfg *config.Config, identity *wirecert.Rotating, custody Node
 	}
 
 	return nodeclient.New(nodeclient.Options{
-		Node:            cfg.Node.Name,
-		Targets:         targets,
-		CustodySecret:   custody.Secret,
-		Predecessors:    custody.Predecessors,
-		OnProvedHolding: custody.Keep,
+		Node:              cfg.Node.Name,
+		Targets:           targets,
+		CustodySecret:     custody.Secret,
+		Predecessors:      custody.Predecessors,
+		BeforeProvedClaim: custody.Keep,
 	})
 }
 
@@ -1236,8 +1236,8 @@ func NewNodeClient(cfg *config.Config, identity *wirecert.Rotating, custody Node
 type NodeCustody struct {
 	Secret       nodeending.CustodySecret
 	Predecessors []nodeending.CustodySecret
-	// Keep marks this process's secret kept once it is a proved holder (#2391), so it outlives any number
-	// of later starts of its host; nil keeps nothing.
+	// Keep marks this process's secret kept before it makes a proved claim (#2391), so it outlives any
+	// number of later starts of its host; nil keeps nothing.
 	Keep func()
 }
 
@@ -1254,7 +1254,7 @@ func beginCustody(ending *nodeending.Handle, probe bool) NodeCustody {
 	if err == nil {
 		var earlier []nodeending.CustodySecret
 
-		earlier, err = ending.Custody(secret, nodeapi.MaxPredecessors)
+		earlier, err = ending.Custody(secret, nodeending.MaxAnswered)
 		if err == nil {
 			return NodeCustody{Secret: secret, Predecessors: earlier, Keep: keepCustody(ending)}
 		}
@@ -1290,8 +1290,9 @@ func keepCustody(ending *nodeending.Handle) func() {
 				"a lease fenced to that process can no longer be exited by a later node process, only by an "+
 				"operator", "error", err)
 		case err != nil:
-			slog.Default().Warn("could not keep this node process's custody secret; a later process of this host "+
-				"may not be able to prove it ended", "error", err)
+			slog.Default().Error("could not keep this node process's custody secret before its proved claim; a "+
+				"lease fenced to it may not be exitable by a later process of this host once a crash loop rotates "+
+				"it out", "error", err)
 		}
 	}
 }

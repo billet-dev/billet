@@ -855,49 +855,61 @@ func TestAProcessNamingNothingClaimsNothing(t *testing.T) {
 	}
 }
 
-// emptyClaims answers every claim holding nothing.
-func emptyClaims(w http.ResponseWriter, r *http.Request) bool {
-	if r.URL.Path != custodyRoute {
-		return false
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-
-	if err := json.NewEncoder(w).Encode(nodeapi.ClaimCustodyResponse{Version: nodeapi.Version}); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-	}
-
-	return true
-}
-
-// A PROVED CLAIM THAT HOLDS SOMETHING SAYS ITS PROCESS IS A PROVED HOLDER, AND ONE THAT HOLDS NOTHING DOES NOT
-// (#2391): the node keeps its custody secret only when a lease is fenced to it, and a plain claim, which proves
-// nothing, never says so.
-func TestAProvedClaimThatHoldsSomethingSaysSo(t *testing.T) {
+// A PROVED CLAIM KEEPS ITS PROCESS'S SECRET BEFORE IT IS SENT, AND A PLAIN CLAIM NEVER DOES (#2391): the
+// claim may make the process a lease's proved holder, so its secret is durable before any fence can move,
+// whatever the claim then holds.
+func TestAProvedClaimKeepsItsSecretBeforeItIsSent(t *testing.T) {
 	t.Parallel()
 
 	_, predecessor := custodySecrets(t)
 
 	for _, tc := range []struct {
-		name    string
-		respond func(http.ResponseWriter, *http.Request) bool
-		proved  bool
-		want    int
+		name   string
+		holds  bool
+		proved bool
+		want   int
 	}{
-		{name: "a proved claim that holds a lease", respond: (&claimsHeard{}).respond, proved: true, want: 1},
-		{name: "a proved claim that holds nothing", respond: emptyClaims, proved: true},
-		{name: "a plain claim that holds a lease", respond: (&claimsHeard{}).respond},
+		{name: "a proved claim that holds a lease", holds: true, proved: true, want: 1},
+		{name: "a proved claim that holds nothing", proved: true, want: 1},
+		{name: "a plain claim that holds a lease", holds: true},
 	} {
+		var kept atomic.Int32
+
+		keptFirst := true
+
 		a := newController(t)
 
 		a.mu.Lock()
-		a.respond = tc.respond
+		a.respond = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != custodyRoute {
+				return false
+			}
+
+			if kept.Load() != int32(tc.want) {
+				keptFirst = false
+			}
+
+			var req nodeapi.ClaimCustodyRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+
+				return true
+			}
+
+			res := nodeapi.ClaimCustodyResponse{Version: nodeapi.Version}
+			if tc.holds {
+				res.Held = req.LeaseIDs
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(res) //nolint:errcheck // the test's own server
+
+			return true
+		}
 		a.mu.Unlock()
 
-		var said int
-
 		c, err := nodeclient.New(nodeclient.Options{Node: "n1", Base: a.srv.URL,
-			Predecessors: []nodeending.CustodySecret{predecessor}, OnProvedHolding: func() { said++ }})
+			Predecessors: []nodeending.CustodySecret{predecessor}, BeforeProvedClaim: func() { kept.Add(1) }})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -912,8 +924,91 @@ func TestAProvedClaimThatHoldsSomethingSaysSo(t *testing.T) {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 
-		if said != tc.want {
-			t.Errorf("%s said its process a proved holder %d times, want %d", tc.name, said, tc.want)
+		if got := int(kept.Load()); got != tc.want || !keptFirst {
+			t.Errorf("%s kept its secret %d times (before it was sent: %t), want %d before", tc.name, got, keptFirst,
+				tc.want)
+		}
+	}
+}
+
+// A CLAIM PRESENTS EVERY SECRET IT HAS, 32 AT A TIME, FOR WHAT THE ONES BEFORE DID NOT MOVE (#2391): a lease
+// fenced to a process whose secret is the 36th is moved by the second claim; and a first claim refused ends
+// it, as an older plane's refusal does, never sent again.
+func TestAClaimPresentsEverySecretItHas(t *testing.T) {
+	t.Parallel()
+
+	predecessors := make([]nodeending.CustodySecret, 40)
+	for i := range predecessors {
+		s, err := nodeending.NewCustodySecret()
+		if err != nil {
+			t.Fatalf("NewCustodySecret: %v", err)
+		}
+
+		predecessors[i] = s
+	}
+
+	for _, refuse := range []bool{false, true} {
+		var (
+			mu     sync.Mutex
+			claims [][]string
+		)
+
+		a := newController(t)
+
+		a.mu.Lock()
+		a.respond = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != custodyRoute {
+				return false
+			}
+
+			var req nodeapi.ClaimCustodyRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+
+				return true
+			}
+
+			mu.Lock()
+			claims = append(claims, req.LeaseIDs)
+			mu.Unlock()
+
+			if refuse {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(nodeapi.ErrorResponse{Code: nodeapi.CodeRefused}) //nolint:errcheck // the test's own server
+
+				return true
+			}
+
+			res := nodeapi.ClaimCustodyResponse{Version: nodeapi.Version}
+			if len(req.Predecessors) <= nodeapi.MaxPredecessors && slices.Contains(req.Predecessors, predecessors[35].Reveal()) {
+				res.Held = req.LeaseIDs
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(res) //nolint:errcheck // the test's own server
+
+			return true
+		}
+		a.mu.Unlock()
+
+		c, err := nodeclient.New(nodeclient.Options{Node: "n1", Base: a.srv.URL, Predecessors: predecessors})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		held, err := c.ClaimPredecessors(t.Context(), []string{"l1"})
+
+		mu.Lock()
+		sent := len(claims)
+		mu.Unlock()
+
+		switch {
+		case refuse && (err == nil || sent != 1):
+			t.Errorf("a refused first claim answered %v after %d claims, want its refusal after one", err, sent)
+		case !refuse && (err != nil || sent != 2 || !slices.Equal(held, []string{"l1"})):
+			t.Errorf("a lease fenced to the 36th secret was held %v (%v) after %d claims, want it held after two",
+				held, err, sent)
 		}
 	}
 }

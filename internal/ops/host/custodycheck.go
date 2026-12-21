@@ -2,6 +2,7 @@ package host
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
@@ -11,26 +12,21 @@ import (
 // checkCustodyKept says whether this host's custody file has dropped a proved holder's secret (#2391): a
 // node keeps the secrets of at most 16 earlier processes that became proved custody claims' holders, and a
 // lease fenced to one whose secret was dropped can no longer be exited by a later process of the host, so
-// `billet leases` names it unrenewed until an operator proves its compute gone. The file is root's alone, so
-// a check run as another user says it could not tell; it decides nothing, and fails nothing.
-func checkCustodyKept(env cli.Env, cfg *config.Config, root bool, dropped func(string) (int, error)) {
-	if !root {
-		fmt.Fprintf(env.Stdout, "custody  whether a proved holder's custody secret was dropped cannot be read "+
-			"without root; run billet check as root\n")
-
-		return
-	}
-
-	n, err := dropped(cfg.Node.StateDir)
+// `billet leases` names it unrenewed until an operator proves its compute gone. The file is its node's user's
+// alone (root's on Linux, the agent's user on a Mac), so a check run as anyone else says it could not tell;
+// it decides nothing, and fails nothing. A kept entry may be stale (its process held nothing, or its lease
+// ended since), so a drop is said with when, and checked against billet leases.
+func checkCustodyKept(env cli.Env, cfg *config.Config, dropped func(string) (nodeending.KeptDropped, error)) {
+	d, err := dropped(cfg.Node.StateDir)
 
 	switch {
 	case err != nil:
-		fmt.Fprintf(env.Stdout, "custody  whether a proved holder's custody secret was dropped cannot be told: %v\n",
-			err)
-	case n > 0:
-		fmt.Fprintf(env.Stdout, "custody  %d proved holder(s)' custody secrets were dropped, past the most this "+
-			"host keeps: a lease fenced to one cannot be exited by a later node process; billet leases names it "+
-			"unrenewed, and an operator proves its compute gone\n", n)
+		fmt.Fprintf(env.Stdout, "custody  whether a proved holder's custody secret was dropped cannot be told "+
+			"(run billet check as the node's user): %v\n", err)
+	case d.Count > 0:
+		fmt.Fprintf(env.Stdout, "custody  %d kept custody secret(s) were dropped, past the most this host keeps, "+
+			"the last at %s: if billet leases names a lease fenced and unrenewed on this node, a later node process "+
+			"cannot exit it, and an operator proves its compute gone\n", d.Count, d.Last.Format(time.RFC3339))
 	default:
 		fmt.Fprintf(env.Stdout, "custody  every proved holder's custody secret is kept\n")
 	}

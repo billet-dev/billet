@@ -135,9 +135,9 @@ type Client struct {
 	// (#2332). Zero and none where the node keeps no custody file.
 	custodySecret nodeending.CustodySecret
 	predecessors  []nodeending.CustodySecret
-	// onProvedHolding is Options.OnProvedHolding.
-	onProvedHolding func()
-	reqTimeout      time.Duration
+	// beforeProvedClaim is Options.BeforeProvedClaim.
+	beforeProvedClaim func()
+	reqTimeout        time.Duration
 	// ceiling is the newest wire this client offers, zero for nodeapi.Version: set only
 	// by SetWireCeilingForTest, so a test can stand a node of an older wire against a
 	// real plane.
@@ -236,15 +236,16 @@ type Options struct {
 	Targets []Target
 
 	// CustodySecret is this process's custody secret, whose hash each registration says, and
-	// Predecessors the secrets of its host's earlier processes, newest first, which a custody
-	// claim presents (#2332). Zero and none say nothing.
+	// Predecessors the secrets of its host's earlier processes, the kept ones first and then newest
+	// first (#2391), which a custody claim presents (#2332), MaxPredecessors at a time. Zero and none
+	// say nothing.
 	CustodySecret nodeending.CustodySecret
 	Predecessors  []nodeending.CustodySecret
 
-	// OnProvedHolding is called whenever a proved custody claim this process makes holds something
-	// (#2391): the process is then a proved holder, whose secret a later process of its host must keep to
-	// prove it ended. Nil does nothing.
-	OnProvedHolding func()
+	// BeforeProvedClaim is called before a proved custody claim this process makes is sent (#2391): the
+	// claim may make the process a lease's proved holder, whose secret a later process of its host must
+	// keep to prove it ended, so the secret is kept before any fence can move. Nil does nothing.
+	BeforeProvedClaim func()
 }
 
 // Target is one controller a node may register with.
@@ -329,12 +330,12 @@ func New(opts Options) (*Client, error) {
 	}
 
 	c := &Client{
-		node:            opts.Node,
-		incarnation:     incarnation,
-		custodySecret:   opts.CustodySecret,
-		predecessors:    slices.Clone(opts.Predecessors),
-		onProvedHolding: opts.OnProvedHolding,
-		reqTimeout:      opts.RequestTimeout,
+		node:              opts.Node,
+		incarnation:       incarnation,
+		custodySecret:     opts.CustodySecret,
+		predecessors:      slices.Clone(opts.Predecessors),
+		beforeProvedClaim: opts.BeforeProvedClaim,
+		reqTimeout:        opts.RequestTimeout,
 		// READ HERE, ONCE, FOR THE LIFE OF THIS NODE. See installedDigest.
 		installedDigest: installedDigest(),
 	}
@@ -1235,38 +1236,57 @@ func (c *Client) pollNextController() {
 // VersionPredecessorCustody refuses the fields, and its refusal is the answer, since the claim
 // without them is the one that moves what no proof covers. A host with no earlier processes
 // claims nothing.
+//
+// EVERY SECRET IT HAS, AT MOST MaxPredecessors A CLAIM (#2391): the kept ones first, then the newest,
+// each set its own proved claim of the leases the ones before it did not move, so a crash loop's newest
+// secrets never push out a proved holder's or an older launch's. One that fails ends the claim, its
+// error the answer, as an older plane's refusal is.
+//
+// KEPT BEFORE IT IS SENT (#2391): BeforeProvedClaim, so this process's secret is durable before any fence
+// can move to it.
 func (c *Client) ClaimPredecessors(ctx context.Context, leaseIDs []string) ([]string, error) {
 	if len(c.predecessors) == 0 || len(leaseIDs) == 0 {
 		return nil, nil
 	}
 
-	secrets := make([]string, 0, min(len(c.predecessors), nodeapi.MaxPredecessors))
-	for _, s := range c.predecessors[:min(len(c.predecessors), nodeapi.MaxPredecessors)] {
-		secrets = append(secrets, s.Reveal())
+	if c.beforeProvedClaim != nil {
+		c.beforeProvedClaim()
 	}
 
-	var (
-		held []string
-		errs []error
-	)
+	var held []string
 
-	for batch := range slices.Chunk(leaseIDs, nodeapi.MaxCustodyClaim) {
-		got, err := c.claimPredecessorsBatch(ctx, batch, secrets)
-		if err != nil {
-			errs = append(errs, err)
-
-			continue
+	for secretSet := range slices.Chunk(c.predecessors, nodeapi.MaxPredecessors) {
+		remaining := slices.DeleteFunc(slices.Clone(leaseIDs), func(id string) bool {
+			return slices.Contains(held, id)
+		})
+		if len(remaining) == 0 {
+			break
 		}
 
-		held = append(held, got...)
+		secrets := make([]string, 0, len(secretSet))
+		for _, s := range secretSet {
+			secrets = append(secrets, s.Reveal())
+		}
+
+		var errs []error
+
+		for batch := range slices.Chunk(remaining, nodeapi.MaxCustodyClaim) {
+			got, err := c.claimPredecessorsBatch(ctx, batch, secrets)
+			if err != nil {
+				errs = append(errs, err)
+
+				continue
+			}
+
+			held = append(held, got...)
+		}
+
+		if len(errs) > 0 {
+			return held, errors.Join(errs...)
+		}
 	}
 
-	// A PROVED HOLDER NOW (#2391), whatever else failed: what it holds is fenced to it.
-	if len(held) > 0 && c.onProvedHolding != nil {
-		c.onProvedHolding()
-	}
-
-	return held, errors.Join(errs...)
+	return held, nil
 }
 
 // claimPredecessorsBatch is one proved claim, from the controller this process has.

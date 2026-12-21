@@ -1,13 +1,16 @@
 package nodeending
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
 // startProcess begins the n'th node process on dir and records a new custody secret for it, answering its
-// handle, its secret and the earlier secrets it was answered (at most 32, as a claim names them).
+// handle, its secret and the earlier secrets it was answered (at most MaxAnswered, as the node asks).
 func startProcess(t *testing.T, dir string, n int) (*Handle, CustodySecret, []CustodySecret) {
 	t.Helper()
 
@@ -21,7 +24,7 @@ func startProcess(t *testing.T, dir string, n int) (*Handle, CustodySecret, []Cu
 		t.Fatalf("NewCustodySecret: %v", err)
 	}
 
-	earlier, err := h.Custody(secret, 32)
+	earlier, err := h.Custody(secret, MaxAnswered)
 	if err != nil {
 		t.Fatalf("Custody %d: %v", n, err)
 	}
@@ -40,7 +43,8 @@ func reveals(secrets []CustodySecret) map[string]bool {
 
 // A PROVED HOLDER'S CUSTODY SECRET OUTLIVES A CRASH LOOP (#2391): a process kept as one is answered to every
 // later process, first, however many starts came after it, past the newest 33 the file otherwise keeps; an
-// unkept process of the same age is rotated out.
+// unkept process of the same age is rotated out, and kept entries never shorten how many starts back an
+// unkept one is answered.
 func TestAProvedHoldersSecretOutlivesACrashLoop(t *testing.T) {
 	t.Parallel()
 
@@ -67,16 +71,36 @@ func TestAProvedHoldersSecretOutlivesACrashLoop(t *testing.T) {
 		}
 	}
 
-	if len(earlier) != 32 {
-		t.Errorf("the last process was answered %d secrets, want 32", len(earlier))
+	if len(earlier) != 34 {
+		t.Errorf("the last process was answered %d secrets, want the kept one and the 33 newest", len(earlier))
 	}
 
 	if reveals(earlier)[unkept.Reveal()] {
 		t.Error("an unkept process 60 starts back was still answered, want it rotated out")
 	}
 
-	if dropped, err := CustodyDropped(dir); err != nil || dropped != 0 {
-		t.Errorf("CustodyDropped = %d (%v), want none", dropped, err)
+	if dropped, err := CustodyDropped(dir); err != nil || dropped.Count != 0 {
+		t.Errorf("CustodyDropped = %+v (%v), want none", dropped, err)
+	}
+
+	// 16 KEPT, AND AN UNKEPT SECRET 32 STARTS BACK IS STILL ANSWERED.
+	full := t.TempDir()
+
+	for n := range maxKept {
+		h, _, _ := startProcess(t, full, n)
+		if err := h.KeepCustody(); err != nil {
+			t.Fatalf("KeepCustody %d: %v", n, err)
+		}
+	}
+
+	_, old, _ := startProcess(t, full, maxKept)
+
+	for n := maxKept + 1; n < maxKept+32; n++ {
+		startProcess(t, full, n)
+	}
+
+	if _, _, answered := startProcess(t, full, maxKept+32); !reveals(answered)[old.Reveal()] {
+		t.Error("with 16 kept, an unkept secret 32 starts back was not answered")
 	}
 }
 
@@ -103,8 +127,8 @@ func TestAHostKeepsAtMost16ProvedHolders(t *testing.T) {
 		}
 	}
 
-	if dropped, err := CustodyDropped(dir); err != nil || dropped != 1 {
-		t.Errorf("CustodyDropped = %d (%v), want 1", dropped, err)
+	if dropped, err := CustodyDropped(dir); err != nil || dropped.Count != 1 || dropped.Last.IsZero() {
+		t.Errorf("CustodyDropped = %+v (%v), want 1, with when", dropped, err)
 	}
 
 	_, _, earlier := startProcess(t, dir, maxKept+1)
@@ -128,11 +152,16 @@ func TestAProcessWithNoCustodyEntryIsNotKept(t *testing.T) {
 
 	dir := t.TempDir()
 
-	if dropped, err := CustodyDropped(dir); err != nil || dropped != 0 {
-		t.Fatalf("CustodyDropped of a host with no custody file = %d (%v), want none", dropped, err)
+	if dropped, err := CustodyDropped(dir); err != nil || dropped.Count != 0 {
+		t.Fatalf("CustodyDropped of a host with no custody file = %+v (%v), want none", dropped, err)
 	}
 
 	startProcess(t, dir, 0)
+
+	before, err := os.ReadFile(filepath.Join(dir, CustodyFileName))
+	if err != nil {
+		t.Fatalf("read the custody file: %v", err)
+	}
 
 	h, err := Begin(dir, nodeEntry("inv-never", 2000), clock(epoch))
 	if err != nil {
@@ -141,5 +170,10 @@ func TestAProcessWithNoCustodyEntryIsNotKept(t *testing.T) {
 
 	if err := h.KeepCustody(); err == nil {
 		t.Error("KeepCustody of a process that recorded no custody secret succeeded")
+	}
+
+	after, err := os.ReadFile(filepath.Join(dir, CustodyFileName))
+	if err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the refused KeepCustody changed the custody file (%v)", err)
 	}
 }

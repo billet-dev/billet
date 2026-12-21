@@ -673,7 +673,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 			}
 
 			// AND WHETHER A PROVED HOLDER'S CUSTODY SECRET WAS DROPPED (#2391), which decides nothing.
-			checkCustodyKept(env, cfg, isRoot(), hostCustodyDropped)
+			checkCustodyKept(env, cfg, hostCustodyDropped)
 		}
 
 		var bundle *wirecert.Bundle
