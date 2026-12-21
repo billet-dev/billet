@@ -14,8 +14,8 @@ import (
 )
 
 // A NODE PROCESS THAT BECOMES A PROVED HOLDER KEEPS ITS CUSTODY SECRET, THROUGH THE CLIENT THE NODE IS BUILT
-// WITH (#2391): beginCustody's Keep is what NewNodeClient hands the client, a proved claim that holds a lease
-// calls it, and the secret is then answered to a process 60 starts later, past the newest 33 the file keeps.
+// WITH (#2391): beginCustody's Keep is what NewNodeClient hands the client, a proved claim keeps it before it
+// is sent, and the secret is then answered to a process 60 starts later, past the newest 33 the file keeps.
 func TestAProvedHoldersCustodySecretIsKeptThroughItsClient(t *testing.T) {
 	t.Parallel()
 

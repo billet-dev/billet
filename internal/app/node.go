@@ -1227,6 +1227,7 @@ func NewNodeClient(cfg *config.Config, identity *wirecert.Rotating, custody Node
 		CustodySecret:     custody.Secret,
 		Predecessors:      custody.Predecessors,
 		BeforeProvedClaim: custody.Keep,
+		AfterProvedClaim:  custody.Release,
 	})
 }
 
@@ -1236,9 +1237,12 @@ func NewNodeClient(cfg *config.Config, identity *wirecert.Rotating, custody Node
 type NodeCustody struct {
 	Secret       nodeending.CustodySecret
 	Predecessors []nodeending.CustodySecret
-	// Keep marks this process's secret kept before it makes a proved claim (#2391), so it outlives any
-	// number of later starts of its host; nil keeps nothing.
-	Keep func()
+	// Keep marks this process's secret kept before it makes a proved claim of leaseIDs (#2391), so it
+	// outlives any number of later starts of its host, its error ending the claim unsent; Release lets go
+	// of an earlier process's kept secret once a claim of this one holds every lease it claimed. Nil keeps
+	// and releases nothing.
+	Keep    func(leaseIDs []string) error
+	Release func(held []string)
 }
 
 // beginCustody mints this process's custody secret and records it beside its ending entry,
@@ -1256,7 +1260,8 @@ func beginCustody(ending *nodeending.Handle, probe bool) NodeCustody {
 
 		earlier, err = ending.Custody(secret, nodeending.MaxAnswered)
 		if err == nil {
-			return NodeCustody{Secret: secret, Predecessors: earlier, Keep: keepCustody(ending)}
+			return NodeCustody{Secret: secret, Predecessors: earlier, Keep: keepCustody(ending),
+				Release: releaseCustody(ending)}
 		}
 
 		// REPLACED, this process's secret is kept and no earlier one is known: what an earlier
@@ -1267,7 +1272,7 @@ func beginCustody(ending *nodeending.Handle, probe bool) NodeCustody {
 				"node processes left running here cannot be proved this host's own, and a lease fenced to one "+
 				"of them can no longer be exited by a later node process, only by an operator", "error", err)
 
-			return NodeCustody{Secret: secret, Keep: keepCustody(ending)}
+			return NodeCustody{Secret: secret, Keep: keepCustody(ending), Release: releaseCustody(ending)}
 		}
 	}
 
@@ -1277,22 +1282,34 @@ func beginCustody(ending *nodeending.Handle, probe bool) NodeCustody {
 	return NodeCustody{}
 }
 
-// keepCustody marks this process's custody secret kept (#2391), saying what it could not: a secret that
-// cannot be kept is one a crash loop may rotate out, and a pin that pushed out an older one leaves a lease
-// fenced to that one exitable only by an operator.
-func keepCustody(ending *nodeending.Handle) func() {
-	return func() {
-		err := ending.KeepCustody()
+// keepCustody marks this process's custody secret kept before its proved claim (#2391). A keep that pushed
+// out an older one is said, and the claim goes on: that one may be stale. A keep that failed ends the claim
+// unsent, as could-not-tell, asked again: a secret a crash loop may rotate out is no ground to take a fence.
+func keepCustody(ending *nodeending.Handle) func([]string) error {
+	return func(leaseIDs []string) error {
+		err := ending.KeepCustody(leaseIDs)
 
 		switch {
 		case errors.Is(err, nodeending.ErrKeptDropped):
-			slog.Default().Error("this host keeps no more proved holders' custody secrets, and dropped the oldest; "+
-				"a lease fenced to that process can no longer be exited by a later node process, only by an "+
-				"operator", "error", err)
+			slog.Default().Warn("this host keeps no more custody secrets of processes that made proved claims, and "+
+				"dropped the oldest; a lease still fenced to that process, if any, can no longer be exited by a "+
+				"later node process, only by an operator, and billet leases names it", "error", err)
+
+			return nil
 		case err != nil:
-			slog.Default().Error("could not keep this node process's custody secret before its proved claim; a "+
-				"lease fenced to it may not be exitable by a later process of this host once a crash loop rotates "+
-				"it out", "error", err)
+			return err
+		}
+
+		return nil
+	}
+}
+
+// releaseCustody lets go of earlier processes' kept custody secrets a claim of this one made moot (#2391).
+func releaseCustody(ending *nodeending.Handle) func([]string) {
+	return func(held []string) {
+		if err := ending.ReleaseHeld(held); err != nil {
+			slog.Default().Warn("could not release the custody secrets a proved claim made moot; they are released "+
+				"by a later claim, or the cap", "error", err)
 		}
 	}
 }

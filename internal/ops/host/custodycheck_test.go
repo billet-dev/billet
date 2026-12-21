@@ -31,7 +31,8 @@ func TestTheCheckNamesADroppedCustodySecret(t *testing.T) {
 		want    string
 	}{
 		{name: "dropped", dropped: nodeending.KeptDropped{Count: 2, Last: last},
-			want: "2 kept custody secret(s) were dropped, past the most this host keeps, the last at 2026-12-21T03:04:05Z"},
+			want: "2 kept custody secret(s) have been dropped since the file began, past the most this host keeps, " +
+				"the last at 2026-12-21T03:04:05Z"},
 		{name: "none dropped", want: "every proved holder's custody secret is kept"},
 		{name: "unreadable", err: errors.New("permission denied"), want: "cannot be told (run billet check as the " +
 			"node's user): permission denied"},

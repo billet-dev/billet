@@ -24,9 +24,10 @@ func checkCustodyKept(env cli.Env, cfg *config.Config, dropped func(string) (nod
 		fmt.Fprintf(env.Stdout, "custody  whether a proved holder's custody secret was dropped cannot be told "+
 			"(run billet check as the node's user): %v\n", err)
 	case d.Count > 0:
-		fmt.Fprintf(env.Stdout, "custody  %d kept custody secret(s) were dropped, past the most this host keeps, "+
-			"the last at %s: if billet leases names a lease fenced and unrenewed on this node, a later node process "+
-			"cannot exit it, and an operator proves its compute gone\n", d.Count, d.Last.Format(time.RFC3339))
+		fmt.Fprintf(env.Stdout, "custody  %d kept custody secret(s) have been dropped since the file began, past "+
+			"the most this host keeps, the last at %s; one may have been stale: only if billet leases names a lease "+
+			"fenced and unrenewed on this node can a later node process not exit it, and an operator then proves its "+
+			"compute gone\n", d.Count, d.Last.Format(time.RFC3339))
 	default:
 		fmt.Fprintf(env.Stdout, "custody  every proved holder's custody secret is kept\n")
 	}

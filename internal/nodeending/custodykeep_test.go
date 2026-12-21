@@ -53,11 +53,11 @@ func TestAProvedHoldersSecretOutlivesACrashLoop(t *testing.T) {
 	_, unkept, _ := startProcess(t, dir, 0)
 
 	holder, kept, _ := startProcess(t, dir, 1)
-	if err := holder.KeepCustody(); err != nil {
+	if err := holder.KeepCustody(nil); err != nil {
 		t.Fatalf("KeepCustody: %v", err)
 	}
 
-	if err := holder.KeepCustody(); err != nil {
+	if err := holder.KeepCustody(nil); err != nil {
 		t.Fatalf("a second KeepCustody = %v, want it idempotent", err)
 	}
 
@@ -88,7 +88,7 @@ func TestAProvedHoldersSecretOutlivesACrashLoop(t *testing.T) {
 
 	for n := range maxKept {
 		h, _, _ := startProcess(t, full, n)
-		if err := h.KeepCustody(); err != nil {
+		if err := h.KeepCustody(nil); err != nil {
 			t.Fatalf("KeepCustody %d: %v", n, err)
 		}
 	}
@@ -117,7 +117,7 @@ func TestAHostKeepsAtMost16ProvedHolders(t *testing.T) {
 		h, secret, _ := startProcess(t, dir, n)
 		secrets = append(secrets, secret)
 
-		err := h.KeepCustody()
+		err := h.KeepCustody(nil)
 
 		switch {
 		case n < maxKept && err != nil:
@@ -168,12 +168,66 @@ func TestAProcessWithNoCustodyEntryIsNotKept(t *testing.T) {
 		t.Fatalf("Begin: %v", err)
 	}
 
-	if err := h.KeepCustody(); err == nil {
+	if err := h.KeepCustody(nil); err == nil {
 		t.Error("KeepCustody of a process that recorded no custody secret succeeded")
 	}
 
 	after, err := os.ReadFile(filepath.Join(dir, CustodyFileName))
 	if err != nil || !bytes.Equal(before, after) {
 		t.Errorf("the refused KeepCustody changed the custody file (%v)", err)
+	}
+}
+
+// A KEPT SECRET IS RELEASED ONCE A LATER PROCESS HOLDS EVERY LEASE ITS PROCESS CLAIMED, AND NOT BEFORE (#2391):
+// no lease is fenced to it any more, so a crash loop's chain of claims does not fill the host's kept entries
+// with stale ones; one that claimed a lease nobody holds yet stays kept, and one that claimed more than
+// maxIntent is released only by the cap.
+func TestAKeptSecretIsReleasedOnceItsLeasesAreHeld(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	moot, mootSecret, _ := startProcess(t, dir, 0)
+	if err := moot.KeepCustody([]string{"l1"}); err != nil {
+		t.Fatalf("KeepCustody: %v", err)
+	}
+
+	pending, pendingSecret, _ := startProcess(t, dir, 1)
+	if err := pending.KeepCustody([]string{"l1", "l3"}); err != nil {
+		t.Fatalf("KeepCustody: %v", err)
+	}
+
+	many := make([]string, maxIntent+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("m%d", i)
+	}
+
+	open, openSecret, _ := startProcess(t, dir, 2)
+	if err := open.KeepCustody(many); err != nil {
+		t.Fatalf("KeepCustody: %v", err)
+	}
+
+	later, _, _ := startProcess(t, dir, 3)
+	if err := later.ReleaseHeld(append([]string{"l1", "l2"}, many...)); err != nil {
+		t.Fatalf("ReleaseHeld: %v", err)
+	}
+
+	var earlier []CustodySecret
+	for n := 4; n < 4+40; n++ {
+		_, _, earlier = startProcess(t, dir, n)
+	}
+
+	answered := reveals(earlier)
+
+	if answered[mootSecret.Reveal()] {
+		t.Error("a kept secret whose leases a later process holds was not released, and outlived the rotation")
+	}
+
+	if !answered[pendingSecret.Reveal()] {
+		t.Error("a kept secret with a lease nobody holds yet was released")
+	}
+
+	if !answered[openSecret.Reveal()] {
+		t.Error("a kept secret that claimed more than maxIntent leases was released")
 	}
 }

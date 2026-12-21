@@ -857,25 +857,37 @@ func TestAProcessNamingNothingClaimsNothing(t *testing.T) {
 
 // A PROVED CLAIM KEEPS ITS PROCESS'S SECRET BEFORE IT IS SENT, AND A PLAIN CLAIM NEVER DOES (#2391): the
 // claim may make the process a lease's proved holder, so its secret is durable before any fence can move,
-// whatever the claim then holds.
+// whatever the claim then holds; a keep that fails sends nothing, as could-not-tell; and what the claim held
+// is handed on, so earlier processes' kept secrets it made moot are let go.
 func TestAProvedClaimKeepsItsSecretBeforeItIsSent(t *testing.T) {
 	t.Parallel()
 
 	_, predecessor := custodySecrets(t)
 
 	for _, tc := range []struct {
-		name   string
-		holds  bool
-		proved bool
-		want   int
+		name      string
+		holds     bool
+		proved    bool
+		keepErr   error
+		kept      int
+		sent      int
+		afterHeld []string
 	}{
-		{name: "a proved claim that holds a lease", holds: true, proved: true, want: 1},
-		{name: "a proved claim that holds nothing", proved: true, want: 1},
-		{name: "a plain claim that holds a lease", holds: true},
+		{name: "a proved claim that holds a lease", holds: true, proved: true, kept: 1, sent: 1,
+			afterHeld: []string{"l1"}},
+		{name: "a proved claim that holds nothing", proved: true, kept: 1, sent: 1},
+		{name: "a proved claim whose keep failed", holds: true, proved: true, keepErr: errors.New("the lock was held"),
+			kept: 1},
+		{name: "a plain claim that holds a lease", holds: true, sent: 1},
 	} {
-		var kept atomic.Int32
+		var (
+			kept, sent atomic.Int32
+			keptFirst  atomic.Bool
+			named      []string
+			afterHeld  []string
+		)
 
-		keptFirst := true
+		keptFirst.Store(true)
 
 		a := newController(t)
 
@@ -885,8 +897,10 @@ func TestAProvedClaimKeepsItsSecretBeforeItIsSent(t *testing.T) {
 				return false
 			}
 
-			if kept.Load() != int32(tc.want) {
-				keptFirst = false
+			sent.Add(1)
+
+			if kept.Load() != int32(tc.kept) {
+				keptFirst.Store(false)
 			}
 
 			var req nodeapi.ClaimCustodyRequest
@@ -909,7 +923,15 @@ func TestAProvedClaimKeepsItsSecretBeforeItIsSent(t *testing.T) {
 		a.mu.Unlock()
 
 		c, err := nodeclient.New(nodeclient.Options{Node: "n1", Base: a.srv.URL,
-			Predecessors: []nodeending.CustodySecret{predecessor}, BeforeProvedClaim: func() { kept.Add(1) }})
+			Predecessors: []nodeending.CustodySecret{predecessor},
+			BeforeProvedClaim: func(ids []string) error {
+				kept.Add(1)
+				named = ids
+
+				return tc.keepErr
+			},
+			AfterProvedClaim: func(held []string) { afterHeld = held },
+		})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -920,20 +942,32 @@ func TestAProvedClaimKeepsItsSecretBeforeItIsSent(t *testing.T) {
 			_, err = c.ClaimCustody(t.Context(), []string{"l1"})
 		}
 
-		if err != nil {
+		switch {
+		case tc.keepErr != nil && !errors.Is(err, tc.keepErr):
+			t.Errorf("%s answered %v, want the keep's failure", tc.name, err)
+		case tc.keepErr == nil && err != nil:
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 
-		if got := int(kept.Load()); got != tc.want || !keptFirst {
-			t.Errorf("%s kept its secret %d times (before it was sent: %t), want %d before", tc.name, got, keptFirst,
-				tc.want)
+		if int(kept.Load()) != tc.kept || int(sent.Load()) != tc.sent || !keptFirst.Load() {
+			t.Errorf("%s kept its secret %d times and sent %d claims (kept first: %t), want %d and %d, kept first",
+				tc.name, kept.Load(), sent.Load(), keptFirst.Load(), tc.kept, tc.sent)
+		}
+
+		if tc.kept > 0 && !slices.Equal(named, []string{"l1"}) {
+			t.Errorf("%s kept its secret naming %v, want the claim's leases", tc.name, named)
+		}
+
+		if !slices.Equal(afterHeld, tc.afterHeld) {
+			t.Errorf("%s handed on %v as held, want %v", tc.name, afterHeld, tc.afterHeld)
 		}
 	}
 }
 
 // A CLAIM PRESENTS EVERY SECRET IT HAS, 32 AT A TIME, FOR WHAT THE ONES BEFORE DID NOT MOVE (#2391): a lease
-// fenced to a process whose secret is the 36th is moved by the second claim; and a first claim refused ends
-// it, as an older plane's refusal does, never sent again.
+// fenced to a process whose secret is the 36th is moved by a second claim of the other 8; one fenced to the
+// 3rd is moved by the first, and no second is sent; and a first claim refused ends it, as an older plane's
+// refusal does, never sent again.
 func TestAClaimPresentsEverySecretItHas(t *testing.T) {
 	t.Parallel()
 
@@ -947,10 +981,19 @@ func TestAClaimPresentsEverySecretItHas(t *testing.T) {
 		predecessors[i] = s
 	}
 
-	for _, refuse := range []bool{false, true} {
+	for _, tc := range []struct {
+		name   string
+		holder int
+		refuse bool
+		sets   []int
+	}{
+		{name: "fenced to the 36th", holder: 35, sets: []int{32, 8}},
+		{name: "fenced to the 3rd", holder: 2, sets: []int{32}},
+		{name: "refused", holder: 35, refuse: true, sets: []int{32}},
+	} {
 		var (
-			mu     sync.Mutex
-			claims [][]string
+			mu   sync.Mutex
+			sets []int
 		)
 
 		a := newController(t)
@@ -969,11 +1012,12 @@ func TestAClaimPresentsEverySecretItHas(t *testing.T) {
 			}
 
 			mu.Lock()
-			claims = append(claims, req.LeaseIDs)
+			sets = append(sets, len(req.Predecessors))
 			mu.Unlock()
 
-			if refuse {
-				w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Type", "application/json")
+
+			if tc.refuse {
 				w.WriteHeader(http.StatusBadRequest)
 				_ = json.NewEncoder(w).Encode(nodeapi.ErrorResponse{Code: nodeapi.CodeRefused}) //nolint:errcheck // the test's own server
 
@@ -981,11 +1025,10 @@ func TestAClaimPresentsEverySecretItHas(t *testing.T) {
 			}
 
 			res := nodeapi.ClaimCustodyResponse{Version: nodeapi.Version}
-			if len(req.Predecessors) <= nodeapi.MaxPredecessors && slices.Contains(req.Predecessors, predecessors[35].Reveal()) {
+			if slices.Contains(req.Predecessors, predecessors[tc.holder].Reveal()) {
 				res.Held = req.LeaseIDs
 			}
 
-			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(res) //nolint:errcheck // the test's own server
 
 			return true
@@ -1000,15 +1043,18 @@ func TestAClaimPresentsEverySecretItHas(t *testing.T) {
 		held, err := c.ClaimPredecessors(t.Context(), []string{"l1"})
 
 		mu.Lock()
-		sent := len(claims)
+		got := slices.Clone(sets)
 		mu.Unlock()
 
+		if !slices.Equal(got, tc.sets) {
+			t.Errorf("%s: the claims presented %v secrets, want %v", tc.name, got, tc.sets)
+		}
+
 		switch {
-		case refuse && (err == nil || sent != 1):
-			t.Errorf("a refused first claim answered %v after %d claims, want its refusal after one", err, sent)
-		case !refuse && (err != nil || sent != 2 || !slices.Equal(held, []string{"l1"})):
-			t.Errorf("a lease fenced to the 36th secret was held %v (%v) after %d claims, want it held after two",
-				held, err, sent)
+		case tc.refuse && err == nil:
+			t.Errorf("%s: answered %v, want its refusal", tc.name, held)
+		case !tc.refuse && (err != nil || !slices.Equal(held, []string{"l1"})):
+			t.Errorf("%s: held %v (%v), want the lease", tc.name, held, err)
 		}
 	}
 }

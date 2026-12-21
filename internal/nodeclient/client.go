@@ -135,8 +135,9 @@ type Client struct {
 	// (#2332). Zero and none where the node keeps no custody file.
 	custodySecret nodeending.CustodySecret
 	predecessors  []nodeending.CustodySecret
-	// beforeProvedClaim is Options.BeforeProvedClaim.
-	beforeProvedClaim func()
+	// beforeProvedClaim and afterProvedClaim are Options'.
+	beforeProvedClaim func(leaseIDs []string) error
+	afterProvedClaim  func(held []string)
 	reqTimeout        time.Duration
 	// ceiling is the newest wire this client offers, zero for nodeapi.Version: set only
 	// by SetWireCeilingForTest, so a test can stand a node of an older wire against a
@@ -242,10 +243,13 @@ type Options struct {
 	CustodySecret nodeending.CustodySecret
 	Predecessors  []nodeending.CustodySecret
 
-	// BeforeProvedClaim is called before a proved custody claim this process makes is sent (#2391): the
-	// claim may make the process a lease's proved holder, whose secret a later process of its host must
-	// keep to prove it ended, so the secret is kept before any fence can move. Nil does nothing.
-	BeforeProvedClaim func()
+	// BeforeProvedClaim is called before a proved custody claim this process makes is sent, with the leases
+	// it names (#2391): the claim may make the process a lease's proved holder, whose secret a later process
+	// of its host must keep to prove it ended, so the secret is kept before any fence can move, and its error
+	// ends the claim unsent, as could-not-tell. AfterProvedClaim is called with what the claim held, which no
+	// earlier process's fence is on any more. Nil does nothing.
+	BeforeProvedClaim func(leaseIDs []string) error
+	AfterProvedClaim  func(held []string)
 }
 
 // Target is one controller a node may register with.
@@ -335,6 +339,7 @@ func New(opts Options) (*Client, error) {
 		custodySecret:     opts.CustodySecret,
 		predecessors:      slices.Clone(opts.Predecessors),
 		beforeProvedClaim: opts.BeforeProvedClaim,
+		afterProvedClaim:  opts.AfterProvedClaim,
 		reqTimeout:        opts.RequestTimeout,
 		// READ HERE, ONCE, FOR THE LIFE OF THIS NODE. See installedDigest.
 		installedDigest: installedDigest(),
@@ -1239,25 +1244,31 @@ func (c *Client) pollNextController() {
 //
 // EVERY SECRET IT HAS, AT MOST MaxPredecessors A CLAIM (#2391): the kept ones first, then the newest,
 // each set its own proved claim of the leases the ones before it did not move, so a crash loop's newest
-// secrets never push out a proved holder's or an older launch's. One that fails ends the claim, its
-// error the answer, as an older plane's refusal is.
+// secrets never push out a proved holder's or an older launch's. A batch that fails is could-not-tell for
+// its leases, which no later set names, and its error is the answer, as an older plane's refusal is; the
+// leases whose batch was answered go on to the next set.
 //
 // KEPT BEFORE IT IS SENT (#2391): BeforeProvedClaim, so this process's secret is durable before any fence
-// can move to it.
+// can move to it; a keep that fails sends nothing.
 func (c *Client) ClaimPredecessors(ctx context.Context, leaseIDs []string) ([]string, error) {
 	if len(c.predecessors) == 0 || len(leaseIDs) == 0 {
 		return nil, nil
 	}
 
 	if c.beforeProvedClaim != nil {
-		c.beforeProvedClaim()
+		if err := c.beforeProvedClaim(leaseIDs); err != nil {
+			return nil, fmt.Errorf("nodeclient: keep this process's custody secret before its proved claim: %w", err)
+		}
 	}
 
-	var held []string
+	var (
+		held, failed []string
+		errs         []error
+	)
 
 	for secretSet := range slices.Chunk(c.predecessors, nodeapi.MaxPredecessors) {
 		remaining := slices.DeleteFunc(slices.Clone(leaseIDs), func(id string) bool {
-			return slices.Contains(held, id)
+			return slices.Contains(held, id) || slices.Contains(failed, id)
 		})
 		if len(remaining) == 0 {
 			break
@@ -1268,25 +1279,24 @@ func (c *Client) ClaimPredecessors(ctx context.Context, leaseIDs []string) ([]st
 			secrets = append(secrets, s.Reveal())
 		}
 
-		var errs []error
-
 		for batch := range slices.Chunk(remaining, nodeapi.MaxCustodyClaim) {
 			got, err := c.claimPredecessorsBatch(ctx, batch, secrets)
 			if err != nil {
 				errs = append(errs, err)
+				failed = append(failed, batch...)
 
 				continue
 			}
 
 			held = append(held, got...)
 		}
-
-		if len(errs) > 0 {
-			return held, errors.Join(errs...)
-		}
 	}
 
-	return held, nil
+	if len(held) > 0 && c.afterProvedClaim != nil {
+		c.afterProvedClaim(held)
+	}
+
+	return held, errors.Join(errs...)
 }
 
 // claimPredecessorsBatch is one proved claim, from the controller this process has.
