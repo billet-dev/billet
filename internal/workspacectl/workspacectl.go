@@ -2126,7 +2126,9 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 				continue
 			}
 
-			ask := nodeapi.WorkspaceCommand{Image: g.Image}
+			// OF THE STORE THE GOLDEN IS IN (#2397), which a node on another refuses rather than answer the kernel
+			// another cluster pairs with the image, recorded and never asked again.
+			ask := nodeapi.WorkspaceCommand{Image: g.Image, Store: g.StoreID}
 			fence := nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation}
 
 			// AND OF THE PROCESS THAT TAKES IT, not only the registration read above.

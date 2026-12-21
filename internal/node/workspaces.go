@@ -1147,6 +1147,17 @@ func (r *Runner) goldenReclaim(ctx context.Context, cmd nodeapi.WorkspaceCommand
 func (r *Runner) fingerprint(ctx context.Context, cmd nodeapi.WorkspaceCommand, out *nodeapi.WorkspaceResult) error {
 	var got string
 
+	// BOUND TO THE STORE THE PLANE NAMES (#2397), where it names one: the kernel the image is paired with, which the
+	// fingerprint holds, is that cluster's.
+	if cmd.Store != "" {
+		pinned, err := r.storePinned(ctx, cmd.Store)
+		if err != nil {
+			return err
+		}
+
+		ctx = pinned
+	}
+
 	if cmd.Snapshot != "" {
 		fp, err := capability[provider.GoldenFingerprinter](r.provider, "fingerprint this host for a golden")
 		if err != nil {

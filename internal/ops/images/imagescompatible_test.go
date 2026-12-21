@@ -2,8 +2,10 @@ package images
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -505,7 +507,15 @@ func TestANestedImageCommandIsRefusedWhereTheConfigurationMoved(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if name != "unreadable" {
+		if name == "unreadable" {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, _, err := loadHeldConfig(held, path); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a file that is gone answered %v, want its read's own error kept", err)
+			}
+		} else {
 			if _, err := config.Load(path); err != nil {
 				t.Fatalf("%s: the configuration does not load, so it proves nothing: %v", name, err)
 			}
@@ -566,5 +576,63 @@ func TestARefreshWhoseConfigurationChangedReapsNothing(t *testing.T) {
 	if !errors.Is(err, errStoreNotHeld) || len(run.pulled) != 1 || opened != 0 {
 		t.Errorf("the refresh answered %v having pulled %v and opened the reap's store %d times; want its reap "+
 			"refused, nothing opened", err, run.pulled, opened)
+	}
+}
+
+// THE NODE A NESTED COMMAND ACTS AS IS THE ONE THE OPERATION BEGAN AS (#2397), though its file is the same: a file
+// naming none takes the host's name, by which a completion removes roots; and the same bytes refused on a later
+// load are could-not-tell.
+func TestANestedImageCommandActsAsTheSameNode(t *testing.T) {
+	path := firecrackerRefreshConfig(t, "")
+
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	digest := sha256.Sum256(body)
+
+	other := context.WithValue(t.Context(), heldConfigKey{}, heldConfig{digest: digest, node: "epyc-2"})
+	if _, _, err := loadHeldConfig(other, path); !errors.Is(err, errStoreNotHeld) {
+		t.Errorf("a nested command as another node answered %v, want it refused as not held", err)
+	}
+
+	same := context.WithValue(t.Context(), heldConfigKey{}, heldConfig{digest: digest, node: "epyc-1"})
+	if _, _, err := loadHeldConfig(same, path); err != nil {
+		t.Errorf("a nested command as the same node was refused: %v", err)
+	}
+
+	invalid := []byte("node: [")
+	if err := os.WriteFile(path, invalid, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	refused := context.WithValue(t.Context(), heldConfigKey{}, heldConfig{digest: sha256.Sum256(invalid)})
+	if _, _, err := loadHeldConfig(refused, path); !errors.Is(err, errStoreNotHeld) {
+		t.Errorf("the same bytes refused on a later load answered %v, want could-not-tell", err)
+	}
+}
+
+// A VERIFICATION THAT LOST ITS PROBE LOCK BEFORE ITS LAUNCH BOOTED NOTHING (#2397), and says so, so a compatibility
+// check asks for no replacement.
+func TestAProbeWhoseLockIsLostBootsNothing(t *testing.T) {
+	listen := listenGuestReport
+	t.Cleanup(func() { listenGuestReport = listen })
+	listenGuestReport = func(context.Context, string, int, string, chan<- string,
+	) (*http.Server, string, <-chan error, error) {
+		return &http.Server{ReadHeaderTimeout: time.Second}, "127.0.0.1:7719", nil, nil
+	}
+
+	backend := &completionBackend{t: t}
+
+	err := verifyGuestImage(t.Context(), processEnv(), backend, "billet0", 0, "ubuntu-2404-x64@g20260815033431",
+		"lease", 1<<30, time.Second, func() error { return errProbeLockContended })
+	if !errors.Is(err, errNothingBooted) || len(backend.launched) != 0 {
+		t.Fatalf("a probe whose lock is lost answered %v and launched %d, want nothing booted", err,
+			len(backend.launched))
+	}
+
+	if got := cli.ExitStatus(compatibilityBootFailure("ubuntu-2404-x64@g20260815033431", true, err)); got == 2 {
+		t.Error("a lost lock asked for a replacement image")
 	}
 }

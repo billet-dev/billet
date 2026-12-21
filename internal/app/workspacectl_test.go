@@ -1894,9 +1894,17 @@ func TestAGoldenIsSharedInTheStoreItsDiskWasRecordedIn(t *testing.T) {
 	wire.mu.Lock()
 	defer wire.mu.Unlock()
 
-	shares := 0
+	shares, fingerprints := 0, 0
 
 	for _, c := range wire.asked {
+		if c.Kind == nodeapi.CommandNodeFingerprint {
+			fingerprints++
+
+			if c.Workspace == nil || c.Workspace.Store != g.StoreID {
+				t.Errorf("a fingerprint named the store %+v, want the golden's %s", c.Workspace, g.StoreID)
+			}
+		}
+
 		if c.Kind != nodeapi.CommandGoldenShare {
 			continue
 		}
@@ -1910,5 +1918,9 @@ func TestAGoldenIsSharedInTheStoreItsDiskWasRecordedIn(t *testing.T) {
 
 	if shares < 2 {
 		t.Errorf("the plane asked %d shares, want one at publication and one asked again", shares)
+	}
+
+	if fingerprints == 0 {
+		t.Error("the plane asked no fingerprint, so its store is not proved")
 	}
 }

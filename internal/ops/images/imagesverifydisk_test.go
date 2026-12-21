@@ -215,7 +215,15 @@ func TestTheVerifyCommandAsksWhetherItStillHoldsTheLock(t *testing.T) {
 
 		ret, ok := stmt.Body.List[len(stmt.Body.List)-1].(*ast.ReturnStmt)
 
-		return ok && len(ret.Results) == 1 && isIdent(ret.Results[0], "err")
+		if !ok || len(ret.Results) != 1 {
+			return false
+		}
+
+		// RETURNED ITSELF, OR WRAPPED: a fmt.Errorf whose last argument it is.
+		wrap, ok := ret.Results[0].(*ast.CallExpr)
+
+		return isIdent(ret.Results[0], "err") || ok && types.ExprString(wrap.Fun) == "fmt.Errorf" &&
+			len(wrap.Args) > 1 && isIdent(wrap.Args[len(wrap.Args)-1], "err")
 	}
 
 	var acts []string

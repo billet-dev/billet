@@ -207,3 +207,45 @@ func TestAGoldensShareIsBoundToTheStoreItsPlaneNames(t *testing.T) {
 		}
 	}
 }
+
+// fingerprintingSizer is a pinningSizer that fingerprints its host, recording whether each ran bound.
+type fingerprintingSizer struct {
+	*pinningSizer
+
+	asked []bool
+}
+
+func (s *fingerprintingSizer) Fingerprint(ctx context.Context, _ string) (string, error) {
+	s.asked = append(s.asked, ctx.Value(pinMark{}) != nil)
+
+	return "sha256:fp", nil
+}
+
+// A FINGERPRINT IS ANSWERED OF THE STORE ITS PLANE NAMES (#2397), bound to it, and refused on a node in another,
+// nothing read; a plane that names none is answered as before.
+func TestAFingerprintIsBoundToTheStoreItsPlaneNames(t *testing.T) {
+	t.Parallel()
+
+	const store = "ceph:a/pool"
+
+	for name, c := range map[string]struct {
+		pinned, store string
+		asked         []bool
+	}{
+		"in its store":      {store, store, []bool{true}},
+		"in another store":  {"ceph:b/pool", store, nil},
+		"named by no plane": {store, "", []bool{false}},
+	} {
+		r, host := launchingRunner(t, nil)
+		s := &fingerprintingSizer{pinningSizer: &pinningSizer{
+			familySizer: &familySizer{launchingHost: host, store: store}, pinned: c.pinned}}
+		r.provider = s
+
+		var out nodeapi.WorkspaceResult
+
+		err := r.fingerprint(t.Context(), nodeapi.WorkspaceCommand{Image: "golden", Store: c.store}, &out)
+		if (err == nil) != (c.asked != nil) || !slices.Equal(s.asked, c.asked) {
+			t.Errorf("%s: the fingerprint answered %v, asked bound %v; want %v", name, err, s.asked, c.asked)
+		}
+	}
+}

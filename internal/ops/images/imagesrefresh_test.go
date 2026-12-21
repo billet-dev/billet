@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,8 +23,26 @@ type fakeRefreshStore struct {
 	newest     ceph.Generation
 	found      bool
 	components *ceph.GenerationComponents
-	// store is the store this client binds a refresh to (#2397), none when empty.
+	// store is the store this client binds a refresh to (#2397), none when empty, and reads the store each read
+	// of it ran bound to, when kept.
 	store string
+	reads *[]string
+}
+
+// refreshPin marks a context a fakeRefreshStore bound, by its store.
+type refreshPin struct{}
+
+func (s fakeRefreshStore) read(ctx context.Context) {
+	if s.reads == nil {
+		return
+	}
+
+	bound := ""
+	if store, ok := ctx.Value(refreshPin{}).(string); ok {
+		bound = store
+	}
+
+	*s.reads = append(*s.reads, bound)
 }
 
 // PinStore binds a refresh to the store this fake is in, where it is in one.
@@ -32,14 +51,18 @@ func (s fakeRefreshStore) PinStore(ctx context.Context, expected string) (contex
 		return ctx, "", errors.New("the store is " + s.store + ", not " + expected)
 	}
 
-	return ctx, s.store, nil
+	return context.WithValue(ctx, refreshPin{}, s.store), s.store, nil
 }
 
-func (s fakeRefreshStore) NewestGeneration(context.Context, string) (ceph.Generation, bool, error) {
+func (s fakeRefreshStore) NewestGeneration(ctx context.Context, _ string) (ceph.Generation, bool, error) {
+	s.read(ctx)
+
 	return s.newest, s.found, nil
 }
 
-func (s fakeRefreshStore) Components(context.Context, string, string) (ceph.GenerationComponents, bool, error) {
+func (s fakeRefreshStore) Components(ctx context.Context, _, _ string) (ceph.GenerationComponents, bool, error) {
+	s.read(ctx)
+
 	if s.components == nil {
 		return ceph.GenerationComponents{}, false, nil
 	}
@@ -365,7 +388,10 @@ func TestARefreshOnAHostWithNoNodeHasNothingToDo(t *testing.T) {
 // A REFRESH IS ONE CLUSTER'S FROM WHAT IS DUE TO WHAT IS REAPED (#2397): its pull and its reap are handed the
 // binding its store took, which every client they open is held to.
 func TestARefreshIsBoundFromWhatIsDueToWhatIsReaped(t *testing.T) {
-	run := stageRefresh(t, fakeRefreshStore{newest: older, found: true, store: "ceph:a/billet-cache"}, channelBuilt)
+	var reads []string
+
+	run := stageRefresh(t, fakeRefreshStore{newest: older, found: true, store: "ceph:a/billet-cache", reads: &reads},
+		channelBuilt)
 
 	if err := cmdImagesRefresh(t.Context(), processEnv(), []string{"--config", firecrackerRefreshConfig(t, "")}); err != nil {
 		t.Fatalf("refresh: %v", err)
@@ -373,5 +399,10 @@ func TestARefreshIsBoundFromWhatIsDueToWhatIsReaped(t *testing.T) {
 
 	if len(run.bound) != 2 || run.bound[0] != "ceph:a/billet-cache" || run.bound[1] != "ceph:a/billet-cache" {
 		t.Errorf("the refresh's pull and reap were handed bound to %v, want both to its store", run.bound)
+	}
+
+	// AND WHAT DECIDED IT WAS DUE.
+	if len(reads) == 0 || slices.ContainsFunc(reads, func(s string) bool { return s != "ceph:a/billet-cache" }) {
+		t.Errorf("what was due was read bound to %q, want every read to its store", reads)
 	}
 }

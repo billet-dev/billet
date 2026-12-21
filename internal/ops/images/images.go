@@ -342,8 +342,8 @@ func checkImageCompatible(
 func compatibilityBootFailure(image string, floating bool, err error) error {
 	// A STORE THAT COULD NOT BE HELD TO SAYS NOTHING OF THE GUEST (#2397): could-not-tell, never a request for a
 	// replacement, which a host upgrade would pull into whichever cluster its configuration names by then.
-	// So does a verification that booted nothing, since a probe an earlier run left could not be cleared.
-	if errors.Is(err, errStoreNotHeld) || errors.Is(err, errProbeNotCleared) || provider.IsStoreElsewhere(err) {
+	// So does a verification that booted nothing, its lock not held or an earlier probe not cleared.
+	if errors.Is(err, errStoreNotHeld) || errors.Is(err, errNothingBooted) || provider.IsStoreElsewhere(err) {
 		return fmt.Errorf("billet images compatible: whether %s passes a compatibility boot could not be told: %w",
 			image, err)
 	}
@@ -965,7 +965,7 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	// hash that appears nowhere else.
 	lock, err := takeProbeLock(cfg.Node.LockDir, deployment)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errNothingBooted, err)
 	}
 
 	defer func() {
@@ -985,7 +985,7 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	// record below: the report the verdict rests on is authenticated by this
 	// run's own secret, so a verdict that passed is this run's guest's boot.
 	if err := lock.hold(); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errNothingBooted, err)
 	}
 
 	if err := clearLeftoverProbe(ctx, prov, provider.InstanceName(lease)); err != nil {
@@ -1246,7 +1246,7 @@ func runGuestProbe(
 	}
 
 	if err := hold(); err != nil {
-		return probeResult{verdict: err, gone: true}
+		return probeResult{verdict: fmt.Errorf("%w: %w", errNothingBooted, err), gone: true}
 	}
 
 	if _, err := prov.Launch(ctx, spec); err != nil {
@@ -1363,14 +1363,15 @@ func awaitProbeReport(
 	}
 }
 
-// errProbeNotCleared is a verification that booted nothing, since what an earlier run left could not be cleared.
-var errProbeNotCleared = errors.New("what an earlier verification left could not be cleared, so nothing was booted")
+// errNothingBooted is a verification that booted nothing for a reason that is this host's and not the image's: its
+// probe lock was not held, or what an earlier run left could not be cleared.
+var errNothingBooted = errors.New("nothing was booted")
 
 // clearLeftoverProbe destroys what an earlier verification left under name, before this one boots: whatever refuses
 // it, it says nothing of the image (#2397).
 func clearLeftoverProbe(ctx context.Context, prov provider.Provider, name string) error {
 	if err := destroyProbe(ctx, prov, name); err != nil {
-		return fmt.Errorf("%w: %w", errProbeNotCleared, err)
+		return fmt.Errorf("%w: %w", errNothingBooted, err)
 	}
 
 	return nil
@@ -2876,8 +2877,15 @@ func pinStore(ctx context.Context, store any) (context.Context, error) {
 // could not be read, or an image pool that changed: no word on any image.
 var errStoreNotHeld = errors.New("the command could not be held to one store")
 
-// heldConfigKey is the context key under which a command carries the digest of the configuration it began with.
+// heldConfigKey is the context key under which a command carries the configuration it began with.
 type heldConfigKey struct{}
+
+// heldConfig is the digest of a configuration file as it was loaded, and the node's name as that load resolved it,
+// which a file naming none takes from the host's name.
+type heldConfig struct {
+	digest [sha256.Size]byte
+	node   string
+}
 
 // loadHeldConfig is config.Load for an image command another may run (#2397): the outermost records the digest of
 // the file it loaded in the context it answers, and one run under it is refused, before it chooses a backend or
@@ -2887,7 +2895,7 @@ type heldConfigKey struct{}
 // keeps generations by and the node's name a completion removes roots by each decide what a nested command
 // removes, and the next one added would be missed. An edit under way costs one refused run, asked again.
 func loadHeldConfig(ctx context.Context, path string) (context.Context, *config.Config, error) {
-	held, nested := ctx.Value(heldConfigKey{}).([sha256.Size]byte)
+	held, nested := ctx.Value(heldConfigKey{}).(heldConfig)
 
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -2899,14 +2907,27 @@ func loadHeldConfig(ctx context.Context, path string) (context.Context, *config.
 		return ctx, nil, err
 	}
 
-	now := sha256.Sum256(data)
-	if nested && now != held {
+	now := heldConfig{digest: sha256.Sum256(data)}
+	if nested && now.digest != held.digest {
 		return ctx, nil, fmt.Errorf("%w: %s changed since the operation began; run it again", errStoreNotHeld, path)
 	}
 
 	cfg, err := config.Parse(path, data)
 	if err != nil {
+		if nested {
+			err = fmt.Errorf("%w: %w", errStoreNotHeld, err)
+		}
+
 		return ctx, nil, err
+	}
+
+	if cfg.Node != nil {
+		now.node = cfg.Node.Name
+	}
+
+	if nested && now.node != held.node {
+		return ctx, nil, fmt.Errorf("%w: this host's node is %q now, and the operation began as %q; run it again",
+			errStoreNotHeld, now.node, held.node)
 	}
 
 	return context.WithValue(ctx, heldConfigKey{}, now), cfg, nil
