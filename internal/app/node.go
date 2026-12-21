@@ -306,6 +306,13 @@ func (n *Node) open(ctx context.Context, bundle *wirecert.Bundle) error {
 	return nil
 }
 
+// THE CLIENT MAKES A NODE'S CUSTODY CLAIMS, which the runner asks for by an interface of its own and
+// skips where its store has none: an exit claim (#2347) that silently stopped would hold a lease fenced to
+// an ended process for good.
+var _ interface {
+	ClaimPredecessors(ctx context.Context, leaseIDs []string) ([]string, error)
+} = (*nodeclient.Client)(nil)
+
 // NewNodeRunner is the node runtime over provider p, reaching its control plane
 // through client.
 //
@@ -462,6 +469,10 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 		node.WithBrowserProfiles(filepath.Join(cfg.Node.StateDir, browserProfilesDir))}
 	if cacheService != nil {
 		runnerOpts = append(runnerOpts, node.WithCacheService(cacheService))
+	}
+	// A NODE THAT MAY NOT HOLD ITS STATE DIRECTORY'S LOCK PROVES NO EARLIER PROCESS ENDED (#2347).
+	if cfg.Node.AllowUnlockedDeployment {
+		runnerOpts = append(runnerOpts, node.WithUnlockedCustody())
 	}
 	if cfg.Node.RegistryMirrors != nil {
 		runnerOpts = append(runnerOpts, node.WithRegistryMirrors(*cfg.Node.RegistryMirrors,
@@ -806,8 +817,14 @@ func NodeDeploymentID(cfg *config.Config, bundle *wirecert.Bundle) (string, erro
 		// role runs first mints the identity, and the other reads that same file.
 		dir := cfg.Server.IdentityDir
 
-		return nodeDeploymentIDBeside(dir, func() (string, error) { return state.DeploymentID(dir) },
-			func() (string, bool, error) { return state.PeekDeploymentID(dir) }, nodeIdentityWait, nodeIdentityPoll)
+		// THE CONFIGURED IDENTITY (server.deployment_id, #2367) is the one founded or waited
+		// for: a node first on a fresh host adopts it rather than minting another the server
+		// would then refuse, and one beside another deployment's refuses as the server does.
+		configured := cfg.Server.DeploymentID
+
+		return nodeDeploymentIDBeside(dir, func() (string, error) { return state.ServerDeploymentID(dir, configured) },
+			func() (string, bool, error) { return state.PeekServerDeploymentID(dir, configured) },
+			nodeIdentityWait, nodeIdentityPoll)
 	}
 
 	// A node whose file says nothing about the control plane it dials. Its own
@@ -842,7 +859,7 @@ func PeekNodeDeploymentID(cfg *config.Config) (string, bool, error) {
 	}
 
 	if cfg.Server != nil {
-		return state.PeekDeploymentID(cfg.Server.IdentityDir)
+		return state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	}
 
 	return state.PeekDeploymentID(cfg.Node.StateDir)
@@ -1477,6 +1494,12 @@ func nodeDeploymentIDBeside(dir string, mint func() (string, error), peek func()
 		id, found, perr := peek()
 		if perr == nil && found {
 			return id, nil
+		}
+
+		// ANOTHER DEPLOYMENT THAN THE CONFIGURED ONE (#2367) is a proved answer, never a write
+		// still under way: refused at once rather than waited out, and never lost to a later read.
+		if errors.Is(perr, state.ErrDeploymentIDMismatch) {
+			return "", perr
 		}
 
 		if !time.Now().Before(deadline) {

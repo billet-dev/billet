@@ -226,16 +226,14 @@ func lambdaMicroVMImageBuilderStatements(partition, suffix, region, owner string
 
 	// TAGGED AS IT IS MADE, or again with its own value as a create asked again under its token
 	// tags it: an image carrying another deployment's tag is never retagged as this one's and then
-	// deleted. An image carrying no owner tag at all, which billet never makes, may be (IAM offers
-	// no condition that says a tag is the create's own, read 2026-12-12). ON NO RESOURCE: a create's
-	// tagging is asked on `*`, never the image's ARN (measured 2026-12-12: a grant on billet-* images
-	// refused every create, CloudTrail naming lambda:TagResource on resource *), so the conditions
-	// alone hold it, to the owner tag's key and this deployment's value.
-	untagged, err := mergeConditions(asked(), map[string]any{"Null": map[string]any{ownerKey: "true"}})
-	if err != nil {
-		return nil, err
-	}
-
+	// deleted. ON NO RESOURCE: a create's tagging is asked on `*`, never the image's ARN (measured
+	// 2026-12-12: a grant on billet-* images refused every create, CloudTrail naming
+	// lambda:TagResource on resource *), so the conditions alone hold it, to the owner tag's key and
+	// this deployment's value. THE NEW IMAGE ALREADY CARRIES ITS OWNER TAG when a create's tagging is
+	// asked (measured 2026-12-21, #2367: a grant requiring the image untagged refused every create,
+	// one requiring the image's owner tag to be this deployment's value let it through and refused
+	// another deployment's retag), so one statement holds both, and no image carrying no owner tag
+	// is ever this builder's to tag.
 	own, err := mergeConditions(asked(), ownerTagCondition(ownerKey, owner))
 	if err != nil {
 		return nil, err
@@ -246,11 +244,6 @@ func lambdaMicroVMImageBuilderStatements(partition, suffix, region, owner string
 			Sid: "BilletMicroVMImageCreate", Effect: "Allow",
 			Action: awsmicrovm.ImageCreateIAMActions(), Resource: []string{"*"},
 			Condition: asked(),
-		},
-		{
-			Sid: "BilletMicroVMImageTag", Effect: "Allow",
-			Action: awsmicrovm.ImageTagIAMActions(), Resource: []string{"*"},
-			Condition: untagged,
 		},
 		{
 			Sid: "BilletMicroVMImageTagOwn", Effect: "Allow",

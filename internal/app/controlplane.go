@@ -223,7 +223,7 @@ func OpenControlPlane(
 		return nil, err
 	}
 
-	deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
+	deployment, err := state.ServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if err != nil {
 		return nil, errors.Join(err, release())
 	}

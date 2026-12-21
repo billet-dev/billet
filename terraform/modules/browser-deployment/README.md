@@ -4,7 +4,17 @@ The AWS infrastructure for a billet deployment that runs applications' browser s
 
 ## It shares nothing with any other deployment
 
-A browser-only deployment shares nothing with any other billet deployment: no host, ledger, sealing key, KMS key, network route, GitHub App, credential or operator access. So this module takes no input that could name another deployment's resources (a key, a VPC, a role, a bucket): it creates its own of each, and its grants scope by the owner tag's presence, which is sound because it is the one billet deployment in its account. Put each deployment (development, beta, production) in an account of its own.
+A browser-only deployment shares nothing with any other billet deployment: no host, ledger, sealing key, KMS key, network route, GitHub App, credential or operator access. So this module takes no input that could name another deployment's resources (a key, a VPC, a role, a bucket): it creates its own of each, and its MicroVM grants are scoped to its own deployment identity by the owner tag's value ([#2367](https://github.com/billet-dev/billet/issues/2367)). Measured on 2026-12-21 against a role scoped to another deployment's identity: every action those grants scope (a MicroVM's run, read, port token and end; an image's create, tagging and delete) was refused for the other deployment and allowed for its own. Two deployments in one account still share what no tag can scope: listing MicroVMs and images, reading a `billet-*` image's metadata (each node reads every golden's owner tag to name it), passing Lambda's own connectors (the node's `HTTP_INGRESS` to a session, and the image builder's `INTERNET_EGRESS` to an image's build), and EC2's reads of subnets, VPC attributes and security groups. None of those runs, reaches, ends or deletes another deployment's compute. That holds between deployments with distinct identities whose grants are this release's, scoped by value; a deployment whose grants still scope by presence (an earlier release's, or `billet init iam --account-wide`) reaches any deployment's. Still, put each deployment (development, beta, production) in an account of its own.
+
+## Its identity is chosen before billet starts
+
+The deployment's identity (the 32 hex characters billet labels everything it makes with) is chosen by this module, kept in its state, and output as `deployment_id` ([#2367](https://github.com/billet-dev/billet/issues/2367)). Both renderings of `billet.yaml` name it as `server.deployment_id`, so billet adopts it at its first start, and refuses to start beside an identity directory holding another. A restore or a recovery refuses a backup of another deployment. Nothing is ever relabelled.
+
+A deployment made by an earlier release of this module already has an identity, minted by billet at its first start. Before applying this release to it, pass that identity in, or the module chooses a new one and billet refuses to start:
+
+```hcl
+  deployment_id = "<the 32 characters of /var/lib/billet/server/deployment-id on its host>"
+```
 
 ## Usage
 
@@ -107,13 +117,13 @@ Every `billet` command in this README runs on the host. `billet local` reads `/e
 
 ## Every plan is read by hand
 
-Terraform's `prevent_destroy` cannot depend on a variable, so the module sets none: a development deployment must be destroyable whole. For a deployment whose ledger matters, the gate is the plan, read before every apply. Save it and refuse it if it deletes, replaces or forgets any volume, volume attachment, instance or KMS key of this module, or the ledger's database where `ledger` makes one (`aws_db_instance` in its `module.ledger[0]`), at any index of the module's name and whatever the resource's name, or if a `moved` block takes one away from the module's name (to the root, or to another module), where nothing of the module's would hold it again. `MOD` is the module's address in your root as the deployment stands before the change, such as `module.browsers` or `module.browsers["blue"]`, and the check refuses to run without it. So a renamed index without a `moved` block is refused, whichever index `MOD` names, and one with a `moved` block to the new index passes:
+Terraform's `prevent_destroy` cannot depend on a variable, so the module sets none: a development deployment must be destroyable whole. For a deployment whose ledger matters, the gate is the plan, read before every apply. Save it and refuse it if it deletes, replaces or forgets any volume, volume attachment, instance or KMS key of this module, the identity it chose or was given (`random_id` and `terraform_data`), or the ledger's database where `ledger` makes one (`aws_db_instance` in its `module.ledger[0]`), at any index of the module's name and whatever the resource's name, or if a `moved` block takes one away from the module's name (to the root, or to another module), where nothing of the module's would hold it again. `MOD` is the module's address in your root as the deployment stands before the change, such as `module.browsers` or `module.browsers["blue"]`, and the check refuses to run without it. So a renamed index without a `moved` block is refused, whichever index `MOD` names, and one with a `moved` block to the new index passes:
 
 ```bash
 set -o pipefail
 rm -f plan
 terraform plan -out plan && terraform show -json plan | jq -e --arg mod "${MOD:?set MOD to the module's address, such as module.browsers}" '
-  def protected: "(aws_ebs_volume|aws_volume_attachment|aws_instance|aws_kms_key|aws_db_instance)";
+  def protected: "(aws_ebs_volume|aws_volume_attachment|aws_instance|aws_kms_key|aws_db_instance|random_id|terraform_data)";
   def key: "(\\[([0-9]+|\"([^\"\\\\]|\\\\.)*\")\\])?";
   def ledger: "([.]module[.]ledger\\[0\\])?";
   ($mod | sub(key + "$"; "")) as $base
@@ -171,7 +181,7 @@ The DSN crosses the converge's transfer bucket. The SSM connection plugin carrie
 To restore onto a new host, whether the volume was lost or a fresh deployment takes its state over, nothing on the new host may make a deployment of its own first, since a restore refuses a commissioned one:
 
 1. Make sure the old host can no longer start billet: for a planned move, drain it (`billet drain --node <name> --wait`), take a last backup (`billet local backup`), and stop and disable both of its services; otherwise it is stopped and its volume gone or detached.
-2. Take the inventory again from the apply that made the new host and its blank volume (`converge_inventory` names the instance and the volume, which are new), keeping the buckets and keys the archive was written to, and converge the new host with it and `billet_server_prepare_only: true`, so its `billet.yaml` names the same `backup.s3` and both of billet's services are installed and held, never started.
+2. Take the inventory again from the apply that made the new host and its blank volume (`converge_inventory` names the instance and the volume, which are new), keeping the buckets and keys the archive was written to, and converge the new host with it and `billet_server_prepare_only: true`. Where a fresh deployment's Terraform state takes the backup over, its `deployment_id` must be the archive's, set before its first apply, since the module fixes the identity then and refuses another later: read it off the archive's key in the backups bucket, `backups/<deployment id>/<archive>/`, before anything is rendered. The module would otherwise choose another, beside which the restore refuses the archive and billet refuses to start; and never start billet on the new host before then, or it adopts the wrong identity. Converge it so its `billet.yaml` names the same `backup.s3` and both of billet's services are installed and held, never started.
 3. `billet local restore --from-backup latest --dry-run`, then `billet local restore --from-backup latest --old-controller-fenced`, on the new host.
 4. Converge it again without `billet_server_prepare_only`.
 
@@ -195,7 +205,7 @@ Never replace the state volume itself: a new one is empty, and the ledger, ident
 
 ## What it does not
 
-Install or converge billet on the host (ADR-004 keeps that out of Terraform), mint the deployment's identity, make the PostgreSQL ledger's login or write its DSN ([A ledger in PostgreSQL](#a-ledger-in-postgresql); a deployment with two controllers uses the `billet` module's `state-rds-postgres` itself), or make a golden's MicroVM images: the node makes those, and they are not this module's to destroy. Before a destroy, retire the deployment's browser goldens, or delete the `billet-*` MicroVM images the node made. The connector's network interfaces outlive its delete by about 40 s (measured); the subnets and the sessions' group are deleted after them, the operator's grant kept until then, which the provider's retries on the subnets' delete wait out (inferred, not measured).
+Install or converge billet on the host (ADR-004 keeps that out of Terraform), change the deployment's identity once billet holds one (the module chooses it and keeps it, and a pinned `deployment_id` stays pinned across every later apply), make the PostgreSQL ledger's login or write its DSN ([A ledger in PostgreSQL](#a-ledger-in-postgresql); a deployment with two controllers uses the `billet` module's `state-rds-postgres` itself), or make a golden's MicroVM images: the node makes those, and they are not this module's to destroy. Before a destroy, retire the deployment's browser goldens, or delete the `billet-*` MicroVM images the node made. The connector's network interfaces outlive its delete by about 40 s (measured); the subnets and the sessions' group are deleted after them, the operator's grant kept until then, which the provider's retries on the subnets' delete wait out (inferred, not measured).
 
 ## Outputs
 

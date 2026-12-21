@@ -4,20 +4,43 @@ data "aws_region" "this" {}
 
 data "aws_partition" "this" {}
 
+# THE IDENTITY THE MODULE WOULD CHOOSE, kept in state whatever deployment_id says, so it is never
+# chosen twice. An existing deployment names its own instead.
+resource "random_id" "deployment" {
+  byte_length = 16
+}
+
+# THE DEPLOYMENT'S IDENTITY, FIXED AT ITS FIRST APPLY: deployment_id where it was given, else the
+# one chosen above, and never changed by a later input (ignore_changes), since billet refuses any
+# identity but the one it first held. A deployment_id that differs from it is refused at the
+# deployment_id output's precondition; dropping the input keeps it.
+resource "terraform_data" "deployment_id" {
+  input = var.deployment_id != null ? var.deployment_id : random_id.deployment.hex
+
+  lifecycle {
+    ignore_changes = [input]
+  }
+}
+
 locals {
   account = data.aws_caller_identity.this.account_id
-  region  = data.aws_region.this.region
+
+  # THE IDENTITY billet.yaml names (server.deployment_id) and the IAM is scoped to.
+  deployment_id = terraform_data.deployment_id.output
+  region        = data.aws_region.this.region
 
   # EVERY GRANT IS THE GENERATOR'S (internal/tfpolicy's TestTerraformBrowserDeploymentPolicyMatchesGenerator
   # holds each file to `billet init iam`'s output), read and its placeholders replaced: the account
   # and the region FIRST, while the document holds nothing but the generator's, then each whole ARN
   # by its form after those, and the bucket names, so a real value put in is never rewritten (a
-  # deployment named with its region's spelling among them). Ownership is by the owner tag's
-  # presence, sound because this deployment is the one billet deployment in its account.
+  # deployment named with its region's spelling among them). THE DEPLOYMENT IDENTITY right after
+  # the account and the region, which the MicroVM grants are scoped to by the owner tag's value
+  # (#2367): after those, so neither can rewrite a real identity, and before any real ARN or bucket
+  # name, which could spell the placeholder (a deployment named it).
   located = {
     for name in ["node", "image-builder", "build-role", "controller"] :
-    name => replace(replace(file("${path.module}/policy/${name}-policy.json"), "000000000000", local.account),
-    "us-west-2", local.region)
+    name => replace(replace(replace(file("${path.module}/policy/${name}-policy.json"), "000000000000", local.account),
+    "us-west-2", local.region), "decafbaddecafbaddecafbaddecafbad", local.deployment_id)
   }
 
   rendered = {

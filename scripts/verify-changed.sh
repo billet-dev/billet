@@ -1104,7 +1104,7 @@ if [ "$indexes_due" -eq 1 ]; then
 	inventory internal/pwshtest -run '^(TestNothingOutsideATestImportsThisPackage)$' ./internal/pwshtest
 	inventory internal/realsandbox -run '^(TestNothingOutsideATestImportsThisPackage|TestEveryRealTestReachesCephThroughTheGuard)$' ./internal/realsandbox
 	inventory internal/replay -run '^(TestNothingOutsideATestImportsThisPackage)$' ./internal/replay
-	inventory internal/state -run '^(TestTheAllowlistTableNamesEveryRawStatement|TestOnlyTheTestLedgerMigratesShortOfTheSchema|TestOnlyTheTestLedgerStretchesTheStartupBudget)$' ./internal/state
+	inventory internal/state -run '^(TestTheAllowlistTableNamesEveryRawStatement|TestOnlyTheTestLedgerMigratesShortOfTheSchema|TestOnlyTheTestLedgerStretchesTheStartupBudget|TestEveryControlPlaneIdentityReadHonoursTheConfiguredOne)$' ./internal/state
 	inventory internal/state/ledgertest -run '^(TestNothingOutsideATestImportsThisPackage)$' ./internal/state/ledgertest
 	inventory internal/store/ceph -run '^(TestOnlyRbdMapBuildsADeviceMap)$' ./internal/store/ceph
 fi

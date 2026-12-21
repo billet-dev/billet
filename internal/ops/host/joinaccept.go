@@ -213,7 +213,7 @@ func editTarget(path string) (string, error) {
 // Every proposal names one (initconfig.ParseJoinProposal refuses one that does
 // not).
 func checkProposalDeployment(cfg *config.Config, p initconfig.JoinProposal) error {
-	id, ok, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
+	id, ok, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	switch {
 	case err != nil:
 		return fmt.Errorf("read this control plane's deployment to compare the proposal with: %w", err)

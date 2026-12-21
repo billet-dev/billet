@@ -133,6 +133,15 @@ server:
   # `identity_dir: <dir>` plus `state: {backend: sqlite}`.
   state_dir: /var/lib/billet/server
 
+  # THE DEPLOYMENT'S IDENTITY, for infrastructure that names it before billet first
+  # starts (a browser deployment's IAM scoped to it, #2367): 32 lower-case hex
+  # characters. Absent, billet mints one at its first start. Present, an identity
+  # directory holding none adopts it and one holding another refuses every start;
+  # a restore or a recovery refuses a backup of another deployment. Nothing is
+  # ever relabelled.
+  #
+  #   deployment_id: 0123456789abcdef0123456789abcdef
+
   # TO PUT THE LEDGER IN POSTGRESQL, replace state_dir with the two keys below.
   # Writing both is refused rather than merged, because two spellings of one
   # value is a mistake nobody can see.

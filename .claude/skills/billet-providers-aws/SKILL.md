@@ -92,7 +92,7 @@ Measured facts for this area, dated: [references/measured-facts.md](references/m
 - **A golden build is recorded whole before anything is asked, and its artifact is put once.**
 - **An image is its name, and Lambda refuses what would cut one short.**
 - **A golden's image is reclaimed only once its own owner tag proves it this deployment's and nothing uses it.**
-- **A node's grant holds its MicroVMs to its deployment's images by their owner tag, as AWS documents it, not as measured.**
+- **A node's grant holds its MicroVMs to its deployment's images by their owner tag's value, measured action by action.**
 - **A session's run names the egress connector's version its launch proved.**
 - **A golden's image is built on Lambda's own egress, which the node may not pass, so an image builder of its own creates it.**
 - **A bridge stream is handed to the node as a net.Conn whose passed deadline ends it.**
