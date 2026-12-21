@@ -202,8 +202,12 @@ func TestAFirecrackerNodesCacheStoreChecksGenerations(t *testing.T) {
 	// Not parallel: the store looks for the ceph client commands on PATH, and
 	// stubs stand in for them here, which t.Setenv refuses in a parallel test.
 	dir := t.TempDir()
+	// AN RBD THAT ANSWERS NOTHING BUT THE MONITOR MAP, which an eviction is bound to its cluster by (#2369).
+	stub := "#!/bin/sh\ncase \"$*\" in\n*\"mon dump\"*) echo '{\"fsid\":\"0123abcd-0123-4567-89ab-0123456789ab\"," +
+		"\"mons\":[{\"name\":\"a\",\"public_addrs\":{\"addrvec\":[{\"type\":\"v2\",\"addr\":\"127.0.0.1:3300\"}]}}]}' ;;\n" +
+		"*) exit 1 ;;\nesac\n"
 	for _, name := range []string{"rbd", "ceph"} {
-		if err := forkSafeWriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		if err := forkSafeWriteFile(filepath.Join(dir, name), []byte(stub), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}

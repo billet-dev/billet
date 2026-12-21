@@ -98,7 +98,8 @@ func Abandon(ctx context.Context, log *slog.Logger, store Store, dir, prefix str
 		return Abandoned{}, err
 	}
 
-	now, err := store.StoreID(ctx)
+	// BOUND TO IT (#2369): the listing, every release and the store asked after them answered by one cluster.
+	ctx, now, err := pinnedStore(ctx, store)
 	if err != nil {
 		return Abandoned{}, fmt.Errorf("thinroot: name this node's store, so nothing was released: %w", err)
 	}

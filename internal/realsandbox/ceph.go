@@ -84,6 +84,17 @@ const defaultCephConf = "/etc/ceph/ceph.conf"
 func Ceph(t *testing.T, vars CephVars) config.CephConfig {
 	t.Helper()
 
+	cfg, _ := CephProved(t, vars)
+
+	return cfg
+}
+
+// CephProved is Ceph with the fsid it proved (#2369): the cluster the conf reached, asked as the test's identity,
+// answering the one fsid its conf named when it was read, once. "" where CephProductionOverride let a cluster
+// through unjudged, which a test that binds to its cluster refuses.
+func CephProved(t *testing.T, vars CephVars) (config.CephConfig, string) {
+	t.Helper()
+
 	getenv := func(name string) string {
 		v := os.Getenv(name)
 		if name == vars.User && v == "" {
@@ -93,7 +104,7 @@ func Ceph(t *testing.T, vars CephVars) config.CephConfig {
 		return v
 	}
 
-	cfg, overridden, err := cephConfig(vars, getenv, HostConfig, defaultCephConf, liveFSIDFor(t))
+	cfg, proved, overridden, err := cephConfig(vars, getenv, HostConfig, defaultCephConf, liveFSIDFor(t))
 	if err != nil {
 		t.Fatalf("realsandbox: %v", err)
 	}
@@ -107,7 +118,7 @@ func Ceph(t *testing.T, vars CephVars) config.CephConfig {
 			CephProductionOverride, confShown(cfg.ConfPath), cfg.ImagePool, cfg.CachePool)
 	}
 
-	return cfg
+	return cfg, proved
 }
 
 // Homes is the ceph.conf of the CephFS cluster the homes tests write to, the test skipped where
@@ -126,7 +137,7 @@ func Homes(t *testing.T) string {
 		return v
 	}
 
-	cfg, overridden, err := cephConfig(HomesCeph, getenv, HostConfig, defaultCephConf, liveFSIDFor(t))
+	cfg, _, overridden, err := cephConfig(HomesCeph, getenv, HostConfig, defaultCephConf, liveFSIDFor(t))
 	if err != nil {
 		t.Fatalf("realsandbox: %v", err)
 	}
@@ -153,7 +164,7 @@ var cephEnvironment = []string{"CEPH_ARGS", "CEPH_CONF", "CEPH_KEYRING", "CEPH_C
 // named is answered unjudged, for its caller to skip.
 func cephConfig(vars CephVars, getenv func(string) string, hostConfig, defaultConf string,
 	live func(config.CephConfig) (string, error),
-) (config.CephConfig, bool, error) {
+) (config.CephConfig, string, bool, error) {
 	named := func(name string) string {
 		if name == "" {
 			return ""
@@ -169,46 +180,56 @@ func cephConfig(vars CephVars, getenv func(string) string, hostConfig, defaultCo
 
 	switch {
 	case cfg.ImagePool == "" && cfg.CachePool == "" && cfg.ConfPath == "":
-		return cfg, false, nil
+		return cfg, "", false, nil
 	case getenv(CephProductionOverride) == "1":
-		return cfg, true, nil
+		return cfg, "", true, nil
 	}
 
 	host, err := readHostCeph(hostConfig)
 	if err != nil {
-		return config.CephConfig{}, false, fmt.Errorf("could not tell which Ceph cluster and pools this host's "+
+		return config.CephConfig{}, "", false, fmt.Errorf("could not tell which Ceph cluster and pools this host's "+
 			"node uses, so none is written to: %w", err)
 	}
 
 	for _, v := range cephEnvironment {
 		if getenv(v) != "" {
-			return config.CephConfig{}, false, fmt.Errorf("%s is set, which reaches whatever it names rather than "+
+			return config.CephConfig{}, "", false, fmt.Errorf("%s is set, which reaches whatever it names rather than "+
 				"%s=%q; unset it", v, vars.Conf, cfg.ConfPath)
 		}
 	}
 
-	if err := refuseProduction(cfg, vars, productionOf(host, defaultConf), os.Stat, confFSID); err != nil {
-		return config.CephConfig{}, false, err
+	// ITS CONF'S FSID READ ONCE (#2369), and every judgement below made of that one reading: a conf replaced
+	// between two reads is never judged by one and proved by the other.
+	declared, declaredErr := confFSID(cfg.ConfPath)
+	once := func(path string) (string, error) {
+		if path == cfg.ConfPath {
+			return declared, declaredErr
+		}
+
+		return confFSID(path)
+	}
+
+	if err := refuseProduction(cfg, vars, productionOf(host, defaultConf), os.Stat, once); err != nil {
+		return config.CephConfig{}, "", false, err
 	}
 
 	// THE CLUSTER ITSELF, asked: what a conf names is only what it says.
-	declared, err := confFSID(cfg.ConfPath)
-	if err != nil {
-		return config.CephConfig{}, false, fmt.Errorf("%s=%q: %w", vars.Conf, cfg.ConfPath, err)
+	if declaredErr != nil {
+		return config.CephConfig{}, "", false, fmt.Errorf("%s=%q: %w", vars.Conf, cfg.ConfPath, declaredErr)
 	}
 
 	answered, err := live(cfg)
 
 	switch {
 	case err != nil:
-		return config.CephConfig{}, false, fmt.Errorf("the cluster %s=%q reaches could not be asked its fsid, so "+
+		return config.CephConfig{}, "", false, fmt.Errorf("the cluster %s=%q reaches could not be asked its fsid, so "+
 			"whether it is production's could not be told: %w", vars.Conf, cfg.ConfPath, err)
 	case answered != declared:
-		return config.CephConfig{}, false, fmt.Errorf("the cluster %s=%q reaches answers the fsid %s, not the %s "+
+		return config.CephConfig{}, "", false, fmt.Errorf("the cluster %s=%q reaches answers the fsid %s, not the %s "+
 			"its conf names", vars.Conf, cfg.ConfPath, answered, declared)
 	}
 
-	return cfg, false, nil
+	return cfg, answered, false, nil
 }
 
 // liveBound is how long a cluster is given to answer its fsid.

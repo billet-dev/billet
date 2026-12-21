@@ -54,6 +54,13 @@ func (c *Client) ShareGoldenFiles(
 	ctx context.Context, builder, deployment string, state io.Reader, stateSize int64, memory io.Reader,
 	memorySize int64, record []byte,
 ) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if !isLeaseID(builder) {
 		return fmt.Errorf("ceph: %s does not name a golden's builder", bounded(builder))
 	}

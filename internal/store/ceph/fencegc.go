@@ -85,6 +85,13 @@ func (c *Client) fenceCounter(ctx context.Context) (uint64, error) {
 // fence a batch removes BEFORE the first removal, so a batch cut short leaves the
 // counter covering whatever it removed.
 func (c *Client) CollectFences(ctx context.Context) (int, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return 0, pinErr
+	}
+
 	return c.collectFences(ctx, fenceCollectBudget, cacheLockRetryDelay)
 }
 

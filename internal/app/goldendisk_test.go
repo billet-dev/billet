@@ -94,6 +94,7 @@ func TestTheNodesDiskReclaimsThroughTheTranslation(t *testing.T) {
 	script := `#!/bin/sh
 for word in "$@"; do last2="$last1"; last1="$word"; done
 case "$*" in
+*"mon dump"*) echo '{"fsid":"0123abcd-0123-4567-89ab-0123456789ab","mons":[{"name":"a","public_addrs":{"addrvec":[{"type":"v2","addr":"127.0.0.1:3300"}]}}]}' ;;
 *"lock ls"*) echo '[]' ;;
 *"image-meta get"*golden-share-lock*) echo dep-1 ;;
 *"image-meta list"*) echo '{"billet.golden.deployment":"dep-1"}' ;;

@@ -232,13 +232,15 @@ func stubCluster(t *testing.T, minCompat string) {
 
 	dir := t.TempDir()
 
-	// rbd answers an empty pool; ceph answers the release, and a pool listing for
-	// anything else it is asked.
+	// rbd answers an empty pool; ceph answers the release, the monitor map an operation is bound to one
+	// cluster by (#2369), and a pool listing for anything else it is asked.
 	scripts := map[string]string{
 		"rbd": "#!/bin/sh\necho '[]'\n",
 		"ceph": "#!/bin/sh\n" +
 			"for a in \"$@\"; do\n" +
 			"  if [ \"$a\" = get-require-min-compat-client ]; then printf '%s\\n' '" + minCompat + "'; exit 0; fi\n" +
+			"  if [ \"$a\" = dump ]; then echo '{\"fsid\":\"3ca15a40-d93c-4e23-8289-ff75d0d39b85\",\"mons\":" +
+			"[{\"name\":\"a\",\"public_addrs\":{\"addrvec\":[{\"type\":\"v2\",\"addr\":\"10.20.0.5:3300\"}]}}]}'; exit 0; fi\n" +
 			"done\n" +
 			"echo '[{\"pool_name\":\"billet-images\",\"size\":2,\"min_size\":1}," +
 			"{\"pool_name\":\"billet-cache\",\"size\":2,\"min_size\":1}]'\n",

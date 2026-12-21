@@ -170,7 +170,34 @@ func (h *Homes) cmd(ctx context.Context, command ...string) ([]byte, error) {
 
 	args = append(args, "--format", "json")
 
+	// UNDER A PIN, ITS CLUSTER'S MONITORS ALONE (#2369).
+	if p := pinOf(ctx, h); p != nil {
+		args = append([]string{"-m", p.mons}, args...)
+	}
+
 	return h.run(ctx, h.ceph, append(args, command...))
+}
+
+// PinWhere binds every command ctx's operation runs on h to one cluster (#2369), the one h's configuration names
+// now, and answers that context with where its homes are reached there, as Where names it, for its caller to hold
+// to the place it expects: a pin of another place is refused by its caller, never adopted. A context already
+// pinned for h answers its pin's place and asks nothing; one that cannot be read is could-not-tell.
+func (h *Homes) PinWhere(ctx context.Context) (context.Context, string, error) {
+	if p := pinOf(ctx, h); p != nil {
+		return ctx, h.WhereOf(p.fsid), nil
+	}
+
+	out, err := h.cmd(ctx, "mon", "dump")
+	if err != nil {
+		return ctx, "", fmt.Errorf("ceph: read the monitor map to bind the operation to one cluster: %w", err)
+	}
+
+	p, err := pinFrom(h, out)
+	if err != nil {
+		return ctx, "", err
+	}
+
+	return withPin(ctx, p), h.WhereOf(p.fsid), nil
 }
 
 // subvolumeInfo is what `fs subvolume info` says that Ensure decides from.
@@ -212,6 +239,13 @@ func (h *Homes) EnsureFenced(ctx context.Context, owner agentauth.Owner, compute
 
 	if !computeRe.MatchString(compute) {
 		return agentauth.Home{}, ErrNotACompute
+	}
+
+	// ONE CLUSTER FOR EVERY STEP (#2369), once the request is one: what it reads and what it changes are answered
+	// by the cluster it began on.
+	ctx, _, pinErr := h.PinWhere(ctx)
+	if pinErr != nil {
+		return agentauth.Home{}, pinErr
 	}
 
 	name := h.Name(owner)
@@ -587,6 +621,11 @@ func (h *Homes) provedKey(ctx context.Context, entity string, info subvolumeInfo
 // Ensure's question, and a monitor map that changed since a key was given must not hold
 // that key's revocation.
 func (h *Homes) Where(ctx context.Context) (string, error) {
+	// UNDER A PIN, THE PINNED PLACE (#2369): every command the operation runs reaches its cluster alone.
+	if p := pinOf(ctx, h); p != nil {
+		return h.WhereOf(p.fsid), nil
+	}
+
 	out, err := h.cmd(ctx, "mon", "dump")
 	if err != nil {
 		return "", fmt.Errorf("ceph: read the cluster's fsid: %w", err)
@@ -706,6 +745,12 @@ func (h *Homes) Revoke(ctx context.Context, owner agentauth.Owner, compute strin
 	name := h.Name(owner)
 	entity := h.Entity(name, compute)
 
+	// ONE CLUSTER FOR EVERY STEP (#2369): the key removed and its absence proved where the revocation began.
+	ctx, _, err := h.PinWhere(ctx)
+	if err != nil {
+		return err
+	}
+
 	// ENOENT IS AN ANSWER: a second deauthorize says the auth id does not exist
 	// (measured), and so does one of a home never authorized.
 	if _, err := h.cmd(ctx, "fs", "subvolume", "deauthorize", h.cfg.FS, name, entity, "--group_name",
@@ -731,7 +776,7 @@ func (h *Homes) Revoke(ctx context.Context, owner agentauth.Owner, compute strin
 	}
 
 	// THE OUTPUT OF A KEY THAT IS STILL THERE CARRIES IT, and is dropped unread.
-	_, err := h.cmd(ctx, "auth", "get", "client."+entity)
+	_, err = h.cmd(ctx, "auth", "get", "client."+entity)
 
 	switch {
 	case err == nil:
@@ -801,6 +846,13 @@ type HomesReport struct {
 // A FAILED READ IS NOT A PASS. Every question here is yes, no or could not tell,
 // and the last fails the check the way no does.
 func (h *Homes) Check(ctx context.Context) (HomesReport, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, _, pinErr := h.PinWhere(ctx)
+	if pinErr != nil {
+		return HomesReport{}, pinErr
+	}
+
 	report := HomesReport{FS: h.cfg.FS, Group: h.cfg.Group, PoolQuota: map[string]int64{}}
 
 	pools, err := h.dataPools(ctx)

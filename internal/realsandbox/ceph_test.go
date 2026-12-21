@@ -396,7 +396,7 @@ func TestCephDecidesFromTheEnvironmentAndTheHost(t *testing.T) {
 				}
 			})
 
-			cfg, overridden, err := cephConfig(tc.vars, env(tc.env), tc.host, defaultConf, live)
+			cfg, _, overridden, err := cephConfig(tc.vars, env(tc.env), tc.host, defaultConf, live)
 
 			switch {
 			case tc.says == "" && err != nil:

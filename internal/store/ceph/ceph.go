@@ -239,6 +239,11 @@ type Client struct {
 	// stream runs rbd with its output written to a writer (execStreamer); a test
 	// stands in for it.
 	stream streamer
+	// readMonMap reads the monitor map an operation is pinned to (#2369), nil meaning the cluster is asked
+	// (`ceph mon dump`); only a test's runner sets it (withRunner), to one its fake can answer.
+	readMonMap func(ctx context.Context) ([]byte, error)
+	// pins is the monitor maps this client read within pinReuse, by the store each was expected to be (#2369).
+	pins pinCache
 }
 
 func (c *Client) now() time.Time {
@@ -287,6 +292,7 @@ func withRunner(r runner) Option {
 	return func(c *Client) {
 		if r != nil {
 			c.run = r
+			c.readMonMap = c.fakeMonMap
 			c.purgeWorkers = 1
 			// AND READS NOTHING OF THE HOST IT RUNS ON: a test's purge must not wait
 			// on whatever the machine running the suite is doing.
@@ -726,7 +732,7 @@ func (c *Client) cloneFormat(ctx context.Context, pool string) (string, string, 
 	// cluster refused it.
 	args := append(c.identity(), "--format", "json", "config", "pool", "list", pool)
 
-	out, err := c.run(ctx, c.bin, args)
+	out, err := c.exec(ctx, c.bin, args)
 	if err != nil {
 		return "", "", fmt.Errorf("ceph: the rbd configuration for pool %q could not be read as "+
 			"client.%s: %w", pool, c.cfg.User, err)
@@ -992,7 +998,7 @@ func (c *Client) cephCmd(ctx context.Context, asJSON bool, command ...string) ([
 		args = append(args, "--format", "json")
 	}
 
-	return c.run(ctx, c.ceph, append(args, command...))
+	return c.exec(ctx, c.ceph, append(args, command...))
 }
 
 // rbdCmd runs one `rbd` invocation, bounded like every other.
@@ -1020,7 +1026,7 @@ func (c *Client) rbdOutputWithin(ctx context.Context, wait time.Duration, asJSON
 		args = append(args, "--format", "json")
 	}
 
-	return c.run(ctx, c.bin, append(args, command...))
+	return c.exec(ctx, c.bin, append(args, command...))
 }
 
 // rbdMap maps one image under MapTimeout rather than DefaultTimeout, with the
@@ -1033,7 +1039,7 @@ func (c *Client) rbdMap(ctx context.Context, spec string, options ...string) ([]
 	args := append(c.identity(), "device", "map", "-o", requestTimeoutOption())
 	args = append(args, options...)
 
-	return c.run(ctx, c.bin, append(args, spec))
+	return c.exec(ctx, c.bin, append(args, spec))
 }
 
 // requestTimeoutOption is mapRequestTimeout as `rbd device map -o` takes it, in
@@ -1072,7 +1078,7 @@ func (c *Client) rbdCmdWithin(ctx context.Context, bound time.Duration, command 
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 
-	_, err := c.run(ctx, c.bin, append(c.identity(), command...))
+	_, err := c.exec(ctx, c.bin, append(c.identity(), command...))
 
 	return err
 }
@@ -1082,7 +1088,7 @@ func (c *Client) list(ctx context.Context, pool string) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.wait)
 	defer cancel()
 
-	out, err := c.run(ctx, c.bin, c.args(pool, "ls"))
+	out, err := c.exec(ctx, c.bin, c.args(pool, "ls"))
 	if err != nil {
 		return 0, fmt.Errorf("ceph: pool %q could not be listed as client.%s: %w", pool, c.cfg.User, err)
 	}

@@ -172,6 +172,13 @@ func (c *Client) holdsSnapshot(ctx context.Context, handle, name string) (bool, 
 // One already gone, or a volume the pool no longer holds, is success: a discarded
 // volume's views go with it (DiscardWorkspaceVolume).
 func (c *Client) RemoveWorkspaceView(ctx context.Context, volume, deployment, view string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkViewCall(volume, deployment, view); err != nil {
 		return err
 	}
@@ -377,6 +384,13 @@ func (c *Client) MapForkView(ctx context.Context, clone, deployment string) (str
 // or else by its parent, volume's view: a clone another deployment labelled, a mapping of
 // another image, or an image that cannot be proved the clone is not touched.
 func (c *Client) ReleaseForkView(ctx context.Context, clone, deployment, imageID, volume, view string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkForkViewCall(clone, deployment); err != nil {
 		return err
 	}
