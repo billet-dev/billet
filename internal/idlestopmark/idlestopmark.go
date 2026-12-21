@@ -87,9 +87,15 @@ func (m Mark) check() error {
 	return nil
 }
 
-// Write installs m in dir durably, readable by its owner and root alone: the stop records it
-// before its ledger does, so a reader that finds no record finds no stop.
-func Write(dir string, m Mark) error {
+// Write installs m in dir durably, readable by its owner and root alone, replacing a record there:
+// the stop records it before its ledger does, so a reader that finds no record finds no stop.
+func Write(dir string, m Mark) error { return publish(dir, m, false) }
+
+// WriteNew is Write where nothing is at the record's name, publishing by a link that fails with an
+// error matching fs.ErrExist rather than replacing what appeared there since it was read.
+func WriteNew(dir string, m Mark) error { return publish(dir, m, true) }
+
+func publish(dir string, m Mark, fresh bool) error {
 	if err := m.check(); err != nil {
 		return err
 	}
@@ -99,7 +105,12 @@ func Write(dir string, m Mark) error {
 		return err
 	}
 
-	_, err = durablefile.Installer{}.Install(dir, FileName, 0o600, func(w io.Writer) error {
+	install := durablefile.Installer{}.Install
+	if fresh {
+		install = durablefile.Installer{}.InstallNew
+	}
+
+	_, err = install(dir, FileName, 0o600, func(w io.Writer) error {
 		_, err := w.Write(append(body, '\n'))
 
 		return err

@@ -82,6 +82,9 @@ type stopRig struct {
 	landedErr error
 	flushErr  error
 	flushes   int
+	// appeared is something put at the record's name after it was read, which only a write that
+	// replaces would write over.
+	appeared bool
 	// backupOutlives is a backup that answers success only once its bound has passed.
 	backupOutlives bool
 	// backupDropsWake is a wake deleted by someone else while the backup ran, and
@@ -890,10 +893,11 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 				missing.mark)
 		}
 
-		// A RECORD OF ANOTHER STOP beside the ledger's is written over by the ledger's.
+		// A RECORD OF ANOTHER STOP beside the ledger's is written over by the ledger's, once a stop has
+		// had the time to land since this controller started; within it, it is held unchanged.
 		other := newStopRig(t)
 		other.boot = "boot-1"
-		other.s.started = other.now
+		other.s.started = other.now.Add(-idleLandWithin)
 		other.record = &alloc.IdleStop{Phase: alloc.IdleStopStopAsked, Node: "host", CordonedAt: "c", BeganAt: "c",
 			BootID: "boot-1", Instance: "i-0123456789abcdef0", Schedule: "dev-wake-1"}
 		other.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
@@ -918,7 +922,7 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 		}
 
 		// A REMOVAL THAT TOOK THE RECORD AND COULD NOT FLUSH IT is owed: the next pass flushes it,
-		// though the record reads as gone.
+		// though the record reads as gone, and removes nothing.
 		owed := newStopRig(t)
 		owed.s.judge, owed.s.mayStop = nil, false
 		owed.marked, owed.unlinkedErr = true, errors.New("input/output error")
@@ -927,8 +931,11 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 			t.Fatalf("a removal whose flush failed ended the settling (%t) after %d removals", done, owed.removes)
 		}
 
-		if done := owed.s.once(t.Context()); !done || owed.removes != 2 {
-			t.Errorf("the owed flush was not asked again (%d removals) or the settling not ended (%t)", owed.removes, done)
+		flushed := owed.flushes
+
+		if done := owed.s.once(t.Context()); !done || owed.removes != 1 || owed.flushes != flushed+1 {
+			t.Errorf("the owed flush was not paid alone (%d removals, %d flushes after %d) or the settling not "+
+				"ended (%t)", owed.removes, owed.flushes, flushed, done)
 		}
 	})
 
@@ -981,8 +988,9 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 		owed.marked, owed.unlinkedErr = true, errors.New("input/output error")
 		owed.s.once(t.Context())
 		owed.readErr = foreign
+		before := owed.flushes
 
-		if done := owed.s.once(t.Context()); !done || owed.removes != 1 || owed.flushes != 1 {
+		if done := owed.s.once(t.Context()); !done || owed.removes != 1 || owed.flushes != before+1 {
 			t.Errorf("an owed flush beside what is no record: done %t, %d removals, %d flushes; want the flush "+
 				"alone", done, owed.removes, owed.flushes)
 		}
@@ -1077,6 +1085,115 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 
 		if r.mark.BeganAt != began {
 			t.Errorf("the rebuilt record says its stop began %q; the ledger says %q", r.mark.BeganAt, began)
+		}
+	})
+
+	// A RECORD OF ANOTHER STOP THAN THE LEDGER'S, FOUND AT A START, IS HELD UNCHANGED (#2329): a
+	// ledger recovered from before a later stop records the earlier one, even one that never asked EC2,
+	// and the record may be the only word of the later stop, which may land yet.
+	t.Run("a later stop's record beside a recovered earlier stop is held", func(t *testing.T) {
+		t.Parallel()
+
+		// THE EARLIER STOP ON ANOTHER BOOT, OR ON THIS ONE: one that never asked EC2 left the host
+		// running, so the later stop is as often on the same boot, and its record names the
+		// ledger's boot and instance.
+		for _, earlier := range []string{"boot-0", "boot-1"} {
+			r := newStopRig(t)
+			r.s.judge, r.s.mayStop = nil, false
+			r.boot = "boot-1"
+			r.s.started = r.now
+			r.record = &alloc.IdleStop{Phase: alloc.IdleStopCordoned, Node: "host", CordonedAt: "c", BeganAt: "c",
+				BootID: earlier, Instance: "i-0123456789abcdef0", Schedule: "dev-wake-0"}
+			r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
+			later := idlestopmark.New("boot-1", "i-0123456789abcdef0", r.now)
+			r.marked, r.mark = true, later
+
+			r.s.once(t.Context())
+
+			if !r.marked || r.mark != later || r.record == nil {
+				t.Fatalf("earlier stop on %s: a later stop's record found at a start was written over (%+v), "+
+					"removed (%t), or the recovered stop undone (%+v): %s", earlier, r.mark, !r.marked, r.record,
+					r.said())
+			}
+
+			r.now = r.now.Add(idleLandWithin)
+			r.s.once(t.Context())
+
+			if r.marked || r.record != nil {
+				t.Errorf("earlier stop on %s: past a stop's landing, the recovered stop was not settled (%+v) or "+
+					"the record kept (%t): %s", earlier, r.record, r.marked, r.said())
+			}
+		}
+	})
+
+	// A FRESH CONTROLLER FLUSHES THE RECORD'S DIRECTORY BEFORE IT SETTLES (#2329): an earlier process's
+	// write or removal whose flush failed reads as done, and its obligation died with it.
+	t.Run("a fresh controller flushes before it settles", func(t *testing.T) {
+		t.Parallel()
+
+		r := newStopRig(t)
+		r.s.judge, r.s.mayStop = nil, false
+		r.flushErr = errors.New("input/output error")
+
+		if done := r.s.once(t.Context()); done || r.flushes != 1 {
+			t.Fatalf("a first flush that failed ended the settling (%t) after %d flushes", done, r.flushes)
+		}
+
+		r.flushErr = nil
+
+		if done := r.s.once(t.Context()); !done || r.flushes != 2 {
+			t.Fatalf("the first flush was not asked again (%d) or the settling not ended (%t)", r.flushes, done)
+		}
+
+		// A NEW PROCESS KEEPS ONLY THE HOST AND THE LEDGER: it flushes once again, though nothing it
+		// reads says anything is owed.
+		fresh := *r.s
+		fresh.flushed, fresh.markOwed, fresh.unmarkOwed = false, false, false
+		fresh.once(t.Context())
+
+		if r.flushes != 3 {
+			t.Errorf("a new process over a record that reads as settled flushed %d times in all; want 3", r.flushes)
+		}
+
+		r.s.once(t.Context())
+
+		if r.flushes != 3 {
+			t.Errorf("a process that flushed once flushed again with nothing owed: %d in all", r.flushes)
+		}
+	})
+
+	// A STOP PUBLISHES ITS RECORD ONLY INTO A VACANT NAME: something put there after it read the name
+	// is never written over, and the stop begins nothing.
+	t.Run("a stop's record never replaces what appeared at its name", func(t *testing.T) {
+		t.Parallel()
+
+		r := newStopRig(t)
+		r.verdict()
+		r.appeared = true
+		r.s.once(t.Context())
+
+		if got := r.said(); !strings.Contains(got, "mark refused") || r.marked || r.record != nil {
+			t.Errorf("a stop wrote over what appeared at its record's name (%t) or began (%+v): %s", r.marked,
+				r.record, got)
+		}
+	})
+
+	// A CONTROLLER THAT KEEPS NO RECORD NEVER SAYS IT REMOVED ONE: a converge waits on the packaged
+	// directory's record, which it does not touch.
+	t.Run("a controller keeping no record says so", func(t *testing.T) {
+		t.Parallel()
+
+		r := newStopRig(t)
+		r.s.judge, r.s.mayStop = nil, false
+		r.s.marks = noMarks{}
+		r.record = &alloc.IdleStop{Phase: alloc.IdleStopCordoned, Node: "host", CordonedAt: "c", BeganAt: "c",
+			BootID: "boot-1", Instance: "i-0123456789abcdef0", Schedule: "dev-wake-1"}
+		r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
+		r.s.once(t.Context())
+
+		if said := r.log.String(); strings.Contains(said, "record of an idle stop is removed") ||
+			!strings.Contains(said, "keeps no host record") {
+			t.Errorf("a controller keeping no record said it removed one, or did not say it keeps none:\n%s", said)
 		}
 	})
 
@@ -1523,6 +1640,18 @@ func (m *rigMarks) Write(mark idlestopmark.Mark) error {
 	}
 
 	return nil
+}
+
+func (m *rigMarks) WriteNew(mark idlestopmark.Mark) error {
+	r := (*stopRig)(m)
+
+	if r.marked || r.appeared {
+		r.events = append(r.events, "mark refused")
+
+		return fs.ErrExist
+	}
+
+	return m.Write(mark)
 }
 
 func (m *rigMarks) Flush() error {

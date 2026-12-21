@@ -2,6 +2,7 @@ package idlestopmark
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -283,5 +284,30 @@ func TestARemovalFollowsNoLinkAndFlushesEvenWhenGone(t *testing.T) {
 
 	if err := Remove(filepath.Join(t.TempDir(), "gone")); err != nil {
 		t.Errorf("a removal from no directory: %v", err)
+	}
+}
+
+// A NEW RECORD NEVER REPLACES WHAT IS AT ITS NAME: a stop publishes into a vacant name alone.
+func TestANewRecordReplacesNothing(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := WriteNew(dir, New(testBoot, testInstance, time.Now())); err != nil {
+		t.Fatalf("a new record into a vacant name: %v", err)
+	}
+
+	if _, found, err := Read(dir); err != nil || !found {
+		t.Fatalf("the new record does not read: %v, %v", found, err)
+	}
+
+	foreign := t.TempDir()
+	write(t, foreign, "hush")
+
+	if err := WriteNew(foreign, New(testBoot, testInstance, time.Now())); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("a new record over something there: %v; want fs.ErrExist", err)
+	}
+
+	if _, _, err := Read(foreign); !errors.Is(err, ErrNotARecord) {
+		t.Errorf("what was there was replaced: %v; want it kept, no record", err)
 	}
 }
