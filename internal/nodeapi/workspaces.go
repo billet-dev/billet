@@ -282,6 +282,11 @@ type WorkspaceCommand struct {
 	// and its discard from VersionWorkspaceStore (#1085): a node on another refuses
 	// either.
 	Store string `json:"store,omitempty"`
+	// RootHeld, from VersionGoldenRootHold, says a golden build's node holds its root to RootReserved bytes and
+	// to the store Store names, refusing before anything is cloned a root past it or another store (#516 stage
+	// 4c).
+	RootHeld     bool  `json:"root_held,omitempty"`
+	RootReserved int64 `json:"root_reserved,omitempty"`
 	// Builders are the golden families a reclaim removes.
 	Builders []string `json:"builders,omitempty"`
 	// Network is a workspace's egress list and preview ports, which every launch,
@@ -1352,6 +1357,23 @@ type GoldenDisk struct {
 	Bytes int64 `json:"bytes,omitempty"`
 }
 
+// RootRefusal is why a golden build's node refused its root before anything was cloned (VersionGoldenRootHold,
+// #516 stage 4c).
+type RootRefusal string
+
+const (
+	// RootOverReservation is a root, its image's generation grown to its requested size, past what the build
+	// reserved.
+	RootOverReservation RootRefusal = "root_over_reservation"
+	// RootStoreMismatch is a node whose store is not the one the build was placed in.
+	RootStoreMismatch RootRefusal = "store_mismatch"
+	// RootUnmeasured is a root whose generation's size, or whose node's store, the node could not read: not
+	// attempted, and asked again.
+	RootUnmeasured RootRefusal = "root_unmeasured"
+	// RootUnheld is a node whose provider holds no golden build's root.
+	RootUnheld RootRefusal = "root_unheld"
+)
+
 // WorkspaceResult is what a workspace or golden command answers beyond OK.
 //
 // EACH OUTCOME THE PLANE BRANCHES ON HAS ITS OWN FIELD, for CommandResult's reason:
@@ -1452,6 +1474,13 @@ type WorkspaceResult struct {
 	// Listed says a listing of golden families (CommandGoldenDisks) enumerated the store WorkspaceCommand.Store
 	// named, whole, its store identity the same before and after (VersionGoldenListingProof, #516 stage 4b).
 	Listed bool `json:"listed,omitempty"`
+	// RootRefused is why a golden build's node refused its root before anything was cloned
+	// (VersionGoldenRootHold, #516 stage 4c), from a closed set: RootOverReservation, RootStoreMismatch or
+	// RootUnheld, beside NothingStarted, or RootUnmeasured, beside NotAttempted too. RootNeeded is what a root past its reservation needs, and
+	// RootGeneration the generation its image resolved to.
+	RootRefused    RootRefusal `json:"root_refused,omitempty"`
+	RootNeeded     int64       `json:"root_needed,omitempty"`
+	RootGeneration string      `json:"root_generation,omitempty"`
 	// Reclaimed are the families a reclaim removed.
 	Reclaimed []string `json:"reclaimed,omitempty"`
 	// Browser is a browser session's start (CommandBrowserLaunch).

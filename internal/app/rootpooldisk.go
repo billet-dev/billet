@@ -64,6 +64,11 @@ func (d poolRootDisk) ResolveGeneration(ctx context.Context, image, guestContrac
 	return d.store.ResolveGeneration(ctx, image, guestContract)
 }
 
+// GenerationBytes asks the store, which holds every generation (#516 stage 4c).
+func (d poolRootDisk) GenerationBytes(ctx context.Context, image string) (int64, error) {
+	return d.store.GenerationBytes(ctx, image)
+}
+
 // CloneRoot is the store's: a launch the provider did not route is never put on the pool.
 func (d poolRootDisk) CloneRoot(ctx context.Context, image, name string, capacity config.ByteSize) (string, error) {
 	return d.store.CloneRoot(ctx, image, name, capacity)
