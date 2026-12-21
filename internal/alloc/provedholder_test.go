@@ -53,10 +53,12 @@ func TestAProvedHolderIsKeptWithItsHashAndListed(t *testing.T) {
 		}
 	}
 
-	// A WRITE OVER A RECORD NO LONGER THERE WRITES NOTHING: its writer read none, and the move is made.
-	if wrote, err := a.RecordProvedHolder(t.Context(), moved.ID, ProvedHolding{},
-		ProvedHolding{Holder: "fourth", CustodyHash: other}); err != nil || wrote {
-		t.Fatalf("a write over a stale read answered %v %v, want nothing written", wrote, err)
+	// A WRITE OVER A RECORD NO LONGER THERE WRITES NOTHING, whichever half of it changed since.
+	for _, stale := range []ProvedHolding{{}, {Holder: "second"}, {CustodyHash: hash}, {Holder: "second", CustodyHash: other}} {
+		if wrote, err := a.RecordProvedHolder(t.Context(), moved.ID, stale,
+			ProvedHolding{Holder: "fourth", CustodyHash: other}); err != nil || wrote {
+			t.Fatalf("a write over the stale read %+v answered %v %v, want nothing written", stale, wrote, err)
+		}
 	}
 
 	launch, err := a.LeaseLaunch(t.Context(), moved.ID)
@@ -134,6 +136,11 @@ func TestACustodyHashIsKeptAsFirstSaidAndPruned(t *testing.T) {
 	node := l.TargetNode
 	hashOf := func(i int) string { return fmt.Sprintf("%064x", i+1) }
 
+	// ANOTHER NODE'S, recorded first, which no prune of this node's touches.
+	if err := a.RecordCustodyHash(t.Context(), "another-node", "q0", hashOf(500)); err != nil {
+		t.Fatalf("RecordCustodyHash q0: %v", err)
+	}
+
 	if err := a.RecordCustodyHash(t.Context(), node, "p0", hashOf(0)); err != nil {
 		t.Fatalf("RecordCustodyHash p0: %v", err)
 	}
@@ -185,5 +192,9 @@ func TestACustodyHashIsKeptAsFirstSaidAndPruned(t *testing.T) {
 		if kept, err := a.CustodyHashOf(t.Context(), node, incarnation); err != nil || kept != want {
 			t.Errorf("after the release, %s's hash reads %q (%v), want %q", incarnation, kept, err, want)
 		}
+	}
+
+	if kept, err := a.CustodyHashOf(t.Context(), "another-node", "q0"); err != nil || kept != hashOf(500) {
+		t.Errorf("another node's q0 reads %q (%v) after this node's prunes, want it kept", kept, err)
 	}
 }

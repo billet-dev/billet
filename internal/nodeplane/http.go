@@ -1565,8 +1565,24 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// A HASH THE LEDGER KEEPS FOR THIS PROCESS IS THE ONLY ONE IT MAY REGISTER WITH (#2345): another says
+	// the registrant is not the process that name was first registered by, and would let it name the hash
+	// a lease fenced to that process is lifted by. Could-not-tell refuses, as the reads above do.
+	if refused, err := h.custodyHashRefused(r.Context(), req.Node, req.Incarnation,
+		r.Header.Get(nodeapi.HeaderCustodyHash)); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "", fmt.Sprintf(
+			"could not read the custody hash %s's process %s registered with: %v", req.Node, req.Incarnation, err))
+
+		return
+	} else if refused {
+		writeErr(w, http.StatusForbidden, nodeapi.CodeRefused, fmt.Sprintf(
+			"process %s of %s registered before with another custody hash", req.Incarnation, req.Node))
+
+		return
+	}
+
 	res, err := h.plane.register(r.Context(), req, intent, negotiated, nodeWire,
-		r.Header.Get(nodeapi.HeaderCustodyHash))
+		r.Header.Get(nodeapi.HeaderCustodyHash), proved)
 	if err == nil {
 		h.plane.registered(req.Node)
 		h.keepCustodyHash(r.Context(), req.Node, req.Incarnation, r.Header.Get(nodeapi.HeaderCustodyHash))
@@ -1622,7 +1638,7 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request) {
 		for id, pr := range proved {
 			holding, held := h.plane.Holding(id)
 			if !held || !holding.Proved || holding.Node != req.Node || holding.Incarnation != req.Incarnation ||
-				pr.Incarnation == req.Incarnation || pr.CustodyHash == ([sha256.Size]byte{}) {
+				pr.Incarnation == req.Incarnation {
 				continue
 			}
 
@@ -2033,10 +2049,7 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 		if _, err := h.store.Lease(lookup, id); errors.Is(err, alloc.ErrLeaseNotFound) {
 			h.plane.ForgetLease(node, id)
 			held = slices.DeleteFunc(held, func(heldID string) bool { return heldID == id })
-
-			continue
 		}
-
 	}
 
 	// A PROVED HOLDING IS RECORDED ON THE LEASE (#2340, #2345), naming its claimant and the hash it
@@ -2095,6 +2108,27 @@ var (
 	_ provedHolders     = (*alloc.Allocator)(nil)
 	_ custodyHashKeeper = (*alloc.Allocator)(nil)
 )
+
+// custodyHashRefused reports whether the ledger keeps a custody hash for a node process other than the one
+// its registration says (#2345); one that says none is not refused, and keeps the hash it has.
+func (h *handler) custodyHashRefused(ctx context.Context, node, incarnation, said string) (bool, error) {
+	hh, ok := parseCustodyHash(said)
+	if !ok {
+		return false, nil
+	}
+
+	keeper, ok := h.store.(custodyHashKeeper)
+	if !ok {
+		return false, nil
+	}
+
+	kept, err := keeper.CustodyHashOf(ctx, node, incarnation)
+	if err != nil {
+		return false, err
+	}
+
+	return kept != "" && kept != hex.EncodeToString(hh[:]), nil
+}
 
 // keepCustodyHash keeps the custody hash a registration said (#2345), in the ledger's spelling: what a
 // proved move by this process is recorded under. One that cannot be kept is said, and the registration

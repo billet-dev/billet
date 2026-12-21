@@ -218,6 +218,37 @@ func TestARecoveryTakesASurvivorWhoseClaimantEnded(t *testing.T) {
 	}
 }
 
+// A RECOVERY WHOSE EXIT CLAIM'S ANSWER WAS NOT READ ADOPTS NOTHING (#2347): it fails on nothing,
+// destroys nothing and leaves the instance, whose next take, or the sweep's, asks again.
+func TestARecoveryWhoseExitClaimWasNotReadAdoptsNothing(t *testing.T) {
+	h := newHandoverHost(t)
+	ledger := &claimingLedger{recordingLedger: h.rec, err: errors.New("the claim was not answered")}
+
+	first, _ := h.process(t)
+	h.launch(t, first)
+
+	h.rec.heldElsewhere.Store(true)
+
+	m := runningMonitor(t, h.root)
+	current := New(ledger, h.host, &fakeJIT{setID: 7}, h.p, nil, WithMonitor(m), WithUsageCheckpoints(h.dir))
+
+	if err := current.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover = %v, want the instance left for a later take", err)
+	}
+
+	if len(ledger.claims()) != 1 {
+		t.Errorf("the exit claim was made %d times, want once", len(ledger.claims()))
+	}
+
+	if m.Measuring(h.name) {
+		t.Error("the recovery adopted an instance whose exit claim's answer it did not read")
+	}
+
+	if len(h.p.destroyAttempts) != 0 {
+		t.Errorf("destroyed %v, want nothing", h.p.destroyAttempts)
+	}
+}
+
 // AN EXIT CLAIM WHOSE ANSWER WAS NOT READ KEEPS THE HOLD, AND ASKS AGAIN (#2347): a failure is
 // could-not-tell, never "nothing moved", since the plane may have moved the lease here. The hold renews
 // nothing and destroys nothing, and the next pass makes the claim again.

@@ -1974,7 +1974,8 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 				a, err = take()
 				// ITS CLAIMANT ENDED (#2347): taken again once this process holds the lease on the proof.
 				if errors.Is(err, dispatch.ErrHeldElsewhere) {
-					if moved, _ := r.claimFromEndedHolder(ctx, leaseID); moved {
+					// AN UNREAD ANSWER LEAVES IT for a later take to ask again, as one held elsewhere is.
+					if moved, claimErr := r.claimFromEndedHolder(ctx, leaseID); moved && claimErr == nil {
 						a, err = take()
 					}
 				}
@@ -2539,7 +2540,8 @@ func (r *Runner) adoptQuarantined(ctx context.Context, leaseID string, inst *pro
 
 	// ITS CLAIMANT ENDED (#2347): taken again once this process holds the lease on the proof.
 	if errors.Is(err, dispatch.ErrHeldElsewhere) {
-		if moved, _ := r.claimFromEndedHolder(ctx, leaseID); moved {
+		// AN UNREAD ANSWER LEAVES IT for the next sweep to ask again.
+		if moved, claimErr := r.claimFromEndedHolder(ctx, leaseID); moved && claimErr == nil {
 			a, err = r.takeQuarantinedCustody(ctx, lease, inst)
 		}
 	}

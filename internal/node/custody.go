@@ -603,7 +603,8 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 			// renewed from the next pass.
 			// AND A CLAIM WHOSE ANSWER WAS NOT READ keeps the hold too, renewing nothing, for the next pass
 			// to ask again: the plane may have moved it here.
-			if moved, err := r.claimFromEndedHolder(ctx, c.leaseID); moved || err != nil {
+			moved, claimErr := r.claimFromEndedHolder(ctx, c.leaseID)
+			if moved || errors.Is(claimErr, errExitClaimUnread) {
 				return nil
 			}
 
