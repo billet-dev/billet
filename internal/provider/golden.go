@@ -357,6 +357,30 @@ type GoldenStore interface {
 	StoreID(ctx context.Context) (string, error)
 }
 
+// StorePinner is a provider whose store operations can be bound to one cluster (#2369): PinStore answers ctx
+// bound so that every store command an operation runs under it reaches the cluster its configuration names now,
+// and that cluster's store as GoldenStore.StoreID names it; where expected names a store, a cluster that is not
+// it is refused, never adopted, and "" binds to whichever it is, for the caller to hold to the store it expects.
+// A provider without one has no store a configuration could move under an operation.
+type StorePinner interface {
+	PinStore(ctx context.Context, expected string) (context.Context, string, error)
+}
+
+// storeElsewhere is a store's refusal of a cluster it measured to be another store than the one expected (the
+// Ceph client's, #2369), which a provider cannot name by its sentinel.
+type storeElsewhere interface {
+	StoreElsewhere() bool
+}
+
+// IsStoreElsewhere says err is a store's word that the cluster it reached is another store than the operation
+// expects, a definite answer, as against one it could not read.
+func IsStoreElsewhere(err error) bool {
+	var elsewhere storeElsewhere
+
+	//nolint:forbidigo // storeElsewhere has no Error method, so errors.AsType cannot take it.
+	return errors.As(err, &elsewhere) && elsewhere.StoreElsewhere()
+}
+
 // GoldenApplication is the application a golden's build brings up in its guest (#518): the
 // declaration's canonical encoding, the commit it was read at and the file's digest, and the
 // repository by its name and GitHub's id. The guest clones that commit, compares the file's

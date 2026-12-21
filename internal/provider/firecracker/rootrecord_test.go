@@ -511,6 +511,15 @@ func (d *thinRecordDisk) RootStoreHolds(ctx context.Context, name, recorded stri
 	return d.fakeDisk.RootStoreHolds(ctx, name, recorded)
 }
 
+// PinRootStore is the pool's judgement, as RootStoreHolds is: its own volumes bind nothing (#2369).
+func (d *thinRecordDisk) PinRootStore(ctx context.Context, name, recorded string) (context.Context, error) {
+	if recorded == "thin" {
+		return ctx, nil
+	}
+
+	return d.fakeDisk.PinRootStore(ctx, name, recorded)
+}
+
 func (d *thinRecordDisk) DiscardRootRecorded(ctx context.Context, name, recorded string) error {
 	d.mu.Lock()
 	d.recordedDiscards = append(d.recordedDiscards, name+"@"+recorded)

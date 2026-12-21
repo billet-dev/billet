@@ -1347,29 +1347,6 @@ func (p *Provider) start(
 		suspensions = chosen
 	}
 
-	image, err := p.resolveRoot(ctx, disk, spec)
-	if err != nil {
-		return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
-	}
-
-	spec.Image = image
-
-	// WHICH KERNEL THIS GENERATION WAS VERIFIED AGAINST, resolved before anything
-	// is placed in the jail. A node-wide kernel is a default, not a decision: an
-	// operator who points one config at two generations that need different kernels
-	// has no way to be right, and the resulting failure lands inside a job rather
-	// than at launch.
-	kernel, err := p.kernelForOn(ctx, disk, spec.Image)
-	if err != nil {
-		return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
-	}
-
-	// THE KERNEL ITS RECORD WAS PROVED AGAINST, before its generation was claimed.
-	if resume != nil && kernel != resume.kernel {
-		return nil, errors.Join(fmt.Errorf("firecracker: %s's resume resolves the kernel %s, and its generation was "+
-			"proved against %s", spec.Name, kernel, resume.kernel), p.unwindBeforeClone(ctx, j, res))
-	}
-
 	// THE STORE THE CLONE IS MADE IN, RECORDED BEFORE IT IS (#1285), so a teardown by a node
 	// configured since with another store keeps the jail rather than discard there. One that
 	// cannot be read refuses the launch: a clone it cannot name is one a teardown could not
@@ -1382,13 +1359,35 @@ func (p *Provider) start(
 	}
 
 	if stores, ok := disk.(RootStores); ok {
-		id, err := stores.RootStoreID(ctx)
+		// BOUND TO THE STORE IT NAMES, where the disk binds (#2369), before anything of the store is read: the
+		// generation `@verified` resolves to, its kernel, the store recorded, the size read, the clone, what an alias
+		// retry resolves and an unwind's discard are all that one cluster's, read once, whatever the configuration
+		// does meanwhile. Its pin answers the store as RootStoreID does, in its place.
+		var (
+			id  string
+			err error
+		)
+
+		if binder, ok := disk.(storeBinder); ok {
+			var pinned context.Context
+
+			if pinned, id, err = binder.PinStore(ctx, ""); err == nil {
+				ctx = pinned
+			}
+		} else {
+			id, err = stores.RootStoreID(ctx)
+		}
+
 		if err == nil && id == "" {
 			err = errors.New("the disk named none")
 		}
 
-		// A HELD BUILD'S STORE IS COULD-NOT-TELL HERE, asked again, never a refusal (#516 stage 4c).
-		if err != nil && spec.RootHeld {
+		// A HELD BUILD'S STORE IS COULD-NOT-TELL HERE, asked again, never a refusal (#516 stage 4c), unless
+		// it was measured to be another store, which is a mismatch (#2369).
+		switch {
+		case err != nil && spec.RootHeld && provider.IsStoreElsewhere(err):
+			err = &provider.RootRefused{Reason: provider.RootStoreMismatch, Detail: err.Error()}
+		case err != nil && spec.RootHeld:
 			err = &provider.RootRefused{Reason: provider.RootUnmeasured, Detail: err.Error()}
 		}
 
@@ -1417,6 +1416,29 @@ func (p *Provider) start(
 		return nil, errors.Join(fmt.Errorf("firecracker: %s's suspension was made in the store %s, and this node's "+
 			"root disk is in %s", spec.Name, bounded(resume.rec.RootStore), bounded(res.RootStore)),
 			p.unwindBeforeClone(ctx, j, res))
+	}
+
+	image, err := p.resolveRoot(ctx, disk, spec)
+	if err != nil {
+		return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
+	}
+
+	spec.Image = image
+
+	// WHICH KERNEL THIS GENERATION WAS VERIFIED AGAINST, resolved before anything
+	// is placed in the jail. A node-wide kernel is a default, not a decision: an
+	// operator who points one config at two generations that need different kernels
+	// has no way to be right, and the resulting failure lands inside a job rather
+	// than at launch.
+	kernel, err := p.kernelForOn(ctx, disk, spec.Image)
+	if err != nil {
+		return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
+	}
+
+	// THE KERNEL ITS RECORD WAS PROVED AGAINST, before its generation was claimed.
+	if resume != nil && kernel != resume.kernel {
+		return nil, errors.Join(fmt.Errorf("firecracker: %s's resume resolves the kernel %s, and its generation was "+
+			"proved against %s", spec.Name, kernel, resume.kernel), p.unwindBeforeClone(ctx, j, res))
 	}
 
 	// AND IN THE ROOT RECORD, WHICH OUTLIVES THE JAIL (#1494), before any clone is asked for:
@@ -3220,7 +3242,8 @@ func (p *Provider) releaseStorage(ctx context.Context, j jail, id string, res *r
 	// node configured since with another cluster, pool or root disk would discard a clone,
 	// or forget a fork's view, there, find it absent, and let the jail go while the clone
 	// stays with nothing naming it. One it cannot tell keeps the jail too.
-	if err := p.rootStoreHolds(ctx, j.id, *res); err != nil {
+	ctx, err := p.rootStoreHolds(ctx, j.id, *res)
+	if err != nil {
 		return err
 	}
 
@@ -3270,6 +3293,18 @@ func (p *Provider) releaseStorage(ctx context.Context, j jail, id string, res *r
 // discardRootOf discards the root disk id where its jail recorded it made, through a
 // disk that acts on that record, and otherwise as the disk discards any.
 func (p *Provider) discardRootOf(ctx context.Context, id, recorded string) error {
+	// BOUND TO THE STORE RECORDED (#2369), where the disk binds: proved it, and discarded there alone, whoever
+	// asked (a teardown, or an alias retry's undo of a store it recorded).
+	if pinner, ok := p.disk.(RootStorePinner); ok && recorded != "" {
+		pinned, err := pinner.PinRootStore(ctx, id, recorded)
+		if err != nil {
+			return fmt.Errorf("firecracker: %s's root disk was made in %s, and is not discarded here: %w", id,
+				recorded, err)
+		}
+
+		ctx = pinned
+	}
+
 	// THROUGH THE DEVICE HELD FOR IT, without writing it back (#1554), or as before.
 	if done, err := p.discardHeldRoot(ctx, id); done || err != nil {
 		return err
@@ -3737,7 +3772,8 @@ func (p *Provider) unwind(
 	// A launch captures nothing, so its record names no capture's generation; one that
 	// did is removed first all the same, as Destroy removes it. ONLY IN THE STORE THE CLONE
 	// WAS MADE IN (#1285).
-	if err := p.rootStoreHolds(ctx, j.id, res); err != nil {
+	ctx, err = p.rootStoreHolds(ctx, j.id, res)
+	if err != nil {
 		failures = append(failures, err)
 
 		return errors.Join(failures...)
@@ -4488,3 +4524,32 @@ func (*Provider) HoldsGoldenRoot() {}
 type nothingCloned struct{ error }
 
 func (e nothingCloned) Unwrap() error { return e.error }
+
+// storeBinder is a root disk whose store operations can be bound to one cluster (#2369).
+type storeBinder interface {
+	PinStore(ctx context.Context, expected string) (context.Context, string, error)
+}
+
+// RootStorePinner is a root disk that binds a teardown of a root disk to the store recorded as the one it was made
+// in (#2369): ctx bound to that store's cluster once it is proved the store recorded, as RootStoreHolds proves it,
+// so that the discard that follows is answered there however the configuration moves.
+type RootStorePinner interface {
+	PinRootStore(ctx context.Context, name, recorded string) (context.Context, error)
+}
+
+var _ provider.StorePinner = (*Provider)(nil)
+
+// PinStore binds ctx's store operations to the cluster this node's disk names now and answers its store (#2369),
+// where the disk binds; one that binds nothing answers its store unbound.
+func (p *Provider) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	if binder, ok := p.disk.(storeBinder); ok {
+		return binder.PinStore(ctx, expected)
+	}
+
+	id, err := p.StoreID(ctx)
+	if err == nil && expected != "" && id != expected {
+		return ctx, "", fmt.Errorf("firecracker: this node's store is %s, not %s", id, expected)
+	}
+
+	return ctx, id, err
+}

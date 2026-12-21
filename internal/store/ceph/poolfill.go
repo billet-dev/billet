@@ -475,6 +475,13 @@ const evictToSteps = 360
 // the pool again after each, until goal is met, a step removes nothing, or its steps run
 // out (#1524). A reading it cannot make stops it.
 func (c *Client) EvictTo(ctx context.Context, goal EvictGoal) (EvictToReport, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return EvictToReport{}, pinErr
+	}
+
 	var report EvictToReport
 
 	reading, err := c.PoolFill(ctx)

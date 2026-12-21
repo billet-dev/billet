@@ -196,9 +196,10 @@ func TestAnOriginFromBeforeStoresIsPlacedByTheListing(t *testing.T) {
 	}
 }
 
-// A RELEASE WHOSE STORE MOVED WHILE IT RAN KEEPS THE ORIGIN (#1503): it may have been asked of
-// another store, so it stays owed its release where it was made.
-func TestAReleaseWhoseStoreMovedKeepsTheOrigin(t *testing.T) {
+// A RELEASE IS ANSWERED IN THE STORE IT IS BOUND TO, HOWEVER THE CONFIGURATION MOVES WHILE IT RUNS (#1503, #2369):
+// bound before anything of it is read, where the origin is, its release and the store asked after it are that one
+// cluster's, so the origin it released there is forgotten, never kept owed in a store it was not asked of.
+func TestAReleaseIsAnsweredInTheStoreItIsBoundTo(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
@@ -213,14 +214,18 @@ func TestAReleaseWhoseStoreMovedKeepsTheOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// THE STORE ASKED AFTER THE RELEASE ANSWERS ANOTHER: the next question after the one the
-	// release is judged by.
+	// THE CONFIGURATION MOVED THE MOMENT THE RELEASE IS BOUND, to a store holding an origin of the same name.
 	h.store.mu.Lock()
-	asked := h.store.storeIDs
-	h.store.onStoreID = func(n int) {
-		if n > asked+1 {
-			h.store.id = otherStore
-		}
+	h.store.elsewhere = map[string]map[string]string{otherStore: {origin: "b's"}}
+	h.store.afterPin = func() {
+		h.store.mu.Lock()
+		defer h.store.mu.Unlock()
+
+		h.store.elsewhere[theStore] = h.store.origins
+		h.store.origins = h.store.elsewhere[otherStore]
+		delete(h.store.elsewhere, otherStore)
+		h.store.id = otherStore
+		h.store.afterPin = nil
 	}
 	h.store.mu.Unlock()
 
@@ -228,8 +233,17 @@ func TestAReleaseWhoseStoreMovedKeepsTheOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if kept := keptOf(t, h); len(kept) != 1 || kept[0] != (OriginRecord{origin, generation, theStore}) {
-		t.Fatalf("an origin whose store moved during its release is kept as %+v, want it owed in %s", kept, theStore)
+	h.store.mu.Lock()
+	moved := h.store.id == otherStore
+	releasedInA := slices.Contains(h.store.released, origin+"@"+theStore)
+	_, stillInA := h.store.elsewhere[theStore][origin]
+	_, keptInB := h.store.origins[origin]
+	h.store.mu.Unlock()
+
+	if !moved || !releasedInA || stillInA || !keptInB || len(keptOf(t, h)) != 0 {
+		t.Fatalf("moved %t: the origin was released in %s %t (still there %t), B's kept %t, owed %+v; want it "+
+			"released in %s alone and forgotten", moved, theStore, releasedInA, stillInA, keptInB, keptOf(t, h),
+			theStore)
 	}
 }
 

@@ -704,6 +704,33 @@ func evictPass(ctx context.Context, storage cacheEvictor, reapGitMirrors func(co
 		return
 	}
 
+	evictStore(ctx, storage, namespace, closed, log)
+
+	// THE HOST'S OWN MIRRORS, whatever the store answered.
+	if err := reapGitMirrors(ctx); err != nil && ctx.Err() == nil {
+		log.Warn("could not reap unused git mirrors; will retry", "error", err)
+	}
+}
+
+// evictStore holds the store's repositories to their quotas and evicts what has expired, all on one cluster from
+// the quotas read to the eviction that follows (#2369), where the store binds: what the quotas mark is what that
+// cluster holds, and the eviction removes it there alone. A store that cannot be bound is left for the next pass.
+func evictStore(ctx context.Context, storage cacheEvictor, namespace string, closed closedPullsAsker,
+	log *slog.Logger,
+) {
+	if binder, ok := storage.(storeBinder); ok {
+		pinned, _, err := binder.PinStore(ctx, "")
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Warn("could not bind the cache's eviction to this node's store; will retry", "error", err)
+			}
+
+			return
+		}
+
+		ctx = pinned
+	}
+
 	// A REPOSITORY'S PULL REQUESTS' CACHES PAST ITS QUOTA ARE MARKED FIRST (#1720), so the
 	// full pass that follows removes them by the proofs it takes of everything it removes.
 	holdRefQuotas(ctx, storage, namespace, time.Now(), closed, log)
@@ -713,9 +740,6 @@ func evictPass(ctx context.Context, storage cacheEvictor, reapGitMirrors func(co
 
 	if err := storage.Evict(ctx, cacheEvictionAge); err != nil && ctx.Err() == nil {
 		log.Warn("could not evict expired cache generations; will retry", "error", err)
-	}
-	if err := reapGitMirrors(ctx); err != nil && ctx.Err() == nil {
-		log.Warn("could not reap unused git mirrors; will retry", "error", err)
 	}
 }
 
@@ -796,4 +820,9 @@ func CacheSessionNames(cfg *config.Config) func() (func(name string) bool, error
 
 		return records.Mentions, nil
 	}
+}
+
+// storeBinder is a store whose operations can be bound to one cluster (#2369), as the Ceph client's are.
+type storeBinder interface {
+	PinStore(ctx context.Context, expected string) (context.Context, string, error)
 }

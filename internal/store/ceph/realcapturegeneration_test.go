@@ -261,7 +261,40 @@ func realTrashID(t *testing.T, out, name string) string {
 // listing to a pipe that held its standard error too (`rbd trash ls --format json` of a
 // pool of 2,346 entries, 180,850 bytes; measured on the reference node, 2026-12-02), as
 // billet's own runner keeps them apart (execRunner).
+// sandboxMonsKey is the context key under which a test's raw commands carry the `-m` of its sandbox's monitors.
+type sandboxMonsKey struct{}
+
+// bindSandbox is ctx carrying, for every raw command run under it (realRBD), the monitors of the cluster whose
+// fsid the sandbox proved (#2369), read through billet's own pin held to that fsid's store: one test's binding,
+// in its own context, never another's. A cluster the sandbox did not prove, an override's, is refused.
+func bindSandbox(ctx context.Context, t *testing.T, bin string, cfg config.CephConfig, proved string) context.Context {
+	t.Helper()
+
+	if proved == "" {
+		t.Fatal("the sandbox proved no cluster (its production override is set), and this test binds every command " +
+			"to the one it proved")
+	}
+
+	c, err := New(cfg, WithBinary(bin), withRunner(execRunner), withMonMap(nil))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	pinned, _, err := c.PinStore(ctx, c.storeIDOf(proved))
+	if err != nil {
+		t.Fatalf("the sandbox's configuration reaches a cluster that is not the one it proved: %v", err)
+	}
+
+	return context.WithValue(ctx, sandboxMonsKey{}, pinOf(pinned, c).mons)
+}
+
 func realRBD(ctx context.Context, bin string, cfg config.CephConfig, args ...string) ([]byte, error) {
+	// BOUND TO THE SANDBOX'S MONITORS where its test proved them (bindSandbox, #2369), so no raw command of that
+	// test reaches another cluster however its configuration file changes.
+	if mons, ok := ctx.Value(sandboxMonsKey{}).(string); ok {
+		args = append([]string{"-m", mons}, args...)
+	}
+
 	cmd := exec.CommandContext(ctx, bin, append(realsandbox.CephArgs(cfg), args...)...)
 
 	var stderr strings.Builder

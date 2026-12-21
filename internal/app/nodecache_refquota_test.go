@@ -566,3 +566,90 @@ func TestAPlaneTooOldToSayIsAskedNothing(t *testing.T) {
 		t.Errorf("asked %v and took %v of a plane too old to say", old.asked, holder.marks)
 	}
 }
+
+// evictPin marks a context a bindingHolder bound, by the number of the binding.
+type evictPin struct{}
+
+// bindingHolder is an evictingHolder whose store binds an operation to one cluster, each binding a number of its
+// own, and records which binding each quota read, mark and eviction ran under, 0 for none (#2369).
+type bindingHolder struct {
+	*evictingHolder
+	pins  int
+	bound []int
+}
+
+func (b *bindingHolder) PinStore(ctx context.Context, _ string) (context.Context, string, error) {
+	if _, ok := ctx.Value(evictPin{}).(int); ok {
+		return ctx, "ceph:fsid/billet-cache", nil
+	}
+
+	b.pins++
+
+	return context.WithValue(ctx, evictPin{}, b.pins), "ceph:fsid/billet-cache", nil
+}
+
+func (b *bindingHolder) note(ctx context.Context) {
+	n := 0
+	if bound, ok := ctx.Value(evictPin{}).(int); ok {
+		n = bound
+	}
+
+	b.bound = append(b.bound, n)
+}
+
+func (b *bindingHolder) RefQuotas(ctx context.Context) (map[string]int64, int, error) {
+	b.note(ctx)
+
+	return b.evictingHolder.RefQuotas(ctx)
+}
+
+func (b *bindingHolder) KeyGenerations(ctx context.Context) (ceph.GenerationReport, error) {
+	b.note(ctx)
+
+	return b.evictingHolder.KeyGenerations(ctx)
+}
+
+func (b *bindingHolder) KeyBytes(ctx context.Context, keys []string) (ceph.KeyByteCount, error) {
+	b.note(ctx)
+
+	return b.evictingHolder.KeyBytes(ctx, keys)
+}
+
+func (b *bindingHolder) SetQuotaMarks(ctx context.Context, scopes []string, take []ceph.QuotaMark,
+) ([]string, error) {
+	b.note(ctx)
+
+	return b.evictingHolder.SetQuotaMarks(ctx, scopes, take)
+}
+
+func (b *bindingHolder) Evict(ctx context.Context, age time.Duration) error {
+	b.note(ctx)
+
+	return b.evictingHolder.Evict(ctx, age)
+}
+
+// THE EVICTION PASS MARKS AND EVICTS UNDER ONE BINDING (#2369): what its quotas read, what it marks and what the
+// eviction that follows removes are one cluster's, whatever the configuration does meanwhile.
+func TestTheEvictionPassMarksAndEvictsBoundToOneCluster(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	key := refKeyOf("acme/api", "a")
+
+	store := &bindingHolder{evictingHolder: &evictingHolder{quotaHolder: &quotaHolder{
+		quotas: map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 1 << 30},
+		report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{{Key: key, Current: "billet-cache/cache-g-1-x",
+			LastUsed: now.Add(-9 * time.Hour)}}},
+		count: ceph.KeyByteCount{Bytes: map[string]int64{key: 4 << 30}},
+	}}}
+
+	evictPass(t.Context(), store, func(context.Context) error { return nil }, make(chan struct{}), quotaNamespace,
+		nil, slog.New(slog.DiscardHandler))
+
+	// EVERY READ, MARK AND EVICTION UNDER THE ONE BINDING.
+	if len(store.bound) < 5 || slices.ContainsFunc(store.bound, func(n int) bool { return n != 1 }) ||
+		store.pins != 1 {
+		t.Errorf("the quotas' reads, the marks and the eviction ran under bindings %v of %d, want all under the "+
+			"one", store.bound, store.pins)
+	}
+}

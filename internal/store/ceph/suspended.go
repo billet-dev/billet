@@ -164,6 +164,13 @@ func (c *Client) noSuspensionBut(ctx context.Context, handle, deployment, genera
 // again. A failure undoes what this call may have made, on a context of its own: the snapshot and
 // the keys.
 func (c *Client) SnapshotSuspension(ctx context.Context, root, deployment, workspace, generation string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkSuspensionCall(root, deployment, generation); err != nil {
 		return err
 	}
@@ -233,6 +240,13 @@ func (c *Client) SnapshotSuspension(ctx context.Context, root, deployment, works
 // complete and is not an abort's to undo; in the trash, its snapshot is gone only as the entry's
 // own listing says (snapshotLeftWith).
 func (c *Client) UnsnapshotSuspension(ctx context.Context, root, deployment, generation string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkSuspensionCall(root, deployment, generation); err != nil {
 		return err
 	}
@@ -345,6 +359,13 @@ func (c *Client) snapshotLeftWith(ctx context.Context, root, generation string) 
 // so the teardown unmaps it by root's name and then finds no root to discard. A rename already
 // made, proved by the pool's listing and the suspended disk's metadata, is answered as made.
 func (c *Client) RenameSuspension(ctx context.Context, root, deployment, generation string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkSuspensionCall(root, deployment, generation); err != nil {
 		return err
 	}
@@ -436,6 +457,13 @@ func (c *Client) diffClean(ctx context.Context, handle, snap string) (bool, erro
 // resume keeps its bytes. One that cannot be renamed back is left under root for the launch's
 // own unwind, which asks ReturnSuspendedRoot again.
 func (c *Client) ResumeRoot(ctx context.Context, generation, deployment, workspace, root string) (string, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return "", pinErr
+	}
+
 	if err := checkSuspensionCall(root, deployment, generation); err != nil {
 		return "", err
 	}
@@ -542,6 +570,13 @@ func (c *Client) mapResumed(ctx context.Context, root, deployment, generation st
 // snapshot is renamed: one whose resume finished (RemoveResumedSnapshot) is refused. One already
 // back, proved by the listing, is answered as made once this host maps nothing of it.
 func (c *Client) ReturnSuspendedRoot(ctx context.Context, root, deployment, generation string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkSuspensionCall(root, deployment, generation); err != nil {
 		return err
 	}
@@ -602,6 +637,13 @@ func (c *Client) ReturnSuspendedRoot(ctx context.Context, root, deployment, gene
 // trash (which keeps no image with a snapshot). Answers nil only once both are proved gone; a
 // root no longer in the pool took no snapshot of generation with it (snapshotLeftWith).
 func (c *Client) RemoveResumedSnapshot(ctx context.Context, root, deployment, generation string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	return c.UnsnapshotSuspension(ctx, root, deployment, generation)
 }
 
@@ -613,6 +655,13 @@ func (c *Client) RemoveResumedSnapshot(ctx context.Context, root, deployment, ge
 // carrying another deployment's or another workspace's suspension, or none, is refused, as is
 // one anything has open.
 func (c *Client) DiscardSuspended(ctx context.Context, generation, deployment, workspace string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if !isLeaseID(generation) || !isLeaseID(workspace) {
 		return fmt.Errorf("ceph: %s of %s does not name a workspace's suspension", bounded(generation),
 			bounded(workspace))
@@ -692,6 +741,13 @@ func checkVolumeGenerationCall(volume, deployment, generation string) error {
 // suspension's own while nothing was written since it, as SnapshotSuspension's is; a failure, or
 // one written to since, removes what it may have made.
 func (c *Client) SnapshotVolumeGeneration(ctx context.Context, volume, deployment, generation string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkVolumeGenerationCall(volume, deployment, generation); err != nil {
 		return err
 	}
@@ -753,6 +809,13 @@ func (c *Client) VolumeGenerationClean(ctx context.Context, volume, deployment, 
 // the listing shows it gone. A volume the pool no longer holds holds none: a discarded volume's
 // snapshots go with it (DiscardWorkspaceVolume).
 func (c *Client) RemoveVolumeGeneration(ctx context.Context, volume, deployment, generation string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkVolumeGenerationCall(volume, deployment, generation); err != nil {
 		return err
 	}

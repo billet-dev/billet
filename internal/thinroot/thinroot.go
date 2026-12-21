@@ -1317,9 +1317,9 @@ func (d *Disk) cloneInStore(
 	record func(store string) error,
 ) (string, error) {
 	// ASKED WITH NO LOCK HELD, RIGHT BEFORE THE RECORD: a store slow to answer holds up
-	// no volume's clone or discard, and the store recorded is the one the clone is
-	// asked of next.
-	store, err := d.store.StoreID(ctx)
+	// no volume's clone or discard. BOUND WHERE THE STORE BINDS (#2369): the store recorded
+	// is the one the clone is made in, whatever its configuration does meanwhile.
+	pinned, store, err := pinnedStore(ctx, d.store)
 	if err == nil && store == "" {
 		err = errors.New("the store named none")
 	}
@@ -1333,7 +1333,7 @@ func (d *Disk) cloneInStore(
 		return "", fmt.Errorf("thinroot: record that %s is made in %s, before it is: %w", name, store, err)
 	}
 
-	device, err := d.store.CloneRoot(ctx, generation, name, capacity)
+	device, err := d.store.CloneRoot(pinned, generation, name, capacity)
 	if err != nil {
 		return "", err
 	}
@@ -1830,6 +1830,14 @@ type Reclaimed struct {
 // VOLUMES ARE THE PROVIDER'S: each has the jail its launch claimed first, and a
 // jail's teardown discards its disk, so Reclaim leaves every recorded volume alone.
 func (d *Disk) Reclaim(ctx context.Context) (Reclaimed, error) {
+	// ONE CLUSTER FOR EVERY RELEASE (#2369): where each origin is, and its release, answered by the store this
+	// node's configuration named when the reclaim began.
+	ctx, pinErr := boundStore(ctx, d.store)
+	if pinErr != nil {
+		return Reclaimed{}, fmt.Errorf("thinroot: bind the reclaim to this node's store, so nothing was released: %w",
+			pinErr)
+	}
+
 	unlock, err := d.lock(ctx)
 	if err != nil {
 		return Reclaimed{}, err
@@ -2173,4 +2181,65 @@ func (d *Disk) lock(ctx context.Context) (func(), error) {
 
 		d.mu.Unlock()
 	}, nil
+}
+
+// storePinner is a store whose operations can be bound to one cluster (#2369), as the Ceph client's are.
+type storePinner interface {
+	PinStore(ctx context.Context, expected string) (context.Context, string, error)
+}
+
+// pinnedStore answers ctx bound to one cluster for an operation that releases origins in store (#2369), and the
+// store it is bound to, so that where the operation reads its store's id, lists its origins and releases them are
+// all answered by that cluster however the host's configuration moves; a store that binds nothing answers its id
+// as it did.
+func pinnedStore(ctx context.Context, store Store) (context.Context, string, error) {
+	if pinner, ok := store.(storePinner); ok {
+		return pinner.PinStore(ctx, "")
+	}
+
+	id, err := store.StoreID(ctx)
+
+	return ctx, id, err
+}
+
+// boundStore is ctx bound to one cluster for an operation that releases origins in store (#2369), asking nothing
+// of a store that binds nothing.
+func boundStore(ctx context.Context, store Store) (context.Context, error) {
+	pinner, ok := store.(storePinner)
+	if !ok {
+		return ctx, nil
+	}
+
+	pinned, _, err := pinner.PinStore(ctx, "")
+
+	return pinned, err
+}
+
+// PinRootStore answers ctx bound to the store recorded (#2369), as RootStoreHolds proves it holds name: a volume
+// on the pool is this node's alone and binds nothing, and a clone recorded in a store is bound to that store's
+// cluster once proved it.
+func (d *Disk) PinRootStore(ctx context.Context, name, recorded string) (context.Context, error) {
+	if recorded == RootStore {
+		return ctx, nil
+	}
+
+	if pinner, ok := d.store.(storePinner); ok {
+		pinned, _, err := pinner.PinStore(ctx, recorded)
+		if err != nil {
+			return ctx, fmt.Errorf("thinroot: %s was made in %s: %w", name, recorded, err)
+		}
+
+		return pinned, nil
+	}
+
+	now, err := d.store.StoreID(ctx)
+	if err != nil {
+		return ctx, err
+	}
+
+	if now != recorded {
+		return ctx, fmt.Errorf("thinroot: %s was made in %s, and this node's store is %s", name, recorded, now)
+	}
+
+	return ctx, nil
 }

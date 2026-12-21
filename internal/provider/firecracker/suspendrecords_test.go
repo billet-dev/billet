@@ -56,9 +56,11 @@ func (d *fakeDisk) stampOf(disk string) string {
 	return d.suspended[disk]
 }
 
-func (d *fakeDisk) SnapshotSuspension(_ context.Context, root, deployment, workspace, generation string) error {
+func (d *fakeDisk) SnapshotSuspension(ctx context.Context, root, deployment, workspace, generation string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+
+	d.snapshotStores = append(d.snapshotStores, boundStoreOf(ctx))
 
 	if err := d.suspensionCall("snapshot " + root + " " + deployment + " " + generation); err != nil {
 		return err

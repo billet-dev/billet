@@ -554,6 +554,13 @@ func (p *Provider) finishResumedLocked(ctx context.Context, j jail, res *resourc
 		return nil
 	}
 
+	// BOUND TO THE STORE ITS ROOT WAS MADE IN (#2369): both snapshots proved gone where they were made, or the
+	// sealed files and the record that owes them are kept.
+	ctx, err := p.rootStoreHolds(ctx, j.id, *res)
+	if err != nil {
+		return err
+	}
+
 	if err := suspensions.RemoveResumedSnapshot(ctx, j.id, p.owner, r.Generation); err != nil {
 		return fmt.Errorf("remove the suspension %s from %s's root: %w", r.Generation, j.id, err)
 	}
