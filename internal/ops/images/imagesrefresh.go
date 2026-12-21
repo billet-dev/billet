@@ -77,7 +77,7 @@ func cmdImagesRefresh(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	cfg, err := config.Load(*cfgPath)
+	ctx, cfg, err := loadHeldConfig(ctx, *cfgPath)
 	if err != nil {
 		return err
 	}
@@ -199,10 +199,6 @@ func refreshFirecrackerImages(ctx context.Context, env cli.Env, cfg *config.Conf
 
 	// ONE CLUSTER FOR THE WHOLE REFRESH (#2397): what is due, what is pulled and verified, and what is reaped after
 	// it are that cluster's, through every client its pulls and reaps open, which hold to this binding.
-	if ctx, err = holdImagePool(ctx, cfg); err != nil {
-		return fmt.Errorf("billet images refresh: %w", err)
-	}
-
 	if ctx, err = pinStore(ctx, store); err != nil {
 		return fmt.Errorf("billet images refresh: %w", err)
 	}

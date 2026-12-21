@@ -1145,15 +1145,27 @@ func TestAResumeElsewhereIsRefusedBeforeItReadsTheStore(t *testing.T) {
 	}
 }
 
-// A RESUME OF A RECORD NAMING NO STORE IS BOUND ALL THE SAME (#2397), to the store its disk is in now, so nothing of
-// it is read unbound; that the record names none is still judged by resumeHostReady.
-func TestAResumeOfARecordNamingNoStoreIsBound(t *testing.T) {
+// A RESUME OF A RECORD NAMING NO STORE READS ITS KERNEL BOUND ALL THE SAME (#2397), to the store its disk is in now,
+// and is still refused as incompatible, since nothing says where it was made.
+func TestAResumeOfARecordNamingNoStoreIsBoundAndRefused(t *testing.T) {
 	t.Parallel()
 
-	r := newResumeHarness(t)
+	r := newResumeHarness(t, func(res *resources) { res.RootStore = "" })
 
-	ctx, err := r.p.bindResume(t.Context(), aResumeSpec(t), generationRecord{})
-	if err != nil || boundStoreOf(ctx) != "ceph:fake/billet-cache" {
-		t.Errorf("a resume naming no store was bound to %q (%v), want its disk's store", boundStoreOf(ctx), err)
+	r.disk.mu.Lock()
+	before := len(r.disk.resolveStores)
+	r.disk.mu.Unlock()
+
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); !errors.Is(err,
+		errSnapshotIncompatible) {
+		t.Errorf("a resume of a record naming no store answered %v, want it incompatible", err)
+	}
+
+	r.disk.mu.Lock()
+	kernels := slices.Clone(r.disk.resolveStores[before:])
+	r.disk.mu.Unlock()
+
+	if len(kernels) == 0 || slices.ContainsFunc(kernels, func(s string) bool { return s != "ceph:fake/billet-cache" }) {
+		t.Errorf("the resume's kernel was read bound to %q, want every read bound to its disk's store", kernels)
 	}
 }

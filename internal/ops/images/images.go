@@ -102,7 +102,7 @@ func cmdImagesCompatible(ctx context.Context, env cli.Env, args []string) error 
 		}
 	}
 
-	cfg, err := config.Load(*cfgPath)
+	ctx, cfg, err := loadHeldConfig(ctx, *cfgPath)
 	if err != nil {
 		return err
 	}
@@ -168,10 +168,6 @@ func checkImagesCompatible(
 	store, err := openCompatibleStore(cfg)
 	if err != nil {
 		return nil, err
-	}
-
-	if ctx, err = holdImagePool(ctx, cfg); err != nil {
-		return nil, fmt.Errorf("billet images compatible: %w", err)
 	}
 
 	if ctx, err = pinStore(ctx, store); err != nil {
@@ -346,7 +342,8 @@ func checkImageCompatible(
 func compatibilityBootFailure(image string, floating bool, err error) error {
 	// A STORE THAT COULD NOT BE HELD TO SAYS NOTHING OF THE GUEST (#2397): could-not-tell, never a request for a
 	// replacement, which a host upgrade would pull into whichever cluster its configuration names by then.
-	if errors.Is(err, errStoreNotHeld) {
+	// So does what a probe an earlier run left holds of another store, met before anything booted.
+	if errors.Is(err, errStoreNotHeld) || provider.IsStoreElsewhere(err) {
 		return fmt.Errorf("billet images compatible: whether %s passes a compatibility boot could not be told: %w",
 			image, err)
 	}
@@ -798,9 +795,16 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 		return errors.New("usage: billet images <pull|refresh|compatible|verify|due|list|reap|promote|unpromote>")
 	}
 
+	// LOADED ONCE, so every judgement below is of one reading, and refused at once where a command that runs this one
+	// is held to another configuration (#2397).
+	ctx, cfg, loadErr := loadHeldConfig(ctx, *cfgPath)
+	if errors.Is(loadErr, errStoreNotHeld) {
+		return fmt.Errorf("billet images verify: %w", loadErr)
+	}
+
 	// A TART IMAGE NAMES NO GENERATION: its reference is what a tier names, and the
 	// verification makes the record. An unreadable file is the load's to report below.
-	if cfg, err := config.Load(*cfgPath); err == nil && cfg.Node != nil && cfg.Node.Provider == config.ProviderTart {
+	if loadErr == nil && cfg.Node != nil && cfg.Node.Provider == config.ProviderTart {
 		var ignored []string
 
 		fs.Visit(func(f *flag.Flag) {
@@ -817,7 +821,7 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 		return cmdImagesVerifyTart(ctx, env, cfg, rest, *digest, *noYield, *untrusted)
 	}
 
-	if cfg, err := config.Load(*cfgPath); err == nil && cfg.Node != nil && cfg.Node.Provider == config.ProviderDocker {
+	if loadErr == nil && cfg.Node != nil && cfg.Node.Provider == config.ProviderDocker {
 		return errors.New("billet images verify: on a docker node, `billet images pull` proves the " +
 			"image it makes before it records it; pull again to make and prove a new one")
 	}
@@ -837,9 +841,8 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 			"like ubuntu-2404-x64@g20260814061844, because that is what a tier boots", rest)
 	}
 
-	cfg, err := config.Load(*cfgPath)
-	if err != nil {
-		return err
+	if loadErr != nil {
+		return loadErr
 	}
 
 	// BOTH SECTIONS ARE OPTIONAL, and a remote microVM node is exactly the shape
@@ -854,10 +857,6 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	if cfg.Node.Provider != config.ProviderFirecracker {
 		return fmt.Errorf("billet images verify: this node's provider is %s, and only firecracker "+
 			"boots a guest image; run this on a machine that runs microVMs", cfg.Node.Provider)
-	}
-
-	if ctx, err = holdImagePool(ctx, cfg); err != nil {
-		return fmt.Errorf("billet images verify: %w", err)
 	}
 
 	var override config.ByteSize
@@ -1881,7 +1880,7 @@ func cmdImagesReap(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	cfg, err := config.Load(*cfgPath)
+	ctx, cfg, err := loadHeldConfig(ctx, *cfgPath)
 	if err != nil {
 		return err
 	}
@@ -1922,10 +1921,6 @@ func cmdImagesReap(ctx context.Context, env cli.Env, args []string) error {
 	store, err := openReapStore(cfg)
 	if err != nil {
 		return err
-	}
-
-	if ctx, err = holdImagePool(ctx, cfg); err != nil {
-		return fmt.Errorf("billet images reap: %w", err)
 	}
 
 	// ONE CLUSTER FROM THE PLAN TO THE LAST REMOVAL (#2369): what the reap reads, what it removes and which
@@ -2482,6 +2477,11 @@ func cmdImagesList(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	// ONE CLUSTER FOR THE WHOLE LISTING (#2397): a generation is never shown with another's verification.
+	if ctx, err = pinStore(ctx, store); err != nil {
+		return fmt.Errorf("billet images list: %w", err)
+	}
+
 	name, _, _ := strings.Cut(image, "@")
 
 	all, err := store.Generations(ctx, image)
@@ -2863,30 +2863,52 @@ func pinStore(ctx context.Context, store any) (context.Context, error) {
 // could not be read, or an image pool that changed: no word on any image.
 var errStoreNotHeld = errors.New("the command could not be held to one store")
 
-// imagePoolKey is the context key under which a command carries the image pool its operation is in.
-type imagePoolKey struct{}
+// heldConfigKey is the context key under which a command carries what of its configuration it is held to.
+type heldConfigKey struct{}
 
-// holdImagePool is ctx held to cfg's image pool, or a refusal where the command that runs this one is in another
-// (#2397). A store's identity is its cluster and its cache pool, so a binding alone lets a configuration read again
-// by a nested command name another image pool of the same cluster, and a generation be verified, or generations
-// reaped, that the outer command never read.
-func holdImagePool(ctx context.Context, cfg *config.Config) (context.Context, error) {
-	pool := ""
-	if cfg.Node != nil && cfg.Node.Ceph != nil {
-		pool = cfg.Node.Ceph.ImagePool
+// heldConfig is what a command and every command it runs must agree on: the backend whose images it deals in, and
+// the image pool, which a store's identity, its cluster and its cache pool, does not name.
+type heldConfig struct {
+	provider  config.ProviderKind
+	imagePool string
+}
+
+// loadHeldConfig is config.Load for an image command another may run (#2397): the outermost records what it loaded
+// in the context it answers, and one run under it is refused, before it chooses a backend or asks one anything,
+// where the file names another provider or image pool by then or can no longer be read. A pull or a reap
+// never reaches what the command that ran it did not read.
+func loadHeldConfig(ctx context.Context, path string) (context.Context, *config.Config, error) {
+	held, nested := ctx.Value(heldConfigKey{}).(heldConfig)
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		if nested {
+			err = fmt.Errorf("%w: read the configuration the operation began with again: %w", errStoreNotHeld, err)
+		}
+
+		return ctx, nil, err
 	}
 
-	held, ok := ctx.Value(imagePoolKey{}).(string)
-	if !ok {
-		return context.WithValue(ctx, imagePoolKey{}, pool), nil
+	var now heldConfig
+	if cfg.Node != nil {
+		now.provider = cfg.Node.Provider
+
+		if cfg.Node.Ceph != nil {
+			now.imagePool = cfg.Node.Ceph.ImagePool
+		}
 	}
 
-	if held != pool {
-		return ctx, fmt.Errorf("%w: the configuration names the image pool %q now, and the operation began in %q",
-			errStoreNotHeld, pool, held)
+	if !nested {
+		return context.WithValue(ctx, heldConfigKey{}, now), cfg, nil
 	}
 
-	return ctx, nil
+	if held != now {
+		return ctx, nil, fmt.Errorf("%w: the configuration names the provider %q and the image pool %q now, and the "+
+			"operation began with %q and %q", errStoreNotHeld, now.provider, now.imagePool, held.provider,
+			held.imagePool)
+	}
+
+	return ctx, cfg, nil
 }
 
 // boundStoreKey is the context key under which a command carries the store its operation is bound to.

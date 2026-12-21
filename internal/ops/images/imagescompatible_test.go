@@ -406,8 +406,8 @@ func TestEveryImageOfACompatibilityCheckIsAskedOfOneCluster(t *testing.T) {
 	}
 }
 
-// A STORE A VERIFICATION COULD NOT BE HELD TO ASKS FOR NO REPLACEMENT (#2397), measured to be another, unreadable
-// or in another image pool: a host upgrade reads exit 2 as leave to pull, and none of these says anything of the
+// A STORE A VERIFICATION COULD NOT BE HELD TO ASKS FOR NO REPLACEMENT (#2397), measured to be another or unreadable, or
+// a leftover probe's root in another: a host upgrade reads exit 2 as leave to pull, and none of these says anything of the
 // guest.
 func TestAStoreNotHeldNeverAsksForAReplacement(t *testing.T) {
 	bound, err := pinStore(t.Context(), bindingStore{"ceph:a/billet-cache"})
@@ -418,22 +418,8 @@ func TestAStoreNotHeldNeverAsksForAReplacement(t *testing.T) {
 	_, elsewhere := pinTo(bound, bindingStore{"ceph:b/billet-cache"})
 	_, unread := pinStore(t.Context(), unreadableStore{})
 
-	pool := func(name string) *config.Config {
-		return &config.Config{Node: &config.NodeConfig{Ceph: &config.CephConfig{ImagePool: name}}}
-	}
-
-	held, err := holdImagePool(t.Context(), pool("images"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := holdImagePool(held, pool("images")); err != nil {
-		t.Errorf("a nested command in the same image pool was refused: %v", err)
-	}
-
-	_, moved := holdImagePool(held, pool("others"))
-
-	for name, cause := range map[string]error{"elsewhere": elsewhere, "unreadable": unread, "another pool": moved} {
+	for name, cause := range map[string]error{"elsewhere": elsewhere, "unreadable": unread,
+		"a leftover probe elsewhere": fmt.Errorf("destroy the probe: %w", probeElsewhere{})} {
 		if cause == nil {
 			t.Errorf("%s: the store was held to", name)
 
@@ -442,7 +428,7 @@ func TestAStoreNotHeldNeverAsksForAReplacement(t *testing.T) {
 
 		err := compatibilityBootFailure("ubuntu-2404-x64@g20260815033431", true,
 			fmt.Errorf("billet images verify: %w", cause))
-		if got := cli.ExitStatus(err); got == 2 || !errors.Is(err, errStoreNotHeld) {
+		if got := cli.ExitStatus(err); got == 2 || !errors.Is(err, cause) {
 			t.Errorf("%s: the refusal exits %d (%v), want could-not-tell, never a replacement asked", name, got, err)
 		}
 	}
@@ -453,4 +439,93 @@ type unreadableStore struct{}
 
 func (unreadableStore) PinStore(ctx context.Context, _ string) (context.Context, string, error) {
 	return ctx, "", errors.New("ceph: read the monitor map: timed out")
+}
+
+// probeElsewhere is a disk's refusal of a root another store holds, as the Ceph client says it.
+type probeElsewhere struct{}
+
+func (probeElsewhere) Error() string {
+	return "ceph: this node's store is not the one the operation expects"
+}
+func (probeElsewhere) StoreElsewhere() bool { return true }
+
+// A COMMAND ANOTHER RUNS IS REFUSED BEFORE ITS BACKEND WHERE THE CONFIGURATION MOVED (#2397): a refresh's pull and
+// reap, and a pull's verification, open no store and dispatch to no other backend once the file names another
+// provider or image pool, or cannot be read; the file it began with is taken.
+func TestANestedImageCommandIsRefusedWhereTheConfigurationMoved(t *testing.T) {
+	path := firecrackerRefreshConfig(t, "")
+
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	held, _, err := loadHeldConfig(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := loadHeldConfig(held, path); err != nil {
+		t.Fatalf("a nested command of the same configuration was refused: %v", err)
+	}
+
+	opened := 0
+	publisher, reaper := openGenerationPublisher, openReapStore
+	t.Cleanup(func() { openGenerationPublisher, openReapStore = publisher, reaper })
+	openGenerationPublisher = func(*config.Config) (generationPublisher, error) {
+		opened++
+
+		return nil, errors.New("opened")
+	}
+	openReapStore = func(*config.Config) (reapStore, error) {
+		opened++
+
+		return nil, errors.New("opened")
+	}
+
+	cephBlock := "  ceph:\n    image_pool: billet-images\n    cache_pool: billet-cache\n"
+	firecrackerBlock := "  firecracker:\n    kernel_image: /var/lib/billet/kernels/vmlinux\n    bridge: billet0\n"
+	docker := strings.NewReplacer("provider: firecracker", "provider: docker", cephBlock, "", firecrackerBlock, "",
+		"image: ubuntu-2404-x64@verified", "image: ubuntu:24.04").
+		Replace(string(body))
+
+	for name, moved := range map[string]string{
+		"another image pool": strings.Replace(string(body), "image_pool: billet-images", "image_pool: others", 1),
+		"another provider":   docker,
+		"unreadable":         "node: [",
+	} {
+		if moved == string(body) {
+			t.Fatalf("%s: the configuration did not change", name)
+		}
+
+		if err := os.WriteFile(path, []byte(moved), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if name != "unreadable" {
+			if _, err := config.Load(path); err != nil {
+				t.Fatalf("%s: the configuration does not load, so it proves nothing: %v", name, err)
+			}
+		}
+
+		for command, run := range map[string]func() error{
+			"pull": func() error {
+				return cmdImagesPull(held, processEnv(), []string{"--config", path, "ubuntu-2404-x64"})
+			},
+			"verify": func() error {
+				return cmdImagesVerify(held, processEnv(), []string{"--config", path, "ubuntu-2404-x64@g20260815033431"})
+			},
+			"reap": func() error {
+				return cmdImagesReap(held, processEnv(), []string{"--config", path, "ubuntu-2404-x64"})
+			},
+		} {
+			if err := run(); !errors.Is(err, errStoreNotHeld) {
+				t.Errorf("%s: a nested %s answered %v, want it refused as not held", name, command, err)
+			}
+		}
+	}
+
+	if opened != 0 {
+		t.Errorf("the refused commands opened a store %d times, want none", opened)
+	}
 }
