@@ -78,6 +78,87 @@ func TestALostRootIsDiscardedWithTheSuspensionsNamed(t *testing.T) {
 	}
 }
 
+// A LOST ROOT'S DISCARD IS RECORDED AS ITS DEPLOYMENT'S BEFORE ITS MOVE (#1518, #2336), as a node's client, which always
+// names its deployment, records it: one that could not be recorded leaves the root in the pool, still owed, and asked
+// again it is recorded once and gone, and asked once more it records nothing further.
+func TestALostRootsDiscardIsRecordedBeforeItsMove(t *testing.T) {
+	t.Parallel()
+
+	unanswered := errors.New("rbd: the command timed out")
+	registry := "image-meta set billet-cache/" + discardsImage
+	record := registry + " " + discardKey(testDeployment, "lost")
+
+	for _, tc := range []struct{ name, fails, want string }{
+		{"the record unwritten", registry, "which is not discarded"},
+		{"its id unread", "info billet-cache/billet-" + testLostCompute, "to record its discard"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newSuspendFake(t)
+			name := f.lostRoot(nil, testSuspension)
+
+			var (
+				fail  = true
+				steps []string
+				value string
+			)
+
+			c, err := New(valid(), WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"), withSysfs(f.sysfs),
+				WithDeployment(testDeployment), withRunner(func(ctx context.Context, bin string, args []string) ([]byte, error) {
+					words, _ := fakeArgs(args)
+					line := strings.Join(words, " ")
+
+					if fail && strings.HasPrefix(line, tc.fails) {
+						return nil, unanswered
+					}
+
+					switch {
+					case strings.HasPrefix(line, registry):
+						steps, value = append(steps, strings.Join(words[:4], " ")), words[4]
+					case strings.HasPrefix(line, "trash mv"):
+						steps = append(steps, line)
+					}
+
+					return f.run(ctx, bin, args)
+				}))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ask := func() error {
+				return c.DiscardLostRoot(t.Context(), testLostCompute, testDeployment, []string{testSuspension})
+			}
+
+			if err := ask(); !errors.Is(err, unanswered) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("DiscardLostRoot = %v, want its failure, saying %q", err, tc.want)
+			}
+
+			if f.images[name] == nil || len(f.trash) != 0 || len(steps) != 0 {
+				t.Fatalf("unrecorded, the pool holds %+v and the trash %v after %v, want the root still in the pool",
+					f.images[name], f.trash, steps)
+			}
+
+			fail = false
+
+			for _, again := range []string{"again", "once it is gone"} {
+				if err := ask(); err != nil {
+					t.Fatalf("DiscardLostRoot, asked %s: %v", again, err)
+				}
+
+				if want := []string{record, "trash mv billet-cache/" + name}; !slices.Equal(steps, want) {
+					t.Errorf("asked %s, the discard was %q, want %q", again, steps, want)
+				}
+			}
+
+			if f.images[name] != nil || len(f.trash) != 1 || !strings.Contains(value, `"name":"billet-cache/`+name+`"`) {
+				t.Errorf("the pool holds %+v, the trash %v and the record says %s, want the root in the trash, named",
+					f.images[name], f.trash, value)
+			}
+		})
+	}
+}
+
 // EVERY REFUSAL IS BEFORE THE FIRST REMOVAL, AND WHAT CANNOT BE READ REFUSES (#2336).
 func TestALostRootStillWantedIsLeftWhole(t *testing.T) {
 	t.Parallel()
