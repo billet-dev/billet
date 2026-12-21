@@ -201,6 +201,8 @@ func (r *Runner) WorkspaceCommand(
 		err = r.workspaceDestroySaved(ctx, cmd, res.Workspace)
 	case nodeapi.CommandWorkspaceDiscard:
 		err = r.workspaceDiscard(ctx, cmd)
+	case nodeapi.CommandLostRootDiscard:
+		err = r.lostRootDiscard(ctx, cmd)
 	case nodeapi.CommandWorkspaceFind:
 		err = r.workspaceFind(ctx, cmd, res.Workspace)
 	case nodeapi.CommandBrowserLaunch:
@@ -2144,6 +2146,26 @@ func (r *Runner) workspaceFind(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	}
 
 	return nil
+}
+
+// lostRootDiscard discards the root disk of a compute lost with another host of this node's store (#2336), in that
+// store alone and under one binding to it.
+func (r *Runner) lostRootDiscard(ctx context.Context, cmd nodeapi.WorkspaceCommand) error {
+	discarder, err := capability[provider.LostRootDiscarder](r.provider, "discard a root disk another host was lost with")
+	if err != nil {
+		return err
+	}
+
+	if cmd.Compute == "" || cmd.Store == "" {
+		return errors.New("the discard names no compute or no store, so no root disk is discarded here")
+	}
+
+	pinned, err := r.onStore(ctx, cmd.Store, "touched")
+	if err != nil {
+		return err
+	}
+
+	return discarder.DiscardLostRoot(pinned, cmd.Compute, cmd.Generations)
 }
 
 func (r *Runner) workspaceDiscard(ctx context.Context, cmd nodeapi.WorkspaceCommand) error {

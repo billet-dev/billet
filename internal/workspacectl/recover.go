@@ -55,15 +55,6 @@ func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error 
 		return c.refuseRecovery(ctx, ws, "its checkout is in no store this deployment recorded")
 	}
 
-	if !c.recoveryDiscarded(ws) {
-		done, err := c.discardForRecovery(ctx, ws)
-		if err != nil || !done {
-			return err
-		}
-
-		c.noteRecoveryDiscarded(ws)
-	}
-
 	// ITS SHAPE IS ITS GOLDEN'S, A REPOSITORY'S OR A BASE GOLDEN IT WAS RECOVERED ONTO (#519), and whether it
 	// is kept is decided once, over every store, never by what one store's goldens declare, and from the
 	// same read of the ledger the golden is chosen from: a recovery never changes its shape.
@@ -107,6 +98,20 @@ func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error 
 
 	if err != nil {
 		return err
+	}
+
+	// ITS GENERATIONS ARE GIVEN UP ONLY ONCE NOTHING ABOVE REFUSED IT (#2336): a recovery with no golden to start from
+	// leaves them as they were. A root its lost host left, which carries one, is discarded from here too
+	// (discardLostRoots), since its generation's discard waits for that root.
+	c.noteRecoveryAdmitted(ws)
+
+	if !c.recoveryDiscarded(ws) {
+		done, err := c.discardForRecovery(ctx, ws)
+		if err != nil || !done {
+			return err
+		}
+
+		c.noteRecoveryDiscarded(ws)
 	}
 
 	baseImage := ""
@@ -263,6 +268,7 @@ func (c *Controller) noteRecoveryDiscarded(ws workspace.Workspace) {
 func (c *Controller) forgetRecoveryDiscarded(id string) {
 	c.recoverMu.Lock()
 	delete(c.recoveries, id)
+	delete(c.admitted, id)
 	c.recoverMu.Unlock()
 }
 
@@ -285,4 +291,33 @@ func (c *Controller) pruneRecoveries(open []workspace.Workspace) {
 			delete(c.recoveries, id)
 		}
 	}
+
+	for id := range c.admitted {
+		if !recovering[id] {
+			delete(c.admitted, id)
+		}
+	}
+}
+
+// noteRecoveryAdmitted records that nothing refused ws's recovery at the epoch it is at.
+func (c *Controller) noteRecoveryAdmitted(ws workspace.Workspace) {
+	c.recoverMu.Lock()
+	defer c.recoverMu.Unlock()
+
+	if c.admitted == nil {
+		c.admitted = map[string]int64{}
+	}
+
+	c.admitted[ws.ID] = ws.Epoch
+}
+
+// recoveryAdmitted says whether nothing refused the recovery of the workspace id at epoch: this process's own word,
+// so a restart asks again before anything is given up.
+func (c *Controller) recoveryAdmitted(id string, epoch int64) bool {
+	c.recoverMu.Lock()
+	defer c.recoverMu.Unlock()
+
+	at, ok := c.admitted[id]
+
+	return ok && at == epoch
 }

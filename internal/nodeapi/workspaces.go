@@ -112,6 +112,11 @@ const (
 	// admitted names: everything under its root removed, within the node's bound, and
 	// WorkspaceResult.HomeEmptied says what became of it. It touches no workspace.
 	CommandHomeEmpty CommandKind = "home_empty"
+	// CommandLostRootDiscard asks a host to discard the root disk of a compute lost with another host of its
+	// store (VersionLostRootDiscard, #2336): Compute names it, Store the store it is in, and Generations the
+	// suspensions it may carry that the ledger says are finished with. The host refuses while anything has the
+	// disk open or was cloned from it, or it carries anything else, and OK is its proof the disk is gone.
+	CommandLostRootDiscard CommandKind = "lost_root_discard"
 )
 
 // IsWorkspaceCommand reports whether a kind is one of the workspace or golden
@@ -124,7 +129,7 @@ func IsWorkspaceCommand(k CommandKind) bool {
 		CommandGoldenRemove, CommandGoldenDisks, CommandGoldenReclaim, CommandNodeFingerprint,
 		CommandWorkspaceFind, CommandWorkspaceDeliver, CommandBrowserLaunch, CommandBrowserSave,
 		CommandWorkspaceDestroySaved, CommandWorkspaceClone, CommandHomesProbe, CommandGoldenHeld, CommandBrowserProbe,
-		CommandBrowserHosts, CommandHomeEmpty:
+		CommandBrowserHosts, CommandHomeEmpty, CommandLostRootDiscard:
 		return true
 	default:
 		return false

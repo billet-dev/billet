@@ -411,6 +411,8 @@ type ReadOps interface {
 	ListUnenforcedGoldenStores(ctx context.Context) ([]ledgerdb.ListUnenforcedGoldenStoresRow, error)
 	ReadNodeGoldenStore(ctx context.Context, name string) (ledgerdb.ReadNodeGoldenStoreRow, error)
 	ListUnreadGoldensOfStore(ctx context.Context, storeID string) ([]string, error)
+	ListLostRoots(ctx context.Context) ([]ledgerdb.ListLostRootsRow, error)
+	ListLostRootGenerations(ctx context.Context, computeID string) ([]string, error)
 	ListFailedFamiliesOwingProof(ctx context.Context, storeID string) ([]ledgerdb.ListFailedFamiliesOwingProofRow, error)
 	ReadGoldenDiskFloor(ctx context.Context, arg ledgerdb.ReadGoldenDiskFloorParams) (int64, error)
 	ReadGoldenRootSize(ctx context.Context, arg ledgerdb.ReadGoldenRootSizeParams) (int64, error)
@@ -862,6 +864,8 @@ type WriteOps interface {
 	SetNodeCustodyHash(ctx context.Context, arg ledgerdb.SetNodeCustodyHashParams) error
 	RecordLeaseProvedHolder(ctx context.Context, arg ledgerdb.RecordLeaseProvedHolderParams) (int64, error)
 	RecordNodeCustodyHash(ctx context.Context, arg ledgerdb.RecordNodeCustodyHashParams) error
+	NoteLostRootAsked(ctx context.Context, arg ledgerdb.NoteLostRootAskedParams) (int64, error)
+	FinishLostRoot(ctx context.Context, arg ledgerdb.FinishLostRootParams) (int64, error)
 	PruneNodeCustodyHashes(ctx context.Context, node string) error
 	UpsertPendingCompletion(ctx context.Context, arg ledgerdb.UpsertPendingCompletionParams) error
 	UpsertScaleSet(ctx context.Context, arg ledgerdb.UpsertScaleSetParams) error

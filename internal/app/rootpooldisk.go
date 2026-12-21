@@ -318,6 +318,12 @@ func (d poolRootDisk) RemoveResumedSnapshot(ctx context.Context, root, deploymen
 	return d.store.RemoveResumedSnapshot(ctx, root, deployment, generation)
 }
 
+// DiscardLostRoot removes from the store a root another host was lost with (#2336): only a job's own root is in a
+// node's pool, which goes with its host.
+func (d poolRootDisk) DiscardLostRoot(ctx context.Context, compute, deployment string, generations []string) error {
+	return d.store.DiscardLostRoot(ctx, compute, deployment, generations)
+}
+
 // DiscardSuspended removes a suspended root from the store.
 func (d poolRootDisk) DiscardSuspended(ctx context.Context, generation, deployment, workspace string) error {
 	return d.store.DiscardSuspended(ctx, generation, deployment, workspace)

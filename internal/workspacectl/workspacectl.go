@@ -169,6 +169,8 @@ type Controller struct {
 	// (#1688), by the epoch it was at, so a recovery waiting for room asks no discard again.
 	recoverMu  sync.Mutex
 	recoveries map[string]int64
+	// admitted is the epoch each recovery was found refused by nothing at (#2336), under recoverMu.
+	admitted map[string]int64
 
 	wire       Wire
 	deployment string
@@ -2021,7 +2023,7 @@ func (c *Controller) Pass(ctx context.Context) error {
 	errs := []error{
 		c.renewTokens(ctx), c.renewHomes(ctx), c.goldens(ctx), c.fingerprints(ctx), c.workspaces(ctx),
 		c.computes(ctx), c.renewTokens(ctx), c.renewHomes(ctx), c.revokeHomes(ctx), c.clones(ctx), c.views(ctx),
-		c.idle(ctx), c.probeHomes(ctx), c.retrySuspends(ctx),
+		c.idle(ctx), c.probeHomes(ctx), c.retrySuspends(ctx), c.discardLostRoots(ctx),
 	}
 
 	// THE SWEEP RUNS ON ITS OWN INTERVAL WHETHER OR NOT EVERY STORE ANSWERED, so a
