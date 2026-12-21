@@ -18,6 +18,12 @@ import (
 // where it is and its capacity charged where it was; what waiting cannot change answers it, saying
 // why, so its owner decides again.
 func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error {
+	// ADMITTED BY THIS PASS'S CHECKS OR NOT AT ALL (#2336): an earlier pass's yes stands for nothing once a later one
+	// could not say it again, and the lost root is asked for after this in the same pass.
+	if !c.recoveryDiscarded(ws) {
+		c.forgetRecoveryAdmitted(ws.ID)
+	}
+
 	computes, err := c.alloc.WorkspaceComputesOf(ctx, ws.ID)
 	if err != nil {
 		return err
@@ -321,6 +327,13 @@ func (c *Controller) noteRecoveryAdmitted(ws workspace.Workspace) {
 	}
 
 	c.admitted[ws.ID] = ws.Epoch
+}
+
+// forgetRecoveryAdmitted forgets that nothing refused id's recovery.
+func (c *Controller) forgetRecoveryAdmitted(id string) {
+	c.recoverMu.Lock()
+	delete(c.admitted, id)
+	c.recoverMu.Unlock()
 }
 
 // recoveryAdmitted says whether nothing refused the recovery of the workspace id at epoch: this process's own word,

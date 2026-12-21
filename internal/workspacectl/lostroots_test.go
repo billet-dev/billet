@@ -22,23 +22,31 @@ import (
 )
 
 // poolWire is one host over a pool of images, each with its snapshots, answering the family's listing and reclaim and a
-// lost root's discard by the rules the store's own code holds (ceph's GoldenDisks, reclaimLocked and DiscardLostRoot,
-// each tested there): a listing names golden- disks alone, a reclaim refuses beside its builder's root, and a lost
-// root holding a snapshot not named is refused.
+// lost root's discard by the rules the store's own code holds (ceph's GoldenDisks and DiscardLostRoot, each tested
+// there): a listing names golden- disks alone, and a lost root holding a snapshot not named is refused.
 type poolWire struct {
 	mu     sync.Mutex
 	target nodeplane.WorkspaceTarget
 	pool   map[string][]string
-	// lost loses every answer about a lost root, and asked counts those asks.
-	lost  bool
-	asked int
+	// far is a second host, none when it has no name. silent loses the answers of the hosts it names about a lost root,
+	// and untaken leaves those asks untaken until they are given up on, which the plane answers with no error. asked is
+	// the host of every such ask, and unbounded counts those with no bound of their own.
+	far       nodeplane.WorkspaceTarget
+	silent    map[string]bool
+	untaken   bool
+	asked     []string
+	unbounded int
 }
 
 func (w *poolWire) WorkspaceTargetOf(name string) (nodeplane.WorkspaceTarget, bool) {
+	if name != "" && name == w.far.Node {
+		return w.far, true
+	}
+
 	return w.target, name == w.target.Node
 }
 
-func (w *poolWire) WorkspaceCommand(_ context.Context, _ string, kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand,
+func (w *poolWire) WorkspaceCommand(ctx context.Context, node string, kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand,
 	_ nodeplane.WorkspaceDispatch,
 ) (nodeapi.CommandResult, string, error) {
 	w.mu.Lock()
@@ -58,17 +66,24 @@ func (w *poolWire) WorkspaceCommand(_ context.Context, _ string, kind nodeapi.Co
 		}
 	case nodeapi.CommandGoldenReclaim:
 		for _, b := range body.Builders {
-			if _, root := w.pool["billet-"+b]; root && w.pool["golden-"+b] != nil {
-				return nodeapi.CommandResult{Error: "the builder's root disk is in the pool", Workspace: res.Workspace}, "", nil
-			}
-
 			delete(w.pool, "golden-"+b)
 			res.Workspace.Reclaimed = append(res.Workspace.Reclaimed, b)
 		}
 	case nodeapi.CommandLostRootDiscard:
-		w.asked++
+		w.asked = append(w.asked, node)
 
-		if w.lost {
+		if by, ok := ctx.Deadline(); !ok || time.Until(by) > lostRootTimeout {
+			w.unbounded++
+		}
+
+		if w.untaken {
+			<-ctx.Done()
+
+			return nodeapi.CommandResult{Error: "no node process took the command",
+				Workspace: &nodeapi.WorkspaceResult{NotAttempted: true}}, "", nil
+		}
+
+		if w.silent[node] {
 			return nodeapi.CommandResult{}, "", errors.New("the answer was not heard in time")
 		}
 
@@ -268,9 +283,9 @@ func TestALostRootsStoresHostsAreAskedInTurn(t *testing.T) {
 	}
 }
 
-// A PASS ASKS FOR A FEW, THE NEXT FOR THE REST, AND ONE THAT GETS NO ANSWER ENDS IT WITH THE ROOT STILL OWED (#2336).
-func TestAPassAsksForAFewLostRootsAndStopsAtSilence(t *testing.T) {
-	t.Parallel()
+// owedLostRoots is a controller over a ledger owing n lost roots in a store of two hosts, netHost and netHost+"-far".
+func owedLostRoots(t *testing.T, n int) (*Controller, *alloc.Allocator, *poolWire) {
+	t.Helper()
 
 	ctx := t.Context()
 
@@ -287,7 +302,7 @@ func TestAPassAsksForAFewLostRootsAndStopsAtSilence(t *testing.T) {
 	}
 
 	if err := db.Tx(ctx, func(tx *sql.Tx) error {
-		for i := range lostRootsAPass + 2 {
+		for i := range n {
 			if _, err := tx.ExecContext(ctx, fmt.Sprintf(`INSERT INTO workspace_computes
 				(id, kind, node, provider, store_id, vcpu, memory, phase, gone_proof, created_at)
 				VALUES ('%032d', 'browser_session', 'n', 'firecracker', '%s', 1, 1, 'gone', 'operator_forced', 't')`, i, netStore)); err != nil {
@@ -300,14 +315,31 @@ func TestAPassAsksForAFewLostRootsAndStopsAtSilence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wire := &poolWire{lost: true, pool: map[string][]string{}, target: nodeplane.WorkspaceTarget{Node: netHost,
-		Incarnation: netHolder, LedgerEpoch: registerAt(t, a, netHost, nodeapi.Version), Wire: nodeapi.Version}}
+	target := func(node string) nodeplane.WorkspaceTarget {
+		return nodeplane.WorkspaceTarget{Node: node, Incarnation: netHolder, LedgerEpoch: registerAt(t, a, node, nodeapi.Version),
+			Wire: nodeapi.Version}
+	}
+
+	wire := &poolWire{silent: map[string]bool{}, pool: map[string][]string{}, target: target(netHost), far: target(netHost + "-far")}
 
 	c, err := New(a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
 		slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	return c, a, wire
+}
+
+// A PASS ASKS FOR A FEW AND ENDS AT SILENCE (#2336): the host that gave no answer is then left alone, the store's other
+// asked in its place, and the root it was asked for goes to the other in its turn too, each ask bounded.
+func TestAPassAsksForAFewLostRootsAndStopsAtSilence(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	near, far := netHost, netHost+"-far"
+	c, a, wire := owedLostRoots(t, lostRootsAPass+2)
+	wire.silent[near] = true
 
 	owed := func() []alloc.LostRoot {
 		t.Helper()
@@ -320,8 +352,8 @@ func TestAPassAsksForAFewLostRootsAndStopsAtSilence(t *testing.T) {
 		return roots
 	}
 
-	if err := c.discardLostRoots(ctx); err == nil || wire.asked != 1 {
-		t.Errorf("a pass whose first ask got no answer = %v after %d asks, want its failure and one", err, wire.asked)
+	if err := c.discardLostRoots(ctx); err == nil || !slices.Equal(wire.asked, []string{near}) {
+		t.Errorf("a pass whose first ask got no answer = %v after asking %v, want its failure and one", err, wire.asked)
 	}
 
 	if roots := owed(); len(roots) != lostRootsAPass+2 ||
@@ -329,20 +361,100 @@ func TestAPassAsksForAFewLostRootsAndStopsAtSilence(t *testing.T) {
 		t.Errorf("after silence the ledger owes %+v, want every root and the one asked for last, saying so", roots)
 	}
 
-	wire.lost, wire.asked = false, 0
+	// FIVE ARE DUE: a pass asks the other host for four, the next for the fifth, and the one after for none, the sixth
+	// asked for too lately.
+	want := []string{near}
+	for pass, n := range []int{lostRootsAPass, 1, 0} {
+		for range n {
+			want = append(want, far)
+		}
 
-	// FIVE ARE DUE: a pass asks for four, the next for the fifth, and the one after for none, the sixth asked for too
-	// lately.
-	for pass, want := range []int{lostRootsAPass, lostRootsAPass + 1, lostRootsAPass + 1} {
-		if err := c.discardLostRoots(ctx); err != nil || wire.asked != want {
-			t.Errorf("pass %d brought the asks to %d (%v), want %d", pass, wire.asked, err, want)
+		if err := c.discardLostRoots(ctx); err != nil || !slices.Equal(wire.asked, want) {
+			t.Errorf("pass %d brought the asks to %v (%v), want %v", pass, wire.asked, err, want)
 		}
 	}
 
+	// BOTH ANSWER NOW, and the turn is the other's.
+	wire.silent[near] = false
 	later := time.Now().Add(lostRootEvery)
 	c.now = func() time.Time { return later.Add(time.Minute) }
 
-	if err := c.discardLostRoots(ctx); err != nil || len(owed()) != 0 {
-		t.Errorf("once its pace allowed it the sixth was not discarded: %+v (%v)", owed(), err)
+	if err := c.discardLostRoots(ctx); err != nil || len(owed()) != 0 || !slices.Equal(wire.asked, append(want, far)) {
+		t.Errorf("once its pace allowed it the sixth left %+v after asking %v (%v), want it discarded by %s", owed(),
+			wire.asked, err, far)
+	}
+
+	if wire.unbounded != 0 {
+		t.Errorf("%d asks had no bound of their own", wire.unbounded)
+	}
+}
+
+// WHERE NO HOST OF THE STORE ANSWERS, EACH IS LEFT ALONE FOR ITS PACE (#2336), however many roots are owed: a pass then asks
+// nothing and holds nothing up.
+func TestAStoreNobodyAnswersForHoldsUpNoPass(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	c, _, wire := owedLostRoots(t, lostRootsAPass+2)
+	wire.silent[netHost], wire.silent[netHost+"-far"] = true, true
+
+	for range 2 {
+		if err := c.discardLostRoots(ctx); err == nil {
+			t.Error("a pass whose ask got no answer said nothing of it")
+		}
+	}
+
+	if err := c.discardLostRoots(ctx); err != nil || len(wire.asked) != 2 {
+		t.Errorf("with every host silent a pass brought the asks to %v (%v), want none more", wire.asked, err)
+	}
+
+	later := time.Now().Add(lostRootEvery + time.Minute)
+	c.now = func() time.Time { return later }
+
+	if err := c.discardLostRoots(ctx); err == nil || len(wire.asked) != 3 {
+		t.Errorf("once their pace allowed it the asks are %v (%v), want one more", wire.asked, err)
+	}
+}
+
+// AN ASK NO PROCESS OF THE HOST TOOK IN TIME IS SILENCE (#2336), though the plane answers it with no error.
+func TestALostRootsAskNobodyTookIsSilence(t *testing.T) {
+	t.Parallel()
+
+	c, _, wire := owedLostRoots(t, 2)
+	wire.untaken = true
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+
+	if err := c.discardLostRoots(ctx); err == nil || len(wire.asked) != 1 || !c.lostRootSilent(netHost) {
+		t.Errorf("a pass whose ask nobody took = %v after asking %v, want it ended and the host left alone", err, wire.asked)
+	}
+}
+
+// A RECOVERY'S ADMISSION IS ITS LAST CHECK'S (#2336): one a later pass could not make again stands for nothing, unless its
+// suspensions were given up already.
+func TestARecoverysAdmissionIsItsLastChecks(t *testing.T) {
+	t.Parallel()
+
+	c, _, _ := owedLostRoots(t, 0)
+	ws := workspace.Workspace{ID: "w1", Epoch: 7}
+
+	unread, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for _, discarded := range []bool{false, true} {
+		c.noteRecoveryAdmitted(ws)
+
+		if discarded {
+			c.noteRecoveryDiscarded(ws)
+		}
+
+		if err := c.recover(unread, ws); err == nil {
+			t.Fatal("a recovery whose ledger could not be read went on")
+		}
+
+		if got := c.recoveryAdmitted(ws.ID, ws.Epoch); got != discarded {
+			t.Errorf("with its suspensions given up %t, an unread check left the recovery admitted %t", discarded, got)
+		}
 	}
 }

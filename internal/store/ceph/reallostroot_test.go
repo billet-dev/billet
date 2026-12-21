@@ -4,10 +4,13 @@ package ceph
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -32,17 +35,35 @@ func TestARealLostRootIsDiscardedOnlyWhenNothingWantsIt(t *testing.T) {
 
 	bin := os.Getenv("BILLET_CEPH_RBD")
 	// NEVER PRODUCTION'S CLUSTER OR POOLS (#1701), refused before anything is made.
-	cfg := realsandbox.Ceph(t, realsandbox.StoreCeph)
+	// The fsid it proved is what every command, raw or billet's, is bound to (#2369).
+	cfg, fsid := realsandbox.CephProved(t, realsandbox.StoreCeph)
+
+	// ENDED BEFORE THE RUN'S OWN BOUND, whose panic would run no cleanup and leave what was made.
+	bounded := t.Context()
+
+	if by, ok := t.Deadline(); ok {
+		var cancel context.CancelFunc
+
+		bounded, cancel = context.WithDeadline(bounded, by.Add(-4*time.Minute))
+		defer cancel()
+	}
+
+	raw := bindSandbox(bounded, t, bin, cfg, fsid)
 
 	c, err := New(cfg, WithBinary(bin))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 
+	ctx, _, err := c.PinStore(raw, c.storeIDOf(fsid))
+	if err != nil {
+		t.Fatalf("PinStore: %v", err)
+	}
+
 	must := func(args ...string) string {
 		t.Helper()
 
-		out, err := realRBD(t.Context(), bin, cfg, append([]string{"--rbd_blocklist_on_break_lock", "false"}, args...)...)
+		out, err := realRBD(raw, bin, cfg, append([]string{"--rbd_blocklist_on_break_lock", "false"}, args...)...)
 		if err != nil {
 			t.Fatalf("rbd %v: %v: %s", args, err, out)
 		}
@@ -57,7 +78,7 @@ func TestARealLostRootIsDiscardedOnlyWhenNothingWantsIt(t *testing.T) {
 		name, image := realBuilderClone(t, cfg.CachePool)
 
 		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 3*time.Minute)
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(raw), 3*time.Minute)
 			defer cancel()
 
 			// ONE STILL MAPPED IS LEFT FOR A PERSON: the host's one kernel client carries every other image mapped on it,
@@ -96,7 +117,7 @@ func TestARealLostRootIsDiscardedOnlyWhenNothingWantsIt(t *testing.T) {
 	refused := func(step, compute, image, want string, held []string) {
 		t.Helper()
 
-		err := c.DiscardLostRoot(t.Context(), compute, deployment, []string{generation})
+		err := c.DiscardLostRoot(ctx, compute, deployment, []string{generation})
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: DiscardLostRoot = %v, want a refusal saying %q", step, err, want)
 		}
@@ -111,9 +132,10 @@ func TestARealLostRootIsDiscardedOnlyWhenNothingWantsIt(t *testing.T) {
 
 	// A HOST STILL MAPS IT.
 	device := must("device", "map", image)
+	// SAID AT ONCE, outside the test's own log, which a run cut short may never print.
+	fmt.Fprintf(os.Stderr, "mapped %s as %s\n", image, device)
 
 	// THE DEVICE UNMAPPED IS PROVED THE ONE THIS MAP MADE, by its pool, its image and its cluster, never by its number.
-	fsid := strings.TrimSuffix(strings.TrimPrefix(realStoreID(t, c), "ceph:"), "/"+cfg.CachePool)
 	attr := func(name string) string {
 		raw, err := os.ReadFile(filepath.Join(realRBDDevices, strings.TrimPrefix(device, "/dev/rbd"), name))
 		if err != nil {
@@ -137,7 +159,7 @@ func TestARealLostRootIsDiscardedOnlyWhenNothingWantsIt(t *testing.T) {
 	}
 
 	// IT CARRIES A SUSPENSION, as a host lost while it suspended the workspace left it.
-	if err := c.SnapshotSuspension(t.Context(), name, deployment, workspace, generation); err != nil {
+	if err := c.SnapshotSuspension(ctx, name, deployment, workspace, generation); err != nil {
 		t.Fatalf("SnapshotSuspension: %v", err)
 	}
 
@@ -146,7 +168,7 @@ func TestARealLostRootIsDiscardedOnlyWhenNothingWantsIt(t *testing.T) {
 	refused("cloned", compute, image, "is read by its clones", []string{generation})
 	must("trash", "mv", childImage)
 	refused("cloned, the clone in the trash", compute, image, "is read by its clones", []string{generation})
-	realRemoveClone(t.Context(), t, bin, cfg, child)
+	realRemoveClone(raw, t, bin, cfg, child)
 
 	// IT HOLDS A SNAPSHOT NOBODY NAMED.
 	must("snap", "create", image+"@nobody-named-this")
@@ -155,22 +177,22 @@ func TestARealLostRootIsDiscardedOnlyWhenNothingWantsIt(t *testing.T) {
 	must("snap", "rm", image+"@nobody-named-this")
 
 	// THE DEADLOCK: the suspension's discard waits for this root, and goes once it has gone.
-	if err := c.DiscardSuspended(t.Context(), generation, deployment, workspace); err == nil ||
+	if err := c.DiscardSuspended(ctx, generation, deployment, workspace); err == nil ||
 		!strings.Contains(err.Error(), "is carried by "+name) {
 		t.Errorf("the suspension's discard beside the lost root = %v, want it carried", err)
 	}
 
 	for _, ask := range []string{"first", "again"} {
-		if err := c.DiscardLostRoot(t.Context(), compute, deployment, []string{generation}); err != nil {
+		if err := c.DiscardLostRoot(ctx, compute, deployment, []string{generation}); err != nil {
 			t.Fatalf("DiscardLostRoot, asked %s: %v", ask, err)
 		}
 	}
 
-	if listed, err := c.imageExists(t.Context(), image); err != nil || listed {
+	if listed, err := c.imageExists(ctx, image); err != nil || listed {
 		t.Errorf("after its discard the pool lists the root: %t (%v)", listed, err)
 	}
 
-	if err := c.DiscardSuspended(t.Context(), generation, deployment, workspace); err != nil {
+	if err := c.DiscardSuspended(ctx, generation, deployment, workspace); err != nil {
 		t.Errorf("the suspension's discard once the root is gone: %v", err)
 	}
 
@@ -195,8 +217,8 @@ func realMappingOf(t *testing.T, name string) (string, bool) {
 		raw, err := os.ReadFile(filepath.Join(realRBDDevices, e.Name(), "name"))
 
 		switch {
-		case os.IsNotExist(err):
-			// ANOTHER'S, unmapped since the listing.
+		case os.IsNotExist(err), errors.Is(err, syscall.ENODEV):
+			// ANOTHER'S, unmapped since the listing or as it is read.
 		case err != nil:
 			t.Fatalf("read the kernel's rbd device %s: %v", e.Name(), err)
 		case strings.TrimSpace(string(raw)) == name:
@@ -205,16 +227,4 @@ func realMappingOf(t *testing.T, name string) (string, bool) {
 	}
 
 	return "", false
-}
-
-// realStoreID is the store the client is on.
-func realStoreID(t *testing.T, c *Client) string {
-	t.Helper()
-
-	id, err := c.StoreID(t.Context())
-	if err != nil {
-		t.Fatalf("StoreID: %v", err)
-	}
-
-	return id
 }

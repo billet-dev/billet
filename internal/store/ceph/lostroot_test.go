@@ -155,11 +155,16 @@ func TestALostRootIsJudgedAgainAroundItsMove(t *testing.T) {
 		verb     string
 		on       func(*suspendFake, string)
 		answered bool
-		want     string
+		// moved is a case whose move was made, so only its answer says whether that was proved.
+		moved bool
+		want  string
 	}{
 		{name: "opened as its snapshot goes", verb: "snap rm", on: func(f *suspendFake, n string) { f.watched[n] = true },
 			want: "is open by"},
 		{name: "a move that did nothing", verb: "trash mv", answered: true, want: "so it is not taken for gone"},
+		{name: "a move the pool's listing cannot confirm", verb: "trash mv", moved: true, on: func(f *suspendFake, _ string) {
+			f.failAlways = map[string]error{"ls": errors.New("rbd: timed out")}
+		}, want: "timed out"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -186,7 +191,7 @@ func TestALostRootIsJudgedAgainAroundItsMove(t *testing.T) {
 			}
 
 			err := c.DiscardLostRoot(t.Context(), testLostCompute, testDeployment, []string{testSuspension})
-			if err == nil || !strings.Contains(err.Error(), tc.want) || f.images[name] == nil {
+			if err == nil || !strings.Contains(err.Error(), tc.want) || (f.images[name] == nil && !tc.moved) {
 				t.Errorf("DiscardLostRoot = %v with the disk %+v, want it kept, saying %q", err, f.images[name], tc.want)
 			}
 		})
@@ -239,8 +244,7 @@ func TestALostRootsUnreadableAnswersRefuse(t *testing.T) {
 }
 
 // A GOLDEN'S OWN DISK IS NEVER TAKEN FOR ITS BUILDER'S LOST ROOT (#2336): renamed at its capture, it is under another
-// name, so the builder's root is already gone and the golden is as it was; and a builder lost with its snapshot taken
-// and its rename not made keeps the disk, since nobody can name that snapshot.
+// name, so the builder's root is already gone and the golden is as it was.
 func TestAGoldensDiskIsNeverItsBuildersLostRoot(t *testing.T) {
 	t.Parallel()
 

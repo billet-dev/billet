@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -18,13 +19,34 @@ type lostRootHost struct {
 	compute     string
 	generations []string
 	asked       int
+
+	// pinErr and idErr fail the binding to its store and the reading of it, and unbound counts discards run unbound.
+	pinErr, idErr error
+	unbound       int
 }
 
-func (h *lostRootHost) DiscardLostRoot(_ context.Context, compute string, generations []string) error {
+func (h *lostRootHost) PinStore(ctx context.Context, _ string) (context.Context, string, error) {
+	return context.WithValue(ctx, pinMark{}, true), h.store, h.pinErr
+}
+
+func (h *lostRootHost) StoreID(ctx context.Context) (string, error) {
+	if h.idErr != nil {
+		return "", h.idErr
+	}
+
+	return h.discardingHost.StoreID(ctx)
+}
+
+func (h *lostRootHost) DiscardLostRoot(ctx context.Context, compute string, generations []string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	h.asked++
+
+	if ctx.Value(pinMark{}) == nil {
+		h.unbound++
+	}
+
 	h.compute, h.generations = compute, generations
 
 	return nil
@@ -43,11 +65,17 @@ func TestALostRootIsDiscardedOnlyInTheStoreNamed(t *testing.T) {
 		name  string
 		cmd   nodeapi.WorkspaceCommand
 		plain bool
-		want  string
+		// pinErr and idErr fail the binding and the reading of the node's store.
+		pinErr, idErr error
+		want          string
 	}{
 		{name: "its store", cmd: nodeapi.WorkspaceCommand{Compute: compute, Store: here, Generations: gens}},
 		{name: "another store", cmd: nodeapi.WorkspaceCommand{Compute: compute, Store: "ceph:fsid/pool-b", Generations: gens},
 			want: "is not discarded here"},
+		{name: "a store it cannot bind to", cmd: nodeapi.WorkspaceCommand{Compute: compute, Store: here, Generations: gens},
+			pinErr: errors.New("no monitor answered"), want: "no monitor answered"},
+		{name: "a store it cannot read", cmd: nodeapi.WorkspaceCommand{Compute: compute, Store: here, Generations: gens},
+			idErr: errors.New("no monitor answered"), want: "read which store this node is on"},
 		{name: "no store", cmd: nodeapi.WorkspaceCommand{Compute: compute}, want: "names no compute or no store"},
 		{name: "no compute", cmd: nodeapi.WorkspaceCommand{Store: here}, want: "names no compute or no store"},
 		{name: "a backend that cannot", cmd: nodeapi.WorkspaceCommand{Compute: compute, Store: here}, plain: true,
@@ -58,7 +86,7 @@ func TestALostRootIsDiscardedOnlyInTheStoreNamed(t *testing.T) {
 
 			host := &lostRootHost{discardingHost: &discardingHost{launchingHost: &launchingHost{
 				fakeProvider: &fakeProvider{kind: config.ProviderFirecracker, live: map[string]*provider.Instance{}},
-			}, store: here}}
+			}, store: here}, pinErr: tc.pinErr, idErr: tc.idErr}
 
 			var backend provider.Provider = host
 			if tc.plain {
@@ -70,9 +98,9 @@ func TestALostRootIsDiscardedOnlyInTheStoreNamed(t *testing.T) {
 				nodeapi.CommandLostRootDiscard, tc.cmd, false)
 
 			if tc.want == "" {
-				if !res.OK || host.asked != 1 || host.compute != compute || !slices.Equal(host.generations, gens) {
-					t.Errorf("the backend was asked %d times for %s with %v (%v)", host.asked, host.compute,
-						host.generations, res.Error)
+				if !res.OK || host.asked != 1 || host.unbound != 0 || host.compute != compute || !slices.Equal(host.generations, gens) {
+					t.Errorf("the backend was asked %d times, %d unbound, for %s with %v (%v)", host.asked, host.unbound,
+						host.compute, host.generations, res.Error)
 				}
 
 				return

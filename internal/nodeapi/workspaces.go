@@ -277,7 +277,8 @@ type WorkspaceCommand struct {
 	ViewWorkspace string `json:"view_workspace,omitempty"`
 	ViewSnap      string `json:"view_snap,omitempty"`
 	Branch        string `json:"branch,omitempty"`
-	// Generations are a destroyed workspace's generations to discard.
+	// Generations are a destroyed workspace's generations to discard, or those a lost root may carry
+	// (CommandLostRootDiscard).
 	Generations []string `json:"generations,omitempty"`
 	// KeepVolume, from VersionDiscardKeepVolume, says a discard discards only the generations
 	// it names and keeps the workspace's checkout (#1688): a recovery's, whose workspace

@@ -171,6 +171,8 @@ type Controller struct {
 	recoveries map[string]int64
 	// admitted is the epoch each recovery was found refused by nothing at (#2336), under recoverMu.
 	admitted map[string]int64
+	// lostRootSilence is when each host last gave no answer about a lost root (#2336), the pass's alone.
+	lostRootSilence map[string]time.Time
 
 	wire       Wire
 	deployment string

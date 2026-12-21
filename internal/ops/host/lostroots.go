@@ -78,7 +78,7 @@ func lostRootWhy(r *alloc.LostRoot) string {
 	case r.Held && r.Recovering:
 		return "it carries a suspension its workspace's recovery gives up, once nothing refuses the recovery"
 	case r.Held && r.Workspace != "":
-		return "it carries a suspension workspace " + r.Workspace + " may still need; recover or destroy that workspace"
+		return "it carries a suspension workspace " + r.Workspace + " may still need; `billet workspaces show " + r.Workspace + "` says where it stands"
 	case r.Held:
 		return "its golden " + r.Golden + " is not past its build and publication"
 	case r.Detail != "":

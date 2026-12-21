@@ -6,11 +6,13 @@ import (
 	"testing"
 
 	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // STATUS COUNTS THE ROOT DISKS LOST HOSTS LEFT (#2336), and says nothing of none.
 func TestStatusCountsTheRootDisksLostHostsLeft(t *testing.T) {
 	stateDir := t.TempDir()
+	ledgertest.Seed(t, stateDir)
 	path := writeCAConfig(t, stateDir)
 
 	db, err := state.Open(t.Context(), stateDir)

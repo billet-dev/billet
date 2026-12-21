@@ -2,6 +2,7 @@ package app
 
 import (
 	"database/sql"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +55,62 @@ func lostMidSuspendOnLedger(t *testing.T, wire int) (*workspacectl.Controller, *
 		t.Fatalf("the suspend whose answer was lost left %+v (%v), want one generation writing", gens, err)
 	}
 
+	loseCurrentHost(t, a, w, ws.ID, wire)
+
+	return ctl, a, w, db, ws
+}
+
+// lostMidResumeOnLedger is a workspace suspended whole and resumed, its host lost before the resume answered: the
+// suspension is claimed, never run as far as anybody knows, and the lost root, a clone of it, carries it.
+func lostMidResumeOnLedger(t *testing.T) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire, *state.DB,
+	workspace.Workspace,
+) {
+	t.Helper()
+
+	ctx := t.Context()
+	ctl, a, w, db, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}})
+	ws := runningWorkspace(t, ctl, a)
+
+	sealable(t, a)
+	atAgentWire(t, a, w, nodeapi.Version)
+
+	if err := ctl.Request(ctx, ws.ID, workspace.RequestSuspend, "test"); err != nil {
+		t.Fatalf("request a suspend: %v", err)
+	}
+
+	passes(t, ctl, 3)
+
+	w.mu.Lock()
+	w.loseResume = true
+	w.mu.Unlock()
+
+	if err := ctl.Request(ctx, ws.ID, workspace.RequestResume, "test"); err != nil {
+		t.Fatalf("request a resume: %v", err)
+	}
+
+	passes(t, ctl, 1)
+	loseCurrentHost(t, a, w, ws.ID, nodeapi.Version)
+
+	got, err := a.Workspace(ctx, ws.ID)
+	if err != nil || got.State != workspace.StateNeedsRecovery {
+		t.Fatalf("the workspace is %s (%v), want it to need recovery", got.State, err)
+	}
+
+	if gens, err := a.Generations(ctx, ws.ID); err != nil || len(gens) != 1 || gens[0].State != workspace.GenerationClaimed {
+		t.Fatalf("the lost resume left %+v (%v), want one generation claimed", gens, err)
+	}
+
+	return ctl, a, w, db, got
+}
+
+// loseCurrentHost loses the host of the workspace id's VMM, decommissioned and the VMM asserted gone, with another host
+// of its store in contact at wire and the root still in the store.
+func loseCurrentHost(t *testing.T, a *alloc.Allocator, w *scriptedWire, id string, wire int) {
+	t.Helper()
+
+	ctx := t.Context()
+
 	if _, err := a.RegisterNode(ctx, alloc.NodeRegistration{
 		Name: lostRootHost, GoldenStore: ctlStore, Provider: config.ProviderFirecracker, VCPU: 16,
 		Memory: 64 * config.GiB, WireMin: nodeapi.MinVersion, WireMax: wire, WireVersion: wire, RunsWorkspaces: true,
@@ -71,6 +128,11 @@ func lostMidSuspendOnLedger(t *testing.T, wire int) (*workspacectl.Controller, *
 		t.Fatalf("Decommission: %v", err)
 	}
 
+	ws, err := a.Workspace(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	c, err := a.WorkspaceCompute(ctx, ws.CurrentCompute)
 	if err != nil {
 		t.Fatal(err)
@@ -79,8 +141,6 @@ func lostMidSuspendOnLedger(t *testing.T, wire int) (*workspacectl.Controller, *
 	if err := a.MarkComputeGone(ctx, c.ID, c.Epoch, workspace.ProofOperatorForced, "ops"); err != nil {
 		t.Fatalf("MarkComputeGone: %v", err)
 	}
-
-	return ctl, a, w, db, ws
 }
 
 // lostRootAsks is every ask to discard a lost root, and the hosts asked.
@@ -231,7 +291,7 @@ func TestALostRootRefusedStaysOwedAndSaysWhy(t *testing.T) {
 
 // A RECOVERY'S CHECKS ARE REMEMBERED BY THE PROCESS THAT MADE THEM ALONE (#2336): a controller that restarted, or took
 // over, holds the root until the checks pass again. Its golden retired meanwhile, they do not, and nothing is given up.
-func TestARestartedControllerHoldsALostRootUntilTheRecoveryPassesAgain(t *testing.T) {
+func TestARestartedControllerChecksTheRecoveryAgain(t *testing.T) {
 	t.Parallel()
 
 	for name, retired := range map[string]bool{"the golden is still there": false, "the golden was retired": true} {
@@ -290,13 +350,13 @@ func TestARestartedControllerHoldsALostRootUntilTheRecoveryPassesAgain(t *testin
 }
 
 // A RECOVERY ITS BEGINNING WOULD REFUSE GIVES NOTHING UP (#2336): its golden is published and no host left can restore it,
-// which only placing it finds, so that is asked before the root and the suspension go. The suspension is a whole one, its
-// host lost before it stopped the VMM: one never finished is nothing to lose.
+// which only placing it finds, so that is asked before the root and the suspension go. The suspension is a whole one a
+// resume claimed: one never finished is nothing to lose.
 func TestARecoveryWithAStaleGoldenGivesNothingUp(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	ctl, a, w, db, ws := lostMidSuspendOnLedger(t, nodeapi.Version)
+	ctl, a, w, db, ws := lostMidResumeOnLedger(t)
 
 	g, err := a.Golden(ctx, ws.GoldenID)
 	if err != nil {
@@ -305,11 +365,6 @@ func TestARecoveryWithAStaleGoldenGivesNothingUp(t *testing.T) {
 
 	// THE HOST LEFT SAID ANOTHER FINGERPRINT, under the registration it holds now.
 	if err := db.Tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE workspace_generations SET state = 'complete' WHERE workspace_id = '`+
-			ws.ID+`'`); err != nil {
-			return err
-		}
-
 		if _, err := tx.ExecContext(ctx, `DELETE FROM node_fingerprints WHERE node = '`+lostRootHost+`'`); err != nil {
 			return err
 		}
@@ -320,10 +375,6 @@ func TestARecoveryWithAStaleGoldenGivesNothingUp(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatal(err)
-	}
-
-	if err := a.CanRecover(ctx, ws.ID, ws.Epoch, g.ID, ""); err == nil {
-		t.Fatal("a recovery nobody asked for could begin")
 	}
 
 	if err := a.RequestRecover(ctx, ws.ID, "octocat"); err != nil {
@@ -343,7 +394,50 @@ func TestARecoveryWithAStaleGoldenGivesNothingUp(t *testing.T) {
 			w.count(nodeapi.CommandWorkspaceDiscard))
 	}
 
-	if gens, err := a.Generations(ctx, ws.ID); err != nil || len(gens) != 1 || gens[0].State != workspace.GenerationComplete {
+	if gens, err := a.Generations(ctx, ws.ID); err != nil || len(gens) != 1 || gens[0].State != workspace.GenerationClaimed {
 		t.Errorf("after a refused recovery its suspension is %+v (%v), want it as it was", gens, err)
+	}
+}
+
+// THE RECOVERY'S DEADLOCK (#2336): the suspension its recovery gives up is refused while the lost root carries it, so the
+// root, which waits for the recovery's decision and not for that discard's end, goes between two asks for it.
+func TestARecoveryAfterAHostLostMidResumeGivesUpWhatItsRootCarried(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	ctl, a, w, _, ws := lostMidResumeOnLedger(t)
+
+	gens, err := a.Generations(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.RequestRecover(ctx, ws.ID, "octocat"); err != nil {
+		t.Fatal(err)
+	}
+
+	passes(t, ctl, 3)
+
+	var kinds []nodeapi.CommandKind
+
+	w.mu.Lock()
+
+	for i := range w.asked {
+		if k := w.asked[i].Kind; k == nodeapi.CommandLostRootDiscard || k == nodeapi.CommandWorkspaceDiscard {
+			kinds = append(kinds, k)
+		}
+	}
+
+	w.mu.Unlock()
+
+	if want := []nodeapi.CommandKind{nodeapi.CommandWorkspaceDiscard, nodeapi.CommandLostRootDiscard,
+		nodeapi.CommandWorkspaceDiscard}; !slices.Equal(kinds, want) {
+		t.Errorf("the recovery asked for %v, want the suspension refused, the root, then the suspension", kinds)
+	}
+
+	asks, to := w.lostRootAsks()
+	if len(asks) != 1 || asks[0].Compute != gens[0].ClaimedBy || to[0] != lostRootHost ||
+		!slices.Equal(asks[0].Generations, []string{gens[0].ID}) {
+		t.Errorf("the lost root was asked for as %+v of %v, want %s once, naming %s", asks, to, gens[0].ClaimedBy, gens[0].ID)
 	}
 }

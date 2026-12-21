@@ -47,12 +47,15 @@ func (c *Controller) discardLostRoots(ctx context.Context) error {
 			continue
 		}
 
-		asked++
-
 		// ONE THAT GOT NO ANSWER ENDS THE PASS: the host or its store is not answering, and each ask more would hold up
 		// every workspace's own work for as long again.
-		if err := c.discardLostRoot(ctx, r); err != nil {
+		one, err := c.discardLostRoot(ctx, r)
+		if err != nil {
 			return err
+		}
+
+		if one {
+			asked++
 		}
 	}
 
@@ -85,17 +88,31 @@ func lostRootHost(nodes []string, last string) string {
 	return nodes[0]
 }
 
-// discardLostRoot asks one host for r and records its answer. An answer that never came is no proof: the root is
-// asked for again, and one already gone then answers so.
-func (c *Controller) discardLostRoot(ctx context.Context, r *alloc.LostRoot) error {
+// lostRootSilent says whether node gave no answer about a lost root within lostRootEvery: asked again sooner, for any
+// root, it would hold up each pass for as long again.
+func (c *Controller) lostRootSilent(node string) bool {
+	at, ok := c.lostRootSilence[node]
+	since := c.now().Sub(at)
+
+	return ok && since >= 0 && since < lostRootEvery
+}
+
+// discardLostRoot asks one host for r and records its answer, answering whether one was asked. An answer that never
+// came is no proof: the root is asked for again, and one already gone then answers so.
+func (c *Controller) discardLostRoot(ctx context.Context, r *alloc.LostRoot) (bool, error) {
 	nodes, err := c.storeNodes(ctx, r.Store, nodeapi.VersionLostRootDiscard)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if len(nodes) == 0 {
-		return c.alloc.NoteLostRoot(ctx, r.Compute, "", fmt.Sprintf(
+		return false, c.alloc.NoteLostRoot(ctx, r.Compute, "", fmt.Sprintf(
 			"no host of its store at wire %d or newer is in contact to discard it", nodeapi.VersionLostRootDiscard))
+	}
+
+	// EVERY HOST OF ITS STORE WENT UNHEARD LATELY: nothing is asked, and what it was last refused for stands.
+	if nodes = slices.DeleteFunc(nodes, c.lostRootSilent); len(nodes) == 0 {
+		return false, nil
 	}
 
 	slices.Sort(nodes)
@@ -103,7 +120,7 @@ func (c *Controller) discardLostRoot(ctx context.Context, r *alloc.LostRoot) err
 
 	gens, err := c.alloc.LostRootGenerations(ctx, r.Compute)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	asking, cancel := context.WithTimeout(ctx, lostRootTimeout)
@@ -113,23 +130,34 @@ func (c *Controller) discardLostRoot(ctx context.Context, r *alloc.LostRoot) err
 		Compute: r.Compute, Store: r.Store, Generations: gens,
 	}, nodeplane.WorkspaceDispatch{MinWire: nodeapi.VersionLostRootDiscard})
 
+	// ONE NO PROCESS OF THE HOST TOOK IN TIME IS SILENCE TOO, answered by the plane with no error.
+	if err == nil && cutShort(asking, res, nil) {
+		err = errors.New(res.Error)
+	}
+
 	switch {
 	case err != nil:
-		return errors.Join(fmt.Errorf("discard %s's lost root on %s: %w", r.Compute, host, err),
+		if c.lostRootSilence == nil {
+			c.lostRootSilence = map[string]time.Time{}
+		}
+
+		c.lostRootSilence[host] = c.now()
+
+		return true, errors.Join(fmt.Errorf("discard %s's lost root on %s: %w", r.Compute, host, err),
 			c.alloc.NoteLostRoot(ctx, r.Compute, host, "its host's answer could not be told: "+err.Error()))
 	case !res.OK:
 		c.log.Warn("a lost host's root disk was not discarded", "compute", r.Compute, "store", r.Store, "asked", host,
 			"why", res.Error)
 
-		return c.alloc.NoteLostRoot(ctx, r.Compute, host, res.Error)
+		return true, c.alloc.NoteLostRoot(ctx, r.Compute, host, res.Error)
 	}
 
 	if err := c.alloc.FinishLostRoot(ctx, r.Compute, host); err != nil {
-		return err
+		return true, err
 	}
 
 	c.log.Info("discarded a lost host's root disk", "compute", r.Compute, "store", r.Store, "lost_with", r.Node,
 		"by", host)
 
-	return nil
+	return true, nil
 }

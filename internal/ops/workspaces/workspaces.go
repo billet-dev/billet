@@ -463,14 +463,27 @@ func forceGone(ctx context.Context, env cli.Env, args []string) error {
 
 // printForcedGone says what the operator asserted and what it leads to.
 func printForcedGone(w io.Writer, c workspace.Compute) {
+	if c.GoneProof != workspace.ProofOperatorForced {
+		fmt.Fprintf(w, "Compute %s on %s was already proved gone (%s), so your assertion changed nothing.\n", c.ID, c.Node,
+			c.GoneProof)
+
+		return
+	}
+
 	fmt.Fprintf(w, "Released compute %s on %s on your assertion that it is gone.\n", c.ID, c.Node)
+
+	// A CHECKOUT IS A WORKSPACE'S ALONE.
+	kept := ""
+	if c.Kind == workspace.KindWorkspace {
+		kept = "; its checkout is kept"
+	}
 
 	// WHAT THE ASSERTION LEADS TO (#2336), said where it is made: nothing asks again before the disk goes.
 	if alloc.LeavesARoot(c) {
 		fmt.Fprintf(w, "Its root disk will be discarded from %s by another host of that store, once nothing it "+
-			"carries is wanted; its checkout is kept. If its VMM is in fact still running on a host cut off from the "+
+			"carries is wanted%s. If its VMM is in fact still running on a host cut off from the "+
 			"store, that VMM loses its root disk: power the host off. `billet check` says what is still to be "+
-			"discarded.\n", c.StoreID)
+			"discarded.\n", c.StoreID, kept)
 	}
 }
 

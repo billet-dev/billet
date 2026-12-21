@@ -2,6 +2,8 @@ package firecracker
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -49,5 +51,29 @@ func TestALostRootThisHostHoldsIsNotDiscarded(t *testing.T) {
 
 	if want := []string{gone + " " + h.p.owner + " " + gen}; !slices.Equal(h.disk.lostRoots, want) {
 		t.Errorf("the store was asked for %v, want %v", h.disk.lostRoots, want)
+	}
+}
+
+// A HOST THAT CANNOT SAY WHETHER IT HOLDS A COMPUTE DISCARDS NOTHING OF IT (#2336).
+func TestALostRootIsNotDiscardedWhereTheJailsCannotBeRead(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	h.p.cfg.ChrootBase = filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(h.p.cfg.ChrootBase, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.p.DiscardLostRoot(t.Context(), strings.Repeat("b", 32), nil); err == nil ||
+		!strings.Contains(err.Error(), "could not tell whether this node holds") {
+		t.Errorf("with its jails unread the discard = %v, want could-not-tell", err)
+	}
+
+	h.disk.mu.Lock()
+	defer h.disk.mu.Unlock()
+
+	if len(h.disk.lostRoots) != 0 {
+		t.Errorf("the store was asked for %v", h.disk.lostRoots)
 	}
 }

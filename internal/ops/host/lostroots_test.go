@@ -3,13 +3,16 @@ package host
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 type fakeLostRoots struct {
@@ -75,5 +78,41 @@ func TestCheckSaysWhichLostRootsAreLeftAndWhy(t *testing.T) {
 	if got := say(fakeLostRoots{roots: many}); !strings.Contains(got, "and 3 more") || strings.Contains(got, "c10,") ||
 		!strings.Contains(got, "it is stuck") {
 		t.Errorf("a long list was said as %q, want ten named, the stuck one among them, and the rest counted", got)
+	}
+}
+
+// billet check ITSELF SAYS THEM (#2336), of the ledger its configuration names.
+func TestCheckReportsTheLostRootsOfItsLedger(t *testing.T) {
+	t.Setenv("BILLET_MAINTENANCE", "1")
+
+	cfgPath := checkConfigFixture(t)
+
+	db, err := state.Open(t.Context(), filepath.Join(filepath.Dir(cfgPath), "server"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `INSERT INTO workspace_computes
+			(id, kind, node, provider, store_id, vcpu, memory, phase, gone_proof, created_at)
+			VALUES ('c1', 'browser_session', 'n', 'firecracker', 's', 1, 1, 'gone', 'operator_forced', 't')`)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	out := capture(t, func() {
+		if _, err := runCheck(t.Context(), processEnv(), checkOptions{configPath: cfgPath}); err != nil {
+			t.Errorf("runCheck: %v", err)
+		}
+	})
+
+	if !strings.Contains(out, "c1, lost with n, in s: not asked for yet") {
+		t.Errorf("check says:\n%s\nwant the lost root it holds", out)
 	}
 }
