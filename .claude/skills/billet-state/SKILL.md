@@ -40,6 +40,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **An election is a process that waits for the claim.**
 - **A promotion is as fast as the database's keepalives, and that is the operator's to set.**
 - **Locks and fences are four different things.**
+- **The binding is read before any migration and before any handle is handed back (#2392).**
 - **The release watermark refuses a proved downgrade at every open, and only the control plane raises it.**
 - **A controller's retirement is one row the two controllers contend for, and a `done` row is never deleted.**
 - **A migration says what it moved until a claim records the release, and only a stop is a stop.**

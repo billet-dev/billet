@@ -273,7 +273,8 @@ func migrateCalls(t *testing.T, sources map[string][]byte) []string {
 
 				arg := "other"
 
-				if len(call.Args) == 2 {
+				// THE MODE IS THE SECOND ARGUMENT, whatever follows it (a promotion's claimed deployment).
+				if len(call.Args) >= 2 {
 					switch a := ast.Unparen(call.Args[1]).(type) {
 					case *ast.Ident:
 						arg = a.Name

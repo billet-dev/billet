@@ -131,9 +131,108 @@ func (db *DB) VerifyDeploymentBinding(ctx context.Context, deployment string) er
 		return err
 	}
 
-	if bound == "" || bound == deployment {
+	if bound != "" && bound != deployment {
+		return foreignLedger(deployment, ledgerdb.ReadDeploymentBindingRow{DeploymentID: bound})
+	}
+
+	// AND THE HANDLE IS HELD TO IT FROM HERE ON, where it opened with none: every later transaction compares
+	// against it, so another deployment's first claim after this is refused too (#2392). One it opened with is
+	// never replaced, and a different one is refused rather than adopted.
+	if !db.expected.CompareAndSwap(nil, &deployment) {
+		if expected := db.expectedID(); expected != deployment {
+			return fmt.Errorf("state: this ledger's handle is held to deployment %s, and was asked to verify %s",
+				expected, deployment)
+		}
+	}
+
+	return nil
+}
+
+// refuseForeignBinding refuses a ledger bound to another deployment than expected, read through q (#2392). Whether
+// the ledger can be bound at all is the catalogue's word, never its migration history, which a partial restore can
+// leave with gaps: a ledger with no binding table, an unbound one, and an expected identity of "" (a process whose
+// identity directory holds none yet) all answer nil; a read that fails is could-not-tell, and refuses.
+func refuseForeignBinding(ctx context.Context, be backend, q Querier, expected string) error {
+	if expected == "" {
 		return nil
 	}
 
-	return foreignLedger(deployment, ledgerdb.ReadDeploymentBindingRow{DeploymentID: bound})
+	exists, err := be.bindingTableExists(ctx, q)
+	if err != nil {
+		return fmt.Errorf("state: whether this ledger is bound could not be told, so it was neither migrated nor "+
+			"served: %w", err)
+	}
+
+	if !exists {
+		return nil
+	}
+
+	row, err := ReadQueries(q).ReadDeploymentBinding(ctx)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("state: read this ledger's deployment binding, so it was neither migrated nor served: %w", err)
+	case row.DeploymentID != expected:
+		return foreignLedger(expected, row)
+	}
+
+	return nil
+}
+
+// verifyBindingFirst is the binding's read for a handle that migrates nothing (a standby, a probe, an operator
+// command that could not take the exclusion, an inspection, a completion): before the handle is returned, so
+// nothing announces itself ready, or acts, against another deployment's ledger (#2392).
+func (db *DB) verifyBindingFirst(ctx context.Context) error {
+	return refuseForeignBinding(ctx, db.backend, db.bareReader(), db.expectedID())
+}
+
+// expectedID is the deployment this handle is held to, "" for none yet.
+func (db *DB) expectedID() string {
+	if id := db.expected.Load(); id != nil {
+		return *id
+	}
+
+	return ""
+}
+
+// claimDeploymentAgrees refuses a claim naming another deployment than the identity this handle opened with: the
+// two are the same process's word for which deployment it is, and a migration on the claim's behalf compares the
+// ledger against the claim's.
+func (db *DB) claimDeploymentAgrees(deployment string) error {
+	if expected := db.expectedID(); expected != "" && deployment != "" && expected != deployment {
+		return fmt.Errorf("state: this process opened its ledger as deployment %s and claims it as %s, so nothing was "+
+			"migrated or claimed", expected, deployment)
+	}
+
+	return nil
+}
+
+// WithServerDeployment names the deployment a control plane's configuration says it is (server.deployment_id,
+// #2367), "" for none: the open holds its identity directory to it (another there is ErrDeploymentIDMismatch) and,
+// where the directory holds none yet, holds the ledger's binding to it rather than to nothing (#2392).
+func WithServerDeployment(configured string) OpenOption {
+	return func(m *openMode) { m.serverDeployment = configured }
+}
+
+// expectedDeploymentFor is the deployment an open in stateDir is held to: the identity its directory holds, which
+// must be the configured one where one is configured, or the configured one where the directory holds none; ""
+// where neither says. What could not be read is never none.
+func expectedDeploymentFor(stateDir, configured string) (string, error) {
+	if stateDir == "" {
+		return configured, nil
+	}
+
+	id, found, err := PeekServerDeploymentID(stateDir, configured)
+	if err != nil {
+		return "", fmt.Errorf("state: which deployment this process is could not be told, so the ledger was neither "+
+			"migrated nor served: %w", err)
+	}
+
+	if !found {
+		return configured, nil
+	}
+
+	return id, nil
 }
