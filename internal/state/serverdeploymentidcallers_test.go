@@ -80,7 +80,8 @@ func TestEveryControlPlaneIdentityReadHonoursTheConfiguredOne(t *testing.T) {
 				t.Fatalf("parse %s: %v", rel, err)
 			}
 
-			name := ""
+			// EVERY NAME THE FILE IMPORTS THE PACKAGE BY, since a file may import it twice.
+			names := map[string]bool{}
 
 			for _, im := range file.Imports {
 				p, err := strconv.Unquote(im.Path.Value)
@@ -88,21 +89,26 @@ func TestEveryControlPlaneIdentityReadHonoursTheConfiguredOne(t *testing.T) {
 					t.Fatalf("%s imports %s, which does not unquote: %v", rel, im.Path.Value, err)
 				}
 
-				if p == "github.com/billet-dev/billet/internal/state" {
-					name = "state"
-					if im.Name != nil {
-						name = im.Name.Name
-					}
+				if p != "github.com/billet-dev/billet/internal/state" {
+					continue
+				}
+
+				name := "state"
+				if im.Name != nil {
+					name = im.Name.Name
+				}
+
+				// A DOT IMPORT WOULD HIDE EVERY REFERENCE, so it is refused outright.
+				if name == "." {
+					t.Errorf("%s dot-imports internal/state, which this inventory cannot read", rel)
+				}
+
+				if name != "_" && name != "." {
+					names[name] = true
 				}
 			}
 
-			if name == "" || name == "_" {
-				return nil
-			}
-
-			// A DOT IMPORT WOULD HIDE EVERY REFERENCE, so it is refused outright.
-			if name == "." {
-				t.Errorf("%s dot-imports internal/state, which this inventory cannot read", rel)
+			if len(names) == 0 {
 				return nil
 			}
 
@@ -118,7 +124,7 @@ func TestEveryControlPlaneIdentityReadHonoursTheConfiguredOne(t *testing.T) {
 						return true
 					}
 
-					if x, ok := sel.X.(*ast.Ident); ok && x.Name == name &&
+					if x, ok := sel.X.(*ast.Ident); ok && names[x.Name] &&
 						(sel.Sel.Name == "DeploymentID" || sel.Sel.Name == "PeekDeploymentID") {
 						found[rel+":"+fn.Name.Name]++
 					}
@@ -134,7 +140,7 @@ func TestEveryControlPlaneIdentityReadHonoursTheConfiguredOne(t *testing.T) {
 				if gen, ok := decl.(*ast.GenDecl); ok {
 					ast.Inspect(gen, func(m ast.Node) bool {
 						if sel, ok := m.(*ast.SelectorExpr); ok {
-							if x, ok := sel.X.(*ast.Ident); ok && x.Name == name &&
+							if x, ok := sel.X.(*ast.Ident); ok && names[x.Name] &&
 								(sel.Sel.Name == "DeploymentID" || sel.Sel.Name == "PeekDeploymentID") {
 								found[rel+":(package level)"]++
 							}

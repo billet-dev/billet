@@ -208,7 +208,15 @@ func TestANodeRefusesAProvedMismatchAtOnce(t *testing.T) {
 
 	var peeks atomic.Int32
 
-	peek := func() (string, bool, error) { peeks.Add(1); return "", false, mismatch }
+	// THE SECOND LOOK FINDS AN IDENTITY, so a node that waited past the mismatch would take it and
+	// fail here at once, rather than stall for the bound.
+	peek := func() (string, bool, error) {
+		if peeks.Add(1) == 1 {
+			return "", false, mismatch
+		}
+
+		return "0123456789abcdef0123456789abcdef", true, nil
+	}
 
 	start := time.Now()
 

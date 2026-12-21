@@ -33,16 +33,18 @@ locals {
   # holds each file to `billet init iam`'s output), read and its placeholders replaced: the account
   # and the region FIRST, while the document holds nothing but the generator's, then each whole ARN
   # by its form after those, and the bucket names, so a real value put in is never rewritten (a
-  # deployment named with its region's spelling among them), and the deployment identity
-  # last, which the MicroVM grants are scoped to by the owner tag's value (#2367).
+  # deployment named with its region's spelling among them). THE DEPLOYMENT IDENTITY right after
+  # the account and the region, which the MicroVM grants are scoped to by the owner tag's value
+  # (#2367): after those, so neither can rewrite a real identity, and before any real ARN or bucket
+  # name, which could spell the placeholder (a deployment named it).
   located = {
     for name in ["node", "image-builder", "build-role", "controller"] :
-    name => replace(replace(file("${path.module}/policy/${name}-policy.json"), "000000000000", local.account),
-    "us-west-2", local.region)
+    name => replace(replace(replace(file("${path.module}/policy/${name}-policy.json"), "000000000000", local.account),
+    "us-west-2", local.region), "decafbaddecafbaddecafbaddecafbad", local.deployment_id)
   }
 
   rendered = {
-    for name, doc in local.located : name => replace(replace(replace(replace(replace(replace(replace(replace(replace(doc,
+    for name, doc in local.located : name => replace(replace(replace(replace(replace(replace(replace(replace(doc,
       "arn:aws:lambda:${local.region}:${local.account}:network-connector:TFCONNECTOR", aws_lambdacore_network_connector.sessions.arn),
       "arn:aws:iam::${local.account}:role/TFIMAGEBUILDER", aws_iam_role.image_builder.arn),
       "arn:aws:iam::${local.account}:role/TFBUILDROLE", aws_iam_role.build.arn),
@@ -50,8 +52,7 @@ locals {
       "arn:aws:kms:${local.region}:${local.account}:key/TFBACKUPKEY", aws_kms_key.backups.arn),
       "tfartifactbucket", aws_s3_bucket.artifacts.bucket),
       "tfcontextsbucket", aws_s3_bucket.contexts.bucket),
-      "tfbackupsbucket", aws_s3_bucket.backups.bucket),
-    "decafbaddecafbaddecafbaddecafbad", local.deployment_id)
+    "tfbackupsbucket", aws_s3_bucket.backups.bucket)
   }
 }
 

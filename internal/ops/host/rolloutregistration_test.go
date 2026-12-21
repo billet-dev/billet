@@ -312,6 +312,33 @@ func TestRegistrationJudgesTheBindingAtEveryPoll(t *testing.T) {
 		}
 	})
 
+	// A CONFIG NAMING ANOTHER DEPLOYMENT (#2367), proved at the open, is the trust refusal a poll
+	// would give, answered as one, never a generic failure to read the state.
+	t.Run("the config names another deployment at the open", func(t *testing.T) {
+		l := newRegLedger(t, true)
+		l.register(t, "node-a", regIncarnationNew)
+
+		body, err := os.ReadFile(l.cfgPath)
+		mustOK(t, err)
+
+		at := "  state_dir: " + l.stateDir + "\n"
+		if !strings.Contains(string(body), at) {
+			t.Fatalf("the config has no %q to name a deployment beside", at)
+		}
+
+		mustOK(t, os.WriteFile(l.cfgPath, []byte(strings.Replace(string(body), at,
+			at+"  deployment_id: "+regDeployment2+"\n", 1)), 0o600))
+
+		n := l.polls(t, nil)
+
+		o := l.run(t)
+		mustEndpointRefusal(t, o, outcomeRefused, endpointReasonTrust)
+
+		if !strings.Contains(o.str("why"), "server.deployment_id") || *n != 0 {
+			t.Errorf("why %q polls %d; want the configured identity's refusal before any poll", o.str("why"), *n)
+		}
+	})
+
 	t.Run("the identity moved before the second poll", func(t *testing.T) {
 		l := newRegLedger(t, true)
 

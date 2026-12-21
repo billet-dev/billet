@@ -128,6 +128,13 @@ func cmdRolloutRegistration(ctx context.Context, env cli.Env, args []string) err
 	}
 
 	db, err := openStateInspect(ctx, cfg, dsn)
+
+	// ANOTHER DEPLOYMENT THAN THE CONFIGURED ONE (#2367), proved at the open as at a poll, is the same
+	// trust refusal, never a generic failure to read the state.
+	if errors.Is(err, state.ErrDeploymentIDMismatch) {
+		return answerEndpointRefusal(env, endpointRefuse(endpointReasonTrust, err.Error(), "", ""))
+	}
+
 	if err != nil {
 		return fmt.Errorf("server state: %w", err)
 	}

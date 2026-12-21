@@ -234,16 +234,6 @@ run "every_grant_is_the_generators_with_its_placeholders_replaced" {
     error_message = "a grant still names a placeholder the module replaces"
   }
 
-  # THE MICROVM GRANTS ARE THIS DEPLOYMENT'S BY THE OWNER TAG'S VALUE (#2367), measured honoured by every
-  # action they scope: the node's run, read, token, end and delete, and the builder's create and tagging.
-  assert {
-    condition = (
-      length(regexall("\"aws:ResourceTag/sh.billet.owner\": \"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\"", aws_iam_role_policy.host_node.policy)) == 2 &&
-      length(regexall("\"aws:RequestTag/sh.billet.owner\": \"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\"", aws_iam_role_policy.image_builder.policy)) == 2 &&
-      !strcontains(aws_iam_role_policy.host_node.policy, "\"Null\"") && !strcontains(aws_iam_role_policy.image_builder.policy, "\"Null\"")
-    )
-    error_message = "the MicroVM grants are not scoped to this deployment's identity by the owner tag's value"
-  }
 
   assert {
     condition     = strcontains(aws_iam_role_policy.host_node.policy, "arn:aws:lambda:eu-west-1:123456789012:network-connector:browsers-test")
@@ -1455,6 +1445,12 @@ run "an_existing_deployment_keeps_its_identity" {
     )
     error_message = "a deployment's own identity was replaced, or not named in billet.yaml"
   }
+
+  # THE IDENTITY THE MODULE WOULD CHOOSE OUTLIVES A PIN, kept in state rather than counted by it.
+  assert {
+    condition     = random_id.deployment.byte_length == 16
+    error_message = "pinning the identity takes away the one the module would choose"
+  }
 }
 
 # THE IDENTITY OUTLIVES ITS INPUT: a deployment pinned to its own identity at its first apply keeps it
@@ -1496,4 +1492,65 @@ run "an_identity_billet_would_not_mint_is_refused" {
   }
 
   expect_failures = [var.deployment_id]
+}
+
+# THE MICROVM GRANTS ARE THIS DEPLOYMENT'S BY THE OWNER TAG'S VALUE (#2367), measured honoured by every
+# action they scope, each statement's condition naming the identity the deployment HAS (fixed here
+# apart from the one the module would choose, so naming the chosen one fails), and its code
+# artifacts under that identity's prefix alone.
+run "the_microvm_grants_name_the_deployments_identity" {
+  command = plan
+
+  override_resource {
+    target          = terraform_data.deployment_id
+    override_during = plan
+    values          = { output = "0123456789abcdef0123456789abcdef" }
+  }
+
+  assert {
+    condition = (
+      [for st in jsondecode(aws_iam_role_policy.host_node.policy).Statement : st.Condition if st.Sid == "BilletMicroVMRun"][0] ==
+      { StringEquals = { "aws:ResourceTag/sh.billet.owner" = "0123456789abcdef0123456789abcdef" } } &&
+      [for st in jsondecode(aws_iam_role_policy.host_node.policy).Statement : st.Condition if st.Sid == "BilletMicroVMImageDelete"][0] ==
+      { StringEquals = { "aws:ResourceTag/sh.billet.owner" = "0123456789abcdef0123456789abcdef" } }
+    )
+    error_message = "the node's MicroVM run and image delete are not scoped to the deployment's identity by value"
+  }
+
+  assert {
+    condition = (
+      [for st in jsondecode(aws_iam_role_policy.host_node.policy).Statement : st.Resource if st.Sid == "BilletMicroVMArtifacts"][0] ==
+      ["arn:aws:s3:::browsers-test-artifacts-123456789012/billet-microvm-images/0123456789abcdef0123456789abcdef/billet-*"]
+    )
+    error_message = "the node's code artifacts are not under its own identity's prefix"
+  }
+
+  assert {
+    condition = (
+      [for st in jsondecode(aws_iam_role_policy.image_builder.policy).Statement : st.Condition.StringEquals if st.Sid == "BilletMicroVMImageCreate"][0] ==
+      { "aws:RequestTag/sh.billet.owner" = "0123456789abcdef0123456789abcdef" } &&
+      [for st in jsondecode(aws_iam_role_policy.image_builder.policy).Statement : st.Condition.StringEquals if st.Sid == "BilletMicroVMImageTagOwn"][0] ==
+      { "aws:RequestTag/sh.billet.owner" = "0123456789abcdef0123456789abcdef", "aws:ResourceTag/sh.billet.owner" = "0123456789abcdef0123456789abcdef" } &&
+      length([for st in jsondecode(aws_iam_role_policy.image_builder.policy).Statement : st if st.Sid == "BilletMicroVMImageTag"]) == 0
+    )
+    error_message = "the builder's create and tagging are not scoped to the deployment's identity by value, or it may tag an untagged image"
+  }
+}
+
+# A DEPLOYMENT NAMED THE OWNER PLACEHOLDER keeps its own names in its grants: the identity is put in
+# before any real name is, so it never rewrites one.
+run "a_name_spelling_the_owner_placeholder_is_kept" {
+  command = plan
+
+  variables {
+    name = "decafbaddecafbaddecafbaddecafbad"
+  }
+
+  assert {
+    condition = (
+      [for st in jsondecode(aws_iam_role_policy.host_node.policy).Statement : st.Resource if st.Sid == "BilletMicroVMArtifacts"][0] ==
+      ["arn:aws:s3:::decafbaddecafbaddecafbaddecafbad-artifacts-123456789012/billet-microvm-images/5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/billet-*"]
+    )
+    error_message = "a deployment named the owner placeholder had its bucket's name rewritten in its grant"
+  }
 }
