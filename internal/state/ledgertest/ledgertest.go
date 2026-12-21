@@ -220,3 +220,19 @@ func StageSuccessor(tb testing.TB, db *state.DB, holder string) {
 		tb.Fatalf("ledgertest: stage %s's claim: %v", holder, err)
 	}
 }
+
+// StageForeignBinding binds db's ledger to deployment as that deployment's controller's first claim would, through
+// db, a handle that has not claimed it: the binding a process sees appear when another deployment claims a shared
+// ledger. A claim through db itself is refused, since a handle claims only the deployment it opened as (#2392).
+func StageForeignBinding(tb testing.TB, db *state.DB, deployment string) {
+	tb.Helper()
+
+	if err := db.Tx(tb.Context(), func(tx *sql.Tx) error {
+		return state.WriteQueries(tx).BindDeployment(tb.Context(), ledgerdb.BindDeploymentParams{
+			DeploymentID: deployment,
+			BoundAt:      time.Now().UTC().Format(time.RFC3339Nano),
+		})
+	}); err != nil {
+		tb.Fatalf("ledgertest: bind the ledger to %s: %v", deployment, err)
+	}
+}
