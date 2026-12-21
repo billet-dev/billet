@@ -2,6 +2,7 @@ package state_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
@@ -201,5 +202,50 @@ func TestALedgerFromBeforeTheBindingStillMigrates(t *testing.T) {
 
 	if got := newest(t, dir); got != state.LatestSchemaVersion() {
 		t.Errorf("a ledger from before the binding was left at %d; want it migrated", got)
+	}
+}
+
+// A HANDLE OPENED WHILE THE LEDGER WAS UNBOUND IS REFUSED ONCE ANOTHER DEPLOYMENT'S CLAIM BINDS IT (#2392): an
+// operator's handle beside a controller re-reads the binding in every transaction, read or write.
+func TestAnUnboundOpenIsRefusedOnceAnotherDeploymentBindsTheLedger(t *testing.T) {
+	t.Parallel()
+
+	dir := ledgertest.Dir(t)
+	if _, err := state.DeploymentID(dir); err != nil {
+		t.Fatalf("DeploymentID: %v", err)
+	}
+
+	holder, err := state.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("the controller's open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = holder.Close() })
+
+	operator, err := state.OpenAdmin(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("an operator's open beside the controller, the ledger unbound: %v", err)
+	}
+
+	t.Cleanup(func() { _ = operator.Close() })
+
+	if _, err := holder.ClaimController(t.Context(), "holder", otherDeployment); err != nil {
+		t.Fatalf("ClaimController: %v", err)
+	}
+
+	if _, err := operator.DeploymentBinding(t.Context()); !errors.Is(err, state.ErrForeignLedger) {
+		t.Errorf("a read through the operator's handle once another deployment bound the ledger: %v; want "+
+			"ErrForeignLedger", err)
+	}
+
+	wrote := false
+
+	if err := operator.Tx(t.Context(), func(*sql.Tx) error {
+		wrote = true
+
+		return nil
+	}); !errors.Is(err, state.ErrForeignLedger) || wrote {
+		t.Errorf("a write through the operator's handle once another deployment bound the ledger: %v, ran %t; want "+
+			"ErrForeignLedger before it ran", err, wrote)
 	}
 }

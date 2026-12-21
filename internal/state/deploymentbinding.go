@@ -138,24 +138,26 @@ func (db *DB) VerifyDeploymentBinding(ctx context.Context, deployment string) er
 	return foreignLedger(deployment, ledgerdb.ReadDeploymentBindingRow{DeploymentID: bound})
 }
 
-// deploymentBindingVersion is the migration that made the deployment_binding table: a ledger whose applied set lacks
-// it is from before the binding, and so unbound.
-const deploymentBindingVersion = 45
-
-// refuseForeignBinding refuses a ledger bound to another deployment than expected, read from q where seen, the
-// ledger's applied migrations, says the binding's table was made (#2392). A ledger from before the binding, an
-// unbound one, and an expected identity of "" (a process whose identity directory holds none yet) all answer nil;
-// a read that fails is could-not-tell, and refuses.
-func refuseForeignBinding(ctx context.Context, q ReadOps, seen map[int]appliedMigration, expected string) error {
+// refuseForeignBinding refuses a ledger bound to another deployment than expected, read through q (#2392). Whether
+// the ledger can be bound at all is the catalogue's word, never its migration history, which a partial restore can
+// leave with gaps: a ledger with no binding table, an unbound one, and an expected identity of "" (a process whose
+// identity directory holds none yet) all answer nil; a read that fails is could-not-tell, and refuses.
+func refuseForeignBinding(ctx context.Context, be backend, q Querier, expected string) error {
 	if expected == "" {
 		return nil
 	}
 
-	if _, ok := seen[deploymentBindingVersion]; !ok {
+	exists, err := be.bindingTableExists(ctx, q)
+	if err != nil {
+		return fmt.Errorf("state: whether this ledger is bound could not be told, so it was neither migrated nor "+
+			"served: %w", err)
+	}
+
+	if !exists {
 		return nil
 	}
 
-	row, err := q.ReadDeploymentBinding(ctx)
+	row, err := ReadQueries(q).ReadDeploymentBinding(ctx)
 
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -170,7 +172,8 @@ func refuseForeignBinding(ctx context.Context, q ReadOps, seen map[int]appliedMi
 }
 
 // expectedDeployment is the identity this process's identity directory holds, or "" where it holds none: a fresh
-// host has nothing a ledger's binding could disagree with. What could not be read is never none.
+// host has nothing a ledger's binding could disagree with. What could not be read is never none. Read once, at
+// open, and kept on the handle (DB.expected), so nothing compared later re-reads a file that may have changed.
 func (db *DB) expectedDeployment() (string, error) {
 	if db.stateDir == "" {
 		return "", nil
@@ -191,29 +194,19 @@ func (db *DB) expectedDeployment() (string, error) {
 
 // verifyBindingFirst is the binding's read for a handle that migrates nothing (a standby, a probe, an operator
 // command that could not take the exclusion, an inspection, a completion): before the handle is returned, so
-// nothing announces itself ready, or acts, against another deployment's ledger (#2392). A ledger with no schema yet
-// is unbound.
+// nothing announces itself ready, or acts, against another deployment's ledger (#2392).
 func (db *DB) verifyBindingFirst(ctx context.Context) error {
-	expected, err := db.expectedDeployment()
-	if err != nil || expected == "" {
-		return err
+	return refuseForeignBinding(ctx, db.backend, db.bareReader(), db.expected)
+}
+
+// claimDeploymentAgrees refuses a claim naming another deployment than the identity this handle opened with: the
+// two are the same process's word for which deployment it is, and a migration on the claim's behalf compares the
+// ledger against the claim's.
+func (db *DB) claimDeploymentAgrees(deployment string) error {
+	if db.expected != "" && deployment != "" && db.expected != deployment {
+		return fmt.Errorf("state: this process opened its ledger as deployment %s and claims it as %s, so nothing was "+
+			"migrated or claimed", db.expected, deployment)
 	}
 
-	q := db.bareReader()
-
-	exists, err := db.backend.bookkeepingTableExists(ctx, q)
-	if err != nil || !exists {
-		return err
-	}
-
-	if err := db.backend.checkBookkeepingSchema(ctx, q); err != nil {
-		return err
-	}
-
-	seen, err := readAppliedMigrations(ctx, ReadQueries(q))
-	if err != nil {
-		return err
-	}
-
-	return refuseForeignBinding(ctx, ReadQueries(q), seen, expected)
+	return nil
 }

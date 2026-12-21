@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -235,7 +236,7 @@ func (db *DB) ClaimController(
 
 		// KEPT ON THE HANDLE as well as joined below, so a later attempt from this
 		// same handle that fails still reports it.
-		promoted, err := db.migrate(ctx, openMode{})
+		promoted, err := db.migrate(ctx, openMode{}, deployment)
 		if promoted != nil {
 			moved = promoted
 			db.unclaimedMove = promoted
@@ -335,6 +336,14 @@ func (db *DB) AwaitController(
 
 		if !errors.Is(err, ErrControllerHeld) {
 			return ControllerClaim{}, err
+		}
+
+		// A STANDBY WAITS ONLY BESIDE ITS OWN DEPLOYMENT: another's first claim can bind the ledger after this
+		// handle opened, and waiting on would announce nothing wrong until a promotion refused it (#2392).
+		// A STOP LANDING IN THE READ IS A STOP, never the driver's own error (TestEveryUntransactedReadIsAccountedFor).
+		if err := errors.Join(db.claimDeploymentAgrees(deployment),
+			refuseForeignBinding(ctx, db.backend, db.bareReader(), cmp.Or(deployment, db.expected))); err != nil {
+			return ControllerClaim{}, db.asCancellation(ctx, err)
 		}
 
 		if onWaiting != nil {

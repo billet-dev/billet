@@ -1100,7 +1100,7 @@ func TestAMigrationReportsWhatItMoved(t *testing.T) {
 
 	db := &DB{w: w, backend: newSQLiteBackend(dir)}
 
-	moved, err := db.migrate(t.Context(), openMode{})
+	moved, err := db.migrate(t.Context(), openMode{}, "")
 	if err != nil {
 		t.Fatalf("migrate the rewound ledger: %v", err)
 	}
@@ -1110,7 +1110,7 @@ func TestAMigrationReportsWhatItMoved(t *testing.T) {
 		t.Fatalf("migrating a ledger one version behind reported %+v, want %+v", moved, want)
 	}
 
-	if moved, err := db.migrate(t.Context(), openMode{}); err != nil || moved != nil {
+	if moved, err := db.migrate(t.Context(), openMode{}, ""); err != nil || moved != nil {
 		t.Errorf("migrating a current ledger reported (%+v, %v), want nothing moved", moved, err)
 	}
 }
@@ -1201,7 +1201,7 @@ func TestAMigrationWhoseCommitWasNotAnsweredIsReportedAsUnknown(t *testing.T) {
 
 	db := &DB{w: w, backend: newSQLiteBackend(dir)}
 
-	moved, err := db.migrate(t.Context(), openMode{})
+	moved, err := db.migrate(t.Context(), openMode{}, "")
 	if !errors.Is(err, errReplyLost) {
 		t.Fatalf("a commit whose reply was lost reported %v", err)
 	}
@@ -1283,7 +1283,7 @@ func TestAMigrationStoppedBeforeItsCommitMovedNothing(t *testing.T) {
 
 	db := &DB{w: w, backend: newSQLiteBackend(dir)}
 
-	moved, err := db.migrate(ctx, openMode{})
+	moved, err := db.migrate(ctx, openMode{}, "")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("a migration stopped before its commit reported %v", err)
 	}

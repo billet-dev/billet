@@ -168,6 +168,11 @@ type DB struct {
 	// whether this handle is one that records it: the control plane proper, at
 	// the moment it claims. See ClaimController.
 	runningRelease string
+
+	// expected is the deployment this process's identity directory held when the handle opened, "" for none: what
+	// the ledger's binding is held to before any migration, at every revalidating transaction and while a standby
+	// waits (#2392).
+	expected       string
 	recordsRelease bool
 
 	// claimedEpoch is the controller generation this process claimed, or 0 for a
@@ -440,6 +445,14 @@ func openDir(
 		}
 	}
 
+	// WHICH DEPLOYMENT THIS PROCESS IS, read once, before anything of the ledger is read or changed, and kept on
+	// the handle: every comparison after it, a promotion's migration included, uses this answer and never a file
+	// read again (#2392).
+	expected, err := (&DB{stateDir: stateDir}).expectedDeployment()
+	if err != nil {
+		return nil, errors.Join(err, lock.release())
+	}
+
 	pools, err := be.dataSources()
 	if mode.inspect {
 		pools, err = be.inspectDataSources()
@@ -485,6 +498,7 @@ func openDir(
 		stateDir:          stateDir,
 		maintenanceBypass: maintenanceBypass,
 		runningRelease:    mode.release,
+		expected:          expected,
 		recordsRelease:    mode.records(),
 		startupBudget:     mode.budget(),
 		fencedCh:          make(chan struct{}),
@@ -701,7 +715,7 @@ func openDir(
 	// WHAT THE MIGRATION MOVED IS JOINED TO EVERY FAILURE BELOW IT. A process
 	// that cannot open has still left the ledger on the newer schema, which an
 	// older billet now refuses, and saying only that it failed would hide that.
-	moved, err := db.migrate(startupCtx, mode)
+	moved, err := db.migrate(startupCtx, mode, "")
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("migrate state db: %w", err), moved.orNil(), db.Close())
 	}
@@ -1456,6 +1470,11 @@ func (db *DB) Tx(ctx context.Context, fn func(*sql.Tx) error) error {
 		if err := db.checkReleaseWatermarkIn(ctx, tx); err != nil {
 			return err
 		}
+		// AND THE BINDING, since another deployment's first claim can bind an unbound ledger after this handle
+		// opened (#2392).
+		if err := refuseForeignBinding(ctx, db.backend, tx, db.expected); err != nil {
+			return db.asCancellation(ctx, err)
+		}
 	}
 
 	// THE FENCE, AND ITS POSITION IS THE WHOLE OF IT.
@@ -1568,6 +1587,10 @@ func (db *DB) view(ctx context.Context, opts *sql.TxOptions, fn func(Querier) er
 				return db.asCancellation(ctx, err)
 			}
 		} else if err := verifySchemaIn(ctx, db.backend, tx); err != nil {
+			return db.asCancellation(ctx, err)
+		}
+
+		if err := refuseForeignBinding(ctx, db.backend, tx, db.expected); err != nil {
 			return db.asCancellation(ctx, err)
 		}
 
@@ -2103,7 +2126,9 @@ func readAppliedMigrations(ctx context.Context, q ReadOps) (map[int]appliedMigra
 // can only arrive through the option the structural guard confines; a standby's
 // promotion passes an empty mode and migrates to the newest schema whatever its
 // open was given.
-func (db *DB) migrate(ctx context.Context, mode openMode) (*SchemaMoved, error) {
+// claimDeployment is the deployment a promotion claims as, which its migration holds the ledger's binding to
+// (#2392); "" for an open's, which holds it to the identity the handle opened with.
+func (db *DB) migrate(ctx context.Context, mode openMode, claimDeployment string) (*SchemaMoved, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 
@@ -2111,11 +2136,16 @@ func (db *DB) migrate(ctx context.Context, mode openMode) (*SchemaMoved, error) 
 		defer cancel()
 	}
 
-	// WHICH DEPLOYMENT THIS PROCESS IS, read before the transaction (a file, never inside the writer's slot), and
-	// held against the ledger's binding inside it, before anything is applied (#2392).
-	expected, err := db.expectedDeployment()
-	if err != nil {
-		return nil, err
+	// WHICH DEPLOYMENT THIS PROCESS IS: what the handle opened as, or on a promotion the claim's own, which must
+	// agree with it. Held against the ledger's binding inside the transaction, before anything is applied (#2392).
+	expected := db.expected
+
+	if claimDeployment != "" {
+		if err := db.claimDeploymentAgrees(claimDeployment); err != nil {
+			return nil, err
+		}
+
+		expected = claimDeployment
 	}
 
 	var (
@@ -2125,7 +2155,7 @@ func (db *DB) migrate(ctx context.Context, mode openMode) (*SchemaMoved, error) 
 		committing bool
 	)
 
-	err = db.Tx(ctx, func(tx *sql.Tx) error {
+	err := db.Tx(ctx, func(tx *sql.Tx) error {
 		// FIRST, before the bootstrap DDL: that CREATE TABLE IF NOT EXISTS takes
 		// locks too, and it is where a contended open failed just as readily as
 		// at a numbered migration.
@@ -2161,7 +2191,7 @@ func (db *DB) migrate(ctx context.Context, mode openMode) (*SchemaMoved, error) 
 
 		// ANOTHER DEPLOYMENT'S LEDGER IS NEVER MIGRATED: its own controller, an older binary, would then refuse the
 		// schema it no longer matches. Read under this transaction's exclusion, before any migration is applied.
-		if err := refuseForeignBinding(ctx, ReadQueries(tx), seen, expected); err != nil {
+		if err := refuseForeignBinding(ctx, db.backend, tx, expected); err != nil {
 			return err
 		}
 

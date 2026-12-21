@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 // A STANDBY, THE UPGRADE PROBE AND AN OPERATOR'S OPEN OF A POSTGRESQL LEDGER BOUND TO ANOTHER DEPLOYMENT ARE EACH
@@ -73,5 +74,45 @@ func TestPostgresHandlesRefuseAnotherDeploymentsLedger(t *testing.T) {
 		}
 
 		_ = db.Close()
+	}
+}
+
+// A STANDBY THAT OPENED BESIDE AN UNBOUND LEDGER STOPS WAITING ONCE ANOTHER DEPLOYMENT'S CLAIM BINDS IT (#2392): its
+// wait re-reads the binding each round rather than waiting on until a promotion would refuse.
+func TestAPostgresStandbyStopsWaitingBesideAnotherDeployment(t *testing.T) {
+	dsn := requirePostgresSchema(t, "await")
+	ctx := t.Context()
+
+	standbyDir := t.TempDir()
+
+	own, err := DeploymentID(standbyDir)
+	if err != nil {
+		t.Fatalf("DeploymentID: %v", err)
+	}
+
+	// THE HOLDER MIGRATES AND HOLDS THE EXCLUSION, the ledger unbound.
+	holder, err := OpenPostgres(ctx, t.TempDir(), dsn)
+	if err != nil {
+		t.Fatalf("OpenPostgres: %v", err)
+	}
+
+	t.Cleanup(func() { _ = holder.Close() })
+
+	standby, err := OpenPostgresStandby(ctx, standbyDir, dsn)
+	if err != nil {
+		t.Fatalf("a standby beside an unbound ledger: %v", err)
+	}
+
+	t.Cleanup(func() { _ = standby.Close() })
+
+	if _, err := holder.ClaimController(ctx, "holder", "fedcba9876543210fedcba9876543210"); err != nil {
+		t.Fatalf("ClaimController: %v", err)
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+
+	if _, err := standby.AwaitController(waitCtx, "standby", own, nil); !errors.Is(err, ErrForeignLedger) {
+		t.Errorf("the standby's wait once another deployment bound the ledger: %v; want ErrForeignLedger", err)
 	}
 }

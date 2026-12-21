@@ -321,6 +321,20 @@ func (*postgresBackend) bookkeepingTableExists(ctx context.Context, q Querier) (
 	return exists, nil
 }
 
+// bindingTableExists answers whether the deployment binding's table is there, in this ledger's schema.
+func (*postgresBackend) bindingTableExists(ctx context.Context, q Querier) (bool, error) {
+	var exists bool
+
+	//billet:ignore rawsql // to_regclass reads the catalogue, which is not in sqlc's
+	err := q.QueryRowContext(ctx,
+		`SELECT to_regclass('deployment_binding') IS NOT NULL`).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("inspect the ledger's schema for its deployment binding: %w", err)
+	}
+
+	return exists, nil
+}
+
 // userTables lists the ledger's own tables.
 //
 // SCOPED TO current_schema(), because a deployment may share a database with
