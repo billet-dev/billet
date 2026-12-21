@@ -930,7 +930,6 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 		if done := owed.s.once(t.Context()); !done || owed.removes != 2 {
 			t.Errorf("the owed flush was not asked again (%d removals) or the settling not ended (%t)", owed.removes, done)
 		}
-
 	})
 
 	// SOMETHING AT THE RECORD'S NAME THAT IS NO RECORD is not billet's to write over or remove (#2329):
@@ -1039,7 +1038,9 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 
 		r.now = r.now.Add(idleLandWithin - time.Second)
 
-		if r.s.once(t.Context()); !r.marked {
+		r.s.once(t.Context())
+
+		if !r.marked {
 			t.Fatal("an unbacked record was removed before a stop had the time to land")
 		}
 
