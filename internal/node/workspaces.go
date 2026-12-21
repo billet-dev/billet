@@ -418,6 +418,11 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 		GoldenBrowser: cmd.BrowserGolden,
 	}
 
+	// ITS ROOT HELD TO WHAT IT RESERVED (VersionGoldenRootHold, #516 stage 4c).
+	if cmd.RootHeld {
+		spec.RootHeld, spec.RootReserved, spec.ExpectedStore = true, cmd.RootReserved, cmd.Store
+	}
+
 	// AN APPLICATION IS BUILT OR REFUSED, NEVER DROPPED (#518): a backend that brings none up
 	// would build the image alone under a golden recording one, so the build is refused
 	// before anything is asked of it, and answered as one that started nothing.
@@ -474,7 +479,23 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 		return err
 	}
 
+	if cmd.RootHeld {
+		if err := r.rootHeldIn(ctx, cmd.Store, out); err != nil {
+			out.NothingStarted = r.nothingStarted(ctx, name)
+			out.NotAttempted = out.NothingStarted && out.RootRefused == nodeapi.RootUnmeasured
+
+			return err
+		}
+	}
+
 	if _, err := r.provider.Launch(ctx, spec); err != nil {
+		// A ROOT REFUSED BEFORE ANYTHING WAS CLONED SAYS WHY, in the wire's closed words (#516 stage 4c).
+		refused, isRoot := errors.AsType[*provider.RootRefused](err)
+		if isRoot {
+			out.RootRefused = nodeapi.RootRefusal(refused.Reason)
+			out.RootNeeded, out.RootGeneration = refused.Bytes, refused.Generation
+		}
+
 		// A BUILD REFUSED FOR AN ADDRESS ITS NODE CANNOT VOUCH FOR SAYS NOTHING OF IT (#1509): its
 		// answer goes stale with the clock, so a launch begun fresh can be refused for it, and the
 		// build is asked again rather than ended.
@@ -482,6 +503,10 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 			ownAddressLearned(r.provider) == nil) {
 			out.NothingStarted = r.nothingStarted(ctx, name)
 		}
+
+		// A SIZE OR A STORE IT COULD NOT READ IS COULD-NOT-TELL, asked again, never a refusal.
+		out.NotAttempted = out.NotAttempted || (isRoot && out.NothingStarted &&
+			out.RootRefused == nodeapi.RootUnmeasured)
 
 		return fmt.Errorf("start golden build %s: %w", name, err)
 	}
@@ -2465,4 +2490,37 @@ func providerGenerationEvidence(e nodeapi.GenerationEvidence) provider.Generatio
 		Workspace: e.Workspace, Generation: e.Generation, Source: e.Source, Fingerprint: e.Fingerprint,
 		Record: e.Record, State: e.State, Memory: e.Memory, SystemSnap: e.SystemSnap, VolumeSnap: e.VolumeSnap,
 	}
+}
+
+// rootHeldIn refuses a held golden build (#516 stage 4c) on a provider that holds no root, or on a node whose
+// store, as it registers it (provider.GoldenStore, read as a listing reads it), is not store: said in out's
+// closed words, a store it could not read as could-not-tell.
+func (r *Runner) rootHeldIn(ctx context.Context, store string, out *nodeapi.WorkspaceResult) error {
+	if _, ok := r.provider.(provider.RootHolder); !ok {
+		out.RootRefused = nodeapi.RootUnheld
+
+		return errors.New("this node's provider holds no golden build's root to what it reserved")
+	}
+
+	ids, ok := r.provider.(provider.GoldenStore)
+	if !ok {
+		out.RootRefused = nodeapi.RootStoreMismatch
+
+		return errors.New("this node's provider says no store it is on, and the build was placed in one")
+	}
+
+	id, err := ids.StoreID(ctx)
+	if err != nil {
+		out.RootRefused = nodeapi.RootUnmeasured
+
+		return fmt.Errorf("read which store this node is on: %w", err)
+	}
+
+	if id != store {
+		out.RootRefused = nodeapi.RootStoreMismatch
+
+		return fmt.Errorf("this node is on store %s, and the build was placed in %s", id, store)
+	}
+
+	return nil
 }

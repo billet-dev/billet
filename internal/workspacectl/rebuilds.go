@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -78,6 +79,9 @@ type Rebuilds struct {
 	// unrestorableWaits is when a golden no host can restore is asked its rebuild again, by its id,
 	// after GitHub could not tell, no host had room, the cap was spent or it was refused (#1928).
 	unrestorableWaits map[string]time.Time
+	// storage holds an owed rebuild, a pre-approved request or an unrestorable golden's rebuild the
+	// deployment's storage limit refused until room is freed or it is owed anew (#516 stage 4c).
+	storage *storageHolds
 }
 
 // RebuildOption configures Rebuilds.
@@ -110,7 +114,7 @@ func NewRebuilds(a *alloc.Allocator, cfg *config.WorkspacesConfig, access Rebuil
 		turnAt:    map[int64]map[string]time.Time{},
 		cadenceAt: map[int64]map[string]time.Time{},
 		capSaid:   map[int64]time.Time{}, requestWaits: map[string]time.Time{},
-		unrestorableWaits: map[string]time.Time{}}
+		unrestorableWaits: map[string]time.Time{}, storage: newStorageHolds()}
 	for _, opt := range opts {
 		opt(r)
 	}
@@ -661,6 +665,12 @@ func (r *Rebuilds) ask(ctx context.Context, settings config.GoldenSettings, w wa
 		return nil
 	}
 
+	// REFUSED FOR STORAGE, ASKED AGAIN ONLY ONCE ROOM IS FREED, OR ONCE IT IS OWED ANEW (#516 stage 4c).
+	if held, err := r.storage.holds(ctx, r.alloc, rebuildKey(row.RepositoryID), owedKey(row), now); held ||
+		err != nil {
+		return err
+	}
+
 	// A REBUILD OF ITS GOLDEN NO HOST COULD RESTORE BUILDS (#1928): it is waited for, since two builds
 	// of one scope would race to be its newest, and once published it is the newest this compares.
 	unsettled, err := r.alloc.UnsettledGoldens(ctx)
@@ -794,6 +804,13 @@ func (r *Rebuilds) ask(ctx context.Context, settings config.GoldenSettings, w wa
 	golden, err := r.alloc.RequestGoldenRebuild(ctx, admitted, row.QueuedCommit, g.ID, settings.MaxConcurrentBuilds)
 
 	switch {
+	case refusedForStorage(err):
+		// HELD, NOT ASKED AGAIN EVERY POLL: a deployment at its limit has no room for a rebuild's second disk
+		// until something's removal is proved, and its cadence, once due, owes it anew.
+		r.log.Warn("a golden's rebuild is refused for storage; it is asked again once room is freed, or once "+
+			"it is owed anew", "repository", g.Scope, "reason", err)
+
+		return r.storage.hold(ctx, r.alloc, rebuildKey(row.RepositoryID), owedKey(row), now.Add(holdBound(w)))
 	case errors.Is(err, alloc.ErrRebuildsAtCap), errors.Is(err, alloc.ErrNoCapacity):
 		r.waitUntil[row.RepositoryID] = now.Add(settings.Poll)
 		r.log.Info("a golden's rebuild waits for room", "repository", g.Scope, "reason", err)
@@ -944,6 +961,15 @@ func (r *Rebuilds) requests(ctx context.Context, settings config.GoldenSettings)
 			continue
 		}
 
+		// REFUSED FOR STORAGE, APPROVED AGAIN ONLY ONCE ROOM IS FREED (#516 stage 4c).
+		if held, err := r.storage.holds(ctx, r.alloc, requestKey(req.ID), "", now); held || err != nil {
+			if err != nil {
+				errs = append(errs, err)
+			}
+
+			continue
+		}
+
 		built, err := ApproveGoldenRequest(ctx, r.cfg, r.access, r.alloc, req.ID, alloc.GoldenBuildRequest{
 			Image: entry.Image, VCPU: entry.VCPU, Memory: entry.Memory}, "pre-approved")
 
@@ -956,6 +982,16 @@ func (r *Rebuilds) requests(ctx context.Context, settings config.GoldenSettings)
 				req.Scope, "reason", err)
 		case errors.Is(err, alloc.ErrHasGolden):
 			// SETTLED NEXT PASS, as answered by the golden published since it was asked.
+		case refusedForStorage(err):
+			// REFUSED FOR STORAGE IS NO REFUSAL OF THE REQUEST (#516 stage 4c): the deployment has no room
+			// now, which a removal frees. What the limit summed, other owners' workspaces among it, stays in
+			// the operator's log, never the request's detail, which its requester reads.
+			r.log.Warn("a pre-approved request for a first golden waits for storage", "request", req.ID,
+				"repository", req.Scope, "reason", err)
+
+			if herr := r.storage.hold(ctx, r.alloc, requestKey(req.ID), "", now.Add(storageHoldMost)); herr != nil {
+				errs = append(errs, herr)
+			}
 		case err != nil && errors.Is(err, alloc.ErrWorkspaceRefused):
 			refused, rerr := r.alloc.RefuseGoldenRequest(ctx, req.ID, "pre-approval", err.Error())
 			if rerr != nil {
@@ -983,4 +1019,31 @@ func (r *Rebuilds) requests(ctx context.Context, settings config.GoldenSettings)
 	}
 
 	return errors.Join(errs...)
+}
+
+// storageHoldMost is the longest a build refused for storage is held with no room freed before it is asked
+// again (#516 stage 4c), where nothing else would owe it anew.
+const storageHoldMost = 24 * time.Hour
+
+// rebuildKey, requestKey and unrestorableKey name what a storage hold holds.
+func rebuildKey(repository int64) string { return "rebuild:" + strconv.FormatInt(repository, 10) }
+
+func requestKey(id string) string { return "request:" + id }
+
+func unrestorableKey(id string) string { return "unrestorable:" + id }
+
+// owedKey is what a rebuild is owed for, its head, its reason and the golden it replaces: a comparison that
+// owes the same again is the same obligation, whenever it was written.
+func owedKey(row workspace.GoldenRebuild) string {
+	return row.QueuedCommit + " " + string(row.QueuedReason) + " " + row.QueuedAgainst
+}
+
+// holdBound is how long a rebuild refused for storage is held with no room freed: its declaration's cadence,
+// or storageHoldMost where it declares none.
+func holdBound(w watched) time.Duration {
+	if w.rebuild.Every > 0 {
+		return w.rebuild.Every
+	}
+
+	return storageHoldMost
 }

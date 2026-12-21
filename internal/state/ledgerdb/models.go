@@ -331,6 +331,10 @@ type Golden struct {
 	DiskBytes         int64
 	ListingUnread     int64
 	FamilyOwed        int64
+	ReservedBytes     int64
+	RootHeld          int64
+	RefusedRootBytes  int64
+	RefusedReason     string
 }
 
 type GoldenCopy struct {

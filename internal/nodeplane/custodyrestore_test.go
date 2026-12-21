@@ -372,7 +372,7 @@ func TestAClaimSayingAHashForTheClaimantChangesNothing(t *testing.T) {
 	}
 }
 
-// A MOVE RECORDED WITHOUT A HASH IS NOT RESTORED (#2345): before migration 180, or by a claimant whose
+// A MOVE RECORDED WITHOUT A HASH IS NOT RESTORED (#2345): before migration 181, or by a claimant whose
 // registration said none or is not kept, the ledger keeps the claimant and no hash, and a fence restored
 // from it could never be lifted by a proof, so after a restart the current process is admitted as it was,
 // by its registration or beside the claimant's plain claim, and the ledger is left as it was.

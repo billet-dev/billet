@@ -1445,6 +1445,15 @@ func (a *Allocator) afterComputeEndedTx(ctx context.Context, q state.WriteOps, c
 			}
 		}
 
+		// A BUILDER REFUSED STARTED NOTHING, so its failed golden owes no proof its family is gone (#516 stage 4c),
+		// whoever failed it first: a cancellation, a refusal of its root, or its end just above. A reservation
+		// it took ends with it, with no listing to wait on.
+		if c.Phase == workspace.PhaseRefused {
+			if _, err := q.ClearFailedFamilyOwed(ctx, golden.ID); err != nil {
+				return fmt.Errorf("alloc: settle golden %s's family: %w", golden.ID, err)
+			}
+		}
+
 		return nil
 	}
 

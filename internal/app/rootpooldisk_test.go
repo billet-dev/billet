@@ -388,9 +388,10 @@ func TestAPoolNodesDiskHasEveryCapabilityTheProviderAsksFor(t *testing.T) {
 	// restores a golden or resumes a suspension (rootUseOf gives each the store's, #514), and
 	// the store's makes its clone only where it names, which a disk without RecordingRootDisk
 	// does. A job's root on the pool is never held either: nothing of it is written back to
-	// the store (#1554).
+	// the store (#1554). Nor is a generation's size read from it: a golden build's root is the store's
+	// (#516 stage 4c).
 	has(reflect.TypeFor[*thinroot.Disk](), "a job's root disk on a pool node", onLaunch, "completionRootResolver",
-		"GoldenRootDisk", "HeldRootDisk", "WorkspaceSuspensions")
+		"GoldenRootDisk", "HeldRootDisk", "WorkspaceSuspensions", "generationSizer")
 	has(reflect.TypeFor[cephRootDisk](), "the store's root disk on a pool node", onLaunch, "RecordingRootDisk")
 }
 

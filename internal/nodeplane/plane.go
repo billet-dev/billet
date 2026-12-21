@@ -2788,7 +2788,7 @@ func (p *Plane) AdoptOwnershipRestoring(
 // restoreProvedLocked restores the fences the ledger keeps on node's leases (#2345): each lease's proved
 // holder is its owner, marked proved, with its request and hash, where this plane holds no record of it or
 // only a guess (an adoption, with no request). A record this plane made is never replaced, and a move with
-// no recorded hash (before migration 180) is not restored, since no proof could ever lift its fence.
+// no recorded hash (before migration 181) is not restored, since no proof could ever lift its fence.
 func (p *Plane) restoreProvedLocked(node string, proved map[string]ProvedOwner) {
 	for id, pr := range proved {
 		p.restoreOneLocked(node, id, pr)

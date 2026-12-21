@@ -275,6 +275,15 @@ func (f *removerFake) Where(context.Context) (string, error) {
 	return p, nil
 }
 
+// testHomeNamespace is the namespace a test's cluster names a home's objects in.
+const testHomeNamespace = "fsvolumens__billet_h0123456789abcdef0123456789abcdef"
+
+func (f *removerFake) Namespace(o agentauth.Owner) string {
+	f.calls = append(f.calls, fmt.Sprintf("namespace org %d user %d", o.Org, o.User))
+
+	return testHomeNamespace
+}
+
 func (f *removerFake) RemovalAvailable(context.Context) error {
 	f.calls = append(f.calls, "available")
 
@@ -328,11 +337,18 @@ func TestAHomeIsRecordedRemovedOnlyOnTheClustersProof(t *testing.T) {
 			homes.asked, homeFirst)
 	}
 
-	if !slices.Equal(homes.calls, []string{"available", "where", "where", "remove org 9 user 10", "where"}) ||
+	if !slices.Equal(homes.calls, []string{"available", "where", "where", "remove org 9 user 10", "where",
+		"namespace org 9 user 10"}) ||
 		len(a.calls) != 4 || a.calls[0] != "begin cephfs cephfs fsid homes/billet operator" ||
 		a.calls[1] != "claim r1 "+homeFirst || a.calls[2] != "deleting r1" || !strings.HasPrefix(a.calls[3], "finish r1 ") {
 		t.Fatalf("the cluster was asked %v and the ledger %v; want the cap, the admission, the run's claim and its "+
 			"delete, the removal, then done by the run", homes.calls, a.calls)
+	}
+
+	// DONE SAYS THE HOME'S NAMESPACE IS UNCHECKED, by its name, since a raw object outlives the purge.
+	if !strings.Contains(a.calls[3], "namespace "+testHomeNamespace+" is unchecked") ||
+		!strings.Contains(a.calls[3], "-N "+testHomeNamespace+" ls") {
+		t.Errorf("the removal was recorded %q; want its namespace named unchecked, with how to list it", a.calls[3])
 	}
 
 	// NO CAP OPENS NOTHING.
@@ -489,6 +505,8 @@ type heldRemover struct {
 }
 
 func (*heldRemover) RemovalAvailable(context.Context) error { return nil }
+
+func (*heldRemover) Namespace(agentauth.Owner) string { return testHomeNamespace }
 
 func (h *heldRemover) Where(context.Context) (string, error) {
 	h.mu.Lock()
@@ -1682,6 +1700,8 @@ type incarnationCluster struct {
 }
 
 func (*incarnationCluster) RemovalAvailable(context.Context) error { return nil }
+
+func (*incarnationCluster) Namespace(agentauth.Owner) string { return testHomeNamespace }
 
 func (*incarnationCluster) Where(context.Context) (string, error) {
 	return "cephfs fsid homes/billet", nil

@@ -182,3 +182,19 @@ func (b *ByteSize) UnmarshalYAML(node *yaml.Node) error {
 
 // MarshalYAML writes the human form so a rewritten config stays readable.
 func (b ByteSize) MarshalYAML() (any, error) { return b.String(), nil }
+
+// WholeMiB is b rounded up to a whole MiB, as a store provisions a root disk's capacity (#516 stage 4c): what
+// a golden build's reservation and its node's hold both read a requested disk as, so neither is less than the
+// clone the store makes. None is 0; a size whose rounding would not fit is the largest.
+func (b ByteSize) WholeMiB() int64 {
+	if b <= 0 {
+		return 0
+	}
+
+	mib := (int64(b)-1)/int64(MiB) + 1
+	if mib > math.MaxInt64/int64(MiB) {
+		return math.MaxInt64
+	}
+
+	return mib * int64(MiB)
+}

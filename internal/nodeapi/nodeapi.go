@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 136
+	Version = 137
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1735,6 +1735,18 @@ const (
 	// node's client drops the field; the plane measures from it as at VersionGoldenStorage and settles nothing
 	// from it. MinVersion does not move.
 	VersionGoldenListingProof = 136
+
+	// VersionGoldenRootHold is the version from which a golden build's node holds its root to what the build
+	// reserved and to the store it was placed in (WorkspaceCommand.RootHeld, RootReserved and Store, #516 stage
+	// 4c): before anything is cloned, it refuses a root past the reservation, a store other than the one named,
+	// or a root whose size it cannot read, answering nothing started with a closed reason
+	// (WorkspaceResult.RootRefused) and, for a root past its reservation, what that root needs and the
+	// generation it resolved. Under server.workspaces.max_storage a build is admitted against the limit only on
+	// a node at it.
+	//
+	// REPORTED, NEVER REFUSED: below it a node holds nothing, the node's client drops the result's fields, and
+	// the plane admits no build placed there, charging it from its capture. MinVersion does not move.
+	VersionGoldenRootHold = 137
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id

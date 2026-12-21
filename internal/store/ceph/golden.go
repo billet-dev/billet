@@ -1671,3 +1671,19 @@ func familyBytes(snaps []snapshot) int64 {
 
 	return int64(largest)
 }
+
+// GenerationBytes is the provisioned size of image's generation, written name@generation, in the image pool
+// (#516 stage 4c): what a golden build's root, cloned from it, holds before it is grown. One the pool does not
+// hold is ErrNoSuchImage, a generation gone (GenerationGone), as a clone of it would say.
+func (c *Client) GenerationBytes(ctx context.Context, image string) (int64, error) {
+	if !snapshotSpec.MatchString(image) {
+		return 0, fmt.Errorf("ceph: %s names no generation", bounded(image))
+	}
+
+	size, err := c.imageSize(ctx, c.cfg.ImagePool+"/"+image)
+	if errors.Is(err, ErrNoSuchGolden) {
+		return 0, fmt.Errorf("%w: %s", ErrNoSuchImage, bounded(image))
+	}
+
+	return size, err
+}
