@@ -181,3 +181,23 @@ func TestALostRootIsJudgedAgainBeforeItsMove(t *testing.T) {
 		}
 	}
 }
+
+// A GOLDEN'S OWN DISK IS NEVER TAKEN FOR ITS BUILDER'S LOST ROOT (#2336): renamed at its capture, it is under another
+// name, so the builder's root is already gone and the golden is as it was; and a builder lost with its snapshot taken
+// and its rename not made keeps the disk, since nobody can name that snapshot.
+func TestAGoldensDiskIsNeverItsBuildersLostRoot(t *testing.T) {
+	t.Parallel()
+
+	f := newSuspendFake(t)
+	c := suspendClient(t, f)
+	golden := GoldenPrefix + testLostCompute
+	f.images[golden] = &suspendImage{name: golden, id: "g", meta: map[string]string{}, snaps: []string{"g20261221000000"}}
+
+	if err := c.DiscardLostRoot(t.Context(), testLostCompute, testDeployment, nil); err != nil {
+		t.Fatalf("the lost root of a builder whose disk became its golden = %v, want it already gone", err)
+	}
+
+	if img := f.images[golden]; img == nil || len(img.snaps) != 1 || len(f.changed()) != 0 {
+		t.Errorf("the golden is %+v after %v, want it untouched", img, f.changed())
+	}
+}

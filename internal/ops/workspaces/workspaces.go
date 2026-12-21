@@ -451,17 +451,22 @@ func forceGone(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	fmt.Fprintf(env.Stdout, "Released compute %s on %s on your assertion that it is gone.\n", c.ID, c.Node)
+	printForcedGone(env.Stdout, c)
+
+	return nil
+}
+
+// printForcedGone says what the operator asserted and what it leads to.
+func printForcedGone(w io.Writer, c workspace.Compute) {
+	fmt.Fprintf(w, "Released compute %s on %s on your assertion that it is gone.\n", c.ID, c.Node)
 
 	// WHAT THE ASSERTION LEADS TO (#2336), said where it is made: nothing asks again before the disk goes.
 	if c.StoreID != "" {
-		fmt.Fprintf(env.Stdout, "Its root disk will be discarded from %s by another host of that store, once nothing it "+
+		fmt.Fprintf(w, "Its root disk will be discarded from %s by another host of that store, once nothing it "+
 			"carries is wanted; its checkout is kept. If its VMM is in fact still running on a host cut off from the "+
 			"store, that VMM loses its root disk: power the host off. `billet check` says what is still to be "+
 			"discarded.\n", c.StoreID)
 	}
-
-	return nil
 }
 
 // forgetStore records an operator's acknowledgement that a store is gone for good

@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
@@ -207,5 +208,65 @@ func TestALostRootRefusedStaysOwedAndSaysWhy(t *testing.T) {
 		!strings.Contains(roots[0].Detail, "no host of its store at wire 138 or newer") {
 		t.Errorf("with only an older host the root was asked for %d times and is %+v (%v), want it owed and said", len(asks),
 			roots, err)
+	}
+}
+
+// A RECOVERY'S CHECKS ARE REMEMBERED BY THE PROCESS THAT MADE THEM ALONE (#2336): a controller that restarted, or took
+// over, holds the root until the checks pass again. Its golden retired meanwhile, they do not, and nothing is given up.
+func TestARestartedControllerHoldsALostRootUntilTheRecoveryPassesAgain(t *testing.T) {
+	t.Parallel()
+
+	for name, retired := range map[string]bool{"the golden is still there": false, "the golden was retired": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+			ctl, a, w, ws := lostMidSuspend(t, nodeapi.Version)
+
+			w.mu.Lock()
+			w.lostRootWhy = "it is open by client.7"
+			w.mu.Unlock()
+
+			if err := a.RequestRecover(ctx, ws.ID, "octocat"); err != nil {
+				t.Fatal(err)
+			}
+
+			// ADMITTED AND ASKED FOR ONCE, REFUSED BY THE STORE, so the root is still there; and held all along as
+			// the ledger says it, which is what billet check reads.
+			passes(t, ctl, 1)
+
+			roots, err := a.LostRoots(ctx)
+			if asks, _ := w.lostRootAsks(); len(asks) != 1 || err != nil || len(roots) != 1 || !roots[0].Held ||
+				!roots[0].Recovering {
+				t.Fatalf("after one pass the root was asked for %d times and is %+v (%v)", len(asks), roots, err)
+			}
+
+			if retired {
+				if err := a.RetireGolden(ctx, ws.GoldenID); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// PAST ITS PACE, so only the checks can hold it.
+			next, err := workspacectl.New(a, w, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+				Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, ctlDeployment, nil,
+				workspacectl.WithInterval(time.Hour, time.Nanosecond), workspacectl.WithWriteAccess(grantedAccess{}),
+				workspacectl.WithGenerationKeys(fixedGenerationKeys{}),
+				workspacectl.WithClock(func() time.Time { return time.Now().Add(time.Hour) }))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			passes(t, next, 1)
+
+			want := 2
+			if retired {
+				want = 1
+			}
+
+			if asks, _ := w.lostRootAsks(); len(asks) != want {
+				t.Errorf("the restarted controller brought the asks to %d, want %d", len(asks), want)
+			}
+		})
 	}
 }
