@@ -107,10 +107,16 @@ func (l *Listener) recoverSession(ctx context.Context, cause error) error {
 		l.sessionFailures++
 		delay := reopenDelay(l.sessionFailures)
 
-		l.log.Error("this tier's message session failed after the client's own retries, so "+
-			"GitHub is not assigning it work; reopening it. Every other tier keeps serving, "+
-			"and this one keeps its running jobs and their leases",
-			"tier", l.tier, "failures", l.sessionFailures, "retry_in", delay, "error", cause)
+		// A SET MADE AGAIN is a reason to replace a session that still answers, not its failure.
+		if errors.Is(cause, errScaleSetRemade) {
+			l.log.Warn("replacing this tier's message session, because its scale set was made again under a "+
+				"new id; it keeps its running jobs and their leases", "tier", l.tier, "retry_in", delay)
+		} else {
+			l.log.Error("this tier's message session failed after the client's own retries, so "+
+				"GitHub is not assigning it work; reopening it. Every other tier keeps serving, "+
+				"and this one keeps its running jobs and their leases",
+				"tier", l.tier, "failures", l.sessionFailures, "retry_in", delay, "error", cause)
+		}
 
 		timer := time.NewTimer(delay)
 
@@ -193,6 +199,52 @@ func (l *Listener) openFirstSession(ctx context.Context) error {
 	l.followScaleSet(ctx)
 
 	return nil
+}
+
+// remadeCheckEvery is how often a tier's listener asks whether its scale set was made again under
+// another id (#2377). A session open on a deleted set goes on answering empty polls for about an hour,
+// until its refresh falls due and is refused (D1, measured 2026-12-20: 1h0m54s after it opened), so a
+// failed poll says so only that late, and asking says so within this period. Each ask is two calls to the Actions service with the target's token (its runner group,
+// then its set by name), so a deployment of n tiers makes 24n an hour, a budget not measured; a set
+// made again is served within this much more of its deletion.
+const remadeCheckEvery = 5 * time.Minute
+
+// remadeAskWithin bounds one ask, which runs on the poll goroutine through a client that serializes
+// its target's calls: a slow lookup holds this tier's poll and that target's other calls no longer.
+const remadeAskWithin = 30 * time.Second
+
+// askRemade asks the check within its bound.
+func (l *Listener) askRemade(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, remadeAskWithin)
+	defer cancel()
+
+	return l.remadeCheck(ctx)
+}
+
+// errScaleSetRemade is the cause of a recovery a proof of a set made again started: not a failure of
+// the session, which still answers, but the reason to replace it.
+var errScaleSetRemade = errors.New("server: this tier's scale set was made again under another id")
+
+// remadeDue reports whether the set is asked about now, starting the period at the first pass.
+func (l *Listener) remadeDue() bool {
+	if l.remadeCheck == nil || l.reopen == nil {
+		return false
+	}
+
+	now := l.clock()
+	if l.remadeCheckedAt.IsZero() {
+		l.remadeCheckedAt = now
+
+		return false
+	}
+
+	if now.Sub(l.remadeCheckedAt) < remadeCheckEvery {
+		return false
+	}
+
+	l.remadeCheckedAt = now
+
+	return true
 }
 
 // keptForgetter forgets a scale set's kept assignments, as a teardown does for a deleted set.

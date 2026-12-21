@@ -411,6 +411,10 @@ type Listener struct {
 	// opened on (WithScaleSetSource), which it follows after every open (#2377).
 	scaleSetID int64
 	setOf      func() int
+	// remadeCheck proves the tier's set was made again (WithRemadeCheck), asked every
+	// remadeCheckEvery from remadeCheckedAt on the poll goroutine.
+	remadeCheck     func(context.Context) bool
+	remadeCheckedAt time.Time
 	// kept is the tier's kept assignments (#950), the poll goroutine's alone; see
 	// keptBook.
 	kept keptBook
@@ -1068,6 +1072,15 @@ func (l *Listener) Run(ctx context.Context) error {
 		// in.
 		l.forceDestroy(pollCtx)
 		l.stepped(&step, StepForceDestroy)
+
+		// A SET MADE AGAIN IS FOLLOWED THOUGH ITS SESSION STILL ANSWERS (#2377): proved by the
+		// check, it replaces the session as a failed poll does, below. Never while a recovery is
+		// under way, whose open may be moving the set, nor by a process no longer the controller.
+		if !draining && l.recoverCause == nil && !l.fenced() && l.remadeDue() && l.askRemade(pollCtx) {
+			l.recoverCause = errScaleSetRemade
+		}
+
+		l.stepped(&step, StepRemadeCheck)
 
 		if !draining {
 			// RECONCILED EVEN WHILE QUIESCED, but to GITHUB'S OWN ASSIGNED COUNT

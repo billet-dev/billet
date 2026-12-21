@@ -58,6 +58,9 @@ const (
 	StepAdmission = "admission"
 	// StepForceDestroy is carrying out an operator's force-destroy, if one is asked.
 	StepForceDestroy = "force_destroy"
+	// StepRemadeCheck is asking, every remadeCheckEvery, whether the tier's scale set was made
+	// again under another id (#2377).
+	StepRemadeCheck = "remade_check"
 	// StepReconcilePool is reconciling the pool to GitHub's assigned count before a poll.
 	StepReconcilePool = "reconcile_pool"
 	// StepReportCapacity is reporting the capacity a poll is about to advertise.
@@ -82,7 +85,7 @@ const (
 
 // Steps is every step name, for a metric that declares its labels.
 var Steps = []string{StepCarried, StepRecoverSession, StepDrain, StepStrandedEscrow, StepAdoptedCapacity,
-	StepAdmission, StepForceDestroy, StepReconcilePool, StepReportCapacity, StepPublishCapacity,
+	StepAdmission, StepForceDestroy, StepRemadeCheck, StepReconcilePool, StepReportCapacity, StepPublishCapacity,
 	StepMessageAdmission, StepAfterMessage, StepHandBackEscrow, StepIdleReconcilePool, StepReleaseEscrow,
 	StepIdleReportCapacity}
 
