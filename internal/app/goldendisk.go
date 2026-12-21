@@ -35,6 +35,7 @@ var (
 
 	// A SUSPENDED WORKSPACE'S DISKS (#514), which only the store keeps.
 	_ firecracker.WorkspaceSuspensions = cephRootDisk{}
+	_ firecracker.LostRoots            = cephRootDisk{}
 )
 
 // ReclaimGolden reclaims builder's golden, answering the store's refusal of one still

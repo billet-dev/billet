@@ -282,6 +282,9 @@ func (p *Plane) WorkspaceCommand(
 		}
 	case nodeapi.CommandWorkspaceFork, nodeapi.CommandWorkspaceView, nodeapi.CommandWorkspaceReleaseView:
 		pend.minWire = max(pend.minWire, nodeapi.VersionWorkspaceSuspends)
+	case nodeapi.CommandLostRootDiscard:
+		// ONLY TO A PROCESS THAT KNOWS IT (VersionLostRootDiscard, #2336), whichever caller forgot to say so.
+		pend.minWire = max(pend.minWire, nodeapi.VersionLostRootDiscard)
 	case nodeapi.CommandWorkspaceDiscard:
 		// A DISCARD KEEPING ITS CHECKOUT ONLY TO A PROCESS THAT KEEPS IT (VersionDiscardKeepVolume,
 		// #1688): an older one would drop the asking unread and discard the checkout a recovery
