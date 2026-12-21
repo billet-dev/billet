@@ -280,11 +280,12 @@ func TestAFingerprintAndAFetchAreBoundToTheStoreTheirPlaneNames(t *testing.T) {
 	}
 }
 
-// buildingHost is a host whose store binds an operation to one cluster, or refuses it with pinErr, and records
-// whether each launch ran bound.
+// buildingHost is a host on store, which binds an operation to it, refuses one expecting another and fails with
+// pinErr where it cannot be read, and records whether each launch ran bound.
 type buildingHost struct {
 	*fakeProvider
 
+	store  string
 	pinErr error
 	bound  []bool
 }
@@ -294,7 +295,11 @@ func (h *buildingHost) PinStore(ctx context.Context, expected string) (context.C
 		return ctx, "", h.pinErr
 	}
 
-	return context.WithValue(ctx, pinMark{}, true), expected, nil
+	if expected != "" && expected != h.store {
+		return ctx, "", elsewhere{}
+	}
+
+	return context.WithValue(ctx, pinMark{}, true), h.store, nil
 }
 
 func (h *buildingHost) Launch(ctx context.Context, spec provider.Spec) (*provider.Instance, error) {
@@ -312,15 +317,16 @@ func TestAnUnheldBuildBootsFromTheStoreItWasPlacedIn(t *testing.T) {
 	const store = "ceph:a/pool"
 
 	for name, c := range map[string]struct {
-		pinErr       error
-		notAttempted bool
+		on                  string
+		pinErr              error
+		boots, notAttempted bool
 	}{
-		"in its store":     {nil, false},
-		"in another store": {elsewhere{}, false},
-		"unreadable":       {errors.New("mon dump timed out"), true},
+		"in its store":     {store, nil, true, false},
+		"in another store": {"ceph:b/pool", nil, false, false},
+		"unreadable":       {store, errors.New("mon dump timed out"), false, true},
 	} {
 		host := &buildingHost{fakeProvider: &fakeProvider{kind: config.ProviderFirecracker,
-			live: map[string]*provider.Instance{}}, pinErr: c.pinErr}
+			live: map[string]*provider.Instance{}}, store: c.on, pinErr: c.pinErr}
 		a, node := newAllocatorWithHost(t)
 		r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, host, nil)
 
@@ -329,7 +335,7 @@ func TestAnUnheldBuildBootsFromTheStoreItWasPlacedIn(t *testing.T) {
 
 		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandGoldenBuild, cmd, false)
 
-		if c.pinErr == nil {
+		if c.boots {
 			if !res.OK || !slices.Equal(host.bound, []bool{true}) || host.launched[0].ExpectedStore != store {
 				t.Errorf("%s: the build answered %s, launched bound %v; want one launch bound to its store", name,
 					res.Error, host.bound)

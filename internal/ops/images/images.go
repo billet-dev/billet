@@ -1351,16 +1351,33 @@ func awaitProbeReport(
 		// THE LISTENER DIED, WHICH IS NOT THE IMAGE'S FAULT. Without this the wait
 		// runs to its deadline and the verdict blames a guest that was reporting to
 		// a socket nobody was reading.
-		return fmt.Errorf("%s: the listener the guest reports to failed, so "+
-			"nothing here can say whether %s works: %w", probe.command, probe.image, err)
+		return listenerDied(probe, err)
 
 	case <-timer.C:
+		// SILENCE ONLY WHERE NOTHING ELSE IS READY (#2397): a select picks among what is ready at random, and a
+		// listener that died, a command cancelled or a report just come is not a guest that said nothing.
+		select {
+		case err := <-serveErr:
+			return listenerDied(probe, err)
+		case <-ctx.Done():
+			return ctx.Err()
+		case body := <-report:
+			return imageFailed(probe.check(body, secret))
+		default:
+		}
+
 		return imageFailed(fmt.Errorf("%s: %s booted and never reported back within %s, %s",
 			probe.command, probe.image, probe.wait, probe.silent))
 
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// listenerDied is a probe whose report could not be heard, which says nothing of its image.
+func listenerDied(probe guestProbe, err error) error {
+	return fmt.Errorf("%s: the listener the guest reports to failed, so nothing here can say whether %s works: %w",
+		probe.command, probe.image, err)
 }
 
 // errImageFailed is a verification's word on the image itself: its launch failed, its guest's report was judged

@@ -90,11 +90,11 @@ func TestALaunchNamesItsRunnerGoldenOnlyToAHostThatKnowsTheField(t *testing.T) {
 	var got []asked
 
 	reader := func(_ context.Context, tier config.Tier, node string, vcpu int, memory config.ByteSize) (
-		*nodeapi.RunnerGolden, error,
+		*nodeapi.RunnerGolden, string, error,
 	) {
 		got = append(got, asked{tier.Label, node, vcpu, memory})
 
-		return golden, nil
+		return golden, "", nil
 	}
 
 	cmd := launchedCommand(t, forkingTier(), config.ProviderFirecracker, 114, WithRunnerGoldens(reader))
@@ -125,8 +125,8 @@ func TestALaunchNamesItsRunnerGoldenOnlyToAHostThatKnowsTheField(t *testing.T) {
 		t.Errorf("a Docker host was named %+v", cmd.Golden)
 	}
 
-	failed := func(context.Context, config.Tier, string, int, config.ByteSize) (*nodeapi.RunnerGolden, error) {
-		return golden, errors.New("the ledger could not be read")
+	failed := func(context.Context, config.Tier, string, int, config.ByteSize) (*nodeapi.RunnerGolden, string, error) {
+		return golden, "", errors.New("the ledger could not be read")
 	}
 
 	if cmd := launchedCommand(t, forkingTier(), config.ProviderFirecracker, 114,
@@ -171,8 +171,8 @@ func TestAStaleReportNamesTheGoldenThePlaneNamed(t *testing.T) {
 				reported []string
 			)
 
-			reader := func(context.Context, config.Tier, string, int, config.ByteSize) (*nodeapi.RunnerGolden, error) {
-				return &nodeapi.RunnerGolden{ID: "golden-1", Snapshot: "snap"}, nil
+			reader := func(context.Context, config.Tier, string, int, config.ByteSize) (*nodeapi.RunnerGolden, string, error) {
+				return &nodeapi.RunnerGolden{ID: "golden-1", Snapshot: "snap"}, "", nil
 			}
 
 			p := New(slog.New(slog.DiscardHandler), deployment, time.Minute,
@@ -239,8 +239,8 @@ func TestAStaleReportNamesTheGoldenThePlaneNamed(t *testing.T) {
 func TestARunnerGoldenOfATierNamingADiskIsNamedOnlyToAHostThatRestoresIt(t *testing.T) {
 	t.Parallel()
 
-	reader := func(context.Context, config.Tier, string, int, config.ByteSize) (*nodeapi.RunnerGolden, error) {
-		return &nodeapi.RunnerGolden{ID: "golden-1", Snapshot: "snap"}, nil
+	reader := func(context.Context, config.Tier, string, int, config.ByteSize) (*nodeapi.RunnerGolden, string, error) {
+		return &nodeapi.RunnerGolden{ID: "golden-1", Snapshot: "snap"}, "", nil
 	}
 
 	sized := forkingTier()
@@ -293,5 +293,99 @@ func TestARootSizeRidesOnlyOnARunnerGoldensBuild(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "only a runner golden's build is given") {
 			t.Errorf("%s naming a root: %v, want refused", name, err)
 		}
+	}
+}
+
+// A LAUNCH QUEUED WITH A RUNNER GOLDEN KEEPS IT ONLY FOR A PROCESS ON THE GOLDEN'S STORE (#2397): one registered
+// since on another, or that names none, is given the launch without it and boots its runner cold, and a report it
+// makes of a golden is of none the plane named.
+func TestARunnerGoldenIsDeliveredOnlyToAProcessOnItsStore(t *testing.T) {
+	t.Parallel()
+
+	const store = "ceph:a/pool"
+
+	for name, tc := range map[string]struct {
+		replaced string
+		named    bool
+	}{
+		"replaced on its store":     {store, true},
+		"replaced on another store": {"ceph:b/pool", false},
+		"replaced naming none":      {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			stale := make(chan string, 1)
+
+			p := New(slog.New(slog.DiscardHandler), deployment, time.Minute,
+				WithTierCatalog([]config.Tier{forkingTier()}), WithCommandTimeout(5*time.Second),
+				WithRunnerGoldens(func(context.Context, config.Tier, string, int, config.ByteSize) (
+					*nodeapi.RunnerGolden, string, error,
+				) {
+					return &nodeapi.RunnerGolden{ID: "golden-1", Snapshot: "snap"}, store, nil
+				}), WithStaleRunnerGoldens(func(golden string) { stale <- golden }))
+
+			register := func(incarnation, store string) {
+				if _, err := p.Register(t.Context(), nodeapi.RegisterRequest{
+					MinVersion: nodeapi.MinVersion, Version: nodeapi.Version, Node: "n1",
+					Provider: config.ProviderFirecracker, GuestOS: []config.GuestOS{config.GuestLinux},
+					Deployment: deployment, Incarnation: incarnation, VCPU: 8, Memory: 32 * config.GiB,
+					Workspaces: &nodeapi.WorkspaceCapability{Runs: true, Store: store},
+				}); err != nil {
+					t.Fatalf("register %s: %v", incarnation, err)
+				}
+			}
+
+			register("i1", store)
+
+			lease := testLease()
+			lease.Providers = []config.ProviderKind{config.ProviderFirecracker}
+			lease.RequestedVCPU, lease.RequestedMemory = 2, 8*config.GiB
+
+			launched := make(chan error, 1)
+
+			go func() { launched <- p.NewRunner().Launch(t.Context(), lease, dispatch.Job{RequestID: 7}) }()
+
+			// QUEUED BEFORE THE REPLACEMENT REGISTERS, or the test stages no race.
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+				p.mu.Lock()
+				queued := len(p.nodes["n1"].queue)
+				p.mu.Unlock()
+
+				if queued == 1 {
+					break
+				}
+
+				if time.Now().After(deadline) {
+					t.Fatal("the launch was never queued")
+				}
+			}
+
+			register("i2", tc.replaced)
+
+			cmd, took, err := p.Poll(t.Context(), "n1", "i2")
+			if err != nil || !took || cmd.Kind != nodeapi.CommandLaunch || (cmd.Golden != nil) != tc.named {
+				t.Fatalf("the replacement took %+v (took %v, err %v), want the launch naming a golden %t", cmd, took,
+					err, tc.named)
+			}
+
+			if err := p.Result("n1", "i2", nodeapi.CommandResult{ID: cmd.ID, OK: true,
+				Start: &nodeapi.StartReport{Golden: "golden-1", Cold: nodeapi.StartColdGoldenStale}}); err != nil {
+				t.Fatalf("Result: %v", err)
+			}
+
+			select {
+			case err := <-launched:
+				if err != nil {
+					t.Fatalf("Launch: %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the launch did not end once answered")
+			}
+
+			if got := len(stale) == 1; got != tc.named {
+				t.Errorf("a golden was reported stale %t, want %t", got, tc.named)
+			}
+		})
 	}
 }

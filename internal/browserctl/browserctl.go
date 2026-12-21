@@ -1203,6 +1203,7 @@ func (c *Controller) launchBody(s browser.Session, g workspace.Golden, profile *
 ) nodeapi.WorkspaceCommand {
 	return nodeapi.WorkspaceCommand{
 		Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Snapshot: g.Snapshot, Golden: workspacectl.GoldenEvidence(g),
+		Store: g.StoreID,
 		Browser: &nodeapi.BrowserStart{Session: s.ID, Identity: s.Asked, Learn: s.Learn, Profile: profile,
 			RecordHosts: record, EgressProbe: probe, StrictEgress: s.Strict},
 		Network: sessionNetwork(s, c.deny),

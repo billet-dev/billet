@@ -205,7 +205,7 @@ type Plane struct {
 	// runnerGolden is the runner golden a launch of a tier that starts from a snapshot names (#939),
 	// none booting its runner cold.
 	runnerGolden func(ctx context.Context, t config.Tier, node string, vcpu int, memory config.ByteSize) (
-		*nodeapi.RunnerGolden, error)
+		*nodeapi.RunnerGolden, string, error)
 	// runnerGoldenStale is told the golden a launch named that its node refused as stale (#939).
 	runnerGoldenStale func(golden string)
 	// onRegistered, if set, is told each registered node whose registrations under way have all
@@ -356,6 +356,9 @@ type node struct {
 	forks bool
 	// site is where its newest registration said the machine is, "" for none.
 	site string
+	// goldenStore is the store its newest registration said its goldens are in, "" for none: a launch
+	// naming a runner golden is delivered with it only to a process on the golden's store (#2397).
+	goldenStore string
 	// ownAddress is what its newest registration said of refusing its own public address
 	// (#1437), as negotiatedWorkspaces reads it: under the deployment's requirement a
 	// workspace's start, a browser session's and a golden build's go only to a process that
@@ -536,6 +539,9 @@ type pending struct {
 	// delivery: a command carrying a home and its credential goes only to a process
 	// that said it attaches that backend. Empty means the command carries no home.
 	home string
+	// goldenStore is the store the runner golden this launch names is in, checked at delivery
+	// (#2397): a process on another is given the launch without it, and boots its runner cold.
+	goldenStore string
 	// needsForks holds a view, a release or a fork to a process that said it forks,
 	// checked again at delivery: an older replacement of a host that forks and does not
 	// suspend would be asked of a backend that never said it can.
@@ -1132,10 +1138,10 @@ func WithImageAcceptance(accepted []config.ImageComponent) Option {
 }
 
 // WithRunnerGoldens gives the plane what a launch of a tier that starts from a snapshot names as
-// its runner's golden on a host (#939, workspacectl.RunnerGoldenFor); without it every runner boots
-// cold.
+// its runner's golden on a host, and the store that golden is in (#939, workspacectl.RunnerGoldenFor);
+// without it every runner boots cold.
 func WithRunnerGoldens(golden func(ctx context.Context, t config.Tier, node string, vcpu int,
-	memory config.ByteSize) (*nodeapi.RunnerGolden, error),
+	memory config.ByteSize) (*nodeapi.RunnerGolden, string, error),
 ) Option {
 	return func(p *Plane) { p.runnerGolden = golden }
 }
@@ -2059,6 +2065,7 @@ func (p *Plane) register(
 	// keeps the name's process, and so its site (a browser session's start is held to it).
 	if req.Incarnation != "" {
 		n.site = req.Site
+		n.goldenStore = negotiatedWorkspaces(req.Workspaces, negotiated).Store
 	}
 
 	if req.Incarnation != "" || negotiated < nodeapi.VersionHomes {
@@ -3786,6 +3793,16 @@ func (p *Plane) takeLocked(n *node, incarnation string, holding []string) (nodea
 			ws := *pend.cmd.Workspace
 			ws.Browser = &browser
 			pend.cmd.Workspace = &ws
+		}
+
+		// A RUNNER GOLDEN GOES ONLY TO A PROCESS ON ITS STORE (#2397): it was chosen of whatever was registered
+		// then, and a process registered since on another cluster may hold its copy, its disk's name there
+		// another's. Such a one boots its runner cold, which is always safe.
+		if pend.cmd.Golden != nil && pend.goldenStore != n.goldenStore {
+			p.log.Warn("a launch's runner golden is in another store than its node is on now, so its runner boots cold",
+				"node", n.name, "golden", pend.cmd.Golden.ID)
+
+			pend.cmd.Golden = nil
 		}
 
 		pend.delivered = true

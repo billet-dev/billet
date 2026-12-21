@@ -462,6 +462,7 @@ func aBrowserLaunch(t *testing.T) nodeapi.WorkspaceCommand {
 	return nodeapi.WorkspaceCommand{
 		Compute: strings.Repeat("b", workspace.IDLength), Provider: config.ProviderFirecracker,
 		Image: "golden", VCPU: 2, Memory: config.GiB, Snapshot: "gold-1", Golden: &nodeapi.SnapshotEvidence{},
+		Store: "ceph:a/pool",
 		Browser: &nodeapi.BrowserStart{Session: strings.Repeat("c", workspace.IDLength), Identity: string(chosen),
 			Learn: true},
 		Network: &nodeapi.WorkspaceNetwork{Public: true, Deny: []string{"198.51.100.0/24"}},
@@ -496,6 +497,11 @@ func TestABrowserSessionIsARestoreWithItsEngineStarted(t *testing.T) {
 
 	spec := host.launched[0]
 	session := strings.Repeat("c", workspace.IDLength)
+
+	// HELD TO THE STORE ITS GOLDEN IS IN (#2397).
+	if spec.ExpectedStore != "ceph:a/pool" {
+		t.Errorf("the session was launched held to store %q, want its command's", spec.ExpectedStore)
+	}
 
 	switch {
 	case spec.Workload != provider.WorkloadBrowser || spec.Browser == nil || spec.Browser.SessionID != session:

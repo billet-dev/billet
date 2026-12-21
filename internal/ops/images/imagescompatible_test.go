@@ -647,8 +647,10 @@ func TestOnlyTheImagesOwnFailureAsksForAReplacement(t *testing.T) {
 	t.Cleanup(func() { listenGuestReport = listen })
 
 	run := func(backend *completionBackend, listenErr error, check func(string, string) error,
-		hold func() error,
+		hold func() error, verdict, cleanup string,
 	) error {
+		t.Helper()
+
 		listenGuestReport = func(_ context.Context, _ string, _ int, _ string, report chan<- string,
 		) (*http.Server, string, <-chan error, error) {
 			backend.reports = report
@@ -659,6 +661,18 @@ func TestOnlyTheImagesOwnFailureAsksForAReplacement(t *testing.T) {
 		probe := verificationProbe(processEnv(), image, "lease", 1<<30, 50*time.Millisecond)
 		probe.check = check
 		result := runGuestProbe(t.Context(), processEnv(), backend, "billet0", 0, probe, hold)
+
+		// EACH FAILS FOR ITS OWN REASON, or the classification below judges another.
+		for _, part := range []struct {
+			got  error
+			want string
+		}{{result.verdict, verdict}, {result.cleanup, cleanup}} {
+			if (part.got == nil) != (part.want == "") ||
+				(part.got != nil && !strings.Contains(part.got.Error(), part.want)) {
+				t.Fatalf("the probe answered %v, cleaned up %v; want %q and %q", result.verdict, result.cleanup,
+					verdict, cleanup)
+			}
+		}
 
 		return compatibilityBootFailure(image, true, errors.Join(result.verdict, result.cleanup))
 	}
@@ -682,14 +696,51 @@ func TestOnlyTheImagesOwnFailureAsksForAReplacement(t *testing.T) {
 		err         error
 		replacement bool
 	}{
-		"passed, its lock lost before its cleanup": {run(stopped("ok"), nil, passes, lostAfter), false},
-		"its listener could not start":             {run(stopped("ok"), errors.New("address in use"), passes, nil), false},
-		"never reported":                           {run(stopped(""), nil, passes, nil), true},
+		"passed, its lock lost before its cleanup": {run(stopped("ok"), nil, passes, lostAfter, "",
+			errProbeLockContended.Error()), false},
+		"its listener could not start": {run(stopped("ok"), errors.New("address in use"), passes, nil,
+			"address in use", ""), false},
+		"never reported": {run(stopped(""), nil, passes, nil, "never reported back", ""), true},
 		"reported broken": {run(stopped("ok"), nil,
-			func(string, string) error { return errors.New("docker is not running") }, nil), true},
+			func(string, string) error { return errors.New("docker is not running") }, nil,
+			"docker is not running", ""), true},
 	} {
 		if got := cli.ExitStatus(c.err) == 2; got != c.replacement {
 			t.Errorf("%s: answered %v, asking for a replacement %t, want %t", name, c.err, got, c.replacement)
 		}
+	}
+}
+
+// SILENCE IS SAID OF A GUEST ONLY WHERE NOTHING ELSE EXPLAINS IT (#2397): a wait already over beside a listener that
+// died, a cancelled command or a report is theirs, however the select picks among what is ready.
+func TestAWaitOverBlamesTheGuestLast(t *testing.T) {
+	probe := verificationProbe(processEnv(), "image@g1", "lease", 1<<30, 0)
+	probe.check = func(string, string) error { return nil }
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for range 200 {
+		died := make(chan error, 1)
+		died <- errors.New("accept failed")
+
+		if err := awaitProbeReport(t.Context(), nil, died, probe, ""); err == nil || errors.Is(err, errImageFailed) {
+			t.Fatalf("a listener that died answered %v, want could-not-tell", err)
+		}
+
+		if err := awaitProbeReport(cancelled, nil, nil, probe, ""); !errors.Is(err, context.Canceled) {
+			t.Fatalf("a cancelled wait answered %v, want its cancellation", err)
+		}
+
+		report := make(chan string, 1)
+		report <- "ok"
+
+		if err := awaitProbeReport(t.Context(), report, nil, probe, ""); err != nil {
+			t.Fatalf("a report in hand answered %v, want its pass", err)
+		}
+	}
+
+	if err := awaitProbeReport(t.Context(), nil, nil, probe, ""); !errors.Is(err, errImageFailed) {
+		t.Fatalf("a silent guest answered %v, want the image's failure", err)
 	}
 }

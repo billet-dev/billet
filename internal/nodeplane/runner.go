@@ -185,10 +185,14 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 		goldenWire = nodeapi.VersionGoldenDisk
 	}
 
-	var golden *nodeapi.RunnerGolden
+	var (
+		golden      *nodeapi.RunnerGolden
+		goldenStore string
+	)
+
 	if r.plane.runnerGolden != nil && tier.Forks() && selectedProvider == config.ProviderFirecracker &&
 		wire >= goldenWire {
-		golden, err = r.plane.runnerGolden(ctx, tier, n.name, lease.RequestedVCPU, lease.RequestedMemory)
+		golden, goldenStore, err = r.plane.runnerGolden(ctx, tier, n.name, lease.RequestedVCPU, lease.RequestedMemory)
 		if err != nil {
 			r.plane.log.Warn("could not read which runner golden a launch restores, so its runner boots cold",
 				"tier", tier.Label, "node", n.name, "lease", lease.ID, "error", err)
@@ -216,6 +220,7 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 		},
 		done:             make(chan nodeapi.CommandResult, 1),
 		expectedProvider: selectedProvider,
+		goldenStore:      goldenStore,
 	}
 	if tier.NeedsCacheAwareNode() {
 		pend.minWire = nodeapi.VersionCacheAuthority
@@ -265,6 +270,9 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 		return err
 	}
 
+	// WHAT IT WAS DELIVERED WITH, which its delivery may have made none (#2397).
+	golden = r.plane.deliveredGolden(pend)
+
 	r.reportStale(golden, res.Start)
 
 	if res.OK {
@@ -291,6 +299,14 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 	}
 
 	return fmt.Errorf("node %s could not launch lease %s: %s", n.name, lease.ID, res.Error)
+}
+
+// deliveredGolden is the runner golden pend's launch names now, none once its delivery dropped it.
+func (p *Plane) deliveredGolden(pend *pending) *nodeapi.RunnerGolden {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return pend.cmd.Golden
 }
 
 // logStart says how a launch of a tier that starts from a snapshot started its runner (#939): restored,

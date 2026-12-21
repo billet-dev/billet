@@ -508,14 +508,15 @@ func runnerGoldenOf(t *config.Tier, g *workspace.Golden) bool {
 // present copy of it and, under its current registration, a fingerprint for it that is the golden's,
 // as a workspace is placed (#508). None, for a tier that starts cold, or where the host holds no copy
 // or its fingerprint is unknown or another, boots the runner cold; a read that failed is returned, and
-// its launch boots cold too, since a cold start is always safe.
+// its launch boots cold too, since a cold start is always safe. With it, the store the golden is in, which the
+// plane holds the process that takes the launch to (#2397): these reads are of whatever was registered then.
 func RunnerGoldenFor(a *alloc.Allocator) func(ctx context.Context, t config.Tier, node string, vcpu int,
-	memory config.ByteSize) (*nodeapi.RunnerGolden, error) {
+	memory config.ByteSize) (*nodeapi.RunnerGolden, string, error) {
 	return func(ctx context.Context, t config.Tier, node string, vcpu int, memory config.ByteSize) (
-		*nodeapi.RunnerGolden, error,
+		*nodeapi.RunnerGolden, string, error,
 	) {
 		if !t.Forks() {
-			return nil, nil
+			return nil, "", nil
 		}
 
 		// THE LEASE'S SHAPE, which the node restores the golden at and the golden must have been
@@ -524,7 +525,7 @@ func RunnerGoldenFor(a *alloc.Allocator) func(ctx context.Context, t config.Tier
 
 		published, err := a.PublishedGoldens(ctx)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		// THE NEWEST OF ITS OWN, published goldens read oldest first; only it, since the loop retires
@@ -538,28 +539,28 @@ func RunnerGoldenFor(a *alloc.Allocator) func(ctx context.Context, t config.Tier
 		}
 
 		if current == nil {
-			return nil, nil
+			return nil, "", nil
 		}
 
 		copies, err := a.GoldenCopies(ctx, current.ID)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		if copies[node] != workspace.CopyPresent {
-			return nil, nil
+			return nil, "", nil
 		}
 
 		fingerprints, err := a.NodeFingerprints(ctx, current.FingerprintKey())
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		if f, ok := fingerprints[node]; !ok || f != current.Evidence.Fingerprint {
-			return nil, nil
+			return nil, "", nil
 		}
 
 		return &nodeapi.RunnerGolden{ID: current.ID, Snapshot: current.Snapshot, Evidence: *goldenEvidence(*current)},
-			nil
+			current.StoreID, nil
 	}
 }

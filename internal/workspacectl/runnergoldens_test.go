@@ -621,9 +621,14 @@ func TestALaunchNamesItsTiersGoldenOnlyWhereItsHostHoldsACopy(t *testing.T) {
 	named := func(tier config.Tier, node string) *nodeapi.RunnerGolden {
 		t.Helper()
 
-		g, err := golden(t.Context(), tier, node, tier.VCPU, tier.Memory)
+		g, store, err := golden(t.Context(), tier, node, tier.VCPU, tier.Memory)
 		if err != nil {
 			t.Fatalf("RunnerGoldenFor(%s, %s): %v", tier.Label, node, err)
+		}
+
+		// WITH THE STORE IT IS IN, which its launch is held to at delivery (#2397).
+		if g != nil && store != netStore {
+			t.Fatalf("golden %s was named in store %q, want %s", g.ID, store, netStore)
 		}
 
 		return g
@@ -706,18 +711,18 @@ func TestALaunchNamesItsTiersGoldenOnlyWhereItsHostHoldsACopy(t *testing.T) {
 
 	// THE LEASE'S SHAPE DECIDES, never the tier's as edited since: a lease escrowed at another shape is
 	// named none, and one escrowed at the golden's is named it whatever the tier says now.
-	if g, err := golden(t.Context(), tier, netHost, 4, tier.Memory); err != nil || g != nil {
+	if g, _, err := golden(t.Context(), tier, netHost, 4, tier.Memory); err != nil || g != nil {
 		t.Fatalf("a lease of another vCPU count was named %+v (%v)", g, err)
 	}
 
-	if g, err := golden(t.Context(), tier, netHost, tier.VCPU, 2*tier.Memory); err != nil || g != nil {
+	if g, _, err := golden(t.Context(), tier, netHost, tier.VCPU, 2*tier.Memory); err != nil || g != nil {
 		t.Fatalf("a lease of another memory was named %+v (%v)", g, err)
 	}
 
 	edited := tier
 	edited.VCPU = 4
 
-	if g, err := golden(t.Context(), edited, netHost, 2, tier.Memory); err != nil || g == nil ||
+	if g, _, err := golden(t.Context(), edited, netHost, 2, tier.Memory); err != nil || g == nil ||
 		g.ID != small[0].ID {
 		t.Fatalf("a lease escrowed at the golden's shape, of a tier edited since, was named %+v (%v)", g, err)
 	}
@@ -1038,14 +1043,14 @@ func TestALaunchNamesOnlyAGoldenOfItsTiersDisk(t *testing.T) {
 
 	golden := RunnerGoldenFor(h.a)
 
-	if g, err := golden(ctx, sized, netHost, sized.VCPU, sized.Memory); err != nil || g == nil || g.ID != small.ID {
+	if g, _, err := golden(ctx, sized, netHost, sized.VCPU, sized.Memory); err != nil || g == nil || g.ID != small.ID {
 		t.Fatalf("a launch of tier small at its disk named %+v (%v), want %s", g, err, small.ID)
 	}
 
 	unsized := sized
 	unsized.Disk = 0
 
-	if g, err := golden(ctx, unsized, netHost, sized.VCPU, sized.Memory); err != nil || g != nil {
+	if g, _, err := golden(ctx, unsized, netHost, sized.VCPU, sized.Memory); err != nil || g != nil {
 		t.Fatalf("a launch of the tier at the image's own size named %+v (%v), want none", g, err)
 	}
 }
@@ -1132,7 +1137,7 @@ func TestAGoldenBuiltBeforeItsTierNamedADiskIsReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if g, err := RunnerGoldenFor(h.a)(ctx, sized, netHost, sized.VCPU, sized.Memory); err != nil || g != nil {
+	if g, _, err := RunnerGoldenFor(h.a)(ctx, sized, netHost, sized.VCPU, sized.Memory); err != nil || g != nil {
 		t.Fatalf("a launch of the tier at its disk named %+v (%v), the golden of the image's own size", g, err)
 	}
 
