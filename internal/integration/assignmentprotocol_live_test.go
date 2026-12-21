@@ -1014,16 +1014,17 @@ func (p *protocolProbe) measureD1() {
 		session, err := p.client.Session(probeCtx(p.t), p.set.ID, envOr("BILLET_LIVE_OWNER", "billet-measure")+"-d1")
 
 		key := fmt.Sprintf("open_on_deleted_id_after_%s", time.Since(deletedAt).Round(time.Second))
-		switch {
-		case err == nil:
-			p.find(key, "opened")
-
-			if closeErr := session.Close(probeCtx(p.t)); closeErr != nil {
-				p.cleanup(fmt.Sprintf("closing the session opened on the deleted id: %v", closeErr))
-			}
-		default:
+		if err != nil {
 			p.find(key, map[string]any{"error": err.Error(), "held": errors.Is(err, server.ErrSessionHeld),
 				"unusable": errors.Is(err, server.ErrSessionUnusable)})
+
+			continue
+		}
+
+		p.find(key, "opened")
+
+		if closeErr := session.Close(probeCtx(p.t)); closeErr != nil {
+			p.cleanup(fmt.Sprintf("closing the session opened on the deleted id: %v", closeErr))
 		}
 	}
 
