@@ -311,3 +311,18 @@ func TestANewRecordReplacesNothing(t *testing.T) {
 		t.Errorf("what was there was replaced: %v; want it kept, no record", err)
 	}
 }
+
+// A FLUSH OF A DIRECTORY THAT IS A LINK FOLLOWS NOTHING, and says it is no directory billet keeps a
+// record in, so a controller knows nothing of its own is there to flush.
+func TestAFlushOfALinkIsNoRecord(t *testing.T) {
+	t.Parallel()
+
+	link := filepath.Join(t.TempDir(), "server")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Flush(link); !errors.Is(err, ErrNotARecord) {
+		t.Errorf("a flush of a directory that is a link: %v; want no record of billet's", err)
+	}
+}

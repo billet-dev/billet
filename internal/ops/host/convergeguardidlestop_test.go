@@ -112,6 +112,51 @@ func TestNoConvergeBeginsUnderAnIdleStop(t *testing.T) {
 
 		mustHold(t, "ci-1")
 	})
+
+	// AN EMPTY MOUNT POINT SAYS NOTHING OF ITS VOLUME'S RECORD: where the host role mounts a volume
+	// at the record's directory and nothing is mounted there, no record is could-not-tell.
+	t.Run("a volume expected and not mounted", func(t *testing.T) {
+		f := newGuardFixture(t)
+		managedScript(t, f, "v0.10.0")
+		mustOK(t, os.WriteFile(filepath.Join(guardIdleStopUnits, mountUnit(f.server)), []byte("[Mount]\n"), 0o644))
+
+		o := runPrepare(t, "--holder", "ci-1", "--validate")
+		mustOutcome(t, o, prepareUnknown)
+
+		if o.code != 3 || !strings.Contains(o.str("why"), "not mounted") {
+			t.Errorf("a prepare beside an unmounted volume answered exit %d, why %q; want 3, not mounted", o.code,
+				o.str("why"))
+		}
+
+		noGuard(t, f, "a prepare beside an unmounted volume")
+
+		guardIdleStopMounted = func(string) (bool, error) { return true, nil }
+
+		mustHold(t, "ci-1")
+	})
+}
+
+// THE MOUNT UNIT IS NAMED AS THE HOST ROLE NAMES IT, so the guard finds the one the role wrote for
+// the packaged directory.
+func TestTheGuardNamesTheLedgerMountAsTheRoleDoes(t *testing.T) {
+	t.Parallel()
+
+	for dir, want := range map[string]string{
+		"/var/lib/billet/server": "var-lib-billet-server.mount",
+		"/srv/billet-a/server/":  `srv-billet\x2da-server.mount`,
+	} {
+		if got := mountUnit(dir); got != want {
+			t.Errorf("mountUnit(%q) = %q, want %q", dir, got, want)
+		}
+	}
+
+	if mounted, err := mountedOn(filepath.Join(t.TempDir(), "gone")); err != nil || mounted {
+		t.Errorf("a directory that is not there: mounted %t, %v; want no mount point", mounted, err)
+	}
+
+	if mounted, err := mountedOn(t.TempDir()); err != nil || mounted {
+		t.Errorf("a directory on its parent's device: mounted %t, %v; want no mount point", mounted, err)
+	}
 }
 
 // THE RECORD IS READ ONCE THE CLAIM IS DURABLE (#2329): the stop writes its record and then reads

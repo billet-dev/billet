@@ -159,8 +159,10 @@ func Flush(dir string) error {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil
+	case errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP):
+		return fmt.Errorf("%w: %s is not a directory this flushes", ErrNotARecord, dir)
 	case err != nil:
-		return fmt.Errorf("idlestopmark: %s is not a directory this flushes", dir)
+		return fmt.Errorf("idlestopmark: %s could not be opened to flush", dir)
 	}
 
 	d := os.NewFile(uintptr(fd), dir)

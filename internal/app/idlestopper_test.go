@@ -937,6 +937,10 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 			t.Errorf("the owed flush was not paid alone (%d removals, %d flushes after %d) or the settling not "+
 				"ended (%t)", owed.removes, owed.flushes, flushed, done)
 		}
+
+		if !strings.Contains(owed.log.String(), "removal made durable") {
+			t.Errorf("an owed removal made durable was not said:\n%s", owed.log.String())
+		}
 	})
 
 	// SOMETHING AT THE RECORD'S NAME THAT IS NO RECORD is not billet's to write over or remove (#2329):
@@ -1126,6 +1130,88 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 		}
 	})
 
+	// A RECORD THAT COULD NOT BE READ BESIDE THE LEDGER'S STOP SETTLES NOTHING (#2329): it may be a
+	// later stop's, which an undo of the ledger's would remove once a read succeeded.
+	t.Run("a stop beside a record that could not be read is not undone", func(t *testing.T) {
+		t.Parallel()
+
+		r := newStopRig(t)
+		r.s.judge, r.s.mayStop = nil, false
+		r.s.started = r.now.Add(-idleLandWithin)
+		r.record = &alloc.IdleStop{Phase: alloc.IdleStopCordoned, Node: "host", CordonedAt: "c", BeganAt: "c",
+			BootID: "boot-1", Instance: "i-0123456789abcdef0", Schedule: "dev-wake-0"}
+		r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
+		later := idlestopmark.New("boot-1", "i-0123456789abcdef0", r.now)
+		r.marked, r.mark = true, later
+		r.readErr = fmt.Errorf("%w: input/output error", idlestopmark.ErrUnreadable)
+
+		if done := r.s.once(t.Context()); done || r.record == nil || !r.marked || r.mark != later {
+			t.Errorf("a stop beside a record that could not be read was settled (%t, %+v) or the record touched "+
+				"(%t, %+v): %s", done, r.record, r.marked, r.mark, r.said())
+		}
+	})
+
+	// ONLY THE VERY RECORD THIS PROCESS OWES IS ITS OWN (#2329): a write that never published leaves
+	// another record that appears since held as any record a start finds, never written over.
+	t.Run("a record owed is only the one written", func(t *testing.T) {
+		t.Parallel()
+
+		r := newStopRig(t)
+		r.s.judge, r.s.mayStop = nil, false
+		r.boot = "boot-1"
+		r.s.started = r.now
+		r.record = &alloc.IdleStop{Phase: alloc.IdleStopStopAsked, Node: "host", CordonedAt: "c", BeganAt: "c",
+			BootID: "boot-1", Instance: "i-0123456789abcdef0", Schedule: "dev-wake-1"}
+		r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
+		r.markErr = errors.New("no space left on device")
+		r.s.once(t.Context())
+
+		r.markErr = nil
+		other := idlestopmark.New("boot-0", "i-0123456789abcdef0", r.now)
+		r.marked, r.mark = true, other
+		r.events = nil
+		r.s.once(t.Context())
+
+		if r.mark != other || strings.Contains(r.said(), "mark") {
+			t.Errorf("a record that appeared after a write that never published was written over: %+v: %s", r.mark,
+				r.said())
+		}
+	})
+
+	// A MISSING RECORD IS WRITTEN AGAIN INTO A VACANT NAME ALONE (#2329): what appeared since the read
+	// is never replaced, and the stop is not settled on that pass.
+	t.Run("a missing record is written only into a vacant name", func(t *testing.T) {
+		t.Parallel()
+
+		r := newStopRig(t)
+		r.s.judge, r.s.mayStop = nil, false
+		r.boot = "boot-1"
+		r.s.started = r.now
+		r.record = &alloc.IdleStop{Phase: alloc.IdleStopStopAsked, Node: "host", CordonedAt: "c", BeganAt: "c",
+			BootID: "boot-1", Instance: "i-0123456789abcdef0", Schedule: "dev-wake-1"}
+		r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
+		r.appeared = true
+
+		if done := r.s.once(t.Context()); done || r.marked || !strings.Contains(r.said(), "mark refused") {
+			t.Errorf("a missing record was written over what appeared (%t), or the stop settled (%t): %s", r.marked,
+				done, r.said())
+		}
+	})
+
+	// A DIRECTORY THAT IS NO DIRECTORY BILLET KEEPS A RECORD IN never wedges the settling: nothing of
+	// billet's is there to flush.
+	t.Run("a directory that is a link settles", func(t *testing.T) {
+		t.Parallel()
+
+		r := newStopRig(t)
+		r.s.judge, r.s.mayStop = nil, false
+		r.flushErr = fmt.Errorf("%w: a link", idlestopmark.ErrNotARecord)
+
+		if done := r.s.once(t.Context()); !done {
+			t.Errorf("a record's directory that is a link wedged the settling: %s", r.log.String())
+		}
+	})
+
 	// A FRESH CONTROLLER FLUSHES THE RECORD'S DIRECTORY BEFORE IT SETTLES (#2329): an earlier process's
 	// write or removal whose flush failed reads as done, and its obligation died with it.
 	t.Run("a fresh controller flushes before it settles", func(t *testing.T) {
@@ -1148,7 +1234,7 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 		// A NEW PROCESS KEEPS ONLY THE HOST AND THE LEDGER: it flushes once again, though nothing it
 		// reads says anything is owed.
 		fresh := *r.s
-		fresh.flushed, fresh.markOwed, fresh.unmarkOwed = false, false, false
+		fresh.flushed, fresh.owedMark, fresh.unmarkOwed = false, nil, false
 		fresh.once(t.Context())
 
 		if r.flushes != 3 {
