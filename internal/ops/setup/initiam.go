@@ -423,12 +423,40 @@ func resolveDeploymentOwner(cfg *config.Config, flag string, accountWide bool) (
 		return "", nil
 	}
 
+	// THE IDENTITY THE CONFIG NAMES (server.deployment_id, #2367) is the one billet will
+	// adopt, so a policy for any other would scope a deployment that never starts here.
+	configured := ""
+	if cfg.Server != nil {
+		configured = cfg.Server.DeploymentID
+	}
+
 	if flag != "" {
 		if err := deploymentid.Validate(flag); err != nil {
 			return "", fmt.Errorf("--deployment: %w", err)
 		}
 
+		if configured != "" && configured != flag {
+			return "", fmt.Errorf("--deployment %s and server.deployment_id %s name two deployments; "+
+				"pass the one the config names, or none", flag, configured)
+		}
+
 		return flag, nil
+	}
+
+	if configured != "" {
+		for _, dir := range cfg.DeploymentStateDirs() {
+			id, found, err := state.PeekDeploymentID(dir)
+			if err != nil {
+				return "", err
+			}
+
+			if found && id != configured {
+				return "", fmt.Errorf("%s holds deployment %s, and server.deployment_id names %s; billet will "+
+					"refuse to start beside it, so no policy is printed for either", dir, id, configured)
+			}
+		}
+
+		return configured, nil
 	}
 
 	for _, dir := range cfg.DeploymentStateDirs() {
