@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -18,6 +19,8 @@ import (
 // claimPlane answers a registration at version and records each claim report.
 type claimPlane struct {
 	version int
+	// question, where set, is what it asks of the next report.
+	question string
 
 	mu      sync.Mutex
 	reports []nodeapi.UpgradeClaimRequest
@@ -42,6 +45,15 @@ func (p *claimPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		p.reports = append(p.reports, report)
 		p.mu.Unlock()
+
+		if p.question != "" {
+			if err := json.NewEncoder(w).Encode(nodeapi.UpgradeClaimResponse{Question: p.question}); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
+
+			return
+		}
+
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
@@ -72,7 +84,7 @@ func TestAnUpgradeClaimGoesOnlyToAPlaneWithTheRoute(t *testing.T) {
 			t.Fatalf("new client: %v", err)
 		}
 
-		if err := c.ReportUpgradeClaim(t.Context(), held); !errors.Is(err, errUnregistered) {
+		if _, err := c.ReportUpgradeClaim(t.Context(), held); !errors.Is(err, errUnregistered) {
 			t.Fatalf("v%d: before registering: %v", version, err)
 		}
 
@@ -80,7 +92,7 @@ func TestAnUpgradeClaimGoesOnlyToAPlaneWithTheRoute(t *testing.T) {
 			t.Fatalf("register: %v", err)
 		}
 
-		if err := c.ReportUpgradeClaim(t.Context(), held); err != nil {
+		if _, err := c.ReportUpgradeClaim(t.Context(), held); err != nil {
 			t.Fatalf("v%d: ReportUpgradeClaim: %v", version, err)
 		}
 
@@ -97,20 +109,20 @@ type scriptedReporter struct {
 	reports []time.Time
 }
 
-func (r *scriptedReporter) ReportUpgradeClaim(context.Context, nodeapi.UpgradeClaimRequest) error {
+func (r *scriptedReporter) ReportUpgradeClaim(context.Context, nodeapi.UpgradeClaimRequest) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	r.reports = append(r.reports, time.Now())
 
 	if len(r.answers) == 0 {
-		return nil
+		return "", nil
 	}
 
 	err := r.answers[0]
 	r.answers = r.answers[1:]
 
-	return err
+	return "", err
 }
 
 func (r *scriptedReporter) times() []time.Time {
@@ -182,7 +194,7 @@ type answeringReporter struct {
 	reports []time.Time
 }
 
-func (r *answeringReporter) ReportUpgradeClaim(context.Context, nodeapi.UpgradeClaimRequest) error {
+func (r *answeringReporter) ReportUpgradeClaim(context.Context, nodeapi.UpgradeClaimRequest) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -191,10 +203,10 @@ func (r *answeringReporter) ReportUpgradeClaim(context.Context, nodeapi.UpgradeC
 	if r.refuse > 0 {
 		r.refuse--
 
-		return errUnregistered
+		return "", errUnregistered
 	}
 
-	return nil
+	return "", nil
 }
 
 func (r *answeringReporter) times() []time.Time {
@@ -245,6 +257,132 @@ func TestTheLoopReportsTheClaimSoonAndThenEveryInterval(t *testing.T) {
 		for i := range want {
 			if offsets[i] != want[i] {
 				t.Fatalf("reports at %v, want %v", offsets, want)
+			}
+		}
+	})
+}
+
+// A QUESTION AND ITS ANSWER GO ONLY ON A WIRE THAT CARRIES THEM (#2346): below it the plane, which
+// decodes strictly, is sent no answer.
+func TestAnAnswerGoesOnlyOnAWireThatCarriesIt(t *testing.T) {
+	t.Parallel()
+
+	for version, answers := range map[int]string{
+		nodeapi.VersionClaimQuestion - 1: "", nodeapi.VersionClaimQuestion: "earlier",
+	} {
+		plane := &claimPlane{version: version, question: "next"}
+		srv := httptest.NewServer(plane)
+		t.Cleanup(srv.Close)
+
+		c, err := New(Options{Base: srv.URL, Node: "n1"})
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		if err := c.Register(t.Context(), Registration{}); err != nil {
+			t.Fatalf("register: %v", err)
+		}
+
+		next, err := c.ReportUpgradeClaim(t.Context(), nodeapi.UpgradeClaimRequest{State: "none", Answers: "earlier"})
+		if err != nil || next != "next" {
+			t.Fatalf("v%d: ReportUpgradeClaim = %q, %v; want the plane's question", version, next, err)
+		}
+
+		if got := plane.sent(); len(got) != 1 || got[0].Answers != answers {
+			t.Errorf("v%d: the plane heard %+v, want an answer of %q", version, got, answers)
+		}
+	}
+}
+
+// askingReporter asks each report the next of its questions, and keeps in order what the loop did.
+type askingReporter struct {
+	mu        sync.Mutex
+	questions []string
+	fail      map[int]error
+	did       []string
+	at        []time.Time
+}
+
+func (r *askingReporter) read() nodeapi.UpgradeClaimRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.did = append(r.did, "read")
+
+	return nodeapi.UpgradeClaimRequest{State: "none"}
+}
+
+func (r *askingReporter) ReportUpgradeClaim(_ context.Context, report nodeapi.UpgradeClaimRequest) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	n := len(r.at)
+	r.at = append(r.at, time.Now())
+
+	if err := r.fail[n]; err != nil {
+		r.did = append(r.did, "report "+report.Answers+", failed")
+
+		return "", err
+	}
+
+	question := ""
+	if n < len(r.questions) {
+		question = r.questions[n]
+	}
+
+	r.did = append(r.did, "report "+report.Answers+", asked "+question)
+
+	return question, nil
+}
+
+// A CLAIM CARRIES ONLY A QUESTION THE NODE HELD BEFORE IT READ IT (#2346): a new question is answered
+// by a read begun after it came, at once; while the plane goes on asking the node reports every
+// UpgradeClaimAsked; asked no more, it goes back to its own cadence; and a report that failed drops its
+// question.
+func TestAQuestionIsAnsweredByAReadBegunAfterIt(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		plane := &askingReporter{
+			questions: []string{"a", "a", "b", "", "", "c"}, fail: map[int]error{6: errors.New("connection reset")},
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+
+		go func() {
+			defer close(done)
+
+			reportUpgradeClaim(ctx, plane, slog.New(slog.DiscardHandler), LoopOptions{
+				UpgradeClaimEvery: 30 * time.Second, ReadUpgradeClaim: plane.read,
+			})
+		}()
+
+		time.Sleep(100 * time.Second)
+		cancel()
+		<-done
+
+		plane.mu.Lock()
+		defer plane.mu.Unlock()
+
+		want := []string{
+			"read", "report , asked a", // 0 s, and the question answered at once
+			"read", "report a, asked a", // still asked, so again in two seconds
+			"read", "report a, asked b", // 2 s, a new one, answered at once
+			"read", "report b, asked ", // asked no more
+			"read", "report , asked ", // 32 s
+			"read", "report , asked c", // 62 s
+			"read", "report c, failed", // dropped, and reported again as any failure is
+			"read", "report , asked ", // 67 s
+			"read", "report , asked ", // 97 s
+		}
+		if !slices.Equal(plane.did, want) {
+			t.Fatalf("the loop did\n%q\nwant\n%q", plane.did, want)
+		}
+
+		start := plane.at[0]
+		for i, after := range []int{0, 0, 2, 2, 32, 62, 62, 67, 97} {
+			if got := plane.at[i].Sub(start); got != time.Duration(after)*time.Second {
+				t.Errorf("report %d came %s after the first, want %ds", i, got, after)
 			}
 		}
 	})

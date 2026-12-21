@@ -68,6 +68,8 @@ type idleLedger interface {
 // and empty.
 type idlePlane interface {
 	ContactOf(name string) (nodeplane.Contact, bool)
+	// AskClaim asks the node to read its host's upgrade claim again, for the stop named stop.
+	AskClaim(name, stop string, epoch int64) (string, bool)
 }
 
 // idleJudge judges, on the controller alone, whether its browser deployment's host may stop

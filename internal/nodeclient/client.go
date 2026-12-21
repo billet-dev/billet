@@ -1924,16 +1924,24 @@ func (c *Client) ReportMemory(ctx context.Context, reading nodeapi.MemoryReportR
 // ReportUpgradeClaim tells the control plane what claims this node's host's
 // upgrade root (#1256). A plane below VersionUpgradeClaim has no such route, and is
 // not asked; before a registration there is no wire to ask, so it is the next
-// report's to say.
-func (c *Client) ReportUpgradeClaim(ctx context.Context, report nodeapi.UpgradeClaimRequest) error {
+// report's to say. It answers what the plane asks of the next report, "" for nothing; a
+// plane below VersionClaimQuestion asks nothing and is sent no answer.
+func (c *Client) ReportUpgradeClaim(ctx context.Context, report nodeapi.UpgradeClaimRequest) (string, error) {
 	switch wire := c.WireVersion(); {
 	case wire == 0:
-		return errUnregistered
+		return "", errUnregistered
 	case wire < nodeapi.VersionUpgradeClaim:
-		return nil
+		return "", nil
+	case wire < nodeapi.VersionClaimQuestion:
+		report.Answers = ""
 	}
 
-	return c.do(ctx, http.MethodPost, c.nodePath("/upgrade-claim"), report, nil)
+	var answer nodeapi.UpgradeClaimResponse
+	if err := c.do(ctx, http.MethodPost, c.nodePath("/upgrade-claim"), report, &answer); err != nil {
+		return "", err
+	}
+
+	return answer.Question, nil
 }
 
 // errUnregistered says the client has not negotiated a wire with the control

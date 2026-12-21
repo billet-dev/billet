@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -36,6 +37,31 @@ func (f fakeActivity) Activity() (int, time.Time) { return f.n, f.last }
 
 // fakePlane holds the nodes it is given, each as its contact says.
 type fakePlane map[string]nodeplane.Contact
+
+// AskClaim keeps the question beside the node, for a rig's node to answer.
+func (f fakePlane) AskClaim(name, stop string, epoch int64) (string, bool) {
+	c, held := f[name]
+	if !held || c.Epoch != epoch || (c.ClaimStop == stop && c.ClaimRefused) {
+		return "", false
+	}
+
+	if c.ClaimStop != stop {
+		c.ClaimRefused = false
+	}
+
+	asked := f[name+askedOf]
+	asked.Epoch++
+	asked.ClaimAnswered = fmt.Sprintf("question-%d", asked.Epoch)
+	f[name+askedOf] = asked
+
+	c.ClaimStop, c.ClaimAnswered = stop, ""
+	f[name] = c
+
+	return asked.ClaimAnswered, true
+}
+
+// askedOf names, beside a node, the entry its newest question is kept in.
+const askedOf = " asked"
 
 func (f fakePlane) ContactOf(name string) (nodeplane.Contact, bool) {
 	c, ok := f[name]

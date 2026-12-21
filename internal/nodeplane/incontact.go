@@ -1,7 +1,5 @@
 package nodeplane
 
-import "time"
-
 // Contact is the plane's word on a node, for a browser deployment's idle stop (#2256).
 type Contact struct {
 	// Epoch is the registration the plane holds the node at.
@@ -17,11 +15,13 @@ type Contact struct {
 	// Alone says the plane holds this node and no other, and no other is registering: a second
 	// node registering is not yet in the ledger the judge read beside this.
 	Alone bool
-	// ClaimAt is when the plane accepted the newest upgrade claim the node's present process
-	// reported under this registration, once it is kept, by the plane's clock, zero while a newer
-	// report is unkept or for none; ClaimNone says that claim was none.
-	ClaimAt   time.Time
-	ClaimNone bool
+	// ClaimStop is the idle stop that last asked this registration's process a question of its
+	// host's upgrade claim (AskClaim), ClaimAnswered its newest question once a claim of none that
+	// carries it was kept, "" until then, and ClaimRefused whether any answer to any question of
+	// that stop said anything but none, which nothing after it takes back.
+	ClaimStop     string
+	ClaimAnswered string
+	ClaimRefused  bool
 }
 
 // ContactOf answers the plane's word on name, read under one lock, false for a node it does not
@@ -41,7 +41,11 @@ func (p *Plane) ContactOf(name string) (Contact, bool) {
 
 	c := Contact{
 		Epoch: n.ledgerEpoch, RunsNothing: n.inventoryKnown && len(n.inventory) == 0, Alone: len(p.nodes) == 1,
-		ClaimAt: n.claimAt, ClaimNone: n.claimNone,
+		ClaimStop: n.question.stop, ClaimRefused: n.question.refused,
+	}
+
+	if n.question.answered {
+		c.ClaimAnswered = n.question.current
 	}
 
 	for other := range p.registering {

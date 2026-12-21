@@ -19,7 +19,6 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/idlestop"
 	"github.com/billet-dev/billet/internal/idlestopmark"
-	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/nodeplane"
 	"github.com/billet-dev/billet/internal/wirecert"
 )
@@ -45,8 +44,8 @@ type stopRig struct {
 	getOther  bool
 	stopErrs  []error
 	boot      string
-	// claimReport says the node reports its claim, every UpgradeClaimEvery from idleNow,
-	// whatever the stop does; claimHeld, once set, says its reports are of a claim held.
+	// claimReport says the node answers each question of its claim on its next report; claimHeld,
+	// once set, says its reports are of a claim held.
 	claimReport bool
 	claimHeld   int
 	// onSleep runs after each sleep, with the duration slept, before it returns.
@@ -186,12 +185,15 @@ func newStopRig(t *testing.T) *stopRig {
 func (r *stopRig) advance(d time.Duration) {
 	r.now = r.now.Add(d)
 
-	if r.claimReport {
-		if k := r.now.Sub(idleNow) / nodeapi.UpgradeClaimEvery; k >= 1 {
-			c := r.plane["host"]
-			c.ClaimAt, c.ClaimNone = idleNow.Add(k*nodeapi.UpgradeClaimEvery), r.claimHeld == 0
-			r.plane["host"] = c
+	if question := r.plane["host"+askedOf].ClaimAnswered; r.claimReport && question != "" {
+		c := r.plane["host"]
+		if r.claimHeld == 0 && !c.ClaimRefused {
+			c.ClaimAnswered = question
+		} else {
+			c.ClaimAnswered, c.ClaimRefused = "", true
 		}
+
+		r.plane["host"] = c
 	}
 }
 
@@ -403,10 +405,10 @@ func TestAStopIsCarriedThroughInItsOrder(t *testing.T) {
 		t.Fatalf("the stop did\n  %s\nwant\n  %s\n%s", got, want, r.log.String())
 	}
 
-	// ONLY ONCE A CLAIM ARRIVED PAST THE MARGIN: the node reports every interval from the cordon,
-	// and the first report is within the margin.
-	if !r.createdAt.After(idleNow.Add(idleClaimMargin)) {
-		t.Errorf("the wake was written at %s, within %s of the cordon at %s", r.createdAt, idleClaimMargin, idleNow)
+	// A NEW QUESTION EACH PROOF (#2346): after the cordon, once the wake is written, and before EC2
+	// is asked.
+	if asked := r.plane["host"+askedOf].Epoch; asked != 3 {
+		t.Errorf("the node was asked %d questions, want one for each of three proofs", asked)
 	}
 
 	w := r.written[0]
@@ -492,12 +494,11 @@ func TestAStopThatCannotGoOnIsUndoneWhole(t *testing.T) {
 		"a held claim kept once the wake is written": {func(r *stopRig) {
 			r.onAdvance = func(to string) {
 				if to == alloc.IdleStopWakeWritten {
-					// THE LEDGER STILL SAYS NONE, while the plane keeps the node's newer held.
+					// THE LEDGER STILL SAYS NONE, while the node answers held.
 					r.claimHeld = 1
-					r.advance(0)
 				}
 			}
-		}, afterWake, "the node's claim read since the cordon is no longer the one the plane keeps"},
+		}, afterWake, "the node said its host's upgrade claim is held, or could not be read"},
 		"a final edge read past the bound": {func(r *stopRig) {
 			r.onAdvance = func(to string) {
 				if to == alloc.IdleStopWakeWritten {
@@ -516,17 +517,14 @@ func TestAStopThatCannotGoOnIsUndoneWhole(t *testing.T) {
 				}
 			}
 		}, afterWake, "the second look took too long to judge"},
-		"its claim forgotten once the wake is written": {func(r *stopRig) {
+		"a node that answers no more once the wake is written": {func(r *stopRig) {
 			r.onAdvance = func(to string) {
 				if to == alloc.IdleStopWakeWritten {
-					// A NEWER REPORT BEING WRITTEN, whose ledger write may fail.
+					// ITS LAST ANSWER STILL STANDS, and proves nothing of a question asked since.
 					r.claimReport = false
-					c := r.plane["host"]
-					c.ClaimAt = time.Time{}
-					r.plane["host"] = c
 				}
 			}
-		}, afterWake, "the node's claim read since the cordon is no longer the one the plane keeps"},
+		}, afterWake, "the node reported no upgrade claim it read since it was asked"},
 		"a backup that failed": {func(r *stopRig) { r.backupErr = errors.New("the bucket refused the upload") },
 			afterBackup, "the deployment could not be backed up off the host: the bucket refused the upload"},
 		"a wake gone while the backup ran": {func(r *stopRig) { r.backupDropsWake = true },
@@ -1620,29 +1618,6 @@ func (l laggingPlane) ContactOf(name string) (nodeplane.Contact, bool) {
 	return l.fakePlane.ContactOf(name)
 }
 
-// A CLAIM COUNTS ONLY PAST ONE REPORTING INTERVAL AND TEN SECONDS (#2256): one the node read
-// before the cordon can be kept up to one interval after it, so a report kept at forty seconds,
-// or before, is no proof.
-func TestAClaimKeptWithinTheMarginIsNoProof(t *testing.T) {
-	t.Parallel()
-
-	for _, after := range []time.Duration{5 * time.Second, 30 * time.Second, 40 * time.Second} {
-		r := newStopRig(t)
-		r.verdict()
-		r.claimReport = false
-		r.onSleep = func(time.Duration) {
-			c := r.plane["host"]
-			c.ClaimAt, c.ClaimNone = idleNow.Add(after), true
-			r.plane["host"] = c
-		}
-		r.s.once(t.Context())
-
-		if strings.Contains(r.said(), "create") {
-			t.Errorf("a claim kept %s after the cordon was taken for proof: %s", after, r.said())
-		}
-	}
-}
-
 // A STOP THAT DID NOT SEE ITSELF THROUGH HOLDS OFF THE NEXT, longer each time up to its bound,
 // so a Scheduler or an EC2 that keeps failing cordons the node now and then, never back to back.
 func TestAStopThatFailedHoldsOffTheNext(t *testing.T) {
@@ -1704,7 +1679,7 @@ func TestAWakeIsRecordedToTheSecond(t *testing.T) {
 }
 
 // flippingPlane is the rig's plane, giving its word as the rig's for good reads, then as flip
-// changes it, its last claim still stamped.
+// changes it, its last answer still standing.
 type flippingPlane struct {
 	fakePlane
 	good  int
@@ -1725,7 +1700,7 @@ func (f *flippingPlane) ContactOf(name string) (nodeplane.Contact, bool) {
 
 // THE CLAIM'S READ HOLDS THE NODE AS THE JUDGE PROVED IT (#2256): a registration begun or moved,
 // an instance it runs, or another node beside it, between the judge's read and the claim's a
-// moment later, ends the stop, its last claim still stamped.
+// moment later, ends the stop, its last answer still standing.
 func TestTheClaimsReadHoldsTheNodeAsProved(t *testing.T) {
 	t.Parallel()
 
@@ -1742,7 +1717,10 @@ func TestTheClaimsReadHoldsTheNodeAsProved(t *testing.T) {
 			r.verdict()
 			r.onAdvance = func(to string) {
 				if to == alloc.IdleStopWakeWritten {
-					r.s.judge.plane = &flippingPlane{fakePlane: r.plane, good: 1, flip: flip}
+					r.s.judge.plane = &flippingPlane{
+						// ASKED, ANSWERED AND THE JUDGE'S READ, then the claim's.
+						fakePlane: r.plane, good: 3, flip: flip,
+					}
 				}
 			}
 			r.s.once(t.Context())
@@ -1775,7 +1753,72 @@ func TestTheClaimsWaitKeepsToItsBound(t *testing.T) {
 		t.Errorf("the stop waited %s for a claim, want exactly its bound %s", waited, idleClaimWithin)
 	}
 
-	r.undoneFor("the node reported no upgrade claim it read after the cordon")
+	r.undoneFor("the node reported no upgrade claim it read since it was asked")
+}
+
+// ONLY THE ANSWER TO THIS PROOF'S QUESTION OF THIS STOP PROVES ANYTHING (#2346): one that answers an
+// earlier question, or another stop's, is no proof, and the stop asks EC2 nothing.
+func TestOnlyThisProofsAnswerIsProof(t *testing.T) {
+	t.Parallel()
+
+	for name, answer := range map[string]func(c *nodeplane.Contact){
+		"another question": func(c *nodeplane.Contact) { c.ClaimAnswered = "question-0" },
+		"another stop":     func(c *nodeplane.Contact) { c.ClaimStop = "an earlier stop" },
+	} {
+		r := newStopRig(t)
+		r.verdict()
+		r.claimReport = false
+		r.onSleep = func(time.Duration) {
+			c := r.plane["host"]
+			c.ClaimAnswered = r.plane["host"+askedOf].ClaimAnswered
+			answer(&c)
+			r.plane["host"] = c
+		}
+		r.s.once(t.Context())
+
+		if strings.Contains(r.said(), "create") {
+			t.Errorf("%s: its answer was taken for proof: %s", name, r.said())
+		}
+	}
+}
+
+// readsAsAConverge is an EC2 that, as it is asked, reads the host's record as a converge does once
+// its guard is published.
+type readsAsAConverge struct {
+	*stopRig
+	dir   string
+	found []bool
+}
+
+func (e *readsAsAConverge) Stop(ctx context.Context, instance string) (string, error) {
+	_, found, err := idlestopmark.Read(e.dir)
+	if err != nil {
+		return "", err
+	}
+
+	e.found = append(e.found, found)
+
+	return e.stopRig.Stop(ctx, instance)
+}
+
+// A CONVERGE THAT TAKES THE GUARD AFTER THE NODE ANSWERED IS KEPT OUT BY THE HOST'S RECORD (#2346,
+// #2329): the answer proves the guard was free when it was read, never that it is when EC2 is asked, so
+// the record is there by then for the converge to read once its claim is published.
+func TestAConvergeAfterTheAnswerFindsTheRecord(t *testing.T) {
+	t.Parallel()
+
+	r := newStopRig(t)
+	r.verdict()
+
+	ec2 := &readsAsAConverge{stopRig: r, dir: t.TempDir()}
+	r.s.ec2, r.s.marks = ec2, dirMarks{dir: ec2.dir}
+	r.boot = "8b1e2c4a-3f5d-4e6b-9a7c-0d1e2f3a4b5c"
+	r.s.once(t.Context())
+
+	if len(ec2.found) == 0 || slices.Contains(ec2.found, false) {
+		t.Errorf("a converge that took its guard after the answer found the host's record %v as EC2 was asked, "+
+			"want it each time: %s\n%s", ec2.found, r.said(), r.log.String())
+	}
 }
 
 // slowEdge is the rig's edge, its reads after the quick ones taking past an observation's bound.
@@ -1793,26 +1836,6 @@ func (e *slowEdge) Activity() (int, time.Time) {
 	}
 
 	return e.mutableActivity.Activity()
-}
-
-// THE CLAIM'S MARGIN COUNTS FROM THE COMMIT (#2256): a stop whose record took a minute to commit
-// waits for a claim the node read after that, never one read in the minute its cordon was
-// invisible to everyone else.
-func TestTheClaimsMarginCountsFromTheCommit(t *testing.T) {
-	t.Parallel()
-
-	r := newStopRig(t)
-	r.verdict()
-	r.beginTakes = time.Minute
-	r.s.once(t.Context())
-
-	if !strings.Contains(r.said(), "create") {
-		t.Fatalf("the stop did %s\n%s", r.said(), r.log.String())
-	}
-
-	if committed := idleNow.Add(time.Minute); !r.createdAt.After(committed.Add(idleClaimMargin)) {
-		t.Errorf("the wake was written at %s, within %s of the commit at %s", r.createdAt, idleClaimMargin, committed)
-	}
 }
 
 // rigMarks is the rig's host record of a stop, which says what it does in the rig's events: a
