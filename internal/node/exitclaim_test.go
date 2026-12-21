@@ -222,7 +222,8 @@ func TestARecoveryTakesASurvivorWhoseClaimantEnded(t *testing.T) {
 // destroys nothing and leaves the instance, whose next take, or the sweep's, asks again.
 func TestARecoveryWhoseExitClaimWasNotReadAdoptsNothing(t *testing.T) {
 	h := newHandoverHost(t)
-	ledger := &claimingLedger{recordingLedger: h.rec, err: errors.New("the claim was not answered")}
+	// THE PLANE MOVED IT, but the answer was not read: nothing is taken on what was not read.
+	ledger := &claimingLedger{recordingLedger: h.rec, moves: true, err: errors.New("the claim was not answered")}
 
 	first, _ := h.process(t)
 	h.launch(t, first)

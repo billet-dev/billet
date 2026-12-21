@@ -1642,8 +1642,11 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 
-			if _, err := holders.RecordProvedHolder(r.Context(), id, recorded[id],
-				alloc.ProvedHolding{Holder: holding.Incarnation, CustodyHash: holding.Hash}); err != nil {
+			if wrote, err := holders.RecordProvedHolder(r.Context(), id, recorded[id],
+				alloc.ProvedHolding{Holder: holding.Incarnation, CustodyHash: holding.Hash}); err == nil && !wrote {
+				h.log.Info("a lease's proved holding moved since it was read; not recording it as the registrant's",
+					"node", req.Node, "lease", id)
+			} else if err != nil {
 				h.log.Warn("could not record a lease a withdrawn claimant's process left as the registrant's; a "+
 					"restarted control plane may fence it to the withdrawn process", "node", req.Node, "lease", id,
 					"error", err)
@@ -1973,7 +1976,7 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 
 			// A CLAIM IS ALSO JUDGED BY THE LEDGER'S LAUNCH (#2340) AND ITS PROVED HOLDER (#2345), read
 			// here, outside the plane's lock, in one read with the node's current process: a proved
-			// claim by the launch, a plain one restored as proved where the ledger names its claimant.
+			// claim by the launch, and every claim judged against the fence the ledger names.
 			// A read that fails is could-not-tell, answered as such, never a silent "not held".
 			{
 				if launches, ok := h.store.(leaseLaunches); ok {
@@ -2070,8 +2073,11 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 
-			if _, err := holders.RecordProvedHolder(lookup, id, was,
-				alloc.ProvedHolding{Holder: incarnation, CustodyHash: holding.Hash}); err != nil {
+			if wrote, err := holders.RecordProvedHolder(lookup, id, was,
+				alloc.ProvedHolding{Holder: incarnation, CustodyHash: holding.Hash}); err == nil && !wrote {
+				h.log.Info("a lease's proved holding moved since this claim read it; not recording it",
+					"node", node, "lease", id, "incarnation", incarnation)
+			} else if err != nil {
 				h.log.Warn("could not record the process a proved custody claim moved a lease to; a "+
 					"restarted control plane will not fence the lease to it until its next claim lands",
 					"node", node, "lease", id, "incarnation", incarnation, "error", err)

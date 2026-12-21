@@ -2017,7 +2017,10 @@ func (p *Plane) register(
 				p.custodyHashes = make(map[[2]string][sha256.Size]byte)
 			}
 
-			p.custodyHashes[[2]string{req.Node, req.Incarnation}] = h
+			// THE FIRST SAID FOR THE PROCESS STANDS (#2345), as the ledger's does.
+			if known := p.custodyHashes[[2]string{req.Node, req.Incarnation}]; known == ([sha256.Size]byte{}) {
+				p.custodyHashes[[2]string{req.Node, req.Incarnation}] = h
+			}
 		}
 
 		p.pruneCustodyHashesLocked()
@@ -2750,25 +2753,33 @@ type ProvedOwner struct {
 	CustodyHash [sha256.Size]byte
 }
 
-// AdoptOwnershipRestoring is AdoptOwnershipKeeping that restores, where this plane holds no record of
-// a lease or only the registrant's own adoption (its inventory's, with no request), the fence a proved
-// custody claim put on it, from the ledger (#2345): the claimant is its owner, marked proved, so
-// AuthorizeLease answers the registrant held_elsewhere as it did before the controller restarted, and
-// exactly one process renews it; where the registrant is the claimant, its own record is restored, with
-// its request, so no superseded process's plain claim takes it. A move the ledger keeps no hash of (before
-// migration 180) is not restored, since no proof could lift its fence.
+// AdoptOwnershipRestoring is AdoptOwnershipKeeping after a registration that restored the fences the
+// ledger keeps on the node's leases (proved, #2345, restored by register under the lock that made the
+// registrant current): a restored record of a lease neither leaseIDs nor keep names, one that ended since
+// proved was read, is dropped; and a lease the ledger fences to another process that this plane holds
+// as the registrant's (its claimant withdrew) is marked the registrant's proved holding.
 func (p *Plane) AdoptOwnershipRestoring(
 	node, incarnation string, leaseIDs []string, keep map[string]bool, proved map[string]ProvedOwner,
 ) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	// BEFORE the registrant's adoption below, which then finds the lease held and leaves it.
-	if n := p.nodes[node]; n != nil && n.incarnation == incarnation {
-		p.restoreProvedLocked(node, proved)
+	p.adoptOwnershipLocked(node, incarnation, leaseIDs, false, keep)
+
+	// A RESTORED RECORD OF A LEASE THAT ENDED SINCE ITS FENCE WAS READ is dropped: its request keeps it
+	// from every prune of adoptions, and a relaunch of the request could be routed to it.
+	open := make(map[string]bool, len(leaseIDs))
+	for _, id := range leaseIDs {
+		open[id] = true
 	}
 
-	p.adoptOwnershipLocked(node, incarnation, leaseIDs, false, keep)
+	for id, pr := range proved {
+		owner, ok := p.owners[id]
+		if ok && !open[id] && !keep[id] && owner.node == node && owner.proved &&
+			owner.incarnation == pr.Incarnation && owner.requestID == pr.RequestID {
+			delete(p.owners, id)
+		}
+	}
 
 	// A LEASE THE LEDGER FENCES TO ANOTHER PROCESS THAT THIS PLANE HOLDS AS THE REGISTRANT'S (its claimant
 	// withdrew) is the registrant's proved holding, as the ledger will record it, so the two agree.
@@ -2800,12 +2811,12 @@ func (p *Plane) restoreProvedLocked(node string, proved map[string]ProvedOwner) 
 	}
 }
 
-// restoreOneLocked is restoreProvedLocked for one lease.
-func (p *Plane) restoreOneLocked(node, id string, pr ProvedOwner) {
+// restoreOneLocked is restoreProvedLocked for one lease, answering whether it wrote a record.
+func (p *Plane) restoreOneLocked(node, id string, pr ProvedOwner) bool {
 	owner, taken := p.owners[id]
 	if (taken && (owner.node != node || owner.requestID != 0 || owner.proved)) ||
 		pr.Incarnation == "" || pr.CustodyHash == ([sha256.Size]byte{}) {
-		return
+		return false
 	}
 
 	if p.owners == nil {
@@ -2814,6 +2825,8 @@ func (p *Plane) restoreOneLocked(node, id string, pr ProvedOwner) {
 
 	p.owners[id] = leaseOwner{node: node, incarnation: pr.Incarnation, requestID: pr.RequestID,
 		custodyHash: pr.CustodyHash, proved: true, seq: owner.seq}
+
+	return true
 }
 
 // NoteCustodyHash is the custody hash a process registered with as the ledger keeps it (#2345), kept where
@@ -3034,7 +3047,8 @@ type LedgerLaunch struct {
 // moves to it. Knowing the secret is the proof, never naming an incarnation, which logs and the
 // ledger show; the node's current process is never a predecessor, since its lease is its own.
 //
-// It answers what the claimant now holds, and which of those this call recorded.
+// It answers what the claimant now holds, and the records this call wrote: those it holds, and those a
+// fence the ledger keeps restored to its holder.
 func (p *Plane) ClaimCustody(node, incarnation string, claims []CustodyClaim) ([]string, []string) {
 	return p.claimCustody(node, incarnation, claims, nil, false)
 }
@@ -3063,6 +3077,7 @@ func (p *Plane) claimCustody(
 
 	held := make([]string, 0, len(claims))
 	added := make([]string, 0, len(claims))
+	restored := make([]string, 0)
 
 	for _, claim := range claims {
 		id := claim.LeaseID
@@ -3070,9 +3085,12 @@ func (p *Plane) claimCustody(
 		// THE LEDGER'S PROVED HOLDER IS THIS PLANE'S RECORD (#2345) where it has none or only a guess, for
 		// every claimant: on a restarted plane, the first claim is never a way to take a lease its proved
 		// holder was not proved gone from, by a plain claim or by its launch's secret.
-		if l := claim.Launch; l != nil && l.ProvedBy != "" {
+		// A RECORD IT WRITES IS ONE THIS CALL RECORDED, which its caller asks again of the ledger, so one
+		// for a lease that ended while the claim was in hand is forgotten.
+		if l := claim.Launch; l != nil && l.ProvedBy != "" &&
 			p.restoreOneLocked(node, id, ProvedOwner{Incarnation: l.ProvedBy, RequestID: claim.RequestID,
-				CustodyHash: l.ProvedHash})
+				CustodyHash: l.ProvedHash}) {
+			restored = append(restored, id)
 		}
 
 		owner, taken := p.owners[id]
@@ -3127,6 +3145,12 @@ func (p *Plane) claimCustody(
 		}
 		held = append(held, id)
 		added = append(added, id)
+	}
+
+	for _, id := range restored {
+		if !slices.Contains(added, id) {
+			added = append(added, id)
+		}
 	}
 
 	return held, added

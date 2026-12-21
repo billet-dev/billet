@@ -345,6 +345,29 @@ func TestAClaimSayingAHashForTheClaimantChangesNothing(t *testing.T) {
 	if held := claimAs(t, after, "current", nil, []string{id}, claimSecret); !slices.Equal(held, []string{id}) {
 		t.Fatalf("a claim on the claimant's own secret held %v, want the lease", held)
 	}
+
+	// NOR IS A HASH SAID BEFORE THE MOVE what the move is recorded under: a claim saying a made-up hash for
+	// the claimant, whose hash the plane forgot, then the claimant's own proved claim.
+	b := openLedger(t)
+
+	before, srv := planeOver(t, b)
+	registerHashed(t, srv, "first", firstSecret)
+	moved := deliveredOn(t, b, before, "first")
+	registerHashed(t, srv, "second", claimSecret)
+	registerHashed(t, srv, "current", currentSecret)
+	advanceTo(t, b, moved, alloc.PhaseCustody)
+
+	if held := claimAs(t, srv, "second", said, []string{moved}); len(held) != 0 {
+		t.Fatalf("a plain claim of the first process's delivery held %v, want nothing", held)
+	}
+
+	if held := claimAs(t, srv, "second", nil, []string{moved}, firstSecret); !slices.Equal(held, []string{moved}) {
+		t.Fatalf("the claimant's proved claim held %v, want the lease", held)
+	}
+
+	if launch, err := b.LeaseLaunch(t.Context(), moved); err != nil || launch.ProvedCustodyHash != hashOf(claimSecret) {
+		t.Errorf("the move is recorded as %+v (%v), want the claimant's registered hash", launch, err)
+	}
 }
 
 // A MOVE RECORDED WITHOUT A HASH IS NOT RESTORED (#2345): before migration 180, or by a claimant whose
@@ -437,6 +460,8 @@ type recordFailing struct {
 	unreadable atomic.Bool
 	// hashUnread fails every read of a process's registered custody hash.
 	hashUnread atomic.Bool
+	// hideProved answers that the node has no proved leases.
+	hideProved atomic.Bool
 }
 
 func (s *recordFailing) CustodyHashOf(ctx context.Context, node, incarnation string) (string, error) {
@@ -465,6 +490,10 @@ func (s *recordFailing) RecordProvedHolder(ctx context.Context, leaseID string,
 func (s *recordFailing) ProvedLeases(ctx context.Context, node string) ([]alloc.ProvedLease, error) {
 	if s.unreadable.Load() {
 		return nil, errors.New("the ledger did not answer")
+	}
+
+	if s.hideProved.Load() {
+		return nil, nil
 	}
 
 	return s.Allocator.ProvedLeases(ctx, node)
@@ -583,12 +612,13 @@ func TestTheFirstClaimOnARestartedPlaneNeverTakesAFencedLease(t *testing.T) {
 
 	plane, after := planeOver(t, a)
 
-	if held := claimAs(t, after, "third", nil, []string{id}); len(held) != 0 {
-		t.Errorf("another process's plain claim held %v, want nothing", held)
-	}
-
+	// THE PROVED CLAIM FIRST, so nothing the plain claim restored is what refuses it.
 	if held := claimAs(t, after, "third", nil, []string{id}, firstSecret); len(held) != 0 {
 		t.Errorf("another process's proved claim on the launch's secret held %v, want nothing", held)
+	}
+
+	if held := claimAs(t, after, "third", nil, []string{id}); len(held) != 0 {
+		t.Errorf("another process's plain claim held %v, want nothing", held)
 	}
 
 	if owner, ok := ownerOf(plane, id); !ok || owner.incarnation != "second" || !owner.proved {
@@ -637,9 +667,32 @@ func TestAProcessMayNotRegisterWithAnotherHash(t *testing.T) {
 		t.Errorf("the claimant's registered hash reads %q (%v), want its own", kept, err)
 	}
 
+	// NONE REGISTERS, keeping the hash it has.
+	registerHashed(t, after, "second", nil)
+
+	if kept, err := a.CustodyHashOf(t.Context(), "n1", "second"); err != nil || kept != hashOf(claimSecret) {
+		t.Errorf("after a registration saying none, the claimant's registered hash reads %q (%v), want its own",
+			kept, err)
+	}
+
 	registerHashed(t, after, "current", currentSecret)
 	registerHashed(t, after, "current", currentSecret)
 	wantFenced(t, a, after, plane, id, "after the refused registration")
+
+	// AND A HASH THAT CANNOT BE READ REFUSES, as could-not-tell.
+	store := &recordFailing{Allocator: a}
+	store.hashUnread.Store(true)
+
+	_, unread := planeOverStore(t, store)
+
+	status, body = wirePost(t, unread, "/v1/register", "current",
+		map[string]string{nodeapi.HeaderCustodyHash: hashOf(currentSecret)}, nodeapi.RegisterRequest{
+			Version: nodeapi.Version, Node: "n1", Provider: config.ProviderDocker,
+			Deployment: deployment, Incarnation: "current", VCPU: 8, Memory: 32 * config.GiB,
+		})
+	if status != http.StatusServiceUnavailable || !strings.Contains(string(body), "could not read the custody hash") {
+		t.Errorf("a registration whose kept hash could not be read answered %d: %s, want 503 saying so", status, body)
+	}
 }
 
 // A CLAIM WHOSE CLAIMANT'S HASH CANNOT BE READ IS REFUSED (#2345): could-not-tell, never a move recorded
@@ -698,6 +751,46 @@ func TestARecordThisPlaneMadeIsNotReplaced(t *testing.T) {
 
 	registerHashed(t, after, "current", currentSecret)
 	wantFenced(t, a, after, plane, id, "after the ledger named another")
+
+	// NOR A PROVED RECORD WITH NO REQUEST, which is no guess.
+	plane.mu.Lock()
+	plane.owners[id] = leaseOwner{node: "n1", incarnation: "second", proved: true,
+		custodyHash: sha256.Sum256(claimSecret)}
+	plane.mu.Unlock()
+
+	if held := claimAs(t, after, "third", nil, []string{id}); len(held) != 0 {
+		t.Errorf("another process's plain claim held %v, want nothing", held)
+	}
+
+	if owner, ok := ownerOf(plane, id); !ok || owner.incarnation != "second" || !owner.proved {
+		t.Errorf("a proved record with no request was replaced by %+v (%v)", owner, ok)
+	}
+}
+
+// A FENCE IS RESTORED OVER A GUESS (#2345): where the current process adopted a fenced lease its
+// registration restored nothing for, the claimant's claim puts the fence back over that adoption.
+func TestAFenceIsRestoredOverAGuess(t *testing.T) {
+	t.Parallel()
+
+	a := openLedger(t)
+	id := provedBeforeRestart(t, a, true)
+
+	store := &recordFailing{Allocator: a}
+	store.hideProved.Store(true)
+
+	plane, after := planeOverStore(t, store)
+	registerHashed(t, after, "current", currentSecret)
+
+	if owner, ok := ownerOf(plane, id); !ok || owner.incarnation != "current" || owner.requestID != 0 {
+		t.Fatalf("the registration that read no fences holds the lease by %+v (%v), want the current process's "+
+			"adoption, or this proves nothing", owner, ok)
+	}
+
+	if held := claimAs(t, after, "second", nil, []string{id}); !slices.Equal(held, []string{id}) {
+		t.Fatalf("the claimant's plain claim held %v, want the lease", held)
+	}
+
+	wantFenced(t, a, after, plane, id, "after the claimant's claim")
 }
 
 // A LEASE A WITHDRAWN CLAIMANT LEFT TO THE REGISTRANT IS THE REGISTRANT'S PROVED HOLDING, ON THE PLANE AND
