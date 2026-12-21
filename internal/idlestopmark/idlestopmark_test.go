@@ -292,7 +292,7 @@ func TestANewRecordReplacesNothing(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	if err := WriteNew(dir, New(testBoot, testInstance, time.Now())); err != nil {
+	if err := Write(dir, New(testBoot, testInstance, time.Now())); err != nil {
 		t.Fatalf("a new record into a vacant name: %v", err)
 	}
 
@@ -303,7 +303,7 @@ func TestANewRecordReplacesNothing(t *testing.T) {
 	foreign := t.TempDir()
 	write(t, foreign, "hush")
 
-	if err := WriteNew(foreign, New(testBoot, testInstance, time.Now())); !errors.Is(err, fs.ErrExist) {
+	if err := Write(foreign, New(testBoot, testInstance, time.Now())); !errors.Is(err, fs.ErrExist) {
 		t.Errorf("a new record over something there: %v; want fs.ErrExist", err)
 	}
 

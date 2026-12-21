@@ -893,8 +893,8 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 				missing.mark)
 		}
 
-		// A RECORD OF ANOTHER STOP beside the ledger's is written over by the ledger's, once a stop has
-		// had the time to land since this controller started; within it, it is held unchanged.
+		// A RECORD OF ANOTHER STOP beside the ledger's is never written over: once a stop has had the
+		// time to land since this controller started, the ledger's stop is settled and it is removed.
 		other := newStopRig(t)
 		other.boot = "boot-1"
 		other.s.started = other.now.Add(-idleLandWithin)
@@ -904,8 +904,9 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 		other.marked, other.mark = true, idlestopmark.New("boot-0", "i-0123456789abcdef0", other.now)
 		other.s.once(t.Context())
 
-		if !other.mark.Names("boot-1", "i-0123456789abcdef0") {
-			t.Errorf("a record of another stop was left beside the ledger's: %+v", other.mark)
+		if got := other.said(); got != "end, unmark" || other.marked || other.record != nil {
+			t.Errorf("a record of another stop beside the ledger's: %q, still there %t, the ledger's %+v", got,
+				other.marked, other.record)
 		}
 
 		// A REMOVAL THAT FAILS keeps a controller with nothing to judge settling until it succeeds.
@@ -998,6 +999,10 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 			t.Errorf("an owed flush beside what is no record: done %t, %d removals, %d flushes; want the flush "+
 				"alone", done, owed.removes, owed.flushes)
 		}
+
+		if strings.Contains(owed.log.String(), "a converge may begin") {
+			t.Errorf("a converge was said to be free to begin beside what still keeps it out:\n%s", owed.log.String())
+		}
 	})
 
 	// A RECORD THAT COULD NOT BE READ is neither billet's nor another's: nothing is written over or
@@ -1064,9 +1069,9 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 		}
 	})
 
-	// A WRITE WHOSE FLUSH FAILED IS WRITTEN AGAIN, though its record reads as there, until one is
-	// proved durable; and a rebuilt record names when the ledger says its stop began.
-	t.Run("a record written again until it is durable, naming its stop's beginning", func(t *testing.T) {
+	// A WRITE WHOSE FLUSH FAILED IS FLUSHED AGAIN, never written over itself, until it is proved
+	// durable; and a rebuilt record names when the ledger says its stop began.
+	t.Run("a record flushed again until it is durable, naming its stop's beginning", func(t *testing.T) {
 		t.Parallel()
 
 		began := idleNow.Add(-time.Minute).UTC().Format(time.RFC3339Nano)
@@ -1080,11 +1085,18 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 		r.landedErr = errors.New("input/output error")
 
 		r.s.once(t.Context())
+
+		first := r.flushes
+		r.flushErr = errors.New("input/output error")
+		r.s.once(t.Context())
+
+		r.flushErr = nil
 		r.s.once(t.Context())
 		r.s.once(t.Context())
 
-		if got := r.said(); got != "mark, mark" {
-			t.Errorf("a record whose flush failed was written %q; want once more, then no more", got)
+		if got := r.said(); got != "mark" || r.flushes != first+2 {
+			t.Errorf("a record whose flush failed was written %q and flushed %d times; want written once, and "+
+				"flushed until it is durable, twice", got, r.flushes-first)
 		}
 
 		if r.mark.BeganAt != began {
@@ -1160,7 +1172,7 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 		r.s.judge, r.s.mayStop = nil, false
 		r.boot = "boot-1"
 		r.s.started = r.now
-		r.record = &alloc.IdleStop{Phase: alloc.IdleStopStopAsked, Node: "host", CordonedAt: "c", BeganAt: "c",
+		r.record = &alloc.IdleStop{Phase: alloc.IdleStopCordoned, Node: "host", CordonedAt: "c", BeganAt: "c",
 			BootID: "boot-1", Instance: "i-0123456789abcdef0", Schedule: "dev-wake-1"}
 		r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
 		r.markErr = errors.New("no space left on device")
@@ -1172,8 +1184,8 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 		r.events = nil
 		r.s.once(t.Context())
 
-		if r.mark != other || strings.Contains(r.said(), "mark") {
-			t.Errorf("a record that appeared after a write that never published was written over: %+v: %s", r.mark,
+		if !r.marked || r.mark != other || r.record == nil || r.said() != "" {
+			t.Errorf("a record that appeared after a write that never published was written over, or removed with the stop: %+v: %s", r.mark,
 				r.said())
 		}
 	})
@@ -1195,6 +1207,37 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 		if done := r.s.once(t.Context()); done || r.marked || !strings.Contains(r.said(), "mark refused") {
 			t.Errorf("a missing record was written over what appeared (%t), or the stop settled (%t): %s", r.marked,
 				done, r.said())
+		}
+	})
+
+	// A DIRECTORY THAT TAKES NO RECORD NEVER STRANDS THE CORDON (#2329): held while a stop may land,
+	// then settled without it.
+	t.Run("a missing record that cannot be written is settled past a landing", func(t *testing.T) {
+		t.Parallel()
+
+		for _, phase := range []string{alloc.IdleStopStopAsked, alloc.IdleStopCordoned} {
+			r := newStopRig(t)
+			r.s.judge, r.s.mayStop = nil, false
+			r.boot = "boot-1"
+			r.s.started = r.now
+			r.record = &alloc.IdleStop{Phase: phase, Node: "host", CordonedAt: "c", BeganAt: "c",
+				BootID: "boot-1", Instance: "i-0123456789abcdef0", Schedule: "dev-wake-1"}
+			r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
+			r.markErr = errors.New("no space left on device")
+
+			r.s.once(t.Context())
+
+			if r.record == nil {
+				t.Fatalf("%s: the stop was settled before it had the time to land: %s", phase, r.said())
+			}
+
+			r.now = r.now.Add(idleLandWithin)
+			r.s.once(t.Context())
+
+			if r.record != nil || len(r.idle.l.Cordons) != 0 {
+				t.Errorf("%s: a record that cannot be written stranded the stop (%+v) and its cordon (%v): %s", phase, r.record,
+					r.idle.l.Cordons, r.said())
+			}
 		}
 	})
 
@@ -1715,6 +1758,13 @@ type rigMarks stopRig
 
 func (m *rigMarks) Write(mark idlestopmark.Mark) error {
 	r := (*stopRig)(m)
+
+	if r.marked || r.appeared {
+		r.events = append(r.events, "mark refused")
+
+		return fs.ErrExist
+	}
+
 	r.events = append(r.events, "mark")
 
 	if r.markErr != nil {
@@ -1731,18 +1781,6 @@ func (m *rigMarks) Write(mark idlestopmark.Mark) error {
 	}
 
 	return nil
-}
-
-func (m *rigMarks) WriteNew(mark idlestopmark.Mark) error {
-	r := (*stopRig)(m)
-
-	if r.marked || r.appeared {
-		r.events = append(r.events, "mark refused")
-
-		return fs.ErrExist
-	}
-
-	return m.Write(mark)
 }
 
 func (m *rigMarks) Flush() error {

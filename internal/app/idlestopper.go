@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"time"
 
@@ -109,9 +110,8 @@ type idleStopper struct {
 	marks      idleMarks
 	unmarkOwed bool
 	// owedMark is the record this process last wrote of the stop the ledger backs, not yet proved
-	// durable: a write whose rename may have landed with its directory's flush failed reads as
-	// written, so the record is written again while it reads as exactly this one. Nil when none is
-	// owed.
+	// durable: a write published with its directory's flush failed reads as written, so the
+	// directory is flushed again while the record reads as exactly this one. Nil when none is owed.
 	owedMark *idlestopmark.Mark
 	// flushed is whether this process flushed the record's directory once: an earlier one's write
 	// or removal whose flush failed reads as done, so a fresh controller flushes before it settles.
@@ -249,10 +249,11 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 		return true, false
 	}
 
-	// AND ONE IT DOES IS THERE, AND IS ITS OWN: written again where a stop recorded before its record
-	// was (an earlier release), where one was removed by hand, or where the record names another stop.
-	// WHAT IS NO RECORD, OR COULD NOT BE READ, IS NEVER WRITTEN OVER: either keeps a converge out as
-	// the record would. A write whose flush failed is written again until one is proved durable.
+	// AND ONE IT DOES IS THERE: written where a stop recorded before its record was (an earlier
+	// release), or one was removed by hand. WHAT IS THERE IS NEVER WRITTEN OVER, whatever it is: it
+	// keeps a converge out as the ledger's own record would, and settling removes a record of billet's.
+	landing := s.now().Sub(s.started) < idleLandWithin
+
 	switch mark, marked, err := s.marks.Read(); {
 	case errors.Is(err, idlestopmark.ErrNotARecord):
 		s.log.Warn("something at the host's idle-stop record's name is no record of billet's; it is kept, and "+
@@ -264,34 +265,38 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 			"error", err)
 
 		return false, true
-	case marked && (s.owedMark == nil || mark != *s.owedMark) && s.now().Sub(s.started) < idleLandWithin:
-		// ANY RECORD A START FINDS is held unchanged, the ledger's stop with it, whatever phase the
-		// ledger says and whichever stop it names: a ledger recovered from before a later stop records
-		// an earlier one, on the same boot as often as not, since one that never asked EC2 left the
-		// host running, and the record may be the only word of a stop EC2 was asked for that may land
-		// yet. Only the very record this process wrote and owes a flush is its own, written again.
+	case marked && s.owedMark != nil && mark == *s.owedMark:
+		// THIS PROCESS'S OWN, published with its directory's flush failed.
+		if err := s.marks.Flush(); err != nil {
+			s.log.Warn("the host's record of a recorded idle stop could not be flushed; the next pass flushes it",
+				"error", err)
+		} else {
+			s.owedMark = nil
+		}
+	case marked && landing:
+		// ANY OTHER RECORD A START FINDS is held unchanged, the ledger's stop with it, whatever phase
+		// the ledger says and whichever stop it names: a ledger recovered from before a later stop
+		// records an earlier one, on the same boot as often as not, since one that never asked EC2
+		// left the host running, and the record may be the only word of a stop EC2 was asked for that
+		// may land yet.
 		return false, true
 	case !marked:
-		// INTO A VACANT NAME ALONE: what appeared since the read is classed on the next pass.
 		m := idlestopmark.New(st.BootID, st.Instance, beganAt(st, s.now()))
 		s.owedMark = &m
 
-		if err := s.marks.WriteNew(m); err != nil {
+		switch err := s.marks.Write(m); {
+		case err == nil:
+			s.owedMark = nil
+		case landing || errors.Is(err, fs.ErrExist):
 			s.log.Warn("the host's record of a recorded idle stop could not be written; it is read again next pass",
 				"error", err)
 
 			return false, true
-		}
-
-		s.owedMark = nil
-	case !mark.Names(st.BootID, st.Instance) || s.owedMark != nil:
-		m := idlestopmark.New(st.BootID, st.Instance, beganAt(st, s.now()))
-		s.owedMark = &m
-
-		if err := s.marks.Write(m); err != nil {
-			s.log.Warn("the host's record of a recorded idle stop could not be written", "error", err)
-		} else {
-			s.owedMark = nil
+		default:
+			// PAST A STOP'S LANDING THERE IS NOTHING LEFT TO KEEP A CONVERGE OUT FOR, so a directory
+			// that takes no record does not strand the cordon.
+			s.log.Warn("the host's record of a recorded idle stop could not be written; the stop is settled "+
+				"without it, its time to land past", "error", err)
 		}
 	}
 
@@ -398,7 +403,7 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	// THE HOST'S RECORD BEFORE THE LEDGER'S (#2329): the converge guard publishes its claim and then
 	// reads this record, and the stop writes it and then reads the claim its node reports, so a
 	// converge and a stop are ordered by one of them seeing the other. No record, no stop.
-	if err := s.marks.WriteNew(idlestopmark.New(boot, instance, since)); err != nil {
+	if err := s.marks.Write(idlestopmark.New(boot, instance, since)); err != nil {
 		s.log.Warn("the idle stop could not write the host's record of it; the host stays up", "error", err)
 
 		return
@@ -813,7 +818,7 @@ func (s *idleStopper) flushOwed() bool {
 	}
 
 	s.unmarkOwed = false
-	s.log.Info("the host's record of an idle stop is removed, its removal made durable; a converge may begin")
+	s.log.Info("the host's record of an idle stop is removed, its removal made durable")
 
 	return true
 }
@@ -829,9 +834,8 @@ func beganAt(st alloc.IdleStop, now time.Time) time.Time {
 
 // idleMarks is where the host's record of an idle stop is kept.
 type idleMarks interface {
+	// Write writes m only where nothing is at its name, never replacing what is.
 	Write(m idlestopmark.Mark) error
-	// WriteNew writes m only where nothing is at its name, never replacing what is.
-	WriteNew(m idlestopmark.Mark) error
 	Remove() error
 	Flush() error
 	Read() (idlestopmark.Mark, bool, error)
@@ -845,7 +849,6 @@ type dirMarks struct{ dir string }
 type noMarks struct{}
 
 func (noMarks) Write(idlestopmark.Mark) error          { return nil }
-func (noMarks) WriteNew(idlestopmark.Mark) error       { return nil }
 func (noMarks) Remove() error                          { return nil }
 func (noMarks) Flush() error                           { return nil }
 func (noMarks) Read() (idlestopmark.Mark, bool, error) { return idlestopmark.Mark{}, false, nil }
@@ -860,7 +863,6 @@ func marksFor(dir string) idleMarks {
 }
 
 func (d dirMarks) Write(m idlestopmark.Mark) error        { return idlestopmark.Write(d.dir, m) }
-func (d dirMarks) WriteNew(m idlestopmark.Mark) error     { return idlestopmark.WriteNew(d.dir, m) }
 func (d dirMarks) Remove() error                          { return idlestopmark.Remove(d.dir) }
 func (d dirMarks) Flush() error                           { return idlestopmark.Flush(d.dir) }
 func (d dirMarks) Read() (idlestopmark.Mark, bool, error) { return idlestopmark.Read(d.dir) }

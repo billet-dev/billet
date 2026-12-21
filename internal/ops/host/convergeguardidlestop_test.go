@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -112,25 +113,151 @@ func TestNoConvergeBeginsUnderAnIdleStop(t *testing.T) {
 
 		mustHold(t, "ci-1")
 	})
+}
 
-	// AN EMPTY MOUNT POINT SAYS NOTHING OF ITS VOLUME'S RECORD: where the host role mounts a volume
-	// at the record's directory and nothing is mounted there, no record is could-not-tell.
-	t.Run("a volume expected and not mounted", func(t *testing.T) {
-		f := newGuardFixture(t)
-		managedScript(t, f, "v0.10.0")
-		mustOK(t, os.WriteFile(filepath.Join(guardIdleStopUnits, mountUnit(f.server)), []byte("[Mount]\n"), 0o644))
+// The devices a staged host's directories are on: the root disk's, the ledger volume's and another's.
+const (
+	rootDisk = iota + 1
+	ledgerDisk
+	otherDisk
+)
+
+// ledgerDevice is the volume's path in the staged mount unit.
+const ledgerDevice = "/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol0123456789abcdef0"
+
+// volumeHost is f's host with the role's mount unit for a volume at the record's directory, the disk
+// mounted there as mounted says at each stat.
+func volumeHost(t *testing.T, f *guardFixture, mounted func() int) {
+	t.Helper()
+
+	mustOK(t, os.WriteFile(filepath.Join(guardIdleStopUnits, mountUnit(f.server)),
+		[]byte("[Mount]\nWhat="+ledgerDevice+"\nWhere="+f.server+"\nType=ext4\n"), 0o644))
+
+	guardIdleStopStat = func(path string, st *syscall.Stat_t) error {
+		switch path {
+		case f.server:
+			st.Dev = stagedDev(mounted())
+		case filepath.Dir(f.server):
+			st.Dev = stagedDev(rootDisk)
+		case ledgerDevice:
+			st.Rdev = stagedDev(ledgerDisk)
+		default:
+			return syscall.ENOENT
+		}
+
+		return nil
+	}
+}
+
+// NO RECORD IS PROVED ONLY ON THE VOLUME IT IS KEPT ON (#2329): where the host role mounts a volume at
+// the record's directory, finding none admits a converge only with that volume there, before the read
+// and after it. An empty mount point, another disk, or one mounted as the guard read says nothing of
+// the volume's record; nor does a mount unit that is gone while the server still requires it.
+func TestNoRecordIsProvedOnlyOnItsVolume(t *testing.T) {
+	refused := func(t *testing.T, f *guardFixture, names string) {
+		t.Helper()
 
 		o := runPrepare(t, "--holder", "ci-1", "--validate")
 		mustOutcome(t, o, prepareUnknown)
 
-		if o.code != 3 || !strings.Contains(o.str("why"), "not mounted") {
-			t.Errorf("a prepare beside an unmounted volume answered exit %d, why %q; want 3, not mounted", o.code,
-				o.str("why"))
+		if o.code != 3 || !strings.Contains(o.str("why"), names) {
+			t.Errorf("answered exit %d, why %q; want 3, naming %q", o.code, o.str("why"), names)
 		}
 
-		noGuard(t, f, "a prepare beside an unmounted volume")
+		noGuard(t, f, "a prepare beside an unproved volume")
+	}
 
-		guardIdleStopMounted = func(string) (bool, error) { return true, nil }
+	stage := func(t *testing.T) *guardFixture {
+		t.Helper()
+
+		f := newGuardFixture(t)
+		managedScript(t, f, "v0.10.0")
+
+		return f
+	}
+
+	t.Run("its volume", func(t *testing.T) {
+		f := stage(t)
+		volumeHost(t, f, func() int { return ledgerDisk })
+
+		mustHold(t, "ci-1")
+	})
+
+	t.Run("nothing mounted", func(t *testing.T) {
+		f := stage(t)
+		volumeHost(t, f, func() int { return rootDisk })
+
+		refused(t, f, "not mounted")
+	})
+
+	t.Run("another disk", func(t *testing.T) {
+		f := stage(t)
+		volumeHost(t, f, func() int { return otherDisk })
+
+		refused(t, f, "is not the volume")
+	})
+
+	t.Run("mounted as the record was read", func(t *testing.T) {
+		f := stage(t)
+		disk := rootDisk
+		volumeHost(t, f, func() int { return disk })
+
+		guardIdleStopRead = func(dir string) (idlestopmark.Mark, bool, error) {
+			m, found, err := idlestopmark.Read(dir)
+			disk = ledgerDisk
+
+			return m, found, err
+		}
+
+		refused(t, f, "not mounted")
+	})
+
+	t.Run("unmounted as the record was read", func(t *testing.T) {
+		f := stage(t)
+		disk := ledgerDisk
+		volumeHost(t, f, func() int { return disk })
+
+		guardIdleStopRead = func(dir string) (idlestopmark.Mark, bool, error) {
+			disk = rootDisk
+
+			return idlestopmark.Read(dir)
+		}
+
+		refused(t, f, "not mounted")
+	})
+
+	t.Run("a record found beneath refuses as a record", func(t *testing.T) {
+		f := stage(t)
+		volumeHost(t, f, func() int { return rootDisk })
+		recordIdleStop(t, f, thisBoot)
+
+		o := runPrepare(t, "--holder", "ci-1", "--validate")
+		mustOutcome(t, o, prepareRefused)
+	})
+
+	t.Run("a unit gone that the server requires", func(t *testing.T) {
+		f := stage(t)
+		mustOK(t, os.WriteFile(filepath.Join(guardIdleStopUnits, serverUnit),
+			[]byte("[Unit]\nRequires="+mountUnit(f.server)+"\n"), 0o644))
+
+		refused(t, f, "which is not there")
+	})
+
+	t.Run("a server that requires no volume", func(t *testing.T) {
+		stage(t)
+		mustOK(t, os.WriteFile(filepath.Join(guardIdleStopUnits, serverUnit),
+			[]byte("[Unit]\nRequires=network-online.target\n"), 0o644))
+
+		mustHold(t, "ci-1")
+	})
+
+	// AN OPERATOR'S OWN MOUNT UNIT, of a filesystem whose device is no block device's, is held to a
+	// mount point alone.
+	t.Run("an operator's own filesystem", func(t *testing.T) {
+		f := stage(t)
+		volumeHost(t, f, func() int { return otherDisk })
+		mustOK(t, os.WriteFile(filepath.Join(guardIdleStopUnits, mountUnit(f.server)),
+			[]byte("[Mount]\nWhat="+ledgerDevice+"\nType=btrfs\n"), 0o644))
 
 		mustHold(t, "ci-1")
 	})
@@ -148,14 +275,6 @@ func TestTheGuardNamesTheLedgerMountAsTheRoleDoes(t *testing.T) {
 		if got := mountUnit(dir); got != want {
 			t.Errorf("mountUnit(%q) = %q, want %q", dir, got, want)
 		}
-	}
-
-	if mounted, err := mountedOn(filepath.Join(t.TempDir(), "gone")); err != nil || mounted {
-		t.Errorf("a directory that is not there: mounted %t, %v; want no mount point", mounted, err)
-	}
-
-	if mounted, err := mountedOn(t.TempDir()); err != nil || mounted {
-		t.Errorf("a directory on its parent's device: mounted %t, %v; want no mount point", mounted, err)
 	}
 }
 
