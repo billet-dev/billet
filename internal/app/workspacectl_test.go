@@ -116,6 +116,11 @@ type scriptedWire struct {
 	emptyFailsOn map[string]bool
 	// emptyAsked is every home an emptying named, in order.
 	emptyAsked []nodeapi.HomeEmpty
+	// rootCarries is a lost host's root still in the store carrying a suspension (#2336): every discard naming a
+	// generation is refused, as the store refuses one, until the root's own discard is answered done; and
+	// lostRootWhy, when set, answers every ask to discard a lost root refused for it.
+	rootCarries bool
+	lostRootWhy string
 	// homeUnsettled is what every destroy and suspend naming a home answers of its settlement
 	// (#1316): settled, as a current node's guest does, when empty, unsettled for its reason
 	// otherwise; and homeSilent answers nothing of it, as a node that asked nothing.
@@ -345,6 +350,24 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 	}
 
 	switch kind {
+	case nodeapi.CommandLostRootDiscard:
+		w.mu.Lock()
+		why := w.lostRootWhy
+		w.rootCarries = w.rootCarries && why != ""
+		w.mu.Unlock()
+
+		if why != "" {
+			return nodeapi.CommandResult{Error: why}, incarnation, nil
+		}
+	case nodeapi.CommandWorkspaceDiscard:
+		w.mu.Lock()
+		carried := w.rootCarries && len(body.Generations) > 0
+		w.mu.Unlock()
+
+		if carried {
+			return nodeapi.CommandResult{Error: "the suspension is carried by a root, so it is not discarded"},
+				incarnation, nil
+		}
 	case nodeapi.CommandWorkspaceFind:
 		res.Workspace.Found, res.Workspace.Running = w.found, w.running
 		res.Workspace.Ended, res.Workspace.CheckoutBytes = w.ended, w.foundBytes

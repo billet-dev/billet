@@ -44,6 +44,7 @@ var (
 	_ firecracker.WorkspaceVolumes      = poolRootDisk{}
 	_ firecracker.WorkspaceViews        = poolRootDisk{}
 	_ firecracker.WorkspaceSuspensions  = poolRootDisk{}
+	_ firecracker.LostRoots             = poolRootDisk{}
 
 	// A JOB'S DISK ON THE POOL MAKES ITS CLONE IN THE STORE WHEN THE POOL CANNOT TAKE IT,
 	// recording the store first.
@@ -316,6 +317,12 @@ func (d poolRootDisk) ReturnSuspendedRoot(ctx context.Context, root, deployment,
 // RemoveResumedSnapshot removes a woken resume's suspension from the store.
 func (d poolRootDisk) RemoveResumedSnapshot(ctx context.Context, root, deployment, generation string) error {
 	return d.store.RemoveResumedSnapshot(ctx, root, deployment, generation)
+}
+
+// DiscardLostRoot removes from the store a root another host was lost with (#2336): only a job's own root is in a
+// node's pool, which goes with its host.
+func (d poolRootDisk) DiscardLostRoot(ctx context.Context, compute, deployment string, generations []string) error {
+	return d.store.DiscardLostRoot(ctx, compute, deployment, generations)
 }
 
 // DiscardSuspended removes a suspended root from the store.
