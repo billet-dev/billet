@@ -1489,8 +1489,8 @@ func TestARetryStoppedInItsMigrationSaysWhatAnEarlierAttemptMoved(t *testing.T) 
 
 	standby := bareStandby(t, dir, sqliteWriter(t, dir))
 
-	// WHAT THE EARLIER ATTEMPT LEFT, as TestAPromotionRefusedAfterItsMigrationSaysWhatItMoved
-	// produces it against a real server.
+	// WHAT THE EARLIER ATTEMPT LEFT, as a promotion whose migration committed and whose claim was then refused
+	// leaves it.
 	standby.unclaimedMove = &SchemaMoved{From: newestMigration - 1, To: newestMigration}
 
 	stopped, stop := context.WithCancel(t.Context())
@@ -1550,12 +1550,10 @@ func (t lostReplyTx) Commit() error {
 	return errReplyLost
 }
 
-// A PROMOTION REFUSED AFTER ITS MIGRATION SAYS WHAT IT MOVED (#148). The
-// migration commits on its own before the claim's transaction, so a standby
-// refused there gives back the exclusion and the latch and leaves the ledger on
-// the newer schema; the refusal has to say so, and the latch and the exclusion
-// still have to come back.
-func TestAPromotionRefusedAfterItsMigrationSaysWhatItMoved(t *testing.T) {
+// A PROMOTION ONTO ANOTHER DEPLOYMENT'S LEDGER MOVES NOTHING, AND GIVES BACK WHAT IT TOOK (#148, #2392). Its
+// migration refuses the binding before anything is applied, so nothing is said to have moved, and the standby's
+// latch and the exclusion still have to come back.
+func TestAPromotionOntoAnotherDeploymentsLedgerMovesNothingAndGivesBackWhatItTook(t *testing.T) {
 	dsn := requirePostgres(t)
 
 	leader, err := OpenPostgres(t.Context(), t.TempDir(), dsn)
@@ -1577,14 +1575,25 @@ func TestAPromotionRefusedAfterItsMigrationSaysWhatItMoved(t *testing.T) {
 
 	standby := openStandby(t, dsn)
 
+	// ANOTHER DEPLOYMENT'S LEDGER IS REFUSED BY THE PROMOTION'S MIGRATION ITSELF, before anything is applied
+	// (#2392): nothing moved, so nothing is said to have, and the schema stays where the leader left it. What a
+	// refusal after a migration says it moved is TestARetryStoppedInItsMigrationSaysWhatAnEarlierAttemptMoved's.
 	_, err = standby.ClaimController(t.Context(), "standby", "a-different-deployment")
-	if !errors.Is(err, ErrForeignLedger) {
-		t.Fatalf("expected ErrForeignLedger past the migration; got %v", err)
+	if !errors.Is(err, ErrForeignLedger) || !strings.Contains(err.Error(), "migrate on promotion") {
+		t.Fatalf("expected ErrForeignLedger from the promotion's migration; got %v", err)
 	}
 
-	moved, ok := errors.AsType[*SchemaMoved](err)
-	if !ok || moved.From != newestMigration-1 || moved.To != newestMigration || moved.Unknown {
-		t.Fatalf("a promotion refused after migrating does not say what it moved: %v", err)
+	if moved, ok := errors.AsType[*SchemaMoved](err); ok {
+		t.Fatalf("a promotion refused before migrating says it moved %+v: %v", moved, err)
+	}
+
+	applied, err := readAppliedMigrations(t.Context(), ReadQueries(standby.bareReader()))
+	if err != nil {
+		t.Fatalf("read the applied migrations: %v", err)
+	}
+
+	if _, ok := applied[newestMigration]; ok {
+		t.Fatalf("a promotion refused for another deployment's ledger applied migration %d", newestMigration)
 	}
 
 	if err := standby.Tx(t.Context(), func(*sql.Tx) error {
@@ -1601,16 +1610,6 @@ func TestAPromotionRefusedAfterItsMigrationSaysWhatItMoved(t *testing.T) {
 		t.Error("a refused promotion left the standby's reads without their schema re-check")
 	}
 
-	// THE MOVE STAYS THIS HANDLE'S UNTIL A CLAIM LANDS: a later attempt stopped
-	// before it does still says what moved.
-	stopped, stop := context.WithCancel(t.Context())
-	stop()
-
-	_, err = standby.ClaimController(stopped, "standby", testDeployment)
-	if moved, ok := errors.AsType[*SchemaMoved](err); !ok || StoppedBy(stopped, err) {
-		t.Errorf("a stopped retry after a refused promotion forgot what it moved (%+v): %v", moved, err)
-	}
-
 	plane, err := OpenPostgres(t.Context(), t.TempDir(), dsn)
 	if err != nil {
 		t.Fatalf("a controller could not start after a refused promotion released nothing: %v", err)
@@ -1618,18 +1617,18 @@ func TestAPromotionRefusedAfterItsMigrationSaysWhatItMoved(t *testing.T) {
 
 	t.Cleanup(func() { _ = plane.Close() })
 
-	// AND SO DOES A WAIT STOPPED BEHIND THE CONTROLLER THAT TOOK OVER.
+	// AND A WAIT STOPPED BEHIND THE CONTROLLER THAT TOOK OVER IS A STOP: nothing moved, so nothing is joined to it.
 	waiting, stopWaiting := context.WithCancel(t.Context())
 	defer stopWaiting()
 
 	_, err = standby.AwaitController(waiting, "standby", testDeployment,
 		func(ControllerClaim) { stopWaiting() })
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("a stopped wait returned %v", err)
+	if !errors.Is(err, context.Canceled) || !StoppedBy(waiting, err) {
+		t.Fatalf("a stopped wait returned %v; want a stop", err)
 	}
 
-	if moved, ok := errors.AsType[*SchemaMoved](err); !ok || StoppedBy(waiting, err) {
-		t.Errorf("a wait stopped after a refused promotion forgot what it moved (%+v): %v", moved, err)
+	if moved, ok := errors.AsType[*SchemaMoved](err); ok {
+		t.Errorf("a wait after a promotion that moved nothing says it moved %+v: %v", moved, err)
 	}
 }
 

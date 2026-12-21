@@ -1496,6 +1496,16 @@ func (db *DB) Tx(ctx context.Context, fn func(*sql.Tx) error) error {
 		return db.asCancellation(ctx, err)
 	}
 
+	// AND UNTIL IT HAS CLAIMED, A HANDLE ON A SHARED LEDGER WRITES ONLY BESIDE ITS OWN DEPLOYMENT (#2392): the
+	// epoch fence exempts a handle that never claimed, and another deployment can bind the ledger first, whether
+	// this handle's exclusion was lost before its claim or a promotion that will be refused has lowered its
+	// latches. Inside this transaction, under the writer's lock a binding's write takes.
+	if db.backend.sharedLedger() && db.claimedEpoch.Load() == 0 {
+		if err := refuseForeignBinding(ctx, db.backend, tx, db.expectedID()); err != nil {
+			return db.asCancellation(ctx, err)
+		}
+	}
+
 	if err := fn(tx); err != nil {
 		return db.asCancellation(ctx, err)
 	}

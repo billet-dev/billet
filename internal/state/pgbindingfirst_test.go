@@ -2,7 +2,9 @@ package state
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -114,6 +116,21 @@ func TestAPostgresStandbyStopsWaitingBesideAnotherDeployment(t *testing.T) {
 
 	t.Cleanup(func() { _ = standby.Close() })
 
+	// A SECOND STANDBY, of its own deployment, opened beside the same unbound ledger: it waits with no callback below.
+	secondDir := t.TempDir()
+
+	second, err := DeploymentID(secondDir)
+	if err != nil {
+		t.Fatalf("DeploymentID: %v", err)
+	}
+
+	quiet, err := OpenPostgresStandby(ctx, secondDir, dsn)
+	if err != nil {
+		t.Fatalf("a second standby beside an unbound ledger: %v", err)
+	}
+
+	t.Cleanup(func() { _ = quiet.Close() })
+
 	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
@@ -133,6 +150,12 @@ func TestAPostgresStandbyStopsWaitingBesideAnotherDeployment(t *testing.T) {
 	if !errors.Is(err, ErrForeignLedger) || rounds != 1 {
 		t.Errorf("the standby's wait once another deployment bound the ledger after its first round: %v after %d "+
 			"rounds; want ErrForeignLedger at the second", err, rounds)
+	}
+
+	// AND A WAIT WITH NO CALLBACK, which reads no holder, refuses by its own read of the binding made after its open.
+	if _, err := quiet.AwaitController(waitCtx, "standby", second, nil); !errors.Is(err, ErrForeignLedger) {
+		t.Errorf("a wait with no callback, the ledger bound to another deployment after its open: %v; want "+
+			"ErrForeignLedger", err)
 	}
 }
 
@@ -168,8 +191,11 @@ func TestAPostgresPromotionOntoAnotherDeploymentsLedgerIsRefused(t *testing.T) {
 		t.Fatalf("close the other controller: %v", err)
 	}
 
-	if _, err := standby.ClaimController(ctx, "standby", own); !errors.Is(err, ErrForeignLedger) {
-		t.Errorf("a promotion onto a ledger another deployment bound: %v; want ErrForeignLedger", err)
+	// REFUSED BY THE PROMOTION'S MIGRATION, before anything is applied, not only by the binding's write after it.
+	if _, err := standby.ClaimController(ctx, "standby", own); !errors.Is(err, ErrForeignLedger) ||
+		!strings.Contains(err.Error(), "migrate on promotion") {
+		t.Errorf("a promotion onto a ledger another deployment bound: %v; want ErrForeignLedger from its migration",
+			err)
 	}
 
 	if !standby.standby.Load() || !standby.revalidate.Load() {
@@ -178,5 +204,37 @@ func TestAPostgresPromotionOntoAnotherDeploymentsLedgerIsRefused(t *testing.T) {
 
 	if _, err := standby.DeploymentBinding(ctx); !errors.Is(err, ErrForeignLedger) {
 		t.Errorf("a read through the refused standby: %v; want ErrForeignLedger", err)
+	}
+}
+
+// A HANDLE THAT HAS NOT CLAIMED WRITES NOTHING ONCE ANOTHER DEPLOYMENT HAS BOUND THE SHARED LEDGER (#2392): the
+// epoch fence exempts it, so each of its writes reads the binding first, its callback never run.
+func TestAPostgresHandleThatHasNotClaimedWritesNothingBesideAnotherDeployment(t *testing.T) {
+	dsn := requirePostgresSchema(t, "preclaim")
+	ctx := t.Context()
+
+	dir := t.TempDir()
+	if _, err := DeploymentID(dir); err != nil {
+		t.Fatalf("DeploymentID: %v", err)
+	}
+
+	mine, err := OpenPostgres(ctx, dir, dsn)
+	if err != nil {
+		t.Fatalf("OpenPostgres: %v", err)
+	}
+
+	t.Cleanup(func() { _ = mine.Close() })
+
+	bindRaw(t, mine)
+
+	ran := false
+
+	if err := mine.Tx(ctx, func(*sql.Tx) error {
+		ran = true
+
+		return nil
+	}); !errors.Is(err, ErrForeignLedger) || ran {
+		t.Errorf("a write before any claim, the ledger bound to another deployment: %v, ran %t; want it refused "+
+			"before it ran", err, ran)
 	}
 }
