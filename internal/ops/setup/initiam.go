@@ -17,7 +17,6 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deploymentid"
 	"github.com/billet-dev/billet/internal/provider/ec2"
-	"github.com/billet-dev/billet/internal/state"
 )
 
 // cmdInitIAM prints the IAM policy an ec2 node's role needs, derived from the
@@ -423,22 +422,39 @@ func resolveDeploymentOwner(cfg *config.Config, flag string, accountWide bool) (
 		return "", nil
 	}
 
+	// THE IDENTITY THE CONFIG NAMES (server.deployment_id, #2367) is the one billet will
+	// adopt, so a policy for any other would scope a deployment that never starts here.
+	configured := ""
+	if cfg.Server != nil {
+		configured = cfg.Server.DeploymentID
+	}
+
 	if flag != "" {
 		if err := deploymentid.Validate(flag); err != nil {
 			return "", fmt.Errorf("--deployment: %w", err)
 		}
 
-		return flag, nil
+		// WITH NO CONFIGURED IDENTITY THE FLAG BEATS THE STATE DIRECTORY, as it always did; with
+		// one, it must be that one, and no state directory may hold another.
+		if configured == "" {
+			return flag, nil
+		}
+
+		if configured != flag {
+			return "", fmt.Errorf("--deployment %s and server.deployment_id %s name two deployments; "+
+				"pass the one the config names, or none", flag, configured)
+		}
 	}
 
-	for _, dir := range cfg.DeploymentStateDirs() {
-		id, found, err := state.PeekDeploymentID(dir)
-		if err != nil {
-			return "", err
-		}
-		if found {
-			return id, nil
-		}
+	// ONE A STATE DIRECTORY HOLDS, each held to the configured one (billet would refuse to start
+	// beside another), or before billet's first start the configured one.
+	id, _, err := app.PeekConfiguredDeployment(cfg, true)
+	if err != nil {
+		return "", fmt.Errorf("%w; billet refuses to start beside it, so no policy is printed", err)
+	}
+
+	if id != "" {
+		return id, nil
 	}
 
 	return "", errors.New("could not determine this deployment's identity: it is not in the " +

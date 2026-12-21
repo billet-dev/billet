@@ -185,7 +185,7 @@ var fixtureInventories = []struct {
 		"TestOnlyTheEvictionPassSweepsTheKernelMappings", "TestATargetsCredentialIsChosenInOnePlace"}},
 	{"internal/ops/host", []string{"TestNoRunningNodeReadsTheBackupBlock"}},
 	{"internal/state", []string{"TestTheAllowlistTableNamesEveryRawStatement", "TestOnlyTheTestLedgerMigratesShortOfTheSchema",
-		"TestOnlyTheTestLedgerStretchesTheStartupBudget"}},
+		"TestOnlyTheTestLedgerStretchesTheStartupBudget", "TestEveryControlPlaneIdentityReadHonoursTheConfiguredOne"}},
 }
 
 // fakeInventory is an inventory package's tests in the fixture: each named one records its
@@ -648,7 +648,7 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 		code, out := runVerify(t, dir, bin)
 		wantVerify(t, out, code, 1, "state was tested whole", "FAILED: the root module: go test",
 			"TestTheAllowlistTableNamesEveryRawStatement|TestOnlyTheTestLedgerMigratesShortOfTheSchema|"+
-				"TestOnlyTheTestLedgerStretchesTheStartupBudget)$ ./internal/state")
+				"TestOnlyTheTestLedgerStretchesTheStartupBudget|TestEveryControlPlaneIdentityReadHonoursTheConfiguredOne)$ ./internal/state")
 
 		got := recorded(t, bin, "inventory")
 

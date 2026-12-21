@@ -831,6 +831,51 @@ func (q *Queries) ListOpenLeasesForHold(ctx context.Context, maxRows int64) ([]L
 	return items, nil
 }
 
+const listProvedLeases = `-- name: ListProvedLeases :many
+SELECT id, request_id, proved_holder, proved_custody_hash
+  FROM leases
+ WHERE node || '' = CAST($1 AS TEXT) AND phase NOT IN ('done','failed') AND proved_holder <> ''
+`
+
+type ListProvedLeasesRow struct {
+	ID                string
+	RequestID         sql.NullInt64
+	ProvedHolder      string
+	ProvedCustodyHash string
+}
+
+// A node's open leases a proved custody claim moved (#2345), each with its request, its claimant and
+// the custody hash that claimant registered with: what the node's registration restores their fences
+// from, quarantined ones included, which the launched set leaves out. `node || ”`, as
+// ListLeaseIDsOnNode says, so SQLite reads the open leases' index, not every lease the node held.
+func (q *Queries) ListProvedLeases(ctx context.Context, node string) ([]ListProvedLeasesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProvedLeases, node)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProvedLeasesRow
+	for rows.Next() {
+		var i ListProvedLeasesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RequestID,
+			&i.ProvedHolder,
+			&i.ProvedCustodyHash,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listServiceableRunnerLeaseIDs = `-- name: ListServiceableRunnerLeaseIDs :many
 SELECT leases.id FROM leases
  WHERE leases.tier = $1
@@ -1155,7 +1200,8 @@ func (q *Queries) ReadLeaseJob(ctx context.Context, id string) (ReadLeaseJobRow,
 }
 
 const readLeaseLaunch = `-- name: ReadLeaseLaunch :one
-SELECT l.launch_incarnation, l.launch_custody_hash, COALESCE(n.incarnation, '') AS current_incarnation
+SELECT l.launch_incarnation, l.launch_custody_hash, COALESCE(n.incarnation, '') AS current_incarnation,
+       l.proved_holder, l.proved_custody_hash
   FROM leases l LEFT JOIN nodes n ON n.name = l.node
  WHERE l.id = $1
 `
@@ -1164,6 +1210,8 @@ type ReadLeaseLaunchRow struct {
 	LaunchIncarnation  string
 	LaunchCustodyHash  string
 	CurrentIncarnation string
+	ProvedHolder       string
+	ProvedCustodyHash  string
 }
 
 // A lease's write-once launch facts and its node's current process, read together (#2340): what a
@@ -1171,7 +1219,13 @@ type ReadLeaseLaunchRow struct {
 func (q *Queries) ReadLeaseLaunch(ctx context.Context, id string) (ReadLeaseLaunchRow, error) {
 	row := q.db.QueryRowContext(ctx, readLeaseLaunch, id)
 	var i ReadLeaseLaunchRow
-	err := row.Scan(&i.LaunchIncarnation, &i.LaunchCustodyHash, &i.CurrentIncarnation)
+	err := row.Scan(
+		&i.LaunchIncarnation,
+		&i.LaunchCustodyHash,
+		&i.CurrentIncarnation,
+		&i.ProvedHolder,
+		&i.ProvedCustodyHash,
+	)
 	return i, err
 }
 
@@ -1263,22 +1317,40 @@ func (q *Queries) RecordLeaseGitHubTarget(ctx context.Context, arg RecordLeaseGi
 	return err
 }
 
-const recordLeaseProvedHolder = `-- name: RecordLeaseProvedHolder :exec
-UPDATE leases SET proved_holder = $1, proved_at = $2
- WHERE id = $3 AND phase NOT IN ('done','failed')
+const recordLeaseProvedHolder = `-- name: RecordLeaseProvedHolder :execrows
+UPDATE leases SET proved_holder = $1, proved_at = $2,
+       proved_custody_hash = $3
+ WHERE id = $4 AND phase NOT IN ('done','failed')
+   AND proved_holder = $5 AND proved_custody_hash = $6
 `
 
 type RecordLeaseProvedHolderParams struct {
-	ProvedHolder string
-	ProvedAt     string
-	ID           string
+	ProvedHolder      string
+	ProvedAt          string
+	ProvedCustodyHash string
+	ID                string
+	ReadHolder        string
+	ReadCustodyHash   string
 }
 
-// The process a proved custody claim moved an open lease to, and when (#2340): what `billet leases`
-// and `billet check` name a lease fenced to a claimant by. It decides nothing.
-func (q *Queries) RecordLeaseProvedHolder(ctx context.Context, arg RecordLeaseProvedHolderParams) error {
-	_, err := q.db.ExecContext(ctx, recordLeaseProvedHolder, arg.ProvedHolder, arg.ProvedAt, arg.ID)
-	return err
+// The process a proved custody claim moved an open lease to, when, and the custody hash it registered
+// with (#2340, #2345): what `billet leases` and `billet check` name a lease fenced to a claimant by,
+// what a restarted plane restores the claimant's fence from, and what a later process of its host
+// proves it gone by. Only over the record its writer read, so a slower write never undoes a move made
+// since; no row is that.
+func (q *Queries) RecordLeaseProvedHolder(ctx context.Context, arg RecordLeaseProvedHolderParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordLeaseProvedHolder,
+		arg.ProvedHolder,
+		arg.ProvedAt,
+		arg.ProvedCustodyHash,
+		arg.ID,
+		arg.ReadHolder,
+		arg.ReadCustodyHash,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const recordLeaseScaleSet = `-- name: RecordLeaseScaleSet :exec

@@ -39,6 +39,43 @@ type launchingHost struct {
 	askedHeld []string
 	// launchErr fails every launch, leaving no instance.
 	launchErr error
+	// endErr is what EndFailedBuild answers, and calls every call of it and of Launch, in order.
+	endErr error
+	calls  []string
+}
+
+// EndFailedBuild ends a failed build's instance (provider.FailedBuildEnder), as the firecracker provider does
+// on its proof, unless endErr refuses it.
+func (h *launchingHost) EndFailedBuild(_ context.Context, name string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.calls = append(h.calls, "end "+name)
+
+	if h.endErr != nil {
+		return h.endErr
+	}
+
+	delete(h.live, name)
+
+	return nil
+}
+
+// Launch is the fake's Launch, recorded in calls.
+func (h *launchingHost) Launch(ctx context.Context, spec provider.Spec) (*provider.Instance, error) {
+	h.mu.Lock()
+	h.calls = append(h.calls, "launch "+spec.Name)
+	h.mu.Unlock()
+
+	return h.fakeProvider.Launch(ctx, spec)
+}
+
+// callsMade is every EndFailedBuild and Launch asked, in order.
+func (h *launchingHost) callsMade() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return slices.Clone(h.calls)
 }
 
 func (h *launchingHost) CheckoutMayHoldData(_ context.Context, volume string) (bool, error) {

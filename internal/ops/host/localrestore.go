@@ -168,8 +168,9 @@ func runLocalRestore(ctx context.Context, env cli.Env, o restoreOptions) error {
 	}
 
 	target := deployarchive.Target{
-		ConfigPath: o.configPath,
-		StateDir:   cfg.Server.IdentityDir,
+		ConfigPath:   o.configPath,
+		StateDir:     cfg.Server.IdentityDir,
+		DeploymentID: cfg.Server.DeploymentID,
 		// THE BACKEND THIS HOST IS CONFIGURED FOR, so the planner can refuse an
 		// identity-only archive landing beside a config that would have the
 		// control plane create a ledger of its own.

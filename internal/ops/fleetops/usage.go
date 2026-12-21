@@ -66,7 +66,7 @@ func Usage(ctx context.Context, env cli.Env, args []string) error {
 	// history under an identity this command just made would label another
 	// deployment's records as a new one's. BEFORE ANYTHING OPENS: a host that has never
 	// run a control plane is told so, and is left with no ledger this command created.
-	deployment, found, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
+	deployment, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if err != nil {
 		return err
 	}

@@ -107,7 +107,8 @@ output "billet_config" {
       automatic = false
     }
     server = merge({
-      jobs = false
+      jobs          = false
+      deployment_id = local.deployment_id
       browsers = {
         contexts = {
           store = { s3 = { bucket = aws_s3_bucket.contexts.bucket, region = local.region, prefix = "contexts" } }
@@ -180,10 +181,11 @@ output "converge_inventory" {
         release = { version = var.billet_version, automatic = false }
 
         server = merge(local.server_ledger, {
-          listen     = "127.0.0.1:7717"
-          max_vcpu   = var.max_vcpu
-          max_memory = var.max_memory
-          jobs       = false
+          listen        = "127.0.0.1:7717"
+          max_vcpu      = var.max_vcpu
+          max_memory    = var.max_memory
+          jobs          = false
+          deployment_id = local.deployment_id
 
           browsers = {
             golden_images = ["browsers"]
@@ -304,3 +306,12 @@ output "ledger_master_secret_arn" {
   value       = local.ledger ? module.ledger[0].master_secret_arn : null
 }
 
+output "deployment_id" {
+  description = "The deployment identity billet.yaml names (server.deployment_id) and the MicroVM grants are scoped to: fixed at the first apply, from the deployment_id input or the one the module chose."
+  value       = local.deployment_id
+
+  precondition {
+    condition     = var.deployment_id == null || var.deployment_id == local.deployment_id
+    error_message = "deployment_id names another identity than the one this deployment was given at its first apply, which billet holds and will not change. Pass that one (the deployment_id output), or none."
+  }
+}

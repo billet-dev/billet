@@ -105,7 +105,7 @@ func RemoveHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Allocat
 	// holds the home, so a ledger not proved this deployment's (one a wrong DSN reached, which an operator's open
 	// takes while it is bound to none) would let it remove a home another ledger's workspaces hold; and the home is
 	// named from this same identity, never one read again.
-	deployment, err := homesDeployment(cfg.Server.IdentityDir)
+	deployment, err := homesDeployment(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if err != nil {
 		return alloc.HomeRemoval{}, err
 	}
@@ -135,8 +135,8 @@ func RemoveHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Allocat
 // homesDeployment is the deployment identity a CephFS home's name is made from, read and never minted: an
 // identity directory that holds none names no home this deployment made, and one minted here would name another
 // subvolume, whose absence would prove nothing of the owner's home (#2278).
-func homesDeployment(identityDir string) (string, error) {
-	deployment, found, err := state.PeekDeploymentID(identityDir)
+func homesDeployment(identityDir, configured string) (string, error) {
+	deployment, found, err := state.PeekServerDeploymentID(identityDir, configured)
 
 	switch {
 	case err != nil:
@@ -1215,7 +1215,7 @@ func AbandonHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Alloca
 
 	if cfg.HomesBackend() == config.HomesEFS {
 		// READ, NEVER MINTED (#2278): an abandon makes no identity a ledger was not bound to.
-		deployment, err := homesDeployment(cfg.Server.IdentityDir)
+		deployment, err := homesDeployment(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 		if err != nil {
 			return err
 		}
