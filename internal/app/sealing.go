@@ -1266,7 +1266,7 @@ func SealingDeployment(cfg *config.Config) (string, error) {
 		return "", errors.New("sealing keys are the control plane's, and this config has no server section")
 	}
 
-	deployment, found, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
+	deployment, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if err != nil {
 		return "", err
 	}

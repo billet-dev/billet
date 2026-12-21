@@ -87,11 +87,6 @@ func TestALambdaMicroVMImageBuildersGrantCreatesAndNothingElse(t *testing.T) {
 {"Sid":"BilletMicroVMImageCreate","Effect":"Allow","Action":["lambda:CreateMicrovmImage"],"Resource":["*"],
  "Condition":{"StringEquals":{"aws:RequestTag/sh.billet.owner":"dep-1"},
   "ForAllValues:StringEquals":{"aws:TagKeys":["sh.billet.owner"]}}},
-{"Sid":"BilletMicroVMImageTag","Effect":"Allow","Action":["lambda:TagResource"],
- "Resource":["*"],
- "Condition":{"StringEquals":{"aws:RequestTag/sh.billet.owner":"dep-1"},
-  "ForAllValues:StringEquals":{"aws:TagKeys":["sh.billet.owner"]},
-  "Null":{"aws:ResourceTag/sh.billet.owner":"true"}}},
 {"Sid":"BilletMicroVMImageTagOwn","Effect":"Allow","Action":["lambda:TagResource"],
  "Resource":["*"],
  "Condition":{"StringEquals":{"aws:RequestTag/sh.billet.owner":"dep-1","aws:ResourceTag/sh.billet.owner":"dep-1"},
@@ -107,8 +102,8 @@ func TestALambdaMicroVMImageBuildersGrantCreatesAndNothingElse(t *testing.T) {
  "Resource":["*"]}]}`)
 }
 
-// ACCOUNT-WIDE, EACH OWNER CONDITION IS THE TAG'S PRESENCE, and the tagging's still asks that the
-// image carry none yet.
+// ACCOUNT-WIDE, EACH OWNER CONDITION IS THE TAG'S PRESENCE, and no statement tags an image carrying
+// no owner tag: a create's tagging already sees the new image's (measured 2026-12-21, #2367).
 func TestALambdaMicroVMGrantAccountWideAsksTheOwnerTagsPresence(t *testing.T) {
 	t.Parallel()
 
@@ -138,11 +133,10 @@ func TestALambdaMicroVMGrantAccountWideAsksTheOwnerTagsPresence(t *testing.T) {
 		t.Errorf("the create asks %v, want its owner tag present", keys)
 	}
 
-	tag := stmt(t, p, "BilletMicroVMImageTag")
-	null, ok := tag.Condition["Null"].(map[string]any)
-	if !ok || len(null) != 2 || null["aws:RequestTag/sh.billet.owner"] != "false" ||
-		null["aws:ResourceTag/sh.billet.owner"] != "true" {
-		t.Errorf("the tagging asks %v, want the request's owner tag present and the image's absent", tag.Condition)
+	for _, st := range p.Statement {
+		if null, ok := st.Condition["Null"].(map[string]any); ok && null["aws:ResourceTag/sh.billet.owner"] == "true" {
+			t.Errorf("%s tags an image carrying no owner tag, which a create never asks: %v", st.Sid, st.Condition)
+		}
 	}
 
 	own := stmt(t, p, "BilletMicroVMImageTagOwn")

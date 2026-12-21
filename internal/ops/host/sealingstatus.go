@@ -23,7 +23,7 @@ func PrintUnheldSealingKeys(ctx context.Context, env cli.Env, cfg *config.Config
 		return
 	}
 
-	deployment, found, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
+	deployment, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if err != nil || !found {
 		return
 	}

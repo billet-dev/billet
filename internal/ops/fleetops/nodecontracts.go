@@ -45,7 +45,7 @@ func cmdNodesContracts(ctx context.Context, env cli.Env, args []string) error {
 
 	// THE DEPLOYMENT'S OWN IDENTITY, the one a node beside it adopts, read without minting one; and
 	// a ledger bound to another refuses, since its nodes would be some other deployment's.
-	deployment, ok, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
+	deployment, ok, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	switch {
 	case err != nil:
 		return fmt.Errorf("billet nodes contracts: read this deployment's identity: %w", err)

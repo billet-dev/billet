@@ -133,7 +133,7 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 	// PEEKED, NEVER MINTED. state.DeploymentID CREATES an identity when a
 	// directory has none, so using it here would make `billet local backup`
 	// commission an uncommissioned host as a side effect of being asked about it.
-	deployment, found, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
+	deployment, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if err != nil {
 		return err
 	}

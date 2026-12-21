@@ -71,6 +71,11 @@ func rewriteForAcceptance(root *yaml.Node, dir, prefix, listen string, fleet *ac
 
 		setup.SetScalar(server, "listen", listen)
 
+		// AN ACCEPTANCE RUN IS A DEPLOYMENT OF ITS OWN, minting its own identity in its own
+		// directory: the base's server.deployment_id (#2367) names the real deployment, which
+		// the derived control plane would refuse to start beside.
+		setup.RemoveScalar(server, "deployment_id")
+
 		// AN ACCEPTANCE RUN NEVER SERVES THE FLEET, BUT A POOL'S. A base config binding a
 		// real address would have this deployment listening where the real one does, or
 		// racing it for the port; loopback is what an isolated run needs and is what

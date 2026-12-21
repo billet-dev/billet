@@ -796,8 +796,18 @@ func deriveAcceptanceConfig(
 	// PROVED BEFORE IT IS WRITTEN, the way `billet init` proves its own output:
 	// a derived file that does not load is a failure an operator meets as a
 	// service that will not start, several steps after the command that caused it.
-	if _, err := config.Parse("the acceptance config billet derived", []byte(out.String())); err != nil {
+	derived, err := config.Parse("the acceptance config billet derived", []byte(out.String()))
+	if err != nil {
 		return nil, nil, fmt.Errorf("the derived acceptance config is not valid: %w", err)
+	}
+
+	// AND IT NAMES NO DEPLOYMENT OF ITS OWN BUT THE ONE IT MINTS (#2367), read from the decoded
+	// file: a merge key can carry the base's server.deployment_id past the scalar the
+	// rewrite removed, and the run would then refuse to start beside its own identity.
+	if derived.Server != nil && derived.Server.DeploymentID != "" {
+		return nil, nil, errors.New("the derived acceptance config still names the base's server.deployment_id " +
+			"(through a merge key?); an acceptance run is a deployment of its own and mints its own identity, " +
+			"so write the base's deployment_id directly under its server section")
 	}
 
 	return []byte(out.String()), labels, nil

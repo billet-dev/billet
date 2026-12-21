@@ -12,6 +12,17 @@ variable "name" {
   }
 }
 
+variable "deployment_id" {
+  description = "The deployment identity, 32 lower-case hex characters: an existing deployment's own (`cat /var/lib/billet/server/deployment-id` on its host), so its IAM is scoped to the identity it already has. Leave it null for a new deployment and the module chooses one. billet adopts it at its first start and refuses to start beside another (server.deployment_id, #2367)."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.deployment_id == null || can(regex("^[0-9a-f]{32}$", var.deployment_id))
+    error_message = "deployment_id is 32 lower-case hex characters, the shape billet mints, or null for the module to choose one."
+  }
+}
+
 variable "billet_version" {
   description = "The billet release this deployment runs, as its operator's repository pins it. The rendered billet.yaml pins it with automatic updates off, so the deployment moves only when this pin moves and the operator's own deploy applies it."
   type        = string
