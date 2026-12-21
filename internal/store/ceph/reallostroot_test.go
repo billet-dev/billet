@@ -5,6 +5,7 @@ package ceph
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -59,6 +60,14 @@ func TestARealLostRootIsDiscardedOnlyWhenNothingWantsIt(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 3*time.Minute)
 			defer cancel()
 
+			// ONE STILL MAPPED IS LEFT FOR A PERSON: the host's one kernel client carries every other image mapped on it,
+			// so nothing here is unmapped but by the step that mapped it.
+			if id, ok := realMappingOf(t, name); ok {
+				t.Errorf("cleanup: %s is still mapped as /dev/rbd%s, so it is left for a person", image, id)
+
+				return
+			}
+
 			realRemoveClone(ctx, t, bin, cfg, name)
 		})
 
@@ -102,8 +111,30 @@ func TestARealLostRootIsDiscardedOnlyWhenNothingWantsIt(t *testing.T) {
 
 	// A HOST STILL MAPS IT.
 	device := must("device", "map", image)
+
+	// THE DEVICE UNMAPPED IS PROVED THE ONE THIS MAP MADE, by its pool, its image and its cluster, never by its number.
+	fsid := strings.TrimSuffix(strings.TrimPrefix(realStoreID(t, c), "ceph:"), "/"+cfg.CachePool)
+	attr := func(name string) string {
+		raw, err := os.ReadFile(filepath.Join("/sys/bus/rbd/devices", strings.TrimPrefix(device, "/dev/rbd"), name))
+		if err != nil {
+			t.Fatalf("read %s's %s, so it is left mapped for a person: %v", device, name, err)
+		}
+
+		return strings.TrimSpace(string(raw))
+	}
+
 	refused("mapped", compute, image, "is open by client.", nil)
+
+	if attr("pool") != cfg.CachePool || attr("name") != name || attr("cluster_fsid") != fsid {
+		t.Fatalf("%s is %s/%s of cluster %s, not this test's %s of %s, so it is left for a person", device, attr("pool"),
+			attr("name"), attr("cluster_fsid"), image, fsid)
+	}
+
 	must("device", "unmap", device)
+
+	if id, ok := realMappingOf(t, name); ok {
+		t.Fatalf("%s is still mapped as /dev/rbd%s after its unmap", image, id)
+	}
 
 	// IT CARRIES A SUSPENSION, as a host lost while it suspended the workspace left it.
 	if err := c.SnapshotSuspension(t.Context(), name, deployment, workspace, generation); err != nil {
@@ -145,4 +176,44 @@ func TestARealLostRootIsDiscardedOnlyWhenNothingWantsIt(t *testing.T) {
 
 	// AND THE TRASH CAN DELETE IT, which it never could an image still holding a snapshot.
 	must("trash", "rm", cfg.CachePool+"/"+realTrashID(t, must("--format", "json", "trash", "ls", cfg.CachePool), name))
+}
+
+// realMappingOf is the kernel's device id of the image named name, a fresh one of this test's own, and whether there is
+// one; a table that cannot be read fails the test.
+func realMappingOf(t *testing.T, name string) (string, bool) {
+	t.Helper()
+
+	const devices = "/sys/bus/rbd/devices"
+
+	entries, err := os.ReadDir(devices)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("read the kernel's rbd devices: %v", err)
+	}
+
+	for _, e := range entries {
+		raw, err := os.ReadFile(filepath.Join(devices, e.Name(), "name"))
+
+		switch {
+		case os.IsNotExist(err):
+			// ANOTHER'S, unmapped since the listing.
+		case err != nil:
+			t.Fatalf("read the kernel's rbd device %s: %v", e.Name(), err)
+		case strings.TrimSpace(string(raw)) == name:
+			return e.Name(), true
+		}
+	}
+
+	return "", false
+}
+
+// realStoreID is the store the client is on.
+func realStoreID(t *testing.T, c *Client) string {
+	t.Helper()
+
+	id, err := c.StoreID(t.Context())
+	if err != nil {
+		t.Fatalf("StoreID: %v", err)
+	}
+
+	return id
 }

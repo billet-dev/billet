@@ -93,9 +93,10 @@ func TestALostRootStillWantedIsLeftWhole(t *testing.T) {
 		meta  map[string]string
 		want  string
 	}{
-		{name: "a watcher", set: func(f *suspendFake, n string) { f.watched[n] = true }, want: "is open by"},
+		{name: "a watcher", set: func(f *suspendFake, n string) { f.watched[n] = true },
+			snaps: []string{testSuspension}, want: "is open by"},
 		{name: "watchers unread", set: func(f *suspendFake, _ string) { f.failAlways = map[string]error{"status": unread} },
-			want: "could not tell whether anything has"},
+			snaps: []string{testSuspension}, want: "could not tell whether anything has"},
 		{name: "a clone", set: func(f *suspendFake, n string) {
 			f.images["billet-child"] = &suspendImage{name: "billet-child", id: "ch", meta: map[string]string{},
 				parent: "billet-cache/" + n + "@" + testSuspension}
