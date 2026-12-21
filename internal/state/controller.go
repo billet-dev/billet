@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -186,6 +187,14 @@ func (db *DB) ClaimController(
 	// recorded this release (see unclaimedMove).
 	moved := db.unclaimedMove
 
+	// THE CLAIM IS THE PROCESS'S OWN DEPLOYMENT, the one its handle opened as, asked before the exclusion is taken
+	// or any latch moves, so a refusal changes nothing of the handle (#2392). Whether the ledger is another's is the
+	// promotion's migration's to read, inside its transaction before anything is applied, and the binding's write
+	// below refuses it for every claim.
+	if err := db.claimDeploymentAgrees(deployment); err != nil {
+		return ControllerClaim{}, errors.Join(err, moved.orNil())
+	}
+
 	if err := db.backend.claimController(ctx, db); err != nil {
 		return ControllerClaim{}, errors.Join(err, moved.orNil())
 	}
@@ -207,6 +216,12 @@ func (db *DB) ClaimController(
 		if wasStandby {
 			db.revalidate.Store(true)
 			db.standby.Store(true)
+		}
+
+		// A HANDLE THAT GIVES THE EXCLUSION BACK REVALIDATES, whatever it was: on a shared ledger another
+		// controller can migrate and bind from here on (#2392).
+		if db.backend.sharedLedger() {
+			db.revalidate.Store(true)
 		}
 
 		return ControllerClaim{}, errors.Join(err, db.backend.releaseController())
@@ -235,7 +250,7 @@ func (db *DB) ClaimController(
 
 		// KEPT ON THE HANDLE as well as joined below, so a later attempt from this
 		// same handle that fails still reports it.
-		promoted, err := db.migrate(ctx, openMode{})
+		promoted, err := db.migrate(ctx, openMode{}, deployment)
 		if promoted != nil {
 			moved = promoted
 			db.unclaimedMove = promoted
@@ -337,11 +352,23 @@ func (db *DB) AwaitController(
 			return ControllerClaim{}, err
 		}
 
+		// A STANDBY WAITS ONLY BESIDE ITS OWN DEPLOYMENT: another's first claim can bind the ledger after this
+		// handle opened, and waiting on would announce nothing wrong until a promotion refused it (#2392).
+		// A STOP LANDING IN THE READ IS A STOP, never the driver's own error (TestEveryUntransactedReadIsAccountedFor).
+		if err := errors.Join(db.claimDeploymentAgrees(deployment),
+			refuseForeignBinding(ctx, db.backend, db.bareReader(), cmp.Or(deployment, db.expectedID()))); err != nil {
+			return ControllerClaim{}, db.asCancellation(ctx, err)
+		}
+
 		if onWaiting != nil {
 			// THE ERROR IS NOT CONSULTED FOR THE HOLDER. describeHolder already
 			// folded it into the refusal's text, and re-parsing that text would be a
 			// second reader of a sentence written for a person.
 			held, holderErr := db.ControllerHolder(ctx)
+			if errors.Is(holderErr, ErrForeignLedger) {
+				return ControllerClaim{}, holderErr
+			}
+
 			if holderErr != nil {
 				held = ControllerClaim{}
 			}

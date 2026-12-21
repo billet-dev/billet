@@ -13,6 +13,7 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/rollout"
 	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // `rollout registration` (fixtures-c4b.md, section B): the controller's half
@@ -297,12 +298,12 @@ func TestRegistrationJudgesTheBindingAtEveryPoll(t *testing.T) {
 
 	t.Run("bound to another deployment", func(t *testing.T) {
 		l := newRegLedger(t, false)
-		statusPlane(t, l.stateDir, func(db *state.DB) {
-			if _, err := db.ClaimController(t.Context(), "elsewhere", regDeployment2); err != nil {
-				t.Fatal(err)
-			}
-		})
+		// REGISTERED FIRST, by this deployment's own control plane, which a ledger bound to another refuses at its
+		// open (#2392); then another deployment binds it.
 		l.register(t, "node-a", regIncarnationNew)
+		statusPlane(t, l.stateDir, func(db *state.DB) {
+			ledgertest.StageForeignBinding(t, db, regDeployment2)
+		})
 
 		// The read-only open refuses a foreign binding before any poll, as
 		// the status report does: the error, nothing printed.

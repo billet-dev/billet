@@ -111,9 +111,9 @@ func TestAConfiguredIdentityNeverNamesAMalformedFileAnotherDeployment(t *testing
 	}
 }
 
-// TestALinkToNothingIsRefusedNotRetriedForever: an identity file that is a link to nothing
-// reads as absent and refuses its creation as existing; adopting and minting each try again
-// once and then refuse, rather than racing themselves forever.
+// TestALinkToNothingIsRefusedNotRetriedForever: an identity file that is a link to nothing is
+// no absence (#2393): the one reader refuses it before any creation is attempted, so adopting
+// and minting each refuse at once rather than racing themselves.
 func TestALinkToNothingIsRefusedNotRetriedForever(t *testing.T) {
 	for name, found := range map[string]func(string) error{
 		"adopt": func(dir string) error { _, err := ServerDeploymentID(dir, configuredID); return err },
@@ -126,8 +126,12 @@ func TestALinkToNothingIsRefusedNotRetriedForever(t *testing.T) {
 		}
 
 		err := found(dir)
-		if err == nil || !strings.Contains(err.Error(), "cannot be read as a deployment identity") {
+		if err == nil || !strings.Contains(err.Error(), "could not be read as one") {
 			t.Errorf("%s beside a link to nothing answered %v; want its refusal", name, err)
+		}
+
+		if _, lerr := os.Lstat(DeploymentIDPath(dir)); lerr != nil {
+			t.Errorf("%s beside a link to nothing removed or replaced it: %v", name, lerr)
 		}
 	}
 }

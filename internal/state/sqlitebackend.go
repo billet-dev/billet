@@ -377,6 +377,26 @@ func (*sqliteBackend) checkBookkeepingSchema(ctx context.Context, q Querier) err
 	return requireBookkeepingColumns(found)
 }
 
+// bindingTableExists answers whether the deployment binding's table is there, by SQLite's own rule for a name,
+// which folds case, as the query that reads it resolves the name.
+func (*sqliteBackend) bindingTableExists(ctx context.Context, q Querier) (bool, error) {
+	var name string
+
+	//billet:ignore rawsql // sqlite_master is not in sqlc's catalogue (measured: relation "sqlite_master" does not exist)
+	err := q.QueryRowContext(ctx,
+		`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'deployment_binding' COLLATE NOCASE`).
+		Scan(&name)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("inspect the ledger's schema for its deployment binding: %w", err)
+	}
+
+	return true, nil
+}
+
 // bookkeepingTableExists answers whether anything has created the schema.
 func (*sqliteBackend) bookkeepingTableExists(ctx context.Context, q Querier) (bool, error) {
 	var name string
