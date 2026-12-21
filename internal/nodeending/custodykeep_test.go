@@ -83,24 +83,25 @@ func TestAProvedHoldersSecretOutlivesACrashLoop(t *testing.T) {
 		t.Errorf("CustodyDropped = %+v (%v), want none", dropped, err)
 	}
 
-	// 16 KEPT, AND AN UNKEPT SECRET 32 STARTS BACK IS STILL ANSWERED.
+	// 16 KEPT SINCE IT, AND AN UNKEPT SECRET WITH 32 UNKEPT AFTER IT IS STILL ANSWERED: the kept never count
+	// against the unkept.
 	full := t.TempDir()
 
-	for n := range maxKept {
+	_, old, _ := startProcess(t, full, 0)
+
+	for n := 1; n <= maxKept; n++ {
 		h, _, _ := startProcess(t, full, n)
 		if err := h.KeepCustody(nil); err != nil {
 			t.Fatalf("KeepCustody %d: %v", n, err)
 		}
 	}
 
-	_, old, _ := startProcess(t, full, maxKept)
-
-	for n := maxKept + 1; n < maxKept+32; n++ {
+	for n := maxKept + 1; n < maxKept+1+31; n++ {
 		startProcess(t, full, n)
 	}
 
-	if _, _, answered := startProcess(t, full, maxKept+32); !reveals(answered)[old.Reveal()] {
-		t.Error("with 16 kept, an unkept secret 32 starts back was not answered")
+	if _, _, answered := startProcess(t, full, maxKept+1+31); !reveals(answered)[old.Reveal()] {
+		t.Error("with 16 kept since it, an unkept secret with 32 unkept after it was not answered")
 	}
 }
 

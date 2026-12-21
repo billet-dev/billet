@@ -916,7 +916,10 @@ func TestAProvedClaimKeepsItsSecretBeforeItIsSent(t *testing.T) {
 			}
 
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(res) //nolint:errcheck // the test's own server
+
+			if err := json.NewEncoder(w).Encode(res); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
 
 			return true
 		}
@@ -1019,7 +1022,9 @@ func TestAClaimPresentsEverySecretItHas(t *testing.T) {
 
 			if tc.refuse {
 				w.WriteHeader(http.StatusBadRequest)
-				_ = json.NewEncoder(w).Encode(nodeapi.ErrorResponse{Code: nodeapi.CodeRefused}) //nolint:errcheck // the test's own server
+				if err := json.NewEncoder(w).Encode(nodeapi.ErrorResponse{Code: nodeapi.CodeRefused}); err != nil {
+					t.Errorf("encode the refusal: %v", err)
+				}
 
 				return true
 			}
@@ -1029,7 +1034,9 @@ func TestAClaimPresentsEverySecretItHas(t *testing.T) {
 				res.Held = req.LeaseIDs
 			}
 
-			_ = json.NewEncoder(w).Encode(res) //nolint:errcheck // the test's own server
+			if err := json.NewEncoder(w).Encode(res); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
 
 			return true
 		}

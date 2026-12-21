@@ -356,7 +356,8 @@ func (h *Handle) ReleaseHeld(held []string) error {
 
 	for i := range file.Entries {
 		e := &file.Entries[i]
-		if !e.Kept || e.Open || len(e.Intent) == 0 || h.own(*e) {
+		// AN OPEN ENTRY NAMES NO LEASE, so it is skipped here and released only by the cap.
+		if !e.Kept || len(e.Intent) == 0 || h.own(*e) {
 			continue
 		}
 
