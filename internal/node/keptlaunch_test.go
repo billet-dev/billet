@@ -49,13 +49,13 @@ func TestABuildAskedAgainFinishesItsFailedLaunch(t *testing.T) {
 			r, host := launchingRunner(t, map[string]*provider.Instance{
 				instance: {ID: instance, Name: instance, Running: false},
 			})
-			host.fakeProvider.destroyErr = tc.destroyErr
-			host.fakeProvider.asyncTeardown = tc.async
+			host.destroyErr = tc.destroyErr
+			host.asyncTeardown = tc.async
 			host.fakeProvider.launchErr = tc.launchErr
 
 			res := r.WorkspaceCommand(t.Context(), nodeapi.CommandGoldenBuild, cmd, false)
 
-			if attempts := host.fakeProvider.destroyAttempts; len(attempts) != 1 || attempts[0] != instance {
+			if attempts := host.destroyAttempts; len(attempts) != 1 || attempts[0] != instance {
 				t.Errorf("the start asked the backend to destroy %v, want its instance once", attempts)
 			}
 
@@ -102,7 +102,7 @@ func TestABuildAskedAgainDestroysNothingThatMayRun(t *testing.T) {
 
 			r.WorkspaceCommand(t.Context(), nodeapi.CommandGoldenBuild, cmd, false)
 
-			if attempts := host.fakeProvider.destroyAttempts; len(attempts) != 0 {
+			if attempts := host.destroyAttempts; len(attempts) != 0 {
 				t.Errorf("a start over an instance that may run destroyed %v", attempts)
 			}
 		})
