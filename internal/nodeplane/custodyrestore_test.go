@@ -695,17 +695,12 @@ func TestAProcessMayNotRegisterWithAnotherHash(t *testing.T) {
 		t.Errorf("the claimant's registered hash reads %q (%v), want its own", kept, err)
 	}
 
-	// NONE REGISTERS, keeping the hash it has.
-	registerHashed(t, after, "second", nil)
-
-	if kept, err := a.CustodyHashOf(t.Context(), "n1", "second"); err != nil || kept != hashOf(claimSecret) {
-		t.Errorf("after a registration saying none, the claimant's registered hash reads %q (%v), want its own",
-			kept, err)
-	}
-
 	registerHashed(t, after, "current", currentSecret)
 	registerHashed(t, after, "current", currentSecret)
 	wantFenced(t, a, after, plane, id, "after the refused registration")
+
+	// NONE REGISTERS.
+	registerHashed(t, after, "second", nil)
 
 	// AND A HASH THAT CANNOT BE READ REFUSES, as could-not-tell.
 	store := &recordFailing{Allocator: a}
@@ -807,8 +802,8 @@ func TestARecordThisPlaneMadeIsNotReplaced(t *testing.T) {
 }
 
 // A PROCESS KEEPS THE FIRST HASH IT REGISTERED WITH, ON THE PLANE AS IN THE LEDGER (#2345): where the
-// ledger could not keep it, a registration under its name saying another is not refused, and does not
-// replace the hash the plane heard first.
+// ledger could not keep it, a registration under its name saying another is refused by the hash the plane
+// heard first, and the process's own next registration keeps that hash in the ledger.
 func TestAProcessKeepsTheFirstHashItRegisteredWith(t *testing.T) {
 	t.Parallel()
 
@@ -823,14 +818,29 @@ func TestAProcessKeepsTheFirstHashItRegisteredWith(t *testing.T) {
 		t.Fatalf("the ledger keeps %q (%v), want nothing, or this proves nothing", kept, err)
 	}
 
-	registerHashed(t, srv, "current", madeUpSecret)
+	store.hashUnkept.Store(false)
 
-	plane.mu.Lock()
-	heard := plane.custodyHashes[[2]string{"n1", "current"}]
-	plane.mu.Unlock()
+	status, body := wirePost(t, srv, "/v1/register", "current",
+		map[string]string{nodeapi.HeaderCustodyHash: hashOf(madeUpSecret)}, nodeapi.RegisterRequest{
+			Version: nodeapi.Version, Node: "n1", Provider: config.ProviderDocker,
+			Deployment: deployment, Incarnation: "current", VCPU: 8, Memory: 32 * config.GiB,
+		})
+	if status != http.StatusForbidden {
+		t.Fatalf("a registration under the process's name with another hash answered %d: %s, want 403", status, body)
+	}
 
-	if heard != sha256.Sum256(currentSecret) {
-		t.Errorf("the plane holds the process's hash as %x, want the first it registered with", heard)
+	if kept, err := a.CustodyHashOf(t.Context(), "n1", "current"); err != nil || kept != "" {
+		t.Errorf("the refused registration left the ledger keeping %q (%v), want nothing", kept, err)
+	}
+
+	registerHashed(t, srv, "current", currentSecret)
+
+	if kept, err := a.CustodyHashOf(t.Context(), "n1", "current"); err != nil || kept != hashOf(currentSecret) {
+		t.Errorf("after the process's own registration the ledger keeps %q (%v), want its hash", kept, err)
+	}
+
+	if heard := plane.HeardCustodyHash("n1", "current"); heard != hashOf(currentSecret) {
+		t.Errorf("the plane holds the process's hash as %q, want the first it registered with", heard)
 	}
 }
 

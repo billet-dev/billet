@@ -2836,6 +2836,20 @@ func (p *Plane) NoteCustodyHash(node, incarnation string, hash [sha256.Size]byte
 	p.custodyHashes[key] = hash
 }
 
+// HeardCustodyHash is the custody hash this plane holds for a node process, in the ledger's spelling,
+// empty for none.
+func (p *Plane) HeardCustodyHash(node, incarnation string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	h := p.custodyHashes[[2]string{node, incarnation}]
+	if h == ([sha256.Size]byte{}) {
+		return ""
+	}
+
+	return hex.EncodeToString(h[:])
+}
+
 // KnowsCustodyHash reports whether this plane knows the custody hash a node process registered with.
 func (p *Plane) KnowsCustodyHash(node, incarnation string) bool {
 	p.mu.Lock()
