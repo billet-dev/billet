@@ -12,12 +12,12 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deploymentid"
 	"github.com/billet-dev/billet/internal/provider/ec2"
 	"github.com/billet-dev/billet/internal/runnerrelease"
-	"github.com/billet-dev/billet/internal/state"
 )
 
 // defaultRunnerVersion is the actions/runner release a build installs unless told
@@ -615,6 +615,24 @@ func builderOwner(env cli.Env, cfgPath, deployment, name string) (string, error)
 			return "", fmt.Errorf("--deployment: %w", err)
 		}
 
+		// A CONFIG THAT PINS ITS IDENTITY (server.deployment_id, #2367) holds the flag to it
+		// and to what its state directories hold; a build with no config at all needs none.
+		cfg, err := config.Load(cfgPath)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+		case err != nil:
+			return "", fmt.Errorf("--config %s: %w", cfgPath, err)
+		case cfg.Server != nil && cfg.Server.DeploymentID != "":
+			if cfg.Server.DeploymentID != deployment {
+				return "", fmt.Errorf("--deployment %s and server.deployment_id %s name two deployments; "+
+					"pass the one the config names, or none", deployment, cfg.Server.DeploymentID)
+			}
+
+			if _, _, err := app.PeekConfiguredDeployment(cfg, true); err != nil {
+				return "", err
+			}
+		}
+
 		return ec2.BuilderOwner(deployment, name), nil
 	}
 
@@ -629,16 +647,16 @@ func builderOwner(env cli.Env, cfgPath, deployment, name string) (string, error)
 		return "", fmt.Errorf("--config %s: %w", cfgPath, err)
 	}
 
+	// THE IDENTITY `billet init iam --builder` SCOPES TO: one a state directory holds, or
+	// before billet's first start the one server.deployment_id names (#2367).
 	if err == nil {
-		for _, dir := range cfg.DeploymentStateDirs() {
-			id, found, err := state.PeekDeploymentID(dir)
-			if err != nil {
-				return "", err
-			}
+		id, _, err := app.PeekConfiguredDeployment(cfg, true)
+		if err != nil {
+			return "", err
+		}
 
-			if found {
-				return ec2.BuilderOwner(id, name), nil
-			}
+		if id != "" {
+			return ec2.BuilderOwner(id, name), nil
 		}
 	}
 

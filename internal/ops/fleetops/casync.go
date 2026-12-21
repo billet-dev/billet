@@ -59,7 +59,7 @@ func cmdCASync(ctx context.Context, env cli.Env, args []string) error {
 	// machine that may be being prepared, and state.DeploymentID CREATES one where
 	// there is none — a `ca sync` that minted an identity as a side effect would
 	// be deciding what deployment this host is.
-	deployment, ok, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
+	deployment, ok, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if err != nil {
 		return err
 	}

@@ -224,6 +224,14 @@ type ServerConfig struct {
 	// Required when `state:` is written out; `state_dir` supplies it otherwise.
 	IdentityDir string `yaml:"identity_dir,omitempty"`
 
+	// DeploymentID is the deployment identity this control plane must hold (#2367), for a
+	// deployment whose infrastructure names it before billet first starts: its IAM scopes a
+	// grant to the owner tag's value. Absent, billet mints one at its first start, as always.
+	// Present, the identity directory adopts it where it holds none, and refuses to start
+	// where it holds another; nothing is ever relabelled. 32 lower-case hex characters, the
+	// shape billet mints (deploymentid.Validate, which config cannot import).
+	DeploymentID string `yaml:"deployment_id,omitempty"`
+
 	// State selects the backend the ledger lives in. Absent means the shorthand
 	// above.
 	State *StateConfig `yaml:"state,omitempty"`
@@ -763,6 +771,9 @@ func (c *Config) validateServer() []error {
 	// the block that one has just checked.
 	errs = append(errs, c.Server.validateControllers()...)
 	errs = append(errs, c.validateIdentity()...)
+	if err := ValidDeploymentID(c.Server.DeploymentID); c.Server.DeploymentID != "" && err != nil {
+		errs = append(errs, fmt.Errorf("server.deployment_id: %w", err))
+	}
 	errs = append(errs, c.Server.validateTokenBroker()...)
 	errs = append(errs, c.Server.validatePool()...)
 	errs = append(errs, c.validateIdleStop()...)
@@ -956,4 +967,26 @@ func (s *ServerConfig) identityPrefix() string {
 	}
 
 	return "server.identity.aws_ssm.prefix"
+}
+
+// deploymentIDLength is the length of the lower-case hex billet mints a deployment
+// identity as, from 16 random bytes.
+const deploymentIDLength = 32
+
+// ValidDeploymentID refuses a deployment identity billet would not have minted: 32
+// lower-case hex characters. It is deploymentid.Validate's rule, which a leaf cannot
+// import; a test holds the two to the same answers.
+func ValidDeploymentID(id string) error {
+	if len(id) != deploymentIDLength {
+		return fmt.Errorf("a deployment identity is %d lower-case hex characters, and this is %d characters",
+			deploymentIDLength, len(id))
+	}
+
+	for _, r := range id {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return fmt.Errorf("a deployment identity is lower-case hex, and this holds %q", r)
+		}
+	}
+
+	return nil
 }

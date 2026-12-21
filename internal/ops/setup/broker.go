@@ -80,7 +80,7 @@ func brokerClientKey(ctx context.Context, env cli.Env, args []string) error {
 
 	// AN OBSERVER CREATES NOTHING: no identity, no lock directory, no key.
 	if *show {
-		deployment, found, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
+		deployment, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 		if err != nil {
 			return err
 		}
@@ -120,7 +120,7 @@ func brokerClientKey(ctx context.Context, env cli.Env, args []string) error {
 	// MINTED ONLY WHEN ASKED. An identity minted here on a replacement host stops the
 	// restore that was about to bring the real one back, and names a deployment that
 	// does not exist in the stanza this prints.
-	if _, found, err := state.PeekDeploymentID(cfg.Server.IdentityDir); err != nil {
+	if _, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID); err != nil {
 		return err
 	} else if !found && !*newDeployment {
 		return fmt.Errorf("%s holds no deployment identity. If this host is restoring a deployment, run "+
@@ -136,7 +136,7 @@ func brokerClientKey(ctx context.Context, env cli.Env, args []string) error {
 			"(`billet local prepare`)")
 	}
 
-	deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
+	deployment, err := state.ServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if err != nil {
 		return err
 	}

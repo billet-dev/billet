@@ -53,7 +53,7 @@ Four principals, each with exactly what `billet init iam` prints for the node's 
 | The build role (`build.role`) | `lambda.amazonaws.com` | `billet init iam --build-role`: reads the code artifacts and nothing else |
 | The connector's operator | `lambda.amazonaws.com` | the network-interface actions above |
 
-The node's grant takes `--account`, the account its images live in, and scopes everything by the deployment's id (`--deployment`, the state directory's by default), so mint the deployment's identity first; `--account-wide` scopes by the owner tag's presence instead, which is safe only for one deployment an account. And an S3 bucket for the code artifacts, which the node writes under `billet-microvm-images/` and never overwrites.
+The node's grant takes `--account`, the account its images live in, and scopes everything by the deployment's id (`--deployment`, else the config's `server.deployment_id`, else the state directory's), so name or mint the deployment's identity first, as the browser deployment module does before billet first starts ([#2367](https://github.com/billet-dev/billet/issues/2367)); `--account-wide` scopes by the owner tag's presence instead, which is safe only for one deployment an account. And an S3 bucket for the code artifacts, which the node writes under `billet-microvm-images/` and never overwrites.
 
 An image's build needs the internet, which a build through the deployment's connector does not have (a build naming it failed with no log, measured 2026-12-12), and the node's grant refuses Lambda's own egress: so the node assumes the image builder for the create alone. A session's run from an image built that way names the deployment's connector and is not asked to pass `INTERNET_EGRESS` (measured 2026-12-13).
 

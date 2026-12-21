@@ -310,7 +310,7 @@ func cmdNodesDecide(ctx context.Context, env cli.Env, args []string, decision st
 	)
 
 	if decision == alloc.EnrollApproved {
-		deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
+		deployment, err := state.ServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 		if err != nil {
 			return err
 		}
@@ -1069,7 +1069,7 @@ func cmdCARotate(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
+	deployment, err := state.ServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if err != nil {
 		return errors.Join(err, acc.Release())
 	}
@@ -1160,7 +1160,7 @@ func cmdCARetire(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
+	deployment, err := state.ServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if err != nil {
 		return errors.Join(err, acc.Release())
 	}
