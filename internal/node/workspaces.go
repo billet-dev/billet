@@ -305,11 +305,11 @@ var errFoundNotRunning = errors.New("the instance exists and is not running, so 
 func (r *Runner) endNotRunning(ctx context.Context, name string) error {
 	ender, ok := r.provider.(provider.FailedBuildEnder)
 	if !ok {
-		return errFoundNotRunning
+		return fmt.Errorf("%w: %s", errFoundNotRunning, name)
 	}
 
 	if err := ender.EndFailedBuild(ctx, name); err != nil {
-		return fmt.Errorf("%w, and what its launch kept could not be ended: %w", errFoundNotRunning, err)
+		return fmt.Errorf("%w: %s, and what its launch kept could not be ended: %w", errFoundNotRunning, name, err)
 	}
 
 	r.log.Info("ended what a golden build's failed launch kept; starting it again", "name", name)

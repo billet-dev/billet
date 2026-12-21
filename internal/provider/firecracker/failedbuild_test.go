@@ -3,6 +3,7 @@ package firecracker
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/provider"
@@ -42,8 +43,10 @@ func TestWhatAFailedBuildKeptIsEndedOnceItsStoreDiscards(t *testing.T) {
 
 	h, spec := keptBuild(t)
 
-	if err := h.p.EndFailedBuild(t.Context(), spec.Name); err == nil {
-		t.Fatal("what the failed build kept was ended while its store still could not discard")
+	if err := h.p.EndFailedBuild(t.Context(), spec.Name); err == nil || errors.Is(err, errVMMMayRun) ||
+		errors.Is(err, errBuildCaptured) || errors.Is(err, errNotABuild) ||
+		!strings.Contains(err.Error(), "the store is unreachable") {
+		t.Fatalf("EndFailedBuild while its store cannot discard = %v, want its discard refused", err)
 	}
 
 	if _, found, err := h.p.Find(t.Context(), spec.Name); err != nil || !found {
@@ -115,5 +118,36 @@ func TestABuildThatRunsOrWasCapturedIsNeverEndedByAStart(t *testing.T) {
 
 	if _, found, err := captured.p.Find(t.Context(), theInstance); err != nil || !found {
 		t.Errorf("after the refused end the captured build is found %t (%v), want it kept", found, err)
+	}
+}
+
+// A JAIL THAT IS NOT A GOLDEN BUILD'S IS NEVER ENDED BY A GOLDEN BUILD'S START (#2383): one that records a
+// workspace's or a browser session's state, its VMM ended, is refused.
+func TestAJailThatIsNotABuildsIsNeverEndedByABuildsStart(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.launchGolden(t)
+	h.stopVMMOf(theInstance)
+
+	j := h.p.jailFor(theInstance)
+
+	res, err := resourcesOf(j)
+	if err != nil {
+		t.Fatalf("resourcesOf: %v", err)
+	}
+
+	res.Browser = "a-session"
+
+	if err := h.p.writeResources(j, res); err != nil {
+		t.Fatalf("record a browser session's state: %v", err)
+	}
+
+	if err := h.p.EndFailedBuild(t.Context(), theInstance); !errors.Is(err, errNotABuild) {
+		t.Errorf("EndFailedBuild of a browser session's jail = %v, want %v", err, errNotABuild)
+	}
+
+	if _, found, err := h.p.Find(t.Context(), theInstance); err != nil || !found {
+		t.Errorf("after the refused end the jail is found %t (%v), want it kept", found, err)
 	}
 }
