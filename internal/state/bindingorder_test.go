@@ -1,11 +1,15 @@
 package state
 
 import (
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // A REFUSED MIGRATION APPLIES NOTHING (#2392): the binding is held against the identity before any numbered
@@ -25,12 +29,9 @@ func TestARefusedMigrationRunsNoMigrationStatement(t *testing.T) {
 			t.Fatalf("open one behind: %v", err)
 		}
 
-		bound := own
 		if foreign {
-			bound = "fedcba9876543210fedcba9876543210"
-		}
-
-		if _, err := db.ClaimController(t.Context(), "binder", bound); err != nil {
+			bindRaw(t, db)
+		} else if _, err := db.ClaimController(t.Context(), "binder", own); err != nil {
 			t.Fatalf("ClaimController: %v", err)
 		}
 
@@ -122,5 +123,215 @@ func TestAPromotionsClaimMustAgreeWithItsOpen(t *testing.T) {
 
 	if moved, err := db.migrate(t.Context(), openMode{}, own); err != nil || moved == nil {
 		t.Errorf("a promotion claiming its own deployment: %v, moved %v; want the newest migration applied", err, moved)
+	}
+}
+
+// rawBound is the deployment bindRaw binds a ledger to.
+const rawBound = "fedcba9876543210fedcba9876543210"
+
+// bindRaw writes rawBound's binding through db as that deployment's controller's claim would have, without a claim
+// of db's own: the binding a process sees appear when another deployment first claims a shared ledger.
+func bindRaw(t *testing.T, db *DB) {
+	t.Helper()
+
+	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+		return WriteQueries(tx).BindDeployment(t.Context(), ledgerdb.BindDeploymentParams{
+			DeploymentID: rawBound,
+			BoundAt:      time.Now().UTC().Format(time.RFC3339Nano),
+		})
+	}); err != nil {
+		t.Fatalf("bind the ledger to %s: %v", rawBound, err)
+	}
+}
+
+// AN OPERATOR'S HANDLE BESIDE A CONTROLLER VERIFIES RATHER THAN MIGRATES, AND IS REFUSED FROM ITS OPEN AND IN EVERY
+// TRANSACTION ONCE ANOTHER DEPLOYMENT HAS BOUND THE LEDGER (#2392): bound before it opens, the open refuses; bound
+// after, its reads and writes refuse, a write before its callback runs.
+func TestAnOperatorBesideAControllerRefusesAnotherDeploymentsLedger(t *testing.T) {
+	t.Parallel()
+
+	for _, when := range []string{"before its open", "after its open"} {
+		dir := t.TempDir()
+		if _, err := DeploymentID(dir); err != nil {
+			t.Fatalf("DeploymentID: %v", err)
+		}
+
+		holder, err := Open(t.Context(), dir)
+		if err != nil {
+			t.Fatalf("the controller's open: %v", err)
+		}
+
+		t.Cleanup(func() { _ = holder.Close() })
+
+		if when == "before its open" {
+			bindRaw(t, holder)
+
+			db, err := OpenAdmin(t.Context(), dir)
+			if err == nil {
+				_ = db.Close()
+			}
+
+			if !errors.Is(err, ErrForeignLedger) {
+				t.Errorf("an operator's open beside a controller, the ledger bound to another: %v", err)
+			}
+
+			continue
+		}
+
+		operator, err := OpenAdmin(t.Context(), dir)
+		if err != nil {
+			t.Fatalf("an operator's open beside a controller, the ledger unbound: %v", err)
+		}
+
+		t.Cleanup(func() { _ = operator.Close() })
+
+		bindRaw(t, holder)
+
+		if _, err := operator.DeploymentBinding(t.Context()); !errors.Is(err, ErrForeignLedger) {
+			t.Errorf("a read through the operator's handle once another deployment bound the ledger: %v", err)
+		}
+
+		wrote := false
+
+		if err := operator.Tx(t.Context(), func(*sql.Tx) error {
+			wrote = true
+
+			return nil
+		}); !errors.Is(err, ErrForeignLedger) || wrote {
+			t.Errorf("a write through the operator's handle once another deployment bound the ledger: %v, ran %t",
+				err, wrote)
+		}
+	}
+}
+
+// A HANDLE THAT OPENED WITH NO IDENTITY IS HELD TO THE ONE ITS CALLER ESTABLISHES (#2392): once VerifyDeploymentBinding
+// has said which deployment it is, another deployment's later binding is refused in its transactions.
+func TestAnIdentityEstablishedAfterTheOpenIsHeld(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	holder, err := Open(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("the controller's open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = holder.Close() })
+
+	operator, err := OpenAdmin(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("an operator's open with no identity: %v", err)
+	}
+
+	t.Cleanup(func() { _ = operator.Close() })
+
+	if err := operator.VerifyDeploymentBinding(t.Context(), "0123456789abcdef0123456789abcdef"); err != nil {
+		t.Fatalf("VerifyDeploymentBinding of an unbound ledger: %v", err)
+	}
+
+	bindRaw(t, holder)
+
+	if _, err := operator.DeploymentBinding(t.Context()); !errors.Is(err, ErrForeignLedger) {
+		t.Errorf("a read once another deployment bound the ledger, the identity established after the open: %v", err)
+	}
+}
+
+// A CLAIM NAMING ANOTHER DEPLOYMENT THAN ITS HANDLE OPENED AS CHANGES NOTHING (#2392): neither the binding nor the
+// exclusion, whatever the ledger holds.
+func TestAClaimMustBeTheHandlesOwnDeployment(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if _, err := DeploymentID(dir); err != nil {
+		t.Fatalf("DeploymentID: %v", err)
+	}
+
+	db, err := Open(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	if _, err := db.ClaimController(t.Context(), "holder", "fedcba9876543210fedcba9876543210"); err == nil {
+		t.Fatal("a claim naming another deployment = nil; want it refused")
+	}
+
+	if bound, err := db.DeploymentBinding(t.Context()); err != nil || bound != "" {
+		t.Errorf("the binding after a refused claim: %q, %v; want none", bound, err)
+	}
+}
+
+// THE CATALOGUE DECIDES WHETHER A LEDGER IS BOUND, NOT ITS HISTORY (#2392): a ledger bound to another deployment whose
+// record of migration 45 is gone, as a partial restore can leave it, is still refused before any migration runs.
+// Not parallel: the side-effect seam is package state.
+func TestABindingIsReadWhateverTheHistorySays(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := DeploymentID(dir); err != nil {
+		t.Fatalf("DeploymentID: %v", err)
+	}
+
+	db, err := Open(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	bindRaw(t, db)
+
+	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), "DELETE FROM schema_migrations WHERE version = 45")
+
+		return err
+	}); err != nil {
+		t.Fatalf("forget migration 45: %v", err)
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	var openErr error
+
+	ops := sideEffects(t, func() {
+		db, openErr = Open(t.Context(), dir)
+		if openErr == nil {
+			_ = db.Close()
+		}
+	})
+
+	if !errors.Is(openErr, ErrForeignLedger) || slices.Contains(ops, "apply") {
+		t.Errorf("a bound ledger whose history lacks migration 45: %v, side effects %v; want ErrForeignLedger and "+
+			"nothing applied", openErr, ops)
+	}
+}
+
+// SQLITE'S CATALOGUE IS READ BY ITS OWN RULE FOR A NAME (#2392): a binding table spelled in another case is the one
+// the binding's read resolves to, so it is found.
+func TestASQLiteBindingTableIsFoundInAnyCase(t *testing.T) {
+	t.Parallel()
+
+	db, err := Open(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+		// SQLITE REFUSES A RENAME TO THE SAME NAME IN ANOTHER CASE, its names folding case, so the table is made again
+		// under that spelling, as a ledger rebuilt by hand could hold it.
+		if _, err := tx.ExecContext(t.Context(), "DROP TABLE deployment_binding"); err != nil {
+			return err
+		}
+
+		_, err := tx.ExecContext(t.Context(), "CREATE TABLE Deployment_Binding (deployment_id TEXT, bound_at TEXT)")
+
+		return err
+	}); err != nil {
+		t.Fatalf("rename the binding table: %v", err)
+	}
+
+	if exists, err := db.backend.bindingTableExists(t.Context(), db.bareReader()); err != nil || !exists {
+		t.Errorf("bindingTableExists of Deployment_Binding = %t, %v; want it found", exists, err)
 	}
 }

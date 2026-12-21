@@ -2,8 +2,9 @@ package state_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/state"
@@ -13,32 +14,47 @@ import (
 // otherDeployment is a deployment no test directory mints.
 const otherDeployment = "fedcba9876543210fedcba9876543210"
 
-// bindTo gives dir its own identity, opens its ledger without migrating it past through, binds it to deployment
-// ("" for dir's own) as a controller's claim does, and closes it.
+// bindTo binds dir's ledger, migrated no further than through, to deployment ("" for dir's own) as that
+// deployment's controller would, then leaves dir with its own identity: another deployment's binding is written by
+// a process whose identity directory says that deployment, as it would be on its own host.
 func bindTo(t *testing.T, dir string, through int, deployment string) {
 	t.Helper()
+
+	path := filepath.Join(dir, "deployment-id")
+
+	if deployment != "" {
+		if _, err := state.AdoptDeploymentID(dir, deployment); err != nil {
+			t.Fatalf("AdoptDeploymentID: %v", err)
+		}
+	}
 
 	db, err := state.Open(t.Context(), dir, state.WithSchemaThrough(through))
 	if err != nil {
 		t.Fatalf("open to bind: %v", err)
 	}
 
-	// THE PROCESS'S OWN IDENTITY, as every host that serves a ledger has.
-	own, err := state.DeploymentID(dir)
+	claimed, err := state.DeploymentID(dir)
 	if err != nil {
 		t.Fatalf("DeploymentID: %v", err)
 	}
 
-	if deployment == "" {
-		deployment = own
-	}
-
-	if _, err := db.ClaimController(t.Context(), "binder", deployment); err != nil {
+	if _, err := db.ClaimController(t.Context(), "binder", claimed); err != nil {
 		t.Fatalf("ClaimController: %v", err)
 	}
 
 	if err := db.Close(); err != nil {
 		t.Fatalf("close: %v", err)
+	}
+
+	// THE DIRECTORY'S OWN IDENTITY from here on: another's is replaced by one minted for it.
+	if deployment != "" {
+		if err := os.Remove(path); err != nil {
+			t.Fatalf("remove the binder's identity: %v", err)
+		}
+
+		if _, err := state.DeploymentID(dir); err != nil {
+			t.Fatalf("DeploymentID: %v", err)
+		}
 	}
 }
 
@@ -118,14 +134,12 @@ func TestALedgerBoundToAnotherIsNeverMigrated(t *testing.T) {
 	}
 }
 
-// A HANDLE THAT MIGRATES NOTHING IS REFUSED BEFORE IT IS HANDED BACK (#2392): an inspection, and an operator's open
-// while a controller holds the directory (which verifies rather than migrates), of a ledger bound to another
-// deployment each refuse, so nothing reports or acts against it; bound to their own, each opens.
+// AN INSPECTION IS REFUSED BEFORE IT IS HANDED BACK (#2392): of a ledger bound to another deployment it refuses, so
+// nothing reports against it; of one bound to its own, it opens.
 func TestAHandleThatMigratesNothingRefusesAnotherDeploymentsLedger(t *testing.T) {
 	t.Parallel()
 
 	for _, bound := range []string{otherDeployment, ""} {
-		// AN INSPECTION.
 		dir := ledgertest.Dir(t)
 		bindTo(t, dir, 0, bound)
 
@@ -137,39 +151,6 @@ func TestAHandleThatMigratesNothingRefusesAnotherDeploymentsLedger(t *testing.T)
 		if foreign := bound != ""; errors.Is(err, state.ErrForeignLedger) != foreign || (!foreign && err != nil) {
 			t.Errorf("an inspection of a ledger bound to %q: %v", bound, err)
 		}
-
-		// AN OPERATOR'S OPEN WHILE A CONTROLLER HOLDS THE DIRECTORY: the controller binds the ledger as it holds it.
-		dir = ledgertest.Dir(t)
-
-		own, err := state.DeploymentID(dir)
-		if err != nil {
-			t.Fatalf("DeploymentID: %v", err)
-		}
-
-		holder, err := state.Open(t.Context(), dir)
-		if err != nil {
-			t.Fatalf("the controller's open: %v", err)
-		}
-
-		binding := bound
-		if binding == "" {
-			binding = own
-		}
-
-		if _, err := holder.ClaimController(t.Context(), "holder", binding); err != nil {
-			t.Fatalf("ClaimController: %v", err)
-		}
-
-		db, err = state.OpenAdmin(t.Context(), dir)
-		if err == nil {
-			_ = db.Close()
-		}
-
-		if foreign := bound != ""; errors.Is(err, state.ErrForeignLedger) != foreign || (!foreign && err != nil) {
-			t.Errorf("an operator's open beside a controller, the ledger bound to %q: %v", bound, err)
-		}
-
-		_ = holder.Close()
 	}
 }
 
@@ -202,50 +183,5 @@ func TestALedgerFromBeforeTheBindingStillMigrates(t *testing.T) {
 
 	if got := newest(t, dir); got != state.LatestSchemaVersion() {
 		t.Errorf("a ledger from before the binding was left at %d; want it migrated", got)
-	}
-}
-
-// A HANDLE OPENED WHILE THE LEDGER WAS UNBOUND IS REFUSED ONCE ANOTHER DEPLOYMENT'S CLAIM BINDS IT (#2392): an
-// operator's handle beside a controller re-reads the binding in every transaction, read or write.
-func TestAnUnboundOpenIsRefusedOnceAnotherDeploymentBindsTheLedger(t *testing.T) {
-	t.Parallel()
-
-	dir := ledgertest.Dir(t)
-	if _, err := state.DeploymentID(dir); err != nil {
-		t.Fatalf("DeploymentID: %v", err)
-	}
-
-	holder, err := state.Open(t.Context(), dir)
-	if err != nil {
-		t.Fatalf("the controller's open: %v", err)
-	}
-
-	t.Cleanup(func() { _ = holder.Close() })
-
-	operator, err := state.OpenAdmin(t.Context(), dir)
-	if err != nil {
-		t.Fatalf("an operator's open beside the controller, the ledger unbound: %v", err)
-	}
-
-	t.Cleanup(func() { _ = operator.Close() })
-
-	if _, err := holder.ClaimController(t.Context(), "holder", otherDeployment); err != nil {
-		t.Fatalf("ClaimController: %v", err)
-	}
-
-	if _, err := operator.DeploymentBinding(t.Context()); !errors.Is(err, state.ErrForeignLedger) {
-		t.Errorf("a read through the operator's handle once another deployment bound the ledger: %v; want "+
-			"ErrForeignLedger", err)
-	}
-
-	wrote := false
-
-	if err := operator.Tx(t.Context(), func(*sql.Tx) error {
-		wrote = true
-
-		return nil
-	}); !errors.Is(err, state.ErrForeignLedger) || wrote {
-		t.Errorf("a write through the operator's handle once another deployment bound the ledger: %v, ran %t; want "+
-			"ErrForeignLedger before it ran", err, wrote)
 	}
 }

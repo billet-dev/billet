@@ -169,10 +169,12 @@ type DB struct {
 	// the moment it claims. See ClaimController.
 	runningRelease string
 
-	// expected is the deployment this process's identity directory held when the handle opened, "" for none: what
-	// the ledger's binding is held to before any migration, at every revalidating transaction and while a standby
-	// waits (#2392).
-	expected       string
+	// expected is the deployment this process's identity directory held when the handle opened, or the first one a
+	// caller established on a handle that opened with none (VerifyDeploymentBinding); nil for none yet. What the
+	// ledger's binding is held to before any migration, at every revalidating transaction, at a claim and while a
+	// standby waits (#2392). Set at most once.
+	expected atomic.Pointer[string]
+
 	recordsRelease bool
 
 	// claimedEpoch is the controller generation this process claimed, or 0 for a
@@ -498,7 +500,6 @@ func openDir(
 		stateDir:          stateDir,
 		maintenanceBypass: maintenanceBypass,
 		runningRelease:    mode.release,
-		expected:          expected,
 		recordsRelease:    mode.records(),
 		startupBudget:     mode.budget(),
 		fencedCh:          make(chan struct{}),
@@ -506,6 +507,10 @@ func openDir(
 
 	db.revalidate.Store(lock == nil)
 	db.standby.Store(mode.standby)
+
+	if expected != "" {
+		db.expected.Store(&expected)
+	}
 
 	budget := db.startupBudget
 	started := time.Now()
@@ -1472,7 +1477,7 @@ func (db *DB) Tx(ctx context.Context, fn func(*sql.Tx) error) error {
 		}
 		// AND THE BINDING, since another deployment's first claim can bind an unbound ledger after this handle
 		// opened (#2392).
-		if err := refuseForeignBinding(ctx, db.backend, tx, db.expected); err != nil {
+		if err := refuseForeignBinding(ctx, db.backend, tx, db.expectedID()); err != nil {
 			return db.asCancellation(ctx, err)
 		}
 	}
@@ -1590,7 +1595,7 @@ func (db *DB) view(ctx context.Context, opts *sql.TxOptions, fn func(Querier) er
 			return db.asCancellation(ctx, err)
 		}
 
-		if err := refuseForeignBinding(ctx, db.backend, tx, db.expected); err != nil {
+		if err := refuseForeignBinding(ctx, db.backend, tx, db.expectedID()); err != nil {
 			return db.asCancellation(ctx, err)
 		}
 
@@ -2138,7 +2143,7 @@ func (db *DB) migrate(ctx context.Context, mode openMode, claimDeployment string
 
 	// WHICH DEPLOYMENT THIS PROCESS IS: what the handle opened as, or on a promotion the claim's own, which must
 	// agree with it. Held against the ledger's binding inside the transaction, before anything is applied (#2392).
-	expected := db.expected
+	expected := db.expectedID()
 
 	if claimDeployment != "" {
 		if err := db.claimDeploymentAgrees(claimDeployment); err != nil {

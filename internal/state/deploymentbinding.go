@@ -131,11 +131,21 @@ func (db *DB) VerifyDeploymentBinding(ctx context.Context, deployment string) er
 		return err
 	}
 
-	if bound == "" || bound == deployment {
-		return nil
+	if bound != "" && bound != deployment {
+		return foreignLedger(deployment, ledgerdb.ReadDeploymentBindingRow{DeploymentID: bound})
 	}
 
-	return foreignLedger(deployment, ledgerdb.ReadDeploymentBindingRow{DeploymentID: bound})
+	// AND THE HANDLE IS HELD TO IT FROM HERE ON, where it opened with none: every later transaction compares
+	// against it, so another deployment's first claim after this is refused too (#2392). One it opened with is
+	// never replaced, and a different one is refused rather than adopted.
+	if !db.expected.CompareAndSwap(nil, &deployment) {
+		if expected := db.expectedID(); expected != deployment {
+			return fmt.Errorf("state: this ledger's handle is held to deployment %s, and was asked to verify %s",
+				expected, deployment)
+		}
+	}
+
+	return nil
 }
 
 // refuseForeignBinding refuses a ledger bound to another deployment than expected, read through q (#2392). Whether
@@ -196,16 +206,25 @@ func (db *DB) expectedDeployment() (string, error) {
 // command that could not take the exclusion, an inspection, a completion): before the handle is returned, so
 // nothing announces itself ready, or acts, against another deployment's ledger (#2392).
 func (db *DB) verifyBindingFirst(ctx context.Context) error {
-	return refuseForeignBinding(ctx, db.backend, db.bareReader(), db.expected)
+	return refuseForeignBinding(ctx, db.backend, db.bareReader(), db.expectedID())
+}
+
+// expectedID is the deployment this handle is held to, "" for none yet.
+func (db *DB) expectedID() string {
+	if id := db.expected.Load(); id != nil {
+		return *id
+	}
+
+	return ""
 }
 
 // claimDeploymentAgrees refuses a claim naming another deployment than the identity this handle opened with: the
 // two are the same process's word for which deployment it is, and a migration on the claim's behalf compares the
 // ledger against the claim's.
 func (db *DB) claimDeploymentAgrees(deployment string) error {
-	if db.expected != "" && deployment != "" && db.expected != deployment {
+	if expected := db.expectedID(); expected != "" && deployment != "" && expected != deployment {
 		return fmt.Errorf("state: this process opened its ledger as deployment %s and claims it as %s, so nothing was "+
-			"migrated or claimed", db.expected, deployment)
+			"migrated or claimed", expected, deployment)
 	}
 
 	return nil
