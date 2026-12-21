@@ -594,6 +594,12 @@ func openDir(
 			return nil, errors.Join(err, db.Close())
 		}
 
+		// BEFORE IT IS HANDED BACK, so no standby or probe announces itself ready against another deployment's
+		// ledger (#2392).
+		if err := db.verifyBindingFirst(startupCtx); err != nil {
+			return nil, errors.Join(err, db.Close())
+		}
+
 		db.revalidate.Store(true)
 
 		// A STANDBY IS REFUSED AS A DOWNGRADE TOO, and records nothing. What it
@@ -612,6 +618,10 @@ func openDir(
 	// report performed), and the watermark is checked and never raised.
 	if mode.inspect {
 		if err := db.verifySchema(startupCtx); err != nil {
+			return nil, errors.Join(err, db.Close())
+		}
+
+		if err := db.verifyBindingFirst(startupCtx); err != nil {
 			return nil, errors.Join(err, db.Close())
 		}
 
@@ -634,6 +644,10 @@ func openDir(
 		db.revalidate.Store(true)
 
 		if err := db.verifySchema(startupCtx); err != nil {
+			return nil, errors.Join(err, db.Close())
+		}
+
+		if err := db.verifyBindingFirst(startupCtx); err != nil {
 			return nil, errors.Join(err, db.Close())
 		}
 
@@ -667,6 +681,10 @@ func openDir(
 
 	if db.revalidate.Load() {
 		if err := db.verifySchema(startupCtx); err != nil {
+			return nil, errors.Join(err, db.Close())
+		}
+
+		if err := db.verifyBindingFirst(startupCtx); err != nil {
 			return nil, errors.Join(err, db.Close())
 		}
 
@@ -2092,6 +2110,13 @@ func (db *DB) migrate(ctx context.Context, mode openMode) (*SchemaMoved, error) 
 		defer cancel()
 	}
 
+	// WHICH DEPLOYMENT THIS PROCESS IS, read before the transaction (a file, never inside the writer's slot), and
+	// held against the ledger's binding inside it, before anything is applied (#2392).
+	expected, err := db.expectedDeployment()
+	if err != nil {
+		return nil, err
+	}
+
 	var (
 		from, to int
 		// committing is set once fn has returned nil, so an error from Tx after
@@ -2099,7 +2124,7 @@ func (db *DB) migrate(ctx context.Context, mode openMode) (*SchemaMoved, error) 
 		committing bool
 	)
 
-	err := db.Tx(ctx, func(tx *sql.Tx) error {
+	err = db.Tx(ctx, func(tx *sql.Tx) error {
 		// FIRST, before the bootstrap DDL: that CREATE TABLE IF NOT EXISTS takes
 		// locks too, and it is where a contended open failed just as readily as
 		// at a numbered migration.
@@ -2130,6 +2155,12 @@ func (db *DB) migrate(ctx context.Context, mode openMode) (*SchemaMoved, error) 
 		}
 
 		if err := db.backend.timeline().refuseUnknownVersions(seen); err != nil {
+			return err
+		}
+
+		// ANOTHER DEPLOYMENT'S LEDGER IS NEVER MIGRATED: its own controller, an older binary, would then refuse the
+		// schema it no longer matches. Read under this transaction's exclusion, before any migration is applied.
+		if err := refuseForeignBinding(ctx, ReadQueries(tx), seen, expected); err != nil {
 			return err
 		}
 

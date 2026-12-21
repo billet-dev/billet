@@ -455,6 +455,10 @@ func TestEveryUntransactedReadIsAccountedFor(t *testing.T) {
 		"admin.go:verifySchema": "does not, deliberately: the open path, reached when a " +
 			"handle may not migrate and must prove the schema is already what this binary " +
 			"expects",
+		"deploymentbinding.go:verifyBindingFirst": "does not, deliberately: the open path, where a " +
+			"handle that migrates nothing (a standby, a probe, an inspection, a completion, an " +
+			"operator command without the exclusion) reads the ledger's binding before it is " +
+			"handed back (#2392)",
 		"state.go:openDir": "does not, deliberately: the open path, where a STANDBY proves " +
 			"the schema is not AHEAD of this binary — a process that does not know every " +
 			"applied version could not serve the deployment if it were promoted",

@@ -137,3 +137,83 @@ func (db *DB) VerifyDeploymentBinding(ctx context.Context, deployment string) er
 
 	return foreignLedger(deployment, ledgerdb.ReadDeploymentBindingRow{DeploymentID: bound})
 }
+
+// deploymentBindingVersion is the migration that made the deployment_binding table: a ledger whose applied set lacks
+// it is from before the binding, and so unbound.
+const deploymentBindingVersion = 45
+
+// refuseForeignBinding refuses a ledger bound to another deployment than expected, read from q where seen, the
+// ledger's applied migrations, says the binding's table was made (#2392). A ledger from before the binding, an
+// unbound one, and an expected identity of "" (a process whose identity directory holds none yet) all answer nil;
+// a read that fails is could-not-tell, and refuses.
+func refuseForeignBinding(ctx context.Context, q ReadOps, seen map[int]appliedMigration, expected string) error {
+	if expected == "" {
+		return nil
+	}
+
+	if _, ok := seen[deploymentBindingVersion]; !ok {
+		return nil
+	}
+
+	row, err := q.ReadDeploymentBinding(ctx)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("state: read this ledger's deployment binding, so it was neither migrated nor served: %w", err)
+	case row.DeploymentID != expected:
+		return foreignLedger(expected, row)
+	}
+
+	return nil
+}
+
+// expectedDeployment is the identity this process's identity directory holds, or "" where it holds none: a fresh
+// host has nothing a ledger's binding could disagree with. What could not be read is never none.
+func (db *DB) expectedDeployment() (string, error) {
+	if db.stateDir == "" {
+		return "", nil
+	}
+
+	id, found, err := PeekDeploymentID(db.stateDir)
+	if err != nil {
+		return "", fmt.Errorf("state: which deployment this process is could not be told, so the ledger was neither "+
+			"migrated nor served: %w", err)
+	}
+
+	if !found {
+		return "", nil
+	}
+
+	return id, nil
+}
+
+// verifyBindingFirst is the binding's read for a handle that migrates nothing (a standby, a probe, an operator
+// command that could not take the exclusion, an inspection, a completion): before the handle is returned, so
+// nothing announces itself ready, or acts, against another deployment's ledger (#2392). A ledger with no schema yet
+// is unbound.
+func (db *DB) verifyBindingFirst(ctx context.Context) error {
+	expected, err := db.expectedDeployment()
+	if err != nil || expected == "" {
+		return err
+	}
+
+	q := db.bareReader()
+
+	exists, err := db.backend.bookkeepingTableExists(ctx, q)
+	if err != nil || !exists {
+		return err
+	}
+
+	if err := db.backend.checkBookkeepingSchema(ctx, q); err != nil {
+		return err
+	}
+
+	seen, err := readAppliedMigrations(ctx, ReadQueries(q))
+	if err != nil {
+		return err
+	}
+
+	return refuseForeignBinding(ctx, ReadQueries(q), seen, expected)
+}
