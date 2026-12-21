@@ -1135,3 +1135,35 @@ var (
 	_ provider.WorkspaceSuspender           = (*Provider)(nil)
 	_ provider.WorkspaceGenerationDiscarder = (*Provider)(nil)
 )
+
+// errBuildCaptured refuses to end a golden build whose record names a capture (#1267): its guest was paused
+// for one, and what it captured is its golden's, ended only by the build's own teardown.
+var errBuildCaptured = errors.New("a capture of it was asked, so a start does not end it")
+
+// errVMMMayRun refuses to end a golden build whose VMM is not proved gone: one may run, or be paused.
+var errVMMMayRun = errors.New("a VMM of it may be there, so a start does not end it")
+
+// EndFailedBuild ends what a golden build's failed launch kept (provider.FailedBuildEnder, #2383): judged
+// under the same hold of the lease's lock as the teardown, so no launch of the name is between its load and
+// its start, and only a jail whose VMM is proved gone (its cgroup emptied, or none ever started) and whose
+// record names no capture. A paused VMM is not gone: a golden build's guest is paused for its capture.
+func (p *Provider) EndFailedBuild(ctx context.Context, name string) error {
+	return p.destroyGuarded(ctx, name, func(j jail) error {
+		res, err := resourcesOf(j)
+		if err != nil {
+			return err
+		}
+
+		if len(res.Captures) > 0 {
+			return errBuildCaptured
+		}
+
+		if !p.vmmEnded(j, p.cgroupKnown(j)) {
+			return errVMMMayRun
+		}
+
+		return nil
+	})
+}
+
+var _ provider.FailedBuildEnder = (*Provider)(nil)

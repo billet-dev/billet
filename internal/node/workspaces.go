@@ -295,24 +295,24 @@ func (r *Runner) alreadyStarted(ctx context.Context, name string) (bool, error) 
 // neither started nor absent.
 var errFoundNotRunning = errors.New("the instance exists and is not running, so it is neither started nor absent")
 
-// endNotRunning finishes the teardown of an instance a golden build's start asked again finds there and not
-// running (#2383): a launch that failed after its clone was asked keeps its jail, custody of what that clone
-// may have left, when its store cannot discard it, and every start asked again meets that jail. Its backend's
-// Destroy discards it once its store answers, and only its proof that the instance is gone lets the start go
-// on; anything less is could-not-tell, asked again. Not running, by the backend's own word (a backend that
-// cannot tell reports running), so nothing executing is destroyed.
+// endNotRunning ends what a golden build's failed launch kept, which its start asked again finds there and
+// not running (#2383): a launch that failed after its clone was asked keeps its jail, custody of what that
+// clone may have left, while its store cannot discard it, and every start asked again met that jail and
+// stopped. Only the backend ends it (provider.FailedBuildEnder), judging again under the hold its launches
+// take that no VMM of it is there and no capture of it was asked, and discarding its root once its store
+// answers; only its proof lets the start go on. A backend without it, or a refusal, is could-not-tell, asked
+// again, as before.
 func (r *Runner) endNotRunning(ctx context.Context, name string) error {
-	teardown, err := r.provider.Destroy(ctx, name)
-	if err != nil {
-		return fmt.Errorf("%w, and its teardown could not be finished: %w", errFoundNotRunning, err)
+	ender, ok := r.provider.(provider.FailedBuildEnder)
+	if !ok {
+		return errFoundNotRunning
 	}
 
-	if teardown != provider.TeardownStopped {
-		return fmt.Errorf("%w, and its teardown was asked but not proved", errFoundNotRunning)
+	if err := ender.EndFailedBuild(ctx, name); err != nil {
+		return fmt.Errorf("%w, and what its launch kept could not be ended: %w", errFoundNotRunning, err)
 	}
 
-	r.log.Info("finished the teardown of a golden build's instance a launch left not running; starting it again",
-		"name", name)
+	r.log.Info("ended what a golden build's failed launch kept; starting it again", "name", name)
 
 	return nil
 }

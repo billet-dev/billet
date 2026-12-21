@@ -453,3 +453,14 @@ const MaxBuildTokens = 8
 // ErrBuildTokenNotYet is a build's token its guest's receiver cannot take yet: the guest is
 // still booting, or its build has not started the receiver.
 var ErrBuildTokenNotYet = errors.New("the golden build's guest does not take its token yet")
+
+// FailedBuildEnder is a backend that ends what a golden build's failed launch kept (#2383): a launch that
+// failed after its root's clone was asked keeps its jail while its store cannot discard what that clone may
+// have left, and a start asked again meets it. EndFailedBuild ends that instance, and proves it gone, only
+// while it proves, under the hold its launches and teardowns take, that no VMM of it is there (none ever
+// started, or one proved exited) and that no capture of it was ever asked; anything else is refused, its
+// error could-not-tell. Only a backend that keeps such a jail implements it, and a node whose backend does
+// not answers such a start could-not-tell, as before.
+type FailedBuildEnder interface {
+	EndFailedBuild(ctx context.Context, name string) error
+}

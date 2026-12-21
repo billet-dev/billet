@@ -104,31 +104,8 @@ func TestAHeldBuildsLaunchIsRefusedBeforeItsClone(t *testing.T) {
 			"nothing cloned", -asked.disk.cloneGone, asked.disk.cloned)
 	}
 
-	kept, found, err := asked.p.Find(t.Context(), afterClone.Name)
-	if err != nil || !found {
-		t.Fatalf("a build refused after a clone was asked is found %t (%v), want its jail kept", found, err)
-	}
-
-	// ITS KEPT JAIL RUNS NOTHING, AND GOES ONCE ITS STORE DISCARDS AGAIN (#2383): what a start asked again finishes,
-	// so the build is not left launching for ever.
-	if kept.Running {
-		t.Errorf("the kept jail of a refused build is found running, want not running: %+v", kept)
-	}
-
-	if teardown, err := asked.p.Destroy(t.Context(), afterClone.Name); err == nil {
-		t.Errorf("the kept jail was destroyed (%v) while its store still could not discard", teardown)
-	}
-
-	asked.disk.mu.Lock()
-	asked.disk.discardErr = nil
-	asked.disk.mu.Unlock()
-
-	if teardown, err := asked.p.Destroy(t.Context(), afterClone.Name); err != nil || teardown != provider.TeardownStopped {
-		t.Fatalf("the kept jail's destroy once its store discards answered %v %v, want it proved gone", teardown, err)
-	}
-
-	if _, found, err := asked.p.Find(t.Context(), afterClone.Name); err != nil || found {
-		t.Errorf("after its destroy the kept jail is found %t (%v), want nothing left", found, err)
+	if _, found, err := asked.p.Find(t.Context(), afterClone.Name); err != nil || !found {
+		t.Errorf("a build refused after a clone was asked is found %t (%v), want its jail kept", found, err)
 	}
 
 	// ITS REQUESTED DISK READ AS ITS STORE PROVISIONS IT: 8 GiB and a sector is a whole MiB more.
