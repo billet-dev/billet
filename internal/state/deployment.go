@@ -25,6 +25,33 @@ const deploymentIDFile = "deployment-id"
 // file longer than this is not one billet wrote.
 const maxDeploymentIDBytes = 4096
 
+// readDeploymentID is the one read of a state directory's identity file (#2393): the identity as written, spaces
+// trimmed and not yet validated, or found false only on the proof that nothing is at the name, an lstat of the name
+// itself answering ENOENT. Anything else at the name is read as an identity or refused: a link is followed only to
+// a regular file (one to nothing is could-not-tell, never absent), a FIFO or a device is refused without being
+// waited on, and a file past maxDeploymentIDBytes is refused before it is read whole.
+func readDeploymentID(stateDir string) (string, bool, error) {
+	path := filepath.Join(stateDir, deploymentIDFile)
+
+	if _, err := os.Lstat(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", false, nil
+		}
+
+		return "", false, fmt.Errorf("state: read deployment id: %w", err)
+	}
+
+	// THE NAME IS THERE, so from here nothing is absence: a link whose target is missing, or a file gone between the
+	// two reads, is something this process could not read.
+	raw, err := regularfile.ReadFile(path, maxDeploymentIDBytes, regularfile.Options{})
+	if err != nil {
+		return "", false, fmt.Errorf("state: read deployment id: %s is there and could not be read as one: %w", path,
+			err)
+	}
+
+	return strings.TrimSpace(string(raw)), true, nil
+}
+
 // DeploymentIDPath is where the identity lives for a state directory, exported
 // so the command that hands a root-created identity back to the service account
 // names the file this package writes.
@@ -182,9 +209,12 @@ func adoptDeploymentIDOnce(stateDir, id string, mismatch func(path, have string)
 
 	path := filepath.Join(stateDir, deploymentIDFile)
 
-	existing, err := os.ReadFile(path)
-	if err == nil {
-		have := strings.TrimSpace(string(existing))
+	have, found, err := readDeploymentID(stateDir)
+	if err != nil {
+		return "", err
+	}
+
+	if found {
 		if have == id {
 			return id, nil
 		}
@@ -199,10 +229,6 @@ func adoptDeploymentIDOnce(stateDir, id string, mismatch func(path, have string)
 		}
 
 		return "", mismatch(path, have)
-	}
-
-	if !os.IsNotExist(err) {
-		return "", fmt.Errorf("state: read deployment id: %w", err)
 	}
 
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -248,22 +274,13 @@ func PeekServerDeploymentID(stateDir, configured string) (string, bool, error) {
 // (the caller decides whether that is an error); an existing-but-invalid file is
 // returned as an error rather than a miss.
 func PeekDeploymentID(stateDir string) (string, bool, error) {
-	path := filepath.Join(stateDir, deploymentIDFile)
-
-	// For identity first, then only a regular file: a FIFO at the name would
-	// block a plain read, and a read-only inspector peeks this on every host.
-	raw, err := regularfile.ReadFile(path, maxDeploymentIDBytes, regularfile.Options{})
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", false, nil
-		}
-
-		return "", false, fmt.Errorf("state: read deployment id: %w", err)
+	id, found, err := readDeploymentID(stateDir)
+	if err != nil || !found {
+		return "", false, err
 	}
 
-	id := strings.TrimSpace(string(raw))
 	if err := validDeploymentID(id); err != nil {
-		return "", false, fmt.Errorf("state: %s: %w", path, err)
+		return "", false, fmt.Errorf("state: %s: %w", filepath.Join(stateDir, deploymentIDFile), err)
 	}
 
 	return id, true, nil
@@ -295,9 +312,12 @@ func DeploymentID(stateDir string) (string, error) {
 func deploymentIDOnce(stateDir string, raced bool) (string, error) {
 	path := filepath.Join(stateDir, deploymentIDFile)
 
-	existing, err := os.ReadFile(path)
-	if err == nil {
-		id := strings.TrimSpace(string(existing))
+	id, found, err := readDeploymentID(stateDir)
+	if err != nil {
+		return "", err
+	}
+
+	if found {
 		if id == "" {
 			return "", fmt.Errorf("state: %s is empty. %s", path, recoverIdentityAdvice)
 		}
@@ -307,10 +327,6 @@ func deploymentIDOnce(stateDir string, raced bool) (string, error) {
 		}
 
 		return id, nil
-	}
-
-	if !os.IsNotExist(err) {
-		return "", fmt.Errorf("state: read deployment id: %w", err)
 	}
 
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -323,7 +339,7 @@ func deploymentIDOnce(stateDir string, raced bool) (string, error) {
 		return "", fmt.Errorf("state: mint a deployment id: %w", err)
 	}
 
-	id := hex.EncodeToString(raw[:])
+	id = hex.EncodeToString(raw[:])
 
 	if err := writeDeploymentID(path, stateDir, id); err != nil {
 		if os.IsExist(err) {
@@ -382,18 +398,19 @@ const (
 // when absent, which makes it unusable as a probe. `billet init` asks before
 // pointing a config away from (or over) a directory whose identity is live.
 func ProbeDeploymentID(stateDir string) IdentityProbe {
-	info, err := os.Stat(filepath.Join(stateDir, deploymentIDFile))
+	// THROUGH THE ONE READER (#2393): absent only on the name's own ENOENT, never a link's to nothing, and present
+	// only for an identity billet would have minted. Anything else at the name is a state directory in an unexpected
+	// shape, which is not one to point away from.
+	id, found, err := readDeploymentID(stateDir)
 
 	switch {
-	case err == nil && info.Mode().IsRegular():
-		return IdentityPresent
-	case err == nil:
-		// Something IS there and it is not a regular identity file — a state
-		// directory in an unexpected shape is not one to point away from.
+	case err != nil:
 		return IdentityUnknown
-	case os.IsNotExist(err):
+	case !found:
 		return IdentityAbsent
-	default:
+	case validDeploymentID(id) != nil:
 		return IdentityUnknown
+	default:
+		return IdentityPresent
 	}
 }

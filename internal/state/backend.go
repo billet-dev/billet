@@ -99,6 +99,10 @@ type backend interface {
 	// new would destroy a running deployment's ledger.
 	bookkeepingTableExists(ctx context.Context, q Querier) (bool, error)
 
+	// bindingTableExists answers whether the deployment_binding table is there, from the catalogue: the one
+	// authority on whether a ledger can be bound, whatever its migration history says (#2392).
+	bindingTableExists(ctx context.Context, q Querier) (bool, error)
+
 	// userTables lists the ledger's own tables, excluding whatever the engine
 	// reserves for itself.
 	userTables(ctx context.Context, q Querier) ([]string, error)
