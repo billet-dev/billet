@@ -413,7 +413,7 @@ func (c *Client) Create(
 ) (storecontract.Volume, error) {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
 	// cluster it began on.
-	ctx, pinErr := c.pinCacheOperation(ctx)
+	ctx, pinErr := c.pinOperation(ctx)
 	if pinErr != nil {
 		return storecontract.Volume{}, pinErr
 	}
@@ -505,7 +505,7 @@ func (c *Client) AcquireWriter(
 ) (storecontract.WriterLease, storecontract.FencingToken, error) {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
 	// cluster it began on.
-	ctx, pinErr := c.pinCacheOperation(ctx)
+	ctx, pinErr := c.pinOperation(ctx)
 	if pinErr != nil {
 		return storecontract.WriterLease{}, 0, pinErr
 	}
@@ -578,7 +578,7 @@ func (c *Client) ReleaseWriter(
 ) error {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
 	// cluster it began on.
-	ctx, pinErr := c.pinCacheOperation(ctx)
+	ctx, pinErr := c.pinOperation(ctx)
 	if pinErr != nil {
 		return pinErr
 	}
@@ -624,7 +624,7 @@ func (c *Client) Snapshot(
 ) (storecontract.Candidate, error) {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
 	// cluster it began on.
-	ctx, pinErr := c.pinCacheOperation(ctx)
+	ctx, pinErr := c.pinOperation(ctx)
 	if pinErr != nil {
 		return storecontract.Candidate{}, pinErr
 	}
@@ -665,7 +665,7 @@ func (c *Client) SnapshotAs(
 ) (storecontract.Candidate, error) {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
 	// cluster it began on.
-	ctx, pinErr := c.pinCacheOperation(ctx)
+	ctx, pinErr := c.pinOperation(ctx)
 	if pinErr != nil {
 		return storecontract.Candidate{}, pinErr
 	}
@@ -999,7 +999,7 @@ func (c *Client) removePartialCompaction(ctx context.Context, image string) erro
 func (c *Client) DiscardCandidate(ctx context.Context, key, name string) error {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
 	// it began on, or nothing is removed.
-	ctx, pinErr := c.pinCacheOperation(ctx)
+	ctx, pinErr := c.pinOperation(ctx)
 	if pinErr != nil {
 		return pinErr
 	}
@@ -1167,7 +1167,7 @@ func (c *Client) PublishCAS(
 ) error {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
 	// cluster it began on.
-	ctx, pinErr := c.pinCacheOperation(ctx)
+	ctx, pinErr := c.pinOperation(ctx)
 	if pinErr != nil {
 		return pinErr
 	}
@@ -1312,7 +1312,7 @@ func (c *Client) Clone(
 ) (storecontract.Volume, error) {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
 	// cluster it began on.
-	ctx, pinErr := c.pinCacheOperation(ctx)
+	ctx, pinErr := c.pinOperation(ctx)
 	if pinErr != nil {
 		return storecontract.Volume{}, pinErr
 	}
@@ -1462,7 +1462,7 @@ func (c *Client) Clone(
 func (c *Client) CloneAs(ctx context.Context, source, generation, target string) (storecontract.Volume, error) {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
 	// cluster it began on.
-	ctx, pinErr := c.pinCacheOperation(ctx)
+	ctx, pinErr := c.pinOperation(ctx)
 	if pinErr != nil {
 		return storecontract.Volume{}, pinErr
 	}
@@ -1518,7 +1518,7 @@ func (c *Client) RenewActive(
 ) error {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
 	// cluster it began on.
-	ctx, pinErr := c.pinCacheOperation(ctx)
+	ctx, pinErr := c.pinOperation(ctx)
 	if pinErr != nil {
 		return pinErr
 	}
@@ -1575,7 +1575,7 @@ func (c *Client) SizeOf(ctx context.Context, volume storecontract.Volume) (int64
 func (c *Client) Discard(ctx context.Context, volume storecontract.Volume) error {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
 	// it began on, or nothing is removed.
-	ctx, pinErr := c.pinCacheOperation(ctx)
+	ctx, pinErr := c.pinOperation(ctx)
 	if pinErr != nil {
 		return pinErr
 	}

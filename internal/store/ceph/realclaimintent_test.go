@@ -44,6 +44,9 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 		t.Fatalf("read the sandbox cluster's fsid: %v", err)
 	}
 
+	// EVERY RAW COMMAND OF THE TEST TOO, its setup, its reads and its cleanup's removal among them.
+	bindSandbox(t, bin, cfg, sandboxFSID)
+
 	must := func(args ...string) string {
 		t.Helper()
 
@@ -59,7 +62,7 @@ func TestARealClaimKilledPartwayIsFinishedByItsIntent(t *testing.T) {
 
 	// THE INTENTS IMAGE IS THIS TEST'S ONLY ON THE CLUSTER'S WORD THAT IT WAS ABSENT, never on a read that failed.
 	statOut, statErr := realRBD(t.Context(), bin, cfg, "info", intents)
-	if statErr != nil && !isNoSuchFile(fmt.Errorf("%w: %s", statErr, statOut)) {
+	if statErr != nil && (!isNoSuchFile(statErr) || !strings.Contains(statErr.Error(), "error opening image")) {
 		t.Fatalf("could not tell whether %s exists: %v: %s", intents, statErr, statOut)
 	}
 

@@ -35,8 +35,9 @@ const (
 type fakeStore struct {
 	mu sync.Mutex
 	// boundReleases says, for each origin released, whether it ran under a context this store bound (#2369), and
-	// boundClones the same of each clone made in the store.
-	boundReleases, boundClones []bool
+	// cloneStores the store each clone made in the store was bound to, "" for none.
+	boundReleases []bool
+	cloneStores   []string
 	// origins is each origin in the pool and its generation.
 	origins map[string]string
 	created int
@@ -110,7 +111,12 @@ func (s *fakeStore) CloneRoot(ctx context.Context, image, name string, _ config.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.boundClones = append(s.boundClones, ctx.Value(storePin{}) != nil)
+	bound := ""
+	if id, ok := ctx.Value(storePin{}).(string); ok {
+		bound = id
+	}
+
+	s.cloneStores = append(s.cloneStores, bound)
 
 	if s.recorded[name] == "" {
 		s.unrecorded = append(s.unrecorded, name)
@@ -3719,7 +3725,7 @@ func (s *fakeStore) PinStore(ctx context.Context, expected string) (context.Cont
 		return ctx, "", errors.New("the store is " + id + ", not " + expected)
 	}
 
-	return context.WithValue(ctx, storePin{}, true), id, nil
+	return context.WithValue(ctx, storePin{}, id), id, nil
 }
 
 // A LAUNCH THE POOL CANNOT TAKE IS RECORDED IN, AND CLONED IN, ONE CLUSTER (#2369): the store recorded for it and
@@ -3737,11 +3743,11 @@ func TestAFallbackCloneIsBoundToTheStoreItRecords(t *testing.T) {
 	}
 
 	h.store.mu.Lock()
-	bound, asked := slices.Clone(h.store.boundClones), h.store.storeIDs
+	bound, asked, recorded := slices.Clone(h.store.cloneStores), h.store.storeIDs, h.store.recorded[nameA]
 	h.store.mu.Unlock()
 
-	if !slices.Equal(bound, []bool{true}) || asked != 1 {
-		t.Errorf("the fallback's clones ran bound %v with its store asked %d times, want one clone bound and one "+
-			"ask", bound, asked)
+	if recorded == "" || !slices.Equal(bound, []string{recorded}) || asked != 1 {
+		t.Errorf("the fallback's clones ran bound to %v with its store asked %d times, want one clone bound to the "+
+			"store recorded, %q, and one ask", bound, asked, recorded)
 	}
 }

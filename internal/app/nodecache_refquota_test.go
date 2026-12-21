@@ -609,6 +609,12 @@ func (b *bindingHolder) KeyGenerations(ctx context.Context) (ceph.GenerationRepo
 	return b.evictingHolder.KeyGenerations(ctx)
 }
 
+func (b *bindingHolder) KeyBytes(ctx context.Context, keys []string) (ceph.KeyByteCount, error) {
+	b.note(ctx)
+
+	return b.evictingHolder.KeyBytes(ctx, keys)
+}
+
 func (b *bindingHolder) SetQuotaMarks(ctx context.Context, scopes []string, take []ceph.QuotaMark,
 ) ([]string, error) {
 	b.note(ctx)
@@ -641,7 +647,7 @@ func TestTheEvictionPassMarksAndEvictsBoundToOneCluster(t *testing.T) {
 		nil, slog.New(slog.DiscardHandler))
 
 	// EVERY READ, MARK AND EVICTION UNDER THE ONE BINDING.
-	if len(store.bound) < 4 || slices.ContainsFunc(store.bound, func(n int) bool { return n != 1 }) ||
+	if len(store.bound) < 5 || slices.ContainsFunc(store.bound, func(n int) bool { return n != 1 }) ||
 		store.pins != 1 {
 		t.Errorf("the quotas' reads, the marks and the eviction ran under bindings %v of %d, want all under the "+
 			"one", store.bound, store.pins)

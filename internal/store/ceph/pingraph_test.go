@@ -27,7 +27,7 @@ var pinExempt = map[string]string{
 }
 
 // pinCalls are the calls that bind an operation to one cluster.
-var pinCalls = map[string]bool{"pinOperation": true, "pinCacheOperation": true, "PinStore": true, "PinWhere": true}
+var pinCalls = map[string]bool{"pinOperation": true, "PinStore": true, "PinWhere": true}
 
 // unpinnedMethods are the exported methods of Client and Homes in files whose call graph, by name (every function
 // of a name a call names taken as called, which can only add reach), reaches a destructive command and that do
@@ -218,38 +218,104 @@ func unpinnedMethods(files []*ast.File) []string {
 			})
 	}
 
-	// keepsCtx says nothing in stmts assigns ctx but from ctx itself, so the pin's binding is never lost.
+	// contextLike says e is a context by its look: a name a context goes by, or a call of the context package's.
+	contextLike := func(e ast.Expr) bool {
+		switch e := e.(type) {
+		case *ast.Ident:
+			return e.Name == "ctx" || strings.HasSuffix(e.Name, "Ctx")
+		case *ast.CallExpr:
+			sel, ok := e.Fun.(*ast.SelectorExpr)
+
+			return ok && isIdent(sel.X, "context")
+		}
+
+		return false
+	}
+
+	// keepsCtx says nothing in stmts assigns ctx but from ctx itself, and every call in them that reaches a
+	// destructive command, by its name or its own words, is given ctx or a context made from it: a name assigned
+	// first from a derived call (a cleanup's `context.WithTimeout(context.WithoutCancel(ctx), …)`), every context
+	// constructor taking its parent first.
 	keepsCtx := func(stmts []ast.Stmt) bool {
+		names := map[string]bool{"ctx": true}
+
+		var derived func(e ast.Expr) bool
+		derived = func(e ast.Expr) bool {
+			if id, ok := e.(*ast.Ident); ok {
+				return names[id.Name]
+			}
+
+			call, ok := e.(*ast.CallExpr)
+
+			return ok && len(call.Args) > 0 && derived(call.Args[0])
+		}
+
+		for grew := true; grew; {
+			grew = false
+
+			for _, s := range stmts {
+				ast.Inspect(s, func(n ast.Node) bool {
+					as, ok := n.(*ast.AssignStmt)
+					if !ok || len(as.Rhs) == 0 || !derived(as.Rhs[0]) {
+						return true
+					}
+
+					if id, ok := as.Lhs[0].(*ast.Ident); ok && id.Name != "ctx" && id.Name != "_" && !names[id.Name] {
+						names[id.Name], grew = true, true
+					}
+
+					return true
+				})
+			}
+		}
+
 		kept := true
 
 		for _, s := range stmts {
 			ast.Inspect(s, func(n ast.Node) bool {
-				as, ok := n.(*ast.AssignStmt)
-				if !ok {
-					return kept
-				}
-
-				for i, l := range as.Lhs {
-					if !isIdent(l, "ctx") {
-						continue
-					}
-
-					rhs := as.Rhs[0]
-					if len(as.Rhs) == len(as.Lhs) {
-						rhs = as.Rhs[i]
-					}
-
-					mentions := false
-
-					ast.Inspect(rhs, func(n ast.Node) bool {
-						if isIdent(asExpr(n), "ctx") {
-							mentions = true
+				switch n := n.(type) {
+				case *ast.AssignStmt:
+					for i, l := range n.Lhs {
+						if !isIdent(l, "ctx") {
+							continue
 						}
 
-						return !mentions
+						rhs := n.Rhs[0]
+						if len(n.Rhs) == len(n.Lhs) {
+							rhs = n.Rhs[i]
+						}
+
+						if !derived(rhs) {
+							kept = false
+						}
+					}
+				case *ast.CallExpr:
+					name := ""
+
+					switch f := n.Fun.(type) {
+					case *ast.Ident:
+						name = f.Name
+					case *ast.SelectorExpr:
+						name = f.Sel.Name
+					}
+
+					words := slices.ContainsFunc(n.Args, func(a ast.Expr) bool {
+						lit, ok := a.(*ast.BasicLit)
+						if !ok || lit.Kind != token.STRING {
+							return false
+						}
+
+						w, err := strconv.Unquote(lit.Value)
+
+						return err == nil && destructiveWords[w]
 					})
 
-					if !mentions {
+					// A CONTEXT IT IS GIVEN THAT IS NOT THE PIN'S: a name a context goes by, or one of the
+					// context package's, that is not derived. A call given none builds arguments, as noBlocklist
+					// does, and runs nothing.
+					if (reaches[name] || words) && slices.ContainsFunc(n.Args, func(a ast.Expr) bool {
+						return contextLike(a) && !derived(a)
+					}) {
 						kept = false
 					}
 				}
@@ -300,15 +366,6 @@ func unpinnedMethods(files []*ast.File) []string {
 	sort.Strings(unpinned)
 
 	return unpinned
-}
-
-// asExpr is n as an expression, nil if it is not one.
-func asExpr(n ast.Node) ast.Expr {
-	if e, ok := n.(ast.Expr); ok {
-		return e
-	}
-
-	return nil
 }
 
 // EVERY EXPORTED METHOD THAT REACHES A DESTRUCTIVE COMMAND BINDS ITS OPERATION TO ONE CLUSTER BEFORE ANYTHING THAT
@@ -387,6 +444,11 @@ func TestTheCheckTakesOnlyAPinThatBinds(t *testing.T) {
 			"ctx = context.Background()\nreturn c.run(ctx, \"rm\", \"x\")", false},
 		"derived from its binding": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
 			"ctx = context.WithoutCancel(ctx)\nreturn c.run(ctx, \"rm\", \"x\")", true},
+		"its binding replaced, its values kept": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
+			"ctx = context.WithValue(context.Background(), \"k\", ctx.Value(\"k\"))\n" +
+			"return c.run(ctx, \"rm\", \"x\")", false},
+		"removing under another context": {"ctx, err := c.pinOperation(ctx)\nif err != nil { return err }\n" +
+			"_ = ctx\nreturn c.run(context.Background(), \"rm\", \"x\")", false},
 	} {
 		src := head + "func (c *Client) Remove(ctx context.Context) error {\n" + c.body + "\n}\n"
 

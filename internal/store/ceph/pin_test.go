@@ -299,126 +299,103 @@ func TestAPinOfAnotherStoreIsRefused(t *testing.T) {
 	}
 }
 
-// A MONITOR MAP IS REUSED ONLY FOR THE SAME NAMED EXPECTED STORE, WITHIN pinReuse, AND DROPPED ON ANY COMMAND THAT
-// FAILS UNDER IT (#2369): it bounds how often `mon dump` runs and decides nothing. A pin that names no store is
-// never reused by another operation, so a configuration moved between two of them binds the second to where it is
-// now.
-func TestAMonitorMapIsReusedOnlyAsBoundedAndDroppedOnAFailure(t *testing.T) {
-	t.Parallel()
+// dumpsOf counts the monitor maps h was asked for.
+func dumpsOf(h *twoClusters) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 
-	h := &twoClusters{live: "A"}
-	c := pinClient(t, h)
-	ctx := t.Context()
+	n := 0
 
-	dumps := func() int {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-
-		n := 0
-
-		for _, call := range h.calls {
-			if slices.Contains(call, "dump") {
-				n++
-			}
+	for _, call := range h.calls {
+		if slices.Contains(call, "dump") {
+			n++
 		}
-
-		return n
 	}
 
-	expectA := c.storeIDOf(pinFSIDA)
-
-	if _, _, err := c.PinStore(ctx, expectA); err != nil {
-		t.Fatal(err)
-	}
-
-	pinned, _, err := c.PinStore(ctx, expectA)
-	if err != nil || dumps() != 1 {
-		t.Fatalf("a second pin of A within the window asked the monitor map %d times (%v), want once", dumps(), err)
-	}
-
-	// A PIN THAT NAMES NO STORE IS ASKED AFRESH, AND ITS ANSWER NEVER REUSED.
-	if _, _, err := c.PinStore(ctx, ""); err != nil || dumps() != 2 {
-		t.Fatalf("a pin naming no store asked the monitor map %d times (%v), want afresh", dumps(), err)
-	}
-
-	h.moveTo("B")
-
-	if _, store, err := c.PinStore(ctx, ""); err != nil || store != c.storeIDOf(pinFSIDB) || dumps() != 3 {
-		t.Fatalf("an operation after the configuration moved to B was bound to %q (%v) after %d reads, want B, read "+
-			"afresh", store, err, dumps())
-	}
-
-	// A COMMAND THAT FAILS UNDER A PIN DROPS WHAT WAS REUSED.
-	if _, err := c.exec(pinned, c.bin, append(c.identity(), "unknown")); err == nil {
-		t.Fatal("the fake answered a command it does not know")
-	}
-
-	if _, _, err := c.PinStore(ctx, expectA); !errors.Is(err, ErrStoreElsewhere) || dumps() != 4 {
-		t.Errorf("after a command failed under a pin, a pin of A read the monitor map %d times (%v), want afresh, "+
-			"and B refused", dumps(), err)
-	}
+	return n
 }
 
-// THE CACHE'S OWN OPERATIONS REUSE A MONITOR MAP FOR THE STORE THEY FIRST FOUND, AND REFUSE EVERY OTHER FOR THE
-// PROCESS'S LIFE (#2369): a job's start and end are not each a `mon dump`, and once the configuration moves to
-// another store every cache operation is refused, a retry of one begun in the first among them, so nothing the
-// cache made in one store is acted on in another; the move is the cache's only after a restart.
-func TestTheCachesOperationsKeepTheirStoreAndRefuseAMove(t *testing.T) {
+// A CLIENT ACTS ON ONE STORE FOR ITS LIFE (#2369): the first its pins find, whatever each expects and whether it
+// read a map or inherited one, so what a long-lived client made, marked or holds in one store is never acted on in
+// another. Its map is reused within pinReuse, an anonymous pin's too, since each is compared with that store; once
+// the configuration moves every pin is refused, a retry and a pin carried in from elsewhere among them, until it
+// moves back or the process starts again.
+func TestAClientActsOnOneStoreForItsLife(t *testing.T) {
 	t.Parallel()
 
 	h := &twoClusters{live: "A"}
 	c := pinClient(t, h)
 	ctx := t.Context()
+	storeA, storeB := c.storeIDOf(pinFSIDA), c.storeIDOf(pinFSIDB)
 
-	dumps := func() int {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-
-		n := 0
-
-		for _, call := range h.calls {
-			if slices.Contains(call, "dump") {
-				n++
-			}
-		}
-
-		return n
-	}
-
-	for range 3 {
-		if _, err := c.pinCacheOperation(ctx); err != nil {
-			t.Fatal(err)
+	for _, expected := range []string{"", "", storeA} {
+		if _, store, err := c.PinStore(ctx, expected); err != nil || store != storeA {
+			t.Fatalf("a pin expecting %q answered %q, %v; want A", expected, store, err)
 		}
 	}
 
-	if dumps() != 2 {
-		t.Fatalf("three cache operations read the monitor map %d times, want twice: learned, then reused", dumps())
+	if dumpsOf(h) != 1 {
+		t.Fatalf("three pins of the client's store read the monitor map %d times, want once, then reused", dumpsOf(h))
+	}
+
+	// ANOTHER CLIENT'S PIN OF B, CARRIED IN.
+	other := pinClient(t, &twoClusters{live: "B"})
+
+	carried, _, err := other.PinStore(ctx, "")
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	h.moveTo("B")
 	c.pins.drop()
 
-	for try := range 3 {
-		if _, err := c.pinCacheOperation(ctx); !errors.Is(err, ErrStoreElsewhere) {
-			t.Fatalf("cache operation %d after the client moved to B answered %v, want it refused", try+1, err)
+	b := pinOf(carried, other)
+	inherited := withPin(ctx, &pinned{owner: c, fsid: b.fsid, mons: b.mons})
+
+	for name, try := range map[string]func() error{
+		"an anonymous pin": func() error { _, _, err := c.PinStore(ctx, ""); return err },
+		"a pin of B":       func() error { _, _, err := c.PinStore(ctx, storeB); return err },
+		"an operation's":   func() error { _, err := c.pinOperation(ctx); return err },
+		"a pin carried in": func() error { _, _, err := c.PinStore(inherited, ""); return err },
+	} {
+		if err := try(); !errors.Is(err, ErrStoreElsewhere) {
+			t.Errorf("%s after the configuration moved to B answered %v, want it refused", name, err)
 		}
 	}
 
-	// AND BACK: the store it first found is its own again.
 	h.moveTo("A")
 
-	pinned, err := c.pinCacheOperation(ctx)
+	if _, store, err := c.PinStore(ctx, ""); err != nil || store != storeA {
+		t.Errorf("a pin once the configuration is back on A answered %q, %v; want A", store, err)
+	}
+}
+
+// A MONITOR MAP IS DROPPED ON A COMMAND THAT FAILS UNDER IT (#2369), and the next pin reads it again.
+func TestAMonitorMapIsDroppedOnAFailure(t *testing.T) {
+	t.Parallel()
+
+	h := &twoClusters{live: "A"}
+	c := pinClient(t, h)
+	ctx := t.Context()
+
+	pinned, _, err := c.PinStore(ctx, "")
 	if err != nil {
-		t.Fatalf("a cache operation once the client is back on A answered %v, want it bound there", err)
+		t.Fatal(err)
 	}
 
-	if got, err := c.StoreID(pinned); err != nil || got != c.storeIDOf(pinFSIDA) {
-		t.Errorf("the cache operation is bound to %q (%v), want A's store", got, err)
+	if _, err := c.exec(pinned, c.bin, append(c.identity(), "unknown")); err == nil {
+		t.Fatal("the fake answered a command it does not know")
+	}
+
+	if _, _, err := c.PinStore(ctx, ""); err != nil || dumpsOf(h) != 2 {
+		t.Errorf("after a command failed under a pin, the next pin read the monitor map %d times in all (%v), want "+
+			"afresh", dumpsOf(h), err)
 	}
 }
 
 // A CLUSTER'S OWN "NO SUCH ENTRY" KEEPS THE MONITOR MAP IT PROVED, AND ANY OTHER FAILURE DROPS IT (#2369): a cache's
-// miss at a job's start costs the next job no `mon dump`, and a failure that may be the map's own is never reused.
+// miss at a job's start costs the next job no `mon dump`, and a failure that may be the map's own, or the client's
+// (ENOENT's words for a keyring, without its exit status), is never reused.
 func TestAMissKeepsTheMonitorMapAndAnyOtherFailureDropsIt(t *testing.T) {
 	t.Parallel()
 
@@ -438,6 +415,8 @@ func TestAMissKeepsTheMonitorMapAndAnyOtherFailureDropsIt(t *testing.T) {
 	}{
 		{"a miss", cacheExitError{code: 2, message: "rbd: failed to get metadata: (2) No such file or directory"}, true},
 		{"a refusal", cacheExitError{code: 13, message: "rbd: error connecting: (13) Permission denied"}, false},
+		{"ENOENT's words without its status", cacheExitError{code: 1,
+			message: "auth: unable to find a keyring: (2) No such file or directory"}, false},
 	} {
 		c.pins.put(store, pinOf(pinned, c), time.Now())
 		c.dropOnFailure(pinned, tc.err)

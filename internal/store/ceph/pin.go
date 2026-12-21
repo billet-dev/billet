@@ -2,6 +2,7 @@ package ceph
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,11 +26,15 @@ import (
 // under a pin can only fail authentication, which is a refusal, never another cluster's answer.
 //
 // So a pin is taken by one `ceph mon dump`, whose fsid names the operation's store and whose every monitor's
-// address vector is then given as `-m` to each command the operation runs under the pinned context. A map read for
-// the same client and the same named expected store within pinReuse is reused rather than read again, and dropped
-// on any command that fails under it: it bounds how often `mon dump` runs, and never stands in for comparing the
-// store, which every such pin does itself. A pin that names no store is never reused by another operation: what
-// one answered is no word on the cluster the next would bind to, had the configuration moved and moved back.
+// address vector is then given as `-m` to each command the operation runs under the pinned context.
+//
+// A CLIENT ACTS ON ONE STORE FOR ITS LIFE: the first its pins find, under one lock, which every later pin of it,
+// whatever it expects and whether it read a map or inherited one, is held to. What a long-lived client made,
+// marked, holds or recorded is that store's, and a configuration moved to another is refused for every operation,
+// a retry among them, until the process starts again on it. So a map read within pinReuse is reused for the
+// client's store rather than read again, and dropped on any command that fails under it but with the pinned
+// cluster's own word that what it named does not exist: it bounds how often `mon dump` runs (134 ms, 2026-12-21),
+// and never stands in for comparing the store, which every pin does itself.
 
 // pinned is one operation's binding of one client to one cluster: its fsid and the `-m` that reaches its
 // monitors alone.
@@ -148,9 +153,8 @@ var ErrStoreElsewhere = errors.New("ceph: this node's store is not the one the o
 type pinCache struct {
 	mu      sync.Mutex
 	entries map[string]cachedPin
-	// learned is the store the cache's own operations first found this client on (pinCacheOperation), for the
-	// process's life.
-	learned string
+	// own is the store this client's pins first found, its store for its life (ownStore).
+	own string
 }
 
 type cachedPin struct {
@@ -189,9 +193,9 @@ func (pc *pinCache) drop() {
 }
 
 // PinStore binds every command ctx's operation runs on c to one cluster (#2369), the one c's configuration names
-// now, and answers that context with the store it is bound to, as StoreID names it. Where expected names a store,
-// a cluster that is not it is refused (ErrStoreElsewhere), never adopted, and its caller may compare again; ""
-// binds to whichever it is. A context already pinned for c answers its pin's store, held to expected the same way,
+// now, and answers that context with the store it is bound to, as StoreID names it. Every pin is held to c's own
+// store (ownStore), and where expected names a store, to that too: a cluster that is not it is refused
+// (ErrStoreElsewhere), never adopted. A context already pinned for c answers its pin's store, held the same way,
 // and asks nothing. An answer that cannot be read is could-not-tell, and the context it was given comes back
 // unpinned, never used.
 func (c *Client) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
@@ -199,8 +203,12 @@ func (c *Client) PinStore(ctx context.Context, expected string) (context.Context
 		return c.heldTo(ctx, ctx, p, expected)
 	}
 
-	if expected != "" {
-		if p := c.pins.get(expected, time.Now()); p != nil {
+	c.pins.mu.Lock()
+	reuse := cmp.Or(expected, c.pins.own)
+	c.pins.mu.Unlock()
+
+	if reuse != "" {
+		if p := c.pins.get(reuse, time.Now()); p != nil {
 			return c.heldTo(ctx, withPin(ctx, p), p, expected)
 		}
 	}
@@ -221,15 +229,15 @@ func (c *Client) PinStore(ctx context.Context, expected string) (context.Context
 	}
 
 	pinned, store, err := c.heldTo(ctx, withPin(ctx, p), p, expected)
-	if err == nil && expected != "" {
-		c.pins.put(expected, p, time.Now())
+	if err == nil {
+		c.pins.put(store, p, time.Now())
 	}
 
 	return pinned, store, err
 }
 
-// heldTo answers pinned and p's store where p is expected's, or "" expects none; the unpinned context and a
-// refusal otherwise.
+// heldTo answers pinned and p's store where p is c's own store and expected's, or "" expects none; the unpinned
+// context and a refusal otherwise.
 func (c *Client) heldTo(unpinned, pinned context.Context, p *pinned, expected string) (context.Context, string,
 	error,
 ) {
@@ -239,48 +247,34 @@ func (c *Client) heldTo(unpinned, pinned context.Context, p *pinned, expected st
 			expected)
 	}
 
+	if err := c.ownStore(store); err != nil {
+		return unpinned, "", err
+	}
+
 	return pinned, store, nil
 }
 
-// pinCacheOperation is pinOperation for the cache's own operations at a job's start and end (#2369), which run
-// once a job: bound to the store this client's cache first found itself on, so its monitor map is reused within
-// pinReuse and the store compared every time, rather than `mon dump` asked once a job (134 ms measured,
-// 2026-12-21). That store is the cache's for the process's life, as its volumes, candidates and writers are: a
-// configuration moved to another store is refused for every operation, a retry of one begun in the first among
-// them, until the node is started again on it. Nothing of one store's is acted on in another.
-func (c *Client) pinCacheOperation(ctx context.Context) (context.Context, error) {
-	if pinOf(ctx, c) != nil {
-		return ctx, nil
-	}
-
-	c.pins.mu.Lock()
-	learned := c.pins.learned
-	c.pins.mu.Unlock()
-
-	pinned, store, err := c.PinStore(ctx, learned)
-	if err != nil || learned != "" {
-		return pinned, err
-	}
-
-	// THE FIRST TO LEARN IT DECIDES IT, under the lock, and one that found another store meanwhile is refused.
+// ownStore holds c to store: the first store c's pins find is its own for its life, decided under one lock so two
+// first pins cannot disagree, and every other is refused.
+func (c *Client) ownStore(store string) error {
 	c.pins.mu.Lock()
 	defer c.pins.mu.Unlock()
 
-	if c.pins.learned == "" {
-		c.pins.learned = store
+	if c.pins.own == "" {
+		c.pins.own = store
 	}
 
-	if c.pins.learned != store {
-		return ctx, fmt.Errorf("%w: it is %s, and this cache's operations are in %s", ErrStoreElsewhere, store,
-			c.pins.learned)
+	if c.pins.own != store {
+		return fmt.Errorf("%w: it is %s, and this client's operations are in %s until it is started again",
+			ErrStoreElsewhere, store, c.pins.own)
 	}
 
-	return pinned, nil
+	return nil
 }
 
 // pinOperation is ctx bound to one cluster for one of c's own operations that removes or discards something,
-// whose steps (what it reads, then what it removes) must all be answered by the cluster it began on (#2369); a
-// context its caller pinned already is kept.
+// whose steps (what it reads, then what it removes) must all be answered by the cluster it began on, c's own store
+// (#2369); a context its caller pinned already is kept, held to it.
 func (c *Client) pinOperation(ctx context.Context) (context.Context, error) {
 	ctx, _, err := c.PinStore(ctx, "")
 
@@ -328,10 +322,16 @@ func (c *Client) exec(ctx context.Context, bin string, args []string) ([]byte, e
 }
 
 // dropOnFailure drops c's reused monitor maps once a command under c's pin failed, unless its failure is the
-// pinned cluster's own answer that what it named does not exist (isNoSuchFile), which says nothing against the
-// map: a cache's miss, asked at most jobs' start, keeps the map it proved.
+// pinned cluster's own answer that what it named does not exist: exit status 2 with ENOENT's words, which a
+// monitor or an OSD of that cluster, reached and admitting the client, gives, while a keyring the client cannot
+// find is exit status 13 (both measured on Ceph 20.2.0, 2026-12-21). A cache's miss, asked at most jobs' start,
+// keeps the map it proved.
 func (c *Client) dropOnFailure(ctx context.Context, err error) {
-	if err != nil && pinOf(ctx, c) != nil && !isNoSuchFile(err) {
+	if err == nil || pinOf(ctx, c) == nil {
+		return
+	}
+
+	if clusterMiss := exitedWith(err, enoent) && isNoSuchFile(err); !clusterMiss {
 		c.pins.drop()
 	}
 }
