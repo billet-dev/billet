@@ -268,7 +268,7 @@ func TestAListenerReportsItsLoopsTimes(t *testing.T) {
 				// EVERY MOMENT BETWEEN POLLS IS ONE STEP'S, in the loop's order, and none
 				// holds a poll or the message's handling, which have metrics of their own.
 				pass := []string{StepDrain, StepStrandedEscrow, StepAdoptedCapacity, StepAdmission,
-					StepForceDestroy, StepReconcilePool, StepReportCapacity}
+					StepForceDestroy, StepRemadeCheck, StepReconcilePool, StepReportCapacity}
 				delivered := append(slices.Clone(pass), StepPublishCapacity, StepMessageAdmission)
 				var want []string
 				want = append(want, StepCarried)

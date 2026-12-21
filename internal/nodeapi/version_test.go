@@ -263,6 +263,11 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			alloc.DiskGoldenWireVersion)
 	}
 
+	if VersionGoldenRootHold != alloc.GoldenRootHoldWireVersion {
+		t.Errorf("nodeapi.VersionGoldenRootHold = %d, alloc.GoldenRootHoldWireVersion = %d: a build would be admitted "+
+			"on a node that does not hold its root to it", VersionGoldenRootHold, alloc.GoldenRootHoldWireVersion)
+	}
+
 	if VersionGoldenListingProof != alloc.GoldenListingProofWireVersion {
 		t.Errorf("nodeapi.VersionGoldenListingProof = %d, alloc.GoldenListingProofWireVersion = %d: a failed "+
 			"golden would be settled by a listing no store was held to", VersionGoldenListingProof,

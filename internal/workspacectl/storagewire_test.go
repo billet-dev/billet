@@ -14,10 +14,19 @@ import (
 	"github.com/billet-dev/billet/internal/workspace"
 )
 
-// limitedBuild is a repository golden's build placed under limits on netHost, registered at the
-// node wire, with its builder.
+// limitedBuild is a repository golden's build placed under limits on netHost, registered at the wire below
+// the one that holds a build's root (#516 stage 4c), with its builder.
 func limitedBuild(t *testing.T, limits alloc.StorageLimits) (*alloc.Allocator, workspace.Golden, workspace.Compute,
 	int64,
+) {
+	t.Helper()
+
+	return limitedBuildAt(t, limits, nodeapi.VersionGoldenRootHold-1)
+}
+
+// limitedBuildAt is limitedBuild on netHost registered at wire, as the process "one".
+func limitedBuildAt(t *testing.T, limits alloc.StorageLimits, wire int) (*alloc.Allocator, workspace.Golden,
+	workspace.Compute, int64,
 ) {
 	t.Helper()
 
@@ -36,8 +45,8 @@ func limitedBuild(t *testing.T, limits alloc.StorageLimits) (*alloc.Allocator, w
 
 	epoch, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
 		Name: netHost, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
-		RunsWorkspaces: true, BuildsGoldens: true, GoldenStore: netStore,
-		WireMin: 12, WireMax: nodeapi.Version, WireVersion: nodeapi.Version,
+		RunsWorkspaces: true, BuildsGoldens: true, GoldenStore: netStore, Incarnation: "one",
+		WireMin: 12, WireMax: wire, WireVersion: wire,
 	})
 	if err != nil {
 		t.Fatalf("RegisterNode: %v", err)

@@ -333,8 +333,9 @@ func TestAStaleRunsRmIsRefusedByTheNewHomesGuard(t *testing.T) {
 func TestTheRemovalProbeNamesEachCommandItsCapsRefuse(t *testing.T) {
 	t.Parallel()
 
-	for _, what := range []string{"fs subvolume metadata get", "fs subvolume snapshot ls", "fs subvolume snapshot rm",
-		"fs subvolume metadata set", "fs subvolume snapshot create", "fs subvolume rm"} {
+	for _, what := range []string{"fs subvolume metadata get", "fs subvolume snapshot ls",
+		"fs subvolume authorized_list", "fs subvolume snapshot rm", "fs subvolume metadata set",
+		"fs subvolume snapshot create", "fs subvolume rm"} {
 		f := newHomesFake()
 		f.answer[what+" homes "+removalProbeName] = reply{err: cacheExitError{code: exitEACCES,
 			message: "exit status 13"}}
@@ -354,7 +355,8 @@ func TestTheRemovalProbeNamesEachCommandItsCapsRefuse(t *testing.T) {
 		t.Fatalf("an identity with every cap: %v", err)
 	}
 
-	for _, what := range []string{"metadata get", "snapshot ls", "snapshot rm", "metadata set", "snapshot create"} {
+	for _, what := range []string{"metadata get", "snapshot ls", "authorized_list", "snapshot rm", "metadata set",
+		"snapshot create"} {
 		if indexOf(f.commands(), "fs subvolume "+what+" homes "+removalProbeName) < 0 {
 			t.Errorf("the probe never asked `fs subvolume %s`", what)
 		}

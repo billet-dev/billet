@@ -393,6 +393,10 @@ func (v *fakeVMM) bodyPut(path string) (map[string]any, bool) {
 type fakeDisk struct {
 	mu sync.Mutex
 
+	// generationBytes is each generation's provisioned size, by its exact reference (#516 stage 4c); one not
+	// in it is gone, and the alias resolves to resolvedAfter from then on.
+	generationBytes map[string]int64
+
 	// dirtyVolume answers a checkout written since its suspension's snapshot (#514), and
 	// resumeLost renames a suspended disk to a resume's root and answers failure, as a rename
 	// whose answer was lost.
@@ -1118,6 +1122,23 @@ func (d *fakeDisk) KernelFor(_ context.Context, image, generation string) (strin
 	}
 
 	return d.kernel, true, nil
+}
+
+// GenerationBytes is image's size in generationBytes, or gone.
+func (d *fakeDisk) GenerationBytes(_ context.Context, image string) (int64, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	size, ok := d.generationBytes[image]
+	if !ok {
+		if d.resolvedAfter != "" {
+			d.resolved = d.resolvedAfter
+		}
+
+		return 0, errGenerationGone
+	}
+
+	return size, nil
 }
 
 // errGenerationGone stands in for the store's missing-snapshot error.

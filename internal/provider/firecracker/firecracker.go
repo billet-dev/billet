@@ -1374,15 +1374,35 @@ func (p *Provider) start(
 	// configured since with another store keeps the jail rather than discard there. One that
 	// cannot be read refuses the launch: a clone it cannot name is one a teardown could not
 	// judge.
+	// A HELD BUILD ONLY ON A DISK THAT NAMES ITS STORE (#516 stage 4c): one that names none cannot be held to it.
+	if _, ok := disk.(RootStores); spec.RootHeld && !ok {
+		return nil, errors.Join(&provider.RootRefused{Reason: provider.RootStoreMismatch,
+			Detail: "this launch's root disk names no store, and the build was placed in " +
+				bounded(spec.ExpectedStore)}, p.unwindBeforeClone(ctx, j, res))
+	}
+
 	if stores, ok := disk.(RootStores); ok {
 		id, err := stores.RootStoreID(ctx)
 		if err == nil && id == "" {
 			err = errors.New("the disk named none")
 		}
 
+		// A HELD BUILD'S STORE IS COULD-NOT-TELL HERE, asked again, never a refusal (#516 stage 4c).
+		if err != nil && spec.RootHeld {
+			err = &provider.RootRefused{Reason: provider.RootUnmeasured, Detail: err.Error()}
+		}
+
 		if err != nil {
 			return nil, errors.Join(fmt.Errorf("firecracker: name the store %s's root disk is made in: %w",
 				spec.Name, err), p.unwindBeforeClone(ctx, j, res))
+		}
+
+		// A HELD BUILD'S ROOT ONLY IN THE STORE IT WAS PLACED IN (#516 stage 4c), as this launch's disk names
+		// it, which a configuration replaced since its node's check may have moved.
+		if spec.RootHeld && id != spec.ExpectedStore {
+			return nil, errors.Join(&provider.RootRefused{Reason: provider.RootStoreMismatch,
+				Detail: fmt.Sprintf("this launch's root disk is in %s, and the build was placed in %s", bounded(id),
+					bounded(spec.ExpectedStore))}, p.unwindBeforeClone(ctx, j, res))
 		}
 
 		res.RootStore = id
@@ -1427,6 +1447,13 @@ func (p *Provider) start(
 		// the jail never names one place while the disk is in another.
 		first := res.RootStore
 		record := func(store string) error {
+			// A HELD BUILD'S CLONE NEVER MADE IN ANOTHER STORE (#516 stage 4c), refused before it is.
+			if spec.RootHeld && store != spec.ExpectedStore {
+				return &provider.RootRefused{Reason: provider.RootStoreMismatch,
+					Detail: fmt.Sprintf("its clone would be made in %s, and the build was placed in %s", bounded(store),
+						bounded(spec.ExpectedStore))}
+			}
+
 			was := res.RootStore
 			res.RootStore = store
 
@@ -1453,7 +1480,7 @@ func (p *Provider) start(
 
 		resolvedFor := spec.Image
 
-		device, err = p.cloneResolved(ctx, disk, requested, &spec, record, unrecord)
+		device, err = p.cloneResolved(ctx, disk, requested, &spec, record, unrecord, p.rootHold(disk, &spec))
 
 		// THE KERNEL OF THE GENERATION CLONED, NOT THE ONE FIRST RESOLVED (#1501): an alias whose
 		// generation was removed before its clone takes the next, which may have been verified
@@ -1464,6 +1491,13 @@ func (p *Provider) start(
 				err = fmt.Errorf("resolve the kernel of %s, the generation its alias took next: %w", spec.Image, err)
 			}
 		}
+	}
+
+	// A HOLD THAT REFUSED BEFORE ANY CLONE WAS ASKED LEFT NOTHING TO DISCARD (#516 stage 4c): unwound as a
+	// launch that never cloned, so a store unreadable meanwhile keeps no jail for its next attempt to find.
+	if refused, ok := errors.AsType[nothingCloned](err); ok {
+		return nil, errors.Join(fmt.Errorf("firecracker: root disk for %s: %w", spec.Name, refused.error),
+			p.unwindBeforeClone(ctx, j, res))
 	}
 
 	if err != nil {
@@ -4327,6 +4361,7 @@ func (p *Provider) cloneResolved(
 	spec *provider.Spec,
 	record func(store string) error,
 	unrecord func() error,
+	hold func(ctx context.Context, generation string) error,
 ) (string, error) {
 	clone := disk.CloneRoot
 	if recording, ok := disk.(RecordingRootDisk); ok && record != nil {
@@ -4335,32 +4370,57 @@ func (p *Provider) cloneResolved(
 		}
 	}
 
+	// A HELD BUILD THAT ENDS BEFORE ANY CLONE WAS ASKED LEFT NOTHING TO DISCARD (#516 stage 4c), whichever
+	// attempt it ended on: its error says so (nothingCloned), and one after a clone was asked never does.
+	cloned := false
+	fail := func(err error) (string, error) {
+		if hold != nil && !cloned {
+			return "", nothingCloned{err}
+		}
+
+		return "", err
+	}
+
 	for attempt := 1; ; attempt++ {
-		device, err := clone(ctx, spec.Image, spec.Name, spec.Disk)
+		// HELD BEFORE EVERY CLONE, of whatever generation it is (#516 stage 4c): one an alias took after the
+		// first was removed is held as the first was, and one gone before its size was read is resolved again
+		// as a clone of it would be.
+		var err error
+		if hold != nil {
+			err = hold(ctx, spec.Image)
+		}
+
 		if err == nil {
-			return device, nil
+			cloned = true
+
+			device, cloneErr := clone(ctx, spec.Image, spec.Name, spec.Disk)
+			if cloneErr == nil {
+				return device, nil
+			}
+
+			err = cloneErr
 		}
 
 		if !disk.GenerationGone(err) || !isAlias(requested) || attempt >= aliasResolveAttempts {
-			return "", err
+			return fail(err)
 		}
 
 		resolved, resolveErr := disk.ResolveGeneration(ctx, requested, GuestContract)
 		if resolveErr != nil {
 			// THE ORIGINAL FAILURE IS THE HEADLINE. Failing to re-resolve is a
 			// consequence of the generation being gone, not a separate problem.
-			return "", errors.Join(err, resolveErr)
+			return fail(errors.Join(err, resolveErr))
 		}
 
 		if resolved == spec.Image {
 			// THE SAME ANSWER, SO RETRYING WOULD LOOP. The generation is gone and the
 			// alias still names it, which is a state a retry cannot improve.
-			return "", err
+			return fail(err)
 		}
 
 		if unrecord != nil {
 			if undoErr := unrecord(); undoErr != nil {
-				return "", errors.Join(err, undoErr)
+				return fail(errors.Join(err, undoErr))
 			}
 		}
 
@@ -4378,3 +4438,53 @@ func isAlias(image string) bool {
 
 	return !found || generation == VerifiedAlias
 }
+
+// generationSizer is a root disk that says a generation's provisioned size (#516 stage 4c).
+type generationSizer interface {
+	GenerationBytes(ctx context.Context, image string) (int64, error)
+}
+
+// rootHold is what holds spec's root to its reservation before each clone (#516 stage 4c), nil where it holds
+// nothing: the generation's provisioned size, grown to spec.Disk, past spec.RootReserved is refused with what it
+// needs, and a size disk cannot say is refused as unmeasured; nothing is cloned either way.
+func (p *Provider) rootHold(disk RootDisk, spec *provider.Spec) func(ctx context.Context, generation string) error {
+	if !spec.RootHeld {
+		return nil
+	}
+
+	return func(ctx context.Context, generation string) error {
+		sizer, ok := disk.(generationSizer)
+		if !ok {
+			return &provider.RootRefused{Reason: provider.RootUnmeasured, Generation: generation,
+				Detail: "this node's root disk says no generation's size"}
+		}
+
+		size, err := sizer.GenerationBytes(ctx, generation)
+		if err != nil && disk.GenerationGone(err) {
+			return err
+		}
+
+		if err != nil || size <= 0 {
+			return &provider.RootRefused{Reason: provider.RootUnmeasured, Generation: generation,
+				Detail: fmt.Sprintf("read %s's size: %v", bounded(generation), err)}
+		}
+
+		if needed := max(size, spec.Disk.WholeMiB()); needed > spec.RootReserved {
+			return &provider.RootRefused{Reason: provider.RootOverReservation, Bytes: needed, Generation: generation,
+				Detail: fmt.Sprintf("%s's root needs %d bytes, past the %d its build reserved", bounded(generation),
+					needed, spec.RootReserved)}
+		}
+
+		return nil
+	}
+}
+
+var _ provider.RootHolder = (*Provider)(nil)
+
+// HoldsGoldenRoot says a golden build's root is held to its reservation here (#516 stage 4c).
+func (*Provider) HoldsGoldenRoot() {}
+
+// nothingCloned is a hold's refusal before any clone of a launch was asked (#516 stage 4c).
+type nothingCloned struct{ error }
+
+func (e nothingCloned) Unwrap() error { return e.error }

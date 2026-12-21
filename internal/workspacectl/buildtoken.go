@@ -75,7 +75,7 @@ func buildTokenDelivery(tok github.RepositoryToken) nodeapi.WorkspaceDelivery {
 // not build one.
 func (c *Controller) launchApplicationBuild(ctx context.Context, g workspace.Golden, b workspace.Compute) error {
 	if c.access == nil {
-		return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding,
+		return c.failUnlaunched(ctx, g, b,
 			"it declares an application, and nothing here mints the token its build clones with")
 	}
 
@@ -83,31 +83,31 @@ func (c *Controller) launchApplicationBuild(ctx context.Context, g workspace.Gol
 	// a ceiling narrowed since its admission fails the build rather than run it wider.
 	spec, err := buildEgressWithin(c.cfg, g)
 	if err != nil {
-		return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, err.Error())
+		return c.failUnlaunched(ctx, g, b, err.Error())
 	}
 
 	if target, ok := c.wire.WorkspaceTargetOf(b.Node); ok {
 		switch {
 		case target.Wire < nodeapi.VersionApplicationStarts:
-			return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("its host's node process "+
+			return c.failUnlaunched(ctx, g, b, fmt.Sprintf("its host's node process "+
 				"speaks wire %d, below the %d an application's build needs", target.Wire,
 				nodeapi.VersionApplicationStarts))
 		case len(spec.Build.Registries) > 0 && target.Wire < nodeapi.VersionBuildRegistries:
 			// A NODE BELOW IT WOULD REFUSE THE DECLARATION UNREAD, its registries a field it does
 			// not know; this says why.
-			return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("its declaration names "+
+			return c.failUnlaunched(ctx, g, b, fmt.Sprintf("its declaration names "+
 				"build.registries, and its host's node process speaks wire %d, below the %d that reaches them",
 				target.Wire, nodeapi.VersionBuildRegistries))
 		case target.Wire < nodeapi.VersionBuildRefusal:
 			// A NODE BELOW IT READS THE BUILD'S LIST ALONE (#1454): neither its host's networks nor the
 			// deny list would be refused it.
-			return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("its host's node process "+
+			return c.failUnlaunched(ctx, g, b, fmt.Sprintf("its host's node process "+
 				"speaks wire %d, below the %d that refuses a build its host's networks and the deny list",
 				target.Wire, nodeapi.VersionBuildRefusal))
 		case spec.Build.NamesLevel() && target.Wire < nodeapi.VersionBuildLevel:
 			// A NODE BELOW IT WOULD REFUSE THE DECLARATION UNREAD (#1454), its build's level a field it
 			// does not know.
-			return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("its declaration names "+
+			return c.failUnlaunched(ctx, g, b, fmt.Sprintf("its declaration names "+
 				"build.level or build.package_managers, and its host's node process speaks wire %d, below the %d "+
 				"that reads them", target.Wire, nodeapi.VersionBuildLevel))
 		}
@@ -132,9 +132,9 @@ func (c *Controller) launchApplicationBuild(ctx context.Context, g workspace.Gol
 		return err
 	}
 
-	_, _, err = c.StartAt(ctx, b, nodeapi.CommandGoldenBuild, nodeapi.WorkspaceCommand{
+	_, _, err = c.StartAt(ctx, b, nodeapi.CommandGoldenBuild, heldRoot(g, nodeapi.WorkspaceCommand{
 		Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Application: app,
-	}, max(app.Wire(), nodeapi.VersionBuildRefusal, c.rootBytesWire(g)))
+	}), max(app.Wire(), nodeapi.VersionBuildRefusal, c.rootBytesWire(g)))
 
 	return err
 }

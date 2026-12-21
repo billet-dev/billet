@@ -237,6 +237,13 @@ type Spec struct {
 	// checks Chrome's directory at its hold against the digest its generation's completion said.
 	// False for any other.
 	GoldenBrowser bool
+	// RootHeld says a golden build's root is held to RootReserved bytes, its image's generation grown to Disk
+	// as its store provisions it, and to the store ExpectedStore names as GoldenStore.StoreID says it, refused
+	// with a *RootRefused before anything is cloned otherwise (#516 stage 4c); only a provider that is a
+	// RootHolder is handed one. False holds nothing.
+	RootHeld      bool
+	RootReserved  int64
+	ExpectedStore string
 	// Workspace is what a WorkloadWorkspace spec's VMM runs, and the namespace a
 	// WorkloadBrowser spec's runs in (with no volume and no preview port); nil for any
 	// other.
@@ -654,4 +661,35 @@ var ErrNoGuestListener = errors.New("provider: nothing in the guest is listening
 // on the host reads.
 type GuestDialer interface {
 	DialGuest(ctx context.Context, instance string, port int) (io.ReadWriteCloser, error)
+}
+
+// RootHolder is a provider that holds a golden build's root to Spec.RootReserved (#516 stage 4c); a node hands
+// a held build to no other.
+type RootHolder interface {
+	HoldsGoldenRoot()
+}
+
+// RootRefused is a golden build's root refused before anything was cloned (#516 stage 4c): Reason from a closed
+// set (RootOverReservation, RootStoreMismatch, RootUnmeasured), and for a root past its reservation the bytes it
+// needs and the generation its image resolved to. RootUnmeasured is could-not-tell, asked again.
+type RootRefused struct {
+	Reason     string
+	Bytes      int64
+	Generation string
+	Detail     string
+}
+
+// The closed reasons a golden build's root is refused for (#516 stage 4c).
+const (
+	RootOverReservation = "root_over_reservation"
+	RootStoreMismatch   = "store_mismatch"
+	RootUnmeasured      = "root_unmeasured"
+)
+
+func (e *RootRefused) Error() string {
+	if e.Detail != "" {
+		return "the golden build's root is refused (" + e.Reason + "): " + e.Detail
+	}
+
+	return "the golden build's root is refused (" + e.Reason + ")"
 }

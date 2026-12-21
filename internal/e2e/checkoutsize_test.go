@@ -170,9 +170,12 @@ func TestAStorageLimitAdmitsACreateByWhatItsDisksMayHold(t *testing.T) {
 	stop := s.run(t)
 	defer stop()
 
+	// ITS FIRST BUILD IS REFUSED BY ITS NODE WITH ITS ROOT'S SIZE, AND THE ONE AFTER RESERVES IT (#516 stage
+	// 4c): admitted against the limit before anything of it was cloned.
 	golden := buildGolden(t, s)
-	if golden.DiskBytes != root {
-		t.Fatalf("the golden was published with its disk at %d, want %d", golden.DiskBytes, root)
+	if golden.DiskBytes != root || !golden.RootHeld || golden.ReservedBytes != root {
+		t.Fatalf("the golden was published with its disk at %d, reserving %d (held %t), want %d held", golden.DiskBytes,
+			golden.ReservedBytes, golden.RootHeld, root)
 	}
 
 	create := func(name string) (workspace.Workspace, error) {

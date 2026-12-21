@@ -410,6 +410,10 @@ type ReadOps interface {
 	ReadNodeGoldenStore(ctx context.Context, name string) (ledgerdb.ReadNodeGoldenStoreRow, error)
 	ListUnreadGoldensOfStore(ctx context.Context, storeID string) ([]string, error)
 	ListFailedFamiliesOwingProof(ctx context.Context, storeID string) ([]ledgerdb.ListFailedFamiliesOwingProofRow, error)
+	ReadGoldenDiskFloor(ctx context.Context, arg ledgerdb.ReadGoldenDiskFloorParams) (int64, error)
+	ReadGoldenRootSize(ctx context.Context, arg ledgerdb.ReadGoldenRootSizeParams) (int64, error)
+	ListGoldensRefusedForRoot(ctx context.Context, maxRows int64) ([]ledgerdb.ListGoldensRefusedForRootRow, error)
+	ListUnheldGoldenNodes(ctx context.Context, wire int64) ([]ledgerdb.ListUnheldGoldenNodesRow, error)
 	ReadWorkspace(ctx context.Context, id string) (ledgerdb.Workspace, error)
 	ReadWorkspaceCompute(ctx context.Context, id string) (ledgerdb.WorkspaceCompute, error)
 	ReadWorkspaceGeneration(ctx context.Context, id string) (ledgerdb.WorkspaceGeneration, error)
@@ -928,6 +932,10 @@ type WriteOps interface {
 	MarkGoldenListingUnread(ctx context.Context, arg ledgerdb.MarkGoldenListingUnreadParams) (int64, error)
 	MarkFailedFamilyPresent(ctx context.Context, arg ledgerdb.MarkFailedFamilyPresentParams) (int64, error)
 	SettleFailedFamily(ctx context.Context, arg ledgerdb.SettleFailedFamilyParams) (int64, error)
+	RecordGoldenRootSize(ctx context.Context, arg ledgerdb.RecordGoldenRootSizeParams) error
+	FailGoldenForRoot(ctx context.Context, arg ledgerdb.FailGoldenForRootParams) (int64, error)
+	FailPlacedGoldenBuild(ctx context.Context, arg ledgerdb.FailPlacedGoldenBuildParams) (int64, error)
+	ClearFailedFamilyOwed(ctx context.Context, id string) (int64, error)
 	RecheckWorkspaceReservation(ctx context.Context, arg ledgerdb.RecheckWorkspaceReservationParams) error
 	SetWorkspaceCheckoutBranch(ctx context.Context, arg ledgerdb.SetWorkspaceCheckoutBranchParams) (int64, error)
 	SetWorkspaceHomeUnsettled(ctx context.Context, arg ledgerdb.SetWorkspaceHomeUnsettledParams) (int64, error)
