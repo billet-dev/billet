@@ -287,6 +287,15 @@ func (c *Client) ownStore(store string) error {
 	return nil
 }
 
+// boundStore is the store ctx binds c's operations to, "" where it binds none.
+func (c *Client) boundStore(ctx context.Context) string {
+	if p := pinOf(ctx, c); p != nil {
+		return c.storeIDOf(p.fsid)
+	}
+
+	return ""
+}
+
 // pinOperation is ctx bound to one cluster for one of c's own operations that removes or discards something,
 // whose steps (what it reads, then what it removes) must all be answered by the cluster it began on, c's own store
 // (#2369); a context its caller pinned already is kept, held to it.

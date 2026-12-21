@@ -707,6 +707,11 @@ type recordingPublisher struct {
 	seen  []publishedGeneration
 	fails bool
 
+	// store is the store this client is in, binding nothing when empty (#2397), and pinnedTo each store an
+	// operation bound it to.
+	store    string
+	pinnedTo []string
+
 	// onImport runs INSIDE the import, before anything is recorded.
 	//
 	// A SEAM FOR ASKING WHAT IS TRUE AT THIS INSTANT rather than afterwards. What the
@@ -1279,4 +1284,22 @@ func TestThePullsClientHoldsTheHostsGenerationMapLock(t *testing.T) {
 	if got, want := client.GenerationMapLockPath(), filepath.Join(lockDir, "ceph-generation-maps.lock"); got != want {
 		t.Errorf("the pull's client holds %q, want the node's %q", got, want)
 	}
+}
+
+// PinStore binds an operation to the store this fake is in, where it is in one (#2397), as the Ceph client does.
+func (p *recordingPublisher) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.pinnedTo = append(p.pinnedTo, expected)
+
+	if p.store == "" {
+		return ctx, "", nil
+	}
+
+	if expected != "" && expected != p.store {
+		return ctx, "", errors.New("the store is " + p.store + ", not " + expected)
+	}
+
+	return ctx, p.store, nil
 }

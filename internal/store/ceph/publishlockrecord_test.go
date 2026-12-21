@@ -319,3 +319,55 @@ func TestAnImportRecordsTheHeadItWritesBeforeItMapsIt(t *testing.T) {
 		t.Error("the head was mapped before the import recorded writing it")
 	}
 }
+
+// A PUBLISH LOCK IS RELEASED IN THE STORE IT WAS TAKEN IN, OR NOT AT ALL (#2397): its release is bound to that
+// store whatever context it is handed, its every command sent that cluster's monitors, and a release that cannot
+// be bound there removes nothing, its cookie abandoned for this process's next attempt.
+func TestAPublishLockIsReleasedInTheStoreItWasTakenIn(t *testing.T) {
+	t.Parallel()
+
+	f := &importFake{}
+	c := importClient(t, f)
+
+	lock, err := c.TakePublishLock(t.Context(), importAt)
+	if err != nil {
+		t.Fatalf("TakePublishLock: %v", err)
+	}
+
+	if lock.store == "" {
+		t.Fatal("the lock recorded no store it was taken in")
+	}
+
+	// HANDED A CONTEXT BOUND TO NOTHING: bound again, to the lock's store.
+	if err := lock.Release(t.Context()); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	for _, call := range f.calls {
+		if slices.Contains(call, "lock") && slices.Contains(call, "rm") && !slices.Contains(call, "-m") {
+			t.Errorf("the release removed the lock unbound: %v", call)
+		}
+	}
+
+	// ITS STORE NOT THIS CLIENT'S NOW: nothing removed.
+	moved := &importFake{}
+	c = importClient(t, moved)
+
+	lock, err = c.TakePublishLock(t.Context(), importAt)
+	if err != nil {
+		t.Fatalf("TakePublishLock: %v", err)
+	}
+
+	lock.store = "ceph:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/billet-cache"
+	before := len(moved.calls)
+
+	if err := lock.Release(t.Context()); err == nil {
+		t.Fatal("a lock was released in a store it was not taken in")
+	}
+
+	for _, call := range moved.calls[before:] {
+		if slices.Contains(call, "lock") {
+			t.Errorf("a release that could not be bound ran %v", call)
+		}
+	}
+}

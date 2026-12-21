@@ -849,6 +849,13 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 			return err
 		}
 
+		// THE STORE THE VERIFICATION IS RECORDED IN, BOUND FIRST (#2397): what is checked complete, the probe that
+		// boots the generation and the record it earns are all that one cluster's, through every client this
+		// command opens, so a generation probed in one store is never recorded verified in another of its name.
+		if ctx, err = pinStore(ctx, reader); err != nil {
+			return fmt.Errorf("billet images verify: %w", err)
+		}
+
 		accepted, err := acceptedComponents(cfg)
 		if err != nil {
 			return fmt.Errorf("billet images verify: %w", err)
@@ -964,6 +971,10 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 			return err
 		}
 
+		if ctx, err = pinTo(ctx, store); err != nil {
+			return fmt.Errorf("billet images verify: %w", err)
+		}
+
 		// THE KERNEL IS RECORDED BEFORE THE VERIFICATION, AND THAT ORDER IS THE POINT.
 		//
 		// This boot is the only evidence anywhere that a particular kernel runs a
@@ -988,6 +999,10 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 		reader, err := openComponentsReader(cfg)
 		if err != nil {
 			return err
+		}
+
+		if ctx, err = pinTo(ctx, reader); err != nil {
+			return fmt.Errorf("billet images verify: %w", err)
 		}
 
 		if err := refuseIncomplete(ctx, reader, "billet images verify", imageName, generation,
@@ -1181,6 +1196,12 @@ func runGuestProbe(
 
 	name := provider.InstanceName(probe.lease)
 	spec := probe.spec(name, addr, secret)
+
+	// HELD TO THE STORE THE COMMAND IS BOUND TO (#2397): the probe boots its generation from that cluster, or
+	// is refused, never from another the configuration names now.
+	if spec.ExpectedStore == "" {
+		spec.ExpectedStore = boundStoreOf(ctx)
+	}
 
 	if err := hold(); err != nil {
 		return probeResult{verdict: err, gone: true}
@@ -2759,16 +2780,46 @@ type storeBinder interface {
 }
 
 // pinStore is ctx bound to the one cluster store's configuration names now, where store binds (#2369); ctx as it
-// was for one that binds nothing.
+// was for one that binds nothing. The store it bound to is the command's (boundStoreOf): every other client the
+// command opens is bound to it (pinTo), and a probe it launches is held to it.
 func pinStore(ctx context.Context, store any) (context.Context, error) {
 	binder, ok := store.(storeBinder)
 	if !ok {
 		return ctx, nil
 	}
 
-	pinned, _, err := binder.PinStore(ctx, "")
+	pinned, id, err := binder.PinStore(ctx, "")
 	if err != nil {
 		return ctx, fmt.Errorf("bind the operation to this node's store: %w", err)
+	}
+
+	return context.WithValue(pinned, boundStoreKey{}, id), nil
+}
+
+// boundStoreKey is the context key under which a command carries the store its operation is bound to.
+type boundStoreKey struct{}
+
+// boundStoreOf is the store ctx's operation is bound to (pinStore), "" where none is.
+func boundStoreOf(ctx context.Context) string {
+	id, _ := ctx.Value(boundStoreKey{}).(string) //nolint:errcheck // a context bound to none answers "".
+
+	return id
+}
+
+// pinTo is ctx with another of the command's clients, store, bound to the store its operation is bound to
+// (#2397): a store elsewhere is refused, never adopted, so a command that opens several clients acts on one
+// cluster through all of them. ctx as it was where the operation is bound to none or store binds nothing.
+func pinTo(ctx context.Context, store any) (context.Context, error) {
+	expected := boundStoreOf(ctx)
+
+	binder, ok := store.(storeBinder)
+	if !ok || expected == "" {
+		return ctx, nil
+	}
+
+	pinned, _, err := binder.PinStore(ctx, expected)
+	if err != nil {
+		return ctx, fmt.Errorf("bind another of the operation's clients to its store %s: %w", expected, err)
 	}
 
 	return pinned, nil

@@ -240,7 +240,9 @@ type Spec struct {
 	// RootHeld says a golden build's root is held to RootReserved bytes, its image's generation grown to Disk
 	// as its store provisions it, and to the store ExpectedStore names as GoldenStore.StoreID says it, refused
 	// with a *RootRefused before anything is cloned otherwise (#516 stage 4c); only a provider that is a
-	// RootHolder is handed one. False holds nothing.
+	// RootHolder is handed one. False holds nothing. ExpectedStore without RootHeld holds any other launch's
+	// root to that store where its disk binds to one, and its clone wherever one is made in a store, refused
+	// otherwise (#2397): a probe whose command is bound to a store boots nothing of another's.
 	RootHeld      bool
 	RootReserved  int64
 	ExpectedStore string

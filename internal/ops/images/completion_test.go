@@ -373,6 +373,25 @@ type fakeCompletionStore struct {
 	removed  []string
 	// onRemove runs inside each removal, so a test can ask what is true then.
 	onRemove func()
+	// store is the store a completion is bound to (#2397), "ceph:a/billet-cache" when empty.
+	store string
+}
+
+// completionStoreA is the store a fakeCompletionStore binds a completion to by default.
+const completionStoreA = "ceph:a/billet-cache"
+
+// PinStore binds a completion to the store this fake is in (#2397), as the Ceph client does.
+func (f *fakeCompletionStore) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	store := f.store
+	if store == "" {
+		store = completionStoreA
+	}
+
+	if expected != "" && expected != store {
+		return ctx, "", errors.New("the store is " + store + ", not " + expected)
+	}
+
+	return ctx, store, nil
 }
 
 func (f *fakeCompletionStore) RemoveCompletionRoots(_ context.Context, image, owner string) error {
@@ -1257,5 +1276,50 @@ func TestTheReportListenerRefusesAReportPastItsBound(t *testing.T) {
 	case <-report:
 	case <-time.After(5 * time.Second):
 		t.Fatal("a report within the bound was not delivered")
+	}
+}
+
+// A COMPLETION HOLDS ITS PROBE AND ITS IMPORT TO THE STORE IT IS BOUND TO (#2397): the image as published is
+// imported, through the pull's own client, into the store the completion bound itself to, and the microVM that
+// completes it boots its root from that store alone, so no client of the pull acts on another cluster.
+func TestACompletionHoldsItsProbeAndItsImportToItsStore(t *testing.T) {
+	store := &fakeCompletionStore{}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.fixture.publisher.store = completionStoreA
+
+	if err := run.pull(t); err != nil {
+		t.Fatalf("images pull: %v", err)
+	}
+
+	if len(run.backend.launched) != 1 || run.backend.launched[0].ExpectedStore != completionStoreA {
+		t.Fatalf("the completion launched %+v, want one microVM held to %s", run.backend.launched, completionStoreA)
+	}
+
+	run.fixture.publisher.mu.Lock()
+	pinned := slices.Clone(run.fixture.publisher.pinnedTo)
+	run.fixture.publisher.mu.Unlock()
+
+	if !slices.Equal(pinned, []string{completionStoreA}) {
+		t.Errorf("the import bound the pull's client to %v, want the completion's store alone", pinned)
+	}
+}
+
+// A COMPLETION WHOSE PULL'S CLIENT IS IN ANOTHER STORE IMPORTS NOTHING (#2397): the image as published is never
+// imported into a cluster the completion is not bound to.
+func TestACompletionWhosePullIsElsewhereImportsNothing(t *testing.T) {
+	store := &fakeCompletionStore{}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.fixture.publisher.store = "ceph:b/billet-cache"
+
+	if err := run.pull(t); err == nil {
+		t.Fatal("a pull whose client is in another store than its completion's imported")
+	}
+
+	run.fixture.publisher.mu.Lock()
+	seen := len(run.fixture.publisher.seen)
+	run.fixture.publisher.mu.Unlock()
+
+	if seen != 0 || len(run.backend.launched) != 0 {
+		t.Errorf("the refused completion imported %d and launched %d, want nothing", seen, len(run.backend.launched))
 	}
 }

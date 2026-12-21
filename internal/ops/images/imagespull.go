@@ -459,6 +459,12 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 				return "", fmt.Errorf("billet images pull: the kernel could not be kept: %w", err)
 			}
 
+			// IN THE STORE THE COMPLETION IS BOUND TO (#2397), through the pull's own client.
+			ctx, err = pinTo(ctx, store)
+			if err != nil {
+				return "", fmt.Errorf("billet images pull: %w", err)
+			}
+
 			return store.ImportCompletionRoot(ctx, image, raw, manifest.Arch, manifest.RunnerVersion,
 				kernelFileName(manifest), manifest.GuestContract, cfg.Node.Name, time.Now())
 		}
