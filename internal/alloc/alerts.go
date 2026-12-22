@@ -31,6 +31,9 @@ type AlertJob struct {
 	StartedAt  time.Time
 	ResultAt   time.Time
 	QueuedAt   time.Time
+	// BeganAt is when the job began by the rule every report counts it from (startOf),
+	// StartedAt when billet heard of it, which the reads' windows are over.
+	BeganAt time.Time
 	// FinishedAt is when a job with no result yet had its lease archived: it is not
 	// running, and its result is still to come.
 	FinishedAt time.Time
@@ -99,6 +102,7 @@ func (a *Allocator) AlertJobs(ctx context.Context, runningSince, endedSince time
 				WorkflowRef: r.WorkflowRef, JobName: r.JobName, RunID: r.RunID, Result: r.Result, Disruption: r.Disruption,
 				Rerun: r.RerunDecision, HeadBranch: r.HeadBranch, StartedAt: parseStamp(r.StartedAt),
 				ResultAt: parseStamp(r.ResultAt), QueuedAt: parseStamp(r.GithubQueuedAt),
+				BeganAt:    startOf(parseStamp(r.GithubStartedAt), parseStamp(r.StartedAt)),
 				FinishedAt: parseStamp(r.FinishedAt)})
 		}
 		for i := range ended {
@@ -107,7 +111,8 @@ func (a *Allocator) AlertJobs(ctx context.Context, runningSince, endedSince time
 				WorkflowRef: r.WorkflowRef, JobName: r.JobName, RunID: r.RunID, Result: r.Result, Disruption: r.Disruption,
 				Rerun: r.RerunDecision, HeadBranch: r.HeadBranch, StartedAt: parseStamp(r.StartedAt),
 				ResultAt: parseStamp(r.ResultAt), QueuedAt: parseStamp(r.GithubQueuedAt),
-				Cursor: AlertCursor{ResultAt: r.ResultAt, LeaseID: r.LeaseID}})
+				BeganAt: startOf(parseStamp(r.GithubStartedAt), parseStamp(r.StartedAt)),
+				Cursor:  AlertCursor{ResultAt: r.ResultAt, LeaseID: r.LeaseID}})
 		}
 
 		return nil
