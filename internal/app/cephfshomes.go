@@ -91,6 +91,36 @@ func newCephFSHomes(cfg config.CephFSHomesConfig, deployment string,
 	return &CephFSHomes{homes: homes, conf: conf}, nil
 }
 
+// controllerHomes is a controller's one CephFS homes client (#2292), which its workspace controller gives and
+// revokes keys through and its edge reads an owner's home through: opened by whichever asks first, so both read
+// the ceph.conf as it was then, and a request is admitted on the cluster its owner's home was given on.
+type controllerHomes struct {
+	open func() (*CephFSHomes, error)
+
+	mu    sync.Mutex
+	homes *CephFSHomes
+}
+
+// client is the one client, opened by its first caller; an open that failed is kept by nobody, and the next
+// caller tries again.
+func (h *controllerHomes) client() (*CephFSHomes, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.homes != nil {
+		return h.homes, nil
+	}
+
+	homes, err := h.open()
+	if err != nil {
+		return nil, err
+	}
+
+	h.homes = homes
+
+	return homes, nil
+}
+
 // pinnedConf is the homes cluster's ceph.conf as this process read it at start, and the
 // copy of it every command names.
 type pinnedConf struct {

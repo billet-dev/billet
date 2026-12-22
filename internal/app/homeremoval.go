@@ -129,7 +129,16 @@ func RemoveHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Allocat
 		return alloc.HomeRemoval{}, fmt.Errorf("%w: the homes client removes nothing", ErrHomeRemovalUnavailable)
 	}
 
-	return removeHomeOf(ctx, a, remover, org, user, by, removal, time.Now, sleepCtx)
+	controller := socketController{cfg: cfg, deployment: deployment, holder: func(ctx context.Context) string {
+		name, _, err := a.ControllerClaim(ctx)
+		if err != nil {
+			return ""
+		}
+
+		return name
+	}}
+
+	return removeHomeOf(ctx, a, controller, remover, org, user, by, removal, time.Now, sleepCtx)
 }
 
 // homesDeployment is the deployment identity a CephFS home's name is made from, read and never minted: an
@@ -219,12 +228,17 @@ func beforeAdmission(ctx context.Context, a homeRemovalLedger, org, user int64, 
 // of its own deadline, which no clock moves, while the window it was judged gone by is another host's clock's
 // to read; so the two never ask together, nor this one after the other's removal was finished and the owner
 // given a new home, while the hosts' clocks agree to within the wait less the bound (over two minutes).
-func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverClient, org, user int64, by,
-	expect string, now func() time.Time, sleep func(context.Context, time.Duration) error,
+func removeHomeOf(ctx context.Context, a homeRemovalLedger, controller removalController, homes homeRemoverClient,
+	org, user int64, by, expect string, now func() time.Time, sleep func(context.Context, time.Duration) error,
 ) (alloc.HomeRemoval, error) {
 	// WHO CARRIES IT OUT IS ONE THE TRAIL CAN RECORD, asked before anything is removed.
 	if err := alloc.CheckHomeRemovalOperator(by); err != nil {
 		return alloc.HomeRemoval{}, err
+	}
+
+	// NO CONTROLLER, NO REMOVAL (#2295), asked before one is admitted, which would hold the owner's workspaces.
+	if err := controller.Ready(ctx); err != nil {
+		return beforeAdmission(ctx, a, org, user, expect, err)
 	}
 
 	if err := homes.RemovalAvailable(ctx); err != nil {
@@ -365,7 +379,9 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 					"was asked nothing", alloc.ErrHomeRemovalRefused, removal.ID, current.AttemptedUntil)
 			}
 
-			return nil
+			// AND THE ACTIVE CONTROLLER'S LEDGER SAYS THE SAME (#2295), asked last: every check above read the
+			// ledger this command was pointed at, which a copy of the deployment's answers as well.
+			return controller.Holds(ctx, current)
 		}
 
 		runErr = askCephFSRemoval(stepCtx, homes, removal, read.Incarnation, org, user,

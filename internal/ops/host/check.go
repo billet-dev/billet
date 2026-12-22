@@ -528,6 +528,9 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		// A LEASE FENCED TO A CUSTODY CLAIMANT THAT STOPPED RENEWING IT waits for an operator (#2340).
 		reportFencedLeases(ctx, env, a)
 
+		// A FINISHED JOB'S COMPUTE NOTHING HAS ENDED holds its capacity for as long as it runs.
+		reportFinishedLeases(ctx, env, a)
+
 		// THE KEYS OWED THEIR REVOCATION BEFORE EITHER STORE IS ASKED: a store this host cannot
 		// reach is when the count matters most.
 		reportOwedHomeKeys(ctx, env, a)

@@ -712,6 +712,67 @@ func (q *Queries) ListFencedUnrenewed(ctx context.Context, cutoff string) ([]Lis
 	return items, nil
 }
 
+const listFinishedStillHeld = `-- name: ListFinishedStillHeld :many
+SELECT l.id, l.tier, COALESCE(l.node, '') AS node, l.phase, h.result, h.result_at,
+       CAST((SELECT COUNT(*) FROM pending_completions p
+              WHERE p.lease_id = l.id AND p.retired = 0) AS BIGINT) AS owed,
+       CAST(COALESCE((SELECT CASE WHEN x.ended_at <> '' THEN x.ended_at ELSE x.until_at END
+                        FROM lease_holds x WHERE x.lease_id = l.id), '') AS TEXT) AS kept_until
+  FROM leases l JOIN job_history h ON h.lease_id = l.id
+ WHERE l.phase NOT IN ('done','failed') AND h.result <> ''
+   AND NOT EXISTS (SELECT 1 FROM lease_holds x WHERE x.lease_id = l.id AND x.ended_at = ''
+                     AND x.until_at > $1)
+ ORDER BY h.result_at, l.id
+`
+
+type ListFinishedStillHeldRow struct {
+	ID        string
+	Tier      string
+	Node      string
+	Phase     string
+	Result    string
+	ResultAt  string
+	Owed      int64
+	KeptUntil string
+}
+
+// Open leases whose job's result GitHub has already reported, oldest result first, whatever phase
+// each is in: each should end within minutes of its result, and one that does not is a finished
+// job's compute nothing has proved gone. A failed job's VM under a hold is kept on purpose and is
+// left out until its time is up, and kept_until says when a hold it had ended. owed counts the completions the control plane still keeps for the lease and asks its
+// node about; zero says nobody is asking.
+func (q *Queries) ListFinishedStillHeld(ctx context.Context, now string) ([]ListFinishedStillHeldRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFinishedStillHeld, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFinishedStillHeldRow
+	for rows.Next() {
+		var i ListFinishedStillHeldRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Tier,
+			&i.Node,
+			&i.Phase,
+			&i.Result,
+			&i.ResultAt,
+			&i.Owed,
+			&i.KeptUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLeaseIDsOnNode = `-- name: ListLeaseIDsOnNode :many
 SELECT id FROM leases
  WHERE node || '' = CAST($1 AS TEXT)
