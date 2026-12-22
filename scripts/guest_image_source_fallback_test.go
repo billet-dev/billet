@@ -1,7 +1,10 @@
 package scripts_test
 
 import (
+	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -212,5 +215,88 @@ func TestAFileLaunchpadSendsTooSlowlyIsTheArchivesSameBytes(t *testing.T) {
 				t.Errorf("the run said it asked the pool: %v, want %v:\n%s", said, c.poolAsked, output)
 			}
 		})
+	}
+}
+
+// WHAT A RUN QUEUED TO SAY IS SAID BEFORE IT ENDS (#2403): why a file came from the archive's
+// pool is written by a thread the run's exit ends, so a run that ended at once lost it.
+// Here that thread takes each line half a second late, long after the last fetch: a run that
+// succeeds and one whose pool copy fails its digest each still say it.
+func TestARunSaysWhyItAskedThePoolBeforeItEnds(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		name, body string
+		ok         bool
+	}{
+		{name: "a run that succeeds", body: "hello upstream", ok: true},
+		{name: "a run that fails", body: "tampered upstr"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			late := t.TempDir()
+			if err := os.WriteFile(filepath.Join(late, "sitecustomize.py"), []byte(`import queue, time
+get = queue.Queue.get
+def late(self, *a, **k):
+    item = get(self, *a, **k)
+    time.sleep(0.5)
+    return item
+queue.Queue.get = late
+`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			fx := newSourceFixture(t)
+			fx.srv.dripping(helloLaunchpad+helloOrig, 100*time.Millisecond)
+			fx.srv.serve("/pool/universe/h/hello/"+helloOrig, c.body)
+
+			_, output, ok := fx.runInto(t, "6.1.155", filepath.Join(t.TempDir(), "sources"),
+				"BILLET_SOURCES_SLOW_GRACE=0.3", "BILLET_SOURCES_SLOW_BUDGET=0.4", "PYTHONPATH="+late)
+			if ok != c.ok {
+				t.Fatalf("the run succeeded: %v, want %v:\n%s", ok, c.ok, output)
+			}
+
+			if !strings.Contains(output, "asking the archive's pool for "+helloOrig) {
+				t.Errorf("the run did not say it asked the pool:\n%s", output)
+			}
+		})
+	}
+}
+
+// AND WAITS FOR IT ONLY SO LONG: a run that failed says so on its error output and ends as a
+// failure, though its progress went to an output nobody drains, whose write never ends.
+func TestAFailedRunEndsThoughNobodyReadsItsProgress(t *testing.T) {
+	t.Parallel()
+
+	fx := newSourceFixture(t)
+	fx.srv.dripping(helloLaunchpad+helloOrig, 100*time.Millisecond)
+	fx.srv.serve("/pool/universe/h/hello/"+helloOrig, "tampered upstr")
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	var said strings.Builder
+
+	cmd := exec.CommandContext(ctx, "python3", "fetch-image-sources.py", fx.manifest, "6.1.155", fx.config,
+		filepath.Join(t.TempDir(), "sources"))
+	cmd.Env = append(os.Environ(), "BILLET_SOURCES_LAUNCHPAD="+fx.srv.URL, "BILLET_SOURCES_ARCHIVE="+fx.srv.URL,
+		"BILLET_SOURCES_PGDG="+fx.srv.URL, "BILLET_SOURCES_ADOPTIUM="+fx.srv.URL, "BILLET_SOURCES_KERNEL="+fx.srv.URL,
+		"BILLET_SOURCES_PIN="+fx.pin, "BILLET_SOURCES_REVIEWED="+fx.reviewed, "BILLET_SOURCES_SLOW_GRACE=0.3",
+		"BILLET_SOURCES_SLOW_BUDGET=0.4")
+	cmd.Stdout, cmd.Stderr = heldOutput(t), &said
+
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		t.Fatalf("a failed run was still waiting to say its progress a minute in:\n%s", said.String())
+	}
+
+	exit := (*exec.ExitError)(nil)
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Errorf("the run ended %v, want its failure's status 1", err)
+	}
+
+	if !strings.Contains(said.String(), helloOrig+": sha256") {
+		t.Errorf("the run did not say what failed:\n%s", said.String())
 	}
 }
