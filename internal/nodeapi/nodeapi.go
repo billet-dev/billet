@@ -1804,6 +1804,16 @@ type RunnerGolden struct {
 	Evidence SnapshotEvidence `json:"evidence"`
 }
 
+// RunnerGoldenWire is the oldest wire whose process restores a runner golden built at disk (#1895), zero being its
+// image's own size: what a launch's delivery drops a golden below, and what a golden's holder must speak to be one.
+func RunnerGoldenWire(disk config.ByteSize) int {
+	if disk > 0 {
+		return VersionGoldenDisk
+	}
+
+	return VersionRunnerGolden
+}
+
 // StartReport is how a launch's runner started (#939): restored from the golden its launch named,
 // or booted cold, and why, from a closed set (StartCold*).
 type StartReport struct {

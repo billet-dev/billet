@@ -49,6 +49,17 @@ variable "transfer_object_expiry_days" {
   }
 }
 
+variable "max_session_duration" {
+  description = "The longest a workflow may hold the CI role, in seconds (IAM's max_session_duration). The hour IAM gives is what aws-actions/configure-aws-credentials asks for by default; a converge that needs longer raises this and asks for it with role-duration-seconds. A run whose credentials expire stops part way and cannot release the guard it holds."
+  type        = number
+  default     = 3600
+
+  validation {
+    condition     = var.max_session_duration >= 3600 && var.max_session_duration <= 43200 && floor(var.max_session_duration) == var.max_session_duration
+    error_message = "max_session_duration is whole seconds between 3600 (one hour) and 43200 (twelve), the range IAM takes."
+  }
+}
+
 variable "tags" {
   description = "Tags applied to every resource that accepts them."
   type        = map(string)

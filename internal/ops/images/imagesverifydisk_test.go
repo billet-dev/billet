@@ -167,7 +167,7 @@ func TestTheVerifyCommandLaunchesOnTheDiskItChose(t *testing.T) {
 				}
 			}
 		case *ast.CallExpr:
-			if isCallTo(n, "verifyGuestImage") && len(n.Args) == 10 {
+			if isCallTo(n, "verifyGuestImage") && len(n.Args) == 11 {
 				passed = isIdent(n.Args[7], "disk")
 			}
 		}
@@ -235,7 +235,10 @@ func TestTheVerifyCommandAsksWhetherItStillHoldsTheLock(t *testing.T) {
 				acts = append(acts, "destroyProbe")
 			case isIdent(n.Fun, "verifyGuestImage"):
 				acts = append(acts, "verifyGuestImage")
-				handed = len(n.Args) == 10 && isHold(n.Args[9])
+				// AND WHETHER IT KEPT IT, lock.named, which hold taking the name again would hide (#2397).
+				kept, ok := n.Args[len(n.Args)-1].(*ast.SelectorExpr)
+				handed = len(n.Args) == 11 && isHold(n.Args[9]) && ok && isIdent(kept.X, "lock") &&
+					kept.Sel.Name == "named"
 			default:
 				if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "RecordVerification" {
 					acts = append(acts, "RecordVerification")
@@ -349,7 +352,7 @@ func TestAVerificationLaunchesOnTheGrownDisk(t *testing.T) {
 	backend := &launchRecorder{}
 	fakeGuestListener(t, backend)
 	err := verifyGuestImage(t.Context(), processEnv(), backend, "br0", 7719, "ubuntu-2404-x64@g1", "probe",
-		120*config.GiB, time.Second, nil)
+		120*config.GiB, time.Second, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "did not launch") {
 		t.Fatalf("verifyGuestImage = %v, want the refused launch reported", err)
 	}
@@ -372,7 +375,7 @@ func TestAnUngrownGuestFailsTheVerification(t *testing.T) {
 	fakeGuestListener(t, backend)
 
 	err := verifyGuestImage(t.Context(), processEnv(), backend, "br0", 7719, "ubuntu-2404-x64@g1", "probe",
-		120*config.GiB, time.Minute, nil)
+		120*config.GiB, time.Minute, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "did not reach it") {
 		t.Fatalf("verifyGuestImage = %v, want the ungrown filesystem refused", err)
 	}
@@ -428,7 +431,7 @@ func TestAVerificationThatLostItsLockLeavesTheProbeAlone(t *testing.T) {
 			}
 
 			err := verifyGuestImage(t.Context(), processEnv(), backend, "br0", 7719, "ubuntu-2404-x64@g1", "probe",
-				120*config.GiB, time.Minute, held)
+				120*config.GiB, time.Minute, held, nil)
 
 			if got := len(backend.launched) == 1; got != tc.launched {
 				t.Errorf("launched %v, want %v", backend.launched, tc.launched)

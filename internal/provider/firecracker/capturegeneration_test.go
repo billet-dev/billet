@@ -298,11 +298,23 @@ func TestACaptureNamesWhatItsGenerationCarries(t *testing.T) {
 
 	h.disk.mu.Lock()
 	h.disk.components = []string{"claude-code", "codex"}
+	unboundBefore, pinsBefore := h.disk.storeReads, h.disk.pins
 	h.disk.mu.Unlock()
 
 	ev, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope)
 	if err != nil {
 		t.Fatalf("Capture: %v", err)
+	}
+
+	// NOTHING OF THE STORE ASKED UNBOUND BY THE CAPTURE BUT ITS BINDING'S OWN READ (#2397), where goldens are kept
+	// among it.
+	h.disk.mu.Lock()
+	unbound, pins := h.disk.storeReads-unboundBefore, h.disk.pins-pinsBefore
+	h.disk.mu.Unlock()
+
+	if pins != 1 || unbound != pins {
+		t.Errorf("the capture bound itself %d times and asked which store this node is on %d times unbound, want "+
+			"one binding and no read but its own", pins, unbound)
 	}
 
 	if ev.Components == nil || !slices.Equal(*ev.Components, []string{"claude-code", "codex"}) {
@@ -315,11 +327,17 @@ func TestACaptureNamesWhatItsGenerationCarries(t *testing.T) {
 	}
 
 	h.disk.mu.Lock()
-	asked := slices.Clone(h.disk.componentsAsked)
+	asked, bound := slices.Clone(h.disk.componentsAsked), slices.Clone(h.disk.componentsBound)
 	h.disk.mu.Unlock()
 
 	if len(asked) != 1 || asked[0] != shape.Image || shape.Image == "" {
 		t.Errorf("the components asked were %v, want the generation the builder booted (%q)", asked, shape.Image)
+	}
+
+	// READ IN THE STORE ITS ROOT WAS MADE IN (#2397), as the rest of the capture is.
+	res, err := resourcesOf(h.p.jailFor(theInstance))
+	if err != nil || res.RootStore == "" || !slices.Equal(bound, []string{res.RootStore}) {
+		t.Errorf("the components were read bound to %v (%v), want the root's store %q", bound, err, res.RootStore)
 	}
 
 	// UNREADABLE: refused, nothing paused.

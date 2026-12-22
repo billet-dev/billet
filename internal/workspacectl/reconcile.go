@@ -270,16 +270,21 @@ func (c *Controller) launchBuild(ctx context.Context, g workspace.Golden, b work
 		return c.launchApplicationBuild(ctx, g, b)
 	}
 
-	// A ROOT SIZE ONLY TO A HOST THAT BUILDS AT IT (#1895): an older one would build the image's own, and
-	// a build placed on a host whose process is now below it fails saying so, rather than wait for it.
+	// A RUNNER GOLDEN ONLY TO A HOST THAT RESTORES IT (#2397), and at a root size only to one that builds at it
+	// (#1895), where an older one would build the image's own: a build placed on a host whose process is now below
+	// that fails saying so, rather than wait for it.
 	var minWire int
-	if g.RootDisk > 0 {
-		minWire = nodeapi.VersionGoldenDisk
+	if g.Kind == workspace.GoldenRunner {
+		minWire = nodeapi.RunnerGoldenWire(g.RootDisk)
 
-		if target, ok := c.wire.WorkspaceTargetOf(b.Node); ok && target.Wire < nodeapi.VersionGoldenDisk {
-			return c.failUnlaunched(ctx, g, b, fmt.Sprintf("it is built at a root of "+
-				"%s, and its host's node process speaks wire %d, below the %d that builds at one", g.RootDisk,
-				target.Wire, nodeapi.VersionGoldenDisk))
+		if target, ok := c.wire.WorkspaceTargetOf(b.Node); ok && target.Wire < minWire {
+			what := "it is a runner's golden"
+			if g.RootDisk > 0 {
+				what = fmt.Sprintf("it is built at a root of %s", g.RootDisk)
+			}
+
+			return c.failUnlaunched(ctx, g, b, fmt.Sprintf("%s, and its host's node process speaks wire %d, below "+
+				"the %d that builds and restores one", what, target.Wire, minWire))
 		}
 	}
 
@@ -296,11 +301,13 @@ func (c *Controller) launchBuild(ctx context.Context, g workspace.Golden, b work
 	return err
 }
 
-// heldRoot is body holding g's build's root to what it reserved, in the store it was placed in, where its
-// placement held it (#516 stage 4c); body as it is otherwise.
+// heldRoot is body naming the store g's build was placed in, which its node boots it from or refuses (#2397),
+// whatever the build is, and holding its root to what it reserved where its placement held it (#516 stage 4c).
 func heldRoot(g workspace.Golden, body nodeapi.WorkspaceCommand) nodeapi.WorkspaceCommand {
+	body.Store = g.StoreID
+
 	if g.RootHeld {
-		body.RootHeld, body.RootReserved, body.Store = true, g.ReservedBytes, g.StoreID
+		body.RootHeld, body.RootReserved = true, g.ReservedBytes
 	}
 
 	return body
@@ -329,6 +336,16 @@ func (c *Controller) rootBytesWire(g workspace.Golden) int {
 func (c *Controller) buildBelowItsDiskWire(ctx context.Context, g workspace.Golden, b workspace.Compute) (bool,
 	error,
 ) {
+	// ONE WHOSE HOST IS REGISTERED ON ANOTHER STORE NOW FAILS TOO (#2397): nothing of the store it was placed in is
+	// made there, and the plane delivers it to no such process. A host that names none is could-not-tell.
+	// READ OF THE PROCESS REGISTERED, never of the hosts placement would choose from: a cordoned host keeps its build
+	// charged, and could never drain.
+	if target, ok := c.wire.WorkspaceTargetOf(b.Node); ok && target.Store != "" && g.StoreID != "" &&
+		target.Store != g.StoreID {
+		return true, c.failUnlaunched(ctx, g, b, fmt.Sprintf("it was placed in store %s, and its host is registered "+
+			"on %s now", g.StoreID, target.Store))
+	}
+
 	want := c.rootBytesWire(g)
 	if want == 0 {
 		return false, nil
@@ -359,8 +376,9 @@ func (c *Controller) publish(ctx context.Context, g workspace.Golden) error {
 
 	if b.Phase.Charged() {
 		if _, ok := c.wire.WorkspaceTargetOf(g.Node); ok {
+			// IN THE STORE ITS DISK WAS RECORDED IN (#2397), which a node on another refuses.
 			res, _, err := c.Ask(ctx, g.Node, nodeapi.CommandGoldenShare, nodeapi.WorkspaceCommand{
-				Snapshot: g.Snapshot, Golden: goldenEvidence(g),
+				Snapshot: g.Snapshot, Golden: goldenEvidence(g), Store: g.StoreID,
 			}, nodeplane.WorkspaceDispatch{})
 			if err != nil || !res.OK {
 				// SHARING ONLY LETS ANOTHER HOST FETCH IT: the golden is restorable where

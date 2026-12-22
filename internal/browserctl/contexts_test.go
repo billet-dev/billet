@@ -1255,3 +1255,114 @@ func publishOneVCPUGolden(t *testing.T, h *contextHarness) {
 		t.Fatalf("publish the one-vCPU golden: %v", err)
 	}
 }
+
+// NOTHING IS ASKED OF A HOST REGISTERED ON ANOTHER STORE THAN THE SESSION'S GOLDEN, OR ON NONE (#2397), whose process
+// would never be delivered the start: no golden fetched, no profile pushed and no start, first or asked again once its
+// compute runs; on the golden's store each is.
+func TestNothingIsAskedOfAHostOffTheGoldensStore(t *testing.T) {
+	t.Parallel()
+
+	for _, replayed := range []bool{false, true} {
+		h := newContextHarness(t)
+
+		saver, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID,
+			Persist: true})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		h.pass(t)
+
+		if err := h.c.Release(t.Context(), saver.ID, browser.ReleaseExplicit, "application"); err != nil {
+			t.Fatalf("Release: %v", err)
+		}
+
+		h.pass(t)
+
+		next, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		// TAKEN, AND SAYING NOTHING OF ITS BROWSER: its compute runs, its session still starts, and what was pushed
+		// for it is forgotten, as by a controller that restarted.
+		if replayed {
+			h.wire.mu.Lock()
+			h.wire.answer[nodeapi.CommandBrowserLaunch] = func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+				return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{}}
+			}
+			h.wire.mu.Unlock()
+
+			if err := h.passed(t); err == nil {
+				t.Fatal("a start that said nothing of its browser was taken as one")
+			}
+
+			h.c.forgetPushed(next.ID)
+		} else {
+			// A FIRST START'S HOST HOLDS NO COPY, so its golden would be fetched there.
+			err := h.a.MarkGoldenShared(t.Context(), h.golden)
+			if err == nil {
+				err = h.a.MarkGoldenCopy(t.Context(), h.golden, host, workspace.CopyRemoved)
+			}
+
+			if err != nil {
+				t.Fatalf("share the golden and remove its host's copy: %v", err)
+			}
+		}
+
+		want, phase := []nodeapi.CommandKind{nodeapi.CommandGoldenFetch, nodeapi.CommandBrowserLaunch},
+			workspace.PhasePlaced
+		if replayed {
+			want, phase = []nodeapi.CommandKind{nodeapi.CommandBrowserLaunch}, workspace.PhaseRunning
+		}
+
+		if cmp, err := h.a.WorkspaceCompute(t.Context(), next.ComputeID); err != nil || cmp.Phase != phase {
+			t.Fatalf("replayed %t: the session's compute is %s (%v), want %s", replayed, cmp.Phase, err, phase)
+		}
+
+		h.wire.mu.Lock()
+		h.wire.answer[nodeapi.CommandBrowserLaunch] = aStartedBrowser
+		h.wire.mu.Unlock()
+
+		on := func(store string) (asked []nodeapi.CommandKind, pushes int, err error) {
+			before, _, _ := h.profiles.calls()
+
+			h.wire.mu.Lock()
+			h.wire.on, h.wire.asked = &store, nil
+			h.wire.mu.Unlock()
+
+			h.advance(time.Second)
+			err = h.passed(t)
+
+			h.wire.mu.Lock()
+			defer h.wire.mu.Unlock()
+
+			for _, k := range h.wire.asked {
+				if k == nodeapi.CommandBrowserLaunch || k == nodeapi.CommandGoldenFetch {
+					asked = append(asked, k)
+				}
+			}
+
+			after, _, _ := h.profiles.calls()
+
+			return asked, len(after) - len(before), err
+		}
+
+		for _, off := range []string{"ceph:elsewhere/cache", ""} {
+			if asked, pushes, err := on(off); len(asked) != 0 || pushes != 0 || err == nil ||
+				!strings.Contains(err.Error(), "is registered on store") {
+				t.Errorf("replayed %t, on store %q: asked %v and pushed %d profiles (%v), want nothing", replayed, off,
+					asked, pushes, err)
+			}
+		}
+
+		if asked, pushes, err := on(store); err != nil || pushes != 1 || !slices.Equal(asked, want) {
+			t.Errorf("replayed %t, on the golden's store: asked %v and pushed %d profiles (%v), want %v and one",
+				replayed, asked, pushes, err, want)
+		}
+
+		if got := h.session(t, next.ID); got.State != browser.StateRunning {
+			t.Errorf("replayed %t: the session reads %s, want running", replayed, got.State)
+		}
+	}
+}

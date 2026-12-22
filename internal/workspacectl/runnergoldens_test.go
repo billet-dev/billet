@@ -113,7 +113,11 @@ func newRunnerHarness(t *testing.T) *runnerHarness {
 
 	for i := range regs {
 		reg := &regs[i]
-		reg.WireMin, reg.WireMax, reg.WireVersion = 12, alloc.WorkspaceWireVersion, alloc.WorkspaceWireVersion
+		// SAYING ITS GUEST-DISKS RULES HOLD, which an untrusted tier needs of a host at this wire.
+		reg.GuestDisks = config.GuestDisksHolds
+		// AT THE WIRE THAT RESTORES A RUNNER GOLDEN, below which no launch is delivered one, and no higher: a disk's
+		// is sizedRunnerHarness's.
+		reg.WireMin, reg.WireMax, reg.WireVersion = 12, nodeapi.VersionRunnerGolden, nodeapi.VersionRunnerGolden
 
 		epoch, err := h.a.RegisterNode(t.Context(), *reg)
 		if err != nil {
@@ -238,6 +242,20 @@ func (h *runnerHarness) publish(t *testing.T, id string) {
 	if err := h.a.PublishGolden(t.Context(), id); err != nil {
 		t.Fatalf("PublishGolden: %v", err)
 	}
+}
+
+// register registers node again: on store, at wire, with memory, building goldens.
+func (h *runnerHarness) register(t *testing.T, node, store string, wire int, memory config.ByteSize) {
+	t.Helper()
+
+	epoch, err := h.a.RegisterNode(t.Context(), alloc.NodeRegistration{Name: node, Provider: config.ProviderFirecracker,
+		VCPU: 8, Memory: memory, RunsWorkspaces: true, BuildsGoldens: true, GoldenStore: store,
+		GuestDisks: config.GuestDisksHolds, WireMin: 12, WireMax: wire, WireVersion: wire})
+	if err != nil {
+		t.Fatalf("RegisterNode %s: %v", node, err)
+	}
+
+	h.epochs[node] = epoch
 }
 
 // fail records a golden's build failed.
@@ -463,7 +481,8 @@ func TestARunnerGoldenWithNoRoomWaits(t *testing.T) {
 	// NO HOST BUILDS GOLDENS WITH ROOM: the builder registered again too small for a 2 vCPU build.
 	small := alloc.NodeRegistration{Name: netHost, Provider: config.ProviderFirecracker, VCPU: 1,
 		Memory: 2 * config.GiB, RunsWorkspaces: true, BuildsGoldens: true, GoldenStore: netStore,
-		WireMin: 12, WireMax: alloc.WorkspaceWireVersion, WireVersion: alloc.WorkspaceWireVersion}
+		GuestDisks: config.GuestDisksHolds, WireMin: 12, WireMax: nodeapi.VersionRunnerGolden,
+		WireVersion: nodeapi.VersionRunnerGolden}
 
 	if _, err := h.a.RegisterNode(t.Context(), small); err != nil {
 		t.Fatal(err)
@@ -621,9 +640,14 @@ func TestALaunchNamesItsTiersGoldenOnlyWhereItsHostHoldsACopy(t *testing.T) {
 	named := func(tier config.Tier, node string) *nodeapi.RunnerGolden {
 		t.Helper()
 
-		g, err := golden(t.Context(), tier, node, tier.VCPU, tier.Memory)
+		g, store, err := golden(t.Context(), tier, node, tier.VCPU, tier.Memory)
 		if err != nil {
 			t.Fatalf("RunnerGoldenFor(%s, %s): %v", tier.Label, node, err)
+		}
+
+		// WITH THE STORE IT IS IN, which its launch is held to at delivery (#2397).
+		if g != nil && store != netStore {
+			t.Fatalf("golden %s was named in store %q, want %s", g.ID, store, netStore)
 		}
 
 		return g
@@ -706,18 +730,18 @@ func TestALaunchNamesItsTiersGoldenOnlyWhereItsHostHoldsACopy(t *testing.T) {
 
 	// THE LEASE'S SHAPE DECIDES, never the tier's as edited since: a lease escrowed at another shape is
 	// named none, and one escrowed at the golden's is named it whatever the tier says now.
-	if g, err := golden(t.Context(), tier, netHost, 4, tier.Memory); err != nil || g != nil {
+	if g, _, err := golden(t.Context(), tier, netHost, 4, tier.Memory); err != nil || g != nil {
 		t.Fatalf("a lease of another vCPU count was named %+v (%v)", g, err)
 	}
 
-	if g, err := golden(t.Context(), tier, netHost, tier.VCPU, 2*tier.Memory); err != nil || g != nil {
+	if g, _, err := golden(t.Context(), tier, netHost, tier.VCPU, 2*tier.Memory); err != nil || g != nil {
 		t.Fatalf("a lease of another memory was named %+v (%v)", g, err)
 	}
 
 	edited := tier
 	edited.VCPU = 4
 
-	if g, err := golden(t.Context(), edited, netHost, 2, tier.Memory); err != nil || g == nil ||
+	if g, _, err := golden(t.Context(), edited, netHost, 2, tier.Memory); err != nil || g == nil ||
 		g.ID != small[0].ID {
 		t.Fatalf("a lease escrowed at the golden's shape, of a tier edited since, was named %+v (%v)", g, err)
 	}
@@ -751,10 +775,10 @@ func TestALaunchNamesItsTiersGoldenOnlyWhereItsHostHoldsACopy(t *testing.T) {
 	}
 }
 
-// A RUNNER GOLDEN IS FINGERPRINTED BY THE HOSTS HOLDING ITS COPY (#939), which the loop puts only on its
-// tier's hosts: one that runs no workspaces among them, and never a host that runs workspaces and holds
-// no copy, so a launch's host is known fit before its golden is named there.
-func TestARunnerGoldenIsFingerprintedByTheHostsHoldingItsCopy(t *testing.T) {
+// A SHARED RUNNER GOLDEN IS FINGERPRINTED BY EVERY HOST OF ITS STORE THAT COULD RESTORE IT (#939, #2397): those
+// holding its copy, one that runs no workspaces among them, so a launch's host is known fit before its golden is
+// named there, and one that holds none yet.
+func TestASharedRunnerGoldenIsFingerprintedByTheHostsOfItsStore(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
@@ -793,7 +817,7 @@ func TestARunnerGoldenIsFingerprintedByTheHostsHoldingItsCopy(t *testing.T) {
 		epoch, err := h.a.RegisterNode(ctx, alloc.NodeRegistration{
 			Name: name, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
 			RunsWorkspaces: true, BuildsGoldens: name == netHost, GoldenStore: netStore,
-			WireMin: 12, WireMax: nodeapi.Version, WireVersion: nodeapi.Version,
+			GuestDisks: config.GuestDisksHolds, WireMin: 12, WireMax: nodeapi.Version, WireVersion: nodeapi.Version,
 		})
 		if err != nil {
 			t.Fatalf("RegisterNode %s: %v", name, err)
@@ -805,7 +829,8 @@ func TestARunnerGoldenIsFingerprintedByTheHostsHoldingItsCopy(t *testing.T) {
 	targets := map[string]nodeplane.WorkspaceTarget{}
 	for name, e := range map[string]int64{netHost: h.epochs[netHost], runnerPeer: h.epochs[runnerPeer],
 		tierOnly: epoch} {
-		targets[name] = nodeplane.WorkspaceTarget{Node: name, Incarnation: "one", LedgerEpoch: e, Wire: nodeapi.Version}
+		targets[name] = nodeplane.WorkspaceTarget{Node: name, Incarnation: "one", LedgerEpoch: e, Wire: nodeapi.Version,
+			Store: netStore}
 	}
 
 	wire := &fingerprintWire{targets: targets}
@@ -823,15 +848,15 @@ func TestARunnerGoldenIsFingerprintedByTheHostsHoldingItsCopy(t *testing.T) {
 	var asked []string
 
 	for _, a := range wire.fingerprintsAsked() {
-		if a.body.Golden != nil && a.body.Snapshot == small[0].Snapshot {
+		if a.body.Golden != nil && a.body.Snapshot == small[0].Snapshot && a.body.Store == netStore {
 			asked = append(asked, a.node)
 		}
 	}
 
 	slices.Sort(asked)
 
-	if want := []string{netHost, tierOnly}; !slices.Equal(asked, want) {
-		t.Fatalf("the runner golden was fingerprinted by %v, want the hosts holding its copy %v", asked, want)
+	if want := []string{netHost, runnerPeer, tierOnly}; !slices.Equal(asked, want) {
+		t.Fatalf("the runner golden was fingerprinted by %v, want the hosts of its store %v", asked, want)
 	}
 }
 
@@ -1038,14 +1063,14 @@ func TestALaunchNamesOnlyAGoldenOfItsTiersDisk(t *testing.T) {
 
 	golden := RunnerGoldenFor(h.a)
 
-	if g, err := golden(ctx, sized, netHost, sized.VCPU, sized.Memory); err != nil || g == nil || g.ID != small.ID {
+	if g, _, err := golden(ctx, sized, netHost, sized.VCPU, sized.Memory); err != nil || g == nil || g.ID != small.ID {
 		t.Fatalf("a launch of tier small at its disk named %+v (%v), want %s", g, err, small.ID)
 	}
 
 	unsized := sized
 	unsized.Disk = 0
 
-	if g, err := golden(ctx, unsized, netHost, sized.VCPU, sized.Memory); err != nil || g != nil {
+	if g, _, err := golden(ctx, unsized, netHost, sized.VCPU, sized.Memory); err != nil || g != nil {
 		t.Fatalf("a launch of the tier at the image's own size named %+v (%v), want none", g, err)
 	}
 }
@@ -1132,7 +1157,7 @@ func TestAGoldenBuiltBeforeItsTierNamedADiskIsReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if g, err := RunnerGoldenFor(h.a)(ctx, sized, netHost, sized.VCPU, sized.Memory); err != nil || g != nil {
+	if g, _, err := RunnerGoldenFor(h.a)(ctx, sized, netHost, sized.VCPU, sized.Memory); err != nil || g != nil {
 		t.Fatalf("a launch of the tier at its disk named %+v (%v), the golden of the image's own size", g, err)
 	}
 
@@ -1151,9 +1176,9 @@ func TestAGoldenBuiltBeforeItsTierNamedADiskIsReplaced(t *testing.T) {
 	}
 }
 
-// A BUILD OF A TIER NAMING NO DISK IS SENT AT NONE AND FENCED TO NO WIRE (#1895), so an unsized tier's
-// golden is still built on a host below the wire that builds at a disk.
-func TestABuildAtNoDiskIsFencedToNoWire(t *testing.T) {
+// A BUILD OF A TIER NAMING NO DISK IS SENT AT NONE AND NOT FENCED TO THE DISK'S WIRE (#1895), so an unsized tier's
+// golden is still built on a host below the wire that builds at a disk, where it is restored (#2397).
+func TestABuildAtNoDiskIsNotFencedToTheDisksWire(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
@@ -1189,8 +1214,9 @@ func TestABuildAtNoDiskIsFencedToNoWire(t *testing.T) {
 	defer wire.mu.Unlock()
 
 	if len(wire.asked) != 1 || wire.asked[0].kind != nodeapi.CommandGoldenBuild || wire.asked[0].body.Disk != 0 ||
-		wire.asked[0].fence.MinWire != 0 {
-		t.Fatalf("the build was sent %+v, want one at no disk fenced to no wire", wire.asked)
+		wire.asked[0].fence.MinWire != nodeapi.VersionRunnerGolden {
+		t.Fatalf("the build was sent %+v, want one at no disk fenced to wire %d", wire.asked,
+			nodeapi.VersionRunnerGolden)
 	}
 }
 
@@ -1272,5 +1298,427 @@ func TestARunnerGoldenNoHostCanRestoreIsBuiltAgain(t *testing.T) {
 
 	if got := building(t); len(got) != 1 {
 		t.Fatalf("a golden no holder can restore any more was answered by %d builds, want one", len(got))
+	}
+}
+
+// A RUNNER GOLDEN IS REPLACED ONLY WHERE NO HOST RESTORES IT AND ONE WOULD RESTORE WHAT REPLACES IT (#2397): a holder
+// on another store or kernel is mended by one; a holder below the wire neither keeps a golden nor asks for another,
+// unless a host at the wire that the golden never reaches could build it; could-not-tell keeps it.
+func TestARunnerGoldenIsReplacedOnlyWhereThatMendsIt(t *testing.T) {
+	t.Parallel()
+
+	const (
+		elsewhere = "ceph:b/pool"
+		restores  = nodeapi.VersionRunnerGolden
+		below     = nodeapi.VersionRunnerGolden - 1
+		belowDisk = nodeapi.VersionGoldenDisk - 1
+	)
+
+	host := func(store string, wire int, fingerprint string) alloc.GoldenHost {
+		return alloc.GoldenHost{Store: store, Wire: wire, Fingerprint: fingerprint, Builds: true, Fits: true}
+	}
+	holder := func(store string, wire int, fingerprint string) alloc.GoldenHost {
+		h := host(store, wire, fingerprint)
+		h.Copy = workspace.CopyPresent
+
+		return h
+	}
+	tooSmall := func(h alloc.GoldenHost) alloc.GoldenHost {
+		h.Fits = false
+
+		return h
+	}
+	cannotBuild := func(h alloc.GoldenHost) alloc.GoldenHost {
+		h.Builds = false
+
+		return h
+	}
+
+	g := workspace.Golden{StoreID: netStore, Shared: true, Evidence: workspace.GoldenEvidence{Fingerprint: netFingerprint}}
+	unshared, sized := g, g
+	unshared.Shared, sized.RootDisk = false, 80*config.GiB
+
+	for name, tc := range map[string]struct {
+		golden workspace.Golden
+		hosts  []alloc.GoldenHost
+		want   bool
+	}{
+		"no host":                            {g, nil, false},
+		"no holder, and a builder elsewhere": {g, []alloc.GoldenHost{host(elsewhere, restores, "")}, false},
+		"every holder moved": {g, []alloc.GoldenHost{holder(elsewhere, restores, netFingerprint),
+			holder(elsewhere, restores, "")}, true},
+		"every holder on another kernel": {g, []alloc.GoldenHost{holder(netStore, restores, "sha256:other")}, true},
+		"one holder restores it": {g, []alloc.GoldenHost{holder(elsewhere, restores, ""),
+			holder(netStore, restores, netFingerprint)}, false},
+		"one holder's fingerprint is unknown": {g, []alloc.GoldenHost{holder(elsewhere, restores, ""),
+			holder(netStore, restores, "")}, false},
+		"one holder names no store": {g, []alloc.GoldenHost{holder(elsewhere, restores, ""),
+			holder("", restores, netFingerprint)}, false},
+		"one moved, one below": {g, []alloc.GoldenHost{holder(elsewhere, restores, ""),
+			holder(netStore, below, netFingerprint)}, true},
+		"one moved, one below a disk's wire": {sized, []alloc.GoldenHost{
+			holder(elsewhere, nodeapi.VersionGoldenDisk, ""), holder(netStore, belowDisk, netFingerprint)}, true},
+		"one moved, one at a disk's wire": {sized, []alloc.GoldenHost{
+			holder(elsewhere, nodeapi.VersionGoldenDisk, ""),
+			holder(netStore, nodeapi.VersionGoldenDisk, netFingerprint)}, false},
+		"below alone, wherever and whatever its kernel": {g, []alloc.GoldenHost{holder(elsewhere, below, ""),
+			holder(netStore, below, "sha256:other"), holder(netStore, below, netFingerprint)}, false},
+		"below alone, a builder elsewhere": {g, []alloc.GoldenHost{holder(elsewhere, below, ""),
+			host(elsewhere, restores, "")}, true},
+		"below alone, a host elsewhere that builds none": {g, []alloc.GoldenHost{holder(netStore, below, ""),
+			cannotBuild(host(elsewhere, restores, ""))}, false},
+		"too small alone, a builder of another kernel": {g, []alloc.GoldenHost{
+			tooSmall(holder(netStore, restores, netFingerprint)), host(netStore, restores, "sha256:other")}, true},
+		"below alone, a builder elsewhere too small": {g, []alloc.GoldenHost{holder(netStore, below, ""),
+			tooSmall(host(elsewhere, restores, ""))}, false},
+		"below alone, a builder elsewhere below too": {g, []alloc.GoldenHost{holder(netStore, below, ""),
+			host(elsewhere, below, "")}, false},
+		"below alone, a builder naming no store": {unshared, []alloc.GoldenHost{holder(netStore, below, ""),
+			host("", restores, "")}, false},
+		"below alone, one still to be copied to": {g, []alloc.GoldenHost{holder(netStore, below, ""),
+			host(elsewhere, restores, ""), host(netStore, restores, "")}, false},
+		"below alone, unshared, a builder in its store": {unshared, []alloc.GoldenHost{
+			holder(netStore, below, netFingerprint), host(netStore, restores, "")}, true},
+		"below alone, a builder in its store on another kernel": {g, []alloc.GoldenHost{
+			holder(netStore, below, netFingerprint), host(netStore, restores, "sha256:other")}, true},
+	} {
+		if got := replacementMends(&tc.golden, tc.hosts); got != tc.want {
+			t.Errorf("%s: a replacement mends it %t, want %t", name, got, tc.want)
+		}
+	}
+}
+
+// A HOST IS JUDGED BY ITS CURRENT REGISTRATION ALONE (#2397): one that registered at the wire since, on its golden's
+// store, has no fingerprint recorded under it yet, which keeps the golden though the other holder moved.
+func TestAHolderThatUpgradedKeepsItsRunnerGolden(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newRunnerHarness(t)
+	h.pass(t)
+
+	first := h.runners(t, "runner:small")
+	if len(first) != 1 {
+		t.Fatalf("the ledger holds %+v, want one golden", first)
+	}
+
+	h.publish(t, first[0].ID)
+
+	if err := h.a.MarkGoldenCopy(ctx, first[0].ID, runnerPeer, workspace.CopyPresent); err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := h.a.Golden(ctx, first[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tier := runnerTier("small", config.StartSnapshot)
+
+	h.register(t, netHost, "ceph:b/pool", nodeapi.VersionRunnerGolden, 16*config.GiB)
+	h.register(t, runnerPeer, netStore, nodeapi.VersionRunnerGolden-1, 16*config.GiB)
+
+	if err := h.a.RecordNodeFingerprint(ctx, runnerPeer, h.epochs[runnerPeer], g.FingerprintKey(),
+		"sha256:another-kernel"); err != nil {
+		t.Fatal(err)
+	}
+
+	if !h.r.unrestorable(ctx, &tier, &g) {
+		t.Fatal("one holder moved and one is below the wire, and the golden was kept")
+	}
+
+	h.register(t, runnerPeer, netStore, nodeapi.VersionRunnerGolden, 16*config.GiB)
+
+	if h.r.unrestorable(ctx, &tier, &g) {
+		t.Error("a holder at the wire whose fingerprint is not recorded under its registration did not keep the golden")
+	}
+
+	// READ WITH THE GOLDEN AS IT IS NOW, shared since the caller read it.
+	if err := h.a.MarkGoldenShared(ctx, g.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	now, hosts, err := h.a.GoldenHosts(ctx, tier, g.ID)
+	if err != nil || now.ID != g.ID || !now.Shared {
+		t.Fatalf("the golden reads %+v (%v), want it shared", now, err)
+	}
+
+	i := slices.IndexFunc(hosts, func(o alloc.GoldenHost) bool { return o.Name == runnerPeer })
+	if i < 0 {
+		t.Fatalf("the tier's hosts are %+v, want %s among them", hosts, runnerPeer)
+	}
+
+	if want := (alloc.GoldenHost{Name: runnerPeer, Store: netStore, Wire: nodeapi.VersionRunnerGolden, Builds: true,
+		Fits: true, Copy: workspace.CopyPresent}); hosts[i] != want {
+		t.Errorf("the upgraded holder reads %+v, want %+v", hosts[i], want)
+	}
+}
+
+// A RUNNER GOLDEN'S REPLACEMENT IS NEVER BUILT WHERE NONE IS RESTORED (#2397): with its builder moved to another
+// store and full, its peer below the wire is not given the build, which would publish a golden no host of the tier
+// starts from and nothing would then replace; once the builder has room the build is its, and is kept.
+func TestARunnerGoldensReplacementIsBuiltOnlyWhereItIsRestored(t *testing.T) {
+	t.Parallel()
+
+	const elsewhere = "ceph:b/pool"
+
+	ctx := t.Context()
+	h := newRunnerHarness(t)
+	h.reconfigure(t, runnerTier("small", config.StartSnapshot))
+	h.pass(t)
+
+	first := h.runners(t, "runner:small")
+	if len(first) != 1 || first[0].Node != netHost {
+		t.Fatalf("the ledger holds %+v, want one golden on %s", first, netHost)
+	}
+
+	h.publish(t, first[0].ID)
+
+	if err := h.a.MarkGoldenCopy(ctx, first[0].ID, runnerPeer, workspace.CopyPresent); err != nil {
+		t.Fatal(err)
+	}
+
+	building := func() []workspace.Golden {
+		var out []workspace.Golden
+
+		for _, g := range h.runners(t, "runner:small") {
+			if g.State == workspace.GoldenBuilding {
+				out = append(out, g)
+			}
+		}
+
+		return out
+	}
+
+	// THE PEER COULD BUILD, but for its wire; the builder has moved and has no room.
+	h.register(t, runnerPeer, netStore, nodeapi.VersionRunnerGolden-1, 16*config.GiB)
+	h.register(t, netHost, elsewhere, nodeapi.VersionRunnerGolden, config.GiB)
+	h.pass(t)
+
+	if got := building(); len(got) != 0 {
+		t.Fatalf("a replacement was placed on %s, want none until a host that restores it has room", got[0].Node)
+	}
+
+	h.register(t, netHost, elsewhere, nodeapi.VersionRunnerGolden, 16*config.GiB)
+	h.now = h.now.Add(runnerRetryMost)
+	h.pass(t)
+
+	next := building()
+	if len(next) != 1 || next[0].Node != netHost || next[0].StoreID != elsewhere {
+		t.Fatalf("the replacement is %+v, want one on %s in %s", next, netHost, elsewhere)
+	}
+
+	h.publish(t, next[0].ID)
+
+	if err := h.a.RecordNodeFingerprint(ctx, netHost, h.epochs[netHost], next[0].FingerprintKey(),
+		netFingerprint); err != nil {
+		t.Fatal(err)
+	}
+
+	// A LAUNCH THERE IS NAMED IT, IN ITS STORE.
+	tier := runnerTier("small", config.StartSnapshot)
+	if given, in, err := RunnerGoldenFor(h.a)(ctx, tier, netHost, tier.VCPU, tier.Memory); err != nil ||
+		given == nil || given.ID != next[0].ID || in != elsewhere {
+		t.Fatalf("a launch on %s is named %+v in %q (%v), want the replacement %s", netHost, given, in, err, next[0].ID)
+	}
+
+	h.now = h.now.Add(2 * runnerStaleEvery)
+	h.pass(t)
+
+	if got := building(); len(got) != 0 {
+		t.Errorf("a replacement its builder restores was built again: %+v", got)
+	}
+}
+
+// A RUNNER GOLDEN'S BUILD PLACED ON A HOST WHOSE PROCESS IS NOW BELOW THE WIRE THAT RESTORES ONE FAILS (#2397),
+// nothing sent, whatever its root's size.
+func TestARunnerGoldensBuildIsSentOnlyToAHostThatRestoresIt(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newRunnerHarness(t)
+	h.pass(t)
+
+	g := h.runners(t, "runner:small")[0]
+
+	b, err := h.a.WorkspaceCompute(ctx, g.BuilderCompute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wire := &fingerprintWire{targets: map[string]nodeplane.WorkspaceTarget{netHost: {Node: netHost, Incarnation: "one",
+		LedgerEpoch: h.epochs[netHost], Wire: nodeapi.VersionRunnerGolden - 1, Store: netStore}}}
+
+	c, err := New(h.a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+		slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.launchBuild(ctx, g, b); err != nil {
+		t.Fatalf("launchBuild: %v", err)
+	}
+
+	if got, err := h.a.Golden(ctx, g.ID); err != nil || got.State != workspace.GoldenFailed || len(wire.asked) != 0 {
+		t.Errorf("the golden is %s (%v) and its host was asked %d commands, want failed and none", got.State, err,
+			len(wire.asked))
+	}
+}
+
+// A HOST TOO SMALL FOR ONE OF THE TIER'S RUNNERS NEITHER KEEPS ITS GOLDEN NOR BUILDS ANOTHER (#2397): no lease is ever
+// placed there, whatever it holds.
+func TestAHostTooSmallForItsTierKeepsNoRunnerGolden(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newRunnerHarness(t)
+	h.pass(t)
+
+	first := h.runners(t, "runner:small")
+	if len(first) != 1 {
+		t.Fatalf("the ledger holds %+v, want one golden", first)
+	}
+
+	h.publish(t, first[0].ID)
+
+	if err := h.a.MarkGoldenCopy(ctx, first[0].ID, runnerPeer, workspace.CopyPresent); err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := h.a.Golden(ctx, first[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tier := runnerTier("small", config.StartSnapshot)
+
+	h.register(t, netHost, "ceph:b/pool", nodeapi.VersionRunnerGolden, 16*config.GiB)
+
+	for memory, kept := range map[config.ByteSize]bool{tier.Memory: true, config.GiB: false} {
+		h.register(t, runnerPeer, netStore, nodeapi.VersionRunnerGolden, memory)
+
+		if err := h.a.RecordNodeFingerprint(ctx, runnerPeer, h.epochs[runnerPeer], g.FingerprintKey(),
+			netFingerprint); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := h.r.unrestorable(ctx, &tier, &g); got == kept {
+			t.Errorf("a holder of %s that restores it: unrestorable %t, want %t", memory, got, !kept)
+		}
+	}
+
+	// THE SOLE HOLDER TOO SMALL, SEEN AS ONE, and the other host, which holds none, able to build another in its store.
+	if err := h.a.MarkGoldenCopy(ctx, g.ID, netHost, workspace.CopyRemoved); err != nil {
+		t.Fatal(err)
+	}
+
+	h.register(t, runnerPeer, netStore, nodeapi.VersionRunnerGolden, config.GiB)
+
+	_, hosts, err := h.a.GoldenHosts(ctx, tier, g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	i := slices.IndexFunc(hosts, func(o alloc.GoldenHost) bool { return o.Name == runnerPeer })
+	if i < 0 || hosts[i].Fits || hosts[i].Copy != workspace.CopyPresent {
+		t.Fatalf("the tier's hosts are %+v, want %s among them, holding a copy and too small", hosts, runnerPeer)
+	}
+
+	if !h.r.unrestorable(ctx, &tier, &g) {
+		t.Error("a golden whose sole holder is too small was kept, though another host could build one")
+	}
+}
+
+// A HOST OF A SHARED RUNNER GOLDEN'S STORE THAT HOLDS NO COPY IS ASKED ITS FINGERPRINT (#2397), since one of another
+// kernel refuses the copy: recorded, it is a host the golden never reaches, and a tier whose one holder is below the
+// wire is built another there. Until the golden is shared, and below the wire, it is asked nothing.
+func TestAHostTheRunnerGoldenNeverReachesIsFingerprinted(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newRunnerHarness(t)
+	h.pass(t)
+
+	first := h.runners(t, "runner:small")
+	if len(first) != 1 {
+		t.Fatalf("the ledger holds %+v, want one golden", first)
+	}
+
+	h.publish(t, first[0].ID)
+	h.register(t, netHost, netStore, nodeapi.VersionRunnerGolden-1, 16*config.GiB)
+
+	tier := runnerTier("small", config.StartSnapshot)
+
+	asked := func(peerWire int, share bool) bool {
+		t.Helper()
+
+		h.register(t, runnerPeer, netStore, peerWire, 16*config.GiB)
+
+		// THE BUILDER IS NOT REACHED, so nothing but share shares the golden.
+		wire := &fingerprintWire{targets: map[string]nodeplane.WorkspaceTarget{runnerPeer: {Node: runnerPeer,
+			Incarnation: "one", LedgerEpoch: h.epochs[runnerPeer], Wire: peerWire, Store: netStore}}}
+
+		c, err := New(h.a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+			slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if share {
+			if err := h.a.MarkGoldenShared(ctx, first[0].ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := c.fingerprints(ctx); err != nil {
+			t.Fatalf("fingerprints: %v", err)
+		}
+
+		return slices.ContainsFunc(wire.fingerprintsAsked(), func(a fingerprintAsk) bool { return a.node == runnerPeer })
+	}
+
+	if asked(nodeapi.VersionRunnerGolden, false) {
+		t.Error("a host without a copy was asked of a golden not shared, whose record it cannot read")
+	}
+
+	if asked(nodeapi.VersionRunnerGolden-1, true) {
+		t.Error("a host below the wire that restores a runner golden was asked its fingerprint")
+	}
+
+	// SHARED SINCE ITS CALLER READ IT, it may still be copied to a host at the wire not fingerprinted yet, which keeps it.
+	h.register(t, runnerPeer, netStore, nodeapi.VersionRunnerGolden, 16*config.GiB)
+
+	if g := first[0]; g.Shared || h.r.unrestorable(ctx, &tier, &g) {
+		t.Errorf("a golden read before it was shared (%t) is replaced, though it may still be copied", !g.Shared)
+	}
+
+	// NOR IS A HOST ITS TIER IS NEVER PLACED ON, which may hold no such image and would be asked again every pass.
+	pinned := runnerTier("small", config.StartSnapshot)
+	pinned.Node = netHost
+	h.reconfigure(t, pinned)
+
+	if asked(nodeapi.VersionRunnerGolden, true) {
+		t.Error("a host the tier is pinned away from was asked its fingerprint for the tier's golden")
+	}
+
+	// NOR IS ANY OF THE TIER'S FOR A GOLDEN OF ITS IMAGE BEFORE, published until its replacement is.
+	moved := runnerTier("small", config.StartSnapshot)
+	moved.Image = "ubuntu-2204-x64"
+	h.reconfigure(t, moved)
+
+	if asked(nodeapi.VersionRunnerGolden, true) {
+		t.Error("a host was asked its fingerprint for a golden of the image its tier has left")
+	}
+
+	h.reconfigure(t, defaultRunnerTiers()...)
+
+	if !asked(nodeapi.VersionRunnerGolden, true) {
+		t.Fatal("a host the shared golden could be copied to was not asked its fingerprint")
+	}
+
+	// THE FAKE'S FINGERPRINT IS ANOTHER THAN THE GOLDEN'S.
+	g := first[0]
+	if !h.r.unrestorable(ctx, &tier, &g) {
+		t.Error("a tier whose one holder is below the wire, and whose other host is of another kernel, keeps its golden")
 	}
 }

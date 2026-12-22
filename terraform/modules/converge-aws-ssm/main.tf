@@ -216,7 +216,8 @@ resource "aws_iam_openid_connect_provider" "github" {
 }
 
 resource "aws_iam_role" "ci" {
-  name = "${var.name}-ci"
+  name                 = "${var.name}-ci"
+  max_session_duration = var.max_session_duration
 
   # AN EXACT SUBJECT, AND ONE REPOSITORY IS NOT ENOUGH ON ITS OWN.
   #
@@ -320,19 +321,26 @@ resource "aws_iam_role_policy" "ci" {
         Resource = "arn:aws:ssm:*:*:document/SSM-SessionManagerRunShell"
       },
       {
-        # ONLY THIS CALLER'S OWN SESSIONS. Terminate and resume on "*" is
-        # authority over other people's sessions, which a converge never needs.
+        # ONLY THIS CALLER'S OWN SESSIONS, by the tag Systems Manager puts on each
+        # one with the aws:userid that opened it. Authority over other people's
+        # sessions is something a converge never needs.
+        #
+        # NEVER BY THE SESSION'S NAME: an assumed role's aws:userid is
+        # <role id>:<session name>, and its sessions are named <session name>-<suffix>,
+        # so session/$${aws:userid}-* matches none of them and refuses the role its
+        # own (measured 2026-12-22, #2417). The tag's condition ended the caller's own
+        # and refused another role's and another session name's; the same role under
+        # the same session name is the same caller to it.
+        #
+        # OpenDataChannel is here as AWS's guide has it. A session carried its
+        # commands with it granted, absent and denied that day, so nothing rests on
+        # it, and a converge would stop the day AWS began to ask for it.
         Effect   = "Allow"
-        Action   = ["ssm:TerminateSession", "ssm:ResumeSession"]
-        Resource = "arn:aws:ssm:*:*:session/$${aws:userid}-*"
-      },
-      {
-        # WITHOUT THIS THE SESSION OPENS AND CARRIES NOTHING. The control channel
-        # is ssm:*, the DATA channel is ssmmessages:*, and a policy with only the
-        # former produces a session that connects and then stalls.
-        Effect   = "Allow"
-        Action   = ["ssmmessages:OpenDataChannel"]
-        Resource = "arn:aws:ssm:*:*:session/$${aws:userid}-*"
+        Action   = ["ssm:TerminateSession", "ssm:ResumeSession", "ssmmessages:OpenDataChannel"]
+        Resource = "arn:aws:ssm:*:*:session/*"
+        Condition = {
+          StringEquals = { "ssm:resourceTag/aws:ssmmessages:session-id" = "$${aws:userid}" }
+        }
       },
       {
         # SCOPEABLE, and it was grouped with the fleet describes by assumption.

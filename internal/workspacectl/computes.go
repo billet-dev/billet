@@ -789,7 +789,7 @@ func (c *Computes) EnsureGolden(ctx context.Context, node string, g workspace.Go
 	}
 
 	res, _, err := c.Ask(ctx, node, nodeapi.CommandGoldenFetch, nodeapi.WorkspaceCommand{
-		Snapshot: g.Snapshot, Golden: goldenEvidence(g),
+		Snapshot: g.Snapshot, Golden: goldenEvidence(g), Store: g.StoreID,
 	}, nodeplane.WorkspaceDispatch{})
 	if err != nil {
 		return false, err

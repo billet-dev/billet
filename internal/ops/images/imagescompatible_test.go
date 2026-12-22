@@ -2,16 +2,20 @@ package images
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/provider/firecracker"
 	"github.com/billet-dev/billet/internal/store/ceph"
 )
@@ -79,7 +83,7 @@ func TestExactPinMismatchCannotBeRepairedByPromotingAnotherGeneration(t *testing
 
 func TestFailedLegacyExactPinCompatibilityBootRequiresAPinChange(t *testing.T) {
 	err := compatibilityBootFailure("ubuntu-2404-x64@g20260815033431", false,
-		os.ErrDeadlineExceeded)
+		imageFailed(os.ErrDeadlineExceeded))
 
 	if got := cli.ExitStatus(err); got == 2 {
 		t.Fatalf("exact-pin boot failure exit status = %d, which asks the role to pull an unused replacement", got)
@@ -91,7 +95,7 @@ func TestFailedLegacyExactPinCompatibilityBootRequiresAPinChange(t *testing.T) {
 
 func TestFailedFloatingCompatibilityBootRequestsAReplacement(t *testing.T) {
 	err := compatibilityBootFailure("ubuntu-2404-x64@g20260815033431", true,
-		os.ErrDeadlineExceeded)
+		imageFailed(os.ErrDeadlineExceeded))
 
 	if got := cli.ExitStatus(err); got != 2 {
 		t.Fatalf("floating boot failure exit status = %d, want replacement status 2", got)
@@ -250,6 +254,20 @@ type fakeCompatibleStore struct {
 	generation string
 	resolveErr error
 	resolved   []string
+	// store is the store this client binds a check to (#2397), and bound the store each contract read ran bound to.
+	store string
+	bound []string
+}
+
+// compatiblePin marks a context a fakeCompatibleStore bound, by that client.
+type compatiblePin struct{ client *fakeCompatibleStore }
+
+func (f *fakeCompatibleStore) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	if expected != "" && expected != f.store {
+		return ctx, "", errors.New("the store is " + f.store + ", not " + expected)
+	}
+
+	return context.WithValue(ctx, compatiblePin{f}, f.store), f.store, nil
 }
 
 func (f *fakeCompatibleStore) NewestVerifiedForContract(context.Context, string, string) (ceph.Generation, bool, error) {
@@ -274,7 +292,14 @@ func (f *fakeCompatibleStore) VerifiedGenerations(context.Context, string) (map[
 	return map[string]bool{f.generation: true}, nil
 }
 
-func (f *fakeCompatibleStore) GuestContract(context.Context, string, string) (string, bool, error) {
+func (f *fakeCompatibleStore) GuestContract(ctx context.Context, _, _ string) (string, bool, error) {
+	bound := ""
+	if store, ok := ctx.Value(compatiblePin{f}).(string); ok {
+		bound = store
+	}
+
+	f.bound = append(f.bound, bound)
+
 	return firecracker.GuestContract, true, nil
 }
 
@@ -317,12 +342,8 @@ func TestImagesCompatibleRefusesAnExactPinOfAnotherMachine(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &fakeCompatibleStore{generation: generation, resolveErr: tc.resolveErr}
 
-			restore := openCompatibleStore
-			t.Cleanup(func() { openCompatibleStore = restore })
-			openCompatibleStore = func(*config.Config) (compatibleStore, error) { return store, nil }
-
 			var out strings.Builder
-			err := checkImageCompatible(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, &config.Config{},
+			err := checkImageCompatible(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, store,
 				"", exact, time.Minute)
 
 			if len(store.resolved) != 1 || store.resolved[0] != exact {
@@ -352,5 +373,427 @@ func TestImagesCompatibleRefusesAnExactPinOfAnotherMachine(t *testing.T) {
 				t.Errorf("a record that could not be read was answered with advice to move the pin: %v", err)
 			}
 		})
+	}
+}
+
+// EVERY IMAGE OF ONE COMPATIBILITY CHECK IS ASKED OF ONE CLUSTER (#2397): the store is opened and bound once, so a
+// configuration that moves between two images leaves the second asked of the first's.
+func TestEveryImageOfACompatibilityCheckIsAskedOfOneCluster(t *testing.T) {
+	const generation = "g20260815033431"
+
+	a := &fakeCompatibleStore{generation: generation, store: "ceph:a/billet-cache"}
+	b := &fakeCompatibleStore{generation: generation, store: "ceph:b/billet-cache"}
+	opened := 0
+
+	restore := openCompatibleStore
+	t.Cleanup(func() { openCompatibleStore = restore })
+	openCompatibleStore = func(*config.Config) (compatibleStore, error) {
+		opened++
+		if opened > 1 {
+			return b, nil
+		}
+
+		return a, nil
+	}
+
+	var out strings.Builder
+
+	refresh, err := checkImagesCompatible(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, &config.Config{}, "",
+		[]string{"one@" + generation, "two@" + generation}, time.Minute)
+	if err != nil || len(refresh) != 0 {
+		t.Fatalf("checkImagesCompatible = %v, %v; want both images compatible", refresh, err)
+	}
+
+	if !slices.Equal(a.bound, []string{a.store, a.store}) || len(b.bound) != 0 {
+		t.Errorf("the images were asked of A bound to %v and of B %v, want both of A, bound", a.bound, b.bound)
+	}
+}
+
+// A STORE A VERIFICATION COULD NOT BE HELD TO ASKS FOR NO REPLACEMENT (#2397), measured to be another or unreadable, or
+// a leftover probe's root in another: a host upgrade reads exit 2 as leave to pull, and none of these says anything of the
+// guest.
+func TestAStoreNotHeldNeverAsksForAReplacement(t *testing.T) {
+	bound, err := pinStore(t.Context(), bindingStore{"ceph:a/billet-cache"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, elsewhere := pinTo(bound, bindingStore{"ceph:b/billet-cache"})
+	_, unread := pinStore(t.Context(), unreadableStore{})
+
+	for name, cause := range map[string]error{"elsewhere": elsewhere, "unreadable": unread,
+		"a leftover probe elsewhere":   fmt.Errorf("destroy the probe: %w", probeElsewhere{}),
+		"a leftover probe not cleared": errors.New("release the claims: no space left"),
+		"a launch refused its store":   imageFailed(probeElsewhere{})} {
+		if cause == nil {
+			t.Errorf("%s: the store was held to", name)
+
+			continue
+		}
+
+		err := compatibilityBootFailure("ubuntu-2404-x64@g20260815033431", true,
+			fmt.Errorf("billet images verify: %w", cause))
+		if got := cli.ExitStatus(err); got == 2 || !errors.Is(err, cause) {
+			t.Errorf("%s: the refusal exits %d (%v), want could-not-tell, never a replacement asked", name, got, err)
+		}
+	}
+}
+
+// unreadableStore is a store whose cluster cannot be read.
+type unreadableStore struct{}
+
+func (unreadableStore) PinStore(ctx context.Context, _ string) (context.Context, string, error) {
+	return ctx, "", errors.New("ceph: read the monitor map: timed out")
+}
+
+// probeElsewhere is a disk's refusal of a root another store holds, as the Ceph client says it.
+type probeElsewhere struct{}
+
+func (probeElsewhere) Error() string {
+	return "ceph: this node's store is not the one the operation expects"
+}
+func (probeElsewhere) StoreElsewhere() bool { return true }
+
+// A COMMAND ANOTHER RUNS IS REFUSED BEFORE ITS BACKEND WHERE THE CONFIGURATION MOVED (#2397): a refresh's pull and
+// reap, and a pull's verification, open no store and dispatch to no other backend once the file names another
+// provider or image pool, or cannot be read; the file it began with is taken.
+func TestANestedImageCommandIsRefusedWhereTheConfigurationMoved(t *testing.T) {
+	path := firecrackerRefreshConfig(t, "")
+
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	held, _, err := loadHeldConfig(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := loadHeldConfig(held, path); err != nil {
+		t.Fatalf("a nested command of the same configuration was refused: %v", err)
+	}
+
+	opened := 0
+	publisher, reaper := openGenerationPublisher, openReapStore
+	t.Cleanup(func() { openGenerationPublisher, openReapStore = publisher, reaper })
+	openGenerationPublisher = func(*config.Config) (generationPublisher, error) {
+		opened++
+
+		return nil, errors.New("opened")
+	}
+	openReapStore = func(*config.Config) (reapStore, error) {
+		opened++
+
+		return nil, errors.New("opened")
+	}
+
+	cephBlock := "  ceph:\n    image_pool: billet-images\n    cache_pool: billet-cache\n"
+	firecrackerBlock := "  firecracker:\n    kernel_image: /var/lib/billet/kernels/vmlinux\n    bridge: billet0\n"
+	docker := strings.NewReplacer("provider: firecracker", "provider: docker", cephBlock, "", firecrackerBlock, "",
+		"image: ubuntu-2404-x64@verified", "image: ubuntu:24.04").
+		Replace(string(body))
+
+	for name, moved := range map[string]string{
+		"another node name":  strings.Replace(string(body), "name: epyc-1", "name: epyc-2", 1),
+		"another image pool": strings.Replace(string(body), "image_pool: billet-images", "image_pool: others", 1),
+		"another provider":   docker,
+		"unreadable":         "node: [",
+	} {
+		if moved == string(body) {
+			t.Fatalf("%s: the configuration did not change", name)
+		}
+
+		if err := os.WriteFile(path, []byte(moved), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if name == "unreadable" {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, _, err := loadHeldConfig(held, path); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a file that is gone answered %v, want its read's own error kept", err)
+			}
+		} else {
+			if _, err := config.Load(path); err != nil {
+				t.Fatalf("%s: the configuration does not load, so it proves nothing: %v", name, err)
+			}
+		}
+
+		for command, run := range map[string]func() error{
+			"pull": func() error {
+				return cmdImagesPull(held, processEnv(), []string{"--config", path, "ubuntu-2404-x64"})
+			},
+			"verify": func() error {
+				return cmdImagesVerify(held, processEnv(), []string{"--config", path, "ubuntu-2404-x64@g20260815033431"})
+			},
+			"reap": func() error {
+				return cmdImagesReap(held, processEnv(), []string{"--config", path, "ubuntu-2404-x64"})
+			},
+		} {
+			if err := run(); !errors.Is(err, errStoreNotHeld) {
+				t.Errorf("%s: a nested %s answered %v, want it refused as not held", name, command, err)
+			}
+		}
+	}
+
+	if opened != 0 {
+		t.Errorf("the refused commands opened a store %d times, want none", opened)
+	}
+}
+
+// A REFRESH WHOSE CONFIGURATION CHANGES DURING ITS PULL REAPS NOTHING (#2397), driven through the refresh itself: the
+// reap would keep only what the new file pins, so a generation a tier was pinned to when the refresh began could go.
+func TestARefreshWhoseConfigurationChangedReapsNothing(t *testing.T) {
+	reap, reaper := refreshReap, openReapStore
+	run := stageRefresh(t, fakeRefreshStore{newest: older, found: true}, channelBuilt)
+	refreshReap = reap
+
+	t.Cleanup(func() { openReapStore = reaper })
+
+	opened := 0
+	openReapStore = func(*config.Config) (reapStore, error) {
+		opened++
+
+		return nil, errors.New("opened")
+	}
+
+	path := firecrackerRefreshConfig(t, "")
+
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	refreshPull = func(_ context.Context, _ cli.Env, _, image string) error {
+		run.pulled = append(run.pulled, image)
+
+		return os.WriteFile(path, []byte(strings.Replace(string(body), "vcpu: 2", "vcpu: 4", 1)), 0o600)
+	}
+
+	err = cmdImagesRefresh(t.Context(), processEnv(), []string{"--config", path})
+	if !errors.Is(err, errStoreNotHeld) || len(run.pulled) != 1 || opened != 0 {
+		t.Errorf("the refresh answered %v having pulled %v and opened the reap's store %d times; want its reap "+
+			"refused, nothing opened", err, run.pulled, opened)
+	}
+}
+
+// THE NODE A NESTED COMMAND ACTS AS IS THE ONE THE OPERATION BEGAN AS (#2397), though its file is the same: a file
+// naming none takes the host's name, by which a completion removes roots; and the same bytes refused on a later
+// load are could-not-tell.
+func TestANestedImageCommandActsAsTheSameNode(t *testing.T) {
+	path := firecrackerRefreshConfig(t, "")
+
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	digest := sha256.Sum256(body)
+
+	other := context.WithValue(t.Context(), heldConfigKey{}, heldConfig{digest: digest, node: "epyc-2"})
+	if _, _, err := loadHeldConfig(other, path); !errors.Is(err, errStoreNotHeld) {
+		t.Errorf("a nested command as another node answered %v, want it refused as not held", err)
+	}
+
+	same := context.WithValue(t.Context(), heldConfigKey{}, heldConfig{digest: digest, node: "epyc-1"})
+	if _, _, err := loadHeldConfig(same, path); err != nil {
+		t.Errorf("a nested command as the same node was refused: %v", err)
+	}
+
+	invalid := []byte("node: [")
+	if err := os.WriteFile(path, invalid, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	refused := context.WithValue(t.Context(), heldConfigKey{}, heldConfig{digest: sha256.Sum256(invalid)})
+	if _, _, err := loadHeldConfig(refused, path); !errors.Is(err, errStoreNotHeld) {
+		t.Errorf("the same bytes refused on a later load answered %v, want could-not-tell", err)
+	}
+}
+
+// A VERIFICATION THAT LOST ITS PROBE LOCK BEFORE ITS LAUNCH BOOTED NOTHING (#2397), and says so, so a compatibility
+// check asks for no replacement.
+func TestAProbeWhoseLockIsLostBootsNothing(t *testing.T) {
+	listen := listenGuestReport
+	t.Cleanup(func() { listenGuestReport = listen })
+	listenGuestReport = func(context.Context, string, int, string, chan<- string,
+	) (*http.Server, string, <-chan error, error) {
+		return &http.Server{ReadHeaderTimeout: time.Second}, "127.0.0.1:7719", nil, nil
+	}
+
+	backend := &completionBackend{t: t}
+
+	err := verifyGuestImage(t.Context(), processEnv(), backend, "billet0", 0, "ubuntu-2404-x64@g20260815033431",
+		"lease", 1<<30, time.Second, func() error { return errProbeLockContended }, nil)
+	if err == nil || errors.Is(err, errImageFailed) || len(backend.launched) != 0 {
+		t.Fatalf("a probe whose lock is lost answered %v and launched %d, want nothing booted", err,
+			len(backend.launched))
+	}
+
+	if got := cli.ExitStatus(compatibilityBootFailure("ubuntu-2404-x64@g20260815033431", true, err)); got == 2 {
+		t.Error("a lost lock asked for a replacement image")
+	}
+}
+
+// A GUEST THAT PASSED WHOSE PROBE COULD NOT BE CLEANED UP, AND A LISTENER THAT COULD NOT START, SAY NOTHING OF THE
+// IMAGE (#2397), while a guest that never reported does: only the last asks for a replacement.
+func TestOnlyTheImagesOwnFailureAsksForAReplacement(t *testing.T) {
+	const image = "ubuntu-2404-x64@g20260815033431"
+
+	listen := listenGuestReport
+	t.Cleanup(func() { listenGuestReport = listen })
+
+	run := func(backend *completionBackend, listenErr error, check func(string, string) error,
+		hold, kept func() error, verdict, cleanup string,
+	) error {
+		t.Helper()
+
+		listenGuestReport = func(_ context.Context, _ string, _ int, _ string, report chan<- string,
+		) (*http.Server, string, <-chan error, error) {
+			backend.reports = report
+
+			return &http.Server{ReadHeaderTimeout: time.Second}, "127.0.0.1:7719", nil, listenErr
+		}
+
+		probe := verificationProbe(processEnv(), image, "lease", 1<<30, 50*time.Millisecond)
+		probe.check, probe.kept = check, kept
+		result := runGuestProbe(t.Context(), processEnv(), backend, "billet0", 0, probe, hold)
+
+		// EACH FAILS FOR ITS OWN REASON, or the classification below judges another.
+		for _, part := range []struct {
+			got  error
+			want string
+		}{{result.verdict, verdict}, {result.cleanup, cleanup}} {
+			if (part.got == nil) != (part.want == "") ||
+				(part.got != nil && !strings.Contains(part.got.Error(), part.want)) {
+				t.Fatalf("the probe answered %v, cleaned up %v; want %q and %q", result.verdict, result.cleanup,
+					verdict, cleanup)
+			}
+		}
+
+		return compatibilityBootFailure(image, true, errors.Join(result.verdict, result.cleanup))
+	}
+
+	passes := func(string, string) error { return nil }
+	stopped := func(report string) *completionBackend {
+		return &completionBackend{t: t, report: report, destroyTeardown: provider.TeardownStopped}
+	}
+
+	asked := 0
+	lostAfter := func() error {
+		asked++
+		if asked == 1 {
+			return nil
+		}
+
+		return errProbeLockContended
+	}
+
+	// THE LOCK MOVED UNDER THE RUN, though hold took its name again since: another verification's cleanup may have
+	// ended this run's guest, but never written its report.
+	stillHeld := func() error { return nil }
+	moved := func() error { return errors.New("now names a different file") }
+
+	// MOVED ONCE LAUNCHED, AND TAKEN AGAIN BY THE CLEANUP'S HOLD, as lock.hold does: asked after it, the lock looks kept.
+	retaking := func(backend *completionBackend) (*completionBackend, func() error, func() error) {
+		lost := false
+		backend.onLaunch = func() { lost = true }
+
+		return backend, func() error {
+				lost = false
+
+				return nil
+			}, func() error {
+				if lost {
+					return moved()
+				}
+
+				return nil
+			}
+	}
+
+	silent, silentHold, silentKept := retaking(stopped(""))
+	killed, killedHold, killedKept := retaking(stopped(""))
+	killed.launchErr = errors.New("the jailer was killed")
+
+	unlaunched := stopped("")
+	unlaunched.launchErr = errors.New("the jailer was killed")
+
+	for name, c := range map[string]struct {
+		err         error
+		replacement bool
+	}{
+		"silent, its lock moved": {run(silent, nil, passes, silentHold, silentKept, "now names a different file", ""),
+			false},
+		"not launched, its lock moved": {run(killed, nil, passes, killedHold, killedKept, "now names a different file", ""),
+			false},
+		"not launched": {run(unlaunched, nil, passes, nil, stillHeld, "the jailer was killed", ""), true},
+		"passed, its lock lost before its cleanup": {run(stopped("ok"), nil, passes, lostAfter, nil, "",
+			errProbeLockContended.Error()), false},
+		"its listener could not start": {run(stopped("ok"), errors.New("address in use"), passes, nil, nil,
+			"address in use", ""), false},
+		"never reported": {run(stopped(""), nil, passes, nil, stillHeld, "never reported back", ""), true},
+		"reported broken": {run(stopped("ok"), nil,
+			func(string, string) error { return errors.New("docker is not running") }, nil, moved,
+			"docker is not running", ""), true},
+	} {
+		if got := cli.ExitStatus(c.err) == 2; got != c.replacement {
+			t.Errorf("%s: answered %v, asking for a replacement %t, want %t", name, c.err, got, c.replacement)
+		}
+	}
+}
+
+// SILENCE IS SAID OF A GUEST ONLY WHERE NOTHING ELSE EXPLAINS IT (#2397): a wait already over beside a listener that
+// died, a cancelled command or a report is theirs, however the select picks among what is ready.
+func TestAWaitOverBlamesTheGuestLast(t *testing.T) {
+	probe := verificationProbe(processEnv(), "image@g1", "lease", 1<<30, 0)
+	probe.check = func(string, string) error { return nil }
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for range 200 {
+		died := make(chan error, 1)
+		died <- errors.New("accept failed")
+
+		if err := awaitProbeReport(t.Context(), nil, died, probe, ""); err == nil || errors.Is(err, errImageFailed) {
+			t.Fatalf("a listener that died answered %v, want could-not-tell", err)
+		}
+
+		if err := awaitProbeReport(cancelled, nil, nil, probe, ""); !errors.Is(err, context.Canceled) {
+			t.Fatalf("a cancelled wait answered %v, want its cancellation", err)
+		}
+
+		report := make(chan string, 1)
+		report <- "ok"
+
+		if err := awaitProbeReport(t.Context(), report, nil, probe, ""); err != nil {
+			t.Fatalf("a report in hand answered %v, want its pass", err)
+		}
+
+		// AND JUDGED, never passed for having come.
+		broken := errors.New("docker is not running")
+		judging := probe
+		judging.check = func(body, secret string) error {
+			if body != "broken" || secret != "the secret" {
+				t.Errorf("the report was judged as %q under %q", body, secret)
+			}
+
+			return broken
+		}
+
+		report <- "broken"
+
+		if err := awaitProbeReport(t.Context(), report, nil, judging, "the secret"); !errors.Is(err, broken) ||
+			!errors.Is(err, errImageFailed) {
+			t.Fatalf("a failing report in hand answered %v, want the image's failure", err)
+		}
+	}
+
+	if err := awaitProbeReport(t.Context(), nil, nil, probe, ""); !errors.Is(err, errImageFailed) {
+		t.Fatalf("a silent guest answered %v, want the image's failure", err)
 	}
 }
