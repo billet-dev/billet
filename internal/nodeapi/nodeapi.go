@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 138
+	Version = 139
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1754,6 +1754,16 @@ const (
 	// NEVER SENT BELOW IT: an older node knows no such command, and the disk stays owed until a host of its store
 	// at it is in contact. MinVersion does not move.
 	VersionLostRootDiscard = 138
+
+	// VersionClaimQuestion is the version from which the plane may answer a report of a host's upgrade
+	// claim with a question (UpgradeClaimResponse.Question), and the node, having it, reads its host's claim
+	// again and reports it with the question beside it (UpgradeClaimRequest.Answers): the proof an idle stop
+	// needs that a claim was read after its cordon (#2346), which no arrival time or clock gives.
+	//
+	// REPORTED, NEVER REFUSED: below it a node is asked nothing and its client drops the member, and an idle
+	// stop reads its claim as could-not-tell, which keeps the host up; a rollout's use of the claim is
+	// unchanged. MinVersion does not move.
+	VersionClaimQuestion = 139
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id
@@ -1829,6 +1839,15 @@ const (
 // enough that a claim an operator's resume released stops refusing a retry within
 // a minute, and a report the plane writes to its ledger only when it changes.
 const UpgradeClaimEvery = 30 * time.Second
+
+// UpgradeClaimAsked is how often a node reports it while the plane asks a question of it
+// (VersionClaimQuestion), so each proof after a stop's first costs seconds; and ClaimQuestionFor is
+// how long the plane goes on asking one that nobody renews, after which the node's reports go back
+// to their ordinary cadence.
+const (
+	UpgradeClaimAsked = 2 * time.Second
+	ClaimQuestionFor  = 2 * time.Minute
+)
 
 // Range is the span of wire versions a build speaks, inclusive at both ends.
 type Range struct {
@@ -2760,6 +2779,17 @@ type UpgradeClaimRequest struct {
 	FromVersion string `json:"from_version,omitempty"`
 	ToVersion   string `json:"to_version,omitempty"`
 	Reason      string `json:"reason,omitempty"`
+	// Answers is the plane's question this claim was read after the node had
+	// (VersionClaimQuestion), empty where it was asked none.
+	Answers string `json:"answers,omitempty"`
+}
+
+// UpgradeClaimResponse is the plane's answer to a report where it asks something
+// (VersionClaimQuestion); with nothing to ask it answers no body.
+type UpgradeClaimResponse struct {
+	// Question is to be carried by a claim read after this is received, never by one
+	// already read.
+	Question string `json:"question,omitempty"`
 }
 
 // MemoryGuard is a node's memory guard as its registration states it (#754).

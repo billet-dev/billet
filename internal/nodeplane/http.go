@@ -485,9 +485,9 @@ func Handler(log *slog.Logger, p *Plane, store LeaseStore, jit JITSource, opts .
 	// forNewWork, BECAUSE A SUPERSEDED PROCESS'S WORD ON ITS WORKSPACES' RULES would be taken as its
 	// replacement's (#1484).
 	mux.HandleFunc("POST /v1/nodes/{node}/workspace-egress", h.forNewWork(h.workspaceEgress))
-	// ITS ARRIVAL READ FIRST, before the guard takes the plane's lock: a claim is stamped with when
-	// it reached the plane, whatever it waited on after (#2256).
-	mux.HandleFunc("POST /v1/nodes/{node}/upgrade-claim", h.arrived(h.forNewWork(h.upgradeClaim)))
+	// WHEN IT ARRIVES PROVES NOTHING of when its claim was read: only the question it answers does
+	// (AskClaim, #2346).
+	mux.HandleFunc("POST /v1/nodes/{node}/upgrade-claim", h.forNewWork(h.upgradeClaim))
 
 	if h.routes != nil {
 		return timedRoutes(mux, h.routes)
@@ -861,26 +861,6 @@ func (h *handler) ledgerAgrees(w http.ResponseWriter, r *http.Request, node, lea
 //
 // Eligibility for NEW work and permission to maintain EXISTING work have different
 // lifetimes.
-// arrivalKey keys the plane's clock when a request reached its route.
-type arrivalKey struct{}
-
-// arrived reads the plane's clock as a request reaches its route, before anything it waits on,
-// and hands it on in the request's context.
-func (h *handler) arrived(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		next(w, r.WithContext(context.WithValue(r.Context(), arrivalKey{}, h.plane.now())))
-	}
-}
-
-// arrivalOf is when ctx's request reached its route, else or.
-func arrivalOf(ctx context.Context, or time.Time) time.Time {
-	if at, ok := ctx.Value(arrivalKey{}).(time.Time); ok {
-		return at
-	}
-
-	return or
-}
-
 func (h *handler) forNewWork(next http.HandlerFunc) http.HandlerFunc {
 	return h.guard(next, true)
 }
