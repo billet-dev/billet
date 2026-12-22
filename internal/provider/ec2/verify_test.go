@@ -220,20 +220,27 @@ func TestAnImageThatSaysNothingDoesNotPass(t *testing.T) {
 
 	p := newTestProvider(t, f, nil)
 
-	// THE CONTEXT IS WHAT ENDS THIS, not verifyWindow: every wait in the poll goes
-	// through the provider's sleep, which returns the context's error rather than
-	// ignoring it, so a test does not sit here for fifteen minutes. Everything
-	// before the poll answers from a local server in microseconds.
-	//
-	// SHORT, BECAUSE THE POLL IS FAST HERE. newTestProvider replaces the fifteen-
-	// second wait with a millisecond, so this window is hundreds of console reads
-	// rather than one — which is the point (the machine really is being asked over
-	// and over and really is saying nothing) and is also why it is not seconds.
-	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
-	defer cancel()
+	// THE WAIT IS WHAT ENDS THIS, not verifyWindow: once the verifier has been asked three
+	// times, the provider's next wait answers as it does when its context ends. Never a
+	// clock, which could run out mid-request, or before the console was read at all, and
+	// never the context itself, which would keep a wrong stamp from reaching the fake that
+	// counts it (#2425).
+	const reads = 3
 
-	if _, err := p.BuildImage(ctx, verifyingBuild()); err == nil {
-		t.Fatal("a build whose image printed nothing returned success")
+	p.sleep = func(context.Context, time.Duration) error {
+		if f.consoleReadsOf("i-verify") >= reads {
+			return context.DeadlineExceeded
+		}
+
+		return nil
+	}
+
+	if _, err := p.BuildImage(t.Context(), verifyingBuild()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a build whose image printed nothing returned %v, want its wait's end", err)
+	}
+
+	if n := f.consoleReadsOf("i-verify"); n != reads {
+		t.Errorf("the silent image was asked %d times, want %d", n, reads)
 	}
 
 	if n := f.countOf("CreateTags"); n != 0 {
