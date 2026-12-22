@@ -191,15 +191,16 @@ type GuestContractChange struct {
 }
 
 func (c *GuestContractChange) Error() string {
+	runs := "the billet running here speaks " + c.From
 	if c.From == "" {
-		return fmt.Sprintf("this release boots guest contract %s, and billet could not tell which contract this "+
-			"deployment runs because the running billet did not name one; `billet images compatible` on each "+
-			"firecracker node says whether it needs an image generation before it can converge", c.To)
+		runs = "billet could not tell which contract the billet running here speaks, because it named none"
 	}
 
-	return fmt.Sprintf("this release boots guest contract %s and this deployment runs %s; "+
-		"every firecracker node needs a compatible image generation before it can "+
-		"converge (`billet images compatible`)", c.To, c.From)
+	// THE NEW RELEASE ANSWERS FOR ITS OWN CONTRACT: `billet images compatible` asked of
+	// the billet being replaced compares the images with the contract it speaks itself.
+	return fmt.Sprintf("this release boots guest contract %s and %s; a firecracker node needs an image "+
+		"generation of contract %s before it can converge, which its own upgrade checks and pulls "+
+		"(`billet images compatible`, run from the new release, says whether it has one)", c.To, runs, c.To)
 }
 
 // CanRollBack reports whether a failed update TO `from` can restore `to`.

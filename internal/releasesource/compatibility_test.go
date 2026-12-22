@@ -317,8 +317,8 @@ func TestAGuestContractIsUnknownEqualOrDifferent(t *testing.T) {
 		never   string
 	}{
 		"equal":     {running: "10"},
-		"different": {running: "9", want: []string{"boots guest contract 10", "runs 9;"}, never: "could not tell"},
-		"unknown":   {want: []string{"boots guest contract 10", "could not tell"}, never: "runs ;"},
+		"different": {running: "9", want: []string{"boots guest contract 10", "speaks 9;"}, never: "could not tell"},
+		"unknown":   {want: []string{"boots guest contract 10", "could not tell"}, never: "speaks ;"},
 	} {
 		m, host := good(), running()
 		m.GuestContract, host.GuestContract = "10", tc.running
