@@ -5,6 +5,7 @@
   ansible.builtin.shell: |
     set -eu
     test -x ../installed
+    test "$(stat -c %a live)" = 700
     test ! -e recovery/ledger.complete
     test ! -e recovery/server/billet.db
     test ! -e recovery/server/deployment-id

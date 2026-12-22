@@ -68,7 +68,7 @@ func cmdLedgerHolders(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	if err := awaitNoHolders(ctx, state.LedgerPath(*dir), *except, *wait); err != nil {
-		return err
+		return fmt.Errorf("the ledger is not free: %w", err)
 	}
 
 	fmt.Fprintln(env.Stdout, "no other process has the ledger open")
@@ -159,13 +159,6 @@ func cmdLedgerRestore(ctx context.Context, env cli.Env, args []string) error {
 	//nolint:errcheck // the kernel drops the lock with this process, which is about to end.
 	defer func() { _ = lock.Release() }()
 
-	if _, fenced, err := state.MaintenanceFenceReason(*dir); err != nil {
-		return err
-	} else if !fenced {
-		return fmt.Errorf("the ledger was not replaced: %s has no maintenance fence, so a command could open "+
-			"it meanwhile", *dir)
-	}
-
 	if err := replaceLedger(*dir, *from); err != nil {
 		return err
 	}
@@ -178,8 +171,6 @@ func cmdLedgerRestore(ctx context.Context, env cli.Env, args []string) error {
 // replaceLedger publishes the copy at from over the ledger in dir, or, for an empty from,
 // removes the ledger.
 func replaceLedger(dir, from string) error {
-	ledger := state.LedgerPath(dir)
-
 	owner, err := identityOwner(dir)
 	if err != nil {
 		return fmt.Errorf("read who owns %s: %w", dir, err)
@@ -203,6 +194,16 @@ func replaceLedger(dir, from string) error {
 			return fmt.Errorf("the ledger was not replaced: inspect its copy's log: %w", err)
 		}
 	}
+
+	if err := publishLedger(dir, from, log, owner); err != nil {
+		return fmt.Errorf("the ledger is part of the way through being replaced, and doing it again finishes it: %w", err)
+	}
+
+	return nil
+}
+
+func publishLedger(dir, from string, log bool, owner os.FileInfo) error {
+	ledger := state.LedgerPath(dir)
 
 	if err := removeLedgerSidecars(ledger); err != nil {
 		return err
@@ -259,6 +260,16 @@ func quietLedger(ctx context.Context, dir string, wait time.Duration) (*state.Di
 	if errors.Is(lockErr, os.ErrNotExist) && geteuid() == 0 {
 		if st, ok := owner.Sys().(*syscall.Stat_t); ok {
 			err = lock.Chown(int(st.Uid), int(st.Gid))
+		}
+	}
+
+	// THE FENCE BEFORE THE SCAN: a scan with no fence up says nothing of a command that
+	// opens the ledger a moment later.
+	if err == nil {
+		var fenced bool
+
+		if _, fenced, err = state.MaintenanceFenceReason(dir); err == nil && !fenced {
+			err = fmt.Errorf("%s has no maintenance fence, so a command could open it meanwhile", dir)
 		}
 	}
 
@@ -325,7 +336,7 @@ func holdersSentence(holders []ledgerHolder) string {
 		named = append(named, fmt.Sprintf("process %d (%s)", h.PID, h.Command))
 	}
 
-	return "still open in " + strings.Join(named, ", ")
+	return "it is still open in " + strings.Join(named, ", ")
 }
 
 // giveCopy gives the copy at path its ledger's owner, through a descriptor.

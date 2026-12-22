@@ -8,6 +8,8 @@
         # The transaction's block becomes root for its tasks; the others say so themselves.
         apply:
           become: "{{ billet_proof_step == 'snapshot' }}"
+          environment:
+            PATH: "{{ billet_proof_dir }}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
     - name: Note that the {{ billet_proof_step }} went through
       ansible.builtin.set_fact:

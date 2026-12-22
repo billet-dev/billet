@@ -245,6 +245,7 @@ The machine-readable catalog is `retained-drift.json`. Each row binds the comple
 | tasks/services.yml / Pull, boot-verify, and promote every compatible guest needed | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
 | tasks/services.yml / Gracefully stop the billet server after compute has drained | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
 | tasks/services.yml / Fence the ledger against operator commands during migration and rollback | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
+| tasks/services.yml / Record that the ledger was copied | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
 | tasks/services.yml / Preserve the rest of the stopped control plane's directory | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
 | tasks/services.yml / Hide the old executable once the ledger is proved closed | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
 | tasks/services.yml / Copy the stopped ledger once no process has it open | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |

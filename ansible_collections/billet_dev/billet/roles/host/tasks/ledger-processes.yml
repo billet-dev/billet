@@ -1,5 +1,9 @@
 ---
-# WAIT FOR BILLET'S PROCESSES BY NAME, for a release with no `billet host-ledger`.
+# WAIT FOR BILLET'S PROCESSES BY NAME: what stands for the ledger's proof where no billet
+# here has `host-ledger`, and refuses while one is left. With billet_processes_must_end false
+# it waits as long and then goes on, for the rest of the control plane's directory: a command
+# may rewrite the authority's files there with no ledger open, but a billet that has nothing
+# to do with the directory is no reason to refuse an upgrade.
 #
 # THE BROWSER GATEWAY'S MAIN PROCESS IS NOT WAITED FOR (#2238): it runs billet for as long as
 # its sessions do, and like the Go transaction this one leaves it on the binary it started
@@ -42,6 +46,9 @@
        | list | length == 0
   retries: "{{ billet_ledger_wait_seconds }}"
   delay: 1
+  # ansible-core's versions differ on whether retries that ran out fail a task; what was
+  # read is judged below.
+  ignore_errors: true
   become: true
 
 # SAID AGAIN AS A REFUSAL: a failed_when that answers false passes a wait that ran out of
@@ -49,11 +56,15 @@
 - name: Refuse to go on while another billet process runs
   vars:
     billet_processes_left: >-
-      {{ billet_processes_before_ledger.stdout_lines | map('trim')
+      {{ billet_processes_before_ledger.stdout_lines | default([]) | map('trim')
          | reject('equalto', billet_gateway_pid_before_ledger.stdout | default('') | trim)
          | reject('equalto', billet_uplink_pid_before_ledger.stdout | default('') | trim)
          | list }}
   ansible.builtin.assert:
     that:
-      - billet_processes_left | length == 0
-    fail_msg: "billet is still running in process {{ billet_processes_left | join(', process ') }}"
+      - billet_processes_before_ledger.rc | default(-1) in [0, 1]
+      - billet_processes_left | length == 0 or not (billet_processes_must_end | default(true) | bool)
+    fail_msg: >-
+      {{ 'billet is still running in process ' ~ (billet_processes_left | join(', process '))
+         if billet_processes_before_ledger.rc | default(-1) in [0, 1] else
+         'could not tell whether billet is still running: ' ~ (billet_processes_before_ledger.stderr | default('') | trim) }}

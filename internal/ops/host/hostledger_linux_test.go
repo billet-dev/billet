@@ -186,6 +186,11 @@ func TestALedgerAProcessHasOpenIsNeitherCopiedNorReplaced(t *testing.T) {
 
 	other := filepath.Join(ledgertest.Dir(t), "billet.db")
 	before := readLedgerFile(t, state.LedgerPath(dir))
+	log := readLedgerFile(t, state.LedgerPath(dir)+"-wal")
+
+	if len(log) == 0 {
+		t.Fatal("the holder has no log, so the test cannot see one lost")
+	}
 
 	for _, args := range [][]string{{"--from", other}, {"--no-ledger"}} {
 		_, err := hostLedger(t, append([]string{"restore", "--state-dir", dir, "--wait", "1ms"}, args...)...)
@@ -194,7 +199,8 @@ func TestALedgerAProcessHasOpenIsNeitherCopiedNorReplaced(t *testing.T) {
 		}
 	}
 
-	if !bytes.Equal(before, readLedgerFile(t, state.LedgerPath(dir))) {
+	if !bytes.Equal(before, readLedgerFile(t, state.LedgerPath(dir))) ||
+		!bytes.Equal(log, readLedgerFile(t, state.LedgerPath(dir)+"-wal")) {
 		t.Error("the ledger changed under the process that has it open")
 	}
 
@@ -228,6 +234,11 @@ func TestALedgersHolderIsWaitedFor(t *testing.T) {
 	statxProc = func(fd int, path string, flags, mask int, st *unix.Statx_t) error {
 		err := inspect(fd, path, flags, mask, st)
 
+		// A descriptor on a store that stopped answering must not hang an upgrade.
+		if flags&unix.AT_STATX_DONT_SYNC == 0 {
+			t.Errorf("%s is asked of its server", path)
+		}
+
 		var ledger unix.Stat_t
 		if err == nil && !found && unix.Stat(state.LedgerPath(dir), &ledger) == nil && st.Ino == ledger.Ino {
 			found = true
@@ -249,6 +260,55 @@ func TestALedgersHolderIsWaitedFor(t *testing.T) {
 
 	if err := <-closed; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// SO IS THE DIRECTORY'S LOCK, which a command that found it free holds until it ends.
+func TestALedgersLockIsWaitedFor(t *testing.T) {
+	poll := ledgerHolderPoll
+	ledgerHolderPoll = 5 * time.Millisecond
+	t.Cleanup(func() { ledgerHolderPoll = poll })
+
+	dir := ledgertest.Dir(t)
+	fence(t, dir)
+	seeing(t)
+
+	lock, err := state.LockStateDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	released := make(chan error, 1)
+
+	time.AfterFunc(200*time.Millisecond, func() { released <- lock.Release() })
+
+	if _, err := hostLedger(t, "snapshot", "--state-dir", dir, "--to", filepath.Join(t.TempDir(), "billet.db"),
+		"--wait", "1m"); err != nil {
+		t.Errorf("a snapshot whose lock came free: %v", err)
+	}
+
+	if err := <-released; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// THE COPY IS ITS LEDGER'S ACCOUNT'S: an older role puts it back with `cp -a`, and a
+// control plane does not open root's.
+func TestALedgersCopyIsItsOwners(t *testing.T) {
+	calls := recordChowns(t)
+	seeing(t)
+
+	dir := ledgertest.Dir(t)
+	copied := filepath.Join(t.TempDir(), "billet.db")
+	fence(t, dir)
+
+	if _, err := hostLedger(t, "snapshot", "--state-dir", dir, "--to", copied, "--wait", "1ms"); err != nil {
+		t.Fatal(err)
+	}
+
+	uid, gid := ownerOf(t, state.LedgerPath(dir))
+	if want := []chownCall{{path: copied, uid: uid, gid: gid}}; !slices.Equal(*calls, want) {
+		t.Errorf("the snapshot gave away %+v, want %+v", *calls, want)
 	}
 }
 
@@ -278,8 +338,32 @@ func TestALedgersCopyIsNotMigrated(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := hostLedger(t, snapshot...); !errors.Is(err, state.ErrLocked) {
-		t.Errorf("a snapshot beside a control plane: %v", err)
+	open, err := os.Open(state.LedgerPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	restore := []string{"restore", "--state-dir", dir, "--no-ledger", "--wait", "1ms"}
+	before := readLedgerFile(t, state.LedgerPath(dir))
+
+	for _, args := range [][]string{snapshot, restore} {
+		if _, err := hostLedger(t, args...); !errors.Is(err, state.ErrLocked) ||
+			!strings.Contains(err.Error(), "process "+strconv.Itoa(os.Getpid())+" (") {
+			t.Errorf("%s beside a control plane, which has the ledger open: %v", args[0], err)
+		}
+	}
+
+	if err := open.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Nobody has the file open now, and the lock alone still refuses.
+	if _, err := hostLedger(t, restore...); !errors.Is(err, state.ErrLocked) {
+		t.Errorf("a restore beside a control plane: %v", err)
+	}
+
+	if !bytes.Equal(before, readLedgerFile(t, state.LedgerPath(dir))) {
+		t.Error("a refused restore changed the ledger")
 	}
 
 	if err := server.Release(); err != nil {
@@ -373,8 +457,28 @@ func TestALedgerPutBackIsWhole(t *testing.T) {
 		}
 	}
 
+	// THE CANDIDATE'S LOG IS GONE BEFORE THE COPY HAS THE LEDGER'S NAME (#1557).
+	publish := restoreLedgerCopy
+	published := 0
+	restoreLedgerCopy = func(from, to string, owner os.FileInfo) error {
+		if to == ledger {
+			published++
+
+			absent(t, ledger+"-wal")
+			absent(t, ledger+"-shm")
+		}
+
+		return publish(from, to, owner)
+	}
+
+	t.Cleanup(func() { restoreLedgerCopy = publish })
+
 	if _, err := hostLedger(t, restore...); err != nil {
 		t.Fatalf("restore: %v", err)
+	}
+
+	if published != 1 {
+		t.Errorf("the ledger was published %d times", published)
 	}
 
 	if !bytes.Equal(readLedgerFile(t, ledger), readLedgerFile(t, filepath.Join(kept, "billet.db"))) {
@@ -392,8 +496,29 @@ func TestALedgerPutBackIsWhole(t *testing.T) {
 		t.Errorf("a restore of a missing copy: %v", err)
 	}
 
-	if _, err := os.Lstat(ledger); err != nil {
-		t.Errorf("a missing copy took the ledger with it: %v", err)
+	if !bytes.Equal(readLedgerFile(t, ledger), readLedgerFile(t, filepath.Join(kept, "billet.db"))) ||
+		!bytes.Equal(readLedgerFile(t, ledger+"-wal"), log) {
+		t.Error("a missing copy changed the ledger or its log")
+	}
+
+	// WHAT IS ONLY IN THE LOG IS IN A SNAPSHOT.
+	again := t.TempDir()
+	if _, err := hostLedger(t, "snapshot", "--state-dir", dir, "--to", state.LedgerPath(again), "--wait", "1ms"); err != nil {
+		t.Fatalf("snapshot of a ledger with a log: %v", err)
+	}
+
+	copied, err := state.OpenAdmin(ctx, again)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	claim, err := copied.ControllerHolder(ctx)
+	if err := errors.Join(err, copied.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	if claim.Holder != "the server before" {
+		t.Errorf("the snapshot holds %q's claim, and the log held the server before's", claim.Holder)
 	}
 
 	if _, err := hostLedger(t, "restore", "--state-dir", dir, "--no-ledger"); err != nil {
@@ -459,8 +584,53 @@ func TestALedgersUnreadHolderRefuses(t *testing.T) {
 		t.Errorf("a descriptor on the ledger: %v", err)
 	}
 
+	// THE FIRST THREAD HAS EXITED and another has the ledger open.
+	second := filepath.Join(proc, "7", "task", "8", "fd")
+	if err := os.MkdirAll(filepath.Dir(second), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Rename(fds, second); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := hostLedger(t, holders...); err == nil || !strings.Contains(err.Error(), "still open in process 7") {
+		t.Errorf("a second thread's descriptor on the ledger: %v", err)
+	}
+
+	if err := os.Rename(second, fds); err != nil {
+		t.Fatal(err)
+	}
+
 	inspect := statxProc
 	t.Cleanup(func() { statxProc = inspect })
+
+	// ANOTHER FILESYSTEM'S FILE may have the ledger's inode number.
+	statxProc = func(fd int, path string, flags, mask int, st *unix.Statx_t) error {
+		err := inspect(fd, path, flags, mask, st)
+		st.Dev_minor++
+
+		return err
+	}
+
+	if _, err := hostLedger(t, holders...); err != nil {
+		t.Errorf("the ledger's inode number on another filesystem: %v", err)
+	}
+
+	// AN ANSWER IT COULD NOT GET IS ASKED FOR AGAIN.
+	asked := 0
+	statxProc = func(int, string, int, int, *unix.Statx_t) error {
+		asked++
+		if asked == 1 {
+			return unix.EIO
+		}
+
+		return unix.ENOENT
+	}
+
+	if _, err := hostLedger(t, "holders", "--state-dir", dir, "--wait", "1m"); err != nil || asked != 2 {
+		t.Errorf("an answer that came on the second ask, of %d: %v", asked, err)
+	}
 
 	for refusal, tells := range map[unix.Errno]bool{
 		unix.EACCES: true, unix.ENOTCONN: true, unix.ESTALE: true, unix.ENOENT: true, unix.EIO: false, unix.EPERM: false,
@@ -503,6 +673,7 @@ func TestALedgersHolderIsNamedWithoutItsArguments(t *testing.T) {
 	for pid, tc := range []struct{ comm, cmdline, want string }{
 		{"billet", "/usr/bin/billet\x00local\x00backup\x00--to\x00s3cret\x00", "billet local backup"},
 		{"billet", "billet\x00leases\x00release\x001f0a\x00now\x00", "billet leases release"},
+		{"billet", "billet\x00a\x00b\x00c\x00secretword\x00", "billet a b c"},
 		{"billet", "", "billet"},
 		{"sqlite3", "sqlite3\x00secret\x00", `"sqlite3"`},
 	} {

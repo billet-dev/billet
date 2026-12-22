@@ -5,6 +5,8 @@
 # at each of the three places the role asks. An older billet with no `host-ledger` is a script
 # that answers as one does, in either place or both.
 #
+# WHICH PID A UNIT RUNS is answered by a systemctl of the test's own, on the tasks' PATH.
+#
 # TWO NAMES ARE CHANGED IN THE CUT TASKS, both the host's: /usr/bin/billet is a file of
 # the test's own, and the processes waited for by name are the test's own, since a host that runs this may
 # run billet. What proves the services stopped (systemctl and systemd-cgls) is left out.
@@ -102,10 +104,18 @@
             - {name: held at the snapshot, held: snapshot}
             - {name: held at the recovery, held: recovery}
             - {name: no ledger before the upgrade, ledger: false}
-            - {name: an older candidate, candidate: old}
+            - {name: held by the control plane's own process before the upgrade, held: server}
+            - {name: a billet command that has no ledger open, held: command}
+            - {name: the copy gone at the recovery, lost: true}
+            - {name: an older installed billet, installed: old, held: recovery}
+            - {name: an older candidate, candidate: old, held: recovery}
+            - {name: a directory an older role copied, candidate: old, installed: old, recovers: new}
+            - {name: an older role's copy held at the recovery, candidate: old, installed: old, recovers: new, held: recovery}
             - {name: no billet that knows, candidate: old, installed: old}
             - {name: no billet that knows and one running at the snapshot, candidate: old, installed: old, held: snapshot}
             - {name: no billet that knows and one running at the recovery, candidate: old, installed: old, held: recovery}
+            - {name: no billet that knows and the browser gateway running, candidate: old, installed: old, held: gateway}
+            - {name: no billet that knows and the uplink shaper running, candidate: old, installed: old, held: uplink}
           loop_control:
             loop_var: billet_proof_case
             label: "{{ billet_proof_case.name }}"

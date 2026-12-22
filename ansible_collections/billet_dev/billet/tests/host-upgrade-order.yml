@@ -420,7 +420,8 @@
           - billet_upgrade_names.index('Durably fence every ledger mount before exposing the candidate') < billet_upgrade_names.index('Copy the stopped ledger once no process has it open')
           - billet_upgrade_names.index('Copy the stopped ledger once no process has it open') < billet_upgrade_names.index("Wait for billet's processes where no billet here can prove the ledger closed")
           - billet_upgrade_names.index("Wait for billet's processes where no billet here can prove the ledger closed") < billet_upgrade_names.index('Hide the old executable once the ledger is proved closed')
-          - billet_upgrade_names.index('Hide the old executable once the ledger is proved closed') < billet_upgrade_names.index("Preserve the rest of the stopped control plane's directory")
+          - billet_upgrade_names.index('Hide the old executable once the ledger is proved closed') < billet_upgrade_names.index("Wait for billet's other commands before copying the rest of the directory")
+          - billet_upgrade_names.index("Wait for billet's other commands before copying the rest of the directory") < billet_upgrade_names.index("Preserve the rest of the stopped control plane's directory")
           - billet_upgrade_names.index("Preserve the rest of the stopped control plane's directory") < billet_upgrade_names.index('Preserve the stopped control-plane ledger')
           # THE COURTESY ASK COMES BEFORE THE CLAIM AND THE BLOCK, so its refusal leaves the
           # host as it was; what it asks and what the snapshot does are ledger-proof's.
@@ -597,7 +598,8 @@
           - billet_recovery_names.index('Fence the ledger throughout recovery') < billet_recovery_names.index('Refuse recovery without conclusive process and cgroup evidence')
           - billet_recovery_names.index('Refuse recovery without conclusive process and cgroup evidence') < billet_recovery_names.index('Put the previous ledger back, or stop with the host as it is')
           - billet_recovery_names.index('Put the previous ledger back, or stop with the host as it is') < billet_recovery_names.index('Hide the installed executable while recovery owns the ledger')
-          - billet_recovery_names.index('Hide the installed executable while recovery owns the ledger') < billet_recovery_names.index('Remove current ledger entries before restoring a completed snapshot')
+          - billet_recovery_names.index('Hide the installed executable while recovery owns the ledger') < billet_recovery_names.index("Wait for billet's other commands before replacing the rest of the directory")
+          - billet_recovery_names.index("Wait for billet's other commands before replacing the rest of the directory") < billet_recovery_names.index('Remove current ledger entries before restoring a completed snapshot')
           # The snapshot copy must be unfenced BEFORE the previous binary
           # validates it: a fenced copy would need a fence bypass, and the
           # previous binary's vintage — and therefore its bypass semantics —

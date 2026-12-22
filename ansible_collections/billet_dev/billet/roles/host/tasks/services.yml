@@ -217,7 +217,7 @@
     that:
       - billet_ledger_holders_before_upgrade.rc == 0
     fail_msg: >-
-      The upgrade did not start, and nothing was stopped or changed: the ledger is
+      The upgrade did not start, and billet was not stopped:
       {{ billet_ledger_holders_before_upgrade.stderr | default('') | trim | regex_replace('^billet: ', '') }}.
       End that process, or let it finish, and converge again.
   when:
@@ -599,6 +599,12 @@
         path: /usr/bin/billet
         state: absent
 
+    - name: Wait for billet's other commands before copying the rest of the directory
+      ansible.builtin.include_tasks: ledger-processes.yml
+      vars:
+        billet_processes_must_end: false
+      when: billet_ledger_tool | length > 0
+
     - name: Preserve the rest of the stopped control plane's directory
       ansible.builtin.command:
         argv:
@@ -649,6 +655,19 @@
         group: root
         mode: "0600"
       when: billet_ledger_before_upgrade.stat.exists
+
+    # So a copy that is missing later is never read as a ledger that was never there.
+    - name: Record that the ledger was copied
+      ansible.builtin.copy:
+        content: "ledger copied before upgrade\n"
+        dest: "{{ billet_upgrade_recovery_dir }}/ledger.copied"
+        owner: root
+        group: root
+        mode: "0600"
+      when:
+        - billet_ledger_before_upgrade.stat.exists
+        - billet_ledger_tool | length > 0
+        - "'copied the ledger' in billet_ledger_snapshot.stdout"
 
     - name: Durably flush the stopped ledger snapshot before marking it complete
       ansible.builtin.command:
