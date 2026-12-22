@@ -247,27 +247,33 @@ func (h *hub) goesOn(ev inputTarget, method string, p map[string]any) bool {
 	return slices.ContainsFunc(h.gestures, func(g gesture) bool { return g.end == nil && g.is(ev, method, p) })
 }
 
-// leaves is p, an end in document ev, saying that only the buttons the page was sent the press of
-// are down after it: one pressed under a dialog never was, and its release is not sent either. Under
-// the input lock.
-func (h *hub) leaves(ev inputTarget, method string, p map[string]any) map[string]any {
-	if buttonBits[p["button"]] == 0 {
+// masked is p, a mouse event in document ev, saying that only the buttons the page was sent the press
+// of are down: one pressed under a dialog never was, whatever its viewer holds. Under the input lock.
+func (h *hub) masked(ev inputTarget, method string, p map[string]any) map[string]any {
+	if method != mouseEvent {
 		return p
 	}
 
 	down := 0
 
+	if begins(p) {
+		down = buttonBits[p["button"]]
+	}
+
 	for _, g := range h.gestures {
-		if g.doc == ev.doc && g.end == nil && !g.is(ev, method, p) {
+		if g.doc == ev.doc && g.end == nil && (!ends(p) || !g.is(ev, method, p)) {
 			down |= buttonBits[g.button]
 		}
 	}
 
-	end := maps.Clone(p)
-	end["buttons"] = down
+	masked := maps.Clone(p)
+	masked["buttons"] = down
 
-	return end
+	return masked
 }
+
+// mouseEvent is Chrome's command for a pointer's event, a wheel's among them.
+const mouseEvent = "Input.dispatchMouseEvent"
 
 // buttonBits are the buttons a mouse event's own mask of those still down is made of.
 var buttonBits = map[any]int{"left": 1, "right": 2, "middle": 4, "back": 8, "forward": 16}
@@ -289,10 +295,12 @@ func neutralEnd(of map[string]any) map[string]any {
 	return end
 }
 
-// settleGestures sends document ev the ends owed to it before v's next event, through send, which
+// settleGestures sends document ev the ends owed to it before p, v's next event, through send, which
 // says whether one was written, and forgets the gestures of documents gone. One begun by a viewer
-// who has lost input since is owed its end too: that viewer may send it none. Under the input lock.
-func (h *hub) settleGestures(v *viewer, ev inputTarget, send func(gesture) bool) {
+// who has lost input since is owed its end too: that viewer may send it none. So is a button p
+// presses again, whose release never came; a touch begun again is another finger of the same one.
+// It says whether all were sent: past one that was not, nothing is, p included. Under the input lock.
+func (h *hub) settleGestures(v *viewer, ev inputTarget, method string, p map[string]any, send func(gesture) bool) bool {
 	h.mu.Lock()
 	h.gestures = slices.DeleteFunc(h.gestures, func(g gesture) bool {
 		return !slices.ContainsFunc(h.pages, func(p livePage) bool { return p.session == g.session && p.doc == g.doc })
@@ -318,7 +326,8 @@ func (h *hub) settleGestures(v *viewer, ev inputTarget, send func(gesture) bool)
 			continue
 		}
 
-		if g.end == nil && g.by != v {
+		again := method == mouseEvent && begins(p) && g.is(ev, method, p)
+		if g.end == nil && (g.by != v || again) {
 			g.end = neutralEnd(g.began)
 		}
 
@@ -331,7 +340,17 @@ func (h *hub) settleGestures(v *viewer, ev inputTarget, send func(gesture) bool)
 		}
 	}
 
+	settled := true
+
 	h.gestures = slices.DeleteFunc(h.gestures, func(g gesture) bool {
-		return g.end != nil && g.doc == ev.doc && send(g)
+		if !settled || g.end == nil || g.doc != ev.doc {
+			return false
+		}
+
+		settled = send(g)
+
+		return settled
 	})
+
+	return settled
 }

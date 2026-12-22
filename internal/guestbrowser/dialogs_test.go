@@ -507,13 +507,130 @@ func TestAReleaseNamesOnlyButtonsThePageSawPressed(t *testing.T) {
 	}
 }
 
+// EVERY MOUSE EVENT NAMES THE BUTTONS THE PAGE SAW PRESSED, not those its viewer holds, and a button
+// pressed twice is let go in between. A second finger is no second touch.
+func TestEveryMouseEventNamesOnlyButtonsThePageSawPressed(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := &paramsCaller{}
+		h := newHub(f, quiet())
+
+		go h.run(t.Context())
+
+		h.addPage("S1", "T1", "https://a.example/", "")
+
+		holder, _ := h.join(true)
+		synctest.Wait()
+		show(t, t.Context(), h, "S1")
+
+		send := func(method, kind string, button any, down int) {
+			h.dispatch(t.Context(), holder, inputTarget{"T1", castDoc(h)}, method,
+				map[string]any{"type": kind, "clickCount": 1, "button": button, "buttons": down})
+		}
+
+		send(mouseEvent, "mousePressed", "left", 1)
+		h.dialogOpened("S1", json.RawMessage(`{"type":"alert"}`))
+		send(mouseEvent, "mousePressed", "right", 3)
+		h.dialogClosed("S1")
+		send(mouseEvent, "mouseMoved", "left", 3)
+		send(mouseEvent, "mouseWheel", "none", 3)
+		send(mouseEvent, "mousePressed", "middle", 7)
+		send(mouseEvent, "mousePressed", "left", 7)
+		send(mouseEvent, "mouseReleased", "left", 6)
+		send(mouseEvent, "mouseReleased", "middle", 2)
+
+		want := []string{"mousePressed left 1", "mouseMoved left 1", "mouseWheel none 1", "mousePressed middle 5",
+			"mouseReleased left 4", "mousePressed left 5", "mouseReleased left 4", "mouseReleased middle 0"}
+		if !slices.Equal(f.masks, want) || len(h.gestures) != 0 {
+			t.Errorf("the page was sent %q with %d gestures left, want %q and none", f.masks, len(h.gestures), want)
+		}
+
+		f.sent = nil
+
+		for _, kind := range []string{"touchStart", "touchStart", "touchEnd"} {
+			send("Input.dispatchTouchEvent", kind, nil, 0)
+		}
+
+		if want := []string{"touchStart 1", "touchStart 1", "touchEnd 1"}; !slices.Equal(f.sent, want) {
+			t.Errorf("two fingers were sent as %q, want %q", f.sent, want)
+		}
+	})
+}
+
+// NOTHING OVERTAKES AN END THAT COULD NOT BE SENT: neither a later end nor the event it came before,
+// whose own end is then owed in its turn.
+func TestNothingOvertakesAnEndNotSent(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := &paramsCaller{}
+		h := newHub(f, quiet())
+
+		go h.run(t.Context())
+
+		h.addPage("S1", "T1", "https://a.example/", "")
+
+		holder, _ := h.join(true)
+		synctest.Wait()
+		show(t, t.Context(), h, "S1")
+
+		mouse := func(kind, button string) {
+			h.dispatch(t.Context(), holder, inputTarget{"T1", castDoc(h)}, mouseEvent,
+				map[string]any{"type": kind, "clickCount": 1, "button": button, "buttons": 0})
+		}
+
+		for _, button := range []string{"left", "right", "middle"} {
+			mouse("mousePressed", button)
+		}
+
+		alert := json.RawMessage(`{"type":"alert"}`)
+
+		h.dialogOpened("S1", alert)
+		mouse("mouseReleased", "left")
+		mouse("mouseReleased", "right")
+		h.dialogClosed("S1")
+
+		f.masks = nil
+
+		// A DIALOG OPENS as the first end waits to be written, and is gone before the second would be.
+		waits := 0
+		f.before = func() {
+			waits++
+
+			if waits == 1 {
+				h.dialogOpened("S1", alert)
+			} else {
+				h.dialogClosed("S1")
+			}
+		}
+
+		mouse("mouseReleased", "middle")
+
+		if len(f.masks) != 0 || waits != 1 {
+			t.Errorf("past an end not sent the page was sent %q in %d writes", f.masks, waits)
+		}
+
+		f.before = nil
+
+		h.dialogClosed("S1")
+		mouse("mouseMoved", "none")
+
+		want := []string{"mouseReleased left 6", "mouseReleased right 4", "mouseReleased middle 0", "mouseMoved none 0"}
+		if !slices.Equal(f.masks, want) || len(h.gestures) != 0 {
+			t.Errorf("the page was sent %q with %d gestures left, want %q and none", f.masks, len(h.gestures), want)
+		}
+	})
+}
+
 // paramsCaller keeps each input event's type and count, in order.
 type paramsCaller struct {
 	fakeCaller
 
 	sent []string
-	// ended is each end sent, with its button, the buttons it says are down, and its count.
-	ended []string
+	// ended is each end sent, with its button, the buttons it says are down, and its count, and masks
+	// the type and those buttons of every event.
+	ended, masks []string
 	// before runs once a command waits to be written.
 	before func()
 }
@@ -533,6 +650,7 @@ func (f *paramsCaller) CallIf(ctx context.Context, still func() bool, session, m
 
 	if p, ok := params.(map[string]any); ok && strings.HasPrefix(method, "Input.") {
 		f.sent = append(f.sent, fmt.Sprintf("%v %v", p["type"], p["clickCount"]))
+		f.masks = append(f.masks, fmt.Sprintf("%v %v %v", p["type"], p["button"], p["buttons"]))
 
 		if ends(p) {
 			f.ended = append(f.ended, fmt.Sprintf("%v %v %v %v", p["type"], p["button"], p["buttons"], p["clickCount"]))

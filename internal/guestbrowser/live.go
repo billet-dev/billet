@@ -1121,19 +1121,25 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 		return wrote, err
 	}
 
-	h.settleGestures(v, ev, func(g gesture) bool {
+	p, _ := params.(map[string]any) //nolint:errcheck // text is no gesture's, and is none here
+
+	if !h.settleGestures(v, ev, method, p, func(g gesture) bool {
 		wrote, _ := send(g.method, g.end) //nolint:errcheck // one not written is owed still
 
 		return wrote
-	})
+	}) {
+		h.followGesture(v, session, ev, method, params, false)
+
+		return
+	}
 
 	// AN END IS SENT ONLY FOR WHAT GOES ON, which is v's own: any other's has just been given its end.
-	if p, ok := params.(map[string]any); ok && ends(p) {
-		if !h.goesOn(ev, method, p) {
-			return
-		}
+	if ends(p) && !h.goesOn(ev, method, p) {
+		return
+	}
 
-		params = h.leaves(ev, method, p)
+	if p != nil {
+		params = h.masked(ev, method, p)
 	}
 
 	wrote, err := send(method, params)
