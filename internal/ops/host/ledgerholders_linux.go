@@ -160,3 +160,21 @@ func holderCommand(pid int) string {
 
 	return strings.Join(append([]string{name}, commandWords(args[1:])...), " ")
 }
+
+// commandWords is the leading words of a billet command line that can only be a command's
+// name: lower-case letters and hyphens, at most three, and nothing from the first flag or
+// value on.
+func commandWords(args []string) []string {
+	var words []string
+
+	for _, arg := range args {
+		if len(words) == 3 || arg == "" || arg[0] == '-' ||
+			strings.Trim(arg, "abcdefghijklmnopqrstuvwxyz-") != "" {
+			break
+		}
+
+		words = append(words, arg)
+	}
+
+	return words
+}
