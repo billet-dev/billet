@@ -55,20 +55,20 @@ func newGuardFixture(t *testing.T) *guardFixture {
 
 	f.binarySHA = sum
 
-	// NO IDLE STOP, unless a test records one: the server's directory is the fixture's, and empty.
+	// NO IDLE STOP, unless a test records one: the record's directory is the fixture's, and empty; and
+	// this boot is one the record can name, the host up an hour.
 	f.server = filepath.Join(parent, "server")
 	if err := os.Mkdir(f.server, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	savedDir, savedRead, savedUnits, savedStat := guardIdleStopDir, guardIdleStopRead, guardIdleStopUnits,
-		guardIdleStopStat
-	savedUptime := guardUptimeFile
-	guardIdleStopDir, guardIdleStopRead, guardIdleStopUnits = f.server, idlestopmark.Read, t.TempDir()
+	savedDir, savedRead, savedBoot, savedUptime := guardIdleStopDir, guardIdleStopRead, guardBootFile, guardUptimeFile
+	guardIdleStopDir, guardIdleStopRead = f.server, idlestopmark.Read
+	guardBootFile = filepath.Join(t.TempDir(), "boot_id")
+	mustOK(t, os.WriteFile(guardBootFile, []byte(thisBoot+"\n"), 0o600))
+	upFor(t, "3600.00")
 	t.Cleanup(func() {
-		guardIdleStopDir, guardIdleStopRead, guardIdleStopUnits, guardIdleStopStat = savedDir, savedRead,
-			savedUnits, savedStat
-		guardUptimeFile = savedUptime
+		guardIdleStopDir, guardIdleStopRead, guardBootFile, guardUptimeFile = savedDir, savedRead, savedBoot, savedUptime
 	})
 
 	savedRoot, savedBinary, savedNow, savedHost := upgradeRoot, installedBinary, guardNow, guardHostname

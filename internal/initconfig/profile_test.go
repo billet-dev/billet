@@ -107,9 +107,11 @@ func TestGenerateLocalServiceMatchesThePackagedUnits(t *testing.T) {
 	cfg := mustLoad(t, body)
 
 	// systemd's StateDirectory/RuntimeDirectory are relative to /var/lib and /run.
-	if want := "/var/lib/" + unitValue(t, serverUnit, "StateDirectory"); cfg.Server.IdentityDir != want {
+	// The server's declares the idle stop's record's directory beside its own (#2413).
+	if got := unitValue(t, serverUnit, "StateDirectory"); got != strings.TrimPrefix(cfg.Server.IdentityDir, "/var/lib/")+
+		" "+strings.TrimPrefix(deploy.IdleStopDir, "/var/lib/") {
 		t.Errorf("server.state_dir %q does not match the server unit's StateDirectory (%q)",
-			cfg.Server.IdentityDir, want)
+			cfg.Server.IdentityDir, got)
 	}
 	if want := "/var/lib/" + unitValue(t, nodeUnit, "StateDirectory"); cfg.Node.StateDir != want {
 		t.Errorf("node.state_dir %q does not match the node unit's StateDirectory (%q)",

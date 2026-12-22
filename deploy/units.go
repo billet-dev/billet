@@ -130,6 +130,9 @@ var ImagesRefreshTimer string
 var Tmpfiles string
 
 const (
+	// IdleStopDir is the directory the shipped server unit declares for the host's record of an idle
+	// stop (idlestopmark.Dir), beside its state directory and never one (#2413).
+	IdleStopDir = "/var/lib/billet/idle-stop"
 	// NodeLockDir is the host-wide lock directory the shipped node unit names in
 	// ReadWritePaths and the packaged configuration names as node.lock_dir.
 	NodeLockDir      = "/run/billet/locks"
