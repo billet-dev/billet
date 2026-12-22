@@ -905,43 +905,46 @@ func smallestOf(current *config.Tier, tiers []config.Tier, workflow string, fits
 // would take room from the job the recommendation means to give it more.
 func largerTier(job *Job, current *config.Tier, tiers []config.Tier, moreMemory, moreCPU bool, need int64,
 ) *config.Tier {
-	hadVCPU, hadMemory, least := largerNeeds(job, current, moreMemory, need)
+	had := largerNeeds(job, current, moreMemory, need)
 
 	return smallestOf(current, tiers, job.Workflow, func(t *config.Tier) bool {
 		vcpu, memory := int64(t.VCPU), int64(t.Memory)
-		if vcpu < hadVCPU || memory < least {
+		if vcpu < had.vcpu || memory < had.least {
 			return false
 		}
 
-		return (!moreMemory || memory > hadMemory) && (!moreCPU || vcpu > hadVCPU)
+		return (!moreMemory || memory > had.memory) && (!moreCPU || vcpu > had.vcpu)
 	})
 }
 
-// largerNeeds is what the job had, and the least memory a larger tier may have.
-func largerNeeds(job *Job, current *config.Tier, moreMemory bool, need int64) (vcpu, memory, least int64) {
-	vcpu, memory = max(job.VCPU, int64(current.VCPU)), max(job.Memory, int64(current.Memory))
-	if need > 0 && !moreMemory {
-		least = int64(memoryFor(need))
-		if current.GuestOS == config.GuestMacOS {
-			least = max(least, int64(config.MinMacOSGuestMemory))
-		}
+// needs is what a job had, and the least memory a larger tier for it may have.
+type needs struct{ vcpu, memory, least int64 }
 
-		return vcpu, memory, least
+// largerNeeds is a job's needs of a larger tier.
+func largerNeeds(job *Job, current *config.Tier, moreMemory bool, need int64) needs {
+	n := needs{vcpu: max(job.VCPU, int64(current.VCPU)), memory: max(job.Memory, int64(current.Memory))}
+	n.least = n.memory
+	if need > 0 && !moreMemory {
+		n.least = int64(memoryFor(need))
+		if current.GuestOS == config.GuestMacOS {
+			n.least = max(n.least, int64(config.MinMacOSGuestMemory))
+		}
 	}
 
-	return vcpu, memory, memory
+	return n
 }
 
 // largerSize words the tier largerTier looked for, for a person to configure one. It says
 // MORE THAN, never how much: a job short of something is measured at what it had.
 func largerSize(job *Job, current *config.Tier, moreMemory, moreCPU bool, need int64) string {
-	vcpu, memory, least := largerNeeds(job, current, moreMemory, need)
-	cores, room := fmt.Sprintf("%d vCPU", vcpu), "at least "+inGiB(configurable(config.ByteSize(least), current.Memory, current.GuestOS))
+	had := largerNeeds(job, current, moreMemory, need)
+	cores := fmt.Sprintf("%d vCPU", had.vcpu)
+	room := "at least " + inGiB(configurable(config.ByteSize(had.least), current.Memory, current.GuestOS))
 	if moreCPU {
 		cores = "more than " + cores
 	}
 	if moreMemory {
-		room = "more than " + inGiB(config.ByteSize(memory))
+		room = "more than " + inGiB(config.ByteSize(had.memory))
 	}
 
 	return cores + " and " + room
