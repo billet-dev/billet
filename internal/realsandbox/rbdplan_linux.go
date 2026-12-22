@@ -109,7 +109,7 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 				clusters[c.call.mapped] = map[string]bool{}
 			}
 
-			clusters[c.call.mapped][c.call.conf] = true
+			clusters[c.call.mapped][c.call.cluster()] = true
 		}
 	}
 
@@ -124,7 +124,7 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 			"or removed any image", len(unread), strings.Join(named, ", "))
 	}
 
-	type image struct{ conf, spec string }
+	type image struct{ cluster, spec string }
 
 	made := map[image]bool{}
 
@@ -134,11 +134,11 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 
 		switch {
 		case c.call.created != "" && ended && !lockImage(c.call.created):
-			made[image{c.call.conf, c.call.created}] = true
+			made[image{c.call.cluster(), c.call.created}] = true
 		case c.call.removed != "":
 			// A NAME TAKEN AWAY IS NO LONGER THE RUNS', whatever the call answered: what has it
 			// after may be another's, and a rename of it gives that away.
-			was := made[image{c.call.conf, c.call.removed}]
+			was := made[image{c.call.cluster(), c.call.removed}]
 
 			// ON EVERY CLUSTER, as taken is: two spellings of one cluster's --conf name
 			// one image.
@@ -149,12 +149,12 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 			}
 
 			if c.call.renamed != "" && ended && was && !lockImage(c.call.renamed) {
-				made[image{c.call.conf, c.call.renamed}] = true
+				made[image{c.call.cluster(), c.call.renamed}] = true
 			}
 		case c.call.mapped == "":
 		case strings.Contains(c.call.mapped, "@"):
 			plan.report = append(plan.report, c.name+": a map of the snapshot "+c.call.mapped)
-		case !made[image{c.call.conf, c.call.mapped}]:
+		case !made[image{c.call.cluster(), c.call.mapped}]:
 			plan.report = append(plan.report, c.name+": a map of "+c.call.mapped+", which no call recorded before it "+
 				"made on its cluster")
 		default:
@@ -189,6 +189,11 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 
 	return plan
 }
+
+// cluster keys the cluster the call reached. A PIN IS PART OF IT, so the same conf under
+// two pins, or under one and none, is two: an image made under one never authorises an
+// unmap under the other, and what that leaves mapped is reported.
+func (c rbdCall) cluster() string { return c.conf + "\x00" + c.monitors }
 
 // lockImage says a spec (pool/image) names one of the store's lock images.
 func lockImage(spec string) bool {

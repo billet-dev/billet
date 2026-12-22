@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/realsandbox"
 	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
@@ -33,6 +35,8 @@ import (
 //     run, and they keep running;
 //   - once they are destroyed the purge deletes the reclaimed disk from the trash.
 //
+// It runs in a sandbox of its own (internal/realsandbox), against a throwaway cluster.
+//
 // THE GOLDEN IMAGE MUST CARRY AN AGENT THAT HOLDS (scripts/build-guest-image.sh, #508):
 // one built before it never answers at its hold, which this test reports as such.
 func TestRealGoldenIsHeldSharedFetchedRestoredAndReclaimed(t *testing.T) {
@@ -40,27 +44,39 @@ func TestRealGoldenIsHeldSharedFetchedRestoredAndReclaimed(t *testing.T) {
 		t.Skip("not root: the jailer chroots, creates a device node and attaches a tap")
 	}
 
-	if kvm, err := os.Open("/dev/kvm"); err != nil {
-		t.Skipf("no usable /dev/kvm: %v", err)
-	} else if err := kvm.Close(); err != nil {
-		t.Fatalf("close /dev/kvm after the preflight: %v", err)
+	if _, err := os.Stat("/dev/kvm"); err != nil {
+		t.Skipf("no /dev/kvm: %v", err)
 	}
 
 	image := requiredEnv(t, "BILLET_TEST_GOLDEN_IMAGE",
 		"a golden image snapshot whose agent holds, written image@generation")
-	cephCfg := testCeph(t)
+	cephCfg := purgeableCeph(t)
 	cachePool := cephCfg.CachePool
-	bridge := requiredEnv(t, "BILLET_TEST_BRIDGE", "the host bridge for the guest")
 	kernel := requiredEnv(t, "BILLET_TEST_KERNEL", "an uncompressed guest kernel")
 
-	client, err := ceph.New(cephCfg)
+	// IN A SANDBOX OF ITS OWN, never beside a production node on its bridge and jails.
+	sandbox, ok := realsandbox.Enter(t)
+	if !ok {
+		return
+	}
+
+	if sandbox.RBD == "" {
+		t.Fatal("the sandbox has no rbd, and this host's ceph pools were named")
+	}
+
+	deployment := freshLease(t)
+
+	// ITS DEPLOYMENT, as the node's client has it: a discard is recorded for the deployment that made it,
+	// and a purge that knows none of its own leaves every recorded one in the trash (#1518).
+	client, err := ceph.New(cephCfg, ceph.WithDeployment(deployment), ceph.WithBinary(sandbox.RBD))
 	if err != nil {
 		t.Fatalf("construct the production Ceph client: %v", err)
 	}
 
-	const deployment = "0123456789abcdef0123456789abcdef"
-
-	fcCfg := config.FirecrackerConfig{KernelImage: kernel, Bridge: bridge}
+	fcCfg := config.FirecrackerConfig{
+		KernelImage: kernel, KernelDir: filepath.Dir(kernel), Bridge: sandbox.Bridge, ChrootBase: sandbox.ChrootBase,
+		JailUIDMin: sandbox.JailUIDMin, JailUIDCount: sandbox.JailUIDCount,
+	}
 	fcCfg.Normalize()
 
 	p, err := firecracker.New(deployment, fcCfg, app.FirecrackerRootDisk(client),
@@ -86,22 +102,24 @@ func TestRealGoldenIsHeldSharedFetchedRestoredAndReclaimed(t *testing.T) {
 			t.Logf("reclaim the golden in cleanup: %v", err)
 		}
 
-		// THE PURGE IS THE NODE'S, over the whole pool's trash, so a pass can take
-		// minutes beside a production node's discards.
-		for range 30 {
+		// THE PURGE IS THE NODE'S, over the whole pool's trash, so a pass can take minutes
+		// beside a production node's discards; and a golden its forks' disks still held at the
+		// first pass is asked about again only a minute later, so a quiet pool waits that out.
+		var last error
+
+		for deadline := time.Now().Add(5 * time.Minute); time.Now().Before(deadline); time.Sleep(2 * time.Second) {
 			purgeStarted := time.Now()
 
-			_, err := p.PurgeDiscarded(ctx)
-			if err == nil && !inTrash(ctx, t, cephCfg, ceph.GoldenPrefix+builderLease) {
+			_, last = p.PurgeDiscarded(ctx)
+			if last == nil && !inTrash(ctx, t, sandbox.RBD, cephCfg, ceph.GoldenPrefix+builderLease) {
 				t.Logf("the purge deleted the reclaimed golden in %s", time.Since(purgeStarted).Round(time.Second))
 
 				return
 			}
-
-			time.Sleep(2 * time.Second)
 		}
 
-		t.Errorf("the golden %s%s is still in the cache pool's trash", ceph.GoldenPrefix, builderLease)
+		t.Errorf("the golden %s%s is still in the cache pool's trash; the last purge: %v", ceph.GoldenPrefix,
+			builderLease, last)
 	})
 
 	t.Cleanup(func() {
@@ -251,7 +269,7 @@ func TestRealGoldenIsHeldSharedFetchedRestoredAndReclaimed(t *testing.T) {
 		}
 	}
 
-	if !inTrash(t.Context(), t, cephCfg, ceph.GoldenPrefix+builderLease) {
+	if !inTrash(t.Context(), t, sandbox.RBD, cephCfg, ceph.GoldenPrefix+builderLease) {
 		t.Error("the reclaimed golden is not in the cache pool's trash")
 	}
 
@@ -288,10 +306,10 @@ func findGolden(t *testing.T, p *firecracker.Provider, builder string) provider.
 
 // inTrash reports whether the cache pool's trash holds an image of that name, asked on
 // ctx, which a cleanup gives as one t.Context() no longer is.
-func inTrash(ctx context.Context, t *testing.T, cfg config.CephConfig, name string) bool {
+func inTrash(ctx context.Context, t *testing.T, rbd string, cfg config.CephConfig, name string) bool {
 	t.Helper()
 
-	out, err := exec.CommandContext(ctx, "rbd",
+	out, err := exec.CommandContext(ctx, rbd,
 		cephArgs(cfg, "--format", "json", "trash", "ls", cfg.CachePool)...).Output()
 	if err != nil {
 		t.Fatalf("list the cache pool's trash: %v", err)

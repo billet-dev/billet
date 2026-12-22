@@ -125,7 +125,8 @@ func (env realWorkspaceHost) build(t *testing.T, deployment string) provider.Pro
 	}
 
 	p, err := firecracker.New(deployment, config.FirecrackerConfig{
-		KernelImage: env.kernel, Bridge: env.sandbox.Bridge, WorkspaceNetwork: env.pool, WorkspaceVolume: config.GiB,
+		KernelImage: env.kernel, KernelDir: filepath.Dir(env.kernel), Bridge: env.sandbox.Bridge,
+		WorkspaceNetwork: env.pool, WorkspaceVolume: config.GiB,
 		ChrootBase: env.sandbox.ChrootBase, JailUIDMin: env.sandbox.JailUIDMin, JailUIDCount: env.sandbox.JailUIDCount,
 	}, app.FirecrackerRootDisk(client), firecracker.WithBootWait(30*time.Second), firecracker.WithEgress(host),
 		firecracker.WithLogger(slog.Default()))
