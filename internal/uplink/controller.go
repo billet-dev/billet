@@ -434,14 +434,14 @@ type Observation struct {
 	Gateway Sample
 }
 
-// gatewayBase is the baseline the gateway's rise was measured against this
-// round.
-func (o Observation) gatewayBase() time.Duration {
+// gatewayRoundTrip is what the gateway's answer measured, against no baseline. A
+// sample that names none stands above a baseline of nothing.
+func (o Observation) gatewayRoundTrip() time.Duration {
 	for _, rtt := range o.Gateway.RoundTrips {
-		return rtt - o.Gateway.Delay
+		return rtt
 	}
 
-	return 0
+	return o.Gateway.Delay
 }
 
 // gatewayCounts reports whether the gateway's rise is evidence this round: it
@@ -484,12 +484,11 @@ type gatewayRound struct {
 	rise      time.Duration
 	spans     int
 	// calm is a quiet reading whose last counted reading, at most
-	// gatewayPairRounds before it, was quiet too, and calmRise the greater of
-	// the two: the stall gone. slipped is a quiet one whose last, as near, was
-	// high: one reply slipped through a stall, which has not cleared.
-	calm     bool
-	calmRise time.Duration
-	slipped  bool
+	// gatewayPairRounds before it, was quiet too: the stall gone. slipped is
+	// a quiet one whose last, as near, was high: one reply slipped through a
+	// stall, which has not cleared.
+	calm    bool
+	slipped bool
 	// roundTrip is what the pair measured, the lesser of a confirmed stall's two
 	// round trips and the greater of a calm pair's, against no baseline: the two
 	// may have been read against different ones.
@@ -549,11 +548,11 @@ type Controller struct {
 	// with; gatewayStalled is whether the last counted reading was over Bloat, or
 	// quiet beside one that was, which decides what a round it gave no reading in
 	// says.
-	round                           int
-	lastGateway, lastHigh           measured
-	lastGatewayBase, lastHighBase   time.Duration
-	lastGatewayRound, lastHighRound int
-	gatewayStalled                  bool
+	round                                   int
+	lastGateway, lastHigh                   measured
+	lastGatewayRoundTrip, lastHighRoundTrip time.Duration
+	lastGatewayRound, lastHighRound         int
+	gatewayStalled                          bool
 }
 
 // readGateway judges this round's gateway reading against the last counted one.
@@ -562,12 +561,12 @@ func (c *Controller) readGateway(o Observation) gatewayRound {
 		return gatewayRound{}
 	}
 
-	bloat, reading, base := c.Params.Bloat, o.Gateway.Delay, o.gatewayBase()
+	bloat, reading, roundTrip := c.Params.Bloat, o.Gateway.Delay, o.gatewayRoundTrip()
 	g := gatewayRound{high: reading > bloat, quiet: reading <= bloat}
 
 	if g.high && c.lastHigh.known && c.round-c.lastHighRound <= gatewayPairRounds {
 		g.confirmed, g.rise = true, min(reading, c.lastHigh.delay)
-		g.roundTrip = min(reading+base, c.lastHigh.delay+c.lastHighBase)
+		g.roundTrip = min(roundTrip, c.lastHighRoundTrip)
 
 		// A REPLY BETWEEN SAYS WHAT THE ROUNDS BETWEEN WERE, so only a stall read
 		// at both ends with nothing in the middle spans them, its first reading's
@@ -578,9 +577,8 @@ func (c *Controller) readGateway(o Observation) gatewayRound {
 	}
 
 	if g.quiet && c.lastGateway.known && c.round-c.lastGatewayRound <= gatewayPairRounds {
-		if last := c.lastGateway.delay; last <= bloat {
-			g.calm, g.calmRise = true, max(reading, last)
-			g.roundTrip = max(reading+base, last+c.lastGatewayBase)
+		if c.lastGateway.delay <= bloat {
+			g.calm, g.roundTrip = true, max(roundTrip, c.lastGatewayRoundTrip)
 		} else {
 			g.slipped = true
 		}
@@ -691,14 +689,14 @@ func (c *Controller) Step(o Observation) bool {
 
 	if o.gatewayCounts() {
 		c.lastGateway, c.lastGatewayRound = measured{o.Gateway.Delay, true}, c.round
-		c.lastGatewayBase = o.gatewayBase()
+		c.lastGatewayRoundTrip = o.gatewayRoundTrip()
 		// A CALM PAIR IS THE STALL GONE, so a high reading after it is a fresh
 		// one: spikes three rounds apart with quiet pairs between are not one
 		// stall, while the rounds between them read clear.
 		switch {
 		case g.high:
 			c.lastHigh, c.lastHighRound = c.lastGateway, c.round
-			c.lastHighBase = c.lastGatewayBase
+			c.lastHighRoundTrip = c.lastGatewayRoundTrip
 		case g.calm:
 			c.lastHigh = measured{}
 		}
@@ -1378,6 +1376,8 @@ func (c *Controller) resting(d *Direction) bool {
 // cut and 17.2 at the next, a minute of quiet later; its baselines had risen some 2.3
 // of those 3.1 ms, so a cut that had changed nothing was credited, the count of
 // futile ones began again, and the download was cut to the floor (2026-12-22, #2470).
+// A path that changes length between two cuts is so read as the queue changing, which
+// the next cut, keeping baselines of its own, puts right.
 func helped(d *Direction, v verdict, o Observation) (bool, bool) {
 	delay, known := o.against(d.cutBaselines)
 	reflectors, gateway := measured{delay, known}, v.gateway.evidence(d.cutGatewayBase)

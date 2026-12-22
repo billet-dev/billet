@@ -57,8 +57,7 @@ func TestAQuietSpellDoesNotCreditACutThatChangedNothing(t *testing.T) {
 
 			cuts := 0
 			for range 4 {
-				// THREE ROUNDS FILL THE WINDOW and take one cut; the next needs the
-				// cooldown too, so a burst this short takes one.
+				// ONE CUT A BURST: a burst is over before the cooldown is.
 				cuts += drivePath(ctl, delays, gateways, n, n+4, 300, c.path, c.gateway)
 				n += 4
 				drivePath(ctl, delays, gateways, n, n+c.quiet, 1, c.path, c.gateway)
@@ -175,24 +174,32 @@ func TestACutIsJudgedByMostReflectorsAgainstItsOwnBaselines(t *testing.T) {
 }
 
 // A REFLECTOR FIRST HEARD FROM SINCE THE CUT is judged by the baseline it has: of three,
-// one unchanged and one much nearer, the new one says the delay halved.
+// one unchanged and one much nearer, the new one decides.
 func TestAReflectorNewSinceTheCutIsJudgedByItsOwnBaseline(t *testing.T) {
 	t.Parallel()
 
 	const ms = time.Millisecond
 
-	var delays Delays
+	for name, c := range map[string]struct {
+		rise time.Duration
+		want bool
+	}{
+		"it says the delay halved":  {10 * ms, true},
+		"it says nothing shortened": {20 * ms, false},
+	} {
+		var delays Delays
 
-	delays.Observe([]string{"a", "b"}, map[string]time.Duration{"a": 7 * ms, "b": 9 * ms})
-	then := delays.Observe([]string{"a", "b"}, map[string]time.Duration{"a": 27 * ms, "b": 29 * ms})
-	d := &Direction{cutReflectors: measured{then.Delay, then.DelayKnown}, cutBaselines: then.Baselines}
+		delays.Observe([]string{"a", "b"}, map[string]time.Duration{"a": 7 * ms, "b": 9 * ms})
+		then := delays.Observe([]string{"a", "b"}, map[string]time.Duration{"a": 27 * ms, "b": 29 * ms})
+		d := &Direction{cutReflectors: measured{then.Delay, then.DelayKnown}, cutBaselines: then.Baselines}
 
-	asked := []string{"a", "b", "c"}
-	delays.Observe(asked, map[string]time.Duration{"a": 27 * ms, "b": 29 * ms, "c": 12 * ms})
-	now := delays.Observe(asked, map[string]time.Duration{"a": 27 * ms, "b": 14 * ms, "c": 22 * ms})
+		asked := []string{"a", "b", "c"}
+		delays.Observe(asked, map[string]time.Duration{"a": 27 * ms, "b": 29 * ms, "c": 12 * ms})
+		now := delays.Observe(asked, map[string]time.Duration{"a": 27 * ms, "b": 14 * ms, "c": 12*ms + c.rise})
 
-	if shortened, judged := helped(d, verdict{}, probed(0, 0, 0, now)); !shortened || !judged {
-		t.Errorf("helped %t, judged %t; want true, true", shortened, judged)
+		if shortened, judged := helped(d, verdict{}, probed(0, 0, 0, now)); shortened != c.want || !judged {
+			t.Errorf("%s: helped %t, judged %t; want %t, true", name, shortened, judged, c.want)
+		}
 	}
 }
 
