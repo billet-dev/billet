@@ -1008,6 +1008,10 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	// CLOSED LAST, after the cleanup registered below: Close removes the pinned ceph.conf every command names.
 	t.Cleanup(homes.Close)
 
+	// THE ONLY TWO HOMES THIS RUN REMOVES, named before either is made.
+	t.Logf("HOMES OF THIS RUN in %s/%s: %s %s", cephCfg.FS, cephCfg.Group, homes.homes.Name(owner),
+		homes.homes.Name(held))
+
 	remover, ok := homes.homes.(homeRemoverClient)
 
 	// incarnationOf is the owner's home's incarnation as its state's read answers it.
