@@ -102,8 +102,7 @@ func TestAMigrationNeverReachesAnotherSchemasTable(t *testing.T) {
 }
 
 // A LEDGER PAST THE PATH'S FIRST SCHEMA IS REFUSED, NEVER PASSED OVER for a new one made in the first, by every way in,
-// whatever a damaged one lost;
-// and the refusal is not an unreachable database, which a caller would wait out.
+// whatever a damaged one lost; and the refusal is not an unreachable database, which a caller would wait out.
 func TestALedgerPastTheFirstSchemaIsRefused(t *testing.T) {
 	t.Parallel()
 
@@ -115,10 +114,16 @@ func TestALedgerPastTheFirstSchemaIsRefused(t *testing.T) {
 		})
 	}
 
-	t.Run("the first began and ended early", func(t *testing.T) {
+	t.Run("the first holds bookkeeping alone", func(t *testing.T) {
 		t.Parallel()
 
 		refusedPastTheFirst(t, "", bootstrapSchemaMigrationsPostgres)
+	})
+
+	t.Run("the first holds nodes alone", func(t *testing.T) {
+		t.Parallel()
+
+		refusedPastTheFirst(t, "", `CREATE TABLE nodes (name text)`)
 	})
 
 	t.Run("neither holds one", func(t *testing.T) {

@@ -26,9 +26,9 @@ type ledgerSchema struct {
 }
 
 // pinSchema sets the path to the ledger's schema alone, and reads back that it is. Asked before the path is
-// narrowed: how many schemas are on it, and whether the first holds a ledger: its bookkeeping, and the table its first
-// migration makes, since a start that ended early leaves the bookkeeping alone. An empty path is what a connection
-// with no schema is left with, so one made later is not taken up by a connection that never judged it.
+// narrowed: how many schemas are on it, and whether the first holds a ledger: its bookkeeping and the table its first
+// migration makes, which commit together, so either alone is no ledger billet left whole. An empty path is what a
+// connection with no schema is left with, so one made later is not taken up by a connection that never judged it.
 //
 // IN A TRANSACTION OF ITS OWN KIND, never the server's default, since a hot standby refuses a SERIALIZABLE one.
 const pinSchema = `BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY;
