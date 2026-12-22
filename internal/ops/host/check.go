@@ -539,6 +539,9 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		// THE ROOT DISKS LOST HOSTS LEFT, AND WHY ANY IS STILL THERE (#2336).
 		reportLostRoots(ctx, env, a)
 
+		// THE GOLDENS WHOSE HOSTS CANNOT SAY WHAT BECAME OF THEIR BUILDS (#2402).
+		reportWaitingGoldens(ctx, env, a, time.Now())
+
 		// A HOME CONFINED TO ITS OWNER, OR NO WORKSPACE (#1176): the file system's policy,
 		// encryption, access points, mount targets and the client role's mint, each proved.
 		if err := checkEFSHomes(ctx, env, cfg, a, skipNetworkProbes); err != nil {

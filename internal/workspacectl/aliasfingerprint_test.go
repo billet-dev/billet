@@ -22,6 +22,10 @@ type fingerprintWire struct {
 	asked   []fingerprintAsk
 	// answer, where set, is what a command of kind is answered in place of a share's and a fingerprint's.
 	answer func(kind nodeapi.CommandKind) (nodeapi.CommandResult, bool)
+	// lost, where set, is what every command fails with in place of an answer.
+	lost error
+	// after, where set, is that error once answer has run and answered nothing.
+	after error
 }
 
 type fingerprintAsk struct {
@@ -48,6 +52,10 @@ func (w *fingerprintWire) WorkspaceCommand(_ context.Context, node string, kind 
 
 	w.asked = append(w.asked, fingerprintAsk{node: node, kind: kind, body: body, fence: fence})
 
+	if w.lost != nil {
+		return nodeapi.CommandResult{}, "", w.lost
+	}
+
 	// AS THE PLANE REFUSES A COMMAND OF ANOTHER STORE (#2397), for a test that says which its host is on.
 	if on := w.targets[node].Store; on != "" && body.Store != "" && body.Store != on {
 		return nodeapi.CommandResult{Error: "registered on store " + on, Workspace: &nodeapi.WorkspaceResult{
@@ -58,6 +66,10 @@ func (w *fingerprintWire) WorkspaceCommand(_ context.Context, node string, kind 
 		if res, ok := w.answer(kind); ok {
 			return res, w.targets[node].Incarnation, nil
 		}
+	}
+
+	if w.after != nil {
+		return nodeapi.CommandResult{}, "", w.after
 	}
 
 	return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Fingerprint: "sha256:of-" + node}},

@@ -1548,7 +1548,8 @@ func (p *Provider) start(
 	// A HOLD THAT REFUSED BEFORE ANY CLONE WAS ASKED LEFT NOTHING TO DISCARD (#516 stage 4c): unwound as a
 	// launch that never cloned, so a store unreadable meanwhile keeps no jail for its next attempt to find.
 	if refused, ok := errors.AsType[nothingCloned](err); ok {
-		return nil, errors.Join(fmt.Errorf("firecracker: root disk for %s: %w", spec.Name, refused.error),
+		return nil, errors.Join(
+			buildFailure(ctx, spec, fmt.Errorf("firecracker: root disk for %s: %w", spec.Name, refused.error)),
 			p.unwindBeforeClone(ctx, j, res))
 	}
 
@@ -1560,8 +1561,10 @@ func (p *Provider) start(
 		// nothing on the host carrying its name — which is the unattributable orphan
 		// claiming the jail first exists to prevent, reached through a caller's
 		// timeout instead of a crash.
+		//
+		// AND WHY IT FAILED IS JUDGED BEFORE THE UNWIND (#2402), whose discard may itself be cut off.
 		return nil, errors.Join(
-			fmt.Errorf("firecracker: root disk for %s: %w", spec.Name, err),
+			buildFailure(ctx, spec, fmt.Errorf("firecracker: root disk for %s: %w", spec.Name, err)),
 			p.unwind(ctx, j, spec, res, err))
 	}
 
@@ -1578,7 +1581,7 @@ func (p *Provider) start(
 		}
 
 		if err != nil {
-			return nil, errors.Join(err, p.unwind(ctx, j, spec, res, err))
+			return nil, errors.Join(buildFailure(ctx, spec, err), p.unwind(ctx, j, spec, res, err))
 		}
 	}
 
@@ -1592,7 +1595,7 @@ func (p *Provider) start(
 
 	if spec.Disk > 0 {
 		if err := p.growRootFilesystem(ctx, spec.Name, device); err != nil {
-			return nil, errors.Join(err, p.unwind(ctx, j, spec, res, err))
+			return nil, errors.Join(buildFailure(ctx, spec, err), p.unwind(ctx, j, spec, res, err))
 		}
 	}
 
@@ -1626,6 +1629,7 @@ func (p *Provider) start(
 			return nil, err
 		}
 
+		failed := buildFailure(ctx, spec, err)
 		unwound := p.unwind(ctx, j, spec, res, err)
 
 		// ONLY IF THE GUEST IS PROVED GONE: a guest the unwind could not stop keeps
@@ -1635,7 +1639,7 @@ func (p *Provider) start(
 			p.forgetEgress(spec.Name)
 		}
 
-		return nil, errors.Join(err, unwound)
+		return nil, errors.Join(failed, unwound)
 	}
 
 	p.log.Info("launched a microVM", "runner", spec.Name, "vcpu", spec.VCPU,
@@ -1834,8 +1838,8 @@ func (p *Provider) growRootFilesystem(ctx context.Context, name, device string) 
 	}
 
 	if _, err := p.run(ctx, resize2fsBinary, []string{device}); err != nil {
-		return fmt.Errorf("firecracker: grow the root filesystem of %s on %s before boot: %w",
-			name, device, err)
+		return &deviceFailed{fmt.Errorf("firecracker: grow the root filesystem of %s on %s before boot: %w",
+			name, device, err)}
 	}
 
 	return nil
@@ -2340,7 +2344,13 @@ func (p *Provider) configure(
 
 	for _, step := range steps {
 		if err := api.put(ctx, step.path, step.body); err != nil {
-			return fmt.Errorf("firecracker: configure %s for %s: %w", step.path, spec.Name, err)
+			err = fmt.Errorf("firecracker: configure %s for %s: %w", step.path, spec.Name, err)
+
+			if step.path == "/drives/rootfs" {
+				return &deviceFailed{err}
+			}
+
+			return err
 		}
 	}
 
