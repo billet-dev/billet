@@ -22,6 +22,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/node"
 	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/realsandbox"
 	"github.com/billet-dev/billet/internal/schedule"
 	"github.com/billet-dev/billet/internal/store/ceph"
 	"github.com/billet-dev/billet/internal/workspace"
@@ -72,6 +73,12 @@ func newTaskStack(t *testing.T, env realWorkspaceHost, homes realHomes, images [
 		if err != nil {
 			t.Fatalf("app.NodeHomes: %v", err)
 		}
+
+		t.Cleanup(func() {
+			if err := realsandbox.DropHomesMarkers(t, deployment); err != nil {
+				t.Errorf("%v", err)
+			}
+		})
 
 		if ts.provisioner, err = ceph.NewHomes(homes.cfg, deployment); err != nil {
 			t.Fatalf("ceph.NewHomes: %v", err)

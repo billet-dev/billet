@@ -361,6 +361,12 @@ func TestRealFirecrackerWorkspacesMountTheirOwnersHomesAndNoOneElses(t *testing.
 			t.Fatalf("app.NodeHomes: %v", err)
 		}
 
+		t.Cleanup(func() {
+			if err := realsandbox.DropHomesMarkers(t, deployment); err != nil {
+				t.Errorf("%v", err)
+			}
+		})
+
 		if provisioner, err = ceph.NewHomes(homes.cfg, deployment); err != nil {
 			t.Fatalf("ceph.NewHomes: %v", err)
 		}

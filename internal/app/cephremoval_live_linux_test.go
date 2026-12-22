@@ -1012,6 +1012,12 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	t.Logf("this run is deployment %s, owner %d/%d, held owner %d/%d", deployment, owner.Org, owner.User, held.Org,
 		held.User)
 
+	t.Cleanup(func() {
+		if err := realsandbox.DropHomesMarkers(t, deployment); err != nil {
+			t.Errorf("%v", err)
+		}
+	})
+
 	homes, err := NewCephFSHomes(cephCfg, deployment)
 	if err != nil {
 		t.Fatalf("NewCephFSHomes: %v", err)
