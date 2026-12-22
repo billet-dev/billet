@@ -249,7 +249,7 @@ func TestAFirecrackerNodesCacheStoreChecksGenerations(t *testing.T) {
 func TestTheNodeCacheStoreEvictsWithTheNodesSessions(t *testing.T) {
 	t.Parallel()
 
-	var withSessions, newWithOptions, withOwner, withFill bool
+	var withSessions, newWithOptions, withOwner, withFill, withLockLog bool
 
 	ast.Inspect(nodeFunc(t, "nodecache.go", "nodeCacheStore"), func(n ast.Node) bool {
 		// AND THE NODE IT MAPS FOR, deployment and node name, among the options
@@ -268,6 +268,11 @@ func TestTheNodeCacheStoreEvictsWithTheNodesSessions(t *testing.T) {
 					if ok && namesSelector(option.Fun, "ceph", "WithPoolFillPercent") && len(option.Args) == 1 &&
 						types.ExprString(option.Args[0]) == `cfg.Node.CachePoolFillPercent()` {
 						withFill = true
+					}
+					// AND SOMEWHERE TO SAY WHICH HOLD OF THE INDEX LOCK RAN PAST ITS LIMIT.
+					if ok && namesSelector(option.Fun, "ceph", "WithLockLog") && len(option.Args) == 1 &&
+						types.ExprString(option.Args[0]) == `slog.Default()` {
+						withLockLog = true
 					}
 				}
 			}
@@ -304,6 +309,10 @@ func TestTheNodeCacheStoreEvictsWithTheNodesSessions(t *testing.T) {
 	if !withFill {
 		t.Error("nodeCacheStore builds its ceph store without " +
 			"ceph.WithPoolFillPercent(cfg.Node.CachePoolFillPercent()) in the options it passes ceph.New")
+	}
+	if !withLockLog {
+		t.Error("nodeCacheStore builds its ceph store without ceph.WithLockLog(slog.Default()) " +
+			"in the options it passes ceph.New")
 	}
 	if !withSessions || !newWithOptions {
 		t.Fatalf("nodeCacheStore builds its ceph store without ceph.WithCacheSessions(CacheSessionNames(cfg)) "+

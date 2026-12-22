@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -397,4 +399,47 @@ func TestANilBreakerAllowsEverythingAndCountsNothing(t *testing.T) {
 	}
 	b.outcome(aClone("one"), errStoreGone)
 	b.watch(aClone("one"), time.Hour)(errStoreGone)
+}
+
+// THE OPENING SAYS WHAT ITS LAST CALL WAS, WHOSE, HOW LONG IT WAITED AND WHAT CAME OF IT: nine
+// openings in a week on the reference deployment left only the call's name (December 2026).
+func TestTheOpeningLogsItsLastCallsEvidence(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"answered with an error": {errors.New("ceph: the holder's name"), `error="ceph: the holder's name"`},
+		"still waiting":          {nil, `error="no answer yet"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				var logged bytes.Buffer
+				b := newStoreBreaker("ceph", testTrial, slog.New(slog.NewTextHandler(&logged, nil)), func() {})
+				for i := range breakerFailures {
+					done := b.watch(storeCall{op: "a clone", who: fmt.Sprintf("job-%d", i)}, time.Minute)
+					if tc.err != nil {
+						time.Sleep(2 * time.Second)
+						done(tc.err)
+					} else {
+						time.Sleep(time.Minute)
+						synctest.Wait()
+					}
+				}
+
+				waited := "waited=2s"
+				if tc.err == nil {
+					waited = "waited=1m0s"
+				}
+				for _, said := range []string{"last=\"a clone\"", "instance=job-2", waited, tc.want} {
+					if !strings.Contains(logged.String(), said) {
+						t.Errorf("the opening did not say %s: %s", said, logged.String())
+					}
+				}
+			})
+		})
+	}
 }
