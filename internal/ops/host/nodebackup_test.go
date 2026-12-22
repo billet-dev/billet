@@ -2,6 +2,7 @@ package host
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -34,6 +35,8 @@ type fakeCeph struct {
 	failStop  bool
 	active    string
 	onStart   func()
+	// answers is the fsid of the cluster its commands reach; empty is testFSID.
+	answers string
 	// mons is how many monitors the cluster's map names; zero is one.
 	mons int
 	// unitState is what `systemctl is-active` answers for the monitor; empty is active.
@@ -46,7 +49,7 @@ func (f *fakeCeph) monmap() string {
 		mons += fmt.Sprintf(`,{"name":"m%d","rank":%d}`, i, i)
 	}
 
-	return `"monmap":{"mons":[` + mons + `]}`
+	return `"monmap":{"fsid":"` + cmp.Or(f.answers, testFSID) + `","mons":[` + mons + `]}`
 }
 
 func (f *fakeCeph) run(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -691,4 +694,63 @@ func glob(t *testing.T, pattern string) []string {
 	}
 
 	return matches
+}
+
+// ANOTHER CLUSTER'S MONITOR IS NEVER STOPPED (#2398): neither where the node declares a cluster other than the one
+// /etc/ceph names, which is refused before anything is asked, nor where the commands reach another than it names.
+func TestAnotherClustersMonitorIsNeverStopped(t *testing.T) {
+	const other = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
+	for _, tc := range []struct {
+		name, declared, answers, want string
+		asks                          bool
+	}{
+		{"declared another", other, "", "node.ceph.fsid declares " + other, false},
+		{"answered by another", "", other, "the cluster that answered for its quorum", true},
+		{"declared, and answered by another", testFSID, other, "the cluster that answered for its quorum", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			asRoot(t)
+
+			f := newCephHostFixture(t)
+			f.ceph.answers = tc.answers
+
+			if tc.declared != "" {
+				declareCluster(t, f.config, tc.declared)
+			}
+
+			err := runNodeBackup(t.Context(), cli.Env{Stdout: &bytes.Buffer{}}, nodeBackupOptions{configPath: f.config,
+				out: filepath.Join(t.TempDir(), "a"), noUpload: true}, f.paths, f.ceph, time.Now)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("the backup = %v, want it refused saying %q", err, tc.want)
+			}
+
+			if f.ceph.stopped || (len(f.ceph.calls) != 0) != tc.asks {
+				t.Errorf("the backup asked %v, want no stop, and asked anything %t", f.ceph.calls, tc.asks)
+			}
+		})
+	}
+}
+
+// declareCluster makes the fixture's node a Firecracker one declaring the cluster its storage is in.
+func declareCluster(t *testing.T, path, fsid string) {
+	t.Helper()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const docker = "  provider: docker\n"
+
+	body := strings.Replace(string(raw), docker, "  provider: firecracker\n  firecracker:\n    kernel_image: "+
+		"/var/lib/billet/vmlinux\n    bridge: br0\n  ceph:\n    fsid: "+fsid+"\n    image_pool: billet-images\n"+
+		"    cache_pool: billet-cache\n", 1)
+	if body == string(raw) {
+		t.Fatal("the fixture's node is not the docker one this replaces")
+	}
+
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -104,6 +104,12 @@ func normaliseReport(t *testing.T, out string, spellings map[string]string) stri
 
 // F1: rollout status over planted ledgers.
 func TestTheRolloutStatusFixturesAreTheCommandsOwn(t *testing.T) {
+	withUpgradeRoot(t)
+
+	savedHost := guardHostname
+	guardHostname = func() (string, error) { return "control-01", nil }
+	t.Cleanup(func() { guardHostname = savedHost })
+
 	shapes := map[string]func(t *testing.T, stateDir, deployment string){
 		"no-rollout": func(t *testing.T, stateDir, deployment string) {
 			t.Helper()

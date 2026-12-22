@@ -810,3 +810,33 @@ func deleteBlock(t *testing.T, text, key string) string {
 
 	return strings.Join(append(append([]string{}, lines[:start]...), lines[end:]...), "\n")
 }
+
+// A DECLARED CLUSTER IS HELD AS CEPH NAMES IT (#2398): lower case and trimmed as loaded, refused where it is no id at
+// all, and optional.
+func TestADeclaredClusterIsAnFSID(t *testing.T) {
+	t.Parallel()
+
+	const fsid = "3ca15a40-d93c-4e23-8289-ff75d0d39b85"
+
+	cfg, err := Load(writeConfig(t, withCeph(t, cephBlock+"    fsid: \"  "+strings.ToUpper(fsid)+" \"\n")))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if cfg.Node.Ceph.FSID != fsid {
+		t.Errorf("node.ceph.fsid = %q, want %q", cfg.Node.Ceph.FSID, fsid)
+	}
+
+	for _, bad := range []string{"billet", fsid[:35], strings.ReplaceAll(fsid, "-", "x"), fsid[:35] + "g"} {
+		if _, err := Load(writeConfig(t, withCeph(t, cephBlock+"    fsid: "+bad+"\n"))); err == nil ||
+			!strings.Contains(err.Error(), "node.ceph.fsid") {
+			t.Errorf("node.ceph.fsid %q: Load = %v, want it refused by name", bad, err)
+		}
+	}
+
+	// A CALLER THAT SKIPPED Load IS HELD TO THE SAME, its value used as written.
+	p := CephConfig{User: "billet", ImagePool: "a", CachePool: "b", FSID: strings.ToUpper(fsid)}
+	if errs := CheckCeph(p); len(errs) != 1 {
+		t.Errorf("CheckCeph of an upper-case fsid = %v, want it refused", errs)
+	}
+}

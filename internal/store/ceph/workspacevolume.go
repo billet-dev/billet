@@ -295,6 +295,10 @@ func (c *Client) mappingsOfThisImage(ctx context.Context, handle, name string) (
 			return nil, fmt.Errorf("ceph: rbd device %s is mapped from an image named %s whose id is %s, and %s is "+
 				"now %s, so it is not this volume's mapping", m.id, handle, bounded(m.imageID), handle, info.ID)
 		}
+
+		if err := c.mappingDeclared(m.id); err != nil {
+			return nil, err
+		}
 	}
 
 	return mapped, nil

@@ -210,7 +210,7 @@ func TestAHostIsMovingUntilItSettles(t *testing.T) {
 func TestRolloutStatusJSONCarriesTheUpgradeClaim(t *testing.T) {
 	store, _, _ := keptClaimLedger(t, "epyc-1", cordonedClaim)
 
-	report, err := buildRolloutStatusReport(t.Context(), store, "")
+	report, err := buildRolloutStatusReport(t.Context(), store, "", upgradeEvidence{})
 	if err != nil {
 		t.Fatalf("buildRolloutStatusReport: %v", err)
 	}

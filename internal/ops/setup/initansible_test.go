@@ -745,6 +745,10 @@ func TestGenerationFlagsRebuildOnlyWhatDescribesTheDeployment(t *testing.T) {
 			generationInputs{org: "acme", provider: "firecracker"},
 			[]string{"--org", "acme", "--provider", "firecracker"},
 		},
+		"the declared cluster survives": {
+			generationInputs{org: "acme", provider: "firecracker", cephFSID: initFSIDA},
+			[]string{"--org", "acme", "--provider", "firecracker", "--ceph-fsid", initFSIDA},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := generationFlags(tc.in)

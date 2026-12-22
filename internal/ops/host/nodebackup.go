@@ -167,6 +167,12 @@ func runNodeBackup(ctx context.Context, env cli.Env, o nodeBackupOptions, paths 
 		return err
 	}
 
+	// NEVER ANOTHER CLUSTER'S MONITOR (#2398): what is found here is /etc/ceph's word, and the node declared its own.
+	if c := cfg.Node.Ceph; ceph != nil && c != nil && c.FSID != "" && ceph.fsid != c.FSID {
+		return fmt.Errorf("%s names the cluster %s, and node.ceph.fsid declares %s: this backup would stop and archive "+
+			"another cluster's monitor, so it takes nothing", filepath.Join(paths.etcCeph, "ceph.conf"), ceph.fsid, c.FSID)
+	}
+
 	host, err := os.Hostname()
 	if err != nil {
 		host = ""
@@ -348,7 +354,7 @@ func backupCeph(ctx context.Context, env cli.Env, req *hostarchive.Request, path
 			return "", err
 		}
 
-		facts, err := readMonFacts(ctx, cmd, mon)
+		facts, err := readMonFacts(ctx, cmd, ceph.fsid, mon)
 		if err != nil {
 			return "", err
 		}

@@ -1,10 +1,13 @@
 package ceph
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -562,6 +565,10 @@ func (c *Client) MappedDevice(ctx context.Context, volume storecontract.Volume) 
 		return "", unknown(fmt.Errorf("ceph: %s listed a mapped device without its pool and image", c.bin))
 	}
 
+	if err := c.rowsDeclared(rows); err != nil {
+		return "", unknown(err)
+	}
+
 	var devices []string
 	for _, row := range rows {
 		switch {
@@ -594,6 +601,49 @@ func (c *Client) MappedDevice(ctx context.Context, volume storecontract.Volume) 
 
 	return "", fmt.Errorf("%w: %s no longer exists, recorded on %s", storecontract.ErrVolumeGone,
 		volume.Handle, bounded(volume.Device))
+}
+
+// rowsDeclared refuses mappings that are not of the cluster c's configuration declares (mappingDeclared).
+func (c *Client) rowsDeclared(rows []mappedDevice) error {
+	for _, row := range rows {
+		if err := c.mappingDeclared(row.ID); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// mappingDeclared refuses rbd device id unless the kernel says it is mapped from the cluster c's configuration declares
+// (node.ceph.fsid, #2398): a mapping made while the configuration named another cluster outlives it, under the same
+// pool, image name and even image id, and its device's bytes are that cluster's. A client that declares none asks
+// nothing.
+func (c *Client) mappingDeclared(id string) error {
+	if c.cfg.FSID == "" {
+		return nil
+	}
+
+	if id == "" || strings.Trim(id, "0123456789") != "" {
+		return fmt.Errorf("ceph: an rbd device is listed as %s, no id, so which cluster it is mapped from cannot be "+
+			"told", bounded(id))
+	}
+
+	read := c.readSysfs
+	if read == nil {
+		read = os.ReadFile
+	}
+
+	raw, err := read(filepath.Join(cmp.Or(c.sysfs, "/sys"), "bus", "rbd", "devices", id, "cluster_fsid"))
+	if err != nil {
+		return fmt.Errorf("ceph: read which cluster rbd device %s is mapped from: %w", id, err)
+	}
+
+	if fsid := strings.TrimSpace(string(raw)); fsid != c.cfg.FSID {
+		return fmt.Errorf("ceph: rbd device %s is mapped from the cluster %s, not the one node.ceph.fsid declares, %s",
+			id, bounded(fsid), c.cfg.FSID)
+	}
+
+	return nil
 }
 
 // imageExists reports whether the cache pool lists an image, which a removed or
@@ -639,8 +689,11 @@ func checkCloneName(name string) error {
 // error`, `delete error` and `error opening image` all carry `(2)`. Both an
 // absent image and an absent snapshot produce it, which is what the caller wants:
 // either way there is nothing there.
+//
+// AND NEVER OF A FAILURE TO BIND THE COMMAND TO ITS CLUSTER, which asked nothing of the image and may carry the same
+// words (a keyring the client cannot find).
 func isNoSuchFile(err error) bool {
-	return strings.Contains(err.Error(), "(2) No such file or directory")
+	return !errors.Is(err, errPinUnread) && strings.Contains(err.Error(), "(2) No such file or directory")
 }
 
 // trimSpace is bytes.TrimSpace without the import, kept beside its one caller.
