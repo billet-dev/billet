@@ -527,11 +527,12 @@
           # systemd creates the state directories for the packaged units. The
           # role pre-creates them itself (it owns the ledger-volume mount) and
           # grants write access by path instead.
-          - packaged_server | regex_findall('(?m)^StateDirectory=(.*)$') | map('trim') | list == ['billet/server']
+          - packaged_server | regex_findall('(?m)^StateDirectory=(.*)$') | map('trim') | list
+            == ['billet/server billet/idle-stop']
           - role_server_steady | regex_findall('(?m)^StateDirectory=') | length == 0
           - packaged_server | regex_findall('(?m)^ReadWritePaths=') | length == 0
           - role_server_steady | regex_findall('(?m)^ReadWritePaths=(.*)$') | map('trim') | list
-            == ['"/var/lib/billet/server"']
+            == ['"/var/lib/billet/server" -/var/lib/billet/idle-stop']
           - packaged_node | regex_findall('(?m)^StateDirectory=(.*)$') | map('trim') | list == ['billet/node']
           - role_node_steady | regex_findall('(?m)^StateDirectory=') | length == 0
           - packaged_server | regex_findall('(?m)^StateDirectoryMode=(.*)$') | map('trim') | list == ['0700']

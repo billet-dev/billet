@@ -199,12 +199,37 @@ func TestThePackagedDirectoryIsOneHoweverSpelled(t *testing.T) {
 	t.Parallel()
 
 	for dir, want := range map[string]bool{
-		Dir: true, Dir + "/": true, "/var/lib/billet//server": true, "/var/lib/billet/./server/": true,
+		ServerDir: true, ServerDir + "/": true, Dir: false, "/var/lib/billet//server": true, "/var/lib/billet/./server/": true,
 		"/var/lib/billet/server2": false, "var/lib/billet/server": false, "/srv/billet/server": false, "": false,
 	} {
 		if got := Packaged(dir); got != want {
 			t.Errorf("Packaged(%q) = %t, want %t", dir, got, want)
 		}
+	}
+}
+
+// A RECORD IS KEPT ON THE ROOT'S FILESYSTEM ALONE (#2413): a directory of another, or one that cannot
+// be examined, is refused.
+func TestARecordsDirectoryIsOnTheRootsFilesystem(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := OnFilesystemOf(filepath.Dir(dir), dir); err != nil {
+		t.Errorf("a directory of its root's filesystem: %v", err)
+	}
+
+	// THE DEVICE FILESYSTEM is one of its own on every platform billet runs on.
+	if err := OnFilesystemOf(dir, "/dev"); err == nil || !strings.Contains(err.Error(), "apart from") {
+		t.Errorf("a directory of another filesystem: %v, want refused", err)
+	}
+
+	missing := filepath.Join(dir, "missing")
+	if err := OnFilesystemOf(dir, missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("no directory: %v, want refused", err)
+	}
+
+	if err := OnFilesystemOf(missing, dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("no root: %v, want refused", err)
 	}
 }
 
