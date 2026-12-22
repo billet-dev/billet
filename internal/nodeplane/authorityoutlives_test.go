@@ -72,10 +72,10 @@ func TestAReadOutlivesTheAskThatStartedIt(t *testing.T) {
 
 				return early, nil
 			}
-			memory.resolve(request, "l1", 31, now, read, log)
+			memory.resolve(request, "l1", 31, now, false, read, log)
 			synctest.Wait()
 
-			if got := memory.resolve(t.Context(), "l1", 31, now.Add(time.Second), read, log); got != early ||
+			if got := memory.resolve(t.Context(), "l1", 31, now.Add(time.Second), false, read, log); got != early ||
 				reads != 1 {
 				t.Errorf("the next ask was answered %+v after %d reads, want the early %+v after one", got, reads,
 					early)
@@ -152,14 +152,14 @@ func TestACallerIsNotHeldPastItsRequest(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
 			start := time.Now()
-			memory.resolve(ctx, "l1", 31, now, read, log)
+			memory.resolve(ctx, "l1", 31, now, false, read, log)
 			if waited := time.Since(start); waited != 2*time.Second {
 				t.Errorf("the caller returned after %v, want when its request ended, 2s", waited)
 			}
 
 			close(release)
 			synctest.Wait()
-			if got := memory.resolve(t.Context(), "l1", 31, now.Add(time.Second), read, log); got != early {
+			if got := memory.resolve(t.Context(), "l1", 31, now.Add(time.Second), false, read, log); got != early {
 				t.Errorf("the next ask was answered %+v, want the read's %+v", got, early)
 			}
 		})
@@ -185,14 +185,14 @@ func TestAnEarlyReadsNextIsDueAfterItEnded(t *testing.T) {
 			return dispatch.CacheAuthority{}, context.DeadlineExceeded
 		}
 
-		memory.resolve(t.Context(), "l1", 31, now, slow, log)
-		memory.resolve(t.Context(), "l1", 31, now.Add(10*time.Second+earlyRetryAfter-time.Second), slow, log)
+		memory.resolve(t.Context(), "l1", 31, now, false, slow, log)
+		memory.resolve(t.Context(), "l1", 31, now.Add(10*time.Second+earlyRetryAfter-time.Second), false, slow, log)
 		if reads != 1 {
 			t.Fatalf("an ask %v after the first, inside earlyRetryAfter of the read's end, read %d times, want once",
 				10*time.Second+earlyRetryAfter-time.Second, reads)
 		}
 
-		memory.resolve(t.Context(), "l1", 31, now.Add(10*time.Second+earlyRetryAfter), slow, log)
+		memory.resolve(t.Context(), "l1", 31, now.Add(10*time.Second+earlyRetryAfter), false, slow, log)
 		if reads != 2 {
 			t.Errorf("an ask earlyRetryAfter after the read's end read %d times in all, want twice", reads)
 		}
