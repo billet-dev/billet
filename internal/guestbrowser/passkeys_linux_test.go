@@ -17,9 +17,15 @@ type scriptedPage struct {
 
 	said  []string
 	asked []string
+	// most is how many requests it takes: one asked for ever fails rather than never ending.
+	most int
 }
 
 func (p *scriptedPage) Call(ctx context.Context, session, method string, params, result any) error {
+	if len(p.asked) >= p.most {
+		return errors.New("asked once too often")
+	}
+
 	said := p.said[min(len(p.asked), len(p.said)-1)]
 	p.answer(method, func(string) string { return fmt.Sprintf(`{"result":{"value":%q}}`, said) })
 
@@ -55,7 +61,7 @@ func TestAPasskeyRequestIsAskedUntilItSettles(t *testing.T) {
 		"one that will not end": {[]string{"unsettled", "NotAllowedError"}, "", 1, 0, true},
 	} {
 		synctest.Test(t, func(t *testing.T) {
-			page := &scriptedPage{said: c.said}
+			page := &scriptedPage{said: c.said, most: c.times}
 			began := time.Now()
 
 			got, err := askPasskey(t.Context(), page, "S1", "create")
@@ -70,7 +76,13 @@ func TestAPasskeyRequestIsAskedUntilItSettles(t *testing.T) {
 		})
 	}
 
-	broken := &scriptedPage{said: []string{"NotAllowedError"}}
+	page := &scriptedPage{said: []string{"NotAllowedError"}, most: 1}
+	if got, err := askPasskey(t.Context(), page, "S1", "get"); got != "NotAllowedError" || err != nil ||
+		!strings.Contains(page.asked[0], `asks["get"]()`) {
+		t.Errorf("a request to sign in answered %q, %v", got, err)
+	}
+
+	broken := &scriptedPage{said: []string{"NotAllowedError"}, most: 1}
 	broken.fail = map[string]error{"Runtime.evaluate": errCDPClosed}
 
 	if got, err := askPasskey(t.Context(), broken, "S1", "get"); got != "" || !errors.Is(err, errCDPClosed) {

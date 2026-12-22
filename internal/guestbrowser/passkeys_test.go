@@ -68,7 +68,8 @@ func TestPasskeysOnAnEngineItCannotAsk(t *testing.T) {
 		t.Errorf("a launch that is none answered %q, %v", got, err)
 	}
 
-	if got, err := PasskeysOn(t.Context(), node, testLaunch); got != "" || err == nil || errors.Is(err, ErrEngineTooOld) {
+	if got, err := PasskeysOn(t.Context(), node, testLaunch); got != "" || err == nil ||
+		errors.Is(err, ErrEngineTooOld) || errors.Is(err, ErrRequestInvalid) {
 		t.Errorf("an engine that is gone answered %q, %v", got, err)
 	}
 }
