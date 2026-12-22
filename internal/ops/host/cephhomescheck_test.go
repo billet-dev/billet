@@ -91,7 +91,8 @@ func TestTheHomesCheckPrintsWhatItFoundAndFailsWhatItCouldNotProve(t *testing.T)
 func TestTheHomesCheckWarnsOfARemovalItCannotMake(t *testing.T) {
 	t.Parallel()
 
-	report := ceph.HomesReport{FS: "homes", Group: "billet", PoolQuota: map[string]int64{}}
+	report := ceph.HomesReport{FS: "homes", Group: "billet", PoolQuota: map[string]int64{},
+		HostLoss: &ceph.HomesHostLoss{}}
 
 	for name, c := range map[string]struct {
 		removal    error
@@ -369,6 +370,51 @@ func TestTheHomesCheckNamesTheKeysTheLedgerDoesNotHold(t *testing.T) {
 		for _, want := range tc.want {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("%s: the check said %q, want %q", tc.name, out.String(), want)
+			}
+		}
+	}
+}
+
+// WHAT LOSING A HOST WOULD DO TO THE HOMES WARNS AND FAILS NOTHING (#1156), and a judgement that was never made
+// is said as that, never as homes that outlive a host.
+func TestTheHomesCheckWarnsOfWhatLosingAHostWouldDo(t *testing.T) {
+	t.Parallel()
+
+	pools := []ceph.HomesPoolCopies{{Name: "cephfs.homes.data", Size: 3, MinSize: 2, Apart: "host"}}
+
+	for name, c := range map[string]struct {
+		loss *ceph.HomesHostLoss
+		says []string
+		nots []string
+	}{
+		"outlived": {&ceph.HomesHostLoss{Pools: pools},
+			[]string{"pool cephfs.homes.data: size 3, min_size 2, copies each on another host",
+				"no copy of a home outside this cluster"}, []string{"WARN"}},
+		"lost": {&ceph.HomesHostLoss{Pools: pools, Lost: []string{"the pool x keeps one copy"}},
+			[]string{"WARN losing one host could lose homes for good: the pool x keeps one copy"}, []string{"stop homes"}},
+		"stopped": {&ceph.HomesHostLoss{Pools: pools, Stopped: []string{"h1 runs the only manager"}},
+			[]string{"WARN losing one host could stop homes until it is back: h1 runs the only manager"},
+			[]string{"for good"}},
+		"unread": {&ceph.HomesHostLoss{Unread: errors.New("EACCES")},
+			[]string{"WARN could not tell all of what losing a host would do to the homes: EACCES"}, []string{"for good"}},
+		"not judged": {nil, []string{"WARN could not tell what losing a host would do"}, []string{"for good"}},
+	} {
+		var out bytes.Buffer
+
+		if err := reportCephHomes(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, homesFSConfig(),
+			homesAnswer{report: ceph.HomesReport{FS: "homes", Group: "billet", HostLoss: c.loss}}); err != nil {
+			t.Errorf("%s: failed the check: %v", name, err)
+		}
+
+		for _, want := range c.says {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("%s: the report does not say %q:\n%s", name, want, out.String())
+			}
+		}
+
+		for _, not := range c.nots {
+			if strings.Contains(out.String(), not) {
+				t.Errorf("%s: the report says %q:\n%s", name, not, out.String())
 			}
 		}
 	}

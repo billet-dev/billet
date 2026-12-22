@@ -119,6 +119,8 @@ func reportCephHomes(ctx context.Context, env cli.Env, cfg config.CephFSHomesCon
 			"node.ceph.homes.public_network must hold\n", report.Monitors)
 	}
 
+	reportHomesHostLoss(env, report.HostLoss)
+
 	// A HOME'S REMOVAL IS ADVISORY (#1465): an identity granted its caps before removal was, or
 	// before homes were guarded (#2244), fails nothing, and `billet workspaces homes remove`
 	// refuses with the same words. Its homes are made unguarded until its caps are added, which
@@ -141,6 +143,41 @@ func reportCephHomes(ctx context.Context, env cli.Env, cfg config.CephFSHomesCon
 	}
 
 	return nil
+}
+
+// reportHomesHostLoss says how many copies the homes' pools keep and what losing one host would do to them
+// (#1156). ADVISORY, as the image and cache pools' replication is (ADR-003): how many copies to keep is the
+// operator's decision, and what it costs is what this says.
+func reportHomesHostLoss(env cli.Env, loss *ceph.HomesHostLoss) {
+	if loss == nil {
+		fmt.Fprintf(env.Stdout, "homes    WARN could not tell what losing a host would do to the homes: it was not judged\n")
+
+		return
+	}
+
+	for _, p := range loss.Pools {
+		apart := "on what could not be told"
+		if p.Apart != "" {
+			apart = "each on another " + p.Apart
+		}
+
+		fmt.Fprintf(env.Stdout, "         pool %s: size %d, min_size %d, copies %s\n", p.Name, p.Size, p.MinSize, apart)
+	}
+
+	for _, why := range loss.Lost {
+		fmt.Fprintf(env.Stdout, "homes    WARN losing one host could lose homes for good: %s\n", why)
+	}
+
+	for _, why := range loss.Stopped {
+		fmt.Fprintf(env.Stdout, "homes    WARN losing one host could stop homes until it is back: %s\n", why)
+	}
+
+	if loss.Unread != nil {
+		fmt.Fprintf(env.Stdout, "homes    WARN could not tell all of what losing a host would do to the homes: %v\n",
+			loss.Unread)
+	}
+
+	fmt.Fprintf(env.Stdout, "         billet keeps no copy of a home outside this cluster, so losing the cluster loses them\n")
 }
 
 // maxHomeKeysNamed bounds how many of one kind of line reportHomeKeys prints.

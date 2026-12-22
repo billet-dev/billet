@@ -837,6 +837,10 @@ type HomesReport struct {
 	// Removal is nil when a home can be removed (RemovalAvailable): ErrRemovalUnavailable
 	// for an identity without the cap, or could-not-tell. It fails no check.
 	Removal error
+
+	// HostLoss is what losing one of the cluster's hosts would do to the homes (#1156): advisory, and
+	// nil where Check returned before it was judged, which is could-not-tell.
+	HostLoss *HomesHostLoss
 }
 
 // Check proves what the control plane needs before it provisions a home: the volume and the
@@ -901,6 +905,9 @@ func (h *Homes) Check(ctx context.Context) (HomesReport, error) {
 	} else {
 		report.Monitors = monitors
 	}
+
+	loss := h.HostLoss(ctx)
+	report.HostLoss = &loss
 
 	errs = append(errs, h.checkNarrow(ctx)...)
 
