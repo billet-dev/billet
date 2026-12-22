@@ -98,7 +98,7 @@ func TestTheWorkspaceControllerTakesItsKick(t *testing.T) {
 
 	kick := workspacectl.NewKick()
 
-	ctl, err := newWorkspaceController(workspacesConfig(""), bareAllocator(t), nil, ctlDeployment, kick,
+	ctl, err := newWorkspaceController(workspacesConfig(""), bareAllocator(t), nil, ctlDeployment, nil, kick,
 		[]workspacectl.Option{workspacectl.WithInterval(time.Hour, time.Hour), workspacectl.WithKick(workspacectl.NewKick())})
 	if err != nil {
 		t.Fatal(err)
