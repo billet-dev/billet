@@ -32,7 +32,7 @@ func digestTree(t *testing.T) string {
 			t.Fatal(err)
 		}
 
-		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+		if err := forkSafeWriteFile(full, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -74,7 +74,7 @@ func TestTheDigestIsVersionOneAsSpelled(t *testing.T) {
 	}
 
 	for name, body := range map[string]string{"d/f": "xy", "B": "", "d.x": "z"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+		if err := forkSafeWriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -169,7 +169,7 @@ func TestTheDigestIsOfWhatTheDirectoryHoldsAlone(t *testing.T) {
 		"a file's bytes": func(t *testing.T, dir string) {
 			t.Helper()
 
-			if err := os.WriteFile(filepath.Join(dir, "chrome"), []byte("ELF chromf"), 0o644); err != nil {
+			if err := forkSafeWriteFile(filepath.Join(dir, "chrome"), []byte("ELF chromf"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -183,7 +183,7 @@ func TestTheDigestIsOfWhatTheDirectoryHoldsAlone(t *testing.T) {
 		"a file added": func(t *testing.T, dir string) {
 			t.Helper()
 
-			if err := os.WriteFile(filepath.Join(dir, "lib", "libinject.so"), nil, 0o644); err != nil {
+			if err := forkSafeWriteFile(filepath.Join(dir, "lib", "libinject.so"), nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -194,7 +194,7 @@ func TestTheDigestIsOfWhatTheDirectoryHoldsAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if err := os.WriteFile(filepath.Join(dir, "extensions", "x.json"), []byte("{}"), 0o644); err != nil {
+			if err := forkSafeWriteFile(filepath.Join(dir, "extensions", "x.json"), []byte("{}"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -242,7 +242,7 @@ func TestTheDigestIsOfWhatTheDirectoryHoldsAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if err := os.WriteFile(filepath.Join(dir, "libEGL.so"), []byte("egl"), 0o644); err != nil {
+			if err := forkSafeWriteFile(filepath.Join(dir, "libEGL.so"), []byte("egl"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -371,7 +371,7 @@ func TestTheDigestTakesSixtyFourDirectoriesDeepAndNoMore(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if err := os.WriteFile(filepath.Join(deepest, "f"), []byte("x"), 0o644); err != nil {
+		if err := forkSafeWriteFile(filepath.Join(deepest, "f"), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
@@ -389,21 +389,36 @@ func TestTheDigestRefusesAFileOpenForWriting(t *testing.T) {
 
 	dir := digestTree(t)
 
-	f, err := os.OpenFile(filepath.Join(dir, "locales", "fr.pak"), os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	sum, err := Digest(dir)
+	sum, err := digestWhileWritten(t, dir, filepath.Join(dir, "locales", "fr.pak"))
 	if err == nil || sum != "" || !strings.Contains(err.Error(), "open for writing") {
 		t.Errorf("a directory with a file open for writing answered %q, %v, want it refused", sum, err)
-	}
-
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
 	}
 
 	if _, err := Digest(dir); err != nil {
 		t.Errorf("once the writer closed, the directory answered %v, want it digested", err)
 	}
+}
+
+// digestWhileWritten is dir's digest while path is open for writing, the writer gone when it returns.
+//
+// UNDER syscall.ForkLock, as forkSafeWriteFile is: a child another parallel test forked meanwhile would
+// hold the writer's descriptor after its close, and the next digest would rightly refuse it (#2484).
+func digestWhileWritten(t *testing.T, dir, path string) (string, error) {
+	t.Helper()
+
+	syscall.ForkLock.Lock()
+	defer syscall.ForkLock.Unlock()
+
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sum, err := Digest(dir)
+
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	return sum, err
 }

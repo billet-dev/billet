@@ -117,16 +117,6 @@
   failed_when: false
   become: true
 
-# A BILLET PROCESS RECOVERY WOULD OTHERWISE WAIT ON: stopped before the
-# executable is hidden, so its ExecStopPost can clear its qdiscs. uplink.yml
-# starts it again once the converge reaches it.
-- name: Stop the uplink shaper before recovering the ledger
-  ansible.builtin.systemd_service:
-    name: billet-uplink.service
-    state: stopped
-  failed_when: false
-  become: true
-
 # THE SNAPSHOT IS JUDGED BEFORE THE EXECUTABLE IS HIDDEN (#1621): these read only the
 # recovery directory, so a refusal or a failed validation leaves an executable on disk
 # rather than a host with none.
@@ -282,11 +272,22 @@
   failed_when: false
   become: true
 
+# THE UPLINK SHAPER RUNS THROUGH RECOVERY TOO (#2463), for the transaction's reasons
+# (services.yml), and becomes the binary recovery puts back.
+- name: Read the uplink shaper's main process before waiting for billet processes
+  ansible.builtin.command:
+    argv: [systemctl, show, --property=MainPID, --value, billet-uplink.service]
+  register: billet_uplink_pid_before_recovery
+  changed_when: false
+  failed_when: false
+  become: true
+
 # THE BROWSER GATEWAY'S MAIN PROCESS IS NOT WAITED FOR (#2238): it runs billet for
 # as long as its sessions do, and like the Go transaction this one leaves it on
 # the binary it started with and restarts it onto the installed one afterwards
-# (gateway-start.yml). Only that one process, by the pid its unit names, never an
-# account's: every other billet process is waited for, on every host.
+# (gateway-start.yml). Nor is the uplink shaper's. Only those two processes, by the
+# pids their units name, never an account's: every other billet process is waited
+# for, on every host.
 - name: Wait for every billet process started before executable removal to finish
   ansible.builtin.command:
     argv:
@@ -300,6 +301,7 @@
     billet_processes_before_recovery.rc == 1
     or billet_processes_before_recovery.stdout_lines | map('trim')
        | reject('equalto', billet_gateway_pid_before_recovery.stdout | default('') | trim)
+       | reject('equalto', billet_uplink_pid_before_recovery.stdout | default('') | trim)
        | list | length == 0
   retries: 30
   delay: 1

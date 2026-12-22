@@ -120,6 +120,11 @@ func (h *Homes) State(ctx context.Context, owner agentauth.Owner) (HomeState, er
 		return HomeState{}, err
 	}
 
+	// NO REMOVAL WHERE ANOTHER DEPLOYMENT KEEPS ITS HOMES (#2436), refused before one is admitted.
+	if _, err := h.Claimed(ctx); err != nil {
+		return HomeState{}, err
+	}
+
 	name := h.Name(owner)
 
 	incarnation, err := h.incarnation(ctx, name)
@@ -270,6 +275,10 @@ func (h *Homes) Remove(ctx context.Context, owner agentauth.Owner, admitted Home
 	// holding that place to the one the removal was admitted at.
 	ctx, _, err := h.PinWhere(ctx)
 	if err != nil {
+		return err
+	}
+
+	if _, err := h.Claimed(ctx); err != nil {
 		return err
 	}
 
