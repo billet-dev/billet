@@ -21,6 +21,12 @@ type earlyJIT struct {
 	reads atomic.Int64
 	// fork makes every run it records a fork's pull request.
 	fork bool
+	// left is what its installation says remains of 5,000 requests; zero is not stated.
+	left atomic.Int64
+}
+
+func (e *earlyJIT) RESTHeadroom() (int64, int64, time.Time, bool) {
+	return e.left.Load(), 5000, time.Now().Add(time.Hour), e.left.Load() > 0
 }
 
 func (e *earlyJIT) RunnerStates(_ context.Context, _, _ string, runID int64,
@@ -95,6 +101,13 @@ func answeredForReadsFromTheRunItNames(t *testing.T, publish config.CachePublish
 			a, err, jit.reads.Load())
 	}
 
+	// A BUDGET DOWN TO ITS RESERVE READS NOTHING, and spends none of the lease's reads.
+	jit.left.Store(999)
+	if a, err := c.CacheAuthorityFor(t.Context(), "l1", 31); err != nil || a.Proven || jit.reads.Load() != 0 {
+		t.Fatalf("in the reserve = %+v, err %v, after %d reads; want unbound and nothing read", a, err, jit.reads.Load())
+	}
+	jit.left.Store(1000)
+
 	a, err := c.CacheAuthorityFor(t.Context(), "l1", 31)
 	if err != nil || !a.Proven || !a.Provisional || a.WriteOwnRef || a.PublishDefault ||
 		a.JobID != "github-job-9" || a.Ref != "refs/pull/7/merge" || a.BaseRef != "refs/heads/release" {
@@ -102,6 +115,13 @@ func answeredForReadsFromTheRunItNames(t *testing.T, publish config.CachePublish
 	}
 
 	reads := jit.reads.Load()
+	// WHAT IS PROVED STANDS while the budget is in its reserve.
+	jit.left.Store(999)
+	if kept, err := c.CacheAuthorityFor(t.Context(), "l1", 31); err != nil || !kept.Proven || jit.reads.Load() != reads {
+		t.Fatalf("a proved answer in the reserve = %+v, err %v, after %d more reads; want it kept",
+			kept, err, jit.reads.Load()-reads)
+	}
+	jit.left.Store(1000)
 	if other, err := c.CacheAuthorityFor(t.Context(), "l1", 32); err != nil || other.JobID != "" ||
 		other.Proven || other.NoPullRequest || jit.reads.Load() != reads {
 		t.Fatalf("naming another run = %+v, err %v, after %d more reads; want unbound and nothing read",
