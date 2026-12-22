@@ -30,8 +30,16 @@ import (
 //     cluster holds has no signature, which BILLET_REAL_PULL_UNSIGNED=1 says;
 //   - BILLET_REAL_PULL_BINARY: the billet to run;
 //   - BILLET_REAL_PULL_STAGING: a directory with room for the decompressed image and its component;
-//   - the throwaway cluster's variables (realsandbox.TestCeph), with room for the image twice.
+//   - the throwaway cluster's variables (realsandbox.TestCeph), with room for the image twice, and with
+//     nothing else using its pools: a pull lets go of the image pool's idle generation maps and the
+//     cleanup purges what nobody recorded in the cache pool's trash, as a node's do;
+//   - a -timeout past pullBudget, cleanup included.
 func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
+	const (
+		pullBound, pullStop, cleanupBound = 100 * time.Minute, 5 * time.Minute, 20 * time.Minute
+		pullBudget                        = pullBound + pullStop + cleanupBound
+	)
+
 	if os.Geteuid() != 0 {
 		t.Skip("not root: a completion boots a microVM and attaches a loop device")
 	}
@@ -55,7 +63,14 @@ func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
 		t.Fatal("the sandbox has no rbd, and this host's ceph pools were named")
 	}
 
-	image, deployment := "billet-real-pull-"+sandbox.Tag(), freshLease(t)
+	// REFUSED BEFORE ANYTHING IS MADE: a run its deadline ends partway leaves the image and its maps behind.
+	if deadline, ok := t.Deadline(); ok && time.Until(deadline) < pullBudget {
+		t.Fatalf("this test may need %s, its cleanup included, and has %s; run it with a longer -timeout",
+			pullBudget, time.Until(deadline).Round(time.Minute))
+	}
+
+	// A NAME NOTHING ELSE CAN HOLD, so what its cleanup removes is this run's.
+	image, deployment := "billet-real-pull-"+freshLease(t), freshLease(t)
 	rbd := func(ctx context.Context, args ...string) ([]byte, error) {
 		return exec.CommandContext(ctx, sandbox.RBD, append(realsandbox.CephArgs(cephCfg), args...)...).Output()
 	}
@@ -66,14 +81,14 @@ func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
 
 	// THE IMAGE GOES WHATEVER THE PULL REACHED, by its own name and nothing else's.
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 20*time.Minute)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), cleanupBound)
 		defer cancel()
 
 		if !imageListed(ctx, t, rbd, cephCfg.ImagePool, image) {
 			return
 		}
 
-		if _, err := rbd(ctx, "snap", "purge", cephCfg.ImagePool+"/"+image); err != nil {
+		if _, err := rbd(ctx, "--rbd_blocklist_on_break_lock", "false", "snap", "purge", cephCfg.ImagePool+"/"+image); err != nil {
 			t.Errorf("remove the snapshots of %s/%s: %v", cephCfg.ImagePool, image, err)
 		}
 
@@ -88,7 +103,7 @@ func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
 			t.Errorf("purge the completion's discards: %v", err)
 		}
 
-		if _, err := rbd(ctx, "rm", cephCfg.ImagePool+"/"+image); err != nil {
+		if _, err := rbd(ctx, "--rbd_blocklist_on_break_lock", "false", "rm", cephCfg.ImagePool+"/"+image); err != nil {
 			t.Errorf("remove %s/%s: %v", cephCfg.ImagePool, image, err)
 		}
 	})
@@ -96,9 +111,10 @@ func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath, calls := writePullHost(t, dir, deployment, sandbox, cephCfg)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), pullBound)
 	defer cancel()
 
+	before := mappedIn(ctx, t, rbd, cephCfg)
 	started := time.Now()
 	args := []string{"images", "pull", "--config", cfgPath, "--from", release,
 		"--staging-dir", staging}
@@ -110,7 +126,7 @@ func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
 	cmd := exec.CommandContext(ctx, binary, append(args, image)...)
 	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"))
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.WaitDelay = 5 * time.Minute
+	cmd.WaitDelay = pullStop
 
 	out, err := cmd.CombinedOutput()
 	t.Logf("the pull ran %s and said:\n%s", time.Since(started).Round(time.Second), out)
@@ -127,6 +143,44 @@ func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
 
 	checkPulled(t, rbd, sandbox, cephCfg, image)
 	checkOneCluster(t, calls)
+
+	// THE IMAGE AND THE COMPLETION'S GUEST'S ROOT ALIKE, in either pool.
+	for device, spec := range mappedIn(t.Context(), t, rbd, cephCfg) {
+		if before[device] != spec {
+			t.Errorf("the pull left %s mapped at %s", spec, device)
+		}
+	}
+}
+
+// mappedIn answers what the host maps of the test's two pools, each device's pool and image.
+func mappedIn(
+	ctx context.Context, t *testing.T, rbd func(context.Context, ...string) ([]byte, error), cephCfg config.CephConfig,
+) map[string]string {
+	t.Helper()
+
+	raw, err := rbd(ctx, "--format", "json", "device", "list")
+	if err != nil {
+		t.Fatalf("list the host's mappings: %v", err)
+	}
+
+	var rows []struct{ Pool, Name, Device string }
+	if err := json.Unmarshal(raw, &rows); err != nil || rows == nil {
+		t.Fatalf("the host's mappings are not a list (%v): %s", err, raw)
+	}
+
+	mapped := map[string]string{}
+
+	for _, m := range rows {
+		if m.Pool == "" || m.Name == "" || m.Device == "" {
+			t.Fatalf("a mapping does not say what it maps: %s", raw)
+		}
+
+		if m.Pool == cephCfg.ImagePool || m.Pool == cephCfg.CachePool {
+			mapped[m.Device] = m.Pool + "/" + m.Name
+		}
+	}
+
+	return mapped
 }
 
 // writePullHost writes the node's half the pull reads (its configuration, its identity and the
@@ -196,8 +250,7 @@ func writePullHost(
 	return cfgPath, calls
 }
 
-// checkPulled holds the image to exactly one snapshot, a generation recording codex as installed, and
-// nothing of the image mapped.
+// checkPulled holds the image to exactly one snapshot, a generation recording codex as installed.
 func checkPulled(
 	t *testing.T, rbd func(context.Context, ...string) ([]byte, error),
 	sandbox realsandbox.Sandbox, cephCfg config.CephConfig, image string,
@@ -230,22 +283,6 @@ func checkPulled(
 
 	if !found || record.Installed[string(config.ComponentCodex)] == "" || len(record.Installed) != 1 {
 		t.Errorf("the generation records %+v (found %t), want codex alone installed", record, found)
-	}
-
-	raw, err = rbd(t.Context(), "--format", "json", "device", "list")
-	if err != nil {
-		t.Fatalf("list the host's mappings: %v", err)
-	}
-
-	var mapped []struct{ Pool, Name, Device string }
-	if err := json.Unmarshal(raw, &mapped); err != nil {
-		t.Fatalf("the host's mappings: %v: %s", err, raw)
-	}
-
-	for _, m := range mapped {
-		if m.Pool == cephCfg.ImagePool && m.Name == image {
-			t.Errorf("the pull left %s/%s mapped at %s", m.Pool, m.Name, m.Device)
-		}
 	}
 }
 

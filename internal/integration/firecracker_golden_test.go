@@ -64,7 +64,7 @@ func TestRealGoldenIsHeldSharedFetchedRestoredAndReclaimed(t *testing.T) {
 		t.Fatal("the sandbox has no rbd, and this host's ceph pools were named")
 	}
 
-	const deployment = "0123456789abcdef0123456789abcdef"
+	deployment := freshLease(t)
 
 	// ITS DEPLOYMENT, as the node's client has it: a discard is recorded for the deployment that made it,
 	// and a purge that knows none of its own leaves every recorded one in the trash (#1518).

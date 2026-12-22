@@ -362,3 +362,45 @@ func TestAPinnedRunsMapIsUndoneOnlyUnderItsOwnPin(t *testing.T) {
 		t.Errorf("the plan unmaps %+v, want only the map under the pin its image was made under, by that pin", plan.unmap)
 	}
 }
+
+// ONE NAME MAPPED UNDER TWO PINS, OR PINNED AND NOT, IS LEFT: an unmap by its spec takes whichever device the
+// kernel lists first, and the kernel's table does not say which cluster a device is of.
+func TestAnImageMappedUnderTwoPinsIsLeft(t *testing.T) {
+	t.Parallel()
+
+	const spec = "testcache/billet-l1"
+
+	call := func(name, monitors string, args ...string) recordedCall {
+		id := []string{"--id", "billet", "--conf", "/var/tmp/test/ceph.conf"}
+		if monitors != "" {
+			id = append([]string{"-m", monitors}, id...)
+		}
+
+		return recordedCall{name: name, done: true, call: parseRBDCall(append(id, args...))}
+	}
+
+	for name, pins := range map[string][2]string{
+		"another pin":                {"a:3300", "b:3300"},
+		"made pinned, then not":      {"a:3300", ""},
+		"made unpinned, then pinned": {"", "a:3300"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := planUnmaps([]recordedCall{
+				call("call.01", pins[0], "clone", "testimages/g@1", spec),
+				call("call.02", pins[0], "device", "map", spec),
+				call("call.03", pins[1], "device", "map", spec),
+			})
+
+			if plan.refused != "" || len(plan.unmap) != 0 {
+				t.Fatalf("the plan unmaps %+v (refused %q), want nothing of a name mapped on two clusters",
+					plan.unmap, plan.refused)
+			}
+
+			if want := spec + ": mapped by the runs on more than one cluster"; !slices.Contains(plan.report, want) {
+				t.Errorf("the plan reports %q, want %q", plan.report, want)
+			}
+		})
+	}
+}
