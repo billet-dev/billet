@@ -43,6 +43,37 @@ func TestAWaiterHoldsNobodyBackUntilItsPatienceEnds(t *testing.T) {
 	held(t, q, at(time.Hour+LinePatience-time.Second), false, "refused after buying")
 	held(t, q, at(time.Hour+LinePatience), true, "refused for its patience after buying")
 
+	// TAKEN OUT OF THE LINE WITH ITS DEMAND UNMET, it does not wait its patience again; served
+	// or bought meanwhile, it does.
+	for name, tc := range map[string]struct {
+		meanwhile func(q *admissionQueue)
+		held      bool
+	}{
+		"stepped out and back":     {func(*admissionQueue) {}, true},
+		"stepped out twice":        {func(q *admissionQueue) { q.waits("large", at(time.Minute)); q.steppedOut("large") }, true},
+		"stepped out, then served": {func(q *admissionQueue) { q.served("large") }, false},
+		"stepped out, then bought": {func(q *admissionQueue) { q.bought("large") }, false},
+	} {
+		q = newAdmissionQueue(config.AdmissionFair)
+		q.waits("large", at(0))
+		q.steppedOut("large")
+		held(t, q, at(LinePatience), false, name+", while out of it")
+		tc.meanwhile(q)
+		q.waits("large", at(LinePatience))
+		held(t, q, at(LinePatience), tc.held, name)
+	}
+
+	// A LATER READ THAT FAILED HOLDS THE LINE AT ONCE, and one that succeeds after it goes on
+	// from the first refusal.
+	q = newAdmissionQueue(config.AdmissionFair)
+	q.waits("large", at(0))
+	q.waits("large", alloc.TierAdmission{CanGrow: true, Nodes: []string{"host-1"}})
+	held(t, q, at(time.Second), true, "a waiter whose last read failed")
+	q.waits("large", at(2*time.Second))
+	held(t, q, at(LinePatience-time.Second), false, "read again, inside its patience")
+	held(t, q, at(LinePatience), true, "read again, past it")
+	held(t, q, at(-time.Second), true, "a clock that went back")
+
 	// WHAT COULD NOT BE READ HOLDS THE LINE, on either side.
 	held(t, q, alloc.TierAdmission{CanGrow: true, Nodes: []string{"host-1"}}, true, "a buyer nobody could read")
 	q = newAdmissionQueue(config.AdmissionFair)
@@ -119,6 +150,22 @@ func TestFreedRoomIsHeldOnceALargeShapeHasWaited(t *testing.T) {
 		t.Fatalf("started %v; want the small tier let into the room before the large one has waited", got)
 	}
 
+	// ITS HOSTS TAKEN AWAY AND GIVEN BACK between, it does not wait its patience again.
+	hosts := []string{"sealed-host-docker", "sealed-host-firecracker", "sealed-host-tart"}
+	for _, host := range hosts {
+		if err := a.CordonNode(t.Context(), host, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reconcile(large, 1)
+	if _, _, waiting := s.order.waitingSince("b-large"); waiting {
+		t.Fatal("the large tier is in the line with no host to run on")
+	}
+	for _, host := range hosts {
+		if _, err := a.UncordonNode(t.Context(), host); err != nil {
+			t.Fatal(err)
+		}
+	}
 	reconcile(large, 1)
 	freeOneLease(t, a)
 	now = now.Add(time.Second)

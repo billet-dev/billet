@@ -154,6 +154,11 @@ type admissionQueue struct {
 
 	mu      sync.Mutex
 	waiting map[string]waitingTier
+
+	// refusedBefore is when a tier taken out of the line with its demand unmet (steppedOut)
+	// was first refused, kept until it buys or its demand is gone: its patience is not
+	// served twice.
+	refusedBefore map[string]time.Time
 	// lastRanks is the newest read of the targets' ranks any buyer brought, what the
 	// status report judges every waiter by, so it never says each of two waiters
 	// holds the other from reads taken at different times.
@@ -239,13 +244,14 @@ type waitingTier struct {
 // newAdmissionQueue builds the queue every listener of one control plane shares.
 func newAdmissionQueue(policy config.AdmissionOrder) *admissionQueue {
 	return &admissionQueue{
-		policy:       policy.Or(),
-		patience:     LinePatience,
-		now:          time.Now,
-		log:          slog.Default(),
-		waiting:      map[string]waitingTier{},
-		launchFailed: map[string]time.Time{},
-		oldestKept:   map[string]time.Time{},
+		policy:        policy.Or(),
+		patience:      LinePatience,
+		now:           time.Now,
+		log:           slog.Default(),
+		waiting:       map[string]waitingTier{},
+		refusedBefore: map[string]time.Time{},
+		launchFailed:  map[string]time.Time{},
+		oldestKept:    map[string]time.Time{},
 	}
 }
 
@@ -354,7 +360,8 @@ func (q *admissionQueue) blocks(where alloc.TierAdmission, waiter waitingTier) b
 }
 
 // newlyRefused requires q.mu. It says a waiter has not been refused for LinePatience yet, so
-// holds back no buyer: never from a read that failed on either side, which holds the line.
+// holds back no buyer: never from a read that failed on either side, nor from a clock that
+// went back, each of which holds the line.
 //
 // NOT BETWEEN WEIGHTED TARGETS, whose shares are kept by the line itself: two that buy more
 // often than LinePatience would never hold each other back, and a target of weight 2 beside
@@ -365,7 +372,13 @@ func (q *admissionQueue) newlyRefused(where alloc.TierAdmission, waiter waitingT
 		return false
 	}
 
-	return !where.At.IsZero() && !waiter.refused.IsZero() && where.At.Sub(waiter.refused) < q.patience
+	if where.At.IsZero() || waiter.where.At.IsZero() || waiter.refused.IsZero() {
+		return false
+	}
+
+	refusedFor := where.At.Sub(waiter.refused)
+
+	return refusedFor >= 0 && refusedFor < q.patience
 }
 
 // inOrder requires q.mu. It is the waiting tiers in the order's own order, as last read.
@@ -1063,12 +1076,12 @@ func (q *admissionQueue) waits(tier string, where alloc.TierAdmission) {
 	if previous, ok := q.waiting[tier]; ok {
 		previous.where = where
 		if previous.refused.IsZero() {
-			previous.refused = where.At
+			previous.refused = q.firstRefused(tier, where.At)
 		}
 		q.progressed(tier, previous)
 	} else {
 		now := q.now()
-		q.waiting[tier] = waitingTier{since: now, refused: where.At, where: where, progress: now}
+		q.waiting[tier] = waitingTier{since: now, refused: q.firstRefused(tier, where.At), where: where, progress: now}
 	}
 
 	// A HEAD THAT WAS REFUSED KEEPS THE LINE until it buys, so what it is
@@ -1187,6 +1200,8 @@ func (q *admissionQueue) bought(tier string) {
 	defer q.mu.Unlock()
 
 	waiter, ok := q.waiting[tier]
+	delete(q.refusedBefore, tier)
+
 	if !ok {
 		return
 	}
@@ -1199,6 +1214,37 @@ func (q *admissionQueue) bought(tier string) {
 	q.progressed(tier, waiter)
 }
 
+// firstRefused requires q.mu. It is when a tier refused at this instant was first refused
+// since it last bought, which is before it if the tier was taken out of the line meanwhile.
+func (q *admissionQueue) firstRefused(tier string, at time.Time) time.Time {
+	if before, ok := q.refusedBefore[tier]; ok {
+		delete(q.refusedBefore, tier)
+
+		return before
+	}
+
+	return at
+}
+
+// steppedOut takes a tier out of the line whose demand is unmet but which no room could
+// reach now, its host's memory guard refusing, say. ITS FIRST REFUSAL IS KEPT, or a guard
+// that comes and goes would have it wait LinePatience again each time and never hold the
+// line.
+func (q *admissionQueue) steppedOut(tier string) {
+	if q == nil {
+		return
+	}
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if waiter, ok := q.waiting[tier]; ok && !waiter.refused.IsZero() {
+		q.refusedBefore[tier] = waiter.refused
+	}
+
+	delete(q.waiting, tier)
+}
+
 // served records that this tier's demand is met, or gone.
 func (q *admissionQueue) served(tier string) {
 	if q == nil {
@@ -1209,6 +1255,7 @@ func (q *admissionQueue) served(tier string) {
 	defer q.mu.Unlock()
 
 	delete(q.waiting, tier)
+	delete(q.refusedBefore, tier)
 }
 
 // waitingSince reports when a tier began waiting and when its listener last made
