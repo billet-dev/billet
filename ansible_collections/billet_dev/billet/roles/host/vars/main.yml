@@ -161,8 +161,12 @@ billet_common_directories:
   - { path: /etc/billet, owner: root, group: "{{ billet_service_group }}", mode: "0750" }
   - { path: /etc/billet/network, owner: root, group: root, mode: "0755" }
   - { path: /var/lib/billet, owner: root, group: root, mode: "0755" }
+# The second is the idle stop's record's own directory, on the root disk, never the
+# ledger volume the first is mounted from (#2413).
 billet_server_directories: >-
   {{ [{'path': billet_configured_server_state_dir, 'owner': billet_service_user,
+       'group': billet_service_group, 'mode': '0700'},
+      {'path': '/var/lib/billet/idle-stop', 'owner': billet_service_user,
        'group': billet_service_group, 'mode': '0700'}]
      if billet_configured_server_state_dir | length > 0 else [] }}
 # THE HOST LOCK DIRECTORY AND ITS PARENT, as deploy/billet-tmpfiles.conf makes

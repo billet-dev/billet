@@ -170,6 +170,9 @@
       - billet_retirement_node_ordinary | bool or (billet_candidate_server_state_dir != '/var/lib/billet/upgrades')
       - not billet_candidate_node_state_dir.startswith('/var/lib/billet/upgrades/')
       - billet_candidate_node_state_dir != '/var/lib/billet/upgrades'
+      # The idle stop's record's directory is the server's, and no state directory (#2413).
+      - billet_retirement_node_ordinary | bool or (not (billet_candidate_server_state_dir + '/').startswith('/var/lib/billet/idle-stop/'))
+      - not (billet_candidate_node_state_dir + '/').startswith('/var/lib/billet/idle-stop/')
       - billet_retirement_node_ordinary | bool or (billet_candidate_server_state_dir != billet_candidate_node_state_dir)
       - billet_retirement_node_ordinary | bool or (not billet_candidate_server_state_dir.startswith(billet_candidate_node_state_dir + '/'))
       - billet_retirement_node_ordinary | bool or (not billet_candidate_node_state_dir.startswith(billet_candidate_server_state_dir + '/'))
@@ -177,7 +180,8 @@
       The host role accepts distinct, dedicated server.state_dir and
       node.state_dir paths only below /var/lib/billet. The paths cannot contain
       dot segments, nest inside each other, or overlap the upgrade recovery
-      tree. This keeps recursive ownership and systemd's filesystem sandbox
+      tree or /var/lib/billet/idle-stop, which holds the server's record of an
+      idle stop. This keeps recursive ownership and systemd's filesystem sandbox
       scoped to billet state and keeps every backup disjoint from its source.
 
 - name: Resolve billet state paths through every existing ancestor
@@ -188,7 +192,7 @@
       - "{{ item }}"
   loop: >-
     {{ ['/var/lib/billet']
-       + ([] if billet_retirement_node_ordinary | bool else [billet_candidate_server_state_dir])
+       + ([] if billet_retirement_node_ordinary | bool else [billet_candidate_server_state_dir, '/var/lib/billet/idle-stop'])
        + [billet_candidate_node_state_dir] }}
   register: billet_resolved_state_paths
   changed_when: false
@@ -214,7 +218,7 @@
     follow: false
   loop: >-
     {{ ['/var/lib/billet']
-       + ([] if billet_retirement_node_ordinary | bool else [billet_candidate_server_state_dir])
+       + ([] if billet_retirement_node_ordinary | bool else [billet_candidate_server_state_dir, '/var/lib/billet/idle-stop'])
        + [billet_candidate_node_state_dir] }}
   register: billet_state_paths
   check_mode: false
