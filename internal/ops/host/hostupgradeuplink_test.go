@@ -153,3 +153,23 @@ func TestTheTransactionRestartsTheBrowserGateway(t *testing.T) {
 		t.Fatalf("the transaction said %q, want it to say %q", out.String(), want)
 	}
 }
+
+// THE TRANSACTION ASKS WHETHER THE SHAPER ALREADY BECAME THE INSTALLED BILLET before it
+// restarts one, since a restart takes the shaping off the line (#2439).
+func TestTheTransactionAsksWhetherTheUplinkShaperMovedBeforeRestartingIt(t *testing.T) {
+	s := &uplinkSystemctl{enabled: "enabled", active: "active"}
+	h := uplinkHost(t, s, io.Discard)
+
+	if err := h.RestartUplink(t.Context()); err == nil {
+		t.Fatal("a refused restart answered no error")
+	}
+
+	asked := slices.IndexFunc(s.calls, func(c []string) bool {
+		return c[0] == "show" && c[len(c)-1] == uplinkUnit && strings.Contains(strings.Join(c, " "), "MainPID")
+	})
+	restarted := slices.IndexFunc(s.calls, func(c []string) bool { return c[0] == "restart" })
+
+	if asked < 0 || restarted < asked {
+		t.Fatalf("the transaction ran %v; want the shaper's main process asked about before a restart", s.calls)
+	}
+}

@@ -212,6 +212,34 @@ func (s *Shaper) Install(ctx context.Context, upMbit, downMbit float64) error {
 	return nil
 }
 
+// whole is whether everything Install makes is on the interface: CAKE on its root
+// and on the device's, and the redirect between them. A RELEASE THAT CHANGES WHAT
+// Install MAKES CHANGES THIS, or it would adopt an earlier release's shaping and
+// never install its own.
+func (s *Shaper) whole(ctx context.Context) (bool, error) {
+	st, err := s.inspect(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	if st.missing || st.clsact || st.root != "cake" || !st.ingress || !st.ifb {
+		return false, nil
+	}
+
+	device, err := (&Shaper{Iface: s.IFB(), Run: s.Run}).inspect(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	filters, err := s.run(ctx, "tc", "filter", "show", "dev", s.Iface, "parent", "ffff:")
+	if err != nil {
+		return false, err
+	}
+
+	return device.root == "cake" && strings.Contains(filters, "matchall") &&
+		strings.Contains(filters, "(Egress Redirect to device "+s.IFB()+")"), nil
+}
+
 // Set changes both directions' rates in place, which CAKE applies without
 // dropping its queues.
 func (s *Shaper) Set(ctx context.Context, upMbit, downMbit float64) error {

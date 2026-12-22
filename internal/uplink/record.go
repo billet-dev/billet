@@ -145,6 +145,38 @@ func clearRecorded(ctx context.Context,
 	return r, true, forgetRecord()
 }
 
+// adoptRecorded takes over, at the rates given, the shaping the record says an
+// earlier run installed on this very interface, and answers false where there is
+// none to take: no record, one of another interface, index or device, or shaping
+// that is not there whole. It removes nothing, so its caller can still clear by
+// the record and install.
+func adoptRecorded(ctx context.Context, at nic, upMbit, downMbit float64,
+	run func(ctx context.Context, argv ...string) (string, error),
+) (*Shaper, bool, error) {
+	r, ok, err := ReadRecord()
+	if err != nil || !ok {
+		return nil, false, err
+	}
+
+	// THE INDEX SAYS IT IS THE SAME INTERFACE: a record or a run without one
+	// cannot tell, and installs afresh.
+	s := &Shaper{Iface: at.iface, Owned: true, Run: run}
+	if r.Index == "" || r.Index != at.index || r.Iface != at.iface || r.IFB != s.IFB() {
+		return nil, false, nil
+	}
+
+	whole, err := s.whole(ctx)
+	if err != nil || !whole {
+		return nil, false, err
+	}
+
+	if err := s.Set(ctx, upMbit, downMbit); err != nil {
+		return nil, false, err
+	}
+
+	return s, true, nil
+}
+
 // ErrUnrecorded is shaping of the kind billet installs found on an interface
 // with no record that billet installed it: a clear cannot tell whose it is, so
 // it removes nothing and says so, never "nothing to clear".

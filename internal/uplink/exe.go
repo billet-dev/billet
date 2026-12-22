@@ -1,13 +1,17 @@
 package uplink
 
 import (
-	"errors"
+	"context"
+	"log/slog"
 	"os"
+	"syscall"
+	"time"
 )
 
-// ErrReplaced is how a shaper ends when the billet it was started from has
-// been replaced: an error, so the unit's Restart=on-failure starts the new one.
-var ErrReplaced = errors.New("the installed billet was replaced; restarting onto it")
+// exeEvery is how often a shaper looks for a billet installed over its own: often
+// enough that it has moved onto the new one before an upgrade's transaction comes
+// to restart it.
+const exeEvery = time.Second
 
 // executable is the installed billet as this process found it at start.
 type executable struct {
@@ -58,4 +62,62 @@ func (e executable) replaced() bool {
 	}
 
 	return !os.SameFile(e.info, now)
+}
+
+// successor moves a running shaper onto the billet installed over its own, by
+// exec: the process keeps its pid, so systemd runs no ExecStopPost and waits no
+// RestartSec, and nothing takes CAKE off the interface. The billet it becomes
+// finds the record and adopts what is there (establish). A shaper that ended for
+// a replaced binary instead left a line unshaped for 14 s under the guests a
+// handed-over node keeps running (#2439).
+type successor struct {
+	exe  executable
+	exec func(path string, argv, env []string) error
+	log  *slog.Logger
+
+	checked time.Time
+	said    string
+}
+
+func newSuccessor(log *slog.Logger) *successor {
+	return &successor{exe: currentExecutable(), exec: syscall.Exec, log: log, checked: time.Now()}
+}
+
+// takeOver execs the installed billet when it is no longer the one running, with
+// record called first so the next one resumes the rates in force. It returns only
+// where nothing was replaced or the new file would not run, and then THE SHAPER
+// GOES ON AS IT IS AND TRIES AGAIN: a file still being written, or one that never
+// runs, is no reason to leave the line unshaped, and the unit could not have
+// started it either.
+func (s *successor) takeOver(ctx context.Context, now time.Time, record func()) {
+	if now.Sub(s.checked) < exeEvery {
+		return
+	}
+
+	s.checked = now
+
+	if !s.exe.replaced() {
+		s.said = ""
+
+		return
+	}
+
+	if s.said == "" {
+		s.log.Info("the installed billet was replaced; becoming it, with the shaping left in place")
+	}
+
+	record()
+
+	// A STOP ALREADY ASKED FOR IS NOT EXECED PAST: the signal was this process's,
+	// and the billet it became would run on until systemd killed it.
+	if ctx.Err() != nil {
+		return
+	}
+
+	err := s.exec(s.exe.path, os.Args, os.Environ())
+	if err != nil && err.Error() != s.said {
+		s.said = err.Error()
+		s.log.Warn("the installed billet could not be started, so this one goes on shaping and tries again",
+			"path", s.exe.path, "error", err)
+	}
 }

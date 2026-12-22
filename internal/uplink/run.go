@@ -109,35 +109,15 @@ func Run(ctx context.Context, opts Options) error {
 
 	ctl := newRunController(speed, opts)
 
-	// WHAT AN EARLIER RUN LEFT IS CLEARED FIRST, wherever its record says it is
-	// now, so every run starts from an interface carrying nothing of billet's: a
-	// crash's leftovers, and those on an interface the default route has since
-	// left, which overwriting the record would strand.
-	if _, _, err := clearRecorded(ctx, nil); err != nil {
-		return fmt.Errorf("clear what an earlier run left before shaping %s: %w", iface, err)
-	}
-
-	// THIS RUN'S RECORD IS WRITTEN ONLY ONCE THE INTERFACE IS KNOWN TO CARRY
-	// NOTHING OF ANYBODY ELSE'S: a record written first would make an operator's
-	// CAKE look like billet's to the cleanup after a refusal. And BEFORE
-	// anything is installed, so the cleanup after a crash finds it.
-	shaper := &Shaper{Iface: iface}
-	if err := shaper.Check(ctx); err != nil {
-		return fmt.Errorf("shape %s: %w", iface, err)
-	}
-
-	at := thisNIC(iface)
-	if err := writeRecord(Record{Iface: iface, Index: at.index, IFB: shaper.IFB()}); err != nil {
-		return err
-	}
-
 	// WHAT AN EARLIER RUN LEARNED, BEFORE ANYTHING IS INSTALLED, so the line is
 	// held where it was from the first packet rather than relearned after every
 	// restart.
+	at := thisNIC(iface)
 	resumeLearned(opts.Log, ctl, at)
 
-	if err := shaper.Install(ctx, ctl.Up.Rate, ctl.Down.Rate); err != nil {
-		return fmt.Errorf("install CAKE on %s: %w", iface, err)
+	shaper, err := establish(ctx, opts.Log, at, ctl.Up.Rate, ctl.Down.Rate, nil)
+	if err != nil {
+		return err
 	}
 
 	remember := rememberer(opts.Log, ctl, at)
@@ -173,6 +153,53 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	return errors.Join(err, clearErr)
+}
+
+// establish puts the shaping on the interface at the rates given: BY ADOPTING IT
+// where an earlier run's is there whole under its record, so a billet that took
+// over from another never has the line unshaped, and by a clear and an install
+// anywhere else.
+func establish(ctx context.Context, log *slog.Logger, at nic, upMbit, downMbit float64,
+	run func(ctx context.Context, argv ...string) (string, error),
+) (*Shaper, error) {
+	adopted, took, err := adoptRecorded(ctx, at, upMbit, downMbit, run)
+	if took {
+		log.Info("took over the shaping an earlier run left in place", "interface", at.iface, "ifb", adopted.IFB())
+
+		return adopted, nil
+	}
+
+	if err != nil {
+		log.Warn("the shaping an earlier run left could not be taken over; installing it afresh",
+			"interface", at.iface, "error", err)
+	}
+
+	// WHAT AN EARLIER RUN LEFT IS CLEARED FIRST, wherever its record says it is
+	// now, so an install starts from an interface carrying nothing of billet's: a
+	// crash's leftovers, and those on an interface the default route has since
+	// left, which overwriting the record would strand.
+	if _, _, err := clearRecorded(ctx, run); err != nil {
+		return nil, fmt.Errorf("clear what an earlier run left before shaping %s: %w", at.iface, err)
+	}
+
+	// THIS RUN'S RECORD IS WRITTEN ONLY ONCE THE INTERFACE IS KNOWN TO CARRY
+	// NOTHING OF ANYBODY ELSE'S: a record written first would make an operator's
+	// CAKE look like billet's to the cleanup after a refusal. And BEFORE
+	// anything is installed, so the cleanup after a crash finds it.
+	shaper := &Shaper{Iface: at.iface, Run: run}
+	if err := shaper.Check(ctx); err != nil {
+		return nil, fmt.Errorf("shape %s: %w", at.iface, err)
+	}
+
+	if err := writeRecord(Record{Iface: at.iface, Index: at.index, IFB: shaper.IFB()}); err != nil {
+		return nil, err
+	}
+
+	if err := shaper.Install(ctx, upMbit, downMbit); err != nil {
+		return nil, fmt.Errorf("install CAKE on %s: %w", at.iface, err)
+	}
+
+	return shaper, nil
 }
 
 // runGateway is the first hop a run asks: the one named, none when NoGateway,
@@ -320,8 +347,8 @@ func loop(ctx context.Context, log *slog.Logger, iface, index string, pinger *Pi
 	// What CAKE was given (applied), never a rise too small to apply.
 	defer st.record()
 
-	exe := currentExecutable()
-	exeCheckedAt := time.Now()
+	next := newSuccessor(log)
+	minuteAt := time.Now()
 	ticker := time.NewTicker(Tick)
 	defer ticker.Stop()
 
@@ -341,18 +368,14 @@ func loop(ctx context.Context, log *slog.Logger, iface, index string, pinger *Pi
 				"by the record", iface, index)
 		}
 
-		if time.Since(exeCheckedAt) >= time.Minute {
-			exeCheckedAt = time.Now()
+		next.takeOver(ctx, time.Now(), st.record)
+
+		if time.Since(minuteAt) >= time.Minute {
+			minuteAt = time.Now()
 			st.record()
 
 			if follow != nil {
 				followGateway(log, follow, pinger, st, ctl)
-			}
-
-			if exe.replaced() {
-				log.Info("the installed billet was replaced; stopping so the unit restarts onto it")
-
-				return ErrReplaced
 			}
 		}
 
