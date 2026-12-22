@@ -471,8 +471,11 @@ func prepareUnderLock(ctx context.Context, root *txLock, holder string, m prepar
 	// A RUN THAT DOES NOT NAME THE GUARD IT HELD is taking one up, in whatever mode, perhaps one an
 	// acquisition interrupted after its publication left unchecked, and is asked too, the flushes it
 	// owed done first (#2329); the guard is kept. A run naming its guard (--expect-id) was admitted
-	// when it took it.
-	if m.expectID == "" {
+	// when it took it, since a guard has an id only once it is (#2406), and so was one with an id that
+	// carries a transaction, whose recovery is what brings back the server that settles the record
+	// (#2418). A pointer in a guard with no id proves nothing: it may be another guard's, linked late.
+	admitted := m.expectID != "" || (shape.Guard.ID != "" && carriesTransaction(root, pointer, target))
+	if !admitted {
 		if why, unknown := idleStopRefusal(); why != "" {
 			if unknown {
 				return nil, couldNotTell(why + "; the guard is kept")
@@ -482,7 +485,7 @@ func prepareUnderLock(ctx context.Context, root *txLock, holder string, m prepar
 		}
 	}
 
-	// ADOPTION of a record from before this change.
+	// ADOPTION of a record from before this change, or of one its acquisition never admitted (#2406).
 	adopted := false
 
 	if shape.Guard.ID == "" {
@@ -585,7 +588,7 @@ func acquireGuard(ctx context.Context, root *txLock, holder string, m prepareMod
 
 	record.ReleaseExecutable, record.ReleaseExecutableSHA256 = path, sum
 
-	if err := publishGuard(root, record); err != nil {
+	if err := publishUnadmitted(root, record); err != nil {
 		return nil, couldNotTell(err.Error())
 	}
 
@@ -601,6 +604,10 @@ func acquireGuard(ctx context.Context, root *txLock, holder string, m prepareMod
 		}
 
 		return nil, refuse(reasonIdleStop, string(claimNone), why+"; no guard is held", idleStopNext)
+	}
+
+	if err := admitGuard(root, record); err != nil {
+		return nil, couldNotTell(err.Error())
 	}
 
 	answer := &prepareAnswer{
@@ -1266,6 +1273,11 @@ func cmdGuardSettle(env cli.Env, args []string) error {
 		return err
 	}
 
+	if shape.Guard.ID == "" {
+		return &cli.ExitError{Code: exitRefused, Msg: "the guard has no id, so it may never have been admitted, and " +
+			"has nothing to settle; " + admitNext}
+	}
+
 	if !shape.Guard.Preparing {
 		return &cli.ExitError{Code: exitRefused, Msg: "the guard is already settled; nothing was written"}
 	}
@@ -1308,6 +1320,11 @@ func cleanupRelease(root *txLock, dir *os.File, shape claimShape, holder, token 
 
 	if r := verifyRecorded(shape); r != nil {
 		return errors.New(r.Why)
+	}
+
+	if shape.Guard.ID == "" {
+		return &cli.ExitError{Code: exitRefused, Msg: fmt.Sprintf("the guard has no id, so it may never have been "+
+			"admitted, and no token is its own; `billet converge-guard release --holder %s` releases it", holder)}
 	}
 
 	if !shape.Guard.Preparing {

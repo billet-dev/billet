@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"testing"
 )
 
@@ -32,7 +33,7 @@ func TestRolloutStartRefusesASelfBlindDowngradeBeforeRecordingTheDecision(t *tes
 		t.Fatal("cmdRolloutStart was not found in rollout.go")
 	}
 
-	var downgrade, convergible, record token.Pos
+	var downgrade, convergible, record, waits token.Pos
 
 	ast.Inspect(start.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -47,6 +48,14 @@ func TestRolloutStartRefusesASelfBlindDowngradeBeforeRecordingTheDecision(t *tes
 				downgrade = call.Pos()
 			case "checkConvergibleDowngrade":
 				convergible = call.Pos()
+			case "sayControllerWaits":
+				waits = call.Pos()
+
+				// WITH THE ROLLOUT JUST RECORDED AND THE HOST AS IT STANDS, or it always says nothing.
+				if len(call.Args) != 3 || types.ExprString(call.Args[1]) != "recorded" ||
+					types.ExprString(call.Args[2]) != "gatherUpgradeEvidence(cfg)" {
+					t.Errorf("sayControllerWaits is not handed the recorded rollout and the host's evidence (#2441)")
+				}
 			}
 		case *ast.SelectorExpr:
 			if fn.Sel.Name == "Start" {
@@ -58,6 +67,9 @@ func TestRolloutStartRefusesASelfBlindDowngradeBeforeRecordingTheDecision(t *tes
 	})
 
 	switch {
+	case waits <= record:
+		t.Fatalf("cmdRolloutStart says what holds the control plane's upgrade at %v, want it after the "+
+			"decision is recorded (%v) (#2441)", waits, record)
 	case convergible == token.NoPos:
 		t.Fatal("cmdRolloutStart never asks checkConvergibleDowngrade, so a fleet downgrade to a " +
 			"release that cannot see itself on the target is recorded and never converges")

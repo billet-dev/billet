@@ -1,7 +1,9 @@
 package host
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"text/tabwriter"
@@ -14,7 +16,6 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
-	"github.com/billet-dev/billet/internal/provider/firecracker"
 	"github.com/billet-dev/billet/internal/releasesource"
 	"github.com/billet-dev/billet/internal/rollout"
 	"github.com/billet-dev/billet/internal/state"
@@ -156,9 +157,7 @@ func cmdRolloutStart(ctx context.Context, env cli.Env, args []string) error {
 		}
 	}
 
-	current := releasesource.Host(version.Version(),
-		releasesource.Range{Min: nodeapi.MinVersion, Max: nodeapi.Version},
-		state.LatestSchemaVersion(), firecracker.GuestContract)
+	current := hostCompatibility()
 
 	// THE PREFLIGHT RUNS BEFORE THE DECISION IS RECORDED, not before each step of
 	// it. A rollout that persisted an incompatible target would have every
@@ -211,6 +210,10 @@ func cmdRolloutStart(ctx context.Context, env cli.Env, args []string) error {
 		recorded.TargetVersion)
 	fmt.Fprintf(env.Stdout, "  manifest %s\n", recorded.TargetDigest)
 	fmt.Fprintf(env.Stdout, "  %d host(s), %d at a time\n", len(names), recorded.Policy.Cohort)
+
+	// WHAT HOLDS THIS HOST NOW IS SAID NOW, or the rollout waits on it unexplained.
+	sayControllerWaits(env, recorded, gatherUpgradeEvidence(cfg))
+
 	fmt.Fprintf(env.Stdout, "\nThe control plane picks this up and converges the fleet. Nothing here\n")
 	fmt.Fprintf(env.Stdout, "drains or installs: a rollout waits for the work already running on a host\n")
 	fmt.Fprintf(env.Stdout, "for as long as it takes, and no elapsed time ever ends a job.\n")
@@ -297,6 +300,8 @@ func cmdRolloutStatus(ctx context.Context, env cli.Env, args []string) error {
 	environmentFile := fs.String("environment-file", "", "read the PostgreSQL connection string "+
 		"from this systemd environment file, the one the unit names, instead of the process "+
 		"environment")
+	evidenceOnStdin := fs.Bool("host-evidence-stdin", false, "read what root saw of this host's upgrade from "+
+		"standard input; root's own run passes it to the report it runs as the ledger's owner")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -315,7 +320,26 @@ func cmdRolloutStatus(ctx context.Context, env cli.Env, args []string) error {
 	// A REFUSAL TO DECIDE IS A REFUSAL: an owner that could not be read is not
 	// "run in place", or root would run the report over a directory it could
 	// not judge and leave its sidecars there.
-	done, err := runAsLedgerOwner(ctx, env, cfg, append([]string{"rollout", "status"}, args...))
+	//
+	// WHAT HOLDS THIS HOST'S UPGRADE IS READ BEFORE THAT, since the upgrade root is
+	// root's alone, and handed over on standard input, which no other account can read.
+	var evidence upgradeEvidence
+	if *evidenceOnStdin {
+		evidence = readUpgradeEvidence(env.Stdin)
+	} else {
+		evidence = gatherUpgradeEvidence(cfg)
+	}
+
+	handed, err := json.Marshal(evidence)
+	if err != nil {
+		return err
+	}
+
+	child := env
+	child.Stdin = bytes.NewReader(handed)
+
+	done, err := runAsLedgerOwner(ctx, child, cfg,
+		append([]string{"rollout", "status", "--host-evidence-stdin"}, args...))
 	if err != nil || done {
 		return err
 	}
@@ -347,7 +371,7 @@ func cmdRolloutStatus(ctx context.Context, env cli.Env, args []string) error {
 			return err
 		}
 
-		report, err := buildRolloutStatusReport(ctx, store, identity)
+		report, err := buildRolloutStatusReport(ctx, store, identity, evidence)
 		if err != nil {
 			return err
 		}
@@ -387,6 +411,7 @@ func cmdRolloutStatus(ctx context.Context, env cli.Env, args []string) error {
 	fmt.Fprintf(env.Stdout, "          manifest %s\n", current.TargetDigest)
 	fmt.Fprintf(env.Stdout, "          started by %s at %s\n", current.CreatedBy, current.CreatedAt)
 	fmt.Fprintf(env.Stdout, "controller %s\n", current.ControllerPhase)
+	printControllerUpgrade(env, judgeControllerUpgrade(current, evidence))
 
 	nodes, err := store.Nodes(ctx, current.ID)
 	if err != nil {

@@ -47,11 +47,14 @@ import (
 const rolloutStatusSchema = 1
 
 type rolloutStatusReport struct {
-	Schema        int                         `json:"schema"`
-	Deployment    rolloutStatusDeployment     `json:"deployment"`
-	Rollout       *rolloutStatusRollout       `json:"rollout"`
-	Nodes         []rolloutStatusNode         `json:"nodes"`
-	Registrations []rolloutStatusRegistration `json:"registrations"`
+	Schema     int                     `json:"schema"`
+	Deployment rolloutStatusDeployment `json:"deployment"`
+	Rollout    *rolloutStatusRollout   `json:"rollout"`
+	// ControllerUpgrade is where the control plane's own upgrade stands on the host
+	// the report ran on (#2441), null when no open rollout is waiting for one.
+	ControllerUpgrade *controllerUpgrade          `json:"controller_upgrade"`
+	Nodes             []rolloutStatusNode         `json:"nodes"`
+	Registrations     []rolloutStatusRegistration `json:"registrations"`
 	// Retirement is the deployment's controller-retirement row, null when the
 	// ledger holds none: which controller is retiring or has retired, on whose
 	// reservation, and how far the row has got.
@@ -201,6 +204,7 @@ func statusClaim(node string, c upgradeclaim.Claim) rolloutStatusClaim {
 // open exists to refuse. identity is the host's own deployment id when the
 // identity file holds one, and empty when it does not.
 func buildRolloutStatusReport(ctx context.Context, store *rollout.Store, identity string,
+	evidence upgradeEvidence,
 ) (*rolloutStatusReport, error) {
 	report := &rolloutStatusReport{Schema: rolloutStatusSchema, Nodes: []rolloutStatusNode{},
 		Registrations: []rolloutStatusRegistration{}}
@@ -218,6 +222,8 @@ func buildRolloutStatusReport(ctx context.Context, store *rollout.Store, identit
 	report.Deployment = rolloutStatusDeployment{Bound: snapshot.Binding != "", ID: snapshot.Binding}
 
 	current := snapshot.Rollout
+
+	report.ControllerUpgrade = judgeControllerUpgrade(current, evidence)
 
 	if current != nil {
 		report.Rollout = &rolloutStatusRollout{

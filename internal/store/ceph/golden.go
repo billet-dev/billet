@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // GoldenPrefix begins the name of every golden's system disk in the cache pool.
@@ -1326,6 +1328,23 @@ func goldenTrashName(name string) bool {
 	return ok && suffix == ""
 }
 
+// ReachedFSID is the id of the cluster c's configuration reaches now, whichever it is: held to no store, nor to ctx's pin, so it says
+// what a declared cluster (node.ceph.fsid) is compared with, and is never what an operation acts on.
+func (c *Client) ReachedFSID(ctx context.Context) (string, error) {
+	out, err := c.cephCmd(withoutPin(ctx, c), false, "fsid")
+	if err != nil {
+		return "", fmt.Errorf("ceph: read the cluster's fsid as client.%s: %w", c.cfg.User, err)
+	}
+
+	fsid := strings.TrimSpace(string(out))
+	if !isFSID(fsid) {
+		return "", fmt.Errorf("ceph: %s answered %s for the cluster's fsid, which is not one", c.ceph,
+			bounded(fsid))
+	}
+
+	return fsid, nil
+}
+
 // StoreID names the store a golden's disk and files are kept in: this cluster's fsid
 // and the cache pool. Goldens are shared, fetched and reclaimed only between nodes
 // whose store is the same, because on AWS metal each host runs a Ceph of its own
@@ -1336,15 +1355,9 @@ func (c *Client) StoreID(ctx context.Context) (string, error) {
 		return c.storeIDOf(p.fsid), nil
 	}
 
-	out, err := c.cephCmd(ctx, false, "fsid")
+	fsid, err := c.ReachedFSID(ctx)
 	if err != nil {
-		return "", fmt.Errorf("ceph: read the cluster's fsid as client.%s: %w", c.cfg.User, err)
-	}
-
-	fsid := strings.TrimSpace(string(out))
-	if !isFSID(fsid) {
-		return "", fmt.Errorf("ceph: %s answered %s for the cluster's fsid, which is not one", c.ceph,
-			bounded(fsid))
+		return "", err
 	}
 
 	// HELD TO THE CLIENT'S OWN STORE (#2369), as every pin of it is: a store recorded from this answer is the one
@@ -1394,26 +1407,7 @@ func (c *Client) RootStoreHolds(ctx context.Context, name, recorded string) erro
 }
 
 // isFSID reports whether s has a cluster fsid's shape: a lowercase UUID.
-func isFSID(s string) bool {
-	if len(s) != 36 {
-		return false
-	}
-
-	for i, r := range s {
-		switch i {
-		case 8, 13, 18, 23:
-			if r != '-' {
-				return false
-			}
-		default:
-			if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-				return false
-			}
-		}
-	}
-
-	return true
-}
+func isFSID(s string) bool { return config.IsCephFSID(s) }
 
 // checkGoldenName refuses a golden name that is not GoldenPrefix and a lease id: the
 // one name ListGoldens and ReclaimGolden know, so a golden published under any other

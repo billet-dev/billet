@@ -357,6 +357,10 @@ func (c *Client) originRows(ctx context.Context, name string) ([]mappedDevice, e
 		}
 	}
 
+	if err := c.rowsDeclared(rows); err != nil {
+		return nil, err
+	}
+
 	return rows, nil
 }
 

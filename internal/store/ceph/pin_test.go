@@ -81,6 +81,13 @@ func (h *twoClusters) run(_ context.Context, _ string, args []string) ([]byte, e
 		}
 
 		return []byte(pinFSIDA + "\n"), nil
+	case slices.Contains(args, "device") && (slices.Contains(args, "list") || slices.Contains(args, "unmap")):
+		// THE HOST'S KERNEL'S, whichever cluster answers, and never sent one's monitors.
+		if slices.Contains(args, "-m") {
+			return nil, fmt.Errorf("a device command was sent monitors: %v", args)
+		}
+
+		return []byte("[]"), nil
 	case slices.Contains(args, "ls"):
 		if cluster == "nowhere" {
 			return nil, errors.New("rbd: connect to the cluster timed out")
@@ -115,8 +122,17 @@ func (h *twoClusters) moveTo(cluster string) {
 func pinClient(t *testing.T, h *twoClusters) *Client {
 	t.Helper()
 
-	c, err := New(valid(), WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"), withRunner(h.run),
-		withMonMap(nil))
+	return pinClientDeclaring(t, h, "")
+}
+
+// pinClientDeclaring is pinClient whose configuration declares its cluster (node.ceph.fsid, #2398), or none.
+func pinClientDeclaring(t *testing.T, h *twoClusters, fsid string) *Client {
+	t.Helper()
+
+	cfg := valid()
+	cfg.FSID = fsid
+
+	c, err := New(cfg, WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"), withRunner(h.run), withMonMap(nil))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

@@ -10,9 +10,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 type homesAnswer struct {
@@ -253,6 +255,7 @@ func TestTheControlPlanesCheckAsksAboutCephFSHomes(t *testing.T) {
 		"case skipNetworkProbes:\n\t\t\tfmt.Fprintln(env.Stdout, \"homes    the cephfs homes' cluster is not asked during maintenance\")",
 		"if err := checkCephHomes(ctx, env, *cfg.Server.Workspaces.Homes.CephFS); err != nil {\n\t\t\t\treturn report, err",
 		"reportOwedHomeKeys(ctx, env, a)",
+		"keys, err := app.ReportHomeKeys(ctx, cfg, a, db)\n\t\t\treportHomeKeys(env, cfg.Server.Workspaces.Homes.CephFS, keys, err)",
 	} {
 		if strings.Count(string(body), call) != 1 {
 			t.Errorf("check.go does not hold exactly once:\n%s", call)
@@ -324,5 +327,49 @@ func TestTheHomesCheckAsksThroughOneSnapshotOfTheConf(t *testing.T) {
 
 	if _, err := os.Stat(first); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the check left its copy of the conf at %s: %v", first, err)
+	}
+}
+
+// THE KEYS THE LEDGER DOES NOT ACCOUNT FOR ARE NAMED, EACH KIND WITH WHAT BECOMES OF IT (#1279): a home not
+// proved this deployment's by its name and count, with the page that revokes by hand.
+func TestTheHomesCheckNamesTheKeysTheLedgerDoesNotHold(t *testing.T) {
+	t.Parallel()
+
+	cfg := homesFSConfig()
+
+	for _, tc := range []struct {
+		name string
+		r    app.HomeKeysReport
+		err  error
+		want []string
+	}{
+		{"unproved", app.HomeKeysReport{Unproved: []app.UnprovedHome{{Name: "habc", Keys: 3}}}, nil,
+			[]string{"1 homes with keys are not proved this deployment's", "habc: 3 keys", "After a ledger restore",
+				"billet revokes none"}},
+		{"forgotten", app.HomeKeysReport{Forgotten: []string{"e1"}}, nil, []string{"a restored ledger forgot", "e1"}},
+		{"uncertain", app.HomeKeysReport{Uncertain: []string{"e2"}}, nil, []string{"none is revoked", "e2"}},
+		{"foreign", app.HomeKeysReport{Foreign: []string{"admin-made"}}, nil,
+			[]string{"made outside billet", "admin-made"}},
+		{"unread", app.HomeKeysReport{Unread: []string{"hx: timed out"}, Unasked: 4}, nil,
+			[]string{"hx: timed out", "4 homes' keys were not asked for"}},
+		{"many", app.HomeKeysReport{Foreign: make([]string, maxHomeKeysNamed+2)}, nil, []string{"and 2 more"}},
+		{"no caps", app.HomeKeysReport{}, workspacectl.ErrHomeKeysUnlistable,
+			[]string{"fs subvolume authorized_list", "> /dev/null"}},
+		{"no answer", app.HomeKeysReport{}, errors.New("timed out"), []string{"could not tell", "timed out"}},
+		{"nothing", app.HomeKeysReport{}, nil, nil},
+	} {
+		var out bytes.Buffer
+
+		reportHomeKeys(cli.Env{Stdout: &out, Stderr: &out}, &cfg, tc.r, tc.err)
+
+		if len(tc.want) == 0 && out.Len() != 0 {
+			t.Errorf("%s: the check said %q, want nothing", tc.name, out.String())
+		}
+
+		for _, want := range tc.want {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("%s: the check said %q, want %q", tc.name, out.String(), want)
+			}
+		}
 	}
 }

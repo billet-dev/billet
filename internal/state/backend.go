@@ -147,6 +147,10 @@ type backend interface {
 	// backend for what it does instead.
 	beginWrite(ctx context.Context, tx *sql.Tx) error
 
+	// unreplaced refuses, with ErrReplaced, a ledger that is no longer the one this
+	// handle opened. Only a ledger that is a file can be replaced under a handle.
+	unreplaced() error
+
 	// beginMigration runs inside the migration's transaction, after beginWrite
 	// and before its first statement, and is what lets that ONE transaction wait.
 	//

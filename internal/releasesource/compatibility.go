@@ -182,15 +182,25 @@ func Compatibility(m *Manifest, current Current) ([]error, error) {
 // IT IS RETURNED IN A SEPARATE LIST, not mixed into the error. Callers used to
 // pick it out with errors.As and proceed, which waved through a candidate that
 // also shared no wire version — the warning hiding a refusal.
+//
+// AN EMPTY From IS A CONTRACT THE CALLER COULD NOT SAY, and is reported as that:
+// neither equal, which would say nothing, nor a blank read as a mismatch.
 type GuestContractChange struct {
 	From string
 	To   string
 }
 
 func (c *GuestContractChange) Error() string {
-	return fmt.Sprintf("this release boots guest contract %s and this deployment runs %s; "+
-		"every firecracker node needs a compatible image generation before it can "+
-		"converge (`billet images compatible`)", c.To, c.From)
+	runs := "the billet running here speaks " + c.From
+	if c.From == "" {
+		runs = "billet could not tell which contract the billet running here speaks, because it named none"
+	}
+
+	// THE NEW RELEASE ANSWERS FOR ITS OWN CONTRACT: `billet images compatible` asked of
+	// the billet being replaced compares the images with the contract it speaks itself.
+	return fmt.Sprintf("this release boots guest contract %s and %s; a firecracker node needs an image "+
+		"generation of contract %s before it can converge, which its own upgrade checks and pulls "+
+		"(`billet images compatible`, run from the new release, says whether it has one)", c.To, runs, c.To)
 }
 
 // CanRollBack reports whether a failed update TO `from` can restore `to`.

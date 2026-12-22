@@ -12,6 +12,7 @@ import (
 	"github.com/billet-dev/billet/internal/deploymentid"
 	"github.com/billet-dev/billet/internal/regularfile"
 	"github.com/billet-dev/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // homesChecker is what checkCephHomes asks: the homes client, or a test's.
@@ -82,7 +83,7 @@ func reportOwedHomeKeys(ctx context.Context, env cli.Env, a owedHomeKeys) {
 		fmt.Fprintf(env.Stdout, "homes    could not read the home keys owed their revocation from the ledger: %v\n", err)
 	case n > 0:
 		fmt.Fprintf(env.Stdout, "homes    %d home keys owed their revocation: each is revoked once its compute is "+
-			"proved gone, and one held longer is said in the controller's log\n", n)
+			"proved gone, or at once where a restored ledger forgot it, and one held longer is said in the controller's log\n", n)
 	}
 }
 
@@ -140,4 +141,77 @@ func reportCephHomes(ctx context.Context, env cli.Env, cfg config.CephFSHomesCon
 	}
 
 	return nil
+}
+
+// maxHomeKeysNamed bounds how many of one kind of line reportHomeKeys prints.
+const maxHomeKeysNamed = 50
+
+// reportHomeKeys says which keys the homes' cluster lists that the ledger does not account for, and
+// what becomes of each kind (#1279). ADVISORY: it fails nothing, since every one reaches only the home it
+// is a key of.
+func reportHomeKeys(env cli.Env, cfg *config.CephFSHomesConfig, r app.HomeKeysReport, err error) {
+	const page = "docs/operating/credential-homes.md, After a ledger restore"
+
+	switch {
+	case errors.Is(err, workspacectl.ErrHomeKeysUnlistable):
+		mon, mgr := ceph.ProvisioningCaps(cfg.FS, cfg.Group)
+		fmt.Fprintf(env.Stdout, "homes    WARN a key a restored ledger forgot would not be found: client.%s's caps "+
+			"do not list a home's keys; on a host that administers the cluster: ceph auth caps client.%s mon '%s' mgr '%s' > /dev/null\n", cfg.User, cfg.User, mon, mgr)
+
+		return
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "homes    WARN could not tell whether the ledger accounts for every home key: %v\n", err)
+
+		return
+	}
+
+	named := func(lines []string) {
+		for _, l := range lines[:min(len(lines), maxHomeKeysNamed)] {
+			fmt.Fprintf(env.Stdout, "         %s\n", l)
+		}
+
+		if more := len(lines) - maxHomeKeysNamed; more > 0 {
+			fmt.Fprintf(env.Stdout, "         and %d more\n", more)
+		}
+	}
+
+	if n := len(r.Forgotten); n > 0 {
+		fmt.Fprintf(env.Stdout, "homes    %d home keys a restored ledger forgot: the controller's next hourly sweep "+
+			"records each owed its revocation, and revokes it\n", n)
+		named(r.Forgotten)
+	}
+
+	if n := len(r.Unproved); n > 0 {
+		lines := make([]string, 0, n)
+		for _, h := range r.Unproved {
+			lines = append(lines, fmt.Sprintf("%s: %d keys", h.Name, h.Keys))
+		}
+
+		fmt.Fprintf(env.Stdout, "homes    WARN %d homes with keys are not proved this deployment's: each is another "+
+			"deployment's, or an owner's the ledger has no record of, so billet revokes none of their keys. To "+
+			"revoke one by hand, first prove whose it is and its workspace gone (%s)\n", n, page)
+		named(lines)
+	}
+
+	if n := len(r.Uncertain); n > 0 {
+		fmt.Fprintf(env.Stdout, "homes    WARN %d home keys the ledger does not account for are of computes it "+
+			"still charges, or that its records contradict, so whether each is in use could not be told and none is "+
+			"revoked (%s)\n", n, page)
+		named(r.Uncertain)
+	}
+
+	if n := len(r.Foreign); n > 0 {
+		fmt.Fprintf(env.Stdout, "homes    WARN %d keys of homes were made outside billet, which never revokes them\n", n)
+		named(r.Foreign)
+	}
+
+	if n := len(r.Unread); n > 0 {
+		fmt.Fprintf(env.Stdout, "homes    WARN the keys of %d homes could not be told\n", n)
+		named(r.Unread)
+	}
+
+	if r.Unasked > 0 {
+		fmt.Fprintf(env.Stdout, "homes    WARN %d homes' keys were not asked for in the time this check allows\n",
+			r.Unasked)
+	}
 }

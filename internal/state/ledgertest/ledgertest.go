@@ -32,6 +32,7 @@
 package ledgertest
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -209,16 +210,21 @@ func writeNew(path string, body []byte) error {
 func StageSuccessor(tb testing.TB, db *state.DB, holder string) {
 	tb.Helper()
 
-	if err := db.Tx(tb.Context(), func(tx *sql.Tx) error {
-		_, err := state.WriteQueries(tx).ClaimController(tb.Context(), ledgerdb.ClaimControllerParams{
+	if err := ClaimAs(tb.Context(), db, holder); err != nil {
+		tb.Fatalf("ledgertest: stage %s's claim: %v", holder, err)
+	}
+}
+
+// ClaimAs is StageSuccessor for a test of the write's own refusal, which it returns.
+func ClaimAs(ctx context.Context, db *state.DB, holder string) error {
+	return db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := state.WriteQueries(tx).ClaimController(ctx, ledgerdb.ClaimControllerParams{
 			Holder:    holder,
 			ClaimedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		})
 
 		return err
-	}); err != nil {
-		tb.Fatalf("ledgertest: stage %s's claim: %v", holder, err)
-	}
+	})
 }
 
 // StageForeignBinding binds db's ledger to deployment as that deployment's controller's first claim would, through

@@ -1342,6 +1342,10 @@ func checkCephCluster(ctx context.Context, env cli.Env, cfg *config.CephConfig, 
 		return err
 	}
 
+	if err := checkDeclaredCluster(ctx, env, cfg, client); err != nil {
+		return err
+	}
+
 	// THE REPORT IS PRINTED EVEN WHEN THE CHECK FAILS, when there is one. A cluster
 	// billet reached and then refused has told the operator something — which pools
 	// it found, how they are replicated — and throwing that away because the last
@@ -1378,6 +1382,36 @@ func checkCephCluster(ctx context.Context, env cli.Env, cfg *config.CephConfig, 
 	if cfg.Homes != nil {
 		fmt.Fprintf(env.Stdout, "homes    a guest carrying its owner's home reaches %v; the control plane "+
 			"provisions every home\n", cfg.Homes.PublicNetwork)
+	}
+
+	return nil
+}
+
+// clusterReached says which cluster a configuration reaches: the Ceph client, or a test's.
+type clusterReached interface {
+	ReachedFSID(ctx context.Context) (string, error)
+}
+
+// checkDeclaredCluster compares the cluster cfg reaches with the one it declares (node.ceph.fsid, #2398): another is a
+// failure, one that could not be read is said and left to the preflight, which reads the cluster next, and a
+// configuration that declares none is told what to declare.
+func checkDeclaredCluster(ctx context.Context, env cli.Env, cfg *config.CephConfig, client clusterReached) error {
+	fsid, err := client.ReachedFSID(ctx)
+
+	switch {
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "cluster  UNCHECKED: could not read which cluster %s reaches: %v\n",
+			cfg.ConfPathOrDefault(), err)
+	case cfg.FSID == "":
+		fmt.Fprintf(env.Stdout, "cluster  WARNING: node.ceph.fsid is not set, so this node's storage is whichever "+
+			"cluster %s names; it names %s now, and `fsid: %s` under node.ceph refuses every other\n",
+			cfg.ConfPathOrDefault(), fsid, fsid)
+	case fsid != cfg.FSID:
+		return fmt.Errorf("node.ceph: %s reaches the cluster %s, and node.ceph.fsid declares %s: this node would "+
+			"refuse to start; point it at the declared cluster, or declare the one it reaches if this node's storage "+
+			"was moved on purpose", cfg.ConfPathOrDefault(), fsid, cfg.FSID)
+	default:
+		fmt.Fprintf(env.Stdout, "cluster  %s, as node.ceph.fsid declares\n", fsid)
 	}
 
 	return nil

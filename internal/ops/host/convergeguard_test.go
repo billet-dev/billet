@@ -290,9 +290,30 @@ func TestAHoldPublishesInOneOrder(t *testing.T) {
 				}
 			}
 
-			var ops []guardOp
+			var (
+				ops []guardOp
+				// published is the inode each publication of the record put at its name.
+				published []uint64
+			)
 
-			guardHook = func(op guardOp) error { ops = append(ops, op); return nil }
+			record := filepath.Join(f.active(), guardRecordName)
+
+			guardHook = func(op guardOp) error {
+				if op.Kind == "fsync" && op.Path == f.active() {
+					info, err := os.Lstat(record)
+					if err != nil {
+						return err
+					}
+
+					if st, ok := info.Sys().(*syscall.Stat_t); ok {
+						published = append(published, st.Ino)
+					}
+				}
+
+				ops = append(ops, op)
+
+				return nil
+			}
 
 			mustHold(t, "ci-1")
 
@@ -310,6 +331,10 @@ func TestAHoldPublishesInOneOrder(t *testing.T) {
 				"lstat upgrades/active", "mkdir upgrades/active", "create upgrades/active/guard.json.tmp",
 				"write upgrades/active/guard.json.tmp", "fsync upgrades/active/guard.json.tmp",
 				"rename upgrades/active/guard.json", "fsync upgrades/active", "fsync upgrades",
+				// THE ADMISSION, once the idle stop's record is read (#2406).
+				"create upgrades/active/guard.json.tmp", "write upgrades/active/guard.json.tmp",
+				"fsync upgrades/active/guard.json.tmp", "rename upgrades/active/guard.json",
+				"fsync upgrades/active", "fsync upgrades",
 			}
 
 			// THE PARENT IS FLUSHED BY EVERY ACQUISITION, right after the root is
@@ -338,8 +363,16 @@ func TestAHoldPublishesInOneOrder(t *testing.T) {
 				}
 
 				path := op.Path
-				if op.Kind == "fsync" && strings.HasSuffix(path, guardTmpName) {
-					path = filepath.Join(f.active(), guardRecordName)
+
+				// A TEMPORARY'S FLUSH is of the record its own publication put in place.
+				if strings.HasSuffix(path, guardTmpName) {
+					if len(published) == 0 || published[0] != op.Ino {
+						t.Errorf("the fsync of %s ran on inode %d, and the record published is %v", path, op.Ino, published)
+					}
+
+					published = published[min(1, len(published)):]
+
+					continue
 				}
 
 				info, err := os.Lstat(path)

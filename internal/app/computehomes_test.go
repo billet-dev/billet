@@ -634,8 +634,8 @@ func TestAFailedRevocationIsAskedAgainAndAnUnrevokableOneIsSaid(t *testing.T) {
 		t.Fatalf("workspacectl.New: %v", err)
 	}
 
-	if err := bare.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "1 home keys of computes proved "+
-		"gone are owed their revocation") {
+	if err := bare.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "1 home keys are owed "+
+		"their revocation") {
 		t.Fatalf("a control plane with no cephfs homes passed with %v, want it to say the key is owed", err)
 	}
 
@@ -695,7 +695,7 @@ func TestARevocationWaitsForTheStoreToSayWhereItIs(t *testing.T) {
 	})
 
 	err = ctl.Pass(t.Context())
-	if err == nil || !strings.Contains(err.Error(), "1 home keys of computes proved gone are owed their revocation "+
+	if err == nil || !strings.Contains(err.Error(), "1 home keys are owed their revocation "+
 		"at a place other than") {
 		t.Fatalf("a pass whose homes moved answered %v, want the key held and said", err)
 	}

@@ -32,11 +32,13 @@
             BILLET_GATE_CEPH_LOG: "{{ billet_gate_tree.path }}/calls.log"
             BILLET_GATE_CEPH_DUMP: "{{ billet_gate_tree.path }}/dump.json"
             BILLET_GATE_STALE_AT: "{{ billet_gate_case.stale_at | default('') }}"
+            BILLET_GATE_REACHED: "{{ billet_gate_case.reached | default('') }}"
             BILLET_GATE_SYSTEMCTL_LOG: "{{ billet_gate_tree.path }}/systemctl.log"
             BILLET_GATE_ROOT: "{{ billet_gate_tree.path }}/root"
       vars:
         billet_ceph_enabled: "{{ billet_gate_case.ceph | default(true) }}"
         billet_ceph_osd_memory_target_gib: "{{ billet_gate_case.target_gib }}"
+        billet_config: "{{ {'node': {'ceph': {'fsid': billet_gate_case.declared | default('')}}} }}"
         _billet_osd_memory_root: "{{ billet_gate_tree.path }}/root"
         # The role's own handlers reload systemd; this case's systemctl is the fake.
         _billet_alert_skip_service_control: true
@@ -83,6 +85,20 @@
           billet_gate_after_timer.content | b64decode | from_json
           | selectattr('mask', 'equalto', 'host:ubuntu-01') | list | length == 0
         fail_msg: "{{ billet_gate_case.name }}: after the timer's run the cluster holds {{ billet_gate_after_timer.content | b64decode }}"
+
+- name: Run the installed enforcer once ceph.conf reaches another cluster
+  ansible.builtin.command:
+    argv: ["{{ billet_gate_tree.path }}/root/usr/local/libexec/billet-ceph-osd-memory"]
+  environment:
+    PATH: "{{ billet_gate_tree.path }}/bin:/usr/bin:/bin"
+    BILLET_GATE_CEPH_LOG: "{{ billet_gate_tree.path }}/calls.log"
+    BILLET_GATE_CEPH_DUMP: "{{ billet_gate_tree.path }}/dump.json"
+    BILLET_GATE_REACHED: "{{ billet_gate_case.moved }}"
+  register: billet_gate_moved
+  changed_when: false
+  failed_when: billet_gate_moved.rc == 0 or billet_gate_case.moved not in billet_gate_moved.stderr
+  become: true
+  when: billet_gate_case.moved is defined
 
 - name: Read what the role asked of systemd
   ansible.builtin.slurp:
