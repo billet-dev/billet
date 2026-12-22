@@ -278,17 +278,20 @@ reach_ssm() {
     -a "msg={{ {'connection': ansible_connection | default('ssh'), 'instance': ansible_aws_ssm_instance_id | default(''), 'region': ansible_aws_ssm_region | default(''), 'bucket': ansible_aws_ssm_bucket_name | default(''), 'sse': ansible_aws_ssm_bucket_sse_mode | default(''), 'kms': ansible_aws_ssm_bucket_sse_kms_key_id | default(''), 'plugin': ansible_aws_ssm_plugin | default('')} | to_json }}" \
     "$pattern")
   local judged="$billet_action_runner_temp/billet-ssm-judged"
+  local targets="$billet_action_runner_temp/billet-ssm-targets"
   : >"$judged"
+  : >"$targets"
   while IFS= read -r line; do
     [[ -z $line ]] && continue
     host=${line%% *}
     json=${line#*=> }
     verdict=$(printf '%s' "$json" | python3 "$here/judge-aws-ssm.py" "$billet_action_ssm_plugin")
-    if [[ $verdict != ok ]]; then
+    if [[ $verdict != "ok "* ]]; then
       echo "::error::$host cannot be reached over SSM as rendered: ${verdict#bad } is not what the amazon.aws.aws_ssm connection needs (the connection, an instance id, a region, converge-aws-ssm's transfer bucket with sse mode aws:kms and its key, and the verified plugin's path)"
       exit 1
     fi
     printf '%s\n' "$host" >>"$judged"
+    printf '%s\n' "${verdict#ok }" >>"$targets"
   done <<<"$rendered"
   while IFS= read -r host; do
     count=$(awk -v h="$host" '$1 == h' "$judged" | wc -l | tr -d ' ')

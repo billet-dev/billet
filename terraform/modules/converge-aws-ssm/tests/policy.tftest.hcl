@@ -123,24 +123,67 @@ run "sessions_are_scoped_to_this_deployments_own_nodes" {
     error_message = "the policy does not grant the shell session document the amazon.aws.aws_ssm plugin opens"
   }
 
-  # Without the data channel a session connects and carries nothing.
+  # THE SHAPE MEASURED ON 2026-12-22 (#2417), whole: these three actions, on
+  # sessions, where the tag Systems Manager puts on a session names the caller.
+  # Scoped by the session's name instead, the role was refused its own sessions.
   assert {
-    condition     = strcontains(aws_iam_role_policy.ci.policy, "ssmmessages:OpenDataChannel")
-    error_message = "the policy omits the data channel, so a session would open and then stall"
+    condition = jsonencode([
+      for st in jsondecode(aws_iam_role_policy.ci.policy).Statement : {
+        effect    = st.Effect
+        actions   = sort(try(tolist(st.Action), [st.Action]))
+        resource  = st.Resource
+        condition = jsonencode(try(st.Condition, null))
+      }
+      if length(setintersection(try(tolist(st.Action), [st.Action]), ["ssm:TerminateSession", "ssm:ResumeSession", "ssmmessages:OpenDataChannel"])) > 0
+      ]) == jsonencode([{
+        effect    = "Allow"
+        actions   = ["ssm:ResumeSession", "ssm:TerminateSession", "ssmmessages:OpenDataChannel"]
+        resource  = "arn:aws:ssm:*:*:session/*"
+        condition = jsonencode({ StringEquals = { "ssm:resourceTag/aws:ssmmessages:session-id" = "$${aws:userid}" } })
+    }])
+    error_message = "the grant on sessions is not the one measured to end the caller's own and nobody else's"
   }
 
-  # DECODED, FOR THE SAME REASON AS ABOVE. This was a strcontains, and the string
-  # also appears on the OpenDataChannel statement -- so widening terminate/resume
-  # to Resource "*" left it present and the assertion passed. Exactly the bug the
-  # comment above describes, sitting six lines below it.
+  # Nothing grants them by a wildcard, which the assertion above would not count.
   assert {
-    condition = alltrue([
-      for st in jsondecode(aws_iam_role_policy.ci.policy).Statement :
-      alltrue([for r in try(tolist(st.Resource), [st.Resource]) : strcontains(r, ":session/")])
-      if contains(try(tolist(st.Action), [st.Action]), "ssm:TerminateSession")
-    ])
-    error_message = "terminate/resume is not scoped to this caller's own sessions, so the role has authority over other callers' sessions"
+    condition = length([
+      for st in jsondecode(aws_iam_role_policy.ci.policy).Statement : st
+      if length([for a in try(tolist(st.Action), [st.Action]) : a if can(regex("^(ssm|ssmmessages)?:?[A-Za-z]*\\*$", a))]) > 0
+    ]) == 0
+    error_message = "a statement grants Systems Manager actions by a wildcard, so the role has authority over other callers' sessions"
   }
+}
+
+run "the_role_may_be_held_for_an_hour_unless_asked" {
+  command = plan
+
+  assert {
+    condition     = aws_iam_role.ci.max_session_duration == 3600
+    error_message = "the CI role's longest session is not IAM's hour by default"
+  }
+}
+
+run "a_longer_converge_may_hold_the_role_longer" {
+  command = plan
+
+  variables {
+    max_session_duration = 7200
+  }
+
+  assert {
+    condition     = aws_iam_role.ci.max_session_duration == 7200
+    error_message = "max_session_duration does not reach the CI role"
+  }
+}
+
+run "a_session_shorter_than_iam_takes_is_refused" {
+  command = plan
+
+  variables {
+    max_session_duration = 1800
+  }
+
+  expect_failures = [var.max_session_duration]
 }
 
 run "the_transfer_bucket_does_not_retain_a_deleted_key" {
