@@ -44,6 +44,8 @@ type stopRig struct {
 	getOther  bool
 	stopErrs  []error
 	boot      string
+	// stoppedAt is when EC2 was last asked to stop the host.
+	stoppedAt time.Time
 	// claimReport says the node answers each question of its claim on its next report; claimHeld,
 	// once set, says its reports are of a claim held.
 	claimReport bool
@@ -353,6 +355,7 @@ func (r *stopRig) Delete(_ context.Context, name, group string) error {
 
 func (r *stopRig) Stop(_ context.Context, instance string) (string, error) {
 	r.events = append(r.events, "stop "+instance)
+	r.stoppedAt = r.now
 
 	if len(r.stopErrs) > 0 {
 		err := r.stopErrs[0]
@@ -658,6 +661,11 @@ func TestOnceEC2WasAskedTheWakeIsKept(t *testing.T) {
 		"lost, then refused":          {[]error{unknown, refused, refused}, nil, 3, ""},
 		"refused at once":             {[]error{refused, refused, refused}, nil, 3, ""},
 		"a throttle without its code": {[]error{&awsinstance.APIError{Status: 429}, unknown, unknown}, nil, 3, ""},
+		"a node that answers no more after an ask": {[]error{unknown}, func(r *stopRig, d time.Duration) {
+			if d == idleAskApart {
+				r.claimReport = false
+			}
+		}, 1, "the node reported no upgrade claim it read since it was asked"},
 		"a request between two asks": {[]error{unknown}, func(r *stopRig, d time.Duration) {
 			if d == idleAskApart {
 				r.edge.last = r.now
@@ -686,8 +694,9 @@ func TestOnceEC2WasAskedTheWakeIsKept(t *testing.T) {
 				t.Fatalf("a stop EC2 was asked for lost its wake: %s\n%s", r.said(), r.log.String())
 			}
 
-			if n := slices.Index(r.slept, idleLandWithin); n < 0 || n != len(r.slept)-1 {
-				t.Errorf("the stop waited %v, want its landing bound last", r.slept)
+			if landing := r.now.Sub(r.stoppedAt); landing != idleLandWithin {
+				t.Errorf("the cordon was held %s after EC2 was last asked, want its landing bound %s: waited %v",
+					landing, idleLandWithin, r.slept)
 			}
 
 			if !strings.HasSuffix(r.said(), "end, unmark, release") || r.record != nil || len(r.idle.l.Cordons) != 0 {
@@ -725,6 +734,21 @@ func TestAWakeGoneDuringTheLastClaimStopsTheAsk(t *testing.T) {
 	r.undoneFor("the wake could not be read again")
 }
 
+// busyPlane is the rig's plane, giving no word on its at'th read.
+type busyPlane struct {
+	fakePlane
+	at, reads int
+}
+
+func (b *busyPlane) ContactOf(name string) (nodeplane.Contact, bool) {
+	b.reads++
+	if b.reads == b.at {
+		return nodeplane.Contact{}, false
+	}
+
+	return b.fakePlane.ContactOf(name)
+}
+
 // A NODE THAT CAN BE ASKED NOTHING IS NEVER CORDONED (#2346): one on an older wire can prove nothing,
 // so the stop begins nothing; and one that registers again, or on such a wire, as it is asked ends the
 // stop at once rather than holding its cordon for the whole wait.
@@ -737,9 +761,42 @@ func TestANodeThatCannotBeAskedIsNotWaitedFor(t *testing.T) {
 	c.Asked = false
 	older.plane["host"] = c
 	older.s.once(t.Context())
+	older.s.once(t.Context())
 
-	if got := older.said(); got != "exclusion, release" || older.record != nil {
-		t.Errorf("a stop of a node on an older wire did %q, recording %+v; want nothing begun", got, older.record)
+	if got := older.said(); got != "" || older.record != nil || older.s.tries != 0 {
+		t.Errorf("a stop of a node on an older wire did %q, recording %+v, %d tries charged; want nothing begun", got,
+			older.record, older.s.tries)
+	}
+
+	if n := strings.Count(older.log.String(), "on a release that cannot be asked"); n != 1 {
+		t.Errorf("a node on an older wire was said so %d times over two judgements, want once", n)
+	}
+
+	// UPGRADED, IT IS STOPPED ON THE NEXT JUDGEMENT, no try charged against it.
+	c.Asked = true
+	older.plane["host"] = c
+	older.s.once(t.Context())
+
+	if !strings.Contains(older.said(), askStop) {
+		t.Errorf("once its node could be asked, the next judgement did %q; want the host stopped", older.said())
+	}
+
+	// A PLANE BUSY AS IT IS ASKED is asked again on the next judgement, not after a failed stop's wait.
+	busy := newStopRig(t)
+	busy.verdict()
+	reads := &busyPlane{fakePlane: busy.plane, at: 2}
+	busy.s.judge.plane = reads
+	busy.s.once(t.Context())
+
+	if got := busy.said(); got != "" || busy.s.tries != 0 {
+		t.Fatalf("a plane busy after the judgement: the stop did %q, %d tries charged; want nothing begun", got,
+			busy.s.tries)
+	}
+
+	busy.s.once(t.Context())
+
+	if !strings.Contains(busy.said(), askStop) {
+		t.Errorf("the judgement after a busy plane did %q; want the host stopped", busy.said())
 	}
 
 	for name, change := range map[string]func(c *nodeplane.Contact){
@@ -806,8 +863,9 @@ func TestNoAskOfEC2GoesWithoutItsWake(t *testing.T) {
 				t.Errorf("the stop did not say why it asked no more:\n%s", r.log.String())
 			}
 
-			if n := slices.Index(r.slept, idleLandWithin); n < 0 || n != len(r.slept)-1 {
-				t.Errorf("the stop waited %v, want its landing bound last", r.slept)
+			if landing := r.now.Sub(r.stoppedAt); landing != idleLandWithin {
+				t.Errorf("the cordon was held %s after EC2 was last asked, want its landing bound %s: waited %v",
+					landing, idleLandWithin, r.slept)
 			}
 		})
 	}

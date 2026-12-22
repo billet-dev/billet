@@ -128,6 +128,8 @@ type idleStopper struct {
 	// next may begin.
 	tries   int
 	nextTry time.Time
+	// saidUnaskable is whether askable's node was said to be on too old a release.
+	saidUnaskable bool
 	// question is the one the node last answered for the stop under way (claimed).
 	question string
 }
@@ -166,12 +168,33 @@ func (s *idleStopper) once(ctx context.Context) bool {
 		return !recorded
 	}
 
-	if v := s.judge.judge(ctx); v.Stop && s.mayStop && !s.now().Before(s.nextTry) {
+	if v := s.judge.judge(ctx); v.Stop && s.mayStop && !s.now().Before(s.nextTry) && s.askable() {
 		s.stop(ctx, v)
 
 		// A STOP THAT RETURNS DID NOT SEE ITSELF THROUGH, since one that did ends this process.
 		s.tries++
 		s.nextTry = s.now().Add(min(idleRetryAfter<<min(s.tries-1, 8), idleRetryMax))
+	}
+
+	return false
+}
+
+// askable says the judged node can be asked to read its host's upgrade claim again, before anything is
+// cordoned for a stop: one on an older wire can never prove its host free. NO TRY IS CHARGED where it
+// cannot, nor where a busy plane gives no word: nothing was begun, so the next judgement asks again.
+func (s *idleStopper) askable() bool {
+	c, held := s.judge.plane.ContactOf(s.judge.node)
+	if held && c.Asked {
+		s.saidUnaskable = false
+
+		return true
+	}
+
+	// SAID ONCE while it lasts, since it is judged every half minute.
+	if held && !s.saidUnaskable {
+		s.saidUnaskable = true
+		s.log.Warn("the deployment is idle, but its node is on a release that cannot be asked to read its host's "+
+			"upgrade claim again; the host stays up until the node is upgraded", "node", s.judge.node)
 	}
 
 	return false
@@ -379,15 +402,6 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	node := s.judge.node
 	if node == "" || v.Wake.IsZero() {
 		s.log.Warn("the idle stop's verdict named no node or no wake; the host stays up")
-
-		return
-	}
-
-	// A NODE ITS PLANE CAN ASK, before anything is cordoned: one on an older wire can never prove its
-	// host free, and a plane that gives no word now is asked again on the next judgement.
-	if c, held := s.judge.plane.ContactOf(node); !held || !c.Asked {
-		s.log.Warn("the idle stop's node cannot be asked to read its host's upgrade claim again, as one on a "+
-			"release before the control plane's cannot; the host stays up", "node", node, "held", held)
 
 		return
 	}
@@ -670,6 +684,10 @@ func (s *idleStopper) readWake(ctx context.Context, w awsscheduler.Wake) string 
 func (s *idleStopper) ask(ctx context.Context, st alloc.IdleStop, w awsscheduler.Wake, since time.Time) {
 	asked, instance := false, w.Instance
 
+	// landed is when the last request EC2 was sent has had its time to land: a proof waited for and
+	// failed since holds the cordon no longer for it.
+	var landed time.Time
+
 	for attempt := range idleStopAsks {
 		if attempt > 0 {
 			if err := s.sleep(ctx, idleAskApart); err != nil {
@@ -704,7 +722,7 @@ func (s *idleStopper) ask(ctx context.Context, st alloc.IdleStop, w awsscheduler
 		state, err := s.ec2.Stop(askCtx, instance)
 		cancel()
 
-		asked = true
+		asked, landed = true, s.now().Add(idleLandWithin)
 
 		if err == nil {
 			s.log.Info("EC2 is stopping this host", "instance", instance, "state", state, "wake", st.WakeAt)
@@ -718,7 +736,7 @@ func (s *idleStopper) ask(ctx context.Context, st alloc.IdleStop, w awsscheduler
 	}
 
 	// THE HOST'S SHUTDOWN ENDS THIS PROCESS: one still running past the bound was not stopped.
-	if s.sleep(ctx, idleLandWithin) != nil {
+	if s.sleep(ctx, landed.Sub(s.now())) != nil {
 		return
 	}
 

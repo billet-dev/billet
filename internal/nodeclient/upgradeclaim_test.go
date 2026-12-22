@@ -26,6 +26,8 @@ type claimPlane struct {
 
 	mu      sync.Mutex
 	reports []nodeapi.UpgradeClaimRequest
+	// answers is whether each report's body named the member an answer is carried in.
+	answers []bool
 }
 
 func (p *claimPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -38,14 +40,22 @@ func (p *claimPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
 	case "/v1/nodes/n1/upgrade-claim":
-		var report nodeapi.UpgradeClaimRequest
-		if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
+		var (
+			report nodeapi.UpgradeClaimRequest
+			raw    json.RawMessage
+			named  map[string]json.RawMessage
+		)
+
+		err := json.NewDecoder(r.Body).Decode(&raw)
+		if err = errors.Join(err, json.Unmarshal(raw, &report), json.Unmarshal(raw, &named)); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 
 			return
 		}
 		p.mu.Lock()
 		p.reports = append(p.reports, report)
+		_, answers := named["answers"]
+		p.answers = append(p.answers, answers)
 		p.mu.Unlock()
 
 		if p.question != "" {
@@ -269,10 +279,15 @@ func TestTheLoopReportsTheClaimSoonAndThenEveryInterval(t *testing.T) {
 func TestAnAnswerGoesOnlyOnAWireThatCarriesIt(t *testing.T) {
 	t.Parallel()
 
-	for version, answers := range map[int]string{
-		nodeapi.VersionClaimQuestion - 1: "", nodeapi.VersionClaimQuestion: "earlier",
+	// AN OLDER PLANE refuses a member it does not know, an empty one too, and answers no body.
+	for version, c := range map[int]struct {
+		answers, question string
+		named             bool
+	}{
+		nodeapi.VersionClaimQuestion - 1: {}, nodeapi.VersionClaimQuestion: {"earlier", "next", true},
 	} {
-		plane := &claimPlane{version: version, question: "next"}
+		want := c
+		plane := &claimPlane{version: version, question: want.question}
 		srv := httptest.NewServer(plane)
 		t.Cleanup(srv.Close)
 
@@ -286,12 +301,13 @@ func TestAnAnswerGoesOnlyOnAWireThatCarriesIt(t *testing.T) {
 		}
 
 		next, err := c.ReportUpgradeClaim(t.Context(), nodeapi.UpgradeClaimRequest{State: "none", Answers: "earlier"})
-		if err != nil || next != "next" {
-			t.Fatalf("v%d: ReportUpgradeClaim = %q, %v; want the plane's question", version, next, err)
+		if err != nil || next != want.question {
+			t.Fatalf("v%d: ReportUpgradeClaim = %q, %v; want %q", version, next, err, want.question)
 		}
 
-		if got := plane.sent(); len(got) != 1 || got[0].Answers != answers {
-			t.Errorf("v%d: the plane heard %+v, want an answer of %q", version, got, answers)
+		if got := plane.sent(); len(got) != 1 || got[0].Answers != want.answers || plane.answers[0] != want.named {
+			t.Errorf("v%d: the plane heard %+v, its answer named %t; want %q, named %t", version, got, plane.answers,
+				want.answers, want.named)
 		}
 	}
 }
@@ -393,13 +409,13 @@ func TestAQuestionIsAnsweredByAReadBegunAfterIt(t *testing.T) {
 	})
 }
 
-// expiringReporter keeps whether each report's time was already over as it was sent.
-type expiringReporter struct{ over []bool }
+// heardReporter keeps which reading each report it was sent carried.
+type heardReporter struct{ heard []string }
 
-func (r *expiringReporter) ReportUpgradeClaim(ctx context.Context, _ nodeapi.UpgradeClaimRequest) (string, error) {
-	r.over = append(r.over, ctx.Err() != nil)
+func (r *heardReporter) ReportUpgradeClaim(_ context.Context, report nodeapi.UpgradeClaimRequest) (string, error) {
+	r.heard = append(r.heard, report.Reason)
 
-	return "", ctx.Err()
+	return "", nil
 }
 
 // A CLAIM HELD LONGER THAN AN INTERVAL AFTER ITS READ IS NEVER SENT (#2346): its report's time began
@@ -408,10 +424,10 @@ func TestAReadThatOutlivesItsIntervalIsNotSent(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		plane := &expiringReporter{}
+		plane := &heardReporter{}
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
-		slow := true
+		reads := 0
 
 		go func() {
 			defer close(done)
@@ -419,13 +435,12 @@ func TestAReadThatOutlivesItsIntervalIsNotSent(t *testing.T) {
 			reportUpgradeClaim(ctx, plane, slog.New(slog.DiscardHandler), LoopOptions{
 				UpgradeClaimEvery: 30 * time.Second,
 				ReadUpgradeClaim: func() nodeapi.UpgradeClaimRequest {
-					if slow {
-						slow = false
-
+					reads++
+					if reads == 1 {
 						time.Sleep(45 * time.Second)
 					}
 
-					return nodeapi.UpgradeClaimRequest{State: "none"}
+					return nodeapi.UpgradeClaimRequest{State: "unreadable", Reason: strconv.Itoa(reads)}
 				},
 			})
 		}()
@@ -434,9 +449,9 @@ func TestAReadThatOutlivesItsIntervalIsNotSent(t *testing.T) {
 		cancel()
 		<-done
 
-		if !slices.Equal(plane.over, []bool{true, false}) {
-			t.Errorf("reports whose time was over as they were sent: %v; want the paused one's, and not the next's",
-				plane.over)
+		if !slices.Equal(plane.heard, []string{"2"}) {
+			t.Errorf("the plane heard readings %v, want the second alone, the first having outlived its interval",
+				plane.heard)
 		}
 	})
 }

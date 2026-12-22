@@ -11,6 +11,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/dispatch"
 	"github.com/billet-dev/billet/internal/imageaccept"
 	"github.com/billet-dev/billet/internal/macoslimit"
@@ -3411,7 +3412,12 @@ func reportUpgradeClaim(ctx context.Context, c upgradeClaimReporter, log *slog.L
 		reportCtx, cancel := context.WithTimeout(ctx, every)
 		report := opts.ReadUpgradeClaim()
 		report.Answers = question
-		next, err := c.ReportUpgradeClaim(reportCtx, report)
+
+		next, err := "", deadline.Passed(reportCtx, time.Now())
+		if err == nil {
+			next, err = c.ReportUpgradeClaim(reportCtx, report)
+		}
+
 		cancel()
 
 		asked := next != "" && next != question
