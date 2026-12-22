@@ -354,6 +354,11 @@ func (c *Client) placementSettled(ctx context.Context) error {
 		return fmt.Errorf("could not read the cluster's status: %w", err)
 	}
 
+	return settledPGs(out)
+}
+
+// settledPGs reads `ceph status`'s answer and says every placement group it counts is active and clean.
+func settledPGs(out []byte) error {
 	var status struct {
 		PGMap struct {
 			NumPGs     *int `json:"num_pgs"`

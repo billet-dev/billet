@@ -105,7 +105,10 @@ func (d *recordingDisk) CloneRoot(
 func testCeph(t *testing.T) config.CephConfig {
 	t.Helper()
 
-	cfg := realsandbox.Ceph(t, realsandbox.TestCeph)
+	// DECLARED AS THE CLUSTER THE SANDBOX PROVED (#2398), so every client a test builds from it refuses another,
+	// whatever its configuration comes to name; "" where the production override let one through unjudged.
+	cfg, proved := realsandbox.CephProved(t, realsandbox.TestCeph)
+	cfg.FSID = proved
 
 	for name, pool := range map[string]string{
 		realsandbox.TestCeph.ImagePool: cfg.ImagePool, realsandbox.TestCeph.CachePool: cfg.CachePool,
@@ -117,6 +120,20 @@ func testCeph(t *testing.T) config.CephConfig {
 
 	if cfg.User == "" {
 		cfg.User = config.DefaultCephUser
+	}
+
+	return cfg
+}
+
+// purgeableCeph is testCeph for a test that purges the cache pool's trash, which deletes what nobody recorded: only
+// ever on a cluster proved a throwaway's, so the production override, which proves none, is refused.
+func purgeableCeph(t *testing.T) config.CephConfig {
+	t.Helper()
+
+	cfg := testCeph(t)
+	if cfg.FSID == "" {
+		t.Fatalf("this test purges the cache pool's trash, and %s let a cluster through that nothing proved a "+
+			"throwaway's", realsandbox.CephProductionOverride)
 	}
 
 	return cfg

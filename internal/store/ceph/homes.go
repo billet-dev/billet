@@ -837,6 +837,10 @@ type HomesReport struct {
 	// Removal is nil when a home can be removed (RemovalAvailable): ErrRemovalUnavailable
 	// for an identity without the cap, or could-not-tell. It fails no check.
 	Removal error
+
+	// HostLoss is what losing one of the cluster's hosts would do to the homes (#1156): advisory, and not
+	// Judged where Check returned before it was asked, which is could-not-tell.
+	HostLoss HomesHostLoss
 }
 
 // Check proves what the control plane needs before it provisions a home: the volume and the
@@ -924,6 +928,9 @@ func (h *Homes) Check(ctx context.Context) (HomesReport, error) {
 				"(ceph.ProvisioningCaps): %w", generationsMarker, h.cfg.User, h.cfg.User, err))
 		}
 	}
+
+	// LAST, AND BOUNDED: it is advisory, and takes no time from what the check is decided by.
+	report.HostLoss = h.HostLoss(ctx)
 
 	return report, errors.Join(errs...)
 }
