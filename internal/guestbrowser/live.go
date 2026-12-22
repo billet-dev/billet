@@ -265,10 +265,10 @@ type hub struct {
 	// the watched page's.
 	dialogs    uint64
 	toldDialog []byte
-	// early are the dialogs of pages not yet added, by session, and owed the ends of presses and
-	// touches that came while a dialog was open, held by input.
-	early map[string]*liveDialog
-	owed  []owedEnd
+	// early are the dialogs of pages not yet added, by session, and gestures the presses and touches
+	// pages were sent the beginning of, held by input.
+	early    map[string]*liveDialog
+	gestures []gesture
 	// dispatching is the session an input event is being dispatched to, and asked ends the wait for
 	// its reply (#2452).
 	dispatching string
@@ -1044,7 +1044,9 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 	}
 
 	if !still() {
-		h.oweEnd(v, ev, method, params)
+		if v.input {
+			h.followGesture(session, ev, method, params, false)
+		}
 
 		return
 	}
@@ -1069,18 +1071,29 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 		h.mu.Unlock()
 	}()
 
-	for _, o := range h.takeOwed(session, ev.doc) {
-		_ = h.cdp.CallIf(cctx, still, o.session, o.method, o.params, nil) //nolint:errcheck // the event itself says whether the page is reached
+	// send says whether the event was written, whatever became of its reply: still is asked as it is.
+	send := func(method string, params any) (bool, error) {
+		wrote := false
+
+		err := h.cdp.CallIf(cctx, func() bool {
+			wrote = still()
+
+			return wrote
+		}, session, method, params, nil)
+
+		return wrote, err
 	}
 
-	err := h.cdp.CallIf(cctx, still, session, method, params, nil)
-	if errors.Is(err, errCDPNotSent) {
-		h.oweEnd(v, ev, method, params)
+	h.settleGestures(ev, func(g gesture) bool {
+		wrote, _ := send(g.method, g.end) //nolint:errcheck // one not written is owed still
 
-		return
-	}
+		return wrote
+	})
 
-	if errors.Is(context.Cause(cctx), errDialogOpened) {
+	wrote, err := send(method, params)
+	h.followGesture(session, ev, method, params, wrote)
+
+	if errors.Is(err, errCDPNotSent) || errors.Is(context.Cause(cctx), errDialogOpened) {
 		return
 	}
 

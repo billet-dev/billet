@@ -84,6 +84,9 @@ func TestAPagesDialogIsToldAndAnsweredByTheInputHolderAlone(t *testing.T) {
 			t.Errorf("a viewer that joined while it was open was told %q, want %q", got, want)
 		}
 
+		// ANOTHER PAGE'S DIALOG CLOSING closes none of this one's.
+		h.dialogClosed("S9")
+
 		answer(watching, "T1", 1, true, "a view's")
 		answer(first, "T1", 1, true, "a holder replaced")
 		answer(holder, "T2", 1, true, "another page's")
@@ -290,14 +293,85 @@ func TestAPressADialogInterruptedIsEnded(t *testing.T) {
 	})
 }
 
+// ONLY A PRESS ITS PAGE WAS SENT IS ENDED LATER, each button its own, and another tab's input in
+// between takes nothing from it: an end a dialog overtook on its way to Chrome among them.
+func TestOnlyAPressThePageSawIsEndedLater(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := &paramsCaller{}
+		h := newHub(f, quiet())
+
+		go h.run(t.Context())
+
+		h.addPage("S1", "T1", "https://a.example/", "")
+		h.addPage("S2", "T2", "https://b.example/", "")
+
+		holder, _ := h.join(true)
+		watch := func(target, session string) {
+			h.choose(holder, target)
+			synctest.Wait()
+			show(t, t.Context(), h, session)
+		}
+		mouse := func(target, kind, button string) {
+			h.dispatch(t.Context(), holder, inputTarget{target, castDoc(h)}, "Input.dispatchMouseEvent",
+				map[string]any{"type": kind, "clickCount": button, "button": button})
+		}
+		alert := json.RawMessage(`{"type":"alert"}`)
+
+		watch("T1", "S1")
+		mouse("T1", "mousePressed", "left")
+
+		// THE DIALOG OPENS AS THE RELEASE WAITS TO BE WRITTEN.
+		f.before = func() { h.dialogOpened("S1", alert) }
+		mouse("T1", "mouseReleased", "left")
+
+		f.before = nil
+
+		mouse("T1", "mousePressed", "right")
+		mouse("T1", "mouseReleased", "right")
+
+		watch("T2", "S2")
+		mouse("T2", "mouseMoved", "none")
+		h.dialogClosed("S1")
+		watch("T1", "S1")
+		mouse("T1", "mouseMoved", "none")
+		mouse("T1", "mouseMoved", "none")
+
+		want := []string{"mousePressed left", "mouseMoved none", "mouseReleased 0", "mouseMoved none", "mouseMoved none"}
+		if !slices.Equal(f.sent, want) {
+			t.Errorf("the pages were sent %q, want %q", f.sent, want)
+		}
+
+		mouse("T1", "mousePressed", "left")
+		h.removePage("S1", "")
+		watch("T2", "S2")
+		mouse("T2", "mouseMoved", "none")
+
+		if len(h.gestures) != 0 {
+			t.Errorf("%d gestures are kept for a page gone", len(h.gestures))
+		}
+	})
+}
+
 // paramsCaller keeps each input event's type and count, in order.
 type paramsCaller struct {
 	fakeCaller
 
 	sent []string
+	// before runs once a command waits to be written.
+	before func()
 }
 
 func (f *paramsCaller) CallIf(ctx context.Context, still func() bool, session, method string, params, result any) error {
+	if f.before != nil {
+		f.before()
+	}
+
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
 	if err := f.fakeCaller.CallIf(ctx, still, session, method, params, result); err != nil {
 		return err
 	}
@@ -408,5 +482,20 @@ func TestADialogsWordsAreBounded(t *testing.T) {
 
 	if got := toldDialogTo(t, v); got == "" || len(got) > 64<<10 {
 		t.Errorf("a dialog is told in %d bytes, want at most the %d a viewer reads", len(got), 64<<10)
+	}
+
+	// A SUGGESTION IS SHOWN WHOLE OR NOT AT ALL.
+	for n, want := range map[int]int{maxPageText: maxPageText, maxPageText + 1: 0} {
+		h.dialogOpened("S1", mustJSON(map[string]string{"type": "prompt", "defaultPrompt": strings.Repeat("a", n)}))
+
+		var told struct {
+			Dialog struct {
+				Text string `json:"text"`
+			} `json:"dialog"`
+		}
+
+		if err := json.Unmarshal([]byte(toldDialogTo(t, v)), &told); err != nil || len(told.Dialog.Text) != want {
+			t.Errorf("a suggestion of %d bytes is told in %d, want %d: %v", n, len(told.Dialog.Text), want, err)
+		}
 	}
 }

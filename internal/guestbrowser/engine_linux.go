@@ -1626,6 +1626,9 @@ func (b *browser) forget(target, session string) {
 		}
 	}
 
+	// A PAGE GONE BEFORE IT WAS LISTED is known to the live view by its session alone.
+	gone := b.attached[target]
+
 	if s, ok := b.attached[target]; ok && (session == "" || s == session) {
 		delete(b.attached, target)
 		delete(b.ready, target)
@@ -1636,7 +1639,7 @@ func (b *browser) forget(target, session string) {
 	if session != "" {
 		b.hub.removePage(session, "")
 	} else {
-		b.hub.removePage("", target)
+		b.hub.removePage(gone, target)
 	}
 }
 

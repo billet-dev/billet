@@ -945,6 +945,24 @@ test("a press the page saw begin is ended when a dialog opens, and another page'
   assert.equal(view.root.classList.contains("showing"), true);
   view.onMessage(ask({ ...CONFIRM, page: "other" }));
   assert.equal(view.root.classList.contains("showing"), false);
+  // A FRAME OF THE FIRST PAGE, decoded late, is not shown under the other's dialog.
+  view.draw(screen());
+  await settle();
+  assert.equal(view.root.classList.contains("showing"), false);
   view.focusMirror();
   assert.equal(view.field, null, "a field was raised over a dialog");
+  // BACK ON THE FIRST PAGE, whose picture may never be sent again.
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.equal(view.root.classList.contains("showing"), true);
+  assert.equal(doc.activeElement, view.surface);
+});
+
+test("a dialog takes no focus from a person choosing another page", () => {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.pagesSelect.focus();
+  view.onMessage(ask(CONFIRM));
+  assert.equal(doc.activeElement, view.pagesSelect);
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.equal(doc.activeElement, view.pagesSelect);
 });

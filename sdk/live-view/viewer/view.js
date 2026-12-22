@@ -342,7 +342,7 @@ export class LiveView {
           this.dropGestures();
         }
         this.meta = screen.meta;
-        this.root.classList.add("showing");
+        this.showPicture();
         this.say(this.held ? "" : "Watching");
       })
       .catch(() => {
@@ -359,6 +359,12 @@ export class LiveView {
           this.draw(next);
         }
       });
+  }
+
+  // showPicture shows the picture drawn last, but not under another page's dialog, which it would
+  // seem to be asking.
+  showPicture() {
+    this.root.classList.toggle("showing", !!this.meta && (!this.dialog || this.dialog.page === this.meta.page));
   }
 
   // fit sizes the canvas to the stage, keeping the page's proportions.
@@ -418,8 +424,11 @@ export class LiveView {
         this.send(touchFrame(this.remoteTouch.target, "cancel", []));
       }
     }
+    const at = document.activeElement;
+    const answering = at === this.dialogText || [...this.dialogButtons.children].includes(at);
     this.dialog = dialog;
     this.root.classList.toggle("asking", !!dialog);
+    this.showPicture();
     this.surface.inert = !!dialog;
     this.display.asking(!!dialog, clock());
     this.checkDisplay();
@@ -428,14 +437,11 @@ export class LiveView {
       this.dialogText.value = "";
       this.dialogMessage.textContent = "";
       this.dialogButtons.replaceChildren();
-      if (this.held) {
+      // BACK TO THE PAGE, for a person who was on the dialog and not choosing another page.
+      if (this.held && answering) {
         this.surface.focus({ preventScroll: true });
       }
       return;
-    }
-    // THE PICTURE IS OF THE PAGE THAT ASKS, or of none: one of another page would say it asks.
-    if (this.meta && this.meta.page !== dialog.page) {
-      this.root.classList.remove("showing");
     }
     // THE PAGE TAKES NOTHING NOW: a press, a touch or a field begun before it is dropped.
     this.endMirror();
@@ -467,9 +473,9 @@ export class LiveView {
     if (!this.dialog) {
       return;
     }
-    if (this.held) {
+    if (this.held && document.activeElement !== this.pagesSelect) {
       (this.dialog.text === null ? this.dialogButtons.children[this.dialogButtons.children.length - 1] : this.dialogText).focus();
-    } else {
+    } else if (!this.held) {
       this.dialogText.value = this.dialog.text ?? "";
     }
   }

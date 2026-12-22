@@ -187,51 +187,69 @@ func (h *hub) answerDialog(ctx context.Context, v *viewer, payload []byte) {
 	}
 }
 
-// owedEnd is the end of a press or a touch that came while a dialog was open: the page saw it begin
-// and takes no input now, and without its end would go on as though the button were down.
-type owedEnd struct {
+// gesture is a press or a touch a page was sent the beginning of, and not yet its end. A dialog
+// opened under it takes the page's input, so its end may come and not be sent: the page would then
+// go on as though the button were down, and is sent that end before its next event.
+type gesture struct {
 	session string
+	page    string
 	doc     uint64
 	method  string
-	params  map[string]any
+	button  any
+	// end is the end that came and was not sent, or nil while it goes on.
+	end map[string]any
 }
 
-// oweEnd keeps an event v sent for the document being watched, if it ends a press or a touch and its
-// page has a dialog open. It is kept as an end that is no click and no tap. Under the input lock.
-func (h *hub) oweEnd(v *viewer, ev inputTarget, method string, params any) {
+// begins and ends say whether an input event's parameters are a gesture's beginning or its end.
+func begins(p map[string]any) bool { return p["type"] == "mousePressed" || p["type"] == "touchStart" }
+
+func ends(p map[string]any) bool {
+	return p["type"] == "mouseReleased" || p["type"] == "touchEnd" || p["type"] == "touchCancel"
+}
+
+// followGesture keeps what an input event for document ev, in session, did to the gestures begun:
+// wrote says it was written to Chrome. An end that was not is owed, as one that is no click and no
+// tap. Under the input lock.
+func (h *hub) followGesture(session string, ev inputTarget, method string, params any, wrote bool) {
 	p, ok := params.(map[string]any)
 	if !ok {
 		return
 	}
 
-	end := maps.Clone(p)
-
-	switch p["type"] {
-	case "mouseReleased":
-		end["clickCount"] = 0
-	case "touchEnd", "touchCancel":
-		end["type"] = "touchCancel"
-	default:
-		return
+	same := func(g gesture) bool {
+		return g.page == ev.page && g.doc == ev.doc && g.method == method && g.button == p["button"]
 	}
 
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	switch {
+	case wrote && begins(p):
+		h.gestures = append(slices.DeleteFunc(h.gestures, same),
+			gesture{session: session, page: ev.page, doc: ev.doc, method: method, button: p["button"]})
+	case wrote && ends(p):
+		h.gestures = slices.DeleteFunc(h.gestures, same)
+	case ends(p):
+		if i := slices.IndexFunc(h.gestures, same); i >= 0 {
+			end := maps.Clone(p)
+			if end["type"] == "mouseReleased" {
+				end["clickCount"] = 0
+			} else {
+				end["type"] = "touchCancel"
+			}
 
-	page, ok := h.castingLocked()
-	if !ok || page.dialog == nil || !v.input || h.holder != v || ev.page != page.target || ev.doc != page.doc {
-		return
+			h.gestures[i].end = end
+		}
 	}
-
-	h.owed = slices.DeleteFunc(h.owed, func(o owedEnd) bool { return o.method == method })
-	h.owed = append(h.owed, owedEnd{session: page.session, doc: page.doc, method: method, params: end})
 }
 
-// takeOwed is what is owed to document doc of session's page, and forgets all of it: what was owed to
-// another document is owed no more. Under the input lock.
-func (h *hub) takeOwed(session string, doc uint64) []owedEnd {
-	owed := h.owed
-	h.owed = nil
+// settleGestures sends document ev the ends owed to it, through send, which says whether one was
+// written, and forgets the gestures of documents gone. Under the input lock.
+func (h *hub) settleGestures(ev inputTarget, send func(gesture) bool) {
+	h.mu.Lock()
+	h.gestures = slices.DeleteFunc(h.gestures, func(g gesture) bool {
+		return !slices.ContainsFunc(h.pages, func(p livePage) bool { return p.session == g.session && p.doc == g.doc })
+	})
+	h.mu.Unlock()
 
-	return slices.DeleteFunc(owed, func(o owedEnd) bool { return o.session != session || o.doc != doc })
+	h.gestures = slices.DeleteFunc(h.gestures, func(g gesture) bool {
+		return g.end != nil && g.page == ev.page && g.doc == ev.doc && send(g)
+	})
 }
