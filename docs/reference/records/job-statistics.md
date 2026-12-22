@@ -35,7 +35,7 @@ The first `billet jobs rightsize` read the usage summary, and on the reference w
 - **The summary's window is the lease's life, not the job's.** A pooled runner can stand idle for hours before GitHub gives it a job, and the usage window ran from 1.09 times the job's duration at p10 to 1.61 at the median and 41.5 at p90, up to about 1,600. CPU time over the window understates a job's busy fraction, and CPU time over the job's duration overstates it, past 1,000 for one job. The host's per-sample series, integrated over the job's own window from its start to its result, covered at least 97% of the run for every job's median, so a run is measured from its series.
 - **The host's memory peak counts what is not the job's.** It is the cgroup's `memory.peak`, which holds the page cache and the VMM. At p95 it read from 50% to 284% of the job's charged memory across the 43 jobs, 24 of them over 100%, and no job of the 7,360 in the copy's week was OOM killed. The job's own VM's highest MemTotal less MemAvailable over its MemTotal ran from 12% to 61% for the same jobs, with its MemTotal 96% to 98% of the charged memory. Host memory pressure stalled under 0.2% of every job's life.
 
-So a recommendation reads CPU from the host's series over the job's window, and memory from the job's own VM, from a report the node kept whole. The report is labelled as the VM's own unverified figure, and the job runs as root there and could change it; it only advises, and the operator applies it. The host's peak is printed beside it and decides only that a job stayed small. Tart and macOS guests send no VM report, so they get `smaller` only when even the host's peak is small.
+So a recommendation reads CPU from the host's series over the job's window, and memory from the job's own VM, from a report the node kept whole. The report is labelled as the VM's own unverified figure, and the job runs as root there and could change it; it only advises, and the operator applies it. The host's peak is printed beside it and decides only that a job stayed small. Tart and macOS guests send no VM report, so they are recommended less memory only when even the host's peak is small.
 
 Over 2026-10-28 07:40 to 2026-11-04 07:40, the copy's 67 jobs came to 30 `keep`, 7 `larger`, 6 `smaller` and 24 with no recommendation, every one of those under the 10 measured runs it needs. 19 were high confidence, 17 medium and 7 low. The seven `larger` are 1 vCPU jobs CPU-bound at 89% to 101% busy at p90, each to the 2 vCPU tier. Of the six `smaller`, one 2 vCPU job at 12% busy and 17% memory goes to the 1 vCPU tier, and five 1 vCPU jobs at 23% to 29% busy have no smaller tier, which the report says. Reading each measured run's series and VM report took 94 seconds.
 
@@ -47,6 +47,16 @@ Two jobs were recomputed by hand through another path: `billet jobs show --json 
 | a 1 vCPU job | `larger`, to the 2 vCPU tier | 36 runs, busy p90 101.32%, VM memory p95 27.1% over 36 | 36 runs, busy p90 101.32%, VM memory p95 27.1% over 36 |
 
 The first job's busy fraction differs by 0.2 points because `jobs show --window` aligns a window to the second. A busy fraction over 100% on 1 vCPU is the VMM's threads, which the cgroup counts.
+
+## CPU and memory judged apart (2026-12-22)
+
+The rule above asked for idle CPU and idle memory together before it said `smaller`, and called any job at 85% busy CPU-bound. On a reference deployment's week, 31 jobs had the ten runs a recommendation needs, and 19 of them read `larger`, every one on 1 vCPU. None of the 19 was short of anything the host could see: their CPU pressure at p90 was near zero, and the VMs of 17 of them reported using 15% to 34% of their 4 GiB at p95 (one more 50%, and one sent no whole report). One busy thread fills one vCPU, so a short job on one reads as full whatever its size, and a spare 2 or 3 GiB beside it was never said.
+
+CPU and memory are now judged apart, and a full single vCPU is said to be full rather than called CPU-bound. The same figures, with the names taken off, run through the new rule: of the 19, 17 became `smaller` with the same core and less memory, and 2 `keep`; of the 12 that read `keep`, 7 became `smaller` and 5 stayed.
+
+Less memory is the change that can break a job, so it is held to what every figure allows: a VM that reported more than the idle line is not idle whatever the host's peak says and however few its reports, a tier is sized by the larger of the two figures where both call it idle, a job that ran on a shape larger than its tier asks for keeps that shape's CPU or memory where it used it, and an OOM kill counts even in a run whose series was too short to measure, since a killed run ends early.
+
+What this cannot tell is whether a job on one full vCPU would finish sooner on two. That takes the VM's own run queue, or a trial on the larger tier.
 
 ## Why a week did not finish, and what it takes now (#1016)
 

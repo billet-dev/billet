@@ -10,6 +10,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/jobrecord"
+	"github.com/billet-dev/billet/internal/rightsize"
 )
 
 // gb is a decimal gigabyte. The tiers here are whole numbers of them so that a
@@ -97,20 +98,26 @@ func TestARecommendationFollowsItsThreshold(t *testing.T) {
 			"memory the job's own VM reported at p95 10%"},
 		{"idle by the host's peak alone", 0.05, 0, 0.30, hostOnly, rightsizeSmaller, "t2", "the host's memory peak at p95 30%"},
 		{"the host's peak is what a tier is sized by where it proves small", 0.05, 0.05, 0.45, nil, rightsizeSmaller, "",
-			"the host's memory peak at p95 45%"},
-		{"busy just over the idle line", 0.31, 0.10, 0.10, nil, rightsizeKeep, "", "neither idle nor short of room"},
-		{"memory just over the idle line, on both sides", 0.05, 0.46, 0.46, nil, rightsizeKeep, "", "its memory could not be told"},
-		{"a host peak over the line and no VM report cannot be told", 0.05, 0, 0.46, hostOnly, rightsizeKeep, "",
-			"0 of 40 runs have a whole report from the job's own VM, and the host's peak, which counts the page cache " +
+			"the host's memory peak at p95 45%); no smaller tier is configured that would hold it; one of 1 vCPU and 10 GiB would"},
+		// EACH AXIS ALONE (what is not idle keeps what it has).
+		{"busy just over the idle line, with idle memory, keeps its cores", 0.31, 0.10, 0.10, nil, rightsizeSmaller, "",
+			"idle memory (the host's memory peak at p95 10%), and it keeps its cores (CPU busy at p90 31%); no smaller tier " +
+				"is configured that would hold it; one of 4 vCPU and 3 GiB would"},
+		{"neither idle nor short", 0.31, 0.46, 0.46, nil, rightsizeKeep, "", "neither idle nor short of room"},
+		{"memory just over the idle line, on both sides, keeps its memory", 0.05, 0.46, 0.46, nil, rightsizeSmaller, "",
+			"idle CPU (CPU busy at p90 5%), and it keeps its memory (the job's own VM reported 46% at p95); no smaller tier " +
+				"is configured that would hold it; one of 1 vCPU and 14.9 GiB would"},
+		{"a host peak over the line and no VM report cannot be told", 0.05, 0, 0.46, hostOnly, rightsizeSmaller, "",
+			"which could not be told: 0 of 40 runs have a whole report from the job's own VM, and the host's peak, which counts the page cache " +
 				"and the VMM, is 46% at p95"},
-		{"CPU-bound at the line", 0.85, 0.10, 0.10, nil, rightsizeLarger, "t8", "CPU-bound (CPU busy at p90 85%)"},
-		{"just under CPU-bound", 0.84, 0.10, 0.10, nil, rightsizeKeep, "", "neither idle nor short of room"},
+		{"CPU-bound at the line", 0.85, 0.10, 0.10, nil, rightsizeLarger, "t8", "CPU-bound (CPU busy at p90 85%), with idle memory (the host's memory peak at p95 10%)"},
+		{"just under CPU-bound", 0.84, 0.50, 0.50, nil, rightsizeKeep, "", "neither idle nor short of room"},
 		{"pressure alone is CPU-bound", 0.50, 0.10, 0.10, pressure(0.25), rightsizeLarger, "t8", "CPU-bound (CPU pressure at p90 25%)"},
-		{"just under the pressure line", 0.50, 0.10, 0.10, pressure(0.2499), rightsizeKeep, "", "neither idle"},
+		{"just under the pressure line", 0.50, 0.50, 0.50, pressure(0.2499), rightsizeKeep, "", "neither idle"},
 		{"near the memory limit at the line, by the VM's word", 0.50, 0.90, 0.10, nil, rightsizeLarger, "t8",
 			"near the memory limit (the job's own VM reported using 90% at p95)"},
-		{"just under near", 0.50, 0.89, 0.10, nil, rightsizeKeep, "", "neither idle"},
-		{"the host's peak never says near", 0.50, 0.10, 2.80, nil, rightsizeKeep, "", "neither idle"},
+		{"just under near", 0.50, 0.89, 0.50, nil, rightsizeKeep, "", "neither idle"},
+		{"the host's peak never says near", 0.50, 0.50, 2.80, nil, rightsizeKeep, "", "neither idle"},
 		{"an OOM kill is over the limit however low the peak", 0.05, 0.10, 0.10, oom, rightsizeLarger, "t8",
 			"over the memory limit (1 OOM kills)"},
 		{"both reasons are said", 0.90, 0.95, 0.10, nil, rightsizeLarger, "t8",
@@ -122,6 +129,10 @@ func TestARecommendationFollowsItsThreshold(t *testing.T) {
 		}
 		if !strings.Contains(got.Reason, tc.reason) {
 			t.Errorf("%s: the reason %q does not say %q", tc.name, got.Reason, tc.reason)
+		}
+		// A JOB KILLED FOR MEMORY HAS NONE IDLE, whatever the runs that lived used.
+		if got.OOMKills > 0 && strings.Contains(got.Reason, "idle memory") {
+			t.Errorf("%s: %q calls memory idle that a run was killed for", tc.name, got.Reason)
 		}
 		var tier string
 		if got.Recommended != nil {
@@ -177,13 +188,14 @@ func TestAJobNotMeasuredGetsNoRecommendation(t *testing.T) {
 func TestTheVMsMemoryIsReadOnlyFromAWholeReport(t *testing.T) {
 	t.Parallel()
 
-	partial := rightsizeOne(t, runsOf("test", 40, 0.05, 0.10, 2.0, func(_ int, j *fixedJob) { j.guestPartial = true }), rightsizeTiers)
-	if partial.GuestRuns != 0 || partial.GuestP95 != nil || partial.Recommendation != rightsizeKeep {
+	partial := rightsizeOne(t, runsOf("test", 40, 0.50, 0.10, 2.0, func(_ int, j *fixedJob) { j.guestPartial = true }), rightsizeTiers)
+	if partial.GuestRuns != 0 || partial.GuestP95 != nil || partial.Recommendation != rightsizeKeep ||
+		!strings.Contains(partial.Reason, "its memory could not be told") {
 		t.Errorf("partial reports: %d runs, %v, %s (%s); want none read and nothing proved small", partial.GuestRuns,
 			partial.GuestP95, partial.Recommendation, partial.Reason)
 	}
 
-	few := rightsizeOne(t, runsOf("test", 40, 0.50, 0.95, 0.10, func(i int, j *fixedJob) {
+	few := rightsizeOne(t, runsOf("test", 40, 0.50, 0.95, 0.50, func(i int, j *fixedJob) {
 		if i >= 9 {
 			j.guest = nil
 		}
@@ -377,6 +389,10 @@ func TestARecommendationStaysInTheTiersFamily(t *testing.T) {
 			t.Errorf("no architecture: %s to %+v (%s); want %s and no tier", got.Recommendation, got.Recommended,
 				got.Reason, tc.want)
 		}
+		// THE SIZE IS SAID ALL THE SAME: it is what a person would configure a tier at.
+		if tc.want == rightsizeSmaller && !strings.Contains(got.Reason, "; one of ") {
+			t.Errorf("no architecture: %q does not say the size that would hold the job", got.Reason)
+		}
 	}
 
 	// A smaller tier the job would overfill is no candidate: 40% of 16 GB is 6.4 GB,
@@ -464,7 +480,7 @@ func TestTheRightsizeReportSaysItsThresholdsAndQuotesWhatAWorkflowChose(t *testi
 		"No recommendation under 10 measured runs", "low from 10 runs, medium from 30, high from 100",
 		"memory reported by the job's own VM at p95 at 90% or more over 10 runs or more",
 		"CPU busy at p90 at 85% or more", "CPU pressure at p90 at 25% or more",
-		"CPU busy at p90 at 30% or less and memory at p95 at 45% or less", "no more than 70%",
+		"CPU busy at p90 at 30% or less (fewer vCPUs), or memory at p95 at 45% or less (less memory)", "no more than 70%",
 		`"acme/api" "acme/api/.github/workflows/ci.yml" "test\nrecommend  forged"`,
 		"t4 (runs-on runs-t4), 4 vCPU, 14.9 GiB",
 		"40 measured on this tier; not measured: 0 with no usage report, 0 with no series kept, 0 with a series short",
@@ -560,5 +576,214 @@ func TestAHighHostPeakClaimsNoRoom(t *testing.T) {
 	if got.Recommendation != rightsizeKeep || strings.Contains(got.Reason, "short of room") ||
 		!strings.Contains(got.Reason, "its memory could not be told") {
 		t.Errorf("%s (%s); want keep, saying memory could not be told", got.Recommendation, got.Reason)
+	}
+}
+
+// SPARE MEMORY IS SAID WHATEVER THE CPU DOES (the same cores with less memory was never
+// recommended, because memory was asked about only for a job whose CPU was idle), and a job
+// short of CPU may move to a tier with less memory than its own where that still holds it.
+func TestMemoryIsJudgedApartFromCPU(t *testing.T) {
+	t.Parallel()
+
+	current := rightsizeTier("t4", 4, 16*gb)
+	lean, wide := rightsizeTier("lean", 4, 8*gb), rightsizeTier("wide", 8, 12*gb)
+
+	for _, tc := range []struct {
+		name         string
+		busy, guest  float64
+		tiers        []config.Tier
+		want, tier   string
+		memorySource string
+	}{
+		{"busy, with spare memory", 0.60, 0.20, []config.Tier{current, lean}, rightsizeSmaller, "lean", "guest"},
+		{"a tier with fewer cores is not one for a busy job", 0.60, 0.20,
+			[]config.Tier{current, rightsizeTier("t2", 2, 8*gb)}, rightsizeSmaller, "", "guest"},
+		{"a tier it would overfill is not one", 0.60, 0.40, []config.Tier{current, lean}, rightsizeSmaller, "", "guest"},
+		{"short of CPU, with spare memory", 0.95, 0.20, []config.Tier{current, wide}, rightsizeLarger, "wide", "guest"},
+		{"short of CPU, with spare memory the larger tier would not hold", 0.95, 0.20,
+			[]config.Tier{current, rightsizeTier("bare", 8, 4*gb)}, rightsizeLarger, "", "guest"},
+		{"short of CPU, with memory it uses", 0.95, 0.60, []config.Tier{current, wide}, rightsizeLarger, "", ""},
+		{"idle CPU, with memory it uses", 0.10, 0.60, []config.Tier{current, rightsizeTier("t2", 2, 8*gb),
+			rightsizeTier("t2wide", 2, 16*gb)}, rightsizeSmaller, "t2wide", ""},
+	} {
+		got := rightsizeOne(t, runsOf("test", 40, tc.busy, tc.guest, 2.0, nil), tc.tiers)
+		var tier string
+		if got.Recommended != nil {
+			tier = got.Recommended.Label
+		}
+		if got.Recommendation != tc.want || tier != tc.tier || got.MemorySource != tc.memorySource {
+			t.Errorf("%s: %s to %q on %q (%s); want %s to %q on %q", tc.name, got.Recommendation, tier,
+				got.MemorySource, got.Reason, tc.want, tc.tier, tc.memorySource)
+		}
+	}
+}
+
+// ONE FULL VCPU IS NOT A JOB SHORT OF CORES: one busy thread fills it. A reference
+// deployment's report recommended larger for 19 of its 24 single-vCPU jobs with enough runs,
+// each on that figure alone, with no CPU pressure. Pressure still says it, and so does the
+// same figure on two.
+func TestAFullSingleVCPUIsNotCalledCPUBound(t *testing.T) {
+	t.Parallel()
+
+	one := rightsizeTier("t1", 1, 4*gb)
+	tiers := []config.Tier{one, rightsizeTier("t2", 2, 4*gb), rightsizeTier("t4", 4, 4*gb)}
+	on := func(tier string, vcpu, pressure int64) func(int, *fixedJob) {
+		return func(_ int, j *fixedJob) {
+			j.tier, j.vcpu, j.memory = tier, vcpu, int64(4*gb)
+			j.usage.cpuSome = pressure * time.Hour.Microseconds()
+		}
+	}
+
+	full := rightsizeOne(t, runsOf("test", 40, 0.99, 0.60, 2.0, on("t1", 1, 0)), tiers)
+	if full.Recommendation != rightsizeKeep || full.Recommended != nil ||
+		!strings.Contains(full.Reason, "whether it would use a second could not be told") {
+		t.Errorf("one full vCPU: %s to %+v (%s); want keep, saying what could not be told", full.Recommendation,
+			full.Recommended, full.Reason)
+	}
+	spare := rightsizeOne(t, runsOf("test", 40, 0.99, 0.18, 2.0, on("t1", 1, 0)), tiers)
+	if spare.Recommendation != rightsizeSmaller || !strings.Contains(spare.Reason, "one of 1 vCPU and 1 GiB would") {
+		t.Errorf("one full vCPU with spare memory: %s (%s); want the same vCPU with less memory", spare.Recommendation,
+			spare.Reason)
+	}
+	if got := rightsizeOne(t, runsOf("test", 40, 0.99, 0.60, 2.0, on("t1", 1, 30)), tiers); got.Recommended == nil ||
+		got.Recommended.Label != "t2" || !strings.Contains(got.Reason, "CPU pressure at p90 30%") {
+		t.Errorf("one full vCPU under pressure: %s to %+v (%s); want t2", got.Recommendation, got.Recommended, got.Reason)
+	}
+	if got := rightsizeOne(t, runsOf("test", 40, 0.99, 0.60, 2.0, on("t2", 2, 0)), tiers); got.Recommended == nil ||
+		got.Recommended.Label != "t4" {
+		t.Errorf("two full vCPUs: %s to %+v (%s); want t4", got.Recommendation, got.Recommended, got.Reason)
+	}
+}
+
+// A RECOMMENDATION THE VM'S WORD MAKES IS ONLY AS SURE AS ITS REPORTS: 100 measured runs, 12
+// of them with one, are 12.
+func TestAConfidenceInMemoryCountsTheRunsThatReportedIt(t *testing.T) {
+	t.Parallel()
+
+	got := rightsizeOne(t, runsOf("test", 100, 0.60, 0.20, 2.0, func(i int, j *fixedJob) {
+		if i >= 12 {
+			j.guest = nil
+		}
+	}), rightsizeTiers)
+	if got.Recommendation != rightsizeSmaller || got.Confidence != rightsize.ConfidenceLow ||
+		!strings.Contains(recommendationText(&got), "confidence low (12 runs)") {
+		t.Errorf("%s at %s confidence over %d reports of %d runs; want smaller at low", got.Recommendation,
+			got.Confidence, got.GuestRuns, got.Samples)
+	}
+}
+
+// A RECOMMENDATION NEVER HAS LESS THAN THE JOB WAS SEEN TO NEED, whichever figure says so.
+func TestARecommendationHoldsWhatTheJobNeeded(t *testing.T) {
+	t.Parallel()
+
+	current := rightsizeTier("t4", 4, 16*gb)
+	for name, tc := range map[string]struct {
+		busy, guest, host float64
+		adjust            func(int, *fixedJob)
+		tiers             []config.Tier
+		want, tier, says  string
+	}{
+		// 60% of the 8 vCPU a fallback bought is 4.8 cores, which no 4 vCPU tier has.
+		"a fallback's larger shape": {0.60, 0.20, 2.0, func(_ int, j *fixedJob) { j.vcpu, j.memory = 8, int64(32*gb) },
+			[]config.Tier{current, rightsizeTier("lean", 4, 12*gb)}, rightsizeKeep, "", "nothing smaller would hold it"},
+		// The host's peak is low over runs the VM's reports are not, and ten reports say 80%.
+		"a host peak the VM's word contradicts": {0.60, 0, 0.20, func(i int, j *fixedJob) {
+			j.guest = nil
+			if i < 10 {
+				j.guest = fraction(0.80)
+			}
+		}, []config.Tier{current, rightsizeTier("lean", 4, 8*gb)}, rightsizeKeep, "", "neither idle nor short"},
+		"near the limit is never idle too": {0.60, 0, 0.20, func(i int, j *fixedJob) {
+			j.guest = nil
+			if i < 10 {
+				j.guest = fraction(0.95)
+			}
+		}, rightsizeTiers, rightsizeLarger, "t8", "near the memory limit"},
+		"nine reports of more are enough to hold it back": {0.60, 0, 0.20, func(i int, j *fixedJob) {
+			j.guest = nil
+			if i < 9 {
+				j.guest = fraction(0.80)
+			}
+		}, []config.Tier{current, rightsizeTier("lean", 4, 8*gb)}, rightsizeKeep, "", "its memory could not be told"},
+		"one VM's report of more is a floor under the host's figure": {0.60, 0, 0.10, func(i int, j *fixedJob) {
+			j.guest = nil
+			if i == 0 {
+				j.guest = fraction(0.40)
+			}
+		}, []config.Tier{current, rightsizeTier("under", 4, 4*gb), rightsizeTier("holds", 4, 10*gb)}, rightsizeSmaller, "holds",
+			"the job's own VM reported at p95 40%"},
+		"memory of exactly 70% of a tier fits it": {0.60, 0.35, 2.0, func(_ int, j *fixedJob) { j.memory = 16 << 30 },
+			[]config.Tier{rightsizeTier("t4", 4, 16<<30), rightsizeTier("exact", 4, 8<<30)}, rightsizeSmaller, "exact", "idle memory"},
+		"a use of exactly 70% of a tier fits it": {0.2625, 0.35, 2.0, func(_ int, j *fixedJob) { j.vcpu = 8 },
+			[]config.Tier{rightsizeTier("t4", 8, 16*gb), rightsizeTier("exact", 3, 8*gb)}, rightsizeSmaller, "exact", "idle"},
+		"an OOM kill in a run with no result": {0.60, 0.20, 2.0, func(i int, j *fixedJob) {
+			if i == 0 {
+				j.usage.oomKills, j.result, j.ran = 1, "", 0
+			}
+		}, rightsizeTiers, rightsizeLarger, "t8", "over the memory limit (1 OOM kills)"},
+		"no memory used is idle memory": {0.60, 0, 2.0, nil,
+			[]config.Tier{current, rightsizeTier("lean", 4, 8*gb)}, rightsizeSmaller, "lean", "idle memory"},
+		// Both say idle, and the VM's figure is the larger need.
+		"the larger of two idle figures": {0.60, 0.40, 0.10, nil,
+			[]config.Tier{current, rightsizeTier("lean", 4, 8*gb)}, rightsizeSmaller, "", "one of 4 vCPU and 9 GiB would"},
+		// A run killed early, whose series covers too little to measure it.
+		"an OOM kill in a run not measured": {0.60, 0.20, 2.0, func(i int, j *fixedJob) {
+			if i == 0 {
+				j.usage.oomKills, j.result, j.series = 1, "failed", nil
+			}
+		}, rightsizeTiers, rightsizeLarger, "t8", "over the memory limit (1 OOM kills)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got := rightsizeOne(t, runsOf("test", 40, tc.busy, tc.guest, tc.host, tc.adjust), tc.tiers)
+			var tier string
+			if got.Recommended != nil {
+				tier = got.Recommended.Label
+			}
+			if got.Recommendation != tc.want || tier != tc.tier || !strings.Contains(got.Reason, tc.says) ||
+				tc.want == rightsizeLarger && strings.Contains(got.Reason, "idle memory") {
+				t.Errorf("%s to %q (%s); want %s to %q, saying %q", got.Recommendation, tier, got.Reason, tc.want, tc.tier,
+					tc.says)
+			}
+		})
+	}
+}
+
+// THE SIZE THAT WOULD FIT IS SAID IN BOTH DIRECTIONS, and a configured tier is found by its
+// own bytes, not by the whole GiB a person is told.
+func TestARecommendationSaysTheSizeNoTierHas(t *testing.T) {
+	t.Parallel()
+
+	current := rightsizeTier("t4", 4, 16*config.GiB)
+	on := func(memory config.ByteSize) func(int, *fixedJob) {
+		return func(_ int, j *fixedJob) { j.memory = int64(memory) }
+	}
+	for name, tc := range map[string]struct {
+		busy, guest float64
+		says        string
+	}{
+		"CPU":              {0.95, 0.60, "one with more than 4 vCPU and at least 16 GiB would"},
+		"CPU, memory idle": {0.95, 0.20, "one with more than 4 vCPU and at least 5 GiB would"},
+		"memory":           {0.50, 0.95, "one with 4 vCPU and more than 16 GiB would"},
+		"both":             {0.95, 0.95, "one with more than 4 vCPU and more than 16 GiB would"},
+	} {
+		got := rightsizeOne(t, runsOf("test", 40, tc.busy, tc.guest, 2.0, on(16*config.GiB)), []config.Tier{current})
+		if got.Recommendation != rightsizeLarger || !strings.Contains(got.Reason, tc.says) {
+			t.Errorf("short of %s: %s (%s); want larger, saying %q", name, got.Recommendation, got.Reason, tc.says)
+		}
+	}
+
+	small, half := rightsizeTier("t4", 4, config.GiB), rightsizeTier("half", 4, config.GiB/2)
+	if got := rightsizeOne(t, runsOf("test", 40, 0.60, 0.30, 2.0, on(config.GiB)), []config.Tier{small, half}); got.
+		Recommended == nil || got.Recommended.Label != "half" {
+		t.Errorf("30%% of 1 GiB: %s to %+v (%s); want the 512 MiB tier", got.Recommendation, got.Recommended, got.Reason)
+	}
+
+	mac := rightsizeTier("t4", 4, 8*config.GiB)
+	mac.Provider, mac.GuestOS, mac.Image = config.ProviderTart, config.GuestMacOS, "macos"
+	got := rightsizeOne(t, runsOf("test", 40, 0.10, 0.10, 2.0, on(8*config.GiB)), []config.Tier{mac})
+	if !strings.Contains(got.Reason, "and 4 GiB would") {
+		t.Errorf("an idle macOS job: %s (%s); want no size under the 4 GiB macOS takes", got.Recommendation, got.Reason)
 	}
 }

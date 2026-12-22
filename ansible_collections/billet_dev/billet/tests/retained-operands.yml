@@ -13,6 +13,9 @@
         - {retained: false, node: /var/lib/billet/node, refuses: true}
         - {retained: true, node: /var/lib/billet/upgrades/node, refuses: true}
         - {retained: true, node: /var/lib/billet/node/../escape, refuses: true}
+        - {retained: true, node: /var/lib/billet/idle-stop, refuses: true}
+        - {retained: false, server: /var/lib/billet/server, node: /var/lib/billet/idle-stop, refuses: true}
+        - {retained: false, server: /var/lib/billet/idle-stop/server, node: /var/lib/billet/node, refuses: true}
       loop_control:
         loop_var: billet_gate_path_case
 
