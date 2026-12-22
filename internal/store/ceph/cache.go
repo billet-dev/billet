@@ -2656,8 +2656,8 @@ rounds:
 			// that out.
 			if remaining <= 0 {
 				c.resumeEvictionAfter(mode, lap.last)
-				stopped = fmt.Errorf("ceph: the cache lock was held %s in all, so what is left of the round "+
-					"waits for the next eviction pass", (budget - remaining).Round(time.Second))
+				stopped = errors.Join(ctx.Err(), fmt.Errorf("ceph: the cache lock was held %s in all, so what is "+
+					"left of the round waits for the next eviction pass", (budget-remaining).Round(time.Second)))
 
 				break rounds
 			}
@@ -2984,6 +2984,11 @@ func (c *Client) evictGenerations(
 			return nil
 		}
 
+		// WHEREVER THE BUDGET ENDS, the index's own records included; and after what the
+		// round last judged, never after a place in this hold's list, which begins again at
+		// generations it only passes over.
+		c.resumeEvictionAfter(mode, lap.last)
+
 		return fmt.Errorf("ceph: the cache lock was held %s in all, so %s wait for the next eviction pass",
 			held.Round(time.Second), what)
 	}
@@ -3301,14 +3306,6 @@ func (c *Client) evictGenerations(
 		}
 
 		if err := overBudget(fmt.Sprintf("%d generation(s) from %s on", len(order)-i, name)); err != nil {
-			// AFTER WHAT THE ROUND LAST JUDGED, never after its place in this hold's list,
-			// which begins again at generations it only passed over.
-			after := lap.last
-			if after == "" && i > 0 {
-				after = order[i-1]
-			}
-			c.resumeEvictionAfter(mode, after)
-
 			return done(err)
 		}
 

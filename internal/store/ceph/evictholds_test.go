@@ -469,31 +469,91 @@ func TestTwoQuotaPassesLeaveOnePlan(t *testing.T) {
 	}
 }
 
-// ITS BUDGET COUNTS EACH HOLD'S RELEASE, which every writer waits for as well.
-func TestMarkingChargesTheLocksRelease(t *testing.T) {
+// ITS BUDGET COUNTS EACH HOLD'S RELEASE, which every writer waits for as well, and the key
+// in hand is finished past it, ahead of one that came free meanwhile: a write of 5 s and a
+// release of 7 s spend the minute halfway through the third key.
+func TestMarkingChargesTheLocksReleaseAndFinishesItsKey(t *testing.T) {
 	t.Parallel()
 
 	f := newCacheFake()
 	idle := time.Now().UTC().Add(-2 * time.Hour)
-	c, holds := quotaClock(t, f, evictionHoldLimit, evictionHoldLimit)
+	c, holds := quotaClock(t, f, evictionHoldLimit, evictionHoldLimit+2*time.Second)
 	var take []QuotaMark
-	for i := range 20 {
+	var keys []string
+	for i := range 6 {
 		key := fmt.Sprintf("acme/api/sticky-ref/%02d/npm", i)
 		quotaGeneration(t, f, c, key, idle, i+1)
-		take = append(take, QuotaMark{Key: key, LastUsed: idle})
+		take, keys = append(take, QuotaMark{Key: key, LastUsed: idle}), append(keys, key)
+	}
+
+	// THE FIRST KEY IS A JOB'S until five writes are done.
+	active, err := json.Marshal(cacheActive{Key: keys[0], Generation: "g1", Expires: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.metadata[c.cacheIndex()][cacheMetaPrefix+"active.job"] = string(active)
+	inner, writes := c.run, 0
+	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		if slices.Contains(args, "image-meta") && slices.Contains(args, "set") {
+			if writes++; writes == 5 {
+				delete(f.metadata[c.cacheIndex()], cacheMetaPrefix+"active.job")
+			}
+		}
+
+		return inner(ctx, bin, args)
 	}
 	before := len(holds())
 
-	if _, err := c.SetQuotaMarks(t.Context(), []string{"acme/api/"}, take); !errors.Is(err, ErrQuotaMarkBudget) {
+	marked, err := c.SetQuotaMarks(t.Context(), []string{"acme/api/"}, take)
+	if !errors.Is(err, ErrQuotaMarkBudget) {
 		t.Fatalf("SetQuotaMarks = %v, want its budget spent", err)
 	}
-	var total time.Duration
-	for _, held := range holds()[before:] {
-		total += held
+	if writes != 6 || len(holds())-before != 6 {
+		t.Errorf("the pass wrote %d records in %d holds, want 6 in 6", writes, len(holds())-before)
 	}
-	// THE KEY IN HAND IS FINISHED, and the hold that finds the budget spent is released.
-	if most := quotaMarkBudget + 4*evictionHoldLimit; total > most {
-		t.Errorf("the pass held the lock for %s, want at most %s", total, most)
+	for i, key := range keys {
+		pointer, generation := quotaMarked(t, f, c, pointerKey(key)), quotaMarked(t, f, c, generationKey(key,
+			fmt.Sprintf("g%d", i+1)))
+		if want := i >= 1 && i <= 3; pointer != want || generation != want {
+			t.Errorf("key %d: pointer marked %v, generation %v; want both %v", i, pointer, generation, want)
+		}
+	}
+	if len(marked) == 0 || slices.Contains(marked, keys[0]) {
+		t.Errorf("marked %v", marked)
+	}
+}
+
+// TWO PASSES THAT WANT ONE KEY OPPOSITELY BOTH END: finishing a key past the budget is
+// bounded too, or each would undo the other's last write for ever.
+func TestAQuotaPassWhoseWritesAreUndoneEnds(t *testing.T) {
+	t.Parallel()
+
+	const key = "acme/api/sticky-ref/7/npm"
+
+	f := newCacheFake()
+	idle := time.Now().UTC().Add(-2 * time.Hour)
+	c, holds := quotaClock(t, f, evictionHoldLimit, 0)
+	quotaGeneration(t, f, c, key, idle, 1)
+	unmarked := f.metadata[c.cacheIndex()][generationKey(key, "g1")]
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	inner := c.run
+	c.run = func(runCtx context.Context, bin string, args []string) ([]byte, error) {
+		out, err := inner(runCtx, bin, args)
+		if slices.Contains(args, "lock") && slices.Contains(args, "rm") {
+			f.metadata[c.cacheIndex()][generationKey(key, "g1")] = unmarked
+			if len(holds()) > 100 {
+				cancel()
+			}
+		}
+
+		return out, err
+	}
+
+	_, err := c.SetQuotaMarks(ctx, []string{"acme/api/"}, []QuotaMark{{Key: key, LastUsed: idle}})
+	if !errors.Is(err, ErrQuotaMarkBudget) {
+		t.Fatalf("SetQuotaMarks = %v after %d holds, want its budget spent", err, len(holds()))
 	}
 }
 
@@ -503,7 +563,7 @@ func TestMarkingChargesTheLocksRelease(t *testing.T) {
 func TestABudgetSpentBetweenRemovalsEndsThePass(t *testing.T) {
 	t.Parallel()
 
-	for where, holds := range map[string]int{"the release": 1, "the next read": 2} {
+	for where, holds := range map[string]int{"the release": 1, "the next read": 2, "the index's cleanup": 2} {
 		t.Run(where, func(t *testing.T) {
 			t.Parallel()
 			budgetSpentIn(t, where, holds)
@@ -518,14 +578,28 @@ func budgetSpentIn(t *testing.T, where string, holds int) {
 	f := newCacheFake()
 	clock := time.Now()
 	taken := 0
+	index := cacheClient(t, f).cacheIndex()
+	record := func(handle string, expires time.Time) string {
+		out, err := json.Marshal(cacheActive{Key: "acme/api/go", Generation: "gen", Handle: handle, Expires: expires})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return string(out)
+	}
+	expired := record("", time.Now().Add(-time.Hour))
 	c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		out, err := f.run(ctx, bin, args)
 		switch {
 		case slices.Contains(args, "lock") && slices.Contains(args, "add") && err == nil:
 			taken++
 		case slices.Contains(args, "lock") && slices.Contains(args, "rm"):
-			if where == "the release" {
+			switch where {
+			case "the release":
 				clock = clock.Add(evictionLockBudget)
+			case "the index's cleanup":
+				// A JOB'S RECORD THAT EXPIRED MEANWHILE, which the next hold removes first.
+				f.metadata[index][cacheMetaPrefix+"active.gone"] = expired
 			}
 		case slices.Contains(args, "image-meta") && slices.Contains(args, "list") && taken == 2:
 			clock = clock.Add(evictionLockBudget)
@@ -542,14 +616,9 @@ func budgetSpentIn(t *testing.T, where string, holds int) {
 	for _, handle := range []string{held, removed, left} {
 		f.addVolume(handle)
 	}
-	active, err := json.Marshal(cacheActive{Key: "acme/api/go", Generation: "gen", Handle: held,
-		Expires: time.Now().Add(time.Hour)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.metadata[c.cacheIndex()] = map[string]string{cacheMetaPrefix + "active.job": string(active)}
+	f.metadata[index] = map[string]string{cacheMetaPrefix + "active.job": record(held, time.Now().Add(time.Hour))}
 
-	err = c.Evict(t.Context(), 7*24*time.Hour)
+	err := c.Evict(t.Context(), 7*24*time.Hour)
 	if err == nil || !strings.Contains(err.Error(), "for the next eviction pass") {
 		t.Fatalf("Evict = %v, want it to say its budget was spent", err)
 	}
@@ -568,6 +637,15 @@ func budgetSpentIn(t *testing.T, where string, holds int) {
 func TestAPassCancelledBetweenHoldsSaysSo(t *testing.T) {
 	t.Parallel()
 
+	// WHETHER OR NOT THE SAME RELEASE SPENT THE BUDGET.
+	for _, release := range []time.Duration{0, evictionLockBudget} {
+		cancelledInARelease(t, release)
+	}
+}
+
+func cancelledInARelease(t *testing.T, release time.Duration) {
+	t.Helper()
+
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
@@ -579,6 +657,7 @@ func TestAPassCancelledBetweenHoldsSaysSo(t *testing.T) {
 		switch {
 		case slices.Contains(args, "lock") && slices.Contains(args, "rm"):
 			cancel()
+			clock = clock.Add(release)
 		case slices.Contains(args, "rm") && !slices.Contains(args, "trash"):
 			clock = clock.Add(evictionHoldLimit)
 		}
@@ -590,7 +669,7 @@ func TestAPassCancelledBetweenHoldsSaysSo(t *testing.T) {
 	f.addVolume(expiredGeneration(old, '2'))
 
 	if err := c.Evict(ctx, 7*24*time.Hour); !errors.Is(err, context.Canceled) {
-		t.Errorf("Evict = %v, want its context's end", err)
+		t.Errorf("Evict = %v after a release of %s, want its context's end", err, release)
 	}
 }
 

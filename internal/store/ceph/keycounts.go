@@ -766,7 +766,7 @@ type quotaMarkPass struct {
 	// took together.
 	marked []string
 	spent  time.Duration
-	// writing is the key last written, which the pass finishes whatever its budget.
+	// writing is the key last written, which the pass finishes past its budget.
 	writing string
 }
 
@@ -778,6 +778,8 @@ var errQuotaHoldSpent = errors.New("ceph: the hold is spent")
 // left to write.
 func (c *Client) setQuotaMarksHeld(ctx context.Context, now time.Time, pass *quotaMarkPass) (bool, error) {
 	err := c.applyQuotaMarks(ctx, now, pass)
+	slices.Sort(pass.marked)
+
 	if errors.Is(err, errQuotaHoldSpent) {
 		return true, nil
 	}
@@ -832,11 +834,17 @@ func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quota
 			return nil
 		}
 
-		// THE BUDGET ENDS A PASS BETWEEN KEYS ALONE, so it never leaves a key half marked;
-		// a hold ends between any two writes, since a key's lineage can be long, and the
-		// next one judges the key again from its first record.
+		// THE BUDGET ENDS A PASS BETWEEN KEYS, so it leaves no key half marked; a hold ends
+		// between any two writes, since a key's lineage can be long, and the next one judges
+		// the key again from its first record. FINISHING A KEY HAS A BOUND TOO, as much
+		// again: another host's pass that wants the key otherwise can undo each write.
+		budget := quotaMarkBudget
+		if r.record.Key == pass.writing {
+			budget *= 2
+		}
+
 		holding := c.now().Sub(started)
-		if r.record.Key != pass.writing && pass.spent+holding >= quotaMarkBudget {
+		if pass.spent+holding >= budget {
 			return ErrQuotaMarkBudget
 		}
 
@@ -859,6 +867,21 @@ func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quota
 	}
 
 	slices.Sort(keys)
+
+	// THE KEY LAST WRITTEN FIRST, so one an earlier hold left half marked is finished before
+	// another key's writes can spend what is left.
+	slices.SortStableFunc(keys, func(a, b string) int {
+		switch {
+		case a == b:
+			return 0
+		case a == pass.writing:
+			return -1
+		case b == pass.writing:
+			return 1
+		default:
+			return 0
+		}
+	})
 
 	for _, key := range keys {
 		pointer, hasPointer := pointers[key]
