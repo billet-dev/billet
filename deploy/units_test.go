@@ -1070,3 +1070,13 @@ func TestTheUnitBoundConstantsAreTheUnitsOwn(t *testing.T) {
 		}
 	}
 }
+
+// THE IDLE STOP'S RECORD HAS A DIRECTORY OF ITS OWN (#2413), which the packaged server unit makes
+// beside the server's state directory, where a state volume may be mounted over it.
+func TestTheServerUnitMakesTheIdleStopRecordsDirectory(t *testing.T) {
+	t.Parallel()
+
+	if want := "\nStateDirectory=billet/server billet/idle-stop\n"; !strings.Contains(deploy.ServerUnit, want) {
+		t.Errorf("%s does not declare %q", deploy.ServerUnitName, strings.TrimSpace(want))
+	}
+}

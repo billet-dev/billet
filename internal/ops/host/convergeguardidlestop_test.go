@@ -6,10 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/deploy"
 	"github.com/billet-dev/billet/internal/idlestopmark"
 )
 
@@ -39,13 +39,14 @@ func noGuard(t *testing.T, f *guardFixture, what string) {
 }
 
 // NO CONVERGE BEGINS UNDER AN IDLE STOP (#2329): with the server's record of a stop, of this boot or
-// an earlier one, a hold and a prepare each publish their claim, read the record, withdraw the claim
+// of an earlier one that may yet land, a hold and a prepare each publish their claim, read the record, withdraw the claim
 // and refuse, saying what to do and quoting nothing the record holds; one that cannot be read
-// refuses as could-not-tell, the claim withdrawn too; no server directory is no stop.
+// refuses as could-not-tell, the claim withdrawn too; no directory of the record is no stop.
 func TestNoConvergeBeginsUnderAnIdleStop(t *testing.T) {
 	for _, boot := range []string{thisBoot, earlierBoot} {
 		t.Run("a hold, a stop of boot "+boot[len(boot)-1:], func(t *testing.T) {
 			f := newGuardFixture(t)
+			upFor(t, "42.17")
 			recordIdleStop(t, f, boot)
 
 			err := guardRun(t, "hold", "--holder", "ci-1")
@@ -64,6 +65,7 @@ func TestNoConvergeBeginsUnderAnIdleStop(t *testing.T) {
 		t.Run("a prepare, a stop of boot "+boot[len(boot)-1:], func(t *testing.T) {
 			f := newGuardFixture(t)
 			managedScript(t, f, "v0.10.0")
+			upFor(t, "42.17")
 			recordIdleStop(t, f, boot)
 
 			o := runPrepare(t, "--holder", "ci-1", "--validate")
@@ -115,12 +117,6 @@ func TestNoConvergeBeginsUnderAnIdleStop(t *testing.T) {
 	})
 }
 
-// The devices a staged host's directories are on: the root disk's and the ledger volume's.
-const (
-	rootDisk = iota + 1
-	ledgerDisk
-)
-
 // upFor is a host the kernel says has been up for seconds.
 func upFor(t *testing.T, seconds string) {
 	t.Helper()
@@ -129,159 +125,84 @@ func upFor(t *testing.T, seconds string) {
 	mustOK(t, os.WriteFile(guardUptimeFile, []byte(seconds+" 1.00\n"), 0o600))
 }
 
-// volumeHost is f's host, just booted, with the role's mount unit for a volume at the record's
-// directory, the disk mounted there as mounted says at each stat.
-func volumeHost(t *testing.T, f *guardFixture, mounted func() int) {
-	t.Helper()
-
-	mustOK(t, os.WriteFile(filepath.Join(guardIdleStopUnits, mountUnit(f.server)),
-		[]byte("[Mount]\nWhere="+f.server+"\n"), 0o644))
-	upFor(t, "42.17")
-
-	guardIdleStopStat = func(path string, st *syscall.Stat_t) error {
-		switch path {
-		case f.server:
-			st.Dev = stagedDev(mounted())
-		case filepath.Dir(f.server):
-			st.Dev = stagedDev(rootDisk)
-		default:
-			return syscall.ENOENT
-		}
-
-		return nil
-	}
-}
-
-// NO RECORD IS PROVED ONLY ON A MOUNTED VOLUME (#2329): where the host role mounts a volume at
-// the record's directory, finding none admits a converge only with something mounted there before the
-// read and after it, since an empty mount point says nothing of the volume's record. No host without
-// that mount unit is asked.
-func TestNoRecordIsProvedOnlyOnAMountedVolume(t *testing.T) {
-	refused := func(t *testing.T, f *guardFixture, names string) {
-		t.Helper()
-
-		o := runPrepare(t, "--holder", "ci-1", "--validate")
-		mustOutcome(t, o, prepareUnknown)
-
-		if o.code != 3 || !strings.Contains(o.str("why"), names) {
-			t.Errorf("answered exit %d, why %q; want 3, naming %q", o.code, o.str("why"), names)
-		}
-
-		noGuard(t, f, "a prepare beside an unproved volume")
-	}
-
-	stage := func(t *testing.T) *guardFixture {
+// A RECORD OF AN EARLIER BOOT IS SPENT ONCE THIS ONE HAS OUTLIVED A LANDING (#2413): its stop was
+// asked before the boot, so it has landed or never will, and a host whose state volume did not mount
+// has no server to settle it and needs the converge that mounts it. One of this boot refuses at any
+// uptime, and a boot or an uptime that cannot be read is could-not-tell.
+func TestAnEarlierBootsRecordIsSpentPastItsLanding(t *testing.T) {
+	stage := func(t *testing.T, boot, up string) *guardFixture {
 		t.Helper()
 
 		f := newGuardFixture(t)
 		managedScript(t, f, "v0.10.0")
+		upFor(t, up)
+		recordIdleStop(t, f, boot)
 
 		return f
 	}
 
-	t.Run("its volume", func(t *testing.T) {
-		f := stage(t)
-		volumeHost(t, f, func() int { return ledgerDisk })
+	refused := func(t *testing.T, f *guardFixture, outcome string, code int, names string) {
+		t.Helper()
 
-		mustHold(t, "ci-1")
-	})
+		o := runPrepare(t, "--holder", "ci-1", "--validate")
+		mustOutcome(t, o, outcome)
 
-	t.Run("nothing mounted", func(t *testing.T) {
-		f := stage(t)
-		volumeHost(t, f, func() int { return rootDisk })
+		if o.code != code || !strings.Contains(o.str("why"), names) {
+			t.Errorf("answered exit %d, why %q; want %d, naming %q", o.code, o.str("why"), code, names)
+		}
 
-		refused(t, f, "not mounted")
-	})
+		noGuard(t, f, "a prepare refused under an idle stop")
+	}
 
-	// AN ADOPTION WHOSE MOUNT FAILED LEAVES THE UNIT AND NO MOUNT, and the next converge is what mounts
-	// it: once no stop asked before the boot can still land, the guard lets it.
-	t.Run("nothing mounted, up past a landing", func(t *testing.T) {
-		f := stage(t)
-		volumeHost(t, f, func() int { return rootDisk })
-		upFor(t, "179.99")
-		refused(t, f, "not mounted")
+	t.Run("an earlier boot's", func(t *testing.T) {
+		f := stage(t, earlierBoot, "179.99")
+		refused(t, f, prepareRefused, 2, "run again once this host has been up 3m0s")
 
 		upFor(t, "180.00")
 		mustHold(t, "ci-1")
-	})
 
-	t.Run("nothing mounted, up for who knows how long", func(t *testing.T) {
-		for _, says := range []string{"5.0.0", "soon", "-5.00"} {
-			f := stage(t)
-			volumeHost(t, f, func() int { return rootDisk })
-			upFor(t, says)
-			refused(t, f, "how long this host has been up could not be read")
+		// THE RECORD IS THE SERVER'S TO SETTLE, never the guard's.
+		if _, found, err := idlestopmark.Read(f.server); err != nil || !found {
+			t.Errorf("the guard admitted past a spent record and left it found %t, %v", found, err)
 		}
 	})
 
-	t.Run("mounted as the record was read", func(t *testing.T) {
-		f := stage(t)
-		disk := rootDisk
-		volumeHost(t, f, func() int { return disk })
+	t.Run("this boot's", func(t *testing.T) {
+		refused(t, stage(t, thisBoot, "86400.00"), prepareRefused, 2, "may yet stop this host")
+	})
 
-		guardIdleStopRead = func(dir string) (idlestopmark.Mark, bool, error) {
-			m, found, err := idlestopmark.Read(dir)
-			disk = ledgerDisk
+	t.Run("up for who knows how long", func(t *testing.T) {
+		for _, says := range []string{"5.0.0", "soon", "-5.00", "9m0.00", "3600"} {
+			refused(t, stage(t, earlierBoot, says), prepareUnknown, 3, "how long this host has been up could not be read")
+		}
+	})
 
-			return m, found, err
+	t.Run("on who knows which boot", func(t *testing.T) {
+		f := stage(t, earlierBoot, "3600.00")
+
+		for _, says := range []string{"\n", thisBoot[:30] + "\n"} {
+			mustOK(t, os.WriteFile(guardBootFile, []byte(says), 0o600))
+			refused(t, f, prepareUnknown, 3, "which boot this is could not be read")
 		}
 
-		refused(t, f, "not mounted")
-	})
-
-	t.Run("unmounted as the record was read", func(t *testing.T) {
-		f := stage(t)
-		disk := ledgerDisk
-		volumeHost(t, f, func() int { return disk })
-
-		guardIdleStopRead = func(dir string) (idlestopmark.Mark, bool, error) {
-			disk = rootDisk
-
-			return idlestopmark.Read(dir)
-		}
-
-		refused(t, f, "not mounted")
-	})
-
-	t.Run("a record found beneath refuses as a record", func(t *testing.T) {
-		f := stage(t)
-		volumeHost(t, f, func() int { return rootDisk })
-		recordIdleStop(t, f, thisBoot)
-
-		o := runPrepare(t, "--holder", "ci-1", "--validate")
-		mustOutcome(t, o, prepareRefused)
-	})
-
-	// WHAT THE ROLE LEAVES ON ORDINARY HOSTS IS NEVER REFUSED: a server unit that requires a mount
-	// unit an interrupted adoption has not written yet, and a retired server's mask.
-	t.Run("an adoption not finished", func(t *testing.T) {
-		f := stage(t)
-		mustOK(t, os.WriteFile(filepath.Join(guardIdleStopUnits, serverUnit),
-			[]byte("[Unit]\nRequires="+mountUnit(f.server)+"\n"), 0o644))
-
-		mustHold(t, "ci-1")
-	})
-
-	t.Run("a masked server", func(t *testing.T) {
-		stage(t)
-		mustOK(t, os.Symlink("/dev/null", filepath.Join(guardIdleStopUnits, serverUnit)))
-
-		mustHold(t, "ci-1")
+		mustOK(t, os.Remove(guardBootFile))
+		refused(t, f, prepareUnknown, 3, "which boot this is could not be read")
 	})
 }
 
-// THE MOUNT UNIT IS NAMED AS THE HOST ROLE NAMES IT, so the guard finds the one the role wrote for
-// the packaged directory.
-func TestTheGuardNamesTheLedgerMountAsTheRoleDoes(t *testing.T) {
+// THE RECORD'S DIRECTORY IS NO VOLUME'S (#2413): it lies outside the identity directory the host role
+// mounts the server's state volume at, so no mount hides it.
+func TestTheRecordIsKeptOffTheServersVolume(t *testing.T) {
 	t.Parallel()
 
-	for dir, want := range map[string]string{
-		"/var/lib/billet/server": "var-lib-billet-server.mount",
-		"/srv/billet-a/server/":  `srv-billet\x2da-server.mount`,
-	} {
-		if got := mountUnit(dir); got != want {
-			t.Errorf("mountUnit(%q) = %q, want %q", dir, got, want)
-		}
+	if rel, err := filepath.Rel(idlestopmark.ServerDir, idlestopmark.Dir); err != nil || !strings.HasPrefix(rel, "../") {
+		t.Errorf("the record's directory %s is under the server's %s (%q, %v)", idlestopmark.Dir, idlestopmark.ServerDir,
+			rel, err)
+	}
+
+	// THE UNIT DECLARES THE DIRECTORY THE SERVER WRITES IN and the guard reads.
+	if deploy.IdleStopDir != idlestopmark.Dir {
+		t.Errorf("the unit makes %s and the record is kept in %s", deploy.IdleStopDir, idlestopmark.Dir)
 	}
 }
 

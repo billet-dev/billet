@@ -1,5 +1,5 @@
 // Package idlestopmark is the host's own record that a browser deployment's idle stop may be
-// under way (#2329): the controller writes it in its state directory before it records the stop in
+// under way (#2329): the controller writes it in a directory of its own before it records the stop in
 // its ledger and removes it once the ledger no longer records one, and the converge guard, which
 // runs as root and reads no ledger, refuses to begin while it is there. The record outlives the
 // controller's restart, as the stop does.
@@ -30,14 +30,21 @@ import (
 // FileName is the record's name in its directory.
 const FileName = "idle-stop.json"
 
-// Dir is where the packaged server keeps it: its state directory, which outlives the unit's
-// restart, unlike its runtime directory. An idle stop is taken only by a controller whose identity
-// directory is this one, so the guard, which reads no configuration, reads where it is written.
-const Dir = "/var/lib/billet/server"
+// Dir is where the packaged server keeps it: a directory of its own that the server's unit or the
+// host role makes, on the host's root disk and never a mount point, so finding none there says there is
+// none, whatever became of the volume the server's own state is on (#2413). It outlives the unit's
+// restart, unlike its runtime directory. A server whose unit is from before it cannot write there and
+// so takes no stop.
+const Dir = "/var/lib/billet/idle-stop"
+
+// ServerDir is the packaged server's identity directory. An idle stop is taken only by a controller
+// whose identity directory is this one, the one server a host's packaged unit runs, so the guard,
+// which reads no configuration, reads where its record is written.
+const ServerDir = "/var/lib/billet/server"
 
 // Packaged reports whether dir is the packaged identity directory however it is spelled: a
 // controller whose identity directory it is keeps its record at Dir, and no other does.
-func Packaged(dir string) bool { return filepath.IsAbs(dir) && filepath.Clean(dir) == Dir }
+func Packaged(dir string) bool { return filepath.IsAbs(dir) && filepath.Clean(dir) == ServerDir }
 
 // schema is the record's format.
 const schema = 1
@@ -55,6 +62,9 @@ var (
 	// instanceShape is an EC2 instance's id.
 	instanceShape = regexp.MustCompile(`^i-([0-9a-f]{8}|[0-9a-f]{17})$`)
 )
+
+// IsBoot reports whether id is a boot id as the kernel spells one.
+func IsBoot(id string) bool { return bootShape.MatchString(id) }
 
 // Mark says an idle stop may be under way on this host, begun at BeganAt on the boot BootID, of
 // the instance Instance.
@@ -77,7 +87,7 @@ func (m Mark) check() error {
 	switch {
 	case m.Schema != schema:
 		return errors.New("idlestopmark: the record is of another schema")
-	case !bootShape.MatchString(m.BootID):
+	case !IsBoot(m.BootID):
 		return errors.New("idlestopmark: the record names no boot")
 	case !instanceShape.MatchString(m.Instance):
 		return errors.New("idlestopmark: the record names no instance")
@@ -86,6 +96,28 @@ func (m Mark) check() error {
 	// THE TIME AS New SPELLS IT, never a form the parser also takes and billet never writes.
 	if t, err := time.Parse(time.RFC3339Nano, m.BeganAt); err != nil || t.UTC().Format(time.RFC3339Nano) != m.BeganAt {
 		return errors.New("idlestopmark: the record names no time it began")
+	}
+
+	return nil
+}
+
+// OnFilesystemOf answers nil only where dir is on root's filesystem: the record is kept on the host's
+// root disk, since one on a filesystem of its own is gone, and reads as none, on a boot that does not
+// mount it (#2413). A bind mount, as a unit's sandbox makes of it, keeps its filesystem.
+func OnFilesystemOf(root, dir string) error {
+	var r, d syscall.Stat_t
+
+	if err := syscall.Stat(root, &r); err != nil {
+		return fmt.Errorf("idlestopmark: %s could not be examined: %w", root, err)
+	}
+
+	if err := syscall.Stat(dir, &d); err != nil {
+		return fmt.Errorf("idlestopmark: %s could not be examined: %w", dir, err)
+	}
+
+	if r.Dev != d.Dev {
+		return fmt.Errorf("idlestopmark: %s is on a filesystem apart from %s, so its record could be missing after a boot",
+			dir, root)
 	}
 
 	return nil

@@ -16,6 +16,7 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/hostauthority"
+	"github.com/billet-dev/billet/internal/idlestopmark"
 	"github.com/billet-dev/billet/internal/jailuid"
 	opsimages "github.com/billet-dev/billet/internal/ops/images"
 	"github.com/billet-dev/billet/internal/retirement"
@@ -332,6 +333,12 @@ func serverPaths(_ cli.Env, cfg *config.Config, cfgPath string) []unitpath.Need 
 	if g := cfg.Server.SSHGateway; g != nil && g.HostKey != "" {
 		needs = append(needs, unitpath.Need{Path: g.HostKey, Access: unitpath.Read,
 			Why: "the SSH gateway's host key"})
+	}
+
+	// THE IDLE STOP'S RECORD (#2413), which only the packaged server keeps, in a directory its unit makes.
+	if idlestopmark.Packaged(dir) {
+		needs = append(needs, unitpath.Need{Path: idlestopmark.Dir, Access: unitpath.Write,
+			Why: "the host's record that an idle stop may be stopping it, which a converge reads"})
 	}
 
 	return append(append(needs,
