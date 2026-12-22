@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"testing"
 
@@ -102,6 +103,39 @@ func TestAGoldenWhoseBuilderEndedFails(t *testing.T) {
 				t.Errorf("the ended builder's compute is %s (%v), want %s", c.Phase, err, want)
 			}
 		})
+	}
+}
+
+// A LAMBDA MICROVM GOLDEN WHOSE IMAGE DID NOT BUILD SAYS SO (#2452), and where its causes are listed:
+// its builder is no VMM, and its host reads no reason it may tell (#2459).
+func TestAMicroVMGoldenWhoseImageFailedPointsAtItsCauses(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	ctl, a, wire, db, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}})
+	g, b := runningBuilder(t, a)
+
+	if err := db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE workspace_computes SET provider = ? WHERE id = ?`,
+			string(config.ProviderLambdaMicroVM), b.ID)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	wire.mu.Lock()
+	wire.found, wire.running, wire.ended = true, false, true
+	wire.mu.Unlock()
+
+	builderPasses(t, ctl, wire, 1)
+
+	got, err := a.Golden(ctx, g.ID)
+	if err != nil || got.State != workspace.GoldenFailed || !strings.HasPrefix(got.Detail, "its image did not build") ||
+		!strings.HasSuffix(got.Detail, "/deploying/aws-lambda-microvm.html#when-an-image-does-not-build") {
+		t.Errorf("a MicroVM golden whose image failed is %s (%q, %v), want it said as that, with where to read",
+			got.State, got.Detail, err)
 	}
 }
 
