@@ -66,9 +66,14 @@ func (db *DB) SnapshotInto(ctx context.Context, path string) error {
 		return err
 	}
 
-	// A COPY OF A LEDGER REPLACED MEANWHILE IS NOT KEPT, or a backup begun before a
-	// rollback would be the newest one and hold the ledger that was rolled back.
-	if err := db.refuseReplaced(); err != nil {
+	// A COPY MADE ACROSS AN UPGRADE OR OF A LEDGER REPLACED MEANWHILE IS NOT KEPT, or a
+	// backup that waited behind a candidate would be the newest one and hold what was
+	// rolled back. The fence first, as in Tx.
+	err := db.checkMaintenance()
+	if err == nil {
+		err = db.refuseReplaced()
+	}
+	if err != nil {
 		return errors.Join(err, os.Remove(path))
 	}
 

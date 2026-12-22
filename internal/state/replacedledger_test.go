@@ -204,6 +204,15 @@ type hookedBackend struct {
 
 	atBegin, atPrepare func()
 	atCompare          func() error
+	atSnapshot         func()
+}
+
+func (h *hookedBackend) snapshotInto(ctx context.Context, db *DB, path string) error {
+	if h.atSnapshot != nil {
+		h.atSnapshot()
+	}
+
+	return h.sqliteBackend.snapshotInto(ctx, db, path)
 }
 
 func (h *hookedBackend) beginWrite(ctx context.Context, tx *sql.Tx) error {
@@ -304,6 +313,28 @@ func TestASnapshotOfAReplacedLedgerIsNotKept(t *testing.T) {
 	to := filepath.Join(t.TempDir(), "snapshot.db")
 	if err := db.SnapshotInto(t.Context(), to); !errors.Is(err, ErrReplaced) {
 		t.Fatalf("a snapshot of a replaced ledger: %v", err)
+	}
+	if _, err := os.Lstat(to); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the snapshot was kept (%v)", err)
+	}
+}
+
+// NOR IS ONE MADE ONCE AN UPGRADE BEGAN, which may hold a candidate's ledger.
+func TestASnapshotOverAnUpgradeIsNotKept(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	be := &hookedBackend{sqliteBackend: newSQLiteBackend(dir)}
+	db := besideAController(t, dir, be)
+	be.atSnapshot = func() {
+		if _, err := WriteMaintenanceFence(dir, "the test"); err != nil {
+			t.Errorf("raise the fence: %v", err)
+		}
+	}
+
+	to := filepath.Join(t.TempDir(), "snapshot.db")
+	if err := db.SnapshotInto(t.Context(), to); !errors.Is(err, ErrMaintenance) {
+		t.Fatalf("a snapshot made across the fence: %v", err)
 	}
 	if _, err := os.Lstat(to); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the snapshot was kept (%v)", err)

@@ -1911,10 +1911,11 @@ func (db *DB) checkMaintenance() error {
 
 // refuseReplaced refuses a write to a ledger replaced after this handle opened it.
 //
-// COULD NOT TELL REFUSES ONLY A HANDLE WITHOUT THE DIRECTORY LOCK. A restore and an
-// upgrade each take that lock before they publish, and fail while another handle has it,
-// so neither replaced this one's ledger; and a controller's failed write ends its
-// listeners and their jobs, which one unreadable stat must not.
+// COULD NOT TELL REFUSES ONLY A HANDLE WITHOUT THE DIRECTORY LOCK. A restore holds that
+// lock while it publishes, and an upgrade takes it for its snapshot, after which its fence
+// keeps a new handle out; so a handle that has it is not one either replaced. And a
+// controller's failed write ends its listeners and their jobs, which one unreadable stat
+// must not. A handle that never ran prepare, which no open returns, is let by the same way.
 func (db *DB) refuseReplaced() error {
 	err := db.backend.unreplaced()
 	if err != nil && !db.unlocked && !errors.Is(err, ErrReplaced) {
