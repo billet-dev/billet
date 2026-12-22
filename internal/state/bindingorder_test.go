@@ -389,3 +389,35 @@ func TestAConfiguredDeploymentHoldsAnOpenWithNoIdentity(t *testing.T) {
 			"ErrDeploymentIDMismatch", err)
 	}
 }
+
+// A SNAPSHOT OF ANOTHER DEPLOYMENT'S LEDGER IS NOT KEPT (#2399), bound after the handle opened: before the copy was
+// asked for, or as it was, when what the copy holds is what decides.
+func TestASnapshotOfAnotherDeploymentsLedgerIsNotKept(t *testing.T) {
+	t.Parallel()
+
+	for _, during := range []bool{false, true} {
+		dir := t.TempDir()
+
+		if _, err := DeploymentID(dir); err != nil {
+			t.Fatalf("DeploymentID: %v", err)
+		}
+
+		be := &hookedBackend{sqliteBackend: newSQLiteBackend(dir)}
+		db := besideAController(t, dir, be)
+
+		if during {
+			be.atSnapshot = func() { bindRaw(t, db) }
+		} else {
+			bindRaw(t, db)
+		}
+
+		to := filepath.Join(t.TempDir(), "snapshot.db")
+		if err := db.SnapshotInto(t.Context(), to); !errors.Is(err, ErrForeignLedger) {
+			t.Errorf("bound during the copy %v: SnapshotInto: %v, want it refused", during, err)
+		}
+
+		if _, err := os.Lstat(to); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("bound during the copy %v: the snapshot was kept (%v)", during, err)
+		}
+	}
+}

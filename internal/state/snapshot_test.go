@@ -64,6 +64,11 @@ func TestASnapshotIsWrittenPrivate(t *testing.T) {
 		t.Fatalf("SnapshotInto: %v", err)
 	}
 
+	// Its binding is read from it before it is kept, which leaves no journal of SQLite's beside it.
+	if beside, err := os.ReadDir(filepath.Dir(dest)); err != nil || len(beside) != 1 {
+		t.Errorf("beside the snapshot: %v, %v, want it alone", beside, err)
+	}
+
 	info, err := os.Stat(dest)
 	if err != nil {
 		t.Fatalf("stat: %v", err)
