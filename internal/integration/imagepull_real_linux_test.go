@@ -77,7 +77,10 @@ func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
 		return exec.CommandContext(ctx, sandbox.RBD, append(realsandbox.CephArgs(cephCfg), args...)...).Output()
 	}
 
-	if imageListed(t.Context(), t, rbd, cephCfg.ImagePool, image) {
+	asking, asked := context.WithTimeout(t.Context(), askBound/2)
+	defer asked()
+
+	if imageListed(asking, t, rbd, cephCfg.ImagePool, image) {
 		t.Fatalf("%s/%s is already there; remove it by hand if an earlier run left it", cephCfg.ImagePool, image)
 	}
 
@@ -132,7 +135,7 @@ func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), pullBound)
 	defer cancel()
 
-	before := mappedIn(ctx, t, rbd, cephCfg)
+	before := mappedIn(asking, t, rbd, cephCfg)
 	started := time.Now()
 	args := []string{"images", "pull", "--config", cfgPath, "--from", release,
 		"--staging-dir", staging}
@@ -159,11 +162,15 @@ func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
 		}
 	}
 
-	checkPulled(t, rbd, sandbox, cephCfg, image)
+	// BOUNDED, so a cluster that stops answering leaves the cleanup its time.
+	checking, checked := context.WithTimeout(t.Context(), askBound/2)
+	defer checked()
+
+	checkPulled(checking, t, rbd, sandbox, cephCfg, image)
 	checkOneCluster(t, calls)
 
 	// THE IMAGE AND THE COMPLETION'S GUEST'S ROOT ALIKE, in either pool.
-	for device, spec := range mappedIn(t.Context(), t, rbd, cephCfg) {
+	for device, spec := range mappedIn(checking, t, rbd, cephCfg) {
 		if before[device] != spec {
 			t.Errorf("the pull left %s mapped at %s", spec, device)
 		}
@@ -240,13 +247,14 @@ func writePullHost(
     jail_uid_min: %d
     jail_uid_count: %d
   ceph:
+    fsid: %q
     conf_path: %q
     user: %q
     keyring_path: %q
     image_pool: %q
     cache_pool: %q
 `, sandbox.Tag(), state, filepath.Join(dir, "locks"), kernels, kernels, sandbox.Bridge, sandbox.ChrootBase,
-		sandbox.JailUIDMin, sandbox.JailUIDCount, cephCfg.ConfPath, cephCfg.User,
+		sandbox.JailUIDMin, sandbox.JailUIDCount, cephCfg.FSID, cephCfg.ConfPath, cephCfg.User,
 		cephCfg.KeyringPath, cephCfg.ImagePool, cephCfg.CachePool)
 
 	cfgPath := filepath.Join(dir, "billet.yaml")
@@ -270,12 +278,12 @@ func writePullHost(
 
 // checkPulled holds the image to exactly one snapshot, a generation recording codex as installed.
 func checkPulled(
-	t *testing.T, rbd func(context.Context, ...string) ([]byte, error),
+	ctx context.Context, t *testing.T, rbd func(context.Context, ...string) ([]byte, error),
 	sandbox realsandbox.Sandbox, cephCfg config.CephConfig, image string,
 ) {
 	t.Helper()
 
-	raw, err := rbd(t.Context(), "--format", "json", "snap", "ls", cephCfg.ImagePool+"/"+image)
+	raw, err := rbd(ctx, "--format", "json", "snap", "ls", cephCfg.ImagePool+"/"+image)
 	if err != nil {
 		t.Fatalf("list the image's snapshots: %v", err)
 	}
@@ -294,7 +302,7 @@ func checkPulled(
 		t.Fatal(err)
 	}
 
-	record, found, err := client.Components(t.Context(), image, snaps[0].Name)
+	record, found, err := client.Components(ctx, image, snaps[0].Name)
 	if err != nil {
 		t.Fatalf("read the generation's components: %v", err)
 	}
@@ -359,7 +367,7 @@ func imageListed(
 	}
 
 	var names []string
-	if err := json.Unmarshal(raw, &names); err != nil || names == nil {
+	if err := json.Unmarshal(raw, &names); err != nil || names == nil || slices.Contains(names, "") {
 		t.Fatalf("the images of %s are not a list (%v): %s", pool, err, raw)
 	}
 

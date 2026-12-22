@@ -105,7 +105,10 @@ func (d *recordingDisk) CloneRoot(
 func testCeph(t *testing.T) config.CephConfig {
 	t.Helper()
 
-	cfg := realsandbox.Ceph(t, realsandbox.TestCeph)
+	// DECLARED AS THE CLUSTER THE SANDBOX PROVED (#2398), so every client a test builds from it refuses another,
+	// whatever its configuration comes to name; "" where the production override let one through unjudged.
+	cfg, proved := realsandbox.CephProved(t, realsandbox.TestCeph)
+	cfg.FSID = proved
 
 	for name, pool := range map[string]string{
 		realsandbox.TestCeph.ImagePool: cfg.ImagePool, realsandbox.TestCeph.CachePool: cfg.CachePool,
