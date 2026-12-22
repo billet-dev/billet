@@ -99,6 +99,10 @@ func requirePostgres(t *testing.T) DSN {
 func requirePostgresSchema(t *testing.T, suffix string) DSN {
 	t.Helper()
 
+	// BEFORE ANY SKIP, so a test nobody listed fails in the job that has no server too, rather than running in
+	// neither (#2414).
+	requireListed(t)
+
 	dsn := os.Getenv(postgresDSNEnv)
 	if dsn == "" {
 		// A CI RUN MAY NAME THE JOB THAT RUNS THIS SUITE INSTEAD, and nothing

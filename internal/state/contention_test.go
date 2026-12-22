@@ -34,7 +34,7 @@ import (
 // that stops is not. So this asserts only that the SERVER's transaction
 // completes, and deliberately does not require the admin write to succeed.
 func TestAnOperatorWriteIsNeverTheServersProblem(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	ctx := t.Context()
 
 	server, err := Open(ctx, dir)
@@ -127,7 +127,7 @@ func TestAnOperatorWriteIsNeverTheServersProblem(t *testing.T) {
 // failing — so on its own it would stay green if operator writes NEVER got in,
 // which is the whole defect this branch exists to fix.
 func TestAnOperatorWriteSucceedsWhenTheServerIsNotMidTransaction(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	ctx := t.Context()
 
 	server, err := Open(ctx, dir)
@@ -186,7 +186,7 @@ func TestAnOperatorWriteSucceedsWhenTheServerIsNotMidTransaction(t *testing.T) {
 // immediately, which is what puts the retry loop — rather than SQLite's own
 // waiting — under test.
 func TestTheServerWaitsOutAnOperatorHoldingTheWriteLock(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	ctx := t.Context()
 
 	server, err := Open(ctx, dir)
@@ -286,7 +286,7 @@ func TestTheServerWaitsOutAnOperatorHoldingTheWriteLock(t *testing.T) {
 // terminal, and the same unbounded patience there is a process that prints
 // nothing and never returns — so it stops and says to run it again.
 func TestAnOperatorWriteGivesUpRatherThanHanging(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	ctx := t.Context()
 
 	server, err := Open(ctx, dir)
@@ -356,7 +356,7 @@ func TestAnOperatorWriteGivesUpRatherThanHanging(t *testing.T) {
 // can interrupt a BEGIN and surface SQLITE_INTERRUPT, so classifying the driver
 // error first loses the identity entirely.
 func TestACancelledOperatorWriteReportsCancellation(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	ctx := t.Context()
 
 	server, err := Open(ctx, dir)
@@ -435,7 +435,7 @@ func TestACancelledOperatorWriteReportsCancellation(t *testing.T) {
 // Two operator handles and no server at all, which is what a fresh install looks
 // like when someone runs two commands at once.
 func TestALockOwningOperatorCommandIsStillBounded(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	ctx := t.Context()
 
 	// The one that takes the directory lock, and would once have been mistaken
@@ -507,7 +507,7 @@ func TestALockOwningOperatorCommandIsStillBounded(t *testing.T) {
 // would wait for the control plane's transaction, and hold the writer slot
 // against it while scanning. View exists so they do not.
 func TestAReadOnlyOperatorCommandDoesNotWaitForTheWriteLock(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	ctx := t.Context()
 
 	server, err := Open(ctx, dir)
@@ -547,7 +547,7 @@ func TestAReadOnlyOperatorCommandDoesNotWaitForTheWriteLock(t *testing.T) {
 // A write that genuinely cannot get in reports contention rather than something
 // misleading, so an operator who hits it can simply run the command again.
 func TestAQueuedOperatorWriteReportsContention(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	ctx := t.Context()
 
 	server, err := Open(ctx, dir)
