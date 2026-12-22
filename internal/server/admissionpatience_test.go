@@ -53,9 +53,9 @@ func TestAWaiterHoldsNobodyBackUntilItsPatienceEnds(t *testing.T) {
 	held(t, q, at(0), true, "a waiter on its own launches, never refused")
 }
 
-// UNDER WEIGHTS TOO, which is how the busiest deployment replayed runs, and not under
-// hold, which keeps a host rather than the line.
-func TestTheLinesPatienceIsForFairWeightedOrNot(t *testing.T) {
+// NOT BETWEEN WEIGHTED TARGETS, whose shares the line keeps, though within one; and not
+// under hold, which keeps a host rather than the line.
+func TestTheLinesPatienceIsNotForWeightedTargetsOrHold(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
@@ -67,15 +67,19 @@ func TestTheLinesPatienceIsForFairWeightedOrNot(t *testing.T) {
 	for name, tc := range map[string]struct {
 		order         config.AdmissionOrder
 		waiter, buyer map[string]float64
+		target        string
 		held          bool
 	}{
-		"fair":               {config.AdmissionFair, nil, nil, false},
-		"weights":            {config.AdmissionFair, ranks, ranks, false},
-		"hold, with no host": {config.AdmissionHold, nil, nil, true},
+		"fair":                     {config.AdmissionFair, nil, nil, "b", false},
+		"weights, within a target": {config.AdmissionFair, ranks, ranks, "a", false},
+		"weights between targets":  {config.AdmissionFair, ranks, ranks, "b", true},
+		"weights only the buyer":   {config.AdmissionFair, nil, ranks, "b", true},
+		"weights only the wait":    {config.AdmissionFair, ranks, nil, "b", true},
+		"hold, with no host":       {config.AdmissionHold, nil, nil, "b", true},
 	} {
 		q := newAdmissionQueue(tc.order)
 		q.waits("large", where("a", tc.waiter))
-		if _, _, held := q.heldBy("small", where("b", tc.buyer)); held != tc.held {
+		if _, _, held := q.heldBy("small", where(tc.target, tc.buyer)); held != tc.held {
 			t.Errorf("%s: a waiter just refused held the line %v, want %v", name, held, tc.held)
 		}
 	}

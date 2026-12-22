@@ -27,7 +27,7 @@ import (
 // deadlock, because the winner is a single tier and waiting never moves it later
 // in the order; only buying does (bought), so waiting tiers take turns.
 //
-// AND IT HOLDS NOBODY BACK UNTIL IT HAS WAITED LinePatience, under fair, weights or none:
+// AND IT HOLDS NOBODY BACK UNTIL IT HAS WAITED LinePatience, under fair (newlyRefused):
 // most wide jobs' room comes within that, and what the line kept idle for them meanwhile
 // is what narrow jobs waited for. Its place is dated from its first refusal all the same,
 // so a wait that outlasts it takes the room as it always did, less what was let in
@@ -355,7 +355,16 @@ func (q *admissionQueue) blocks(where alloc.TierAdmission, waiter waitingTier) b
 
 // newlyRefused requires q.mu. It says a waiter has not been refused for LinePatience yet, so
 // holds back no buyer: never from a read that failed on either side, which holds the line.
+//
+// NOT BETWEEN WEIGHTED TARGETS, whose shares are kept by the line itself: two that buy more
+// often than LinePatience would never hold each other back, and a target of weight 2 beside
+// one of 1 held 56% of the room they contended for, not two thirds.
 func (q *admissionQueue) newlyRefused(where alloc.TierAdmission, waiter waitingTier) bool {
+	weighted := where.TargetRank != nil || waiter.where.TargetRank != nil
+	if weighted && where.Target != waiter.where.Target {
+		return false
+	}
+
 	return !where.At.IsZero() && !waiter.refused.IsZero() && where.At.Sub(waiter.refused) < q.patience
 }
 
