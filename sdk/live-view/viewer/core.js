@@ -24,6 +24,9 @@ export const KIND = Object.freeze({
   touch: "o",
   key: "k",
   text: "x",
+  // The page's script's open dialog, from the engine, and a person's answer to it (#2452).
+  dialog: "d",
+  answer: "a",
   // From the edge alone, the first frame of every view: {"records_hosts": bool} (#1587).
   session: "n",
 });
@@ -630,6 +633,7 @@ export class Display {
     this.open = false;
     this.paged = true;
     this.seen = true;
+    this.asked = false;
     this.graceUntil = null;
   }
 
@@ -650,6 +654,18 @@ export class Display {
     }
   }
 
+  // asking is whether the page has a dialog open, at now: its script waits on the answer and
+  // may draw nothing, so the wait pauses, and once it is answered starts again.
+  asking(open, now) {
+    const was = this.asked;
+    this.asked = open;
+    if (open) {
+      this.since = null;
+    } else if (was) {
+      this.restart(now);
+    }
+  }
+
   // visible is whether the view's own page is shown, at now: hidden pauses the wait, and
   // shown again starts it again.
   visible(shown, now) {
@@ -663,7 +679,7 @@ export class Display {
   }
 
   restart(now) {
-    if (this.open && !this.shown && this.paged && this.seen) {
+    if (this.open && !this.shown && this.paged && this.seen && !this.asked) {
       this.since = now;
       this.graceUntil = null;
     }
@@ -798,4 +814,48 @@ export function viewSocketURL(location, session) {
 // the URL-safe alphabet, which the edge alone judges.
 export function validToken(token) {
   return typeof token === "string" && /^blv_[A-Za-z0-9_-]{43}$/.test(token);
+}
+
+// The dialogs a page's script opens (#2452): what each asks, and what its answers are called.
+const DIALOGS = Object.freeze({
+  alert: { ok: "OK", cancel: "" },
+  confirm: { ok: "OK", cancel: "Cancel" },
+  prompt: { ok: "OK", cancel: "Cancel" },
+  beforeunload: { ok: "Leave", cancel: "Stay" },
+});
+
+// readDialog is the dialog a report says the page has open, as it is shown, or null for none or
+// one that cannot be read. Its message and its text are the page's own words; who says them is the
+// page's host, so a page cannot speak as the view.
+export function readDialog(v) {
+  const d = v && v.dialog;
+  if (!d || typeof d.page !== "string" || d.page === "" || !Number.isSafeInteger(d.id) || d.id <= 0 ||
+    !Object.hasOwn(DIALOGS, d.type)) {
+    return null;
+  }
+  let host = "";
+  try {
+    host = new URL(d.url).host;
+  } catch {
+    // a page with no address is said as one
+  }
+  const leaving = d.type === "beforeunload";
+  return {
+    page: d.page,
+    id: d.id,
+    type: d.type,
+    from: leaving ? "Leave this page?" : `${host || "This page"} says`,
+    message: leaving ? "Changes you made may not be saved." : String(d.message ?? ""),
+    text: d.type === "prompt" ? String(d.text ?? "") : null,
+    ...DIALOGS[d.type],
+  };
+}
+
+// answerFrame is a person's answer to dialog, or null for one too long to send.
+export function answerFrame(dialog, accept, text) {
+  const typed = accept && dialog.text !== null ? text : "";
+  if (encoder.encode(typed).length > MAX_INSERT_TEXT) {
+    return null;
+  }
+  return encodeFrame(KIND.answer, { page: dialog.page, id: dialog.id, accept, text: typed });
 }

@@ -39,12 +39,14 @@ const (
 	kindInput   byte = 'i' // {"held": bool}
 	kindEnded   byte = 'e' // no payload: there is no browser, or it has ended
 	kindRefused byte = 'r' // no payload: too many viewers
+	kindDialog  byte = 'd' // {"dialog": the watched page's open dialog, or null}
 	// From a viewer on InputPort holding input; dropped from any other.
 	kindSelect  byte = 's' // {"id": page}
 	kindPointer byte = 'p'
 	kindTouch   byte = 'o'
 	kindKey     byte = 'k'
 	kindText    byte = 'x' // {"page": page, "text": "..."}
+	kindAnswer  byte = 'a' // {"page": page, "id": dialog, "accept": bool, "text": "..."}
 )
 
 // The live view's bounds. A view and an input connection are counted apart, so views
@@ -135,6 +137,8 @@ type livePage struct {
 	mainFrame string
 	loader    string
 	painted   bool
+	// dialog is the one its script has open, or nil (#2452).
+	dialog *liveDialog
 }
 
 // frameHold is how the first frame read after a commit of the cast page is taken (#2155): it may
@@ -180,6 +184,7 @@ type viewer struct {
 	frame      chan []byte
 	pages      chan []byte
 	focus      chan []byte
+	dialog     chan []byte
 	ctrl       chan []byte
 	done       chan struct{}
 	once       sync.Once
@@ -187,7 +192,7 @@ type viewer struct {
 
 func newViewer(input bool) *viewer {
 	return &viewer{input: input, frame: make(chan []byte, 1), pages: make(chan []byte, 1),
-		focus: make(chan []byte, 1), ctrl: make(chan []byte, viewerControl), done: make(chan struct{})}
+		focus: make(chan []byte, 1), dialog: make(chan []byte, 1), ctrl: make(chan []byte, viewerControl), done: make(chan struct{})}
 }
 
 func (v *viewer) end() { v.once.Do(func() { close(v.done) }) }
@@ -256,6 +261,14 @@ type hub struct {
 	inputs  int
 	holder  *viewer
 	focus   Focus
+	// dialogs numbers the dialogs pages opened, and toldDialog is what viewers were last told of
+	// the watched page's.
+	dialogs    uint64
+	toldDialog []byte
+	// dispatching is the session an input event is being dispatched to, and asked ends the wait for
+	// its reply (#2452).
+	dispatching string
+	asked       context.CancelCauseFunc
 }
 
 func newHub(cdp cdpCaller, log *slog.Logger) *hub {
@@ -512,6 +525,8 @@ func (h *hub) pagesJSONLocked() []byte {
 }
 
 func (h *hub) tellPagesLocked() {
+	h.tellDialogLocked()
+
 	msg := frameBytes(kindPages, h.pagesJSONLocked())
 
 	for v := range h.viewers {
@@ -921,6 +936,7 @@ func (h *hub) join(input bool) (*viewer, byte) {
 	v.sendCtrl(frameBytes(kindInput, mustJSON(map[string]bool{"held": input})))
 	latest(v.pages, frameBytes(kindPages, h.pagesJSONLocked()))
 	latest(v.focus, frameBytes(kindFocus, mustJSON(h.focus)))
+	latest(v.dialog, frameBytes(kindDialog, h.dialogJSONLocked()))
 
 	if h.last != nil {
 		latest(v.frame, h.last)
@@ -993,6 +1009,7 @@ func (h *hub) choose(v *viewer, target string) {
 
 	if slices.ContainsFunc(h.pages, func(p livePage) bool { return p.target == target }) {
 		h.selected = target
+		h.tellDialogLocked()
 		h.poke()
 	}
 }
@@ -1016,8 +1033,8 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 
 		p, ok := h.castingLocked()
 
-		return ok && p.session == session && p.shown && v.input && h.holder == v && ev.page == p.target &&
-			ev.doc == p.doc
+		return ok && p.session == session && p.shown && p.dialog == nil && v.input && h.holder == v &&
+			ev.page == p.target && ev.doc == p.doc
 	}
 
 	if !still() {
@@ -1029,8 +1046,23 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 	cctx, cancel := context.WithTimeout(ctx, inputCallBound)
 	defer cancel()
 
+	// AN EVENT THAT OPENS A DIALOG IS ANSWERED BY CHROME ONLY ONCE THE DIALOG IS: its wait ends when
+	// the dialog opens, so the input lock is free for the person's answer.
+	cctx, asked := context.WithCancelCause(cctx)
+	defer asked(nil)
+
+	h.mu.Lock()
+	h.dispatching, h.asked = session, asked
+	h.mu.Unlock()
+
+	defer func() {
+		h.mu.Lock()
+		h.dispatching, h.asked = "", nil
+		h.mu.Unlock()
+	}()
+
 	err := h.cdp.CallIf(cctx, still, session, method, params, nil)
-	if errors.Is(err, errCDPNotSent) {
+	if errors.Is(err, errCDPNotSent) || errors.Is(context.Cause(cctx), errDialogOpened) {
 		return
 	}
 
@@ -1176,6 +1208,12 @@ func writeViewer(conn net.Conn, v *viewer) {
 
 				return
 			}
+		case b := <-v.dialog:
+			if !write(b, viewerWriteBound) {
+				v.end()
+
+				return
+			}
 		case b := <-v.frame:
 			if !write(b, viewerWriteBound) {
 				v.end()
@@ -1223,6 +1261,12 @@ func readViewer(ctx context.Context, conn net.Conn, h *hub, v *viewer) {
 			if decodeStrict(payload, &s) == nil {
 				h.choose(v, s.ID)
 			}
+
+			continue
+		}
+
+		if kind == kindAnswer {
+			h.answerDialog(ctx, v, payload)
 
 			continue
 		}

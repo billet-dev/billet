@@ -804,3 +804,97 @@ test("the edge's session kind is none the engine or a viewer speaks", () => {
   assert.equal(new Set(kinds).size, kinds.length, "every kind is one letter of its own");
   assert.equal(KIND.session, "n");
 });
+
+// A PAGE'S DIALOG IS SHOWN AND ANSWERED (#2452): while one is open nothing is the page's, and the
+// answer names the dialog it was given to.
+const ask = (dialog) => message(KIND.dialog, { dialog });
+const CONFIRM = { page: "p", id: 7, type: "confirm", url: "https://shop.example/a", message: "Delete <b>it</b>?", text: "" };
+
+test("a dialog is shown to a viewer and answered by the one holding input", () => {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: false }));
+  view.onMessage(ask(CONFIRM));
+  assert.equal(view.root.classList.contains("asking"), true);
+  assert.equal(view.dialogFrom.textContent, "shop.example says");
+  assert.equal(view.dialogMessage.textContent, "Delete <b>it</b>?");
+  view.dialogOK.dispatch("click");
+  assert.deepEqual(sent(), [], "a viewer without input answered");
+
+  view.onMessage(message(KIND.input, { held: true }));
+  assert.equal(doc.activeElement, view.dialogOK);
+  view.dialogOK.dispatch("click");
+  view.dialogCancel.dispatch("click");
+  assert.deepEqual(sent(), [
+    { kind: KIND.answer, value: { page: "p", id: 7, accept: true, text: "" } },
+    { kind: KIND.answer, value: { page: "p", id: 7, accept: false, text: "" } },
+  ]);
+
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.equal(view.root.classList.contains("asking"), false);
+  assert.equal(view.surface.inert, false);
+  assert.equal(view.dialogMessage.textContent, "");
+});
+
+test("a prompt sends what was typed, and nothing of it outlives the dialog", () => {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.onMessage(ask({ ...CONFIRM, type: "prompt", text: "before" }));
+  assert.equal(doc.activeElement, view.dialogText);
+  assert.equal(view.dialogText.value, "before");
+  view.dialogText.value = "typed";
+  // THE SAME REPORT AGAIN takes nothing a person typed.
+  view.onMessage(ask({ ...CONFIRM, type: "prompt", text: "before" }));
+  view.root.dispatch("keydown", { key: "Enter", target: view.dialogText, preventDefault() {} });
+  view.root.dispatch("keydown", { key: "Escape", target: view.dialogText, preventDefault() {} });
+  assert.deepEqual(sent().map((f) => f.value), [
+    { page: "p", id: 7, accept: true, text: "typed" },
+    { page: "p", id: 7, accept: false, text: "" },
+  ]);
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.equal(view.dialogText.value, "");
+});
+
+test("while a dialog is open no key is the page's, and a key still held answers nothing", async () => {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.draw(screen());
+  await settle();
+  const key = (k, repeat = false) => {
+    let stopped = false;
+    view.root.dispatch("keydown", { key: k, code: k, repeat, target: view.surface, preventDefault() {
+      stopped = true;
+    } });
+    return stopped;
+  };
+  key("Tab");
+  const before = sent().length;
+  assert.ok(before > 0, "a key reached no page with no dialog open");
+  view.onMessage(ask({ ...CONFIRM, type: "alert" }));
+  key("Tab");
+  assert.equal(key("Enter", true), true, "a held Enter would press OK");
+  assert.equal(key("Enter"), false);
+  assert.equal(sent().length, before);
+});
+
+test("a page that opened with a dialog is not a view with no picture", () => {
+  const { view, ended } = connected();
+  view.onMessage(message(KIND.pages, { pages: [{ id: "p", url: "u", title: "t", watched: true }] }));
+  view.onMessage(ask(CONFIRM));
+  tick(DISPLAY_WAIT * 2);
+  assert.equal(ended().length, 0);
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  tick(DISPLAY_WAIT + 2 * STEP + 20);
+  assert.equal(ended().length, 1);
+});
+
+test("a dialog of no kind it knows, or naming none, is not shown", () => {
+  const { view } = connected();
+  for (const d of [null, { ...CONFIRM, type: "toString" }, { ...CONFIRM, id: 0 }, { ...CONFIRM, page: "" }]) {
+    view.onMessage(ask(d));
+    assert.equal(view.root.classList.contains("asking"), false);
+  }
+  view.onMessage(ask({ ...CONFIRM, type: "beforeunload", message: "stay, or else" }));
+  assert.equal(view.dialogFrom.textContent, "Leave this page?");
+  assert.equal(view.dialogMessage.textContent.includes("or else"), false);
+  assert.equal(view.dialogOK.textContent, "Leave");
+});

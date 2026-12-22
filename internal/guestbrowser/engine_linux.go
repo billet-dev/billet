@@ -1554,6 +1554,17 @@ func (b *browser) watchCommits() {
 			return
 		}
 
+		switch ev.Method {
+		case "Page.javascriptDialogOpening":
+			b.hub.dialogOpened(ev.Session, ev.Params)
+
+			return
+		case "Page.javascriptDialogClosed":
+			b.hub.dialogClosed(ev.Session)
+
+			return
+		}
+
 		if strings.HasPrefix(ev.Method, "Network.") {
 			ev.Armed = b.recording.Load()
 

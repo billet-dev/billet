@@ -133,6 +133,84 @@ body {
   resize: none;
 }
 
+/* The dialog the page's script has open, which Chrome draws outside the picture (#2452). */
+#dialog {
+  display: none;
+  position: fixed;
+  inset: 0;
+  align-items: center;
+  justify-content: center;
+  background: rgba(13, 17, 23, 0.6);
+  padding: 16px;
+}
+
+.asking #dialog {
+  display: flex;
+}
+
+#dialog > div {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 28em;
+  max-height: 100%;
+  overflow: auto;
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--bar);
+  color: var(--bar-text);
+}
+
+#dialog p {
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+
+#dialog-from {
+  font-weight: 600;
+}
+
+#dialog-message {
+  white-space: pre-wrap;
+}
+
+#dialog input {
+  box-sizing: border-box;
+  width: 100%;
+  margin-bottom: 12px;
+  font-size: 16px;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid #57606a;
+}
+
+#dialog #dialog-buttons {
+  display: none;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0;
+}
+
+.held #dialog #dialog-buttons {
+  display: flex;
+}
+
+.held #dialog-waiting, #dialog [hidden] {
+  display: none;
+}
+
+#dialog button {
+  font: inherit;
+  min-height: 36px;
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 6px;
+}
+
+#dialog-ok {
+  background: var(--accent);
+  color: #fff;
+}
+
 #ended {
   display: none;
   position: fixed;
