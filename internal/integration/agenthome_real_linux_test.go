@@ -200,6 +200,12 @@ func TestRealAgentHomeFromTwoGuests(t *testing.T) {
 	}
 
 	// THE CONTROL PLANE'S PROVISIONING IDENTITY (#1157): the harness stands in for it.
+	t.Cleanup(func() {
+		if err := realsandbox.DropHomesMarkers(t, deployment); err != nil {
+			t.Errorf("%v", err)
+		}
+	})
+
 	homes, err := ceph.NewHomes(config.CephFSHomesConfig{ConfPath: homesConf,
 		FS: os.Getenv("BILLET_TEST_CEPHFS_FS"), Group: os.Getenv("BILLET_TEST_CEPHFS_GROUP"), User: homesUser,
 		KeyringPath: os.Getenv("BILLET_TEST_CEPHFS_KEYRING"), Size: 4 * config.GiB,

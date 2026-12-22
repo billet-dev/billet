@@ -118,6 +118,29 @@ A site reads the same passkey support from the browser as before. It could notic
 
 The refusal is the engine's, in the billet a browser golden carries: after upgrading to a release with it, build the deployment's browser golden again.
 
+A later Chrome could stop refusing, without an error. A Lambda MicroVM browser image is checked for that as it is built: its validation starts Chrome once and asks it to create a passkey and to sign in with one, and an image whose Chrome does not refuse both at once, or whose answer could not be read, fails its build. The golden already serving is left as it is. The failed golden says only that its image did not build, and points at [the likeliest causes and how to read the build's log](../deploying/aws-lambda-microvm.md#when-an-image-does-not-build). A Firecracker node's golden is not checked at its build, which never starts Chrome.
+
+## Dialogs and prompts in a session
+
+Chrome draws some of what a page asks for in windows of its own. They are not in a live view's picture, and some of them take every click and key until they are answered ([#2452](https://github.com/billet-dev/billet/issues/2452)). What happens to each:
+
+| What the page does | What a person sees, and what the site is told |
+|---|---|
+| `alert`, `confirm`, `prompt`, or asking before it is left | The live view shows the dialog, and the person holding input answers it. Other viewers see it and that it waits for an answer. The site is told what the person chose. |
+| A passkey, to sign in or to create | Refused at once ([above](#passkeys-in-a-session)). |
+| `print()` | Nothing opens, and the page goes on. An application can still save a page as a PDF over CDP. |
+| Sharing the screen | Refused at once, as when a person presses Cancel. |
+| Location, notifications, clipboard, fonts, MIDI, Bluetooth, choosing a file | Chrome's own prompt opens where nobody can see it, and the site waits for an answer. The page still takes clicks and keys. |
+| HTTP sign-in (the browser's own user name and password window), signing in with a browser account window (FedCM) opened by a button, a payment window, a link that opens another app | **Not handled yet.** Chrome's window takes the page's clicks and keys and the live view does not show it. A second after a click that never reached the page, the live view says so. An application can answer an HTTP sign-in over CDP with `Fetch.enable` and `handleAuthRequests`. |
+
+A dialog nobody answers stays open, as it would on a person's own screen, until someone joins with input or the application answers it over CDP with `Page.handleJavaScriptDialog`. Many CDP libraries dismiss dialogs on their own while they are connected to the page; the live view then takes the dialog away too.
+
+Have one or the other answer, not both: if an application's client answers a dialog at the same moment as the person, the person's answer can reach the next dialog the page opens.
+
+A prompt whose suggested answer is longer than 2 KiB is shown empty, and an answer is at most 2,048 characters. Otherwise a site cannot tell that a dialog was answered through a live view. It can tell that printing and sharing the screen are off, by how soon each returns.
+
+A session's browser golden carries the engine, so one built before this change has to be built again.
+
 ## When a session does not start
 
 - **`503` at its start:** read its message first. Either may leave the outcome unknown: a start tries each browser golden in turn, and a refusal for room on one can stand for a write whose outcome was not read on the next, so list the application's sessions before asking again, or a second may be started and charged. One that says the session could not be read or recorded just now is the ledger's. One that says nothing can take it now is placement: check that a node at a site `sites` names (when it names any), and that said it refuses its own public address (when `require_own_address` is set; `billet status` names each node's answer), runs Firecracker at wire 90 or newer and says it runs sessions (each item under [The nodes that run them](#the-nodes-that-run-them)), that a browser golden is published, and that a node has room for its shape.

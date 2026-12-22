@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -37,7 +38,8 @@ func TestRealHeldRootIsDiscardedWithoutWritingItBack(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	p, err := firecracker.New(env.deployment, config.FirecrackerConfig{
-		KernelImage: env.kernel, Bridge: env.sandbox.Bridge, ChrootBase: env.sandbox.ChrootBase,
+		KernelImage: env.kernel, KernelDir: filepath.Dir(env.kernel), Bridge: env.sandbox.Bridge,
+		ChrootBase: env.sandbox.ChrootBase,
 		JailUIDMin: env.sandbox.JailUIDMin, JailUIDCount: env.sandbox.JailUIDCount,
 	}, app.FirecrackerRootDisk(env.client), firecracker.WithBootWait(30*time.Second), firecracker.WithLogger(logger))
 	if err != nil {
@@ -83,8 +85,13 @@ time.sleep(100000)`, device)
 		t.Fatalf("the writer did not write: %q, %v", line, err)
 	}
 
-	procs := "/sys/fs/cgroup/firecracker-v1.16.1/" + name + "/cgroup.procs"
-	if err := os.WriteFile(procs, []byte(strconv.Itoa(writer.Process.Pid)), 0o600); err != nil {
+	// BY THE VMM'S OWN NAME, under whichever Firecracker the host runs: the jailer names the parent for it.
+	procs, err := filepath.Glob("/sys/fs/cgroup/firecracker-v*/" + name + "/cgroup.procs")
+	if err != nil || len(procs) != 1 {
+		t.Fatalf("the VMM's cgroup is %v (%v), want exactly one", procs, err)
+	}
+
+	if err := os.WriteFile(procs[0], []byte(strconv.Itoa(writer.Process.Pid)), 0o600); err != nil {
 		t.Fatalf("move the writer into the VMM's cgroup: %v", err)
 	}
 

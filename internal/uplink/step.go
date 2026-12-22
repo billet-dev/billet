@@ -13,6 +13,10 @@ type Prober interface {
 	Reflectors() []string
 	// Gateway is the first hop each round also asks, empty for none.
 	Gateway() string
+	// Router is the provider's first router, the hop past the gateway, as the last
+	// Round found it, its round trip, and whether that round asked: empty when none
+	// answered.
+	Router() (string, time.Duration, bool)
 	// Round returns the round trip of every reflector, and of the gateway, that
 	// answered within wait; one missing from it went unanswered.
 	Round(ctx context.Context, wait time.Duration) (map[string]time.Duration, error)
@@ -32,6 +36,12 @@ type stepper struct {
 	// gateway is the first hop's own baseline and silence, kept apart from the
 	// reflectors' so it never moves their median or their loss.
 	gateway Delays
+	// router is the same of the provider's first router, whose address is the one that
+	// last answered: another's round trip is no measure against this one's.
+	router     Delays
+	routerAddr string
+	// readAt is when the last reading of a lasting rise that was logged was taken.
+	readAt  time.Time
 	read    func() (Counters, error)
 	set     func(ctx context.Context, upMbit, downMbit float64) error
 	now     func() time.Time
@@ -91,6 +101,8 @@ func (s *stepper) tick(ctx context.Context) error {
 		gateway = s.gateway.Observe([]string{g}, answered)
 	}
 
+	router := s.observeRouter()
+
 	now, err := s.read()
 	if err != nil {
 		return err
@@ -116,7 +128,7 @@ func (s *stepper) tick(ctx context.Context) error {
 	// Not one with no interval to measure throughput over, which the
 	// controller skips too.
 	if seconds := interval.Seconds(); seconds > 0 {
-		s.report.observe(s.ctl.Params, sample, s.prober.Gateway() != "", gateway,
+		s.report.observe(s.ctl.params(), sample, s.prober.Gateway() != "", gateway,
 			[2]float64{float64(sent) / seconds / 1e6, float64(received) / seconds / 1e6})
 	}
 
@@ -128,7 +140,14 @@ func (s *stepper) tick(ctx context.Context) error {
 
 	ctl := s.ctl
 	changed := ctl.Step(Observation{At: at, Interval: interval, SentBits: sent, ReceivedBits: received,
-		Sample: sample, Gateway: gateway})
+		Sample: sample, Gateway: gateway, Router: router, RouterAddr: s.routerAddr})
+
+	s.delays.rebase(ctl.Rebase)
+	s.sayReading(ctx)
+
+	if ctl.Fell != [2]bool{} {
+		s.sayFell(ctx, at, sample)
+	}
 
 	if ctl.Withheld != CauseNone {
 		s.report.withheld++
@@ -177,6 +196,61 @@ func (s *stepper) tick(ctx context.Context) error {
 	s.record()
 
 	return nil
+}
+
+// observeRouter is the round's probe of the provider's first router, against the
+// baseline of the router at that address.
+func (s *stepper) observeRouter() Sample {
+	addr, rtt, asked := s.prober.Router()
+	if addr == "" {
+		if s.routerAddr == "" || !asked {
+			return Sample{}
+		}
+
+		return s.router.Observe([]string{s.routerAddr}, nil)
+	}
+
+	if addr != s.routerAddr {
+		s.router, s.routerAddr = Delays{}, addr
+	}
+
+	return s.router.Observe([]string{addr}, map[string]time.Duration{addr: rtt})
+}
+
+// sayReading logs what a lasting rise was taken for, once.
+func (s *stepper) sayReading(ctx context.Context) {
+	r := s.ctl.reading
+	if r.at.Equal(s.readAt) {
+		return
+	}
+
+	s.readAt = r.at
+	s.log.LogAttrs(ctx, slog.LevelInfo, "read a rise in the line's delay that lasted",
+		slog.String("as", r.what), slog.String("because", r.why),
+		slog.Float64("up_limit_mbit", round(s.ctl.Up.Limit)), slog.Float64("down_limit_mbit", round(s.ctl.Down.Limit)),
+		slog.Float64("up_drifts_to_mbit", round(s.ctl.Up.drift.To)),
+		slog.Float64("down_drifts_to_mbit", round(s.ctl.Down.drift.To)))
+}
+
+// sayFell logs a drifting line taken back to where it began, which no cut need follow.
+func (s *stepper) sayFell(ctx context.Context, at time.Time, sample Sample) {
+	attrs := []slog.Attr{delayAttr(sample), slog.Int("lost", sample.Lost())}
+
+	for i, d := range s.ctl.directions() {
+		if !s.ctl.Fell[i] {
+			continue
+		}
+
+		key := []string{"up", "down"}[i]
+		attrs = append(attrs, slog.Float64(key+"_limit_mbit", round(d.Limit)))
+
+		// NOT A DRIFT THE SAME ROUND'S CUT ENDED.
+		if d.drift.To > 0 {
+			attrs = append(attrs, slog.Duration(key+"_held_for", d.drift.Until.Sub(at).Round(time.Second)))
+		}
+	}
+
+	s.log.LogAttrs(ctx, slog.LevelInfo, "the line showed a queue or a loss as a limit drifted back; it fell back to where it began", attrs...)
 }
 
 // record tells remember the rates CAKE holds now, read when it runs: the run
@@ -260,11 +334,12 @@ type reading struct {
 // rise once it is two percent, so probing upward is not a command a tick, or
 // once it has come to rest where the climb stops, its ceiling or Near of its
 // line: a rise held back there would never be applied, and the next raise would
-// be judged against a rate CAKE was never given.
+// be judged against a rate CAKE was never given. Not while the line drifts, which moves
+// where a climb stops every round: a command a tick again, and a record written each.
 func worthApplying(applied [2]float64, ctl *Controller) bool {
 	for i, d := range []*Direction{&ctl.Up, &ctl.Down} {
 		rate := d.Rate
-		if rate < applied[i] || rate > applied[i]*1.02 || rate > applied[i] && ctl.resting(d) {
+		if rate < applied[i] || rate > applied[i]*1.02 || rate > applied[i] && d.drift.To == 0 && ctl.resting(d) {
 			return true
 		}
 	}

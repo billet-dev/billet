@@ -152,7 +152,38 @@ The switch is `--enable-features=WebAuthenticationFilter:json/…`, Chrome's own
 
 **What a page can tell.** `PublicKeyCredential`, its methods, `getClientCapabilities()`, `isUserVerifyingPlatformAuthenticatorAvailable()` (false) and `isConditionalMediationAvailable()` (true) read the same with the switch as without it, and the error is the one a person's Cancel gives. Two things differ: the refusal comes in milliseconds, sooner than a person could press Cancel, and a conditional request is refused where Chrome otherwise leaves it waiting. The filter has no way to leave a conditional request out.
 
+**The engine's own check, with the switch and without it.** An image's validation asks the engine whether its Chrome refuses, and a real test asks the same of a Chrome whose switch is overridden, as one that no longer knew it would ignore it (same host, day and Chrome, headful and headless). With the switch, creating a passkey and signing in with one were each told `NotAllowedError`. Without it, each was still waiting after 2 seconds, was aborted, and was the same when asked again; the page received a click after each abort, so an abort closes Chrome's dialog. A page asked behind another tab was told nothing the check believes, in either Chrome: it says it has no focus, since Chrome refuses a page without the focus by the same error. The real image test's validation passed in 1.8 to 2.2 seconds with the check in it; with the switch taken out of the engine it failed, naming `Chrome/159.0.8154.112`.
+
 Two ways that were not taken: `WebAuthn.enable` with `enableUI: false` over CDP kept the dialog away only while its connection lived and left the request unanswered 4 seconds later, and did not free a page whose dialog was already open; a virtual authenticator would answer, and could make a passkey that dies with the browser. An application that adds a virtual authenticator over CDP is refused by the filter too, by Chrome's source; this was not measured.
+
+## What else takes a page's input
+
+Which of Chrome's own windows take the clicks and keys meant for the page, measured on 2026-12-22 for #2452 through the engine itself (same host and Chrome as above, headful). Each request was made from a click; 2.5 seconds later the page was sent a click and a key.
+
+| The page asked for | The page's input | With the change |
+|---|---|---|
+| `alert`, `confirm`, `prompt`, before-unload | lost, and its script stopped | shown and answered in 0.1 to 0.4 s |
+| `print()` | lost | returns at once (`PrintingEnabled` false) |
+| `getDisplayMedia` | lost | `NotAllowedError` at once (`ScreenCaptureAllowed` false) |
+| HTTP sign-in, of the page, a frame or a `fetch` | lost | not changed |
+| FedCM in its active mode | lost | not changed |
+| A payment sheet (Google Pay) | lost | not changed |
+| A link to another app (`zoommtg:`) | lost | not changed |
+| Location, notifications, clipboard, MIDI, window management, fonts, Bluetooth, idle detection, a file or folder chooser, passive FedCM, one-time codes | kept, the request waiting | not changed |
+| Camera, USB, HID, serial | kept, answered at once with no device | not changed |
+
+**The page's focus does not tell them apart.** `document.hasFocus()` turned false for the four that remain, and also for the location and notification prompts and passive FedCM, which take no input. After a click one of the four took, it was often true again, with the click never delivered (after an HTTP sign-in of the page or a frame, FedCM, the payment sheet and the other-app link; not after a `fetch`'s sign-in). A file chooser, a `select`, a date or color picker and Bluetooth left it true. So the live view warns only when focus was lost and a press sent was not seen.
+
+What was tried and not taken for the four that remain:
+
+- **`AuthSchemes` without `basic`** closes the HTTP sign-in window and shows the site's 401 page, and takes HTTP sign-in from an application that answers it over CDP: `Fetch.authRequired` is then never sent.
+- **`Fetch.enable` with a pattern no request matches** leaves the window; with `*` there is no window, and every request of the page waits on the engine.
+- **`URLBlocklist` of every scheme but the web's** closes the other-app window, and puts an error page in place of the page the link was on.
+- **`FedCm.enable` and dismissing its dialog** gives the page its input back and tells the site `NetworkError`; what an application's own FedCM handling would then see was not measured.
+
+**A page that printed in a headless Chrome makes no PDF afterwards.** `Page.printToPDF` is refused (code -32000) on a page whose script called `print()`, with no policy set at all. The printing policy changes no other PDF, in either mode.
+
+A client certificate prompt was not reached: with the test server's certificate errors ignored, the page loaded with none asked for.
 
 ## The image gate on a real root
 

@@ -278,3 +278,27 @@ func TestAnEngineThatCannotHoldAListIsSaidToPredateIt(t *testing.T) {
 		}
 	}
 }
+
+// WHAT TAKES A PAGE'S INPUT AND NO SCREENCAST SHOWS IS OFF IN EVERY LAUNCH (#2452), held to a list or
+// not.
+func TestNoLaunchPrintsOrSharesTheScreen(t *testing.T) {
+	t.Parallel()
+
+	for _, hosts := range [][]string{nil, {"a.example"}} {
+		data, keys, err := policyFor(hosts)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var written map[string]any
+		if err := json.Unmarshal(data, &written); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, key := range []string{"PrintingEnabled", "ScreenCaptureAllowed"} {
+			if written[key] != false || keys[key] != "false" {
+				t.Errorf("held to %q, %s is written %v and read back as %q, want false", hosts, key, written[key], keys[key])
+			}
+		}
+	}
+}

@@ -34,6 +34,9 @@ type learned struct {
 	Up     learnedRate `json:"up"`
 	Down   learnedRate `json:"down"`
 	At     time.Time   `json:"at"`
+	// Router is the provider's router seen to show this line's queue, absent when none
+	// has been (standing.go).
+	Router *proof `json:"router,omitempty"`
 }
 
 // nic is the interface a run shapes, as a record is matched against it: its
@@ -70,6 +73,8 @@ type learnedRate struct {
 	Limit float64  `json:"limit_mbit,omitempty"`
 	Loss  *account `json:"loss,omitempty"`
 	Delay *account `json:"delay,omitempty"`
+	// Drift is the Limit's way back after a rise nobody could read.
+	Drift *drift `json:"drift,omitempty"`
 }
 
 // learnedOf is what a run records of d, with rate the rate CAKE holds.
@@ -208,6 +213,15 @@ func (r learnedRate) resume(d *Direction, near float64, p Params, age time.Durat
 		d.Rate = clamp(min(d.Rate, near*r.Limit), d.Max)
 	}
 
+	if r.Drift != nil && r.Drift.valid(d.Limit) {
+		d.drift = *r.Drift
+
+		// A HOLD WRITTEN UNDER A CLOCK SINCE SET BACK would never end.
+		if latest := time.Now().Add(d.drift.Hold); d.drift.Until.After(latest) {
+			d.drift.Until = latest
+		}
+	}
+
 	// AN ACCOUNT THIS SHAPER COULD NOT HAVE WRITTEN IS NOTHING COUNTED, which
 	// cuts for every signal as a run that has counted nothing does; and ONE IS
 	// AGED BY THE TIME THE SHAPER WAS DOWN, so a line that changed while it was
@@ -257,6 +271,10 @@ func resumeLearned(log *slog.Logger, ctl *Controller, at nic) {
 	age := max(0, time.Since(l.At))
 	l.Up.resume(&ctl.Up, ctl.Params.Near, ctl.Params, age)
 	l.Down.resume(&ctl.Down, ctl.Params.Near, ctl.Params, age)
+
+	if l.Router != nil {
+		ctl.proof = *l.Router
+	}
 
 	log.Info("resuming the rates an earlier run learned, and where it found the line full",
 		"up_mbit", round(ctl.Up.Rate), "down_mbit", round(ctl.Down.Rate),

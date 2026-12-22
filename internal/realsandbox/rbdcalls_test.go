@@ -47,6 +47,10 @@ func TestARecordedRBDCallIsReadOnlyInBilletsGrammar(t *testing.T) {
 			rbdCall{understood: true, removed: "cache/billet-l1", conf: conf, identity: id}},
 		{"rename", []string{"rename", "cache/billet-l1", "cache/golden-l1"},
 			rbdCall{understood: true, removed: "cache/billet-l1", renamed: "cache/golden-l1"}},
+		{"a clone under a pin", append([]string{"-m", "[v2:10.0.0.1:3300]"}, with("clone", "images/g@1", "cache/billet-l1")...),
+			rbdCall{understood: true, created: "cache/billet-l1", conf: conf, monitors: "[v2:10.0.0.1:3300]",
+				identity: append([]string{"-m", "[v2:10.0.0.1:3300]"}, id...)}},
+		{"two pins", []string{"-m", "a", "-m", "b", "device", "map", "a/b"}, rbdCall{}},
 		{"a listing", with("--format", "json", "device", "list"), rbdCall{understood: true, conf: conf, identity: id}},
 		{"an unmap", with("device", "unmap", "cache/billet-l1"),
 			rbdCall{understood: true, unmaps: true, unmapped: "cache/billet-l1", conf: conf, identity: id}},
@@ -190,6 +194,7 @@ func TestEveryShapeTheStoreGivesIsRead(t *testing.T) {
 			{"--id", "billet"},
 			{"--id", "billet", "--conf", "/etc/ceph/ceph.conf", "--keyring", "/etc/ceph/k", "--format", "json"},
 			{"--keyring", "/etc/ceph/k", "--id", "billet"},
+			{"-m", "[v2:10.0.0.1:3300,v1:10.0.0.1:6789]", "--id", "billet", "--conf", "/etc/ceph/ceph.conf"},
 		} {
 			// --format ONCE, as every caller gives it.
 			if slices.Contains(prefix, "--format") && strings.Contains(shape, "--format") {

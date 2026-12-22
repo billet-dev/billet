@@ -10,6 +10,8 @@ import (
 	"os"
 	"slices"
 	"time"
+
+	"golang.org/x/net/ipv4"
 )
 
 // Pinger sends one ICMP echo to each reflector per round over a raw socket,
@@ -23,7 +25,26 @@ type Pinger struct {
 	// targets is every address a round asks, each once.
 	gateway string
 	targets []string
+	// ttl is conn's, set for the one probe that is to die at routerHop; router and
+	// routerRTT are what answered the last round's, and how fast.
+	ttl       *ipv4.PacketConn
+	router    string
+	routerRTT time.Duration
+	routerDue bool
 }
+
+// routerHop is the hop past the gateway, the provider's first router on a site whose
+// gateway is its only one. FOUND AFRESH EVERY TIME, by the echo that dies there, so
+// a router that changes is never looked for: whichever one answers says its address.
+//
+// EVERY OTHER ROUND, ONCE A SECOND: a Linux router says an echo died there at most once a
+// second to one host past a burst of six, so asked twice a second it goes half unheard
+// (measured on Linux, 2026-12-22); asked once, a provider's first router answered every
+// one of 120.
+const (
+	routerHop   = 2
+	routerEvery = 2
+)
 
 // NewPinger opens the socket. Every reflector must be a literal IPv4 address,
 // so a round never waits on a resolver that the full queue is also delaying,
@@ -49,7 +70,7 @@ func NewPinger(ctx context.Context, reflectors []string, gateway string) (*Pinge
 	}
 
 	return &Pinger{conn: conn, id: binary.BigEndian.Uint16(id[:]), reflectors: reflectors, gateway: gateway,
-		targets: targets}, nil
+		targets: targets, ttl: ipv4.NewPacketConn(conn)}, nil
 }
 
 // reflectorAddrs is each reflector in the one spelling a reply's source takes,
@@ -117,6 +138,10 @@ func (p *Pinger) setGateway(gateway string) (bool, error) {
 	return true, nil
 }
 
+// Router is the provider's first router as the last Round found it, and whether that
+// round asked.
+func (p *Pinger) Router() (string, time.Duration, bool) { return p.router, p.routerRTT, p.routerDue }
+
 // Close closes the socket.
 func (p *Pinger) Close() error { return p.conn.Close() }
 
@@ -130,6 +155,14 @@ func (p *Pinger) Gateway() string { return p.gateway }
 // answers. An answer that arrives later belongs to no round and is ignored.
 func (p *Pinger) Round(ctx context.Context, wait time.Duration) (map[string]time.Duration, error) {
 	p.seq++
+
+	// THE ROUTER'S FIRST, SO ITS ANSWER IS IN BEFORE THE FURTHER ONES: a round never
+	// waits for it alone.
+	askedRouter, err := p.askRouter()
+	if err != nil {
+		return nil, err
+	}
+
 	sent := make(map[string]time.Time, len(p.targets))
 
 	for _, target := range p.targets {
@@ -172,6 +205,12 @@ func (p *Pinger) Round(ctx context.Context, wait time.Duration) (map[string]time
 			continue
 		}
 
+		if p.router == "" && isExpired(buf[:n], p.routerID(), p.seq) {
+			p.router, p.routerRTT = ip.IP.String(), time.Since(askedRouter)
+
+			continue
+		}
+
 		at, asked := sent[ip.IP.String()]
 		if !asked || !isReply(buf[:n], p.id, p.seq) {
 			continue
@@ -181,6 +220,62 @@ func (p *Pinger) Round(ctx context.Context, wait time.Duration) (map[string]time
 	}
 
 	return answered, nil
+}
+
+// routerID is the router probe's echo id, not the reflectors': both go to the same
+// address, and a gateway that translates addresses tells two flows apart by it.
+func (p *Pinger) routerID() uint16 { return p.id ^ 0x8000 }
+
+// askRouter sends, in a round that asks, the first reflector an echo that dies at routerHop, and forgets who
+// answered the last. A HOP LIMIT NOT PUT BACK fails the round: every reflector's probe
+// after it would die on the way and read as a line dropping everything.
+func (p *Pinger) askRouter() (time.Time, error) {
+	p.router, p.routerRTT, p.routerDue = "", 0, p.seq%routerEvery == 0
+	if !p.routerDue {
+		return time.Time{}, nil
+	}
+
+	usual, err := p.ttl.TTL()
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the ICMP socket's hop limit: %w", err)
+	}
+
+	if err := p.ttl.SetTTL(routerHop); err != nil {
+		return time.Time{}, fmt.Errorf("set the ICMP socket's hop limit: %w", err)
+	}
+
+	at := time.Now()
+	if _, err := p.conn.WriteTo(echo(p.routerID(), p.seq), &net.IPAddr{IP: net.ParseIP(p.reflectors[0])}); err != nil {
+		// UNSENT IS UNANSWERED, as a reflector's is.
+		at = time.Time{}
+	}
+
+	if err := p.ttl.SetTTL(usual); err != nil {
+		return time.Time{}, fmt.Errorf("put back the ICMP socket's hop limit: %w", err)
+	}
+
+	return at, nil
+}
+
+// isExpired reports whether msg says the echo with this id and sequence died on the
+// way: time exceeded in transit, quoting the packet's IP header and its first eight
+// bytes.
+func isExpired(msg []byte, id, seq uint16) bool {
+	const header = 8
+	if len(msg) < header+20 || msg[0] != 11 || msg[1] != 0 {
+		return false
+	}
+
+	quoted := msg[header:]
+
+	size := int(quoted[0]&0x0f) * 4
+	if quoted[0]>>4 != 4 || size < 20 || quoted[9] != 1 || len(quoted) < size+8 {
+		return false
+	}
+
+	sent := quoted[size:]
+
+	return sent[0] == 8 && binary.BigEndian.Uint16(sent[4:]) == id && binary.BigEndian.Uint16(sent[6:]) == seq
 }
 
 // echo is an ICMP echo request with this id and sequence and no payload.

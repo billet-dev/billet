@@ -81,11 +81,11 @@ func TestTheHomesAreListedByTheirNames(t *testing.T) {
 	a, b := "h"+strings.Repeat("a", 32), "h"+strings.Repeat("b", 32)
 	f := newHomesFake()
 	f.answer["fs subvolume ls homes --group_name billet"] = reply{out: []byte(`[{"name":"` + b +
-		`"},{"name":"billet-generations"},{"name":"` + a + `"},{"name":"h123"}]`)}
+		`"},{"name":"billet-generations"},{"name":"` + deploymentMarker + homesDeployment + `"},{"name":"` + a + `"},{"name":"h123"}]`)}
 
-	got, err := newTestHomes(t, f).HomeNames(t.Context())
-	if err != nil || !slices.Equal(got, []string{a, b}) {
-		t.Fatalf("HomeNames = %v, %v, want the two homes in order", got, err)
+	got, err := newTestHomes(t, f).Claims(t.Context())
+	if err != nil || !slices.Equal(got.Homes, []string{a, b}) || !got.Ours {
+		t.Fatalf("Claims = %+v, %v, want the two homes in order", got, err)
 	}
 
 	for _, out := range []string{"null", "{}", `[{}]`, `[{"nom":"x"}]`, "", `[null]`,
@@ -93,7 +93,7 @@ func TestTheHomesAreListedByTheirNames(t *testing.T) {
 		f := newHomesFake()
 		f.answer["fs subvolume ls homes --group_name billet"] = reply{out: []byte(out)}
 
-		if got, err := newTestHomes(t, f).HomeNames(t.Context()); err == nil {
+		if got, err := newTestHomes(t, f).Claims(t.Context()); err == nil {
 			t.Errorf("a listing of %q was read as %v", out, got)
 		}
 	}

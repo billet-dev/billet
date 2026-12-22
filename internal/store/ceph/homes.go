@@ -248,6 +248,12 @@ func (h *Homes) EnsureFenced(ctx context.Context, owner agentauth.Owner, compute
 		return agentauth.Home{}, pinErr
 	}
 
+	// NO HOME WHERE ANOTHER DEPLOYMENT KEEPS ITS OWN (#2436), and a group with no home in it is this one's from
+	// here on; one that holds any is marked by the control plane's sweep, which knows whose each is.
+	if _, err := h.Claim(ctx, func(string) bool { return false }, ready); err != nil {
+		return agentauth.Home{}, err
+	}
+
 	name := h.Name(owner)
 	entity := h.Entity(name, compute)
 	size := strconv.FormatInt(int64(h.cfg.Size), 10)
@@ -312,6 +318,11 @@ func (h *Homes) EnsureFenced(ctx context.Context, owner agentauth.Owner, compute
 	// every object in it (checkVolumeAlone).
 	if err := h.checkVolumeAlone(ctx); err != nil {
 		return agentauth.Home{}, fmt.Errorf("%w: %w", ErrIsolationUnproved, err)
+	}
+
+	// NOR ANOTHER'S MARKER PUT THERE SINCE this start began.
+	if _, err := h.Claimed(ctx); err != nil {
+		return agentauth.Home{}, err
 	}
 
 	fsid, monitors, err := h.monitors(ctx)
@@ -837,6 +848,10 @@ type HomesReport struct {
 	// Removal is nil when a home can be removed (RemovalAvailable): ErrRemovalUnavailable
 	// for an identity without the cap, or could-not-tell. It fails no check.
 	Removal error
+
+	// HostLoss is what losing one of the cluster's hosts would do to the homes (#1156): advisory, and not
+	// Judged where Check returned before it was asked, which is could-not-tell.
+	HostLoss HomesHostLoss
 }
 
 // Check proves what the control plane needs before it provisions a home: the volume and the
@@ -924,6 +939,9 @@ func (h *Homes) Check(ctx context.Context) (HomesReport, error) {
 				"(ceph.ProvisioningCaps): %w", generationsMarker, h.cfg.User, h.cfg.User, err))
 		}
 	}
+
+	// LAST, AND BOUNDED: it is advisory, and takes no time from what the check is decided by.
+	report.HostLoss = h.HostLoss(ctx)
 
 	return report, errors.Join(errs...)
 }

@@ -66,6 +66,8 @@ func newRunController(speed float64, opts Options) *Controller {
 		d.Rate = clamp(opts.Params.Start, d.Max)
 	}
 
+	c.Up.Capped, c.Down.Capped = c.Up.Max < speed, c.Down.Max < speed
+
 	return c
 }
 
@@ -286,11 +288,24 @@ func rememberer(log *slog.Logger, ctl *Controller, at nic) func(upMbit, downMbit
 			addr = now
 		}
 
-		err := writeLearned(learned{Format: learnedFormat, Iface: at.iface, Index: at.index, Addr: addr,
+		l := learned{Format: learnedFormat, Iface: at.iface, Index: at.index, Addr: addr,
 			Boot: at.boot,
 			At:   time.Now(),
 			Up:   learnedOf(ctl.Up, upMbit),
-			Down: learnedOf(ctl.Down, downMbit)})
+			Down: learnedOf(ctl.Down, downMbit)}
+
+		for i, r := range []*learnedRate{&l.Up, &l.Down} {
+			if d := ctl.pendingDrift(i, l.At); d.To > 0 {
+				r.Drift = &d
+			}
+		}
+
+		if ctl.proof.Router != "" {
+			proved := ctl.proof
+			l.Router = &proved
+		}
+
+		err := writeLearned(l)
 		if err != nil && !told {
 			told = true
 			log.Warn("could not record the rates for the next run to resume; it will start as one with nothing "+

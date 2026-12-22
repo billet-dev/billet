@@ -30,6 +30,7 @@ import (
 	"github.com/billet-dev/billet/internal/sealing"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // checkOptions is what a caller asks one check run to do. A struct rather than
@@ -533,7 +534,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 
 		// THE KEYS OWED THEIR REVOCATION BEFORE EITHER STORE IS ASKED: a store this host cannot
 		// reach is when the count matters most.
-		reportOwedHomeKeys(ctx, env, a)
+		reportOwedHomeKeys(ctx, env, a, cfg.HomesBackend() == config.HomesCephFS)
 
 		// WHAT WORKSPACES' CHECKOUTS ARE CHARGED, AND AGAINST WHICH LIMIT (#516): a deployment that
 		// sets none is told so, and one that sets one is told which workspaces it cannot sum.
@@ -563,9 +564,23 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 				return report, err
 			}
 
+			// NO OTHER DEPLOYMENT'S VOLUME (#2436), and not advisory: no home is given in one, nor where that could
+			// not be told.
+			marked, err := app.HomesVolumeMarked(ctx, cfg)
+			if err != nil {
+				return report, fmt.Errorf("server.workspaces.homes.cephfs: whose the homes' volume is: %w", err)
+			}
+
+			reportHomesVolume(env, cfg.Server.Workspaces.Homes.CephFS, marked)
+
 			// THE KEYS THE LEDGER DOES NOT ACCOUNT FOR (#1279), advisory.
 			keys, err := app.ReportHomeKeys(ctx, cfg, a, db)
 			reportHomeKeys(env, cfg.Server.Workspaces.Homes.CephFS, keys, err)
+
+			// BUT ANOTHER DEPLOYMENT'S MARKER PUT THERE SINCE IS NOT.
+			if errors.Is(err, workspacectl.ErrAnotherDeployment) {
+				return report, fmt.Errorf("server.workspaces.homes.cephfs: %w", err)
+			}
 		}
 
 		// NOT ON THE UPGRADE'S QUIESCENT PROBE, whose stopped-service window pays for
