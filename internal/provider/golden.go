@@ -488,3 +488,14 @@ var ErrBuildTokenNotYet = errors.New("the golden build's guest does not take its
 type FailedBuildEnder interface {
 	EndFailedBuild(ctx context.Context, name string) error
 }
+
+// BuildLaunchFailed is a golden build's launch its backend read as failed (#2402): Err is why, in the answer of
+// what refused it, and never the failure of what the backend then cleaned up. ONLY A FAILURE THAT WAS READ: a
+// launch cut off by its bound or its caller, a command killed or never started, and anything else no answer
+// says, are could-not-tell, returned without it, so a node never holds one against its build.
+type BuildLaunchFailed struct{ Err error }
+
+func (e *BuildLaunchFailed) Error() string { return e.Err.Error() }
+
+// Unwrap is why the launch failed.
+func (e *BuildLaunchFailed) Unwrap() error { return e.Err }

@@ -1236,7 +1236,31 @@ func (a *Allocator) MarkComputeUnattempted(ctx context.Context, id string, epoch
 
 // MarkComputeRunning records that the compute's host said it runs.
 func (a *Allocator) MarkComputeRunning(ctx context.Context, id string, epoch int64) (int64, error) {
-	return a.moveCompute(ctx, id, epoch, workspace.PhaseRunning, func(*workspace.Compute) {})
+	var next int64
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		c, moved, err := moveComputeTx(ctx, q, id, epoch, workspace.PhaseRunning, func(*workspace.Compute) {})
+		if err != nil {
+			return err
+		}
+
+		next = moved
+
+		if c.Kind != workspace.KindGoldenBuild {
+			return nil
+		}
+
+		// A BUILD THAT STARTED WAITS FOR NOTHING, and its golden stops saying it does (#2402).
+		if _, err := q.NoteGoldenBuilding(ctx, ledgerdb.NoteGoldenBuildingParams{ID: c.GoldenID}); err != nil {
+			return fmt.Errorf("alloc: clear what golden %s waits for: %w", c.GoldenID, err)
+		}
+
+		return nil
+	})
+
+	return next, err
 }
 
 // MarkComputeRunningWithCheckout is MarkComputeRunning recording, in the same transaction and
@@ -1436,9 +1460,16 @@ func (a *Allocator) afterComputeEndedTx(ctx context.Context, q state.WriteOps, c
 		}
 
 		if golden.State == workspace.GoldenBuilding {
+			detail := "its builder ended before it reported what it captured"
+
+			// ONE ITS NODE REFUSED SAYS WHY, and what asks for it again (#2402).
+			if c.Phase == workspace.PhaseRefused {
+				detail = refusedBuildDetail(&golden, c.Detail)
+			}
+
 			_, err := q.SetGoldenState(ctx, ledgerdb.SetGoldenStateParams{
 				ID: golden.ID, FromState: string(workspace.GoldenBuilding), ToState: string(workspace.GoldenFailed),
-				Detail: "its builder ended before it reported what it captured",
+				Detail: detail,
 			})
 			if err != nil {
 				return fmt.Errorf("alloc: fail golden %s: %w", golden.ID, err)
