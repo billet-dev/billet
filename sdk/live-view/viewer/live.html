@@ -11,6 +11,16 @@
 <body tabindex="-1">
 <main id="stage" aria-label="The browser session's screen">
 <div id="surface" tabindex="0"><canvas id="screen" aria-label="The page the session shows"></canvas></div>
+<p id="unheard" role="status">Chrome is showing a window of its own that this view cannot show, so clicks and keys are not reaching the page.</p>
+<div id="dialog" role="alertdialog" aria-labelledby="dialog-from" aria-describedby="dialog-message">
+<div>
+<p id="dialog-from"></p>
+<p id="dialog-message"></p>
+<input id="dialog-text" type="text" maxlength="2048" autocomplete="off" aria-labelledby="dialog-message">
+<p id="dialog-waiting">Waiting for the person using this session to answer.</p>
+<p id="dialog-buttons"></p>
+</div>
+</div>
 </main>
 <div id="bar">
 <span id="status" role="status" aria-live="polite"></span>
