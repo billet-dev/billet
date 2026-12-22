@@ -22,13 +22,13 @@ func TestTheSizingPageSaysEachJobsSuggestionByWorkflow(t *testing.T) {
 	smaller := config.Tier{Label: "small", VCPU: 2, Memory: 8 * config.GiB}
 	r := rightsizeReport{From: reportNow.Add(-14 * 24 * time.Hour), Until: reportNow, Jobs: []rightsizeJob{
 		{Repository: "acme/web", Workflow: "acme/web/.github/workflows/ci.yml", Job: "test", Tier: "large", VCPU: 8,
-			Memory: 32 << 30, Samples: 40, BusyP90: &busy, GuestP95: &guest, GuestRuns: 40, HostP95: &host,
+			Memory: 32 << 30, Samples: 40, RestsOn: 40, BusyP90: &busy, GuestP95: &guest, GuestRuns: 40, HostP95: &host,
 			HostPeakP95: &peak, Recommendation: rightsizeSmaller, Reason: "idle on its tier", Confidence: "medium",
 			Recommended: &smaller},
 		{Repository: "acme/web", Workflow: "acme/web/.github/workflows/ci.yml", Job: "lint", Tier: "large",
 			Samples: 3, Recommendation: rightsizeNone, Reason: "3 measured runs, under 10"},
 		{Repository: "acme/api", Workflow: "acme/api/.github/workflows/deploy.yml", Job: "ship", Tier: "small",
-			Samples: 12, Recommendation: rightsizeKeep, Reason: "neither idle nor near a limit", Confidence: "low"},
+			Samples: 12, RestsOn: 12, Recommendation: rightsizeKeep, Reason: "neither idle nor near a limit", Confidence: "low"},
 	}}
 
 	listed := siteSelection{listed: []alloc.JobFact{{LeaseID: "l1", Repo: "acme/web",
