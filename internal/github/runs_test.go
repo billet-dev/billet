@@ -76,6 +76,8 @@ func TestAnIncompleteWorkflowRunIsRefused(t *testing.T) {
 	for name, body := range map[string]string{
 		"no head repository": strings.Replace(pullRequestRun,
 			`"head_repository":{"full_name":"acme/api"},`, "", 1),
+		"a head repository with no name": strings.Replace(pullRequestRun,
+			`"head_repository":{"full_name":"acme/api"}`, `"head_repository":{"full_name":""}`, 1),
 		"no event":                           strings.Replace(pullRequestRun, `"event":"pull_request",`, "", 1),
 		"no pull requests":                   strings.Replace(pullRequestRun, `"pull_requests"`, `"x"`, 1),
 		"another run":                        strings.Replace(pullRequestRun, `"id":31`, `"id":32`, 1),
