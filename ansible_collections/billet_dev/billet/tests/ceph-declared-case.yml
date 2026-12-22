@@ -1,0 +1,49 @@
+---
+# One case of ceph-declared-check.yml: plant what the fake ceph answers, run the guard with the
+# case's declaration in billet_config, and hold its outcome and what it asked to the case.
+- name: Forget what earlier cases decided, for {{ billet_case.name }}
+  ansible.builtin.set_fact:
+    billet_gate_failed_task: ""
+    billet_gate_failed_msg: ""
+
+- name: Plant the client's answer for {{ billet_case.name }}
+  ansible.builtin.copy:
+    dest: "{{ billet_gate_tree.path }}/{{ item.file }}"
+    content: "{{ item.value }}"
+    mode: "0644"
+  loop:
+    - {file: out, value: "{{ billet_case.out }}"}
+    - {file: rc, value: "{{ billet_case.rc | default(0) }}"}
+    - {file: argv, value: ""}
+
+- name: Run the guard for {{ billet_case.name }}
+  block:
+    - name: Converge the guard for {{ billet_case.name }}
+      ansible.builtin.include_role:
+        name: billet_dev.billet.host
+        tasks_from: ceph-declared
+      vars:
+        billet_config: "{{ {'node': {'ceph': {'fsid': billet_case.fsid}}} if billet_case.fsid else {'node': {'name': 'n1'}} }}"
+        billet_ceph_declared_client: "{{ billet_gate_tree.path }}/{{ 'absent' if billet_case.missing | default(false) else 'ceph' }}"
+  rescue:
+    - name: Record how {{ billet_case.name }} failed
+      ansible.builtin.set_fact:
+        billet_gate_failed_task: "{{ ansible_failed_task.name }}"
+        billet_gate_failed_msg: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Read what the client was asked for {{ billet_case.name }}
+  ansible.builtin.slurp:
+    src: "{{ billet_gate_tree.path }}/argv"
+  register: billet_gate_argv
+
+- name: Hold {{ billet_case.name }} to its outcome
+  ansible.builtin.assert:
+    that:
+      - >-
+        billet_gate_failed_task ==
+        ('Refuse to administer a cluster other than the declared one' if billet_case.fails else '')
+      - not billet_case.fails or billet_gate_declared in billet_gate_failed_msg
+      - (billet_gate_argv.content | b64decode | trim) == ('fsid --connect-timeout 30' if billet_case.asked else '')
+    fail_msg: >-
+      {{ billet_case.name }}: failed at {{ billet_gate_failed_task }}: {{ billet_gate_failed_msg }}; the client was
+      asked {{ billet_gate_argv.content | b64decode }}

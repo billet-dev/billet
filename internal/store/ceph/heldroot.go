@@ -44,6 +44,10 @@ func (c *Client) heldRootDevice(ctx context.Context, name string, rdev uint64) (
 		return "", err
 	}
 
+	if err := c.rowsDeclared(rows); err != nil {
+		return "", err
+	}
+
 	if incomplete {
 		return "", fmt.Errorf("ceph: %s listed a mapped device without its pool and image, so which maps %s "+
 			"could not be told", c.bin, name)

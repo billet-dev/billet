@@ -131,6 +131,12 @@ func OpenNode(ctx context.Context, cfg *config.Config, opts NodeOptions) (*Node,
 		return nil, err
 	}
 
+	// ONLY ON THE CLUSTER ITS OPERATOR DECLARED (#2398), before the claim, the ending record and the custody secret:
+	// a start refused here leaves the host as it was, and the next is judged by what ended before it.
+	if err := holdDeclaredCluster(ctx, cfg, slog.Default()); err != nil {
+		return nil, err
+	}
+
 	// THE NODE'S LOCK MUST LAND WHERE THE SERVER'S DOES. Both roles can run on
 	// one host, and a server honouring server.lock_dir while this used the
 	// per-user default would take two different locks for one identity — after
@@ -613,13 +619,12 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 		UpgradeClaimEvery: nodeapi.UpgradeClaimEvery,
 		// WHAT IT CAN DO WITH WORKSPACES, read from the provider it built: a backend
 		// that runs none says nothing, and is placed none (ADR-017).
-		Workspaces: WorkspaceCapabilityWithHomes(NodeWorkspaceCapability(ctx, n.provider, slog.Default()), homes),
+		Workspaces: nodeCapability(ctx, cfg, n.provider, homes, slog.Default()),
 		// AND READ AGAIN AFTER EACH SWEEP (#1302), which is what readies an egress host whose
 		// network namespace's tables another node held at the start: what it adds is
 		// registered. Quietly, since the loop says when it grows.
 		WorkspacesNow: func(ctx context.Context) *nodeapi.WorkspaceCapability {
-			return WorkspaceCapabilityWithHomes(NodeWorkspaceCapability(ctx, n.provider,
-				slog.New(slog.DiscardHandler)), homes)
+			return nodeCapability(ctx, cfg, n.provider, homes, slog.New(slog.DiscardHandler))
 		},
 		// AND WHAT IT SAYS OF ITS OWN ADDRESS (#1509), read on its own after each sweep, since it goes
 		// stale with the clock: a fall to could-not-tell is registered as a gain is.
