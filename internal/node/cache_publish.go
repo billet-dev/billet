@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/billet-dev/billet/internal/config"
@@ -108,7 +109,7 @@ func (s *CacheService) publishDeferred(
 		journal.Phase, journal.Reason = phaseAbandoned, reason
 		s.log.Info("a cache publication was abandoned; the writes are discarded",
 			"instance", session.instance, "slot", slot, "key", attachment.Volume.Key,
-			"reason", reason)
+			"failed_attempts", journal.Attempts, "reason", reason)
 
 		// NOT ABANDONED UNTIL IT IS RECORDED: the next pass decides again from the phase
 		// it had, never from an abandonment only this process's memory holds.
@@ -253,6 +254,18 @@ func (s *CacheService) publishDeferred(
 		return abandon(refusal)
 	}
 	s.countedPublish(ctx, session.instance, err)
+	// A POINTER THAT MOVED PAST THE CLONE'S GENERATION IS THE LAST WORD under cas, as it is
+	// for a disk its own job publishes: a generation's name is never given twice, so no
+	// later pass finds the key where this publication needs it. Retried, one held its
+	// writer, the store's lock and a log line every few seconds until its window ended.
+	if moved, ok := supersededBy(attachment, err); ok {
+		if err := s.releaseWriter(ctx, lease, fence); err != nil {
+			s.log.Warn("could not release a cache writer", "key", key, "error", err)
+		}
+
+		return abandon(fmt.Sprintf("the key holds generation %q, published since this volume was cloned from %q",
+			moved.Current, moved.Expected))
+	}
 	if err != nil {
 		journal.Phase = phaseSnapshotted
 		journal.Attempts++
@@ -275,6 +288,32 @@ func (s *CacheService) publishDeferred(
 	}
 
 	return true, nil
+}
+
+// errPublicationPending is a closed session kept for a publication still owed.
+var errPublicationPending = errors.New("publication pending")
+
+// OnlyPublicationsPending says every failure in what RetryClosed answered is a publication
+// still owed, which is logged where it first failed and again when it ends.
+func OnlyPublicationsPending(err error) bool {
+	if joined, ok := errors.AsType[interface {
+		error
+		Unwrap() []error
+	}](err); ok {
+		return !slices.ContainsFunc(joined.Unwrap(), func(err error) bool { return !OnlyPublicationsPending(err) })
+	}
+
+	return errors.Is(err, errPublicationPending)
+}
+
+// supersededBy is the store's word that a cas publication lost its key to another
+// generation, decided under the store's own lock. NOT A POINTER THAT IS GONE, which holds
+// no generation for cas to keep, nor any other conflict, nor last-write-wins, which goes
+// again from whatever the pointer names.
+func supersededBy(attachment *cacheAttachment, err error) (*storecontract.PointerMovedError, bool) {
+	moved, ok := errors.AsType[*storecontract.PointerMovedError](err)
+
+	return moved, ok && moved.Current != "" && attachment.Publication != publicationLWW
 }
 
 // stillAuthorised asks the kill switch again before anything is written.

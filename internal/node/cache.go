@@ -402,6 +402,10 @@ type cacheAttachment struct {
 	// for a job proved to write that ref. Empty for every other attachment, which
 	// publishes as its policy's default.
 	Ref string `json:"ref,omitempty"`
+	// retrySaid says this process has logged that the publication failed and is tried
+	// again: once a publication, where a line a pass was hundreds. How it ended is logged
+	// apart, with how many attempts failed.
+	retrySaid bool
 }
 
 // refused says nothing may publish the attachment: its writes were lost, or the
@@ -1225,11 +1229,16 @@ func (s *CacheService) cleanupSession(
 		if attachment.Intent != nil {
 			done, err := s.publishDeferred(ctx, session, slot, attachment)
 			if err != nil {
-				s.log.Warn("could not yet publish a cache a completed job wrote; will retry",
+				level := slog.LevelWarn
+				if attachment.retrySaid {
+					level = slog.LevelDebug
+				}
+				attachment.retrySaid = true
+				s.log.Log(ctx, level, "could not yet publish a cache a completed job wrote; will retry",
 					"instance", session.instance, "slot", slot, "error", err)
 			}
 			if !done {
-				failures = append(failures, fmt.Errorf("slot %d: publication pending", slot))
+				failures = append(failures, fmt.Errorf("slot %d: %w", slot, errPublicationPending))
 
 				continue
 			}
@@ -2379,10 +2388,7 @@ func (s *CacheService) commit(w http.ResponseWriter, r *http.Request, session *c
 	}
 
 	candidate, step, err := s.publishAcquired(ctx, session, slot, attachment, lease, fence)
-	// AND A GENERATION THERE: a pointer that is gone is the store's word that the key
-	// holds nothing, which is no generation for cas to keep.
-	if moved, ok := errors.AsType[*storecontract.PointerMovedError](err); ok && moved.Current != "" &&
-		step == stepPublish && attachment.Publication == publicationCAS {
+	if moved, ok := supersededBy(attachment, err); ok && step == stepPublish {
 		// A CAS LOSS IS AN ANSWER, NOT AN OUTAGE: the key holds a generation this disk
 		// was not cloned from, and cas keeps it. Said by name, because "cache
 		// unavailable" sends an operator looking for a fault that is not there; and
