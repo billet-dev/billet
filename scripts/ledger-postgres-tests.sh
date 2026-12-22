@@ -22,7 +22,8 @@ if [ -z "${BILLET_TEST_POSTGRES_DSN:-}" ]; then
 fi
 
 tests=()
-while IFS= read -r line; do
+# THE LAST LINE COUNTS WITHOUT ITS NEWLINE, as the package's own reader of the list counts it.
+while IFS= read -r line || [ -n "$line" ]; do
 	case "$line" in
 	'' | '#'*) ;;
 	*) tests+=("$line") ;;
@@ -42,11 +43,20 @@ go test -v -count=1 -run "^($joined)\$" "$@" ./internal/state/ | tee "$log"
 
 missing=0
 for t in "${tests[@]}"; do
-	if ! grep -F -- "--- PASS: $t (" "$log" >/dev/null; then
+	if ! grep -E -- "^--- PASS: $t \\([0-9.]+s\\)\$" "$log" >/dev/null; then
 		echo "ledger-postgres-tests: $t did not pass: renamed, gone or skipped" >&2
+		missing=1
+	# AND WAS HANDED A SERVER, as the helper logs it: a test with a SQLite case too passes without its PostgreSQL one.
+	elif ! grep -E -- "^ +[a-z_]+_test\.go:[0-9]+: $t has a PostgreSQL ledger\$" "$log" >/dev/null; then
+		echo "ledger-postgres-tests: $t passed without a PostgreSQL ledger" >&2
 		missing=1
 	fi
 done
+# NOTHING HERE MAY SKIP, a subtest included, whose parent passes all the same.
+if grep -E -- '^ *--- SKIP: ' "$log" >&2; then
+	echo "ledger-postgres-tests: the tests above skipped" >&2
+	missing=1
+fi
 [ "$missing" -eq 0 ] || exit 1
 
 echo "ledger-postgres-tests: all ${#tests[@]} passed"

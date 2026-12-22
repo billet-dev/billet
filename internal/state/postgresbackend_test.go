@@ -124,6 +124,10 @@ func requirePostgresSchema(t *testing.T, suffix string) DSN {
 			postgresDSNEnv)
 	}
 
+	// READ BY scripts/ledger-postgres-tests.sh, which requires it of every listed test.
+	top, _, _ := strings.Cut(t.Name(), "/")
+	t.Logf("%s has a PostgreSQL ledger", top)
+
 	// LOWERCASE, because search_path folds an unquoted identifier and the CREATE
 	// SCHEMA below quotes one. A mixed-case name creates a schema nothing then
 	// selects, and the failure is "no schema has been selected to create in",

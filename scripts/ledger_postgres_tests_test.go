@@ -15,8 +15,10 @@ func TestTheLedgersPostgresTestsRunByNameAndMustPass(t *testing.T) {
 	t.Parallel()
 
 	const (
-		passA = "--- PASS: TestA (0.10s)\\n"
-		passB = "--- PASS: TestB (0.20s)\\n"
+		hadA  = "    a_test.go:9: TestA has a PostgreSQL ledger\\n"
+		hadB  = "        b_test.go:9: TestB has a PostgreSQL ledger\\n"
+		passA = "--- PASS: TestA (0.10s)\\n" + hadA
+		passB = "--- PASS: TestB (0.20s)\\n" + hadB
 	)
 
 	for what, c := range map[string]struct {
@@ -24,14 +26,21 @@ func TestTheLedgersPostgresTestsRunByNameAndMustPass(t *testing.T) {
 		code                    int
 		want                    string
 	}{
-		"both pass":               {"# why\nTestA\n\nTestB\n", passA + passB, "0", "postgres://x", 0, "all 2 passed"},
-		"one skipped":             {"TestA\nTestB\n", passA + "--- SKIP: TestB (0.00s)\\n", "0", "postgres://x", 1, "TestB did not pass"},
-		"one is gone":             {"TestA\nTestB\n", passA, "0", "postgres://x", 1, "TestB did not pass"},
-		"only a longer name ran":  {"TestA\n", "--- PASS: TestAB (0.10s)\\n", "0", "postgres://x", 1, "TestA did not pass"},
-		"only its subtest passed": {"TestA\n", "    --- PASS: TestA/sub (0.10s)\\n", "0", "postgres://x", 1, "TestA did not pass"},
-		"go test failed":          {"TestA\nTestB\n", passA + passB, "1", "postgres://x", 1, ""},
-		"an empty list":           {"# nothing\n", "", "0", "postgres://x", 1, "names no test"},
-		"no server":               {"TestA\n", passA, "0", "", 1, "names no server"},
+		"both pass":                    {"# why\nTestA\n\nTestB\n", passA + passB, "0", "postgres://x", 0, "all 2 passed"},
+		"one skipped":                  {"TestA\nTestB\n", passA + "--- SKIP: TestB (0.00s)\\n", "0", "postgres://x", 1, "TestB did not pass"},
+		"one is gone":                  {"TestA\nTestB\n", passA, "0", "postgres://x", 1, "TestB did not pass"},
+		"only a longer name ran":       {"TestA\n", "--- PASS: TestAB (0.10s)\\n", "0", "postgres://x", 1, "TestA did not pass"},
+		"only its subtest passed":      {"TestA\n", "    --- PASS: TestA/sub (0.10s)\\n", "0", "postgres://x", 1, "TestA did not pass"},
+		"the last line has no newline": {"TestA\nTestB", passA, "0", "postgres://x", 1, "TestB did not pass"},
+		"one never had a server": {"TestA\nTestB\n", passA + "--- PASS: TestB (0.20s)\\n", "0", "postgres://x", 1,
+			"TestB passed without a PostgreSQL ledger"},
+		"a subtest skipped": {"TestA\nTestB\n", passA + passB + "    --- SKIP: TestB/pg (0.00s)\\n", "0", "postgres://x", 1,
+			"the tests above skipped"},
+		"a pass only in what a test said": {"TestA\nTestB\n", passA + hadB + "said --- PASS: TestB (0.10s)\\n", "0",
+			"postgres://x", 1, "TestB did not pass"},
+		"go test failed": {"TestA\nTestB\n", passA + passB, "1", "postgres://x", 1, ""},
+		"an empty list":  {"# nothing\n", "", "0", "postgres://x", 1, "names no test"},
+		"no server":      {"TestA\n", passA, "0", "", 1, "names no server"},
 	} {
 		t.Run(what, func(t *testing.T) {
 			t.Parallel()
