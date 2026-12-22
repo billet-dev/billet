@@ -524,6 +524,7 @@ billet_ceph_declared_fsid: >-
   {{ (((billet_config | default({}, true)).node | default({}, true)).ceph | default({}, true)).fsid
      | default('', true) | string | trim | lower }}
 billet_ceph_declared_client: ceph
+billet_ceph_declared_conf: /etc/ceph/ceph.conf
 billet_ceph_user: billet
 billet_ceph_keyring_path: /etc/ceph/ceph.client.billet.keyring
 # The most every workspace owner's credential home together may hold, in GiB, which

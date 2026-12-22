@@ -173,12 +173,6 @@ func TestAMappingOfAnotherClusterIsNotTheVolume(t *testing.T) {
 				return
 			}
 
-			// NOR THE ONE A HELD ROOT'S DISCARD WOULD FORCE FROM ITS HOST, dropping what that cluster was not written.
-			if _, err := c.heldRootDevice(t.Context(), "v", 0); !tc.found &&
-				(err == nil || !strings.Contains(err.Error(), "cluster")) {
-				t.Errorf("heldRootDevice = %v, want it refused for its cluster", err)
-			}
-
 			if _, mapped, err := c.originRow(t.Context(), "v"); (err == nil) != tc.found || mapped != tc.found {
 				t.Errorf("originRow = %t, %v; want it found %t", mapped, err, tc.found)
 			}

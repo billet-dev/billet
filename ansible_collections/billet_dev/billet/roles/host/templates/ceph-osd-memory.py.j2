@@ -34,12 +34,14 @@ TARGET = "{{ (billet_ceph_osd_memory_target_gib | int) * 1073741824 }}"
 NAMES = ("osd_memory_target", "osd_memory_target_autotune")
 # The cluster billet_config declares (node.ceph.fsid, #2398), "" for none.
 DECLARED = {{ billet_ceph_declared_fsid | to_json }}
+# The monitors every command of a pass goes to, once the pass has proved whose they are.
+MONS = []
 PASSES = 3
 PAUSE = 2
 
 
 def ceph(*args):
-    done = subprocess.run(["ceph", *args], capture_output=True, text=True, timeout=120, check=False)
+    done = subprocess.run(["ceph", *MONS, *args], capture_output=True, text=True, timeout=120, check=False)
     if done.returncode != 0:
         sys.exit("billet-ceph-osd-memory: ceph %s failed: %s" % (" ".join(args), done.stderr.strip()))
     return done.stdout
@@ -62,12 +64,19 @@ def section(held, name):
 
 
 def hold_declared():
-    # AT EVERY PASS, so a ceph.conf changed after the converge moves none of these writes to another cluster.
-    if DECLARED:
-        reached = ceph("fsid").strip()
-        if reached != DECLARED:
-            sys.exit("billet-ceph-osd-memory: the cluster reached is %s, not %s, which node.ceph.fsid declares: "
-                     "nothing on it was changed" % (reached or "unnamed", DECLARED))
+    # ONE MONITOR MAP NAMES THE CLUSTER AND ITS MONITORS, and every command of the pass goes to those, so a
+    # ceph.conf changed at any moment moves none of these writes to another cluster. Read again at each pass.
+    if not DECLARED:
+        return
+    MONS.clear()
+    held = json.loads(ceph("mon", "dump", "--format", "json"))
+    if held.get("fsid") != DECLARED:
+        sys.exit("billet-ceph-osd-memory: the cluster reached is %s, not %s, which node.ceph.fsid declares: "
+                 "nothing on it was changed" % (held.get("fsid") or "unnamed", DECLARED))
+    named = [["%s:%s" % (a["type"], a["addr"]) for a in m["public_addrs"]["addrvec"]] for m in held["mons"]]
+    if not named or not all(named):
+        sys.exit("billet-ceph-osd-memory: the cluster's monitor map names no address for its monitors")
+    MONS.extend(["-m", ",".join("[%s]" % ",".join(addrs) for addrs in named)])
 
 
 def one_pass(write=True):

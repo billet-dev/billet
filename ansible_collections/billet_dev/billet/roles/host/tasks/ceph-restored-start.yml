@@ -29,14 +29,14 @@
          | regex_replace('^[^=]*=', '') | trim }}
 
 # ONLY THE DECLARED CLUSTER'S DAEMONS ARE STOPPED, CAUGHT UP OR STARTED (#2398), by the
-# name ceph.conf gives, since nothing answers yet; ceph-declared.yml asks the cluster itself
+# name ceph.conf gives, since nothing answers yet (a file naming none starts nothing here); ceph-declared.yml asks the cluster itself
 # once it runs.
 - name: Refuse to start a restored cluster other than the declared one
   ansible.builtin.assert:
-    that: billet_ceph_restored_fsid == billet_ceph_declared_fsid
+    that: billet_ceph_restored_fsid in ['', billet_ceph_declared_fsid]
     fail_msg: >-
       billet_config's node.ceph.fsid declares the cluster {{ billet_ceph_declared_fsid }}, and
-      /etc/ceph/ceph.conf names {{ billet_ceph_restored_fsid | default('none', true) }}. Nothing of it was
+      /etc/ceph/ceph.conf names {{ billet_ceph_restored_fsid }}. Nothing of it was
       started or changed. Put the declared cluster's /etc/ceph back, or declare this one if this
       host's storage was moved on purpose.
   when: billet_ceph_declared_fsid | length > 0

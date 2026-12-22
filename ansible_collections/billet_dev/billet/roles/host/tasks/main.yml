@@ -1019,6 +1019,11 @@
         - billet_firecracker_enabled
         - not billet_retirement_node_ordinary | bool
 
+    # A REFUSAL HERE LEAVES THE HOST AS IT WAS, its configuration and its timers included.
+    - name: Refuse a host whose Ceph is not the declared cluster before anything changes
+      ansible.builtin.import_tasks: ceph-named.yml
+      when: billet_ceph_enabled
+
     - name: Admit concrete retained node operations before ordinary mutation
       ansible.builtin.import_tasks: retirement-node-preflight.yml
       when: billet_retirement_node_ordinary | bool
