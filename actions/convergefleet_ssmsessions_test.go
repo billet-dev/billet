@@ -30,7 +30,7 @@ def call(service, region, op, **kw):
     if code == "bug":
         raise KeyError("arn:aws:sts::123456789012:assumed-role/x")
     if code:
-        raise e.ClientError({"Error": {"Code": code, "Message": "User: arn:aws:sts::123456789012:assumed-role/x is not authorized"}}, op)
+        raise e.ClientError({"ResponseMetadata": {"HTTPStatusCode": 500 if code.startswith("Internal") else 400}, "Error": {"Code": code, "Message": "User: arn:aws:sts::123456789012:assumed-role/x is not authorized"}}, op)
 
 class Client:
     def __init__(self, service, region_name=None, config=None):
@@ -125,6 +125,10 @@ func endSessions(t *testing.T, targets string, aws fakeAWS) (string, []string) {
 			t.Fatal(err)
 		}
 		switch c.Op {
+		case "whoami":
+			if c.Service != "sts" {
+				t.Errorf("the caller is asked of %s, which cannot say", c.Service)
+			}
 		case "list":
 			listed = append(listed, c.Service+" "+c.Region+" "+string(c.Args))
 		case "end":
@@ -232,8 +236,12 @@ func TestWhatCouldNotBeEndedOrToldIsSaid(t *testing.T) {
 		"an unknown caller": {map[string]string{"whoami": "ExpiredToken"},
 			"could not be told: AWS did not say who is asking (ExpiredToken)"},
 		"an end AWS did not answer": {map[string]string{"end": "offline"},
-			"::warning::whether 2 SSM sessions this run opened were ended could not be told: AWS did not answer (EndpointConnectionError)"},
-		"a failure of its own": {map[string]string{"list": "bug"},
+			"::warning::whether 2 SSM sessions this run opened were ended could not be told: AWS gave no sure answer (EndpointConnectionError)"},
+		"an end AWS failed over": {map[string]string{"end": "InternalServerError"},
+			"::warning::whether 2 SSM sessions this run opened were ended could not be told: AWS gave no sure answer (InternalServerError)"},
+		"a listing of another shape": {map[string]string{"list": "bug"},
+			"::warning::whether this run left an SSM session open could not be told on i-0bbbbbbbbbbbbbbb2 (KeyError), i-0aaaaaaaaaaaaaaa1 (KeyError)"},
+		"a caller of another shape": {map[string]string{"whoami": "bug"},
 			"::warning::whether this run left an SSM session open could not be told: the check failed (KeyError)"},
 		"no way to AWS": {map[string]string{"whoami": "offline"},
 			"could not be told: AWS did not say who is asking (EndpointConnectionError)"},
@@ -254,22 +262,24 @@ func TestAListCutShortKeepsWhatItSaid(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		user  string
-		ended int
-		want  string
+		user   string
+		refuse string
+		ended  int
+		want   string
 	}{
-		"this run's name": {"billet-converge-5096-2", 2, "ended 2 SSM sessions this run had left open"},
-		"a shared name":   {"GitHubActions", 0, "At least 2 under it are active on this run's hosts"},
+		"this run's name":       {"billet-converge-5096-2", "ThrottlingException", 2, "ended 2 SSM sessions this run had left open"},
+		"a page of other shape": {"billet-converge-5096-2", "bug", 2, "ended 2 SSM sessions this run had left open"},
+		"a shared name":         {"GitHubActions", "ThrottlingException", 0, "At least 2 under it are active on this run's hosts"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			out, ended := endSessions(t, "i-0aaaaaaaaaaaaaaa1 us-west-2\n", fakeAWS{
 				User:     "AROAEXAMPLE:" + tc.user,
 				Sessions: map[string][]string{"i-0aaaaaaaaaaaaaaa1": {tc.user + "-0a", tc.user + "-0b", tc.user + "-0c"}},
-				Refuse:   map[string]string{"page after 0": "ThrottlingException"},
+				Refuse:   map[string]string{"page after 0": tc.refuse},
 			})
 			if len(ended) != tc.ended || !strings.Contains(out, tc.want) ||
-				!strings.Contains(out, "could not be told on i-0aaaaaaaaaaaaaaa1 (ThrottlingException)") {
+				!strings.Contains(out, "could not be told on i-0aaaaaaaaaaaaaaa1 (") {
 				t.Errorf("a list cut short ended %q, want %d, and said:\n%s", ended, tc.ended, out)
 			}
 		})

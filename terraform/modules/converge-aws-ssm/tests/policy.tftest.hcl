@@ -134,7 +134,7 @@ run "sessions_are_scoped_to_this_deployments_own_nodes" {
         resource  = st.Resource
         condition = jsonencode(try(st.Condition, null))
       }
-      if length(setintersection(try(tolist(st.Action), [st.Action]), ["ssm:TerminateSession", "ssm:ResumeSession", "ssmmessages:OpenDataChannel"])) > 0
+      if length(setintersection([for a in flatten([st.Action]) : lower(a)], ["ssm:terminatesession", "ssm:resumesession", "ssmmessages:opendatachannel"])) > 0
       ]) == jsonencode([{
         effect    = "Allow"
         actions   = ["ssm:ResumeSession", "ssm:TerminateSession", "ssmmessages:OpenDataChannel"]
@@ -162,10 +162,10 @@ run "sessions_are_scoped_to_this_deployments_own_nodes" {
 
   # What the converge-fleet action finds its run's sessions by.
   assert {
-    condition = length([
-      for st in jsondecode(aws_iam_role_policy.ci.policy).Statement : st
-      if st.Effect == "Allow" && contains(flatten([st.Action]), "ssm:DescribeSessions") && st.Resource == "*"
-    ]) == 1
+    condition = jsonencode([
+      for st in jsondecode(aws_iam_role_policy.ci.policy).Statement : [st.Effect, st.Resource, jsonencode(try(st.Condition, null))]
+      if contains([for a in flatten([st.Action]) : lower(a)], "ssm:describesessions")
+    ]) == jsonencode([["Allow", "*", "null"]])
     error_message = "the role cannot list sessions, so the action could never tell what its run left open"
   }
 }

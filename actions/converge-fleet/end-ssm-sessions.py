@@ -50,6 +50,14 @@ def why(err):
     return code if isinstance(code, str) and re.fullmatch(r"[0-9A-Za-z.]{1,64}", code) else "an answer without a code"
 
 
+def is_refusal(err):
+    """Whether AWS answered that it did not do it: a 4xx. A 5xx, or no answer, may have been done."""
+    if not isinstance(err, ClientError):
+        return False
+    status = err.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return isinstance(status, int) and 400 <= status < 500
+
+
 def main():
     targets = {}
     with open(sys.argv[1], encoding="utf-8") as f:
@@ -80,7 +88,7 @@ def main():
                         State="Active", Filters=[{"key": "Target", "value": instance}]):
                     # KEPT PAGE BY PAGE: a later page that fails takes none of them back.
                     left += [(ssm, s["SessionId"]) for s in page["Sessions"] if opened_by(name, s["SessionId"])]
-            except (BotoCoreError, ClientError) as err:
+            except Exception as err:  # one host's answer costs no other host's sessions their end
                 untold.append(f"{instance} ({why(err)})")
     if untold:
         print(f"::warning::whether this run left an SSM session open could not be told on {', '.join(untold)}")
@@ -97,10 +105,8 @@ def main():
         try:
             ssm.terminate_session(SessionId=session)
             ended += 1
-        except ClientError as err:
-            refused.append(why(err))
-        except BotoCoreError as err:
-            lost.append(why(err))
+        except Exception as err:  # nor one session's another's
+            (refused if is_refusal(err) else lost).append(why(err))
     if ended:
         print(f"ended {ended} SSM sessions this run had left open")
     if refused:
@@ -109,7 +115,7 @@ def main():
               "converge-aws-ssm older than this action: apply the module at this release.")
     if lost:
         print(f"::warning::whether {len(lost)} SSM sessions this run opened were ended could not be told: "
-              f"AWS did not answer ({', '.join(sorted(set(lost)))})")
+              f"AWS gave no sure answer ({', '.join(sorted(set(lost)))})")
 
 
 if __name__ == "__main__":
