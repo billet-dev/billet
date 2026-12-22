@@ -93,10 +93,6 @@ type DB struct {
 	// deliberately NOT behind it.
 	backend backend
 
-	// startupBudget is the budget this handle's open ran under, which a migration
-	// at promotion takes for itself and its timeout names. See budget.
-	startupBudget time.Duration
-
 	// admin marks a handle belonging to a ONE-SHOT OPERATOR COMMAND, whether or
 	// not it managed to take the directory lock. It decides how patient the
 	// handle is: a command has a person waiting on it and gives up, a control
@@ -510,7 +506,6 @@ func openDir(
 		maintenanceBypass: maintenanceBypass,
 		runningRelease:    mode.release,
 		recordsRelease:    mode.records(),
-		startupBudget:     mode.budget(),
 		fencedCh:          make(chan struct{}),
 	}
 
@@ -521,7 +516,7 @@ func openDir(
 		db.expected.Store(&expected)
 	}
 
-	budget := db.startupBudget
+	budget := mode.budget()
 	started := time.Now()
 
 	startupCtx, cancel := context.WithTimeout(ctx, budget)
@@ -818,16 +813,6 @@ func WithStartupBudget(d time.Duration) OpenOption {
 // checksum of every migration it finds, past the bound included.
 func WithSchemaThrough(version int) OpenOption {
 	return func(m *openMode) { m.schemaThrough = version }
-}
-
-// budget is the startup budget this handle was opened with, or startupTimeout
-// for a handle built without an open.
-func (db *DB) budget() time.Duration {
-	if db.startupBudget > 0 {
-		return db.startupBudget
-	}
-
-	return startupTimeout
 }
 
 // PingContext proves the database is reachable AND configured as promised.
@@ -2181,17 +2166,18 @@ func readAppliedMigrations(ctx context.Context, q ReadOps) (map[int]appliedMigra
 // left behind.
 //
 // mode is the open's, whose schemaThrough, when positive, applies no migration
-// past that version (WithSchemaThrough). THE MODE AND NOT A NUMBER, so the bound
-// can only arrive through the option the structural guard confines; a standby's
-// promotion passes an empty mode and migrates to the newest schema whatever its
-// open was given.
+// past that version (WithSchemaThrough), and whose budget bounds the migration.
+// THE MODE AND NOT A NUMBER, so either can only arrive through the option the
+// structural guard confines, and THE HANDLE KEEPS NEITHER: a standby's promotion
+// passes an empty mode, so it migrates to the newest schema under startupTimeout
+// whatever its open was given.
 // claimDeployment is the deployment a promotion claims as, which its migration holds the ledger's binding to
 // (#2392); "" for an open's, which holds it to the identity the handle opened with.
 func (db *DB) migrate(ctx context.Context, mode openMode, claimDeployment string) (*SchemaMoved, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 
-		ctx, cancel = context.WithTimeout(ctx, db.budget())
+		ctx, cancel = context.WithTimeout(ctx, mode.budget())
 		defer cancel()
 	}
 
@@ -2331,7 +2317,7 @@ func (db *DB) migrate(ctx context.Context, mode openMode, claimDeployment string
 	// startup and not a stall, so it is left alone.
 	if errors.Is(err, context.DeadlineExceeded) {
 		return moved, fmt.Errorf("%w; the migration did not finish inside the %s startup budget. %s",
-			err, db.budget(), db.backend.migrationTimeoutAdvice())
+			err, mode.budget(), db.backend.migrationTimeoutAdvice())
 	}
 
 	return moved, err

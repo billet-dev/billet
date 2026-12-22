@@ -21,9 +21,8 @@ import (
 // so a standby promoting onto a table another session holds would sit inside
 // the database for as long as the process lived, saying nothing. The bound
 // cannot be exercised from a unit test without waiting the budget out, so the
-// step is asserted structurally: migrate derives the handle's budget (db.budget,
-// startupTimeout unless its open was given another), and does so before the
-// transaction begins.
+// step is asserted structurally: migrate derives its mode's budget (startupTimeout
+// unless the open was given another), and does so before the transaction begins.
 func TestAMigrationBoundsItselfWhenItsCallerDoesNot(t *testing.T) {
 	fset := token.NewFileSet()
 
@@ -75,7 +74,7 @@ func TestAMigrationBoundsItselfWhenItsCallerDoesNot(t *testing.T) {
 	})
 
 	if !bound.IsValid() {
-		t.Fatal("migrate never derives db.budget() for a caller whose context has no " +
+		t.Fatal("migrate never derives mode.budget() for a caller whose context has no " +
 			"deadline, so a promotion's migration can wait on a lock for as long as the " +
 			"process lives")
 	}
@@ -104,14 +103,14 @@ func TestAMigrationStoppedByItsDeadlineSaysSoOnSQLite(t *testing.T) {
 
 	t.Cleanup(func() { _ = blocked.Close() })
 
-	// A BUDGET OF ITS OWN, so the refusal is shown to name the one this handle
-	// was opened with rather than the package's default.
-	db := &DB{w: blocked, backend: newSQLiteBackend(t.TempDir()), startupBudget: 7 * time.Minute}
+	db := &DB{w: blocked, backend: newSQLiteBackend(t.TempDir())}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 
-	moved, err := db.migrate(ctx, openMode{}, "")
+	// A BUDGET OF ITS OWN, so the refusal is shown to name the one this migration
+	// was given rather than the package's default.
+	moved, err := db.migrate(ctx, openMode{startupBudget: 7 * time.Minute}, "")
 	if err == nil {
 		t.Fatal("a migration whose BEGIN never returned reported success")
 	}
@@ -163,7 +162,8 @@ func (blockingConn) BeginTx(ctx context.Context, _ driver.TxOptions) (driver.Tx,
 	return nil, ctx.Err()
 }
 
-// budgetCall reports whether expr is db.budget(), the handle's startup budget.
+// budgetCall reports whether expr is mode.budget(), the startup budget of migrate's
+// own mode.
 func budgetCall(expr ast.Expr) bool {
 	call, ok := expr.(*ast.CallExpr)
 	if !ok || len(call.Args) != 0 {
@@ -177,5 +177,5 @@ func budgetCall(expr ast.Expr) bool {
 
 	x, ok := sel.X.(*ast.Ident)
 
-	return ok && x.Name == "db"
+	return ok && x.Name == "mode"
 }
