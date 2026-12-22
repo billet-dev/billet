@@ -114,7 +114,8 @@ var waitParts = []struct {
 	{"for room", alloc.JobWait.ForRoom, func(g *waitGroup) *alloc.WaitSummary { return &g.ForRoom },
 		"the room was bought before GitHub handed the job over, or the clocks disagreed"},
 	{"to start", alloc.JobWait.ToStart, func(g *waitGroup) *alloc.WaitSummary { return &g.ToStart },
-		"billet's own times are out of order"},
+		"the job started in the second its room was bought, which GitHub gives in whole seconds, or the times " +
+			"are out of order"},
 }
 
 // buildJobWaits reads the window and groups it. tier, when set, keeps only that
@@ -343,8 +344,9 @@ func summaryJSON(s alloc.WaitSummary) *waitSummaryJSON {
 
 func renderJobWaitsJSON(w io.Writer, r jobWaits) error {
 	out := jobWaitsJSON{
-		Since:   r.Since.UTC().Format(time.RFC3339Nano),
-		Clocks:  "queue time and scale-set assignment are GitHub's clock; purchase and start are billet's",
+		Since: r.Since.UTC().Format(time.RFC3339Nano),
+		Clocks: "queue time and scale-set assignment are GitHub's clock; purchase is billet's, and " +
+			"the start is GitHub's where billet has read its record of the job and billet's otherwise",
 		Partial: r.Partial, Groups: []waitGroupJSON{}, Waiting: []stillWaitingJSON{},
 	}
 
