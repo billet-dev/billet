@@ -9,6 +9,9 @@
     "{{ billet_browser_check_wait_case[0].gateway }}":
       rc: 0
       stdout: "{{ billet_browser_check_wait_case[1].gateway }}"
+    "{{ billet_browser_check_wait_case[0].uplink }}":
+      rc: 0
+      stdout: "{{ billet_browser_check_wait_case[1].uplink | default('') }}"
     billet_browser_check_wait_done: false
 
 - name: Ask the wait
