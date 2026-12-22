@@ -3200,6 +3200,12 @@ func (h *handler) cacheAuthority(w http.ResponseWriter, r *http.Request) {
 			answer(unproven)
 			return
 		}
+		// NOT FROM THE RESERVE, which is for what decides a runner's start and a job's
+		// writes: this saves a wait and decides neither, at three reads or more a job.
+		if headroom, ok := src.(server.RESTHeadroom); ok && server.InReserve(headroom, time.Now()) {
+			answer(unproven)
+			return
+		}
 		answer(h.early.resolve(r.Context(), leaseID, runHint, time.Now(), func(
 			ctx context.Context,
 		) (dispatch.CacheAuthority, error) {

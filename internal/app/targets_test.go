@@ -6,8 +6,12 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 	billetgithub "github.com/billet-dev/billet/internal/github"
@@ -85,16 +89,42 @@ func TestTheAssembledTargetsForwardTheRunEvidence(t *testing.T) {
 			t.Errorf("%s's DefaultBranch answered %v, not the client's own answer", name, err)
 		}
 	}
+}
 
-	// THE NODE WIRE ALONE reads a run before JobStarted has bound the job. Not forwarded,
-	// it answered every such call "unproven", and no early read (#948) ever ran.
+// THE NODE WIRE'S SOURCE READS A RUN BEFORE JobStarted HAS BOUND THE JOB (#948). Not
+// forwarded, it answered every such call "unproven", and no early read ever ran: every
+// test of the read handed the route a source of its own.
+func TestTheAssembledJITSourceReadsARunsRunners(t *testing.T) {
+	t.Parallel()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /app/installations/22/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"token":"installation-secret","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	})
+	mux.HandleFunc("GET /repos/acme/api/actions/runs/31/jobs", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"total_count":1,"jobs":[{"id":9,"run_id":31,"run_attempt":1,"name":"test","status":"in_progress",`+
+			`"conclusion":null,"created_at":"2026-12-22T06:00:00Z","started_at":"2026-12-22T06:00:05Z",`+
+			`"runner_name":"billet-l1","head_sha":"abc123"}]}`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	_, jit, err := BuildTargets([]Target{{
+		Config: config.GitHubTarget{Name: "default", Org: "acme", InstallationID: 22},
+		Client: restClient(t, 22, srv.URL),
+	}})
+	if err != nil {
+		t.Fatalf("BuildTargets: %v", err)
+	}
+
 	early, ok := any(jit["default"]).(server.RunRunners)
 	if !ok {
 		t.Fatalf("the node wire's JIT source is %T, which is not a server.RunRunners", jit["default"])
 	}
-	if _, err := early.RunnerStates(t.Context(), "acme", "api", 31); !errors.Is(err,
-		billetgithub.ErrRunEvidenceUnavailable) {
-		t.Errorf("RunnerStates answered %v, not the client's own answer", err)
+	states, err := early.RunnerStates(t.Context(), "acme", "api", 31)
+	if want := (server.RunJobState{JobID: 9, Status: "in_progress"}); err != nil || len(states) != 1 || states["billet-l1"] != want {
+		t.Errorf("RunnerStates = %+v, %v; want billet-l1's job as GitHub records it", states, err)
 	}
 }
 
