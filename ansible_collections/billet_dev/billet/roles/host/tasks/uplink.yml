@@ -55,15 +55,14 @@
     - name: Apply the uplink shaping unit change
       ansible.builtin.meta: flush_handlers
 
-    # RESTARTED WHEN THE UNIT OR THE BINARY CHANGED, so the shaper runs the
-    # billet this converge installed; its stop clears the old shaping first.
+    # RESTARTED ONLY WHEN THE UNIT CHANGED: a stop takes the shaping off the line. A
+    # replaced binary needs none (#2463), since a running shaper becomes it by itself and
+    # upgrade-finalize.yml has already restarted one that did not.
     - name: Run the uplink shaper
       ansible.builtin.systemd_service:
         name: billet-uplink.service
         enabled: true
-        state: >-
-          {{ 'restarted' if (billet_uplink_install.changed or (billet_binary_upgrade | default(false)))
-             else 'started' }}
+        state: "{{ 'restarted' if billet_uplink_install.changed else 'started' }}"
       when: not ansible_check_mode
       become: true
       notify: billet unit files changed
