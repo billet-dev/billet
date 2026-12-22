@@ -1,6 +1,8 @@
 package scripts_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -101,15 +103,19 @@ func TestTheAptSourceIsRefusedWhereNoMirrorIsKnown(t *testing.T) {
 	}
 }
 
-// THE GATE TAKES WHAT THE BUILD WRITES AND NOTHING ELSE, the two mirrors on one line that
-// #2423 is about among what it refuses.
+// THE GATE TAKES WHAT THE BUILD WRITES AND NOTHING ELSE: a second Ubuntu source, however
+// it is written, is what #2423 is about, and a retry delay some later file turns back on
+// hangs a list whose first mirror is dead.
 func TestTheGateHoldsTheImagesAptSourceToOneMirrorFirst(t *testing.T) {
 	t.Parallel()
 
-	faults := func(root, machine string) string {
-		script := "set -euo pipefail\n" + gateFunction(t, "apt_source_faults") + "\napt_source_faults \"$1\" \"$2\"\n"
+	faults := func(t *testing.T, root, arch, delay string) string {
+		t.Helper()
 
-		out, err := exec.CommandContext(t.Context(), "bash", "-c", script, "gate", root, machine).CombinedOutput()
+		script := "set -euo pipefail\nGATE_DIR=$PWD\n" + gateFunction(t, "apt_source_faults") +
+			"\napt_source_faults \"$@\"\n"
+
+		out, err := exec.CommandContext(t.Context(), "bash", "-c", script, "gate", root, arch, delay).CombinedOutput()
 		if err != nil {
 			t.Fatalf("apt_source_faults: %v\n%s", err, out)
 		}
@@ -117,63 +123,92 @@ func TestTheGateHoldsTheImagesAptSourceToOneMirrorFirst(t *testing.T) {
 		return string(out)
 	}
 
-	for machine, arch := range map[string]string{"x86_64": "amd64", "aarch64": "arm64"} {
+	image := func(t *testing.T, arch string) string {
+		t.Helper()
+
 		root := aptRoot(t)
+		writeTreeFile(t, root, "usr/lib/os-release", "VERSION_CODENAME=noble\n")
+		writeTreeFile(t, root, "etc/apt/sources.list", "# See http://archive.ubuntu.com/ubuntu/ in ubuntu.sources\n")
+		writeTreeFile(t, root, "etc/apt/sources.list.d/microsoft-prod.list",
+			"deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n")
+
 		if out, err := aptMirrors(t, root, "noble", arch); err != nil {
 			t.Fatalf("apt-mirrors.sh: %v\n%s", err, out)
 		}
 
-		if got := faults(root, machine); got != "" {
-			t.Errorf("the gate refuses the build's own %s source: %s", machine, got)
-		}
+		return root
+	}
 
-		if got := faults(aptRoot(t), machine); !strings.Contains(got, "ubuntu.sources names http://archive.ubuntu.com/ubuntu/") {
-			t.Errorf("the gate said %q of a stock %s source", got, machine)
+	for arch, delay := range map[string]string{"amd64": "false", "arm64": ""} {
+		if got := faults(t, image(t, arch), arch, delay); got != "" {
+			t.Errorf("the gate refuses the build's own %s source: %s", arch, got)
 		}
 	}
 
-	for name, c := range map[string]struct{ path, content, want string }{
-		"two mirrors on one line": {
-			"sources.list.d/ubuntu.sources",
-			"URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/\n", "not the mirror list",
+	const (
+		source = "sources.list.d/ubuntu.sources"
+		second = "https://mirrors.edge.kernel.org/ubuntu/"
+	)
+
+	own := readFile(t, filepath.Join(image(t, "amd64"), "etc", "apt", source))
+
+	for name, c := range map[string]struct{ path, content, delay, want string }{
+		"a continuation line": {
+			source, strings.Replace(own, "\nSuites:", "\n "+second+"\nSuites:", 1), "false", "/etc/apt/" + source + " is not",
 		},
+		"a second stanza": {source, own + "\nTypes: deb\nURIs: " + second + "\n", "false", "/etc/apt/" + source + " is not"},
+		"a disabled one":  {source, own + "Enabled: no\n", "false", "/etc/apt/" + source + " is not"},
 		"another list": {
-			"apt-mirrors.txt",
-			"http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n" + billetMirrors, "apt-mirrors.txt is not",
+			"apt-mirrors.txt", "http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n" + billetMirrors, "false", "apt-mirrors.txt is not",
 		},
-		"the delay left on": {"apt.conf.d/90billet-mirrors", "", "90billet-mirrors does not turn off"},
+		"another file":     {"sources.list.d/more.list", "deb " + second + " noble main\n", "false", "more.list;"},
+		"sources.list":     {"sources.list", "deb http://security.ubuntu.com/ubuntu noble-security main\n", "false", "sources.list;"},
+		"the delay on":     {"apt.conf.d/zz-later", "Acquire::Retries::Delay \"true\";\n", "true", "Delay is true, not false"},
+		"the delay unread": {"apt.conf.d/zz-later", "", "unreadable", "Delay is unreadable, not false"},
+		"the delay unset":  {"apt.conf.d/zz-later", "", "", "Delay is unset, not false"},
 	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			root := image(t, "amd64")
+			writeTreeFile(t, root, "etc/apt/"+c.path, c.content)
+
+			if got := faults(t, root, "amd64", c.delay); !strings.Contains(got, c.want) || strings.Count(got, "\n") != 1 {
+				t.Errorf("the gate said %q, want one fault saying %q", got, c.want)
+			}
+		})
+	}
+}
+
+// THE TEMPLATE'S STEP KEEPS THE BASE'S LIST, where GitHub's appends Azure's mirror to it,
+// and stops the build on a base that lacks the list or a source that names it. It runs by
+// its own shebang, whose -e is what makes either check stop anything.
+func TestTheTemplatesAptSourcesStepKeepsBilletsMirrors(t *testing.T) {
+	t.Parallel()
+
+	step := func(root string) (string, error) {
+		path := filepath.Join(t.TempDir(), "step.sh")
+		if err := forkSafeWriteFile(path, []byte(strings.ReplaceAll(
+			readFile(t, filepath.Join(runnerImagesDir, "replacements", "configure-apt-sources.sh")),
+			" /etc/", " "+root+"/etc/")), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		out, err := exec.CommandContext(t.Context(), path).CombinedOutput()
+
+		return string(out), err
+	}
+
+	base := func() string {
 		root := aptRoot(t)
 		if out, err := aptMirrors(t, root, "noble", "amd64"); err != nil {
 			t.Fatalf("apt-mirrors.sh: %v\n%s", err, out)
 		}
 
-		writeFile(t, filepath.Join(root, "etc", "apt", c.path), c.content, 0o644)
-
-		if got := faults(root, "x86_64"); !strings.Contains(got, c.want) || strings.Count(got, "\n") != 1 {
-			t.Errorf("%s: the gate said %q, want one fault saying %q", name, got, c.want)
-		}
-	}
-}
-
-// THE TEMPLATE'S STEP KEEPS THE BASE'S LIST, where GitHub's appends Azure's mirror to it,
-// and stops the build on a base that has none.
-func TestTheTemplatesAptSourcesStepKeepsBilletsMirrors(t *testing.T) {
-	t.Parallel()
-
-	step := func(root string) (string, error) {
-		text := strings.ReplaceAll(readFile(t, filepath.Join("runner-images", "replacements", "configure-apt-sources.sh")),
-			" /etc/", " "+root+"/etc/")
-		out, err := exec.CommandContext(t.Context(), "bash", "-ec", text).CombinedOutput()
-
-		return string(out), err
+		return root
 	}
 
-	root := aptRoot(t)
-	if out, err := aptMirrors(t, root, "noble", "amd64"); err != nil {
-		t.Fatalf("apt-mirrors.sh: %v\n%s", err, out)
-	}
-
+	root := base()
 	if out, err := step(root); err != nil {
 		t.Fatalf("the step: %v\n%s", err, out)
 	}
@@ -187,7 +222,73 @@ func TestTheTemplatesAptSourcesStepKeepsBilletsMirrors(t *testing.T) {
 		t.Errorf("cloud-init's template is not the source:\n%s", got)
 	}
 
-	if out, err := step(aptRoot(t)); err == nil {
-		t.Errorf("the step passed a base with no mirror list:\n%s", out)
+	for name, path := range map[string]string{
+		"no mirror in the list": "etc/apt/apt-mirrors.txt", "a source that does not name it": "etc/apt/sources.list.d/ubuntu.sources",
+	} {
+		root := base()
+		writeTreeFile(t, root, path, "URIs: http://archive.ubuntu.com/ubuntu/\n")
+
+		if out, err := step(root); err == nil {
+			t.Errorf("the step passed a base with %s:\n%s", name, out)
+		}
+	}
+}
+
+// THE x64 GUEST ALONE runs billet's copy of that step, and reads GitHub's test of the retry
+// count by its first line; an AMI's sources are its region's, and the arm64 guest has one site.
+func TestOnlyTheX64GuestHasTheMirrorListsDifferences(t *testing.T) {
+	t.Parallel()
+
+	upstream := readFile(t, filepath.Join(runnerImagesDir, "upstream", "images", "ubuntu", "scripts", "build",
+		"configure-apt-sources.sh"))
+	digest := sha256.Sum256([]byte(upstream))
+
+	scopes := map[string]string{}
+
+	for line := range strings.SplitSeq(readFile(t, filepath.Join(runnerImagesDir, "differences.tsv")), "\n") {
+		if fields := strings.Split(line, "\t"); len(fields) == 4 {
+			scopes[fields[0]] += fields[1] + " " + fields[2] + ";"
+		}
+	}
+
+	for kind, want := range map[string]string{
+		"replace:configure-apt-sources.sh:" + hex.EncodeToString(digest[:]): "configure-apt-sources.sh guest-x64;",
+		"prepare:apt-tests-retry-delay":                                     "install-apt-common.sh guest-x64;",
+	} {
+		if scopes[kind] != want {
+			t.Errorf("%s applies to %q, want %q", kind, scopes[kind], want)
+		}
+	}
+}
+
+// GITHUB'S TEST OF A SETTING READS ITS FIRST LINE, which `apt-config dump` prints before the
+// settings under it, and nothing else of the suite changes.
+func TestTheRetryTestReadsTheSettingItAsksFor(t *testing.T) {
+	t.Parallel()
+
+	const asks = "(Get-CommandResult \"apt-config dump $setting\").Output"
+
+	root := t.TempDir()
+	stageUpstreamTests(t, root, "Apt.Tests.ps1")
+
+	path := filepath.Join(root, "imagegeneration", "tests", "Apt.Tests.ps1")
+	before := readFile(t, path)
+
+	if out, err := runPrepare(t, root, "prepare_apt_tests_retry_delay", "prepare_apt_tests_retry_delay"); err != nil {
+		t.Fatalf("the prepare failed against the vendored tests: %v\n%s", err, out)
+	}
+
+	want := strings.Replace(before, asks, "(Get-CommandResult \"apt-config dump $setting | sed -n 1p\").Output", 1)
+	if got := readFile(t, path); got != want || want == before {
+		t.Errorf("the prepare left:\n%s", got)
+	}
+
+	// A pin that moves the line stops the build at the prepare, and changes nothing.
+	if out, err := runPrepare(t, root, "prepare_apt_tests_retry_delay", "prepare_apt_tests_retry_delay"); err == nil {
+		t.Errorf("a suite without the line was accepted:\n%s", out)
+	}
+
+	if got := readFile(t, path); got != want {
+		t.Errorf("the refused prepare rewrote the suite:\n%s", got)
 	}
 }

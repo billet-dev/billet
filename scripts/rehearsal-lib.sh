@@ -320,7 +320,7 @@ rehearsal_start_host() {
         -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
         ${volumes[@]+"${volumes[@]}"} \
         -v /etc/ssl/certs/ca-certificates.crt:/usr/local/share/billet-host-ca.crt:ro \
-        -v "$(pwd)/scripts/apt-mirrors.sh:/usr/local/lib/billet-apt-mirrors.sh:ro" \
+        -v "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/apt-mirrors.sh:/usr/local/lib/billet-apt-mirrors.sh:ro" \
         -e DEBIAN_FRONTEND=noninteractive \
         --platform "linux/${REHEARSAL_ARCH}" \
         ubuntu:24.04 sh -c \

@@ -12,7 +12,7 @@ On x64, apt asks `archive.ubuntu.com` first and `mirrors.edge.kernel.org` only w
 
 **A slow archive is waited for.** apt moves on from a mirror that fails, never from one that is only slow, so while `archive.ubuntu.com` crawls, so does `apt-get update`. A deployment with a mirror nearer to it can put that first in a step of its own: `sudo sed -i '1i http://mirror.example/ubuntu/\tpriority:0' /etc/apt/apt-mirrors.txt`.
 
-Images published before v0.89 name both mirrors on one line, and every update there waits for the slower of the two. A deployment gets the change with its next guest image.
+An image built from an earlier release than the one that brought this (#2423) names both mirrors on one line in `ubuntu.sources`, and every update there waits for the slower of the two. A deployment gets the change with the first image it pulls that was built from that release or a later one.
 
 ## Pull, verify, promote
 
