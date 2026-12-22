@@ -10,12 +10,22 @@ import (
 	"github.com/billet-dev/billet/internal/provider"
 )
 
-// causedError is a store's failure that carries, beside why it failed, what then became of its own cleanup:
+// CausedError is a store's failure that carries, beside why it failed, what then became of its own cleanup:
 // LaunchCause is the first alone.
-type causedError interface {
+type CausedError interface {
 	Error() string
 	LaunchCause() error
 }
+
+// deviceFailed is a failure of what read or opened a root's mapped device: could-not-tell however it was said. A
+// store that hangs fails the device's I/O at the mapping's own request timeout, and what met it then answers as it
+// does any failure: resize2fs exits 1, and a VMM refuses the drive.
+type deviceFailed struct{ err error }
+
+func (e *deviceFailed) Error() string { return e.err.Error() }
+
+// Unwrap is what the device's reader said.
+func (e *deviceFailed) Unwrap() error { return e.err }
 
 // buildFailure is err, a launch's failure under ctx, said as a golden build's failed launch where it was read as
 // one (provider.BuildLaunchFailed, #2402), and err itself for any other launch or where it could not be told.
@@ -50,8 +60,10 @@ func readLaunchError(err error) (bool, bool) {
 
 	//nolint:errorlint // each node of the tree is judged itself, and its children are walked below
 	switch e := err.(type) {
-	case causedError:
+	case CausedError:
 		return readLaunchError(e.LaunchCause())
+	case *deviceFailed:
+		return false, true
 	case *exec.ExitError:
 		// KILLED IS NO ANSWER (its code is -1), and nor is a command that says its own request timed out: rbd
 		// exits with the errno its cluster gave it.

@@ -80,21 +80,52 @@ func TestAGoldenWaitsOnlyWhileItsBuildHasNotStarted(t *testing.T) {
 	}
 }
 
-// WHAT A REFUSED BUILD SAYS NAMES WHAT ASKS FOR IT AGAIN BY ITS KIND, whole whatever its node said (#2402).
+// WHAT A REFUSED BUILD SAYS NAMES WHAT ASKS FOR IT AGAIN BY ITS KIND, whole whatever its node said (#2402), and on one
+// line; what a rebuild's record keeps of it still holds the start of why.
 func TestARefusedBuildNamesWhatAsksAgainByItsKind(t *testing.T) {
 	t.Parallel()
 
 	for kind, want := range map[workspace.GoldenKind]string{
-		workspace.GoldenBrowser:    "goldens build --browser --image img --vcpu 2 --memory 4GiB;",
-		workspace.GoldenBase:       "goldens build --base --image img --vcpu 2 --memory 4GiB (adding the --ref",
-		workspace.GoldenRepository: "goldens build --scope acme/app --image img --vcpu 2 --memory 4GiB --plain (adding",
-		workspace.GoldenRunner:     "its tier's controller asks for it again;",
+		workspace.GoldenBrowser: "goldens build --browser --image img --vcpu 2 --memory 4GiB: rbd",
+		workspace.GoldenBase:    "goldens build --base --image img --vcpu 2 --memory 4GiB and any --ref",
+		workspace.GoldenRepository: "goldens build --scope acme/app --image img --vcpu 2 --memory 4GiB --plain (for " +
+			"repository id 7777, which that name must still name) and any --ref",
+		workspace.GoldenRunner: "its tier's controller asks for another: rbd",
 	} {
-		got := refusedBuildDetail(&workspace.Golden{Kind: kind, Scope: "acme/app", Image: "img", VCPU: 2,
-			Memory: 4 * config.GiB}, strings.Repeat("y", 4096))
+		g := &workspace.Golden{ID: strings.Repeat("a", workspace.IDLength), Kind: kind, Scope: "acme/app", Image: "img",
+			RepositoryID: 7777, VCPU: 2, Memory: 4 * config.GiB, State: workspace.GoldenFailed}
+		got := refusedBuildDetail(g, "rbd:\n\texit \x1b[1mstatus 22\n"+strings.Repeat("y", 4096))
 
-		if !strings.Contains(got, want) || len(got) > maxGoldenDetail || !strings.HasSuffix(got, "yyy") {
-			t.Errorf("a %s golden's refused build says %q, want %q and its cause, bounded", kind, got, want)
+		if !strings.Contains(got, want) || !strings.Contains(got, "rbd: exit [1mstatus 22 yyy") ||
+			len(got) > maxGoldenDetail {
+			t.Errorf("a %s golden's refused build says %q, want %q and its cause on one line, bounded", kind, got, want)
+		}
+
+		if kept := boundDetail("golden " + g.ID + " is failed: " + got); !strings.Contains(kept, "status 22") {
+			t.Errorf("a %s golden's rebuild keeps %q, want the start of why", kind, kept)
+		}
+	}
+}
+
+// WHO ASKED FOR A GOLDEN IS NOT TOLD WHAT ITS HOST SAID, NOR AN OPERATOR'S COMMAND (#2402), of a build its node
+// refused; any other failure is said as it is.
+func TestARequesterIsNotToldWhatARefusedBuildsHostSaid(t *testing.T) {
+	t.Parallel()
+
+	g := &workspace.Golden{Kind: workspace.GoldenRepository, Scope: "acme/app"}
+	refused := &workspace.Compute{Phase: workspace.PhaseRefused, Detail: "/dev/rbd7 on host-9"}
+	g.Detail = refusedBuildDetail(g, refused.Detail)
+
+	if got := requesterDetail(g, refused); strings.Contains(got, "host-9") || strings.Contains(got, "goldens build") ||
+		!strings.Contains(got, "an operator can see why") {
+		t.Errorf("a refused build's requester is told %q, want neither its host's words nor a command", got)
+	}
+
+	g.Detail = "its warm-up exited 3"
+
+	for _, phase := range []workspace.Phase{workspace.PhaseGone, workspace.PhaseRefused} {
+		if got := requesterDetail(g, &workspace.Compute{Phase: phase}); got != g.Detail {
+			t.Errorf("a build %s is told %q, want %q", phase, got, g.Detail)
 		}
 	}
 }

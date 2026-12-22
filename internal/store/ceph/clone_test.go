@@ -1035,9 +1035,11 @@ func TestACloneThatWillNotUnmapStaysOutOfTheTrash(t *testing.T) {
 func TestAFailedClonesCauseIsApartFromItsCleanup(t *testing.T) {
 	t.Parallel()
 
-	for name, stage := range map[string]struct{ fails, cleanup string }{
-		"sized, then not removed":  {"resize", "trash"},
-		"mapped, then not removed": {"device map", "trash"},
+	for name, stage := range map[string]struct{ fails, cleanup, mapped, clause string }{
+		"sized, then not removed":  {"resize", "trash", "[]", "could not be removed"},
+		"mapped, then not removed": {"device map", "trash", "[]", "could not be removed"},
+		"mapped, then not unmapped": {"device map", "device unmap",
+			`[{"pool":"billet-cache","name":"billet-abc","device":"/dev/rbd5"}]`, "still mapped here"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1045,7 +1047,7 @@ func TestAFailedClonesCauseIsApartFromItsCleanup(t *testing.T) {
 			cause, cleanup := errors.New("exit status 22: refused"), fmt.Errorf("rbd: %w", context.DeadlineExceeded)
 
 			f := newCloneFake()
-			f.failOn, f.failErr = stage.fails, cause
+			f.failOn, f.failErr, f.mapped = stage.fails, cause, stage.mapped
 			f.onFail = func() { f.failOn, f.failErr = stage.cleanup, cleanup }
 
 			_, err := cloneClient(t, f).CloneRoot(t.Context(), "img@g1", "billet-abc", 20*config.GiB)
@@ -1055,7 +1057,7 @@ func TestAFailedClonesCauseIsApartFromItsCleanup(t *testing.T) {
 				t.Fatalf("CloneRoot = %v, want a clone that failed with its cleanup", err)
 			}
 
-			if !errors.Is(err, cause) || !errors.Is(err, cleanup) || !strings.Contains(err.Error(), "could not be removed") {
+			if !errors.Is(err, cause) || !errors.Is(err, cleanup) || !strings.Contains(err.Error(), stage.clause) {
 				t.Errorf("CloneRoot = %v, want both failures said", err)
 			}
 

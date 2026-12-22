@@ -66,6 +66,7 @@ func TestOnlyAnAnsweredLaunchFailureIsReadAsOne(t *testing.T) {
 		"a command never drained":     exec.ErrWaitDelay,
 		"a root not measured":         &provider.RootRefused{Reason: provider.RootUnmeasured},
 		"a VMM that failed part way":  errVMMFailed,
+		"a root's device":             &deviceFailed{answer},
 		"a root refused for a reason": &provider.RootRefused{Reason: "a reason of a later billet"},
 	} {
 		for how, err := range map[string]error{
@@ -121,6 +122,24 @@ func TestABuildsLaunchSaysItsFailureWasReadWhateverItsUnwindMet(t *testing.T) {
 
 			h.onJailer = func(id string) { h.serveVMM(t, id).refuse["/machine-config"] = "no such machine" }
 		}, true},
+		"its root's filesystem could not be grown": {func(_ *testing.T, h *harness, _ *provider.Spec) {
+			h.refuse = func(bin string, _ []string) error {
+				if bin == resize2fsBinary {
+					return answer
+				}
+
+				return nil
+			}
+		}, false},
+		"its VMM could not open its root": {func(t *testing.T, h *harness, _ *provider.Spec) {
+			t.Helper()
+
+			h.onJailer = func(id string) { h.serveVMM(t, id).refuse["/drives/rootfs"] = "os error 110" }
+		}, false},
+		"its Chrome's digest answered": {func(_ *testing.T, h *harness, spec *provider.Spec) {
+			*spec = aBrowserGoldenBuild()
+			h.disk.chromeErr = answer
+		}, true},
 		"a job's clone answered": {func(t *testing.T, h *harness, spec *provider.Spec) {
 			t.Helper()
 
@@ -140,6 +159,11 @@ func TestABuildsLaunchSaysItsFailureWasReadWhateverItsUnwindMet(t *testing.T) {
 			_, err := h.p.Launch(t.Context(), spec)
 			if err == nil {
 				t.Fatal("the launch succeeded, want it failed")
+			}
+
+			// EACH PAST ITS CLONE MET A DISCARD THAT WAS CUT OFF, or this proves nothing of the order.
+			if name != "its root refused before a clone" && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Launch = %v, want its unwind cut off too", err)
 			}
 
 			failed, ok := errors.AsType[*provider.BuildLaunchFailed](err)

@@ -1808,8 +1808,8 @@ func (p *Provider) growRootFilesystem(ctx context.Context, name, device string) 
 	}
 
 	if _, err := p.run(ctx, resize2fsBinary, []string{device}); err != nil {
-		return fmt.Errorf("firecracker: grow the root filesystem of %s on %s before boot: %w",
-			name, device, err)
+		return &deviceFailed{fmt.Errorf("firecracker: grow the root filesystem of %s on %s before boot: %w",
+			name, device, err)}
 	}
 
 	return nil
@@ -2314,7 +2314,13 @@ func (p *Provider) configure(
 
 	for _, step := range steps {
 		if err := api.put(ctx, step.path, step.body); err != nil {
-			return fmt.Errorf("firecracker: configure %s for %s: %w", step.path, spec.Name, err)
+			err = fmt.Errorf("firecracker: configure %s for %s: %w", step.path, spec.Name, err)
+
+			if step.path == "/drives/rootfs" {
+				return &deviceFailed{err}
+			}
+
+			return err
 		}
 	}
 

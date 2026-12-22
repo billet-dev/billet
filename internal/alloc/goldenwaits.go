@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/state"
@@ -19,27 +20,40 @@ import (
 const maxGoldenDetail = 1024
 
 // refusedBuildDetail is what g, whose build its node refused for why with nothing of it left, says (#2402): what
-// asks for it again before why, since a store's brief fault fails a build as a lasting one does, and a rebuild's
-// record keeps only a detail's beginning.
+// asks for it again before why, since a store's brief fault fails a build as a lasting one does, and short, since a
+// rebuild's record keeps only a detail's beginning.
 func refusedBuildDetail(g *workspace.Golden, why string) string {
-	again := "if its host or its store was only briefly at fault, "
+	again := "its tier's controller asks for another"
 
-	switch cmd := GoldenBuildCommand(g); {
-	case cmd != "":
-		again += "ask for it again with " + cmd
+	if cmd := GoldenBuildCommand(g); cmd != "" {
+		again = "ask again with " + cmd
 
 		if g.Kind != workspace.GoldenBrowser {
-			again += goldenBuildCommandCaveat
+			again += " and any --ref and network flags it had"
 		}
-	default:
-		again += "its next build may work: its tier's controller asks for it again"
 	}
 
-	if why == "" {
-		why = "its node did not say"
+	if why = oneLine(why); why == "" {
+		why = "its node did not say why"
 	}
 
-	return cutText("its build failed to start and was not tried again; "+again+"; why: "+why, maxGoldenDetail)
+	return cutText("its build did not start, perhaps for a brief fault of its host or store; "+again+": "+why,
+		maxGoldenDetail)
+}
+
+// requesterDetail is what the person who asked for g is told of its failed build: its detail, but for one its node
+// refused, whose cause names its host's own and whose command is an operator's (#2402).
+func requesterDetail(g *workspace.Golden, builder *workspace.Compute) string {
+	if builder.Phase == workspace.PhaseRefused && g.Detail == refusedBuildDetail(g, builder.Detail) {
+		return "its build did not start on its host, perhaps for a brief fault; an operator can see why and ask again"
+	}
+
+	return g.Detail
+}
+
+// oneLine is s, another program's words, on one line: every run of space or control characters one space.
+func oneLine(s string) string {
+	return strings.Join(strings.FieldsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsPrint(r) }), " ")
 }
 
 // cutText is s kept to its first limit bytes, on a character's boundary.
@@ -59,7 +73,7 @@ func (a *Allocator) NoteGoldenWaiting(ctx context.Context, id, why string, apart
 		q := state.WriteQueries(tx)
 		detail := ""
 
-		if why != "" {
+		if why = oneLine(why); why != "" {
 			golden, err := readGoldenTx(ctx, q, id)
 			if err != nil {
 				return err
@@ -76,8 +90,8 @@ func (a *Allocator) NoteGoldenWaiting(ctx context.Context, id, why string, apart
 				since = builder.LaunchedAt
 			}
 
-			detail = cutText(fmt.Sprintf("its host has not been able to say whether its build started, asked since "+
-				"%s and again at least every %s; its builder's capacity is held meanwhile; to end it, billet "+
+			detail = cutText(fmt.Sprintf("its host has not been able to say that its build started or that nothing "+
+				"of it is left, asked since %s and again at least every %s; its builder's capacity is held meanwhile; to end it, billet "+
 				"workspaces goldens cancel %s; last answer: %s", since, apart, id, why), maxGoldenDetail)
 		}
 

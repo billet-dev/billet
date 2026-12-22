@@ -264,8 +264,10 @@ func TestTheFailedBuildsRememberedAreBounded(t *testing.T) {
 
 	f.note("new", &provider.BuildLaunchFailed{Err: errors.New("first")})
 
-	if f.of("0") != nil || f.of("1") == nil || f.of("new") == nil || len(f.why) != maxFailedBuilds {
-		t.Errorf("past its bound %d are remembered, the oldest %v, the next %v, the newest %v", len(f.why), f.of("0"),
-			f.of("1"), f.of("new"))
+	f.note("newer", &provider.BuildLaunchFailed{Err: errors.New("first")})
+
+	if f.of("0") != nil || f.of("1") != nil || f.of("2") == nil || f.of("newer") == nil || f.of("new") == nil || len(f.why) != maxFailedBuilds {
+		t.Errorf("past its bound %d are remembered, the two oldest %v and %v, the next %v, the newest %v and %v",
+			len(f.why), f.of("0"), f.of("1"), f.of("2"), f.of("new"), f.of("newer"))
 	}
 }

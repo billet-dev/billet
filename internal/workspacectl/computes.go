@@ -183,6 +183,37 @@ func (c *Computes) buildUnread(ctx context.Context, cmp workspace.Compute, incar
 	return c.ledger.NoteGoldenWaiting(ctx, cmp.GoldenID, why, startRetryMax)
 }
 
+// noteBuildAnswer holds back a golden's build its host could not say of (buildUnread), and has its golden stop saying
+// it waits at any other answer (#2402). One not attempted for a reason of its host's own is asked again every pass,
+// as every start but a resume is, and leaves how often the build was unread as it was. A note that could not be
+// written is logged and never an answer: what the answer proves is recorded whatever became of it.
+func (c *Computes) noteBuildAnswer(ctx context.Context, cmp workspace.Compute, incarnation string,
+	res nodeapi.CommandResult,
+) {
+	// THOUGH THE PASS WAS CANCELLED, as what the answer proves is.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unattemptedRecordBudget)
+	defer cancel()
+
+	var err error
+
+	switch ws := res.Workspace; {
+	case !res.OK && ws.NotAttempted && ws.RootRefused == nodeapi.RootUnmeasured,
+		!res.OK && !ws.NotAttempted && !ws.NothingStarted && !ws.Stopped:
+		err = c.buildUnread(ctx, cmp, incarnation, res.Error)
+	default:
+		if res.OK || !ws.NotAttempted {
+			c.startAnswered(cmp.ID)
+		}
+
+		err = c.ledger.NoteGoldenWaiting(ctx, cmp.GoldenID, "", startRetryMax)
+	}
+
+	if err != nil {
+		c.log.Warn("could not record on a golden whether its build waits", "golden", cmp.GoldenID,
+			"compute", cmp.ID, "error", err)
+	}
+}
+
 // startNotAttempted counts one more start of cmp its host answered not attempted for why, holds
 // the next ask back, and once the run has lasted startWaitSaid says so, once: as a warning, and
 // on cmp's workspace while it starts on it. One whose host said the operator must change something
@@ -388,26 +419,8 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 		recordRevision(ctx, c.ledger, c.log, cmp.GoldenID, res.Workspace.GoldenRevision)
 	}
 
-	// A BUILD ITS HOST ANSWERED FOR WAITS NO MORE, and its golden stops saying it does before it is recorded
-	// running, so a write that failed is asked again with it; one it could not say of waits its turn (#2402).
 	if kind == nodeapi.CommandGoldenBuild {
-		unmeasured := res.Workspace.NotAttempted && res.Workspace.RootRefused == nodeapi.RootUnmeasured
-
-		switch {
-		case res.OK:
-			if err := c.ledger.NoteGoldenWaiting(ctx, cmp.GoldenID, "", startRetryMax); err != nil {
-				return nil, false, err
-			}
-
-			c.startAnswered(cmp.ID)
-		case unmeasured, !res.Workspace.NotAttempted && !res.Workspace.NothingStarted && !res.Workspace.Stopped:
-			if err := c.buildUnread(ctx, cmp, target.Incarnation, res.Error); err != nil {
-				c.log.Warn("could not record on a golden that its build waits; it is said again at the next answer",
-					"golden", cmp.GoldenID, "compute", cmp.ID, "error", err)
-			}
-		default:
-			c.startAnswered(cmp.ID)
-		}
+		c.noteBuildAnswer(ctx, cmp, target.Incarnation, res)
 	}
 
 	switch {
