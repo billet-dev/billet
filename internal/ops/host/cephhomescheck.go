@@ -74,8 +74,9 @@ type owedHomeKeys interface {
 // (#1214), whatever the backend now: a key is owed from before it is made until its
 // compute is proved gone and the control plane proved it revoked, so a count that stays up
 // while no workspace runs is a key held for a store this control plane no longer reaches.
-// ADVISORY: it fails nothing, and a ledger it cannot read is said.
-func reportOwedHomeKeys(ctx context.Context, env cli.Env, a owedHomeKeys) {
+// ADVISORY: it fails nothing, and a ledger it cannot read is said. Where the backend is cephfs none is said too: an
+// operator moving a deployment to another volume waits for that line (#2436), and silence would prove nothing.
+func reportOwedHomeKeys(ctx context.Context, env cli.Env, a owedHomeKeys, cephfs bool) {
 	n, err := a.OwedComputeHomes(ctx)
 
 	switch {
@@ -84,6 +85,8 @@ func reportOwedHomeKeys(ctx context.Context, env cli.Env, a owedHomeKeys) {
 	case n > 0:
 		fmt.Fprintf(env.Stdout, "homes    %d home keys owed their revocation: each is revoked once its compute is "+
 			"proved gone, or at once where a restored ledger forgot it, and one held longer is said in the controller's log\n", n)
+	case cephfs:
+		fmt.Fprintln(env.Stdout, "homes    no home key is owed its revocation")
 	}
 }
 

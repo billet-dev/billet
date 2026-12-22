@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -86,16 +87,14 @@ func TestARealVolumeIsOneDeployments(t *testing.T) {
 		)
 
 		// BOTH FOUND NO MARKER before either makes its own, or the round proves nothing of two at once.
-		var met sync.WaitGroup
-
-		met.Add(2)
+		var met atomic.Int32
 
 		together := make(chan struct{})
 
-		go func() { met.Wait(); close(together) }()
-
 		ready := func(ctx context.Context) error {
-			met.Done()
+			if met.Add(1) == 2 {
+				close(together)
+			}
 
 			select {
 			case <-together:
@@ -114,6 +113,10 @@ func TestARealVolumeIsOneDeployments(t *testing.T) {
 		wg.Wait()
 
 		refused := 0
+
+		if got := met.Load(); got != 2 {
+			t.Fatalf("%d deployments came to mark the group, want both: %v", got, errs)
+		}
 
 		for _, err := range errs {
 			switch {

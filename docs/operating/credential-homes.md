@@ -71,7 +71,7 @@ A refusal names the other deployment's id. Billet never removes another deployme
 
 **If both deployments are in use**, one of them moves to a volume of its own; homes do not move with it. If only the other's marker is there, that is this one. On the one that moves:
 
-1. End its workspaces, and wait until its controller has revoked their keys: `billet check` on its host then prints no line that says home keys are owed their revocation. A key still owed when the configuration changes is never revoked, since the controller revokes a key only in the volume it was given in.
+1. End its workspaces, and wait until its controller has revoked their keys: `billet check` on its host then prints `no home key is owed its revocation`, which it says before it asks the cluster, so also when it goes on to refuse the volume. Any other answer, or none, is not proof. A key still owed when the configuration changes is never revoked, since the controller revokes a key only in the volume it was given in.
 2. Change its `server.workspaces.homes.cephfs`, restart its controller and any standby, and confirm with `billet check` that it names the new volume.
 3. If its marker is in the old volume, remove it as in step 2 below, and run `billet check` on the deployment that stays.
 

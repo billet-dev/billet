@@ -534,7 +534,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 
 		// THE KEYS OWED THEIR REVOCATION BEFORE EITHER STORE IS ASKED: a store this host cannot
 		// reach is when the count matters most.
-		reportOwedHomeKeys(ctx, env, a)
+		reportOwedHomeKeys(ctx, env, a, cfg.HomesBackend() == config.HomesCephFS)
 
 		// WHAT WORKSPACES' CHECKOUTS ARE CHARGED, AND AGAINST WHICH LIMIT (#516): a deployment that
 		// sets none is told so, and one that sets one is told which workspaces it cannot sum.
