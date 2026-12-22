@@ -331,7 +331,7 @@ func TestAHomeIsRecordedRemovedOnlyOnTheClustersProof(t *testing.T) {
 
 	a, homes := &removalLedgerFake{}, &removerFake{}
 
-	r, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", "", time.Now, noSleep)
+	r, err := removeHomeOf(ctx, a, agrees{}, homes, 9, 10, "operator", "", time.Now, noSleep)
 	if err != nil || r.Open || homes.asked != homeFirst {
 		t.Fatalf("removeHome = %+v, %v, asked of %q; want it done, asked of the incarnation read, %s", r, err,
 			homes.asked, homeFirst)
@@ -353,35 +353,35 @@ func TestAHomeIsRecordedRemovedOnlyOnTheClustersProof(t *testing.T) {
 
 	// NO CAP OPENS NOTHING.
 	a, homes = &removalLedgerFake{}, &removerFake{availableErr: ceph.ErrRemovalUnavailable}
-	if _, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", "", time.Now, noSleep); !errors.Is(err, ErrHomeRemovalUnavailable) ||
+	if _, err := removeHomeOf(ctx, a, agrees{}, homes, 9, 10, "operator", "", time.Now, noSleep); !errors.Is(err, ErrHomeRemovalUnavailable) ||
 		len(a.calls) != 0 {
 		t.Fatalf("a missing cap answered %v and asked the ledger %v; want unavailable and nothing opened", err, a.calls)
 	}
 
 	// A PROBE THAT COULD NOT TELL IS NOT READ AS A MISSING CAP, and opens nothing either.
 	a, homes = &removalLedgerFake{}, &removerFake{availableErr: errors.New("signal: killed")}
-	if _, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", "", time.Now, noSleep); err == nil || errors.Is(err,
+	if _, err := removeHomeOf(ctx, a, agrees{}, homes, 9, 10, "operator", "", time.Now, noSleep); err == nil || errors.Is(err,
 		ErrHomeRemovalUnavailable) || len(a.calls) != 0 {
 		t.Fatalf("a probe that could not tell answered %v and asked the ledger %v", err, a.calls)
 	}
 
 	// A REFUSED ADMISSION REMOVES NOTHING.
 	a, homes = &removalLedgerFake{beginErr: alloc.ErrHomeRemovalRefused}, &removerFake{}
-	if _, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", "", time.Now, noSleep); !errors.Is(err, alloc.ErrHomeRemovalRefused) ||
+	if _, err := removeHomeOf(ctx, a, agrees{}, homes, 9, 10, "operator", "", time.Now, noSleep); !errors.Is(err, alloc.ErrHomeRemovalRefused) ||
 		slices.Contains(homes.calls, "remove org 9 user 10") {
 		t.Fatalf("a refused admission answered %v and asked the cluster %v; want nothing removed", err, homes.calls)
 	}
 
 	// AN OPEN REMOVAL IS NAMED WHEN THE CAP IS GONE, since starts wait on it.
 	a, homes = &removalLedgerFake{open: "r0"}, &removerFake{availableErr: ceph.ErrRemovalUnavailable}
-	if r, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", "", time.Now, noSleep); !errors.Is(err, ErrHomeRemovalUnavailable) ||
+	if r, err := removeHomeOf(ctx, a, agrees{}, homes, 9, 10, "operator", "", time.Now, noSleep); !errors.Is(err, ErrHomeRemovalUnavailable) ||
 		r.ID != "r0" || !strings.Contains(err.Error(), "removal r0 is open") {
 		t.Fatalf("a missing cap under an open removal answered %+v, %v; want it named", r, err)
 	}
 
 	// A PLACE MOVED BEFORE ANYTHING IS ASKED asks nothing: the cluster reached now is not the home's.
 	a, homes = &removalLedgerFake{}, &removerFake{places: []string{"cephfs a homes/billet", "cephfs b homes/billet"}}
-	if r, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", "", time.Now, noSleep); err == nil || !r.Open ||
+	if r, err := removeHomeOf(ctx, a, agrees{}, homes, 9, 10, "operator", "", time.Now, noSleep); err == nil || !r.Open ||
 		slices.Contains(homes.calls, "remove org 9 user 10") {
 		t.Fatalf("a removal whose place moved before it asked = %+v, %v, the cluster asked %v; want it open, nothing "+
 			"removed", r, err, homes.calls)
@@ -390,7 +390,7 @@ func TestAHomeIsRecordedRemovedOnlyOnTheClustersProof(t *testing.T) {
 	// A PROOF TAKEN WHILE THE PLACE MOVED IS NO PROOF: the removal stays open.
 	a, homes = &removalLedgerFake{}, &removerFake{places: []string{"cephfs a homes/billet", "cephfs a homes/billet",
 		"cephfs b homes/billet"}}
-	if r, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", "", time.Now, noSleep); err == nil || !r.Open ||
+	if r, err := removeHomeOf(ctx, a, agrees{}, homes, 9, 10, "operator", "", time.Now, noSleep); err == nil || !r.Open ||
 		!slices.Contains(homes.calls, "remove org 9 user 10") || !strings.HasPrefix(a.calls[len(a.calls)-1], "note r1 ") {
 		t.Fatalf("a removal proved after its place moved = %+v, %v, ledger %v; want it open", r, err, a.calls)
 	}
@@ -398,7 +398,7 @@ func TestAHomeIsRecordedRemovedOnlyOnTheClustersProof(t *testing.T) {
 	// A REMOVAL THAT COULD NOT BE PROVED STAYS OPEN, saying why.
 	a, homes = &removalLedgerFake{}, &removerFake{removeErr: errors.New("the home could not be read")}
 
-	r, err = removeHomeOf(ctx, a, homes, 9, 10, "operator", "", time.Now, noSleep)
+	r, err = removeHomeOf(ctx, a, agrees{}, homes, 9, 10, "operator", "", time.Now, noSleep)
 	if err == nil || !r.Open || len(a.calls) != 4 || !strings.HasPrefix(a.calls[3], "note r1 ") ||
 		!strings.Contains(a.calls[3], "the home could not be read") {
 		t.Fatalf("an unproved removal = %+v, %v, ledger %v; want it open with its reason", r, err, a.calls)
@@ -424,7 +424,7 @@ func TestACephFSRemovalNamedIsResumedNeverAdmitted(t *testing.T) {
 
 	a, homes := &removalLedgerFake{}, &removerFake{}
 
-	r, err := removeHomeOf(ctx, a, homes, 9, 10, "operator ana", "r9", time.Now, noSleep)
+	r, err := removeHomeOf(ctx, a, agrees{}, homes, 9, 10, "operator ana", "r9", time.Now, noSleep)
 	if err != nil || r.ID != "r9" || r.Open || len(a.calls) != 4 ||
 		a.calls[0] != "resume r9 cephfs cephfs fsid homes/billet operator ana" ||
 		!strings.HasPrefix(a.calls[3], "finish r9 by operator ana: ") {
@@ -435,7 +435,7 @@ func TestACephFSRemovalNamedIsResumedNeverAdmitted(t *testing.T) {
 	// NO ONE THE TRAIL CAN NAME: refused before the cluster is asked anything.
 	a, homes = &removalLedgerFake{}, &removerFake{}
 
-	if _, err := removeHomeOf(ctx, a, homes, 9, 10, " ", "", time.Now, noSleep); !errors.Is(err, alloc.ErrHomeRemovalRefused) ||
+	if _, err := removeHomeOf(ctx, a, agrees{}, homes, 9, 10, " ", "", time.Now, noSleep); !errors.Is(err, alloc.ErrHomeRemovalRefused) ||
 		len(homes.calls) != 0 || len(a.calls) != 0 {
 		t.Fatalf("a removal by no one: %v, the cluster asked %v, the ledger %v; want it refused, nothing asked", err,
 			homes.calls, a.calls)
@@ -454,7 +454,7 @@ func TestACephFSRemovalNamedIsResumedNeverAdmitted(t *testing.T) {
 	} {
 		homes = &removerFake{availableErr: ceph.ErrRemovalUnavailable}
 
-		_, err := removeHomeOf(ctx, tc.ledger, homes, 9, 10, "operator ana", "r9", time.Now, noSleep)
+		_, err := removeHomeOf(ctx, tc.ledger, agrees{}, homes, 9, 10, "operator ana", "r9", time.Now, noSleep)
 		if err == nil || !strings.Contains(err.Error(), tc.says) || errors.Is(err, alloc.ErrHomeRemovalRefused) ==
 			tc.unread || slices.Contains(homes.calls, "remove org 9 user 10") {
 			t.Errorf("%s, no cap, r9 named: %v; want it saying %q, refused %t, nothing removed", name, err, tc.says,
@@ -466,7 +466,7 @@ func TestACephFSRemovalNamedIsResumedNeverAdmitted(t *testing.T) {
 	a, homes = &removalLedgerFake{openErr: errors.New("the ledger is away")},
 		&removerFake{availableErr: ceph.ErrRemovalUnavailable}
 
-	if _, err := removeHomeOf(ctx, a, homes, 9, 10, "operator ana", "", time.Now, noSleep); err == nil ||
+	if _, err := removeHomeOf(ctx, a, agrees{}, homes, 9, 10, "operator ana", "", time.Now, noSleep); err == nil ||
 		!strings.Contains(err.Error(), "whether a removal of the owner's home is open could not be read") {
 		t.Fatalf("no cap and the ledger unread: %v; want it saying the open removal could not be read", err)
 	}
@@ -474,7 +474,7 @@ func TestACephFSRemovalNamedIsResumedNeverAdmitted(t *testing.T) {
 	// A NAME THE TRAIL CANNOT HOLD: refused before the cluster is asked.
 	a, homes = &removalLedgerFake{}, &removerFake{}
 
-	if _, err := removeHomeOf(ctx, a, homes, 9, 10, "operator \xff", "r9", time.Now, noSleep); !errors.Is(err,
+	if _, err := removeHomeOf(ctx, a, agrees{}, homes, 9, 10, "operator \xff", "r9", time.Now, noSleep); !errors.Is(err,
 		alloc.ErrHomeRemovalRefused) || len(homes.calls) != 0 {
 		t.Fatalf("a removal by an invalid name: %v, the cluster asked %v; want it refused, nothing asked", err,
 			homes.calls)
@@ -483,7 +483,7 @@ func TestACephFSRemovalNamedIsResumedNeverAdmitted(t *testing.T) {
 	a, homes = &removalLedgerFake{beginErr: fmt.Errorf("%w: removal r9 is not open", alloc.ErrHomeRemovalRefused)},
 		&removerFake{}
 
-	if _, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", "r9", time.Now, noSleep); !errors.Is(err, alloc.ErrHomeRemovalRefused) ||
+	if _, err := removeHomeOf(ctx, a, agrees{}, homes, 9, 10, "operator", "r9", time.Now, noSleep); !errors.Is(err, alloc.ErrHomeRemovalRefused) ||
 		slices.Contains(homes.calls, "remove org 9 user 10") {
 		t.Fatalf("a refused resume: %v, the cluster asked %v; want it refused, nothing removed", err, homes.calls)
 	}
@@ -579,7 +579,7 @@ func TestACephFSRemovalIsHeldByItsRun(t *testing.T) {
 	done := make(chan answer, 1)
 
 	go func() {
-		r, err := removeHomeOf(ctx, f.a, held, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
+		r, err := removeHomeOf(ctx, f.a, agrees{}, held, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
 		done <- answer{r, err}
 	}()
 
@@ -617,7 +617,7 @@ func TestACephFSRemovalIsHeldByItsRun(t *testing.T) {
 	// ANOTHER RUN, and an abandon, while it holds it: refused, nothing removed.
 	other := &heldRemover{}
 
-	if got, err := removeHomeOf(ctx, f.a, other, 9, 10, "operator bo", "", f.clock.now, f.sleepFor); !errors.Is(err,
+	if got, err := removeHomeOf(ctx, f.a, agrees{}, other, 9, 10, "operator bo", "", f.clock.now, f.sleepFor); !errors.Is(err,
 		alloc.ErrHomeRemovalRefused) || other.removed != 0 || got.Run != open.Run {
 		t.Errorf("a second run while the first holds the removal: %+v, %v, %d removals; want it refused, none, the "+
 			"removal answered as it stands, held by the first", got, err, other.removed)
@@ -696,7 +696,7 @@ func TestAnAbandonOfACephFSRemovalHoldsItAndWaitsOutAStep(t *testing.T) {
 					holding = removalOf(t, f.a, 10, r.ID)
 
 					// A RUN ASKED WHILE THE ABANDON WAITS: refused, the abandon's claim held.
-					if _, err := removeHomeOf(ctx, f.a, &heldRemover{}, 9, 10, "operator bo", "", f.clock.now,
+					if _, err := removeHomeOf(ctx, f.a, agrees{}, &heldRemover{}, 9, 10, "operator bo", "", f.clock.now,
 						f.sleepFor); !errors.Is(err, alloc.ErrHomeRemovalRefused) {
 						t.Errorf("a run while the abandon waits: %v; want it refused", err)
 					}
@@ -754,7 +754,7 @@ func TestARunWhoseClaimPassedByTheWallClockAsksNothing(t *testing.T) {
 	for _, jump := range []time.Duration{removalStepBound, removalStepFence + time.Second} {
 		f.past()
 
-		r, err := removeHomeOf(ctx, clockJumpLedger{f.a, f.clock, jump}, homes, 9, 10, "operator ana", "",
+		r, err := removeHomeOf(ctx, clockJumpLedger{f.a, f.clock, jump}, agrees{}, homes, 9, 10, "operator ana", "",
 			f.clock.now, f.sleepFor)
 		if err == nil || homes.removed != 0 || !r.Open {
 			t.Fatalf("a run whose wall clock stepped %v: %+v, %v, %d asks of the cluster; want it refused, nothing "+
@@ -768,7 +768,7 @@ func TestARunWhoseClaimPassedByTheWallClockAsksNothing(t *testing.T) {
 	jumped := 60 * time.Second
 	part := &heldRemover{}
 
-	if _, err := removeHomeOf(ctx, clockJumpLedger{f.a, f.clock, jumped}, part, 9, 10, "operator ana", "",
+	if _, err := removeHomeOf(ctx, clockJumpLedger{f.a, f.clock, jumped}, agrees{}, part, 9, 10, "operator ana", "",
 		f.clock.now, f.sleepFor); err != nil || part.removed != 1 || part.deadline.IsZero() || part.left <= 0 ||
 		part.left > removalStepBound-jumped+time.Second {
 		t.Fatalf("a run whose wall clock stepped %v: %v, %d asks, %v left; want the cluster asked once under at most "+
@@ -800,7 +800,7 @@ func TestARunThatLostItsClaimRecordsNothing(t *testing.T) {
 	done := make(chan answer, 1)
 
 	go func() {
-		r, err := removeHomeOf(ctx, f.a, held, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
+		r, err := removeHomeOf(ctx, f.a, agrees{}, held, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
 		done <- answer{r, err}
 	}()
 
@@ -813,7 +813,7 @@ func TestARunThatLostItsClaimRecordsNothing(t *testing.T) {
 	// THE FIRST'S WINDOW PASSES; A SECOND CARRIES IT OUT.
 	f.past()
 
-	second, err := removeHomeOf(ctx, f.a, &heldRemover{}, 9, 10, "operator bo", "", f.clock.now, f.sleepFor)
+	second, err := removeHomeOf(ctx, f.a, agrees{}, &heldRemover{}, 9, 10, "operator bo", "", f.clock.now, f.sleepFor)
 	if err != nil || second.Open {
 		t.Fatalf("the second run: %+v, %v; want the removal done", second, err)
 	}
@@ -873,7 +873,7 @@ func TestARunsTimeLeftIsSpentByAStall(t *testing.T) {
 		return f.clock.now()
 	}
 
-	if _, err := removeHomeOf(ctx, clockJumpLedger{f.a, f.clock, jump}, homes, 9, 10, "operator ana", "",
+	if _, err := removeHomeOf(ctx, clockJumpLedger{f.a, f.clock, jump}, agrees{}, homes, 9, 10, "operator ana", "",
 		clock, f.sleepFor); err != nil || homes.removed != 1 {
 		t.Fatalf("the run: %v, %d asks; want it done", err, homes.removed)
 	}
@@ -908,7 +908,7 @@ func TestARunSupersededWhileItAskedRecordsNothing(t *testing.T) {
 		t.Cleanup(release)
 
 		go func() {
-			r, err := removeHomeOf(ctx, f.a, held, 9, 10, by, "", f.clock.now, f.sleepFor)
+			r, err := removeHomeOf(ctx, f.a, agrees{}, held, 9, 10, by, "", f.clock.now, f.sleepFor)
 			done <- answer{r, err}
 		}()
 
@@ -973,7 +973,7 @@ func TestACephFSRunReadsItsRemovalBackAsTheLedgerWritesOne(t *testing.T) {
 
 	a, homes := &removalLedgerFake{damaged: true}, &removerFake{}
 
-	if _, err := removeHomeOf(t.Context(), a, homes, 9, 10, "operator ana", "", time.Now, noSleep); !errors.Is(err,
+	if _, err := removeHomeOf(t.Context(), a, agrees{}, homes, 9, 10, "operator ana", "", time.Now, noSleep); !errors.Is(err,
 		alloc.ErrHomeRemovalDamaged) {
 		t.Fatalf("a run whose removal reads back damaged: %v; want it said so", err)
 	}
@@ -1001,12 +1001,12 @@ func TestARunWhoseClaimIsRefusedAnswersTheRemovalAsItStands(t *testing.T) {
 	homes := &heldRemover{}
 
 	other := func() {
-		if _, err := removeHomeOf(ctx, f.a, &heldRemover{}, 9, 10, "operator bo", "", f.clock.now, f.sleepFor); err != nil {
+		if _, err := removeHomeOf(ctx, f.a, agrees{}, &heldRemover{}, 9, 10, "operator bo", "", f.clock.now, f.sleepFor); err != nil {
 			t.Errorf("the other run: %v", err)
 		}
 	}
 
-	got, err := removeHomeOf(ctx, racingClaimLedger{f.a, other}, homes, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
+	got, err := removeHomeOf(ctx, racingClaimLedger{f.a, other}, agrees{}, homes, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
 	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || homes.removed != 0 || got.Open || !got.Removed {
 		t.Fatalf("a run whose claim was refused: %+v, %v, %d asks; want it refused, nothing asked, the removal "+
 			"answered done as it stands", got, err, homes.removed)
@@ -1071,7 +1071,7 @@ func TestATakeoverOfADeletingRemovalWaitsAStepFirst(t *testing.T) {
 			t.Error("the cluster was asked before the takeover's wait")
 		}
 
-		if _, err := removeHomeOf(ctx, f.a, &heldRemover{}, 9, 10, "operator bo", "", f.clock.now,
+		if _, err := removeHomeOf(ctx, f.a, agrees{}, &heldRemover{}, 9, 10, "operator bo", "", f.clock.now,
 			noSleep); !errors.Is(err, alloc.ErrHomeRemovalRefused) {
 			t.Errorf("a run while the takeover waits: %v; want it refused", err)
 		}
@@ -1079,7 +1079,7 @@ func TestATakeoverOfADeletingRemovalWaitsAStepFirst(t *testing.T) {
 		return f.sleepFor(ctx, d)
 	}
 
-	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", f.clock.now, sleep)
+	got, err := removeHomeOf(ctx, f.a, agrees{}, homes, 9, 10, "operator ana", "", f.clock.now, sleep)
 	if err != nil || !got.Removed || homes.removed != 1 || homes.asked != homeFirst {
 		t.Fatalf("the takeover: %+v, %v, %d asks of %q; want it done, the cluster asked once, of %s", got, err,
 			homes.removed, homes.asked, homeFirst)
@@ -1122,7 +1122,7 @@ func TestARunThatFindsItsRemovalMovedToDeletingAsksNothing(t *testing.T) {
 		}
 	}
 
-	got, err := removeHomeOf(ctx, racingClaimLedger{f.a, moved}, homes, 9, 10, "operator ana", "", f.clock.now,
+	got, err := removeHomeOf(ctx, racingClaimLedger{f.a, moved}, agrees{}, homes, 9, 10, "operator ana", "", f.clock.now,
 		f.sleepFor)
 	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "moved removal") ||
 		homes.removed != 0 || !got.Open {
@@ -1149,7 +1149,7 @@ func TestARunWhoseDeletesClaimIsRefusedAsksNothing(t *testing.T) {
 	ctx := t.Context()
 	homes := &heldRemover{}
 
-	got, err := removeHomeOf(ctx, refusingDeleteLedger{f.a}, homes, 9, 10, "operator ana", "", f.clock.now,
+	got, err := removeHomeOf(ctx, refusingDeleteLedger{f.a}, agrees{}, homes, 9, 10, "operator ana", "", f.clock.now,
 		f.sleepFor)
 	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || homes.removed != 0 || !got.Open ||
 		got.Phase != alloc.HomeRemovalAdmitted {
@@ -1184,7 +1184,7 @@ func TestATakeoverSupersededWhileItWaitsAsksNothing(t *testing.T) {
 		return ctx.Err()
 	}
 
-	_, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", f.clock.now, sleep)
+	_, err := removeHomeOf(ctx, f.a, agrees{}, homes, 9, 10, "operator ana", "", f.clock.now, sleep)
 	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || homes.removed != 0 {
 		t.Fatalf("a takeover superseded while it waited: %v, %d asks; want it refused, nothing asked", err,
 			homes.removed)
@@ -1203,7 +1203,7 @@ func TestARunWhoseClaimReadsBackDamagedAsksNothing(t *testing.T) {
 
 	a, homes := &removalLedgerFake{badWindow: true}, &removerFake{}
 
-	_, err := removeHomeOf(t.Context(), a, homes, 9, 10, "operator ana", "", time.Now, noSleep)
+	_, err := removeHomeOf(t.Context(), a, agrees{}, homes, 9, 10, "operator ana", "", time.Now, noSleep)
 	if !errors.Is(err, alloc.ErrHomeRemovalDamaged) || slices.Contains(homes.calls, "remove org 9 user 10") ||
 		slices.Contains(a.calls, "deleting r1") {
 		t.Fatalf("a run whose claim reads back damaged: %v, the cluster asked %v, the ledger %v; want it said "+
@@ -1234,7 +1234,7 @@ func TestARunWhoseHostSleptPastItsWindowAsksNothing(t *testing.T) {
 		return f.clock.now()
 	}
 
-	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", clock, f.sleepFor)
+	got, err := removeHomeOf(ctx, f.a, agrees{}, homes, 9, 10, "operator ana", "", clock, f.sleepFor)
 	if err == nil || homes.removed != 0 || !got.Open || reads < 4 {
 		t.Fatalf("a run whose host slept past its window: %+v, %v, %d asks, %d reads of the clock; want it refused, "+
 			"nothing asked, the removal open", got, err, homes.removed, reads)
@@ -1263,7 +1263,7 @@ func TestARunsDeleteExtendsItsWindowFromItsOwnTime(t *testing.T) {
 		return f.clock.now()
 	}
 
-	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", clock, f.sleepFor)
+	got, err := removeHomeOf(ctx, f.a, agrees{}, homes, 9, 10, "operator ana", "", clock, f.sleepFor)
 	if err != nil || !got.Removed || homes.removed != 1 {
 		t.Fatalf("the run: %+v, %v, %d asks; want it done", got, err, homes.removed)
 	}
@@ -1332,7 +1332,7 @@ func TestARunWhoseHostSleptPartOfItsWindowAsksUnderWhatIsLeft(t *testing.T) {
 		return f.clock.now()
 	}
 
-	if _, err := removeHomeOf(ctx, f.a, live, 9, 10, "operator ana", "", clock, f.sleepFor); err != nil ||
+	if _, err := removeHomeOf(ctx, f.a, agrees{}, live, 9, 10, "operator ana", "", clock, f.sleepFor); err != nil ||
 		homes.removed != 1 {
 		t.Fatalf("the run: %v, %d asks; want it done", err, homes.removed)
 	}
@@ -1377,7 +1377,7 @@ func TestARunsDeadlineIsTakenBeforeItsDeletesClaim(t *testing.T) {
 		left    time.Duration
 	)
 
-	if _, err := removeHomeOf(ctx, deadlineLedger{f.a, &claimed, &left}, homes, 9, 10, "operator ana", "",
+	if _, err := removeHomeOf(ctx, deadlineLedger{f.a, &claimed, &left}, agrees{}, homes, 9, 10, "operator ana", "",
 		f.clock.now, f.sleepFor); err != nil || homes.removed != 1 {
 		t.Fatalf("the run: %v, %d asks; want it done", err, homes.removed)
 	}
@@ -1423,7 +1423,7 @@ func TestARunAsksOnlyWhileTheLedgerStillSaysTheRemovalIsItsOwn(t *testing.T) {
 		return f.clock.now()
 	}
 
-	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", clock, f.sleepFor)
+	got, err := removeHomeOf(ctx, f.a, agrees{}, homes, 9, 10, "operator ana", "", clock, f.sleepFor)
 	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || homes.removed != 0 || !got.Removed {
 		t.Fatalf("a run whose removal another finished before it asked: %+v, %v, %d asks; want it refused, nothing "+
 			"asked, the removal read back done", got, err, homes.removed)
@@ -1488,7 +1488,7 @@ func TestARunAsksOnlyUnderItsOwnRunAndWindow(t *testing.T) {
 				return f.clock.now()
 			}
 
-			got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", clock, f.sleepFor)
+			got, err := removeHomeOf(ctx, f.a, agrees{}, homes, 9, 10, "operator ana", "", clock, f.sleepFor)
 			if !errors.Is(err, alloc.ErrHomeRemovalRefused) || homes.removed != 0 || !got.Open {
 				t.Fatalf("a run whose removal came to name %s: %+v, %v, %d asks; want it refused, nothing asked",
 					name, got, err, homes.removed)
@@ -1519,7 +1519,7 @@ func TestATakeoverWhosePlaceMovedWhileItWaitedAsksNothing(t *testing.T) {
 		return f.sleepFor(ctx, d)
 	}
 
-	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", f.clock.now, sleep)
+	got, err := removeHomeOf(ctx, f.a, agrees{}, homes, 9, 10, "operator ana", "", f.clock.now, sleep)
 	if err == nil || homes.removed != 0 || !got.Open {
 		t.Fatalf("a takeover whose place moved while it waited: %+v, %v, %d asks; want it refused, nothing asked",
 			got, err, homes.removed)
@@ -1591,7 +1591,7 @@ func TestARunChecksItsPlaceAfterItsDeletesClaim(t *testing.T) {
 			held := &heldRemover{}
 			homes := loggingRemover{held, &log}
 
-			got, err := removeHomeOf(ctx, orderLedger{f.a, &log, held, moveTo}, homes, 9, 10, "operator ana", "",
+			got, err := removeHomeOf(ctx, orderLedger{f.a, &log, held, moveTo}, agrees{}, homes, 9, 10, "operator ana", "",
 				f.clock.now, f.sleepFor)
 
 			if moveTo != "" {
@@ -1659,7 +1659,7 @@ func TestATakeoverReadsItsPlaceUnderALiveDeadline(t *testing.T) {
 			return ctx.Err()
 		}
 
-		got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", f.clock.now, sleep)
+		got, err := removeHomeOf(ctx, f.a, agrees{}, homes, 9, 10, "operator ana", "", f.clock.now, sleep)
 		if err != nil || !got.Removed || homes.removed != 1 {
 			t.Fatalf("a takeover after its wait: %+v, %v, %d asks; want it done", got, err, homes.removed)
 		}
@@ -1860,7 +1860,7 @@ func TestARestoredCephFSRemovalRemovesNoHomeGivenSince(t *testing.T) {
 			// A RUN THAT LEFT IT DELETING: its delete claimed, the cluster's answer lost.
 			cluster.fail = errors.New("signal: killed")
 
-			if _, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now,
+			if _, err := removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator ana", r.ID, f.clock.now,
 				f.sleepFor); err == nil {
 				t.Fatal("the run whose ask failed answered nil")
 			}
@@ -1880,13 +1880,13 @@ func TestARestoredCephFSRemovalRemovesNoHomeGivenSince(t *testing.T) {
 			// A REMOVAL BOUND TO NONE IS CLOSED ONLY ON ITS HOME'S ABSENCE, proved here once the home is gone.
 			cluster.home = ""
 
-			done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
+			done, err := removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
 			if err != nil || !done.Removed || len(cluster.removed) != 0 {
 				t.Fatalf("%s: the removal of a home absent: %+v, %v, removed %v; want it done, nothing removed",
 					backup, done, err, cluster.removed)
 			}
 		} else {
-			done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
+			done, err := removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
 			if err != nil || !done.Removed || !slices.Equal(cluster.removed, []string{homeFirst}) {
 				t.Fatalf("%s: the removal: %+v, %v, removed %v; want it carried out", backup, done, err,
 					cluster.removed)
@@ -1910,7 +1910,7 @@ func TestARestoredCephFSRemovalRemovesNoHomeGivenSince(t *testing.T) {
 
 		removed := len(cluster.removed)
 
-		got, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
+		got, err := removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
 		if !errors.Is(err, alloc.ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "abandon") ||
 			len(cluster.removed) != removed || cluster.home != homeSince {
 			t.Fatalf("%s: the restored removal resumed against the home given since: %+v, %v, removed %v, home %q; "+
@@ -1926,7 +1926,7 @@ func TestARestoredCephFSRemovalRemovesNoHomeGivenSince(t *testing.T) {
 
 		// AND A COMMAND NAMING NO REMOVAL, which goes on with the one open, refused the same way, the removal as
 		// it was restored.
-		if _, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator bob", "", f.clock.now,
+		if _, err := removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator bob", "", f.clock.now,
 			f.sleepFor); !errors.Is(err, alloc.ErrHomeRemovalRefused) || len(cluster.removed) != removed ||
 			cluster.home != homeSince {
 			t.Fatalf("%s: an unnamed command against the restored removal: %v, removed %v; want it refused, nothing "+
@@ -1959,7 +1959,7 @@ func TestARunAsksOnlyTheIncarnationItsRemovalIsBoundTo(t *testing.T) {
 	// READ AS ITS OWN INCARNATION WHEN THE RUN BEGAN, ANOTHER AT ITS ASK: refused at the ask, saying to abandon.
 	cluster.home, cluster.reads = homeSince, []string{homeFirst}
 
-	got, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
+	got, err := removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
 	if !errors.Is(err, ceph.ErrHomeGivenSince) || !strings.Contains(err.Error(), "abandon") ||
 		len(cluster.removed) != 0 || cluster.home != homeSince || !got.Open || got.Removed {
 		t.Fatalf("a run whose home is another incarnation at its ask: %+v, %v, removed %v; want it refused at the "+
@@ -1976,7 +1976,7 @@ func TestARunAsksOnlyTheIncarnationItsRemovalIsBoundTo(t *testing.T) {
 	cluster.home, cluster.reads = homeFirst, []string{""}
 	f.past()
 
-	got, err = removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
+	got, err = removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
 	if !errors.Is(err, ErrHomeAppeared) || errors.Is(err, ceph.ErrRemovalUnbound) ||
 		!strings.Contains(err.Error(), "--removal "+r.ID) ||
 		len(cluster.removed) != 0 || cluster.home != homeFirst || !got.Open || got.Removed {
@@ -1988,7 +1988,7 @@ func TestARunAsksOnlyTheIncarnationItsRemovalIsBoundTo(t *testing.T) {
 	cluster.home = homeFirst
 	f.past()
 
-	if got, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor); err != nil ||
+	if got, err := removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor); err != nil ||
 		!got.Removed || !slices.Equal(cluster.removed, []string{homeFirst}) {
 		t.Fatalf("a run of its own incarnation: %+v, %v, removed %v; want it carried out", got, err, cluster.removed)
 	}
@@ -2057,7 +2057,7 @@ func TestARunThatSleptWithTheClustersAnswerRemovesNothing(t *testing.T) {
 			ctx := t.Context()
 			f.past()
 
-			done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator bob", id, f.clock.now, f.sleepFor)
+			done, err := removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator bob", id, f.clock.now, f.sleepFor)
 			if err != nil || !done.Removed || !slices.Equal(cluster.removed, []string{homeFirst}) {
 				t.Errorf("the run that took it over: %+v, %v, removed %v; want it carried out", done, err,
 					cluster.removed)
@@ -2103,7 +2103,7 @@ func TestARunThatSleptWithTheClustersAnswerRemovesNothing(t *testing.T) {
 		cluster.between = func() { slept(t, f, cluster, r.ID) }
 		before := len(cluster.removed)
 
-		_, err = removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
+		_, err = removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
 
 		cluster.mu.Lock()
 		removedNow, home := len(cluster.removed), cluster.home
@@ -2186,7 +2186,7 @@ func TestAnOwnersRequestOfARemovedIncarnationIsCouldNotTell(t *testing.T) {
 	}
 
 	cluster := &incarnationCluster{home: homeFirst}
-	if done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", "", f.clock.now, f.sleepFor); err != nil ||
+	if done, err := removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator ana", "", f.clock.now, f.sleepFor); err != nil ||
 		!done.Removed {
 		t.Fatalf("the operator's removal: %+v, %v", done, err)
 	}
@@ -2225,7 +2225,7 @@ func TestARemovalAnsweredWithoutReadyProvesNothing(t *testing.T) {
 	f := newRunFixture(t)
 	ctx := t.Context()
 
-	got, err := removeHomeOf(ctx, f.a, readylessRemover{&heldRemover{}}, 9, 10, "operator ana", "", f.clock.now,
+	got, err := removeHomeOf(ctx, f.a, agrees{}, readylessRemover{&heldRemover{}}, 9, 10, "operator ana", "", f.clock.now,
 		f.sleepFor)
 	if err == nil || !strings.Contains(err.Error(), "without asking whether the run still held it") ||
 		!got.Open || got.Removed {
@@ -2256,7 +2256,7 @@ func TestALostCephFSAdmissionKeepsItsRemovalsID(t *testing.T) {
 	a := &removalLedgerFake{}
 	homes := &removerFake{}
 
-	got, err := removeHomeOf(t.Context(), lostAdmissionLedger{a}, homes, 9, 10, "operator ana", "", time.Now,
+	got, err := removeHomeOf(t.Context(), lostAdmissionLedger{a}, agrees{}, homes, 9, 10, "operator ana", "", time.Now,
 		noSleep)
 	if !errors.Is(err, ErrRemovalUnread) || got.ID != "r1" || slices.Contains(homes.calls, "remove org 9 user 10") {
 		t.Fatalf("a lost admission: %+v, %v, the cluster asked %v; want its id with could-not-tell, nothing asked",
@@ -2282,7 +2282,7 @@ func TestARestoredBoundRemovalFinishesOnItsHomesAbsence(t *testing.T) {
 	}
 
 	cluster.fail = errors.New("signal: killed")
-	if _, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor); err == nil {
+	if _, err := removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor); err == nil {
 		t.Fatal("the run whose ask failed answered nil")
 	}
 
@@ -2299,7 +2299,7 @@ func TestARestoredBoundRemovalFinishesOnItsHomesAbsence(t *testing.T) {
 	restore := f.snapshot(t, r.ID)
 	f.past()
 
-	if done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor); err != nil ||
+	if done, err := removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor); err != nil ||
 		!done.Removed {
 		t.Fatalf("the removal carried out: %+v, %v", done, err)
 	}
@@ -2320,7 +2320,7 @@ func TestARestoredBoundRemovalFinishesOnItsHomesAbsence(t *testing.T) {
 		return f.sleepFor(ctx, d)
 	}
 
-	done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, sleep)
+	done, err := removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator ana", r.ID, f.clock.now, sleep)
 	if !slices.Equal(waited, []time.Duration{removalStepFence}) {
 		t.Fatalf("the takeover waited %v; want one step, %v", waited, removalStepFence)
 	}
@@ -2483,7 +2483,7 @@ func TestACommandThatReadTheHomeAbsentRemovesNoneGivenWhileItWaited(t *testing.T
 		}
 	}}
 
-	got, err := removeHomeOf(ctx, ledger, cluster, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
+	got, err := removeHomeOf(ctx, ledger, agrees{}, cluster, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
 	if !errors.Is(err, ErrHomeAppeared) || got.ID != asked.ID || !got.Open || len(cluster.removed) != 0 ||
 		cluster.home != homeSince {
 		t.Fatalf("a command that read the home absent, the owner's request opened meanwhile: %+v, %v, removed %v; "+
@@ -2496,7 +2496,7 @@ func TestACommandThatReadTheHomeAbsentRemovesNoneGivenWhileItWaited(t *testing.T
 
 	f.past()
 
-	if done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", asked.ID, f.clock.now,
+	if done, err := removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator ana", asked.ID, f.clock.now,
 		f.sleepFor); err != nil || !done.Removed || !slices.Equal(cluster.removed, []string{homeSince}) {
 		t.Fatalf("the request carried out by its id: %+v, %v, removed %v; want it done", done, err, cluster.removed)
 	}
@@ -2534,7 +2534,7 @@ func TestARunReadsItsOwnOwnersHome(t *testing.T) {
 	ctx := t.Context()
 	cluster := &incarnationCluster{home: homeFirst, readErr: errors.New("signal: killed")}
 
-	if _, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", "", f.clock.now, f.sleepFor); err == nil ||
+	if _, err := removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator ana", "", f.clock.now, f.sleepFor); err == nil ||
 		len(cluster.removed) != 0 {
 		t.Fatalf("a run whose read failed: %v, removed %v; want it refused, nothing removed", err, cluster.removed)
 	}
@@ -2545,7 +2545,7 @@ func TestARunReadsItsOwnOwnersHome(t *testing.T) {
 
 	cluster.readErr = nil
 
-	done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
+	done, err := removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
 	if err != nil || !done.Removed || done.Org != 9 || done.User != 10 || done.Target != homeFirst {
 		t.Fatalf("the run: %+v, %v; want owner 9/10's removal, bound to %s, done", done, err, homeFirst)
 	}
@@ -2779,7 +2779,7 @@ func TestARunThatCouldNotReadTheHomeNamesTheRemovalOpen(t *testing.T) {
 
 	cluster := &incarnationCluster{home: homeFirst, readErr: errors.New("signal: killed")}
 
-	got, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator bob", "", f.clock.now, f.sleepFor)
+	got, err := removeHomeOf(ctx, f.a, agrees{}, cluster, 9, 10, "operator bob", "", f.clock.now, f.sleepFor)
 	if err == nil || got.ID != r.ID || !got.Open || !strings.Contains(err.Error(), r.ID) || len(cluster.removed) != 0 {
 		t.Fatalf("a run that could not read the home: %+v, %v, removed %v; want the open removal named, nothing done",
 			got, err, cluster.removed)

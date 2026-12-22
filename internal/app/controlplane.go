@@ -702,6 +702,12 @@ func (c *Controller) ServeWire(ctx context.Context, fleet FleetForgotten, adopte
 				place: config.EFSHomesPlace(efs.Region, efs.FileSystemID)}
 		}
 
+		// A CEPHFS HOME'S REMOVAL IS CONFIRMED FROM THE LEDGER THIS CONTROLLER CLAIMED, at its claim (#2295).
+		if cp.cfg.HomesBackend() == config.HomesCephFS {
+			opServer.removals = &operatorRemovals{ledger: cp.allocator, epoch: c.claim.Epoch,
+				deployment: cp.deployment}
+		}
+
 		serveOperator(ctx, cp.cfg, opServer)
 	})
 
