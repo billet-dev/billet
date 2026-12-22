@@ -290,20 +290,22 @@ func TestABuildWhoseHostMovedStoreFails(t *testing.T) {
 		"on another store": {"ceph:elsewhere/billet-cache", workspace.GoldenFailed, 0},
 		"naming none":      {"", workspace.GoldenBuilding, 1},
 	} {
-		a, g, b, _ := limitedBuildAt(t, alloc.StorageLimits{}, nodeapi.VersionGoldenRootHold)
+		a, g, b, epoch := limitedBuildAt(t, alloc.StorageLimits{}, nodeapi.VersionGoldenRootHold)
 
-		epoch, err := a.RegisterNode(ctx, alloc.NodeRegistration{
-			Name: netHost, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
-			RunsWorkspaces: tc.store != "", BuildsGoldens: tc.store != "", GoldenStore: tc.store, Incarnation: "one",
-			WireMin: 12, WireMax: nodeapi.VersionGoldenRootHold, WireVersion: nodeapi.VersionGoldenRootHold,
-		})
-		if err != nil {
-			t.Fatalf("%s: RegisterNode: %v", name, err)
+		// AS ITS PROCESS IS REGISTERED, which a cordon does not hide: the ledger's placeable hosts are not asked.
+		w := &fingerprintWire{}
+		c := holdController(t, a, epoch, nodeapi.VersionGoldenRootHold, w)
+		w.targets[netHost] = nodeplane.WorkspaceTarget{Node: netHost, Incarnation: "one", LedgerEpoch: epoch,
+			Wire: nodeapi.VersionGoldenRootHold, Store: tc.store}
+
+		if err := c.launchBuild(ctx, g, b); err != nil {
+			t.Fatalf("%s: launchBuild: %v", name, err)
 		}
 
-		w := &fingerprintWire{}
-		if err := holdController(t, a, epoch, nodeapi.VersionGoldenRootHold, w).launchBuild(ctx, g, b); err != nil {
-			t.Fatalf("%s: launchBuild: %v", name, err)
+		// ITS CHARGE GOES WITH IT, or the host could never drain.
+		if builder, err := a.WorkspaceCompute(ctx, b.ID); err != nil ||
+			(builder.Phase == workspace.PhaseRefused) != (tc.want == workspace.GoldenFailed) {
+			t.Errorf("%s: its builder is %s (%v)", name, builder.Phase, err)
 		}
 
 		if got, err := a.Golden(ctx, g.ID); err != nil || got.State != tc.want || len(w.asked) != tc.asked {

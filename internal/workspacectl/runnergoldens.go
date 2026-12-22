@@ -202,6 +202,8 @@ type goldensView struct {
 	published []workspace.Golden
 	unsettled []workspace.Golden
 	stores    map[string]string
+	// wires is the wire each such host's process speaks.
+	wires map[string]int
 }
 
 // Pass retires every runner golden no forking tier owns, then keeps each forking tier's, a tier's
@@ -226,8 +228,10 @@ func (r *RunnerGoldens) Pass(ctx context.Context) error {
 	}
 
 	view.stores = make(map[string]string, len(nodes))
+	view.wires = make(map[string]int, len(nodes))
+
 	for _, n := range nodes {
-		view.stores[n.Name] = n.Store
+		view.stores[n.Name], view.wires[n.Name] = n.Store, n.Wire
 	}
 
 	r.stale.keep(view.published)
@@ -328,7 +332,7 @@ func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensVi
 	// no oftener than runnerStaleEvery a tier, and after a replacement that failed only once the failure's
 	// wait has passed; it is restored meanwhile where it still can be, and retired once its successor is
 	// published.
-	unrestorable := current != nil && r.unrestorable(ctx, t, current, view.stores)
+	unrestorable := current != nil && r.unrestorable(ctx, t, current, view)
 	stale := current != nil && (r.stale.Reported(current.ID) || unrestorable) && !r.now().Before(r.staleUntil[t.Label])
 
 	if (current != nil && !stale) || pending || r.now().Before(r.waitUntil[t.Label]) {
@@ -461,9 +465,10 @@ func (r *RunnerGoldens) copy(ctx context.Context, t *config.Tier, g *workspace.G
 // fingerprint is not recorded yet (a node restarted and not yet asked again) is could-not-tell, which keeps
 // it, as does a read that failed and a tier none of whose hosts holds a copy.
 // A holder registered on another store than the golden's restores it no more (#2397), its launches delivered without
-// it; one whose registration names no store is could-not-tell.
+// it; nor does one whose process speaks a wire below the golden's (nodeapi.RunnerGoldenWire). One whose registration
+// names no store, or that is not placeable now, is could-not-tell.
 func (r *RunnerGoldens) unrestorable(ctx context.Context, t *config.Tier, g *workspace.Golden,
-	stores map[string]string,
+	view goldensView,
 ) bool {
 	nodes, err := r.alloc.TierNodes(ctx, *t)
 	if err != nil {
@@ -480,25 +485,38 @@ func (r *RunnerGoldens) unrestorable(ctx context.Context, t *config.Tier, g *wor
 		return false
 	}
 
-	var holders int
+	// REBUILT ONLY FOR WHAT A REBUILD MENDS: a holder on another store or kernel. Hosts merely below the wire would
+	// be given another golden they restore no more than this one.
+	var mended bool
 
 	for _, node := range nodes {
 		if copies[node] != workspace.CopyPresent {
 			continue
 		}
 
-		holders++
+		if store := view.stores[node]; store != "" && store != g.StoreID {
+			mended = true
 
-		if stores[node] != "" && stores[node] != g.StoreID {
 			continue
 		}
 
-		if f, ok := fingerprints[node]; !ok || f == g.Evidence.Fingerprint {
+		f, ok := fingerprints[node]
+		if !ok {
+			return false
+		}
+
+		if f != g.Evidence.Fingerprint {
+			mended = true
+
+			continue
+		}
+
+		if wire, known := view.wires[node]; !known || wire >= nodeapi.RunnerGoldenWire(g.RootDisk) {
 			return false
 		}
 	}
 
-	return holders > 0
+	return mended
 }
 
 // runnerGoldenOf says whether g is t's own runner golden: its image, its shape and its root's size

@@ -361,19 +361,7 @@ func TestARunnerGoldenIsDeliveredOnlyToAProcessOnItsStore(t *testing.T) {
 			go func() { launched <- p.NewRunner().Launch(t.Context(), lease, dispatch.Job{RequestID: 7}) }()
 
 			// QUEUED BEFORE THE REPLACEMENT REGISTERS, or the test stages no race.
-			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
-				p.mu.Lock()
-				queued := len(p.nodes["n1"].queue)
-				p.mu.Unlock()
-
-				if queued == 1 {
-					break
-				}
-
-				if time.Now().After(deadline) {
-					t.Fatal("the launch was never queued")
-				}
-			}
+			queuedOne(t, p, "n1")
 
 			register("i2", tc.replaced, tc.wire)
 
@@ -420,10 +408,20 @@ func TestACommandOfAGoldenGoesOnlyToItsStore(t *testing.T) {
 
 			node := releasedNode()
 			node.Provider, node.Version, node.MinVersion = config.ProviderFirecracker, nodeapi.Version, nodeapi.MinVersion
-			node.Workspaces = &nodeapi.WorkspaceCapability{Runs: true, Browsers: true, Builds: true, Store: tc.on}
 
-			if _, err := p.Register(t.Context(), node); err != nil {
-				t.Fatalf("register: %v", err)
+			register := func(incarnation, store string) {
+				node.Incarnation = incarnation
+				node.Workspaces = &nodeapi.WorkspaceCapability{Runs: true, Browsers: true, Builds: true, Store: store}
+
+				if _, err := p.Register(t.Context(), node); err != nil {
+					t.Fatalf("register: %v", err)
+				}
+			}
+
+			register("i1", runnerStore)
+
+			if target, ok := p.WorkspaceTargetOf(node.Node); !ok || target.Store != runnerStore {
+				t.Errorf("the host's target names store %q, want its registration's", target.Store)
 			}
 
 			type answer struct {
@@ -442,6 +440,10 @@ func TestACommandOfAGoldenGoesOnlyToItsStore(t *testing.T) {
 				answered <- answer{res, err}
 			}()
 
+			// QUEUED ON ITS STORE, AND TAKEN BY WHATEVER REPLACED IT.
+			queuedOne(t, p, node.Node)
+			register("i2", tc.on)
+
 			pollCtx, cancel := context.WithCancel(t.Context())
 			polled := make(chan nodeapi.Command, 1)
 
@@ -453,8 +455,9 @@ func TestACommandOfAGoldenGoesOnlyToItsStore(t *testing.T) {
 
 			select {
 			case cmd := <-polled:
-				if !tc.taken || cmd.Kind != kind {
-					t.Errorf("%s on %s: the process was given %s, want nothing", kind, name, cmd.Kind)
+				if !tc.taken || cmd.Kind != kind || cmd.Workspace.Store != runnerStore {
+					t.Errorf("%s on %s: the process was given %s naming store %q, want it given %t naming its golden's",
+						kind, name, cmd.Kind, cmd.Workspace.Store, tc.taken)
 				}
 
 				if err := p.Result(node.Node, node.Incarnation, nodeapi.CommandResult{ID: cmd.ID, OK: true,
@@ -493,4 +496,23 @@ func browserNetworkFor(kind nodeapi.CommandKind) *nodeapi.WorkspaceNetwork {
 	}
 
 	return &nodeapi.WorkspaceNetwork{Public: true}
+}
+
+// queuedOne waits until node's queue holds one command.
+func queuedOne(t *testing.T, p *Plane, node string) {
+	t.Helper()
+
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		p.mu.Lock()
+		queued := len(p.nodes[node].queue)
+		p.mu.Unlock()
+
+		if queued == 1 {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("the command was never queued")
+		}
+	}
 }

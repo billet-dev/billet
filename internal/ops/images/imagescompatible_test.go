@@ -696,6 +696,29 @@ func TestOnlyTheImagesOwnFailureAsksForAReplacement(t *testing.T) {
 	// ended this run's guest, but never written its report.
 	stillHeld := func() error { return nil }
 	moved := func() error { return errors.New("now names a different file") }
+
+	// MOVED ONCE LAUNCHED, AND TAKEN AGAIN BY THE CLEANUP'S HOLD, as lock.hold does: asked after it, the lock looks kept.
+	retaking := func(backend *completionBackend) (*completionBackend, func() error, func() error) {
+		lost := false
+		backend.onLaunch = func() { lost = true }
+
+		return backend, func() error {
+				lost = false
+
+				return nil
+			}, func() error {
+				if lost {
+					return moved()
+				}
+
+				return nil
+			}
+	}
+
+	silent, silentHold, silentKept := retaking(stopped(""))
+	killed, killedHold, killedKept := retaking(stopped(""))
+	killed.launchErr = errors.New("the jailer was killed")
+
 	unlaunched := stopped("")
 	unlaunched.launchErr = errors.New("the jailer was killed")
 
@@ -703,8 +726,9 @@ func TestOnlyTheImagesOwnFailureAsksForAReplacement(t *testing.T) {
 		err         error
 		replacement bool
 	}{
-		"silent, its lock moved": {run(stopped(""), nil, passes, nil, moved, "now names a different file", ""), false},
-		"not launched, its lock moved": {run(unlaunched, nil, passes, nil, moved, "now names a different file", ""),
+		"silent, its lock moved": {run(silent, nil, passes, silentHold, silentKept, "now names a different file", ""),
+			false},
+		"not launched, its lock moved": {run(killed, nil, passes, killedHold, killedKept, "now names a different file", ""),
 			false},
 		"not launched": {run(unlaunched, nil, passes, nil, stillHeld, "the jailer was killed", ""), true},
 		"passed, its lock lost before its cleanup": {run(stopped("ok"), nil, passes, lostAfter, nil, "",

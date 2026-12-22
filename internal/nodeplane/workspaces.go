@@ -35,6 +35,9 @@ type WorkspaceTarget struct {
 	Provider    config.ProviderKind
 	// Homes are the homes backends the registered process said it attaches.
 	Homes []string
+	// Store is the store the registered process said its goldens are in (#2397), "" for none, placeable or not:
+	// a cordoned host's as much as another's.
+	Store string
 }
 
 // ServesHome reports whether the process said it attaches the homes backend kind.
@@ -58,7 +61,7 @@ func (p *Plane) WorkspaceTargetOf(name string) (WorkspaceTarget, bool) {
 
 	return WorkspaceTarget{
 		Node: n.name, Incarnation: n.incarnation, LedgerEpoch: n.ledgerEpoch, Wire: n.wireVersion,
-		Provider: n.provider, Homes: slices.Clone(n.homes),
+		Provider: n.provider, Homes: slices.Clone(n.homes), Store: n.goldenStore,
 	}, true
 }
 

@@ -324,22 +324,6 @@ func (c *Controller) rootBytesWire(g workspace.Golden) int {
 	return 0
 }
 
-// registeredStore is the store node's registration names, "" where it names none or is not placeable.
-func (c *Controller) registeredStore(ctx context.Context, node string) (string, error) {
-	nodes, err := c.alloc.WorkspaceNodes(ctx)
-	if err != nil {
-		return "", err
-	}
-
-	for _, n := range nodes {
-		if n.Name == node {
-			return n.Store, nil
-		}
-	}
-
-	return "", nil
-}
-
 // buildBelowItsDiskWire fails g's build, rather than wait, where its host's node process is now below
 // the wire its capture reads its disk at under a storage limit (#516), and says it did, so nothing is
 // sent it: it was placed on a process at that wire, and one that replaced it below would build a golden
@@ -349,11 +333,12 @@ func (c *Controller) buildBelowItsDiskWire(ctx context.Context, g workspace.Gold
 ) {
 	// ONE WHOSE HOST IS REGISTERED ON ANOTHER STORE NOW FAILS TOO (#2397): nothing of the store it was placed in is
 	// made there, and the plane delivers it to no such process. A host that names none is could-not-tell.
-	if store, err := c.registeredStore(ctx, b.Node); err != nil {
-		return false, err
-	} else if store != "" && g.StoreID != "" && store != g.StoreID {
+	// READ OF THE PROCESS REGISTERED, never of the hosts placement would choose from: a cordoned host keeps its build
+	// charged, and could never drain.
+	if target, ok := c.wire.WorkspaceTargetOf(b.Node); ok && target.Store != "" && g.StoreID != "" &&
+		target.Store != g.StoreID {
 		return true, c.failUnlaunched(ctx, g, b, fmt.Sprintf("it was placed in store %s, and its host is registered "+
-			"on %s now", g.StoreID, store))
+			"on %s now", g.StoreID, target.Store))
 	}
 
 	want := c.rootBytesWire(g)

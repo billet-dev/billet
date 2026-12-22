@@ -113,7 +113,11 @@ func newRunnerHarness(t *testing.T) *runnerHarness {
 
 	for i := range regs {
 		reg := &regs[i]
-		reg.WireMin, reg.WireMax, reg.WireVersion = 12, alloc.WorkspaceWireVersion, alloc.WorkspaceWireVersion
+		// SAYING ITS GUEST-DISKS RULES HOLD, which an untrusted tier needs of a host at this wire.
+		reg.GuestDisks = config.GuestDisksHolds
+		// AT THE WIRE THAT RESTORES A RUNNER GOLDEN, below which no launch is delivered one, and no higher: a disk's
+		// is sizedRunnerHarness's.
+		reg.WireMin, reg.WireMax, reg.WireVersion = 12, nodeapi.VersionRunnerGolden, nodeapi.VersionRunnerGolden
 
 		epoch, err := h.a.RegisterNode(t.Context(), *reg)
 		if err != nil {
@@ -1306,23 +1310,42 @@ func TestARunnerGoldenWhoseHoldersMovedStoreIsUnrestorable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := h.a.RecordNodeFingerprint(ctx, runnerPeer, h.epochs[runnerPeer], g.FingerprintKey(),
-		netFingerprint); err != nil {
-		t.Fatal(err)
+	for _, node := range []string{netHost, runnerPeer} {
+		if err := h.a.RecordNodeFingerprint(ctx, node, h.epochs[node], g.FingerprintKey(), netFingerprint); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	tier := runnerTier("small", config.StartSnapshot)
 
+	sized := g
+	sized.RootDisk = 80 * config.GiB
+
+	// ONE NO HOLDER'S FINGERPRINT IS RECORDED FOR.
+	unread := sized
+	unread.Image = "ubuntu-2404-x64@g1"
+
 	for name, tc := range map[string]struct {
+		golden        workspace.Golden
 		builder, peer string
+		wire          int
 		want          bool
 	}{
-		"both moved":                           {"ceph:b/pool", "ceph:b/pool", true},
-		"the builder moved, the peer restores": {"ceph:b/pool", netStore, false},
-		"the peer moved, the builder unknown":  {"", "ceph:b/pool", false},
+		"both moved":                           {g, "ceph:b/pool", "ceph:b/pool", nodeapi.Version, true},
+		"the builder moved, the peer restores": {g, "ceph:b/pool", netStore, nodeapi.VersionRunnerGolden, false},
+		"the peer moved, the builder unknown":  {g, "", "ceph:b/pool", nodeapi.Version, false},
+		"the builder moved, the peer below the wire of a disk": {sized, "ceph:b/pool", netStore,
+			nodeapi.VersionGoldenDisk - 1, true},
+		"the builder moved, the peer below the wire and its fingerprint unknown": {unread, "ceph:b/pool", netStore,
+			nodeapi.VersionGoldenDisk - 1, false},
+		"both on its store, below the wire of a disk": {sized, netStore, netStore, nodeapi.VersionGoldenDisk - 1,
+			false},
+		"the builder moved, the peer at the wire of a disk": {sized, "ceph:b/pool", netStore,
+			nodeapi.VersionGoldenDisk, false},
 	} {
-		stores := map[string]string{netHost: tc.builder, runnerPeer: tc.peer}
-		if got := h.r.unrestorable(ctx, &tier, &g, stores); got != tc.want {
+		view := goldensView{stores: map[string]string{netHost: tc.builder, runnerPeer: tc.peer},
+			wires: map[string]int{netHost: tc.wire, runnerPeer: tc.wire}}
+		if got := h.r.unrestorable(ctx, &tier, &tc.golden, view); got != tc.want {
 			t.Errorf("%s: unrestorable %t, want %t", name, got, tc.want)
 		}
 	}

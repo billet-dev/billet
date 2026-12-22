@@ -1255,3 +1255,61 @@ func publishOneVCPUGolden(t *testing.T, h *contextHarness) {
 		t.Fatalf("publish the one-vCPU golden: %v", err)
 	}
 }
+
+// NO PROFILE IS PUSHED TO A HOST REGISTERED ON ANOTHER STORE THAN THE SESSION'S GOLDEN (#2397), whose process would
+// never be delivered the start: nothing is asked of it, and once it is on the golden's store both are.
+func TestNoProfileIsPushedToAHostOnAnotherStore(t *testing.T) {
+	t.Parallel()
+
+	h := newContextHarness(t)
+
+	first, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID, Persist: true})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	h.pass(t)
+
+	if err := h.c.Release(t.Context(), first.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	h.pass(t)
+
+	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	on := func(store string) (launches, pushes int) {
+		h.wire.mu.Lock()
+		h.wire.store, h.wire.asked = store, nil
+		h.wire.mu.Unlock()
+
+		// THE REFUSAL MAY BE THE PASS'S ERROR; what was asked and pushed is what is judged.
+		if err := h.passed(t); err != nil && !strings.Contains(err.Error(), "is registered on store") {
+			t.Fatalf("a pass on %s: %v", store, err)
+		}
+
+		h.wire.mu.Lock()
+		defer h.wire.mu.Unlock()
+
+		for _, k := range h.wire.asked {
+			if k == nodeapi.CommandBrowserLaunch {
+				launches++
+			}
+		}
+
+		pushed, _, _ := h.profiles.calls()
+
+		return launches, len(pushed)
+	}
+
+	if launches, pushes := on("ceph:elsewhere/cache"); launches != 0 || pushes != 0 {
+		t.Errorf("a host on another store was asked %d starts and pushed %d profiles, want none", launches, pushes)
+	}
+
+	if launches, pushes := on(store); launches != 1 || pushes != 1 {
+		t.Errorf("a host on the golden's store was asked %d starts and pushed %d profiles, want one each", launches,
+			pushes)
+	}
+}

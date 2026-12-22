@@ -180,10 +180,7 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 	// runner cold rather than failing a launch a cold boot serves.
 	// AND OF A TIER NAMING A DISK ONLY TO ONE THAT RESTORES IT AT NONE (#1895): an older node names the
 	// tier's disk on its fork, which its restore refuses, and boots it cold after a restore asked for nothing.
-	goldenWire := nodeapi.VersionRunnerGolden
-	if tier.Disk > 0 {
-		goldenWire = nodeapi.VersionGoldenDisk
-	}
+	goldenWire := nodeapi.RunnerGoldenWire(tier.Disk)
 
 	var (
 		golden      *nodeapi.RunnerGolden

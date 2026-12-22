@@ -1108,6 +1108,13 @@ func (c *Controller) start(ctx context.Context, s browser.Session, cmp workspace
 		return err
 	}
 
+	// NOR IS A HOST REGISTERED ON ANOTHER STORE THAN THE GOLDEN'S (#2397), whose process would never be delivered the
+	// start: no profile is opened and pushed to it.
+	if target, ok := c.wire.WorkspaceTargetOf(cmp.Node); ok && target.Store != "" && target.Store != g.StoreID {
+		return fmt.Errorf("session %s's host %s is registered on store %s, and its golden is in %s", s.ID, cmp.Node,
+			target.Store, g.StoreID)
+	}
+
 	// A FETCH ONLY FOR A START NOT YET HANDED TO ITS HOST, OF A GOLDEN ITS STORE SHARES,
 	// as a workspace's start asks it.
 	if cmp.Phase == workspace.PhasePlaced && g.Shared {
