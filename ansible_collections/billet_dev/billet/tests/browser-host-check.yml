@@ -487,10 +487,13 @@
         sleep 60 & live=$!
         trap 'kill "$live" 2>/dev/null || :; rm -rf "$work"' EXIT
         # The child is this shell until it has execed.
-        for _ in 1 2 3 4 5 6 7 8 9 10; do
-          case $(readlink "/proc/$live/exe") in */sh|*/dash|*/bash) sleep 0.2 ;; *) break ;; esac
+        tries=0
+        while running=$(readlink "/proc/$live/exe"); do
+          case $running in */sh|*/dash|*/bash) ;; *) break ;; esac
+          tries=$((tries + 1))
+          [ "$tries" -lt 150 ] || { echo "the stand-in shaper never execed" >&2; exit 1; }
+          sleep 0.2
         done
-        running=$(readlink "/proc/$live/exe")
         case "$SHAPER" in live) said=$live ;; *) said=$SHAPER ;; esac
         printf '#!/bin/sh\n[ "$*" = "show --property=MainPID --value billet-uplink.service" ] || exit 9\necho %s\nexit %s\n' \
           "$said" "$ANSWER" >"$work/systemctl"
@@ -498,8 +501,10 @@
         case "$INSTALLED" in same) ln "$running" "$work/billet" 2>/dev/null || ln -s "$running" "$work/billet" ;;
           other) : >"$work/billet" ;; esac
         question=$(printf '%s' "$QUESTION" | sed "s|/usr/bin/billet|$work/billet|")
+        # The question has to say nothing: an error of the shell is not an answer.
         got=0
-        PATH="$work:$PATH" /bin/sh -c "$question" || got=1
+        PATH="$work:$PATH" /bin/sh -c "$question" 2>"$work/said" || got=$?
+        [ ! -s "$work/said" ] || { cat "$work/said" >&2; exit 1; }
         echo "$got"
       environment:
         QUESTION: "{{ billet_browser_check_moved['ansible.builtin.command'].argv[2] }}"

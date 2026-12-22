@@ -358,7 +358,7 @@
   when: not (item.1.skipped | default(false))
 
 # THE UPLINK SHAPER IS SEEN ONTO THE BILLET THE TRANSACTION LEFT, as `billet
-# host-upgrade` sees it (RestartUplink): one that became it by itself is left alone,
+# host-upgrade` does (RestartUplink): one that became it by itself is left alone,
 # its shaping never off the line (#2463), and one that did not, an earlier release's
 # or one that is not running, is restarted. Here and not in uplink.yml, which a
 # rollback or a recovery ends this converge before. Only where it is enabled, because
@@ -374,7 +374,9 @@
   become: true
 
 # BY THE FILE ITS PROCESS RUNS, which is the installed one once it has moved; it looks
-# every second. Anything unread is a shaper that did not move, and is restarted.
+# every second. Anything unread is a shaper that did not move, and is restarted. Errors
+# are ignored as well as never failed, because the ansible-core versions the collection
+# supports differ on whether retries that ran out fail a task whose failed_when is false.
 - name: Wait for the uplink shaper to become the installed billet
   ansible.builtin.command:
     argv:
@@ -383,12 +385,15 @@
       - >-
         pid=$(systemctl show --property=MainPID --value billet-uplink.service) &&
         [ "${pid:-0}" -gt 0 ] && [ "/proc/$pid/exe" -ef /usr/bin/billet ]
+    # $pid is the shell's, never one of the environment's put in first.
+    expand_argument_vars: false
   register: billet_uplink_moved_after_upgrade
   until: billet_uplink_moved_after_upgrade.rc == 0
   retries: 5
   delay: 1
   changed_when: false
   failed_when: false
+  ignore_errors: true
   when: billet_uplink_enabled_after_upgrade.rc == 0
   become: true
 

@@ -525,15 +525,52 @@
           {{ (lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/uplink.yml') | from_yaml
               | selectattr('name', 'equalto', "Shape this host's share of the uplink") | first).block
              | selectattr('name', 'equalto', 'Run the uplink shaper') | first }}
-        # Whatever the transaction or its recovery does with the shaper besides reading its pid.
-        billet_uplink_acts: >-
-          {{ (billet_upgrade_task.block + billet_host_recovery_tasks) | map('to_json') | select('search', 'billet-uplink')
-             | reject('search', '"systemctl", "show", "--property=MainPID", "--value", "billet-uplink.service"') | list }}
+        billet_uplink_enabled: "{{ billet_host_finalization_tasks | selectattr('name', 'equalto', 'Ask whether the uplink shaper is enabled here') | first }}"
+        billet_uplink_read_upgrade: >-
+          {{ billet_upgrade_task.block | selectattr('name', 'equalto', "Read the uplink shaper's main process before waiting for billet processes") | first }}
+        billet_uplink_read_recovery: >-
+          {{ billet_host_recovery_tasks | selectattr('name', 'equalto', "Read the uplink shaper's main process before waiting for billet processes") | first }}
+        # EVERY TASK THAT NAMES THE SHAPER, a pid kept in a variable included, and what can
+        # reach it without naming it: a unit pattern, or a kill by name.
+        billet_uplink_names: >-
+          {{ (billet_upgrade_task.block + billet_upgrade_task.rescue | default([]) + billet_host_recovery_tasks)
+             | map('to_json') | select('search', 'uplink|billet-[*]|pkill|killall') | map('from_json')
+             | map(attribute='name', default='a block') | list }}
+        billet_uplink_finalize_names: >-
+          {{ billet_host_finalization_tasks | map('to_json') | select('search', 'uplink|billet-[*]|pkill|killall') | map('from_json')
+             | map(attribute='name', default='a block') | list }}
+        billet_uplink_included: >-
+          {{ (lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/upgrade-recover.yml')
+              ~ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/request-node-drain.yml')
+              ~ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/node-ending.yml')
+              ~ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/release-node-drain.yml')) is search('uplink') }}
+        billet_uplink_pid_argv: [systemctl, show, --property=MainPID, --value, billet-uplink.service]
         billet_uplink_after_upgrade: !unsafe "{{ 'started' if billet_uplink_moved_after_upgrade.rc == 0 else 'restarted' }}"
         billet_uplink_after_unit: !unsafe "{{ 'restarted' if billet_uplink_install.changed else 'started' }}"
       ansible.builtin.assert:
         that:
-          - billet_uplink_acts | length == 0
+          - >-
+            billet_uplink_names == ["Read the uplink shaper's main process before waiting for billet processes",
+            'Wait for operator commands started before the fence to finish',
+            "Read the uplink shaper's main process before waiting for billet processes",
+            'Wait for every billet process started before executable removal to finish']
+          - >-
+            billet_uplink_finalize_names == ['Ask whether the uplink shaper is enabled here',
+            'Wait for the uplink shaper to become the installed billet', 'Start the uplink shaper again after the transaction',
+            'Say the uplink shaper did not start again after the transaction']
+          - not billet_uplink_included
+          - billet_uplink_read_upgrade['ansible.builtin.command'].argv == billet_uplink_pid_argv
+          - billet_uplink_read_upgrade.register == 'billet_uplink_pid_before_ledger_backup'
+          - billet_uplink_read_upgrade.failed_when is false
+          - billet_uplink_read_recovery['ansible.builtin.command'].argv == billet_uplink_pid_argv
+          - billet_uplink_read_recovery.register == 'billet_uplink_pid_before_recovery'
+          - billet_uplink_read_recovery.failed_when is false
+          - billet_uplink_enabled['ansible.builtin.command'].argv == ['systemctl', 'is-enabled', '--quiet', 'billet-uplink.service']
+          - billet_uplink_enabled.register == 'billet_uplink_enabled_after_upgrade'
+          - billet_uplink_enabled.failed_when is false
+          - billet_uplink_moved.when == 'billet_uplink_enabled_after_upgrade.rc == 0'
+          - billet_uplink_restart.when == 'billet_uplink_enabled_after_upgrade.rc == 0'
+          - billet_uplink_restart['ansible.builtin.systemd_service'].name == 'billet-uplink.service'
           - billet_upgrade_names.index('Hide the old executable before establishing the maintenance fence') < billet_upgrade_names.index("Read the uplink shaper's main process before waiting for billet processes")
           - billet_upgrade_names.index("Read the uplink shaper's main process before waiting for billet processes") < billet_upgrade_names.index('Wait for operator commands started before the fence to finish')
           - billet_recovery_names.index('Hide the installed executable while recovery owns the ledger') < billet_recovery_names.index("Read the uplink shaper's main process before waiting for billet processes")
@@ -541,6 +578,8 @@
           - billet_finalization_names.index('Prove committed services are stably active') < billet_finalization_names.index('Wait for the uplink shaper to become the installed billet')
           - billet_finalization_names.index('Wait for the uplink shaper to become the installed billet') < billet_finalization_names.index('Start the uplink shaper again after the transaction')
           - billet_uplink_moved.failed_when is false
+          - billet_uplink_moved.ignore_errors is true
+          - billet_uplink_moved['ansible.builtin.command'].expand_argument_vars is false
           - billet_uplink_moved.until == 'billet_uplink_moved_after_upgrade.rc == 0'
           - billet_uplink_moved.register == 'billet_uplink_moved_after_upgrade'
           - billet_uplink_restart['ansible.builtin.systemd_service'].state == billet_uplink_after_upgrade
