@@ -219,7 +219,7 @@ func startMonLeftStopped(ctx context.Context, env cli.Env, cmd hostCommands, pat
 		return err
 	}
 
-	return waitQuorum(ctx, cmd, mon, now)
+	return waitQuorum(ctx, cmd, fsid, mon, now)
 }
 
 // monFacts are what the cluster says about its monitors before one is stopped.
@@ -231,8 +231,8 @@ type monFacts struct {
 // readMonFacts asks the cluster how many monitors its map holds, whether this one is
 // in quorum, and what it runs. Anything it cannot tell refuses: a monitor not proved
 // in quorum is never stopped.
-func readMonFacts(ctx context.Context, cmd hostCommands, mon string) (monFacts, error) {
-	monitors, err := quorumHolds(ctx, cmd, mon)
+func readMonFacts(ctx context.Context, cmd hostCommands, fsid, mon string) (monFacts, error) {
+	monitors, err := quorumHolds(ctx, cmd, fsid, mon)
 	if err != nil {
 		return monFacts{}, err
 	}
@@ -256,9 +256,10 @@ func readMonFacts(ctx context.Context, cmd hostCommands, mon string) (monFacts, 
 	return f, nil
 }
 
-// quorumHolds proves mon in the cluster's quorum and answers how many monitors the
+// quorumHolds proves the cluster answering is fsid's, since the monitor about to be stopped is named by fsid and
+// the answer comes from whichever ceph.conf's addresses reach, and proves mon in the cluster's quorum and answers how many monitors the
 // cluster's map names.
-func quorumHolds(ctx context.Context, cmd hostCommands, mon string) (int, error) {
+func quorumHolds(ctx context.Context, cmd hostCommands, fsid, mon string) (int, error) {
 	out, err := cmd.run(ctx, cephProgram, "quorum_status", "--connect-timeout", "15", "--format", "json")
 	if err != nil {
 		return 0, fmt.Errorf("ask the cluster for its quorum: %w", err)
@@ -267,6 +268,7 @@ func quorumHolds(ctx context.Context, cmd hostCommands, mon string) (int, error)
 	var quorum struct {
 		QuorumNames []string `json:"quorum_names"`
 		MonMap      struct {
+			FSID string `json:"fsid"`
 			Mons []struct {
 				Name string `json:"name"`
 			} `json:"mons"`
@@ -275,6 +277,11 @@ func quorumHolds(ctx context.Context, cmd hostCommands, mon string) (int, error)
 
 	if err := json.Unmarshal(out, &quorum); err != nil {
 		return 0, fmt.Errorf("read the cluster's quorum: %w", err)
+	}
+
+	if quorum.MonMap.FSID != fsid {
+		return 0, fmt.Errorf("the cluster that answered for its quorum is %q, not %s, so monitor %s is not stopped",
+			quorum.MonMap.FSID, fsid, mon)
 	}
 
 	in := false
@@ -362,7 +369,7 @@ func checkpointMon(ctx context.Context, cmd hostCommands, paths nodeDirs, fsid, 
 		return staging, outage, err
 	}
 
-	if err := waitQuorum(ctx, cmd, mon, now); err != nil {
+	if err := waitQuorum(ctx, cmd, fsid, mon, now); err != nil {
 		return staging, outage, err
 	}
 
@@ -381,11 +388,11 @@ func startMon(ctx context.Context, cmd hostCommands, unit string) error {
 }
 
 // waitQuorum asks until the monitor is in quorum again, or monQuorumWait passes.
-func waitQuorum(ctx context.Context, cmd hostCommands, mon string, now func() time.Time) error {
+func waitQuorum(ctx context.Context, cmd hostCommands, fsid, mon string, now func() time.Time) error {
 	deadline := now().Add(monQuorumWait)
 
 	for {
-		_, err := quorumHolds(ctx, cmd, mon)
+		_, err := quorumHolds(ctx, cmd, fsid, mon)
 		if err == nil {
 			return nil
 		}

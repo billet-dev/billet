@@ -157,6 +157,7 @@ The machine-readable catalog is `retained-drift.json`. Each row binds the comple
 | tasks/ceph.yml / Bootstrap Ceph without opening root SSH | parity:Ceph bootstrap, device selection, daemon accounts, cluster operations and kernel module loading are shared node-host effects (R7.7) |
 | tasks/ceph.yml / Inspect Ceph's current device inventory | parity:Ceph bootstrap, device selection, daemon accounts, cluster operations and kernel module loading are shared node-host effects (R7.7) |
 | tasks/ceph.yml / Add each explicitly named available OSD device | parity:Ceph bootstrap, device selection, daemon accounts, cluster operations and kernel module loading are shared node-host effects (R7.7) |
+| tasks/ceph-declared.yml / Ask the cluster this host reaches which it is | parity:read-only Ceph/RBD observation; exact command and inventory operands are fingerprinted |
 | tasks/ceph.yml / Inspect Ceph pools | parity:read-only Ceph/RBD observation; exact command and inventory operands are fingerprinted |
 | tasks/ceph.yml / Create billet Ceph pools | parity:Ceph bootstrap, device selection, daemon accounts, cluster operations and kernel module loading are shared node-host effects (R7.7) |
 | tasks/ceph.yml / Initialize billet Ceph pools for RBD | parity:Ceph bootstrap, device selection, daemon accounts, cluster operations and kernel module loading are shared node-host effects (R7.7) |

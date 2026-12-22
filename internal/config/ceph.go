@@ -25,6 +25,11 @@ type CephConfig struct {
 	// own search path, which finds /etc/ceph/ceph.conf.
 	ConfPath string `yaml:"conf_path,omitempty"`
 
+	// FSID is the cluster this node's storage is in, by the id Ceph gave it (`ceph fsid`), as its operator
+	// declares it (#2398). Every operation on another cluster is refused, whatever ConfPath reaches; ConfPath
+	// says only how to reach this one. Empty is a node whose cluster is ConfPath's word alone.
+	FSID string `yaml:"fsid,omitempty"`
+
 	// User is the RADOS identity billet authenticates as, WITHOUT the `client.`
 	// prefix.
 	//
@@ -140,6 +145,8 @@ func (p *CephConfig) normalize() {
 	}
 
 	p.ConfPath = strings.TrimSpace(p.ConfPath)
+	// LOWER CASE, as Ceph prints one and as a store is named by it.
+	p.FSID = strings.ToLower(strings.TrimSpace(p.FSID))
 	p.User = strings.TrimSpace(p.User)
 	p.KeyringPath = strings.TrimSpace(p.KeyringPath)
 	p.ImagePool = strings.TrimSpace(p.ImagePool)
@@ -197,6 +204,7 @@ func CheckCeph(p CephConfig) []error {
 	// passed the shape check and was then signed with its padding. Every field is
 	// listed, so adding one to the struct without adding it here is visible.
 	for _, f := range []struct{ field, value string }{
+		{"fsid", p.FSID},
 		{"user", p.User},
 		{"image_pool", p.ImagePool},
 		{"cache_pool", p.CachePool},
@@ -238,6 +246,11 @@ func CheckCeph(p CephConfig) []error {
 		errs = append(errs, checkCephIdentity(user)...)
 	}
 
+	if p.FSID != "" && !IsCephFSID(p.FSID) {
+		errs = append(errs, fmt.Errorf("node.ceph.fsid %q is not a cluster's id: it is the lower-case UUID "+
+			"`ceph fsid` prints, such as 3ca15a40-d93c-4e23-8289-ff75d0d39b85", p.FSID))
+	}
+
 	errs = append(errs, checkCephPool("image_pool", p.ImagePool)...)
 	errs = append(errs, checkCephPool("cache_pool", p.CachePool)...)
 
@@ -255,6 +268,28 @@ func CheckCeph(p CephConfig) []error {
 	errs = append(errs, checkCephPath("keyring_path", p.KeyringPath)...)
 
 	return errs
+}
+
+// IsCephFSID says whether s is a cluster's id as Ceph prints one: a lower-case UUID.
+func IsCephFSID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+
+	for i, r := range s {
+		switch i {
+		case 8, 13, 18, 23:
+			if r != '-' {
+				return false
+			}
+		default:
+			if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+				return false
+			}
+		}
+	}
+
+	return true
 }
 
 // checkCephIdentity refuses an identity that would authenticate as something else.

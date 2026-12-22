@@ -145,6 +145,10 @@ type WorkspaceCapability struct {
 	Builds bool `json:"builds,omitempty"`
 	// Store is the store its goldens share through, ceph:<fsid>/<pool>.
 	Store string `json:"store,omitempty"`
+	// DeclaredFSID is the cluster its operator declared its storage in (node.ceph.fsid), from
+	// VersionDeclaredStore (#2398): the plane refuses a registration whose Store is in another. Absent, it
+	// declares none, and Store is its configuration's word alone.
+	DeclaredFSID string `json:"declared_fsid,omitempty"`
 	// Suspends says its provider suspends and resumes a workspace, takes a view of its
 	// checkout and forks one, the readiness a resume needs among it
 	// (provider.WorkspaceSuspender), sent from VersionWorkspaceSuspends (#1070). It counts

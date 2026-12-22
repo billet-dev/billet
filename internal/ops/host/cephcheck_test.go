@@ -239,6 +239,7 @@ func stubCluster(t *testing.T, minCompat string) {
 		"ceph": "#!/bin/sh\n" +
 			"for a in \"$@\"; do\n" +
 			"  if [ \"$a\" = get-require-min-compat-client ]; then printf '%s\\n' '" + minCompat + "'; exit 0; fi\n" +
+			"  if [ \"$a\" = fsid ]; then echo 3ca15a40-d93c-4e23-8289-ff75d0d39b85; exit 0; fi\n" +
 			"  if [ \"$a\" = dump ]; then echo '{\"fsid\":\"3ca15a40-d93c-4e23-8289-ff75d0d39b85\",\"mons\":" +
 			"[{\"name\":\"a\",\"public_addrs\":{\"addrvec\":[{\"type\":\"v2\",\"addr\":\"10.20.0.5:3300\"}]}}]}'; exit 0; fi\n" +
 			"done\n" +
@@ -436,5 +437,34 @@ func TestTheCheckReadsThePoolAgainstTheConfiguredFill(t *testing.T) {
 
 	if !handed || !built {
 		t.Errorf("the check is handed the configured fill %t, and builds its store with it %t; want both", handed, built)
+	}
+}
+
+// THE CHECK COMPARES THE CLUSTER IT REACHES WITH THE ONE DECLARED (#2398): another fails it, naming both; the declared
+// one is said; and a configuration that declares none passes, told what to declare.
+func TestTheCheckComparesTheClusterWithTheOneDeclared(t *testing.T) {
+	stubCluster(t, "mimic")
+
+	const reached = "3ca15a40-d93c-4e23-8289-ff75d0d39b85"
+
+	for _, tc := range []struct{ declared, said, refused string }{
+		{reached, "cluster  " + reached + ", as node.ceph.fsid declares", ""},
+		{"", "cluster  WARNING: node.ceph.fsid is not set", ""},
+		{"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "", "reaches the cluster " + reached +
+			", and node.ceph.fsid declares bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"},
+	} {
+		var out bytes.Buffer
+
+		env := cli.Env{Stdout: &out, Stderr: &out, Getenv: func(string) string { return "" }}
+
+		err := checkCephCluster(t.Context(), env, &config.CephConfig{User: config.DefaultCephUser,
+			ImagePool: "billet-images", CachePool: "billet-cache", FSID: tc.declared}, 0)
+		if (err != nil) != (tc.refused != "") || (err != nil && !strings.Contains(err.Error(), tc.refused)) {
+			t.Errorf("declaring %q: the check = %v, want refused %q", tc.declared, err, tc.refused)
+		}
+
+		if !strings.Contains(out.String(), tc.said) {
+			t.Errorf("declaring %q: the check said\n%s\nwant %q", tc.declared, out.String(), tc.said)
+		}
 	}
 }
