@@ -104,7 +104,7 @@ func requireRealWorkspaceHost(t *testing.T) (realWorkspaceHost, bool) {
 func (env realWorkspaceHost) build(t *testing.T, deployment string) provider.Provider {
 	t.Helper()
 
-	client, err := ceph.New(env.ceph, ceph.WithMapOwner("e2e-"+deployment[:8]), ceph.WithBinary(env.sandbox.RBD))
+	client, err := ceph.New(env.ceph, ceph.WithMapOwner("e2e-"+deployment[:8]), ceph.WithBinary(env.sandbox.RBD), ceph.WithCephBinary(env.sandbox.Ceph))
 	if err != nil {
 		t.Fatalf("ceph.New: %v", err)
 	}
@@ -143,7 +143,7 @@ func (env realWorkspaceHost) rbdJSON(t *testing.T, into any, args ...string) {
 
 	full := append(append(realsandbox.CephArgs(env.ceph), "--format", "json"), args...)
 
-	out, err := exec.CommandContext(t.Context(), env.sandbox.RBD, full...).Output()
+	out, err := exec.CommandContext(t.Context(), env.sandbox.OwnRBD(), full...).Output()
 	if err != nil {
 		t.Fatalf("rbd %v: %v", args, err)
 	}
@@ -191,7 +191,7 @@ func (env realWorkspaceHost) tidy(t *testing.T, ctx context.Context, args ...str
 	// lock a cleanup breaks is broken without it, as the store's own commands do.
 	full := append(append(realsandbox.CephArgs(env.ceph), "--rbd_blocklist_on_break_lock", "false"), args...)
 
-	if out, err := exec.CommandContext(ctx, env.sandbox.RBD, full...).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, env.sandbox.OwnRBD(), full...).CombinedOutput(); err != nil {
 		t.Logf("cleanup: rbd %v: %v (%s)", args, err, bytes.TrimSpace(out[max(0, len(out)-200):]))
 	}
 }
@@ -204,7 +204,7 @@ func (env realWorkspaceHost) purgeTrashed(t *testing.T, ctx context.Context, nam
 
 	full := append(realsandbox.CephArgs(env.ceph), "--format", "json", "trash", "ls", "--all", env.ceph.CachePool)
 
-	out, err := exec.CommandContext(ctx, env.sandbox.RBD, full...).Output()
+	out, err := exec.CommandContext(ctx, env.sandbox.OwnRBD(), full...).Output()
 	if err != nil {
 		return
 	}

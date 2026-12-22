@@ -176,7 +176,7 @@ func verified(t *testing.T, name string) Sandbox {
 	tag := strings.TrimPrefix(name, "billet-selftest-")
 
 	s := Sandbox{
-		Name: name, Bridge: "bst" + tag, RBD: os.Getenv(EnvRBD), ChrootBase: chrootBase(tag),
+		Name: name, Bridge: "bst" + tag, RBD: os.Getenv(EnvRBD), Ceph: os.Getenv(EnvCeph), ChrootBase: chrootBase(tag),
 		JailUIDMin: jailUIDMin(t), JailUIDCount: DefaultJailUIDCount,
 	}
 
@@ -414,7 +414,7 @@ func runInside(signalled context.Context, t *testing.T, s Sandbox) string {
 	}
 
 	cmd := command(ctx, "ip", args...)
-	cmd.Env = append(os.Environ(), EnvName+"="+s.Name, EnvBridge+"="+s.Bridge, EnvRBD+"="+s.RBD,
+	cmd.Env = append(os.Environ(), EnvName+"="+s.Name, EnvBridge+"="+s.Bridge, EnvRBD+"="+s.RBD, EnvCeph+"="+s.Ceph,
 		EnvChrootBase+"="+s.ChrootBase, fmt.Sprintf("%s=%d", EnvJailUIDMin, s.JailUIDMin), EnvResult+"="+result)
 	std := outerStreams()
 	wireStreams(cmd, std, t.Output())
@@ -883,6 +883,7 @@ func build(setup context.Context, t *testing.T) Sandbox {
 
 	s.RBD, m.hostRBD = rbdThroughTheHost(t, m.records)
 	m.wrapper = s.RBD
+	s.Ceph = recordedCeph(t, m.records)
 
 	waitForResolver(setup, t, s, n)
 
@@ -930,7 +931,10 @@ func rbdThroughTheHost(t *testing.T, records string) (string, string) {
 	script := rbdWrapperScript(records, tools, tools.nsenter+" --net=/proc/1/ns/net --mount=/proc/1/ns/mnt -- "+hostRBD)
 
 	syscall.ForkLock.Lock()
-	err = os.WriteFile(path, []byte(script), 0o755) //nolint:gosec // G306: an executable the inner run execs
+	err = errors.Join(
+		os.WriteFile(path, []byte(script), 0o755),                       //nolint:gosec // G306: an executable the inner run execs
+		os.WriteFile(path+ownSuffix, []byte(ownRBDScript(path)), 0o755), //nolint:gosec // G306: the same
+	)
 	syscall.ForkLock.Unlock()
 
 	if err != nil {
@@ -938,6 +942,41 @@ func rbdThroughTheHost(t *testing.T, records string) (string, string) {
 	}
 
 	return path, hostRBD
+}
+
+// recordedCeph writes a ceph that records each call's arguments under records before it
+// becomes the host's, in the sandbox's own namespaces, and answers it; "" where the host
+// has none.
+func recordedCeph(t *testing.T, records string) string {
+	t.Helper()
+
+	host, err := exec.LookPath("ceph")
+	if err != nil {
+		t.Logf("realsandbox: no ceph on this host, so the sandbox has none: %v", err)
+
+		return ""
+	}
+
+	if !plainPath.MatchString(host) || !plainPath.MatchString(records) {
+		t.Fatalf("realsandbox: the host's ceph at %q or the records at %q cannot be written into a script as they are",
+			host, records)
+	}
+
+	if err := os.Mkdir(filepath.Join(records, cephRecords), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(t.TempDir(), "ceph")
+
+	syscall.ForkLock.Lock()
+	err = os.WriteFile(path, []byte(cephWrapperScript(records, host)), 0o755) //nolint:gosec // G306: an executable the inner run execs
+	syscall.ForkLock.Unlock()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return path
 }
 
 // waitForResolver waits, within a bound, for the sandbox's dnsmasq on its bridge's address

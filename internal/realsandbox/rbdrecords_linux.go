@@ -70,6 +70,7 @@ records=` + records + `
 tmp=$(mktemp "$records/intent.XXXXXXXX") || exit 125
 r="$records/call.$(printf '%012d' "$n").${tmp##*.}"
 { printf '%s\0' "$@" >"$tmp" && mv -f "$tmp" "$r"; } || { rm -f "$tmp"; exit 125; }
+if [ -n "${` + ownCallEnv + `+x}" ]; then : >"$r` + ownRecord + `" || exit 125; fi
 inner='stat=$(cat /proc/$$/stat) || exit 125
 rest=${stat##*) }
 fields=$(IFS=" "; set -f; set -- $rest; [ $# -ge 20 ] && printf "%s %s" "$2" "${20}") || exit 125
@@ -93,6 +94,34 @@ fi
 status=$?
 { printf '%s\n' "$status" >"$r.done.new" && mv -f "$r.done.new" "$r.done"; }
 exit "$status"
+`
+}
+
+// ownCallEnv is what a test's own call carries to the wrapper, set by ownRBDScript alone,
+// and ownRecord the record the wrapper makes of it beside the call's.
+const (
+	ownCallEnv = "BILLET_TEST_SANDBOX_OWN_CALL"
+	ownRecord  = ".own"
+)
+
+// ownRBDScript is the rbd at path for a test's own calls: the same process, so what kills
+// one kills the other.
+func ownRBDScript(path string) string {
+	return "#!/bin/sh\n" + ownCallEnv + "=1 exec " + path + ` "$@"` + "\n"
+}
+
+// cephRecords is the directory, under the rbd's records, each call of the sandbox's ceph is
+// recorded in: its arguments, NUL-separated, a file a call.
+const cephRecords = "ceph"
+
+// cephWrapperScript is the sandbox's ceph: it runs no call it could not record, and takes no
+// cluster from the environment, as the sandbox's rbd takes none.
+func cephWrapperScript(records, host string) string {
+	return `#!/bin/sh
+case "${CEPH_CONF+x}${CEPH_ARGS+x}${CEPH_KEYRING+x}${CEPH_CLUSTER+x}" in ?*) exit 125 ;; esac
+r=$(mktemp ` + records + "/" + cephRecords + `/call.XXXXXXXX) || exit 125
+printf '%s\0' "$@" >"$r" || exit 125
+exec ` + host + ` "$@"
 `
 }
 
@@ -175,6 +204,7 @@ func readRecordedCalls(dir string) ([]recordedCall, []string, error) {
 		name := e.Name()
 
 		switch {
+		case name == cephRecords && e.IsDir():
 		case name == "seq" || name == "seq.lock" || name == "seq.new" || workingRecord(name):
 		case recordName.MatchString(name):
 			c, problem := readRecordedCall(dir, name)
@@ -187,9 +217,9 @@ func readRecordedCalls(dir string) ([]recordedCall, []string, error) {
 
 			calls = append(calls, c)
 		case strings.HasSuffix(name, ".pid") && recordName.MatchString(strings.TrimSuffix(name, ".pid")),
-			strings.HasSuffix(name, ".done") && recordName.MatchString(strings.TrimSuffix(name, ".done")):
-			if _, err := os.Lstat(filepath.Join(dir, strings.TrimSuffix(strings.TrimSuffix(name, ".pid"),
-				".done"))); err != nil {
+			strings.HasSuffix(name, ".done") && recordName.MatchString(strings.TrimSuffix(name, ".done")),
+			strings.HasSuffix(name, ownRecord) && recordName.MatchString(strings.TrimSuffix(name, ownRecord)):
+			if _, err := os.Lstat(filepath.Join(dir, strings.TrimSuffix(name, filepath.Ext(name)))); err != nil {
 				problems = append(problems, name+": recorded beside no intent")
 				calls = append(calls, recordedCall{name: name})
 			}
@@ -218,6 +248,13 @@ func readRecordedCall(dir, name string) (recordedCall, string) {
 	}
 
 	c.call, c.args = parseRBDCall(args), args
+
+	switch _, err := os.Lstat(filepath.Join(dir, name+ownRecord)); {
+	case err == nil:
+		c.own = true
+	case !errors.Is(err, os.ErrNotExist):
+		return c, fmt.Sprintf("%s%s: %v", name, ownRecord, err)
+	}
 
 	switch line, err := readRecord(dir, name+".pid", 64); {
 	case errors.Is(err, os.ErrNotExist):
@@ -520,11 +557,77 @@ func decideUnmaps(t *testing.T, records string, swept bool, bound time.Duration)
 	return plan, plan.refused
 }
 
+// holdToOneCluster fails the test on any call billet's client made that is not proved to
+// have reached the one cluster the others did (judgePins), and logs the reads that named
+// none. Records that cannot be read fail it: could-not-tell is never one cluster.
+func holdToOneCluster(t *testing.T, records string) {
+	t.Helper()
+
+	calls, _, err := readRecordedCalls(records)
+	if err != nil {
+		t.Errorf("realsandbox: whether the runs held to one cluster could not be told: %v", err)
+
+		return
+	}
+
+	asked, err := readCephCalls(filepath.Join(records, cephRecords))
+	if err != nil {
+		t.Errorf("realsandbox: whether the runs' ceph calls held to one cluster could not be told: %v", err)
+	}
+
+	v := judgePins(calls, asked)
+
+	for _, f := range v.failures {
+		t.Errorf("realsandbox: %s", f)
+	}
+
+	for _, u := range v.unpinned {
+		t.Logf("realsandbox: named no monitors: %s", u)
+	}
+
+	if v.pinned > 0 {
+		t.Logf("realsandbox: %d of billet's rbd and ceph calls named the monitors %s", v.pinned,
+			strings.Join(v.monitors, " and "))
+	}
+}
+
+// readCephCalls is each call's arguments recorded in dir, none where the sandbox has no ceph.
+func readCephCalls(dir string) ([][]string, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	calls := make([][]string, 0, len(entries))
+
+	for _, e := range entries {
+		raw, err := readRecord(dir, e.Name(), 1<<16)
+		if err != nil {
+			return calls, fmt.Errorf("%s: %w", e.Name(), err)
+		}
+
+		args, ok := splitIntent(raw)
+		if !ok {
+			return calls, fmt.Errorf("%s: its arguments were not written whole", e.Name())
+		}
+
+		calls = append(calls, args)
+	}
+
+	return calls, nil
+}
+
 // undoRecordedMaps is the teardown's part for what the sandbox's rbd left: what
 // decideUnmaps allows is unmapped by its spec. A refusal fails the test, since it may
 // leave a map of the runs' own beside a production node, and names what it leaves.
 func undoRecordedMaps(t *testing.T, m *made, swept bool) {
 	t.Helper()
+
+	holdToOneCluster(t, m.records)
 
 	plan, refused := decideUnmaps(t, m.records, swept, recordedCallBound)
 

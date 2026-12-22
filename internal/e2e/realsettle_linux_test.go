@@ -203,7 +203,7 @@ func (env realWorkspaceHost) cacheHolds(ctx context.Context, name string) (bool,
 func (env realWorkspaceHost) rbdRead(ctx context.Context, into any, args ...string) error {
 	full := append(append(realsandbox.CephArgs(env.ceph), "--format", "json"), args...)
 
-	out, err := exec.CommandContext(ctx, env.sandbox.RBD, full...).Output()
+	out, err := exec.CommandContext(ctx, env.sandbox.OwnRBD(), full...).Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {

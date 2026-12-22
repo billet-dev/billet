@@ -18,6 +18,8 @@ type recordedCall struct {
 	// args are its arguments as the wrapper recorded them whole, nil where they were not,
 	// kept only to name a call the plan cannot read.
 	args []string
+	// own says a test made it itself, through OwnRBD, and not billet's client.
+	own bool
 	// pid and start are the rbd's own, recorded before it ran; ran says they were.
 	pid   int
 	start uint64
