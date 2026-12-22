@@ -28,11 +28,11 @@ func TestEveryLaunchRefusesPasskeys(t *testing.T) {
 			var features []string
 
 			for _, arg := range e.launchArgs(&browser{id: id, profile: "/p"}, Addition{Args: []string{"--x"}}) {
-				if v, ok := strings.CutPrefix(arg, "--enable-features="); ok {
+				// A SWITCH WITH NO VALUE COUNTS: as the last, it is no features at all.
+				switch name, v, _ := strings.Cut(arg, "="); name {
+				case "--enable-features":
 					features = append(features, v)
-				}
-
-				if strings.HasPrefix(arg, "--disable-features") {
+				case "--disable-features":
 					t.Errorf("%s: the launch carries %s", mode, arg)
 				}
 			}
@@ -85,7 +85,7 @@ const asks = {
     user: {id, name: "u", displayName: "u"}, pubKeyCredParams: [{type: "public-key", alg: -7}]}}),
 };
 other.onclick = () => state.clicks++;
-addEventListener("keydown", () => state.keys++);
+field.onkeydown = () => state.keys++;
 ask.onclick = () => {
   if (state.asked) return;
   const began = performance.now(), say = (s) => {
@@ -208,6 +208,7 @@ func (r *realEngine) asksForAPasskey(t *testing.T, page string) {
 	until(func() bool {
 		if !state.Asked {
 			r.clickAt(t, session, 50, 20)
+			r.eval(t, session, "state", &state)
 		}
 
 		return state.Asked
