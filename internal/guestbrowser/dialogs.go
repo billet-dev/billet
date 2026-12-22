@@ -307,28 +307,38 @@ func (h *hub) settleGestures(v *viewer, ev inputTarget, method string, p map[str
 	})
 	h.mu.Unlock()
 
-	// WHAT CAME FIRST, in its order, and then what never came, each saying which buttons are down
-	// after it.
-	slices.SortStableFunc(h.gestures, func(a, b gesture) int {
-		switch {
-		case a.end != nil && b.end == nil:
-			return -1
-		case a.end == nil && b.end != nil:
-			return 1
-		}
+	endedFirst := func() {
+		slices.SortStableFunc(h.gestures, func(a, b gesture) int {
+			switch {
+			case a.end != nil && b.end == nil:
+				return -1
+			case a.end == nil && b.end != nil:
+				return 1
+			}
 
-		return 0
-	})
+			return 0
+		})
+	}
+
+	// WHAT CAME FIRST, in its order, then what never came, and only then what goes on: each says which
+	// buttons are down after it.
+	endedFirst()
+
+	for i := range h.gestures {
+		g := &h.gestures[i]
+
+		again := method == mouseEvent && begins(p) && g.is(ev, method, p)
+		if g.doc == ev.doc && g.end == nil && (g.by != v || again) {
+			g.end = neutralEnd(g.began)
+		}
+	}
+
+	endedFirst()
 
 	for i, down := len(h.gestures)-1, 0; i >= 0; i-- {
 		g := &h.gestures[i]
 		if g.doc != ev.doc {
 			continue
-		}
-
-		again := method == mouseEvent && begins(p) && g.is(ev, method, p)
-		if g.end == nil && (g.by != v || again) {
-			g.end = neutralEnd(g.began)
 		}
 
 		if bit := buttonBits[g.button]; bit != 0 {

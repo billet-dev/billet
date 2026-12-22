@@ -508,7 +508,7 @@ func TestAReleaseNamesOnlyButtonsThePageSawPressed(t *testing.T) {
 }
 
 // EVERY MOUSE EVENT NAMES THE BUTTONS THE PAGE SAW PRESSED, not those its viewer holds, and a button
-// pressed twice is let go in between. A second finger is no second touch.
+// pressed twice is let go in between, whichever of two was pressed first. A second finger is no second touch.
 func TestEveryMouseEventNamesOnlyButtonsThePageSawPressed(t *testing.T) {
 	t.Parallel()
 
@@ -537,11 +537,13 @@ func TestEveryMouseEventNamesOnlyButtonsThePageSawPressed(t *testing.T) {
 		send(mouseEvent, "mouseWheel", "none", 3)
 		send(mouseEvent, "mousePressed", "middle", 7)
 		send(mouseEvent, "mousePressed", "left", 7)
+		send(mouseEvent, "mousePressed", "left", 7)
 		send(mouseEvent, "mouseReleased", "left", 6)
 		send(mouseEvent, "mouseReleased", "middle", 2)
 
 		want := []string{"mousePressed left 1", "mouseMoved left 1", "mouseWheel none 1", "mousePressed middle 5",
-			"mouseReleased left 4", "mousePressed left 5", "mouseReleased left 4", "mouseReleased middle 0"}
+			"mouseReleased left 4", "mousePressed left 5", "mouseReleased left 4", "mousePressed left 5",
+			"mouseReleased left 4", "mouseReleased middle 0"}
 		if !slices.Equal(f.masks, want) || len(h.gestures) != 0 {
 			t.Errorf("the page was sent %q with %d gestures left, want %q and none", f.masks, len(h.gestures), want)
 		}
