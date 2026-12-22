@@ -66,6 +66,10 @@ var ErrLocked = errors.New("state: another billet process holds this state direc
 // ErrMaintenance means a host upgrade fenced the ledger against operator traffic.
 var ErrMaintenance = errors.New("state: the ledger is fenced for host maintenance")
 
+// ErrReplaced means the ledger's name leads to another file than the one this handle
+// opened, so a write through it would go where nothing reads it again.
+var ErrReplaced = errors.New("state: the ledger was replaced after this process opened it")
+
 const maintenanceFile = "billet.maintenance"
 
 // Querier is the read surface. It is deliberately narrower than *sql.DB: handing

@@ -1118,7 +1118,7 @@ func TestAMigrationReportsWhatItMoved(t *testing.T) {
 
 	t.Cleanup(func() { _ = w.Close() })
 
-	db := &DB{w: w, backend: newSQLiteBackend(dir)}
+	db := &DB{w: w, backend: preparedBackend(t, dir, w)}
 
 	moved, err := db.migrate(t.Context(), openMode{}, "")
 	if err != nil {
@@ -1219,7 +1219,7 @@ func TestAMigrationWhoseCommitWasNotAnsweredIsReportedAsUnknown(t *testing.T) {
 
 	t.Cleanup(func() { _ = w.Close() })
 
-	db := &DB{w: w, backend: newSQLiteBackend(dir)}
+	db := &DB{w: w, backend: preparedBackend(t, dir, w)}
 
 	moved, err := db.migrate(t.Context(), openMode{}, "")
 	if !errors.Is(err, errReplyLost) {
@@ -1301,7 +1301,7 @@ func TestAMigrationStoppedBeforeItsCommitMovedNothing(t *testing.T) {
 
 	t.Cleanup(func() { _ = w.Close() })
 
-	db := &DB{w: w, backend: newSQLiteBackend(dir)}
+	db := &DB{w: w, backend: preparedBackend(t, dir, w)}
 
 	moved, err := db.migrate(ctx, openMode{}, "")
 	if !errors.Is(err, context.Canceled) {
@@ -1432,11 +1432,23 @@ func bareStandby(t *testing.T, dir string, w *sql.DB) *DB {
 
 	t.Cleanup(func() { _ = w.Close() })
 
-	db := &DB{w: w, backend: newSQLiteBackend(dir)}
+	db := &DB{w: w, backend: preparedBackend(t, dir, w)}
 	db.standby.Store(true)
 	db.revalidate.Store(true)
 
 	return db
+}
+
+// preparedBackend is dir's backend as an open leaves it, for a bare handle over w.
+func preparedBackend(t *testing.T, dir string, w *sql.DB) *sqliteBackend {
+	t.Helper()
+
+	be := newSQLiteBackend(dir)
+	if err := be.prepare(t.Context(), w); err != nil {
+		t.Fatalf("prepare the backend: %v", err)
+	}
+
+	return be
 }
 
 // sqliteWriter is a plain writer pool over dir's ledger.

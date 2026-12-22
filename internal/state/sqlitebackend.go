@@ -34,6 +34,10 @@ type sqliteBackend struct {
 	// backend is told the path rather than deriving it, so a configuration that
 	// puts the ledger somewhere else has one place to say so.
 	path string
+
+	// opened is the file at path once the writer's connection was open (prepare),
+	// which beginWrite holds every write to.
+	opened os.FileInfo
 }
 
 // The whole contract, checked at compile time. A backend that has drifted from
@@ -494,11 +498,39 @@ func (*sqliteBackend) writeTxOptions() *sql.TxOptions { return nil }
 // to its end, and the reader pool is query_only.
 func (*sqliteBackend) readTxOptions() *sql.TxOptions { return nil }
 
-// beginWrite has nothing to do, and that is a property of the DSN rather than an
+// beginWrite takes no lock, and that is a property of the DSN rather than an
 // omission: _txlock=immediate means BeginTx has already issued BEGIN IMMEDIATE
 // and taken SQLite's single write lock. There is no window between the BEGIN and
 // this call in which another writer could be admitted.
-func (*sqliteBackend) beginWrite(context.Context, *sql.Tx) error { return nil }
+//
+// IT REFUSES A LEDGER REPLACED UNDER THIS HANDLE (#2467). A rolled-back upgrade and a
+// restore publish another file over the ledger's name, and a connection from before
+// goes on committing to the one it opened: measured 2026-12-22, an operator command
+// that had written, and stayed through a rollback, was told its next write stood while
+// the restored ledger did not have it. Both publish under the maintenance fence, once
+// no write is running, so a file that is still this one here is so until the commit.
+func (b *sqliteBackend) beginWrite(context.Context, *sql.Tx) error {
+	if b.opened == nil {
+		return fmt.Errorf("state: this handle never learned which file %s was, so it cannot prove a write "+
+			"would reach the ledger", b.path)
+	}
+
+	now, err := os.Stat(b.path)
+
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("%w: nothing is at %s now, so this write was refused rather than lost; anything "+
+			"it had already committed went with the old file", ErrReplaced, b.path)
+	case err != nil:
+		return fmt.Errorf("state: read whether %s is still the ledger this process opened: %w", b.path, err)
+	case !os.SameFile(b.opened, now):
+		return fmt.Errorf("%w: a restore, or an upgrade that rolled back, put another file at %s, so this "+
+			"write was refused rather than lost; check what the ledger holds and run the command again",
+			ErrReplaced, b.path)
+	}
+
+	return nil
+}
 
 // beginMigration has nothing to widen: BEGIN IMMEDIATE already holds the only
 // lock DDL needs on this engine, so nothing can make a migration wait once its
@@ -599,8 +631,17 @@ func (*sqliteBackend) claimController(_ context.Context, db *DB) error {
 	return nil
 }
 
-// prepare has nothing to learn: everything this backend needs to know about the
-// ledger is the path it was constructed with.
-func (*sqliteBackend) prepare(context.Context, *sql.DB) error { return nil }
+// prepare learns which file the ledger is, for beginWrite: the writer's connection is
+// open by now, so a file put at the name since is one this handle must not write past.
+func (b *sqliteBackend) prepare(context.Context, *sql.DB) error {
+	info, err := os.Stat(b.path)
+	if err != nil {
+		return fmt.Errorf("state: read which file the ledger %s is: %w", b.path, err)
+	}
+
+	b.opened = info
+
+	return nil
+}
 
 func (*sqliteBackend) releaseController() error { return nil }

@@ -141,8 +141,8 @@ type backend interface {
 	// else, and is what makes that transaction the only writer.
 	//
 	// SQLite has already done it by the time this is called — BEGIN IMMEDIATE
-	// takes the write lock at BEGIN — so its implementation is empty. PostgreSQL
-	// has no such thing, and an isolation level plus a retry is the wrong answer
+	// takes the write lock at BEGIN — so its implementation only refuses a ledger
+	// replaced under the handle (ErrReplaced). PostgreSQL has no such lock, and an isolation level plus a retry is the wrong answer
 	// there, because retrying re-executes a caller's closure. See the PostgreSQL
 	// backend for what it does instead.
 	beginWrite(ctx context.Context, tx *sql.Tx) error
