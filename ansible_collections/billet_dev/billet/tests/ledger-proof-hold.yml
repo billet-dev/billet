@@ -1,0 +1,29 @@
+---
+# A PROCESS THAT REALLY HOLDS THE LEDGER: another program with the database open where billet
+# asks the kernel, and one of the name waited for where no billet here can.
+- name: Start a process that holds the ledger
+  ansible.builtin.shell: |
+    if [ "{{ billet_proof_knows | bool | lower }}" = true ]; then
+      nohup python3 -Ic 'import sqlite3, sys, time
+    c = sqlite3.connect(sys.argv[1])
+    c.execute("SELECT count(*) FROM leases").fetchone()
+    open(sys.argv[2], "w").close()
+    time.sleep(900)' "{{ billet_proof_dir }}/live/billet.db" "{{ billet_proof_dir }}/holds" >/dev/null 2>&1 </dev/null &
+    else
+      nohup "{{ billet_proof_work.path }}/{{ billet_proof_process }}" 900 >/dev/null 2>&1 </dev/null &
+      : >"{{ billet_proof_dir }}/holds"
+    fi
+    echo $! | tee "{{ billet_proof_dir }}/holder.pid"
+  register: billet_proof_started
+  changed_when: true
+
+- name: Wait until it holds the ledger
+  ansible.builtin.wait_for:
+    path: "{{ billet_proof_dir }}/holds"
+    timeout: 30
+
+- name: Note the process a refusal must name
+  ansible.builtin.set_fact:
+    billet_proof_holder: "{{ billet_proof_started.stdout | trim }}"
+    billet_proof_named: >-
+      {{ 'process ' ~ (billet_proof_started.stdout | trim) ~ (' ("python3' if billet_proof_knows | bool else '') }}

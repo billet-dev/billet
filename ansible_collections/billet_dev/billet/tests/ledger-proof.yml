@@ -1,0 +1,125 @@
+---
+# THE BINARY TRANSACTION COPIES A LEDGER, AND PUTS ONE BACK, ONLY ONCE NOTHING HAS IT OPEN
+# (#2467). The role's own tasks, cut from services.yml and upgrade-rollback.yml, run against a
+# directory of the test's own with a real billet and a real process that holds the ledger open
+# at each of the three places the role asks. An older billet with no `host-ledger` is a script
+# that answers as one does, in either place or both.
+#
+# TWO NAMES ARE CHANGED IN THE CUT TASKS, both the host's: /usr/bin/billet is a file of
+# the test's own, and the processes waited for by name are the test's own, since a host that runs this may
+# run billet. What proves the services stopped (systemctl and systemd-cgls) is left out.
+- name: Prove the host role's ledger copy and recovery
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_proof_role: "{{ playbook_dir }}/../roles/host/tasks"
+    billet_proof_services: "{{ lookup('ansible.builtin.file', billet_proof_role + '/services.yml') | from_yaml }}"
+    billet_proof_block: >-
+      {{ (billet_proof_services | selectattr('name', 'equalto', 'Upgrade billet as one recoverable host transaction') | first).block }}
+    billet_proof_rollback: "{{ lookup('ansible.builtin.file', billet_proof_role + '/upgrade-rollback.yml') | from_yaml }}"
+    billet_proof_evidence:
+      - Inspect service process state before recovering upgrade inputs
+      - Inspect service cgroups before recovering upgrade inputs
+      - Refuse recovery without conclusive process and cgroup evidence
+    # A process name of at most 15 bytes, which is all the kernel keeps and pgrep -x compares.
+    billet_proof_process: "bp{{ billet_proof_work.path | hash('sha256') | truncate(10, true, '') }}"
+  tasks:
+    - name: Make the scenario's own workspace
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: ledger-proof
+      register: billet_proof_work
+
+    - name: Prove each case, its processes and workspace removed whatever it finds
+      block:
+        - name: Ask which account runs this
+          ansible.builtin.command:
+            argv: [id, "{{ item }}"]
+          loop: [-un, -gn]
+          register: billet_proof_account
+          changed_when: false
+
+        - name: Write the role's tasks as they are in the role
+          ansible.builtin.copy:
+            content: >-
+              {{ item.tasks | to_nice_yaml(indent=2, sort_keys=false, width=100000)
+                 | replace('/usr/bin/billet', billet_proof_work.path ~ '/installed')
+                 | regex_replace('(?m)- billet$', '- ' ~ billet_proof_process) }}
+            dest: "{{ billet_proof_work.path }}/{{ item.file }}"
+            mode: "0600"
+          vars:
+            billet_proof_top: "{{ billet_proof_services | map(attribute='name') | list }}"
+            billet_proof_steps: "{{ billet_proof_block | map(attribute='name') | list }}"
+            billet_proof_back: "{{ billet_proof_rollback | map(attribute='name') | list }}"
+          loop:
+            - file: ledger-tool.yml
+              tasks: "{{ lookup('ansible.builtin.file', billet_proof_role + '/ledger-tool.yml') | from_yaml }}"
+            - file: ledger-processes.yml
+              tasks: "{{ lookup('ansible.builtin.file', billet_proof_role + '/ledger-processes.yml') | from_yaml }}"
+            - file: ask.yml
+              tasks: >-
+                {{ billet_proof_services[billet_proof_top.index('Choose the billet that proves nobody has the ledger open'):
+                   billet_proof_top.index('Refuse an upgrade while a process has the ledger open') + 1] }}
+            - file: snapshot.yml
+              tasks: >-
+                {{ billet_proof_block[billet_proof_steps.index('Fence the ledger against operator commands during migration and rollback'):
+                   billet_proof_steps.index('Durably publish ledger snapshot completion before exposing the candidate') + 1] }}
+            - file: recovery.yml
+              tasks: >-
+                {{ billet_proof_rollback | selectattr('name', 'equalto', 'Inspect the durable ledger snapshot state') | list
+                   + billet_proof_rollback[billet_proof_back.index('Fence the ledger throughout recovery'):
+                     billet_proof_back.index("Restore the rest of the previous control plane's directory") + 1]
+                     | rejectattr('name', 'in', billet_proof_evidence) | list }}
+          loop_control:
+            label: "{{ item.file }}"
+
+        - name: Require the cut tasks to name nothing of the host's own billet
+          ansible.builtin.assert:
+            that:
+              - lookup('ansible.builtin.file', billet_proof_work.path + '/' + item) is not search('/usr/bin/billet|/var/lib/billet')
+          loop: [ledger-tool.yml, ledger-processes.yml, ask.yml, snapshot.yml, recovery.yml]
+
+        - name: Require the wait by name to be for the test's own process
+          ansible.builtin.assert:
+            that:
+              - >-
+                (lookup('ansible.builtin.file', billet_proof_work.path + '/ledger-processes.yml') | from_yaml
+                 | selectattr('name', 'equalto', 'Wait for every other billet process to finish') | first)
+                ['ansible.builtin.command'].argv == ['pgrep', '-x', billet_proof_process]
+
+        - name: Name a program for the wait by name
+          ansible.builtin.copy:
+            src: /usr/bin/sleep
+            dest: "{{ billet_proof_work.path }}/{{ billet_proof_process }}"
+            mode: "0755"
+
+        - name: Prove each case
+          ansible.builtin.include_tasks: ledger-proof-case.yml
+          loop:
+            - {name: nobody holds it}
+            - {name: held before the upgrade, held: ask}
+            - {name: held at the snapshot, held: snapshot}
+            - {name: held at the recovery, held: recovery}
+            - {name: no ledger before the upgrade, ledger: false}
+            - {name: an older candidate, candidate: old}
+            - {name: no billet that knows, candidate: old, installed: old}
+            - {name: no billet that knows and one running at the snapshot, candidate: old, installed: old, held: snapshot}
+            - {name: no billet that knows and one running at the recovery, candidate: old, installed: old, held: recovery}
+          loop_control:
+            loop_var: billet_proof_case
+            label: "{{ billet_proof_case.name }}"
+      always:
+        - name: End the processes this scenario started
+          ansible.builtin.shell: |
+            for f in "{{ billet_proof_work.path }}"/*/holder.pid; do
+              [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null
+            done
+            true
+          changed_when: true
+
+        - name: Remove the scenario's workspace
+          ansible.builtin.file:
+            path: "{{ billet_proof_work.path }}"
+            state: absent
+          become: true

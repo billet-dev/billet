@@ -1,0 +1,25 @@
+---
+# The executable, the ledger and the directory are as they were, and no snapshot is recorded
+# for a recovery to put back.
+- name: Read what a refusal left
+  ansible.builtin.shell: |
+    set -eu
+    test -x ../installed
+    test ! -e recovery/ledger.complete
+    test ! -e recovery/server/billet.db
+    test ! -e recovery/server/deployment-id
+    cat live/deployment-id
+    python3 -Ic 'import sqlite3
+    c = sqlite3.connect("live/billet.db")
+    print([r[0] for r in c.execute("SELECT id FROM leases")])'
+  args:
+    chdir: "{{ billet_proof_dir }}"
+  register: billet_proof_left
+  changed_when: false
+  become: true
+
+- name: Require the host as it was
+  ansible.builtin.assert:
+    that:
+      - billet_proof_left.stdout_lines == ['before the upgrade', "['before the upgrade']"]
+    fail_msg: "{{ billet_proof_left.stdout }}"
