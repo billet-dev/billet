@@ -37,13 +37,14 @@ const liveWorld = "billet-live"
 const focusExpression = `(() => {
   const key = Symbol.for('billet.presses');
   const heard = globalThis[key] ??= { n: 0, last: 0 };
-  heard.hear ??= (e) => { if (e.isTrusted) { heard.n++; heard.last = performance.now(); } };
+  heard.hear ??= (e) => { if (e.isTrusted) { heard.n++; heard.last = Date.now(); } };
   for (const kind of ['pointerdown', 'mousedown', 'touchstart']) {
     addEventListener(kind, heard.hear, { capture: true, passive: true });
   }
-  const presses = { seen: heard.n, ago: performance.now() - heard.last, away: !document.hasFocus(), framed: false };
+  const presses = { seen: heard.n, last: heard.last, away: !document.hasFocus(), framed: false };
   let el = document.activeElement;
-  for (let i = 0; i < 8 && el; i++) {
+  let i = 0;
+  for (; i < 8 && el; i++) {
     if (el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
     if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
       presses.framed = true;
@@ -53,6 +54,8 @@ const focusExpression = `(() => {
     }
     break;
   }
+  // DEEPER THAN IT IS FOLLOWED, what is focused may be a frame.
+  if (i === 8) presses.framed = true;
   if (!el || !(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return JSON.stringify(presses);
   const attr = (name, n) => String(el.getAttribute(name) || '').slice(0, n);
   return JSON.stringify({
@@ -97,31 +100,33 @@ type presses struct {
 	seen  int64
 	heard time.Time
 	away  bool
-	// first and last are when the first and the last press the document has not seen were sent.
-	first, last time.Time
+	// sent is when each press the document has not seen was sent, in order.
+	sent []time.Time
 }
 
-// send notes a press sent at a time, once it was written: the document may have seen it already.
+// maxUnseen bounds the presses kept: the oldest is what says they are lost.
+const maxUnseen = 64
+
+// send notes a press as it is written at a time.
 func (p *presses) send(at time.Time) {
-	if !at.After(p.heard) {
-		return
+	if at.After(p.heard) && len(p.sent) < maxUnseen {
+		p.sent = append(p.sent, at)
 	}
+}
 
-	if p.first.IsZero() {
-		p.first = at
-	}
-
-	p.last = at
+// unsend forgets a press noted at a time and never written.
+func (p *presses) unsend(at time.Time) {
+	p.sent = slices.DeleteFunc(p.sent, at.Equal)
 }
 
 // look takes one reading made in world, asked for at asked and answered at answered, and says
 // whether presses are being lost.
 func (p *presses) look(world int64, payload string, asked, answered time.Time) bool {
 	var r struct {
-		Seen   *int64  `json:"seen"`
-		Ago    float64 `json:"ago"`
-		Away   bool    `json:"away"`
-		Framed bool    `json:"framed"`
+		Seen   *int64 `json:"seen"`
+		Last   int64  `json:"last"`
+		Away   bool   `json:"away"`
+		Framed bool   `json:"framed"`
 	}
 
 	if len(payload) > maxFocusPayload || json.Unmarshal([]byte(payload), &r) != nil || r.Seen == nil {
@@ -132,20 +137,22 @@ func (p *presses) look(world int64, payload string, asked, answered time.Time) b
 	case world != p.world || r.Framed:
 		*p = presses{world: world, seen: *r.Seen, heard: answered}
 	case *r.Seen != p.seen:
-		// ONLY WHAT WAS SENT BY THEN was seen: a press after it may be one a window took.
-		last := p.last
-		*p = presses{world: world, seen: *r.Seen, heard: answered.Add(-time.Duration(r.Ago * float64(time.Millisecond)))}
-
-		if !last.IsZero() {
-			p.send(last)
+		// ONLY WHAT WAS SENT BY THEN was seen: a press after it may be one a window took. The browser
+		// reads the engine's own clock, and cuts it to the millisecond.
+		heard := time.UnixMilli(r.Last + 1)
+		if heard.After(answered) {
+			heard = answered
 		}
+
+		sent := slices.DeleteFunc(p.sent, func(at time.Time) bool { return !at.After(heard) })
+		*p = presses{world: world, seen: *r.Seen, heard: heard, sent: sent}
 	}
 
 	// KEPT ONCE SEEN: the page has its focus back after a click such a window took (measured
 	// 2026-12-22), and still sees none.
 	p.away = p.away || r.Away
 
-	return p.away && !p.first.IsZero() && asked.Sub(p.first) >= unheardAfter
+	return p.away && len(p.sent) > 0 && asked.Sub(p.sent[0]) >= unheardAfter
 }
 
 var (

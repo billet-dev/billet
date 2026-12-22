@@ -806,13 +806,13 @@ func (h *hub) onFrame(ctx context.Context, session string, params json.RawMessag
 	}
 }
 
-// pressSent notes a press written to document ev at a time.
-func (h *hub) pressSent(ev inputTarget, at time.Time) {
+// notePress has note change what is known of the presses sent to document ev.
+func (h *hub) notePress(ev inputTarget, note func(*presses)) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	if p, ok := h.castingLocked(); ok && p.target == ev.page && p.doc == ev.doc {
-		h.presses.send(at)
+		note(&h.presses)
 	}
 }
 
@@ -1097,17 +1097,25 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 			at    time.Time
 		)
 
+		p, ok := params.(map[string]any)
+		pressing := ok && begins(p)
+
 		err := h.cdp.CallIf(cctx, func() bool {
-			wrote, at = still(), time.Now()
+			// NOTED BEFORE IT IS WRITTEN, by the wall clock the page reads too: its reply may be long in
+			// coming.
+			wrote, at = still(), time.Now().Round(0)
+			if wrote && pressing {
+				h.notePress(ev, func(p *presses) { p.send(at) })
+			}
 
 			return wrote
 		}, session, method, params, nil)
 
 		// A WRITE THAT FAILED wrote nothing Chrome will act on.
-		wrote = wrote && !errors.Is(err, errCDPClosed)
+		if wrote && errors.Is(err, errCDPClosed) {
+			h.notePress(ev, func(p *presses) { p.unsend(at) })
 
-		if p, ok := params.(map[string]any); wrote && ok && begins(p) {
-			h.pressSent(ev, at)
+			return false, err
 		}
 
 		return wrote, err
@@ -1118,6 +1126,11 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 
 		return wrote
 	})
+
+	// AN END IS SENT ONLY FOR WHAT GOES ON, which is v's own: any other's has just been given its end.
+	if p, ok := params.(map[string]any); ok && ends(p) && !h.goesOn(ev, method, p) {
+		return
+	}
 
 	wrote, err := send(method, params)
 	h.followGesture(v, session, ev, method, params, wrote)

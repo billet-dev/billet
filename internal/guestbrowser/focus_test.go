@@ -1,6 +1,7 @@
 package guestbrowser
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -74,12 +75,12 @@ func TestAPressIsLostOnlyOnBothSigns(t *testing.T) {
 		"just sent":             {{false, 1, away, 0, false}, {true, 1, away, unheardAfter - 1, false}},
 		"focus kept":            {{false, 1, here, 0, false}, {true, 1, here, unheardAfter, false}},
 		"no press":              {{false, 1, away, 0, false}, {false, 1, away, unheardAfter, false}},
-		"seen":                  {{false, 1, away, 0, false}, {true, 1, `{"seen":1,"away":true}`, unheardAfter, false}},
+		"seen":                  {{false, 1, away, 0, false}, {true, 1, `{"seen":1,"last":1000001,"away":true}`, unheardAfter, false}},
 		"in a frame":            {{false, 1, away, 0, false}, {true, 1, `{"seen":0,"away":true,"framed":true}`, unheardAfter, false}},
 		"no count":              {{false, 1, away, 0, false}, {true, 1, `{"away":true}`, unheardAfter, false}},
 		"another document":      {{false, 1, away, 0, false}, {true, 2, away, unheardAfter, false}},
 		"nothing readable":      {{false, 1, away, 0, false}, {true, 1, `x`, unheardAfter, false}},
-		"reaching it once more": {{false, 1, away, 0, false}, {true, 1, away, unheardAfter, true}, {true, 1, `{"seen":1}`, 0, false}},
+		"reaching it once more": {{false, 1, away, 0, false}, {true, 1, away, unheardAfter, true}, {false, 1, `{"seen":1,"last":1001001,"away":true}`, 0, false}},
 	} {
 		var p presses
 
@@ -101,37 +102,48 @@ func TestAPressIsLostOnlyOnBothSigns(t *testing.T) {
 }
 
 // A PRESS SEEN covers what was sent by then and nothing after it, however late its reading is
-// answered, and a press noted only after it was seen is not one lost.
+// answered, the oldest of those left is what says they are lost, and one never written is none.
 func TestAPressSeenCoversNoLaterOne(t *testing.T) {
 	t.Parallel()
 
-	start := time.Unix(1000, 0)
-	at := func(d time.Duration) time.Time { return start.Add(d * time.Millisecond) }
+	start := time.UnixMilli(1_000_000)
+	at := func(ms int) time.Time { return start.Add(time.Duration(ms) * time.Millisecond) }
+	seen := func(n, last int) string {
+		return fmt.Sprintf(`{"seen":%d,"last":%d,"away":true}`, n, at(last).UnixMilli())
+	}
 
 	var p presses
 
-	p.look(1, `{"seen":0,"away":true}`, at(0), at(0))
+	p.look(1, seen(0, 0), at(0), at(0))
 	p.send(at(100))
 	p.send(at(200))
+	p.send(at(900))
 
-	// The first was seen at 110; the reading says so at 250.
-	if p.look(1, `{"seen":2,"ago":140,"away":true}`, at(249), at(250)) {
-		t.Error("a press sent 50 ms ago is lost")
+	// The first was seen at 105, and the reading that says so is answered after all three.
+	if p.look(1, seen(2, 105), at(110), at(950)) {
+		t.Error("a press just sent is lost")
 	}
 
 	// ASKED A MOMENT TOO SOON and answered late, it says nothing yet.
-	if p.look(1, `{"seen":2,"ago":2000,"away":true}`, at(1199), at(3000)) {
+	if p.look(1, seen(2, 105), at(1199), at(3000)) {
 		t.Error("a press is lost on a reading asked for before its time")
 	}
 
-	if !p.look(1, `{"seen":2,"ago":2000,"away":true}`, at(1200), at(1201)) {
-		t.Error("the second press was hidden by the first")
+	if !p.look(1, seen(2, 105), at(1200), at(1201)) {
+		t.Error("the second press was hidden by the first, or by the third")
 	}
 
-	p.look(1, `{"seen":4,"ago":10,"away":true}`, at(1300), at(1301))
+	p.look(1, seen(4, 1290), at(1300), at(1301))
 	p.send(at(1290))
 
-	if p.look(1, `{"seen":4,"ago":5000,"away":true}`, at(6000), at(6001)) {
+	if p.look(1, seen(4, 1290), at(6000), at(6001)) {
 		t.Error("a press seen before it was noted is lost")
+	}
+
+	p.send(at(6100))
+	p.unsend(at(6100))
+
+	if p.look(1, seen(4, 1290), at(9000), at(9001)) {
+		t.Error("a press never written is lost")
 	}
 }

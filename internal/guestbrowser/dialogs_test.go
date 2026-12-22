@@ -343,7 +343,7 @@ func TestOnlyAPressThePageSawIsEndedLater(t *testing.T) {
 			t.Errorf("the pages were sent %q, want %q", f.sent, want)
 		}
 
-		// TWO BUTTONS, let go in the other order by the one who held them, after one replaced tried to.
+		// TWO BUTTONS, let go in the other order.
 		f.sent = nil
 
 		mouse("T1", "mousePressed", "left")
@@ -351,15 +351,6 @@ func TestOnlyAPressThePageSawIsEndedLater(t *testing.T) {
 		mouse("T1", "mouseReleased", "right")
 		mouse("T1", "mousePressed", "right")
 		h.dialogOpened("S1", alert)
-
-		former := holder
-		holder, _ = h.join(true)
-		h.dispatch(t.Context(), former, inputTarget{"T1", castDoc(h)}, "Input.dispatchMouseEvent",
-			map[string]any{"type": "mouseReleased", "clickCount": "former", "button": "left"})
-
-		if slices.ContainsFunc(h.gestures, func(g gesture) bool { return g.end != nil }) {
-			t.Error("a viewer replaced ended a press that is not its own to end")
-		}
 
 		mouse("T1", "mouseReleased", "right")
 		mouse("T1", "mouseReleased", "left")
@@ -409,11 +400,71 @@ func TestOnlyAPressThePageSawIsEndedLater(t *testing.T) {
 	})
 }
 
+// EACH PRESS IS ENDED ONCE, by its own viewer or, once that one lost input, before the next one's
+// first event: never by the next one's own release, with a dialog in the way or not, and the last end
+// says no button is down.
+func TestAPressIsEndedOnceAcrossATakeover(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		dialog bool
+		// own is what the first holder lets go under the dialog.
+		own  bool
+		want []string
+	}{
+		"no dialog":              {false, false, []string{"mouseReleased left 2 0", "mouseReleased right 0 0"}},
+		"under a dialog":         {true, false, []string{"mouseReleased left 2 0", "mouseReleased right 0 0"}},
+		"one let go before then": {true, true, []string{"mouseReleased left 2 0", "mouseReleased right 0 0"}},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			f := &paramsCaller{}
+			h := newHub(f, quiet())
+
+			go h.run(t.Context())
+
+			h.addPage("S1", "T1", "https://a.example/", "")
+
+			first, _ := h.join(true)
+			synctest.Wait()
+			show(t, t.Context(), h, "S1")
+
+			mouse := func(v *viewer, kind, button string, down int) {
+				h.dispatch(t.Context(), v, inputTarget{"T1", castDoc(h)}, "Input.dispatchMouseEvent",
+					map[string]any{"type": kind, "clickCount": 1, "button": button, "buttons": down})
+			}
+
+			mouse(first, "mousePressed", "left", 1)
+			mouse(first, "mousePressed", "right", 3)
+
+			if c.dialog {
+				h.dialogOpened("S1", json.RawMessage(`{"type":"alert"}`))
+			}
+
+			if c.own {
+				mouse(first, "mouseReleased", "left", 2)
+			}
+
+			next, _ := h.join(true)
+			mouse(next, "mouseReleased", "left", 0)
+			h.dialogClosed("S1")
+			mouse(next, "mouseReleased", "left", 0)
+			mouse(next, "mouseMoved", "none", 0)
+			mouse(next, "mouseReleased", "right", 0)
+
+			if !slices.Equal(f.ended, c.want) || len(h.gestures) != 0 {
+				t.Errorf("%s: the page was sent the ends %q with %d gestures left, want %q and none", name, f.ended, len(h.gestures), c.want)
+			}
+		})
+	}
+}
+
 // paramsCaller keeps each input event's type and count, in order.
 type paramsCaller struct {
 	fakeCaller
 
 	sent []string
+	// ended is each end sent, with its button, the buttons it says are down, and its count.
+	ended []string
 	// before runs once a command waits to be written.
 	before func()
 }
@@ -433,6 +484,10 @@ func (f *paramsCaller) CallIf(ctx context.Context, still func() bool, session, m
 
 	if p, ok := params.(map[string]any); ok && strings.HasPrefix(method, "Input.") {
 		f.sent = append(f.sent, fmt.Sprintf("%v %v", p["type"], p["clickCount"]))
+
+		if ends(p) {
+			f.ended = append(f.ended, fmt.Sprintf("%v %v %v %v", p["type"], p["button"], p["buttons"], p["clickCount"]))
+		}
 	}
 
 	return nil

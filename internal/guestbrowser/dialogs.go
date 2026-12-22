@@ -219,9 +219,7 @@ func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method st
 		return
 	}
 
-	same := func(g gesture) bool {
-		return g.doc == ev.doc && g.method == method && g.button == p["button"]
-	}
+	same := func(g gesture) bool { return g.is(ev, method, p) }
 
 	switch {
 	case wrote && begins(p):
@@ -230,7 +228,7 @@ func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method st
 	case wrote && ends(p):
 		h.gestures = slices.DeleteFunc(h.gestures, same)
 	case ends(p):
-		if i := slices.IndexFunc(h.gestures, same); i >= 0 && h.gestures[i].end == nil {
+		if i := slices.IndexFunc(h.gestures, same); i >= 0 && h.gestures[i].end == nil && h.gestures[i].by == v {
 			// IN THE ORDER THEY CAME, each saying which buttons were still down after it.
 			g := h.gestures[i]
 			g.end = neutralEnd(p)
@@ -238,6 +236,19 @@ func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method st
 		}
 	}
 }
+
+// is says whether g is the press or the touch p begins or ends in document ev.
+func (g gesture) is(ev inputTarget, method string, p map[string]any) bool {
+	return g.doc == ev.doc && g.method == method && g.button == p["button"]
+}
+
+// goesOn says whether what p ends in document ev was begun and has no end yet. Under the input lock.
+func (h *hub) goesOn(ev inputTarget, method string, p map[string]any) bool {
+	return slices.ContainsFunc(h.gestures, func(g gesture) bool { return g.end == nil && g.is(ev, method, p) })
+}
+
+// buttonBits are the buttons a mouse event's own mask of those still down is made of.
+var buttonBits = map[any]int{"left": 1, "right": 2, "middle": 4, "back": 8, "forward": 16}
 
 // neutralEnd is the end of a press or a touch, made of either's beginning or its end, that is no
 // click and no tap.
@@ -266,11 +277,33 @@ func (h *hub) settleGestures(v *viewer, ev inputTarget, send func(gesture) bool)
 	})
 	h.mu.Unlock()
 
-	h.gestures = slices.DeleteFunc(h.gestures, func(g gesture) bool {
-		if g.end == nil && g.by != v {
-			g.end = neutralEnd(g.began)
+	// WHAT CAME FIRST, in its order, and then what never came, each saying which buttons are down
+	// after it.
+	slices.SortStableFunc(h.gestures, func(a, b gesture) int {
+		switch {
+		case a.end != nil && b.end == nil:
+			return -1
+		case a.end == nil && b.end != nil:
+			return 1
 		}
 
+		return 0
+	})
+
+	for i, down := len(h.gestures)-1, 0; i >= 0; i-- {
+		g := &h.gestures[i]
+		if g.end != nil || g.by == v || g.doc != ev.doc {
+			continue
+		}
+
+		g.end = neutralEnd(g.began)
+		if bit := buttonBits[g.button]; bit != 0 {
+			g.end["buttons"] = down
+			down |= bit
+		}
+	}
+
+	h.gestures = slices.DeleteFunc(h.gestures, func(g gesture) bool {
 		return g.end != nil && g.doc == ev.doc && send(g)
 	})
 }
