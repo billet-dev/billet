@@ -16,7 +16,6 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
-	"github.com/billet-dev/billet/internal/provider/firecracker"
 	"github.com/billet-dev/billet/internal/releasesource"
 	"github.com/billet-dev/billet/internal/rollout"
 	"github.com/billet-dev/billet/internal/state"
@@ -158,9 +157,7 @@ func cmdRolloutStart(ctx context.Context, env cli.Env, args []string) error {
 		}
 	}
 
-	current := releasesource.Host(version.Version(),
-		releasesource.Range{Min: nodeapi.MinVersion, Max: nodeapi.Version},
-		state.LatestSchemaVersion(), firecracker.GuestContract)
+	current := hostCompatibility()
 
 	// THE PREFLIGHT RUNS BEFORE THE DECISION IS RECORDED, not before each step of
 	// it. A rollout that persisted an incompatible target would have every
