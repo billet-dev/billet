@@ -157,6 +157,9 @@ func refuseKeptUnderIdleStop() error {
 	return fmt.Errorf("%w: %s; the guard is kept. Next: %s", errIdleStop, why, idleStopNext)
 }
 
+// admitNext is what a guard with no id needs before anything acts under it.
+const admitNext = "its holder runs `billet converge-guard prepare --validate --holder H --json` first"
+
 // publishUnadmitted publishes a guard that has yet to read the idle stop's record: WITHOUT ITS ID,
 // token or preparation window, so an acquisition that ends here leaves a guard nobody can name
 // (#2406). A run that names its guard is not asked about an idle stop, and this one never was.
@@ -183,8 +186,9 @@ func admitGuard(root *txLock, record guardRecord) error {
 
 	if err := rewriteGuardRecord(root, dir, record); err != nil {
 		return fmt.Errorf("the guard is held, and could not be given its id durably: %w; its holder "+
-			"finishes it with `billet converge-guard prepare --validate --holder H --json`, or gives it up with "+
-			"`release --holder H`", err)
+			"finishes it with `billet converge-guard prepare --validate --holder H --json`, or, where that answers "+
+			"preparing and this run's token was lost, gives it up with `billet converge-guard release --holder H` "+
+			"and begins again", err)
 	}
 
 	return nil

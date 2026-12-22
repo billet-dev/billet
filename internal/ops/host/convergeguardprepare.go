@@ -1273,6 +1273,11 @@ func cmdGuardSettle(env cli.Env, args []string) error {
 		return err
 	}
 
+	if shape.Guard.ID == "" {
+		return &cli.ExitError{Code: exitRefused, Msg: "the guard has no id, so it may never have been admitted, and " +
+			"has nothing to settle; " + admitNext}
+	}
+
 	if !shape.Guard.Preparing {
 		return &cli.ExitError{Code: exitRefused, Msg: "the guard is already settled; nothing was written"}
 	}
@@ -1315,6 +1320,11 @@ func cleanupRelease(root *txLock, dir *os.File, shape claimShape, holder, token 
 
 	if r := verifyRecorded(shape); r != nil {
 		return errors.New(r.Why)
+	}
+
+	if shape.Guard.ID == "" {
+		return &cli.ExitError{Code: exitRefused, Msg: fmt.Sprintf("the guard has no id, so it may never have been "+
+			"admitted, and no token is its own; `billet converge-guard release --holder %s` releases it", holder)}
 	}
 
 	if !shape.Guard.Preparing {

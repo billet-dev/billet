@@ -632,7 +632,7 @@ func judgeGuardShape(shape claimShape, run, act string) *retireRefusal {
 		return retireRefuse(retireReasonGuard, fmt.Sprintf("the guard names %s, not %s", shape.Guard.Holder, run), "")
 	case shape.Guard.ID == "":
 		return retireRefuse(retireReasonGuard, "the guard has no id, so its acquisition may have ended before it was "+
-			"admitted; its holder's `billet converge-guard prepare --validate --holder H --json` is run before "+act, "")
+			"admitted before "+act+"; "+admitNext, "")
 	case shape.Pointer:
 		return retireRefuse(retireReasonGuard, "the guard carries a binary transaction's pointer; "+act+" never "+
 			"runs inside a binary transaction", "")
@@ -1656,6 +1656,9 @@ func retireBinaryRecoveryTarget(root *os.File, shape claimShape) (string, error)
 			current.Guard.ID != shape.Guard.ID || current.Guard.Holder != shape.Guard.Holder ||
 			current.Guard.Preparing || current.StrayTemporary {
 			return "", errors.New("the converge guard is not intact or changed during observation; retry the classifier")
+		}
+		if current.Guard.ID == "" {
+			return "", errors.New("the converge guard has no id, so it may never have been admitted; " + admitNext)
 		}
 		if current.Guard.Transition != nil {
 			return "", errors.New("the converge guard carries a retirement marker; binary recovery cannot cross it")

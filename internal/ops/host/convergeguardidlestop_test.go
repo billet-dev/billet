@@ -410,6 +410,15 @@ func TestAnUnadmittedGuardHasNoIDToName(t *testing.T) {
 				t.Errorf("a guard never admitted authorises a repair: %+v", r)
 			}
 
+			for _, args := range [][]string{
+				{"settle", "--holder", "ci-1", "--token", strings.Repeat("0", 32)},
+				{"release", "--holder", "ci-1", "--cleanup", "--token", strings.Repeat("0", 32)},
+			} {
+				if err := guardRun(t, args...); err == nil || !strings.Contains(err.Error(), "has no id") {
+					t.Errorf("%s of a guard never admitted answered %v", args[0], err)
+				}
+			}
+
 			mustOK(t, idlestopmark.Remove(f.server))
 
 			o = runPrepare(t, "--holder", "ci-1", "--validate")
@@ -470,8 +479,16 @@ func TestAnAdmissionThatCouldNotBeMadeDurableIsFinishedByPrepare(t *testing.T) {
 				t.Errorf("an admission that failed left the id %q", left)
 			}
 
-			// THE FLUSHES AN INTERRUPTION OWED are done again.
+			// THE FLUSHES AN INTERRUPTION OWED are done again, before the record is read.
 			flushed := map[string]bool{}
+			owed := false
+			read := guardIdleStopRead
+
+			guardIdleStopRead = func(dir string) (idlestopmark.Mark, bool, error) {
+				owed = flushed[f.active()] && flushed[f.root]
+
+				return read(dir)
+			}
 
 			guardHook = func(op guardOp) error {
 				if op.Kind == "fsync" {
@@ -486,8 +503,8 @@ func TestAnAdmissionThatCouldNotBeMadeDurableIsFinishedByPrepare(t *testing.T) {
 
 			guardHook = nil
 
-			if !flushed[f.active()] || !flushed[f.root] {
-				t.Errorf("the guard was finished with only %v flushed", flushed)
+			if !owed {
+				t.Error("the idle stop's record was read before the flushes an interruption owed")
 			}
 
 			if got := f.record(t).ID; !guardHex32.MatchString(got) || (tc.id && got != left) {
