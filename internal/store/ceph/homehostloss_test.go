@@ -52,6 +52,10 @@ func treeOSD(id int) string {
 		`"status":"up","reweight":1}`, id, id)
 }
 
+func downOSD(id int) string {
+	return strings.Replace(treeOSD(id), `"status":"up","reweight":1`, `"status":"down","reweight":0`, 1)
+}
+
 func standbyMgr(name string) string {
 	return `{"name":"` + name + `","available_modules":[{"name":"status","can_run":true},{"name":"volumes","can_run":true}]}`
 }
@@ -149,10 +153,11 @@ func TestWhatLosingAHostWouldTakeIsNamed(t *testing.T) {
 		"a stretch pool": {
 			in: "osd dump", old: data, new: data + `,"is_stretch_pool":true`, unread: "cephfs.homes.data is a stretch pool",
 		},
-		"most drives on one host": {
-			in: "osd metadata", old: `{"id":2,"hostname":"h3"}]`, new: `{"id":2,"hostname":"h3"},{"id":3,"hostname":"h3"},` +
-				`{"id":4,"hostname":"h3"},{"id":5,"hostname":"h3"},{"id":6,"hostname":"h3"}]`,
-			unread: "h3 has 5 of the cluster's 7 drives",
+		// FOUR DRIVES DOWN OUTSIDE EVERY BUCKET, so the pools' own copies are as before.
+		"too few drives up without a host": {
+			in: "osd tree", old: `],"stray":[]`, new: `,` + downOSD(3) + `,` + downOSD(4) + `,` + downOSD(5) + `,` + downOSD(6) +
+				`],"stray":[]`,
+			unread: "without h1, 2 of the cluster's 7 drives would be up",
 		},
 		"a frozen standby": {
 			in: "fs dump", old: `"join_fscid":-1},{`, new: `"join_fscid":-1,"flags":1},{`, unread: "mds.h1 is frozen",

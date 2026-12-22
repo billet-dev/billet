@@ -234,7 +234,7 @@ func (h *Homes) poolsWithoutAHost(ctx context.Context, loss *HomesHostLoss) erro
 		}
 	}
 
-	if err := markableDown(hosts); err != nil {
+	if err := markableDown(tree.Nodes, hosts); err != nil {
 		unread = append(unread, err)
 	}
 
@@ -257,17 +257,29 @@ func (h *Homes) poolsWithoutAHost(ctx context.Context, loss *HomesHostLoss) erro
 // this share are up.
 const minUpPercent = 30
 
-// markableDown says Ceph would mark every OSD of any one lost host down, by how many each host has.
-func markableDown(hosts map[string]string) error {
+// markableDown says Ceph would mark every OSD of any one lost host down, by how many of the cluster's would
+// still be up without it.
+func markableDown(nodes []crushNode, hosts map[string]string) error {
 	on := map[string]int{}
-	for _, host := range hosts {
-		on[host]++
+	all, up := 0, 0
+
+	for i := range nodes {
+		if nodes[i].Type != "osd" {
+			continue
+		}
+
+		all++
+
+		if nodes[i].Status == "up" {
+			up++
+			on[hosts[fmt.Sprintf("osd.%d", nodes[i].ID)]]++
+		}
 	}
 
 	for _, host := range slices.Sorted(maps.Keys(on)) {
-		if left := len(hosts) - on[host]; left*100 < len(hosts)*minUpPercent {
-			return fmt.Errorf("ceph: %s has %d of the cluster's %d drives, and Ceph may stop marking drives down "+
-				"before all of a lost host's are", host, on[host], len(hosts))
+		if left := up - on[host]; left*100 < all*minUpPercent {
+			return fmt.Errorf("ceph: without %s, %d of the cluster's %d drives would be up, and Ceph may stop "+
+				"marking drives down before all of a lost host's are", host, left, all)
 		}
 	}
 
