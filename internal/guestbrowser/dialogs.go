@@ -192,10 +192,10 @@ func (h *hub) answerDialog(ctx context.Context, v *viewer, payload []byte) {
 // go on as though the button were down, and is sent that end before its next event.
 type gesture struct {
 	session string
-	page    string
-	doc     uint64
-	method  string
-	button  any
+	// doc is one page's alone: no two documents in a browser share a number.
+	doc    uint64
+	method string
+	button any
 	// end is the end that came and was not sent, or nil while it goes on.
 	end map[string]any
 }
@@ -217,13 +217,13 @@ func (h *hub) followGesture(session string, ev inputTarget, method string, param
 	}
 
 	same := func(g gesture) bool {
-		return g.page == ev.page && g.doc == ev.doc && g.method == method && g.button == p["button"]
+		return g.doc == ev.doc && g.method == method && g.button == p["button"]
 	}
 
 	switch {
 	case wrote && begins(p):
 		h.gestures = append(slices.DeleteFunc(h.gestures, same),
-			gesture{session: session, page: ev.page, doc: ev.doc, method: method, button: p["button"]})
+			gesture{session: session, doc: ev.doc, method: method, button: p["button"]})
 	case wrote && ends(p):
 		h.gestures = slices.DeleteFunc(h.gestures, same)
 	case ends(p):
@@ -235,7 +235,10 @@ func (h *hub) followGesture(session string, ev inputTarget, method string, param
 				end["type"] = "touchCancel"
 			}
 
-			h.gestures[i].end = end
+			// IN THE ORDER THEY CAME, each saying which buttons were still down after it.
+			g := h.gestures[i]
+			g.end = end
+			h.gestures = append(slices.Delete(h.gestures, i, i+1), g)
 		}
 	}
 }
@@ -250,6 +253,6 @@ func (h *hub) settleGestures(ev inputTarget, send func(gesture) bool) {
 	h.mu.Unlock()
 
 	h.gestures = slices.DeleteFunc(h.gestures, func(g gesture) bool {
-		return g.end != nil && g.page == ev.page && g.doc == ev.doc && send(g)
+		return g.end != nil && g.doc == ev.doc && send(g)
 	})
 }

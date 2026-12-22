@@ -343,6 +343,45 @@ func TestOnlyAPressThePageSawIsEndedLater(t *testing.T) {
 			t.Errorf("the pages were sent %q, want %q", f.sent, want)
 		}
 
+		// TWO BUTTONS, let go in the other order by the one who held them, after one replaced tried to.
+		f.sent = nil
+
+		mouse("T1", "mousePressed", "left")
+		mouse("T1", "mousePressed", "right")
+		mouse("T1", "mouseReleased", "right")
+		mouse("T1", "mousePressed", "right")
+		h.dialogOpened("S1", alert)
+
+		former := holder
+		holder, _ = h.join(true)
+		h.dispatch(t.Context(), former, inputTarget{"T1", castDoc(h)}, "Input.dispatchMouseEvent",
+			map[string]any{"type": "mouseReleased", "clickCount": "former", "button": "left"})
+
+		if slices.ContainsFunc(h.gestures, func(g gesture) bool { return g.end != nil }) {
+			t.Error("a viewer replaced ended a press that is not its own to end")
+		}
+
+		mouse("T1", "mouseReleased", "right")
+		mouse("T1", "mouseReleased", "left")
+
+		var order []any
+		for _, g := range h.gestures {
+			order = append(order, g.button)
+		}
+
+		if !slices.Equal(order, []any{"right", "left"}) {
+			t.Errorf("the ends are owed in the order %v, want as they came", order)
+		}
+
+		h.dialogClosed("S1")
+		mouse("T1", "mouseMoved", "none")
+
+		want = []string{"mousePressed left", "mousePressed right", "mouseReleased right", "mousePressed right",
+			"mouseReleased 0", "mouseReleased 0", "mouseMoved none"}
+		if !slices.Equal(f.sent, want) || len(h.gestures) != 0 {
+			t.Errorf("the page was sent %q with %d gestures left, want %q and none", f.sent, len(h.gestures), want)
+		}
+
 		mouse("T1", "mousePressed", "left")
 		h.removePage("S1", "")
 		watch("T2", "S2")

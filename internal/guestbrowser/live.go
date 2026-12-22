@@ -1044,7 +1044,12 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 	}
 
 	if !still() {
-		if v.input {
+		// THE HOLDER'S OWN ALONE: one replaced ends nothing of the next one's.
+		h.mu.Lock()
+		holds := h.holder == v
+		h.mu.Unlock()
+
+		if holds {
 			h.followGesture(session, ev, method, params, false)
 		}
 
@@ -1081,7 +1086,8 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 			return wrote
 		}, session, method, params, nil)
 
-		return wrote, err
+		// A WRITE THAT FAILED wrote nothing Chrome will act on.
+		return wrote && !errors.Is(err, errCDPClosed), err
 	}
 
 	h.settleGestures(ev, func(g gesture) bool {
