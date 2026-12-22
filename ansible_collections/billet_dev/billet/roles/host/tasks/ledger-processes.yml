@@ -1,0 +1,59 @@
+---
+# WAIT FOR BILLET'S PROCESSES BY NAME, for a release with no `billet host-ledger`.
+#
+# THE BROWSER GATEWAY'S MAIN PROCESS IS NOT WAITED FOR (#2238): it runs billet for as long as
+# its sessions do, and like the Go transaction this one leaves it on the binary it started
+# with and restarts it onto the installed one afterwards (gateway-start.yml). Nor is the
+# uplink shaper's (#2463): it shapes the host's line until it is told to stop, opens no
+# ledger, and becomes the installed binary by itself within a second or so of the install
+# (#2439); stopping it left the line unshaped for the whole transaction, image pulls included
+# (measured 2026-12-22, seventeen minutes). Only those two processes, by the pids their units
+# name, never an account's: every other billet process is waited for, on every host.
+- name: Read the browser gateway's main process before waiting for billet processes
+  ansible.builtin.command:
+    argv: [systemctl, show, --property=MainPID, --value, billet-gateway.service]
+  register: billet_gateway_pid_before_ledger
+  changed_when: false
+  failed_when: false
+  become: true
+
+- name: Read the uplink shaper's main process before waiting for billet processes
+  ansible.builtin.command:
+    argv: [systemctl, show, --property=MainPID, --value, billet-uplink.service]
+  register: billet_uplink_pid_before_ledger
+  changed_when: false
+  failed_when: false
+  become: true
+
+- name: Wait for every other billet process to finish
+  ansible.builtin.command:
+    argv:
+      - pgrep
+      - -x
+      - billet
+  register: billet_processes_before_ledger
+  changed_when: false
+  failed_when: billet_processes_before_ledger.rc not in [0, 1]
+  until: >-
+    billet_processes_before_ledger.rc == 1
+    or billet_processes_before_ledger.stdout_lines | map('trim')
+       | reject('equalto', billet_gateway_pid_before_ledger.stdout | default('') | trim)
+       | reject('equalto', billet_uplink_pid_before_ledger.stdout | default('') | trim)
+       | list | length == 0
+  retries: "{{ billet_ledger_wait_seconds }}"
+  delay: 1
+  become: true
+
+# SAID AGAIN AS A REFUSAL: a failed_when that answers false passes a wait that ran out of
+# retries (ansible-core 2.21.2), so the wait alone went on with the process still running.
+- name: Refuse to go on while another billet process runs
+  vars:
+    billet_processes_left: >-
+      {{ billet_processes_before_ledger.stdout_lines | map('trim')
+         | reject('equalto', billet_gateway_pid_before_ledger.stdout | default('') | trim)
+         | reject('equalto', billet_uplink_pid_before_ledger.stdout | default('') | trim)
+         | list }}
+  ansible.builtin.assert:
+    that:
+      - billet_processes_left | length == 0
+    fail_msg: "billet is still running in process {{ billet_processes_left | join(', process ') }}"

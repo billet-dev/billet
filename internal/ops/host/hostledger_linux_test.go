@@ -1,0 +1,524 @@
+package host
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
+)
+
+func hostLedger(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+
+	var out bytes.Buffer
+
+	err := Ledger(t.Context(), cli.Env{Stdout: &out, Stderr: io.Discard}, args)
+
+	return out.String(), err
+}
+
+// holdLedger runs a second process that has the ledger in dir open, as an operator's
+// command begun beside a control plane does, and returns its pid and what ends it.
+func holdLedger(t *testing.T, dir string) (int, func()) {
+	t.Helper()
+
+	server, err := state.LockStateDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() {
+		if err := server.Release(); err != nil {
+			t.Errorf("release the control plane's lock: %v", err)
+		}
+	}()
+
+	helper := exec.CommandContext(context.WithoutCancel(t.Context()), os.Args[0],
+		"-test.run=^TestLedgerHolderProcess$", "-test.v", "-test.timeout=2m")
+	helper.Env = append(os.Environ(), ledgerHolderEnv+"="+dir)
+	helper.Stderr = os.Stderr
+
+	stdin, err := helper.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, err := helper.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := helper.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	ended := false
+	end := func() {
+		if ended {
+			return
+		}
+
+		ended = true
+
+		// Its stdin closed, the command returns without its second write.
+		if err := stdin.Close(); err != nil {
+			t.Errorf("close the holder's input: %v", err)
+		}
+
+		if _, err := io.Copy(io.Discard, stdout); err != nil {
+			t.Errorf("read the holder to its end: %v", err)
+		}
+
+		if err := helper.Wait(); err != nil {
+			t.Errorf("the holder: %v", err)
+		}
+	}
+	t.Cleanup(end)
+
+	said := bufio.NewScanner(stdout)
+	for said.Scan() {
+		if strings.Contains(said.Text(), "HOLDS") {
+			return helper.Process.Pid, end
+		}
+	}
+
+	t.Fatal("the holder never opened the ledger")
+
+	return 0, nil
+}
+
+// seeing narrows the scan to this process and those named: an account that is not root
+// may not list another's files, which is could-not-tell for the whole host.
+func seeing(t *testing.T, pids ...int) {
+	t.Helper()
+
+	proc := t.TempDir()
+
+	for _, pid := range append(pids, os.Getpid()) {
+		name := strconv.Itoa(pid)
+		if err := os.Symlink("/proc/"+name, filepath.Join(proc, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	root := procRoot
+	procRoot = proc
+	t.Cleanup(func() { procRoot = root })
+}
+
+func fence(t *testing.T, dir string) {
+	t.Helper()
+
+	if _, err := state.WriteMaintenanceFence(dir, "test"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readLedgerFile(t *testing.T, path string) []byte {
+	t.Helper()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return raw
+}
+
+func absent(t *testing.T, path string) {
+	t.Helper()
+
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%s is there, or could not be asked about: %v", path, err)
+	}
+}
+
+// A PROCESS WITH THE LEDGER OPEN IS NAMED, AND NOTHING IS COPIED OR REPLACED UNDER IT
+// (#2467), by a real second process.
+func TestALedgerAProcessHasOpenIsNeitherCopiedNorReplaced(t *testing.T) {
+	dir := ledgertest.Dir(t)
+	copied := filepath.Join(t.TempDir(), "billet.db")
+
+	seeing(t)
+
+	if out, err := hostLedger(t, "holders", "--state-dir", dir, "--wait", "1ms"); err != nil {
+		t.Fatalf("a ledger nobody has open: %v (%s)", err, out)
+	}
+
+	pid, end := holdLedger(t, dir)
+	seeing(t, pid)
+
+	named := "process " + strconv.Itoa(pid) + " ("
+
+	if _, err := hostLedger(t, "holders", "--state-dir", dir, "--wait", "1ms"); err == nil ||
+		!strings.Contains(err.Error(), named) {
+		t.Errorf("holders did not name process %d: %v", pid, err)
+	}
+
+	if _, err := hostLedger(t, "holders", "--state-dir", dir, "--wait", "1ms",
+		"--except-pid", strconv.Itoa(pid)); err != nil {
+		t.Errorf("the process expected to have it open was refused: %v", err)
+	}
+
+	fence(t, dir)
+
+	if _, err := hostLedger(t, "snapshot", "--state-dir", dir, "--to", copied, "--wait", "1ms"); err == nil ||
+		!strings.Contains(err.Error(), "was not copied") || !strings.Contains(err.Error(), named) {
+		t.Errorf("a snapshot under process %d: %v", pid, err)
+	}
+
+	absent(t, copied)
+
+	other := filepath.Join(ledgertest.Dir(t), "billet.db")
+	before := readLedgerFile(t, state.LedgerPath(dir))
+
+	for _, args := range [][]string{{"--from", other}, {"--no-ledger"}} {
+		_, err := hostLedger(t, append([]string{"restore", "--state-dir", dir, "--wait", "1ms"}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "was not replaced") || !strings.Contains(err.Error(), named) {
+			t.Errorf("restore %v under process %d: %v", args, pid, err)
+		}
+	}
+
+	if !bytes.Equal(before, readLedgerFile(t, state.LedgerPath(dir))) {
+		t.Error("the ledger changed under the process that has it open")
+	}
+
+	end()
+
+	if _, err := hostLedger(t, "snapshot", "--state-dir", dir, "--to", copied, "--wait", "1ms"); err != nil {
+		t.Errorf("a snapshot once the process ended: %v", err)
+	}
+}
+
+// A COMMAND ABOUT TO FINISH IS WAITED FOR.
+func TestALedgersHolderIsWaitedFor(t *testing.T) {
+	poll := ledgerHolderPoll
+	ledgerHolderPoll = 5 * time.Millisecond
+	t.Cleanup(func() { ledgerHolderPoll = poll })
+
+	dir := ledgertest.Dir(t)
+	copied := filepath.Join(t.TempDir(), "billet.db")
+	fence(t, dir)
+	seeing(t)
+
+	held, err := os.Open(state.LedgerPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// CLOSED ONLY ONCE THE WAIT HAS FOUND IT, seen by the scan's own read of the file.
+	closed := make(chan error, 1)
+	inspect := statxProc
+	found := false
+	statxProc = func(fd int, path string, flags, mask int, st *unix.Statx_t) error {
+		err := inspect(fd, path, flags, mask, st)
+
+		var ledger unix.Stat_t
+		if err == nil && !found && unix.Stat(state.LedgerPath(dir), &ledger) == nil && st.Ino == ledger.Ino {
+			found = true
+			closed <- held.Close()
+		}
+
+		return err
+	}
+
+	t.Cleanup(func() { statxProc = inspect })
+
+	if _, err := hostLedger(t, "snapshot", "--state-dir", dir, "--to", copied, "--wait", "1m"); err != nil {
+		t.Fatalf("a snapshot whose holder finished: %v", err)
+	}
+
+	if !found {
+		t.Fatal("the scan never found the open file, so nothing was waited for")
+	}
+
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// THE COPY IS THE LEDGER AS THE RELEASE BEFORE LEFT IT, never migrated by the binary that
+// makes it, and nothing is copied outside the fence or beside a control plane.
+func TestALedgersCopyIsNotMigrated(t *testing.T) {
+	seeing(t)
+
+	dir := ledgertest.DirOneBehind(t)
+	copied := filepath.Join(t.TempDir(), "billet.db")
+
+	want, err := state.PeekMigrations(t.Context(), state.LedgerPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot := []string{"snapshot", "--state-dir", dir, "--to", copied, "--wait", "1ms"}
+
+	if _, err := hostLedger(t, snapshot...); err == nil || !strings.Contains(err.Error(), "no maintenance fence") {
+		t.Errorf("a snapshot without a fence: %v", err)
+	}
+
+	fence(t, dir)
+
+	server, err := state.LockStateDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := hostLedger(t, snapshot...); !errors.Is(err, state.ErrLocked) {
+		t.Errorf("a snapshot beside a control plane: %v", err)
+	}
+
+	if err := server.Release(); err != nil {
+		t.Fatal(err)
+	}
+
+	absent(t, copied)
+
+	if out, err := hostLedger(t, snapshot...); err != nil || out != "copied the ledger\n" {
+		t.Fatalf("snapshot: %v (%q)", err, out)
+	}
+
+	for _, path := range []string{copied, state.LedgerPath(dir)} {
+		got, err := state.PeekMigrations(t.Context(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !slices.Equal(got, want) {
+			t.Errorf("%s holds %d migrations, and the ledger held %d", path, len(got), len(want))
+		}
+	}
+
+	if info, err := os.Stat(copied); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the copy: %v, %v; want it readable by its owner alone", info, err)
+	}
+
+	if _, err := hostLedger(t, snapshot...); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Errorf("a snapshot over another: %v", err)
+	}
+
+	if err := os.Remove(state.LedgerPath(dir)); err != nil {
+		t.Fatal(err)
+	}
+
+	if out, err := hostLedger(t, "snapshot", "--state-dir", dir, "--to", copied+".none"); err != nil ||
+		out != "no ledger\n" {
+		t.Errorf("a snapshot of no ledger: %v (%q)", err, out)
+	}
+}
+
+// PUTTING A LEDGER BACK LEAVES NOTHING OF THE ONE IT REPLACES, and keeps what an older
+// role's copy of the whole directory had only in its log.
+func TestALedgerPutBackIsWhole(t *testing.T) {
+	ctx := t.Context()
+
+	seeing(t)
+
+	// The older role's copy: a ledger whose last write is in its log alone.
+	kept := t.TempDir()
+	source := ledgertest.Dir(t)
+
+	db, err := state.Open(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ledgertest.ClaimAs(ctx, db, "the server before"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, suffix := range []string{"", "-wal"} {
+		if err := os.WriteFile(filepath.Join(kept, "billet.db"+suffix),
+			readLedgerFile(t, state.LedgerPath(source)+suffix), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	log := readLedgerFile(t, filepath.Join(kept, "billet.db-wal"))
+	if len(log) == 0 {
+		t.Fatal("the copy has no log, so the test stages nothing")
+	}
+
+	dir := ledgertest.Dir(t)
+	ledger := state.LedgerPath(dir)
+	restore := []string{"restore", "--state-dir", dir, "--from", filepath.Join(kept, "billet.db"), "--wait", "1ms"}
+
+	if _, err := hostLedger(t, restore...); err == nil || !strings.Contains(err.Error(), "no maintenance fence") {
+		t.Errorf("a restore without a fence: %v", err)
+	}
+
+	fence(t, dir)
+
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := os.WriteFile(ledger+suffix, []byte("the candidate's"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := hostLedger(t, restore...); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+
+	if !bytes.Equal(readLedgerFile(t, ledger), readLedgerFile(t, filepath.Join(kept, "billet.db"))) {
+		t.Error("the ledger is not the copy")
+	}
+
+	if !bytes.Equal(readLedgerFile(t, ledger+"-wal"), log) {
+		t.Error("the ledger's log is not the copy's")
+	}
+
+	absent(t, ledger+"-shm")
+
+	if _, err := hostLedger(t, "restore", "--state-dir", dir, "--from", filepath.Join(kept, "gone.db")); err == nil ||
+		!strings.Contains(err.Error(), "was not replaced") {
+		t.Errorf("a restore of a missing copy: %v", err)
+	}
+
+	if _, err := os.Lstat(ledger); err != nil {
+		t.Errorf("a missing copy took the ledger with it: %v", err)
+	}
+
+	if _, err := hostLedger(t, "restore", "--state-dir", dir, "--no-ledger"); err != nil {
+		t.Fatalf("restore --no-ledger: %v", err)
+	}
+
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		absent(t, ledger+suffix)
+	}
+
+	for _, args := range [][]string{nil, {"--no-ledger", "--from", ledger}} {
+		if _, err := hostLedger(t, append([]string{"restore", "--state-dir", dir}, args...)...); err == nil ||
+			!strings.Contains(err.Error(), "one of the two") {
+			t.Errorf("restore %v: %v", args, err)
+		}
+	}
+}
+
+// COULD NOT TELL REFUSES. A filesystem that refuses this process is told apart: it is not
+// the ledger's.
+func TestALedgersUnreadHolderRefuses(t *testing.T) {
+	dir := ledgertest.Dir(t)
+	holders := []string{"holders", "--state-dir", dir, "--wait", "1ms"}
+
+	proc := t.TempDir()
+	fds := filepath.Join(proc, "7", "task", "7", "fd")
+
+	if err := os.MkdirAll(filepath.Dir(fds), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	root := procRoot
+	procRoot = proc
+	t.Cleanup(func() { procRoot = root })
+
+	// No descriptor table: a thread that has exited.
+	if _, err := hostLedger(t, holders...); err != nil {
+		t.Errorf("an exited thread: %v", err)
+	}
+
+	if err := os.WriteFile(fds, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := hostLedger(t, holders...); err == nil || !strings.Contains(err.Error(), "could not tell") ||
+		!strings.Contains(err.Error(), "process 7") {
+		t.Errorf("a process whose files could not be listed: %v", err)
+	}
+
+	if err := os.Remove(fds); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Mkdir(fds, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(state.LedgerPath(dir), filepath.Join(fds, "3")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := hostLedger(t, holders...); err == nil || !strings.Contains(err.Error(), "still open in process 7") {
+		t.Errorf("a descriptor on the ledger: %v", err)
+	}
+
+	inspect := statxProc
+	t.Cleanup(func() { statxProc = inspect })
+
+	for refusal, tells := range map[unix.Errno]bool{
+		unix.EACCES: true, unix.ENOTCONN: true, unix.ESTALE: true, unix.ENOENT: true, unix.EIO: false, unix.EPERM: false,
+	} {
+		statxProc = func(int, string, int, int, *unix.Statx_t) error { return refusal }
+
+		_, err := hostLedger(t, holders...)
+		if tells && err != nil {
+			t.Errorf("%v on another filesystem: %v", refusal, err)
+		}
+
+		if !tells && (err == nil || !strings.Contains(err.Error(), "could not tell")) {
+			t.Errorf("%v said nobody has the ledger open: %v", refusal, err)
+		}
+	}
+
+	// THE KERNEL GUARDING THE PROCESS refuses the link too: here, one that is no link.
+	if err := os.Remove(filepath.Join(fds, "3")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(fds, "3"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	statxProc = func(int, string, int, int, *unix.Statx_t) error { return unix.EACCES }
+
+	if _, err := hostLedger(t, holders...); err == nil || !strings.Contains(err.Error(), "could not tell") {
+		t.Errorf("a process that may not be read: %v", err)
+	}
+}
+
+// A HOLDER IS NAMED BY ITS COMMAND AND NEVER BY AN ARGUMENT, which may be a secret.
+func TestALedgersHolderIsNamedWithoutItsArguments(t *testing.T) {
+	proc := t.TempDir()
+	root := procRoot
+	procRoot = proc
+	t.Cleanup(func() { procRoot = root })
+
+	for pid, tc := range []struct{ comm, cmdline, want string }{
+		{"billet", "/usr/bin/billet\x00local\x00backup\x00--to\x00s3cret\x00", "billet local backup"},
+		{"billet", "billet\x00leases\x00release\x001f0a\x00now\x00", "billet leases release"},
+		{"billet", "", "billet"},
+		{"sqlite3", "sqlite3\x00secret\x00", `"sqlite3"`},
+	} {
+		dir := filepath.Join(proc, strconv.Itoa(pid))
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		for name, body := range map[string]string{"comm": tc.comm + "\n", "cmdline": tc.cmdline} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if got := holderCommand(pid); got != tc.want {
+			t.Errorf("%q is named %q, want %q", tc.cmdline, got, tc.want)
+		}
+	}
+}
