@@ -28,9 +28,10 @@ func TestAnUpgradeClaimIsReportedWhole(t *testing.T) {
 	}
 
 	// EVERY FIELD OF THE CLAIM HAS ITS FIELD ON THE WIRE, so one added to either
-	// is noticed here.
-	if a, b := reflect.TypeFor[upgradeclaim.Claim]().NumField(), reflect.TypeFor[nodeapi.UpgradeClaimRequest]().NumField(); a != b {
-		t.Fatalf("the claim has %d fields and the report %d", a, b)
+	// is noticed here; and one more, the question the claim was read for, which is the
+	// report's and not the claim's (#2346).
+	if a, b := reflect.TypeFor[upgradeclaim.Claim]().NumField(), reflect.TypeFor[nodeapi.UpgradeClaimRequest]().NumField(); a+1 != b {
+		t.Fatalf("the claim has %d fields and the report %d, want one more", a, b)
 	}
 
 	if nodeUpgradeRoot != upgradeclaim.RootFor(runtime.GOOS) {

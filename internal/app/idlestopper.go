@@ -544,7 +544,7 @@ func (s *idleStopper) claimed(ctx context.Context, st alloc.IdleStop, since time
 		switch {
 		case asked == "":
 			asked, _ = s.judge.plane.AskClaim(st.Node, st.BeganAt, s.judge.nodeEpoch)
-		case held && c.ClaimAnswered == asked:
+		case held && c.ClaimStop == st.BeganAt && c.ClaimAnswered == asked:
 			s.question = asked
 
 			return ""

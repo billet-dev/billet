@@ -1779,6 +1779,8 @@ func TestOnlyThisProofsAnswerIsProof(t *testing.T) {
 		if strings.Contains(r.said(), "create") {
 			t.Errorf("%s: its answer was taken for proof: %s", name, r.said())
 		}
+
+		r.undoneFor("the node reported no upgrade claim it read since it was asked")
 	}
 }
 
