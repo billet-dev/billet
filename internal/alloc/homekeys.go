@@ -27,8 +27,8 @@ type HomeKey struct{ Compute, Entity string }
 type HomeKeysJudged struct {
 	// Forgotten are the keys no row owes whose compute the ledger does not charge.
 	Forgotten []HomeKey
-	// Uncertain are those no row owes whose compute the ledger charges, or whose row names
-	// another key or a compute the ledger does not hold: could-not-tell, and never revoked.
+	// Uncertain are those no row owes whose compute the ledger charges, and those whose row names
+	// another key or a start's compute the ledger does not hold: could-not-tell, and never revoked.
 	Uncertain []HomeKey
 }
 
@@ -152,15 +152,13 @@ func judgeHomeKeys(ctx context.Context, q state.ReadOps, place string, keys []Ho
 			}
 		}
 
-		if owed {
-			continue
+		c, err := readComputeTx(ctx, q, k.Compute)
+		if err != nil && !errors.Is(err, ErrComputeNotFound) {
+			return HomeKeysJudged{}, err
 		}
 
-		c, err := readComputeTx(ctx, q, k.Compute)
-
 		switch {
-		case err != nil && !errors.Is(err, ErrComputeNotFound):
-			return HomeKeysJudged{}, err
+		case owed && (err == nil || !started):
 		// CHARGED, SO IT MAY BE RUNNING WITH THIS KEY: never revoked on the ledger's silence. And a start's
 		// own row whose compute the ledger does not hold is a ledger that contradicts itself, whose
 		// debt nothing could prove settled.

@@ -298,6 +298,32 @@ func TestASweepPassesAnUnreadHomeAndJudgesEveryKey(t *testing.T) {
 	}
 }
 
+// A HOME IS ASKED ONLY WITH ITS WHOLE ALLOWANCE LEFT: homes slow to answer leave the last one to the next pass,
+// where it has its own, rather than to a moment it would fail in on every sweep.
+func TestASlowHomeLeavesTheNextItsWholeAllowance(t *testing.T) {
+	t.Parallel()
+
+	r := newListedHomesRun(t)
+	r.homes.keys["a-home-1"], r.homes.keys["a-home-2"] = nil, nil
+	r.homes.keys[r.ours] = append(r.homes.keys[r.ours], keyOf(lostCompute))
+	r.homes.listing = func() { r.clock.advance(6 * time.Second) }
+
+	r.clock.advance(time.Hour + time.Minute)
+
+	before := r.homes.asked
+	passes(t, r.ctl, 1)
+
+	if got := r.homes.asked - before; got != 2 || len(r.homes.revocations()) != 0 {
+		t.Fatalf("the first pass asked %d homes at 6 s each, want 2 of its 20 s", got)
+	}
+
+	passes(t, r.ctl, 1)
+
+	if got := r.homes.revocations(); !slices.Equal(got, []string{lostCompute + " " + cephPlace}) {
+		t.Fatalf("the next pass revoked %v, want the last home's forgotten key", got)
+	}
+}
+
 // THE DEBT OUTLIVES THE LISTING: a revocation that stopped after the key left the store's list, its
 // sessions not proved evicted, is asked again.
 func TestAForgottenKeysRevocationIsRetriedOnceTheStoreListsItNoMore(t *testing.T) {

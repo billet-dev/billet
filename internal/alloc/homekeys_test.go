@@ -151,6 +151,12 @@ func TestAnUnaccountedHomeKeyIsNotTakenForAnother(t *testing.T) {
 		t.Fatalf("a start's key whose compute is not held was marked revoked: %v", err)
 	}
 
+	// SAID AS COULD-NOT-TELL WHILE IT IS OWED, since nothing lists it to be revoked,
+	got, err = a.JudgeHomeKeys(ctx, homePlace, []HomeKey{{forgottenCompute, "e"}})
+	if err != nil || len(got.Uncertain) != 1 {
+		t.Fatalf("a start's owed key whose compute is not held was judged %+v, %v, want it uncertain", got, err)
+	}
+
 	// NOR OWED AGAIN ONCE IT READS REVOKED: a debt nothing could list or settle, which would refuse its owner's
 	// home's removal for good.
 	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {

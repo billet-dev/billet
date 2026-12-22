@@ -156,8 +156,7 @@ func reportHomeKeys(env cli.Env, cfg *config.CephFSHomesConfig, r app.HomeKeysRe
 	case errors.Is(err, workspacectl.ErrHomeKeysUnlistable):
 		mon, mgr := ceph.ProvisioningCaps(cfg.FS, cfg.Group)
 		fmt.Fprintf(env.Stdout, "homes    WARN a key a restored ledger forgot would not be found: client.%s's caps "+
-			"do not list a home's keys; the host role's ceph-homes tasks grant it, or, on a host that administers "+
-			"the cluster: ceph auth caps client.%s mon '%s' mgr '%s' > /dev/null\n", cfg.User, cfg.User, mon, mgr)
+			"do not list a home's keys; on a host that administers the cluster: ceph auth caps client.%s mon '%s' mgr '%s' > /dev/null\n", cfg.User, cfg.User, mon, mgr)
 
 		return
 	case err != nil:
@@ -196,7 +195,7 @@ func reportHomeKeys(env cli.Env, cfg *config.CephFSHomesConfig, r app.HomeKeysRe
 
 	if n := len(r.Uncertain); n > 0 {
 		fmt.Fprintf(env.Stdout, "homes    WARN %d home keys the ledger does not account for are of computes it "+
-			"still charges, or records with another key, so whether each is in use could not be told and none is "+
+			"still charges, or that its records contradict, so whether each is in use could not be told and none is "+
 			"revoked (%s)\n", n, page)
 		named(r.Uncertain)
 	}

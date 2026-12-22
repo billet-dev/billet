@@ -75,7 +75,7 @@ func (c *Controller) sweepHomeKeys(ctx context.Context) error {
 	}
 
 	s := &c.homeKeys
-	began := time.Now()
+	began := c.now()
 
 	ctx, cancel := context.WithTimeout(ctx, homeKeysBudget)
 	defer cancel()
@@ -95,7 +95,9 @@ func (c *Controller) sweepHomeKeys(ctx context.Context) error {
 
 	var errs []error
 
-	for len(s.names) > 0 && len(errs) < homeKeysFailures && time.Since(began) < homeKeysBudget {
+	// A HOME IS ASKED ONLY WITH ITS WHOLE ALLOWANCE LEFT, and waits for the next pass otherwise: one begun on what
+	// others left would fail there on every sweep, and its keys never be judged.
+	for len(s.names) > 0 && len(errs) < homeKeysFailures && homeKeysBudget-c.since(began) >= homeKeysBound {
 		name := s.names[0]
 		s.names = s.names[1:]
 

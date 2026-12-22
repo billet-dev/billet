@@ -39,14 +39,21 @@ func settleLiveKeys(t *testing.T, keys []liveKey) {
 	settle := func() error {
 		var errs []error
 
+		held := map[agentauth.Owner]bool{}
+
 		for _, k := range keys {
 			if err := k.homes.homes.Revoke(ctx, k.owner, k.compute); err != nil {
+				held[k.owner] = true
 				errs = append(errs, fmt.Errorf("revoke %s's key for %s: %w", k.owner, k.compute, err))
 			}
 		}
 
-		// EACH HOME ON ITS OWN: one whose key is still there refuses its removal, and the next is still asked.
+		// EACH HOME ON ITS OWN, and only once its own keys are revoked.
 		for _, k := range keys {
+			if held[k.owner] {
+				continue
+			}
+
 			remover, ok := k.homes.homes.(homeRemoverClient)
 			if !ok {
 				return errors.New("the homes client removes nothing")
@@ -213,7 +220,15 @@ func TestLiveAForgottenCephFSKeyIsRevoked(t *testing.T) {
 		return errors.Join(err, unix.Fsync(fd), unix.Close(fd))
 	}
 
-	mounted := throughCephHome(ctx, conf, fuseImage, forgotten, t.TempDir(), func(c context.Context, root int) error {
+	// THE RUNNING WORKSPACE'S OWN KEY, read before the sweep, its session held across it: nothing after gives it again.
+	kept, err := mine.homes.EnsureFenced(ctx, owner, running, never)
+	if err != nil {
+		t.Fatalf("read the running workspace's key: %v", err)
+	}
+
+	var keptBefore, keptAfter, mounted error
+
+	sweep := func(c context.Context, root int) error {
 		before = writes(root)
 
 		clock.advance(time.Hour + time.Minute)
@@ -227,7 +242,18 @@ func TestLiveAForgottenCephFSKeyIsRevoked(t *testing.T) {
 		// THE SESSION'S BOUND IS NOT WHAT ENDED IT: past it the harness kills ceph-fuse, and a write then fails for
 		// that.
 		return c.Err()
+	}
+
+	keptMounted := throughCephHome(ctx, conf, fuseImage, kept, t.TempDir(), func(_ context.Context, root int) error {
+		keptBefore = writes(root)
+		mounted = throughCephHome(ctx, conf, fuseImage, forgotten, t.TempDir(), sweep)
+		keptAfter = writes(root)
+
+		return nil
 	})
+	if err := errors.Join(keptMounted, keptBefore, keptAfter); err != nil {
+		t.Errorf("the running workspace's session across the sweep: %v", err)
+	}
 
 	// THE MOUNT'S OWN END MAY SAY THE EVICTION TOO, so it is reported and decides nothing.
 	t.Logf("MEASURED: the held session's mount ended with: %v", mounted)
@@ -255,12 +281,7 @@ func TestLiveAForgottenCephFSKeyIsRevoked(t *testing.T) {
 		t.Errorf("after the sweep the home's keys are for %v, want the running workspace's alone", got)
 	}
 
-	// THE RUNNING WORKSPACE'S KEY STILL MOUNTS ITS HOME AND WRITES.
-	kept, err := mine.homes.EnsureFenced(ctx, owner, running, never)
-	if err != nil {
-		t.Fatalf("read the running workspace's key back: %v", err)
-	}
-
+	// THE SAME KEY MOUNTS AFRESH, given again by nothing since.
 	if err := throughCephHome(ctx, conf, fuseImage, kept, t.TempDir(), func(_ context.Context, root int) error {
 		return writes(root)
 	}); err != nil {
