@@ -26,16 +26,15 @@ type ledgerSchema struct {
 }
 
 // pinSchema sets the path to the ledger's schema alone, and reads back that it is. Asked before the path is
-// narrowed: whether either table that says whose a ledger is resolves past that schema, the binding's as well as the
-// bookkeeping's, since a damaged ledger may hold one alone. An empty path is what a connection with no schema is left
-// with, so one made later is not taken up by a connection that never judged it.
+// narrowed: how many schemas are on it, and whether the first holds a ledger's bookkeeping. An empty path is what a
+// connection with no schema is left with, so one made later is not taken up by a connection that never judged it.
 //
 // IN A TRANSACTION OF ITS OWN KIND, never the server's default, since a hot standby refuses a SERIALIZABLE one.
 const pinSchema = `BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY;
-SELECT coalesce(current_schema(), ''), coalesce((
-	SELECT min(n.nspname) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-	WHERE c.oid IN (to_regclass('schema_migrations'), to_regclass('deployment_binding'))
-	AND n.nspname <> current_schema()), '');
+SELECT coalesce(current_schema(), ''), array_to_string(current_schemas(false), ', '),
+	cardinality(current_schemas(false)) < 2 OR EXISTS (
+		SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = current_schema() AND c.relname = 'schema_migrations' AND c.relkind IN ('r', 'p'));
 SELECT set_config('search_path', coalesce(quote_ident(current_schema()), ''), false);
 SELECT coalesce(current_schema(), ''), cardinality(current_schemas(false));
 COMMIT`
@@ -52,14 +51,15 @@ func (s *ledgerSchema) pin(ctx context.Context, conn *pgconn.PgConn) error {
 		return fmt.Errorf("%w: the server's answer was not the one asked for", ErrLedgerSchema)
 	}
 
-	schema, past := string(results[1].Rows[0][0]), string(results[1].Rows[0][1])
+	schema, path, holds := string(results[1].Rows[0][0]), results[1].Rows[0][1], string(results[1].Rows[0][2])
 
-	// A LEDGER FOUND PAST THE FIRST SCHEMA IS NEVER PASSED OVER: held to the first, billet would find it empty and
-	// begin a second ledger beside the one it was meant to open.
-	if past != "" {
-		return fmt.Errorf("%w: its search_path resolves to schema %q, and finds a ledger's tables that schema does not "+
-			"hold in schema %q: name the ledger's schema alone in the data source's search_path", ErrLedgerSchema, schema,
-			past)
+	// A LEDGER NEVER BEGINS ON A PATH OF SEVERAL SCHEMAS: the one it was meant to open may be in a later one, and held
+	// to the first billet would find it empty and begin a second ledger there. Whether a later schema holds one is not
+	// asked, since a damaged ledger may have lost any of its tables.
+	if holds != "t" {
+		return fmt.Errorf("%w: its search_path names several schemas (%s) and the first holds no ledger, so which one "+
+			"is meant could not be told: name the ledger's schema alone in the data source's search_path",
+			ErrLedgerSchema, path)
 	}
 
 	schemas := "1"

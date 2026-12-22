@@ -97,12 +97,13 @@ func TestAMigrationNeverReachesAnotherSchemasTable(t *testing.T) {
 	}
 }
 
-// A LEDGER PAST THE PATH'S FIRST SCHEMA IS REFUSED, NEVER PASSED OVER for a new one made in the first, by every way in;
+// A LEDGER PAST THE PATH'S FIRST SCHEMA IS REFUSED, NEVER PASSED OVER for a new one made in the first, by every way in,
+// whatever a damaged one lost;
 // and the refusal is not an unreachable database, which a caller would wait out.
 func TestALedgerPastTheFirstSchemaIsRefused(t *testing.T) {
 	t.Parallel()
 
-	for _, lost := range []string{"", "schema_migrations", "deployment_binding"} {
+	for _, lost := range []string{"", "schema_migrations", "schema_migrations, deployment_binding"} {
 		t.Run("lost "+lost, func(t *testing.T) {
 			t.Parallel()
 
@@ -143,8 +144,8 @@ func refusedPastTheFirst(t *testing.T, lost string) {
 		"writer barrier": func() error { return PostgresWriterBarrier(t.Context(), both) },
 	} {
 		err := open()
-		if !errors.Is(err, ErrLedgerSchema) || !strings.Contains(err.Error(), `"`+b+`"`) {
-			t.Errorf("%s: %v, want it refused naming schema %s", name, err, b)
+		if !errors.Is(err, ErrLedgerSchema) || !strings.Contains(err.Error(), "("+a+", "+b+")") {
+			t.Errorf("%s: %v, want it refused naming the path %s, %s", name, err, a, b)
 		}
 
 		if Unreachable(err) {
@@ -165,6 +166,7 @@ func TestEveryLedgerConnectionIsHeldToOneSchema(t *testing.T) {
 
 	dsn := requirePostgresSchema(t, "a")
 	requirePostgresSchema(t, "b")
+	migrated(t, dsn)
 
 	a, b := testSchemaName(t.Name()+"a"), testSchemaName(t.Name()+"b")
 
@@ -194,7 +196,8 @@ func TestALaterConnectionIsHeldToTheFirstOnesSchema(t *testing.T) {
 	t.Parallel()
 
 	dsn := requirePostgresSchema(t, "a")
-	requirePostgresSchema(t, "b")
+	migrated(t, dsn)
+	migrated(t, requirePostgresSchema(t, "b"))
 
 	a, b := testSchemaName(t.Name()+"a"), testSchemaName(t.Name()+"b")
 
@@ -218,7 +221,7 @@ func TestALaterConnectionIsHeldToTheFirstOnesSchema(t *testing.T) {
 		t.Fatalf("the first connection: %v", err)
 	}
 
-	execSQL(t, dsn, `DROP SCHEMA `+a)
+	execSQL(t, dsn, `DROP SCHEMA `+a+` CASCADE`)
 
 	if err := ping(pools.reader); !errors.Is(err, ErrLedgerSchema) || !strings.Contains(err.Error(), `opened in "`+a+`"`) {
 		t.Errorf("a connection that resolved to the second schema: %v, want it refused", err)
