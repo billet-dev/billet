@@ -20,6 +20,9 @@ import (
 type prefetchEngine struct {
 	passkeys guestbrowser.PasskeyAnswer
 	err      error
+	// stopErr is how a stop fails, and gone is called as the engine is asked about passkeys.
+	stopErr error
+	gone    func()
 	// asked is each operation and the launch it named, in order.
 	asked []string
 }
@@ -42,11 +45,15 @@ func (e *prefetchEngine) Start(_ context.Context, id guestbrowser.Identity, _ bo
 func (e *prefetchEngine) Stop(_ context.Context, launch string, _ bool) (*guestbrowser.Saved, error) {
 	e.asked = append(e.asked, "stop "+launch)
 
-	return nil, nil
+	return nil, e.stopErr
 }
 
 func (e *prefetchEngine) Passkeys(_ context.Context, launch string) (guestbrowser.PasskeyAnswer, error) {
 	e.asked = append(e.asked, "passkeys "+launch)
+
+	if e.gone != nil {
+		e.gone()
+	}
 
 	return e.passkeys, e.err
 }
@@ -71,10 +78,23 @@ func TestAnImagesValidationPassesOnlyAChromeThatRefusesPasskeys(t *testing.T) {
 	for name, tc := range map[string]struct {
 		engine prefetchEngine
 		want   string
+		// leaves says the engine takes no more connections once asked about passkeys, and also what
+		// else is said.
+		leaves bool
+		also   string
 	}{
 		"refused":           {engine: prefetchEngine{passkeys: guestbrowser.PasskeysRefused}},
-		"not refused":       {prefetchEngine{passkeys: guestbrowser.PasskeysNotRefused}, "Chrome/160.0.1.2 does not refuse"},
-		"could not be read": {prefetchEngine{err: errors.New("no page")}, "could not tell whether"},
+		"not refused":       {engine: prefetchEngine{passkeys: guestbrowser.PasskeysNotRefused}, want: "Chrome/160.0.1.2 does not refuse"},
+		"could not be read": {engine: prefetchEngine{err: errors.New("no page")}, want: "could not tell whether"},
+		// WHY THE IMAGE FAILS IS NOT LOST to a stop that failed after it.
+		"not refused, and not stopped": {
+			engine: prefetchEngine{passkeys: guestbrowser.PasskeysNotRefused, stopErr: errors.New("stuck")},
+			want:   "does not refuse", also: "stop the validation's Chrome",
+		},
+		"not refused, and gone": {
+			engine: prefetchEngine{passkeys: guestbrowser.PasskeysNotRefused},
+			want:   "does not refuse", also: "reach the engine to stop", leaves: true,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -94,6 +114,10 @@ func TestAnImagesValidationPassesOnlyAChromeThatRefusesPasskeys(t *testing.T) {
 			}
 
 			engine, served := tc.engine, make(chan struct{})
+			if tc.leaves {
+				engine.gone = func() { _ = os.Remove(filepath.Join(sockets, string(microvmbridge.StreamControl))) }
+			}
+
 			ctx, cancel := context.WithCancel(t.Context())
 
 			go func() {
@@ -110,13 +134,29 @@ func TestAnImagesValidationPassesOnlyAChromeThatRefusesPasskeys(t *testing.T) {
 			switch {
 			case tc.want == "" && err != nil:
 				t.Errorf("the validation failed: %v", err)
-			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
-				t.Errorf("the validation answered %v, want it to say %q", err, tc.want)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), tc.also)):
+				t.Errorf("the validation answered %v, want it to say %q and %q", err, tc.want, tc.also)
 			}
 
-			if want := []string{"start", "passkeys " + prefetchLaunch, "stop " + prefetchLaunch}; !slices.Equal(engine.asked, want) {
+			want := []string{"start", "passkeys " + prefetchLaunch}
+			if !tc.leaves {
+				want = append(want, "stop "+prefetchLaunch)
+			}
+
+			if !slices.Equal(engine.asked, want) {
 				t.Errorf("the engine was asked %q, want %q", engine.asked, want)
 			}
 		})
+	}
+}
+
+func TestAnEngineThatCannotBeReachedIsNotAskedAboutPasskeys(t *testing.T) {
+	t.Parallel()
+
+	away := errors.New("away")
+
+	err := (&microvmSession{}).passkeysRefused(t.Context(), func() (net.Conn, error) { return nil, away }, guestbrowser.Started{})
+	if !errors.Is(err, away) || !strings.Contains(err.Error(), "ask about passkeys") {
+		t.Errorf("an engine that cannot be reached answered %v", err)
 	}
 }
