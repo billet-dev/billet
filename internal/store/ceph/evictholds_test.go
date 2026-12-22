@@ -624,3 +624,35 @@ func TestALockWaitKeepsItsLastAttemptsError(t *testing.T) {
 		t.Errorf("the wait ended with %v, want the refusal, its context's end and the holder", err)
 	}
 }
+
+// EVERY HOLD WRITES SOMETHING, however slow reading the index is, and keys already as the
+// plan has them cost no hold: a pass's last keys are otherwise never reached.
+func TestMarkingWithASlowIndexReachesTheLastKey(t *testing.T) {
+	t.Parallel()
+
+	const last = "acme/api/sticky-ref/99/npm"
+
+	f := newCacheFake()
+	idle := time.Now().UTC().Add(-2 * time.Hour)
+	c := cacheClient(t, f)
+	for i := range 20 {
+		quotaGeneration(t, f, c, fmt.Sprintf("acme/api/sticky-ref/%02d/npm", i), idle, i+1)
+	}
+	quotaGeneration(t, f, c, last, idle, 21)
+
+	clock := time.Now()
+	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		if slices.Contains(args, "image-meta") && slices.Contains(args, "list") {
+			clock = clock.Add(evictionHoldLimit + time.Second)
+		}
+
+		return f.run(ctx, bin, args)
+	}
+	c.clock = func() time.Time { return clock }
+	c.cacheLockRetry = time.Millisecond
+
+	marked, err := c.SetQuotaMarks(t.Context(), []string{"acme/api/"}, []QuotaMark{{Key: last, LastUsed: idle}})
+	if err != nil || !slices.Equal(marked, []string{last}) || !quotaMarked(t, f, c, pointerKey(last)) {
+		t.Fatalf("SetQuotaMarks = %v, %v, want the last key marked", marked, err)
+	}
+}
