@@ -2,11 +2,14 @@ package node
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/provider"
 	storecontract "github.com/billet-dev/billet/internal/store"
@@ -61,8 +64,8 @@ func TestADeferredPublicationWhoseKeyMovedOnIsGivenUpAtOnce(t *testing.T) {
 	if len(storage.writers) != 0 || len(storage.released) != 1 {
 		t.Errorf("the writer was left held: %v, released %v", storage.writers, storage.released)
 	}
-	if n := strings.Count(logged.String(), "\n"); n != 1 || !strings.Contains(logged.String(), "newer") ||
-		!strings.Contains(logged.String(), "cloned") || !strings.Contains(logged.String(), "failed_attempts=") {
+	if n := strings.Count(logged.String(), "\n"); n != 1 || !strings.Contains(logged.String(), "failed_attempts=1") ||
+		!strings.Contains(logged.String(), `holds generation \"newer\", published since this volume was cloned from \"cloned\"`) {
 		t.Errorf("logged %d line(s), want one naming both generations and the attempts: %s", n, logged.String())
 	}
 }
@@ -126,7 +129,7 @@ func TestARetriedPublicationIsLoggedOnce(t *testing.T) {
 	storage := &fakeCacheStore{publishErr: errors.New("rbd did not answer")}
 	service, token, instance := scopedService(t, provider.TrustUntrusted, defaultBranchCache(), nil, storage)
 	var logged bytes.Buffer
-	service.log = slog.New(slog.NewTextHandler(&logged, nil))
+	service.log = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	attachAndCommit(t, service, token)
 	if err := service.SettleCompleted(t.Context(), instance, true, publishingAuthority()); err != nil {
 		t.Fatalf("SettleCompleted: %v", err)
@@ -142,8 +145,11 @@ func TestARetriedPublicationIsLoggedOnce(t *testing.T) {
 	if storage.published < 3 {
 		t.Fatalf("the publication was tried %d time(s), so nothing was retried", storage.published)
 	}
-	if n := strings.Count(logged.String(), "could not yet publish"); n != 1 {
-		t.Errorf("%d attempts logged %d lines, want one: %s", storage.published, n, logged.String())
+	if n := retriesSaid(&logged, slog.LevelWarn); n != 1 {
+		t.Errorf("%d attempts logged %d warnings, want one: %s", storage.published, n, logged.String())
+	}
+	if n := retriesSaid(&logged, slog.LevelDebug); n != storage.published-1 {
+		t.Errorf("%d attempts logged %d repeats at debug: %s", storage.published, n, logged.String())
 	}
 	for name, err := range map[string]error{
 		"nothing": nil, "another failure": errors.New("rbd: busy"),
@@ -152,5 +158,142 @@ func TestARetriedPublicationIsLoggedOnce(t *testing.T) {
 		if OnlyPublicationsPending(err) {
 			t.Errorf("%s was called only a publication owed", name)
 		}
+	}
+}
+
+// retriesSaid is how many times logged says, at level, that a publication is tried again.
+func retriesSaid(logged *bytes.Buffer, level slog.Level) int {
+	return strings.Count(logged.String(), "level="+level.String()+` msg="could not yet publish`)
+}
+
+// WHAT FAILED BESIDE THE PUBLICATION IS SAID EVERY TIME, and a wait for the breaker once.
+func TestASaidRetryHidesNothingElse(t *testing.T) {
+	t.Parallel()
+
+	service, _, session, attachment, logged := deferredSticky(t, publicationCAS)
+	refused := errors.New("rbd did not answer")
+	for _, step := range []struct {
+		name     string
+		err      error
+		warnings int
+	}{
+		{"the first failure", retryPublication(refused, nil), 1},
+		{"the same again", retryPublication(refused, nil), 1},
+		{"a writer not released", retryPublication(refused, errors.New("release: rbd: busy")), 2},
+		{"a session not recorded", errors.New("write session: no space left"), 3},
+		{"the breaker opening", nil, 4},
+		{"the breaker still open", nil, 4},
+		{"the publication alone again", retryPublication(refused, nil), 4},
+	} {
+		service.sayRetry(t.Context(), session, 0, attachment, step.err)
+		if n := retriesSaid(logged, slog.LevelWarn); n != step.warnings {
+			t.Fatalf("after %s: %d warnings, want %d: %s", step.name, n, step.warnings, logged.String())
+		}
+	}
+}
+
+// deafStore publishes and loses the answer once, and cannot look the pointer up after.
+type deafStore struct {
+	*fakeCacheStore
+	deaf bool
+}
+
+func (d *deafStore) Current(ctx context.Context, key string) (string, error) {
+	if d.deaf {
+		return "", errors.New("rbd did not answer")
+	}
+
+	return d.fakeCacheStore.Current(ctx, key)
+}
+
+func (d *deafStore) PublishCAS(ctx context.Context, key, expected string, candidate storecontract.Candidate,
+	lease storecontract.WriterLease, fence storecontract.FencingToken,
+) error {
+	err := d.fakeCacheStore.PublishCAS(ctx, key, expected, candidate, lease, fence)
+	if err == nil {
+		d.deaf = true
+
+		return errors.New("rbd did not answer")
+	}
+
+	return err
+}
+
+// ITS OWN PUBLICATION IS NOT ANOTHER'S. One that landed unheard is refused by the pointer
+// it moved, and is recorded as published.
+func TestAPublicationThatLandedUnheardIsNotSuperseded(t *testing.T) {
+	t.Parallel()
+
+	service, storage, session, attachment, logged := deferredSticky(t, publicationCAS)
+	service.store = &deafStore{fakeCacheStore: storage}
+
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if done, err := service.publishDeferred(t.Context(), session, 0, attachment); done || err == nil {
+		t.Fatalf("the unheard pass answered done %v, %v; want it owed", done, err)
+	}
+	done, err := service.publishDeferred(t.Context(), session, 0, attachment)
+	if err != nil || !done || attachment.Journal.Phase != phasePublished || storage.current != "next" ||
+		storage.published != 2 || len(storage.writers) != 0 || strings.Contains(logged.String(), "abandoned") {
+		t.Errorf("done %v, %v, journal %+v, pointer %q, asked %d time(s), writers %v; want it published: %s",
+			done, err, attachment.Journal, storage.current, storage.published, storage.writers, logged.String())
+	}
+}
+
+// THROUGH THE SESSION'S OWN CLEANUP: a superseded publication leaves no session, writer
+// or candidate behind.
+func TestASupersededPublicationEndsItsSession(t *testing.T) {
+	t.Parallel()
+
+	storage := &namingStore{fakeCacheStore: &fakeCacheStore{advanceOnSnapshot: true}}
+	service, token, instance := scopedService(t, provider.TrustUntrusted, defaultBranchCache(), nil, storage)
+	storage.current = "cloned"
+	attachAndCommit(t, service, token)
+	endSession(t, service, instance, publishingAuthority())
+	if err := service.RetryClosed(t.Context()); err != nil {
+		t.Fatalf("RetryClosed = %v, want nothing owed", err)
+	}
+	service.mu.Lock()
+	held := len(service.byInstance)
+	service.mu.Unlock()
+	if held != 0 || storage.published != 1 || storage.current != "concurrent" || len(storage.writers) != 0 {
+		t.Errorf("%d session(s) held, asked %d time(s), pointer %q, writers %v; want it over in one attempt",
+			held, storage.published, storage.current, storage.writers)
+	}
+	// ITS CANDIDATE GOES WITH IT, once: a settled refusal published nothing.
+	if len(storage.snapshotAs) != 1 || !slices.Equal(storage.discards, storage.snapshotAs) {
+		t.Errorf("discarded %v of the candidates %v, want the refused one", storage.discards, storage.snapshotAs)
+	}
+}
+
+// A PUBLICATION WAITING FOR THE BREAKER IS SAID, once, by the session's cleanup.
+func TestAPublicationTheBreakerHoldsIsSaidOnce(t *testing.T) {
+	t.Parallel()
+
+	storage := &fakeCacheStore{}
+	service, token, instance := scopedService(t, provider.TrustUntrusted, defaultBranchCache(), nil, storage)
+	var logged bytes.Buffer
+	service.log = slog.New(slog.NewTextHandler(&logged, nil))
+	attachAndCommit(t, service, token)
+	service.breaker = newStoreBreaker("test", time.Minute, service.log, func() {})
+	failThree(service.breaker)
+	if !service.breaker.isOpen() {
+		t.Fatal("the breaker is not open, so nothing waits for it")
+	}
+	if err := service.SettleCompleted(t.Context(), instance, true, publishingAuthority()); err != nil {
+		t.Fatalf("SettleCompleted: %v", err)
+	}
+	if err := service.Close(t.Context(), instance); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	for range 3 {
+		if err := service.RetryClosed(t.Context()); !OnlyPublicationsPending(err) {
+			t.Fatalf("RetryClosed = %v, want only a publication owed", err)
+		}
+	}
+	if n := retriesSaid(&logged, slog.LevelWarn); n != 1 || storage.published != 0 ||
+		!strings.Contains(logged.String(), errStoreNotAsked.Error()) {
+		t.Errorf("%d warnings, asked %d time(s); want one naming the breaker: %s", n, storage.published,
+			logged.String())
 	}
 }

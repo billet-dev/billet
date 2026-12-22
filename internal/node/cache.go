@@ -402,10 +402,10 @@ type cacheAttachment struct {
 	// for a job proved to write that ref. Empty for every other attachment, which
 	// publishes as its policy's default.
 	Ref string `json:"ref,omitempty"`
-	// retrySaid says this process has logged that the publication failed and is tried
-	// again: once a publication, where a line a pass was hundreds. How it ended is logged
-	// apart, with how many attempts failed.
-	retrySaid bool
+	// retrySaid and waitSaid say this process has logged that the publication failed and
+	// is tried again, and that it waits for the store's breaker (sayRetry). How it ended is
+	// logged apart, with how many attempts failed.
+	retrySaid, waitSaid bool
 }
 
 // refused says nothing may publish the attachment: its writes were lost, or the
@@ -1228,14 +1228,8 @@ func (s *CacheService) cleanupSession(
 		// the clone.
 		if attachment.Intent != nil {
 			done, err := s.publishDeferred(ctx, session, slot, attachment)
-			if err != nil {
-				level := slog.LevelWarn
-				if attachment.retrySaid {
-					level = slog.LevelDebug
-				}
-				attachment.retrySaid = true
-				s.log.Log(ctx, level, "could not yet publish a cache a completed job wrote; will retry",
-					"instance", session.instance, "slot", slot, "error", err)
+			if err != nil || !done {
+				s.sayRetry(ctx, session, slot, attachment, err)
 			}
 			if !done {
 				failures = append(failures, fmt.Errorf("slot %d: %w", slot, errPublicationPending))
