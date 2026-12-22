@@ -357,13 +357,14 @@
     label: "{{ item.1.item.name }}"
   when: not (item.1.skipped | default(false))
 
-# THE UPLINK SHAPER COMES BACK WITH THE SERVICES, on whichever release the
-# transaction left: the transaction and its rollback stopped it so its cleanup
-# could run while the executable was there, and a rollback or a recovery ends
-# this converge before uplink.yml would start it. Started only where it was
-# enabled, because the role enables it only where it can shape. A START THAT
-# FAILS IS SAID AND DECIDES NOTHING: the shaper is not what was upgraded, and
-# failing here would hold a committed transaction open over it.
+# THE UPLINK SHAPER IS SEEN ONTO THE BILLET THE TRANSACTION LEFT, as `billet
+# host-upgrade` sees it (RestartUplink): one that became it by itself is left alone,
+# its shaping never off the line (#2463), and one that did not, an earlier release's
+# or one that is not running, is restarted. Here and not in uplink.yml, which a
+# rollback or a recovery ends this converge before. Only where it is enabled, because
+# the role enables it only where it can shape. A START THAT FAILS IS SAID AND DECIDES
+# NOTHING: the shaper is not what was upgraded, and failing here would hold a
+# committed transaction open over it.
 - name: Ask whether the uplink shaper is enabled here
   ansible.builtin.command:
     argv: [systemctl, is-enabled, --quiet, billet-uplink.service]
@@ -372,10 +373,29 @@
   failed_when: false
   become: true
 
+# BY THE FILE ITS PROCESS RUNS, which is the installed one once it has moved; it looks
+# every second. Anything unread is a shaper that did not move, and is restarted.
+- name: Wait for the uplink shaper to become the installed billet
+  ansible.builtin.command:
+    argv:
+      - /bin/sh
+      - -c
+      - >-
+        pid=$(systemctl show --property=MainPID --value billet-uplink.service) &&
+        [ "${pid:-0}" -gt 0 ] && [ "/proc/$pid/exe" -ef /usr/bin/billet ]
+  register: billet_uplink_moved_after_upgrade
+  until: billet_uplink_moved_after_upgrade.rc == 0
+  retries: 5
+  delay: 1
+  changed_when: false
+  failed_when: false
+  when: billet_uplink_enabled_after_upgrade.rc == 0
+  become: true
+
 - name: Start the uplink shaper again after the transaction
   ansible.builtin.systemd_service:
     name: billet-uplink.service
-    state: started
+    state: "{{ 'started' if billet_uplink_moved_after_upgrade.rc == 0 else 'restarted' }}"
   register: billet_uplink_started_after_upgrade
   failed_when: false
   when: billet_uplink_enabled_after_upgrade.rc == 0

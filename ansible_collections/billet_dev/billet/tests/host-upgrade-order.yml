@@ -512,25 +512,47 @@
           previous record removed first and preserved beside the journal for the rollback, and a host
           whose binary did not change backfilled outside the transaction.
 
-    # THE UPLINK SHAPER IS STOPPED BEFORE THE EXECUTABLE IS HIDDEN, by the
-    # transaction and by its recovery, and started again after the services are
-    # proved; a start that fails is said and fails nothing, because the shaper is
-    # not what the transaction upgraded.
-    - name: Require the uplink shaper to leave and return around the binary without deciding the transaction
+    # THE UPLINK SHAPER IS NEVER STOPPED BY THE TRANSACTION OR ITS RECOVERY (#2463), so
+    # the image pull and everything after it stay shaped; it is seen onto the installed
+    # billet after the services are proved, and restarted only where it did not become it
+    # by itself. A start that fails is said and fails nothing, because the shaper is not
+    # what the transaction upgraded. Both waits' own conditions are browser-host-check's.
+    - name: Require the uplink shaper to run through the transaction without deciding it
       vars:
         billet_uplink_restart: "{{ billet_host_finalization_tasks | selectattr('name', 'equalto', 'Start the uplink shaper again after the transaction') | first }}"
+        billet_uplink_moved: "{{ billet_host_finalization_tasks | selectattr('name', 'equalto', 'Wait for the uplink shaper to become the installed billet') | first }}"
+        billet_uplink_run: >-
+          {{ (lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/uplink.yml') | from_yaml
+              | selectattr('name', 'equalto', "Shape this host's share of the uplink") | first).block
+             | selectattr('name', 'equalto', 'Run the uplink shaper') | first }}
+        # Whatever the transaction or its recovery does with the shaper besides reading its pid.
+        billet_uplink_acts: >-
+          {{ (billet_upgrade_task.block + billet_host_recovery_tasks) | map('to_json') | select('search', 'billet-uplink')
+             | reject('search', '"systemctl", "show", "--property=MainPID", "--value", "billet-uplink.service"') | list }}
+        billet_uplink_after_upgrade: !unsafe "{{ 'started' if billet_uplink_moved_after_upgrade.rc == 0 else 'restarted' }}"
+        billet_uplink_after_unit: !unsafe "{{ 'restarted' if billet_uplink_install.changed else 'started' }}"
       ansible.builtin.assert:
         that:
-          - billet_upgrade_names.index('Stop the uplink shaper for the transaction') < billet_upgrade_names.index('Hide the old executable before establishing the maintenance fence')
-          - billet_recovery_names.index('Stop the uplink shaper before recovering the ledger') < billet_recovery_names.index('Hide the installed executable while recovery owns the ledger')
-          - billet_finalization_names.index('Prove committed services are stably active') < billet_finalization_names.index('Start the uplink shaper again after the transaction')
+          - billet_uplink_acts | length == 0
+          - billet_upgrade_names.index('Hide the old executable before establishing the maintenance fence') < billet_upgrade_names.index("Read the uplink shaper's main process before waiting for billet processes")
+          - billet_upgrade_names.index("Read the uplink shaper's main process before waiting for billet processes") < billet_upgrade_names.index('Wait for operator commands started before the fence to finish')
+          - billet_recovery_names.index('Hide the installed executable while recovery owns the ledger') < billet_recovery_names.index("Read the uplink shaper's main process before waiting for billet processes")
+          - billet_recovery_names.index("Read the uplink shaper's main process before waiting for billet processes") < billet_recovery_names.index('Wait for every billet process started before executable removal to finish')
+          - billet_finalization_names.index('Prove committed services are stably active') < billet_finalization_names.index('Wait for the uplink shaper to become the installed billet')
+          - billet_finalization_names.index('Wait for the uplink shaper to become the installed billet') < billet_finalization_names.index('Start the uplink shaper again after the transaction')
+          - billet_uplink_moved.failed_when is false
+          - billet_uplink_moved.until == 'billet_uplink_moved_after_upgrade.rc == 0'
+          - billet_uplink_moved.register == 'billet_uplink_moved_after_upgrade'
+          - billet_uplink_restart['ansible.builtin.systemd_service'].state == billet_uplink_after_upgrade
+          - billet_uplink_run['ansible.builtin.systemd_service'].state == billet_uplink_after_unit
           - billet_finalization_names.index('Start the uplink shaper again after the transaction') < billet_finalization_names.index('Say the uplink shaper did not start again after the transaction')
           - billet_finalization_names.index('Say the uplink shaper did not start again after the transaction') < billet_finalization_names.index('Close the durable host-upgrade transaction after stable service startup')
           - billet_uplink_restart.failed_when | default(true) is false
           - billet_uplink_restart.register == 'billet_uplink_started_after_upgrade'
         fail_msg: >-
-          The uplink shaper must stop before the executable is hidden, start again after the services are
-          proved, and a failed start must be reported without failing the transaction.
+          The uplink shaper must run through the transaction and its recovery, be restarted after the
+          services are proved only where it did not become the installed billet, and a failed start must be
+          reported without failing the transaction.
 
     - name: Require recovery to exclude processes before restoring state
       ansible.builtin.assert:

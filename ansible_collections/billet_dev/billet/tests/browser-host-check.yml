@@ -380,10 +380,11 @@
             state: absent
           when: billet_browser_check_decide_dir.path is defined
 
-# THE TRANSACTION WAITS FOR EVERY BILLET PROCESS BUT THE GATEWAY'S OWN (#2238):
+# THE TRANSACTION WAITS FOR EVERY BILLET PROCESS BUT THE GATEWAY'S OWN (#2238) AND
+# THE UPLINK SHAPER'S (#2463):
 # each wait's own condition (extracted from services.yml's transaction and from
 # the rollback), judged against what pgrep and systemctl would answer. Only the
-# pid the gateway's unit names is left, never an account's, and the wait still
+# pids those two units name are left, never an account's, and the wait still
 # asks pgrep -x billet.
 - name: Judge the transaction's waits as the role writes them
   hosts: localhost
@@ -399,12 +400,14 @@
              | selectattr('name', 'equalto', 'Wait for operator commands started before the fence to finish') | first }}
         processes: billet_processes_before_ledger_backup
         gateway: billet_gateway_pid_before_ledger_backup
+        uplink: billet_uplink_pid_before_ledger_backup
       - name: the rollback's
         task: >-
           {{ lookup('ansible.builtin.file', billet_browser_check_role + '/tasks/upgrade-rollback.yml') | from_yaml
              | selectattr('name', 'equalto', 'Wait for every billet process started before executable removal to finish') | first }}
         processes: billet_processes_before_recovery
         gateway: billet_gateway_pid_before_recovery
+        uplink: billet_uplink_pid_before_recovery
   tasks:
     - name: Each wait still asks pgrep for every process named billet
       ansible.builtin.assert:
@@ -447,12 +450,81 @@
               - {name: another and no gateway, rc: 0, pids: ['99'], gateway: '0', done: false}
               - {name: another and no systemd answer, rc: 0, pids: ['99'], gateway: '', done: false}
               - {name: another beside the gateway's, rc: 0, pids: ['99'], gateway: '1234', done: false}
+              - {name: the shaper alone, rc: 0, pids: ['77'], gateway: '0', uplink: '77', done: true}
+              - {name: the shaper and the gateway, rc: 0, pids: ['77', '1234'], gateway: '1234', uplink: '77', done: true}
+              - {name: the shaper and another, rc: 0, pids: ['77', '99'], gateway: '0', uplink: '77', done: false}
+              - {name: another and no shaper, rc: 0, pids: ['99'], gateway: '0', uplink: '0', done: false}
       always:
         - name: Remove the waits' task files
           ansible.builtin.file:
             path: "{{ billet_browser_check_wait_dir.path }}"
             state: absent
           when: billet_browser_check_wait_dir.path is defined
+
+# WHETHER THE SHAPER BECAME THE INSTALLED BILLET (#2463): the role's own question
+# (extracted from upgrade-finalize.yml), run against a live process of this host's, with
+# the file it runs, or another, standing where /usr/bin/billet does.
+- name: Ask whether the uplink shaper moved as the role asks it
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_browser_check_moved: >-
+      {{ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/upgrade-finalize.yml') | from_yaml
+         | selectattr('name', 'equalto', 'Wait for the uplink shaper to become the installed billet') | first }}
+  tasks:
+    - name: The question is the shell's, about the installed billet
+      ansible.builtin.assert:
+        that:
+          - billet_browser_check_moved['ansible.builtin.command'].argv[:2] == ['/bin/sh', '-c']
+          - billet_browser_check_moved['ansible.builtin.command'].argv | length == 3
+          - billet_browser_check_moved['ansible.builtin.command'].argv[2] is search('-ef /usr/bin/billet ')
+
+    - name: Run the question against each shaper
+      ansible.builtin.shell: |
+        set -eu
+        work=$(mktemp -d)
+        sleep 60 & live=$!
+        trap 'kill "$live" 2>/dev/null || :; rm -rf "$work"' EXIT
+        # The child is this shell until it has execed.
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+          case $(readlink "/proc/$live/exe") in */sh|*/dash|*/bash) sleep 0.2 ;; *) break ;; esac
+        done
+        running=$(readlink "/proc/$live/exe")
+        case "$SHAPER" in live) said=$live ;; *) said=$SHAPER ;; esac
+        printf '#!/bin/sh\n[ "$*" = "show --property=MainPID --value billet-uplink.service" ] || exit 9\necho %s\nexit %s\n' \
+          "$said" "$ANSWER" >"$work/systemctl"
+        chmod 0755 "$work/systemctl"
+        case "$INSTALLED" in same) ln "$running" "$work/billet" 2>/dev/null || ln -s "$running" "$work/billet" ;;
+          other) : >"$work/billet" ;; esac
+        question=$(printf '%s' "$QUESTION" | sed "s|/usr/bin/billet|$work/billet|")
+        got=0
+        PATH="$work:$PATH" /bin/sh -c "$question" || got=1
+        echo "$got"
+      environment:
+        QUESTION: "{{ billet_browser_check_moved['ansible.builtin.command'].argv[2] }}"
+        SHAPER: "{{ item.shaper }}"
+        ANSWER: "{{ item.answer | default(0) }}"
+        INSTALLED: "{{ item.installed }}"
+      register: billet_browser_check_moved_answers
+      changed_when: false
+      loop:
+        - {name: it runs the installed file, shaper: live, installed: same, moved: '0'}
+        - {name: it runs another file, shaper: live, installed: other, moved: '1'}
+        - {name: nothing is installed, shaper: live, installed: none, moved: '1'}
+        - {name: it is not running, shaper: '0', installed: same, moved: '1'}
+        - {name: systemd named no process, shaper: '', installed: same, moved: '1'}
+        - {name: systemd did not answer, shaper: live, answer: 1, installed: same, moved: '1'}
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Each answer is the shaper's
+      ansible.builtin.assert:
+        that: item.stdout_lines | last == item.item.moved
+        fail_msg: "{{ item.item.name }}: answered {{ item.stdout }}"
+      loop: "{{ billet_browser_check_moved_answers.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
 
 # A PIN THAT MOVES WHILE BROWSER SESSIONS ARE OPEN IS REFUSED (#2238): the role's
 # own refusal (extracted from main.yml), judged against what `billet status`
