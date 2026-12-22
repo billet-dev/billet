@@ -35,10 +35,12 @@ type JobFact struct {
 	Result     string
 	Conclusion string
 	Disruption string
-	// StartedAt and ResultAt are billet's clock, GitHubQueuedAt GitHub's.
-	StartedAt      time.Time
-	ResultAt       time.Time
-	GitHubQueuedAt time.Time
+	// StartedAt and ResultAt are billet's clock, when GitHub's messages of them arrived;
+	// GitHubQueuedAt and GitHubStartedAt are GitHub's.
+	StartedAt       time.Time
+	ResultAt        time.Time
+	GitHubQueuedAt  time.Time
+	GitHubStartedAt time.Time
 	// VCPU, Memory and PriceMicrosPerHour are what the lease was charged; a zero
 	// is not recorded, and a zero price is also what a host-backed lease has.
 	// InstanceType is the shape it bought, empty for a host-backed lease, which
@@ -56,11 +58,11 @@ type JobFact struct {
 	Caches CacheObservation
 }
 
-// Duration is how long the job ran on billet's clock, from GitHub starting it to
+// Duration is how long the job ran, from GitHub starting it (startOf) to
 // GitHub's result reaching billet, false when either end is missing or the two
 // are out of order. The lease's own finish is later, by its teardown.
 func (f *JobFact) Duration() (time.Duration, bool) {
-	d, ok := between(f.StartedAt, f.ResultAt)
+	d, ok := between(startOf(f.GitHubStartedAt, f.StartedAt), f.ResultAt)
 
 	return d, ok && d >= 0
 }
@@ -87,7 +89,7 @@ func (f *JobFact) Workflow() string {
 // Wait is the job's times as a queue wait.
 func (f *JobFact) Wait() JobWait {
 	return JobWait{LeaseID: f.LeaseID, Tier: f.Tier, VCPU: int(f.VCPU), QueuedAt: f.GitHubQueuedAt,
-		StartedAt: f.StartedAt}
+		StartedAt: f.StartedAt, GitHubStartedAt: f.GitHubStartedAt}
 }
 
 // JobFacts reads the jobs that started in [from, until), newest start first. The
@@ -157,7 +159,8 @@ func jobFactOf(r *ledgerdb.ListJobFactsRow) JobFact {
 		JobName: r.JobName, RunID: r.RunID, RunAttempt: r.RunAttempt, Result: r.Result,
 		Conclusion: r.Conclusion, Disruption: r.Disruption, StartedAt: parseStamp(r.StartedAt),
 		ResultAt: parseStamp(r.ResultAt), GitHubQueuedAt: parseStamp(r.GithubQueuedAt),
-		VCPU: r.Vcpu, Memory: r.Memory, PriceMicrosPerHour: r.PriceMicrosPerHour, InstanceType: r.InstanceType,
+		GitHubStartedAt: parseStamp(r.GithubStartedAt),
+		VCPU:            r.Vcpu, Memory: r.Memory, PriceMicrosPerHour: r.PriceMicrosPerHour, InstanceType: r.InstanceType,
 		Caches: CacheObservation{ImageCache: ImageCache(r.ImageCache), ActionsCache: ActionsCache(r.ActionsCache),
 			BuildCaches: BuildCaches{Sticky: BuildCache(r.StickyCache), Git: BuildCache(r.GitCache),
 				Bazel: BuildCache(r.BazelCache), Go: BuildCache(r.GoCache), Npm: BuildCache(r.NpmCache)}},

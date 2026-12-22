@@ -31,6 +31,8 @@ type queueTimeReader struct {
 	err   error
 	// noCommit makes every record it answers name no commit.
 	noCommit bool
+	// started is when every record it answers says its job began.
+	started time.Time
 }
 
 // readerHeadSHA and readerHeadBranch are the commit every run the reader lists names.
@@ -53,7 +55,7 @@ func (r *queueTimeReader) RunJobs(_ context.Context, owner, repository string, r
 	}
 	jobs := make(map[string]RunJob, len(r.times[runID]))
 	for name, queued := range r.times[runID] {
-		jobs[name] = RunJob{QueuedAt: queued, HeadSHA: r.headSHA(), HeadBranch: readerHeadBranch, RunAttempt: 2}
+		jobs[name] = RunJob{QueuedAt: queued, StartedAt: r.started, HeadSHA: r.headSHA(), HeadBranch: readerHeadBranch, RunAttempt: 2}
 	}
 	return jobs, nil
 }
@@ -114,6 +116,17 @@ func TestAStartedJobsQueueTimeComesFromItsRunsRecord(t *testing.T) {
 	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme"}, Provisioner: reader}}
 	sweep := newQueueTimeSweep()
 
+	// GITHUB'S START IS IN WHOLE SECONDS, so the second billet heard in is one it can give.
+	before, err := p.a.Job(t.Context(), runnerA.LeaseID)
+	if err != nil {
+		t.Fatalf("Job: %v", err)
+	}
+	heard, err := time.Parse(time.RFC3339Nano, before.StartedAt)
+	if err != nil {
+		t.Fatalf("runner A's start %q: %v", before.StartedAt, err)
+	}
+	reader.started = heard.Truncate(time.Second)
+
 	s.fillQueueTimesOnce(t.Context(), targets, sweep, now)
 	if got := reader.asked(); len(got) != 1 || got[0] != ran {
 		t.Fatalf("the first pass read runs %v, want run %d once for both jobs", got, ran)
@@ -128,6 +141,10 @@ func TestAStartedJobsQueueTimeComesFromItsRunsRecord(t *testing.T) {
 	}
 	if got := rowOf(runnerA.LeaseID); got != stamp(queuedA) {
 		t.Errorf("runner A's row has queue time %q, want its job's created_at %s", got, stamp(queuedA))
+	}
+	if got, err := p.a.Job(t.Context(), runnerA.LeaseID); err != nil || got.GitHubStartedAt != stamp(reader.started) {
+		t.Errorf("runner A's row has GitHub's start %q (%v), want its job's started_at %s", got.GitHubStartedAt, err,
+			stamp(reader.started))
 	}
 	if got := rowOf(runnerB.LeaseID); got != "" {
 		t.Errorf("runner B's row has queue time %q before its run listed it", got)

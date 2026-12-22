@@ -311,7 +311,7 @@ func TestABurstOfCancellationsFreesTheRoomForTheTierWaiting(t *testing.T) {
 
 	reg := &inspectingRegistry{githubIDs: map[string]int64{}, byName: map[string][]RunnerState{}}
 	log := &launchLog{}
-	s := New(a, nil, tiers, "order-test", nil, WithNodeRunner(log), WithAdmissionOrder(config.AdmissionFair))
+	s := New(a, nil, tiers, "order-test", nil, WithNodeRunner(log), WithAdmissionOrder(config.AdmissionFair), lineAtOnce)
 	stuck := NewListener(a, tiers[0].Label, &fakeSession{}, append(s.listenerOpts(nil), WithRunnerRegistry(reg))...)
 	stuck.writeJobResult = func(context.Context, string, string, int64) error { return nil }
 	waiting := NewListener(a, tiers[1].Label, &fakeSession{}, s.listenerOpts(nil)...)

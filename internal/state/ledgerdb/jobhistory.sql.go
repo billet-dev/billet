@@ -536,7 +536,7 @@ func (q *Queries) ListJobRuntimes(ctx context.Context, arg ListJobRuntimesParams
 const listJobWaits = `-- name: ListJobWaits :many
 SELECT lease_id, tier, vcpu, github_queued_at, github_scale_set_assigned_at,
        github_runner_assigned_at, bought_at, COALESCE(assigned_at, '') AS assigned_at,
-       COALESCE(started_at, '') AS started_at
+       COALESCE(started_at, '') AS started_at, github_started_at
   FROM job_history
  WHERE started_at IS NOT NULL AND started_at >= $1
  ORDER BY started_at DESC, lease_id DESC
@@ -558,6 +558,7 @@ type ListJobWaitsRow struct {
 	BoughtAt                 string
 	AssignedAt               string
 	StartedAt                string
+	GithubStartedAt          string
 }
 
 // The jobs that started since a moment, with every time their wait is split
@@ -588,6 +589,7 @@ func (q *Queries) ListJobWaits(ctx context.Context, arg ListJobWaitsParams) ([]L
 			&i.BoughtAt,
 			&i.AssignedAt,
 			&i.StartedAt,
+			&i.GithubStartedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -771,7 +773,7 @@ SELECT lease_id, tier, COALESCE(repo, '') AS repo, workflow_ref, job_name, githu
        COALESCE(request_id, 0) AS request_id,
        CAST(CASE WHEN github_run_id > 0 THEN github_run_id ELSE COALESCE(run_id, 0) END
             AS BIGINT) AS run_id,
-       github_queued_at, queued_at, COALESCE(started_at, '') AS started_at,
+       github_queued_at, queued_at, COALESCE(started_at, '') AS started_at, github_started_at,
        result_at, COALESCE(finished_at, '') AS finished_at, result
   FROM job_history
  WHERE queued_at >= $1 AND queued_at < $2 AND assigned_at IS NOT NULL
@@ -787,20 +789,21 @@ type ListJobsForExportParams struct {
 }
 
 type ListJobsForExportRow struct {
-	LeaseID        string
-	Tier           string
-	Repo           string
-	WorkflowRef    string
-	JobName        string
-	GithubJobID    string
-	RequestID      int64
-	RunID          int64
-	GithubQueuedAt string
-	QueuedAt       string
-	StartedAt      string
-	ResultAt       string
-	FinishedAt     string
-	Result         string
+	LeaseID         string
+	Tier            string
+	Repo            string
+	WorkflowRef     string
+	JobName         string
+	GithubJobID     string
+	RequestID       int64
+	RunID           int64
+	GithubQueuedAt  string
+	QueuedAt        string
+	StartedAt       string
+	GithubStartedAt string
+	ResultAt        string
+	FinishedAt      string
+	Result          string
 }
 
 // The jobs assigned in [since, until), with what a trace of the deployment's
@@ -818,7 +821,8 @@ type ListJobsForExportRow struct {
 // identity was never written: started_at is set only when the lease reached
 // busy, so only when GitHub started a job on it. result_at is when billet handled the
 // completion, so a job's runtime as GitHub ran it is result_at less
-// started_at, without the teardown finished_at includes; a completion
+// github_started_at, or started_at where GitHub's is not recorded, without the
+// teardown finished_at includes; a completion
 // redelivered after an outage makes it longer than the job ran.
 func (q *Queries) ListJobsForExport(ctx context.Context, arg ListJobsForExportParams) ([]ListJobsForExportRow, error) {
 	rows, err := q.db.QueryContext(ctx, listJobsForExport, arg.Since, arg.Until, arg.MaxRows)
@@ -841,6 +845,7 @@ func (q *Queries) ListJobsForExport(ctx context.Context, arg ListJobsForExportPa
 			&i.GithubQueuedAt,
 			&i.QueuedAt,
 			&i.StartedAt,
+			&i.GithubStartedAt,
 			&i.ResultAt,
 			&i.FinishedAt,
 			&i.Result,
@@ -1102,6 +1107,7 @@ SELECT lease_id, tier, COALESCE(node, '') AS node, COALESCE(run_id, 0) AS run_id
        disrupted_at, queued_at, COALESCE(assigned_at, '') AS assigned_at,
        COALESCE(started_at, '') AS started_at, COALESCE(finished_at, '') AS finished_at,
        chosen_provider, instance_type, vcpu, memory, site, github_finished_at, github_queued_at,
+       github_started_at,
        github_scale_set_assigned_at, github_runner_assigned_at, bought_at,
        detail_retired_at, github_run_id, image_cache, cache_generation, actions_cache,
        sticky_cache, git_cache, bazel_cache, go_cache, npm_cache, launched_at, registered_at,
@@ -1138,6 +1144,7 @@ type ReadJobRow struct {
 	Site                     string
 	GithubFinishedAt         string
 	GithubQueuedAt           string
+	GithubStartedAt          string
 	GithubScaleSetAssignedAt string
 	GithubRunnerAssignedAt   string
 	BoughtAt                 string
@@ -1207,6 +1214,7 @@ func (q *Queries) ReadJob(ctx context.Context, leaseID string) (ReadJobRow, erro
 		&i.Site,
 		&i.GithubFinishedAt,
 		&i.GithubQueuedAt,
+		&i.GithubStartedAt,
 		&i.GithubScaleSetAssignedAt,
 		&i.GithubRunnerAssignedAt,
 		&i.BoughtAt,
@@ -1380,22 +1388,34 @@ func (q *Queries) ReadJobStarted(ctx context.Context, leaseID string) (bool, err
 }
 
 const readJobWait = `-- name: ReadJobWait :one
-SELECT tier, github_queued_at, COALESCE(started_at, '') AS started_at
+SELECT tier, github_queued_at, COALESCE(started_at, '') AS started_at, github_started_at, bought_at,
+       run_attempt
   FROM job_history WHERE lease_id = $1
 `
 
 type ReadJobWaitRow struct {
-	Tier           string
-	GithubQueuedAt string
-	StartedAt      string
+	Tier            string
+	GithubQueuedAt  string
+	StartedAt       string
+	GithubStartedAt string
+	BoughtAt        string
+	RunAttempt      int64
 }
 
-// The two ends of one job's queue wait, and its tier: GitHub's queue time and
-// billet's start, each empty while unrecorded.
+// The two ends of one job's queue wait, its tier, when its lease was bought, and the
+// attempt of its run recorded for it: GitHub's queue time, billet's start and GitHub's,
+// each empty while unrecorded, and an attempt of zero likewise.
 func (q *Queries) ReadJobWait(ctx context.Context, leaseID string) (ReadJobWaitRow, error) {
 	row := q.db.QueryRowContext(ctx, readJobWait, leaseID)
 	var i ReadJobWaitRow
-	err := row.Scan(&i.Tier, &i.GithubQueuedAt, &i.StartedAt)
+	err := row.Scan(
+		&i.Tier,
+		&i.GithubQueuedAt,
+		&i.StartedAt,
+		&i.GithubStartedAt,
+		&i.BoughtAt,
+		&i.RunAttempt,
+	)
 	return i, err
 }
 
@@ -1499,22 +1519,24 @@ UPDATE job_history
        event         = CASE WHEN event = '' THEN CAST($5 AS TEXT) ELSE event END,
        github_queued_at = CASE WHEN github_queued_at = ''
                                THEN CAST($6 AS TEXT) ELSE github_queued_at END,
+       github_started_at = CASE WHEN github_started_at = ''
+                               THEN CAST($7 AS TEXT) ELSE github_started_at END,
        github_scale_set_assigned_at = CASE WHEN github_scale_set_assigned_at = ''
-                               THEN CAST($7 AS TEXT)
+                               THEN CAST($8 AS TEXT)
                                ELSE github_scale_set_assigned_at END,
        github_runner_assigned_at = CASE WHEN github_runner_assigned_at = ''
-                               THEN CAST($8 AS TEXT)
+                               THEN CAST($9 AS TEXT)
                                ELSE github_runner_assigned_at END,
        github_finished_at = CASE WHEN github_finished_at = ''
-                               THEN CAST($9 AS TEXT)
+                               THEN CAST($10 AS TEXT)
                                ELSE github_finished_at END,
-       github_run_id = CASE WHEN github_run_id = 0 THEN CAST($10 AS BIGINT)
+       github_run_id = CASE WHEN github_run_id = 0 THEN CAST($11 AS BIGINT)
                             ELSE github_run_id END,
-       head_sha    = CASE WHEN head_sha = '' THEN CAST($11 AS TEXT) ELSE head_sha END,
-       head_branch = CASE WHEN head_branch = '' THEN CAST($12 AS TEXT) ELSE head_branch END,
-       run_attempt = CASE WHEN run_attempt = 0 THEN CAST($13 AS BIGINT) ELSE run_attempt END
- WHERE lease_id = $14
-   AND ((github_job_id = '' AND CAST($15 AS BIGINT) = 0)
+       head_sha    = CASE WHEN head_sha = '' THEN CAST($12 AS TEXT) ELSE head_sha END,
+       head_branch = CASE WHEN head_branch = '' THEN CAST($13 AS TEXT) ELSE head_branch END,
+       run_attempt = CASE WHEN run_attempt = 0 THEN CAST($14 AS BIGINT) ELSE run_attempt END
+ WHERE lease_id = $15
+   AND ((github_job_id = '' AND CAST($16 AS BIGINT) = 0)
         OR github_job_id = CAST($1 AS TEXT))
 `
 
@@ -1525,6 +1547,7 @@ type RecordJobIdentityParams struct {
 	JobName                  string
 	Event                    string
 	GithubQueuedAt           string
+	GithubStartedAt          string
 	GithubScaleSetAssignedAt string
 	GithubRunnerAssignedAt   string
 	GithubFinishedAt         string
@@ -1562,6 +1585,7 @@ func (q *Queries) RecordJobIdentity(ctx context.Context, arg RecordJobIdentityPa
 		arg.JobName,
 		arg.Event,
 		arg.GithubQueuedAt,
+		arg.GithubStartedAt,
 		arg.GithubScaleSetAssignedAt,
 		arg.GithubRunnerAssignedAt,
 		arg.GithubFinishedAt,

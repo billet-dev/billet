@@ -128,8 +128,8 @@ func (c *Client) RunJobs(
 	if err == nil {
 		jobs := make(map[string]server.RunJob, len(records))
 		for name, record := range records {
-			jobs[name] = server.RunJob{QueuedAt: record.QueuedAt, HeadSHA: record.HeadSHA,
-				HeadBranch: record.HeadBranch, RunAttempt: record.RunAttempt}
+			jobs[name] = server.RunJob{QueuedAt: record.QueuedAt, StartedAt: record.StartedAt,
+				HeadSHA: record.HeadSHA, HeadBranch: record.HeadBranch, RunAttempt: record.RunAttempt}
 		}
 
 		return jobs, nil

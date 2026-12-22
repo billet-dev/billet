@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/billet-dev/billet/internal/config"
@@ -106,9 +108,6 @@ func (s *CacheService) publishDeferred(
 	abandon := func(reason string) (bool, error) {
 		phase, was := journal.Phase, journal.Reason
 		journal.Phase, journal.Reason = phaseAbandoned, reason
-		s.log.Info("a cache publication was abandoned; the writes are discarded",
-			"instance", session.instance, "slot", slot, "key", attachment.Volume.Key,
-			"reason", reason)
 
 		// NOT ABANDONED UNTIL IT IS RECORDED: the next pass decides again from the phase
 		// it had, never from an abandonment only this process's memory holds.
@@ -117,6 +116,9 @@ func (s *CacheService) publishDeferred(
 
 			return false, err
 		}
+		s.log.Info("a cache publication was abandoned; the writes are discarded",
+			"instance", session.instance, "slot", slot, "key", attachment.Volume.Key,
+			"failed_attempts", journal.Attempts, "reason", reason)
 
 		hold()
 
@@ -191,7 +193,7 @@ func (s *CacheService) publishDeferred(
 			journal.Phase = ""
 			journal.Attempts++
 
-			return false, errors.Join(fmt.Errorf("snapshot: %w", err), s.persistSession(session))
+			return false, retryPublication(fmt.Errorf("snapshot: %w", err), s.persistSession(session))
 		}
 		journal.Phase, journal.Candidate, journal.Consumed = phaseSnapshotted, &candidate, true
 		if err := s.persistSession(session); err != nil {
@@ -208,7 +210,7 @@ func (s *CacheService) publishDeferred(
 	if err != nil {
 		journal.Attempts++
 
-		return false, errors.Join(fmt.Errorf("acquire writer: %w", err), s.persistSession(session))
+		return false, retryPublication(fmt.Errorf("acquire writer: %w", err), s.persistSession(session))
 	}
 	// ASKED AGAIN AFTER THE WAIT, which may have been long: a kill switch set
 	// while this pass waited for the writer stops it before the pointer moves.
@@ -228,11 +230,18 @@ func (s *CacheService) publishDeferred(
 	candidate := *journal.Candidate
 	current, currentErr := s.store.Current(ctx, key)
 	s.countedPublication(ctx, session.instance, "a cache lookup", currentErr)
-	if currentErr == nil && current == candidate.Generation {
-		// A publication a crash interrupted after the pointer moved.
+	// already settles a publication an earlier attempt made and did not hear of.
+	already := func() (bool, error) {
 		journal.Phase = phasePublished
+		err := errors.Join(s.releaseWriter(ctx, lease, fence), s.persistSession(session))
+		if attachment.Ref != "" {
+			s.recordRefQuota(ctx, session)
+		}
 
-		return true, errors.Join(s.releaseWriter(ctx, lease, fence), s.persistSession(session))
+		return true, err
+	}
+	if currentErr == nil && current == candidate.Generation {
+		return already()
 	}
 	// ASKED IMMEDIATELY BEFORE EACH ATTEMPT, after the lookup above and before a
 	// last-write-wins rebase, and a refusal there abandons the publication as
@@ -253,12 +262,32 @@ func (s *CacheService) publishDeferred(
 		return abandon(refusal)
 	}
 	s.countedPublish(ctx, session.instance, err)
+	// A POINTER THAT MOVED PAST THE CLONE'S GENERATION IS THE LAST WORD under cas, as it is
+	// for a disk its own job publishes: a generation's name is never given twice, so no
+	// later pass finds the key where this publication needs it. Retried, one held its
+	// writer, the store's lock and a log line every few seconds until its window ended.
+	//
+	// THE CANDIDATE'S OWN NAME IS NOT ANOTHER'S: an attempt whose answer was lost moved the
+	// pointer, and the lookup above could not say so.
+	moved, superseded := supersededBy(attachment, err)
+	if superseded && moved.Current == candidate.Generation {
+		return already()
+	}
+	if superseded {
+		journal.Attempts++
+		if err := s.releaseWriter(ctx, lease, fence); err != nil {
+			s.log.Warn("could not release a cache writer", "key", key, "error", err)
+		}
+
+		// THE STORE'S WHOLE ANSWER, which can carry a lock it could not let go of.
+		return abandon(fmt.Sprintf("another job published the key since this volume was cloned: %v", err))
+	}
 	if err != nil {
 		journal.Phase = phaseSnapshotted
 		journal.Attempts++
 
-		return false, errors.Join(fmt.Errorf("publish: %w", err), s.releaseWriter(ctx, lease, fence),
-			s.persistSession(session))
+		return false, retryPublication(fmt.Errorf("publish: %w", err),
+			errors.Join(s.releaseWriter(ctx, lease, fence), s.persistSession(session)))
 	}
 	journal.Phase = phasePublished
 	s.log.Info("published a cache a proved job wrote", "instance", session.instance,
@@ -275,6 +304,77 @@ func (s *CacheService) publishDeferred(
 	}
 
 	return true, nil
+}
+
+// publicationRetry is a publication that failed and is tried again. Beside is what else
+// failed in that pass (a writer not released, a session not recorded), nil if nothing did.
+type publicationRetry struct{ refused, beside error }
+
+func (r *publicationRetry) Error() string { return errors.Join(r.refused, r.beside).Error() }
+func (r *publicationRetry) Unwrap() []error {
+	if r.beside == nil {
+		return []error{r.refused}
+	}
+
+	return []error{r.refused, r.beside}
+}
+
+func retryPublication(refused, beside error) error {
+	return &publicationRetry{refused: refused, beside: beside}
+}
+
+// errStoreNotAsked is why a publication waits while the breaker is open.
+var errStoreNotAsked = errors.New("the cache store has stopped answering, so it is not asked")
+
+// sayRetry logs a publication still owed: its failure once a publication, where a line a
+// pass was hundreds, and its wait for the breaker once; repeats are at debug. ANYTHING
+// THAT FAILED BESIDE THE PUBLICATION IS SAID EVERY TIME, since nothing else reports it.
+func (s *CacheService) sayRetry(
+	ctx context.Context, session *cacheSession, slot int, attachment *cacheAttachment, err error,
+) {
+	level := slog.LevelWarn
+	repeat := func(said *bool) {
+		if *said {
+			level = slog.LevelDebug
+		}
+		*said = true
+	}
+	if err == nil {
+		err = errStoreNotAsked
+		repeat(&attachment.waitSaid)
+	} else if retry, ok := errors.AsType[*publicationRetry](err); ok && retry.beside == nil {
+		repeat(&attachment.retrySaid)
+	} else if ok {
+		attachment.retrySaid = true
+	}
+	s.log.Log(ctx, level, "could not yet publish a cache a completed job wrote; will retry",
+		"instance", session.instance, "slot", slot, "error", err)
+}
+
+// errPublicationPending is a closed session kept for a publication still owed.
+var errPublicationPending = errors.New("publication pending")
+
+// OnlyPublicationsPending says every failure in what RetryClosed answered is a publication
+// still owed, which is logged where it first failed and again when it ends.
+func OnlyPublicationsPending(err error) bool {
+	if joined, ok := errors.AsType[interface {
+		error
+		Unwrap() []error
+	}](err); ok {
+		return !slices.ContainsFunc(joined.Unwrap(), func(err error) bool { return !OnlyPublicationsPending(err) })
+	}
+
+	return errors.Is(err, errPublicationPending)
+}
+
+// supersededBy is the store's word that a cas publication lost its key to another
+// generation, decided under the store's own lock. NOT A POINTER THAT IS GONE, which holds
+// no generation for cas to keep, nor any other conflict, nor last-write-wins, which goes
+// again from whatever the pointer names.
+func supersededBy(attachment *cacheAttachment, err error) (*storecontract.PointerMovedError, bool) {
+	moved, ok := errors.AsType[*storecontract.PointerMovedError](err)
+
+	return moved, ok && moved.Current != "" && attachment.Publication != publicationLWW
 }
 
 // stillAuthorised asks the kill switch again before anything is written.

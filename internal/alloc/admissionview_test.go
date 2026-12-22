@@ -24,8 +24,15 @@ func admissionOf(t *testing.T, a *Allocator, label string) TierAdmission {
 		t.Fatalf("AdmissionFor(%s): %v", label, err)
 	}
 
-	if !reflect.DeepEqual(alone, view[label]) {
-		t.Fatalf("tier %s read alone is %+v, but the whole view says %+v", label, alone, view[label])
+	// Each is dated as it was read, so the two differ in that and nothing else.
+	whole := view[label]
+	if alone.At.IsZero() || whole.At.IsZero() {
+		t.Fatalf("tier %s was read at %v alone and %v in the whole view; want both dated", label, alone.At, whole.At)
+	}
+	whole.At = alone.At
+
+	if !reflect.DeepEqual(alone, whole) {
+		t.Fatalf("tier %s read alone is %+v, but the whole view says %+v", label, alone, whole)
 	}
 
 	return view[label]

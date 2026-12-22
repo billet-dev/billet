@@ -43,6 +43,24 @@ type recordingLedger struct {
 	// heldElsewhere, when set, answers every renewal as the plane answers a process whose adopted
 	// lease another process of its node holds on a custody claim (#2340).
 	heldElsewhere atomic.Bool
+	// failAdvance, when set, is what every phase report answers instead of landing.
+	failAdvance atomic.Pointer[error]
+	// loseAdvance makes failAdvance the answer of a report that did land.
+	loseAdvance atomic.Bool
+}
+
+func (l *recordingLedger) Advance(ctx context.Context, leaseID string, epoch int64, to alloc.Phase) error {
+	if err := l.failAdvance.Load(); err != nil {
+		if l.loseAdvance.Load() {
+			if landed := l.Allocator.Advance(ctx, leaseID, epoch, to); landed != nil {
+				return landed
+			}
+		}
+
+		return *err
+	}
+
+	return l.Allocator.Advance(ctx, leaseID, epoch, to)
 }
 
 func (l *recordingLedger) Lease(ctx context.Context, leaseID string) (*alloc.Lease, error) {

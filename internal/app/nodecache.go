@@ -363,7 +363,11 @@ func startNodeCache(
 
 		retryClosed := func() {
 			if err := service.RetryClosed(ctx); err != nil && ctx.Err() == nil {
-				slog.Default().Warn("could not finish closed cache sessions; will retry",
+				level := slog.LevelWarn
+				if node.OnlyPublicationsPending(err) {
+					level = slog.LevelDebug
+				}
+				slog.Default().Log(ctx, level, "could not finish closed cache sessions; will retry",
 					"error", err)
 			}
 		}

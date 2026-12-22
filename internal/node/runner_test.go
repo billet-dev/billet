@@ -1199,6 +1199,12 @@ func TestARequestWithBothCustodyAndARunningInstanceStillDestroysTheRunningOne(t 
 
 	// The running half: a different lease, for the same request.
 	second := assignedLease(t, a)
+	if err := a.Bind(t.Context(), second.ID, second.Epoch, host); err != nil {
+		t.Fatalf("Bind running lease: %v", err)
+	}
+	if err := a.Advance(t.Context(), second.ID, second.Epoch, alloc.PhaseLaunching); err != nil {
+		t.Fatalf("Advance running lease: %v", err)
+	}
 	running := &provider.Instance{
 		ID: "running-" + second.ID, Name: provider.InstanceName(second.ID), Running: true,
 	}

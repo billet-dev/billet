@@ -86,9 +86,9 @@ type Host interface {
 	// ProveStable reports whether the services stayed up long enough to believe.
 	ProveStable(ctx context.Context) error
 
-	// RestartUplink restarts the uplink shaper onto the billet now installed,
-	// where it is installed, enabled and running, and leaves one that is not
-	// alone. The shaper is a billet process outside the node and the server, so
+	// RestartUplink sees the uplink shaper onto the billet now installed, where it
+	// is installed, enabled and running: one that has not become it by itself is
+	// restarted, and one that has, or that is not running, is left alone. The shaper is a billet process outside the node and the server, so
 	// nothing else in the transaction moves it off the binary it replaced.
 	RestartUplink(ctx context.Context) error
 
@@ -157,8 +157,8 @@ const fenceReason = "host upgrade"
 //     step putting the old binary back cannot undo.
 //   - Readiness is PROVED, not assumed from a process being alive.
 //   - The commit record is written last, and after it nothing may restore.
-//   - The uplink shaper is restarted after everything, commit or rollback, once
-//     the binary it should run is final; its failure is reported, never decisive.
+//   - The uplink shaper is seen onto the binary after everything, commit or
+//     rollback, once the one it should run is final; its failure is reported, never decisive.
 //
 // A RESUMED RUN SKIPS WHAT THE JOURNAL SAYS IS DONE. Each step is idempotent
 // anyway, but skipping is what makes a resume cheap enough to be the ordinary
@@ -602,8 +602,8 @@ func finishRollback(ctx context.Context, req Request, log *slog.Logger) error {
 // A FAILED RESTART NEVER DECIDES THE TRANSACTION. The shaper is not what was
 // upgraded: failing a committed upgrade, or rolling one back, over it would
 // undo a good host to fix a side process. It is said, in the log, with the
-// command that finishes it; the shaper also notices a replaced binary itself
-// within a minute and restarts onto it.
+// command that finishes it; a shaper that runs also becomes a
+// replaced binary by itself, within a second or so.
 func restartUplink(ctx context.Context, host Host, log *slog.Logger) {
 	// A PANIC IS A FAILURE LIKE ANY OTHER HERE: escaping, it would end the run
 	// after the decision and before the caller releases the claim.

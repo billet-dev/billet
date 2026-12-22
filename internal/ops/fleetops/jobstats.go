@@ -507,13 +507,18 @@ func flakyAcross(attempts []*alloc.JobFact) (bool, bool) {
 	return false, true
 }
 
+// startCovers says whose record a job's start is, which every report of a wait or a
+// duration counts from.
+const startCovers = "The start is GitHub's own where billet has read GitHub's record of the job, and billet's " +
+	"record of hearing of it otherwise, which comes seconds later. "
+
 // statsCovers says what every figure covers, in the report itself, so a number
 // read away from the docs still says what it is.
 const statsCovers = "Covers jobs GitHub started on a runner of this deployment: a job it never started " +
 	"has no row here. A job belongs to the window its start falls in. Rates are over the jobs with an " +
-	"outcome. Duration runs from billet's record of the start to its record of GitHub's result, without " +
+	"outcome. Duration runs from the job's start to billet's record of GitHub's result, without " +
 	"the lease's teardown; each percentile is nearest rank and names the lease that holds it, for " +
-	"`billet jobs show`. Queue wait runs from GitHub's queue time (GitHub's clock) to billet's start. " +
+	"`billet jobs show`. Queue wait runs from GitHub's queue time to the job's start. " + startCovers +
 	"billet's counts the jobs that did not succeed while billet's own infrastructure was disrupted or " +
 	"their lease failed: two facts, not a verdict. Flaky is a job that failed and then passed on a re-run " +
 	"of the same run, which is the same commit, counted over the job runs whose attempts are all " +

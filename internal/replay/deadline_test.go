@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/server"
 )
 
 // oneSmallHost is a host with room for one 4 vCPU job under a ceiling that advertises
@@ -133,7 +134,10 @@ func TestAStreamOfUrgentAssignmentsDoesNotStarveAWideWaiter(t *testing.T) {
 // waited 4m4s (2026-12-02): the two minutes the small jobs already running took to
 // end, then its own runner's boot and the pairing. Without the oldest debt first it
 // waited 51m12s, the whole half-hour stream and its backlog.
-const wideWaiterBound = 5 * time.Minute
+//
+// Since a waiter holds the line only once it has been refused for server.LinePatience
+// (2026-12-22), what is let in meanwhile runs its length too: 5m37s.
+const wideWaiterBound = 5*time.Minute + server.LinePatience
 
 // recordOf is the started record of one trace job, or a failure: a record with no start
 // would pass any bound on when it started.

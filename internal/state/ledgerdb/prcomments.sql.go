@@ -110,7 +110,7 @@ SELECT h.lease_id, h.tier,
        CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id,
        h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption, h.queued_at,
        COALESCE(h.assigned_at, '') AS assigned_at, COALESCE(h.started_at, '') AS started_at,
-       COALESCE(h.finished_at, '') AS finished_at, h.result_at, h.github_queued_at
+       COALESCE(h.finished_at, '') AS finished_at, h.result_at, h.github_queued_at, h.github_started_at
   FROM job_history h
   LEFT JOIN leases l ON l.id = h.lease_id
  WHERE h.repository_id = CAST($1 AS BIGINT)
@@ -148,6 +148,7 @@ type ListPullRequestJobsRow struct {
 	FinishedAt         string
 	ResultAt           string
 	GithubQueuedAt     string
+	GithubStartedAt    string
 }
 
 // The jobs of one pull request's runs assigned at or after @since: each job of a run whose
@@ -185,6 +186,7 @@ func (q *Queries) ListPullRequestJobs(ctx context.Context, arg ListPullRequestJo
 			&i.FinishedAt,
 			&i.ResultAt,
 			&i.GithubQueuedAt,
+			&i.GithubStartedAt,
 		); err != nil {
 			return nil, err
 		}

@@ -361,8 +361,7 @@ func TestARunResumesBeforeInstallingAndRemembersThroughItsStepper(t *testing.T) 
 			return true
 		}
 
-		switch fun := call.Fun.(type) {
-		case *ast.Ident:
+		if fun, ok := call.Fun.(*ast.Ident); ok {
 			switch {
 			case fun.Name == "resumeLearned" && len(call.Args) == 3 && isName(call.Args[1], "ctl") &&
 				isName(call.Args[2], "at"):
@@ -371,16 +370,14 @@ func TestARunResumesBeforeInstallingAndRemembersThroughItsStepper(t *testing.T) 
 				remembering = call.Pos()
 			case fun.Name == "remember" && !recorded.IsValid():
 				recorded = call.Pos()
+			// WITH THE CONTROLLER'S RATES, which resumeLearned set: installing at
+			// the ceilings would resume nothing.
+			case fun.Name == "establish" && len(call.Args) == 6 && isName(call.Args[2], "at") &&
+				types.ExprString(call.Args[3]) == "ctl.Up.Rate" && types.ExprString(call.Args[4]) == "ctl.Down.Rate":
+				installed = call.Pos()
 			case fun.Name == "loop" && len(call.Args) == 9 && isName(call.Args[7], "remember") &&
 				isName(call.Args[8], "follow"):
 				looped = call.Pos()
-			}
-		case *ast.SelectorExpr:
-			// WITH THE CONTROLLER'S RATES, which resumeLearned set: installing at
-			// the ceilings would resume nothing.
-			if fun.Sel.Name == "Install" && isName(fun.X, "shaper") && len(call.Args) == 3 &&
-				types.ExprString(call.Args[1]) == "ctl.Up.Rate" && types.ExprString(call.Args[2]) == "ctl.Down.Rate" {
-				installed = call.Pos()
 			}
 		}
 
@@ -426,7 +423,7 @@ func TestARunResumesBeforeInstallingAndRemembersThroughItsStepper(t *testing.T) 
 	ast.Inspect(funcs["loop"], func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.IfStmt:
-			if types.ExprString(node.Cond) == "time.Since(exeCheckedAt) >= time.Minute" {
+			if types.ExprString(node.Cond) == "time.Since(minuteAt) >= time.Minute" {
 				for _, stmt := range node.Body.List {
 					if expr, ok := stmt.(*ast.ExprStmt); ok {
 						if call, ok := expr.X.(*ast.CallExpr); ok && applied(call) {
