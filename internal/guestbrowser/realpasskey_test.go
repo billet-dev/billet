@@ -203,7 +203,7 @@ func TestRealChromeWithoutTheFilterIsFoundNotToRefuse(t *testing.T) {
 	}
 
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeBody(w, "<!doctype html><title>a page</title>")
+		writeBody(w, "<!doctype html><title>a page</title><script>let clicks = 0; addEventListener('click', () => clicks++)</script>")
 	}), ReadHeaderTimeout: 10 * time.Second}
 
 	served := make(chan error, 1)
@@ -257,6 +257,21 @@ func TestRealChromeWithoutTheFilterIsFoundNotToRefuse(t *testing.T) {
 				for _, what := range []string{"get", "create"} {
 					if said, err := askPasskey(t.Context(), r.cur.cdp, front, what); err != nil || said != c.told {
 						t.Errorf("%s was told %q, %v; want %s", what, said, err, c.told)
+					}
+
+					// THE PAGE HAS ITS INPUT BACK, whatever its request opened, before anything closes it.
+					var before, after int
+
+					r.eval(t, front, "clicks", &before)
+					r.clickAt(t, front, 200, 200)
+
+					for deadline := time.Now().Add(5 * time.Second); after != before+1 && time.Now().Before(deadline); {
+						time.Sleep(20 * time.Millisecond)
+						r.eval(t, front, "clicks", &after)
+					}
+
+					if after != before+1 {
+						t.Errorf("after %s the page was sent %d of 1 clicks", what, after-before)
 					}
 
 					if said, err := askPasskey(t.Context(), r.cur.cdp, behind, what); err != nil || said != passkeyUnready {

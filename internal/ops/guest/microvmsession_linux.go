@@ -232,7 +232,8 @@ func (m *microvmSession) prefetch(ctx context.Context) error {
 
 	conn, err = dial()
 	if err != nil {
-		return fmt.Errorf("billet guest microvm: reach the engine to stop the validation's Chrome: %w", err)
+		return errors.Join(passkeys,
+			fmt.Errorf("billet guest microvm: reach the engine to stop the validation's Chrome: %w", err))
 	}
 
 	_, err = guestbrowser.Stop(ctx, conn, started.Launch, false, io.Discard)

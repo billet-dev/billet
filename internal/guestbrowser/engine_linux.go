@@ -1954,9 +1954,9 @@ func (e *Engine) runningLaunch(launch string) (*browser, error) {
 }
 
 const (
-	// passkeyWait is how long the page gives each request; 3 to 13 ms measured, and a Chrome just
-	// started is slower.
-	passkeyWait = 5 * time.Second
+	// passkeyWait is how soon each request must be answered to be refused at once, where 3 to 13 ms
+	// were measured: later, a dialog may have taken a person's input and closed again.
+	passkeyWait = 2 * time.Second
 	// passkeyFocusWait is how long the page is given to have the focus.
 	passkeyFocusWait = 5 * time.Second
 )
@@ -1964,8 +1964,8 @@ const (
 // passkeyScript makes one request, of the kind formatted in, and answers what it was told: the
 // error's name, or a word of its own. A page a request could be refused for its own sake (no focus,
 // no secure context, no API), before it or after, says so: the same NotAllowedError would name
-// Chrome's filter and prove nothing of it. One left waiting is aborted, so Chrome's dialog closes
-// and nothing is ever made of it.
+// Chrome's filter and prove nothing of it. One not answered in time is waiting, and is aborted and
+// its end seen, so Chrome's dialog closes and nothing is ever made of it.
 const passkeyScript = `(async () => {
   const ready = () => isSecureContext && document.hasFocus() && !!window.PublicKeyCredential;
   if (!ready()) return "unready";
@@ -1976,30 +1976,38 @@ const passkeyScript = `(async () => {
       user: {id, name: "billet", displayName: "billet"}, pubKeyCredParams: [{type: "public-key", alg: -7}]}}),
     get: () => navigator.credentials.get({signal, publicKey: {challenge, rpId: rp}}),
   };
-  const said = await Promise.race([
-    asks[%q]().then(() => "satisfied", (e) => String(e.name)),
-    new Promise((done) => setTimeout(() => done("waiting"), %d)),
-  ]);
-  if (said === "waiting") stop.abort();
+  const late = (ms) => new Promise((done) => setTimeout(() => done("waiting"), ms));
+  const asked = asks[%q]().then(() => "satisfied", (e) => String(e.name)), wait = %d;
+  const said = await Promise.race([asked, late(wait)]);
+  if (said === "waiting") {
+    stop.abort();
+    if (await Promise.race([asked, late(wait)]) === "satisfied") return "satisfied";
+  }
   else if (!ready()) return "unready";
   return said;
 })()`
 
 // askPasskey makes one passkey request of the kind what in session, as a person's click would
-// (Chrome is told of a gesture), once its page has the focus.
+// (Chrome is told of a gesture), once its page has the focus. One left waiting is asked once more:
+// a Chrome that had not yet read what the first needed is quick by the second, and a dialog is not.
 func askPasskey(ctx context.Context, c cdpCaller, session, what string) (string, error) {
 	until := time.Now().Add(passkeyFocusWait)
 
-	for {
+	for again := true; ; {
 		var said string
 
 		err := evaluateWith(ctx, c, session, map[string]any{"userGesture": true,
 			"expression": fmt.Sprintf(passkeyScript, what, passkeyWait.Milliseconds())}, &said)
-		if err != nil || said != passkeyUnready || time.Now().After(until) {
-			return said, err
+		switch {
+		case err != nil:
+			return "", err
+		case said == "waiting" && again:
+			again = false
+		case said == passkeyUnready && time.Now().Before(until):
+			sleepCtx(ctx, verifyPoll)
+		default:
+			return said, nil
 		}
-
-		sleepCtx(ctx, verifyPoll)
 	}
 }
 

@@ -146,14 +146,14 @@ A session's way out is proved at its start: the agent in its MicroVM proves the 
 
 ### When an image does not build
 
-The golden fails with "its image did not build". Any golden already published keeps serving. billet cannot say why yet ([#2459](https://github.com/billet-dev/billet/issues/2459)): the cause is in the build's own log, which AWS writes only where the build role may, and the role above may not. The likeliest causes:
+The golden fails with "its image did not build, or was deleted, before it was captured". Any golden already published keeps serving. billet cannot say why yet ([#2459](https://github.com/billet-dev/billet/issues/2459)): the cause is in the build's own log, which AWS writes only where the build role may, and the role above may not. The likeliest causes:
 
 - **The build could not reach the internet**, from which it installs Amazon Linux's packages and Google's Chrome. The image builder must be allowed to pass `INTERNET_EGRESS`, and Google's and Amazon's repositories must have answered.
 - **The build role could not read the code artifact**, because its policy names another bucket or the bucket's key refuses it.
 - **Chrome did not start in the image's validation**, which starts it once.
 - **The image's Chrome does not refuse passkey requests** ([Passkeys in a session](../operating/browsers.md#passkeys-in-a-session)). Each build installs Google's current stable Chrome, so this can begin with no change of yours. Keep the golden you have, and report it.
 
-To read the cause, let the build role write the log and build the golden again. Give it a policy of its own with `logs:CreateLogGroup`, `logs:CreateLogStream`, `logs:PutLogEvents` and `logs:TagResource` on `arn:aws:logs:REGION:ACCOUNT:log-group:/aws/lambda-microvms/billet-*` and the same with `:*` after it, which is what a build was measured to log with (2026-12-12). The build's and the validation's lines are then in CloudWatch, in the group named for the image; the agent's `refused a hook` line with `hook=validate` holds the validation's reason. Delete the group and the policy when you are done, since billet removes neither.
+To read the cause, let the build role write the log and build the golden again. Give it a policy of its own with `logs:CreateLogGroup`, `logs:CreateLogStream`, `logs:PutLogEvents` and `logs:TagResource` on `arn:aws:logs:REGION:ACCOUNT:log-group:/aws/lambda-microvms/billet-*` and the same with `:*` after it, which is what a build was measured to log with (2026-12-12). A build that reached its own steps then writes them to CloudWatch, in the group named for the image, and one that reached its validation writes the agent's `refused a hook` line with `hook=validate`, which holds the reason. A build AWS ended before that writes nothing even with the grant (measured 2026-12-12, for one through a network connector): look at the image version's state and its `CreateMicrovmImage` event in CloudTrail instead. Delete the group and the policy when you are done, since billet removes neither.
 
 ## What was measured
 
