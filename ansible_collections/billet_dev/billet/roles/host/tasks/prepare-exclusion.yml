@@ -461,7 +461,9 @@
              else ((', a guard whose record cannot be read: ' ~ billet_exclusion_dry_report.guard.record_error)
                    if billet_exclusion_dry_report.guard.record_error | default('') | length > 0
                    else (', a guard held by ' ~ billet_exclusion_dry_report.guard.holder ~ ' since ' ~ billet_exclusion_dry_report.guard.claimed_at
-                         ~ (', preparing' if billet_exclusion_dry_report.guard.preparing else ', settled')))
+                         ~ (', preparing' if billet_exclusion_dry_report.guard.preparing
+                             else (', settled' if billet_exclusion_dry_report.guard.id | default('', true) | length > 0
+                                   else ', never admitted: a converge by its holder asks for the idle stop first'))))
                   ~ (' with a transaction pointer inside it' if billet_exclusion_dry_report.guard.pointer else '')
                   ~ ((' whose pointer cannot be followed: ' ~ billet_exclusion_dry_report.guard.pointer_problem) if billet_exclusion_dry_report.guard.pointer_problem | default('') | length > 0 else '') }}
         billet_exclusion_dry_stat_text: >-

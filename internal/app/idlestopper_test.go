@@ -1350,12 +1350,12 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 
 	// A RECORD THAT COULD NOT BE READ BESIDE THE LEDGER'S STOP SETTLES NOTHING (#2329): it may be a
 	// later stop's, which an undo of the ledger's would remove once a read succeeded.
-	t.Run("a stop beside a record that could not be read is not undone", func(t *testing.T) {
+	t.Run("a stop beside a record that could not be read is not undone while it may land", func(t *testing.T) {
 		t.Parallel()
 
 		r := newStopRig(t)
 		r.s.judge, r.s.mayStop = nil, false
-		r.s.started = r.now.Add(-idleLandWithin)
+		r.s.started = r.now
 		r.record = &alloc.IdleStop{Phase: alloc.IdleStopCordoned, Node: "host", CordonedAt: "c", BeganAt: "c",
 			BootID: "boot-1", Instance: "i-0123456789abcdef0", Schedule: "dev-wake-0"}
 		r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
@@ -1366,6 +1366,59 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 		if done := r.s.once(t.Context()); done || r.record == nil || !r.marked || r.mark != later {
 			t.Errorf("a stop beside a record that could not be read was settled (%t, %+v) or the record touched "+
 				"(%t, %+v): %s", done, r.record, r.marked, r.mark, r.said())
+		}
+	})
+
+	// PAST A LANDING THE LEDGER'S STOP IS SETTLED ALL THE SAME (#2418): a record this server can never
+	// read strands no cordon, is kept, and lets no stop begin, until a read succeeds and it goes.
+	t.Run("a record that cannot be read strands no cordon and begins no stop", func(t *testing.T) {
+		t.Parallel()
+
+		for _, phase := range []string{alloc.IdleStopStopAsked, alloc.IdleStopCordoned} {
+			r := newStopRig(t)
+			r.boot = "boot-1"
+			r.s.started = r.now
+			r.record = &alloc.IdleStop{Phase: phase, Node: "host", CordonedAt: "c", BeganAt: "c",
+				BootID: "boot-1", Instance: "i-0123456789abcdef0", Schedule: "dev-wake-1"}
+			r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
+			r.marked, r.mark = true, idlestopmark.New("boot-1", "i-0123456789abcdef0", r.now)
+			r.readErr = fmt.Errorf("%w: permission denied", idlestopmark.ErrUnreadable)
+
+			r.s.once(t.Context())
+
+			if r.record == nil {
+				t.Fatalf("%s: a stop was settled before it had the time to land: %s", phase, r.said())
+			}
+
+			r.now = r.now.Add(idleLandWithin)
+			r.s.once(t.Context())
+
+			if r.record != nil || len(r.idle.l.Cordons) != 0 || !r.marked {
+				t.Fatalf("%s: a record that cannot be read stranded the stop (%+v) and its cordon (%v), or was touched (%t)",
+					phase, r.record, r.idle.l.Cordons, r.marked)
+			}
+
+			if !r.s.unmarkOwed {
+				t.Errorf("%s: the record's removal is not owed", phase)
+			}
+
+			r.verdict()
+			r.events = nil
+			r.s.once(t.Context())
+
+			// NOTHING IS BEGUN, not begun and undone, and no removal tried.
+			if r.said() != "" || r.record != nil {
+				t.Errorf("%s: beside a record that cannot be read: %q, %+v", phase, r.said(), r.record)
+			}
+
+			r.readErr, r.s.mayStop = nil, false
+
+			r.s.once(t.Context())
+
+			if r.marked || r.s.unmarkOwed {
+				t.Errorf("%s: the record was left (%t), or its removal owed (%t), once it could be read", phase,
+					r.marked, r.s.unmarkOwed)
+			}
 		}
 	})
 
