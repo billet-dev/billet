@@ -3,6 +3,7 @@ package initconfig
 import (
 	"bytes"
 	"fmt"
+	"strings"
 
 	"github.com/billet-dev/billet/internal/config"
 
@@ -211,4 +212,26 @@ func ExistingServerStateDir(body []byte) (string, bool) {
 	}
 
 	return doc.Server.StateDir, true
+}
+
+// ExistingCephFSID reads the cluster an existing config declares its node's storage in (node.ceph.fsid, #2398), as
+// loading it would hold it; empty where it declares none, or nothing that is one.
+func ExistingCephFSID(body []byte) string {
+	var doc struct {
+		Node struct {
+			Ceph struct {
+				FSID string `yaml:"fsid"`
+			} `yaml:"ceph"`
+		} `yaml:"node"`
+	}
+	if err := yaml.Unmarshal(body, &doc); err != nil {
+		return ""
+	}
+
+	fsid := strings.ToLower(strings.TrimSpace(doc.Node.Ceph.FSID))
+	if !config.IsCephFSID(fsid) {
+		return ""
+	}
+
+	return fsid
 }

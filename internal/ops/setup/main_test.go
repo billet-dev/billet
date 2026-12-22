@@ -1,9 +1,12 @@
 package setup
 
 import (
+	"context"
+	"errors"
 	"os"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/hosttype"
 	"github.com/billet-dev/billet/internal/jailuid"
 )
@@ -22,6 +25,10 @@ import (
 func TestMain(m *testing.M) {
 	readHostType = func() hosttype.Answer { return hosttype.Answer{Kind: hosttype.NotEC2} }
 	initJailUIDs = func() jailuid.Registry { return jailuid.Registry{Dir: "/nonexistent/billet-test-jail-uids"} }
+	// AND WHOSE CEPH ANSWERS NOTHING (#2398), whatever cluster the runner reaches: a test that wants one sets it.
+	readCephFSID = func(context.Context, config.CephConfig) (string, error) {
+		return "", errors.New("this test reaches no cluster")
+	}
 	for key, value := range map[string]string{"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1"} {
 		if err := os.Setenv(key, value); err != nil {
 			os.Stderr.WriteString("set " + key + ": " + err.Error() + "\n")

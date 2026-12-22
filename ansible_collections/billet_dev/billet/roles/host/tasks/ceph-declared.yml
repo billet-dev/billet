@@ -1,0 +1,31 @@
+---
+# ONLY THE DECLARED CLUSTER IS ADMINISTERED (#2398). Everything after this makes pools, sets
+# their replication and the cluster's own settings, and makes billet's identity, on whichever
+# cluster /etc/ceph/ceph.conf reaches; and billet, asked only later, would then refuse to run
+# there. So where billet_config's node.ceph.fsid declares the cluster, the one reached is asked
+# which it is, and another, or one that does not answer, ends the converge first. A
+# configuration that declares none is not asked.
+- name: Ask the cluster this host reaches which it is
+  ansible.builtin.command:
+    argv: ["{{ billet_ceph_declared_client }}", fsid, --connect-timeout, "30"]
+  register: billet_ceph_declared_reached
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: true
+  when: billet_ceph_declared_fsid | length > 0
+
+- name: Refuse to administer a cluster other than the declared one
+  ansible.builtin.assert:
+    that:
+      - billet_ceph_declared_reached.rc | default(1) == 0
+      - billet_ceph_declared_reached.stdout | default('') | trim == billet_ceph_declared_fsid
+    fail_msg: >-
+      billet_config's node.ceph.fsid declares the cluster {{ billet_ceph_declared_fsid }}, and the one
+      this host reaches answered
+      {{ billet_ceph_declared_reached.stdout | default('', true) | trim | default('nothing', true) }}
+      (exit {{ billet_ceph_declared_reached.rc | default('none') }}:
+      {{ (billet_ceph_declared_reached.stderr | default('', true) or billet_ceph_declared_reached.msg | default('', true)) | trim | truncate(400) }}).
+      Nothing on it was changed. Point /etc/ceph/ceph.conf at the declared cluster, or declare the one
+      it reaches if this host's storage was moved on purpose.
+  when: billet_ceph_declared_fsid | length > 0

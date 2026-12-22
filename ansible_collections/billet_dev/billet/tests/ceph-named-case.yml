@@ -1,0 +1,48 @@
+---
+# One case of ceph-declared-check.yml's second half: plant a ceph.conf, or none, and hold what
+# ceph-named.yml answers to the case.
+- name: Forget what earlier cases decided, for {{ billet_case.name }}
+  ansible.builtin.set_fact:
+    billet_gate_failed_task: ""
+    billet_gate_failed_msg: ""
+
+- name: Plant the file for {{ billet_case.name }}
+  ansible.builtin.copy:
+    dest: "{{ billet_gate_tree.path }}/ceph.conf"
+    content: "{{ billet_case.conf }}"
+    mode: "0644"
+  when: billet_case.conf is defined
+
+- name: Run the comparison for {{ billet_case.name }}
+  block:
+    - name: Converge the comparison for {{ billet_case.name }}
+      ansible.builtin.include_role:
+        name: billet_dev.billet.host
+        tasks_from: ceph-named
+      vars:
+        billet_config: "{{ {'node': {'ceph': {'fsid': billet_case.fsid | default(billet_gate_declared)}}} }}"
+        billet_ceph_declared_conf: "{{ billet_gate_tree.path }}/{{ 'ceph.conf' if billet_case.conf is defined else 'absent.conf' }}"
+      when: not billet_case.client | default(false)
+
+    - name: Converge the comparison of a host that runs no Ceph, for {{ billet_case.name }}
+      ansible.builtin.include_role:
+        name: billet_dev.billet.host
+        tasks_from: ceph-named
+      vars:
+        billet_ceph_enabled: false
+        billet_config: "{{ {'node': {'ceph': {'fsid': billet_gate_declared, 'conf_path': ' ' ~ billet_gate_tree.path ~ '/ceph.conf '}}} }}"
+      when: billet_case.client | default(false)
+  rescue:
+    - name: Record how {{ billet_case.name }} failed
+      ansible.builtin.set_fact:
+        billet_gate_failed_task: "{{ ansible_failed_task.name }}"
+        billet_gate_failed_msg: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Hold {{ billet_case.name }} to its outcome
+  ansible.builtin.assert:
+    that:
+      - >-
+        billet_gate_failed_task ==
+        ('Refuse a host whose ceph.conf names a cluster other than the declared one' if billet_case.fails else '')
+      - not billet_case.fails or billet_gate_other in billet_gate_failed_msg
+    fail_msg: "{{ billet_case.name }}: failed at {{ billet_gate_failed_task }}: {{ billet_gate_failed_msg }}"

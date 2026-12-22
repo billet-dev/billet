@@ -36,6 +36,7 @@ func TestAFirecrackerGenerationCarriesWhatOnlyTheHostKnows(t *testing.T) {
 		KernelImage:        "/var/lib/billet/kernels/vmlinux-6.1.155-abc123",
 		CephUser:           "billet-node1",
 		CephKeyringPath:    "/etc/ceph/ceph.client.billet-node1.keyring",
+		CephFSID:           "3ca15a40-d93c-4e23-8289-ff75d0d39b85",
 		CacheListen:        "10.0.0.5:8080",
 		CacheGuestEndpoint: "http://10.0.0.5:8080",
 	}
@@ -55,6 +56,8 @@ func TestAFirecrackerGenerationCarriesWhatOnlyTheHostKnows(t *testing.T) {
 		t.Fatal("no ceph block")
 	case cfg.Node.Ceph.User != "billet-node1":
 		t.Errorf("the RADOS identity is %q", cfg.Node.Ceph.User)
+	case cfg.Node.Ceph.FSID != p.Host.CephFSID:
+		t.Errorf("the declared cluster is %q", cfg.Node.Ceph.FSID)
 	case cfg.Node.Ceph.KeyringPath != p.Host.CephKeyringPath:
 		t.Errorf("the keyring is %q", cfg.Node.Ceph.KeyringPath)
 	}

@@ -100,6 +100,13 @@
                   held = json.load(f)
               stale = {'section': 'osd', 'name': 'osd_memory_target', 'value': '182725545984',
                        'mask': 'host:ubuntu-01'}
+              if args == ['mon', 'dump', '--format', 'json']:
+                  print(json.dumps({'fsid': os.environ.get('BILLET_GATE_REACHED', ''), 'mons': [
+                      {'name': 'a', 'public_addrs': {'addrvec': [{'type': 'v2', 'addr': '10.0.0.1:3300'},
+                                                                 {'type': 'v1', 'addr': '10.0.0.1:6789'}]}}]}))
+                  sys.exit(0)
+              if args[:1] == ['-m']:
+                  args = args[2:]
               if args[:2] == ['config', 'dump']:
                   # A PASS UNDER WAY publishes its stale target at the read the case
                   # names, or, for a writer that never stops, at every read.
@@ -253,6 +260,46 @@
               calls:
                 - config dump --format json
                 - config dump --format json
+            - name: the declared cluster
+              target_gib: 16
+              declared: 3ca15a40-d93c-4e23-8289-ff75d0d39b85
+              reached: 3ca15a40-d93c-4e23-8289-ff75d0d39b85
+              reported: true
+              systemctl:
+                - restart billet-ceph-osd-memory.service
+                - enable --now billet-ceph-osd-memory.timer
+              dump:
+                - {section: osd, name: osd_memory_target_autotune, value: "true", mask: ""}
+                - {section: osd, name: osd_memory_target, value: "182725545984", mask: "host:ubuntu-01"}
+              calls:
+                - mon dump --format json
+                - "-m [v2:10.0.0.1:3300,v1:10.0.0.1:6789] config dump --format json"
+                - mon dump --format json
+                - "-m [v2:10.0.0.1:3300,v1:10.0.0.1:6789] config dump --format json"
+                - "-m [v2:10.0.0.1:3300,v1:10.0.0.1:6789] config set osd osd_memory_target_autotune false"
+                - "-m [v2:10.0.0.1:3300,v1:10.0.0.1:6789] config set osd osd_memory_target 17179869184"
+                - "-m [v2:10.0.0.1:3300,v1:10.0.0.1:6789] config rm osd/host:ubuntu-01 osd_memory_target"
+                - mon dump --format json
+                - "-m [v2:10.0.0.1:3300,v1:10.0.0.1:6789] config dump --format json"
+            # ceph.conf CHANGED AFTER THE CONVERGE: the timer's run reads and writes nothing
+            # of the cluster it now reaches.
+            - name: another cluster at the timer's run
+              target_gib: 16
+              declared: 3ca15a40-d93c-4e23-8289-ff75d0d39b85
+              reached: 3ca15a40-d93c-4e23-8289-ff75d0d39b85
+              moved: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb
+              systemctl:
+                - restart billet-ceph-osd-memory.service
+                - enable --now billet-ceph-osd-memory.timer
+              dump:
+                - {section: osd, name: osd_memory_target_autotune, value: "false", mask: ""}
+                - {section: osd, name: osd_memory_target, value: "17179869184", mask: ""}
+              calls:
+                - mon dump --format json
+                - "-m [v2:10.0.0.1:3300,v1:10.0.0.1:6789] config dump --format json"
+                - mon dump --format json
+                - "-m [v2:10.0.0.1:3300,v1:10.0.0.1:6789] config dump --format json"
+                - mon dump --format json
             - name: Ceph turned off
               target_gib: 16
               ceph: false

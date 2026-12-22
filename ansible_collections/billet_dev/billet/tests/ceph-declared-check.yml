@@ -1,0 +1,144 @@
+---
+# Runs the host role's declared-cluster guard (tasks_from: ceph-declared, #2398) against a fake
+# ceph: the declared cluster passes; another, one that does not answer and a client that is not
+# there each refuse; and a configuration that declares none is not asked at all. And it holds
+# ceph.yml to importing the guard before the first task that changes a cluster, on both routes.
+- name: The host role administers only the cluster its configuration declares
+  hosts: localhost
+  gather_facts: false
+  connection: local
+
+  vars:
+    billet_gate_declared: 3ca15a40-d93c-4e23-8289-ff75d0d39b85
+    billet_gate_other: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb
+
+  tasks:
+    - name: Make the tree the cases run in
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: -ceph-declared
+      register: billet_gate_tree
+
+    - name: Run the cases and remove the tree
+      block:
+        - name: Write the fake client
+          ansible.builtin.copy:
+            dest: "{{ billet_gate_tree.path }}/ceph"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              dir=$(dirname "$0")
+              printf '%s\n' "$*" >> "$dir/argv"
+              cat "$dir/out"
+              exit "$(cat "$dir/rc")"
+
+        - name: Run one case
+          ansible.builtin.include_tasks: ceph-declared-case.yml
+          loop:
+            - {name: the declared cluster, fsid: "{{ billet_gate_declared | upper }}", out: "{{ billet_gate_declared }}", fails: false, asked: true}
+            - {name: another cluster, fsid: "{{ billet_gate_declared }}", out: "{{ billet_gate_other }}", fails: true, asked: true}
+            - {name: no answer, fsid: "{{ billet_gate_declared }}", out: "", rc: 1, fails: true, asked: true}
+            - {name: an answer from a client that failed, fsid: "{{ billet_gate_declared }}", out: "{{ billet_gate_declared }}", rc: 1, fails: true, asked: true}
+            - {name: no client, fsid: "{{ billet_gate_declared }}", out: "", missing: true, fails: true, asked: false}
+            - {name: none declared, fsid: "", out: "{{ billet_gate_other }}", fails: false, asked: false}
+          loop_control:
+            loop_var: billet_case
+            label: "{{ billet_case.name }}"
+
+        - name: Run one case of what ceph.conf names
+          ansible.builtin.include_tasks: ceph-named-case.yml
+          loop:
+            - {name: the declared cluster's file, conf: "[global]\n\tfsid = {{ billet_gate_declared | upper }}\n", fails: false}
+            - {name: another cluster's file, conf: "[global]\nfsid = {{ billet_gate_other }}\n", fails: true}
+            # The carriage return decoded: Jinja rewrites one written here, escaped or not.
+            - {name: another's with Windows line endings, conf: "[global]\nfsid = {{ billet_gate_other }}{{ 'DQ==' | b64decode }}\n", fails: true}
+            - {name: another's named by a client's own conf_path, conf: "fsid = {{ billet_gate_other }}\n", client: true, fails: true}
+            - {name: a file naming both, conf: "fsid = {{ billet_gate_declared }}\nfsid = {{ billet_gate_other }}\n", fails: true}
+            - {name: a file naming none, conf: "[global]\nmon_host = 10.0.0.1\n", fails: false}
+            - {name: no file, fails: false}
+            - {name: another's where none is declared, conf: "fsid = {{ billet_gate_other }}\n", fsid: "", fails: false}
+          loop_control:
+            loop_var: billet_case
+            label: "{{ billet_case.name }}"
+
+        - name: Read main.yml's ordinary converge
+          ansible.builtin.set_fact:
+            billet_gate_main: >-
+              {{ (lookup('ansible.builtin.file', playbook_dir ~ '/../roles/host/tasks/main.yml') | from_yaml
+                  | selectattr('name', 'equalto', 'Converge the ordinary host only after retirement admits it') | first).block }}
+
+        - name: What ceph.conf names is held before anything is installed or configured
+          ansible.builtin.assert:
+            that:
+              - billet_gate_named['ansible.builtin.import_tasks'] == 'ceph-named.yml'
+              - billet_gate_named.when is not defined
+              - >-
+                billet_gate_order.index(billet_gate_named.name)
+                < billet_gate_order.index("Exclude billet's services from needrestart")
+                < billet_gate_order.index('Configure billet account and files')
+            fail_msg: "main.yml's tasks are {{ billet_gate_order }}"
+          vars:
+            billet_gate_order: "{{ billet_gate_main | map(attribute='name') | list }}"
+            billet_gate_named: >-
+              {{ billet_gate_main | selectattr('name', 'equalto', 'Refuse a host whose Ceph is not the declared cluster before anything changes') | first }}
+
+        - name: Read ceph.yml
+          ansible.builtin.set_fact:
+            billet_gate_ceph: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/host/tasks/ceph.yml') | from_yaml }}"
+
+        - name: Read the restored cluster's start
+          ansible.builtin.set_fact:
+            billet_gate_restored: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/host/tasks/ceph-restored-start.yml') | from_yaml }}"
+
+        - name: A restored cluster is compared before any daemon or store of it is touched
+          ansible.builtin.assert:
+            that:
+              - billet_gate_restored[1].name == "Name the cluster this host's ceph.conf names"
+              - billet_gate_restored[2].name == 'Refuse to start a restored cluster other than the declared one'
+              - >-
+                billet_gate_restored[2]['ansible.builtin.assert'].that
+                == "billet_ceph_restored_fsid in ['', billet_ceph_declared_fsid]"
+              - billet_gate_restored[2].when == 'billet_ceph_declared_fsid | length > 0'
+              - billet_gate_restored[2].ignore_errors is not defined
+              - "'ansible.builtin.slurp' in billet_gate_restored[0]"
+            fail_msg: "ceph-restored-start.yml begins {{ billet_gate_restored[:3] }}"
+
+        - name: Name ceph.yml's tasks, and the bootstrap block's
+          ansible.builtin.set_fact:
+            billet_gate_names: "{{ billet_gate_ceph | map(attribute='name') | list }}"
+            billet_gate_block: >-
+              {{ (billet_gate_ceph | selectattr('name', 'equalto', 'Bootstrap a new single-host Ceph cluster') | first).block }}
+
+        - name: ceph.yml asks the guard before it changes a cluster, whether or not it may bootstrap one
+          ansible.builtin.assert:
+            that:
+              - billet_gate_outer['ansible.builtin.import_tasks'] == 'ceph-declared.yml'
+              - billet_gate_outer.when == 'not billet_ceph_bootstrap'
+              - billet_gate_names.index(billet_gate_outer.name) < billet_gate_names.index('Inspect Ceph pools')
+              - billet_gate_inner['ansible.builtin.import_tasks'] == 'ceph-declared.yml'
+              - billet_gate_inner.when == 'billet_ceph_conf.stat.exists'
+              - >-
+                billet_gate_inside.index('Start a restored cluster before anything asks it')
+                < billet_gate_inside.index(billet_gate_inner.name)
+                < billet_gate_inside.index('Add each explicitly named available OSD device')
+              - billet_gate_new.when == 'not billet_ceph_conf.stat.exists'
+              - billet_gate_new['ansible.builtin.assert'].that == 'billet_ceph_declared_fsid | length == 0'
+              - >-
+                billet_gate_inside.index(billet_gate_new.name)
+                < billet_gate_inside.index('Bootstrap Ceph without opening root SSH')
+              - (billet_gate_block + billet_gate_ceph) | selectattr('ignore_errors', 'defined') | list | length == 0
+            fail_msg: "ceph.yml's tasks are {{ billet_gate_names }}, its bootstrap's {{ billet_gate_inside }}"
+          vars:
+            billet_gate_inside: "{{ billet_gate_block | map(attribute='name') | list }}"
+            billet_gate_outer: >-
+              {{ billet_gate_ceph | selectattr('name', 'equalto', 'Hold the cluster this converge administers to the one declared') | first }}
+            billet_gate_inner: >-
+              {{ billet_gate_block | selectattr('name', 'equalto', 'Hold the cluster this host administers to the one declared') | first }}
+            billet_gate_new: >-
+              {{ billet_gate_block | selectattr('name', 'equalto', 'Refuse to bootstrap a new Ceph cluster where the configuration declares one') | first }}
+
+      always:
+        - name: Remove the tree
+          ansible.builtin.file:
+            path: "{{ billet_gate_tree.path }}"
+            state: absent
