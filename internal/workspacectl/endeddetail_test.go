@@ -27,8 +27,12 @@ func TestAMicroVMImageThatDidNotBuildPointsAtItsCauses(t *testing.T) {
 	const base = "https://billet.readthedocs.io/en/latest/"
 
 	page, anchor, _ := strings.Cut(strings.TrimPrefix(microVMImageHelp, base), "#")
+	if page != "deploying/aws-lambda-microvm.html" {
+		t.Fatalf("the help is on %q, which is not the page read below", page)
+	}
 
-	doc, err := os.ReadFile("../../docs/" + strings.TrimSuffix(page, ".html") + ".md")
+	// BY ITS WHOLE PATH, which is how a change to the page selects this test (scripts/verify-readers.tsv).
+	doc, err := os.ReadFile("../../docs/deploying/aws-lambda-microvm.md")
 	if err != nil {
 		t.Fatal(err)
 	}

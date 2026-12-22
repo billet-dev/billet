@@ -218,7 +218,11 @@ func TestPrepareValidateAcquiresAndAnswers(t *testing.T) {
 	// hashed, the guard made, the record written and flushed, the root flushed.
 	wantSeq := []string{"mkdir upgrades/active", "create upgrades/active/guard.json.tmp",
 		"fsync upgrades/active/guard.json.tmp", "rename upgrades/active/guard.json", "fsync upgrades/active",
-		"fsync upgrades", "unlock upgrades/transaction.lock"}
+		"fsync upgrades",
+		// THE ADMISSION, once the idle stop's record is read (#2406).
+		"create upgrades/active/guard.json.tmp", "fsync upgrades/active/guard.json.tmp",
+		"rename upgrades/active/guard.json", "fsync upgrades/active", "fsync upgrades",
+		"unlock upgrades/transaction.lock"}
 
 	var got []string
 
@@ -343,7 +347,8 @@ func TestPrepareValidateWithACandidateAndTheBootstrapPremise(t *testing.T) {
 		}
 
 		if !slices.Equal(seq, []string{"fsync upgrades/recovery-20260909T120000-0badcafe/billet.candidate",
-			"fsync upgrades/recovery-20260909T120000-0badcafe", "create upgrades/active/guard.json.tmp"}) {
+			"fsync upgrades/recovery-20260909T120000-0badcafe", "create upgrades/active/guard.json.tmp",
+			"create upgrades/active/guard.json.tmp"}) {
 			t.Errorf("the candidate's flushes against the record: %q", seq)
 		}
 	})
@@ -1209,10 +1214,10 @@ func TestCleanupReleaseInterruptionsLeaveClassifiedRemainders(t *testing.T) {
 func TestPrepareAnswerLostLeavesAGuardNobodyInfersOwnershipOf(t *testing.T) {
 	f := newGuardFixture(t)
 
-	// Killed after the record was published and before the root's flush and
+	// Killed after the guard was admitted and before the root's last flush and
 	// the answer: the guard is there, preparing, and nobody received a token.
 	env := helperArgs("prepare", "--json", "--holder", "ci-1", "--validate")
-	env[guardHelperStopEnv] = "fsync " + f.root
+	env[guardHelperStopEnv] = "fsync " + f.root + "#2"
 	h := startGuardHelper(t, "command", env)
 	h.await(t, "STOPPED")
 	h.kill(t)
