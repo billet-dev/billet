@@ -145,7 +145,7 @@ func (s *stepper) tick(ctx context.Context) error {
 	s.delays.rebase(ctl.Rebase)
 	s.sayReading(ctx)
 
-	if ctl.Fell {
+	if ctl.Fell != [2]bool{} {
 		s.sayFell(ctx, at, sample)
 	}
 
@@ -243,10 +243,16 @@ func (s *stepper) sayFell(ctx context.Context, at time.Time, sample Sample) {
 	attrs := []slog.Attr{delayAttr(sample), slog.Int("lost", sample.Lost())}
 
 	for i, d := range s.ctl.directions() {
+		if !s.ctl.Fell[i] {
+			continue
+		}
+
+		key := []string{"up", "down"}[i]
+		attrs = append(attrs, slog.Float64(key+"_limit_mbit", round(d.Limit)))
+
+		// NOT A DRIFT THE SAME ROUND'S CUT ENDED.
 		if d.drift.To > 0 {
-			key := []string{"up", "down"}[i]
-			attrs = append(attrs, slog.Float64(key+"_limit_mbit", round(d.Limit)),
-				slog.Duration(key+"_held_for", d.drift.Until.Sub(at).Round(time.Second)))
+			attrs = append(attrs, slog.Duration(key+"_held_for", d.drift.Until.Sub(at).Round(time.Second)))
 		}
 	}
 

@@ -578,11 +578,11 @@ type Controller struct {
 	proof   proof
 	Rebase  map[string]time.Duration
 	// shown is what the router has shown toward a proof, up and down, and calm where
-	// it stood when the line last showed nothing. Fell is that this round took a
-	// drifting line back to where it began, and halved that Bloat is, for the drift.
+	// it stood when the line last showed nothing. Fell is which lines this round took
+	// back to where it began, and halved that Bloat is, for the drift.
 	shown  [2]showing
 	calm   calmRouter
-	Fell   bool
+	Fell   [2]bool
 	halved bool
 }
 
@@ -673,7 +673,7 @@ type verdict struct {
 // Step applies one observation and reports whether either rate changed.
 func (c *Controller) Step(o Observation) bool {
 	c.Cause, c.Withheld, c.cutStall, c.Rebase = CauseNone, CauseNone, measured{}, nil
-	c.Fell, c.halved = false, c.Up.drifted() || c.Down.drifted()
+	c.Fell, c.halved = [2]bool{}, c.Up.drifted() || c.Down.drifted()
 
 	if o.Interval <= 0 {
 		return false
@@ -746,7 +746,7 @@ func (c *Controller) Step(o Observation) bool {
 	was := [2]float64{c.Up.Limit, c.Down.Limit}
 	upChanged, upCut := c.step(&c.Up, sent, received, quiet, v, o)
 	downChanged, downCut := c.step(&c.Down, received, sent, quiet, v, o)
-	c.noteCuts(o.At, v, was, moving, [2]bool{upCut, downCut})
+	c.noteCuts(o.At, v, was, held, moving, [2]bool{upCut, downCut})
 
 	// A CUT IS JUDGED ON FRESH EVIDENCE: the samples that caused it are
 	// forgotten, so the next cut needs the windows to fill with delays and

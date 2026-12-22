@@ -28,8 +28,8 @@ type stretch struct {
 	lost, noRouter bool
 	who            string
 	// blind is no reflector answering, and gateway how far the gateway stands up.
-	blind   bool
-	gateway time.Duration
+	blind, noGateway bool
+	gateway          time.Duration
 }
 
 func newStandingRig() *standingRig {
@@ -73,7 +73,12 @@ func (r *standingRig) run(s stretch) {
 			o.Router.Baselines = map[string]time.Duration{o.RouterAddr: base}
 		}
 
-		o.Gateway = r.gateway.Observe([]string{"g"}, map[string]time.Duration{"g": ms + s.gateway})
+		stood := map[string]time.Duration{"g": ms + s.gateway}
+		if s.noGateway {
+			stood = nil
+		}
+
+		o.Gateway = r.gateway.Observe([]string{"g"}, stood)
 		r.c.Step(o)
 		r.delays.rebase(r.c.Rebase)
 		r.n++
@@ -808,7 +813,7 @@ func TestWhatALossOrAStallFoundIsTheMostGivenBack(t *testing.T) {
 		cut := func(cause Cause, v verdict, to float64) {
 			was := [2]float64{0, c.Down.Limit}
 			c.Down.Limit, c.Down.lastCause = to, cause
-			c.noteCuts(at(0), v, was, [2]float64{0, to}, down)
+			c.noteCuts(at(0), v, was, [2]float64{0, to}, [2]float64{0, to}, down)
 		}
 
 		cut(CauseDelay, verdict{}, 60)
@@ -1012,19 +1017,164 @@ func TestARouterThatFlapsInAQueueIsNotReadAsUnrisen(t *testing.T) {
 }
 
 // NOR ONE MEASURED FIRST IN A QUEUE, as after a restart in the middle of a neighbour's:
-// a dip that only the reflectors were asked in shows them what they stood at, not it.
-func TestARouterFirstMeasuredInAQueueTellsNothing(t *testing.T) {
+// a lull shorter than its baseline takes to be heard, whichever round it starts in, and
+// a queue too low to be a rise.
+func TestARouterFirstMeasuredInAQueueIsNotReadAsUnrisen(t *testing.T) {
 	t.Parallel()
 
 	const ms = time.Millisecond
 
-	r := &standingRig{c: proven(true, true)}
-	r.run(stretch{rounds: 41, path: 40 * ms, router: 40 * ms})
-	r.run(stretch{rounds: 1})
-	r.run(stretch{rounds: quietRounds + 10, path: 40 * ms, router: 40 * ms})
+	for before := 40; before < 42; before++ {
+		for lull := range 6 {
+			r := &standingRig{c: proven(true, true)}
+			r.run(stretch{rounds: before, path: 20 * ms, router: 20 * ms})
+			r.run(stretch{rounds: lull})
+			r.run(stretch{rounds: quietRounds + 10, path: 20 * ms, router: 20 * ms})
 
-	if got := r.c.reading; got.what != readUnsure || !strings.Contains(got.why, "no router") {
-		t.Errorf("read as %q because %q", got.what, got.why)
+			if got := r.c.reading.what; got == readPath || lull > 0 && got != readUnsure {
+				t.Errorf("%d rounds and a lull of %d: read as %q because %q", before, lull, got, r.c.reading.why)
+			}
+		}
+	}
+
+	r := newStandingRig()
+	r.run(stretch{rounds: 1, who: "192.0.2.2"})
+	r.router = Delays{}
+	r.run(stretch{rounds: 60, path: 7 * ms, router: 7 * ms})
+	r.run(stretch{rounds: 8, down: 60, path: 17 * ms, router: 17 * ms})
+	r.run(stretch{rounds: quietRounds, path: 10 * ms, router: 10 * ms})
+
+	if got := r.c.reading; got.what != readUnsure {
+		t.Errorf("a neighbour's 10 ms is read as %q because %q", got.what, got.why)
+	}
+}
+
+// LIGHT TRAFFIC IN A NEIGHBOUR'S BURST SAYS NOTHING OF THE LINE: the drift falls back and
+// waits, and then goes on to where it was going. Nor does it prove a router.
+func TestLightTrafficInANeighboursBurstEndsNoDrift(t *testing.T) {
+	t.Parallel()
+
+	const ms = time.Millisecond
+
+	for name, burst := range map[string]stretch{
+		"a queue": {rounds: 8, down: 14, path: 10 * ms, router: 10 * ms},
+		"a loss":  {rounds: 8, down: 14, lost: true},
+	} {
+		r := drifting()
+		for r.c.Down.Limit < 40 {
+			r.run(stretch{rounds: 1})
+		}
+
+		r.c.Down.Rate = 36
+		r.run(stretch{rounds: 4, down: 14})
+		r.run(burst)
+		r.run(stretch{rounds: drainRounds + 2, down: 14})
+		r.run(stretch{rounds: quietRounds})
+
+		if d := r.c.Down; d.Limit > 14 || d.drift.To != 84 {
+			t.Errorf("%s: the line is at %.1f, drifting to %.1f; want it fallen back and still going to 84", name, d.Limit, d.drift.To)
+		}
+	}
+
+	r := newStandingRig()
+	r.c.proof = proof{}
+
+	for range 3 {
+		r.c.Down.Limit, r.c.Down.Rate = 84, 75
+		r.run(stretch{rounds: 8, down: 14, path: 40 * ms, router: 40 * ms})
+		r.run(stretch{rounds: drainRounds + 2, down: 14})
+	}
+
+	if !r.c.proof.Down.IsZero() {
+		t.Errorf("a neighbour's queue beside 14 of 75 Mbit/s proved the router: %+v", r.c.proof)
+	}
+}
+
+// WHAT THE LINE CARRIED CLEAR WHILE IT DRIFTED IS PROVED, and no fall goes under it.
+func TestADriftFallsBackToWhatWasCarriedInIt(t *testing.T) {
+	t.Parallel()
+
+	r := drifting()
+	for r.c.Down.Limit < 40 {
+		r.run(stretch{rounds: 1, down: min(30, r.c.Down.Limit)})
+	}
+
+	r.run(stretch{rounds: 6, path: 10 * time.Millisecond})
+
+	if got := r.c.Down.Limit; got < 29.9 || got > 30.1 {
+		t.Errorf("a line that carried 30 fell back to %.1f", got)
+	}
+}
+
+// A QUEUE ON TOP OF A RISE NOBODY COULD READ IS A LINE FOUND, though the rise is a longer
+// path after all: what it had been before is not given back past it.
+func TestAQueueOnTopOfAnUnreadRiseFindsTheLine(t *testing.T) {
+	t.Parallel()
+
+	const ms = time.Millisecond
+
+	r := newStandingRig()
+	r.c.proof = proof{}
+	r.run(stretch{rounds: 8, down: 60, path: 40 * ms})
+	r.run(stretch{rounds: quietRounds, path: 40 * ms})
+
+	if r.c.rise == nil || !r.c.rise.told || r.c.Down.drift.To != 84 {
+		t.Fatalf("read as %q, drifting to %.1f; this needs it unread and open", r.c.reading.what, r.c.Down.drift.To)
+	}
+
+	r.run(stretch{rounds: 6 * minute, path: 40 * ms})
+	r.c.Down.Rate = 33
+	r.run(stretch{rounds: 8, down: 30, path: 80 * ms})
+
+	if r.c.Down.Limit > 60 || r.c.rise == nil {
+		t.Fatalf("the line is at %.1f, the rise open %v", r.c.Down.Limit, r.c.rise != nil)
+	}
+
+	r.c.proof = proof{Router: testRouter, Up: at(r.n), Down: at(r.n)}
+	r.run(stretch{rounds: quietRounds, path: 40 * ms})
+
+	if r.c.reading.what != readPath || r.c.Down.Limit > 30 {
+		t.Errorf("read as %q with the line at %.1f, want a longer path and no more than the 30 a queue found",
+			r.c.reading.what, r.c.Down.Limit)
+	}
+}
+
+// BURSTS THAT NEVER LET IT END do not keep an unread rise open for ever.
+func TestAnUnreadRiseClosesAfterAnHour(t *testing.T) {
+	t.Parallel()
+
+	const ms = time.Millisecond
+
+	r := newStandingRig()
+	r.run(stretch{rounds: 8, path: 40 * ms, router: 40 * ms})
+	opened := r.c.rise
+
+	for range 65 * minute / 16 {
+		r.run(stretch{rounds: 12, path: 40 * ms, router: 40 * ms})
+		r.run(stretch{rounds: 4})
+	}
+
+	if opened == nil || r.c.rise == opened {
+		t.Error("the rise is still open after 65 minutes")
+	}
+}
+
+// A GATEWAY THAT STALLS WITHOUT ANSWERING says as little for the router as one seen to.
+func TestAGatewayGoneQuietProvesNoRouter(t *testing.T) {
+	t.Parallel()
+
+	const ms = time.Millisecond
+
+	r := newStandingRig()
+	r.c.proof = proof{}
+
+	for range 3 {
+		r.run(stretch{rounds: 8, down: 60, path: 40 * ms, router: 40 * ms, noGateway: true})
+		r.run(stretch{rounds: quietRounds})
+	}
+
+	if !r.c.proof.Down.IsZero() {
+		t.Errorf("the router is proved: %+v", r.c.proof)
 	}
 }
 
