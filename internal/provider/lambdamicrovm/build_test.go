@@ -983,6 +983,28 @@ func TestAFailedBuildsImageIsDeletedOnceAndNeverHoldsItsBuilder(t *testing.T) {
 	}
 }
 
+// A STATE BILLET DOES NOT KNOW IS NEVER SAID TO BE STILL BUILDING (#2435): the plane waits on a build
+// under way without a warning, so could-not-tell is an error naming the state.
+func TestAnUnknownBuildStateIsNotSaidToBeBuilding(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+	br.images.state = "HELD_FOR_REVIEW"
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	if hold, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil || hold.State != provider.HoldNotYet {
+		t.Fatalf("its first read, still building, answered %+v %v, want not yet", hold, err)
+	}
+
+	if hold, err := br.p.GoldenHold(t.Context(), testBuilder); err == nil ||
+		!strings.Contains(err.Error(), "HELD_FOR_REVIEW") {
+		t.Errorf("a state billet does not know answered %+v %v, want an error naming it", hold, err)
+	}
+}
+
 // A BUILD ENDED IS RELEASED, ITS IMAGE NEVER DELETED BY ITS END unless it failed: an image going is the
 // reclaim's, and one captured is the golden, whatever reads after the capture say.
 func TestAnEndedBuildIsReleasedAndItsImageKept(t *testing.T) {
