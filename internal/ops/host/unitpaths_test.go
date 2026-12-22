@@ -13,6 +13,7 @@ import (
 	"github.com/billet-dev/billet/deploy"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/idlestopmark"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/unitpath"
 )
@@ -400,6 +401,23 @@ func TestTheServerDeclaresANamedSSHHostKey(t *testing.T) {
 
 	if declares(made, "") {
 		t.Error("a gateway naming no key declared an empty path")
+	}
+}
+
+// THE SERVER DECLARES THE IDLE STOP'S RECORD'S DIRECTORY AS ONE IT WRITES (#2413), so the sandbox gate
+// proves its unit lets it; a server of another identity directory keeps no record.
+func TestTheServerDeclaresTheIdleStopRecordsDirectory(t *testing.T) {
+	t.Parallel()
+
+	for dir, want := range map[string]bool{idlestopmark.ServerDir: true, "/srv/billet/server": false} {
+		cfg := &config.Config{Server: &config.ServerConfig{IdentityDir: dir}}
+
+		got := slices.ContainsFunc(serverPaths(processEnv(), cfg, "/etc/billet/billet.yaml"), func(n unitpath.Need) bool {
+			return n.Path == idlestopmark.Dir && n.Access == unitpath.Write
+		})
+		if got != want {
+			t.Errorf("a server of %s declares the record's directory: %t, want %t", dir, got, want)
+		}
 	}
 }
 

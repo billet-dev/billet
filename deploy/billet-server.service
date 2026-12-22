@@ -41,7 +41,12 @@ ExecStart=/usr/bin/billet server --config /etc/billet/billet.yaml
 # /var/lib/billet/server holds the SQLite capacity ledger, the deployment
 # identity, and the mTLS CA's private key. The sibling node runs as root, so the
 # two roles must not race to change ownership of their common parent.
-StateDirectory=billet/server
+#
+# billet/idle-stop holds one file, the record that a browser deployment's idle stop may
+# be stopping this host (#2329), which a converge reads before it begins. It is a
+# directory of its own because a state volume is mounted at billet/server, and a record
+# on a volume that did not mount would read as none (#2413).
+StateDirectory=billet/server billet/idle-stop
 StateDirectoryMode=0700
 
 # billet/server under /run holds the controller's claim record (a standby's record

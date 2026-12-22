@@ -762,6 +762,37 @@ func TestPlanRepairsTheConfiguredStateDirectoryUnderAListDirective(t *testing.T)
 	}
 }
 
+// THE IDLE STOP'S RECORD'S DIRECTORY IS NO STATE DIRECTORY (#2413), though the packaged unit declares
+// it beside the server's: a server configured there is refused as in a reserved one.
+func TestPlanRefusesTheIdleStopRecordsDirectoryAsTheServers(t *testing.T) {
+	h := newHost(t)
+	a := &answers{reply: map[string]string{
+		deploy.ServerUnitName: healthyServer(t, h, map[string]string{"StateDirectory": "billet/server billet/idle-stop"}),
+		deploy.NodeUnitName:   healthyNode(t, h, nil),
+	}}
+	c, _ := h.converger(t, a)
+
+	req := upRequest()
+	req.ServerStateDir = deploy.IdleStopDir
+
+	plan, err := c.Plan(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+
+	joined := strings.Join(refusalText(plan.Refusals), "\n")
+	if !strings.Contains(joined, "state_dir is "+deploy.IdleStopDir+", which "+deploy.ServerUnitName+" keeps for") {
+		t.Fatalf("a server configured in the idle stop's record's directory:\n%s", joined)
+	}
+
+	// THE REMEDY OFFERS THE SERVER'S OWN DIRECTORY ALONE, never the one just refused.
+	for _, r := range plan.Refusals {
+		if strings.Contains(r.What, deploy.IdleStopDir) && r.Remedy != "set state_dir to /var/lib/billet/server" {
+			t.Errorf("the refusal's remedy is %q", r.Remedy)
+		}
+	}
+}
+
 // AND A UNIT THAT DECLARES NO DIRECTORY IS UNCERTAINTY, not permission.
 func TestPlanRefusesAUnitThatDeclaresNoStateDirectory(t *testing.T) {
 	h := newHost(t)
