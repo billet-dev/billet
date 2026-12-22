@@ -9,6 +9,12 @@ import (
 	"testing"
 )
 
+// monA and monB are two clusters' monitors, as a pin writes them.
+const (
+	monA = "[v2:10.0.0.1:3300,v1:10.0.0.1:6789],[v2:10.0.0.2:3300]"
+	monB = "[v2:[fd00::1]:3300]"
+)
+
 // EVERY CALL OF BILLET'S IN A RUN IS OF ONE CLUSTER (#2397), and a run where one is not, or where a change names
 // none, is failed; a test's own calls are never taken for billet's.
 func TestARunsCallsAreHeldToOneClustersMonitors(t *testing.T) {
@@ -27,32 +33,34 @@ func TestARunsCallsAreHeldToOneClustersMonitors(t *testing.T) {
 		reads  int
 	}{
 		"one pin": {
-			calls:  []recordedCall{call(false, pinned("a:1", "clone", "p/g@1", "c/x")...)},
-			ceph:   [][]string{{"--id", "b", "mon", "dump"}, pinned("a:1", "df")},
+			calls:  []recordedCall{call(false, pinned(monA, "clone", "p/g@1", "c/x")...)},
+			ceph:   [][]string{{"--id", "b", "mon", "dump"}, pinned(monA, "df")},
 			pinned: 2,
 		},
 		"two pins": {
-			calls:  []recordedCall{call(false, pinned("a:1", "info", "p/g")...), call(false, pinned("b:1", "info", "p/g")...)},
-			failed: "more than one set of monitors: a:1 and b:1", pinned: 2,
+			calls:  []recordedCall{call(false, pinned(monA, "info", "p/g")...), call(false, pinned(monB, "info", "p/g")...)},
+			failed: "more than one set of monitors: " + monA + " and " + monB, pinned: 2,
 		},
 		"rbd's pin and ceph's": {
-			calls:  []recordedCall{call(false, pinned("a:1", "info", "p/g")...)},
-			ceph:   [][]string{pinned("b:1", "df")},
-			failed: "more than one set of monitors: a:1 and b:1", pinned: 2,
+			calls:  []recordedCall{call(false, pinned(monA, "info", "p/g")...)},
+			ceph:   [][]string{pinned(monB, "df")},
+			failed: "more than one set of monitors: " + monA + " and " + monB, pinned: 2,
 		},
 		"a change under none":                 {calls: []recordedCall{call(false, "trash", "rm", "c/1")}, failed: `rbd "trash" "rm"`},
 		"a snapshot under none":               {calls: []recordedCall{call(false, "snap", "create", "c/x@s")}, failed: `rbd "snap" "create"`},
 		"a ceph change under none":            {ceph: [][]string{{"osd", "blocklist", "rm", "x"}}, failed: `ceph "osd" "blocklist"`},
 		"a copy under none":                   {calls: []recordedCall{call(false, "copy", "p/x", "c/y")}, failed: `rbd "copy"`},
 		"a rollback under none":               {calls: []recordedCall{call(false, "snap", "rollback", "c/x@s")}, failed: `rbd "snap" "rollback"`},
-		"two pins in one call":                {ceph: [][]string{{"-m", "a:1", "-m", "b:1", "df"}}, failed: "cannot be read"},
-		"a long spelling":                     {ceph: [][]string{{"--mon-host", "b:1", "df"}}, failed: "cannot be read"},
-		"monitors that are none":              {ceph: [][]string{{"-m", "secret=x", "df"}}, failed: "cannot be read"},
+		"two pins in one call":                {ceph: [][]string{{"-m", monA, "-m", monB, "df"}}, failed: "cannot be read"},
+		"a long spelling":                     {ceph: [][]string{{"--mon-host", monB, "df"}}, failed: "cannot be read"},
+		"monitors that are none":              {ceph: [][]string{{"-m", "s3cret", "df"}}, failed: "cannot be told"},
 		"a read by a user named for a change": {ceph: [][]string{{"--id", "map", "fsid"}}, reads: 1},
+		"a space report":                      {calls: []recordedCall{call(false, "du", "-p", "c"), call(false, "config", "pool", "list", "c")}, reads: 2},
+		"a pool's config set":                 {calls: []recordedCall{call(false, "config", "pool", "set", "c", "k", "v")}, failed: `"config" "pool" "set"`},
 		"a read under none":                   {calls: []recordedCall{call(false, "ls", "c")}, reads: 1},
 		"an unmap under none":                 {calls: []recordedCall{call(false, "device", "unmap", "/dev/rbd1")}, reads: 1},
 		"the test's own change":               {calls: []recordedCall{call(true, "rm", "c/x")}},
-		"the test's own other pin":            {calls: []recordedCall{call(false, pinned("a:1", "ls", "c")...), call(true, pinned("b:1", "ls", "c")...)}, pinned: 1},
+		"the test's own other pin":            {calls: []recordedCall{call(false, pinned(monA, "ls", "c")...), call(true, pinned(monB, "ls", "c")...)}, pinned: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -62,6 +70,10 @@ func TestARunsCallsAreHeldToOneClustersMonitors(t *testing.T) {
 			if tc.failed == "" && len(v.failures) != 0 || tc.failed != "" && (len(v.failures) != 1 ||
 				!strings.Contains(v.failures[0], tc.failed)) {
 				t.Errorf("failures = %q, want one naming %q", v.failures, tc.failed)
+			}
+
+			if strings.Contains(strings.Join(append(append(v.failures, v.unpinned...), v.monitors...), " "), "s3cret") {
+				t.Errorf("a value that is no monitor is repeated: %q %q %q", v.failures, v.unpinned, v.monitors)
 			}
 
 			if v.pinned != tc.pinned || len(v.unpinned) != tc.reads {
@@ -92,7 +104,7 @@ func TestOnlyATestsOwnCallsAreMarkedItsOwn(t *testing.T) {
 	writeExecutable(t, ceph, cephWrapperScript(records, "/bin/echo"))
 
 	for _, argv := range [][]string{
-		{rbd, "-m", "a:1", "ls", "billets"}, {Sandbox{RBD: rbd}.OwnRBD(), "ls", "the tests"}, {ceph, "-m", "a:1", "df"},
+		{rbd, "-m", monA, "ls", "billets"}, {Sandbox{RBD: rbd}.OwnRBD(), "ls", "the tests"}, {ceph, "-m", monA, "df"},
 	} {
 		out, err := exec.CommandContext(t.Context(), argv[0], argv[1:]...).CombinedOutput()
 		if err != nil || strings.TrimSpace(string(out)) != strings.Join(argv[1:], " ") {
@@ -112,7 +124,7 @@ func TestOnlyATestsOwnCallsAreMarkedItsOwn(t *testing.T) {
 	}
 
 	asked, err := readCephCalls(filepath.Join(records, cephRecords))
-	if err != nil || len(asked) != 1 || !slices.Equal(asked[0], []string{"-m", "a:1", "df"}) {
+	if err != nil || len(asked) != 1 || !slices.Equal(asked[0], []string{"-m", monA, "df"}) {
 		t.Errorf("the ceph's records are %q, %v", asked, err)
 	}
 }
@@ -126,10 +138,10 @@ var teardownCases = map[string]struct {
 	rbd, ceph []string
 	says      string
 }{
-	"one cluster":      {rbd: []string{"-m", "a:1", "ls", "c"}, ceph: []string{"-m", "a:1", "df"}},
-	"ceph of another":  {rbd: []string{"-m", "a:1", "ls", "c"}, ceph: []string{"-m", "b:1", "df"}, says: "more than one set of monitors"},
+	"one cluster":      {rbd: []string{"-m", monA, "ls", "c"}, ceph: []string{"-m", monA, "df"}},
+	"ceph of another":  {rbd: []string{"-m", monA, "ls", "c"}, ceph: []string{"-m", monB, "df"}, says: "more than one set of monitors"},
 	"a change of none": {rbd: []string{"rm", "c/x"}, ceph: []string{"mon", "dump"}, says: "names no monitors"},
-	"a ceph not whole": {rbd: []string{"-m", "a:1", "ls", "c"}, says: "could not be told"},
+	"a ceph not whole": {rbd: []string{"-m", monA, "ls", "c"}, says: "could not be told"},
 }
 
 // TestTheTeardownOfACase is the run TestATeardownFailsARunThatLeftItsCluster starts and judges from outside,

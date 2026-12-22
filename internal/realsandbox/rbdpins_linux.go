@@ -24,7 +24,7 @@ type pinVerdict struct {
 // is never let by unpinned.
 var (
 	rbdReadWords = [][]string{
-		{"info"}, {"ls"}, {"status"}, {"children"}, {"diff"}, {"export"}, {"device", "list"}, {"device", "unmap"},
+		{"info"}, {"ls"}, {"status"}, {"children"}, {"diff"}, {"export"}, {"du"}, {"config", "pool", "list"}, {"device", "list"}, {"device", "unmap"},
 		{"unmap"}, {"trash", "ls"}, {"trash", "list"}, {"snap", "ls"}, {"snap", "list"}, {"image-meta", "list"},
 		{"image-meta", "get"}, {"lock", "ls"}, {"lock", "list"},
 	}
@@ -41,9 +41,13 @@ func reads(commands [][]string, words []string) bool {
 	})
 }
 
-// monitorList is what a pin gives -m: addresses, and never an option or anything a message
-// must not repeat.
-var monitorList = regexp.MustCompile(`^[A-Za-z0-9\[][A-Za-z0-9.:,/_\[\]-]{0,999}$`)
+// monitorList is what a pin gives -m, as the store's pinFrom writes it: each monitor's
+// addresses in brackets, a protocol, an address and a port. Nothing else is repeated in a
+// message.
+var monitorList = regexp.MustCompile(`^\[` + monitorAddr + `(,` + monitorAddr + `)*\](,\[` + monitorAddr +
+	`(,` + monitorAddr + `)*\])*$`)
+
+const monitorAddr = `v[12]:([0-9.]{7,15}|\[[0-9a-fA-F:.]{2,45}\]):[0-9]{1,5}`
 
 // parseCephCall reads one ceph call as billet spells it: the options that say how to reach
 // the cluster and the format, each once and with a value that is one, and its words. It
@@ -85,9 +89,12 @@ func parseCephCall(args []string) (string, []string, bool) {
 func judgePins(calls []recordedCall, ceph [][]string) pinVerdict {
 	var v pinVerdict
 
-	judge := func(monitors string, understood, read bool, shown string) {
+	judge := func(name, monitors string, understood, read bool, shown string) {
 		switch {
-		case !understood || monitors != "" && !monitorList.MatchString(monitors):
+		case monitors != "" && !monitorList.MatchString(monitors):
+			v.failures = append(v.failures, name+": a call of billet's names monitors no pin writes, so its cluster "+
+				"cannot be told")
+		case !understood:
 			v.failures = append(v.failures, "which cluster a call of billet's reached cannot be read: "+shown)
 		case monitors != "":
 			v.pinned++
@@ -105,7 +112,7 @@ func judgePins(calls []recordedCall, ceph [][]string) pinVerdict {
 
 	for i := range calls {
 		if c := &calls[i]; !c.own && c.args != nil {
-			judge(c.call.monitors, c.call.understood, reads(rbdReadWords, c.call.words), describeUnread(*c))
+			judge(c.name, c.call.monitors, c.call.understood, reads(rbdReadWords, c.call.words), describeUnread(*c))
 		}
 	}
 
@@ -115,7 +122,7 @@ func judgePins(calls []recordedCall, ceph [][]string) pinVerdict {
 			continue
 		}
 
-		judge(monitors, ok, reads(cephReadWords, words), "ceph "+describeArgs(args))
+		judge("a ceph call", monitors, ok, reads(cephReadWords, words), "ceph "+describeArgs(args))
 	}
 
 	if len(v.monitors) > 1 {

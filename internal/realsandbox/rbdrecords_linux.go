@@ -116,12 +116,13 @@ exit "$status"
 const cephRecords = "ceph"
 
 // cephWrapperScript is the sandbox's ceph: it runs no call it could not record, and takes no
-// cluster from the environment, as the sandbox's rbd takes none.
+// cluster from the environment, as the sandbox's rbd takes none. A record is linked into
+// place, so a name mktemp gives twice never replaces an earlier call's.
 func cephWrapperScript(records, host string) string {
 	return `#!/bin/sh
 case "${CEPH_CONF+x}${CEPH_ARGS+x}${CEPH_KEYRING+x}${CEPH_CLUSTER+x}" in ?*) exit 125 ;; esac
 tmp=$(mktemp ` + records + "/" + cephRecords + `/intent.XXXXXXXX) || exit 125
-{ printf '%s\0' "$@" >"$tmp" && mv -f "$tmp" "${tmp%/*}/call.${tmp##*.}"; } || { rm -f "$tmp"; exit 125; }
+{ printf '%s\0' "$@" >"$tmp" && ln "$tmp" "${tmp%/*}/call.${tmp##*.}" && rm -f "$tmp"; } || { rm -f "$tmp"; exit 125; }
 exec ` + host + ` "$@"
 `
 }

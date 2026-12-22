@@ -133,7 +133,7 @@ func (p *steeredProvider) holdDestroy(id string) (entered <-chan struct{}, let f
 func (env realWorkspaceHost) poolNames(ctx context.Context) ([]string, error) {
 	var (
 		names   []string
-		trashed []struct{ Name string }
+		trashed []struct{ ID, Name string }
 	)
 
 	for _, read := range []struct {
@@ -151,8 +151,21 @@ func (env realWorkspaceHost) poolNames(ctx context.Context) ([]string, error) {
 		}
 	}
 
+	// NULL, OR AN ENTRY WITH NO NAME, IS NO LISTING, and proves nothing gone.
+	if names == nil || trashed == nil {
+		return nil, errors.New("rbd answered no listing")
+	}
+
 	for _, e := range trashed {
+		if e.ID == "" || e.Name == "" {
+			return nil, errors.New("rbd listed a trashed image with no id or no name")
+		}
+
 		names = append(names, e.Name)
+	}
+
+	if slices.Contains(names, "") {
+		return nil, errors.New("rbd listed an image with no name")
 	}
 
 	return names, nil
@@ -186,6 +199,14 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 	}
 
 	root := provisioned(env.ceph.ImagePool + "/" + env.image)
+
+	if env.ceph.FSID == "" {
+		t.Fatal("the test's cluster was not proved, and what this test removes is removed from that one alone")
+	}
+
+	if strings.HasSuffix(env.image, "@verified") {
+		t.Fatal("BILLET_TEST_GOLDEN_IMAGE names @verified, and this test measures the generation it builds: name one")
+	}
 
 	// THE CHECKOUT env.build GIVES A WORKSPACE.
 	const checkout = int64(config.GiB)
@@ -222,7 +243,13 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 				env.purgeTrashed(t, ctx, name)
 			}
 
-			env.tidy(t, ctx, "rm", env.ceph.CachePool+"/"+ws.Volume)
+			// THE PROVIDER'S OWN DISCARD, which lets go of a mapping that finished late before it removes.
+			if err := steered.Provider.DiscardWorkspace(ctx, ws.ID, ws.Volume, nil); err != nil {
+				t.Errorf("cleanup: discard the workspace's checkout: %v", err)
+
+				continue
+			}
+
 			env.purgeTrashed(t, ctx, ws.Volume)
 		}
 
@@ -280,6 +307,8 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildGolden: %v", err)
 		}
+
+		goldens[g.ID] = g
 
 		waitUntilWithin(t, 5*time.Minute, "golden "+g.ID+" to be published or failed", func() bool {
 			got, err := s.alloc.Golden(t.Context(), g.ID)
@@ -430,10 +459,26 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 
 	name := provider.InstanceName(first.CurrentCompute)
 
+	instances, err := s.provider.List(t.Context())
+	if err != nil {
+		t.Fatalf("list the host: %v", err)
+	}
+
 	if got := workspaceIn(t, s, first.ID); got.State != workspace.StateRunning || got.CurrentCompute != first.CurrentCompute ||
-		!listed(t, s.provider, name) {
-		t.Fatalf("after the refusal the first workspace is %s on %s, its VMM listed %t", got.State, got.CurrentCompute,
-			listed(t, s.provider, name))
+		!slices.ContainsFunc(instances, func(i *provider.Instance) bool {
+			return i.Name == name && i.Running && i.RunningObserved && !i.Ended
+		}) {
+		t.Fatalf("after the refusal the first workspace is %s on %s, or its VMM is not seen running", got.State,
+			got.CurrentCompute)
+	}
+
+	// wholeCharge is that the first workspace is charged both its disks: any charge at all would refuse the next.
+	wholeCharge := func(when string) {
+		t.Helper()
+
+		if got := charged(); got != 2*root+checkout {
+			t.Fatalf("%s, the golden and the first workspace are charged %d, want %d", when, got, 2*root+checkout)
+		}
 	}
 
 	// 5. NOT WHILE THE FIRST'S VMM IS BEING ENDED, NOR WHILE ITS CHECKOUT IS STILL IN THE STORE, AND AS SOON AS
@@ -453,6 +498,8 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 		t.Fatal("the workspace's VMM was not asked to end")
 	}
 
+	wholeCharge("while the first's VMM is being ended")
+
 	if _, err := create("early"); !errors.Is(err, alloc.ErrStorageCap) {
 		t.Fatalf("a workspace asked for while the first is being ended: %v, want it refused for storage", err)
 	}
@@ -468,6 +515,8 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 			listed(t, s.provider, name), env.volumeListed(t, first.Volume))
 	}
 
+	wholeCharge("before the first's checkout is discarded")
+
 	if _, err := create("between"); !errors.Is(err, alloc.ErrStorageCap) {
 		t.Fatalf("a workspace asked for while the first's checkout is in the store: %v, want it refused for storage", err)
 	}
@@ -480,6 +529,10 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 
 	if env.volumeListed(t, first.Volume) {
 		t.Fatalf("the first workspace's charge ended with its checkout %s still in the pool", first.Volume)
+	}
+
+	if got := charged(); got != root {
+		t.Fatalf("with the first workspace removed the golden alone is charged %d, want %d", got, root)
 	}
 
 	second, err := create("after")
