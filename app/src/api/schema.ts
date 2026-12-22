@@ -3368,7 +3368,7 @@ export interface components {
             failure_reason: string;
             finished_at: string;
             github_job_id: string;
-            /** @description GitHubQueuedAt, GitHubScaleSetAssignedAt and GitHubRunnerAssignedAt are GitHub's clock; BoughtAt is when billet bought the lease, on billet's. */
+            /** @description GitHubQueuedAt, GitHubScaleSetAssignedAt, GitHubRunnerAssignedAt and GitHubStartedAt are GitHub's clock; the last is empty until billet has read GitHub's record of the job, and WaitMillis and RunMillis count from it once it has, where StartedAt is when billet heard of the start, seconds later; BoughtAt is when billet bought the lease, on billet's. */
             github_queued_at: string;
             /**
              * Format: int64
@@ -3377,6 +3377,7 @@ export interface components {
             github_run_id: number;
             github_runner_assigned_at: string;
             github_scale_set_assigned_at: string;
+            github_started_at: string;
             /** @description Guest is what the job's own VM reported, null when no row was recorded. */
             guest: components["schemas"]["jobrecord.GuestJSON"] | null;
             head_branch: string;
@@ -3461,7 +3462,7 @@ export interface components {
             failure_reason: string;
             finished_at: string;
             github_job_id: string;
-            /** @description GitHubQueuedAt, GitHubScaleSetAssignedAt and GitHubRunnerAssignedAt are GitHub's clock; BoughtAt is when billet bought the lease, on billet's. */
+            /** @description GitHubQueuedAt, GitHubScaleSetAssignedAt, GitHubRunnerAssignedAt and GitHubStartedAt are GitHub's clock; the last is empty until billet has read GitHub's record of the job, and WaitMillis and RunMillis count from it once it has, where StartedAt is when billet heard of the start, seconds later; BoughtAt is when billet bought the lease, on billet's. */
             github_queued_at: string;
             /**
              * Format: int64
@@ -3470,6 +3471,7 @@ export interface components {
             github_run_id: number;
             github_runner_assigned_at: string;
             github_scale_set_assigned_at: string;
+            github_started_at: string;
             /** @description Guest is what the job's own VM reported, null when no row was recorded. */
             guest: components["schemas"]["jobrecord.GuestJSON"] | null;
             head_branch: string;

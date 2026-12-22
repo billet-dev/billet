@@ -221,7 +221,8 @@ func attemptSpan(rows []alloc.JobSummary, at RunAttempt) (string, *int64) {
 	if !whole {
 		return first.StartedAt, nil
 	}
-	span := alloc.JobSummary{StartedAt: first.StartedAt, ResultAt: last.ResultAt}
+	span := alloc.JobSummary{StartedAt: first.StartedAt, GitHubStartedAt: first.GitHubStartedAt,
+		ResultAt: last.ResultAt}
 
 	return first.StartedAt, millis(span.Duration())
 }

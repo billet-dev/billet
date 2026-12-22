@@ -183,9 +183,10 @@ func buildJobWaits(ctx context.Context, a *alloc.Allocator, tiers []config.Tier,
 // renderJobWaits writes the report for a person.
 func renderJobWaits(w io.Writer, r jobWaits) {
 	fmt.Fprintf(w, "jobs that started since %s\n", r.Since.UTC().Format(time.RFC3339))
-	fmt.Fprintln(w, "wait: GitHub's queue time to billet's start; at github: queued to this scale set's "+
+	fmt.Fprintln(w, "wait: GitHub's queue time to the job's start, GitHub's own where billet has read it and "+
+		"billet's record of it, seconds later, otherwise; at github: queued to this scale set's "+
 		"assignment (GitHub's clock); for room: that assignment to billet buying the lease (both clocks; "+
-		"negative when the room was bought first); to start: the purchase to the start (billet's clock)")
+		"negative when the room was bought first); to start: the purchase to the start")
 
 	if r.Partial {
 		fmt.Fprintln(w, "PARTIAL: the window holds more jobs than one report reads, and its oldest were "+
@@ -243,13 +244,14 @@ func renderJobWaits(w io.Writer, r jobWaits) {
 // missing where no message carried it.
 func githubTimes(rec alloc.JobRecord, missing func(string) string) string {
 	clock := ""
-	if rec.GitHubQueuedAt != "" || rec.GitHubScaleSetAssignedAt != "" || rec.GitHubRunnerAssignedAt != "" {
+	if rec.GitHubQueuedAt != "" || rec.GitHubScaleSetAssignedAt != "" ||
+		rec.GitHubRunnerAssignedAt != "" || rec.GitHubStartedAt != "" {
 		clock = " (GitHub's clock)"
 	}
 
-	return fmt.Sprintf("queued %s, assigned to the scale set %s, to a runner %s%s",
+	return fmt.Sprintf("queued %s, assigned to the scale set %s, to a runner %s, started %s%s",
 		missing(rec.GitHubQueuedAt), missing(rec.GitHubScaleSetAssignedAt),
-		missing(rec.GitHubRunnerAssignedAt), clock)
+		missing(rec.GitHubRunnerAssignedAt), missing(rec.GitHubStartedAt), clock)
 }
 
 // waitedLine is one job's wait and its parts, each "unknown" where an end of it

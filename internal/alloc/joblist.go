@@ -69,8 +69,11 @@ type JobSummary struct {
 	// GitHubQueuedAt is when GitHub queued the job, on GitHub's clock; empty until
 	// it is recorded.
 	GitHubQueuedAt string
-	VCPU           int64
-	Memory         int64
+	// GitHubStartedAt is when GitHub says the job began, on GitHub's clock; empty until it
+	// is recorded.
+	GitHubStartedAt string
+	VCPU            int64
+	Memory          int64
 	// InstanceType is the shape a bought lease ran on, empty for a host's.
 	InstanceType string
 	Caches       CacheObservation
@@ -84,14 +87,16 @@ type JobSummary struct {
 // from GitHub queueing it to its start, false when either end is not recorded.
 // GitHub's clock and billet's meet here, so a wait can be a little below zero.
 func (s *JobSummary) Wait() (time.Duration, bool) {
-	return JobWait{QueuedAt: parseStamp(s.GitHubQueuedAt), StartedAt: parseStamp(s.StartedAt)}.Wait()
+	return JobWait{QueuedAt: parseStamp(s.GitHubQueuedAt), StartedAt: parseStamp(s.StartedAt),
+		GitHubStartedAt: parseStamp(s.GitHubStartedAt)}.Wait()
 }
 
 // Duration is how long the job ran by the rule every report counts it by
 // (JobFact.Duration): from its start to GitHub's result reaching billet, false when
 // either end is missing or the two are out of order.
 func (s *JobSummary) Duration() (time.Duration, bool) {
-	f := JobFact{StartedAt: parseStamp(s.StartedAt), ResultAt: parseStamp(s.ResultAt)}
+	f := JobFact{StartedAt: parseStamp(s.StartedAt), GitHubStartedAt: parseStamp(s.GitHubStartedAt),
+		ResultAt: parseStamp(s.ResultAt)}
 
 	return f.Duration()
 }
@@ -190,7 +195,8 @@ func jobSummaryOf(r *ledgerdb.ListJobSummariesRow) JobSummary {
 		HeadBranch: r.HeadBranch, Result: r.Result,
 		Conclusion: r.Conclusion, Disruption: r.Disruption, QueuedAt: r.QueuedAt, AssignedAt: r.AssignedAt,
 		StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, ResultAt: r.ResultAt, GitHubQueuedAt: r.GithubQueuedAt,
-		VCPU: r.Vcpu, Memory: r.Memory, InstanceType: r.InstanceType,
+		GitHubStartedAt: r.GithubStartedAt,
+		VCPU:            r.Vcpu, Memory: r.Memory, InstanceType: r.InstanceType,
 		Caches: CacheObservation{
 			ImageCache: ImageCache(r.ImageCache), ActionsCache: ActionsCache(r.ActionsCache),
 			BuildCaches: BuildCaches{Sticky: BuildCache(r.StickyCache), Git: BuildCache(r.GitCache),

@@ -28,9 +28,9 @@ func (r *Registry) QueueWaitObserver() (*QueueWaitObserver, error) {
 	o := &QueueWaitObserver{
 		waits: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name: "billet_job_queue_wait_seconds",
-			Help: "How long each job waited, from GitHub's queue time to billet recording its start, " +
-				"observed once a job when both are known. The queue time is GitHub's clock and the start " +
-				"billet's, so a wait is only as exact as the two agree; one below zero is counted in " +
+			Help: "How long each job waited, from GitHub's queue time to its start, observed once a job " +
+				"when both are known. The start is GitHub's own where billet has read GitHub's record of the " +
+				"job, and billet's record of hearing of it otherwise; a wait below zero is counted in " +
 				"billet_job_queue_wait_negative_total instead.",
 			Buckets: queueWaitBuckets,
 		}, []string{"tier"}),

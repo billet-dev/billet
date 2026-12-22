@@ -7498,7 +7498,7 @@
             "type": "string"
           },
           "github_queued_at": {
-            "description": "GitHubQueuedAt, GitHubScaleSetAssignedAt and GitHubRunnerAssignedAt are GitHub's clock; BoughtAt is when billet bought the lease, on billet's.",
+            "description": "GitHubQueuedAt, GitHubScaleSetAssignedAt, GitHubRunnerAssignedAt and GitHubStartedAt are GitHub's clock; the last is empty until billet has read GitHub's record of the job, and WaitMillis and RunMillis count from it once it has, where StartedAt is when billet heard of the start, seconds later; BoughtAt is when billet bought the lease, on billet's.",
             "type": "string"
           },
           "github_run_id": {
@@ -7510,6 +7510,9 @@
             "type": "string"
           },
           "github_scale_set_assigned_at": {
+            "type": "string"
+          },
+          "github_started_at": {
             "type": "string"
           },
           "guest": {
@@ -7707,6 +7710,7 @@
           "github_run_id",
           "github_runner_assigned_at",
           "github_scale_set_assigned_at",
+          "github_started_at",
           "guest",
           "head_branch",
           "head_sha",
@@ -7817,7 +7821,7 @@
             "type": "string"
           },
           "github_queued_at": {
-            "description": "GitHubQueuedAt, GitHubScaleSetAssignedAt and GitHubRunnerAssignedAt are GitHub's clock; BoughtAt is when billet bought the lease, on billet's.",
+            "description": "GitHubQueuedAt, GitHubScaleSetAssignedAt, GitHubRunnerAssignedAt and GitHubStartedAt are GitHub's clock; the last is empty until billet has read GitHub's record of the job, and WaitMillis and RunMillis count from it once it has, where StartedAt is when billet heard of the start, seconds later; BoughtAt is when billet bought the lease, on billet's.",
             "type": "string"
           },
           "github_run_id": {
@@ -7829,6 +7833,9 @@
             "type": "string"
           },
           "github_scale_set_assigned_at": {
+            "type": "string"
+          },
+          "github_started_at": {
             "type": "string"
           },
           "guest": {
@@ -8000,6 +8007,7 @@
           "github_run_id",
           "github_runner_assigned_at",
           "github_scale_set_assigned_at",
+          "github_started_at",
           "guest",
           "head_branch",
           "head_sha",

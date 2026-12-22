@@ -304,3 +304,37 @@ func TestARunsRecordsKeepTheAttemptThatRanACarriedJob(t *testing.T) {
 		}
 	}
 }
+
+// A START IS TAKEN ONLY FROM A JOB THAT RAN: GitHub lists a job still queued with a
+// started_at of its own, and one that does not parse is no start and costs nothing else.
+func TestARunsRecordsCarryTheStartOfAJobThatRan(t *testing.T) {
+	t.Parallel()
+
+	const created, start = `"2026-12-21T09:00:09Z"`, `"2026-12-21T09:01:27Z"`
+	job := func(id int64, runner, status, started string) string {
+		return fmt.Sprintf(`{"id":%d,"name":"j","runner_name":%q,"created_at":%s,"status":%s,"started_at":%s,"steps":[]}`,
+			id, runner, created, status, started)
+	}
+	jobs := []string{
+		job(1, "billet-running", `"in_progress"`, start), job(2, "billet-done", `"completed"`, start),
+		job(3, "billet-queued", `"queued"`, start), job(4, "billet-silent", "null", start),
+		job(5, "billet-no-start", `"completed"`, "null"), job(6, "billet-bad-start", `"completed"`, `"soon"`),
+	}
+	c, _ := jobsServer(t, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		fmt.Fprintf(w, `{"total_count":%d,"jobs":[%s]}`, len(jobs), strings.Join(jobs, ","))
+	})
+
+	records, err := c.RunJobs(t.Context(), "acme", "api", 31)
+	if err != nil {
+		t.Fatalf("RunJobs: %v", err)
+	}
+	began := time.Date(2026, 12, 21, 9, 1, 27, 0, time.UTC)
+	for runner, want := range map[string]time.Time{
+		"billet-running": began, "billet-done": began, "billet-queued": {}, "billet-silent": {},
+		"billet-no-start": {}, "billet-bad-start": {},
+	} {
+		if got, ok := records[runner]; !ok || !got.StartedAt.Equal(want) || got.QueuedAt.IsZero() {
+			t.Errorf("%s = %+v (%t), want its queue time and a start of %s", runner, got, ok, want)
+		}
+	}
+}

@@ -14,7 +14,7 @@ Billet's own CI, `--repo junioryono/billet`, for 2026-10-28 07:40 to 2026-11-04 
 | GitHub's job name against the ledger's | 78 of 78 |
 | Attempt, from GitHub's record | all 78 were attempt 1 |
 
-The ledger's duration runs from billet's record of the start to its record of GitHub's result, both on billet's clock, and GitHub's from its `started_at` to its `completed_at`. Billet's ran shorter by 18.7 s at the median of the 78, and the difference ranged from 120 s shorter to 278 s longer (p90 55 s longer). It is the delivery of the two messages: billet records a start when it handles JobStarted and a result when it handles JobCompleted, either of which can arrive late. The report says which clock its duration is on.
+The ledger's duration runs from billet's record of the start to its record of GitHub's result, both on billet's clock, and GitHub's from its `started_at` to its `completed_at`. Billet's ran shorter by 18.7 s at the median of the 78, and the difference ranged from 120 s shorter to 278 s longer (p90 55 s longer). It is the delivery of the two messages: billet records a start when it handles JobStarted and a result when it handles JobCompleted, either of which can arrive late. The report says which clock its duration is on. Since migration 183 (2026-12-22) the ledger also keeps the start in GitHub's record of the job, beside billet's, and a wait or a duration counts from it where billet has read it; the figures above are from before.
 
 On the tiers, the 16 vCPU pool ran 258 jobs against 523 the week before, at 88.3% succeeded (+11.6 points) with p50 9 m 17 s against 22 m 13 s, and the 8 vCPU pool 612 against 1,044. The week before also held the canceled runs of the 2026-10-25 CI queue, which the 16.3% and 13.3% canceled rates there show.
 

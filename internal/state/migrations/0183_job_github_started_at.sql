@@ -1,0 +1,23 @@
+-- migration 183: job_github_started_at
+--
+-- A JOB'S START IS HEARD LATE. started_at is stamped when the JobStarted message reaches billet,
+-- which GitHub delivers seconds after the job began: over 49 jobs of a reference deployment on
+-- 2026-12-21 the stamp fell a median 15 s after GitHub's own started_at, 35 s at p90 and 50 s at
+-- most, so a wait read from it is that much too long and a run that much too short.
+--
+-- github_started_at is GitHub's REST record of when the job started, on GitHub's clock and in
+-- whole seconds, read by the same request that gives its queue time. It is written once, only
+-- where it can be this job's (alloc.githubStart), and empty is not recorded: a reader then has
+-- started_at, as before.
+--
+-- started_at IS UNTOUCHED AND STAYS THE PROOF that a job ran: what decides a teardown, a
+-- quarantine or a re-run reads it and never this column, which decides nothing.
+--
+-- Nothing is written to a row here, and no row is backfilled.
+--
+-- Everything between the markers below is PUBLISHED BYTES; the prose is not.
+-- Reformat one tab and every ledger that applied this migration refuses to open.
+
+-- +billet:statement
+ALTER TABLE job_history ADD COLUMN github_started_at TEXT NOT NULL DEFAULT ''
+-- +billet:end

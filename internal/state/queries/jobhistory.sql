@@ -66,6 +66,8 @@ UPDATE job_history
        event         = CASE WHEN event = '' THEN CAST(@event AS TEXT) ELSE event END,
        github_queued_at = CASE WHEN github_queued_at = ''
                                THEN CAST(@github_queued_at AS TEXT) ELSE github_queued_at END,
+       github_started_at = CASE WHEN github_started_at = ''
+                               THEN CAST(@github_started_at AS TEXT) ELSE github_started_at END,
        github_scale_set_assigned_at = CASE WHEN github_scale_set_assigned_at = ''
                                THEN CAST(@github_scale_set_assigned_at AS TEXT)
                                ELSE github_scale_set_assigned_at END,
@@ -85,9 +87,9 @@ UPDATE job_history
         OR github_job_id = CAST(@github_job_id AS TEXT));
 
 -- name: ReadJobWait :one
--- The two ends of one job's queue wait, and its tier: GitHub's queue time and
--- billet's start, each empty while unrecorded.
-SELECT tier, github_queued_at, COALESCE(started_at, '') AS started_at
+-- The two ends of one job's queue wait, its tier, and when its lease was bought:
+-- GitHub's queue time, billet's start and GitHub's, each empty while unrecorded.
+SELECT tier, github_queued_at, COALESCE(started_at, '') AS started_at, github_started_at, bought_at
   FROM job_history WHERE lease_id = @lease_id;
 
 -- name: ListJobWaits :many
@@ -102,7 +104,7 @@ SELECT tier, github_queued_at, COALESCE(started_at, '') AS started_at
 -- as zero. vcpu is the charged shape, written when the row opens.
 SELECT lease_id, tier, vcpu, github_queued_at, github_scale_set_assigned_at,
        github_runner_assigned_at, bought_at, COALESCE(assigned_at, '') AS assigned_at,
-       COALESCE(started_at, '') AS started_at
+       COALESCE(started_at, '') AS started_at, github_started_at
   FROM job_history
  WHERE started_at IS NOT NULL AND started_at >= @since
  ORDER BY started_at DESC, lease_id DESC
@@ -539,6 +541,7 @@ SELECT lease_id, tier, COALESCE(node, '') AS node, COALESCE(run_id, 0) AS run_id
        disrupted_at, queued_at, COALESCE(assigned_at, '') AS assigned_at,
        COALESCE(started_at, '') AS started_at, COALESCE(finished_at, '') AS finished_at,
        chosen_provider, instance_type, vcpu, memory, site, github_finished_at, github_queued_at,
+       github_started_at,
        github_scale_set_assigned_at, github_runner_assigned_at, bought_at,
        detail_retired_at, github_run_id, image_cache, cache_generation, actions_cache,
        sticky_cache, git_cache, bazel_cache, go_cache, npm_cache, launched_at, registered_at,

@@ -500,3 +500,122 @@ func TestARunAttemptIsWrittenOnceOnTheJobItNames(t *testing.T) {
 		t.Errorf("a read that did not say blanked the attempt to %d", got)
 	}
 }
+
+// GITHUB'S OWN START IS WHAT A WAIT AND A RUN ARE COUNTED FROM, where it can be this job's:
+// billet's stamp is when GitHub's message arrived, seconds after the job began. Whatever
+// GitHub's record says, the stamp is untouched, since it is the proof that a job ran.
+func TestAJobIsCountedFromGitHubsStartWhereItCanBe(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 12, 21, 9, 0, 0, 300_000_000, time.UTC)
+	const heardAfter = 40 * time.Second
+	queued := base.Add(-time.Minute).Truncate(time.Second)
+
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+		used bool
+	}{
+		{"before billet heard", base.Add(20 * time.Second).Truncate(time.Second), true},
+		{"in the second its lease was bought", base.Truncate(time.Second), true},
+		{"in the instant billet heard", base.Add(heardAfter), true},
+		{"not recorded", time.Time{}, false},
+		{"after billet heard", base.Add(heardAfter + time.Second), false},
+		{"before its lease was bought", base.Truncate(time.Second).Add(-time.Second), false},
+		{"before it was queued", queued.Add(-time.Second), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			now := base
+			a := newAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB},
+				[]config.Tier{tier("linux", 2, 8*config.GiB)}, WithClock(func() time.Time { return now }))
+			heard := &waitsHeard{}
+			a.ObserveQueueWaits(heard)
+
+			lease := reserve(t, a, "linux")
+			if err := a.Assign(t.Context(), lease.ID, lease.Epoch, 0, 1); err != nil {
+				t.Fatalf("Assign: %v", err)
+			}
+			name := "billet-" + lease.ID
+			if err := a.RegisterPoolRunner(t.Context(), PoolRunner{LeaseID: lease.ID, Tier: "linux",
+				LaunchRequestID: 1, RunnerName: name}); err != nil {
+				t.Fatalf("RegisterPoolRunner: %v", err)
+			}
+			now = base.Add(heardAfter)
+			if _, err := a.StartPoolRunner(t.Context(), lease.ID, "linux", 1, name, 1, 9, "j",
+				JobIdentity{}); err != nil {
+				t.Fatalf("StartPoolRunner: %v", err)
+			}
+			for range 2 {
+				if err := a.RecordJobIdentity(t.Context(), lease.ID, HistoryJob{JobID: "j", QueuedAt: queued,
+					StartedAt: tc.at}); err != nil {
+					t.Fatalf("RecordJobIdentity: %v", err)
+				}
+			}
+			result := now.Add(time.Minute)
+			if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(t.Context(), `UPDATE job_history SET result = 'succeeded', result_at = $1
+					WHERE lease_id = $2`, ts(result), lease.ID)
+
+				return err
+			}); err != nil {
+				t.Fatalf("write the result: %v", err)
+			}
+
+			stamped := base.Add(heardAfter)
+			began, recorded := stamped, ""
+			if tc.used {
+				began, recorded = tc.at, ts(tc.at)
+			}
+			wait, ran, toStart := began.Sub(queued), result.Sub(began), began.Sub(base)
+
+			rec, err := a.Job(t.Context(), lease.ID)
+			if err != nil {
+				t.Fatalf("Job: %v", err)
+			}
+			if rec.StartedAt != ts(stamped) || rec.GitHubStartedAt != recorded {
+				t.Errorf("started at %q, GitHub's %q; want the stamp %q kept and %q", rec.StartedAt,
+					rec.GitHubStartedAt, ts(stamped), recorded)
+			}
+			if len(*heard) != 1 || (*heard)[0] != wait {
+				t.Errorf("told %v, want one wait of %s", *heard, wait)
+			}
+
+			facts, _, err := a.JobFacts(t.Context(), base, result)
+			if err != nil || len(facts) != 1 {
+				t.Fatalf("JobFacts = %d jobs, %v", len(facts), err)
+			}
+			waits, _, err := a.JobWaits(t.Context(), base)
+			if err != nil || len(waits) != 1 {
+				t.Fatalf("JobWaits = %d jobs, %v", len(waits), err)
+			}
+			list, err := a.ListJobs(t.Context(), JobFilter{Since: base.Add(-time.Hour), Until: result},
+				JobCursor{}, 10)
+			if err != nil || len(list) != 1 {
+				t.Fatalf("ListJobs = %d jobs, %v", len(list), err)
+			}
+			read := func(d time.Duration, ok bool) time.Duration {
+				if !ok {
+					return -1
+				}
+
+				return d
+			}
+			for what, got := range map[string][2]time.Duration{
+				"the record's wait":  {read(rec.Wait()), wait},
+				"the record's run":   {read(rec.Duration()), ran},
+				"the facts' wait":    {read(facts[0].Wait().Wait()), wait},
+				"the facts' run":     {read(facts[0].Duration()), ran},
+				"the list's wait":    {read(list[0].Wait()), wait},
+				"the list's run":     {read(list[0].Duration()), ran},
+				"the report's wait":  {read(waits[0].Wait()), wait},
+				"the report's start": {read(waits[0].ToStart()), toStart},
+			} {
+				if got[0] != got[1] {
+					t.Errorf("%s = %s, want %s", what, got[0], got[1])
+				}
+			}
+		})
+	}
+}
