@@ -45,6 +45,9 @@ type cephHomesClient interface {
 	WhereOf(fsid string) string
 	// PinWhere binds ctx's operation to one cluster and answers where homes are reached there (#2369).
 	PinWhere(ctx context.Context) (context.Context, string, error)
+	// Claimed and Claim read and make the markers that say whose the homes are (#2436).
+	Claimed(ctx context.Context) (bool, error)
+	Claim(ctx context.Context, proved func(home string) bool, ready func(context.Context) error) error
 	// HomeNames and HomeKeys are the homes the cluster lists and one home's keys (#1279).
 	HomeNames(ctx context.Context) ([]string, error)
 	HomeKeys(ctx context.Context, name string) (ceph.ListedKeys, error)
@@ -313,7 +316,7 @@ func (h *CephFSHomes) HomeFenced(ctx context.Context, ws workspace.Workspace, cm
 	home, err := h.homes.EnsureFenced(ctx, owner, cmp.ID, ready)
 
 	switch {
-	case errors.Is(err, ceph.ErrNotACompute):
+	case errors.Is(err, ceph.ErrNotACompute), errors.Is(err, ceph.ErrAnotherDeployment):
 		return nodeapi.HomeDelivery{}, fmt.Errorf("%w: %w", workspacectl.ErrHomeRefused, err)
 	case err != nil:
 		return nodeapi.HomeDelivery{}, err

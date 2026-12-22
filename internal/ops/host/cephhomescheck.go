@@ -196,6 +196,9 @@ func reportHomeKeys(env cli.Env, cfg *config.CephFSHomesConfig, r app.HomeKeysRe
 			"do not list a home's keys; on a host that administers the cluster: ceph auth caps client.%s mon '%s' mgr '%s' > /dev/null\n", cfg.User, cfg.User, mon, mgr)
 
 		return
+	case errors.Is(err, workspacectl.ErrAnotherDeployment):
+		// THE CHECK FAILS ON IT, and says it there.
+		return
 	case err != nil:
 		fmt.Fprintf(env.Stdout, "homes    WARN could not tell whether the ledger accounts for every home key: %v\n", err)
 
@@ -210,6 +213,13 @@ func reportHomeKeys(env cli.Env, cfg *config.CephFSHomesConfig, r app.HomeKeysRe
 		if more := len(lines) - maxHomeKeysNamed; more > 0 {
 			fmt.Fprintf(env.Stdout, "         and %d more\n", more)
 		}
+	}
+
+	if r.Unmarked {
+		fmt.Fprintf(env.Stdout, "homes    volume %s, group %s is not marked as this deployment's yet, so another "+
+			"configured with it would not be refused: the controller marks it on a first home or an hourly sweep, and "+
+			"only while every home there is an owner's its ledger knows (docs/operating/credential-homes.md, One "+
+			"volume for each deployment)\n", cfg.FS, cfg.Group)
 	}
 
 	if n := len(r.Forgotten); n > 0 {

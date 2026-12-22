@@ -38,9 +38,35 @@ type listedCephHomes struct {
 	// unread is a home whose keys never answer.
 	unread string
 	asked  int
+	// marked says the store is marked this deployment's, and another that it is another's.
+	marked, another bool
 }
 
 var _ workspacectl.HomeKeyLister = (*listedCephHomes)(nil)
+
+func (l *listedCephHomes) HomesClaimed(context.Context) (bool, error) {
+	if l.another {
+		return false, workspacectl.ErrAnotherDeployment
+	}
+
+	return l.marked, nil
+}
+
+func (l *listedCephHomes) ClaimHomes(_ context.Context, proved func(string) bool) error {
+	if l.another {
+		return workspacectl.ErrAnotherDeployment
+	}
+
+	for name := range l.keys {
+		if !proved(name) {
+			return nil
+		}
+	}
+
+	l.marked = true
+
+	return nil
+}
 
 func (l *listedCephHomes) HomeNames(context.Context) ([]string, error) {
 	names := make([]string, 0, len(l.keys))
@@ -172,6 +198,47 @@ func TestAKeyTheLedgerForgotIsRevoked(t *testing.T) {
 
 	if owed := keysOwed(t, a, lostCompute); len(owed) != 0 {
 		t.Fatalf("the revoked key is still owed at %v", owed)
+	}
+}
+
+// WHERE ANOTHER DEPLOYMENT KEEPS ITS HOMES NOTHING IS SWEPT (#2436), not even a key the ledger forgot in a home of
+// its own, the pass says so, and the check's report is that refusal; and once the other's marker is gone the same
+// controller marks the store its own and sweeps it.
+func TestNothingIsSweptWhereAnotherDeploymentKeepsItsHomes(t *testing.T) {
+	t.Parallel()
+
+	r := newListedHomesRun(t)
+	r.homes.keys[r.ours] = append(r.homes.keys[r.ours], keyOf(lostCompute))
+	r.homes.another, r.homes.marked = true, false
+
+	r.clock.advance(time.Hour + time.Minute)
+
+	if err := r.ctl.Pass(t.Context()); !errors.Is(err, workspacectl.ErrAnotherDeployment) {
+		t.Fatalf("Pass: %v, want it to say another deployment keeps its homes there", err)
+	}
+
+	if _, err := reportHomeKeys(t.Context(), r.homes, r.a); !errors.Is(err, workspacectl.ErrAnotherDeployment) {
+		t.Errorf("the check's report: %v, want that refusal", err)
+	}
+
+	if got := r.homes.revocations(); len(got) != 0 || r.homes.marked {
+		t.Fatalf("revoked %v, marked %v, in a store another deployment keeps its homes in", got, r.homes.marked)
+	}
+
+	r.homes.another = false
+
+	if report, err := reportHomeKeys(t.Context(), r.homes, r.a); err != nil || !report.Unmarked {
+		t.Errorf("the check's report: %+v, %v, want the store unmarked", report, err)
+	}
+
+	anHourOn(t, r.ctl, r.clock)
+
+	if got := r.homes.revocations(); !slices.Equal(got, []string{lostCompute + " " + cephPlace}) || !r.homes.marked {
+		t.Errorf("revoked %v, marked %v, want the forgotten key alone, and the store marked", got, r.homes.marked)
+	}
+
+	if report, err := reportHomeKeys(t.Context(), r.homes, r.a); err != nil || report.Unmarked {
+		t.Errorf("the check's report: %+v, %v, want the store marked", report, err)
 	}
 }
 

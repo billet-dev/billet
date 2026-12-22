@@ -151,8 +151,54 @@ func Homes(t *testing.T) string {
 			CephProductionOverride, confShown(cfg.ConfPath))
 	}
 
+	// A MARKER THIS RUN MAKES GOES WITH IT (#2436): every run is a deployment of its own, and the next one's would
+	// be refused by it. After the test's own cleanup, since this one was registered first.
+	t.Cleanup(func() { DropHomesMarkers(t) })
+
 	return cfg.ConfPath
 }
+
+// DropHomesMarkers removes the deployments' markers from the homes tests' own group (never production's, as Homes
+// held it), as the provisioning identity: what a test of two deployments in one group does between them. One it
+// cannot remove is said and fails nothing, since a run may be of an identity that may remove no subvolume.
+func DropHomesMarkers(t *testing.T) {
+	t.Helper()
+
+	user := os.Getenv(HomesCeph.User)
+	if user == "" {
+		user = config.DefaultHomesUser(os.Getenv(homesFS), os.Getenv(homesGroup))
+	}
+
+	args := append(CephArgs(config.CephConfig{ConfPath: os.Getenv(HomesCeph.Conf), User: user,
+		KeyringPath: os.Getenv(HomesCeph.Keyring)}), "--connect-timeout", "30", "--format", "json", "fs", "subvolume")
+
+	ceph := func(more ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), liveBound)
+		defer cancel()
+
+		//nolint:gosec // the ceph command on PATH, with the test's own cluster's options from its environment
+		return exec.CommandContext(ctx, "ceph", append(slices.Clone(args), more...)...).Output()
+	}
+
+	out, err := ceph("ls", os.Getenv(homesFS), "--group_name", os.Getenv(homesGroup))
+	if err != nil {
+		t.Logf("realsandbox: LEFT, any deployment's marker in the homes' group, which could not be listed: %v", err)
+
+		return
+	}
+
+	for _, marker := range homesMarkerRe.FindAllString(string(out), -1) {
+		if _, err := ceph("rm", os.Getenv(homesFS), marker, "--group_name", os.Getenv(homesGroup)); err != nil {
+			t.Logf("realsandbox: LEFT, the deployment's marker %s: %v", marker, err)
+		}
+	}
+}
+
+// HomesMarker begins a deployment's marker's name in the homes' group, as internal/store/ceph names one, whose test
+// holds the two alike.
+const HomesMarker = "billet-deployment-"
+
+var homesMarkerRe = regexp.MustCompile(HomesMarker + `[0-9a-f]{32}`)
 
 // cephEnvironment is Ceph's own environment, any of which reaches a cluster or an identity
 // other than a call's --conf and --keyring name.

@@ -19,10 +19,20 @@ type HomeKeyLister interface {
 	HomeNames(ctx context.Context) ([]string, error)
 	// HomeName is the name this deployment gives owner's home: what proves a listed home is its own.
 	HomeName(owner nodeapi.HomeOwner) string
+	// HomesClaimed says whether the store says its homes are this deployment's; ErrAnotherDeployment where it
+	// says they are another's.
+	HomesClaimed(ctx context.Context) (bool, error)
+	// ClaimHomes says to the store that its homes are this deployment's, where no other has said so and every
+	// home there is one proved says is ours; ErrAnotherDeployment where another has.
+	ClaimHomes(ctx context.Context, proved func(home string) bool) error
 	// HomeKeys is every key the store lists of the home named name. ErrHomeKeysUnlistable is a store
 	// that lets this control plane list none.
 	HomeKeys(ctx context.Context, name string) (HomeKeys, error)
 }
+
+// ErrAnotherDeployment is a homes' store another deployment said is its own, where nothing is given, removed or
+// swept (#2436).
+var ErrAnotherDeployment = errors.New("workspacectl: another deployment keeps its homes in this deployment's store")
 
 // HomeKeys is one home's keys as its store lists them.
 type HomeKeys struct {
@@ -141,7 +151,19 @@ func (c *Controller) beginHomeKeys(ctx context.Context, l HomeKeyLister, s *home
 		return err
 	}
 
-	s.names, s.owners = names, HomesOf(l, owners)
+	ours := HomesOf(l, owners)
+
+	// NOTHING IS SWEPT WHERE ANOTHER DEPLOYMENT KEEPS ITS HOMES (#2436), or where that could not be told. This is
+	// also what marks a store whose homes were given before there were markers, once the ledger proves them all.
+	if err := l.ClaimHomes(ctx, func(home string) bool {
+		_, proved := ours[home]
+
+		return proved
+	}); err != nil {
+		return fmt.Errorf("no home's keys were swept: %w", err)
+	}
+
+	s.names, s.owners = names, ours
 
 	return nil
 }

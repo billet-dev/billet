@@ -257,6 +257,7 @@ func TestTheControlPlanesCheckAsksAboutCephFSHomes(t *testing.T) {
 		"if err := checkCephHomes(ctx, env, *cfg.Server.Workspaces.Homes.CephFS); err != nil {\n\t\t\t\treturn report, err",
 		"reportOwedHomeKeys(ctx, env, a)",
 		"keys, err := app.ReportHomeKeys(ctx, cfg, a, db)\n\t\t\treportHomeKeys(env, cfg.Server.Workspaces.Homes.CephFS, keys, err)",
+		"if errors.Is(err, workspacectl.ErrAnotherDeployment) {\n\t\t\t\treturn report, ",
 	} {
 		if strings.Count(string(body), call) != 1 {
 			t.Errorf("check.go does not hold exactly once:\n%s", call)
@@ -358,6 +359,8 @@ func TestTheHomesCheckNamesTheKeysTheLedgerDoesNotHold(t *testing.T) {
 			[]string{"fs subvolume authorized_list", "> /dev/null"}},
 		{"no answer", app.HomeKeysReport{}, errors.New("timed out"), []string{"could not tell", "timed out"}},
 		{"nothing", app.HomeKeysReport{}, nil, nil},
+		{"unmarked", app.HomeKeysReport{Unmarked: true}, nil, []string{"volume homes, group billet is not marked"}},
+		{"another's", app.HomeKeysReport{}, workspacectl.ErrAnotherDeployment, nil},
 	} {
 		var out bytes.Buffer
 

@@ -28,6 +28,36 @@ func (h *CephFSHomes) HomeNames(ctx context.Context) ([]string, error) {
 	return h.homes.HomeNames(ctx)
 }
 
+// HomesClaimed says whether the homes' group holds this deployment's marker (#2436).
+func (h *CephFSHomes) HomesClaimed(ctx context.Context) (bool, error) {
+	if err := h.conf.ensure(); err != nil {
+		return false, err
+	}
+
+	ours, err := h.homes.Claimed(ctx)
+
+	return ours, anotherDeployment(err)
+}
+
+// anotherDeployment is err in workspacectl's words where it is ceph.ErrAnotherDeployment.
+func anotherDeployment(err error) error {
+	if errors.Is(err, ceph.ErrAnotherDeployment) {
+		return fmt.Errorf("%w: %w", workspacectl.ErrAnotherDeployment, err)
+	}
+
+	return err
+}
+
+// ClaimHomes puts this deployment's marker in the homes' group where every home there is proved its own (#2436).
+// UNFENCED: a controller replaced since names the same deployment, and its marker is its successor's.
+func (h *CephFSHomes) ClaimHomes(ctx context.Context, proved func(home string) bool) error {
+	if err := h.conf.ensure(); err != nil {
+		return err
+	}
+
+	return anotherDeployment(h.homes.Claim(ctx, proved, func(context.Context) error { return nil }))
+}
+
 // HomeKeys is every key the cluster lists of the home named name (#1279).
 func (h *CephFSHomes) HomeKeys(ctx context.Context, name string) (workspacectl.HomeKeys, error) {
 	if err := h.conf.ensure(); err != nil {
@@ -53,6 +83,8 @@ func (h *CephFSHomes) HomeKeys(ctx context.Context, name string) (workspacectl.H
 
 // HomeKeysReport is what the homes' cluster lists that the ledger does not account for (#1279).
 type HomeKeysReport struct {
+	// Unmarked says the store does not say its homes are this deployment's (#2436), nor another's.
+	Unmarked bool
 	// Unproved are the homes no owner the ledger holds has, by name with how many keys each has: another
 	// deployment's, or an owner's the ledger has no record of.
 	Unproved []UnprovedHome
@@ -105,6 +137,12 @@ func reportHomeKeys(ctx context.Context, homes workspacectl.HomeKeyLister, a *al
 	ctx, cancel := context.WithTimeout(ctx, homeKeysReportBudget)
 	defer cancel()
 
+	// ANOTHER DEPLOYMENT'S: nothing is swept there, so nothing of a sweep is reported.
+	claimed, err := homes.HomesClaimed(ctx)
+	if err != nil {
+		return HomeKeysReport{}, err
+	}
+
 	names, err := homes.HomeNames(ctx)
 	if err != nil {
 		return HomeKeysReport{}, err
@@ -117,7 +155,7 @@ func reportHomeKeys(ctx context.Context, homes workspacectl.HomeKeyLister, a *al
 
 	ours := workspacectl.HomesOf(homes, owners)
 
-	var out HomeKeysReport
+	out := HomeKeysReport{Unmarked: !claimed}
 
 	for i, name := range names {
 		if ctx.Err() != nil {

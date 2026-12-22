@@ -42,6 +42,8 @@ type fakeCephClient struct {
 	// what it must hold: a command run before the copy was put back fails, as the ceph
 	// client would on a conf that is not there.
 	conf, confRaw string
+	// another says the homes' group is another deployment's.
+	another bool
 }
 
 // confHeld is nil when the conf f's commands name holds what was pinned, as a command
@@ -77,6 +79,10 @@ func (f *fakeCephClient) EnsureFenced(ctx context.Context, owner agentauth.Owner
 
 	if err := ready(ctx); err != nil {
 		return agentauth.Home{}, err
+	}
+
+	if f.another {
+		return agentauth.Home{}, ceph.ErrAnotherDeployment
 	}
 
 	return f.Ensure(ctx, owner, compute)
@@ -535,6 +541,42 @@ func (f *fakeCephClient) PinWhere(ctx context.Context) (context.Context, string,
 	where, err := f.Where(ctx)
 
 	return ctx, where, err
+}
+
+// Claimed and Claim say whose the homes' group is.
+func (f *fakeCephClient) Claimed(context.Context) (bool, error) {
+	if f.another {
+		return false, ceph.ErrAnotherDeployment
+	}
+
+	return true, nil
+}
+
+func (f *fakeCephClient) Claim(ctx context.Context, _ func(string) bool, _ func(context.Context) error) error {
+	_, err := f.Claimed(ctx)
+
+	return err
+}
+
+// ANOTHER DEPLOYMENT'S VOLUME IS SAID IN THE CONTROLLER'S WORDS (#2436): a start is refused its home rather than left
+// waiting for one, and the sweep and the check are told whose the volume is.
+func TestTheCephFSHomesAdapterSaysAVolumeIsAnotherDeployments(t *testing.T) {
+	t.Parallel()
+
+	homes := &CephFSHomes{homes: &fakeCephClient{another: true}}
+	ws := workspace.Workspace{OrganisationID: 9, OwnerID: 10}
+
+	if _, err := homes.Home(t.Context(), ws, workspace.Compute{ID: "0123456789abcdef0123456789abcdef"}); !errors.Is(err,
+		workspacectl.ErrHomeRefused) {
+		t.Errorf("Home: %v, want the home refused", err)
+	}
+
+	_, claimed := homes.HomesClaimed(t.Context())
+	claim := homes.ClaimHomes(t.Context(), func(string) bool { return true })
+
+	if !errors.Is(claimed, workspacectl.ErrAnotherDeployment) || !errors.Is(claim, workspacectl.ErrAnotherDeployment) {
+		t.Errorf("HomesClaimed: %v, ClaimHomes: %v, want another deployment's", claimed, claim)
+	}
 }
 
 // HomeNames and HomeKeys list nothing: no test over this fake sweeps.

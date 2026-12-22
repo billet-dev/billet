@@ -248,6 +248,12 @@ func (h *Homes) EnsureFenced(ctx context.Context, owner agentauth.Owner, compute
 		return agentauth.Home{}, pinErr
 	}
 
+	// NO HOME WHERE ANOTHER DEPLOYMENT KEEPS ITS OWN (#2436), and a group with no home in it is this one's from
+	// here on; one that holds any is marked by the control plane's sweep, which knows whose each is.
+	if err := h.Claim(ctx, func(string) bool { return false }, ready); err != nil {
+		return agentauth.Home{}, err
+	}
+
 	name := h.Name(owner)
 	entity := h.Entity(name, compute)
 	size := strconv.FormatInt(int64(h.cfg.Size), 10)
@@ -312,6 +318,11 @@ func (h *Homes) EnsureFenced(ctx context.Context, owner agentauth.Owner, compute
 	// every object in it (checkVolumeAlone).
 	if err := h.checkVolumeAlone(ctx); err != nil {
 		return agentauth.Home{}, fmt.Errorf("%w: %w", ErrIsolationUnproved, err)
+	}
+
+	// NOR ANOTHER'S MARKER PUT THERE SINCE this start began.
+	if _, err := h.Claimed(ctx); err != nil {
+		return agentauth.Home{}, err
 	}
 
 	fsid, monitors, err := h.monitors(ctx)

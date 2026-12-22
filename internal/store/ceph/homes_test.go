@@ -61,6 +61,9 @@ type homesFake struct {
 	// homes' group the fake answers a listing for ("billet" when unset).
 	keys  map[string][]string
 	group string
+	// listed is the homes' group as `fs subvolume ls` lists it: what a test put there, and each subvolume made
+	// since. It begins with this deployment's marker.
+	listed []string
 	// before, when set, is run with a command's joined words before it is answered: a test's move between two
 	// commands of one call.
 	before func(key string)
@@ -89,6 +92,7 @@ func newHomesFake() *homesFake {
 		generation:  map[string]string{},
 		removing:    map[string]map[string]string{},
 		keys:        map[string][]string{},
+		listed:      []string{deploymentMarker + homesDeployment},
 		// THE REMOVAL PROBE'S NAME IS NO SUBVOLUME, as on a real cluster.
 		removed: map[string]bool{removalProbeName: true, generationsMarker: true},
 	}
@@ -108,7 +112,8 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 	}
 
 	for prefix, r := range f.answer {
-		if strings.HasPrefix(key, prefix) {
+		// THE LISTING OUTSIDE ANY GROUP IS A PREFIX OF A GROUP'S, and is answered only itself.
+		if key == prefix || (prefix != "fs subvolume ls homes" && strings.HasPrefix(key, prefix)) {
 			return r.out, r.err
 		}
 	}
@@ -213,6 +218,7 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 		}
 
 		f.removed[words[4]] = true
+		f.listed = slices.DeleteFunc(f.listed, func(name string) bool { return name == words[4] })
 		delete(f.generation, words[4])
 		delete(f.removing, words[4])
 
@@ -225,6 +231,10 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 	case strings.HasPrefix(key, "fs subvolume create"):
 		f.mu.Lock()
 		f.removed[words[4]] = false
+
+		if !slices.Contains(f.listed, words[4]) {
+			f.listed = append(f.listed, words[4])
+		}
 		f.mu.Unlock()
 
 		return nil, nil
@@ -266,6 +276,16 @@ func (f *homesFake) run(_ context.Context, _ string, args []string) ([]byte, err
 		return []byte(`{"cephfs": {"billet_homes": "billet", "data": "homes"}}`), nil
 	case key == "fs subvolumegroup ls homes":
 		return []byte(`[{"name": "billet"}]`), nil
+	case key == "fs subvolume ls homes --group_name "+f.homesGroup():
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		listed := make([]map[string]string, 0, len(f.listed))
+		for _, name := range f.listed {
+			listed = append(listed, map[string]string{"name": name})
+		}
+
+		return json.Marshal(listed)
 	case key == "fs subvolume ls homes":
 		return []byte(`[]`), nil
 	case key == "auth get client.admin", key == "auth ls", key == "fs volume ls":
@@ -404,6 +424,7 @@ func TestEnsureProvisionsAnIsolatedHomeAndProvesItsKey(t *testing.T) {
 
 	want := []string{
 		"mon dump",
+		"fs subvolume ls homes --group_name billet",
 		"fs subvolume info homes " + name + " --group_name billet",
 		"fs subvolume create homes " + name + " --group_name billet --size 1073741824 --namespace-isolated --mode 0700",
 		"fs subvolume info homes " + name + " --group_name billet",
@@ -419,6 +440,7 @@ func TestEnsureProvisionsAnIsolatedHomeAndProvesItsKey(t *testing.T) {
 		"osd pool application get cephfs.homes.meta",
 		"fs subvolumegroup ls homes",
 		"fs subvolume ls homes",
+		"fs subvolume ls homes --group_name billet",
 		"mon dump",
 	}
 	if !slices.Equal(got, want) {
