@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -30,16 +32,7 @@ func TestTheHandshakeProbeRecordsEveryRequestAndKeepsGoing(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	// AN ADDRESS NOTHING LISTENS ON, closed before the probe runs.
-	var config net.ListenConfig
-	listener, err := config.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	refused := "http://" + listener.Addr().String() + "/"
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
+	refused := "http://" + refusingAddress(t) + "/"
 
 	out := t.TempDir()
 	cmd := exec.CommandContext(t.Context(), "bash", "handshake-probe.sh", out, "3", refused, server.URL+"/")
@@ -85,6 +78,49 @@ func TestTheHandshakeProbeRecordsEveryRequestAndKeepsGoing(t *testing.T) {
 	if pings := readCSV(t, filepath.Join(out, "ping.csv")); len(pings) != 1 {
 		t.Fatalf("ping.csv has %d rows with the ping off, want only its header", len(pings))
 	}
+}
+
+// refusingAddress is a loopback address that refuses every connection until the test ends:
+// its port is held by a socket that is bound and never listens. A port let go instead, by
+// closing its listener, was taken by another test's server while the probe ran (#2409).
+// Measured on Linux 7.0, 2026-12-22: curl exits 7, and a second bind fails even with
+// SO_REUSEADDR.
+func refusingAddress(t *testing.T) string {
+	t.Helper()
+
+	// NO PROCESS THE TEST STARTS INHERITS IT, which would hold the port past the test.
+	syscall.ForkLock.RLock()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err == nil {
+		syscall.CloseOnExec(fd)
+	}
+	syscall.ForkLock.RUnlock()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := syscall.Close(fd); err != nil {
+			t.Error(err)
+		}
+	})
+
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatal(err)
+	}
+
+	bound, err := syscall.Getsockname(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inet, ok := bound.(*syscall.SockaddrInet4)
+	if !ok {
+		t.Fatalf("the socket is bound to %T, want an IPv4 address", bound)
+	}
+
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(inet.Port))
 }
 
 // A LEADING ZERO IS NOT OCTAL: "08", which bash's arithmetic refuses as octal,
