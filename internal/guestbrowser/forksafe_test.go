@@ -7,12 +7,13 @@ import (
 	"syscall"
 )
 
-// forkSafeWriteFile writes an executable a test is about to run.
+// forkSafeWriteFile writes an executable a test is about to run, or a file it is about to digest.
 //
 // UNDER syscall.ForkLock, which every os/exec start holds while it creates its
 // child: a fork by another parallel test while this file is open for writing
 // inherits the descriptor, and exec of the file then fails with ETXTBSY ("text
-// file busy") until that child execs (Go issue 22315).
+// file busy") until that child execs (Go issue 22315), and a digest refuses it as
+// open for writing (#2484).
 func forkSafeWriteFile(name string, data []byte, perm os.FileMode) error {
 	syscall.ForkLock.Lock()
 	defer syscall.ForkLock.Unlock()
