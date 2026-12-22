@@ -180,6 +180,13 @@ runs:
         BILLET_LIMIT: ${{ inputs.limit }}
       run: "${{ github.action_path }}/release-guard.sh"
 
+    # AFTER THE RELEASE, which opens sessions of its own, and on every path: a
+    # cancelled run is the one whose sessions nothing else ends.
+    - name: End the SSM sessions this run left open
+      if: ${{ always() && inputs.reach == 'aws-ssm' }}
+      shell: bash
+      run: "${{ github.action_path }}/end-ssm-sessions.sh"
+
     - name: Leave nothing behind
       if: ${{ always() }}
       shell: bash

@@ -4,7 +4,8 @@
 Reads the debug module's msg for one host on stdin: a JSON string holding a JSON document
 of the connection's variables. Prints `ok` or `bad <what>` on one line, naming the
 variable at fault and never its value, since a value may carry something an operator
-would not want in a log. The rules are what the amazon.aws.aws_ssm connection needs to
+would not want in a log. `ok` is followed by the instance and its region, which
+end-ssm-sessions.py looks for this run's sessions on. The rules are what the amazon.aws.aws_ssm connection needs to
 reach a host through converge-aws-ssm's transfer bucket: the connection itself, an
 instance or managed-node id, a region, the bucket with its KMS encryption, which the
 bucket's policy requires of every object put, and the plugin install-aws-ssm.sh verified,
@@ -15,9 +16,9 @@ import json
 import re
 import sys
 
-INSTANCE = re.compile(r"^(i|mi)-[0-9a-f]{8,17}$")
-REGION = re.compile(r"^[a-z]{2}(-gov|-iso[a-z]?)?-[a-z]+-[0-9]$")
-BUCKET = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+INSTANCE = re.compile(r"(i|mi)-[0-9a-f]{8,17}")
+REGION = re.compile(r"[a-z]{2}(-gov|-iso[a-z]?)?-[a-z]+-[0-9]")
+BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 
 
 def judge(doc, plugin):
@@ -25,11 +26,11 @@ def judge(doc, plugin):
         return "bad the render"
     if doc.get("connection") != "amazon.aws.aws_ssm":
         return "bad ansible_connection"
-    if not isinstance(doc.get("instance"), str) or not INSTANCE.match(doc["instance"]):
+    if not isinstance(doc.get("instance"), str) or not INSTANCE.fullmatch(doc["instance"]):
         return "bad ansible_aws_ssm_instance_id"
-    if not isinstance(doc.get("region"), str) or not REGION.match(doc["region"]):
+    if not isinstance(doc.get("region"), str) or not REGION.fullmatch(doc["region"]):
         return "bad ansible_aws_ssm_region"
-    if not isinstance(doc.get("bucket"), str) or not BUCKET.match(doc["bucket"]):
+    if not isinstance(doc.get("bucket"), str) or not BUCKET.fullmatch(doc["bucket"]):
         return "bad ansible_aws_ssm_bucket_name"
     if doc.get("sse") != "aws:kms":
         return "bad ansible_aws_ssm_bucket_sse_mode"
@@ -39,7 +40,7 @@ def judge(doc, plugin):
     # unset, /usr/local/bin/session-manager-plugin, which nothing verified.
     if doc.get("plugin") != plugin:
         return "bad ansible_aws_ssm_plugin"
-    return "ok"
+    return f"ok {doc['instance']} {doc['region']}"
 
 
 def main():
