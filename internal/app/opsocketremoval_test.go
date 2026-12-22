@@ -36,14 +36,15 @@ func claimedSocket(t *testing.T, f *runFixture) (socketController, *operatorServ
 	server := &operatorServer{jobs: unanswering{}, log: discard, book: newAttachSessions(unanswering{}, discard),
 		removals: &operatorRemovals{ledger: f.a, epoch: claim.Epoch, deployment: ctlDeployment}}
 
-	return serveSocketOf(t, server, f), server
+	cfg := socketConfig(t)
+	serveSocketOf(t, cfg, server)
+
+	return commandsController(cfg, f), server
 }
 
-// serveSocketOf serves server on a socket of its own until the test ends, and answers the command's side of it.
-func serveSocketOf(t *testing.T, server *operatorServer, f *runFixture) socketController {
+// serveSocketOf serves server on cfg's operator socket until the test ends.
+func serveSocketOf(t *testing.T, cfg *config.Config, server *operatorServer) {
 	t.Helper()
-
-	cfg := socketConfig(t)
 
 	ln, err := listenOperator(t.Context(), cfg)
 	if err != nil {
@@ -65,8 +66,6 @@ func serveSocketOf(t *testing.T, server *operatorServer, f *runFixture) socketCo
 		cancel()
 		<-done
 	})
-
-	return commandsController(cfg, f)
 }
 
 // commandsController is the command's side of cfg's socket, its own ledger f's.
