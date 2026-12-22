@@ -154,10 +154,10 @@ Under `fair` a waiter used to hold every other tier back from the moment the all
 | 2 vCPU | 1,653 | 6m17s | 5m37s | 51m11s | 48m12s |
 | 4 vCPU | 3,501 | 8m07s | 6m21s | 53m23s | 53m46s |
 | 6 vCPU (macOS) | 173 | 10m37s | 10m37s | 59m14s | 59m14s |
-| 8 vCPU | 2,160 | 13m37s | 14m06s | 1h12m17s | 1h13m23s |
+| 8 vCPU | 2,160 | 13m37s | 14m03s | 1h12m17s | 1h13m23s |
 | 16 vCPU | 804 | 9m01s | 9m09s | 57m25s | 59m09s |
 
-All the jobs together waited 1,162 hours rather than 1,341, 13% less, and waits past a five-minute deadline fell from 4,746 to 3,776. The whole-host mix above (seed 1, 2,000 jobs, no weights) agrees: 1,051 hours against 1,259, every shape's p90 and longest wait lower, and the whole-host shape's longest 2h37m against 3h04m.
+All the jobs together waited 1,160.5 hours rather than 1,340.5, 13% less, and waits past a five-minute deadline fell from 4,746 to 3,761. The whole-host mix above (seed 1, 2,000 jobs, no weights) agrees: 1,051 hours against 1,259, every shape's p90 and longest wait lower, and the whole-host shape's longest 2h37m against 3h04m.
 
 What else was measured, and not shipped:
 
@@ -168,7 +168,7 @@ What else was measured, and not shipped:
 
 What it does not say:
 
-- **More memory to sell helps more than any order.** The same day with 10% more took 106.6 hours, and with 20% more 91.4, against 118.6 with the patience and 144.6 without.
+- **More memory to sell helps more than any order.** The same day with 10% more took 106.6 hours, and with 20% more 91.4, against 118.6 with the 90 seconds and 144.6 without.
 - **One deployment's week and one synthetic mix.** Under GHES's offers no tier is recorded waiting (#686), so nothing changes there.
 
 ## Reproducing it
