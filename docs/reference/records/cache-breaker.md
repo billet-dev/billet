@@ -96,6 +96,17 @@ The acceptance lane's store-unreachable phase ran in run `43590137207` ([aws-acc
 
 **The recovery was not seen.** The block was lifted at the end of the phase, and its step proved S3 answered the host again. The run then reached its job count and stopped the node before a probe could move the breaker. The node's log has no "answering again" line, so the Ceph rehearsal above stays the record of a breaker that closes.
 
+## Nine openings in a week on a busy site (2026-12-13 to 2026-12-21)
+
+The breaker of a reference deployment's Ceph node opened nine times in seven days with nothing in its log but `reason=timeout last="a clone"`. Its journal gave two causes, neither of them a store that had failed.
+
+- **billet's own eviction.** Two openings (2026-12-14 09:38 and 2026-12-21 05:21 UTC) fall inside a full eviction pass that logged `the cache lock was held 5m1s` and `5m2s`. The pass took the cache index's lock for its whole five-minute budget in one hold, and a clone waiting on that lock is given up on at 60 seconds, so every job starting in the last four minutes of it went cold and three of them opened the breaker. Most of the others began three to seven minutes after a pass was due (one runs as the node starts and every six hours from then), which fits and is not proof, because a pass that finished inside its budget logged nothing. A five-minute hold at 11:23 on 2026-12-21, with few jobs starting, opened nothing.
+- **A client key rewritten under it.** One opening (2026-12-20 06:07) was `reason=error`: `rbd` exited 13, `couldn't connect to the cluster`, one second after the site's own configuration run rewrote the Ceph client's keyring in place. The next probe answered, 41 seconds later. billet does not write that file.
+
+**What changed.** Eviction, its sweeps, the fence collection and the quota marks now let the lock go every five seconds (`evictionHoldLimit`) for a second, and go on from where they were, so a pass keeps its budget and a waiting clone gets the lock between holds. Reading the index and the image list again at each hold cost 0.3 s on that node, with about 2,400 images and a 4 MB index. A removal in hand still finishes, so one slow `rbd rm` can hold the lock for up to its own command's bound. A wait for the lock past 15 seconds is logged with what waited and who holds it, a hold that long with what held it, and the breaker's opening names its last call's instance, how long it had waited and its error.
+
+**Not yet seen.** The change has not run on that site, so that its openings stop is expected and not measured.
+
 ## What this does not establish
 
 - **An ebs-s3 store that comes back.** The breaker opened on a real ebs-s3 site (above); its probe, probation and close were measured on Ceph only.
