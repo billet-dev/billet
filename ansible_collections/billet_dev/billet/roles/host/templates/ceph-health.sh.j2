@@ -122,9 +122,10 @@ fi
 # one's size, and a device unmapped in between fails the whole gather, which a host
 # that maps devices for every job meets now and then; it says nothing of the storage.
 # So CEPHADM_REFRESH_FAILED, and no other check, is mailed only at the
-# refresh_checks-th run in a row that reports it. Until then the state holds how many did, as NAME:COUNT, which
-# is no check's name and so never one seen; a run that does not report it starts the
-# count again, and health that cannot be read neither counts nor clears it.
+# refresh_checks-th run in a row that reports it. Until then the state holds how many
+# did, as NAME:COUNT, which is no check's name and so never one seen; a run that does
+# not report it starts the count again, and health that cannot be read neither counts
+# nor clears it.
 refresh=CEPHADM_REFRESH_FAILED
 refresh_checks=3
 counted=0
