@@ -229,10 +229,28 @@ def say(line):
 def say_progress():
     while True:
         line = PROGRESS_LINES.get()
+        if isinstance(line, threading.Event):
+            line.set()
+            continue
         try:
             say(line)
         except OSError:
             pass
+
+
+# HOW LONG A RUN THAT IS ENDING WAITS for its progress to be said: an output nobody drains
+# holds the thread that says it, and holds the run's end no longer than this.
+SAID_WAIT = 5
+
+
+def progress_said():
+    """Wait until every line of progress queued before this is written. The thread that
+    writes them is a daemon, which the run's exit ends wherever it is, so a line queued
+    last (why a file came from the archive's pool, say) was lost when the run ended first
+    (#2403)."""
+    said = threading.Event()
+    PROGRESS_LINES.put(said)
+    said.wait(SAID_WAIT)
 
 
 threading.Thread(target=say_progress, daemon=True).start()
@@ -718,6 +736,7 @@ def main(argv):
             print(f"fetch-image-sources: {failure}", file=sys.stderr)
         print(f"fetch-image-sources: {len(failures)} of {total_jobs} sources could not be fetched and verified", file=sys.stderr)
         sys.stderr.flush()
+        progress_said()
         return 1
     # THE NETWORK IS DONE: what follows reads only the disk.
     signal.setitimer(signal.ITIMER_REAL, 0)
@@ -740,11 +759,13 @@ def main(argv):
         # A FAILURE SAID UNDER THE HARD STOP AGAIN, as every other one is.
         signal.setitimer(signal.ITIMER_REAL, GRACE or 60)
         print(f"fetch-image-sources: could not index what was fetched: {e}", file=sys.stderr)
+        progress_said()
         return 1
     # THE WORK IS DONE AND WRITTEN: saying so is best-effort, and an output nobody
     # drains ends it as a success rather than holding it.
     signal.signal(signal.SIGALRM, lambda *_: os._exit(0))
     signal.setitimer(signal.ITIMER_REAL, GRACE or 60)
+    progress_said()
     try:
         say(f"fetch-image-sources: {total_jobs} sources, {files} files, {total} bytes; {len(reviewed)} reviewed as needing none")
     except OSError:
