@@ -613,7 +613,9 @@ server:
   # the room until that tier's shape fits. A 64-vCPU job only ever fits when
   # several small jobs end together, so without this it waits behind a stream of
   # 2-vCPU jobs for as long as they keep arriving. The cost is that the freed
-  # room sits idle while it accumulates, bounded by the longest job running.
+  # room sits idle while it accumulates, bounded by the longest job running. A
+  # tier holds it only once it has waited 90 seconds, or at once between targets
+  # given a weight.
   #
   # `fill` starts anything that fits instead: more work runs, and your largest
   # shape may wait indefinitely on a fleet that is never idle. Reach for it when

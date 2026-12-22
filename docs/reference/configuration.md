@@ -38,7 +38,7 @@ Byte sizes are written as `32GiB`, `512MiB` and parsed exactly; durations as Go 
 | `identity.aws_ssm` | for `aws-ssm` | `region`, `prefix` (isolates one deployment in an account), `kms_key_id` |
 | `max_vcpu`, `max_memory` | yes, positive | the deployment ceiling across every tier |
 | `placement` | no | `pack` (default), `spread` or `tightest` (the host left with the least free room, whatever the tier) |
-| `admission_order` | no | `fair` (default), `fill` or `hold`; which waiting tier takes the room a finished job leaves. [Admission orders on replay](records/replay-policies.md) measures all three |
+| `admission_order` | no | `fair` (default), `fill` or `hold`; which waiting tier takes the room a finished job leaves. Under `fair` a waiter holds the others back once it has waited 90 seconds, or at once between weighted targets. [Admission orders on replay](records/replay-policies.md) measures all three |
 | `drain_timeout` | no | how long a drain runs before billet starts saying it is taking long, `6h` by default. Never a deadline: billet does not stop a running job because a drain is slow |
 | `logs.retention`, `logs.max_bytes` | no | how long this control plane's index of what jobs wrote keeps a day (default `336h`, at least `1h`) and how much of it stays on disk (a byte size, default `32GiB`, at least `64MiB`), the oldest days removed whole; a file of its own a day under `identity_dir`, not in the ledger, and absent unless a tier sets `logs.keep` ([ADR-031](decisions/adr-031-job-logs.md)) |
 | `test_results_retention` | no | how long the ledger keeps a job's test suites and cases, which `billet tests stats` ranks and `billet jobs show` prints (default `336h`, at least `1h`); they are kept apart from the guest report and past it |
