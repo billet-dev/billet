@@ -620,7 +620,7 @@ func retireGuard(run string) (*txLock, *os.File, claimShape, *retireRefusal) {
 // runtime-unit repair) requires of it, whether the caller holds the
 // transaction lock or is only reporting: this converge's guard, its record
 // readable, no binary transaction's pointer, its acquirer's cleanup window
-// closed and no interrupted rewrite beside it. act names the act in a refusal.
+// closed, no interrupted rewrite beside it, and admitted, which its id says (#2406). act names the act in a refusal.
 func judgeGuardShape(shape claimShape, run, act string) *retireRefusal {
 	switch {
 	case shape.Kind != claimGuard:
@@ -630,6 +630,9 @@ func judgeGuardShape(shape claimShape, run, act string) *retireRefusal {
 		return retireUnknown(retireReasonGuard, "the guard's record cannot be read: "+shape.RecordErr, "")
 	case shape.Guard.Holder != run:
 		return retireRefuse(retireReasonGuard, fmt.Sprintf("the guard names %s, not %s", shape.Guard.Holder, run), "")
+	case shape.Guard.ID == "":
+		return retireRefuse(retireReasonGuard, "the guard has no id, so its acquisition may have ended before it was "+
+			"admitted before "+act+"; "+admitNext, "")
 	case shape.Pointer:
 		return retireRefuse(retireReasonGuard, "the guard carries a binary transaction's pointer; "+act+" never "+
 			"runs inside a binary transaction", "")
@@ -1653,6 +1656,9 @@ func retireBinaryRecoveryTarget(root *os.File, shape claimShape) (string, error)
 			current.Guard.ID != shape.Guard.ID || current.Guard.Holder != shape.Guard.Holder ||
 			current.Guard.Preparing || current.StrayTemporary {
 			return "", errors.New("the converge guard is not intact or changed during observation; retry the classifier")
+		}
+		if current.Guard.ID == "" {
+			return "", errors.New("the converge guard has no id, so it may never have been admitted; " + admitNext)
 		}
 		if current.Guard.Transition != nil {
 			return "", errors.New("the converge guard carries a retirement marker; binary recovery cannot cross it")

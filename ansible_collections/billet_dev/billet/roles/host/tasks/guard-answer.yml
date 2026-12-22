@@ -220,6 +220,6 @@
       since {{ billet_exclusion_answer.claimed_at }}, {{ 'preparing' if billet_exclusion_answer.preparing else 'settled' }},
       recording {{ billet_exclusion_answer.record.release_executable }}
       {{ ', carrying the transaction pointer to ' ~ billet_exclusion_answer.pointer_target if billet_exclusion_answer.pointer else '' }}
-      {{ ', adopted from a record written before the protocol' if billet_exclusion_answer.adopted | default(false) else '' }}
+      {{ ', given its id by this run' if billet_exclusion_answer.adopted | default(false) else '' }}
       {{ ', a downgrade admitted by name' if billet_exclusion_answer.downgrade | default(false) else '' }}).
   when: not billet_exclusion_pre_r | bool
