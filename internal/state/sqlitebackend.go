@@ -34,6 +34,12 @@ type sqliteBackend struct {
 	// backend is told the path rather than deriving it, so a configuration that
 	// puts the ledger somewhere else has one place to say so.
 	path string
+
+	// before is the file at path when the data sources were made, before any connection:
+	// nil for a ledger not created yet, or one that could not be looked at. opened is the
+	// file there once the writer's connection was open (prepare), which unreplaced holds
+	// every write to.
+	before, opened os.FileInfo
 }
 
 // The whole contract, checked at compile time. A backend that has drifted from
@@ -88,6 +94,12 @@ func (*sqliteBackend) timeline() *timeline { return sqliteTimeline }
 // here because there is one writer connection per process already — and it is
 // also why this backend's beginWrite has nothing left to do.
 func (b *sqliteBackend) dataSources() (ledgerPools, error) {
+	// THE FILE THAT IS THERE BEFORE ANY CONNECTION, for prepare. Its error is left to the
+	// connection, which meets whatever this did and says what it means.
+	if info, err := os.Stat(b.path); err == nil {
+		b.before = info
+	}
+
 	writer := dsnWith(b.path, map[string]string{"_txlock": "immediate"},
 		"journal_mode(WAL)",
 		"synchronous(FULL)",
@@ -494,11 +506,39 @@ func (*sqliteBackend) writeTxOptions() *sql.TxOptions { return nil }
 // to its end, and the reader pool is query_only.
 func (*sqliteBackend) readTxOptions() *sql.TxOptions { return nil }
 
-// beginWrite has nothing to do, and that is a property of the DSN rather than an
+// beginWrite takes no lock, and that is a property of the DSN rather than an
 // omission: _txlock=immediate means BeginTx has already issued BEGIN IMMEDIATE
 // and taken SQLite's single write lock. There is no window between the BEGIN and
 // this call in which another writer could be admitted.
 func (*sqliteBackend) beginWrite(context.Context, *sql.Tx) error { return nil }
+
+// unreplaced compares the file at the ledger's name with the one this handle opened. A
+// rolled-back upgrade and a restore publish another file there, and a connection from
+// before goes on committing to its own: measured 2026-12-22, an operator command that had
+// written, and stayed through a rollback, was told its next write stood while the
+// restored ledger did not have it (#2467).
+func (b *sqliteBackend) unreplaced() error {
+	if b.opened == nil {
+		return fmt.Errorf("state: this handle never learned which file %s was, so it cannot prove a write "+
+			"would reach the ledger", b.path)
+	}
+
+	now, err := os.Stat(b.path)
+
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("%w: nothing is at %s now, and what this process already committed may have gone "+
+			"with the file that was there", ErrReplaced, b.path)
+	case err != nil:
+		return fmt.Errorf("state: read whether %s is still the ledger this process opened: %w", b.path, err)
+	case !os.SameFile(b.opened, now):
+		return fmt.Errorf("%w: another file is at %s now, as a restore or a rolled-back upgrade leaves, and "+
+			"what this process already committed may not be in it; check what the ledger holds, then start "+
+			"this again", ErrReplaced, b.path)
+	}
+
+	return nil
+}
 
 // beginMigration has nothing to widen: BEGIN IMMEDIATE already holds the only
 // lock DDL needs on this engine, so nothing can make a migration wait once its
@@ -599,8 +639,24 @@ func (*sqliteBackend) claimController(_ context.Context, db *DB) error {
 	return nil
 }
 
-// prepare has nothing to learn: everything this backend needs to know about the
-// ledger is the path it was constructed with.
-func (*sqliteBackend) prepare(context.Context, *sql.DB) error { return nil }
+// prepare learns which file the ledger is, for unreplaced, once the writer's connection
+// opened it. One published while the connection opened is refused, since nothing says
+// which of the two the connection has. The file is never opened here to ask: closing a
+// second descriptor drops SQLite's POSIX locks.
+func (b *sqliteBackend) prepare(context.Context, *sql.DB) error {
+	info, err := os.Stat(b.path)
+	if err != nil {
+		return fmt.Errorf("state: read which file the ledger %s is: %w", b.path, err)
+	}
+
+	if b.before != nil && !os.SameFile(b.before, info) {
+		return fmt.Errorf("%w: another file was put at %s while it was being opened; run the command again",
+			ErrReplaced, b.path)
+	}
+
+	b.opened = info
+
+	return nil
+}
 
 func (*sqliteBackend) releaseController() error { return nil }

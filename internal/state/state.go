@@ -66,6 +66,10 @@ var ErrLocked = errors.New("state: another billet process holds this state direc
 // ErrMaintenance means a host upgrade fenced the ledger against operator traffic.
 var ErrMaintenance = errors.New("state: the ledger is fenced for host maintenance")
 
+// ErrReplaced means the ledger's name leads to another file than the one this handle
+// opened, so a write through it would go where nothing reads it again.
+var ErrReplaced = errors.New("state: the ledger was replaced after this process opened it")
+
 const maintenanceFile = "billet.maintenance"
 
 // Querier is the read surface. It is deliberately narrower than *sql.DB: handing
@@ -1470,10 +1474,22 @@ func (db *DB) Tx(ctx context.Context, fn func(*sql.Tx) error) error {
 	// re-read for the same reason: a newer control plane can have claimed and
 	// recorded since this handle opened, and two releases that share a schema
 	// would pass the schema check alone.
-	if db.revalidate.Load() {
+	revalidate := db.revalidate.Load()
+	if revalidate {
 		if err := db.checkMaintenance(); err != nil {
 			return err
 		}
+	}
+
+	// AFTER THE FENCE ABOVE, AND THE ORDER IS THE PROOF. No fence because none is up yet:
+	// this transaction already holds the write lock, and a publisher waits for it before
+	// it replaces the ledger. No fence because one came and went: the ledger is replaced
+	// by now, and this sees it. The other way round, a publish between the two is missed.
+	if err := db.refuseReplaced(); err != nil {
+		return err
+	}
+
+	if revalidate {
 		if err := verifySchemaIn(ctx, db.backend, tx); err != nil {
 			return db.asCancellation(ctx, err)
 		}
@@ -1891,6 +1907,22 @@ func (db *DB) checkMaintenance() error {
 	}
 
 	return refuseMaintenance(db.stateDir)
+}
+
+// refuseReplaced refuses a write to a ledger replaced after this handle opened it.
+//
+// COULD NOT TELL REFUSES ONLY A HANDLE WITHOUT THE DIRECTORY LOCK. A restore holds that
+// lock while it publishes, and an upgrade takes it for its snapshot, after which its fence
+// keeps a new handle out; so a handle that has it is not one either replaced. And a
+// controller's failed write ends its listeners and their jobs, which one unreadable stat
+// must not. A handle that never ran prepare, which no open returns, is let by the same way.
+func (db *DB) refuseReplaced() error {
+	err := db.backend.unreplaced()
+	if err != nil && !db.unlocked && !errors.Is(err, ErrReplaced) {
+		return nil
+	}
+
+	return err
 }
 
 func refuseMaintenance(stateDir string) error {
