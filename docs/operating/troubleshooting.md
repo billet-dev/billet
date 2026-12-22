@@ -125,4 +125,4 @@ The operation walker judges every path component, including symlink targets and 
 - `billet leases held|quarantined|failures`: what is holding capacity and why.
 - `billet local status`: what the service manager actually has loaded on this host.
 - `billet host-upgrade --status` and `/var/lib/billet/upgrades/`: what an upgrade transaction is holding.
-- `billet rollout status`: where each host has got to, and what it proved.
+- `sudo billet rollout status`, on the control plane's host: where each host has got to, what it proved, and what holds the control plane's own upgrade back.

@@ -226,6 +226,18 @@ func hostUpgradeFromRollout(ctx context.Context, env cli.Env, cfg *config.Config
 
 	defer tx.release()
 
+	// WHAT THIS RUN FAILED ON IS KEPT FOR `billet rollout status`, under the lock: the
+	// journal of a scheduled unit is the last place anyone looks (#2441).
+	err = followRolloutHolding(ctx, env, cfg, cfgPath, skipVerify, tx)
+	recordAttempt(env, err)
+
+	return err
+}
+
+// followRolloutHolding is hostUpgradeFromRollout once the lock is held.
+func followRolloutHolding(ctx context.Context, env cli.Env, cfg *config.Config, cfgPath string,
+	skipVerify bool, tx *txLock,
+) error {
 	// A GUARDED HOST IS NOTHING TO DO, said with the guard's words and exit 0,
 	// because a converge is what holds it and the timer is not what ends that.
 	// A CLAIM THAT COULD NOT BE CLASSIFIED IS A FAILURE, not a guard: the timer
@@ -422,8 +434,7 @@ func rolloutInstructionHolding(ctx context.Context, env cli.Env, cfg *config.Con
 	// A COMPLETED ROLLOUT IS FOLLOWED ONLY FORWARDS, unless it was itself a
 	// downgrade somebody named. The open case is fenced the same way one step
 	// later, by checkDowngrade, with the same permission.
-	if order, ok := version.Compare(current.TargetVersion, runningRelease()); ok && order < 0 &&
-		!current.Policy.AllowDowngrade {
+	if olderThanThisHost(current) {
 		fmt.Fprintf(env.Stdout, "Rollout %s's target %s is older than the %s running here and the rollout "+
 			"did not allow a downgrade; nothing to do.\n", current.ID, current.TargetVersion,
 			runningRelease())
