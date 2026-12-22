@@ -397,7 +397,7 @@ const listEndedJobsForAlerts = `-- name: ListEndedJobsForAlerts :many
 SELECT lease_id, tier, COALESCE(node, '') AS node, COALESCE(repo, '') AS repo, workflow_ref, job_name,
        CAST(CASE WHEN github_run_id > 0 THEN github_run_id ELSE COALESCE(run_id, 0) END
             AS BIGINT) AS run_id,
-       result, result_at, COALESCE(started_at, '') AS started_at, github_queued_at, disruption, rerun_decision,
+       result, result_at, COALESCE(started_at, '') AS started_at, github_queued_at, github_started_at, disruption, rerun_decision,
        head_branch
   FROM job_history
  WHERE result != '' AND result_at >= $1 AND started_at IS NOT NULL AND started_at >= $2
@@ -415,20 +415,21 @@ type ListEndedJobsForAlertsParams struct {
 }
 
 type ListEndedJobsForAlertsRow struct {
-	LeaseID        string
-	Tier           string
-	Node           string
-	Repo           string
-	WorkflowRef    string
-	JobName        string
-	RunID          int64
-	Result         string
-	ResultAt       string
-	StartedAt      string
-	GithubQueuedAt string
-	Disruption     string
-	RerunDecision  string
-	HeadBranch     string
+	LeaseID         string
+	Tier            string
+	Node            string
+	Repo            string
+	WorkflowRef     string
+	JobName         string
+	RunID           int64
+	Result          string
+	ResultAt        string
+	StartedAt       string
+	GithubQueuedAt  string
+	GithubStartedAt string
+	Disruption      string
+	RerunDecision   string
+	HeadBranch      string
 }
 
 // The jobs whose result arrived after a cursor and since a moment, oldest first and
@@ -466,6 +467,7 @@ func (q *Queries) ListEndedJobsForAlerts(ctx context.Context, arg ListEndedJobsF
 			&i.ResultAt,
 			&i.StartedAt,
 			&i.GithubQueuedAt,
+			&i.GithubStartedAt,
 			&i.Disruption,
 			&i.RerunDecision,
 			&i.HeadBranch,
@@ -566,7 +568,7 @@ const listRunningJobsForAlerts = `-- name: ListRunningJobsForAlerts :many
 SELECT lease_id, tier, COALESCE(node, '') AS node, COALESCE(repo, '') AS repo, workflow_ref, job_name,
        CAST(CASE WHEN github_run_id > 0 THEN github_run_id ELSE COALESCE(run_id, 0) END
             AS BIGINT) AS run_id,
-       result, result_at, COALESCE(started_at, '') AS started_at, github_queued_at, disruption, rerun_decision,
+       result, result_at, COALESCE(started_at, '') AS started_at, github_queued_at, github_started_at, disruption, rerun_decision,
        head_branch, COALESCE(finished_at, '') AS finished_at
   FROM job_history
  WHERE result = '' AND started_at IS NOT NULL AND started_at >= $1
@@ -582,21 +584,22 @@ type ListRunningJobsForAlertsParams struct {
 }
 
 type ListRunningJobsForAlertsRow struct {
-	LeaseID        string
-	Tier           string
-	Node           string
-	Repo           string
-	WorkflowRef    string
-	JobName        string
-	RunID          int64
-	Result         string
-	ResultAt       string
-	StartedAt      string
-	GithubQueuedAt string
-	Disruption     string
-	RerunDecision  string
-	HeadBranch     string
-	FinishedAt     string
+	LeaseID         string
+	Tier            string
+	Node            string
+	Repo            string
+	WorkflowRef     string
+	JobName         string
+	RunID           int64
+	Result          string
+	ResultAt        string
+	StartedAt       string
+	GithubQueuedAt  string
+	GithubStartedAt string
+	Disruption      string
+	RerunDecision   string
+	HeadBranch      string
+	FinishedAt      string
 }
 
 // Alerts (#537): which jobs `server.alerts` looks at, what it has decided, and what
@@ -630,6 +633,7 @@ func (q *Queries) ListRunningJobsForAlerts(ctx context.Context, arg ListRunningJ
 			&i.ResultAt,
 			&i.StartedAt,
 			&i.GithubQueuedAt,
+			&i.GithubStartedAt,
 			&i.Disruption,
 			&i.RerunDecision,
 			&i.HeadBranch,

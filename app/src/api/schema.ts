@@ -1757,6 +1757,7 @@ export interface components {
             run_id: number;
             /** @description RunMillis is how long it ran, from its start to GitHub's result reaching billet; null until both are recorded, and for two out of order. */
             run_ms: number | null;
+            /** @description StartedAt is when billet heard the job start. WaitMillis and RunMillis count from GitHub's own time for it where billet has read GitHub's record of the job, which is seconds earlier. */
             started_at: string;
             /**
              * @description State is where the job is, in one of four words read from what the ledger recorded of it: waiting (assigned to billet, not yet started), running (started, with no result yet), finished (GitHub's result is recorded, in result) or ended (its lease ended, in conclusion, and GitHub's result is not recorded; a result that reaches billet later makes it finished).
@@ -2108,7 +2109,7 @@ export interface components {
             /** @description Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC. */
             window: string;
         };
-        /** @description RunAttempt is one attempt of a run, newest attempt first, its jobs oldest assignment first. Attempt zero is the jobs whose attempt GitHub's record has not given yet, which may be of more than one attempt. StartedAt is the earliest start of its jobs, empty while none started; RunMillis is from that to the latest of its results reaching billet, null while any of its jobs has no run by the list's rule (a start and a result, in order) or the run is partial, so an attempt still running, or one some of whose jobs are not shown, is never given a length. */
+        /** @description RunAttempt is one attempt of a run, newest attempt first, its jobs oldest assignment first. Attempt zero is the jobs whose attempt GitHub's record has not given yet, which may be of more than one attempt. StartedAt is the earliest time billet heard one of its jobs start, empty while none started; RunMillis is from the first of them to begin, by GitHub's own time where billet has read it, which is seconds earlier, to the latest of its results reaching billet, null while any of its jobs has no run by the list's rule (a start and a result, in order) or the run is partial, so an attempt still running, or one some of whose jobs are not shown, is never given a length. */
         "api.RunAttempt": {
             /** Format: int64 */
             attempt: number;
@@ -3368,7 +3369,7 @@ export interface components {
             failure_reason: string;
             finished_at: string;
             github_job_id: string;
-            /** @description GitHubQueuedAt, GitHubScaleSetAssignedAt and GitHubRunnerAssignedAt are GitHub's clock; BoughtAt is when billet bought the lease, on billet's. */
+            /** @description GitHubQueuedAt, GitHubScaleSetAssignedAt, GitHubRunnerAssignedAt and GitHubStartedAt are GitHub's clock; the last is empty until billet has read GitHub's record of the job, and WaitMillis and RunMillis count from it once it has, where StartedAt is when billet heard of the start, seconds later; BoughtAt is when billet bought the lease, on billet's. */
             github_queued_at: string;
             /**
              * Format: int64
@@ -3377,6 +3378,7 @@ export interface components {
             github_run_id: number;
             github_runner_assigned_at: string;
             github_scale_set_assigned_at: string;
+            github_started_at: string;
             /** @description Guest is what the job's own VM reported, null when no row was recorded. */
             guest: components["schemas"]["jobrecord.GuestJSON"] | null;
             head_branch: string;
@@ -3461,7 +3463,7 @@ export interface components {
             failure_reason: string;
             finished_at: string;
             github_job_id: string;
-            /** @description GitHubQueuedAt, GitHubScaleSetAssignedAt and GitHubRunnerAssignedAt are GitHub's clock; BoughtAt is when billet bought the lease, on billet's. */
+            /** @description GitHubQueuedAt, GitHubScaleSetAssignedAt, GitHubRunnerAssignedAt and GitHubStartedAt are GitHub's clock; the last is empty until billet has read GitHub's record of the job, and WaitMillis and RunMillis count from it once it has, where StartedAt is when billet heard of the start, seconds later; BoughtAt is when billet bought the lease, on billet's. */
             github_queued_at: string;
             /**
              * Format: int64
@@ -3470,6 +3472,7 @@ export interface components {
             github_run_id: number;
             github_runner_assigned_at: string;
             github_scale_set_assigned_at: string;
+            github_started_at: string;
             /** @description Guest is what the job's own VM reported, null when no row was recorded. */
             guest: components["schemas"]["jobrecord.GuestJSON"] | null;
             head_branch: string;

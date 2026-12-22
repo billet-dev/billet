@@ -53,7 +53,11 @@ type QueueTimes interface {
 // the run gives every job's for no further request. HeadSHA and HeadBranch are empty
 // where the record does not say, a head_branch of null among them.
 type RunJob struct {
-	QueuedAt   time.Time
+	QueuedAt time.Time
+	// StartedAt is when GitHub says the job began, in whole seconds, and zero where it
+	// does not say so of a job that ran: a job still queued is listed with a started_at
+	// too, which is no start.
+	StartedAt  time.Time
 	HeadSHA    string
 	HeadBranch string
 	// RunAttempt is which attempt of the run the job was, zero where the record does
@@ -304,6 +308,11 @@ func (c *runnerGroupPolicyClient) RunJobs(
 			return nil
 		}
 		job := RunJob{QueuedAt: queued}
+		if record.Status != nil && (*record.Status == "in_progress" || *record.Status == "completed") {
+			if started, ok := createdAt(record.StartedAt); ok {
+				job.StartedAt = started
+			}
+		}
 		if record.HeadSHA != nil {
 			job.HeadSHA = *record.HeadSHA
 		}

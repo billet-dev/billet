@@ -91,6 +91,9 @@ type JobSummary struct {
 	Disruption string `json:"disruption"`
 	QueuedAt   string `json:"queued_at"`
 	AssignedAt string `json:"assigned_at"`
+	// StartedAt is when billet heard the job start. WaitMillis and RunMillis count from
+	// GitHub's own time for it where billet has read GitHub's record of the job, which is
+	// seconds earlier.
 	StartedAt  string `json:"started_at"`
 	FinishedAt string `json:"finished_at"`
 	ResultAt   string `json:"result_at"`

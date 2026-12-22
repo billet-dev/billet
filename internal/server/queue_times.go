@@ -24,11 +24,14 @@ type QueueTimes interface {
 	RunJobs(ctx context.Context, owner, repository string, runID int64) (map[string]RunJob, error)
 }
 
-// RunJob is GitHub's record of one job of a run: when it was queued, the commit and
+// RunJob is GitHub's record of one job of a run: when it was queued and began, the commit and
 // branch it ran on, and which attempt of the run it was, which no scale-set message
 // carries either. Empty is what the record did not say.
 type RunJob struct {
-	QueuedAt   time.Time
+	QueuedAt time.Time
+	// StartedAt is when GitHub says the job began, which its JobStarted reaches billet
+	// seconds after.
+	StartedAt  time.Time
 	HeadSHA    string
 	HeadBranch string
 	RunAttempt int64
@@ -438,8 +441,8 @@ func (s *Server) fillRunQueueTimes(ctx context.Context, reader QueueTimes, run q
 		}
 		write, cancel := context.WithTimeout(ctx, identityWriteLimit)
 		err := s.alloc.RecordJobIdentity(write, job.LeaseID, alloc.HistoryJob{JobID: job.JobID,
-			QueuedAt: record.QueuedAt, HeadSHA: record.HeadSHA, HeadBranch: record.HeadBranch,
-			RunAttempt: record.RunAttempt})
+			QueuedAt: record.QueuedAt, StartedAt: record.StartedAt, HeadSHA: record.HeadSHA,
+			HeadBranch: record.HeadBranch, RunAttempt: record.RunAttempt})
 		cancel()
 		if err != nil {
 			s.log.Warn("could not record GitHub's queue time for a job; trying again",
