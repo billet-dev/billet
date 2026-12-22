@@ -40,7 +40,7 @@ func threeHosts() map[string]string {
 			`"monmap":{"election_strategy":1,"disallowed_leaders":"","stretch_mode":false,"mons":[{"name":"h1"},{"name":"h2"},{"name":"h3"}]}}`,
 		"fs dump": `{"standbys":[{"name":"h1","rank":-1,"state":"up:standby","join_fscid":-1},` +
 			`{"name":"h3","rank":-1,"state":"up:standby","join_fscid":-1}],` +
-			`"filesystems":[{"id":1,"mdsmap":{"fs_name":"homes","max_mds":1,"failed":[],"damaged":[],` +
+			`"filesystems":[{"id":1,"mdsmap":{"fs_name":"homes","max_mds":1,"in":[0],"failed":[],"damaged":[],` +
 			`"flags_state":{"joinable":true,"refuse_standby_for_another_fs":false},"info":{"gid_4278":{"name":"h2","rank":0,"state":"up:active"}}}}]}`,
 		"status": `{"pgmap":{"num_pgs":41,"pgs_by_state":[{"state_name":"active+clean","count":40},` +
 			`{"state_name":"active+clean+scrubbing","count":1}]}}`,
@@ -142,6 +142,35 @@ func TestWhatLosingAHostWouldTakeIsNamed(t *testing.T) {
 		"a bucket under two": {
 			in: "osd tree", old: `"children":[2]`, new: `"children":[2,1]`, unread: "twice",
 		},
+		"a balancer's weight set": {
+			in: "osd tree", old: `"name":"osd.1",`, new: `"name":"osd.1","pool_weights":{"-1":0.5},`,
+			unread: "a balancer's weight set",
+		},
+		"a stretch pool": {
+			in: "osd dump", old: data, new: data + `,"is_stretch_pool":true`, unread: "cephfs.homes.data is a stretch pool",
+		},
+		"most drives on one host": {
+			in: "osd metadata", old: `{"id":2,"hostname":"h3"}]`, new: `{"id":2,"hostname":"h3"},{"id":3,"hostname":"h3"},` +
+				`{"id":4,"hostname":"h3"},{"id":5,"hostname":"h3"},{"id":6,"hostname":"h3"}]`,
+			unread: "h3 has 5 of the cluster's 7 drives",
+		},
+		"a frozen standby": {
+			in: "fs dump", old: `"join_fscid":-1},{`, new: `"join_fscid":-1,"flags":1},{`, unread: "mds.h1 is frozen",
+		},
+		"a frozen active": {
+			in: "fs dump", old: `"state":"up:active"}`, new: `"state":"up:active","flags":1}`, unread: "mds.h2 is frozen",
+		},
+		"a rank being given up": {
+			in: "fs dump", old: `"in":[0]`, new: `"in":[0,1]`, unread: "just the MDSes it asks for",
+		},
+		"another volume's standby-replay beside the homes' active": {
+			in: "fs dump", old: standbys, new: `{"name":"h1","rank":-1,"state":"up:standby","join_fscid":-1}`,
+			also: []string{"fs dump", `"filesystems":[`, `"filesystems":[{"id":2,"mdsmap":{"fs_name":"x","max_mds":1,"in":[0],` +
+				`"info":{"gid_8":{"name":"h1","rank":0,"state":"up:active"},` +
+				`"gid_9":{"name":"h3","rank":0,"state":"up:standby-replay"}}}},`,
+				"mds metadata", `{"name":"h3","hostname":"h3"}`, `{"name":"h3","hostname":"h2"}`},
+			stopped: "h2 runs MDSes that need 2 standbys to take over, and other hosts have 1",
+		},
 		"nodown on the cluster": {
 			in: "osd dump", old: `["sortbitwise"]`, new: `["nodown","sortbitwise"]`, stopped: "set on the cluster",
 		},
@@ -162,13 +191,13 @@ func TestWhatLosingAHostWouldTakeIsNamed(t *testing.T) {
 		"stretch mode": {
 			in: "quorum_status", old: `"stretch_mode":false`, new: `"stretch_mode":true`, unread: "stretch mode",
 		},
-		"a rank short":    {in: "fs dump", old: `"max_mds":1`, new: `"max_mds":2`, unread: "every MDS it asks for"},
-		"a rank failed":   {in: "fs dump", old: `"failed":[]`, new: `"failed":[0]`, unread: "every MDS it asks for"},
+		"a rank short":    {in: "fs dump", old: `"max_mds":1`, new: `"max_mds":2`, unread: "just the MDSes it asks for"},
+		"a rank failed":   {in: "fs dump", old: `"failed":[]`, new: `"failed":[0]`, unread: "just the MDSes it asks for"},
 		"no MDS may join": {in: "fs dump", old: `"joinable":true`, new: `"joinable":false`, unread: "let an MDS join"},
 		"standbys of another file system, refused": {
 			in: "fs dump", old: `"refuse_standby_for_another_fs":false`, new: `"refuse_standby_for_another_fs":true`,
 			also:    []string{"fs dump", `"join_fscid":-1},{`, `"join_fscid":7},{`, `"join_fscid":-1}]`, `"join_fscid":7}]`},
-			stopped: "h2 runs 1 active MDS, and 0 on other hosts",
+			stopped: "h2 runs MDSes that need 1 standbys to take over, and other hosts have 0",
 		},
 		"standbys of the homes, others refused": {
 			in: "fs dump", old: `"refuse_standby_for_another_fs":false`, new: `"refuse_standby_for_another_fs":true`,
@@ -177,7 +206,7 @@ func TestWhatLosingAHostWouldTakeIsNamed(t *testing.T) {
 		"standbys not heard from": {
 			in: "fs dump", old: `"join_fscid":-1},{`, new: `"join_fscid":-1,"laggy_since":"2026"},{`,
 			also:    []string{"fs dump", `"join_fscid":-1}]`, `"join_fscid":-1,"laggy_since":"2026"}]`},
-			stopped: "h2 runs 1 active MDS, and 0 on other hosts",
+			stopped: "h2 runs MDSes that need 1 standbys to take over, and other hosts have 0",
 		},
 		"a standby-replay of the homes' rank": {
 			in: "fs dump", old: standbys, new: ``,
@@ -186,16 +215,16 @@ func TestWhatLosingAHostWouldTakeIsNamed(t *testing.T) {
 		},
 		"another volume's MDS alone on a host": {
 			in: "fs dump", old: standbys, new: `{"name":"h1","rank":-1,"state":"up:standby","join_fscid":-1}`,
-			also: []string{"fs dump", `"filesystems":[`, `"filesystems":[{"id":2,"mdsmap":{"fs_name":"x","max_mds":1,` +
+			also: []string{"fs dump", `"filesystems":[`, `"filesystems":[{"id":2,"mdsmap":{"fs_name":"x","max_mds":1,"in":[0],` +
 				`"info":{"gid_9":{"name":"h3","rank":0,"state":"up:active"}}}},`,
 				"mds metadata", `{"name":"h1","hostname":"h1"}`, `{"name":"h1","hostname":"h3"}`},
 		},
 		"another volume's MDS beside the homes'": {
 			in: "fs dump", old: standbys, new: `{"name":"h1","rank":-1,"state":"up:standby","join_fscid":-1}`,
-			also: []string{"fs dump", `"filesystems":[`, `"filesystems":[{"id":2,"mdsmap":{"fs_name":"x","max_mds":1,` +
+			also: []string{"fs dump", `"filesystems":[`, `"filesystems":[{"id":2,"mdsmap":{"fs_name":"x","max_mds":1,"in":[0],` +
 				`"info":{"gid_9":{"name":"h3","rank":0,"state":"up:active"}}}},`,
 				"mds metadata", `{"name":"h3","hostname":"h3"}`, `{"name":"h3","hostname":"h2"}`},
-			stopped: "h2 runs 2 active MDS, and 1 on other hosts",
+			stopped: "h2 runs MDSes that need 2 standbys to take over, and other hosts have 1",
 		},
 		"a manager that cannot serve homes": {
 			in: "mgr dump", old: standbyMgr("h3"), new: strings.Replace(standbyMgr("h3"), `"volumes","can_run":true`,
@@ -262,16 +291,16 @@ func TestWhatLosingAHostWouldTakeIsNamed(t *testing.T) {
 		},
 		"no standby MDS on another host": {
 			in: "fs dump", old: standbys, new: ``,
-			stopped: "h2 runs 1 active MDS, and 0 on other hosts",
+			stopped: "h2 runs MDSes that need 1 standbys to take over, and other hosts have 0",
 		},
 		"every standby MDS beside the active one": {
 			in: "mds metadata", old: `[{"name":"h1","hostname":"h1"},{"name":"h2","hostname":"h2"},{"name":"h3","hostname":"h3"}]`,
 			new:     `[{"name":"h1","hostname":"h2"},{"name":"h2","hostname":"h2"},{"name":"h3","hostname":"h2"}]`,
-			stopped: "h2 runs 1 active MDS, and 0 on other hosts",
+			stopped: "h2 runs MDSes that need 1 standbys to take over, and other hosts have 0",
 		},
 		"no MDS serving the homes": {
 			in: "fs dump", old: `"up:active"`, new: `"up:replay"`,
-			unread: "does not have every MDS it asks for active now",
+			unread: "does not have just the MDSes it asks for active now",
 		},
 		"one manager": {
 			in: "mgr dump", old: standbyMgr("h2") + `,` + standbyMgr("h3"), new: ``,

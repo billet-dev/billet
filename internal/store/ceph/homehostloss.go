@@ -58,6 +58,7 @@ type homesDumpPool struct {
 	Size      *int   `json:"size"`
 	MinSize   *int   `json:"min_size"`
 	CrushRule *int   `json:"crush_rule"`
+	Stretch   bool   `json:"is_stretch_pool"`
 }
 
 // crushRule is one rule of `ceph osd crush rule dump`.
@@ -82,6 +83,8 @@ type crushNode struct {
 	CrushWeight *float64 `json:"crush_weight"`
 	Reweight    *float64 `json:"reweight"`
 	Status      string   `json:"status"`
+	// PoolWeights is what a balancer places by instead of the CRUSH weight, where it set any.
+	PoolWeights map[string]any `json:"pool_weights"`
 }
 
 // hostLossTime bounds everything HostLoss asks together: it is advisory, and a cluster answering slowly must not
@@ -207,6 +210,11 @@ func (h *Homes) poolsWithoutAHost(ctx context.Context, loss *HomesHostLoss) erro
 			continue
 		}
 
+		if p.Stretch {
+			unread = append(unread, fmt.Errorf("ceph: the pool %s is a stretch pool, which serves only with hosts "+
+				"this does not judge", name))
+		}
+
 		apart, kept, left, err := copiesLeft(copies.Size, *p.CrushRule, rules, tree.Nodes, hosts)
 		copies.Apart = apart
 		loss.Pools = append(loss.Pools, copies)
@@ -226,6 +234,10 @@ func (h *Homes) poolsWithoutAHost(ctx context.Context, loss *HomesHostLoss) erro
 		}
 	}
 
+	if err := markableDown(hosts); err != nil {
+		unread = append(unread, err)
+	}
+
 	if held := heldUp(dump); held != "" {
 		loss.Stopped = append(loss.Stopped, fmt.Sprintf("`nodown` is set on %s, so a lost host's drives would stay "+
 			"up in the map and what they serve would wait for them", held))
@@ -239,6 +251,27 @@ func (h *Homes) poolsWithoutAHost(ctx context.Context, loss *HomesHostLoss) erro
 	}
 
 	return errors.Join(unread...)
+}
+
+// minUpPercent is Ceph's default mon_osd_min_up_ratio: the monitors stop marking OSDs down once fewer than
+// this share are up.
+const minUpPercent = 30
+
+// markableDown says Ceph would mark every OSD of any one lost host down, by how many each host has.
+func markableDown(hosts map[string]string) error {
+	on := map[string]int{}
+	for _, host := range hosts {
+		on[host]++
+	}
+
+	for _, host := range slices.Sorted(maps.Keys(on)) {
+		if left := len(hosts) - on[host]; left*100 < len(hosts)*minUpPercent {
+			return fmt.Errorf("ceph: %s has %d of the cluster's %d drives, and Ceph may stop marking drives down "+
+				"before all of a lost host's are", host, on[host], len(hosts))
+		}
+	}
+
+	return nil
 }
 
 // heldUp names what `nodown` is set on, none being empty: Ceph then never marks a lost host's OSDs down.
@@ -298,7 +331,8 @@ func copiesLeft(size, id int, rules []crushRule, nodes []crushNode, hosts map[st
 	for i, osds := range domains {
 		on := ""
 
-		for _, osd := range osds {
+		for o := range osds {
+			osd := &osds[o]
 			if class != "" && osd.DeviceClass != class {
 				continue
 			}
@@ -345,9 +379,14 @@ func crushDomains(nodes []crushNode, root, apart string) ([][]crushNode, error) 
 	byID := make(map[int]crushNode, len(nodes))
 	top := -1
 
-	for i, n := range nodes {
+	for i := range nodes {
+		n := nodes[i]
 		if _, twice := byID[n.ID]; twice {
 			return nil, fmt.Errorf("`osd tree` lists %s twice", n.Name)
+		}
+
+		if len(n.PoolWeights) > 0 {
+			return nil, errors.New("the CRUSH map holds a balancer's weight set, which `osd tree`'s weights leave out")
 		}
 
 		byID[n.ID] = n
@@ -464,6 +503,8 @@ type homesMDS struct {
 	Rank  int    `json:"rank"`
 	State string `json:"state"`
 	Joins int    `json:"join_fscid"`
+	// Flags is not zero for one an operator froze, which neither takes over nor is taken over from.
+	Flags int `json:"flags"`
 	// Laggy is there only for one the monitors have stopped hearing from.
 	Laggy any `json:"laggy_since"`
 }
@@ -476,6 +517,7 @@ type homesFSDump struct {
 		MDSMap struct {
 			Name    string              `json:"fs_name"`
 			MaxMDS  *int                `json:"max_mds"`
+			In      []int               `json:"in"`
 			Failed  []int               `json:"failed"`
 			Damaged []int               `json:"damaged"`
 			Info    map[string]homesMDS `json:"info"`
@@ -512,16 +554,21 @@ func (h *Homes) mdsWithoutAHost(ctx context.Context, loss *HomesHostLoss) error 
 			switch {
 			case hosts[d.Name] == "":
 				return fmt.Errorf("ceph: the host of mds.%s is not listed", d.Name)
+			case d.Flags != 0:
+				return fmt.Errorf("ceph: mds.%s is frozen, so what takes over was not judged", d.Name)
 			case d.State == "up:active" && d.Laggy == nil:
 				actives = append(actives, d)
 			case d.State == "up:standby-replay" && d.Laggy == nil:
 				replays = append(replays, d)
+				// THE PLACE IT LEAVES takes a standby too, and may take it before a lost rank does.
+				all[hosts[d.Name]]++
 			}
 		}
 
-		// A FILE SYSTEM SHORT OF A RANK takes the next standby for it, so none is counted spare.
-		if m.MaxMDS == nil || len(actives) != *m.MaxMDS || len(m.Failed) > 0 || len(m.Damaged) > 0 {
-			return fmt.Errorf("ceph: the volume %s does not have every MDS it asks for active now", m.Name)
+		// A FILE SYSTEM SHORT OF A RANK takes the next standby for it, so none is counted spare; one with a rank
+		// more than it asks for is still moving that rank's work off.
+		if m.MaxMDS == nil || len(actives) == 0 || len(actives) != *m.MaxMDS || len(m.In) != *m.MaxMDS || len(m.Failed) > 0 || len(m.Damaged) > 0 {
+			return fmt.Errorf("ceph: the volume %s does not have just the MDSes it asks for active now", m.Name)
 		}
 
 		if ours {
@@ -557,6 +604,8 @@ func (h *Homes) mdsWithoutAHost(ctx context.Context, loss *HomesHostLoss) error 
 		switch host := hosts[d.Name]; {
 		case host == "":
 			return fmt.Errorf("ceph: the host of mds.%s is not listed", d.Name)
+		case d.Flags != 0:
+			return fmt.Errorf("ceph: mds.%s is frozen, so what takes over was not judged", d.Name)
 		case d.State != "up:standby" || d.Laggy != nil || (refuses && d.Joins != -1 && d.Joins != id):
 		default:
 			spares = append(spares, host)
@@ -573,8 +622,8 @@ func (h *Homes) mdsWithoutAHost(ctx context.Context, loss *HomesHostLoss) error 
 		}
 
 		if left < all[host] {
-			loss.Stopped = append(loss.Stopped, fmt.Sprintf("%s runs %d active MDS, and %d on other hosts stand by "+
-				"to take over", host, all[host], left))
+			loss.Stopped = append(loss.Stopped, fmt.Sprintf("%s runs MDSes that need %d standbys to take over, and "+
+				"other hosts have %d", host, all[host], left))
 		}
 	}
 
