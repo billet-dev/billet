@@ -57,9 +57,9 @@ func NewNotice(rule *Rule, condition Condition, j *Job, branch string, now time.
 		if !j.ResultAt.IsZero() {
 			end = j.ResultAt
 		}
-		n.Seconds = int64(end.Sub(j.StartedAt).Seconds())
+		n.Seconds = int64(end.Sub(j.began()).Seconds())
 	case WaitedLong:
-		n.Seconds = int64(j.StartedAt.Sub(j.QueuedAt).Seconds())
+		n.Seconds = int64(j.began().Sub(j.QueuedAt).Seconds())
 	}
 
 	return n

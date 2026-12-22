@@ -73,7 +73,8 @@ func TestABuildsTokenAndApplicationAreRefusedWhereTheyDoNotBelong(t *testing.T) 
 			[]nodeapi.WorkspaceDelivery{aBuildToken("acme/other")}, nil, "to a build of acme/web"},
 		"two build tokens": {nodeapi.CommandGoldenHeld, app,
 			[]nodeapi.WorkspaceDelivery{aBuildToken("acme/web"), aBuildToken("acme/web")}, nil, "more than one"},
-		"a poll naming no application": {nodeapi.CommandGoldenHeld, nil, nil, nil, "names no application"},
+		"a build's token to a poll naming no application": {nodeapi.CommandGoldenHeld, nil,
+			[]nodeapi.WorkspaceDelivery{aBuildToken("acme/web")}, nil, "names no application"},
 		"an application on a workspace's start": {nodeapi.CommandWorkspaceLaunch, app, nil, nil,
 			"only a golden build, its poll or its capture"},
 		"an application that is refused": {nodeapi.CommandGoldenBuild, &broken, nil, nil,
@@ -310,5 +311,63 @@ func TestAnApplicationsBuildNamingRegistriesGoesOnlyToAProcessThatReadsThem(t *t
 
 	if res := <-answered; !res.OK {
 		t.Fatalf("the build answered %+v", res)
+	}
+}
+
+// A POLL OF A BUILD WITH NO APPLICATION (#2435) is handed to a process at the poll's wire, carrying
+// neither an application nor a delivery, and never to one below it.
+func TestAPollOfABuildWithNoApplicationIsHandedToItsNode(t *testing.T) {
+	t.Parallel()
+
+	for version, handed := range map[int]bool{
+		nodeapi.VersionApplicationStarts: true, nodeapi.VersionApplicationStarts - 1: false,
+	} {
+		p := New(slog.New(slog.DiscardHandler), deployment, time.Minute, WithRegistrar(&recordingRegistrar{}),
+			WithCommandTimeout(5*time.Second))
+		p.SetPollWindowForTest(50 * time.Millisecond)
+
+		node := releasedNode()
+		node.Provider = config.ProviderFirecracker
+		node.Version, node.MinVersion, node.Incarnation = version, nodeapi.MinVersion, "inc"
+
+		if _, err := p.Register(t.Context(), node); err != nil {
+			t.Fatalf("register at %d: %v", version, err)
+		}
+
+		answered := make(chan nodeapi.CommandResult, 1)
+
+		go func() {
+			res, _, err := p.WorkspaceCommand(t.Context(), "n1", nodeapi.CommandGoldenHeld,
+				nodeapi.WorkspaceCommand{Compute: "c1"}, WorkspaceDispatch{})
+			if err != nil {
+				res.Error = err.Error()
+			}
+
+			answered <- res
+		}()
+
+		waitForQueued(t, p, "n1")
+
+		cmd, took, err := p.Poll(t.Context(), "n1", "inc")
+		if err != nil || took != handed {
+			t.Fatalf("a process at %d was handed the poll %t, %v; want %t", version, took, err, handed)
+		}
+
+		if handed {
+			if cmd.Kind != nodeapi.CommandGoldenHeld || cmd.Workspace == nil || cmd.Workspace.Compute != "c1" ||
+				cmd.Workspace.Application != nil || len(cmd.Workspace.Deliveries) != 0 {
+				t.Errorf("the poll was handed as %+v, want its build alone", cmd.Workspace)
+			}
+
+			if err := p.Result("n1", "inc", nodeapi.CommandResult{ID: cmd.ID, OK: true}); err != nil {
+				t.Fatalf("result: %v", err)
+			}
+		}
+
+		if res := <-answered; res.OK != handed {
+			t.Errorf("the poll of a process at %d answered %+v, want it answered %t", version, res, handed)
+		} else if !handed && (res.Workspace == nil || !res.Workspace.NotAttempted) {
+			t.Errorf("the poll of a process at %d answered %+v, want it refused before it was handed over", version, res)
+		}
 	}
 }

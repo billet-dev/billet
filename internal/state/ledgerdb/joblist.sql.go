@@ -402,7 +402,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt, h.head_sha, h.head_branch, h.result,
        COALESCE(h.conclusion, '') AS conclusion, h.disruption, h.queued_at,
        COALESCE(h.assigned_at, '') AS assigned_at, COALESCE(h.started_at, '') AS started_at,
-       COALESCE(h.finished_at, '') AS finished_at, h.result_at, h.github_queued_at, h.vcpu, h.memory,
+       COALESCE(h.finished_at, '') AS finished_at, h.result_at, h.github_queued_at, h.github_started_at, h.vcpu, h.memory,
        h.image_cache, h.actions_cache, h.sticky_cache, h.git_cache, h.bazel_cache, h.go_cache,
        h.npm_cache,
        CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
@@ -458,6 +458,7 @@ type ListJobSummariesRow struct {
 	FinishedAt         string
 	ResultAt           string
 	GithubQueuedAt     string
+	GithubStartedAt    string
 	Vcpu               int64
 	Memory             int64
 	ImageCache         string
@@ -552,6 +553,7 @@ func (q *Queries) ListJobSummaries(ctx context.Context, arg ListJobSummariesPara
 			&i.FinishedAt,
 			&i.ResultAt,
 			&i.GithubQueuedAt,
+			&i.GithubStartedAt,
 			&i.Vcpu,
 			&i.Memory,
 			&i.ImageCache,
@@ -593,7 +595,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt, h.head_sha, h.head_branch, h.result,
        COALESCE(h.conclusion, '') AS conclusion, h.disruption, h.queued_at,
        COALESCE(h.assigned_at, '') AS assigned_at, COALESCE(h.started_at, '') AS started_at,
-       COALESCE(h.finished_at, '') AS finished_at, h.result_at, h.github_queued_at, h.vcpu, h.memory,
+       COALESCE(h.finished_at, '') AS finished_at, h.result_at, h.github_queued_at, h.github_started_at, h.vcpu, h.memory,
        h.image_cache, h.actions_cache, h.sticky_cache, h.git_cache, h.bazel_cache, h.go_cache,
        h.npm_cache,
        CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
@@ -640,6 +642,7 @@ type ListRunJobSummariesRow struct {
 	FinishedAt         string
 	ResultAt           string
 	GithubQueuedAt     string
+	GithubStartedAt    string
 	Vcpu               int64
 	Memory             int64
 	ImageCache         string
@@ -711,6 +714,7 @@ func (q *Queries) ListRunJobSummaries(ctx context.Context, arg ListRunJobSummari
 			&i.FinishedAt,
 			&i.ResultAt,
 			&i.GithubQueuedAt,
+			&i.GithubStartedAt,
 			&i.Vcpu,
 			&i.Memory,
 			&i.ImageCache,

@@ -22,7 +22,7 @@ import (
 // server.workspaces is configured: a deployment that stopped configuring it still
 // has computes charged until each is proved gone, and only this settles them.
 func newWorkspaceController(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane, deployment string,
-	kick *workspacectl.Kick, steering []workspacectl.Option,
+	cephHomes *controllerHomes, kick *workspacectl.Kick, steering []workspacectl.Option,
 ) (*workspacectl.Controller, error) {
 	var block *config.WorkspacesConfig
 	if cfg.Server != nil {
@@ -57,7 +57,7 @@ func newWorkspaceController(cfg *config.Config, a *alloc.Allocator, plane *nodep
 
 		opts = append(opts, workspacectl.WithHomes(homes))
 	case config.HomesCephFS:
-		homes, err := NewCephFSHomes(*cfg.Server.Workspaces.Homes.CephFS, deployment)
+		homes, err := cephHomes.client()
 		if err != nil {
 			return nil, err
 		}

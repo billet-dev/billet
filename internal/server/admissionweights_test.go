@@ -32,8 +32,8 @@ type waiterAt struct {
 func waitingInOrder(q *admissionQueue, waiters ...waiterAt) {
 	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 
-	for _, w := range waiters {
-		q.waiting[w.label] = waitingTier{since: at, where: w.where, progress: at}
+	for i := range waiters {
+		q.waiting[waiters[i].label] = waitingTier{since: at, where: waiters[i].where, progress: at}
 		at = at.Add(time.Minute)
 	}
 

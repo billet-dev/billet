@@ -658,8 +658,10 @@ func refusedDeliveries(kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand) 
 		if err := nodeapi.CheckCleared(body.ClearedTokens); err != nil {
 			return fmt.Sprintf("clears tokens that are refused: %v", err)
 		}
-	case kind == nodeapi.CommandGoldenHeld:
-		return "names no application, and a golden build's poll asks about one"
+	case kind == nodeapi.CommandGoldenHeld && len(deliveries) > 0:
+		// A POLL OF A BUILD WITH NO APPLICATION (#2435) asks where it is and carries nothing: a build's
+		// token is held to its application's repository.
+		return "carries a delivery and names no application, and a golden build's token is its application's"
 	}
 
 	kinds := make(map[string]bool, len(deliveries))

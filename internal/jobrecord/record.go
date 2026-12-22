@@ -56,11 +56,14 @@ type Record struct {
 	// null where an end is not recorded, never zero.
 	WaitMillis *int64 `json:"wait_ms"`
 	RunMillis  *int64 `json:"run_ms"`
-	// GitHubQueuedAt, GitHubScaleSetAssignedAt and GitHubRunnerAssignedAt are
-	// GitHub's clock; BoughtAt is when billet bought the lease, on billet's.
+	// GitHubQueuedAt, GitHubScaleSetAssignedAt, GitHubRunnerAssignedAt and
+	// GitHubStartedAt are GitHub's clock; the last is empty until billet has read
+	// GitHub's record of the job, and WaitMillis and RunMillis count from it once it
+	// has, where StartedAt is when billet heard of the start, seconds later; BoughtAt is when billet bought the lease, on billet's.
 	GitHubQueuedAt           string `json:"github_queued_at"`
 	GitHubScaleSetAssignedAt string `json:"github_scale_set_assigned_at"`
 	GitHubRunnerAssignedAt   string `json:"github_runner_assigned_at"`
+	GitHubStartedAt          string `json:"github_started_at"`
 	BoughtAt                 string `json:"bought_at"`
 	// LaunchedAt, RegisteredAt, CustodyAt, TeardownAt and QuarantinedAt are
 	// when the lease first entered each part of its life, on billet's clock; an
@@ -182,7 +185,7 @@ func Build(p Parts) Record {
 		Tests: TestsJSONOf(p.Tests), Window: p.Window, HeadSHA: rec.Job.HeadSHA, HeadBranch: rec.Job.HeadBranch,
 		Prediction: PredictionJSONOf(rec), PredictionUnavailable: rec.NotPredicted,
 		GitHubQueuedAt: rec.GitHubQueuedAt, GitHubScaleSetAssignedAt: rec.GitHubScaleSetAssignedAt,
-		GitHubRunnerAssignedAt: rec.GitHubRunnerAssignedAt, BoughtAt: rec.BoughtAt,
+		GitHubRunnerAssignedAt: rec.GitHubRunnerAssignedAt, GitHubStartedAt: rec.GitHubStartedAt, BoughtAt: rec.BoughtAt,
 		DetailRetiredAt: rec.DetailRetiredAt, SeriesRetiredAt: rec.SeriesRetiredAt,
 		GitHubRunID: rec.GitHubRunID, RunAttempt: rec.Job.RunAttempt,
 		LaunchedAt: rec.LaunchedAt, RegisteredAt: rec.RegisteredAt,

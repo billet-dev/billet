@@ -84,7 +84,7 @@ func loggedListeners(t *testing.T, tiers []config.Tier, vcpu int, order config.A
 	lines := &logLines{}
 	logger := slog.New(slog.NewJSONHandler(lines, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	s := New(a, nil, tiers, "refusal-test", logger, WithNodeRunner(&launchLog{}), WithAdmissionOrder(order))
+	s := New(a, nil, tiers, "refusal-test", logger, WithNodeRunner(&launchLog{}), WithAdmissionOrder(order), lineAtOnce)
 
 	listeners := make([]*Listener, 0, len(tiers))
 	for i := range tiers {
@@ -294,7 +294,7 @@ func TestAFailedLaunchLeavesItsJobCountedAsWaiting(t *testing.T) {
 	registerHost(t, a)
 
 	s := New(a, nil, tiers, "failed-launch-test", slog.New(slog.DiscardHandler),
-		WithNodeRunner(refusingLaunch{}), WithAdmissionOrder(config.AdmissionFair))
+		WithNodeRunner(refusingLaunch{}), WithAdmissionOrder(config.AdmissionFair), lineAtOnce)
 	l := NewListener(a, tiers[0].Label, &fakeSession{}, s.listenerOpts(nil)...)
 
 	// GitHub's statistics as last confirmed an hour ago: the count must carry

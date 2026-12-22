@@ -666,7 +666,7 @@ func alertJob(row *alloc.AlertJob) alerts.Job {
 	return alerts.Job{LeaseID: row.LeaseID, Tier: row.Tier, Node: row.Node, Repository: row.Repository,
 		WorkflowRef: row.WorkflowRef, JobName: row.JobName, RunID: row.RunID, Result: row.Result,
 		Disruption: row.Disruption, Rerun: row.Rerun, HeadBranch: row.HeadBranch, StartedAt: row.StartedAt,
-		ResultAt: row.ResultAt, QueuedAt: row.QueuedAt, FinishedAt: row.FinishedAt, StrandedAt: row.StrandedAt}
+		ResultAt: row.ResultAt, QueuedAt: row.QueuedAt, BeganAt: row.BeganAt, FinishedAt: row.FinishedAt, StrandedAt: row.StrandedAt}
 }
 
 // narrowAlert asks GitHub what a rule needs beyond the ledger, and says what the

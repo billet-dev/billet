@@ -15,16 +15,16 @@ import (
 	"github.com/billet-dev/billet/internal/durablefile"
 )
 
-// learned is the rates a run of the shaper last set and the lines it found,
-// kept under the unit's StateDirectory: a restart of the unit, which every
-// upgrade causes, finds it, and so does the next boot. Before it, every restart
-// started each direction at the ceiling again, and a gateway that drops rather
-// than queues went unprotected until the line was cut back down (#493). Boot is
-// the kernel's boot ID when they were set, which says whether the interface's
-// index is still comparable; Addr is its hardware address, which a boot does not
-// renumber. At is when they were set, said in the log; how long ago changes
-// nothing, since a line that has changed since is found again as any is.
-// Format is learnedFormat in every record this shaper writes.
+// learned is the rates a run of the shaper last set and the lines it found, kept under
+// the unit's StateDirectory: a restart of the unit, or the billet an upgrade puts in
+// its place, finds it, and so does the next boot. Before it, every restart started each
+// direction at the ceiling again, and a gateway that drops rather than queues went
+// unprotected until the line was cut back down (#493). Boot is the kernel's boot ID
+// when they were set, which says whether the interface's index is still comparable;
+// Addr is its hardware address, which a boot does not renumber. At is when they were
+// set, said in the log; how long ago changes nothing, since a line that has changed
+// since is found again as any is. Format is learnedFormat in every record this shaper
+// writes.
 type learned struct {
 	Format int         `json:"format"`
 	Iface  string      `json:"interface"`

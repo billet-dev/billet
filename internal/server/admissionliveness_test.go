@@ -185,7 +185,7 @@ func TestAWaiterMidLaunchHoldsTheLineOnlyWithinTheAllowance(t *testing.T) {
 	registerHost(t, a)
 
 	runner := &slowLauncher{tier: "b-large", began: make(chan struct{}), release: make(chan struct{})}
-	s := New(a, nil, tiers, "order-test", nil, WithNodeRunner(runner), WithAdmissionOrder(config.AdmissionFair))
+	s := New(a, nil, tiers, "order-test", nil, WithNodeRunner(runner), WithAdmissionOrder(config.AdmissionFair), lineAtOnce)
 	small := NewListener(a, tiers[0].Label, &fakeSession{}, s.listenerOpts(nil)...)
 	large := NewListener(a, tiers[1].Label, &fakeSession{}, s.listenerOpts(nil)...)
 

@@ -128,7 +128,7 @@ func TestAControlPlaneWithoutAWorkspacesAppCreatesNothing(t *testing.T) {
 
 	a := bareAllocator(t)
 
-	ctl, err := newWorkspaceController(workspacesConfig(""), a, nil, ctlDeployment, nil, nil)
+	ctl, err := newWorkspaceController(workspacesConfig(""), a, nil, ctlDeployment, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("newWorkspaceController: %v", err)
 	}
@@ -305,7 +305,7 @@ func TestTheAssembledControllerProvesThroughTheWorkspacesApp(t *testing.T) {
 
 	a := bareAllocator(t)
 
-	ctl, err := newWorkspaceController(workspacesConfig(writeTestKey(t)), a, nil, ctlDeployment, nil, nil)
+	ctl, err := newWorkspaceController(workspacesConfig(writeTestKey(t)), a, nil, ctlDeployment, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("newWorkspaceController: %v", err)
 	}
@@ -401,7 +401,7 @@ func TestAnAbsentWorkspacesKeyRefusesOnlyTheCreate(t *testing.T) {
 	a := bareAllocator(t)
 
 	ctl, err := newWorkspaceController(workspacesConfig(filepath.Join(t.TempDir(), "gone.pem")), a, nil,
-		ctlDeployment, nil, nil)
+		ctlDeployment, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("an absent workspaces key stopped the controller's assembly: %v", err)
 	}
