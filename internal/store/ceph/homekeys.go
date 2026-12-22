@@ -28,18 +28,6 @@ type ListedKeys struct {
 	Foreign []string
 }
 
-// HomeNames is every home the cluster lists in the homes' group, in order. Anything in the group not
-// named as a home is (the generations' marker, a deployment's) is left out; whose each home is, its name does
-// not say.
-func (h *Homes) HomeNames(ctx context.Context) ([]string, error) {
-	names, err := h.groupNames(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	return slices.DeleteFunc(names, func(name string) bool { return !homeNameRe.MatchString(name) }), nil
-}
-
 // HomeKeys lists the keys of the home named name, at the one cluster the listing is bound to.
 func (h *Homes) HomeKeys(ctx context.Context, name string) (ListedKeys, error) {
 	if !homeNameRe.MatchString(name) {

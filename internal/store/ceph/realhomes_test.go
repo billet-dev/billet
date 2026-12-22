@@ -53,6 +53,12 @@ func TestAnOwnersHomeIsClosedToAnotherOwner(t *testing.T) {
 	// A deployment of this run's own, so its homes are named apart from any other's.
 	deployment := strings.Repeat("0", 16) + strings.Repeat("a", 6) + time.Now().UTC().Format("0601021504")
 
+	t.Cleanup(func() {
+		if err := realsandbox.DropHomesMarkers(t, deployment); err != nil {
+			t.Errorf("%v", err)
+		}
+	})
+
 	h, err := NewHomes(cfg, deployment)
 	if err != nil {
 		t.Fatalf("NewHomes: %v", err)

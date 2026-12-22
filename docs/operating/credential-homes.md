@@ -65,9 +65,13 @@ The host role does steps 1 to 4 on the control plane's host when `billet_config`
 
 A volume and its group hold one deployment's homes. A second one configured with them could read and revoke the first one's keys, so the volume says whose it is ([#2436](https://github.com/billet-dev/billet/issues/2436)): before its first home, a deployment puts an empty subvolume in the group named `billet-deployment-<its id>`, which holds nothing and is given no key. The provisioning identity's caps above already allow it.
 
-**While another deployment's marker is in the group**, billet makes no home there, gives no key, removes no home, sweeps no key, and `billet check` fails. A workspace that needs its home does not start: a new one fails, and a suspended one stays as it is. Workspaces already running keep running, and their keys are still revoked when they end. If two deployments mark one group at the same moment, both are refused.
+**While another deployment's marker is in the group**, billet makes no home there, gives no key, removes no home, sweeps no key, and `billet check` fails, as it does when it cannot tell whose the volume is. A workspace that needs its home does not start: a new one fails, and a suspended one stays as it is. Workspaces already running keep running, and their keys are still revoked when they end. If two deployments mark one group at the same moment, both are refused.
 
-A refusal names the other deployment's id. If both deployments are in use, give this one a volume of its own. If the other is gone for good, take its marker away yourself, since billet never removes another deployment's:
+A refusal names the other deployment's id. Billet never removes another deployment's marker, so that is yours to do, and only on proof the other no longer uses the volume.
+
+**If both deployments are in use**, one of them moves to a volume of its own. Where only the other's marker is there, this one simply takes another volume. Where both markers are there, choose the one that leaves: end its workspaces first, wait until its controller has revoked their keys (`billet check` on its host then counts none owed), change its `server.workspaces.homes.cephfs`, restart its controller and any standby, and confirm with `billet check` there that it reads the new volume. Homes do not move with it. Then remove its marker from the old volume as in step 2 below, and run `billet check` on the one that stays.
+
+**If the other is gone for good:**
 
 1. **Prove the other is retired.** Its control plane is stopped and will not start again, its standby too, and no host runs a VMM of its workspaces (`billet-<compute>`). The cluster cannot tell you any of this. If you cannot prove it, stop here: with its marker gone, nothing stops both from using the volume.
 2. **Remove its marker by its exact name**, with an administrator's key: `ceph fs subvolume rm <volume> billet-deployment-<the other's id> --group_name <group>`.

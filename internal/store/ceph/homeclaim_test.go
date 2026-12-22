@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/billet-dev/billet/internal/deploymentid"
 	"github.com/billet-dev/billet/internal/realsandbox"
 )
 
@@ -21,11 +20,12 @@ const (
 
 func none(string) bool { return false }
 
-func (f *homesFake) lists(name string) bool {
+// marked says this deployment's marker is in the group.
+func (f *homesFake) marked() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return slices.Contains(f.listed, name)
+	return slices.Contains(f.listed, deploymentMarker+homesDeployment)
 }
 
 // THE REAL TESTS' SANDBOX REMOVES THE MARKERS THIS PACKAGE MAKES, by the same name.
@@ -65,8 +65,8 @@ func TestTheFirstHomeMarksTheVolumeAsItsDeployments(t *testing.T) {
 		t.Errorf("the marker was made at %v of:\n%s\nwant once, before the home", made, strings.Join(f.commands(), "\n"))
 	}
 
-	if ours, err := h.Claimed(t.Context()); err != nil || !ours {
-		t.Errorf("Claimed = %v, %v, want this deployment's", ours, err)
+	if claims, err := h.Claimed(t.Context()); err != nil || !claims.Ours {
+		t.Errorf("Claimed = %+v, %v, want this deployment's", claims, err)
 	}
 }
 
@@ -84,7 +84,7 @@ func TestAnotherDeploymentsVolumeIsRefused(t *testing.T) {
 		_, stated := h.State(t.Context(), homeOwner)
 		removed := h.Remove(t.Context(), homeOwner, HomeState{Incarnation: homeIncarnation}, strings.Repeat("a", 32),
 			func(ctx context.Context) (context.Context, context.CancelFunc, error) { return ctx, func() {}, nil })
-		claimed := h.Claim(t.Context(), func(string) bool { return true }, func(context.Context) error { return nil })
+		_, claimed := h.Claim(t.Context(), func(string) bool { return true }, func(context.Context) error { return nil })
 		_, asked := h.Claimed(t.Context())
 
 		for what, err := range map[string]error{"Ensure": ensured, "State": stated, "Remove": removed, "Claim": claimed,
@@ -122,10 +122,16 @@ func TestTwoDeploymentsThatMarkAVolumeAtOnceAreBothRefused(t *testing.T) {
 		}
 	}
 
-	_, err := newTestHomes(t, f).Ensure(t.Context(), homeOwner, homeCompute)
-	if !errors.Is(err, ErrAnotherDeployment) || !f.lists(deploymentMarker+homesDeployment) {
-		t.Errorf("Ensure: %v, own marker there %v, want the refusal and the marker kept", err,
-			f.lists(deploymentMarker+homesDeployment))
+	h := newTestHomes(t, f)
+
+	_, err := h.Ensure(t.Context(), homeOwner, homeCompute)
+	if !errors.Is(err, ErrAnotherDeployment) || !f.marked() {
+		t.Errorf("Ensure: %v, own marker there %v, want the refusal and the marker kept", err, f.marked())
+	}
+
+	// BY THE CLAIM, before anything of the home's: the last look before a key would refuse it too, too late.
+	if indexOf(f.commands(), "fs subvolume info homes "+h.Name(homeOwner)) >= 0 {
+		t.Errorf("a home was begun in a volume two deployments marked:\n%s", strings.Join(f.commands(), "\n"))
 	}
 
 	other, err := NewHomes(homesConfig(), otherDeployment, withHomesRunner(f.run))
@@ -168,22 +174,21 @@ func TestAVolumeIsMarkedOnlyWhileEveryHomeInItIsProvedOurs(t *testing.T) {
 	f.listed = []string{generationsMarker, strangersHome}
 	h := newTestHomes(t, f)
 
-	if err := h.Claim(t.Context(), none, never); err != nil || f.lists(deploymentMarker+homesDeployment) {
+	if _, err := h.Claim(t.Context(), none, never); err != nil || f.marked() {
 		t.Errorf("Claim: %v, want no error and no marker beside a home not proved ours", err)
 	}
 
-	if ours, err := h.Claimed(t.Context()); err != nil || ours {
-		t.Errorf("Claimed = %v, %v, want unmarked", ours, err)
+	if claims, err := h.Claimed(t.Context()); err != nil || claims.Ours {
+		t.Errorf("Claimed = %+v, %v, want unmarked", claims, err)
 	}
 
 	proved := func(home string) bool { return home == strangersHome }
-	if err := h.Claim(t.Context(), proved, never); err != nil || !f.lists(deploymentMarker+homesDeployment) {
+	if _, err := h.Claim(t.Context(), proved, never); err != nil || !f.marked() {
 		t.Errorf("Claim: %v, want the marker once every home is proved ours", err)
 	}
 }
 
-// THE MARKER IS MADE ONLY ON READY'S WORD, by a client that names a deployment, and believed only once listed; a
-// group whose listing could not be read, or that holds a marker naming no deployment, is could-not-tell.
+// THE MARKER IS MADE ONLY ON READY'S WORD, and believed only once listed; a group whose listing could not be read, or that holds a marker naming no deployment, is could-not-tell.
 func TestAVolumesMarkerIsNeverGuessed(t *testing.T) {
 	t.Parallel()
 
@@ -193,30 +198,22 @@ func TestAVolumesMarkerIsNeverGuessed(t *testing.T) {
 	f := newHomesFake()
 	f.listed = nil
 
-	if err := newTestHomes(t, f).Claim(t.Context(), none, func(context.Context) error { return lost }); !errors.Is(err,
+	if _, err := newTestHomes(t, f).Claim(t.Context(), none, func(context.Context) error { return lost }); !errors.Is(err,
 		lost) || len(f.listed) != 0 {
 		t.Errorf("a refused fence: %v, listed %v, want its refusal and nothing made", err, f.listed)
 	}
 
-	preflight, err := NewHomes(homesConfig(), deploymentid.Preflight, withHomesRunner(f.run))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := preflight.Claim(t.Context(), none, never); err == nil || len(f.listed) != 0 {
-		t.Errorf("a client that names no deployment: %v, listed %v, want an error and nothing made", err, f.listed)
-	}
-
 	for name, answer := range map[string]reply{
-		"unread":            {err: errors.New("timed out")},
-		"names no one":      {out: []byte(`[{"name":"billet-deployment-x"}]`)},
+		"unread": {err: errors.New("timed out")},
+		"names no one": {out: []byte(`[{"name":"` + deploymentMarker + homesDeployment +
+			`"},{"name":"billet-deployment-x"}]`)},
 		"never lists it":    {out: []byte(`[]`)},
 		"not what it lists": {out: []byte(`null`)},
 	} {
 		f := newHomesFake()
 		f.answer["fs subvolume ls homes --group_name billet"] = answer
 
-		if err := newTestHomes(t, f).Claim(t.Context(), none, never); err == nil || errors.Is(err, ErrAnotherDeployment) {
+		if _, err := newTestHomes(t, f).Claim(t.Context(), none, never); err == nil || errors.Is(err, ErrAnotherDeployment) {
 			t.Errorf("%s: Claim = %v, want could not tell", name, err)
 		}
 	}

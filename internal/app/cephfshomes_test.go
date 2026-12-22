@@ -544,18 +544,18 @@ func (f *fakeCephClient) PinWhere(ctx context.Context) (context.Context, string,
 }
 
 // Claimed and Claim say whose the homes' group is.
-func (f *fakeCephClient) Claimed(context.Context) (bool, error) {
+func (f *fakeCephClient) Claimed(context.Context) (ceph.HomesClaims, error) {
 	if f.another {
-		return false, ceph.ErrAnotherDeployment
+		return ceph.HomesClaims{}, ceph.ErrAnotherDeployment
 	}
 
-	return true, nil
+	return ceph.HomesClaims{Ours: true}, nil
 }
 
-func (f *fakeCephClient) Claim(ctx context.Context, _ func(string) bool, _ func(context.Context) error) error {
-	_, err := f.Claimed(ctx)
-
-	return err
+func (f *fakeCephClient) Claim(ctx context.Context, _ func(string) bool, _ func(context.Context) error) (
+	ceph.HomesClaims, error,
+) {
+	return f.Claimed(ctx)
 }
 
 // ANOTHER DEPLOYMENT'S VOLUME IS SAID IN THE CONTROLLER'S WORDS (#2436): a start is refused its home rather than left
@@ -563,7 +563,8 @@ func (f *fakeCephClient) Claim(ctx context.Context, _ func(string) bool, _ func(
 func TestTheCephFSHomesAdapterSaysAVolumeIsAnotherDeployments(t *testing.T) {
 	t.Parallel()
 
-	homes := &CephFSHomes{homes: &fakeCephClient{another: true}}
+	homes := &CephFSHomes{homes: &fakeCephClient{another: true,
+		wheres: []string{"cephfs 3ca15a40-d93c-4e23-8289-ff75d0d39b85 homes/billet"}}}
 	ws := workspace.Workspace{OrganisationID: 9, OwnerID: 10}
 
 	if _, err := homes.Home(t.Context(), ws, workspace.Compute{ID: "0123456789abcdef0123456789abcdef"}); !errors.Is(err,
@@ -571,17 +572,16 @@ func TestTheCephFSHomesAdapterSaysAVolumeIsAnotherDeployments(t *testing.T) {
 		t.Errorf("Home: %v, want the home refused", err)
 	}
 
-	_, claimed := homes.HomesClaimed(t.Context())
-	claim := homes.ClaimHomes(t.Context(), func(string) bool { return true })
+	_, claimed := homes.HomesListed(t.Context())
+	_, claim := homes.ClaimHomes(t.Context(), func(string) bool { return true },
+		func(context.Context) error { return nil })
 
 	if !errors.Is(claimed, workspacectl.ErrAnotherDeployment) || !errors.Is(claim, workspacectl.ErrAnotherDeployment) {
-		t.Errorf("HomesClaimed: %v, ClaimHomes: %v, want another deployment's", claimed, claim)
+		t.Errorf("HomesListed: %v, ClaimHomes: %v, want another deployment's", claimed, claim)
 	}
 }
 
-// HomeNames and HomeKeys list nothing: no test over this fake sweeps.
-func (*fakeCephClient) HomeNames(context.Context) ([]string, error) { return nil, nil }
-
+// HomeKeys lists nothing: no test over this fake sweeps.
 func (*fakeCephClient) HomeKeys(context.Context, string) (ceph.ListedKeys, error) {
 	return ceph.ListedKeys{}, nil
 }

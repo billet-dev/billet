@@ -257,7 +257,8 @@ func TestTheControlPlanesCheckAsksAboutCephFSHomes(t *testing.T) {
 		"if err := checkCephHomes(ctx, env, *cfg.Server.Workspaces.Homes.CephFS); err != nil {\n\t\t\t\treturn report, err",
 		"reportOwedHomeKeys(ctx, env, a)",
 		"keys, err := app.ReportHomeKeys(ctx, cfg, a, db)\n\t\t\treportHomeKeys(env, cfg.Server.Workspaces.Homes.CephFS, keys, err)",
-		"if errors.Is(err, workspacectl.ErrAnotherDeployment) {\n\t\t\t\treturn report, ",
+		"marked, err := app.HomesVolumeMarked(ctx, cfg)\n\t\t\tif err != nil {\n\t\t\t\treturn report, ",
+		"reportHomesVolume(env, cfg.Server.Workspaces.Homes.CephFS, marked)",
 	} {
 		if strings.Count(string(body), call) != 1 {
 			t.Errorf("check.go does not hold exactly once:\n%s", call)
@@ -359,8 +360,6 @@ func TestTheHomesCheckNamesTheKeysTheLedgerDoesNotHold(t *testing.T) {
 			[]string{"fs subvolume authorized_list", "> /dev/null"}},
 		{"no answer", app.HomeKeysReport{}, errors.New("timed out"), []string{"could not tell", "timed out"}},
 		{"nothing", app.HomeKeysReport{}, nil, nil},
-		{"unmarked", app.HomeKeysReport{Unmarked: true}, nil, []string{"volume homes, group billet is not marked"}},
-		{"another's", app.HomeKeysReport{}, workspacectl.ErrAnotherDeployment, nil},
 	} {
 		var out bytes.Buffer
 
@@ -419,6 +418,23 @@ func TestTheHomesCheckWarnsOfWhatLosingAHostWouldDo(t *testing.T) {
 			if strings.Contains(out.String(), not) {
 				t.Errorf("%s: the report says %q:\n%s", name, not, out.String())
 			}
+		}
+	}
+}
+
+// A VOLUME NO DEPLOYMENT HAS MARKED IS SAID, and a marked one is not (#2436).
+func TestTheHomesCheckSaysAVolumeIsNotMarked(t *testing.T) {
+	t.Parallel()
+
+	cfg := homesFSConfig()
+
+	for marked, want := range map[bool]string{true: "", false: "volume homes, group billet is not marked"} {
+		var out bytes.Buffer
+
+		reportHomesVolume(cli.Env{Stdout: &out, Stderr: &out}, &cfg, marked)
+
+		if (want == "" && out.Len() != 0) || !strings.Contains(out.String(), want) {
+			t.Errorf("marked %v: the check said %q, want %q", marked, out.String(), want)
 		}
 	}
 }

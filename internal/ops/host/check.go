@@ -30,7 +30,6 @@ import (
 	"github.com/billet-dev/billet/internal/sealing"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/wirecert"
-	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // checkOptions is what a caller asks one check run to do. A struct rather than
@@ -564,14 +563,18 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 				return report, err
 			}
 
+			// NO OTHER DEPLOYMENT'S VOLUME (#2436), and not advisory: no home is given in one, nor where that could
+			// not be told.
+			marked, err := app.HomesVolumeMarked(ctx, cfg)
+			if err != nil {
+				return report, fmt.Errorf("server.workspaces.homes.cephfs: whose the homes' volume is: %w", err)
+			}
+
+			reportHomesVolume(env, cfg.Server.Workspaces.Homes.CephFS, marked)
+
 			// THE KEYS THE LEDGER DOES NOT ACCOUNT FOR (#1279), advisory.
 			keys, err := app.ReportHomeKeys(ctx, cfg, a, db)
 			reportHomeKeys(env, cfg.Server.Workspaces.Homes.CephFS, keys, err)
-
-			// ANOTHER DEPLOYMENT'S VOLUME IS NOT ADVISORY (#2436): no home is given in it.
-			if errors.Is(err, workspacectl.ErrAnotherDeployment) {
-				return report, fmt.Errorf("server.workspaces.homes.cephfs: %w", err)
-			}
 		}
 
 		// NOT ON THE UPGRADE'S QUIESCENT PROBE, whose stopped-service window pays for

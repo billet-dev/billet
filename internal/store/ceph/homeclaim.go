@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -22,19 +21,17 @@ import (
 // listing holds both.
 const deploymentMarker = "billet-deployment-"
 
-var deploymentMarkerRe = regexp.MustCompile(`^` + deploymentMarker + `([0-9a-f]{32})$`)
-
 // ErrAnotherDeployment is a homes volume and group another deployment's marker is in: nothing is given, removed or
 // swept there while it is.
 var ErrAnotherDeployment = errors.New("ceph: another deployment keeps its credential homes in this volume and group")
 
-// HomesClaims are the deployments whose markers are in the homes' group.
+// HomesClaims is the homes' group as one listing shows it: whose markers are in it, and the homes.
 type HomesClaims struct {
-	// Ours says this deployment's is there, and Others are the rest, by their ids.
+	// Ours says this deployment's marker is there, and Others are the rest, by their ids.
 	Ours   bool
 	Others []string
-	// homes are the homes there, whosever each is, by their names.
-	homes []string
+	// Homes are the homes there, whosever each is, by their names, in order.
+	Homes []string
 }
 
 // groupNames is every subvolume of the homes' group, in order.
@@ -79,16 +76,18 @@ func (h *Homes) Claims(ctx context.Context) (HomesClaims, error) {
 	var claims HomesClaims
 
 	for _, name := range names {
-		switch m := deploymentMarkerRe.FindStringSubmatch(name); {
-		case m != nil && m[1] == h.deployment:
-			claims.Ours = true
-		case m != nil:
-			claims.Others = append(claims.Others, m[1])
-		case strings.HasPrefix(name, deploymentMarker):
+		id, marker := strings.CutPrefix(name, deploymentMarker)
+
+		switch {
+		case marker && deploymentid.Validate(id) != nil:
 			return HomesClaims{}, fmt.Errorf("ceph: %s in the homes' group names no deployment, so whose the group is "+
 				"could not be told", name)
+		case marker && id == h.deployment:
+			claims.Ours = true
+		case marker:
+			claims.Others = append(claims.Others, id)
 		case homeNameRe.MatchString(name):
-			claims.homes = append(claims.homes, name)
+			claims.Homes = append(claims.Homes, name)
 		}
 	}
 
@@ -108,74 +107,65 @@ func (h *Homes) notAnothers(claims HomesClaims) error {
 			id, h.cfg.Group))
 	}
 
-	return fmt.Errorf("%w: volume %s, group %s holds the marker of %s, and this deployment is %s; give this one a "+
+	this := "this deployment is " + h.deployment
+	if h.deployment == deploymentid.Preflight {
+		this = "this host holds no deployment's identity yet"
+	}
+
+	return fmt.Errorf("%w: volume %s, group %s holds the marker of %s, and %s; give this one a "+
 		"volume of its own, or, only once the other is proved retired for good, remove its marker on a host that "+
 		"administers the cluster: %s (docs/operating/credential-homes.md, One volume for each deployment)",
-		ErrAnotherDeployment, h.cfg.FS, h.cfg.Group, strings.Join(claims.Others, ", "), h.deployment,
+		ErrAnotherDeployment, h.cfg.FS, h.cfg.Group, strings.Join(claims.Others, ", "), this,
 		strings.Join(remove, ", "))
 }
 
-// Claimed says whether this deployment's marker is in the homes' group; ErrAnotherDeployment where another's is,
-// whether or not this one's is too.
-func (h *Homes) Claimed(ctx context.Context) (bool, error) {
+// Claimed is Claims, with ErrAnotherDeployment where another deployment's marker is there, whether or not this one's
+// is too.
+func (h *Homes) Claimed(ctx context.Context) (HomesClaims, error) {
 	claims, err := h.Claims(ctx)
 	if err != nil {
-		return false, err
+		return HomesClaims{}, err
 	}
 
-	return claims.Ours, h.notAnothers(claims)
+	return claims, h.notAnothers(claims)
 }
 
-// Claim puts this deployment's marker in the homes' group, asking ready just before, where no other's is there and
-// every home there is one proved says is this deployment's. A group holding a home that is not proved so is left
-// unmarked, which is no error: whose it is could not be told.
+// Claim puts this deployment's marker in the homes' group, asking ready just before, and answers the group as it was
+// listed last. It does so only where no other's is there and every home there is one proved says is this
+// deployment's. A group holding a home that is not proved so is left unmarked, which is no error: whose it is could
+// not be told.
 //
 // LISTED BEFORE, so a deployment configured by mistake with a volume another marked leaves no marker of its own to
 // refuse the other by; and LISTED AFTER, so of two that both found none, the later listing holds both.
 // NEITHER IS TAKEN BACK where both are: one that already found itself alone would go on under a marker its own
 // refused start removed, and the other then find itself alone too.
-func (h *Homes) Claim(ctx context.Context, proved func(home string) bool, ready func(context.Context) error) error {
-	// THE PREFLIGHT'S ID IS NO DEPLOYMENT'S, and marks nothing.
-	if h.deployment == deploymentid.Preflight {
-		return errors.New("ceph: a homes client that names no deployment claims no volume")
-	}
-
+func (h *Homes) Claim(ctx context.Context, proved func(home string) bool, ready func(context.Context) error) (
+	HomesClaims, error,
+) {
 	ctx, _, err := h.PinWhere(ctx)
 	if err != nil {
-		return err
+		return HomesClaims{}, err
 	}
 
-	claims, err := h.Claims(ctx)
-	if err != nil {
-		return err
-	}
-
-	if err := h.notAnothers(claims); err != nil {
-		return err
-	}
-
-	if claims.Ours || slices.ContainsFunc(claims.homes, func(home string) bool { return !proved(home) }) {
-		return nil
+	claims, err := h.Claimed(ctx)
+	if err != nil || claims.Ours || slices.ContainsFunc(claims.Homes, func(home string) bool { return !proved(home) }) {
+		return claims, err
 	}
 
 	if err := ready(ctx); err != nil {
-		return err
+		return HomesClaims{}, err
 	}
 
 	if _, err := h.cmd(ctx, "fs", "subvolume", "create", h.cfg.FS, deploymentMarker+h.deployment, "--group_name",
 		h.cfg.Group, "--mode", "0000"); err != nil {
-		return fmt.Errorf("ceph: this deployment's marker could not be put in the homes' group: %w", err)
+		return HomesClaims{}, fmt.Errorf("ceph: this deployment's marker could not be put in the homes' group: %w", err)
 	}
 
-	claims, err = h.Claims(ctx)
-
-	switch {
-	case err != nil:
-		return err
-	case !claims.Ours:
-		return fmt.Errorf("ceph: this deployment's marker was put in the homes' group %s and is not listed there",
+	claims, err = h.Claimed(ctx)
+	if err == nil && !claims.Ours {
+		err = fmt.Errorf("ceph: this deployment's marker was put in the homes' group %s and is not listed there",
 			h.cfg.Group)
 	}
 
-	return h.notAnothers(claims)
+	return claims, err
 }

@@ -110,6 +110,8 @@ func TestLiveAForgottenCephFSKeyIsRevoked(t *testing.T) {
 	ctx, conf, fuseImage, cephCfg := liveCephSetup(t)
 
 	// TWO DEPLOYMENTS MINTED FOR THIS RUN, over one volume and group.
+	var deployments []string
+
 	homesOf := func(which string) *CephFSHomes {
 		t.Helper()
 
@@ -117,6 +119,14 @@ func TestLiveAForgottenCephFSKeyIsRevoked(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+
+		t.Cleanup(func() {
+			if err := realsandbox.DropHomesMarkers(t, deployment); err != nil {
+				t.Errorf("%v", err)
+			}
+		})
+
+		deployments = append(deployments, deployment)
 
 		homes, err := NewCephFSHomes(cephCfg, deployment)
 		if err != nil {
@@ -191,7 +201,9 @@ func TestLiveAForgottenCephFSKeyIsRevoked(t *testing.T) {
 		t.Fatalf("the other deployment's give beside this one's marker: %v, want it refused", err)
 	}
 
-	realsandbox.DropHomesMarkers(t)
+	if err := realsandbox.DropHomesMarkers(t, deployments...); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := theirs.homes.EnsureFenced(ctx, stranger, liveCephComputeHeld, never); err != nil {
 		t.Fatalf("make the other deployment's key: %v", err)

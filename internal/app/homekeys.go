@@ -9,7 +9,9 @@ import (
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deploymentid"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/store/ceph"
 	"github.com/billet-dev/billet/internal/workspacectl"
 )
@@ -19,43 +21,70 @@ func (h *CephFSHomes) HomeName(owner nodeapi.HomeOwner) string {
 	return h.homes.Name(agentauth.Owner{Org: owner.Org, User: owner.User})
 }
 
-// HomeNames is every home the cluster lists in the homes' group (#1279).
-func (h *CephFSHomes) HomeNames(ctx context.Context) ([]string, error) {
-	if err := h.conf.ensure(); err != nil {
-		return nil, err
-	}
-
-	return h.homes.HomeNames(ctx)
+// HomesListed is every home the cluster lists in the homes' group (#1279), and whether the group holds this
+// deployment's marker (#2436).
+func (h *CephFSHomes) HomesListed(ctx context.Context) (workspacectl.ListedHomes, error) {
+	return h.listed(ctx, h.homes.Claimed)
 }
 
-// HomesClaimed says whether the homes' group holds this deployment's marker (#2436).
-func (h *CephFSHomes) HomesClaimed(ctx context.Context) (bool, error) {
+// ClaimHomes is HomesListed once this deployment's marker is in the homes' group, where every home there is proved
+// its own (#2436).
+func (h *CephFSHomes) ClaimHomes(ctx context.Context, proved func(home string) bool,
+	ready func(context.Context) error,
+) (workspacectl.ListedHomes, error) {
+	return h.listed(ctx, func(ctx context.Context) (ceph.HomesClaims, error) {
+		return h.homes.Claim(ctx, proved, ready)
+	})
+}
+
+// listed is what ask answers of the homes' group, on the one cluster it names.
+func (h *CephFSHomes) listed(ctx context.Context, ask func(context.Context) (ceph.HomesClaims, error)) (
+	workspacectl.ListedHomes, error,
+) {
 	if err := h.conf.ensure(); err != nil {
+		return workspacectl.ListedHomes{}, err
+	}
+
+	ctx, place, err := h.homes.PinWhere(ctx)
+	if err != nil {
+		return workspacectl.ListedHomes{}, err
+	}
+
+	claims, err := ask(ctx)
+
+	switch {
+	case errors.Is(err, ceph.ErrAnotherDeployment):
+		return workspacectl.ListedHomes{}, fmt.Errorf("%w: %w", workspacectl.ErrAnotherDeployment, err)
+	case err != nil:
+		return workspacectl.ListedHomes{}, err
+	}
+
+	return workspacectl.ListedHomes{Place: place, Ours: claims.Ours, Names: claims.Homes}, nil
+}
+
+// HomesVolumeMarked says whether the homes' volume and group cfg names are marked as this deployment's, for `billet
+// check`: ErrAnotherDeployment where another's marker is there, and any other error could not tell. IT ASKS THE LEDGER
+// NOTHING, since a control plane that never started has one bound to no deployment, and a host that holds no identity
+// yet is refused by any marker.
+func HomesVolumeMarked(ctx context.Context, cfg *config.Config) (bool, error) {
+	deployment, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
+
+	switch {
+	case err != nil:
+		return false, err
+	case !found:
+		deployment = deploymentid.Preflight
+	}
+
+	homes, err := NewCephFSHomes(*cfg.Server.Workspaces.Homes.CephFS, deployment)
+	if err != nil {
 		return false, err
 	}
+	defer homes.Close()
 
-	ours, err := h.homes.Claimed(ctx)
+	listed, err := homes.HomesListed(ctx)
 
-	return ours, anotherDeployment(err)
-}
-
-// anotherDeployment is err in workspacectl's words where it is ceph.ErrAnotherDeployment.
-func anotherDeployment(err error) error {
-	if errors.Is(err, ceph.ErrAnotherDeployment) {
-		return fmt.Errorf("%w: %w", workspacectl.ErrAnotherDeployment, err)
-	}
-
-	return err
-}
-
-// ClaimHomes puts this deployment's marker in the homes' group where every home there is proved its own (#2436).
-// UNFENCED: a controller replaced since names the same deployment, and its marker is its successor's.
-func (h *CephFSHomes) ClaimHomes(ctx context.Context, proved func(home string) bool) error {
-	if err := h.conf.ensure(); err != nil {
-		return err
-	}
-
-	return anotherDeployment(h.homes.Claim(ctx, proved, func(context.Context) error { return nil }))
+	return listed.Ours, err
 }
 
 // HomeKeys is every key the cluster lists of the home named name (#1279).
@@ -83,8 +112,6 @@ func (h *CephFSHomes) HomeKeys(ctx context.Context, name string) (workspacectl.H
 
 // HomeKeysReport is what the homes' cluster lists that the ledger does not account for (#1279).
 type HomeKeysReport struct {
-	// Unmarked says the store does not say its homes are this deployment's (#2436), nor another's.
-	Unmarked bool
 	// Unproved are the homes no owner the ledger holds has, by name with how many keys each has: another
 	// deployment's, or an owner's the ledger has no record of.
 	Unproved []UnprovedHome
@@ -137,13 +164,7 @@ func reportHomeKeys(ctx context.Context, homes workspacectl.HomeKeyLister, a *al
 	ctx, cancel := context.WithTimeout(ctx, homeKeysReportBudget)
 	defer cancel()
 
-	// ANOTHER DEPLOYMENT'S: nothing is swept there, so nothing of a sweep is reported.
-	claimed, err := homes.HomesClaimed(ctx)
-	if err != nil {
-		return HomeKeysReport{}, err
-	}
-
-	names, err := homes.HomeNames(ctx)
+	listed, err := homes.HomesListed(ctx)
 	if err != nil {
 		return HomeKeysReport{}, err
 	}
@@ -155,11 +176,11 @@ func reportHomeKeys(ctx context.Context, homes workspacectl.HomeKeyLister, a *al
 
 	ours := workspacectl.HomesOf(homes, owners)
 
-	out := HomeKeysReport{Unmarked: !claimed}
+	var out HomeKeysReport
 
-	for i, name := range names {
+	for i, name := range listed.Names {
 		if ctx.Err() != nil {
-			out.Unasked = len(names) - i
+			out.Unasked = len(listed.Names) - i
 
 			break
 		}

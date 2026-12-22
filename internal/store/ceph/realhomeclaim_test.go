@@ -45,7 +45,15 @@ func TestARealVolumeIsOneDeployments(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		h, err := NewHomes(cfg, hex.EncodeToString(id[:]))
+		deployment := hex.EncodeToString(id[:])
+
+		t.Cleanup(func() {
+			if err := realsandbox.DropHomesMarkers(t, deployment); err != nil {
+				t.Errorf("%v", err)
+			}
+		})
+
+		h, err := NewHomes(cfg, deployment)
 		if err != nil {
 			t.Fatalf("NewHomes: %v", err)
 		}
@@ -57,20 +65,27 @@ func TestARealVolumeIsOneDeployments(t *testing.T) {
 	ctx := t.Context()
 	never := func(context.Context) error { return nil }
 
-	if names, err := a.HomeNames(ctx); err != nil || len(names) != 0 {
-		t.Fatalf("the group holds the homes %v, %v; this test needs one that holds none", names, err)
+	// NOTHING OF ANYONE'S THERE BEFORE EACH ROUND, or a marker left by the last would decide it.
+	empty := func() {
+		t.Helper()
+
+		if claims, err := a.Claims(ctx); err != nil || claims.Ours || len(claims.Others)+len(claims.Homes) != 0 {
+			t.Fatalf("the group holds %+v, %v; this test needs one with no home and no marker", claims, err)
+		}
 	}
 
 	var both, one int
 
 	for range 20 {
+		empty()
+
 		var (
 			wg   sync.WaitGroup
 			errs [2]error
 		)
 
 		for i, h := range []*Homes{a, b} {
-			wg.Go(func() { errs[i] = h.Claim(ctx, none, never) })
+			wg.Go(func() { _, errs[i] = h.Claim(ctx, none, never) })
 		}
 
 		wg.Wait()
@@ -95,12 +110,14 @@ func TestARealVolumeIsOneDeployments(t *testing.T) {
 			both++
 		}
 
-		realsandbox.DropHomesMarkers(t)
+		if err := realsandbox.DropHomesMarkers(t, a.deployment, b.deployment); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	t.Logf("MEASURED: of 20 rounds, both were refused in %d and one in %d", both, one)
 
-	if err := a.Claim(ctx, none, never); err != nil {
+	if _, err := a.Claim(ctx, none, never); err != nil {
 		t.Fatalf("the first deployment's mark: %v", err)
 	}
 
@@ -111,7 +128,7 @@ func TestARealVolumeIsOneDeployments(t *testing.T) {
 	}
 
 	claims, err := a.Claims(ctx)
-	if err != nil || !claims.Ours || len(claims.Others) != 0 || len(claims.homes) != 0 {
+	if err != nil || !claims.Ours || len(claims.Others) != 0 || len(claims.Homes) != 0 {
 		t.Fatalf("after the refusal the group holds %+v, %v, want the first deployment's marker alone", claims, err)
 	}
 
@@ -140,9 +157,7 @@ func TestARealVolumeIsOneDeployments(t *testing.T) {
 		t.Fatalf("a home once the other's marker is gone: %v", err)
 	}
 
-	names, err := b.HomeNames(ctx)
-	if ours, cerr := b.Claimed(ctx); err != nil || cerr != nil || !ours || !slices.Equal(names, []string{b.Name(owner)}) {
-		t.Errorf("claimed %v, %v; homes %v, %v; want it marked, and its one home listed without the marker", ours, cerr,
-			names, err)
+	if claims, err := b.Claimed(ctx); err != nil || !claims.Ours || !slices.Equal(claims.Homes, []string{b.Name(owner)}) {
+		t.Errorf("the group holds %+v, %v; want it marked, and its one home listed without the marker", claims, err)
 	}
 }

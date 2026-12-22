@@ -250,7 +250,7 @@ func (h *Homes) EnsureFenced(ctx context.Context, owner agentauth.Owner, compute
 
 	// NO HOME WHERE ANOTHER DEPLOYMENT KEEPS ITS OWN (#2436), and a group with no home in it is this one's from
 	// here on; one that holds any is marked by the control plane's sweep, which knows whose each is.
-	if err := h.Claim(ctx, func(string) bool { return false }, ready); err != nil {
+	if _, err := h.Claim(ctx, func(string) bool { return false }, ready); err != nil {
 		return agentauth.Home{}, err
 	}
 

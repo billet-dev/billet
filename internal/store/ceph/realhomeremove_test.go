@@ -65,6 +65,13 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 
 	deployment := strings.Repeat("0", 16) + hex.EncodeToString(unique[:])
 
+	// SAID AND NOT FAILED: a run may be of an identity that may remove nothing.
+	t.Cleanup(func() {
+		if err := realsandbox.DropHomesMarkers(t, deployment); err != nil {
+			t.Logf("%v", err)
+		}
+	})
+
 	h, err := NewHomes(cfg, deployment)
 	if err != nil {
 		t.Fatalf("NewHomes: %v", err)
