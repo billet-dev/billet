@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/config"
@@ -84,8 +85,30 @@ func TestARealVolumeIsOneDeployments(t *testing.T) {
 			errs [2]error
 		)
 
+		// BOTH FOUND NO MARKER before either makes its own, or the round proves nothing of two at once.
+		var met sync.WaitGroup
+
+		met.Add(2)
+
+		together := make(chan struct{})
+
+		go func() { met.Wait(); close(together) }()
+
+		ready := func(ctx context.Context) error {
+			met.Done()
+
+			select {
+			case <-together:
+				return nil
+			case <-time.After(time.Minute):
+				return errors.New("the other deployment never came to make its marker")
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+
 		for i, h := range []*Homes{a, b} {
-			wg.Go(func() { _, errs[i] = h.Claim(ctx, none, never) })
+			wg.Go(func() { _, errs[i] = h.Claim(ctx, none, ready) })
 		}
 
 		wg.Wait()

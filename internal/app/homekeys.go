@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -73,7 +74,8 @@ func HomesVolumeMarked(ctx context.Context, cfg *config.Config) (bool, error) {
 	case err != nil:
 		return false, err
 	case !found:
-		deployment = deploymentid.Preflight
+		// AS ITS CONFIGURATION NAMES IT (#2367), or as none: a standby not started yet is its deployment's.
+		deployment = cmp.Or(cfg.Server.DeploymentID, deploymentid.Preflight)
 	}
 
 	homes, err := NewCephFSHomes(*cfg.Server.Workspaces.Homes.CephFS, deployment)
@@ -187,7 +189,7 @@ func reportHomeKeys(ctx context.Context, homes workspacectl.HomeKeyLister, a *al
 
 		_, proved := ours[name]
 
-		if err := reportHome(ctx, homes, a, name, proved, &out); err != nil {
+		if err := reportHome(ctx, homes, a, listed.Place, name, proved, &out); err != nil {
 			if errors.Is(err, workspacectl.ErrHomeKeysUnlistable) {
 				return HomeKeysReport{}, err
 			}
@@ -199,8 +201,8 @@ func reportHomeKeys(ctx context.Context, homes workspacectl.HomeKeyLister, a *al
 	return out, nil
 }
 
-func reportHome(ctx context.Context, homes workspacectl.HomeKeyLister, a *alloc.Allocator, name string, proved bool,
-	out *HomeKeysReport,
+func reportHome(ctx context.Context, homes workspacectl.HomeKeyLister, a *alloc.Allocator, place, name string,
+	proved bool, out *HomeKeysReport,
 ) error {
 	ctx, cancel := context.WithTimeout(ctx, homeKeysReportBound)
 	defer cancel()
@@ -208,6 +210,10 @@ func reportHome(ctx context.Context, homes workspacectl.HomeKeyLister, a *alloc.
 	listed, err := homes.HomeKeys(ctx, name)
 	if err != nil {
 		return err
+	}
+
+	if listed.Place != place {
+		return fmt.Errorf("its keys were listed at %s, and the homes at %s", listed.Place, place)
 	}
 
 	out.Foreign = append(out.Foreign, listed.Foreign...)

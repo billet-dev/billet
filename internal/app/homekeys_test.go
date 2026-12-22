@@ -288,6 +288,7 @@ func TestAChargedComputesUnrecordedKeyIsKept(t *testing.T) {
 	r := newListedHomesRun(t)
 	ctl, homes, clock, a, running := r.ctl, r.homes, r.clock, r.a, r.running
 	homes.place = "cephfs 0b7e5a40-d93c-4e23-8289-ff75d0d39b85 homes/billet"
+	homes.homesAt = homes.place
 
 	before := homes.asked
 	anHourOn(t, ctl, clock)
@@ -317,6 +318,7 @@ func TestAKeyRecordedWhileItsHomeIsListedIsAccountedFor(t *testing.T) {
 
 	r := newListedHomesRun(t)
 	r.homes.place = "cephfs 0b7e5a40-d93c-4e23-8289-ff75d0d39b85 homes/billet"
+	r.homes.homesAt = r.homes.place
 
 	staged := false
 	r.homes.listing = func() {
@@ -479,6 +481,20 @@ func TestKeysListedAtAnotherStoreAreNeverOwed(t *testing.T) {
 	}
 }
 
+// THE CHECK'S REPORT JUDGES NO KEY LISTED AT ANOTHER STORE THAN THE HOMES, as the sweep does not.
+func TestTheReportJudgesNoKeyListedAtAnotherStore(t *testing.T) {
+	t.Parallel()
+
+	r := newListedHomesRun(t)
+	r.homes.keys[r.ours] = append(r.homes.keys[r.ours], keyOf(lostCompute))
+	r.homes.place = "cephfs elsewhere"
+
+	report, err := reportHomeKeys(t.Context(), r.homes, r.a)
+	if err != nil || len(report.Unread) != 1 || len(report.Forgotten) != 0 {
+		t.Errorf("the report is %+v, %v, want the home unread and no key judged", report, err)
+	}
+}
+
 // `billet check` IS TOLD WHOSE THE HOMES' VOLUME IS WITHOUT A LEDGER (#2436): a control plane that never started, with
 // an identity or none yet, is refused by another deployment's marker, and a listing that could not be read is neither.
 func TestTheHomesVolumeIsJudgedBeforeAControlPlaneStarts(t *testing.T) {
@@ -506,20 +522,24 @@ func TestTheHomesVolumeIsJudgedBeforeAControlPlaneStarts(t *testing.T) {
 		dir, listing string
 		marked       bool
 		want         string
+		// named is server.deployment_id.
+		named string
 	}{
-		"marked ours":              {minted, `[{"name":"billet-deployment-` + mine + `"}]`, true, ""},
-		"unmarked":                 {minted, `[]`, false, ""},
-		"another's":                {minted, `[{"name":"` + other + `"}]`, false, "this deployment is " + mine},
-		"another's, no identity":   {t.TempDir(), `[{"name":"` + other + `"}]`, false, "holds no deployment's identity yet"},
-		"a listing that was not":   {minted, `null`, false, "not what"},
-		"a marker naming no one's": {minted, `[{"name":"billet-deployment-x"}]`, false, "could not be told"},
+		"a standby not started, named ours": {dir: t.TempDir(), marked: true, named: mine,
+			listing: `[{"name":"billet-deployment-` + mine + `"}]`},
+		"marked ours":              {dir: minted, listing: `[{"name":"billet-deployment-` + mine + `"}]`, marked: true, want: ""},
+		"unmarked":                 {dir: minted, listing: `[]`, marked: false, want: ""},
+		"another's":                {dir: minted, listing: `[{"name":"` + other + `"}]`, marked: false, want: "this deployment is " + mine},
+		"another's, no identity":   {dir: t.TempDir(), listing: `[{"name":"` + other + `"}]`, marked: false, want: "holds no deployment's identity yet"},
+		"a listing that was not":   {dir: minted, listing: `null`, marked: false, want: "not what"},
+		"a marker naming no one's": {dir: minted, listing: `[{"name":"billet-deployment-x"}]`, marked: false, want: "could not be told"},
 	} {
 		stub := "#!/bin/sh\ncase \"$*\" in *\"mon dump\"*) echo '" + monmap + "' ;; *) echo '" + tc.listing + "' ;; esac\n"
 		if err := forkSafeWriteFile(filepath.Join(bin, "ceph"), []byte(stub), 0o700); err != nil {
 			t.Fatal(err)
 		}
 
-		cfg := &config.Config{Server: &config.ServerConfig{IdentityDir: tc.dir, Workspaces: &config.WorkspacesConfig{
+		cfg := &config.Config{Server: &config.ServerConfig{IdentityDir: tc.dir, DeploymentID: tc.named, Workspaces: &config.WorkspacesConfig{
 			Homes: &config.HomesConfig{Backend: config.HomesCephFS, CephFS: &config.CephFSHomesConfig{ConfPath: conf,
 				FS: "homes", Group: "billet", User: "billet-homes", Size: config.GiB}}}}}
 

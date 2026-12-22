@@ -3,6 +3,8 @@ package ceph
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/config"
@@ -50,8 +51,13 @@ func TestAnOwnersHomeIsClosedToAnotherOwner(t *testing.T) {
 		KeyringPath: os.Getenv("BILLET_TEST_CEPHFS_KEYRING"), Size: 100 * config.MiB,
 	}
 
-	// A deployment of this run's own, so its homes are named apart from any other's.
-	deployment := strings.Repeat("0", 16) + strings.Repeat("a", 6) + time.Now().UTC().Format("0601021504")
+	// A deployment of this run's own, so its homes and its marker are named apart from any other's.
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		t.Fatal(err)
+	}
+
+	deployment := hex.EncodeToString(id[:])
 
 	t.Cleanup(func() {
 		if err := realsandbox.DropHomesMarkers(t, deployment); err != nil {

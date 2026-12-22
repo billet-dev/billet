@@ -258,6 +258,7 @@ func TestTheControlPlanesCheckAsksAboutCephFSHomes(t *testing.T) {
 		"reportOwedHomeKeys(ctx, env, a)",
 		"keys, err := app.ReportHomeKeys(ctx, cfg, a, db)\n\t\t\treportHomeKeys(env, cfg.Server.Workspaces.Homes.CephFS, keys, err)",
 		"marked, err := app.HomesVolumeMarked(ctx, cfg)\n\t\t\tif err != nil {\n\t\t\t\treturn report, ",
+		"if errors.Is(err, workspacectl.ErrAnotherDeployment) {\n\t\t\t\treturn report, ",
 		"reportHomesVolume(env, cfg.Server.Workspaces.Homes.CephFS, marked)",
 	} {
 		if strings.Count(string(body), call) != 1 {

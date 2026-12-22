@@ -30,6 +30,7 @@ import (
 	"github.com/billet-dev/billet/internal/sealing"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // checkOptions is what a caller asks one check run to do. A struct rather than
@@ -575,6 +576,11 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 			// THE KEYS THE LEDGER DOES NOT ACCOUNT FOR (#1279), advisory.
 			keys, err := app.ReportHomeKeys(ctx, cfg, a, db)
 			reportHomeKeys(env, cfg.Server.Workspaces.Homes.CephFS, keys, err)
+
+			// BUT ANOTHER DEPLOYMENT'S MARKER PUT THERE SINCE IS NOT.
+			if errors.Is(err, workspacectl.ErrAnotherDeployment) {
+				return report, fmt.Errorf("server.workspaces.homes.cephfs: %w", err)
+			}
 		}
 
 		// NOT ON THE UPGRADE'S QUIESCENT PROBE, whose stopped-service window pays for
