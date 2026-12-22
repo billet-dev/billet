@@ -2117,9 +2117,14 @@ const (
 	uplinkUnit = "billet-uplink.service"
 )
 
+// uplinkMoveWait is how long the transaction gives a shaper to become the installed
+// billet by itself, which it does within a second or so.
+const uplinkMoveWait = 5 * time.Second
+
 // uplinkRestartBound is how long the shaper's restart may take: systemd's
 // default stop and start bounds (TimeoutStopSec and TimeoutStartSec, ninety
-// seconds each, which the role's unit leaves alone) and the settle window.
+// seconds each, which the role's unit leaves alone), the wait for it to move by
+// itself and the settle windows.
 const uplinkRestartBound = 3*time.Minute + lifecycleDeadlineMargin
 
 // StopNode stops the node and proves it stopped.
@@ -3276,15 +3281,15 @@ func (h *systemdHost) ProveStable(ctx context.Context) error {
 	return nil
 }
 
-// RestartUplink restarts a running, enabled uplink shaper onto the installed
-// billet, and says what it did either way: the transaction replaces
-// /usr/bin/billet under it, and a shaper nobody restarts runs the release it
-// started from until it notices the replacement itself.
+// RestartUplink sees a running, enabled uplink shaper onto the installed billet,
+// and says what it did either way. A shaper becomes the binary installed over its
+// own within a second, with its shaping left in place (#2439), and is left alone;
+// one that has not is an earlier release's, or could not, and is restarted.
 func (h *systemdHost) RestartUplink(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, uplinkRestartBound)
 	defer cancel()
 
-	done, err := h.converge.RestartIfRunning(ctx, uplinkUnit)
+	done, err := h.converge.RestartUnlessMoved(ctx, uplinkUnit, installedBinary, uplinkMoveWait)
 	if err != nil {
 		return fmt.Errorf("restarting %s onto the installed billet: %w", uplinkUnit, err)
 	}

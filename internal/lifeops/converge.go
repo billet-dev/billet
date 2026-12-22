@@ -1775,6 +1775,57 @@ type Restarted struct {
 // THE RESTART RUNS UNDER THE CALLER'S CONTEXT AND NO DEADLINE OF ITS OWN, as a
 // start or a stop does: the caller derives the bound from the unit's.
 func (c *Converger) RestartIfRunning(ctx context.Context, unit string) (Restarted, error) {
+	return c.restartIfRunning(ctx, unit, nil)
+}
+
+// RestartUnlessMoved is RestartIfRunning for a unit whose process moves onto a
+// binary installed over its own by itself, as the uplink shaper does (#2439): one
+// found running the file at installed within settle, and holding it, is left
+// alone, because a restart would undo what moving kept in place. Anything else,
+// could-not-tell included, is restarted.
+func (c *Converger) RestartUnlessMoved(ctx context.Context, unit, installed string,
+	settle time.Duration,
+) (Restarted, error) {
+	return c.restartIfRunning(ctx, unit, func() bool {
+		return c.moved(ctx, unit, installed, settle) && c.ProveStable(ctx, unit) == nil
+	})
+}
+
+// movedEvery is how often moved asks.
+const movedEvery = 250 * time.Millisecond
+
+// moved is whether the unit's main process runs the file at installed, asked until
+// it does, the unit is no longer active, or settle has passed.
+func (c *Converger) moved(ctx context.Context, unit, installed string, settle time.Duration) bool {
+	for waited := time.Duration(0); ; waited += movedEvery {
+		props, err := c.inspector.properties(ctx, unit, "ActiveState", "MainPID")
+		if err != nil || first(props, "ActiveState") != "active" {
+			return false
+		}
+
+		want, err := os.Stat(installed)
+		if err != nil {
+			return false
+		}
+
+		pid, err := strconv.Atoi(first(props, "MainPID"))
+		if err != nil {
+			return false
+		}
+
+		if running, err := c.inspector.processExe(pid); err == nil && os.SameFile(want, running) {
+			return true
+		}
+
+		if waited >= settle || ctx.Err() != nil {
+			return false
+		}
+
+		c.stabilityWait(movedEvery)
+	}
+}
+
+func (c *Converger) restartIfRunning(ctx context.Context, unit string, moved func() bool) (Restarted, error) {
 	props, err := c.inspector.properties(ctx, unit, "LoadState", "UnitFileState", "ActiveState")
 	if err != nil {
 		return Restarted{}, fmt.Errorf("ask systemd about %s: %w", unit, err)
@@ -1806,6 +1857,10 @@ func (c *Converger) RestartIfRunning(ctx context.Context, unit string) (Restarte
 	default:
 		return Restarted{}, fmt.Errorf("systemd reports %s as ActiveState=%q, so billet cannot tell whether "+
 			"it runs", unit, active)
+	}
+
+	if moved != nil && moved() {
+		return Restarted{How: "it runs the installed binary already, and still did after the settle window"}, nil
 	}
 
 	if _, err := c.inspector.exec(ctx, []string{"restart", "--", unit}); err != nil {
