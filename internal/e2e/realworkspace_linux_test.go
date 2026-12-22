@@ -187,8 +187,8 @@ func (env realWorkspaceHost) volumeListed(t *testing.T, volume string) bool {
 	return slices.Contains(names, volume)
 }
 
-// tidy runs rbd as the test's client for a cleanup, on ctx, and logs a failure: one
-// whose subject is already gone is the ordinary case, and a cleanup never fails a test.
+// tidy runs rbd as the test's client for a cleanup, on ctx: one whose subject is already gone
+// is the ordinary case, and one that leaves its subject behind fails the test, or nobody knows.
 func (env realWorkspaceHost) tidy(t *testing.T, ctx context.Context, args ...string) {
 	t.Helper()
 
@@ -196,8 +196,31 @@ func (env realWorkspaceHost) tidy(t *testing.T, ctx context.Context, args ...str
 	// lock a cleanup breaks is broken without it, as the store's own commands do.
 	full := append(append(realsandbox.CephArgs(env.ceph), "--rbd_blocklist_on_break_lock", "false"), args...)
 
-	if out, err := exec.CommandContext(ctx, env.sandbox.OwnRBD(), full...).CombinedOutput(); err != nil {
-		t.Logf("cleanup: rbd %v: %v (%s)", args, err, bytes.TrimSpace(out[max(0, len(out)-200):]))
+	// A KILLED CLIENT'S WATCH LASTS ABOUT THIRTY SECONDS, and an image is busy until it lapses (measured
+	// 2026-12-22, a crash row's golden left behind): asked again until it has, within a bound of its own.
+	const (
+		gone = 2  // ENOENT, as rbd exits with it
+		busy = 16 // EBUSY
+	)
+
+	for until := time.Now().Add(90 * time.Second); ; {
+		out, err := exec.CommandContext(ctx, env.sandbox.OwnRBD(), full...).CombinedOutput()
+		if err == nil {
+			return
+		}
+
+		exit, answered := errors.AsType[*exec.ExitError](err)
+
+		switch {
+		case answered && exit.ExitCode() == gone:
+			return
+		case answered && exit.ExitCode() == busy && time.Now().Before(until) && ctx.Err() == nil:
+			time.Sleep(5 * time.Second)
+		default:
+			t.Errorf("cleanup: LEFT by rbd %v: %v (%s)", args, err, bytes.TrimSpace(out[max(0, len(out)-200):]))
+
+			return
+		}
 	}
 }
 
@@ -232,7 +255,7 @@ func (env realWorkspaceHost) purgeTrashed(t *testing.T, ctx context.Context, nam
 func (env realWorkspaceHost) removeGolden(t *testing.T, g workspace.Golden) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 7*time.Minute)
 	defer cancel()
 
 	disk := env.ceph.CachePool + "/golden-" + g.BuilderCompute
