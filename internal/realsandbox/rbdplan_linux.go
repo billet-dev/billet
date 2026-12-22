@@ -190,6 +190,11 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 	return plan
 }
 
+// cluster keys the cluster the call reached. A PIN IS PART OF IT, so the same conf under
+// two pins, or under one and none, is two: an image made under one never authorises an
+// unmap under the other, and what that leaves mapped is reported.
+func (c rbdCall) cluster() string { return c.conf + "\x00" + c.monitors }
+
 // lockImage says a spec (pool/image) names one of the store's lock images.
 func lockImage(spec string) bool {
 	_, name, _ := strings.Cut(spec, "/")

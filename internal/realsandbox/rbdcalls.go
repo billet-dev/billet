@@ -34,11 +34,6 @@ type rbdCall struct {
 	monitors string
 }
 
-// cluster keys the cluster the call reached. A PIN IS PART OF IT, so the same conf under
-// two pins, or under one and none, is two: an image made under one never authorises an
-// unmap under the other, and what that leaves mapped is reported.
-func (c rbdCall) cluster() string { return c.conf + "\x00" + c.monitors }
-
 // rbdIdentityOptions take a value and say how to reach the cluster, each spelled one way
 // only, as billet's store spells it (ceph.Client.identity); rbdValueOptions take a value
 // and say nothing of it or of what a call makes, maps or removes; rbdSelectorOptions
