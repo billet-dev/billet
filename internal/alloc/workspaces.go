@@ -2151,6 +2151,27 @@ func (a *Allocator) RefuseRecover(ctx context.Context, id string, epoch int64, w
 func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, goldenID, baseImage string,
 	resumes bool,
 ) (workspace.Compute, error) {
+	return a.recoverFrom(ctx, id, epoch, goldenID, baseImage, resumes, false)
+}
+
+// errRecoverable ends CanRecover's transaction with nothing written.
+var errRecoverable = errors.New("alloc: the recovery would begin")
+
+// CanRecover answers what BeginRecover would, by its own checks and its own placement, and writes nothing (#2336): asked
+// before anything of the workspace's is given up, so a recovery that would be refused gives nothing up.
+func (a *Allocator) CanRecover(ctx context.Context, id string, epoch int64, goldenID, baseImage string) error {
+	_, err := a.recoverFrom(ctx, id, epoch, goldenID, baseImage, false, true)
+	if errors.Is(err, errRecoverable) {
+		return nil
+	}
+
+	return err
+}
+
+// recoverFrom is BeginRecover, or, with dry, everything of it up to its first durable word, rolled back.
+func (a *Allocator) recoverFrom(ctx context.Context, id string, epoch int64, goldenID, baseImage string,
+	resumes, dry bool,
+) (workspace.Compute, error) {
 	var compute workspace.Compute
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
@@ -2258,6 +2279,10 @@ func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, go
 		node, site, cost, err := a.placeFromGolden(ctx, tx, q, golden, minWire, false, "")
 		if err != nil {
 			return err
+		}
+
+		if dry {
+			return errRecoverable
 		}
 
 		computeID, err := newLeaseID()

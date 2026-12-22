@@ -166,6 +166,7 @@ func cmdStatus(ctx context.Context, env cli.Env, args []string) error {
 	printBrowsers(ctx, env, a, cfg)
 	printOwnAddresses(ctx, env, a, cfg)
 	printWorkspaceStorage(ctx, env, a, cfg)
+	printLostRoots(ctx, env, a)
 	printImagesWaited(ctx, env, a)
 	printUnplaceableGoldens(ctx, env, a)
 	printGuestDisks(ctx, env, a)

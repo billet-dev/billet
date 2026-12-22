@@ -201,6 +201,8 @@ func (r *Runner) WorkspaceCommand(
 		err = r.workspaceDestroySaved(ctx, cmd, res.Workspace)
 	case nodeapi.CommandWorkspaceDiscard:
 		err = r.workspaceDiscard(ctx, cmd)
+	case nodeapi.CommandLostRootDiscard:
+		err = r.lostRootDiscard(ctx, cmd)
 	case nodeapi.CommandWorkspaceFind:
 		err = r.workspaceFind(ctx, cmd, res.Workspace)
 	case nodeapi.CommandBrowserLaunch:
@@ -2144,6 +2146,39 @@ func (r *Runner) workspaceFind(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	}
 
 	return nil
+}
+
+// lostRootDiscard discards the root disk of a compute lost with another host of this node's store (#2336), in that
+// store alone and under one binding to it.
+func (r *Runner) lostRootDiscard(ctx context.Context, cmd nodeapi.WorkspaceCommand) error {
+	discarder, err := capability[provider.LostRootDiscarder](r.provider, "discard a root disk another host was lost with")
+	if err != nil {
+		return err
+	}
+
+	if cmd.Compute == "" || cmd.Store == "" {
+		return errors.New("the discard names no compute or no store, so no root disk is discarded here")
+	}
+
+	pinned, err := r.storePinned(ctx, cmd.Store)
+	if err != nil {
+		return fmt.Errorf("the lost root disk in %s is not discarded here: %w", cmd.Store, err)
+	}
+
+	ids, err := capability[provider.GoldenStore](r.provider, "say which store it is on")
+	if err != nil {
+		return err
+	}
+
+	switch id, err := ids.StoreID(pinned); {
+	case err != nil:
+		return fmt.Errorf("read which store this node is on, so the lost root disk in %s is not discarded here: %w",
+			cmd.Store, err)
+	case id != cmd.Store:
+		return fmt.Errorf("this node is on store %s, not %s, so the lost root disk is not discarded here", id, cmd.Store)
+	}
+
+	return discarder.DiscardLostRoot(pinned, cmd.Compute, cmd.Generations)
 }
 
 func (r *Runner) workspaceDiscard(ctx context.Context, cmd nodeapi.WorkspaceCommand) error {

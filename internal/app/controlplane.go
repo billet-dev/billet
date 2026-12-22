@@ -888,6 +888,7 @@ func (c *Controller) Schedule(
 		stopper := &idleStopper{
 			ledger: cp.allocator, wake: host, ec2: host, instance: host.Instance, bootID: thisBootID,
 			now: time.Now, started: time.Now(), sleep: sleepCtx, log: slog.Default().With("loop", "idle stop"),
+			marks: marksFor(dir),
 			exclusion: func(ctx context.Context) (func() error, *wirecert.AuthorityLock, error) {
 				return cp.host.IdleStopAccess(ctx, dir)
 			},

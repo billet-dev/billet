@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"time"
 )
@@ -95,6 +96,10 @@ func (c *IdleStopConfig) AfterDuration() (time.Duration, error) {
 	return d, nil
 }
 
+// PackagedServerDir is the packaged server's identity directory, the one an idle stop is taken from:
+// the converge guard reads no configuration, so it looks for the stop's record there alone (#2329).
+const PackagedServerDir = "/var/lib/billet/server"
+
 // IdleWakeStoreRefusals says why what a host that stops idle leaves behind could stay on it,
 // nothing when everything is off it in AWS: config validation and the control plane's assembly
 // both ask it.
@@ -147,6 +152,11 @@ func (c *Config) validateIdleStop() []error {
 		errs = append(errs, c.Server.IdleStop.Wake.validate()...)
 
 		errs = append(errs, c.IdleWakeStoreRefusals()...)
+
+		if filepath.Clean(c.Server.IdentityDir) != PackagedServerDir {
+			errs = append(errs, fmt.Errorf("server.idle_stop.wake needs the identity directory to be %s, where the "+
+				"converge guard looks for an idle stop under way", PackagedServerDir))
+		}
 	}
 
 	for _, refusal := range []struct {

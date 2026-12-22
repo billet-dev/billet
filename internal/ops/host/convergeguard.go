@@ -426,7 +426,14 @@ func holdGuard(root *txLock, holder, candidate, note string) error {
 			return refuseHeld(shape)
 		}
 
-		return validateSameHolder(root, dir, shape, candidate)
+		// THE HOLDER'S RETRY IS ASKED TOO (#2329), once the validation has done the flushes an
+		// interrupted publication owed: an acquisition interrupted after its publication left this
+		// guard unchecked.
+		if err := validateSameHolder(root, dir, shape, candidate); err != nil {
+			return err
+		}
+
+		return refuseKeptUnderIdleStop()
 	default:
 		return refuseShape(shape)
 	}
@@ -463,7 +470,12 @@ func holdGuard(root *txLock, holder, candidate, note string) error {
 
 	record.ReleaseExecutable, record.ReleaseExecutableSHA256 = path, sum
 
-	return publishGuard(root, record)
+	if err := publishGuard(root, record); err != nil {
+		return err
+	}
+
+	// NO CONVERGE UNDER AN IDLE STOP (#2329), asked once the claim is published.
+	return refuseUnderIdleStop(root)
 }
 
 // publishGuard writes a guard durably, in the one order, relative to the root.

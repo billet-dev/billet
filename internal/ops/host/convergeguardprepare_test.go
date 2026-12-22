@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/idlestopmark"
 )
 
 // The fixtures of `converge-guard prepare`, `settle` and `release --cleanup`
@@ -1695,6 +1696,15 @@ func TestTheGuardPrepareFixturesAreTheCommandsOwn(t *testing.T) {
 
 			return []string{"--holder", "ci-1", "--recovery"}
 		},
+		// AN IDLE STOP ON THIS BOOT (#2329): the claim published, the record read, the claim
+		// withdrawn, and the refusal naming what to do.
+		"refused-idle-stop": func(t *testing.T, f *guardFixture) []string {
+			t.Helper()
+			managedScript(t, f, "v0.10.0")
+			recordIdleStop(t, f, thisBoot)
+
+			return []string{"--holder", "ci-1", "--validate"}
+		},
 		"refused-held": func(t *testing.T, f *guardFixture) []string {
 			t.Helper()
 			managedScript(t, f, "v0.10.0")
@@ -1844,6 +1854,7 @@ func TestTheGuardPrepareFixturesAreTheCommandsOwn(t *testing.T) {
 			// The packaged host's spellings and one digest, so the fixture is the
 			// same on every machine.
 			out = strings.ReplaceAll(out, f.root, "/var/lib/billet/upgrades")
+			out = strings.ReplaceAll(out, f.server, idlestopmark.Dir)
 			out = strings.ReplaceAll(out, f.binary, "/usr/bin/billet")
 			out = digests.ReplaceAllString(out, `"$1": "`+strings.Repeat("ab", 32)+`"`)
 

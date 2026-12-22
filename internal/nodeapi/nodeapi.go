@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 137
+	Version = 138
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1747,6 +1747,13 @@ const (
 	// REPORTED, NEVER REFUSED: below it a node holds nothing, the node's client drops the result's fields, and
 	// the plane admits no build placed there, charging it from its capture. MinVersion does not move.
 	VersionGoldenRootHold = 137
+
+	// VersionLostRootDiscard is the version from which a node discards, by the compute's name, the root disk a
+	// lost host left in the store it shares (CommandLostRootDiscard, #2336).
+	//
+	// NEVER SENT BELOW IT: an older node knows no such command, and the disk stays owed until a host of its store
+	// at it is in contact. MinVersion does not move.
+	VersionLostRootDiscard = 138
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id
