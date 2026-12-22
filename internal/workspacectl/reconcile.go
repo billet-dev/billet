@@ -1124,6 +1124,23 @@ func (c *Controller) computes(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// microVMImageHelp is where the docs list why a Lambda MicroVM image does not build, held to the
+// page's heading by a test.
+const microVMImageHelp = "https://billet.readthedocs.io/en/latest/deploying/aws-lambda-microvm.html" +
+	"#when-an-image-does-not-build"
+
+// endedDetail is a golden's failure whose builder its host proved ended before its capture. A
+// lambda-microvm builder is no VMM but its image's build, whose failure carries no reason a node
+// may read yet (#2459), so its detail says where the likeliest are listed.
+func endedDetail(provider config.ProviderKind) string {
+	if provider == config.ProviderLambdaMicroVM {
+		return "its image did not build, as its host proved; the likeliest causes, and how to read the build's own " +
+			"log, are at " + microVMImageHelp
+	}
+
+	return "its builder's VMM ended by itself before it was captured, as its host proved"
+}
+
 func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// A BROWSER SESSION'S VMM IS ITS OWN CONTROLLER'S (internal/browserctl, #1022), which
 	// starts, stops and proves it gone on a loop of its own: nothing a workspace's pass
@@ -1158,7 +1175,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 				"fails and its builder is stopped", "golden", g.ID, "builder", cmp.ID, "node", cmp.Node)
 
 			if err := c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding,
-				"its builder's VMM ended by itself before it was captured, as its host proved"); err != nil {
+				endedDetail(cmp.Provider)); err != nil {
 				return err
 			}
 

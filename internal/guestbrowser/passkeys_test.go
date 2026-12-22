@@ -74,23 +74,28 @@ func TestAPasskeysRequestNamesItsLaunchAlone(t *testing.T) {
 	}
 }
 
-// ONLY BOTH REQUESTS TOLD NO IS REFUSED: one waiting, satisfied or ended by another error is a
-// dialog, a passkey, or a check that never reached Chrome's filter.
+// ONLY BOTH REQUESTS TOLD NO IS REFUSED, one waiting or satisfied is not refused, and anything else
+// never reached Chrome's filter: could not tell, which is neither.
 func TestOnlyBothRequestsRefusedIsRefused(t *testing.T) {
 	t.Parallel()
 
 	const no = "NotAllowedError"
 
-	if got := judgePasskeys([]string{no, no}); got != PasskeysRefused {
-		t.Errorf("both refused is %q", got)
+	if got, err := judgePasskeys([]string{no, no}); got != PasskeysRefused || err != nil {
+		t.Errorf("both refused is %q, %v", got, err)
 	}
 
-	for _, told := range [][]string{
-		nil, {no}, {"waiting"}, {no, "waiting"}, {"satisfied", no}, {no, "satisfied"}, {"SecurityError", no},
-		{no, "SecurityError"}, {no, no, no},
-	} {
-		if got := judgePasskeys(told); got != PasskeysNotRefused {
-			t.Errorf("told %q is %q", told, got)
+	for _, told := range [][]string{{"waiting", no}, {no, "waiting"}, {"satisfied", no}, {no, "satisfied"},
+		{"waiting", "waiting"}, {passkeyUnready, "waiting"}} {
+		if got, err := judgePasskeys(told); got != PasskeysNotRefused || err != nil {
+			t.Errorf("told %q is %q, %v; want not refused", told, got, err)
+		}
+	}
+
+	for _, told := range [][]string{nil, {no}, {no, no, no}, {"SecurityError", no}, {no, "SecurityError"},
+		{passkeyUnready, no}, {no, passkeyUnready}, {"", no}} {
+		if got, err := judgePasskeys(told); got != "" || err == nil {
+			t.Errorf("told %q is %q, %v; want could not tell", told, got, err)
 		}
 	}
 }

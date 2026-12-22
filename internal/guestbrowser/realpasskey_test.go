@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -170,6 +172,103 @@ func TestRealChromeRefusesPasskeysAndKeepsTheInput(t *testing.T) {
 				t.Fatalf("Stop: %v", err)
 			}
 		})
+	}
+}
+
+// A CHROME WITHOUT THE FILTER IS FOUND NOT TO REFUSE, by the engine's own check that an image's
+// validation asks: the engine's switch is overridden as a Chrome that no longer knew it would ignore
+// it. Each kind of request is left waiting on its own, and one asked behind another tab is unready,
+// never refused, in either Chrome.
+func TestRealChromeWithoutTheFilterIsFoundNotToRefuse(t *testing.T) {
+	r := newRealEngine(t)
+
+	// ROOT'S OWN, as the engine asks of its Chrome's path.
+	const dir = "/opt/billet-unfiltered"
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	unfiltered := filepath.Join(dir, "chrome")
+	// THE LAST --enable-features IS THE ONE CHROME READS.
+	if err := forkSafeWriteFile(unfiltered, []byte("#!/bin/sh\nexec "+r.cfg.Chrome+" \"$@\" --enable-features=\n"),
+		0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeBody(w, "<!doctype html><title>a page</title>")
+	}), ReadHeaderTimeout: 10 * time.Second}
+
+	served := make(chan error, 1)
+
+	go func() { served <- srv.Serve(l) }()
+
+	t.Cleanup(func() {
+		_ = srv.Close()
+
+		if err := <-served; !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("the page's site: %v", err)
+		}
+	})
+
+	_, port, err := net.SplitHostPort(l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	page := "http://localhost:" + port + "/"
+
+	for name, c := range map[string]struct {
+		chrome, told string
+		want         PasskeyAnswer
+	}{
+		"with the filter":    {r.cfg.Chrome, "NotAllowedError", PasskeysRefused},
+		"without the filter": {unfiltered, "waiting", PasskeysNotRefused},
+	} {
+		for mode, base := range map[string]Identity{"headful": desktopIdentity(), "headless": headless(desktopIdentity())} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				r.cfg.Chrome = c.chrome
+				if err := os.WriteFile(r.hardened, proofOf(c.chrome), 0o644); err != nil {
+					t.Fatal(err)
+				}
+
+				started, err := r.Start(t.Context(), r.learned(t, base), false, nil, false, nil)
+				if err != nil {
+					t.Fatalf("Start: %v", err)
+				}
+
+				// ASKED TWICE: the first leaves nothing open that answers for the second.
+				for range 2 {
+					if got, err := r.Passkeys(t.Context(), started.Launch); err != nil || got != c.want {
+						t.Errorf("the engine found passkeys %q, %v; want %s", got, err, c.want)
+					}
+				}
+
+				behind, front := r.page(t, page), r.page(t, page)
+				r.call(t, front, "Page.bringToFront", nil)
+
+				for _, what := range []string{"get", "create"} {
+					if said, err := askPasskey(t.Context(), r.cur.cdp, front, what); err != nil || said != c.told {
+						t.Errorf("%s was told %q, %v; want %s", what, said, err, c.told)
+					}
+
+					if said, err := askPasskey(t.Context(), r.cur.cdp, behind, what); err != nil || said != passkeyUnready {
+						t.Errorf("%s behind another tab was told %q, %v; want it unready", what, said, err)
+					}
+				}
+
+				if _, err := r.Stop(t.Context(), started.Launch, false); err != nil {
+					t.Fatalf("Stop: %v", err)
+				}
+			})
+		}
 	}
 }
 

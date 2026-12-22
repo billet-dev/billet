@@ -118,7 +118,7 @@ A site reads the same passkey support from the browser as before. It could notic
 
 The refusal is the engine's, in the billet a browser golden carries: after upgrading to a release with it, build the deployment's browser golden again.
 
-A later Chrome could stop refusing, without an error. A Lambda MicroVM browser image is checked for that as it is built: its validation starts Chrome once and asks it to create a passkey and to sign in with one, and an image whose Chrome does not refuse both at once, or whose answer could not be read, fails its build. The golden already serving is left as it is. billet says only that the build failed: the agent writes the reason and the Chrome's version to the build's own log, which AWS keeps only where the build role may write it, and the role billet's module makes may not yet. A Firecracker node's golden is not checked at its build, which never starts Chrome.
+A later Chrome could stop refusing, without an error. A Lambda MicroVM browser image is checked for that as it is built: its validation starts Chrome once and asks it to create a passkey and to sign in with one, and an image whose Chrome does not refuse both at once, or whose answer could not be read, fails its build. The golden already serving is left as it is. The failed golden says only that its image did not build, and points at [the likeliest causes and how to read the build's log](../deploying/aws-lambda-microvm.md#when-an-image-does-not-build). A Firecracker node's golden is not checked at its build, which never starts Chrome.
 
 ## When a session does not start
 

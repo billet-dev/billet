@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"time"
 )
 
@@ -16,21 +17,31 @@ type PasskeyAnswer string
 const (
 	// PasskeysRefused is each of them told NotAllowedError at once, before Chrome opened a dialog.
 	PasskeysRefused PasskeyAnswer = "refused"
-	// PasskeysNotRefused is any of them left waiting, satisfied, or ended some other way: a page's
-	// request may open the dialog that takes a person's clicks and keys.
+	// PasskeysNotRefused is any of them left waiting or satisfied: a page's request may
+	// open the dialog that takes a person's clicks and keys.
 	PasskeysNotRefused PasskeyAnswer = "not_refused"
 )
 
 // passkeyBound bounds the whole check: its page's load, both requests, and the page closed.
 const passkeyBound = 30 * time.Second
 
-// judgePasskeys is what the page was told, judged: both refused as a person's Cancel is, or not.
-func judgePasskeys(told []string) PasskeyAnswer {
-	if len(told) == 2 && told[0] == "NotAllowedError" && told[1] == "NotAllowedError" {
-		return PasskeysRefused
+// passkeyUnready is the page's word for itself where a request would be refused whatever Chrome's
+// filter does: it has no focus, no secure context or no API.
+const passkeyUnready = "unready"
+
+// judgePasskeys judges what the page was told of its two requests, to create a passkey and to sign
+// in with one: refused only where both were told what a person's Cancel is, not refused where
+// either was left waiting or satisfied, and could not tell for anything else.
+func judgePasskeys(told []string) (PasskeyAnswer, error) {
+	if slices.Contains(told, "waiting") || slices.Contains(told, "satisfied") {
+		return PasskeysNotRefused, nil
 	}
 
-	return PasskeysNotRefused
+	if len(told) != 2 || told[0] != "NotAllowedError" || told[1] != "NotAllowedError" {
+		return "", errors.New("guestbrowser: the passkey page never reached Chrome's filter")
+	}
+
+	return PasskeysRefused, nil
 }
 
 // answerPasskeys answers a passkeys request, which names only the running launch.
