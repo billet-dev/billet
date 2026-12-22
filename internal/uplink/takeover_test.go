@@ -333,6 +333,14 @@ func TestAStopIsNotExecedPast(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// THE KILL RETURNS BEFORE THE RUNTIME HANDS THE SIGNAL OVER, and only a stop already
+	// handed over is one that came first.
+	for deadline := time.Now().Add(10 * time.Second); len(s.stops) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the stop never reached the shaper's own registration")
+		}
+	}
+
 	s.takeOver(t.Context(), now.Add(exeEvery), func() {})
 
 	if execs != 1 {

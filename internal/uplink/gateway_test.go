@@ -174,9 +174,10 @@ func TestAShorterGatewayStallCountsAsHelping(t *testing.T) {
 	// controller pairs them: the gateway is evidence only on two readings.
 	ms := time.Millisecond
 	round := func(reflectors, before time.Duration, now Sample) (verdict, Observation) {
-		k := &Controller{Params: c.Params, round: 1, lastGateway: measured{before, true}}
+		k := &Controller{Params: c.Params, round: 1, lastGateway: measured{before, true},
+			lastGatewayRoundTrip: before}
 		if before > c.Params.Bloat {
-			k.lastHigh = k.lastGateway
+			k.lastHigh, k.lastHighRoundTrip = k.lastGateway, before
 		}
 		o := withGateway(moving(9, 5, 400, reflectors), now)
 
