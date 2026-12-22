@@ -84,7 +84,7 @@ func stageKept(t *testing.T, smallVCPU int, wall bool) *keptStage {
 	timings := &ListenerTimings{}
 	timings.Observe(st.timings)
 
-	opts := []ControlPlaneOption{WithNodeRunner(&launchLog{}), WithAdmissionOrder(config.AdmissionFair),
+	opts := []ControlPlaneOption{WithNodeRunner(&launchLog{}), WithAdmissionOrder(config.AdmissionFair), lineAtOnce,
 		WithListenerTimings(timings)}
 	if !wall {
 		opts = append(opts, WithListenerClock(st.clock.now))
