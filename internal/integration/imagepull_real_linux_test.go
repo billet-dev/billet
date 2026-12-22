@@ -54,7 +54,7 @@ func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
 		t.Skipf("no /dev/kvm: %v", err)
 	}
 
-	cephCfg := testCeph(t)
+	cephCfg := purgeableCeph(t)
 
 	sandbox, ok := realsandbox.Enter(t)
 	if !ok {
@@ -74,7 +74,11 @@ func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
 	// A NAME NOTHING ELSE CAN HOLD, so what its cleanup removes is this run's.
 	image, deployment := "billet-real-pull-"+freshLease(t), freshLease(t)
 	rbd := func(ctx context.Context, args ...string) ([]byte, error) {
-		return exec.CommandContext(ctx, sandbox.RBD, append(realsandbox.CephArgs(cephCfg), args...)...).Output()
+		cmd := exec.CommandContext(ctx, sandbox.RBD, append(realsandbox.CephArgs(cephCfg), args...)...)
+		// A CHILD THE WRAPPER LEAVES RUNNING holds its output open past the deadline.
+		cmd.WaitDelay = 10 * time.Second
+
+		return cmd.Output()
 	}
 
 	asking, asked := context.WithTimeout(t.Context(), askBound/2)

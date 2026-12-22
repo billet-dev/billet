@@ -50,7 +50,7 @@ func TestRealGoldenIsHeldSharedFetchedRestoredAndReclaimed(t *testing.T) {
 
 	image := requiredEnv(t, "BILLET_TEST_GOLDEN_IMAGE",
 		"a golden image snapshot whose agent holds, written image@generation")
-	cephCfg := testCeph(t)
+	cephCfg := purgeableCeph(t)
 	cachePool := cephCfg.CachePool
 	kernel := requiredEnv(t, "BILLET_TEST_KERNEL", "an uncompressed guest kernel")
 

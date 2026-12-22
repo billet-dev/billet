@@ -125,6 +125,20 @@ func testCeph(t *testing.T) config.CephConfig {
 	return cfg
 }
 
+// purgeableCeph is testCeph for a test that purges the cache pool's trash, which deletes what nobody recorded: only
+// ever on a cluster proved a throwaway's, so the production override, which proves none, is refused.
+func purgeableCeph(t *testing.T) config.CephConfig {
+	t.Helper()
+
+	cfg := testCeph(t)
+	if cfg.FSID == "" {
+		t.Fatalf("this test purges the cache pool's trash, and %s let a cluster through that nothing proved a "+
+			"throwaway's", realsandbox.CephProductionOverride)
+	}
+
+	return cfg
+}
+
 func requiredEnv(t *testing.T, name, purpose string) string {
 	t.Helper()
 
