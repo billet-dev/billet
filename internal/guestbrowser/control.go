@@ -94,6 +94,9 @@ type Browsers interface {
 	// LaunchMode is how the engine ends a launch's processes (#2156), decided once when it
 	// began to serve.
 	LaunchMode() LaunchMode
+	// Passkeys is whether launch's browser refuses a page's passkey requests (#2452), asked of it by
+	// a page of the engine's own; a launch that is not the engine's running one is ErrNotRunning.
+	Passkeys(ctx context.Context, launch string) (PasskeyAnswer, error)
 }
 
 // LaunchMode is how an engine ends a launch's processes (#2156), each from this closed set: by the
@@ -116,6 +119,8 @@ const (
 	// opLaunches asks how the engine ends a launch's processes (#2156): an engine older than it
 	// refuses it (strict decoding), which the node says as not said.
 	opLaunches = "launches"
+	// opPasskeys asks whether a launch refuses passkey requests (#2452).
+	opPasskeys = "passkeys"
 )
 
 // The control protocol's bounds. The node bounds each operation by these whatever its
@@ -185,6 +190,8 @@ type controlReply struct {
 	Recorded *RecordedHosts `json:"recorded,omitempty"`
 	// Launches is a launches reply's mode (#2156).
 	Launches LaunchMode `json:"launches,omitempty"`
+	// Passkeys is a passkeys reply's answer (#2452).
+	Passkeys PasskeyAnswer `json:"passkeys,omitempty"`
 }
 
 var (
@@ -367,6 +374,8 @@ func answerControl(ctx context.Context, conn net.Conn, b Browsers, log *slog.Log
 		reply = answerHosts(ctx, req, b)
 	case req.Op == opLaunches:
 		reply = answerLaunches(req, b)
+	case req.Op == opPasskeys:
+		reply = answerPasskeys(ctx, conn, req, b)
 	default:
 		reply = refused(ErrRequestInvalid)
 	}
@@ -598,13 +607,13 @@ var (
 
 // replyNames are a reply's members, by the one spelling each has.
 var replyNames = []string{"ok", "error", "field", "state", "product", "profile", "launch", "identity", "answer", "reason",
-	"recorded", "launches"}
+	"recorded", "launches", "passkeys"}
 
 // The members a refusal may carry, and a success; ok is both's.
 var (
 	refusalNames = []string{"ok", "error", "field"}
 	successNames = []string{"ok", "state", "product", "profile", "launch", "identity", "answer", "reason", "recorded",
-		"launches"}
+		"launches", "passkeys"}
 )
 
 // replyMembers answers the members line names, if it is one JSON object naming each of

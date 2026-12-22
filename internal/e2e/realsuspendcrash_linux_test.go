@@ -491,8 +491,9 @@ func crashStack(t *testing.T, env realWorkspaceHost, dir string, keep bool) (*st
 		}
 
 		p, err := firecracker.New(deployment, config.FirecrackerConfig{
-			KernelImage: env.kernel, Bridge: env.sandbox.Bridge, WorkspaceNetwork: env.pool,
-			WorkspaceVolume: config.GiB, ChrootBase: env.sandbox.ChrootBase, JailUIDMin: env.sandbox.JailUIDMin,
+			KernelImage: env.kernel, KernelDir: filepath.Dir(env.kernel), Bridge: env.sandbox.Bridge,
+			WorkspaceNetwork: env.pool,
+			WorkspaceVolume:  config.GiB, ChrootBase: env.sandbox.ChrootBase, JailUIDMin: env.sandbox.JailUIDMin,
 			JailUIDCount: env.sandbox.JailUIDCount,
 		}, app.FirecrackerRootDisk(client), firecracker.WithBootWait(30*time.Second), firecracker.WithEgress(host),
 			firecracker.WithGenerations(firecracker.GenerationsDir(filepath.Join(dir, "node"))),
