@@ -3202,11 +3202,9 @@ func (h *handler) cacheAuthority(w http.ResponseWriter, r *http.Request) {
 		}
 		// NOT FROM THE RESERVE, which is for what decides a runner's start and a job's
 		// writes: this saves a wait and decides neither, at three reads or more a job.
-		if headroom, ok := src.(server.RESTHeadroom); ok && server.InReserve(headroom, time.Now()) {
-			answer(unproven)
-			return
-		}
-		answer(h.early.resolve(r.Context(), leaseID, runHint, time.Now(), func(
+		headroom, stated := src.(server.RESTHeadroom)
+		reserved := stated && server.InReserve(headroom, time.Now())
+		answer(h.early.resolve(r.Context(), leaseID, runHint, time.Now(), reserved, func(
 			ctx context.Context,
 		) (dispatch.CacheAuthority, error) {
 			return server.EarlyCacheAuthority(ctx, evidence, runners, leaseID,
@@ -3281,7 +3279,8 @@ const earlyMaxLeases = 4096
 // answer once one is proved, and when the record may next be read. One read at a
 // time per lease: a call that finds one in flight, or comes before the next read
 // is due, or after the last, or names another run than the lease's first, is
-// answered unbound and waits as it would have. The zero value is ready.
+// answered unbound and waits as it would have. So is one while the budget is reserved,
+// but for an answer already proved. The zero value is ready.
 type earlyAuthorities struct {
 	mu      sync.Mutex
 	entries map[string]*earlyAuthority
@@ -3297,7 +3296,7 @@ type earlyAuthority struct {
 }
 
 func (m *earlyAuthorities) resolve(
-	ctx context.Context, leaseID string, runID int64, now time.Time,
+	ctx context.Context, leaseID string, runID int64, now time.Time, reserved bool,
 	read func(context.Context) (dispatch.CacheAuthority, error), log *slog.Logger,
 ) dispatch.CacheAuthority {
 	unbound := dispatch.CacheAuthority{LeaseID: leaseID}
@@ -3336,7 +3335,7 @@ func (m *earlyAuthorities) resolve(
 		m.mu.Unlock()
 
 		return answer
-	case entry.asking, now.Before(entry.next), entry.reads >= earlyMaxReads:
+	case reserved, entry.asking, now.Before(entry.next), entry.reads >= earlyMaxReads:
 		m.mu.Unlock()
 
 		return unbound

@@ -115,6 +115,13 @@ func answeredForReadsFromTheRunItNames(t *testing.T, publish config.CachePublish
 	}
 
 	reads := jit.reads.Load()
+	// WHAT IS PROVED STANDS while the budget is in its reserve.
+	jit.left.Store(999)
+	if kept, err := c.CacheAuthorityFor(t.Context(), "l1", 31); err != nil || !kept.Proven || jit.reads.Load() != reads {
+		t.Fatalf("a proved answer in the reserve = %+v, err %v, after %d more reads; want it kept",
+			kept, err, jit.reads.Load()-reads)
+	}
+	jit.left.Store(1000)
 	if other, err := c.CacheAuthorityFor(t.Context(), "l1", 32); err != nil || other.JobID != "" ||
 		other.Proven || other.NoPullRequest || jit.reads.Load() != reads {
 		t.Fatalf("naming another run = %+v, err %v, after %d more reads; want unbound and nothing read",
