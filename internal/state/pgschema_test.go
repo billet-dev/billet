@@ -102,10 +102,27 @@ func TestAMigrationNeverReachesAnotherSchemasTable(t *testing.T) {
 func TestALedgerPastTheFirstSchemaIsRefused(t *testing.T) {
 	t.Parallel()
 
+	for _, lost := range []string{"", "schema_migrations", "deployment_binding"} {
+		t.Run("lost "+lost, func(t *testing.T) {
+			t.Parallel()
+
+			refusedPastTheFirst(t, lost)
+		})
+	}
+}
+
+// refusedPastTheFirst is the case of a second schema's ledger that lost one of its tables, or none.
+func refusedPastTheFirst(t *testing.T, lost string) {
+	t.Helper()
+
 	empty, ledger := requirePostgresSchema(t, "a"), requirePostgresSchema(t, "b")
 	a, b := testSchemaName(t.Name()+"a"), testSchemaName(t.Name()+"b")
 
 	migrated(t, ledger)
+
+	if lost != "" {
+		execSQL(t, ledger, `DROP TABLE `+lost)
+	}
 
 	both := onSchemas(t, empty, a, b)
 
@@ -208,12 +225,11 @@ func TestALaterConnectionIsHeldToTheFirstOnesSchema(t *testing.T) {
 	}
 }
 
-// A SCHEMA'S NAME IS QUOTED AS IT IS SET, whatever it holds, and a path naming no schema stays empty.
+// A SCHEMA'S NAME IS QUOTED AS IT IS SET, whatever it holds.
 func TestAnyNameOfASchemaIsHeldTo(t *testing.T) {
 	t.Parallel()
 
 	dsn := requirePostgres(t)
-
 	odd := testSchemaName(t.Name()) + `, "Odd"`
 	quoted := `"` + strings.ReplaceAll(odd, `"`, `""`) + `"`
 
@@ -221,10 +237,46 @@ func TestAnyNameOfASchemaIsHeldTo(t *testing.T) {
 
 	defer execSQL(t, dsn, `DROP SCHEMA `+quoted)
 
-	for path, want := range map[string]string{quoted: odd, "billet_no_such_schema": ""} {
-		led, err := PeekPostgresLedger(t.Context(), onSchemas(t, dsn, path))
-		if err != nil || led.Schema != want {
-			t.Errorf("a search_path of %s: schema %q, %v, want %q", path, led.Schema, err, want)
-		}
+	if led, err := PeekPostgresLedger(t.Context(), onSchemas(t, dsn, quoted)); err != nil || led.Schema != odd {
+		t.Errorf("schema %q, %v, want %q", led.Schema, err, odd)
+	}
+}
+
+// A CONNECTION THAT FOUND NO SCHEMA TAKES UP NONE MADE LATER, which it never judged.
+func TestAConnectionThatFoundNoSchemaTakesUpNone(t *testing.T) {
+	t.Parallel()
+
+	dsn := requirePostgres(t)
+	late := testSchemaName(t.Name() + "late")
+
+	execSQL(t, dsn, `DROP SCHEMA IF EXISTS `+late)
+
+	pools, err := newPostgresBackend(onSchemas(t, dsn, late)).dataSources()
+	if err != nil {
+		t.Fatalf("dataSources: %v", err)
+	}
+
+	pool, err := sql.Open("pgx", pools.writer)
+	if err != nil {
+		t.Fatalf("open the pool: %v", err)
+	}
+
+	defer func() { _ = pool.Close() }()
+
+	conn, err := pool.Conn(t.Context())
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	defer func() { _ = conn.Close() }()
+
+	execSQL(t, dsn, `CREATE SCHEMA `+late)
+
+	defer execSQL(t, dsn, `DROP SCHEMA `+late)
+
+	var schema string
+	if err := conn.QueryRowContext(t.Context(), `SELECT coalesce(current_schema(), '')`).Scan(&schema); err != nil ||
+		schema != "" {
+		t.Errorf("the connection resolves to schema %q, %v, want none", schema, err)
 	}
 }
