@@ -888,6 +888,7 @@ func (c *Controller) Schedule(
 		stopper := &idleStopper{
 			ledger: cp.allocator, wake: host, ec2: host, instance: host.Instance, bootID: thisBootID,
 			now: time.Now, started: time.Now(), sleep: sleepCtx, log: slog.Default().With("loop", "idle stop"),
+			marks: marksFor(dir),
 			exclusion: func(ctx context.Context) (func() error, *wirecert.AuthorityLock, error) {
 				return cp.host.IdleStopAccess(ctx, dir)
 			},
@@ -1151,16 +1152,31 @@ func becomeController(
 		return claim, nil
 	}
 
-	if err := host.Ready(); err != nil {
-		return state.ControllerClaim{}, fmt.Errorf("server standby readiness: %w", err)
+	// A STANDBY IS READY ONLY ONCE ITS FIRST ROUND OF WAITING HAS FOUND THE LEDGER ITS OWN DEPLOYMENT'S (#2392):
+	// another deployment's first claim can bind a ledger that was unbound when this one opened, and the wait reads
+	// the binding before each round it reports. A standby promoted at its first round is announced ready as the
+	// controller it became.
+	waitCtx, stopWaiting := context.WithCancel(ctx)
+	defer stopWaiting()
+
+	var readyErr error
+
+	standingBy := func() {
+		if err := host.Ready(); err != nil {
+			readyErr = fmt.Errorf("server standby readiness: %w", err)
+
+			stopWaiting()
+
+			return
+		}
+
+		fmt.Fprintln(host.Out, "billet server: standing by; this host takes over when the controller's "+
+			"database session ends")
+
+		// A STANDBY SAYS SO TOO, so a key command run here refuses as on a standby rather
+		// than as on a host it cannot tell about (#1530); the claim's record replaces it.
+		recordClaim(host, deployment, state.ControllerClaim{}, log)
 	}
-
-	fmt.Fprintln(host.Out, "billet server: standing by; this host takes over when the controller's "+
-		"database session ends")
-
-	// A STANDBY SAYS SO TOO, so a key command run here refuses as on a standby rather
-	// than as on a host it cannot tell about (#1530); the claim's record replaces it.
-	recordClaim(host, deployment, state.ControllerClaim{}, log)
 
 	// RATE-LIMITED IN THE LOG AND NOT IN THE STATUS. A standby may wait for days,
 	// so a line per poll is a journal nobody can read — but `systemctl status`
@@ -1171,9 +1187,13 @@ func becomeController(
 		waits      int
 	)
 
-	claim, err := db.AwaitController(ctx, controllerName(cfg), deployment,
+	claim, err := db.AwaitController(waitCtx, controllerName(cfg), deployment,
 		func(held state.ControllerClaim) {
 			waits++
+
+			if waits == 1 {
+				standingBy()
+			}
 
 			describe := "the ledger records no holder"
 			if held.Holder != "" {
@@ -1190,6 +1210,10 @@ func becomeController(
 					"holder", held.Holder, "epoch", held.Epoch)
 			}
 		})
+	if readyErr != nil {
+		return state.ControllerClaim{}, errors.Join(readyErr, err)
+	}
+
 	if err != nil {
 		return state.ControllerClaim{}, fmt.Errorf("controller claim: %w", err)
 	}

@@ -1096,6 +1096,34 @@ func (p *Provider) DiscardGenerations(ctx context.Context, workspace, volume str
 	return nil
 }
 
+// LostRoots is a root disk whose store discards, by name, one another host was lost with (#2336).
+type LostRoots interface {
+	DiscardLostRoot(ctx context.Context, compute, deployment string, generations []string) error
+}
+
+// DiscardLostRoot implements provider.LostRootDiscarder.
+func (p *Provider) DiscardLostRoot(ctx context.Context, compute string, generations []string) error {
+	if !isLeaseID(compute) {
+		return fmt.Errorf("firecracker: %s does not name a compute", bounded(compute))
+	}
+
+	// NOT WHILE THIS HOST HOLDS IT: a host that came back is its own compute's, whose teardown discards the disk.
+	switch _, held, err := p.findJail(provider.InstanceName(compute)); {
+	case err != nil:
+		return fmt.Errorf("firecracker: could not tell whether this node holds %s, so its root is not discarded: %w",
+			compute, err)
+	case held:
+		return fmt.Errorf("firecracker: this node holds %s, so its root is discarded by its own teardown", compute)
+	}
+
+	roots, ok := p.disk.(LostRoots)
+	if !ok {
+		return errors.New("firecracker: this node's root disk cannot discard one another host was lost with")
+	}
+
+	return roots.DiscardLostRoot(ctx, compute, p.owner, generations)
+}
+
 // discardGenerations removes each of workspace's generations on this node, its disks first and
 // then its files, under the checkout's lock its caller holds: a disk discard that fails leaves
 // the files, and is asked again.
@@ -1134,6 +1162,7 @@ func (p *Provider) discardGenerations(ctx context.Context, workspace, volume str
 var (
 	_ provider.WorkspaceSuspender           = (*Provider)(nil)
 	_ provider.WorkspaceGenerationDiscarder = (*Provider)(nil)
+	_ provider.LostRootDiscarder            = (*Provider)(nil)
 )
 
 // errBuildCaptured refuses to end a golden build whose record names a capture (#1267): its guest was paused

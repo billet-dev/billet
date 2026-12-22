@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"time"
 
@@ -12,30 +13,25 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/hostauthority"
 	"github.com/billet-dev/billet/internal/idlestop"
+	"github.com/billet-dev/billet/internal/idlestopmark"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // The idle stop's bounds (#2256).
 const (
-	// idleClaimMargin is how long after its cordon a claim the plane kept must have arrived to be
-	// one the node read after the cordon: the node reads the converge guard before it sends a
-	// report, and a report's request lives at most one interval (nodeclient's reportUpgradeClaim),
-	// so one kept later than that past the cordon was read after it. It narrows a converge racing
-	// the stop and cannot close it, which the host's own guard does (#2329).
-	idleClaimMargin = nodeapi.UpgradeClaimEvery + 10*time.Second
-	// idleClaimWithin is how long a stop waits for such a report: two of the node's intervals
-	// past the margin, and some.
-	idleClaimWithin = idleClaimMargin + 2*nodeapi.UpgradeClaimEvery + 15*time.Second
+	// idleClaimWithin is how long a stop waits for its node to answer a question of its host's upgrade
+	// claim: two of the node's ordinary intervals and some, though while it is asked the node reports
+	// every nodeapi.UpgradeClaimAsked.
+	idleClaimWithin = 2*nodeapi.UpgradeClaimEvery + 15*time.Second
 	// idleClaimPoll is how often the stop looks for it.
 	idleClaimPoll = 2 * time.Second
 	// idleLandWithin is how long after EC2 was asked to stop the host the controller waits to be
-	// ended by the host's shutdown: a stop took 15.8 to 19.3 s (measured 2026-12-19), and one
-	// still running past this did not land.
-	idleLandWithin = 3 * time.Minute
+	// ended by the host's shutdown, as the converge guard counts it.
+	idleLandWithin = idlestopmark.LandWithin
 	// idleStopAsks is how many times EC2 is asked, each after the whole proof again.
 	idleStopAsks = 3
-	// idleAskWithin bounds one ask of EC2, its client's own retries among it.
+	// idleAskWithin bounds one ask of EC2, a single request.
 	idleAskWithin = 15 * time.Second
 	// idleBackupWithin bounds the backup a stop takes before it asks EC2: a backup that answers
 	// after it undoes the stop. The bound is cooperative: the snapshot and the upload end on it,
@@ -102,9 +98,21 @@ type idleStopper struct {
 	backup func(ctx context.Context, lock *wirecert.AuthorityLock) (string, error)
 	// backupWithin bounds the backup, idleBackupWithin when zero.
 	backupWithin time.Duration
-	wake         wakeScheduler
-	ec2          instanceStopper
-	cfg          config.IdleStopWakeConfig
+	// marks is the host's own record that a stop may be under way, which the converge guard reads
+	// (#2329): written before the ledger records a stop, removed only once it no longer does;
+	// unmarkOwed is a removal not yet proved durable.
+	marks      idleMarks
+	unmarkOwed bool
+	// owedMark is the record this process last wrote of the stop the ledger backs, not yet proved
+	// durable: a write published with its directory's flush failed reads as written, so the
+	// directory is flushed again while the record reads as exactly this one. Nil when none is owed.
+	owedMark *idlestopmark.Mark
+	// flushed is whether this process flushed the record's directory once: an earlier one's write
+	// or removal whose flush failed reads as done, so a fresh controller flushes before it settles.
+	flushed bool
+	wake    wakeScheduler
+	ec2     instanceStopper
+	cfg     config.IdleStopWakeConfig
 	// instance answers this host's EC2 instance id.
 	instance func(ctx context.Context) (string, error)
 	// bootID answers this boot's id.
@@ -120,10 +128,10 @@ type idleStopper struct {
 	// next may begin.
 	tries   int
 	nextTry time.Time
-	// committed is when the stop under way saw its record and cordon committed, by this
-	// controller's clock: its claim's margin counts from there, never from the cordon's own time,
-	// which is read before the transaction that commits it.
-	committed time.Time
+	// saidUnaskable is whether askable's node was said to be on too old a release.
+	saidUnaskable bool
+	// question is the one the node last answered for the stop under way (claimed).
+	question string
 }
 
 // run settles and judges every idleEvery until ctx ends; a stopper with no judge does nothing
@@ -160,12 +168,33 @@ func (s *idleStopper) once(ctx context.Context) bool {
 		return !recorded
 	}
 
-	if v := s.judge.judge(ctx); v.Stop && s.mayStop && !s.now().Before(s.nextTry) {
-		s.stop(ctx, v)
-
+	if v := s.judge.judge(ctx); v.Stop && s.mayStop && !s.now().Before(s.nextTry) && s.askable() {
 		// A STOP THAT RETURNS DID NOT SEE ITSELF THROUGH, since one that did ends this process.
-		s.tries++
-		s.nextTry = s.now().Add(min(idleRetryAfter<<min(s.tries-1, 8), idleRetryMax))
+		if s.stop(ctx, v) {
+			s.tries++
+			s.nextTry = s.now().Add(min(idleRetryAfter<<min(s.tries-1, 8), idleRetryMax))
+		}
+	}
+
+	return false
+}
+
+// askable says the judged node can be asked to read its host's upgrade claim again, before anything is
+// cordoned for a stop: one on an older wire can never prove its host free. NO TRY IS CHARGED where it
+// cannot, nor where a busy plane gives no word: nothing was begun, so the next judgement asks again.
+func (s *idleStopper) askable() bool {
+	c, held := s.judge.plane.ContactOf(s.judge.node)
+	if held && c.Asked {
+		s.saidUnaskable = false
+
+		return true
+	}
+
+	// SAID ONCE while it lasts, since it is judged every half minute.
+	if held && !s.saidUnaskable {
+		s.saidUnaskable = true
+		s.log.Warn("the deployment is idle, but its node is on a release that cannot be asked to read its host's "+
+			"upgrade claim again; the host stays up until the node is upgraded", "node", s.judge.node)
 	}
 
 	return false
@@ -175,6 +204,35 @@ func (s *idleStopper) once(ctx context.Context) bool {
 // answers whether none is recorded now, and then whether one was read at all; a stop that cannot
 // be read, or one held, is not settled.
 func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
+	// WHILE A STOP ASKED BEFORE THIS PROCESS STARTED MAY YET LAND, nothing a start finds is settled.
+	landing := s.now().Sub(s.started) < idleLandWithin
+
+	// WHAT AN EARLIER PROCESS LEFT UNFLUSHED is flushed before anything is judged of it: a record
+	// whose write, or a removal whose unlink, landed with its flush failed reads the same as a
+	// durable one.
+	if !s.flushed {
+		switch err := s.marks.Flush(); {
+		case errors.Is(err, idlestopmark.ErrNotARecord):
+			// NOTHING OF BILLET'S TO FLUSH: the directory is a link or no directory, which a stop never
+			// begins beside and the reader takes for no record of billet's.
+			s.log.Warn("the host's idle-stop record's directory is no directory billet keeps a record in; no idle "+
+				"stop begins beside it", "error", err)
+
+			s.flushed = true
+		case err != nil:
+			s.log.Warn("the host's idle-stop record's directory could not be flushed; the next pass flushes it, and "+
+				"no idle stop begins until one does", "error", err)
+
+			// PAST A LANDING the ledger's stop is settled all the same, so a directory that never
+			// flushes does not strand its cordon.
+			if landing {
+				return false, true
+			}
+		default:
+			s.flushed = true
+		}
+	}
+
 	st, found, err := s.ledger.RecordedIdleStop(ctx)
 	if err != nil {
 		s.log.Warn("the idle stop could not read the stop it recorded; the host stays up", "error", err)
@@ -183,42 +241,122 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 	}
 
 	if !found {
-		return true, false
+		// A RECORD THE LEDGER DOES NOT BACK goes: a stop that never began, or one ended between the
+		// ledger's word and the record's removal, and a removal whose flush is owed is flushed. One
+		// that could not be removed keeps this loop settling, since a record left keeps every
+		// converge out. ANYTHING AT THE RECORD'S NAME THAT IS NO RECORD is not billet's to remove:
+		// it is said, and kept, and the converge guard refuses beside it until a person does. One
+		// that could not be read at all is asked again, never taken for either.
+		switch _, marked, err := s.marks.Read(); {
+		case errors.Is(err, idlestopmark.ErrNotARecord):
+			s.log.Warn("something at the host's idle-stop record's name is no record of billet's; it is kept, and "+
+				"a converge waits until it is removed by hand", "error", err)
+
+			if !s.flushOwed() {
+				return false, true
+			}
+		case err != nil:
+			s.log.Warn("the host's idle-stop record could not be read; it is read again next pass", "error", err)
+
+			return false, true
+		case marked && landing:
+			// AN UNBACKED RECORD A START FINDS is held as an asked stop is: a ledger recovered from
+			// before its stop no longer records one EC2 may have been asked for, and the record is
+			// the only word of it left. A stop this process refused or undid removes its own.
+			return false, true
+		case marked || s.unmarkOwed:
+			if !s.unmark(ctx) {
+				return false, true
+			}
+		}
+
+		// NOT SETTLED UNTIL THE DIRECTORY IS FLUSHED ONCE, so no stop begins over what may not last.
+		return s.flushed, !s.flushed
 	}
 
-	boot, err := s.bootID()
-	if err != nil {
-		s.log.Warn("the idle stop could not read this boot's id, so cannot tell whether its host stopped; "+
-			"its cordon stays", "error", err)
+	// AND ONE IT DOES IS THERE: written where a stop recorded before its record was (an earlier
+	// release), or one was removed by hand. WHAT IS THERE IS NEVER WRITTEN OVER, whatever it is: it
+	// keeps a converge out as the ledger's own record would, and settling removes a record of billet's.
+	switch mark, marked, err := s.marks.Read(); {
+	case errors.Is(err, idlestopmark.ErrNotARecord):
+		s.log.Warn("something at the host's idle-stop record's name is no record of billet's; it is kept, and "+
+			"a converge waits until it is removed by hand", "error", err)
+	case err != nil:
+		// NOTHING IS SETTLED ON A RECORD THAT COULD NOT BE READ: it may be a later stop's, which an
+		// undo of the ledger's would remove once a read succeeds.
+		s.log.Warn("the host's record of a recorded idle stop could not be read; it is read again next pass",
+			"error", err)
 
 		return false, true
+	case marked && s.owedMark != nil && mark == *s.owedMark:
+		// THIS PROCESS'S OWN, published with its directory's flush failed.
+		if err := s.marks.Flush(); err != nil {
+			s.log.Warn("the host's record of a recorded idle stop could not be flushed; the next pass flushes it",
+				"error", err)
+		} else {
+			s.owedMark = nil
+		}
+	case marked && landing:
+		// ANY OTHER RECORD A START FINDS is held unchanged, the ledger's stop with it, whatever phase
+		// the ledger says and whichever stop it names: a ledger recovered from before a later stop
+		// records an earlier one, on the same boot as often as not, since one that never asked EC2
+		// left the host running, and the record may be the only word of a stop EC2 was asked for that
+		// may land yet.
+		return false, true
+	case !marked:
+		m := idlestopmark.New(st.BootID, st.Instance, beganAt(st, s.now()))
+		s.owedMark = &m
+
+		switch err := s.marks.Write(m); {
+		case err == nil:
+			s.owedMark = nil
+		case landing || errors.Is(err, fs.ErrExist):
+			s.log.Warn("the host's record of a recorded idle stop could not be written; it is read again next pass",
+				"error", err)
+
+			return false, true
+		default:
+			// PAST A STOP'S LANDING THERE IS NOTHING LEFT TO KEEP A CONVERGE OUT FOR, so a directory
+			// that takes no record does not strand the cordon.
+			s.log.Warn("the host's record of a recorded idle stop could not be written; its time to "+
+				"land past, the stop is settled next without it", "error", err)
+		}
 	}
 
 	switch {
-	case boot != st.BootID:
-		// THE HOST BOOTED AGAIN, and its cordon is lifted. A reboot of the guest's own proves
-		// nothing of a stop EC2 was asked for, which may land yet, and a wake left starts a running
-		// host to no effect and deletes itself once it has fired.
-		s.undo(ctx, st, st.Phase == alloc.IdleStopCordoned, "the host was started again after its idle stop")
 	case st.Phase == alloc.IdleStopCordoned:
-		// THE STOP NEVER WROTE ITS WAKE, so never asked EC2: a controller ended mid-way.
+		// THE STOP NEVER WROTE ITS WAKE, so never asked EC2, on this boot or another: a controller
+		// ended mid-way, or the host booted again before the stop went further.
 		s.undo(ctx, st, true, "an idle stop ended before it asked EC2 to stop its host")
-	case s.now().Sub(s.started) < idleLandWithin:
-		// ASKED, OR MAYBE ASKED, ON THIS BOOT, BY A CONTROLLER SINCE RESTARTED: a record with its wake
-		// written may be a recovered ledger's, archived before its ask, so it lands as an asked one
-		// does, its cordon held until the stop has had the time to.
+	case landing:
+		// ASKED, OR MAYBE ASKED, BY A CONTROLLER SINCE RESTARTED, ON THIS BOOT OR AFTER A BOOT: a
+		// record with its wake written may be a recovered ledger's, archived before its ask, and a
+		// reboot of the guest's own proves nothing of a stop EC2 was asked for, which may land yet.
+		// So it lands as an asked one does, its cordon and its host record held (which keep a
+		// converge out, #2329) until the stop has had the time to.
 		return false, true
 	default:
-		// ASKED, OR MAYBE, AND THIS HOST STILL RUNS LONG AFTER: the stop did not land. Its wake is
-		// kept, which starts a running host to no effect, since a stop that lands late still wakes.
-		s.undo(ctx, st, false, "an idle stop EC2 may have been asked for did not stop its host")
+		// ITS TIME TO LAND IS PAST AND THIS HOST RUNS: its cordon is lifted, whatever boot this is, which
+		// only names what happened. Its wake is kept, which starts a running host to no effect, since a
+		// stop that lands late still wakes.
+		why := "an idle stop EC2 may have been asked for did not stop its host"
+
+		switch boot, err := s.bootID(); {
+		case err != nil:
+			why = "an idle stop EC2 may have been asked for is past its time to land, and this boot's id could not " +
+				"be read to tell whether its host was started again"
+		case boot != st.BootID:
+			why = "the host was started again after its idle stop"
+		}
+
+		s.undo(ctx, st, false, why)
 	}
 
 	return false, true
 }
 
 // stop carries out a verdict to stop.
-func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
+func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) bool {
 	release, lock, err := s.exclusion(ctx)
 
 	switch {
@@ -229,12 +367,12 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 			"the host is prepared (billet local up) or the lock's ownership is repaired; the host stays up",
 			"error", err)
 
-		return
+		return true
 	case err != nil:
 		s.log.Info("the host's authority is held, by an operator's command or a retirement; the host stays up",
 			"error", err)
 
-		return
+		return true
 	}
 
 	defer func() {
@@ -247,14 +385,14 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	if err != nil {
 		s.log.Warn("the idle stop could not read this host's instance id; the host stays up", "error", err)
 
-		return
+		return true
 	}
 
 	boot, err := s.bootID()
 	if err != nil {
 		s.log.Warn("the idle stop could not read this boot's id; the host stays up", "error", err)
 
-		return
+		return true
 	}
 
 	// THE WAKE AT SCHEDULER'S OWN PRECISION, a whole second, so every lead the stop measures is the
@@ -265,11 +403,39 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	if node == "" || v.Wake.IsZero() {
 		s.log.Warn("the idle stop's verdict named no node or no wake; the host stays up")
 
-		return
+		return true
 	}
 
 	since := s.now()
 	name := fmt.Sprintf("%s-%020d", s.cfg.Prefix, since.UnixNano())
+
+	// NOTHING THERE BEFORE IT: what is no record of billet's, or cannot be read, is never written
+	// over, and a record a settling pass has not yet removed is another stop's.
+	switch _, marked, err := s.marks.Read(); {
+	case err != nil:
+		s.log.Warn("the host's idle-stop record's name could not be read as free; the host stays up", "error", err)
+
+		return true
+	case marked:
+		s.log.Warn("the host holds a record of an earlier idle stop; the host stays up")
+
+		return true
+	}
+
+	// ASKABLE STILL, now that what the stop reads of its host is read: a node that withdrew meanwhile
+	// would hold a cordon for the whole wait it never answers.
+	if !s.askable() {
+		return false
+	}
+
+	// THE HOST'S RECORD BEFORE THE LEDGER'S (#2329): the converge guard publishes its claim and then
+	// reads this record, and the stop writes it and then reads the claim its node reports, so a
+	// converge and a stop are ordered by one of them seeing the other. No record, no stop.
+	if err := s.marks.Write(idlestopmark.New(boot, instance, since)); err != nil {
+		s.log.Warn("the idle stop could not write the host's record of it; the host stays up", "error", err)
+
+		return true
+	}
 
 	st, err := s.ledger.BeginIdleStop(ctx, alloc.IdleStopPlan{
 		Node: node, Schedule: name, Group: s.cfg.Group, Instance: instance, BootID: boot, WakeAt: wake,
@@ -277,17 +443,24 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	if err != nil {
 		s.log.Info("the idle stop could not begin; the host stays up", "error", err)
 
-		return
+		// REMOVED ONLY WHERE THE LEDGER PROVED IT RECORDS NO STOP: a refusal. One already under way
+		// is the ledger's, and an error that could not tell may have committed; a settling pass
+		// removes the record once the ledger is read to record none.
+		if errors.Is(err, alloc.ErrIdleStopRefused) {
+			s.unmark(ctx)
+		}
+
+		return true
 	}
 
-	s.committed = s.now()
+	s.question = ""
 
 	s.log.Info("the deployment is idle; its host is stopping", "node", node, "wake", st.WakeAt, "schedule", name)
 
-	if why := s.prove(ctx, st, since); why != "" {
+	if why := s.reprove(ctx, st, since); why != "" {
 		s.undo(ctx, st, false, why)
 
-		return
+		return true
 	}
 
 	w := awsscheduler.Wake{
@@ -298,13 +471,13 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	if why := s.writeWake(ctx, w); why != "" {
 		s.undo(ctx, st, true, why)
 
-		return
+		return true
 	}
 
 	if st, err = s.ledger.AdvanceIdleStop(ctx, st, alloc.IdleStopWakeWritten); err != nil {
 		s.undo(ctx, st, true, "the idle stop could not record its wake: "+err.Error())
 
-		return
+		return true
 	}
 
 	// EVERY CONDITION AGAIN, the ledger first and the edge last: what arrived while the wake was
@@ -312,7 +485,7 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	if why := s.reprove(ctx, st, since); why != "" {
 		s.undo(ctx, st, true, why)
 
-		return
+		return true
 	}
 
 	// THE DEPLOYMENT OFF THE HOST BEFORE THE HOST STOPS (#2256 part D), under the lock the stop
@@ -339,7 +512,7 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	if err != nil {
 		s.undo(ctx, st, true, "the deployment could not be backed up off the host: "+err.Error())
 
-		return
+		return true
 	}
 
 	s.log.Info("the deployment is backed up off the host before it stops", "archive", archive)
@@ -350,64 +523,89 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	if why := s.readWake(ctx, w); why != "" {
 		s.undo(ctx, st, true, why)
 
-		return
+		return true
 	}
 
 	if st, err = s.ledger.AdvanceIdleStop(ctx, st, alloc.IdleStopStopAsked); err != nil {
 		s.undo(ctx, st, true, "the idle stop could not record its ask: "+err.Error())
 
-		return
+		return true
 	}
 
 	s.ask(ctx, st, w, since)
+
+	return true
 }
 
-// prove waits for a claim the node read after the stop's cordon, then proves every condition
-// again: "" when it may go on, else why not.
-func (s *idleStopper) prove(ctx context.Context, st alloc.IdleStop, since time.Time) string {
+// reprove proves every condition of a stop under way: its host's upgrade claim read again and none,
+// then the ledger, the plane, the clock and the edge judged again. "" when it may go on, else why not.
+func (s *idleStopper) reprove(ctx context.Context, st alloc.IdleStop, since time.Time) string {
+	if why := s.claimed(ctx, st, since); why != "" {
+		return why
+	}
+
+	return s.judgeAgain(ctx, st, since)
+}
+
+// claimed asks the stop's node to read its host's upgrade claim again and waits for its answer, a new
+// question each time: "" once a claim of none carries it, else why the stop may not go on. The
+// question is asked after the stop's cordon and its host's record are committed, so the claim was read
+// after them.
+func (s *idleStopper) claimed(ctx context.Context, st alloc.IdleStop, since time.Time) string {
 	deadline := s.now().Add(idleClaimWithin)
+	s.question = ""
+	asked := ""
 
 	for {
 		if why := s.quiet(since); why != "" {
 			return why
 		}
 
-		// THE BOUND AFTER THE READ, so neither a poll that woke late nor a read that waited on the
-		// plane takes a report that came after it.
-		claimed := s.claimSince(st)
-
-		if !s.now().Before(deadline) {
-			return "the node reported no upgrade claim it read after the cordon"
+		c, held := s.judge.plane.ContactOf(st.Node)
+		if held && c.ClaimStop == st.BeganAt && c.ClaimRefused {
+			return "the node said its host's upgrade claim is held, or could not be read"
 		}
 
-		if claimed {
-			break
+		if held && (c.Epoch != s.judge.nodeEpoch || !c.Asked) {
+			return "the node registered again as the stop asked it for its host's upgrade claim"
+		}
+
+		// THE BOUND AFTER THE READ, so neither a poll that woke late nor a read that waited on the
+		// plane takes an answer that came after it.
+		if !s.now().Before(deadline) {
+			return "the node reported no upgrade claim it read since it was asked"
+		}
+
+		switch {
+		case asked == "":
+			asked, _ = s.judge.plane.AskClaim(st.Node, st.BeganAt, s.judge.nodeEpoch)
+		case held && c.ClaimStop == st.BeganAt && c.ClaimAnswered == asked:
+			s.question = asked
+
+			return ""
 		}
 
 		if err := s.sleep(ctx, min(idleClaimPoll, deadline.Sub(s.now()))); err != nil {
 			return "the controller is stopping"
 		}
 	}
-
-	return s.reprove(ctx, st, since)
 }
 
-// claimSince says the plane keeps, as the newest report of the stop's node's present process and
-// registration, a claim of none the node read after the stop's cordon was committed, the plane
-// holding the node as the judge last proved it: at the registration the ledger held, in contact,
-// alone and running nothing. False where the plane gives no word.
-func (s *idleStopper) claimSince(st alloc.IdleStop) bool {
+// claimStands says the answer claimed took still stands, no refusal since, and the plane holds the
+// node as the judge last proved it: at the registration the ledger held, in contact, alone and running
+// nothing. False where the plane gives no word.
+func (s *idleStopper) claimStands(st alloc.IdleStop) bool {
 	c, held := s.judge.plane.ContactOf(st.Node)
 
-	return held && !s.committed.IsZero() && c.Epoch == s.judge.nodeEpoch && c.InContact && c.RunsNothing &&
-		c.Alone && c.ClaimNone && c.ClaimAt.After(s.committed.Add(idleClaimMargin))
+	return held && s.question != "" && c.ClaimStop == st.BeganAt && c.ClaimAnswered == s.question && !c.ClaimRefused &&
+		c.Epoch == s.judge.nodeEpoch && c.InContact && c.RunsNothing && c.Alone
 }
 
-// reprove judges again, with the stop's own cordon set aside and required to stand: the same
-// node, idle, its claim still one read since the cordon, a wake no earlier than the one recorded,
+// judgeAgain judges again, with the stop's own cordon set aside and required to stand: the same
+// node, idle, its answered claim still standing, a wake no earlier than the one recorded,
 // that recorded wake still far enough ahead to be the host's, and the edge quiet since the stop
 // began. "" when it may go on, else why not.
-func (s *idleStopper) reprove(ctx context.Context, st alloc.IdleStop, since time.Time) string {
+func (s *idleStopper) judgeAgain(ctx context.Context, st alloc.IdleStop, since time.Time) string {
 	began := s.now()
 	v := idlestop.Judge(s.judge.facts(ctx, &st), s.judge.after)
 
@@ -421,7 +619,7 @@ func (s *idleStopper) reprove(ctx context.Context, st alloc.IdleStop, since time
 		return fmt.Sprintf("the deployment is not idle on a second look: %v", reasons)
 	case s.judge.node != st.Node:
 		return "the deployment's node is not the one the stop cordoned"
-	case !s.claimSince(st):
+	case !s.claimStands(st):
 		return "the node's claim read since the cordon is no longer the one the plane keeps"
 	case v.Wake.Before(st.WakeAt):
 		return "work came due before the wake the stop recorded"
@@ -494,6 +692,10 @@ func (s *idleStopper) readWake(ctx context.Context, w awsscheduler.Wake) string 
 func (s *idleStopper) ask(ctx context.Context, st alloc.IdleStop, w awsscheduler.Wake, since time.Time) {
 	asked, instance := false, w.Instance
 
+	// landed is when the last request EC2 was sent has had its time to land: a proof waited for and
+	// failed since holds the cordon no longer for it.
+	var landed time.Time
+
 	for attempt := range idleStopAsks {
 		if attempt > 0 {
 			if err := s.sleep(ctx, idleAskApart); err != nil {
@@ -501,11 +703,15 @@ func (s *idleStopper) ask(ctx context.Context, st alloc.IdleStop, w awsscheduler
 			}
 		}
 
-		// THE WAKE, THEN THE LEDGER AND THE EDGE, before every ask: a host is never asked to stop
-		// with nothing proved to start it again.
-		why := s.readWake(ctx, w)
+		// THE NODE'S ANSWER FIRST, THE ONE PART THAT IS WAITED FOR, then the wake, the ledger and the
+		// edge, before every ask: a host is never asked to stop with nothing proved to start it again.
+		why := s.claimed(ctx, st, since)
 		if why == "" {
-			why = s.reprove(ctx, st, since)
+			why = s.readWake(ctx, w)
+		}
+
+		if why == "" {
+			why = s.judgeAgain(ctx, st, since)
 		}
 
 		if why != "" {
@@ -524,7 +730,7 @@ func (s *idleStopper) ask(ctx context.Context, st alloc.IdleStop, w awsscheduler
 		state, err := s.ec2.Stop(askCtx, instance)
 		cancel()
 
-		asked = true
+		asked, landed = true, s.now().Add(idleLandWithin)
 
 		if err == nil {
 			s.log.Info("EC2 is stopping this host", "instance", instance, "state", state, "wake", st.WakeAt)
@@ -532,13 +738,13 @@ func (s *idleStopper) ask(ctx context.Context, st alloc.IdleStop, w awsscheduler
 			break
 		}
 
-		// NOT EVEN A REFUSAL IS PROOF NOTHING WAS DONE: an earlier ask, or the client's own retry
+		// NOT EVEN A REFUSAL IS PROOF NOTHING WAS DONE: an earlier ask, or a proxy's own retry
 		// of this one, may have been taken with its answer lost.
 		s.log.Warn("EC2 did not say it is stopping this host", "error", err)
 	}
 
 	// THE HOST'S SHUTDOWN ENDS THIS PROCESS: one still running past the bound was not stopped.
-	if s.sleep(ctx, idleLandWithin) != nil {
+	if s.sleep(ctx, landed.Sub(s.now())) != nil {
 		return
 	}
 
@@ -602,9 +808,122 @@ func (s *idleStopper) undo(ctx context.Context, st alloc.IdleStop, deleteWake bo
 
 	switch {
 	case err != nil:
+		// THE RECORD STAYS while the ledger's does: the next pass tries again.
 		s.log.Warn("the idle stop could not lift its cordon; the next pass tries again", "error", err)
+
+		return
 	case !lifted:
 		s.log.Info("the idle stop's cordon was lifted already, or replaced by an operator's, which stays",
 			"node", st.Node)
 	}
+
+	s.unmark(ectx)
 }
+
+// unmark removes the host's record of a stop the ledger no longer records, durably, reporting
+// whether it is gone; one it could not remove, or whose removal it could not flush, is owed, keeps
+// the converge guard waiting, and the next pass removes it.
+func (s *idleStopper) unmark(context.Context) bool {
+	// ONLY BILLET'S RECORD IS REMOVED: what is no record is kept, its owed flush paid alone, and what
+	// could not be read is asked again.
+	if _, ok := s.marks.(noMarks); ok {
+		s.log.Info("the idle stop is settled in the ledger; this controller keeps no host record, so any at " +
+			idlestopmark.Dir + " is another's")
+
+		return true
+	}
+
+	switch _, marked, err := s.marks.Read(); {
+	case errors.Is(err, idlestopmark.ErrNotARecord):
+		s.log.Warn("something at the host's idle-stop record's name is no record of billet's; it is kept, and "+
+			"a converge waits until it is removed by hand", "error", err)
+
+		return s.flushOwed()
+	case err == nil && !marked:
+		// NOTHING THERE TO REMOVE: only a flush owed is paid.
+		return s.flushOwed()
+	case err != nil:
+		s.unmarkOwed = true
+		s.log.Warn("the host's record of an idle stop could not be read to remove it; a converge waits until "+
+			"the next pass", "error", err)
+
+		return false
+	}
+
+	if err := s.marks.Remove(); err != nil {
+		s.unmarkOwed = true
+		s.log.Warn("the host's record of an idle stop could not be removed, or its removal not made durable; "+
+			"the next pass finishes it, and says so", "error", err)
+
+		return false
+	}
+
+	s.unmarkOwed = false
+	s.log.Info("the host's record of an idle stop is removed; a converge may begin")
+
+	return true
+}
+
+// flushOwed flushes the record's directory where a removal's flush is owed, reporting whether
+// none is owed now.
+func (s *idleStopper) flushOwed() bool {
+	if !s.unmarkOwed {
+		return true
+	}
+
+	if err := s.marks.Flush(); err != nil && !errors.Is(err, idlestopmark.ErrNotARecord) {
+		s.log.Warn("the removal of the host's record of an idle stop could not be flushed; the next pass "+
+			"flushes it", "error", err)
+
+		return false
+	}
+
+	s.unmarkOwed = false
+	s.log.Info("the host's record of an idle stop is removed, its removal made durable")
+
+	return true
+}
+
+// beganAt is when the ledger says st began, or else now: the time a rebuilt record names.
+func beganAt(st alloc.IdleStop, now time.Time) time.Time {
+	if t, err := time.Parse(time.RFC3339Nano, st.BeganAt); err == nil {
+		return t
+	}
+
+	return now
+}
+
+// idleMarks is where the host's record of an idle stop is kept.
+type idleMarks interface {
+	// Write writes m only where nothing is at its name, never replacing what is.
+	Write(m idlestopmark.Mark) error
+	Remove() error
+	Flush() error
+	Read() (idlestopmark.Mark, bool, error)
+}
+
+// dirMarks keeps the record in the controller's identity directory.
+type dirMarks struct{ dir string }
+
+// noMarks is a controller whose identity directory is not the one the converge guard reads, which
+// takes no stop (idleStopRefusal) and keeps no record: nothing at the record's name there is billet's.
+type noMarks struct{}
+
+func (noMarks) Write(idlestopmark.Mark) error          { return nil }
+func (noMarks) Remove() error                          { return nil }
+func (noMarks) Flush() error                           { return nil }
+func (noMarks) Read() (idlestopmark.Mark, bool, error) { return idlestopmark.Mark{}, false, nil }
+
+// marksFor is where a controller of identity directory dir keeps the host's record of a stop.
+func marksFor(dir string) idleMarks {
+	if !idlestopmark.Packaged(dir) {
+		return noMarks{}
+	}
+
+	return dirMarks{dir: idlestopmark.Dir}
+}
+
+func (d dirMarks) Write(m idlestopmark.Mark) error        { return idlestopmark.Write(d.dir, m) }
+func (d dirMarks) Remove() error                          { return idlestopmark.Remove(d.dir) }
+func (d dirMarks) Flush() error                           { return idlestopmark.Flush(d.dir) }
+func (d dirMarks) Read() (idlestopmark.Mark, bool, error) { return idlestopmark.Read(d.dir) }

@@ -397,6 +397,8 @@ type fakeDisk struct {
 	// bound to its store (#2369), and discardStores the store each discard was bound to, "" for none.
 	boundClones, boundDiscards []bool
 	discardStores              []string
+	// lostRoots is every lost root this disk was asked to discard, as compute, deployment and generations.
+	lostRoots []string
 	// snapshotStores is the store each suspension's snapshot was bound to, "" for none (#2369), and
 	// resolveStores the same of each generation and kernel resolved, and resumeStores of each resume's
 	// checkout check and root rename (#2397).

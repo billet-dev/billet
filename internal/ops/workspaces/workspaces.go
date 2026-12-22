@@ -424,7 +424,8 @@ func request(ctx context.Context, env cli.Env, cfgPath, id string, req workspace
 func forceGone(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet workspaces force-gone", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
-	by := fs.String("by", "", "the operator asserting it, recorded with the release (required)")
+	by := fs.String("by", "", "the operator asserting it, recorded with the release (required); its root disk is "+
+		"then discarded from its store, so a VMM still running on a host cut off from the store loses it")
 
 	id, err := oneID(fs, args, "billet workspaces force-gone <compute> --by NAME")
 	if err != nil {
@@ -450,9 +451,40 @@ func forceGone(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	fmt.Fprintf(env.Stdout, "Released compute %s on %s on your assertion that it is gone.\n", c.ID, c.Node)
+	// AS THE LEDGER HOLDS IT NOW: one already gone by its own host's proof is that proof's, and leaves nothing.
+	if c, err = a.WorkspaceCompute(ctx, c.ID); err != nil {
+		return err
+	}
+
+	printForcedGone(env.Stdout, c)
 
 	return nil
+}
+
+// printForcedGone says what the operator asserted and what it leads to.
+func printForcedGone(w io.Writer, c workspace.Compute) {
+	if c.GoneProof != workspace.ProofOperatorForced {
+		fmt.Fprintf(w, "Compute %s on %s was already proved gone (%s), so your assertion changed nothing.\n", c.ID, c.Node,
+			c.GoneProof)
+
+		return
+	}
+
+	fmt.Fprintf(w, "Released compute %s on %s on your assertion that it is gone.\n", c.ID, c.Node)
+
+	// A CHECKOUT IS A WORKSPACE'S ALONE.
+	kept := ""
+	if c.Kind == workspace.KindWorkspace {
+		kept = "; its checkout is kept"
+	}
+
+	// WHAT THE ASSERTION LEADS TO (#2336), said where it is made: nothing asks again before the disk goes.
+	if alloc.LeavesARoot(c) {
+		fmt.Fprintf(w, "Its root disk will be discarded from %s by another host of that store, once nothing it "+
+			"carries is wanted%s. If its VMM is in fact still running on a host cut off from the "+
+			"store, that VMM loses its root disk: power the host off. `billet check` says what is still to be "+
+			"discarded.\n", c.StoreID, kept)
+	}
 }
 
 // forgetStore records an operator's acknowledgement that a store is gone for good

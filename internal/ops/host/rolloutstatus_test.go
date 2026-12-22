@@ -870,9 +870,7 @@ func TestRolloutStatusReadsOneSnapshotAndRefusesABindingThatMovedUnderIt(t *test
 			// The inspection holds no lock, so a control plane can claim beside
 			// it and bind the ledger to a deployment that is not this host's.
 			statusPlane(t, stateDir, func(db *state.DB) {
-				if _, err := db.ClaimController(t.Context(), "elsewhere", "fedcba9876543210fedcba9876543210"); err != nil {
-					t.Fatal(err)
-				}
+				ledgertest.StageForeignBinding(t, db, "fedcba9876543210fedcba9876543210")
 			})
 
 			bound = true

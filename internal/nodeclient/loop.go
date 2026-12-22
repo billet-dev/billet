@@ -11,6 +11,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/dispatch"
 	"github.com/billet-dev/billet/internal/imageaccept"
 	"github.com/billet-dev/billet/internal/macoslimit"
@@ -3382,7 +3383,7 @@ func ServerCacheAuthority(a *nodeapi.CacheAuthority) dispatch.CacheAuthority {
 // upgradeClaimReporter is where a report of the host's upgrade claim is sent; the
 // Client is one.
 type upgradeClaimReporter interface {
-	ReportUpgradeClaim(ctx context.Context, report nodeapi.UpgradeClaimRequest) error
+	ReportUpgradeClaim(ctx context.Context, report nodeapi.UpgradeClaimRequest) (string, error)
 }
 
 // reportUpgradeClaim reads and reports the host's upgrade claim every
@@ -3390,21 +3391,49 @@ type upgradeClaimReporter interface {
 // is taken, so a registration the plane holds no report for gets one soon: the
 // plane reads a claim not reported under the current registration as unknown,
 // which refuses nothing, and writes its ledger only when a report changes.
+//
+// A QUESTION IS CARRIED ONLY BY A CLAIM READ AFTER IT CAME (#2346): the plane's answer to
+// one report is the question of the next, whose read starts once this loop holds it, so no
+// read under way or already made can carry it. A new question is answered at once, and while
+// the plane goes on asking the claim is reported every UpgradeClaimAsked. A report that failed
+// drops its question; the plane asks again.
 func reportUpgradeClaim(ctx context.Context, c upgradeClaimReporter, log *slog.Logger, opts LoopOptions) {
 	every := opts.UpgradeClaimEvery
 	if every <= 0 {
 		every = nodeapi.UpgradeClaimEvery
 	}
 
+	question := ""
+
 	for {
+		// ITS DEADLINE BEGINS BEFORE ITS READ, so a claim read and then held longer than an
+		// interval, by a paused host or a slow read, is never sent: a plane below
+		// VersionClaimQuestion takes a report for one read within that time of its arrival.
 		reportCtx, cancel := context.WithTimeout(ctx, every)
-		err := c.ReportUpgradeClaim(reportCtx, opts.ReadUpgradeClaim())
+		report := opts.ReadUpgradeClaim()
+		report.Answers = question
+
+		next, err := "", deadline.Passed(reportCtx, time.Now())
+		if err == nil {
+			next, err = c.ReportUpgradeClaim(reportCtx, report)
+		}
+
 		cancel()
+
+		asked := next != "" && next != question
+		question = next
+
+		if asked && ctx.Err() == nil {
+			continue
+		}
 
 		// AGAIN SOON ONLY FOR AN ANSWER THAT MAY CHANGE SOON: not registered yet, or
 		// no answer. A refusal, or a process another replaced, is asked at the
 		// ordinary cadence, and a refusal is said where an operator looks.
 		wait := every
+		if question != "" {
+			wait = min(every, nodeapi.UpgradeClaimAsked)
+		}
 
 		switch {
 		case err == nil, ctx.Err() != nil:

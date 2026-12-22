@@ -78,6 +78,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A workspace is a resource of its own, and its VMMs are a compute lease kind of their own, in `workspace_computes`, never rows in `leases` (ADR-017, #509).**
 - **Every capacity sum and every count of what holds a host reads workspace computes beside leases, and a structural test refuses one that does not.**
 - **A workspace compute has no TTL and leaves its charge only on a proof: the backend's confirmation, the host's positive absence twice across a grace, or an operator's assertion for a decommissioned host.**
+- **A lost host's root disk is discarded by another host, on the ledger's and the store's proof (#2336).**
 - **A node never sweeps, recovers as an orphan or adopts as a job an instance whose id is a workspace compute, and stops with nothing destroyed when it cannot tell which those are.**
 - **A node destroys an orphan only once its plane accepted the list it is in, and the plane refuses a list naming a lease or a workspace compute the ledger charges to another node (#1081).**
 - **Only an explicit request suspends, resumes or destroys a workspace; idle time warns once and stops nothing.**
@@ -98,7 +99,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A workspace's agent's state is its guest's word, read on demand, unknown when unread, and decides nothing but its own scheduled run's end (#1324).**
 - **A keep-alive's slot fires once under the deployment's cap, and saves only a proved sign-in (#1032).**
 - **A schedule's slot fires once, and an ended run's stop stays open until its workspace proves it moot (#1321, ADR-052).**
-- **A removal its owner asked without discard is carried out only by its node, once the guest, its checkout frozen, reports it saved, with the VMM paused while the freeze holds and stopped paused; anything else refuses it and the workspace runs on (#1039).**
+- **A removal its owner asked without discard is carried out only by its node, once its guest, frozen, reports it saved; anything else refuses it (#1039).**
 
 Measured facts for this area, dated: [references/measured-facts.md](references/measured-facts.md).
 

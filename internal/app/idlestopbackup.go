@@ -15,6 +15,7 @@ import (
 	"github.com/billet-dev/billet/internal/awscreds"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/idlestopmark"
 	"github.com/billet-dev/billet/internal/regularfile"
 	"github.com/billet-dev/billet/internal/sealing"
 	"github.com/billet-dev/billet/internal/state"
@@ -287,6 +288,13 @@ func archivePlace(path, identityDir string) error {
 func idleStopRefusal(cfg *config.Config, host Host) string {
 	if host.IdleStopAccess == nil {
 		return "cannot take its host's authority"
+	}
+
+	// WHERE THE CONVERGE GUARD LOOKS (#2329): it reads no configuration, so a stop is taken only by
+	// a controller whose identity directory is the packaged one, where its record is written.
+	if cfg.Server == nil || !idlestopmark.Packaged(cfg.Server.IdentityDir) {
+		return "keeps its identity directory away from " + idlestopmark.Dir + ", where the converge guard " +
+			"looks for an idle stop under way"
 	}
 
 	// WHAT ITS BACKUP ASSUMES: no App key to carry, and a ledger it copies through its own handle.

@@ -13,7 +13,14 @@ import (
 )
 
 // newestMigration is the version rewindNewest takes back off a ledger.
-const newestMigration = 181
+const newestMigration = 182
+
+// undoWorkspaceRootDiscards is what migration 182 added, taken back with its record.
+var undoWorkspaceRootDiscards = []string{
+	`DROP INDEX workspace_computes_forced_idx`,
+	`DROP TABLE workspace_root_discards`,
+	`DELETE FROM schema_migrations WHERE version = 182`,
+}
 
 // undoLeaseProvedCustodyHash is what migration 181 added, taken back with its record.
 var undoLeaseProvedCustodyHash = []string{
@@ -819,7 +826,7 @@ func rewindNewest(t *testing.T, db *DB) {
 	}
 
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
-		for _, stmt := range undoLeaseProvedCustodyHash {
+		for _, stmt := range undoWorkspaceRootDiscards {
 			if _, err := tx.ExecContext(t.Context(), stmt); err != nil {
 				return fmt.Errorf("%s: %w", stmt, err)
 			}
@@ -846,7 +853,7 @@ func ledgerAt78(t *testing.T) string {
 	rewindNewest(t, db)
 
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
-		for _, stmt := range append(slices.Concat(undoGoldenRootReservations, undoLeaseScaleSet, undoGoldenFamilyOwed, undoKeptAssignmentEnds, undoGoldenStoreListings, undoHomeRemovalGuard, undoLeaseLaunch, undoIdleStop, undoGoldenDiskBytes, undoWorkspaceReservationsUnchecked, undoWorkspaceVolumeReserved, undoWorkspaceVolumeBytes, undoHomeRemovalEvents, undoHomeRemovalTarget, undoContextBlobAttempt, undoGoldenChrome, undoKeepAliveRunsApplication, undoBrowserStrictEgress, undoJobRunWindows, undoNodeEgress, undoBrowserSessionContextRuns, undoWebPush, undoJobGuestMemory, undoBrowserSessionEgress, undoPullRequestComments, undoJobScopeIDs, undoBrowserSessionHosts, undoHomeRemovals, undoWorkspaceConversations, undoScheduleMaxSuspended, undoScheduleRunStartCommit, undoPoolJoinTokenRelease, undoScheduleCredentials, undoJobRepositoryIDs, undoWorkspaceEgressClosed, undoJobSeriesRetention, undoGoldenSizes, undoWorkspaceSuspendRefusal, undoGoldenDisk, undoWorkspaceStartWaiting, undoGoldenBuildOutputs, undoNodeCordon, undoWorkspaceRecovered, undoNodeGuestDisks, undoScheduleAttribution, undoWorkspaceSuspendHolders, undoNodeGuestContract, undoGoldenRequests, undoGoldenRebuilds, undoAlertOutboxReaderIndexes, undoWorkspaceTaskRequests, undoGoldenBarrierRevision, undoBrowserAllowedHosts, undoNodeGuestImages, undoScheduleRunPublish, undoApplicationAudit, undoBrowserKeepAlive, undoScheduleRunAgentRestarts, undoWorkspaceHomePersistRefusal, undoApplicationEvents, undoNodeOwnAddress, undoGoldenComponents, undoWorkspaceSchedules, undoWorkspaceShares, undoApplicationEmbedOrigins, undoGoldenApplication, undoGoldenNetwork, undoWorkspaceHomeUnsettled, undoWorkspaceComputeHomes, undoNodeUpgradeClaims, undoEFSHomeProbes, undoWorkspaceConversation, undoKeptAssignments, undoWorkspaceForks, undoWorkspaceClone, undoBrowserLiveViews, undoEFSHomes, undoWorkspaceRemovalGuard, undoBrowserContexts, undoBrowserSessions, undoWorkspaceSecretsRefusal, undoWorkspaceSecretSources, undoApplications, undoWorkspaceTokenRefusal, undoWorkspaceDestroyProofs, undoWorkspaceSecrets, undoWorkspaceSuspends, undoEdgeGitHubLinks, undoEdgeTokens, undoWorkspaceNetwork, undoSealing, undoNodeMemoryGuard, undoWorkspaceOwnerIDs, undoEdgeSessions, undoWorkspaces, undoStrandedRecoveries, undoJobStranded, undoJobDestinationOpenings, undoNodeCacheStores, undoJobHistoryNode, undoPoolClearance),
+		for _, stmt := range append(slices.Concat(undoLeaseProvedCustodyHash, undoGoldenRootReservations, undoLeaseScaleSet, undoGoldenFamilyOwed, undoKeptAssignmentEnds, undoGoldenStoreListings, undoHomeRemovalGuard, undoLeaseLaunch, undoIdleStop, undoGoldenDiskBytes, undoWorkspaceReservationsUnchecked, undoWorkspaceVolumeReserved, undoWorkspaceVolumeBytes, undoHomeRemovalEvents, undoHomeRemovalTarget, undoContextBlobAttempt, undoGoldenChrome, undoKeepAliveRunsApplication, undoBrowserStrictEgress, undoJobRunWindows, undoNodeEgress, undoBrowserSessionContextRuns, undoWebPush, undoJobGuestMemory, undoBrowserSessionEgress, undoPullRequestComments, undoJobScopeIDs, undoBrowserSessionHosts, undoHomeRemovals, undoWorkspaceConversations, undoScheduleMaxSuspended, undoScheduleRunStartCommit, undoPoolJoinTokenRelease, undoScheduleCredentials, undoJobRepositoryIDs, undoWorkspaceEgressClosed, undoJobSeriesRetention, undoGoldenSizes, undoWorkspaceSuspendRefusal, undoGoldenDisk, undoWorkspaceStartWaiting, undoGoldenBuildOutputs, undoNodeCordon, undoWorkspaceRecovered, undoNodeGuestDisks, undoScheduleAttribution, undoWorkspaceSuspendHolders, undoNodeGuestContract, undoGoldenRequests, undoGoldenRebuilds, undoAlertOutboxReaderIndexes, undoWorkspaceTaskRequests, undoGoldenBarrierRevision, undoBrowserAllowedHosts, undoNodeGuestImages, undoScheduleRunPublish, undoApplicationAudit, undoBrowserKeepAlive, undoScheduleRunAgentRestarts, undoWorkspaceHomePersistRefusal, undoApplicationEvents, undoNodeOwnAddress, undoGoldenComponents, undoWorkspaceSchedules, undoWorkspaceShares, undoApplicationEmbedOrigins, undoGoldenApplication, undoGoldenNetwork, undoWorkspaceHomeUnsettled, undoWorkspaceComputeHomes, undoNodeUpgradeClaims, undoEFSHomeProbes, undoWorkspaceConversation, undoKeptAssignments, undoWorkspaceForks, undoWorkspaceClone, undoBrowserLiveViews, undoEFSHomes, undoWorkspaceRemovalGuard, undoBrowserContexts, undoBrowserSessions, undoWorkspaceSecretsRefusal, undoWorkspaceSecretSources, undoApplications, undoWorkspaceTokenRefusal, undoWorkspaceDestroyProofs, undoWorkspaceSecrets, undoWorkspaceSuspends, undoEdgeGitHubLinks, undoEdgeTokens, undoWorkspaceNetwork, undoSealing, undoNodeMemoryGuard, undoWorkspaceOwnerIDs, undoEdgeSessions, undoWorkspaces, undoStrandedRecoveries, undoJobStranded, undoJobDestinationOpenings, undoNodeCacheStores, undoJobHistoryNode, undoPoolClearance),
 			`ALTER TABLE pool_orders DROP COLUMN release_contradicted`,
 			`ALTER TABLE pool_orders DROP COLUMN release_reason`,
 			`ALTER TABLE pool_orders DROP COLUMN release_requested_at`,
@@ -1107,7 +1114,7 @@ func TestAMigrationReportsWhatItMoved(t *testing.T) {
 
 	db := &DB{w: w, backend: newSQLiteBackend(dir)}
 
-	moved, err := db.migrate(t.Context(), openMode{})
+	moved, err := db.migrate(t.Context(), openMode{}, "")
 	if err != nil {
 		t.Fatalf("migrate the rewound ledger: %v", err)
 	}
@@ -1117,7 +1124,7 @@ func TestAMigrationReportsWhatItMoved(t *testing.T) {
 		t.Fatalf("migrating a ledger one version behind reported %+v, want %+v", moved, want)
 	}
 
-	if moved, err := db.migrate(t.Context(), openMode{}); err != nil || moved != nil {
+	if moved, err := db.migrate(t.Context(), openMode{}, ""); err != nil || moved != nil {
 		t.Errorf("migrating a current ledger reported (%+v, %v), want nothing moved", moved, err)
 	}
 }
@@ -1208,7 +1215,7 @@ func TestAMigrationWhoseCommitWasNotAnsweredIsReportedAsUnknown(t *testing.T) {
 
 	db := &DB{w: w, backend: newSQLiteBackend(dir)}
 
-	moved, err := db.migrate(t.Context(), openMode{})
+	moved, err := db.migrate(t.Context(), openMode{}, "")
 	if !errors.Is(err, errReplyLost) {
 		t.Fatalf("a commit whose reply was lost reported %v", err)
 	}
@@ -1290,7 +1297,7 @@ func TestAMigrationStoppedBeforeItsCommitMovedNothing(t *testing.T) {
 
 	db := &DB{w: w, backend: newSQLiteBackend(dir)}
 
-	moved, err := db.migrate(ctx, openMode{})
+	moved, err := db.migrate(ctx, openMode{}, "")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("a migration stopped before its commit reported %v", err)
 	}
@@ -1496,8 +1503,8 @@ func TestARetryStoppedInItsMigrationSaysWhatAnEarlierAttemptMoved(t *testing.T) 
 
 	standby := bareStandby(t, dir, sqliteWriter(t, dir))
 
-	// WHAT THE EARLIER ATTEMPT LEFT, as TestAPromotionRefusedAfterItsMigrationSaysWhatItMoved
-	// produces it against a real server.
+	// WHAT THE EARLIER ATTEMPT LEFT, as a promotion whose migration committed and whose claim was then refused
+	// leaves it.
 	standby.unclaimedMove = &SchemaMoved{From: newestMigration - 1, To: newestMigration}
 
 	stopped, stop := context.WithCancel(t.Context())
@@ -1557,12 +1564,10 @@ func (t lostReplyTx) Commit() error {
 	return errReplyLost
 }
 
-// A PROMOTION REFUSED AFTER ITS MIGRATION SAYS WHAT IT MOVED (#148). The
-// migration commits on its own before the claim's transaction, so a standby
-// refused there gives back the exclusion and the latch and leaves the ledger on
-// the newer schema; the refusal has to say so, and the latch and the exclusion
-// still have to come back.
-func TestAPromotionRefusedAfterItsMigrationSaysWhatItMoved(t *testing.T) {
+// A PROMOTION ONTO ANOTHER DEPLOYMENT'S LEDGER MOVES NOTHING, AND GIVES BACK WHAT IT TOOK (#148, #2392). Its
+// migration refuses the binding before anything is applied, so nothing is said to have moved, and the standby's
+// latch and the exclusion still have to come back.
+func TestAPromotionOntoAnotherDeploymentsLedgerMovesNothingAndGivesBackWhatItTook(t *testing.T) {
 	dsn := requirePostgres(t)
 
 	leader, err := OpenPostgres(t.Context(), t.TempDir(), dsn)
@@ -1584,14 +1589,25 @@ func TestAPromotionRefusedAfterItsMigrationSaysWhatItMoved(t *testing.T) {
 
 	standby := openStandby(t, dsn)
 
+	// ANOTHER DEPLOYMENT'S LEDGER IS REFUSED BY THE PROMOTION'S MIGRATION ITSELF, before anything is applied
+	// (#2392): nothing moved, so nothing is said to have, and the schema stays where the leader left it. What a
+	// refusal after a migration says it moved is TestARetryStoppedInItsMigrationSaysWhatAnEarlierAttemptMoved's.
 	_, err = standby.ClaimController(t.Context(), "standby", "a-different-deployment")
-	if !errors.Is(err, ErrForeignLedger) {
-		t.Fatalf("expected ErrForeignLedger past the migration; got %v", err)
+	if !errors.Is(err, ErrForeignLedger) || !strings.Contains(err.Error(), "migrate on promotion") {
+		t.Fatalf("expected ErrForeignLedger from the promotion's migration; got %v", err)
 	}
 
-	moved, ok := errors.AsType[*SchemaMoved](err)
-	if !ok || moved.From != newestMigration-1 || moved.To != newestMigration || moved.Unknown {
-		t.Fatalf("a promotion refused after migrating does not say what it moved: %v", err)
+	if moved, ok := errors.AsType[*SchemaMoved](err); ok {
+		t.Fatalf("a promotion refused before migrating says it moved %+v: %v", moved, err)
+	}
+
+	applied, err := readAppliedMigrations(t.Context(), ReadQueries(standby.bareReader()))
+	if err != nil {
+		t.Fatalf("read the applied migrations: %v", err)
+	}
+
+	if _, ok := applied[newestMigration]; ok {
+		t.Fatalf("a promotion refused for another deployment's ledger applied migration %d", newestMigration)
 	}
 
 	if err := standby.Tx(t.Context(), func(*sql.Tx) error {
@@ -1608,16 +1624,6 @@ func TestAPromotionRefusedAfterItsMigrationSaysWhatItMoved(t *testing.T) {
 		t.Error("a refused promotion left the standby's reads without their schema re-check")
 	}
 
-	// THE MOVE STAYS THIS HANDLE'S UNTIL A CLAIM LANDS: a later attempt stopped
-	// before it does still says what moved.
-	stopped, stop := context.WithCancel(t.Context())
-	stop()
-
-	_, err = standby.ClaimController(stopped, "standby", testDeployment)
-	if moved, ok := errors.AsType[*SchemaMoved](err); !ok || StoppedBy(stopped, err) {
-		t.Errorf("a stopped retry after a refused promotion forgot what it moved (%+v): %v", moved, err)
-	}
-
 	plane, err := OpenPostgres(t.Context(), t.TempDir(), dsn)
 	if err != nil {
 		t.Fatalf("a controller could not start after a refused promotion released nothing: %v", err)
@@ -1625,18 +1631,18 @@ func TestAPromotionRefusedAfterItsMigrationSaysWhatItMoved(t *testing.T) {
 
 	t.Cleanup(func() { _ = plane.Close() })
 
-	// AND SO DOES A WAIT STOPPED BEHIND THE CONTROLLER THAT TOOK OVER.
+	// AND A WAIT STOPPED BEHIND THE CONTROLLER THAT TOOK OVER IS A STOP: nothing moved, so nothing is joined to it.
 	waiting, stopWaiting := context.WithCancel(t.Context())
 	defer stopWaiting()
 
 	_, err = standby.AwaitController(waiting, "standby", testDeployment,
 		func(ControllerClaim) { stopWaiting() })
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("a stopped wait returned %v", err)
+	if !errors.Is(err, context.Canceled) || !StoppedBy(waiting, err) {
+		t.Fatalf("a stopped wait returned %v; want a stop", err)
 	}
 
-	if moved, ok := errors.AsType[*SchemaMoved](err); !ok || StoppedBy(waiting, err) {
-		t.Errorf("a wait stopped after a refused promotion forgot what it moved (%+v): %v", moved, err)
+	if moved, ok := errors.AsType[*SchemaMoved](err); ok {
+		t.Errorf("a wait after a promotion that moved nothing says it moved %+v: %v", moved, err)
 	}
 }
 

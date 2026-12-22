@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/billet-dev/billet/internal/idlestopmark"
 )
 
 // THE CONVERGE GUARD'S FIXTURES, from the list Codex reviewed five times
@@ -31,6 +33,8 @@ import (
 type guardFixture struct {
 	parent, root, binary string
 	binarySHA            string
+	// server is the server's state directory, where an idle stop's record is read.
+	server string
 }
 
 func newGuardFixture(t *testing.T) *guardFixture {
@@ -50,6 +54,22 @@ func newGuardFixture(t *testing.T) *guardFixture {
 	}
 
 	f.binarySHA = sum
+
+	// NO IDLE STOP, unless a test records one: the server's directory is the fixture's, and empty.
+	f.server = filepath.Join(parent, "server")
+	if err := os.Mkdir(f.server, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	savedDir, savedRead, savedUnits, savedStat := guardIdleStopDir, guardIdleStopRead, guardIdleStopUnits,
+		guardIdleStopStat
+	savedUptime := guardUptimeFile
+	guardIdleStopDir, guardIdleStopRead, guardIdleStopUnits = f.server, idlestopmark.Read, t.TempDir()
+	t.Cleanup(func() {
+		guardIdleStopDir, guardIdleStopRead, guardIdleStopUnits, guardIdleStopStat = savedDir, savedRead,
+			savedUnits, savedStat
+		guardUptimeFile = savedUptime
+	})
 
 	savedRoot, savedBinary, savedNow, savedHost := upgradeRoot, installedBinary, guardNow, guardHostname
 	upgradeRoot, installedBinary = f.root, f.binary
@@ -437,6 +457,9 @@ func TestGuardHelperProcess(t *testing.T) {
 
 	upgradeRoot = root
 	installedBinary = os.Getenv(guardHelperBinEnv)
+
+	// THE FIXTURE'S SERVER DIRECTORY, beside its upgrade root, never the host's.
+	guardIdleStopDir = filepath.Join(filepath.Dir(root), "server")
 	guardHostname = func() (string, error) { return "control-01", nil }
 
 	announce := func(line string) {

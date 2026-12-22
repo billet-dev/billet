@@ -67,6 +67,7 @@ var wireTypes = map[string]any{
 	"MemoryGuard":                   MemoryGuard{},
 	"MemoryReportRequest":           MemoryReportRequest{},
 	"UpgradeClaimRequest":           UpgradeClaimRequest{},
+	"UpgradeClaimResponse":          UpgradeClaimResponse{},
 	"Command":                       Command{},
 	"CommandResult":                 CommandResult{},
 	"DescribeRequest":               DescribeRequest{},

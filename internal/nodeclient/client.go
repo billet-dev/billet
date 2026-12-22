@@ -135,7 +135,10 @@ type Client struct {
 	// (#2332). Zero and none where the node keeps no custody file.
 	custodySecret nodeending.CustodySecret
 	predecessors  []nodeending.CustodySecret
-	reqTimeout    time.Duration
+	// beforeProvedClaim and afterProvedClaim are Options'.
+	beforeProvedClaim func(leaseIDs []string) error
+	afterProvedClaim  func(held []string)
+	reqTimeout        time.Duration
 	// ceiling is the newest wire this client offers, zero for nodeapi.Version: set only
 	// by SetWireCeilingForTest, so a test can stand a node of an older wire against a
 	// real plane.
@@ -234,10 +237,19 @@ type Options struct {
 	Targets []Target
 
 	// CustodySecret is this process's custody secret, whose hash each registration says, and
-	// Predecessors the secrets of its host's earlier processes, newest first, which a custody
-	// claim presents (#2332). Zero and none say nothing.
+	// Predecessors the secrets of its host's earlier processes, the kept ones first and then newest
+	// first (#2391), which a custody claim presents (#2332), MaxPredecessors at a time. Zero and none
+	// say nothing.
 	CustodySecret nodeending.CustodySecret
 	Predecessors  []nodeending.CustodySecret
+
+	// BeforeProvedClaim is called before a proved custody claim this process makes is sent, with the leases
+	// it names (#2391): the claim may make the process a lease's proved holder, whose secret a later process
+	// of its host must keep to prove it ended, so the secret is kept before any fence can move, and its error
+	// ends the claim unsent, as could-not-tell. AfterProvedClaim is called with what the claim held, which no
+	// earlier process's fence is on any more. Nil does nothing.
+	BeforeProvedClaim func(leaseIDs []string) error
+	AfterProvedClaim  func(held []string)
 }
 
 // Target is one controller a node may register with.
@@ -322,11 +334,13 @@ func New(opts Options) (*Client, error) {
 	}
 
 	c := &Client{
-		node:          opts.Node,
-		incarnation:   incarnation,
-		custodySecret: opts.CustodySecret,
-		predecessors:  slices.Clone(opts.Predecessors),
-		reqTimeout:    opts.RequestTimeout,
+		node:              opts.Node,
+		incarnation:       incarnation,
+		custodySecret:     opts.CustodySecret,
+		predecessors:      slices.Clone(opts.Predecessors),
+		beforeProvedClaim: opts.BeforeProvedClaim,
+		afterProvedClaim:  opts.AfterProvedClaim,
+		reqTimeout:        opts.RequestTimeout,
 		// READ HERE, ONCE, FOR THE LIFE OF THIS NODE. See installedDigest.
 		installedDigest: installedDigest(),
 	}
@@ -1227,30 +1241,59 @@ func (c *Client) pollNextController() {
 // VersionPredecessorCustody refuses the fields, and its refusal is the answer, since the claim
 // without them is the one that moves what no proof covers. A host with no earlier processes
 // claims nothing.
+//
+// EVERY SECRET IT HAS, AT MOST MaxPredecessors A CLAIM (#2391): the kept ones first, then the newest,
+// each set its own proved claim of the leases the ones before it did not move, so a crash loop's newest
+// secrets never push out a proved holder's or an older launch's. A batch that fails is could-not-tell for
+// its leases, which no later set names, and its error is the answer, as an older plane's refusal is; the
+// leases whose batch was answered go on to the next set.
+//
+// KEPT BEFORE IT IS SENT (#2391): BeforeProvedClaim, so this process's secret is durable before any fence
+// can move to it; a keep that fails sends nothing.
 func (c *Client) ClaimPredecessors(ctx context.Context, leaseIDs []string) ([]string, error) {
 	if len(c.predecessors) == 0 || len(leaseIDs) == 0 {
 		return nil, nil
 	}
 
-	secrets := make([]string, 0, min(len(c.predecessors), nodeapi.MaxPredecessors))
-	for _, s := range c.predecessors[:min(len(c.predecessors), nodeapi.MaxPredecessors)] {
-		secrets = append(secrets, s.Reveal())
+	if c.beforeProvedClaim != nil {
+		if err := c.beforeProvedClaim(leaseIDs); err != nil {
+			return nil, fmt.Errorf("nodeclient: keep this process's custody secret before its proved claim: %w", err)
+		}
 	}
 
 	var (
-		held []string
-		errs []error
+		held, failed []string
+		errs         []error
 	)
 
-	for batch := range slices.Chunk(leaseIDs, nodeapi.MaxCustodyClaim) {
-		got, err := c.claimPredecessorsBatch(ctx, batch, secrets)
-		if err != nil {
-			errs = append(errs, err)
-
-			continue
+	for secretSet := range slices.Chunk(c.predecessors, nodeapi.MaxPredecessors) {
+		remaining := slices.DeleteFunc(slices.Clone(leaseIDs), func(id string) bool {
+			return slices.Contains(held, id) || slices.Contains(failed, id)
+		})
+		if len(remaining) == 0 {
+			break
 		}
 
-		held = append(held, got...)
+		secrets := make([]string, 0, len(secretSet))
+		for _, s := range secretSet {
+			secrets = append(secrets, s.Reveal())
+		}
+
+		for batch := range slices.Chunk(remaining, nodeapi.MaxCustodyClaim) {
+			got, err := c.claimPredecessorsBatch(ctx, batch, secrets)
+			if err != nil {
+				errs = append(errs, err)
+				failed = append(failed, batch...)
+
+				continue
+			}
+
+			held = append(held, got...)
+		}
+	}
+
+	if len(held) > 0 && c.afterProvedClaim != nil {
+		c.afterProvedClaim(held)
 	}
 
 	return held, errors.Join(errs...)
@@ -1881,16 +1924,24 @@ func (c *Client) ReportMemory(ctx context.Context, reading nodeapi.MemoryReportR
 // ReportUpgradeClaim tells the control plane what claims this node's host's
 // upgrade root (#1256). A plane below VersionUpgradeClaim has no such route, and is
 // not asked; before a registration there is no wire to ask, so it is the next
-// report's to say.
-func (c *Client) ReportUpgradeClaim(ctx context.Context, report nodeapi.UpgradeClaimRequest) error {
+// report's to say. It answers what the plane asks of the next report, "" for nothing; a
+// plane below VersionClaimQuestion asks nothing and is sent no answer.
+func (c *Client) ReportUpgradeClaim(ctx context.Context, report nodeapi.UpgradeClaimRequest) (string, error) {
 	switch wire := c.WireVersion(); {
 	case wire == 0:
-		return errUnregistered
+		return "", errUnregistered
 	case wire < nodeapi.VersionUpgradeClaim:
-		return nil
+		return "", nil
+	case wire < nodeapi.VersionClaimQuestion:
+		report.Answers = ""
 	}
 
-	return c.do(ctx, http.MethodPost, c.nodePath("/upgrade-claim"), report, nil)
+	var answer nodeapi.UpgradeClaimResponse
+	if err := c.do(ctx, http.MethodPost, c.nodePath("/upgrade-claim"), report, &answer); err != nil {
+		return "", err
+	}
+
+	return answer.Question, nil
 }
 
 // errUnregistered says the client has not negotiated a wire with the control

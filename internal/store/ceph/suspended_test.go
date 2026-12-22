@@ -346,6 +346,28 @@ func (f *suspendFake) run(_ context.Context, _ string, args []string) ([]byte, e
 		}
 
 		return fmt.Appendf(nil, `{"name":%q,"id":%q,"size":34359738368%s}`, img.name, img.id, parent), nil
+	case words[0] == "children":
+		if img == nil {
+			return nil, enoent
+		}
+
+		// A CLONE IN THE TRASH IS LISTED ONLY WITH --all, as rbd lists one.
+		children := []map[string]string{}
+		pools := []map[string]*suspendImage{f.images}
+
+		if _, all := flags["--all"]; all {
+			pools = append(pools, f.trash)
+		}
+
+		for _, pool := range pools {
+			for _, e := range pool {
+				if strings.HasPrefix(e.parent, "billet-cache/"+name+"@") {
+					children = append(children, map[string]string{"pool": "billet-cache", "image": e.name})
+				}
+			}
+		}
+
+		return json.Marshal(children)
 	case words[0] == "status":
 		if img == nil {
 			return nil, enoent
