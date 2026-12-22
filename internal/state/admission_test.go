@@ -182,7 +182,7 @@ func TestResumeWillNotClearASealItDidNotTake(t *testing.T) {
 // generation names a state rather than a decision, and two different decisions
 // become indistinguishable to the fence above.
 func TestEveryTransitionMovesTheGeneration(t *testing.T) {
-	db := openFresh(t)
+	db := open(t)
 
 	var seen []int64
 	gen := int64(0)
@@ -259,7 +259,7 @@ func TestResumingAnOpenDeploymentChangesNothing(t *testing.T) {
 // inside its own write transaction. The writer side is covered where it matters,
 // in the allocator's own sealed test.
 func TestAdmissionIsReadableThroughTheReadOnlyPool(t *testing.T) {
-	db := openFresh(t)
+	db := open(t)
 
 	if _, err := db.Seal(t.Context(), SealRequest{
 		Provenance: ProvenanceOperator, Reason: "r", Actor: "a",
@@ -288,7 +288,7 @@ func TestAdmissionIsReadableThroughTheReadOnlyPool(t *testing.T) {
 // the value: something that got past the constraint is not something to guess
 // about.
 func TestAnUnrecognisedModeIsSealed(t *testing.T) {
-	db := openFresh(t)
+	db := open(t)
 
 	// Written underneath the constraint, the way a future migration or a
 	// hand-edited ledger could.
@@ -401,7 +401,7 @@ func TestASecondResumeOfTheSameGenerationChangesNothing(t *testing.T) {
 // while bypassing the provenance check, since an unreadable row has no
 // provenance to authorise against.
 func TestAnUnreadableModeCannotBeResumed(t *testing.T) {
-	db := openFresh(t)
+	db := open(t)
 
 	if _, err := db.w.ExecContext(t.Context(),
 		`PRAGMA ignore_check_constraints = ON`); err != nil {
