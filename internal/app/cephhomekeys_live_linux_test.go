@@ -274,8 +274,9 @@ func TestLiveAForgottenCephFSKeyIsRevoked(t *testing.T) {
 		t.Fatalf("the held session outlasted its bound, so what ended it is not known: %v", mounted)
 	}
 
-	// A CEPH-FUSE THAT DIED answers ENOTCONN; one evicted is there and refuses the write itself.
-	if after == nil || errors.Is(after, unix.ENOTCONN) {
+	// A CEPH-FUSE THAT DIED answers ENOTCONN; one evicted is there and refuses the write itself, with ESHUTDOWN
+	// (measured 2026-12-22, Ceph 20.2.3).
+	if !errors.Is(after, unix.ESHUTDOWN) {
 		t.Errorf("after its key was revoked the held session's write answered %v, want its eviction's refusal", after)
 	}
 
