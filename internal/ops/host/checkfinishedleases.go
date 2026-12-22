@@ -47,7 +47,10 @@ func writeFinishedLeases(out io.Writer, held []alloc.FinishedLease, now time.Tim
 		}
 
 		asking := "nothing is asking its node to end it"
-		if h.Owed {
+		switch {
+		case h.Owed && h.Phase == alloc.PhaseTeardown:
+			asking = "the control plane is waiting for its node to prove the compute gone"
+		case h.Owed:
 			asking = "the control plane keeps asking, at least every five minutes"
 		}
 

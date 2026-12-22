@@ -31,6 +31,9 @@ type custodyFixture struct {
 	answer error
 	// during, when set, runs inside each destroy.
 	during func()
+	// unbound counts the destroys sent with no lease, and unboundAnswer is what they get.
+	unbound       int
+	unboundAnswer error
 }
 
 // sentDestroy is what a completion's bound destroy names, all of which the plane reads.
@@ -45,7 +48,9 @@ type sentDestroy struct {
 func (f *custodyFixture) Launch(context.Context, *alloc.Lease, dispatch.Job) error { return nil }
 
 func (f *custodyFixture) Destroy(context.Context, int64) error {
-	return errors.New("a completion's destroy was sent without its lease")
+	f.unbound++
+
+	return f.unboundAnswer
 }
 
 func (f *custodyFixture) DestroyCompletedBound(_ context.Context, request int64, result, leaseID, node string,
@@ -64,8 +69,9 @@ func newCustodyFixture(t *testing.T) *custodyFixture {
 
 	tiers := []config.Tier{tier("billet-4vcpu-custody")}
 	f := &custodyFixture{db: openState(t), tier: tiers[0].Label, now: time.Now().UTC(),
-		job:    dispatch.Job{RequestID: 7, RunID: 70, Result: "succeeded", CompletionID: 3},
-		answer: fmt.Errorf("%w: held until its compute is confirmed gone", dispatch.ErrCustody)}
+		job:           dispatch.Job{RequestID: 7, RunID: 70, Result: "succeeded", CompletionID: 3},
+		answer:        fmt.Errorf("%w: held until its compute is confirmed gone", dispatch.ErrCustody),
+		unboundAnswer: errors.New("a completion's destroy was sent without its lease")}
 
 	a, err := alloc.New(f.db, alloc.Limits{MaxVCPU: 8, MaxMemory: 64 * config.GiB}, tiers,
 		alloc.WithClock(func() time.Time { return f.now }))
@@ -462,7 +468,6 @@ func TestACustodyAnswerOvertakenByALaterDeliveryStopsRenewal(t *testing.T) {
 	f.during = func() {
 		f.l.mu.Lock()
 		f.l.cleanup[f.job.RequestID].job.CompletionID++
-		f.l.cleanup[f.job.RequestID].lease = f.lease
 		f.l.mu.Unlock()
 	}
 
@@ -498,10 +503,12 @@ func TestAPoolPassLeavesAHeldMemberToItsCompletion(t *testing.T) {
 	f := newCustodyFixture(t)
 	f.l.complete(t.Context(), f.job)
 
-	f.answer = nil
+	f.unboundAnswer = nil
 	f.l.retirePoolMember(t.Context(), alloc.PoolRunner{LeaseID: f.lease.ID, Tier: f.tier,
 		LaunchRequestID: f.job.RequestID, RunnerID: 71, RunnerName: provider.InstanceName(f.lease.ID)})
-	f.wantAsked(t, 1, "the pool pass asks nothing")
+	if f.unbound != 0 {
+		t.Errorf("the pool pass sent %d destroy(s) that name no lease, want none", f.unbound)
+	}
 	if _, err := f.a.Lease(t.Context(), f.lease.ID); err != nil {
 		t.Errorf("the pool pass ended a lease its node holds: %v", err)
 	}
@@ -512,7 +519,10 @@ func TestAPoolPassLeavesAHeldMemberToItsCompletion(t *testing.T) {
 func TestAHeldCompletionIsTimedOnceAndItsAnswerIsItsLeases(t *testing.T) {
 	f := newCustodyFixture(t)
 	f.l.complete(t.Context(), f.job)
-	f.l.parkCompletion(t.Context(), f.job)
+	f.l.registry = &fakeRunnerRegistry{}
+	if !f.l.parkCompletion(t.Context(), f.job) {
+		t.Fatal("the redelivery was not parked, so this stages nothing")
+	}
 
 	entry := f.l.cleanup[f.job.RequestID]
 	if entry == nil || !entry.parkedAt.IsZero() {
@@ -524,5 +534,25 @@ func TestAHeldCompletionIsTimedOnceAndItsAnswerIsItsLeases(t *testing.T) {
 	f.l.parkUnreachable(f.job, &next, alloc.PhaseDone)
 	if entry.inCustody || entry.nodeAnswered {
 		t.Error("what a node said of one lease was kept for another")
+	}
+}
+
+// THE FIRST ASK AFTER A LOST ANSWER COMES INSIDE THE LEASE'S LIFE, whatever the failures before it had
+// backed off to: until the node takes the lease nobody renews it. The asks after it back off as ever.
+func TestALostAnswerIsAskedAgainInsideTheLeasesLife(t *testing.T) {
+	f := newCustodyFixture(t)
+	f.l.retryFirst, f.l.retryMax = firstRetryEvery, maxRetryEvery
+	f.setPhase(t, alloc.PhaseTeardown)
+	f.answer = errors.New("the answer was lost on the way")
+	f.l.cleanup = map[int64]*pendingCleanup{f.job.RequestID: {job: f.job, wait: maxRetryEvery}}
+
+	f.l.complete(t.Context(), f.job)
+	entry := f.l.cleanup[f.job.RequestID]
+	if entry.wait != firstRetryEvery {
+		t.Fatalf("the next ask waits %s, want %s", entry.wait, firstRetryEvery)
+	}
+	f.l.complete(t.Context(), f.job)
+	if entry.wait != 2*firstRetryEvery {
+		t.Errorf("the ask after it waits %s, want %s", entry.wait, 2*firstRetryEvery)
 	}
 }

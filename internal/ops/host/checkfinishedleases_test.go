@@ -31,6 +31,8 @@ func TestCheckWarnsOfAFinishedJobStillHeld(t *testing.T) {
 			ResultAt: "2026-12-22T06:39:27Z", Owed: true},
 		{ID: "on-its-way", Tier: "t1", Node: "n1", Phase: alloc.PhaseTeardown, Result: "succeeded",
 			ResultAt: "2026-12-22T06:51:00Z"},
+		{ID: "proving", Tier: "t2", Node: "n2", Phase: alloc.PhaseTeardown, Result: "failed",
+			ResultAt: "2026-12-22T06:39:27Z", Owed: true},
 		{ID: "hold-just-ended", Tier: "t1", Node: "n1", Phase: alloc.PhaseBusy, Result: "failed",
 			ResultAt: "2026-12-22T05:50:00Z", KeptUntil: "2026-12-22T06:51:00Z"},
 		{ID: "unreadable", Tier: "t1", Node: "n1", Phase: alloc.PhaseCustody, Result: "failed", ResultAt: "no time"},
@@ -41,6 +43,8 @@ func TestCheckWarnsOfAFinishedJobStillHeld(t *testing.T) {
 			"11m0s ago; nothing is asking its node to end it",
 		"WARN lease asked (t2) on node n2 is still held in busy, and GitHub reported its job failed 20m33s ago; " +
 			"the control plane keeps asking",
+		"WARN lease proving (t2) on node n2 is still held in teardown, and GitHub reported its job failed 20m33s " +
+			"ago; the control plane is waiting for its node to prove the compute gone",
 		"its job failed at a time this ledger cannot tell",
 	} {
 		if !strings.Contains(out.String(), want) {

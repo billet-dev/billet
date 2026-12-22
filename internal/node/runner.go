@@ -279,6 +279,10 @@ type Runner struct {
 	// again (#754), even when a later sweep no longer lists it and stoppedSince is
 	// forgotten. Under mu.
 	everStopped map[string]bool
+	// teardownUnanswered marks a running entry whose teardown was sent to the ledger and not
+	// confirmed, until the entry goes. The record may have landed, and then the listener no longer
+	// renews the lease, so the next destroy settles it before anything else can fail. Under mu.
+	teardownUnanswered map[string]bool
 	// interrupted is each instance no lease or custody entry holds that its provider asked to stop for
 	// a reason golden_held answers (#1487): a golden build whose network rules were removed and could
 	// not be put back, which its next poll answers unfit for. Keyed by instance, and read only while
@@ -890,6 +894,7 @@ func (r *Runner) launch(
 	delete(r.stoppedSince, inst.Name)
 	delete(r.stoppedProved, inst.Name)
 	delete(r.everStopped, inst.Name)
+	delete(r.teardownUnanswered, inst.Name)
 	// THE LEASE IS KEPT WITH THE INSTANCE, because renewing or releasing it needs
 	// the epoch and the instance name carries only the id. It is needed exactly
 	// once — when this process is superseded and everything it is running becomes
@@ -941,6 +946,7 @@ func (r *Runner) dropRunningLocked(name string) {
 	delete(r.stoppedSince, name)
 	delete(r.stoppedProved, name)
 	delete(r.everStopped, name)
+	delete(r.teardownUnanswered, name)
 }
 
 func (r *Runner) removeRegistration(
@@ -1151,6 +1157,16 @@ func (r *Runner) destroy(ctx context.Context, requestID int64) error {
 		return nil
 	}
 
+	// ITS STOP WAS ALREADY ACCEPTED, and only the ledger's answer was missing. Custody's tend stops
+	// it again, so a backend that refuses now cannot leave the lease with nobody renewing it.
+	r.mu.Lock()
+	unanswered, asked := r.runningLease[requestID], r.teardownUnanswered[inst.Name]
+	r.mu.Unlock()
+
+	if asked && unanswered != nil {
+		return r.holdTeardown(ctx, unanswered, inst.Name, requestID)
+	}
+
 	// THE LAST SAMPLE IS TAKEN BEFORE THE DESTROY, because the cgroup and the
 	// VMM's threads it reads go with the compute.
 	measured, hasUsage := r.finalUsage(inst.Name)
@@ -1224,24 +1240,6 @@ func (r *Runner) destroy(ctx context.Context, requestID int64) error {
 			"and no lease is recorded here to hold its capacity", inst.Name)
 	}
 
-	// THE TEARDOWN IS IN THE LEDGER BEFORE THIS TAKES THE LEASE OVER. Unrecorded, the lease stays
-	// a running job's, which its listener alone renews, and the retry comes back here; taken over
-	// first, both would renew it on an answer that says neither holds it.
-	if state != provider.TeardownStopped {
-		if err := r.recordTeardown(ctx, lease.ID, lease.Epoch, nil); err != nil {
-			return err
-		}
-	}
-
-	r.mu.Lock()
-	delete(r.running, requestID)
-	delete(r.runningLease, requestID)
-	delete(r.stoppedSince, inst.Name)
-	delete(r.stoppedProved, inst.Name)
-	delete(r.everStopped, inst.Name)
-	r.mu.Unlock()
-	r.forgetMonitoring(inst.Name)
-
 	// THE BACKEND DID NOT CONFIRM THE GUEST HAD STOPPED.
 	//
 	// The caller is a listener that releases the lease the moment this returns
@@ -1263,20 +1261,60 @@ func (r *Runner) destroy(ctx context.Context, requestID int64) error {
 	// the listener is told to stand down — the same answer an ambiguous launch
 	// gives, for the same reason.
 	if state != provider.TeardownStopped {
-		r.holdWithOutcomeAndEvidence(lease, inst.Name, requestID, alloc.PhaseDone,
-			custodyEvidence{observed: r.provider.Kind().RunsOnHost()})
-
-		r.log.Info("teardown did not confirm the guest had stopped; holding the capacity "+
-			"until it is provably gone",
-			"name", inst.Name, "lease", lease.ID, "request", requestID)
-
-		return fmt.Errorf("%w: %s was asked to stop and has not been confirmed gone",
-			dispatch.ErrCustody, inst.Name)
+		return r.holdTeardown(ctx, lease, inst.Name, requestID)
 	}
+
+	r.mu.Lock()
+	r.dropRequestLocked(requestID, inst.Name)
+	r.mu.Unlock()
+	r.forgetMonitoring(inst.Name)
 
 	r.cleanupCache(ctx, inst.Name)
 
 	return nil
+}
+
+// holdTeardown takes over the lease of a running entry whose stop was accepted and not confirmed.
+//
+// THE TEARDOWN IS IN THE LEDGER BEFORE THIS TAKES THE LEASE OVER. Unrecorded, the lease stays
+// a running job's, which its listener alone renews, and the retry comes back here; taken over
+// first, both would renew it on an answer that says neither holds it.
+func (r *Runner) holdTeardown(ctx context.Context, lease *alloc.Lease, name string, requestID int64) error {
+	if err := r.recordTeardown(ctx, lease.ID, lease.Epoch, nil); err != nil {
+		r.mu.Lock()
+		if r.teardownUnanswered == nil {
+			r.teardownUnanswered = make(map[string]bool)
+		}
+		r.teardownUnanswered[name] = true
+		r.mu.Unlock()
+
+		return err
+	}
+
+	r.mu.Lock()
+	r.dropRequestLocked(requestID, name)
+	r.mu.Unlock()
+	r.forgetMonitoring(name)
+
+	r.holdWithOutcomeAndEvidence(lease, name, requestID, alloc.PhaseDone,
+		custodyEvidence{observed: r.provider.Kind().RunsOnHost()})
+
+	r.log.Info("teardown did not confirm the guest had stopped; holding the capacity "+
+		"until it is provably gone",
+		"name", name, "lease", lease.ID, "request", requestID)
+
+	return fmt.Errorf("%w: %s was asked to stop and has not been confirmed gone",
+		dispatch.ErrCustody, name)
+}
+
+// dropRequestLocked forgets one running request and its instance's marks. Requires r.mu.
+func (r *Runner) dropRequestLocked(requestID int64, name string) {
+	delete(r.running, requestID)
+	delete(r.runningLease, requestID)
+	delete(r.stoppedSince, name)
+	delete(r.stoppedProved, name)
+	delete(r.everStopped, name)
+	delete(r.teardownUnanswered, name)
 }
 
 // cleanupCache closes a stopped instance's cache session. Its volumes are
@@ -1377,6 +1415,7 @@ func (r *Runner) handleInterruption(ctx context.Context, notice *provider.Interr
 		// ITS STOPPED MARK GOES WITH THE ENTRY, as everywhere a running entry goes: a
 		// mark left here would never be cleared.
 		delete(r.everStopped, inst.Name)
+		delete(r.teardownUnanswered, inst.Name)
 		entry := &custody{
 			leaseID:  lease.ID,
 			name:     inst.Name,

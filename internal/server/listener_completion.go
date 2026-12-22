@@ -511,9 +511,14 @@ func (l *Listener) keepsInCustody(job dispatch.Job, lease *alloc.Lease) bool {
 
 // nodeHolds says whether the ledger shows a node holding a finished job's lease, which is then the
 // node's to renew: custody or teardown, the two phases a node reports of an entry it tends. In
-// launching, online and busy a node renews nothing of what it launched, so this listener is the only one that does and
-// must go on. A teardown can be on record a moment before its node takes the lease, when the node's
-// answer was lost, so the node is asked again (nodeAnswered) well inside the lease's life. A read that fails is not a yes, for the same reason: nobody else is known to renew.
+// launching, online and busy a node renews nothing of what it launched, so this listener is the
+// only one that does and must go on. A read that fails is not a yes, for the same reason:
+// nobody else is known to renew.
+//
+// A teardown can be on record before its node takes the lease, when the record landed and its
+// answer was lost. Nobody renews then until the node is asked again (nodeAnswered) and takes it
+// over, so that ask is the first retry's, whatever the retries before it had backed off to. One
+// that never reaches the node leaves the lease to expire into quarantine, still charged.
 func (l *Listener) nodeHolds(ctx context.Context, job dispatch.Job, lease *alloc.Lease) bool {
 	if !l.keepsInCustody(job, lease) {
 		return false
@@ -529,21 +534,35 @@ func (l *Listener) nodeHolds(ctx context.Context, job dispatch.Job, lease *alloc
 // THE NODE RENEWS THE LEASE AND THIS LISTENER DOES NOT, as for a holder that cannot be
 // reached. What is kept is the obligation: the process that answered can be replaced
 // before its teardown reaches the ledger, and its replacement then adopts the lease as a
-// running job nothing else would ever ask it to end (2026-12-22). answered says the node itself said so.
+// running job nothing else would ever ask it to end (2026-12-22). answered says the node
+// itself said so.
 func (l *Listener) parkInCustody(job dispatch.Job, lease *alloc.Lease, outcome alloc.Phase, answered bool) {
 	l.parkUnreachable(job, lease, outcome)
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if entry := l.cleanup[job.RequestID]; entry != nil && entry.lease != nil && entry.lease.ID == lease.ID {
+	entry := l.cleanup[job.RequestID]
+	if entry != nil && entry.lease == nil {
+		// A later delivery's, recorded with no lease: the same request's, so this one.
+		entry.lease, entry.outcome = lease, outcome
+	}
+
+	if entry != nil && entry.lease.ID == lease.ID {
+		if !answered && !entry.inCustody {
+			entry.wait = 0
+			entry.failed(time.Now(), l.retryFirst, l.retryMax)
+		}
+
 		entry.inCustody = true
 		entry.nodeAnswered = entry.nodeAnswered || answered
 
 		// WHICHEVER DELIVERY OWNS THE ENTRY, the lease is its node's to renew: parkUnreachable
 		// changes nothing for a delivery a later one overtook.
-		delete(l.running, job.RequestID)
-		delete(l.runningJobs, job.RequestID)
+		if held := l.running[job.RequestID]; held != nil && held.ID == lease.ID {
+			delete(l.running, job.RequestID)
+			delete(l.runningJobs, job.RequestID)
+		}
 		delete(l.confirmed, lease.ID)
 
 		// THE TEARDOWN'S TIME ENDS HERE, where the node took the compute over, as it did when the

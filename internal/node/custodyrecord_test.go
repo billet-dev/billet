@@ -122,25 +122,33 @@ func TestAnUnconfirmedTeardownIsRecordedBeforeTheNodeTakesTheLease(t *testing.T)
 	}
 }
 
-// A TEARDOWN THAT LANDED THOUGH ITS ANSWER WAS LOST is taken up by the destroy asked again, which records
-// the same phase over itself.
+// A TEARDOWN THAT LANDED THOUGH ITS ANSWER WAS LOST is taken up by the destroy asked again, even while the
+// backend refuses: the listener reads teardown and renews no more, so this node must.
 func TestATeardownRecordedWithItsAnswerLostIsTakenUpWhenAskedAgain(t *testing.T) {
 	h := newHandoverHost(t)
 	h.p.asyncTeardown = true
 	r, _ := h.process(t)
 	h.launch(t, r)
 
-	if err := h.a.Advance(t.Context(), h.lease.ID, h.lease.Epoch, alloc.PhaseTeardown); err != nil {
-		t.Fatalf("Advance: %v", err)
+	lost := errors.New("the answer was lost on the way")
+	h.rec.failAdvance.Store(&lost)
+	h.rec.loseAdvance.Store(true)
+	if err := r.Destroy(t.Context(), h.lease.RequestID); !errors.Is(err, lost) || errors.Is(err, dispatch.ErrCustody) {
+		t.Fatalf("Destroy = %v, want the lost answer and not ErrCustody", err)
 	}
+	if lease, err := h.a.Lease(t.Context(), h.lease.ID); err != nil || lease.Phase != alloc.PhaseTeardown {
+		t.Fatalf("the lease = %+v (%v), want teardown, or this stages nothing", lease, err)
+	}
+
+	h.rec.failAdvance.Store(nil)
+	h.p.destroyErr = errors.New("the backend is throttling")
 	if err := r.Destroy(t.Context(), h.lease.RequestID); !errors.Is(err, dispatch.ErrCustody) {
-		t.Fatalf("Destroy = %v, want ErrCustody", err)
+		t.Fatalf("the destroy asked again = %v, want ErrCustody", err)
 	}
-	if err := r.Tend(t.Context()); err != nil {
-		t.Fatalf("Tend: %v", err)
-	}
+	// Its tend reports the backend's refusal; what matters is that it renews.
+	tendErr := r.Tend(t.Context())
 	if !slices.Contains(h.rec.sent(), "heartbeat "+h.lease.ID) {
-		t.Error("the node answered that it holds the lease and does not renew it")
+		t.Errorf("the node answered that it holds the lease and does not renew it (tend: %v)", tendErr)
 	}
 }
 

@@ -74,7 +74,7 @@ Such an assignment is kept, not given back: on GitHub.com nothing gives one back
 
 **Custody** is compute billet cannot account for and nothing else in the process is managing: a container that survived a restart and is talking to GitHub on its own, or a launch that failed ambiguously. **Teardown** is a destroy that was asked for and not yet confirmed stopped; on EC2 a terminate request is accepted before the machine stops, so every EC2 teardown spends a minute or two here. **Quarantine** is a lease whose holder stopped heartbeating while something was running behind it; the capacity stays charged to its host, because expiry proves the control plane stopped hearing from something, never that the container stopped.
 
-A job's completion is kept until its lease ends. A node that answers "I am holding this compute" may be replaced before its teardown is recorded, so the control plane asks whichever process holds the lease next, and stops asking once the ledger says teardown.
+A job's completion is kept until its lease ends. A node that answers "I am holding this compute" may be replaced before its teardown is recorded, so the control plane asks whichever process holds the lease next, and stops asking once a node has said it holds the lease and the ledger says teardown.
 
 Quarantine resolves itself in the ordinary case: the host destroys the compute and says so, or reports what it is actually running on its next sweep and the quarantined lease is absent from that report. `billet leases release --force` records your assertion instead. Quarantine is resolved immediately because it has no holder; a live custody holder receives the request through its next heartbeat, drops its local obligation and releases the lease itself. Force, because nothing has confirmed anything: if you are wrong, that slot is sold twice.
 
@@ -84,14 +84,14 @@ Quarantine resolves itself in the ordinary case: the host destroys the compute a
 
 What to do depends on that line:
 
-- **The control plane keeps asking.** Look at why the node cannot finish: its log names the lease and the error. Fix that, and the lease ends by itself.
+- **The control plane keeps asking, or is waiting for the node's proof.** Look at why the node cannot finish: its log names the lease and the error. Fix that, and the lease ends by itself.
 - **`quarantine` or `teardown`, and nothing is asking.** The lease already waits for proof that its compute is gone, as described above.
-- **`launching`, `online` or `busy`, and nothing is asking.** The process that launched the guest still has it. The node's next process adopts it, the line then says `custody`, and the steps below apply.
+- **`launching`, `online` or `busy`, and nothing is asking.** The process that launched the guest still has it, and nothing will end it there. On a node with `node.stop: handoff`, restart the node service, which leaves the guest running for the next process to adopt, wait until the line says `custody`, then follow the steps below. With `stop: drain`, the default, do not: the stop would wait for this same guest. Report that case with the node's log, since billet has no step for it.
 - **`custody`, and nothing is asking.** An older control plane gave the completion up, and the steps below end it.
 
-For a lease in `custody` that nothing is asking about, restarting the node or the control plane does not clear it, and `billet leases release --force` is the wrong tool, because it hands the capacity back while the guest still runs.
+For a lease already in `custody` that nothing is asking about, another restart of the node or the control plane does not clear it, and `billet leases release --force` is the wrong tool, because it hands the capacity back while the guest still runs.
 
-On a Firecracker node, end that one guest, and the node releases the lease itself. First check on GitHub that the job has finished. Then, as root on the node, with the lease's id:
+These steps are for a Firecracker node; on another backend, stop that one instance with the backend's own tool, by its name `billet-<lease>`, and wait for the same line. On a Firecracker node, end that one guest, and the node releases the lease itself. First check on GitHub that the job has finished. Then, as root on the node, with the lease's id:
 
 ```bash
 L=billet-<lease>

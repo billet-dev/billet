@@ -45,10 +45,18 @@ type recordingLedger struct {
 	heldElsewhere atomic.Bool
 	// failAdvance, when set, is what every phase report answers instead of landing.
 	failAdvance atomic.Pointer[error]
+	// loseAdvance makes failAdvance the answer of a report that did land.
+	loseAdvance atomic.Bool
 }
 
 func (l *recordingLedger) Advance(ctx context.Context, leaseID string, epoch int64, to alloc.Phase) error {
 	if err := l.failAdvance.Load(); err != nil {
+		if l.loseAdvance.Load() {
+			if landed := l.Allocator.Advance(ctx, leaseID, epoch, to); landed != nil {
+				return landed
+			}
+		}
+
 		return *err
 	}
 
