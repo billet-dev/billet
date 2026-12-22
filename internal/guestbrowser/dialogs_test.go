@@ -363,6 +363,9 @@ func TestOnlyAPressThePageSawIsEndedLater(t *testing.T) {
 
 		mouse("T1", "mouseReleased", "right")
 		mouse("T1", "mouseReleased", "left")
+		// A PRESS MADE UNDER THE DIALOG was never sent, and its release moves no end owed.
+		mouse("T1", "mousePressed", "right")
+		mouse("T1", "mouseReleased", "right")
 
 		var order []any
 		for _, g := range h.gestures {
@@ -380,6 +383,19 @@ func TestOnlyAPressThePageSawIsEndedLater(t *testing.T) {
 			"mouseReleased 0", "mouseReleased 0", "mouseMoved none"}
 		if !slices.Equal(f.sent, want) || len(h.gestures) != 0 {
 			t.Errorf("the page was sent %q with %d gestures left, want %q and none", f.sent, len(h.gestures), want)
+		}
+
+		// ONE WHO LOSES INPUT WITH A BUTTON DOWN, and never may let it go, leaves it down for nobody.
+		f.sent = nil
+
+		mouse("T1", "mousePressed", "left")
+
+		holder, _ = h.join(true)
+		mouse("T1", "mouseMoved", "none")
+		mouse("T1", "mouseMoved", "none")
+
+		if want := []string{"mousePressed left", "mouseReleased 0", "mouseMoved none", "mouseMoved none"}; !slices.Equal(f.sent, want) {
+			t.Errorf("after input was taken over the page was sent %q, want %q", f.sent, want)
 		}
 
 		mouse("T1", "mousePressed", "left")

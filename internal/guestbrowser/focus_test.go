@@ -76,6 +76,7 @@ func TestAPressIsLostOnlyOnBothSigns(t *testing.T) {
 		"no press":              {{false, 1, away, 0, false}, {false, 1, away, unheardAfter, false}},
 		"seen":                  {{false, 1, away, 0, false}, {true, 1, `{"seen":1,"away":true}`, unheardAfter, false}},
 		"in a frame":            {{false, 1, away, 0, false}, {true, 1, `{"seen":0,"away":true,"framed":true}`, unheardAfter, false}},
+		"no count":              {{false, 1, away, 0, false}, {true, 1, `{"away":true}`, unheardAfter, false}},
 		"another document":      {{false, 1, away, 0, false}, {true, 2, away, unheardAfter, false}},
 		"nothing readable":      {{false, 1, away, 0, false}, {true, 1, `x`, unheardAfter, false}},
 		"reaching it once more": {{false, 1, away, 0, false}, {true, 1, away, unheardAfter, true}, {true, 1, `{"seen":1}`, 0, false}},
@@ -85,15 +86,52 @@ func TestAPressIsLostOnlyOnBothSigns(t *testing.T) {
 		now := time.Unix(1000, 0)
 
 		for i, l := range looks {
-			if l.sent && p.sent.IsZero() {
-				p.sent = now
+			if l.sent {
+				now = now.Add(time.Millisecond)
+				p.send(now)
 			}
 
 			now = now.Add(l.after)
 
-			if got := p.look(l.world, l.payload, now); got != l.lost {
+			if got := p.look(l.world, l.payload, now, now); got != l.lost {
 				t.Errorf("%s: look %d says lost %v, want %v", name, i, got, l.lost)
 			}
 		}
+	}
+}
+
+// A PRESS SEEN covers what was sent by then and nothing after it, however late its reading is
+// answered, and a press noted only after it was seen is not one lost.
+func TestAPressSeenCoversNoLaterOne(t *testing.T) {
+	t.Parallel()
+
+	start := time.Unix(1000, 0)
+	at := func(d time.Duration) time.Time { return start.Add(d * time.Millisecond) }
+
+	var p presses
+
+	p.look(1, `{"seen":0,"away":true}`, at(0), at(0))
+	p.send(at(100))
+	p.send(at(200))
+
+	// The first was seen at 110; the reading says so at 250.
+	if p.look(1, `{"seen":2,"ago":140,"away":true}`, at(249), at(250)) {
+		t.Error("a press sent 50 ms ago is lost")
+	}
+
+	// ASKED A MOMENT TOO SOON and answered late, it says nothing yet.
+	if p.look(1, `{"seen":2,"ago":2000,"away":true}`, at(1199), at(3000)) {
+		t.Error("a press is lost on a reading asked for before its time")
+	}
+
+	if !p.look(1, `{"seen":2,"ago":2000,"away":true}`, at(1200), at(1201)) {
+		t.Error("the second press was hidden by the first")
+	}
+
+	p.look(1, `{"seen":4,"ago":10,"away":true}`, at(1300), at(1301))
+	p.send(at(1290))
+
+	if p.look(1, `{"seen":4,"ago":5000,"away":true}`, at(6000), at(6001)) {
+		t.Error("a press seen before it was noted is lost")
 	}
 }

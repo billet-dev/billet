@@ -31,25 +31,22 @@ const liveWorld = "billet-live"
 //
 // Beside it, whether the document has lost the browser's focus, whether what is focused is a
 // frame, and how many presses the document has seen begin, counted by listeners of the
-// engine's own world on the first look (#2452).
+// engine's own world (#2452). They are added again at every look, which adds none twice, since
+// document.open takes a window's listeners away; the counter is under a symbol, which no element
+// of the page's can be named for.
 const focusExpression = `(() => {
-  const heard = globalThis.billetHeard ??= (() => {
-    const s = { n: 0 };
-    for (const kind of ['pointerdown', 'mousedown', 'touchstart']) {
-      addEventListener(kind, (e) => { if (e.isTrusted) s.n++; }, { capture: true, passive: true });
-    }
-    return s;
-  })();
-  const at = document.activeElement;
-  const presses = {
-    seen: heard.n,
-    away: !document.hasFocus(),
-    framed: !!at && (at.tagName === 'IFRAME' || at.tagName === 'FRAME'),
-  };
+  const key = Symbol.for('billet.presses');
+  const heard = globalThis[key] ??= { n: 0, last: 0 };
+  heard.hear ??= (e) => { if (e.isTrusted) { heard.n++; heard.last = performance.now(); } };
+  for (const kind of ['pointerdown', 'mousedown', 'touchstart']) {
+    addEventListener(kind, heard.hear, { capture: true, passive: true });
+  }
+  const presses = { seen: heard.n, ago: performance.now() - heard.last, away: !document.hasFocus(), framed: false };
   let el = document.activeElement;
   for (let i = 0; i < 8 && el; i++) {
     if (el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
     if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+      presses.framed = true;
       let doc = null;
       try { doc = el.contentDocument; } catch (e) { doc = null; }
       if (doc && doc.activeElement) { el = doc.activeElement; continue; }
@@ -94,35 +91,61 @@ const unheardAfter = time.Second
 // document's to see. So a press is lost when the document lost focus since it last saw one, and
 // did not see this one.
 type presses struct {
-	// world is the one the count was read in, and seen the count.
+	// world is the one the count was read in, seen the count, and heard when the document last saw a
+	// press.
 	world int64
 	seen  int64
+	heard time.Time
 	away  bool
-	// sent is when the first press the document has not seen was sent.
-	sent time.Time
+	// first and last are when the first and the last press the document has not seen were sent.
+	first, last time.Time
 }
 
-// look takes one reading made in world, and says whether presses are being lost.
-func (p *presses) look(world int64, payload string, now time.Time) bool {
-	var r struct {
-		Seen   int64 `json:"seen"`
-		Away   bool  `json:"away"`
-		Framed bool  `json:"framed"`
+// send notes a press sent at a time, once it was written: the document may have seen it already.
+func (p *presses) send(at time.Time) {
+	if !at.After(p.heard) {
+		return
 	}
 
-	if len(payload) > maxFocusPayload || json.Unmarshal([]byte(payload), &r) != nil {
+	if p.first.IsZero() {
+		p.first = at
+	}
+
+	p.last = at
+}
+
+// look takes one reading made in world, asked for at asked and answered at answered, and says
+// whether presses are being lost.
+func (p *presses) look(world int64, payload string, asked, answered time.Time) bool {
+	var r struct {
+		Seen   *int64  `json:"seen"`
+		Ago    float64 `json:"ago"`
+		Away   bool    `json:"away"`
+		Framed bool    `json:"framed"`
+	}
+
+	if len(payload) > maxFocusPayload || json.Unmarshal([]byte(payload), &r) != nil || r.Seen == nil {
 		return false
 	}
 
-	if world != p.world || r.Seen != p.seen || r.Framed {
-		*p = presses{world: world, seen: r.Seen}
+	switch {
+	case world != p.world || r.Framed:
+		*p = presses{world: world, seen: *r.Seen, heard: answered}
+	case *r.Seen != p.seen:
+		// ONLY WHAT WAS SENT BY THEN was seen: a press after it may be one a window took.
+		last := p.last
+		*p = presses{world: world, seen: *r.Seen, heard: answered.Add(-time.Duration(r.Ago * float64(time.Millisecond)))}
+
+		if !last.IsZero() {
+			p.send(last)
+		}
 	}
 
 	// KEPT ONCE SEEN: the page has its focus back after a click such a window took (measured
 	// 2026-12-22), and still sees none.
 	p.away = p.away || r.Away
 
-	return p.away && !p.sent.IsZero() && now.Sub(p.sent) >= unheardAfter
+	return p.away && !p.first.IsZero() && asked.Sub(p.first) >= unheardAfter
 }
 
 var (

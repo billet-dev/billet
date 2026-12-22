@@ -191,13 +191,16 @@ func (h *hub) answerDialog(ctx context.Context, v *viewer, payload []byte) {
 // opened under it takes the page's input, so its end may come and not be sent: the page would then
 // go on as though the button were down, and is sent that end before its next event.
 type gesture struct {
+	by      *viewer
 	session string
 	// doc is one page's alone: no two documents in a browser share a number.
 	doc    uint64
 	method string
 	button any
-	// end is the end that came and was not sent, or nil while it goes on.
-	end map[string]any
+	// began is what its beginning was sent with, and end the end that came and was not sent, or nil
+	// while it goes on.
+	began map[string]any
+	end   map[string]any
 }
 
 // begins and ends say whether an input event's parameters are a gesture's beginning or its end.
@@ -210,7 +213,7 @@ func ends(p map[string]any) bool {
 // followGesture keeps what an input event for document ev, in session, did to the gestures begun:
 // wrote says it was written to Chrome. An end that was not is owed, as one that is no click and no
 // tap. Under the input lock.
-func (h *hub) followGesture(session string, ev inputTarget, method string, params any, wrote bool) {
+func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method string, params any, wrote bool) {
 	p, ok := params.(map[string]any)
 	if !ok {
 		return
@@ -223,29 +226,40 @@ func (h *hub) followGesture(session string, ev inputTarget, method string, param
 	switch {
 	case wrote && begins(p):
 		h.gestures = append(slices.DeleteFunc(h.gestures, same),
-			gesture{session: session, doc: ev.doc, method: method, button: p["button"]})
+			gesture{by: v, began: p, session: session, doc: ev.doc, method: method, button: p["button"]})
 	case wrote && ends(p):
 		h.gestures = slices.DeleteFunc(h.gestures, same)
 	case ends(p):
-		if i := slices.IndexFunc(h.gestures, same); i >= 0 {
-			end := maps.Clone(p)
-			if end["type"] == "mouseReleased" {
-				end["clickCount"] = 0
-			} else {
-				end["type"] = "touchCancel"
-			}
-
+		if i := slices.IndexFunc(h.gestures, same); i >= 0 && h.gestures[i].end == nil {
 			// IN THE ORDER THEY CAME, each saying which buttons were still down after it.
 			g := h.gestures[i]
-			g.end = end
+			g.end = neutralEnd(p)
 			h.gestures = append(slices.Delete(h.gestures, i, i+1), g)
 		}
 	}
 }
 
-// settleGestures sends document ev the ends owed to it, through send, which says whether one was
-// written, and forgets the gestures of documents gone. Under the input lock.
-func (h *hub) settleGestures(ev inputTarget, send func(gesture) bool) {
+// neutralEnd is the end of a press or a touch, made of either's beginning or its end, that is no
+// click and no tap.
+func neutralEnd(of map[string]any) map[string]any {
+	end := maps.Clone(of)
+
+	switch of["type"] {
+	case "mousePressed":
+		end["type"], end["buttons"], end["clickCount"] = "mouseReleased", 0, 0
+	case "mouseReleased":
+		end["clickCount"] = 0
+	default:
+		end["type"], end["touchPoints"] = "touchCancel", []any{}
+	}
+
+	return end
+}
+
+// settleGestures sends document ev the ends owed to it before v's next event, through send, which
+// says whether one was written, and forgets the gestures of documents gone. One begun by a viewer
+// who has lost input since is owed its end too: that viewer may send it none. Under the input lock.
+func (h *hub) settleGestures(v *viewer, ev inputTarget, send func(gesture) bool) {
 	h.mu.Lock()
 	h.gestures = slices.DeleteFunc(h.gestures, func(g gesture) bool {
 		return !slices.ContainsFunc(h.pages, func(p livePage) bool { return p.session == g.session && p.doc == g.doc })
@@ -253,6 +267,10 @@ func (h *hub) settleGestures(ev inputTarget, send func(gesture) bool) {
 	h.mu.Unlock()
 
 	h.gestures = slices.DeleteFunc(h.gestures, func(g gesture) bool {
+		if g.end == nil && g.by != v {
+			g.end = neutralEnd(g.began)
+		}
+
 		return g.end != nil && g.doc == ev.doc && send(g)
 	})
 }

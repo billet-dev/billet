@@ -806,13 +806,13 @@ func (h *hub) onFrame(ctx context.Context, session string, params json.RawMessag
 	}
 }
 
-// pressSent notes a press as it is written to session, before its page can have seen it.
-func (h *hub) pressSent(session string) {
+// pressSent notes a press written to document ev at a time.
+func (h *hub) pressSent(ev inputTarget, at time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if session == h.casting && h.presses.sent.IsZero() {
-		h.presses.sent = time.Now()
+	if p, ok := h.castingLocked(); ok && p.target == ev.page && p.doc == ev.doc {
+		h.presses.send(at)
 	}
 }
 
@@ -862,6 +862,7 @@ func (h *hub) pollFocus(ctx context.Context) {
 		} `json:"result"`
 	}
 
+	asked := time.Now()
 	err := callResult(ctx, h.cdp, session, "Runtime.evaluate",
 		map[string]any{"expression": focusExpression, "contextId": world, "returnByValue": true}, &answer)
 
@@ -890,7 +891,7 @@ func (h *hub) pollFocus(ctx context.Context) {
 		f.Page, f.Doc = page.target, page.doc
 	}
 
-	f.Unheard = h.presses.look(world, answer.Result.Value, time.Now())
+	f.Unheard = h.presses.look(world, answer.Result.Value, asked, time.Now())
 
 	if f != h.focus {
 		h.focus = f
@@ -1063,7 +1064,7 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 		h.mu.Unlock()
 
 		if holds {
-			h.followGesture(session, ev, method, params, false)
+			h.followGesture(v, session, ev, method, params, false)
 		}
 
 		return
@@ -1091,30 +1092,35 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 
 	// send says whether the event was written, whatever became of its reply: still is asked as it is.
 	send := func(method string, params any) (bool, error) {
-		wrote := false
+		var (
+			wrote bool
+			at    time.Time
+		)
 
 		err := h.cdp.CallIf(cctx, func() bool {
-			wrote = still()
-
-			if p, ok := params.(map[string]any); wrote && ok && begins(p) {
-				h.pressSent(session)
-			}
+			wrote, at = still(), time.Now()
 
 			return wrote
 		}, session, method, params, nil)
 
 		// A WRITE THAT FAILED wrote nothing Chrome will act on.
-		return wrote && !errors.Is(err, errCDPClosed), err
+		wrote = wrote && !errors.Is(err, errCDPClosed)
+
+		if p, ok := params.(map[string]any); wrote && ok && begins(p) {
+			h.pressSent(ev, at)
+		}
+
+		return wrote, err
 	}
 
-	h.settleGestures(ev, func(g gesture) bool {
+	h.settleGestures(v, ev, func(g gesture) bool {
 		wrote, _ := send(g.method, g.end) //nolint:errcheck // one not written is owed still
 
 		return wrote
 	})
 
 	wrote, err := send(method, params)
-	h.followGesture(session, ev, method, params, wrote)
+	h.followGesture(v, session, ev, method, params, wrote)
 
 	if errors.Is(err, errCDPNotSent) || errors.Is(context.Cause(cctx), errDialogOpened) {
 		return
