@@ -12,6 +12,8 @@
 # (junioryono/billet#1497): mailed once when it begins, again only for another, and a
 # record that cannot be read mailed once as that; the records are the node's own,
 # written by internal/thinroot's TestTheFallbackFixturesAreTheNodesRecords.
+# And a refresh cephadm failed (billet-dev/billet#2415): held until its third run in a
+# row, while any other check beside it is mailed at first sight.
 - name: The Ceph health alert mails a worn drive once
   hosts: localhost
   connection: local
@@ -380,6 +382,87 @@
       grep -q 'LOCALFOUR on local /dev/nvme1 is 95% worn' "${MAILLOG}.body"
       grep -q 'LOCALFOUR on local /dev/nvme1 reports it is failing (critical warning 0x04)' "${MAILLOG}.body"
       if [ "$(stat -c %a "${root}/at80/wear.last")" != 600 ]; then echo 'the wear state is not private' >&2; exit 1; fi
+      # A CEPHADM REFRESH THAT FAILED ONCE IS HELD, and one it goes on failing is mailed
+      # once (billet-dev/billet#2415): hstep NAME HEALTH MAILS STATE runs one check and
+      # holds the health mails and the state after it, and any other check beside a held
+      # one is mailed at first sight.
+      refresh='HEALTH_WARN failed to probe daemons or devices
+      [WRN] CEPHADM_REFRESH_FAILED: failed to probe daemons or devices
+          host ubuntu-01 `cephadm gather-facts` failed: cephadm exited with an error code: 1'
+      refreshdown='HEALTH_WARN failed to probe daemons or devices; 1 osds down
+      [WRN] CEPHADM_REFRESH_FAILED: failed to probe daemons or devices
+          host ubuntu-01 `cephadm gather-facts` failed: cephadm exited with an error code: 1
+      [WRN] OSD_DOWN: 1 osds down
+          osd.1 is down'
+      hstep() {
+          printf '%s\n' "$2" >"${HEALTH}"
+          sh "${root}/at80.sh"
+          got="healths=$(healths) state=[$(health_state)]"
+          if [ "${got}" != "healths=$3 state=[$4]" ]; then
+              printf 'step "%s": got %s, want healths=%s state=[%s]\n' "$1" "${got}" "$3" "$4" >&2
+              exit 1
+          fi
+          printf 'step "%s": %s\n' "$1" "${got}"
+      }
+      hstep "health is OK before a refresh fails" "${ok}" 6 ''
+      hstep "a refresh that failed once is held" "${refresh}" 6 'CEPHADM_REFRESH_FAILED:1 '
+      hstep "and gone at the next check is never mailed" "${ok}" 6 ''
+      hstep "failing again, it is counted from one" "${refresh}" 6 'CEPHADM_REFRESH_FAILED:1 '
+      hstep "a second check in a row is held" "${refresh}" 6 'CEPHADM_REFRESH_FAILED:2 '
+      hstep "a third is mailed" "${refresh}" 7 'CEPHADM_REFRESH_FAILED '
+      if [ "$(grep 'Ceph health' "${MAILLOG}" | tail -n 1)" != 'billet Ceph health on node-1: HEALTH_WARN: CEPHADM_REFRESH_FAILED' ]; then
+          echo "a refresh that goes on failing was mailed as [$(grep 'Ceph health' "${MAILLOG}" | tail -n 1)]" >&2; exit 1
+      fi
+      hstep "and only once" "${refresh}" 7 'CEPHADM_REFRESH_FAILED '
+      hstep "recovery clears it" "${ok}" 7 ''
+      hstep "another check beside a held refresh is mailed at once" "${refreshdown}" 8 'OSD_DOWN CEPHADM_REFRESH_FAILED:1 '
+      if [ "$(grep 'Ceph health' "${MAILLOG}" | tail -n 1)" != 'billet Ceph health on node-1: HEALTH_WARN: OSD_DOWN' ]; then
+          echo "an outage beside a held refresh was mailed as [$(grep 'Ceph health' "${MAILLOG}" | tail -n 1)]" >&2; exit 1
+      fi
+      hstep "a check without the refresh starts its count again" "${down}" 8 'OSD_DOWN '
+      hstep "so it is held from one, the outage still seen" "${refreshdown}" 8 'OSD_DOWN CEPHADM_REFRESH_FAILED:1 '
+      hstep "and counted beside the outage" "${refreshdown}" 8 'OSD_DOWN CEPHADM_REFRESH_FAILED:2 '
+      hstep "and mailed at its third" "${refreshdown}" 9 'CEPHADM_REFRESH_FAILED OSD_DOWN '
+      hstep "health OK clears both" "${ok}" 9 ''
+      hstep "a refresh held once more" "${refresh}" 9 'CEPHADM_REFRESH_FAILED:1 '
+      touch "${HEALTH}.fail"
+      hstep "health that cannot be read is mailed, and neither counts nor clears it" "monclient: hunting" 10 'CEPH_UNREADABLE CEPHADM_REFRESH_FAILED:1 '
+      rm -f "${HEALTH}.fail"
+      hstep "so the next failure is its second" "${refresh}" 10 'CEPH_UNREADABLE CEPHADM_REFRESH_FAILED:2 '
+      touch "${LOCAL}/healthmailfail"
+      printf '%s\n' "${refresh}" >"${HEALTH}"
+      if sh "${root}/at80.sh" 2>/dev/null; then echo 'a run whose refresh mail failed succeeded' >&2; exit 1; fi
+      rm -f "${LOCAL}/healthmailfail"
+      hstep "a third whose mail failed is mailed by the next run" "${refresh}" 11 'CEPHADM_REFRESH_FAILED CEPH_UNREADABLE '
+      touch "${HEALTH}.fail"
+      hstep "health unreadable after its mail keeps it seen" "monclient: hunting" 11 'CEPHADM_REFRESH_FAILED CEPH_UNREADABLE '
+      rm -f "${HEALTH}.fail"
+      hstep "so it is not mailed again" "${refresh}" 11 'CEPHADM_REFRESH_FAILED CEPH_UNREADABLE '
+      hstep "and health is OK again" "${ok}" 11 ''
+      # A POOL CHOSEN TO KEEP ONE COPY beside a held refresh, and then alone, which clears
+      # the count as HEALTH_OK does.
+      single="    pool 'billet-cache' has no replicas configured"
+      onecopy=$(printf 'HEALTH_WARN 1 pool(s) have no replicas configured\n[WRN] POOL_NO_REDUNDANCY: 1 pool(s) have no replicas configured\n%s' "${single}")
+      hstep "a refresh beside a pool chosen to keep one copy is held" "$(printf '%s\n%s' "${refresh}" "$(printf '%s\n' "${onecopy}" | sed 1d)")" 11 'CEPHADM_REFRESH_FAILED:1 '
+      hstep "and that pool alone clears its count" "${onecopy}" 11 ''
+      # UNREADABLE AT ITS SECOND, the count is kept as it was.
+      hstep "a first" "${refresh}" 11 'CEPHADM_REFRESH_FAILED:1 '
+      hstep "a second" "${refresh}" 11 'CEPHADM_REFRESH_FAILED:2 '
+      touch "${HEALTH}.fail"
+      hstep "unreadable at its second keeps it there" "monclient: hunting" 12 'CEPH_UNREADABLE CEPHADM_REFRESH_FAILED:2 '
+      rm -f "${HEALTH}.fail"
+      hstep "so the next is its third" "${refresh}" 13 'CEPHADM_REFRESH_FAILED CEPH_UNREADABLE '
+      hstep "and health is OK once more" "${ok}" 13 ''
+      # A STATE NO RUN WRITES: a count past the last held one, or none, counts from one, and
+      # a name already seen wins over a count beside it.
+      plant() { { sed -n 1p "${root}/at80/ceph.last"; printf '%s\n' "$@"; } >"${root}/planted"; cp "${root}/planted" "${root}/at80/ceph.last"; }
+      plant CEPHADM_REFRESH_FAILED:3 CEPHADM_REFRESH_FAILED:x CEPHADM_REFRESH_FAILED:
+      hstep "a count no run writes is none" "${refresh}" 13 'CEPHADM_REFRESH_FAILED:1 '
+      plant CEPHADM_REFRESH_FAILED CEPHADM_REFRESH_FAILED:2 CEPH_UNREADABLE
+      touch "${HEALTH}.fail"
+      hstep "a name seen wins over a count" "monclient: hunting" 13 'CEPHADM_REFRESH_FAILED CEPH_UNREADABLE '
+      rm -f "${HEALTH}.fail"
+      hstep "and health is OK at the end" "${ok}" 13 ''
       # A ROOT POOL'S EPISODE OF LAUNCHES MADE IN THE STORE, from the node's own records:
       # fbstep NAME NOW WANT_MAILS WANT_STATE runs the script at the unix time NOW and checks
       # the root pool mails and its state (the episode seen, the episode mailed, when).
