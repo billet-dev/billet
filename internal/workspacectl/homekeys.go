@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -42,11 +43,13 @@ const (
 	homeKeysEvery = time.Hour
 	// homeKeysAgain is when a sweep that could not read something begins again.
 	homeKeysAgain = 5 * time.Minute
-	// homeKeysBudget bounds what a pass spends listing, by the wall clock, homeKeysBound one home, and
-	// homeKeysFailures how many homes a pass may fail to list before it asks no more.
+	// homeKeysBudget bounds what a pass spends on the sweep, its ledger's reads and writes too, by the
+	// wall clock, homeKeysBound one home, and homeKeysFailures how many homes a pass may fail to list
+	// before it asks no more. homeKeysAtOnce bounds the keys one ledger transaction judges.
 	homeKeysBudget   = 20 * time.Second
 	homeKeysBound    = 10 * time.Second
 	homeKeysFailures = 2
+	homeKeysAtOnce   = 32
 )
 
 // homeKeySweep is a sweep of the homes' keys, carried across passes.
@@ -73,6 +76,9 @@ func (c *Controller) sweepHomeKeys(ctx context.Context) error {
 
 	s := &c.homeKeys
 	began := time.Now()
+
+	ctx, cancel := context.WithTimeout(ctx, homeKeysBudget)
+	defer cancel()
 
 	if len(s.names) == 0 {
 		if c.now().Before(s.next) {
@@ -119,10 +125,10 @@ func (c *Controller) sweepHomeKeys(ctx context.Context) error {
 
 // beginHomeKeys lists the homes, and then reads the owners that prove which are this deployment's.
 func (c *Controller) beginHomeKeys(ctx context.Context, l HomeKeyLister, s *homeKeySweep) error {
-	listCtx, cancel := context.WithTimeout(ctx, homeKeysBound)
+	ctx, cancel := context.WithTimeout(ctx, homeKeysBound)
 	defer cancel()
 
-	names, err := l.HomeNames(listCtx)
+	names, err := l.HomeNames(ctx)
 	if err != nil {
 		return fmt.Errorf("whether the ledger forgot any home's key could not be told: %w", err)
 	}
@@ -152,10 +158,10 @@ func HomesOf(l interface {
 
 // sweepHome lists the home named name and records what the ledger forgot of it.
 func (c *Controller) sweepHome(ctx context.Context, l HomeKeyLister, s *homeKeySweep, name string) error {
-	listCtx, cancel := context.WithTimeout(ctx, homeKeysBound)
+	ctx, cancel := context.WithTimeout(ctx, homeKeysBound)
 	defer cancel()
 
-	listed, err := l.HomeKeys(listCtx, name)
+	listed, err := l.HomeKeys(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -174,17 +180,20 @@ func (c *Controller) sweepHome(ctx context.Context, l HomeKeyLister, s *homeKeyS
 		return nil
 	}
 
-	// THE LEDGER AFTER THE LISTING, in the one transaction that records.
-	judged, err := c.alloc.RecordForgottenHomeKeys(ctx, listed.Place, owner, listed.Keys)
-	if err != nil {
-		return err
-	}
+	// THE LEDGER AFTER THE LISTING, each batch judged in the transaction that records it, so a
+	// home of many keys never holds the ledger's one writer for them all.
+	for keys := range slices.Chunk(listed.Keys, homeKeysAtOnce) {
+		judged, err := c.alloc.RecordForgottenHomeKeys(ctx, listed.Place, owner, keys)
+		if err != nil {
+			return err
+		}
 
-	s.uncertain += len(judged.Uncertain)
+		s.uncertain += len(judged.Uncertain)
 
-	for _, k := range judged.Forgotten {
-		c.log.Warn("a home key the ledger had no record of is owed its revocation: a restored ledger forgot it",
-			"compute", k.Compute, "home", name, "place", listed.Place)
+		for _, k := range judged.Forgotten {
+			c.log.Warn("a home key the ledger had no record of is owed its revocation: a restored ledger forgot it",
+				"compute", k.Compute, "home", name, "place", listed.Place)
+		}
 	}
 
 	return nil
@@ -195,7 +204,7 @@ func (c *Controller) endHomeKeys(s *homeKeySweep) {
 	if s.unproved+s.uncertain+s.foreign > 0 {
 		c.log.Warn("the homes' store lists keys that nothing here revokes; `billet check` names each",
 			"homes_not_proved_ours", s.unproved, "their_keys", s.unprovedKeys,
-			"keys_of_charged_computes_with_no_record", s.uncertain, "keys_made_outside_billet", s.foreign)
+			"keys_whose_computes_may_run", s.uncertain, "keys_made_outside_billet", s.foreign)
 	}
 
 	every := homeKeysEvery

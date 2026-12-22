@@ -28,7 +28,7 @@ type HomeKeysJudged struct {
 	// Forgotten are the keys no row owes whose compute the ledger does not charge.
 	Forgotten []HomeKey
 	// Uncertain are those no row owes whose compute the ledger charges, or whose row names
-	// another key: could-not-tell, and never revoked.
+	// another key or a compute the ledger does not hold: could-not-tell, and never revoked.
 	Uncertain []HomeKey
 }
 
@@ -141,12 +141,14 @@ func judgeHomeKeys(ctx context.Context, q state.ReadOps, place string, keys []Ho
 			return HomeKeysJudged{}, fmt.Errorf("alloc: read compute %s's homes: %w", k.Compute, err)
 		}
 
-		var owed, other bool
+		// started is a row a start wrote, which names its workspace.
+		var owed, other, started bool
 
 		for i := range rows {
 			if r := &rows[i]; r.Place == place {
 				other = r.Entity != k.Entity
 				owed = !other && r.State == "owed"
+				started = r.WorkspaceID != ""
 			}
 		}
 
@@ -159,8 +161,10 @@ func judgeHomeKeys(ctx context.Context, q state.ReadOps, place string, keys []Ho
 		switch {
 		case err != nil && !errors.Is(err, ErrComputeNotFound):
 			return HomeKeysJudged{}, err
-		// CHARGED, SO IT MAY BE RUNNING WITH THIS KEY: never revoked on the ledger's silence.
-		case other || (err == nil && c.Phase.Charged()):
+		// CHARGED, SO IT MAY BE RUNNING WITH THIS KEY: never revoked on the ledger's silence. And a start's
+		// own row whose compute the ledger does not hold is a ledger that contradicts itself, whose
+		// debt nothing could prove settled.
+		case other, err == nil && c.Phase.Charged(), err != nil && started:
 			out.Uncertain = append(out.Uncertain, k)
 		default:
 			out.Forgotten = append(out.Forgotten, k)

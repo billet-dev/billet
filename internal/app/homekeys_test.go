@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -34,7 +35,9 @@ type listedCephHomes struct {
 	place   string
 	listErr error
 	listing func()
-	asked   int
+	// unread is a home whose keys never answer.
+	unread string
+	asked  int
 }
 
 var _ workspacectl.HomeKeyLister = (*listedCephHomes)(nil)
@@ -59,6 +62,10 @@ func (l *listedCephHomes) HomeKeys(_ context.Context, name string) (workspacectl
 
 	if l.listErr != nil {
 		return workspacectl.HomeKeys{}, l.listErr
+	}
+
+	if name == l.unread {
+		return workspacectl.HomeKeys{}, errors.New("this home did not answer")
 	}
 
 	place := l.place
@@ -98,6 +105,7 @@ type listedHomesRun struct {
 	a     *alloc.Allocator
 	// ours is the owner's home's name, and running the workspace's compute.
 	ours, running string
+	log           *syncBuffer
 }
 
 func newListedHomesRun(t *testing.T) listedHomesRun {
@@ -107,8 +115,11 @@ func newListedHomesRun(t *testing.T) listedHomesRun {
 	homes := &listedCephHomes{fakeCephHomes: &fakeCephHomes{place: cephPlace}, keys: map[string][]alloc.HomeKey{},
 		foreign: map[string][]string{}}
 
-	ctl, a, wire, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+	log := &syncBuffer{}
+
+	ctl, a, wire, _, _ := controllerLogging(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
+		slog.New(slog.NewTextHandler(log, nil)),
 		workspacectl.WithClock(clock.now), workspacectl.WithHomes(homes))
 
 	homes.a = a
@@ -121,7 +132,8 @@ func newListedHomesRun(t *testing.T) listedHomesRun {
 	ours := homes.HomeName(nodeapi.HomeOwner{Org: ws.OrganisationID, User: ws.OwnerID})
 	homes.keys[ours] = []alloc.HomeKey{keyOf(ws.CurrentCompute)}
 
-	return listedHomesRun{ctl: ctl, homes: homes, clock: clock, a: a, ours: ours, running: ws.CurrentCompute}
+	return listedHomesRun{ctl: ctl, homes: homes, clock: clock, a: a, ours: ours, running: ws.CurrentCompute,
+		log: log}
 }
 
 // anHourOn runs the passes of the sweep an hour on.
@@ -227,36 +239,62 @@ func TestAChargedComputesUnrecordedKeyIsKept(t *testing.T) {
 	}
 }
 
-// THE LEDGER IS READ AFTER THE LISTING: a key recorded while its home was being listed is no forgotten one.
-func TestAKeyRecordedWhileItsHomeIsListedIsNotForgotten(t *testing.T) {
+// THE LEDGER IS READ AFTER THE LISTING: a start's record made while its home was being listed accounts for its key,
+// so nothing is said to be left. TestAChargedComputesUnrecordedKeyIsKept is the same key with no such record.
+func TestAKeyRecordedWhileItsHomeIsListedIsAccountedFor(t *testing.T) {
 	t.Parallel()
 
 	r := newListedHomesRun(t)
-	ctl, homes, clock, a, ours := r.ctl, r.homes, r.clock, r.a, r.ours
-	homes.keys[ours] = append(homes.keys[ours], keyOf(lostCompute))
+	r.homes.place = "cephfs 0b7e5a40-d93c-4e23-8289-ff75d0d39b85 homes/billet"
 
-	recorded := 0
-	homes.listing = func() {
-		homes.listing = nil
-		judged, err := a.RecordForgottenHomeKeys(t.Context(), cephPlace, alloc.HomeOwner{Org: 1, User: 2},
-			[]alloc.HomeKey{keyOf(lostCompute)})
-		recorded = len(judged.Forgotten)
+	staged := false
+	r.homes.listing = func() {
+		r.homes.listing = nil
+		staged = true
 
-		if err != nil {
-			t.Errorf("record it during the listing: %v", err)
+		homes, err := r.a.ComputeHomes(t.Context(), r.running)
+		if err != nil || len(homes) != 1 {
+			t.Errorf("ComputeHomes = %+v, %v", homes, err)
+
+			return
+		}
+
+		if err := r.a.RecordComputeHome(t.Context(), r.running, r.homes.place, fakeEntity(r.running), homes[0].Org,
+			homes[0].User); err != nil {
+			t.Errorf("the start's record during the listing: %v", err)
 		}
 	}
-	homes.set(func(f *fakeCephHomes) { f.revokeErr = errors.New("not now") })
 
-	clock.advance(time.Hour + time.Minute)
+	anHourOn(t, r.ctl, r.clock)
 
-	if err := ctl.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "not now") {
-		t.Fatalf("Pass: %v, want the failed revocation alone", err)
+	if !staged || strings.Contains(r.log.String(), "nothing here revokes") || len(r.homes.revocations()) != 0 {
+		t.Fatalf("a key recorded during its listing (staged %v) was not accounted for: %s", staged, r.log.String())
+	}
+}
+
+// A HOME OF MANY KEYS IS JUDGED WHOLE, past one transaction's worth, and a home that cannot be read does not keep
+// the sweep from the next.
+func TestASweepPassesAnUnreadHomeAndJudgesEveryKey(t *testing.T) {
+	t.Parallel()
+
+	r := newListedHomesRun(t)
+
+	const forgotten = 70
+	for i := range forgotten {
+		r.homes.keys[r.ours] = append(r.homes.keys[r.ours], keyOf(fmt.Sprintf("%032x", i+1)))
 	}
 
-	got, err := a.ComputeHomes(t.Context(), lostCompute)
-	if err != nil || recorded != 1 || len(got) != 1 || got[0].Org != 1 || got[0].User != 2 {
-		t.Fatalf("ComputeHomes = %+v, %v (recorded %d), want the record made during the listing kept", got, err, recorded)
+	r.homes.keys["a-home-listed-first"] = nil
+	r.homes.unread = "a-home-listed-first"
+
+	anHourOn(t, r.ctl, r.clock)
+
+	if got := r.homes.revocations(); len(got) != forgotten {
+		t.Fatalf("revoked %d keys, want the %d forgotten", len(got), forgotten)
+	}
+
+	if got := r.homes.keys[r.ours]; !slices.Equal(got, []alloc.HomeKey{keyOf(r.running)}) {
+		t.Fatalf("the home holds %v, want the running workspace's key", got)
 	}
 }
 

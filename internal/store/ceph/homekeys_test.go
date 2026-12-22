@@ -88,7 +88,8 @@ func TestTheHomesAreListedByTheirNames(t *testing.T) {
 		t.Fatalf("HomeNames = %v, %v, want the two homes in order", got, err)
 	}
 
-	for _, out := range []string{"null", "{}", `[{}]`, `[{"nom":"x"}]`, ""} {
+	for _, out := range []string{"null", "{}", `[{}]`, `[{"nom":"x"}]`, "", `[null]`,
+		`[{"name":"` + a + `","name":"x"}]`, `[{"name":"x","Name":"` + a + `"}]`, "[{\"name\":\"\xff\"}]"} {
 		f := newHomesFake()
 		f.answer["fs subvolume ls homes --group_name billet"] = reply{out: []byte(out)}
 

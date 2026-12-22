@@ -695,7 +695,13 @@ func (c *Controller) revokeHomes(ctx context.Context) error {
 		}
 
 		delete(c.homeRevokeRetry, key)
-		c.log.Info("revoked the home key of a compute proved gone", "compute", h.Compute, "workspace", h.Workspace,
+
+		said := "revoked the home key of a compute proved gone"
+		if h.Workspace == "" {
+			said = "revoked a home key a restored ledger forgot"
+		}
+
+		c.log.Info(said, "compute", h.Compute, "workspace", h.Workspace,
 			"place", h.Place)
 	}
 

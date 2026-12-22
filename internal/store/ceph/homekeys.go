@@ -37,9 +37,7 @@ func (h *Homes) HomeNames(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("ceph: could not list the homes of %s in %s: %w", h.cfg.Group, h.cfg.FS, err)
 	}
 
-	var listed []struct {
-		Name string `json:"name"`
-	}
+	var listed []json.RawMessage
 
 	if err := json.Unmarshal(out, &listed); err != nil || listed == nil {
 		return nil, fmt.Errorf("ceph: the homes of %s in %s are not what `fs subvolume ls` prints", h.cfg.Group,
@@ -48,15 +46,16 @@ func (h *Homes) HomeNames(ctx context.Context) ([]string, error) {
 
 	names := make([]string, 0, len(listed))
 
-	for i := range listed {
-		// AN ENTRY WITH NO NAME IS A LISTING NOT READ, never one home fewer.
-		if listed[i].Name == "" {
+	for _, entry := range listed {
+		// AN ENTRY THAT NAMES NO ONE HOME IS A LISTING NOT READ, never one home fewer.
+		name, err := oneString(entry, "name")
+		if err != nil || name == "" {
 			return nil, fmt.Errorf("ceph: the homes of %s in %s are not what `fs subvolume ls` prints", h.cfg.Group,
 				h.cfg.FS)
 		}
 
-		if homeNameRe.MatchString(listed[i].Name) {
-			names = append(names, listed[i].Name)
+		if homeNameRe.MatchString(name) {
+			names = append(names, name)
 		}
 	}
 

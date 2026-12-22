@@ -204,6 +204,25 @@ func (a *Allocator) OwedComputeHomes(ctx context.Context) (int64, error) {
 	return n, err
 }
 
+// OwedComputeHomesOf counts the keys to one owner's home still owed their revocation.
+func (a *Allocator) OwedComputeHomesOf(ctx context.Context, org, user int64) (int64, error) {
+	var n int64
+
+	err := a.db.View(ctx, func(tx querier) error {
+		var err error
+
+		n, err = state.ReadQueries(tx).CountOwedComputeHomesOfOwner(ctx, ledgerdb.CountOwedComputeHomesOfOwnerParams{
+			OwnerOrg: org, OwnerUser: user})
+		if err != nil {
+			return fmt.Errorf("alloc: count owner %d/%d's owed home keys: %w", org, user, err)
+		}
+
+		return nil
+	})
+
+	return n, err
+}
+
 // MarkComputeHomeRevoked records compute's key proved revoked at place, which is refused
 // while its compute is not proved gone: a revocation is the compute's proof's to follow. A key the
 // ledger forgot (RecordForgottenHomeKeys), whose row names no workspace, has no compute to ask.

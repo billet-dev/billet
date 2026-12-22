@@ -6,10 +6,16 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 	"github.com/billet-dev/billet/internal/workspace"
 )
 
-const forgottenCompute = "fedcba9876543210fedcba9876543210"
+const (
+	forgottenCompute = "fedcba9876543210fedcba9876543210"
+	listedAfter      = "00112233445566778899aabbccddeeff"
+)
 
 var keysOwner = HomeOwner{Org: 9919, User: 583231}
 
@@ -145,6 +151,26 @@ func TestAnUnaccountedHomeKeyIsNotTakenForAnother(t *testing.T) {
 		t.Fatalf("a start's key whose compute is not held was marked revoked: %v", err)
 	}
 
+	// NOR OWED AGAIN ONCE IT READS REVOKED: a debt nothing could list or settle, which would refuse its owner's
+	// home's removal for good.
+	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE workspace_compute_homes SET state = 'revoked', revoked_at = 't'
+			WHERE compute_id = $1`, forgottenCompute)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err = a.RecordForgottenHomeKeys(ctx, homePlace, HomeOwner{Org: 1, User: 2}, []HomeKey{{forgottenCompute, "e"}})
+	if err != nil || len(got.Forgotten) != 0 || len(got.Uncertain) != 1 {
+		t.Fatalf("a start's revoked key whose compute is not held was judged %+v, %v, want it uncertain", got, err)
+	}
+
+	if n, err := a.OwedComputeHomesOf(ctx, 1, 2); err != nil || n != 0 {
+		t.Fatalf("its owner is owed %d revocations, %v, want none", n, err)
+	}
+
 	if _, err := a.RecordForgottenHomeKeys(ctx, homePlace, HomeOwner{}, nil); !errors.Is(err, ErrComputeHomeRefused) {
 		t.Fatalf("a forgotten key of no owner answered %v", err)
 	}
@@ -169,5 +195,33 @@ func TestTheHomesOwnersAreEveryOneTheLedgerHolds(t *testing.T) {
 	got, err := a.HomeOwners(ctx)
 	if want := []HomeOwner{{7, 8}, {41, 42}, keysOwner}; err != nil || !slices.Equal(got, want) {
 		t.Fatalf("HomeOwners = %v, %v, want %v", got, err, want)
+	}
+}
+
+// A CONTROLLER ITS SUCCESSOR REPLACED RECORDS NOTHING: the sweep's write is at the claim's epoch.
+func TestAForgottenHomeKeyIsRecordedOnlyByTheController(t *testing.T) {
+	ctx := t.Context()
+	db, admin := openTestLedgerPair(t, true)
+
+	a, err := New(db, Limits{MaxVCPU: 8, MaxMemory: 16 * config.GiB}, []config.Tier{tier("small", 2, 4*config.GiB)},
+		WithRelease(testRelease))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if _, err := db.ClaimController(ctx, "incumbent", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); err != nil {
+		t.Fatalf("ClaimController: %v", err)
+	}
+
+	if got, err := a.RecordForgottenHomeKeys(ctx, homePlace, keysOwner, []HomeKey{{forgottenCompute, "e"}}); err != nil ||
+		len(got.Forgotten) != 1 {
+		t.Fatalf("under its own claim: %+v, %v", got, err)
+	}
+
+	ledgertest.StageSuccessor(t, admin, "successor")
+
+	if _, err := a.RecordForgottenHomeKeys(ctx, homePlace, keysOwner, []HomeKey{{listedAfter, "e"}}); !errors.Is(err,
+		state.ErrLeadershipLost) {
+		t.Fatalf("after its successor claimed the ledger: %v; want ErrLeadershipLost", err)
 	}
 }

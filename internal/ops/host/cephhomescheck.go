@@ -177,8 +177,8 @@ func reportHomeKeys(env cli.Env, cfg *config.CephFSHomesConfig, r app.HomeKeysRe
 	}
 
 	if n := len(r.Forgotten); n > 0 {
-		fmt.Fprintf(env.Stdout, "homes    %d home keys a restored ledger forgot: the controller records and revokes "+
-			"each within the hour\n", n)
+		fmt.Fprintf(env.Stdout, "homes    %d home keys a restored ledger forgot: the controller's next hourly sweep "+
+			"records each owed its revocation, and revokes it\n", n)
 		named(r.Forgotten)
 	}
 
@@ -190,13 +190,14 @@ func reportHomeKeys(env cli.Env, cfg *config.CephFSHomesConfig, r app.HomeKeysRe
 
 		fmt.Fprintf(env.Stdout, "homes    WARN %d homes with keys are not proved this deployment's: each is another "+
 			"deployment's, or an owner's the ledger has no record of, so billet revokes none of their keys. To "+
-			"revoke one by hand, first prove its workspace gone (%s)\n", n, page)
+			"revoke one by hand, first prove whose it is and its workspace gone (%s)\n", n, page)
 		named(lines)
 	}
 
 	if n := len(r.Uncertain); n > 0 {
-		fmt.Fprintf(env.Stdout, "homes    WARN %d home keys have no record, and the ledger still charges their "+
-			"computes, so whether each is in use could not be told and none is revoked (%s)\n", n, page)
+		fmt.Fprintf(env.Stdout, "homes    WARN %d home keys the ledger does not account for are of computes it "+
+			"still charges, or records with another key, so whether each is in use could not be told and none is "+
+			"revoked (%s)\n", n, page)
 		named(r.Uncertain)
 	}
 
