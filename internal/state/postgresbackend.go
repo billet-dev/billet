@@ -472,6 +472,10 @@ func (*postgresBackend) readTxOptions() *sql.TxOptions {
 	return &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
 }
 
+// unreplaced has nothing to compare: a server's ledger is reached by name at every
+// connection, never held open as a file.
+func (*postgresBackend) unreplaced() error { return nil }
+
 // beginWrite takes a transaction-scoped advisory lock, and it is what makes this
 // backend's transactions mean what SQLite's mean.
 //

@@ -62,7 +62,8 @@ func TestAWriteFromBeforeARollbackIsRefused(t *testing.T) {
 	ctx := t.Context()
 	identity := ledgertest.Dir(t)
 
-	helper := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLedgerHolderProcess$", "-test.v")
+	helper := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLedgerHolderProcess$", "-test.v",
+		"-test.timeout=2m")
 	helper.Env = append(os.Environ(), ledgerHolderEnv+"="+identity)
 	helper.Stderr = os.Stderr
 	stdin, err := helper.StdinPipe()
@@ -79,9 +80,26 @@ func TestAWriteFromBeforeARollbackIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	held := true
+	t.Cleanup(func() {
+		if held {
+			if err := server.Release(); err != nil {
+				t.Errorf("release the lock: %v", err)
+			}
+		}
+	})
 	if err := helper.Start(); err != nil {
 		t.Fatal(err)
 	}
+	reaped := false
+	t.Cleanup(func() {
+		if !reaped {
+			//nolint:errcheck // the test has failed already; this only reaps what it started.
+			_ = helper.Process.Kill()
+			//nolint:errcheck // killed above, so its status says nothing.
+			_ = helper.Wait()
+		}
+	})
 
 	said := bufio.NewScanner(stdout)
 	var heard []string
@@ -101,6 +119,7 @@ func TestAWriteFromBeforeARollbackIsRefused(t *testing.T) {
 	if err := server.Release(); err != nil {
 		t.Fatal(err)
 	}
+	held = false
 
 	host := &ledgerHost{cfg: &config.Config{Server: &config.ServerConfig{IdentityDir: identity}}}
 	snapshot := filepath.Join(t.TempDir(), "snapshot.db")
@@ -134,14 +153,18 @@ func TestAWriteFromBeforeARollbackIsRefused(t *testing.T) {
 	if _, err := stdin.Write([]byte("w")); err != nil {
 		t.Fatal(err)
 	}
-	answered := until("WROTE") || slices.ContainsFunc(heard, func(line string) bool {
-		return strings.Contains(line, "REPLACED")
-	})
-	wrote := answered && strings.Contains(strings.Join(heard, "\n"), "WROTE")
-	if err := helper.Wait(); err != nil || !answered {
+	// READ TO ITS END, so the command is never cut off while it still speaks.
+	for said.Scan() {
+		heard = append(heard, said.Text())
+	}
+	err = helper.Wait()
+	reaped = true
+	wrote, refused := slices.Contains(heard, "WROTE"), slices.Contains(heard, "REPLACED")
+	if err != nil || wrote == refused {
 		t.Fatalf("the command neither wrote nor was refused as replaced (%v): %q", err, heard)
 	}
 
+	// SQLITE'S OWN DOING, and pinned here: it leaves the log of a database that moved.
 	if after, err := os.Stat(wal); err != nil || !os.SameFile(before, after) {
 		t.Errorf("the command's close took the restored server's log (%v)", err)
 	}

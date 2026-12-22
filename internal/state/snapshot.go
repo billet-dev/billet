@@ -66,6 +66,12 @@ func (db *DB) SnapshotInto(ctx context.Context, path string) error {
 		return err
 	}
 
+	// A COPY OF A LEDGER REPLACED MEANWHILE IS NOT KEPT, or a backup begun before a
+	// rollback would be the newest one and hold the ledger that was rolled back.
+	if err := db.refuseReplaced(); err != nil {
+		return errors.Join(err, os.Remove(path))
+	}
+
 	// 0600 EXPLICITLY. The ledger holds join-token digests, certificate serials
 	// and the admission record; SQLite created this file under the umask and has
 	// no opinion about who else on the host may read it.
