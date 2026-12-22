@@ -395,6 +395,10 @@ func TestAnUnadmittedGuardHasNoIDToName(t *testing.T) {
 				t.Errorf("a run taking up a guard never admitted answered %q, want asked about the stop", o.str("reason"))
 			}
 
+			if got := f.record(t); !reflect.DeepEqual(got, want) {
+				t.Errorf("a refused run rewrote the guard as %+v, want %+v", got, want)
+			}
+
 			mustOK(t, idlestopmark.Remove(f.server))
 
 			o = runPrepare(t, "--holder", "ci-1", "--validate")
@@ -407,33 +411,93 @@ func TestAnUnadmittedGuardHasNoIDToName(t *testing.T) {
 	}
 }
 
-// AN ADMISSION THAT COULD NOT BE WRITTEN is said, and the guard kept as one never admitted.
-func TestAnAdmissionThatCouldNotBeWrittenKeepsAGuardWithNoID(t *testing.T) {
-	f := newGuardFixture(t)
-	managedScript(t, f, "v0.10.0")
+// AN ADMISSION THAT COULD NOT BE MADE DURABLE is said, naming what finishes it, whichever command took
+// the guard: a failed write leaves it with no id, a failed flush with one that may not last, and the
+// holder's next prepare takes either up.
+func TestAnAdmissionThatCouldNotBeMadeDurableIsFinishedByPrepare(t *testing.T) {
+	for name, tc := range map[string]struct {
+		kind string
+		nth  int
+		id   bool
+	}{
+		"the rename":               {kind: "rename", nth: 1},
+		"the directory's flush":    {kind: "fsync", nth: 1, id: true},
+		"the upgrade root's flush": {kind: "fsync", nth: 2, id: true},
+	} {
+		// failAdmission fails one operation of the admission: the rename itself, or a flush after it.
+		failAdmission := func() {
+			renames, seen := 0, 0
 
-	renames := 0
+			guardHook = func(op guardOp) error {
+				if op.Kind == "rename" {
+					renames++
+				}
 
-	guardHook = func(op guardOp) error {
-		if op.Kind == "rename" {
-			if renames++; renames == 2 {
-				return errors.New("input/output error")
+				if renames == 2 && op.Kind == tc.kind {
+					if seen++; seen == tc.nth {
+						return errors.New("input/output error")
+					}
+				}
+
+				return nil
 			}
 		}
 
-		return nil
+		finish := func(t *testing.T, f *guardFixture, why string) {
+			t.Helper()
+
+			guardHook = nil
+
+			if !strings.Contains(why, "could not be given its id durably") || !strings.Contains(why, "prepare --validate") {
+				t.Errorf("an admission that failed said %q", why)
+			}
+
+			left := f.record(t).ID
+			if (left != "") != tc.id {
+				t.Errorf("an admission that failed left the id %q", left)
+			}
+
+			o := runPrepare(t, "--holder", "ci-1", "--validate")
+			mustOutcome(t, o, prepareValidated)
+
+			if got := f.record(t).ID; !guardHex32.MatchString(got) || (tc.id && got != left) {
+				t.Errorf("the guard was finished with the id %q, left with %q", got, left)
+			}
+
+			mustOK(t, guardRun(t, "release", "--holder", "ci-1"))
+		}
+
+		t.Run("prepare, "+name, func(t *testing.T) {
+			f := newGuardFixture(t)
+			managedScript(t, f, "v0.10.0")
+			failAdmission()
+
+			o := runPrepare(t, "--holder", "ci-1", "--validate")
+			mustOutcome(t, o, prepareUnknown)
+			finish(t, f, o.str("why"))
+		})
+
+		t.Run("hold, "+name, func(t *testing.T) {
+			f := newGuardFixture(t)
+			managedScript(t, f, "v0.10.0")
+			failAdmission()
+
+			err := guardRun(t, "hold", "--holder", "ci-1")
+			if err == nil {
+				t.Fatal("a hold whose admission failed succeeded")
+			}
+
+			// A FAILED WRITE'S TEMPORARY refuses the holder's hold, which writes nothing, naming what removes it.
+			guardHook = nil
+
+			if again := guardRun(t, "hold", "--holder", "ci-1"); !tc.id &&
+				(again == nil || !strings.Contains(again.Error(), "prepare --validate")) {
+				t.Errorf("a hold beside an interrupted write answered %v", again)
+			}
+
+			finish(t, f, err.Error())
+		})
 	}
-
-	o := runPrepare(t, "--holder", "ci-1", "--validate")
-	mustOutcome(t, o, prepareUnknown)
-
-	if !strings.Contains(o.str("why"), "could not be given its id") || f.record(t).ID != "" {
-		t.Errorf("an admission that could not be written answered %q and left the id %q", o.str("why"), f.record(t).ID)
-	}
-
-	guardHook = nil
-
-	mustOutcome(t, runPrepare(t, "--holder", "ci-1", "--validate"), prepareValidated)
 }
 
 // A TRANSACTION INTERRUPTED UNDER A RECORDED STOP IS RECOVERED (#2418): its guard was admitted before

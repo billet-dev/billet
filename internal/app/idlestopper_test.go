@@ -1398,16 +1398,24 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 					phase, r.record, r.idle.l.Cordons, r.marked)
 			}
 
-			r.verdict()
+			if !r.s.unmarkOwed {
+				t.Errorf("%s: the record's removal is not owed", phase)
+			}
 
-			if r.s.once(t.Context()); r.record != nil {
-				t.Errorf("%s: a stop began beside a record that cannot be read: %+v", phase, r.record)
+			r.verdict()
+			r.events = nil
+			r.s.once(t.Context())
+
+			// NOTHING IS BEGUN, not begun and undone, and no removal tried.
+			if r.said() != "" || r.record != nil {
+				t.Errorf("%s: beside a record that cannot be read: %q, %+v", phase, r.said(), r.record)
 			}
 
 			r.readErr, r.s.mayStop = nil, false
 
-			if r.s.once(t.Context()); r.marked {
-				t.Errorf("%s: the record was left once it could be read", phase)
+			if r.s.once(t.Context()); r.marked || r.s.unmarkOwed {
+				t.Errorf("%s: the record was left (%t), or its removal owed (%t), once it could be read", phase,
+					r.marked, r.s.unmarkOwed)
 			}
 		}
 	})

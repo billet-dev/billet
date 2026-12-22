@@ -167,7 +167,8 @@ func publishUnadmitted(root *txLock, record guardRecord) error {
 }
 
 // admitGuard gives the guard this invocation has just published its whole record, durably, once no
-// idle stop keeps it out. One it could not is kept without an id, and its holder's retry is asked.
+// idle stop keeps it out. One it could not is kept, with no id unless only its flushes failed, and its
+// holder's next prepare is asked and finishes it, the temporary a failed write leaves removed first.
 func admitGuard(root *txLock, record guardRecord) error {
 	dir, shape, err := openGuardForMutation(root)
 	if err != nil {
@@ -181,7 +182,8 @@ func admitGuard(root *txLock, record guardRecord) error {
 	defer func() { _ = dir.Close() }()
 
 	if err := rewriteGuardRecord(root, dir, record); err != nil {
-		return fmt.Errorf("the guard is held, and could not be given its id: %w; run it again", err)
+		return fmt.Errorf("the guard is held, and could not be given its id durably: %w; its holder's "+
+			"`billet converge-guard prepare --validate` finishes it, and its `release` gives it up", err)
 	}
 
 	return nil
