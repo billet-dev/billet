@@ -106,7 +106,7 @@ var errCheckoutUnread = &api.CheckoutUnread{Why: "this control plane serves no n
 // newEdgeWorkspaces is the edge's workspaces: its own request side, built before
 // scheduling as the edge is, and given what proves an owner may write wherever a
 // target has a workspaces App, then whatever steers a harness's controller.
-func newEdgeWorkspaces(cfg *config.Config, a *alloc.Allocator, deployment string, steering []workspacectl.Option,
+func newEdgeWorkspaces(cfg *config.Config, a *alloc.Allocator, steering []workspacectl.Option,
 ) (*edgeWorkspaces, error) {
 	var block *config.WorkspacesConfig
 	if cfg.Server != nil {
@@ -124,16 +124,7 @@ func newEdgeWorkspaces(cfg *config.Config, a *alloc.Allocator, deployment string
 		return nil, err
 	}
 
-	// NO RESOLVER WHERE THE DEPLOYMENT KEEPS NO HOMES, which the edge answers as not offered.
-	var homeTarget homeTargetOf
-
-	if cfg.HomesBackend() != "" {
-		if homeTarget, err = ownerHomeTarget(cfg, deployment); err != nil {
-			return nil, err
-		}
-	}
-
-	return &edgeWorkspaces{a: a, req: req, now: time.Now, homeTarget: homeTarget}, nil
+	return &edgeWorkspaces{a: a, req: req, now: time.Now}, nil
 }
 
 var _ api.Workspaces = (*edgeWorkspaces)(nil)
