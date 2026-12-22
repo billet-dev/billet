@@ -281,3 +281,25 @@ func TestAClearWithARecordRemovesWhatItRecorded(t *testing.T) {
 		t.Fatalf("after a recorded clear eth0 has root %s, ingress %v, ifb-eth0 %v", f.root, f.ingress, f.ifb)
 	}
 }
+
+// EVERY FIELD COMES BACK WHERE IT WAS PUT, one that could not be read among them. Not
+// parallel: StateFile is the package's.
+func TestARecordReadsBackAsItWasWritten(t *testing.T) {
+	old := StateFile
+	StateFile = filepath.Join(t.TempDir(), "interface")
+	t.Cleanup(func() { StateFile = old })
+
+	for _, want := range []Record{
+		{Iface: "eno1", Index: "7", IFB: "ifb-eno1", Layout: layout},
+		{Iface: "eno1", IFB: "ifb-eno1", Layout: layout},
+		{Iface: "eno1", Index: "7", IFB: "ifb-eno1"},
+	} {
+		if err := writeRecord(want); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, ok, err := ReadRecord(); err != nil || !ok || got != want {
+			t.Errorf("%+v read back as %+v, %v, %v", want, got, ok, err)
+		}
+	}
+}
