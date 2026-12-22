@@ -17,7 +17,7 @@ import (
 // the same path. Not parallel: the side-effect seam is package state.
 func TestARefusedMigrationRunsNoMigrationStatement(t *testing.T) {
 	for _, foreign := range []bool{true, false} {
-		dir := t.TempDir()
+		dir := seededDirOneBehind(t)
 
 		own, err := DeploymentID(dir)
 		if err != nil {
@@ -61,7 +61,7 @@ func TestARefusedMigrationRunsNoMigrationStatement(t *testing.T) {
 // AN IDENTITY THAT CANNOT BE READ STOPS A MIGRATING OPEN (#2392): a link to nothing at the identity's name is never a
 // fresh host, so a ledger one migration behind is not migrated. Not parallel: the side-effect seam is package state.
 func TestAnUnreadableIdentityStopsAMigratingOpen(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDirOneBehind(t)
 
 	db, err := Open(t.Context(), dir, WithSchemaThrough(LatestSchemaVersion()-1))
 	if err != nil {
@@ -101,7 +101,7 @@ func TestAnUnreadableIdentityStopsAMigratingOpen(t *testing.T) {
 func TestAPromotionsClaimMustAgreeWithItsOpen(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
+	dir := seededDirOneBehind(t)
 
 	own, err := DeploymentID(dir)
 	if err != nil {
@@ -151,7 +151,7 @@ func TestAnOperatorBesideAControllerRefusesAnotherDeploymentsLedger(t *testing.T
 	t.Parallel()
 
 	for _, when := range []string{"before its open", "after its open"} {
-		dir := t.TempDir()
+		dir := seededDir(t)
 		if _, err := DeploymentID(dir); err != nil {
 			t.Fatalf("DeploymentID: %v", err)
 		}
@@ -209,7 +209,7 @@ func TestAnOperatorBesideAControllerRefusesAnotherDeploymentsLedger(t *testing.T
 func TestAnIdentityEstablishedAfterTheOpenIsHeld(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
+	dir := seededDir(t)
 
 	holder, err := Open(t.Context(), dir)
 	if err != nil {
@@ -241,7 +241,7 @@ func TestAnIdentityEstablishedAfterTheOpenIsHeld(t *testing.T) {
 func TestAClaimMustBeTheHandlesOwnDeployment(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
+	dir := seededDir(t)
 	if _, err := DeploymentID(dir); err != nil {
 		t.Fatalf("DeploymentID: %v", err)
 	}
@@ -266,7 +266,7 @@ func TestAClaimMustBeTheHandlesOwnDeployment(t *testing.T) {
 // record of migration 45 is gone, as a partial restore can leave it, is still refused before any migration runs.
 // Not parallel: the side-effect seam is package state.
 func TestABindingIsReadWhateverTheHistorySays(t *testing.T) {
-	dir := t.TempDir()
+	dir := seededDir(t)
 	if _, err := DeploymentID(dir); err != nil {
 		t.Fatalf("DeploymentID: %v", err)
 	}
@@ -310,7 +310,7 @@ func TestABindingIsReadWhateverTheHistorySays(t *testing.T) {
 func TestASQLiteBindingTableIsFoundInAnyCase(t *testing.T) {
 	t.Parallel()
 
-	db, err := Open(t.Context(), t.TempDir())
+	db, err := Open(t.Context(), seededDir(t))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -343,7 +343,7 @@ func TestASQLiteBindingTableIsFoundInAnyCase(t *testing.T) {
 func TestAConfiguredDeploymentHoldsAnOpenWithNoIdentity(t *testing.T) {
 	const configured = "0123456789abcdef0123456789abcdef"
 
-	dir := t.TempDir()
+	dir := seededDirOneBehind(t)
 
 	db, err := Open(t.Context(), dir, WithSchemaThrough(LatestSchemaVersion()-1))
 	if err != nil {

@@ -58,7 +58,7 @@ func stageSuccessorClaim(t *testing.T, db *DB) {
 func planeAndCommand(t *testing.T) (*DB, *DB) {
 	t.Helper()
 
-	dir := t.TempDir()
+	dir := seededDir(t)
 
 	plane, err := Open(t.Context(), dir)
 	if err != nil {

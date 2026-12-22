@@ -84,7 +84,7 @@ func TestAForceIsRefusedAgainstAShutdownSeal(t *testing.T) {
 // resume and reseal in between means that set describes a deployment that has
 // admitted work since.
 func TestAForceIsRefusedWhenAdmissionMovedUnderneathIt(t *testing.T) {
-	db := openFresh(t)
+	db := open(t)
 	generation := sealForForce(t, db)
 
 	// Somebody else resumes and reseals while the operator is reading the list.
