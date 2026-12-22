@@ -140,6 +140,7 @@ func (a *Allocator) AdmissionView(ctx context.Context) (map[string]TierAdmission
 
 			entry.TargetRank = ranks
 			entry.BelowFloor = ranks != nil && t.Reserved > floors[label]
+			entry.At = a.now()
 			out[label] = entry
 		}
 
@@ -172,12 +173,15 @@ func (a *Allocator) AdmissionFor(ctx context.Context, tier string) (TierAdmissio
 		}
 
 		out, err = a.admissionIn(ctx, tx, t, nodes, held, bounds)
+		if err != nil {
+			return err
+		}
 		out.TargetRank = ranks
 		out.BelowFloor = ranks != nil && t.Reserved > floors[t.Label]
+		out.At = a.now()
 
-		return err
+		return nil
 	})
-	out.At = a.now()
 
 	return out, err
 }
