@@ -35,10 +35,11 @@ type Sample struct {
 	// of the reflectors missed has no delay at all.
 	Delay      time.Duration
 	DelayKnown bool
-	// RoundTrips are the counted reflectors' round trips as measured, against no
-	// baseline: what says whether the line changed between two rounds minutes
-	// apart, over which a lasting rise lifts its own baseline.
-	RoundTrips map[string]time.Duration
+	// RoundTrips are the counted reflectors' round trips as measured, and
+	// Baselines what every reflector's was judged against, one unanswered this
+	// round included: together they say what a later round would have read
+	// against this one's baselines (against).
+	RoundTrips, Baselines map[string]time.Duration
 	// Probes are the reflectors this round counted (those with a baseline that
 	// have not gone silent) and which of them went unanswered. Empty is a round
 	// that measured nothing.
@@ -71,7 +72,10 @@ type Delays struct {
 // counted once it has a baseline, and stops being counted after silentAfter
 // unanswered rounds until it answers again.
 func (d *Delays) Observe(asked []string, answered map[string]time.Duration) Sample {
-	s := Sample{RoundTrips: make(map[string]time.Duration, len(answered))}
+	s := Sample{
+		RoundTrips: make(map[string]time.Duration, len(answered)),
+		Baselines:  make(map[string]time.Duration, len(asked)),
+	}
 
 	if d.baseline == nil {
 		d.baseline = make(map[string]time.Duration)
@@ -98,6 +102,10 @@ func (d *Delays) Observe(asked []string, answered map[string]time.Duration) Samp
 			d.silent[reflector] = silent + 1
 		}
 
+		if known {
+			s.Baselines[reflector] = base
+		}
+
 		if !known || (!ok && silent >= silentAfter) {
 			continue
 		}
@@ -110,19 +118,46 @@ func (d *Delays) Observe(asked []string, answered map[string]time.Duration) Samp
 		}
 	}
 
-	// A DELAY IS DECLARED ONLY WHEN A STRICT MAJORITY OF THE COUNTED REFLECTORS
-	// SEE IT: the delay is the rise that many of them reach, so one slow or
-	// vanished reflector cannot move it, and with fewer answers than a majority
-	// there is no delay to report.
-	need := len(s.Probes)/2 + 1
+	s.Delay, s.DelayKnown = reachedByMost(risen, len(s.Probes))
+
+	return s
+}
+
+// reachedByMost is the rise a strict majority of the counted reflectors reach.
+//
+// A DELAY IS DECLARED ONLY WHEN THAT MANY SEE IT, so one slow or vanished
+// reflector cannot move it, and with fewer answers than a majority there is no
+// delay to report.
+func reachedByMost(risen []time.Duration, counted int) (time.Duration, bool) {
+	need := counted/2 + 1
 	if len(risen) < need {
-		return s
+		return 0, false
 	}
 
 	slices.Sort(risen)
 	slices.Reverse(risen)
 
-	s.Delay, s.DelayKnown = risen[need-1], true
+	return risen[need-1], true
+}
 
-	return s
+// against is the round's delay as it would have read against an earlier round's
+// baselines, by the same majority. A reflector that had none then is judged by
+// the one it has. A sample that names no round trip keeps the delay it has.
+func (s Sample) against(then map[string]time.Duration) (time.Duration, bool) {
+	if len(s.RoundTrips) == 0 {
+		return s.Delay, s.DelayKnown
+	}
+
+	risen := make([]time.Duration, 0, len(s.RoundTrips))
+
+	for reflector, rtt := range s.RoundTrips {
+		base, ok := then[reflector]
+		if !ok {
+			base = s.Baselines[reflector]
+		}
+
+		risen = append(risen, max(0, rtt-base))
+	}
+
+	return reachedByMost(risen, len(s.Probes))
 }
