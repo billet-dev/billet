@@ -39,6 +39,17 @@
         path: /etc/ceph/ceph.conf
       register: billet_ceph_conf
 
+    # A DECLARED CLUSTER IS NEVER MADE HERE (#2398): a bootstrap's has a new fsid.
+    - name: Refuse to bootstrap a new Ceph cluster where the configuration declares one
+      ansible.builtin.assert:
+        that: billet_ceph_declared_fsid | length == 0
+        fail_msg: >-
+          billet_config's node.ceph.fsid declares the cluster {{ billet_ceph_declared_fsid }}, and
+          /etc/ceph/ceph.conf is absent, so this converge would bootstrap a NEW cluster under another
+          fsid. Put the declared cluster's /etc/ceph back (from the host's node backup where it has
+          one), or, for a new cluster, take node.ceph.fsid out until it exists and then declare it.
+      when: not billet_ceph_conf.stat.exists
+
     # BEFORE ANYTHING DECIDES TO BOOTSTRAP: an absent ceph.conf on a host whose drives
     # already hold a cluster's OSDs is a reinstalled host, never a new one (#1574).
     - name: Refuse to bootstrap a new Ceph cluster over an existing one's OSDs
@@ -49,6 +60,11 @@
     # installed above, has its cluster started before anything below asks it.
     - name: Start a restored cluster before anything asks it
       ansible.builtin.import_tasks: ceph-restored-start.yml
+      when: billet_ceph_conf.stat.exists
+
+    # BEFORE ANY OSD IS ADDED: once a restored cluster runs, since it is asked.
+    - name: Hold the cluster this host administers to the one declared
+      ansible.builtin.import_tasks: ceph-declared.yml
       when: billet_ceph_conf.stat.exists
 
     # THE DAEMONS RUN THE HOST CLIENT'S OWN RELEASE. cephadm's default image is a
@@ -170,6 +186,10 @@
           )
       changed_when: true
       become: true
+
+- name: Hold the cluster this converge administers to the one declared
+  ansible.builtin.import_tasks: ceph-declared.yml
+  when: not billet_ceph_bootstrap
 
 - name: Inspect Ceph pools
   ansible.builtin.command: ceph osd pool ls

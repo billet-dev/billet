@@ -1236,6 +1236,15 @@ node:
     #
     # conf_path: /etc/ceph/ceph.conf
 
+    # WHICH CLUSTER THIS IS, as `ceph fsid` prints it. With it, conf_path says only how
+    # to reach the cluster, and billet refuses every other: the node does not start on
+    # one, and no operation acts on one, whatever ceph.conf is changed to. Without it,
+    # this node's storage is whichever cluster ceph.conf names, and `billet check` warns.
+    # `billet init` writes the one its host reaches. Upgrade the control plane first: one
+    # older than the node refuses the registration of a node that declares its cluster.
+    #
+    # fsid: 3ca15a40-d93c-4e23-8289-ff75d0d39b85
+
     # WHO THIS MACHINE IS, without the `client.` prefix. Defaults to `billet`, and
     # `admin` is REFUSED: an admin key can delete a pool, so a node holding one
     # turns a compromised host into a deleted site. Create a scoped identity:

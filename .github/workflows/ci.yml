@@ -1491,6 +1491,12 @@ jobs:
       - name: Prove the host role never bootstraps a new Ceph cluster beside an existing one's OSDs
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh ceph-bootstrap-guard-check
+      # The role made pools, set replication and made billet's identity on whichever cluster
+      # ceph.conf reached, before billet refused it as another than declared (#2398).
+      # Escalated, as the role is.
+      - name: Prove the host role administers only the cluster its configuration declares
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh ceph-declared-check
 
       # The PostgreSQL ledger shipped and the role read
       # server.state_dir, which such a config does not have — so every one of

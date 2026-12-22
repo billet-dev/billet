@@ -266,6 +266,7 @@ type exitCoder interface {
 	ExitCode() int
 }
 
+// NEVER THE EXIT OF THE COMMAND THAT READ THE MONITOR MAP (errPinUnread), after which the one asked about did not run.
 func exitedWith(err error, code int) bool {
 	// errors.As RATHER THAN errors.AsType, because exitCoder is a BEHAVIOURAL
 	// interface — it has ExitCode and no Error — and AsType's type parameter is
@@ -274,7 +275,7 @@ func exitedWith(err error, code int) bool {
 	var exitError exitCoder
 
 	//nolint:forbidigo // exitCoder has no Error method, so errors.AsType cannot take it.
-	return errors.As(err, &exitError) && exitError.ExitCode() == code
+	return errors.As(err, &exitError) && exitError.ExitCode() == code && !errors.Is(err, errPinUnread)
 }
 
 // Option configures a Client.
@@ -436,6 +437,11 @@ func New(cfg config.CephConfig, opts ...Option) (*Client, error) {
 		undoBackoff: undoBackoff, stream: execStreamer}
 	for _, opt := range opts {
 		opt(c)
+	}
+
+	// A DECLARED CLUSTER IS THE CLIENT'S OWN STORE FROM ITS START (#2398), never the first its pins find.
+	if cfg.FSID != "" {
+		c.pins.own = c.storeIDOf(cfg.FSID)
 	}
 
 	for _, want := range []struct {
