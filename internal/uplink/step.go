@@ -203,12 +203,6 @@ func (s *stepper) tick(ctx context.Context) error {
 func (s *stepper) observeRouter() Sample {
 	addr, rtt, asked := s.prober.Router()
 	if addr == "" {
-		// A ROUND THAT DID NOT ASK still says where the router stood, for a rise that
-		// begins in it.
-		if base, ok := s.router.baseline[s.routerAddr]; !asked && ok {
-			return Sample{Baselines: map[string]time.Duration{s.routerAddr: base}}
-		}
-
 		if s.routerAddr == "" || !asked {
 			return Sample{}
 		}

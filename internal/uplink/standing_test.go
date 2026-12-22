@@ -69,8 +69,6 @@ func (r *standingRig) run(s stretch) {
 		// ASKED EVERY OTHER ROUND, as the pinger asks it.
 		if r.n%routerEvery == 0 {
 			o.Router = r.router.Observe([]string{o.RouterAddr}, rtt)
-		} else if base, ok := r.router.baseline[o.RouterAddr]; ok {
-			o.Router.Baselines = map[string]time.Duration{o.RouterAddr: base}
 		}
 
 		stood := map[string]time.Duration{"g": ms + s.gateway}
@@ -210,7 +208,8 @@ func TestOwnQueuesKeepTheirLineAndProveTheRouter(t *testing.T) {
 			r.c.proof = proof{}
 			r.c.proof = proof{Router: "192.0.2.9", Up: at(0), Down: at(0)}
 			r.run(tc.queue)
-			r.run(stretch{rounds: quietRounds})
+			// SO BOTH QUEUES BEGIN IN A ROUND THAT ASKS THE ROUTER.
+			r.run(stretch{rounds: quietRounds + tc.queue.rounds%2})
 
 			if r.c.proof.Router != "192.0.2.9" {
 				t.Fatalf("one queue proved the router: %+v", r.c.proof)
@@ -465,7 +464,7 @@ func TestTheRunSaysWhatItReadAndThatALineStandsLow(t *testing.T) {
 
 	r.run(65 * minute)
 
-	var said, last map[string]slog.Value
+	var said, first, last map[string]slog.Value
 	reads := 0
 
 	for _, rec := range r.log.list {
@@ -475,6 +474,9 @@ func TestTheRunSaysWhatItReadAndThatALineStandsLow(t *testing.T) {
 			reads++
 		case "the line since the last report":
 			last = attrs(rec)
+			if first == nil {
+				first = last
+			}
 		}
 	}
 
@@ -484,6 +486,10 @@ func TestTheRunSaysWhatItReadAndThatALineStandsLow(t *testing.T) {
 
 	if last["last_rise"].String() != readPath || !strings.Contains(last["last_rise_because"].String(), "did not rise") || !last["router_trusted"].Equal(slog.BoolValue(true)) {
 		t.Errorf("the report says %v of the rise", last)
+	}
+
+	if _, ok := first["down_far_below_ceiling_for"]; ok || first == nil {
+		t.Errorf("the first report already says the line stands low: %v", first)
 	}
 
 	_, up := last["up_far_below_ceiling_for"]
@@ -1129,8 +1135,8 @@ func TestAQueueOnTopOfAnUnreadRiseFindsTheLine(t *testing.T) {
 	r.c.Down.Rate = 33
 	r.run(stretch{rounds: 8, down: 30, path: 80 * ms})
 
-	if r.c.Down.Limit > 60 || r.c.rise == nil {
-		t.Fatalf("the line is at %.1f, the rise open %v", r.c.Down.Limit, r.c.rise != nil)
+	if d := r.c.Down; d.Limit > 30 || d.drift.To != 0 || r.c.rise == nil {
+		t.Fatalf("the line is at %.1f, drifting to %.1f, the rise open %v", d.Limit, d.drift.To, r.c.rise != nil)
 	}
 
 	r.c.proof = proof{Router: testRouter, Up: at(r.n), Down: at(r.n)}
@@ -1152,7 +1158,11 @@ func TestAnUnreadRiseClosesAfterAnHour(t *testing.T) {
 	r.run(stretch{rounds: 8, path: 40 * ms, router: 40 * ms})
 	opened := r.c.rise
 
-	for range 65 * minute / 16 {
+	for i := range 65 * minute / 16 {
+		if i == 55*minute/16 && r.c.rise != opened {
+			t.Error("the rise closed within 55 minutes")
+		}
+
 		r.run(stretch{rounds: 12, path: 40 * ms, router: 40 * ms})
 		r.run(stretch{rounds: 4})
 	}
@@ -1232,6 +1242,10 @@ func TestTheRunSaysALineFellBackAndTellsTcSeldom(t *testing.T) {
 				t.Errorf("it fell back to %v", got)
 			}
 
+			if _, up := attrs(rec)["up_limit_mbit"]; up {
+				t.Error("the upload is said to have fallen back too")
+			}
+
 			return
 		}
 	}
@@ -1272,9 +1286,9 @@ func TestAQueueThatOutlivedItsCutsEndsNoDrift(t *testing.T) {
 	r.run(stretch{rounds: 80, down: 11, path: 40 * ms, router: 40 * ms})
 	r.run(stretch{rounds: drainRounds + 2, down: 11})
 
-	if r.c.rise != nil || r.c.Down.drift.To != 84 {
-		t.Errorf("the rise is open %v and the line at %.1f drifts to %.1f, want it still going to 84",
-			r.c.rise != nil, r.c.Down.Limit, r.c.Down.drift.To)
+	if d := r.c.Down; r.c.rise != nil || d.drift.To != 84 || d.drift.From > d.Limit {
+		t.Errorf("the rise is open %v and the line at %.1f drifts from %.1f to %.1f, want it still going to 84",
+			r.c.rise != nil, d.Limit, d.drift.From, d.drift.To)
 	}
 }
 
@@ -1313,6 +1327,376 @@ func TestWhatADirectionWasLetIsItsLineBeforeTheRise(t *testing.T) {
 
 		if got := c.let(1, &c.Down); got < tc.want-0.01 || got > tc.want+0.01 {
 			t.Errorf("%s: it was let %.1f, want %.1f", name, got, tc.want)
+		}
+	}
+}
+
+// showed is one queue for prove: whose router, when, and what it did.
+type showed struct {
+	router       string
+	at           time.Time
+	answers      int
+	cut, neither bool
+	told         bool
+}
+
+// A ROUTER IS PROVED BY TWO QUEUES THIS HOST WAS CUT FOR, three answers between them, at
+// one address and within three days.
+func TestWhatTwoQueuesMustShowToProveARouter(t *testing.T) {
+	t.Parallel()
+
+	const day = 24 * 60 * minute
+
+	own := showed{router: testRouter, at: at(0), answers: 2, cut: true}
+	with := func(change func(*showed)) []showed {
+		changed := own
+		change(&changed)
+
+		return []showed{changed, changed}
+	}
+
+	for name, tc := range map[string]struct {
+		queues []showed
+		want   bool
+	}{
+		"both":                 {[]showed{own, own}, true},
+		"no cut on the delay":  {with(func(q *showed) { q.cut = false }), false},
+		"two answers in all":   {with(func(q *showed) { q.answers = 1 }), false},
+		"as often when quiet":  {with(func(q *showed) { q.neither = true }), false},
+		"unread before":        {with(func(q *showed) { q.told = true }), false},
+		"another router":       {[]showed{{router: "192.0.2.9", at: at(0), answers: 2, cut: true}, own}, false},
+		"more than three days": {[]showed{own, {router: testRouter, at: at(3*day + 1), answers: 2, cut: true}}, false},
+		"three days":           {[]showed{own, {router: testRouter, at: at(3 * day), answers: 2, cut: true}}, true},
+	} {
+		c := proven(true, false)
+
+		for _, q := range tc.queues {
+			c.Down.delay = account{Quiet: 7200, Busy: 100, BusyHits: 50}
+			if q.neither {
+				c.Down.delay.QuietHits = 3600
+			}
+
+			c.rise = &rise{router: q.router, cut: [2]bool{false, q.cut}, showed: [2]int{0, q.answers}, rose: [2]int{0, q.answers}, told: q.told}
+			c.read(q.at, readOwn, "", true)
+		}
+
+		if got := c.proof.Router == testRouter && !c.proof.Down.IsZero(); got != tc.want {
+			t.Errorf("%s: proved %v, want %v: %+v", name, got, tc.want, c.proof)
+		}
+	}
+}
+
+// AND HELD FOR THREE DAYS, never from a time that has not come.
+func TestAProofHoldsForThreeDays(t *testing.T) {
+	t.Parallel()
+
+	now := time.Unix(10_000_000, 0)
+
+	for name, tc := range map[string]struct {
+		up, down time.Duration
+		want     bool
+	}{
+		"now": {0, 0, true}, "three days": {proofAge, proofAge, true}, "past them": {0, proofAge + 1, false},
+		"up past them": {proofAge + 1, 0, false}, "not yet": {0, -time.Second, false},
+	} {
+		p := proof{Router: testRouter, Up: now.Add(-tc.up), Down: now.Add(-tc.down)}
+		if got := p.holds(testRouter, now); got != tc.want {
+			t.Errorf("%s: it holds %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// A ROUND SHOWS THE ROUTER IN ONE DIRECTION'S QUEUE only with that direction filling its
+// line, alone, and the gateway not standing up.
+func TestARoundShowsTheRouterOnlyInOneDirectionsQueue(t *testing.T) {
+	t.Parallel()
+
+	const ms = time.Millisecond
+
+	for name, tc := range map[string]struct {
+		up, down float64
+		delay    time.Duration
+		gateway  Sample
+		want     [2]int
+	}{
+		"a download":             {1, 60, 40 * ms, Sample{}, [2]int{0, 1}},
+		"part of a line":         {1, 50, 40 * ms, Sample{}, [2]int{}},
+		"both ways":              {35, 60, 40 * ms, Sample{}, [2]int{}},
+		"less than a queue":      {1, 60, 14 * ms, Sample{}, [2]int{}},
+		"a gateway a little up":  {1, 60, 40 * ms, Sample{Delay: 10 * ms, DelayKnown: true, Baselines: map[string]time.Duration{"g": ms}}, [2]int{}},
+		"a gateway gone quiet":   {1, 60, 40 * ms, Sample{Baselines: map[string]time.Duration{"g": ms}}, [2]int{}},
+		"a gateway where it was": {1, 60, 40 * ms, Sample{DelayKnown: true, Baselines: map[string]time.Duration{"g": ms}}, [2]int{0, 1}},
+	} {
+		c := proven(true, false)
+		c.Up.opened, c.Down.opened = 36, 75
+		c.rise = &rise{router: testRouter, routerBase: ms, before: [2]float64{40, 84}}
+		o := Observation{RouterAddr: testRouter, Gateway: tc.gateway,
+			Router: Sample{RoundTrips: map[string]time.Duration{testRouter: 41 * ms}}}
+
+		c.witness(c.rise, o, tc.delay, true, [2]float64{tc.up, tc.down})
+
+		if c.rise.showed != tc.want || c.rise.rose != tc.want {
+			t.Errorf("%s: shown %v and risen %v, want %v", name, c.rise.showed, c.rise.rose, tc.want)
+		}
+	}
+}
+
+// NOBODY ANSWERING IS NOT A LINE THAT DRAINED.
+func TestAHostInTheDarkHasNotDrainedItsQueue(t *testing.T) {
+	t.Parallel()
+
+	const ms = time.Millisecond
+
+	r := newStandingRig()
+	r.run(stretch{rounds: 8, down: 60, path: 40 * ms, router: 40 * ms})
+	r.run(stretch{rounds: 2 * drainRounds, down: 20, blind: true})
+
+	if r.c.rise == nil || r.c.reading.what != "" {
+		t.Errorf("the rise is open %v, read as %q because %q", r.c.rise != nil, r.c.reading.what, r.c.reading.why)
+	}
+}
+
+// A RISE NO CUT WAS TAKEN IN FOUND NOTHING, and is not worth a line in the journal.
+func TestARiseWithNoCutThatWentIsNotSaid(t *testing.T) {
+	t.Parallel()
+
+	const ms = time.Millisecond
+
+	r := newStandingRig()
+	r.run(stretch{rounds: 8, down: 9, path: 40 * ms, router: 40 * ms})
+
+	if r.c.rise == nil {
+		t.Fatal("no rise opened")
+	}
+
+	r.run(stretch{rounds: drainRounds + 2, down: 12})
+
+	if r.c.rise != nil || r.c.reading.what != "" {
+		t.Errorf("the rise is open %v, read as %q", r.c.rise != nil, r.c.reading.what)
+	}
+}
+
+// AN UNREAD RISE THE LIVE BASELINES HAVE FOLLOWED IS OVER: from there on it shows nothing.
+func TestAnUnreadRiseTheBaselinesFollowedCloses(t *testing.T) {
+	t.Parallel()
+
+	const ms = time.Millisecond
+
+	r := newStandingRig()
+	r.c.proof = proof{}
+	r.longer(2*minute, stretch{})
+
+	if r.c.rise == nil || !r.c.rise.told {
+		t.Fatalf("read as %q; this needs it unread and open", r.c.reading.what)
+	}
+
+	r.run(stretch{rounds: 10 * minute, path: 17 * ms})
+
+	if r.c.rise != nil {
+		t.Error("the rise is still open after twelve minutes of the longer path")
+	}
+}
+
+// ONLY A REFLECTOR THAT ANSWERED HALF THE QUIET MINUTE IS MEASURED BY IT.
+func TestALongerPathMovesOnlyWellMeasuredBaselines(t *testing.T) {
+	t.Parallel()
+
+	c := proven(true, true)
+	c.rise = &rise{quiet: quietMinute{
+		floor:   map[string]time.Duration{"a": 24 * time.Millisecond, "b": 90 * time.Millisecond},
+		answers: map[string]int{"a": quietRounds, "b": 10},
+	}}
+	c.read(at(0), readPath, "", true)
+
+	if _, thin := c.Rebase["b"]; thin || c.Rebase["a"] != 24*time.Millisecond {
+		t.Errorf("the baselines moved to %v, want a's alone", c.Rebase)
+	}
+}
+
+// A LINE NOBODY KNEW BEFORE is not forgotten when a queue on the longer path found it.
+func TestALongerPathKeepsTheFirstLineAQueueOnItFound(t *testing.T) {
+	t.Parallel()
+
+	const ms = time.Millisecond
+
+	r := newStandingRig()
+	r.c.Down.Limit = 0
+	r.run(stretch{rounds: 8, down: 60, path: 17 * ms})
+	r.run(stretch{rounds: 14, down: 30, path: 57 * ms, router: 40 * ms})
+
+	found := r.c.Down.Limit
+	r.run(stretch{rounds: quietRounds, path: 17 * ms})
+
+	if r.c.reading.what != readPath || found == 0 || r.c.Down.Limit != found {
+		t.Errorf("read as %q, the line went from %.1f to %.1f", r.c.reading.what, found, r.c.Down.Limit)
+	}
+}
+
+// THIS HOST'S OWN QUEUE ENDS THE DRIFT WHERE ITS CUTS LOWERED THE LINE, however high the
+// first of them found it.
+func TestAnOwnQueueThatLoweredTheLineEndsItsDrift(t *testing.T) {
+	t.Parallel()
+
+	c := proven(true, true)
+	c.Down.Limit, c.Down.drift = 30, drift{From: 30, To: 84, Hold: driftHold}
+	c.rise = &rise{cut: [2]bool{false, true}, lowered: [2]bool{false, true}, found: [2]float64{0, 60}}
+	c.read(at(0), readOwn, "", true)
+
+	if c.Down.drift.To != 0 {
+		t.Errorf("the line still drifts to %.1f", c.Down.drift.To)
+	}
+}
+
+// AN UPLOAD OF ACKNOWLEDGEMENTS FINDS NO LINE, whatever share of its own it is.
+func TestAcknowledgementsEndNoDrift(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct{ down, want float64 }{
+		"beside a download": {300, 40}, "alone": {1, 0.9 * 12},
+	} {
+		c := proven(true, true)
+		c.Up.Limit, c.Up.opened, c.Up.lastCause = 5, 12, CauseLoss
+		c.Up.drift = drift{From: 5, To: 40, Hold: driftHold}
+		c.noteCuts(at(0), verdict{}, [2]float64{5, 84}, [2]float64{12, tc.down}, [2]bool{true, false})
+
+		if got := c.Up.drift.To; math.Abs(got-tc.want) > 0.01 {
+			t.Errorf("%s: the line drifts to %.1f, want %.1f", name, got, tc.want)
+		}
+	}
+}
+
+// A DRIFT WAITS TEN CLEAR SECONDS, which stray lost probes do not begin again once they
+// have passed, and a delay does.
+func TestADriftWaitsTenClearSeconds(t *testing.T) {
+	t.Parallel()
+
+	r := drifting()
+	r.run(stretch{rounds: drainRounds - 1})
+
+	if r.c.Down.Limit != 12 {
+		t.Fatalf("it had moved to %.2f after %d rounds", r.c.Down.Limit, drainRounds-1)
+	}
+
+	r.run(stretch{rounds: 1})
+
+	if r.c.Down.Limit <= 12 {
+		t.Fatal("it had not moved after ten clear seconds")
+	}
+
+	for name, tc := range map[string]struct {
+		calm, want int
+		delay      time.Duration
+	}{
+		"a lost probe early": {5, 0, 0}, "a lost probe later": {drainRounds, drainRounds, 0},
+		"a delay later": {drainRounds, 0, 10 * time.Millisecond},
+	} {
+		c := drifting().c
+		c.Down.drift.calm = tc.calm
+		c.driftBack(Observation{At: at(100), Sample: Sample{Delay: tc.delay, DelayKnown: true}}, verdict{}, [2]float64{})
+
+		if got := c.Down.drift.calm; got != tc.want {
+			t.Errorf("%s: %d calm rounds, want %d", name, got, tc.want)
+		}
+	}
+}
+
+// NOR DOES IT BEGIN IN HALF A QUEUE, or prove more than the line it stood at, and it takes
+// the rate down with it when it falls back though nothing is cut.
+func TestADriftMovesOnlyOverWhatIsClear(t *testing.T) {
+	t.Parallel()
+
+	r := drifting()
+	r.run(stretch{rounds: 2 * drainRounds, path: 10 * time.Millisecond})
+
+	if r.c.Down.Limit != 12 {
+		t.Errorf("the line moved to %.2f with 10 ms standing", r.c.Down.Limit)
+	}
+
+	r = drifting()
+	r.c.Down.drift.Until = at(100_000)
+	r.run(stretch{rounds: 2 * drainRounds, down: 30})
+
+	if d := r.c.Down; d.drift.From > d.Limit {
+		t.Errorf("it would fall back to %.1f, over the line at %.1f", d.drift.From, d.Limit)
+	}
+
+	c := drifting().c
+	c.Down.Limit, c.Down.Rate = 40, 36
+	c.driftBack(Observation{At: at(100)}, verdict{onDelay: true}, [2]float64{})
+
+	if c.Down.Limit != 12 || c.Down.Rate > 12 {
+		t.Errorf("fallen back to %.1f with the rate at %.1f", c.Down.Limit, c.Down.Rate)
+	}
+}
+
+// WITH NO CEILING CONFIGURED A LINE STANDS LOW against what it is drifting back to, and
+// after an hour of it.
+func TestAnUncappedLineStandsLowAgainstItsDrift(t *testing.T) {
+	t.Parallel()
+
+	c := drifting().c
+	c.Down.Capped = false
+	c.noteLow(at(0))
+
+	if _, low := c.Down.lowFor(at(60*minute - 1)); low {
+		t.Error("it is said to stand low within the hour")
+	}
+
+	if _, low := c.Down.lowFor(at(60 * minute)); !low {
+		t.Error("a line at 12 drifting to 84 is not said to stand low after an hour")
+	}
+}
+
+// A LINE THE OPEN RISE DID NOT LOWER has nothing to come back to after a restart.
+func TestARestartGivesNoDriftToALineTheRiseLeft(t *testing.T) {
+	t.Parallel()
+
+	for _, lowered := range []bool{false, true} {
+		c := proven(true, true)
+		c.Down.Limit = 30
+		c.rise = &rise{peak: [2]float64{0, 50}, lowered: [2]bool{false, lowered}}
+
+		if got := c.pendingDrift(1, at(0)).To > 0; got != lowered {
+			t.Errorf("lowered %v: a drift is recorded %v", lowered, got)
+		}
+	}
+}
+
+// A ROUTER AT ANOTHER ADDRESS IS MEASURED AFRESH, one that says nothing when asked keeps
+// what it had, and a round that did not ask says nothing.
+func TestARouterIsMeasuredAtTheAddressThatAnswered(t *testing.T) {
+	t.Parallel()
+
+	const ms = time.Millisecond
+
+	type answer struct {
+		addr  string
+		rtt   time.Duration
+		asked bool
+	}
+
+	answers := []answer{
+		{testRouter, 5 * ms, true}, {"", 0, false}, {"", 0, true},
+		{"192.0.2.2", 9 * ms, true}, {testRouter, 30 * ms, true},
+	}
+	p := &fakeProber{reflectors: three, router: func(round int) (string, time.Duration, bool) {
+		a := answers[round]
+
+		return a.addr, a.rtt, a.asked
+	}}
+	s := newRig(t, p, 0.2).st
+
+	for i, want := range []time.Duration{5 * ms, 5 * ms, 5 * ms, 9 * ms, 30 * ms} {
+		p.round = i + 1
+		got := s.observeRouter()
+
+		if base := s.router.baseline[s.routerAddr]; base != want {
+			t.Errorf("answer %d: the router at %s stands at %s, want %s", i, s.routerAddr, base, want)
+		}
+
+		// A FIRST ANSWER IS A BASELINE, not a round trip judged against one.
+		if len(got.RoundTrips) != 0 {
+			t.Errorf("answer %d: the round reports %v", i, got.RoundTrips)
 		}
 	}
 }

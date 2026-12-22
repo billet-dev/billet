@@ -340,7 +340,7 @@ func (c *Controller) newRise(o Observation) *rise {
 	// them, the line was in a queue then and the router's with it. A quarter of Bloat out
 	// at most, so a router in a queue the rise can still show rises past its own line.
 	then, known := Sample{RoundTrips: c.calm.trips, Probes: o.Probes}.against(o.Baselines)
-	if known && then <= c.Params.Bloat/4 && c.calm.addr == o.RouterAddr {
+	if known && then <= c.Params.Bloat/4 {
 		r.router, r.routerBase = c.calm.addr, c.calm.base
 	}
 

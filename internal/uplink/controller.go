@@ -744,9 +744,12 @@ func (c *Controller) Step(o Observation) bool {
 	held := [2]float64{c.Up.Rate, c.Down.Rate}
 	moving := [2]float64{sent, received}
 
-	// WHAT EACH WAS LET BEFORE ANYTHING LOWERED IT for the queue there is now.
+	// WHAT EACH WAS LET BEFORE ANYTHING LOWERED IT for the queue there is now. A rise
+	// nobody could read is no queue of its own: its episode lasts as long as it stands,
+	// and a queue on top of it starts from what each is let by then.
+	unread := c.rise != nil && c.rise.told && !c.rise.onTop(c.rise.stood, p.Bloat)
 	for _, d := range c.directions() {
-		if !d.episode {
+		if !d.episode || unread {
 			d.opened = d.Rate
 		}
 	}
