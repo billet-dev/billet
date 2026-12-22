@@ -801,13 +801,15 @@ const goldenBuildCommandCaveat = " (adding the --ref, and any --egress, --previe
 
 // GoldenBuildCommand is the operator's command that asks for g's build again (#516 stage 4c): its kind, scope,
 // image and shape, and --plain for a repository's golden of its image alone; empty for a tier's runner golden,
-// which the control plane asks again itself, and for a browser golden, which no storage limit holds.
+// which the control plane asks again itself.
 func GoldenBuildCommand(g *workspace.Golden) string {
 	shape := fmt.Sprintf("--image %s --vcpu %d --memory %s", g.Image, g.VCPU, g.Memory)
 
 	switch g.Kind {
 	case workspace.GoldenBase:
 		return "billet workspaces goldens build --base " + shape
+	case workspace.GoldenBrowser:
+		return "billet workspaces goldens build --browser " + shape
 	case workspace.GoldenRepository:
 		cmd := "billet workspaces goldens build --scope " + g.Scope + " " + shape
 		if g.Application == "" {
