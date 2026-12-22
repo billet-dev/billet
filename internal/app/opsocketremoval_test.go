@@ -94,7 +94,8 @@ func TestARemovalAgainstACopiedLedgerRemovesNothing(t *testing.T) {
 
 	got, err := removeHomeOf(ctx, copied.a, controller, cluster, 9, 10, "operator ana", "", copied.clock.now,
 		copied.sleepFor)
-	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "admitted in another ledger") ||
+	if !errors.Is(err, alloc.ErrRemovalNotTheControllers) || !errors.Is(err, alloc.ErrHomeRemovalRefused) ||
+		!strings.Contains(err.Error(), "admitted in another ledger") ||
 		len(cluster.removed) != 0 || got.Removed || got.Phase != alloc.HomeRemovalDeleting {
 		t.Fatalf("a removal against a copy: %+v, %v, removed %v; want it refused at its delete, nothing removed", got,
 			err, cluster.removed)
@@ -225,6 +226,54 @@ func TestAControllerLostWhileARemovalRunsRemovesNothing(t *testing.T) {
 	}
 }
 
+// countingController counts the confirmations it is asked for, and answers the second with lost.
+type countingController struct {
+	agrees
+
+	asked int
+	lost  error
+}
+
+func (c *countingController) Holds(context.Context, alloc.HomeRemoval) error {
+	c.asked++
+	if c.asked == 2 {
+		return c.lost
+	}
+
+	return nil
+}
+
+// EACH STEP THE CLUSTER CANNOT UNDO ASKS THE CONTROLLER AFRESH (#2295): one that confirmed before the mark and not
+// before `rm`, the command's own ledger unchanged, removes nothing, and the removal stays open.
+func TestTheControllerIsAskedAgainJustBeforeTheDelete(t *testing.T) {
+	t.Parallel()
+
+	for name, lost := range map[string]error{"lost": ErrHomeRemovalUnavailable, "confirming": nil} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newRunFixture(t)
+			controller := &countingController{lost: lost}
+			homes := &twiceReadyRemover{heldRemover: &heldRemover{}, between: func() {}}
+
+			got, err := removeHomeOf(t.Context(), f.a, controller, homes, 9, 10, "operator ana", "", f.clock.now,
+				f.sleepFor)
+			if controller.asked != 2 || !errors.Is(homes.second, lost) {
+				t.Fatalf("the controller was asked %d times, the second ready %v; want 2, %v", controller.asked,
+					homes.second, lost)
+			}
+
+			if lost != nil && (!errors.Is(err, lost) || homes.removed != 0 || !got.Open) {
+				t.Errorf("answered %+v, %v, %d removed; want it open, nothing removed", got, err, homes.removed)
+			}
+
+			if lost == nil && (err != nil || homes.removed != 1 || !got.Removed) {
+				t.Errorf("answered %+v, %v, %d removed; want it removed", got, err, homes.removed)
+			}
+		})
+	}
+}
+
 // A CONTROLLER CONFIRMS ONLY THE REMOVAL ITS LEDGER HOLDS, AS IT HOLDS IT (#2295), at its own epoch and inside the
 // run's window; and nothing but one whole question is read.
 func TestAControllerConfirmsOnlyTheRemovalItsLedgerHolds(t *testing.T) {
@@ -292,7 +341,13 @@ func TestAControllerConfirmsOnlyTheRemovalItsLedgerHolds(t *testing.T) {
 		asked := held
 		change(&asked)
 
-		if err := controller.Holds(ctx, asked); !errors.Is(err, alloc.ErrHomeRemovalRefused) {
+		// ANOTHER BACKEND'S IS NO QUESTION OF THIS ROUTE'S, so a plain refusal; the rest are another ledger's.
+		want := alloc.ErrRemovalNotTheControllers
+		if asked.Backend != config.HomesCephFS {
+			want = alloc.ErrHomeRemovalRefused
+		}
+
+		if err := controller.Holds(ctx, asked); !errors.Is(err, want) {
 			t.Errorf("%s: %v; want it refused", name, err)
 		}
 	}

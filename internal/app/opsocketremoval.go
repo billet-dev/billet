@@ -67,7 +67,8 @@ func (s *operatorServer) confirmRemoval(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-// answerRemoval answers yes only on judge's nil: a refusal is 409, and anything that could not be told, a claim
+// answerRemoval answers yes only on judge's nil: a removal its ledger does not hold is 410 (404 is an older control
+// plane without the route), any other refusal 409, and anything that could not be told, a claim
 // lost included, 503.
 func (s *operatorServer) answerRemoval(w http.ResponseWriter, r *http.Request, yes removalConfirmed,
 	judge func(context.Context, *operatorRemovals) error,
@@ -79,6 +80,10 @@ func (s *operatorServer) answerRemoval(w http.ResponseWriter, r *http.Request, y
 	}
 
 	switch err := judge(r.Context(), s.removals); {
+	case errors.Is(err, alloc.ErrRemovalNotTheControllers):
+		http.Error(w, err.Error(), http.StatusGone)
+
+		return
 	case errors.Is(err, alloc.ErrHomeRemovalRefused):
 		http.Error(w, err.Error(), http.StatusConflict)
 
@@ -145,9 +150,13 @@ func (c socketController) ask(ctx context.Context, method string, body []byte, w
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, operatorReadLimit))
-	if err != nil {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, operatorReadLimit+1))
+
+	switch {
+	case err != nil:
 		return c.untold(ctx, fmt.Errorf("its answer could not be read: %w", err))
+	case len(raw) > operatorReadLimit:
+		return c.untold(ctx, errors.New("its answer is longer than any it gives"))
 	}
 
 	said := strings.TrimSpace(string(raw[:min(len(raw), 1<<10)]))
@@ -155,9 +164,10 @@ func (c socketController) ask(ctx context.Context, method string, body []byte, w
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusConflict:
-		return fmt.Errorf("%w: the active controller on this host refused it, so the cluster was asked nothing: %s; "+
-			"see that this command's server.state reaches the ledger that controller serves", alloc.ErrHomeRemovalRefused,
-			said)
+		return fmt.Errorf("%w: the active controller on this host refused it, so nothing more was asked of the "+
+			"cluster: %s", alloc.ErrHomeRemovalRefused, said)
+	case http.StatusGone:
+		return fmt.Errorf("%w, so nothing more was asked of the cluster: %s", alloc.ErrRemovalNotTheControllers, said)
 	case http.StatusNotFound:
 		return c.untold(ctx, errors.New("the control plane running here is older than this command and cannot "+
 			"confirm a removal; upgrade it, or restart it on the installed billet"))
@@ -184,7 +194,7 @@ func (c socketController) untold(ctx context.Context, why error) error {
 		where += " (the ledger names " + name + ")"
 	}
 
-	return fmt.Errorf("%w: the active controller did not confirm it, so the cluster was asked nothing: %w. A CephFS "+
+	return fmt.Errorf("%w: the active controller did not confirm it, so nothing more was asked of the cluster: %w. A CephFS "+
 		"home is removed only while the control plane runs: start it here, or run this command on %s",
 		ErrHomeRemovalUnavailable, why, where)
 }

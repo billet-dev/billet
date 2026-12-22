@@ -10,6 +10,12 @@ import (
 	"github.com/billet-dev/billet/internal/state"
 )
 
+// ErrRemovalNotTheControllers is a CephFS removal the controller's own ledger does not hold as the run read it: the
+// run's ledger is another one, a copy of the deployment's, or the removal moved since (#2295). It is an
+// ErrHomeRemovalRefused.
+var ErrRemovalNotTheControllers = fmt.Errorf("%w: the controller's ledger does not hold it as this run read it",
+	ErrHomeRemovalRefused)
+
 // HoldsControllerClaim is nil only where this ledger still holds the controller's claim at epoch, asked in a write
 // transaction, so a controller replaced a moment ago answers that it was (#2295).
 func (a *Allocator) HoldsControllerClaim(ctx context.Context, epoch int64) error {
@@ -40,8 +46,8 @@ func (a *Allocator) ConfirmHomeRemovalRun(ctx context.Context, epoch int64, want
 
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			return fmt.Errorf("%w: the controller's ledger records no removal %s, so it was admitted in another "+
-				"ledger", ErrHomeRemovalRefused, want.ID)
+			return fmt.Errorf("%w: it records no removal %s, so that was admitted in another ledger",
+				ErrRemovalNotTheControllers, want.ID)
 		case err != nil:
 			return fmt.Errorf("alloc: read home removal %s: %w", want.ID, err)
 		}
@@ -58,8 +64,7 @@ func (a *Allocator) ConfirmHomeRemovalRun(ctx context.Context, epoch int64, want
 
 		switch {
 		case same != want:
-			return fmt.Errorf("%w: the controller's ledger holds removal %s otherwise than the run read it",
-				ErrHomeRemovalRefused, want.ID)
+			return fmt.Errorf("%w: it holds removal %s otherwise", ErrRemovalNotTheControllers, want.ID)
 		case !got.Open || got.Phase != HomeRemovalDeleting:
 			return fmt.Errorf("%w: removal %s is not open at its delete", ErrHomeRemovalRefused, want.ID)
 		case !until.After(a.now().Round(0)):
