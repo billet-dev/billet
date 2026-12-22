@@ -146,6 +146,15 @@ func (a account) caused(p Params, b band) bool {
 	return hits/rounds >= p.Correlation*a.QuietHits/a.Quiet
 }
 
+// owned is whether the signal is shown to be the direction's own, never only not known
+// to be the line's: enough quiet rounds, and in the busy ones at least Correlation times
+// as often.
+func (a account) owned(p Params) bool {
+	rounds, hits := a.Busy+a.Probing, a.BusyHits+a.ProbingHits
+
+	return a.Quiet >= float64(p.QuietNeed/Tick) && hits > 0 && hits/rounds >= p.Correlation*a.QuietHits/a.Quiet
+}
+
 // quietKnown is whether the quiet rounds are enough to say how often the line
 // shows the signal on its own.
 func (a account) quietKnown(p Params) bool {

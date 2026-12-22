@@ -577,6 +577,13 @@ type Controller struct {
 	reading lineReading
 	proof   proof
 	Rebase  map[string]time.Duration
+	// shown is what the router has shown toward a proof, up and down, and calm where
+	// it stood when the line last showed nothing. Fell is that this round took a
+	// drifting line back to where it began, and halved that Bloat is, for the drift.
+	shown  [2]showing
+	calm   calmRouter
+	Fell   bool
+	halved bool
 }
 
 // readGateway judges this round's gateway reading against the last counted one.
@@ -666,6 +673,7 @@ type verdict struct {
 // Step applies one observation and reports whether either rate changed.
 func (c *Controller) Step(o Observation) bool {
 	c.Cause, c.Withheld, c.cutStall, c.Rebase = CauseNone, CauseNone, measured{}, nil
+	c.Fell, c.halved = false, c.Up.drifted() || c.Down.drifted()
 
 	if o.Interval <= 0 {
 		return false
@@ -732,12 +740,13 @@ func (c *Controller) Step(o Observation) bool {
 	sent, received := float64(o.SentBits)/seconds/1e6, float64(o.ReceivedBits)/seconds/1e6
 	quiet := sent < p.MinBlame && received < p.MinBlame
 	held := [2]float64{c.Up.Rate, c.Down.Rate}
-	c.watch(o, v, [2]float64{sent, received}, quiet)
+	moving := [2]float64{sent, received}
+	c.watch(o, v, moving, quiet)
 
 	was := [2]float64{c.Up.Limit, c.Down.Limit}
 	upChanged, upCut := c.step(&c.Up, sent, received, quiet, v, o)
 	downChanged, downCut := c.step(&c.Down, received, sent, quiet, v, o)
-	c.noteCuts(v, was, [2]bool{upCut, downCut})
+	c.noteCuts(o.At, v, was, moving, [2]bool{upCut, downCut})
 
 	// A CUT IS JUDGED ON FRESH EVIDENCE: the samples that caused it are
 	// forgotten, so the next cut needs the windows to fill with delays and
@@ -1337,6 +1346,11 @@ func (c *Controller) settle(d *Direction, moving float64, refused bool, at time.
 		d.Limit, d.uncarried, d.dwell = w.least, 0, dwell{}
 		if whole {
 			d.Limit = d.Rate
+		}
+
+		// WHAT A PROBE CARRIED IS PROVED, so no drift falls back under it.
+		if d.drift.To > 0 {
+			d.drift.From = max(d.drift.From, d.Limit)
 		}
 
 		// STILL PAST THE LINE IT CARRIED, a new probe from here, unless the next

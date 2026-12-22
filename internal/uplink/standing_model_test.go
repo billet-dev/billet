@@ -180,8 +180,8 @@ func TestANeighbourWaitsHardlyLongerForARiseBeingRead(t *testing.T) {
 			t.Run(name+", host "+host, func(t *testing.T) {
 				t.Parallel()
 
-				const trust = true
-
+				// HALF THE RUNS WITH THE ROUTER PROVED and half without.
+				moved := false
 				runs := map[bool]homeRun{}
 				ends := map[bool]float64{}
 				said := map[string]int{}
@@ -192,7 +192,8 @@ func TestANeighbourWaitsHardlyLongerForARiseBeingRead(t *testing.T) {
 					for _, standing := range []bool{false, true} {
 						l := line
 						l.demand, l.path, l.rng = demand, still, rand.New(rand.NewPCG(seed, 2))
-						c := proven(standing, trust)
+						c := proven(standing, seed%2 == 0)
+						c.Down.delay = account{Quiet: 7200}
 						run, sum := l.drive(c, 0, 240*minute, 20*minute), runs[standing]
 						sum.added += run.added
 						sum.over += run.over
@@ -204,15 +205,21 @@ func TestANeighbourWaitsHardlyLongerForARiseBeingRead(t *testing.T) {
 						ends[standing] += c.Down.Limit / modelRuns
 
 						if standing {
+							moved = moved || c.reading.what != ""
 							said[c.reading.what+": "+c.reading.why]++
 						}
 					}
 				}
 
 				was, is := runs[false], runs[true]
-				t.Logf("%s, host %s, trust %v: home %v -> %v, over %d -> %d, longest %d -> %d, cuts %d -> %d, carried %.1f -> %.1f, line %.0f -> %.0f, %v",
-					name, host, trust, was.mean(), is.mean(), was.over, is.over, was.longest, is.longest, was.cuts, is.cuts,
+				t.Logf("%s, host %s: home %v -> %v, over %d -> %d, longest %d -> %d, cuts %d -> %d, carried %.1f -> %.1f, line %.0f -> %.0f, %v",
+					name, host, was.mean(), is.mean(), was.over, is.over, was.longest, is.longest, was.cuts, is.cuts,
 					was.carried/was.rounds, is.carried/is.rounds, ends[false], ends[true], said)
+
+				// A RULE THAT READ NOTHING would keep every bound.
+				if !moved {
+					t.Errorf("%s, host %s: no rise was read in any run", name, host)
+				}
 
 				// THE BOUNDS SET FOR A HOST THAT GETS ITS LINE BACK (#2470): two
 				// percent more delay, half a minute more of the 220 over 15 ms, and no

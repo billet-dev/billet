@@ -215,6 +215,11 @@ func (r learnedRate) resume(d *Direction, near float64, p Params, age time.Durat
 
 	if r.Drift != nil && r.Drift.valid(d.Limit) {
 		d.drift = *r.Drift
+
+		// A HOLD WRITTEN UNDER A CLOCK SINCE SET BACK would never end.
+		if latest := time.Now().Add(d.drift.Hold); d.drift.Until.After(latest) {
+			d.drift.Until = latest
+		}
 	}
 
 	// AN ACCOUNT THIS SHAPER COULD NOT HAVE WRITTEN IS NOTHING COUNTED, which

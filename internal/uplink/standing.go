@@ -13,7 +13,8 @@ import (
 // a cut only lowers a Limit and only a probe the host fills raises it (2026-12-22,
 // #2470). Three readings:
 //
-// OWN QUEUE: it drained. The lines its cuts found stand.
+// OWN QUEUE: it drained, then or while the host was still moving. The lines its cuts
+// found stand.
 //
 // LONGER PATH: it stayed, and the provider's first router, which sits past the
 // access line's queues, did not rise with it. The round trips of the quiet minute
@@ -22,7 +23,8 @@ import (
 //
 // CAN'T TELL: anything else, another's queue included. The baselines stand, and each
 // line the rise's cuts lowered drifts back (drift), slowly and only while the line
-// shows nothing.
+// shows nothing. The rise stays open, so what stays up is never measured again from a
+// baseline that has followed it.
 const (
 	// quietRounds is how many rounds in a row the host must move under MinBlame each
 	// way before a rise is read: a minute, so one lull in a neighbour's bursts is not
@@ -35,9 +37,11 @@ const (
 	// unreadAfter is how long a rise that never cleared waits for a quiet minute.
 	unreadAfter = 10 * time.Minute
 	// proofRounds is how many times the router must have answered in this host's own
-	// queue, a second apart (routerEvery), and proofAge how long having risen in them is trusted.
-	proofRounds = 3
-	proofAge    = 72 * time.Hour
+	// queues, a second apart (routerEvery), over proofQueues of them at least, since a
+	// cut drains one in a second or two and somebody else's can end by chance as it
+	// does. proofAge is how long having risen in them is trusted.
+	proofRounds, proofQueues = 3, 2
+	proofAge                 = 72 * time.Hour
 	// driftPerMinute is how fast a Limit drifts back: 12 Mbit/s to 84 in 40 minutes.
 	driftPerMinute = 1.05
 	// driftHold is how long a queue or a loss stops a drift, doubled each time.
@@ -71,6 +75,22 @@ func (p proof) holds(router string, at time.Time) bool {
 	return router != "" && p.Router == router && fresh(p.Up) && fresh(p.Down)
 }
 
+// showing is what a router has shown in one direction's own queues since it was last
+// proved: how many, since when, its answers in them and those that had risen.
+type showing struct {
+	router               string
+	since                time.Time
+	queues, showed, rose int
+}
+
+// calmRouter is where the router stood in the last round it answered with the
+// reflectors under half of Bloat, and their baselines then.
+type calmRouter struct {
+	addr      string
+	base      time.Duration
+	baselines map[string]time.Duration
+}
+
 // drift is a Limit on its way back to To after a rise nobody could read. From is
 // where it started, or was cut to since: above it, Bloat is halved. Hold is how long
 // the next queue or loss stops it, until Until.
@@ -96,14 +116,18 @@ type rise struct {
 	// with no Limit; lowered whether a cut has found it a line since.
 	before, peak [2]float64
 	lowered, cut [2]bool
+	// found is what each direction moved at the first cut the round trip alone called
+	// for, and lastCut when the last of those was.
+	found   [2]float64
+	lastCut time.Time
 	// showed counts the rounds of one direction's own queue the router answered in,
 	// and rose those it had risen in.
 	showed, rose [2]int
-	// under is how many rounds in a row it has been down; cleared is a rise that
-	// went down while the host still moved, which the next queue replaces.
-	under   int
-	cleared bool
-	quiet   quietMinute
+	// under is how many rounds in a row it has been down; told is a rise already read
+	// as can't tell, still open until it goes or the baselines have followed it.
+	under int
+	told  bool
+	quiet quietMinute
 }
 
 // quietMinute is what the rounds in a row this host has been quiet for showed: high
@@ -166,10 +190,10 @@ func most(n, of int) bool { return float64(n) >= mostRounds*float64(of) }
 
 // params are the thresholds in force. WHILE A LIMIT STANDS HIGHER THAN ANYTHING PROVED
 // IT MAY, half the usual rise is a queue: the drift is a guess, and the home pays for
-// a wrong one.
+// a wrong one. One answer for a whole round, though its fall back ends the drift.
 func (c *Controller) params() Params {
 	p := c.Params
-	if c.Up.drifted() || c.Down.drifted() {
+	if c.halved {
 		p.Bloat /= 2
 	}
 
@@ -184,11 +208,12 @@ func (c *Controller) watch(o Observation, v verdict, moving [2]float64, quiet bo
 		return
 	}
 
-	if v.reflectorQueue && (c.rise == nil || c.rise.cleared) {
+	if v.reflectorQueue && c.rise == nil {
 		c.rise = c.newRise(o)
 	}
 
 	c.driftBack(o, v)
+	c.noteRouter(o)
 
 	r := c.rise
 	if r == nil {
@@ -200,20 +225,29 @@ func (c *Controller) watch(o Observation, v verdict, moving [2]float64, quiet bo
 	high := known && delay > half
 
 	switch {
-	case high:
+	case !known:
+	case high && (!r.told || o.Delay > half):
 		r.under = 0
-	case known:
+	default:
 		r.under++
 	}
 
-	r.cleared = r.cleared || r.under >= drainRounds && !quiet
 	r.witness(c.Params, o, delay, known, moving)
 
-	if !quiet {
+	switch {
+	case r.told && r.under >= drainRounds:
+		c.rise = nil
+
+		return
+	case !quiet && r.under >= drainRounds:
+		c.drained(o.At)
+
+		return
+	case !quiet:
 		r.quiet = quietMinute{}
 
-		if !r.cleared && o.At.Sub(r.at) >= unreadAfter {
-			c.read(o.At, readUnsure, "the host was never quiet for a minute")
+		if !r.told && o.At.Sub(r.at) >= unreadAfter {
+			c.read(o.At, readUnsure, "the host was never quiet for a minute", false)
 		}
 
 		return
@@ -223,7 +257,31 @@ func (c *Controller) watch(o Observation, v verdict, moving [2]float64, quiet bo
 
 	if r.quiet.rounds >= quietRounds {
 		what, why := c.judgeRise(o.At)
-		c.read(o.At, what, why)
+		c.read(o.At, what, why, true)
+	}
+}
+
+// drained ends a rise that went while the host still moved. THE LINES ITS CUTS FOUND
+// STAND, whatever comes later: a milder rise an hour on is not this one. One no cut was
+// taken in found nothing, and is not worth a line in the journal.
+func (c *Controller) drained(at time.Time) {
+	r := c.rise
+	if r.cut == [2]bool{} {
+		c.rise = nil
+
+		return
+	}
+
+	went := at.Add(-time.Duration(r.under) * Tick)
+	c.read(at, readOwn, "it drained while the host was still moving", went.Sub(r.lastCut) <= drainRounds*Tick)
+}
+
+// noteRouter keeps where the router stands on a line that shows nothing. A BASELINE
+// FIRST TAKEN IN A QUEUE hides the queue: a router's address that changed and came
+// back during one would otherwise read as never having risen.
+func (c *Controller) noteRouter(o Observation) {
+	if _, ok := o.Router.RoundTrips[o.RouterAddr]; ok && o.DelayKnown && o.Delay <= c.Params.Bloat/2 {
+		c.calm = calmRouter{o.RouterAddr, o.Router.Baselines[o.RouterAddr], maps.Clone(o.Baselines)}
 	}
 }
 
@@ -231,17 +289,21 @@ func (c *Controller) newRise(o Observation) *rise {
 	r := &rise{at: o.At, baselines: maps.Clone(o.Baselines),
 		before: [2]float64{c.Up.Limit, c.Down.Limit}, peak: [2]float64{c.Up.peak, c.Down.peak}}
 
-	if base, ok := o.Router.Baselines[o.RouterAddr]; ok {
-		r.router, r.routerBase = o.RouterAddr, base
+	// AND ONLY WHILE THE REFLECTORS' BASELINES ARE STILL THOSE IT WAS TAKEN BESIDE: ones
+	// that fell since say the line was in a queue then, the router's with it.
+	then, known := Sample{RoundTrips: c.calm.baselines, Probes: o.Probes}.against(o.Baselines)
+	if known && then <= c.Params.Bloat/4 && c.calm.addr == o.RouterAddr {
+		r.router, r.routerBase = c.calm.addr, c.calm.base
 	}
 
 	return r
 }
 
 // witness counts what the router did in a round of one direction's own queue: only
-// that direction was moving, bar the acknowledgements the other carries for it.
+// that direction was moving, bar the acknowledgements the other carries for it, and the
+// gateway had not risen, since what stands behind a stalled one rises with it.
 func (r *rise) witness(p Params, o Observation, delay time.Duration, known bool, moving [2]float64) {
-	if !known || delay <= p.Bloat {
+	if !known || delay <= p.Bloat || o.Gateway.DelayKnown && o.Gateway.Delay > p.Bloat/2 {
 		return
 	}
 
@@ -286,14 +348,31 @@ func (c *Controller) judgeRise(at time.Time) (string, string) {
 	return readPath, "it stayed, and the router past the gateway did not rise"
 }
 
-// read acts on what the rise was taken for, and ends it.
-func (c *Controller) read(at time.Time, what, why string) {
+// read acts on what the rise was taken for, and ends it unless nobody could tell; own
+// is whether a queue that drained did so as this host's would.
+func (c *Controller) read(at time.Time, what, why string, own bool) {
 	r := c.rise
-	c.reading, c.rise = lineReading{at, what, why}, nil
+	again := r.told
+
+	if what == readUnsure {
+		r.told, r.under, r.quiet = true, 0, quietMinute{}
+	} else {
+		c.rise = nil
+	}
+
+	// ONCE UNREAD, WHAT ENDS IT LATER SAYS NOTHING OF WHOSE IT WAS: only a longer path
+	// proved after all is news.
+	if !again || what == readPath {
+		c.reading = lineReading{at, what, why}
+	} else if what == readOwn {
+		return
+	}
 
 	switch what {
 	case readOwn:
-		c.prove(r, at)
+		if own {
+			c.prove(r, at)
+		}
 	case readPath:
 		c.Rebase = map[string]time.Duration{}
 
@@ -305,21 +384,31 @@ func (c *Controller) read(at time.Time, what, why string) {
 	}
 
 	for i, d := range c.directions() {
-		if !r.lowered[i] {
-			continue
-		}
-
-		switch what {
-		case readOwn:
+		switch {
+		case what == readOwn && r.lowered[i]:
 			// THIS HOST'S QUEUE FOUND THE LINE, so there is nothing to go back to.
 			d.drift = drift{}
-		case readPath:
-			if r.before[i] == 0 || r.before[i] > d.Limit {
-				d.Limit, d.uncarried = r.before[i], 0
-			}
-		case readUnsure:
+		case what == readOwn && r.cut[i]:
+			d.capDrift(c.Params.Near * r.found[i])
+		case !r.lowered[i]:
+		case what == readPath && (r.before[i] == 0 || r.before[i] > d.Limit):
+			d.Limit, d.uncarried = r.before[i], 0
+		case what == readUnsure:
 			d.startDrift(r.goesBackTo(i, d), at)
 		}
+	}
+}
+
+// capDrift lets a drift go no further than to, just under where the line was found full
+// since it began: from there a probe finds it, as from any line found.
+func (d *Direction) capDrift(to float64) {
+	if d.drift.To == 0 {
+		return
+	}
+
+	d.drift.To = min(d.drift.To, to)
+	if d.drift.To <= d.Limit {
+		d.drift = drift{}
 	}
 }
 
@@ -339,37 +428,63 @@ func (d *Direction) startDrift(to float64, at time.Time) {
 	}
 }
 
-// prove records that the router showed each direction's own queue, seen in enough of
-// its rounds, cut for, and gone in the quiet minute after.
+// prove counts what the router showed in a queue of each direction's own: cut for on
+// the round trip alone, drained after, and in a direction whose delays show at least
+// Correlation times as often as in the host's quiet rounds, which a neighbour's do
+// not. Enough of them and it is proved, or no longer.
 func (c *Controller) prove(r *rise, at time.Time) {
-	for i, seen := range r.showed {
-		if !r.cut[i] || seen < proofRounds || !most(r.rose[i], seen) {
+	for i, d := range c.directions() {
+		if r.router == "" || r.showed[i] == 0 || !r.cut[i] || !d.delay.owned(c.Params) {
 			continue
 		}
 
-		if c.proof.Router != r.router {
+		t := &c.shown[i]
+		if t.router != r.router || at.Sub(t.since) > proofAge {
+			*t = showing{router: r.router, since: at}
+		}
+
+		t.queues, t.showed, t.rose = t.queues+1, t.showed+r.showed[i], t.rose+r.rose[i]
+		if t.queues < proofQueues || t.showed < proofRounds {
+			continue
+		}
+
+		when, rose := at, most(t.rose, t.showed)
+		*t = showing{}
+
+		switch {
+		case !rose && c.proof.Router != r.router:
+			continue
+		case !rose:
+			when = time.Time{}
+		case c.proof.Router != r.router:
 			c.proof = proof{Router: r.router}
 		}
 
 		if i == 0 {
-			c.proof.Up = at
+			c.proof.Up = when
 		} else {
-			c.proof.Down = at
+			c.proof.Down = when
 		}
 	}
 }
 
-// noteCuts tells the rise what this round's cuts found, was being each Limit before
-// them. A CUT A LOSS OR THE GATEWAY'S STALL ALSO CALLED FOR is no doing of a longer
-// path, so what it found is where the rise's own cuts are counted from.
-func (c *Controller) noteCuts(v verdict, was [2]float64, cut [2]bool) {
+// noteCuts tells the rise and the drift what this round's cuts found, was being each
+// Limit before them and moving what each direction moved. A CUT A LOSS OR THE GATEWAY'S
+// STALL ALSO CALLED FOR is no doing of a longer path: what it found is where the rise's
+// own cuts are counted from, and no drift goes past it.
+func (c *Controller) noteCuts(at time.Time, v verdict, was, moving [2]float64, cut [2]bool) {
 	for i, d := range c.directions() {
 		if !cut[i] {
 			continue
 		}
 
+		found := d.lastCause != CauseDelay || v.gateway.confirmed
+
 		if d.drift.To > 0 {
 			d.drift.From = min(d.drift.From, d.Limit)
+			if found && moving[i] >= ackShare*moving[1-i] {
+				d.capDrift(c.Params.Near * moving[i])
+			}
 		}
 
 		r := c.rise
@@ -377,22 +492,28 @@ func (c *Controller) noteCuts(v verdict, was [2]float64, cut [2]bool) {
 			continue
 		}
 
-		r.cut[i] = true
-
-		switch {
-		case d.lastCause != CauseDelay || v.gateway.confirmed:
+		if found {
 			r.before[i], r.peak[i], r.lowered[i] = d.Limit, 0, false
-		case d.Limit != was[i]:
-			r.lowered[i] = true
+
+			continue
 		}
+
+		if !r.cut[i] {
+			r.found[i] = moving[i]
+		}
+
+		r.cut[i], r.lastCut = true, at
+		r.lowered[i] = r.lowered[i] || d.Limit != was[i]
 	}
 }
 
 // driftBack moves each drifting Limit up a round's step, with or without traffic to
 // carry it, from drainRounds in a row under half of Bloat on. A queue or a dropping
-// line, whoever's it is, stops it for its hold.
+// line, whoever's it is, stops it for its hold, or for the shortest while it has not
+// yet begun.
 func (c *Controller) driftBack(o Observation, v verdict) {
-	calm := v.clear && o.Delay <= c.Params.Bloat/2
+	half := c.Params.Bloat / 2
+	calm, sign := v.clear && o.Delay <= half, v.onDelay || v.onLoss
 
 	for _, d := range c.directions() {
 		f := &d.drift
@@ -404,9 +525,17 @@ func (c *Controller) driftBack(o Observation, v verdict) {
 			*f = drift{}
 
 			continue
-		case d.drifted() && (v.onDelay || v.onLoss):
+		case sign && !d.drifted():
+			f.calm = 0
+			if least := o.At.Add(driftHold); f.Until.Before(least) {
+				f.Until = least
+			}
+
+			continue
+		case sign:
 			held := o.At.Before(f.Until)
 			f.Until, f.calm = o.At.Add(f.Hold), 0
+			c.Fell = true
 			// AND THE LINE FALLS BACK TO WHERE THE DRIFT BEGAN, the most anything proved: this
 			// round's cut, if there is one, is taken from there.
 			d.Limit = f.From
@@ -418,7 +547,8 @@ func (c *Controller) driftBack(o Observation, v verdict) {
 
 			continue
 		case !calm:
-			if f.calm < drainRounds {
+			// A STRAY LOST PROBE ENDS NO CALM once there has been enough; a delay does.
+			if f.calm < drainRounds || o.DelayKnown && o.Delay > half {
 				f.calm = 0
 			}
 
@@ -477,7 +607,7 @@ func (c *Controller) directions() [2]*Direction { return [2]*Direction{&c.Up, &c
 // the risen ones and would never show it.
 func (c *Controller) pendingDrift(i int, at time.Time) drift {
 	d := *c.directions()[i]
-	if c.rise != nil && !c.rise.cleared && c.rise.lowered[i] {
+	if c.rise != nil && c.rise.lowered[i] {
 		d.startDrift(c.rise.goesBackTo(i, &d), at)
 	}
 

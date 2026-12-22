@@ -128,7 +128,7 @@ func (s *stepper) tick(ctx context.Context) error {
 	// Not one with no interval to measure throughput over, which the
 	// controller skips too.
 	if seconds := interval.Seconds(); seconds > 0 {
-		s.report.observe(s.ctl.Params, sample, s.prober.Gateway() != "", gateway,
+		s.report.observe(s.ctl.params(), sample, s.prober.Gateway() != "", gateway,
 			[2]float64{float64(sent) / seconds / 1e6, float64(received) / seconds / 1e6})
 	}
 
@@ -144,6 +144,10 @@ func (s *stepper) tick(ctx context.Context) error {
 
 	s.delays.rebase(ctl.Rebase)
 	s.sayReading(ctx)
+
+	if ctl.Fell {
+		s.sayFell(ctx, at, sample)
+	}
 
 	if ctl.Withheld != CauseNone {
 		s.report.withheld++
@@ -234,6 +238,21 @@ func (s *stepper) sayReading(ctx context.Context) {
 		slog.Float64("down_drifts_to_mbit", round(s.ctl.Down.drift.To)))
 }
 
+// sayFell logs a drifting line taken back to where it began, which no cut need follow.
+func (s *stepper) sayFell(ctx context.Context, at time.Time, sample Sample) {
+	attrs := []slog.Attr{delayAttr(sample), slog.Int("lost", sample.Lost())}
+
+	for i, d := range s.ctl.directions() {
+		if d.drift.To > 0 {
+			key := []string{"up", "down"}[i]
+			attrs = append(attrs, slog.Float64(key+"_limit_mbit", round(d.Limit)),
+				slog.Duration(key+"_held_for", d.drift.Until.Sub(at).Round(time.Second)))
+		}
+	}
+
+	s.log.LogAttrs(ctx, slog.LevelInfo, "the line showed a queue or a loss as a limit drifted back; it fell back to where it began", attrs...)
+}
+
 // record tells remember the rates CAKE holds now, read when it runs: the run
 // calls it after every change, once a minute and as it ends. Nothing when a
 // failed set left what CAKE holds unknown.
@@ -315,11 +334,12 @@ type reading struct {
 // rise once it is two percent, so probing upward is not a command a tick, or
 // once it has come to rest where the climb stops, its ceiling or Near of its
 // line: a rise held back there would never be applied, and the next raise would
-// be judged against a rate CAKE was never given.
+// be judged against a rate CAKE was never given. Not while the line drifts, which moves
+// where a climb stops every round: a command a tick again, and a record written each.
 func worthApplying(applied [2]float64, ctl *Controller) bool {
 	for i, d := range []*Direction{&ctl.Up, &ctl.Down} {
 		rate := d.Rate
-		if rate < applied[i] || rate > applied[i]*1.02 || rate > applied[i] && ctl.resting(d) {
+		if rate < applied[i] || rate > applied[i]*1.02 || rate > applied[i] && d.drift.To == 0 && ctl.resting(d) {
 			return true
 		}
 	}
