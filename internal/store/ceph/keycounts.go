@@ -699,7 +699,7 @@ type QuotaMark struct {
 // the superseded sweep remove a marked generation once unused for supersededGrace, by the
 // proofs they take of every generation they remove. It answers the keys it left marked, and
 // writes only what changes, for at most quotaMarkBudget, answering ErrQuotaMarkBudget with
-// what it marked once it stops there.
+// the marked keys its last hold reached once it stops there.
 func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []QuotaMark) ([]string, error) {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
 	// cluster it began on.
@@ -757,7 +757,7 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 		}
 		// THE RELEASE CAN SPEND THE LAST OF IT, and the lock is not taken to find that out.
 		if pass.spent >= 2*quotaMarkBudget {
-			return pass.marked, ErrQuotaMarkBudget
+			return pass.marked, errors.Join(ErrQuotaMarkBudget, ctx.Err())
 		}
 	}
 }
@@ -888,7 +888,7 @@ func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quota
 	})
 
 	// PAST ITS BUDGET NOTHING MORE IS WRITTEN, and the keys that already stand marked are
-	// still found, since what a pass answers is every one of them.
+	// still found, for the answer.
 	var stopped error
 
 	for _, key := range keys {

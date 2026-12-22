@@ -538,6 +538,9 @@ func TestAQuotaPassWhoseWritesAreUndoneEnds(t *testing.T) {
 	quotaGeneration(t, f, c, key, idle, 1)
 	unmarked := f.metadata[c.cacheIndex()][generationKey(key, "g1")]
 
+	// THE HOLD WHOSE RELEASE SPENDS THE LAST OF IT, in which the context ends too.
+	want := int(2 * quotaMarkBudget / (evictionHoldLimit + time.Second))
+
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	inner := c.run
@@ -545,7 +548,7 @@ func TestAQuotaPassWhoseWritesAreUndoneEnds(t *testing.T) {
 		out, err := inner(runCtx, bin, args)
 		if slices.Contains(args, "lock") && slices.Contains(args, "rm") {
 			f.metadata[c.cacheIndex()][generationKey(key, "g1")] = unmarked
-			if len(holds()) > 100 {
+			if len(holds()) == want || len(holds()) > 100 {
 				cancel()
 			}
 		}
@@ -554,10 +557,10 @@ func TestAQuotaPassWhoseWritesAreUndoneEnds(t *testing.T) {
 	}
 
 	_, err := c.SetQuotaMarks(ctx, []string{"acme/api/"}, []QuotaMark{{Key: key, LastUsed: idle}})
-	if !errors.Is(err, ErrQuotaMarkBudget) {
-		t.Fatalf("SetQuotaMarks = %v after %d holds, want its budget spent", err, len(holds()))
+	if !errors.Is(err, ErrQuotaMarkBudget) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("SetQuotaMarks = %v after %d holds, want its budget spent and its context's end", err, len(holds()))
 	}
-	if want := int(2 * quotaMarkBudget / (evictionHoldLimit + time.Second)); len(holds()) != want {
+	if len(holds()) != want {
 		t.Errorf("the pass took the lock %d times, want %d", len(holds()), want)
 	}
 }
