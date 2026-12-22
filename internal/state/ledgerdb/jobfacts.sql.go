@@ -214,7 +214,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
             AS BIGINT) AS run_id,
        h.run_attempt, h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption,
-       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at,
+       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at, h.github_started_at,
        h.vcpu, h.memory, h.price_micros_per_hour, h.instance_type,
        CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
        COALESCE(u.unmeasured, '') AS unmeasured,
@@ -262,6 +262,7 @@ type ListJobFactsRow struct {
 	StartedAt          string
 	ResultAt           string
 	GithubQueuedAt     string
+	GithubStartedAt    string
 	Vcpu               int64
 	Memory             int64
 	PriceMicrosPerHour int64
@@ -329,6 +330,7 @@ func (q *Queries) ListJobFacts(ctx context.Context, arg ListJobFactsParams) ([]L
 			&i.StartedAt,
 			&i.ResultAt,
 			&i.GithubQueuedAt,
+			&i.GithubStartedAt,
 			&i.Vcpu,
 			&i.Memory,
 			&i.PriceMicrosPerHour,
@@ -374,7 +376,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
             AS BIGINT) AS run_id,
        h.run_attempt, h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption,
-       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at,
+       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at, h.github_started_at,
        h.vcpu, h.memory, h.price_micros_per_hour, h.instance_type,
        CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
        COALESCE(u.unmeasured, '') AS unmeasured,
@@ -427,6 +429,7 @@ type ListJobFactsOfOwnerRow struct {
 	StartedAt          string
 	ResultAt           string
 	GithubQueuedAt     string
+	GithubStartedAt    string
 	Vcpu               int64
 	Memory             int64
 	PriceMicrosPerHour int64
@@ -492,6 +495,7 @@ func (q *Queries) ListJobFactsOfOwner(ctx context.Context, arg ListJobFactsOfOwn
 			&i.StartedAt,
 			&i.ResultAt,
 			&i.GithubQueuedAt,
+			&i.GithubStartedAt,
 			&i.Vcpu,
 			&i.Memory,
 			&i.PriceMicrosPerHour,
@@ -537,7 +541,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
             AS BIGINT) AS run_id,
        h.run_attempt, h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption,
-       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at,
+       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at, h.github_started_at,
        h.vcpu, h.memory, h.price_micros_per_hour, h.instance_type,
        CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
        COALESCE(u.unmeasured, '') AS unmeasured,
@@ -588,6 +592,7 @@ type ListJobFactsOfOwnerIDRow struct {
 	StartedAt          string
 	ResultAt           string
 	GithubQueuedAt     string
+	GithubStartedAt    string
 	Vcpu               int64
 	Memory             int64
 	PriceMicrosPerHour int64
@@ -650,6 +655,7 @@ func (q *Queries) ListJobFactsOfOwnerID(ctx context.Context, arg ListJobFactsOfO
 			&i.StartedAt,
 			&i.ResultAt,
 			&i.GithubQueuedAt,
+			&i.GithubStartedAt,
 			&i.Vcpu,
 			&i.Memory,
 			&i.PriceMicrosPerHour,
@@ -695,7 +701,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
             AS BIGINT) AS run_id,
        h.run_attempt, h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption,
-       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at,
+       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at, h.github_started_at,
        h.vcpu, h.memory, h.price_micros_per_hour, h.instance_type,
        CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
        COALESCE(u.unmeasured, '') AS unmeasured,
@@ -746,6 +752,7 @@ type ListJobFactsOfRepositoryRow struct {
 	StartedAt          string
 	ResultAt           string
 	GithubQueuedAt     string
+	GithubStartedAt    string
 	Vcpu               int64
 	Memory             int64
 	PriceMicrosPerHour int64
@@ -804,6 +811,7 @@ func (q *Queries) ListJobFactsOfRepository(ctx context.Context, arg ListJobFacts
 			&i.StartedAt,
 			&i.ResultAt,
 			&i.GithubQueuedAt,
+			&i.GithubStartedAt,
 			&i.Vcpu,
 			&i.Memory,
 			&i.PriceMicrosPerHour,
@@ -849,7 +857,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
             AS BIGINT) AS run_id,
        h.run_attempt, h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption,
-       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at,
+       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at, h.github_started_at,
        h.vcpu, h.memory, h.price_micros_per_hour, h.instance_type,
        CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
        COALESCE(u.unmeasured, '') AS unmeasured,
@@ -900,6 +908,7 @@ type ListJobFactsOfRepositoryIDRow struct {
 	StartedAt          string
 	ResultAt           string
 	GithubQueuedAt     string
+	GithubStartedAt    string
 	Vcpu               int64
 	Memory             int64
 	PriceMicrosPerHour int64
@@ -958,6 +967,7 @@ func (q *Queries) ListJobFactsOfRepositoryID(ctx context.Context, arg ListJobFac
 			&i.StartedAt,
 			&i.ResultAt,
 			&i.GithubQueuedAt,
+			&i.GithubStartedAt,
 			&i.Vcpu,
 			&i.Memory,
 			&i.PriceMicrosPerHour,

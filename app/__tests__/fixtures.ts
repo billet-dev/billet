@@ -61,6 +61,7 @@ export function aJobRecord(over: Partial<JobRecord> = {}): JobRecord {
     wait_ms: 4000,
     run_ms: 300_000,
     github_queued_at: "2026-12-06T09:59:58Z",
+    github_started_at: "",
     github_scale_set_assigned_at: "",
     github_runner_assigned_at: "",
     bought_at: "",

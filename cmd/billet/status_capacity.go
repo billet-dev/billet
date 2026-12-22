@@ -72,7 +72,7 @@ func printTierCapacity(w io.Writer, label string, r alloc.TierCapacity, now time
 }
 
 // printTierWait says how long the tier's jobs that started in the last hour
-// waited, from GitHub's queue time to billet's start, as the p99 of them.
+// waited, from GitHub's queue time to the job's start, as the p99 of them.
 //
 // PRINTED ONLY WHEN A JOB STARTED, for the waiting line's reason. A job with no
 // GitHub queue time on record is unknown, and is said so rather than averaged
@@ -98,7 +98,7 @@ func printTierWait(w io.Writer, jobs []alloc.JobWait) {
 	}
 
 	fmt.Fprintf(w, "          queue wait p99 %s over the last hour's %d job(s) "+
-		"(GitHub's queue time to billet's start%s)\n", fleetops.WaitText(s.P99), s.Count, more)
+		"(GitHub's queue time to the job's start%s)\n", fleetops.WaitText(s.P99), s.Count, more)
 }
 
 // stalledFor is how long ago a waiter last progressed, or zero when the report

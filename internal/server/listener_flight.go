@@ -244,7 +244,8 @@ func (l *Listener) parkCompletion(ctx context.Context, job dispatch.Job) bool {
 		if entry.lease == nil {
 			entry.lease = lease
 		}
-		if entry.parkedAt.IsZero() {
+		// NOT ONE ITS NODE HOLDS, whose teardown was timed when the node took it (parkInCustody).
+		if entry.parkedAt.IsZero() && !entry.inCustody {
 			entry.parkedAt = time.Now()
 		}
 	} else {

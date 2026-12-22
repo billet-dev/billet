@@ -51,6 +51,11 @@ func TestEachConditionJudgesAJob(t *testing.T) {
 		{"archived past it, with no result", RanLong, Job{StartedAt: started, FinishedAt: started.Add(time.Minute)}, Later},
 		{"archived and disrupted, with no result", Disrupted, Job{Disruption: "guest-absent", FinishedAt: started}, Hit},
 
+		{"began past it, heard under it", RanLong, Job{BeganAt: started, StartedAt: ruleNow.Add(-time.Minute)}, Hit},
+		{"ended after it by its real start", RanLong, Job{BeganAt: started, StartedAt: started.Add(time.Minute),
+			Result: "succeeded", ResultAt: started.Add(time.Hour + time.Second)}, Hit},
+		{"heard past it, began under it", WaitedLong, Job{BeganAt: started, StartedAt: started.Add(time.Hour),
+			QueuedAt: queued(time.Minute)}, Miss},
 		{"waited past it", WaitedLong, Job{StartedAt: started, QueuedAt: queued(time.Hour)}, Hit},
 		{"waited under it", WaitedLong, Job{StartedAt: started, QueuedAt: queued(time.Minute)}, Miss},
 		{"exactly at it", WaitedLong, Job{StartedAt: started, QueuedAt: queued(10 * time.Minute)}, Miss},

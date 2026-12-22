@@ -90,7 +90,7 @@ func (a *Allocator) PullRequestJobs(ctx context.Context, pr PullRequestRef, sinc
 				WorkflowRef: r.WorkflowRef, JobName: r.JobName, GitHubRunID: r.GithubRunID, RunAttempt: r.RunAttempt,
 				Result: r.Result, Conclusion: r.Conclusion, Disruption: r.Disruption, QueuedAt: r.QueuedAt,
 				AssignedAt: r.AssignedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, ResultAt: r.ResultAt,
-				GitHubQueuedAt: r.GithubQueuedAt})
+				GitHubQueuedAt: r.GithubQueuedAt, GitHubStartedAt: r.GithubStartedAt})
 		}
 
 		return nil

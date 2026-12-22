@@ -55,8 +55,11 @@ type Job struct {
 	// HeadBranch is the run's branch as the ledger holds it, empty where it does not.
 	HeadBranch string
 	StartedAt  time.Time
-	ResultAt   time.Time
-	QueuedAt   time.Time
+	// BeganAt is when the job began as best the ledger knows, no later than StartedAt,
+	// which is when billet heard of it; zero is StartedAt. A duration is counted from it.
+	BeganAt  time.Time
+	ResultAt time.Time
+	QueuedAt time.Time
 	// FinishedAt is when a job with no result had its lease archived: it is not
 	// running, and how long it ran is GitHub's to say.
 	FinishedAt time.Time
@@ -271,7 +274,7 @@ func (r *Rule) Judge(condition Condition, j *Job, now time.Time) Verdict {
 		if j.QueuedAt.IsZero() || j.StartedAt.IsZero() {
 			return Later
 		}
-		if j.StartedAt.Sub(j.QueuedAt) > r.WaitedOver {
+		if j.began().Sub(j.QueuedAt) > r.WaitedOver {
 			return Hit
 		}
 
@@ -281,6 +284,15 @@ func (r *Rule) Judge(condition Condition, j *Job, now time.Time) Verdict {
 	return Later
 }
 
+// began is the job's start for counting how long it waited or ran.
+func (j *Job) began() time.Time {
+	if j.BeganAt.IsZero() {
+		return j.StartedAt
+	}
+
+	return j.BeganAt
+}
+
 // judgeDuration is whether a job ran past over: it did the moment it passes it,
 // and a job that ended without doing so is a miss.
 func judgeDuration(j *Job, over time.Duration, now time.Time) Verdict {
@@ -288,13 +300,13 @@ func judgeDuration(j *Job, over time.Duration, now time.Time) Verdict {
 		return Later
 	}
 	if j.Result == "" {
-		if j.FinishedAt.IsZero() && now.Sub(j.StartedAt) > over {
+		if j.FinishedAt.IsZero() && now.Sub(j.began()) > over {
 			return Hit
 		}
 
 		return Later
 	}
-	if j.ResultAt.Sub(j.StartedAt) > over {
+	if j.ResultAt.Sub(j.began()) > over {
 		return Hit
 	}
 

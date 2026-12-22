@@ -173,6 +173,45 @@ func (a *Allocator) FencedUnrenewed(ctx context.Context) ([]FencedLease, error) 
 	return out, nil
 }
 
+// FinishedLease is an open lease whose job's result GitHub has already reported.
+type FinishedLease struct {
+	ID, Tier, Node, Result string
+	Phase                  Phase
+	// ResultAt is when billet recorded the result.
+	ResultAt string
+	// KeptUntil is when a hold on its VM ended, or empty where none was opened.
+	KeptUntil string
+	// Owed says the control plane still keeps the job's completion and asks its node to end it.
+	Owed bool
+}
+
+// FinishedStillHeld lists the open leases whose job's result is recorded, oldest result first, without
+// those a hold keeps on purpose. One just finished is here until its destroy lands, so a caller judges by
+// how long ago the result was.
+func (a *Allocator) FinishedStillHeld(ctx context.Context) ([]FinishedLease, error) {
+	var out []FinishedLease
+
+	err := a.db.View(ctx, func(q querier) error {
+		rows, err := state.ReadQueries(q).ListFinishedStillHeld(ctx, ts(a.now().UTC()))
+		if err != nil {
+			return err
+		}
+
+		out = make([]FinishedLease, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, FinishedLease{ID: r.ID, Tier: r.Tier, Node: r.Node, Phase: Phase(r.Phase),
+				Result: r.Result, ResultAt: r.ResultAt, KeptUntil: r.KeptUntil, Owed: r.Owed > 0})
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("alloc: list finished jobs still held: %w", err)
+	}
+
+	return out, nil
+}
+
 // LeaseLaunch reads a lease's launch facts and its node's current process in one read. A lease the
 // ledger does not hold is ErrLeaseNotFound, and a read that fails is an error, never none.
 func (a *Allocator) LeaseLaunch(ctx context.Context, leaseID string) (LeaseLaunch, error) {

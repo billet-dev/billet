@@ -327,6 +327,17 @@ func (f *fakeCodeBuild) neverConfirmStops() {
 	f.unconfirmedStops = true
 }
 
+// neverStopped puts a build back as if no stop had been asked of it, and confirms the stops asked from
+// here on: what a process that ended before its stop was sent leaves its successor.
+func (f *fakeCodeBuild) neverStopped(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.unconfirmedStops = false
+	f.stopped = nil
+	f.builds[id].status = "IN_PROGRESS"
+}
+
 // startAmbiguously makes every StartBuild commit a build and lose its id, so the
 // launch fails after something has started.
 func (f *fakeCodeBuild) startAmbiguously() {

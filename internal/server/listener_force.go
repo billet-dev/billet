@@ -160,19 +160,23 @@ func (l *Listener) forceDestroy(ctx context.Context) {
 			// NOT PROOF THE CONTAINER SURVIVED, and nothing is released on it. The
 			// lease stays charged and the row says `failed`, which is what an
 			// operator reads when a force reports it did not finish.
-			settle(t, state.ForceTargetFailed,
-				"the destroy did not confirm; this lease stays charged because a failed "+
-					"teardown is not evidence the compute is gone")
+			detail := "the destroy did not confirm; this lease stays charged because a failed " +
+				"teardown is not evidence the compute is gone"
+
+			l.mu.Lock()
+			if entry := l.cleanup[t.SchedulerRequest]; entry != nil && entry.inCustody {
+				detail = forceHeldDetail
+			}
+			l.mu.Unlock()
+
+			settle(t, state.ForceTargetFailed, detail)
 
 			continue
 		}
 
 		switch err := l.alloc.ForceTerminate(ctx, t.LeaseID); {
 		case errors.Is(err, alloc.ErrForceHeld):
-			settle(t, state.ForceTargetFailed,
-				"a node took custody of this lease before its capacity could be returned; "+
-					"resolve it with `billet leases release --force` once you know the "+
-					"compute is gone")
+			settle(t, state.ForceTargetFailed, forceHeldDetail)
 		case err != nil:
 			settle(t, state.ForceTargetFailed,
 				fmt.Sprintf("the compute was destroyed but its capacity could not be "+
@@ -196,6 +200,10 @@ func (l *Listener) forceDestroy(ctx context.Context) {
 		}
 	}
 }
+
+// forceHeldDetail is what an operator is told of a forced lease a node holds.
+const forceHeldDetail = "a node took custody of this lease before its capacity could be returned; " +
+	"resolve it with `billet leases release --force` once you know the compute is gone"
 
 // settleForced records what became of one forced lease.
 //

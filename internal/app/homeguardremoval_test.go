@@ -55,7 +55,7 @@ func TestARemovalIsHeldToTheGuardItsHomeWasReadWith(t *testing.T) {
 	read := ceph.HomeState{Incarnation: homeFirst, Generation: guardGeneration, Guarded: true}
 	homes := &guardedRemover{heldRemover: &heldRemover{}, state: read}
 
-	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
+	got, err := removeHomeOf(ctx, f.a, agrees{}, homes, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
 	if err != nil || !got.Removed {
 		t.Fatalf("the removal: %+v, %v; want it done", got, err)
 	}
@@ -80,7 +80,7 @@ func TestATakeoverAsksByItsRemovalsID(t *testing.T) {
 	r := f.stagedDeleting(t)
 	homes := &guardedRemover{heldRemover: &heldRemover{}, state: ceph.HomeState{Incarnation: homeFirst}}
 
-	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
+	got, err := removeHomeOf(ctx, f.a, agrees{}, homes, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
 	if err != nil || !got.Removed || len(homes.removals) != 1 || homes.removals[0] != r.ID {
 		t.Fatalf("the takeover: %+v, %v, asked by %v; want it done, asked by %s", got, err, homes.removals, r.ID)
 	}
@@ -103,7 +103,7 @@ func TestAResumeOfAHomeGivenAgainSinceAsksNothing(t *testing.T) {
 	homes := &guardedRemover{heldRemover: &heldRemover{},
 		state: ceph.HomeState{Incarnation: homeFirst, Generation: "fedcba9876543210", Guarded: true}}
 
-	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
+	got, err := removeHomeOf(ctx, f.a, agrees{}, homes, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
 	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || len(homes.admitted) != 0 || got.Removed {
 		t.Fatalf("a resume of a home given again since: %+v, %v, asked %v; want it refused, nothing asked", got,
 			err, homes.admitted)
@@ -210,7 +210,7 @@ func TestARemovalWhoseGuardMovedBetweenItsReadiesAsksNothingMore(t *testing.T) {
 		}
 	}
 
-	_, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
+	_, err := removeHomeOf(ctx, f.a, agrees{}, homes, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
 	if !errors.Is(homes.second, alloc.ErrHomeRemovalDamaged) || homes.removed != 0 || err == nil {
 		t.Fatalf("a removal whose guard moved between its readies: %v, the second ready %v, %d removed; want it "+
 			"refused as damaged, nothing removed", err, homes.second, homes.removed)
