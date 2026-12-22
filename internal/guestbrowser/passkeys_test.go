@@ -3,6 +3,7 @@ package guestbrowser
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 )
@@ -53,6 +54,22 @@ func TestAnEngineSaysWhetherItRefusesPasskeys(t *testing.T) {
 		if got != "" || !errors.Is(err, ErrUnknown) || strings.Contains(err.Error(), "hello") {
 			t.Errorf("%s: answered %q, %v; want ErrUnknown quoting nothing", name, got, err)
 		}
+	}
+}
+
+// A LAUNCH THAT IS NONE is refused before anything is sent, and an engine that is gone is no answer.
+func TestPasskeysOnAnEngineItCannotAsk(t *testing.T) {
+	t.Parallel()
+
+	node, guest := net.Pipe()
+	_ = guest.Close()
+
+	if got, err := PasskeysOn(t.Context(), node, "no launch"); got != "" || !errors.Is(err, ErrRequestInvalid) {
+		t.Errorf("a launch that is none answered %q, %v", got, err)
+	}
+
+	if got, err := PasskeysOn(t.Context(), node, testLaunch); got != "" || err == nil || errors.Is(err, ErrEngineTooOld) {
+		t.Errorf("an engine that is gone answered %q, %v", got, err)
 	}
 }
 
