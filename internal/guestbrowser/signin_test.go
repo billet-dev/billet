@@ -353,7 +353,7 @@ func TestAFramesSignInIsHeldForItsAnswer(t *testing.T) {
 			"committed":         func() { h.frameCommitted("S1", "F1", false, "https://b.example/", "LF") },
 			"its page's commit": func() { h.frameCommitted("S1", "T1", true, signInPageAt, "L401") },
 			"its page gone": func() {
-				h.signInsGone("T1")
+				h.signInsGone("S1")
 
 				if err := h.joinSignIns(t.Context(), "S1", "T1"); err != nil {
 					t.Error(err)
@@ -530,6 +530,34 @@ func TestAPageIsJoinedByOneAtATime(t *testing.T) {
 		if got := h.signIns["T1"].joined; !slices.Equal(got, []string{"J2"}) {
 			t.Errorf("%v is joined", got)
 		}
+
+		// NOR ITS FIRST, which its page waits for before it runs.
+		gate = make(chan struct{})
+		first := make(chan error, 1)
+
+		f.mu.Lock()
+		f.hold = map[string]chan struct{}{"Target.attachToTarget": gate}
+		f.mu.Unlock()
+
+		go func() { first <- h.joinSignIns(t.Context(), "S2", "T2") }()
+
+		synctest.Wait()
+
+		again := make(chan error, 1)
+
+		go func() { again <- h.rejoinSignIns(t.Context(), "T2") }()
+
+		synctest.Wait()
+
+		if len(f.of("Target.attachToTarget")) != 3 {
+			t.Error("a page being joined for the first time was joined by another")
+		}
+
+		close(gate)
+
+		if err := errors.Join(<-first, <-again); err != nil {
+			t.Error(err)
+		}
 	})
 }
 
@@ -547,11 +575,20 @@ func TestASessionIsNotLeftBeforeItsAnswerIsDelivered(t *testing.T) {
 			t.Error("a session was replaced with its answer on its way")
 		}
 
-		// NOT WRITTEN IN ITS TIME, it is sent again, and only so many times.
-		f.failing(map[string]error{"Fetch.continueWithAuth": context.DeadlineExceeded})
+		// NOT WRITTEN IN ITS TIME, it is sent again; written and unanswered, never.
+		f.mu.Lock()
+		f.unwritten = map[string]int{"Fetch.continueWithAuth": 1}
+		f.fail = map[string]error{"Fetch.continueWithAuth": context.DeadlineExceeded}
+		f.mu.Unlock()
 
-		if err := h.deliver(t.Context(), c); err == nil || len(f.of("Fetch.continueWithAuth")) != signInTries {
-			t.Errorf("an answer not written was sent %d times: %v", len(f.of("Fetch.continueWithAuth")), err)
+		if err := h.deliver(t.Context(), c); err == nil || len(f.of("Fetch.continueWithAuth")) != 1 {
+			t.Errorf("an answer was written %d times: %v", len(f.of("Fetch.continueWithAuth")), err)
+		}
+
+		f.failing(map[string]error{"Fetch.continueWithAuth": errCDPClosed})
+
+		if err := h.deliver(t.Context(), c); err == nil || len(f.of("Fetch.continueWithAuth")) != 1+signInTries {
+			t.Errorf("an answer that failed to be written was sent %d times: %v", len(f.of("Fetch.continueWithAuth"))-1, err)
 		}
 
 		rejoin(t, h)
@@ -640,7 +677,7 @@ func TestASignInSessionNotGivenIsNotUsed(t *testing.T) {
 			t.Errorf("%s: %v is to be joined again", name, got)
 		}
 
-		h.signInsGone("T1")
+		h.signInsGone("S1")
 		rejoin(t, h)
 
 		if len(h.signIns) != 0 {
@@ -692,4 +729,166 @@ func TestAProxiedConnectionIsCountedWhileItIsOpen(t *testing.T) {
 	}
 
 	is(0)
+}
+
+// A SIGN-IN BEGUN WHILE ITS SESSION WAITED TO BE LEFT keeps it, and is still asked.
+func TestASessionIsNotLeftOnceItHoldsASignIn(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := signInHub(t)
+
+		gate := make(chan struct{})
+		f.mu.Lock()
+		f.hold = map[string]chan struct{}{"Target.detachFromTarget": gate}
+		f.mu.Unlock()
+
+		done := make(chan struct{})
+
+		go func() {
+			rejoin(t, h)
+			close(done)
+		}()
+
+		synctest.Wait()
+
+		if _, ok := h.challenged("J1", challenge("r1", "F", "https://b.example")); ok {
+			t.Fatal("a frame's challenge was answered at once")
+		}
+
+		close(gate)
+		<-done
+
+		if len(f.of("Target.detachFromTarget")) != 0 || !slices.Contains(h.signIns["T1"].joined, "J1") {
+			t.Error("a session holding a sign-in was left")
+		}
+
+		if got := toldDialogTo(t, v); got == noDialog || got == "" {
+			t.Errorf("the holder was told %q", got)
+		}
+	})
+}
+
+// A PAGE GONE WHILE IT IS JOINED leaves nothing joined, and one attached anew is not forgotten with
+// the one before it.
+func TestAPageGoneIsLeftAndItsReplacementKept(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, _ := signInHub(t)
+
+		gate := make(chan struct{})
+		f.mu.Lock()
+		f.hold = map[string]chan struct{}{"Fetch.enable": gate}
+		f.mu.Unlock()
+
+		done := make(chan struct{})
+
+		go func() {
+			rejoin(t, h)
+			close(done)
+		}()
+
+		synctest.Wait()
+
+		if got := h.signInsGone("S1"); !slices.Equal(got, []string{"J1", "J2"}) {
+			t.Errorf("%v are to be left", got)
+		}
+
+		close(gate)
+		<-done
+
+		if len(f.of("Target.detachFromTarget")) != 2 {
+			t.Errorf("a page gone while it was joined had %d sessions left", len(f.of("Target.detachFromTarget")))
+		}
+
+		if err := h.joinSignIns(t.Context(), "S2", "T1"); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := h.signInsGone("J3"); got != nil {
+			t.Errorf("a session of the engine's own was taken for its page's: %v", got)
+		}
+
+		if got := h.signInsGone("S1"); got != nil || h.signIns["T1"] == nil {
+			t.Errorf("the page attached anew was forgotten with the one before it: %v", got)
+		}
+
+		if err := h.joinSignIns(t.Context(), "S9", "T9"); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := h.signInsGone("S9"); !slices.Equal(got, []string{"J4"}) || h.signIns["T9"] != nil || h.signIns["T1"] == nil {
+			t.Errorf("another page gone left %v", got)
+		}
+
+		// ATTACHED ANEW with the one before it never said gone, that one's session is left.
+		if err := h.joinSignIns(t.Context(), "S3", "T1"); err != nil {
+			t.Fatal(err)
+		}
+
+		if len(f.of("Target.detachFromTarget")) != 3 || !slices.Equal(h.signIns["T1"].joined, []string{"J5"}) {
+			t.Errorf("%v joined after %d were left", h.signIns["T1"].joined, len(f.of("Target.detachFromTarget")))
+		}
+	})
+}
+
+// A SESSION THAT COULD NOT TAKE SIGN-INS AND COULD NOT BE LEFT is no reason not to join its page again.
+func TestASessionThatTakesNothingIsReplaced(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, _ := signInHub(t)
+		h.signInSessionGone("J1")
+		f.mu.Lock()
+		f.fail = map[string]error{"Fetch.enable": errors.New("no")}
+		f.unwritten = map[string]int{"Target.detachFromTarget": 1}
+		f.mu.Unlock()
+		rejoin(t, h)
+
+		if len(h.signIns["T1"].joined) != 1 || len(h.signInPages(false)) != 1 {
+			t.Errorf("with %v joined, %v are to be joined again", h.signIns["T1"].joined, h.signInPages(false))
+		}
+
+		f.failing(nil)
+		rejoin(t, h)
+
+		if got := h.signIns["T1"].joined; !slices.Equal(got, []string{"J3"}) || len(h.signInPages(false)) != 0 {
+			t.Errorf("%v is joined", got)
+		}
+	})
+}
+
+// WHAT WAS TYPED IS GIVEN ONCE AND IN ITS TIME, counted from when the reload is written, and a reload
+// that was written is never sent again.
+func TestAReloadIsWrittenOnceAndItsAnswerTimed(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := signInHub(t)
+		f.failing(map[string]error{"Page.reload": context.DeadlineExceeded})
+
+		_, _ = h.challenged("J1", challenge("r1", "T1", "https://a.example"))
+		h.frameCommitted("S1", "T1", true, signInPageAt, "L401")
+		h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "p"))
+
+		g := h.kept()
+		if g == nil || len(f.of("Page.reload")) != 1 {
+			t.Fatalf("a reload whose reply is late was written %d times, its answer %v", len(f.of("Page.reload")), g)
+		}
+
+		if want := time.Now().Add(signInGiven); !g.until.Equal(want) {
+			t.Errorf("it is given until %v, want %v", g.until, want)
+		}
+
+		// ITS TIMER LATE, it is given to nothing all the same.
+		h.mu.Lock()
+		g.until = time.Now()
+		h.mu.Unlock()
+
+		c, _ := h.challenged("J1", challenge("r2", "T1", "https://a.example"))
+		if strings.Contains(said(recordedCall{c.session, c.method, c.params}), "Provide") {
+			t.Error("what was typed was given past its time")
+		}
+	})
 }

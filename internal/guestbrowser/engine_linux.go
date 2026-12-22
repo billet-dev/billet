@@ -1498,7 +1498,7 @@ func (e *Engine) events(ctx context.Context, b *browser) {
 
 			if json.Unmarshal(ev.Params, &p) == nil && p.SessionID != "" {
 				b.hub.signInSessionGone(p.SessionID)
-				b.forget("", p.SessionID)
+				b.forget(ctx, "", p.SessionID)
 			}
 		case "Target.targetDestroyed":
 			var p struct {
@@ -1506,7 +1506,7 @@ func (e *Engine) events(ctx context.Context, b *browser) {
 			}
 
 			if json.Unmarshal(ev.Params, &p) == nil && p.TargetID != "" {
-				b.forget(p.TargetID, "")
+				b.forget(ctx, p.TargetID, "")
 			}
 		case "Target.targetInfoChanged":
 			var p struct {
@@ -1643,6 +1643,11 @@ func (b *browser) watchCommits(ctx context.Context) {
 		}
 
 		// AFTER ITS PAGE IS THE NEW DOCUMENT'S: a sign-in it shows is answered by reloading that one.
+		// ONE RESTORED FROM HISTORY is no 401 page, whatever its address.
+		if p.Type == "BackForwardCacheRestore" {
+			p.Frame.URL = ""
+		}
+
 		b.hub.frameCommitted(ev.Session, p.Frame.ID, p.Frame.ParentID == "", p.Frame.URL, p.Frame.LoaderID)
 	})
 }
@@ -1660,6 +1665,14 @@ func (b *browser) answerSignInRead(ctx context.Context, read func(string, json.R
 	b.loops.Go(func() {
 		_ = b.hub.deliver(ctx, call) //nolint:errcheck // a request already over, or a browser that is
 	})
+}
+
+// signInsGone forgets the sign-ins of the page whose own session is page, and leaves the sessions they
+// were taken on: a page that is still there would have a request held on one wait for ever.
+func (b *browser) signInsGone(ctx context.Context, page string) {
+	if left := b.hub.signInsGone(page); len(left) > 0 {
+		b.loops.Go(func() { b.hub.leaveSignIns(ctx, page, left) })
+	}
 }
 
 // signInRejoin is how often the engine's sign-in sessions are made the newest again while an
@@ -1698,7 +1711,7 @@ func (b *browser) reap() { b.reapedOnce.Do(func() { close(b.reaped) }) }
 // forget is a page gone, by its target or by its session: its records go with it, and
 // it leaves the live view in the same step, under attachMu, so a preparation finishing
 // at the same time can never add it back.
-func (b *browser) forget(target, session string) {
+func (b *browser) forget(ctx context.Context, target, session string) {
 	b.attachMu.Lock()
 	defer b.attachMu.Unlock()
 
@@ -1718,7 +1731,7 @@ func (b *browser) forget(target, session string) {
 		delete(b.ready, target)
 		delete(b.info, target)
 		delete(b.order, target)
-		b.hub.signInsGone(target)
+		b.signInsGone(ctx, s)
 	}
 
 	if session != "" {
@@ -1806,7 +1819,7 @@ func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info
 	}
 
 	if !prepared {
-		b.hub.signInsGone(info.TargetID)
+		b.signInsGone(ctx, session)
 		e.unprepared(ctx, b, session, info.TargetID)
 
 		return
@@ -1816,7 +1829,7 @@ func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info
 	defer b.attachMu.Unlock()
 
 	if b.attached[info.TargetID] != session {
-		b.hub.signInsGone(info.TargetID)
+		b.signInsGone(ctx, session)
 
 		return
 	}

@@ -948,8 +948,24 @@ test("a sign-in too long to send, or to no site, is not sent or shown", () => {
   view.onMessage(ask(SIGN_IN));
   view.dialogUser.value = "someone";
   view.dialogPassword.value = "é".repeat(1025);
+  view.dialogPassword.focus();
   press(view, "Sign in");
   assert.deepEqual(sent(), []);
+
+  // NOT SENT, IT IS NOT ANSWERED: gone while its person still types, the page takes no key of it.
+  view.dialogPassword.focus();
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.notEqual(doc.activeElement, view.surface);
+
+  // NOR IS ONE EDITED SINCE IT WAS SENT.
+  view.onMessage(ask({ ...SIGN_IN, id: 21 }));
+  view.dialogPassword.focus();
+  press(view, "Sign in");
+  assert.equal(view.astray, false, "an answer sent leaves the page without its keys");
+  view.dialogPassword.focus();
+  view.dialogPassword.dispatch("input");
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.notEqual(doc.activeElement, view.surface);
 });
 
 test("while a dialog is open no key is the page's, and a key still held answers nothing", async () => {

@@ -262,3 +262,45 @@ func TestTheEngineHearsASignInSessionGo(t *testing.T) {
 		}
 	}
 }
+
+// A DOCUMENT RESTORED FROM HISTORY SHOWS NO SIGN-IN, though its address is the one that asked for it.
+func TestARestoredDocumentShowsNoSignIn(t *testing.T) {
+	for kind, shown := range map[string]bool{"Navigation": true, "BackForwardCacheRestore": false} {
+		f := newFakeChrome(t)
+		h := newHub(&fakeCaller{}, quiet())
+
+		b := &browser{cdp: f.conn, hub: h, attached: map[string]string{}, ready: map[string]bool{},
+			waiting: map[string]chan string{}, info: map[string]targetInfo{}}
+		h.addPage("S1", "T1", "https://a.example/", "")
+		h.signIns["T1"] = &signIns{target: "T1", page: "S1", joined: []string{"J1"}, replying: map[string]int{},
+			asks: []*signIn{{id: 1, main: true, address: "https://a.example/in"}}}
+		b.watchCommits(t.Context())
+
+		f.write(t, fmt.Sprintf(`{"method":"Page.frameNavigated","sessionId":"S1","params":{"type":%q,`+
+			`"frame":{"id":"T1","loaderId":"L2","url":"https://a.example/in"}}}`, kind))
+
+		settled := func() (bool, bool) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+
+			asks := h.signIns["T1"].asks
+
+			return len(asks) == 0 || asks[0].shown, len(asks) == 1
+		}
+
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			done, left := settled()
+			if done && left != shown {
+				t.Errorf("after a %s the sign-in is shown: %v, want %v", kind, left, shown)
+			}
+
+			if done {
+				break
+			}
+
+			if time.Now().After(deadline) {
+				t.Fatalf("a %s changed nothing", kind)
+			}
+		}
+	}
+}

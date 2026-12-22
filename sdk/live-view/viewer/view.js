@@ -507,8 +507,12 @@ export class LiveView {
   // says it closed.
   answer(dialog, accept) {
     if (dialog === this.dialog) {
-      this.answered = dialog;
-      this.send(answerFrame(dialog, accept, this.dialogText.value, this.dialogUser.value, this.dialogPassword.value));
+      const frame = answerFrame(dialog, accept, this.dialogText.value, this.dialogUser.value, this.dialogPassword.value);
+      if (frame) {
+        this.answered = dialog;
+        this.astray = false;
+        this.send(frame);
+      }
     }
   }
 
@@ -894,6 +898,10 @@ export class LiveView {
     s.addEventListener("touchend", (ev) => this.onTouch(ev, "end"), { passive: false });
     s.addEventListener("touchcancel", (ev) => this.onTouch(ev, "cancel"), { passive: false });
     this.root.addEventListener("keydown", (ev) => (this.dialog ? this.onDialogKey(ev) : this.astray || this.onKey(ev)));
+    // ONE EDITED SINCE is not answered: its person is still typing.
+    for (const field of [this.dialogText, this.dialogUser, this.dialogPassword]) {
+      field.addEventListener("input", () => { this.answered = null; });
+    }
     // A PERSON'S OWN ACT says where what they type next goes.
     this.root.addEventListener("pointerdown", () => { this.astray = false; }, true);
     s.addEventListener("focus", () => { this.astray = false; });

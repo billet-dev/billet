@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -276,13 +277,15 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 				wait("2")
 
 				// ONCE THE ENGINE'S SESSION IS THE NEWER: joined twice since, one of them begun after.
-				for range 2 {
-					was := h.joinedOn(target)
+				seen := []string{h.joinedOn(target)}
 
-					for end := time.Now().Add(10 * time.Second); h.joinedOn(target) == was; time.Sleep(20 * time.Millisecond) {
-						if time.Now().After(end) {
-							t.Fatal("with an application connected the page was never joined again")
-						}
+				for end := time.Now().Add(10 * time.Second); len(seen) < 3; time.Sleep(20 * time.Millisecond) {
+					if at := h.joinedOn(target); at != "" && !slices.Contains(seen, at) {
+						seen = append(seen, at)
+					}
+
+					if time.Now().After(end) {
+						t.Fatal("with an application connected the page was not joined again")
 					}
 				}
 
