@@ -721,129 +721,177 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 		return slices.ContainsFunc(scopes, func(scope string) bool { return scope != "" && strings.HasPrefix(key, scope) })
 	}
 
+	// IN SHORT HOLDS, as eviction takes the lock (evictionHoldLimit): a job waiting to clone
+	// gives up after a minute, which one hold for the whole budget would spend.
+	var (
+		marked []string
+		pass   = quotaMarkPass{wanted: wanted, inScope: inScope}
+	)
+
+	for first := true; ; first = false {
+		if !first && !sleepFor(ctx, evictionRoundGap(c.cacheLockRetry)) {
+			return marked, ctx.Err()
+		}
+
+		more := false
+
+		err := c.withCacheLock(lockingFor(ctx, "setting quota marks"), c.now(), func(now time.Time) error {
+			var err error
+			more, err = c.setQuotaMarksHeld(ctx, now, &pass, &marked)
+
+			return err
+		})
+		if err != nil || !more {
+			return marked, err
+		}
+	}
+}
+
+// quotaMarkPass is one SetQuotaMarks across the holds of the cache lock it takes.
+type quotaMarkPass struct {
+	wanted  map[string]time.Time
+	inScope func(key string) bool
+	// after is the last key an earlier hold settled, and spent how long the holds took.
+	after string
+	spent time.Duration
+}
+
+// setQuotaMarksHeld sets marks under the cache lock its caller holds, from the key after
+// pass.after on, for at most evictionHoldLimit and never fewer than one key, and reports
+// whether any key is left.
+func (c *Client) setQuotaMarksHeld(
+	ctx context.Context, now time.Time, pass *quotaMarkPass, marked *[]string,
+) (bool, error) {
 	type record struct {
 		name   string
 		record cachePointer
 	}
 
-	var marked []string
+	started := c.now()
+	defer func() { pass.spent += c.now().Sub(started) }()
 
-	err := c.withCacheLock(ctx, c.now(), func(now time.Time) error {
-		started := c.now()
+	metadata, err := c.cacheIndexMetadata(ctx)
+	if err != nil {
+		return false, err
+	}
 
-		metadata, err := c.cacheIndexMetadata(ctx)
-		if err != nil {
-			return err
-		}
+	held := map[string]bool{}
+	pointers := map[string]*record{}
+	generations := map[string][]*record{}
 
-		held := map[string]bool{}
-		pointers := map[string]*record{}
-		generations := map[string][]*record{}
-
-		for name, value := range metadata {
-			switch {
-			case strings.HasPrefix(name, cacheMetaPrefix+"active."):
-				var active cacheActive
-				// A JOB HOLDS ITS KEY, whichever generation it cloned: its publication expects
-				// the key's pointer, which a mark would have the pass remove.
-				if json.Unmarshal([]byte(value), &active) == nil && now.Before(active.Expires) {
-					held[active.Key] = true
-				}
-			case strings.HasPrefix(name, cacheMetaPrefix+"pointer."):
-				var pointer cachePointer
-				if json.Unmarshal([]byte(value), &pointer) == nil && inScope(pointer.Key) {
-					pointers[pointer.Key] = &record{name: name, record: pointer}
-				}
-			case strings.HasPrefix(name, cacheMetaPrefix+"generation."):
-				var generation cachePointer
-				if json.Unmarshal([]byte(value), &generation) == nil && inScope(generation.Key) {
-					generations[generation.Key] = append(generations[generation.Key], &record{name: name, record: generation})
-				}
+	for name, value := range metadata {
+		switch {
+		case strings.HasPrefix(name, cacheMetaPrefix+"active."):
+			var active cacheActive
+			// A JOB HOLDS ITS KEY, whichever generation it cloned: its publication expects
+			// the key's pointer, which a mark would have the pass remove.
+			if json.Unmarshal([]byte(value), &active) == nil && now.Before(active.Expires) {
+				held[active.Key] = true
+			}
+		case strings.HasPrefix(name, cacheMetaPrefix+"pointer."):
+			var pointer cachePointer
+			if json.Unmarshal([]byte(value), &pointer) == nil && pass.inScope(pointer.Key) {
+				pointers[pointer.Key] = &record{name: name, record: pointer}
+			}
+		case strings.HasPrefix(name, cacheMetaPrefix+"generation."):
+			var generation cachePointer
+			if json.Unmarshal([]byte(value), &generation) == nil && pass.inScope(generation.Key) {
+				generations[generation.Key] = append(generations[generation.Key], &record{name: name, record: generation})
 			}
 		}
+	}
 
-		write := func(r *record, mark bool) error {
-			if r.record.Expired == mark {
-				return nil
-			}
-
-			r.record.Expired = mark
-
-			return c.writeJSON(ctx, r.name, r.record)
+	write := func(r *record, mark bool) error {
+		if r.record.Expired == mark {
+			return nil
 		}
 
-		keys := slices.Collect(maps.Keys(pointers))
-		for key := range generations {
-			if _, ok := pointers[key]; !ok {
-				keys = append(keys, key)
-			}
+		r.record.Expired = mark
+
+		return c.writeJSON(ctx, r.name, r.record)
+	}
+
+	keys := slices.Collect(maps.Keys(pointers))
+	for key := range generations {
+		if _, ok := pointers[key]; !ok {
+			keys = append(keys, key)
+		}
+	}
+
+	slices.Sort(keys)
+
+	settled := false
+
+	for _, key := range keys {
+		if key <= pass.after {
+			continue
 		}
 
-		slices.Sort(keys)
+		// WITHIN ITS BUDGET, every writer waiting on this lock, and between keys alone, so a
+		// key is never left half marked by it; the next pass finishes the rest.
+		holding := c.now().Sub(started)
+		if pass.spent+holding >= quotaMarkBudget {
+			return true, ErrQuotaMarkBudget
+		}
 
-		for _, key := range keys {
-			// WITHIN ITS BUDGET, every writer waiting on this lock, and between keys alone, so a
-			// key is never left half marked by it; the next pass finishes the rest.
-			if c.now().Sub(started) >= quotaMarkBudget {
-				return ErrQuotaMarkBudget
-			}
+		if settled && holding >= evictionHoldLimit {
+			return true, nil
+		}
 
-			pointer, hasPointer := pointers[key]
-			if !hasPointer {
-				// A KEY WITH NO POINTER A MARK OF WHICH STANDS IS GOING, and its whole lineage
-				// with it, should a mark have been cut short.
-				if !slices.ContainsFunc(generations[key], func(r *record) bool { return r.record.Expired }) {
-					continue
-				}
+		settled, pass.after = true, key
 
-				for _, r := range generations[key] {
-					if err := write(r, true); err != nil {
-						return err
-					}
-				}
-
+		pointer, hasPointer := pointers[key]
+		if !hasPointer {
+			// A KEY WITH NO POINTER A MARK OF WHICH STANDS IS GOING, and its whole lineage
+			// with it, should a mark have been cut short.
+			if !slices.ContainsFunc(generations[key], func(r *record) bool { return r.record.Expired }) {
 				continue
 			}
 
-			// ITS LAST USE IS ITS POINTER'S OR ITS CURRENT GENERATION'S, which a clone by name
-			// refreshes alone.
-			used := pointer.record.UsedAt
-			for _, g := range generations[key] {
-				if g.record.Generation == pointer.record.Generation && g.record.UsedAt.After(used) {
-					used = g.record.UsedAt
+			for _, r := range generations[key] {
+				if err := write(r, true); err != nil {
+					return false, err
 				}
 			}
 
-			lastUsed, ok := wanted[key]
-			mark := ok && !used.After(lastUsed) && now.Sub(used) >= supersededGrace && !held[key]
+			continue
+		}
 
-			// THE POINTER LAST WHEN MARKING AND FIRST WHEN WITHDRAWING, so a write that fails
-			// leaves the pointer unmarked, which keeps its generation and its key in the next
-			// pass, never a marked pointer the full pass removes ahead of a lineage left unmarked.
-			order := append(slices.Clone(generations[key]), pointer)
-			if !mark {
-				order = append([]*record{pointer}, generations[key]...)
-			}
-
-			for _, r := range order {
-				if err := write(r, mark); err != nil {
-					return err
-				}
-			}
-
-			if mark {
-				marked = append(marked, key)
+		// ITS LAST USE IS ITS POINTER'S OR ITS CURRENT GENERATION'S, which a clone by name
+		// refreshes alone.
+		used := pointer.record.UsedAt
+		for _, g := range generations[key] {
+			if g.record.Generation == pointer.record.Generation && g.record.UsedAt.After(used) {
+				used = g.record.UsedAt
 			}
 		}
 
-		return nil
-	})
+		lastUsed, ok := pass.wanted[key]
+		mark := ok && !used.After(lastUsed) && now.Sub(used) >= supersededGrace && !held[key]
 
-	return marked, err
+		// THE POINTER LAST WHEN MARKING AND FIRST WHEN WITHDRAWING, so a write that fails
+		// leaves the pointer unmarked, which keeps its generation and its key in the next
+		// pass, never a marked pointer the full pass removes ahead of a lineage left unmarked.
+		order := append(slices.Clone(generations[key]), pointer)
+		if !mark {
+			order = append([]*record{pointer}, generations[key]...)
+		}
+
+		for _, r := range order {
+			if err := write(r, mark); err != nil {
+				return false, err
+			}
+		}
+
+		if mark {
+			*marked = append(*marked, key)
+		}
+	}
+
+	return false, nil
 }
 
-// quotaMarkBudget bounds how long one SetQuotaMarks holds the cache lock, which every writer
-// waits on for at most cacheLockWaitLimit.
+// quotaMarkBudget bounds how long one SetQuotaMarks holds the cache lock, its holds together.
 const quotaMarkBudget = time.Minute
 
 // ErrQuotaMarkBudget says SetQuotaMarks stopped at its budget, what it answers marked and

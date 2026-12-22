@@ -321,7 +321,7 @@ func (s *CacheService) handOver(
 // request, which names its own deadline, as asked's rule says, judged by its deadline's time.
 func (s *CacheService) countedPublication(ctx context.Context, session, op string, err error) {
 	if s.breaker != nil && deadline.Timeout(err) && deadline.Passed(ctx, time.Now()) == nil {
-		s.breaker.failed(storeCall{op: op, who: session}, lease.CacheStoreTimeout)
+		s.breaker.failed(storeCall{op: op, who: session}, lease.CacheStoreTimeout, err)
 	}
 }
 

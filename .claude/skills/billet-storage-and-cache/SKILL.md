@@ -31,6 +31,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A recorded device number is never acted on until the kernel's table proves it is still the volume's.**
 - **A discard is storage, not compute, and never runs on the node's command path (#223).**
 - **On Ceph, a discard moves to the trash and the node's sweep deletes (#280, #292).**
+- **The cache index's lock is never held longer than a few seconds by background work.**
 - **A superseded generation outlives its last use by an hour, not its key's retention (#799).**
 - **A candidate is named in its session's record before it is made, and one its publication gave up goes (#1523).**
 - **Past a fill of the pool, the generations unused longest go ahead of their retention.**
