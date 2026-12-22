@@ -6,6 +6,14 @@ A Firecracker job boots a **golden image**: a root filesystem based on Ubuntu 24
 
 GitHub does not publish the image its hosted runners boot; it publishes the recipe. billet vendors GitHub's own toolset for each machine, `toolset-2404.json` and `toolset-2404-arm64.json`, pinned by digest, and builds from it, so a workflow that assumes something a hosted runner has (`openssh-client`, a particular Python minor, five JDKs, the node/go/Python/Ruby toolcache, and on x64 PyPy, which GitHub's arm64 image does not carry) finds it here, on x64 and arm64 alike. The image leaves out what billet may not redistribute (on x64 the Android SDK, the CodeQL bundle, Firefox, Google Chrome and Microsoft Edge; on arm64 Firefox, the one of them GitHub's arm64 template installs), which a deployment that accepts them installs before it imports the image ([below](#components-the-image-leaves-out)), and carries what GitHub installs outside its declaration (Git LFS, yq, the AWS and Kubernetes tools, Podman, MySQL, PostgreSQL, Composer and the rest ADR-005 lists), as a hosted runner does, and is about 41 GiB used on x64 (2026-11-04); [ADR-005](../reference/decisions/adr-005-runner-image-parity.md) records what parity costs, and [ADR-014](../reference/decisions/adr-014-guest-image-from-githubs-template.md) how the guest image builds from GitHub's own template, browsers and their drivers included.
 
+### Where a job's apt fetches from
+
+On x64, apt asks `archive.ubuntu.com` first and `mirrors.edge.kernel.org` only when the archive fails: it refuses connections, answers an error, or does not answer within 15 seconds. The layout is the one GitHub's own Ubuntu 24.04 image has (its template at billet's pinned commit, read 2026-12-22), `ubuntu.sources` naming a list in `/etc/apt/apt-mirrors.txt`, so what a workflow does to a hosted runner's sources does the same here: `add-apt-repository` and a source file of the job's own work beside it, and a step that points apt at another mirror edits `/etc/apt/apt-mirrors.txt`, not `ubuntu.sources`. On arm64 there is one site, `ports.ubuntu.com`.
+
+**A slow archive is waited for.** apt moves on from a mirror that fails, never from one that is only slow, so while `archive.ubuntu.com` crawls, so does `apt-get update`. A deployment with a mirror nearer to it can put that first in a step of its own: `sudo sed -i '1i http://mirror.example/ubuntu/\tpriority:0' /etc/apt/apt-mirrors.txt`.
+
+Images published before v0.89 name both mirrors on one line, and every update there waits for the slower of the two. A deployment gets the change with its next guest image.
+
 ## Pull, verify, promote
 
 ```bash

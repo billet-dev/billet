@@ -2173,6 +2173,40 @@ else
         hosted runner succeeds"
 fi
 
+# --- apt's sources ---------------------------------------------------------
+
+# apt_source_faults ROOT MACHINE prints what is wrong with the image's Ubuntu source, or
+# nothing. The x64 guest asks one mirror first and the next only when it fails (#2423):
+# ubuntu.sources names the list alone, the list gives each mirror a priority of its own,
+# and the delay before a retry is off, without which the list can hang apt. Two URIs on
+# one line would make every job's update wait for the slower mirror.
+apt_source_faults() {
+	local root=$1 machine=$2 uris
+	uris=$(sed -n 's/^URIs: //p' "$root/etc/apt/sources.list.d/ubuntu.sources") || {
+		echo "ubuntu.sources could not be read"
+		return 0
+	}
+	if [ "$machine" = aarch64 ]; then
+		[ "$uris" = https://ports.ubuntu.com/ubuntu-ports/ ] || echo "ubuntu.sources names $uris, not the ports archive"
+		return 0
+	fi
+	[ "$uris" = mirror+file:/etc/apt/apt-mirrors.txt ] || echo "ubuntu.sources names $uris, not the mirror list"
+	if ! cmp -s "$root/etc/apt/apt-mirrors.txt" <(printf '%s\tpriority:%s\n' \
+		https://archive.ubuntu.com/ubuntu/ 1 https://mirrors.edge.kernel.org/ubuntu/ 2); then
+		echo "apt-mirrors.txt is not the archive first and the kernel.org mirror second"
+	fi
+	cmp -s "$root/etc/apt/apt.conf.d/90billet-mirrors" <(printf 'Acquire::Retries::Delay "false";\n') ||
+		echo "90billet-mirrors does not turn off apt's delay before a retry"
+}
+
+if ! apt_faults=$(apt_source_faults "$MNT" "$GUEST_MACHINE"); then
+	fail "the image's apt sources could not be checked"
+elif [ -n "$apt_faults" ]; then
+	fail "the image's apt sources: $apt_faults"
+else
+	pass "apt asks one Ubuntu mirror first, and another only when it fails"
+fi
+
 # --- the toolcache ---------------------------------------------------------
 
 # check_toolcache_entries walks what is under each tool: a full semver, the machine's

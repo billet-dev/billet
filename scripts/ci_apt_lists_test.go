@@ -80,7 +80,7 @@ func TestTheHostLifecycleJobRefreshesAptBeforeItsFirstGate(t *testing.T) {
 // update or a download, up to three attempts, each sent TERM after three minutes
 // and KILL ten seconds later.
 const aptFetch = `apt_fetch() { for attempt in 1 2 3; do sudo timeout -v -k 10 180 apt-get ` +
-	`-o Acquire::Retries=3 "$@" && return 0; [ "$attempt" -lt 3 ] && sleep $((attempt * 10)); done; return 1; }`
+	`-o Acquire::Retries=3 -o Acquire::Retries::Delay=false "$@" && return 0; [ "$attempt" -lt 3 ] && sleep $((attempt * 10)); done; return 1; }`
 
 // ubuntuOnly is ci.yml's choice of the sources an update asks, character for character:
 // Ubuntu's own alone, named as the only source list with list cleanup off, or every source

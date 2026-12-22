@@ -218,7 +218,7 @@ prepare_system_tests_rootflags() {
 # billet's apt source names two HTTPS mirrors as two repositories rather than
 # GitHub's mirror list; install_cloud_base in build-guest-image.sh writes it.
 # install-apt-common.sh is the first step that runs the apt tests.
-prepare_apt_tests_two_mirrors() {
+prepare_apt_tests_regional_mirrors() {
 	skip_upstream_test /imagegeneration/tests/Apt.Tests.ps1 \
 		"Apt sources resolve through the mirror list"
 }
@@ -469,7 +469,7 @@ ENTRIES
 			"    # billet: the Android environment is written by each deployment's completion (#584)"
 }
 
-prepares=" waagent-conf docker-daemon build-user system-tests-virtio system-tests-rootflags apt-tests-two-mirrors grub-absent codeql-per-deployment components-per-deployment github-api-credentials "
+prepares=" waagent-conf docker-daemon build-user system-tests-virtio system-tests-rootflags apt-tests-regional-mirrors grub-absent codeql-per-deployment components-per-deployment github-api-credentials "
 
 staging=$(mktemp -d)
 # THE CREDENTIAL GOES WHATEVER HAPPENED: a refused prepare, a failed step or a

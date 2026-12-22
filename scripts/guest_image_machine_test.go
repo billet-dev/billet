@@ -115,7 +115,6 @@ func TestTheBuildAndTheGateChooseTheSameGuestForEachMachine(t *testing.T) {
 				"SCOPE": "guest-x64", "PLAN_NAME": "plan.json", "TOOLSET_NAME": "toolset-2404.json",
 				"TOOLSET_PIN_KEY": "x64", "RUNNER_PLATFORM": "linux-x64", "GUEST_GOARCH": "amd64",
 				"TOOLCACHE_ARCH": "x64", "BASE_ARCH": "amd64", "IMAGE_NAME_DEFAULT": "ubuntu-2404-x64",
-				"APT_URIS": "https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/",
 			},
 			gate: map[string]string{
 				"GUEST_MACHINE": "x86_64", "TOOLSET_NAME": "toolset-2404.json", "PLAN_NAME": "plan.json",
@@ -128,7 +127,6 @@ func TestTheBuildAndTheGateChooseTheSameGuestForEachMachine(t *testing.T) {
 				"SCOPE": "guest-arm64", "PLAN_NAME": "plan-arm64.json", "TOOLSET_NAME": "toolset-2404-arm64.json",
 				"TOOLSET_PIN_KEY": "arm64", "RUNNER_PLATFORM": "linux-arm64", "GUEST_GOARCH": "arm64",
 				"TOOLCACHE_ARCH": "arm64", "BASE_ARCH": "arm64", "IMAGE_NAME_DEFAULT": "ubuntu-2404-arm64",
-				"APT_URIS": "https://ports.ubuntu.com/ubuntu-ports/",
 			},
 			gate: map[string]string{
 				"GUEST_MACHINE": "aarch64", "TOOLSET_NAME": "toolset-2404-arm64.json", "PLAN_NAME": "plan-arm64.json",
@@ -142,7 +140,7 @@ func TestTheBuildAndTheGateChooseTheSameGuestForEachMachine(t *testing.T) {
 			machine: "riscv64",
 			build: map[string]string{
 				"SCOPE": "", "PLAN_NAME": "", "TOOLSET_NAME": "", "TOOLSET_PIN_KEY": "", "RUNNER_PLATFORM": "",
-				"GUEST_GOARCH": "", "TOOLCACHE_ARCH": "", "BASE_ARCH": "", "IMAGE_NAME_DEFAULT": "", "APT_URIS": "",
+				"GUEST_GOARCH": "", "TOOLCACHE_ARCH": "", "BASE_ARCH": "", "IMAGE_NAME_DEFAULT": "",
 			},
 			gate: map[string]string{
 				"GUEST_MACHINE": "", "TOOLSET_NAME": "", "PLAN_NAME": "", "TOOLCACHE_ARCH": "", "JAVA_ARCH": "",
@@ -329,7 +327,7 @@ func TestTheBaseFilesystemAndItsSourceAreChosenByTheMachine(t *testing.T) {
 	for machine, want := range map[string]struct{ file, uris string }{
 		"x86_64": {
 			"ubuntu-24.04-server-cloudimg-amd64-root.tar.xz",
-			"URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/\n",
+			"URIs: mirror+file:/etc/apt/apt-mirrors.txt\n",
 		},
 		"aarch64": {
 			"ubuntu-24.04-server-cloudimg-arm64-root.tar.xz",
@@ -339,7 +337,7 @@ func TestTheBaseFilesystemAndItsSourceAreChosenByTheMachine(t *testing.T) {
 		t.Run(machine, func(t *testing.T) {
 			t.Parallel()
 
-			values := machineValues(t, build, machine, "BASE_ARCH", "APT_URIS")
+			values := machineValues(t, build, machine, "BASE_ARCH")
 			shims := t.TempDir()
 			record := filepath.Join(shims, "url")
 			writeFile(t, filepath.Join(shims, "curl"), "#!/bin/sh\nfor a in \"$@\"; do last=$a; done\n"+
@@ -355,8 +353,8 @@ func TestTheBaseFilesystemAndItsSourceAreChosenByTheMachine(t *testing.T) {
 			}
 
 			script := "#!/usr/bin/env bash\nset -euo pipefail\nSCRIPT_DIR=" + here + "\nSUITE=noble\nBASE_ARCH=" +
-				values["BASE_ARCH"] + "\nAPT_URIS='" + values["APT_URIS"] + "'\nWORK=" + t.TempDir() + "\n" +
-				guestImageFunction(t, "write_apt_sources") + "\n" + guestImageFunction(t, "install_cloud_base") +
+				values["BASE_ARCH"] + "\nWORK=" + t.TempDir() + "\n" +
+				guestImageFunction(t, "install_cloud_base") +
 				"\ninstall_cloud_base " + rootfs + "\n"
 			path := filepath.Join(t.TempDir(), "base.sh")
 
