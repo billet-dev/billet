@@ -266,7 +266,9 @@ func TestRealChromeWithoutTheFilterIsFoundNotToRefuse(t *testing.T) {
 
 					var asks int
 
-					if r.eval(t, front, "asks", &asks); asks != (i+1)*c.asks {
+					r.eval(t, front, "asks", &asks)
+
+					if asks != (i+1)*c.asks {
 						t.Errorf("by %s the page had asked %d times, want %d", what, asks, (i+1)*c.asks)
 					}
 

@@ -2004,6 +2004,8 @@ func askPasskey(ctx context.Context, c cdpCaller, session, what string) (string,
 		switch {
 		case err != nil:
 			return "", err
+		case said == "unsettled":
+			return "", errors.New("guestbrowser: a passkey request did not end when it was aborted")
 		case said == "waiting" && again:
 			again = false
 		case said == passkeyUnready && time.Now().Before(until):
