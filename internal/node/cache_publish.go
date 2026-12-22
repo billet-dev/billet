@@ -233,8 +233,12 @@ func (s *CacheService) publishDeferred(
 	// already settles a publication an earlier attempt made and did not hear of.
 	already := func() (bool, error) {
 		journal.Phase = phasePublished
+		err := errors.Join(s.releaseWriter(ctx, lease, fence), s.persistSession(session))
+		if attachment.Ref != "" {
+			s.recordRefQuota(ctx, session)
+		}
 
-		return true, errors.Join(s.releaseWriter(ctx, lease, fence), s.persistSession(session))
+		return true, err
 	}
 	if currentErr == nil && current == candidate.Generation {
 		return already()
@@ -275,8 +279,8 @@ func (s *CacheService) publishDeferred(
 			s.log.Warn("could not release a cache writer", "key", key, "error", err)
 		}
 
-		return abandon(fmt.Sprintf("the key holds generation %q, published since this volume was cloned from %q",
-			moved.Current, moved.Expected))
+		// THE STORE'S WHOLE ANSWER, which can carry a lock it could not let go of.
+		return abandon(fmt.Sprintf("another job published the key since this volume was cloned: %v", err))
 	}
 	if err != nil {
 		journal.Phase = phaseSnapshotted
@@ -306,8 +310,14 @@ func (s *CacheService) publishDeferred(
 // failed in that pass (a writer not released, a session not recorded), nil if nothing did.
 type publicationRetry struct{ refused, beside error }
 
-func (r *publicationRetry) Error() string   { return errors.Join(r.refused, r.beside).Error() }
-func (r *publicationRetry) Unwrap() []error { return []error{r.refused, r.beside} }
+func (r *publicationRetry) Error() string { return errors.Join(r.refused, r.beside).Error() }
+func (r *publicationRetry) Unwrap() []error {
+	if r.beside == nil {
+		return []error{r.refused}
+	}
+
+	return []error{r.refused, r.beside}
+}
 
 func retryPublication(refused, beside error) error {
 	return &publicationRetry{refused: refused, beside: beside}
@@ -322,17 +332,21 @@ var errStoreNotAsked = errors.New("the cache store has stopped answering, so it 
 func (s *CacheService) sayRetry(
 	ctx context.Context, session *cacheSession, slot int, attachment *cacheAttachment, err error,
 ) {
-	said := &attachment.retrySaid
-	if err == nil {
-		said, err = &attachment.waitSaid, errStoreNotAsked
-	}
-
 	level := slog.LevelWarn
-	if retry, ok := errors.AsType[*publicationRetry](err); *said && (errors.Is(err, errStoreNotAsked) ||
-		ok && retry.beside == nil) {
-		level = slog.LevelDebug
+	repeat := func(said *bool) {
+		if *said {
+			level = slog.LevelDebug
+		}
+		*said = true
 	}
-	*said = true
+	if err == nil {
+		err = errStoreNotAsked
+		repeat(&attachment.waitSaid)
+	} else if retry, ok := errors.AsType[*publicationRetry](err); ok && retry.beside == nil {
+		repeat(&attachment.retrySaid)
+	} else if ok {
+		attachment.retrySaid = true
+	}
 	s.log.Log(ctx, level, "could not yet publish a cache a completed job wrote; will retry",
 		"instance", session.instance, "slot", slot, "error", err)
 }

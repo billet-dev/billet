@@ -65,7 +65,7 @@ func TestADeferredPublicationWhoseKeyMovedOnIsGivenUpAtOnce(t *testing.T) {
 		t.Errorf("the writer was left held: %v, released %v", storage.writers, storage.released)
 	}
 	if n := strings.Count(logged.String(), "\n"); n != 1 || !strings.Contains(logged.String(), "failed_attempts=1") ||
-		!strings.Contains(logged.String(), `holds generation \"newer\", published since this volume was cloned from \"cloned\"`) {
+		!strings.Contains(logged.String(), `is at generation \"newer\", not \"cloned\"`) {
 		t.Errorf("logged %d line(s), want one naming both generations and the attempts: %s", n, logged.String())
 	}
 }
@@ -177,13 +177,14 @@ func TestASaidRetryHidesNothingElse(t *testing.T) {
 		err      error
 		warnings int
 	}{
-		{"the first failure", retryPublication(refused, nil), 1},
-		{"the same again", retryPublication(refused, nil), 1},
-		{"a writer not released", retryPublication(refused, errors.New("release: rbd: busy")), 2},
-		{"a session not recorded", errors.New("write session: no space left"), 3},
-		{"the breaker opening", nil, 4},
-		{"the breaker still open", nil, 4},
-		{"the publication alone again", retryPublication(refused, nil), 4},
+		{"a session not recorded", errors.New("write session: no space left"), 1},
+		{"the first refusal", retryPublication(refused, nil), 2},
+		{"the same again", retryPublication(refused, nil), 2},
+		{"a writer not released", retryPublication(refused, errors.New("release: rbd: busy")), 3},
+		{"a session not recorded again", errors.New("write session: no space left"), 4},
+		{"the breaker opening", nil, 5},
+		{"the breaker still open", nil, 5},
+		{"the refusal alone again", retryPublication(refused, nil), 5},
 	} {
 		service.sayRetry(t.Context(), session, 0, attachment, step.err)
 		if n := retriesSaid(logged, slog.LevelWarn); n != step.warnings {
@@ -194,8 +195,15 @@ func TestASaidRetryHidesNothingElse(t *testing.T) {
 
 // deafStore publishes and loses the answer once, and cannot look the pointer up after.
 type deafStore struct {
-	*fakeCacheStore
-	deaf bool
+	*namingStore
+	deaf   bool
+	quotas int
+}
+
+func (d *deafStore) RecordRefQuota(context.Context, string, int64) error {
+	d.quotas++
+
+	return nil
 }
 
 func (d *deafStore) Current(ctx context.Context, key string) (string, error) {
@@ -203,13 +211,13 @@ func (d *deafStore) Current(ctx context.Context, key string) (string, error) {
 		return "", errors.New("rbd did not answer")
 	}
 
-	return d.fakeCacheStore.Current(ctx, key)
+	return d.namingStore.Current(ctx, key)
 }
 
 func (d *deafStore) PublishCAS(ctx context.Context, key, expected string, candidate storecontract.Candidate,
 	lease storecontract.WriterLease, fence storecontract.FencingToken,
 ) error {
-	err := d.fakeCacheStore.PublishCAS(ctx, key, expected, candidate, lease, fence)
+	err := d.namingStore.PublishCAS(ctx, key, expected, candidate, lease, fence)
 	if err == nil {
 		d.deaf = true
 
@@ -220,23 +228,51 @@ func (d *deafStore) PublishCAS(ctx context.Context, key, expected string, candid
 }
 
 // ITS OWN PUBLICATION IS NOT ANOTHER'S. One that landed unheard is refused by the pointer
-// it moved, and is recorded as published.
+// it moved, is recorded as published as any other is, and keeps its candidate.
 func TestAPublicationThatLandedUnheardIsNotSuperseded(t *testing.T) {
 	t.Parallel()
 
-	service, storage, session, attachment, logged := deferredSticky(t, publicationCAS)
-	service.store = &deafStore{fakeCacheStore: storage}
-
-	session.mu.Lock()
-	defer session.mu.Unlock()
-	if done, err := service.publishDeferred(t.Context(), session, 0, attachment); done || err == nil {
-		t.Fatalf("the unheard pass answered done %v, %v; want it owed", done, err)
+	storage := &deafStore{namingStore: &namingStore{fakeCacheStore: &fakeCacheStore{}}}
+	cache := defaultBranchCache()
+	cache.RefQuota = 1 << 30
+	service, token, instance := scopedService(t, provider.TrustUntrusted, cache, nil, storage)
+	var logged bytes.Buffer
+	service.log = slog.New(slog.NewTextHandler(&logged, nil))
+	storage.current = "cloned"
+	attachAndCommit(t, service, token)
+	if err := service.SettleCompleted(t.Context(), instance, true, publishingAuthority()); err != nil {
+		t.Fatalf("SettleCompleted: %v", err)
 	}
-	done, err := service.publishDeferred(t.Context(), session, 0, attachment)
-	if err != nil || !done || attachment.Journal.Phase != phasePublished || storage.current != "next" ||
-		storage.published != 2 || len(storage.writers) != 0 || strings.Contains(logged.String(), "abandoned") {
-		t.Errorf("done %v, %v, journal %+v, pointer %q, asked %d time(s), writers %v; want it published: %s",
-			done, err, attachment.Journal, storage.current, storage.published, storage.writers, logged.String())
+	// A REF-SCOPED ONE, once its completion was granted, so that its quota is owed too.
+	service.mu.Lock()
+	session := service.byToken[token]
+	service.mu.Unlock()
+	session.mu.Lock()
+	for _, attachment := range session.slots {
+		if attachment != nil {
+			attachment.Ref = "refs/pull/1/merge"
+		}
+	}
+	session.mu.Unlock()
+
+	if err := service.Close(t.Context(), instance); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := service.RetryClosed(t.Context()); !OnlyPublicationsPending(err) || !storage.deaf {
+		t.Fatalf("the unheard pass answered %v, landed %v; want it owed", err, storage.deaf)
+	}
+	if err := service.RetryClosed(t.Context()); err != nil {
+		t.Fatalf("the next pass answered %v, want it settled", err)
+	}
+
+	service.mu.Lock()
+	held := len(service.byInstance)
+	service.mu.Unlock()
+	if held != 0 || storage.published != 2 || storage.current != "next" || len(storage.writers) != 0 ||
+		len(storage.discards) != 0 || storage.quotas != 1 || strings.Contains(logged.String(), "abandoned") {
+		t.Errorf("%d session(s) held, asked %d time(s), pointer %q, writers %v, discarded %v, %d quota(s) recorded; "+
+			"want it published once and settled: %s", held, storage.published, storage.current, storage.writers,
+			storage.discards, storage.quotas, logged.String())
 	}
 }
 
