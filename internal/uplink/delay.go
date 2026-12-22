@@ -123,6 +123,15 @@ func (d *Delays) Observe(asked []string, answered map[string]time.Duration) Samp
 	return s
 }
 
+// rebase takes each round trip named as its reflector's baseline.
+func (d *Delays) rebase(to map[string]time.Duration) {
+	for reflector, rtt := range to {
+		if _, known := d.baseline[reflector]; known {
+			d.baseline[reflector] = rtt
+		}
+	}
+}
+
 // reachedByMost is the rise a strict majority of the counted reflectors reach.
 //
 // A DELAY IS DECLARED ONLY WHEN THAT MANY SEE IT, so one slow or vanished
