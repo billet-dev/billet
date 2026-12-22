@@ -781,14 +781,6 @@ func TestAStopSupersededBeforeItsDrainNeverRegistersAgain(t *testing.T) {
 		t.Fatal("the stop never asked to recover, so nothing superseded it")
 	}
 
-	if n := sent.count("/v1/nodes/n1/poll"); n != 0 {
-		t.Fatalf("a superseded stop polled %d times", n)
-	}
-
-	if n := b.sent("/v1/register"); n != 0 {
-		t.Fatalf("a superseded stop registered with B %d times", n)
-	}
-
 	if n := compute.supersededCount(); n != 1 {
 		t.Fatalf("what runs here was handed to custody %d times, want once", n)
 	}
@@ -802,6 +794,15 @@ func TestAStopSupersededBeforeItsDrainNeverRegistersAgain(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("the stop did not end once nothing was held")
+	}
+
+	// ONCE THE STOP HAS ENDED, so nothing its shutdown sends is missed.
+	if n := sent.count("/v1/nodes/n1/poll"); n != 0 {
+		t.Fatalf("a superseded stop polled %d times", n)
+	}
+
+	if n := b.sent("/v1/register"); n != 0 {
+		t.Fatalf("a superseded stop registered with B %d times", n)
 	}
 
 	assertSupersededStop(t, a, endings())
