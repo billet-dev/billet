@@ -124,7 +124,8 @@ func TestACompactionHoldsWhatItsSourceHolds(t *testing.T) {
 	}
 
 	c, err := New(config.CephConfig{
-		ConfPath: cluster.ConfPath, User: config.DefaultCephUser, CachePool: pool, ImagePool: "billet-test-unused",
+		ConfPath: cluster.ConfPath, FSID: cluster.FSID, User: config.DefaultCephUser, CachePool: pool,
+		ImagePool: "billet-test-unused",
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

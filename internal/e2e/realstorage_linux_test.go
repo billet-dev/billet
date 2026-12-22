@@ -37,9 +37,10 @@ type steeredProvider struct {
 	reclaimed atomic.Bool
 	discards  refusal
 
-	mu            sync.Mutex
-	held          string
-	entered, free chan struct{}
+	mu    sync.Mutex
+	held  string
+	enter func()
+	free  chan struct{}
 }
 
 // refusal is a step refused, before it touches anything, while it is on, and how often it was.
@@ -100,14 +101,12 @@ func (p *steeredProvider) DiscardWorkspace(ctx context.Context, ws, volume strin
 
 func (p *steeredProvider) Destroy(ctx context.Context, id string) (provider.Teardown, error) {
 	p.mu.Lock()
-	held, entered, free := p.held == id, p.entered, p.free
-	if held {
-		p.held = ""
-	}
+	held, enter, free := p.held == id, p.enter, p.free
 	p.mu.Unlock()
 
+	// EVERY TRY OF IT WAITS, so one whose caller gave up is not followed by one that goes through.
 	if held {
-		close(entered)
+		enter()
 
 		select {
 		case <-free:
@@ -119,14 +118,15 @@ func (p *steeredProvider) Destroy(ctx context.Context, id string) (provider.Tear
 	return p.Provider.Destroy(ctx, id)
 }
 
-// holdDestroy holds the next destroy of the instance id: entered closes as it begins, and let lets it go on.
+// holdDestroy holds every destroy of the instance id: entered closes as the first begins, and let lets them go on.
 func (p *steeredProvider) holdDestroy(id string) (entered <-chan struct{}, let func()) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	p.held, p.entered, p.free = id, make(chan struct{}), make(chan struct{})
+	begun, free := make(chan struct{}), make(chan struct{})
+	p.held, p.enter, p.free = id, sync.OnceFunc(func() { close(begun) }), free
 
-	return p.entered, sync.OnceFunc(func() { close(p.free) })
+	return begun, sync.OnceFunc(func() { close(free) })
 }
 
 // poolNames is every name the cache pool holds, its trash's among them, read on ctx so a cleanup can ask.
@@ -183,6 +183,14 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 		return
 	}
 
+	if env.ceph.FSID == "" {
+		t.Fatal("the test's cluster was not proved, and what this test removes is removed from that one alone")
+	}
+
+	if _, generation, _ := strings.Cut(env.image, "@"); generation == "" || generation == "verified" {
+		t.Fatalf("BILLET_TEST_GOLDEN_IMAGE is %s, and this test measures the generation it builds: name one", env.image)
+	}
+
 	// provisioned is what the store says an image's size is, decoded into a value of its own.
 	provisioned := func(image string) int64 {
 		t.Helper()
@@ -199,14 +207,6 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 	}
 
 	root := provisioned(env.ceph.ImagePool + "/" + env.image)
-
-	if env.ceph.FSID == "" {
-		t.Fatal("the test's cluster was not proved, and what this test removes is removed from that one alone")
-	}
-
-	if strings.HasSuffix(env.image, "@verified") {
-		t.Fatal("BILLET_TEST_GOLDEN_IMAGE names @verified, and this test measures the generation it builds: name one")
-	}
 
 	// THE CHECKOUT env.build GIVES A WORKSPACE.
 	const checkout = int64(config.GiB)
@@ -254,13 +254,33 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 		}
 
 		for _, g := range goldens {
-			if g.BuilderCompute != "" {
-				mine = append(mine, g.BuilderCompute)
-
-				env.purgeTrashed(t, ctx, provider.InstanceName(g.BuilderCompute))
-				env.removeGolden(t, g)
-				env.purgeTrashed(t, ctx, "golden-"+g.BuilderCompute)
+			if g.BuilderCompute == "" {
+				continue
 			}
+
+			mine = append(mine, g.BuilderCompute)
+
+			builder := provider.InstanceName(g.BuilderCompute)
+			mine = append(mine, builder)
+
+			// ITS FAMILY ONLY ONCE ITS BUILDER IS PROVED ENDED, by the provider's own reclaim, which refuses it
+			// otherwise.
+			if _, err := steered.Provider.Destroy(ctx, builder); err != nil {
+				t.Errorf("cleanup: destroy a golden's builder, whose family is left: %v", err)
+
+				continue
+			}
+
+			env.purgeTrashed(t, ctx, builder)
+
+			if err := steered.Provider.ReclaimGolden(ctx, g.BuilderCompute); err != nil {
+				t.Errorf("cleanup: reclaim the golden of %s, which is left: %v", builder, err)
+
+				continue
+			}
+
+			env.removeGolden(t, g)
+			env.purgeTrashed(t, ctx, "golden-"+g.BuilderCompute)
 		}
 
 		names, err := env.poolNames(ctx)
@@ -377,7 +397,8 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 	stillCharged := func(when string, inStore bool) {
 		t.Helper()
 
-		if got, is := charged(), env.volumeListed(t, family); got != root || is != inStore {
+		if got, is := charged(), env.volumeListed(t, family); got != root || is != inStore ||
+			!inStore && (env.volumeListed(t, family+"-state") || env.volumeListed(t, family+"-memory")) {
 			t.Fatalf("%s, the failed build is charged %d with its family in the store %t, want %d and %t", when, got, is,
 				root, inStore)
 		}
@@ -435,10 +456,12 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 		t.Helper()
 
 		waitUntilWithin(t, 3*time.Minute, "workspace "+ws.Name+" to run", func() bool {
-			return workspaceIn(t, s, ws.ID).State == workspace.StateRunning
+			ws = workspaceIn(t, s, ws.ID)
+
+			return ws.State == workspace.StateRunning
 		})
 
-		return workspaceIn(t, s, ws.ID)
+		return ws
 	}
 
 	// 4. ONE FITS, AND THE NEXT IS REFUSED WITHOUT TOUCHING IT.

@@ -1,6 +1,7 @@
 package realsandbox
 
 import (
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -41,13 +42,28 @@ func reads(commands [][]string, words []string) bool {
 	})
 }
 
-// monitorList is what a pin gives -m, as the store's pinFrom writes it: each monitor's
-// addresses in brackets, a protocol, an address and a port. Nothing else is repeated in a
-// message.
-var monitorList = regexp.MustCompile(`^\[` + monitorAddr + `(,` + monitorAddr + `)*\](,\[` + monitorAddr +
-	`(,` + monitorAddr + `)*\])*$`)
+// monitorVector says mons is what a pin gives -m, as the store's pinFrom writes it: each
+// monitor's addresses in brackets, each a protocol and an address and port. Nothing else is
+// repeated in a message.
+func monitorVector(mons string) bool {
+	inner, opened := strings.CutPrefix(mons, "[v")
 
-const monitorAddr = `v[12]:([0-9.]{7,15}|\[[0-9a-fA-F:.]{2,45}\]):[0-9]{1,5}`
+	inner, closed := strings.CutSuffix(inner, "]")
+	if !opened || !closed {
+		return false
+	}
+
+	for _, monitor := range strings.Split(inner, "],[v") {
+		for _, addr := range strings.Split(monitor, ",v") {
+			protocol, at, ok := strings.Cut(addr, ":")
+			if _, err := netip.ParseAddrPort(at); !ok || err != nil || protocol != "1" && protocol != "2" {
+				return false
+			}
+		}
+	}
+
+	return true
+}
 
 // parseCephCall reads one ceph call as billet spells it: the options that say how to reach
 // the cluster and the format, each once and with a value that is one, and its words. It
@@ -89,13 +105,14 @@ func parseCephCall(args []string) (string, []string, bool) {
 func judgePins(calls []recordedCall, ceph [][]string) pinVerdict {
 	var v pinVerdict
 
-	judge := func(name, monitors string, understood, read bool, shown string) {
+	judge := func(name string, args []string, monitors string, understood, read bool, shown string) {
 		switch {
-		case monitors != "" && !monitorList.MatchString(monitors):
+		case monitors != "" && !monitorVector(monitors):
 			v.failures = append(v.failures, name+": a call of billet's names monitors no pin writes, so its cluster "+
 				"cannot be told")
 		case !understood:
-			v.failures = append(v.failures, "which cluster a call of billet's reached cannot be read: "+shown)
+			v.failures = append(v.failures, name+": which cluster a call of billet's reached "+
+				"cannot be read, from arguments this does not read (options: "+optionNames(args)+")")
 		case monitors != "":
 			v.pinned++
 
@@ -112,7 +129,7 @@ func judgePins(calls []recordedCall, ceph [][]string) pinVerdict {
 
 	for i := range calls {
 		if c := &calls[i]; !c.own && c.args != nil {
-			judge(c.name, c.call.monitors, c.call.understood, reads(rbdReadWords, c.call.words), describeUnread(*c))
+			judge(c.name, c.args, c.call.monitors, c.call.understood, reads(rbdReadWords, c.call.words), describeUnread(*c))
 		}
 	}
 
@@ -122,7 +139,7 @@ func judgePins(calls []recordedCall, ceph [][]string) pinVerdict {
 			continue
 		}
 
-		judge("a ceph call", monitors, ok, reads(cephReadWords, words), "ceph "+describeArgs(args))
+		judge("a ceph call", args, monitors, ok, reads(cephReadWords, words), "ceph "+describeArgs(args))
 	}
 
 	if len(v.monitors) > 1 {
@@ -132,3 +149,20 @@ func judgePins(calls []recordedCall, ceph [][]string) pinVerdict {
 
 	return v
 }
+
+// optionNames are the options args gives, their values and every other argument left out: a
+// call not read may hold anything where a value should be.
+func optionNames(args []string) string {
+	var names []string
+
+	for _, a := range args {
+		if name, _, _ := strings.Cut(a, "="); optionName.MatchString(name) {
+			names = append(names, name)
+		}
+	}
+
+	return strings.Join(names, " ")
+}
+
+// optionName is one option's own name, one letter or a long one.
+var optionName = regexp.MustCompile(`^(-[a-zA-Z]|--[a-z][a-z_-]{0,40})$`)

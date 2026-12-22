@@ -179,8 +179,8 @@ func (env realWorkspaceHost) volumeListed(t *testing.T, volume string) bool {
 
 	env.rbdJSON(t, &names, "ls", env.ceph.CachePool)
 
-	// NULL IS NO LISTING, and proves no volume gone.
-	if names == nil {
+	// NULL, OR AN IMAGE WITH NO NAME, IS NO LISTING, and proves no volume gone.
+	if names == nil || slices.Contains(names, "") {
 		t.Fatal("rbd ls answered no listing")
 	}
 
