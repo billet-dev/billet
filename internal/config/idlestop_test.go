@@ -312,3 +312,35 @@ func TestAWakeRefusesWhatCouldStayOnItsHost(t *testing.T) {
 		t.Errorf("contexts in an AWS bucket were refused: %v", err)
 	}
 }
+
+// A WAKE IS TAKEN ONLY WHERE THE CONVERGE GUARD LOOKS FOR ITS STOP (#2329): a controller keeping its
+// identity elsewhere would never stop, so its configuration is refused rather than left inert. An
+// idle stop that only judges is taken anywhere.
+func TestAWakeNeedsThePackagedIdentityDirectory(t *testing.T) {
+	t.Parallel()
+
+	const packaged = "  state_dir: /var/lib/billet/server\n"
+
+	at := func(body, dir string) string {
+		t.Helper()
+
+		if strings.Count(body, packaged) != 1 {
+			t.Fatal("the fixture names its state_dir differently, so none was changed")
+		}
+
+		return strings.Replace(body, packaged, "  state_dir: "+dir+"\n", 1)
+	}
+
+	if _, err := Load(writeConfig(t, at(idleStopWakeConfig(t, goodWake), "/srv/billet/server"))); err == nil ||
+		!strings.Contains(err.Error(), "server.idle_stop.wake needs the identity directory to be "+PackagedServerDir) {
+		t.Errorf("a wake with its identity elsewhere: %v, want refused naming %s", err, PackagedServerDir)
+	}
+
+	if _, err := Load(writeConfig(t, at(idleStopWakeConfig(t, goodWake), PackagedServerDir+"/"))); err != nil {
+		t.Errorf("a wake with the packaged directory spelled with a slash was refused: %v", err)
+	}
+
+	if _, err := Load(writeConfig(t, at(idleStopConfig(t, "15m"), "/srv/billet/server"))); err != nil {
+		t.Errorf("an idle stop with no wake, its identity elsewhere, was refused: %v", err)
+	}
+}

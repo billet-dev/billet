@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/hostauthority"
 	"github.com/billet-dev/billet/internal/idlestop"
+	"github.com/billet-dev/billet/internal/idlestopmark"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/wirecert"
 )
@@ -30,9 +32,8 @@ const (
 	// idleClaimPoll is how often the stop looks for it.
 	idleClaimPoll = 2 * time.Second
 	// idleLandWithin is how long after EC2 was asked to stop the host the controller waits to be
-	// ended by the host's shutdown: a stop took 15.8 to 19.3 s (measured 2026-12-19), and one
-	// still running past this did not land.
-	idleLandWithin = 3 * time.Minute
+	// ended by the host's shutdown, as the converge guard counts it.
+	idleLandWithin = idlestopmark.LandWithin
 	// idleStopAsks is how many times EC2 is asked, each after the whole proof again.
 	idleStopAsks = 3
 	// idleAskWithin bounds one ask of EC2, its client's own retries among it.
@@ -102,9 +103,21 @@ type idleStopper struct {
 	backup func(ctx context.Context, lock *wirecert.AuthorityLock) (string, error)
 	// backupWithin bounds the backup, idleBackupWithin when zero.
 	backupWithin time.Duration
-	wake         wakeScheduler
-	ec2          instanceStopper
-	cfg          config.IdleStopWakeConfig
+	// marks is the host's own record that a stop may be under way, which the converge guard reads
+	// (#2329): written before the ledger records a stop, removed only once it no longer does;
+	// unmarkOwed is a removal not yet proved durable.
+	marks      idleMarks
+	unmarkOwed bool
+	// owedMark is the record this process last wrote of the stop the ledger backs, not yet proved
+	// durable: a write published with its directory's flush failed reads as written, so the
+	// directory is flushed again while the record reads as exactly this one. Nil when none is owed.
+	owedMark *idlestopmark.Mark
+	// flushed is whether this process flushed the record's directory once: an earlier one's write
+	// or removal whose flush failed reads as done, so a fresh controller flushes before it settles.
+	flushed bool
+	wake    wakeScheduler
+	ec2     instanceStopper
+	cfg     config.IdleStopWakeConfig
 	// instance answers this host's EC2 instance id.
 	instance func(ctx context.Context) (string, error)
 	// bootID answers this boot's id.
@@ -175,6 +188,35 @@ func (s *idleStopper) once(ctx context.Context) bool {
 // answers whether none is recorded now, and then whether one was read at all; a stop that cannot
 // be read, or one held, is not settled.
 func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
+	// WHILE A STOP ASKED BEFORE THIS PROCESS STARTED MAY YET LAND, nothing a start finds is settled.
+	landing := s.now().Sub(s.started) < idleLandWithin
+
+	// WHAT AN EARLIER PROCESS LEFT UNFLUSHED is flushed before anything is judged of it: a record
+	// whose write, or a removal whose unlink, landed with its flush failed reads the same as a
+	// durable one.
+	if !s.flushed {
+		switch err := s.marks.Flush(); {
+		case errors.Is(err, idlestopmark.ErrNotARecord):
+			// NOTHING OF BILLET'S TO FLUSH: the directory is a link or no directory, which a stop never
+			// begins beside and the reader takes for no record of billet's.
+			s.log.Warn("the host's idle-stop record's directory is no directory billet keeps a record in; no idle "+
+				"stop begins beside it", "error", err)
+
+			s.flushed = true
+		case err != nil:
+			s.log.Warn("the host's idle-stop record's directory could not be flushed; the next pass flushes it, and "+
+				"no idle stop begins until one does", "error", err)
+
+			// PAST A LANDING the ledger's stop is settled all the same, so a directory that never
+			// flushes does not strand its cordon.
+			if landing {
+				return false, true
+			}
+		default:
+			s.flushed = true
+		}
+	}
+
 	st, found, err := s.ledger.RecordedIdleStop(ctx)
 	if err != nil {
 		s.log.Warn("the idle stop could not read the stop it recorded; the host stays up", "error", err)
@@ -183,35 +225,115 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 	}
 
 	if !found {
-		return true, false
+		// A RECORD THE LEDGER DOES NOT BACK goes: a stop that never began, or one ended between the
+		// ledger's word and the record's removal, and a removal whose flush is owed is flushed. One
+		// that could not be removed keeps this loop settling, since a record left keeps every
+		// converge out. ANYTHING AT THE RECORD'S NAME THAT IS NO RECORD is not billet's to remove:
+		// it is said, and kept, and the converge guard refuses beside it until a person does. One
+		// that could not be read at all is asked again, never taken for either.
+		switch _, marked, err := s.marks.Read(); {
+		case errors.Is(err, idlestopmark.ErrNotARecord):
+			s.log.Warn("something at the host's idle-stop record's name is no record of billet's; it is kept, and "+
+				"a converge waits until it is removed by hand", "error", err)
+
+			if !s.flushOwed() {
+				return false, true
+			}
+		case err != nil:
+			s.log.Warn("the host's idle-stop record could not be read; it is read again next pass", "error", err)
+
+			return false, true
+		case marked && landing:
+			// AN UNBACKED RECORD A START FINDS is held as an asked stop is: a ledger recovered from
+			// before its stop no longer records one EC2 may have been asked for, and the record is
+			// the only word of it left. A stop this process refused or undid removes its own.
+			return false, true
+		case marked || s.unmarkOwed:
+			if !s.unmark(ctx) {
+				return false, true
+			}
+		}
+
+		// NOT SETTLED UNTIL THE DIRECTORY IS FLUSHED ONCE, so no stop begins over what may not last.
+		return s.flushed, !s.flushed
 	}
 
-	boot, err := s.bootID()
-	if err != nil {
-		s.log.Warn("the idle stop could not read this boot's id, so cannot tell whether its host stopped; "+
-			"its cordon stays", "error", err)
+	// AND ONE IT DOES IS THERE: written where a stop recorded before its record was (an earlier
+	// release), or one was removed by hand. WHAT IS THERE IS NEVER WRITTEN OVER, whatever it is: it
+	// keeps a converge out as the ledger's own record would, and settling removes a record of billet's.
+	switch mark, marked, err := s.marks.Read(); {
+	case errors.Is(err, idlestopmark.ErrNotARecord):
+		s.log.Warn("something at the host's idle-stop record's name is no record of billet's; it is kept, and "+
+			"a converge waits until it is removed by hand", "error", err)
+	case err != nil:
+		// NOTHING IS SETTLED ON A RECORD THAT COULD NOT BE READ: it may be a later stop's, which an
+		// undo of the ledger's would remove once a read succeeds.
+		s.log.Warn("the host's record of a recorded idle stop could not be read; it is read again next pass",
+			"error", err)
 
 		return false, true
+	case marked && s.owedMark != nil && mark == *s.owedMark:
+		// THIS PROCESS'S OWN, published with its directory's flush failed.
+		if err := s.marks.Flush(); err != nil {
+			s.log.Warn("the host's record of a recorded idle stop could not be flushed; the next pass flushes it",
+				"error", err)
+		} else {
+			s.owedMark = nil
+		}
+	case marked && landing:
+		// ANY OTHER RECORD A START FINDS is held unchanged, the ledger's stop with it, whatever phase
+		// the ledger says and whichever stop it names: a ledger recovered from before a later stop
+		// records an earlier one, on the same boot as often as not, since one that never asked EC2
+		// left the host running, and the record may be the only word of a stop EC2 was asked for that
+		// may land yet.
+		return false, true
+	case !marked:
+		m := idlestopmark.New(st.BootID, st.Instance, beganAt(st, s.now()))
+		s.owedMark = &m
+
+		switch err := s.marks.Write(m); {
+		case err == nil:
+			s.owedMark = nil
+		case landing || errors.Is(err, fs.ErrExist):
+			s.log.Warn("the host's record of a recorded idle stop could not be written; it is read again next pass",
+				"error", err)
+
+			return false, true
+		default:
+			// PAST A STOP'S LANDING THERE IS NOTHING LEFT TO KEEP A CONVERGE OUT FOR, so a directory
+			// that takes no record does not strand the cordon.
+			s.log.Warn("the host's record of a recorded idle stop could not be written; its time to "+
+				"land past, the stop is settled next without it", "error", err)
+		}
 	}
 
 	switch {
-	case boot != st.BootID:
-		// THE HOST BOOTED AGAIN, and its cordon is lifted. A reboot of the guest's own proves
-		// nothing of a stop EC2 was asked for, which may land yet, and a wake left starts a running
-		// host to no effect and deletes itself once it has fired.
-		s.undo(ctx, st, st.Phase == alloc.IdleStopCordoned, "the host was started again after its idle stop")
 	case st.Phase == alloc.IdleStopCordoned:
-		// THE STOP NEVER WROTE ITS WAKE, so never asked EC2: a controller ended mid-way.
+		// THE STOP NEVER WROTE ITS WAKE, so never asked EC2, on this boot or another: a controller
+		// ended mid-way, or the host booted again before the stop went further.
 		s.undo(ctx, st, true, "an idle stop ended before it asked EC2 to stop its host")
-	case s.now().Sub(s.started) < idleLandWithin:
-		// ASKED, OR MAYBE ASKED, ON THIS BOOT, BY A CONTROLLER SINCE RESTARTED: a record with its wake
-		// written may be a recovered ledger's, archived before its ask, so it lands as an asked one
-		// does, its cordon held until the stop has had the time to.
+	case landing:
+		// ASKED, OR MAYBE ASKED, BY A CONTROLLER SINCE RESTARTED, ON THIS BOOT OR AFTER A BOOT: a
+		// record with its wake written may be a recovered ledger's, archived before its ask, and a
+		// reboot of the guest's own proves nothing of a stop EC2 was asked for, which may land yet.
+		// So it lands as an asked one does, its cordon and its host record held (which keep a
+		// converge out, #2329) until the stop has had the time to.
 		return false, true
 	default:
-		// ASKED, OR MAYBE, AND THIS HOST STILL RUNS LONG AFTER: the stop did not land. Its wake is
-		// kept, which starts a running host to no effect, since a stop that lands late still wakes.
-		s.undo(ctx, st, false, "an idle stop EC2 may have been asked for did not stop its host")
+		// ITS TIME TO LAND IS PAST AND THIS HOST RUNS: its cordon is lifted, whatever boot this is, which
+		// only names what happened. Its wake is kept, which starts a running host to no effect, since a
+		// stop that lands late still wakes.
+		why := "an idle stop EC2 may have been asked for did not stop its host"
+
+		switch boot, err := s.bootID(); {
+		case err != nil:
+			why = "an idle stop EC2 may have been asked for is past its time to land, and this boot's id could not " +
+				"be read to tell whether its host was started again"
+		case boot != st.BootID:
+			why = "the host was started again after its idle stop"
+		}
+
+		s.undo(ctx, st, false, why)
 	}
 
 	return false, true
@@ -271,11 +393,40 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	since := s.now()
 	name := fmt.Sprintf("%s-%020d", s.cfg.Prefix, since.UnixNano())
 
+	// NOTHING THERE BEFORE IT: what is no record of billet's, or cannot be read, is never written
+	// over, and a record a settling pass has not yet removed is another stop's.
+	switch _, marked, err := s.marks.Read(); {
+	case err != nil:
+		s.log.Warn("the host's idle-stop record's name could not be read as free; the host stays up", "error", err)
+
+		return
+	case marked:
+		s.log.Warn("the host holds a record of an earlier idle stop; the host stays up")
+
+		return
+	}
+
+	// THE HOST'S RECORD BEFORE THE LEDGER'S (#2329): the converge guard publishes its claim and then
+	// reads this record, and the stop writes it and then reads the claim its node reports, so a
+	// converge and a stop are ordered by one of them seeing the other. No record, no stop.
+	if err := s.marks.Write(idlestopmark.New(boot, instance, since)); err != nil {
+		s.log.Warn("the idle stop could not write the host's record of it; the host stays up", "error", err)
+
+		return
+	}
+
 	st, err := s.ledger.BeginIdleStop(ctx, alloc.IdleStopPlan{
 		Node: node, Schedule: name, Group: s.cfg.Group, Instance: instance, BootID: boot, WakeAt: wake,
 	})
 	if err != nil {
 		s.log.Info("the idle stop could not begin; the host stays up", "error", err)
+
+		// REMOVED ONLY WHERE THE LEDGER PROVED IT RECORDS NO STOP: a refusal. One already under way
+		// is the ledger's, and an error that could not tell may have committed; a settling pass
+		// removes the record once the ledger is read to record none.
+		if errors.Is(err, alloc.ErrIdleStopRefused) {
+			s.unmark(ctx)
+		}
 
 		return
 	}
@@ -602,9 +753,122 @@ func (s *idleStopper) undo(ctx context.Context, st alloc.IdleStop, deleteWake bo
 
 	switch {
 	case err != nil:
+		// THE RECORD STAYS while the ledger's does: the next pass tries again.
 		s.log.Warn("the idle stop could not lift its cordon; the next pass tries again", "error", err)
+
+		return
 	case !lifted:
 		s.log.Info("the idle stop's cordon was lifted already, or replaced by an operator's, which stays",
 			"node", st.Node)
 	}
+
+	s.unmark(ectx)
 }
+
+// unmark removes the host's record of a stop the ledger no longer records, durably, reporting
+// whether it is gone; one it could not remove, or whose removal it could not flush, is owed, keeps
+// the converge guard waiting, and the next pass removes it.
+func (s *idleStopper) unmark(context.Context) bool {
+	// ONLY BILLET'S RECORD IS REMOVED: what is no record is kept, its owed flush paid alone, and what
+	// could not be read is asked again.
+	if _, ok := s.marks.(noMarks); ok {
+		s.log.Info("the idle stop is settled in the ledger; this controller keeps no host record, so any at " +
+			idlestopmark.Dir + " is another's")
+
+		return true
+	}
+
+	switch _, marked, err := s.marks.Read(); {
+	case errors.Is(err, idlestopmark.ErrNotARecord):
+		s.log.Warn("something at the host's idle-stop record's name is no record of billet's; it is kept, and "+
+			"a converge waits until it is removed by hand", "error", err)
+
+		return s.flushOwed()
+	case err == nil && !marked:
+		// NOTHING THERE TO REMOVE: only a flush owed is paid.
+		return s.flushOwed()
+	case err != nil:
+		s.unmarkOwed = true
+		s.log.Warn("the host's record of an idle stop could not be read to remove it; a converge waits until "+
+			"the next pass", "error", err)
+
+		return false
+	}
+
+	if err := s.marks.Remove(); err != nil {
+		s.unmarkOwed = true
+		s.log.Warn("the host's record of an idle stop could not be removed, or its removal not made durable; "+
+			"the next pass finishes it, and says so", "error", err)
+
+		return false
+	}
+
+	s.unmarkOwed = false
+	s.log.Info("the host's record of an idle stop is removed; a converge may begin")
+
+	return true
+}
+
+// flushOwed flushes the record's directory where a removal's flush is owed, reporting whether
+// none is owed now.
+func (s *idleStopper) flushOwed() bool {
+	if !s.unmarkOwed {
+		return true
+	}
+
+	if err := s.marks.Flush(); err != nil && !errors.Is(err, idlestopmark.ErrNotARecord) {
+		s.log.Warn("the removal of the host's record of an idle stop could not be flushed; the next pass "+
+			"flushes it", "error", err)
+
+		return false
+	}
+
+	s.unmarkOwed = false
+	s.log.Info("the host's record of an idle stop is removed, its removal made durable")
+
+	return true
+}
+
+// beganAt is when the ledger says st began, or else now: the time a rebuilt record names.
+func beganAt(st alloc.IdleStop, now time.Time) time.Time {
+	if t, err := time.Parse(time.RFC3339Nano, st.BeganAt); err == nil {
+		return t
+	}
+
+	return now
+}
+
+// idleMarks is where the host's record of an idle stop is kept.
+type idleMarks interface {
+	// Write writes m only where nothing is at its name, never replacing what is.
+	Write(m idlestopmark.Mark) error
+	Remove() error
+	Flush() error
+	Read() (idlestopmark.Mark, bool, error)
+}
+
+// dirMarks keeps the record in the controller's identity directory.
+type dirMarks struct{ dir string }
+
+// noMarks is a controller whose identity directory is not the one the converge guard reads, which
+// takes no stop (idleStopRefusal) and keeps no record: nothing at the record's name there is billet's.
+type noMarks struct{}
+
+func (noMarks) Write(idlestopmark.Mark) error          { return nil }
+func (noMarks) Remove() error                          { return nil }
+func (noMarks) Flush() error                           { return nil }
+func (noMarks) Read() (idlestopmark.Mark, bool, error) { return idlestopmark.Mark{}, false, nil }
+
+// marksFor is where a controller of identity directory dir keeps the host's record of a stop.
+func marksFor(dir string) idleMarks {
+	if !idlestopmark.Packaged(dir) {
+		return noMarks{}
+	}
+
+	return dirMarks{dir: idlestopmark.Dir}
+}
+
+func (d dirMarks) Write(m idlestopmark.Mark) error        { return idlestopmark.Write(d.dir, m) }
+func (d dirMarks) Remove() error                          { return idlestopmark.Remove(d.dir) }
+func (d dirMarks) Flush() error                           { return idlestopmark.Flush(d.dir) }
+func (d dirMarks) Read() (idlestopmark.Mark, bool, error) { return idlestopmark.Read(d.dir) }

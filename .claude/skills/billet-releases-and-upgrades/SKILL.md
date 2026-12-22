@@ -57,6 +57,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A version line names a build or the read is an error.**
 - **The guard record carries a `note`.**
 - **The inventory a host last applied is recorded in the upgrade root, only under the guard its converge holds (#1651).**
+- **No converge begins while an idle stop may be stopping the host (#2329).**
 
 ### Controller retirement
 
