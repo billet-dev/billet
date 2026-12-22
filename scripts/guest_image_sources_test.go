@@ -21,6 +21,8 @@ class Origin:
     def __init__(self, site, archive):
         self.site = site
         self.archive = archive
+        # dpkg's own record and a local file name no origin; Ubuntu's archive does.
+        self.origin = "Ubuntu" if archive.startswith("noble") else ""
 
 
 class Version:
@@ -77,9 +79,12 @@ func runSourceManifest(t *testing.T, packages []fakePackage, docs map[string]str
 		writeTreeFile(t, doc, name+"/copyright", text)
 	}
 
+	mirrors := filepath.Join(t.TempDir(), "apt-mirrors.txt")
+	writeFile(t, mirrors, billetMirrors, 0o644)
+
 	out := filepath.Join(t.TempDir(), "IMAGE_SOURCES.tsv")
 	cmd := exec.CommandContext(t.Context(), "python3", filepath.Join("runner-images", "source-manifest.py"), out)
-	cmd.Env = append(os.Environ(), "PYTHONPATH="+lib, "FAKE_APT="+listPath, "BILLET_SOURCES_DOC="+doc)
+	cmd.Env = append(os.Environ(), "PYTHONPATH="+lib, "FAKE_APT="+listPath, "BILLET_SOURCES_DOC="+doc, "BILLET_SOURCES_MIRRORS="+mirrors)
 	output, err := cmd.CombinedOutput()
 	if exit := (*exec.ExitError)(nil); err != nil && !errors.As(err, &exit) {
 		t.Fatalf("the script did not run: %v\n%s", err, output)
@@ -90,6 +95,31 @@ func runSourceManifest(t *testing.T, packages []fakePackage, docs map[string]str
 	}
 
 	return string(table), string(output), err == nil
+}
+
+// A VERSION THE MIRROR LIST SERVES IS FROM THE LIST'S MIRRORS (#2423): apt names no site for a
+// source that names the list, and `none` is for what only dpkg's record, or a local file, has.
+func TestTheSourceManifestNamesTheMirrorsOfAMirrorList(t *testing.T) {
+	t.Parallel()
+
+	dpkg := [2]string{"", "now"}
+	table, out, ok := runSourceManifest(t, []fakePackage{
+		{"bash", "amd64", "1", "bash", "1", [][2]string{{"", "noble"}, dpkg}, true},
+		{"local", "amd64", "1", "local", "1", [][2]string{{"", "stable"}, dpkg}, true},
+		{"only", "amd64", "1", "only", "1", [][2]string{dpkg}, true},
+		{"other", "amd64", "1", "other", "1", [][2]string{{"packages.example", "noble"}, dpkg}, true},
+	}, nil)
+	if !ok {
+		t.Fatalf("source-manifest.py failed:\n%s", out)
+	}
+
+	for name, want := range map[string]string{
+		"bash": "archive.ubuntu.com,mirrors.edge.kernel.org", "local": "none", "only": "none", "other": "packages.example",
+	} {
+		if row := name + "\tamd64\t1\t" + name + "\t1\t" + want + "\t"; !strings.Contains(table, row) {
+			t.Errorf("no row %q in:\n%s", row, table)
+		}
+	}
 }
 
 // THE SOURCE MANIFEST NAMES EVERY INSTALLED PACKAGE, where apt can fetch its
