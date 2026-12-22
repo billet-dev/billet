@@ -25,7 +25,7 @@
   ansible.builtin.set_fact:
     billet_ceph_restored_fsid: >-
       {{ (billet_ceph_restored_conf.content | b64decode
-          | regex_search('(?m)^[ \t]*fsid[ \t]*=[ \t]*[0-9a-f-]{36}[ \t]*$') or '')
+          | regex_search('(?m)^[ \t]*fsid[ \t]*=[ \t]*[0-9a-f-]{36}[ \t\r]*$') or '')
          | regex_replace('^[^=]*=', '') | trim }}
 
 # ONLY THE DECLARED CLUSTER'S DAEMONS ARE STOPPED, CAUGHT UP OR STARTED (#2398), by the

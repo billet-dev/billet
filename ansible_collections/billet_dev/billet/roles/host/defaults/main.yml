@@ -524,7 +524,12 @@ billet_ceph_declared_fsid: >-
   {{ (((billet_config | default({}, true)).node | default({}, true)).ceph | default({}, true)).fsid
      | default('', true) | string | trim | lower }}
 billet_ceph_declared_client: ceph
-billet_ceph_declared_conf: /etc/ceph/ceph.conf
+# The file that names this host's cluster: the one the role administers, or, where the role
+# runs no Ceph, the one the node is configured to read.
+billet_ceph_declared_conf: >-
+  {{ '/etc/ceph/ceph.conf' if billet_ceph_enabled | bool else
+     ((((billet_config | default({}, true)).node | default({}, true)).ceph | default({}, true)).conf_path
+      | default('/etc/ceph/ceph.conf', true)) }}
 billet_ceph_user: billet
 billet_ceph_keyring_path: /etc/ceph/ceph.client.billet.keyring
 # The most every workspace owner's credential home together may hold, in GiB, which

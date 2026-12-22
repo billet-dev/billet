@@ -3,7 +3,8 @@
 # of whatever cluster is on this host, and the configuration goes in before Ceph is reached, so
 # a host whose ceph.conf names another cluster than billet_config's node.ceph.fsid is refused
 # while it is still as it was. A file that names none, or that is not there yet, says nothing
-# here; ceph-declared.yml asks the cluster itself once it can be reached.
+# here; ceph-declared.yml asks the cluster itself once it can be reached. A host that only
+# uses a cluster is compared by the file its node reads (billet_ceph_declared_conf).
 - name: Find whether this host has a ceph.conf before anything changes
   ansible.builtin.stat:
     path: "{{ billet_ceph_declared_conf }}"
@@ -25,7 +26,7 @@
   vars:
     billet_ceph_named: >-
       {{ (billet_ceph_named_conf.content | default('') | b64decode
-          | regex_findall('(?mi)^[ \t]*fsid[ \t]*=[ \t]*([0-9a-f-]{36})[ \t]*$'))
+          | regex_findall('(?mi)^[ \t]*fsid[ \t]*=[ \t]*([0-9a-f-]{36})[ \t\r]*$'))
          | map('lower') | unique | list }}
   ansible.builtin.assert:
     that: billet_ceph_named | difference([billet_ceph_declared_fsid]) | length == 0

@@ -22,6 +22,16 @@
       vars:
         billet_config: "{{ {'node': {'ceph': {'fsid': billet_case.fsid | default(billet_gate_declared)}}} }}"
         billet_ceph_declared_conf: "{{ billet_gate_tree.path }}/{{ 'ceph.conf' if billet_case.conf is defined else 'absent.conf' }}"
+      when: not billet_case.client | default(false)
+
+    - name: Converge the comparison of a host that runs no Ceph, for {{ billet_case.name }}
+      ansible.builtin.include_role:
+        name: billet_dev.billet.host
+        tasks_from: ceph-named
+      vars:
+        billet_ceph_enabled: false
+        billet_config: "{{ {'node': {'ceph': {'fsid': billet_gate_declared, 'conf_path': billet_gate_tree.path ~ '/ceph.conf'}}} }}"
+      when: billet_case.client | default(false)
   rescue:
     - name: Record how {{ billet_case.name }} failed
       ansible.builtin.set_fact:
