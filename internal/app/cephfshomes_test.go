@@ -536,3 +536,10 @@ func (f *fakeCephClient) PinWhere(ctx context.Context) (context.Context, string,
 
 	return ctx, where, err
 }
+
+// HomeNames and HomeKeys list nothing: no test over this fake sweeps.
+func (*fakeCephClient) HomeNames(context.Context) ([]string, error) { return nil, nil }
+
+func (*fakeCephClient) HomeKeys(context.Context, string) (ceph.ListedKeys, error) {
+	return ceph.ListedKeys{}, nil
+}

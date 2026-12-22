@@ -1430,6 +1430,45 @@ func TestARunAsksOnlyWhileTheLedgerStillSaysTheRemovalIsItsOwn(t *testing.T) {
 	}
 }
 
+// A KEY FOUND FORGOTTEN WHILE A REMOVAL RUNS REFUSES IT JUST BEFORE ITS `rm` (#1279): recorded owed between its two
+// readies, as the controller's sweep records one, it may be off the cluster's list with its sessions still there, so
+// the home is left, and a run after it is revoked removes it.
+func TestAKeyFoundForgottenSinceItsAdmissionRefusesARemoval(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	homes := &twiceReadyRemover{heldRemover: &heldRemover{}}
+	homes.between = func() {
+		if _, err := f.a.RecordForgottenHomeKeys(ctx, cephPlace, alloc.HomeOwner{Org: 9, User: 10},
+			[]alloc.HomeKey{keyOf(lostCompute)}); err != nil {
+			t.Errorf("record the forgotten key: %v", err)
+		}
+	}
+
+	got, err := removeHomeOf(ctx, f.a, agrees{}, homes, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
+	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || homes.second == nil ||
+		!strings.Contains(homes.second.Error(), "still owed their revocation") || homes.removed != 0 || got.Removed {
+		t.Fatalf("a removal with a key found since: %+v, %v, the second ready %v, %d removed; want it refused there",
+			got, err, homes.second, homes.removed)
+	}
+
+	if err := f.a.MarkComputeHomeRevoked(ctx, lostCompute, cephPlace); err != nil {
+		t.Fatal(err)
+	}
+
+	// PAST THE REFUSED RUN'S WINDOW, which the next one waits for.
+	f.clock.advance(time.Hour)
+
+	homes.between = func() {}
+
+	if got, err := removeHomeOf(ctx, f.a, agrees{}, homes, 9, 10, "operator ana", "", f.clock.now, f.sleepFor); err != nil ||
+		homes.removed != 1 || !got.Removed {
+		t.Fatalf("the removal run again once the key was revoked: %+v, %v, %d asks; want it done", got, err,
+			homes.removed)
+	}
+}
+
 // A RUN ASKS ONLY UNDER ITS OWN RUN AND ITS OWN WINDOW (#2274): right after its delete was claimed, the ledger
 // comes to name another run, or a window shorter than this run recorded, the removal still open and deleting;
 // either way this run, reading the ledger again just before it asks, asks nothing and leaves the record as it is.
@@ -2830,4 +2869,9 @@ func (r *ownerHomeReader) PinWhere(ctx context.Context) (context.Context, string
 	where, err := r.Where(ctx)
 
 	return ctx, where, err
+}
+
+// OwedComputeHomesOf is none: a key owed since the admission is TestAKeyFoundForgottenSinceItsAdmissionRefusesARemoval's.
+func (*removalLedgerFake) OwedComputeHomesOf(context.Context, int64, int64) (int64, error) {
+	return 0, nil
 }

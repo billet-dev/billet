@@ -271,6 +271,8 @@ type Controller struct {
 	homeRevokeRetry map[string]startRetry
 	// homeRevokeNext is the owed key the next pass's revocations begin at (homes.go).
 	homeRevokeNext revokeCursor
+	// homeKeys is the sweep for keys a restored ledger forgot (homekeys.go).
+	homeKeys homeKeySweep
 	// cloneAsked is when each running compute's host was last asked what became of its
 	// workspace's clone (clone.go), so a host is asked at most once each findEvery. Only
 	// the pass reads or writes it.
@@ -2026,10 +2028,12 @@ func (c *Controller) Pass(ctx context.Context) error {
 	// before any other node is asked anything, so a host that stalls a command cannot hold a
 	// running guest past its token's hour; the second revokes, in this pass, the tokens of a
 	// compute proved gone or stopped by it. A HOME'S KEY IS REVOKED AFTER THE COMPUTES, so
-	// one proved gone in this pass has its key revoked in this pass too (#1214).
+	// one proved gone in this pass has its key revoked in this pass too (#1214), and one the
+	// ledger forgot is recorded just before (#1279).
 	errs := []error{
 		c.renewTokens(ctx), c.renewHomes(ctx), c.goldens(ctx), c.fingerprints(ctx), c.workspaces(ctx),
-		c.computes(ctx), c.renewTokens(ctx), c.renewHomes(ctx), c.revokeHomes(ctx), c.clones(ctx), c.views(ctx),
+		c.computes(ctx), c.renewTokens(ctx), c.renewHomes(ctx), c.sweepHomeKeys(ctx), c.revokeHomes(ctx),
+		c.clones(ctx), c.views(ctx),
 		c.idle(ctx), c.probeHomes(ctx), c.retrySuspends(ctx), c.discardLostRoots(ctx),
 	}
 

@@ -562,6 +562,10 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 			if err := checkCephHomes(ctx, env, *cfg.Server.Workspaces.Homes.CephFS); err != nil {
 				return report, err
 			}
+
+			// THE KEYS THE LEDGER DOES NOT ACCOUNT FOR (#1279), advisory.
+			keys, err := app.ReportHomeKeys(ctx, cfg, a, db)
+			reportHomeKeys(env, cfg.Server.Workspaces.Homes.CephFS, keys, err)
 		}
 
 		// NOT ON THE UPGRADE'S QUIESCENT PROBE, whose stopped-service window pays for
