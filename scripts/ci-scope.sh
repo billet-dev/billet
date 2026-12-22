@@ -199,7 +199,8 @@ classify() {
 	.goreleaser.yaml | README.md | LICENSE | billet.example.yaml | \
 		scripts/test-package-lifecycle.sh | scripts/test-restore-rehearsal.sh | scripts/restore-rehearsal.sh | \
 		scripts/test-postgres-restore-rehearsal.sh | scripts/postgres-restore-rehearsal.sh | \
-		scripts/test-unit-sandboxes.sh | scripts/unit-sandboxes.sh | scripts/container-apt.sh)
+		scripts/test-unit-sandboxes.sh | scripts/unit-sandboxes.sh | scripts/container-apt.sh | \
+		scripts/apt-mirrors.sh)
 		known=0
 		select_families package_lifecycle
 		;;

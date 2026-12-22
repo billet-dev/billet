@@ -35,6 +35,7 @@ func (p *Provider) replayCapture(ctx context.Context, id, snapshot, scope string
 		shape  guestShape
 		found  bool
 		record captureRecord
+		held   resources
 	)
 
 	// THE CAPTURE'S OWN WORDS for a build that is not there, before the jail is locked.
@@ -51,6 +52,8 @@ func (p *Provider) replayCapture(ctx context.Context, id, snapshot, scope string
 		if err != nil {
 			return err
 		}
+
+		held = res
 
 		if shape, err = shapeOf(j); err != nil {
 			return err
@@ -98,6 +101,13 @@ func (p *Provider) replayCapture(ctx context.Context, id, snapshot, scope string
 		return nil
 	}); err != nil || !found {
 		return provider.SnapshotEvidence{}, false, err
+	}
+
+	// READ WHERE GOLDENS ARE KEPT, BOUND AS THE CAPTURE IT ANSWERS AGAIN WAS (#2397), a record naming no store
+	// among it.
+	ctx, err := p.captureBound(ctx, id, held)
+	if err != nil {
+		return provider.SnapshotEvidence{}, true, fmt.Errorf("firecracker: capture %s again: %w", id, err)
 	}
 
 	components, recorded, err := goldens.GenerationComponents(ctx, shape.Image)

@@ -68,6 +68,12 @@ The bucket encrypts with a customer-managed key, so the two `sse` settings are r
 
 The controller needs the `amazon.aws` collection and AWS's `session-manager-plugin`.
 
+## The CI role's sessions
+
+The role may end and resume only the sessions it opened itself: the grant is on the tag Systems Manager puts on each session with the caller that opened it (`ssm:resourceTag/aws:ssmmessages:session-id`, matched to `aws:userid`). For a role, that caller is the role and its session name together, so another role is refused, and so is this role under another session name, while two jobs using one session name can end each other's (measured 2026-12-22, [#2417](https://github.com/billet-dev/billet/issues/2417)). Give each run a name of its own, `role-session-name: billet-converge-${{ github.run_id }}-${{ github.run_attempt }}`, as [`converge-fleet`'s job](../../../actions/converge-fleet/README.md#reaching-ec2-instances-through-ssm) does; the action ends what its run left open only under such a name.
+
+`max_session_duration` is how long a workflow may hold the role, an hour unless raised. A converge that needs longer raises it and asks for it with the credentials action's `role-duration-seconds`; one whose credentials expire stops part way and cannot release the converge guard it holds.
+
 ## Outputs
 
 | Output | |
