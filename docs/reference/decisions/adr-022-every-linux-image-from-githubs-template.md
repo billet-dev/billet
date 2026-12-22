@@ -86,7 +86,7 @@ So "parity on arm64" has a definition GitHub wrote: its own arm64 image, which c
 
 **The arm64 guest kernel is built for Firecracker's aarch64 boot protocol.** Firecracker loads a PE `Image` on aarch64 and an ELF `vmlinux` on x86_64 (Firecracker's `docs/rootfs-and-kernel-setup.md`). The aarch64 kernel starts from Firecracker's own aarch64 CI config and carries the same `required-builtins.txt`, plus a per-architecture file that the build and the gate both read. It boots without the i8042 arguments, since an arm64 kernel has no such driver.
 
-**The arm64 guest fetches from one site.** Ubuntu serves arm64 from `ports.ubuntu.com` alone (measured 2026-11-04, and GitHub's `configure-apt.sh` says the same of 24.04 arm64), so the arm64 guest's apt source names that one and relies on apt's retries, where the x64 guest names two mirrors.
+**The arm64 guest fetches from one site.** Ubuntu serves arm64 from `ports.ubuntu.com` alone (measured 2026-11-04, and GitHub's `configure-apt.sh` says the same of 24.04 arm64), so the arm64 guest's apt source names that one and relies on apt's retries, where the x64 guest names two mirrors, the second asked only when the first fails (#2423).
 
 ## Consequences
 

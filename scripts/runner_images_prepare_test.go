@@ -90,9 +90,9 @@ func TestTheTestPreparesSkipExactlyTheirTests(t *testing.T) {
 	root := t.TempDir()
 	stageUpstreamTests(t, root, "System.Tests.ps1", "Apt.Tests.ps1")
 	output, err := runPrepare(t, root,
-		"prepare_system_tests_virtio && prepare_system_tests_rootflags && prepare_apt_tests_two_mirrors",
+		"prepare_system_tests_virtio && prepare_system_tests_rootflags && prepare_apt_tests_regional_mirrors",
 		"skip_upstream_test", "prepare_system_tests_virtio", "prepare_system_tests_rootflags",
-		"prepare_apt_tests_two_mirrors")
+		"prepare_apt_tests_regional_mirrors")
 	if err != nil {
 		t.Fatalf("the prepares failed against the vendored tests: %v\n%s", err, output)
 	}
@@ -510,7 +510,8 @@ func preparesInPlace(t *testing.T, scope, template string) {
 		prepare, file string
 		applies       bool
 	}{
-		{"apt-tests-two-mirrors", "Apt", true},
+		{"apt-tests-regional-mirrors", "Apt", !guest},
+		{"apt-tests-retry-delay", "Apt", scope == "guest-x64"},
 		{"system-tests-virtio", "System", guest},
 		{"system-tests-rootflags", "System", guest},
 		{"codeql-per-deployment", "Toolset", strings.HasSuffix(scope, "-x64")},

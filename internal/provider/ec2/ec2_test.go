@@ -172,6 +172,19 @@ func (f *fakeEC2) paramsFor(t *testing.T, action string) url.Values {
 	return found[0]
 }
 
+// consoleReadsOf is how many times INSTANCE's console was read.
+func (f *fakeEC2) consoleReadsOf(instance string) int {
+	n := 0
+
+	for _, c := range f.callsFor("GetConsoleOutput") {
+		if c.Get("InstanceId") == instance {
+			n++
+		}
+	}
+
+	return n
+}
+
 // runInstancesCalls returns the parameters of every launch, in order.
 //
 // For the case where the interesting request is neither the first nor the last —
