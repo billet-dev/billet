@@ -156,3 +156,45 @@ func refuseKeptUnderIdleStop() error {
 
 	return fmt.Errorf("%w: %s; the guard is kept. Next: %s", errIdleStop, why, idleStopNext)
 }
+
+// publishUnadmitted publishes a guard that has yet to read the idle stop's record: WITHOUT ITS ID,
+// token or preparation window, so an acquisition that ends here leaves a guard nobody can name
+// (#2406). A run that names its guard is not asked about an idle stop, and this one never was.
+func publishUnadmitted(root *txLock, record guardRecord) error {
+	record.ID, record.Token, record.Preparing = "", "", false
+
+	return publishGuard(root, record)
+}
+
+// admitGuard gives the guard this invocation has just published its whole record, durably, once no
+// idle stop keeps it out. One it could not is kept without an id, and its holder's retry is asked.
+func admitGuard(root *txLock, record guardRecord) error {
+	dir, shape, err := openGuardForMutation(root)
+	if err != nil {
+		return err
+	}
+
+	if dir == nil || shape.Kind != claimGuard {
+		return fmt.Errorf("the guard just published is no longer the claim (%s); it is left", shape)
+	}
+
+	defer func() { _ = dir.Close() }()
+
+	if err := rewriteGuardRecord(root, dir, record); err != nil {
+		return fmt.Errorf("the guard is held, and could not be given its id: %w; run it again", err)
+	}
+
+	return nil
+}
+
+// carriesTransaction says a guard holds a transaction whose pointer names a recovery directory with a
+// journal this billet reads, by the takeover's own judgement; anything less is no evidence.
+func carriesTransaction(root *txLock, pointer bool, target string) bool {
+	if !pointer {
+		return false
+	}
+
+	_, err := validateRecoveryUnder(root.dir, target)
+
+	return err == nil
+}

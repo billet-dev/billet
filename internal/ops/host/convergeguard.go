@@ -77,8 +77,9 @@ const (
 // `id` for continuity across a run's inclusions, the acquiring invocation's
 // `token` (printed once, in the answer that acquired, and by nothing else)
 // and `preparing`, true from acquisition to settlement. A record without an
-// id is one written before the protocol, adopted by the first `prepare` that
-// finds it.
+// id is one written before the protocol, or one whose acquisition ended before
+// it was admitted (publishUnadmitted): the first `prepare` that finds either
+// asks for the idle stop's record and then adopts it, and none can name it.
 type guardRecord struct {
 	Holder                  string `json:"holder"`
 	ClaimedAt               string `json:"claimed_at"`
@@ -470,12 +471,16 @@ func holdGuard(root *txLock, holder, candidate, note string) error {
 
 	record.ReleaseExecutable, record.ReleaseExecutableSHA256 = path, sum
 
-	if err := publishGuard(root, record); err != nil {
+	if err := publishUnadmitted(root, record); err != nil {
 		return err
 	}
 
 	// NO CONVERGE UNDER AN IDLE STOP (#2329), asked once the claim is published.
-	return refuseUnderIdleStop(root)
+	if err := refuseUnderIdleStop(root); err != nil {
+		return err
+	}
+
+	return admitGuard(root, record)
 }
 
 // publishGuard writes a guard durably, in the one order, relative to the root.

@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -326,4 +327,157 @@ func TestAGuardTakenBeforeAnIdleStopIsStillItsRunsToRelease(t *testing.T) {
 	mustOutcome(t, runPrepare(t, "--holder", "ci-1", "--validate", "--expect-id", first.str("id")), prepareValidated)
 	mustOK(t, guardRun(t, "release", "--holder", "ci-1"))
 	noGuard(t, f, "a release under an idle stop")
+}
+
+// AN ACQUISITION THAT ENDS BEFORE IT READS THE RECORD LEAVES A GUARD NOBODY CAN NAME (#2406): a run
+// naming its guard is not asked about an idle stop, so the claim is published without the id, the
+// token or the preparation window, and gains them only once the record said nothing.
+func TestAnUnadmittedGuardHasNoIDToName(t *testing.T) {
+	for name, begin := range map[string]func(t *testing.T){
+		"hold": func(t *testing.T) {
+			t.Helper()
+			mustHold(t, "ci-1")
+		},
+		"prepare": func(t *testing.T) {
+			t.Helper()
+			mustOutcome(t, runPrepare(t, "--holder", "ci-1", "--validate", "--note", "a run"), prepareAcquired)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newGuardFixture(t)
+			managedScript(t, f, "v0.10.0")
+
+			path := filepath.Join(f.active(), guardRecordName)
+
+			var unadmitted []byte
+
+			guardIdleStopRead = func(dir string) (idlestopmark.Mark, bool, error) {
+				body, err := os.ReadFile(path)
+				mustOK(t, err)
+
+				if unadmitted == nil {
+					unadmitted = body
+				}
+
+				return idlestopmark.Read(dir)
+			}
+
+			begin(t)
+
+			admitted := f.record(t)
+			if !guardHex32.MatchString(admitted.ID) {
+				t.Fatalf("the admitted guard has the id %q", admitted.ID)
+			}
+
+			// WHERE THE ACQUISITION WAS KILLED: the claim as it stood when the record was read.
+			mustOK(t, os.WriteFile(path, unadmitted, 0o600))
+
+			want := admitted
+			want.ID, want.Token, want.Preparing = "", "", false
+
+			if got := f.record(t); !reflect.DeepEqual(got, want) {
+				t.Errorf("the guard is published as %+v, want %+v", got, want)
+			}
+
+			recordIdleStop(t, f, thisBoot)
+
+			o := runPrepare(t, "--holder", "ci-1", "--validate", "--expect-id", admitted.ID)
+			mustOutcome(t, o, prepareRefused)
+
+			if o.str("reason") != reasonReplaced {
+				t.Errorf("a run naming a guard never admitted answered %q", o.str("reason"))
+			}
+
+			o = runPrepare(t, "--holder", "ci-1", "--validate")
+			mustOutcome(t, o, prepareRefused)
+
+			if o.str("reason") != reasonIdleStop {
+				t.Errorf("a run taking up a guard never admitted answered %q, want asked about the stop", o.str("reason"))
+			}
+
+			mustOK(t, idlestopmark.Remove(f.server))
+
+			o = runPrepare(t, "--holder", "ci-1", "--validate")
+			mustOutcome(t, o, prepareValidated)
+
+			if !guardHex32.MatchString(o.str("id")) || f.record(t).ID != o.str("id") {
+				t.Errorf("a guard taken up once no stop is there has the id %q, and records %q", o.str("id"), f.record(t).ID)
+			}
+		})
+	}
+}
+
+// AN ADMISSION THAT COULD NOT BE WRITTEN is said, and the guard kept as one never admitted.
+func TestAnAdmissionThatCouldNotBeWrittenKeepsAGuardWithNoID(t *testing.T) {
+	f := newGuardFixture(t)
+	managedScript(t, f, "v0.10.0")
+
+	renames := 0
+
+	guardHook = func(op guardOp) error {
+		if op.Kind == "rename" {
+			if renames++; renames == 2 {
+				return errors.New("input/output error")
+			}
+		}
+
+		return nil
+	}
+
+	o := runPrepare(t, "--holder", "ci-1", "--validate")
+	mustOutcome(t, o, prepareUnknown)
+
+	if !strings.Contains(o.str("why"), "could not be given its id") || f.record(t).ID != "" {
+		t.Errorf("an admission that could not be written answered %q and left the id %q", o.str("why"), f.record(t).ID)
+	}
+
+	guardHook = nil
+
+	mustOutcome(t, runPrepare(t, "--holder", "ci-1", "--validate"), prepareValidated)
+}
+
+// A TRANSACTION INTERRUPTED UNDER A RECORDED STOP IS RECOVERED (#2418): its guard was admitted before
+// its pointer was published, and the server that would settle the record is stopped until the recovery
+// ends. A pointer with no journal proves nothing, and is asked as any guard is.
+func TestAnInterruptedTransactionIsRecoveredUnderAnIdleStop(t *testing.T) {
+	stage := func(t *testing.T, journal bool) *guardFixture {
+		t.Helper()
+
+		f := newGuardFixture(t)
+		managedScript(t, f, "v0.10.0")
+		cleanScan(t)
+		mustOutcome(t, runPrepare(t, "--holder", "ci-1", "--validate"), prepareAcquired)
+
+		recovery := filepath.Join(f.root, "recovery-20260909T120000-0badcafe")
+		mustOK(t, os.Mkdir(recovery, 0o700))
+		plantRoleJournal(t, recovery, roleManifestFixture(t))
+		mustOK(t, os.Symlink(recovery, filepath.Join(f.active(), guardPointerName)))
+		recordIdleStop(t, f, thisBoot)
+		mustOK(t, guardRun(t, "hold", "--holder", "ci-2", "--recover-from", "ci-1", "--old-driver-stopped"))
+
+		if !journal {
+			mustOK(t, os.Remove(filepath.Join(recovery, roleJournalName)))
+		}
+
+		return f
+	}
+
+	t.Run("with its journal", func(t *testing.T) {
+		stage(t, true)
+
+		for _, mode := range []string{"--validate", "--recovery"} {
+			mustOutcome(t, runPrepare(t, "--holder", "ci-2", mode), prepareValidated)
+		}
+	})
+
+	t.Run("with none", func(t *testing.T) {
+		stage(t, false)
+
+		o := runPrepare(t, "--holder", "ci-2", "--validate")
+		mustOutcome(t, o, prepareRefused)
+
+		if o.str("reason") != reasonIdleStop {
+			t.Errorf("a pointer with no journal answered %q, want asked about the stop", o.str("reason"))
+		}
+	})
 }
