@@ -53,6 +53,20 @@ type fakeBrowsers struct {
 	hostsErr error
 	// mode is the launches mode it answers (#2156).
 	mode LaunchMode
+	// passkeys is what a passkeys request is answered (#2452), and passkeysErr its refusal.
+	passkeys    PasskeyAnswer
+	passkeysErr error
+}
+
+func (f *fakeBrowsers) Passkeys(_ context.Context, launch string) (PasskeyAnswer, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if launch != testLaunch {
+		return "", ErrNotRunning
+	}
+
+	return f.passkeys, f.passkeysErr
 }
 
 // LaunchMode is the fake's mode (#2156), the sweep's where it says none.

@@ -201,6 +201,11 @@ type fakeEngine struct {
 // LaunchMode answers the leaves' mode (#2156), which the node logs and nothing decides from.
 func (e *fakeEngine) LaunchMode() guestbrowser.LaunchMode { return guestbrowser.LaunchesInLeaves }
 
+// Passkeys is asked by an image's validation alone (#2452), never of a session's engine.
+func (e *fakeEngine) Passkeys(context.Context, string) (guestbrowser.PasskeyAnswer, error) {
+	return "", guestbrowser.ErrNotRunning
+}
+
 func (e *fakeEngine) Hosts(_ context.Context, launch string) (guestbrowser.RecordedHosts, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

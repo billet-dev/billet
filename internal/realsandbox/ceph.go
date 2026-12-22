@@ -156,6 +156,46 @@ func Homes(t *testing.T) string {
 	return cfg.ConfPath
 }
 
+// DropHomesMarkers removes the named deployments' own markers from the homes tests' group (never production's, as
+// Homes held it), as the provisioning identity, one already gone being no error: each run of a real homes test is a
+// deployment of its own, whose marker would refuse the next run's. ONLY BY THE IDS ITS CALLER MADE, never what the
+// group lists, which may be another run's.
+func DropHomesMarkers(t *testing.T, deployments ...string) error {
+	t.Helper()
+
+	user := os.Getenv(HomesCeph.User)
+	if user == "" {
+		user = config.DefaultHomesUser(os.Getenv(homesFS), os.Getenv(homesGroup))
+	}
+
+	var errs []error
+
+	for _, deployment := range deployments {
+		args := append(CephArgs(config.CephConfig{ConfPath: os.Getenv(HomesCeph.Conf), User: user,
+			KeyringPath: os.Getenv(HomesCeph.Keyring)}), "--connect-timeout", "30", "fs", "subvolume", "rm",
+			os.Getenv(homesFS), HomesMarker+deployment, "--group_name", os.Getenv(homesGroup))
+
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), liveBound)
+		//nolint:gosec // the ceph command on PATH, with the test's own cluster's options from its environment
+		out, err := exec.CommandContext(ctx, "ceph", args...).CombinedOutput()
+
+		cancel()
+
+		// ENOENT, as the ceph command exits with it.
+		exit, answered := errors.AsType[*exec.ExitError](err)
+		if err != nil && (!answered || exit.ExitCode() != 2) {
+			errs = append(errs, fmt.Errorf("LEFT, the marker %s%s: %w: %s", HomesMarker, deployment, err,
+				strings.TrimSpace(string(out))))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// HomesMarker begins a deployment's marker's name in the homes' group, as internal/store/ceph names one, whose test
+// holds the two alike.
+const HomesMarker = "billet-deployment-"
+
 // cephEnvironment is Ceph's own environment, any of which reaches a cluster or an identity
 // other than a call's --conf and --keyring name.
 var cephEnvironment = []string{"CEPH_ARGS", "CEPH_CONF", "CEPH_KEYRING", "CEPH_CLUSTER"}
