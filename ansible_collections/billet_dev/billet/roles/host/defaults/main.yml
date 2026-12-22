@@ -529,7 +529,7 @@ billet_ceph_declared_client: ceph
 billet_ceph_declared_conf: >-
   {{ '/etc/ceph/ceph.conf' if billet_ceph_enabled | bool else
      ((((billet_config | default({}, true)).node | default({}, true)).ceph | default({}, true)).conf_path
-      | default('/etc/ceph/ceph.conf', true)) }}
+      | default('', true) | string | trim | default('/etc/ceph/ceph.conf', true)) }}
 billet_ceph_user: billet
 billet_ceph_keyring_path: /etc/ceph/ceph.client.billet.keyring
 # The most every workspace owner's credential home together may hold, in GiB, which

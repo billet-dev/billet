@@ -2,7 +2,7 @@
 # BEFORE THIS CONVERGE CHANGES ANYTHING (#2398): installing the Ceph packages starts the daemons
 # of whatever cluster is on this host, and the configuration goes in before Ceph is reached, so
 # a host whose ceph.conf names another cluster than billet_config's node.ceph.fsid is refused
-# while it is still as it was. A file that names none, or that is not there yet, says nothing
+# while it is still as it was. A file that names none, or that is no regular file, says nothing
 # here; ceph-declared.yml asks the cluster itself once it can be reached. A host that only
 # uses a cluster is compared by the file its node reads (billet_ceph_declared_conf).
 - name: Find whether this host has a ceph.conf before anything changes
@@ -20,7 +20,7 @@
   become: true
   when:
     - billet_ceph_declared_fsid | length > 0
-    - billet_ceph_named_stat.stat.exists
+    - billet_ceph_named_stat.stat.isreg | default(false)
 
 - name: Refuse a host whose ceph.conf names a cluster other than the declared one
   vars:

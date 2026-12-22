@@ -30,7 +30,7 @@
         tasks_from: ceph-named
       vars:
         billet_ceph_enabled: false
-        billet_config: "{{ {'node': {'ceph': {'fsid': billet_gate_declared, 'conf_path': billet_gate_tree.path ~ '/ceph.conf'}}} }}"
+        billet_config: "{{ {'node': {'ceph': {'fsid': billet_gate_declared, 'conf_path': ' ' ~ billet_gate_tree.path ~ '/ceph.conf '}}} }}"
       when: billet_case.client | default(false)
   rescue:
     - name: Record how {{ billet_case.name }} failed
