@@ -644,7 +644,7 @@ func TestANeighboursQueueProvesNoRouter(t *testing.T) {
 
 	// AND TWO MORE IT DID NOT RISE IN TAKE THAT BACK.
 	for range 2 {
-		r.run(stretch{rounds: 8, down: 40, path: 40 * ms})
+		r.run(stretch{rounds: 8, down: 60, path: 40 * ms})
 		r.run(stretch{rounds: drainRounds + 2, down: 20})
 	}
 
@@ -1080,9 +1080,11 @@ func TestLightTrafficInANeighboursBurstEndsNoDrift(t *testing.T) {
 	r := newStandingRig()
 	r.c.proof = proof{}
 
+	r.c.Down.Limit, r.c.Down.Rate = 84, 75
+
+	// THE RATE STAYS LOW FROM ONE BURST TO THE NEXT, as light traffic leaves it.
 	for range 3 {
-		r.c.Down.Limit, r.c.Down.Rate = 84, 75
-		r.run(stretch{rounds: 16, down: 14, path: 40 * ms, router: 40 * ms})
+		r.run(stretch{rounds: 8, down: 14, path: 40 * ms, router: 40 * ms})
 		r.run(stretch{rounds: drainRounds + 2, down: 14})
 	}
 
@@ -1288,5 +1290,29 @@ func TestARampKeepsTheRouterMeasuredBeforeIt(t *testing.T) {
 
 	if r.c.rise == nil || r.c.rise.router != testRouter || r.c.rise.routerBase > 2*ms {
 		t.Errorf("the rise is %+v, want one with the router at 1ms", r.c.rise)
+	}
+}
+
+// WHAT A DIRECTION WAS LET THROUGH is the line it had before the rise, however low a cut
+// has left its rate since, and where a drift began rather than where it has got to.
+func TestWhatADirectionWasLetIsItsLineBeforeTheRise(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		d    Direction
+		rise *rise
+		want float64
+	}{
+		"a rate a cut left low":         {Direction{opened: 19, Limit: 14}, &rise{before: [2]float64{0, 84}}, 75.6},
+		"a rate past the line":          {Direction{opened: 90, Limit: 84}, &rise{before: [2]float64{0, 84}}, 90},
+		"a line that is drifting":       {Direction{opened: 11, Limit: 40, drift: drift{From: 12, To: 84}}, &rise{before: [2]float64{0, 40}}, 11},
+		"no line and no rise under way": {Direction{opened: 30}, nil, 30},
+	} {
+		c := proven(true, true)
+		c.Down, c.rise = tc.d, tc.rise
+
+		if got := c.let(1, &c.Down); got < tc.want-0.01 || got > tc.want+0.01 {
+			t.Errorf("%s: it was let %.1f, want %.1f", name, got, tc.want)
+		}
 	}
 }

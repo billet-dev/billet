@@ -358,7 +358,7 @@ func (c *Controller) witness(r *rise, o Observation, delay time.Duration, known 
 	}
 
 	for i, d := range c.directions() {
-		if moving[i] < p.Full*d.opened {
+		if moving[i] < p.Full*c.let(i, d) {
 			continue
 		}
 
@@ -527,14 +527,28 @@ func (c *Controller) prove(r *rise, at time.Time) {
 	}
 }
 
+// let is what direction i was let through before the queue there is now: its rate as the
+// episode opened, or Near of the line it had, since a cut taken on light traffic leaves
+// the rate low long after the queue has gone. A drifting line is a guess, and where it
+// began is not.
+func (c *Controller) let(i int, d *Direction) float64 {
+	line := d.drift.From
+	if d.drift.To == 0 && c.rise != nil {
+		line = c.rise.before[i]
+	}
+
+	return max(d.opened, c.Params.Near*line)
+}
+
 // noteCuts tells the rise and the drift what this round's cuts found, was being each
-// Limit before them and moving what each direction moved. A CUT A LOSS OR THE GATEWAY'S STALL ALSO CALLED FOR is no doing of a longer
-// path: what it found is where the rise's own cuts are counted from, and no drift goes
-// past it. NOR IS ONE FOR A QUEUE ON TOP OF A RISE already read as can't tell.
+// Limit before them and moving what each direction moved. A CUT A LOSS OR THE GATEWAY'S
+// STALL ALSO CALLED FOR is no doing of a longer path: what it found is where the rise's
+// own cuts are counted from, and no drift goes past it. NOR IS ONE FOR A QUEUE ON TOP OF
+// A RISE already read as can't tell.
 //
 // ONLY A DIRECTION FILLING ITS LINE FINDS IT, as where a cut finds a Limit: light
-// traffic in a neighbour's burst says nothing of how far a drift may go. By the rate the
-// episode opened at, since its first cut brings the rate down to whatever was moving.
+// traffic in a neighbour's burst says nothing of how far a drift may go. By what it was
+// let before the queue (let), since a cut brings the rate down to whatever was moving.
 func (c *Controller) noteCuts(at time.Time, v verdict, was, moving [2]float64, cut [2]bool) {
 	for i, d := range c.directions() {
 		if !cut[i] {
@@ -542,7 +556,7 @@ func (c *Controller) noteCuts(at time.Time, v verdict, was, moving [2]float64, c
 		}
 
 		r := c.rise
-		filled := moving[i] >= foundShare*d.opened && moving[i] >= ackShare*moving[1-i]
+		filled := moving[i] >= foundShare*c.let(i, d) && moving[i] >= ackShare*moving[1-i]
 		found := d.lastCause != CauseDelay || v.gateway.confirmed || r != nil && r.told && r.onTop(r.stood, c.params().Bloat)
 
 		if d.drift.To > 0 {
