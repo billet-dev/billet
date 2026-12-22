@@ -97,9 +97,10 @@ func (db *DB) SnapshotInto(ctx context.Context, path string) error {
 	return fsyncDir(filepath.Dir(path))
 }
 
-// refuseForeignFile is refuseForeignBinding of the ledger in a file.
+// refuseForeignFile is refuseForeignBinding of the ledger in a file, opened read-only: a file gone since is an error,
+// never made again empty, which would be bound to nobody.
 func refuseForeignFile(ctx context.Context, path, expected string) error {
-	db, err := sql.Open("sqlite", dsn(path, "busy_timeout(2000)", "query_only(ON)"))
+	db, err := sql.Open("sqlite", dsnWith(path, map[string]string{"mode": "ro"}, "busy_timeout(2000)", "query_only(ON)"))
 	if err != nil {
 		return fmt.Errorf("state: open %s to read which deployment it is of: %w", path, err)
 	}
