@@ -93,7 +93,7 @@ func TestOnlyBothRequestsRefusedIsRefused(t *testing.T) {
 	}
 
 	for _, told := range [][]string{nil, {no}, {no, no, no}, {"SecurityError", no}, {no, "SecurityError"},
-		{passkeyUnready, no}, {no, passkeyUnready}, {"", no}} {
+		{passkeyUnready, no}, {no, passkeyUnready}, {"", no}, {"unsettled", no}, {no, "unsettled"}} {
 		if got, err := judgePasskeys(told); got != "" || err == nil {
 			t.Errorf("told %q is %q, %v; want could not tell", told, got, err)
 		}

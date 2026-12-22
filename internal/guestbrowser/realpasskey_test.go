@@ -203,7 +203,10 @@ func TestRealChromeWithoutTheFilterIsFoundNotToRefuse(t *testing.T) {
 	}
 
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeBody(w, "<!doctype html><title>a page</title><script>let clicks = 0; addEventListener('click', () => clicks++)</script>")
+		writeBody(w, "<!doctype html><title>a page</title><script>let clicks = 0, asks = 0;"+
+			"addEventListener('click', () => clicks++);"+
+			"for (const kind of ['get', 'create']) { const ask = navigator.credentials[kind].bind(navigator.credentials);"+
+			"navigator.credentials[kind] = (o) => (asks++, ask(o)); }</script>")
 	}), ReadHeaderTimeout: 10 * time.Second}
 
 	served := make(chan error, 1)
@@ -227,10 +230,12 @@ func TestRealChromeWithoutTheFilterIsFoundNotToRefuse(t *testing.T) {
 
 	for name, c := range map[string]struct {
 		chrome, told string
-		want         PasskeyAnswer
+		// asks is how often each request is made: one left waiting once more.
+		asks int
+		want PasskeyAnswer
 	}{
-		"with the filter":    {r.cfg.Chrome, "NotAllowedError", PasskeysRefused},
-		"without the filter": {unfiltered, "waiting", PasskeysNotRefused},
+		"with the filter":    {r.cfg.Chrome, "NotAllowedError", 1, PasskeysRefused},
+		"without the filter": {unfiltered, "waiting", 2, PasskeysNotRefused},
 	} {
 		for mode, base := range map[string]Identity{"headful": desktopIdentity(), "headless": headless(desktopIdentity())} {
 			t.Run(name+"/"+mode, func(t *testing.T) {
@@ -254,9 +259,15 @@ func TestRealChromeWithoutTheFilterIsFoundNotToRefuse(t *testing.T) {
 				behind, front := r.page(t, page), r.page(t, page)
 				r.call(t, front, "Page.bringToFront", nil)
 
-				for _, what := range []string{"get", "create"} {
+				for i, what := range []string{"get", "create"} {
 					if said, err := askPasskey(t.Context(), r.cur.cdp, front, what); err != nil || said != c.told {
 						t.Errorf("%s was told %q, %v; want %s", what, said, err, c.told)
+					}
+
+					var asks int
+
+					if r.eval(t, front, "asks", &asks); asks != (i+1)*c.asks {
+						t.Errorf("by %s the page had asked %d times, want %d", what, asks, (i+1)*c.asks)
 					}
 
 					// THE PAGE HAS ITS INPUT BACK, whatever its request opened, before anything closes it.

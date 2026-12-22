@@ -1977,11 +1977,14 @@ const passkeyScript = `(async () => {
     get: () => navigator.credentials.get({signal, publicKey: {challenge, rpId: rp}}),
   };
   const late = (ms) => new Promise((done) => setTimeout(() => done("waiting"), ms));
-  const asked = asks[%q]().then(() => "satisfied", (e) => String(e.name)), wait = %d;
+  const wait = %[2]d, began = performance.now();
+  const asked = asks[%[1]q]().then(() => "satisfied", (e) => String(e.name))
+    .then((told) => told !== "satisfied" && performance.now() - began >= wait ? "waiting" : told);
   const said = await Promise.race([asked, late(wait)]);
   if (said === "waiting") {
     stop.abort();
-    if (await Promise.race([asked, late(wait)]) === "satisfied") return "satisfied";
+    const end = await Promise.race([asked, late(wait).then(() => "unsettled")]);
+    if (end !== "waiting") return end;
   }
   else if (!ready()) return "unready";
   return said;
