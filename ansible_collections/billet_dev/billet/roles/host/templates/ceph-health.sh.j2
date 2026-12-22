@@ -7,7 +7,7 @@ set -eu
 # clears or gives way to a milder one (backfillfull back to nearfull), and not on
 # recovery. Comparing the detail text sent three emails for one nearfull episode
 # on 2026-10-03. The checks seen since the last HEALTH_OK are the state; OK
-# clears it.
+# clears it. One check waits before it is mailed: a refresh cephadm failed (below).
 
 state_dir=/var/lib/billet/health
 state_file=${state_dir}/ceph.last
@@ -117,11 +117,35 @@ if printf '%s\n' "${now}" | grep -qx POOL_NO_REDUNDANCY; then
     fi
 fi
 
+# A REFRESH CEPHADM FAILED ONCE IS NOT A PROBLEM, and one it goes on failing is
+# (billet-dev/billet#2415). cephadm lists the host's block devices and then reads each
+# one's size, and a device unmapped in between fails the whole gather, which a host
+# that maps devices for every job meets now and then; it says nothing of the storage.
+# So CEPHADM_REFRESH_FAILED, and no other check, is mailed only at the
+# refresh_checks-th run in a row that reports it. Until then the state holds how many did, as NAME:COUNT, which
+# is no check's name and so never one seen; a run that does not report it starts the
+# count again, and health that cannot be read neither counts nor clears it.
+refresh=CEPHADM_REFRESH_FAILED
+refresh_checks=3
+counted=0
+count=1
+while [ "${count}" -lt "${refresh_checks}" ]; do
+    if printf '%s\n' "${seen}" | grep -qxF -- "${refresh}:${count}"; then counted=${count}; fi
+    count=$((count + 1))
+done
+# ONE ALREADY SEEN IS COUNTED NO MORE, whatever else the state holds.
+if printf '%s\n' "${seen}" | grep -qxF -- "${refresh}"; then counted=0; fi
+held=0
+if [ "${status}" = ERROR ]; then held=${counted}; fi
+
 new=""
 for check in ${now}; do
-    if ! printf '%s\n' "${seen}" | grep -qxF -- "${check}"; then
-        new="${new} ${check}"
+    if printf '%s\n' "${seen}" | grep -qxF -- "${check}"; then continue; fi
+    if [ "${check}" = "${refresh}" ] && [ "$((counted + 1))" -lt "${refresh_checks}" ]; then
+        held=$((counted + 1))
+        continue
     fi
+    new="${new} ${check}"
 done
 
 # NOTHING LEFT TO REPORT CLEARS THE STATE AS HEALTH_OK DOES, or a cluster whose
@@ -130,7 +154,11 @@ done
 if [ "${status}" = "HEALTH_OK" ] || { [ "${status}" != ERROR ] && [ -z "${now}" ]; }; then
     record=""
 else
-    record=$(printf '%s\n%s\n' "${seen}" "${now}" | grep -E '^[A-Z0-9_]+$' | sort -u || true)
+    record=$(printf '%s\n%s\n' "${seen}" "${now}" | grep -E '^[A-Z0-9_]+$' | LC_ALL=C sort -u || true)
+    if [ "${held}" -gt 0 ]; then
+        # NOT SEEN YET: only its count is kept, or the next check would find it mailed.
+        record=$(printf '%s\n%s\n' "${record}" "${refresh}:${held}" | grep -vxF -e "${refresh}" -e '')
+    fi
 fi
 
 # THE NEW STATE IS WRITTEN BEFORE THE MAIL AND PUBLISHED AFTER IT, so a full or
