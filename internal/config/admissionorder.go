@@ -20,7 +20,9 @@ const (
 	// stream of 2-vCPU jobs for as long as they keep arriving. Holding the line
 	// costs throughput while the room accumulates, which is bounded by the
 	// longest job running, and nothing else can deadlock: there is one winner,
-	// and it is chosen by a wait it cannot extend.
+	// and it is chosen by a wait it cannot extend. The line begins once the tier has
+	// been refused for 90 seconds (server.LinePatience), or at once between targets
+	// given a weight.
 	AdmissionFair AdmissionOrder = "fair"
 
 	// AdmissionFill starts anything that fits the room there is.

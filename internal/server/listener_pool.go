@@ -213,6 +213,8 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 	case active+borrowed < desired && admission.CanGrow:
 		l.order.waits(l.tier, admission)
 		l.askForAHold(ctx, admission)
+	case active+borrowed < desired:
+		l.order.steppedOut(l.tier)
 	default:
 		l.order.served(l.tier)
 	}

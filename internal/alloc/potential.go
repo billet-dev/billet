@@ -3,6 +3,7 @@ package alloc
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 )
@@ -42,6 +43,9 @@ func (a *Allocator) PotentialCapacity(ctx context.Context) (map[string]int, erro
 
 // TierAdmission is what the admission order needs to know about one tier.
 type TierAdmission struct {
+	// At is when this was read, on the allocator's clock; the zero time is an
+	// admission nobody could read.
+	At time.Time
 	// CanGrow reports whether room could ever come for this tier: whether, once
 	// current work ends, it could hold more than it holds now. False for a tier at
 	// its own max_concurrent, pinned to a host that is gone, or with a shape no
@@ -136,6 +140,7 @@ func (a *Allocator) AdmissionView(ctx context.Context) (map[string]TierAdmission
 
 			entry.TargetRank = ranks
 			entry.BelowFloor = ranks != nil && t.Reserved > floors[label]
+			entry.At = a.now()
 			out[label] = entry
 		}
 
@@ -168,10 +173,14 @@ func (a *Allocator) AdmissionFor(ctx context.Context, tier string) (TierAdmissio
 		}
 
 		out, err = a.admissionIn(ctx, tx, t, nodes, held, bounds)
+		if err != nil {
+			return err
+		}
 		out.TargetRank = ranks
 		out.BelowFloor = ranks != nil && t.Reserved > floors[t.Label]
+		out.At = a.now()
 
-		return err
+		return nil
 	})
 
 	return out, err
