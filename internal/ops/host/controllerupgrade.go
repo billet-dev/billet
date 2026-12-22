@@ -40,6 +40,8 @@ const (
 	controllerRefused = "refused"
 	// controllerOnTarget is a host that runs the target already.
 	controllerOnTarget = "on_target"
+	// controllerAhead is a host on a release newer than a target that allows no downgrade.
+	controllerAhead = "ahead"
 	// controllerDue is a host nothing was seen to hold.
 	controllerDue = "due"
 )
@@ -150,6 +152,14 @@ func gatherUpgradeEvidence(cfg *config.Config) upgradeEvidence {
 	case shape.Kind == claimGuard && shape.RecordErr != "":
 		return said(controllerGuarded, fmt.Sprintf("a converge guard holds it, and its record cannot be read (%s); "+
 			"`billet converge-guard status` there says more", shape.RecordErr))
+	case shape.Kind == claimGuard && shape.Guard.Transition != nil:
+		// A RETIREMENT'S GUARD IS LET GO BY THE RETIREMENT ALONE, whoever holds it.
+		out := said(controllerGuarded, fmt.Sprintf("a retirement in progress on this host holds it, under a converge "+
+			"guard held by %s since %s; `billet server retire --dry-run` there says where it is",
+			shape.Guard.Holder, shape.Guard.ClaimedAt))
+		out.Holder, out.Since = shape.Guard.Holder, shape.Guard.ClaimedAt
+
+		return out
 	case shape.Kind == claimGuard:
 		out := said(controllerGuarded, fmt.Sprintf("a converge guard holds it: held by %s since %s; the upgrade "+
 			"begins once that converge lets go", shape.Guard.Holder, shape.Guard.ClaimedAt))
@@ -195,12 +205,15 @@ func judgeControllerUpgrade(current *rollout.Rollout, e upgradeEvidence) *contro
 	out := e.controllerUpgrade
 
 	switch {
-	case out.State == controllerClaimed:
+	case out.State == controllerClaimed || out.State == controllerUnknown:
 		// A TRANSACTION UNDER WAY RUNS THE TARGET BEFORE IT HAS PROVED IT, so the claim
-		// is asked before the release.
+		// is asked before the release, and one that could not be read may be that one.
 	case version.Same(current.TargetVersion, runningRelease()) && !installedDisagrees(current.TargetDigest):
 		out = controllerUpgrade{Host: e.Host, State: controllerOnTarget,
 			Reason: "it runs the target already; the control plane records that once it is serving on it"}
+	case olderThanThisHost(current):
+		out = controllerUpgrade{Host: e.Host, State: controllerAhead, Reason: fmt.Sprintf("it runs %s, newer than "+
+			"the target, and the rollout allowed no downgrade, so its updater leaves it", runningRelease())}
 	case out.State != "":
 	case e.Attempt != nil && !before(e.Attempt.At, current.CreatedAt):
 		out.State = controllerRefused
@@ -209,10 +222,19 @@ func judgeControllerUpgrade(current *rollout.Rollout, e upgradeEvidence) *contro
 		// NOT SEEN IS NOT PROVED ABSENT, so what was looked at is said with it.
 		out.State = controllerDue
 		out.Reason = "no claim holds it and its updater has recorded no failure since the rollout began; its next " +
-			"scheduled run takes it (`billet check` there says whether billet-upgrade.timer is on)"
+			"scheduled run takes it (`billet check` there says whether that is on, and the updater's own log says " +
+			"what stopped a run before it could record anything)"
 	}
 
 	return &out
+}
+
+// olderThanThisHost is whether the rollout's target is older than the release running here,
+// and the rollout allowed no downgrade: the updater leaves such a host where it is.
+func olderThanThisHost(current *rollout.Rollout) bool {
+	order, ok := version.Compare(current.TargetVersion, runningRelease())
+
+	return ok && order < 0 && !current.Policy.AllowDowngrade
 }
 
 // before is whether a is an earlier time than b; one that does not parse is not.
@@ -235,7 +257,7 @@ func sayControllerWaits(env cli.Env, recorded *rollout.Rollout, e upgradeEvidenc
 		return
 	}
 
-	fmt.Fprintf(env.Stdout, "\nThe control plane's own upgrade comes first, and has not begun:\n")
+	fmt.Fprintf(env.Stdout, "\nThe control plane's own upgrade comes first:\n")
 	printControllerUpgrade(env, u)
 }
 
@@ -254,7 +276,12 @@ const maxUpgradeEvidence = 64 << 10
 func readUpgradeEvidence(r io.Reader) upgradeEvidence {
 	var e upgradeEvidence
 
-	if err := json.NewDecoder(io.LimitReader(r, maxUpgradeEvidence)).Decode(&e); err != nil {
+	err := json.NewDecoder(io.LimitReader(r, maxUpgradeEvidence)).Decode(&e)
+	if err == nil && e.Host == "" {
+		err = errors.New("it names no host")
+	}
+
+	if err != nil {
 		return upgradeEvidence{controllerUpgrade: controllerUpgrade{Host: "this host", State: controllerUnknown,
 			Reason: fmt.Sprintf("could not tell whether anything holds its upgrade: read what root saw: %v", err)}}
 	}

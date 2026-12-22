@@ -300,7 +300,8 @@ func TestRolloutStatusJSONPinsTheReport(t *testing.T) {
 		Schema: 1,
 		ControllerUpgrade: &controllerUpgrade{Host: "control-01", State: controllerDue,
 			Reason: "no claim holds it and its updater has recorded no failure since the rollout began; its next " +
-				"scheduled run takes it (`billet check` there says whether billet-upgrade.timer is on)"},
+				"scheduled run takes it (`billet check` there says whether that is on, and the updater's own log says " +
+				"what stopped a run before it could record anything)"},
 		Deployment: rolloutStatusDeployment{Bound: true, ID: deployment},
 		Rollout: &rolloutStatusRollout{
 			ID: open.ID, Generation: 3, State: rollout.StateOpen, Channel: "stable",

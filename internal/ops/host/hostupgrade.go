@@ -434,8 +434,7 @@ func rolloutInstructionHolding(ctx context.Context, env cli.Env, cfg *config.Con
 	// A COMPLETED ROLLOUT IS FOLLOWED ONLY FORWARDS, unless it was itself a
 	// downgrade somebody named. The open case is fenced the same way one step
 	// later, by checkDowngrade, with the same permission.
-	if order, ok := version.Compare(current.TargetVersion, runningRelease()); ok && order < 0 &&
-		!current.Policy.AllowDowngrade {
+	if olderThanThisHost(current) {
 		fmt.Fprintf(env.Stdout, "Rollout %s's target %s is older than the %s running here and the rollout "+
 			"did not allow a downgrade; nothing to do.\n", current.ID, current.TargetVersion,
 			runningRelease())

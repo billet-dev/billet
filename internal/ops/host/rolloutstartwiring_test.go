@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"testing"
 )
 
@@ -49,6 +50,12 @@ func TestRolloutStartRefusesASelfBlindDowngradeBeforeRecordingTheDecision(t *tes
 				convergible = call.Pos()
 			case "sayControllerWaits":
 				waits = call.Pos()
+
+				// WITH THE ROLLOUT JUST RECORDED AND THE HOST AS IT STANDS, or it always says nothing.
+				if len(call.Args) != 3 || types.ExprString(call.Args[1]) != "recorded" ||
+					types.ExprString(call.Args[2]) != "gatherUpgradeEvidence(cfg)" {
+					t.Errorf("sayControllerWaits is not handed the recorded rollout and the host's evidence (#2441)")
+				}
 			}
 		case *ast.SelectorExpr:
 			if fn.Sel.Name == "Start" {
