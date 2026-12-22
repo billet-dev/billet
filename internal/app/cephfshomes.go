@@ -45,11 +45,14 @@ type cephHomesClient interface {
 	WhereOf(fsid string) string
 	// PinWhere binds ctx's operation to one cluster and answers where homes are reached there (#2369).
 	PinWhere(ctx context.Context) (context.Context, string, error)
+	// HomeNames and HomeKeys are the homes the cluster lists and one home's keys (#1279).
+	HomeNames(ctx context.Context) ([]string, error)
+	HomeKeys(ctx context.Context, name string) (ceph.ListedKeys, error)
 }
 
 var (
-	_ workspacectl.Homes       = (*CephFSHomes)(nil)
-	_ workspacectl.HomeRevoker = (*CephFSHomes)(nil)
+	_ workspacectl.Homes         = (*CephFSHomes)(nil)
+	_ workspacectl.HomeKeyLister = (*CephFSHomes)(nil)
 )
 
 // NewCephFSHomes builds the control plane's cephfs homes from

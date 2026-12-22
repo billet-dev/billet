@@ -105,18 +105,59 @@ func (q *Queries) ListComputeHomes(ctx context.Context, computeID string) ([]Wor
 	return items, nil
 }
 
+const listHomeOwners = `-- name: ListHomeOwners :many
+SELECT organisation_id AS org_id, owner_id AS user_id FROM workspaces WHERE organisation_id > 0 AND owner_id > 0
+ UNION
+SELECT owner_org AS org_id, owner_user AS user_id FROM workspace_compute_homes
+ UNION
+SELECT org_id, user_id FROM home_removals WHERE org_id > 0 AND user_id > 0
+ ORDER BY 1, 2
+`
+
+type ListHomeOwnersRow struct {
+	OrgID  int64
+	UserID int64
+}
+
+// Every owner the ledger holds by GitHub's ids that may have a home (#1279): of a workspace, a
+// compute's key or a home's removal. A home's name is a hash of its owner's ids, so these are what
+// prove which homes are this deployment's.
+func (q *Queries) ListHomeOwners(ctx context.Context) ([]ListHomeOwnersRow, error) {
+	rows, err := q.db.QueryContext(ctx, listHomeOwners)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListHomeOwnersRow
+	for rows.Next() {
+		var i ListHomeOwnersRow
+		if err := rows.Scan(&i.OrgID, &i.UserID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOwedClosedComputeHomes = `-- name: ListOwedClosedComputeHomes :many
 SELECT h.compute_id, h.place, h.workspace_id, h.backend, h.owner_org, h.owner_user, h.entity, h.state,
        h.recorded_at, h.revoked_at
   FROM workspace_compute_homes h
-  JOIN workspace_computes c ON c.id = h.compute_id
- WHERE h.state = 'owed' AND c.phase IN ('gone', 'refused')
+  LEFT JOIN workspace_computes c ON c.id = h.compute_id
+ WHERE h.state = 'owed' AND (c.phase IN ('gone', 'refused') OR (c.id IS NULL AND h.workspace_id = ''))
  ORDER BY h.recorded_at, h.compute_id, h.place
 `
 
 // Every key still owed its revocation whose compute is proved gone: gone or refused,
-// which a compute reaches only on a proof. A key whose compute the ledger does not hold
-// is not listed: nothing proves that compute gone.
+// which a compute reaches only on a proof. A key whose compute the ledger does not hold is
+// listed only where its row names no workspace: one the ledger forgot (#1279),
+// recorded in the transaction that read no such compute.
 func (q *Queries) ListOwedClosedComputeHomes(ctx context.Context) ([]WorkspaceComputeHome, error) {
 	rows, err := q.db.QueryContext(ctx, listOwedClosedComputeHomes)
 	if err != nil {
@@ -167,6 +208,27 @@ type MarkComputeHomeRevokedParams struct {
 // changes nothing.
 func (q *Queries) MarkComputeHomeRevoked(ctx context.Context, arg MarkComputeHomeRevokedParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, markComputeHomeRevoked, arg.RevokedAt, arg.ComputeID, arg.Place)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const reoweComputeHome = `-- name: ReoweComputeHome :execrows
+UPDATE workspace_compute_homes
+   SET state = 'owed', revoked_at = ''
+ WHERE compute_id = $1 AND place = $2 AND entity = $3 AND state = 'revoked'
+`
+
+type ReoweComputeHomeParams struct {
+	ComputeID string
+	Place     string
+	Entity    string
+}
+
+// Owes a key's revocation again: one recorded revoked that the cluster lists (#1279).
+func (q *Queries) ReoweComputeHome(ctx context.Context, arg ReoweComputeHomeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, reoweComputeHome, arg.ComputeID, arg.Place, arg.Entity)
 	if err != nil {
 		return 0, err
 	}

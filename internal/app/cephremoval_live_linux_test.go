@@ -846,33 +846,11 @@ func throughCephHome(ctx context.Context, conf, image string, home agentauth.Hom
 	}
 }
 
-// A FILLED CEPHFS HOME IS REMOVED FROM ITS OPERATOR'S COMMAND, AND ONE A WORKSPACE HOLDS IS NOT (#1465), against a
-// real CephFS volume: the operator's RemoveHomeRemoval, as `billet workspaces homes remove` runs it, against a ledger
-// bound to its deployment by that deployment's controller claim, over the control plane's own CephFS homes.
-//
-// #1465's done-when, on CephFS: two owners of the run's own, each home listed empty, then filled with liveTree through
-// its owner's own key, mounted with ceph-fuse at the home's own path, and listed under that same key (no Ensure
-// between, which would apply the home's settings again), every listing through the mounted root's descriptor. The
-// one a workspace holds is refused before anything is removed: its subvolume is the incarnation it was filled as, its
-// root's mode is the one listed before, and it holds liveTree exactly, every type, mode, content and target. The
-// other's, listed holding liveTree and still the incarnation it was filled as just before, is removed: the ledger
-// records it done, the cluster says the subvolume is absent, and the home given again under the owner's name is
-// another incarnation, a fresh subvolume, which listed through its own key holds nothing.
-//
-// It runs as root with ceph-fuse (on the host, or in a container from the Ceph image BILLET_TEST_CEPHFS_FUSE_IMAGE
-// names, run by docker, so a host that must stay unchanged needs nothing installed) and fusermount, against the
-// throwaway cluster the real homes tests write to
-// (realsandbox.Homes, never production's), with the same variables (BILLET_TEST_CEPHFS_CONF, _FS, _GROUP, _USER,
-// _KEYRING), its identity holding the caps a removal needs (ceph.ProvisioningCaps). Every subvolume it makes is of a
-// deployment minted for this run, and its cleanup, within a deadline of its own, revokes every key it gave and removes
-// every subvolume, failing the test naming any it cannot prove absent:
-//
-//	BILLET_LIVE_CEPHFS_REMOVAL=1 BILLET_TEST_CEPHFS_CONF=... \
-//	go test -count=1 -timeout=20m -run '^TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand$' -v ./internal/app
-func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
-	if os.Getenv("BILLET_LIVE_CEPHFS_REMOVAL") != "1" {
-		t.Skip("BILLET_LIVE_CEPHFS_REMOVAL is not 1; this test removes homes from a real CephFS volume and is opt-in")
-	}
+// liveCephSetup is what a live CephFS test needs before it makes anything, or the test skipped or failed: the
+// throwaway cluster's ceph.conf, the image ceph-fuse runs from ("" for the host's own), the homes' configuration, and
+// a context that ends in time for the test's endings.
+func liveCephSetup(t *testing.T) (context.Context, string, string, config.CephFSHomesConfig) {
+	t.Helper()
 
 	// NEVER PRODUCTION'S CLUSTER (#1701), refused before anything is made.
 	conf := realsandbox.Homes(t)
@@ -918,7 +896,7 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	}
 
 	ctx, cancelRun := context.WithDeadline(t.Context(), runEnd)
-	defer cancelRun()
+	t.Cleanup(cancelRun)
 
 	// THE IMAGE, BY ITS IMMUTABLE ID, here already and declaring no volume; every container is made of that id.
 	if fuseImage != "" {
@@ -966,6 +944,39 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	cephCfg := config.CephFSHomesConfig{ConfPath: conf, FS: os.Getenv("BILLET_TEST_CEPHFS_FS"),
 		Group: os.Getenv("BILLET_TEST_CEPHFS_GROUP"), User: user, KeyringPath: os.Getenv("BILLET_TEST_CEPHFS_KEYRING"),
 		Size: 100 * config.MiB}
+
+	return ctx, conf, fuseImage, cephCfg
+}
+
+// A FILLED CEPHFS HOME IS REMOVED FROM ITS OPERATOR'S COMMAND, AND ONE A WORKSPACE HOLDS IS NOT (#1465), against a
+// real CephFS volume: the operator's RemoveHomeRemoval, as `billet workspaces homes remove` runs it, against a ledger
+// bound to its deployment by that deployment's controller claim, over the control plane's own CephFS homes.
+//
+// #1465's done-when, on CephFS: two owners of the run's own, each home listed empty, then filled with liveTree through
+// its owner's own key, mounted with ceph-fuse at the home's own path, and listed under that same key (no Ensure
+// between, which would apply the home's settings again), every listing through the mounted root's descriptor. The
+// one a workspace holds is refused before anything is removed: its subvolume is the incarnation it was filled as, its
+// root's mode is the one listed before, and it holds liveTree exactly, every type, mode, content and target. The
+// other's, listed holding liveTree and still the incarnation it was filled as just before, is removed: the ledger
+// records it done, the cluster says the subvolume is absent, and the home given again under the owner's name is
+// another incarnation, a fresh subvolume, which listed through its own key holds nothing.
+//
+// It runs as root with ceph-fuse (on the host, or in a container from the Ceph image BILLET_TEST_CEPHFS_FUSE_IMAGE
+// names, run by docker, so a host that must stay unchanged needs nothing installed) and fusermount, against the
+// throwaway cluster the real homes tests write to
+// (realsandbox.Homes, never production's), with the same variables (BILLET_TEST_CEPHFS_CONF, _FS, _GROUP, _USER,
+// _KEYRING), its identity holding the caps a removal needs (ceph.ProvisioningCaps). Every subvolume it makes is of a
+// deployment minted for this run, and its cleanup, within a deadline of its own, revokes every key it gave and removes
+// every subvolume, failing the test naming any it cannot prove absent:
+//
+//	BILLET_LIVE_CEPHFS_REMOVAL=1 BILLET_TEST_CEPHFS_CONF=... \
+//	go test -count=1 -timeout=20m -run '^TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand$' -v ./internal/app
+func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
+	if os.Getenv("BILLET_LIVE_CEPHFS_REMOVAL") != "1" {
+		t.Skip("BILLET_LIVE_CEPHFS_REMOVAL is not 1; this test removes homes from a real CephFS volume and is opt-in")
+	}
+
+	ctx, conf, fuseImage, cephCfg := liveCephSetup(t)
 
 	// THE DEPLOYMENT'S IDENTITY, minted for this run, so its homes are named apart from any other run's; and its
 	// ledger bound to it by the controller's claim, as a running control plane's is.

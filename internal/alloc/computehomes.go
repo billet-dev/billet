@@ -205,17 +205,22 @@ func (a *Allocator) OwedComputeHomes(ctx context.Context) (int64, error) {
 }
 
 // MarkComputeHomeRevoked records compute's key proved revoked at place, which is refused
-// while its compute is not proved gone: a revocation is the compute's proof's to follow.
+// while its compute is not proved gone: a revocation is the compute's proof's to follow. A key the
+// ledger forgot (RecordForgottenHomeKeys), whose row names no workspace, has no compute to ask.
 func (a *Allocator) MarkComputeHomeRevoked(ctx context.Context, compute, place string) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
 
 		c, err := readComputeTx(ctx, q, compute)
-		if err != nil {
-			return err
-		}
 
-		if c.Phase.Charged() {
+		switch {
+		case errors.Is(err, ErrComputeNotFound):
+			if err := provedForgotten(ctx, q, compute, place, err); err != nil {
+				return err
+			}
+		case err != nil:
+			return err
+		case c.Phase.Charged():
 			return fmt.Errorf("%w: compute %s is %s, so its home's key is not revoked", ErrNoProof, compute, c.Phase)
 		}
 
@@ -227,6 +232,23 @@ func (a *Allocator) MarkComputeHomeRevoked(ctx context.Context, compute, place s
 
 		return nil
 	})
+}
+
+// provedForgotten is nil where compute's row at place names no workspace, as only a forgotten
+// key's does, and notFound otherwise.
+func provedForgotten(ctx context.Context, q state.ReadOps, compute, place string, notFound error) error {
+	rows, err := q.ListComputeHomes(ctx, compute)
+	if err != nil {
+		return fmt.Errorf("alloc: read compute %s's homes: %w", compute, err)
+	}
+
+	for i := range rows {
+		if rows[i].Place == place && rows[i].WorkspaceID == "" {
+			return nil
+		}
+	}
+
+	return notFound
 }
 
 func computeHomesFrom(rows []ledgerdb.WorkspaceComputeHome) []ComputeHome {

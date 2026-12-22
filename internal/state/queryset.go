@@ -441,6 +441,7 @@ type ReadOps interface {
 	ListComputeHomes(ctx context.Context, computeID string) ([]ledgerdb.WorkspaceComputeHome, error)
 	ListOwedClosedComputeHomes(ctx context.Context) ([]ledgerdb.WorkspaceComputeHome, error)
 	CountOwedComputeHomes(ctx context.Context) (int64, error)
+	ListHomeOwners(ctx context.Context) ([]ledgerdb.ListHomeOwnersRow, error)
 	// Home removals (migration 153, #1465).
 	CountLiveWorkspacesOfHome(ctx context.Context, arg ledgerdb.CountLiveWorkspacesOfHomeParams) (int64, error)
 	CountOwedComputeHomesOfOwner(ctx context.Context, arg ledgerdb.CountOwedComputeHomesOfOwnerParams) (int64, error)
@@ -976,6 +977,7 @@ type WriteOps interface {
 	// Workspace compute homes (migration 112, #1157, #1214).
 	InsertComputeHome(ctx context.Context, arg ledgerdb.InsertComputeHomeParams) error
 	MarkComputeHomeRevoked(ctx context.Context, arg ledgerdb.MarkComputeHomeRevokedParams) (int64, error)
+	ReoweComputeHome(ctx context.Context, arg ledgerdb.ReoweComputeHomeParams) (int64, error)
 	// Home removals (migration 153, #1465).
 	InsertHomeRemoval(ctx context.Context, arg ledgerdb.InsertHomeRemovalParams) error
 	FinishHomeRemoval(ctx context.Context, arg ledgerdb.FinishHomeRemovalParams) (int64, error)
