@@ -85,6 +85,17 @@ func TestTheAssembledTargetsForwardTheRunEvidence(t *testing.T) {
 			t.Errorf("%s's DefaultBranch answered %v, not the client's own answer", name, err)
 		}
 	}
+
+	// THE NODE WIRE ALONE reads a run before JobStarted has bound the job. Not forwarded,
+	// it answered every such call "unproven", and no early read (#948) ever ran.
+	early, ok := any(jit["default"]).(server.RunRunners)
+	if !ok {
+		t.Fatalf("the node wire's JIT source is %T, which is not a server.RunRunners", jit["default"])
+	}
+	if _, err := early.RunnerStates(t.Context(), "acme", "api", 31); !errors.Is(err,
+		billetgithub.ErrRunEvidenceUnavailable) {
+		t.Errorf("RunnerStates answered %v, not the client's own answer", err)
+	}
 }
 
 // clientFor builds a real scale-set client for a target, so the assembly's
