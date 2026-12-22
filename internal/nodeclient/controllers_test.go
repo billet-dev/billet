@@ -81,12 +81,7 @@ func newController(t *testing.T, opts ...nodeplane.Option) *controller {
 		}
 
 		if supersede != nil && supersede(r.URL.Path, n) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusConflict)
-
-			_ = json.NewEncoder(w).Encode(nodeapi.ErrorResponse{ //nolint:errcheck // the test's own server
-				Code: nodeapi.CodeSuperseded, Message: "another process is this node",
-			})
+			answerSuperseded(t, w)
 
 			return
 		}
@@ -123,6 +118,20 @@ func newController(t *testing.T, opts ...nodeplane.Option) *controller {
 	t.Cleanup(c.srv.Close)
 
 	return c
+}
+
+// answerSuperseded answers that another process has registered as this node.
+func answerSuperseded(t *testing.T, w http.ResponseWriter) {
+	t.Helper()
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusConflict)
+
+	if err := json.NewEncoder(w).Encode(nodeapi.ErrorResponse{
+		Code: nodeapi.CodeSuperseded, Message: "another process is this node",
+	}); err != nil {
+		t.Errorf("answer superseded: %v", err)
+	}
 }
 
 func (c *controller) sent(path string) int {
@@ -662,6 +671,54 @@ func assertSupersededStop(t *testing.T, a *controller, endings []nodeending.Endi
 	}
 }
 
+// stopRequestHeader marks a request a stop sent, set by stopRequests.
+const stopRequestHeader = "X-Test-Stop"
+
+// stopRequests is a node's transport that marks and counts what its stop sends.
+//
+// AS A REQUEST LEAVES, never as a controller handles it: a poll the ordinary loop
+// sent and gave up on at the stop can reach its handler after the stop's own first
+// request (#2465). stopped is set only once the loop's context has ended, so a
+// request sent after that on a live context is the stop's, whose own outlives it.
+type stopRequests struct {
+	base    *http.Transport
+	stopped atomic.Bool
+
+	mu   sync.Mutex
+	sent map[string]int
+}
+
+func newStopRequests(t *testing.T) *stopRequests {
+	t.Helper()
+
+	s := &stopRequests{base: &http.Transport{}, sent: map[string]int{}}
+	t.Cleanup(s.base.CloseIdleConnections)
+
+	return s
+}
+
+func (s *stopRequests) RoundTrip(req *http.Request) (*http.Response, error) {
+	// stopped FIRST: read after the context, a stop between the two reads would
+	// make the loop's request look like the stop's.
+	if s.stopped.Load() && req.Context().Err() == nil {
+		s.mu.Lock()
+		s.sent[req.URL.Path]++
+		s.mu.Unlock()
+
+		req = req.Clone(req.Context())
+		req.Header.Set(stopRequestHeader, "1")
+	}
+
+	return s.base.RoundTrip(req) //nolint:wrapcheck // a transport answers its base's error as it is
+}
+
+func (s *stopRequests) count(path string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.sent[path]
+}
+
 // AND A STOP SUPERSEDED THERE STAYS SUPERSEDED. The process holds compute when
 // its recovery is superseded, so it waits for what runs here. It hands what it
 // runs to custody once, and its drain serves nothing: a worker that polled
@@ -674,27 +731,18 @@ func TestAStopSupersededBeforeItsDrainNeverRegistersAgain(t *testing.T) {
 
 	const launched = "/v1/nodes/n1/launched"
 
-	// THE ORDINARY LOOP'S RECOVERY FAILS UNTIL THE STOP, whose own recovery is the one
-	// superseded: one superseded before the stop drains from the ordinary loop. The
-	// refusal holds throughout, so no answer falls between the two.
-	var (
-		stopped      atomic.Bool
-		pollsAtStop  atomic.Int64
-		supersededAt atomic.Bool
-	)
+	// THE ORDINARY LOOP'S RECOVERY FAILS, and only a recovery the stop sent is answered
+	// superseded: one superseded before the stop drains from the ordinary loop.
+	sent := newStopRequests(t)
 
 	a.mu.Lock()
 	a.unavailable = func(path string, _ int) bool { return path == launched }
-	a.supersede = func(path string, _ int) bool {
-		if path != launched || !stopped.Load() {
+	a.respond = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != launched || r.Header.Get(stopRequestHeader) == "" {
 			return false
 		}
 
-		// THE STOP'S OWN RECOVERY, answered superseded: the recovering serve before the
-		// stop has returned, so every poll counted from here is the stop's (#1172).
-		if !supersededAt.Swap(true) {
-			pollsAtStop.Store(int64(a.sent("/v1/nodes/n1/poll")))
-		}
+		answerSuperseded(t, w)
 
 		return true
 	}
@@ -707,6 +755,8 @@ func TestAStopSupersededBeforeItsDrainNeverRegistersAgain(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
+	nodeclient.ReplaceTransportForTest(c, sent)
+
 	served := make(chan struct{})
 	t.Cleanup(nodeclient.SetDrainServingDoneForTest(sync.OnceFunc(func() { close(served) })))
 
@@ -716,7 +766,7 @@ func TestAStopSupersededBeforeItsDrainNeverRegistersAgain(t *testing.T) {
 	waitFor(t, func() bool { return a.sent(launched) >= 2 })
 
 	cancel()
-	stopped.Store(true)
+	sent.stopped.Store(true)
 
 	// THE DRAIN'S WORKER RETURNS WHILE WHAT RUNS HERE IS STILL HELD, which it
 	// does only when it serves nothing: one that served would return only when
@@ -727,16 +777,8 @@ func TestAStopSupersededBeforeItsDrainNeverRegistersAgain(t *testing.T) {
 		t.Fatal("the drain's worker was still serving 10s into a stop superseded before it")
 	}
 
-	if !supersededAt.Load() {
-		t.Fatal("the stop's recovery was never answered superseded")
-	}
-
-	if n := int64(a.sent("/v1/nodes/n1/poll")) - pollsAtStop.Load(); n != 0 {
-		t.Fatalf("a superseded stop polled %d times", n)
-	}
-
-	if n := b.sent("/v1/register"); n != 0 {
-		t.Fatalf("a superseded stop registered with B %d times", n)
+	if n := sent.count(launched); n == 0 {
+		t.Fatal("the stop never asked to recover, so nothing superseded it")
 	}
 
 	if n := compute.supersededCount(); n != 1 {
@@ -752,6 +794,15 @@ func TestAStopSupersededBeforeItsDrainNeverRegistersAgain(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("the stop did not end once nothing was held")
+	}
+
+	// ONCE THE STOP HAS ENDED, so nothing its shutdown sends is missed.
+	if n := sent.count("/v1/nodes/n1/poll"); n != 0 {
+		t.Fatalf("a superseded stop polled %d times", n)
+	}
+
+	if n := b.sent("/v1/register"); n != 0 {
+		t.Fatalf("a superseded stop registered with B %d times", n)
 	}
 
 	assertSupersededStop(t, a, endings())
