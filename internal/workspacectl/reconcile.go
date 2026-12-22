@@ -62,6 +62,12 @@ func (c *Controller) goldens(ctx context.Context) error {
 		}
 	}
 
+	for id := range c.buildingSaid {
+		if !building[id] {
+			delete(c.buildingSaid, id)
+		}
+	}
+
 	return errors.Join(errs...)
 }
 
@@ -136,6 +142,10 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 
 		capture.Application, capture.ClearedTokens = applicationOf(g), cleared
 		dispatch.MinWire = applicationWireOf(g)
+	} else if polledBeforeCapture(g) && target.Wire >= nodeapi.VersionApplicationStarts {
+		if building, err := c.stillBuilding(ctx, g, b); err != nil || building {
+			return err
+		}
 	}
 
 	// UNDER A STORAGE LIMIT, A CAPTURE THAT SAYS ITS DISK (#516), as its build was placed.
@@ -254,6 +264,55 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 	}
 
 	return err
+}
+
+// polledBeforeCapture reports whether g's builder is an image its backend builds (#2435), a browser
+// golden's anywhere but Firecracker: its capture refuses at once while the image builds, where a
+// Firecracker builder's waits at its guest's hold.
+func polledBeforeCapture(g workspace.Golden) bool {
+	return g.Kind == workspace.GoldenBrowser && g.Provider != config.ProviderFirecracker
+}
+
+// buildingSayEvery is how often a golden still building is logged (#2435): one that never ends is
+// not silent, and one that takes its minutes hides nothing else.
+const buildingSayEvery = 10 * time.Minute
+
+// stillBuilding asks b's node whether its image is still building (#2435), which is no failure of the
+// pass: said at once and every buildingSayEvery, and asked again by the next. ONLY "NOT YET" SAYS SO:
+// a build held or unfit, and an answer that says neither, go on to the capture, whose own answer
+// decides and whose own error is the pass's. A poll that was never taken, or whose answer was lost, is
+// the pass's error, and no capture is asked behind it.
+func (c *Controller) stillBuilding(ctx context.Context, g workspace.Golden, b workspace.Compute) (bool, error) {
+	askCtx, cancel := context.WithTimeout(ctx, heldAskBound)
+	defer cancel()
+
+	res, _, err := c.Ask(askCtx, b.Node, nodeapi.CommandGoldenHeld,
+		nodeapi.WorkspaceCommand{Compute: b.ID, Provider: b.Provider},
+		nodeplane.WorkspaceDispatch{Incarnation: b.HolderIncarnation, Provider: b.Provider,
+			MinWire: nodeapi.VersionApplicationStarts})
+	if err != nil {
+		return false, err
+	}
+
+	// A POLL NO PROCESS TOOK SAYS NOTHING, and a capture sent after it would wait in the same queue on
+	// the pass's own time, which heldAskBound is there to spare.
+	if !res.OK && res.Workspace != nil && res.Workspace.NotAttempted {
+		return false, fmt.Errorf("workspacectl: %s was not asked whether golden %s's builder %s still builds: %s",
+			b.Node, g.ID, b.ID, res.Error)
+	}
+
+	if !res.OK || res.Workspace == nil || res.Workspace.Hold == nil ||
+		res.Workspace.Hold.State != nodeapi.HoldNotYet {
+		return false, nil
+	}
+
+	if last, said := c.buildingSaid[b.ID]; !said || c.since(last) >= buildingSayEvery {
+		c.buildingSaid[b.ID] = c.now()
+		c.log.Info("a golden's image is still building; it is captured once it is built",
+			"golden", g.ID, "builder", b.ID, "node", b.Node, "launched_at", b.LaunchedAt)
+	}
+
+	return true, nil
 }
 
 // checksChrome reports whether g's build checks Chrome's directory at its hold (#1109): a browser

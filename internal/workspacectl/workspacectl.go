@@ -217,6 +217,10 @@ type Controller struct {
 	// its hold (#2157), by builder compute, forgotten once the build is not building: its golden
 	// fails only once it is still unfit captureUnfitGrace later. Only the pass reads or writes them.
 	unfitCaptures map[string]time.Time
+	// buildingSaid is when each golden build its node last said is still building was last logged
+	// (#2435), by builder compute, forgotten once the build is not building. Only the pass reads or
+	// writes them.
+	buildingSaid map[string]time.Time
 	// suspendPaces is every suspend whose node did not answer, by workspace: asked again only at
 	// its pace, never every pass. Only the pass reads or writes them.
 	suspendPaces map[string]suspendPace
@@ -353,6 +357,7 @@ func New(a *alloc.Allocator, wire Wire, cfg *config.WorkspacesConfig, deployment
 		tokens:          map[string]*computeTokens{},
 		builds:          map[string]*buildTokens{},
 		unfitCaptures:   map[string]time.Time{},
+		buildingSaid:    map[string]time.Time{},
 		homesState:      map[string]*computeHome{},
 		homeProbes:      map[string]homeProbed{},
 		startHomes:      map[string]startHomeMade{},
