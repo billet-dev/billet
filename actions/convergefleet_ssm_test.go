@@ -226,6 +226,8 @@ func TestReachAWSSSMRefusesAHostNotOnAnSSMConnection(t *testing.T) {
 		"ssh":             {fields: map[string]string{"connection": "ssh"}, want: "ansible_connection"},
 		"community name":  {fields: map[string]string{"connection": "community.aws.aws_ssm"}, want: "ansible_connection"},
 		"no instance":     {fields: map[string]string{"instance": ""}, want: "ansible_aws_ssm_instance_id"},
+		"a line after it": {fields: map[string]string{"instance": "i-0123456789abcdef0\n"}, want: "ansible_aws_ssm_instance_id"},
+		"a region's line": {fields: map[string]string{"region": "us-west-2\n"}, want: "ansible_aws_ssm_region"},
 		"not an instance": {fields: map[string]string{"instance": "i-xyz"}, want: "ansible_aws_ssm_instance_id"},
 		"no region":       {fields: map[string]string{"region": ""}, want: "ansible_aws_ssm_region"},
 		"no bucket":       {fields: map[string]string{"bucket": ""}, want: "ansible_aws_ssm_bucket_name"},

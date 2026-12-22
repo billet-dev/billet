@@ -21,31 +21,34 @@ import botocore.exceptions as e
 
 doc = json.loads(os.environ["BILLET_FAKE_AWS"])
 
-def call(region, op, **kw):
+def call(service, region, op, **kw):
     with open(os.environ["BILLET_FAKE_CALLS"], "a") as f:
-        f.write(json.dumps({"region": region, "op": op, "args": kw}) + "\n")
+        f.write(json.dumps({"service": service, "region": region, "op": op, "args": kw}) + "\n")
     code = doc.get("refuse", {}).get(op)
     if code == "offline":
         raise e.EndpointConnectionError()
+    if code == "bug":
+        raise KeyError("arn:aws:sts::123456789012:assumed-role/x")
     if code:
         raise e.ClientError({"Error": {"Code": code, "Message": "User: arn:aws:sts::123456789012:assumed-role/x is not authorized"}}, op)
 
 class Client:
     def __init__(self, service, region_name=None, config=None):
-        self.region = region_name
+        self.service, self.region = service, region_name
     def get_caller_identity(self):
-        call(self.region, "whoami")
+        call(self.service, self.region, "whoami")
         return {"UserId": doc["user"]}
     def get_paginator(self, op):
         assert op == "describe_sessions"
         return self
     def paginate(self, **kw):
-        call(self.region, "list", **kw)
+        call(self.service, self.region, "list", **kw)
         ids = doc.get("sessions", {}).get(kw["Filters"][0]["value"], [])
         for i in range(0, len(ids) or 1, 2):
             yield {"Sessions": [{"SessionId": s} for s in ids[i:i + 2]]}
+            call(self.service, self.region, "page after " + str(i))
     def terminate_session(self, **kw):
-        call(self.region, "end", **kw)
+        call(self.service, self.region, "end", **kw)
 
 client = Client
 `
@@ -109,25 +112,36 @@ func endSessions(t *testing.T, targets string, aws fakeAWS) (string, []string) {
 	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
-	var ended []string
+	var ended, listed []string
 	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
 		if line == "" {
 			continue
 		}
 		var c struct {
-			Region, Op string
-			Args       struct{ State, SessionId string }
+			Service, Region, Op string
+			Args                json.RawMessage
 		}
 		if err := json.Unmarshal([]byte(line), &c); err != nil {
 			t.Fatal(err)
 		}
 		switch c.Op {
 		case "list":
-			if c.Args.State != "Active" {
-				t.Errorf("the sessions asked for are not the active ones: %s", line)
-			}
+			listed = append(listed, c.Service+" "+c.Region+" "+string(c.Args))
 		case "end":
-			ended = append(ended, c.Region+" "+c.Args.SessionId)
+			var args struct{ SessionId string }
+			if err := json.Unmarshal(c.Args, &args); err != nil {
+				t.Fatal(err)
+			}
+			ended = append(ended, c.Region+" "+args.SessionId)
+		}
+	}
+	// EVERY LISTING IS OF ONE OF THIS RUN'S HOSTS, in its region, its active sessions alone.
+	for _, l := range listed {
+		if !slices.Contains([]string{
+			`ssm us-west-2 {"State": "Active", "Filters": [{"key": "Target", "value": "i-0aaaaaaaaaaaaaaa1"}]}`,
+			`ssm eu-west-1 {"State": "Active", "Filters": [{"key": "Target", "value": "i-0bbbbbbbbbbbbbbb2"}]}`,
+		}, l) {
+			t.Errorf("a listing is not of a host's active sessions: %s", l)
 		}
 	}
 	return string(out), ended
@@ -173,6 +187,7 @@ func TestANameAnotherJobMayShareEndsNoSession(t *testing.T) {
 		"another run":                      "AROAEXAMPLE:billet-converge-15096-2",
 		"a longer attempt":                 "AROAEXAMPLE:billet-converge-5096-21",
 		"the run without its attempt":      "AROAEXAMPLE:billet-converge-5096",
+		"another run's after this one's":   "AROAEXAMPLE:billet-5096-2-5097-1",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -197,7 +212,7 @@ func TestACallerWithNoSessionNameEndsNothing(t *testing.T) {
 	out, ended := endSessions(t, twoTargets, fakeAWS{User: "AIDAEXAMPLE", Sessions: map[string][]string{
 		"i-0aaaaaaaaaaaaaaa1": {"-0a1b2c", "someone-0a1b2c"},
 	}})
-	if len(ended) != 0 || !strings.Contains(out, "0 under it are active") {
+	if len(ended) != 0 || !strings.Contains(out, "::warning::this action ends no SSM session, and cannot tell") || strings.Contains(out, "are active") {
 		t.Errorf("a caller with no session name ended %q and said:\n%s", ended, out)
 	}
 }
@@ -211,11 +226,15 @@ func TestWhatCouldNotBeEndedOrToldIsSaid(t *testing.T) {
 		want   string
 	}{
 		"a refused end": {map[string]string{"end": "AccessDeniedException"},
-			"::warning::2 SSM sessions this run opened are still active and could not be ended (AccessDeniedException)"},
+			"::warning::AWS refused to end 2 SSM sessions this run opened (AccessDeniedException)"},
 		"an unread list": {map[string]string{"list": "ThrottlingException"},
 			"::warning::whether this run left an SSM session open could not be told on i-0bbbbbbbbbbbbbbb2 (ThrottlingException), i-0aaaaaaaaaaaaaaa1 (ThrottlingException)"},
 		"an unknown caller": {map[string]string{"whoami": "ExpiredToken"},
 			"could not be told: AWS did not say who is asking (ExpiredToken)"},
+		"an end AWS did not answer": {map[string]string{"end": "offline"},
+			"::warning::whether 2 SSM sessions this run opened were ended could not be told: AWS did not answer (EndpointConnectionError)"},
+		"a failure of its own": {map[string]string{"list": "bug"},
+			"::warning::whether this run left an SSM session open could not be told: the check failed (KeyError)"},
 		"no way to AWS": {map[string]string{"whoami": "offline"},
 			"could not be told: AWS did not say who is asking (EndpointConnectionError)"},
 	} {
@@ -226,6 +245,43 @@ func TestWhatCouldNotBeEndedOrToldIsSaid(t *testing.T) {
 				t.Errorf("the step does not say %q alone:\n%s", tc.want, out)
 			}
 		})
+	}
+}
+
+// A LATER PAGE THAT FAILS takes back none of the sessions an earlier one named, and a
+// count over a list that was not whole says so.
+func TestAListCutShortKeepsWhatItSaid(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		user  string
+		ended int
+		want  string
+	}{
+		"this run's name": {"billet-converge-5096-2", 2, "ended 2 SSM sessions this run had left open"},
+		"a shared name":   {"GitHubActions", 0, "At least 2 under it are active on this run's hosts"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			out, ended := endSessions(t, "i-0aaaaaaaaaaaaaaa1 us-west-2\n", fakeAWS{
+				User:     "AROAEXAMPLE:" + tc.user,
+				Sessions: map[string][]string{"i-0aaaaaaaaaaaaaaa1": {tc.user + "-0a", tc.user + "-0b", tc.user + "-0c"}},
+				Refuse:   map[string]string{"page after 0": "ThrottlingException"},
+			})
+			if len(ended) != tc.ended || !strings.Contains(out, tc.want) ||
+				!strings.Contains(out, "could not be told on i-0aaaaaaaaaaaaaaa1 (ThrottlingException)") {
+				t.Errorf("a list cut short ended %q, want %d, and said:\n%s", ended, tc.ended, out)
+			}
+		})
+	}
+}
+
+func TestARecordOfHostsThatDoesNotReadIsSaid(t *testing.T) {
+	t.Parallel()
+
+	out, ended := endSessions(t, "i-0aaaaaaaaaaaaaaa1\n", fakeAWS{User: "AROAEXAMPLE:billet-converge-5096-2"})
+	if len(ended) != 0 || !strings.Contains(out, "::warning::whether this run left an SSM session open could not be told: the check failed (ValueError)") {
+		t.Errorf("a record of hosts that does not read ended %q and said:\n%s", ended, out)
 	}
 }
 

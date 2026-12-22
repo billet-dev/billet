@@ -144,13 +144,29 @@ run "sessions_are_scoped_to_this_deployments_own_nodes" {
     error_message = "the grant on sessions is not the one measured to end the caller's own and nobody else's"
   }
 
-  # Nothing grants them by a wildcard, which the assertion above would not count.
+  # Nothing grants them by a pattern, which the assertion above would not count.
+  assert {
+    condition = length([
+      for a in flatten([for st in jsondecode(aws_iam_role_policy.ci.policy).Statement : st.Action]) : a
+      if length(regexall("[*?]", a)) > 0
+    ]) == 0
+    error_message = "a statement grants actions by a pattern, so the role may have authority over other callers' sessions"
+  }
+
+  # The version whose policy variables IAM expands: an older one matches the tag
+  # to the text of the variable, and no session at all.
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.ci.policy).Version == "2012-10-17"
+    error_message = "the policy's version expands no policy variable"
+  }
+
+  # What the converge-fleet action finds its run's sessions by.
   assert {
     condition = length([
       for st in jsondecode(aws_iam_role_policy.ci.policy).Statement : st
-      if length([for a in try(tolist(st.Action), [st.Action]) : a if can(regex("^(ssm|ssmmessages)?:?[A-Za-z]*\\*$", a))]) > 0
-    ]) == 0
-    error_message = "a statement grants Systems Manager actions by a wildcard, so the role has authority over other callers' sessions"
+      if st.Effect == "Allow" && contains(flatten([st.Action]), "ssm:DescribeSessions") && st.Resource == "*"
+    ]) == 1
+    error_message = "the role cannot list sessions, so the action could never tell what its run left open"
   }
 }
 

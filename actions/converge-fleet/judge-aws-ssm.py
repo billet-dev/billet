@@ -16,9 +16,9 @@ import json
 import re
 import sys
 
-INSTANCE = re.compile(r"^(i|mi)-[0-9a-f]{8,17}$")
-REGION = re.compile(r"^[a-z]{2}(-gov|-iso[a-z]?)?-[a-z]+-[0-9]$")
-BUCKET = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+INSTANCE = re.compile(r"(i|mi)-[0-9a-f]{8,17}")
+REGION = re.compile(r"[a-z]{2}(-gov|-iso[a-z]?)?-[a-z]+-[0-9]")
+BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 
 
 def judge(doc, plugin):
@@ -26,11 +26,11 @@ def judge(doc, plugin):
         return "bad the render"
     if doc.get("connection") != "amazon.aws.aws_ssm":
         return "bad ansible_connection"
-    if not isinstance(doc.get("instance"), str) or not INSTANCE.match(doc["instance"]):
+    if not isinstance(doc.get("instance"), str) or not INSTANCE.fullmatch(doc["instance"]):
         return "bad ansible_aws_ssm_instance_id"
-    if not isinstance(doc.get("region"), str) or not REGION.match(doc["region"]):
+    if not isinstance(doc.get("region"), str) or not REGION.fullmatch(doc["region"]):
         return "bad ansible_aws_ssm_region"
-    if not isinstance(doc.get("bucket"), str) or not BUCKET.match(doc["bucket"]):
+    if not isinstance(doc.get("bucket"), str) or not BUCKET.fullmatch(doc["bucket"]):
         return "bad ansible_aws_ssm_bucket_name"
     if doc.get("sse") != "aws:kms":
         return "bad ansible_aws_ssm_bucket_sse_mode"

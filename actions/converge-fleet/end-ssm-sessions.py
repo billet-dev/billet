@@ -7,7 +7,7 @@ a cancelled converge leaves its sessions on the host unless something ends them.
 A SESSION IS THIS RUN'S BY ITS NAME ALONE. Systems Manager names a session
 <role session name>-<suffix>, and converge-aws-ssm's role may end any session opened by the
 same role under the same role session name, another job's included. So one is ended only
-where that name holds this run's id and attempt, and only on a host this run rendered.
+where that name ends in this run's id and attempt, and only on a host this run rendered.
 Under any other name nothing is ended, and what is still open is counted and said.
 
 NOTHING HERE FAILS THE JOB: the converge has been judged, and a session left open closes
@@ -29,10 +29,14 @@ QUICK = Config(connect_timeout=10, read_timeout=20, retries={"max_attempts": 3, 
 
 
 def is_this_runs(name, run, attempt):
-    """Whether a role session name holds this run's id and attempt, as <run>-<attempt>."""
+    """Whether a role session name ends in this run's id and attempt, as <run>-<attempt>.
+
+    IN ITS END ALONE: a name that held two runs' pairs would be each one's, and to Systems
+    Manager both are one caller.
+    """
     if not re.fullmatch(r"[0-9]+", run) or not re.fullmatch(r"[0-9]+", attempt):
         return False
-    return re.search(rf"(?<![0-9]){run}-{attempt}(?![0-9])", name) is not None
+    return re.fullmatch(rf"(.*[^0-9])?{run}-{attempt}", name) is not None
 
 
 def opened_by(name, session):
@@ -42,9 +46,8 @@ def opened_by(name, session):
 
 def why(err):
     """An AWS refusal by its code, or a failure by its kind: never its message, which names the account."""
-    if isinstance(err, ClientError):
-        return err.response.get("Error", {}).get("Code", "ClientError")
-    return type(err).__name__
+    code = err.response.get("Error", {}).get("Code") if isinstance(err, ClientError) else type(err).__name__
+    return code if isinstance(code, str) and re.fullmatch(r"[0-9A-Za-z.]{1,64}", code) else "an answer without a code"
 
 
 def main():
@@ -61,43 +64,56 @@ def main():
     except (BotoCoreError, ClientError) as err:
         print(f"::warning::whether this run left an SSM session open could not be told: AWS did not say who is asking ({why(err)})")
         return
-    # <role id>:<role session name>; an IAM user has no session name, and its id is all there is.
+    # <role id>:<role session name>. An IAM user has no session name, so none is known by it.
     _, _, name = caller["UserId"].partition(":")
+    if not name:
+        print("::warning::this action ends no SSM session, and cannot tell whether this run left one open: "
+              "the caller is not an assumed role, so its sessions carry no role session name")
+        return
 
     left, untold = [], []
     for region, instances in sorted(targets.items()):
-        ssm = boto3.client("ssm", region_name=region, config=QUICK)
         for instance in sorted(instances):
             try:
-                pages = ssm.get_paginator("describe_sessions").paginate(
-                    State="Active", Filters=[{"key": "Target", "value": instance}])
-                left += [(ssm, s["SessionId"]) for page in pages for s in page["Sessions"]
-                         if name and opened_by(name, s["SessionId"])]
+                ssm = boto3.client("ssm", region_name=region, config=QUICK)
+                for page in ssm.get_paginator("describe_sessions").paginate(
+                        State="Active", Filters=[{"key": "Target", "value": instance}]):
+                    # KEPT PAGE BY PAGE: a later page that fails takes none of them back.
+                    left += [(ssm, s["SessionId"]) for s in page["Sessions"] if opened_by(name, s["SessionId"])]
             except (BotoCoreError, ClientError) as err:
                 untold.append(f"{instance} ({why(err)})")
     if untold:
         print(f"::warning::whether this run left an SSM session open could not be told on {', '.join(untold)}")
 
     if not is_this_runs(name, os.environ.get("GITHUB_RUN_ID", ""), os.environ.get("GITHUB_RUN_ATTEMPT", "")):
-        print(f"::warning::this action ends no SSM session, because the role session name does not hold this run's id and "
-              f"attempt, so another job's sessions may be under it too. {len(left)} under it are active on this run's hosts. Give "
+        count = f"{'At least ' if untold else ''}{len(left)} under it"
+        print(f"::warning::this action ends no SSM session, because the role session name does not end in this run's id and "
+              f"attempt, so another job's sessions may be under it too. {count} are active on this run's hosts. Give "
               "configure-aws-credentials a role-session-name ending in ${{ github.run_id }}-${{ github.run_attempt }}.")
         return
 
-    ended, refused = 0, []
+    ended, refused, lost = 0, [], []
     for ssm, session in left:
         try:
             ssm.terminate_session(SessionId=session)
             ended += 1
-        except (BotoCoreError, ClientError) as err:
+        except ClientError as err:
             refused.append(why(err))
+        except BotoCoreError as err:
+            lost.append(why(err))
     if ended:
         print(f"ended {ended} SSM sessions this run had left open")
     if refused:
-        print(f"::warning::{len(refused)} SSM sessions this run opened are still active and could not be ended "
-              f"({', '.join(sorted(set(refused)))}); each closes at Session Manager's idle timeout. AccessDeniedException "
-              "means the role is from a converge-aws-ssm older than this action: apply the module at this release.")
+        print(f"::warning::AWS refused to end {len(refused)} SSM sessions this run opened ({', '.join(sorted(set(refused)))}); "
+              "each closes at Session Manager's idle timeout. AccessDeniedException can mean the role is from a "
+              "converge-aws-ssm older than this action: apply the module at this release.")
+    if lost:
+        print(f"::warning::whether {len(lost)} SSM sessions this run opened were ended could not be told: "
+              f"AWS did not answer ({', '.join(sorted(set(lost)))})")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as err:  # its kind alone: a message may carry what AWS answered
+        print(f"::warning::whether this run left an SSM session open could not be told: the check failed ({type(err).__name__})")

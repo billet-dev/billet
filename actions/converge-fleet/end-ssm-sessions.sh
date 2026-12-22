@@ -8,8 +8,9 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 targets="$RUNNER_TEMP/billet-ssm-targets"
 python="$RUNNER_TEMP/billet-ansible/bin/python"
 
-[[ -s $targets ]] || exit 0
-if ! timeout -k 10 300 "$python" "$here/end-ssm-sessions.py" "$targets"; then
+[[ -e $targets ]] || exit 0
+# ITS STANDARD ERROR IS NOT SHOWN: a trace may carry an AWS message, which names the account.
+if ! timeout -k 10 300 "$python" "$here/end-ssm-sessions.py" "$targets" 2>/dev/null; then
   echo "::warning::whether this run left an SSM session open could not be told: the check did not finish"
 fi
 exit 0
