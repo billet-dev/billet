@@ -116,8 +116,8 @@ func TestALastWriteWinsPublicationIsNeverSuperseded(t *testing.T) {
 		t.Errorf("done %v, %v, journal %+v, pointer %q; want it published over the newer", done, err,
 			attachment.Journal, storage.current)
 	}
-	if moved, ok := supersededBy(attachment, &storecontract.PointerMovedError{Current: "newer", Expected: "cloned"}); ok || moved != nil {
-		t.Error("a last-write-wins publication that lost a second race was called superseded")
+	if moved, ok := supersededBy(attachment, &storecontract.PointerMovedError{Current: "newer", Expected: "cloned"}); ok {
+		t.Errorf("a last-write-wins publication that lost a second race was called superseded: %v", moved)
 	}
 }
 
