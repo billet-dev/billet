@@ -1,10 +1,13 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +16,8 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
@@ -38,11 +43,21 @@ type listedCephHomes struct {
 	// unread is a home whose keys never answer.
 	unread string
 	asked  int
+	// marked says the store is marked this deployment's, and another that it is another's.
+	marked, another bool
+	// homesAt is where the homes themselves are listed, cephPlace when empty.
+	homesAt string
+	// claiming, when set, runs before a claim asks whether it may be made.
+	claiming func()
 }
 
 var _ workspacectl.HomeKeyLister = (*listedCephHomes)(nil)
 
-func (l *listedCephHomes) HomeNames(context.Context) ([]string, error) {
+func (l *listedCephHomes) HomesListed(context.Context) (workspacectl.ListedHomes, error) {
+	if l.another {
+		return workspacectl.ListedHomes{}, workspacectl.ErrAnotherDeployment
+	}
+
 	names := make([]string, 0, len(l.keys))
 	for name := range l.keys {
 		names = append(names, name)
@@ -50,7 +65,28 @@ func (l *listedCephHomes) HomeNames(context.Context) ([]string, error) {
 
 	slices.Sort(names)
 
-	return names, nil
+	return workspacectl.ListedHomes{Place: cmp.Or(l.homesAt, cephPlace), Ours: l.marked, Names: names}, nil
+}
+
+func (l *listedCephHomes) ClaimHomes(ctx context.Context, proved func(string) bool,
+	ready func(context.Context) error,
+) (workspacectl.ListedHomes, error) {
+	listed, err := l.HomesListed(ctx)
+	if err != nil || l.marked || slices.ContainsFunc(listed.Names, func(name string) bool { return !proved(name) }) {
+		return listed, err
+	}
+
+	if l.claiming != nil {
+		l.claiming()
+	}
+
+	if err := ready(ctx); err != nil {
+		return workspacectl.ListedHomes{}, err
+	}
+
+	l.marked, listed.Ours = true, true
+
+	return listed, nil
 }
 
 func (*listedCephHomes) HomeName(o nodeapi.HomeOwner) string {
@@ -106,6 +142,8 @@ type listedHomesRun struct {
 	// ours is the owner's home's name, and running the workspace's compute.
 	ours, running string
 	log           *syncBuffer
+	db            *state.DB
+	dir           string
 }
 
 func newListedHomesRun(t *testing.T) listedHomesRun {
@@ -117,7 +155,7 @@ func newListedHomesRun(t *testing.T) listedHomesRun {
 
 	log := &syncBuffer{}
 
-	ctl, a, wire, _, _ := controllerLogging(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+	ctl, a, wire, db, dir := controllerLogging(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
 		slog.New(slog.NewTextHandler(log, nil)),
 		workspacectl.WithClock(clock.now), workspacectl.WithHomes(homes))
@@ -133,7 +171,7 @@ func newListedHomesRun(t *testing.T) listedHomesRun {
 	homes.keys[ours] = []alloc.HomeKey{keyOf(ws.CurrentCompute)}
 
 	return listedHomesRun{ctl: ctl, homes: homes, clock: clock, a: a, ours: ours, running: ws.CurrentCompute,
-		log: log}
+		log: log, db: db, dir: dir}
 }
 
 // anHourOn runs the passes of the sweep an hour on.
@@ -172,6 +210,39 @@ func TestAKeyTheLedgerForgotIsRevoked(t *testing.T) {
 
 	if owed := keysOwed(t, a, lostCompute); len(owed) != 0 {
 		t.Fatalf("the revoked key is still owed at %v", owed)
+	}
+}
+
+// WHERE ANOTHER DEPLOYMENT KEEPS ITS HOMES NOTHING IS SWEPT (#2436), not even a key the ledger forgot in a home of
+// its own, the pass says so, and the check's report is that refusal; and once the other's marker is gone the same
+// controller marks the store its own and sweeps it.
+func TestNothingIsSweptWhereAnotherDeploymentKeepsItsHomes(t *testing.T) {
+	t.Parallel()
+
+	r := newListedHomesRun(t)
+	r.homes.keys[r.ours] = append(r.homes.keys[r.ours], keyOf(lostCompute))
+	r.homes.another, r.homes.marked = true, false
+
+	r.clock.advance(time.Hour + time.Minute)
+
+	if err := r.ctl.Pass(t.Context()); !errors.Is(err, workspacectl.ErrAnotherDeployment) {
+		t.Fatalf("Pass: %v, want it to say another deployment keeps its homes there", err)
+	}
+
+	if _, err := reportHomeKeys(t.Context(), r.homes, r.a); !errors.Is(err, workspacectl.ErrAnotherDeployment) {
+		t.Errorf("the check's report: %v, want that refusal", err)
+	}
+
+	if got := r.homes.revocations(); len(got) != 0 || r.homes.marked {
+		t.Fatalf("revoked %v, marked %v, in a store another deployment keeps its homes in", got, r.homes.marked)
+	}
+
+	r.homes.another = false
+
+	anHourOn(t, r.ctl, r.clock)
+
+	if got := r.homes.revocations(); !slices.Equal(got, []string{lostCompute + " " + cephPlace}) || !r.homes.marked {
+		t.Errorf("revoked %v, marked %v, want the forgotten key alone, and the store marked", got, r.homes.marked)
 	}
 }
 
@@ -217,6 +288,7 @@ func TestAChargedComputesUnrecordedKeyIsKept(t *testing.T) {
 	r := newListedHomesRun(t)
 	ctl, homes, clock, a, running := r.ctl, r.homes, r.clock, r.a, r.running
 	homes.place = "cephfs 0b7e5a40-d93c-4e23-8289-ff75d0d39b85 homes/billet"
+	homes.homesAt = homes.place
 
 	before := homes.asked
 	anHourOn(t, ctl, clock)
@@ -246,6 +318,7 @@ func TestAKeyRecordedWhileItsHomeIsListedIsAccountedFor(t *testing.T) {
 
 	r := newListedHomesRun(t)
 	r.homes.place = "cephfs 0b7e5a40-d93c-4e23-8289-ff75d0d39b85 homes/billet"
+	r.homes.homesAt = r.homes.place
 
 	staged := false
 	r.homes.listing = func() {
@@ -321,6 +394,160 @@ func TestASlowHomeLeavesTheNextItsWholeAllowance(t *testing.T) {
 
 	if got := r.homes.revocations(); !slices.Equal(got, []string{lostCompute + " " + cephPlace}) {
 		t.Fatalf("the next pass revoked %v, want the last home's forgotten key", got)
+	}
+}
+
+// A SWEEP LEFT TO THE NEXT PASS IS DROPPED WHERE THE STORE IS NO LONGER THIS DEPLOYMENT'S ALONE (#2436), or is another
+// store: what was proved as it began says nothing of either.
+func TestTheRestOfASweepIsDroppedOnceTheStoreIsNotOurs(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(*listedCephHomes){
+		"another deployment's marker": func(l *listedCephHomes) { l.another = true },
+		"another place":               func(l *listedCephHomes) { l.homesAt = "cephfs elsewhere" },
+	} {
+		r := newListedHomesRun(t)
+		r.homes.keys["a-home-1"], r.homes.keys["a-home-2"] = nil, nil
+		r.homes.keys[r.ours] = append(r.homes.keys[r.ours], keyOf(lostCompute))
+		r.homes.listing = func() { r.clock.advance(6 * time.Second) }
+
+		r.clock.advance(time.Hour + time.Minute)
+		passes(t, r.ctl, 1)
+
+		asked := r.homes.asked
+		change(r.homes)
+
+		if err := r.ctl.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "no more homes' keys were swept") {
+			t.Errorf("%s: Pass: %v, want the rest of the sweep dropped", name, err)
+		}
+
+		if r.homes.asked != asked || len(r.homes.revocations()) != 0 {
+			t.Errorf("%s: the sweep went on: %d more homes asked, %v revoked", name, r.homes.asked-asked,
+				r.homes.revocations())
+		}
+	}
+}
+
+// A CONTROLLER REPLACED AS IT LISTED THE HOMES MARKS NOTHING (#2436): its successor may keep its homes elsewhere, and
+// a marker left here would refuse whoever is given this store next.
+func TestAReplacedControllerMarksNoStore(t *testing.T) {
+	t.Parallel()
+
+	r := newListedHomesRun(t)
+
+	if _, err := r.db.ClaimController(t.Context(), "incumbent", ctlDeployment); err != nil {
+		t.Fatalf("ClaimController: %v", err)
+	}
+
+	staged := false
+	r.homes.marked = false
+	r.homes.claiming = func() {
+		staged = true
+
+		other, err := state.OpenAdmin(t.Context(), r.dir)
+		if err != nil {
+			t.Errorf("open a second handle on the ledger: %v", err)
+
+			return
+		}
+
+		defer func() { _ = other.Close() }()
+
+		ledgertest.StageSuccessor(t, other, "successor")
+	}
+
+	r.clock.advance(time.Hour + time.Minute)
+
+	if err := r.ctl.Pass(t.Context()); err == nil || !staged || r.homes.marked {
+		t.Errorf("Pass: %v, staged %v, marked %v; want it refused and the store unmarked", err, staged, r.homes.marked)
+	}
+}
+
+// A HOME'S KEYS LISTED AT ANOTHER STORE THAN THE HOMES WERE ARE LEFT: that store was not told they are ours.
+func TestKeysListedAtAnotherStoreAreNeverOwed(t *testing.T) {
+	t.Parallel()
+
+	r := newListedHomesRun(t)
+	r.homes.keys[r.ours] = append(r.homes.keys[r.ours], keyOf(lostCompute))
+	r.homes.place = "cephfs elsewhere"
+	r.clock.advance(time.Hour + time.Minute)
+
+	if err := r.ctl.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "cephfs elsewhere") {
+		t.Errorf("Pass: %v, want it to say where the keys were listed", err)
+	}
+
+	if owed := keysOwed(t, r.a, lostCompute); len(owed) != 0 {
+		t.Errorf("a key at another store is owed at %v", owed)
+	}
+}
+
+// THE CHECK'S REPORT JUDGES NO KEY LISTED AT ANOTHER STORE THAN THE HOMES, as the sweep does not.
+func TestTheReportJudgesNoKeyListedAtAnotherStore(t *testing.T) {
+	t.Parallel()
+
+	r := newListedHomesRun(t)
+	r.homes.keys[r.ours] = append(r.homes.keys[r.ours], keyOf(lostCompute))
+	r.homes.place = "cephfs elsewhere"
+
+	report, err := reportHomeKeys(t.Context(), r.homes, r.a)
+	if err != nil || len(report.Unread) != 1 || len(report.Forgotten) != 0 {
+		t.Errorf("the report is %+v, %v, want the home unread and no key judged", report, err)
+	}
+}
+
+// `billet check` IS TOLD WHOSE THE HOMES' VOLUME IS WITHOUT A LEDGER (#2436): a control plane that never started, with
+// an identity or none yet, is refused by another deployment's marker, and a listing that could not be read is neither.
+func TestTheHomesVolumeIsJudgedBeforeAControlPlaneStarts(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+
+	conf := filepath.Join(t.TempDir(), "ceph.conf")
+	if err := os.WriteFile(conf, []byte("[global]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	minted := t.TempDir()
+
+	mine, err := state.DeploymentID(minted)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const monmap = `{"fsid":"3ca15a40-d93c-4e23-8289-ff75d0d39b85","mons":[{"name":"a","public_addrs":` +
+		`{"addrvec":[{"type":"v2","addr":"10.20.0.5:3300"}]}}]}`
+
+	other := "billet-deployment-" + otherCompute
+
+	for name, tc := range map[string]struct {
+		dir, listing string
+		marked       bool
+		want         string
+		// named is server.deployment_id.
+		named string
+	}{
+		"a standby not started, named ours": {dir: t.TempDir(), marked: true, named: mine,
+			listing: `[{"name":"billet-deployment-` + mine + `"}]`},
+		"marked ours":              {dir: minted, listing: `[{"name":"billet-deployment-` + mine + `"}]`, marked: true, want: ""},
+		"unmarked":                 {dir: minted, listing: `[]`, marked: false, want: ""},
+		"another's":                {dir: minted, listing: `[{"name":"` + other + `"}]`, marked: false, want: "this deployment is " + mine},
+		"another's, no identity":   {dir: t.TempDir(), listing: `[{"name":"` + other + `"}]`, marked: false, want: "holds no deployment's identity yet"},
+		"a listing that was not":   {dir: minted, listing: `null`, marked: false, want: "not what"},
+		"a marker naming no one's": {dir: minted, listing: `[{"name":"billet-deployment-x"}]`, marked: false, want: "could not be told"},
+	} {
+		stub := "#!/bin/sh\ncase \"$*\" in *\"mon dump\"*) echo '" + monmap + "' ;; *) echo '" + tc.listing + "' ;; esac\n"
+		if err := forkSafeWriteFile(filepath.Join(bin, "ceph"), []byte(stub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		cfg := &config.Config{Server: &config.ServerConfig{IdentityDir: tc.dir, DeploymentID: tc.named, Workspaces: &config.WorkspacesConfig{
+			Homes: &config.HomesConfig{Backend: config.HomesCephFS, CephFS: &config.CephFSHomesConfig{ConfPath: conf,
+				FS: "homes", Group: "billet", User: "billet-homes", Size: config.GiB}}}}}
+
+		marked, err := HomesVolumeMarked(t.Context(), cfg)
+		if marked != tc.marked || (err == nil) != (tc.want == "") || (err != nil && !strings.Contains(err.Error(), tc.want)) ||
+			errors.Is(err, workspacectl.ErrAnotherDeployment) != strings.HasPrefix(name, "another's") {
+			t.Errorf("%s: HomesVolumeMarked = %v, %v, want %v and %q", name, marked, err, tc.marked, tc.want)
+		}
 	}
 }
 

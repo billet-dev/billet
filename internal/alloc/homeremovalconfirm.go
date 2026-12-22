@@ -24,6 +24,12 @@ func (a *Allocator) HoldsControllerClaim(ctx context.Context, epoch int64) error
 	})
 }
 
+// HoldsClaim is nil only where this handle may still write: a controller's, only at the claim it holds, which every
+// write transaction reads again.
+func (a *Allocator) HoldsClaim(ctx context.Context) error {
+	return a.db.Tx(ctx, func(*sql.Tx) error { return nil })
+}
+
 // ConfirmHomeRemovalRun is nil only where this ledger, at the controller's claim of epoch, holds CephFS removal want
 // exactly as the run about to ask the cluster read it: open, at its delete, held by that run under a window not yet
 // passed (#2295). A removal run against a copy of the ledger is recorded in the copy alone, so the controller's own

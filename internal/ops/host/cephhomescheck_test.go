@@ -233,10 +233,19 @@ func TestTheCheckSaysTheHomeKeysOwedTheirRevocation(t *testing.T) {
 	} {
 		var out bytes.Buffer
 
-		reportOwedHomeKeys(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, tc.a)
+		reportOwedHomeKeys(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, tc.a, false)
 
 		if (tc.want == "" && out.Len() != 0) || !strings.Contains(out.String(), tc.want) {
 			t.Errorf("%s: the check said %q, want %q", tc.name, out.String(), tc.want)
+		}
+
+		// ON CEPHFS NONE IS SAID, and only when the ledger said none.
+		out.Reset()
+		reportOwedHomeKeys(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, tc.a, true)
+
+		if !strings.Contains(out.String(), tc.want) ||
+			strings.Contains(out.String(), "no home key is owed its revocation") != (tc.want == "") {
+			t.Errorf("%s: on cephfs the check said %q", tc.name, out.String())
 		}
 	}
 }
@@ -255,8 +264,13 @@ func TestTheControlPlanesCheckAsksAboutCephFSHomes(t *testing.T) {
 	for _, call := range []string{
 		"case skipNetworkProbes:\n\t\t\tfmt.Fprintln(env.Stdout, \"homes    the cephfs homes' cluster is not asked during maintenance\")",
 		"if err := checkCephHomes(ctx, env, *cfg.Server.Workspaces.Homes.CephFS); err != nil {\n\t\t\t\treturn report, err",
-		"reportOwedHomeKeys(ctx, env, a)",
-		"keys, err := app.ReportHomeKeys(ctx, cfg, a, db)\n\t\t\treportHomeKeys(env, cfg.Server.Workspaces.Homes.CephFS, keys, err)",
+		"reportOwedHomeKeys(ctx, env, a, cfg.HomesBackend() == config.HomesCephFS)",
+		"keys, err := app.ReportHomeKeys(ctx, cfg, a, db)\n\t\t\treportHomeKeys(env, cfg.Server.Workspaces.Homes.CephFS, keys, err)\n\n" +
+			"\t\t\t// BUT ANOTHER DEPLOYMENT'S MARKER PUT THERE SINCE IS NOT.\n" +
+			"\t\t\tif errors.Is(err, workspacectl.ErrAnotherDeployment) {\n" +
+			"\t\t\t\treturn report, fmt.Errorf(\"server.workspaces.homes.cephfs: %w\", err)",
+		"marked, err := app.HomesVolumeMarked(ctx, cfg)\n\t\t\tif err != nil {\n\t\t\t\treturn report, ",
+		"reportHomesVolume(env, cfg.Server.Workspaces.Homes.CephFS, marked)",
 	} {
 		if strings.Count(string(body), call) != 1 {
 			t.Errorf("check.go does not hold exactly once:\n%s", call)
@@ -265,7 +279,7 @@ func TestTheControlPlanesCheckAsksAboutCephFSHomes(t *testing.T) {
 
 	// THE OWED KEYS ARE SAID BEFORE EITHER STORE IS ASKED, each of which returns early on what
 	// it could not prove: a store this host cannot reach is when the count matters most.
-	owed := bytes.Index(body, []byte("reportOwedHomeKeys(ctx, env, a)"))
+	owed := bytes.Index(body, []byte("reportOwedHomeKeys(ctx, env, a, cfg.HomesBackend() == config.HomesCephFS)"))
 	for _, probe := range []string{"checkEFSHomes(ctx, env, cfg, a, skipNetworkProbes)", "checkCephHomes(ctx, env, "} {
 		if at := bytes.Index(body, []byte(probe)); owed < 0 || at < 0 || owed > at {
 			t.Errorf("check.go says the owed keys at %d, after %s at %d", owed, probe, at)
@@ -416,6 +430,23 @@ func TestTheHomesCheckWarnsOfWhatLosingAHostWouldDo(t *testing.T) {
 			if strings.Contains(out.String(), not) {
 				t.Errorf("%s: the report says %q:\n%s", name, not, out.String())
 			}
+		}
+	}
+}
+
+// A VOLUME NO DEPLOYMENT HAS MARKED IS SAID, and a marked one is not (#2436).
+func TestTheHomesCheckSaysAVolumeIsNotMarked(t *testing.T) {
+	t.Parallel()
+
+	cfg := homesFSConfig()
+
+	for marked, want := range map[bool]string{true: "", false: "volume homes, group billet is not marked"} {
+		var out bytes.Buffer
+
+		reportHomesVolume(cli.Env{Stdout: &out, Stderr: &out}, &cfg, marked)
+
+		if (want == "" && out.Len() != 0) || !strings.Contains(out.String(), want) {
+			t.Errorf("marked %v: the check said %q, want %q", marked, out.String(), want)
 		}
 	}
 }
