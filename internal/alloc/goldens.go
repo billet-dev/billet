@@ -1248,13 +1248,22 @@ type GoldenHost struct {
 	Fingerprint string
 }
 
-// GoldenHosts is every host tier t could be placed on now, by the rule its leases are placed by, as each is to golden
-// g: one snapshot of the ledger, so that no host's wire or store is one registration's and its fingerprint another's
-// (#2397).
-func (a *Allocator) GoldenHosts(ctx context.Context, t config.Tier, g workspace.Golden) ([]GoldenHost, error) {
-	var out []GoldenHost
+// GoldenHosts is golden id as it is now, and every host tier t could be placed on that is large enough for one of its
+// runners, by the rule its leases are placed by, as each is to it: one snapshot of the ledger, so that no host's wire
+// or store is one registration's and its fingerprint another's (#2397).
+func (a *Allocator) GoldenHosts(ctx context.Context, t config.Tier, id string) (workspace.Golden, []GoldenHost, error) {
+	var (
+		g   workspace.Golden
+		out []GoldenHost
+	)
 
 	err := a.db.ViewSnapshot(ctx, func(tx querier) error {
+		var err error
+
+		if g, err = readGoldenTx(ctx, state.ReadQueries(tx), id); err != nil {
+			return err
+		}
+
 		eligible, err := a.eligibleNodes(ctx, tx, t)
 		if err != nil {
 			return err
@@ -1278,6 +1287,10 @@ func (a *Allocator) GoldenHosts(ctx context.Context, t config.Tier, g workspace.
 		}
 
 		for _, n := range eligible {
+			if !n.holdsOne(t) {
+				continue
+			}
+
 			host := GoldenHost{Name: n.name, Wire: n.wire}
 
 			for i := range nodes {
@@ -1304,7 +1317,7 @@ func (a *Allocator) GoldenHosts(ctx context.Context, t config.Tier, g workspace.
 		return nil
 	})
 
-	return out, err
+	return g, out, err
 }
 
 // WorkspaceNode is what a host's registration said it can do with workspaces.

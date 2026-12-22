@@ -463,9 +463,9 @@ func (r *RunnerGoldens) copy(ctx context.Context, t *config.Tier, g *workspace.G
 // it, as does a read that failed and a tier none of whose hosts holds a copy.
 // Read in one snapshot, so a host registered again meanwhile is never judged by two registrations (#2397).
 func (r *RunnerGoldens) unrestorable(ctx context.Context, t *config.Tier, g *workspace.Golden) bool {
-	hosts, err := r.alloc.GoldenHosts(ctx, *t, *g)
+	now, hosts, err := r.alloc.GoldenHosts(ctx, *t, g.ID)
 
-	return err == nil && replacementMends(g, hosts)
+	return err == nil && replacementMends(&now, hosts)
 }
 
 // replacementMends says whether none of hosts restores g and a replacement would be restored by one (#2397).

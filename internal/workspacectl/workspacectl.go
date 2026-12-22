@@ -2082,7 +2082,8 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 		}
 
 		// A RUNNER GOLDEN'S HOSTS ARE THOSE HOLDING ITS COPY (#939), which the runner-goldens loop puts
-		// only on its tier's hosts, whether or not they run workspaces.
+		// only on its tier's hosts, whether or not they run workspaces; and, once it is shared, those of its store
+		// that could be given one, since a host of another kernel refuses the copy and would never be asked (#2397).
 		var copies map[string]workspace.CopyState
 
 		if g.Kind == workspace.GoldenRunner {
@@ -2103,7 +2104,8 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 			case workspace.GoldenBrowser:
 				restores = n.Browsers && n.Wire >= nodeapi.VersionBrowserSessions
 			case workspace.GoldenRunner:
-				restores = copies[n.Name] == workspace.CopyPresent
+				restores = copies[n.Name] == workspace.CopyPresent ||
+					g.Shared && n.Wire >= nodeapi.RunnerGoldenWire(g.RootDisk)
 			}
 
 			if !restores || n.Store != g.StoreID || n.Provider != g.Provider || n.Wire < nodeapi.VersionWorkspaces {
