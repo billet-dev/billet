@@ -227,9 +227,17 @@ func TestAnImageThatSaysNothingDoesNotPass(t *testing.T) {
 	// counts it (#2425).
 	const reads = 3
 
+	waits := 0
 	p.sleep = func(context.Context, time.Duration) error {
 		if f.consoleReadsOf("i-verify") >= reads {
 			return context.DeadlineExceeded
+		}
+
+		// A BUILD THAT NEVER REACHES THE VERIFIER'S CONSOLE fails here, not at the suite's
+		// own timeout.
+		waits++
+		if waits > 1000 {
+			return errors.New("the verifier's console was not read three times in 1000 waits")
 		}
 
 		return nil
