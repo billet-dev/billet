@@ -1379,9 +1379,9 @@ func TestTheEnginesKindBoundsAreTheViewersOwn(t *testing.T) {
 		return n
 	}
 
-	focus, pages := read("MAX_FOCUS"), read("MAX_PAGES")
+	focus, pages, dialog := read("MAX_FOCUS"), read("MAX_PAGES"), read("MAX_DIALOG")
 
-	for kind, want := range map[byte]int64{'c': focus, 'i': focus, 't': pages} {
+	for kind, want := range map[byte]int64{'c': focus, 'i': focus, 't': pages, 'd': dialog} {
 		if got := engineKinds[kind].bound; got != want {
 			t.Errorf("the edge bounds %q at %d bytes, a viewer reads %d", kind, got, want)
 		}

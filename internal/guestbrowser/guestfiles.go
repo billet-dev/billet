@@ -238,12 +238,17 @@ const PolicyDir = "/etc/opt/chrome/policies/managed"
 const policyFile = "billet-browser.json"
 
 // policyBytes is the policy, exactly as it is written and read back.
+//
+// NO PRINT WINDOW AND NO SCREEN-SHARING PICKER (#2452): each takes the page's clicks and keys and is
+// in no screencast. print() returns at once and getDisplayMedia is refused as a person's Cancel is;
+// an application's own Page.printToPDF and screenshots are untouched (measured 2026-12-22).
 var policyBytes = []byte(`{"AutofillAddressEnabled":false,"AutofillCreditCardEnabled":false,` +
-	`"PasswordManagerEnabled":false,"RestoreOnStartup":1}` + "\n")
+	`"PasswordManagerEnabled":false,"PrintingEnabled":false,"RestoreOnStartup":1,"ScreenCaptureAllowed":false}` + "\n")
 
 // policyKeys are the policies the engine sets, by the value each must have.
 var policyKeys = map[string]string{"AutofillAddressEnabled": "false", "AutofillCreditCardEnabled": "false",
-	"PasswordManagerEnabled": "false", "RestoreOnStartup": "1"}
+	"PasswordManagerEnabled": "false", "PrintingEnabled": "false", "RestoreOnStartup": "1",
+	"ScreenCaptureAllowed": "false"}
 
 // MaxHosts bounds a launch's list of allowed hosts (the node's egress.MaxHosts holds the same).
 const MaxHosts = 64
@@ -324,7 +329,8 @@ func policyFor(hosts []string) ([]byte, map[string]string, error) {
 	// the gateway (#1641): Chrome 159 sends its extension, GREASE where no site offers it, in every
 	// ClientHello, and none under this policy (measured 2026-12-12).
 	values := map[string]any{"AutofillAddressEnabled": false, "AutofillCreditCardEnabled": false,
-		"PasswordManagerEnabled": false, "RestoreOnStartup": 1, "URLBlocklist": []string{"*"}, "URLAllowlist": allow,
+		"PasswordManagerEnabled": false, "PrintingEnabled": false, "RestoreOnStartup": 1,
+		"ScreenCaptureAllowed": false, "URLBlocklist": []string{"*"}, "URLAllowlist": allow,
 		"QuicAllowed": false, "WebRtcIPHandling": "disable_non_proxied_udp", "EncryptedClientHelloEnabled": false}
 
 	keys := make(map[string]string, len(values))

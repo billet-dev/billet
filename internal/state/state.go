@@ -1175,6 +1175,13 @@ func reachEvidenceHere(err error) reachEvidence {
 		return reachEvidence{refused: true}
 	}
 
+	// AN ANSWER THIS PROCESS REFUSED, which arrives inside a ConnectError: the server was reached, and waiting
+	// changes nothing (#2401).
+	//nolint:errorlint // each node is asked what it IS; the recursion reaches what it wraps
+	if err == ErrLedgerSchema {
+		return reachEvidence{refused: true}
+	}
+
 	// A CANCELLATION IS ITS OWN EVIDENCE, and it is taken before the transport
 	// shapes below because pgx's errTimeout wraps one while satisfying
 	// net.Error.

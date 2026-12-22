@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/cli"
@@ -32,7 +33,13 @@ func TestTheBrowserDigestCommandSaysARefusalApartByItsStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(chrome, []byte("a browser"), 0o644); err != nil {
+	// Under syscall.ForkLock, or a child another test forked meanwhile holds it open for writing past its close,
+	// which a digest refuses (#2484).
+	syscall.ForkLock.Lock()
+	err := os.WriteFile(chrome, []byte("a browser"), 0o644)
+	syscall.ForkLock.Unlock()
+
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -71,7 +78,7 @@ func TestTheBrowserDigestCommandSaysARefusalApartByItsStatus(t *testing.T) {
 
 	var out bytes.Buffer
 
-	err := browser(t.Context(), cli.Env{Stdout: &out, Stderr: &out, Stdin: strings.NewReader("")},
+	err = browser(t.Context(), cli.Env{Stdout: &out, Stderr: &out, Stdin: strings.NewReader("")},
 		[]string{"digest", "--version", "1", "--chrome", chrome})
 	if err != nil || !regexp.MustCompile(`^[0-9a-f]{64}\n$`).MatchString(out.String()) {
 		t.Errorf("a digest taken: %v, printed %q, want one digest", err, out.String())

@@ -188,6 +188,7 @@ var engineKinds = map[byte]engineKind{
 	kindScreencast: {bound: maxEngineFrame, latest: true},
 	'c':            {bound: 4096, latest: true},
 	't':            {bound: 2 << 20, latest: true},
+	'd':            {bound: 64 << 10, latest: true},
 	'i':            {bound: 4096},
 	'e':            {},
 	'r':            {},

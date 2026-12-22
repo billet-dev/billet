@@ -39,12 +39,14 @@ const (
 	kindInput   byte = 'i' // {"held": bool}
 	kindEnded   byte = 'e' // no payload: there is no browser, or it has ended
 	kindRefused byte = 'r' // no payload: too many viewers
+	kindDialog  byte = 'd' // {"dialog": the watched page's open dialog, or null}
 	// From a viewer on InputPort holding input; dropped from any other.
 	kindSelect  byte = 's' // {"id": page}
 	kindPointer byte = 'p'
 	kindTouch   byte = 'o'
 	kindKey     byte = 'k'
 	kindText    byte = 'x' // {"page": page, "text": "..."}
+	kindAnswer  byte = 'a' // {"page": page, "id": dialog, "accept": bool, "text": "..."}
 )
 
 // The live view's bounds. A view and an input connection are counted apart, so views
@@ -135,6 +137,8 @@ type livePage struct {
 	mainFrame string
 	loader    string
 	painted   bool
+	// dialog is the one its script has open, or nil (#2452).
+	dialog *liveDialog
 }
 
 // frameHold is how the first frame read after a commit of the cast page is taken (#2155): it may
@@ -180,6 +184,7 @@ type viewer struct {
 	frame      chan []byte
 	pages      chan []byte
 	focus      chan []byte
+	dialog     chan []byte
 	ctrl       chan []byte
 	done       chan struct{}
 	once       sync.Once
@@ -187,7 +192,7 @@ type viewer struct {
 
 func newViewer(input bool) *viewer {
 	return &viewer{input: input, frame: make(chan []byte, 1), pages: make(chan []byte, 1),
-		focus: make(chan []byte, 1), ctrl: make(chan []byte, viewerControl), done: make(chan struct{})}
+		focus: make(chan []byte, 1), dialog: make(chan []byte, 1), ctrl: make(chan []byte, viewerControl), done: make(chan struct{})}
 }
 
 func (v *viewer) end() { v.once.Do(func() { close(v.done) }) }
@@ -256,10 +261,23 @@ type hub struct {
 	inputs  int
 	holder  *viewer
 	focus   Focus
+	presses presses
+	// dialogs numbers the dialogs pages opened, and toldDialog is what viewers were last told of
+	// the watched page's.
+	dialogs    uint64
+	toldDialog []byte
+	// early are the dialogs of pages not yet added, by session, and gestures the presses and touches
+	// pages were sent the beginning of, held by input.
+	early    map[string]*liveDialog
+	gestures []gesture
+	// dispatching is the session an input event is being dispatched to, and asked ends the wait for
+	// its reply (#2452).
+	dispatching string
+	asked       context.CancelCauseFunc
 }
 
 func newHub(cdp cdpCaller, log *slog.Logger) *hub {
-	return &hub{cdp: cdp, log: log, kick: make(chan struct{}, 1), input: make(chan struct{}, 1),
+	return &hub{cdp: cdp, log: log, early: map[string]*liveDialog{}, kick: make(chan struct{}, 1), input: make(chan struct{}, 1),
 		viewers: map[*viewer]struct{}{}}
 }
 
@@ -330,7 +348,7 @@ func (h *hub) forgetDocumentLocked() {
 		}
 	}
 
-	h.focus = Focus{}
+	h.focus, h.presses = Focus{}, presses{}
 	h.tellFocusLocked()
 }
 
@@ -512,6 +530,8 @@ func (h *hub) pagesJSONLocked() []byte {
 }
 
 func (h *hub) tellPagesLocked() {
+	h.tellDialogLocked()
+
 	msg := frameBytes(kindPages, h.pagesJSONLocked())
 
 	for v := range h.viewers {
@@ -552,7 +572,8 @@ func (h *hub) addPageAt(order uint64, session, target, address, title string) {
 
 	at, _ := slices.BinarySearchFunc(h.pages, order, func(p livePage, o uint64) int { return cmp.Compare(p.order, o) })
 	h.pages = slices.Insert(h.pages, at, livePage{session: session, target: target, doc: h.docs, order: order,
-		url: clip(address), title: clip(title)})
+		url: clip(address), title: clip(title), dialog: h.early[session]})
+	delete(h.early, session)
 	h.tellPagesLocked()
 	h.poke()
 }
@@ -563,6 +584,7 @@ func (h *hub) removePage(session, target string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	delete(h.early, session)
 	h.pages = slices.DeleteFunc(h.pages, func(p livePage) bool {
 		return (session != "" && p.session == session) || (target != "" && p.target == target)
 	})
@@ -784,6 +806,16 @@ func (h *hub) onFrame(ctx context.Context, session string, params json.RawMessag
 	}
 }
 
+// notePress has note change what is known of the presses sent to document ev.
+func (h *hub) notePress(ev inputTarget, note func(*presses)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if p, ok := h.castingLocked(); ok && p.target == ev.page && p.doc == ev.doc {
+		note(&h.presses)
+	}
+}
+
 // pollFocus reads the watched page's focused field in the engine's own world, making
 // the world first when the page has none (a navigation takes it), and tells viewers
 // when it changed.
@@ -830,6 +862,7 @@ func (h *hub) pollFocus(ctx context.Context) {
 		} `json:"result"`
 	}
 
+	asked := time.Now()
 	err := callResult(ctx, h.cdp, session, "Runtime.evaluate",
 		map[string]any{"expression": focusExpression, "contextId": world, "returnByValue": true}, &answer)
 
@@ -857,6 +890,8 @@ func (h *hub) pollFocus(ctx context.Context) {
 	if f.Tag != "" {
 		f.Page, f.Doc = page.target, page.doc
 	}
+
+	f.Unheard = h.presses.look(world, answer.Result.Value, asked, time.Now())
 
 	if f != h.focus {
 		h.focus = f
@@ -921,6 +956,7 @@ func (h *hub) join(input bool) (*viewer, byte) {
 	v.sendCtrl(frameBytes(kindInput, mustJSON(map[string]bool{"held": input})))
 	latest(v.pages, frameBytes(kindPages, h.pagesJSONLocked()))
 	latest(v.focus, frameBytes(kindFocus, mustJSON(h.focus)))
+	latest(v.dialog, frameBytes(kindDialog, h.dialogJSONLocked()))
 
 	if h.last != nil {
 		latest(v.frame, h.last)
@@ -993,6 +1029,7 @@ func (h *hub) choose(v *viewer, target string) {
 
 	if slices.ContainsFunc(h.pages, func(p livePage) bool { return p.target == target }) {
 		h.selected = target
+		h.tellDialogLocked()
 		h.poke()
 	}
 }
@@ -1016,11 +1053,20 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 
 		p, ok := h.castingLocked()
 
-		return ok && p.session == session && p.shown && v.input && h.holder == v && ev.page == p.target &&
-			ev.doc == p.doc
+		return ok && p.session == session && p.shown && p.dialog == nil && v.input && h.holder == v &&
+			ev.page == p.target && ev.doc == p.doc
 	}
 
 	if !still() {
+		// THE HOLDER'S OWN ALONE: one replaced ends nothing of the next one's.
+		h.mu.Lock()
+		holds := h.holder == v
+		h.mu.Unlock()
+
+		if holds {
+			h.followGesture(v, session, ev, method, params, false)
+		}
+
 		return
 	}
 
@@ -1029,8 +1075,77 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 	cctx, cancel := context.WithTimeout(ctx, inputCallBound)
 	defer cancel()
 
-	err := h.cdp.CallIf(cctx, still, session, method, params, nil)
-	if errors.Is(err, errCDPNotSent) {
+	// AN EVENT THAT OPENS A DIALOG IS ANSWERED BY CHROME ONLY ONCE THE DIALOG IS: its wait ends when
+	// the dialog opens, so the input lock is free for the person's answer.
+	cctx, asked := context.WithCancelCause(cctx)
+	defer asked(nil)
+
+	h.mu.Lock()
+	h.dispatching, h.asked = session, asked
+	h.mu.Unlock()
+
+	defer func() {
+		h.mu.Lock()
+		h.dispatching, h.asked = "", nil
+		h.mu.Unlock()
+	}()
+
+	// send says whether the event was written, whatever became of its reply: still is asked as it is.
+	send := func(method string, params any) (bool, error) {
+		var (
+			wrote bool
+			at    time.Time
+		)
+
+		p, ok := params.(map[string]any)
+		pressing := ok && begins(p)
+
+		err := h.cdp.CallIf(cctx, func() bool {
+			// NOTED BEFORE IT IS WRITTEN, by the wall clock the page reads too: its reply may be long in
+			// coming.
+			wrote, at = still(), time.Now().Round(0)
+			if wrote && pressing {
+				h.notePress(ev, func(p *presses) { p.send(at) })
+			}
+
+			return wrote
+		}, session, method, params, nil)
+
+		// A WRITE THAT FAILED wrote nothing Chrome will act on.
+		if wrote && errors.Is(err, errCDPClosed) {
+			h.notePress(ev, func(p *presses) { p.unsend(at) })
+
+			return false, err
+		}
+
+		return wrote, err
+	}
+
+	p, _ := params.(map[string]any) //nolint:errcheck // text is no gesture's, and is none here
+
+	if !h.settleGestures(v, ev, method, p, func(g gesture) bool {
+		wrote, _ := send(g.method, g.end) //nolint:errcheck // one not written is owed still
+
+		return wrote
+	}) {
+		h.followGesture(v, session, ev, method, params, false)
+
+		return
+	}
+
+	// AN END IS SENT ONLY FOR WHAT GOES ON, which is v's own: any other's has just been given its end.
+	if ends(p) && !h.goesOn(ev, method, p) {
+		return
+	}
+
+	if p != nil {
+		params = h.masked(ev, method, p)
+	}
+
+	wrote, err := send(method, params)
+	h.followGesture(v, session, ev, method, params, wrote)
+
+	if errors.Is(err, errCDPNotSent) || errors.Is(context.Cause(cctx), errDialogOpened) {
 		return
 	}
 
@@ -1176,6 +1291,12 @@ func writeViewer(conn net.Conn, v *viewer) {
 
 				return
 			}
+		case b := <-v.dialog:
+			if !write(b, viewerWriteBound) {
+				v.end()
+
+				return
+			}
 		case b := <-v.frame:
 			if !write(b, viewerWriteBound) {
 				v.end()
@@ -1223,6 +1344,12 @@ func readViewer(ctx context.Context, conn net.Conn, h *hub, v *viewer) {
 			if decodeStrict(payload, &s) == nil {
 				h.choose(v, s.ID)
 			}
+
+			continue
+		}
+
+		if kind == kindAnswer {
+			h.answerDialog(ctx, v, payload)
 
 			continue
 		}

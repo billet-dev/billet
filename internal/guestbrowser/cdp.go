@@ -56,6 +56,9 @@ var engineEvents = map[string]bool{
 // costs the engine its decoding alone.
 var hookEvents = map[string]bool{
 	"Page.lifecycleEvent": true,
+	// A page's script's dialogs (#2452).
+	"Page.javascriptDialogOpening": true,
+	"Page.javascriptDialogClosed":  true,
 }
 
 // cdpCaller is what the engine asks Chrome through: a command in a session ("" is the
