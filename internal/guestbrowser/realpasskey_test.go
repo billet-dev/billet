@@ -156,6 +156,11 @@ func TestRealChromeRefusesPasskeysAndKeepsTheInput(t *testing.T) {
 				t.Fatalf("Start: %v", err)
 			}
 
+			// THE ENGINE'S OWN CHECK, which an image's validation asks, says what a page finds below.
+			if got, err := r.Passkeys(t.Context(), started.Launch); err != nil || got != PasskeysRefused {
+				t.Errorf("the engine found passkeys %q, %v; want them refused", got, err)
+			}
+
 			// EACH IN A TAB OF ITS OWN, left open behind the next.
 			for _, what := range []string{"get", "known", "conditional", "create", "frame-get", "frame-create"} {
 				t.Run(what, func(t *testing.T) { r.asksForAPasskey(t, "http://localhost:"+port+"/#"+what) })

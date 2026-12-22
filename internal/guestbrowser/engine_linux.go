@@ -1926,21 +1926,142 @@ func (e *Engine) Probe(ctx context.Context, launch string, p Probe) (ProbeAnswer
 	}
 	defer e.op.Unlock()
 
+	b, err := e.runningLaunch(launch)
+	if err != nil {
+		return ProbeAnswer{}, err
+	}
+
+	return runProbe(ctx, b.cdp, b.sessionFor, p), nil
+}
+
+// runningLaunch is launch's running browser, or ErrNotRunning. Its caller holds e.op.
+func (e *Engine) runningLaunch(launch string) (*browser, error) {
 	e.mu.Lock()
 	b, stopping := e.cur, e.stopping
 	e.mu.Unlock()
 
 	if b == nil || b.launch != launch || stopping {
-		return ProbeAnswer{}, ErrNotRunning
+		return nil, ErrNotRunning
 	}
 
 	select {
 	case <-b.exited:
-		return ProbeAnswer{}, ErrNotRunning
+		return nil, ErrNotRunning
 	default:
 	}
 
-	return runProbe(ctx, b.cdp, b.sessionFor, p), nil
+	return b, nil
+}
+
+// passkeyWait is how long the page gives each request; 3 to 13 ms measured, and a Chrome just
+// started is slower.
+const passkeyWait = 5 * time.Second
+
+// passkeyScript makes a request to create a passkey and then one to sign in with one, and answers
+// what each was told: the error's name, or a word of its own. The first left waiting ends it,
+// since Chrome takes one request at a time.
+const passkeyScript = `(async () => {
+  const challenge = new Uint8Array(32), id = new Uint8Array(16), rp = location.hostname;
+  const asks = [
+    () => navigator.credentials.create({publicKey: {challenge, rp: {name: "billet", id: rp},
+      user: {id, name: "billet", displayName: "billet"}, pubKeyCredParams: [{type: "public-key", alg: -7}]}}),
+    () => navigator.credentials.get({publicKey: {challenge, rpId: rp}}),
+  ];
+  const told = [];
+  for (const ask of asks) {
+    const said = await Promise.race([
+      ask().then(() => "satisfied", (e) => String(e.name)),
+      new Promise((done) => setTimeout(() => done("waiting"), %d)),
+    ]);
+    told.push(said);
+    if (said === "waiting") break;
+  }
+  return told;
+})()`
+
+// Passkeys asks launch's browser for a passkey from a page of the engine's own and answers whether
+// it was refused (#2452). The page is served on the guest's loopback and named localhost, a secure
+// context whose name a passkey may be asked for, which an address's is not. It holds the engine's
+// operation, as a probe does.
+func (e *Engine) Passkeys(ctx context.Context, launch string) (PasskeyAnswer, error) {
+	if !e.op.TryLock() {
+		return "", ErrBusy
+	}
+	defer e.op.Unlock()
+
+	b, err := e.runningLaunch(launch)
+	if err != nil {
+		return "", err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, passkeyBound-probeCloseBound)
+	defer cancel()
+
+	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+
+			_, _ = io.WriteString(w, "<!doctype html><title>billet</title>") //nolint:errcheck // a page that did not load is said by its wait
+		}),
+		ReadHeaderTimeout: cdpHeaderBound,
+	}
+
+	served := make(chan struct{})
+
+	go func() {
+		defer close(served)
+
+		if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
+			e.cfg.Log.Info("the passkey page stopped serving", "error", err)
+		}
+	}()
+
+	defer func() {
+		_ = srv.Close()
+		<-served
+	}()
+
+	_, port, err := net.SplitHostPort(l.Addr().String())
+	if err != nil {
+		return "", err
+	}
+
+	page := "http://localhost:" + port + "/"
+
+	var created struct {
+		TargetID string `json:"targetId"`
+	}
+
+	if err := b.cdp.Call(ctx, "", "Target.createTarget", map[string]any{"url": page}, &created); err != nil {
+		return "", err
+	}
+
+	defer callBoundedErr(context.WithoutCancel(ctx), b.cdp, "", "Target.closeTarget", //nolint:errcheck // a page left open ends with its browser
+		map[string]any{"targetId": created.TargetID}, probeCloseBound)
+
+	session, err := b.sessionFor(ctx, created.TargetID)
+	if err != nil {
+		return "", err
+	}
+
+	if err := awaitReady(ctx, b.cdp, session, page); err != nil {
+		return "", err
+	}
+
+	// IN FRONT, since Chrome refuses a passkey to a page without the focus, by the same error.
+	callBounded(ctx, b.cdp, session, "Page.bringToFront", nil)
+
+	var told []string
+	if err := evaluate(ctx, b.cdp, session, fmt.Sprintf(passkeyScript, passkeyWait.Milliseconds()), &told); err != nil {
+		return "", err
+	}
+
+	return judgePasskeys(told), nil
 }
 
 // Stop ends launch's browser and, if save, packs its profile.

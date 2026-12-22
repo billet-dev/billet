@@ -152,6 +152,8 @@ The switch is `--enable-features=WebAuthenticationFilter:json/…`, Chrome's own
 
 **What a page can tell.** `PublicKeyCredential`, its methods, `getClientCapabilities()`, `isUserVerifyingPlatformAuthenticatorAvailable()` (false) and `isConditionalMediationAvailable()` (true) read the same with the switch as without it, and the error is the one a person's Cancel gives. Two things differ: the refusal comes in milliseconds, sooner than a person could press Cancel, and a conditional request is refused where Chrome otherwise leaves it waiting. The filter has no way to leave a conditional request out.
 
+**A MicroVM image's validation, with the switch and without it.** Built and run by the real image test on the same host the same day, with the same Chrome: with the switch the validation passed in 2.2 seconds, its passkey check included; with the switch taken out of the engine it failed, naming `Chrome/159.0.8154.112` as not refusing passkey requests, and the other real Chrome tests' engine answered `not_refused`, headful and headless.
+
 Two ways that were not taken: `WebAuthn.enable` with `enableUI: false` over CDP kept the dialog away only while its connection lived and left the request unanswered 4 seconds later, and did not free a page whose dialog was already open; a virtual authenticator would answer, and could make a passkey that dies with the browser. An application that adds a virtual authenticator over CDP is refused by the filter too, by Chrome's source; this was not measured.
 
 ## The image gate on a real root

@@ -226,6 +226,10 @@ func (m *microvmSession) prefetch(ctx context.Context) error {
 		return fmt.Errorf("billet guest microvm: the validation's start of Chrome: %w", err)
 	}
 
+	// AN IMAGE WHOSE CHROME WOULD NOT REFUSE A PASSKEY FAILS HERE (#2452), before a person's sign-in
+	// freezes behind a dialog no live view shows: Chrome ignores a filter it no longer knows.
+	passkeys := m.passkeysRefused(ctx, dial, started)
+
 	conn, err = dial()
 	if err != nil {
 		return fmt.Errorf("billet guest microvm: reach the engine to stop the validation's Chrome: %w", err)
@@ -235,7 +239,30 @@ func (m *microvmSession) prefetch(ctx context.Context) error {
 	_ = conn.Close()
 
 	if err != nil {
-		return fmt.Errorf("billet guest microvm: stop the validation's Chrome: %w", err)
+		return errors.Join(passkeys, fmt.Errorf("billet guest microvm: stop the validation's Chrome: %w", err))
+	}
+
+	return passkeys
+}
+
+// passkeysRefused is nil only when the engine proved that started's Chrome refuses passkey requests.
+func (m *microvmSession) passkeysRefused(ctx context.Context, dial func() (net.Conn, error),
+	started guestbrowser.Started,
+) error {
+	conn, err := dial()
+	if err != nil {
+		return fmt.Errorf("billet guest microvm: reach the engine to ask about passkeys: %w", err)
+	}
+	defer conn.Close()
+
+	answer, err := guestbrowser.PasskeysOn(ctx, conn, started.Launch)
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("billet guest microvm: could not tell whether the image's Chrome refuses passkeys: %w", err)
+	case answer != guestbrowser.PasskeysRefused:
+		return fmt.Errorf("billet guest microvm: the image's %s does not refuse passkey requests, "+
+			"so a site that asks for one would freeze a person's live view (#2452)", started.Product)
 	}
 
 	return nil
