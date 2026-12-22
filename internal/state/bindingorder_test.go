@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -463,7 +464,8 @@ func TestASnapshotIsJudgedByItsOwnBinding(t *testing.T) {
 			t.Fatal("the ledger was compared before the copy was made; the test stages nothing")
 		}
 
-		if (err != nil) != gone {
+		// The binding's own read is what refuses it, not a later step that also finds no file.
+		if (err != nil) != gone || gone && !strings.Contains(err.Error(), "bound could not be told") {
 			t.Errorf("the copy gone %v: SnapshotInto: %v", gone, err)
 		}
 
