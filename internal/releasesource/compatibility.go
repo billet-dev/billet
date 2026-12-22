@@ -182,12 +182,21 @@ func Compatibility(m *Manifest, current Current) ([]error, error) {
 // IT IS RETURNED IN A SEPARATE LIST, not mixed into the error. Callers used to
 // pick it out with errors.As and proceed, which waved through a candidate that
 // also shared no wire version — the warning hiding a refusal.
+//
+// AN EMPTY From IS A CONTRACT THE CALLER COULD NOT SAY, and is reported as that:
+// neither equal, which would say nothing, nor a blank read as a mismatch.
 type GuestContractChange struct {
 	From string
 	To   string
 }
 
 func (c *GuestContractChange) Error() string {
+	if c.From == "" {
+		return fmt.Sprintf("this release boots guest contract %s, and billet could not tell which contract this "+
+			"deployment runs because the running billet did not name one; `billet images compatible` on each "+
+			"firecracker node says whether it needs an image generation before it can converge", c.To)
+	}
+
 	return fmt.Sprintf("this release boots guest contract %s and this deployment runs %s; "+
 		"every firecracker node needs a compatible image generation before it can "+
 		"converge (`billet images compatible`)", c.To, c.From)
