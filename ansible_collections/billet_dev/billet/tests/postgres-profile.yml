@@ -196,7 +196,8 @@
     - name: The sandbox names the directory the config actually points at
       ansible.builtin.assert:
         that:
-          - unit_pg_bare | regex_findall('(?m)^ReadWritePaths=(.*)$') | map('trim') | list == ['"/var/lib/billet/identity"']
+          - unit_pg_bare | regex_findall('(?m)^ReadWritePaths=(.*)$') | map('trim') | list
+            == ['"/var/lib/billet/identity" -/var/lib/billet/idle-stop']
           - '"/var/lib/billet/server" not in unit_pg_bare'
         fail_msg: >-
           The rendered server unit's ReadWritePaths is

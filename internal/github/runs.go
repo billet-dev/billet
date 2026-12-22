@@ -114,6 +114,7 @@ func (c *runnerGroupPolicyClient) WorkflowRun(
 	if body.ID == nil || body.Event == nil || body.HeadBranch == nil ||
 		body.HeadRepository == nil || body.HeadRepository.FullName == nil ||
 		body.Repository == nil || body.Repository.FullName == nil || body.PullRequests == nil ||
+		*body.HeadRepository.FullName == "" || *body.Repository.FullName == "" ||
 		body.Path == nil || body.HeadSHA == nil {
 		return WorkflowRun{}, errors.New("github: the workflow run response was incomplete")
 	}
