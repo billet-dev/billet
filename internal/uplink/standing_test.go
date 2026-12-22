@@ -813,7 +813,7 @@ func TestWhatALossOrAStallFoundIsTheMostGivenBack(t *testing.T) {
 		cut := func(cause Cause, v verdict, to float64) {
 			was := [2]float64{0, c.Down.Limit}
 			c.Down.Limit, c.Down.lastCause = to, cause
-			c.noteCuts(at(0), v, was, [2]float64{0, to}, [2]float64{0, to}, down)
+			c.noteCuts(at(0), v, was, [2]float64{0, to}, down)
 		}
 
 		cut(CauseDelay, verdict{}, 60)
@@ -1057,8 +1057,9 @@ func TestLightTrafficInANeighboursBurstEndsNoDrift(t *testing.T) {
 	const ms = time.Millisecond
 
 	for name, burst := range map[string]stretch{
-		"a queue": {rounds: 8, down: 14, path: 10 * ms, router: 10 * ms},
-		"a loss":  {rounds: 8, down: 14, lost: true},
+		"a queue":      {rounds: 16, down: 14, path: 10 * ms, router: 10 * ms},
+		"a long queue": {rounds: 16, down: 14, path: 40 * ms, router: 40 * ms},
+		"a loss":       {rounds: 16, down: 14, lost: true},
 	} {
 		r := drifting()
 		for r.c.Down.Limit < 40 {
@@ -1081,7 +1082,7 @@ func TestLightTrafficInANeighboursBurstEndsNoDrift(t *testing.T) {
 
 	for range 3 {
 		r.c.Down.Limit, r.c.Down.Rate = 84, 75
-		r.run(stretch{rounds: 8, down: 14, path: 40 * ms, router: 40 * ms})
+		r.run(stretch{rounds: 16, down: 14, path: 40 * ms, router: 40 * ms})
 		r.run(stretch{rounds: drainRounds + 2, down: 14})
 	}
 
@@ -1234,4 +1235,58 @@ func TestTheRunSaysALineFellBackAndTellsTcSeldom(t *testing.T) {
 	}
 
 	t.Error("the fall back was not said")
+}
+
+// A PATH THAT GREW AND NARROWED AT ONCE gives back no more than the queue on top of it
+// found.
+func TestALongerPathGivesBackNoMoreThanAQueueOnItFound(t *testing.T) {
+	t.Parallel()
+
+	const ms = time.Millisecond
+
+	r := newStandingRig()
+	r.run(stretch{rounds: 8, down: 60, path: 17 * ms})
+	r.run(stretch{rounds: 14, down: 30, path: 57 * ms, router: 40 * ms})
+
+	found := r.c.Down.Limit
+	if found > 40 {
+		t.Fatalf("the queue left the line at %.1f; this needs it found near 30", found)
+	}
+
+	r.run(stretch{rounds: quietRounds, path: 17 * ms})
+
+	if r.c.reading.what != readPath || r.c.Down.Limit != found {
+		t.Errorf("read as %q, the line went from %.1f to %.1f", r.c.reading.what, found, r.c.Down.Limit)
+	}
+}
+
+// A QUEUE THAT OUTLIVED THE CUTS FOR IT IS SOMEBODY ELSE'S, and ends no drift.
+func TestAQueueThatOutlivedItsCutsEndsNoDrift(t *testing.T) {
+	t.Parallel()
+
+	const ms = time.Millisecond
+
+	r := drifting()
+	r.run(stretch{rounds: 80, down: 11, path: 40 * ms, router: 40 * ms})
+	r.run(stretch{rounds: drainRounds + 2, down: 11})
+
+	if r.c.rise != nil || r.c.Down.drift.To != 84 {
+		t.Errorf("the rise is open %v and the line at %.1f drifts to %.1f, want it still going to 84",
+			r.c.rise != nil, r.c.Down.Limit, r.c.Down.drift.To)
+	}
+}
+
+// A QUEUE THAT CAME UP SLOWLY still has a router measured before it.
+func TestARampKeepsTheRouterMeasuredBeforeIt(t *testing.T) {
+	t.Parallel()
+
+	const ms = time.Millisecond
+
+	r := newStandingRig()
+	r.run(stretch{rounds: 3, path: 6 * ms, router: 6 * ms})
+	r.run(stretch{rounds: 8, down: 60, path: 40 * ms, router: 40 * ms})
+
+	if r.c.rise == nil || r.c.rise.router != testRouter || r.c.rise.routerBase > 2*ms {
+		t.Errorf("the rise is %+v, want one with the router at 1ms", r.c.rise)
+	}
 }

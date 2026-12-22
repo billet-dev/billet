@@ -395,6 +395,8 @@ type Direction struct {
 	lossWithheld, delayWithheld time.Time
 	// drift is the Limit's way back after a rise nobody could read (standing.go).
 	drift drift
+	// opened is the rate it held before the first cut of the episode under way, or now.
+	opened float64
 }
 
 // measured is one source's delay at a cut, and whether that source measured
@@ -741,12 +743,20 @@ func (c *Controller) Step(o Observation) bool {
 	quiet := sent < p.MinBlame && received < p.MinBlame
 	held := [2]float64{c.Up.Rate, c.Down.Rate}
 	moving := [2]float64{sent, received}
+
+	// WHAT EACH WAS LET BEFORE ANYTHING LOWERED IT for the queue there is now.
+	for _, d := range c.directions() {
+		if !d.episode {
+			d.opened = d.Rate
+		}
+	}
+
 	c.watch(o, v, moving, quiet)
 
 	was := [2]float64{c.Up.Limit, c.Down.Limit}
 	upChanged, upCut := c.step(&c.Up, sent, received, quiet, v, o)
 	downChanged, downCut := c.step(&c.Down, received, sent, quiet, v, o)
-	c.noteCuts(o.At, v, was, held, moving, [2]bool{upCut, downCut})
+	c.noteCuts(o.At, v, was, moving, [2]bool{upCut, downCut})
 
 	// A CUT IS JUDGED ON FRESH EVIDENCE: the samples that caused it are
 	// forgotten, so the next cut needs the windows to fill with delays and
