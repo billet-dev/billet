@@ -307,6 +307,14 @@ func (p *Plane) WorkspaceCommand(
 	// A BROWSER SESSION'S START ONLY AT A SITE server.browsers.sites NAMES, as placement chose.
 	pend.needsBrowserSite = kind == nodeapi.CommandBrowserLaunch
 
+	// AND WHAT IS OF A GOLDEN, ONLY ON THE GOLDEN'S STORE (#2397).
+	switch kind {
+	case nodeapi.CommandBrowserLaunch, nodeapi.CommandGoldenBuild, nodeapi.CommandGoldenFetch,
+		nodeapi.CommandGoldenShare, nodeapi.CommandNodeFingerprint:
+		pend.needsStore = body.Store
+	default:
+	}
+
 	// A BROWSER SESSION ONLY TO A PROCESS THAT KNOWS ONE (VersionBrowserSessions, #1022), an
 	// older one ignoring its Browser and starting nothing it could answer for; AND THAT REFUSES
 	// IT WHAT A WORKSPACE IS (VersionBrowserPublic, #1469), an older one refusing its network.

@@ -499,6 +499,7 @@ func runCompletion(
 			return err
 		},
 		silent: "so nothing was installed into the image and it has not been imported",
+		kept:   lock.named,
 	}
 
 	result := runGuestProbe(ctx, env, prov, cfg.Node.Firecracker.Bridge,

@@ -1279,3 +1279,51 @@ func TestARunnerGoldenNoHostCanRestoreIsBuiltAgain(t *testing.T) {
 		t.Fatalf("a golden no holder can restore any more was answered by %d builds, want one", len(got))
 	}
 }
+
+// A GOLDEN EVERY HOLDER OF WHICH IS ON ANOTHER STORE NOW IS BUILT AGAIN (#2397): no launch is delivered with it, and
+// no fingerprint is asked of a host on another store, so only the registration says so. A holder that names no store
+// is could-not-tell, and one still on it that restores it keeps it.
+func TestARunnerGoldenWhoseHoldersMovedStoreIsUnrestorable(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newRunnerHarness(t)
+	h.pass(t)
+
+	first := h.runners(t, "runner:small")
+	if len(first) != 1 {
+		t.Fatalf("the ledger holds %+v, want one golden", first)
+	}
+
+	h.publish(t, first[0].ID)
+
+	if err := h.a.MarkGoldenCopy(ctx, first[0].ID, runnerPeer, workspace.CopyPresent); err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := h.a.Golden(ctx, first[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.a.RecordNodeFingerprint(ctx, runnerPeer, h.epochs[runnerPeer], g.FingerprintKey(),
+		netFingerprint); err != nil {
+		t.Fatal(err)
+	}
+
+	tier := runnerTier("small", config.StartSnapshot)
+
+	for name, tc := range map[string]struct {
+		builder, peer string
+		want          bool
+	}{
+		"both moved":                           {"ceph:b/pool", "ceph:b/pool", true},
+		"the builder moved, the peer restores": {"ceph:b/pool", netStore, false},
+		"the peer moved, the builder unknown":  {"", "ceph:b/pool", false},
+	} {
+		stores := map[string]string{netHost: tc.builder, runnerPeer: tc.peer}
+		if got := h.r.unrestorable(ctx, &tier, &g, stores); got != tc.want {
+			t.Errorf("%s: unrestorable %t, want %t", name, got, tc.want)
+		}
+	}
+}

@@ -221,6 +221,7 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 		done:             make(chan nodeapi.CommandResult, 1),
 		expectedProvider: selectedProvider,
 		goldenStore:      goldenStore,
+		goldenWire:       goldenWire,
 	}
 	if tier.NeedsCacheAwareNode() {
 		pend.minWire = nodeapi.VersionCacheAuthority
@@ -257,12 +258,6 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 
 	if dockerVerified {
 		pend.minWire = max(pend.minWire, nodeapi.VersionDockerVerified)
-	}
-
-	// A GOLDEN OF A TIER NAMING A DISK, ONLY TO A PROCESS THAT RESTORES IT AT NONE (#1895), whichever
-	// process takes it: one registering again lower before delivery would refuse its restore.
-	if golden != nil && tier.Disk > 0 {
-		pend.minWire = max(pend.minWire, nodeapi.VersionGoldenDisk)
 	}
 
 	res, err := r.plane.dispatch(ctx, n, pend)

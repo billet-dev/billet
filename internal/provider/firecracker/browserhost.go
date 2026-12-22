@@ -162,7 +162,7 @@ func (p *Provider) launchBrowserOnce(
 		}
 	}
 
-	if err := p.finishBrowser(ctx, spec.Name, session); err != nil {
+	if err := p.finishBrowser(ctx, spec); err != nil {
 		if !errors.Is(err, errNeverReleased) && !errors.Is(err, errNeverProved) {
 			return nil, err
 		}
@@ -172,7 +172,7 @@ func (p *Provider) launchBrowserOnce(
 		// of the lease's lock, and restored afresh.
 		if derr := p.destroyUnproved(context.WithoutCancel(ctx), spec.Name, session); derr != nil {
 			if errors.Is(derr, errProvedSince) {
-				if err := p.finishBrowser(ctx, spec.Name, session); err != nil {
+				if err := p.finishBrowser(ctx, spec); err != nil {
 					return nil, err
 				}
 
@@ -257,12 +257,14 @@ func (p *Provider) destroyUnserved(ctx context.Context, spec provider.Spec, sess
 	})
 }
 
-// finishBrowser opens a running fork of session's namespace as its record says, under the
+// finishBrowser opens a running fork of spec's session's namespace as its record says, under the
 // lease's lock, only once the fork is recorded session's, proved unique and released: a
 // launch whose open failed after the release left it held, and one asked again finds it
 // so. The jail is found wherever it is, an earlier Firecracker build's directory among
 // them.
-func (p *Provider) finishBrowser(ctx context.Context, name, session string) error {
+func (p *Provider) finishBrowser(ctx context.Context, spec provider.Spec) error {
+	name, session := spec.Name, spec.Browser.SessionID
+
 	unlock, err := p.lockLease(ctx, name)
 	if err != nil {
 		return err
@@ -280,6 +282,13 @@ func (p *Provider) finishBrowser(ctx context.Context, name, session string) erro
 		}
 
 		return err
+	}
+
+	// ONE RESTORED IN ANOTHER STORE THAN ITS START NAMES, OR THAT RECORDED NONE, IS NOT THIS START'S (#2397): it may
+	// run its golden's memory over a namesake disk. Refused, its network not opened, its compute's teardown to end it.
+	if spec.ExpectedStore != "" && res.RootStore != spec.ExpectedStore {
+		return fmt.Errorf("firecracker: %s runs from the store %q, and its start is held to %s", name,
+			bounded(res.RootStore), bounded(spec.ExpectedStore))
 	}
 
 	return p.openWorkspaceNetwork(ctx, name)

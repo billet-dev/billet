@@ -13,7 +13,11 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/dispatch"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/workspace"
 )
+
+// runnerStore is the store the runner goldens these tests name are in.
+const runnerStore = "ceph:a/pool"
 
 // launchedCommand launches a lease of tier on a plane with opts, to node n1 registered with provider
 // at version, and answers the command the node polled.
@@ -28,7 +32,7 @@ func launchedCommand(t *testing.T, tier config.Tier, provider config.ProviderKin
 	if _, err := p.Register(t.Context(), nodeapi.RegisterRequest{
 		MinVersion: version, Version: version, Node: "n1", Provider: provider,
 		GuestOS: []config.GuestOS{config.GuestLinux}, Deployment: deployment, Incarnation: "i1", VCPU: 8,
-		Memory: 32 * config.GiB,
+		Memory: 32 * config.GiB, Workspaces: &nodeapi.WorkspaceCapability{Store: runnerStore},
 	}); err != nil {
 		t.Fatalf("register at wire %d: %v", version, err)
 	}
@@ -94,7 +98,7 @@ func TestALaunchNamesItsRunnerGoldenOnlyToAHostThatKnowsTheField(t *testing.T) {
 	) {
 		got = append(got, asked{tier.Label, node, vcpu, memory})
 
-		return golden, "", nil
+		return golden, runnerStore, nil
 	}
 
 	cmd := launchedCommand(t, forkingTier(), config.ProviderFirecracker, 114, WithRunnerGoldens(reader))
@@ -172,7 +176,7 @@ func TestAStaleReportNamesTheGoldenThePlaneNamed(t *testing.T) {
 			)
 
 			reader := func(context.Context, config.Tier, string, int, config.ByteSize) (*nodeapi.RunnerGolden, string, error) {
-				return &nodeapi.RunnerGolden{ID: "golden-1", Snapshot: "snap"}, "", nil
+				return &nodeapi.RunnerGolden{ID: "golden-1", Snapshot: "snap"}, runnerStore, nil
 			}
 
 			p := New(slog.New(slog.DiscardHandler), deployment, time.Minute,
@@ -187,7 +191,7 @@ func TestAStaleReportNamesTheGoldenThePlaneNamed(t *testing.T) {
 			if _, err := p.Register(t.Context(), nodeapi.RegisterRequest{
 				MinVersion: 114, Version: 114, Node: "n1", Provider: config.ProviderFirecracker,
 				GuestOS: []config.GuestOS{config.GuestLinux}, Deployment: deployment, Incarnation: "i1", VCPU: 8,
-				Memory: 32 * config.GiB,
+				Memory: 32 * config.GiB, Workspaces: &nodeapi.WorkspaceCapability{Store: runnerStore},
 			}); err != nil {
 				t.Fatalf("register: %v", err)
 			}
@@ -240,7 +244,7 @@ func TestARunnerGoldenOfATierNamingADiskIsNamedOnlyToAHostThatRestoresIt(t *test
 	t.Parallel()
 
 	reader := func(context.Context, config.Tier, string, int, config.ByteSize) (*nodeapi.RunnerGolden, string, error) {
-		return &nodeapi.RunnerGolden{ID: "golden-1", Snapshot: "snap"}, "", nil
+		return &nodeapi.RunnerGolden{ID: "golden-1", Snapshot: "snap"}, runnerStore, nil
 	}
 
 	sized := forkingTier()
@@ -298,36 +302,46 @@ func TestARootSizeRidesOnlyOnARunnerGoldensBuild(t *testing.T) {
 
 // A LAUNCH QUEUED WITH A RUNNER GOLDEN KEEPS IT ONLY FOR A PROCESS ON THE GOLDEN'S STORE (#2397): one registered
 // since on another, or that names none, is given the launch without it and boots its runner cold, and a report it
-// makes of a golden is of none the plane named.
+// makes of a golden is of none the plane named. The golden's own store decides, not the one its host was on when it
+// was chosen; a golden that names none goes to nobody; and a process below the wire that restores a golden of a tier
+// naming a disk is given the launch without it, never refused a job it can run cold.
 func TestARunnerGoldenIsDeliveredOnlyToAProcessOnItsStore(t *testing.T) {
 	t.Parallel()
 
-	const store = "ceph:a/pool"
-
 	for name, tc := range map[string]struct {
-		replaced string
-		named    bool
+		golden, first, replaced string
+		wire                    int
+		disk                    config.ByteSize
+		named                   bool
 	}{
-		"replaced on its store":     {store, true},
-		"replaced on another store": {"ceph:b/pool", false},
-		"replaced naming none":      {"", false},
+		"replaced on its store":        {runnerStore, runnerStore, runnerStore, nodeapi.Version, 0, true},
+		"replaced on another store":    {runnerStore, runnerStore, "ceph:b/pool", nodeapi.Version, 0, false},
+		"replaced naming none":         {runnerStore, runnerStore, "", nodeapi.Version, 0, false},
+		"chosen of a host on another":  {runnerStore, "ceph:b/pool", "ceph:b/pool", nodeapi.Version, 0, false},
+		"a golden that names no store": {"", "", "", nodeapi.Version, 0, false},
+		"another store, below its disk's wire": {runnerStore, runnerStore, "ceph:b/pool", 116, 80 * config.GiB,
+			false},
+		"its store, below its disk's wire": {runnerStore, runnerStore, runnerStore, 116, 80 * config.GiB, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
+			tier := forkingTier()
+			tier.Disk = tc.disk
+
 			stale := make(chan string, 1)
 
 			p := New(slog.New(slog.DiscardHandler), deployment, time.Minute,
-				WithTierCatalog([]config.Tier{forkingTier()}), WithCommandTimeout(5*time.Second),
+				WithTierCatalog([]config.Tier{tier}), WithCommandTimeout(5*time.Second),
 				WithRunnerGoldens(func(context.Context, config.Tier, string, int, config.ByteSize) (
 					*nodeapi.RunnerGolden, string, error,
 				) {
-					return &nodeapi.RunnerGolden{ID: "golden-1", Snapshot: "snap"}, store, nil
+					return &nodeapi.RunnerGolden{ID: "golden-1", Snapshot: "snap"}, tc.golden, nil
 				}), WithStaleRunnerGoldens(func(golden string) { stale <- golden }))
 
-			register := func(incarnation, store string) {
+			register := func(incarnation, store string, wire int) {
 				if _, err := p.Register(t.Context(), nodeapi.RegisterRequest{
-					MinVersion: nodeapi.MinVersion, Version: nodeapi.Version, Node: "n1",
+					MinVersion: nodeapi.MinVersion, Version: wire, Node: "n1",
 					Provider: config.ProviderFirecracker, GuestOS: []config.GuestOS{config.GuestLinux},
 					Deployment: deployment, Incarnation: incarnation, VCPU: 8, Memory: 32 * config.GiB,
 					Workspaces: &nodeapi.WorkspaceCapability{Runs: true, Store: store},
@@ -336,7 +350,7 @@ func TestARunnerGoldenIsDeliveredOnlyToAProcessOnItsStore(t *testing.T) {
 				}
 			}
 
-			register("i1", store)
+			register("i1", tc.first, nodeapi.Version)
 
 			lease := testLease()
 			lease.Providers = []config.ProviderKind{config.ProviderFirecracker}
@@ -361,7 +375,7 @@ func TestARunnerGoldenIsDeliveredOnlyToAProcessOnItsStore(t *testing.T) {
 				}
 			}
 
-			register("i2", tc.replaced)
+			register("i2", tc.replaced, tc.wire)
 
 			cmd, took, err := p.Poll(t.Context(), "n1", "i2")
 			if err != nil || !took || cmd.Kind != nodeapi.CommandLaunch || (cmd.Golden != nil) != tc.named {
@@ -388,4 +402,95 @@ func TestARunnerGoldenIsDeliveredOnlyToAProcessOnItsStore(t *testing.T) {
 			}
 		})
 	}
+}
+
+// WHAT IS OF A GOLDEN GOES ONLY TO A PROCESS REGISTERED ON ITS STORE (#2397), whatever that process reads of the
+// field: one that replaced it on another store, or names none, is given nothing, and the command is not attempted.
+func TestACommandOfAGoldenGoesOnlyToItsStore(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []nodeapi.CommandKind{nodeapi.CommandBrowserLaunch, nodeapi.CommandGoldenFetch,
+		nodeapi.CommandGoldenShare, nodeapi.CommandNodeFingerprint, nodeapi.CommandGoldenBuild} {
+		for name, tc := range map[string]struct {
+			on    string
+			taken bool
+		}{"its store": {runnerStore, true}, "another": {"ceph:b/pool", false}, "none": {"", false}} {
+			p := New(slog.New(slog.DiscardHandler), deployment, time.Minute, WithRegistrar(&recordingRegistrar{}),
+				WithCommandTimeout(5*time.Second))
+
+			node := releasedNode()
+			node.Provider, node.Version, node.MinVersion = config.ProviderFirecracker, nodeapi.Version, nodeapi.MinVersion
+			node.Workspaces = &nodeapi.WorkspaceCapability{Runs: true, Browsers: true, Builds: true, Store: tc.on}
+
+			if _, err := p.Register(t.Context(), node); err != nil {
+				t.Fatalf("register: %v", err)
+			}
+
+			type answer struct {
+				res nodeapi.CommandResult
+				err error
+			}
+
+			answered := make(chan answer, 1)
+
+			go func() {
+				res, _, err := p.WorkspaceCommand(t.Context(), node.Node, kind, nodeapi.WorkspaceCommand{
+					Compute: strings.Repeat("b", workspace.IDLength), Image: "img", VCPU: 2, Memory: 4 * config.GiB,
+					Snapshot: "snap", Network: browserNetworkFor(kind),
+					Golden: &nodeapi.SnapshotEvidence{}, Browser: browserStartFor(kind), Store: runnerStore,
+				}, WorkspaceDispatch{})
+				answered <- answer{res, err}
+			}()
+
+			pollCtx, cancel := context.WithCancel(t.Context())
+			polled := make(chan nodeapi.Command, 1)
+
+			go func() {
+				if cmd, took, err := p.Poll(pollCtx, node.Node, node.Incarnation); err == nil && took {
+					polled <- cmd
+				}
+			}()
+
+			select {
+			case cmd := <-polled:
+				if !tc.taken || cmd.Kind != kind {
+					t.Errorf("%s on %s: the process was given %s, want nothing", kind, name, cmd.Kind)
+				}
+
+				if err := p.Result(node.Node, node.Incarnation, nodeapi.CommandResult{ID: cmd.ID, OK: true,
+					Workspace: &nodeapi.WorkspaceResult{}}); err != nil {
+					t.Errorf("%s on %s: Result: %v", kind, name, err)
+				}
+
+				<-answered
+			case a := <-answered:
+				if tc.taken || a.err != nil || a.res.OK || a.res.Workspace == nil || !a.res.Workspace.NotAttempted ||
+					!strings.Contains(a.res.Error, "registered on store") {
+					t.Errorf("%s on %s: answered %+v (%v), taken want %t", kind, name, a.res, a.err, tc.taken)
+				}
+			case <-time.After(10 * time.Second):
+				t.Errorf("%s on %s: neither given nor refused", kind, name)
+			}
+
+			cancel()
+		}
+	}
+}
+
+// browserStartFor is a session's start for a browser's launch, and nothing for any other kind.
+func browserStartFor(kind nodeapi.CommandKind) *nodeapi.BrowserStart {
+	if kind != nodeapi.CommandBrowserLaunch {
+		return nil
+	}
+
+	return &nodeapi.BrowserStart{Session: strings.Repeat("c", workspace.IDLength), Identity: "{}", Learn: true}
+}
+
+// browserNetworkFor is every public destination for a browser's launch, and none for any other kind.
+func browserNetworkFor(kind nodeapi.CommandKind) *nodeapi.WorkspaceNetwork {
+	if kind != nodeapi.CommandBrowserLaunch {
+		return nil
+	}
+
+	return &nodeapi.WorkspaceNetwork{Public: true}
 }

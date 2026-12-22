@@ -273,3 +273,42 @@ func TestAFetchNamesItsGoldensStore(t *testing.T) {
 		t.Errorf("the host was asked %+v, want one fetch of a golden in %s", w.asked, netStore)
 	}
 }
+
+// A BUILD WHOSE HOST IS REGISTERED ON ANOTHER STORE NOW FAILS, NOTHING SENT (#2397), rather than wait for ever on a
+// process its launch is never delivered to; one whose host names no store is could-not-tell, and is asked.
+func TestABuildWhoseHostMovedStoreFails(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	for name, tc := range map[string]struct {
+		store string
+		want  workspace.GoldenState
+		asked int
+	}{
+		"on its store":     {netStore, workspace.GoldenBuilding, 1},
+		"on another store": {"ceph:elsewhere/billet-cache", workspace.GoldenFailed, 0},
+		"naming none":      {"", workspace.GoldenBuilding, 1},
+	} {
+		a, g, b, _ := limitedBuildAt(t, alloc.StorageLimits{}, nodeapi.VersionGoldenRootHold)
+
+		epoch, err := a.RegisterNode(ctx, alloc.NodeRegistration{
+			Name: netHost, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
+			RunsWorkspaces: tc.store != "", BuildsGoldens: tc.store != "", GoldenStore: tc.store, Incarnation: "one",
+			WireMin: 12, WireMax: nodeapi.VersionGoldenRootHold, WireVersion: nodeapi.VersionGoldenRootHold,
+		})
+		if err != nil {
+			t.Fatalf("%s: RegisterNode: %v", name, err)
+		}
+
+		w := &fingerprintWire{}
+		if err := holdController(t, a, epoch, nodeapi.VersionGoldenRootHold, w).launchBuild(ctx, g, b); err != nil {
+			t.Fatalf("%s: launchBuild: %v", name, err)
+		}
+
+		if got, err := a.Golden(ctx, g.ID); err != nil || got.State != tc.want || len(w.asked) != tc.asked {
+			t.Errorf("%s: the golden is %s (%v) and its host was asked %d commands, want %s and %d", name, got.State,
+				err, len(w.asked), tc.want, tc.asked)
+		}
+	}
+}

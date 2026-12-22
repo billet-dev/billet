@@ -447,6 +447,8 @@ type completionBackend struct {
 	destroyErr      error
 	destroyTeardown provider.Teardown
 
+	// launchErr, where set, is what a launch answers, its guest never started.
+	launchErr error
 	// onLaunch runs at the launch, so a test can ask what is true then.
 	onLaunch func()
 
@@ -478,6 +480,11 @@ func (b *completionBackend) Launch(ctx context.Context, spec provider.Spec) (*pr
 	}
 	b.launched = append(b.launched, spec)
 	b.events = append(b.events, "launch")
+
+	if b.launchErr != nil {
+		return nil, b.launchErr
+	}
+
 	b.live = true
 	if b.report != "" {
 		b.reports <- strings.ReplaceAll(b.report, "SECRET", spec.JITConfig)

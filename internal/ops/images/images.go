@@ -993,7 +993,7 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	if err := verifyGuestImage(ctx, env, prov, cfg.Node.Firecracker.Bridge,
-		cfg.Node.Firecracker.ImageVerifyPort, rest, lease, disk, *wait, lock.hold); err != nil {
+		cfg.Node.Firecracker.ImageVerifyPort, rest, lease, disk, *wait, lock.hold, lock.named); err != nil {
 		return err
 	}
 
@@ -1129,15 +1129,18 @@ func verifyDisk(cfg *config.Config, override config.ByteSize) config.ByteSize {
 
 // verifyGuestImage launches one microVM and waits for the guest to report on itself.
 // hold makes sure this run holds the verification lock, and is asked
-// before the launch and before each destroy of the probe; nil asks nothing.
+// before the launch and before each destroy of the probe; kept says whether it held it
+// throughout (guestProbe.kept). Nil asks nothing.
 func verifyGuestImage(
 	ctx context.Context, env cli.Env, prov provider.Provider, bridge string, port int,
-	image, lease string, disk config.ByteSize, wait time.Duration, hold func() error,
+	image, lease string, disk config.ByteSize, wait time.Duration, hold, kept func() error,
 ) error {
 	fmt.Fprintf(env.Stdout, "verifying %s on a root disk grown to %s\n", image, disk)
 
-	result := runGuestProbe(ctx, env, prov, bridge, port, verificationProbe(env, image, lease, disk, wait),
-		hold)
+	probe := verificationProbe(env, image, lease, disk, wait)
+	probe.kept = kept
+
+	result := runGuestProbe(ctx, env, prov, bridge, port, probe, hold)
 
 	return errors.Join(result.verdict, result.cleanup)
 }
@@ -1178,6 +1181,26 @@ type guestProbe struct {
 	check func(body, secret string) error
 	// silent completes the sentence a probe that never reported is refused with.
 	silent string
+	// kept says whether the lock this run launched under is still the one its name leads to, asked before a
+	// failure is said to be the image's; nil asks nothing.
+	kept func() error
+}
+
+// ownFailure is a probe's verdict, said of the image only where this run kept its lock from its launch to here
+// (#2397): under a lock that moved, another verification's cleanup may have destroyed this run's guest, which then
+// fails to launch or says nothing whatever the image is. Asked before hold, which may take the name again and leave
+// nothing to tell the two apart. A report is the guest's own, authenticated by this run's secret, and stands.
+func (p guestProbe) ownFailure(verdict error) error {
+	if p.kept == nil || !errors.Is(verdict, errImageFailed) || errors.Is(verdict, errGuestReport) {
+		return verdict
+	}
+
+	if err := p.kept(); err != nil {
+		return fmt.Errorf("%s: whether %s failed cannot be told, since another verification may have ended its "+
+			"guest: %v: %w", p.command, p.image, verdict, err)
+	}
+
+	return verdict
 }
 
 // probeResult is what a probe ended with: the guest's verdict, the cleanup's
@@ -1255,16 +1278,18 @@ func runGuestProbe(
 		// was accepted, and the backend's own unwind can itself fail. So the probe is
 		// reconciled rather than assumed away — otherwise a failed verification is
 		// also a leaked uid, device name and cloned disk.
+		verdict := probe.ownFailure(imageFailed(fmt.Errorf("%s: %s did not launch: %w", probe.command,
+			probe.image, err)))
 		gone, cleanup := destroy(name)
 
 		return probeResult{
-			verdict: imageFailed(fmt.Errorf("%s: %s did not launch: %w", probe.command, probe.image, err)),
+			verdict: verdict,
 			cleanup: cleanup,
 			gone:    gone,
 		}
 	}
 
-	verdict := awaitProbeReport(ctx, report, serveErr, probe, secret)
+	verdict := probe.ownFailure(awaitProbeReport(ctx, report, serveErr, probe, secret))
 
 	// CLEANUP IS PART OF THE RESULT, NOT A WARNING BESIDE IT. As a bare defer this
 	// printed a line and returned success, so the weekly job would announce a
@@ -1345,7 +1370,7 @@ func awaitProbeReport(
 
 	select {
 	case body := <-report:
-		return imageFailed(probe.check(body, secret))
+		return probe.judged(body, secret)
 
 	case err := <-serveErr:
 		// THE LISTENER DIED, WHICH IS NOT THE IMAGE'S FAULT. Without this the wait
@@ -1362,7 +1387,7 @@ func awaitProbeReport(
 		case <-ctx.Done():
 			return ctx.Err()
 		case body := <-report:
-			return imageFailed(probe.check(body, secret))
+			return probe.judged(body, secret)
 		default:
 		}
 
@@ -1372,6 +1397,18 @@ func awaitProbeReport(
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// errGuestReport marks an image's failure as its own guest's report, which nothing another run did can explain.
+var errGuestReport = errors.New("its guest reported so")
+
+// judged is the verdict on the report a guest made, a failure the image's own.
+func (p guestProbe) judged(body, secret string) error {
+	if err := p.check(body, secret); err != nil {
+		return imageFailed(fmt.Errorf("%w: %w", errGuestReport, err))
+	}
+
+	return nil
 }
 
 // listenerDied is a probe whose report could not be heard, which says nothing of its image.

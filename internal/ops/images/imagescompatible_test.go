@@ -627,7 +627,7 @@ func TestAProbeWhoseLockIsLostBootsNothing(t *testing.T) {
 	backend := &completionBackend{t: t}
 
 	err := verifyGuestImage(t.Context(), processEnv(), backend, "billet0", 0, "ubuntu-2404-x64@g20260815033431",
-		"lease", 1<<30, time.Second, func() error { return errProbeLockContended })
+		"lease", 1<<30, time.Second, func() error { return errProbeLockContended }, nil)
 	if err == nil || errors.Is(err, errImageFailed) || len(backend.launched) != 0 {
 		t.Fatalf("a probe whose lock is lost answered %v and launched %d, want nothing booted", err,
 			len(backend.launched))
@@ -647,7 +647,7 @@ func TestOnlyTheImagesOwnFailureAsksForAReplacement(t *testing.T) {
 	t.Cleanup(func() { listenGuestReport = listen })
 
 	run := func(backend *completionBackend, listenErr error, check func(string, string) error,
-		hold func() error, verdict, cleanup string,
+		hold, kept func() error, verdict, cleanup string,
 	) error {
 		t.Helper()
 
@@ -659,7 +659,7 @@ func TestOnlyTheImagesOwnFailureAsksForAReplacement(t *testing.T) {
 		}
 
 		probe := verificationProbe(processEnv(), image, "lease", 1<<30, 50*time.Millisecond)
-		probe.check = check
+		probe.check, probe.kept = check, kept
 		result := runGuestProbe(t.Context(), processEnv(), backend, "billet0", 0, probe, hold)
 
 		// EACH FAILS FOR ITS OWN REASON, or the classification below judges another.
@@ -692,17 +692,28 @@ func TestOnlyTheImagesOwnFailureAsksForAReplacement(t *testing.T) {
 		return errProbeLockContended
 	}
 
+	// THE LOCK MOVED UNDER THE RUN, though hold took its name again since: another verification's cleanup may have
+	// ended this run's guest, but never written its report.
+	stillHeld := func() error { return nil }
+	moved := func() error { return errors.New("now names a different file") }
+	unlaunched := stopped("")
+	unlaunched.launchErr = errors.New("the jailer was killed")
+
 	for name, c := range map[string]struct {
 		err         error
 		replacement bool
 	}{
-		"passed, its lock lost before its cleanup": {run(stopped("ok"), nil, passes, lostAfter, "",
+		"silent, its lock moved": {run(stopped(""), nil, passes, nil, moved, "now names a different file", ""), false},
+		"not launched, its lock moved": {run(unlaunched, nil, passes, nil, moved, "now names a different file", ""),
+			false},
+		"not launched": {run(unlaunched, nil, passes, nil, stillHeld, "the jailer was killed", ""), true},
+		"passed, its lock lost before its cleanup": {run(stopped("ok"), nil, passes, lostAfter, nil, "",
 			errProbeLockContended.Error()), false},
-		"its listener could not start": {run(stopped("ok"), errors.New("address in use"), passes, nil,
+		"its listener could not start": {run(stopped("ok"), errors.New("address in use"), passes, nil, nil,
 			"address in use", ""), false},
-		"never reported": {run(stopped(""), nil, passes, nil, "never reported back", ""), true},
+		"never reported": {run(stopped(""), nil, passes, nil, stillHeld, "never reported back", ""), true},
 		"reported broken": {run(stopped("ok"), nil,
-			func(string, string) error { return errors.New("docker is not running") }, nil,
+			func(string, string) error { return errors.New("docker is not running") }, nil, moved,
 			"docker is not running", ""), true},
 	} {
 		if got := cli.ExitStatus(c.err) == 2; got != c.replacement {
@@ -737,6 +748,24 @@ func TestAWaitOverBlamesTheGuestLast(t *testing.T) {
 
 		if err := awaitProbeReport(t.Context(), report, nil, probe, ""); err != nil {
 			t.Fatalf("a report in hand answered %v, want its pass", err)
+		}
+
+		// AND JUDGED, never passed for having come.
+		broken := errors.New("docker is not running")
+		judging := probe
+		judging.check = func(body, secret string) error {
+			if body != "broken" || secret != "the secret" {
+				t.Errorf("the report was judged as %q under %q", body, secret)
+			}
+
+			return broken
+		}
+
+		report <- "broken"
+
+		if err := awaitProbeReport(t.Context(), report, nil, judging, "the secret"); !errors.Is(err, broken) ||
+			!errors.Is(err, errImageFailed) {
+			t.Fatalf("a failing report in hand answered %v, want the image's failure", err)
 		}
 	}
 

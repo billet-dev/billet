@@ -562,3 +562,60 @@ func TestARecordOfTwoOwnersIsNoSessions(t *testing.T) {
 		}
 	}
 }
+
+// A FORK LEFT RUNNING FROM ANOTHER STORE IS NOT ITS START'S (#2397): one recorded in another store than the start
+// names, or in none, is refused with its network not opened again; one in the store named is finished as before.
+func TestABrowserForkOfAnotherStoreIsNotItsStarts(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		store string
+		taken bool
+	}{
+		"its store":    {"ceph:fake/billet-cache", true},
+		"another":      {"ceph:elsewhere/billet-cache", false},
+		"none written": {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, host := checkoutHarness(t)
+			want := publishWorkspaceGolden(t, h)
+			spec := aBrowserSpec()
+			spec.ExpectedStore = "ceph:fake/billet-cache"
+
+			if _, err := launchBrowser(t, h, spec, want); err != nil {
+				t.Fatalf("LaunchBrowser: %v", err)
+			}
+
+			j := h.p.jailFor(theInstance)
+
+			res, err := resourcesOf(j)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			res.RootStore = tc.store
+			if err := h.p.writeResources(j, res); err != nil {
+				t.Fatal(err)
+			}
+
+			host.mu.Lock()
+			before := len(host.insideScripts)
+			host.mu.Unlock()
+
+			_, err = h.p.LaunchBrowser(t.Context(), spec, "gold-1", want)
+			if (err == nil) != tc.taken || (err != nil && !strings.Contains(err.Error(), "its start is held to")) {
+				t.Errorf("the start asked again answered %v, want the fork taken %t", err, tc.taken)
+			}
+
+			host.mu.Lock()
+			opened := len(host.insideScripts) > before
+			host.mu.Unlock()
+
+			if opened != tc.taken {
+				t.Errorf("the fork's network was opened %t, want %t", opened, tc.taken)
+			}
+		})
+	}
+}
