@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/billet-dev/billet/internal/awscreds"
 	"github.com/billet-dev/billet/internal/awssig"

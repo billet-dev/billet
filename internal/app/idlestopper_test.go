@@ -555,7 +555,10 @@ func TestAStopThatCannotGoOnIsUndoneWhole(t *testing.T) {
 					r.edge.last = r.now.Add(time.Second)
 				}
 			}
-		}, afterAsked, "the edge served a request while the host was stopping"},
+		},
+			// SEEN AS THE NODE'S ANSWER IS WAITED FOR, before the wake is read again.
+			"exclusion, mark, begin, create, get, advance wake_written, backup, get, advance stop_asked, get, delete, end, unmark, release",
+			"the edge served a request while the host was stopping"},
 		"its wake too near once the ask is recorded": {func(r *stopRig) {
 			r.idle.l.NextWebhook = idleNow.Add(18 * time.Minute)
 			r.onAdvance = func(to string) {
