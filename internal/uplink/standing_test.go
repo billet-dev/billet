@@ -1606,10 +1606,14 @@ func TestADriftMovesOnlyOverWhatIsClear(t *testing.T) {
 	t.Parallel()
 
 	r := drifting()
-	r.run(stretch{rounds: 2 * drainRounds, path: 10 * time.Millisecond})
 
-	if r.c.Down.Limit != 12 {
-		t.Errorf("the line moved to %.2f with 10 ms standing", r.c.Down.Limit)
+	// EVERY ROUND, since a line that had moved would fall back by the next.
+	for range 2 * drainRounds {
+		r.run(stretch{rounds: 1, path: 10 * time.Millisecond})
+
+		if r.c.Down.Limit != 12 {
+			t.Fatalf("the line moved to %.2f with 10 ms standing", r.c.Down.Limit)
+		}
 	}
 
 	r = drifting()
@@ -1720,5 +1724,34 @@ func TestAnUnmeasuredRoundKeepsWhatTheHostWasLet(t *testing.T) {
 
 	if r.c.rise == nil || !r.c.rise.told || r.c.Down.Rate >= let || r.c.Down.opened != let {
 		t.Errorf("it was let %.1f and then %.1f, the rate at %.1f", let, r.c.Down.opened, r.c.Down.Rate)
+	}
+}
+
+// THE ROUTER IS TAKEN FROM A CALM ROUND BY WHAT THE REFLECTORS SHOWED IN IT, not by
+// baselines that had yet to follow: the first round of a lull is one, and a round in a
+// queue its baselines had already followed is not.
+func TestACalmRoundIsJudgedByWhatItMeasured(t *testing.T) {
+	t.Parallel()
+
+	const ms = time.Millisecond
+
+	for name, tc := range map[string]struct {
+		trip, baseline time.Duration
+		want           string
+	}{
+		"a lull's first round":       {7 * ms, 27 * ms, testRouter},
+		"a queue long since in them": {27 * ms, 27 * ms, ""},
+	} {
+		c := proven(true, true)
+		one := func(d time.Duration) map[string]time.Duration { return map[string]time.Duration{"a": d} }
+		probes := []Probe{{Reflector: "a"}}
+
+		c.noteRouter(Observation{RouterAddr: testRouter,
+			Sample: Sample{DelayKnown: true, RoundTrips: one(tc.trip), Baselines: one(tc.baseline), Probes: probes},
+			Router: Sample{RoundTrips: map[string]time.Duration{testRouter: ms}, Baselines: map[string]time.Duration{testRouter: ms}}})
+
+		if got := c.newRise(Observation{Sample: Sample{Baselines: one(7 * ms), Probes: probes}}).router; got != tc.want {
+			t.Errorf("%s: the rise has router %q, want %q", name, got, tc.want)
+		}
 	}
 }
