@@ -458,6 +458,55 @@ func TestAPressIsEndedOnceAcrossATakeover(t *testing.T) {
 	}
 }
 
+// A BUTTON PRESSED UNDER A DIALOG is one the page never saw, so no release says it is still down,
+// whether the release came under the dialog too or after it.
+func TestAReleaseNamesOnlyButtonsThePageSawPressed(t *testing.T) {
+	t.Parallel()
+
+	for name, under := range map[string]bool{"let go under the dialog": true, "let go after it": false} {
+		synctest.Test(t, func(t *testing.T) {
+			f := &paramsCaller{}
+			h := newHub(f, quiet())
+
+			go h.run(t.Context())
+
+			h.addPage("S1", "T1", "https://a.example/", "")
+
+			holder, _ := h.join(true)
+			synctest.Wait()
+			show(t, t.Context(), h, "S1")
+
+			mouse := func(kind, button string, down int) {
+				h.dispatch(t.Context(), holder, inputTarget{"T1", castDoc(h)}, "Input.dispatchMouseEvent",
+					map[string]any{"type": kind, "clickCount": 1, "button": button, "buttons": down})
+			}
+
+			mouse("mousePressed", "left", 1)
+			mouse("mousePressed", "middle", 5)
+			h.dialogOpened("S1", json.RawMessage(`{"type":"alert"}`))
+			mouse("mousePressed", "right", 7)
+
+			if under {
+				mouse("mouseReleased", "left", 6)
+			}
+
+			h.dialogClosed("S1")
+
+			if !under {
+				mouse("mouseReleased", "left", 6)
+			}
+
+			mouse("mouseReleased", "right", 4)
+			mouse("mouseReleased", "middle", 0)
+
+			count := map[bool]int{true: 0, false: 1}[under]
+			if want := []string{fmt.Sprintf("mouseReleased left 4 %d", count), "mouseReleased middle 0 1"}; !slices.Equal(f.ended, want) {
+				t.Errorf("%s: the page was sent the ends %q, want %q", name, f.ended, want)
+			}
+		})
+	}
+}
+
 // paramsCaller keeps each input event's type and count, in order.
 type paramsCaller struct {
 	fakeCaller

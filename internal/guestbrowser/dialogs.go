@@ -247,6 +247,28 @@ func (h *hub) goesOn(ev inputTarget, method string, p map[string]any) bool {
 	return slices.ContainsFunc(h.gestures, func(g gesture) bool { return g.end == nil && g.is(ev, method, p) })
 }
 
+// leaves is p, an end in document ev, saying that only the buttons the page was sent the press of
+// are down after it: one pressed under a dialog never was, and its release is not sent either. Under
+// the input lock.
+func (h *hub) leaves(ev inputTarget, method string, p map[string]any) map[string]any {
+	if buttonBits[p["button"]] == 0 {
+		return p
+	}
+
+	down := 0
+
+	for _, g := range h.gestures {
+		if g.doc == ev.doc && g.end == nil && !g.is(ev, method, p) {
+			down |= buttonBits[g.button]
+		}
+	}
+
+	end := maps.Clone(p)
+	end["buttons"] = down
+
+	return end
+}
+
 // buttonBits are the buttons a mouse event's own mask of those still down is made of.
 var buttonBits = map[any]int{"left": 1, "right": 2, "middle": 4, "back": 8, "forward": 16}
 
@@ -292,13 +314,19 @@ func (h *hub) settleGestures(v *viewer, ev inputTarget, send func(gesture) bool)
 
 	for i, down := len(h.gestures)-1, 0; i >= 0; i-- {
 		g := &h.gestures[i]
-		if g.end != nil || g.by == v || g.doc != ev.doc {
+		if g.doc != ev.doc {
 			continue
 		}
 
-		g.end = neutralEnd(g.began)
+		if g.end == nil && g.by != v {
+			g.end = neutralEnd(g.began)
+		}
+
 		if bit := buttonBits[g.button]; bit != 0 {
-			g.end["buttons"] = down
+			if g.end != nil {
+				g.end["buttons"] = down
+			}
+
 			down |= bit
 		}
 	}

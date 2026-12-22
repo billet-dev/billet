@@ -1128,8 +1128,12 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 	})
 
 	// AN END IS SENT ONLY FOR WHAT GOES ON, which is v's own: any other's has just been given its end.
-	if p, ok := params.(map[string]any); ok && ends(p) && !h.goesOn(ev, method, p) {
-		return
+	if p, ok := params.(map[string]any); ok && ends(p) {
+		if !h.goesOn(ev, method, p) {
+			return
+		}
+
+		params = h.leaves(ev, method, p)
 	}
 
 	wrote, err := send(method, params)
