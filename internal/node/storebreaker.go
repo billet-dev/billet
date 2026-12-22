@@ -43,6 +43,9 @@ type storeCall struct {
 	// lookup and a read are lock-free or served from memory, and a clone's miss says only
 	// that a lookup worked: the store can answer those with what a job needs out of reach.
 	decides bool
+	// asked is when the store was asked, zero where nothing timed it: the opening's log
+	// says how long the last call waited.
+	asked time.Time
 }
 
 // storeBreaker decides whether this node asks its site's store for a cache.
@@ -167,7 +170,7 @@ func (b *storeBreaker) outcome(call storeCall, err error) {
 	if deadline.Timeout(err) {
 		reason = lease.CacheStoreTimeout
 	}
-	b.failed(call, reason)
+	b.failed(call, reason, err)
 }
 
 // answered is the store doing what a job needs: what ends a probation, and what says the
@@ -190,8 +193,9 @@ func (b *storeBreaker) answered() {
 }
 
 // failed counts one failure. Different sessions' reaching breakerFailures within
-// breakerWindow, or any at all on probation, stops jobs asking.
-func (b *storeBreaker) failed(call storeCall, reason lease.CacheStoreReason) {
+// breakerWindow, or any at all on probation, stops jobs asking. cause is what the call
+// came to, nil for one that has not returned.
+func (b *storeBreaker) failed(call storeCall, reason lease.CacheStoreReason, cause error) {
 	now := time.Now()
 
 	b.mu.Lock()
@@ -224,8 +228,24 @@ func (b *storeBreaker) failed(call storeCall, reason lease.CacheStoreReason) {
 	b.mu.Unlock()
 
 	b.log.Warn("the site's store is not answering, so new jobs start cold and caches answer a "+
-		"miss until it does", "store", b.store, "failures", failures, "reason", reason, "last", call.op)
+		"miss until it does", append([]any{"store", b.store, "failures", failures, "reason", reason,
+		"last", call.op}, call.evidence(now, cause)...)...)
 	b.changed()
+}
+
+// evidence is what an opening's log says of its last call beside its name: whose it was,
+// how long it had waited, and what it came to. The store's own log names what held its
+// lock, since a call that has not returned can say nothing.
+func (call storeCall) evidence(now time.Time, cause error) []any {
+	said := []any{"instance", call.who}
+	if !call.asked.IsZero() {
+		said = append(said, "waited", now.Sub(call.asked).Round(time.Millisecond))
+	}
+	if cause == nil {
+		return append(said, "error", "no answer yet")
+	}
+
+	return append(said, "error", cause)
 }
 
 // watch counts one call the store was asked, as a timeout from limit on if it has not
@@ -237,9 +257,11 @@ func (b *storeBreaker) watch(call storeCall, limit time.Duration) func(error) {
 		return func(error) {}
 	}
 
+	call.asked = time.Now()
+
 	var once sync.Once
 	timer := time.AfterFunc(limit, func() {
-		once.Do(func() { b.failed(call, lease.CacheStoreTimeout) })
+		once.Do(func() { b.failed(call, lease.CacheStoreTimeout, nil) })
 	})
 
 	return func(err error) {

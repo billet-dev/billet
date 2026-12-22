@@ -332,8 +332,9 @@ func TestARoundThatSpendsItsBudgetOnItsLastGenerationEndsThePass(t *testing.T) {
 	if f.images[generations[0]] || f.images[generations[1]] {
 		t.Fatal("the round kept a generation inside its budget, so it proves nothing here")
 	}
-	if f.lockAdds != 1 {
-		t.Errorf("eviction took the cache lock %d times, want one round", f.lockAdds)
+	// A HOLD PER GENERATION, each past evictionHoldLimit, and no further round.
+	if f.lockAdds != 2 {
+		t.Errorf("eviction took the cache lock %d times, want the one round's two holds", f.lockAdds)
 	}
 }
 
@@ -378,40 +379,54 @@ func TestAnEvictionRoundsFailureOutlivesALaterCleanRound(t *testing.T) {
 func TestEvictionResumesAfterTheGenerationsThatSpentItsBudget(t *testing.T) {
 	t.Parallel()
 
-	old := time.Now().Add(-8 * 24 * time.Hour)
-	stuck := []string{expiredGeneration(old, '1'), expiredGeneration(old, '2')}
-	behind := expiredGeneration(old, '3')
+	// THE SECOND SPENDS THE LAST OF THE BUDGET IN A RELEASE, so the hold after it begins
+	// with none left and has to move the resume point past what the others tried.
+	for name, cost := range map[string]struct{ removal, release time.Duration }{
+		"removals":              {removal: evictionLockBudget / 2},
+		"removals and releases": {removal: evictionLockBudget * 3 / 8, release: evictionLockBudget / 8},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	f := newCacheFake()
-	clock := time.Now()
-	run := func(ctx context.Context, bin string, args []string) ([]byte, error) {
-		if slices.Contains(args, "rm") && (slices.Contains(args, stuck[0]) || slices.Contains(args, stuck[1])) {
-			f.calls = append(f.calls, slices.Clone(args))
-			clock = clock.Add(evictionLockBudget / 2)
+			old := time.Now().Add(-8 * 24 * time.Hour)
+			stuck := []string{expiredGeneration(old, '1'), expiredGeneration(old, '2')}
+			behind := expiredGeneration(old, '3')
 
-			return nil, errors.New("signal: killed")
-		}
+			f := newCacheFake()
+			clock := time.Now()
+			run := func(ctx context.Context, bin string, args []string) ([]byte, error) {
+				if slices.Contains(args, "rm") && (slices.Contains(args, stuck[0]) || slices.Contains(args, stuck[1])) {
+					f.calls = append(f.calls, slices.Clone(args))
+					clock = clock.Add(cost.removal)
 
-		return f.run(ctx, bin, args)
-	}
-	c := evictingClient(t, f, run)
-	c.clock = func() time.Time { return clock }
-	for _, generation := range append(slices.Clone(stuck), behind) {
-		f.addVolume(generation)
-	}
+					return nil, errors.New("signal: killed")
+				}
+				if slices.Contains(args, "lock") && slices.Contains(args, "rm") {
+					clock = clock.Add(cost.release)
+				}
 
-	for pass := range 2 {
-		if err := c.Evict(t.Context(), 7*24*time.Hour); err == nil {
-			t.Fatalf("pass %d reported no failure although two removals failed", pass+1)
-		}
-	}
+				return f.run(ctx, bin, args)
+			}
+			c := evictingClient(t, f, run)
+			c.clock = func() time.Time { return clock }
+			for _, generation := range append(slices.Clone(stuck), behind) {
+				f.addVolume(generation)
+			}
 
-	if f.images[behind] {
-		t.Error("two passes never reached the generation behind the ones that spent the budget")
-	}
+			for pass := range 2 {
+				if err := c.Evict(t.Context(), 7*24*time.Hour); err == nil {
+					t.Fatalf("pass %d reported no failure although two removals failed", pass+1)
+				}
+			}
 
-	if !f.images[stuck[0]] || !f.images[stuck[1]] {
-		t.Error("a generation whose removal failed was not kept")
+			if f.images[behind] {
+				t.Error("two passes never reached the generation behind the ones that spent the budget")
+			}
+
+			if !f.images[stuck[0]] || !f.images[stuck[1]] {
+				t.Error("a generation whose removal failed was not kept")
+			}
+		})
 	}
 }
 
@@ -426,7 +441,9 @@ func TestEvictionBudgetCoversTheIndexRecordsItRemoves(t *testing.T) {
 	f := newCacheFake()
 	clock := time.Now()
 	run := func(ctx context.Context, bin string, args []string) ([]byte, error) {
-		if slices.Contains(args, "image-meta") && slices.Contains(args, "remove") {
+		// AN INDEX RECORD'S REMOVAL ALONE: a release removes its lock's heartbeat too.
+		if slices.Contains(args, "image-meta") && slices.Contains(args, "remove") &&
+			strings.HasPrefix(args[len(args)-1], activeKey("lease-")) {
 			clock = clock.Add(evictionLockBudget / 2)
 		}
 
@@ -804,12 +821,12 @@ func TestCloningAGenerationWhoseSnapshotIsGoneIsAMiss(t *testing.T) {
 func TestTheEvictionPassHoldsTheLockForItsBudgetInAll(t *testing.T) {
 	t.Parallel()
 
-	// THE FIRST ROUND REMOVES BOTH LINEAGES' LEAVES and, with its release, spends
-	// all but a quarter of the budget, which leaves the second round room for one of
+	// THE FIRST ROUND REMOVES BOTH LINEAGES' LEAVES, a hold each, and with their
+	// releases spends all but a quarter of the budget, which leaves the second round room for one of
 	// the two generations it could otherwise remove.
 	for name, cost := range map[string]struct{ removal, release time.Duration }{
 		"removals":              {removal: evictionLockBudget * 3 / 8},
-		"removals and releases": {removal: evictionLockBudget / 4, release: evictionLockBudget / 4},
+		"removals and releases": {removal: evictionLockBudget / 4, release: evictionLockBudget / 8},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

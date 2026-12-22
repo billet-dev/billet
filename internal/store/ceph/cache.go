@@ -292,7 +292,16 @@ func (c *Client) withCacheLockReleased(
 		return time.Since(started)
 	}
 	attemptAt := now
+	op := cacheLockOp(ctx)
+	told := false
+	var waited time.Duration
 	var lock *PublishLock
+	// contended is the last answer that named the lock's holder.
+	var contended error
+	gaveUp := func(last error) error {
+		return fmt.Errorf("ceph: %s waited %s for the cache index lock: %w (last answer: %w; last held: %w)",
+			op, elapsed().Round(time.Second), lockCtx.Err(), last, contended)
+	}
 	for {
 		cookie, err := publishCookie(attemptAt)
 		if err != nil {
@@ -303,7 +312,21 @@ func (c *Client) withCacheLockReleased(
 			break
 		}
 		if !errors.Is(err, errLockContended) {
+			// ITS TIME CAN RUN OUT WITH AN ATTEMPT IN HAND, whose own error says nothing of
+			// what held the lock until then.
+			if contended != nil && lockCtx.Err() != nil {
+				return gaveUp(err), nil
+			}
+
 			return fmt.Errorf("ceph: take the cache index lock: %w", err), nil
+		}
+		contended = err
+		// SAID WHILE IT WAITS, not only when it gives up: a job goes on without its
+		// cache long before cacheLockWaitLimit, and what held the lock is gone by then.
+		if !told && waited >= cacheLockSlow {
+			told = true
+			c.lockLog().Warn("a cache operation is still waiting for the cache index lock",
+				"op", op, "waited", waited.Round(time.Second), "holder", err)
 		}
 
 		delay := cacheLockRetryDelay
@@ -315,18 +338,47 @@ func (c *Client) withCacheLockReleased(
 		case <-lockCtx.Done():
 			timer.Stop()
 
-			return fmt.Errorf("ceph: wait for the cache index lock: %w", lockCtx.Err()), nil
+			return gaveUp(err), nil
 		case <-timer.C:
 		}
-		attemptAt = now.Add(elapsed())
+		waited = elapsed()
+		attemptAt = now.Add(waited)
 	}
 
 	lockedAt := now.Add(elapsed())
+	taken := c.now()
 	workErr := fn(lockedAt)
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.wait)
 	defer cancel()
 
-	return workErr, lock.Release(releaseCtx)
+	releaseErr := lock.Release(releaseCtx)
+	if held := c.now().Sub(taken); held >= cacheLockSlow {
+		c.lockLog().Warn("a cache operation held the cache index lock for a long time, and every other one "+
+			"waited for it", "op", op, "held", held.Round(time.Second), "lock", lock.cookie)
+	}
+
+	return workErr, releaseErr
+}
+
+// cacheLockSlow is how long a hold of the cache index lock, or a wait for it, may take
+// before it is logged: past any ordinary hold, and well inside the minute a job waits
+// for its cache.
+const cacheLockSlow = 15 * time.Second
+
+type cacheLockOpKey struct{}
+
+// lockingFor names the operation that takes the cache index lock under ctx, for the log
+// and the errors alone.
+func lockingFor(ctx context.Context, op string) context.Context {
+	return context.WithValue(ctx, cacheLockOpKey{}, op)
+}
+
+func cacheLockOp(ctx context.Context) string {
+	if op, ok := ctx.Value(cacheLockOpKey{}).(string); ok {
+		return op
+	}
+
+	return "a cache operation"
 }
 
 func (c *Client) metaGet(
@@ -528,7 +580,7 @@ func (c *Client) acquireWriterAt(
 	}
 
 	var issued cacheWriter
-	err := c.withCacheLock(ctx, now, func(lockedAt time.Time) error {
+	err := c.withCacheLock(lockingFor(ctx, "taking a writer lease"), now, func(lockedAt time.Time) error {
 		var current cacheWriter
 		if ok, err := c.readJSON(ctx, writerKey(key), &current); err != nil {
 			return err
@@ -599,7 +651,7 @@ func (c *Client) releaseWriterAt(
 		return errors.New("ceph: a writer release needs the lease and fence that were issued")
 	}
 
-	return c.withCacheLock(ctx, now, func(time.Time) error {
+	return c.withCacheLock(lockingFor(ctx, "releasing a writer lease"), now, func(time.Time) error {
 		var current cacheWriter
 		ok, err := c.readJSON(ctx, writerKey(lease.Key), &current)
 		if err != nil {
@@ -736,7 +788,7 @@ func (c *Client) snapshotNamedAt(
 	if err != nil {
 		return storecontract.Candidate{}, err
 	}
-	if err := c.withCacheLock(ctx, now, func(lockedAt time.Time) error {
+	if err := c.withCacheLock(lockingFor(ctx, "a snapshot"), now, func(lockedAt time.Time) error {
 		now = lockedAt
 
 		return c.metaSet(ctx, volume.Handle, cacheMetaPrefix+"used_at",
@@ -822,7 +874,7 @@ func (c *Client) snapshotNamedAt(
 		return storecontract.Candidate{}, c.cleanupSnapshotFailure(ctx, volume, "", handle, err)
 	}
 	if volume.Lease.ID != "" {
-		if err := c.withCacheLock(ctx, now, func(lockedAt time.Time) error {
+		if err := c.withCacheLock(lockingFor(ctx, "a compacted snapshot"), now, func(lockedAt time.Time) error {
 			var pointer cachePointer
 			ok, err := c.readJSON(ctx, pointerKey(volume.Key), &pointer)
 			if err != nil {
@@ -859,7 +911,7 @@ func (c *Client) nextCacheCloneDepth(ctx context.Context, volume storecontract.V
 	}
 
 	depth := maxCacheCloneDepth
-	err := c.withCacheLock(ctx, time.Now(), func(time.Time) error {
+	err := c.withCacheLock(lockingFor(ctx, "reading a clone depth"), time.Now(), func(time.Time) error {
 		value, found, err := c.metaGet(ctx, volume.Handle, cacheMetaPrefix+"lineage")
 		if err != nil {
 			return err
@@ -1046,7 +1098,7 @@ func (c *Client) DiscardCandidate(ctx context.Context, key, name string) error {
 	}
 
 	recorded := false
-	if err := c.withCacheLock(ctx, time.Now(), func(time.Time) error {
+	if err := c.withCacheLock(lockingFor(ctx, "discarding a candidate"), time.Now(), func(time.Time) error {
 		index, err := c.wholeCacheIndex(ctx)
 		if err != nil {
 			return err
@@ -1143,7 +1195,7 @@ func (c *Client) cleanupSnapshotFailure(
 		failures = append(failures, err)
 	}
 	if volume.Lease.ID != "" {
-		if err := c.withCacheLock(cleanupCtx, time.Now(), func(time.Time) error {
+		if err := c.withCacheLock(lockingFor(cleanupCtx, "cleaning up a failed snapshot"), time.Now(), func(time.Time) error {
 			return c.metaRemove(cleanupCtx, c.cacheIndex(), activeKey(volume.Lease.ID))
 		}); err != nil {
 			failures = append(failures, err)
@@ -1215,7 +1267,7 @@ func (c *Client) publishCASAt(
 		now = now.Add(time.Since(started))
 	}
 
-	return c.withCacheLock(ctx, now, func(lockedAt time.Time) error {
+	return c.withCacheLock(lockingFor(ctx, "a publication"), now, func(lockedAt time.Time) error {
 		var current cachePointer
 		pointerExists, err := c.readJSON(ctx, pointerKey(key), &current)
 		if err != nil {
@@ -1328,7 +1380,7 @@ func (c *Client) Clone(
 	cloneDepth := 0
 	compactSource := false
 
-	err := c.withCacheLock(ctx, now, func(lockedAt time.Time) error {
+	err := c.withCacheLock(lockingFor(ctx, "a clone"), now, func(lockedAt time.Time) error {
 		now = lockedAt
 
 		metadataKey := pointerKey(key)
@@ -1528,7 +1580,7 @@ func (c *Client) RenewActive(
 		return errors.New("ceph: an active cache renewal needs an identity and a future expiry")
 	}
 
-	return c.withCacheLock(ctx, now, func(lockedAt time.Time) error {
+	return c.withCacheLock(lockingFor(ctx, "renewing a hold"), now, func(lockedAt time.Time) error {
 		if !lockedAt.Before(until) {
 			return errors.New("ceph: an active cache renewal needs an identity and a future expiry")
 		}
@@ -1594,7 +1646,7 @@ func (c *Client) Discard(ctx context.Context, volume storecontract.Volume) error
 	}
 
 	if volume.Lease.ID != "" {
-		return c.withCacheLock(ctx, time.Now(), func(time.Time) error {
+		return c.withCacheLock(lockingFor(ctx, "a discard"), time.Now(), func(time.Time) error {
 			return c.metaRemove(ctx, c.cacheIndex(), activeKey(volume.Lease.ID))
 		})
 	}
@@ -2378,11 +2430,11 @@ func (c *Client) retireCacheImage(ctx context.Context, handle string) error {
 // between, purging first because the leaf of a lineage a compaction cut off is a
 // writer; it goes on while a round removes a generation (evictionRounds).
 //
-// THE LOCK BUDGET IS THE PASS'S, NOT EACH ROUND'S. A writer waits for the lock at
-// most cacheLockWaitLimit, and nothing queues it, so a writer whose retry is in
-// flight when a round releases the lock can miss every gap between rounds; the
-// rounds together hold the lock for at most evictionLockBudget, and the next pass
-// resumes where the budget stopped this one. Why a pass stopped early, a lock
+// THE LOCK BUDGET IS THE PASS'S, NOT EACH ROUND'S, and it is spent in holds of
+// evictionHoldLimit with the lock left free between them. Nothing queues a writer, so
+// one whose retry is in flight when a hold ends can miss a gap; the holds together
+// last at most evictionLockBudget, and the next pass resumes where the budget stopped
+// this one. Why a pass stopped early, a lock
 // whose release failed above all, is reported apart from the per-image failures,
 // whose number is capped.
 //
@@ -2509,16 +2561,16 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 }
 
 // supersededSweepBudget is how long one superseded sweep starts new work under the
-// cache lock, its rounds together. As in the full pass, the removal in hand when it
-// is spent finishes under the command bound, so a writer waits this long plus at
-// most one removal; a removal takes a few seconds, so this is several a sweep.
+// cache lock, its rounds together, evictionHoldLimit at a time. As in the full pass, the
+// removal in hand when it is spent finishes under the command bound; a removal takes a
+// few seconds, so this is several a sweep.
 const supersededSweepBudget = 30 * time.Second
 
 // evictInRounds alternates the trash purge, outside the cache lock, with rounds of
 // evictGenerations under it, while a round removes a generation, the rounds holding
-// the lock for at most budget together; mode says which generations a round may
-// take, and limit, when it is not zero, the most pressure's rounds remove together. It
-// reports how many its rounds removed.
+// the lock for at most budget together, evictionHoldLimit at a time; mode says which
+// generations a round may take, and limit, when it is not zero, the most pressure's
+// rounds remove together. It reports how many its rounds removed.
 func (c *Client) evictInRounds(
 	ctx context.Context, olderThan, budget time.Duration, mode evictMode, limit int,
 ) (int, error) {
@@ -2536,7 +2588,9 @@ func (c *Client) evictInRounds(
 	var stopped error
 	remaining := budget
 	removed := 0
+	ctx = lockingFor(ctx, mode.String())
 
+rounds:
 	for round := range evictionRounds {
 		// A WRITER WAITING ON THE LOCK USUALLY TAKES IT BETWEEN ROUNDS: a purge that
 		// finds nothing to delete would otherwise hand it straight back to eviction.
@@ -2551,41 +2605,70 @@ func (c *Client) evictInRounds(
 			keep(fmt.Errorf("ceph: purge the trash between eviction rounds: %w", err))
 		}
 
-		var r evictionRound
-		var held time.Time
+		// ONE ROUND, IN HOLDS OF evictionHoldLimit: a job waiting to clone gives up
+		// after a minute, so the lock is let go every few seconds and the round taken up
+		// again where it stopped, with everything it judges by read again.
+		lap := evictionLap{budget: budget, tried: map[string]bool{}}
+		roundRemoved := 0
 
-		taken, release := c.withCacheLockReleased(ctx, time.Now(), func(now time.Time) error {
-			held = c.now()
-			r = c.evictGenerations(ctx, olderThan, now, remaining, mode, max(limit-removed, 0))
+		for {
+			var r evictionRound
+			var held time.Time
 
-			return nil
-		})
-		removed += r.removed
-		for _, err := range r.failures {
-			keep(err)
+			lap.spent = budget - remaining
+			taken, release := c.withCacheLockReleased(ctx, time.Now(), func(now time.Time) error {
+				held = c.now()
+				r = c.evictGenerations(ctx, olderThan, now, &lap, mode, max(limit-removed, 0))
+
+				return nil
+			})
+			removed += r.removed
+			roundRemoved += r.removed
+			for _, err := range r.failures {
+				keep(err)
+			}
+			// FROM THE MOMENT THE LOCK WAS HELD TO THE RETURN OF ITS RELEASE, which still
+			// holds it while it removes the heartbeat and the lock.
+			if !held.IsZero() {
+				remaining -= c.now().Sub(held)
+			}
+
+			// A LOCK WHOSE RELEASE FAILED MAY STILL BE HELD, and every writer waits on it,
+			// so nothing more of the pass runs; the lock's stale age recovers it.
+			if release != nil {
+				stopped = errors.Join(r.stop, fmt.Errorf("ceph: eviction stopped, %w: %w",
+					errCacheLockMayBeHeld, release))
+
+				break rounds
+			}
+			if taken != nil || r.stop != nil {
+				stopped = errors.Join(taken, r.stop)
+
+				break rounds
+			}
+			if limit > 0 && removed >= limit {
+				break rounds
+			}
+			if !r.yielded {
+				break
+			}
+			// THE RELEASE CAN SPEND WHAT WAS LEFT, and the lock is not taken again to find
+			// that out.
+			if remaining <= 0 {
+				c.resumeEvictionAfter(mode, lap.last)
+				stopped = errors.Join(ctx.Err(), fmt.Errorf("ceph: the cache lock was held %s in all, so what is "+
+					"left of the round waits for the next eviction pass", (budget-remaining).Round(time.Second)))
+
+				break rounds
+			}
+			if !sleepFor(ctx, evictionRoundGap(c.cacheLockRetry)) {
+				stopped = ctx.Err()
+
+				break rounds
+			}
 		}
-		// FROM THE MOMENT THE LOCK WAS HELD TO THE RETURN OF ITS RELEASE, which still
-		// holds it while it removes the heartbeat and the lock. Release is not
-		// reserved for: what a writer waits, cacheLockWaitLimit, is more than twice
-		// the budget.
-		if !held.IsZero() {
-			remaining -= c.now().Sub(held)
-		}
 
-		// A LOCK WHOSE RELEASE FAILED MAY STILL BE HELD, and every writer waits on it,
-		// so no further round runs; the lock's stale age recovers it.
-		if release != nil {
-			stopped = errors.Join(r.stop, fmt.Errorf("ceph: eviction stopped, %w: %w",
-				errCacheLockMayBeHeld, release))
-
-			break
-		}
-		if taken != nil || r.stop != nil {
-			stopped = errors.Join(taken, r.stop)
-
-			break
-		}
-		if r.removed == 0 || remaining <= 0 || ctx.Err() != nil || limit > 0 && removed >= limit {
+		if roundRemoved == 0 || remaining <= 0 {
 			break
 		}
 	}
@@ -2597,14 +2680,64 @@ func (c *Client) evictInRounds(
 // still be held and nothing more of the pass takes it.
 var errCacheLockMayBeHeld = errors.New("the cache lock may still be held")
 
-// evictionRound is what one round of eviction did under the cache lock.
+// evictionRound is what one hold of the cache lock did of a round of eviction.
 type evictionRound struct {
 	removed int
-	// stop is why the round ended before its last generation, nil when it did not.
+	// stop is why the pass ended before the round's last generation, nil when it did not.
 	stop error
-	// failures are the generations the round could not remove or judge.
+	// yielded says the hold ended at evictionHoldLimit with the round unfinished, so the
+	// round goes on in another hold.
+	yielded bool
+	// failures are the generations the hold could not remove or judge.
 	failures []error
 }
+
+// evictionLap is one round of eviction across the holds of the cache lock it takes.
+type evictionLap struct {
+	// budget is what the pass may hold the lock for in all, and spent what its earlier
+	// holds took.
+	budget, spent time.Duration
+	// tried are the generations and the pointers to removed ones this round has judged,
+	// which its later holds pass over.
+	tried map[string]bool
+	// last is the last generation it judged, after which a pass whose budget ends begins
+	// again; empty where it judged none.
+	last string
+}
+
+// evictionCursor is where a mode's next pass begins, nil for pressure, which begins at the
+// least recently used every time. evictMu guards what it points at.
+func (c *Client) evictionCursor(mode evictMode) *string {
+	switch mode {
+	case evictExpired:
+		return &c.evictResume
+	case evictSuperseded:
+		return &c.sweepResume
+	default:
+		return nil
+	}
+}
+
+// resumeEvictionAfter has mode's next pass begin after name, where there is one.
+func (c *Client) resumeEvictionAfter(mode evictMode, name string) {
+	cursor := c.evictionCursor(mode)
+	if cursor == nil || name == "" {
+		return
+	}
+
+	c.evictMu.Lock()
+	defer c.evictMu.Unlock()
+
+	*cursor = name
+}
+
+// evictionHoldLimit is how long eviction holds the cache lock before it lets every
+// waiter at it, finishing the removal in hand. NOT THE PASS'S BUDGET IN ONE HOLD: a job
+// gives its store a minute (cephStoreDeadline in internal/app), so a pass that held the
+// lock for its five sent every job starting meanwhile on without its cache and opened the
+// store's breaker (the reference deployment, December 2026). Reading the index and the
+// image list again at each hold took 0.3 s there, with 2,400 images and a 4 MB index.
+const evictionHoldLimit = 5 * time.Second
 
 // evictionRoundGap is how long eviction leaves the cache lock free between rounds:
 // several of a waiting writer's retries.
@@ -2645,6 +2778,20 @@ const (
 	// nothing holds, least recently used first, whatever its retention.
 	evictPressure
 )
+
+// String names the pass for the cache lock's log lines.
+func (m evictMode) String() string {
+	switch m {
+	case evictExpired:
+		return "the eviction pass"
+	case evictSuperseded:
+		return "the superseded sweep"
+	case evictPressure:
+		return "the pressure sweep"
+	default:
+		return "eviction"
+	}
+}
 
 // pressureFill is the cache pool's fill, as Ceph's `percent_used` gives it,
 // past which eviction stops waiting for retention.
@@ -2813,8 +2960,8 @@ func (c *Client) prunePressureLineage() {
 	}
 }
 
-// evictGenerations is one round of a pass, under the cache lock, holding it for at
-// most budget, what the pass has left of its own. evictSuperseded confines it to
+// evictGenerations is one hold of a round of a pass, under the cache lock, for at most
+// evictionHoldLimit and what the pass has left of its budget, whichever ends first (lap). evictSuperseded confines it to
 // the superseded generations, without the index bookkeeping; evictPressure takes
 // the generations a pointer names, and the lineage behind a pointer it removed,
 // that nothing holds and went unused for olderThan, least recently used first,
@@ -2824,28 +2971,41 @@ func (c *Client) prunePressureLineage() {
 //
 // limit, when it is not zero, is the most a pressure round removes.
 func (c *Client) evictGenerations(
-	ctx context.Context, olderThan time.Duration, now time.Time, budget time.Duration,
+	ctx context.Context, olderThan time.Duration, now time.Time, lap *evictionLap,
 	mode evictMode, limit int,
 ) evictionRound {
-	// EVERY WRITER WAITS ON THIS LOCK, for at most cacheLockWaitLimit, and a
-	// removal that fails no longer ends the pass, so the pass bounds how long it
-	// holds the lock from the moment it has it and leaves the rest to the next.
+	// EVERY WRITER WAITS ON THIS LOCK, and a removal that fails no longer ends the
+	// pass, so the pass bounds how long it holds the lock from the moment it has it and
+	// leaves the rest to the next.
 	started := c.now()
 	overBudget := func(what string) error {
-		held := c.now().Sub(started)
-		if held < budget {
+		held := lap.spent + c.now().Sub(started)
+		if held < lap.budget {
 			return nil
 		}
 
-		return fmt.Errorf("ceph: the cache lock was held %s, so %s wait for the next eviction pass",
+		// WHEREVER THE BUDGET ENDS, the index's own records included; and after what the
+		// round last judged, never after a place in this hold's list, which begins again at
+		// generations it only passes over.
+		c.resumeEvictionAfter(mode, lap.last)
+
+		return fmt.Errorf("ceph: the cache lock was held %s in all, so %s wait for the next eviction pass",
 			held.Round(time.Second), what)
 	}
+
+	// ONE THING DONE IN EVERY HOLD, whatever reading the index took, or a store slow to
+	// answer would have eviction yield for ever and remove nothing.
+	progressed := false
+	holdSpent := func() bool { return progressed && c.now().Sub(started) >= evictionHoldLimit }
 
 	var failures []error
 
 	removed := 0
 	done := func(stop error) evictionRound {
 		return evictionRound{removed: removed, stop: stop, failures: failures}
+	}
+	yield := func() evictionRound {
+		return evictionRound{removed: removed, yielded: true, failures: failures}
 	}
 
 	metadata, err := c.cacheIndexMetadata(ctx)
@@ -2871,6 +3031,10 @@ func (c *Client) evictGenerations(
 			if err := overBudget("expired index records and every generation"); err != nil {
 				return done(err)
 			}
+			if holdSpent() {
+				return yield()
+			}
+			progressed = true
 			if err := c.metaRemove(ctx, c.cacheIndex(), key); err != nil {
 				return done(err)
 			}
@@ -2939,6 +3103,10 @@ func (c *Client) evictGenerations(
 					if err := overBudget("expired index records and every generation"); err != nil {
 						return done(err)
 					}
+					if holdSpent() {
+						return yield()
+					}
+					progressed = true
 					if err := c.metaRemove(ctx, c.cacheIndex(), key); err != nil {
 						return done(err)
 					}
@@ -2989,6 +3157,10 @@ func (c *Client) evictGenerations(
 			if err := overBudget("expired index records and every generation"); err != nil {
 				return done(err)
 			}
+			if holdSpent() {
+				return yield()
+			}
+			progressed = true
 			if err := c.metaRemove(ctx, c.cacheIndex(), key); err != nil {
 				return done(err)
 			}
@@ -3008,9 +3180,17 @@ func (c *Client) evictGenerations(
 			continue
 		}
 		for _, key := range keys {
+			if lap.tried[key] {
+				continue
+			}
 			if err := overBudget("pointers to removed generations and every generation"); err != nil {
 				return done(err)
 			}
+			if holdSpent() {
+				return yield()
+			}
+			progressed = true
+			lap.tried[key] = true
 			if err := c.metaRemove(ctx, c.cacheIndex(), key); err != nil {
 				failures = append(failures, fmt.Errorf("ceph: remove the pointer to removed %s: %w", handle, err))
 			}
@@ -3087,10 +3267,7 @@ func (c *Client) evictGenerations(
 
 	candidates := c.candidateJudge(images)
 
-	var (
-		order  []string
-		cursor *string
-	)
+	var order []string
 
 	if mode == evictPressure {
 		// LEAST RECENTLY USED FIRST, so what a sweep's budget leaves is what jobs
@@ -3104,13 +3281,8 @@ func (c *Client) evictGenerations(
 		// slowly at the front of the order cannot spend every pass's budget ahead of
 		// the ones behind them. The sweep keeps a resume point of its own, so neither
 		// moves the other's.
-		cursor = &c.evictResume
-		if mode == evictSuperseded {
-			cursor = &c.sweepResume
-		}
-
 		c.evictMu.Lock()
-		resume := *cursor
+		resume := *c.evictionCursor(mode)
 		c.evictMu.Unlock()
 
 		first := 0
@@ -3129,13 +3301,11 @@ func (c *Client) evictGenerations(
 			return done(err)
 		}
 
-		if err := overBudget(fmt.Sprintf("%d generation(s) from %s on", len(order)-i, name)); err != nil {
-			if i > 0 && cursor != nil {
-				c.evictMu.Lock()
-				*cursor = order[i-1]
-				c.evictMu.Unlock()
-			}
+		if lap.tried[name] {
+			continue
+		}
 
+		if err := overBudget(fmt.Sprintf("%d generation(s) from %s on", len(order)-i, name)); err != nil {
 			return done(err)
 		}
 
@@ -3143,6 +3313,14 @@ func (c *Client) evictGenerations(
 		if protected[handle] {
 			continue
 		}
+
+		// THE ROUND GOES ON FROM lap.tried, not from the pass's resume point, which is
+		// where the next pass begins.
+		if holdSpent() {
+			return yield()
+		}
+		progressed = true
+		lap.tried[name], lap.last = true, name
 
 		age := max(olderThan, retention[handle])
 		switch {
@@ -3159,7 +3337,7 @@ func (c *Client) evictGenerations(
 			// leaves it, and the full pass by the retention every unrecorded image had.
 			// WITHIN WHAT THE ROUND HAS LEFT OF ITS BUDGET, so the cluster's clock's probes
 			// cannot hold the lock past it, each under its own bound.
-			judgeCtx, endJudgement := context.WithTimeout(ctx, max(budget-c.now().Sub(started), 0))
+			judgeCtx, endJudgement := context.WithTimeout(ctx, max(lap.budget-lap.spent-c.now().Sub(started), 0))
 			abandoned, err := candidates.abandoned(judgeCtx, name, now)
 			endJudgement()
 			if err != nil {
@@ -3171,11 +3349,7 @@ func (c *Client) evictGenerations(
 			// over by the next pass, which reaches it again when its order comes round, so
 			// a judgement slow every time cannot hold back every generation behind it.
 			if err := overBudget(fmt.Sprintf("%d generation(s) after %s", len(order)-i-1, name)); err != nil {
-				if cursor != nil {
-					c.evictMu.Lock()
-					*cursor = name
-					c.evictMu.Unlock()
-				}
+				c.resumeEvictionAfter(mode, name)
 
 				return done(err)
 			}
@@ -3231,7 +3405,7 @@ func (c *Client) evictGenerations(
 		}
 	}
 
-	if cursor != nil {
+	if cursor := c.evictionCursor(mode); cursor != nil {
 		c.evictMu.Lock()
 		*cursor = ""
 		c.evictMu.Unlock()
@@ -3298,8 +3472,8 @@ func (c *Client) evictGeneration(
 // so this clears a backlog of a few thousand within a day or two.
 const evictionVolumeLimit = 1000
 
-// evictionLockBudget bounds how long one eviction pass holds the cache lock,
-// well inside cacheLockWaitLimit, the longest any writer waits for it.
+// evictionLockBudget bounds how long one eviction pass holds the cache lock in all,
+// evictionHoldLimit at a time.
 const evictionLockBudget = 5 * time.Minute
 
 // evictionFailuresReported bounds how many failures one eviction error names,
