@@ -420,6 +420,11 @@ func New(cfg config.CephConfig, opts ...Option) (*Client, error) {
 		opt(c)
 	}
 
+	// A DECLARED CLUSTER IS THE CLIENT'S OWN STORE FROM ITS START (#2398), never the first its pins find.
+	if cfg.FSID != "" {
+		c.pins.own = c.storeIDOf(cfg.FSID)
+	}
+
 	for _, want := range []struct {
 		name string
 		into *string

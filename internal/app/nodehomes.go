@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/node"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // cephHomesWhere is where a node's cephfs homes are, in its records' terms: the control
@@ -132,6 +134,19 @@ func WorkspaceCapabilityWithHomes(c *nodeapi.WorkspaceCapability,
 	out.Homes = homeBackends(homes)
 
 	return &out
+}
+
+// nodeCapability is what cfg's node registers of workspaces: what its provider can do, the homes it attaches and the
+// cluster its operator declared its storage in (#2398), at its start and at each reading after it alike.
+func nodeCapability(ctx context.Context, cfg *config.Config, p provider.Provider,
+	homes map[string]node.HomeAttacher, log *slog.Logger,
+) *nodeapi.WorkspaceCapability {
+	c := WorkspaceCapabilityWithHomes(NodeWorkspaceCapability(ctx, p, log), homes)
+	if c != nil && cfg.Node.Ceph != nil {
+		c.DeclaredFSID = cfg.Node.Ceph.FSID
+	}
+
+	return c
 }
 
 // homeBackends is what a registration says of homes: each backend this node

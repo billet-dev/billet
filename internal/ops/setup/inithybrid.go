@@ -37,7 +37,7 @@ type hybridInputs struct {
 	builder, cache                             bool
 	homes                                      string
 	localSite, cloudSite                       string
-	kernelImage, cephUser, cephKey             string
+	kernelImage, cephUser, cephKey, cephFSID   string
 	cacheListen, cacheGuest                    string
 	cfgPath                                    string
 	out                                        string
@@ -125,6 +125,8 @@ func cmdInitHybrid(ctx context.Context, env cli.Env, args []string) error {
 	kernelImage := fs.String("kernel-image", "", "the Firecracker host's pinned guest kernel")
 	cephUser := fs.String("ceph-user", "", "the RADOS identity billet authenticates as, WITHOUT the `client.` prefix")
 	cephKeyring := fs.String("ceph-keyring", "", "that identity's keyring")
+	cephFSID := fs.String("ceph-fsid", "", "the cluster the local host's storage is in, as `ceph fsid` prints it there; "+
+		"its node refuses every other")
 	cacheListen := fs.String("cache-listen", "", "one literal, non-loopback address guests reach the cache on")
 	cacheGuest := fs.String("cache-guest-endpoint", "", "the HTTP origin placed in guest metadata")
 
@@ -298,6 +300,7 @@ func cmdInitHybrid(ctx context.Context, env cli.Env, args []string) error {
 			KernelImage:        *kernelImage,
 			CephUser:           *cephUser,
 			CephKeyringPath:    *cephKeyring,
+			CephFSID:           strings.ToLower(strings.TrimSpace(*cephFSID)),
 			CacheListen:        *cacheListen,
 			CacheGuestEndpoint: *cacheGuest,
 		},
@@ -338,6 +341,10 @@ func cmdInitHybrid(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	if setFlags["ceph-fsid"] && !config.IsCephFSID(p.Host.CephFSID) {
+		return fmt.Errorf("--ceph-fsid %q is not a cluster's id: it is the UUID `ceph fsid` prints", *cephFSID)
+	}
+
 	in := hybridInputs{
 		name: *name, region: *region, org: p.Org, repository: p.Repository, runnerGroup: *group, workflows: workflows,
 		controlPlaneIP: *controlPlaneIP, controllerName: *controllerName, localName: *localName,
@@ -345,7 +352,7 @@ func cmdInitHybrid(ctx context.Context, env cli.Env, args []string) error {
 		instanceTypes: instanceTypes, priceOverrides: priceOverrides, sshIngress: sshIngress,
 		keyName: *keyName, localUser: *localUser, localImage: *localImage, builder: *builder,
 		cache: *cache, homes: *homes, localSite: *localSite, cloudSite: *cloudSite,
-		kernelImage: *kernelImage, cephUser: *cephUser, cephKey: *cephKeyring,
+		kernelImage: *kernelImage, cephUser: *cephUser, cephKey: *cephKeyring, cephFSID: *cephFSID,
 		cacheListen: *cacheListen, cacheGuest: *cacheGuest, out: *out, generation: gen,
 	}
 	if setFlags["config"] {
@@ -631,6 +638,7 @@ func hybridFlags(in hybridInputs) []string {
 	add("kernel-image", in.kernelImage)
 	add("ceph-user", in.cephUser)
 	add("ceph-keyring", in.cephKey)
+	add("ceph-fsid", in.cephFSID)
 	add("cache-listen", in.cacheListen)
 	add("cache-guest-endpoint", in.cacheGuest)
 

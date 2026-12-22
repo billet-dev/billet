@@ -768,6 +768,26 @@ func ownAddressSaid(req nodeapi.RegisterRequest, negotiated nodeapi.WorkspaceCap
 	return negotiated.OwnAddress
 }
 
+// checkDeclaredStore refuses a capability whose store is not in the cluster its node's operator declared
+// (WorkspaceCapability.DeclaredFSID, #2398), one naming no store among them. A node that declares none, or whose
+// wire cannot say so, is held to nothing.
+func checkDeclaredStore(c *nodeapi.WorkspaceCapability, negotiated int) error {
+	if c == nil || c.DeclaredFSID == "" || negotiated < nodeapi.VersionDeclaredStore {
+		return nil
+	}
+
+	if !config.IsCephFSID(c.DeclaredFSID) {
+		return fmt.Errorf("declares its storage in %q, which is not a cluster's fsid", c.DeclaredFSID)
+	}
+
+	if !strings.HasPrefix(c.Store, "ceph:"+c.DeclaredFSID+"/") {
+		return fmt.Errorf("registers the store %q, which is not in the cluster its node.ceph.fsid declares, %s",
+			c.Store, c.DeclaredFSID)
+	}
+
+	return nil
+}
+
 // negotiatedWorkspaces is the workspace capability a registration may carry at the
 // version it negotiated: none below VersionWorkspaces, so a pairing that negotiated
 // lower is placed no workspace, whatever it sent.

@@ -1535,6 +1535,12 @@ func (p *Plane) checkRegistration(req nodeapi.RegisterRequest) (int, nodeapi.Ran
 		}
 	}
 
+	// A STORE IN ANOTHER CLUSTER THAN THE ONE ITS OPERATOR DECLARED IS REFUSED (#2398), PERMANENTLY: recorded, every
+	// golden and workspace the node made would be placed and looked for there.
+	if err := checkDeclaredStore(req.Workspaces, negotiated); err != nil {
+		return 0, nodeWire, fmt.Errorf("%w: node %q %w", ErrRefused, req.Node, err)
+	}
+
 	// AN ARCHITECTURE REPORT PLACEMENT COULD BE MISLED BY IS REFUSED HERE,
 	// PERMANENTLY, before the registration begins. The same rule runs again where
 	// the row is written, as a contradiction, because that half is exported.

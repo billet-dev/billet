@@ -1079,6 +1079,8 @@ type HostInputs struct {
 	// /etc/ceph/ceph.<user>.keyring.
 	CephUser        string
 	CephKeyringPath string
+	// CephFSID is node.ceph.fsid, the cluster this host's storage is in (#2398); empty writes none.
+	CephFSID string
 	// CacheListen and CacheGuestEndpoint are node.cache, and are given together
 	// or not at all.
 	CacheListen        string
@@ -1187,6 +1189,12 @@ func cephPurposeComment(h HostInputs) string {
 // is Ceph's own search path.
 func cephIdentityYAML(h HostInputs) string {
 	var b strings.Builder
+
+	if h.CephFSID != "" {
+		b.WriteString("    # The one cluster this node's storage is in, as `ceph fsid` prints it. billet\n")
+		b.WriteString("    # refuses every other, whatever ceph.conf names.\n")
+		fmt.Fprintf(&b, "    fsid: %s\n", yamlScalar(h.CephFSID))
+	}
 
 	if h.CephUser != "" {
 		b.WriteString("    # The RADOS identity billet authenticates as, WITHOUT the " +

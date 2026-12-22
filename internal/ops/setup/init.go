@@ -208,6 +208,9 @@ func Init(ctx context.Context, env cli.Env, args []string) error {
 	cephKeyring := fs.String("ceph-keyring", "",
 		"that identity's keyring; empty leaves Ceph's own search path, which finds "+
 			"/etc/ceph/ceph.<user>.keyring")
+	cephFSID := fs.String("ceph-fsid", "",
+		"the cluster this host's storage is in, as `ceph fsid` prints it; empty writes the one this "+
+			"host reaches, when it answers, and the node refuses every other")
 	cacheListen := fs.String("cache-listen", "",
 		"one literal, non-loopback address guests reach the cache on (wildcards are refused)")
 	cacheGuestEndpoint := fs.String("cache-guest-endpoint", "",
@@ -633,12 +636,22 @@ func Init(ctx context.Context, env cli.Env, args []string) error {
 			KernelImage:        *kernelImage,
 			CephUser:           *cephUser,
 			CephKeyringPath:    *cephKeyring,
+			CephFSID:           strings.ToLower(strings.TrimSpace(*cephFSID)),
 			CacheListen:        *cacheListen,
 			CacheGuestEndpoint: *cacheGuestEndpoint,
 			Site:               *site,
 			EBSS3: ebsS3Inputs(*ebsRegion, *ebsZone, *ebsBucket, *ebsPrefix, *ebsKMS,
 				setFlags),
 		},
+	}
+
+	if fsid := params.Host.CephFSID; setFlags["ceph-fsid"] && !config.IsCephFSID(fsid) {
+		return fmt.Errorf("--ceph-fsid %q is not a cluster's id: it is the UUID `ceph fsid` prints", *cephFSID)
+	}
+
+	if kind == config.ProviderFirecracker {
+		params.Host.CephFSID = chooseCephFSID(ctx, notes, params.Host.CephFSID, initconfig.ExistingCephFSID(existingRaw),
+			emitValue == emitFile && cli.HostOS == "linux", params.Host.CephUser, params.Host.CephKeyringPath)
 	}
 
 	// A JAIL-UID RANGE NO OTHER DEPLOYMENT ON THIS HOST HOLDS (#1336), where the default's

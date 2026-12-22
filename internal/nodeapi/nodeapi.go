@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 139
+	Version = 140
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1764,6 +1764,15 @@ const (
 	// stop reads its claim as could-not-tell, which keeps the host up; a rollout's use of the claim is
 	// unchanged. MinVersion does not move.
 	VersionClaimQuestion = 139
+
+	// VersionDeclaredStore is the version from which a node says the cluster its operator declared its storage in
+	// (WorkspaceCapability.DeclaredFSID, node.ceph.fsid), and the plane refuses a registration whose store is in
+	// another (#2398).
+	//
+	// REPORTED BY A NODE THAT DECLARES ONE ALONE: an older plane's strict decoder refuses the field, as any
+	// registration field's, so the server is upgraded first; a node that declares none registers as before. MinVersion
+	// does not move.
+	VersionDeclaredStore = 140
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id

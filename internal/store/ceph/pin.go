@@ -28,7 +28,8 @@ import (
 // So a pin is taken by one `ceph mon dump`, whose fsid names the operation's store and whose every monitor's
 // address vector is then given as `-m` to each command the operation runs under the pinned context.
 //
-// A CLIENT ACTS ON ONE STORE FOR ITS LIFE: the first its pins find, under one lock, which every later pin of it,
+// A CLIENT ACTS ON ONE STORE FOR ITS LIFE: the one its configuration declares (node.ceph.fsid, #2398), or, where it
+// declares none, the first its pins find, under one lock, which every later pin of it,
 // whatever it expects and whether it read a map or inherited one, is held to. What a long-lived client made,
 // marked, holds or recorded is that store's, and a configuration moved to another is refused for every operation,
 // a retry among them, until the process starts again on it. So a map read within pinReuse is reused for the
@@ -172,7 +173,8 @@ func (storeElsewhere) StoreElsewhere() bool { return true }
 type pinCache struct {
 	mu      sync.Mutex
 	entries map[string]cachedPin
-	// own is the store this client's pins first found, its store for its life (ownStore).
+	// own is this client's store for its life (ownStore): the one its configuration declares (node.ceph.fsid,
+	// #2398), and otherwise the first its pins find.
 	own string
 }
 
@@ -283,8 +285,12 @@ func (c *Client) ownStore(store string) error {
 	}
 
 	if c.pins.own != store {
-		return storeElsewhere{found: store, expected: c.pins.own,
-			why: "this client's operations are, until it is started again, in"}
+		why := "this client's operations are, until it is started again, in"
+		if c.cfg.FSID != "" {
+			why = "node.ceph.fsid declares"
+		}
+
+		return storeElsewhere{found: store, expected: c.pins.own, why: why}
 	}
 
 	return nil
@@ -334,10 +340,38 @@ func (c *Client) pinnedArgs(ctx context.Context, args []string) ([]string, error
 	return append([]string{"-m", p.mons}, args...), nil
 }
 
+// bindDeclared is ctx bound to the cluster c's configuration declares (node.ceph.fsid, #2398) for a command whose
+// operation bound it to none, so no command of a client that declares its cluster reaches another. Unbound still:
+// what asks which cluster is there (`fsid`, `mon dump`, which a pin is taken by), and what asks and changes only
+// this host's kernel (`device list` and `device unmap`), which must work while no cluster answers.
+func (c *Client) bindDeclared(ctx context.Context, args []string) (context.Context, error) {
+	if c.cfg.FSID == "" || pinOf(ctx, c) != nil || needsNoCluster(args[min(len(c.identity()), len(args)):]) {
+		return ctx, nil
+	}
+
+	return c.pinOperation(ctx)
+}
+
+// needsNoCluster says whether command, an invocation's arguments after its client's identity, asks which cluster is
+// there or is this host's kernel's alone.
+func needsNoCluster(command []string) bool {
+	if len(command) >= 2 && command[0] == "--format" {
+		command = command[2:]
+	}
+
+	return slices.Equal(command, []string{"fsid"}) || slices.Equal(command, []string{"mon", "dump"}) ||
+		(len(command) >= 2 && command[0] == "device" && (command[1] == "list" || command[1] == "unmap"))
+}
+
 // exec runs one ceph or rbd command of ctx's operation: the one place every one of c's commands is started. A
 // command that fails under a pin drops the client's reused monitor maps, which may be why (dropOnFailure).
 func (c *Client) exec(ctx context.Context, bin string, args []string) ([]byte, error) {
-	args, err := c.pinnedArgs(ctx, args)
+	ctx, err := c.bindDeclared(ctx, args)
+	if err != nil {
+		return nil, err
+	}
+
+	args, err = c.pinnedArgs(ctx, args)
 	if err != nil {
 		return nil, err
 	}
@@ -365,7 +399,12 @@ func (c *Client) dropOnFailure(ctx context.Context, err error) {
 
 // execStream is exec for a command whose input and output are streams.
 func (c *Client) execStream(ctx context.Context, bin string, args []string, in io.Reader, out io.Writer) error {
-	args, err := c.pinnedArgs(ctx, args)
+	ctx, err := c.bindDeclared(ctx, args)
+	if err != nil {
+		return err
+	}
+
+	args, err = c.pinnedArgs(ctx, args)
 	if err != nil {
 		return err
 	}
