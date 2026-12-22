@@ -131,7 +131,7 @@ Chrome draws some of what a page asks for in windows of its own. They are not in
 | `print()` | Nothing opens, and the page goes on. An application can still save a page as a PDF over CDP. |
 | Sharing the screen | Refused at once, as when a person presses Cancel. |
 | Location, notifications, clipboard, fonts, MIDI, Bluetooth, choosing a file | Chrome's own prompt opens where nobody can see it, and the site waits for an answer. The page still takes clicks and keys. |
-| HTTP sign-in (the browser's own user name and password window), signing in with a browser account window (FedCM) opened by a button, a payment window, a link that opens another app | **Not handled yet.** Chrome's window takes the page's clicks and keys and the live view does not show it. An application can answer an HTTP sign-in over CDP with `Fetch.enable` and `handleAuthRequests`. |
+| HTTP sign-in (the browser's own user name and password window), signing in with a browser account window (FedCM) opened by a button, a payment window, a link that opens another app | **Not handled yet.** Chrome's window takes the page's clicks and keys and the live view does not show it. A second after a click that never reached the page, the live view says so. An application can answer an HTTP sign-in over CDP with `Fetch.enable` and `handleAuthRequests`. |
 
 A dialog nobody answers stays open, as it would on a person's own screen, until someone joins with input or the application answers it over CDP with `Page.handleJavaScriptDialog`. Many CDP libraries dismiss dialogs on their own while they are connected to the page; the live view then takes the dialog away too.
 

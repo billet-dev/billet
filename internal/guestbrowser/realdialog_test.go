@@ -29,6 +29,13 @@ func TestRealChromesDialogsAreAnsweredThroughTheLiveView(t *testing.T) {
 			return
 		}
 
+		if req.URL.Path == "/auth" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="x"`)
+			w.WriteHeader(http.StatusUnauthorized)
+
+			return
+		}
+
 		if req.URL.Path == "/left" {
 			writeBody(w, "<!doctype html><title>left</title>")
 
@@ -202,6 +209,58 @@ func TestRealChromesDialogsAreAnsweredThroughTheLiveView(t *testing.T) {
 				a.Accept = new(bool)
 				h.answerDialog(t.Context(), holder, mustJSON(a))
 				opened(false)
+			})
+
+			// A HEADLESS CHROME OPENS NO SIGN-IN WINDOW. The location prompt takes the page's focus and
+			// none of its input, so it is no window to warn of.
+			t.Run("clicks a window takes", func(t *testing.T) {
+				if name == "headless" {
+					t.Skip("a headless Chrome opens no window")
+				}
+
+				for _, c := range []struct {
+					does string
+					lost bool
+				}{
+					{"navigator.geolocation.getCurrentPosition(() => {})", false},
+					{"fetch('/auth')", true},
+				} {
+					session := r.page(t, address)
+					if err := r.cur.cdp.Call(t.Context(), session, "Page.bringToFront", nil, nil); err != nil {
+						t.Fatal(err)
+					}
+
+					r.eval(t, session, "(what = () => { "+c.does+" }, true)", new(bool))
+					click(session, 50)
+
+					away := func() bool {
+						h.mu.Lock()
+						defer h.mu.Unlock()
+
+						return h.presses.away
+					}
+
+					for end := time.Now().Add(10 * time.Second); !away(); time.Sleep(20 * time.Millisecond) {
+						if time.Now().After(end) {
+							t.Fatalf("%s: the page never lost focus", c.does)
+						}
+					}
+
+					click(session, 400)
+					time.Sleep(unheardAfter + 3*focusEvery)
+
+					h.mu.Lock()
+					lost := h.focus.Unheard
+					h.mu.Unlock()
+
+					var clicks int
+
+					r.eval(t, session, "clicks", &clicks)
+
+					if lost != c.lost || (clicks == 0) != c.lost {
+						t.Errorf("%s: told lost %v after the page saw %d clicks, want lost %v", c.does, lost, clicks, c.lost)
+					}
+				}
 			})
 
 			t.Run("print and screen sharing", func(t *testing.T) {

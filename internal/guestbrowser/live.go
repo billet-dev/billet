@@ -261,6 +261,7 @@ type hub struct {
 	inputs  int
 	holder  *viewer
 	focus   Focus
+	presses presses
 	// dialogs numbers the dialogs pages opened, and toldDialog is what viewers were last told of
 	// the watched page's.
 	dialogs    uint64
@@ -347,7 +348,7 @@ func (h *hub) forgetDocumentLocked() {
 		}
 	}
 
-	h.focus = Focus{}
+	h.focus, h.presses = Focus{}, presses{}
 	h.tellFocusLocked()
 }
 
@@ -805,6 +806,16 @@ func (h *hub) onFrame(ctx context.Context, session string, params json.RawMessag
 	}
 }
 
+// pressSent notes a press as it is written to session, before its page can have seen it.
+func (h *hub) pressSent(session string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if session == h.casting && h.presses.sent.IsZero() {
+		h.presses.sent = time.Now()
+	}
+}
+
 // pollFocus reads the watched page's focused field in the engine's own world, making
 // the world first when the page has none (a navigation takes it), and tells viewers
 // when it changed.
@@ -878,6 +889,8 @@ func (h *hub) pollFocus(ctx context.Context) {
 	if f.Tag != "" {
 		f.Page, f.Doc = page.target, page.doc
 	}
+
+	f.Unheard = h.presses.look(world, answer.Result.Value, time.Now())
 
 	if f != h.focus {
 		h.focus = f
@@ -1082,6 +1095,10 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 
 		err := h.cdp.CallIf(cctx, func() bool {
 			wrote = still()
+
+			if p, ok := params.(map[string]any); wrote && ok && begins(p) {
+				h.pressSent(session)
+			}
 
 			return wrote
 		}, session, method, params, nil)

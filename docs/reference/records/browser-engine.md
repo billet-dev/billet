@@ -172,6 +172,8 @@ Which of Chrome's own windows take the clicks and keys meant for the page, measu
 | Location, notifications, clipboard, MIDI, window management, fonts, Bluetooth, idle detection, a file or folder chooser, passive FedCM, one-time codes | kept, the request waiting | not changed |
 | Camera, USB, HID, serial | kept, answered at once with no device | not changed |
 
+**The page's focus does not tell them apart.** `document.hasFocus()` turned false for the four that remain, and also for the location and notification prompts and passive FedCM, which take no input. After a click one of the four took, it was often true again, with the click never delivered (after an HTTP sign-in of the page or a frame, FedCM, the payment sheet and the other-app link; not after a `fetch`'s sign-in). A file chooser, a `select`, a date or color picker and Bluetooth left it true. So the live view warns only when focus was lost and a press sent was not seen.
+
 What was tried and not taken for the four that remain:
 
 - **`AuthSchemes` without `basic`** closes the HTTP sign-in window and shows the site's 401 page, and takes HTTP sign-in from an application that answers it over CDP: `Fetch.authRequired` is then never sent.

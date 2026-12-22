@@ -966,3 +966,15 @@ test("a dialog takes no focus from a person choosing another page", () => {
   view.onMessage(message(KIND.dialog, { dialog: null }));
   assert.equal(doc.activeElement, view.pagesSelect);
 });
+
+test("a viewer is told while clicks do not reach the page, and no longer", () => {
+  const { view } = connected();
+  const told = () => view.root.classList.contains("unheard");
+  view.onMessage(message(KIND.focus, { tag: "", unheard: true }));
+  assert.equal(told(), true);
+  view.onMessage(message(KIND.focus, { tag: "" }));
+  assert.equal(told(), false);
+  view.onMessage(message(KIND.focus, { tag: "", unheard: true }));
+  FakeSocket.last.close();
+  assert.equal(told(), false);
+});

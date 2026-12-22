@@ -514,6 +514,7 @@ export class LiveView {
   // field takes ends at FOCUS_WAIT. So a page can never raise a field, a password's or
   // an address's that the platform would fill, but under the person's own tap on it.
   onFocus(v) {
+    this.root.classList.toggle("unheard", !!v && v.unheard === true);
     // A REPORT NAMING ITS DOCUMENT ONLY IN PART is no report, whatever it says is focused
     // (an engine names both or neither), and leaves nothing focused: no field it confirmed
     // outlives a report the viewer cannot place.
@@ -1161,7 +1162,7 @@ export class LiveView {
     this.endMirror();
     this.dropGestures();
     this.onDialog(null);
-    this.root.classList.remove("held", "typing");
+    this.root.classList.remove("held", "typing", "unheard");
     this.root.classList.add("over");
     this.endedBox.querySelector("p").textContent = words;
     this.say("");

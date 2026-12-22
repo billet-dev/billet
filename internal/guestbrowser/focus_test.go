@@ -3,6 +3,7 @@ package guestbrowser
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // WHAT THE PAGE SAYS OF ITS FIELD IS HELD TO THE VOCABULARIES, and anything else is
@@ -49,5 +50,50 @@ func TestTheFocusReporterReadsAttributesAlone(t *testing.T) {
 	if strings.Contains(focusExpression, ".value") || strings.Contains(focusExpression, "innerText") ||
 		strings.Contains(focusExpression, "textContent") {
 		t.Error("the focus reporter reads what a field holds")
+	}
+}
+
+// A PRESS IS LOST only when its page lost focus and did not see it (#2452): neither alone is, nor one
+// in a frame, nor one just sent, nor one sent to a document since gone.
+func TestAPressIsLostOnlyOnBothSigns(t *testing.T) {
+	t.Parallel()
+
+	type look struct {
+		sent    bool
+		world   int64
+		payload string
+		after   time.Duration
+		lost    bool
+	}
+
+	const here, away = `{"seen":0,"away":false}`, `{"seen":0,"away":true}`
+
+	for name, looks := range map[string][]look{
+		"both signs":            {{false, 1, away, 0, false}, {true, 1, away, unheardAfter, true}},
+		"focus back since":      {{false, 1, away, 0, false}, {true, 1, here, unheardAfter, true}},
+		"just sent":             {{false, 1, away, 0, false}, {true, 1, away, unheardAfter - 1, false}},
+		"focus kept":            {{false, 1, here, 0, false}, {true, 1, here, unheardAfter, false}},
+		"no press":              {{false, 1, away, 0, false}, {false, 1, away, unheardAfter, false}},
+		"seen":                  {{false, 1, away, 0, false}, {true, 1, `{"seen":1,"away":true}`, unheardAfter, false}},
+		"in a frame":            {{false, 1, away, 0, false}, {true, 1, `{"seen":0,"away":true,"framed":true}`, unheardAfter, false}},
+		"another document":      {{false, 1, away, 0, false}, {true, 2, away, unheardAfter, false}},
+		"nothing readable":      {{false, 1, away, 0, false}, {true, 1, `x`, unheardAfter, false}},
+		"reaching it once more": {{false, 1, away, 0, false}, {true, 1, away, unheardAfter, true}, {true, 1, `{"seen":1}`, 0, false}},
+	} {
+		var p presses
+
+		now := time.Unix(1000, 0)
+
+		for i, l := range looks {
+			if l.sent && p.sent.IsZero() {
+				p.sent = now
+			}
+
+			now = now.Add(l.after)
+
+			if got := p.look(l.world, l.payload, now); got != l.lost {
+				t.Errorf("%s: look %d says lost %v, want %v", name, i, got, l.lost)
+			}
+		}
 	}
 }

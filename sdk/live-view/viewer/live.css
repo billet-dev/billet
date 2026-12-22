@@ -134,6 +134,24 @@ body {
   resize: none;
 }
 
+/* Presses are not reaching the page (#2452). It takes none itself, and lies over the picture. */
+#unheard {
+  display: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 8px 12px;
+  background: #7a4b00;
+  color: #fff;
+  pointer-events: none;
+}
+
+.unheard #unheard {
+  display: block;
+}
+
 /* The dialog the page's script has open, which Chrome draws outside the picture (#2452). It covers
    the picture alone, so a page that asks again and again never hides the choice of another page. */
 #dialog {
