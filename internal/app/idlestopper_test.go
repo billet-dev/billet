@@ -706,6 +706,12 @@ func TestOnceEC2WasAskedTheWakeIsKept(t *testing.T) {
 				t.Errorf("a host still running past the bound kept its cordon or record: %s, %+v", r.said(), r.record)
 			}
 
+			// CHARGED AS A TRY, or a host EC2 never stops is cordoned again at every judgement.
+			if r.s.tries != 1 || !r.s.nextTry.Equal(r.now.Add(idleRetryAfter)) {
+				t.Errorf("a stop EC2 did not carry out was charged %d tries, the next at %s; want one, and %s on from %s",
+					r.s.tries, r.s.nextTry, idleRetryAfter, r.now)
+			}
+
 			if c.gaveUpFor != "" && !strings.Contains(r.log.String(), c.gaveUpFor) {
 				t.Errorf("the stop did not say why it asked no more:\n%s", r.log.String())
 			}
