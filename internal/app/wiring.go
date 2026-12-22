@@ -157,12 +157,15 @@ var (
 	_ server.ScaleSetDescriber = Provisioner{}
 	_ server.RunEvidence       = Provisioner{}
 	_ server.RunEvidence       = NodeJIT{}
-	_ server.QueueTimes        = Provisioner{}
-	_ server.RESTHeadroom      = Provisioner{}
-	_ server.RunReruns         = Provisioner{}
-	_ server.RunQueue          = Provisioner{}
-	_ server.RunRecovery       = Provisioner{}
-	_ server.RunJobSteps       = Provisioner{}
+	// WITHOUT IT A JOB'S FIRST CACHE CALL WAITS FOR JobStarted, since the node wire asserts
+	// it on this source before it reads a run early (#948).
+	_ server.RunRunners   = NodeJIT{}
+	_ server.QueueTimes   = Provisioner{}
+	_ server.RESTHeadroom = Provisioner{}
+	_ server.RunReruns    = Provisioner{}
+	_ server.RunQueue     = Provisioner{}
+	_ server.RunRecovery  = Provisioner{}
+	_ server.RunJobSteps  = Provisioner{}
 	// WITHOUT IT NO JOB'S REPOSITORY IS EVER PROVED, since the sweep asserts it on each
 	// tier's target and passes over a target that reads none (#519).
 	_ server.RunIdentities = Provisioner{}
@@ -486,6 +489,13 @@ func (n NodeJIT) Describe(
 func (n NodeJIT) WorkflowRun(ctx context.Context, owner, repository string, runID int64,
 ) (server.WorkflowRun, error) {
 	return n.Client.WorkflowRun(ctx, owner, repository, runID)
+}
+
+// RunnerStates reads which runner each job of a run is on, for the node wire's cache
+// authority route before JobStarted.
+func (n NodeJIT) RunnerStates(ctx context.Context, owner, repository string, runID int64,
+) (map[string]server.RunJobState, error) {
+	return n.Client.RunnerStates(ctx, owner, repository, runID)
 }
 
 // DefaultBranch reads a repository's default branch, for the node wire's cache

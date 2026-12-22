@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -100,6 +101,9 @@ type Client struct {
 	// tested. Production always uses time.Since so retry and acquisition time stay
 	// on one monotonic clock.
 	cacheLockElapsed func() time.Duration
+	// log says which operation waited long for the cache index lock, and which held it
+	// long; nil says nothing (WithLockLog).
+	log *slog.Logger
 
 	// observation shortens the publish-lock liveness window. Zero means the real
 	// one; only a test sets it, for the reason withRunner exists.
@@ -312,6 +316,20 @@ func withSysfs(dir string) Option {
 // to one that has it, rather than unmap it beside a discard asked again.
 func WithWorkspaceVolumeLock(lock func(ctx context.Context, name string) (func(), error)) Option {
 	return func(c *Client) { c.workspaceLock = lock }
+}
+
+// WithLockLog says in log which operation is kept waiting for the cache index lock, who
+// holds it, and which operation held it for long. A client without one says nothing.
+func WithLockLog(log *slog.Logger) Option {
+	return func(c *Client) { c.log = log }
+}
+
+func (c *Client) lockLog() *slog.Logger {
+	if c.log == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+
+	return c.log
 }
 
 // withSysfsReader reads the kernel's attributes through read instead of os.ReadFile.

@@ -31,8 +31,8 @@ func TestAnEarlyAnswerIsReadAtMostSoOften(t *testing.T) {
 		now := time.Now()
 
 		// A SECOND ASK INSIDE earlyRetryAfter IS ANSWERED WITHOUT A READ.
-		memory.resolve(t.Context(), "l0", 31, now, notYet, log)
-		memory.resolve(t.Context(), "l0", 31, now.Add(earlyRetryAfter-time.Millisecond), notYet, log)
+		memory.resolve(t.Context(), "l0", 31, now, false, notYet, log)
+		memory.resolve(t.Context(), "l0", 31, now.Add(earlyRetryAfter-time.Millisecond), false, notYet, log)
 		if reads != 1 {
 			t.Fatalf("two asks inside the retry interval read the run %d times, want once", reads)
 		}
@@ -40,7 +40,7 @@ func TestAnEarlyAnswerIsReadAtMostSoOften(t *testing.T) {
 
 		for i := range 3 * earlyMaxReads {
 			at := now.Add(time.Duration(i) * time.Second)
-			if a := memory.resolve(t.Context(), "l1", 31, at, notYet, log); a.Proven {
+			if a := memory.resolve(t.Context(), "l1", 31, at, false, notYet, log); a.Proven {
 				t.Fatalf("an unproved run answered %+v", a)
 			}
 		}
@@ -53,7 +53,7 @@ func TestAnEarlyAnswerIsReadAtMostSoOften(t *testing.T) {
 		// has asked about for authorityDecidedFor is forgotten and starts again.
 		later := now.Add(time.Duration(3*earlyMaxReads) * time.Second)
 		for i := range 10 * earlyMaxReads {
-			memory.resolve(t.Context(), "l1", 31, later.Add(time.Duration(i)*earlyRetryAfter), notYet, log)
+			memory.resolve(t.Context(), "l1", 31, later.Add(time.Duration(i)*earlyRetryAfter), false, notYet, log)
 		}
 		if reads != earlyMaxReads {
 			t.Fatalf("read the run %d times in all, want at most %d", reads, earlyMaxReads)
@@ -62,7 +62,7 @@ func TestAnEarlyAnswerIsReadAtMostSoOften(t *testing.T) {
 		// A LEASE ANSWERS FOR THE FIRST RUN IT NAMED: another is not read, so naming a
 		// new run is never a new budget.
 		before := reads
-		memory.resolve(t.Context(), "l1", 32, later.Add(time.Hour), notYet, log)
+		memory.resolve(t.Context(), "l1", 32, later.Add(time.Hour), false, notYet, log)
 		if reads != before {
 			t.Fatalf("another run named for the same lease was read")
 		}
@@ -75,7 +75,7 @@ func TestAnEarlyAnswerIsReadAtMostSoOften(t *testing.T) {
 		}
 		before = reads
 		for i := range 5 {
-			if a := memory.resolve(t.Context(), "l2", 31, now.Add(time.Duration(i)*time.Minute), proving, log); a != proved {
+			if a := memory.resolve(t.Context(), "l2", 31, now.Add(time.Duration(i)*time.Minute), false, proving, log); a != proved {
 				t.Fatalf("ask %d answered %+v, want the proved answer", i+1, a)
 			}
 		}
@@ -106,10 +106,10 @@ func TestAnEarlyReadThatPanicsIsReadAgain(t *testing.T) {
 			return proved, nil
 		}
 
-		if a := memory.resolve(t.Context(), "l1", 31, now, read, log); a.Proven {
+		if a := memory.resolve(t.Context(), "l1", 31, now, false, read, log); a.Proven {
 			t.Fatalf("a read that panicked answered %+v, want unbound", a)
 		}
-		if a := memory.resolve(t.Context(), "l1", 31, now.Add(earlyRetryAfter), read, log); a != proved ||
+		if a := memory.resolve(t.Context(), "l1", 31, now.Add(earlyRetryAfter), false, read, log); a != proved ||
 			reads != 2 {
 			t.Errorf("the next read, once due, answered %+v after %d reads, want %+v after two", a, reads, proved)
 		}

@@ -351,7 +351,7 @@ func TestADiscardTurnedAwayByTheBreakerIsStillRecorded(t *testing.T) {
 	service, _, session, attachment := attachedSticky(t)
 	service.GuardStore("ceph", time.Minute)
 	for i := range breakerFailures {
-		service.breaker.failed(storeCall{op: "clone", who: fmt.Sprintf("session-%d", i)}, lease.CacheStoreTimeout)
+		service.breaker.failed(storeCall{op: "clone", who: fmt.Sprintf("session-%d", i)}, lease.CacheStoreTimeout, nil)
 	}
 	if !service.breaker.isOpen() {
 		t.Fatal("the breaker did not open")
