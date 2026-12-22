@@ -44,6 +44,7 @@ var (
 	_ firecracker.WorkspaceVolumes      = poolRootDisk{}
 	_ firecracker.WorkspaceViews        = poolRootDisk{}
 	_ firecracker.WorkspaceSuspensions  = poolRootDisk{}
+	_ firecracker.LostRoots             = poolRootDisk{}
 
 	// A JOB'S DISK ON THE POOL MAKES ITS CLONE IN THE STORE WHEN THE POOL CANNOT TAKE IT,
 	// recording the store first.
@@ -62,6 +63,11 @@ func (d poolRootDisk) RootDiskFor(use firecracker.RootUse) firecracker.RootDisk 
 // ResolveGeneration asks the store, which holds every generation.
 func (d poolRootDisk) ResolveGeneration(ctx context.Context, image, guestContract string) (string, error) {
 	return d.store.ResolveGeneration(ctx, image, guestContract)
+}
+
+// GenerationBytes asks the store, which holds every generation (#516 stage 4c).
+func (d poolRootDisk) GenerationBytes(ctx context.Context, image string) (int64, error) {
+	return d.store.GenerationBytes(ctx, image)
 }
 
 // CloneRoot is the store's: a launch the provider did not route is never put on the pool.
@@ -103,6 +109,16 @@ func (d poolRootDisk) DiscardRootRecorded(ctx context.Context, name, recorded st
 	}
 
 	return d.store.DiscardRoot(ctx, name)
+}
+
+// PinStore binds through to the store, the one client every disk of the pool's is (#2369).
+func (d poolRootDisk) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	return d.store.PinStore(ctx, expected)
+}
+
+// PinRootStore is the pool's judgement, as RootStoreHolds is: its own volumes bind nothing (#2369).
+func (d poolRootDisk) PinRootStore(ctx context.Context, name, recorded string) (context.Context, error) {
+	return d.thin.PinRootStore(ctx, name, recorded)
 }
 
 // RootStoreID names the store, where a launch not chosen through RootDiskFor makes its clone.
@@ -301,6 +317,12 @@ func (d poolRootDisk) ReturnSuspendedRoot(ctx context.Context, root, deployment,
 // RemoveResumedSnapshot removes a woken resume's suspension from the store.
 func (d poolRootDisk) RemoveResumedSnapshot(ctx context.Context, root, deployment, generation string) error {
 	return d.store.RemoveResumedSnapshot(ctx, root, deployment, generation)
+}
+
+// DiscardLostRoot removes from the store a root another host was lost with (#2336): only a job's own root is in a
+// node's pool, which goes with its host.
+func (d poolRootDisk) DiscardLostRoot(ctx context.Context, compute, deployment string, generations []string) error {
+	return d.store.DiscardLostRoot(ctx, compute, deployment, generations)
 }
 
 // DiscardSuspended removes a suspended root from the store.

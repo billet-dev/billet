@@ -335,6 +335,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/homes/{org}/removal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's own removal of their home in one organisation: the one open, else the newest */
+        get: operations["getHomeRemoval"];
+        put?: never;
+        /** Ask that the caller's own home in one organisation, by its GitHub id, be removed: recorded and held for an operator, who carries it out or declines it, while no workspace of the caller's is created there. The body confirms the organisation's id; an open removal is answered as it is */
+        post: operations["requestHomeRemoval"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs": {
         parameters: {
             query?: never;
@@ -1090,15 +1108,15 @@ export interface components {
             prefix: string;
             scopes: string[] | null;
         };
-        /** @description ApplicationOwner is a GitHub account, or, in `billet dev browsers`' own ledger, a developer's local name. */
+        /** @description ApplicationOwner is a GitHub account, a name the deployment's operator gave it (ADR-065), or, in `billet dev browsers`' own ledger, a developer's local name. */
         "api.ApplicationOwner": {
             /**
              * Format: int64
-             * @description ID is GitHub's id for a User or an Organization, and 1 in its own space for a Local owner, never GitHub's: read Type first.
+             * @description ID is GitHub's id for a User or an Organization, and an id in its own space for an Operator or a Local owner, never GitHub's: read Type first.
              */
             id: number;
             login: string;
-            /** @description Type is User or Organization, or Local for an application `billet dev browsers` made, owned by a developer's local name. */
+            /** @description Type is User or Organization, Operator for an owner the deployment's operator named, or Local for an application `billet dev browsers` made, owned by a developer's local name. */
             type: string;
         };
         /** @description ApplicationQuotas are an application's quotas. */
@@ -2513,6 +2531,32 @@ export interface components {
             /** Format: int64 */
             vcpu: number;
         };
+        /** @description HomeRemoval is the caller's own removal of their home in one organisation, as they read it. */
+        "apiwire.HomeRemoval": {
+            /** @description AskedByOwner says the person asked for it themselves; otherwise an operator did. */
+            asked_by_owner: boolean;
+            finished_at?: string;
+            id: string;
+            /** @description Message is billet's own words for where it stands and what follows. */
+            message: string;
+            /**
+             * Format: int64
+             * @description Organisation is the organisation's GitHub id, the home's.
+             */
+            organisation: number;
+            requested_at: string;
+            /** @enum {string} */
+            state: "open" | "removed" | "abandoned";
+        };
+        /** @description HomeRemovalRequestBody asks that the caller's own home in one organisation be removed (#1465). */
+        "apiwire.HomeRemovalRequestBody": {
+            /** @description Confirm is the organisation's id, as the path names it, so a request made by mistake, or sent to another organisation's path, opens nothing. A request asked again while its removal is open is answered that removal; once it is carried out or declined, asking again asks anew. */
+            confirm: string;
+        };
+        /** @description HomeRemovalResponse is the caller's removal of their home in one organisation; Removal is absent where there is none. */
+        "apiwire.HomeRemovalResponse": {
+            removal?: components["schemas"]["apiwire.HomeRemoval"] | null;
+        };
         /** @description HostChoice is one host a create may name. */
         "apiwire.HostChoice": {
             free_memory_bytes?: number | null;
@@ -2607,7 +2651,7 @@ export interface components {
             /** @enum {string} */
             publish_detail?: "base_branch" | "branch_differs" | "no_commits" | "rejected" | "remote_refused" | "layout" | "auth" | "golden_too_old" | "node_too_old" | "no_write_access" | "not_the_runs" | "commits_unlisted";
             /** @enum {string} */
-            reason?: "overlap" | "quota_concurrent_runs" | "quota_runs_per_day" | "no_home" | "suspended_held" | "no_write_access" | "github_unanswered" | "no_capacity" | "no_golden" | "workspace_cap" | "start_window_passed" | "start_timeout" | "workspace_failed" | "agent_not_started" | "agent_exited" | "schedule_deleted" | "schedule_paused" | "golden_network" | "golden_too_old" | "node_too_old" | "golden_stale" | "mode_unsaved" | "schedule_unreadable";
+            reason?: "overlap" | "quota_concurrent_runs" | "quota_runs_per_day" | "no_home" | "suspended_held" | "no_write_access" | "github_unanswered" | "no_capacity" | "no_golden" | "workspace_cap" | "start_window_passed" | "start_timeout" | "workspace_failed" | "agent_not_started" | "agent_exited" | "schedule_deleted" | "schedule_paused" | "golden_network" | "golden_too_old" | "node_too_old" | "golden_stale" | "mode_unsaved" | "schedule_unreadable" | "storage_cap";
             /**
              * @description Removal is what became of its workspace's removal (requested, removed, refused, unread or kept, #1429), RemovalDetail why one was refused or could not be read, and RemoveAfter when a kept one is due.
              * @enum {string}
@@ -2795,6 +2839,32 @@ export interface components {
             share: components["schemas"]["apiwire.WorkspaceShare"];
             workspace: string;
         };
+        /** @description StackStart is what became of a stack's start command (#518): systemd's result and how its main process ended, where its guest still could say; whether its start stopped it at its bound, could not prove it stopped, or left it running; and the last lines it wrote (at most 20, 4 KiB), the guest's word, which may say anything its command printed. */
+        "apiwire.StackStart": {
+            exit?: string;
+            output?: string[] | null;
+            result?: string;
+            running?: boolean;
+            stop_unproved?: boolean;
+            stopped?: boolean;
+        };
+        /** @description StackState is what became of a workspace's application's stack, as its guest reports it (#518): State is not_started (its start has not begun, or its image records no stack), starting, healthy, unhealthy, failed or timed_out; Services each declared service's state (healthy, unhealthy or starting); Undeclared the services of the project's containers no service declares; Seconds how long its start took and Began when it began, by the guest's clock. For a stack that did not come up healthy, Start is what became of the declaration's start command. A stack that failed leaves the workspace running. Only a read the guest answered says any of them. */
+        "apiwire.StackState": {
+            began?: string;
+            /** @enum {string} */
+            read: "read" | "unknown";
+            /** @enum {string} */
+            reported_by: "guest";
+            seconds?: number;
+            services?: {
+                [key: string]: string;
+            } | null;
+            start?: components["schemas"]["apiwire.StackStart"] | null;
+            state?: string;
+            undeclared?: string[] | null;
+            /** @enum {string} */
+            why?: "not_offered" | "node_too_old" | "no_service" | "starting" | "unreachable" | "unreadable" | "busy";
+        };
         /** @description StartAgentRequest is an owner's start of a workspace's coding agent (#1462), or a collaborator's of one shared with them: by default the start of an agent that has ended, on its conversation; with Restart, the end of a running one's session first, a hung agent's among them, and its start on the same conversation. With NewConversation, its owner's alone (#1526), the agent begins a new conversation billet chooses and records as the workspace's, and the one it held stays resumable by a create (resume); a running agent's is asked with Restart. A body is optional. */
         "apiwire.StartAgentRequest": {
             new_conversation?: boolean;
@@ -2916,6 +2986,8 @@ export interface components {
             setup?: components["schemas"]["apiwire.SetupState"] | null;
             /** @description Shares is who its owner shares it with, shown to its owner alone; a person it is shared with sees only their own Role. */
             shares?: components["schemas"]["apiwire.WorkspaceShare"][] | null;
+            /** @description Stack is what became of its application's stack, AS ITS GUEST REPORTS IT (#518), read when one workspace from an application's golden is shown and it runs; absent otherwise. */
+            stack?: components["schemas"]["apiwire.StackState"] | null;
             /** @description StartWaiting is why its create's start, sent and its answer lost, is held while its VMM runs (#1428), or what its resume waits for, as its host keeps answering it not attempted (no room for its scratch, a host draining), once it has waited ten minutes (#1687's follow-up): asked again less often, never given up. Empty unless it is creating or resuming now. */
             start_waiting?: string;
             /** @description StartWaitingSince is when the wait StartWaiting names began: the hold of a create's start, or its host's first not attempting a resume. */
@@ -5948,6 +6020,189 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["apiwire.GoldenRequest"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getHomeRemoval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's own removal of their home in one organisation: the one open, else the newest */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiwire.HomeRemovalResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    requestHomeRemoval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["apiwire.HomeRemovalRequestBody"];
+            };
+        };
+        responses: {
+            /** @description Ask that the caller's own home in one organisation, by its GitHub id, be removed: recorded and held for an operator, who carries it out or declines it, while no workspace of the caller's is created there. The body confirms the organisation's id; an open removal is answered as it is */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiwire.HomeRemovalResponse"];
                 };
             };
             /** @description the request is not one this route understands */

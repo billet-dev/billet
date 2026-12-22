@@ -1,0 +1,144 @@
+---
+# THE BROWSER GATEWAY (ADR-057, #2238): the one way out for a lambda-microvm
+# node's managed browser sessions, run as an account of its own. This fleet
+# installs no package, so the role makes what the package's postinstall makes
+# (the account, /etc/billet-gateway) and renders the packaged units, which
+# tests/unit-parity.yml holds to deploy/. The configuration is the inventory's
+# billet_gateway_config; this host's own addresses, which only it can name, are
+# denied to the gateway by IP in a drop-in (docs/deploying/browser-gateway.md).
+#
+# THE SOCKET HERE, THE SERVICE AFTER services.yml: the service runs
+# /usr/bin/billet, which a fresh host has only once the transaction installs it,
+# and gateway-start.yml starts it, or restarts it onto what changed.
+
+# AN ACCOUNT OF THE NAME THAT IS SOMEONE ELSE'S IS REFUSED, as the package
+# refuses it: a node trusts the control socket by this account.
+- name: Read the browser gateway's account, if there is one
+  ansible.builtin.getent:
+    database: passwd
+    key: billet-gateway
+    fail_key: false
+  become: true
+
+- name: Refuse an account named billet-gateway that is not the gateway's
+  ansible.builtin.assert:
+    that:
+      - >-
+        (ansible_facts.getent_passwd['billet-gateway'] | default(none)) is none
+        or ansible_facts.getent_passwd['billet-gateway'][4] == '/var/lib/billet-gateway'
+    fail_msg: >-
+      A user named billet-gateway already exists with home
+      {{ ansible_facts.getent_passwd['billet-gateway'][4] | default('') }}, and
+      billet needs that name for the deployment's browser gateway, whose control
+      socket a node trusts by it. Remove or rename that account.
+
+- name: Make the browser gateway's group
+  ansible.builtin.group:
+    name: billet-gateway
+    system: true
+  become: true
+
+- name: Make the browser gateway's account
+  ansible.builtin.user:
+    name: billet-gateway
+    group: billet-gateway
+    system: true
+    create_home: false
+    home: /var/lib/billet-gateway
+    shell: /usr/sbin/nologin
+    comment: billet browser gateway
+  become: true
+
+- name: Make the browser gateway's configuration directory
+  ansible.builtin.file:
+    path: /etc/billet-gateway
+    state: directory
+    owner: root
+    group: billet-gateway
+    mode: "0750"
+  become: true
+
+# ROOT'S, READ BY THE GATEWAY'S GROUP, as the packaged file's header says. No
+# secret is in it: where sessions reach the gateway, the node account it admits,
+# its resolvers and what it denies.
+- name: Render the browser gateway's configuration
+  ansible.builtin.copy:
+    content: "{{ billet_gateway_config | to_nice_yaml(indent=2) }}"
+    dest: /etc/billet-gateway/gateway.yaml
+    owner: root
+    group: billet-gateway
+    mode: "0640"
+  register: billet_gateway_config_file
+  become: true
+
+- name: Install the browser gateway's units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - billet-gateway.socket
+    - billet-gateway.service
+  register: billet_gateway_units
+  become: true
+
+- name: Make the browser gateway's drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/billet-gateway.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+
+- name: Deny the browser gateway this host's own addresses
+  ansible.builtin.template:
+    src: billet-gateway-host-addresses.conf.j2
+    dest: /etc/systemd/system/billet-gateway.service.d/10-billet-host-addresses.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: billet_gateway_dropin
+  become: true
+
+# A RELOAD THE MANAGER STILL OWES IS MADE TOO: a converge interrupted after it wrote
+# a unit or the drop-in, and before it reloaded, leaves files this one finds
+# unchanged, which a restart would otherwise run under the policy systemd loaded.
+- name: Read whether the manager owes the browser gateway's units a reload
+  ansible.builtin.command:
+    argv: [systemctl, show, billet-gateway.service, billet-gateway.socket, --property=NeedDaemonReload]
+  register: billet_gateway_need_reload
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: true
+
+- name: Load the browser gateway's units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - >-
+      billet_gateway_units is changed or billet_gateway_dropin is changed
+      or billet_gateway_need_reload.rc != 0
+      or 'NeedDaemonReload=yes' in billet_gateway_need_reload.stdout_lines
+    - not ansible_check_mode
+  become: true
+
+- name: Enable and start the browser gateway's control socket
+  ansible.builtin.systemd_service:
+    name: billet-gateway.socket
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+  become: true
+  notify: billet unit files changed
+
+- name: Enable the browser gateway
+  ansible.builtin.systemd_service:
+    name: billet-gateway.service
+    enabled: true
+  when: not ansible_check_mode
+  become: true
+  notify: billet unit files changed

@@ -78,6 +78,19 @@ func TestACompletionReportIsAcceptedOnlyWhenEveryComponentInstalledCleanly(t *te
 		t.Fatalf("a report that installed no Chrome answered %+v, %v, want its digest dropped", got, err)
 	}
 
+	// A REFUSED DIGEST, kept once Chrome installed, and only then (#2168).
+	got, err = checkCompletionReport(completionReport("installed=google-chrome 1", "installed=codeql 1",
+		"chrome_refused=1"), reportSecret, plan)
+	if err != nil || !got.ChromeRefused || got.Chrome != "" {
+		t.Fatalf("a report of a refused digest answered %+v, %v, want the refusal kept", got, err)
+	}
+
+	got, err = checkCompletionReport(completionReport("installed=codeql 1", "chrome_refused=1"),
+		reportSecret, completionPlan{LeftOut: plan.LeftOut, Install: []imagesource.Component{{Name: "codeql"}}})
+	if err != nil || got.ChromeRefused {
+		t.Fatalf("a report that installed no Chrome answered %+v, %v, want its refusal dropped", got, err)
+	}
+
 	for name, tc := range map[string]struct {
 		body string
 		want string
@@ -127,6 +140,12 @@ func TestACompletionReportIsAcceptedOnlyWhenEveryComponentInstalledCleanly(t *te
 			"chrome=hello"), "a digest of Chrome's directory that is not one"},
 		"a digest in upper case": {completionReport("installed=google-chrome 1", "installed=codeql 1",
 			"chrome="+strings.ToUpper(testChromeDigest)), "a digest of Chrome's directory that is not one"},
+		"two refusals": {completionReport("installed=google-chrome 1", "installed=codeql 1",
+			"chrome_refused=1", "chrome_refused=1"), "a refused digest of Chrome's directory in a form"},
+		"a refusal of another word": {completionReport("installed=google-chrome 1", "installed=codeql 1",
+			"chrome_refused=hello"), "a refused digest of Chrome's directory in a form"},
+		"a digest and its refusal": {completionReport("installed=google-chrome 1", "installed=codeql 1",
+			"chrome="+testChromeDigest, "chrome_refused=1"), "both a digest of Chrome's directory and its refusal"},
 		"a line past its bound": {completionReport("installed=google-chrome 1",
 			"failed=codeql"+strings.Repeat(" ", maxReportLineBytes), "installed=codeql 1"),
 			"past the 256 one may be"},
@@ -158,6 +177,8 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 		notRan     []string
 		// chrome is the one chrome= line the report must carry, none where empty.
 		chrome string
+		// refused is whether the report carries chrome_refused=1 (#2168).
+		refused bool
 		// inOrder is what must have run, in this order.
 		inOrder []string
 	}{
@@ -176,6 +197,30 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 		"the image's billet cannot digest": {
 			env:        []string{"DIGEST=" + testChromeDigest, "DIGEST_STATUS=2"},
 			wantPosted: []string{"prepared=0", "unmounted=0", "fsck=0", "installed=google-chrome 155.0.8059.84"},
+		},
+		// A STATUS SAYS WHICH (#2168): a refusal only on its own, and a billet before the digest,
+		// whose usage error is 1 as every failure, or none at all, reports nothing.
+		"the digest is refused": {
+			env:        []string{"DIGEST=", "DIGEST_STATUS=3"},
+			wantPosted: []string{"prepared=0", "unmounted=0", "fsck=0", "installed=google-chrome 155.0.8059.84"},
+			refused:    true,
+		},
+		"the digest is refused having printed one": {
+			env:        []string{"DIGEST=" + testChromeDigest, "DIGEST_STATUS=3"},
+			wantPosted: []string{"prepared=0", "fsck=0"},
+			refused:    true,
+		},
+		"the image's billet predates the digest": {
+			env:        []string{"DIGEST=usage: billet guest browser serve", "DIGEST_STATUS=1"},
+			wantPosted: []string{"prepared=0", "fsck=0"},
+		},
+		"the image's billet takes no version 1": {
+			env:        []string{"DIGEST=", "DIGEST_STATUS=4"},
+			wantPosted: []string{"prepared=0", "fsck=0"},
+		},
+		"the image has no billet": {
+			env:        []string{"DIGEST=", "DIGEST_STATUS=127"},
+			wantPosted: []string{"prepared=0", "fsck=0"},
 		},
 		"the digest printed is not one": {
 			env:        []string{"DIGEST=" + testChromeDigest + " rm -rf"},
@@ -196,7 +241,8 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 		"Chrome is not asked for": {
 			env:        []string{"DIGEST=" + testChromeDigest},
 			components: []string{"codeql"},
-			wantPosted: []string{"prepared=0", "fsck=0"},
+			// AND THE REST OF THE REPORT FOLLOWS, past the case a digest never asked for reads.
+			wantPosted: []string{"prepared=0", "fsck=0", "installed=google-chrome 155.0.8059.84", "why=codeql installer"},
 			notRan:     []string{"guest browser digest"},
 		},
 		"the image does not mount": {
@@ -227,7 +273,7 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 			// THE COMPLETER'S OWN REPORT NAMES A DIGEST, which no report may carry from it.
 			stub(t, bin, "chroot", `echo "chroot $*" >>"$LOG"
 case "$*" in *"guest browser digest"*) printf "$DIGEST\n"; exit "${DIGEST_STATUS:-0}" ;; esac
-printf 'installed=google-chrome 155.0.8059.84\nfailed=codeql\nwhy=codeql installer\nnoise\nchrome=`+
+printf 'installed=google-chrome 155.0.8059.84\nfailed=codeql\nwhy=codeql installer\nnoise\nchrome_refused=1\nchrome=`+
 				strings.Repeat("e", 64)+`\n' >"$BILLET_COMPLETION_REPORT"`)
 			stub(t, bin, "curl", `cat >"$POSTED"`)
 
@@ -269,6 +315,11 @@ printf 'installed=google-chrome 155.0.8059.84\nfailed=codeql\nwhy=codeql install
 				if v, ok := strings.CutPrefix(line, "chrome="); ok {
 					chrome = append(chrome, v)
 				}
+			}
+
+			if got := slices.Contains(strings.Split(strings.TrimSpace(string(body)), "\n"),
+				"chrome_refused=1"); got != tc.refused || strings.Count(string(body), "chrome_refused") > 1 {
+				t.Errorf("the report says refused=%v of Chrome's digest, want %v:\n%s", got, tc.refused, body)
 			}
 
 			if want := []string{tc.chrome}; (tc.chrome == "" && len(chrome) > 0) ||
@@ -322,9 +373,43 @@ type fakeCompletionStore struct {
 	removed  []string
 	// onRemove runs inside each removal, so a test can ask what is true then.
 	onRemove func()
+	// store is the store a completion is bound to (#2397), "ceph:a/billet-cache" when empty, and bound the store
+	// each removal, selection and kernel read ran bound to, "" for none.
+	store string
+	bound []string
 }
 
-func (f *fakeCompletionStore) RemoveCompletionRoots(_ context.Context, image, owner string) error {
+// completionPin marks a context a completion's fake client bound, by that very client, as production's pins are.
+type completionPin struct{ client any }
+
+// boundBy is the store ctx bound client to, "" for none.
+func boundBy(ctx context.Context, client any) string {
+	if store, ok := ctx.Value(completionPin{client}).(string); ok {
+		return store
+	}
+
+	return ""
+}
+
+// completionStoreA is the store a fakeCompletionStore binds a completion to by default.
+const completionStoreA = "ceph:a/billet-cache"
+
+// PinStore binds a completion to the store this fake is in (#2397), as the Ceph client does.
+func (f *fakeCompletionStore) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	store := f.store
+	if store == "" {
+		store = completionStoreA
+	}
+
+	if expected != "" && expected != store {
+		return ctx, "", errors.New("the store is " + store + ", not " + expected)
+	}
+
+	return context.WithValue(ctx, completionPin{f}, store), store, nil
+}
+
+func (f *fakeCompletionStore) RemoveCompletionRoots(ctx context.Context, image, owner string) error {
+	f.bound = append(f.bound, "remove@"+boundBy(ctx, f))
 	f.removed = append(f.removed, image+" by "+owner)
 	if f.onRemove != nil {
 		f.onRemove()
@@ -333,12 +418,16 @@ func (f *fakeCompletionStore) RemoveCompletionRoots(_ context.Context, image, ow
 	return nil
 }
 
-func (f *fakeCompletionStore) NewestVerifiedForContract(context.Context, string, string,
+func (f *fakeCompletionStore) NewestVerifiedForContract(ctx context.Context, _, _ string,
 ) (ceph.Generation, bool, error) {
+	f.bound = append(f.bound, "newest@"+boundBy(ctx, f))
+
 	return f.verified, f.found, nil
 }
 
-func (f *fakeCompletionStore) Kernel(context.Context, string, string) (string, bool, error) {
+func (f *fakeCompletionStore) Kernel(ctx context.Context, _, _ string) (string, bool, error) {
+	f.bound = append(f.bound, "kernel@"+boundBy(ctx, f))
+
 	return f.kernel, f.kernel != "", nil
 }
 
@@ -358,16 +447,44 @@ type completionBackend struct {
 	destroyErr      error
 	destroyTeardown provider.Teardown
 
+	// launchErr, where set, is what a launch answers, its guest never started.
+	launchErr error
 	// onLaunch runs at the launch, so a test can ask what is true then.
 	onLaunch func()
+
+	// store is the store this provider's disk binds to (#2397), "ceph:a/billet-cache" when empty, and bound the
+	// store each destroy and launch was handed bound to.
+	store string
+	bound []string
 }
 
-func (b *completionBackend) Launch(_ context.Context, spec provider.Spec) (*provider.Instance, error) {
+// PinStore binds the provider's disk to its store, as the Firecracker provider's does (#2397).
+func (b *completionBackend) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	store := b.store
+	if store == "" {
+		store = completionStoreA
+	}
+
+	if expected != "" && expected != store {
+		return ctx, "", errors.New("the provider's store is " + store + ", not " + expected)
+	}
+
+	return context.WithValue(ctx, completionPin{b}, store), store, nil
+}
+
+func (b *completionBackend) Launch(ctx context.Context, spec provider.Spec) (*provider.Instance, error) {
+	b.bound = append(b.bound, "launch@"+boundBy(ctx, b))
+
 	if b.onLaunch != nil {
 		b.onLaunch()
 	}
 	b.launched = append(b.launched, spec)
 	b.events = append(b.events, "launch")
+
+	if b.launchErr != nil {
+		return nil, b.launchErr
+	}
+
 	b.live = true
 	if b.report != "" {
 		b.reports <- strings.ReplaceAll(b.report, "SECRET", spec.JITConfig)
@@ -376,7 +493,9 @@ func (b *completionBackend) Launch(_ context.Context, spec provider.Spec) (*prov
 	return &provider.Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
 }
 
-func (b *completionBackend) Destroy(context.Context, string) (provider.Teardown, error) {
+func (b *completionBackend) Destroy(ctx context.Context, _ string) (provider.Teardown, error) {
+	b.bound = append(b.bound, "destroy@"+boundBy(ctx, b))
+
 	b.events = append(b.events, "destroy")
 	if b.destroyErr != nil {
 		return provider.TeardownRequested, b.destroyErr
@@ -1206,5 +1325,118 @@ func TestTheReportListenerRefusesAReportPastItsBound(t *testing.T) {
 	case <-report:
 	case <-time.After(5 * time.Second):
 		t.Fatal("a report within the bound was not delivered")
+	}
+}
+
+// A COMPLETION HOLDS ITS PROBE AND ITS IMPORT TO THE STORE IT IS BOUND TO (#2397): the image as published is
+// imported, through the pull's own client, into the store the completion bound itself to, and the microVM that
+// completes it boots its root from that store alone, so no client of the pull acts on another cluster.
+func TestACompletionHoldsItsProbeAndItsImportToItsStore(t *testing.T) {
+	store := &fakeCompletionStore{}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.fixture.publisher.store = completionStoreA
+
+	if err := run.pull(t); err != nil {
+		t.Fatalf("images pull: %v", err)
+	}
+
+	if len(run.backend.launched) != 1 || run.backend.launched[0].ExpectedStore != completionStoreA {
+		t.Fatalf("the completion launched %+v, want one microVM held to %s", run.backend.launched, completionStoreA)
+	}
+
+	// EVERY STEP UNDER ITS CLIENT'S BINDING: the store's removal, selection and kernel read, and the provider's
+	// cleanup of an earlier probe, its launch and its teardown.
+	for _, step := range append(slices.Clone(store.bound), run.backend.bound...) {
+		if !strings.HasSuffix(step, "@"+completionStoreA) {
+			t.Errorf("the completion's %s ran unbound", step)
+		}
+	}
+
+	if len(store.bound) == 0 || len(run.backend.bound) < 2 {
+		t.Errorf("the completion asked its store %v and its provider %v, want both asked", store.bound,
+			run.backend.bound)
+	}
+
+	run.fixture.publisher.mu.Lock()
+	pinned, imported := slices.Clone(run.fixture.publisher.pinnedTo), slices.Clone(run.fixture.publisher.importedBound)
+	run.fixture.publisher.mu.Unlock()
+
+	if !slices.Equal(imported, []string{completionStoreA}) {
+		t.Errorf("the completion root was imported bound to %v, want the completion's store alone", imported)
+	}
+
+	// THE PULL BOUND THROUGH ITS PUBLISHER FIRST, AND ITS IMPORT HELD TO THAT STORE.
+	if !slices.Equal(pinned, []string{"", completionStoreA}) {
+		t.Errorf("the pull's client was bound %v, want bound first and then held to %s", pinned, completionStoreA)
+	}
+}
+
+// A COMPLETION WHOSE PULL'S CLIENT IS IN ANOTHER STORE TOUCHES NOTHING (#2397): bound through the pull's
+// publisher, the completion's own client in another store is refused before its leftovers are removed or a root is
+// chosen, whether a verified generation would boot it or the image as published would be imported for it.
+func TestACompletionWhosePullIsElsewhereImportsNothing(t *testing.T) {
+	for name, store := range map[string]*fakeCompletionStore{
+		"the image as published": {},
+		"a verified generation":  {verified: ceph.Generation{Name: "g20260901000000"}, found: true},
+	} {
+		t.Run(name, func(t *testing.T) { completionElsewhere(t, store) })
+	}
+}
+
+func completionElsewhere(t *testing.T, store *fakeCompletionStore) {
+	t.Helper()
+
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.fixture.publisher.store = "ceph:b/billet-cache"
+
+	if err := run.pull(t); err == nil {
+		t.Fatal("a pull whose client is in another store than its completion's imported")
+	}
+
+	run.fixture.publisher.mu.Lock()
+	seen := len(run.fixture.publisher.seen)
+	run.fixture.publisher.mu.Unlock()
+
+	if seen != 0 || len(run.backend.launched) != 0 || len(store.removed) != 0 {
+		t.Errorf("the refused completion imported %d, launched %d and removed %v, want nothing", seen,
+			len(run.backend.launched), store.removed)
+	}
+}
+
+// A COMPLETION WHOSE PROVIDER IS IN ANOTHER STORE CLEANS UP AND LAUNCHES NOTHING (#2397), though every other client
+// is in the completion's own.
+func TestACompletionWhoseProviderIsElsewhereTouchesNoProbe(t *testing.T) {
+	store := &fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.fixture.publisher.store = completionStoreA
+	run.backend.store = "ceph:b/billet-cache"
+
+	if err := run.pull(t); !errors.Is(err, errStoreNotHeld) {
+		t.Fatalf("a completion whose provider is in another store answered %v, want it refused as not held", err)
+	}
+
+	if len(run.backend.bound) != 0 || len(run.backend.launched) != 0 {
+		t.Errorf("the refused completion asked its provider %v and launched %d, want nothing", run.backend.bound,
+			len(run.backend.launched))
+	}
+}
+
+// A COMPLETION ON A VERIFIED GENERATION READS ITS KERNEL UNDER THE SAME BINDING (#2397), every step in its order.
+func TestACompletionOnAVerifiedGenerationIsBoundAtEveryStep(t *testing.T) {
+	store := &fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.fixture.publisher.store = completionStoreA
+
+	if err := run.pull(t); err != nil {
+		t.Fatalf("images pull: %v", err)
+	}
+
+	at := "@" + completionStoreA
+	if want := []string{"remove" + at, "newest" + at, "kernel" + at}; !slices.Equal(store.bound, want) {
+		t.Errorf("the completion asked its store %v, want %v", store.bound, want)
+	}
+
+	if want := []string{"destroy" + at, "launch" + at, "destroy" + at}; !slices.Equal(run.backend.bound, want) {
+		t.Errorf("the completion asked its provider %v, want %v", run.backend.bound, want)
 	}
 }

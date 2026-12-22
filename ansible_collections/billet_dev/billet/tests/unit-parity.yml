@@ -647,3 +647,39 @@
         fail_msg: >-
           The node backup's units must ask at every slot with --unless-newer-than, or once a night
           without it, and never the slots without the flag nor the flag without the slots.
+
+    # THE BROWSER GATEWAY'S UNITS ARE THE PACKAGE'S, BYTE FOR BYTE (#2238): the role
+    # renders them only because this fleet installs no package. Nothing in them is
+    # this host's; its own addresses are a drop-in beside them (gateway.yml).
+    - name: The browser gateway's units are the packaged ones
+      ansible.builtin.assert:
+        that:
+          - >-
+            (lookup('ansible.builtin.template', billet_role_templates + '/' + item + '.j2') | trim)
+            == (lookup('ansible.builtin.file', billet_repo_root + '/deploy/' + item) | trim)
+        fail_msg: >-
+          The role's {{ item }}.j2 is not deploy/{{ item }}: copy the packaged unit
+          into the role, since a host converged by the role runs the same gateway.
+      loop:
+        - billet-gateway.socket
+        - billet-gateway.service
+
+    # WHICH UNITS THE NODE BACKUP GETS, decided by node-backup-slots.yml from what the
+    # installed billet and the candidate answered: the slots only once every billet the
+    # units may run takes the flag, and on a FIRST INSTALL (no installed billet) from the
+    # candidate's answer alone, so the converge that installs billet renders the units it
+    # keeps (#2359's run measured the one-slot units replaced by the second pass).
+    - name: The node backup's slots are decided by every billet the units may run
+      ansible.builtin.include_tasks: node-backup-slots-case.yml
+      loop:
+        - {name: a first install of a billet that takes the flag, installed: absent, candidate: takes, slots: true}
+        - {name: a first install of a billet without the flag, installed: absent, candidate: lacks, slots: false}
+        - {name: no change of a billet that takes the flag, installed: takes, slots: true}
+        - {name: no change of a billet without the flag, installed: lacks, slots: false}
+        - {name: an upgrade to the flag from a billet without it, installed: lacks, candidate: takes, slots: false}
+        - {name: an upgrade from the flag to a billet without it, installed: takes, candidate: lacks, slots: false}
+        - {name: an upgrade between billets that take it, installed: takes, candidate: takes, slots: true}
+        - {name: a host whose binary was not inspected, installed: unasked, slots: false}
+      loop_control:
+        loop_var: slots_case
+        label: "{{ slots_case.name }}"

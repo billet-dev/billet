@@ -400,9 +400,14 @@ func TestNoRunningNodeReadsTheBackupBlock(t *testing.T) {
 		"internal/ops/host/nodecreds.go: var openNodeArchiveStore",
 		// `billet server retire`'s check of the configuration a retired host keeps.
 		"internal/ops/host/serverretirecheck.go: func observeRetireNodeConfig",
-		// The configuration's own defaults and validation, when it loads.
+		// The configuration's own defaults and validation, when it loads, an idle stop's wake's
+		// refusal of a bucket that could be on its host among it (#2256).
 		"internal/config/config.go: func applyDefaults",
 		"internal/config/backup.go: func validateBackup",
+		"internal/config/idlestop.go: func IdleWakeStoreRefusals",
+		// The control plane's idle stop, which backs its own deployment up before its host stops
+		// (#2256 part D): the controller's, never a node's.
+		"internal/app/idlestopbackup.go: func newIdleBackup",
 	}
 
 	root := filepath.Join("..", "..", "..")

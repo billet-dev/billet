@@ -195,6 +195,74 @@ func (c *Config) appHolderOf(app string) (GitHubTarget, bool) {
 	return GitHubTarget{}, false
 }
 
+// ServesNoGitHub reports a control plane that runs no job and whose configuration names no github
+// section and no target (ADR-065): it runs applications' browser sessions alone, owned by its
+// operator's names, and its edge signs nobody in. The one answer to whether a deployment serves no
+// GitHub; a control plane that runs jobs with no target is a configuration validation refuses,
+// never this.
+func (c *Config) ServesNoGitHub() bool {
+	return c.Server != nil && !c.Server.RunsJobs() && c.GitHub == nil && len(c.Targets) == 0
+}
+
+// noGitHubErrors refuses, on a control plane that serves no GitHub, every block that is GitHub's by
+// nature: a workspace is a repository's, a broker mints GitHub's tokens, a comment goes on a pull
+// request, a model credential is a workspace's agent's, the SSH gateway knows a person by the keys
+// their GitHub account lists, the sign-in App, the edge's own tokens and the fleet's view act for
+// GitHub people, and an issuer's grant names what GitHub serves, which is nothing; the issuer's
+// grant for this deployment's operators is reserved (#2203).
+func (c *Config) noGitHubErrors() []error {
+	var errs []error
+
+	refuse := func(block string) {
+		errs = append(errs, fmt.Errorf("%s is set, and this control plane serves no GitHub (no github section "+
+			"and no targets, ADR-065), which it needs; remove it, or configure GitHub", block))
+	}
+
+	// A WORKSPACES BLOCK HOLDING ITS NETWORK ALONE IS KEPT: a browser session takes its deny list and
+	// its node's own-address rule from it. Anything else in it is a workspace's, a repository's.
+	if w := c.Server.Workspaces; w != nil && !w.networkOnly() {
+		refuse("server.workspaces (beyond its network)")
+	}
+
+	if c.Server.PullRequestComments != nil {
+		refuse("server.pull_request_comments")
+	}
+
+	if c.Server.AgentAuth != nil {
+		refuse("server.agent_auth")
+	}
+
+	if c.Server.SSHGateway != nil {
+		refuse("server.ssh_gateway")
+	}
+
+	if c.Server.TokenBroker != nil {
+		refuse("server.token_broker")
+	}
+
+	if e := c.Server.Edge; e != nil {
+		if e.GitHub != nil {
+			refuse("server.edge.github")
+		}
+
+		if e.Tokens != nil {
+			refuse("server.edge.tokens")
+		}
+
+		if e.Fleet != nil {
+			refuse("server.edge.fleet")
+		}
+
+		if len(e.OIDC) > 0 {
+			errs = append(errs, errors.New("server.edge.oidc names an issuer, and this control plane serves no "+
+				"GitHub, so its edge signs nobody in: an issuer's grant names what GitHub serves, and the grant for "+
+				"this deployment's operators is not offered yet (#2203); remove the issuer"))
+		}
+	}
+
+	return errs
+}
+
 // GitHubTargets is every target this config serves, the `github:` block first
 // as DefaultTargetName and then the `targets:` list in its written order.
 //
@@ -513,11 +581,16 @@ func (c *Config) validateTargets() []error {
 	var errs []error
 
 	if c.GitHub == nil && len(c.Targets) == 0 {
-		if c.Server != nil {
+		switch {
+		case c.Server == nil:
+			return nil
+		// A CONTROL PLANE THAT SERVES NO GITHUB (ADR-065) runs no job, and refuses what is
+		// GitHub's by nature: read from its configuration alone.
+		case !c.Server.RunsJobs():
+			return c.noGitHubErrors()
+		default:
 			return []error{errNoTarget}
 		}
-
-		return nil
 	}
 
 	if c.GitHub == nil && len(c.Targets) > 0 {

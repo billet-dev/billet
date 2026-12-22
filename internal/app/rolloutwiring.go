@@ -53,13 +53,21 @@ func (r channelResolver) Resolve(ctx context.Context) (rollout.Target, error) {
 func NewRolloutStarter(cfg *config.Config, store *rollout.Store, fleet rollout.Fleet,
 	current releasesource.Current,
 ) (*rollout.Starter, error) {
+	return newRolloutStarter(cfg, store, fleet, current, &releasesource.Client{})
+}
+
+// newRolloutStarter is NewRolloutStarter over the client it resolves a release through, which
+// a test counts the requests of.
+func newRolloutStarter(cfg *config.Config, store *rollout.Store, fleet rollout.Fleet,
+	current releasesource.Current, client *releasesource.Client,
+) (*rollout.Starter, error) {
 	policy, err := ReleasePolicyFor(cfg, false)
 	if err != nil {
 		return nil, fmt.Errorf("release signing policy: %w", err)
 	}
 
 	resolver := channelResolver{
-		client:  &releasesource.Client{},
+		client:  client,
 		policy:  policy,
 		channel: cfg.Release.EffectiveChannel(),
 		pin:     cfg.Release.PinnedVersion(),

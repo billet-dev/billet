@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"slices"
@@ -373,7 +374,10 @@ func TestDropTablesOutsideTakesNothingOutsideThem(t *testing.T) {
 	run := func(stmt string) {
 		t.Helper()
 
-		if _, err := raw.ExecContext(t.Context(), stmt); err != nil {
+		ctx, cancel := context.WithTimeout(t.Context(), schemaBound)
+		defer cancel()
+
+		if _, err := raw.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
@@ -383,13 +387,20 @@ func TestDropTablesOutsideTakesNothingOutsideThem(t *testing.T) {
 	t.Cleanup(func() {
 		cleanup, err := sql.Open("pgx", string(dsn))
 		if err != nil {
+			t.Errorf("open a connection to drop the schema %s: %v", elsewhere, err)
+
 			return
 		}
 
 		defer func() { _ = cleanup.Close() }()
 
-		//nolint:errcheck,noctx // teardown, after the test's context is gone.
-		_, _ = cleanup.Exec(`DROP SCHEMA IF EXISTS "` + elsewhere + `" CASCADE`)
+		// BOUNDED AND SAID, as requirePostgresSchema's own drop is (#1101).
+		dropCtx, cancelDrop := context.WithTimeout(context.WithoutCancel(t.Context()), schemaBound)
+		defer cancelDrop()
+
+		if _, err := cleanup.ExecContext(dropCtx, `DROP SCHEMA IF EXISTS "`+elsewhere+`" CASCADE`); err != nil {
+			t.Errorf("drop the schema %s: %v", elsewhere, err)
+		}
 	})
 
 	run(`DROP SCHEMA IF EXISTS "` + elsewhere + `" CASCADE`)

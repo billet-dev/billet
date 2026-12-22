@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -971,4 +972,116 @@ func TestARevocationPassResumesAtTheKeyTheLastStoppedAt(t *testing.T) {
 	if got := homes.revocations(); !slices.Equal(got, want) {
 		t.Fatalf("the passes revoked %v, want %v: the key whose turn it was first", got, want)
 	}
+}
+
+// fencedCephHomes is fakeCephHomes as a HomeFencer (#2244): it asks the controller's fence, runs between, and asks it
+// again before it makes the key, as ceph.Homes.EnsureFenced asks before each change; refused is what the second ask
+// answered.
+type fencedCephHomes struct {
+	*fakeCephHomes
+
+	between func(cmp workspace.Compute)
+	refused error
+}
+
+var _ workspacectl.HomeFencer = (*fencedCephHomes)(nil)
+
+func (f *fencedCephHomes) HomeFenced(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute,
+	ready func(context.Context) error,
+) (nodeapi.HomeDelivery, error) {
+	if err := ready(ctx); err != nil {
+		return nodeapi.HomeDelivery{}, err
+	}
+
+	if f.between != nil {
+		f.between(cmp)
+	}
+
+	if err := ready(ctx); err != nil {
+		f.mu.Lock()
+		f.refused = err
+		f.mu.Unlock()
+
+		return nodeapi.HomeDelivery{}, err
+	}
+
+	return f.Home(ctx, ws, cmp)
+}
+
+// A START'S GIVE IS FENCED BY THE CONTROLLER (#2244): it asks, before each change its store makes, that the key is
+// still owed by a write at the controller's epoch, and that its bound has not passed by the wall clock, so a give
+// whose process stopped across a handover makes nothing once its compute was proved gone or its bound passed; one
+// whose fence holds makes its key as before.
+func TestAStartsGiveIsFencedByTheController(t *testing.T) {
+	t.Parallel()
+
+	for what, c := range map[string]struct {
+		between func(t *testing.T, a *alloc.Allocator, clock *tokenClock, cmp workspace.Compute)
+		want    error
+	}{
+		"its fence holding": {},
+		"its bound passed by the wall clock": {between: func(_ *testing.T, _ *alloc.Allocator, clock *tokenClock,
+			_ workspace.Compute,
+		) {
+			clock.advance(3 * time.Minute)
+		}, want: errors.New("outlasted its bound")},
+		"its clock stepped back": {between: func(_ *testing.T, _ *alloc.Allocator, clock *tokenClock,
+			_ workspace.Compute,
+		) {
+			clock.advance(-time.Minute)
+		}, want: errors.New("outlasted its bound")},
+		"its compute proved gone": {between: func(t *testing.T, a *alloc.Allocator, _ *tokenClock,
+			cmp workspace.Compute,
+		) {
+			t.Helper()
+
+			if err := a.MarkComputeGone(t.Context(), cmp.ID, cmp.Epoch, workspace.ProofInventoryAbsent, ""); err != nil {
+				t.Errorf("MarkComputeGone: %v", err)
+			}
+		}, want: alloc.ErrComputeHomeNotOwed},
+	} {
+		clock := &tokenClock{t: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
+		homes := &fencedCephHomes{fakeCephHomes: &fakeCephHomes{place: cephPlace}}
+
+		ctl, a, wire, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+			Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
+			workspacectl.WithClock(clock.now), workspacectl.WithHomes(homes))
+
+		homes.a = a
+
+		wire.mu.Lock()
+		wire.homes = []string{config.HomesCephFS}
+		wire.mu.Unlock()
+
+		if c.between != nil {
+			homes.between = func(cmp workspace.Compute) { c.between(t, a, clock, cmp) }
+		}
+
+		createdWorkspace(t, ctl, a, "fenced")
+		passes(t, ctl, 1)
+
+		homes.mu.Lock()
+		made, refused := homes.made, homes.refused
+		homes.mu.Unlock()
+
+		switch {
+		case c.want == nil && (made == 0 || refused != nil):
+			t.Errorf("%s: %d keys made, the fence answering %v; want the key made", what, made, refused)
+		case c.want != nil && (made != 0 || refused == nil):
+			t.Errorf("%s: %d keys made, the fence answering %v; want none, the fence refusing", what, made, refused)
+		case c.want != nil && !errors.Is(refused, c.want) && !strings.Contains(fmt.Sprint(refused), c.want.Error()):
+			t.Errorf("%s: the fence answered %v; want %v", what, refused, c.want)
+		}
+
+		if c.want != nil && wire.count(nodeapi.CommandWorkspaceLaunch) != 0 {
+			t.Errorf("%s: a launch was sent with a key its fence refused", what)
+		}
+	}
+}
+
+// PinWhere answers Where, pinning nothing: a fake has one cluster.
+func (f *fakeCephHomes) PinWhere(ctx context.Context) (context.Context, string, error) {
+	where, err := f.Where(ctx)
+
+	return ctx, where, err
 }

@@ -26,6 +26,8 @@ import (
 func TestAGainedWorkspaceCapabilityReachesThePlane(t *testing.T) {
 	t.Parallel()
 
+	const gainedVolume = int64(1) << 35
+
 	var (
 		mu   sync.Mutex
 		seen []*nodeapi.WorkspaceCapability
@@ -79,7 +81,7 @@ func TestAGainedWorkspaceCapabilityReachesThePlane(t *testing.T) {
 					return &nodeapi.WorkspaceCapability{Store: "ceph:s/p", Builds: true}
 				}
 
-				return &nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true}
+				return &nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true, VolumeBytes: gainedVolume}
 			},
 		})
 	}()
@@ -107,9 +109,11 @@ func TestAGainedWorkspaceCapabilityReachesThePlane(t *testing.T) {
 
 	ready.Store(true)
 
+	// THE SIZE ITS CHECKOUTS ARE CREATED AT IS PART OF THE GAIN (#516): a node that runs workspaces
+	// only once ready says it only then.
 	waitUntil(t, "a registration carrying the gain", func() bool {
 		for _, w := range registered() {
-			if w != nil && w.Runs && w.Builds {
+			if w != nil && w.Runs && w.Builds && w.VolumeBytes == gainedVolume {
 				return true
 			}
 		}

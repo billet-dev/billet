@@ -213,6 +213,13 @@ func (c *Client) Reap( //nolint:nonamedreturns // the deferred release reports t
 	plan []Reapable,
 	retention Retention,
 ) (removed []string, err error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return nil, pinErr
+	}
+
 	name, _, _ := strings.Cut(strings.TrimSpace(image), "@")
 	if name == "" {
 		return nil, fmt.Errorf("ceph: no image to reap generations of")
@@ -361,7 +368,8 @@ func (c *Client) Reap( //nolint:nonamedreturns // the deferred release reports t
 		// what is still needed. A dead generation's key would have kept its kernel
 		// alive forever, which is the opposite of what reaping is for.
 		c.removeGenerationMetadata(ctx, name, gen.Name,
-			VerifiedKey, RunnerVersionKey, KernelKey, GuestContractKey, ComponentsKey, ChromeKey, ArchKey)
+			VerifiedKey, RunnerVersionKey, KernelKey, GuestContractKey, ComponentsKey, ChromeKey, ChromeRefusedKey,
+			ArchKey)
 
 		removed = append(removed, gen.Name)
 	}

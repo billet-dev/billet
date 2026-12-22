@@ -59,7 +59,8 @@ const (
 	// CommandGoldenDisks lists the golden families a host's store holds.
 	CommandGoldenDisks CommandKind = "golden_disks"
 	// CommandGoldenReclaim removes golden families from a host's store, on the
-	// ledger's proof that nothing names them.
+	// ledger's proof that nothing names them; from VersionGoldenStorage only from the
+	// store its Store names, where it names one.
 	CommandGoldenReclaim CommandKind = "golden_reclaim"
 	// CommandNodeFingerprint asks a host its compatibility fingerprint for an image.
 	CommandNodeFingerprint CommandKind = "node_fingerprint"
@@ -106,6 +107,16 @@ const (
 	// #1587): it changes nothing, and WorkspaceResult.Hosts carries the engine's record, the
 	// guest's word.
 	CommandBrowserHosts CommandKind = "browser_hosts"
+	// CommandHomeEmpty asks a node that attaches EFS homes to empty one owner's home through
+	// that owner's own access point (VersionHomeEmpty, #1465), the home a removal the ledger
+	// admitted names: everything under its root removed, within the node's bound, and
+	// WorkspaceResult.HomeEmptied says what became of it. It touches no workspace.
+	CommandHomeEmpty CommandKind = "home_empty"
+	// CommandLostRootDiscard asks a host to discard the root disk of a compute lost with another host of its
+	// store (VersionLostRootDiscard, #2336): Compute names it, Store the store it is in, and Generations the
+	// suspensions it may carry that the ledger says are finished with. The host refuses while anything has the
+	// disk open or was cloned from it, or it carries anything else, and OK is its proof the disk is gone.
+	CommandLostRootDiscard CommandKind = "lost_root_discard"
 )
 
 // IsWorkspaceCommand reports whether a kind is one of the workspace or golden
@@ -118,7 +129,7 @@ func IsWorkspaceCommand(k CommandKind) bool {
 		CommandGoldenRemove, CommandGoldenDisks, CommandGoldenReclaim, CommandNodeFingerprint,
 		CommandWorkspaceFind, CommandWorkspaceDeliver, CommandBrowserLaunch, CommandBrowserSave,
 		CommandWorkspaceDestroySaved, CommandWorkspaceClone, CommandHomesProbe, CommandGoldenHeld, CommandBrowserProbe,
-		CommandBrowserHosts:
+		CommandBrowserHosts, CommandHomeEmpty, CommandLostRootDiscard:
 		return true
 	default:
 		return false
@@ -162,6 +173,11 @@ type WorkspaceCapability struct {
 	// its probe silent past an hour, or its record unreadable: #1509). Absent, it learns
 	// none.
 	OwnAddress string `json:"own_address,omitempty"`
+	// VolumeBytes is the size its node creates a workspace's checkout at, its
+	// node.firecracker.workspace_volume rounded up to a whole MiB as the store creates it, from
+	// VersionWorkspaceVolumeBytes (#516), which the plane records on the node. Absent or 0, it
+	// says no size, which the plane records as one it cannot tell.
+	VolumeBytes int64 `json:"volume_bytes,omitempty"`
 }
 
 // What a capability's OwnAddress says (#1437), spelled as the ledger records them
@@ -261,7 +277,8 @@ type WorkspaceCommand struct {
 	ViewWorkspace string `json:"view_workspace,omitempty"`
 	ViewSnap      string `json:"view_snap,omitempty"`
 	Branch        string `json:"branch,omitempty"`
-	// Generations are a destroyed workspace's generations to discard.
+	// Generations are a destroyed workspace's generations to discard, or those a lost root may carry
+	// (CommandLostRootDiscard).
 	Generations []string `json:"generations,omitempty"`
 	// KeepVolume, from VersionDiscardKeepVolume, says a discard discards only the generations
 	// it names and keeps the workspace's checkout (#1688): a recovery's, whose workspace
@@ -269,8 +286,14 @@ type WorkspaceCommand struct {
 	KeepVolume bool `json:"keep_volume,omitempty"`
 	// Store is the store a workspace's checkout is in, ceph:<fsid>/<pool>, on its start
 	// and its discard from VersionWorkspaceStore (#1085): a node on another refuses
-	// either.
+	// either. On a golden's build, share, fetch and fingerprint, and a browser session's start, the store the golden is in
+	// (#2397), which a node binds each to; a node from before ignores it and answers as it did.
 	Store string `json:"store,omitempty"`
+	// RootHeld, from VersionGoldenRootHold, says a golden build's node holds its root to RootReserved bytes and
+	// to the store Store names, refusing before anything is cloned a root past it or another store (#516 stage
+	// 4c).
+	RootHeld     bool  `json:"root_held,omitempty"`
+	RootReserved int64 `json:"root_reserved,omitempty"`
 	// Builders are the golden families a reclaim removes.
 	Builders []string `json:"builders,omitempty"`
 	// Network is a workspace's egress list and preview ports, which every launch,
@@ -338,6 +361,74 @@ type WorkspaceCommand struct {
 	// (VersionHomesProbe): billet's check access point and its mount-only credential.
 	// Only that command carries it.
 	HomeProbe *HomeProbe `json:"home_probe,omitempty"`
+	// HomeEmpty is the home a CommandHomeEmpty empties (VersionHomeEmpty, #1465): its owner's
+	// access point and a credential minted for it alone. Only that command carries it.
+	HomeEmpty *HomeEmpty `json:"home_empty,omitempty"`
+}
+
+// HomeEmpty is an owner's EFS home as a removal empties it (#1465): the file system, its
+// mount targets, the owner's own access point and a credential its session policy confines
+// to that access point, which the file system's policy lets reach nothing else.
+type HomeEmpty struct {
+	EFS *EFSHomeDelivery `json:"efs"`
+	// NotAfter is when the node stops emptying, on the plane's clock, and a command it takes at or
+	// after it is refused unstarted: the plane records it before it sends the command, so no
+	// emptying is running past the window its removal's abandonment waits out.
+	NotAfter time.Time `json:"not_after"`
+}
+
+// LogValue renders a home to empty without its credential.
+func (h HomeEmpty) LogValue() slog.Value {
+	if h.EFS == nil {
+		return slog.GroupValue()
+	}
+
+	return slog.GroupValue(slog.Any("efs", *h.EFS))
+}
+
+// Check refuses a home a node could not empty as written. Its words name a field, never a
+// credential.
+func (h HomeEmpty) Check() error {
+	switch {
+	case h.EFS == nil:
+		return errors.New("a home to empty names no EFS file system")
+	case h.NotAfter.IsZero():
+		return errors.New("a home to empty does not say when its emptying ends")
+	}
+
+	return h.EFS.check()
+}
+
+// What became of a home a node was asked to empty (HomeEmptied.Outcome): a closed set.
+const (
+	// HomeEmptyDone is a home whose root was read back holding nothing.
+	HomeEmptyDone = "emptied"
+	// HomeEmptyPartial is a home whose emptying ran out of its bound with more left: asked
+	// again, it goes on.
+	HomeEmptyPartial = "partial"
+	// HomeEmptyStuck is a home holding an entry the node could not remove, which asked again
+	// it would not either.
+	HomeEmptyStuck = "stuck"
+)
+
+// HomeEmptiedAnswer is what a node answers a CommandHomeEmpty (#1465): one outcome of the
+// closed set, and how many entries it removed. Anything the node could not tell (its
+// tunnel, its mount, a read of the root) is the command's error, never an outcome.
+type HomeEmptiedAnswer struct {
+	Outcome string `json:"outcome"`
+	Removed int64  `json:"removed"`
+}
+
+// Check refuses an answer outside the closed set.
+func (a HomeEmptiedAnswer) Check() error {
+	switch {
+	case a.Outcome != HomeEmptyDone && a.Outcome != HomeEmptyPartial && a.Outcome != HomeEmptyStuck:
+		return errors.New("a home's emptying answered an outcome billet does not define")
+	case a.Removed < 0:
+		return errors.New("a home's emptying answered a count below none")
+	}
+
+	return nil
 }
 
 // HomeProbe is a node's tunnel's proof as the plane asks it: the deployment's EFS file
@@ -603,7 +694,7 @@ func (ds WorkspaceDeliveries) Has(kind string) bool {
 func (c WorkspaceCommand) LogValue() slog.Value {
 	return slog.GroupValue(slog.String("compute", c.Compute), slog.String("workspace", c.Workspace),
 		slog.Any("deliveries", c.Deliveries.Kinds()), slog.Bool("home", c.Home != nil),
-		slog.Bool("home_probe", c.HomeProbe != nil))
+		slog.Bool("home_probe", c.HomeProbe != nil), slog.Bool("home_empty", c.HomeEmpty != nil))
 }
 
 // DeliveryRepositoryToken is a workspace's repository token (#1001, ADR-017): an
@@ -1268,7 +1359,27 @@ type GoldenDisk struct {
 	Snapshot   string `json:"snapshot,omitempty"`
 	Scope      string `json:"scope,omitempty"`
 	Shared     bool   `json:"shared,omitempty"`
+	// Bytes is the size of its disk's generation as the store provisioned it, 0 for none read
+	// (VersionGoldenStorage, #516 stage 4).
+	Bytes int64 `json:"bytes,omitempty"`
 }
+
+// RootRefusal is why a golden build's node refused its root before anything was cloned (VersionGoldenRootHold,
+// #516 stage 4c).
+type RootRefusal string
+
+const (
+	// RootOverReservation is a root, its image's generation grown to its requested size, past what the build
+	// reserved.
+	RootOverReservation RootRefusal = "root_over_reservation"
+	// RootStoreMismatch is a node whose store is not the one the build was placed in.
+	RootStoreMismatch RootRefusal = "store_mismatch"
+	// RootUnmeasured is a root whose generation's size, or whose node's store, the node could not read: not
+	// attempted, and asked again.
+	RootUnmeasured RootRefusal = "root_unmeasured"
+	// RootUnheld is a node whose provider holds no golden build's root.
+	RootUnheld RootRefusal = "root_unheld"
+)
 
 // WorkspaceResult is what a workspace or golden command answers beyond OK.
 //
@@ -1276,6 +1387,14 @@ type GoldenDisk struct {
 // an outcome read out of prose is how a reworded error releases capacity a VMM is
 // still using.
 type WorkspaceResult struct {
+	// RootBytes, from VersionRootBytes, is the size of the root disk a found running VMM holds, read
+	// from its device (#516): its golden's disk size, which the plane records on the golden. 0 where
+	// none was read.
+	RootBytes int64 `json:"root_bytes,omitempty"`
+	// CheckoutBytes, from VersionWorkspaceVolumeBytes, is the size of a workspace's checkout as
+	// a launch or a fork that started it, or a find of its VMM, read it from its device (#516):
+	// the size it was created at, which the plane records as its charge. 0 where none was read.
+	CheckoutBytes int64 `json:"checkout_bytes,omitempty"`
 	// Hold is golden_held's answer (VersionApplicationGolden, #518).
 	Hold *GoldenHold `json:"hold,omitempty"`
 	// Stopped says a destroy or a suspend proved the VMM gone (provider.TeardownStopped),
@@ -1302,7 +1421,8 @@ type WorkspaceResult struct {
 	// Aborted says a failed suspend was undone and the original VMM runs on.
 	Aborted bool `json:"aborted,omitempty"`
 	// AbortedFor, from VersionSuspendAgentBusy, is why an aborted suspend's guest refused it,
-	// from a closed set: AbortedForAgent alone, or empty for any other reason (#1682).
+	// from a closed set: AbortedForAgent (#1682), AbortedForGuest from VersionSuspendGuestNotReady
+	// (#2186), or empty for any other reason.
 	AbortedFor string `json:"aborted_for,omitempty"`
 	// Holders, from VersionSuspendHolders, are the processes holding its owner's home that a
 	// suspend's guest refused it for, and EndedHolders those it ended at its asking, whether or
@@ -1358,6 +1478,16 @@ type WorkspaceResult struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 	// Disks are the golden families a store holds.
 	Disks []GoldenDisk `json:"disks,omitempty"`
+	// Listed says a listing of golden families (CommandGoldenDisks) enumerated the store WorkspaceCommand.Store
+	// named, whole, its store identity the same before and after (VersionGoldenListingProof, #516 stage 4b).
+	Listed bool `json:"listed,omitempty"`
+	// RootRefused is why a golden build's node refused its root before anything was cloned
+	// (VersionGoldenRootHold, #516 stage 4c), from a closed set: RootOverReservation, RootStoreMismatch or
+	// RootUnheld, beside NothingStarted, or RootUnmeasured, beside NotAttempted too. RootNeeded is what a root past its reservation needs, and
+	// RootGeneration the generation its image resolved to.
+	RootRefused    RootRefusal `json:"root_refused,omitempty"`
+	RootNeeded     int64       `json:"root_needed,omitempty"`
+	RootGeneration string      `json:"root_generation,omitempty"`
 	// Reclaimed are the families a reclaim removed.
 	Reclaimed []string `json:"reclaimed,omitempty"`
 	// Browser is a browser session's start (CommandBrowserLaunch).
@@ -1408,6 +1538,9 @@ type WorkspaceResult struct {
 	// Probes, from VersionHomesProbe, is each mount target's outcome, in the order the
 	// probe named them, which only CommandHomesProbe answers.
 	Probes []HomeProbeTarget `json:"probes,omitempty"`
+	// HomeEmptied, from VersionHomeEmpty, is what became of a home a node was asked to empty,
+	// which only CommandHomeEmpty answers (#1465).
+	HomeEmptied *HomeEmptiedAnswer `json:"home_emptied,omitempty"`
 	// ForkRefused, from VersionForkRefusals, is a view or a fork the host refused for a
 	// reason that will not pass if asked again, one of ForkRefusals (#1150): the control
 	// plane ends the fork. Only CommandWorkspaceView and CommandWorkspaceFork answer it.

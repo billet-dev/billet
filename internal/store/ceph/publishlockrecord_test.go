@@ -319,3 +319,73 @@ func TestAnImportRecordsTheHeadItWritesBeforeItMapsIt(t *testing.T) {
 		t.Error("the head was mapped before the import recorded writing it")
 	}
 }
+
+// A PUBLISH LOCK IS RELEASED IN THE STORE IT WAS TAKEN IN, OR NOT AT ALL (#2397): its release is bound to that
+// store whatever context it is handed, its every command sent that cluster's monitors, and a release that cannot
+// be bound there removes nothing, its cookie abandoned for this process's next attempt.
+func TestAPublishLockIsReleasedInTheStoreItWasTakenIn(t *testing.T) {
+	t.Parallel()
+
+	f := &importFake{}
+	c := importClient(t, f)
+
+	lock, err := c.TakePublishLock(t.Context(), importAt)
+	if err != nil {
+		t.Fatalf("TakePublishLock: %v", err)
+	}
+
+	if lock.store == "" {
+		t.Fatal("the lock recorded no store it was taken in")
+	}
+
+	// HANDED A CONTEXT BOUND TO NOTHING: bound again, to the lock's store, its every command sent that store's
+	// monitors, and the lock removed.
+	before := len(f.calls)
+
+	if err := lock.Release(t.Context()); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	removed := false
+
+	for _, call := range f.calls[before:] {
+		if !slices.Contains(call, "-m") {
+			t.Errorf("the release ran %v unbound", call)
+		}
+
+		if slices.Contains(call, "lock") && slices.Contains(call, "rm") {
+			removed = true
+		}
+	}
+
+	if !removed {
+		t.Errorf("the release removed no lock; it ran %v", f.calls[before:])
+	}
+
+	// ITS STORE NOT THIS CLIENT'S NOW: nothing removed.
+	moved := &importFake{}
+	c = importClient(t, moved)
+
+	lock, err = c.TakePublishLock(t.Context(), importAt)
+	if err != nil {
+		t.Fatalf("TakePublishLock: %v", err)
+	}
+
+	// TAKEN IN ANOTHER STORE THAN THIS CLIENT'S, as a handle carried from before a move would be.
+	lock.store = "ceph:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/billet-cache"
+	before = len(moved.calls)
+
+	if err := lock.Release(t.Context()); !errors.Is(err, ErrStoreElsewhere) {
+		t.Fatalf("a lock released in a store it was not taken in answered %v, want it refused as elsewhere", err)
+	}
+
+	for _, call := range moved.calls[before:] {
+		if slices.Contains(call, "lock") || slices.Contains(call, "image-meta") {
+			t.Errorf("a release that could not be bound ran %v", call)
+		}
+	}
+
+	if !c.wasAbandoned(lock.image, lock.cookie) {
+		t.Error("a release that could not be bound left its cookie unabandoned, for this process's next attempt")
+	}
+}

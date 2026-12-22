@@ -110,7 +110,8 @@ func (db *DB) ForgetScaleSet(ctx context.Context, target, group, label string) e
 
 // ForgetKeptAssignments ends every kept assignment of a scale set GitHub acknowledged
 // deleting, by its target's GitHub path and its id (migration 108, #950), and returns
-// how many it ended. GitHub sends no cancellation for an assignment of a scale set
+// how many it ended, its tombstones forgotten too and not counted (#1201). GitHub sends no
+// cancellation for an assignment of a scale set
 // that is gone: at its pickup deadline it assigns the job again wherever a scale set
 // has its label (measured, assignment-protocol.md U9), so nothing else would ever end
 // the row.
@@ -120,17 +121,49 @@ func (db *DB) ForgetKeptAssignments(ctx context.Context, target string, scaleSet
 	err := db.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
 
-		ended, err = WriteQueries(tx).ForgetKeptAssignments(ctx, ledgerdb.ForgetKeptAssignmentsParams{
+		endedAt, err := WriteQueries(tx).ForgetKeptAssignments(ctx, ledgerdb.ForgetKeptAssignmentsParams{
 			Target: strings.ToLower(target), ScaleSetID: scaleSetID,
 		})
 		if err != nil {
 			return fmt.Errorf("state: forget the kept assignments of scale set %d: %w", scaleSetID, err)
 		}
 
+		ended = 0
+		for _, at := range endedAt {
+			if at == "" {
+				ended++
+			}
+		}
+
 		return nil
 	})
 
 	return ended, err
+}
+
+// AllScaleSets returns every scale set billet recorded creating, whatever its target, through View
+// as ScaleSets reads.
+func (db *DB) AllScaleSets(ctx context.Context) ([]ScaleSetRecord, error) {
+	var rows []ledgerdb.ListAllScaleSetsRow
+
+	if err := db.View(ctx, func(q Querier) error {
+		var err error
+
+		rows, err = ReadQueries(q).ListAllScaleSets(ctx)
+
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("state: list every scale set: %w", err)
+	}
+
+	out := make([]ScaleSetRecord, 0, len(rows))
+
+	for _, r := range rows {
+		out = append(out, ScaleSetRecord{Target: r.Org, RunnerGroup: r.RunnerGroup, Label: r.Label,
+			ID: int(r.ScaleSetID)})
+	}
+
+	return out, nil
 }
 
 // ScaleSets returns every scale set billet recorded creating for one target.

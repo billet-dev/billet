@@ -9,6 +9,10 @@ package nodeplane
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -110,11 +114,20 @@ type Plane struct {
 	// said they will never poll again. adoptOwnershipLocked hands what one of them
 	// owned to the node's next process when that process's inventory holds it.
 	withdrawn map[string]map[string]bool
+	// custodyHashes is each registered process's custody hash, by its node and incarnation
+	// (VersionPredecessorCustody, #2332), never by incarnation alone, which is no secret and
+	// another node could register under: what a later process of its host proves a lease it was
+	// given is the host's own by. Copied onto each ownership record as it is written, so pruning a
+	// process no longer current that owns nothing loses no proof.
+	custodyHashes map[[2]string][sha256.Size]byte
 
-	log  *slog.Logger
-	now  func() time.Time
-	ttl  time.Duration
-	poll time.Duration
+	log *slog.Logger
+	now func() time.Time
+	// markerIssuer is the id on every inventory marker this plane gives (#1163); it dates a list
+	// only by a marker carrying it.
+	markerIssuer string
+	ttl          time.Duration
+	poll         time.Duration
 	// commandTimeout bounds a caller's wait, NOT the node's work. Expiring it
 	// says the outcome is unknown, never that nothing happened.
 	commandTimeout time.Duration
@@ -192,9 +205,12 @@ type Plane struct {
 	// runnerGolden is the runner golden a launch of a tier that starts from a snapshot names (#939),
 	// none booting its runner cold.
 	runnerGolden func(ctx context.Context, t config.Tier, node string, vcpu int, memory config.ByteSize) (
-		*nodeapi.RunnerGolden, error)
+		*nodeapi.RunnerGolden, string, error)
 	// runnerGoldenStale is told the golden a launch named that its node refused as stale (#939).
 	runnerGoldenStale func(golden string)
+	// onRegistered, if set, is told each registered node whose registrations under way have all
+	// settled (#2279), so a pass it wakes finds its target; it must return at once.
+	onRegistered func(node string)
 	// homes is the deployment's credential homes backend (WithHomes), "" for none.
 	homes string
 	// requireOwnAddress holds a workspace's start, a browser session's and a golden build's to a
@@ -298,8 +314,19 @@ func (p *Plane) finishRegistration(node string, intent registrationIntent) {
 	} else {
 		p.registering[node]--
 	}
+
+	// THE LAST REGISTRATION UNDER WAY SETTLED, AND THE NODE IS REGISTERED: its target is there
+	// again, which WorkspaceTargetOf hid while any registration of it was under way, so it is told,
+	// with nothing held. After an accepted registration, and after a refused one of a node already
+	// registered, whose pass may have skipped it meanwhile; never a node that is not registered.
+	_, still := p.registering[node]
+	tell := !still && p.nodes[node] != nil && p.onRegistered != nil
 	p.mu.Unlock()
 	intent.guard.Unlock()
+
+	if tell {
+		p.onRegistered(node)
+	}
 }
 
 // node is one registered compute host.
@@ -329,6 +356,9 @@ type node struct {
 	forks bool
 	// site is where its newest registration said the machine is, "" for none.
 	site string
+	// goldenStore is the store its newest registration said its goldens are in, "" for none: a launch
+	// naming a runner golden is delivered with it only to a process on the golden's store (#2397).
+	goldenStore string
 	// ownAddress is what its newest registration said of refusing its own public address
 	// (#1437), as negotiatedWorkspaces reads it: under the deployment's requirement a
 	// workspace's start, a browser session's and a golden build's go only to a process that
@@ -352,6 +382,9 @@ type node struct {
 	// merely because some inventory exists.
 	inventoryKnown bool
 	inventory      map[string]bool
+	// question is what an idle stop asks of this process's upgrade claim under this registration
+	// (#2346), gone with either.
+	question claimQuestion
 
 	// ledgerEpoch is the fencing token the ledger gave this registration.
 	//
@@ -417,10 +450,15 @@ type abandonedCmd struct {
 	// leaseID is a launch's lease, for a late failure, which ends that lease's
 	// ownership and no other of its request's.
 	leaseID string
+	// fenced is a command dispatched to one process (pending.expectedIncarnation), whose
+	// late answer is accepted only from the process that took it (#2362).
+	fenced bool
 }
 
 // rememberAbandoned records a command the plane gave up waiting for.
-func (n *node) rememberAbandoned(cmd nodeapi.Command, takenBy string, at time.Time, ownersBefore uint64) {
+func (n *node) rememberAbandoned(cmd nodeapi.Command, takenBy string, at time.Time, ownersBefore uint64,
+	fenced bool,
+) {
 	// ONLY THE KINDS WHOSE LATE ANSWER MEANS SOMETHING. A sweep or a tend result
 	// arriving late tells the plane nothing it acts on, and letting them share a
 	// bounded budget with launches and destroys let a burst of them EVICT a
@@ -459,6 +497,7 @@ func (n *node) rememberAbandoned(cmd nodeapi.Command, takenBy string, at time.Ti
 		requestID:    cmd.RequestIDOf(),
 		at:           at,
 		ownersBefore: ownersBefore,
+		fenced:       fenced,
 	}
 	if cmd.Lease != nil {
 		entry := n.abandoned[cmd.ID]
@@ -496,6 +535,14 @@ type pending struct {
 	// delivery: a command carrying a home and its credential goes only to a process
 	// that said it attaches that backend. Empty means the command carries no home.
 	home string
+	// goldenStore is the store the runner golden this launch names is in, and goldenWire the oldest wire that
+	// restores it, checked at delivery (#2397): a process on another store, or below the wire, is given the
+	// launch without it, and boots its runner cold.
+	goldenStore string
+	goldenWire  int
+	// needsStore is the store of the golden a workspace command is of, checked at delivery (#2397): a process
+	// registered on another, or naming none, is not given it. Empty holds nothing.
+	needsStore string
 	// needsForks holds a view, a release or a fork to a process that said it forks,
 	// checked again at delivery: an older replacement of a host that forks and does not
 	// suspend would be asked of a backend that never said it can.
@@ -558,6 +605,15 @@ type leaseOwner struct {
 	// seq is when a launch's delivery made this record (Plane.ownerSeq), and zero
 	// for one an adoption or a claim made, which every destroy of its request ends.
 	seq uint64
+	// custodyHash is the custody hash the owning process registered with, zero when it
+	// registered none: what a later process of its host proves the lease is the host's
+	// own by (#2332).
+	custodyHash [sha256.Size]byte
+	// proved is a record a proved custody claim made (#2340): the lease is the claimant's on the
+	// proof that its host holds the compute, and no other process of its node may act on it, its
+	// current one included, which may hold it by an adoption (AuthorizeLease), so exactly one renews
+	// it. A plain claim (#685) is the claimant's word alone and locks nobody out.
+	proved bool
 }
 
 // Option configures a Plane.
@@ -720,6 +776,9 @@ func WithCommandTimeout(d time.Duration) Option {
 	}
 }
 
+// Deployment is the deployment identity this plane was built with: the one its controller claimed the ledger as.
+func (p *Plane) Deployment() string { return p.deployment }
+
 // New builds a Plane.
 func New(log *slog.Logger, deployment string, leaseTTL time.Duration, opts ...Option) *Plane {
 	p := &Plane{
@@ -738,6 +797,11 @@ func New(log *slog.Logger, deployment string, leaseTTL time.Duration, opts ...Op
 	}
 
 	p.channels.claim = p.claimDial
+
+	// AN ID OF THIS PLANE'S OWN for the markers it gives (#1163), so it dates a list only by one on
+	// its own clock: a reading of the system's random source, which a plane started again or another
+	// controller never shares.
+	p.markerIssuer = rand.Text()
 
 	return p
 }
@@ -997,7 +1061,11 @@ type Registrar interface {
 	// The epoch fences it: an overtaken registration must not terminalize a lease
 	// a newer one has just vouched for, using a listing taken before that
 	// container was visible.
-	ResolveQuarantineFor(ctx context.Context, node string, running []string, epoch int64) (int, error)
+	ResolveQuarantineFor(ctx context.Context, node string, running []string, epoch int64,
+		listed time.Time) (int, error)
+	// InventoryMark is now on the clock ResolveQuarantineFor judges a list's date against, the
+	// ledger's: every marker this plane gives and every arrival it dates is read from it (#1163).
+	InventoryMark() time.Time
 
 	// SettleCompletionOnTerminalLease records GitHub's outcome against a lease
 	// something else has already settled, and reports whether it was. It never
@@ -1071,12 +1139,20 @@ func WithImageAcceptance(accepted []config.ImageComponent) Option {
 }
 
 // WithRunnerGoldens gives the plane what a launch of a tier that starts from a snapshot names as
-// its runner's golden on a host (#939, workspacectl.RunnerGoldenFor); without it every runner boots
-// cold.
+// its runner's golden on a host, and the store that golden is in (#939, workspacectl.RunnerGoldenFor);
+// without it every runner boots cold.
 func WithRunnerGoldens(golden func(ctx context.Context, t config.Tier, node string, vcpu int,
-	memory config.ByteSize) (*nodeapi.RunnerGolden, error),
+	memory config.ByteSize) (*nodeapi.RunnerGolden, string, error),
 ) Option {
 	return func(p *Plane) { p.runnerGolden = golden }
+}
+
+// WithRegistered gives the plane what it tells of each registered node once its registrations under
+// way have all settled (#2279), accepted or refused: the workspace controller's kick, so a host's
+// fingerprints for the goldens it may restore are asked at once rather than at the controller's next
+// pass, which a registration under way hides the host from. It must return at once.
+func WithRegistered(told func(node string)) Option {
+	return func(p *Plane) { p.onRegistered = told }
 }
 
 // WithStaleRunnerGoldens gives the plane where it says a launch's named runner golden was refused stale
@@ -1286,7 +1362,7 @@ func (p *Plane) Register(
 	intent := p.beginRegistration(req.Node)
 	defer p.finishRegistration(req.Node, intent)
 
-	resp, err := p.register(ctx, req, intent, negotiated, nodeWire)
+	resp, err := p.register(ctx, req, intent, negotiated, nodeWire, "", nil)
 	if err == nil {
 		p.registered(req.Node)
 	}
@@ -1705,7 +1781,7 @@ func negotiatedGuestDisks(raw config.GuestDisks, negotiated int) config.GuestDis
 // here, so this cannot be reached by a request that has not already been judged.
 func (p *Plane) register(
 	ctx context.Context, req nodeapi.RegisterRequest, intent registrationIntent,
-	negotiated int, nodeWire nodeapi.Range,
+	negotiated int, nodeWire nodeapi.Range, custodyHash string, proved map[string]ProvedOwner,
 ) (nodeapi.RegisterResponse, error) {
 	if req.InventoryKnown && p.registrar != nil {
 		if err := checkInventoryPlacement(ctx, req.Node, req.Instances, p.registrar); err != nil {
@@ -1775,12 +1851,19 @@ func (p *Plane) register(
 		// node the plane will never send one.
 		capability := negotiatedWorkspaces(req.Workspaces, negotiated)
 		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = capability.Runs, capability.Builds, capability.Store
+
+		// ITS CUSTODY HASH, KEPT IN THE LEDGER WITH IT (#2340), so a predecessor's lease stays provable
+		// across this controller's restart. Only one the plane can read.
+		if h, ok := parseCustodyHash(custodyHash); ok {
+			reg.CustodyHash = hex.EncodeToString(h[:])
+		}
 		reg.SaidRunsWorkspaces = capability.Runs
 		reg.SuspendsWorkspaces, reg.ForksWorkspaces = capability.Suspends, capability.Forks
 		reg.SaidSuspends = capability.Runs && req.Workspaces != nil && req.Workspaces.Suspends &&
 			negotiated >= nodeapi.VersionWorkspaceSuspends
 		reg.RunsBrowsers = capability.Browsers
 		reg.OwnAddress = ownAddressSaid(req, capability)
+		reg.WorkspaceVolumeBytes = capability.VolumeBytes
 		reg.GuestImages, reg.GuestImagesKnown = negotiatedGuestImages(req, negotiated,
 			guestImagesAsked(slices.Collect(maps.Values(p.tiers)), req))
 
@@ -1914,7 +1997,8 @@ func (p *Plane) register(
 		// superseded before it reports, and discarding that late result leaves the
 		// ownership record alive after that process exits, so the plane reports custody
 		// forever for a container that has already been removed.
-		n.rememberAbandoned(pend.cmd, pend.incarnation, p.now(), pend.ownersBefore)
+		n.rememberAbandoned(pend.cmd, pend.incarnation, p.now(), pend.ownersBefore,
+			pend.expectedIncarnation != "")
 
 		p.answerLocked(pend, nodeapi.CommandResult{
 			ID:      id,
@@ -1932,6 +2016,26 @@ func (p *Plane) register(
 	// absent header, arriving through registration instead.
 	if req.Incarnation != "" {
 		n.incarnation = req.Incarnation
+
+		// ITS CUSTODY HASH, where it sent one a plane can read (#2332). An unreadable one is
+		// none: its leases are then the host's own to no later process, as before.
+		if h, ok := parseCustodyHash(custodyHash); ok {
+			if p.custodyHashes == nil {
+				p.custodyHashes = make(map[[2]string][sha256.Size]byte)
+			}
+
+			// THE FIRST SAID FOR THE PROCESS STANDS (#2345), as the ledger's does.
+			if known := p.custodyHashes[[2]string{req.Node, req.Incarnation}]; known == ([sha256.Size]byte{}) {
+				p.custodyHashes[[2]string{req.Node, req.Incarnation}] = h
+			}
+		}
+
+		p.pruneCustodyHashesLocked()
+
+		// THE FENCES A PROVED CLAIM PUT ON THIS NODE'S LEASES (#2345), restored under the lock that
+		// makes the registrant current, before its inventory is adopted: there is no moment in which
+		// it is current and a lease fenced to another process is not.
+		p.restoreProvedLocked(req.Node, proved)
 	}
 	// THE NEGOTIATED VERSION IS KEPT IN BOTH PLACES, and they answer different
 	// questions. The ledger's copy is what `billet status` reads, since that runs
@@ -1962,6 +2066,7 @@ func (p *Plane) register(
 	// keeps the name's process, and so its site (a browser session's start is held to it).
 	if req.Incarnation != "" {
 		n.site = req.Site
+		n.goldenStore = negotiatedWorkspaces(req.Workspaces, negotiated).Store
 	}
 
 	if req.Incarnation != "" || negotiated < nodeapi.VersionHomes {
@@ -1993,25 +2098,81 @@ func (p *Plane) register(
 	// while a replacement is registering or a newer inventory is being adopted.
 	n.inventoryKnown = false
 	n.inventory = nil
+	// NOR DOES AN ANSWER GIVEN BEFORE IT say anything of this registration: its questions
+	// are void.
+	n.question = claimQuestion{}
 	if req.InventoryKnown {
+		adopt := true
+
 		if p.registrar != nil {
-			if freed, err := p.registrar.ResolveQuarantineFor(
-				ctx, req.Node, req.Instances, n.ledgerEpoch); err != nil {
+			freed, err := p.registrar.ResolveQuarantineFor(
+				ctx, req.Node, req.Instances, n.ledgerEpoch, registrationListed(negotiated, p.inventoryNow()))
+
+			switch {
+			case errors.Is(err, alloc.ErrQuarantineUnresolved):
 				// Best effort: failing registration over accounting cleanup would keep
 				// a healthy host out of the fleet. The exact inventory is still kept,
 				// and a completion retries the same fenced reconciliation before it can
 				// accept absence.
 				p.log.Warn("could not reconcile quarantined capacity with what this host "+
 					"reports running", "node", req.Node, "error", err)
-			} else if freed > 0 {
+			case err != nil:
+				// THE CLEANUP IS BEST EFFORT, THE AUTHORITY IS NOT (#1173), as at /reconcile.
+				// Any failure but one inside the resolver's transaction (the controller's
+				// claim lost or unreadable, its transaction not begun or not committed) is
+				// this controller's authority not established, and an inventory taken under
+				// it would be marked known for completions on a claim it may have lost. So
+				// it is left unknown, as a registration that carried none leaves it. The
+				// listed leases' ownership is still adopted on the wire, by the handler
+				// after this returns, as it must be for live compute the launched set
+				// leaves out; what is withheld is the inventory a completion trusts, and the
+				// takeover of a withdrawn process's leases that only a known one makes,
+				// both until a /reconcile is accepted.
+				p.log.Warn("could not establish this controller's authority to reconcile what this "+
+					"host reports running, so its inventory stays unknown", "node", req.Node, "error", err)
+
+				adopt = false
+			case freed > 0:
 				p.log.Info("freed capacity held for compute this host is no longer running",
 					"node", req.Node, "leases", freed)
 			}
 		}
-		p.adoptOwnershipLocked(req.Node, req.Incarnation, req.Instances, true, nil)
+
+		if adopt {
+			p.adoptOwnershipLocked(req.Node, req.Incarnation, req.Instances, true, nil)
+		}
 	}
 
 	return p.wireResponse(negotiated, req), nil
+}
+
+// inventoryNow is now on the clock a list's date is judged against (#1163): the registrar's, the
+// ledger's, which wrote every lease's expiry; this plane's own where it has none, which judges
+// nothing.
+func (p *Plane) inventoryNow() time.Time {
+	if p.registrar != nil {
+		return p.registrar.InventoryMark()
+	}
+
+	return p.now()
+}
+
+// inventoryMarker is a marker this plane gives (#1163): its own id and now on the ledger's clock.
+func (p *Plane) inventoryMarker() string {
+	return nodeapi.FormatListedAfter(p.markerIssuer, p.inventoryNow())
+}
+
+// registrationListed dates a registration's own list (#1163). From VersionInventoryDated it is
+// undated, zero: the node took it before this registration gave it any marker, so nothing on
+// this plane's clock is known to precede it, and it frees nothing from absence; the node's
+// first reconciliation carries the marker this registration answers. Below it a list is dated
+// by its arrival, as it always was.
+func registrationListed(negotiated int, arrived time.Time) time.Time {
+	if negotiated >= nodeapi.VersionInventoryDated {
+		return time.Time{}
+	}
+
+	return arrived
 }
 
 // wireResponse answers a registration with the version it settled on.
@@ -2033,6 +2194,10 @@ func (p *Plane) wireResponse(negotiated int, req nodeapi.RegisterRequest) nodeap
 
 	if negotiated >= nodeapi.VersionJobLogs {
 		res.LogIndexID = p.logIndexID
+	}
+
+	if negotiated >= nodeapi.VersionInventoryDated {
+		res.ListedAfter = p.inventoryMarker()
 	}
 
 	switch {
@@ -2142,6 +2307,10 @@ func (p *Plane) answerLocked(pend *pending, res nodeapi.CommandResult) {
 // reconciliation reasons about leases the other one owns.
 var ErrSuperseded = errors.New("nodeplane: another process is registered as this node")
 
+// ErrHeldElsewhere means another process of the asking node holds the lease on a custody claim
+// (#2340), so the asker, which adopted it, may not act on it and lets it go.
+var ErrHeldElsewhere = errors.New("nodeplane: another process of this node holds the lease")
+
 // ReconcileInventory frees capacity held for compute this host says it is not
 // running.
 //
@@ -2155,10 +2324,15 @@ var ErrSuperseded = errors.New("nodeplane: another process is registered as this
 // Fenced by the wire rather than by an epoch: this route refuses a superseded
 // incarnation, which is a stronger statement than the registration epoch — it is
 // about the process, not the registration.
+//
+// LISTED DATES THE LIST (#1163): from VersionInventoryDated the marker the process held before
+// it began it, ListedAfter's, which this plane reads and places on its own clock, and zero for
+// one it cannot read or place, which frees nothing from absence; below it the moment it
+// arrived, as it always was.
 func (p *Plane) ReconcileInventory(
-	ctx context.Context, node, incarnation string, running []string,
+	ctx context.Context, node, incarnation string, running []string, listedAfter string,
 ) (int, error) {
-	freed, err := p.reconcileInventory(ctx, node, incarnation, running)
+	freed, err := p.reconcileInventory(ctx, node, incarnation, running, listedAfter)
 	if err != nil {
 		return freed, err
 	}
@@ -2169,7 +2343,7 @@ func (p *Plane) ReconcileInventory(
 }
 
 func (p *Plane) reconcileInventory(
-	ctx context.Context, node, incarnation string, running []string,
+	ctx context.Context, node, incarnation string, running []string, listedAfter string,
 ) (int, error) {
 	if p.registrar == nil {
 		return 0, nil
@@ -2207,7 +2381,8 @@ func (p *Plane) reconcileInventory(
 	// transaction is also what proves this controller still holds the claim, so a
 	// failure before its body ran (the claim lost or unreadable, the transaction not
 	// begun) answers nothing and adopts nothing: could-not-tell is never yes.
-	freed, err := p.registrar.ResolveQuarantineFor(ctx, node, running, n.ledgerEpoch)
+	freed, err := p.registrar.ResolveQuarantineFor(ctx, node, running, n.ledgerEpoch,
+		reconcileListed(n.wireVersion, listedAfter, p.markerIssuer, p.inventoryNow()))
 
 	switch {
 	case errors.Is(err, alloc.ErrQuarantineUnresolved):
@@ -2221,6 +2396,26 @@ func (p *Plane) reconcileInventory(
 	p.adoptOwnershipLocked(node, incarnation, running, true, nil)
 
 	return freed, nil
+}
+
+// reconcileListed dates a reconciliation's list on this plane's clock (#1163): from
+// VersionInventoryDated the marker its process sent, where this plane, issuer, gave it; zero
+// where it sent none this plane can read, one another plane gave (another controller's, before
+// a failover, on a clock that may run ahead of this one's), or one later than now, which frees
+// nothing from absence; below it now, its arrival, as it always was. ALWAYS EARLY OR NOTHING:
+// a list is taken after its marker, so a date from one this plane gave is never later than the
+// list.
+func reconcileListed(wire int, listedAfter, issuer string, now time.Time) time.Time {
+	if wire < nodeapi.VersionInventoryDated {
+		return now
+	}
+
+	gave, listed, ok := nodeapi.ParseListedAfter(listedAfter)
+	if !ok || gave != issuer || listed.After(now) {
+		return time.Time{}
+	}
+
+	return listed
 }
 
 // forgetEndedAdoptions drops a withdrawn process's snapshot adoption on this node
@@ -2395,12 +2590,24 @@ func (p *Plane) forgetForRequestLocked(requestID int64, upTo uint64) {
 // forgetForRequestOn is forgetForRequest for a destroy asked of every node, each of
 // which took it at its own moment: a record on a node is forgotten up to when that
 // node took it, and one no delivery made (seq zero) wherever it is.
-func (p *Plane) forgetForRequestOn(requestID int64, upTo map[string]uint64) {
+func (p *Plane) forgetForRequestOn(requestID int64, upTo map[string]uint64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	proved := false
+
 	for id, owner := range p.owners {
 		if owner.requestID != requestID {
+			continue
+		}
+
+		// A PROVED CLAIM'S RECORD IS NEVER FORGOTTEN BY A BROADCAST'S ANSWERS (#2340): a claim that
+		// landed while the destroy was out moved it to its claimant, and the current process, told
+		// the lease is held elsewhere, lets its hold go and truthfully answers that it has nothing,
+		// which says nothing of the claimant's compute.
+		if owner.proved {
+			proved = true
+
 			continue
 		}
 
@@ -2408,6 +2615,8 @@ func (p *Plane) forgetForRequestOn(requestID int64, upTo map[string]uint64) {
 			delete(p.owners, id)
 		}
 	}
+
+	return !proved
 }
 
 // forgetOwnedBy drops a lease's record if it still names this process, and reports
@@ -2541,9 +2750,147 @@ func (p *Plane) AdoptOwnership(node, incarnation string, leaseIDs []string) {
 // launched set leaves quarantine out and a still-draining process would lose the
 // right to maintain or release that compute.
 func (p *Plane) AdoptOwnershipKeeping(node, incarnation string, leaseIDs []string, keep map[string]bool) {
+	p.AdoptOwnershipRestoring(node, incarnation, leaseIDs, keep, nil)
+}
+
+// ProvedOwner is a lease's claimant on a proved custody claim as the ledger keeps it (#2345): the
+// process, the request the lease was launched for, and the custody hash the process registered with.
+type ProvedOwner struct {
+	Incarnation string
+	RequestID   int64
+	CustodyHash [sha256.Size]byte
+}
+
+// AdoptOwnershipRestoring is AdoptOwnershipKeeping after a registration that restored the fences the
+// ledger keeps on the node's leases (proved, #2345, restored by register under the lock that made the
+// registrant current): a lease the ledger fences to another process that this plane holds as the
+// registrant's (its claimant withdrew) is marked the registrant's proved holding.
+func (p *Plane) AdoptOwnershipRestoring(
+	node, incarnation string, leaseIDs []string, keep map[string]bool, proved map[string]ProvedOwner,
+) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+
 	p.adoptOwnershipLocked(node, incarnation, leaseIDs, false, keep)
+
+	// A LEASE THE LEDGER FENCES TO ANOTHER PROCESS THAT THIS PLANE HOLDS AS THE REGISTRANT'S (its claimant
+	// withdrew) is the registrant's proved holding, as the ledger will record it, so the two agree.
+	if n := p.nodes[node]; n != nil && n.incarnation == incarnation {
+		for id, pr := range proved {
+			owner, ok := p.owners[id]
+			if !ok || owner.node != node || owner.incarnation != incarnation || owner.proved ||
+				pr.Incarnation == incarnation || pr.CustodyHash == ([sha256.Size]byte{}) {
+				continue
+			}
+
+			owner.proved = true
+			if owner.custodyHash == ([sha256.Size]byte{}) {
+				owner.custodyHash = p.custodyHashes[[2]string{node, incarnation}]
+			}
+
+			p.owners[id] = owner
+		}
+	}
+}
+
+// restoreProvedLocked restores the fences the ledger keeps on node's leases (#2345): each lease's proved
+// holder is its owner, marked proved, with its request and hash, where this plane holds no record of it or
+// only a guess (an adoption, with no request). A record this plane made is never replaced, and a move with
+// no recorded hash (before migration 181) is not restored, since no proof could ever lift its fence.
+func (p *Plane) restoreProvedLocked(node string, proved map[string]ProvedOwner) {
+	for id, pr := range proved {
+		p.restoreOneLocked(node, id, pr)
+	}
+}
+
+// restoreOneLocked is restoreProvedLocked for one lease, answering whether it wrote a record.
+func (p *Plane) restoreOneLocked(node, id string, pr ProvedOwner) bool {
+	owner, taken := p.owners[id]
+	if (taken && (owner.node != node || owner.requestID != 0 || owner.proved)) ||
+		pr.Incarnation == "" || pr.CustodyHash == ([sha256.Size]byte{}) {
+		return false
+	}
+
+	if p.owners == nil {
+		p.owners = make(map[string]leaseOwner)
+	}
+
+	p.owners[id] = leaseOwner{node: node, incarnation: pr.Incarnation, requestID: pr.RequestID,
+		custodyHash: pr.CustodyHash, proved: true, seq: owner.seq}
+
+	return true
+}
+
+// NoteCustodyHash is the custody hash a process registered with as the ledger keeps it (#2345), kept where
+// this plane knows none for it: a superseded process registered before this plane's restart, or its hash
+// was pruned as it held nothing. A hash this plane heard at a registration is never replaced.
+func (p *Plane) NoteCustodyHash(node, incarnation string, hash [sha256.Size]byte) {
+	if hash == ([sha256.Size]byte{}) {
+		return
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	key := [2]string{node, incarnation}
+	if known := p.custodyHashes[key]; known != ([sha256.Size]byte{}) {
+		return
+	}
+
+	if p.custodyHashes == nil {
+		p.custodyHashes = make(map[[2]string][sha256.Size]byte)
+	}
+
+	p.custodyHashes[key] = hash
+}
+
+// HeardCustodyHash is the custody hash this plane holds for a node process, in the ledger's spelling,
+// empty for none.
+func (p *Plane) HeardCustodyHash(node, incarnation string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	h := p.custodyHashes[[2]string{node, incarnation}]
+	if h == ([sha256.Size]byte{}) {
+		return ""
+	}
+
+	return hex.EncodeToString(h[:])
+}
+
+// KnowsCustodyHash reports whether this plane knows the custody hash a node process registered with.
+func (p *Plane) KnowsCustodyHash(node, incarnation string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.custodyHashes[[2]string{node, incarnation}] != [sha256.Size]byte{}
+}
+
+// LeaseHolding is who this plane says holds a lease: its node and process, whether a proved custody claim
+// moved it there, and the custody hash its holder is known by, in the ledger's spelling (empty for none).
+type LeaseHolding struct {
+	Node        string
+	Incarnation string
+	Proved      bool
+	Hash        string
+}
+
+// Holding is a lease's holding as this plane records it, and whether it records one.
+func (p *Plane) Holding(leaseID string) (LeaseHolding, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	owner, ok := p.owners[leaseID]
+	if !ok {
+		return LeaseHolding{}, false
+	}
+
+	out := LeaseHolding{Node: owner.node, Incarnation: owner.incarnation, Proved: owner.proved}
+	if owner.custodyHash != ([sha256.Size]byte{}) {
+		out.Hash = hex.EncodeToString(owner.custodyHash[:])
+	}
+
+	return out, true
 }
 
 // AdoptOwnershipWithInventory atomically restores owners and records whether
@@ -2608,10 +2955,15 @@ func (p *Plane) adoptOwnershipLocked(
 		owner, taken := p.owners[id]
 		switch {
 		case !taken:
-			p.owners[id] = leaseOwner{node: node, incarnation: incarnation}
+			p.owners[id] = leaseOwner{
+				node: node, incarnation: incarnation, custodyHash: p.custodyHashes[[2]string{node, incarnation}],
+			}
 		case inventoryKnown && owner.node == node && owner.incarnation != incarnation &&
 			p.withdrawn[node][owner.incarnation]:
-			p.owners[id] = leaseOwner{node: node, incarnation: incarnation, requestID: owner.requestID, seq: owner.seq}
+			p.owners[id] = leaseOwner{
+				node: node, incarnation: incarnation, requestID: owner.requestID, seq: owner.seq,
+				custodyHash: p.custodyHashes[[2]string{node, incarnation}],
+			}
 		}
 	}
 
@@ -2656,9 +3008,25 @@ func (p *Plane) adoptOwnershipLocked(
 
 // CustodyClaim is a lease a superseded process says it holds, which the ledger
 // places on its node, and the request the ledger says it was launched under.
+//
+// Launch is, for a proved claim, what the ledger keeps of the lease's launch (#2340): the process it
+// was first bound to, the custody hash that process registered with, and the node's current process,
+// read together and written once, which a claim is judged by when this plane holds the lease by an
+// adoption alone or not at all (after a restart or a failover).
 type CustodyClaim struct {
 	LeaseID   string
 	RequestID int64
+	Launch    *LedgerLaunch
+}
+
+// LedgerLaunch is a lease's launch as the ledger keeps it (#2340), and the claimant a proved custody
+// claim moved it to with the hash that claimant registered with (#2345), empty for none.
+type LedgerLaunch struct {
+	Incarnation string
+	CustodyHash [sha256.Size]byte
+	Current     string
+	ProvedBy    string
+	ProvedHash  [sha256.Size]byte
 }
 
 // ClaimCustody records that a superseded process holds these leases, restoring on
@@ -2670,15 +3038,40 @@ type CustodyClaim struct {
 // word of a process that holds the compute, so the claim wins; the current process
 // may hold the compute too, on a shared machine or a remote backend, and goes on
 // being admitted to it as the node's current process, which is the state a
-// supersession on the plane before left them in.
+// supersession on the plane before left them in. Not after a proved claim (#2340), which
+// proves the claimant's host holds it: the current process is then told it is held elsewhere.
 //
 // A claim takes nothing another process was given. A launch this plane delivered
 // stays with the process it went to, an earlier claim or adoption by a process that
 // is not current stays with it, and another host's lease stays that host's. Each is
 // not granted, and asked again.
 //
-// It answers what the claimant now holds, and which of those this call recorded.
+// A LEASE A CRASHED PREDECESSOR WAS GIVEN IS THE ONE EXCEPTION (#2332): where the claimant
+// presents a custody secret (proofs, each a secret's SHA-256) matching the custody hash the
+// lease's owner registered with, and that owner is not the node's current process, the claimant
+// has proved its host holds that process's own custody file, so the lease is this host's own and
+// moves to it. Knowing the secret is the proof, never naming an incarnation, which logs and the
+// ledger show; the node's current process is never a predecessor, since its lease is its own.
+//
+// It answers what the claimant now holds, and the records this call wrote: those it holds, and those a
+// fence the ledger keeps restored to its holder.
 func (p *Plane) ClaimCustody(node, incarnation string, claims []CustodyClaim) ([]string, []string) {
+	return p.claimCustody(node, incarnation, claims, nil, false)
+}
+
+// ClaimCustodyProved is a superseded recovery's claim (ClaimCustodyRequest.ProvedOnly, #2332): it
+// moves a lease only on a proof, as ClaimCustody does a crashed predecessor's, and answers what the
+// claimant already holds; nothing else moves, since a recovery names every instance its host runs,
+// among which a lease with no owner, or the current process's own adoption, is no proof's.
+func (p *Plane) ClaimCustodyProved(
+	node, incarnation string, claims []CustodyClaim, proofs [][sha256.Size]byte,
+) ([]string, []string) {
+	return p.claimCustody(node, incarnation, claims, proofs, true)
+}
+
+func (p *Plane) claimCustody(
+	node, incarnation string, claims []CustodyClaim, proofs [][sha256.Size]byte, provedOnly bool,
+) ([]string, []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -2690,13 +3083,45 @@ func (p *Plane) ClaimCustody(node, incarnation string, claims []CustodyClaim) ([
 
 	held := make([]string, 0, len(claims))
 	added := make([]string, 0, len(claims))
+	restored := make([]string, 0)
 
 	for _, claim := range claims {
 		id := claim.LeaseID
+
+		// THE LEDGER'S PROVED HOLDER IS THIS PLANE'S RECORD (#2345) where it has none or only a guess, for
+		// every claimant: on a restarted plane, the first claim is never a way to take a lease its proved
+		// holder was not proved gone from, by a plain claim or by its launch's secret.
+		// A RECORD IT WRITES IS ONE THIS CALL RECORDED, which its caller asks again of the ledger, so one
+		// for a lease that ended while the claim was in hand is forgotten.
+		if l := claim.Launch; l != nil && l.ProvedBy != "" &&
+			p.restoreOneLocked(node, id, ProvedOwner{Incarnation: l.ProvedBy, RequestID: claim.RequestID,
+				CustodyHash: l.ProvedHash}) {
+			restored = append(restored, id)
+		}
+
 		owner, taken := p.owners[id]
 
+		// THE LEDGER'S LAUNCH DECIDES A LEASE THIS PLANE HOLDS BY ADOPTION ALONE, OR NOT AT ALL (#2340):
+		// a restart or a failover forgot who was given it, and the first process to register since
+		// adopted it as a guess. Its launch, written once, says whose compute it is: it moves on a proof
+		// of the launching process's secret, where that process is neither the node's current one, by
+		// the ledger and by this plane, nor the claimant. A delivery this plane made to another process
+		// is never overridden.
+		if provedOnly && provedByLaunch(claim, owner, taken, node, incarnation, current, proofs) {
+			p.owners[id] = leaseOwner{
+				node: node, incarnation: incarnation, requestID: claim.RequestID, seq: owner.seq,
+				custodyHash: p.custodyHashes[[2]string{node, incarnation}], proved: provedOnly,
+			}
+			held = append(held, id)
+			added = append(added, id)
+
+			continue
+		}
+
 		switch {
-		case !taken:
+		// A PROVED CLAIM RECORDS NO LEASE WITH NO OWNER: no proof covers one, and a recovery
+		// names every instance its host runs.
+		case !taken && !provedOnly:
 		case owner.node != node:
 			continue
 		case owner.incarnation == incarnation:
@@ -2710,18 +3135,60 @@ func (p *Plane) ClaimCustody(node, incarnation string, claims []CustodyClaim) ([
 			held = append(held, id)
 
 			continue
+		case taken && (current == nil || current.incarnation != owner.incarnation) &&
+			provesCustody(proofs, owner.custodyHash):
+		case provedOnly:
+			continue
 		case owner.requestID != 0:
 			continue
 		case current == nil || current.incarnation != owner.incarnation:
 			continue
 		}
 
-		p.owners[id] = leaseOwner{node: node, incarnation: incarnation, requestID: claim.RequestID, seq: owner.seq}
+		p.owners[id] = leaseOwner{
+			node: node, incarnation: incarnation, requestID: claim.RequestID, seq: owner.seq,
+			custodyHash: p.custodyHashes[[2]string{node, incarnation}], proved: provedOnly,
+		}
 		held = append(held, id)
 		added = append(added, id)
 	}
 
+	for _, id := range restored {
+		if !slices.Contains(added, id) {
+			added = append(added, id)
+		}
+	}
+
 	return held, added
+}
+
+// provedByLaunch reports whether a proved claim moves a lease on the ledger's launch (#2340): the
+// lease has a launch with a hash; its launching process is not the node's current one by the ledger
+// or by this plane, nor the claimant; this plane holds it by no record, or by an adoption (no
+// request), or by the launching process's own; and a presented secret matches the launch's hash.
+func provedByLaunch(
+	claim CustodyClaim, owner leaseOwner, taken bool, node, incarnation string, current *node,
+	proofs [][sha256.Size]byte,
+) bool {
+	l := claim.Launch
+	switch {
+	case l == nil || l.Incarnation == "" || l.CustodyHash == ([sha256.Size]byte{}):
+		return false
+	case l.Incarnation == l.Current || l.Incarnation == incarnation:
+		return false
+	case current != nil && current.incarnation == l.Incarnation:
+		return false
+	case taken && owner.node != node:
+		return false
+	case taken && owner.requestID != 0 && owner.incarnation != l.Incarnation:
+		return false
+	// A PROVED HOLDER IS MOVED ONLY ON ITS OWN SECRET (#2347), never on its launch's, whatever request
+	// its record carries.
+	case taken && owner.proved && owner.incarnation != l.Incarnation:
+		return false
+	}
+
+	return provesCustody(proofs, l.CustodyHash)
 }
 
 // MayMutateLease reports whether this process may change a lease's fate.
@@ -2760,6 +3227,18 @@ func (p *Plane) AuthorizeLease(node, incarnation, leaseID string) (bool, error) 
 	owner, owned := p.owners[leaseID]
 	if owned && owner.node == node && owner.incarnation == incarnation {
 		return true, nil
+	}
+
+	// A LEASE A PROVED CLAIM MOVED IS ITS CLAIMANT'S ALONE (#2340): the node's current process,
+	// which may have adopted it as a guess and would otherwise be admitted by membership below, is
+	// told so, and lets its hold go without destroying anything; its other processes are refused below
+	// as they always were. The route's guard decides what still admits it (guardLease).
+	if owned && owner.node == node && owner.proved {
+		if n, ok := p.nodes[node]; ok && n.incarnation != "" && n.incarnation == incarnation {
+			return false, fmt.Errorf("%w: lease %s is held by process %s of node %q on its proved custody "+
+				"claim, and this request came from %s", ErrHeldElsewhere, leaseID, owner.incarnation, node,
+				incarnation)
+		}
 	}
 
 	// AND AN OWNER THAT NAMES ANOTHER HOST ENDS IT HERE, rather than falling
@@ -3187,6 +3666,19 @@ func (p *Plane) takeLocked(n *node, incarnation string, holding []string) (nodea
 			continue
 		}
 
+		// A RUNNER GOLDEN GOES ONLY TO A PROCESS ON ITS STORE (#2397), AT THE WIRE THAT RESTORES IT (#1895): it was
+		// chosen of whatever was registered then, and a process registered since on another cluster may hold its
+		// copy, its disk's name there another's. Any other boots its runner cold, which is always safe, so this is
+		// decided before the job's own requirements and never refuses the job.
+		if pend.cmd.Golden != nil && (pend.goldenStore == "" || pend.goldenStore != n.goldenStore ||
+			n.wireVersion < pend.goldenWire) {
+			p.log.Warn("the node process taking a launch cannot restore the runner golden it names, so its runner "+
+				"boots cold", "node", n.name, "golden", pend.cmd.Golden.ID, "golden_store", pend.goldenStore,
+				"node_store", n.goldenStore, "wire", n.wireVersion)
+
+			pend.cmd.Golden = nil
+		}
+
 		if pend.minWire > 0 && n.wireVersion < pend.minWire {
 			p.answerLocked(pend, nodeapi.CommandResult{
 				ID: pend.cmd.ID,
@@ -3235,6 +3727,19 @@ func (p *Plane) takeLocked(n *node, incarnation string, holding []string) (nodea
 				ID: pend.cmd.ID,
 				Error: fmt.Sprintf("node %q is registered at a site server.browsers.sites does not name, and this "+
 					"browser session's start runs only at one it names; it was not delivered", n.name),
+				Workspace: &nodeapi.WorkspaceResult{NotAttempted: true},
+			})
+
+			continue
+		}
+
+		// WHAT NAMES A GOLDEN'S STORE, ONLY TO A PROCESS REGISTERED ON IT (#2397): one from before the field
+		// ignores it, and would restore, build or answer of another cluster's namesake.
+		if pend.needsStore != "" && pend.needsStore != n.goldenStore {
+			p.answerLocked(pend, nodeapi.CommandResult{
+				ID: pend.cmd.ID,
+				Error: fmt.Sprintf("node %q's process is registered on store %q, and this command is of a golden in "+
+					"%q; it was not delivered", n.name, n.goldenStore, pend.needsStore),
 				Workspace: &nodeapi.WorkspaceResult{NotAttempted: true},
 			})
 
@@ -3338,6 +3843,7 @@ func (p *Plane) takeLocked(n *node, incarnation string, holding []string) (nodea
 				node:        n.name,
 				incarnation: incarnation,
 				requestID:   pend.cmd.RequestIDOf(),
+				custodyHash: p.custodyHashes[[2]string{n.name, incarnation}],
 			}
 		}
 
@@ -3362,6 +3868,11 @@ func (p *Plane) Result(nodeName, incarnation string, res nodeapi.CommandResult) 
 		key := lateResult{node: nodeName, id: res.ID}
 
 		if entry, abandoned := p.lateResults[key]; abandoned {
+			if err := p.answeredByTakerLocked(nodeName, res.ID, entry.fenced, entry.incarnation,
+				incarnation); err != nil {
+				return err
+			}
+
 			delete(p.lateResults, key)
 
 			return p.settleAbandonedLocked(nodeName, entry, res)
@@ -3386,6 +3897,11 @@ func (p *Plane) Result(nodeName, incarnation string, res nodeapi.CommandResult) 
 		// that launch then succeeds and reports, answering with a shrug leaves the
 		// container running under a lease nothing renews.
 		if entry, abandoned := n.abandoned[res.ID]; abandoned {
+			if err := p.answeredByTakerLocked(nodeName, res.ID, entry.fenced, entry.incarnation,
+				incarnation); err != nil {
+				return err
+			}
+
 			delete(n.abandoned, res.ID)
 
 			return p.settleAbandonedLocked(nodeName, entry, res)
@@ -3395,6 +3911,11 @@ func (p *Plane) Result(nodeName, incarnation string, res nodeapi.CommandResult) 
 		// not a launch, or the node may be reporting again after a reconnect.
 		// Refusing would make a node retry something already accounted for.
 		return nil
+	}
+
+	if err := p.answeredByTakerLocked(nodeName, res.ID, pend.expectedIncarnation != "", pend.incarnation,
+		incarnation); err != nil {
+		return err
 	}
 
 	delete(n.inflight, res.ID)
@@ -3430,6 +3951,29 @@ func (p *Plane) Result(nodeName, incarnation string, res nodeapi.CommandResult) 
 	p.answerLocked(pend, res)
 
 	return nil
+}
+
+// answeredByTakerLocked refuses the answer to a command fenced to one process when another
+// process of its node, or one that names none, gave it (#2362).
+//
+// A FENCED COMMAND'S CALLER ACTS ON WHO ANSWERED: a golden's listing is recorded as the
+// fenced registration's word, and a golden's removal ends its storage charge, so an answer
+// carrying the command's id from any other process would be believed as the fenced one's.
+// The refusal consumes nothing: the command stays pending, and the taker's own answer or
+// the command's timeout still decides it. An unfenced command keeps the handover's rule:
+// any process of the node may answer it, since a superseded process draining its custody
+// reports what it took.
+func (p *Plane) answeredByTakerLocked(nodeName, id string, fenced bool, takenBy, answeredBy string) error {
+	if !fenced || takenBy != "" && answeredBy == takenBy {
+		return nil
+	}
+
+	p.log.Warn("refused an answer to a command fenced to the process that took it, from another "+
+		"process of its node; the command waits for its taker's answer or its timeout",
+		"node", nodeName, "command", id, "taken_by", takenBy, "answered_by", answeredBy)
+
+	return fmt.Errorf("%w: command %s for node %q was taken by process %s, to which it was fenced, "+
+		"and process %q answered it", ErrSuperseded, id, nodeName, takenBy, answeredBy)
 }
 
 // drainingRecorder is the ledger's half of a node saying it is draining.
@@ -3576,7 +4120,8 @@ func (p *Plane) Withdraw(ctx context.Context, name, incarnation string) error {
 		// own report was lost — or is still inside the handler, cut on the client
 		// side by the stop signal, which is why the tombstone has to survive the
 		// record it lives on (see lateResults).
-		n.rememberAbandoned(pend.cmd, pend.incarnation, p.now(), pend.ownersBefore)
+		n.rememberAbandoned(pend.cmd, pend.incarnation, p.now(), pend.ownersBefore,
+			pend.expectedIncarnation != "")
 
 		p.answerLocked(pend, nodeapi.CommandResult{
 			ID:      id,
@@ -3644,6 +4189,60 @@ func (p *Plane) pruneWithdrawnLocked() {
 		}
 		if len(gone) == 0 {
 			delete(p.withdrawn, node)
+		}
+	}
+}
+
+// parseCustodyHash reads a registration's HeaderCustodyHash: 64 hex digits, or nothing.
+func parseCustodyHash(s string) ([sha256.Size]byte, bool) {
+	var h [sha256.Size]byte
+
+	if len(s) != hex.EncodedLen(sha256.Size) {
+		return h, false
+	}
+
+	if _, err := hex.Decode(h[:], []byte(s)); err != nil {
+		return h, false
+	}
+
+	return h, h != [sha256.Size]byte{}
+}
+
+// provesCustody reports whether a proof matches a recorded custody hash, compared in constant
+// time; a zero hash, a process that registered none, is matched by nothing.
+func provesCustody(proofs [][sha256.Size]byte, recorded [sha256.Size]byte) bool {
+	if recorded == ([sha256.Size]byte{}) {
+		return false
+	}
+
+	matched := 0
+
+	for _, proof := range proofs {
+		matched |= subtle.ConstantTimeCompare(proof[:], recorded[:])
+	}
+
+	return matched == 1
+}
+
+// pruneCustodyHashesLocked forgets the custody hash of a process that is no node's current one
+// and owns nothing: every ownership record holds its own copy. Caller holds p.mu.
+func (p *Plane) pruneCustodyHashesLocked() {
+	if len(p.custodyHashes) == 0 {
+		return
+	}
+
+	keep := make(map[[2]string]bool, len(p.nodes)+len(p.owners))
+	for _, n := range p.nodes {
+		keep[[2]string{n.name, n.incarnation}] = true
+	}
+
+	for _, owner := range p.owners {
+		keep[[2]string{owner.node, owner.incarnation}] = true
+	}
+
+	for key := range p.custodyHashes {
+		if !keep[key] {
+			delete(p.custodyHashes, key)
 		}
 	}
 }

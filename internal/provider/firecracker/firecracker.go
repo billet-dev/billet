@@ -50,6 +50,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -443,6 +444,10 @@ type Provider struct {
 	mountIDFn         func(path string) (uint64, error)
 	bootIDPath        string
 	kernelRelease     func() (string, error)
+	// checkKVM is whether this machine can run a hardware-accelerated guest; a test answers it.
+	checkKVM func() error
+	// cgroupUnreadSaid is when cgroupKnown last said a cgroup could not be read, in unix nanoseconds.
+	cgroupUnreadSaid atomic.Int64
 
 	// bootWait bounds how long Launch waits for a VMM to answer its own API.
 	bootWait time.Duration
@@ -795,6 +800,7 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 	p.mountIDFn = mountIDOf
 	p.bootIDPath = "/proc/sys/kernel/random/boot_id"
 	p.kernelRelease = kernelRelease
+	p.checkKVM = checkKVM
 	p.cpuSysfs = cpuSysfs
 	p.createNS = func() (netNamespace, error) {
 		ns, err := workspacenet.Create()
@@ -1123,7 +1129,22 @@ func (p *Provider) start(
 		// golden of the generation the alias resolves to here now, so a newer verified image reaches
 		// forked runners once their golden is built again.
 		if forked && isAlias(spec.Image) {
-			current, err := p.launchDisk(rootUseOf(spec, false)).ResolveGeneration(ctx, spec.Image, GuestContract)
+			// BOUND TO THE STORE ITS CLONE IS MADE IN (#2397), before the alias is resolved: what the alias names
+			// here now, and the golden's disk the fork clones, are that one cluster's, whatever the configuration
+			// does meanwhile. Resolved on that disk, as the newest verified generation of its pool.
+			restoreDisk := p.launchDisk(rootUseOf(spec, true))
+
+			if binder, ok := restoreDisk.(storeBinder); ok {
+				pinned, _, err := binder.PinStore(ctx, "")
+				if err != nil {
+					return nil, fmt.Errorf("firecracker: could not tell whether %s's golden %s is of the generation "+
+						"%s resolves to: %w", spec.Name, snapshot, bounded(spec.Image), err)
+				}
+
+				ctx = pinned
+			}
+
+			current, err := restoreDisk.ResolveGeneration(ctx, spec.Image, GuestContract)
 			if err != nil {
 				return nil, fmt.Errorf("firecracker: could not tell whether %s's golden %s is of the generation "+
 					"%s resolves to: %w", spec.Name, snapshot, bounded(spec.Image), err)
@@ -1341,6 +1362,86 @@ func (p *Provider) start(
 		suspensions = chosen
 	}
 
+	// THE STORE THE CLONE IS MADE IN, RECORDED BEFORE IT IS (#1285), so a teardown by a node
+	// configured since with another store keeps the jail rather than discard there. One that
+	// cannot be read refuses the launch: a clone it cannot name is one a teardown could not
+	// judge.
+	// A HELD BUILD ONLY ON A DISK THAT NAMES ITS STORE (#516 stage 4c): one that names none cannot be held to it.
+	if _, ok := disk.(RootStores); spec.RootHeld && !ok {
+		return nil, errors.Join(&provider.RootRefused{Reason: provider.RootStoreMismatch,
+			Detail: "this launch's root disk names no store, and the build was placed in " +
+				bounded(spec.ExpectedStore)}, p.unwindBeforeClone(ctx, j, res))
+	}
+
+	if stores, ok := disk.(RootStores); ok {
+		// BOUND TO THE STORE IT NAMES, where the disk binds (#2369), before anything of the store is read: the
+		// generation `@verified` resolves to, its kernel, the store recorded, the size read, the clone, what an alias
+		// retry resolves and an unwind's discard are all that one cluster's, read once, whatever the configuration
+		// does meanwhile. Its pin answers the store as RootStoreID does, in its place.
+		var (
+			id  string
+			err error
+		)
+
+		binder, binds := disk.(storeBinder)
+		if binds {
+			var pinned context.Context
+
+			if pinned, id, err = binder.PinStore(ctx, ""); err == nil {
+				ctx = pinned
+			}
+		} else {
+			id, err = stores.RootStoreID(ctx)
+		}
+
+		if err == nil && id == "" {
+			err = errors.New("the disk named none")
+		}
+
+		// A HELD BUILD'S STORE IS COULD-NOT-TELL HERE, asked again, never a refusal (#516 stage 4c), unless
+		// it was measured to be another store, which is a mismatch (#2369).
+		switch {
+		case err != nil && spec.RootHeld && provider.IsStoreElsewhere(err):
+			err = &provider.RootRefused{Reason: provider.RootStoreMismatch, Detail: err.Error()}
+		case err != nil && spec.RootHeld:
+			err = &provider.RootRefused{Reason: provider.RootUnmeasured, Detail: err.Error()}
+		}
+
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("firecracker: name the store %s's root disk is made in: %w",
+				spec.Name, err), p.unwindBeforeClone(ctx, j, res))
+		}
+
+		// A HELD BUILD'S ROOT ONLY IN THE STORE IT WAS PLACED IN (#516 stage 4c), as this launch's disk names
+		// it, which a configuration replaced since its node's check may have moved.
+		if spec.RootHeld && id != spec.ExpectedStore {
+			return nil, errors.Join(&provider.RootRefused{Reason: provider.RootStoreMismatch,
+				Detail: fmt.Sprintf("this launch's root disk is in %s, and the build was placed in %s", bounded(id),
+					bounded(spec.ExpectedStore))}, p.unwindBeforeClone(ctx, j, res))
+		}
+
+		// ANY OTHER LAUNCH HELD TO A STORE (#2397), a probe's whose command is bound to one, on a disk that binds:
+		// its generation is resolved, and its root made, in that store or nowhere. A disk that binds nothing (a
+		// node's own pool) makes no root in a store; one it falls back to is held where its record is asked.
+		if !spec.RootHeld && binds && spec.ExpectedStore != "" && id != spec.ExpectedStore {
+			return nil, errors.Join(fmt.Errorf("firecracker: %s's root disk is in %s, and the launch is held to %s",
+				spec.Name, bounded(id), bounded(spec.ExpectedStore)), p.unwindBeforeClone(ctx, j, res))
+		}
+
+		res.RootStore = id
+
+		if err := p.writeResources(j, res); err != nil {
+			return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
+		}
+	}
+
+	// ITS SUSPENDED DISK IS IN THE STORE ITS RECORD NAMES, and resumes nowhere else.
+	if resume != nil && res.RootStore != resume.rec.RootStore {
+		return nil, errors.Join(fmt.Errorf("firecracker: %s's suspension was made in the store %s, and this node's "+
+			"root disk is in %s", spec.Name, bounded(resume.rec.RootStore), bounded(res.RootStore)),
+			p.unwindBeforeClone(ctx, j, res))
+	}
+
 	image, err := p.resolveRoot(ctx, disk, spec)
 	if err != nil {
 		return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
@@ -1362,35 +1463,6 @@ func (p *Provider) start(
 	if resume != nil && kernel != resume.kernel {
 		return nil, errors.Join(fmt.Errorf("firecracker: %s's resume resolves the kernel %s, and its generation was "+
 			"proved against %s", spec.Name, kernel, resume.kernel), p.unwindBeforeClone(ctx, j, res))
-	}
-
-	// THE STORE THE CLONE IS MADE IN, RECORDED BEFORE IT IS (#1285), so a teardown by a node
-	// configured since with another store keeps the jail rather than discard there. One that
-	// cannot be read refuses the launch: a clone it cannot name is one a teardown could not
-	// judge.
-	if stores, ok := disk.(RootStores); ok {
-		id, err := stores.RootStoreID(ctx)
-		if err == nil && id == "" {
-			err = errors.New("the disk named none")
-		}
-
-		if err != nil {
-			return nil, errors.Join(fmt.Errorf("firecracker: name the store %s's root disk is made in: %w",
-				spec.Name, err), p.unwindBeforeClone(ctx, j, res))
-		}
-
-		res.RootStore = id
-
-		if err := p.writeResources(j, res); err != nil {
-			return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
-		}
-	}
-
-	// ITS SUSPENDED DISK IS IN THE STORE ITS RECORD NAMES, and resumes nowhere else.
-	if resume != nil && res.RootStore != resume.rec.RootStore {
-		return nil, errors.Join(fmt.Errorf("firecracker: %s's suspension was made in the store %s, and this node's "+
-			"root disk is in %s", spec.Name, bounded(resume.rec.RootStore), bounded(res.RootStore)),
-			p.unwindBeforeClone(ctx, j, res))
 	}
 
 	// AND IN THE ROOT RECORD, WHICH OUTLIVES THE JAIL (#1494), before any clone is asked for:
@@ -1421,6 +1493,19 @@ func (p *Provider) start(
 		// the jail never names one place while the disk is in another.
 		first := res.RootStore
 		record := func(store string) error {
+			// A HELD BUILD'S CLONE NEVER MADE IN ANOTHER STORE (#516 stage 4c), refused before it is; nor any
+			// launch's held to a store (#2397).
+			if spec.RootHeld && store != spec.ExpectedStore {
+				return &provider.RootRefused{Reason: provider.RootStoreMismatch,
+					Detail: fmt.Sprintf("its clone would be made in %s, and the build was placed in %s", bounded(store),
+						bounded(spec.ExpectedStore))}
+			}
+
+			if spec.ExpectedStore != "" && store != spec.ExpectedStore {
+				return fmt.Errorf("firecracker: %s's clone would be made in %s, and the launch is held to %s",
+					spec.Name, bounded(store), bounded(spec.ExpectedStore))
+			}
+
 			was := res.RootStore
 			res.RootStore = store
 
@@ -1447,7 +1532,7 @@ func (p *Provider) start(
 
 		resolvedFor := spec.Image
 
-		device, err = p.cloneResolved(ctx, disk, requested, &spec, record, unrecord)
+		device, err = p.cloneResolved(ctx, disk, requested, &spec, record, unrecord, p.rootHold(disk, &spec))
 
 		// THE KERNEL OF THE GENERATION CLONED, NOT THE ONE FIRST RESOLVED (#1501): an alias whose
 		// generation was removed before its clone takes the next, which may have been verified
@@ -1460,6 +1545,14 @@ func (p *Provider) start(
 		}
 	}
 
+	// A HOLD THAT REFUSED BEFORE ANY CLONE WAS ASKED LEFT NOTHING TO DISCARD (#516 stage 4c): unwound as a
+	// launch that never cloned, so a store unreadable meanwhile keeps no jail for its next attempt to find.
+	if refused, ok := errors.AsType[nothingCloned](err); ok {
+		return nil, errors.Join(
+			buildFailure(ctx, spec, fmt.Errorf("firecracker: root disk for %s: %w", spec.Name, refused.error)),
+			p.unwindBeforeClone(ctx, j, res))
+	}
+
 	if err != nil {
 		// A CLONE ERROR DOES NOT PROVE NO CLONE EXISTS. `rbd clone` can be killed by
 		// a cancelled context after the cluster has already created the image, and
@@ -1468,8 +1561,10 @@ func (p *Provider) start(
 		// nothing on the host carrying its name — which is the unattributable orphan
 		// claiming the jail first exists to prevent, reached through a caller's
 		// timeout instead of a crash.
+		//
+		// AND WHY IT FAILED IS JUDGED BEFORE THE UNWIND (#2402), whose discard may itself be cut off.
 		return nil, errors.Join(
-			fmt.Errorf("firecracker: root disk for %s: %w", spec.Name, err),
+			buildFailure(ctx, spec, fmt.Errorf("firecracker: root disk for %s: %w", spec.Name, err)),
 			p.unwind(ctx, j, spec, res, err))
 	}
 
@@ -1486,7 +1581,7 @@ func (p *Provider) start(
 		}
 
 		if err != nil {
-			return nil, errors.Join(err, p.unwind(ctx, j, spec, res, err))
+			return nil, errors.Join(buildFailure(ctx, spec, err), p.unwind(ctx, j, spec, res, err))
 		}
 	}
 
@@ -1500,7 +1595,7 @@ func (p *Provider) start(
 
 	if spec.Disk > 0 {
 		if err := p.growRootFilesystem(ctx, spec.Name, device); err != nil {
-			return nil, errors.Join(err, p.unwind(ctx, j, spec, res, err))
+			return nil, errors.Join(buildFailure(ctx, spec, err), p.unwind(ctx, j, spec, res, err))
 		}
 	}
 
@@ -1534,6 +1629,7 @@ func (p *Provider) start(
 			return nil, err
 		}
 
+		failed := buildFailure(ctx, spec, err)
 		unwound := p.unwind(ctx, j, spec, res, err)
 
 		// ONLY IF THE GUEST IS PROVED GONE: a guest the unwind could not stop keeps
@@ -1543,7 +1639,7 @@ func (p *Provider) start(
 			p.forgetEgress(spec.Name)
 		}
 
-		return nil, errors.Join(err, unwound)
+		return nil, errors.Join(failed, unwound)
 	}
 
 	p.log.Info("launched a microVM", "runner", spec.Name, "vcpu", spec.VCPU,
@@ -1742,8 +1838,8 @@ func (p *Provider) growRootFilesystem(ctx context.Context, name, device string) 
 	}
 
 	if _, err := p.run(ctx, resize2fsBinary, []string{device}); err != nil {
-		return fmt.Errorf("firecracker: grow the root filesystem of %s on %s before boot: %w",
-			name, device, err)
+		return &deviceFailed{fmt.Errorf("firecracker: grow the root filesystem of %s on %s before boot: %w",
+			name, device, err)}
 	}
 
 	return nil
@@ -1752,6 +1848,11 @@ func (p *Provider) growRootFilesystem(ctx context.Context, name, device string) 
 // resize2fsBinary comes from e2fsprogs, installed by the host role and checked by
 // the Firecracker preflight before this provider is allowed to launch work.
 const resize2fsBinary = "resize2fs"
+
+// MinBrowserMemory is the least memory a browser golden's guest is built with (#2156): its engine
+// holds back 512 MiB for the rest of the guest and 256 MiB for itself, and its launches need 256 MiB
+// at least, within what the guest's kernel leaves of it.
+const MinBrowserMemory = 1536 * config.MiB
 
 // checkSpec refuses a spec that would produce a microVM which cannot run the job.
 func checkSpec(spec provider.Spec) error {
@@ -1793,6 +1894,14 @@ func checkSpec(spec provider.Spec) error {
 	if spec.GoldenBrowser && spec.Workload != provider.WorkloadGoldenBuild {
 		return fmt.Errorf("firecracker: %s says it builds a browser golden but asks to run a %s", spec.Name,
 			spec.Workload)
+	}
+
+	// A BROWSER GOLDEN'S GUEST HOLDS ITS LAUNCHES' LIMITS (#2156): its engine bounds them within
+	// the guest's memory, the rest of the guest's and the engine's own held back, and refuses to
+	// serve where they would be less than a launch's floor, which a guest below this would be.
+	if spec.GoldenBrowser && spec.Memory < MinBrowserMemory {
+		return fmt.Errorf("firecracker: %s builds a browser golden of %s, less than the %s a browser guest needs",
+			spec.Name, spec.Memory, MinBrowserMemory)
 	}
 
 	switch spec.Workload {
@@ -2235,7 +2344,13 @@ func (p *Provider) configure(
 
 	for _, step := range steps {
 		if err := api.put(ctx, step.path, step.body); err != nil {
-			return fmt.Errorf("firecracker: configure %s for %s: %w", step.path, spec.Name, err)
+			err = fmt.Errorf("firecracker: configure %s for %s: %w", step.path, spec.Name, err)
+
+			if step.path == "/drives/rootfs" {
+				return &deviceFailed{err}
+			}
+
+			return err
 		}
 	}
 
@@ -2786,6 +2901,40 @@ func (p *Provider) jailerArgs(j jail, res resources, netns string) []string {
 // the guest's console is not in it.
 const vmmLog = "fc.log"
 
+// errNotInCgroup is a VMM that answers its API while its jail's cgroup holds no process, or
+// none billet could find: one billet could stop only by its pid file, which a guest that has run
+// can forge (#1392), so no guest is started in it.
+var errNotInCgroup = errors.New("its VMM answers and its cgroup holds no process")
+
+// proveInCgroup proves j's VMM, answering its API, runs in j's cgroup, and publishes the record
+// that it did in this boot (markCgroup): from then on a cgroup found gone in this boot is
+// could-not-tell, never a reason to read the pid file. A jail without the record therefore never
+// ran a guest, which is what keeps the pid-file fallback safe for it (#2260). A cgroup that cannot
+// be read, holds no process, is not proved this jail's, or whose record cannot be made durable
+// refuses the launch.
+//
+// A VMM THAT ANSWERS OUTSIDE ITS CGROUP IS STOPPED HERE, BY ITS PID FILE, before anything is
+// recorded: its guest has run nothing, so the file is still the jailer's own write, and the
+// unwind that follows would read an emptied cgroup as its VMM's end and release its uid to the
+// next jail while it ran on.
+func (p *Provider) proveInCgroup(ctx context.Context, j jail) error {
+	state, err := p.cgroupStateFn(j)
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("firecracker: whether %s's VMM runs in its cgroup could not be told: %w", j.id, err)
+	case state != cgroupPopulated:
+		return errors.Join(fmt.Errorf("firecracker: %s: %w, so it is stopped by its pid file", j.id, errNotInCgroup),
+			p.stopVMMByPID(context.WithoutCancel(ctx), j, false))
+	}
+
+	if err := p.markCgroup(j); err != nil {
+		return fmt.Errorf("firecracker: record that %s's VMM runs in its cgroup: %w", j.id, err)
+	}
+
+	return nil
+}
+
 // awaitAPI waits for a new VMM to answer, and reports honestly when it never does.
 //
 // THE SOCKET EXISTING IS NOT THE VMM ANSWERING — measured, a VMM that exited during
@@ -2815,6 +2964,12 @@ func (p *Provider) awaitAPI(ctx context.Context, j jail, res resources) (*vmmAPI
 			if info.ID != j.id {
 				return nil, fmt.Errorf("firecracker: the vmm at %s calls itself %s rather than "+
 					"%s", j.socket(), bounded(info.ID), j.id)
+			}
+
+			// IN ITS CGROUP, AND RECORDED SO, BEFORE ANY GUEST RUNS (#2260): every launch and restore
+			// asks this before it configures, starts or loads a guest.
+			if err := p.proveInCgroup(ctx, j); err != nil {
+				return nil, err
 			}
 
 			return api, nil
@@ -2924,6 +3079,24 @@ func (p *Provider) destroyGuardedBy(ctx context.Context, id string, guard func(j
 	j, found, err := p.findJail(id)
 	if err != nil {
 		return err
+	}
+
+	// A REMOVAL'S EMPTY REMAINDER IS NO JAIL (#1383): gone, under the lease's lock, and the lease looked
+	// for again, so a jail of it in another exec directory is found; with none, the lifecycle cleanup
+	// below finishes what that removal began.
+	for found {
+		gone, err := j.removeIfRemainder()
+		if err != nil {
+			return fmt.Errorf("firecracker: remove what a removal left of %s: %w", j.dir(), err)
+		}
+
+		if !gone {
+			break
+		}
+
+		if j, found, err = p.findJail(id); err != nil {
+			return err
+		}
 	}
 
 	authorized, err := p.authorizeLifecycle(id, j, found)
@@ -3070,8 +3243,9 @@ func (p *Provider) destroyGuardedBy(ctx context.Context, id string, guard func(j
 	// THE CGROUP LAST OF WHAT THE VMM HAD, ONCE ITS JAIL IS GONE (#1392): emptied, it is the
 	// stop's proof, so a teardown retried before the jail went finds it and reads the VMM
 	// gone from it, never from the chroot's pid file, which the VMM could leave malformed.
-	// One that will not go stops this teardown before it releases the claims itself; with the
-	// jail gone, the reaper may still free them (#1403).
+	// One that will not go stops this teardown before it releases the claims itself, and the reaper
+	// frees none of them while its lifecycle record stands (#1344, #1403): the lifecycle cleanup
+	// that finishes it lets them go once the cgroup is removed.
 	if err := p.removeCgroupFn(j); err != nil {
 		failures = append(failures, err)
 
@@ -3108,7 +3282,8 @@ func (p *Provider) releaseStorage(ctx context.Context, j jail, id string, res *r
 	// node configured since with another cluster, pool or root disk would discard a clone,
 	// or forget a fork's view, there, find it absent, and let the jail go while the clone
 	// stays with nothing naming it. One it cannot tell keeps the jail too.
-	if err := p.rootStoreHolds(ctx, j.id, *res); err != nil {
+	ctx, err := p.rootStoreHolds(ctx, j.id, *res)
+	if err != nil {
 		return err
 	}
 
@@ -3125,8 +3300,12 @@ func (p *Provider) releaseStorage(ctx context.Context, j jail, id string, res *r
 	}
 
 	// A FORK'S VIEW TOO (#1150), which only the VMM proved gone read: its clone is removed,
-	// and one that would not go keeps the jail, which names it, for a later Destroy.
-	if err := p.releaseForkView(ctx, j, res); err != nil {
+	// and one that would not go keeps the jail, which names it, for a later Destroy. One
+	// released but not recorded holds nothing (#1403): the jail and its record go with it.
+	if err := p.releaseForkView(ctx, j, res); errors.Is(err, errViewUnrecorded) {
+		p.log.Warn("released a fork's view but could not record it; the teardown goes on", "runner", id,
+			"error", err)
+	} else if err != nil {
 		return err
 	}
 
@@ -3154,6 +3333,18 @@ func (p *Provider) releaseStorage(ctx context.Context, j jail, id string, res *r
 // discardRootOf discards the root disk id where its jail recorded it made, through a
 // disk that acts on that record, and otherwise as the disk discards any.
 func (p *Provider) discardRootOf(ctx context.Context, id, recorded string) error {
+	// BOUND TO THE STORE RECORDED (#2369), where the disk binds: proved it, and discarded there alone, whoever
+	// asked (a teardown, or an alias retry's undo of a store it recorded).
+	if pinner, ok := p.disk.(RootStorePinner); ok && recorded != "" {
+		pinned, err := pinner.PinRootStore(ctx, id, recorded)
+		if err != nil {
+			return fmt.Errorf("firecracker: %s's root disk was made in %s, and is not discarded here: %w", id,
+				recorded, err)
+		}
+
+		ctx = pinned
+	}
+
 	// THROUGH THE DEVICE HELD FOR IT, without writing it back (#1554), or as before.
 	if done, err := p.discardHeldRoot(ctx, id); done || err != nil {
 		return err
@@ -3621,7 +3812,8 @@ func (p *Provider) unwind(
 	// A launch captures nothing, so its record names no capture's generation; one that
 	// did is removed first all the same, as Destroy removes it. ONLY IN THE STORE THE CLONE
 	// WAS MADE IN (#1285).
-	if err := p.rootStoreHolds(ctx, j.id, res); err != nil {
+	ctx, err = p.rootStoreHolds(ctx, j.id, res)
+	if err != nil {
 		failures = append(failures, err)
 
 		return errors.Join(failures...)
@@ -3680,8 +3872,9 @@ func (p *Provider) unwind(
 	// THE CGROUP LAST OF WHAT THE VMM HAD, ONCE ITS JAIL IS GONE (#1392): emptied, it is the
 	// stop's proof, so a teardown retried before the jail went finds it and reads the VMM
 	// gone from it, never from the chroot's pid file, which the VMM could leave malformed.
-	// One that will not go stops this teardown before it releases the claims itself; with the
-	// jail gone, the reaper may still free them (#1403).
+	// One that will not go stops this teardown before it releases the claims itself, and the reaper
+	// frees none of them while its lifecycle record stands (#1344, #1403): the lifecycle cleanup
+	// that finishes it lets them go once the cgroup is removed.
 	if err := p.removeCgroupFn(j); err != nil {
 		failures = append(failures, err)
 
@@ -3734,15 +3927,59 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 
 	// ENDED AS List SAYS IT (#1798): its cgroup emptied, or its process proved by its pid and
 	// start time to be no longer this jail's VMM; anything it cannot read is not ended.
-	running, ended, err := p.runState(ctx, j)
+	run, err := p.observeRun(ctx, j)
 	if err != nil {
 		return nil, false, err
 	}
 
-	inst := &Instance{ID: name, Name: name, Running: running, Ended: ended}
+	inst := &Instance{ID: name, Name: name, Running: run.running, RunningObserved: run.observed, Ended: run.ended}
 	inst.Interface, inst.InterfaceRouted = recordedInterface(j)
+	// ONLY OF A VMM OBSERVED RUNNING (#516): one taken to run because its state could not be read
+	// may be a jail its host rebooted under, whose slot names a device number since given to another.
+	if run.running && run.observed {
+		inst.CheckoutBytes = p.attachedCheckoutBytes(j)
+		inst.RootBytes = p.rootDiskBytes(j)
+	}
 
 	return inst, true, nil
+}
+
+// rootDiskBytes is the size of the root disk j's VMM holds, read from the host device its shape records
+// as its root (#516), written by every launch, and only while the chroot's root node is still that
+// device: a node the VMM's account could have put there in its place says nothing. Its golden's disk,
+// a clone of which a restore never resizes. 0 where the shape names no device, the node is another
+// device, or its size could not be read, which says nothing; a find is never failed for it.
+func (p *Provider) rootDiskBytes(j jail) int64 {
+	shape, err := shapeOf(j)
+	if err != nil || shape.Device == "" || !p.slotHolds(j.rootDiskPath(), shape.Device) {
+		return 0
+	}
+
+	size, err := p.deviceBytes(shape.Device)
+	if err != nil || size <= 0 {
+		return 0
+	}
+
+	return size
+}
+
+// attachedCheckoutBytes is the size of the checkout j's VMM holds attached, read from its device as
+// a launch reads it (#516): the checkout's own size, which a workspace that launched before its
+// size was read is measured by. Asked only of a VMM observed running. 0 where none is recorded
+// attached here, the slot no longer holds it, or its size could not be read, which says nothing; a
+// find is never failed for it.
+func (p *Provider) attachedCheckoutBytes(j jail) int64 {
+	res, err := resourcesOf(j)
+	if err != nil || res.CheckoutDevice == "" || !p.slotHolds(j.volumePath(checkoutSlot), res.CheckoutDevice) {
+		return 0
+	}
+
+	size, err := p.deviceBytes(res.CheckoutDevice)
+	if err != nil || size <= 0 {
+		return 0
+	}
+
+	return size
 }
 
 // recordedInterface is the host's end of a jail's network as its record names it (#1483): a workspace's
@@ -3788,6 +4025,10 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 	var instances []*Instance
 	jails := make(map[string]struct{})
 
+	// A REMOVAL'S EMPTY REMAINDER (#1383), removed, and the names a jail of any exec directory still
+	// holds: a remainder hides no jail of its lease in another.
+	remainders, held := map[string]bool{}, map[string]bool{}
+
 	// EVERY DIRECTORY A JAILER HAS BUILT IN, not just this binary's — see execDirs.
 	// A version bump behind the stable symlink the reference host uses would
 	// otherwise make every guest started before it vanish from the inventory, and a
@@ -3827,23 +4068,42 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 
 			owner, err := ownerOf(j)
 			if err != nil {
-				return nil, fmt.Errorf("firecracker: read which deployment owns %s: %w",
-					j.dir(), err)
+				// A REMOVAL'S EMPTY REMAINDER IS NO JAIL (#1383), and its lease's lifecycle cleanup
+				// finishes below unless another exec directory holds a jail of it; anything else that
+				// names no owner still stops the list, with why the remainder could not go.
+				gone, rmErr := j.removeIfRemainder()
+				if rmErr == nil && gone {
+					remainders[name] = true
+
+					continue
+				}
+
+				return nil, errors.Join(fmt.Errorf("firecracker: read which deployment owns %s: %w",
+					j.dir(), err), rmErr)
 			}
+
+			held[name] = true
 
 			if owner != p.owner {
 				continue
 			}
 
-			running, ended, err := p.runState(ctx, j)
+			run, err := p.observeRun(ctx, j)
 			if err != nil {
 				return nil, err
 			}
 
-			inst := &Instance{ID: name, Name: name, Running: running, Ended: ended}
+			inst := &Instance{ID: name, Name: name, Running: run.running, RunningObserved: run.observed,
+				Ended: run.ended}
 			inst.Interface, inst.InterfaceRouted = recordedInterface(j)
 
 			instances = append(instances, inst)
+		}
+	}
+
+	for name := range remainders {
+		if !held[name] {
+			delete(jails, name)
 		}
 	}
 
@@ -3865,7 +4125,8 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 // `Not started` is false, and it is the state that looks alive: a VMM which was
 // configured and never started has a socket, a pid and a jail, and will never run
 // anything, because whatever would have started it is gone. It is this backend's
-// `created` container.
+// `created` container. A state the API does not document is neither, and answers an
+// error (#1403), so no caller destroys it as not running.
 func (p *Provider) running(ctx context.Context, j jail) (bool, error) {
 	running, _, err := p.runState(ctx, j)
 
@@ -3875,8 +4136,8 @@ func (p *Provider) running(ctx context.Context, j jail) (bool, error) {
 // runState reports, in order, running's answer and whether the VMM process is
 // proved to have exited, which is the only thing firecracker has that says
 // execution ENDED: a
-// paused VMM, one never started and one in a state billet does not know are all
-// not running and not ended.
+// paused VMM and one never started are not running and not ended, and one in a state
+// billet does not know is neither, an error (#1403).
 //
 // A GONE SOCKET IS NOT AN EXITED PROCESS. Unlinking a Unix socket leaves its
 // listener and the guest running, so `ended` needs the VMM's cgroup emptied, or
@@ -3884,9 +4145,27 @@ func (p *Provider) running(ctx context.Context, j jail) (bool, error) {
 // is ended by its pid file naming a process that /proc proves is no longer this
 // jail's VMM (vmmExited).
 func (p *Provider) runState(ctx context.Context, j jail) (bool, bool, error) {
+	run, err := p.observeRun(ctx, j)
+
+	return run.running, run.ended, err
+}
+
+// vmmRun is what observeRun found of a VMM: running's answer, which could-not-tell
+// answers true, whether that answer is observed (its API, under its own id, saying
+// Running, or the kernel's word that its cgroup holds a process), and whether its
+// execution is proved ended.
+type vmmRun struct {
+	running, observed, ended bool
+}
+
+// observeRun is runState with whether its running answer was observed (#1403): the VMM
+// answering Running is, and so is one that did not answer, or whose socket is gone, whose
+// cgroup read again holds a process; never one whose cgroup cannot be read, which running
+// answers true because a caller destroys what is not running.
+func (p *Provider) observeRun(ctx context.Context, j jail) (vmmRun, error) {
 	res, err := resourcesOf(j)
 	if err != nil {
-		return false, false, err
+		return vmmRun{}, err
 	}
 
 	// AN EMPTIED CGROUP IS AN ENDED VMM (#1392), whatever its socket and pid file, which are
@@ -3894,7 +4173,7 @@ func (p *Provider) runState(ctx context.Context, j jail) (bool, bool, error) {
 	// hold a drain for ever.
 	cgroup := p.cgroupKnown(j)
 	if cgroup == cgroupEmpty {
-		return false, true, nil
+		return vmmRun{ended: true}, nil
 	}
 
 	// WHOSE VMM ANSWERS IS CHECKED (newVMMAPIAs). The socket is in the jail root, so
@@ -3903,20 +4182,25 @@ func (p *Provider) runState(ctx context.Context, j jail) (bool, bool, error) {
 	// anyone else is neither running nor stopped, which is what an error is for.
 	info, err := p.apiAs(j.socket(), res.UID).info(ctx)
 	if errors.Is(err, errVMMPeer) {
-		return false, false, err
+		return vmmRun{}, err
 	}
 
 	if err != nil {
 		vmmGone := gone(err)
 
+		// OBSERVED ONLY ON ITS CGROUP, READ, HOLDING A PROCESS (#1403): a VMM that runs wedged or
+		// without its socket is one that was started, and a cgroup read again is the kernel's word
+		// of it; one that cannot be read is not.
+		held := cgroup == cgroupPopulated && p.cgroupHoldsAProcess(j)
+
 		// A VMM WHOSE SOCKET NOTHING ANSWERS IS GONE ONLY IF ITS CGROUP SAYS SO (#1392): the
 		// socket and the pid file are in the chroot it had, and a VMM that took them away
 		// still runs. A cgroup that cannot be read is could-not-tell, which is running.
 		if vmmGone && cgroup == cgroupPopulated {
-			return true, false, nil
+			return vmmRun{running: true, observed: held}, nil
 		}
 
-		return !vmmGone, vmmGone && p.vmmExited(j), nil
+		return vmmRun{running: !vmmGone, observed: !vmmGone && held, ended: vmmGone && p.vmmExited(j)}, nil
 	}
 
 	// A DIFFERENT VMM ON THIS SOCKET IS AN ERROR, NOT A "NO".
@@ -3927,11 +4211,22 @@ func (p *Provider) runState(ctx context.Context, j jail) (bool, bool, error) {
 	// cannot say the guest is running either. Neither answer is available, which is
 	// what an error is for.
 	if info.ID != j.id {
-		return false, false, fmt.Errorf("firecracker: the vmm answering for %s calls itself %s, so "+
+		return vmmRun{}, fmt.Errorf("firecracker: the vmm answering for %s calls itself %s, so "+
 			"billet cannot say whether %s is running", j.id, bounded(info.ID), j.id)
 	}
 
-	return info.State == stateRunning, false, nil
+	// ONLY THE STATES THE API DOCUMENTS (#1403), as notExecuting holds them: an answer it does not
+	// (none, or one a later version adds) is neither running nor stopped, and a recovery destroys
+	// what is not running.
+	switch info.State {
+	case stateRunning:
+		return vmmRun{running: true, observed: true}, nil
+	case statePaused, stateNotStarted:
+		return vmmRun{}, nil
+	}
+
+	return vmmRun{}, fmt.Errorf("firecracker: %s answers the state %s, which is not one billet knows, so "+
+		"whether it is running cannot be told", j.id, bounded(info.State))
 }
 
 // execRunner runs the jailer or ip, and returns standard output.
@@ -4142,6 +4437,7 @@ func (p *Provider) cloneResolved(
 	spec *provider.Spec,
 	record func(store string) error,
 	unrecord func() error,
+	hold func(ctx context.Context, generation string) error,
 ) (string, error) {
 	clone := disk.CloneRoot
 	if recording, ok := disk.(RecordingRootDisk); ok && record != nil {
@@ -4150,32 +4446,57 @@ func (p *Provider) cloneResolved(
 		}
 	}
 
+	// A HELD BUILD THAT ENDS BEFORE ANY CLONE WAS ASKED LEFT NOTHING TO DISCARD (#516 stage 4c), whichever
+	// attempt it ended on: its error says so (nothingCloned), and one after a clone was asked never does.
+	cloned := false
+	fail := func(err error) (string, error) {
+		if hold != nil && !cloned {
+			return "", nothingCloned{err}
+		}
+
+		return "", err
+	}
+
 	for attempt := 1; ; attempt++ {
-		device, err := clone(ctx, spec.Image, spec.Name, spec.Disk)
+		// HELD BEFORE EVERY CLONE, of whatever generation it is (#516 stage 4c): one an alias took after the
+		// first was removed is held as the first was, and one gone before its size was read is resolved again
+		// as a clone of it would be.
+		var err error
+		if hold != nil {
+			err = hold(ctx, spec.Image)
+		}
+
 		if err == nil {
-			return device, nil
+			cloned = true
+
+			device, cloneErr := clone(ctx, spec.Image, spec.Name, spec.Disk)
+			if cloneErr == nil {
+				return device, nil
+			}
+
+			err = cloneErr
 		}
 
 		if !disk.GenerationGone(err) || !isAlias(requested) || attempt >= aliasResolveAttempts {
-			return "", err
+			return fail(err)
 		}
 
 		resolved, resolveErr := disk.ResolveGeneration(ctx, requested, GuestContract)
 		if resolveErr != nil {
 			// THE ORIGINAL FAILURE IS THE HEADLINE. Failing to re-resolve is a
 			// consequence of the generation being gone, not a separate problem.
-			return "", errors.Join(err, resolveErr)
+			return fail(errors.Join(err, resolveErr))
 		}
 
 		if resolved == spec.Image {
 			// THE SAME ANSWER, SO RETRYING WOULD LOOP. The generation is gone and the
 			// alias still names it, which is a state a retry cannot improve.
-			return "", err
+			return fail(err)
 		}
 
 		if unrecord != nil {
 			if undoErr := unrecord(); undoErr != nil {
-				return "", errors.Join(err, undoErr)
+				return fail(errors.Join(err, undoErr))
 			}
 		}
 
@@ -4192,4 +4513,83 @@ func isAlias(image string) bool {
 	_, generation, found := strings.Cut(image, "@")
 
 	return !found || generation == VerifiedAlias
+}
+
+// generationSizer is a root disk that says a generation's provisioned size (#516 stage 4c).
+type generationSizer interface {
+	GenerationBytes(ctx context.Context, image string) (int64, error)
+}
+
+// rootHold is what holds spec's root to its reservation before each clone (#516 stage 4c), nil where it holds
+// nothing: the generation's provisioned size, grown to spec.Disk, past spec.RootReserved is refused with what it
+// needs, and a size disk cannot say is refused as unmeasured; nothing is cloned either way.
+func (p *Provider) rootHold(disk RootDisk, spec *provider.Spec) func(ctx context.Context, generation string) error {
+	if !spec.RootHeld {
+		return nil
+	}
+
+	return func(ctx context.Context, generation string) error {
+		sizer, ok := disk.(generationSizer)
+		if !ok {
+			return &provider.RootRefused{Reason: provider.RootUnmeasured, Generation: generation,
+				Detail: "this node's root disk says no generation's size"}
+		}
+
+		size, err := sizer.GenerationBytes(ctx, generation)
+		if err != nil && disk.GenerationGone(err) {
+			return err
+		}
+
+		if err != nil || size <= 0 {
+			return &provider.RootRefused{Reason: provider.RootUnmeasured, Generation: generation,
+				Detail: fmt.Sprintf("read %s's size: %v", bounded(generation), err)}
+		}
+
+		if needed := max(size, spec.Disk.WholeMiB()); needed > spec.RootReserved {
+			return &provider.RootRefused{Reason: provider.RootOverReservation, Bytes: needed, Generation: generation,
+				Detail: fmt.Sprintf("%s's root needs %d bytes, past the %d its build reserved", bounded(generation),
+					needed, spec.RootReserved)}
+		}
+
+		return nil
+	}
+}
+
+var _ provider.RootHolder = (*Provider)(nil)
+
+// HoldsGoldenRoot says a golden build's root is held to its reservation here (#516 stage 4c).
+func (*Provider) HoldsGoldenRoot() {}
+
+// nothingCloned is a hold's refusal before any clone of a launch was asked (#516 stage 4c).
+type nothingCloned struct{ error }
+
+func (e nothingCloned) Unwrap() error { return e.error }
+
+// storeBinder is a root disk whose store operations can be bound to one cluster (#2369).
+type storeBinder interface {
+	PinStore(ctx context.Context, expected string) (context.Context, string, error)
+}
+
+// RootStorePinner is a root disk that binds a teardown of a root disk to the store recorded as the one it was made
+// in (#2369): ctx bound to that store's cluster once it is proved the store recorded, as RootStoreHolds proves it,
+// so that the discard that follows is answered there however the configuration moves.
+type RootStorePinner interface {
+	PinRootStore(ctx context.Context, name, recorded string) (context.Context, error)
+}
+
+var _ provider.StorePinner = (*Provider)(nil)
+
+// PinStore binds ctx's store operations to the cluster this node's disk names now and answers its store (#2369),
+// where the disk binds; one that binds nothing answers its store unbound.
+func (p *Provider) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	if binder, ok := p.disk.(storeBinder); ok {
+		return binder.PinStore(ctx, expected)
+	}
+
+	id, err := p.StoreID(ctx)
+	if err == nil && expected != "" && id != expected {
+		return ctx, "", fmt.Errorf("firecracker: this node's store is %s, not %s", id, expected)
+	}
+
+	return ctx, id, err
 }

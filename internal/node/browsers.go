@@ -125,7 +125,10 @@ func browserSpec(name string, cmd nodeapi.WorkspaceCommand) (provider.Spec, erro
 	return provider.Spec{
 		Name: name, Image: cmd.Image, VCPU: cmd.VCPU, Memory: cmd.Memory, Trust: provider.TrustTrusted,
 		Workload: provider.WorkloadBrowser, Egress: policy,
-		Workspace: &provider.WorkspaceSpec{WorkspaceID: b.Session},
+		// RESTORED FROM THE STORE ITS GOLDEN IS IN OR NOT AT ALL (#2397): a node registered since on another cluster
+		// may hold the golden's copy, and its disk's name there is another's.
+		ExpectedStore: cmd.Store,
+		Workspace:     &provider.WorkspaceSpec{WorkspaceID: b.Session},
 		Browser: &provider.BrowserSpec{SessionID: b.Session, EgressProbe: egressProbeOf(b),
 			StrictEgress: b.StrictEgress},
 	}, nil
@@ -416,6 +419,8 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	r.browsers.put(cmd.Compute, browserStart{asked: asked, launch: started.Launch, answer: answer})
 	out.Browser = &answer
 
+	r.logLaunchMode(ctx, host, name, cmd.Browser.Session)
+
 	// THE PROFILE IS THE ENGINE'S NOW: its spool is removed, and a start asked again is
 	// answered by the launch it made.
 	if cmd.Browser.Profile != nil {
@@ -559,6 +564,31 @@ func (r *Runner) startEngineOnce(ctx context.Context, host provider.BrowserHost,
 
 		return guestbrowser.StartHeld(ctx, conn, id, learn, hosts, record, io.NewSectionReader(pack, 0, size), size)
 	})
+}
+
+// launchModeBound bounds the node's question of how a session's engine ends its launches.
+const launchModeBound = 5 * time.Second
+
+// logLaunchMode logs how session's engine ends its launches (#2156): in leaves of their own or by
+// its sweep, the engine's word, which nothing decides from; an engine older than the question says
+// not, and a session is never failed for it.
+func (r *Runner) logLaunchMode(ctx context.Context, host provider.BrowserHost, name, session string) {
+	ctx, cancel := context.WithTimeout(ctx, launchModeBound)
+	defer cancel()
+
+	mode, err := engineCall(ctx, host, name, session, func(conn net.Conn) (guestbrowser.LaunchMode, error) {
+		return guestbrowser.LaunchesOn(ctx, conn)
+	})
+
+	switch {
+	case errors.Is(err, guestbrowser.ErrEngineTooOld):
+		r.log.Info("a browser session's engine does not say how it ends its launches", "session", session)
+	case err != nil:
+		r.log.Info("could not tell how a browser session's engine ends its launches", "session", session,
+			"error", err)
+	default:
+		r.log.Info("a browser session's engine ends its launches", "session", session, "by", string(mode))
+	}
 }
 
 // endLaunch stops a launch an earlier start left, keeping nothing of it.

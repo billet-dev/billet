@@ -57,6 +57,17 @@ type Digest [sha256.Size]byte
 type Registry struct {
 	mu       sync.Mutex
 	sessions map[Digest]*session
+	// closing is each session a forget is ending, by its digest, until its connections are closed:
+	// a second forget of it, the keeper's beside a destroy's, waits for the first rather than
+	// answering at once that nothing is held, so no forget answers before the session's are closed.
+	closing map[Digest]*closingSession
+}
+
+// closingSession is a session being forgotten: whose it was, and done, closed once its connections
+// are.
+type closingSession struct {
+	registrant string
+	done       chan struct{}
 }
 
 type session struct {
@@ -118,6 +129,12 @@ func (r *Registry) register(registrant string, d Digest, rule Rule) ([]held, err
 
 	s, ok := r.sessions[d]
 
+	// A DIGEST ANOTHER REGISTRANT'S FORGET IS STILL CLOSING is theirs until it is closed: a node never
+	// takes a session whose connections another's forget has not yet ended.
+	if c := r.closing[d]; !ok && c != nil && c.registrant != registrant {
+		return nil, ErrRegistrant
+	}
+
 	switch {
 	case !ok:
 		r.sessions[d] = &session{registrant: registrant, rule: rule, conns: map[net.Conn]context.CancelFunc{}}
@@ -159,6 +176,24 @@ func (r *Registry) Registered(registrant string) []Digest {
 	return out
 }
 
+// Held is how many sessions the gateway holds, every registrant's, those a forget is still ending
+// among them, since their connections are open until it has: what a restart of the gateway would
+// end.
+func (r *Registry) Held() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	n := len(r.sessions)
+
+	for d := range r.closing {
+		if _, ok := r.sessions[d]; !ok {
+			n++
+		}
+	}
+
+	return n
+}
+
 // Forget makes registrant's session d names unknown and ends every connection it holds, and what
 // each reaches out with: whatever it had open ends now, a lookup or a dial under way included, each
 // connection closed before Forget returns, and nothing it opens after is admitted. A session
@@ -169,7 +204,13 @@ func (r *Registry) Forget(registrant string, d Digest) {
 	r.mu.Lock()
 
 	if s := r.sessions[d]; s == nil || s.registrant != registrant {
+		c := r.closing[d]
 		r.mu.Unlock()
+
+		// A FORGET OF THIS SESSION UNDER WAY, by this registrant: answered once it has closed.
+		if c != nil && c.registrant == registrant {
+			<-c.done
+		}
 
 		return
 	}
@@ -187,6 +228,16 @@ func (r *Registry) Forget(registrant string, d Digest) {
 	}
 
 	delete(r.sessions, d)
+
+	if r.closing == nil {
+		r.closing = map[Digest]*closingSession{}
+	}
+
+	// A FORGET OF AN EARLIER SESSION OF THIS DIGEST STILL CLOSING (a registration landed between the
+	// two) is waited for too, so this one answers only once every connection of the digest is closed.
+	prev := r.closing[d]
+	c := &closingSession{registrant: registrant, done: make(chan struct{})}
+	r.closing[d] = c
 	r.mu.Unlock()
 
 	for conn, cancel := range ends {
@@ -194,6 +245,18 @@ func (r *Registry) Forget(registrant string, d Digest) {
 
 		_ = conn.Close()
 	}
+
+	if prev != nil && prev.registrant == registrant {
+		<-prev.done
+	}
+
+	r.mu.Lock()
+	if r.closing[d] == c {
+		delete(r.closing, d)
+	}
+	r.mu.Unlock()
+
+	close(c.done)
 }
 
 // claim admits conn as a connection of the session cred names, ended by cancel when the session is

@@ -9,11 +9,11 @@ INSERT INTO workspaces
    (id, owner, organisation, repository, name, golden_id, volume, volume_holder, state,
     epoch, current_compute, forked_from, fork_view, branch, created_by, created_at, updated_at,
     owner_id, organisation_id, repository_id, network, ref, clone_state, conversation,
-    conversation_resumed, resume_home)
+    conversation_resumed, resume_home, reserved_volume_bytes)
 VALUES (@id, @owner, @organisation, @repository, @name, @golden_id, @volume, @volume_holder,
         @state, 0, @current_compute, @forked_from, @fork_view, @branch, @created_by,
         @created_at, @updated_at, @owner_id, @organisation_id, @repository_id, @network, @ref,
-        @clone_state, @conversation, @conversation_resumed, @resume_home);
+        @clone_state, @conversation, @conversation_resumed, @resume_home, @reserved_volume_bytes);
 
 -- name: ReadWorkspace :one
 SELECT id, owner, organisation, repository, name, golden_id, volume, volume_holder, state,
@@ -23,7 +23,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
+       volume_bytes, reserved_volume_bytes
   FROM workspaces WHERE id = @id;
 
 -- name: ListWorkspaces :many
@@ -36,7 +37,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
  ORDER BY created_at DESC, id
@@ -53,7 +55,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE owner_id = @owner_id AND owner_id > 0
    AND (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
@@ -70,7 +73,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE state NOT IN ('destroyed', 'failed')
  ORDER BY created_at, id;
@@ -210,7 +214,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE owner_id = @owner_id AND owner_id > 0 AND conversation = @conversation AND conversation <> ''
    AND (CAST(@kept_only AS BIGINT) = 0 OR conversation_home <> '')
@@ -238,9 +243,13 @@ UPDATE workspaces
 -- A recovery begun (#1688): the golden its start restores, when it was begun, and the conversation
 -- its agent starts on (its own, or a new one billet chose, neither resumed nor kept anywhere yet),
 -- written only on the row its writer read and only while it needs recovery, in the transaction
--- that moves it to creating, which moves its epoch.
+-- that moves it to creating, which moves its epoch. Its checkout's size is forgotten (#516): the
+-- recovery's launch claims the checkout again and reads it again, and one a restored ledger still
+-- names may have been deleted since, and is created again at whatever size its node creates. What
+-- it reserves until then is its writer's (alloc.BeginRecover).
 UPDATE workspaces SET golden_id = @golden_id, recovered_at = @recovered_at, conversation = @conversation,
-       conversation_resumed = @conversation_resumed, conversation_home = @conversation_home
+       conversation_resumed = @conversation_resumed, conversation_home = @conversation_home,
+       volume_bytes = 0, reserved_volume_bytes = @reserved_volume_bytes
  WHERE id = @id AND epoch = @epoch AND state = 'needs_recovery';
 
 -- name: SetWorkspaceSuspendHolders :execrows
@@ -489,8 +498,23 @@ SELECT name, provider, site, total_vcpu, total_memory, wire_version, architectur
 UPDATE nodes
    SET runs_workspaces = @runs_workspaces, builds_goldens = @builds_goldens,
        golden_store = @golden_store, suspends_workspaces = @suspends_workspaces,
-       forks_workspaces = @forks_workspaces, own_address = @own_address
+       forks_workspaces = @forks_workspaces, own_address = @own_address,
+       workspace_volume_bytes = @workspace_volume_bytes
  WHERE name = @name;
+
+-- name: ReadNodeWorkspaceVolumeBytes :one
+-- The size a node's newest registration says it creates a workspace's checkout at (#516), 0 where
+-- it did not say: what a VMM placed on it reserves for a checkout it may create, read in the
+-- transaction that places it.
+SELECT workspace_volume_bytes FROM nodes WHERE name = @name;
+
+-- name: RecordWorkspaceVolumeBytes :execrows
+-- The size a started launch read its workspace's checkout at from its device (#516), recorded as
+-- its charge in the transaction that marks the launch's compute running: no VMM after the one
+-- that created the checkout changes its size, so it is recorded whenever it differs.
+UPDATE workspaces SET volume_bytes = @volume_bytes
+ WHERE id = @id AND volume_bytes <> @volume_bytes;
+
 
 -- name: DeleteNodeFingerprintsFor :exec
 -- Every host's fingerprint recorded under one key: a removed golden's own (#1781), which nothing
@@ -614,3 +638,45 @@ UPDATE workspaces SET egress_closed = @egress_closed,
 UPDATE workspaces SET egress_closed = '', egress_closed_since = '', egress_closed_compute = ''
  WHERE egress_closed_compute = @current_compute AND egress_closed_compute <> ''
    AND EXISTS (SELECT 1 FROM workspace_computes c WHERE c.id = @current_compute AND c.node = @node);
+
+-- name: SumWorkspaceCharges :one
+-- What every open workspace's disks are charged together, or one owner's where by_owner is 1
+-- (#516): its checkout's size as its device was read where one was read, else what was reserved for
+-- it, and its root's, its golden's disk size as a find read it; and how many are charged a size the
+-- ledger cannot tell, either part neither read nor reserved, which no sum may read as none. Open is
+-- every workspace not destroyed, whose storage is discarded on proof, nor failed, which never
+-- dispatched a VMM that could have made a disk.
+SELECT CAST(COALESCE(SUM(CASE WHEN w.volume_bytes > 0 THEN w.volume_bytes ELSE w.reserved_volume_bytes END
+                         + COALESCE(g.disk_bytes, 0)), 0) AS BIGINT) AS charged,
+       CAST(COALESCE(SUM(CASE WHEN (w.volume_bytes = 0 AND w.reserved_volume_bytes = 0)
+                               OR COALESCE(g.disk_bytes, 0) = 0 THEN 1 ELSE 0 END), 0) AS BIGINT) AS unknown
+  FROM workspaces w LEFT JOIN goldens g ON g.id = w.golden_id
+ WHERE w.state NOT IN ('destroyed', 'failed')
+   AND (CAST(@by_owner AS BIGINT) = 0 OR w.owner_id = @owner_id);
+
+-- name: ListWorkspacesOfUnknownCharge :many
+-- The open workspaces charged a size the ledger cannot tell (#516), oldest first, bounded, and
+-- whether it is their root's, their golden's disk not yet read: what a refusal and `billet check`
+-- name, so an operator knows which to resume, or which golden's VMM to start.
+SELECT w.id, w.name, w.owner, w.state, w.golden_id,
+       CAST(CASE WHEN COALESCE(g.disk_bytes, 0) = 0 THEN 1 ELSE 0 END AS BIGINT) AS root_unknown
+  FROM workspaces w LEFT JOIN goldens g ON g.id = w.golden_id
+ WHERE w.state NOT IN ('destroyed', 'failed')
+   AND ((w.volume_bytes = 0 AND w.reserved_volume_bytes = 0) OR COALESCE(g.disk_bytes, 0) = 0)
+   AND (CAST(@by_owner AS BIGINT) = 0 OR w.owner_id = @owner_id)
+ ORDER BY w.created_at, w.id
+ LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: RecheckWorkspaceReservation :exec
+-- What is reserved for a creating workspace's checkout, not yet read, held to the node its start is
+-- handed to (#516, alloc.recheckReservationTx), in the transaction that hands it over. Never over a
+-- size read, which a reservation never overwrites.
+UPDATE workspaces SET reserved_volume_bytes = @reserved_volume_bytes
+ WHERE id = @id AND state = 'creating' AND volume_bytes = 0;
+
+-- name: ListUnsizedWorkspaceNodes :many
+-- The live nodes that run workspaces and said no size they create a checkout at (#516): under a
+-- storage limit, every workspace placed on one is refused, which `billet check` names.
+SELECT name FROM nodes
+ WHERE live = 1 AND runs_workspaces = 1 AND workspace_volume_bytes = 0
+ ORDER BY name;

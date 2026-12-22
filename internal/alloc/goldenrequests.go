@@ -438,8 +438,13 @@ func (a *Allocator) SettleGoldenRequest(ctx context.Context, id string) (workspa
 			case golden.PublishedAt != "":
 				to, detail = workspace.GoldenRequestBuilt, "golden "+golden.ID+" published"
 			default:
+				builder, err := readComputeTx(ctx, q, golden.BuilderCompute)
+				if err != nil {
+					return err
+				}
+
 				to, detail = workspace.GoldenRequestFailed, boundDetail(fmt.Sprintf("golden %s is %s: %s", golden.ID,
-					golden.State, golden.Detail))
+					golden.State, requesterDetail(&golden, &builder)))
 			}
 		default:
 			return nil

@@ -707,6 +707,14 @@ type recordingPublisher struct {
 	seen  []publishedGeneration
 	fails bool
 
+	// store is the store this client is in, binding nothing when empty (#2397), pinnedTo each store an
+	// operation bound it to, and importedBound the store each completion root's import ran bound to.
+	store         string
+	pinnedTo      []string
+	importedBound []string
+	// pinErr is what every binding of this client answers, when set: a store that cannot be bound.
+	pinErr error
+
 	// onImport runs INSIDE the import, before anything is recorded.
 	//
 	// A SEAM FOR ASKING WHAT IS TRUE AT THIS INSTANT rather than afterwards. What the
@@ -813,7 +821,7 @@ func (p *recordingPublisher) ImportCompletedGeneration(
 // ImportCompletionRoot records a completion root as a publication of its own, with
 // the image name and the c snapshot it answers.
 func (p *recordingPublisher) ImportCompletionRoot(
-	_ context.Context,
+	ctx context.Context,
 	image, rawPath, machine, runnerVersion, kernel, guestContract, owner string,
 	_ time.Time,
 ) (string, error) {
@@ -823,6 +831,13 @@ func (p *recordingPublisher) ImportCompletionRoot(
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+
+	bound := ""
+	if store, ok := ctx.Value(publisherPin{}).(string); ok {
+		bound = store
+	}
+
+	p.importedBound = append(p.importedBound, bound)
 
 	p.seen = append(p.seen, publishedGeneration{
 		image: image, rawPath: rawPath, machine: machine, runnerVersion: runnerVersion,
@@ -1280,3 +1295,28 @@ func TestThePullsClientHoldsTheHostsGenerationMapLock(t *testing.T) {
 		t.Errorf("the pull's client holds %q, want the node's %q", got, want)
 	}
 }
+
+// PinStore binds an operation to the store this fake is in, where it is in one (#2397), as the Ceph client does.
+func (p *recordingPublisher) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.pinnedTo = append(p.pinnedTo, expected)
+
+	if p.pinErr != nil {
+		return ctx, "", p.pinErr
+	}
+
+	if p.store == "" {
+		return ctx, "", nil
+	}
+
+	if expected != "" && expected != p.store {
+		return ctx, "", errors.New("the store is " + p.store + ", not " + expected)
+	}
+
+	return context.WithValue(ctx, publisherPin{}, p.store), p.store, nil
+}
+
+// publisherPin marks a context a recordingPublisher bound, by its store.
+type publisherPin struct{}

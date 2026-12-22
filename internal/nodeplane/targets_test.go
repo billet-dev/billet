@@ -45,8 +45,12 @@ type targetJIT struct {
 	removed      []string
 	recovered    []string
 	ownerAtMints []string
+	// setAtMints is the scale set the lease recorded as each registration was minted.
+	setAtMints []int64
 	// ownerAtRemoves is the owner the lease recorded as each removal began.
 	ownerAtRemoves []string
+	// unnumbered describes the scale set with no id, as GitHub never has for one it found.
+	unnumbered bool
 }
 
 func (j *targetJIT) GitHubTarget() string { return j.path }
@@ -56,6 +60,10 @@ func (j *targetJIT) Describe(_ context.Context, name, _ string) (*nodeplane.JITS
 	defer j.mu.Unlock()
 
 	j.described = append(j.described, name)
+
+	if j.unnumbered {
+		return &nodeplane.JITSet{Name: name}, nil, nil
+	}
 
 	return &nodeplane.JITSet{ID: 7, Name: name}, nil, nil
 }
@@ -69,6 +77,7 @@ func (j *targetJIT) JITConfig(_ context.Context, _ int, name, _ string) (nodepla
 	if j.store != nil {
 		j.store.mu.Lock()
 		j.ownerAtMints = append(j.ownerAtMints, j.store.leaseTargets["l1"])
+		j.setAtMints = append(j.setAtMints, j.store.leaseSets["l1"])
 		j.store.mu.Unlock()
 	}
 
@@ -409,12 +418,12 @@ const (
 	ownerB = "someone/widgets"
 )
 
-// queueLaunch queues a launch of lease l1 on n1 and takes it from the queue,
+// queueLaunch queues a launch of tier-a's lease l1 on n1 and takes it from the queue,
 // so the node holds the command that entitles it to the lease's registration.
-func queueLaunch(t *testing.T, p *nodeplane.Plane, c *nodeclient.Client, tier string) {
+func queueLaunch(t *testing.T, p *nodeplane.Plane, c *nodeclient.Client) {
 	t.Helper()
 
-	lease := &alloc.Lease{ID: "l1", Tier: tier, Node: "n1", Epoch: 1,
+	lease := &alloc.Lease{ID: "l1", Tier: "tier-a", Node: "n1", Epoch: 1,
 		RequestID: 7, VCPU: 2, Memory: 8 * config.GiB, GuestOS: config.GuestLinux,
 		Providers: []config.ProviderKind{config.ProviderDocker}}
 
@@ -458,7 +467,7 @@ func TestAMintRecordsItsOwnerBeforeTheRegistrationExists(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	c := dial(t, srv.URL)
-	queueLaunch(t, p, c, "tier-a")
+	queueLaunch(t, p, c)
 
 	if _, err := c.JITConfig(t.Context(), 7, "billet-l1", "_work"); err != nil {
 		t.Fatalf("JITConfig: %v", err)
@@ -482,6 +491,39 @@ func TestAMintRecordsItsOwnerBeforeTheRegistrationExists(t *testing.T) {
 	}
 }
 
+// A MINT RECORDS ITS SCALE SET BEFORE THE REGISTRATION EXISTS, the id the plane proved is the
+// tier's and mints under (#1198): a kept assignment's cover is counted by it, so a runner of a
+// tier's former set covers none of its new set's work.
+func TestAMintRecordsItsScaleSetBeforeTheRegistrationExists(t *testing.T) {
+	t.Parallel()
+
+	store := &fakeStore{lease: &alloc.Lease{ID: "l1", Tier: "tier-a", Node: "n1", Epoch: 1, RequestID: 7}}
+	jitA := &targetJIT{path: ownerA, store: store}
+
+	log := slog.New(slog.DiscardHandler)
+	p := nodeplane.New(log, deployment, time.Minute,
+		nodeplane.WithTierCatalog(twoTargetCatalogue()), nodeplane.WithCommandTimeout(time.Minute))
+
+	srv := httptest.NewServer(nodeplane.Handler(log, p, store, nil,
+		nodeplane.WithTargetJIT(map[string]nodeplane.JITSource{"default": jitA})))
+	t.Cleanup(srv.Close)
+
+	c := dial(t, srv.URL)
+	queueLaunch(t, p, c)
+
+	if _, err := c.JITConfig(t.Context(), 7, "billet-l1", "_work"); err != nil {
+		t.Fatalf("JITConfig: %v", err)
+	}
+
+	jitA.mu.Lock()
+	atMints := append([]int64(nil), jitA.setAtMints...)
+	jitA.mu.Unlock()
+
+	if !slices.Equal(atMints, []int64{7}) {
+		t.Errorf("the lease recorded scale sets %v when the registration was minted, want [7]", atMints)
+	}
+}
+
 // A STORE THAT CANNOT JOURNAL A RUNNER IS REFUSED BEFORE ANYTHING IS MINTED: a
 // registration nothing records is one nothing removes.
 func TestAMintIsRefusedBeforeGitHubWhenItsRunnerCannotBeJournaled(t *testing.T) {
@@ -502,7 +544,7 @@ func TestAMintIsRefusedBeforeGitHubWhenItsRunnerCannotBeJournaled(t *testing.T) 
 	t.Cleanup(srv.Close)
 
 	c := dial(t, srv.URL)
-	queueLaunch(t, p, c, "tier-a")
+	queueLaunch(t, p, c)
 
 	_, err := c.JITConfig(t.Context(), 7, "billet-l1", "_work")
 	if err == nil || !strings.Contains(err.Error(), "cannot preserve runner identity") {
@@ -708,7 +750,7 @@ func TestAMintForAReclaimedLaunchIsRefusedBeforeGitHub(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	c := dial(t, srv.URL)
-	queueLaunch(t, p, c, "tier-a")
+	queueLaunch(t, p, c)
 
 	// THE REAPER RECLAIMS THE LEASE after the command was given: its epoch moves on.
 	store.mu.Lock()
@@ -730,6 +772,84 @@ func TestAMintForAReclaimedLaunchIsRefusedBeforeGitHub(t *testing.T) {
 
 	if owner != "" {
 		t.Errorf("the reclaimed lease recorded owner %q", owner)
+	}
+}
+
+// A SCALE SET WITH NO ID RECORDS NOTHING AND REFUSES NO MINT (#1198): a lease whose set is not
+// recorded counts as its own tier's, as every lease did before, and the ledger refuses no id as a set.
+func TestAMintOfASetWithNoIDRecordsNoSet(t *testing.T) {
+	t.Parallel()
+
+	store := &fakeStore{lease: &alloc.Lease{ID: "l1", Tier: "tier-a", Node: "n1", Epoch: 1, RequestID: 7}}
+	jitA := &targetJIT{path: ownerA, store: store, unnumbered: true}
+
+	log := slog.New(slog.DiscardHandler)
+	p := nodeplane.New(log, deployment, time.Minute,
+		nodeplane.WithTierCatalog(twoTargetCatalogue()), nodeplane.WithCommandTimeout(time.Minute))
+
+	srv := httptest.NewServer(nodeplane.Handler(log, p, store, nil,
+		nodeplane.WithTargetJIT(map[string]nodeplane.JITSource{"default": jitA})))
+	t.Cleanup(srv.Close)
+
+	c := dial(t, srv.URL)
+	queueLaunch(t, p, c)
+
+	if _, err := c.JITConfig(t.Context(), 0, "billet-l1", "_work"); err != nil {
+		t.Fatalf("JITConfig of a set with no id: %v", err)
+	}
+
+	if minted, _, _ := jitA.asked(); len(minted) != 1 {
+		t.Errorf("the source minted %v; want the one registration", minted)
+	}
+
+	store.mu.Lock()
+	_, recorded := store.leaseSets["l1"]
+	store.mu.Unlock()
+
+	if recorded {
+		t.Error("a set with no id was recorded on the lease")
+	}
+}
+
+// A MINT FOR A RECLAIMED LAUNCH IS REFUSED BY ITS SCALE SET'S FENCE where no owner is written:
+// a source that names no owner records none, so the set's write is the one ledger fence before
+// GitHub, and it writes nothing for a launch whose lease moved on (#1198).
+func TestAMintForAReclaimedLaunchIsFencedByItsScaleSetWithoutAnOwner(t *testing.T) {
+	t.Parallel()
+
+	store := &fakeStore{lease: &alloc.Lease{ID: "l1", Tier: "tier-a", Node: "n1", Epoch: 1, RequestID: 7}}
+	unnamed := &targetJIT{}
+
+	log := slog.New(slog.DiscardHandler)
+	p := nodeplane.New(log, deployment, time.Minute,
+		nodeplane.WithTierCatalog(twoTargetCatalogue()), nodeplane.WithCommandTimeout(time.Minute))
+
+	srv := httptest.NewServer(nodeplane.Handler(log, p, store, nil,
+		nodeplane.WithTargetJIT(map[string]nodeplane.JITSource{"default": unnamed})))
+	t.Cleanup(srv.Close)
+
+	c := dial(t, srv.URL)
+	queueLaunch(t, p, c)
+
+	store.mu.Lock()
+	store.lease.Epoch = 2
+	store.lease.Phase = alloc.PhaseQuarantine
+	store.mu.Unlock()
+
+	if _, err := c.JITConfig(t.Context(), 7, "billet-l1", "_work"); !errors.Is(err, alloc.ErrFenced) {
+		t.Fatalf("a mint for a launch whose lease was reclaimed: %v, want it fenced", err)
+	}
+
+	if minted, _, _ := unnamed.asked(); len(minted) != 0 {
+		t.Errorf("the source minted %v for a launch whose lease was reclaimed", minted)
+	}
+
+	store.mu.Lock()
+	_, recorded := store.leaseSets["l1"]
+	store.mu.Unlock()
+
+	if recorded {
+		t.Error("the reclaimed lease recorded a scale set")
 	}
 }
 

@@ -71,11 +71,12 @@ type imageVerdict struct{ error }
 
 func (v imageVerdict) Unwrap() error { return v.error }
 
-// isImageVerdict reports whether a verification's error is the image's.
+// isImageVerdict reports whether a verification's error is the image's. A store that changed under it says
+// nothing about the image, wherever the verdict was wrapped (#1460).
 func isImageVerdict(err error) bool {
 	verdict, ok := errors.AsType[imageVerdict](err)
 
-	return ok && verdict.error != nil
+	return ok && verdict.error != nil && !errors.Is(err, errStoreVolume)
 }
 
 // runnerVersion is the one thing billet takes from a guest, and only once it matches.
@@ -121,6 +122,11 @@ type VerifyOptions struct {
 // Verify makes a base of an image, boots a clone of it and records it only once the
 // guest answered and the clone is proved gone (ADR-021).
 func (p *Provider) Verify(ctx context.Context, opts VerifyOptions) (*VerifiedRecord, error) {
+	// ONLY IN THE STORE ITS NODE LAST USED, and the account's one (#1460).
+	if err := p.bindForUse(ctx); err != nil {
+		return nil, err
+	}
+
 	attempted := ""
 
 	rec, err := p.verify(ctx, opts, &attempted)
@@ -128,7 +134,9 @@ func (p *Provider) Verify(ctx context.Context, opts VerifyOptions) (*VerifiedRec
 	// A VERDICT ON THE IMAGE IS REMEMBERED, so the refresh does not pull it again tomorrow.
 	// Only what is classified as one: this runs on a host, and a lock, a disk or a guest
 	// that never came up says nothing about the bytes.
-	if isImageVerdict(err) && attempted != "" && ctx.Err() == nil {
+	// AND ONLY ONCE THE STORE IS PROVED AGAIN (#1460): a file gone or a guest silent because the store's volume
+	// went away is the host's, whatever the check that saw it called it.
+	if isImageVerdict(err) && attempted != "" && ctx.Err() == nil && p.checkStore() == nil {
 		p.recordFailure(ctx, config.TartImageKey(opts.Image), attempted)
 	}
 
@@ -141,6 +149,12 @@ func (p *Provider) recordFailure(ctx context.Context, key, digest string) {
 	defer cancel()
 
 	err := p.withRecords(cleanCtx, func(st *verifiedState) (bool, error) {
+		// PROVED AGAIN UNDER THE RECORDS' LOCK (#1460), which can be waited for: a store gone meanwhile says
+		// nothing about the image.
+		if err := p.checkStore(); err != nil {
+			return false, err
+		}
+
 		st.verified.Failed[key] = FailedDigest{Digest: digest, At: p.now().UTC()}
 
 		return true, nil
@@ -182,7 +196,9 @@ func (p *Provider) precheckGuest(ctx context.Context, key string, opts VerifyOpt
 	return nil
 }
 
-func (p *Provider) verify(ctx context.Context, opts VerifyOptions, attempted *string) (*VerifiedRecord, error) {
+func (p *Provider) verify(
+	ctx context.Context, opts VerifyOptions, attempted *string,
+) (_ *VerifiedRecord, err error) {
 	if p.stateDir == "" {
 		return nil, errors.New("tart: verify: this provider was built without node.state_dir")
 	}
@@ -205,7 +221,7 @@ func (p *Provider) verify(ctx context.Context, opts VerifyOptions, attempted *st
 
 	hash := hashName(key)
 
-	verification, err := openLockFile(p.verificationLockPath(hash))
+	verification, err := p.openStoreFile(p.verificationLockPath(hash))
 	if err != nil {
 		return nil, fmt.Errorf("tart: verify %s: %w", key, err)
 	}
@@ -216,6 +232,11 @@ func (p *Provider) verify(ctx context.Context, opts VerifyOptions, attempted *st
 	// that was just released for an instant, and that is not another verification.
 	if err := waitFlock(ctx, verification, syscall.LOCK_EX, lockSettle); err != nil {
 		return nil, fmt.Errorf("tart: verify %s: another verification of this image is running: %w", key, err)
+	}
+
+	// THE LOCK IS OF THE STORE THE NODE STARTED WITH ONLY IF IT STILL IS, after its wait (#1460).
+	if err := p.checkStore(); err != nil {
+		return nil, err
 	}
 
 	// BEFORE ANYTHING THAT CAN FAIL FOR A REASON OF ITS OWN, a registry that is down among them:
@@ -310,6 +331,17 @@ func (p *Provider) verify(ctx context.Context, opts VerifyOptions, attempted *st
 		// not that base any more.
 		if kept := st.verified.Pending[key]; kept != nil {
 			files, err := fileIdentities(p.vmDir(kept.Base))
+
+			// DROPPED ONLY ON AN ANSWER, in the store the node started with (#1460): a file absent or not a
+			// regular file is one, and a read that failed otherwise says nothing about the base.
+			if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errNotRegular) {
+				return false, fmt.Errorf("read the pending base %s: %w", kept.Base, err)
+			}
+
+			if err := p.checkStore(); err != nil {
+				return false, err
+			}
+
 			if err == nil && digest != "" && kept.Digest == digest && slices.Equal(files, kept.Files) {
 				pending = kept
 			} else {
@@ -329,7 +361,10 @@ func (p *Provider) verify(ctx context.Context, opts VerifyOptions, attempted *st
 	}
 
 	if stale != "" {
-		if err := p.deleteBase(ctx, stale); err != nil {
+		if err := p.deleteBase(ctx, stale); errors.Is(err, errStoreVolume) {
+			// A STORE THAT WENT AWAY IS SAID, never verified past (#1460).
+			return nil, fmt.Errorf("tart: verify %s: %w", key, err)
+		} else if err != nil {
 			p.log.Error("could not remove a base no record names; the next verification of its "+
 				"image removes it", "vm", stale, "error", err)
 		}
@@ -354,7 +389,10 @@ func (p *Provider) verify(ctx context.Context, opts VerifyOptions, attempted *st
 			cleanCtx, cancel := cleanupContext(ctx)
 			defer cancel()
 
-			p.discardUnrecordedBase(cleanCtx, key, rec.Base)
+			// A STORE THAT WENT AWAY, SEEN ONLY HERE, is carried with what the verification answered (#1460).
+			if derr := p.discardUnrecordedBase(cleanCtx, key, rec.Base); errors.Is(derr, errStoreVolume) {
+				err = errors.Join(err, derr)
+			}
 		}
 	}()
 
@@ -388,6 +426,12 @@ func (p *Provider) verify(ctx context.Context, opts VerifyOptions, attempted *st
 	var dropped []string
 
 	if err := p.withRecords(ctx, func(st *verifiedState) (bool, error) {
+		// A BASE IS PUBLISHED ONLY IN THE STORE THE NODE STARTED WITH (#1460), proved under the records' lock,
+		// which can be waited for; nothing of the records changes otherwise.
+		if err := p.checkStore(); err != nil {
+			return false, err
+		}
+
 		img := st.image(key)
 		if img.UnpromoteEpoch != epoch {
 			return false, errors.New("this image was unpromoted while it was being verified, and a " +
@@ -432,7 +476,17 @@ func (p *Provider) verify(ctx context.Context, opts VerifyOptions, attempted *st
 
 	// AFTER THE RECORD LOCK: a base's lock can wait on a launch's clone. What this could
 	// not remove has no record, so the image's next verification removes it.
-	if err := p.deleteBases(ctx, dropped); err != nil {
+	if err := p.deleteBases(ctx, dropped); errors.Is(err, errStoreVolume) {
+		// THE RECORD STANDS, and the store that went away while older bases were removed is said (#1460).
+		return rec, fmt.Errorf("tart: verified %s and recorded it, but the store was not the node's while its "+
+			"older bases were removed: %w", key, err)
+	} else if err != nil {
+		// A DELETE THAT FAILED MAY HAVE FAILED FOR THE STORE: proved again, and a store that went away is said.
+		if serr := p.checkStore(); serr != nil {
+			return rec, fmt.Errorf("tart: verified %s and recorded it, but the store was not the node's while its "+
+				"older bases were removed: %w", key, errors.Join(err, serr))
+		}
+
 		p.log.Error("could not remove a base no record names", "image", key, "error", err)
 	}
 
@@ -472,13 +526,19 @@ func (p *Provider) keepPending(ctx context.Context, key string, rec *VerifiedRec
 // reports a directory sync that failed after its rename, and deleting then would leave a
 // launch resolving a base that is gone. Kept when that cannot be told, for the next
 // verification, which reads them again.
-func (p *Provider) discardUnrecordedBase(ctx context.Context, key, base string) {
+func (p *Provider) discardUnrecordedBase(ctx context.Context, key, base string) error {
 	named := false
 
 	err := p.withRecords(ctx, func(st *verifiedState) (bool, error) {
 		named = slices.ContainsFunc(st.recordsOf(key), func(r VerifiedRecord) bool { return r.Base == base })
 		if named {
 			return false, nil
+		}
+
+		// A PENDING BASE OR AN UNNAMED ONE IS GIVEN UP ONLY IN THE STORE THE NODE STARTED WITH (#1460): one whose
+		// probe failed because the store went away is still the base it was, kept for when it is back.
+		if err := p.checkStore(); err != nil {
+			return false, err
 		}
 
 		// A BASE THAT WAS WAITING AND THEN FAILED ITS PROBE IS WAITING NO LONGER.
@@ -495,17 +555,21 @@ func (p *Provider) discardUnrecordedBase(ctx context.Context, key, base string) 
 		p.log.Error("could not read the records to tell whether a base is named, so it is kept; the "+
 			"next verification of its image removes it if none names it", "vm", base, "error", err)
 
-		return
+		return err
 	}
 
 	if named {
-		return
+		return nil
 	}
 
 	if err := p.deleteBase(ctx, base); err != nil {
 		p.log.Error("could not remove a base no record names; the next verification of its image "+
 			"removes it", "vm", base, "error", err)
+
+		return err
 	}
+
+	return nil
 }
 
 // cleanupContext is what cleanup runs on once its caller has ended: a fresh bound, covering
@@ -598,7 +662,7 @@ func (p *Provider) cleanVerification(ctx context.Context, key string) error {
 		return fmt.Errorf("remove an earlier probe: %w", err)
 	}
 
-	if err := os.RemoveAll(p.privateStore(key)); err != nil {
+	if err := p.removePrivateStore(key); err != nil {
 		return fmt.Errorf("remove an earlier private store: %w", err)
 	}
 
@@ -637,7 +701,7 @@ func (p *Provider) runProbe(
 ) (string, error) {
 	probe := p.probeName(rec.Image)
 
-	custody, err := openLockFile(p.custodyPath(probe))
+	custody, err := p.openStoreFile(p.custodyPath(probe))
 	if err != nil {
 		return "", fmt.Errorf("open the probe's custody file: %w", err)
 	}
@@ -647,6 +711,11 @@ func (p *Provider) runProbe(
 	if err := waitFlock(ctx, custody, syscall.LOCK_EX, lockSettle); err != nil {
 		return "", fmt.Errorf("something still holds the probe's custody file, so its guest may "+
 			"still be running: %w", err)
+	}
+
+	// THE CUSTODY IS OF THE STORE THE NODE STARTED WITH ONLY IF IT STILL IS, after its wait (#1460).
+	if err := p.checkStore(); err != nil {
+		return "", err
 	}
 
 	claim, err := p.claimGuest(ctx, probe, rec.GuestOS, true)
@@ -852,6 +921,11 @@ func (p *Provider) retryGuest(ctx context.Context, probe string, check probeChec
 			return out, nil
 		}
 
+		// A STORE THAT CHANGED IS SAID AS ITSELF (#1460), never waited out into a guest that did not answer.
+		if errors.Is(err, errStoreVolume) {
+			return "", err
+		}
+
 		retry.Reset(p.execRetry)
 
 		select {
@@ -866,11 +940,15 @@ func (p *Provider) retryGuest(ctx context.Context, probe string, check probeChec
 // is discarded and a failure quotes nothing: a guest's output is never quoted into a
 // billet error, and a third party built this image.
 func (p *Provider) guestAnswer(ctx context.Context, name, script string) (string, error) {
+	if err := p.checkStore(); err != nil {
+		return "", err
+	}
+
 	// #nosec G204 -- operator-configured binary, billet-built arguments, no shell on the
 	// host side.
 	cmd := exec.CommandContext(ctx, p.tart, "exec", name, "/bin/sh", "-c", script)
 	cmd.WaitDelay = commandWaitDelay
-	cmd.Env = append(os.Environ(), "TART_HOME="+p.home)
+	cmd.Env = storeEnv(p.home)
 	cmd.Stderr = io.Discard
 
 	out := &boundedBuffer{limit: answerLimit}
@@ -907,14 +985,23 @@ func (b *boundedBuffer) Write(data []byte) (int, error) {
 func (p *Provider) endProbe(ctx context.Context, probe string) error {
 	path := p.custodyPath(probe)
 
+	// ABSENCE IS AN ANSWER ONLY OF THE STORE THE NODE STARTED WITH (#1460), read before the look and again after.
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
 	_, statErr := os.Lstat(p.vmDir(probe))
 
 	_, custodyErr := os.Lstat(path)
 
 	switch {
+	case custodyErr != nil && !errors.Is(custodyErr, fs.ErrNotExist):
+		// A CUSTODY FILE THAT CANNOT BE LOOKED AT is no absence (#1460): opening one would make a file whose free
+		// lock proves nothing of the probe.
+		return fmt.Errorf("look for the probe's custody file: %w", custodyErr)
 	case errors.Is(statErr, fs.ErrNotExist):
 		if errors.Is(custodyErr, fs.ErrNotExist) {
-			return nil
+			return p.checkStore()
 		}
 	case statErr != nil:
 		return fmt.Errorf("look for the probe: %w", statErr)
@@ -927,7 +1014,7 @@ func (p *Provider) endProbe(ctx context.Context, probe string) error {
 		}
 	}
 
-	custody, err := openLockFile(path)
+	custody, err := p.openStoreFile(path)
 	if err != nil {
 		return fmt.Errorf("open the probe's custody file: %w", err)
 	}
@@ -946,6 +1033,11 @@ func (p *Provider) endProbe(ctx context.Context, probe string) error {
 	}
 
 	if err := p.deleteOwnedVM(ctx, probe); err != nil {
+		return err
+	}
+
+	// THE CUSTODY FILE IS REMOVED ONLY FROM THE STORE THE NODE STARTED WITH (#1460), proved after the delete.
+	if err := p.checkStore(); err != nil {
 		return err
 	}
 
@@ -976,7 +1068,15 @@ func (p *Provider) requireStopped(ctx context.Context, name string) error {
 	}
 
 	for _, command := range guests {
-		if guestNameIn(command) == name {
+		// A TART PROCESS WHOSE COMMAND CANNOT BE READ AS ONE GUEST'S may be this one (#1460): read by the decision's
+		// parser, never the one that names a guest in a message.
+		guest, isGuest, known := guestNameOf(command)
+		if opaqueCommand(command) || !known {
+			return fmt.Errorf("a tart process whose command cannot be read runs, so whether %s's has ended "+
+				"cannot be proved; stop it with `tart stop %s`", name, name)
+		}
+
+		if isGuest && guest == name {
 			return fmt.Errorf("%s has no custody file and its process is running, so nothing here "+
 				"can end it; stop it with `tart stop %s`", name, name)
 		}
@@ -995,19 +1095,27 @@ func (p *Provider) requireStopped(ctx context.Context, name string) error {
 // stopProbeProcesses asks the VM to stop and then, by signal, ends what holds its
 // custody file, until the lock can be taken.
 func (p *Provider) stopProbeProcesses(ctx context.Context, probe string, custody *os.File) error {
-	if _, err := p.run(ctx, "stop", probe); err != nil && !isNotRunning(err) && !isMissingVM(err) {
+	if _, err := p.run(ctx, "stop", probe); errors.Is(err, errStoreVolume) {
+		// NOTHING IS SIGNALLED FOR A CUSTODY FILE OF A STORE THAT CHANGED (#1460).
+		return err
+	} else if err != nil && !isNotRunning(err) && !isMissingVM(err) {
 		p.log.Warn("tart could not stop a probe; ending its processes", "vm", probe, "error", err)
 	}
 
 	for _, sig := range []syscall.Signal{0, syscall.SIGTERM, syscall.SIGKILL} {
 		if sig != 0 {
+			if err := p.checkStore(); err != nil {
+				return err
+			}
+
 			if err := p.signalCustodyHolders(ctx, custody.Name(), sig); err != nil {
 				return err
 			}
 		}
 
 		if err := waitFlock(ctx, custody, syscall.LOCK_EX, p.stopWindow); err == nil {
-			return nil
+			// THE CUSTODY HELD IS OF THE STORE THE NODE STARTED WITH ONLY IF IT STILL IS (#1460).
+			return p.checkStore()
 		} else if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -1072,7 +1180,7 @@ func (p *Provider) removeOrphanProbe(ctx context.Context, probe string) (bool, e
 		return false, nil
 	}
 
-	lock, err := openLockFile(p.verificationLockPath(hash))
+	lock, err := p.openStoreFile(p.verificationLockPath(hash))
 	if err != nil {
 		return false, err
 	}
@@ -1120,7 +1228,7 @@ func (p *Provider) resolveVerified(ctx context.Context, key string) (VerifiedRec
 			// exclusively, a delete comes after the record is gone, and a record naming a
 			// base still being deleted is one a crash left. So what removes a record cannot
 			// slip between this answer and this lock.
-			f, err := openLockFile(p.baseLockPath(r.Base))
+			f, err := p.openStoreFile(p.baseLockPath(r.Base))
 			if err != nil {
 				return false, fmt.Errorf("lock base %s: %w", r.Base, err)
 			}
@@ -1172,11 +1280,21 @@ func (p *Provider) resolveVerified(ctx context.Context, key string) (VerifiedRec
 // serving and the refresh never verifies it again. A launch that resolved the base first
 // still completes its clone, under the base's lock.
 func (p *Provider) Unpromote(ctx context.Context, image, base string) ([]string, error) {
+	// ONLY IN THE STORE ITS NODE LAST USED, and the account's one (#1460).
+	if err := p.bindForUse(ctx); err != nil {
+		return nil, err
+	}
+
 	key := config.TartImageKey(image)
 
 	var dropped []string
 
 	err := p.withRecords(ctx, func(st *verifiedState) (bool, error) {
+		// ONLY IN THE STORE THE NODE STARTED WITH (#1460), proved under the records' lock.
+		if err := p.checkStore(); err != nil {
+			return false, err
+		}
+
 		var target *VerifiedRecord
 
 		records := st.recordsOf(key)
@@ -1293,6 +1411,11 @@ type VerifiedImage struct {
 
 // VerifiedImages reads what this node has recorded.
 func (p *Provider) VerifiedImages(ctx context.Context) ([]VerifiedImage, error) {
+	// A BASE SAID GONE ONLY OF THE STORE THE NODE STARTED WITH (#1460).
+	if err := p.checkStore(); err != nil {
+		return nil, err
+	}
+
 	var images []VerifiedImage
 
 	err := p.withRecords(ctx, func(st *verifiedState) (bool, error) {
@@ -1365,6 +1488,12 @@ func (p *Provider) baseProblem(rec *VerifiedRecord) string {
 // until the image's next verification or a job needing a slot. A local VM's may never see
 // either, and a Linux one takes no slot and is reserved no CPU or memory.
 func (p *Provider) OrphanProbes(ctx context.Context) ([]string, error) {
+	// NONE ONLY OF THE STORE THE NODE STARTED WITH (#1460): a vms/ missing from a volume that took its place is no
+	// proof of none.
+	if err := p.checkStore(); err != nil {
+		return nil, err
+	}
+
 	entries, err := os.ReadDir(filepath.Join(p.home, "vms"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -1382,7 +1511,7 @@ func (p *Provider) OrphanProbes(ctx context.Context) ([]string, error) {
 			continue
 		}
 
-		lock, err := openLockFile(p.verificationLockPath(hash))
+		lock, err := p.openStoreFile(p.verificationLockPath(hash))
 		if err != nil {
 			return nil, err
 		}
@@ -1450,6 +1579,11 @@ func (p *Provider) RefreshDeadlines(ctx context.Context, window RunnerWindow) ([
 // StoreSpace is the room on tart's store and the size of the newest base's disk, which
 // a verification needs once more while its private store exists.
 func (p *Provider) StoreSpace(rec VerifiedRecord) (uint64, int64, error) {
+	// THE ROOM OF THE STORE THE NODE STARTED WITH (#1460), never of a volume that took its place.
+	if err := p.checkStore(); err != nil {
+		return 0, 0, err
+	}
+
 	var st unix.Statfs_t
 
 	if err := unix.Statfs(p.home, &st); err != nil {

@@ -75,6 +75,12 @@ const KeepAliveWireVersion = 91
 // older node is never sent the list, and a session with one never runs reaching more.
 const BrowserHostsWireVersion = 95
 
+// GoldenFingerprintWireVersion is the oldest wire a host is asked its fingerprint for a golden that
+// names its image by alias (nodeapi.VersionGoldenFingerprint, mirrored and held equal by the same
+// test): the workspace controller asks one below it only for a golden pinned to a generation, so a
+// listed session waits for a host's fingerprint only where it will be asked (#2279).
+const GoldenFingerprintWireVersion = 105
+
 // ApplicationGoldenWireVersion is the oldest wire a golden build that declares an
 // application is placed on (nodeapi.VersionApplicationStarts, #518, mirrored and held equal
 // by the same test): an older node would build the image alone, or take the claim of a
@@ -104,6 +110,17 @@ const RefusedGoldenWireVersion = 111
 // and held equal by the same test): an older node refuses the declaration unread, so its build
 // would only ever fail there.
 const LevelGoldenWireVersion = 112
+
+// RootBytesGoldenWireVersion is the oldest wire a repository's or the base golden is built on under a
+// storage limit (nodeapi.VersionRootBytes, #516, mirrored and held equal by the same test): an older
+// node's capture says no size of its disk, so it would publish a golden every create from which the
+// limit refuses, and a rebuild would retire the measured golden it replaced for it.
+const RootBytesGoldenWireVersion = 134
+
+// RunnerGoldenWireVersion is the oldest wire a runner golden's build is placed on (nodeapi.VersionRunnerGolden,
+// mirrored and held equal by the same test): an older node restores none (#2397), so one it built could be left with
+// no host its tier starts from it on.
+const RunnerGoldenWireVersion = 114
 
 // DiskGoldenWireVersion is the oldest wire a golden build naming its root's size is placed on
 // (nodeapi.VersionGoldenDisk, #1895, mirrored and held equal by the same test): an older node

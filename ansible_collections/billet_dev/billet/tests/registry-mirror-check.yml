@@ -10,7 +10,9 @@
     billet_retirement_node_ordinary: "{{ gate_retained | default(false) }}"
     billet_networks:
       - {name: "{{ gate_bridge_a }}", address: "{{ gate_address_a }}", prefix: 32, netmask: 255.255.255.255, dhcp_start: "", dhcp_end: ""}
-      - {name: "{{ gate_bridge_b }}", address: "{{ gate_address_b }}", prefix: 32, netmask: 255.255.255.255, dhcp_start: "", dhcp_end: ""}
+      # THE GUEST'S NETWORK, holding its address (registry-mirror-check.sh) and the second bridge's
+      # address before and after its renumbering, since the guard drops a source outside it (#1404).
+      - {name: "{{ gate_bridge_b }}", address: "{{ gate_address_b }}", prefix: 29, netmask: 255.255.255.248, dhcp_start: "", dhcp_end: ""}
     billet_guest_host_tcp_ports: [53, 7718]
     billet_guest_host_udp_ports: [53, 67]
     billet_guest_denied_ipv4: [10.0.0.0/8]

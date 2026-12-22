@@ -237,6 +237,15 @@ type Spec struct {
 	// checks Chrome's directory at its hold against the digest its generation's completion said.
 	// False for any other.
 	GoldenBrowser bool
+	// RootHeld says a golden build's root is held to RootReserved bytes, its image's generation grown to Disk
+	// as its store provisions it, and to the store ExpectedStore names as GoldenStore.StoreID says it, refused
+	// with a *RootRefused before anything is cloned otherwise (#516 stage 4c); only a provider that is a
+	// RootHolder is handed one. False holds nothing. ExpectedStore without RootHeld holds any other launch's
+	// root to that store where its disk binds to one, and its clone wherever one is made in a store, refused
+	// otherwise (#2397): a probe whose command is bound to a store boots nothing of another's.
+	RootHeld      bool
+	RootReserved  int64
+	ExpectedStore string
 	// Workspace is what a WorkloadWorkspace spec's VMM runs, and the namespace a
 	// WorkloadBrowser spec's runs in (with no volume and no preview port); nil for any
 	// other.
@@ -289,6 +298,13 @@ type Instance struct {
 	// directories (WorkspaceSpec.HomePersist) to a guest whose golden predates their links
 	// (#1339): the guest runs with its home, and keeps every such directory on its own disk.
 	HomePersistUnsupported bool
+	// CheckoutBytes is the size of a workspace's checkout as its launch, or a find of its
+	// running VMM, read it from the device attached (#516): the size it was created at, which no
+	// later VMM changes; 0 where none was read.
+	CheckoutBytes int64
+	// RootBytes is the size of the root disk a find of a running VMM read from its device (#516), its
+	// golden's disk size; 0 where none was read.
+	RootBytes int64
 
 	// Interface is the host's end of the instance's network as its backend recorded it before the
 	// guest ran, and InterfaceRouted says it is a routed interface (a workspace's veth) rather than a
@@ -307,6 +323,14 @@ type Instance struct {
 	// cannot tell should report true: treating an unknown state as finished would
 	// destroy live work, and treating it as running only delays a cleanup.
 	Running bool
+
+	// RunningObserved reports that Running is the backend's positive observation, not
+	// its could-not-tell (#1403): the instance's own answer that it executes, the
+	// kernel's word that a process of it runs, or the backend's authoritative record of a
+	// start it carries through. A start asked again
+	// answers started only on it, since Running's could-not-tell would acknowledge one
+	// that never happened. The zero value is not proof.
+	RunningObserved bool
 
 	// Terminal reports that the backend positively observed this compute reach a
 	// state from which it cannot execute or return to running. It is stronger than
@@ -639,4 +663,35 @@ var ErrNoGuestListener = errors.New("provider: nothing in the guest is listening
 // on the host reads.
 type GuestDialer interface {
 	DialGuest(ctx context.Context, instance string, port int) (io.ReadWriteCloser, error)
+}
+
+// RootHolder is a provider that holds a golden build's root to Spec.RootReserved (#516 stage 4c); a node hands
+// a held build to no other.
+type RootHolder interface {
+	HoldsGoldenRoot()
+}
+
+// RootRefused is a golden build's root refused before anything was cloned (#516 stage 4c): Reason from a closed
+// set (RootOverReservation, RootStoreMismatch, RootUnmeasured), and for a root past its reservation the bytes it
+// needs and the generation its image resolved to. RootUnmeasured is could-not-tell, asked again.
+type RootRefused struct {
+	Reason     string
+	Bytes      int64
+	Generation string
+	Detail     string
+}
+
+// The closed reasons a golden build's root is refused for (#516 stage 4c).
+const (
+	RootOverReservation = "root_over_reservation"
+	RootStoreMismatch   = "store_mismatch"
+	RootUnmeasured      = "root_unmeasured"
+)
+
+func (e *RootRefused) Error() string {
+	if e.Detail != "" {
+		return "the golden build's root is refused (" + e.Reason + "): " + e.Detail
+	}
+
+	return "the golden build's root is refused (" + e.Reason + ")"
 }

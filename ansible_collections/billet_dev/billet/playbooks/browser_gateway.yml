@@ -1,0 +1,19 @@
+---
+# Converge the hosts that run a Lambda MicroVM deployment's browser gateway alone
+# (#2200): the browser_gateway role on each host of the browser_gateways group.
+#
+# NOT A PLAY OF fleet.yml: a group a play targets and the inventory never
+# declares is a warning by default and a failure under
+# ANSIBLE_HOST_PATTERN_MISMATCH=error, and most fleets have no such host. Its
+# nodes' hosts are fleet.yml's (or the browser deployment's own converge), the host
+# role rendering no gateway beside a node whose gateway names `control`.
+#
+# A RESTART ENDS EVERY SESSION'S CONNECTIONS through the gateway, so the role
+# makes one only where the gateway says it holds none, or
+# billet_browser_upgrade_may_end_sessions says to end them; a change of nodes or
+# public_addresses alone is a reload.
+- name: billet browser gateway
+  hosts: browser_gateways
+  gather_facts: true
+  roles:
+    - role: billet_dev.billet.browser_gateway

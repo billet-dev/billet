@@ -112,6 +112,11 @@ type Provider struct {
 	dialing map[string]*sync.Mutex
 	// said is the MicroVM each name's unanswered read was said for.
 	said map[string]string
+	// released is each session this process asked the gateway to forget, by its digest, with when:
+	// the keeper's one evidence that a registration the gateway holds is one to forget, a cancelled
+	// launch's landing after its destroy's forget. A restart begins with none, so a node that lost
+	// its records never reads their absence as permission to forget anything.
+	released map[browsergateway.Digest]time.Time
 	// launching holds a name whose launch is under way, which nothing else of the provider
 	// acts on meanwhile.
 	launching map[string]*sync.Mutex
@@ -280,11 +285,7 @@ func New(cfg Config) (*Provider, error) {
 		ends: map[*mux.Session]context.CancelFunc{}, dialing: map[string]*sync.Mutex{}, said: map[string]string{},
 	}
 
-	if err := p.rs.ensure(); err != nil {
-		return nil, err
-	}
-
-	if err := records(p.bs).ensure(); err != nil {
+	if err := establish(cfg.StateDir, p.rs, records(p.bs)); err != nil {
 		return nil, err
 	}
 
@@ -419,7 +420,7 @@ func (p *Provider) Find(ctx context.Context, name string) (*provider.Instance, b
 
 		return ended, true, nil
 	case awsmicrovm.StateRunning:
-		return &provider.Instance{ID: name, Name: name, Running: true}, true, nil
+		return &provider.Instance{ID: name, Name: name, Running: true, RunningObserved: true}, true, nil
 	default:
 		return &provider.Instance{ID: name, Name: name}, true, nil
 	}
@@ -506,6 +507,9 @@ func (p *Provider) Destroy(ctx context.Context, name string) (provider.Teardown,
 		return provider.TeardownRequested, err
 	}
 
+	// ABSENT IN A DIRECTORY THAT IS THERE (a gone one is get's error): billet removed it only once
+	// its MicroVM was proved TERMINATED, and writes it before its run is sent, so none ran or the
+	// one that did is proved ended (#2263).
 	if !found {
 		return provider.TeardownStopped, nil
 	}
@@ -538,6 +542,19 @@ func (p *Provider) settle(ctx context.Context, r *record) error {
 	}
 
 	if r.Granted {
+		// RELEASED BY THIS PROCESS before the gateway is told, so a registration landing after this
+		// forget, while the destroy waits on its terminate or once its record is gone, is the
+		// keeper's to forget.
+		if d, err := digestOf(r); err == nil {
+			p.mu.Lock()
+			if p.released == nil {
+				p.released = map[browsergateway.Digest]time.Time{}
+			}
+
+			p.released[d] = p.cfg.Now()
+			p.mu.Unlock()
+		}
+
 		if err := p.forget(ctx, r); err != nil {
 			return err
 		}

@@ -109,6 +109,22 @@ func (p Provisioner) EnsureScaleSet(
 	return &server.ScaleSet{ID: set.ID, Name: set.Name, Group: set.Group}, nil
 }
 
+// FindScaleSet looks a tier's scale set up by its name and runner group without making one,
+// server.ErrNoScaleSet when there is none, held to its labels as EnsureScaleSet's adoption holds it
+// (#2377).
+func (p Provisioner) FindScaleSet(ctx context.Context, name, group string, labels []string) (*server.ScaleSet, error) {
+	set, err := p.Client.FindScaleSet(ctx, name, group, labels)
+	if errors.Is(err, scaleset.ErrNoScaleSet) {
+		return nil, fmt.Errorf("%w: %w", server.ErrNoScaleSet, err)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &server.ScaleSet{ID: set.ID, Name: set.Name, Group: set.Group}, nil
+}
+
 // Session opens a long-poll session on one scale set.
 func (p Provisioner) Session(ctx context.Context, scaleSetID int, owner string) (server.Session, error) {
 	return p.Client.Session(ctx, scaleSetID, owner)
@@ -136,14 +152,17 @@ var (
 		ValidatePrivatePool(ctx context.Context, group string, scaleSetID int) error
 	} = NodeJIT{}
 	_ server.RunnerInspector = Provisioner{}
-	_ server.RunEvidence     = Provisioner{}
-	_ server.RunEvidence     = NodeJIT{}
-	_ server.QueueTimes      = Provisioner{}
-	_ server.RESTHeadroom    = Provisioner{}
-	_ server.RunReruns       = Provisioner{}
-	_ server.RunQueue        = Provisioner{}
-	_ server.RunRecovery     = Provisioner{}
-	_ server.RunJobSteps     = Provisioner{}
+	// WITHOUT IT A SCALE SET MADE AGAIN UNDER A RUNNING PLANE IS WAITED ON UNTIL A RESTART, since
+	// openSession asserts it on the tier's provisioner (#2377).
+	_ server.ScaleSetDescriber = Provisioner{}
+	_ server.RunEvidence       = Provisioner{}
+	_ server.RunEvidence       = NodeJIT{}
+	_ server.QueueTimes        = Provisioner{}
+	_ server.RESTHeadroom      = Provisioner{}
+	_ server.RunReruns         = Provisioner{}
+	_ server.RunQueue          = Provisioner{}
+	_ server.RunRecovery       = Provisioner{}
+	_ server.RunJobSteps       = Provisioner{}
 	// WITHOUT IT NO JOB'S REPOSITORY IS EVER PROVED, since the sweep asserts it on each
 	// tier's target and passes over a target that reads none (#519).
 	_ server.RunIdentities = Provisioner{}

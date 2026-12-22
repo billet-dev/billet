@@ -96,7 +96,8 @@ func (a *Allocator) EFSHomeProbes(ctx context.Context) ([]EFSHomeProbe, error) {
 				continue
 			}
 
-			out = append(out, EFSHomeProbe{Node: r.Node, FileSystem: r.FileSystemID, ProbedAt: at, Targets: targets})
+			out = append(out, EFSHomeProbe{Node: r.Node, Incarnation: r.Incarnation, FileSystem: r.FileSystemID,
+				ProbedAt: at, Targets: targets})
 		}
 
 		return nil

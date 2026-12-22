@@ -67,6 +67,7 @@ var wireTypes = map[string]any{
 	"MemoryGuard":                   MemoryGuard{},
 	"MemoryReportRequest":           MemoryReportRequest{},
 	"UpgradeClaimRequest":           UpgradeClaimRequest{},
+	"UpgradeClaimResponse":          UpgradeClaimResponse{},
 	"Command":                       Command{},
 	"CommandResult":                 CommandResult{},
 	"DescribeRequest":               DescribeRequest{},
@@ -130,6 +131,8 @@ var wireTypes = map[string]any{
 	"EFSHomeDelivery":               EFSHomeDelivery{},
 	"CephHomeDelivery":              CephHomeDelivery{},
 	"HomeProbe":                     HomeProbe{},
+	"HomeEmpty":                     HomeEmpty{},
+	"HomeEmptiedAnswer":             HomeEmptiedAnswer{},
 	"HomeProbeTarget":               HomeProbeTarget{},
 	"HomeBackend":                   HomeBackend{},
 	"WorkspaceClone":                WorkspaceClone{},
@@ -1230,6 +1233,7 @@ var notWire = map[string]string{
 	"SecretBytes":         "the bytes SecretEntry carries by pointer, pinned in its bytes",
 	"WorkspaceDeliveries": "the list WorkspaceCommand carries, pinned in its bytes",
 	"ForkRefusal":         "a string WorkspaceResult carries, pinned in its bytes",
+	"RootRefusal":         "a string WorkspaceResult carries, pinned in its bytes",
 }
 
 // EVERY EXPORTED TYPE IS CLASSIFIED, AND EVERY PINNED ENTRY IS THE TYPE ITS NAME
@@ -1326,7 +1330,7 @@ func TestEveryTopLevelBodyHasADirection(t *testing.T) {
 		"HomeOwner", "EFSHomeDelivery", "CephHomeDelivery", "HomeBackend", "WorkspaceClone", "CloneOutcome", "HomeProbe",
 		"HomeProbeTarget", "GoldenApplication", "GoldenHold", "PushedToken", "ClearedToken",
 		"BrowserProbe", "BrowserProbed", "BrowserHosts", "BrowserHost", "AgentTask", "WorkspaceHolders", "WorkspaceHolder", "StorageDenial",
-		"WorkspaceEgressClosed", "EgressProbe"}
+		"WorkspaceEgressClosed", "EgressProbe", "HomeEmpty", "HomeEmptiedAnswer"}
 
 	for _, name := range nested {
 		if directionOf(name) != insideOther {

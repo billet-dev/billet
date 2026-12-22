@@ -60,16 +60,20 @@ type checkOptions struct {
 // refused" are different things to tell an operator and different things for a
 // caller to act on — and the reason this type exists at all is that a caller
 // which only made the refusal fatal would accept "never attempted" as proof.
-// The fifth is "there was nothing to verify", which only a node-only host
-// reaches: config validation requires a github section for the server role.
+// The fifth is "there was nothing to verify": a node-only host, or a control plane
+// whose configuration serves no GitHub at all (ADR-065), which `billet local up`
+// admits only where that configuration says so itself (serverMayStart).
 //
 // The zero value is githubNotConfigured, which is the safe direction: a caller
-// that forgets to set it cannot read a pass out of it.
+// that forgets to set it cannot read a pass out of it, since "not configured"
+// passes only beside the configuration's own word that it serves no GitHub
+// (checkReport.noGitHub), outside maintenance (serverMayStart).
 type githubVerdict int
 
 const (
-	// githubNotConfigured is a config with no github: section — a node-only
-	// host, where there is nothing to verify.
+	// githubNotConfigured is a config with no github: section and no target — a
+	// node-only host, or a control plane that serves no GitHub — where there is
+	// nothing to verify.
 	githubNotConfigured githubVerdict = iota
 	// githubSkipped means the verification never ran.
 	githubSkipped
@@ -113,6 +117,27 @@ func (v githubVerdict) String() string {
 // says plainly what it did not prove.
 type checkReport struct {
 	github githubVerdict
+	// noGitHub is the configuration this check read saying it is a control plane that serves no
+	// GitHub (ADR-065): no github section and no target.
+	noGitHub bool
+	// maintenance says this check softened what it would otherwise fail on (a unit file any
+	// account can write, #2023): nothing may be started on it.
+	maintenance bool
+}
+
+// serverMayStart says whether `billet local up` may start a control plane on what check established:
+// never on a check that softened its verdicts (maintenance); otherwise only once its App is
+// verified, or where its configuration names no GitHub at all and so there was nothing to verify. A
+// control plane with an App that could not be verified, for whatever reason, is never started.
+func serverMayStart(r checkReport) bool {
+	switch {
+	case r.maintenance:
+		return false
+	case r.noGitHub:
+		return r.github == githubNotConfigured
+	default:
+		return r.github == githubVerified
+	}
 }
 
 // cmdCheck is the explicit "is this deployment sane" command.
@@ -256,6 +281,9 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 			opts.maintenanceProbe || env.Getenv("BILLET_MAINTENANCE") == "1")
 	}
 
+	// WHAT MAINTENANCE SOFTENS, NOTHING IS STARTED ON (serverMayStart).
+	report.maintenance = opts.maintenanceProbe || env.Getenv("BILLET_MAINTENANCE") == "1"
+
 	// THE FLAG ALONE, not BILLET_MAINTENANCE: an operator who exported that would
 	// lose a real mismatch, and every billet that reads this lists the flag, which
 	// the Ansible role passes to any that does.
@@ -289,6 +317,14 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 	// holds one App per owner, and a check that verified one and reported "the
 	// App is fine" would be vouching for a credential it never tested.
 	targets := cfg.GitHubTargets()
+	report.noGitHub = cfg.ServesNoGitHub()
+
+	// A CONTROL PLANE THAT SERVES NO GITHUB SAYS SO (ADR-065): it runs applications' browser
+	// sessions alone, and there is no App to verify, which its configuration says, never a
+	// GitHub that did not answer.
+	if report.noGitHub {
+		fmt.Fprintf(env.Stdout, "github   none: this control plane serves no GitHub, and runs applications alone\n")
+	}
 
 	for _, target := range targets {
 		switch {
@@ -316,6 +352,11 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 			}
 
 			report.github = worseGitHubVerdict(report.github, verdict)
+
+			// AND ITS SECOND APPS, through the same broker (#2149).
+			second := checkSecondApps(ctx, optionalKeys, env, cfg, target, skipNetworkProbes)
+			workspacesFailure = errors.Join(workspacesFailure, second.workspaces)
+			commentsFailure = errors.Join(commentsFailure, second.comments)
 
 			continue
 		}
@@ -362,18 +403,9 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		// when every credential it holds is.
 		report.github = worseGitHubVerdict(report.github, verdict)
 
-		// THE TARGET'S WORKSPACES APP, if it has one: a verdict fails the check as
-		// the runner App's does, and could-not-tell and a missing key are said.
-		// KEPT APART, so a runner-group check further down that reports only the first
-		// GitHub failure still reports its own.
-		if err := checkWorkspacesApp(ctx, optionalKeys, env, cfg, target, skipNetworkProbes); err != nil {
-			workspacesFailure = errors.Join(workspacesFailure, err)
-		}
-
-		// AND ITS COMMENTS APP, held to the same three answers (#519).
-		if err := checkCommentsApp(ctx, optionalKeys, env, cfg, target, skipNetworkProbes); err != nil {
-			commentsFailure = errors.Join(commentsFailure, err)
-		}
+		second := checkSecondApps(ctx, optionalKeys, env, cfg, target, skipNetworkProbes)
+		workspacesFailure = errors.Join(workspacesFailure, second.workspaces)
+		commentsFailure = errors.Join(commentsFailure, second.comments)
 	}
 
 	// ONE FILE, ONE KEY, through any link (#2015): two App key paths that are one file on this host fail the
@@ -484,9 +516,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		reportContextBucket(ctx, env, cfg, skipNetworkProbes, readContextBucket)
 		reportBedrockPrincipal(ctx, env, cfg, skipNetworkProbes, bedrockWhoami)
 
-		reportTimer(ctx, env, "updates", deploy.UpgradeTimerName,
-			"a recorded rollout waits on this host until somebody runs "+
-				"billet host-upgrade --from-rollout")
+		reportUpgradeTimer(ctx, env, cfg)
 
 		a, err := app.NewAllocator(cfg, db)
 		if err != nil {
@@ -495,9 +525,22 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 
 		reportSealingKeys(ctx, env, cfg, a, skipNetworkProbes)
 
+		// A LEASE FENCED TO A CUSTODY CLAIMANT THAT STOPPED RENEWING IT waits for an operator (#2340).
+		reportFencedLeases(ctx, env, a)
+
 		// THE KEYS OWED THEIR REVOCATION BEFORE EITHER STORE IS ASKED: a store this host cannot
 		// reach is when the count matters most.
 		reportOwedHomeKeys(ctx, env, a)
+
+		// WHAT WORKSPACES' CHECKOUTS ARE CHARGED, AND AGAINST WHICH LIMIT (#516): a deployment that
+		// sets none is told so, and one that sets one is told which workspaces it cannot sum.
+		reportWorkspaceStorage(ctx, env, cfg, a)
+
+		// THE ROOT DISKS LOST HOSTS LEFT, AND WHY ANY IS STILL THERE (#2336).
+		reportLostRoots(ctx, env, a)
+
+		// THE GOLDENS WHOSE HOSTS CANNOT SAY WHAT BECAME OF THEIR BUILDS (#2402).
+		reportWaitingGoldens(ctx, env, a, time.Now())
 
 		// A HOME CONFINED TO ITS OWNER, OR NO WORKSPACE (#1176): the file system's policy,
 		// encryption, access points, mount targets and the client role's mint, each proved.
@@ -634,6 +677,9 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 			if cfg.Node.Provider.RunsOnHost() {
 				cacheFailure = errors.Join(cacheFailure, checkDriveWear(ctx, env, cfg, isRoot(), hostDriveWearOps))
 			}
+
+			// AND WHETHER A PROVED HOLDER'S CUSTODY SECRET WAS DROPPED (#2391), which decides nothing.
+			checkCustodyKept(env, cfg, hostCustodyDropped)
 		}
 
 		var bundle *wirecert.Bundle
@@ -732,7 +778,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		}
 
 		// A LAMBDA-MICROVM NODE'S GATEWAY, CONNECTOR AND IMAGE BUILDER, by the provider's own proofs
-		// (ADR-057): a node of any of them unproved serves no session.
+		// (ADR-057): not every part a node's sessions need is proved while any of them is not.
 		if cfg.Node.Provider == config.ProviderLambdaMicroVM && cfg.Node.LambdaMicroVM != nil {
 			if err := checkLambdaMicroVM(ctx, env, cfg, skipNetworkProbes); err != nil {
 				return report, errors.Join(cacheFailure, err)
@@ -788,6 +834,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 			// the failure this line exists to catch is a refresh timer that stopped
 			// firing, which looks exactly like one that is working.
 			reportGuestImageFreshness(ctx, env, cfg)
+			reportGuestSources(ctx, env, cfg)
 			opsimages.ReportImageComponents(ctx, env, cfg)
 			opsimages.ReportImageArchitectures(ctx, env, cfg)
 			if !skipNetworkProbes {
@@ -862,6 +909,12 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		}
 
 		fmt.Fprintf(env.Stdout, "  policy %-14s %-12s %-24s %s\n", p.Name, backend, guests, macOS)
+	}
+
+	// A PLANE THAT RUNS NO JOB (#2198) says so, rather than leaving its tierless file to read as one
+	// missing its tiers.
+	if cfg.Server != nil && !cfg.Server.RunsJobs() {
+		fmt.Fprintln(env.Stdout, "jobs     none: server.jobs is false, so this control plane runs no GitHub Actions job")
 	}
 
 	fmt.Fprintf(env.Stdout, "tiers    %d\n", len(cfg.Tiers))
@@ -1209,8 +1262,33 @@ func reportGuestImageFreshness(ctx context.Context, env cli.Env, cfg *config.Con
 		fmt.Fprintf(env.Stdout, "images   %s: %s\n", name, why)
 	}
 
+	reportRefreshTimer(ctx, env, cfg)
+}
+
+// reportRefreshTimer says how the image refresh's timer stands, as release.automatic asks of it.
+func reportRefreshTimer(ctx context.Context, env cli.Env, cfg *config.Config) {
+	if !cfg.Release.AutomaticUpdates() {
+		reportHeldTimer(ctx, env, "refresh", deploy.ImagesRefreshTimerName,
+			"an image is replaced only by its operator's hand (billet images pull)")
+
+		return
+	}
+
 	reportTimer(ctx, env, "refresh", deploy.ImagesRefreshTimerName,
 		"nothing will replace an image that ages out of GitHub's runner window")
+}
+
+// reportUpgradeTimer says how the upgrade timer stands, as release.automatic asks of it.
+func reportUpgradeTimer(ctx context.Context, env cli.Env, cfg *config.Config) {
+	if !cfg.Release.AutomaticUpdates() {
+		reportHeldTimer(ctx, env, "updates", deploy.UpgradeTimerName,
+			"no recorded rollout is taken up on this host by its timer")
+
+		return
+	}
+
+	reportTimer(ctx, env, "updates", deploy.UpgradeTimerName,
+		"a recorded rollout waits on this host until somebody runs billet host-upgrade --from-rollout")
 }
 
 // reportTimer says whether a packaged timer is enabled, or that it could not ask.
@@ -1224,6 +1302,69 @@ func reportTimer(ctx context.Context, env cli.Env, label, timer, consequence str
 		fmt.Fprintf(env.Stdout, "%-8s %s is NOT enabled; %s (billet local up enables it, or: "+
 			"systemctl enable --now %s)\n", label, timer, consequence, timer)
 	}
+}
+
+// reportHeldTimer is reportTimer's word under `release.automatic: false` (#2222): off is a timer
+// systemd calls both disabled and inactive (or failed), which is right, since its runs would do
+// nothing; enabled, or disabled but still armed, is said with the command that ends it; and
+// anything else is could-not-tell, never off.
+func reportHeldTimer(ctx context.Context, env cli.Env, label, timer, consequence string) {
+	load, unitFile, active, err := timerState(ctx, timer)
+
+	switch {
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "%-8s could not tell how %s stands: %v\n", label, timer, err)
+	case load == "not-found" && unitFile == "" && active == "inactive":
+		fmt.Fprintf(env.Stdout, "%-8s %s is not installed here, so it schedules nothing\n", label, timer)
+	case unitFile == "disabled" && (active == "inactive" || active == "failed"):
+		fmt.Fprintf(env.Stdout, "%-8s %s is off, as release.automatic: false asks; %s\n", label, timer, consequence)
+	case unitFile == "enabled":
+		fmt.Fprintf(env.Stdout, "%-8s %s is enabled, though release.automatic is false: its runs do nothing, "+
+			"and billet local up holds it off\n", label, timer)
+	case unitFile == "disabled":
+		fmt.Fprintf(env.Stdout, "%-8s %s is disabled but still %s, though release.automatic is false; billet "+
+			"local up stops it where its stop reaches nothing else\n", label, timer, active)
+	default:
+		fmt.Fprintf(env.Stdout, "%-8s could not tell how %s stands: systemd says %q and %q\n", label, timer,
+			unitFile, active)
+	}
+}
+
+// timerState asks systemd a timer's load state, its unit-file state and its activity. Off Linux,
+// or where systemctl is absent, the answer is an error, as timerEnabled's is.
+var timerState = func(ctx context.Context, timer string) (string, string, string, error) {
+	if runtime.GOOS != "linux" {
+		return "", "", "", errors.New("no systemd on " + runtime.GOOS)
+	}
+
+	systemctl, err := exec.LookPath("systemctl")
+	if err != nil {
+		return "", "", "", err
+	}
+
+	out, err := exec.CommandContext(ctx, systemctl, "show", "--property=LoadState", "--property=UnitFileState",
+		"--property=ActiveState", "--", timer).Output()
+	if err != nil {
+		return "", "", "", err
+	}
+
+	var load, unitFile, active string
+
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		if v, ok := strings.CutPrefix(line, "LoadState="); ok {
+			load = v
+		} else if v, ok := strings.CutPrefix(line, "UnitFileState="); ok {
+			unitFile = v
+		} else if v, ok := strings.CutPrefix(line, "ActiveState="); ok {
+			active = v
+		}
+	}
+
+	if load == "" || active == "" {
+		return "", "", "", errors.New("systemctl show named no LoadState or ActiveState")
+	}
+
+	return load, unitFile, active, nil
 }
 
 // reportSealingKeys says whether this host holds every sealing key its
@@ -1254,7 +1395,7 @@ func reportSealingKeys(ctx context.Context, env cli.Env, cfg *config.Config, a *
 		return
 	}
 
-	deployment, found, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
+	deployment, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if err != nil || !found {
 		fmt.Fprintf(env.Stdout, "secrets  the ledger names %d sealing keys, and this host's identity "+
 			"could not be read to open them (%v)\n", len(keys), err)
@@ -1585,5 +1726,22 @@ func printNodeMemory(env cli.Env, cfg *config.Config, c config.Contribution) {
 
 	for _, w := range c.Warnings {
 		fmt.Fprintf(env.Stdout, "         warning: %s\n", w)
+	}
+}
+
+// secondAppFailures is what a target's workspaces App and comments App failed with, each kept
+// apart, so a runner-group check further down that reports only the first GitHub failure still
+// reports its own (#519).
+type secondAppFailures struct{ workspaces, comments error }
+
+// checkSecondApps checks target's workspaces App and its comments App, if it has them: a
+// verdict fails the check as the runner App's does, and could-not-tell and a missing key are
+// said.
+func checkSecondApps(ctx context.Context, optionalKeys *keyReadBudget, env cli.Env, cfg *config.Config,
+	target config.GitHubTarget, skipNetworkProbes bool,
+) secondAppFailures {
+	return secondAppFailures{
+		workspaces: checkWorkspacesApp(ctx, optionalKeys, env, cfg, target, skipNetworkProbes),
+		comments:   checkCommentsApp(ctx, optionalKeys, env, cfg, target, skipNetworkProbes),
 	}
 }

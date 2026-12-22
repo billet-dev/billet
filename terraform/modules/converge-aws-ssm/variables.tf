@@ -49,8 +49,42 @@ variable "transfer_object_expiry_days" {
   }
 }
 
+variable "max_session_duration" {
+  description = "The longest a workflow may hold the CI role, in seconds (IAM's max_session_duration). The hour IAM gives is what aws-actions/configure-aws-credentials asks for by default; a converge that needs longer raises this and asks for it with role-duration-seconds. A run whose credentials expire stops part way and cannot release the guard it holds."
+  type        = number
+  default     = 3600
+
+  validation {
+    condition     = var.max_session_duration >= 3600 && var.max_session_duration <= 43200 && floor(var.max_session_duration) == var.max_session_duration
+    error_message = "max_session_duration is whole seconds between 3600 (one hour) and 43200 (twelve), the range IAM takes."
+  }
+}
+
 variable "tags" {
   description = "Tags applied to every resource that accepts them."
   type        = map(string)
   default     = {}
 }
+
+variable "hybrid_activation" {
+  description = "Whether to make the SSM hybrid activation non-EC2 hosts register through, and its managed-instance role. True keeps what this module always made; false, for a deployment whose hosts are all EC2 instances, makes neither, since an unused activation is still a live enrolment credential (#2360). An EC2 host is reached by carrying the tag sh.billet.converge = name itself. The default may become false in a later release, announced in its notes."
+  type        = bool
+  default     = true
+}
+
+variable "readable_parameters" {
+  description = "SSM parameters' ARNs the CI role may read with ssm:GetParameter, for values a converge resolves on its runner, such as the DSN a browser deployment's ledger names (#2359). Empty grants none."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for a in var.readable_parameters : can(regex("^arn:[^:]+:ssm:[^:]+:[0-9]{12}:parameter/.+$", a))])
+    error_message = "readable_parameters holds SSM parameters' full ARNs (arn:PARTITION:ssm:REGION:ACCOUNT:parameter/NAME), never a wildcard."
+  }
+
+  validation {
+    condition     = alltrue([for a in var.readable_parameters : !strcontains(a, "*") && !strcontains(a, "?") && !strcontains(a, "$${")])
+    error_message = "readable_parameters names each parameter exactly: a wildcard (* or ?) would let a converge read every value it matches, and a policy variable ($${...}) one the role's caller chooses."
+  }
+}
+

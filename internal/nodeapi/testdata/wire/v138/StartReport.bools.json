@@ -1,0 +1,7 @@
+{
+  "StartReport.restored": {
+    "restored": true,
+    "golden": "StartReport.golden",
+    "cold": "StartReport.cold"
+  }
+}

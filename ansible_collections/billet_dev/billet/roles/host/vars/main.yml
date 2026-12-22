@@ -9,6 +9,30 @@
 # only then — see defaults/main.yml for what it is for.
 billet_server_environment_path: /etc/billet/server.env
 
+# THE PREFIX OF A `billet check` RUN IN THE SERVER UNIT'S ENVIRONMENT (#2359): a
+# transient service that reads the environment file as billet-server.service does
+# (optional, so a host with none runs the same), as root with root's account
+# environment, its output and exit status the caller's. services.yml says why a
+# shell's sourcing is not the same.
+#
+# THE FILE ONLY WHERE THE UNIT NAMES IT: the server unit names its environment file only
+# while billet_server_environment holds something, so a file left on the host with an
+# empty mapping is read by neither, and a check never passes on a DSN the server will
+# not have. Optional, as a converge that adds the mapping reads the browser sessions
+# before it renders the file.
+billet_check_through_unit_environment: >-
+  {{ ['systemd-run', '--quiet', '--pipe', '--wait', '--collect', '--service-type=exec',
+      '--property=User=root']
+     + (['--property=EnvironmentFile=-' ~ billet_server_environment_path]
+        if billet_server_environment | default({}) | length > 0 else []) }}
+
+# WHERE THE CONFIGURATION A CONVERGE REPLACES IS READ FROM by the preparation's decision
+# of which PostgreSQL hosts take a binary change (prepare-desired-ledger.yml): the
+# installed billet.yaml, the file the transaction replaces. A role variable, so an
+# inventory cannot point the decision at another file; the decision's test names a file
+# of its own through include_role's vars.
+billet_installed_config_path: /etc/billet/billet.yaml
+
 # And the marker recording that the role wrote it, so the removal that follows an
 # emptied billet_server_environment can never take a file an operator wrote
 # themselves. The msmtprc sidecar's shape, for the msmtprc sidecar's reason.
@@ -158,3 +182,26 @@ billet_node_directories: >-
      + billet_host_lock_directories
      + ([] if billet_retirement_node_ordinary | default(false) | bool else
         [{'path': '/var/lib/billet/upgrades', 'owner': 'root', 'group': 'root', 'mode': '0700'}]) }}
+
+# WHETHER BILLET UPDATES ITSELF ON THIS HOST: the inventory's switch, and the
+# deployment's own word (#2222). billet.yaml's release.automatic, unless written
+# false, is the control plane starting a rollout itself; a timer that acts on
+# one beside automatic: false would take a release the operator pinned against.
+billet_updates_enabled: >-
+  {{ (billet_automatic_updates | bool)
+     and ([(billet_effective_config.get('release') or {}).get('automatic'), true] | reject('none') | first | bool) }}
+# A node of the lambda-microvm backend (ADR-057), which needs the browser
+# gateway beside it and billet for linux/amd64 for its image.
+billet_lambda_microvm_node: >-
+  {{ (billet_effective_config.get('node') or {}).get('provider', '') == 'lambda-microvm' }}
+# A lambda-microvm node whose gateway is on a host of its own (#2200): its
+# gateway names `control`, the gateway's listener for nodes on other hosts, and
+# the browser_gateway role converges that host. Nothing of the gateway is
+# rendered here, and billet_gateway_config is empty.
+billet_lambda_microvm_remote_gateway: >-
+  {{ billet_lambda_microvm_node | bool
+     and (((((billet_effective_config.get('node') or {}).get('lambda_microvm') or {}).get('gateway') or {}).get('control')) is not none) }}
+# A lambda-microvm node whose gateway runs beside it, on this host, which this
+# role renders and starts.
+billet_lambda_microvm_local_gateway: >-
+  {{ billet_lambda_microvm_node | bool and not billet_lambda_microvm_remote_gateway | bool }}

@@ -167,6 +167,12 @@ func TestDestroyRemovesWhatWasStarted(t *testing.T) {
 
 	r := New(a, host, &fakeJIT{setID: 7}, p, nil)
 
+	// RECOVERED FIRST, as every process that launches is: before a recovery a request
+	// unknown here is could-not-tell (#1172).
+	if err := r.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
 	lease := assignedLease(t, a)
 
 	if err := r.Launch(t.Context(), lease, dockerSpec(), Job{RequestID: 11, Event: "push"}); err != nil {
@@ -1122,6 +1128,11 @@ func TestASecondDestroyForHeldComputeStillReportsCustody(t *testing.T) {
 	a, host := newAllocatorWithHost(t)
 	r := New(a, host, &fakeJIT{setID: 7}, p, nil)
 
+	// RECOVERED FIRST, as every process that launches is (#1172).
+	if err := r.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
 	lease := assignedLease(t, a)
 
 	if err := r.Launch(t.Context(), lease, dockerSpec(), Job{RequestID: 11, Event: "push"}); err != nil {
@@ -1574,7 +1585,7 @@ func (f *fakeProvider) Launch(ctx context.Context, spec provider.Spec) (*provide
 		return nil, f.launchErr
 	}
 
-	inst := &provider.Instance{ID: "instance-" + spec.Name, Name: spec.Name, Running: true}
+	inst := &provider.Instance{ID: "instance-" + spec.Name, Name: spec.Name, Running: true, RunningObserved: true}
 	f.add(inst)
 
 	if f.launchErr != nil {

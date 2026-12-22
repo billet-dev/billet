@@ -70,21 +70,26 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+# SYSTEMD ONLY ONCE ITS PACKAGES ARE IN, from one Ubuntu source at a time
+# (container-apt.sh, #2335): a crawling mirror held a mixed-source bootstrap to its
+# bound three times on 2026-12-19, and the container exited before systemd began.
 container=$(docker run -d --name "${name}" --privileged --cgroupns=host \
     -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
     -v /etc/ssl/certs/ca-certificates.crt:/usr/local/share/billet-host-ca.crt:ro \
+    -v "$(pwd)/scripts/container-apt.sh:/usr/local/lib/billet-container-apt.sh:ro" \
     -e DEBIAN_FRONTEND=noninteractive \
     ubuntu:24.04 sh -c \
-    'sed -i -e "s,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/," -e "s,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/," /etc/apt/sources.list.d/ubuntu.sources && timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::CAInfo=/usr/local/share/billet-host-ca.crt update -qq && ls /var/lib/apt/lists/*InRelease >/dev/null && timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::CAInfo=/usr/local/share/billet-host-ca.crt install -y -qq systemd systemd-sysv dbus >/dev/null && exec /lib/systemd/systemd' \
+    'sh /usr/local/lib/billet-container-apt.sh install systemd systemd-sysv dbus && exec /lib/systemd/systemd' \
     )
 
-# LONGER THAN THE BOOTSTRAP IT WAITS FOR, as in test-systemd-lifecycle.sh: two
-# bounded apt calls of up to 300s each come before systemd, and a container that
-# has exited ends the wait as a verdict.
+# LONGER THAN THE BOOTSTRAP IT WAITS FOR, as in test-systemd-lifecycle.sh: four
+# attempts over two sources, each an update and a download, then one install, each
+# bounded at 120s and 10s more for the kill, come before systemd (1170s), and a
+# container that has exited ends the wait as a verdict.
 printf 'waiting for systemd in the container'
 state=
 i=0
-while [ "${i}" -lt 240 ]; do
+while [ "${i}" -lt 420 ]; do
     state=$(docker exec "${name}" systemctl is-system-running 2>/dev/null || true)
     case "${state}" in running | degraded) break ;; esac
     if [ "$(docker inspect -f '{{.State.Running}}' "${name}" 2>/dev/null)" = "false" ]; then
@@ -100,8 +105,10 @@ echo " -> ${state:-unknown}"
 case "${state}" in
     running | degraded) ;;
     *)
-        echo "systemd never came up in the container" >&2
-        docker logs "${name}" 2>&1 | tail -20 >&2
+        # THE CONTAINER'S OWN WORDS, WHOLE: its bootstrap names each source it asked, when,
+        # and every fetch apt made of it, which is what says why systemd was not reached.
+        echo "systemd never came up in the container; its log:" >&2
+        docker logs "${name}" >&2 2>&1
         exit 1
         ;;
 esac

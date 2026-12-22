@@ -96,6 +96,10 @@ func TestANodesInterceptorHoldsEachGuestToItsOwnList(t *testing.T) {
 	n := NewNodeInterceptor(slog.New(slog.DiscardHandler))
 	n.public = func(a netip.Addr) bool { return a == netip.MustParseAddr("127.0.0.1") }
 
+	// EACH GUEST'S LISTENER KEPT, so its close is asked of the listener itself, never of its port,
+	// which a parallel test may have bound once it was freed (#2262).
+	listeners := map[string]*net.TCPListener{}
+
 	serve := func(key string, hosts []string, refused []netip.Prefix) (string, func()) {
 		t.Helper()
 
@@ -103,6 +107,8 @@ func TestANodesInterceptorHoldsEachGuestToItsOwnList(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+
+		listeners[key] = l.(*net.TCPListener) //nolint:errcheck // a TCP listen answers a *net.TCPListener
 
 		refuses := func(a netip.Addr) bool {
 			for _, p := range refused {
@@ -178,10 +184,21 @@ func TestANodesInterceptorHoldsEachGuestToItsOwnList(t *testing.T) {
 		t.Errorf("a stopped guest's tunnel read %v, want it ended", err)
 	}
 
-	if c, err := (&net.Dialer{Timeout: time.Second}).DialContext(t.Context(), "tcp", a); err == nil {
-		_ = c.Close()
+	// ITS LISTENER CLOSED: asked of the listener, a closed one answers at once, an open one only at
+	// its deadline.
+	l := listeners["guest-a"]
 
-		t.Error("a stopped guest's listener still takes connections")
+	err := l.SetDeadline(time.Now().Add(time.Second))
+	if err == nil {
+		var c net.Conn
+
+		if c, err = l.Accept(); err == nil {
+			_ = c.Close()
+		}
+	}
+
+	if !errors.Is(err, net.ErrClosed) {
+		t.Errorf("a stopped guest's listener answered %v, want it closed", err)
 	}
 }
 

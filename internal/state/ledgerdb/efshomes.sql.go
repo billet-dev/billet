@@ -9,6 +9,26 @@ import (
 	"context"
 )
 
+const countEFSHomeAccessPointsOfOwner = `-- name: CountEFSHomeAccessPointsOfOwner :one
+SELECT CAST(COUNT(*) AS BIGINT)
+  FROM efs_home_access_points
+ WHERE org_id = $1 AND user_id = $2
+`
+
+type CountEFSHomeAccessPointsOfOwnerParams struct {
+	OrgID  int64
+	UserID int64
+}
+
+// How many access points are recorded as an owner's home, on any file system: a removal that found
+// none to bind to is refused while one is (#1465).
+func (q *Queries) CountEFSHomeAccessPointsOfOwner(ctx context.Context, arg CountEFSHomeAccessPointsOfOwnerParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countEFSHomeAccessPointsOfOwner, arg.OrgID, arg.UserID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const insertEFSHomeOwner = `-- name: InsertEFSHomeOwner :exec
 INSERT INTO efs_home_owners (org_id, user_id, uid, created_at)
 VALUES ($1, $2, $3, $4)

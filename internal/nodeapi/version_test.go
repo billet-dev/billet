@@ -257,10 +257,37 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			"two would be placed a build naming registries it refuses unread", VersionBuildRegistries,
 			alloc.RegistriesGoldenWireVersion)
 	}
+	if VersionRunnerGolden != alloc.RunnerGoldenWireVersion {
+		t.Errorf("nodeapi.VersionRunnerGolden = %d, alloc.RunnerGoldenWireVersion = %d: a host between the two would "+
+			"be placed a runner golden's build it restores nothing from", VersionRunnerGolden,
+			alloc.RunnerGoldenWireVersion)
+	}
 	if VersionGoldenDisk != alloc.DiskGoldenWireVersion {
 		t.Errorf("nodeapi.VersionGoldenDisk = %d, alloc.DiskGoldenWireVersion = %d: a host between the two would "+
 			"be placed a build naming its root's size it builds at the image's own", VersionGoldenDisk,
 			alloc.DiskGoldenWireVersion)
+	}
+
+	if VersionGoldenRootHold != alloc.GoldenRootHoldWireVersion {
+		t.Errorf("nodeapi.VersionGoldenRootHold = %d, alloc.GoldenRootHoldWireVersion = %d: a build would be admitted "+
+			"on a node that does not hold its root to it", VersionGoldenRootHold, alloc.GoldenRootHoldWireVersion)
+	}
+
+	if VersionGoldenListingProof != alloc.GoldenListingProofWireVersion {
+		t.Errorf("nodeapi.VersionGoldenListingProof = %d, alloc.GoldenListingProofWireVersion = %d: a failed "+
+			"golden would be settled by a listing no store was held to", VersionGoldenListingProof,
+			alloc.GoldenListingProofWireVersion)
+	}
+
+	if VersionGoldenStorage != alloc.GoldenDisksWireVersion {
+		t.Errorf("nodeapi.VersionGoldenStorage = %d, alloc.GoldenDisksWireVersion = %d: a refusal would name a "+
+			"wire whose host of a store says no golden's size", VersionGoldenStorage, alloc.GoldenDisksWireVersion)
+	}
+
+	if VersionRootBytes != alloc.RootBytesGoldenWireVersion {
+		t.Errorf("nodeapi.VersionRootBytes = %d, alloc.RootBytesGoldenWireVersion = %d: a host between the two "+
+			"would be placed, under a storage limit, a build whose capture says no size of its disk",
+			VersionRootBytes, alloc.RootBytesGoldenWireVersion)
 	}
 
 	if VersionBuildLevel != alloc.LevelGoldenWireVersion {
@@ -309,6 +336,12 @@ func TestBarrierVersionsAgree(t *testing.T) {
 		t.Errorf("nodeapi.VersionBrowserProbe = %d, alloc.KeepAliveWireVersion = %d: a host between the two "+
 			"would be placed a keep-alive session whose probe it is never sent", VersionBrowserProbe,
 			alloc.KeepAliveWireVersion)
+	}
+
+	if VersionGoldenFingerprint != alloc.GoldenFingerprintWireVersion {
+		t.Errorf("nodeapi.VersionGoldenFingerprint = %d, alloc.GoldenFingerprintWireVersion = %d: a listed session "+
+			"would wait on a host's fingerprint for an alias golden it is never asked", VersionGoldenFingerprint,
+			alloc.GoldenFingerprintWireVersion)
 	}
 
 	if VersionBrowserHosts != alloc.BrowserHostsWireVersion {

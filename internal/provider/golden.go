@@ -120,6 +120,10 @@ type SnapshotEvidence struct {
 	// where it said nothing or the golden is no browser golden. The guest's word, never the
 	// backend's proof; a capture's alone, and outside what a restore compares.
 	Chrome string
+	// RootBytes is the size of the builder's root, the golden's disk, read from its device while its
+	// VMM held it and recorded with the capture, so one asked again answers the same (#516). Zero where
+	// it could not tell. A capture's alone, and outside what a restore compares.
+	RootBytes int64
 }
 
 // What a browser golden's builder said of Chrome's directory (SnapshotEvidence.Chrome).
@@ -311,6 +315,9 @@ type GoldenDisk struct {
 	// zero value, is could-not-tell: a golden the store lists but cannot open, whose
 	// empty fields (who published it, its generations and clones) mean nothing.
 	Read bool
+	// Bytes is the size of its disk's generation as the store provisioned it (#516 stage 4), 0 where it
+	// was not read.
+	Bytes int64
 }
 
 // GoldenHolder reports what still runs from a golden: the instances on this node
@@ -348,6 +355,30 @@ type GoldenFingerprinter interface {
 // shared, fetched and reclaimed only between nodes whose stores are the same.
 type GoldenStore interface {
 	StoreID(ctx context.Context) (string, error)
+}
+
+// StorePinner is a provider whose store operations can be bound to one cluster (#2369): PinStore answers ctx
+// bound so that every store command an operation runs under it reaches the cluster its configuration names now,
+// and that cluster's store as GoldenStore.StoreID names it; where expected names a store, a cluster that is not
+// it is refused, never adopted, and "" binds to whichever it is, for the caller to hold to the store it expects.
+// A provider without one has no store a configuration could move under an operation.
+type StorePinner interface {
+	PinStore(ctx context.Context, expected string) (context.Context, string, error)
+}
+
+// storeElsewhere is a store's refusal of a cluster it measured to be another store than the one expected (the
+// Ceph client's, #2369), which a provider cannot name by its sentinel.
+type storeElsewhere interface {
+	StoreElsewhere() bool
+}
+
+// IsStoreElsewhere says err is a store's word that the cluster it reached is another store than the operation
+// expects, a definite answer, as against one it could not read.
+func IsStoreElsewhere(err error) bool {
+	var elsewhere storeElsewhere
+
+	//nolint:forbidigo // storeElsewhere has no Error method, so errors.AsType cannot take it.
+	return errors.As(err, &elsewhere) && elsewhere.StoreElsewhere()
 }
 
 // GoldenApplication is the application a golden's build brings up in its guest (#518): the
@@ -446,3 +477,25 @@ const MaxBuildTokens = 8
 // ErrBuildTokenNotYet is a build's token its guest's receiver cannot take yet: the guest is
 // still booting, or its build has not started the receiver.
 var ErrBuildTokenNotYet = errors.New("the golden build's guest does not take its token yet")
+
+// FailedBuildEnder is a backend that ends what a golden build's failed launch kept (#2383): a launch that
+// failed after its root's clone was asked keeps its jail while its store cannot discard what that clone may
+// have left, and a start asked again meets it. EndFailedBuild ends that instance, and proves it gone, only
+// while it proves, under the hold its launches and teardowns take, that no VMM of it is there (none ever
+// started, or one proved exited) and that no capture of it was ever asked; anything else is refused, its
+// error could-not-tell. Only a backend that keeps such a jail implements it, and a node whose backend does
+// not answers such a start could-not-tell, as before.
+type FailedBuildEnder interface {
+	EndFailedBuild(ctx context.Context, name string) error
+}
+
+// BuildLaunchFailed is a golden build's launch its backend read as failed (#2402): Err is why, in the answer of
+// what refused it, and never the failure of what the backend then cleaned up. ONLY A FAILURE THAT WAS READ: a
+// launch cut off by its bound or its caller, a command killed or never started, and anything else no answer
+// says, are could-not-tell, returned without it, so a node never holds one against its build.
+type BuildLaunchFailed struct{ Err error }
+
+func (e *BuildLaunchFailed) Error() string { return e.Err.Error() }
+
+// Unwrap is why the launch failed.
+func (e *BuildLaunchFailed) Unwrap() error { return e.Err }

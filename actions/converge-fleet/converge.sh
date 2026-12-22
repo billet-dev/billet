@@ -60,6 +60,8 @@ readonly billet_action_limit=${BILLET_LIMIT:-}
 readonly billet_action_extra_vars=${BILLET_EXTRA_VARS:-}
 readonly billet_action_prove=${BILLET_PROVE_IDEMPOTENT:-true}
 readonly billet_action_known_hosts_input=${BILLET_KNOWN_HOSTS:-}
+readonly billet_action_ssm_bucket=${BILLET_AWS_SSM_BUCKET:-}
+readonly billet_action_ssm_kms_key=${BILLET_AWS_SSM_KMS_KEY:-}
 readonly billet_action_runner_temp=${RUNNER_TEMP:?}
 
 [[ -f $billet_action_inventory ]] || { echo "::error::inventory $billet_action_inventory does not exist"; exit 1; }
@@ -144,6 +146,14 @@ fi
 unset BILLET_SSH_PRIVATE_KEY
 
 # --- the host-key pins ----------------------------------------------------------
+#
+# NONE UNDER reach aws-ssm, which opens no SSH connection: a session is AWS's, to an
+# instance by its id, under the caller's role. A pins file given there is refused rather
+# than ignored, since it says the caller expected SSH.
+if [[ $billet_action_reach == aws-ssm && -n $billet_action_known_hosts_input ]]; then
+  echo "::error::known-hosts pins SSH host keys, and reach aws-ssm opens no SSH connection; leave it out"
+  exit 1
+fi
 if [[ $billet_action_reach == cloudflare-warp && -z $billet_action_known_hosts_input ]]; then
   echo "::error::reach cloudflare-warp needs known-hosts: a hosted runner holds no host-key pins, and the action never runs ssh-keyscan"
   exit 1
@@ -185,6 +195,51 @@ if [[ -n $billet_action_extra_vars ]]; then
   args+=(-e "$billet_action_extra_vars")
 fi
 
+# REACH aws-ssm's VARIABLES, written once to a file every later Ansible call of this run
+# passes (-e, so no inventory overrides them), the guard's release included:
+#
+# THE PLUGIN install-aws-ssm.sh VERIFIED, by its absolute path. The aws_ssm connection
+# runs /usr/local/bin/session-manager-plugin wherever one is (amazon.aws 12.2.0's
+# connection reads its plugin option, then that path, then PATH, read 2026-12-20), and a
+# hosted runner's image ships one there, so a plugin only put on PATH would be verified
+# and never run.
+#
+# THE TRANSFER BUCKET AND ITS KEY, where the inputs name them, so no pass reaches a host
+# through another bucket. Both or neither; the inventory may name them itself.
+ssm_vars="$billet_action_runner_temp/billet-aws-ssm-vars.json"
+rm -f "$ssm_vars"
+if [[ -n $billet_action_ssm_bucket || -n $billet_action_ssm_kms_key ]]; then
+  if [[ $billet_action_reach != aws-ssm ]]; then
+    echo "::error::aws-ssm-bucket and aws-ssm-kms-key are for reach aws-ssm"
+    exit 1
+  fi
+  if [[ -z $billet_action_ssm_bucket || -z $billet_action_ssm_kms_key ]]; then
+    echo "::error::aws-ssm-bucket and aws-ssm-kms-key are given together: the transfer bucket's policy refuses an object not encrypted under its key"
+    exit 1
+  fi
+  if [[ ! $billet_action_ssm_bucket =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]; then
+    echo "::error::aws-ssm-bucket is not an S3 bucket name"
+    exit 1
+  fi
+  if [[ ! $billet_action_ssm_kms_key =~ ^(alias/[A-Za-z0-9/_-]+|arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:(key|alias)/[A-Za-z0-9/_-]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$ ]]; then
+    echo "::error::aws-ssm-kms-key is not a KMS key id, alias or ARN"
+    exit 1
+  fi
+fi
+readonly billet_action_ssm_plugin="$billet_action_runner_temp/billet-ssm-plugin/usr/local/sessionmanagerplugin/bin/session-manager-plugin"
+if [[ $billet_action_reach == aws-ssm ]]; then
+  if [[ ! -f $billet_action_ssm_plugin || ! -x $billet_action_ssm_plugin || -L $billet_action_ssm_plugin ]]; then
+    echo "::error::the Session Manager plugin install-aws-ssm.sh verifies is not at $billet_action_ssm_plugin; reach aws-ssm runs no other"
+    exit 1
+  fi
+  python3 -c 'import json, sys
+doc = {"ansible_aws_ssm_plugin": sys.argv[2]}
+if sys.argv[3]:
+    doc.update(ansible_aws_ssm_bucket_name=sys.argv[3], ansible_aws_ssm_bucket_sse_mode="aws:kms", ansible_aws_ssm_bucket_sse_kms_key_id=sys.argv[4])
+json.dump(doc, open(sys.argv[1], "w"))' "$ssm_vars" "$billet_action_ssm_plugin" "$billet_action_ssm_bucket" "$billet_action_ssm_kms_key"
+  args+=(-e "@$ssm_vars")
+fi
+
 # --- the hosts this run will touch -----------------------------------------------------
 listing=$(run_ansible ansible-playbook "${args[@]}" --list-hosts "$billet_action_playbook")
 expected=$billet_action_runner_temp/billet-expected-hosts
@@ -208,6 +263,60 @@ while IFS= read -r host; do
 done <"$expected"
 echo "hosts this run touches: $(paste -sd' ' "$expected")"
 
+# --- every host's SSM connection, rendered and proved (reach aws-ssm) -------------------
+#
+# The same render as SSH's below, of the aws_ssm connection's variables instead, each
+# host judged by judge-aws-ssm.py, which names the variable at fault and never its value.
+# Then THE PATH IS PROVED BY A SESSION, the way the play will take it: one ping module
+# over the aws_ssm connection reaches every expected host through its own session and the
+# transfer bucket, with the caller's credentials, before anything changes a host. A host
+# that does not answer SUCCESS stops the run.
+reach_ssm() {
+  local pattern rendered line host json verdict count probe
+  pattern=$(paste -sd: "$expected")
+  rendered=$(run_ansible ansible "${args[@]}" -o -m debug \
+    -a "msg={{ {'connection': ansible_connection | default('ssh'), 'instance': ansible_aws_ssm_instance_id | default(''), 'region': ansible_aws_ssm_region | default(''), 'bucket': ansible_aws_ssm_bucket_name | default(''), 'sse': ansible_aws_ssm_bucket_sse_mode | default(''), 'kms': ansible_aws_ssm_bucket_sse_kms_key_id | default(''), 'plugin': ansible_aws_ssm_plugin | default('')} | to_json }}" \
+    "$pattern")
+  local judged="$billet_action_runner_temp/billet-ssm-judged"
+  local targets="$billet_action_runner_temp/billet-ssm-targets"
+  : >"$judged"
+  : >"$targets"
+  while IFS= read -r line; do
+    [[ -z $line ]] && continue
+    host=${line%% *}
+    json=${line#*=> }
+    verdict=$(printf '%s' "$json" | python3 "$here/judge-aws-ssm.py" "$billet_action_ssm_plugin")
+    if [[ $verdict != "ok "* ]]; then
+      echo "::error::$host cannot be reached over SSM as rendered: ${verdict#bad } is not what the amazon.aws.aws_ssm connection needs (the connection, an instance id, a region, converge-aws-ssm's transfer bucket with sse mode aws:kms and its key, and the verified plugin's path)"
+      exit 1
+    fi
+    printf '%s\n' "$host" >>"$judged"
+    printf '%s\n' "${verdict#ok }" >>"$targets"
+  done <<<"$rendered"
+  while IFS= read -r host; do
+    count=$(awk -v h="$host" '$1 == h' "$judged" | wc -l | tr -d ' ')
+    if [[ $count != 1 ]]; then
+      echo "::error::$host was listed by the playbook but rendered $count times; every host the run will touch has to render exactly once before it is probed"
+      exit 1
+    fi
+  done <"$expected"
+  if [[ $(wc -l <"$judged" | tr -d ' ') != $(wc -l <"$expected" | tr -d ' ') ]]; then
+    echo "::error::the render answered for a host the playbook did not list; the expected set and the rendered set must be the same hosts"
+    exit 1
+  fi
+  probe=$(run_ansible ansible "${args[@]}" -o -m ansible.builtin.ping "$pattern" 2>&1 || true)
+  while IFS= read -r host; do
+    if [[ -z $(awk -v h="$host" '$1 == h && $2 == "|" && $3 == "SUCCESS"' <<<"$probe") ]]; then
+      echo "::error::No SSM session to $host. One of four things: the caller's role may not start a session on it (converge-aws-ssm's policy reaches only instances tagged sh.billet.converge with its name); the instance is not online in Systems Manager (its agent, its instance profile, its route to the SSM endpoints); the transfer bucket or its key refused the role; or the Session Manager plugin could not run here."
+      exit 1
+    fi
+    echo "reached $host over SSM"
+  done <"$expected"
+}
+
+if [[ $billet_action_reach == aws-ssm ]]; then
+  reach_ssm
+else
 # --- every host's connection, rendered ----------------------------------------------------
 #
 # One debug call over the expected hosts, one line per host (-o), the values as
@@ -270,6 +379,8 @@ while read -r host addr port; do
   fi
   echo "reached $host at $addr:$port"
 done <"$reach_targets"
+
+fi
 
 # --- the run ---------------------------------------------------------------------------
 #

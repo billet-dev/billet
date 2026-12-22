@@ -54,6 +54,11 @@ const (
 	// request the guest's agent-state service answers about it, and the stream carries the
 	// guest's answer alone, which the node never reads.
 	StreamWorkspaceSetup StreamKind = "workspace-setup"
+	// StreamWorkspaceStack is what a workspace's guest says became of its application's stack
+	// (#518, VersionWorkspaceStack), named by its compute lease: the node writes the one request
+	// the guest's agent-state service answers about it, and the stream carries the guest's answer
+	// alone, which the node never reads.
+	StreamWorkspaceStack StreamKind = "workspace-stack"
 	// StreamWorkspaceAgentStart is its owner's start of a workspace's guest's coding agent
 	// that has ended, and StreamWorkspaceAgentRestart the same of one that may still run, its
 	// session ended first (#1462, VersionAgentStart), named by its compute lease: the node

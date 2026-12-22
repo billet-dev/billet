@@ -32,27 +32,14 @@ import (
 // another node is held by the plane: the sweep and recovery destroy an orphan only
 // once it accepted their list, and it refuses a list naming one (#1081).
 
-// WorkspaceComputeReader answers which workspace computes the ledger charges to this
-// node. The wire's client and the in-process allocator both answer it, and an error
-// is could-not-tell.
-type WorkspaceComputeReader interface {
-	OpenWorkspaceComputeIDs(ctx context.Context, node string) (map[string]workspace.Kind, error)
-}
+// The in-process allocator is a node's lease store; the wire's client asserts the same where
+// it is declared.
+var _ LeaseStore = (*alloc.Allocator)(nil)
 
-// The in-process allocator answers it; the wire's client asserts the same where it
-// is declared.
-var _ WorkspaceComputeReader = (*alloc.Allocator)(nil)
-
-// workspaceComputes is the set of instance ids the sweep and recovery must leave
-// alone. A store that cannot answer is one no workspace was ever placed through,
-// which is every test fake; a store that answers an error stops the caller.
+// workspaceComputes is the set of instance ids the sweep and recovery must leave alone, and
+// the only ones a relay stream reaches; a store that answers an error stops the caller.
 func (r *Runner) workspaceComputes(ctx context.Context) (map[string]workspace.Kind, error) {
-	reader, ok := r.alloc.(WorkspaceComputeReader)
-	if !ok {
-		return map[string]workspace.Kind{}, nil
-	}
-
-	open, err := reader.OpenWorkspaceComputeIDs(ctx, r.node)
+	open, err := r.alloc.OpenWorkspaceComputeIDs(ctx, r.node)
 	if err != nil {
 		return nil, fmt.Errorf("node: list the workspace computes the ledger charges to %s: %w", r.node, err)
 	}
@@ -191,7 +178,7 @@ func (r *Runner) WorkspaceCommand(
 	case nodeapi.CommandGoldenRemove:
 		err = r.goldenRemove(ctx, cmd, res.Workspace)
 	case nodeapi.CommandGoldenDisks:
-		err = r.goldenDisks(ctx, res.Workspace)
+		err = r.goldenDisks(ctx, cmd, res.Workspace)
 	case nodeapi.CommandGoldenReclaim:
 		err = r.goldenReclaim(ctx, cmd, res.Workspace)
 	case nodeapi.CommandNodeFingerprint:
@@ -214,6 +201,8 @@ func (r *Runner) WorkspaceCommand(
 		err = r.workspaceDestroySaved(ctx, cmd, res.Workspace)
 	case nodeapi.CommandWorkspaceDiscard:
 		err = r.workspaceDiscard(ctx, cmd)
+	case nodeapi.CommandLostRootDiscard:
+		err = r.lostRootDiscard(ctx, cmd)
 	case nodeapi.CommandWorkspaceFind:
 		err = r.workspaceFind(ctx, cmd, res.Workspace)
 	case nodeapi.CommandBrowserLaunch:
@@ -230,6 +219,8 @@ func (r *Runner) WorkspaceCommand(
 		err = r.workspaceClone(ctx, cmd, res.Workspace)
 	case nodeapi.CommandHomesProbe:
 		err = r.homesProbe(ctx, cmd, res.Workspace)
+	case nodeapi.CommandHomeEmpty:
+		err = r.homeEmpty(ctx, cmd, res.Workspace)
 	default:
 		err = fmt.Errorf("unknown workspace command %q", kind)
 	}
@@ -281,8 +272,9 @@ func (r *Runner) provablyAbsent(ctx context.Context, compute string) bool {
 
 // alreadyStarted reports whether a start asked again finds its instance running:
 // the control plane asks again whenever an answer was lost, and the instance it
-// asked for the first time is the answer. One found and not running is neither
-// started nor absent, and is refused as could-not-tell.
+// asked for the first time is the answer. One found and not running, or running only
+// as the backend's could-not-tell (#1403), is neither started nor absent, and is
+// refused as could-not-tell.
 func (r *Runner) alreadyStarted(ctx context.Context, name string) (bool, error) {
 	inst, found, err := r.provider.Find(ctx, name)
 
@@ -291,11 +283,40 @@ func (r *Runner) alreadyStarted(ctx context.Context, name string) (bool, error) 
 		return false, fmt.Errorf("find %s: %w", name, err)
 	case !found:
 		return false, nil
-	case inst.Running:
+	case inst.Running && inst.RunningObserved:
 		return true, nil
+	case inst.Running:
+		return false, fmt.Errorf("%s exists and whether it runs cannot be told, so it is neither started nor "+
+			"absent", name)
 	default:
-		return false, fmt.Errorf("%s exists and is not running, so it is neither started nor absent", name)
+		return false, fmt.Errorf("%w: %s", errFoundNotRunning, name)
 	}
+}
+
+// errFoundNotRunning is an instance a start asked again finds there and, by its backend's word, not running:
+// neither started nor absent.
+var errFoundNotRunning = errors.New("the instance exists and is not running, so it is neither started nor absent")
+
+// endNotRunning ends what a golden build's failed launch kept, which its start asked again finds there and
+// not running (#2383): a launch that failed after its clone was asked keeps its jail, custody of what that
+// clone may have left, while its store cannot discard it, and every start asked again met that jail and
+// stopped. Only the backend ends it (provider.FailedBuildEnder), judging again under the hold its launches
+// take that no VMM of it is there and no capture of it was asked, and discarding its root once its store
+// answers; only its proof lets the start go on. A backend without it, or a refusal, is could-not-tell, asked
+// again, as before.
+func (r *Runner) endNotRunning(ctx context.Context, name string) error {
+	ender, ok := r.provider.(provider.FailedBuildEnder)
+	if !ok {
+		return fmt.Errorf("%w: %s", errFoundNotRunning, name)
+	}
+
+	if err := ender.EndFailedBuild(ctx, name); err != nil {
+		return fmt.Errorf("%w: %s, and what its launch kept could not be ended: %w", errFoundNotRunning, name, err)
+	}
+
+	r.log.Info("ended what a golden build's failed launch kept", "name", name)
+
+	return nil
 }
 
 // resumeStarted reports whether a resume asked again finds the VMM it started released:
@@ -425,6 +446,11 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 		GoldenBrowser: cmd.BrowserGolden,
 	}
 
+	// ITS ROOT HELD TO WHAT IT RESERVED (VersionGoldenRootHold, #516 stage 4c).
+	if cmd.RootHeld {
+		spec.RootHeld, spec.RootReserved, spec.ExpectedStore = true, cmd.RootReserved, cmd.Store
+	}
+
 	// AN APPLICATION IS BUILT OR REFUSED, NEVER DROPPED (#518): a backend that brings none up
 	// would build the image alone under a golden recording one, so the build is refused
 	// before anything is asked of it, and answered as one that started nothing.
@@ -463,8 +489,32 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 	// it said before decides what a failure proves.
 	learning := cmd.Application != nil && ownAddressLearned(r.provider) != nil
 
-	if started, err := r.alreadyStarted(ctx, name); err != nil || started {
+	started, err := r.alreadyStarted(ctx, name)
+
+	// A LAUNCH THAT FAILED AND KEPT WHAT IT MAY HAVE LEFT (#2383) is finished here, once its backend can;
+	// never while it cannot be proved gone, and then why that launch failed is said too, where it was read.
+	if errors.Is(err, errFoundNotRunning) {
+		err = r.endNotRunning(ctx, name)
+	}
+
+	// READ ONLY AFTER THAT END, which may have waited for the very launch that failed.
+	failed := r.failedBuilds.of(cmd.Compute)
+
+	if err != nil && failed != nil {
+		err = fmt.Errorf("%w; its launch failed: %w", err, failed)
+	}
+
+	if err != nil || started {
 		return err
+	}
+
+	// ONE WHOSE LAUNCH WAS READ AS FAILED IS NEVER LAUNCHED AGAIN (#2402): nothing of it is here now, so it is
+	// answered as it would have been had its unwind left nothing, and again if that answer is lost.
+	if failed != nil {
+		sayRootRefused(failed, out)
+		out.NothingStarted = r.nothingStarted(ctx, name)
+
+		return fmt.Errorf("start golden build %s: %w", name, failed)
 	}
 
 	// NOT ATTEMPTED, AND ASKED AGAIN: an answer of nothing started alone would fail the golden for
@@ -481,7 +531,36 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 		return err
 	}
 
+	if cmd.RootHeld {
+		pinned, err := r.rootHeldIn(ctx, cmd.Store, out)
+		if err != nil {
+			out.NothingStarted = r.nothingStarted(ctx, name)
+			out.NotAttempted = out.NothingStarted && out.RootRefused == nodeapi.RootUnmeasured
+
+			return err
+		}
+
+		// ITS CLONE BOUND TO THE STORE IT WAS PLACED IN (#2369), every command of its launch answered there.
+		ctx = pinned
+	} else if cmd.Store != "" {
+		// AND ONE HOLDING NOTHING BOOTS FROM THE STORE IT WAS PLACED IN ALL THE SAME (#2397): a node registered since
+		// on another cluster refuses it for good, and one that cannot read its cluster is asked again.
+		pinned, err := r.storePinned(ctx, cmd.Store)
+		if err != nil {
+			out.NothingStarted = r.nothingStarted(ctx, name)
+			out.NotAttempted = out.NothingStarted && !provider.IsStoreElsewhere(err)
+
+			return err
+		}
+
+		ctx, spec.ExpectedStore = pinned, cmd.Store
+	}
+
 	if _, err := r.provider.Launch(ctx, spec); err != nil {
+		// A ROOT REFUSED BEFORE ANYTHING WAS CLONED SAYS WHY, in the wire's closed words (#516 stage 4c).
+		isRoot := sayRootRefused(err, out)
+		r.failedBuilds.note(cmd.Compute, err)
+
 		// A BUILD REFUSED FOR AN ADDRESS ITS NODE CANNOT VOUCH FOR SAYS NOTHING OF IT (#1509): its
 		// answer goes stale with the clock, so a launch begun fresh can be refused for it, and the
 		// build is asked again rather than ended.
@@ -490,10 +569,25 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 			out.NothingStarted = r.nothingStarted(ctx, name)
 		}
 
+		// A SIZE OR A STORE IT COULD NOT READ IS COULD-NOT-TELL, asked again, never a refusal.
+		out.NotAttempted = out.NotAttempted || (isRoot && out.NothingStarted &&
+			out.RootRefused == nodeapi.RootUnmeasured)
+
 		return fmt.Errorf("start golden build %s: %w", name, err)
 	}
 
 	return nil
+}
+
+// sayRootRefused says on out why err refused a build's root, and whether it did.
+func sayRootRefused(err error, out *nodeapi.WorkspaceResult) bool {
+	refused, ok := errors.AsType[*provider.RootRefused](err)
+	if ok {
+		out.RootRefused = nodeapi.RootRefusal(refused.Reason)
+		out.RootNeeded, out.RootGeneration = refused.Bytes, refused.Generation
+	}
+
+	return ok
 }
 
 // applicationOf is an application as the wire carries it, in the words the backend builds
@@ -871,6 +965,10 @@ func (r *Runner) goldenCapture(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		// WHAT A BROWSER GOLDEN'S BUILDER SAID OF CHROME'S DIRECTORY, as its capture judged it
 		// (#1109): the guest's word.
 		out.GoldenChrome = ev.Chrome
+
+		// THE SIZE OF ITS BUILDER'S ROOT, the golden's disk, as its capture read it (#516), so a golden
+		// is measured before it is published.
+		out.RootBytes = max(ev.RootBytes, 0)
 	}
 
 	if err != nil {
@@ -886,6 +984,14 @@ func (r *Runner) goldenShare(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 		return err
 	}
 
+	// BOUND TO THE STORE THE PLANE RECORDED THE GOLDEN'S DISK IN (#2397), where it names one: its files are shared
+	// in that cluster alone, and a node on another refuses rather than share them where no host of the golden's
+	// store would find them.
+	ctx, err = r.storeBound(ctx, cmd.Store)
+	if err != nil {
+		return err
+	}
+
 	return r.goldenCall(cmd, out, func(want provider.SnapshotEvidence) error {
 		return sharer.ShareGolden(ctx, cmd.Snapshot, want)
 	})
@@ -893,6 +999,12 @@ func (r *Runner) goldenShare(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 
 func (r *Runner) goldenFetch(ctx context.Context, cmd nodeapi.WorkspaceCommand, out *nodeapi.WorkspaceResult) error {
 	fetcher, err := capability[provider.GoldenFetcher](r.provider, "fetch a golden")
+	if err != nil {
+		return err
+	}
+
+	// EVERY FILE OF IT FROM THE STORE THE PLANE NAMES (#2397).
+	ctx, err = r.storeBound(ctx, cmd.Store)
 	if err != nil {
 		return err
 	}
@@ -930,10 +1042,27 @@ func (r *Runner) goldenCall(cmd nodeapi.WorkspaceCommand, out *nodeapi.Workspace
 	return err
 }
 
-func (r *Runner) goldenDisks(ctx context.Context, out *nodeapi.WorkspaceResult) error {
+func (r *Runner) goldenDisks(ctx context.Context, cmd nodeapi.WorkspaceCommand, out *nodeapi.WorkspaceResult) error {
 	reclaimer, err := capability[provider.GoldenReclaimer](r.provider, "list golden disks")
 	if err != nil {
 		return err
+	}
+
+	// HELD TO THE STORE THE PLANE NAMES, before and after the enumeration (VersionGoldenListingProof, #516 stage
+	// 4b): a listing of another store, or of one that changed under it, says nothing of the named one's families.
+	// AND BOUND TO IT (#2369): its two reads of the store and the enumeration between them are answered by one
+	// cluster.
+	if cmd.Store != "" {
+		pinned, err := r.storePinned(ctx, cmd.Store)
+		if err != nil {
+			return err
+		}
+
+		ctx = pinned
+
+		if err := r.listingStore(ctx, cmd.Store); err != nil {
+			return err
+		}
 	}
 
 	disks, err := reclaimer.GoldenDisks(ctx)
@@ -941,11 +1070,84 @@ func (r *Runner) goldenDisks(ctx context.Context, out *nodeapi.WorkspaceResult) 
 		return err
 	}
 
+	if cmd.Store != "" {
+		if err := r.listingStore(ctx, cmd.Store); err != nil {
+			return err
+		}
+
+		out.Listed = true
+	}
+
 	for idx := range disks {
 		d := &disks[idx]
 		out.Disks = append(out.Disks, nodeapi.GoldenDisk{
 			Builder: d.Builder, Deployment: d.Deployment, Snapshot: d.Snapshot, Scope: d.Scope, Shared: d.Shared,
+			Bytes: max(d.Bytes, 0),
 		})
+	}
+
+	return nil
+}
+
+// storePinned is ctx bound to the one cluster store is (#2369), where this node's provider binds its store
+// operations, so that what an operation held to store reads and what it removes are answered by that cluster
+// alone, however the host's configuration moves while it runs; a provider that binds none has nothing to move.
+// A binding to another store is refused, and one that cannot be read is could-not-tell.
+func (r *Runner) storePinned(ctx context.Context, store string) (context.Context, error) {
+	pinner, ok := r.provider.(provider.StorePinner)
+	if !ok {
+		return ctx, nil
+	}
+
+	pinned, id, err := pinner.PinStore(ctx, store)
+	if err != nil {
+		return ctx, fmt.Errorf("bind this node's store operations to %s: %w", store, err)
+	}
+
+	if id != store {
+		return ctx, fmt.Errorf("this node is on store %s, not %s, so nothing of that store is done here", id, store)
+	}
+
+	return pinned, nil
+}
+
+// storeBound is storePinned for a command whose plane may name no store, being older than the field (#2397): such a
+// command is bound to the one store this node's provider is on, so that all it reads is of one cluster, and never of
+// one the configuration moved to.
+func (r *Runner) storeBound(ctx context.Context, store string) (context.Context, error) {
+	if store != "" {
+		return r.storePinned(ctx, store)
+	}
+
+	pinner, ok := r.provider.(provider.StorePinner)
+	if !ok {
+		return ctx, nil
+	}
+
+	pinned, _, err := pinner.PinStore(ctx, "")
+	if err != nil {
+		return ctx, fmt.Errorf("bind this node's store operations to its store: %w", err)
+	}
+
+	return pinned, nil
+}
+
+// listingStore refuses unless this node's provider says it is on store.
+func (r *Runner) listingStore(ctx context.Context, store string) error {
+	ids, err := capability[provider.GoldenStore](r.provider, "say which store it is on")
+	if err != nil {
+		return err
+	}
+
+	id, err := ids.StoreID(ctx)
+	if err != nil {
+		return fmt.Errorf("read which store this node is on, so its golden families are not listed as %s's: %w",
+			store, err)
+	}
+
+	if id != store {
+		return fmt.Errorf("this node is on store %s, not %s, so its golden families are not listed as that store's",
+			id, store)
 	}
 
 	return nil
@@ -955,6 +1157,34 @@ func (r *Runner) goldenReclaim(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	reclaimer, err := capability[provider.GoldenReclaimer](r.provider, "reclaim a golden")
 	if err != nil {
 		return err
+	}
+
+	// ONLY FROM THE STORE THE PLANE NAMES (VersionGoldenStorage, #516 stage 4): a family absent from another
+	// store says nothing of the one the golden's disk is in, and its removal would end the golden's charge.
+	if cmd.Store != "" {
+		// BOUND TO IT (#2369): every family is read and removed in the cluster the plane named.
+		pinned, err := r.storePinned(ctx, cmd.Store)
+		if err != nil {
+			return err
+		}
+
+		ctx = pinned
+
+		ids, err := capability[provider.GoldenStore](r.provider, "say which store it is on")
+		if err != nil {
+			return err
+		}
+
+		id, err := ids.StoreID(ctx)
+		if err != nil {
+			return fmt.Errorf("read which store this node is on, so no golden family of %s is reclaimed here: %w",
+				cmd.Store, err)
+		}
+
+		if id != cmd.Store {
+			return fmt.Errorf("this node is on store %s, not %s, so no golden family of that store is reclaimed here",
+				id, cmd.Store)
+		}
 	}
 
 	var errs []error
@@ -977,6 +1207,13 @@ func (r *Runner) goldenReclaim(ctx context.Context, cmd nodeapi.WorkspaceCommand
 // golden's record names, never the image the command names.
 func (r *Runner) fingerprint(ctx context.Context, cmd nodeapi.WorkspaceCommand, out *nodeapi.WorkspaceResult) error {
 	var got string
+
+	// BOUND TO THE STORE THE PLANE NAMES (#2397): the kernel the image is paired with, which the fingerprint holds, is
+	// that cluster's.
+	ctx, err := r.storeBound(ctx, cmd.Store)
+	if err != nil {
+		return err
+	}
 
 	if cmd.Snapshot != "" {
 		fp, err := capability[provider.GoldenFingerprinter](r.provider, "fingerprint this host for a golden")
@@ -1203,11 +1440,14 @@ func (r *Runner) workspaceLaunch(
 	// so in a store it is not on. With no instance there its VMM is proved gone and the
 	// checkout is kept for a person to recover; with one, it cannot tell.
 	if cmd.Store != "" {
-		if err := r.onStore(ctx, cmd.Store, "claimed"); err != nil {
+		pinned, err := r.onStore(ctx, cmd.Store, "claimed")
+		if err != nil {
 			out.Stopped = !started
 
 			return err
 		}
+
+		ctx = pinned
 	}
 
 	// A FORK ONLY WHERE ITS COPY CAN BE MADE, AND ONLY OF A VIEW IT NAMES WHOLE, refused
@@ -1314,6 +1554,7 @@ func (r *Runner) workspaceLaunch(
 		secretsResult(launched.Secrets, out)
 		out.TokenUnsupported = launched.TokenUnsupported
 		out.HomePersistUnsupported = launched.HomePersistUnsupported
+		out.CheckoutBytes = max(launched.CheckoutBytes, 0)
 	}
 
 	if kind != nodeapi.CommandWorkspaceFork {
@@ -1549,6 +1790,14 @@ func (r *Runner) workspaceSuspend(ctx context.Context, cmd nodeapi.WorkspaceComm
 			out.AbortedFor = nodeapi.AbortedForAgent
 		}
 
+		// A GUEST WHOSE CHECKOUT SERVICE DID NOT LISTEN YET IS SAID SO (#2186): its barrier was never asked, and
+		// the plane asks the suspension again, backing off, until its bound. A VMM that ended listens
+		// to nothing either, and is no guest that will be ready.
+		if out.AbortedFor == "" && errors.Is(err, provider.ErrNoGuestListener) &&
+			!errors.Is(err, provider.ErrSuspendVMMEnded) {
+			out.AbortedFor = nodeapi.AbortedForGuest
+		}
+
 		// A VMM PROVED ENDED IS SAID SO (#1798): its workspace runs on nothing, and needs recovery.
 		if errors.Is(err, provider.ErrSuspendVMMEnded) {
 			out.Ended = true
@@ -1618,9 +1867,12 @@ func (r *Runner) workspaceView(ctx context.Context, cmd nodeapi.WorkspaceCommand
 
 	// ITS CHECKOUT ONLY IN THE STORE THE VIEW NAMES (#1085).
 	if cmd.Store != "" {
-		if err := r.onStore(ctx, cmd.Store, "viewed"); err != nil {
+		pinned, err := r.onStore(ctx, cmd.Store, "viewed")
+		if err != nil {
 			return err
 		}
+
+		ctx = pinned
 	}
 
 	snap, err := host.TakeView(ctx, name, cmd.Workspace, cmd.View)
@@ -1644,9 +1896,12 @@ func (r *Runner) workspaceReleaseView(ctx context.Context, cmd nodeapi.Workspace
 	// A VIEW IS RELEASED ONLY IN THE STORE IT WAS TAKEN IN: one this node's store does not
 	// hold is not gone for that.
 	if cmd.Store != "" {
-		if err := r.onStore(ctx, cmd.Store, "released"); err != nil {
+		pinned, err := r.onStore(ctx, cmd.Store, "released")
+		if err != nil {
 			return err
 		}
+
+		ctx = pinned
 	}
 
 	return host.ReleaseView(ctx, provider.CheckoutView{ID: cmd.View, Workspace: cmd.ViewWorkspace, Snap: cmd.ViewSnap})
@@ -1946,6 +2201,13 @@ func (r *Runner) workspaceFind(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	out.Running = found && inst.Running
 	out.Ended = found && !inst.Running && inst.Ended
 
+	// THE SIZE OF THE CHECKOUT IT HOLDS, read from its device (#516), which measures a workspace
+	// that launched before its size was read.
+	if found {
+		out.CheckoutBytes = max(inst.CheckoutBytes, 0)
+		out.RootBytes = max(inst.RootBytes, 0)
+	}
+
 	// RUNNING ONLY ONCE RELEASED, where the backend can say (#938, #1070): the plane
 	// finishes a resume whose answer was lost on this answer, and a restored fork runs
 	// before it is proved unique. Not yet released, or unreadable, is could-not-tell,
@@ -1964,6 +2226,39 @@ func (r *Runner) workspaceFind(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	return nil
 }
 
+// lostRootDiscard discards the root disk of a compute lost with another host of this node's store (#2336), in that
+// store alone and under one binding to it.
+func (r *Runner) lostRootDiscard(ctx context.Context, cmd nodeapi.WorkspaceCommand) error {
+	discarder, err := capability[provider.LostRootDiscarder](r.provider, "discard a root disk another host was lost with")
+	if err != nil {
+		return err
+	}
+
+	if cmd.Compute == "" || cmd.Store == "" {
+		return errors.New("the discard names no compute or no store, so no root disk is discarded here")
+	}
+
+	pinned, err := r.storePinned(ctx, cmd.Store)
+	if err != nil {
+		return fmt.Errorf("the lost root disk in %s is not discarded here: %w", cmd.Store, err)
+	}
+
+	ids, err := capability[provider.GoldenStore](r.provider, "say which store it is on")
+	if err != nil {
+		return err
+	}
+
+	switch id, err := ids.StoreID(pinned); {
+	case err != nil:
+		return fmt.Errorf("read which store this node is on, so the lost root disk in %s is not discarded here: %w",
+			cmd.Store, err)
+	case id != cmd.Store:
+		return fmt.Errorf("this node is on store %s, not %s, so the lost root disk is not discarded here", id, cmd.Store)
+	}
+
+	return discarder.DiscardLostRoot(pinned, cmd.Compute, cmd.Generations)
+}
+
 func (r *Runner) workspaceDiscard(ctx context.Context, cmd nodeapi.WorkspaceCommand) error {
 	host, err := capability[provider.WorkspaceHost](r.provider, "discard a workspace's storage")
 	if err != nil {
@@ -1978,9 +2273,12 @@ func (r *Runner) workspaceDiscard(ctx context.Context, cmd nodeapi.WorkspaceComm
 		return errors.New("the discard names no store, so the checkout is not discarded here")
 	}
 
-	if err := r.onStore(ctx, cmd.Store, "discarded"); err != nil {
+	pinned, err := r.onStore(ctx, cmd.Store, "discarded")
+	if err != nil {
 		return err
 	}
+
+	ctx = pinned
 
 	// A DISCARD KEEPING ITS CHECKOUT (#1688) DISCARDS ITS GENERATIONS ALONE, on a backend that
 	// can, or nothing: the checkout is what a recovery starts the workspace on again.
@@ -2347,25 +2645,32 @@ func secretsResult(secrets provider.SecretsOutcome, out *nodeapi.WorkspaceResult
 	}
 }
 
-// onStore refuses unless this node's provider says it is on store: a checkout in one
-// store is never claimed, mapped or discarded from another (#1085).
-func (r *Runner) onStore(ctx context.Context, store, what string) error {
+// onStore refuses unless this node's provider says it is on store, and answers ctx bound to that store's cluster
+// (#2369): a checkout in one store is never claimed, mapped or discarded from another (#1085), nor in another by
+// a configuration moved while the operation runs.
+func (r *Runner) onStore(ctx context.Context, store, what string) (context.Context, error) {
 	ids, err := capability[provider.GoldenStore](r.provider, "say which store it is on")
 	if err != nil {
-		return err
+		return ctx, err
 	}
 
-	id, err := ids.StoreID(ctx)
+	pinned, err := r.storePinned(ctx, store)
 	if err != nil {
-		return fmt.Errorf("read which store this node is on, so the checkout in %s is not %s here: %w", store, what,
-			err)
+		return ctx, fmt.Errorf("the checkout in %s is not %s here: %w", store, what, err)
+	}
+
+	id, err := ids.StoreID(pinned)
+	if err != nil {
+		return ctx, fmt.Errorf("read which store this node is on, so the checkout in %s is not %s here: %w", store,
+			what, err)
 	}
 
 	if id != store {
-		return fmt.Errorf("this node is on store %s, and the checkout is in %s, so it is not %s here", id, store, what)
+		return ctx, fmt.Errorf("this node is on store %s, and the checkout is in %s, so it is not %s here", id, store,
+			what)
 	}
 
-	return nil
+	return pinned, nil
 }
 
 func wireSnapshotEvidence(e provider.SnapshotEvidence) nodeapi.SnapshotEvidence {
@@ -2394,4 +2699,56 @@ func providerGenerationEvidence(e nodeapi.GenerationEvidence) provider.Generatio
 		Workspace: e.Workspace, Generation: e.Generation, Source: e.Source, Fingerprint: e.Fingerprint,
 		Record: e.Record, State: e.State, Memory: e.Memory, SystemSnap: e.SystemSnap, VolumeSnap: e.VolumeSnap,
 	}
+}
+
+// rootHeldIn refuses a held golden build (#516 stage 4c) on a provider that holds no root, or on a node whose
+// store, as it registers it (provider.GoldenStore, read as a listing reads it), is not store: said in out's
+// closed words, a store it could not read as could-not-tell.
+func (r *Runner) rootHeldIn(ctx context.Context, store string, out *nodeapi.WorkspaceResult) (context.Context,
+	error,
+) {
+	if _, ok := r.provider.(provider.RootHolder); !ok {
+		out.RootRefused = nodeapi.RootUnheld
+
+		return ctx, errors.New("this node's provider holds no golden build's root to what it reserved")
+	}
+
+	ids, ok := r.provider.(provider.GoldenStore)
+	if !ok {
+		out.RootRefused = nodeapi.RootStoreMismatch
+
+		return ctx, errors.New("this node's provider says no store it is on, and the build was placed in one")
+	}
+
+	// BOUND TO ITS STORE (#2369), where the provider binds: read there, and the launch's every command after.
+	if pinner, ok := r.provider.(provider.StorePinner); ok {
+		// NONE EXPECTED HERE, so a store that is not the build's is told from one that cannot be read, below.
+		pinned, _, err := pinner.PinStore(ctx, "")
+		if err != nil {
+			// A STORE MEASURED TO BE ANOTHER IS A MISMATCH, never could-not-tell asked again.
+			out.RootRefused = nodeapi.RootUnmeasured
+			if provider.IsStoreElsewhere(err) {
+				out.RootRefused = nodeapi.RootStoreMismatch
+			}
+
+			return ctx, fmt.Errorf("bind this node's store operations to %s: %w", store, err)
+		}
+
+		ctx = pinned
+	}
+
+	id, err := ids.StoreID(ctx)
+	if err != nil {
+		out.RootRefused = nodeapi.RootUnmeasured
+
+		return ctx, fmt.Errorf("read which store this node is on: %w", err)
+	}
+
+	if id != store {
+		out.RootRefused = nodeapi.RootStoreMismatch
+
+		return ctx, fmt.Errorf("this node is on store %s, and the build was placed in %s", id, store)
+	}
+
+	return ctx, nil
 }

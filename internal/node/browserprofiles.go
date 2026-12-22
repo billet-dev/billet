@@ -414,7 +414,7 @@ func (r *Runner) sweepProfiles(ctx context.Context) {
 		return
 	}
 
-	computes, err := r.workspaceComputesOrUnknown(ctx)
+	computes, err := r.workspaceComputes(ctx)
 	if err != nil {
 		return
 	}
@@ -582,7 +582,7 @@ func (r *Runner) openBrowserProfile(ctx context.Context, open nodeapi.StreamOpen
 		return nil, refuse(nodeapi.StreamNotPermitted, "the open names no profile this node carries")
 	}
 
-	computes, err := r.workspaceComputesOrUnknown(ctx)
+	computes, err := r.workspaceComputes(ctx)
 	if err != nil {
 		r.log.Warn("could not tell whether a profile stream names a browser session here", "compute", open.Compute,
 			"error", err)

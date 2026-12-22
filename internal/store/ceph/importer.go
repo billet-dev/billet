@@ -54,6 +54,13 @@ func (c *Client) ImportGeneration(
 	image, rawPath, machine, runnerVersion, kernel, guestContract string,
 	now time.Time,
 ) (string, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return "", pinErr
+	}
+
 	return c.ImportCompletedGeneration(ctx, image, rawPath, machine, runnerVersion, kernel,
 		guestContract, nil, now)
 }
@@ -68,6 +75,13 @@ func (c *Client) ImportCompletedGeneration(
 	components *GenerationComponents,
 	now time.Time,
 ) (string, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return "", pinErr
+	}
+
 	return c.importSnapshot(ctx, GenerationPrefix, image, rawPath, machine, runnerVersion, kernel,
 		guestContract, components, "", now)
 }
@@ -81,6 +95,13 @@ func (c *Client) ImportCompletionRoot(
 	image, rawPath, machine, runnerVersion, kernel, guestContract, owner string,
 	now time.Time,
 ) (string, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return "", pinErr
+	}
+
 	if strings.TrimSpace(owner) == "" {
 		return "", fmt.Errorf("ceph: a completion root needs an owner, or no pull could remove it")
 	}
@@ -465,6 +486,22 @@ func (c *Client) importSnapshot( //nolint:nonamedreturns // the deferred unmap r
 
 				return "", fmt.Errorf("ceph: %s could not be published because its Chrome digest could "+
 					"not be recorded; the snapshot has been withdrawn: %w", image, setErr)
+			}
+		}
+
+		// AND A REFUSAL OF IT (#2168), withdrawn without it the same way: a generation whose
+		// digest was refused and does not say so reads as one whose completion said nothing.
+		if components.ChromeRefused {
+			attemptedMetadata = append(attemptedMetadata, ChromeRefusedKey)
+			if setErr := c.SetChromeRefused(ctx, image, generation); setErr != nil {
+				if rmErr := c.withdrawGeneration(ctx, image, generation, attemptedMetadata); rmErr != nil {
+					return "", fmt.Errorf("ceph: %s@%s was published, its Chrome digest's refusal could "+
+						"not be recorded (%w), and it could not be withdrawn (%w)",
+						image, generation, setErr, rmErr)
+				}
+
+				return "", fmt.Errorf("ceph: %s could not be published because its Chrome digest's "+
+					"refusal could not be recorded; the snapshot has been withdrawn: %w", image, setErr)
 			}
 		}
 	}

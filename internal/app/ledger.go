@@ -89,12 +89,12 @@ func openControlPlaneLedger(ctx context.Context, cfg *config.Config) (*state.DB,
 	}
 
 	if cfg.Server.LedgerBackend() == config.StatePostgres {
-		return state.OpenPostgres(ctx, cfg.Server.IdentityDir, dsn,
+		return state.OpenPostgres(ctx, cfg.Server.IdentityDir, dsn, state.WithServerDeployment(cfg.Server.DeploymentID),
 			state.WithRunningRelease(version.Version()),
 			state.WithReaderConns(cfg.Server.LedgerReaderConnections()))
 	}
 
-	return state.Open(ctx, cfg.Server.IdentityDir, state.WithRunningRelease(version.Version()))
+	return state.Open(ctx, cfg.Server.IdentityDir, state.WithServerDeployment(cfg.Server.DeploymentID), state.WithRunningRelease(version.Version()))
 }
 
 // openStandbyLedger opens the ledger for a control plane that is WAITING to
@@ -117,7 +117,7 @@ func openStandbyLedger(ctx context.Context, cfg *config.Config) (*state.DB, erro
 			config.ControllersActivePassive, cfg.Server.LedgerBackend())
 	}
 
-	return state.OpenPostgresStandby(ctx, cfg.Server.IdentityDir, dsn,
+	return state.OpenPostgresStandby(ctx, cfg.Server.IdentityDir, dsn, state.WithServerDeployment(cfg.Server.DeploymentID),
 		state.WithRunningRelease(version.Version()),
 		state.WithReaderConns(cfg.Server.LedgerReaderConnections()))
 }
@@ -136,12 +136,12 @@ func openMaintenanceLedger(ctx context.Context, cfg *config.Config) (*state.DB, 
 			return nil, err
 		}
 
-		return state.OpenPostgresProbe(ctx, cfg.Server.IdentityDir, dsn,
+		return state.OpenPostgresProbe(ctx, cfg.Server.IdentityDir, dsn, state.WithServerDeployment(cfg.Server.DeploymentID),
 			state.WithRunningRelease(version.Version()),
 			state.WithReaderConns(cfg.Server.LedgerReaderConnections()))
 	}
 
-	return state.OpenMaintenance(ctx, cfg.Server.IdentityDir,
+	return state.OpenMaintenance(ctx, cfg.Server.IdentityDir, state.WithServerDeployment(cfg.Server.DeploymentID),
 		state.WithRunningRelease(version.Version()))
 }
 
@@ -172,7 +172,7 @@ func openRecoveryLedger(ctx context.Context, cfg *config.Config) (*state.DB, err
 		return nil, err
 	}
 
-	db, err := state.OpenPostgresRecovery(ctx, cfg.Server.IdentityDir, dsn,
+	db, err := state.OpenPostgresRecovery(ctx, cfg.Server.IdentityDir, dsn, state.WithServerDeployment(cfg.Server.DeploymentID),
 		state.WithRunningRelease(version.Version()),
 		state.WithReaderConns(cfg.Server.LedgerReaderConnections()))
 	if err != nil {
@@ -266,10 +266,10 @@ func openDecisionLedger(ctx context.Context, cfg *config.Config) (*state.DB, err
 		var openErr error
 
 		if cfg.Server.LedgerBackend() == config.StatePostgres {
-			db, openErr = state.OpenPostgresAdmin(ctx, cfg.Server.IdentityDir, dsn,
+			db, openErr = state.OpenPostgresAdmin(ctx, cfg.Server.IdentityDir, dsn, state.WithServerDeployment(cfg.Server.DeploymentID),
 				state.WithReaderConns(cfg.Server.LedgerReaderConnections()))
 		} else {
-			db, openErr = state.OpenAdmin(ctx, cfg.Server.IdentityDir)
+			db, openErr = state.OpenAdmin(ctx, cfg.Server.IdentityDir, state.WithServerDeployment(cfg.Server.DeploymentID))
 		}
 
 		return errors.Join(openErr, hostauthority.HandBackLedger(cfg.Server.IdentityDir))
@@ -313,11 +313,11 @@ func openOperatorLedgerWith(ctx context.Context, cfg *config.Config, dsn state.D
 		var openErr error
 
 		if cfg.Server.LedgerBackend() == config.StatePostgres {
-			db, openErr = state.OpenPostgresAdmin(ctx, cfg.Server.IdentityDir, dsn,
+			db, openErr = state.OpenPostgresAdmin(ctx, cfg.Server.IdentityDir, dsn, state.WithServerDeployment(cfg.Server.DeploymentID),
 				state.WithRunningRelease(version.Version()),
 				state.WithReaderConns(cfg.Server.LedgerReaderConnections()))
 		} else {
-			db, openErr = state.OpenAdmin(ctx, cfg.Server.IdentityDir,
+			db, openErr = state.OpenAdmin(ctx, cfg.Server.IdentityDir, state.WithServerDeployment(cfg.Server.DeploymentID),
 				state.WithRunningRelease(version.Version()))
 		}
 
@@ -352,9 +352,19 @@ func openOperatorLedgerWith(ctx context.Context, cfg *config.Config, dsn state.D
 // ledger migrated before the binding existed carries no binding either. Both are
 // ordinary and both answer yes; what is refused is two answers that disagree.
 func VerifyLedgerIdentity(ctx context.Context, cfg *config.Config, db *state.DB) error {
-	deployment, ok, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
-	if err != nil || !ok {
+	deployment, ok, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
+	if err != nil {
 		return err
+	}
+
+	// A CONFIGURED IDENTITY IS THIS DEPLOYMENT'S BEFORE ANY FILE SAYS SO (#2367): a fresh host
+	// pointed at another deployment's ledger is refused as one holding the file would be.
+	if !ok {
+		if cfg.Server.DeploymentID == "" {
+			return nil
+		}
+
+		deployment = cfg.Server.DeploymentID
 	}
 
 	return db.VerifyDeploymentBinding(ctx, deployment)
@@ -373,11 +383,11 @@ func openInspectLedger(ctx context.Context, cfg *config.Config, dsn state.DSN) (
 	)
 
 	if cfg.Server.LedgerBackend() == config.StatePostgres {
-		db, err = state.OpenPostgresInspect(ctx, cfg.Server.IdentityDir, dsn,
+		db, err = state.OpenPostgresInspect(ctx, cfg.Server.IdentityDir, dsn, state.WithServerDeployment(cfg.Server.DeploymentID),
 			state.WithRunningRelease(version.Version()),
 			state.WithReaderConns(cfg.Server.LedgerReaderConnections()))
 	} else {
-		db, err = state.OpenInspect(ctx, cfg.Server.IdentityDir,
+		db, err = state.OpenInspect(ctx, cfg.Server.IdentityDir, state.WithServerDeployment(cfg.Server.DeploymentID),
 			state.WithRunningRelease(version.Version()))
 	}
 

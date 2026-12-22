@@ -1,0 +1,10 @@
+UsageReadResult.measuring bool
+UsageReadResult.interval_ms tag omitempty
+UsageReadResult.interval_ms int64
+UsageReadResult.samples tag omitempty
+UsageReadResult.samples int64
+UsageReadResult.unmeasured tag omitempty
+UsageReadResult.unmeasured slice
+UsageReadResult.unmeasured[] string
+UsageReadResult.series tag omitempty
+UsageReadResult.series bytes

@@ -25,6 +25,33 @@ const deploymentIDFile = "deployment-id"
 // file longer than this is not one billet wrote.
 const maxDeploymentIDBytes = 4096
 
+// readDeploymentID is the one read of a state directory's identity file (#2393): the identity as written, spaces
+// trimmed and not yet validated, or found false only on the proof that nothing is at the name, an lstat of the name
+// itself answering ENOENT. Anything else at the name is read as an identity or refused: a link is followed only to
+// a regular file (one to nothing is could-not-tell, never absent), a FIFO or a device is refused without being
+// waited on, and a file past maxDeploymentIDBytes is refused before it is read whole.
+func readDeploymentID(stateDir string) (string, bool, error) {
+	path := filepath.Join(stateDir, deploymentIDFile)
+
+	if _, err := os.Lstat(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", false, nil
+		}
+
+		return "", false, fmt.Errorf("state: read deployment id: %w", err)
+	}
+
+	// THE NAME IS THERE, so from here nothing is absence: a link whose target is missing, or a file gone between the
+	// two reads, is something this process could not read.
+	raw, err := regularfile.ReadFile(path, maxDeploymentIDBytes, regularfile.Options{})
+	if err != nil {
+		return "", false, fmt.Errorf("state: read deployment id: %s is there and could not be read as one: %w", path,
+			err)
+	}
+
+	return strings.TrimSpace(string(raw)), true, nil
+}
+
 // DeploymentIDPath is where the identity lives for a state directory, exported
 // so the command that hands a root-created identity back to the service account
 // names the file this package writes.
@@ -52,6 +79,18 @@ const recoverIdentityAdvice = "RESTORE THE ORIGINAL IDENTITY if you can — from
 	"the old one becomes invisible to billet: its leases expire, its capacity is resold, and it " +
 	"runs forever. Only reset it once you have confirmed no compute is left under the old identity"
 
+// ErrIdentityNotCreated marks a deployment identity this process could not create at all: its state
+// directory not made, or its file not opened for creation (#2286). Nothing of an identity was
+// written; any failure after the file was created is not it.
+var ErrIdentityNotCreated = errors.New("state: the deployment identity could not be created here")
+
+// notCreated is err, marked ErrIdentityNotCreated and saying only what err says.
+type notCreated struct{ err error }
+
+func (n notCreated) Error() string        { return n.err.Error() }
+func (n notCreated) Unwrap() error        { return n.err }
+func (n notCreated) Is(target error) bool { return target == ErrIdentityNotCreated }
+
 // writeDeploymentID puts an identity on disk durably, or not at all.
 func writeDeploymentID(path, stateDir, id string) error {
 	// O_EXCL, so two processes racing to initialise the same directory cannot
@@ -63,7 +102,7 @@ func writeDeploymentID(path, stateDir, id string) error {
 			return err
 		}
 
-		return fmt.Errorf("state: write deployment id: %w", err)
+		return fmt.Errorf("state: write deployment id: %w", notCreated{err})
 	}
 
 	defer func() { _ = f.Close() }()
@@ -121,40 +160,91 @@ func writeDeploymentID(path, stateDir, id string) error {
 // directory's containers are labelled with the old identity, and quietly
 // relabelling the node would orphan every one of them.
 func AdoptDeploymentID(stateDir, id string) (string, error) {
+	return adoptDeploymentID(stateDir, id, func(path, have string) error {
+		return fmt.Errorf(
+			"state: %s says this host belongs to deployment %s, but it was given a certificate "+
+				"for %s. Billet will not relabel it: the compute it is already managing carries "+
+				"the old identity and would become invisible to both installations. Point "+
+				"node.state_dir somewhere new to join a different deployment",
+			path, have, id)
+	})
+}
+
+// ErrDeploymentIDMismatch is a control plane's identity directory holding another
+// deployment's identity than the one its configuration names (#2367).
+var ErrDeploymentIDMismatch = errors.New("the identity directory holds another deployment's identity")
+
+// ServerDeploymentID is a control plane's identity. With none configured it is the one
+// its identity directory holds, minted at first use (DeploymentID). With one configured
+// (server.deployment_id, #2367) the directory adopts it where it holds none and is
+// refused where it holds another, through the one write a joining node's adoption uses:
+// nothing is ever relabelled, since what billet made is labelled with the identity it had.
+func ServerDeploymentID(stateDir, configured string) (string, error) {
+	if configured == "" {
+		return DeploymentID(stateDir)
+	}
+
+	return adoptDeploymentID(stateDir, configured, func(path, have string) error {
+		return fmt.Errorf(
+			"state: %w: %s holds deployment %s, and server.deployment_id names %s. Billet will not "+
+				"relabel it: what it made carries the identity it has, and the ledger is bound to it. "+
+				"Set server.deployment_id to %s, or point the identity directory at the deployment it names",
+			ErrDeploymentIDMismatch, path, have, configured, have)
+	})
+}
+
+// adoptDeploymentID records id where stateDir holds no identity, answers id where it holds
+// the same, and answers mismatch's error where it holds another.
+func adoptDeploymentID(stateDir, id string, mismatch func(path, have string) error) (string, error) {
+	return adoptDeploymentIDOnce(stateDir, id, mismatch, false)
+}
+
+// adoptDeploymentIDOnce is adoptDeploymentID, raced at most once: a second creation that
+// finds a name it then cannot read is no race but a name that is no identity (a link to
+// nothing), refused rather than retried forever.
+func adoptDeploymentIDOnce(stateDir, id string, mismatch func(path, have string) error, raced bool) (string, error) {
 	if err := validDeploymentID(id); err != nil {
 		return "", fmt.Errorf("state: adopt deployment id %q: %w", id, err)
 	}
 
 	path := filepath.Join(stateDir, deploymentIDFile)
 
-	existing, err := os.ReadFile(path)
-	if err == nil {
-		have := strings.TrimSpace(string(existing))
+	have, found, err := readDeploymentID(stateDir)
+	if err != nil {
+		return "", err
+	}
+
+	if found {
 		if have == id {
 			return id, nil
 		}
 
-		return "", fmt.Errorf(
-			"state: %s says this host belongs to deployment %s, but it was given a certificate "+
-				"for %s. Billet will not relabel it: the compute it is already managing carries "+
-				"the old identity and would become invisible to both installations. Point "+
-				"node.state_dir somewhere new to join a different deployment",
-			path, have, id)
-	}
+		// A FILE THAT IS NO IDENTITY IS NOT ANOTHER DEPLOYMENT'S, and is never named one.
+		if have == "" {
+			return "", fmt.Errorf("state: %s is empty. %s", path, recoverIdentityAdvice)
+		}
 
-	if !os.IsNotExist(err) {
-		return "", fmt.Errorf("state: read deployment id: %w", err)
+		if err := validDeploymentID(have); err != nil {
+			return "", fmt.Errorf("state: %s: %w. %s", path, err, recoverIdentityAdvice)
+		}
+
+		return "", mismatch(path, have)
 	}
 
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return "", fmt.Errorf("state: create state dir %s: %w", stateDir, err)
+		return "", fmt.Errorf("state: create state dir %s: %w", stateDir, notCreated{err})
 	}
 
 	if err := writeDeploymentID(path, stateDir, id); err != nil {
 		if os.IsExist(err) {
+			if raced {
+				return "", fmt.Errorf("state: %s exists and cannot be read as a deployment identity (a link "+
+					"to nothing?). %s", path, recoverIdentityAdvice)
+			}
+
 			// Another process won the race and wrote one. Re-read rather than
 			// assume it wrote the same thing.
-			return AdoptDeploymentID(stateDir, id)
+			return adoptDeploymentIDOnce(stateDir, id, mismatch, true)
 		}
 
 		return "", err
@@ -163,28 +253,34 @@ func AdoptDeploymentID(stateDir, id string) (string, error) {
 	return id, nil
 }
 
+// PeekServerDeploymentID reads a control plane's identity without minting one, as
+// PeekDeploymentID does, and refuses an identity directory holding another than the
+// configured one (server.deployment_id, #2367) with ErrDeploymentIDMismatch: a command
+// acting on what it finds must never act as another deployment than the one the
+// configuration names. found is false where none is held yet.
+func PeekServerDeploymentID(stateDir, configured string) (string, bool, error) {
+	id, found, err := PeekDeploymentID(stateDir)
+	if err != nil || !found || configured == "" || id == configured {
+		return id, found, err
+	}
+
+	return "", false, fmt.Errorf("state: %w: %s holds deployment %s, and server.deployment_id names %s",
+		ErrDeploymentIDMismatch, DeploymentIDPath(stateDir), id, configured)
+}
+
 // PeekDeploymentID reads the deployment identity WITHOUT minting one, for a
 // read-only caller such as `billet init iam` that must not create an identity as a
 // side effect of asking. found is false when the state directory has none yet
 // (the caller decides whether that is an error); an existing-but-invalid file is
 // returned as an error rather than a miss.
 func PeekDeploymentID(stateDir string) (string, bool, error) {
-	path := filepath.Join(stateDir, deploymentIDFile)
-
-	// For identity first, then only a regular file: a FIFO at the name would
-	// block a plain read, and a read-only inspector peeks this on every host.
-	raw, err := regularfile.ReadFile(path, maxDeploymentIDBytes, regularfile.Options{})
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", false, nil
-		}
-
-		return "", false, fmt.Errorf("state: read deployment id: %w", err)
+	id, found, err := readDeploymentID(stateDir)
+	if err != nil || !found {
+		return "", false, err
 	}
 
-	id := strings.TrimSpace(string(raw))
 	if err := validDeploymentID(id); err != nil {
-		return "", false, fmt.Errorf("state: %s: %w", path, err)
+		return "", false, fmt.Errorf("state: %s: %w", filepath.Join(stateDir, deploymentIDFile), err)
 	}
 
 	return id, true, nil
@@ -209,11 +305,19 @@ func PeekDeploymentID(stateDir string) (string, bool, error) {
 // host-wide lock on the id, so running the copy alongside the original fails as
 // a lock conflict.
 func DeploymentID(stateDir string) (string, error) {
+	return deploymentIDOnce(stateDir, false)
+}
+
+// deploymentIDOnce is DeploymentID, raced at most once, for adoptDeploymentIDOnce's reason.
+func deploymentIDOnce(stateDir string, raced bool) (string, error) {
 	path := filepath.Join(stateDir, deploymentIDFile)
 
-	existing, err := os.ReadFile(path)
-	if err == nil {
-		id := strings.TrimSpace(string(existing))
+	id, found, err := readDeploymentID(stateDir)
+	if err != nil {
+		return "", err
+	}
+
+	if found {
 		if id == "" {
 			return "", fmt.Errorf("state: %s is empty. %s", path, recoverIdentityAdvice)
 		}
@@ -225,12 +329,8 @@ func DeploymentID(stateDir string) (string, error) {
 		return id, nil
 	}
 
-	if !os.IsNotExist(err) {
-		return "", fmt.Errorf("state: read deployment id: %w", err)
-	}
-
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return "", fmt.Errorf("state: create state dir %s: %w", stateDir, err)
+		return "", fmt.Errorf("state: create state dir %s: %w", stateDir, notCreated{err})
 	}
 
 	var raw [16]byte
@@ -239,13 +339,18 @@ func DeploymentID(stateDir string) (string, error) {
 		return "", fmt.Errorf("state: mint a deployment id: %w", err)
 	}
 
-	id := hex.EncodeToString(raw[:])
+	id = hex.EncodeToString(raw[:])
 
 	if err := writeDeploymentID(path, stateDir, id); err != nil {
 		if os.IsExist(err) {
+			if raced {
+				return "", fmt.Errorf("state: %s exists and cannot be read as a deployment identity (a link "+
+					"to nothing?). %s", path, recoverIdentityAdvice)
+			}
+
 			// Another process won the race. The loser re-reads the winner's, so the
 			// two never label compute with different values.
-			return DeploymentID(stateDir)
+			return deploymentIDOnce(stateDir, true)
 		}
 
 		return "", err
@@ -293,18 +398,19 @@ const (
 // when absent, which makes it unusable as a probe. `billet init` asks before
 // pointing a config away from (or over) a directory whose identity is live.
 func ProbeDeploymentID(stateDir string) IdentityProbe {
-	info, err := os.Stat(filepath.Join(stateDir, deploymentIDFile))
+	// THROUGH THE ONE READER (#2393): absent only on the name's own ENOENT, never a link's to nothing, and present
+	// only for an identity billet would have minted. Anything else at the name is a state directory in an unexpected
+	// shape, which is not one to point away from.
+	id, found, err := readDeploymentID(stateDir)
 
 	switch {
-	case err == nil && info.Mode().IsRegular():
-		return IdentityPresent
-	case err == nil:
-		// Something IS there and it is not a regular identity file — a state
-		// directory in an unexpected shape is not one to point away from.
+	case err != nil:
 		return IdentityUnknown
-	case os.IsNotExist(err):
+	case !found:
 		return IdentityAbsent
-	default:
+	case validDeploymentID(id) != nil:
 		return IdentityUnknown
+	default:
+		return IdentityPresent
 	}
 }

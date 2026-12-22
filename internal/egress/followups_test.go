@@ -762,6 +762,109 @@ func TestAnOpenRoutedGuestGetsItsRulesBackAfterAFlush(t *testing.T) {
 	}
 }
 
+// AN OPEN ROUTED GUEST WHOSE RESTORE FAILS IS CLOSED, WHATEVER THE REASON (#2224): handed over with
+// its rules taken, it is restored from its record, and a restore that cannot reserve a mark would
+// otherwise leave it running with no rules at all, its refusal of the host's own and internal
+// ranges among them. It is lost and closed whole on its interface, failing closed.
+func TestAnOpenRoutedGuestWhoseRestoreFailsIsClosed(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := preparedHost(t, f)
+
+	routed := Attachment{Key: guestKey, Interface: "bw-3", Network: "bw-3", Kind: Routed,
+		Gateway: netip.MustParsePrefix("127.0.0.1/8"), Upstream: netip.MustParseAddrPort("127.0.0.1:53")}
+	keepFile(t, h, routed, Observe())
+
+	h.mu.Lock()
+	for slot := uint32(1); slot <= maxSlot; slot++ {
+		h.slots[markBase|slot] = struct{}{}
+	}
+	h.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	h.mu.Lock()
+	a := h.live[guestKey]
+	lost := a != nil && a.lost
+	h.mu.Unlock()
+
+	if !lost {
+		t.Fatalf("an open routed guest whose restore failed is not lost: %+v\n%s", a,
+			strings.Join(f.allScripts(), "\n---\n"))
+	}
+
+	if closesWritten(f, routedTable, "bw-3") == 0 {
+		t.Fatalf("an open routed guest whose restore failed was not closed:\n%s", strings.Join(f.allScripts(), "\n---\n"))
+	}
+
+	// ITS RULES SAID UNRESTORED, its record having been read whole.
+	if state, ok := h.Routed(); !ok || state.Closed[guestKey] != ClosedUnrestored {
+		t.Fatalf("the guest was said closed %q, want %q", state.Closed[guestKey], ClosedUnrestored)
+	}
+
+	// AND SERVED AGAIN ONCE A MARK IS FREE.
+	h.mu.Lock()
+	for slot := uint32(1); slot <= maxSlot; slot++ {
+		delete(h.slots, markBase|slot)
+	}
+	h.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	h.mu.Lock()
+	a = h.live[guestKey]
+	served := a != nil && !a.lost
+	h.mu.Unlock()
+
+	if !served {
+		t.Fatalf("the guest was not served again once a mark was free: %+v", a)
+	}
+}
+
+// AN OPEN ROUTED GUEST WHOSE INTERFACE ANOTHER GUEST HOLDS IS NOT BOOKED CLOSED (#2224): nothing of
+// its own is written there, the name and its traffic being that guest's, so saying it closed would
+// be a report of a close nothing made; it stays unrestored, asked again at the next recovery.
+func TestAnOpenRoutedGuestOnAnotherGuestsNameStaysUnrestored(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := preparedHost(t, f)
+
+	const other = "billet-fedcba9876543210fedcba9876543210"
+
+	holder := Attachment{Key: other, Interface: "bw-3", Network: "bw-3", Kind: Routed,
+		Gateway: netip.MustParsePrefix("127.0.0.1/8"), Upstream: netip.MustParseAddrPort("127.0.0.1:53")}
+	if err := h.Attach(t.Context(), holder, Observe()); err != nil {
+		t.Fatal(err)
+	}
+
+	routed := holder
+	routed.Key = guestKey
+	keepFile(t, h, routed, Observe())
+
+	before := len(f.allScripts())
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true, other: true})
+
+	h.mu.Lock()
+	a := h.live[guestKey]
+	_, unrestored := h.unrestored[guestKey]
+	h.mu.Unlock()
+
+	if a != nil {
+		t.Fatalf("a guest on another guest's name was booked: %+v", a)
+	}
+
+	if !unrestored {
+		t.Error("a guest on another guest's name was settled, so it would not be asked again")
+	}
+
+	if slices.ContainsFunc(f.allScripts()[before:], func(s string) bool { return strings.Contains(s, "job_"+guestKey) }) {
+		t.Fatalf("something of the guest was written on another guest's name: %q", f.allScripts()[before:])
+	}
+}
+
 // A PORTS ELEMENT TAKES ITS FORWARDING CHAIN WITH IT, listed or not (#1296): a flush that
 // stopped partway can leave it beside no deny chain, and the chain would be left with nothing
 // to find it by.
@@ -1230,6 +1333,147 @@ func TestAnAdoptedGuestRunsOnTheNameItsFileRecords(t *testing.T) {
 	}
 }
 
+// AN ADOPTED GUEST'S OTHER NAMES A FLUSH TOOK ARE NOT WITHHELD UNTIL IT ENDS (#1344): its rules are
+// put back on the name its file records alone, so a name no map dispatches to it on any more leaves
+// its other names and the books, and can be drawn again; one a stale element still dispatches to it
+// on, in the routed table or the bridge's ports, stays, and so does every one while a map cannot be
+// read.
+func TestAnAdoptedGuestsNamesAFlushTookAreGivenBack(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		leave func(f *fakeNft)
+		kept  bool
+	}{
+		"both tables flushed": {leave: func(*fakeNft) {}},
+		"a stale element left in the routed table": {
+			leave: func(f *fakeNft) { f.routedGuests = guestsMap("bt-2", "job_"+guestKey) }, kept: true,
+		},
+		"a stale port left on the bridge": {
+			leave: func(f *fakeNft) { f.ports = guestsMap("bt-2", "fwd_"+guestKey) }, kept: true,
+		},
+		"a map that cannot be read": {leave: func(f *fakeNft) { f.failRoutedGuests = true }, kept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			aFoundGuest(f, 0xb1e70009)
+			f.guests = guestsMap("bt-2", "job_"+guestKey)
+
+			h := aHost(t, f)
+			keepFile(t, h, aGuest(), listed(t, "example.com"))
+			h.Prepare(t.Context())
+			h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+			if a := h.live[guestKey]; a == nil || !slices.Contains(a.also, "bt-2") {
+				t.Fatalf("the adopted guest = %+v, want bt-2 among its names", a)
+			}
+
+			// THE FLUSH: nothing of the guest's is left, but perhaps something stale elsewhere.
+			f.mu.Lock()
+			f.tableListing = func(string) string { return `{"nftables":[]}` }
+			f.guests = `{"nftables":[{"map":{"elem":[]}}]}`
+			tc.leave(f)
+			before := len(f.scripts)
+			f.mu.Unlock()
+
+			h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+			f.mu.Lock()
+			reinstalled := slices.ContainsFunc(f.scripts[before:], func(s string) bool {
+				return strings.Contains(s, "add chain bridge billet_egress job_"+guestKey)
+			})
+			f.mu.Unlock()
+
+			h.mu.Lock()
+			a := h.live[guestKey]
+			primary := h.byIface[guestTap]
+			kept := a != nil && slices.Contains(a.also, "bt-2")
+			booked := h.byIface["bt-2"] == guestKey
+			h.mu.Unlock()
+
+			if a == nil || a.lost || primary != guestKey || !reinstalled {
+				t.Fatalf("after the flush the guest is %+v, %s booked to %q, its rules put back %v; want it served on "+
+					"its own name again", a, guestTap, primary, reinstalled)
+			}
+
+			if kept != tc.kept || booked != tc.kept {
+				t.Fatalf("after the flush, bt-2 among its names %v and booked to it %v; want both %v", kept, booked,
+					tc.kept)
+			}
+		})
+	}
+}
+
+// NAMES NOT GIVEN BACK FOR A MAP THAT COULD NOT BE READ ARE ASKED AGAIN (#1344): the guest's rules
+// are in force by the next sweep, so no reinstall asks, and without the guest remembering, they
+// would stay withheld until another flush or its end.
+func TestNamesAMapCouldNotTellAreAskedAgainAtAHealthySweep(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	aFoundGuest(f, 0xb1e70009)
+	f.guests = guestsMap("bt-2", "job_"+guestKey)
+
+	h := aHost(t, f)
+	keepFile(t, h, aGuest(), listed(t, "example.com"))
+	h.Prepare(t.Context())
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	// THE FLUSH, AND A MAP THAT CANNOT BE READ WHEN THE RULES GO BACK.
+	f.mu.Lock()
+	f.tableListing = func(string) string { return `{"nftables":[]}` }
+	f.guests = `{"nftables":[{"map":{"elem":[]}}]}`
+	f.failRoutedGuests = true
+	f.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	h.mu.Lock()
+	a := h.live[guestKey]
+	kept := a != nil && slices.Contains(a.also, "bt-2")
+	mark := uint32(0)
+	if a != nil {
+		mark = a.mark
+	}
+	h.mu.Unlock()
+
+	if !kept {
+		t.Fatal("bt-2 was given back although a map that would show it could not be read")
+	}
+
+	// A HEALTHY SWEEP: its rules in force, every map read.
+	f.mu.Lock()
+	f.tableListing = func(call string) string { return anEnforcingListing(call, mark) }
+	f.failRoutedGuests = false
+	before := len(f.scripts)
+	f.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	f.mu.Lock()
+	reinstalled := slices.ContainsFunc(f.scripts[before:], func(s string) bool {
+		return strings.Contains(s, "add chain bridge billet_egress job_"+guestKey)
+	})
+	f.mu.Unlock()
+
+	h.mu.Lock()
+	a = h.live[guestKey]
+	kept = a != nil && slices.Contains(a.also, "bt-2")
+	booked := h.byIface["bt-2"] == guestKey
+	h.mu.Unlock()
+
+	if reinstalled {
+		t.Fatal("the healthy sweep put the rules back, so it does not show they were asked again by themselves")
+	}
+
+	if a == nil || kept || booked {
+		t.Fatalf("after a healthy sweep the guest is %v, bt-2 among its names %v and booked to it %v; want it "+
+			"given back", a != nil, kept, booked)
+	}
+}
+
 // RULES WHOSE POLICY THIS PROCESS NEVER HELD TAKE A LIST'S OBJECTS WITH THEM, REPORT OR NOT
 // (#1296): a guest whose file could not be read and whose deny chain is gone may have had a
 // list, and keeping a report of it says nothing of which.
@@ -1347,6 +1591,58 @@ func pathOfLen(n int) string {
 	return s
 }
 
+// A STALE NAME HELD BECAUSE A DEVICE COULD NOT BE PROBED SAYS SO, AND ONE PROVED PRESENT OUTRANKS IT
+// (#1344): every other name the guest's rules and record hold is asked before a reason is given, so
+// the reason never depends on the order they are asked in.
+func TestAHeldNameSaysWhichProbeCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		tapPresent bool
+		says       string
+		notSays    string
+	}{
+		"another name present": {tapPresent: true, says: "whose guest may still run on", notSays: "could not be told"},
+		"no name proved":       {says: "whether bt-5 is there could not be told"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			probe := func(iface string) (bool, error) {
+				switch iface {
+				case guestTap:
+					if tc.tapPresent {
+						return true, nil
+					}
+
+					return false, errors.New("probe failed")
+				case "bt-5":
+					return false, errors.New("probe failed")
+				}
+
+				return false, nil
+			}
+
+			f := newFakeNft()
+			aFoundGuest(f, 0xb1e70009)
+			f.guests = guestsMap("bt-2", "job_"+guestKey, "bt-5", "job_"+guestKey)
+
+			h := aHost(t, f, WithLinkProbe(probe))
+			keepFile(t, h, aGuest(), listed(t, "example.com"))
+			h.Prepare(t.Context())
+
+			err := h.NameFree(t.Context(), "bt-2", BridgePort)
+			if !errors.Is(err, ErrNameHeld) {
+				t.Fatalf("NameFree on a stale name = %v, want it held", err)
+			}
+
+			if !strings.Contains(err.Error(), tc.says) || (tc.notSays != "" && strings.Contains(err.Error(), tc.notSays)) {
+				t.Fatalf("the refusal %q, want it to say %q and not %q", err, tc.says, tc.notSays)
+			}
+		})
+	}
+}
+
 // RULES WHOSE GUEST'S OWN DISPATCH A FLUSH TOOK KEEP THEIR STALE ONE WHILE THE GUEST'S DEVICE
 // IS THERE (#1296): its file, naming where it runs, is all that restores it, so an attach on
 // the stale name before the guest is adopted is refused, and takes neither rules nor file.
@@ -1395,8 +1691,15 @@ func TestRulesWhoseGuestLostItsDispatchKeepTheStaleOneUntilAdopted(t *testing.T)
 		t.Fatalf("the record's read = %v, want one that failed, so this proves nothing", err)
 	}
 
-	if err := h.NameFree(t.Context(), "bt-2", BridgePort); !errors.Is(err, ErrNameHeld) {
+	// AND SAYS WHY (#1344): the record could not be read, not that the guest runs on another name.
+	err := h.NameFree(t.Context(), "bt-2", BridgePort)
+	if !errors.Is(err, ErrNameHeld) {
 		t.Fatalf("the owner offered the stale name of a guest whose file could not be read: %v", err)
+	}
+
+	if !strings.Contains(err.Error(), "its record could not be read") ||
+		strings.Contains(err.Error(), "whose guest may still run on") {
+		t.Errorf("the refusal gives another reason than the record that could not be read: %v", err)
 	}
 }
 
@@ -1446,5 +1749,129 @@ func TestAnUnparsableRecordDoesNotHoldAStaleName(t *testing.T) {
 
 	if err := h.NameFree(t.Context(), "bt-2", BridgePort); err != nil {
 		t.Fatalf("an unparsable record held the stale name: %v", err)
+	}
+}
+
+// A REMOVAL TAKES NO REFUSAL OF A NAME ANOTHER GUEST HOLDS (#1344): the bridge_ports and
+// closed_ports sets are keyed by the name alone, and a flush that stopped partway can take that
+// guest's dispatch and leave its refusals, so rules kept for later on that name, removed again,
+// would take its IP-layer and peer refusals with them; whatever the guest's kind, and whether or
+// not its entry still lists the name. A booking whose key is neither live nor found holds nothing.
+func TestARemovalTakesNoRefusalOfANameAnotherGuestHolds(t *testing.T) {
+	t.Parallel()
+
+	const other = "billet-fedcba9876543210"
+
+	for name, tc := range map[string]struct {
+		holder *attached
+		kept   bool
+	}{
+		"another bridge guest holds it": {
+			holder: &attached{Attachment: Attachment{Key: other, Interface: guestTap, Kind: BridgePort}}, kept: true,
+		},
+		"a booking no guest is behind": {},
+		"a routed guest holds it": {
+			holder: &attached{Attachment: Attachment{Key: other, Interface: guestTap, Kind: Routed}}, kept: true,
+		},
+		"a found guest whose entry no longer lists it": {
+			holder: &attached{Attachment: Attachment{Key: other, Interface: "bt-9", Kind: BridgePort}}, kept: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			h := preparedHost(t, f)
+
+			if err := h.Attach(t.Context(), aGuest(), listed(t, "example.com")); err != nil {
+				t.Fatal(err)
+			}
+
+			// THE NAME IS ANOTHER'S ON THE BOOKS, ITS DISPATCH FLUSHED AND THE REFUSALS LEFT.
+			h.mu.Lock()
+			h.byIface[guestTap] = other
+			if tc.holder != nil {
+				h.foundOnStart[other] = tc.holder
+			}
+			h.mu.Unlock()
+
+			f.mu.Lock()
+			f.guests = `{"nftables":[{"map":{"elem":[]}}]}`
+			f.bridgePorts = `{"nftables":[{"set":{"elem":["` + guestTap + `"]}}]}`
+			f.closedPorts = `{"nftables":[{"set":{"elem":["` + guestTap + `"]}}]}`
+			f.mu.Unlock()
+
+			h.Detach(t.Context(), guestKey)
+
+			script := scriptWith(t, f, "delete chain bridge billet_egress job_"+guestKey)
+
+			for _, refusal := range []string{
+				`delete element inet billet_egress_routed bridge_ports { "` + guestTap + `" }`,
+				`delete element bridge billet_egress closed_ports { "` + guestTap + `" }`,
+			} {
+				if took := strings.Contains(script, refusal); took == tc.kept {
+					t.Errorf("the removal took %q: %v, want %v:\n%s", refusal, took, !tc.kept, script)
+				}
+			}
+		})
+	}
+}
+
+// A NEW LISTED GUEST'S COUNTERS START FROM NOTHING (#1344): its attach declares them with `add
+// counter`, which keeps a counter an earlier guest of its key left, so they are reset once the
+// attach has committed, in a call of their own, since a reset in the transaction that adds them
+// fails (measured 2026-12-17). A guest put back is not reset: its counts are its own.
+func TestANewListedGuestsCountersStartFromNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := preparedHost(t, f)
+
+	if err := h.Attach(t.Context(), aGuest(), listed(t, "example.com")); err != nil {
+		t.Fatal(err)
+	}
+
+	scripts := f.allScripts()
+	added := slices.IndexFunc(scripts, func(s string) bool {
+		return strings.Contains(s, "add counter bridge billet_egress denied_c_"+guestKey)
+	})
+
+	reset := slices.IndexFunc(scripts, func(s string) bool {
+		return strings.Contains(s, "reset counter bridge billet_egress denied_c_"+guestKey)
+	})
+
+	if added < 0 || reset <= added {
+		t.Fatalf("the counters were added in script %d and reset in %d, want a reset in a later call:\n%s", added,
+			reset, strings.Join(scripts, "\n---\n"))
+	}
+
+	for _, c := range []string{"denied_c_", "outside_c_", "ipv6_c_"} {
+		if !strings.Contains(scripts[reset], "reset counter bridge billet_egress "+c+guestKey) {
+			t.Errorf("the reset leaves %s%s:\n%s", c, guestKey, scripts[reset])
+		}
+	}
+
+	// A GUEST PUT BACK FROM ITS RECORD, its rules gone, KEEPS ITS COUNTS: the restore declares them
+	// as an attach does, and resets none.
+	g := newFakeNft()
+	g.tableListing = func(string) string { return `{"nftables":[]}` }
+
+	r := aHost(t, g)
+	keepFile(t, r, aGuest(), listed(t, "example.com"))
+	r.Prepare(t.Context())
+	r.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	restored := false
+
+	for _, s := range g.allScripts() {
+		restored = restored || strings.Contains(s, "add counter bridge billet_egress denied_c_"+guestKey)
+
+		if strings.Contains(s, "reset counter") {
+			t.Fatalf("a guest put back had its counters reset:\n%s", s)
+		}
+	}
+
+	if !restored {
+		t.Fatalf("the guest was not put back from its record:\n%s", strings.Join(g.allScripts(), "\n---\n"))
 	}
 }

@@ -83,14 +83,18 @@ func TestACaptureAskedAgainAfterItPublishedAnswersWhatItPublished(t *testing.T) 
 	h.disk.components = []string{"claude-code", "codex"}
 	h.disk.mu.Unlock()
 
+	const diskBytes = int64(8) << 30
+
+	h.p.deviceBytes = func(string) (int64, error) { return diskBytes, nil }
+
 	first, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope)
 	if err != nil {
 		t.Fatalf("Capture: %v", err)
 	}
 
-	if vmm.currentState() != statePaused || first.BarrierRevision != 7 {
-		t.Fatalf("the first capture left its guest %s, revision %d; want it paused at revision 7",
-			vmm.currentState(), first.BarrierRevision)
+	if vmm.currentState() != statePaused || first.BarrierRevision != 7 || first.RootBytes != diskBytes {
+		t.Fatalf("the first capture left its guest %s, revision %d, its root read at %d; want it paused at "+
+			"revision 7 with its root at %d", vmm.currentState(), first.BarrierRevision, first.RootBytes, diskBytes)
 	}
 
 	quietOnceCaptured(h, vmm)
@@ -101,9 +105,19 @@ func TestACaptureAskedAgainAfterItPublishedAnswersWhatItPublished(t *testing.T) 
 	ctx, cancel := context.WithTimeout(t.Context(), replayWait)
 	defer cancel()
 
+	// A DEVICE THAT READS ANOTHER SIZE NOW, as one reused since would.
+	h.p.deviceBytes = func(string) (int64, error) { return 2 * diskBytes, nil }
+
 	again, err := h.p.Capture(ctx, theInstance, "gold-1", theScope)
 	if err != nil {
 		t.Fatalf("Capture asked again after it published: %v", err)
+	}
+
+	// ITS ROOT'S SIZE AMONG IT (#516), as its first capture recorded it, never read again from a device
+	// that may since be another's.
+	if again.RootBytes != diskBytes {
+		t.Errorf("the capture asked again says its root is %d, want the %d its first capture read", again.RootBytes,
+			diskBytes)
 	}
 
 	if !sameEvidence(first, again) {
@@ -595,5 +609,64 @@ func TestACaptureIsSaidNeverToBeMadeOnlyOnProof(t *testing.T) {
 				t.Errorf("the capture asked again asked %v of its guest; want it asked at its hold %v", got, c.asksGuest)
 			}
 		})
+	}
+}
+
+// A CAPTURE ASKED AGAIN OF A RECORD NAMING NO STORE READS WHAT ITS GENERATION CARRIES BOUND (#2397), once, and reads
+// nothing where the store cannot be bound.
+func TestALegacyCaptureAskedAgainReadsItsComponentsBound(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	_, vmm := h.launchGolden(t)
+
+	if _, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope); err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+
+	quietOnceCaptured(h, vmm)
+
+	j := h.p.jailFor(theInstance)
+
+	res, err := resourcesOf(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res.RootStore = ""
+	if err := h.p.writeResources(j, res); err != nil {
+		t.Fatal(err)
+	}
+
+	h.disk.mu.Lock()
+	before := len(h.disk.componentsBound)
+	h.disk.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(t.Context(), replayWait)
+	defer cancel()
+
+	if _, err := h.p.Capture(ctx, theInstance, "gold-1", theScope); err != nil {
+		t.Fatalf("Capture asked again: %v", err)
+	}
+
+	h.disk.mu.Lock()
+	bound := slices.Clone(h.disk.componentsBound[before:])
+	h.disk.rootStoreErr = errors.New("ceph: read the monitor map: timed out")
+	h.disk.mu.Unlock()
+
+	if !slices.Equal(bound, []string{"ceph:fake/billet-cache"}) {
+		t.Errorf("the capture asked again read its components bound to %q, want once, bound", bound)
+	}
+
+	if _, err := h.p.Capture(ctx, theInstance, "gold-1", theScope); err == nil {
+		t.Error("a capture asked again whose store cannot be bound was answered")
+	}
+
+	h.disk.mu.Lock()
+	after := len(h.disk.componentsBound)
+	h.disk.mu.Unlock()
+
+	if after != before+1 {
+		t.Errorf("a capture whose store cannot be bound read its components %d times more, want none", after-before-1)
 	}
 }

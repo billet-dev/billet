@@ -717,12 +717,12 @@
           # With a node, its provider must be KNOWN and match the flags. A missing,
           # empty or misspelled provider is refused HERE, before any task mutates the
           # host, rather than left to `billet check` after the fact.
-          - billet_effective_config.node is not defined or (billet_effective_config.node.provider | default('')) in ['firecracker', 'ec2', 'docker', 'tart']
+          - billet_effective_config.node is not defined or (billet_effective_config.node.provider | default('')) in ['firecracker', 'ec2', 'docker', 'tart', 'lambda-microvm']
           - billet_effective_config.node is not defined or (billet_effective_config.node.provider | default('')) != 'firecracker' or billet_firecracker_enabled
           - billet_effective_config.node is not defined or (billet_effective_config.node.provider | default('')) == 'firecracker' or not billet_firecracker_enabled
           - not billet_ceph_enabled or billet_firecracker_enabled
         fail_msg: >-
-          node.provider must be one of firecracker, ec2, docker or tart, and
+          node.provider must be one of firecracker, ec2, docker, tart or lambda-microvm, and
           billet_firecracker_enabled and billet_ceph_enabled must match it. A
           firecracker node needs the guest bridges this role installs; an ec2 or docker
           node must have none, because the guest network serves only the firecracker
@@ -735,6 +735,262 @@
 
           A host with NO node runs no compute backend and must provision none, so
           both flags must be false there.
+
+    # A LAMBDA-MICROVM NODE (ADR-057, #2238) IS REFUSED HERE, BEFORE ANY WRITE, for
+    # what it would otherwise fail on at its start: the lock directory (the unit's
+    # sandbox makes root's HOME read-only, so a node with none restart-looped on
+    # the development account's host, 2026-12-17), the gateway it registers its
+    # sessions with and the account it trusts that gateway's socket by, billet
+    # for its image, the gateway's own configuration and this host's addresses
+    # its unit denies. Its sessions reach the world only through that gateway.
+    # WHAT WOULD END A BROWSER HOST'S SESSIONS IS DECIDED BEFORE ANYTHING CHANGES
+    # (#2238): replacing billet (it drains the node and restarts the gateway), or a
+    # change to the gateway's configuration, units or drop-in (the gateway restarts
+    # onto it), each of which ends every session's connections through the gateway.
+    # The gateway's files are previewed, never written, so a refusal changes nothing.
+    - name: Read the browser gateway's installed configuration
+      ansible.builtin.slurp:
+        src: /etc/billet-gateway/gateway.yaml
+      register: billet_gateway_installed_config
+      failed_when: false
+      check_mode: false
+      become: true
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - billet_lambda_microvm_local_gateway | bool
+
+    - name: Preview the browser gateway's units and drop-in
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - {src: billet-gateway.socket.j2, dest: /etc/systemd/system/billet-gateway.socket}
+        - {src: billet-gateway.service.j2, dest: /etc/systemd/system/billet-gateway.service}
+        - {src: billet-gateway-host-addresses.conf.j2, dest: /etc/systemd/system/billet-gateway.service.d/10-billet-host-addresses.conf}
+      loop_control:
+        label: "{{ item.dest }}"
+      register: billet_gateway_units_preview
+      check_mode: true
+      become: true
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - billet_lambda_microvm_local_gateway | bool
+
+    # AND WHAT THE GATEWAY BESIDE THE NODE OWES ALREADY, as the host shows it: a binary,
+    # a unit or a file an interrupted converge left it to restart onto (#2200).
+    - name: Read what the browser gateway owes before anything changes
+      ansible.builtin.import_tasks: gateway-decide.yml
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - billet_lambda_microvm_local_gateway | bool
+
+    - name: Decide whether this converge ends a browser host's sessions
+      ansible.builtin.set_fact:
+        billet_ends_browser_sessions: >-
+          {{ billet_lambda_microvm_node | bool
+             and (billet_binary_upgrade | default(false) | bool
+                  or (billet_lambda_microvm_local_gateway | bool
+                      and ((billet_gateway_installed_config.content | default('') | b64decode)
+                           != (billet_gateway_config | to_nice_yaml(indent=2))
+                           or billet_gateway_units_preview is changed
+                           or billet_gateway_owes_restart | default(false) | bool
+                           or billet_gateway_owes_socket | default(false) | bool))) }}
+      when: not billet_retirement_node_ordinary | bool
+
+    # A CONVERGE THAT WOULD END THEM WHILE SESSIONS ARE OPEN IS REFUSED. The
+    # installed control plane says how many are open in `billet status`'s browsers
+    # line (cmd/billet's status_browsers_test pins its words); any open, or an
+    # answer that could not be read, refuses unless
+    # billet_browser_upgrade_may_end_sessions says otherwise. A host with no billet
+    # yet has no session to end. IN THE SERVER UNIT'S ENVIRONMENT, read by systemd
+    # (billet_check_through_unit_environment): a shell's sourcing cut a PostgreSQL
+    # ledger's DSN, and status could then not tell whether a session is open (#2359).
+    - name: Read the browser sessions open before they would be ended
+      ansible.builtin.command:
+        argv: "{{ billet_check_through_unit_environment + ['/usr/bin/billet', 'status', '--config', '/etc/billet/billet.yaml'] }}"
+      register: billet_browser_sessions_before_upgrade
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      become: true
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - billet_ends_browser_sessions | default(false) | bool
+        - billet_installed_binary.stat.exists | default(false)
+        - not billet_browser_upgrade_may_end_sessions | bool
+
+    - name: Refuse to end browser sessions that are open
+      ansible.builtin.assert:
+        that:
+          - billet_browser_sessions_before_upgrade.rc == 0
+          - billet_browser_sessions_before_upgrade.stdout_lines | select('match', '^browsers +unavailable') | list | length == 0
+          - billet_browser_sessions_before_upgrade.stdout_lines | select('match', '^browsers +[0-9]+ open') | list | length == 0
+        fail_msg: >-
+          This converge {{ 'replaces billet on' if billet_binary_upgrade | default(false) | bool
+                           else "changes the browser gateway's configuration or units on" }}
+          a lambda-microvm host, which restarts the browser gateway and ends every
+          session's connections through it, and
+          {{ (billet_browser_sessions_before_upgrade.stdout_lines
+              | select('match', '^browsers ') | first | default('')) | regex_replace('^browsers +', '')
+             if billet_browser_sessions_before_upgrade.rc == 0
+             else 'whether sessions are open could not be told (billet status exited '
+                  ~ billet_browser_sessions_before_upgrade.rc ~ ')' }}.
+          Have their applications release them and drain the host (`billet drain
+          --node <name> --wait`), then converge again; or set
+          billet_browser_upgrade_may_end_sessions to true to accept ending them.
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - billet_ends_browser_sessions | default(false) | bool
+        - billet_installed_binary.stat.exists | default(false)
+        - not billet_browser_upgrade_may_end_sessions | bool
+
+    # A GATEWAY THIS ROLE RENDERED IS NEVER LEFT RUNNING UNSAID on a host whose node
+    # is no longer lambda-microvm, or whose node's gateway is now on a host of its own
+    # (#2200): its sessions' way out would stay enabled across reboots with no node to
+    # serve, or beside the one that serves them. Taking it away is the operator's,
+    # deliberately.
+    - name: Read whether this role rendered a browser gateway here
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        get_checksum: false
+      loop:
+        - /etc/systemd/system/billet-gateway.service
+        - /etc/systemd/system/billet-gateway.socket
+      register: billet_gateway_unit_rendered
+      check_mode: false
+      become: true
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - not billet_lambda_microvm_local_gateway | bool
+
+    # AND WHETHER ONE RUNS OR IS ENABLED, wherever its unit is (the package installs
+    # the units, disabled): a gateway left running or enabled is left, whatever this
+    # role rendered, and an answer that cannot be read is never none.
+    - name: Read whether a browser gateway runs or is enabled here
+      ansible.builtin.command:
+        argv: [systemctl, show, "{{ item }}", --property=LoadState, --property=ActiveState, --property=UnitFileState]
+      loop: [billet-gateway.service, billet-gateway.socket]
+      register: billet_gateway_unit_state
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      become: true
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - not billet_lambda_microvm_local_gateway | bool
+
+    - name: Refuse a browser gateway left behind by a lambda-microvm node
+      ansible.builtin.assert:
+        that:
+          - billet_gateway_unit_rendered.results | selectattr('stat.exists') | list | length == 0
+          # EACH UNIT PROVED QUIET, never one merely not said to run: stopped, and absent,
+          # masked, or loaded and neither enabled nor linked.
+          - >-
+            (billet_gateway_unit_state.results | selectattr('rc', 'equalto', 0)
+             | selectattr('stdout', 'search', '(?m)^LoadState=(not-found|masked)$')
+             | selectattr('stdout', 'search', '(?m)^ActiveState=(inactive|failed)$') | list | length)
+            + (billet_gateway_unit_state.results | selectattr('rc', 'equalto', 0)
+               | selectattr('stdout', 'search', '(?m)^LoadState=loaded$')
+               | selectattr('stdout', 'search', '(?m)^ActiveState=(inactive|failed)$')
+               | selectattr('stdout', 'search', '(?m)^UnitFileState=(disabled|static)$') | list | length)
+            == 2
+        fail_msg: >-
+          A browser gateway is installed, running or enabled here, or what systemd says of
+          its units could not be read
+          ({{ (billet_gateway_unit_rendered.results | selectattr('stat.exists') | map(attribute='item') | list)
+              + (billet_gateway_unit_state.results | map(attribute='stdout', default='') | list) }}), so this host ran a
+          lambda-microvm node and its browser gateway, and this converge
+          {{ "names the node's gateway on another host (its gateway's control)"
+             if billet_lambda_microvm_remote_gateway | bool else 'names none' }}.
+          Refusing to leave this host's gateway enabled: release its sessions, then
+          `systemctl disable --now billet-gateway.socket billet-gateway.service`
+          and remove both units and their drop-in directory before converging this
+          host again.
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - not billet_lambda_microvm_local_gateway | bool
+
+    - name: Read the image billet's local file before any write
+      ansible.builtin.stat:
+        path: "{{ billet_lambda_microvm_billet_src }}"
+        get_checksum: true
+        checksum_algorithm: sha256
+      register: billet_lmv_src_admitted
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - billet_lambda_microvm_node | bool
+        - billet_lambda_microvm_billet_src | length > 0
+
+    - name: Refuse a lambda-microvm node missing what it starts with
+      ansible.builtin.assert:
+        that:
+          - not billet_firecracker_enabled
+          - not billet_ceph_enabled
+          - (billet_effective_config.node.lock_dir | default('')) == '/run/billet/locks'
+          - (billet_effective_config.node.lambda_microvm.build.billet | default('')) is match('^/opt/billet/([A-Za-z0-9._-]+/)*[A-Za-z0-9_-][A-Za-z0-9._-]*$')
+          - (billet_effective_config.node.lambda_microvm.build.billet | default('')) is not search('/\\.\\.?(/|$)')
+          # A GATEWAY ON A HOST OF ITS OWN (#2200): its listener for nodes and the key the
+          # node pins, and nothing of a gateway here.
+          - >-
+            not billet_lambda_microvm_remote_gateway | bool
+            or ((billet_effective_config.node.lambda_microvm.gateway.control.address | default('')) | length > 0
+                and (billet_effective_config.node.lambda_microvm.gateway.control.identity | default('')) is match('^[0-9a-f]{64}$')
+                and billet_effective_config.node.lambda_microvm.gateway.control_socket is not defined
+                and billet_effective_config.node.lambda_microvm.gateway.account is not defined
+                and billet_gateway_config is mapping
+                and billet_gateway_config | length == 0)
+          # A GATEWAY BESIDE THE NODE: the socket and account the packaged units make, and
+          # its own configuration and this host's addresses.
+          - >-
+            not billet_lambda_microvm_local_gateway | bool
+            or ((billet_effective_config.node.lambda_microvm.gateway.control_socket | default('')) == '/run/billet-gateway/control.sock'
+                and (billet_effective_config.node.lambda_microvm.gateway.account | default('')) == 'billet-gateway'
+                and billet_gateway_config is mapping
+                and (billet_gateway_config.listen | default('')) == (billet_effective_config.node.lambda_microvm.gateway.address | default(''))
+                and (billet_gateway_config.listen | default('')) | length > 0
+                and (billet_gateway_config.control_socket | default('')) == '/run/billet-gateway/control.sock'
+                and (billet_gateway_config.state_dir | default('')) == '/var/lib/billet-gateway'
+                and (billet_gateway_config.node_uid | default(-1) | string) == '0'
+                and billet_gateway_config.resolvers | default([]) is sequence
+                and billet_gateway_config.resolvers | default([]) is not string
+                and billet_gateway_config.resolvers | default([]) | length > 0
+                and billet_gateway_host_addresses is sequence
+                and billet_gateway_host_addresses | length > 0
+                and billet_gateway_host_addresses | select('match', '^[0-9A-Fa-f:.]+/[0-9]+$') | list | length == billet_gateway_host_addresses | length)
+          - billet_lambda_microvm_billet_src | length > 0 or billet_resolved_version | default('') | length > 0
+          - >-
+            billet_lambda_microvm_billet_src | length == 0
+            or ((billet_lmv_src_admitted.stat.isreg | default(false))
+                and (billet_lmv_src_admitted.stat.readable | default(false))
+                and (billet_lmv_src_admitted.stat.checksum | default('') | length == 64))
+        fail_msg: >-
+          A lambda-microvm node needs: billet_firecracker_enabled and
+          billet_ceph_enabled false; node.lock_dir /run/billet/locks, the one the
+          node's unit may write; for a gateway on a host of its own,
+          node.lambda_microvm.gateway.control naming its address and its identity
+          (64 lower-case hex digits), no control_socket or account, and
+          billet_gateway_config empty, since the browser_gateway role converges that
+          host; for a gateway beside the node, node.lambda_microvm.gateway naming
+          control_socket /run/billet-gateway/control.sock (the packaged socket unit's
+          path) and account billet-gateway (the account this role makes);
+          node.lambda_microvm.build.billet, a clean path under /opt/billet where
+          the image's billet is installed and nothing else of the host's is;
+          billet_gateway_config with listen equal to the node's gateway.address,
+          the same control_socket, state_dir /var/lib/billet-gateway, node_uid 0
+          (the node runs as root) and a list of resolvers;
+          billet_gateway_host_addresses, a list of this host's own addresses as
+          prefixes; and billet_version (or a channel) or
+          billet_lambda_microvm_billet_src, a regular file on the machine running
+          this converge, the release its image's billet is taken from.
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - billet_lambda_microvm_node | bool
 
     # THE REFUSAL IN THAT FILE ONLY EXISTS IF SOMETHING RUNS IT. network-disable.yml
     # was written to stop a live firecracker host being converted to ec2 or docker
@@ -774,6 +1030,93 @@
     - name: Exclude billet's services from needrestart
       ansible.builtin.import_tasks: needrestart.yml
       when: not billet_retirement_node_ordinary | bool
+
+    # THE SERVER'S ENVIRONMENT, RESOLVED ONCE AND HELD TO ONE LINE A VALUE (#2359), inside
+    # the ordinary route, so a retirement or a recovery that needs none of it never waits
+    # on a lookup; server-environment.yml says why each.
+    - name: Resolve the server's environment once and refuse one server.env cannot hold
+      ansible.builtin.import_tasks: server-environment.yml
+      when: not billet_retirement_node_ordinary | bool
+
+    # THE POSTGRESQL CLIENT BEFORE THE BACKUP BELOW, which copies a PostgreSQL ledger with
+    # it: a pin that moves takes that backup first, so a client missing or older than the
+    # server would refuse the very converge that installs the newer one. Both after every
+    # read-only refusal above and the needrestart exclusion just above, so nothing is
+    # installed on a host this converge then refuses; its apt calls suspend needrestart's
+    # hook besides.
+    - name: Install the PostgreSQL client the ledger's backup needs
+      ansible.builtin.import_tasks: postgresql-client.yml
+      when: not billet_retirement_node_ordinary | bool
+
+    # A PIN THAT MOVES ON A BROWSER HOST TAKES A BACKUP FIRST, through the deployment
+    # backup's own unit (its account, its sandbox, its upload to backup.s3), before
+    # anything changes: the daily archive can be a day old, and the transaction's
+    # ledger copy is on the root disk and dies with the host. A backup that fails
+    # refuses the converge. Where no backup.s3 is configured, or the unit is not
+    # installed, there is no archive this would carry off the host, and it is skipped.
+    - name: Read whether the deployment backup's unit is installed
+      ansible.builtin.stat:
+        path: /etc/systemd/system/billet-backup.service
+      register: billet_backup_unit_before_upgrade
+      check_mode: false
+      become: true
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - billet_lambda_microvm_node | bool
+        - billet_binary_upgrade | default(false) | bool
+        - billet_installed_binary.stat.exists | default(false)
+        - (billet_effective_config.backup | default({})).s3 is defined
+
+    - name: Back the deployment up before billet is replaced
+      ansible.builtin.systemd_service:
+        name: billet-backup.service
+        state: started
+      become: true
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - billet_lambda_microvm_node | bool
+        - billet_binary_upgrade | default(false) | bool
+        - billet_installed_binary.stat.exists | default(false)
+        - (billet_effective_config.backup | default({})).s3 is defined
+        - billet_backup_unit_before_upgrade.stat.exists | default(false)
+        - not ansible_check_mode
+
+    # A ONESHOT STARTED IS A ONESHOT THAT RAN: systemd returns once it exited, and its
+    # result says whether the backup succeeded.
+    - name: Read whether the backup before billet is replaced succeeded
+      ansible.builtin.command:
+        argv: [systemctl, show, --property=Result, --value, billet-backup.service]
+      register: billet_backup_before_upgrade_result
+      changed_when: false
+      check_mode: false
+      become: true
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - billet_lambda_microvm_node | bool
+        - billet_binary_upgrade | default(false) | bool
+        - billet_installed_binary.stat.exists | default(false)
+        - (billet_effective_config.backup | default({})).s3 is defined
+        - billet_backup_unit_before_upgrade.stat.exists | default(false)
+        - not ansible_check_mode
+
+    - name: Refuse to replace billet when the backup before it failed
+      ansible.builtin.assert:
+        that:
+          - billet_backup_before_upgrade_result.stdout | trim == 'success'
+        fail_msg: >-
+          The deployment backup taken before billet is replaced ended
+          {{ billet_backup_before_upgrade_result.stdout | trim }}, so there is no
+          fresh archive off this host to restore from if the release fails after it
+          commits. Read `journalctl -u billet-backup.service`, fix it, and converge
+          again.
+      when:
+        - not billet_retirement_node_ordinary | bool
+        - billet_lambda_microvm_node | bool
+        - billet_binary_upgrade | default(false) | bool
+        - billet_installed_binary.stat.exists | default(false)
+        - (billet_effective_config.backup | default({})).s3 is defined
+        - billet_backup_unit_before_upgrade.stat.exists | default(false)
+        - not ansible_check_mode
 
     # BEFORE THE NODE STARTS ANY GUEST, and on every converge, so a rule changed by a
     # release is read again and applied to the devices it names (#1719). Not on the
@@ -888,8 +1231,32 @@
         - billet_firecracker_enabled
         - not billet_retirement_node_ordinary | bool
 
+    # A LAMBDA-MICROVM NODE'S GATEWAY'S SOCKET (#2238) before services.yml starts
+    # the node; the gateway's service after it, once /usr/bin/billet is this
+    # converge's, and the image's billet after it too: the node reads that file at
+    # every golden build, so it moves only once the transaction that moved the
+    # node's own billet has committed, never before a node of the old release
+    # could build with it nor where a rollback would leave it moved.
+    - name: Configure the browser gateway
+      ansible.builtin.import_tasks: gateway.yml
+      when:
+        - billet_lambda_microvm_local_gateway | bool
+        - not billet_retirement_node_ordinary | bool
+
     - name: Configure billet services
       ansible.builtin.import_tasks: services.yml
+
+    - name: Start the browser gateway
+      ansible.builtin.import_tasks: gateway-start.yml
+      when:
+        - billet_lambda_microvm_local_gateway | bool
+        - not billet_retirement_node_ordinary | bool
+
+    - name: Install billet for a lambda-microvm node's image
+      ansible.builtin.import_tasks: lambda-microvm-billet.yml
+      when:
+        - billet_lambda_microvm_node | bool
+        - not billet_retirement_node_ordinary | bool
 
     # AFTER THE SERVICES, so a restart runs the billet this converge installed;
     # and not on a retiring node's retained converge, whose writes are admitted

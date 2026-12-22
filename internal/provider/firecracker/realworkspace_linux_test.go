@@ -5,6 +5,7 @@ package firecracker
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,16 +25,19 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/egress"
 	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/relay"
 	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // TWO FORKS OF ONE GOLDEN, EACH IN A NETWORK NAMESPACE OF ITS OWN, THROUGH THE REAL
 // JAILER (#510).
 //
-// A golden is captured from a guest serving HTTP on a preview port, with its network
-// recorded from the bridge's DHCP, and restored twice at once as workspaces: each fork
-// resumes holding the golden's MAC and address, which on one bridge would be the same
-// guest twice, and each is reached here only through its own namespace. It proves what
+// A golden is captured with its network recorded from the bridge's DHCP, and restored twice
+// at once as workspaces: each fork resumes holding the golden's MAC and address, which on one
+// bridge would be the same guest twice, and each is reached here only through its own
+// namespace. A workspace's guest runs no command, so each fork's reporter (an HTTP server on
+// its preview port, and what only the guest can see) is started through its own terminal, as
+// its owner would start a server (#1083). It proves what
 // the issue is done on, with real guests: the relay (DialWorkspace) reaches a fork's
 // preview port and nothing else, and another workspace, a peer routed to the workspace
 // range through the host, and the host's own processes are each refused, the host's own
@@ -103,11 +107,7 @@ func TestRealFirecrackerRestoresForksIntoNamespacesOfTheirOwn(t *testing.T) {
 
 	// A GOLDEN BUILD, whose hold Capture waits for (#508): no command and no registration,
 	// since every fork resumes holding what the golden held. EACH FORK is released from that
-	// hold with its own metadata; the reporter it is given (workspaceReporter, an HTTP server on
-	// the preview port reporting what only the guest can see) is a workspace's command, which its
-	// guest does not run (#1083), so the checks that need it are skipped below.
-	serve := []string{"/bin/bash", "-c", workspaceReporter}
-
+	// hold with its own metadata, which asks every workspace's guest for its terminal (#511).
 	if _, err := p.Launch(t.Context(), provider.Spec{
 		Name: builder, Image: env.image, VCPU: 2, Memory: 1 * config.GiB,
 		Trust: provider.TrustTrusted, Workload: provider.WorkloadGoldenBuild,
@@ -167,7 +167,7 @@ func TestRealFirecrackerRestoresForksIntoNamespacesOfTheirOwn(t *testing.T) {
 
 			began := time.Now()
 			_, errs[i] = p.LaunchWorkspace(t.Context(), provider.Spec{
-				Name: name, Image: env.image, VCPU: 2, Memory: 1 * config.GiB, Command: serve,
+				Name: name, Image: env.image, VCPU: 2, Memory: 1 * config.GiB,
 				Trust: provider.TrustTrusted, Egress: policy, Workload: provider.WorkloadWorkspace,
 				Workspace: &provider.WorkspaceSpec{
 					WorkspaceID: ids[i], Volume: workspaceVolumePrefix + ids[i], PreviewPorts: []uint16{8080},
@@ -249,14 +249,17 @@ func TestRealFirecrackerRestoresForksIntoNamespacesOfTheirOwn(t *testing.T) {
 		t.Errorf("with two workspaces running, a node would not start: %v", err)
 	}
 
-	// WHAT FOLLOWS NEEDS A SERVER ON EACH FORK'S PREVIEW PORT, and a workspace's guest runs no
-	// command: its metadata carries none, and its start ends at its coding agent (#1083). Each fork is
-	// launched as a node launches a workspace, with its checkout, and is proved up to here; the
-	// reporter needs another way into the guest (its terminal, or a unit the golden carries), and until
-	// then the preview would be refused for want of a server, and every refusal below would pass for
-	// that reason. Measured on ubuntu-01, 2026-12-16: both forks launched with their checkouts in 3.7 s
-	// each, and the preview's GET was refused.
-	t.Skip("the rest needs a server on each fork's preview port, and a workspace's guest runs no command (#1083)")
+	// A SERVER ON EACH FORK'S PREVIEW PORT, started through its terminal, since a workspace's guest
+	// runs no command: its metadata carries none, and its start ends at its coding agent (#1083).
+	// Without it the preview is refused for want of a server, so the first GET below, which needs an
+	// answer, is the control for what the fork's reporter says; the namespace's refusals have their own,
+	// a listener reached from inside it.
+	for i, name := range names {
+		began := time.Now()
+
+		startReporter(t, p, name, ids[i][:8])
+		t.Logf("%s's terminal started its reporter %s after it was asked", name, time.Since(began).Round(time.Millisecond))
+	}
 
 	// THE RELAY REACHES EACH FORK'S PREVIEW PORT, the same address in each, through its
 	// own namespace.
@@ -405,7 +408,7 @@ func TestRealFirecrackerRestoresForksIntoNamespacesOfTheirOwn(t *testing.T) {
 	}
 }
 
-// workspaceReporter is the golden's command: an HTTP server on the preview port over
+// workspaceReporter is what each fork's terminal starts: an HTTP server on the preview port over
 // /tmp/ws, and a loop that renews the guest's DHCP lease and writes to /tmp/ws/status
 // what the guest sees: a counter, its address and the seconds left on it, and the HTTP
 // status of a name on its list (example.com) and of an address nothing answered
@@ -435,10 +438,67 @@ while :; do
 	sleep 1
 done`
 
+// startReporter starts workspaceReporter in a fork through its terminal, as its owner would start a
+// server, in a session of its own (setsid) so it outlives the terminal's, whose end hangs up on its
+// shell's process group alone. The script is typed in base64, so nothing the terminal's echo does
+// to a long line reaches it. The line it waits for ($((6*7)) answered 42) only the command's output
+// holds, never the echo of what was typed; it says the script was written and forked, and the
+// preview's first GET says it serves. The reporter lives in the terminal unit's cgroup, so a
+// terminal server that failed and was restarted mid-test takes it with it.
+func startReporter(t *testing.T, p *Provider, name, tag string) {
+	t.Helper()
+
+	session := awaitTerminal(t, p, name)
+	defer session.Close()
+
+	started := "started-42-" + tag
+	line := "echo " + base64.StdEncoding.EncodeToString([]byte(workspaceReporter)) +
+		" | base64 -d >/tmp/ws-reporter.sh && setsid -f bash /tmp/ws-reporter.sh </dev/null >/dev/null 2>&1 &&" +
+		" echo started-$((6*7))-" + tag + "\n"
+
+	if err := relay.WriteFrame(session, relay.KindData, []byte(line)); err != nil {
+		t.Fatalf("type the reporter into %s's terminal: %v", name, err)
+	}
+
+	seen := make(chan bool, 1)
+
+	go func() {
+		var out strings.Builder
+
+		for {
+			f, err := relay.ReadFrame(session)
+			if err != nil {
+				seen <- false
+
+				return
+			}
+
+			if f.Kind == relay.KindData {
+				out.Write(f.Payload)
+
+				if strings.Contains(out.String(), started) {
+					seen <- true
+
+					return
+				}
+			}
+		}
+	}()
+
+	select {
+	case ok := <-seen:
+		if !ok {
+			t.Fatalf("%s's terminal ended before it said the reporter started", name)
+		}
+	case <-time.After(time.Minute):
+		t.Fatalf("%s's terminal did not say the reporter started within a minute", name)
+	}
+}
+
 // workspaceStatus reads /status from a fork's preview port through the relay.
 //
-// A FORK WHOSE LOOP HAS NOT WRITTEN IT YET answers 404: the loop starts at the fork's
-// release, so a 404 is asked again, up to a bound that fails the test.
+// A FORK WHOSE LOOP HAS NOT WRITTEN IT YET answers 404: the loop starts once startReporter
+// started it, so a 404 is asked again, up to a bound that fails the test.
 func workspaceStatus(t *testing.T, p *Provider, name string) map[string]string {
 	t.Helper()
 

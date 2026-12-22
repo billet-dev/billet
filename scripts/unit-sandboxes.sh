@@ -15,11 +15,13 @@ fail() {
 }
 
 # THROUGH apt, AS AN OPERATOR INSTALLS IT, so its dependencies (kmod and the
-# rest) come with it; `dpkg -i` alone leaves it unconfigured.
-if ! timeout -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
-    -o Acquire::https::CAInfo=/usr/local/share/billet-host-ca.crt \
-    install -y -qq /tmp/billet.deb >/tmp/apt.log 2>&1; then
-    tail -30 /tmp/apt.log >&2
+# rest) come with it; `dpkg -i` alone leaves it unconfigured. Through the
+# container's apt helper, which test-unit-sandboxes.sh mounts, so its dependencies
+# are fetched from one Ubuntu source at a time with the bootstrap's fallback and
+# its install is run once (#2335).
+if ! sh /usr/local/lib/billet-container-apt.sh install /tmp/billet.deb \
+    >/tmp/apt.log 2>&1; then
+    cat /tmp/apt.log >&2
     fail "the package did not install"
 fi
 
@@ -363,6 +365,8 @@ if ! id billet-gateway >/dev/null 2>&1; then
     fail "the package did not make the billet-gateway account"
 fi
 
+# A REMOTE CONTROL CHANNEL ADMITTING ONE NODE, which the reload below removes
+# (#2200): its key a digest of nothing, since nothing dials it here.
 cat >/etc/billet-gateway/gateway.yaml <<EOF
 listen: ${gateway_address}:3128
 state_dir: /var/lib/billet-gateway
@@ -370,6 +374,10 @@ control_socket: /run/billet-gateway/control.sock
 node_uid: 0
 resolvers: [1.1.1.1:53]
 deny: []
+control_listen: ${gateway_address}:7443
+nodes:
+  - name: sandbox-a
+    keys: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]
 EOF
 chown root:billet-gateway /etc/billet-gateway/gateway.yaml
 chmod 0640 /etc/billet-gateway/gateway.yaml
@@ -422,6 +430,131 @@ gateway_sandbox() {
     pid=$(systemctl show --property=MainPID --value billet-gateway.service)
     if [ -z "${pid}" ] || [ "${pid}" = 0 ]; then
         why="systemd names no main process for billet-gateway"
+        gateway_stop
+        return 1
+    fi
+
+    # ITS HOST'S ADDRESSES READ UNDER ITS SANDBOX, which its refusals dial: its
+    # start counts them, and the container has one of its own beside loopback.
+    # Without AF_NETLINK it reads none (measured 2026-12-17, systemd 255).
+    if ! journalctl --sync; then
+        why="journald could not be synced after billet-gateway started"
+        gateway_stop
+        return 1
+    fi
+    if ! served=$(journalctl -u billet-gateway.service _PID="${pid}" -o cat --no-pager); then
+        why="billet-gateway's log could not be read"
+        gateway_stop
+        return 1
+    fi
+    case "${served}" in
+        *"cannot read its host's addresses"* | *"host_addresses=0 "*)
+            why="billet-gateway could not read its host's addresses under its sandbox"
+            gateway_stop
+            return 1
+            ;;
+        *"host_addresses="*) ;;
+        *)
+            why="billet-gateway's start said nothing of its host's addresses"
+            gateway_stop
+            return 1
+            ;;
+    esac
+
+    # A RELOAD UNDER ITS SANDBOX (#2200): its ExecReload checks the file, then
+    # signals the one process, which reads it again and keeps serving, never a
+    # restart and never an end. The reload drops the one node the file listed,
+    # and its log after the cursor says the gateway removed it, which only its
+    # remote admission's replacement writes.
+    if ! cp /etc/billet-gateway/gateway.yaml /tmp/billet-gateway.yaml.kept; then
+        why="the gateway's file could not be kept for its reload"
+        gateway_stop
+        return 1
+    fi
+    if ! sed '/^nodes:$/,$d' /tmp/billet-gateway.yaml.kept >/etc/billet-gateway/gateway.yaml; then
+        gateway_restore_file
+        why="the gateway's file could not be changed for its reload"
+        gateway_stop
+        return 1
+    fi
+    # CHANGED, as cmp says: 1 is different, 0 the same, anything else could not tell.
+    status=0
+    cmp -s /etc/billet-gateway/gateway.yaml /tmp/billet-gateway.yaml.kept || status=$?
+    if [ "${status}" -ne 1 ]; then
+        gateway_restore_file
+        why="the gateway's file was not changed for its reload (cmp ${status})"
+        gateway_stop
+        return 1
+    fi
+    if ! cursor=$(journal_cursor) || [ -z "${cursor}" ]; then
+        why="journald gave no cursor before billet-gateway's reload"
+        gateway_restore_file
+        gateway_stop
+        return 1
+    fi
+    if ! systemctl reload billet-gateway.service; then
+        why="systemctl reload billet-gateway failed under its sandbox"
+        gateway_restore_file
+        gateway_stop
+        return 1
+    fi
+    reloaded=""
+    for _ in $(seq 1 50); do
+        journalctl --sync >/dev/null 2>&1 || true
+        if log=$(journalctl -u billet-gateway.service _PID="${pid}" --after-cursor="${cursor}" -o cat --no-pager); then
+            case "${log}" in
+                *"the gateway's reload read its file, and admits its nodes"*"removed=[sandbox-a]"*)
+                    reloaded=yes
+                    break
+                    ;;
+            esac
+        fi
+        sleep 0.1
+    done
+    if [ -z "${reloaded}" ] || [ "$(systemctl show --property=MainPID --value billet-gateway.service)" != "${pid}" ] ||
+        [ "$(systemctl show --property=ActiveState --value billet-gateway.service)" != active ]; then
+        why="billet-gateway did not take a reload removing its node in the process that serves: reloaded '${reloaded}', main pid $(systemctl show --property=MainPID --value billet-gateway.service), want ${pid}"
+        gateway_restore_file
+        gateway_stop
+        return 1
+    fi
+
+    # A RELOAD OF A FILE THAT IS NOT ONE FAILS, by the check's own refusal,
+    # rather than reporting a reload the gateway did not take: its revocation
+    # would otherwise read as done. The serving process is left as it was.
+    if ! cursor=$(journal_cursor) || [ -z "${cursor}" ] || ! echo "not_a_key: 1" >>/etc/billet-gateway/gateway.yaml; then
+        why="the gateway's file could not be broken for its refused reload"
+        gateway_restore_file
+        gateway_stop
+        return 1
+    fi
+    if systemctl reload billet-gateway.service; then
+        why="a reload of a file the gateway does not take succeeded"
+        gateway_restore_file
+        gateway_stop
+        return 1
+    fi
+    if ! gateway_restore_file; then
+        why="the gateway's file could not be put back after its refused reload"
+        gateway_stop
+        return 1
+    fi
+    if ! journalctl --sync || ! refused=$(journalctl -u billet-gateway.service --after-cursor="${cursor}" -o cat --no-pager); then
+        why="billet-gateway's log of its refused reload could not be read"
+        gateway_stop
+        return 1
+    fi
+    case "${refused}" in
+        *"billet gateway check:"*"not_a_key"*) ;;
+        *)
+            why="a refused reload failed, but not by the check's refusal of the field it lacks"
+            gateway_stop
+            return 1
+            ;;
+    esac
+    if [ "$(systemctl show --property=MainPID --value billet-gateway.service)" != "${pid}" ] ||
+        [ "$(systemctl show --property=ActiveState --value billet-gateway.service)" != active ]; then
+        why="a refused reload did not leave billet-gateway serving in the same process"
         gateway_stop
         return 1
     fi
@@ -491,6 +624,22 @@ gateway_stop() {
     systemctl stop billet-gateway.service billet-gateway.socket >/dev/null 2>&1 || true
 }
 
+# gateway_restore_file puts back the file the reload exercise kept, so the next
+# start of the gateway reads the one it was started on, answering whether it did.
+gateway_restore_file() {
+    cp /tmp/billet-gateway.yaml.kept /etc/billet-gateway/gateway.yaml &&
+        cmp -s /tmp/billet-gateway.yaml.kept /etc/billet-gateway/gateway.yaml
+}
+
+# journal_cursor prints journald's cursor now, once journald is synced, and
+# answers 1 where either could not be had: journalctl's own status is judged,
+# never sed's at the end of a pipe.
+journal_cursor() {
+    journalctl --sync || return 1
+    out=$(journalctl -n 1 --show-cursor -o cat --no-pager) || return 1
+    printf '%s\n' "${out}" | sed -n 's/^-- cursor: //p'
+}
+
 if ! gateway_sandbox; then
     fail "${why}"
 fi
@@ -498,11 +647,21 @@ echo "ok   billet-gateway ran under its sandbox: its key its own, none of billet
 
 gateway_unit=/usr/lib/systemd/system/billet-gateway.service
 cp "${gateway_unit}" /tmp/billet-gateway.service
-for directive in InaccessiblePaths BindReadOnlyPaths IPAddressDeny; do
-    sed "/^${directive}=/d" /tmp/billet-gateway.service >"${gateway_unit}"
-    if cmp -s "${gateway_unit}" /tmp/billet-gateway.service; then
+for directive in InaccessiblePaths BindReadOnlyPaths IPAddressDeny AF_NETLINK ExecReload-check; do
+    case "${directive}" in
+        AF_NETLINK) sed "s/^\(RestrictAddressFamilies=.*\) AF_NETLINK$/\1/" /tmp/billet-gateway.service >"${gateway_unit}" ;;
+        ExecReload-check) sed "/^ExecReload=\/usr\/bin\/billet gateway check /d" /tmp/billet-gateway.service >"${gateway_unit}" ;;
+        *) sed "/^${directive}=/d" /tmp/billet-gateway.service >"${gateway_unit}" ;;
+    esac
+    # CHANGED, as cmp says: 1 is different, 0 the same, anything else could not tell.
+    status=0
+    cmp -s "${gateway_unit}" /tmp/billet-gateway.service || status=$?
+    if [ "${status}" -ne 1 ]; then
         cp /tmp/billet-gateway.service "${gateway_unit}"
-        fail "removing ${directive} did not change the shipped billet-gateway.service, so it proves nothing"
+        if [ "${status}" -eq 0 ]; then
+            fail "removing ${directive} did not change the shipped billet-gateway.service, so it proves nothing"
+        fi
+        fail "whether removing ${directive} changed the shipped billet-gateway.service could not be told (cmp ${status})"
     fi
     systemctl daemon-reload
 
@@ -515,6 +674,8 @@ for directive in InaccessiblePaths BindReadOnlyPaths IPAddressDeny; do
         InaccessiblePaths) expected="is in billet-gateway's namespace" ;;
         BindReadOnlyPaths) expected="reads an /etc/hosts of" ;;
         IPAddressDeny) expected="inside billet-gateway's cgroup was answered" ;;
+        AF_NETLINK) expected="could not read its host's addresses" ;;
+        ExecReload-check) expected="a reload of a file the gateway does not take succeeded" ;;
     esac
     case "${why}" in
         *"${expected}"*) ;;

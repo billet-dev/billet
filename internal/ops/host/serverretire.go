@@ -670,10 +670,14 @@ func observeRetireConfig(path string) (*installedConfigObservation, *retireRefus
 
 // retireIdentity is the deployment identity, peeked and never minted, read
 // under the identity exclusion the caller holds.
-func retireIdentity(dir string) (string, *retireRefusal) {
-	identity, ok, err := state.PeekDeploymentID(dir)
+func retireIdentity(dir, configured string) (string, *retireRefusal) {
+	identity, ok, err := state.PeekServerDeploymentID(dir, configured)
 
 	switch {
+	// ANOTHER DEPLOYMENT THAN THE CONFIGURED ONE (#2367) is no unknown but a refusal: this
+	// controller would refuse to start beside it.
+	case errors.Is(err, state.ErrDeploymentIDMismatch):
+		return "", retireRefuse(retireReasonIdentity, err.Error(), "")
 	case err != nil:
 		return "", retireUnknown(retireReasonIdentity, "read the deployment identity: "+err.Error(), "")
 	case !ok:
@@ -750,10 +754,10 @@ func retireOpenLedger(ctx context.Context, cfg *config.Config, environmentFile s
 	noteRetireMutation("ledger-preparation", cfg.Server.IdentityDir)
 	var db *state.DB
 	if cfg.Server.LedgerBackend() == config.StatePostgres {
-		db, err = state.OpenPostgresAdmin(ctx, cfg.Server.IdentityDir, dsn, state.WithRunningRelease(version.Version()),
+		db, err = state.OpenPostgresAdmin(ctx, cfg.Server.IdentityDir, dsn, state.WithServerDeployment(cfg.Server.DeploymentID), state.WithRunningRelease(version.Version()),
 			state.WithReaderConns(cfg.Server.LedgerReaderConnections()))
 	} else {
-		db, err = state.OpenAdmin(ctx, cfg.Server.IdentityDir, state.WithRunningRelease(version.Version()))
+		db, err = state.OpenAdmin(ctx, cfg.Server.IdentityDir, state.WithServerDeployment(cfg.Server.DeploymentID), state.WithRunningRelease(version.Version()))
 	}
 	noteRetireMutation("wait", "ledger open")
 	if r := admit(); r != nil {
@@ -834,7 +838,7 @@ func retireReserve(ctx context.Context, m retireMode) (any, *retireRefusal) {
 	}
 
 	return withIdentityAccess(ctx, cfg.Server.IdentityDir, func() (any, *retireRefusal) {
-		identity, r := retireIdentity(cfg.Server.IdentityDir)
+		identity, r := retireIdentity(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 		if r != nil {
 			return nil, r
 		}
@@ -986,7 +990,7 @@ func retireAbandon(ctx context.Context, m retireMode) (any, *retireRefusal) {
 	}
 
 	return withIdentityAccess(ctx, cfg.Server.IdentityDir, func() (any, *retireRefusal) {
-		identity, r := retireIdentity(cfg.Server.IdentityDir)
+		identity, r := retireIdentity(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 		if r != nil {
 			return nil, r
 		}
@@ -1116,7 +1120,7 @@ func retireCompleteRow(ctx context.Context, env cli.Env, m retireMode) (any, *re
 	cfg := obs.cfg
 
 	return withIdentityAccess(ctx, cfg.Server.IdentityDir, func() (any, *retireRefusal) {
-		identity, r := retireIdentity(cfg.Server.IdentityDir)
+		identity, r := retireIdentity(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 		if r != nil {
 			return nil, r
 		}
@@ -1389,7 +1393,7 @@ func retireDryRun(ctx context.Context, env cli.Env, m retireMode) (any, *retireR
 
 	if cfg != nil && cfg.Server != nil && cfg.Server.IdentityDir != "" &&
 		strings.TrimSpace(cfg.Server.IdentityDir) == cfg.Server.IdentityDir {
-		identity, report.Identity, identityWhy = observeRetireIdentity(cfg.Server.IdentityDir)
+		identity, report.Identity, identityWhy = observeRetireIdentity(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 		report.Authority = observeRetireAuthority(cfg.Server.IdentityDir)
 	} else if cfg == nil && presence == retirement.JournalAbsent &&
 		(configPresence == "absent" || configPresence == "malformed") {
@@ -1407,7 +1411,7 @@ func retireDryRun(ctx context.Context, env cli.Env, m retireMode) (any, *retireR
 		// established but unresolvable location must hold. Inspecting ledger
 		// contents cannot recover a directory whose location is unknown.
 		dir := filepath.Join(retirement.Root, "server")
-		identity, report.Identity, identityWhy = observeRetireIdentity(dir)
+		identity, report.Identity, identityWhy = observeRetireIdentity(dir, "")
 		report.Authority = observeRetireAuthority(dir)
 	}
 
@@ -1829,8 +1833,10 @@ func retireRolesWord(roles *string) string {
 
 // observeRetireIdentity peeks ONCE, independently of whether a row can be
 // read, so a skipped ledger read cannot conceal a missing deployment key.
-func observeRetireIdentity(dir string) (string, string, string) {
-	identity, present, err := state.PeekDeploymentID(dir)
+func observeRetireIdentity(dir, configured string) (string, string, string) {
+	// HELD TO server.deployment_id (#2367) where a configuration names one: another deployment's
+	// identity is no identity this host's routes may act on, so it reads as unreadable and holds.
+	identity, present, err := state.PeekServerDeploymentID(dir, configured)
 
 	switch {
 	case err != nil:

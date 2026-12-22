@@ -100,12 +100,10 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 			o.configPath)
 	}
 
+	// A DEPLOYMENT THAT SERVES NO GITHUB (ADR-065) has no App key to capture, and its archive says
+	// so: read from its configuration alone, which names no github section and no target.
 	targets := cfg.GitHubTargets()
-	if len(targets) == 0 {
-		return fmt.Errorf("%s has no github section and no targets, so there is no App key to "+
-			"capture — and the key is part of the deployment unit, not an extra. Run `billet "+
-			"github-app create` first", o.configPath)
-	}
+	noGitHub := cfg.ServesNoGitHub()
 
 	dest, err := filepath.Abs(o.out)
 	if err != nil {
@@ -135,7 +133,7 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 	// PEEKED, NEVER MINTED. state.DeploymentID CREATES an identity when a
 	// directory has none, so using it here would make `billet local backup`
 	// commission an uncommissioned host as a side effect of being asked about it.
-	deployment, found, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
+	deployment, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if err != nil {
 		return err
 	}
@@ -152,11 +150,13 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 	// second implementation of them is a second thing to keep right.
 	//
 	// A BROKER HOLDS THE KEYS when the config says so, and there are none to capture.
-	keysWithBroker := cfg.Server.TokenBroker != nil
+	// READ ONLY WHERE THERE IS GITHUB, as a restore reads it: a deployment with none holds no key
+	// for a broker to hold.
+	keysWithBroker := !noGitHub && cfg.Server.TokenBroker != nil
 
 	var appKey []byte
 
-	if !keysWithBroker {
+	if !keysWithBroker && !noGitHub {
 		held, err := app.ResolveAppKey(ctx, cfg, targets[0])
 		if err != nil {
 			return err
@@ -174,7 +174,7 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 	// ONE KEY PER APP: a target sharing another's App has no key of its own, so
 	// it is not a further target of the archive. Its key is its holder's entry,
 	// and the config the archive carries says which App serves it.
-	for _, target := range targets[1:] {
+	for _, target := range furtherTargets(targets) {
 		if !target.HoldsOwnApp() {
 			continue
 		}
@@ -280,9 +280,21 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 		fmt.Fprintf(env.Stdout, "         snapshot, without holding any write\n\n")
 	case src.external != nil:
 		fmt.Fprintf(env.Stdout, "warn     the ledger is PostgreSQL and this host cannot copy it: %v\n", src.clientErr)
-		fmt.Fprintf(env.Stdout, "         The identity, the authority and the App key are captured anyway, and\n")
+		fmt.Fprintf(env.Stdout, "         The identity, the authority and any App key are captured anyway, and\n")
 		fmt.Fprintf(env.Stdout, "         this command fails afterwards so the missing ledger is not mistaken for\n")
 		fmt.Fprintf(env.Stdout, "         a backup\n\n")
+	}
+
+	// THE AUTHORITY, MADE HERE ONLY WHERE THE NODE WIRE SERVES NO TLS (#2379): such a
+	// control plane never reads one, so nothing else mints it, and an archive holds one.
+	// Under the exclusion held above and after every check that refuses first, as the idle
+	// stop's backup does; LoadOrCreateCA refuses an authority its marker says existed and
+	// is gone, and a half-written one, and never replaces either. A wire that serves TLS
+	// minted its own at its first start.
+	if !cfg.Server.WireServesTLS() {
+		if err := mintLoopbackAuthority(acc, cfg.Server.IdentityDir, deployment); err != nil {
+			return err
+		}
 	}
 
 	m, err := deployarchive.Write(ctx, deployarchive.BackupRequest{
@@ -290,11 +302,12 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 		StateDir:       cfg.Server.IdentityDir,
 		ConfigPath:     o.configPath,
 		DeploymentID:   deployment,
-		GitHub:         archiveIdentity(targets[0]),
+		GitHub:         defaultIdentity(targets),
 		Targets:        further,
 		SecondAppKeys:  secondKeys,
 		AppKeyPEM:      appKey,
 		KeysWithBroker: keysWithBroker,
+		NoGitHub:       noGitHub,
 		ConfigBody:     configBody,
 		Snapshot:       src.snapshot,
 		Dump:           src.dump,
@@ -709,7 +722,7 @@ func printBackup(env cli.Env, m deployarchive.Manifest, dest string) {
 			d.DumpVersion, d.Schema, d.ServerVersion)
 	}
 
-	fmt.Fprintf(env.Stdout, "app      %s\n", m.GitHub)
+	fmt.Fprintf(env.Stdout, "app      %s\n", appWords(m))
 	fmt.Fprintf(env.Stdout, "ca       %s, expires %s\n", m.Authority.Fingerprint, m.Authority.NotAfter)
 
 	if m.Authority.Rotating {
@@ -743,4 +756,62 @@ func printBackup(env cli.Env, m deployarchive.Manifest, dest string) {
 	fmt.Fprintln(env.Stdout, "         node custody state, which must never be restored blindly while compute")
 	fmt.Fprintln(env.Stdout, "         from after the backup may still be running")
 	fmt.Fprintln(env.Stdout, "         cache data, which repopulates, and guest images, which are pulled again")
+}
+
+// furtherTargets is every target after the default, none where the deployment serves no GitHub.
+func furtherTargets(targets []config.GitHubTarget) []config.GitHubTarget {
+	if len(targets) == 0 {
+		return nil
+	}
+
+	return targets[1:]
+}
+
+// defaultIdentity is the default target's App identity, the zero identity where the deployment
+// serves no GitHub.
+func defaultIdentity(targets []config.GitHubTarget) deployarchive.GitHubIdentity {
+	if len(targets) == 0 {
+		return deployarchive.GitHubIdentity{}
+	}
+
+	return archiveIdentity(targets[0])
+}
+
+// appWords is an archive's App as the commands print it: none, for a deployment that served no
+// GitHub, never a zero identity that reads as a corrupt one.
+func appWords(m deployarchive.Manifest) string {
+	if m.NoGitHub {
+		return "none (the deployment serves no GitHub)"
+	}
+
+	return m.GitHub.String()
+}
+
+// mintLoopbackAuthority makes the node wire's authority for a control plane that never
+// reads one (#2379), under acc, for the deployment the identity directory holds now.
+//
+// THE IDENTITY IS READ AGAIN UNDER THE EXCLUSION: the one the backup peeked before it was
+// taken names the deployment a minted authority is for, and an authority of another
+// deployment's would be written beside an identity it does not belong to. And WHAT ROOT
+// MADE IS HANDED BACK HERE, failing the backup if it cannot be: the service account's next
+// backup, and its server, read the authority, and a key left root's would refuse them.
+func mintLoopbackAuthority(acc *hostauthority.Access, stateDir, deployment string) error {
+	switch id, found, err := state.PeekDeploymentID(stateDir); {
+	case err != nil:
+		return fmt.Errorf("read the deployment identity again before making the node wire's authority: %w", err)
+	case !found:
+		return fmt.Errorf("%s holds no deployment identity any more, so no authority is made for it", stateDir)
+	case id != deployment:
+		return fmt.Errorf("%s now holds deployment %s, not %s, the one this backup began with", stateDir, id, deployment)
+	}
+
+	if _, err := wirecert.LoadOrCreateCA(stateDir, deployment); err != nil {
+		return fmt.Errorf("read the node wire's authority: %w", err)
+	}
+
+	if err := acc.HandBack(); err != nil {
+		return fmt.Errorf("give the node wire's authority to the service account: %w", err)
+	}
+
+	return nil
 }

@@ -83,9 +83,9 @@ func TestTheHomesCheckPrintsWhatItFoundAndFailsWhatItCouldNotProve(t *testing.T)
 	}
 }
 
-// A HOME'S REMOVAL UNAVAILABLE WARNS AND FAILS NOTHING (#1465): an identity granted its caps
-// before removal was still makes and revokes homes, and is told how to add the cap; one
-// whose removal could not be told is said as that.
+// A HOME'S REMOVAL UNAVAILABLE WARNS AND FAILS NOTHING (#1465, #2244): an identity granted its
+// caps before removal or guards were still makes and revokes homes, unguarded, and is told the
+// command that adds the caps; one whose removal could not be told is said as that.
 func TestTheHomesCheckWarnsOfARemovalItCannotMake(t *testing.T) {
 	t.Parallel()
 
@@ -115,6 +115,18 @@ func TestTheHomesCheckWarnsOfARemovalItCannotMake(t *testing.T) {
 
 		if strings.Contains(out.String(), c.nots) {
 			t.Errorf("%s: the report says %q:\n%s", name, c.nots, out.String())
+		}
+
+		// AN IDENTITY WITHOUT THE CAPS IS TOLD THE EXACT COMMAND THAT GRANTS THEM (#2244), its output sent nowhere.
+		if errors.Is(c.removal, ceph.ErrRemovalUnavailable) {
+			mon, mgr := ceph.ProvisioningCaps("homes", "billet")
+			user := homesFSConfig().User
+
+			if want := "ceph auth caps client." + user + " mon '" + mon + "' mgr '" + mgr + "' > /dev/null"; !strings.Contains(
+				out.String(), want) || !strings.Contains(out.String(), "made without their guard") {
+				t.Errorf("%s: the report does not name the command that grants the caps, %q:\n%s", name, want,
+					out.String())
+			}
 		}
 	}
 }
@@ -270,7 +282,11 @@ func TestTheHomesCheckAsksThroughOneSnapshotOfTheConf(t *testing.T) {
 	stub := "#!/bin/sh\nnext=\nfor a in \"$@\"; do\n" +
 		"  if [ \"$next\" = 1 ]; then printf '%s %s\\n' \"$a\" \"$(/usr/bin/head -n 1 \"$a\")\" >> " + log + "; next=; fi\n" +
 		"  if [ \"$a\" = --conf ]; then next=1; fi\n" +
-		"done\necho '[{\"name\":\"homes\",\"metadata_pool\":\"homes.meta\",\"data_pools\":[\"homes.data\"]}]'\n"
+		"done\n" +
+		// THE MONITOR MAP AN OPERATION IS BOUND TO ONE CLUSTER BY (#2369), answered whole.
+		"case \"$*\" in *\"mon dump\"*) echo '{\"fsid\":\"3ca15a40-d93c-4e23-8289-ff75d0d39b85\",\"mons\":" +
+		"[{\"name\":\"a\",\"public_addrs\":{\"addrvec\":[{\"type\":\"v2\",\"addr\":\"10.20.0.5:3300\"}]}}]}'; exit 0 ;; esac\n" +
+		"echo '[{\"name\":\"homes\",\"metadata_pool\":\"homes.meta\",\"data_pools\":[\"homes.data\"]}]'\n"
 	if err := forkSafeWriteFile(filepath.Join(dir, "ceph"), []byte(stub), 0o700); err != nil {
 		t.Fatalf("write the ceph stub: %v", err)
 	}

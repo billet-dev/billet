@@ -308,7 +308,7 @@ func (r *Runner) openWorkspaceAgentStart(ctx context.Context, open nodeapi.Strea
 		return nil, refuse(nodeapi.StreamNotFound, "the open names no compute")
 	}
 
-	computes, err := r.workspaceComputesOrUnknown(ctx)
+	computes, err := r.workspaceComputes(ctx)
 	if err != nil {
 		r.log.Warn("could not tell whether a relay stream names a workspace here", "compute", open.Compute,
 			"error", err)
@@ -383,7 +383,7 @@ func (r *Runner) openWorkspacePublish(ctx context.Context, open nodeapi.StreamOp
 		return nil, refuse(nodeapi.StreamNotFound, "the open names no compute")
 	}
 
-	computes, err := r.workspaceComputesOrUnknown(ctx)
+	computes, err := r.workspaceComputes(ctx)
 	if err != nil {
 		r.log.Warn("could not tell whether a relay stream names a workspace here", "compute", open.Compute,
 			"error", err)
@@ -431,7 +431,7 @@ func (r *Runner) openWorkspaceCheckout(ctx context.Context, open nodeapi.StreamO
 		return nil, refuse(nodeapi.StreamNotFound, "the open names no compute")
 	}
 
-	computes, err := r.workspaceComputesOrUnknown(ctx)
+	computes, err := r.workspaceComputes(ctx)
 	if err != nil {
 		r.log.Warn("could not tell whether a relay stream names a workspace here", "compute", open.Compute,
 			"error", err)

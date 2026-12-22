@@ -139,6 +139,13 @@ func (r OrphanReport) Count(verdict OrphanVerdict) int {
 //
 // Evict takes the same proof, through judgeVolumes, for every expired volume.
 func (c *Client) ReclaimOrphans(ctx context.Context, opts OrphanOptions) (OrphanReport, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return OrphanReport{}, pinErr
+	}
+
 	if opts.OlderThan < OrphanMinimumAge {
 		return OrphanReport{}, fmt.Errorf("ceph: an orphan must have been named at least %s ago, "+
 			"not %s", OrphanMinimumAge, opts.OlderThan)

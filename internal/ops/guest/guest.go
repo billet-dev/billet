@@ -384,6 +384,12 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 			}
 
 			return nil
+		}, func() []byte {
+			if barrier == nil {
+				return nil
+			}
+
+			return barrierOutput(barrier.UnfitWhy())
 		})
 	}
 
@@ -785,12 +791,30 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
+	// A FORK'S LAUNCHES IN LEAVES OF THEIR OWN where its unit's delegation gives them (#2156), decided
+	// here once, by the delegation the engine finds and never by a version it is told: a fork of an
+	// older image runs an older engine, which keeps its sweep.
+	leaves, err := serveLaunches()
+	if err != nil {
+		return err
+	}
+
+	log := slog.New(slog.NewTextHandler(env.Stderr, nil))
+
+	mode := guestbrowser.LaunchesSwept
+	if leaves != "" {
+		mode = guestbrowser.LaunchesInLeaves
+	}
+
+	log.Info("the engine ends its launches", "by", string(mode))
+
 	return guestbrowser.Serve(ctx, guestbrowser.Config{
-		Chrome: *chrome,
-		Xvfb:   *xvfb,
-		User:   defaultBrowserUser,
-		State:  *state,
-		Log:    slog.New(slog.NewTextHandler(env.Stderr, nil)),
+		Chrome:   *chrome,
+		Xvfb:     *xvfb,
+		User:     defaultBrowserUser,
+		State:    *state,
+		Launches: leaves,
+		Log:      log,
 	})
 }
 
@@ -853,7 +877,8 @@ func browserHarden(env cli.Env, args []string) error {
 // Chrome's path changes nothing of it.
 //
 // ITS VERSION IS ASKED, never assumed, so what a caller records as version 1 is version 1 or
-// nothing: a billet that takes no version a caller names answers non-zero.
+// nothing: a billet that takes no version a caller names answers guestbrowser.DigestExitVersion,
+// and a digest refused answers guestbrowser.DigestExitRefused, each its own status (#2168).
 func browserDigest(env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet guest browser digest", env.Stdout)
 	chrome := fs.String("chrome", defaultBrowserChrome, "the Chrome binary, whose directory is digested")
@@ -868,12 +893,14 @@ func browserDigest(env cli.Env, args []string) error {
 	}
 
 	if *digestVersion != 1 {
-		return fmt.Errorf("billet guest browser digest: version %d is not one this billet takes; 1 is", *digestVersion)
+		msg := fmt.Sprintf("billet guest browser digest: version %d is not one this billet takes; 1 is", *digestVersion)
+
+		return &cli.ExitError{Code: guestbrowser.DigestExitVersion, Msg: msg}
 	}
 
 	sum, err := guestbrowser.Digest(filepath.Dir(*chrome))
 	if err != nil {
-		return err
+		return &cli.ExitError{Code: guestbrowser.DigestExitRefused, Msg: err.Error(), Err: err}
 	}
 
 	_, err = fmt.Fprintln(env.Stdout, sum)

@@ -171,6 +171,8 @@ type PublishLock struct {
 	client *Client
 	cookie string
 	image  string
+	// store is the store the lock was taken in (#2397), which its release is bound to.
+	store string
 
 	stop    context.CancelFunc
 	stopped chan struct{}
@@ -258,6 +260,13 @@ func (c *Client) observeHeartbeat(ctx context.Context, image, cookie string) (he
 
 // TakePublishLock claims the right to write the golden image.
 func (c *Client) TakePublishLock(ctx context.Context, now time.Time) (*PublishLock, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return nil, pinErr
+	}
+
 	image := c.cfg.ImagePool + "/" + LockImageName
 	cookie, err := publishCookie(now)
 	if err != nil {
@@ -409,7 +418,7 @@ func (c *Client) takeLockAttempt(
 		c.lockImages.Delete(image)
 	}
 	if addErr == nil {
-		lock := &PublishLock{client: c, cookie: cookie, image: image}
+		lock := &PublishLock{client: c, cookie: cookie, image: image, store: c.boundStore(ctx)}
 		lock.beat(ctx)
 
 		return lock, nil
@@ -431,7 +440,7 @@ func (c *Client) takeLockAttempt(
 	}
 
 	if found && holder.ID == cookie {
-		lock := &PublishLock{client: c, cookie: cookie, image: image}
+		lock := &PublishLock{client: c, cookie: cookie, image: image, store: c.boundStore(ctx)}
 		if err := lock.releaseCanceledAcquisition(ctx, addErr); err != nil {
 			return nil, err
 		}
@@ -568,7 +577,7 @@ observing:
 		// can continue only when the listing names its exact nonce-bearing cookie.
 		ownsLock := replacementFound && replacement.ID == cookie
 		if ownsLock {
-			lock := &PublishLock{client: c, cookie: cookie, image: image}
+			lock := &PublishLock{client: c, cookie: cookie, image: image, store: c.boundStore(ctx)}
 			if err := lock.releaseCanceledAcquisition(ctx, addErr); err != nil {
 				return nil, err
 			}
@@ -602,7 +611,7 @@ observing:
 		_ = rmErr
 	}
 
-	lock := &PublishLock{client: c, cookie: cookie, image: image}
+	lock := &PublishLock{client: c, cookie: cookie, image: image, store: c.boundStore(ctx)}
 	lock.beat(ctx)
 
 	return lock, nil
@@ -717,6 +726,20 @@ func (l *PublishLock) Release(ctx context.Context) error {
 		l.stop()
 		<-l.stopped
 		l.stop = nil
+	}
+
+	// BOUND TO THE STORE THE LOCK WAS TAKEN IN (#2397), before anything of it is read or removed: a release
+	// handed another context, or asked once the configuration moved, reads and removes that store's lock alone,
+	// or is refused, never another cluster's lock of the same name.
+	if l.store != "" {
+		pinned, _, err := l.client.PinStore(ctx, l.store)
+		if err != nil {
+			l.client.abandon(l.image, l.cookie)
+
+			return fmt.Errorf("ceph: release %s in the store it was taken in: %w", l.image, err)
+		}
+
+		ctx = pinned
 	}
 
 	// Best effort, for the reason above: a counter left behind makes the next

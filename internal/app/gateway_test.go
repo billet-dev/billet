@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -115,12 +116,12 @@ func TestAGatewayServesSessionsUnderTheKeyItsNodesPin(t *testing.T) {
 		told := ready
 
 		go func() {
-			done <- serveGateway(ctx, cfg, slog.New(slog.DiscardHandler), func() error {
+			done <- serveGateway(ctx, cfg, slog.New(slog.DiscardHandler), GatewayRun{Ready: func() error {
 				unbound = bound()
 				close(told)
 
 				return nil
-			})
+			}})
 		}()
 
 		return cancel, done
@@ -178,10 +179,11 @@ func TestAGatewayServesSessionsUnderTheKeyItsNodesPin(t *testing.T) {
 	}
 
 	// A SESSION'S EGRESS PROBE IS THE GATEWAY'S TO PRESENT AT THE EDGE ITS FILE NAMES (#1565): taken as
-	// a request, not refused as one, and presented nowhere, since that edge is on loopback.
-	if err := control.Probe(t.Context(), cfg.EdgeOrigin+"/browser/egress-probe", egressprobe.NewSecret("a-probe")); err == nil ||
-		!strings.Contains(err.Error(), "could not present the probe") {
-		t.Errorf("a probe at the gateway's edge answered %v, want it taken and not presented", err)
+	// a request, not refused as one, and presented nowhere, since that edge is on loopback, which the
+	// gateway keeps sessions from: said by that kind (#2113).
+	if err := control.Probe(t.Context(), cfg.EdgeOrigin+"/browser/egress-probe", egressprobe.NewSecret("a-probe")); !errors.Is(err,
+		egressprobe.ErrKept) {
+		t.Errorf("a probe at the gateway's edge answered %v, want it taken and kept from a loopback edge", err)
 	}
 
 	if err := control.Probe(t.Context(), "https://127.0.0.1:2/browser/egress-probe", egressprobe.NewSecret("a-probe")); err == nil ||
@@ -359,7 +361,7 @@ func TestAGatewayRunsAsAnAccountOfItsOwn(t *testing.T) {
 	cfg := &config.GatewayConfig{Listen: "127.0.0.1:1", StateDir: "/nonexistent", ControlSocket: "/nonexistent/control.sock",
 		NodeUID: &own, Resolvers: []string{"1.1.1.1:53"}}
 
-	if err := ServeGateway(t.Context(), cfg, slog.New(slog.DiscardHandler), nil); err == nil ||
+	if err := ServeGateway(t.Context(), cfg, slog.New(slog.DiscardHandler), GatewayRun{}); err == nil ||
 		(!strings.Contains(err.Error(), "never the node's") && !strings.Contains(err.Error(), "never root's")) {
 		t.Errorf("a gateway as its node's account: %v, want refused", err)
 	}
@@ -615,7 +617,7 @@ func TestAGatewaysResolversArePublicByItsSessionsRule(t *testing.T) {
 		NodeUID: &node, Resolvers: []string{"1.1.1.1:53", "[64:ff9b::a00:2]:53"},
 	}
 
-	if err := serveGateway(t.Context(), cfg, slog.New(slog.DiscardHandler), nil); err == nil || !strings.Contains(err.Error(), "not a public address") {
+	if err := serveGateway(t.Context(), cfg, slog.New(slog.DiscardHandler), GatewayRun{}); err == nil || !strings.Contains(err.Error(), "not a public address") {
 		t.Errorf("a NAT64 resolver: %v, want refused", err)
 	}
 

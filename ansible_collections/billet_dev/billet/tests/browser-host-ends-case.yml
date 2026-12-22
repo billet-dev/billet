@@ -1,0 +1,25 @@
+---
+# One case of browser-host-check.yml's decision on what ends a browser host's
+# sessions: the converge's inputs, judged by the role's decision.
+- name: Put the converge's inputs where the decision reads them
+  ansible.builtin.set_fact:
+    billet_lambda_microvm_node: "{{ billet_browser_check_ends_case.node }}"
+    billet_lambda_microvm_local_gateway: "{{ billet_browser_check_ends_case.local | default(billet_browser_check_ends_case.node) }}"
+    billet_binary_upgrade: "{{ billet_browser_check_ends_case.upgrade }}"
+    billet_gateway_config: {listen: 10.42.0.10:3128, node_uid: 0}
+    billet_gateway_installed_config: {content: "{{ billet_browser_check_ends_case.installed | b64encode }}"}
+    billet_gateway_units_preview: {changed: "{{ billet_browser_check_ends_case.units }}"}
+    billet_gateway_owes_restart: "{{ billet_browser_check_ends_case.owes | default(false) }}"
+    billet_gateway_owes_socket: false
+    billet_retirement_node_ordinary: false
+
+- name: Run the role's decision
+  ansible.builtin.include_tasks: "{{ billet_browser_check_ends_dir.path }}/ends.yml"
+
+- name: The decision answers the converge as it must
+  ansible.builtin.assert:
+    that:
+      - billet_ends_browser_sessions | bool == billet_browser_check_ends_case.ends
+    fail_msg: >-
+      {{ billet_browser_check_ends_case.name }}: the decision says this converge
+      {{ 'ends' if billet_ends_browser_sessions | bool else 'does not end' }} the host's sessions.

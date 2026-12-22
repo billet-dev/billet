@@ -139,7 +139,15 @@ resource "aws_s3_bucket_policy" "transfer" {
 # assumes it is; a bare-metal machine in an office or a rack registers through an
 # activation instead, which is why this module exists rather than a note saying
 # "turn on SSM".
+#
+# NONE WHERE EVERY HOST IS AN EC2 INSTANCE (#2360): an activation no host uses is
+# still a live enrolment credential, in the state and in its outputs, which lets a
+# machine join the account as a managed instance under this role and, since its tag
+# propagates, inside the CI role's session policy. hybrid_activation false makes
+# neither, and an EC2 host is reached by the tag it carries itself.
 resource "aws_iam_role" "managed_instance" {
+  count = var.hybrid_activation ? 1 : 0
+
   name = "${var.name}-managed-instance"
 
   assume_role_policy = jsonencode({
@@ -155,7 +163,9 @@ resource "aws_iam_role" "managed_instance" {
 }
 
 resource "aws_iam_role_policy_attachment" "managed_instance" {
-  role       = aws_iam_role.managed_instance.name
+  count = var.hybrid_activation ? 1 : 0
+
+  role       = aws_iam_role.managed_instance[0].name
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
@@ -163,8 +173,10 @@ resource "aws_iam_role_policy_attachment" "managed_instance" {
 # single-purpose and expiring -- it enrolls a machine as a managed instance and
 # grants nothing else -- but treat the state file accordingly.
 resource "aws_ssm_activation" "hosts" {
+  count = var.hybrid_activation ? 1 : 0
+
   name               = var.name
-  iam_role           = aws_iam_role.managed_instance.name
+  iam_role           = aws_iam_role.managed_instance[0].name
   registration_limit = 20
 
   # PROPAGATED TO EVERY NODE REGISTERED THROUGH THIS ACTIVATION, which is what
@@ -173,6 +185,22 @@ resource "aws_ssm_activation" "hosts" {
   tags = merge(local.tags, { (local.node_tag) = var.name })
 
   depends_on = [aws_iam_role_policy_attachment.managed_instance]
+}
+
+# THE ADDRESSES BEFORE hybrid_activation, kept by a deployment that leaves it on.
+moved {
+  from = aws_iam_role.managed_instance
+  to   = aws_iam_role.managed_instance[0]
+}
+
+moved {
+  from = aws_iam_role_policy_attachment.managed_instance
+  to   = aws_iam_role_policy_attachment.managed_instance[0]
+}
+
+moved {
+  from = aws_ssm_activation.hosts
+  to   = aws_ssm_activation.hosts[0]
 }
 
 # --- the CI role -------------------------------------------------------------
@@ -188,7 +216,8 @@ resource "aws_iam_openid_connect_provider" "github" {
 }
 
 resource "aws_iam_role" "ci" {
-  name = "${var.name}-ci"
+  name                 = "${var.name}-ci"
+  max_session_duration = var.max_session_duration
 
   # AN EXACT SUBJECT, AND ONE REPOSITORY IS NOT ENOUGH ON ITS OWN.
   #
@@ -240,7 +269,7 @@ resource "aws_iam_role_policy" "ci" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Effect   = "Allow"
         Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
@@ -292,19 +321,26 @@ resource "aws_iam_role_policy" "ci" {
         Resource = "arn:aws:ssm:*:*:document/SSM-SessionManagerRunShell"
       },
       {
-        # ONLY THIS CALLER'S OWN SESSIONS. Terminate and resume on "*" is
-        # authority over other people's sessions, which a converge never needs.
+        # ONLY THIS CALLER'S OWN SESSIONS, by the tag Systems Manager puts on each
+        # one with the aws:userid that opened it. Authority over other people's
+        # sessions is something a converge never needs.
+        #
+        # NEVER BY THE SESSION'S NAME: an assumed role's aws:userid is
+        # <role id>:<session name>, and its sessions are named <session name>-<suffix>,
+        # so session/$${aws:userid}-* matches none of them and refuses the role its
+        # own (measured 2026-12-22, #2417). The tag's condition ended the caller's own
+        # and refused another role's and another session name's; the same role under
+        # the same session name is the same caller to it.
+        #
+        # OpenDataChannel is here as AWS's guide has it. A session carried its
+        # commands with it granted, absent and denied that day, so nothing rests on
+        # it, and a converge would stop the day AWS began to ask for it.
         Effect   = "Allow"
-        Action   = ["ssm:TerminateSession", "ssm:ResumeSession"]
-        Resource = "arn:aws:ssm:*:*:session/$${aws:userid}-*"
-      },
-      {
-        # WITHOUT THIS THE SESSION OPENS AND CARRIES NOTHING. The control channel
-        # is ssm:*, the DATA channel is ssmmessages:*, and a policy with only the
-        # former produces a session that connects and then stalls.
-        Effect   = "Allow"
-        Action   = ["ssmmessages:OpenDataChannel"]
-        Resource = "arn:aws:ssm:*:*:session/$${aws:userid}-*"
+        Action   = ["ssm:TerminateSession", "ssm:ResumeSession", "ssmmessages:OpenDataChannel"]
+        Resource = "arn:aws:ssm:*:*:session/*"
+        Condition = {
+          StringEquals = { "ssm:resourceTag/aws:ssmmessages:session-id" = "$${aws:userid}" }
+        }
       },
       {
         # SCOPEABLE, and it was grouped with the fleet describes by assumption.
@@ -327,6 +363,18 @@ resource "aws_iam_role_policy" "ci" {
         Action   = ["ssm:DescribeInstanceInformation", "ssm:DescribeSessions"]
         Resource = "*"
       },
-    ]
+      ], [
+      # THE PARAMETERS A CONVERGE RESOLVES ON ITS RUNNER (#2359), such as a
+      # PostgreSQL ledger's DSN a browser deployment's inventory names in a lookup:
+      # these and nothing else, read one at a time. A SecureString under the
+      # account's aws/ssm key is decrypted through SSM on the caller's behalf, which
+      # that key's own policy admits; one under a key of yours needs kms:Decrypt
+      # granted beside this.
+      for _ in range(length(var.readable_parameters) > 0 ? 1 : 0) : {
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = var.readable_parameters
+      }
+    ])
   })
 }

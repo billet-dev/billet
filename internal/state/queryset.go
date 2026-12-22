@@ -65,7 +65,7 @@ type ReadOps interface {
 	ArrivalHasProof(ctx context.Context, node string) (bool, error)
 	CertRevocation(ctx context.Context, serial string) (int64, error)
 	CountActiveRunnerLeases(ctx context.Context, tier string) (int64, error)
-	CountActiveRunnersAt(ctx context.Context, tier string) (ledgerdb.CountActiveRunnersAtRow, error)
+	CountActiveRunnersAt(ctx context.Context, arg ledgerdb.CountActiveRunnersAtParams) (ledgerdb.CountActiveRunnersAtRow, error)
 	CountCacheBlocks(ctx context.Context, arg ledgerdb.CountCacheBlocksParams) (int64, error)
 	CountForceDestroyInState(ctx context.Context, state string) (int64, error)
 	CountForceTargetsInState(ctx context.Context, arg ledgerdb.CountForceTargetsInStateParams) (int64, error)
@@ -129,7 +129,7 @@ type ReadOps interface {
 	ListJoinTokenHashes(ctx context.Context) ([]string, error)
 	ListJoinTokens(ctx context.Context) ([]ledgerdb.ListJoinTokensRow, error)
 	ListKeptAssignments(ctx context.Context, arg ledgerdb.ListKeptAssignmentsParams) ([]ledgerdb.ListKeptAssignmentsRow, error)
-	CountKeptCover(ctx context.Context, tier string) (ledgerdb.CountKeptCoverRow, error)
+	CountKeptCover(ctx context.Context, arg ledgerdb.CountKeptCoverParams) (ledgerdb.CountKeptCoverRow, error)
 	ListLeaseIDsOnNode(ctx context.Context, arg ledgerdb.ListLeaseIDsOnNodeParams) ([]string, error)
 	ListLiveNodeNames(ctx context.Context) ([]string, error)
 	ListNodeInventories(ctx context.Context) ([]ledgerdb.ListNodeInventoriesRow, error)
@@ -154,6 +154,7 @@ type ReadOps interface {
 	ListRolloutNodes(ctx context.Context, rolloutID string) ([]ledgerdb.ListRolloutNodesRow, error)
 	ListRunningLeasesWithReplacedHolder(ctx context.Context, arg ledgerdb.ListRunningLeasesWithReplacedHolderParams) ([]ledgerdb.ListRunningLeasesWithReplacedHolderRow, error)
 	ListScaleSets(ctx context.Context, org string) ([]ledgerdb.ListScaleSetsRow, error)
+	ListAllScaleSets(ctx context.Context) ([]ledgerdb.ListAllScaleSetsRow, error)
 	ListServiceableRunnerLeaseIDs(ctx context.Context, tier string) ([]string, error)
 	ListTierReleases(ctx context.Context) ([]ledgerdb.TierRelease, error)
 	LiveCertsFor(ctx context.Context, arg ledgerdb.LiveCertsForParams) ([]ledgerdb.IssuedCert, error)
@@ -180,6 +181,11 @@ type ReadOps interface {
 	ReadPoolIdleHost(ctx context.Context, orderID string) (ledgerdb.ReadPoolIdleHostRow, error)
 	ListPoolServingHosts(ctx context.Context) ([]ledgerdb.ListPoolServingHostsRow, error)
 	PoolHostReleased(ctx context.Context, name string) (bool, error)
+	ReadNodeCustodyHash(ctx context.Context, name string) (string, error)
+	ReadLeaseLaunch(ctx context.Context, id string) (ledgerdb.ReadLeaseLaunchRow, error)
+	ListProvedLeases(ctx context.Context, node string) ([]ledgerdb.ListProvedLeasesRow, error)
+	ReadProcessCustodyHash(ctx context.Context, arg ledgerdb.ReadProcessCustodyHashParams) ([]string, error)
+	ListFencedUnrenewed(ctx context.Context, cutoff string) ([]ledgerdb.ListFencedUnrenewedRow, error)
 	CountNodeHoldings(ctx context.Context, node string) (ledgerdb.CountNodeHoldingsRow, error)
 	ReadNodeCordon(ctx context.Context, name string) (ledgerdb.ReadNodeCordonRow, error)
 	ListCordonClearanceTargets(ctx context.Context) ([]ledgerdb.ListCordonClearanceTargetsRow, error)
@@ -283,6 +289,8 @@ type ReadOps interface {
 	ReadLeaseClosure(ctx context.Context, id string) (ledgerdb.ReadLeaseClosureRow, error)
 	ReadLeaseEpoch(ctx context.Context, id string) (int64, error)
 	ReadLeaseGitHubTarget(ctx context.Context, id string) (string, error)
+	ReadLeaseScaleSet(ctx context.Context, id string) (int64, error)
+	ReadLeaseRegistration(ctx context.Context, id string) (ledgerdb.ReadLeaseRegistrationRow, error)
 	ReadLeaseJob(ctx context.Context, id string) (ledgerdb.ReadLeaseJobRow, error)
 	ReadLeaseSettlement(ctx context.Context, id string) (ledgerdb.ReadLeaseSettlementRow, error)
 	ReadLeaseTargetSize(ctx context.Context, id string) (ledgerdb.ReadLeaseTargetSizeRow, error)
@@ -302,6 +310,11 @@ type ReadOps interface {
 	ReadPoolSlotIdentity(ctx context.Context, leaseID string) (int64, error)
 	ReadRolloutControllerPhase(ctx context.Context, id string) (string, error)
 	ReadRolloutInState(ctx context.Context, state string) (ledgerdb.Rollout, error)
+	ReadEarliestBrowserKeepAlive(ctx context.Context) (ledgerdb.ReadEarliestBrowserKeepAliveRow, error)
+	ReadEarliestOwedWebhookDelivery(ctx context.Context) (ledgerdb.ReadEarliestOwedWebhookDeliveryRow, error)
+	ReadEarliestPendingAlertNotice(ctx context.Context) (ledgerdb.ReadEarliestPendingAlertNoticeRow, error)
+	ReadNodeInventoryReport(ctx context.Context, node string) (ledgerdb.ReadNodeInventoryReportRow, error)
+	ReadIdleStop(ctx context.Context) (ledgerdb.ReadIdleStopRow, error)
 	ReadRolloutNodeProgress(ctx context.Context, arg ledgerdb.ReadRolloutNodeProgressParams) (ledgerdb.ReadRolloutNodeProgressRow, error)
 	TotalUsage(ctx context.Context) (ledgerdb.TotalUsageRow, error)
 	UsageByNode(ctx context.Context) ([]ledgerdb.UsageByNodeRow, error)
@@ -389,6 +402,22 @@ type ReadOps interface {
 	ReadGolden(ctx context.Context, id string) (ledgerdb.Golden, error)
 	GetGoldenBuildOutput(ctx context.Context, goldenID string) ([]ledgerdb.GetGoldenBuildOutputRow, error)
 	ReadNodeDecommissionedAt(ctx context.Context, name string) (string, error)
+	ReadNodeWorkspaceVolumeBytes(ctx context.Context, name string) (int64, error)
+	SumWorkspaceCharges(ctx context.Context, arg ledgerdb.SumWorkspaceChargesParams) (ledgerdb.SumWorkspaceChargesRow, error)
+	ListWorkspacesOfUnknownCharge(ctx context.Context, arg ledgerdb.ListWorkspacesOfUnknownChargeParams) ([]ledgerdb.ListWorkspacesOfUnknownChargeRow, error)
+	ListUnsizedWorkspaceNodes(ctx context.Context) ([]string, error)
+	SumGoldenCharges(ctx context.Context) (ledgerdb.SumGoldenChargesRow, error)
+	ListGoldensOfUnknownCharge(ctx context.Context, maxRows int64) ([]ledgerdb.ListGoldensOfUnknownChargeRow, error)
+	ListUnenforcedGoldenStores(ctx context.Context) ([]ledgerdb.ListUnenforcedGoldenStoresRow, error)
+	ReadNodeGoldenStore(ctx context.Context, name string) (ledgerdb.ReadNodeGoldenStoreRow, error)
+	ListUnreadGoldensOfStore(ctx context.Context, storeID string) ([]string, error)
+	ListLostRoots(ctx context.Context) ([]ledgerdb.ListLostRootsRow, error)
+	ListLostRootGenerations(ctx context.Context, computeID string) ([]string, error)
+	ListFailedFamiliesOwingProof(ctx context.Context, storeID string) ([]ledgerdb.ListFailedFamiliesOwingProofRow, error)
+	ReadGoldenDiskFloor(ctx context.Context, arg ledgerdb.ReadGoldenDiskFloorParams) (int64, error)
+	ReadGoldenRootSize(ctx context.Context, arg ledgerdb.ReadGoldenRootSizeParams) (int64, error)
+	ListGoldensRefusedForRoot(ctx context.Context, maxRows int64) ([]ledgerdb.ListGoldensRefusedForRootRow, error)
+	ListUnheldGoldenNodes(ctx context.Context, wire int64) ([]ledgerdb.ListUnheldGoldenNodesRow, error)
 	ReadWorkspace(ctx context.Context, id string) (ledgerdb.Workspace, error)
 	ReadWorkspaceCompute(ctx context.Context, id string) (ledgerdb.WorkspaceCompute, error)
 	ReadWorkspaceGeneration(ctx context.Context, id string) (ledgerdb.WorkspaceGeneration, error)
@@ -406,6 +435,8 @@ type ReadOps interface {
 	ReadEFSHomeUIDOwner(ctx context.Context, uid int64) (ledgerdb.ReadEFSHomeUIDOwnerRow, error)
 	ReadEFSHomeAccessPoint(ctx context.Context,
 		arg ledgerdb.ReadEFSHomeAccessPointParams) (ledgerdb.ReadEFSHomeAccessPointRow, error)
+	CountEFSHomeAccessPointsOfOwner(ctx context.Context, arg ledgerdb.CountEFSHomeAccessPointsOfOwnerParams) (int64,
+		error)
 	// Workspace compute homes (migration 112, #1157, #1214).
 	ListComputeHomes(ctx context.Context, computeID string) ([]ledgerdb.WorkspaceComputeHome, error)
 	ListOwedClosedComputeHomes(ctx context.Context) ([]ledgerdb.WorkspaceComputeHome, error)
@@ -414,8 +445,16 @@ type ReadOps interface {
 	CountLiveWorkspacesOfHome(ctx context.Context, arg ledgerdb.CountLiveWorkspacesOfHomeParams) (int64, error)
 	CountOwedComputeHomesOfOwner(ctx context.Context, arg ledgerdb.CountOwedComputeHomesOfOwnerParams) (int64, error)
 	ReadOpenHomeRemoval(ctx context.Context, arg ledgerdb.ReadOpenHomeRemovalParams) (ledgerdb.HomeRemoval, error)
+	ReadHomeRemoval(ctx context.Context, id string) (ledgerdb.HomeRemoval, error)
+	ListOpenHomeRemovals(ctx context.Context, rowLimit int64) ([]ledgerdb.HomeRemoval, error)
+	CountHomeEvidenceOfOwner(ctx context.Context, arg ledgerdb.CountHomeEvidenceOfOwnerParams) (int64, error)
+	ListHomeRemovalEvents(ctx context.Context, rowLimit int64) ([]ledgerdb.HomeRemovalEvent, error)
+	ListHomeRemovalEventsOfOwner(ctx context.Context, arg ledgerdb.ListHomeRemovalEventsOfOwnerParams) (
+		[]ledgerdb.HomeRemovalEvent, error)
 	ListHomeRemovalsOfOwner(ctx context.Context,
 		arg ledgerdb.ListHomeRemovalsOfOwnerParams) ([]ledgerdb.HomeRemoval, error)
+	CountRemovedHomeRemovalsOfTarget(ctx context.Context, arg ledgerdb.CountRemovedHomeRemovalsOfTargetParams) (int64,
+		error)
 	// Browser sessions' recorded hosts (migration 154, #1587).
 	ReadApplicationHostRecording(ctx context.Context, applicationID string) ([]ledgerdb.ApplicationHostRecording, error)
 	ReadBrowserSessionHostRecord(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionHostRecord, error)
@@ -433,7 +472,7 @@ type ReadOps interface {
 		arg ledgerdb.ListBrowserSessionHostRecordsOfParams) ([]ledgerdb.BrowserSessionHostRecord, error)
 	ListRecordingSessionsOf(ctx context.Context, applicationID string) ([]string, error)
 	// EFS home probes (migration 110, #1184).
-	ListEFSHomeProbes(ctx context.Context) ([]ledgerdb.ListEFSHomeProbesRow, error)
+	ListEFSHomeProbes(ctx context.Context) ([]ledgerdb.EfsHomeProbe, error)
 	// Sealing (migration 90).
 	CountDataKeysUnder(ctx context.Context, keyID string) (int64, error)
 	CountDataKeysByKey(ctx context.Context) ([]ledgerdb.CountDataKeysByKeyRow, error)
@@ -471,6 +510,7 @@ type ReadOps interface {
 	ReadStandingApplicationNamed(ctx context.Context, name string) (ledgerdb.Application, error)
 	ListApplications(ctx context.Context, arg ledgerdb.ListApplicationsParams) ([]ledgerdb.Application, error)
 	CountApplicationsOwnedAs(ctx context.Context, ownerType string) (int64, error)
+	ReadApplicationOwnerID(ctx context.Context, arg ledgerdb.ReadApplicationOwnerIDParams) (int64, error)
 	// The embed origins of a browser session's standing application (migration 116, #1026).
 	ReadBrowserSessionEmbedOrigins(ctx context.Context, sessionID string) ([]string, error)
 	CountStandingApplicationKeys(ctx context.Context, arg ledgerdb.CountStandingApplicationKeysParams) (int64, error)
@@ -654,6 +694,9 @@ type WriteOps interface {
 	MarkNodeDraining(ctx context.Context, arg ledgerdb.MarkNodeDrainingParams) (int64, error)
 	CordonNode(ctx context.Context, arg ledgerdb.CordonNodeParams) (ledgerdb.CordonNodeRow, error)
 	UncordonNode(ctx context.Context, arg ledgerdb.UncordonNodeParams) (int64, error)
+	InsertIdleStop(ctx context.Context, arg ledgerdb.InsertIdleStopParams) error
+	AdvanceIdleStop(ctx context.Context, arg ledgerdb.AdvanceIdleStopParams) (int64, error)
+	DeleteIdleStop(ctx context.Context, beganAt string) (int64, error)
 	RecordCordonClearanceRun(ctx context.Context, arg ledgerdb.RecordCordonClearanceRunParams) (int64, error)
 	EndCordonClearanceRun(ctx context.Context, name string) error
 	MarkNodeNotLive(ctx context.Context, arg ledgerdb.MarkNodeNotLiveParams) error
@@ -742,9 +785,10 @@ type WriteOps interface {
 	RecordJobUsage(ctx context.Context, arg ledgerdb.RecordJobUsageParams) (int64, error)
 	RecordJobSeries(ctx context.Context, arg ledgerdb.RecordJobSeriesParams) error
 	RecordJobDestinations(ctx context.Context, arg ledgerdb.RecordJobDestinationsParams) error
-	KeepAssignments(ctx context.Context, arg ledgerdb.KeepAssignmentsParams) error
+	KeepAssignments(ctx context.Context, arg ledgerdb.KeepAssignmentsParams) ([]string, error)
+	PruneKeptAssignmentEnds(ctx context.Context, cutoff string) (int64, error)
 	EndKeptAssignments(ctx context.Context, arg ledgerdb.EndKeptAssignmentsParams) (int64, error)
-	ForgetKeptAssignments(ctx context.Context, arg ledgerdb.ForgetKeptAssignmentsParams) (int64, error)
+	ForgetKeptAssignments(ctx context.Context, arg ledgerdb.ForgetKeptAssignmentsParams) ([]string, error)
 	RecordJobDestinationOpenings(ctx context.Context, arg ledgerdb.RecordJobDestinationOpeningsParams) error
 	RecordJobGuestReport(ctx context.Context, arg ledgerdb.RecordJobGuestReportParams) (int64, error)
 	RecordPushVAPIDKey(ctx context.Context, arg ledgerdb.RecordPushVAPIDKeyParams) (int64, error)
@@ -786,6 +830,7 @@ type WriteOps interface {
 	RecordLeaseCacheObservation(ctx context.Context, arg ledgerdb.RecordLeaseCacheObservationParams) error
 	RecordLeaseDisruption(ctx context.Context, arg ledgerdb.RecordLeaseDisruptionParams) error
 	RecordLeaseGitHubTarget(ctx context.Context, arg ledgerdb.RecordLeaseGitHubTargetParams) error
+	RecordLeaseScaleSet(ctx context.Context, arg ledgerdb.RecordLeaseScaleSetParams) error
 	RecordMigration(ctx context.Context, arg ledgerdb.RecordMigrationParams) error
 	RecordNodeRevocation(ctx context.Context, arg ledgerdb.RecordNodeRevocationParams) error
 	ReplaceDeniedEnrollment(ctx context.Context, arg ledgerdb.ReplaceDeniedEnrollmentParams) error
@@ -816,6 +861,12 @@ type WriteOps interface {
 	ClearPoolReleaseContradiction(ctx context.Context, node string) error
 	UpsertNodeCacheStore(ctx context.Context, arg ledgerdb.UpsertNodeCacheStoreParams) (int64, error)
 	UpsertNodeRegistration(ctx context.Context, arg ledgerdb.UpsertNodeRegistrationParams) (int64, error)
+	SetNodeCustodyHash(ctx context.Context, arg ledgerdb.SetNodeCustodyHashParams) error
+	RecordLeaseProvedHolder(ctx context.Context, arg ledgerdb.RecordLeaseProvedHolderParams) (int64, error)
+	RecordNodeCustodyHash(ctx context.Context, arg ledgerdb.RecordNodeCustodyHashParams) error
+	NoteLostRootAsked(ctx context.Context, arg ledgerdb.NoteLostRootAskedParams) (int64, error)
+	FinishLostRoot(ctx context.Context, arg ledgerdb.FinishLostRootParams) (int64, error)
+	PruneNodeCustodyHashes(ctx context.Context, node string) error
 	UpsertPendingCompletion(ctx context.Context, arg ledgerdb.UpsertPendingCompletionParams) error
 	UpsertScaleSet(ctx context.Context, arg ledgerdb.UpsertScaleSetParams) error
 	WithdrawNode(ctx context.Context, arg ledgerdb.WithdrawNodeParams) (int64, error)
@@ -882,6 +933,19 @@ type WriteOps interface {
 	RecoverWorkspace(ctx context.Context, arg ledgerdb.RecoverWorkspaceParams) (int64, error)
 	SetWorkspaceGenerationEndedHolders(ctx context.Context, arg ledgerdb.SetWorkspaceGenerationEndedHoldersParams) (int64, error)
 	SetWorkspaceClone(ctx context.Context, arg ledgerdb.SetWorkspaceCloneParams) (int64, error)
+	RecordWorkspaceVolumeBytes(ctx context.Context, arg ledgerdb.RecordWorkspaceVolumeBytesParams) (int64, error)
+	RecordGoldenDiskBytes(ctx context.Context, arg ledgerdb.RecordGoldenDiskBytesParams) (int64, error)
+	RecordGoldenDiskBytesByBuilder(ctx context.Context, arg ledgerdb.RecordGoldenDiskBytesByBuilderParams) (int64, error)
+	RecordGoldenStoreListing(ctx context.Context, arg ledgerdb.RecordGoldenStoreListingParams) error
+	MarkGoldenListingUnread(ctx context.Context, arg ledgerdb.MarkGoldenListingUnreadParams) (int64, error)
+	MarkFailedFamilyPresent(ctx context.Context, arg ledgerdb.MarkFailedFamilyPresentParams) (int64, error)
+	SettleFailedFamily(ctx context.Context, arg ledgerdb.SettleFailedFamilyParams) (int64, error)
+	RecordGoldenRootSize(ctx context.Context, arg ledgerdb.RecordGoldenRootSizeParams) error
+	FailGoldenForRoot(ctx context.Context, arg ledgerdb.FailGoldenForRootParams) (int64, error)
+	NoteGoldenBuilding(ctx context.Context, arg ledgerdb.NoteGoldenBuildingParams) (int64, error)
+	FailPlacedGoldenBuild(ctx context.Context, arg ledgerdb.FailPlacedGoldenBuildParams) (int64, error)
+	ClearFailedFamilyOwed(ctx context.Context, id string) (int64, error)
+	RecheckWorkspaceReservation(ctx context.Context, arg ledgerdb.RecheckWorkspaceReservationParams) error
 	SetWorkspaceCheckoutBranch(ctx context.Context, arg ledgerdb.SetWorkspaceCheckoutBranchParams) (int64, error)
 	SetWorkspaceHomeUnsettled(ctx context.Context, arg ledgerdb.SetWorkspaceHomeUnsettledParams) (int64, error)
 	SetWorkspaceConversationHome(ctx context.Context, arg ledgerdb.SetWorkspaceConversationHomeParams) (int64, error)
@@ -917,6 +981,16 @@ type WriteOps interface {
 	FinishHomeRemoval(ctx context.Context, arg ledgerdb.FinishHomeRemovalParams) (int64, error)
 	AbandonHomeRemoval(ctx context.Context, arg ledgerdb.AbandonHomeRemovalParams) (int64, error)
 	NoteHomeRemoval(ctx context.Context, arg ledgerdb.NoteHomeRemovalParams) (int64, error)
+	AttemptHomeRemoval(ctx context.Context, arg ledgerdb.AttemptHomeRemovalParams) (int64, error)
+	MarkHomeRemovalEmptied(ctx context.Context, arg ledgerdb.MarkHomeRemovalEmptiedParams) (int64, error)
+	ClaimHomeRemovalDeleting(ctx context.Context, arg ledgerdb.ClaimHomeRemovalDeletingParams) (int64, error)
+	ClaimCephFSHomeRemovalDeleting(ctx context.Context, arg ledgerdb.ClaimCephFSHomeRemovalDeletingParams) (int64,
+		error)
+	ClaimHomeRemovalRun(ctx context.Context, arg ledgerdb.ClaimHomeRemovalRunParams) (int64, error)
+	InsertHomeRemovalEvent(ctx context.Context, arg ledgerdb.InsertHomeRemovalEventParams) error
+	AbandonHomeRemovalHeld(ctx context.Context, arg ledgerdb.AbandonHomeRemovalHeldParams) (int64, error)
+	NoteHomeRemovalOfRun(ctx context.Context, arg ledgerdb.NoteHomeRemovalOfRunParams) (int64, error)
+	FinishHomeRemovalOfRun(ctx context.Context, arg ledgerdb.FinishHomeRemovalOfRunParams) (int64, error)
 	// Browser sessions' recorded hosts (migration 154, #1587).
 	SetApplicationHostRecording(ctx context.Context, arg ledgerdb.SetApplicationHostRecordingParams) error
 	ClearApplicationHostRecording(ctx context.Context, applicationID string) (int64, error)
@@ -928,6 +1002,7 @@ type WriteOps interface {
 	SetBrowserContextStrict(ctx context.Context, arg ledgerdb.SetBrowserContextStrictParams) (int64, error)
 	PinBrowserContextEgress(ctx context.Context, arg ledgerdb.PinBrowserContextEgressParams) (int64, error)
 	MarkBrowserSessionHostsAsked(ctx context.Context, arg ledgerdb.MarkBrowserSessionHostsAskedParams) (int64, error)
+	UnmarkBrowserSessionHostsAsked(ctx context.Context, sessionID string) (int64, error)
 	SettleBrowserSessionHostRecord(ctx context.Context, arg ledgerdb.SettleBrowserSessionHostRecordParams) (int64, error)
 	InsertBrowserSessionHost(ctx context.Context, arg ledgerdb.InsertBrowserSessionHostParams) error
 	ForgetBrowserSessionHostsBefore(ctx context.Context, arg ledgerdb.ForgetBrowserSessionHostsBeforeParams) (int64, error)

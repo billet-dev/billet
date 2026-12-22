@@ -32,8 +32,10 @@ func newRunnerAllocator(t *testing.T) *Allocator {
 
 	reg := testRegistration(wsHost, config.ProviderFirecracker)
 	reg.VCPU, reg.Memory = 8, 16*config.GiB
-	reg.WireMax, reg.WireVersion = WorkspaceWireVersion, WorkspaceWireVersion
+	reg.WireMax, reg.WireVersion = RunnerGoldenWireVersion, RunnerGoldenWireVersion
 	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+	// AN UNTRUSTED TIER'S HOST SAYS ITS GUEST-DISKS RULES HOLD, at a wire that carries them (#1761).
+	reg.GuestDisks = config.GuestDisksHolds
 
 	if _, err := a.RegisterNode(t.Context(), reg); err != nil {
 		t.Fatalf("RegisterNode: %v", err)
@@ -153,6 +155,24 @@ func TestARunnerGoldenOfATierNamingADiskIsBuiltAtIt(t *testing.T) {
 	if _, _, err := newAt(DiskGoldenWireVersion-1).RequestGoldenBuild(t.Context(), req); !errors.Is(err,
 		ErrNoCapacity) || !strings.Contains(err.Error(), fmt.Sprintf("at wire %d or newer", DiskGoldenWireVersion)) {
 		t.Fatalf("a disk's build on a host below wire %d: %v, want no host for it", DiskGoldenWireVersion, err)
+	}
+
+	// NOR IS ONE BELOW THE WIRE THAT RESTORES A RUNNER GOLDEN A BUILDER OF ANY (#2397).
+	unsized := newRunnerAllocator(t)
+
+	reg := testRegistration(wsHost, config.ProviderFirecracker)
+	reg.VCPU, reg.Memory = 8, 16*config.GiB
+	reg.WireMax, reg.WireVersion = RunnerGoldenWireVersion-1, RunnerGoldenWireVersion-1
+	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+	reg.GuestDisks = config.GuestDisksHolds
+
+	if _, err := unsized.RegisterNode(t.Context(), reg); err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+
+	if _, _, err := unsized.RequestGoldenBuild(t.Context(), runnerGoldenRequest("small")); !errors.Is(err,
+		ErrNoCapacity) || !strings.Contains(err.Error(), fmt.Sprintf("at wire %d or newer", RunnerGoldenWireVersion)) {
+		t.Errorf("a runner golden's build on a host below wire %d: %v, want no host for it", RunnerGoldenWireVersion, err)
 	}
 
 	a := newAt(DiskGoldenWireVersion)

@@ -23,6 +23,7 @@ import (
 	"github.com/billet-dev/billet/internal/dispatch"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // JITSource mints single-use credentials for ephemeral pool registrations and
@@ -118,7 +119,18 @@ type LeaseStore interface {
 	Lease(ctx context.Context, leaseID string) (*alloc.Lease, error)
 	LaunchedLeaseIDs(ctx context.Context, node string) (map[string]bool, error)
 	QuarantinedLeaseIDs(ctx context.Context, node string) (map[string]bool, error)
-	Reconcile(ctx context.Context, node string, running []string) (int, error)
+	// OpenWorkspaceComputeIDs is which workspace computes the ledger charges node, which the
+	// sweep and the recovery leave alone and a relay stream reaches only through; an error is
+	// could-not-tell, and stops the caller. ON THE STORE ITSELF, never asked of it by assertion
+	// (#1164): a store that could not answer was read as charging none, and a workspace's VMM was
+	// then an orphan to the sweep.
+	OpenWorkspaceComputeIDs(ctx context.Context, node string) (map[string]workspace.Kind, error)
+	// Reconcile reports running, a list begun after the moment listedAfter, which InventoryMark
+	// answered before the list was taken (#1163).
+	Reconcile(ctx context.Context, node string, running []string, listedAfter time.Time) (int, error)
+	// InventoryMark is the moment a list begun now is known to be taken after, on the control
+	// plane's clock, and zero where the store holds none: read before the provider is listed.
+	InventoryMark() time.Time
 
 	// LeaseTTL is how long a lease survives without a heartbeat, and it sets the
 	// cadence for renewing held ones. READ FROM THE LEDGER, never assumed: the
@@ -136,6 +148,9 @@ type Runner struct {
 	// savedStops are the computes whose VMM this process stopped on a saved checkout
 	// (#1039), so a removal asked again after its answer was lost is answered by that stop.
 	savedStops savedStops
+	// failedBuilds are the golden builds whose launch this process read as failed (#2402), so one asked
+	// again is answered by that failure rather than launched again.
+	failedBuilds failedBuilds
 	// settleHolds is how long a settle holds before the stop it came before must be proved
 	// (#1316): provider.SettleHolds unless a test says otherwise.
 	settleHolds time.Duration
@@ -233,6 +248,10 @@ type Runner struct {
 	// capacity quietly climbed to six times its budget once already.
 	ttl func() time.Duration
 
+	// unlockedCustody is a node run with allow_unlocked_deployment (WithUnlockedCustody), which
+	// makes no exit claim (#2347): the proof that an earlier process of its host has ended is the state
+	// directory's lock, which such a node may not hold.
+	unlockedCustody bool
 	// maxCustody optionally bounds how long compute may be held. Zero means no
 	// bound; see DefaultMaxCustody for why that is the default.
 	maxCustody time.Duration
@@ -290,6 +309,13 @@ type Option func(*Runner)
 // worse than one that was never claimed.
 func WithMaxCustody(d time.Duration) Option {
 	return func(r *Runner) { r.maxCustody = d }
+}
+
+// WithUnlockedCustody marks a node run with allow_unlocked_deployment, which makes no exit claim on
+// a lease fenced to another process (#2347): a copy of its state directory run beside it could hold
+// a live process's custody secret, so presenting one proves nothing ended.
+func WithUnlockedCustody() Option {
+	return func(r *Runner) { r.unlockedCustody = true }
 }
 
 // WithCacheService gives Firecracker guests the node-local sticky-disk endpoint.
@@ -1104,6 +1130,12 @@ func (r *Runner) destroy(ctx context.Context, requestID int64) error {
 				dispatch.ErrCustody, leaseID)
 		}
 
+		// UNKNOWN BEFORE A RECOVERY SUCCEEDED, a request whose lease the ledger charges
+		// here is could-not-tell (#1172). See unknownBeforeRecovery.
+		if !r.recovered.Load() {
+			return r.unknownBeforeRecovery(ctx, requestID)
+		}
+
 		// Idempotent: a request nothing was started for is success, because this
 		// runs on redelivered completions, on shutdown, and after a failure.
 		return nil
@@ -1454,6 +1486,272 @@ func (r *Runner) destroyStray(ctx context.Context, name string) (strayCleanup, e
 	return strayCleanup{confirmed: true, evidence: custodyEvidence{observed: true}}, nil
 }
 
+// custodyClaimer is a ledger over the wire, whose proved custody claim moves to this process the
+// leases its host's earlier processes were given, where it proves them its own and nothing else
+// (#2332). The in-process ledger has no superseded processes, and none.
+type custodyClaimer interface {
+	ClaimPredecessors(ctx context.Context, leaseIDs []string) ([]string, error)
+}
+
+// claimFromEndedHolder makes this process's one exit claim on a lease the plane answered held
+// elsewhere, for an instance it holds (#2347): a proved custody claim with its host's earlier processes'
+// secrets, which moves the lease to it only where its claimant is among them. A node holds its state
+// directory's lock for its whole life, so a process that knows an earlier one's secret began after that
+// one ended: the claimant is proved gone, never timed out. A claimant still running is not among them,
+// and nothing moves. It answers whether this process holds the lease now, and a claim whose answer was
+// not read as could-not-tell (errExitClaimUnread): the plane may have moved it.
+func (r *Runner) claimFromEndedHolder(ctx context.Context, leaseID string) (bool, error) {
+	if r.unlockedCustody {
+		r.log.Info("another process of this node holds this lease on its custody claim, and this node runs "+
+			"with allow_unlocked_deployment, so it cannot prove that process ended; leaving it",
+			"lease", leaseID)
+
+		return false, nil
+	}
+
+	claimer, ok := r.alloc.(custodyClaimer)
+	if !ok {
+		return false, nil
+	}
+
+	held, err := claimer.ClaimPredecessors(ctx, []string{leaseID})
+	if err != nil {
+		r.log.Warn("could not claim a lease another process of this node held, by that process's secret; "+
+			"asking again", "lease", leaseID, "error", err)
+
+		return false, fmt.Errorf("%w: %w", errExitClaimUnread, err)
+	}
+
+	if !slices.Contains(held, leaseID) {
+		return false, nil
+	}
+
+	r.log.Info("the process that held this lease on its custody claim has ended, proved by its secret; "+
+		"this process holds it now", "lease", leaseID)
+
+	return true, nil
+}
+
+// errExitClaimUnread is an exit claim whose answer was not read (#2347): could-not-tell, never "not moved".
+var errExitClaimUnread = errors.New("node: the exit claim's answer was not read")
+
+// survivor is a running job a recovery adopted, whose adoption is settled once every survivor is
+// held.
+type survivor struct {
+	adoption
+	lease *alloc.Lease
+	inst  *provider.Instance
+}
+
+// settleAdoptions completes what each adoption left to do: MEASURED BEFORE ANY IS SETTLED, since a
+// settlement can wait on GitHub and a job measured late has lost what it did meanwhile.
+func (r *Runner) settleAdoptions(ctx context.Context, pending []survivor) {
+	for _, settling := range []bool{false, true} {
+		for _, s := range pending {
+			if (s.forced != nil) != settling {
+				continue
+			}
+
+			if err := r.completeAdoption(ctx, s.adoption, s.lease, s.inst); err != nil {
+				r.log.Warn("could not settle the force release of an adopted job; the next tend tries again",
+					"name", s.inst.Name, "lease", s.lease.ID, "error", err)
+			}
+		}
+	}
+}
+
+// planeSuperseded is the node wire's verdict that another process holds this node's name, as
+// nodeclient marks it without this package importing it (#1169).
+type planeSuperseded interface {
+	error
+	Superseded()
+}
+
+// supersededByPlane is whether err carries that verdict.
+func supersededByPlane(err error) bool {
+	superseded, _ := errors.AsType[planeSuperseded](err)
+
+	return superseded != nil
+}
+
+// recoverSuperseded recovers what a process another one superseded may still maintain, and
+// answers the verdict whatever else fails (#1169).
+//
+// ONCE SUPERSEDED, the routes a recovery reads its sets through (the inventory, the launched
+// and the quarantined leases, the workspace computes) answer superseded, so a recovery that
+// stopped there adopted nothing, and the drain that follows held an empty custody map while a
+// job an earlier process left ran on this host, which the replacement, on another host under the
+// same name, cannot see. So each running instance's lease is read on its own, through the route
+// a process may maintain its own leases by, which the plane answers only for a lease it records
+// as this incarnation's: one it launched, or one its accepted registration listed that no live
+// process held (an earlier process's only once that process withdrew). A lease it may read, bound
+// to this node and neither terminal nor short of launched, is adopted into custody as the main
+// path adopts it; one the plane refuses (another process's, including an earlier process's on
+// this host that did not withdraw), one gone, or one that could not be read is left alone,
+// neither adopted nor destroyed. Nothing is destroyed: no list was accepted, and an instance that
+// is not running is left for a later process's recovery.
+//
+// AND THE VERDICT IS THE ANSWER, so the loop drains rather than registering again, which would
+// take the name back: a later failure for another reason is logged, never answered in its place.
+func (r *Runner) recoverSuperseded(
+	ctx context.Context, instances []*provider.Instance, verdict error, outer *[]survivor,
+) error {
+	held := r.heldLeases()
+
+	// A WORKSPACE'S OR A BROWSER SESSION'S VMM IS NEVER A JOB TO ADOPT (ADR-017). Read where the
+	// plane still answers (the route is the node's own), and otherwise left to its lease read,
+	// which no compute has.
+	workspaces, err := r.workspaceComputes(ctx)
+	if err != nil {
+		workspaces = nil
+	}
+
+	// A CRASHED PREDECESSOR'S LEASES ARE CLAIMED FIRST (#2332): the plane records what an earlier
+	// process of this host was given as that process's, which no later one may read, until a
+	// custody claim proves, by that process's custody secret, that the lease is this host's own.
+	// What it moves is then read and adopted below; what it does not stays refused there.
+	if claimer, ok := r.alloc.(custodyClaimer); ok {
+		var ids []string
+
+		for _, inst := range instances {
+			leaseID, ours := provider.LeaseOf(inst.Name)
+			if _, ws := workspaces[leaseID]; ours && !ws && inst.Running && !held[leaseID] {
+				ids = append(ids, leaseID)
+			}
+		}
+
+		if len(ids) > 0 {
+			if _, err := claimer.ClaimPredecessors(ctx, ids); err != nil {
+				r.log.Warn("superseded, and could not claim what this host's earlier processes left running; "+
+					"each is read on its own below", "error", err)
+			}
+		}
+	}
+
+	var adopted int
+
+	// SETTLED ONCE EVERY SURVIVOR IS HELD, by the caller's settlement where the main path came
+	// here part way, so every survivor is measured before any forced release is settled.
+	var own []survivor
+
+	pending := &own
+	if outer != nil {
+		pending = outer
+	} else {
+		defer func() { r.settleAdoptions(ctx, own) }()
+	}
+
+	for _, inst := range instances {
+		leaseID, ours := provider.LeaseOf(inst.Name)
+		if _, ws := workspaces[leaseID]; !ours || ws || !inst.Running || held[leaseID] {
+			continue
+		}
+
+		lease, err := r.alloc.Lease(ctx, leaseID)
+		if err != nil {
+			r.log.Warn("superseded, so not adopting a running instance the control plane does not "+
+				"confirm this process may maintain", "name", inst.Name, "lease", leaseID, "error", err)
+
+			continue
+		}
+
+		switch lease.Phase {
+		case alloc.PhaseLaunching, alloc.PhaseOnline, alloc.PhaseBusy, alloc.PhaseCustody, alloc.PhaseTeardown,
+			alloc.PhaseQuarantine:
+		default:
+			continue
+		}
+
+		if lease.Node != r.node {
+			continue
+		}
+
+		var a adoption
+		if lease.Phase == alloc.PhaseQuarantine {
+			a, err = r.takeQuarantinedCustody(ctx, lease, inst)
+		} else {
+			a, err = r.takeCustody(ctx, lease, inst, true)
+		}
+
+		*pending = append(*pending, survivor{adoption: a, lease: lease, inst: inst})
+
+		if err != nil {
+			r.log.Warn("superseded, and could not adopt a running job this process may maintain",
+				"name", inst.Name, "lease", leaseID, "error", err)
+
+			continue
+		}
+
+		if a.forced == nil {
+			adopted++
+		}
+
+		r.log.Info("superseded; adopted a running job this process may still maintain, held until it "+
+			"finishes", "name", inst.Name, "instance", inst.ID, "lease", leaseID)
+	}
+
+	return fmt.Errorf("node: another process holds this node's name; adopted the %d running job(s) the "+
+		"control plane says this process may still maintain: %w", adopted, verdict)
+}
+
+// unknownBeforeRecovery answers a destroy of a request this process has no entry for, before
+// a recovery succeeded (#1172).
+//
+// THIS PROCESS HAS NOT YET ADOPTED WHAT AN EARLIER ONE LEFT, so a request whose lease the
+// ledger charges to this node, launched or quarantined, may still have compute here unseen:
+// that is could-not-tell, a failure, which keeps the lease while the plane asks again, where
+// success would release it with no proof the compute is gone. A read that fails is
+// could-not-tell too. ANY OTHER REQUEST IS SUCCESS, as after a recovery: the plane sends a
+// destroy whose owner it does not know to every node, and one recovering node answering
+// could-not-tell to all of them would fail every such destroy in the fleet.
+func (r *Runner) unknownBeforeRecovery(ctx context.Context, requestID int64) error {
+	cannot := func(why string, err error) error {
+		return fmt.Errorf("node: request %d is unknown to this process, which has not yet recovered what "+
+			"this host runs, and %s, so whether its compute is gone cannot be told: %w", requestID, why, err)
+	}
+
+	open, err := r.alloc.LaunchedLeaseIDs(ctx, r.node)
+	if err != nil {
+		return cannot("the leases launched here could not be read", err)
+	}
+
+	held, err := r.alloc.QuarantinedLeaseIDs(ctx, r.node)
+	if err != nil {
+		return cannot("the leases quarantined here could not be read", err)
+	}
+
+	charged := make(map[string]bool, len(open)+len(held))
+	for id := range open {
+		charged[id] = true
+	}
+
+	for id := range held {
+		charged[id] = true
+	}
+
+	for id := range charged {
+		// GONE SINCE THE LIST, it is no longer charged here; any other failure is could-not-tell.
+		l, err := r.alloc.Lease(ctx, id)
+		if errors.Is(err, alloc.ErrLeaseNotFound) {
+			continue
+		}
+
+		if err != nil {
+			return cannot("a lease charged here could not be read", err)
+		}
+
+		if l.RequestID == requestID {
+			return cannot("its lease "+id+" is charged here", errUnrecoveredRequest)
+		}
+	}
+
+	return nil
+}
+
+// errUnrecoveredRequest is a request whose lease the ledger charges to a node that has not yet
+// recovered what its host runs (#1172).
+var errUnrecoveredRequest = errors.New("node: the request's lease is charged to this node")
+
 // Recover is recoverLeftovers, and records the first that succeeds: until one
 // has, this process has not looked at what an earlier run left, so it cannot
 // call itself idle.
@@ -1508,6 +1806,9 @@ func (r *Runner) Idle() bool {
 // has accepted the list they are in, which it refuses when the list names anything
 // the ledger charges to another node (#1081).
 func (r *Runner) recoverLeftovers(ctx context.Context) error {
+	// THE MARK BEFORE THE LIST, so the list is known to be taken after it (#1163).
+	mark := r.alloc.InventoryMark()
+
 	instances, err := r.provider.List(ctx)
 	if err != nil {
 		return fmt.Errorf("node: list what is already running: %w", err)
@@ -1525,7 +1826,7 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 	// as soon as the list is taken, since the plane reads what it omits as absence. An
 	// empty one too: a recovery that succeeds is the plane's acceptance of what this
 	// host lists under its name, which is what its loop's Recovered records.
-	reported := r.reportInventory(ctx, instances)
+	reported := r.reportInventory(ctx, instances, mark)
 
 	// NOT A REASON TO REFUSE WORK. What this closes is storage whose compute the
 	// list just proved absent, and the compute accounting below does not depend
@@ -1555,7 +1856,16 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 		return nil
 	}
 
+	// SUPERSEDED IS A VERDICT, KEPT WHATEVER FAILS AFTER (#1169): see recoverSuperseded.
+	if supersededByPlane(reported) {
+		return r.recoverSuperseded(ctx, instances, reported, nil)
+	}
+
 	open, err := r.alloc.LaunchedLeaseIDs(ctx, r.node)
+	if supersededByPlane(err) {
+		return r.recoverSuperseded(ctx, instances, err, nil)
+	}
+
 	if err != nil {
 		return fmt.Errorf("node: list leases still open on %s: %w", r.node, err)
 	}
@@ -1567,6 +1877,10 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 	// launched set saw that job as an orphan and destroyed it, which fails a build
 	// GitHub will not requeue.
 	held, err := r.alloc.QuarantinedLeaseIDs(ctx, r.node)
+	if supersededByPlane(err) {
+		return r.recoverSuperseded(ctx, instances, err, nil)
+	}
+
 	if err != nil {
 		return fmt.Errorf("node: list quarantined leases on %s: %w", r.node, err)
 	}
@@ -1576,6 +1890,10 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 	// is destroyed, and a failure stops the recovery with nothing destroyed, because
 	// "could not tell" is not "none".
 	workspaces, err := r.workspaceComputes(ctx)
+	if supersededByPlane(err) {
+		return r.recoverSuperseded(ctx, instances, err, nil)
+	}
+
 	if err != nil {
 		return err
 	}
@@ -1597,27 +1915,8 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 	// checkpoint pruned. One the stop cancelled measures too: a recovery that
 	// returns has recovered, and the drain that follows does not recover again,
 	// while a handoff keeps what was resumed in the checkpoint it writes.
-	type survivor struct {
-		adoption
-		lease *alloc.Lease
-		inst  *provider.Instance
-	}
 	var pending []survivor
-	// MEASURED BEFORE ANY IS SETTLED, since a settlement can wait on GitHub and
-	// a job measured late has lost what it did meanwhile.
-	defer func() {
-		for _, settling := range []bool{false, true} {
-			for _, s := range pending {
-				if (s.forced != nil) != settling {
-					continue
-				}
-				if err := r.completeAdoption(ctx, s.adoption, s.lease, s.inst); err != nil {
-					r.log.Warn("could not settle the force release of an adopted job; the next tend tries again",
-						"name", s.inst.Name, "lease", s.lease.ID, "error", err)
-				}
-			}
-		}
-	}()
+	defer func() { r.settleAdoptions(ctx, pending) }()
 
 	for _, inst := range instances {
 		leaseID, ours := provider.LeaseOf(inst.Name)
@@ -1657,17 +1956,45 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 				// a force-killed job, which is the single worst thing this function
 				// can do. Recovery aborts instead; the caller treats that as fatal
 				// and nothing has been destroyed.
+				// SUPERSEDED PART WAY, the rest is recovered as a superseded process may: what
+				// is already adopted stays held, and the verdict is kept (#1169).
+				if supersededByPlane(err) {
+					return r.recoverSuperseded(ctx, instances, err, &pending)
+				}
+
 				return fmt.Errorf("node: read the lease of surviving instance %s: %w", inst.Name, err)
 
 			default:
 				var a adoption
 				var err error
-				if lease.Phase == alloc.PhaseQuarantine {
-					a, err = r.takeQuarantinedCustody(ctx, lease, inst)
-				} else {
-					a, err = r.takeCustody(ctx, lease, inst, true)
+				take := func() (adoption, error) {
+					if lease.Phase == alloc.PhaseQuarantine {
+						return r.takeQuarantinedCustody(ctx, lease, inst)
+					}
+
+					return r.takeCustody(ctx, lease, inst, true)
+				}
+				a, err = take()
+				// ITS CLAIMANT ENDED (#2347): taken again once this process holds the lease on the proof.
+				if errors.Is(err, dispatch.ErrHeldElsewhere) {
+					// AN UNREAD ANSWER LEAVES IT for a later take to ask again, as one held elsewhere is.
+					if moved, claimErr := r.claimFromEndedHolder(ctx, leaseID); moved && claimErr == nil {
+						a, err = take()
+					}
+				}
+				// ANOTHER PROCESS OF THIS NODE HOLDS IT ON A PROVED CLAIM (#2340): not this process's to
+				// adopt, destroy or fail on. Whatever the take left in custody, Tend lets go.
+				if errors.Is(err, dispatch.ErrHeldElsewhere) {
+					r.log.Info("a surviving instance's lease is held by another process of this node; leaving "+
+						"it to that process", "name", inst.Name, "lease", leaseID)
+
+					continue
 				}
 				pending = append(pending, survivor{adoption: a, lease: lease, inst: inst})
+				// SUPERSEDED AT THE TAKE, the rest as a superseded process may (#1169).
+				if supersededByPlane(err) {
+					return r.recoverSuperseded(ctx, instances, err, &pending)
+				}
 				if err != nil {
 					return err
 				}
@@ -1686,6 +2013,16 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 
 				continue
 			}
+		}
+
+		// A STOPPED INSTANCE OF AN OPEN LEASE ANOTHER PROCESS OF THIS NODE HOLDS IS ITS (#2340): asked
+		// by a renewal, the only answer that says so, before anything is destroyed. Its holder tends
+		// it; anything else is destroyed as before.
+		if (open[leaseID] || held[leaseID]) && !inst.Running && r.leaseHeldElsewhere(ctx, leaseID) {
+			r.log.Info("a stopped instance's lease is held by another process of this node; leaving it to "+
+				"that process", "name", inst.Name, "lease", leaseID)
+
+			continue
 		}
 
 		// ONE IN CUSTODY IS TEND'S, as the sweep leaves it: an earlier recovery of this
@@ -1962,6 +2299,9 @@ func (r *Runner) Sweep(ctx context.Context) error {
 	// files, and a list that fails at every sweep must not keep one from its record (#513).
 	r.repairHeldMarks(ctx)
 
+	// THE MARK BEFORE THE LIST, so the list is known to be taken after it (#1163).
+	mark := r.alloc.InventoryMark()
+
 	instances, err := r.provider.List(ctx)
 	if err != nil {
 		return fmt.Errorf("node: list running instances: %w", err)
@@ -1986,7 +2326,7 @@ func (r *Runner) Sweep(ctx context.Context) error {
 	// ran under another name lists, so an orphan here is destroyed only once the plane
 	// accepted this very list. Refused or unanswered, every orphan is held and asked
 	// about again at the next sweep.
-	reported := r.reportInventory(ctx, instances)
+	reported := r.reportInventory(ctx, instances, mark)
 	if reported != nil {
 		r.log.Warn("could not tell the control plane what this host is running; capacity for "+
 			"compute it cannot account for stays held, and no orphan is destroyed, until this succeeds",
@@ -2143,8 +2483,9 @@ func (r *Runner) Sweep(ctx context.Context) error {
 	return nil
 }
 
-// reportInventory tells the control plane which leases this host is running.
-func (r *Runner) reportInventory(ctx context.Context, instances []*provider.Instance) error {
+// reportInventory tells the control plane which leases this host is running, a list begun
+// after mark (#1163).
+func (r *Runner) reportInventory(ctx context.Context, instances []*provider.Instance, mark time.Time) error {
 	ids := make([]string, 0, len(instances))
 
 	for _, inst := range instances {
@@ -2153,7 +2494,7 @@ func (r *Runner) reportInventory(ctx context.Context, instances []*provider.Inst
 		}
 	}
 
-	_, err := r.alloc.Reconcile(ctx, r.node, ids)
+	_, err := r.alloc.Reconcile(ctx, r.node, ids, mark)
 
 	return err
 }
@@ -2200,7 +2541,33 @@ func (r *Runner) adoptQuarantined(ctx context.Context, leaseID string, inst *pro
 
 	a, err := r.takeQuarantinedCustody(ctx, lease, inst)
 
+	// ITS CLAIMANT ENDED (#2347): taken again once this process holds the lease on the proof.
+	if errors.Is(err, dispatch.ErrHeldElsewhere) {
+		// AN UNREAD ANSWER LEAVES IT for the next sweep to ask again.
+		if moved, claimErr := r.claimFromEndedHolder(ctx, leaseID); moved && claimErr == nil {
+			a, err = r.takeQuarantinedCustody(ctx, lease, inst)
+		}
+	}
+
+	// ANOTHER PROCESS OF THIS NODE HOLDS IT ON A PROVED CLAIM (#2340): not this process's to adopt,
+	// and nothing to fail on every sweep; the instance stays, its capacity charged.
+	if errors.Is(err, dispatch.ErrHeldElsewhere) {
+		return nil
+	}
+
 	return errors.Join(err, r.completeAdoption(ctx, a, lease, inst))
+}
+
+// leaseHeldElsewhere reports whether another process of this node holds a lease on a proved custody
+// claim (#2340), asked by renewing it, the one answer that says so; anything else, a failed read
+// included, says no, and the caller goes on as it did before.
+func (r *Runner) leaseHeldElsewhere(ctx context.Context, leaseID string) bool {
+	lease, err := r.alloc.Lease(ctx, leaseID)
+	if err != nil {
+		return false
+	}
+
+	return errors.Is(r.alloc.Heartbeat(ctx, leaseID, lease.Epoch), dispatch.ErrHeldElsewhere)
 }
 
 // takeQuarantinedCustody resolves a quarantined survivor's runner registration

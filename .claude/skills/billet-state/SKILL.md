@@ -18,6 +18,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **The engine is a seam and the invariants are not.**
 - **Every write transaction begins IMMEDIATE, and that is not tuning.**
 - **A PostgreSQL write begins READ COMMITTED in its BEGIN, whatever the server's default (#1052).**
+- **A PostgreSQL View begins READ ONLY, REPEATABLE READ in its BEGIN, so its reads are one snapshot (#1098).**
 - **The writer slot is observed from inside `DB.Tx`, and the observer must return at once.**
 - **A ledger writer reaches no network.**
 - **A PostgreSQL recovery crosses its own fence with `OpenPostgresRecovery`, and the archive's PostgreSQL reads are peeks, not opens (`pgpeek.go`, #19).**
@@ -39,6 +40,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **An election is a process that waits for the claim.**
 - **A promotion is as fast as the database's keepalives, and that is the operator's to set.**
 - **Locks and fences are four different things.**
+- **The binding is read before any migration and before any handle is handed back (#2392).**
 - **The release watermark refuses a proved downgrade at every open, and only the control plane raises it.**
 - **A controller's retirement is one row the two controllers contend for, and a `done` row is never deleted.**
 - **A migration says what it moved until a claim records the release, and only a stop is a stop.**
@@ -72,6 +74,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **Migration 147 carries a job's repository ids: GitHub's, read from the record of the run the job names by its id under its recorded name, and bound to that run (#519).**
 - **Migration 165 carries what a browser golden's builder said of Chrome's directory: the guest's word, written once (#1109, ADR-064).**
 - **Migration 166 carries when a context version's object last failed to be deleted, which lists it behind the others (#1186).**
+- **Migration 182 carries the discards of root disks lost hosts left: when each was last asked, of which node, and the proof it went (#2336).**
 - **Migration 148 carries the reads of a person's own jobs by GitHub's ids (#519).**
 
 Measured facts for this area, dated: [references/measured-facts.md](references/measured-facts.md).

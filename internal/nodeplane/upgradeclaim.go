@@ -2,10 +2,12 @@ package nodeplane
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/upgradeclaim"
@@ -79,6 +81,74 @@ type writtenClaim struct {
 	claim string
 }
 
+// claimQuestion is what an idle stop asks of a node's upgrade claim (#2346): that it be read again
+// now. A claim that carries a question was read after the node was given it, so after the stop's
+// cordon, however late the report arrives and whatever any clock says.
+//
+// ONE NEW QUESTION A PROOF, so of two reports that cross, the one read for an earlier proof answers
+// nothing asked since. AND ONE REFUSAL A STOP: a claim held, or unreadable, that carries any question
+// of the stop ends it for good, whichever arrives first.
+type claimQuestion struct {
+	// stop is the idle stop asking, issued every question it asked, and current the newest, made at
+	// asked.
+	stop    string
+	issued  map[string]bool
+	current string
+	asked   time.Time
+	// answered says a claim of none carrying current was kept, and refused that one carrying any of
+	// issued was not none.
+	answered, refused bool
+}
+
+// AskClaim asks name's present process, for the idle stop named stop, to read its host's upgrade
+// claim again, and answers the question, which its next reports are answered with for
+// nodeapi.ClaimQuestionFor. False where nothing can be asked: a node the plane does not hold at epoch,
+// one below nodeapi.VersionClaimQuestion, a plane whose lock is held (ContactOf), or a stop already
+// refused. A stop's first question voids every other stop's.
+//
+// WHAT IT PROVES IS THAT THE CLAIM WAS NONE WHEN IT WAS READ, never that it still is: a converge that
+// takes the host's guard after the read is kept out by the host's own record of the stop, which the
+// guard reads once its claim is published (internal/idlestopmark, #2329). Neither is enough alone.
+func (p *Plane) AskClaim(name, stop string, epoch int64) (string, bool) {
+	if !p.mu.TryLock() {
+		return "", false
+	}
+	defer p.mu.Unlock()
+
+	n, ok := p.nodes[name]
+	if !ok || stop == "" || n.ledgerEpoch != epoch || n.wireVersion < nodeapi.VersionClaimQuestion {
+		return "", false
+	}
+
+	if n.question.stop != stop {
+		n.question = claimQuestion{stop: stop, issued: map[string]bool{}}
+	}
+
+	if n.question.refused {
+		return "", false
+	}
+
+	question := rand.Text()
+	n.question.issued[question] = true
+	n.question.current, n.question.asked, n.question.answered = question, p.now(), false
+
+	return question, true
+}
+
+// questionFor is what the plane asks of the next report of name's process incarnation, "" for nothing.
+func (p *Plane) questionFor(name, incarnation string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	n, ok := p.nodes[name]
+	if !ok || n.incarnation != incarnation || n.question.current == "" ||
+		p.now().Sub(n.question.asked) >= nodeapi.ClaimQuestionFor {
+		return ""
+	}
+
+	return n.question.current
+}
+
 // RecordUpgradeClaim keeps what node's current process reported about its host's
 // upgrade claim, under the registration epoch the plane holds for it, so a
 // rollout can show the claim and refuse a retry the host would refuse. A
@@ -93,7 +163,11 @@ type writtenClaim struct {
 //
 // A PROCESS THAT NAMES ITSELF, and the one the plane holds: a claim decides a
 // retry, so no report is taken from a process the plane cannot tell apart.
-func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string, claim upgradeclaim.Claim) error {
+//
+// answers is the question the claim was read after, "" for none (AskClaim).
+func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string, claim upgradeclaim.Claim,
+	answers string,
+) error {
 	encoded, err := upgradeclaim.Encode(claim)
 	if err != nil {
 		return err
@@ -122,6 +196,14 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 
 	epoch, wire := n.ledgerEpoch, n.wireVersion
 
+	none := claim.State == upgradeclaim.StateNone
+
+	// A REFUSAL COUNTS AS IT ARRIVES, before anything that can end its request: whether its own
+	// write ends, fails or never starts, the host said its claim is not none.
+	if !none && n.question.issued[answers] {
+		n.question.refused, n.question.answered = true, false
+	}
+
 	p.mu.Unlock()
 
 	if wire < nodeapi.VersionUpgradeClaim {
@@ -147,6 +229,8 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 
 	want := writtenClaim{epoch: epoch, claim: encoded}
 	if p.claims.cached(name) == want {
+		p.claimKept(ctx, name, incarnation, epoch, answers, none)
+
 		return nil
 	}
 
@@ -162,8 +246,26 @@ func (p *Plane) RecordUpgradeClaim(ctx context.Context, name, incarnation string
 	}
 
 	p.claims.remember(name, &want)
+	p.claimKept(ctx, name, incarnation, epoch, answers, none)
 
 	return nil
+}
+
+// claimKept answers the plane's newest question with a claim of none the ledger now holds, for the
+// process and registration that reported it: one that carries an earlier question, or none, answers
+// nothing, and neither does one whose request ended meanwhile.
+func (p *Plane) claimKept(ctx context.Context, name, incarnation string, epoch int64, answers string, none bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	n, ok := p.nodes[name]
+	if !ok || n.incarnation != incarnation || n.ledgerEpoch != epoch || ctx.Err() != nil {
+		return
+	}
+
+	if none && answers != "" && answers == n.question.current && !n.question.refused {
+		n.question.answered = true
+	}
 }
 
 // upgradeClaim keeps one report of a node's host's upgrade claim
@@ -188,9 +290,9 @@ func (h *handler) upgradeClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	node := r.PathValue("node")
+	node, incarnation := r.PathValue("node"), r.Header.Get(nodeapi.HeaderIncarnation)
 
-	switch err := h.plane.RecordUpgradeClaim(r.Context(), node, r.Header.Get(nodeapi.HeaderIncarnation), claim); {
+	switch err := h.plane.RecordUpgradeClaim(r.Context(), node, incarnation, claim, req.Answers); {
 	case errors.Is(err, ErrSuperseded), errors.Is(err, ErrUnregistered), errors.Is(err, ErrRefused):
 		writeStoreErr(w, err)
 
@@ -200,6 +302,12 @@ func (h *handler) upgradeClaim(w http.ResponseWriter, r *http.Request) {
 			"node", node, "error", err)
 
 		writeErr(w, http.StatusServiceUnavailable, nodeapi.CodeUnavailable, err.Error())
+
+		return
+	}
+
+	if question := h.plane.questionFor(node, incarnation); question != "" {
+		writeJSON(w, http.StatusOK, nodeapi.UpgradeClaimResponse{Question: question})
 
 		return
 	}

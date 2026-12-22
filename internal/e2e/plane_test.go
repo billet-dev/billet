@@ -1043,6 +1043,12 @@ func newStackIn(t *testing.T, dir string, p *plane, opts ...stackOpt) *stack {
 		sc.configure(assembledCfg)
 	}
 
+	// A CONFIG THAT SERVES NO GITHUB (ADR-065) IS HANDED NO TARGET, as the CLI hands it none
+	// (app.NewScaleSetClients).
+	if assembledCfg.ServesNoGitHub() {
+		targets = nil
+	}
+
 	c := openAssembled(t, assembledCfg, targets, steering)
 	a := c.ctl.Allocator()
 
@@ -1274,7 +1280,7 @@ func startNodeLoop(t *testing.T, log *slog.Logger, addr string, np nodeProcess) 
 		}
 	}
 
-	nc, err := app.NewNodeClient(&config.Config{Node: nodeCfg}, np.identity)
+	nc, err := app.NewNodeClient(&config.Config{Node: nodeCfg}, np.identity, app.NodeCustody{})
 	if err != nil {
 		t.Fatalf("app.NewNodeClient: %v", err)
 	}

@@ -7,7 +7,7 @@ description: "Load when touching `billet local backup`, `local restore`, `local 
 
 ## What this area is
 
-A deployment is four things and they are useless apart: the ledger, the deployment identity, the GitHub App private key and the node-wire authority. `internal/deployarchive` captures them as one archive (`Manifest`, written at schema 3, or 4 when a PostgreSQL ledger travels as `pg_dump`'s copy, 5 when a token broker holds the App keys, or 6 when it carries a second App's key (#991), digests and sizes per entry; schema 2 and 3 archives of a PostgreSQL ledger are identity-only and still read) and puts them back with `PlanRestore`/`PlanRecover`, `Execute`, `Finish` and `Abandon`. `internal/pgdump` runs `pg_dump` and `pg_restore`; the archive package is handed it and runs no subprocess. `internal/archivestore` is the S3 hop with no delete. `internal/durablefile` is the one ordering for installing a file something remote will name. The rehearsals are `scripts/gates/dist.sh && scripts/test-restore-rehearsal.sh` and `scripts/gates/dist.sh && scripts/test-postgres-restore-rehearsal.sh`, recorded in `docs/reference/records/restore-rehearsal.md`.
+A deployment is four things and they are useless apart: the ledger, the deployment identity, the GitHub App private key and the node-wire authority. `internal/deployarchive` captures them as one archive (`Manifest`, written at schema 3, or 4 when a PostgreSQL ledger travels as `pg_dump`'s copy, 5 when a token broker holds the App keys, or 6 when it carries a second App's key (#991), or 7 when the deployment serves no GitHub and so carries no App key (ADR-065), digests and sizes per entry; schema 2 and 3 archives of a PostgreSQL ledger are identity-only and still read) and puts them back with `PlanRestore`/`PlanRecover`, `Execute`, `Finish` and `Abandon`. `internal/pgdump` runs `pg_dump` and `pg_restore`; the archive package is handed it and runs no subprocess. `internal/archivestore` is the S3 hop with no delete. `internal/durablefile` is the one ordering for installing a file something remote will name. The rehearsals are `scripts/gates/dist.sh && scripts/test-restore-rehearsal.sh` and `scripts/gates/dist.sh && scripts/test-postgres-restore-rehearsal.sh`, recorded in `docs/reference/records/restore-rehearsal.md`.
 
 Each invariant below is one line here and stated in full, with the incident or measurement behind it, in the reference file its group names. Read the reference before changing anything the invariant covers.
 
@@ -40,6 +40,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 
 - **An archive on the disk it protects is not a backup, and billet owns both ends of one narrow hop.**
 - **The packaged backup directory keeps seven archives, and an older one goes only when the bucket lists it complete.** Fewer when the disk is short: room for two of the newest is kept free (#802).
+- **An idle stop's backup is the bucket's: taken under the lock its stop holds, proved held by the bucket's manifest, never left on the host, and never of a ledger whose keys are files (#2256).**
 - **A remote record may not name a local file that is not durable yet.**
 - **A durable file is not a file nothing else will delete.**
 

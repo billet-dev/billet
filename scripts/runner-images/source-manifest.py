@@ -9,20 +9,23 @@ one row for each installed package:
 
     package  architecture  version  source  source_version  origin  license
 
-origin is each site apt can fetch that exact version from, comma-separated, or
-`none` when only dpkg's own record has it: a package installed from a source the
+origin is each site apt can fetch that exact version from, comma-separated (for
+Ubuntu's, whose source names the image's list of mirrors and no site, every mirror in
+that list, one of which may be behind the others), or `none` when only dpkg's own record has it: a package installed from a source the
 template removed again, such as git from its PPA. license is `gnu` when the
 package's copyright file names a GNU license (GPL, LGPL or AGPL), `other` when it
 names none, and `unclassified` when the package has no readable copyright file;
 it is never a guess that a package is not under a GNU license.
 
 Environment, for tests only:
-  BILLET_SOURCES_DOC  /usr/share/doc, where each package's copyright is read
+  BILLET_SOURCES_DOC      /usr/share/doc, where each package's copyright is read
+  BILLET_SOURCES_MIRRORS  /etc/apt/apt-mirrors.txt, the image's list of mirrors
 """
 
 import os
 import re
 import sys
+import urllib.parse
 
 COLUMNS = ("package", "architecture", "version", "source", "source_version", "origin", "license")
 
@@ -52,10 +55,28 @@ def classify(doc, package):
     return "gnu" if GNU.search(text) else "other"
 
 
-def origins(version):
-    """The sites apt can fetch VERSION from, or none."""
-    sites = sorted({o.site for o in version.origins if o.site and o.archive != "now"})
-    return ",".join(sites) if sites else "none"
+def mirrors(path):
+    """The site of each mirror in the list at PATH; an image without one has none."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            uris = [line.split()[0] for line in f if line.strip() and not line.startswith("#")]
+    except FileNotFoundError:
+        return set()
+    return {urllib.parse.urlsplit(uri).hostname for uri in uris}
+
+
+def origins(version, listed):
+    """The sites apt can fetch VERSION from, or none. LISTED is the mirror list's: a
+    source that names the list (mirror+file:) has no site of its own (#2423)."""
+    sites = set()
+    for o in version.origins:
+        if o.archive == "now":
+            continue
+        if o.site:
+            sites.add(o.site)
+        elif o.origin == "Ubuntu":
+            sites |= listed
+    return ",".join(sorted(sites)) if sites else "none"
 
 
 def field(value):
@@ -73,6 +94,7 @@ def main(argv):
     import apt  # the image's python3-apt, which only the image has
 
     doc = os.environ.get("BILLET_SOURCES_DOC", "/usr/share/doc")
+    listed = mirrors(os.environ.get("BILLET_SOURCES_MIRRORS", "/etc/apt/apt-mirrors.txt"))
     rows = []
     for pkg in apt.Cache():
         if not pkg.is_installed:
@@ -81,7 +103,7 @@ def main(argv):
         # THE NAME AS dpkg's Package FIELD HAS IT, never qualified by an
         # architecture, which is a column of its own.
         rows.append((pkg.shortname, v.architecture, v.version, v.source_name, v.source_version,
-                     origins(v), classify(doc, pkg.shortname)))
+                     origins(v, listed), classify(doc, pkg.shortname)))
     if not rows:
         print("apt reports no installed package, so there is nothing to describe", file=sys.stderr)
         return 1

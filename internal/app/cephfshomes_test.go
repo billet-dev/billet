@@ -29,7 +29,9 @@ const (
 // fakeCephClient is the cluster as CephFSHomes asks it: it answers each Where in turn
 // from wheres (the last answer repeating), and records each revocation.
 type fakeCephClient struct {
-	mu        sync.Mutex
+	mu sync.Mutex
+	// fenced counts the gives that asked their fence (EnsureFenced).
+	fenced    int
 	wheres    []string
 	asked     int
 	revokeErr error
@@ -63,6 +65,21 @@ func (*fakeCephClient) Name(owner agentauth.Owner) string {
 
 func (*fakeCephClient) Entity(name, compute string) string {
 	return "billet-home-homes-billet-" + name + "-" + compute
+}
+
+// EnsureFenced asks ready before anything, as ceph.Homes does before its first change, and is Ensure on its word.
+func (f *fakeCephClient) EnsureFenced(ctx context.Context, owner agentauth.Owner, compute string,
+	ready func(context.Context) error,
+) (agentauth.Home, error) {
+	f.mu.Lock()
+	f.fenced++
+	f.mu.Unlock()
+
+	if err := ready(ctx); err != nil {
+		return agentauth.Home{}, err
+	}
+
+	return f.Ensure(ctx, owner, compute)
 }
 
 func (f *fakeCephClient) Ensure(_ context.Context, owner agentauth.Owner, compute string) (agentauth.Home, error) {
@@ -489,4 +506,33 @@ func TestAHomesConfSnapshotIsRemovedAlone(t *testing.T) {
 	if _, err := os.Stat(filepath.Dir(pinned)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a snapshot alone in its directory left the directory: %v", err)
 	}
+}
+
+// THE ADAPTER HANDS THE CLUSTER'S CLIENT THE CONTROLLER'S OWN FENCE (#2244): a fence that refuses gives nothing, the
+// client asked through it and ensuring nothing.
+func TestTheCephFSHomesAdapterHandsOnTheControllersFence(t *testing.T) {
+	t.Parallel()
+
+	client := &fakeCephClient{wheres: []string{"cephfs 3ca15a40-d93c-4e23-8289-ff75d0d39b85 homes/billet"}}
+	homes := &CephFSHomes{homes: client}
+	refused := errors.New("the claim is lost")
+
+	_, err := homes.HomeFenced(t.Context(), workspace.Workspace{OrganisationID: 9, OwnerID: 10},
+		workspace.Compute{ID: "0123456789abcdef0123456789abcdef"}, func(context.Context) error { return refused })
+
+	client.mu.Lock()
+	fenced, ensured := client.fenced, len(client.ensured)
+	client.mu.Unlock()
+
+	if !errors.Is(err, refused) || fenced != 1 || ensured != 0 {
+		t.Errorf("a give its fence refused: %v, fenced %d, ensured %d; want the refusal, asked once, nothing ensured",
+			err, fenced, ensured)
+	}
+}
+
+// PinWhere answers Where, pinning nothing: a fake has one cluster.
+func (f *fakeCephClient) PinWhere(ctx context.Context) (context.Context, string, error) {
+	where, err := f.Where(ctx)
+
+	return ctx, where, err
 }

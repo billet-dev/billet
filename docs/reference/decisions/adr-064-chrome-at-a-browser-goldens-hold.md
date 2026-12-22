@@ -26,7 +26,7 @@ Part A ([#2164](https://github.com/billet-dev/billet/pull/2164)) records what a 
 - a digest given that is not one;
 - metadata that could not be read.
 
-**A build given no digest compares nothing, and holds as unverified.** Its generation's completion said none: it was imported before part A, or by an image whose billet predates the digest. Such a build takes nothing, as every browser golden's build did before this.
+**A build given no digest compares nothing, and holds as unverified.** Its generation's completion said none: it was imported before part A, or by an image whose billet predates the digest, or its digest was refused, which a completion records apart under `billet.chrome_v1_refused` and `billet check` says (#2168). Such a build takes nothing, as every browser golden's build did before this.
 
 **What the guest said is recorded on the golden as its word.**
 

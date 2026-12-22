@@ -48,7 +48,7 @@ func sideEffects(t *testing.T, fn func()) []string {
 func ledgerWithRow(t *testing.T) string {
 	t.Helper()
 
-	dir := t.TempDir()
+	dir := seededDir(t)
 
 	db, err := Open(t.Context(), dir)
 	if err != nil {

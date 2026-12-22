@@ -40,6 +40,17 @@ type Provisioner interface {
 	RunnerRegistry
 }
 
+// ErrNoScaleSet is a ScaleSetDescriber's answer that GitHub names no scale set of the tier's name.
+var ErrNoScaleSet = errors.New("server: no scale set of the tier's name")
+
+// ScaleSetDescriber looks a tier's scale set up by its name and runner group without making one,
+// answering ErrNoScaleSet when there is none, and refusing one whose labels are not the ones given, as
+// EnsureScaleSet's adoption refuses it. A provisioner that does not is never asked whether its set
+// was made again (#2377).
+type ScaleSetDescriber interface {
+	FindScaleSet(ctx context.Context, name, group string, labels []string) (*ScaleSet, error)
+}
+
 type trustedRunnerGroupValidator interface {
 	ValidateTrustedRunnerGroup(ctx context.Context, group string, wantWorkflows []string) error
 }
@@ -61,7 +72,7 @@ type Server struct {
 	prov  Provisioner
 	tiers []config.Tier
 	log   *slog.Logger
-	// noJobs is a control plane that runs no job at all, `billet dev browsers`' (WithoutJobs):
+	// noJobs is a control plane that runs no job at all (WithoutJobs):
 	// with no tier, Run waits for its stop rather than refusing one.
 	noJobs bool
 	// detailRetention is how long a job's destinations, egress report and guest
@@ -86,6 +97,8 @@ type Server struct {
 	maxCapacity *int
 	// order is the admission order every listener of this control plane shares.
 	order *admissionQueue
+	// handoffs carries a completion between the tiers' listeners after a runs_on swap (#2376).
+	handoffs *handoffs
 	// reapEvery is how often abandoned capacity is reclaimed.
 	reapEvery time.Duration
 	// hurry, when closed, ends every listener's drain wait early.
@@ -177,9 +190,11 @@ type Server struct {
 // ControlPlaneOption configures a Server.
 type ControlPlaneOption func(*Server)
 
-// WithoutJobs is a control plane that runs no job and serves no GitHub target, `billet dev
-// browsers`' alone (#1031), which internal/app sets for that command and nothing else: with no
-// tier, Run waits for its stop. A plane with tiers runs them as any does.
+// WithoutJobs is a control plane that runs no job: `billet dev browsers`' (#1031), and one whose
+// configuration says `server.jobs: false` (#2198), which internal/app sets for those alone: with
+// no tier, Run starts no listener and nothing of GitHub's, but still reaps, retains, delivers
+// owed notices and drives its rollouts, until its stop. A plane with tiers runs them as any does, which the
+// configuration refuses beside `server.jobs: false`.
 func WithoutJobs() ControlPlaneOption {
 	return func(s *Server) { s.noJobs = true }
 }
@@ -466,7 +481,7 @@ func New(
 
 	s := &Server{
 		alloc: a, prov: prov, tiers: tiers, log: log, owner: owner,
-		reapEvery: defaultReapInterval,
+		reapEvery: defaultReapInterval, handoffs: newHandoffs(),
 	}
 
 	for _, opt := range opts {
@@ -500,15 +515,11 @@ func New(
 // both exits ask state.StoppedBy, so a fault joined to the stop, or a
 // cancellation while ctx is still live, is returned.
 func (s *Server) Run(ctx context.Context) error {
-	// A CONTROL PLANE THAT RUNS NO JOB (WithoutJobs) has nothing to listen for, and nothing it
-	// should reconcile: it waits for its stop, and a stop is no fault.
-	if len(s.tiers) == 0 && s.noJobs {
-		<-ctx.Done()
+	// A CONTROL PLANE THAT RUNS NO JOB (WithoutJobs) has nothing to listen for, and nothing it should
+	// reconcile with GitHub; everything else it runs below, as any plane does (runWithoutJobs).
+	jobless := len(s.tiers) == 0 && s.noJobs
 
-		return nil
-	}
-
-	if len(s.tiers) == 0 {
+	if len(s.tiers) == 0 && !jobless {
 		// REPORTED EVEN HERE, and especially here. Removing the LAST tier is the
 		// config edit most likely to strand a scale set, and returning first made
 		// the one case that guarantees an orphan the one case that never named it.
@@ -563,6 +574,10 @@ func (s *Server) Run(ctx context.Context) error {
 		group.Background("rollout starter", func(ctx context.Context) {
 			s.starter.Run(ctx, s.startEvery)
 		})
+	}
+
+	if jobless {
+		return s.runWithoutJobs(ctx, group)
 	}
 
 	sets, targets, err := s.reconcile(ctx)
@@ -665,6 +680,65 @@ func (s *Server) Run(ctx context.Context) error {
 	// live is never a stop: every tier returning a cancellation while nobody
 	// asked this process to stop is a failure, and reporting it as a clean stop
 	// would leave the service manager nothing to restart.
+	if errs := group.Wait(); !allStopped(ctx, errs) {
+		return errors.Join(errs...)
+	}
+
+	return nil
+}
+
+// runWithoutJobs is Run's for a control plane that runs no job (#2198), in the group Run made, its
+// keep-alive and its rollouts already started: no listener and nothing of GitHub's, but what any
+// plane must still do, reaping, retention and owed alert notices, so a plane that ran jobs and was
+// told to run none leaves nothing of them held, and still upgrades.
+func (s *Server) runWithoutJobs(ctx context.Context, group *supervise.Group) error {
+	// REPORTED, as removing the last tier is: a plane told to run no job strands the scale sets
+	// its tiers had, which nothing will listen for or remove (scaleset_provenance.go).
+	if err := s.judgeUndeclaredScaleSets(ctx, nil); err != nil {
+		if state.StoppedBy(ctx, err) {
+			return nil
+		}
+
+		return err
+	}
+
+	// REAPED ONCE BEFORE ANYTHING ELSE, then on its timer, as Run's reconcile does: a job lease
+	// open when its plane was told to run none has no listener renewing it, and only a reap
+	// gives its capacity back.
+	if n, err := s.alloc.Reap(ctx); err != nil {
+		if state.StoppedBy(ctx, err) {
+			return nil
+		}
+
+		return fmt.Errorf("server: reclaim abandoned capacity: %w", err)
+	} else if n > 0 {
+		s.log.Info("reclaimed capacity from leases with no live holder", "leases", n)
+	}
+
+	// WHAT IS OWED TO A DESTINATION IS DELIVERED, and what is owed to one removed given up on;
+	// nothing new is evaluated, since no job runs here.
+	group.Background("alert notices of removed destinations", s.settleRemovedDestinations)
+
+	if s.alerts != nil {
+		for _, name := range slices.Sorted(maps.Keys(s.alerts.Destinations)) {
+			sender := s.alerts.Destinations[name].Sender
+			group.Background("alert delivery to "+name, func(ctx context.Context) {
+				s.deliverAlerts(ctx, name, sender)
+			})
+		}
+	}
+
+	group.Background("job detail retention", s.retireJobDetail)
+	group.Background("test results retention", s.retireTestResults)
+	group.Background("usage numbering", s.numberUsage)
+	group.Background("job run windows", s.deriveRunWindows)
+
+	group.Essential(func(ctx context.Context) error {
+		s.reapPeriodically(ctx)
+
+		return nil
+	})
+
 	if errs := group.Wait(); !allStopped(ctx, errs) {
 		return errors.Join(errs...)
 	}
@@ -903,10 +977,9 @@ func (s *Server) runTier(ctx context.Context, t *config.Tier, set *ScaleSet, pro
 	if reader, ok := prov.(RunEvidence); ok {
 		evidence = reader
 	}
+	session := s.sessionOpts(t, set, prov)
 	opts := append(s.listenerOpts(prov), WithCachePublication(t.EffectiveCache(), evidence),
-		WithSessionReopen(func(ctx context.Context) (Session, error) {
-			return s.openSession(ctx, t, set, prov)
-		}),
+		session[0], session[1], session[2], // every one of sessionOpts', which TestEverySessionOptReachesRunTier holds
 		WithPoolLaunchBatch(poolLaunchBatchFor(t)), WithHoldOnFailure(t.HoldDuration()))
 	if !s.foregroundLaunches {
 		opts = append(opts, WithBackgroundLaunches())
@@ -986,6 +1059,13 @@ func (s *Server) openSession(ctx context.Context, t *config.Tier, set *ScaleSet,
 				"to expire it. Queued jobs are not lost while this waits",
 				"tier", t.Label, "runs_on", t.ScaleSetName(), "attempt", attempt, "retry-in", wait)
 		default:
+			// A SET MADE AGAIN UNDER A NEW ID (#2377) is served under it, proved by GitHub naming a set of
+			// the tier's name with another id, never by the open's error, whose words are not measured:
+			// the set the tier opened on is gone, and GitHub gives its jobs to the new one.
+			if s.followRemadeScaleSet(ctx, t, set, prov) {
+				continue
+			}
+
 			return nil, fmt.Errorf("server: open session for tier %s: %w", t.Label, err)
 		}
 
@@ -1002,6 +1082,85 @@ func (s *Server) openSession(ctx context.Context, t *config.Tier, set *ScaleSet,
 			return nil, ctx.Err()
 		case <-timer.C:
 		}
+	}
+}
+
+// followRemadeScaleSet moves a tier to its scale set when GitHub names one of the tier's name with an
+// id other than the one it opened on, recording it as the tier's before it does, as a start records
+// it, so a teardown removes the set billet serves. Anything else (no describer, nothing by the name,
+// the same id, a lookup or a record that failed) moves nothing, and the open fails as before.
+func (s *Server) followRemadeScaleSet(ctx context.Context, t *config.Tier, set *ScaleSet, prov Provisioner) bool {
+	describer, ok := prov.(ScaleSetDescriber)
+	if !ok {
+		return false
+	}
+
+	// THE LABELS A START ADOPTS A SET BY (reconcile's EnsureScaleSet), so a running plane and a
+	// restarted one take the same set or neither.
+	found, err := describer.FindScaleSet(ctx, t.ScaleSetName(), t.RunnerGroup, []string{t.ScaleSetName()})
+
+	switch {
+	case errors.Is(err, ErrNoScaleSet):
+		s.log.Warn("GitHub names no scale set of this tier's name, so the tier's set was deleted and not made "+
+			"again; this tier gets no work until it is, and a restart makes it again", "tier", t.Label,
+			"runs_on", t.ScaleSetName(), "scale_set", set.ID)
+
+		return false
+	case err != nil:
+		s.log.Warn("could not read whether this tier's scale set was made again under a new id; it is asked "+
+			"again", "tier", t.Label, "runs_on", t.ScaleSetName(), "scale_set", set.ID, "error", err)
+
+		return false
+	case found == nil:
+		return false
+	case found.ID == set.ID || found.ID == 0:
+		return false
+	}
+
+	if s.completionStore != nil && len(s.targets) > 0 {
+		// A TIER WHOSE TARGET DOES NOT RESOLVE records nothing under no owner, and moves nothing.
+		target, resolved := s.targetFor(t)
+		if !resolved {
+			return false
+		}
+
+		if err := s.completionStore.RecordScaleSet(ctx, state.ScaleSetRecord{
+			Target: target.Config.Path(), RunnerGroup: found.Group, Label: t.ScaleSetName(), ID: found.ID,
+		}); err != nil {
+			s.log.Error("this tier's scale set was made again under a new id, and it could not be recorded, so "+
+				"this tier is not moved to it; it is asked again", "tier", t.Label,
+				"runs_on", t.ScaleSetName(), "was", set.ID, "now", found.ID, "error", err)
+
+			return false
+		}
+	}
+
+	s.log.Warn("this tier's scale set was made again under a new id; serving it under that id, and the "+
+		"assignments kept for the old one are forgotten, as GitHub gives their jobs to the new one",
+		"tier", t.Label, "runs_on", t.ScaleSetName(), "was", set.ID, "now", found.ID)
+
+	set.ID, set.Group = found.ID, found.Group
+
+	return true
+}
+
+// sessionOpts is how a tier's listener opens its sessions, through openSession on the tier's set,
+// which set the last of them was opened on, and the check whether that set was made again (#2377).
+// The set is written by openSession, on the goroutine the listener's reopen runs it on and hands its
+// answer back from, and by the check, on the poll goroutine, never at once: the listener asks the
+// check only while no recovery, and so no open, is under way.
+func (s *Server) sessionOpts(t *config.Tier, set *ScaleSet, prov Provisioner) [3]Option {
+	return [3]Option{
+		WithSessionReopen(func(ctx context.Context) (Session, error) {
+			return s.openSession(ctx, t, set, prov)
+		}),
+		WithScaleSetSource(func() int { return set.ID }),
+		// AND ASKED WHILE ITS SESSION STILL ANSWERS: a session open on a deleted set goes on
+		// answering empty polls, so no failed poll says the set was made again (D1, 2026-12-20).
+		// Run on the poll goroutine, as openSession is on a reopen the recovery waits for.
+		WithRemadeCheck(func(ctx context.Context) bool {
+			return s.followRemadeScaleSet(ctx, t, set, prov)
+		}),
 	}
 }
 
@@ -1022,7 +1181,7 @@ func (s *Server) listenerOpts(prov Provisioner) []Option {
 	// ALWAYS, and shared: fairness between tiers is a property of the set of
 	// listeners, so a control plane that handed some of them a queue and not
 	// others would be fair about part of its fleet.
-	opts = append(opts, WithAdmissionQueue(s.order))
+	opts = append(opts, WithAdmissionQueue(s.order), WithHandoffs(s.handoffs))
 
 	if s.listenerTimings != nil {
 		opts = append(opts, WithTimings(s.listenerTimings))

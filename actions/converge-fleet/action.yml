@@ -47,9 +47,25 @@ inputs:
     required: false
     default: ""
   reach:
-    description: "`none` (the runner can already reach the hosts) or `cloudflare-warp` (enrol as a WARP client with a service token)"
+    description: >-
+      `none` (the runner can already reach the hosts), `cloudflare-warp` (enrol as a WARP
+      client with a service token), or `aws-ssm` (reach EC2 instances through AWS Systems
+      Manager sessions under the caller's own AWS role, assumed before this action;
+      converge-aws-ssm makes the role, the transfer bucket and its key)
     required: false
     default: none
+  aws-ssm-bucket:
+    description: >-
+      reach aws-ssm: converge-aws-ssm's transfer bucket (its transfer_bucket output),
+      given with aws-ssm-kms-key; leave both empty where the inventory names them
+    required: false
+    default: ""
+  aws-ssm-kms-key:
+    description: >-
+      reach aws-ssm: the transfer bucket's KMS key alias (converge-aws-ssm's
+      transfer_bucket_kms_key output)
+    required: false
+    default: ""
   cloudflare-team-name:
     description: The Zero Trust team name (reach cloudflare-warp)
     required: false
@@ -118,6 +134,11 @@ runs:
       shell: bash
       run: "${{ github.action_path }}/install-ansible.sh"
 
+    - name: Install what an SSM session needs, each pinned and the plugin verified
+      if: ${{ inputs.reach == 'aws-ssm' }}
+      shell: bash
+      run: "${{ github.action_path }}/install-aws-ssm.sh"
+
     - name: Join the Zero Trust network as a service-token device
       if: ${{ inputs.reach == 'cloudflare-warp' }}
       shell: bash
@@ -136,6 +157,8 @@ runs:
         BILLET_PLAYBOOK: ${{ inputs.playbook }}
         BILLET_KNOWN_HOSTS: ${{ inputs.known-hosts }}
         BILLET_REACH: ${{ inputs.reach }}
+        BILLET_AWS_SSM_BUCKET: ${{ inputs.aws-ssm-bucket }}
+        BILLET_AWS_SSM_KMS_KEY: ${{ inputs.aws-ssm-kms-key }}
         BILLET_SSH_PRIVATE_KEY: ${{ inputs.ssh-private-key }}
         BILLET_ENVIRONMENT: ${{ inputs.environment }}
         BILLET_GITHUB_APP_PRIVATE_KEY: ${{ inputs.github-app-private-key }}
@@ -156,6 +179,13 @@ runs:
         BILLET_INVENTORY: ${{ inputs.inventory }}
         BILLET_LIMIT: ${{ inputs.limit }}
       run: "${{ github.action_path }}/release-guard.sh"
+
+    # AFTER THE RELEASE, which opens sessions of its own, and on every path: a
+    # cancelled run is the one whose sessions nothing else ends.
+    - name: End the SSM sessions this run left open
+      if: ${{ always() && inputs.reach == 'aws-ssm' }}
+      shell: bash
+      run: "${{ github.action_path }}/end-ssm-sessions.sh"
 
     - name: Leave nothing behind
       if: ${{ always() }}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A microVM needs things that are scarce on a host rather than derivable from its
@@ -44,6 +45,112 @@ import (
 // tell their jails apart afterwards.
 func (p *Provider) claimsDir(kind string) string {
 	return filepath.Join(p.cfg.ChrootBase, ".billet-"+kind)
+}
+
+// UIDClaimedIn says whether a live uid claim under chrootBase holds a uid in [minUID,
+// minUID+count): what a node registering a new jail-uid range asks of the range it held
+// before (#1336), since its microVMs may still run as that range's uids. A claim is live
+// while the jail it names is under one of the base's exec directories, or its lifecycle
+// record stands, which a teardown whose cgroup would not go leaves (#1403): one with
+// neither, left by a crash, holds nothing a microVM runs as, and is reaped only by a launch
+// walking its range, which the old range no longer is. No claims directory holds none; a
+// name that is neither a uid nor a claim's staging, or a claim it cannot judge, is
+// could-not-tell.
+func UIDClaimedIn(chrootBase string, minUID, count int) (bool, error) {
+	dir := filepath.Join(chrootBase, ".billet-uids")
+
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("firecracker: list the uid claims under %s: %w", dir, err)
+	}
+
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".staging-") {
+			continue
+		}
+
+		uid, err := strconv.Atoi(e.Name())
+		if err != nil || strconv.Itoa(uid) != e.Name() {
+			return false, fmt.Errorf("firecracker: %s under %s is not a uid's claim", e.Name(), dir)
+		}
+
+		if uid < minUID || uid >= minUID+count {
+			continue
+		}
+
+		live, err := claimedJailIsThere(chrootBase, filepath.Join(dir, e.Name()))
+		if err != nil || live {
+			return true, err
+		}
+	}
+
+	return false, nil
+}
+
+// claimedJailIsThere says whether the jail a claim names is under one of chrootBase's exec
+// directories, each a directory whose name holds "firecracker", as the jailer names them.
+func claimedJailIsThere(chrootBase, claim string) (bool, error) {
+	raw, err := os.ReadFile(claim)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("firecracker: read the claim %s: %w", claim, err)
+	}
+
+	jailID := strings.TrimSpace(string(raw))
+	if _, ours := provider.LeaseOf(jailID); !ours {
+		return false, fmt.Errorf("firecracker: the claim %s names no jail", claim)
+	}
+
+	// ONE NAME, NEVER A PATH: a claim's id is read from a file, and LeaseOf holds only its
+	// prefix, so it is looked up as a single name beneath the base, which os.Root refuses
+	// to leave.
+	if strings.ContainsAny(jailID, `/\`) || jailID == "." || jailID == ".." {
+		return false, fmt.Errorf("firecracker: the claim %s names no jail", claim)
+	}
+
+	base, err := os.OpenRoot(chrootBase)
+	if err != nil {
+		return false, fmt.Errorf("firecracker: open %s: %w", chrootBase, err)
+	}
+
+	defer base.Close()
+
+	// OR ITS LIFECYCLE RECORD, as reapClaim keeps a claim for (#1403): a teardown whose jail went but
+	// whose cgroup would not still owes the uid, and a process of it may still run as that uid.
+	if _, err := base.Lstat(lifecycleDirName + "/" + jailID); err == nil {
+		return true, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("firecracker: look for %s's lifecycle record: %w", claim, err)
+	}
+
+	execs, err := os.ReadDir(chrootBase)
+	if err != nil {
+		return false, fmt.Errorf("firecracker: list %s: %w", chrootBase, err)
+	}
+
+	for _, x := range execs {
+		if !x.IsDir() || !strings.Contains(x.Name(), "firecracker") {
+			continue
+		}
+
+		_, err := base.Lstat(x.Name() + "/" + jailID)
+		if err == nil {
+			return true, nil
+		}
+
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, fmt.Errorf("firecracker: look for %s's jail: %w", claim, err)
+		}
+	}
+
+	return false, nil
 }
 
 // lockClaims serializes every reading-then-deleting of a claim on the host.
@@ -303,7 +410,19 @@ func (p *Provider) reapClaim(claim string) bool {
 		return false
 	}
 
-	if _, found, err := p.findJail(strings.TrimSpace(string(raw))); err != nil || found {
+	holder := strings.TrimSpace(string(raw))
+
+	if _, found, err := p.findJail(holder); err != nil || found {
+		return false
+	}
+
+	// NOR ANYTHING WHOSE HOLDER STILL HAS ITS LIFECYCLE RECORD: a cleanup that finishes a teardown its
+	// jail is gone from still owes it. A tap's name until its guest's rules are off (#1344), since a
+	// launch drawing it meanwhile would clear them at its attach; and a uid or a CPU until its cgroup
+	// is removed (#1403), the promise its teardown made by stopping before its claims when that would
+	// not go. The record is written before any claim and removed only after the release, so it marks a
+	// cleanup that still owes what it names; one that cannot be read keeps it too.
+	if _, err := os.Lstat(p.lifecycleFile(holder)); !errors.Is(err, os.ErrNotExist) {
 		return false
 	}
 
@@ -754,6 +873,10 @@ type captureRecord struct {
 	Chrome string `json:"chrome,omitempty"`
 	Disk   string `json:"disk,omitempty"`
 	Record string `json:"record,omitempty"`
+	// RootBytes is the size of the builder's root as the capture read it while its VMM held it
+	// (provider.SnapshotEvidence.RootBytes, #516), so a capture asked again answers it without
+	// reading a device that may since be another's.
+	RootBytes int64 `json:"root_bytes,omitempty"`
 }
 
 // browserBuildRecord is a browser golden's build (#1109): the generation its root was cloned from,
@@ -858,15 +981,18 @@ func (p *Provider) claimResources(ctx context.Context, j jail) (resources, error
 		return resources{}, errors.Join(err, p.releaseUID(uid, j.id))
 	}
 
+	// A FAILURE PAST HERE RELEASES WHAT WAS CLAIMED, under the lock still held: the launch removes
+	// the jail, and its lifecycle record keeps the reaper from taking them (#1403), so only the
+	// next listing's cleanup would.
 	tap, err := p.claimTap(ctx, j)
 	if err != nil {
-		return resources{}, err
+		return resources{}, errors.Join(err, p.releaseUID(uid, j.id))
 	}
 
 	res.Tap = tap
 
 	if err := p.writeResources(j, res); err != nil {
-		return resources{}, err
+		return resources{}, errors.Join(err, p.releaseResourcesLocked(res, j.id))
 	}
 
 	return res, nil
@@ -968,13 +1094,25 @@ func (p *Provider) claimedBy(jailID string) (resources, error) {
 
 // releaseOrphaned takes back what a microVM held after its jail is gone.
 func (p *Provider) releaseOrphaned(ctx context.Context, res resources, jailID string) error {
+	_, err := p.releaseOrphanedHolding(ctx, res, jailID, false)
+
+	return err
+}
+
+// releaseOrphanedHolding is releaseOrphaned keeping the tap's claim where holdTap says, for a caller
+// that lets it go once the guest's rules are off (#1344): it answers the tap it would have released,
+// and so the caller may, and none where its removal kept the name (a device that is not billet's,
+// or one that would not go), which stays claimed as it would have.
+func (p *Provider) releaseOrphanedHolding(ctx context.Context, res resources, jailID string,
+	holdTap bool,
+) (string, error) {
 	if res.zero() {
-		return nil
+		return "", nil
 	}
 
 	unlock, err := p.lockClaims(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer unlock()
 
@@ -998,7 +1136,12 @@ func (p *Provider) releaseOrphaned(ctx context.Context, res resources, jailID st
 	linkKeep, linkErr := p.removeWorkspaceLink(ctx, res.Tap, jailID)
 	keep = keepEither(keep, linkKeep)
 
-	return errors.Join(err, linkErr, p.releaseResourcesLocked(releasable(res, keep), jailID))
+	var held string
+	if holdTap && keep.Tap == "" && err == nil && linkErr == nil {
+		held, keep = res.Tap, keepEither(keep, resources{Tap: res.Tap})
+	}
+
+	return held, errors.Join(err, linkErr, p.releaseResourcesLocked(releasable(res, keep), jailID))
 }
 
 // keepEither is what either of two teardown decisions says must stay claimed.

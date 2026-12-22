@@ -37,9 +37,9 @@ fi
 # archive (actions/runner-images' configure-apt-sources.sh); fetched from the archive
 # instead, the postgres set came at 341 to 354 kB/s on those runners (2026-12-09).
 # A host with no list keeps the rehearsal's own sources, and so does one whose first
-# mirror does not answer in ten seconds: apt's mirror method waits out each file's
-# connection timeout on a dead mirror before it moves on, which ran past the update's
-# five minutes on testenv (2026-12-09).
+# mirror does not answer in ten seconds: a list whose first mirror was dead ran past the
+# update's five minutes on testenv (2026-12-09). apt-mirrors.sh has since turned off the
+# delay that hung it, and a dead first mirror would still cost a timeout.
 apt_mirrors=${BILLET_REHEARSAL_APT_MIRRORS:-/etc/apt/apt-mirrors.txt}
 mirrors_volume=
 if [ -r "${apt_mirrors}" ]; then
@@ -57,5 +57,6 @@ docker run --rm --platform "linux/${package_arch}" \
     --volume "${deb_path}:/tmp/billet.deb:ro" \
     --volume /etc/ssl/certs/ca-certificates.crt:/usr/local/share/billet-host-ca.crt:ro \
     ${mirrors_volume} \
+    --volume "$(pwd)/scripts/apt-mirrors.sh:/usr/local/lib/billet-apt-mirrors.sh:ro" \
     --volume "$(pwd)/scripts/restore-rehearsal.sh:/tmp/restore-rehearsal.sh:ro" \
     ubuntu:24.04 sh /tmp/restore-rehearsal.sh

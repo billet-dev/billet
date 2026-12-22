@@ -321,6 +321,22 @@ func (*postgresBackend) bookkeepingTableExists(ctx context.Context, q Querier) (
 	return exists, nil
 }
 
+// bindingTableExists answers whether the deployment binding's table is there in this ledger's own schema,
+// current_schema(), where its bookkeeping and its lock are: a table of another schema on the search path is not
+// this ledger's, and the binding's unqualified read resolves to this schema's first.
+func (*postgresBackend) bindingTableExists(ctx context.Context, q Querier) (bool, error) {
+	var exists bool
+
+	//billet:ignore rawsql // to_regclass reads the catalogue, which is not in sqlc's
+	err := q.QueryRowContext(ctx,
+		`SELECT to_regclass(format('%I.deployment_binding', current_schema())) IS NOT NULL`).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("inspect the ledger's schema for its deployment binding: %w", err)
+	}
+
+	return exists, nil
+}
+
 // userTables lists the ledger's own tables.
 //
 // SCOPED TO current_schema(), because a deployment may share a database with
@@ -440,6 +456,20 @@ func isPGState(err error, states ...string) bool {
 // change it.
 func (*postgresBackend) writeTxOptions() *sql.TxOptions {
 	return &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+}
+
+// readTxOptions begins every read at READ ONLY, REPEATABLE READ, stated in the BEGIN and
+// never inherited from default_transaction_isolation (#1098).
+//
+// ONE SNAPSHOT FOR EVERY READ OF A VIEW, which is what a View promises its caller: at READ
+// COMMITTED, a stock server's default, each statement takes its own, and two reads of one
+// View could straddle a writer's commit, the first seeing the ledger before it and the
+// second after. A read decides nothing it writes, so the snapshot taken at its first
+// statement is the one it should hold, unlike a write's (writeTxOptions). READ ONLY, which
+// never meets a serialization failure, and which refuses a write whatever the session's
+// default_transaction_read_only was set to.
+func (*postgresBackend) readTxOptions() *sql.TxOptions {
+	return &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
 }
 
 // beginWrite takes a transaction-scoped advisory lock, and it is what makes this

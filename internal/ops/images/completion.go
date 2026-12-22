@@ -16,6 +16,7 @@ import (
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/guestbrowser"
 	"github.com/billet-dev/billet/internal/imagesource"
 	"github.com/billet-dev/billet/internal/loopdev"
 	"github.com/billet-dev/billet/internal/provider"
@@ -171,6 +172,8 @@ var errCompletionLeftAttached = errors.New("the completion's loop device could n
 type completion struct {
 	Installed map[string]string
 	Chrome    string
+	// ChromeRefused is a completion whose digest of Chrome's directory was refused (#2168).
+	ChromeRefused bool
 }
 
 // completeImage installs plan.Install into the root filesystem at raw, through a
@@ -190,6 +193,11 @@ func completeImage(
 
 	store, err := openCompletionStore(cfg)
 	if err != nil {
+		return completion{}, err
+	}
+
+	// ONE CLUSTER FOR THE WHOLE COMPLETION (#2369): its root made, imported and cleaned up in that cluster alone.
+	if ctx, err = pinStore(ctx, store); err != nil {
 		return completion{}, err
 	}
 
@@ -442,6 +450,11 @@ func runCompletion(
 		return completion{}, true, err
 	}
 
+	// ITS DISK HELD TO THE COMPLETION'S STORE (#2397) before anything of it is cleaned up or launched.
+	if ctx, err = pinTo(ctx, prov); err != nil {
+		return completion{}, true, fmt.Errorf("billet images pull: %w", err)
+	}
+
 	lease, err := probeLeaseID(deployment)
 	if err != nil {
 		return completion{}, true, err
@@ -486,6 +499,7 @@ func runCompletion(
 			return err
 		},
 		silent: "so nothing was installed into the image and it has not been imported",
+		kept:   lock.named,
 	}
 
 	result := runGuestProbe(ctx, env, prov, cfg.Node.Firecracker.Bridge,
@@ -548,9 +562,9 @@ func refuseIncomplete(ctx context.Context, store componentsReader, command, imag
 	}
 
 	if missing, _ := completionGap(record, found, accepted); len(missing) > 0 {
-		return fmt.Errorf("%s: %s@%s lacks %s, which this deployment accepts, so it is not marked "+
+		return imageFailed(fmt.Errorf("%s: %s@%s lacks %s, which this deployment accepts, so it is not marked "+
 			"verified; `billet images pull` completes a new generation of the image",
-			command, image, generation, strings.Join(missing, ", "))
+			command, image, generation, strings.Join(missing, ", ")))
 	}
 
 	return nil
@@ -573,11 +587,14 @@ func completionCommand(addr string, components []string) string {
 func completionScript(addr string, components []string, dev, mnt, report string) string {
 	// CHROME'S DIRECTORY DIGESTED BY THE IMAGE'S OWN BILLET, chrooted into it once its completer
 	// ran (#1109), so the digest a fork's hold takes later is billet's version 1 over the
-	// same paths. An image whose billet predates the digest prints none, and reports none.
+	// same paths. Its status is read at once, before anything else runs (#2168): a digest only on
+	// 0, a refusal only on guestbrowser.DigestExitRefused, and anything else, an image whose
+	// billet predates the digest or one that could not run, reports nothing.
 	digest := ""
 	if slices.Contains(components, string(config.ComponentGoogleChrome)) {
 		digest = `
-	chrome=$(sudo chroot "$mnt" ` + guestBillet + ` guest browser digest --version 1 2>/dev/null) || chrome=`
+	chrome=$(sudo chroot "$mnt" ` + guestBillet + ` guest browser digest --version 1 2>/dev/null)
+	chromestatus=$?`
 	}
 
 	return `set -u
@@ -585,6 +602,7 @@ dev=` + dev + `
 mnt=` + mnt + `
 report=` + report + `
 chrome=
+chromestatus=
 prepare() {
 	sudo mkdir -p "$mnt" || return 1
 	sudo mount "$dev" "$mnt" || return 1
@@ -612,9 +630,10 @@ fi
 	echo "prepared=$prepared"
 	echo "unmounted=$unmounted"
 	echo "fsck=$fsck"
-	case $chrome in
-	'' | *[!0-9a-f]*) ;;
-	*) [ "${#chrome}" -eq 64 ] && echo "chrome=$chrome" ;;
+	case $chromestatus:$chrome in
+	0: | 0:*[!0-9a-f]*) ;;
+	0:*) [ "${#chrome}" -eq 64 ] && echo "chrome=$chrome" ;;
+	` + fmt.Sprint(guestbrowser.DigestExitRefused) + `:*) echo "chrome_refused=1" ;;
 	esac
 	sudo cat "$report" 2>/dev/null | grep -E '^(installed|failed|why)=' | head -n ` +
 		fmt.Sprint(maxReportLines) + `
@@ -655,7 +674,7 @@ func checkCompletionReport(body, secret string, plan completionPlan) (completion
 	}
 
 	installed, err := checkCompleterLines(fields, plan,
-		[]string{"jit", "prepared", "unmounted", "fsck", "chrome", "installed", "failed", "why"})
+		[]string{"jit", "prepared", "unmounted", "fsck", "chrome", "chrome_refused", "installed", "failed", "why"})
 	if err != nil {
 		return completion{}, err
 	}
@@ -674,6 +693,21 @@ func checkCompletionReport(body, secret string, plan completionPlan) (completion
 	case len(chrome) == 1:
 		if _, ok := installed[string(config.ComponentGoogleChrome)]; ok {
 			done.Chrome = chrome[0]
+		}
+	}
+
+	// A DIGEST REFUSED (#2168), kept only once Chrome was installed, since a directory a failed
+	// install never made refuses it too, and never beside a digest.
+	switch refused := fields["chrome_refused"]; {
+	case len(refused) > 1 || (len(refused) == 1 && refused[0] != "1"):
+		return completion{}, errors.New("billet images pull: the completion reported a refused digest of " +
+			"Chrome's directory in a form it does not take")
+	case len(refused) == 1 && len(fields["chrome"]) > 0:
+		return completion{}, errors.New("billet images pull: the completion reported both a digest of " +
+			"Chrome's directory and its refusal")
+	case len(refused) == 1:
+		if _, ok := installed[string(config.ComponentGoogleChrome)]; ok {
+			done.ChromeRefused = true
 		}
 	}
 

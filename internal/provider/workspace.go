@@ -507,6 +507,27 @@ type WorkspaceHost interface {
 	CheckoutMayHoldData(ctx context.Context, volume string) (bool, error)
 }
 
+// WorkspaceVolumeSizer is a WorkspaceHost that says the size it creates a workspace's checkout
+// at (#516), which its node registers: the ceiling of what a checkout it creates may hold,
+// since it is never resized. A host without it says no size.
+type WorkspaceVolumeSizer interface {
+	WorkspaceHost
+
+	// WorkspaceVolumeBytes is the size, in bytes, a checkout this host creates is created at.
+	WorkspaceVolumeBytes() int64
+}
+
+// LostRootDiscarder is a WorkspaceHost that discards the root disk another host of its store was lost with (#2336).
+type LostRootDiscarder interface {
+	WorkspaceHost
+
+	// DiscardLostRoot removes compute's root disk from this host's store, and the snapshots of generations with
+	// it, answering nil only once the store itself says the disk is gone. It refuses, changing nothing, while
+	// this host holds the compute, while anything has the disk open or was cloned from it, while it carries a
+	// snapshot not named, and wherever any of those cannot be told. Idempotent.
+	DiscardLostRoot(ctx context.Context, compute string, generations []string) error
+}
+
 // WorkspaceGenerationDiscarder is a WorkspaceHost that discards a workspace's generations alone,
 // its checkout kept (#1688): a recovery's, before the workspace starts again on that checkout. A
 // node asked to keep the checkout of a backend without it refuses, never discarding the checkout.

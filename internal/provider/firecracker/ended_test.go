@@ -99,6 +99,8 @@ func TestListReportsEndedOnlyForAnExitedVMM(t *testing.T) {
 			}))
 
 			_, vmm := h.launch(t)
+			// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+			h.asAnOlderBilletsJail(t, theInstance)
 			j := h.p.jailFor(theInstance)
 
 			if err := os.MkdirAll(filepath.Dir(j.pidFile()), 0o700); err != nil {

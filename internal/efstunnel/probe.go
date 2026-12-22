@@ -13,6 +13,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/billet-dev/billet/internal/deadline"
 )
 
 // A NODE'S PROOF THAT IT REACHES ITS EFS HOMES (#1184): for every mount target, a
@@ -89,11 +91,18 @@ func (t *Tunnel) Probe(ctx context.Context) ([]ProbeResult, error) {
 
 	// A PROBE ITS CALLER GAVE UP ON IS NO OBSERVATION: what ran out were the caller's, not
 	// the targets', and its timeouts would replace an answer that was.
-	if err := ctx.Err(); err != nil {
+	if err := ended(ctx, time.Now()); err != nil {
 		return nil, err
 	}
 
 	return out, nil
+}
+
+// ended is ctx's end as of now, by its deadline's time as well as by the context (#2310): see
+// deadline.Passed. A deadline from a wall time is compared by the wall clock, which a step can
+// move; every caller's is a timeout.
+func ended(ctx context.Context, now time.Time) error {
+	return deadline.Passed(ctx, now)
 }
 
 // probeOne is one target's outcome: "" for a NULL call answered with success.
@@ -130,9 +139,10 @@ func (t *Tunnel) probeOne(ctx context.Context, target netip.Addr, conf *tls.Conf
 	return ""
 }
 
-// timedOut is ProbeTimeout once the probe's bound has passed, and reason otherwise.
+// timedOut is ProbeTimeout once the probe's bound has passed, by its context or by its
+// deadline's time (ended), and reason otherwise.
 func timedOut(ctx context.Context, reason string) string {
-	if ctx.Err() != nil {
+	if ended(ctx, time.Now()) != nil {
 		return ProbeTimeout
 	}
 

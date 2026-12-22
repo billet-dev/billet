@@ -73,6 +73,22 @@ func (p *Provider) workspaceVolumes() (WorkspaceVolumes, error) {
 	return volumes, nil
 }
 
+var _ provider.WorkspaceVolumeSizer = (*Provider)(nil)
+
+// WorkspaceVolumeBytes is the size a checkout this node creates is created at, its
+// node.firecracker.workspace_volume (#516): every claim of a checkout here asks for it.
+func (p *Provider) WorkspaceVolumeBytes() int64 {
+	return wholeMiB(int64(p.cfg.WorkspaceVolume))
+}
+
+// wholeMiB is bytes rounded up to a whole MiB, the size the store creates a volume asked for
+// bytes at.
+func wholeMiB(bytes int64) int64 {
+	const mib = int64(1) << 20
+
+	return (bytes + mib - 1) / mib * mib
+}
+
 // WorkspaceReady is nil when this node can start a workspace now: a range for its
 // veths, an egress host that can apply its list, the routes and the host's rules
 // around every workspace proved in force, a root disk that restores goldens and one
@@ -282,6 +298,7 @@ func (p *Provider) launchWorkspaceOnce(
 		secrets            provider.SecretsOutcome
 		tokenUnsupported   bool
 		persistUnsupported bool
+		checkoutBytes      int64
 	)
 
 	// A CLONE ONLY BESIDE A TOKEN (#1150): without one nothing proves the repository the
@@ -293,7 +310,7 @@ func (p *Provider) launchWorkspaceOnce(
 
 	if err := p.attachCheckout(ctx, spec.Name, spec.Workspace.Volume, spec.Workspace.WorkspaceID,
 		spec.Workspace.Deliveries, clone, spec.Workspace.Fork, spec.Workspace.OwnerID,
-		len(spec.Workspace.HomePersist) > 0, &secrets, &tokenUnsupported, &persistUnsupported); err != nil {
+		len(spec.Workspace.HomePersist) > 0, &secrets, &tokenUnsupported, &persistUnsupported, &checkoutBytes); err != nil {
 		// ANOTHER WORKSPACE'S VMM IS NOT THIS LAUNCH'S TO END: it is refused and left as it is.
 		// NOR IS A FORK WHOSE SECRETS OR HOME WERE NOT ANSWERED (#1008, #513): released,
 		// proved and held at its checkout, it is asked again, never ended and answered as one
@@ -326,6 +343,7 @@ func (p *Provider) launchWorkspaceOnce(
 	}
 
 	inst.Secrets, inst.TokenUnsupported, inst.HomePersistUnsupported = secrets, tokenUnsupported, persistUnsupported
+	inst.CheckoutBytes = checkoutBytes
 
 	return inst, nil
 }
@@ -512,7 +530,7 @@ func (p *Provider) vmmEnded(j jail, cgroup cgroupState) bool {
 // recorded attachment the slot still holds only delivers and tells the guest again.
 func (p *Provider) attachCheckout(ctx context.Context, name, volume, workspaceID string,
 	deliveries provider.WorkspaceDeliveries, clone *provider.CheckoutClone, fork *provider.CheckoutFork, ownerID int64,
-	persist bool, secrets *provider.SecretsOutcome, tokenUnsupported, persistUnsupported *bool,
+	persist bool, secrets *provider.SecretsOutcome, tokenUnsupported, persistUnsupported *bool, checkoutBytes *int64,
 ) error {
 	volumes, err := p.workspaceVolumes()
 	if err != nil {
@@ -696,6 +714,8 @@ func (p *Provider) attachCheckout(ctx context.Context, name, volume, workspaceID
 	if err != nil {
 		return fmt.Errorf("firecracker: read the size of the checkout of %s at %s: %w", name, device, err)
 	}
+
+	*checkoutBytes = size
 
 	// A CREATE'S CLONE IS ASKED FOR BEFORE THE CHECKOUT IS MARKED (#1150), so it is in the
 	// metadata before the guest is told its checkout, after which the agent reads it; a
@@ -1076,6 +1096,34 @@ func (p *Provider) DiscardGenerations(ctx context.Context, workspace, volume str
 	return nil
 }
 
+// LostRoots is a root disk whose store discards, by name, one another host was lost with (#2336).
+type LostRoots interface {
+	DiscardLostRoot(ctx context.Context, compute, deployment string, generations []string) error
+}
+
+// DiscardLostRoot implements provider.LostRootDiscarder.
+func (p *Provider) DiscardLostRoot(ctx context.Context, compute string, generations []string) error {
+	if !isLeaseID(compute) {
+		return fmt.Errorf("firecracker: %s does not name a compute", bounded(compute))
+	}
+
+	// NOT WHILE THIS HOST HOLDS IT: a host that came back is its own compute's, whose teardown discards the disk.
+	switch _, held, err := p.findJail(provider.InstanceName(compute)); {
+	case err != nil:
+		return fmt.Errorf("firecracker: could not tell whether this node holds %s, so its root is not discarded: %w",
+			compute, err)
+	case held:
+		return fmt.Errorf("firecracker: this node holds %s, so its root is discarded by its own teardown", compute)
+	}
+
+	roots, ok := p.disk.(LostRoots)
+	if !ok {
+		return errors.New("firecracker: this node's root disk cannot discard one another host was lost with")
+	}
+
+	return roots.DiscardLostRoot(ctx, compute, p.owner, generations)
+}
+
 // discardGenerations removes each of workspace's generations on this node, its disks first and
 // then its files, under the checkout's lock its caller holds: a disk discard that fails leaves
 // the files, and is asked again.
@@ -1114,4 +1162,47 @@ func (p *Provider) discardGenerations(ctx context.Context, workspace, volume str
 var (
 	_ provider.WorkspaceSuspender           = (*Provider)(nil)
 	_ provider.WorkspaceGenerationDiscarder = (*Provider)(nil)
+	_ provider.LostRootDiscarder            = (*Provider)(nil)
 )
+
+// errBuildCaptured refuses to end a golden build whose record names a capture (#1267): its guest was paused
+// for one, and what it captured is its golden's, ended only by the build's own teardown.
+var errBuildCaptured = errors.New("a capture of it was asked, so a start does not end it")
+
+// errNotABuild refuses to end, as a golden build's failed launch, a jail that records a workspace's, a browser
+// session's, a suspension's or a fork's state: a start of a golden build never ends another kind of compute.
+var errNotABuild = errors.New("its jail is not a golden build's, so a golden build's start does not end it")
+
+// errVMMMayRun refuses to end a golden build whose VMM is not proved gone: one may run, or be paused.
+var errVMMMayRun = errors.New("a VMM of it may be there, so a start does not end it")
+
+// EndFailedBuild ends what a golden build's failed launch kept (provider.FailedBuildEnder, #2383): judged
+// under the same hold of the lease's lock as the teardown, so no launch of the name is between its load and
+// its start, and only a jail whose VMM is proved gone (its cgroup emptied, or none ever started) and whose
+// record names no capture, nor any other kind of compute's state. A paused VMM is not gone: a golden build's
+// guest is paused for its capture.
+func (p *Provider) EndFailedBuild(ctx context.Context, name string) error {
+	return p.destroyGuarded(ctx, name, func(j jail) error {
+		res, err := resourcesOf(j)
+		if err != nil {
+			return err
+		}
+
+		if res.Workspace != nil || res.Browser != "" || res.Checkout != "" || res.ForkView != "" ||
+			res.Suspend != nil || res.ResumedFrom != nil {
+			return errNotABuild
+		}
+
+		if len(res.Captures) > 0 {
+			return errBuildCaptured
+		}
+
+		if !p.vmmEnded(j, p.cgroupKnown(j)) {
+			return errVMMMayRun
+		}
+
+		return nil
+	})
+}
+
+var _ provider.FailedBuildEnder = (*Provider)(nil)

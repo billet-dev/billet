@@ -184,14 +184,22 @@ func cmdServer(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []strin
 		return errors.New("billet server: --upgrade-probe-hold needs --upgrade-probe")
 	}
 
-	cfg, err := config.Load(*cfgPath)
+	// THE BYTES READ ONCE, as config.Load reads them: an idle stop holds the file to what this
+	// process runs on.
+	cfgBody, err := os.ReadFile(*cfgPath)
+	if err != nil {
+		return fmt.Errorf("read config %s: %w", *cfgPath, err)
+	}
+	cfg, err := config.Parse(*cfgPath, cfgBody)
 	if err != nil {
 		return err
 	}
 	if cfg.Server == nil {
 		return fmt.Errorf("%s has no server section", *cfgPath)
 	}
-	if len(cfg.GitHubTargets()) == 0 {
+	// A CONTROL PLANE THAT SERVES NO GITHUB (ADR-065) is one its configuration says it is, which
+	// validation has held to running no job.
+	if len(cfg.GitHubTargets()) == 0 && !cfg.ServesNoGitHub() {
 		return fmt.Errorf("%s has no github section and no targets; run `billet github-app create` first", *cfgPath)
 	}
 
@@ -203,7 +211,7 @@ func cmdServer(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []strin
 	//
 	// --dry-run remains for proving the GitHub path while advertising zero.
 
-	return runServer(ctx, env, lc, cfg, *dryRun, *upgradeProbe, *holdProbeFlag)
+	return runServer(ctx, env, lc, cfg, *cfgPath, cfgBody, *dryRun, *upgradeProbe, *holdProbeFlag)
 }
 
 func cmdNode(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []string) error {
@@ -228,6 +236,14 @@ func cmdNode(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []string)
 			return host.NodeThinPool(ctx, env, args[1:])
 		case "lvm-devices":
 			return host.NodeLVMDevices(ctx, env, args[1:])
+		case "jail-uids":
+			return host.NodeJailUIDs(ctx, env, args[1:])
+		case "gateway-key":
+			return host.NodeGatewayKey(ctx, env, args[1:])
+		case "forget-root":
+			return host.NodeForgetRoot(ctx, env, args[1:])
+		case "tart-store":
+			return host.NodeTartStore(ctx, env, args[1:])
 		case "backup":
 			return host.NodeBackup(ctx, env, args[1:])
 		case "restore":

@@ -10,7 +10,6 @@ import (
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/github"
-	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/tokenbroker"
 )
 
@@ -36,11 +35,12 @@ func NewBrokerClient(cfg *config.Config) (*tokenbroker.Client, error) {
 
 	// PEEKED, NEVER MINTED: a first start reaches this before the ledger's open has
 	// made the identity, and the identity's minting is not this code's to do.
-	dir := cfg.Server.IdentityDir
+	dir, configured := cfg.Server.IdentityDir, cfg.Server.DeploymentID
 
 	return tokenbroker.NewClient(tokenbroker.ClientOptions{
 		URL: broker.URL, Certificate: cert, Roots: roots,
-		Identity: func() (string, bool, error) { return state.PeekDeploymentID(dir) },
+		Identity:  func() (string, bool, error) { return ExpectedServerDeployment(dir, configured) },
+		GitHubAPI: GitHubAPIBase,
 	}), nil
 }
 
@@ -65,6 +65,10 @@ type TargetCredential struct {
 	// minted on the key and narrowed by KeyTokenScope. A client that takes Key when
 	// it is set takes these otherwise.
 	Tokens github.TokenSource
+
+	// Broker is the broker's client, set only on a deployment that takes its tokens from one: what a
+	// target's workspaces App and comments App mint through (ADR-025's amendment, #2149).
+	Broker github.SecondAppBroker
 }
 
 // TargetCredentialOf is target's credential under cfg: the broker's tokens when
@@ -77,7 +81,7 @@ func TargetCredentialOf(ctx context.Context, cfg *config.Config, target config.G
 			return TargetCredential{}, fmt.Errorf("target %s: %w", target.Name, err)
 		}
 
-		return TargetCredential{Tokens: targetTokens(broker, target)}, nil
+		return TargetCredential{Tokens: targetTokens(broker, target), Broker: broker}, nil
 	}
 
 	key, err := ResolveAppKey(ctx, cfg, target)

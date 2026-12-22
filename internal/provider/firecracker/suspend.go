@@ -134,6 +134,15 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 	// ASKED AGAIN: a suspension its jail records is finished when its record is durable, and
 	// undone when it is not.
 	if s := res.Suspend; s != nil {
+		// BOUND TO THE STORE ITS ROOT WAS MADE IN (#2369), before anything of it is read, finished or undone:
+		// what it snapshots, renames and removes is that cluster's. A store not held leaves it for its next ask.
+		pinned, err := p.rootStoreHolds(ctx, req.Instance, res)
+		if err != nil {
+			return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w", err)
+		}
+
+		ctx = pinned
+
 		if err := s.check(res); err != nil {
 			return provider.GenerationEvidence{}, err
 		}
@@ -192,7 +201,18 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w: %w", provider.ErrSuspendAborted, err)
 	}
 
-	shape, err := p.admitSuspend(ctx, j, res, req.Instance)
+	// BOUND TO THE STORE ITS ROOT WAS MADE IN (#2369), before its admission finishes a woken resume's cleanup and
+	// before anything of the suspension is touched: what either snapshots, renames and removes is that cluster's,
+	// whatever the configuration does meanwhile. Asked after the checks that read this host alone, so a VMM proved
+	// ended is said so however the cluster answers, and a store not held aborts this suspension, begun nowhere.
+	pinned, err := p.rootStoreHolds(ctx, req.Instance, res)
+	if err != nil {
+		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w: %w", provider.ErrSuspendAborted, err)
+	}
+
+	ctx = pinned
+
+	shape, err := p.admitSuspend(ctx, j, &res, req.Instance)
 	if err != nil {
 		return provider.GenerationEvidence{}, err
 	}
@@ -265,7 +285,9 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 // capture: a workspace's VMM not proved unique and released, whose barrier is older than
 // the one that suspends, with no checkout, whose root is not where its record says, or a host
 // without the scratch's tools. Its room is held after (reserveRoom).
-func (p *Provider) admitSuspend(ctx context.Context, j jail, res resources, instance string) (guestShape, error) {
+// A woken resume's cleanup it finishes first is written into res, which its caller writes next, so
+// the jail never records both a resume and the suspension after it (releaseRoot keeps such a root).
+func (p *Provider) admitSuspend(ctx context.Context, j jail, res *resources, instance string) (guestShape, error) {
 	switch {
 	case !res.Unique.proved() || !res.Released:
 		return guestShape{}, fmt.Errorf("firecracker: %w: %s is not yet released as a workspace",
@@ -295,7 +317,7 @@ func (p *Provider) admitSuspend(ctx context.Context, j jail, res resources, inst
 				"suspension", instance)
 		}
 
-		if err := p.finishResumedLocked(ctx, j, &res, suspensions); err != nil {
+		if err := p.finishResumedLocked(ctx, j, res, suspensions); err != nil {
 			return guestShape{}, fmt.Errorf("firecracker: finish %s's resume before it is suspended again: %w",
 				instance, err)
 		}
@@ -311,7 +333,7 @@ func (p *Provider) admitSuspend(ctx context.Context, j jail, res resources, inst
 			provider.ErrSuspendAborted, instance, bounded(j.execName), p.execName)
 	}
 
-	if err := p.rootStoreHolds(ctx, instance, res); err != nil {
+	if _, err := p.rootStoreHolds(ctx, instance, *res); err != nil {
 		return guestShape{}, fmt.Errorf("%w: %w", provider.ErrSuspendAborted, err)
 	}
 

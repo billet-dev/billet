@@ -198,6 +198,9 @@ type fakeEngine struct {
 	hostsOf      []string
 }
 
+// LaunchMode answers the leaves' mode (#2156), which the node logs and nothing decides from.
+func (e *fakeEngine) LaunchMode() guestbrowser.LaunchMode { return guestbrowser.LaunchesInLeaves }
+
 func (e *fakeEngine) Hosts(_ context.Context, launch string) (guestbrowser.RecordedHosts, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -459,6 +462,7 @@ func aBrowserLaunch(t *testing.T) nodeapi.WorkspaceCommand {
 	return nodeapi.WorkspaceCommand{
 		Compute: strings.Repeat("b", workspace.IDLength), Provider: config.ProviderFirecracker,
 		Image: "golden", VCPU: 2, Memory: config.GiB, Snapshot: "gold-1", Golden: &nodeapi.SnapshotEvidence{},
+		Store: "ceph:a/pool",
 		Browser: &nodeapi.BrowserStart{Session: strings.Repeat("c", workspace.IDLength), Identity: string(chosen),
 			Learn: true},
 		Network: &nodeapi.WorkspaceNetwork{Public: true, Deny: []string{"198.51.100.0/24"}},
@@ -494,6 +498,11 @@ func TestABrowserSessionIsARestoreWithItsEngineStarted(t *testing.T) {
 	spec := host.launched[0]
 	session := strings.Repeat("c", workspace.IDLength)
 
+	// HELD TO THE STORE ITS GOLDEN IS IN (#2397).
+	if spec.ExpectedStore != "ceph:a/pool" {
+		t.Errorf("the session was launched held to store %q, want its command's", spec.ExpectedStore)
+	}
+
 	switch {
 	case spec.Workload != provider.WorkloadBrowser || spec.Browser == nil || spec.Browser.SessionID != session:
 		t.Errorf("the backend was asked for %s of %+v, want a browser session %s", spec.Workload, spec.Browser, session)
@@ -516,9 +525,11 @@ func TestABrowserSessionIsARestoreWithItsEngineStarted(t *testing.T) {
 			engine.learns, engine.started)
 	}
 
+	// AND ONCE MORE, ITS LAUNCHES' MODE ASKED once it started (#2156), which the node logs.
 	if !slices.Equal(host.dialed, []int{guestbrowser.ControlPort, guestbrowser.ControlPort,
-		guestbrowser.ControlPort, guestbrowser.ControlPort}) {
-		t.Errorf("the engine was dialled on %v, want the control port until it listened, then a status and a start",
+		guestbrowser.ControlPort, guestbrowser.ControlPort, guestbrowser.ControlPort}) {
+		t.Errorf("the engine was dialled on %v, want the control port until it listened, then a status, a start "+
+			"and its launches' mode",
 			host.dialed)
 	}
 

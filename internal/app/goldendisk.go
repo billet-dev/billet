@@ -35,6 +35,7 @@ var (
 
 	// A SUSPENDED WORKSPACE'S DISKS (#514), which only the store keeps.
 	_ firecracker.WorkspaceSuspensions = cephRootDisk{}
+	_ firecracker.LostRoots            = cephRootDisk{}
 )
 
 // ReclaimGolden reclaims builder's golden, answering the store's refusal of one still
@@ -167,7 +168,7 @@ func goldenDisksOf(goldens []ceph.Golden) []provider.GoldenDisk {
 			Builder: g.Builder, Deployment: g.Meta["deployment"], Node: g.Meta["node"],
 			Snapshot: g.Meta["snapshot"], Scope: g.Meta["scope"],
 			Generations: g.Generations, Children: g.Children, Disk: g.Disk, Shared: g.Shared, Files: g.Files,
-			Read: g.Read,
+			Read: g.Read, Bytes: g.Bytes,
 		})
 	}
 

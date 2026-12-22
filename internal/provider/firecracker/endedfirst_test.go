@@ -43,6 +43,8 @@ func endedFirstHarness(t *testing.T, owner func(check int, dead bool) (bool, err
 	var logs syncBuffer
 	h := newHarness(t, WithLogger(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
 	h.launch(t)
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	return h, withRecordedVMM(h, owner), &logs
 }
@@ -135,6 +137,8 @@ func TestAFailedLaunchsLaterDestroyDoesNotCountIt(t *testing.T) {
 	if _, err := h.p.Launch(t.Context(), aSpec()); err == nil {
 		t.Fatal("a launch whose VMM died on start answered")
 	}
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	// THE JAILER WROTE ITS PID FILE, as it does for a VMM that died on start, so only
 	// the unwind's mark keeps this from reading as a guest that ran and ended.

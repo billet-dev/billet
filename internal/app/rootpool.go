@@ -11,6 +11,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/provider/tart"
 	"github.com/billet-dev/billet/internal/store/ceph"
 	"github.com/billet-dev/billet/internal/thinpool"
 	"github.com/billet-dev/billet/internal/thinroot"
@@ -38,7 +39,13 @@ const rootPoolOpenTimeout = 5 * time.Minute
 // NOT NewProvider: `billet images` builds its probes' provider through that, and its
 // probes keep RBD clones, so nothing but the node makes or reclaims volumes in the
 // node's pool.
-func nodeProvider(ctx context.Context, cfg *config.Config, deployment string) (provider.Provider, error) {
+//
+// afterBase runs once a Firecracker node's chroot base is proved to hold every jail of its
+// deployment, before anything is built over it: a node's start registers its jail uids
+// there (#1336), on the base its uid claims are under.
+func nodeProvider(
+	ctx context.Context, cfg *config.Config, deployment string, probe bool, afterBase ...func() error,
+) (provider.Provider, error) {
 	// NEVER WITHOUT A POOL ITS REGISTRY STILL RECORDS ROOT DISKS OR ORIGINS ON (#1573), asked
 	// before anything is recorded: only the pool's purge removes a volume and only its
 	// reclaim releases an origin, a clone in the store, so a node started without the pool
@@ -62,11 +69,35 @@ func nodeProvider(ctx context.Context, cfg *config.Config, deployment string) (p
 		if err := holdJailRoot(cfg.Node.StateDir, cfg.Node.Firecracker.ChrootBase, deployment); err != nil {
 			return nil, err
 		}
+
+		for _, step := range afterBase {
+			if err := step(); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	if cfg.Node.Provider != config.ProviderFirecracker || cfg.Node.Firecracker == nil ||
 		cfg.Node.Firecracker.RootPool == nil {
-		return NewProvider(cfg, deployment)
+		prov, err := NewProvider(cfg, deployment)
+		if err != nil {
+			return nil, err
+		}
+
+		// A NODE'S OWN TART PROVIDER RECORDS ITS STORE (#1460), here, where the node holds its state directory,
+		// and is held to it before anything uses it; an upgrade's probe, beside the running node, records nothing.
+		if p, ok := prov.(*tart.Provider); ok {
+			hold := p.RecordStore
+			if probe {
+				hold = p.HoldStore
+			}
+
+			if err := hold(ctx); err != nil {
+				return nil, err
+			}
+		}
+
+		return prov, nil
 	}
 
 	if cfg.Node.Ceph == nil {

@@ -18,6 +18,7 @@ package guestunique
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -116,10 +117,14 @@ type Barrier struct {
 	// steps is how long each step of the last Prove took (#1910), on this guest's monotonic clock.
 	stepsMu sync.Mutex
 	steps   []guesthold.StepTime
-	// parts are how long each part of the last Prove's slow steps took (#1986), under stepsMu.
+	// parts are how long each part of the last Prove's slow steps took (#1986), under stepsMu; slow
+	// is a slow batch's late units (#2293), kept apart and answered after them.
 	parts []guesthold.PartTime
+	slow  []guesthold.PartTime
 	// why is where the last Prove refused, if it did (#2065), under stepsMu.
 	why guesthold.RefusalCheck
+	// unfit is why the last Unfit said this guest cannot be a golden, if it did, under stepsMu.
+	unfit UnfitRefusal
 	// heldSeq is the kernel log's last record when the hold began, and held whether
 	// one was read: a reseed proved is a record after it.
 	heldSeq uint64
@@ -156,9 +161,12 @@ type Barrier struct {
 	running func(ctx context.Context) ([]string, error)
 	// kill sends SIGKILL to pid if same still says it is the process found, which the
 	// guest checks with the process pinned so a reused pid is never signalled.
-	kill   func(pid int, same func() bool) error
-	sleep  func(time.Duration)
-	logger *slog.Logger
+	kill  func(pid int, same func() bool) error
+	sleep func(time.Duration)
+	// monotonic is this guest's CLOCK_MONOTONIC, the clock systemd stamps a unit's start on, which a
+	// slow batch's units are judged against (#2293); nil reads none.
+	monotonic func() (time.Duration, error)
+	logger    *slog.Logger
 }
 
 // run runs a command the barrier needs, refusing unless it succeeds.
@@ -225,18 +233,73 @@ func (b *Barrier) Settle(ctx context.Context) {
 	}
 }
 
+// UnfitRefusal is why Unfit said a guest cannot be a golden (#518): its refusal's word, the
+// check that refused (one IsUnfitCheck admits: Unfit's own, or a judge's or the device key's of
+// guesthold.RefusalChecks), and the unit involved, if any. The guest's own word, which decides
+// nothing.
+type UnfitRefusal struct {
+	Word, Check, Unit string
+}
+
+// The checks Unfit refuses at that are its own, beside the judge's: the boot not proved
+// finished, what starts a service on demand not stopped or listening again, no record of the
+// kernel's log read at the hold, and the judgement past its bound.
+const (
+	UnfitUnsettled = "unsettled"
+	UnfitNotQuiet  = "not-quiet"
+	UnfitListening = "listening"
+	UnfitNoRecord  = "no-kernel-record"
+	UnfitUnbound   = "unbound"
+	// UnfitDeviceKey is guesthold.RefusalChecks' own word for snapd holding a key of the device's.
+	UnfitDeviceKey = "device-key"
+)
+
+// IsUnfitCheck reports whether check is one Unfit refuses at: its own (UnfitUnsettled and the
+// rest) or a judge's of guesthold.RefusalChecks.
+func IsUnfitCheck(check string) bool {
+	switch check {
+	case UnfitUnsettled, UnfitNotQuiet, UnfitListening, UnfitNoRecord, UnfitUnbound:
+		return true
+	}
+
+	return slices.Contains(guesthold.RefusalChecks, check)
+}
+
 // Unfit says why this guest cannot be a golden: its boot not proved finished, a running
 // service the barrier does not know, one it could not list, or a key of the device's
-// own. Empty when it can be one.
+// own. Empty when it can be one; UnfitWhy says where it refused.
 func (b *Barrier) Unfit(ctx context.Context) string {
+	word, check, unit := b.unfitAt(ctx)
+
+	b.stepsMu.Lock()
+	b.unfit = UnfitRefusal{Word: word, Check: check, Unit: unit}
+	b.stepsMu.Unlock()
+
+	return word
+}
+
+// UnfitWhy is where the last Unfit refused, or nothing where it did not.
+func (b *Barrier) UnfitWhy() UnfitRefusal {
+	b.stepsMu.Lock()
+	defer b.stepsMu.Unlock()
+
+	if b.unfit.Word == "" {
+		return UnfitRefusal{}
+	}
+
+	return b.unfit
+}
+
+// unfitAt is Unfit's judgement: its refusal, the check that refused and the unit involved.
+func (b *Barrier) unfitAt(ctx context.Context) (string, string, string) {
 	if !b.settled {
-		return guesthold.RefusedUnsettled
+		return guesthold.RefusedUnsettled, UnfitUnsettled, ""
 	}
 
 	if b.quietErr != nil {
 		b.logger.Warn("could not stop what starts a service on demand", "error", b.quietErr)
 
-		return guesthold.RefusedServices
+		return guesthold.RefusedServices, UnfitNotQuiet, ""
 	}
 
 	// QUIET NOW, not only when the boot settled: a socket something started again since
@@ -244,7 +307,7 @@ func (b *Barrier) Unfit(ctx context.Context) string {
 	if err := b.stillQuiet(ctx); err != nil {
 		b.logger.Warn("what starts a service on demand is listening", "error", err)
 
-		return guesthold.RefusedServices
+		return guesthold.RefusedServices, UnfitListening, ""
 	}
 
 	// A HOLD THAT READ NO RECORD OF THE KERNEL'S has no point a fork's reseed could be
@@ -252,28 +315,28 @@ func (b *Barrier) Unfit(ctx context.Context) string {
 	if !b.held {
 		b.logger.Warn("the hold read no record of the kernel's log, so no fork of this guest could prove its reseed")
 
-		return guesthold.RefusedReseed
+		return guesthold.RefusedReseed, UnfitNoRecord, ""
 	}
 
-	if _, _, why, _ := b.judge(ctx); why != "" {
-		return why
+	if _, _, why, at := b.judge(ctx); why != "" {
+		return why, at.Check, at.Unit
 	}
 
 	if b.heldDeviceKey() {
 		b.logger.Warn("snapd holds a key of the device's own, which every fork would share, so this guest " +
 			"cannot be a golden")
 
-		return guesthold.RefusedIdentity
+		return guesthold.RefusedIdentity, UnfitDeviceKey, ""
 	}
 
 	// A JUDGEMENT PAST ITS BOUND judged nothing.
 	if err := ctx.Err(); err != nil {
 		b.logger.Warn("the guest could not be judged within its bound", "error", err)
 
-		return guesthold.RefusedServices
+		return guesthold.RefusedServices, UnfitUnbound, ""
 	}
 
-	return ""
+	return "", "", ""
 }
 
 // judge answers what runs in the guest, and the warm stack it carries, or refuses one
@@ -571,12 +634,19 @@ func (b *Barrier) part(step, name string, lap *time.Time) {
 	*lap = now
 }
 
+// slowUnitTook records a slow batch's late unit, which became active took after its batch was asked.
+func (b *Barrier) slowUnitTook(name string, took time.Duration) {
+	b.stepsMu.Lock()
+	b.slow = append(b.slow, guesthold.PartTime{Step: "restart", Name: slowPart(name), Took: took})
+	b.stepsMu.Unlock()
+}
+
 // resetSteps forgets what an earlier Prove timed, its parts among it.
 func (b *Barrier) resetSteps() {
 	b.stepsMu.Lock()
 	defer b.stepsMu.Unlock()
 
-	b.steps, b.parts, b.why = nil, nil, guesthold.RefusalCheck{}
+	b.steps, b.parts, b.slow, b.why = nil, nil, nil, guesthold.RefusalCheck{}
 }
 
 // Why is where the last Prove refused the fork (#2065), zero where it did not: the guest's word,
@@ -651,13 +721,15 @@ func checkOf(err error, fallback string) (string, string) {
 	return check, unit
 }
 
-// Parts is how long each part of the last Prove's slow steps took (#1986), in the order timed: the
-// guest's word, answered at its hold.
+// Parts is how long each part of the last Prove's slow steps took (#1986), in the order timed, each
+// its own span; then a slow batch's late units (#2293), each named slow:<unit> and timed from when
+// its batch was asked, so overlapping the batch's parts rather than following them, last so they
+// never crowd out a part under the hold's cap. The guest's word, answered at its hold.
 func (b *Barrier) Parts() []guesthold.PartTime {
 	b.stepsMu.Lock()
 	defer b.stepsMu.Unlock()
 
-	return slices.Clone(b.parts)
+	return slices.Concat(b.parts, b.slow)
 }
 
 // Steps is how long each step of the last Prove took (#1910), the ones it reached, in order: the
@@ -3301,12 +3373,24 @@ func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) 
 		names[i] = filepath.Base(p)
 	}
 
+	// WHEN IT WAS ASKED, on systemd's own clock, so a slow batch's units can be judged by their starts.
+	asked, askedRead := time.Duration(0), false
+	if b.monotonic != nil {
+		if at, err := b.monotonic(); err == nil {
+			asked, askedRead = at, true
+		}
+	}
+
+	begun := time.Now()
+
 	bound := time.Duration(len(names)) * commandBound
 	if _, err := b.output(ctx, bound, "systemctl", append([]string{"restart"}, names...)...); err != nil {
 		return checked("restart", "", fmt.Errorf("restart %s: %w", strings.Join(names, " "), err))
 	}
 
 	b.part("restart", "batch-restart", lap)
+
+	slow := askedRead && b.since(begun) >= slowBatch
 
 	for _, name := range names {
 		if err := b.run(ctx, "systemctl", "is-active", "--quiet", name); err != nil {
@@ -3316,7 +3400,71 @@ func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) 
 
 	b.part("restart", "batch-prove", lap)
 
+	// ONLY ONCE EACH UNIT OF THIS BATCH IS PROVED, so the read never spends the deadline its own
+	// proofs need; what follows shares it, which slowReadBound bounds.
+	if slow {
+		b.slowStarts(ctx, names, asked, lap)
+	}
+
 	return nil
+}
+
+// slowBatch is how long a batch's restart takes before its units' own starts are read (#2293), and
+// slowUnit how long after the restart was asked a unit's start is named as one that held it: a batch
+// takes about 550 ms (2026-12-18, ubuntu-01), and a unit's RestartSec holdoff 5 s. At most slowNamed
+// are named, the slowest first, since every unit ordered after a held one starts late with it; the
+// read is bounded by slowReadBound, as it decides nothing and every step after it shares the deadline.
+const (
+	slowBatch     = 2 * time.Second
+	slowUnit      = time.Second
+	slowNamed     = 4
+	slowReadBound = 2 * time.Second
+)
+
+// slowStarts names, as parts of the restart step, the slowest units of a slow batch that became
+// active slowUnit or more after its restart was asked, on systemd's own clock
+// (ActiveEnterTimestampMonotonic against asked): the unit a holdoff held the whole call for, which the
+// batch's one part cannot name. Its read is a part of its own, batch-slow-read, and decides nothing.
+func (b *Barrier) slowStarts(ctx context.Context, names []string, asked time.Duration, lap *time.Time) {
+	type slow struct {
+		name string
+		took time.Duration
+	}
+
+	var found []slow
+
+	shown, err := b.output(ctx, slowReadBound, "systemctl",
+		append([]string{"show", "--property=ActiveEnterTimestampMonotonic", "--value"}, names...)...)
+	if values := strings.Fields(shown); err == nil && len(values) == len(names) {
+		for i, value := range values {
+			usec, perr := strconv.ParseUint(value, 10, 64)
+			if perr != nil || usec == 0 {
+				continue
+			}
+
+			if took := time.Duration(usec)*time.Microsecond - asked; took >= slowUnit {
+				found = append(found, slow{names[i], took})
+			}
+		}
+	}
+
+	slices.SortStableFunc(found, func(x, y slow) int { return cmp.Compare(y.took, x.took) })
+
+	for _, s := range found[:min(len(found), slowNamed)] {
+		b.slowUnitTook(s.name, s.took)
+	}
+
+	b.part("restart", "batch-slow-read", lap)
+}
+
+// slowPart is a slow unit's part name, within the hold's grammar for one (64 characters).
+func slowPart(name string) string {
+	part := "slow:" + name
+	if len(part) > 64 {
+		part = part[:64]
+	}
+
+	return part
 }
 
 // dockerdNeeded says whether a unit of rest other than the engine's own requires dockerd active

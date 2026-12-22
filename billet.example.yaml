@@ -66,6 +66,11 @@
 # machines can reach, and the wire becomes mTLS.
 
 server:
+  # WHETHER THIS CONTROL PLANE RUNS GITHUB ACTIONS JOBS: true when absent. A
+  # deployment that runs applications' browser sessions alone says false, and
+  # holds no tier; a tier beside it is refused. A github: target is still required.
+  # jobs: false
+
   # Nodes dial the server; the server never dials out except to GitHub. On a
   # single box this stays on loopback, so billet exposes nothing to the network.
   #
@@ -127,6 +132,15 @@ server:
   # CA, the process lock and the maintenance fence. It means exactly
   # `identity_dir: <dir>` plus `state: {backend: sqlite}`.
   state_dir: /var/lib/billet/server
+
+  # THE DEPLOYMENT'S IDENTITY, for infrastructure that names it before billet first
+  # starts (a browser deployment's IAM scoped to it, #2367): 32 lower-case hex
+  # characters. Absent, billet mints one at its first start. Present, an identity
+  # directory holding none adopts it and one holding another refuses every start;
+  # a restore or a recovery refuses a backup of another deployment. Nothing is
+  # ever relabelled.
+  #
+  #   deployment_id: 0123456789abcdef0123456789abcdef
 
   # TO PUT THE LEDGER IN POSTGRESQL, replace state_dir with the two keys below.
   # Writing both is refused rather than merged, because two spellings of one
@@ -377,6 +391,11 @@ server:
   #   golden_images: [acme-web@verified]
   #   max_vcpu: 8
   #   max_memory: 16GiB
+  #   # WHAT WORKSPACES' CHECKOUTS MAY BE CHARGED (#516): every open workspace's
+  #   # together, and one owner's. A create or a fork past either is refused, as is
+  #   # one while a charge either sums cannot be told; absent or 0 is no bound.
+  #   max_storage: 2TiB
+  #   max_storage_per_owner: 256GiB
   #   network:
   #     egress:
   #       # HOW FAR A WORKSPACE REACHES (#1320): none (GitHub's endpoints and its
@@ -650,7 +669,8 @@ github:
   # --workspaces --config <this file>` creates it and writes this block. Under
   # server.identity.backend: aws-ssm its key is the store's
   # github-workspaces-app-key and no private_key_path is written; a file key is not
-  # in backups yet (#991), and a token broker refuses the block (#2149).
+  # in backups yet (#991). Under server.token_broker the broker holds the key and
+  # mints its tokens, and the block names app_id and installation_id alone (#2149).
   # workspaces_app:
   #   app_id: 0
   #   installation_id: 0
@@ -1185,6 +1205,15 @@ node:
   #   # resolver cannot look up a name.
   #   #
   #   # untrusted_dns: [1.1.1.1, 8.8.8.8]
+  #   #
+  #   # WHERE TART'S WHOLE STORE LIVES: every image, clone and job's disk. A Mac's
+  #   # internal SSD is soldered, and a node's VM writes wear it out (one wrote
+  #   # 1.6 drive writes a day); this puts them on a drive you can replace. It must
+  #   # be a directory on an APFS volume of its own with ownership on (external
+  #   # drives mount ignoring it: `sudo diskutil enableOwnership <volume>`), never
+  #   # the boot volume. Absent, the store is TART_HOME or ~/.tart.
+  #   #
+  #   # storage_dir: /Volumes/Builds/tart
 
   # THE SITE'S STORAGE. Golden images, the per-job root clone taken from one, and
   # every cache in the plane are RBD images in a Ceph cluster on the nodes' own

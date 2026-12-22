@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/guesthold"
 	"github.com/billet-dev/billet/internal/provider"
 )
@@ -150,6 +151,36 @@ func TestABrowserGoldensBuildWhoseDigestCouldNotBeReadIsRefused(t *testing.T) {
 
 	if !slices.Contains(discarded, theInstance) {
 		t.Errorf("a refused build's root was not discarded: %v", discarded)
+	}
+}
+
+// A BROWSER GOLDEN IS BUILT WITH THE MEMORY ITS LAUNCHES' LIMITS NEED (#2156): one below
+// MinBrowserMemory is refused before anything is made, and one at it is built.
+func TestABrowserGoldenIsBuiltWithTheMemoryItsLimitsNeed(t *testing.T) {
+	t.Parallel()
+
+	small := aGoldenBuild()
+	small.GoldenBrowser = true
+	small.Memory = MinBrowserMemory - config.MiB
+
+	if err := checkSpec(small); err == nil || !strings.Contains(err.Error(), "a browser guest needs") {
+		t.Errorf("a browser golden below the floor answered %v, want it refused", err)
+	}
+
+	enough := aGoldenBuild()
+	enough.GoldenBrowser = true
+	enough.Memory = MinBrowserMemory
+
+	if err := checkSpec(enough); err != nil {
+		t.Errorf("a browser golden at the floor answered %v, want it built", err)
+	}
+
+	// A WORKSPACE'S GOLDEN IS NOT A BROWSER'S, and keeps its own shape.
+	plain := aGoldenBuild()
+	plain.Memory = MinBrowserMemory - config.MiB
+
+	if err := checkSpec(plain); err != nil {
+		t.Errorf("a plain golden below the browser floor answered %v, want it built", err)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/url"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/billet-dev/billet/deploy"
@@ -26,6 +28,7 @@ import (
 	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/hosttype"
 	"github.com/billet-dev/billet/internal/hostupgrade"
+	"github.com/billet-dev/billet/internal/jailuid"
 	"github.com/billet-dev/billet/internal/macoslimit"
 	"github.com/billet-dev/billet/internal/metrics"
 	"github.com/billet-dev/billet/internal/node"
@@ -59,6 +62,10 @@ type NodeOptions struct {
 	// (systemd's INVOCATION_ID), empty where there is none: what a stop's
 	// judgement binds this process's ending to.
 	InvocationID string
+	// JailUIDs is the registry a Firecracker node registers its jail-uid range in
+	// (#1336); the zero value is the host's. A harness names one of its own, so a
+	// test's node never registers on the host it runs on.
+	JailUIDs jailuid.Registry
 }
 
 // Node is a compute host that holds this deployment's identity and has built
@@ -72,7 +79,13 @@ type Node struct {
 	provider   provider.Provider
 	upgrader   node.ExecUpgrader
 	ending     *nodeending.Handle
-	probe      bool
+	// custody is this process's custody secret and its host's earlier processes' (#2332).
+	custody NodeCustody
+	probe   bool
+	// jailUIDs is the registry this node's jail-uid range is registered in (#1336), and
+	// jailHeld releases its lifetime lock there; nil where it holds none.
+	jailUIDs jailuid.Registry
+	jailHeld func()
 	// sampled is what the job sampler reports to, set by UsageMetrics' source
 	// when the node serves metrics and nil, which reports nowhere, when not.
 	sampled jobusage.Observer
@@ -129,7 +142,7 @@ func OpenNode(ctx context.Context, cfg *config.Config, opts NodeOptions) (*Node,
 	}
 
 	n := &Node{cfg: cfg, deployment: deployment, lock: lock, upgrader: opts.Upgrader, probe: opts.Probe,
-		leftoverPower: leftover}
+		leftoverPower: leftover, jailUIDs: opts.JailUIDs}
 
 	// THE ENDING RECORD BEFORE THE PROVIDER (#127): no process touches compute
 	// without an entry, because a stop is later proved by this process's ending
@@ -145,9 +158,14 @@ func OpenNode(ctx context.Context, cfg *config.Config, opts NodeOptions) (*Node,
 	}
 
 	n.ending = ending
+	n.custody = beginCustody(ending, opts.Probe)
 
 	if err := n.open(ctx, bundle); err != nil {
 		n.endOnClose()
+
+		if n.jailHeld != nil {
+			n.jailHeld()
+		}
 
 		if rerr := lock.Release(); rerr != nil {
 			slog.Default().Warn("could not release the deployment lock", "error", rerr)
@@ -253,12 +271,21 @@ func (n *Node) open(ctx context.Context, bundle *wirecert.Bundle) error {
 		n.identity = identity
 	}
 
-	client, err := NewNodeClient(cfg, identity)
+	client, err := NewNodeClient(cfg, identity, n.custody)
 	if err != nil {
 		return err
 	}
 
-	p, err := nodeProvider(ctx, cfg, n.deployment)
+	// ITS JAIL UIDS REGISTERED ONCE ITS CHROOT BASE IS PROVED TO HOLD EVERY JAIL OF THIS
+	// DEPLOYMENT (#1085), before anything is built over it (#1336): the base its range is
+	// registered on is the one its uid claims are under. A probe beside the running node
+	// only checks: it is refused where the node would be.
+	p, err := nodeProvider(ctx, cfg, n.deployment, n.probe, func() error {
+		release, err := registerJailUIDs(cfg, n.deployment, n.jailUIDs, n.probe)
+		n.jailHeld = release
+
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -278,6 +305,13 @@ func (n *Node) open(ctx context.Context, bundle *wirecert.Bundle) error {
 
 	return nil
 }
+
+// THE CLIENT MAKES A NODE'S CUSTODY CLAIMS, which the runner asks for by an interface of its own and
+// skips where its store has none: an exit claim (#2347) that silently stopped would hold a lease fenced to
+// an ended process for good.
+var _ interface {
+	ClaimPredecessors(ctx context.Context, leaseIDs []string) ([]string, error)
+} = (*nodeclient.Client)(nil)
 
 // NewNodeRunner is the node runtime over provider p, reaching its control plane
 // through client.
@@ -313,6 +347,11 @@ func (n *Node) Deployment() string { return n.deployment }
 // host-wide deployment lock.
 func (n *Node) Close() error {
 	n.endOnClose()
+
+	// ITS JAIL UIDS LET GO WITH THE NODE (#1336): a forget may now prove it stopped.
+	if n.jailHeld != nil {
+		n.jailHeld()
+	}
 
 	return n.lock.Release()
 }
@@ -430,6 +469,10 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 		node.WithBrowserProfiles(filepath.Join(cfg.Node.StateDir, browserProfilesDir))}
 	if cacheService != nil {
 		runnerOpts = append(runnerOpts, node.WithCacheService(cacheService))
+	}
+	// A NODE THAT MAY NOT HOLD ITS STATE DIRECTORY'S LOCK PROVES NO EARLIER PROCESS ENDED (#2347).
+	if cfg.Node.AllowUnlockedDeployment {
+		runnerOpts = append(runnerOpts, node.WithUnlockedCustody())
 	}
 	if cfg.Node.RegistryMirrors != nil {
 		runnerOpts = append(runnerOpts, node.WithRegistryMirrors(*cfg.Node.RegistryMirrors,
@@ -772,7 +815,16 @@ func NodeDeploymentID(cfg *config.Config, bundle *wirecert.Bundle) (string, erro
 	if cfg.Server != nil {
 		// Founding it here is correct if the server has not started yet: whichever
 		// role runs first mints the identity, and the other reads that same file.
-		return state.DeploymentID(cfg.Server.IdentityDir)
+		dir := cfg.Server.IdentityDir
+
+		// THE CONFIGURED IDENTITY (server.deployment_id, #2367) is the one founded or waited
+		// for: a node first on a fresh host adopts it rather than minting another the server
+		// would then refuse, and one beside another deployment's refuses as the server does.
+		configured := cfg.Server.DeploymentID
+
+		return nodeDeploymentIDBeside(dir, func() (string, error) { return state.ServerDeploymentID(dir, configured) },
+			func() (string, bool, error) { return state.PeekServerDeploymentID(dir, configured) },
+			nodeIdentityWait, nodeIdentityPoll)
 	}
 
 	// A node whose file says nothing about the control plane it dials. Its own
@@ -807,7 +859,7 @@ func PeekNodeDeploymentID(cfg *config.Config) (string, bool, error) {
 	}
 
 	if cfg.Server != nil {
-		return state.PeekDeploymentID(cfg.Server.IdentityDir)
+		return state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	}
 
 	return state.PeekDeploymentID(cfg.Node.StateDir)
@@ -922,10 +974,23 @@ func serverHostname(addr string) (string, error) {
 	return u.Hostname(), nil
 }
 
+// tartAccountHome is the account's home, by its uid; a variable so a test can give its own.
+var tartAccountHome = tart.AccountHome
+
+// tartProcessTable is the ps and the executable lookup a tart provider's census reads; a variable so a test's census
+// reads a table of its own, never the processes of whatever host runs it.
+var tartProcessTable = func() (string, func(int) (string, error)) { return "/bin/ps", jobusage.ProcessPath }
+
 // NewProbeProvider is NewProvider for a probe's microVM, owned by owner so the node's sweep
 // leaves it, whose root disks' discards are recorded for the node's own deployment (#1518), so
 // the node's purge deletes them; recorded for owner, no purge would.
 func NewProbeProvider(cfg *config.Config, owner, deployment string) (provider.Provider, error) {
+	// ITS MICROVMS RUN AS THE NODE'S JAIL UIDS, so a probe runs only where the node would
+	// start (#1336), checked and never registered.
+	if err := checkJailUIDs(cfg, deployment); err != nil {
+		return nil, err
+	}
+
 	return NewProvider(cfg, owner, ceph.WithDeployment(deployment))
 }
 
@@ -1040,10 +1105,22 @@ func NewProvider(cfg *config.Config, deployment string, storeOptions ...ceph.Opt
 
 		stateDir := cfg.Node.StateDir
 
+		// THE STORE THE NODE LAST USED, AND THE ACCOUNT'S ONE (#1460): the node and its verifications, both built
+		// here, are held to the store recorded under the state directory and to the one every running billet of
+		// this account uses, the account's home named by its uid, never the environment's. The node binds it at
+		// its start (nodeProvider), a verification as it verifies, and a report never.
+		accountHome, err := tartAccountHome()
+		if err != nil {
+			return nil, err
+		}
+
 		return tart.New(deployment,
 			tart.WithLogger(slog.Default()),
 			tart.WithConfig(tartCfg),
 			tart.WithStateDir(stateDir),
+			tart.WithAccountLock(tart.AccountStoreLock(accountHome)),
+			tart.WithDefaultStore(tart.AccountDefaultStore(accountHome)),
+			tart.WithProcessTable(tartProcessTable()),
 			// READ AT EACH START OF A GUEST, because the node records it at every
 			// registration, after this provider is built.
 			tart.WithMacOSLimit(func() (int, bool, error) {
@@ -1131,7 +1208,7 @@ func NodeBundle(cfg *config.Config) (*wirecert.Bundle, error) {
 // A TLS CONFIG A CONTROLLER, from the one identity: each verifies the
 // certificate it is shown against the name it dialled. A nil identity is the
 // loopback wire, which has no certificates.
-func NewNodeClient(cfg *config.Config, identity *wirecert.Rotating) (*nodeclient.Client, error) {
+func NewNodeClient(cfg *config.Config, identity *wirecert.Rotating, custody NodeCustody) (*nodeclient.Client, error) {
 	addrs := cfg.Node.ControlPlanes()
 	targets := make([]nodeclient.Target, 0, len(addrs))
 
@@ -1151,9 +1228,96 @@ func NewNodeClient(cfg *config.Config, identity *wirecert.Rotating) (*nodeclient
 	}
 
 	return nodeclient.New(nodeclient.Options{
-		Node:    cfg.Node.Name,
-		Targets: targets,
+		Node:              cfg.Node.Name,
+		Targets:           targets,
+		CustodySecret:     custody.Secret,
+		Predecessors:      custody.Predecessors,
+		BeforeProvedClaim: custody.Keep,
+		AfterProvedClaim:  custody.Release,
 	})
+}
+
+// NodeCustody is a node process's custody secret and the secrets of its host's earlier processes,
+// newest first (#2332): what its registrations hash and its custody claims present. The zero value
+// is none, for a client that is no node's process of record.
+type NodeCustody struct {
+	Secret       nodeending.CustodySecret
+	Predecessors []nodeending.CustodySecret
+	// Keep marks this process's secret kept before it makes a proved claim of leaseIDs (#2391), so it
+	// outlives any number of later starts of its host, its error ending the claim unsent; Release lets go
+	// of an earlier process's kept secret once a claim of this one holds every lease it claimed. Nil keeps
+	// and releases nothing.
+	Keep    func(leaseIDs []string) error
+	Release func(held []string)
+}
+
+// beginCustody mints this process's custody secret and records it beside its ending entry,
+// answering it with its host's earlier processes' (#2332). A probe keeps none, and a secret that
+// cannot be kept is none, logged: this process's leases are then provable to no later process,
+// which is how every node was before, never a reason to hold the node back.
+func beginCustody(ending *nodeending.Handle, probe bool) NodeCustody {
+	if probe || ending == nil {
+		return NodeCustody{}
+	}
+
+	secret, err := nodeending.NewCustodySecret()
+	if err == nil {
+		var earlier []nodeending.CustodySecret
+
+		earlier, err = ending.Custody(secret, nodeending.MaxAnswered)
+		if err == nil {
+			return NodeCustody{Secret: secret, Predecessors: earlier, Keep: keepCustody(ending),
+				Release: releaseCustody(ending)}
+		}
+
+		// REPLACED, this process's secret is kept and no earlier one is known: what an earlier
+		// process left is unprovable, as before any was kept, and this one's is not. A lease fenced to
+		// an earlier process can no longer be exited by any later one (#2391).
+		if errors.Is(err, nodeending.ErrCustodyReplaced) {
+			slog.Default().Error("this host's custody file could not be read and was replaced; what earlier "+
+				"node processes left running here cannot be proved this host's own, and a lease fenced to one "+
+				"of them can no longer be exited by a later node process, only by an operator", "error", err)
+
+			return NodeCustody{Secret: secret, Keep: keepCustody(ending), Release: releaseCustody(ending)}
+		}
+	}
+
+	slog.Default().Warn("could not keep this node process's custody secret; a later process of this host "+
+		"cannot prove the work this one was given is the host's own", "error", err)
+
+	return NodeCustody{}
+}
+
+// keepCustody marks this process's custody secret kept before its proved claim (#2391). A keep that pushed
+// out an older one is said, and the claim goes on: that one may be stale. A keep that failed ends the claim
+// unsent, as could-not-tell, asked again: a secret a crash loop may rotate out is no ground to take a fence.
+func keepCustody(ending *nodeending.Handle) func([]string) error {
+	return func(leaseIDs []string) error {
+		err := ending.KeepCustody(leaseIDs)
+
+		switch {
+		case errors.Is(err, nodeending.ErrKeptDropped):
+			slog.Default().Warn("this host keeps no more custody secrets of processes that made proved claims, and "+
+				"dropped the oldest; a lease still fenced to that process, if any, can no longer be exited by a "+
+				"later node process, only by an operator, and billet leases names it", "error", err)
+
+			return nil
+		case err != nil:
+			return err
+		}
+
+		return nil
+	}
+}
+
+// releaseCustody lets go of earlier processes' kept custody secrets a claim of this one made moot (#2391).
+func releaseCustody(ending *nodeending.Handle) func([]string) {
+	return func(held []string) {
+		if err := ending.ReleaseHeld(held); err != nil {
+			slog.Default().Warn("could not release the custody secrets a proved claim made moot; they are released "+
+				"by a later claim, or the cap", "error", err)
+		}
+	}
 }
 
 // nodeLaunchConcurrency is how many launches a node of this provider runs at once.
@@ -1338,4 +1502,57 @@ func NodeGuestContract(cfg *config.Config) string {
 	}
 
 	return firecracker.GuestContract
+}
+
+// nodeIdentityWait bounds how long a node waits for the control plane beside it to make the
+// deployment's identity, where the node cannot make it itself (#2286), and nodeIdentityPoll how
+// often it looks.
+const (
+	nodeIdentityWait = 60 * time.Second
+	nodeIdentityPoll = 250 * time.Millisecond
+)
+
+// nodeDeploymentIDBeside is the identity in the control plane's state directory beside this node:
+// minted where the node may write it, as either role started first does; and where it may not (the
+// packaged node unit writes only its own state directory), the one the control plane makes, waited
+// for within wait, since the two units may start together on a host whose control plane has never
+// run (#2286). Past wait it is an error saying so, never an identity of the node's own. mint and
+// peek are dir's, taking nothing, so nothing passes a path through a function value.
+func nodeDeploymentIDBeside(dir string, mint func() (string, error), peek func() (string, bool, error),
+	wait, poll time.Duration,
+) (string, error) {
+	id, err := mint()
+
+	// ONLY A CREATION REFUSED, nothing of an identity written: a failure after the file was made is
+	// the node's own write failing, never a reason to take what the file holds.
+	refused := errors.Is(err, state.ErrIdentityNotCreated) &&
+		(errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS))
+	if err == nil || !refused {
+		return id, err
+	}
+
+	for deadline := time.Now().Add(wait); ; time.Sleep(poll) {
+		// A FILE THE CONTROL PLANE IS STILL WRITING reads empty or short: looked at again, and only
+		// its last answer kept once the wait is spent.
+		id, found, perr := peek()
+		if perr == nil && found {
+			return id, nil
+		}
+
+		// ANOTHER DEPLOYMENT THAN THE CONFIGURED ONE (#2367) is a proved answer, never a write
+		// still under way: refused at once rather than waited out, and never lost to a later read.
+		if errors.Is(perr, state.ErrDeploymentIDMismatch) {
+			return "", perr
+		}
+
+		if !time.Now().Before(deadline) {
+			if perr != nil {
+				return "", fmt.Errorf("this node cannot make the deployment's identity in %s (%w), and the one the "+
+					"control plane beside it holds could not be read within %s: %w", dir, err, wait, perr)
+			}
+
+			return "", fmt.Errorf("this node cannot make the deployment's identity in %s (%w), and the control plane "+
+				"beside it made none within %s: start billet-server first (billet local up does)", dir, err, wait)
+		}
+	}
 }

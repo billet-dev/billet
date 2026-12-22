@@ -847,11 +847,15 @@ func TestALostGuestIsNeverClosedOnAnotherGuestsInterface(t *testing.T) {
 		listed(t, "example.com"))
 	h.Prepare(t.Context())
 
+	// ANOTHER GUEST, LIVE ON THE NAME: a booking no live or found guest is behind holds nothing
+	// (#1344, TestALostGuestIsClosedOnANameNoGuestHolds).
 	h.mu.Lock()
+	h.live["billet-other"] = &attached{Attachment: Attachment{Key: "billet-other", Interface: veth, Network: veth,
+		Kind: Routed}}
 	h.byIface[veth] = "billet-other"
 	h.mu.Unlock()
 
-	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true, "billet-other": true})
 
 	if a := h.live[guestKey]; a == nil || !a.lost {
 		t.Fatalf("not lost: %+v", a)
@@ -869,6 +873,50 @@ func TestALostGuestIsNeverClosedOnAnotherGuestsInterface(t *testing.T) {
 
 	if h.byIface[veth] != "billet-other" {
 		t.Fatalf("another guest's interface is booked to %q", h.byIface[veth])
+	}
+}
+
+// A LOST GUEST IS CLOSED ON A NAME NO GUEST HOLDS (#1344): a rescan that replaced an entry can leave
+// its record's name booked to a key neither live nor found, which no guest's rules stand behind and
+// nothing would take off the books; read as another guest's, it kept the lost guest open there.
+func TestALostGuestIsClosedOnANameNoGuestHolds(t *testing.T) {
+	t.Parallel()
+
+	const veth = "bw-3"
+
+	f := newFakeNft()
+	aFoundGuest(f, 0xb1e70009)
+	f.tableListing = func(string) string { return `{"nftables":[]}` }
+
+	h := aHost(t, f)
+	keepFile(t, h, Attachment{Key: guestKey, Interface: veth, Network: veth, Kind: Routed,
+		Gateway: netip.MustParsePrefix("10.236.0.1/30"), Upstream: netip.MustParseAddrPort("10.9.0.1:53")},
+		listed(t, "example.com"))
+	h.Prepare(t.Context())
+
+	h.mu.Lock()
+	h.byIface[veth] = "billet-gone"
+	h.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	if a := h.live[guestKey]; a == nil || !a.lost {
+		t.Fatalf("not lost: %+v", a)
+	}
+
+	closed := false
+
+	for _, s := range f.allScripts() {
+		closed = closed || strings.Contains(s, `guests { "`+veth+`" : jump job_`+guestKey)
+	}
+
+	if !closed {
+		t.Fatalf("not closed on %s, which only a booking no guest is behind named:\n%s", veth,
+			strings.Join(f.allScripts(), "\n"))
+	}
+
+	if h.byIface[veth] != guestKey {
+		t.Fatalf("%s is booked to %q, want it the lost guest's", veth, h.byIface[veth])
 	}
 }
 
@@ -2015,5 +2063,133 @@ func TestAnAdoptionForgetsConnectionsBeforeItOpens(t *testing.T) {
 	// AND AGAIN AFTER: a query between the two can have made a translation under an old redirect.
 	if !slices.Contains(f.forgotten[forgottenAt:], uint32(0xb1e70009)) {
 		t.Fatal("connections made while its rules went in were not deleted")
+	}
+}
+
+// AND ONE ITS SCAN FOUND, WHOSE MARK WENT WITH THE FLUSH, IS ADOPTED, AND A FAILED ADOPT LOSES AND
+// CLOSES IT (#1344, the Codex P1): its dispatch is still there and no map names its mark, so adopt
+// must reserve one, and with every mark in use it cannot; it is closed whole, never left as found
+// with nothing serving it.
+func TestAFoundGuestNoMarkCanServeIsClosed(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	f.guests = guestsMap(guestTap, "job_"+guestKey)
+
+	h := aHost(t, f)
+	keepFile(t, h, aGuest(), listed(t, "example.com"))
+	h.Prepare(t.Context())
+
+	h.mu.Lock()
+	found := h.foundOnStart[guestKey]
+	if found == nil || validMark(found.mark) {
+		h.mu.Unlock()
+		t.Fatalf("the guest was not found without a mark, so this proves nothing: %+v", found)
+	}
+
+	for slot := uint32(1); slot <= maxSlot; slot++ {
+		h.slots[markBase|slot] = struct{}{}
+	}
+	h.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	h.mu.Lock()
+	a := h.live[guestKey]
+	lost := a != nil && a.lost
+	h.mu.Unlock()
+
+	if !lost {
+		t.Fatalf("a found guest no mark could serve is not lost: %+v\n%s", a, strings.Join(f.allScripts(), "\n---\n"))
+	}
+
+	if closesWritten(f, bridgeTable, guestTap) == 0 {
+		t.Fatalf("a found guest no mark could serve was not closed:\n%s", strings.Join(f.allScripts(), "\n---\n"))
+	}
+}
+
+// WHAT THIS PROCESS DECIDED OF A FOUND KEY SURVIVES A RE-PREPARE (#1344): a host not ready asks the
+// kernel again, and its scan books the key afresh from the rules still there; a detach it refused
+// (the guest ended, so no inventory serves it again), a removal owed and a report kept stay as they
+// were, so a stale inventory cannot book the guest again as one to serve.
+func TestAFoundKeysDecisionsSurviveARescan(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	aFoundGuest(f, 0xb1e70009)
+
+	h := aHost(t, f)
+	h.Prepare(t.Context())
+
+	h.mu.Lock()
+	before := h.foundOnStart[guestKey]
+	if before == nil {
+		h.mu.Unlock()
+		t.Fatal("the guest's rules were not found, so this proves nothing")
+	}
+
+	before.detached, before.removalOnly, before.reported = true, true, true
+	before.mayByMain, before.unknown, before.judged, before.listed = true, true, true, true
+	rec := newRecorder(true, false)
+	before.rec = rec
+	h.mu.Unlock()
+
+	if err := h.findExisting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	h.mu.Lock()
+	after := h.foundOnStart[guestKey]
+	h.mu.Unlock()
+
+	switch {
+	case after == nil:
+		t.Fatal("the rescan dropped the found guest")
+	case after == before:
+		t.Fatal("the rescan kept the same entry, so this proves nothing of a rebooking")
+	case !after.detached || !after.removalOnly || !after.reported:
+		t.Fatalf("a rescan forgot what was decided of the key: detached %v, removal only %v, reported %v",
+			after.detached, after.removalOnly, after.reported)
+	case !after.mayByMain || !after.unknown || !after.judged || !after.listed:
+		t.Fatalf("a rescan forgot what was known of the key: by main %v, unknown %v, judged %v, listed %v",
+			after.mayByMain, after.unknown, after.judged, after.listed)
+	case after.rec != rec:
+		t.Fatal("a rescan dropped the key's report")
+	}
+}
+
+// A LISTED GUEST THAT CANNOT BE GIVEN A MARK IS CLOSED, NEVER LEFT WITHOUT A DISPATCH (#1344): its
+// rules all gone (a flush), it is judged from its record running with every mark in use, so its
+// restore cannot reserve one and serves nothing; it is lost and closed whole on the interface its
+// record names, a drop that needs no mark, rather than its traffic falling through to the base
+// chain's accept. One still found under another name is adopted, and a failed adopt loses it the
+// same way (unserved).
+func TestAListedGuestNoMarkCanServeIsClosed(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := preparedHost(t, f)
+	keepFile(t, h, aGuest(), listed(t, "example.com"))
+
+	h.mu.Lock()
+	for slot := uint32(1); slot <= maxSlot; slot++ {
+		h.slots[markBase|slot] = struct{}{}
+	}
+	h.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	h.mu.Lock()
+	a := h.live[guestKey]
+	lost := a != nil && a.lost
+	h.mu.Unlock()
+
+	if !lost {
+		t.Fatalf("a guest no mark could serve is not lost: %+v\n%s", a, strings.Join(f.allScripts(), "\n---\n"))
+	}
+
+	if closesWritten(f, bridgeTable, guestTap) == 0 {
+		t.Fatalf("a guest no mark could serve was not closed on its recorded interface:\n%s",
+			strings.Join(f.allScripts(), "\n---\n"))
 	}
 }

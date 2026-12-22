@@ -402,12 +402,14 @@ func expectedRegistrationIdentity(cfg *config.Config) registrationIdentity {
 		return id
 	}
 
-	dir := cfg.Node.StateDir
+	dir, configured := cfg.Node.StateDir, ""
 	if cfg.Server != nil {
-		dir = cfg.Server.IdentityDir
+		dir, configured = cfg.Server.IdentityDir, cfg.Server.DeploymentID
 	}
 
-	deployment, found, err := state.PeekDeploymentID(dir)
+	// HELD TO server.deployment_id (#2367): an identity directory holding another than the
+	// one configured names no deployment this host's control plane would start as.
+	deployment, found, err := state.PeekServerDeploymentID(dir, configured)
 	switch {
 	case err != nil:
 		return registrationIdentity{why: fmt.Sprintf("read the deployment identity in %s: %v", dir, err)}

@@ -1,7 +1,9 @@
 package nodeclient
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -232,6 +234,93 @@ func TestAHomeThatPersistsNothingIsSaidOnlyOnTheWireThatCarriesIt(t *testing.T) 
 	}
 }
 
+// sizedCompute answers every workspace command done, its checkout read at 32 GiB.
+type sizedCompute struct{ workspaceCompute }
+
+func (sizedCompute) WorkspaceCommand(context.Context, nodeapi.CommandKind, nodeapi.WorkspaceCommand,
+	bool,
+) nodeapi.CommandResult {
+	return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{CheckoutBytes: 1 << 35,
+		RootBytes: 1 << 33, Disks: []nodeapi.GoldenDisk{{Builder: "a", Bytes: 1 << 33}}, Listed: true}}
+}
+
+// A CHECKOUT'S SIZE IS SAID ONLY ON THE WIRE THAT CARRIES IT (#516): a plane below it would refuse
+// the whole answer, so the field is left out there, the start still done.
+func TestACheckoutsSizeIsSaidOnlyOnTheWireThatCarriesIt(t *testing.T) {
+	t.Parallel()
+
+	cmd := nodeapi.Command{ID: "l1", Kind: nodeapi.CommandWorkspaceLaunch,
+		Workspace: &nodeapi.WorkspaceCommand{Compute: strings.Repeat("a", 32)}}
+
+	below := execute(t.Context(), &sizedCompute{}, cmd, false, nodeapi.VersionWorkspaceVolumeBytes-1)
+	if !below.OK || below.Workspace == nil || below.Workspace.CheckoutBytes != 0 {
+		t.Errorf("below the checkout size's wire answered %+v (%s), want done and nothing said",
+			below.Workspace, below.Error)
+	}
+
+	at := execute(t.Context(), &sizedCompute{}, cmd, false, nodeapi.VersionWorkspaceVolumeBytes)
+	if !at.OK || at.Workspace == nil || at.Workspace.CheckoutBytes != 1<<35 || at.Workspace.RootBytes != 0 {
+		t.Errorf("at the checkout size's wire answered %+v (%s), want it said and no root", at.Workspace, at.Error)
+	}
+
+	// A ROOT'S SIZE ONLY ON THE WIRE THAT CARRIES IT (#516): the one just below it says none.
+	justBelow := execute(t.Context(), &sizedCompute{}, cmd, false, nodeapi.VersionRootBytes-1)
+	if !justBelow.OK || justBelow.Workspace == nil || justBelow.Workspace.CheckoutBytes != 1<<35 ||
+		justBelow.Workspace.RootBytes != 0 {
+		t.Errorf("just below the root size's wire answered %+v (%s), want its checkout and nothing of its root",
+			justBelow.Workspace, justBelow.Error)
+	}
+
+	root := execute(t.Context(), &sizedCompute{}, cmd, false, nodeapi.VersionRootBytes)
+	if !root.OK || root.Workspace == nil || root.Workspace.RootBytes != 1<<33 {
+		t.Errorf("at the root size's wire answered %+v (%s), want it said", root.Workspace, root.Error)
+	}
+
+	// A GOLDEN FAMILY'S SIZE ONLY ON THE WIRE THAT CARRIES IT (#516 stage 4): a listing just below it says
+	// none, as a plane of that wire's strict decoder reads it, and keeps the family itself.
+	listing := nodeapi.Command{ID: "l2", Kind: nodeapi.CommandGoldenDisks, Workspace: &nodeapi.WorkspaceCommand{}}
+	storageBelow := execute(t.Context(), &sizedCompute{}, listing, false, nodeapi.VersionGoldenStorage-1)
+
+	encoded, err := json.Marshal(storageBelow.Workspace)
+	if err != nil {
+		t.Fatalf("encode the listing: %v", err)
+	}
+
+	var earlier struct {
+		Disks []struct {
+			Builder string `json:"builder"`
+		} `json:"disks"`
+		CheckoutBytes int64 `json:"checkout_bytes"`
+		RootBytes     int64 `json:"root_bytes"`
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(encoded))
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(&earlier); err != nil || len(earlier.Disks) != 1 || earlier.Disks[0].Builder != "a" {
+		t.Errorf("just below the family size's wire the listing %s decodes strictly as %+v (%v), want the family "+
+			"and no size", encoded, earlier, err)
+	}
+
+	// A LISTING'S WORD THAT IT WAS WHOLE ONLY ON THE WIRE THAT CARRIES IT (#516 stage 4b).
+	if below := execute(t.Context(), &sizedCompute{}, listing, false, nodeapi.VersionGoldenListingProof-1); !below.OK ||
+		below.Workspace == nil || below.Workspace.Listed {
+		t.Errorf("just below the listing proof's wire answered %+v (%s), want nothing said whole", below.Workspace,
+			below.Error)
+	}
+
+	if at := execute(t.Context(), &sizedCompute{}, listing, false, nodeapi.VersionGoldenListingProof); !at.OK ||
+		at.Workspace == nil || !at.Workspace.Listed {
+		t.Errorf("at the listing proof's wire answered %+v (%s), want it said whole", at.Workspace, at.Error)
+	}
+
+	storage := execute(t.Context(), &sizedCompute{}, listing, false, nodeapi.VersionGoldenStorage)
+	if !storage.OK || storage.Workspace == nil || len(storage.Workspace.Disks) != 1 ||
+		storage.Workspace.Disks[0].Bytes != 1<<33 {
+		t.Errorf("at the family size's wire answered %+v (%s), want it said", storage.Workspace, storage.Error)
+	}
+}
+
 // holdingCompute answers every workspace command as a suspend aborted, naming holders.
 type holdingCompute struct{ workspaceCompute }
 
@@ -262,6 +351,41 @@ func TestASuspendsRefusalForItsAgentIsSaidOnlyOnTheWireThatCarriesIt(t *testing.
 	at := execute(t.Context(), &holdingCompute{}, cmd, false, nodeapi.VersionSuspendAgentBusy)
 	if at.Workspace == nil || !at.Workspace.Aborted || at.Workspace.AbortedFor != nodeapi.AbortedForAgent {
 		t.Errorf("at the agent's wire answered %+v, want aborted for its agent", at.Workspace)
+	}
+}
+
+// notReadyCompute answers every workspace command as a suspend aborted because its guest was not ready.
+type notReadyCompute struct{ workspaceCompute }
+
+func (notReadyCompute) WorkspaceCommand(context.Context, nodeapi.CommandKind, nodeapi.WorkspaceCommand,
+	bool,
+) nodeapi.CommandResult {
+	return nodeapi.CommandResult{Error: "the suspend failed and the workspace runs on: the guest's barrier was not asked",
+		Workspace: &nodeapi.WorkspaceResult{Aborted: true, AbortedFor: nodeapi.AbortedForGuest}}
+}
+
+// A GUEST NOT READY IS SAID ONLY ON THE WIRE THAT NAMES IT (#2186): a plane below it, even one that reads
+// the agent's reason, hears the abort with no reason and asks nothing again; at it, the reason. And the
+// agent's reason is still said between the two wires.
+func TestASuspendsRefusalForAGuestNotReadyIsSaidOnlyOnTheWireThatNamesIt(t *testing.T) {
+	t.Parallel()
+
+	cmd := nodeapi.Command{ID: "s1", Kind: nodeapi.CommandWorkspaceSuspend,
+		Workspace: &nodeapi.WorkspaceCommand{Compute: strings.Repeat("a", 32)}}
+
+	below := execute(t.Context(), &notReadyCompute{}, cmd, false, nodeapi.VersionSuspendGuestNotReady-1)
+	if below.Workspace == nil || !below.Workspace.Aborted || below.Workspace.AbortedFor != "" {
+		t.Errorf("below the guest's wire answered %+v, want aborted with no reason", below.Workspace)
+	}
+
+	at := execute(t.Context(), &notReadyCompute{}, cmd, false, nodeapi.VersionSuspendGuestNotReady)
+	if at.Workspace == nil || !at.Workspace.Aborted || at.Workspace.AbortedFor != nodeapi.AbortedForGuest {
+		t.Errorf("at the guest's wire answered %+v, want aborted for a guest not ready", at.Workspace)
+	}
+
+	between := execute(t.Context(), &holdingCompute{}, cmd, false, nodeapi.VersionSuspendGuestNotReady-1)
+	if between.Workspace == nil || between.Workspace.AbortedFor != nodeapi.AbortedForAgent {
+		t.Errorf("between the two wires the agent's refusal answered %+v, want its reason kept", between.Workspace)
 	}
 }
 

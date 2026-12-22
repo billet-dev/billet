@@ -123,24 +123,83 @@ run "sessions_are_scoped_to_this_deployments_own_nodes" {
     error_message = "the policy does not grant the shell session document the amazon.aws.aws_ssm plugin opens"
   }
 
-  # Without the data channel a session connects and carries nothing.
+  # THE SHAPE MEASURED ON 2026-12-22 (#2417), whole: these three actions, on
+  # sessions, where the tag Systems Manager puts on a session names the caller.
+  # Scoped by the session's name instead, the role was refused its own sessions.
   assert {
-    condition     = strcontains(aws_iam_role_policy.ci.policy, "ssmmessages:OpenDataChannel")
-    error_message = "the policy omits the data channel, so a session would open and then stall"
+    condition = jsonencode([
+      for st in jsondecode(aws_iam_role_policy.ci.policy).Statement : {
+        effect    = st.Effect
+        actions   = sort(try(tolist(st.Action), [st.Action]))
+        resource  = st.Resource
+        condition = jsonencode(try(st.Condition, null))
+      }
+      if length(setintersection([for a in flatten([st.Action]) : lower(a)], ["ssm:terminatesession", "ssm:resumesession", "ssmmessages:opendatachannel"])) > 0
+      ]) == jsonencode([{
+        effect    = "Allow"
+        actions   = ["ssm:ResumeSession", "ssm:TerminateSession", "ssmmessages:OpenDataChannel"]
+        resource  = "arn:aws:ssm:*:*:session/*"
+        condition = jsonencode({ StringEquals = { "ssm:resourceTag/aws:ssmmessages:session-id" = "$${aws:userid}" } })
+    }])
+    error_message = "the grant on sessions is not the one measured to end the caller's own and nobody else's"
   }
 
-  # DECODED, FOR THE SAME REASON AS ABOVE. This was a strcontains, and the string
-  # also appears on the OpenDataChannel statement -- so widening terminate/resume
-  # to Resource "*" left it present and the assertion passed. Exactly the bug the
-  # comment above describes, sitting six lines below it.
+  # Nothing grants them by a pattern, which the assertion above would not count.
   assert {
-    condition = alltrue([
-      for st in jsondecode(aws_iam_role_policy.ci.policy).Statement :
-      alltrue([for r in try(tolist(st.Resource), [st.Resource]) : strcontains(r, ":session/")])
-      if contains(try(tolist(st.Action), [st.Action]), "ssm:TerminateSession")
-    ])
-    error_message = "terminate/resume is not scoped to this caller's own sessions, so the role has authority over other callers' sessions"
+    condition = length([
+      for a in flatten([for st in jsondecode(aws_iam_role_policy.ci.policy).Statement : st.Action]) : a
+      if length(regexall("[*?]", a)) > 0
+    ]) == 0
+    error_message = "a statement grants actions by a pattern, so the role may have authority over other callers' sessions"
   }
+
+  # The version whose policy variables IAM expands: an older one matches the tag
+  # to the text of the variable, and no session at all.
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.ci.policy).Version == "2012-10-17"
+    error_message = "the policy's version expands no policy variable"
+  }
+
+  # What the converge-fleet action finds its run's sessions by.
+  assert {
+    condition = jsonencode([
+      for st in jsondecode(aws_iam_role_policy.ci.policy).Statement : [st.Effect, st.Resource, jsonencode(try(st.Condition, null))]
+      if contains([for a in flatten([st.Action]) : lower(a)], "ssm:describesessions")
+    ]) == jsonencode([["Allow", "*", "null"]])
+    error_message = "the role cannot list sessions, so the action could never tell what its run left open"
+  }
+}
+
+run "the_role_may_be_held_for_an_hour_unless_asked" {
+  command = plan
+
+  assert {
+    condition     = aws_iam_role.ci.max_session_duration == 3600
+    error_message = "the CI role's longest session is not IAM's hour by default"
+  }
+}
+
+run "a_longer_converge_may_hold_the_role_longer" {
+  command = plan
+
+  variables {
+    max_session_duration = 7200
+  }
+
+  assert {
+    condition     = aws_iam_role.ci.max_session_duration == 7200
+    error_message = "max_session_duration does not reach the CI role"
+  }
+}
+
+run "a_session_shorter_than_iam_takes_is_refused" {
+  command = plan
+
+  variables {
+    max_session_duration = 1800
+  }
+
+  expect_failures = [var.max_session_duration]
 }
 
 run "the_transfer_bucket_does_not_retain_a_deleted_key" {
@@ -159,3 +218,103 @@ run "the_transfer_bucket_does_not_retain_a_deleted_key" {
     error_message = "the transfer bucket is not fully closed to public access"
   }
 }
+
+# NO ACTIVATION WHERE NO HOST USES ONE (#2360): neither the activation nor its
+# managed-instance role, and both outputs null, so no enrolment credential is in
+# the state for an EC2-only deployment.
+run "no_activation_is_made_where_none_is_asked" {
+  command = apply
+
+  variables {
+    hybrid_activation = false
+  }
+
+  assert {
+    condition = (
+      length(aws_ssm_activation.hosts) == 0 &&
+      length(aws_iam_role.managed_instance) == 0 &&
+      output.activation_id == null &&
+      output.activation_code == null
+    )
+    error_message = "an EC2-only deployment was given an activation, its role, or an activation code in its outputs"
+  }
+}
+
+run "the_activation_stays_by_default" {
+  command = apply
+
+  assert {
+    condition     = length(aws_ssm_activation.hosts) == 1 && length(aws_iam_role.managed_instance) == 1
+    error_message = "a deployment that did not opt out lost its activation"
+  }
+}
+
+# THE PARAMETERS A CONVERGE RESOLVES (#2359), read one by one and nothing else; none
+# by default.
+run "the_ci_role_reads_the_parameters_named_alone" {
+  command = apply
+
+  variables {
+    readable_parameters = ["arn:aws:ssm:us-west-2:123456789012:parameter/browsers/ledger-dsn"]
+  }
+
+  assert {
+    condition = length([
+      for st in jsondecode(aws_iam_role_policy.ci.policy).Statement : st
+      if contains(try(tolist(st.Action), [st.Action]), "ssm:GetParameter")
+      && jsonencode(st.Resource) == jsonencode(["arn:aws:ssm:us-west-2:123456789012:parameter/browsers/ledger-dsn"])
+    ]) == 1
+    error_message = "the CI role does not read exactly the parameters named"
+  }
+
+  assert {
+    condition = length([
+      for st in jsondecode(aws_iam_role_policy.ci.policy).Statement : st
+      if anytrue([for a in try(tolist(st.Action), [st.Action]) : startswith(a, "ssm:GetParameter") && a != "ssm:GetParameter"])
+    ]) == 0
+    error_message = "the CI role reads parameters by path or in bulk"
+  }
+}
+
+run "the_ci_role_reads_no_parameter_by_default" {
+  command = apply
+
+  assert {
+    condition = length([
+      for st in jsondecode(aws_iam_role_policy.ci.policy).Statement : st
+      if anytrue([for a in try(tolist(st.Action), [st.Action]) : startswith(a, "ssm:GetParameter")])
+    ]) == 0
+    error_message = "the CI role reads a parameter it was not given"
+  }
+}
+
+run "a_single_character_wildcard_parameter_is_refused" {
+  command = plan
+
+  variables {
+    readable_parameters = ["arn:aws:ssm:us-west-2:123456789012:parameter/browsers/ledger-???"]
+  }
+
+  expect_failures = [var.readable_parameters]
+}
+
+run "a_policy_variable_parameter_is_refused" {
+  command = plan
+
+  variables {
+    readable_parameters = ["arn:aws:ssm:us-west-2:123456789012:parameter/$${aws:username}/dsn"]
+  }
+
+  expect_failures = [var.readable_parameters]
+}
+
+run "a_wildcard_parameter_is_refused" {
+  command = plan
+
+  variables {
+    readable_parameters = ["arn:aws:ssm:us-west-2:123456789012:parameter/browsers/*"]
+  }
+
+  expect_failures = [var.readable_parameters]
+}
+

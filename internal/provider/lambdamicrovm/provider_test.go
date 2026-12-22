@@ -323,7 +323,14 @@ func (l *fakeLambda) Get(_ context.Context, id string) (awsmicrovm.MicroVM, erro
 func (l *fakeLambda) Terminate(_ context.Context, id string) error {
 	if l.terminating != nil {
 		close(l.terminating)
-		<-l.release
+
+		// BOUNDED, so a keeper that blocks on the name this terminate holds fails its test rather than
+		// hanging it.
+		select {
+		case <-l.release:
+		case <-time.After(30 * time.Second):
+			return errors.New("the fake's terminate was never let go")
+		}
 	}
 
 	l.mu.Lock()
@@ -358,8 +365,10 @@ type fakeGateway struct {
 	mu        sync.Mutex
 	held      map[browsergateway.Digest][]string
 	forgetErr error
-	order     *[]string
-	identity  [32]byte
+	// forgets counts every forget asked, answered or not.
+	forgets  int
+	order    *[]string
+	identity [32]byte
 	// probes is each probe the gateway was asked to present, as "url probe", probeErr what it
 	// answers, and probeBlock whether it answers only once its context ends (or the test's own
 	// guard passes), probeLeft how long that context had when it was asked.
@@ -367,6 +376,8 @@ type fakeGateway struct {
 	probeErr   error
 	probeBlock bool
 	probeLeft  time.Duration
+	// onRegister, if set, runs at each registration, outside the gateway's lock.
+	onRegister func()
 }
 
 func (g *fakeGateway) Probe(ctx context.Context, url string, probe *egressprobe.Secret) error {
@@ -396,10 +407,14 @@ func (g *fakeGateway) Probe(ctx context.Context, url string, probe *egressprobe.
 
 func (g *fakeGateway) Register(_ context.Context, d browsergateway.Digest, hosts []string) error {
 	g.mu.Lock()
-	defer g.mu.Unlock()
-
 	g.held[d] = hosts
 	*g.order = append(*g.order, "register")
+	hook := g.onRegister
+	g.mu.Unlock()
+
+	if hook != nil {
+		hook()
+	}
 
 	return nil
 }
@@ -407,6 +422,8 @@ func (g *fakeGateway) Register(_ context.Context, d browsergateway.Digest, hosts
 func (g *fakeGateway) Forget(_ context.Context, d browsergateway.Digest) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+
+	g.forgets++
 
 	if g.forgetErr != nil {
 		return g.forgetErr
@@ -464,15 +481,26 @@ func (l *lockedLog) String() string {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 
+	return newRigGateway(t, nil)
+}
+
+// newRigGateway is newRig whose node reaches gw, or the rig's fake gateway when gw is nil.
+func newRigGateway(t *testing.T, gw Gateway) *rig {
+	t.Helper()
+
 	r := &rig{logs: &lockedLog{}}
 	r.l = newFakeLambda(t, &r.order)
 	r.g = &fakeGateway{held: map[browsergateway.Digest][]string{}, order: &r.order, identity: sha256.Sum256([]byte("gw"))}
+
+	if gw == nil {
+		gw = r.g
+	}
 
 	p, err := New(Config{
 		StateDir: t.TempDir(), Region: "us-west-2", Ingress: []string{"ingress"}, Egress: []string{testConnector},
 		Network:        newFakeNetwork(),
 		MaxDuration:    time.Hour,
-		GatewayAddress: netip.MustParseAddrPort("203.0.113.10:3128"), Lambda: r.l, Gateway: r.g,
+		GatewayAddress: netip.MustParseAddrPort("203.0.113.10:3128"), Lambda: r.l, Gateway: gw,
 		Account: func(context.Context) (string, error) { return "111122223333", nil },
 		Dial: func(ctx context.Context, url string, _ awsmicrovm.Token, class microvmbridge.Class,
 			secret [microvmbridge.SecretSize]byte,
@@ -867,6 +895,60 @@ func TestADialReachesTheEngineOnlyThroughItsSessionsBridge(t *testing.T) {
 	}
 }
 
+// A NODE'S NEXT PROCESS ADOPTS A SESSION ITS LAST ONE LEFT RUNNING (#2255): a restart, drained or
+// not, leaves a session's MicroVM running, and a provider made anew over the same state lists it
+// running, reaches its engine on a bridge it dials again from the run's record, and settles it on
+// TERMINATED.
+func TestANodesNextProcessAdoptsASessionItsLastLeftRunning(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-adopted", nil)
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE LAST PROCESS EXITS: its bridge connections end with it, and nothing of its MicroVM does.
+	r.p.dropConns(spec.Name)
+
+	next, err := New(r.p.cfg)
+	if err != nil {
+		t.Fatalf("the next process: %v", err)
+	}
+
+	t.Cleanup(func() { next.dropConns(spec.Name) })
+
+	insts, err := next.List(t.Context())
+	if err != nil || len(insts) != 1 || insts[0].Name != spec.Name || !insts[0].Running {
+		t.Fatalf("the next process listed %+v, %v; want the session it adopts running", insts, err)
+	}
+
+	s, err := next.DialBrowser(t.Context(), spec.Name, spec.Browser.SessionID, guestbrowser.ControlPort)
+	if err != nil {
+		t.Fatalf("the next process could not reach the adopted session's engine: %v", err)
+	}
+
+	if _, err := s.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+
+	got := make([]byte, 4)
+	if _, err := io.ReadFull(s, got); err != nil || string(got) != "ping" {
+		t.Errorf("the adopted session's engine answered %q, %v", got, err)
+	}
+
+	_ = s.Close()
+
+	if td, err := next.Destroy(t.Context(), spec.Name); err != nil || td != provider.TeardownStopped {
+		t.Errorf("the next process settled the adopted session: %v, %v; want stopped", td, err)
+	}
+
+	if _, found, err := next.rs.get(spec.Name); err != nil || found {
+		t.Errorf("the adopted session's record after its settle: found %v, %v; want gone", found, err)
+	}
+}
+
 // A SESSION'S GUEST LOG IS READ WHOLE ON ITS OWN BRIDGE, and one longer than its bound refused.
 func TestASessionsGuestLogIsReadWholeAndBounded(t *testing.T) {
 	t.Parallel()
@@ -1118,6 +1200,13 @@ func TestTheKeeperNeverRegistersWhatADestroyForgot(t *testing.T) {
 	d := mustDigest(t, mustRecord(t, r.p, spec.Name))
 	r.l.terminating, r.l.release = make(chan struct{}), make(chan struct{})
 
+	// EVERY REGISTRATION FROM HERE ON IS COUNTED: a later pass forgetting one would hide it.
+	var registered atomic.Int32
+
+	r.g.mu.Lock()
+	r.g.onRegister = func() { registered.Add(1) }
+	r.g.mu.Unlock()
+
 	destroyed := make(chan error, 1)
 
 	go func() {
@@ -1125,16 +1214,44 @@ func TestTheKeeperNeverRegistersWhatADestroyForgot(t *testing.T) {
 		destroyed <- err
 	}()
 
-	<-r.l.terminating
+	var once sync.Once
+
+	release := func() { once.Do(func() { close(r.l.release) }) }
+
+	t.Cleanup(func() {
+		release()
+		<-destroyed
+	})
+
+	// TERMINATING, or a destroy that ended before it, put back for the cleanup's read.
+	select {
+	case <-r.l.terminating:
+	case err := <-destroyed:
+		destroyed <- err
+		t.Fatalf("the destroy ended before it terminated: %v", err)
+	}
 
 	// FORGOTTEN, AND STILL TERMINATING: the keeper's tick now leaves the name to its next pass.
 	if err := r.p.keepOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
-	close(r.l.release)
+	r.g.mu.Lock()
+	_, held := r.g.held[d]
+	r.g.mu.Unlock()
 
-	if err := <-destroyed; err != nil {
+	if held || registered.Load() != 0 {
+		t.Errorf("the keeper registered a session its destroy forgot, while it terminated: held %v, %d registrations",
+			held, registered.Load())
+	}
+
+	release()
+
+	// PUT BACK for the cleanup's read, whatever it answered.
+	err := <-destroyed
+	destroyed <- nil
+
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -1143,11 +1260,8 @@ func TestTheKeeperNeverRegistersWhatADestroyForgot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r.g.mu.Lock()
-	defer r.g.mu.Unlock()
-
-	if _, ok := r.g.held[d]; ok {
-		t.Error("the keeper registered again a session its destroy forgot")
+	if n := registered.Load(); n != 0 {
+		t.Errorf("the keeper registered %d times after the destroy forgot the session", n)
 	}
 }
 
@@ -1483,6 +1597,70 @@ func TestAReleaseTheGatewayWasToldOfStaysReleased(t *testing.T) {
 		t.Fatal("the keeper registered again a session whose release the gateway was told of")
 	}
 
+	// A LATE REGISTRATION, a cancelled launch's landing after the release's forget, is forgotten by
+	// the keeper while the release stands, its MicroVM not yet proved ended.
+	forgets := func() int {
+		r.g.mu.Lock()
+		defer r.g.mu.Unlock()
+
+		return r.g.forgets
+	}
+
+	r.g.mu.Lock()
+	r.g.held[d] = []string{"example.com"}
+	r.g.mu.Unlock()
+
+	before := forgets()
+
+	if err := r.p.keepOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	r.g.mu.Lock()
+	_, held = r.g.held[d]
+	r.g.mu.Unlock()
+
+	if held {
+		t.Fatal("the keeper left a releasing session's late registration held")
+	}
+
+	// ONE FORGET A PASS, its record and the released set naming it both; and one asked whatever its
+	// answer, a failed one asked again at the next pass.
+	if n := forgets() - before; n != 1 {
+		t.Errorf("a pass asked %d forgets of one released session, want 1", n)
+	}
+
+	r.g.mu.Lock()
+	r.g.held[d] = []string{"example.com"}
+	r.g.forgetErr = errors.New("the gateway did not answer")
+	r.g.mu.Unlock()
+
+	before = forgets()
+
+	if err := r.p.keepOnce(t.Context()); err == nil {
+		t.Error("a pass whose forget failed answered no error")
+	}
+
+	if n := forgets() - before; n != 1 {
+		t.Errorf("a pass whose forget failed asked %d forgets, want 1", n)
+	}
+
+	r.g.mu.Lock()
+	r.g.forgetErr = nil
+	r.g.mu.Unlock()
+
+	if err := r.p.keepOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	r.g.mu.Lock()
+	_, held = r.g.held[d]
+	r.g.mu.Unlock()
+
+	if held {
+		t.Fatal("the next pass did not forget what a failed one could not")
+	}
+
 	// A LAUNCH ASKED OF ITS NAME FINISHES THE RELEASE, and is a new run of a new token.
 	old := mustRecord(t, r.p, spec.Name)
 
@@ -1681,10 +1859,15 @@ func TestASessionsEgressIsProbedByItsGatewayBeforeItsRun(t *testing.T) {
 	spec := browserSpec(t, "billet-ws-probed", nil)
 	spec.Browser.EgressProbe = &provider.EgressProbe{URL: "https://edge.example/browser/egress-probe",
 		Probe: provider.NewProbeSecret("the-probe")}
-	r.g.probeErr = errors.New("the gateway could not present it")
+	r.g.probeErr = fmt.Errorf("%w: at the gateway", egressprobe.ErrUnreached)
 
 	if inst, err := r.launch(t, spec); err != nil || !inst.Running {
 		t.Fatalf("a launch whose probe failed: %+v, %v", inst, err)
+	}
+
+	// SAID BY ITS KIND (#2113).
+	if logs := r.logs.String(); !strings.Contains(logs, "kind="+egressprobe.KindUnreached) {
+		t.Errorf("a probe the gateway could not reach the edge for logged %q, want its kind", logs)
 	}
 
 	r.g.mu.Lock()

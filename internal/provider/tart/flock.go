@@ -40,6 +40,33 @@ func tryFlock(f *os.File, how int) (bool, error) {
 	return false, err
 }
 
+// flockWithin retries tryFlock until window ends, for a caller with no context: a provider being built holds the
+// account's store lock that way (#1460).
+func flockWithin(f *os.File, how int, window time.Duration) error {
+	deadline := time.Now().Add(window)
+
+	retry := time.NewTimer(flockRetry)
+	defer retry.Stop()
+
+	for {
+		held, err := tryFlock(f, how)
+		if err != nil {
+			return err
+		}
+
+		if held {
+			return nil
+		}
+
+		if time.Now().After(deadline) {
+			return fmt.Errorf("still held by another after %s", window)
+		}
+
+		retry.Reset(flockRetry)
+		<-retry.C
+	}
+}
+
 // waitFlock retries tryFlock until the window or the caller's context ends. Retried
 // rather than blocking, because a blocking flock pins a thread and cannot be cancelled.
 func waitFlock(ctx context.Context, f *os.File, how int, window time.Duration) error {

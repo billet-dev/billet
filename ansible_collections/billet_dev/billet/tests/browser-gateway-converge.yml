@@ -1,0 +1,26 @@
+---
+# A HOST THAT RUNS THE BROWSER GATEWAY ALONE (#2200), converged by the
+# browser_gateway role as browser-gateway-check.sh asks: the billet it is handed, a
+# gateway on the scenario's own address, and the nodes and resolvers the case names,
+# or, where billet_gateway_check_no_nodes says so, no nodes key at all.
+- name: Converge a host that runs the browser gateway alone
+  hosts: localhost
+  connection: local
+  become: true
+  vars:
+    billet_gateway_check_file:
+      listen: "{{ billet_gateway_check_address }}:3128"
+      state_dir: /var/lib/billet-gateway
+      control_socket: /run/billet-gateway/control.sock
+      node_uid: 0
+      control_listen: "{{ billet_gateway_check_address }}:3129"
+      public_addresses: [52.0.0.1]
+      resolvers: "{{ billet_gateway_check_resolvers | default(['1.1.1.1:53', '8.8.8.8:53']) }}"
+      deny: [52.0.0.1/32]
+  roles:
+    - role: billet_dev.billet.browser_gateway
+      billet_binary_src: "{{ billet_gateway_check_binary }}"
+      billet_gateway_config: >-
+        {{ billet_gateway_check_file if billet_gateway_check_no_nodes | default(false) | bool
+           else billet_gateway_check_file | combine({'nodes': billet_gateway_check_nodes | default([])}) }}
+      billet_gateway_host_addresses: "{{ billet_gateway_check_host_addresses | default(['198.51.100.1/32', '52.0.0.1/32']) }}"

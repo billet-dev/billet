@@ -576,9 +576,10 @@ step "the changed packages" env VERIFY_BASE="$base" VERIFY_REQUIRE_APP=1 VERIFY_
 # reached main through this gate, which ran none (#2068). internal/state's tests with
 # BILLET_TEST_POSTGRES_DSN and internal/alloc's with BILLET_TEST_LEDGER=postgres, as CI's
 # test-postgres job runs them, against a container of CI's own image (pg_image, which
-# scripts/premerge_test.go holds to that job's service) with CI's max_locks_per_transaction,
-# on a loopback port Docker picks, named for this run and removed after it, whatever its
-# end. In the gate slot: these are plain tests, without -race (verify-changed.sh's race
+# scripts/premerge_test.go holds to that job's service) with CI's max_locks_per_transaction
+# and vacuum_truncate (#853: autovacuum truncating a catalog held a writer past its
+# lock_timeout), on a loopback port Docker picks, named for this run and removed after
+# it, whatever its end. In the gate slot: these are plain tests, without -race (verify-changed.sh's race
 # already took internal/state and internal/alloc where they changed). A Docker that cannot
 # start it, or a server not ready within a minute, fails the step rather than skipping it.
 pg_image=postgres:18-alpine
@@ -592,7 +593,7 @@ ledger_on_postgres() {
 	say "starting $name from $pg_image"
 	if ! docker run -d --rm --name "$name" --label billet-premerge=ledger \
 		-e POSTGRES_USER=billet -e POSTGRES_PASSWORD=billet -e POSTGRES_DB=billet \
-		-p 127.0.0.1::5432 "$pg_image" -c max_locks_per_transaction=1024 >/dev/null; then
+		-p 127.0.0.1::5432 "$pg_image" -c max_locks_per_transaction=1024 -c vacuum_truncate=off >/dev/null; then
 		say "docker could not start $pg_image"
 		return 1
 	fi
@@ -628,7 +629,7 @@ if [ "$pinned" -eq 1 ]; then
 fi
 step lint-custom "$here/lint-custom.sh"
 step "the skills and the reader map" ${nice_cmd[@]+"${nice_cmd[@]}"} go test -count=1 \
-	-run '^(TestEverySkillSentenceIsKeptOrDroppedWithAReason|TestEverySkillFollowsTheRepositoryRules|TestTheSkillRulesRefuseWhatTheyDescribe|TestTheRepositorysReadersAreSelected|TestADirectoryReadCrossingANestedPackageIsARead|TestEveryDeclaredReaderExists)$' ./scripts
+	-run '^(TestEverySkillSentenceIsKeptOrDroppedWithAReason|TestEverySkillFollowsTheRepositoryRules|TestTheSkillRulesRefuseWhatTheyDescribe|TestTheRepositorysReadersAreSelected|TestADirectoryReadCrossingANestedPackageIsARead|TestEveryDeclaredReaderExists|TestEveryInventoryOfTheTreeIsRunForAnyGoChange)$' ./scripts
 step "the CLI reference" ${nice_cmd[@]+"${nice_cmd[@]}"} go test -count=1 \
 	-run '^(TestTheCLIReferenceMatchesTheCommands|TestEveryDocumentedCommandDispatchesToItsFlagSet)$' ./cmd/billet
 if [ -n "$docs_diff$docs_new" ]; then
@@ -685,7 +686,7 @@ host_role_checks() {
 # retained-drift.json and runs the role's refusals, validations and operand producers
 # on localhost, writing only into temporary directories of its own and refusing a
 # witness that would reach beyond one; unit-parity; fetch-retry-check; and the two
-# scenarios that only render (ledger-mount-render, postgres-profile). The scenarios
+# scenarios that only render (ledger-mount-render, postgres-profile, postgres-binary-change-check). The scenarios
 # left to CI converge the role, a binary or a service, which this host must not have
 # done to it. ansible-core is held to the collection's pin, which a PR that moves the
 # pin meets only once billet-testenv's ansible-core is moved to it (its README's owner
@@ -699,7 +700,7 @@ if [ -n "$collection_diff$collection_new" ]; then
 		say "ansible-core is not the collection's pinned ${ansible_pin:-(unread)} (${ansible_version%%$'\n'*}); its scenarios are not run"
 		failed+=("ansible-core at its pin")
 	else
-		for scenario in retirement-node-shape unit-parity fetch-retry-check ledger-mount-render postgres-profile; do
+		for scenario in retirement-node-shape unit-parity fetch-retry-check ledger-mount-render postgres-profile postgres-binary-change-check; do
 			step "the collection's $scenario" "$here/scenario.sh" "$scenario"
 		done
 		host_role_checks

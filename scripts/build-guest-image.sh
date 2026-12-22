@@ -76,20 +76,15 @@ x86_64)
 	SCOPE=guest-x64 PLAN_NAME=plan.json TOOLSET_NAME=toolset-2404.json TOOLSET_PIN_KEY=x64
 	RUNNER_PLATFORM=linux-x64 GUEST_GOARCH=amd64 TOOLCACHE_ARCH=x64 BASE_ARCH=amd64
 	IMAGE_NAME_DEFAULT=ubuntu-2404-x64
-	APT_URIS="https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/"
 	;;
 aarch64)
 	SCOPE=guest-arm64 PLAN_NAME=plan-arm64.json TOOLSET_NAME=toolset-2404-arm64.json TOOLSET_PIN_KEY=arm64
 	RUNNER_PLATFORM=linux-arm64 GUEST_GOARCH=arm64 TOOLCACHE_ARCH=arm64 BASE_ARCH=arm64
 	IMAGE_NAME_DEFAULT=ubuntu-2404-arm64
-	# ONE SITE, AS GITHUB'S configure-apt.sh SAYS OF 24.04 arm64: Ubuntu serves arm64
-	# from ports.ubuntu.com alone. Measured 2026-11-04: archive.ubuntu.com answers 404
-	# for binary-arm64, and mirrors.edge.kernel.org for ubuntu-ports.
-	APT_URIS="https://ports.ubuntu.com/ubuntu-ports/"
 	;;
 *)
 	SCOPE="" PLAN_NAME="" TOOLSET_NAME="" TOOLSET_PIN_KEY="" RUNNER_PLATFORM="" GUEST_GOARCH=""
-	TOOLCACHE_ARCH="" BASE_ARCH="" IMAGE_NAME_DEFAULT="" APT_URIS=""
+	TOOLCACHE_ARCH="" BASE_ARCH="" IMAGE_NAME_DEFAULT=""
 	;;
 esac
 TOOLSET_FILE="$SCRIPT_DIR/../internal/runnerimages/$TOOLSET_NAME"
@@ -1044,25 +1039,15 @@ install_cloud_base() {
 	# and cloud-init would wait at every boot for a datasource that is not there.
 	touch "$rootfs/etc/cloud/cloud-init.disabled"
 
-	write_apt_sources "$rootfs" "$APT_URIS"
+	# ONE MIRROR FIRST, THE SECOND ONLY WHEN IT FAILS, in the layout GitHub's own image
+	# has (apt-mirrors.sh, #2423). arm64 has one site, as GitHub's configure-apt.sh says.
+	"$SCRIPT_DIR/apt-mirrors.sh" "$rootfs" "$SUITE" "$BASE_ARCH"
 	rm -f "$rootfs/etc/apt/sources.list"
 	install -m 0644 /dev/stdin "$rootfs/etc/apt/apt.conf.d/90billet-fetch" <<'APTCONF'
 Acquire::Retries "3";
 Acquire::http::Timeout "30";
 Acquire::https::Timeout "30";
 APTCONF
-}
-
-# write_apt_sources writes the image's one deb822 source for $SUITE from URIS.
-write_apt_sources() {
-	local rootfs="$1" uris="$2"
-	cat >"$rootfs/etc/apt/sources.list.d/ubuntu.sources" <<EOF
-Types: deb
-URIs: $uris
-Suites: $SUITE $SUITE-updates $SUITE-security
-Components: main universe restricted multiverse
-Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-EOF
 }
 
 # run_runner_images_build boots the base under systemd-nspawn, runs GitHub's
@@ -4311,7 +4296,10 @@ SETTINGS
 	# THE BROWSER ENGINE (#1021), NOT ENABLED EITHER: the agent starts it where the node
 	# asks, and only on a fork its hold has made unique, so no browser runs in a golden
 	# (ADR-017). Chrome runs as an account of its own, never root, so its sandbox is its
-	# own; Chrome itself is the licensed google-chrome component (#584).
+	# own; Chrome itself is the licensed google-chrome component (#584). ITS CGROUP IS
+	# DELEGATED, the engine started in its own subgroup (#2156), so every process of a launch
+	# starts into a leaf of its own, which ends it whole and proves it ended; an engine finds
+	# the delegation itself, so a fork of an older image keeps its sweep.
 	chroot "$rootfs" /bin/bash -euxc "
 		id billet-browser >/dev/null 2>&1 ||
 			useradd --system --create-home --home-dir /var/lib/billet-browser --shell /usr/sbin/nologin billet-browser
@@ -4323,6 +4311,8 @@ Description=billet: run the browser engine in this guest over vsock
 [Service]
 Type=exec
 ExecStart=/usr/libexec/billet/billet guest browser serve
+Delegate=yes
+DelegateSubgroup=engine
 Restart=no
 StandardOutput=journal
 StandardError=journal

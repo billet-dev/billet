@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/provider"
 )
 
@@ -376,6 +378,109 @@ func TestAWorkspaceGetsItsOwnCheckoutAfterTheRestore(t *testing.T) {
 	for _, key := range []string{"jit-config", "command", "cache-token", checkoutBytesKey} {
 		if _, has := billet[key]; has {
 			t.Errorf("the restore's metadata carries %s", key)
+		}
+	}
+}
+
+// A LAUNCH ANSWERS THE SIZE IT READ ITS CHECKOUT AT FROM THE DEVICE (#516), never the configured
+// size: the plane charges what the checkout is, created at whatever size its first claim asked.
+func TestALaunchAnswersTheSizeItReadItsCheckoutAt(t *testing.T) {
+	t.Parallel()
+
+	h, _ := checkoutHarness(t)
+	want := publishWorkspaceGolden(t, h)
+
+	var vmm *fakeVMM
+
+	h.mu.Lock()
+	h.onJailer = func(id string) { vmm = h.serveVMM(t, id) }
+	h.mu.Unlock()
+
+	inst, err := h.p.LaunchWorkspace(t.Context(), aCheckoutSpec(t), "gold-1", want)
+	if err != nil {
+		t.Fatalf("LaunchWorkspace: %v", err)
+	}
+
+	if inst == nil || inst.CheckoutBytes != theCheckoutBytes {
+		t.Errorf("the launch answered %+v, want its checkout read at %d", inst, theCheckoutBytes)
+	}
+
+	// AND A FIND OF ITS VMM READS THE CHECKOUT IT HOLDS, which measures one no launch read, and its ROOT,
+	// from the host device its shape records as its root (#516).
+	const rootBytes = int64(8) << 30
+
+	shape, err := shapeOf(h.p.jailFor(theInstance))
+	if err != nil || shape.Device == "" || shape.Device == theCheckoutDevice {
+		t.Fatalf("the launch recorded no root device of its own: %+v (%v)", shape, err)
+	}
+
+	checkoutBytes := h.p.deviceBytes
+	h.p.deviceBytes = func(device string) (int64, error) {
+		if device == shape.Device {
+			return rootBytes, nil
+		}
+
+		return checkoutBytes(device)
+	}
+
+	found, ok, err := h.p.Find(t.Context(), theInstance)
+	if err != nil || !ok || found.CheckoutBytes != theCheckoutBytes || found.RootBytes != rootBytes {
+		t.Errorf("a find of the launched VMM answered %+v (%t, %v), want its checkout read at %d and its root at %d",
+			found, ok, err, theCheckoutBytes, rootBytes)
+	}
+
+	// ONE TAKEN TO RUN BECAUSE ITS STATE COULD NOT BE READ READS NONE: its socket answers nothing and
+	// its cgroup cannot be read, so it may be a jail its host rebooted under.
+	vmm.mu.Lock()
+	vmm.beforeInfo = func() { panic(http.ErrAbortHandler) }
+	vmm.mu.Unlock()
+
+	h.p.cgroupStateFn = func(jail) (cgroupState, error) { return cgroupPopulated, errors.New("permission denied") }
+
+	if found, ok, err := h.p.Find(t.Context(), theInstance); err != nil || !ok || !found.Running ||
+		found.RunningObserved || found.CheckoutBytes != 0 || found.RootBytes != 0 {
+		t.Errorf("a find of a VMM not observed running answered %+v (%t, %v), want it running, unobserved, no size",
+			found, ok, err)
+	}
+
+	// A ROOT NODE THAT IS NO LONGER ITS RECORDED DEVICE READS NONE: something put another in its place.
+	vmm.mu.Lock()
+	vmm.beforeInfo = nil
+	vmm.mu.Unlock()
+
+	h.p.cgroupStateFn = func(jail) (cgroupState, error) { return cgroupPopulated, nil }
+
+	holds := h.p.slotHolds
+	rootNode := h.p.jailFor(theInstance).rootDiskPath()
+	h.p.slotHolds = func(slot, device string) bool { return slot != rootNode && holds(slot, device) }
+
+	if found, ok, err := h.p.Find(t.Context(), theInstance); err != nil || !ok || found.RootBytes != 0 ||
+		found.CheckoutBytes != theCheckoutBytes {
+		t.Errorf("a find of a VMM whose root node is another device answered %+v (%t, %v), want its checkout "+
+			"and no root", found, ok, err)
+	}
+
+	// ONE WHOSE SLOT NO LONGER HOLDS IT READS NONE.
+	h.p.slotHolds = func(string, string) bool { return false }
+
+	if found, ok, err := h.p.Find(t.Context(), theInstance); err != nil || !ok || found.CheckoutBytes != 0 {
+		t.Errorf("a find of a VMM whose slot holds no checkout answered %+v (%t, %v), want no size", found, ok, err)
+	}
+}
+
+// THE SIZE A NODE SAYS IS THE ONE THE STORE CREATES (#516): rounded up to a whole MiB, as rbd
+// creates a volume, so a size the configuration allows that is no whole MiB is never charged short.
+func TestTheCheckoutSizeANodeSaysIsWholeMiB(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ configured, said int64 }{
+		{1 << 30, 1 << 30},
+		{1<<30 + 1, 1<<30 + 1<<20},
+		{1<<30 + 1<<20 - 1, 1<<30 + 1<<20},
+	} {
+		p := &Provider{cfg: config.FirecrackerConfig{WorkspaceVolume: config.ByteSize(tc.configured)}}
+		if got := p.WorkspaceVolumeBytes(); got != tc.said {
+			t.Errorf("a checkout configured at %d bytes is said to be %d, want %d", tc.configured, got, tc.said)
 		}
 	}
 }
@@ -1225,12 +1330,18 @@ func TestAForkFoundNotExecutingIsJudgedAgainUnderTheLock(t *testing.T) {
 		// proves nothing, so the fork is left.
 		state   string
 		unknown bool
+		// changesTo is what the VMM answers from the teardown's question on, the second, under
+		// the lease's lock, after Find's was answered Paused.
+		changesTo string
 	}{
 		{name: "still paused"},
 		{name: "not started", state: "Not started"},
 		{name: "resumed in between", resumed: true},
 		{name: "a state the API does not document", state: "Halted", unknown: true},
 		{name: "no state", state: " ", unknown: true},
+		// A STATE THE API DOES NOT DOCUMENT, FOUND ONLY UNDER THE LOCK: Find read it paused, so the
+		// teardown's own judgement (notExecuting) is the one that must refuse it (#1403).
+		{name: "an undocumented state under the lock", changesTo: "Halted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1257,6 +1368,17 @@ func TestAForkFoundNotExecutingIsJudgedAgainUnderTheLock(t *testing.T) {
 			if tc.state != "" {
 				vmm.state = strings.TrimSpace(tc.state)
 			}
+			if tc.changesTo != "" {
+				vmm.beforeInfo = func() {
+					infos++
+
+					if infos >= 2 {
+						vmm.state = tc.changesTo
+						vmm.beforeInfo = nil
+					}
+				}
+			}
+
 			if tc.resumed {
 				// FIND'S QUESTION, THE FIRST, IS ANSWERED PAUSED, AND THE TEARDOWN'S, THE
 				// SECOND, RUNNING, as a launch elsewhere resumed it in between: the second must
@@ -1280,18 +1402,35 @@ func TestAForkFoundNotExecutingIsJudgedAgainUnderTheLock(t *testing.T) {
 
 			_, err = h.p.LaunchWorkspace(t.Context(), aCheckoutSpec(t), "gold-1", want)
 
-			_, found, ferr := h.p.Find(t.Context(), theInstance)
-			if ferr != nil {
-				t.Fatalf("Find: %v", ferr)
-			}
+			if tc.changesTo != "" {
+				_, statErr := os.Stat(h.p.jailFor(theInstance).dir())
 
-			if tc.unknown {
-				if err == nil || !strings.Contains(err.Error(), "not one billet knows to be stopped") || !found {
-					t.Fatalf("a fork answering %q = %v, found %t, want it left with could-not-tell", tc.state,
-						err, found)
+				if err == nil || !strings.Contains(err.Error(), "not one billet knows to be stopped") || statErr != nil {
+					t.Fatalf("a fork that answered %q under the lock = %v, its jail %v; want it left by the "+
+						"teardown's own could-not-tell", tc.changesTo, err, statErr)
 				}
 
 				return
+			}
+
+			// A STATE THE API DOES NOT DOCUMENT IS COULD-NOT-TELL TO FIND TOO (#1403), which has no
+			// running or stopped to answer it with: the fork is left, its jail still there.
+			if tc.unknown {
+				_, _, ferr := h.p.Find(t.Context(), theInstance)
+				_, statErr := os.Stat(h.p.jailFor(theInstance).dir())
+
+				if err == nil || !strings.Contains(err.Error(), "not one billet knows") || statErr != nil ||
+					ferr == nil || !strings.Contains(ferr.Error(), "not one billet knows") {
+					t.Fatalf("a fork answering %q = %v, its jail %v, Find %v; want it left, with could-not-tell",
+						tc.state, err, statErr, ferr)
+				}
+
+				return
+			}
+
+			_, found, ferr := h.p.Find(t.Context(), theInstance)
+			if ferr != nil {
+				t.Fatalf("Find: %v", ferr)
 			}
 
 			if !tc.resumed {
@@ -1583,6 +1722,9 @@ func TestAJailNoVMMEverStartedInIsTornDown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LaunchWorkspace: %v", err)
 	}
+
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	vmm.stop()
 

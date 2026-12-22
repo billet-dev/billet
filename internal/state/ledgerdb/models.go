@@ -273,6 +273,14 @@ type EdgeGithubLink struct {
 	LinkedSession string
 }
 
+type EfsHomeProbe struct {
+	Node         string
+	Incarnation  string
+	FileSystemID string
+	Outcomes     string
+	ProbedAt     string
+}
+
 type ForceDestroy struct {
 	Generation          int64
 	AdmissionGeneration int64
@@ -320,6 +328,13 @@ type Golden struct {
 	RootBytes         int64
 	Sizes             string
 	Chrome            string
+	DiskBytes         int64
+	ListingUnread     int64
+	FamilyOwed        int64
+	ReservedBytes     int64
+	RootHeld          int64
+	RefusedRootBytes  int64
+	RefusedReason     string
 }
 
 type GoldenCopy struct {
@@ -371,16 +386,36 @@ type GoldenRequest struct {
 }
 
 type HomeRemoval struct {
-	ID          string
-	OrgID       int64
-	UserID      int64
-	Backend     string
-	Place       string
-	RequestedBy string
-	RequestedAt string
-	State       string
-	Detail      string
-	FinishedAt  string
+	ID             string
+	OrgID          int64
+	UserID         int64
+	Backend        string
+	Place          string
+	RequestedBy    string
+	RequestedAt    string
+	State          string
+	Detail         string
+	FinishedAt     string
+	Target         string
+	Phase          string
+	AttemptedUntil string
+	Run            string
+	Generation     string
+	Guarded        int64
+}
+
+type HomeRemovalEvent struct {
+	ID        string
+	Seq       int64
+	At        string
+	RemovalID string
+	OrgID     int64
+	UserID    int64
+	Kind      string
+	ActorKind string
+	ActorID   int64
+	Actor     string
+	Detail    string
 }
 
 type IssuedCert struct {
@@ -660,6 +695,8 @@ type Workspace struct {
 	EgressClosed        string
 	EgressClosedSince   string
 	EgressClosedCompute string
+	VolumeBytes         int64
+	ReservedVolumeBytes int64
 }
 
 type WorkspaceCompute struct {

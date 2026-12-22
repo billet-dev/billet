@@ -335,7 +335,7 @@ func (p *Provider) nameFree(ctx context.Context, tap string) (bool, error) {
 	case err == nil:
 		return true, nil
 	case errors.Is(err, egress.ErrNameHeld):
-		p.log.Warn("passed over a network device name another node's egress rules hold", "device", tap,
+		p.log.Warn("passed over a network device name held for another node's guest", "device", tap,
 			"error", err)
 
 		return false, nil
@@ -375,6 +375,10 @@ func sysTapOwner(tap string) (int, bool, error) {
 // kernel is unregistering (ENODEV, read from kernfs's source and not measured); a read
 // that failed any other way is could-not-tell.
 func sysDeviceOwners() (map[int][]string, error) { return sysDeviceOwnersIn(sysNetDir) }
+
+// DeviceOwners is sysDeviceOwners for a command outside the provider: what
+// `billet node jail-uids forget` proves no uid of a forgotten range holds (#1336).
+func DeviceOwners() (map[int][]string, error) { return sysDeviceOwners() }
 
 // sysDeviceOwnersIn is sysDeviceOwners against a device directory of the caller's
 // choosing.

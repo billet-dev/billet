@@ -438,7 +438,7 @@ func lockInner(ctx context.Context, stateDir string, ex Exclusion) (*AuthorityLo
 	f, err := openExistingLock(path)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("wirecert: open the authority lock %s: %w", path, err)
+			return nil, fmt.Errorf("wirecert: open the authority lock %s: %w%s", path, err, notYetTheAccounts(err))
 		}
 
 		f, err = createInnerLock(path, ex.Account)
@@ -483,13 +483,13 @@ func createInnerLock(path string, acct *retirement.ServiceAccount) (*os.File, er
 		if errors.Is(err, fs.ErrExist) {
 			f, err = openExistingLock(path)
 			if err != nil {
-				return nil, fmt.Errorf("wirecert: open the authority lock %s: %w", path, err)
+				return nil, fmt.Errorf("wirecert: open the authority lock %s: %w%s", path, err, notYetTheAccounts(err))
 			}
 
 			return f, nil
 		}
 
-		return nil, fmt.Errorf("wirecert: create the authority lock %s: %w", path, err)
+		return nil, fmt.Errorf("wirecert: create the authority lock %s: %w%s", path, err, notYetTheAccounts(err))
 	}
 
 	if acct != nil && os.Geteuid() == 0 {
@@ -545,4 +545,16 @@ func (l *AuthorityLock) Release() error {
 	}
 
 	return holdErr
+}
+
+// notYetTheAccounts is what a lock refused for permission adds (#2286): the likeliest reason on a new
+// host, a state directory not yet the service account's before the control plane's first start makes
+// it so, said as a condition, since an ACL or a policy refuses as well. Nothing for any other error.
+func notYetTheAccounts(err error) string {
+	if !errors.Is(err, fs.ErrPermission) {
+		return ""
+	}
+
+	return " (if this host's control plane has never started, its state directory is not yet the service " +
+		"account's: start billet-server first, which makes it so; billet local up does)"
 }

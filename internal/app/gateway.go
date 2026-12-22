@@ -20,8 +20,10 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -32,6 +34,10 @@ import (
 	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/regularfile"
 )
+
+// errNotAKey is a key file read whole that holds no key: its bytes, never its directory, ownership
+// or mode, are at fault.
+var errNotAKey = errors.New("it holds no key")
 
 // gatewayKeyName is the gateway's key under its state directory, made at its first start and never
 // replaced: a session's grant pins its public key, so a new key ends every session's way out.
@@ -45,7 +51,7 @@ const maxGatewayKey = 8 << 10
 // ends. It runs as an account of its own, never root's or the node's, since its nodes trust its
 // socket by its account and every session's traffic passes through it. ready, if any, is told once
 // both its listeners are bound (systemd's READY=1), and its failure ends the gateway.
-func ServeGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logger, ready func() error) error {
+func ServeGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logger, run GatewayRun) error {
 	switch uid := os.Geteuid(); {
 	case uid == 0:
 		return errors.New("billet gateway serve: it runs as an account of its own, never root's")
@@ -53,12 +59,29 @@ func ServeGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 		return errors.New("billet gateway serve: it runs as an account of its own, never the node's it admits")
 	}
 
-	return serveGateway(ctx, cfg, log, ready)
+	// ITS RELOADS HELD TO THE SAME ACCOUNT RULE its start was.
+	run.accountChecked = true
+
+	return serveGateway(ctx, cfg, log, run)
+}
+
+// GatewayRun is what a gateway's process hands it beside its file: Ready, if any, is told once its
+// listeners are bound; Reloads delivers each operator's reload (`systemctl reload billet-gateway`,
+// SIGHUP), at which Reread reads its file again and the nodes its remote control channel admits are
+// replaced (#2200). Nothing else of a reread file is taken up before a restart.
+type GatewayRun struct {
+	Ready   func() error
+	Reloads <-chan struct{}
+	Reread  func() (*config.GatewayConfig, error)
+
+	// accountChecked says the start held the gateway to the account rule, so its reloads are too;
+	// ServeGateway sets it, and a test let past the rule is not.
+	accountChecked bool
 }
 
 // serveGateway is ServeGateway past its account's check, which a test, the gateway and the node at
 // once, is let past.
-func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logger, ready func() error) error {
+func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logger, run GatewayRun) error {
 	if cfg.NodeUID == nil {
 		return errors.New("billet gateway serve: node_uid names no account")
 	}
@@ -75,20 +98,9 @@ func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 		return err
 	}
 
-	resolvers := make([]netip.AddrPort, 0, len(cfg.Resolvers))
-	for _, r := range cfg.Resolvers {
-		ap, err := netip.ParseAddrPort(r)
-		if err != nil {
-			return fmt.Errorf("billet gateway: resolver %q: %w", r, err)
-		}
-
-		// PUBLIC BY THE RULE ITS SESSIONS ARE HELD TO, which names more than the config's: a NAT64
-		// address could reach a VPC's resolver.
-		if !browsergateway.Public(ap.Addr()) {
-			return fmt.Errorf("billet gateway: resolver %q is not a public address", r)
-		}
-
-		resolvers = append(resolvers, ap)
+	resolvers, err := gatewayResolvers(cfg)
+	if err != nil {
+		return err
 	}
 
 	reg := browsergateway.NewRegistry()
@@ -111,22 +123,56 @@ func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 		return fmt.Errorf("billet gateway: listen for sessions on %s: %w", cfg.Listen, err)
 	}
 
-	log.Info("the gateway serves", "listen", cfg.Listen, "control", cfg.ControlSocket, "identity", fmt.Sprintf("%x", identity))
+	remote, remoteL, err := gatewayRemote(cfg, cert)
+	if err != nil {
+		_ = control.Close()
+		_ = sessions.Close()
 
-	// READY ONLY ONCE BOTH ARE BOUND: a node's connection is queued from here, never refused.
-	if ready != nil {
-		if err := ready(); err != nil {
+		return err
+	}
+
+	// ITS HOST'S ADDRESSES COUNTED, which its refusals dial: a unit that keeps it from reading them
+	// is said at once, as well as in every proof.
+	own, ownErr := hostAddresses()
+	if ownErr != nil {
+		log.Warn("the gateway cannot read its host's addresses, so it cannot prove it reaches none of them", "error", ownErr)
+	}
+
+	log.Info("the gateway serves", "listen", cfg.Listen, "control", cfg.ControlSocket, "control_listen", cfg.ControlListen,
+		"nodes", len(cfg.Nodes), "host_addresses", len(own), "identity", fmt.Sprintf("%x", identity))
+
+	// READY ONLY ONCE EVERY LISTENER IS BOUND: a node's connection is queued from here, never refused.
+	if run.Ready != nil {
+		if err := run.Ready(); err != nil {
 			_ = control.Close()
 			_ = sessions.Close()
+
+			if remoteL != nil {
+				_ = remoteL.Close()
+			}
 
 			return fmt.Errorf("billet gateway: tell the service manager it is ready: %w", err)
 		}
 	}
 
+	// THE FILE IT RUNS: its start's, its nodes and public addresses replaced at each reload that
+	// takes them up, whose digests its host's converge asks (#2200).
+	running := &gatewayRunning{}
+	if err := running.set(cfg); err != nil {
+		_ = control.Close()
+		_ = sessions.Close()
+
+		if remoteL != nil {
+			_ = remoteL.Close()
+		}
+
+		return err
+	}
+
 	cs := &browsergateway.ControlServer{Registry: reg, Identity: identity, Admit: func(uid int) bool { return uid == nodeUID }, Log: log,
-		Refusals: func(ctx context.Context, public []netip.Addr) []browsergateway.Refusal {
-			return browsergateway.ProveRefusals(ctx, gatewayRefusalTargets(hostAddresses(), public), 2*time.Second)
-		}}
+		Remote:   remote,
+		Refusals: gatewayRefusals,
+		Applied:  running.digests}
 
 	// A SESSION'S EGRESS PROBE, PRESENTED FROM THIS UNIT (#1565) as a session's traffic leaves, only
 	// at the edge its file names: with none, a probe is answered that it names none.
@@ -140,50 +186,271 @@ func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 
 	var (
 		wg   sync.WaitGroup
-		errs [2]error
+		errs [3]error
 	)
 
 	wg.Go(func() { errs[0] = gw.Serve(ctx, sessions); cancel() })
 	wg.Go(func() { errs[1] = cs.Serve(ctx, control); cancel() })
+
+	if remoteL != nil {
+		wg.Go(func() { errs[2] = cs.ServeTLS(ctx, remoteL); cancel() })
+	}
+
+	// A RELOAD ENDS NOTHING: it runs until the others have.
+	wg.Go(func() { gatewayReloads(ctx, cfg, run, remote, reg, log, running) })
 	wg.Wait()
 
 	return errors.Join(errs[:]...)
+}
+
+// CheckGateway is whether the gateway would take cfg at its start, beyond its file's own validation:
+// each resolver public by the rule its sessions are held to, and its deny prefixes. `billet gateway
+// check` and the unit's reload ask it.
+func CheckGateway(cfg *config.GatewayConfig) error {
+	return checkGatewayAs(cfg, os.Geteuid())
+}
+
+// checkGatewayAs is CheckGateway run as euid: an account other than root's that is the node's it
+// admits is refused, as ServeGateway refuses to run as it, so a reload checked by the gateway's own
+// account never takes a file its next start would refuse. Root's, an operator's check, is not judged.
+func checkGatewayAs(cfg *config.GatewayConfig, euid int) error {
+	if euid != 0 && cfg.NodeUID != nil && euid == *cfg.NodeUID {
+		return errors.New("billet gateway: node_uid is this gateway's own account, which it never runs as")
+	}
+
+	if _, err := gatewayDeny(cfg); err != nil {
+		return err
+	}
+
+	if _, err := gatewayPublic(cfg); err != nil {
+		return err
+	}
+
+	_, err := gatewayResolvers(cfg)
+
+	return err
+}
+
+// gatewayResolvers is cfg's resolvers, each public by the rule its sessions are held to, which names
+// more than the config's: a NAT64 address could reach a VPC's resolver.
+func gatewayResolvers(cfg *config.GatewayConfig) ([]netip.AddrPort, error) {
+	resolvers := make([]netip.AddrPort, 0, len(cfg.Resolvers))
+
+	for _, r := range cfg.Resolvers {
+		ap, err := netip.ParseAddrPort(r)
+		if err != nil {
+			return nil, fmt.Errorf("billet gateway: resolver %q: %w", r, err)
+		}
+
+		if !browsergateway.Public(ap.Addr()) {
+			return nil, fmt.Errorf("billet gateway: resolver %q is not a public address", r)
+		}
+
+		resolvers = append(resolvers, ap)
+	}
+
+	return resolvers, nil
+}
+
+// gatewayRemote is the gateway's remote control channel (#2200), when its file names one: the nodes
+// it admits, and its listener, TLS 1.3 under the gateway's key, every peer asked for a certificate
+// and admitted by its key alone, after its handshake, at each connection, never by a ticket from an
+// earlier one.
+func gatewayRemote(cfg *config.GatewayConfig, cert tls.Certificate) (*browsergateway.Admission, net.Listener, error) {
+	if cfg.ControlListen == "" {
+		return nil, nil, nil
+	}
+
+	public, err := gatewayPublic(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	l, err := tls.Listen("tcp", cfg.ControlListen, &tls.Config{
+		Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13,
+		ClientAuth: tls.RequireAnyClientCert, SessionTicketsDisabled: true,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("billet gateway: listen for nodes on %s: %w", cfg.ControlListen, err)
+	}
+
+	return browsergateway.NewAdmission(cfg.AdmittedKeys(), public), l, nil
+}
+
+// gatewayPublic is cfg's public addresses, which its file's validation held to IP literals.
+func gatewayPublic(cfg *config.GatewayConfig) ([]netip.Addr, error) {
+	out := make([]netip.Addr, 0, len(cfg.PublicAddresses))
+
+	for _, a := range cfg.PublicAddresses {
+		addr, err := netip.ParseAddr(a)
+		if err != nil {
+			return nil, fmt.Errorf("billet gateway: public_addresses %q: %w", a, err)
+		}
+
+		// PUBLIC BY THE RULE ITS SESSIONS ARE HELD TO, which names more than the config's: a refusal
+		// proved against an address no host holds proves nothing of this one's.
+		if !browsergateway.Public(addr) {
+			return nil, fmt.Errorf("billet gateway: public_addresses %q is not a public address", a)
+		}
+
+		out = append(out, addr)
+	}
+
+	return out, nil
+}
+
+// gatewayReloads takes up each reload run delivers until ctx ends: the nodes and public addresses
+// its file names now replace those remote admitted, each session of a node it no longer names
+// forgotten. A file it cannot read or that is not one keeps what it admitted, said loudly; a change
+// to anything else is said to need a restart, and is not taken up.
+func gatewayReloads(ctx context.Context, cfg *config.GatewayConfig, run GatewayRun,
+	remote *browsergateway.Admission, reg *browsergateway.Registry, log *slog.Logger, running *gatewayRunning,
+) {
+	if run.Reloads == nil || run.Reread == nil {
+		return
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-run.Reloads:
+		}
+
+		// A RELOAD UNDER WAY IS WAITED FOR by an applied request (#2200), from its read through what
+		// it publishes, so the gateway never says a file it no longer admits by.
+		func() {
+			defer running.reloading()()
+
+			gatewayReload(cfg, run, remote, reg, log, running)
+		}()
+	}
+}
+
+// gatewayReload takes up one reload: the nodes and public addresses its file names now replace those
+// remote admitted, and the file the gateway runs says them.
+func gatewayReload(cfg *config.GatewayConfig, run GatewayRun, remote *browsergateway.Admission,
+	reg *browsergateway.Registry, log *slog.Logger, running *gatewayRunning,
+) {
+	next, err := run.Reread()
+	if err != nil {
+		log.Error("the gateway's reload could not read its file, so it admits the nodes it admitted", "error", err)
+
+		return
+	}
+
+	// THE CHECKS OF ITS START, as `billet gateway check` makes them: a file the unit's reload would
+	// refuse is never taken by a signal sent another way.
+	euid := 0
+	if run.accountChecked {
+		euid = os.Geteuid()
+	}
+
+	if err := checkGatewayAs(next, euid); err != nil {
+		log.Error("the gateway's reload read a file its start would refuse, so it admits the nodes it admitted",
+			"error", err)
+
+		return
+	}
+
+	if stale := gatewayRestartFields(cfg, next); len(stale) > 0 {
+		log.Warn("the gateway's reload takes up only its nodes and public addresses: the rest waits for a restart",
+			"changed", stale)
+	}
+
+	if remote == nil {
+		log.Info("the gateway's reload read its file; it serves no remote control channel, so admits no node "+
+			"from another host before a restart", "nodes", len(next.Nodes))
+
+		return
+	}
+
+	public, err := gatewayPublic(next)
+	if err != nil {
+		log.Error("the gateway's reload could not read its public addresses, so it admits the nodes it admitted",
+			"error", err)
+
+		return
+	}
+
+	removed := remote.Replace(reg, next.AdmittedKeys(), public)
+
+	took := *cfg
+	took.Nodes, took.PublicAddresses = next.Nodes, next.PublicAddresses
+
+	// A FILE IT TOOK BUT CANNOT SAY leaves it saying the last one, which its host's converge
+	// reads as a reload not taken, and says so.
+	if err := running.set(&took); err != nil {
+		log.Error("the gateway took its reload's nodes and cannot say the file it runs", "error", err)
+	}
+
+	log.Info("the gateway's reload read its file, and admits its nodes", "nodes", len(next.Nodes), "removed", removed)
+}
+
+// gatewayRestartFields is each field of next, by its key, other than those a reload takes up, that
+// differs from cfg's.
+func gatewayRestartFields(cfg, next *config.GatewayConfig) []string {
+	var out []string
+
+	a, b := reflect.ValueOf(*cfg), reflect.ValueOf(*next)
+	for i := range a.NumField() {
+		key, _, _ := strings.Cut(a.Type().Field(i).Tag.Get("yaml"), ",")
+		if key == "nodes" || key == "public_addresses" {
+			continue
+		}
+
+		if !reflect.DeepEqual(a.Field(i).Interface(), b.Field(i).Interface()) {
+			out = append(out, key)
+		}
+	}
+
+	return out
 }
 
 // gatewayKey is the gateway's key, made under dir at its first start and read back at every other,
 // a certificate for it made at each start (a session's grant pins the key alone, never a name or an
 // authority), and the identity a grant pins: the SHA-256 of its public key.
 func gatewayKey(dir string) (tls.Certificate, [32]byte, error) {
+	return ownKey(dir, gatewayKeyName, "billet gateway", x509.ExtKeyUsageServerAuth, true)
+}
+
+// ownKey is the key at dir/name, and a certificate of it this run presents, with the SHA-256 of its
+// public key: dir is this account's alone, the key this account's and nobody else's to read. When
+// create, a key absent is made and kept; otherwise its absence is fs.ErrNotExist. who names it in an
+// error.
+func ownKey(dir, name, who string, usage x509.ExtKeyUsage, create bool) (tls.Certificate, [32]byte, error) {
 	var identity [32]byte
 
-	if err := (durablefile.Installer{}).MkdirAll(dir, 0o700); err != nil {
-		return tls.Certificate{}, identity, fmt.Errorf("billet gateway: its state directory: %w", err)
+	if create {
+		if err := (durablefile.Installer{}).MkdirAll(dir, 0o700); err != nil {
+			return tls.Certificate{}, identity, fmt.Errorf(who+": its state directory: %w", err)
+		}
 	}
 
 	// ITS OWN DIRECTORY, writable by no other account: one that could remove its key could have
 	// every session's grant pin a key the gateway no longer holds.
 	switch info, err := os.Lstat(dir); {
 	case err != nil:
-		return tls.Certificate{}, identity, fmt.Errorf("billet gateway: its state directory: %w", err)
+		return tls.Certificate{}, identity, fmt.Errorf(who+": its state directory: %w", err)
 	case !info.IsDir():
-		return tls.Certificate{}, identity, fmt.Errorf("billet gateway: %s is not a directory: a link is not its own", dir)
+		return tls.Certificate{}, identity, fmt.Errorf(who+": %s is not a directory: a link is not its own", dir)
 	case info.Mode().Perm()&0o022 != 0:
-		return tls.Certificate{}, identity, fmt.Errorf("billet gateway: %s may be changed by another account", dir)
+		return tls.Certificate{}, identity, fmt.Errorf(who+": %s may be changed by another account", dir)
 	default:
 		if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Geteuid() {
-			return tls.Certificate{}, identity, fmt.Errorf("billet gateway: %s is not this account's", dir)
+			return tls.Certificate{}, identity, fmt.Errorf(who+": %s is not this account's", dir)
 		}
 	}
 
-	path := filepath.Join(dir, gatewayKeyName)
+	path := filepath.Join(dir, name)
 
-	key, err := readGatewayKey(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		key, err = makeGatewayKey(dir)
+	key, err := readGatewayKey(path, who)
+	if errors.Is(err, fs.ErrNotExist) && create {
+		key, err = makeGatewayKey(dir, name, who)
 
 		// TWO STARTS AT ONCE: the one whose key landed second reads the one that did.
 		if errors.Is(err, fs.ErrExist) {
-			key, err = readGatewayKey(path)
+			key, err = readGatewayKey(path, who)
 		}
 	}
 
@@ -193,20 +460,20 @@ func gatewayKey(dir string) (tls.Certificate, [32]byte, error) {
 
 	spki, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	if err != nil {
-		return tls.Certificate{}, identity, fmt.Errorf("billet gateway: its public key: %w", err)
+		return tls.Certificate{}, identity, fmt.Errorf(who+": its public key: %w", err)
 	}
 
 	identity = sha256.Sum256(spki)
 
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "billet gateway"},
+		SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: who},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(1, 0, 0),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{usage},
 	}
 
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
-		return tls.Certificate{}, identity, fmt.Errorf("billet gateway: its certificate: %w", err)
+		return tls.Certificate{}, identity, fmt.Errorf(who+": its certificate: %w", err)
 	}
 
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, identity, nil
@@ -214,7 +481,7 @@ func gatewayKey(dir string) (tls.Certificate, [32]byte, error) {
 
 // readGatewayKey reads the key at path: a regular file, followed by no link, of the gateway's own
 // account and no other's to read.
-func readGatewayKey(path string) (*ecdsa.PrivateKey, error) {
+func readGatewayKey(path, who string) (*ecdsa.PrivateKey, error) {
 	f, info, err := regularfile.Open(path, regularfile.Options{NoFollow: true})
 	if err != nil {
 		return nil, err
@@ -222,11 +489,11 @@ func readGatewayKey(path string) (*ecdsa.PrivateKey, error) {
 	defer f.Close()
 
 	if info.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("billet gateway: %s may be read by another account", path)
+		return nil, fmt.Errorf(who+": %s may be read by another account", path)
 	}
 
 	if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Geteuid() {
-		return nil, fmt.Errorf("billet gateway: %s is not this account's", path)
+		return nil, fmt.Errorf(who+": %s is not this account's", path)
 	}
 
 	raw, err := regularfile.ReadAllLimited(f, path, maxGatewayKey)
@@ -236,12 +503,12 @@ func readGatewayKey(path string) (*ecdsa.PrivateKey, error) {
 
 	block, rest := pem.Decode(raw)
 	if block == nil || block.Type != "EC PRIVATE KEY" || len(rest) != 0 {
-		return nil, fmt.Errorf("billet gateway: %s is not one EC private key", path)
+		return nil, fmt.Errorf(who+": %s is not one EC private key: %w", path, errNotAKey)
 	}
 
 	key, err := x509.ParseECPrivateKey(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("billet gateway: %s: %w", path, err)
+		return nil, fmt.Errorf(who+": %s: %w: %w", path, errNotAKey, err)
 	}
 
 	return key, nil
@@ -249,21 +516,21 @@ func readGatewayKey(path string) (*ecdsa.PrivateKey, error) {
 
 // makeGatewayKey makes the gateway's key under dir, once: a second start that finds one never
 // replaces it.
-func makeGatewayKey(dir string) (*ecdsa.PrivateKey, error) {
+func makeGatewayKey(dir, name, who string) (*ecdsa.PrivateKey, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, fmt.Errorf("billet gateway: make its key: %w", err)
+		return nil, fmt.Errorf(who+": make its key: %w", err)
 	}
 
 	der, err := x509.MarshalECPrivateKey(key)
 	if err != nil {
-		return nil, fmt.Errorf("billet gateway: its key: %w", err)
+		return nil, fmt.Errorf(who+": its key: %w", err)
 	}
 
-	if _, err := (durablefile.Installer{}).InstallNew(dir, gatewayKeyName, 0o600, func(w io.Writer) error {
+	if _, err := (durablefile.Installer{}).InstallNew(dir, name, 0o600, func(w io.Writer) error {
 		return pem.Encode(w, &pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
 	}); err != nil {
-		return nil, fmt.Errorf("billet gateway: keep its key: %w", err)
+		return nil, fmt.Errorf(who+": keep its key: %w", err)
 	}
 
 	return key, nil
@@ -443,6 +710,13 @@ func listening(l *net.UnixListener) bool {
 // unit: the instance metadata service (its IPv4 and IPv6 addresses) and AWS's resolver beside it,
 // loopback, every address of this host's own, the public ones its node names, and billet's state.
 // What it says of each names no address of this host's, which is named nowhere off it (#1437).
+// gatewayPublicRefusal and gatewayOwnAddressRefusal begin the name of each refusal of the host's
+// public addresses and of its own interfaces' addresses.
+const (
+	gatewayPublicRefusal     = "this host's public address"
+	gatewayOwnAddressRefusal = "this host's address"
+)
+
 func gatewayRefusalTargets(own, public []netip.Addr) browsergateway.RefusalTargets {
 	t := browsergateway.RefusalTargets{
 		Dials: []browsergateway.RefusalDial{
@@ -457,24 +731,43 @@ func gatewayRefusalTargets(own, public []netip.Addr) browsergateway.RefusalTarge
 	}
 
 	for i, a := range own {
-		t.Dials = append(t.Dials, browsergateway.RefusalDial{What: fmt.Sprintf("this host's address %d", i+1),
+		t.Dials = append(t.Dials, browsergateway.RefusalDial{What: fmt.Sprintf(gatewayOwnAddressRefusal+" %d", i+1),
 			Addr: netip.AddrPortFrom(a, 22)})
 	}
 
 	for i, a := range public {
-		t.Dials = append(t.Dials, browsergateway.RefusalDial{What: fmt.Sprintf("this host's public address %d", i+1),
+		t.Dials = append(t.Dials, browsergateway.RefusalDial{What: fmt.Sprintf(gatewayPublicRefusal+" %d", i+1),
 			Addr: netip.AddrPortFrom(a, 443)})
 	}
 
 	return t
 }
 
+// gatewayRefusals is what the gateway proves it cannot reach, beside public: its host's own
+// addresses among it, and, where it could not read them, a refusal saying so, which is never held,
+// since none read is none proved.
+func gatewayRefusals(ctx context.Context, public []netip.Addr) []browsergateway.Refusal {
+	own, err := hostAddresses()
+
+	out := browsergateway.ProveRefusals(ctx, gatewayRefusalTargets(own, public), 2*time.Second)
+	if err != nil {
+		out = append(out, browsergateway.Refusal{What: gatewayOwnRefusal, Verdict: browsergateway.RefusalCouldNotTell})
+	}
+
+	return out
+}
+
+// gatewayOwnRefusal is the refusal of a host's own addresses it could not read.
+const gatewayOwnRefusal = "this host's own addresses, which it could not read"
+
 // hostAddresses is every unicast address on this host's own interfaces, loopback and link-local
-// aside, which the fixed targets and the unit's own denial cover; none read is none proved.
-func hostAddresses() []netip.Addr {
+// aside, which the fixed targets and the unit's own denial cover. Go reads them over a netlink
+// socket, which a unit's RestrictAddressFamilies must allow (AF_NETLINK; without it none is read,
+// measured 2026-12-17 on systemd 255), so an error is could-not-tell, never none.
+func hostAddresses() ([]netip.Addr, error) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("this host's addresses: %w", err)
 	}
 
 	var out []netip.Addr
@@ -498,5 +791,72 @@ func hostAddresses() []netip.Addr {
 		out = append(out, addr)
 	}
 
-	return out
+	return out, nil
+}
+
+// GatewayHeld is how many sessions the gateway on this host holds, every node's, asked on its own
+// control socket held by account (#2200): what a restart of it would end, which its host's converge
+// reads before it restarts the gateway. An answer that does not say, or a socket not proved the
+// gateway's, is an error, never none.
+func GatewayHeld(ctx context.Context, socket, account string) (int, error) {
+	uid, err := gatewayUID(account)
+	if err != nil {
+		return 0, err
+	}
+
+	return browsergateway.NewControl(socket, uid).Held(ctx)
+}
+
+// gatewayRunning is the file a gateway runs, as its digests: its start's, its nodes and public
+// addresses its last reload's that took them up.
+type gatewayRunning struct {
+	// busy is held by a reload from its read through what it publishes, and taken to read by an
+	// applied request, which so never answers what a reload under way is replacing.
+	busy          sync.RWMutex
+	mu            sync.Mutex
+	full, restart [32]byte
+}
+
+// reloading holds the record for a reload under way, and is what lets it go.
+func (r *gatewayRunning) reloading() func() {
+	r.busy.Lock()
+
+	return r.busy.Unlock
+}
+
+func (r *gatewayRunning) set(cfg *config.GatewayConfig) error {
+	full, restart, err := cfg.Digests()
+	if err != nil {
+		return err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.full, r.restart = full, restart
+
+	return nil
+}
+
+func (r *gatewayRunning) digests() ([32]byte, [32]byte) {
+	r.busy.RLock()
+	defer r.busy.RUnlock()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.full, r.restart
+}
+
+// GatewayApplied is the digests of the file the gateway on this host runs, asked on its own control
+// socket held by account (#2200): its host's converge compares them with its file's to know whether
+// the gateway took it. An answer that does not say, or a socket not proved the gateway's, is an
+// error.
+func GatewayApplied(ctx context.Context, socket, account string) ([32]byte, [32]byte, error) {
+	uid, err := gatewayUID(account)
+	if err != nil {
+		return [32]byte{}, [32]byte{}, err
+	}
+
+	return browsergateway.NewControl(socket, uid).Applied(ctx)
 }

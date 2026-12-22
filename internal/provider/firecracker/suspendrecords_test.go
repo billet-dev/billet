@@ -15,6 +15,13 @@ import (
 
 const theSuspension = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
 
+// suspensionCallIn is suspensionCall, recording the store ctx bound it to (#2397).
+func (d *fakeDisk) suspensionCallIn(ctx context.Context, call string) error {
+	d.suspensionStores = append(d.suspensionStores, call+"@"+boundStoreOf(ctx))
+
+	return d.suspensionCall(call)
+}
+
 func (d *fakeDisk) suspensionCall(call string) error {
 	d.suspensionCalls = append(d.suspensionCalls, call)
 
@@ -56,11 +63,13 @@ func (d *fakeDisk) stampOf(disk string) string {
 	return d.suspended[disk]
 }
 
-func (d *fakeDisk) SnapshotSuspension(_ context.Context, root, deployment, workspace, generation string) error {
+func (d *fakeDisk) SnapshotSuspension(ctx context.Context, root, deployment, workspace, generation string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if err := d.suspensionCall("snapshot " + root + " " + deployment + " " + generation); err != nil {
+	d.snapshotStores = append(d.snapshotStores, boundStoreOf(ctx))
+
+	if err := d.suspensionCallIn(ctx, "snapshot "+root+" "+deployment+" "+generation); err != nil {
 		return err
 	}
 
@@ -69,11 +78,11 @@ func (d *fakeDisk) SnapshotSuspension(_ context.Context, root, deployment, works
 	return nil
 }
 
-func (d *fakeDisk) UnsnapshotSuspension(_ context.Context, root, deployment, generation string) error {
+func (d *fakeDisk) UnsnapshotSuspension(ctx context.Context, root, deployment, generation string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if err := d.suspensionCall("unsnapshot " + root + " " + deployment + " " + generation); err != nil {
+	if err := d.suspensionCallIn(ctx, "unsnapshot "+root+" "+deployment+" "+generation); err != nil {
 		return err
 	}
 
@@ -88,11 +97,11 @@ func (d *fakeDisk) UnsnapshotSuspension(_ context.Context, root, deployment, gen
 	return nil
 }
 
-func (d *fakeDisk) RenameSuspension(_ context.Context, root, deployment, generation string) error {
+func (d *fakeDisk) RenameSuspension(ctx context.Context, root, deployment, generation string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if err := d.suspensionCall("rename " + root + " " + deployment + " " + generation); err != nil {
+	if err := d.suspensionCallIn(ctx, "rename "+root+" "+deployment+" "+generation); err != nil {
 		return err
 	}
 
@@ -107,11 +116,13 @@ func (d *fakeDisk) RenameSuspension(_ context.Context, root, deployment, generat
 	return nil
 }
 
-func (d *fakeDisk) ResumeRoot(_ context.Context, generation, deployment, workspace, root string) (string, error) {
+func (d *fakeDisk) ResumeRoot(ctx context.Context, generation, deployment, workspace, root string) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if err := d.suspensionCall("resume " + generation + " " + deployment + " " + workspace + " " + root); err != nil {
+	d.resumeStores = append(d.resumeStores, boundStoreOf(ctx))
+
+	if err := d.suspensionCallIn(ctx, "resume "+generation+" "+deployment+" "+workspace+" "+root); err != nil {
 		return "", err
 	}
 
@@ -132,11 +143,11 @@ func (d *fakeDisk) ResumeRoot(_ context.Context, generation, deployment, workspa
 	return d.device, nil
 }
 
-func (d *fakeDisk) ReturnSuspendedRoot(_ context.Context, root, deployment, generation string) error {
+func (d *fakeDisk) ReturnSuspendedRoot(ctx context.Context, root, deployment, generation string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if err := d.suspensionCall("return " + root + " " + deployment + " " + generation); err != nil {
+	if err := d.suspensionCallIn(ctx, "return "+root+" "+deployment+" "+generation); err != nil {
 		return err
 	}
 
@@ -148,11 +159,11 @@ func (d *fakeDisk) ReturnSuspendedRoot(_ context.Context, root, deployment, gene
 	return nil
 }
 
-func (d *fakeDisk) RemoveResumedSnapshot(_ context.Context, root, deployment, generation string) error {
+func (d *fakeDisk) RemoveResumedSnapshot(ctx context.Context, root, deployment, generation string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if err := d.suspensionCall("unresume " + root + " " + deployment + " " + generation); err != nil {
+	if err := d.suspensionCallIn(ctx, "unresume "+root+" "+deployment+" "+generation); err != nil {
 		return err
 	}
 
@@ -167,11 +178,11 @@ func (d *fakeDisk) RemoveResumedSnapshot(_ context.Context, root, deployment, ge
 	return nil
 }
 
-func (d *fakeDisk) DiscardSuspended(_ context.Context, generation, deployment, workspace string) error {
+func (d *fakeDisk) DiscardSuspended(ctx context.Context, generation, deployment, workspace string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if err := d.suspensionCall("discard " + generation + " " + deployment + " " + workspace); err != nil {
+	if err := d.suspensionCallIn(ctx, "discard "+generation+" "+deployment+" "+workspace); err != nil {
 		return err
 	}
 
@@ -180,25 +191,27 @@ func (d *fakeDisk) DiscardSuspended(_ context.Context, generation, deployment, w
 	return nil
 }
 
-func (d *fakeDisk) SnapshotVolumeGeneration(_ context.Context, volume, deployment, generation string) error {
+func (d *fakeDisk) SnapshotVolumeGeneration(ctx context.Context, volume, deployment, generation string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	return d.suspensionCall("snapshot-volume " + volume + " " + deployment + " " + generation)
+	return d.suspensionCallIn(ctx, "snapshot-volume "+volume+" "+deployment+" "+generation)
 }
 
-func (d *fakeDisk) VolumeGenerationClean(_ context.Context, volume, deployment, generation string) (bool, error) {
+func (d *fakeDisk) VolumeGenerationClean(ctx context.Context, volume, deployment, generation string) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	return !d.dirtyVolume, d.suspensionCall("clean " + volume + " " + deployment + " " + generation)
+	d.resumeStores = append(d.resumeStores, boundStoreOf(ctx))
+
+	return !d.dirtyVolume, d.suspensionCallIn(ctx, "clean "+volume+" "+deployment+" "+generation)
 }
 
-func (d *fakeDisk) RemoveVolumeGeneration(_ context.Context, volume, deployment, generation string) error {
+func (d *fakeDisk) RemoveVolumeGeneration(ctx context.Context, volume, deployment, generation string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	return d.suspensionCall("unsnapshot-volume " + volume + " " + deployment + " " + generation)
+	return d.suspensionCallIn(ctx, "unsnapshot-volume "+volume+" "+deployment+" "+generation)
 }
 
 var _ WorkspaceSuspensions = (*fakeDisk)(nil)

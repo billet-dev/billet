@@ -180,15 +180,16 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 	// runner cold rather than failing a launch a cold boot serves.
 	// AND OF A TIER NAMING A DISK ONLY TO ONE THAT RESTORES IT AT NONE (#1895): an older node names the
 	// tier's disk on its fork, which its restore refuses, and boots it cold after a restore asked for nothing.
-	goldenWire := nodeapi.VersionRunnerGolden
-	if tier.Disk > 0 {
-		goldenWire = nodeapi.VersionGoldenDisk
-	}
+	goldenWire := nodeapi.RunnerGoldenWire(tier.Disk)
 
-	var golden *nodeapi.RunnerGolden
+	var (
+		golden      *nodeapi.RunnerGolden
+		goldenStore string
+	)
+
 	if r.plane.runnerGolden != nil && tier.Forks() && selectedProvider == config.ProviderFirecracker &&
 		wire >= goldenWire {
-		golden, err = r.plane.runnerGolden(ctx, tier, n.name, lease.RequestedVCPU, lease.RequestedMemory)
+		golden, goldenStore, err = r.plane.runnerGolden(ctx, tier, n.name, lease.RequestedVCPU, lease.RequestedMemory)
 		if err != nil {
 			r.plane.log.Warn("could not read which runner golden a launch restores, so its runner boots cold",
 				"tier", tier.Label, "node", n.name, "lease", lease.ID, "error", err)
@@ -216,6 +217,8 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 		},
 		done:             make(chan nodeapi.CommandResult, 1),
 		expectedProvider: selectedProvider,
+		goldenStore:      goldenStore,
+		goldenWire:       goldenWire,
 	}
 	if tier.NeedsCacheAwareNode() {
 		pend.minWire = nodeapi.VersionCacheAuthority
@@ -254,16 +257,13 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 		pend.minWire = max(pend.minWire, nodeapi.VersionDockerVerified)
 	}
 
-	// A GOLDEN OF A TIER NAMING A DISK, ONLY TO A PROCESS THAT RESTORES IT AT NONE (#1895), whichever
-	// process takes it: one registering again lower before delivery would refuse its restore.
-	if golden != nil && tier.Disk > 0 {
-		pend.minWire = max(pend.minWire, nodeapi.VersionGoldenDisk)
-	}
-
 	res, err := r.plane.dispatch(ctx, n, pend)
 	if err != nil {
 		return err
 	}
+
+	// WHAT IT WAS DELIVERED WITH, which its delivery may have made none (#2397).
+	golden = r.plane.deliveredGolden(pend)
 
 	r.reportStale(golden, res.Start)
 
@@ -291,6 +291,14 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 	}
 
 	return fmt.Errorf("node %s could not launch lease %s: %s", n.name, lease.ID, res.Error)
+}
+
+// deliveredGolden is the runner golden pend's launch names now, none once its delivery dropped it.
+func (p *Plane) deliveredGolden(pend *pending) *nodeapi.RunnerGolden {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return pend.cmd.Golden
 }
 
 // logStart says how a launch of a tier that starts from a snapshot started its runner (#939): restored,
@@ -532,7 +540,9 @@ func (r *Runner) destroy(ctx context.Context, requestID int64, result string,
 	case confirmed && known:
 		r.plane.forgetForRequest(requestID, upTo)
 	case confirmed:
-		r.plane.forgetForRequestOn(requestID, byNode)
+		// A PROVED CLAIM THAT LANDED WHILE THE BROADCAST WAS OUT holds the compute (#2340), and no
+		// answer here was its claimant's: the destroy is not confirmed.
+		confirmed = r.plane.forgetForRequestOn(requestID, byNode)
 	}
 
 	if len(errs) > 0 {
@@ -567,6 +577,10 @@ func (r *Runner) destroy(ctx context.Context, requestID int64, result string,
 	}
 
 	if !confirmed {
+		if !known {
+			owner, _ = r.plane.OwnerOfRequest(requestID)
+		}
+
 		if result != "" {
 			return completionHolderUnavailable(owner.Node, requestID)
 		}
@@ -650,6 +664,12 @@ func (r *Runner) broadcast(ctx context.Context, kind nodeapi.CommandKind, what s
 			pend := &pending{
 				cmd:  nodeapi.Command{ID: id, Kind: kind},
 				done: make(chan nodeapi.CommandResult, 1),
+			}
+
+			// A SWEEP'S LIST IS TAKEN AFTER IT IS QUEUED, so the moment it is queued dates it
+			// (#1163), with no wait for a marker an earlier answer gave.
+			if kind == nodeapi.CommandSweep {
+				pend.cmd.ListedAfter = r.plane.inventoryMarker()
 			}
 
 			res, err := r.plane.dispatch(ctx, n, pend)
@@ -1074,7 +1094,8 @@ func (p *Plane) abandonLocked(n *node, pend *pending, cause error) error {
 		// necessary — a late success is the only proof the compute is gone, and
 		// discarding it left the plane reporting custody forever for a container
 		// that had already been removed.
-		n.rememberAbandoned(pend.cmd, pend.incarnation, p.now(), pend.ownersBefore)
+		n.rememberAbandoned(pend.cmd, pend.incarnation, p.now(), pend.ownersBefore,
+			pend.expectedIncarnation != "")
 
 		if pend.cmd.Kind == nodeapi.CommandLaunch {
 			return fmt.Errorf("%w: %w, so whether compute started is unknown",

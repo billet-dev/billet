@@ -28,7 +28,9 @@ const (
 	// EnvGuard names the host role's guard (network.nft.j2) rendered for the sandbox's
 	// bridge, loaded inside the sandbox in place of the minimal one: what a test of a
 	// workspace's home needs, its storage network guarded as a deployment's is
-	// (EnvCephFSNetwork). Never loaded into the host's namespace.
+	// (EnvCephFSNetwork). Never loaded into the host's namespace. Its billet_networks is the
+	// bridge whole, {name: bst<tag>, address: 10.250.<the tag's third byte>.1, prefix: 24}:
+	// the guard drops a bridge guest's every packet from outside its subnet (#1404).
 	EnvGuard = "BILLET_TEST_SANDBOX_GUARD"
 	// EnvCephFSNetwork is the storage network a test of homes reaches; a sandbox for
 	// one refuses to build without EnvGuard.

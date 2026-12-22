@@ -6,8 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -166,6 +170,36 @@ func TestOnlyAThrottleOrA5xxIsAskedAgain(t *testing.T) {
 
 		if err == nil || calls.Load() != tc.wantCalls {
 			t.Errorf("%d %s: %d calls, err %v", tc.status, tc.code, calls.Load(), err)
+		}
+	}
+}
+
+// A REMOVAL'S MUTATION IS SENT ONCE (#1465): a throttle or a 5xx to a delete or an untag is answered,
+// never asked again, since its caller checks the access point's tag before each one it sends.
+func TestARemovalsMutationIsSentOnce(t *testing.T) {
+	t.Parallel()
+
+	for name, send := range map[string]func(*Client) error{
+		"a delete": func(c *Client) error { return c.DeleteAccessPoint(t.Context(), "fsap-0123456789abcdef0") },
+		"an untag": func(c *Client) error {
+			return c.UntagAccessPoint(t.Context(), "fsap-0123456789abcdef0", "billet:removal")
+		},
+	} {
+		for _, status := range []int{http.StatusInternalServerError, http.StatusTooManyRequests} {
+			var calls atomic.Int32
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(status)
+				_, _ = fmt.Fprint(w, `{"ErrorCode":"ThrottlingException","Message":"m"}`)
+			}))
+
+			err := send(newTestClient(srv))
+			srv.Close()
+
+			if err == nil || calls.Load() != 1 {
+				t.Errorf("%s answered %d: %d calls, err %v; want one, said", name, status, calls.Load(), err)
+			}
 		}
 	}
 }
@@ -370,6 +404,142 @@ func TestAMountTargetListingThatIsNotOneIsRefused(t *testing.T) {
 
 		if err == nil {
 			t.Errorf("%s: answered", name)
+		}
+	}
+}
+
+// A TAG LIST IS READ WHOLE OR NOT AT ALL (#1465): an access point described with its tags answers
+// them, one described with an empty list answers none, and one with no list, a null entry, an entry
+// with a field left out, or a key twice answers no list, which a caller reads as could-not-tell, never
+// as a tag's absence.
+func TestATagListIsReadWholeOrNotAtAll(t *testing.T) {
+	t.Parallel()
+
+	const point = `"AccessPointId":"fsap-0123456789abcdef0","FileSystemId":"fs-0123456789abcdef0"`
+
+	cases := map[string]struct {
+		tags string
+		want map[string]string
+	}{
+		"whole":          {`,"Tags":[{"Key":"billet:removal","Value":"r.a"},{"Key":"Name","Value":"x"}]`, map[string]string{"billet:removal": "r.a", "Name": "x"}},
+		"empty":          {`,"Tags":[]`, map[string]string{}},
+		"no list":        {``, nil},
+		"a null list":    {`,"Tags":null`, nil},
+		"a null entry":   {`,"Tags":[null]`, nil},
+		"no value":       {`,"Tags":[{"Key":"billet:removal"}]`, nil},
+		"no key":         {`,"Tags":[{"Value":"r.a"}]`, nil},
+		"a key twice":    {`,"Tags":[{"Key":"billet:removal","Value":"r.a"},{"Key":"billet:removal","Value":"r.b"}]`, nil},
+		"an empty value": {`,"Tags":[{"Key":"billet:removal","Value":""}]`, map[string]string{"billet:removal": ""}},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if _, err := w.Write([]byte(`{"AccessPoints":[{` + point + c.tags + `}]}`)); err != nil {
+					t.Errorf("write the answer: %v", err)
+				}
+			}))
+			defer srv.Close()
+
+			ap, err := newTestClient(srv).DescribeAccessPoint(t.Context(), "fsap-0123456789abcdef0")
+			if err != nil {
+				t.Fatalf("DescribeAccessPoint: %v", err)
+			}
+
+			switch {
+			case c.want == nil && ap.Tags != nil:
+				t.Errorf("tags %s read as %v, want no list", c.tags, ap.Tags)
+			case c.want != nil && !maps.Equal(ap.Tags, c.want):
+				t.Errorf("tags %s read as %v, want %v", c.tags, ap.Tags, c.want)
+			case c.want != nil && ap.Tags == nil:
+				t.Errorf("tags %s read as no list, want %v", c.tags, c.want)
+			}
+		})
+	}
+}
+
+// A REMOVAL'S TAG IS WRITTEN AND TAKEN OFF AS EFS'S TAG CALLS NAME IT (#1465): one key, by the access
+// point's id, and nothing named by anything but an id.
+func TestARemovalsTagIsWrittenAndTakenOffByTheAccessPointsID(t *testing.T) {
+	t.Parallel()
+
+	var seen []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requireSigned(t, r)
+
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read the request: %v", err)
+		}
+
+		seen = append(seen, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery+" "+string(body))
+	}))
+	defer srv.Close()
+
+	c := newTestClient(srv)
+
+	if err := c.TagAccessPoint(t.Context(), "fsap-0123456789abcdef0", "billet:removal", "r.a"); err != nil {
+		t.Fatalf("TagAccessPoint: %v", err)
+	}
+
+	if err := c.UntagAccessPoint(t.Context(), "fsap-0123456789abcdef0", "billet:removal"); err != nil {
+		t.Fatalf("UntagAccessPoint: %v", err)
+	}
+
+	want := []string{
+		`POST /2015-02-01/resource-tags/fsap-0123456789abcdef0? {"Tags":[{"Key":"billet:removal","Value":"r.a"}]}`,
+		`DELETE /2015-02-01/resource-tags/fsap-0123456789abcdef0?tagKeys=billet%3Aremoval `,
+	}
+	if !slices.Equal(seen, want) {
+		t.Errorf("EFS was asked\n%q\nwant\n%q", seen, want)
+	}
+
+	for _, bad := range []string{"", "fs-0123456789abcdef0", "../fsap-0123456789abcdef0"} {
+		if err := c.TagAccessPoint(t.Context(), bad, "billet:removal", "r.a"); err == nil {
+			t.Errorf("a tag of %q was sent", bad)
+		}
+
+		if err := c.UntagAccessPoint(t.Context(), bad, "billet:removal"); err == nil {
+			t.Errorf("an untag of %q was sent", bad)
+		}
+	}
+}
+
+// failingTransport answers every request with its error, as a transport whose dial a deadline or a
+// cancellation ended does.
+type failingTransport struct{ err error }
+
+func (f failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, f.err
+}
+
+// A REQUEST ENDED BY A DEADLINE ITS CONTEXT HAS NOT BEEN TOLD OF SAYS THE DEADLINE (#2342), never a nil
+// it wrapped: its context's error was nil when the transport's failure was in hand.
+func TestARequestADeadlineEndedSaysTheDeadline(t *testing.T) {
+	t.Parallel()
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		err  error
+		want error
+	}{
+		"a context's deadline, untold":    {t.Context(), context.DeadlineExceeded, context.DeadlineExceeded},
+		"the poller's deadline, untold":   {t.Context(), &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}, context.DeadlineExceeded},
+		"a cancellation the context says": {cancelled, context.Canceled, context.Canceled},
+	} {
+		c := New("us-west-2", "https://efs.invalid", awscreds.Static(awssig.Credentials{AccessKeyID: "AKIDEXAMPLE",
+			SecretAccessKey: "caller-secret"}), &http.Client{Transport: failingTransport{err: tc.err}})
+		c.sleep = func(context.Context, time.Duration) error { return nil }
+
+		_, err := c.DescribeAccessPoint(tc.ctx, "fsap-0123456789abcdef0")
+		if !errors.Is(err, tc.want) || strings.Contains(err.Error(), "%!") {
+			t.Errorf("%s: %v, want %v, said whole", name, err, tc.want)
 		}
 	}
 }

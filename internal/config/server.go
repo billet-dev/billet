@@ -167,6 +167,13 @@ const (
 
 // ServerConfig configures the control plane.
 type ServerConfig struct {
+	// Jobs says whether this control plane runs GitHub Actions jobs (#2198): absent or true, it
+	// listens for its tiers' jobs; false, it runs none and holds no tier, for a deployment that
+	// runs applications' browser sessions alone, and it runs no listener rather than refusing to
+	// run with nothing to listen for, but all else a control plane runs. It says nothing of GitHub by
+	// itself: such a control plane may serve a target for whatever else asks one, or no GitHub at all
+	// (ADR-065, ServesNoGitHub).
+	Jobs *bool `yaml:"jobs,omitempty"`
 	// Listen is the address nodes dial. Nodes always connect outbound, so on a
 	// single-box deployment this stays on loopback and billet needs no open port
 	// reachable from anywhere else.
@@ -216,6 +223,14 @@ type ServerConfig struct {
 	//
 	// Required when `state:` is written out; `state_dir` supplies it otherwise.
 	IdentityDir string `yaml:"identity_dir,omitempty"`
+
+	// DeploymentID is the deployment identity this control plane must hold (#2367), for a
+	// deployment whose infrastructure names it before billet first starts: its IAM scopes a
+	// grant to the owner tag's value. Absent, billet mints one at its first start, as always.
+	// Present, the identity directory adopts it where it holds none, and refuses to start
+	// where it holds another; nothing is ever relabelled. 32 lower-case hex characters, the
+	// shape billet mints (deploymentid.Validate, which config cannot import).
+	DeploymentID string `yaml:"deployment_id,omitempty"`
 
 	// State selects the backend the ledger lives in. Absent means the shorthand
 	// above.
@@ -314,6 +329,9 @@ type ServerConfig struct {
 	// Browsers runs application browser sessions and builds their goldens (#1022).
 	// Absent, this control plane starts none. See browsers.go.
 	Browsers *BrowsersConfig `yaml:"browsers,omitempty"`
+	// IdleStop stops this host once the deployment is idle (#2256), for a browser deployment
+	// in development or beta; off unless named.
+	IdleStop *IdleStopConfig `yaml:"idle_stop,omitempty"`
 
 	// AgentAuth is how the control plane obtains a workspace agent's model
 	// credentials for a user without a subscription login (#513). Nil obtains none.
@@ -728,11 +746,24 @@ func CheckDSNEnv(name string) error {
 	return nil
 }
 
+// RunsJobs says whether the control plane runs GitHub Actions jobs (ServerConfig.Jobs): absent,
+// it does.
+func (s *ServerConfig) RunsJobs() bool {
+	return s == nil || s.Jobs == nil || *s.Jobs
+}
+
 func (c *Config) validateServer() []error {
 	if c.Server == nil {
 		return nil
 	}
 	var errs []error
+
+	// A PLANE THAT RUNS NO JOB HOLDS NO TIER: one it would never listen for would strand its
+	// scale set, and its capacity, unseen.
+	if !c.Server.RunsJobs() && len(c.Tiers) > 0 {
+		errs = append(errs, fmt.Errorf("server.jobs is false, so this control plane runs no job, and it "+
+			"names %d tiers; remove them, or the key", len(c.Tiers)))
+	}
 
 	errs = append(errs, c.Server.validateState()...)
 	// AFTER validateState, because what a controller layout is allowed to be
@@ -740,8 +771,12 @@ func (c *Config) validateServer() []error {
 	// the block that one has just checked.
 	errs = append(errs, c.Server.validateControllers()...)
 	errs = append(errs, c.validateIdentity()...)
+	if err := ValidDeploymentID(c.Server.DeploymentID); c.Server.DeploymentID != "" && err != nil {
+		errs = append(errs, fmt.Errorf("server.deployment_id: %w", err))
+	}
 	errs = append(errs, c.Server.validateTokenBroker()...)
 	errs = append(errs, c.Server.validatePool()...)
+	errs = append(errs, c.validateIdleStop()...)
 	if err := validateHostPort("server.listen", c.Server.Listen); err != nil {
 		errs = append(errs, err)
 	}
@@ -932,4 +967,26 @@ func (s *ServerConfig) identityPrefix() string {
 	}
 
 	return "server.identity.aws_ssm.prefix"
+}
+
+// deploymentIDLength is the length of the lower-case hex billet mints a deployment
+// identity as, from 16 random bytes.
+const deploymentIDLength = 32
+
+// ValidDeploymentID refuses a deployment identity billet would not have minted: 32
+// lower-case hex characters. It is deploymentid.Validate's rule, which a leaf cannot
+// import; a test holds the two to the same answers.
+func ValidDeploymentID(id string) error {
+	if len(id) != deploymentIDLength {
+		return fmt.Errorf("a deployment identity is %d lower-case hex characters, and this is %d characters",
+			deploymentIDLength, len(id))
+	}
+
+	for _, r := range id {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return fmt.Errorf("a deployment identity is lower-case hex, and this holds %q", r)
+		}
+	}
+
+	return nil
 }

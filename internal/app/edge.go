@@ -52,6 +52,10 @@ const (
 // configuration names no edge or it could not be served.
 type ServingEdge struct {
 	addr net.Addr
+	// activity is the edge's requests served, which the idle stop reads (#2256), while serving
+	// is open.
+	activity edgeActivity
+	serving  <-chan struct{}
 	// guard is what holds its terminals' opens to their installations' allowances (#2102).
 	guard *allowanceGuard
 }
@@ -115,8 +119,13 @@ func (c *Controller) ServeEdge(ctx context.Context, wire *ServingWire) (*Serving
 		return &ServingEdge{}, nil
 	}
 
-	// WHAT ITS TERMINALS HOLD IS SERVED once the edge listens (#2102).
+	// WHAT ITS TERMINALS HOLD IS SERVED once the edge listens (#2102), and what it serves is
+	// counted for the idle stop (#2256).
 	cp.workspacesGuard.store(served.guard)
+
+	if served.activity != nil {
+		cp.edgeActivity.store(served.activity, served.serving)
+	}
 
 	return served, nil
 }
@@ -127,6 +136,21 @@ func (c *Controller) ServeEdge(ctx context.Context, wire *ServingWire) (*Serving
 type edgeTerminals struct {
 	targets []server.Target
 	book    *attachSessions
+}
+
+// edgeForApplicationsAlone says cfg's edge serves applications' keys alone (ADR-065): its
+// configuration names applications' keys, no GitHub target and nothing a person signs in with,
+// neither the sign-in App nor an issuer. Read from the configuration alone, never from a GitHub that
+// did not answer. One naming no applications is no edge for them, and edge.New refuses it as one
+// with nothing to sign anybody in with.
+func edgeForApplicationsAlone(cfg *config.Config) bool {
+	if cfg.Server == nil || cfg.Server.Edge == nil {
+		return false
+	}
+
+	e := cfg.Server.Edge
+
+	return e.Applications != nil && cfg.ServesNoGitHub() && e.GitHub == nil && len(e.OIDC) == 0
 }
 
 // serveEdge builds the edge from cfg over the allocator, binds it, and runs it
@@ -154,8 +178,9 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		return nil, err
 	}
 
-	// A DEVELOPER'S EDGE IS APPLICATIONS' ALONE (#1031): no person signs in to it.
-	opts.ApplicationsOnly = applicationsOnly
+	// A DEVELOPER'S EDGE IS APPLICATIONS' ALONE (#1031), AND SO IS A DEPLOYMENT'S THAT SERVES NO
+	// GITHUB AND SIGNS NOBODY IN (ADR-065): no person signs in to it.
+	opts.ApplicationsOnly = applicationsOnly || edgeForApplicationsAlone(cfg)
 
 	// EACH ISSUER'S GRANT RESOLVED TO GITHUB'S IDS (#519), now and every few minutes, read by the
 	// edge without waiting on GitHub.
@@ -196,6 +221,8 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		workspaces.agentStart, workspaces.agentTask = starter.start, starter.task
 		// AND WHAT BECAME OF ITS REPOSITORY'S SETUP, for one from the base golden (#1588).
 		workspaces.setup = newSetupReader(a, plane).read
+		// AND WHAT BECAME OF ITS APPLICATION'S STACK, for one from an application's golden (#518).
+		workspaces.stack = newStackReader(a, plane).read
 
 		// AND ITS OWNER'S DEVICES TOLD WHEN ITS AGENT FINISHES OR WAITS (#519), through the same reader,
 		// started below once the edge is bound, so nothing is sent by an edge a person cannot reach to sign
@@ -370,7 +397,10 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 
 	log.Info("serving the edge", "listen", ln.Addr().String(), "origin", e.Origin(), "tls", tlsConfig != nil)
 
-	return &ServingEdge{addr: ln.Addr(), guard: attach.guard}, nil
+	edgeServed := &ServingEdge{addr: ln.Addr(), guard: attach.guard}
+	edgeServed.activity, edgeServed.serving = srv, serving
+
+	return edgeServed, nil
 }
 
 // edgeBrowserOptions gives the edge a browser session's CDP and live view where the API
@@ -418,7 +448,13 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 	// A PERSON'S OWN WORKSPACES, through a request side of the edge's own: the edge
 	// is served before scheduling, and a request is a ledger write the controller's
 	// reconciler carries out (#517).
-	workspaces, err := newEdgeWorkspaces(cfg, a, steering.Workspaces)
+	// THE IDENTITY THE CONTROLLER CLAIMED THE LEDGER AS, which an owner's home is named from (#2278).
+	var deployment string
+	if plane != nil {
+		deployment = plane.Deployment()
+	}
+
+	workspaces, err := newEdgeWorkspaces(cfg, a, deployment, steering.Workspaces)
 	if err != nil {
 		return edge.Options{}, nil, nil, err
 	}

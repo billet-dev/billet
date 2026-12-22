@@ -19,6 +19,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deploymentid"
 	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/jailuid"
 	"github.com/billet-dev/billet/internal/ops/cache"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/provider/ec2"
@@ -632,6 +633,10 @@ func checkFirecrackerHost(ctx context.Context, env cli.Env, cfg *config.Config, 
 	fmt.Fprintf(env.Stdout, "         jails in %s, one uid per guest from %d (%d available)\n",
 		report.JailDir, report.JailUIDMin, report.JailUIDCount)
 
+	if err := checkJailUIDs(env, cfg, jailuid.Host()); err != nil {
+		return err
+	}
+
 	untrusted := "untrusted work will be refused: no untrusted_bridge"
 	if report.UntrustedBridge != "" {
 		untrusted = "untrusted work runs on " + report.UntrustedBridge
@@ -874,14 +879,32 @@ func judgeWorkspaceRouting(env cli.Env, fc config.FirecrackerConfig, read routin
 // names its guests resolve. A host that cannot only fails the check when a tier here
 // asks for a list: names are best effort, and a node with neither runs as it did.
 func checkEgress(ctx context.Context, env cli.Env, cfg *config.Config) error {
-	capable := judgeEgress(env, cfg, egress.Check(ctx))
+	return checkEgressWith(ctx, env, cfg, egressReads{
+		check: egress.Check, look: egress.LookAtExclusion, foreign: egress.ForeignRules,
+		lastGuests: egress.LastOwnersGuests, record: egress.CheckHolderRecord,
+	})
+}
+
+// egressReads are what checkEgress reads of this host, each changing nothing: the egress
+// package's own, which a test steers.
+type egressReads struct {
+	check      func(context.Context) error
+	look       func() (egress.ExclusionState, error)
+	foreign    func(context.Context, string) ([]egress.ForeignRule, error)
+	lastGuests func(egress.Holder) ([]egress.ForeignRule, error)
+	record     func(string) error
+}
+
+// checkEgressWith is checkEgress over reads.
+func checkEgressWith(ctx context.Context, env cli.Env, cfg *config.Config, reads egressReads) error {
+	capable := judgeEgress(env, cfg, reads.check(ctx))
 
 	// WHO OWNS THE TABLES IS SAID EITHER WAY: a host that cannot apply a list now may be
 	// one whose owner is the reason.
 	var owned egressOwnership
 
-	owned.state, owned.stateErr = egress.LookAtExclusion()
-	owned.foreign, owned.foreignErr = egress.ForeignRules(ctx, app.EgressStateDir(cfg))
+	owned.state, owned.stateErr = reads.look()
+	owned.foreign, owned.foreignErr = reads.foreign(ctx, app.EgressStateDir(cfg))
 
 	own, err := filepath.Abs(app.EgressStateDir(cfg))
 	if err != nil {
@@ -890,12 +913,12 @@ func checkEgress(ctx context.Context, env cli.Env, cfg *config.Config) error {
 
 	if last := owned.state.Last; owned.stateErr == nil && !owned.state.Held && last.StateDir != "" &&
 		!last.Names(own) {
-		owned.lastGuests, owned.lastErr = egress.LastOwnersGuests(last)
+		owned.lastGuests, owned.lastErr = reads.lastGuests(last)
 	}
 
 	// THE BOUND A NODE'S START APPLIES TO ITS RECORD, so a state directory too long to name
 	// there fails here and not at the start (#1297).
-	owned.recordErr = egress.CheckHolderRecord(own)
+	owned.recordErr = reads.record(own)
 
 	return errors.Join(capable, judgeEgressOwner(env, cfg, owned))
 }
@@ -1100,7 +1123,17 @@ func checkTartHost(ctx context.Context, env cli.Env, cfg *config.Config, skipNet
 	// keeps the report honest for one built any other way.
 	tartCfg.Normalize()
 
-	p, err := tart.New(deploymentid.Preflight, tart.WithConfig(tartCfg))
+	// THE ACCOUNT'S DEFAULT STORE, as the node's start reads it, so what the check says a first start would
+	// refuse is what it would (#1460); an account whose home cannot be looked up is said so below.
+	opts := []tart.Option{tart.WithConfig(tartCfg)}
+
+	accountHome, homeErr := tart.AccountHome()
+	if homeErr == nil {
+		opts = append(opts, tart.WithDefaultStore(tart.AccountDefaultStore(accountHome)),
+			tart.WithAccountLock(tart.AccountStoreLock(accountHome)))
+	}
+
+	p, err := tart.New(deploymentid.Preflight, opts...)
 	if err != nil {
 		return err
 	}
@@ -1111,6 +1144,31 @@ func checkTartHost(ctx context.Context, env cli.Env, cfg *config.Config, skipNet
 	}
 
 	fmt.Fprintf(env.Stdout, "tart     %s, %d local VMs\n", report.Version, report.VMs)
+
+	// WHERE THE STORE IS, AND WHAT IT WEARS (#1460): every image, clone and job's disk is written there.
+	switch {
+	case report.StoreMount != "":
+		fmt.Fprintf(env.Stdout, "         volume   %s on %s, an APFS volume of its own with ownership on "+
+			"(node.tart.storage_dir)\n", report.Store, report.StoreMount)
+	case report.StoreOnBootVolume:
+		fmt.Fprintf(env.Stdout, "         volume   %s is on the boot volume, whose disk cannot be replaced; "+
+			"node.tart.storage_dir puts the store on an external APFS volume, whose ownership is turned on first "+
+			"with `sudo diskutil enableOwnership <volume>`\n", report.Store)
+	}
+
+	// WHETHER THE NODE WOULD START ON THIS STORE (#1460), read and changing nothing: a node refuses any store
+	// but the one it recorded, and the line names the command that moves it. Said, not failed, since a move is
+	// made with the node stopped, after this check.
+	switch problem, err := p.StoreRecordProblem(ctx, cfg.Node.StateDir); {
+	case homeErr != nil:
+		fmt.Fprintf(env.Stdout, "         record   could not tell whether the node would start on %s: %v\n",
+			report.Store, homeErr)
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "         record   could not tell whether the node would start on %s: %v\n",
+			report.Store, err)
+	case problem != "":
+		fmt.Fprintf(env.Stdout, "         record   %s\n", problem)
+	}
 
 	// SAID EVERY TIME, like softnet's grant. Which billets serialize against each
 	// other is decided by TART_HOME, so two processes that disagree about the

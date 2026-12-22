@@ -1,0 +1,9 @@
+{{ ansible_managed | comment }}
+# THIS HOST'S OWN ADDRESSES, which only this host can name (#2238,
+# docs/deploying/browser-gateway.md): systemd judges what reaches the gateway by
+# its source and what leaves by its destination, so sessions, which come from the
+# VPC's other addresses, still reach it, and the gateway can no longer dial this
+# host, the node's and the control plane's listeners among them. `billet check`
+# on this host proves it is in force.
+[Service]
+IPAddressDeny={{ billet_gateway_host_addresses | join(' ') }}

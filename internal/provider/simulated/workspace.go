@@ -43,6 +43,8 @@ type volumeRecord struct {
 	files  map[string]string
 	branch string
 	clone  *guestclone.Outcome
+	// bytes is the size it was created at, which every launch onto it answers it read.
+	bytes int64
 }
 
 // generationRecord is a suspension.
@@ -54,6 +56,8 @@ type generationRecord struct {
 	ran      bool
 	// clone is what became of the clone of the volume it copied, which its resume carries.
 	clone *guestclone.Outcome
+	// bytes is the size of the volume it copied, which its resume carries (#516).
+	bytes int64
 	// sealed is the generation's state as its suspend sealed it, which its resume opens
 	// (#514): a resume given another key than its suspend's is refused, as a real one is.
 	sealed []byte
@@ -203,9 +207,20 @@ func (p *Provider) captureLocked(r *record, builder, snapshot, scope string) (pr
 		Memory:      digest("memory", builder, snapshot),
 	}
 
+	// ITS BUILDER'S ROOT, read as its capture held it (#516), recorded with the rest.
+	ev.RootBytes = p.host.rootBytes
+
 	p.host.goldens[snapshot] = &goldenRecord{owner: p.owner, evidence: ev, image: r.image}
 
 	return ev, nil
+}
+
+// sameGolden says whether a and b name the same golden: everything but its root's size, an observation
+// its capture answers that the plane hands back without (#516).
+func sameGolden(a, b provider.SnapshotEvidence) bool {
+	a.RootBytes, b.RootBytes = 0, 0
+
+	return a == b
 }
 
 // golden reads the golden want names, refusing what is not it.
@@ -219,7 +234,7 @@ func (p *Provider) golden(snapshot string, want provider.SnapshotEvidence) (*gol
 		return nil, fmt.Errorf("simulated: %w: %s", provider.ErrGoldenAbsent, snapshot)
 	}
 
-	if g.evidence != want {
+	if !sameGolden(g.evidence, want) {
 		return nil, fmt.Errorf("simulated: %w: %s", provider.ErrGoldenNotExpected, snapshot)
 	}
 
@@ -263,7 +278,7 @@ func (p *Provider) RemoveGolden(_ context.Context, snapshot string, want provide
 		return nil
 	}
 
-	if g.owner != p.owner || g.evidence != want {
+	if g.owner != p.owner || !sameGolden(g.evidence, want) {
 		return fmt.Errorf("simulated: %w: %s", provider.ErrGoldenNotExpected, snapshot)
 	}
 
@@ -288,6 +303,7 @@ func (p *Provider) GoldenDisks(ctx context.Context) ([]provider.GoldenDisk, erro
 		out = append(out, provider.GoldenDisk{
 			Builder: g.evidence.Builder, Deployment: g.owner, Snapshot: snapshot,
 			Scope: g.evidence.Scope, Generations: []string{g.evidence.Disk}, Shared: g.shared,
+			Bytes: p.host.familyBytes,
 		})
 	}
 
@@ -475,7 +491,7 @@ func (p *Provider) LaunchWorkspace(
 				p.host.installLocked(existing, tok, tokenByStart)
 			}
 
-			return p.render(existing), nil
+			return p.host.withCheckoutLocked(p.render(existing), existing.volume), nil
 		}
 
 		p.host.mu.Unlock()
@@ -496,7 +512,7 @@ func (p *Provider) LaunchWorkspace(
 	if v, ok := p.host.volumes[volume]; ok && v.owner != p.owner {
 		return nil, fmt.Errorf("simulated: volume %s belongs to another deployment", volume)
 	} else if !ok {
-		v = &volumeRecord{owner: p.owner, files: map[string]string{}}
+		v = &volumeRecord{owner: p.owner, files: map[string]string{}, bytes: p.host.checkoutBytes}
 		p.host.volumes[volume] = v
 
 		// A NEW CHECKOUT ASKED TO CLONE HOLDS THE CLONE, as its guest would make it
@@ -515,7 +531,86 @@ func (p *Provider) LaunchWorkspace(
 
 	p.host.ownerIDs[spec.Workspace.WorkspaceID] = spec.Workspace.OwnerID
 
-	return p.recordLocked(spec, spec.Workspace.WorkspaceID, volume)
+	inst, err := p.recordLocked(spec, spec.Workspace.WorkspaceID, volume)
+	if err != nil {
+		return nil, err
+	}
+
+	return p.host.withCheckoutLocked(inst, volume), nil
+}
+
+// withCheckoutLocked is inst answering the size its checkout volume was created at, as a launch
+// reads it from the device it attached (#516); none where it was created at none.
+func (h *Host) withCheckoutLocked(inst *provider.Instance, volume string) *provider.Instance {
+	if v, ok := h.volumes[volume]; ok && inst != nil {
+		inst.CheckoutBytes = v.bytes
+	}
+
+	return inst
+}
+
+// SetVolumeBytes is the size volume says it was created at from now on (#516): the harness's way to
+// stand for a checkout created before its size was read, which a later find of its VMM reads. A
+// volume this host does not hold is an error.
+func (h *Host) SetVolumeBytes(volume string, size int64) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	v, ok := h.volumes[volume]
+	if !ok {
+		return fmt.Errorf("simulated: there is no volume %s", volume)
+	}
+
+	v.bytes = size
+
+	return nil
+}
+
+// SetFamilyBytes is the size every golden family this host's store lists says from now on (#516 stage 4);
+// 0, the default, says none.
+func (h *Host) SetFamilyBytes(size int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.familyBytes = size
+}
+
+// SetRootBytes is the root disk size a find of a workspace's VMM answers from now on (#516), its
+// golden's disk size; 0, the default, reads none.
+func (h *Host) SetRootBytes(size int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.rootBytes = size
+}
+
+// SetFindsReadCheckouts is whether a find of a workspace's VMM answers the size of the checkout it
+// holds (#516), as it does by default: the harness turns it off to see what a launch alone read.
+func (h *Host) SetFindsReadCheckouts(read bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.findsReadNothing = !read
+}
+
+var _ provider.WorkspaceVolumeSizer = (*Provider)(nil)
+
+// WorkspaceVolumeBytes is the size this host creates a checkout at (SetCheckoutBytes), which its node
+// registers (#516); 0, the default, says none, as a node that cannot tell would.
+func (p *Provider) WorkspaceVolumeBytes() int64 {
+	p.host.mu.Lock()
+	defer p.host.mu.Unlock()
+
+	return p.host.checkoutBytes
+}
+
+// SetCheckoutBytes is the size every checkout this host creates from now on is created at, which a
+// launch onto it answers it read (#516); 0, the default, reads none.
+func (h *Host) SetCheckoutBytes(size int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.checkoutBytes = size
 }
 
 // OwnerIDOf is the owner's GitHub id workspace's last VMM here was started with, zero for
@@ -652,7 +747,7 @@ func (p *Provider) SuspendWorkspace(
 
 	g := &generationRecord{owner: p.owner, evidence: ev, sealed: sealed}
 	if v != nil {
-		g.files, g.branch, g.clone = maps.Clone(v.files), v.branch, v.clone
+		g.files, g.branch, g.clone, g.bytes = maps.Clone(v.files), v.branch, v.clone, v.bytes
 	}
 
 	p.host.generations[generation] = g
@@ -728,7 +823,7 @@ func (p *Provider) ResumeWorkspace(
 	g.ran = true
 
 	p.host.volumes[spec.Workspace.Volume] = &volumeRecord{owner: p.owner, files: maps.Clone(g.files), branch: g.branch,
-		clone: g.clone}
+		clone: g.clone, bytes: g.bytes}
 
 	return p.recordLocked(spec, spec.Workspace.WorkspaceID, spec.Workspace.Volume)
 }
@@ -814,7 +909,14 @@ func (p *Provider) ForkCheckout(ctx context.Context, instance string, from provi
 		return fmt.Errorf("simulated: there is no workspace VMM %s to fork into", instance)
 	}
 
-	p.host.volumes[r.volume] = &volumeRecord{owner: p.owner, files: maps.Clone(files), branch: branch}
+	// THE FORK'S OWN CHECKOUT KEEPS THE SIZE IT WAS CREATED AT (#516): a copy fills it, and never
+	// resizes it.
+	var size int64
+	if v, ok := p.host.volumes[r.volume]; ok {
+		size = v.bytes
+	}
+
+	p.host.volumes[r.volume] = &volumeRecord{owner: p.owner, files: maps.Clone(files), branch: branch, bytes: size}
 
 	return nil
 }

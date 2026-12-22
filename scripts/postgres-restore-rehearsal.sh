@@ -113,11 +113,8 @@ export DEBIAN_FRONTEND=noninteractive
 # a black-holed proxy; so every update is followed by a check that at least one
 # InRelease landed in /var/lib/apt/lists, which is the failure it is, here rather
 # than two commands later as "openssl has no installation candidate". Not
-# Error-Mode=any: with TWO sources on amd64 (archive.ubuntu.com, then a kernel.org
-# mirror; apt reads them as two repositories and takes a package from whichever
-# lists it; arm64's ports archive has no second mirror there and keeps one, HTTPS)
-# a strict update fails while EITHER is down, measured on a fleet guest 2026-09-11,
-# which is the outage this shape exists to survive.
+# Error-Mode=any, under which one index that could not be fetched, needed or not,
+# fails the update.
 APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::CAInfo=/usr/local/share/billet-host-ca.crt"
 APT="timeout -v -k 10 300 apt-get ${APT_OPTS}"
 # THE DOWNLOAD HAS A DEADLINE OF ITS OWN, so a slow mirror cannot starve the
@@ -129,21 +126,16 @@ APT="timeout -v -k 10 300 apt-get ${APT_OPTS}"
 # which apt 2.7 refuses beside a local .deb ("Internal Error, Pathname to install is
 # not absolute"), measured in ubuntu:24.04 the same day.
 APT_FETCH="timeout -v -k 10 600 apt-get ${APT_OPTS}"
-# THE HOST'S OWN MIRRORS, WHEN ITS WRAPPER HANDED A LIST OF THEM, through apt's mirror
-# method, which takes the list in its order and moves to the next mirror when one
-# fails: a runner's own mirror, then the archive. Not the first mirror listed beside
-# the archive's URIs: apt takes every package from a source whose index it fetched,
-# however slowly it then answers, and azure.archive.ubuntu.com, listed so from an AWS
-# host, served all 106 packages and was cut at 600 s with 44 fetched (2026-12-09). On
-# amd64 alone, since the list names the archive and an arm64 guest needs the ports'.
+# ONE MIRROR FIRST, THE NEXT ONLY WHEN IT FAILS (apt-mirrors.sh): the host's own list when
+# its wrapper handed one, a runner's mirror and then the archive, else the archive and then
+# the kernel.org mirror. Never two URIs on one line: apt takes every package from a source
+# whose index it fetched, however slowly it then answers, and azure.archive.ubuntu.com,
+# listed so from an AWS host, served all 106 packages and was cut at 600 s with 44 fetched
+# (2026-12-09).
 host_mirrors=/usr/local/share/billet-host-apt-mirrors.txt
-if [ -r "${host_mirrors}" ] && [ "$(dpkg --print-architecture)" = amd64 ]; then
-    sed -i -e "s,^URIs: http://\(archive\|security\)[.]ubuntu[.]com/ubuntu/\$,URIs: mirror+file:${host_mirrors}," /etc/apt/sources.list.d/ubuntu.sources
-    echo "apt: the host's own mirrors, in order: $(cut -f1 "${host_mirrors}" | tr '\n' ' ')"
-else
-    sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
-    echo "apt: the archive and the kernel.org mirror"
-fi
+[ -r "${host_mirrors}" ] || host_mirrors=
+sh /usr/local/lib/billet-apt-mirrors.sh / noble "$(dpkg --print-architecture)" ${host_mirrors}
+echo "apt: the mirrors, in order: $(cut -f1 /etc/apt/apt-mirrors.txt 2>/dev/null | tr '\n' ' ')"
 ${APT} update >/dev/null
 ls /var/lib/apt/lists/*InRelease >/dev/null
 ${APT_FETCH} install --yes --download-only /tmp/billet.deb openssl postgresql jq >/tmp/apt-fetch.log 2>&1 ||

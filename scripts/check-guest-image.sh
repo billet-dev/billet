@@ -516,6 +516,7 @@ check_browser_engine() {
 			if (section == "[Unit]" && key == "Description") next
 			if (section == "[Service]" && ((key == "Type" && value == "exec") || (key == "Restart" && value == "no") ||
 				(key == "StandardOutput" && value == "journal") || (key == "StandardError" && value == "journal") ||
+				(key == "Delegate" && value == "yes") || (key == "DelegateSubgroup" && value == "engine") ||
 				(key == "ExecStart" && value == "/usr/libexec/billet/billet guest browser serve"))) next
 			bad = "key " key
 		}
@@ -523,7 +524,8 @@ check_browser_engine() {
 			if (bad != "") print bad
 			else if (count["[Service]/ExecStart"] != 1) print "commands " count["[Service]/ExecStart"] + 0
 			else if (count["[Service]/Type"] != 1 || count["[Service]/Restart"] != 1 ||
-				count["[Service]/StandardOutput"] != 1 || count["[Service]/StandardError"] != 1) print "a key missing"
+				count["[Service]/StandardOutput"] != 1 || count["[Service]/StandardError"] != 1 ||
+				count["[Service]/Delegate"] != 1 || count["[Service]/DelegateSubgroup"] != 1) print "a key missing"
 			else print "ok"
 		}' "$unit"); then
 		verdict="unreadable"
@@ -2169,6 +2171,56 @@ else
 	fail "/etc/pip.conf is not the expected two-line break-system-packages file; a
         workflow that pip installs against the system python may fail here where a
         hosted runner succeeds"
+fi
+
+# --- apt's sources ---------------------------------------------------------
+
+# apt_source_faults ROOT ARCH prints what is wrong with the image's Ubuntu source, or
+# nothing; a status that is not 0 is could-not-tell. The x64 guest asks one mirror first
+# and the next only when it fails (#2423), so the files are held whole to what
+# apt-mirrors.sh writes. The rest is asked of the image's own apt, which alone knows the
+# sources and settings in force: a second Ubuntu archive makes every job's update wait for
+# the slower, and the retry delay, turned back on by any file or for apt-get alone, hangs a
+# mirror list whose first mirror is dead. --print-uris reads no list and writes nothing.
+apt_source_faults() {
+	local root=$1 arch=$2 release want file uris archive config delays
+	local source=etc/apt/sources.list.d/ubuntu.sources delay=etc/apt/apt.conf.d/90billet-mirrors
+
+	release=$(sed -n 's/^VERSION_CODENAME=//p' "$root/usr/lib/os-release") || return
+	uris=$(chroot "$root" apt-get -o quiet=0 update --print-uris) || return
+	config=$(chroot "$root" apt-config dump) || return
+	want=$(mktemp -d) || return
+	mkdir -p "$want/etc/apt/sources.list.d" "$want/etc/apt/apt.conf.d" &&
+		"$GATE_DIR/apt-mirrors.sh" "$want" "$release" "$arch" || {
+		rm -rf "$want"
+		return 1
+	}
+	# apt-mirrors.sh writes the last two only where there is more than one mirror to ask.
+	for file in "$source" etc/apt/apt-mirrors.txt "$delay"; do
+		[ -f "$want/$file" ] || continue
+		cmp -s "$want/$file" "$root/$file" || echo "/$file is not what apt-mirrors.sh writes;"
+	done
+	archive=$(sed -n 's,^URIs: \(.*[^/]\)/*$,\1,p' "$want/$source") || return
+	[ -f "$want/$delay" ] || delay=
+	rm -rf "$want"
+	[ -n "$archive" ] || return
+	archive=$(printf "$archive/dists/%s\n" "$release" "$release-security" "$release-updates")
+
+	uris=$(sed -n "s,^'\(.*/dists/[^/]*\)/InRelease'.*,\1,p" <<<"$uris" |
+		awk 'tolower($0) ~ /^mirror|[.\/]ubuntu[.]com[:\/]|[.\/]kernel[.]org[:\/]/' | LC_ALL=C sort -u) || return
+	[ "$uris" = "$archive" ] || echo "apt asks for Ubuntu at ${uris//$'\n'/ }, not ${archive//$'\n'/ };"
+	[ -n "$delay" ] || return 0
+	delays=$(awk 'tolower($0) ~ /acquire::retries::delay /' <<<"$config") || return
+	[ "$delays" = 'Acquire::Retries::Delay "false";' ] ||
+		echo "the delay before a retry is not off: ${delays//$'\n'/ };"
+}
+
+if ! apt_faults=$(apt_source_faults "$MNT" "$JAVA_ARCH"); then
+	fail "the image's apt sources could not be checked"
+elif [ -n "$apt_faults" ]; then
+	fail "the image's apt sources: $apt_faults"
+else
+	pass "apt has the Ubuntu source the build writes, and no other"
 fi
 
 # --- the toolcache ---------------------------------------------------------

@@ -100,6 +100,9 @@ type fakeVMM struct {
 	listener net.Listener
 	server   *http.Server
 	stopped  bool
+	// onStop runs once the VMM has stopped, outside mu: its process gone, which empties its
+	// cgroup on the fake host (serveVMM).
+	onStop func()
 }
 
 type recordedPut struct {
@@ -191,6 +194,14 @@ func (v *fakeVMM) stop() {
 
 	if err := v.server.Close(); err != nil {
 		panic("closing a test vmm: " + err.Error())
+	}
+
+	v.mu.Lock()
+	onStop := v.onStop
+	v.mu.Unlock()
+
+	if onStop != nil {
+		onStop()
 	}
 }
 
@@ -382,6 +393,26 @@ func (v *fakeVMM) bodyPut(path string) (map[string]any, bool) {
 type fakeDisk struct {
 	mu sync.Mutex
 
+	// boundClones and boundDiscards say, for each clone and discard, whether it ran under a context this disk
+	// bound to its store (#2369), and discardStores the store each discard was bound to, "" for none.
+	boundClones, boundDiscards []bool
+	discardStores              []string
+	// lostRoots is every lost root this disk was asked to discard, as compute, deployment and generations.
+	lostRoots []string
+	// snapshotStores is the store each suspension's snapshot was bound to, "" for none (#2369), and
+	// resolveStores the same of each generation and kernel resolved, and resumeStores of each resume's
+	// checkout check and root rename (#2397).
+	snapshotStores, resolveStores, resumeStores []string
+	// suspensionStores is each suspension call, as "call@store", the store its context bound it to (#2397).
+	suspensionStores []string
+	// storeReads counts the times this disk was asked which store it is on unbound, a pin's read among them
+	// (#2369); one under a binding answers it and is not counted. pins counts the pins taken (PinStore).
+	storeReads, pins int
+
+	// generationBytes is each generation's provisioned size, by its exact reference (#516 stage 4c); one not
+	// in it is gone, and the alias resolves to resolvedAfter from then on.
+	generationBytes map[string]int64
+
 	// dirtyVolume answers a checkout written since its suspension's snapshot (#514), and
 	// resumeLost renames a suspended disk to a resume's root and answers failure, as a rename
 	// whose answer was lost.
@@ -395,6 +426,8 @@ type fakeDisk struct {
 	componentsErr        error
 	componentsUnrecorded bool
 	componentsAsked      []string
+	// componentsBound is the store each components read was bound to, "" for none (#2397).
+	componentsBound []string
 
 	// chrome is the digest of Chrome's directory each generation's completion said (#1109), none
 	// when empty; chromeErr fails reading it, and chromeAsked is each ref asked.
@@ -579,9 +612,25 @@ func (d *fakeDisk) calledStore() []string {
 	return append([]string(nil), d.storeCalls...)
 }
 
-func (d *fakeDisk) RootStoreID(context.Context) (string, error) {
+// boundStoreOf is the store a fakeDisk bound ctx to, "" for none.
+func boundStoreOf(ctx context.Context) string {
+	if bound, ok := ctx.Value(diskPin{}).(string); ok {
+		return bound
+	}
+
+	return ""
+}
+
+func (d *fakeDisk) RootStoreID(ctx context.Context) (string, error) {
+	// UNDER A BINDING, ITS STORE, asked of nothing, as the Ceph client's StoreID answers its pin (#2397).
+	if bound := boundStoreOf(ctx); bound != "" {
+		return bound, nil
+	}
+
 	d.mu.Lock()
 	defer d.mu.Unlock()
+
+	d.storeReads++
 
 	if d.rootStoreErr != nil {
 		return "", d.rootStoreErr
@@ -611,7 +660,12 @@ func (d *fakeDisk) RootStoreHolds(_ context.Context, name, recorded string) erro
 	return nil
 }
 
-func (d *fakeDisk) StoreID(context.Context) (string, error) {
+func (d *fakeDisk) StoreID(ctx context.Context) (string, error) {
+	// UNDER A BINDING, ITS STORE, asked of nothing, as the Ceph client's StoreID answers its pin (#2397).
+	if bound := boundStoreOf(ctx); bound != "" {
+		return bound, nil
+	}
+
 	if err := d.storeCall("id", ""); err != nil {
 		return "", err
 	}
@@ -760,11 +814,12 @@ func (d *fakeDisk) GoldenSourceLive(context.Context, string) error {
 	return d.sourceErr
 }
 
-func (d *fakeDisk) GenerationComponents(_ context.Context, ref string) ([]string, bool, error) {
+func (d *fakeDisk) GenerationComponents(ctx context.Context, ref string) ([]string, bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	d.componentsAsked = append(d.componentsAsked, ref)
+	d.componentsBound = append(d.componentsBound, boundStoreOf(ctx))
 
 	switch {
 	case d.componentsErr != nil:
@@ -1012,9 +1067,11 @@ func (d *fakeDisk) goldenCalls() (published, withdrawn, cloned []string) {
 // resolve stands in for the store turning `@verified` into a generation. The fake
 // answers with whatever it is given unless a test says otherwise, because almost
 // every test is about something else.
-func (d *fakeDisk) ResolveGeneration(_ context.Context, image, contract string) (string, error) {
+func (d *fakeDisk) ResolveGeneration(ctx context.Context, image, contract string) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+
+	d.resolveStores = append(d.resolveStores, boundStoreOf(ctx))
 	d.resolvedContract = contract
 	d.resolvedImages = append(d.resolvedImages, image)
 
@@ -1030,10 +1087,12 @@ func (d *fakeDisk) ResolveGeneration(_ context.Context, image, contract string) 
 }
 
 func (d *fakeDisk) CloneRoot(
-	_ context.Context, image, name string, capacity config.ByteSize,
+	ctx context.Context, image, name string, capacity config.ByteSize,
 ) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+
+	d.boundClones = append(d.boundClones, ctx.Value(diskPin{}) != nil)
 
 	if d.onClone != nil {
 		d.onClone()
@@ -1061,11 +1120,13 @@ func (d *fakeDisk) CloneRoot(
 	return d.device, nil
 }
 
-func (d *fakeDisk) DiscardRoot(_ context.Context, name string) error {
+func (d *fakeDisk) DiscardRoot(ctx context.Context, name string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	d.discarded = append(d.discarded, name)
+	d.boundDiscards = append(d.boundDiscards, ctx.Value(diskPin{}) != nil)
+	d.discardStores = append(d.discardStores, boundStoreOf(ctx))
 
 	// A ROOT STILL CARRYING A SUSPENSION GOES TO THE TRASH WITH IT, where the store's purge
 	// keeps it for a person (#514): refused here, so a teardown that reaches one fails.
@@ -1088,9 +1149,11 @@ func (d *fakeDisk) DiscardRoot(_ context.Context, name string) error {
 	return d.discardErr
 }
 
-func (d *fakeDisk) KernelFor(_ context.Context, image, generation string) (string, bool, error) {
+func (d *fakeDisk) KernelFor(ctx context.Context, image, generation string) (string, bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+
+	d.resolveStores = append(d.resolveStores, boundStoreOf(ctx))
 
 	d.kernelAsked = append(d.kernelAsked, image+"@"+generation)
 
@@ -1107,6 +1170,23 @@ func (d *fakeDisk) KernelFor(_ context.Context, image, generation string) (strin
 	}
 
 	return d.kernel, true, nil
+}
+
+// GenerationBytes is image's size in generationBytes, or gone.
+func (d *fakeDisk) GenerationBytes(_ context.Context, image string) (int64, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	size, ok := d.generationBytes[image]
+	if !ok {
+		if d.resolvedAfter != "" {
+			d.resolved = d.resolvedAfter
+		}
+
+		return 0, errGenerationGone
+	}
+
+	return size, nil
 }
 
 // errGenerationGone stands in for the store's missing-snapshot error.
@@ -1156,7 +1236,7 @@ type harness struct {
 	wsHost *workspaceHost
 	// vmmVersion is what the VMM's binary answers --version in a suspension's harness.
 	vmmVersion atomic.Pointer[string]
-	// cgroups is each jail's cgroup on the fake host, by jail id; none unless a test made one.
+	// cgroups is each jail's cgroup on the fake host, by jail id: the jailer's, or a test's.
 	cgroups map[string]*fakeCgroup
 	// receiver is every guest's secrets' receiver in a checkout harness, which a
 	// workspace's repository token is pushed to (#1191); receiverOn replaces it with one
@@ -1782,6 +1862,9 @@ type fakeCgroup struct {
 	// emptiesAfter is how many reads after its kill a killed cgroup still says it holds a
 	// process, a VMM whose exit takes a while; zero empties it at the kill.
 	emptiesAfter int
+	// vmm is the VMM whose process the cgroup holds, which a kill that empties it ends, as the
+	// kernel ends the real one (#2260); nil for a cgroup a test made by hand.
+	vmm *fakeVMM
 }
 
 // cgroupState is the kernel's cgroup.events for a jail on the fake host: absent unless a
@@ -1814,17 +1897,29 @@ func (h *harness) cgroupState(j jail) (cgroupState, error) {
 // cgroupKill is a write of cgroup.kill on the fake host.
 func (h *harness) cgroupKill(j jail) error {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 
 	c := h.cgroups[j.id]
 	if c == nil {
+		h.mu.Unlock()
+
 		return errors.New("no such cgroup")
 	}
 
 	c.kills++
 
+	var killed *fakeVMM
+
 	if !c.stuck && c.emptiesAfter == 0 {
 		c.populated = false
+		killed = c.vmm
+	}
+
+	h.mu.Unlock()
+
+	// ITS VMM ENDED BY THE KILL, outside the harness's lock, since its stop empties the cgroup
+	// again under it.
+	if killed != nil {
+		killed.stop()
 	}
 
 	return nil
@@ -2181,6 +2276,19 @@ func (h *harness) record(ctx context.Context, bin string, args []string) ([]byte
 		// a live one writes its own over the top.
 		h.writeExitedPID(idOf(args))
 
+		// AND A CGROUP, as the real jailer makes for every launch (billet passes --cgroup), empty
+		// until a VMM runs in it (serveVMM): a jailer whose VMM died at its start leaves one
+		// emptied (#2260). One a test made already is the test's.
+		h.mu.Lock()
+		if _, made := h.cgroups[idOf(args)]; !made {
+			if h.cgroups == nil {
+				h.cgroups = map[string]*fakeCgroup{}
+			}
+
+			h.cgroups[idOf(args)] = &fakeCgroup{}
+		}
+		h.mu.Unlock()
+
 		if jailer != nil {
 			jailer(idOf(args))
 		}
@@ -2323,9 +2431,78 @@ func (h *harness) serveVMM(t *testing.T, id string) *fakeVMM {
 	v.mu.Lock()
 	v.root = h.p.jailFor(id).root()
 	v.onLoad = func() { h.hold.restored(id) }
+	v.onStop = func() { h.vmmExited(id, v) }
 	v.mu.Unlock()
 
+	// ITS PROCESS IN THE JAIL'S CGROUP while it runs, as the real one is (#2260).
+	h.mu.Lock()
+	if c := h.cgroups[id]; c != nil && c.vmm == nil {
+		c.populated, c.vmm = true, v
+	}
+	h.mu.Unlock()
+
 	return v
+}
+
+// asAnOlderBilletsJail rewinds id's launched jail to what a billet from before #2260 left, the
+// one state the pid-file fallback is still for: its VMM running with no cgroup billet finds, and
+// only its claim's pending record, never the one that says its VMM was found in its cgroup.
+func (h *harness) asAnOlderBilletsJail(t *testing.T, id string) {
+	t.Helper()
+
+	h.rewindCgroupRecord(t, id)
+
+	h.mu.Lock()
+	delete(h.cgroups, id)
+	h.mu.Unlock()
+}
+
+// rewindCgroupRecord takes id's launched jail back to its claim's pending record, as a billet from
+// before #2260 left every jail it launched, its cgroup as it is: what a stop's own publication of
+// the record is for.
+func (h *harness) rewindCgroupRecord(t *testing.T, id string) {
+	t.Helper()
+
+	j := h.p.jailFor(id)
+	if err := os.Rename(filepath.Join(j.dir(), hadCgroupFile), filepath.Join(j.dir(), pendingCgroupFile)); err != nil {
+		t.Fatalf("rewind %s's cgroup record to its claim's: %v", id, err)
+	}
+}
+
+// stopThenRemoveJail is what a teardown that crashed once it had removed id's jail leaves
+// (#2260): its VMM stopped first, as a teardown removes a jail only once its VMM is proved
+// gone, then the jail removed.
+func (h *harness) stopThenRemoveJail(id string) error {
+	h.stopVMMOf(id)
+
+	return h.p.jailFor(id).remove()
+}
+
+// stopVMMOf stops the VMM id's cgroup holds, if it holds one, as its process ending would.
+func (h *harness) stopVMMOf(id string) {
+	h.mu.Lock()
+
+	var v *fakeVMM
+	if c := h.cgroups[id]; c != nil {
+		v = c.vmm
+	}
+
+	h.mu.Unlock()
+
+	if v != nil {
+		v.stop()
+	}
+}
+
+// vmmExited empties id's cgroup of v, its VMM, which has stopped: a cgroup holding another
+// VMM since, or one a test made by hand, is left as it is.
+func (h *harness) vmmExited(id string, v *fakeVMM) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if c := h.cgroups[id]; c != nil && c.vmm == v && !c.stuck {
+		c.populated = false
+	}
 }
 
 // aSpec is a launch that should succeed.
@@ -2408,3 +2585,62 @@ const (
 	thisBoot    = "6f1c2f0e-3d4b-4c8e-9a1b-2c3d4e5f6a7b"
 	anotherBoot = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 )
+
+// diskPin marks a context a fakeDisk bound to its store.
+type diskPin struct{}
+
+// PinStore binds ctx to this disk's store, as the Ceph client binds an operation to one cluster (#2369).
+func (d *fakeDisk) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	// A CONTEXT BOUND ALREADY ASKS NOTHING, as the Ceph client's pin answers its own, and is held to expected the
+	// same way: never bound again elsewhere.
+	if pinned, ok := ctx.Value(diskPin{}).(string); ok {
+		if expected != "" && pinned != expected {
+			return ctx, "", fmt.Errorf("the operation is bound to %s, not %s: %w", pinned, expected, storeElsewhereErr{})
+		}
+
+		return ctx, pinned, nil
+	}
+
+	d.mu.Lock()
+	d.pins++
+	d.mu.Unlock()
+
+	id, err := d.RootStoreID(ctx)
+	if err != nil {
+		return ctx, "", err
+	}
+
+	if expected != "" && id != expected {
+		return ctx, "", fmt.Errorf("the store is %s, not %s: %w", id, expected, storeElsewhereErr{})
+	}
+
+	return context.WithValue(ctx, diskPin{}, id), id, nil
+}
+
+// PinRootStore binds ctx to the store recorded once RootStoreHolds proves it (#2369).
+func (d *fakeDisk) PinRootStore(ctx context.Context, name, recorded string) (context.Context, error) {
+	// A CONTEXT BOUND ALREADY ASKS NOTHING, as the Ceph client's pin answers its own, and one bound elsewhere is
+	// refused, never bound again.
+	if pinned, ok := ctx.Value(diskPin{}).(string); ok {
+		if pinned != recorded {
+			return ctx, fmt.Errorf("the operation is bound to %s, not %s: %w", pinned, recorded, storeElsewhereErr{})
+		}
+
+		return ctx, nil
+	}
+
+	if err := d.RootStoreHolds(ctx, name, recorded); err != nil {
+		d.mu.Lock()
+		unread := d.rootStoreErr != nil
+		d.mu.Unlock()
+
+		// A STORE MEASURED TO BE ANOTHER SAYS SO, as the Ceph client's pin does; one that cannot be read does not.
+		if !unread {
+			err = fmt.Errorf("%w: %w", err, storeElsewhereErr{})
+		}
+
+		return ctx, err
+	}
+
+	return context.WithValue(ctx, diskPin{}, recorded), nil
+}

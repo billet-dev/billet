@@ -1,0 +1,38 @@
+---
+# One case of browser-host-check.yml's leftover gateway: what the host shows of a
+# gateway's units, judged by the role's own refusal.
+- name: Put what the host shows where the refusal reads it
+  ansible.builtin.set_fact:
+    billet_lambda_microvm_remote_gateway: "{{ billet_browser_check_leftover_case.remote }}"
+    billet_gateway_unit_rendered:
+      results: >-
+        {{ billet_browser_check_leftover_case.rendered | map('string') | map('lower')
+           | map('regex_replace', '^(.*)$', '{"stat": {"exists": \1}, "item": "unit"}') | map('from_json') | list }}
+    billet_gateway_unit_state:
+      results: "{{ billet_browser_check_leftover_case.units }}"
+    billet_browser_check_refused: false
+    billet_browser_check_why: ""
+
+- name: Ask the refusal
+  block:
+    - name: Run the role's refusal
+      ansible.builtin.include_tasks: "{{ billet_browser_check_leftover_dir.path }}/leftover.yml"
+  rescue:
+    - name: Note that the refusal refused, and in its own words
+      ansible.builtin.set_fact:
+        billet_browser_check_refused: true
+        billet_browser_check_why: "{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default('') }}"
+
+- name: The refusal answers the case as it must
+  ansible.builtin.assert:
+    that:
+      - billet_browser_check_refused == billet_browser_check_leftover_case.refused
+      - >-
+        not billet_browser_check_refused
+        or (billet_browser_check_why.startswith('Refuse a browser gateway left behind by a lambda-microvm node: A browser gateway is installed, running or enabled here')
+            and billet_browser_check_leftover_case.says in billet_browser_check_why)
+    fail_msg: >-
+      {{ billet_browser_check_leftover_case.name }}: the refusal
+      {{ 'refused' if billet_browser_check_refused else 'admitted' }} it, and must
+      {{ 'refuse' if billet_browser_check_leftover_case.refused else 'admit' }} it
+      ({{ billet_browser_check_why }}).

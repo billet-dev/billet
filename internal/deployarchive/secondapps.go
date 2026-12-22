@@ -186,6 +186,12 @@ func secondAppEntries(m Manifest) []string {
 // second App the config declares and the archive does not carry plans nothing, as every archive
 // before schema 6 did.
 func (p *Plan) planSecondAppKeys() {
+	// A BROKER HOLDS THIS HOST'S KEYS NOW (ADR-025's amendment, #2149), as planAppKey reads it:
+	// the keys stay in the archive, and the config names each second App by its ids alone.
+	if p.Target.KeysWithBroker {
+		return
+	}
+
 	for _, archived := range p.Archive.Manifest.SecondAppKeys {
 		configured, ok := p.Target.secondApp(archived.Target, archived.Kind)
 
@@ -242,7 +248,7 @@ func (p *Plan) checkKeyDestinationsDistinct() {
 		}
 	}
 
-	if !p.Target.KeysWithBroker {
+	if !p.Target.KeysWithBroker && !p.Target.NoGitHub {
 		add("github.private_key_path", p.Target.AppKeyPath)
 
 		for _, t := range p.Target.Targets {

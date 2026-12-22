@@ -168,6 +168,13 @@ type DB struct {
 	// whether this handle is one that records it: the control plane proper, at
 	// the moment it claims. See ClaimController.
 	runningRelease string
+
+	// expected is the deployment this process's identity directory held when the handle opened, or the first one a
+	// caller established on a handle that opened with none (VerifyDeploymentBinding); nil for none yet. What the
+	// ledger's binding is held to before any migration, at every revalidating transaction, at a claim and while a
+	// standby waits (#2392). Set at most once.
+	expected atomic.Pointer[string]
+
 	recordsRelease bool
 
 	// claimedEpoch is the controller generation this process claimed, or 0 for a
@@ -252,6 +259,11 @@ type openMode struct {
 	// no lock, no claim, no migration, no watermark write, and no Tx. See
 	// OpenInspect.
 	inspect bool
+
+	// serverDeployment is the configured deployment (server.deployment_id,
+	// #2367) the open's identity is held to, "" for none. See
+	// WithServerDeployment.
+	serverDeployment string
 
 	// completion marks a handle that WRITES ONE ROW AND CHANGES NOTHING ELSE
 	// about the ledger: no controller claim and no migration, the schema
@@ -351,7 +363,8 @@ func (m openMode) with(opts []OpenOption) openMode {
 
 // onOpenSideEffect observes every mutation an open can make on the host or the
 // ledger, named by operation: "mkdir", "chmod", "lock", "integrity", "claim",
-// "migrate" and "watermark". Nil in production; a test sets it to prove an
+// "migrate", "apply" (one numbered migration's statements about to run) and
+// "watermark". Nil in production; a test sets it to prove an
 // inspection makes none of them, which no assertion on the state afterwards
 // can, since an implementation that mutated and restored would pass that.
 var onOpenSideEffect func(op string)
@@ -439,6 +452,14 @@ func openDir(
 		}
 	}
 
+	// WHICH DEPLOYMENT THIS PROCESS IS, read once, before anything of the ledger is read or changed, and kept on
+	// the handle: every comparison after it, a promotion's migration included, uses this answer and never a file
+	// read again (#2392).
+	expected, err := expectedDeploymentFor(stateDir, mode.serverDeployment)
+	if err != nil {
+		return nil, errors.Join(err, lock.release())
+	}
+
 	pools, err := be.dataSources()
 	if mode.inspect {
 		pools, err = be.inspectDataSources()
@@ -491,6 +512,10 @@ func openDir(
 
 	db.revalidate.Store(lock == nil)
 	db.standby.Store(mode.standby)
+
+	if expected != "" {
+		db.expected.Store(&expected)
+	}
 
 	budget := db.startupBudget
 	started := time.Now()
@@ -594,6 +619,12 @@ func openDir(
 			return nil, errors.Join(err, db.Close())
 		}
 
+		// BEFORE IT IS HANDED BACK, so no standby or probe announces itself ready against another deployment's
+		// ledger (#2392).
+		if err := db.verifyBindingFirst(startupCtx); err != nil {
+			return nil, errors.Join(err, db.Close())
+		}
+
 		db.revalidate.Store(true)
 
 		// A STANDBY IS REFUSED AS A DOWNGRADE TOO, and records nothing. What it
@@ -612,6 +643,10 @@ func openDir(
 	// report performed), and the watermark is checked and never raised.
 	if mode.inspect {
 		if err := db.verifySchema(startupCtx); err != nil {
+			return nil, errors.Join(err, db.Close())
+		}
+
+		if err := db.verifyBindingFirst(startupCtx); err != nil {
 			return nil, errors.Join(err, db.Close())
 		}
 
@@ -634,6 +669,10 @@ func openDir(
 		db.revalidate.Store(true)
 
 		if err := db.verifySchema(startupCtx); err != nil {
+			return nil, errors.Join(err, db.Close())
+		}
+
+		if err := db.verifyBindingFirst(startupCtx); err != nil {
 			return nil, errors.Join(err, db.Close())
 		}
 
@@ -670,6 +709,10 @@ func openDir(
 			return nil, errors.Join(err, db.Close())
 		}
 
+		if err := db.verifyBindingFirst(startupCtx); err != nil {
+			return nil, errors.Join(err, db.Close())
+		}
+
 		if err := db.enforceReleaseWatermark(startupCtx, mode.release); err != nil {
 			return nil, errors.Join(err, db.Close())
 		}
@@ -682,7 +725,7 @@ func openDir(
 	// WHAT THE MIGRATION MOVED IS JOINED TO EVERY FAILURE BELOW IT. A process
 	// that cannot open has still left the ledger on the newer schema, which an
 	// older billet now refuses, and saying only that it failed would hide that.
-	moved, err := db.migrate(startupCtx, mode)
+	moved, err := db.migrate(startupCtx, mode, "")
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("migrate state db: %w", err), moved.orNil(), db.Close())
 	}
@@ -1437,6 +1480,11 @@ func (db *DB) Tx(ctx context.Context, fn func(*sql.Tx) error) error {
 		if err := db.checkReleaseWatermarkIn(ctx, tx); err != nil {
 			return err
 		}
+		// AND THE BINDING, since another deployment's first claim can bind an unbound ledger after this handle
+		// opened (#2392).
+		if err := refuseForeignBinding(ctx, db.backend, tx, db.expectedID()); err != nil {
+			return db.asCancellation(ctx, err)
+		}
 	}
 
 	// THE FENCE, AND ITS POSITION IS THE WHOLE OF IT.
@@ -1451,6 +1499,16 @@ func (db *DB) Tx(ctx context.Context, fn func(*sql.Tx) error) error {
 	// nothing at all on a handle that never claimed.
 	if err := db.checkLeadership(ctx, tx); err != nil {
 		return db.asCancellation(ctx, err)
+	}
+
+	// AND UNTIL IT HAS CLAIMED, A HANDLE ON A SHARED LEDGER WRITES ONLY BESIDE ITS OWN DEPLOYMENT (#2392): the
+	// epoch fence exempts a handle that never claimed, and another deployment can bind the ledger first, whether
+	// this handle's exclusion was lost before its claim or a promotion that will be refused has lowered its
+	// latches. Inside this transaction, under the writer's lock a binding's write takes.
+	if db.backend.sharedLedger() && db.claimedEpoch.Load() == 0 {
+		if err := refuseForeignBinding(ctx, db.backend, tx, db.expectedID()); err != nil {
+			return db.asCancellation(ctx, err)
+		}
 	}
 
 	if err := fn(tx); err != nil {
@@ -1494,7 +1552,9 @@ func (db *DB) PoolStats() Pools {
 // same reason Reader hands back a Querier rather than the pool.
 //
 // A TRANSACTION rather than bare queries, so a caller issuing several of them
-// sees one consistent snapshot instead of rows from either side of a commit.
+// sees one consistent snapshot instead of rows from either side of a commit: SQLite's
+// read transaction is one, and PostgreSQL's is begun REPEATABLE READ so it is one too,
+// whatever the server's default (#1098).
 func (db *DB) View(ctx context.Context, fn func(Querier) error) error {
 	return db.view(ctx, db.readTxOptions(), fn)
 }
@@ -1502,8 +1562,9 @@ func (db *DB) View(ctx context.Context, fn func(Querier) error) error {
 // ViewSnapshot is View in one snapshot of the ledger on either engine: an explicit READ ONLY
 // transaction at REPEATABLE READ, as an inspection's every read is, for a read whose several
 // statements must agree with each other (a measurement of the fleet another registration could
-// otherwise change between two of them on PostgreSQL, where an ordinary read is READ COMMITTED).
-// SQLite's read transaction is a snapshot already and accepts both options.
+// otherwise change between two of them). Every View is one snapshot now (#1098); this one names
+// the reason at its call site. SQLite's read transaction is a snapshot already and accepts both
+// options.
 func (db *DB) ViewSnapshot(ctx context.Context, fn func(Querier) error) error {
 	return db.view(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, fn)
 }
@@ -1546,6 +1607,10 @@ func (db *DB) view(ctx context.Context, opts *sql.TxOptions, fn func(Querier) er
 				return db.asCancellation(ctx, err)
 			}
 		} else if err := verifySchemaIn(ctx, db.backend, tx); err != nil {
+			return db.asCancellation(ctx, err)
+		}
+
+		if err := refuseForeignBinding(ctx, db.backend, tx, db.expectedID()); err != nil {
 			return db.asCancellation(ctx, err)
 		}
 
@@ -1734,9 +1799,10 @@ func admitInspectRead(ctx context.Context, query string) error {
 	return nil
 }
 
-// readTxOptions is how a read transaction begins: the engine's default for an
-// ordinary handle, and for an inspection an EXPLICIT READ ONLY transaction at
-// REPEATABLE READ.
+// readTxOptions is how a read transaction begins: what the engine states for an
+// ordinary handle (READ ONLY at REPEATABLE READ on PostgreSQL, #1098; SQLite's own
+// BEGIN), and for an inspection an EXPLICIT READ ONLY transaction at REPEATABLE READ
+// on either engine.
 //
 // READ ONLY BECAUSE THE SESSION DEFAULT CAN BE UNDONE: PostgreSQL's
 // default_transaction_read_only is a setting any statement on the connection
@@ -1749,7 +1815,7 @@ func admitInspectRead(ctx context.Context, query string) error {
 // a snapshot already and accepts both options (measured on the bundled driver).
 func (db *DB) readTxOptions() *sql.TxOptions {
 	if !db.inspect {
-		return nil
+		return db.backend.readTxOptions()
 	}
 
 	return &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
@@ -2080,12 +2146,26 @@ func readAppliedMigrations(ctx context.Context, q ReadOps) (map[int]appliedMigra
 // can only arrive through the option the structural guard confines; a standby's
 // promotion passes an empty mode and migrates to the newest schema whatever its
 // open was given.
-func (db *DB) migrate(ctx context.Context, mode openMode) (*SchemaMoved, error) {
+// claimDeployment is the deployment a promotion claims as, which its migration holds the ledger's binding to
+// (#2392); "" for an open's, which holds it to the identity the handle opened with.
+func (db *DB) migrate(ctx context.Context, mode openMode, claimDeployment string) (*SchemaMoved, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 
 		ctx, cancel = context.WithTimeout(ctx, db.budget())
 		defer cancel()
+	}
+
+	// WHICH DEPLOYMENT THIS PROCESS IS: what the handle opened as, or on a promotion the claim's own, which must
+	// agree with it. Held against the ledger's binding inside the transaction, before anything is applied (#2392).
+	expected := db.expectedID()
+
+	if claimDeployment != "" {
+		if err := db.claimDeploymentAgrees(claimDeployment); err != nil {
+			return nil, err
+		}
+
+		expected = claimDeployment
 	}
 
 	var (
@@ -2129,6 +2209,12 @@ func (db *DB) migrate(ctx context.Context, mode openMode) (*SchemaMoved, error) 
 			return err
 		}
 
+		// ANOTHER DEPLOYMENT'S LEDGER IS NEVER MIGRATED: its own controller, an older binary, would then refuse the
+		// schema it no longer matches. Read under this transaction's exclusion, before any migration is applied.
+		if err := refuseForeignBinding(ctx, db.backend, tx, expected); err != nil {
+			return err
+		}
+
 		for v := range seen {
 			from = max(from, v)
 		}
@@ -2150,6 +2236,8 @@ func (db *DB) migrate(ctx context.Context, mode openMode) (*SchemaMoved, error) 
 			if mode.schemaThrough > 0 && m.Version > mode.schemaThrough {
 				continue
 			}
+			noteOpenSideEffect("apply")
+
 			// THE ONE PLACE THIS PACKAGE STILL EXECUTES SQL IT DID NOT NAME, and it
 			// cannot be otherwise: these are the published statement bytes, read from
 			// a file at run time. Generating a call for them would mean knowing them

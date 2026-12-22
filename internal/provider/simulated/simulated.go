@@ -103,6 +103,16 @@ type Host struct {
 	goldens     map[string]*goldenRecord
 	volumes     map[string]*volumeRecord
 	generations map[string]*generationRecord
+	// checkoutBytes is the size a checkout this host creates is created at (SetCheckoutBytes),
+	// which a launch answers it read; 0 reads none. findsReadNothing has a find answer no size
+	// (SetFindsReadCheckouts).
+	checkoutBytes    int64
+	findsReadNothing bool
+	// rootBytes is the root disk size a find of a workspace's VMM answers (SetRootBytes); 0 reads none.
+	rootBytes int64
+	// familyBytes is the size every golden family the store lists says (SetFamilyBytes); 0 says none (#516
+	// stage 4).
+	familyBytes int64
 	views       map[string]map[string]string
 	// serving is what each guest's ports answer (relay.go).
 	serving map[guestKey]Serve
@@ -306,6 +316,19 @@ func (p *Provider) Launch(ctx context.Context, spec provider.Spec) (*provider.In
 	}
 
 	if spec.Workload == provider.WorkloadGoldenBuild {
+		// HELD TO ITS RESERVATION AS FIRECRACKER HOLDS IT (#516 stage 4c): its generation's size is the root a
+		// find answers, grown to its requested disk.
+		if spec.RootHeld {
+			p.host.mu.Lock()
+			needed := max(p.host.rootBytes, spec.Disk.WholeMiB())
+			p.host.mu.Unlock()
+
+			if needed > spec.RootReserved {
+				return nil, &provider.RootRefused{Reason: provider.RootOverReservation, Bytes: needed,
+					Generation: spec.Image + "@simulated", Detail: fmt.Sprintf("its root needs %d bytes", needed)}
+			}
+		}
+
 		inst, err := p.launchUntilStopped(ctx, spec, "", "")
 		if err == nil && spec.Application != nil {
 			p.recordApplication(spec.Name, *spec.Application)
@@ -378,6 +401,15 @@ func (p *Provider) Find(ctx context.Context, name string) (*provider.Instance, b
 	r, ok := p.host.instances[name]
 	if !ok || r.owner != p.owner {
 		return nil, false, nil
+	}
+
+	// A WORKSPACE'S VMM ANSWERS THE SIZE OF THE CHECKOUT IT HOLDS (#516), as a real one reads it,
+	// unless the harness turned that off (SetFindsReadCheckouts).
+	if r.workload == provider.WorkloadWorkspace && !p.host.findsReadNothing {
+		inst := p.host.withCheckoutLocked(p.render(r), r.volume)
+		inst.RootBytes = p.host.rootBytes
+
+		return inst, true, nil
 	}
 
 	return p.render(r), true, nil
@@ -481,9 +513,15 @@ func (p *Provider) render(r *record) *provider.Instance {
 	running := r.workload != provider.WorkloadJob || p.now().Before(r.startedAt.Add(r.duration))
 
 	return &provider.Instance{
-		ID:       r.id,
-		Name:     r.name,
-		Running:  running,
-		Terminal: !running,
+		ID:              r.id,
+		Name:            r.name,
+		Running:         running,
+		RunningObserved: running,
+		Terminal:        !running,
 	}
 }
+
+var _ provider.RootHolder = (*Provider)(nil)
+
+// HoldsGoldenRoot says a golden build's root is held to its reservation here (#516 stage 4c).
+func (*Provider) HoldsGoldenRoot() {}

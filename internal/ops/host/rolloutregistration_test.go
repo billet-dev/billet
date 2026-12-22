@@ -13,6 +13,7 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/rollout"
 	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // `rollout registration` (fixtures-c4b.md, section B): the controller's half
@@ -297,18 +298,45 @@ func TestRegistrationJudgesTheBindingAtEveryPoll(t *testing.T) {
 
 	t.Run("bound to another deployment", func(t *testing.T) {
 		l := newRegLedger(t, false)
-		statusPlane(t, l.stateDir, func(db *state.DB) {
-			if _, err := db.ClaimController(t.Context(), "elsewhere", regDeployment2); err != nil {
-				t.Fatal(err)
-			}
-		})
+		// REGISTERED FIRST, by this deployment's own control plane, which a ledger bound to another refuses at its
+		// open (#2392); then another deployment binds it.
 		l.register(t, "node-a", regIncarnationNew)
+		statusPlane(t, l.stateDir, func(db *state.DB) {
+			ledgertest.StageForeignBinding(t, db, regDeployment2)
+		})
 
 		// The read-only open refuses a foreign binding before any poll, as
 		// the status report does: the error, nothing printed.
 		o := l.run(t)
 		if !errors.Is(o.err, state.ErrForeignLedger) || o.raw != "" {
 			t.Errorf("err %v out %q, want ErrForeignLedger and nothing printed", o.err, o.raw)
+		}
+	})
+
+	// A CONFIG NAMING ANOTHER DEPLOYMENT (#2367), proved at the open, is the trust refusal a poll
+	// would give, answered as one, never a generic failure to read the state.
+	t.Run("the config names another deployment at the open", func(t *testing.T) {
+		l := newRegLedger(t, true)
+		l.register(t, "node-a", regIncarnationNew)
+
+		body, err := os.ReadFile(l.cfgPath)
+		mustOK(t, err)
+
+		at := "  state_dir: " + l.stateDir + "\n"
+		if !strings.Contains(string(body), at) {
+			t.Fatalf("the config has no %q to name a deployment beside", at)
+		}
+
+		mustOK(t, os.WriteFile(l.cfgPath, []byte(strings.Replace(string(body), at,
+			at+"  deployment_id: "+regDeployment2+"\n", 1)), 0o600))
+
+		n := l.polls(t, nil)
+
+		o := l.run(t)
+		mustEndpointRefusal(t, o, outcomeRefused, endpointReasonTrust)
+
+		if !strings.Contains(o.str("why"), "server.deployment_id") || *n != 0 {
+			t.Errorf("why %q polls %d; want the configured identity's refusal before any poll", o.str("why"), *n)
 		}
 	})
 

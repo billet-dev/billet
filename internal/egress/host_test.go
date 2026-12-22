@@ -8,16 +8,19 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -52,8 +55,9 @@ type fakeNft struct {
 	guardTable string
 	guests     string
 	// routedGuests answers a listing of the routed table's guests map, when set, and
-	// routedReplies its replies map.
+	// routedReplies its replies map; failRoutedGuests says that listing cannot be read.
 	routedGuests, routedReplies string
+	failRoutedGuests            bool
 	// owners and replies answer listings of those maps, with none empty.
 	owners, replies string
 	jobs            string
@@ -199,6 +203,8 @@ func (f *fakeNft) run(_ context.Context, script string, args ...string) ([]byte,
 		return []byte(f.jobs), nil
 	case strings.Contains(call, "list map bridge billet_egress guests"):
 		return []byte(f.guests), nil
+	case strings.Contains(call, "list map inet billet_egress_routed guests") && f.failRoutedGuests:
+		return nil, errors.New("Error: Could not process rule: Permission denied")
 	case strings.Contains(call, "list map inet billet_egress_routed guests") && f.routedGuests != "":
 		return []byte(f.routedGuests), nil
 	case strings.Contains(call, "list map inet billet_egress_routed replies") && f.routedReplies != "":
@@ -3110,5 +3116,253 @@ func TestARoutedGuestsStorageComesAheadOfItsRefusals(t *testing.T) {
 		"ip daddr { 192.168.40.0/24 } ip daddr != 10.77.0.28/30 tcp dport { %s } counter reject with tcp reset",
 		StoragePorts)) || strings.Contains(closed, "meta mark set 0xb1e80000") {
 		t.Errorf("a routed guest's closed storage network is not reset first:\n%s", closed)
+	}
+}
+
+// A PROBE'S TAKE CHANGES NOTHING, WHATEVER IT MEETS (#1300): the exclusion a test beside a production
+// node builds its second host on makes no directory and no lock file, opens the lock only as it is,
+// never takes it, whatever record names whom, and its host runs no nft and owns nothing, after its
+// prepare, after its recovery and after its close. Each case is a state the host's lock directory
+// could be in between the test's guard and its take. A probe reads who holds the lock from the
+// kernel's table, which only Linux has: elsewhere a free lock is one it could not tell is free.
+func TestAProbesTakeChangesNothing(t *testing.T) {
+	t.Parallel()
+
+	free := errTakeoverRefused
+	if runtime.GOOS != "linux" {
+		free = ErrExclusionHeld
+	}
+
+	for name, tc := range map[string]struct {
+		lockDirGone, lockFile, recordGone, recordOwn, heldElsewhere, letGoBeforeRecovery bool
+		prepared, recovered                                                              error
+	}{
+		"no lock directory":                    {lockDirGone: true, prepared: fs.ErrNotExist, recovered: fs.ErrNotExist},
+		"no lock file":                         {prepared: fs.ErrNotExist, recovered: fs.ErrNotExist},
+		"a free lock with no record":           {lockFile: true, recordGone: true, prepared: free, recovered: free},
+		"a free lock naming its own directory": {lockFile: true, recordOwn: true, prepared: free, recovered: free},
+		"a free lock naming another":           {lockFile: true, prepared: free, recovered: free},
+		"a lock another holds": {
+			lockFile: true, heldElsewhere: true, prepared: ErrExclusionHeld, recovered: ErrExclusionHeld,
+		},
+		// ITS RECOVERY ASKS AGAIN: a refusal its prepare recorded is not what its recovery answers.
+		"a lock another lets go of before the recovery": {
+			lockFile: true, heldElsewhere: true, letGoBeforeRecovery: true, prepared: ErrExclusionHeld, recovered: free,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			h := aHost(t, f)
+			h.owner.probe = true
+			lock := h.owner.path
+
+			if tc.lockDirGone {
+				lock = filepath.Join(t.TempDir(), "gone", "egress.lock")
+				h.owner.path = lock
+			}
+
+			if !tc.recordOwn && !tc.lockDirGone {
+				record := "pid=1 state_dir=" + strconv.Quote(filepath.Join(t.TempDir(), "gone")) + "\n"
+				if err := os.WriteFile(HolderPath(lock), []byte(record), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if tc.recordGone {
+				if err := os.Remove(HolderPath(lock)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// A LOCK WITH SOMETHING IN IT, so a truncation would show.
+			if tc.lockFile {
+				if err := os.WriteFile(lock, []byte("held\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var other *os.File
+
+			if tc.heldElsewhere {
+				var err error
+
+				if other, err = os.Open(lock); err != nil {
+					t.Fatal(err)
+				}
+
+				t.Cleanup(func() { _ = other.Close() })
+
+				if err := syscall.Flock(int(other.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			before := lockDirEntries(t, filepath.Dir(lock))
+
+			changed := func(when string) {
+				t.Helper()
+
+				if h.Owns() {
+					t.Fatalf("%s, a probe owns the tables", when)
+				}
+
+				if after := lockDirEntries(t, filepath.Dir(lock)); after != before {
+					t.Fatalf("%s, a probe changed the lock directory:\nbefore:\n%s\nafter:\n%s", when, before, after)
+				}
+
+				if calls := f.allCalls(); len(calls) != 0 {
+					t.Fatalf("%s, a probe ran nft: %q", when, calls)
+				}
+			}
+
+			h.Prepare(t.Context())
+
+			if err := h.Ready(); !errors.Is(err, tc.prepared) {
+				t.Fatalf("after its prepare, Ready = %v, want %v", err, tc.prepared)
+			}
+
+			changed("after its prepare")
+
+			if tc.letGoBeforeRecovery {
+				if err := other.Close(); err != nil {
+					t.Fatal(err)
+				}
+
+				// A CHILD FORKED MEANWHILE HOLDS THE DESCRIPTOR UNTIL ITS EXEC.
+				waitReleased(t, lock)
+			}
+
+			h.Reconcile(t.Context(), nil)
+
+			if err := h.Ready(); !errors.Is(err, tc.recovered) {
+				t.Fatalf("after its recovery, Ready = %v, want %v", err, tc.recovered)
+			}
+
+			changed("after its recovery")
+
+			h.Close()
+
+			changed("after its close")
+		})
+	}
+}
+
+// lockDirEntries is every entry in dir with its kind, inode, mode, size and contents, or that dir
+// is not there.
+func lockDirEntries(t *testing.T, dir string) string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "no " + dir
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var b strings.Builder
+
+	for _, e := range entries {
+		name := filepath.Join(dir, e.Name())
+
+		info, err := os.Lstat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			t.Fatalf("%s's stat carries no inode", name)
+		}
+
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fmt.Fprintf(&b, "%s %v inode %d size %d %q\n", e.Name(), info.Mode(), st.Ino, info.Size(), raw)
+	}
+
+	return b.String()
+}
+
+// RULES KEPT FOR LATER ARE BOOKED UNDER EVERY NAME NO OTHER GUEST HOLDS (#1344): where another
+// guest holds their primary interface, their other names were dropped from the books, so one
+// could be handed out as free while they still dispatched on it, and its attach failed until a
+// restart. The name another holds stays that guest's, the kept rules are owed their removal, and
+// taking them off the books drops only their own names.
+func TestRulesKeptForLaterAreBookedUnderTheNamesNoOtherHolds(t *testing.T) {
+	t.Parallel()
+
+	h := aHost(t, newFakeNft())
+	h.Prepare(t.Context())
+
+	const other, alsoName, danglingName = "billet-other", "bw-3", "bw-4"
+
+	// ANOTHER GUEST FOUND ON THE PRIMARY NAME, AND A BOOKING NO GUEST IS BEHIND on another, which a
+	// rescan that lost a name can leave and which holds nothing.
+	h.mu.Lock()
+	h.foundOnStart[other] = &attached{Attachment: Attachment{Key: other, Interface: guestTap, Kind: BridgePort},
+		removalOnly: true}
+	h.byIface[guestTap] = other
+	h.byIface[danglingName] = "billet-gone"
+	h.mu.Unlock()
+
+	kept := &attached{Attachment: aGuest(), also: []string{alsoName, danglingName}}
+	h.keepForLater(kept)
+
+	h.mu.Lock()
+	books := maps.Clone(h.byIface)
+	found := h.foundOnStart[guestKey]
+	h.mu.Unlock()
+
+	if books[guestTap] != other || books[alsoName] != guestKey || books[danglingName] != guestKey {
+		t.Fatalf("the books after keeping rules for later = %v, want %s still %s's and %s and %s %s's", books,
+			guestTap, other, alsoName, danglingName, guestKey)
+	}
+
+	if found != kept || !kept.removalOnly {
+		t.Fatalf("the kept rules are found %v, removal only %v; want them booked, owed their removal", found != nil,
+			kept.removalOnly)
+	}
+
+	h.mu.Lock()
+	taken := h.takeLocked(guestKey)
+	books = maps.Clone(h.byIface)
+	h.mu.Unlock()
+
+	if taken != kept || books[guestTap] != other || len(books) != 1 {
+		t.Fatalf("the books once the kept rules are taken off = %v, want only %s, still %s's", books, guestTap, other)
+	}
+}
+
+// A BOOKING NO GUEST IS BEHIND REFUSES NO RESTORE (#1344): a rescan that replaced an entry can leave
+// a name booked to a key neither live nor found, which nothing would ever take off the books; read
+// as held, it refused every restore and close of a running guest on that name, which then ran with
+// no rules. A key that is there still holds it.
+func TestABookingNoGuestIsBehindRefusesNoRestore(t *testing.T) {
+	t.Parallel()
+
+	h := aHost(t, newFakeNft())
+	h.Prepare(t.Context())
+
+	h.mu.Lock()
+	h.byIface[guestTap] = "billet-gone"
+	h.mu.Unlock()
+
+	if err := h.heldByAnother(guestKey, guestTap); err != nil {
+		t.Fatalf("a restore on a name booked to a key no guest is behind = %v, want it allowed", err)
+	}
+
+	h.mu.Lock()
+	h.foundOnStart["billet-gone"] = &attached{Attachment: Attachment{Key: "billet-gone", Interface: "bt-9",
+		Kind: BridgePort}}
+	h.mu.Unlock()
+
+	if err := h.heldByAnother(guestKey, guestTap); err == nil {
+		t.Fatal("a restore on a name booked to a found guest was allowed")
 	}
 }

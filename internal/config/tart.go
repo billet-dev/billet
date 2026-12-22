@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"path/filepath"
 	"strings"
 )
 
@@ -37,6 +38,16 @@ type TartConfig struct {
 	// resolvers are reachable under exactly the policy that broke the gateway
 	// one.
 	UntrustedDNS []string `yaml:"untrusted_dns,omitempty"`
+
+	// StorageDir is where tart's whole store lives (#1460): its vms/, cache/ and tmp/, so every image, clone
+	// and job's disk, and billet's own files beside them. Absent, the store is TART_HOME from the environment,
+	// else ~/.tart, as before.
+	//
+	// SYNTAX ONLY HERE, since what the path is on can be measured only on the host: the node proves at its
+	// start, and before every act that could lose capacity, that it is a directory on a mounted APFS volume of
+	// its own that honours ownership, never the boot volume, and errors rather than answer empty where the
+	// volume went away.
+	StorageDir string `yaml:"storage_dir,omitempty"`
 }
 
 // Normalize trims the block and fills the resolver default.
@@ -51,6 +62,7 @@ func (t *TartConfig) Normalize() {
 	}
 
 	t.UntrustedIsolation = TartIsolation(strings.TrimSpace(string(t.UntrustedIsolation)))
+	t.StorageDir = strings.TrimSpace(t.StorageDir)
 
 	for i := range t.UntrustedDNS {
 		t.UntrustedDNS[i] = strings.TrimSpace(t.UntrustedDNS[i])
@@ -118,6 +130,19 @@ func CheckTart(t TartConfig) []error {
 			"mechanism billet drives is %q (tart's own userspace packet filter, which confines a "+
 			"guest to public destinations and isolates guests from each other)",
 			t.UntrustedIsolation, IsolationSoftnet))
+	}
+
+	// AN ABSOLUTE, CLEAN PATH THAT IS NOT THE ROOT, which is all a path's spelling can say (#1460).
+	if dir := t.StorageDir; dir != "" {
+		switch {
+		case !filepath.IsAbs(dir):
+			errs = append(errs, fmt.Errorf("node.tart.storage_dir %q is not an absolute path", dir))
+		case filepath.Clean(dir) != dir:
+			errs = append(errs, fmt.Errorf("node.tart.storage_dir %q is not written as its clean path, %q", dir,
+				filepath.Clean(dir)))
+		case dir == "/":
+			errs = append(errs, errors.New("node.tart.storage_dir is the root, which is the boot volume"))
+		}
 	}
 
 	if len(t.UntrustedDNS) > 0 && t.UntrustedIsolation == "" {

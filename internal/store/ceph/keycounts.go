@@ -630,6 +630,13 @@ func (c *Client) RecordRefQuota(ctx context.Context, scope string, bytes int64) 
 		return fmt.Errorf("ceph: a ref quota needs a scope and a size above zero, not %q and %d", scope, bytes)
 	}
 
+	// IN THE CLIENT'S OWN STORE (#2369): a quota is what its eviction removes by, so it is written where this
+	// node's eviction runs, never where the configuration has moved.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	key := refQuotaKey(scope)
 
 	var recorded refQuota
@@ -694,6 +701,13 @@ type QuotaMark struct {
 // writes only what changes, for at most quotaMarkBudget, a key at a time, answering
 // ErrQuotaMarkBudget with what it marked once it stops there.
 func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []QuotaMark) ([]string, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return nil, pinErr
+	}
+
 	wanted := map[string]time.Time{}
 	for _, m := range take {
 		if err := checkCacheKey(m.Key); err != nil {

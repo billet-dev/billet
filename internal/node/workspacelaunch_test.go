@@ -39,6 +39,49 @@ type launchingHost struct {
 	askedHeld []string
 	// launchErr fails every launch, leaving no instance.
 	launchErr error
+	// endErr is what EndFailedBuild answers, and calls every call of it and of Launch, in order.
+	endErr error
+	calls  []string
+	// onEnd, where set, runs as EndFailedBuild does, before it answers.
+	onEnd func()
+}
+
+// EndFailedBuild ends a failed build's instance (provider.FailedBuildEnder), as the firecracker provider does
+// on its proof, unless endErr refuses it.
+func (h *launchingHost) EndFailedBuild(_ context.Context, name string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.calls = append(h.calls, "end "+name)
+
+	if h.onEnd != nil {
+		h.onEnd()
+	}
+
+	if h.endErr != nil {
+		return h.endErr
+	}
+
+	delete(h.live, name)
+
+	return nil
+}
+
+// Launch is the fake's Launch, recorded in calls.
+func (h *launchingHost) Launch(ctx context.Context, spec provider.Spec) (*provider.Instance, error) {
+	h.mu.Lock()
+	h.calls = append(h.calls, "launch "+spec.Name)
+	h.mu.Unlock()
+
+	return h.fakeProvider.Launch(ctx, spec)
+}
+
+// callsMade is every EndFailedBuild and Launch asked, in order.
+func (h *launchingHost) callsMade() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return slices.Clone(h.calls)
 }
 
 func (h *launchingHost) CheckoutMayHoldData(_ context.Context, volume string) (bool, error) {
@@ -1401,5 +1444,37 @@ func TestAFindSaysAnInstanceEndedOnlyOnItsBackendsProof(t *testing.T) {
 	res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceFind, cmd, false)
 	if !res.OK || res.Workspace == nil || res.Workspace.Found || res.Workspace.Ended {
 		t.Errorf("a find of no instance = %+v (%s), want answered not found and not ended", res.Workspace, res.Error)
+	}
+}
+
+// A FIND SAYS THE SIZE OF THE CHECKOUT ITS INSTANCE HOLDS (#516), as its backend read it, and nothing
+// of a size for an instance not there or a size that is no size.
+func TestAFindSaysTheSizeOfTheCheckoutItsInstanceHolds(t *testing.T) {
+	t.Parallel()
+
+	cmd := aLaunch()
+	name := provider.InstanceName(cmd.Compute)
+
+	for _, tc := range []struct{ read, said, rootRead, rootSaid int64 }{
+		{1 << 35, 1 << 35, 1 << 33, 1 << 33},
+		{0, 0, 0, 0},
+		{-1, 0, -(1 << 33), 0},
+	} {
+		r, _ := launchingRunner(t, map[string]*provider.Instance{name: {ID: name, Name: name, Running: true,
+			RunningObserved: true, CheckoutBytes: tc.read, RootBytes: tc.rootRead}})
+
+		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceFind, cmd, false)
+		if !res.OK || res.Workspace == nil || !res.Workspace.Found || !res.Workspace.Running ||
+			res.Workspace.CheckoutBytes != tc.said || res.Workspace.RootBytes != tc.rootSaid {
+			t.Errorf("a find of an instance holding a checkout read at %d and a root at %d = %+v (%s), want found "+
+				"saying %d and %d", tc.read, tc.rootRead, res.Workspace, res.Error, tc.said, tc.rootSaid)
+		}
+	}
+
+	r, _ := launchingRunner(t, nil)
+
+	if res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceFind, cmd, false); !res.OK ||
+		res.Workspace == nil || res.Workspace.Found || res.Workspace.Running || res.Workspace.CheckoutBytes != 0 {
+		t.Errorf("a find of no instance = %+v (%s), want no size said", res.Workspace, res.Error)
 	}
 }

@@ -44,6 +44,12 @@ type HostReport struct {
 	StoreLockWhy    string
 	// Softnet is what this host can do about guest network isolation.
 	Softnet SoftnetReport
+	// Store is tart's store, every image, clone and job's disk (#1460). StoreMount is the volume it is proved on
+	// where node.tart.storage_dir configures it, "" where it does not; StoreOnBootVolume says an unconfigured
+	// store is on the boot volume, whose writes wear a disk that cannot be replaced.
+	Store             string
+	StoreMount        string
+	StoreOnBootVolume bool
 }
 
 // SoftnetReport says what this host could do about guest network isolation.
@@ -214,6 +220,20 @@ func (p *Provider) CheckHost(ctx context.Context) (HostReport, error) {
 	}
 
 	report.Version = strings.TrimSpace(version)
+
+	// THE STORE'S VOLUME (#1460): a configured one proved again, as every act of the node's does; an unconfigured
+	// one only said to be on the boot volume where it is, never refused, since that is where tart keeps it.
+	report.Store = p.home
+
+	if p.volume != nil {
+		if err := p.checkStore(); err != nil {
+			return report, err
+		}
+
+		report.StoreMount = p.volume.Mount
+	} else if v, err := readStoreVolume(p.home); err == nil {
+		report.StoreOnBootVolume = v.RootFS || v.Mount == "/" || strings.HasPrefix(v.Mount, "/System/Volumes/")
+	}
 
 	// CAPABILITY, not a version floor: billet delivers the runner registration
 	// through `tart exec`, and a version list would go stale the way the Ceph

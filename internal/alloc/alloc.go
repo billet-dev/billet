@@ -251,6 +251,9 @@ type Allocator struct {
 	// (server.workspaces.network.egress.require_own_address, #1437, #1511); see
 	// WithOwnAddressRequired.
 	requireOwnAddress bool
+	// storage bounds what open workspaces' checkouts are charged (WithStorageLimits, #516); zero
+	// in either is no bound.
+	storage StorageLimits
 	// browserSites are the sites a browser session is placed at (WithBrowserSites), nil for every
 	// site.
 	browserSites []string
@@ -631,6 +634,12 @@ func New(db *state.DB, limits Limits, tiers []config.Tier, opts ...Option) (*All
 
 	if a.now == nil {
 		return nil, errors.New("alloc: clock must not be nil")
+	}
+
+	// THE STORAGE LIMITS ARE HELD TO CONFIG'S OWN RULE (#516): a negative one would bound nothing.
+	if errs := config.StorageLimitErrors(config.ByteSize(a.storage.Deployment),
+		config.ByteSize(a.storage.PerOwner)); len(errs) > 0 {
+		return nil, fmt.Errorf("alloc: %w", errors.Join(errs...))
 	}
 
 	return a, nil
@@ -1834,10 +1843,19 @@ func (a *Allocator) Bind(ctx context.Context, leaseID string, epoch int64, node 
 			return fmt.Errorf("alloc: read the incarnation of node %s: %w", node, err)
 		}
 
+		// AND THAT PROCESS'S CUSTODY HASH, from the same row in the same transaction, recorded with
+		// it as the lease's launch, once (#2340).
+		hash, err := state.WriteQueries(tx).ReadNodeCustodyHash(ctx, node)
+		if err != nil {
+			return fmt.Errorf("alloc: read the custody hash of node %s: %w", node, err)
+		}
+
 		if err := state.WriteQueries(tx).BindLease(ctx, ledgerdb.BindLeaseParams{
 			Node:              sql.NullString{String: node, Valid: true},
 			ChosenProvider:    registered,
 			HolderIncarnation: holder,
+			LaunchIncarnation: holder,
+			LaunchCustodyHash: hash,
 			ID:                leaseID,
 			Epoch:             epoch,
 		}); err != nil {
@@ -2323,6 +2341,11 @@ type NodeRegistration struct {
 	// to say whether the process holding a lease is the one the host runs now.
 	// Nothing authorises anything from it.
 	Incarnation string
+	// CustodyHash is the hex SHA-256 of the custody secret this process registered with
+	// (#2340, #2332), or empty for one that said none: kept with the incarnation, so a later
+	// process of its host may prove a lease this one holds is the host's own after the plane that
+	// heard it is gone. Only a proved claim reads it.
+	CustodyHash string
 	// CodeBuildFleet is the reserved-capacity fleet this node's builds run on, or
 	// empty for on-demand compute.
 	//
@@ -2427,6 +2450,11 @@ type NodeRegistration struct {
 	// node, and unknown for any other or one below that wire.
 	GuestImages      []string
 	GuestImagesKnown bool
+	// WorkspaceVolumeBytes is the size the node said it creates a workspace's checkout at
+	// (nodeapi.VersionWorkspaceVolumeBytes, #516), recorded on the node only for a node that
+	// runs workspaces, as the size a checkout it creates will have; 0 is none said. No
+	// workspace is charged it: a workspace is charged what its start read.
+	WorkspaceVolumeBytes int64
 }
 
 // What a registration said about refusing its node's own public address (#1437), as the
@@ -2436,6 +2464,22 @@ const (
 	OwnAddressNo           = "no"
 	OwnAddressCouldNotTell = "could-not-tell"
 )
+
+// recordedVolumeBytes is what of reg's checkout size is recorded on its node (#516): the size
+// said by a node that runs workspaces, within the bounds a checkout is created in and whole MiB
+// as the store creates it, and none otherwise.
+func recordedVolumeBytes(reg NodeRegistration) int64 {
+	const mib = int64(1) << 20
+
+	size := reg.WorkspaceVolumeBytes
+
+	if !reg.RunsWorkspaces || size < int64(config.MinWorkspaceVolume) || size > int64(config.MaxWorkspaceVolume) ||
+		size%mib != 0 {
+		return 0
+	}
+
+	return size
+}
 
 // recordedOwnAddress is what of reg's own-address answer is recorded: one of the three only
 // from a node at OwnAddressWireVersion that runs workspaces or browser sessions or builds
@@ -3121,6 +3165,14 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 			return fmt.Errorf("alloc: register node %s: %w", name, err)
 		}
 
+		// ITS CUSTODY HASH, WITH ITS INCARNATION (#2340): what a lease bound to this process is
+		// recorded launched with. A process that said none has none, never its predecessor's.
+		if err := q.SetNodeCustodyHash(ctx, ledgerdb.SetNodeCustodyHashParams{
+			Name: name, CustodyHash: strings.TrimSpace(reg.CustodyHash),
+		}); err != nil {
+			return fmt.Errorf("alloc: record node %s's custody hash: %w", name, err)
+		}
+
 		suspends := reg.SuspendsWorkspaces && reg.RunsWorkspaces && reg.WireVersion >= SuspendsWireVersion
 
 		// A NODE STRANDS NO GENERATION IT HOLDS (#514), refused in this transaction before it says
@@ -3160,10 +3212,11 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 		// is held to it at once, and every one says it again.
 		if err := q.RecordNodeWorkspaceCapability(ctx, ledgerdb.RecordNodeWorkspaceCapabilityParams{
 			Name: name, RunsWorkspaces: boolInt(reg.RunsWorkspaces), BuildsGoldens: boolInt(reg.BuildsGoldens),
-			GoldenStore:        store,
-			SuspendsWorkspaces: boolInt(suspends),
-			ForksWorkspaces:    boolInt(forksWorkspaces(reg)),
-			OwnAddress:         recordedOwnAddress(reg),
+			GoldenStore:          store,
+			SuspendsWorkspaces:   boolInt(suspends),
+			ForksWorkspaces:      boolInt(forksWorkspaces(reg)),
+			OwnAddress:           recordedOwnAddress(reg),
+			WorkspaceVolumeBytes: recordedVolumeBytes(reg),
 		}); err != nil {
 			return fmt.Errorf("alloc: record what node %s does with workspaces: %w", name, err)
 		}
@@ -3529,25 +3582,47 @@ func (a *Allocator) ActiveRunnerLeases(ctx context.Context, tier string) (int, e
 	return int(count), nil
 }
 
-// ActiveRunnersAt is ActiveRunnerLeases with the tier's release generation read
-// in the same statement, so in one snapshot on either engine: the generation a
-// count of the tier's demand made from this number is valid at, which a drain
-// compares with the current one.
-func (a *Allocator) ActiveRunnersAt(ctx context.Context, tier string) (int, int64, error) {
+// ServingRunners is what serves a tier's scale set, counted in one snapshot.
+type ServingRunners struct {
+	// Serving is the tier's own runners that serve its set: ActiveRunnerLeases less the pool
+	// members being retired with no job (#1199) and those the node plane recorded to a set the
+	// tier no longer serves (#2376). What a count of the tier's demand is made from.
+	Serving int
+	// Borrowed is other tiers' runners recorded to this tier's set since a runs_on swap (#2376),
+	// which GitHub routes its work to. Their closes move their own tiers' release generations, not
+	// this one's, so only a purchase may count them, never the demand a drain trusts.
+	Borrowed int
+	// Releases is the tier's release generation, the one a count of its demand is valid at, which
+	// a drain compares with the current one.
+	Releases int64
+	// Elsewhere is how many of the tier's runners the node plane recorded to a set it no longer
+	// serves, which Serving leaves out; more than none says there are some to retire.
+	Elsewhere int
+}
+
+// ServingRunnersAt counts what serves a tier's scale set (set naming the set the tier serves now;
+// a zero set counts every runner of the tier as its own, and borrows none).
+func (a *Allocator) ServingRunnersAt(ctx context.Context, tier string, set KeptSet) (ServingRunners, error) {
 	var row ledgerdb.CountActiveRunnersAtRow
 
 	err := a.db.View(ctx, func(tx querier) error {
 		var err error
 
-		row, err = state.ReadQueries(tx).CountActiveRunnersAt(ctx, tier)
+		row, err = state.ReadQueries(tx).CountActiveRunnersAt(ctx, ledgerdb.CountActiveRunnersAtParams{
+			Tier: tier, ScaleSetID: set.ScaleSetID, Target: set.key(),
+		})
 
 		return err
 	})
 	if err != nil {
-		return 0, 0, fmt.Errorf("alloc: count active runner leases for %s: %w", tier, err)
+		return ServingRunners{}, fmt.Errorf("alloc: count active runner leases for %s: %w", tier, err)
 	}
 
-	return int(row.Active), row.Releases, nil
+	// A RETIRING MEMBER SERVES NOTHING (#1199): counted, it suppressed a purchase while its
+	// deregistration kept failing, though its lease stays charged until its release is proved.
+	// NOR DOES ONE OF A SET THE TIER LEFT (#2376), which suppressed the new set's purchases.
+	return ServingRunners{Serving: int(row.Active - row.Retiring - row.Elsewhere), Borrowed: int(row.Borrowed),
+		Releases: row.Releases, Elsewhere: int(row.Elsewhere)}, nil
 }
 
 // ServiceableRunnerLeaseIDs reports restart-surviving runner capacity that may
@@ -4368,7 +4443,7 @@ func (a *Allocator) archive(ctx context.Context, tx *sql.Tx, l *Lease, outcome P
 
 	// IN THE SAME TRANSACTION AS THE CLOSE, so no reader sees one without the
 	// other: a drain trusts a listener's count only while this has not moved
-	// since the count was read (ActiveRunnersAt).
+	// since the count was read (ServingRunnersAt).
 	if err := state.WriteQueries(tx).BumpTierReleases(ctx, l.Tier); err != nil {
 		return fmt.Errorf("alloc: count lease %s's close against tier %s: %w", l.ID, l.Tier, err)
 	}

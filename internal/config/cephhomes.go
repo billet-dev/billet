@@ -283,3 +283,11 @@ func CephPublicNetwork(entries []string) ([]netip.Prefix, error) {
 
 	return out, nil
 }
+
+// cephFSIncarnationRe is a CephFS subvolume's incarnation as `fs subvolume info` prints it, the last element
+// of its path: a uuid, in lower case, with its dashes.
+var cephFSIncarnationRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// CephFSIncarnationValid is whether s is a CephFS home's incarnation (#2278): the one spelling the Ceph store
+// reads one in and the ledger holds a removal's binding to.
+func CephFSIncarnationValid(s string) bool { return cephFSIncarnationRe.MatchString(s) }

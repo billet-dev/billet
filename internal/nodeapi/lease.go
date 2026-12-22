@@ -174,11 +174,19 @@ type ReconcileRequest struct {
 	// from a host that could read its provider is meaningful; a host that could
 	// not read it does not send this request at all.
 	Instances []string `json:"instances"`
+	// ListedAfter is, from VersionInventoryDated, the newest marker the plane gave this
+	// process (RegisterResponse's or ReconcileResponse's ListedAfter) before it began the
+	// list in Instances, and empty where it held none: the plane judges what the list omits as
+	// absent from that moment on its own clock, never from when the list arrived (#1163).
+	ListedAfter string `json:"listed_after,omitempty"`
 }
 
 // ReconcileResponse reports what the control plane let go of.
 type ReconcileResponse struct {
 	Freed int `json:"freed"`
+	// ListedAfter is the plane's time as it answered, from VersionInventoryDated: a marker
+	// for the process's next list, as RegisterResponse's is.
+	ListedAfter string `json:"listed_after,omitempty"`
 }
 
 // MaxCustodyClaim bounds one claim: more leases than a fleet at its target holds. A
@@ -190,7 +198,23 @@ const MaxCustodyClaim = 4096
 // see nodeplane.Plane.ClaimCustody.
 type ClaimCustodyRequest struct {
 	LeaseIDs []string `json:"lease_ids"`
+	// Predecessors are the hex custody secrets of this host's earlier processes
+	// (VersionPredecessorCustody), at most MaxPredecessors, each proving a lease one of them was
+	// given is this host's own (#2332).
+	Predecessors []string `json:"predecessors,omitempty"`
+	// ProvedOnly makes the claim move a lease only on a proof among Predecessors
+	// (VersionPredecessorCustody): a recovery names every instance its host runs, among which a
+	// lease with no owner, or the current process's own adoption, is no proof's, and the claim of
+	// what a process already holds, which moves those, is the other kind.
+	ProvedOnly bool `json:"proved_only,omitempty"`
 }
+
+// MaxPredecessors is the most custody secrets a claim names: the newest of its host's earlier
+// processes, enough that a crash loop's starts do not push out the one that left work running.
+const MaxPredecessors = 32
+
+// CustodySecretSize is a custody secret's length in bytes (#2332).
+const CustodySecretSize = 32
 
 // ClaimCustodyResponse is what the claim established: the leases this process holds
 // on this controller now. A lease it does not name is asked about again.
@@ -228,6 +252,11 @@ const (
 	// CodeForceRelease means an operator asserted that custody's compute is gone.
 	// The node drops its local hold and terminalizes the lease itself.
 	CodeForceRelease = "force_release"
+	// CodeHeldElsewhere means another process of the same node holds the lease on a custody
+	// claim (#2340): the asking process adopted it as a guess and must let it go without
+	// destroying anything, since the compute is the other process's. An older node reads it as
+	// an unknown failure and keeps its hold, renewing nothing, which destroys nothing either.
+	CodeHeldElsewhere = "held_elsewhere"
 	// CodeRefused means the request was understood and rejected — a placement
 	// the server will not allow. Retrying it unchanged cannot help.
 	CodeRefused = "refused"

@@ -59,7 +59,7 @@ import (
 func TestLiveAssignmentProtocol(t *testing.T) {
 	measure := strings.ToUpper(os.Getenv("BILLET_LIVE_MEASURE"))
 	if measure == "" {
-		t.Skip("BILLET_LIVE_MEASURE is unset; this measurement is opt-in (U2, U3, U4, U4-DROP, U6, U7, U8, U9, C1, C2, C3)")
+		t.Skip("BILLET_LIVE_MEASURE is unset; this measurement is opt-in (U2, U3, U4, U4-DROP, U6, U7, U8, U9, D1, C1, C2, C3)")
 	}
 
 	client, set := liveScaleSet(t)
@@ -71,7 +71,7 @@ func TestLiveAssignmentProtocol(t *testing.T) {
 			ScaleSetID: set.ID, StartedAt: time.Now().UTC(), Findings: map[string]any{},
 		},
 	}
-	if measure != "U8" && measure != "U9" {
+	if measure != "U8" && measure != "U9" && measure != "D1" {
 		p.dispatch = liveDispatcher(t)
 		p.dispatch.label = set.Name
 	}
@@ -95,6 +95,8 @@ func TestLiveAssignmentProtocol(t *testing.T) {
 		p.measureU8()
 	case "U9":
 		p.measureU9()
+	case "D1":
+		p.measureD1()
 	case "C1":
 		p.measureC1()
 	case "C2":
@@ -108,11 +110,13 @@ func TestLiveAssignmentProtocol(t *testing.T) {
 
 // protocolProbe is one measurement's session, dispatcher and record.
 type protocolProbe struct {
-	t        *testing.T
-	client   *scaleset.Client
-	set      *scaleset.ScaleSet
-	start    time.Time
-	dispatch *dispatcher
+	// setDeleted says the measurement deleted its own set (D1), so none is left for a teardown.
+	setDeleted bool
+	t          *testing.T
+	client     *scaleset.Client
+	set        *scaleset.ScaleSet
+	start      time.Time
+	dispatch   *dispatcher
 
 	mu      sync.Mutex
 	report  *protocolReport
@@ -222,8 +226,10 @@ func (p *protocolProbe) finish() {
 		}
 	}
 
-	p.cleanup(fmt.Sprintf("scale set %q (id %d) is left for `billet teardown --tier %s`",
-		p.set.Name, p.set.ID, p.set.Name))
+	if !p.setDeleted {
+		p.cleanup(fmt.Sprintf("scale set %q (id %d) is left for `billet teardown --tier %s`",
+			p.set.Name, p.set.ID, p.set.Name))
+	}
 
 	p.mu.Lock()
 	p.report.EndedAt = time.Now().UTC()
@@ -970,6 +976,105 @@ func (p *protocolProbe) deleteAndRecreate(gone time.Duration) string {
 
 	return fmt.Sprintf("deleted scale set %d (acknowledged %v), waited %s, created %d and opened a session",
 		old, deleted, gone, set.ID)
+}
+
+// measureD1 asks what a scale set deleted under a running control plane looks like from its
+// sessions (#2377): a session open on the deleted set's id, and how long a session already open
+// on it goes on answering polls and with what. It opens a session, deletes the set, opens a
+// second on the deleted id (recording its error and whether billet reads it as a held or an
+// unusable session, which openSession waits out, or as anything else, on which it looks the
+// tier's set up again), and polls the first for BILLET_LIVE_D1_WINDOW (default 15m) or until
+// three polls in a row fail, recording each answer and its time. It makes nothing it does not
+// delete: the set it deletes is its own, and it creates no other.
+func (p *protocolProbe) measureD1() {
+	p.open()
+
+	deleted, err := p.client.DeleteScaleSet(probeCtx(p.t), p.set.Name, "", []string{p.set.Name}, false)
+	if err != nil || !deleted {
+		p.t.Fatalf("delete scale set %s: deleted %v, %v; the measurement measures nothing without it", p.set.Name,
+			deleted, err)
+	}
+
+	deletedAt := time.Now()
+	p.setDeleted = true
+	p.find("deleted_at", deletedAt.UTC())
+	// THE FIRST SESSION IS STILL OPEN while the deleted id is opened on, so a refusal as held (409)
+	// could be that session's, not the deletion's; a 404 is neither.
+	p.find("first_session_open_during_open_on_deleted_id", true)
+
+	// A SESSION OPEN ON THE DELETED ID, at once and again after a minute: what billet's openSession
+	// is answered.
+	for _, wait := range []time.Duration{0, time.Minute} {
+		select {
+		case <-time.After(wait):
+		case <-p.t.Context().Done():
+			return
+		}
+
+		session, err := p.client.Session(probeCtx(p.t), p.set.ID, envOr("BILLET_LIVE_OWNER", "billet-measure")+"-d1")
+
+		key := fmt.Sprintf("open_on_deleted_id_after_%s", time.Since(deletedAt).Round(time.Second))
+		if err != nil {
+			p.find(key, map[string]any{"error": err.Error(), "held": errors.Is(err, server.ErrSessionHeld),
+				"unusable": errors.Is(err, server.ErrSessionUnusable)})
+
+			continue
+		}
+
+		p.find(key, "opened")
+
+		if closeErr := session.Close(probeCtx(p.t)); closeErr != nil {
+			p.cleanup(fmt.Sprintf("closing the session opened on the deleted id: %v", closeErr))
+		}
+	}
+
+	// THE SESSION OPENED BEFORE THE DELETION, polled until it fails three times running or the
+	// window ends.
+	window := durationOr("BILLET_LIVE_D1_WINDOW", 15*time.Minute)
+	failures := 0
+
+	for time.Since(deletedAt) < window && failures < 3 {
+		if p.t.Context().Err() != nil {
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(p.t.Context(), 2*time.Minute)
+
+		p.mu.Lock()
+		session, last := p.session, p.lastID
+		p.mu.Unlock()
+
+		began := time.Now()
+		msg, err := session.GetMessage(ctx, last, 0)
+		cancel()
+
+		event := protocolEvent{Capacity: 0}
+
+		switch {
+		case errors.Is(err, server.ErrNoMessage):
+			failures = 0
+			event.Error = fmt.Sprintf("empty after %s", time.Since(began).Round(time.Second))
+		case err != nil && ctx.Err() != nil:
+			// THE PROBE'S OWN BOUND, not GitHub's failure: said apart and not counted.
+			event.Error = fmt.Sprintf("the probe's own bound ended the poll after %s: %v",
+				time.Since(began).Round(time.Second), err)
+		case err != nil:
+			failures++
+			event.Error = fmt.Sprintf("failed after %s: %v", time.Since(began).Round(time.Second), err)
+		case msg != nil:
+			failures = 0
+			event.MessageID, event.Statistics, event.Jobs = msg.MessageID, msg.Statistics, jobsOf(msg)
+
+			p.mu.Lock()
+			p.lastID = msg.MessageID
+			p.mu.Unlock()
+		}
+
+		p.record(event)
+	}
+
+	p.find("polled_for_after_deletion", time.Since(deletedAt).Round(time.Second).String())
+	p.find("ended_on_failures", failures >= 3)
 }
 
 // measureU3 asks whether lowering the advertised capacity takes an assignment

@@ -46,8 +46,9 @@ type scriptedWire struct {
 	// every launch's.
 	loseResume, loseLaunch bool
 	// found and running are what a find answers, and ended whether its node proved the instance
-	// ended (#1798).
+	// ended (#1798); foundBytes the size of the checkout it says the VMM holds (#516).
 	found, running, ended bool
+	foundBytes            int64
 	// incarnation is the node process registered now, and homes the homes backends it
 	// says it attaches.
 	incarnation string
@@ -107,6 +108,19 @@ type scriptedWire struct {
 	// probes is what every EFS homes probe answers, nil for every target the probe names
 	// reached.
 	probes []nodeapi.HomeProbeTarget
+	// emptied is what every ask to empty a home answers, nil for emptied with nothing removed,
+	// and emptyFails every one answered not OK, as a node that could not tell.
+	emptied    *nodeapi.HomeEmptiedAnswer
+	emptyFails bool
+	// emptyFailsOn answers every ask to empty a home sent to the nodes it names not OK.
+	emptyFailsOn map[string]bool
+	// emptyAsked is every home an emptying named, in order.
+	emptyAsked []nodeapi.HomeEmpty
+	// rootCarries is a lost host's root still in the store carrying a suspension (#2336): every discard naming a
+	// generation is refused, as the store refuses one, until the root's own discard is answered done; and
+	// lostRootWhy, when set, answers every ask to discard a lost root refused for it.
+	rootCarries bool
+	lostRootWhy string
 	// homeUnsettled is what every destroy and suspend naming a home answers of its settlement
 	// (#1316): settled, as a current node's guest does, when empty, unsettled for its reason
 	// otherwise; and homeSilent answers nothing of it, as a node that asked nothing.
@@ -336,9 +350,27 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 	}
 
 	switch kind {
+	case nodeapi.CommandLostRootDiscard:
+		w.mu.Lock()
+		why := w.lostRootWhy
+		w.rootCarries = w.rootCarries && why != ""
+		w.mu.Unlock()
+
+		if why != "" {
+			return nodeapi.CommandResult{Error: why}, incarnation, nil
+		}
+	case nodeapi.CommandWorkspaceDiscard:
+		w.mu.Lock()
+		carried := w.rootCarries && len(body.Generations) > 0
+		w.mu.Unlock()
+
+		if carried {
+			return nodeapi.CommandResult{Error: "the suspension is carried by a root, so it is not discarded"},
+				incarnation, nil
+		}
 	case nodeapi.CommandWorkspaceFind:
 		res.Workspace.Found, res.Workspace.Running = w.found, w.running
-		res.Workspace.Ended = w.ended
+		res.Workspace.Ended, res.Workspace.CheckoutBytes = w.ended, w.foundBytes
 	case nodeapi.CommandWorkspaceSuspend:
 		res.Workspace.EndedHolders = w.endedHolders
 
@@ -392,7 +424,8 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 			res.Workspace.GoldenChrome = w.chrome
 		}
 	case nodeapi.CommandGoldenDisks:
-		res.Workspace.Disks = w.disks
+		// WHOLE WHERE IT NAMED A STORE, as a node at VersionGoldenListingProof says of its own (#516 stage 4b).
+		res.Workspace.Disks, res.Workspace.Listed = w.disks, body.Store != ""
 	case nodeapi.CommandGoldenReclaim:
 		res.Workspace.Reclaimed = body.Builders
 	case nodeapi.CommandNodeFingerprint:
@@ -421,6 +454,23 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 			res.Workspace.Hold = &hold
 		}
 		w.mu.Unlock()
+	case nodeapi.CommandHomeEmpty:
+		w.mu.Lock()
+		if body.HomeEmpty != nil {
+			w.emptyAsked = append(w.emptyAsked, *body.HomeEmpty)
+		}
+
+		answer, fails := nodeapi.HomeEmptiedAnswer{Outcome: nodeapi.HomeEmptyDone}, w.emptyFails || w.emptyFailsOn[node]
+		if w.emptied != nil {
+			answer = *w.emptied
+		}
+		w.mu.Unlock()
+
+		if fails {
+			return nodeapi.CommandResult{Error: "the tunnel did not answer"}, incarnation, nil
+		}
+
+		res.Workspace.HomeEmptied = &answer
 	case nodeapi.CommandHomesProbe:
 		res.Workspace.Probes = w.probes
 
@@ -514,6 +564,17 @@ func controllerLogging(
 ) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire, *state.DB, string) {
 	t.Helper()
 
+	return controllerWithAllocator(t, cfg, log, nil, opts...)
+}
+
+// controllerWithAllocator is controllerLogging whose allocator takes allocOpts, a test's clock among
+// them, so the ledger's times and the controller's are one.
+func controllerWithAllocator(
+	t *testing.T, cfg *config.WorkspacesConfig, log *slog.Logger, allocOpts []alloc.Option,
+	opts ...workspacectl.Option,
+) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire, *state.DB, string) {
+	t.Helper()
+
 	dir := ledgertest.Dir(t)
 
 	db, err := state.Open(t.Context(), dir)
@@ -523,7 +584,7 @@ func controllerLogging(
 
 	t.Cleanup(func() { _ = db.Close() })
 
-	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, nil)
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, nil, allocOpts...)
 	if err != nil {
 		t.Fatalf("alloc.New: %v", err)
 	}
@@ -868,6 +929,7 @@ func TestAResumeWhoseAnswerWasLostIsNeverSentAgain(t *testing.T) {
 			}
 
 			wire.loseResume, wire.found, wire.running = false, tc.found, tc.running
+			wire.foundBytes = 1 << 35
 
 			for range 4 {
 				if err := ctl.Pass(ctx); err != nil {
@@ -887,6 +949,12 @@ func TestAResumeWhoseAnswerWasLostIsNeverSentAgain(t *testing.T) {
 			if got.State != tc.want {
 				t.Fatalf("the workspace is %s after a lost resume answer when %s, want %s",
 					got.State, tc.name, tc.want)
+			}
+
+			// A RESUME FOUND RUNNING IS CHARGED THE CHECKOUT A FIND OF IT READ (#516), its next ordinary one.
+			if tc.want == workspace.StateRunning && got.VolumeBytes != 1<<35 {
+				t.Fatalf("a resume found running after its answer was lost is charged %d for its checkout, want %d",
+					got.VolumeBytes, 1<<35)
 			}
 
 			gens, err := a.Generations(ctx, ws.ID)
@@ -1820,4 +1888,62 @@ func setOf(deliveries nodeapi.WorkspaceDeliveries) *nodeapi.SecretSet {
 	}
 
 	return nil
+}
+
+// A GOLDEN IS SHARED IN THE STORE ITS DISK WAS RECORDED IN (#2397): every share the plane asks, at publication and
+// asked again, names the golden's store, which the node binds the share to.
+func TestAGoldenIsSharedInTheStoreItsDiskWasRecordedIn(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	ctl, a, wire := controllerOver(t)
+	wire.shareFails = true
+	ws := runningWorkspace(t, ctl, a)
+
+	// AND ASKED AGAIN, by a pass, once the store shares.
+	wire.mu.Lock()
+	wire.shareFails = false
+	wire.mu.Unlock()
+
+	if err := ctl.Pass(ctx); err != nil {
+		t.Logf("the pass reported: %v", err)
+	}
+
+	g, err := a.Golden(ctx, ws.GoldenID)
+	if err != nil || g.StoreID == "" {
+		t.Fatalf("the golden records the store %q (%v); this test needs one", g.StoreID, err)
+	}
+
+	wire.mu.Lock()
+	defer wire.mu.Unlock()
+
+	shares, fingerprints := 0, 0
+
+	for _, c := range wire.asked {
+		if c.Kind == nodeapi.CommandNodeFingerprint {
+			fingerprints++
+
+			if c.Workspace == nil || c.Workspace.Store != g.StoreID {
+				t.Errorf("a fingerprint named the store %+v, want the golden's %s", c.Workspace, g.StoreID)
+			}
+		}
+
+		if c.Kind != nodeapi.CommandGoldenShare {
+			continue
+		}
+
+		shares++
+
+		if c.Workspace == nil || c.Workspace.Store != g.StoreID {
+			t.Errorf("a share named the store %+v, want the golden's %s", c.Workspace, g.StoreID)
+		}
+	}
+
+	if shares < 2 {
+		t.Errorf("the plane asked %d shares, want one at publication and one asked again", shares)
+	}
+
+	if fingerprints == 0 {
+		t.Error("the plane asked no fingerprint, so its store is not proved")
+	}
 }

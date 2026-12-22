@@ -116,6 +116,12 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 			"the node process that started its builder was replaced before it was captured")
 	}
 
+	// A BUILD RUNNING ON A PROCESS BELOW THE WIRE ITS CAPTURE READS ITS DISK AT (#516), placed before its
+	// limit was set or its controller upgraded: failed, saying so, rather than asked for ever.
+	if failed, err := c.buildBelowItsDiskWire(ctx, g, b); failed || err != nil {
+		return err
+	}
+
 	capture := nodeapi.WorkspaceCommand{Compute: b.ID, Provider: b.Provider, Snapshot: g.Snapshot, Scope: g.Scope}
 	dispatch := nodeplane.WorkspaceDispatch{Incarnation: b.HolderIncarnation, Provider: b.Provider}
 
@@ -131,6 +137,9 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 		capture.Application, capture.ClearedTokens = applicationOf(g), cleared
 		dispatch.MinWire = applicationWireOf(g)
 	}
+
+	// UNDER A STORAGE LIMIT, A CAPTURE THAT SAYS ITS DISK (#516), as its build was placed.
+	dispatch.MinWire = max(dispatch.MinWire, c.rootBytesWire(g))
 
 	res, incarnation, err := c.Ask(ctx, b.Node, nodeapi.CommandGoldenCapture, capture, dispatch)
 	if err != nil {
@@ -218,6 +227,15 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 		}
 	}
 
+	// ITS DISK'S SIZE, BEFORE ITS EVIDENCE (#516), as its builder's root was read at its capture: a golden
+	// is measured before it is published, and a write that failed is asked again with the capture, which
+	// answers the same once it published.
+	if size := capturedRootBytes(target.Wire, res.Workspace); size > 0 {
+		if err := c.alloc.RecordGoldenDiskBytes(ctx, g.ID, size); err != nil {
+			return fmt.Errorf("capture of %s on %s: record the size of its disk: %w", b.ID, b.Node, err)
+		}
+	}
+
 	err = c.alloc.RecordGoldenEvidenceWith(ctx, b.ID, b.Epoch, incarnation, c.deployment, workspace.GoldenEvidence{
 		Deployment: ev.Deployment, Builder: ev.Builder, Scope: ev.Scope, Disk: ev.Disk,
 		Fingerprint: ev.Fingerprint, Record: ev.Record, State: ev.State, Memory: ev.Memory,
@@ -252,26 +270,100 @@ func (c *Controller) launchBuild(ctx context.Context, g workspace.Golden, b work
 		return c.launchApplicationBuild(ctx, g, b)
 	}
 
-	// A ROOT SIZE ONLY TO A HOST THAT BUILDS AT IT (#1895): an older one would build the image's own, and
-	// a build placed on a host whose process is now below it fails saying so, rather than wait for it.
+	// A RUNNER GOLDEN ONLY TO A HOST THAT RESTORES IT (#2397), and at a root size only to one that builds at it
+	// (#1895), where an older one would build the image's own: a build placed on a host whose process is now below
+	// that fails saying so, rather than wait for it.
 	var minWire int
-	if g.RootDisk > 0 {
-		minWire = nodeapi.VersionGoldenDisk
+	if g.Kind == workspace.GoldenRunner {
+		minWire = nodeapi.RunnerGoldenWire(g.RootDisk)
 
-		if target, ok := c.wire.WorkspaceTargetOf(b.Node); ok && target.Wire < nodeapi.VersionGoldenDisk {
-			return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, fmt.Sprintf("it is built at a root of "+
-				"%s, and its host's node process speaks wire %d, below the %d that builds at one", g.RootDisk,
-				target.Wire, nodeapi.VersionGoldenDisk))
+		if target, ok := c.wire.WorkspaceTargetOf(b.Node); ok && target.Wire < minWire {
+			what := "it is a runner's golden"
+			if g.RootDisk > 0 {
+				what = fmt.Sprintf("it is built at a root of %s", g.RootDisk)
+			}
+
+			return c.failUnlaunched(ctx, g, b, fmt.Sprintf("%s, and its host's node process speaks wire %d, below "+
+				"the %d that builds and restores one", what, target.Wire, minWire))
 		}
 	}
 
 	// A BROWSER GOLDEN'S BUILD CHECKS CHROME'S DIRECTORY AT ITS HOLD (#1109), on a backend whose hold
 	// does; a node below VersionChromeCheck ignores it, and its golden records unverified.
+	if failed, err := c.buildBelowItsDiskWire(ctx, g, b); failed || err != nil {
+		return err
+	}
+
 	_, _, err := c.StartAt(ctx, b, nodeapi.CommandGoldenBuild,
-		nodeapi.WorkspaceCommand{Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Disk: g.RootDisk,
-			BrowserGolden: checksChrome(g)}, minWire)
+		heldRoot(g, nodeapi.WorkspaceCommand{Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Disk: g.RootDisk,
+			BrowserGolden: checksChrome(g)}), max(minWire, c.rootBytesWire(g)))
 
 	return err
+}
+
+// heldRoot is body naming the store g's build was placed in, which its node boots it from or refuses (#2397),
+// whatever the build is, and holding its root to what it reserved where its placement held it (#516 stage 4c).
+func heldRoot(g workspace.Golden, body nodeapi.WorkspaceCommand) nodeapi.WorkspaceCommand {
+	body.Store = g.StoreID
+
+	if g.RootHeld {
+		body.RootHeld, body.RootReserved = true, g.ReservedBytes
+	}
+
+	return body
+}
+
+// rootBytesWire is the wire g's build is launched and captured at under a storage limit (#516), as it
+// was placed: one whose capture reads its disk, for a golden a workspace is created from. 0 otherwise.
+func (c *Controller) rootBytesWire(g workspace.Golden) int {
+	// A BUILD WHOSE PLACEMENT HELD ITS ROOT IS LAUNCHED ONLY WHERE IT IS HELD (#516 stage 4c), whatever the
+	// limit says now: it was admitted for what it reserved, and a node that does not hold it could clone more.
+	if g.RootHeld {
+		return nodeapi.VersionGoldenRootHold
+	}
+
+	if c.alloc.StorageLimits().ReadsGoldenDisk(g.Kind) {
+		return nodeapi.VersionRootBytes
+	}
+
+	return 0
+}
+
+// buildBelowItsDiskWire fails g's build, rather than wait, where its host's node process is now below
+// the wire its capture reads its disk at under a storage limit (#516), and says it did, so nothing is
+// sent it: it was placed on a process at that wire, and one that replaced it below would build a golden
+// every create from which the limit refuses.
+func (c *Controller) buildBelowItsDiskWire(ctx context.Context, g workspace.Golden, b workspace.Compute) (bool,
+	error,
+) {
+	// ONE WHOSE HOST IS REGISTERED ON ANOTHER STORE NOW FAILS TOO (#2397): nothing of the store it was placed in is
+	// made there, and the plane delivers it to no such process. A host that names none is could-not-tell.
+	// READ OF THE PROCESS REGISTERED, never of the hosts placement would choose from: a cordoned host keeps its build
+	// charged, and could never drain.
+	if target, ok := c.wire.WorkspaceTargetOf(b.Node); ok && target.Store != "" && g.StoreID != "" &&
+		target.Store != g.StoreID {
+		return true, c.failUnlaunched(ctx, g, b, fmt.Sprintf("it was placed in store %s, and its host is registered "+
+			"on %s now", g.StoreID, target.Store))
+	}
+
+	want := c.rootBytesWire(g)
+	if want == 0 {
+		return false, nil
+	}
+
+	target, ok := c.wire.WorkspaceTargetOf(b.Node)
+	if !ok || target.Wire >= want {
+		return false, nil
+	}
+
+	detail := fmt.Sprintf("under a storage limit it is built only where its capture reads its disk, and its host's "+
+		"node process speaks wire %d, below the %d that does", target.Wire, want)
+	if g.RootHeld {
+		detail = fmt.Sprintf("its build reserved its root under a storage limit, and its host's node process speaks "+
+			"wire %d, below the %d that holds it to that", target.Wire, want)
+	}
+
+	return true, c.failUnlaunched(ctx, g, b, detail)
 }
 
 // publish shares a golden through its store, stops its builder, and publishes it
@@ -284,8 +376,9 @@ func (c *Controller) publish(ctx context.Context, g workspace.Golden) error {
 
 	if b.Phase.Charged() {
 		if _, ok := c.wire.WorkspaceTargetOf(g.Node); ok {
+			// IN THE STORE ITS DISK WAS RECORDED IN (#2397), which a node on another refuses.
 			res, _, err := c.Ask(ctx, g.Node, nodeapi.CommandGoldenShare, nodeapi.WorkspaceCommand{
-				Snapshot: g.Snapshot, Golden: goldenEvidence(g),
+				Snapshot: g.Snapshot, Golden: goldenEvidence(g), Store: g.StoreID,
 			}, nodeplane.WorkspaceDispatch{})
 			if err != nil || !res.OK {
 				// SHARING ONLY LETS ANOTHER HOST FETCH IT: the golden is restorable where
@@ -362,47 +455,91 @@ func (c *Controller) remove(ctx context.Context, g workspace.Golden) error {
 		return nil
 	}
 
-	node, ok := c.storeNode(ctx, g.StoreID, false, nodeapi.VersionWorkspaces)
-	if !ok {
-		return nil
-	}
+	// EACH HOST OF ITS STORE IN TURN, the first proof winning: one that cannot prove its store never holds
+	// the golden's removal, and its charge, for the others.
+	var errs []error
 
-	res, _, err := c.Ask(ctx, node, nodeapi.CommandGoldenReclaim,
-		nodeapi.WorkspaceCommand{Builders: []string{g.BuilderCompute}}, nodeplane.WorkspaceDispatch{})
+	nodes, err := c.storeNodes(ctx, g.StoreID, nodeapi.VersionWorkspaces)
 	if err != nil {
 		return err
 	}
 
-	if !res.OK || !slices.Contains(res.Workspace.Reclaimed, g.BuilderCompute) {
-		return fmt.Errorf("reclaim its family on %s: %s", node, res.Error)
-	}
+	for _, node := range nodes {
+		proved, err := c.reclaimFamily(ctx, g, node)
+		if err != nil {
+			errs = append(errs, err)
 
-	return c.alloc.FinishGoldenRemoval(ctx, g.ID)
-}
-
-// storeNode is a host registered now whose golden store is store, and that runs
-// workspaces when runs is set (a workspace's storage is discarded only by one).
-func (c *Controller) storeNode(ctx context.Context, store string, runs bool, minWire int) (string, bool) {
-	if store == "" {
-		return "", false
-	}
-
-	nodes, err := c.alloc.WorkspaceNodes(ctx)
-	if err != nil {
-		return "", false
-	}
-
-	for _, n := range nodes {
-		if n.Store != store || n.Wire < minWire || (runs && !n.Runs) {
 			continue
 		}
 
-		if _, ok := c.wire.WorkspaceTargetOf(n.Name); ok {
-			return n.Name, true
+		if proved {
+			return c.alloc.FinishGoldenRemoval(ctx, g.ID)
 		}
 	}
 
-	return "", false
+	return errors.Join(errs...)
+}
+
+// storeNodes is every host in contact whose golden store is store, at minWire or newer, drained or not, by
+// name: a cordoned host still reclaims, so the only host left on a store never holds a golden's removal,
+// and its charge, while it drains.
+func (c *Controller) storeNodes(ctx context.Context, store string, minWire int) ([]string, error) {
+	if store == "" {
+		return nil, nil
+	}
+
+	hosts, err := c.alloc.StoreHosts(ctx, store)
+	if err != nil {
+		return nil, err
+	}
+
+	var out []string
+
+	for _, h := range hosts {
+		if h.Wire < minWire {
+			continue
+		}
+
+		if _, ok := c.wire.WorkspaceTargetOf(h.Name); ok {
+			out = append(out, h.Name)
+		}
+	}
+
+	return out, nil
+}
+
+// reclaimFamily asks node to reclaim g's family and says whether its answer proves the family gone from g's
+// store (#516 stage 4): one process, of a registration building in that store, answers for it, so a host
+// registered since on another store, which would say the family is absent from that one, never ends the
+// golden's charge with its disk still held.
+func (c *Controller) reclaimFamily(ctx context.Context, g workspace.Golden, node string) (bool, error) {
+	target, ok := c.wire.WorkspaceTargetOf(node)
+	if !ok {
+		return false, nil
+	}
+
+	res, _, err := c.Ask(ctx, node, nodeapi.CommandGoldenReclaim,
+		nodeapi.WorkspaceCommand{Builders: []string{g.BuilderCompute}, Store: g.StoreID},
+		nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation})
+	if err != nil {
+		return false, err
+	}
+
+	if !res.OK || !slices.Contains(res.Workspace.Reclaimed, g.BuilderCompute) {
+		return false, fmt.Errorf("reclaim its family on %s: %s", node, res.Error)
+	}
+
+	held, err := c.alloc.NodeBuildsIn(ctx, node, target.Incarnation, target.LedgerEpoch, g.StoreID, 0)
+	if err != nil {
+		return false, err
+	}
+
+	if !held {
+		return false, fmt.Errorf("reclaim its family on %s: its node registered since, or builds in another store "+
+			"than %s, so its answer proves nothing of that store; asked again on the next pass", node, g.StoreID)
+	}
+
+	return true, nil
 }
 
 // settleWithoutDiscard finishes a destroy on a proof that needs no discard, when the
@@ -779,6 +916,11 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 		why := ""
 		if target.Wire >= nodeapi.VersionSuspendAgentBusy {
 			why = res.Workspace.AbortedFor
+		}
+
+		// A GUEST NOT READY ONLY FROM A PROCESS AT THE WIRE THAT NAMES IT (#2186).
+		if why == nodeapi.AbortedForGuest && target.Wire < nodeapi.VersionSuspendGuestNotReady {
+			why = ""
 		}
 
 		c.noteSuspendRefused(ctx, ws, why)
@@ -1843,6 +1985,10 @@ func (c *Controller) settleSentStart(ctx context.Context, ws workspace.Workspace
 		return c.endStart(ctx, cmp, why)
 	}
 
+	// WHAT ITS VMM HOLDS, as any find of a running VMM is recorded (#516): a start held here may
+	// never be sent again, and its disks are charged meanwhile.
+	c.recordFound(ctx, cmp, c.wireOf(cmp.Node), res.Workspace)
+
 	// HELD, SAID ONCE: nothing ends it on a timer; what refused it passing sends its start
 	// again, and a removal its owner or an operator asks ends it.
 	if !held.said {
@@ -1882,7 +2028,8 @@ func (c *Controller) endStart(ctx context.Context, cmp workspace.Compute, why er
 // resumeAnswerLost settles a resume whose answer never came back, without sending it
 // again.
 func (c *Controller) resumeAnswerLost(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute) error {
-	if _, ok := c.wire.WorkspaceTargetOf(cmp.Node); !ok {
+	target, ok := c.wire.WorkspaceTargetOf(cmp.Node)
+	if !ok {
 		return nil
 	}
 
@@ -1911,7 +2058,15 @@ func (c *Controller) resumeAnswerLost(ctx context.Context, ws workspace.Workspac
 		return err
 	}
 
-	return c.alloc.FinishStart(ctx, ws.ID, ws.Epoch, cmp.ID)
+	if err := c.alloc.FinishStart(ctx, ws.ID, ws.Epoch, cmp.ID); err != nil {
+		return err
+	}
+
+	// WHAT ITS VMM HOLDS, as any find of a running VMM is recorded (#516), once it is the workspace's
+	// current VMM: a suspension asked next may leave no other find to read it.
+	c.recordFound(ctx, cmp, target.Wire, res.Workspace)
+
+	return nil
 }
 
 // forkView takes a fork's view of its source's checkout on the source's host, once.
@@ -2075,34 +2230,128 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 		return err
 	}
 
-	asked := map[string]bool{}
+	// A HOST THAT SAYS WHAT ITS STORE HOLDS FIRST (#516 stage 4): a store is asked of one host a pass, and an
+	// older one answering first would leave its families' sizes unread on every pass.
+	slices.SortStableFunc(nodes, func(x, y alloc.WorkspaceNode) int { return y.Wire - x.Wire })
+
+	// A STORE'S RECLAIM IS DONE BY ONE HOST THAT ANSWERS, its measurement by one at the wire whose listing is
+	// recorded: every host of it is tried until both are done, or until only hosts that cannot measure are left
+	// once its reclaim is.
+	reclaimed, measured := map[string]bool{}, map[string]bool{}
 
 	var errs []error
 
 	for _, n := range nodes {
-		if n.Store == "" || asked[n.Store] || n.Wire < nodeapi.VersionWorkspaces || (!n.Builds && !n.Runs) {
+		if n.Store == "" || n.Wire < nodeapi.VersionWorkspaces || (!n.Builds && !n.Runs) {
 			continue
 		}
 
-		if _, ok := c.wire.WorkspaceTargetOf(n.Name); !ok {
+		target, ok := c.wire.WorkspaceTargetOf(n.Name)
+		if !ok {
 			continue
 		}
 
-		res, _, err := c.Ask(ctx, n.Name, nodeapi.CommandGoldenDisks, nodeapi.WorkspaceCommand{},
-			nodeplane.WorkspaceDispatch{})
+		canMeasure := min(n.Wire, target.Wire) >= nodeapi.VersionGoldenStorage
+		if reclaimed[n.Store] && (measured[n.Store] || !canMeasure) {
+			continue
+		}
+
+		// WHAT ITS LISTING SHOULD READ, read before it is asked (#516 stage 4): a golden published or retired
+		// while it is answered is never one it is held to have missed.
+		measures := canMeasure && !measured[n.Store]
+
+		var (
+			unread []string
+			owed   []alloc.FailedFamily
+		)
+
+		// A LISTING SETTLES ONLY AT THE WIRE THAT HOLDS IT TO ITS STORE AND SAYS IT WAS WHOLE (#516 stage 4b).
+		settles := measures && min(n.Wire, target.Wire) >= nodeapi.VersionGoldenListingProof
+
+		if settles {
+			// AND THE FAILED GOLDENS WHOSE BUILDER IS PROVED GONE NOW (#516 stage 4b): nothing can make their family
+			// once this is read, so the listing's not holding it proves it gone.
+			if owed, err = c.alloc.FailedFamiliesOwingProof(ctx, n.Store); err != nil {
+				c.log.Warn("could not read a store's failed goldens; its listing records nothing this pass",
+					"store", n.Store, "error", err)
+
+				measures = false
+			}
+		}
+
+		if measures {
+			if unread, err = c.alloc.UnreadGoldensOf(ctx, n.Store); err != nil {
+				c.log.Warn("could not read a store's unread goldens; its listing records nothing this pass",
+					"store", n.Store, "error", err)
+
+				measures = false
+			}
+		}
+
+		listedAt := c.now()
+
+		// A MEASURING LISTING IS THE WORD OF THE PROCESS ITS REGISTRATION NAMES, at the wire (#516 stage 4), and a
+		// settling one is held to the store it names (#516 stage 4b).
+		fence := nodeplane.WorkspaceDispatch{}
+		ask := nodeapi.WorkspaceCommand{}
+
+		switch {
+		case settles:
+			fence = nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation, MinWire: nodeapi.VersionGoldenListingProof}
+			ask.Store = n.Store
+		case measures:
+			fence = nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation, MinWire: nodeapi.VersionGoldenStorage}
+		}
+
+		res, _, err := c.wire.WorkspaceCommand(ctx, n.Name, nodeapi.CommandGoldenDisks, ask, fence)
 		if err != nil || !res.OK {
 			errs = append(errs, fmt.Errorf("list golden families on %s: %w", n.Name, resultErr(res, err)))
 
 			continue
 		}
 
-		// A STORE IS ASKED OF ONE HOST THAT ANSWERS: another host of it is tried after
-		// one that failed.
-		asked[n.Store] = true
+		// AN ANSWER WITH NO LISTING IS NONE, never an empty store (#516 stage 4): another host of it is asked,
+		// as after one that failed; and one naming a family that is no builder's is no listing at all.
+		if res.Workspace == nil {
+			errs = append(errs, fmt.Errorf("list golden families on %s: its answer carried no listing", n.Name))
+
+			continue
+		}
+
+		if err := wholeListing(res.Workspace.Disks); err != nil {
+			errs = append(errs, fmt.Errorf("list golden families on %s: %w", n.Name, err))
+
+			continue
+		}
+
+		// A SETTLING LISTING THAT DID NOT SAY IT WAS WHOLE IS NO ANSWER (#516 stage 4b): it records nothing, and
+		// another host of the store is asked.
+		if settles && !res.Workspace.Listed {
+			errs = append(errs, fmt.Errorf("list golden families on %s: it did not say its listing of %s was whole",
+				n.Name, n.Store))
+
+			continue
+		}
 
 		named, err := c.alloc.GoldenBuilders(ctx)
 		if err != nil {
 			return err
+		}
+
+		// WHAT EACH GOLDEN OF THIS DEPLOYMENT'S HOLDS IN THE STORE (#516 stage 4): read with no VMM running, so
+		// a golden from before its disk was read, a retired one and a runner's are measured too. A listing
+		// that measured nothing it could record leaves the store to another host at the wire.
+		recorded := measures &&
+			c.recordListing(ctx, n.Name, target.Incarnation, target.LedgerEpoch, n.Store, listedAt, unread, owed,
+				res.Workspace.Disks)
+
+		if recorded {
+			measured[n.Store] = true
+		}
+
+		// A STORE'S RECLAIM IS DONE BY ONE HOST THAT DOES IT WHOLE: another is tried after one that failed.
+		if reclaimed[n.Store] {
+			continue
 		}
 
 		var reclaim []string
@@ -2124,11 +2373,13 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 		}
 
 		if len(reclaim) == 0 {
+			reclaimed[n.Store] = true
+
 			continue
 		}
 
 		res, _, err = c.Ask(ctx, n.Name, nodeapi.CommandGoldenReclaim,
-			nodeapi.WorkspaceCommand{Builders: reclaim}, nodeplane.WorkspaceDispatch{})
+			nodeapi.WorkspaceCommand{Builders: reclaim, Store: n.Store}, nodeplane.WorkspaceDispatch{})
 		if err != nil {
 			errs = append(errs, err)
 
@@ -2142,7 +2393,13 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 
 		if !res.OK {
 			errs = append(errs, fmt.Errorf("reclaim on %s: %s", n.Name, res.Error))
+
+			continue
 		}
+
+		reclaimed[n.Store] = !slices.ContainsFunc(reclaim, func(b string) bool {
+			return !slices.Contains(res.Workspace.Reclaimed, b)
+		})
 	}
 
 	return errors.Join(errs...)
@@ -2258,10 +2515,24 @@ func (c *Controller) firstLeftAlone(store, builder string) bool {
 // measured case, has ended by then.
 const agentRetryAfter = 30 * time.Second
 
-// agentRetry is a suspension asked again once: the request it repeats (who asked it and whether it
-// ends the holders of its home), when it is due, the workspace's epoch and last use once its
-// refusal was recorded, which anything asked of it or done with it since moves (a request, an
-// agent's start, a task, a preview's use), and whether it was asked.
+// guestRetryBound is how long from its first refusal a suspension its node refused because nothing
+// in the guest listened at its barrier yet is asked again (#2186): a guest just started or just
+// recovered has its checkout service up within seconds, and no retry is asked past this; the
+// suspension is then refused for good, said.
+const guestRetryBound = 10 * time.Minute
+
+// guestRetryAfter is how long after its attempt'th refusal a not-ready guest's suspension is asked
+// again: 5 s, doubling, to a minute at most.
+func guestRetryAfter(attempt int) time.Duration {
+	return min(5*time.Second<<min(max(attempt, 1)-1, 4), time.Minute)
+}
+
+// agentRetry is a suspension asked again: the request it repeats (who asked it and whether it ends
+// the holders of its home), when it is due, the workspace's epoch and last use once its refusal was
+// recorded, which anything asked of it or done with it since moves (a request, an agent's start, a
+// task, a preview's use), and whether it was asked. One refused for its coding agent is asked once;
+// one refused because its guest was not ready (guest) is asked, backing off by its attempt, while
+// within guestRetryBound of its first refusal (first).
 type agentRetry struct {
 	due        time.Time
 	by         string
@@ -2269,52 +2540,124 @@ type agentRetry struct {
 	epoch      int64
 	used       string
 	asked      bool
+	guest      bool
+	first      time.Time
+	attempt    int
+}
+
+// refusedFor is a refusal's reason as a log line says it, from AbortedFor's closed set.
+func refusedFor(why string) string {
+	switch why {
+	case nodeapi.AbortedForAgent:
+		return "agent"
+	case nodeapi.AbortedForGuest:
+		return "guest"
+	default:
+		return "other"
+	}
+}
+
+// reason is what a retry's log lines say it was refused for.
+func (r agentRetry) reason() string {
+	if r.guest {
+		return "its guest was not ready to be suspended"
+	}
+
+	return "its workspace's coding agent did not end in time"
 }
 
 // noteSuspendRefused records what ws's refused suspension leaves to ask: the retry it was is spent,
 // whatever its refusal, since while a retry's request is outstanding no other suspension can be
 // recorded; any other refusal replaces a retry held for an earlier one, since the request it
 // answered is the newer word, and is asked again once, a little later, only when its guest refused
-// it for the coding agent.
+// it for the coding agent. One its node refused because the guest was not ready (#2186) is asked
+// again, backing off, while within guestRetryBound of its first such refusal, and then refused for
+// good; a retry of it its guest refused for the coding agent has the agent's one retry still.
 func (c *Controller) noteSuspendRefused(ctx context.Context, ws workspace.Workspace, why string) {
 	c.retryMu.Lock()
 	prior, held := c.agentRetries[ws.ID]
 	delete(c.agentRetries, ws.ID)
 	c.retryMu.Unlock()
 
-	if held && prior.asked {
+	guest := why == nodeapi.AbortedForGuest
+
+	// A GUEST NOT READY GOES ON BEING ASKED (#2186), its retry's own refusal for the same reason the
+	// next attempt, within its bound. A REFUSAL OF A NEWER REQUEST, while a retry is held unasked,
+	// begins a chain of its own.
+	continued := guest && held && prior.guest && prior.asked
+
+	// A GUEST THAT CAME UP TO REFUSE FOR ITS AGENT has the agent's one retry still, the case #1682
+	// measured being a guest whose agent had only just started.
+	handoff := why == nodeapi.AbortedForAgent && held && prior.guest && prior.asked
+
+	// ANY OTHER RETRY'S REFUSAL IS THE LAST WORD, said.
+	if held && prior.asked && !continued && !handoff {
+		c.log.Warn("a suspension asked again was refused again; it is not asked again", "workspace", ws.ID,
+			"first_refused_for", prior.reason(), "refused_for", refusedFor(why))
+
 		return
 	}
 
-	if why != nodeapi.AbortedForAgent {
+	if why != nodeapi.AbortedForAgent && !guest {
+		return
+	}
+
+	r := agentRetry{by: ws.RequestedBy, endHolders: ws.RequestEndHolders, guest: guest, first: c.now(), attempt: 1}
+	if continued {
+		r.first, r.attempt = prior.first, prior.attempt+1
+	}
+
+	wait := agentRetryAfter
+	if guest {
+		wait = guestRetryAfter(r.attempt)
+	}
+
+	// PAST ITS BOUND, REFUSED FOR GOOD AND SAID: the request its owner made is not kept for ever, and
+	// no retry is asked once its bound has passed.
+	if guest && c.now().Add(wait).After(r.first.Add(guestRetryBound)) {
+		c.log.Warn("a suspension was refused: its guest was not ready to be suspended within the bound; it is not "+
+			"asked again", "workspace", ws.ID, "bound", guestRetryBound, "attempts", r.attempt)
+
 		return
 	}
 
 	// THE EPOCH ITS REFUSAL LEFT: a workspace that cannot be read now is asked nothing again.
 	after, err := c.alloc.Workspace(ctx, ws.ID)
 	if err != nil {
-		c.log.Warn("a suspension refused because its workspace's coding agent did not end in time is not asked "+
-			"again: the workspace could not be read", "workspace", ws.ID, "error", err)
+		c.log.Warn("a suspension refused because "+r.reason()+" is not asked again: the workspace could not be read",
+			"workspace", ws.ID, "error", err)
 
 		return
 	}
+
+	// A USE MADE WHILE A RETRY'S REQUEST WAS OUTSTANDING (a task, an agent's start, a preview's use,
+	// none of which waits on a request) overtook it as one made between retries does: the chain goes on
+	// only from the use the retry's own request left, read once it was recorded (askRetry).
+	if (continued || handoff) && after.LastActivityAt != prior.used {
+		c.log.Info("a suspension asked again was refused again and its workspace was used meanwhile; it is not "+
+			"asked again", "workspace", ws.ID, "refused_for", refusedFor(why))
+
+		return
+	}
+
+	r.epoch, r.used = after.Epoch, after.LastActivityAt
+	r.due = c.now().Add(wait)
 
 	c.retryMu.Lock()
 	if c.agentRetries == nil {
 		c.agentRetries = map[string]agentRetry{}
 	}
 
-	c.agentRetries[ws.ID] = agentRetry{due: c.now().Add(agentRetryAfter), by: ws.RequestedBy,
-		endHolders: ws.RequestEndHolders, epoch: after.Epoch, used: after.LastActivityAt}
+	c.agentRetries[ws.ID] = r
 	c.retryMu.Unlock()
 
-	c.log.Info("a suspension was refused because its workspace's coding agent did not end in time; it is "+
-		"asked again once", "workspace", ws.ID, "after", agentRetryAfter)
+	c.log.Info("a suspension was refused because "+r.reason()+"; it is asked again", "workspace", ws.ID,
+		"after", wait, "attempt", r.attempt)
 }
 
-// retrySuspends asks again each suspension due its one retry, while its workspace still runs and
-// nothing has been asked of it since its refusal, and forgets each retry once its request was
-// answered or the workspace was overtaken.
+// retrySuspends asks again each suspension due a retry, while its workspace still runs and nothing
+// has been asked of it since its refusal, and forgets each retry once its request was answered or
+// the workspace was overtaken.
 func (c *Controller) retrySuspends(ctx context.Context) error {
 	c.retryMu.Lock()
 	ids := make([]string, 0, len(c.agentRetries))
@@ -2352,6 +2695,12 @@ func (c *Controller) retrySuspends(ctx context.Context) error {
 			// refusal, whenever its host answers, is known as the retry's own.
 			if ws.Request != workspace.RequestSuspend {
 				c.forgetRetry(id)
+
+				// ONE WHOSE REQUEST IS GONE WITH NOTHING ASKED SINCE is said as it is forgotten.
+				if ws.State == workspace.StateRunning && ws.Request == workspace.RequestNone {
+					c.log.Info("a suspension asked again has no request any more; it is not asked again",
+						"workspace", id)
+				}
 			}
 		case ws.State != workspace.StateRunning || ws.Request != workspace.RequestNone || ws.Epoch != r.epoch ||
 			ws.LastActivityAt != r.used:
@@ -2373,8 +2722,7 @@ func (c *Controller) retrySuspends(ctx context.Context) error {
 // is the retry's own, never retried again, and one that did not leaves no request, which forgets it.
 func (c *Controller) askRetry(ctx context.Context, id string, r agentRetry) {
 	if err := c.alloc.RequestSuspend(ctx, id, r.by, r.endHolders); err != nil {
-		c.log.Warn("a suspension refused because its workspace's coding agent did not end in time was not asked "+
-			"again", "workspace", id, "error", err)
+		c.log.Warn("a suspension refused because "+r.reason()+" was not asked again", "workspace", id, "error", err)
 
 		if errors.Is(err, alloc.ErrWorkspaceRefused) {
 			c.forgetRetry(id)
@@ -2383,13 +2731,19 @@ func (c *Controller) askRetry(ctx context.Context, id string, r agentRetry) {
 		}
 	}
 
+	// THE USE ITS OWN REQUEST LEFT, a request being recorded as its workspace's use: what its
+	// refusal is held to. One that cannot be read leaves the use before it, which its refusal then
+	// finds moved, and goes on no further.
+	if after, err := c.alloc.Workspace(ctx, id); err == nil {
+		r.used = after.LastActivityAt
+	}
+
 	c.retryMu.Lock()
 	r.asked = true
 	c.agentRetries[id] = r
 	c.retryMu.Unlock()
 
-	c.log.Info("a suspension refused because its workspace's coding agent did not end in time was asked again",
-		"workspace", id)
+	c.log.Info("a suspension refused because "+r.reason()+" was asked again", "workspace", id)
 }
 
 // forgetRetry forgets id's retry.
@@ -2496,4 +2850,89 @@ func (c *Controller) pruneSuspendPaces(open []workspace.Workspace) {
 			delete(c.suspendPaces, id)
 		}
 	}
+}
+
+// recordListing records what node's process incarnation of registration epoch said listing store at a wire
+// that says each golden family's size, at listedAt (#516 stage 4): the size of each family of this
+// deployment's it found, that each of unread, read before it was asked, is still unread, that each of owed,
+// read before it was asked, whose family it does not hold is gone (#516 stage 4b), and
+// that the store was listed, which holds its goldens to the limit from then on. A size past what a disk can
+// be is left out, as one not read. It says whether it recorded it; nothing it could not write decides
+// anything: it is said, and asked again.
+func (c *Controller) recordListing(ctx context.Context, node, incarnation string, epoch int64, store string,
+	listedAt time.Time, unread []string, owed []alloc.FailedFamily, disks []nodeapi.GoldenDisk,
+) bool {
+	sizes := map[string]int64{}
+
+	// EVERY FAMILY THE LISTING NAMED, WHATEVER DEPLOYMENT IT SAID (#516 stage 4b): one the store could not open says
+	// none, and is still there; a failed build's still there owes its proof, even one whose builder runs.
+	listed := make([]string, 0, len(disks))
+
+	for i := range disks {
+		d := &disks[i]
+		listed = append(listed, d.Builder)
+
+		if d.Deployment == c.deployment && alloc.BelievableRootBytes(d.Bytes) {
+			sizes[d.Builder] = max(sizes[d.Builder], d.Bytes)
+		}
+	}
+
+	recorded, err := c.alloc.RecordStoreListing(ctx, node, incarnation, epoch, store, listedAt, unread, owed, listed,
+		sizes)
+	if err != nil {
+		c.log.Warn("could not record what a store's listing said its goldens hold", "store", store, "node", node,
+			"error", err)
+
+		return false
+	}
+
+	if !recorded {
+		c.log.Info("left a store's listing unrecorded: its node has registered since, or serves another store",
+			"store", store, "node", node)
+	}
+
+	return recorded
+}
+
+// wholeListing refuses a listing of golden families any of which names no builder's family (#516 stage 4b): a
+// builder is a compute's id, 32 lower-case hex digits, and an answer naming anything else is not one whose
+// absences prove anything.
+func wholeListing(disks []nodeapi.GoldenDisk) error {
+	for i := range disks {
+		if !isComputeID(disks[i].Builder) {
+			return fmt.Errorf("it named a golden family %q that is no builder's", disks[i].Builder)
+		}
+	}
+
+	return nil
+}
+
+// isComputeID says whether s has the shape a compute's id has: 32 lower-case hex digits.
+func isComputeID(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+
+	return true
+}
+
+// failUnlaunched fails g's build, refused before its launch was sent to b's node, with detail. A builder never
+// handed to a node started nothing (#516 stage 4c): it is refused and its golden failed owing nothing, so a
+// reservation it took ends with it rather than wait on a listing a host below the wire may never make. One
+// already launching may have started, and is failed the conservative way.
+func (c *Controller) failUnlaunched(ctx context.Context, g workspace.Golden, b workspace.Compute, detail string) error {
+	if b.Phase == workspace.PhasePlaced {
+		err := c.alloc.FailPlacedGoldenBuild(ctx, b.ID, b.Epoch, detail)
+		if !errors.Is(err, alloc.ErrBadTransition) {
+			return err
+		}
+	}
+
+	return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, detail)
 }

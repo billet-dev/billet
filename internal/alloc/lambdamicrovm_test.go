@@ -195,3 +195,64 @@ func TestASessionPastAMicroVMsLifeIsRefused(t *testing.T) {
 		t.Error("a firecracker host is held to a MicroVM's life")
 	}
 }
+
+// A LISTED SESSION WAITS ON A LAMBDA-MICROVM GOLDEN'S HOST AS IT STARTS (#2279), whatever else the
+// fleet holds: with a ready host of another kind enforcing lists (so the session's list is enforced
+// somewhere), the golden's own host registered again not yet running sessions is a wait, and so is
+// that host running them again before its fingerprint for the golden is asked; once it is, the
+// session is placed there.
+func TestAListedSessionWaitsOnItsGoldensHostAsItStarts(t *testing.T) {
+	t.Parallel()
+
+	a, epoch := newLambdaMicroVMAllocator(t)
+	g := publishedBrowserGolden(t, a, epoch)
+	ctx := t.Context()
+	app := newApp(t, a)
+
+	listed := aSessionRequest(app, g)
+	listed.AllowedHosts = []string{"example.com"}
+
+	// A READY HOST OF ANOTHER KIND enforces lists, and runs no lambda-microvm golden.
+	registerBrowserHost(t, a, "ready", BrowserHostsWireVersion, 8, true)
+
+	again := func(browsers bool) int64 {
+		t.Helper()
+
+		reg := testRegistration(wsHost, config.ProviderLambdaMicroVM)
+		reg.VCPU, reg.Memory = 8, 16*config.GiB
+		reg.WireMax, reg.WireVersion = BrowserHostsWireVersion, BrowserHostsWireVersion
+		reg.BuildsGoldens, reg.GoldenStore, reg.RunsBrowsers = true, wsStore, browsers
+
+		next, err := a.RegisterNode(ctx, reg)
+		if err != nil {
+			t.Fatalf("RegisterNode: %v", err)
+		}
+
+		return next
+	}
+
+	waits := func(what string) {
+		t.Helper()
+
+		_, _, err := a.CreateBrowserSession(ctx, listed)
+		if !errors.Is(err, ErrBrowserHostStarting) || !errors.Is(err, ErrNoCapacity) ||
+			errors.Is(err, ErrNoEnforcingHost) || errors.Is(err, ErrAllowedHostsNotEnforced) {
+			t.Errorf("%s: a listed session answered %v, want ErrBrowserHostStarting as no room", what, err)
+		}
+	}
+
+	again(false)
+	waits("its host registered again, not yet running sessions")
+
+	next := again(true)
+	waits("its host running sessions again, its fingerprint not yet asked")
+
+	if err := a.RecordNodeFingerprint(ctx, wsHost, next, g.FingerprintKey(), g.Evidence.Fingerprint); err != nil {
+		t.Fatalf("RecordNodeFingerprint: %v", err)
+	}
+
+	if _, cmp, err := a.CreateBrowserSession(ctx, listed); err != nil || cmp.Node != wsHost {
+		t.Errorf("once its fingerprint is asked, a listed session answered %v on %q, want it placed on %s", err,
+			cmp.Node, wsHost)
+	}
+}

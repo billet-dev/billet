@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 127
+	Version = 139
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1618,7 +1618,182 @@ const (
 	// REPORTED, NEVER REFUSED: a node below it ignores the field and destroys by the compute's
 	// name, as every node did, and the name is the compute's own. MinVersion does not move.
 	VersionBrowserTeardown = 127
+
+	// VersionSuspendGuestNotReady is the version from which an aborted suspend's answer says its
+	// node never reached the guest's barrier because nothing in the guest listened there yet
+	// (WorkspaceResult.AbortedFor, AbortedForGuest, #2186): a guest just started, or just recovered,
+	// whose checkout service is not up. The plane keeps such a suspension and asks it again, backing off, until
+	// a bound from its first refusal, rather than dropping its owner's request.
+	//
+	// REPORTED, NOT REFUSED: a node says it only to a plane at it, and below it says the abort with
+	// no reason, which such a plane reads as any other refusal and asks nothing again, as before.
+	// MinVersion does not move.
+	VersionSuspendGuestNotReady = 128
+
+	// VersionWorkspaceStack is the version from which a node opens a relay stream to what a
+	// workspace's guest says became of its application's stack (StreamWorkspaceStack, #518):
+	// the guest's agent-state service's `stack` request, answered with gueststack's record.
+	//
+	// REPORTED BELOW IT, never refused: the plane opens the stream only on a process at it, a
+	// node below it refusing the kind as unknown, which the plane reads as could-not-tell
+	// (node_too_old), never as a stack that did not start. Nothing else changes. MinVersion does
+	// not move.
+	VersionWorkspaceStack = 129
+
+	// VersionHomeEmpty is the version from which a node that attaches EFS homes empties one
+	// owner's home through that owner's own access point (CommandHomeEmpty, #1465), for a
+	// removal the ledger admitted: WorkspaceCommand.HomeEmpty names the home, and
+	// WorkspaceResult.HomeEmptied answers what became of it.
+	//
+	// REFUSED BELOW IT: the plane sends the command to no process below it, and a node below
+	// it refuses the kind as unknown; its answer is sent only to a plane that asked it.
+	// MinVersion does not move.
+	VersionHomeEmpty = 130
+
+	// VersionWorkspaceVolumeBytes is the version from which a registration says the size its
+	// node creates a workspace's checkout at (WorkspaceCapability.VolumeBytes, #516), which the
+	// plane records on the node, and a started launch's or fork's answer says the size it read
+	// from the checkout's device (WorkspaceResult.CheckoutBytes), which the plane records as the
+	// workspace's charge in the transaction that marks its compute running: a checkout is
+	// created by whichever VMM first claims it, at that node's size then, and never resized.
+	//
+	// REPORTED, NEVER REFUSED: below it the plane records neither, and a workspace started there
+	// is charged a size the ledger cannot tell, which is never read as none; an answer's size from
+	// a process below it is not believed. A node that runs workspaces sends the registration's
+	// field before any version is negotiated, which an older plane's strict decoder refuses, so
+	// such a node is upgraded after its plane; one that runs none omits it. MinVersion does not
+	// move.
+	VersionWorkspaceVolumeBytes = 131
+
+	// VersionInventoryDated is the version from which an inventory is dated on the plane's
+	// clock, by a cause, never by when it arrived (#1163): a registration's and every
+	// reconciliation's answer carries the plane's time as a marker (ListedAfter), and a
+	// reconciliation carries back the newest marker its process held before it began the list.
+	// A list is taken after the moment its marker names, so the plane judges what it omits as
+	// absent from then, which is never later than it was taken: a marker can only make a date
+	// early, which delays a release, never late, which would sell a running machine's slot.
+	//
+	// UNDATED AT IT FREES NOTHING: a process at it that sends no marker the plane gave (none, one
+	// it cannot read, another plane's, which names another issuer, or one later than its own
+	// clock) frees nothing from absence; a registration's own list, taken before any marker of its
+	// registration, frees nothing either. Below it the plane dates a list by its arrival, as it
+	// always did. The plane's strict decoder refuses the request's field below it, so a node sends
+	// it only at it; a sweep command carries its marker at every version, which an older node,
+	// decoding a command leniently, ignores. MinVersion does not move.
+	VersionInventoryDated = 132
+
+	// VersionPredecessorCustody is the version from which a superseded recovery may prove that a
+	// lease another process of this node was given is this host's own (#2332), so a process
+	// superseded before its recovery holds what a crashed predecessor on its host left running.
+	//
+	// THE PROOF IS A SECRET, NEVER AN INCARNATION, which logs, status and the ledger show: every
+	// process mints a custody secret kept only in its host's root-only custody file, beside its
+	// ending record and never in it, and sends its SHA-256 at registration in HeaderCustodyHash,
+	// which the plane records, by node and incarnation, on what it gives that process. A recovery's
+	// proved claim (ClaimCustodyRequest.ProvedOnly) names its host's earlier processes' secrets
+	// (Predecessors), and the plane moves a lease to the claimant only where one of them hashes to the
+	// hash its owner registered with and that owner is not the node's current process; a proved claim
+	// moves nothing else, as the claim of what a process holds would. What it proves is a lease's host,
+	// for a claim: the lease routes admit a request naming the owner's incarnation, as they always did.
+	//
+	// The header is sent at every version, which an older plane ignores, so an older plane is
+	// reported: it records no hash, and refuses a proved claim, whose refusal is the answer, never a
+	// plain claim sent in its place. The claim of what a process holds carries no secret. An older node
+	// sends neither, and a plane at it behaves as below it. MinVersion does not move.
+	VersionPredecessorCustody = 133
+
+	// VersionRootBytes is the version from which a find of a running VMM answers the size of the
+	// root disk it holds, read from its device (WorkspaceResult.RootBytes, #516): a workspace's or a
+	// golden build's root, a clone of its golden's disk, which a restore never resizes, so the plane
+	// records it as that golden's disk size, every workspace of the golden's root charge.
+	//
+	// A golden build's capture answers the size of its builder's root too.
+	//
+	// REPORTED, NEVER REFUSED: below it a find answers no size, which the plane reads as one it cannot
+	// tell, and the node's client drops the field. MinVersion does not move; under a storage limit a
+	// repository's or the base golden is built only on a host at it (alloc.RootBytesGoldenWireVersion).
+	VersionRootBytes = 134
+
+	// VersionGoldenStorage is the version from which a host of a store says the size of each golden
+	// family it lists (GoldenDisk.Bytes, #516 stage 4), its disk's generation as the store provisioned
+	// it: what a golden is charged against server.workspaces.max_storage once it is read, and the listing
+	// that, once a host at it made one of a store, holds that store's goldens to the limit. From it a host
+	// reclaims a golden family only from the store CommandGoldenReclaim names (WorkspaceCommand.Store), so
+	// a golden's removal, which ends its charge, is proved only of its own store.
+	//
+	// REPORTED, NEVER REFUSED: below it a family says no size, and the node's client drops the field; a
+	// store listed only below it holds none of its goldens to the limit yet. MinVersion does not move.
+	VersionGoldenStorage = 135
+
+	// VersionGoldenListingProof is the version from which a host's listing of its store's golden families
+	// (CommandGoldenDisks) is held to the store the plane names (WorkspaceCommand.Store), its provider's store
+	// identity read before and after the enumeration, and says it was whole (WorkspaceResult.Listed): a family
+	// such a listing does not hold is gone from that store, what a failed golden's charge ends on (#516 stage
+	// 4b).
+	//
+	// REPORTED, NEVER REFUSED: below it a listing names no store it was held to and says nothing whole, and the
+	// node's client drops the field; the plane measures from it as at VersionGoldenStorage and settles nothing
+	// from it. MinVersion does not move.
+	VersionGoldenListingProof = 136
+
+	// VersionGoldenRootHold is the version from which a golden build's node holds its root to what the build
+	// reserved and to the store it was placed in (WorkspaceCommand.RootHeld, RootReserved and Store, #516 stage
+	// 4c): before anything is cloned, it refuses a root past the reservation, a store other than the one named,
+	// or a root whose size it cannot read, answering nothing started with a closed reason
+	// (WorkspaceResult.RootRefused) and, for a root past its reservation, what that root needs and the
+	// generation it resolved. Under server.workspaces.max_storage a build is admitted against the limit only on
+	// a node at it.
+	//
+	// REPORTED, NEVER REFUSED: below it a node holds nothing, the node's client drops the result's fields, and
+	// the plane admits no build placed there, charging it from its capture. MinVersion does not move.
+	VersionGoldenRootHold = 137
+
+	// VersionLostRootDiscard is the version from which a node discards, by the compute's name, the root disk a
+	// lost host left in the store it shares (CommandLostRootDiscard, #2336).
+	//
+	// NEVER SENT BELOW IT: an older node knows no such command, and the disk stays owed until a host of its store
+	// at it is in contact. MinVersion does not move.
+	VersionLostRootDiscard = 138
+
+	// VersionClaimQuestion is the version from which the plane may answer a report of a host's upgrade
+	// claim with a question (UpgradeClaimResponse.Question), and the node, having it, reads its host's claim
+	// again and reports it with the question beside it (UpgradeClaimRequest.Answers): the proof an idle stop
+	// needs that a claim was read after its cordon (#2346), which no arrival time or clock gives.
+	//
+	// REPORTED, NEVER REFUSED: below it a node is asked nothing and its client drops the member, and an idle
+	// stop reads its claim as could-not-tell, which keeps the host up; a rollout's use of the claim is
+	// unchanged. MinVersion does not move.
+	VersionClaimQuestion = 139
 )
+
+// FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id
+// and its time, UTC to the nanosecond, as issuer@time.
+//
+// THE ISSUER, so a plane dates a list only by a marker on its own clock: one another controller
+// gave before a failover is on that controller's clock, which may run ahead of this one's, and
+// would date a list late by the difference.
+func FormatListedAfter(issuer string, t time.Time) string {
+	return issuer + "@" + t.UTC().Format(time.RFC3339Nano)
+}
+
+// ParseListedAfter reads a marker FormatListedAfter wrote, its issuer and its time, and answers
+// false for anything else, an empty one included: a marker that cannot be read dates nothing.
+func ParseListedAfter(s string) (string, time.Time, bool) {
+	issuer, at, found := strings.Cut(s, "@")
+	if !found || issuer == "" || len(issuer) > maxMarkerIssuer {
+		return "", time.Time{}, false
+	}
+
+	t, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil || t.IsZero() {
+		return "", time.Time{}, false
+	}
+
+	return issuer, t.UTC(), true
+}
+
+// maxMarkerIssuer bounds a marker's issuer, a plane's id.
+const maxMarkerIssuer = 64
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,
 // the snapshot its node publishes it under, and the evidence its builder recorded, which the node
@@ -1627,6 +1802,16 @@ type RunnerGolden struct {
 	ID       string           `json:"id"`
 	Snapshot string           `json:"snapshot"`
 	Evidence SnapshotEvidence `json:"evidence"`
+}
+
+// RunnerGoldenWire is the oldest wire whose process restores a runner golden built at disk (#1895), zero being its
+// image's own size: what a launch's delivery drops a golden below, and what a golden's holder must speak to be one.
+func RunnerGoldenWire(disk config.ByteSize) int {
+	if disk > 0 {
+		return VersionGoldenDisk
+	}
+
+	return VersionRunnerGolden
 }
 
 // StartReport is how a launch's runner started (#939): restored from the golden its launch named,
@@ -1650,14 +1835,29 @@ const (
 	StartColdNoRestorer = "no_restorer"
 )
 
-// AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end
-// within its bound (#1682): the one reason WorkspaceResult.AbortedFor names.
-const AbortedForAgent = "agent"
+// The reasons WorkspaceResult.AbortedFor names, a closed set.
+const (
+	// AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end
+	// within its bound (#1682).
+	AbortedForAgent = "agent"
+	// AbortedForGuest is an aborted suspend its node never asked of the guest's barrier because
+	// nothing in the guest listened there yet (#2186), from VersionSuspendGuestNotReady.
+	AbortedForGuest = "guest"
+)
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often
 // enough that a claim an operator's resume released stops refusing a retry within
 // a minute, and a report the plane writes to its ledger only when it changes.
 const UpgradeClaimEvery = 30 * time.Second
+
+// UpgradeClaimAsked is how often a node reports it while the plane asks a question of it
+// (VersionClaimQuestion), so each proof after a stop's first costs seconds; and ClaimQuestionFor is
+// how long the plane goes on asking one that nobody renews, after which the node's reports go back
+// to their ordinary cadence.
+const (
+	UpgradeClaimAsked = 2 * time.Second
+	ClaimQuestionFor  = 2 * time.Minute
+)
 
 // Range is the span of wire versions a build speaks, inclusive at both ends.
 type Range struct {
@@ -1995,6 +2195,10 @@ type RegisterResponse struct {
 	// the node says, at its next registration, whether it holds (RegisterRequest.Images,
 	// #1544). Absent at that version is a catalogue naming none.
 	GuestImages []string `json:"guest_images,omitempty"`
+	// ListedAfter is the plane's time as it answered, from VersionInventoryDated: the marker
+	// the node's next reconciliation carries back if it is the newest the process holds when it
+	// begins its list.
+	ListedAfter string `json:"listed_after,omitempty"`
 }
 
 // HeaderIncarnation carries the node process's identity on every request.
@@ -2004,6 +2208,12 @@ type RegisterResponse struct {
 // registration is where an incarnation is CLAIMED; this is how each later
 // request proves it is still the process that claimed it.
 const HeaderIncarnation = "Billet-Incarnation"
+
+// HeaderCustodyHash is a registration's custody hash (VersionPredecessorCustody): the hex SHA-256
+// of the registering process's custody secret, which the plane records on what it gives that
+// process, so a later process of this host may prove a lease it left is the host's own. A header,
+// so an older plane, which reads none it does not know, registers the node as it always did.
+const HeaderCustodyHash = "Billet-Custody-Hash"
 
 // HeaderChannelDial carries, on a relay channel's dial, the dialling process's own
 // number for it: one more than its last dial, from 1. THE NODE NUMBERS IT, before the
@@ -2065,6 +2275,11 @@ type Command struct {
 	// association legible on the wire and lets the recording transaction refuse a
 	// result for a barrier a waiter has since replaced.
 	BarrierID string `json:"barrier_id,omitempty"`
+	// ListedAfter is, on a sweep, the plane's time as it queued the command (#1163): the node
+	// lists only once the command reaches it, so its list is known to be taken after it, and the
+	// node holds it as its marker (ReconcileRequest.ListedAfter) when it is newer than the one it
+	// holds. An older node ignores it.
+	ListedAfter string `json:"listed_after,omitempty"`
 	// RequestID is what a destroy names. Destroy is by request rather than by
 	// lease because it must work for compute whose lease is already gone.
 	RequestID int64 `json:"request_id,omitempty"`
@@ -2574,6 +2789,17 @@ type UpgradeClaimRequest struct {
 	FromVersion string `json:"from_version,omitempty"`
 	ToVersion   string `json:"to_version,omitempty"`
 	Reason      string `json:"reason,omitempty"`
+	// Answers is the plane's question this claim was read after the node had
+	// (VersionClaimQuestion), empty where it was asked none.
+	Answers string `json:"answers,omitempty"`
+}
+
+// UpgradeClaimResponse is the plane's answer to a report where it asks something
+// (VersionClaimQuestion); with nothing to ask it answers no body.
+type UpgradeClaimResponse struct {
+	// Question is to be carried by a claim read after this is received, never by one
+	// already read.
+	Question string `json:"question,omitempty"`
 }
 
 // MemoryGuard is a node's memory guard as its registration states it (#754).

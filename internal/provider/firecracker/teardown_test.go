@@ -28,6 +28,8 @@ func TestTeardownStopsBeforeItDestroysAnything(t *testing.T) {
 
 	h := newHarness(t)
 	h.launch(t)
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	j := h.p.jailFor(theInstance)
 
@@ -67,6 +69,8 @@ func TestAMicroVMThatCouldNotBeStoppedStaysInTheInventory(t *testing.T) {
 
 	h := newHarness(t)
 	h.launch(t)
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	if err := os.WriteFile(h.p.jailFor(theInstance).pidFile(), []byte("nonsense"), 0o600); err != nil {
 		t.Fatalf("stage a corrupt pid file: %v", err)
@@ -326,6 +330,8 @@ func TestAVMMThatIgnoresSIGTERMIsKilled(t *testing.T) {
 	if _, err := h.p.Launch(t.Context(), aSpec()); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	if pid == 0 {
 		t.Fatal("no stand-in vmm was started")
@@ -376,6 +382,8 @@ func TestAPidBilletCannotVerifyIsNeverKilled(t *testing.T) {
 	if _, err := h.p.Launch(t.Context(), aSpec()); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	if _, err := h.p.Destroy(t.Context(), theInstance); err == nil {
 		t.Fatal("Destroy reported success although it could not verify the vmm's pid")
@@ -714,6 +722,8 @@ func TestDestroySendsAJailedVMMSIGKILLAlone(t *testing.T) {
 
 	h := newHarness(t)
 	h.launch(t)
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	vmm := withRecordedVMM(h, func(_ int, dead bool) (bool, error) { return !dead, nil })
 
@@ -739,6 +749,8 @@ func TestAnUnanswerableCheckWithTheHandleHeldKillsNothing(t *testing.T) {
 
 	h := newHarness(t)
 	h.launch(t)
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	vmm := withRecordedVMM(h, func(check int, dead bool) (bool, error) {
 		if check == 2 {

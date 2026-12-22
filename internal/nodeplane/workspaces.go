@@ -35,6 +35,9 @@ type WorkspaceTarget struct {
 	Provider    config.ProviderKind
 	// Homes are the homes backends the registered process said it attaches.
 	Homes []string
+	// Store is the store the registered process said its goldens are in (#2397), "" for none, placeable or not:
+	// a cordoned host's as much as another's.
+	Store string
 }
 
 // ServesHome reports whether the process said it attaches the homes backend kind.
@@ -58,7 +61,7 @@ func (p *Plane) WorkspaceTargetOf(name string) (WorkspaceTarget, bool) {
 
 	return WorkspaceTarget{
 		Node: n.name, Incarnation: n.incarnation, LedgerEpoch: n.ledgerEpoch, Wire: n.wireVersion,
-		Provider: n.provider, Homes: slices.Clone(n.homes),
+		Provider: n.provider, Homes: slices.Clone(n.homes), Store: n.goldenStore,
 	}, true
 }
 
@@ -282,6 +285,9 @@ func (p *Plane) WorkspaceCommand(
 		}
 	case nodeapi.CommandWorkspaceFork, nodeapi.CommandWorkspaceView, nodeapi.CommandWorkspaceReleaseView:
 		pend.minWire = max(pend.minWire, nodeapi.VersionWorkspaceSuspends)
+	case nodeapi.CommandLostRootDiscard:
+		// ONLY TO A PROCESS THAT KNOWS IT (VersionLostRootDiscard, #2336), whichever caller forgot to say so.
+		pend.minWire = max(pend.minWire, nodeapi.VersionLostRootDiscard)
 	case nodeapi.CommandWorkspaceDiscard:
 		// A DISCARD KEEPING ITS CHECKOUT ONLY TO A PROCESS THAT KEEPS IT (VersionDiscardKeepVolume,
 		// #1688): an older one would drop the asking unread and discard the checkout a recovery
@@ -306,6 +312,14 @@ func (p *Plane) WorkspaceCommand(
 
 	// A BROWSER SESSION'S START ONLY AT A SITE server.browsers.sites NAMES, as placement chose.
 	pend.needsBrowserSite = kind == nodeapi.CommandBrowserLaunch
+
+	// AND WHAT IS OF A GOLDEN, ONLY ON THE GOLDEN'S STORE (#2397).
+	switch kind {
+	case nodeapi.CommandBrowserLaunch, nodeapi.CommandGoldenBuild, nodeapi.CommandGoldenFetch,
+		nodeapi.CommandGoldenShare, nodeapi.CommandNodeFingerprint:
+		pend.needsStore = body.Store
+	default:
+	}
 
 	// A BROWSER SESSION ONLY TO A PROCESS THAT KNOWS ONE (VersionBrowserSessions, #1022), an
 	// older one ignoring its Browser and starting nothing it could answer for; AND THAT REFUSES
@@ -813,6 +827,13 @@ func negotiatedWorkspaces(capability *nodeapi.WorkspaceCapability, negotiated in
 		out.Homes = slices.DeleteFunc(slices.Clone(out.Homes), func(h nodeapi.HomeBackend) bool {
 			return h.Kind == config.HomesCephFS
 		})
+	}
+
+	// A CHECKOUT'S SIZE ONLY AT THE WIRE THAT SAYS IT (VersionWorkspaceVolumeBytes, #516), and
+	// only from a node that runs workspaces: below it, or negative, it says none, which the
+	// ledger records as a size it cannot tell.
+	if negotiated < nodeapi.VersionWorkspaceVolumeBytes || !out.Runs || out.VolumeBytes < 0 {
+		out.VolumeBytes = 0
 	}
 
 	return out

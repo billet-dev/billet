@@ -90,6 +90,8 @@ func (mtlsStore) RecordLeaseGitHubTarget(context.Context, string, int64, string)
 
 func (mtlsStore) LeaseGitHubTarget(context.Context, string) (string, error) { return "", nil }
 
+func (mtlsStore) RecordLeaseScaleSet(context.Context, string, int64, int64) error { return nil }
+
 func (m mtlsStore) MarkDeregistered(context.Context, string) error { return nil }
 
 func (mtlsStore) RecordLeaseUsage(context.Context, string, int64, alloc.JobUsage, *alloc.UsageSeries) error {

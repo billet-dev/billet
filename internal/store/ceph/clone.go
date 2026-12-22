@@ -105,9 +105,28 @@ func (c *Client) ResolveGeneration(ctx context.Context, image, guestContract str
 	return name + "@" + newest.Name, nil
 }
 
+// cloneFailed is a root's clone that failed and whose own cleanup then failed too: both says the two, and
+// LaunchCause why the clone failed, apart from a cleanup that says nothing of it (#2402).
+type cloneFailed struct{ cause, both error }
+
+func (e *cloneFailed) Error() string { return e.both.Error() }
+
+// Unwrap is both failures.
+func (e *cloneFailed) Unwrap() error { return e.both }
+
+// LaunchCause is why the clone failed, without what became of its cleanup.
+func (e *cloneFailed) LaunchCause() error { return e.cause }
+
 func (c *Client) CloneRoot(
 	ctx context.Context, image, name string, capacity config.ByteSize,
 ) (string, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return "", pinErr
+	}
+
 	if !snapshotSpec.MatchString(image) {
 		return "", fmt.Errorf("ceph: %s is not a golden image reference: billet clones a "+
 			"named SNAPSHOT, written image@snapshot (for example ubuntu-2404-x64@g1), because "+
@@ -141,8 +160,8 @@ func (c *Client) CloneRoot(
 		// reason sizing failed is that the caller's context ended, and a removal
 		// asked on it fails too (#393). Each rbd call keeps its own bound.
 		if rmErr := c.removeClone(context.WithoutCancel(ctx), name); rmErr != nil {
-			return "", fmt.Errorf("%w (and the clone it made could not be removed, so %s is "+
-				"holding pool space: %w)", err, dst, rmErr)
+			return "", &cloneFailed{cause: err, both: fmt.Errorf("%w (and the clone it made could not be removed, "+
+				"so %s is holding pool space: %w)", err, dst, rmErr)}
 		}
 
 		return "", err
@@ -160,16 +179,16 @@ func (c *Client) CloneRoot(
 		defer cancel()
 
 		if unmapErr := c.unmapAll(cleanupCtx, name); unmapErr != nil {
-			return "", fmt.Errorf("%w (and the clone it made is still mapped here, so %s stays in the "+
-				"pool for the launch's cleanup: %w)", err, dst, unmapErr)
+			return "", &cloneFailed{cause: err, both: fmt.Errorf("%w (and the clone it made is still mapped here, "+
+				"so %s stays in the pool for the launch's cleanup: %w)", err, dst, unmapErr)}
 		}
 
 		// BEST EFFORT, AND ITS FAILURE IS REPORTED RATHER THAN REPLACING THE CAUSE.
 		// The caller needs to know why the map failed; a second failure here is a
 		// clone left in the pool, which is worth saying and is not the headline.
 		if rmErr := c.removeClone(cleanupCtx, name); rmErr != nil {
-			return "", fmt.Errorf("%w (and the clone it made could not be removed, so %s is "+
-				"holding pool space: %w)", err, dst, rmErr)
+			return "", &cloneFailed{cause: err, both: fmt.Errorf("%w (and the clone it made could not be removed, "+
+				"so %s is holding pool space: %w)", err, dst, rmErr)}
 		}
 
 		return "", err
@@ -272,9 +291,10 @@ func (c *Client) mapRoot(ctx context.Context, name string) (string, error) {
 //
 // IDEMPOTENT, because it runs on teardown paths that have already failed once.
 // Neither underlying command is idempotent on its own: unmapping a spec nothing
-// has mapped answers `(22) Invalid argument`, and removing an image that is not
-// there answers `(2) No such file or directory` — both measured, and both mean
-// "already done" here.
+// has mapped answers `(22) Invalid argument`, which means "already done" here, and
+// removing an image that is not there answers `(2) No such file or directory`, as
+// does a pool that is not there, so that means done only once the pool, listed, does
+// not name the clone (removeClone, #2251) — all measured.
 //
 // EVERY MAPPING, NOT ONE. `rbd device unmap <spec>` on an image mapped twice
 // reports `mapped more than once, unmapping /dev/rbd1 only` and leaves the other
@@ -282,6 +302,13 @@ func (c *Client) mapRoot(ctx context.Context, name string) (string, error) {
 // exactly one. An unmapped device left behind pins the image, and the remove then
 // fails for a reason that names neither.
 func (c *Client) DiscardRoot(ctx context.Context, name string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkCloneName(name); err != nil {
 		return err
 	}
@@ -410,10 +437,33 @@ func (c *Client) removeClone(ctx context.Context, name string) error {
 
 	if _, err := c.rbdCmd(ctx, false, noBlocklist("trash", "mv", spec)...); err != nil {
 		if isNoSuchFile(err) {
-			return nil
+			return c.provedAbsent(ctx, name, err)
 		}
 
 		return fmt.Errorf("ceph: move %s to the trash as client.%s: %w", spec, c.cfg.User, err)
+	}
+
+	return nil
+}
+
+// provedAbsent answers nil only once the cache pool, listed as this client, does not name name: a move
+// to the trash that answered ENOENT says nothing by itself, since rbd answers the same errno for a pool
+// that is not there as for an image that is not (#2251; Ceph 20.2.0, measured 2026-12-17: "error opening
+// pool '<pool>': (2) No such file or directory"), and a clone taken for gone on it is never discarded and
+// pins its generation for good. A listing that fails is could-not-tell (a pool that is not there among
+// it), and one that names the clone means the move's answer was not its absence.
+func (c *Client) provedAbsent(ctx context.Context, name string, moved error) error {
+	spec := c.cfg.CachePool + "/" + name
+
+	images, err := c.cacheImages(ctx)
+	if err != nil {
+		return fmt.Errorf("ceph: moving %s to the trash answered that it is not there, and whether the pool "+
+			"holds it could not be told as client.%s: %w", spec, c.cfg.User, errors.Join(moved, err))
+	}
+
+	if _, held := slices.BinarySearch(images, name); held {
+		return fmt.Errorf("ceph: moving %s to the trash answered that it is not there, and the pool still lists "+
+			"it: %w", spec, moved)
 	}
 
 	return nil

@@ -8,7 +8,9 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"os"
 	"reflect"
 	"regexp"
 	"strings"
@@ -310,8 +312,10 @@ func TestAGoldenBuildIsRecordedBeforeItsImageIsAsked(t *testing.T) {
 		t.Errorf("the image was asked of base %q and role %q", in.BaseImage, in.BuildRole)
 	}
 
-	// A BUILDING BUILD IS RUNNING AND LISTED, and asked again it asks nothing.
-	if got, found, err := br.p.Find(t.Context(), testBuilder); err != nil || !found || !got.Running {
+	// A BUILDING BUILD IS RUNNING AND LISTED, and asked again it asks nothing: on AWS's word, observed, so a
+	// start asked again is answered started (#1403).
+	if got, found, err := br.p.Find(t.Context(), testBuilder); err != nil || !found || !got.Running ||
+		!got.RunningObserved {
 		t.Errorf("a building build is found %+v %v %v, want running", got, found, err)
 	}
 
@@ -468,9 +472,10 @@ func TestALostBuildAnswerIsAskedAgainWithItsToken(t *testing.T) {
 		t.Fatal("a build whose answer was lost answered started")
 	}
 
-	// ASKED AND RESUMABLE: the node finds it running, and asks its hold, never its launch again.
+	// ASKED AND RESUMABLE: the node finds it running, on the build's own record, observed (#1403), and asks
+	// its hold, never its launch again.
 	inst, found, err := br.p.Find(t.Context(), testBuilder)
-	if err != nil || !found || !inst.Running {
+	if err != nil || !found || !inst.Running || !inst.RunningObserved {
 		t.Fatalf("a build whose answer was lost: %+v %v %v, want there and running", inst, found, err)
 	}
 
@@ -1482,4 +1487,76 @@ func TestANodeBuildingWithNoBuilderRoleIsRefused(t *testing.T) {
 	if _, err := New(cfg); err == nil || !strings.Contains(err.Error(), "builder role") {
 		t.Errorf("New: %v, want a node building with no builder role refused", err)
 	}
+}
+
+// A BUILD RECORD IS ONE DOCUMENT AND NOTHING AFTER IT, as a run record is: one followed by a stray
+// closing delimiter is refused, never read as the build.
+func TestABuildRecordIsOneDocument(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	path := br.p.bs.path(testBuilder)
+
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, append(body, ']'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := br.p.bs.get(testBuilder); err == nil {
+		t.Error("a build record with a stray closing delimiter after it was read")
+	}
+}
+
+// A BUILD RECORD PAST ITS BOUND IS NEVER WRITTEN: its read would refuse it, and the build could never be
+// ended; the record before it stays as it was.
+func TestABuildRecordPastItsBoundIsNotWritten(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	before, found, err := br.p.bs.get(testBuilder)
+	if err != nil || !found {
+		t.Fatalf("the build's record: %v, %v", found, err)
+	}
+
+	large := *before
+	large.BaseImage = strings.Repeat("a", maxRecord)
+
+	if err := br.p.bs.put(&large); err == nil || !strings.Contains(err.Error(), "past its bound") {
+		t.Errorf("a build record past its bound: %v, want refused for its bound", err)
+	}
+
+	after, found, err := br.p.bs.get(testBuilder)
+	if err != nil || !found {
+		t.Fatalf("the record before a refused write: %v, %v", found, err)
+	}
+
+	if a, b := mustJSON(t, after), mustJSON(t, before); !bytes.Equal(a, b) {
+		t.Error("the record before a refused write changed")
+	}
+}
+
+// mustJSON is v's encoding.
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return b
 }

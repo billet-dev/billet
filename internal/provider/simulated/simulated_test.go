@@ -261,7 +261,7 @@ func TestAnInstanceRunsForItsDurationAndThenStops(t *testing.T) {
 		t.Fatalf("Find before the duration: found=%v err=%v", found, err)
 	}
 
-	if !got.Running || got.Terminal {
+	if !got.Running || !got.RunningObserved || got.Terminal {
 		t.Fatalf("one second before its duration elapsed the instance reports %+v", got)
 	}
 
@@ -569,4 +569,24 @@ func listed(t *testing.T) *egress.Policy {
 	}
 
 	return p
+}
+
+// A GOLDEN BUILD FOUND RUNNING IS OBSERVED (#1403), on the store's word, so a build asked again is
+// answered started on it: the path the end-to-end suite's golden builds take.
+func TestAGoldenBuildFoundRunningIsObserved(t *testing.T) {
+	t.Parallel()
+
+	p, _ := newProvider(t)
+
+	build := spec("lease-8", time.Minute)
+	build.Workload = provider.WorkloadGoldenBuild
+
+	if _, err := p.Launch(t.Context(), build); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+
+	inst, found, err := p.Find(t.Context(), build.Name)
+	if err != nil || !found || !inst.Running || !inst.RunningObserved {
+		t.Fatalf("Find of a golden build = %+v, %v, %v; want it running, observed", inst, found, err)
+	}
 }

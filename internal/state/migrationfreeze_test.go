@@ -191,6 +191,22 @@ var migrationsAreFrozen = map[int]struct{ Name, Sum string }{
 	164: {"keepalive_runs_application", "410b1e7d1d7ecff693c5cbe90975ee1bd320c2f63a112a10bbf1d9f97a82d2be"},
 	165: {"golden_chrome", "282e2d862c701a3899151514f9a78c465710d03fafb5cf6fa7566f4812b3daf3"},
 	166: {"context_blob_attempt", "25ff40c5191b38dd539ef1a18a923fc43c35c3ca778b5859b96cd1d10d7ac6ce"},
+	167: {"home_removal_target", "40010c703e37c6a8907f4acf8cbb60b78881fe765051d5a90d593673a615d5e6"},
+	168: {"home_removal_events", "30b5139299d5b9452aee1145cc4f26ee3aacefd135bf556b8dbc0ff4b64b8b72"},
+	169: {"workspace_volume_bytes", "f55e7eaa0068c2665910c15d204a39d619edfbf40dd7678f9d8d2c2d1a4f828d"},
+	170: {"workspace_volume_reserved", "767a08cf84db42623fad3550eda05a77476a65aab74cc2c33453434170765cde"},
+	171: {"workspace_reservations_unchecked", "4da48a07275d90f9c20bdacc29c7b19163774b5694f33dda9ce1c747294d675f"},
+	172: {"golden_disk_bytes", "1fa203b666218170e8d7e6b65973722ff14eec9fb936225735243f93887f8027"},
+	173: {"idle_stop", "7199dbfaaf71059b02d0aa072bb2983d25e796656631bc63b9eb632b47f49037"},
+	174: {"lease_launch", "2c21b224d590c510f962a518b45c0126e682802dc703cb5353e05c6280e440c7"},
+	175: {"home_removal_guard", "b9f8076349e0ad5a8449a5b27a4636de21bdd94d2657da4f3332451b8bc6a1d9"},
+	176: {"golden_store_listings", "098a34267706da781308f580a1fe095f8d5682f0836457fde9e3031c6dbcbf21"},
+	177: {"kept_assignment_ends", "da8c13749e4b1052ec57d25a0388625de6e4fdd27ffc3c0aa2937e24b6e4b2a7"},
+	178: {"golden_family_owed", "515a16253d34c7098a32d1c4ecdd4699e14ffaeddf8c83084c2f94ceae842f9e"},
+	179: {"lease_scale_set", "e907cb1355f3d2bc60ccc93dedd73ce10ec8447e98355d656592f278c22e5d29"},
+	180: {"golden_root_reservations", "1bd3287a522839217e181e64333e0bf58db8598280d7745a5559cf4db03951ee"},
+	181: {"lease_proved_custody_hash", "ee452473e4673a98ad6d4173a31aebf085bd6e159574293d1e0cb274169c17af"},
+	182: {"workspace_root_discards", "3486f5d05d419925536cfd863234c137cbcd68d86da63fe69a50369e45ee7239"},
 }
 
 func TestNoShippedMigrationHasBeenEdited(t *testing.T) {

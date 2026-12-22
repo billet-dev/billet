@@ -177,7 +177,7 @@ func retireRequestUnder(ctx context.Context, env cli.Env, m retireMode) (any, *r
 		if r := requireRetireMarker(shape, j); r != nil {
 			return nil, r
 		}
-		identity, r := retireIdentity(j.IdentityDir)
+		identity, r := retireIdentity(j.IdentityDir, "")
 		if r != nil {
 			return nil, r
 		}
@@ -244,7 +244,7 @@ func retireRequestUnder(ctx context.Context, env cli.Env, m retireMode) (any, *r
 	}
 	admit := func() *retireRefusal { return admitRetireRequestPreparation(ctx, m) }
 	out, r := access(ctx, cfg.Server.IdentityDir, func() (any, *retireRefusal) {
-		identity, r := retireIdentity(cfg.Server.IdentityDir)
+		identity, r := retireIdentity(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 		if r != nil {
 			return nil, r
 		}
@@ -708,7 +708,7 @@ func retireRequestReport(ctx context.Context, m retireMode, in *retireInput, obs
 		return nil, r
 	}
 
-	identity, r := retireIdentity(cfg.Server.IdentityDir)
+	identity, r := retireIdentity(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if r != nil {
 		return nil, r
 	}

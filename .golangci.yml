@@ -869,6 +869,19 @@ linters:
             - github.com/billet-dev/billet/internal/durablefile$
             - github.com/billet-dev/billet/internal/regularfile$
 
+        # The host's registry of its Firecracker deployments' jail-uid ranges
+        # (#1336): a leaf, since a node's start, an image's probe and the host's
+        # commands all read it.
+        jailuid:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/jailuid/**"
+          allow:
+            - $gostd
+            - github.com/billet-dev/billet/internal/deploymentid$
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/regularfile$
+
         # THE WORDS A COMMAND DECLARES ITS HOST PATHS IN (#174), which every
         # command family and the host family's `local unit-paths` share: a leaf,
         # so a declaration can be imported by any family without importing
@@ -1553,6 +1566,31 @@ linters:
             - github.com/billet-dev/billet/internal/durablefile$
             - github.com/billet-dev/billet/internal/regularfile$
 
+        # AN OWNER'S HOME IS EMPTIED FOR ITS REMOVAL BY DESCRIPTOR (#1465), and on Linux mounted
+        # through its tunnel in a namespace of its own: the standard library and x/sys/unix alone.
+        homeempty:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/homeempty/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - golang.org/x/sys/unix$
+
+        # WHAT BECAME OF A WORKSPACE'S APPLICATION'S STACK IS WRITTEN BY THE GUEST AND READ BY THE
+        # CONTROL PLANE (#518), so its record and its codec carry nothing of either: the standard
+        # library, and billet's one durable install and one open of a regular file for the
+        # guest's record.
+        gueststack:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/gueststack/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/regularfile$
+
         # A NEW WORKSPACE'S CLONE IS RUN BY THE GUEST AND ASKED ABOUT BY THE NODE'S PROVIDER
         # (#1150), and its grammar of a ref is held by the plane, the controller and the API
         # too, so it carries nothing of any of them: the standard library, and x/sys/unix for
@@ -1585,6 +1623,8 @@ linters:
             - github.com/billet-dev/billet/internal/guestclone$
             - github.com/billet-dev/billet/internal/guesthold$
             - github.com/billet-dev/billet/internal/guestsetup$
+            - github.com/billet-dev/billet/internal/gueststack$
+            - github.com/billet-dev/billet/internal/deadline$
 
         # AN APPLICATION'S GOLDEN AS ITS REPOSITORY DECLARES IT (#518) is words and rules the
         # plane, the node and the guest each hold a declaration to: the standard library, the
@@ -1681,11 +1721,24 @@ linters:
             - github.com/billet-dev/billet/internal/peercred
 
         # A BROWSER SESSION'S EGRESS PROBE (#1565, ADR-061): the one request that presents it at its
-        # edge, which a node and the gateway both make; the standard library alone.
+        # edge, which a node and the gateway both make; the standard library, and deadline's one
+        # answer to whether its bound ended it (#2342).
         egressprobe:
           list-mode: strict
           files:
             - "${config-path}/internal/egressprobe/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/billet-dev/billet/internal/deadline$
+
+        # WHETHER AN OPERATION'S BOUND ENDED IT (#2342): the one answer, by the context and by its
+        # deadline's time, and the one test of whether Go said an error is a deadline's; the
+        # standard library alone, so every leaf may judge a bound by it.
+        deadline:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/deadline/**"
             - "!$test"
           allow:
             - $gostd
@@ -2142,6 +2195,18 @@ linters:
           - gosec
         text: G703
 
+      # THE INSPECTION'S PREFLIGHT ONLY LSTATS what its caller names: the state
+      # directory the operator's own configuration gives and the ledger's fixed name
+      # under it, reading nothing and following no link. G703 began reporting its
+      # os.Lstat on 2026-12-21 when a change elsewhere in internal/state (#2367, no
+      # file-system call added, none reaching this file) changed gosec's walk; main's
+      # tree, linted the same way the same day, reported nothing, so a directive would
+      # be reported unused on most runs. Excluded here, by file and rule.
+      - path: (^|/)internal/state/inspect\.go$
+        linters:
+          - gosec
+        text: G703
+
       # THE ONLY TAINT IS A TEST'S ENVIRONMENT. G704 reports the S3 client's Do because
       # realattach_test.go, the opt-in live test, reads the bucket and region an operator
       # names from its environment into the store's config, which builds the request's
@@ -2151,6 +2216,20 @@ linters:
         linters:
           - gosec
         text: G704
+
+      # THE SAME, FOR THE IDLE STOP'S TWO CLIENTS (#2256). realscheduler_test.go and
+      # realinstance_test.go, the opt-in live tests, read the region an operator names from
+      # their environment into the client, which builds the request's URL, and gosec follows
+      # it to the sink and, for EC2's XML answer, to its decode (G709, EC2's client alone).
+      # Linted without those two files the packages have no such finding (2026-12-19).
+      - path: (^|/)internal/awsscheduler/awsscheduler\.go$
+        linters:
+          - gosec
+        text: G704
+      - path: (^|/)internal/awsinstance/awsinstance\.go$
+        linters:
+          - gosec
+        text: G70[49]
 
       # `configuredKeyPath` reads the file `--config` names, which is the
       # operator's own pathname handed to the command they ran, and the same

@@ -27,6 +27,9 @@ import (
 // every refusal worded here in billet's words, never GitHub's.
 type edgeWorkspaces struct {
 	a *alloc.Allocator
+	// homeTarget finds where an owner's home is to be removed from, for their own request to remove it
+	// (#1465); nil where the deployment keeps no homes.
+	homeTarget homeTargetOf
 	// push is web push's service (#519), nil where it is off, whose notifier serveEdge runs once the
 	// agent reader it reads through exists.
 	push *pushService
@@ -53,6 +56,9 @@ type edgeWorkspaces struct {
 	// setup reads what became of a running workspace's repository's setup, as its guest
 	// reports it (#1588); nil is a control plane that serves no node wire to ask through.
 	setup func(ctx context.Context, ws workspace.Workspace) api.SetupState
+	// stack reads what became of a running workspace's application's stack, as its guest
+	// reports it (#518); nil is a control plane that serves no node wire to ask through.
+	stack func(ctx context.Context, ws workspace.Workspace) api.StackState
 	// agentTask asks a running workspace's guest for its owner's task for its agent (#1623), its
 	// owner already proved; nil is a control plane that serves no node wire.
 	agentTask func(ctx context.Context, ws workspace.Workspace, task api.Task) (string, error)
@@ -100,7 +106,7 @@ var errCheckoutUnread = &api.CheckoutUnread{Why: "this control plane serves no n
 // newEdgeWorkspaces is the edge's workspaces: its own request side, built before
 // scheduling as the edge is, and given what proves an owner may write wherever a
 // target has a workspaces App, then whatever steers a harness's controller.
-func newEdgeWorkspaces(cfg *config.Config, a *alloc.Allocator, steering []workspacectl.Option,
+func newEdgeWorkspaces(cfg *config.Config, a *alloc.Allocator, deployment string, steering []workspacectl.Option,
 ) (*edgeWorkspaces, error) {
 	var block *config.WorkspacesConfig
 	if cfg.Server != nil {
@@ -118,7 +124,16 @@ func newEdgeWorkspaces(cfg *config.Config, a *alloc.Allocator, steering []worksp
 		return nil, err
 	}
 
-	return &edgeWorkspaces{a: a, req: req, now: time.Now}, nil
+	// NO RESOLVER WHERE THE DEPLOYMENT KEEPS NO HOMES, which the edge answers as not offered.
+	var homeTarget homeTargetOf
+
+	if cfg.HomesBackend() != "" {
+		if homeTarget, err = ownerHomeTarget(cfg, deployment); err != nil {
+			return nil, err
+		}
+	}
+
+	return &edgeWorkspaces{a: a, req: req, now: time.Now, homeTarget: homeTarget}, nil
 }
 
 var _ api.Workspaces = (*edgeWorkspaces)(nil)
@@ -285,6 +300,12 @@ func workspaceRefusal(err error, repository string) error {
 		return refuse(http.StatusServiceUnavailable, api.CodeUnavailable, "the workspace is not running now, so "+
 			"what its checkout holds cannot be read, and it was not removed: remove it with discard to lose whatever "+
 			"it holds, or resume it and ask again")
+	case errors.Is(err, alloc.ErrStorageCap):
+		// NEVER THE LEDGER'S WORDS (#516): they name other owners' workspaces, nodes and what the whole
+		// deployment is charged, which a person is not shown; the operator's `billet check` says which.
+		return refuse(http.StatusConflict, api.CodeConflict,
+			"the storage this deployment allows its workspaces, or one owner's, would be passed, or what it holds "+
+				"cannot be told now; an operator's `billet check` says which")
 	case errors.Is(err, alloc.ErrWorkspaceRefused):
 		return refuse(http.StatusConflict, api.CodeConflict, ledgerWords(err))
 	}

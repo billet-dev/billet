@@ -30,6 +30,11 @@ func TestASessionsStartCarriesItsEgressProbeWhereOneIsMeasured(t *testing.T) {
 		t.Fatalf("the start carried no probe: %+v", launch.Browser)
 	}
 
+	// AND THE STORE ITS GOLDEN IS IN, which its node restores it from or refuses (#2397).
+	if g, err := h.a.Golden(t.Context(), s.GoldenID); err != nil || g.StoreID == "" || launch.Store != g.StoreID {
+		t.Errorf("the start named store %q, want its golden's %q (%v)", launch.Store, g.StoreID, err)
+	}
+
 	want, err := h.a.SessionEgressProbe(t.Context(), s.ID)
 	if err != nil {
 		t.Fatal(err)

@@ -641,6 +641,23 @@ func Init(ctx context.Context, env cli.Env, args []string) error {
 		},
 	}
 
+	// A JAIL-UID RANGE NO OTHER DEPLOYMENT ON THIS HOST HOLDS (#1336), where the default's
+	// would intersect one registered under another chroot base, which the node would refuse
+	// at its start.
+	if kind == config.ProviderFirecracker {
+		chosen, err := chooseJailUIDMin(initJailUIDs(), config.DefaultChrootBase)
+		if err != nil {
+			return err
+		}
+
+		if chosen != 0 {
+			params.Host.JailUIDMin = chosen
+			fmt.Fprintf(notes, "NOTE: another deployment on this host holds the default jail uids under another "+
+				"chroot base, so this config gives node.firecracker.jail_uid_min %d (`billet node jail-uids` "+
+				"lists what each holds)\n", chosen)
+		}
+	}
+
 	// The listen default is applied HERE, not only inside Generate: Generate
 	// takes Params by value, so a default filled there never reaches this
 	// copy — and the busy-listen probe below would then bind the empty

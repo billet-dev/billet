@@ -367,6 +367,16 @@ func (a *Allocator) prepareGoldenBuild(req GoldenBuildRequest) (preparedBuild, e
 		minWire = max(minWire, LevelGoldenWireVersion)
 	}
 
+	// UNDER A STORAGE LIMIT, A GOLDEN A WORKSPACE IS CREATED FROM ON A HOST WHOSE CAPTURE SAYS ITS DISK (#516).
+	if a.storage.ReadsGoldenDisk(req.Kind) {
+		minWire = max(minWire, RootBytesGoldenWireVersion)
+	}
+
+	// A RUNNER GOLDEN ONLY ON A HOST THAT RESTORES ONE (#2397).
+	if req.Kind == workspace.GoldenRunner {
+		minWire = max(minWire, RunnerGoldenWireVersion)
+	}
+
 	// A RUNNER GOLDEN'S ROOT SIZE, ON A HOST THAT BUILDS AT IT (#1895), and no other kind's.
 	switch {
 	case req.Disk < 0:
@@ -473,6 +483,14 @@ func (a *Allocator) placeGoldenBuildTx(ctx context.Context, tx *sql.Tx, p *prepa
 
 	chosen = caps[node]
 
+	// UNDER THE DEPLOYMENT'S LIMIT, A COUNTED BUILD ON A NODE THAT HOLDS ITS ROOT TO WHAT IT RESERVES IS ADMITTED
+	// BEFORE ANYTHING OF IT IS WRITTEN (#516 stage 4c); one on an older node is charged from its capture, as
+	// before.
+	reserved, held, err := a.admitGoldenBuildTx(ctx, tx, &p.req, chosen)
+	if err != nil {
+		return workspace.Golden{}, workspace.Compute{}, err
+	}
+
 	registered, err := q.ReadNodeProvider(ctx, node)
 	if err != nil {
 		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("alloc: read node %s's provider: %w", node, err)
@@ -500,6 +518,7 @@ func (a *Allocator) placeGoldenBuildTx(ctx context.Context, tx *sql.Tx, p *prepa
 		Snapshot: goldenID, State: workspace.GoldenBuilding, RequestedBy: p.req.RequestedBy, CreatedAt: now,
 		Network: p.network, Application: p.req.Application, ApplicationCommit: p.req.ApplicationCommit,
 		ApplicationDigest: p.req.ApplicationDigest, Rebuild: p.req.Rebuild, Sizes: p.req.Sizes, RootDisk: p.req.Disk,
+		ReservedBytes: reserved, RootHeld: held,
 	}
 
 	if err := q.InsertGolden(ctx, ledgerdb.InsertGoldenParams{
@@ -509,7 +528,7 @@ func (a *Allocator) placeGoldenBuildTx(ctx context.Context, tx *sql.Tx, p *prepa
 		CreatedAt: now, RepositoryID: golden.RepositoryID, Kind: string(golden.Kind), Network: golden.Network,
 		Application: golden.Application, ApplicationCommit: golden.ApplicationCommit,
 		ApplicationDigest: golden.ApplicationDigest, Rebuild: golden.Rebuild, RootBytes: int64(golden.RootDisk),
-		Sizes: golden.Sizes,
+		Sizes: golden.Sizes, ReservedBytes: reserved, RootHeld: boolInt(held),
 	}); err != nil {
 		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("alloc: record golden of %s: %w", p.req.Scope, err)
 	}
@@ -710,6 +729,23 @@ func (a *Allocator) PublishGolden(ctx context.Context, id string) error {
 		}
 
 		now := ts(a.now())
+
+		// UNDER A STORAGE LIMIT, A GOLDEN A WORKSPACE IS CREATED FROM IS NEVER PUBLISHED WITH ITS DISK UNREAD
+		// (#516): every create from it would be refused, and once published it would be its repository's
+		// newest, chosen over a read one and displacing it in every path that replaces a golden. Its builder,
+		// gone, can no longer be read, so it is retired, its copy recorded so its removal finds it, and
+		// whatever it would have replaced stays.
+		if a.storage.ReadsGoldenDisk(golden.Kind) && golden.DiskBytes <= 0 {
+			if err := q.UpsertGoldenCopy(ctx, ledgerdb.UpsertGoldenCopyParams{
+				GoldenID: golden.ID, Node: golden.Node, State: string(workspace.CopyPresent), UpdatedAt: now,
+			}); err != nil {
+				return err
+			}
+
+			return setGoldenTx(ctx, q, a, golden.ID, workspace.GoldenPublishing, workspace.GoldenRetired,
+				"its disk was not read, and under a storage limit no create could start from it, so it was "+
+					"never published; build it again on a node whose capture reads it")
+		}
 
 		rows, err := q.SetGoldenState(ctx, ledgerdb.SetGoldenStateParams{
 			ID: golden.ID, FromState: string(workspace.GoldenPublishing), ToState: string(workspace.GoldenPublished),
@@ -1199,6 +1235,128 @@ func (a *Allocator) NodeFingerprints(ctx context.Context, image string) (map[str
 	return out, err
 }
 
+// GoldenHost is a host a tier could be placed on now, and what it is to one golden under its current registration.
+type GoldenHost struct {
+	Name string
+	// Store is the store its registration names, "" for none, and Wire what its process speaks.
+	Store  string
+	Wire   int
+	Builds bool
+	// Fits is whether it is large enough for one of the tier's runners: no lease is placed on one that is not.
+	Fits bool
+	// Copy is its copy of the golden, "" where it was never given one.
+	Copy workspace.CopyState
+	// Fingerprint is its fingerprint for the golden, "" where none is recorded under this registration.
+	Fingerprint string
+}
+
+// GoldenHosts is golden id as it is now, and every host eligible for tier t, by the rule its leases are placed by, as
+// each is to it: one snapshot of the ledger, so that no host's wire or store is one registration's and its fingerprint
+// another's (#2397).
+func (a *Allocator) GoldenHosts(ctx context.Context, t config.Tier, id string) (workspace.Golden, []GoldenHost, error) {
+	var (
+		g   workspace.Golden
+		out []GoldenHost
+	)
+
+	err := a.db.ViewSnapshot(ctx, func(tx querier) error {
+		var err error
+
+		if g, err = readGoldenTx(ctx, state.ReadQueries(tx), id); err != nil {
+			return err
+		}
+
+		eligible, err := a.eligibleNodes(ctx, tx, t)
+		if err != nil {
+			return err
+		}
+
+		q := state.ReadQueries(tx)
+
+		nodes, err := q.ListWorkspaceNodes(ctx)
+		if err != nil {
+			return fmt.Errorf("alloc: list the hosts that run workspaces: %w", err)
+		}
+
+		copies, err := q.ListGoldenCopies(ctx, g.ID)
+		if err != nil {
+			return fmt.Errorf("alloc: list golden %s's copies: %w", g.ID, err)
+		}
+
+		fingerprints, err := q.ListNodeFingerprintsFor(ctx, g.FingerprintKey())
+		if err != nil {
+			return fmt.Errorf("alloc: read fingerprints for golden %s: %w", g.ID, err)
+		}
+
+		for _, n := range eligible {
+			host := GoldenHost{Name: n.name, Wire: n.wire, Fits: n.holdsOne(t)}
+
+			for i := range nodes {
+				if nodes[i].Name == n.name {
+					host.Store, host.Builds = nodes[i].GoldenStore, nodes[i].BuildsGoldens == 1
+				}
+			}
+
+			for i := range copies {
+				if copies[i].Node == n.name {
+					host.Copy = workspace.CopyState(copies[i].State)
+				}
+			}
+
+			for i := range fingerprints {
+				if fingerprints[i].Node == n.name {
+					host.Fingerprint = fingerprints[i].Fingerprint
+				}
+			}
+
+			out = append(out, host)
+		}
+
+		return nil
+	})
+
+	return g, out, err
+}
+
+// RunnerGoldenOf says whether g is t's own runner golden: its image, its shape and its root's size
+// (#1895) as the configuration says now. A golden of another is never restored for it, and is retired
+// once one of the tier's is published.
+func RunnerGoldenOf(t *config.Tier, g *workspace.Golden) bool {
+	return g.Kind == workspace.GoldenRunner && g.Scope == workspace.RunnerScope(t.Label) &&
+		g.Image == t.ImageFor(config.ProviderFirecracker) && g.VCPU == t.VCPU && g.Memory == t.Memory &&
+		g.RootDisk == t.Disk
+}
+
+// RunnerGoldenHosts is the hosts a lease of runner golden g's tier could be placed on, by name, large enough for one:
+// those that could yet be given a copy of it (#2397). None where g is not a tier's own as this configuration holds it,
+// though still published until its replacement is: no host is copied it any more, and one may no longer hold its image.
+func (a *Allocator) RunnerGoldenHosts(ctx context.Context, g workspace.Golden) (map[string]bool, error) {
+	out := map[string]bool{}
+
+	for label := range a.tiers {
+		t := a.tiers[label]
+		if !t.Forks() || !RunnerGoldenOf(&t, &g) {
+			continue
+		}
+
+		err := a.db.View(ctx, func(tx querier) error {
+			eligible, err := a.eligibleNodes(ctx, tx, t)
+			for _, n := range eligible {
+				if n.holdsOne(t) {
+					out[n.name] = true
+				}
+			}
+
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return out, nil
+}
+
 // WorkspaceNode is what a host's registration said it can do with workspaces.
 type WorkspaceNode struct {
 	Name     string
@@ -1337,8 +1495,12 @@ func goldenFrom(r ledgerdb.Golden) workspace.Golden {
 		RetiredAt: r.RetiredAt, RemovedAt: r.RemovedAt, Detail: r.Detail, Network: r.Network,
 		Application: r.Application, ApplicationCommit: r.ApplicationCommit, ApplicationDigest: r.ApplicationDigest,
 		Rebuild: r.Rebuild, Sizes: r.Sizes, Components: components, BarrierRevision: int(r.BarrierRevision),
-		Chrome:   workspace.GoldenChrome(r.Chrome),
-		RootDisk: config.ByteSize(r.RootBytes),
+		Chrome:    workspace.GoldenChrome(r.Chrome),
+		RootDisk:  config.ByteSize(r.RootBytes),
+		DiskBytes: r.DiskBytes,
+		// WHAT ITS BUILD RESERVED, AND WHETHER ITS NODE HOLDS IT TO IT (#516 stage 4c).
+		ReservedBytes: r.ReservedBytes, RootHeld: r.RootHeld == 1, RefusedRootBytes: r.RefusedRootBytes,
+		RefusedReason: r.RefusedReason,
 		Evidence: workspace.GoldenEvidence{
 			Deployment: r.Deployment, Builder: r.BuilderCompute, Scope: r.Scope, Disk: r.Disk,
 			Fingerprint: r.Fingerprint, Record: r.RecordDigest, State: r.StateDigest, Memory: r.MemoryDigest,

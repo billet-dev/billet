@@ -170,8 +170,9 @@ func newHarness(t *testing.T, end schedule.EndPolicy, keepHours int) *harness {
 }
 
 // newHarnessSealed is newHarness, its ledger holding a sealing key only when sealed: a
-// deployment with none refuses every suspend (#514).
-func newHarnessSealed(t *testing.T, end schedule.EndPolicy, keepHours int, sealed bool) *harness {
+// deployment with none refuses every suspend (#514), its allocator built with opts.
+func newHarnessSealed(t *testing.T, end schedule.EndPolicy, keepHours int, sealed bool, opts ...alloc.Option,
+) *harness {
 	t.Helper()
 
 	ctx := t.Context()
@@ -186,7 +187,8 @@ func newHarnessSealed(t *testing.T, end schedule.EndPolicy, keepHours int, seale
 	clk := &clock{}
 	clk.set(time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC))
 
-	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 32 * config.GiB}, nil, alloc.WithClock(clk.now))
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 32 * config.GiB}, nil,
+		append([]alloc.Option{alloc.WithClock(clk.now)}, opts...)...)
 	if err != nil {
 		t.Fatalf("alloc.New: %v", err)
 	}
@@ -202,8 +204,8 @@ func newHarnessSealed(t *testing.T, end schedule.EndPolicy, keepHours int, seale
 	epoch, err := a.RegisterNode(ctx, alloc.NodeRegistration{
 		Name: host, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB, WireMin: 12,
 		WireMax: nodeapi.Version, WireVersion: nodeapi.Version, RunsWorkspaces: true, BuildsGoldens: true,
-		SuspendsWorkspaces: true,
-		GoldenStore:        store,
+		SuspendsWorkspaces: true, WorkspaceVolumeBytes: int64(32 * config.GiB),
+		GoldenStore: store,
 	})
 	if err != nil {
 		t.Fatalf("RegisterNode: %v", err)
@@ -277,6 +279,11 @@ func (h *harness) publish(t *testing.T) {
 
 	if err == nil {
 		err = h.a.MarkComputeGone(ctx, b.ID, next, workspace.ProofTeardownStopped, "")
+	}
+
+	// ITS DISK READ, as its capture reads it, before it is published (#516).
+	if err == nil {
+		err = h.a.RecordGoldenDiskBytes(ctx, g.ID, int64(8*config.GiB))
 	}
 
 	if err == nil {

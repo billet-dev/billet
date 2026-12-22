@@ -375,6 +375,8 @@ func TestAGuestsRulesComeOffOnlyOnceItIsProvedGone(t *testing.T) {
 	h, host := egressHarness(t, k)
 
 	launchListed(t, h, nil)
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	j := h.p.jailFor(theInstance)
 

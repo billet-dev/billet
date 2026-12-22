@@ -36,6 +36,7 @@ import (
 	"github.com/billet-dev/billet/internal/endpoint"
 	"github.com/billet-dev/billet/internal/node"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeending"
 	"github.com/billet-dev/billet/internal/provenance"
 	"github.com/billet-dev/billet/internal/usage"
 	"github.com/billet-dev/billet/internal/version"
@@ -76,7 +77,20 @@ var ErrUnauthenticated = errors.New("nodeclient: this node did not prove who it 
 // same leases. It is a configuration mistake — one certificate bundle copied to
 // two machines, or one name written into two config files — and an operator has
 // to fix it.
-var ErrSuperseded = errors.New("nodeclient: another process is registered as this node")
+//
+// MARKED (Superseded) for the node runtime, which cannot import this package and
+// must keep the verdict through a recovery (#1169), as noAnswer is marked.
+var ErrSuperseded error = supersededError{}
+
+// supersededError is ErrSuperseded.
+type supersededError struct{}
+
+func (supersededError) Error() string {
+	return "nodeclient: another process is registered as this node"
+}
+
+// Superseded marks the verdict for a package that cannot import this one (#1169).
+func (supersededError) Superseded() {}
 
 // Client talks to a control plane.
 type Client struct {
@@ -116,7 +130,15 @@ type Client struct {
 	// giving it a new identity each time would make every reconnect look like a
 	// second host.
 	incarnation string
-	reqTimeout  time.Duration
+	// custodySecret is this process's custody secret, whose hash each registration says, and
+	// predecessors the secrets of its host's earlier processes, which a custody claim presents
+	// (#2332). Zero and none where the node keeps no custody file.
+	custodySecret nodeending.CustodySecret
+	predecessors  []nodeending.CustodySecret
+	// beforeProvedClaim and afterProvedClaim are Options'.
+	beforeProvedClaim func(leaseIDs []string) error
+	afterProvedClaim  func(held []string)
+	reqTimeout        time.Duration
 	// ceiling is the newest wire this client offers, zero for nodeapi.Version: set only
 	// by SetWireCeilingForTest, so a test can stand a node of an older wire against a
 	// real plane.
@@ -162,6 +184,11 @@ type Client struct {
 	// macOSLimit is the node's macOS limit as the last accepted registration's answer
 	// said it, and nil when its wire does not carry one; under regMu.
 	macOSLimit *int
+	// marks are the markers the plane's answers gave this process (nodeapi.VersionInventoryDated,
+	// #1163), the last received last and at most maxMarks of them: the last's time is the moment a
+	// list begun now is known to be taken after, and each is kept so a reconciliation sends back the
+	// very marker whose time it was handed. Under regMu.
+	marks []heldMark
 
 	// guestUnsent is set the first time a guest report is not sent because the
 	// negotiated wire does not carry one, so that is said once and not once a
@@ -208,6 +235,21 @@ type Options struct {
 	// certificate against the name it dialled (wirecert's ClientTLS fixes it),
 	// and two controllers have two names.
 	Targets []Target
+
+	// CustodySecret is this process's custody secret, whose hash each registration says, and
+	// Predecessors the secrets of its host's earlier processes, the kept ones first and then newest
+	// first (#2391), which a custody claim presents (#2332), MaxPredecessors at a time. Zero and none
+	// say nothing.
+	CustodySecret nodeending.CustodySecret
+	Predecessors  []nodeending.CustodySecret
+
+	// BeforeProvedClaim is called before a proved custody claim this process makes is sent, with the leases
+	// it names (#2391): the claim may make the process a lease's proved holder, whose secret a later process
+	// of its host must keep to prove it ended, so the secret is kept before any fence can move, and its error
+	// ends the claim unsent, as could-not-tell. AfterProvedClaim is called with what the claim held, which no
+	// earlier process's fence is on any more. Nil does nothing.
+	BeforeProvedClaim func(leaseIDs []string) error
+	AfterProvedClaim  func(held []string)
 }
 
 // Target is one controller a node may register with.
@@ -292,9 +334,13 @@ func New(opts Options) (*Client, error) {
 	}
 
 	c := &Client{
-		node:        opts.Node,
-		incarnation: incarnation,
-		reqTimeout:  opts.RequestTimeout,
+		node:              opts.Node,
+		incarnation:       incarnation,
+		custodySecret:     opts.CustodySecret,
+		predecessors:      slices.Clone(opts.Predecessors),
+		beforeProvedClaim: opts.BeforeProvedClaim,
+		afterProvedClaim:  opts.AfterProvedClaim,
+		reqTimeout:        opts.RequestTimeout,
 		// READ HERE, ONCE, FOR THE LIFE OF THIS NODE. See installedDigest.
 		installedDigest: installedDigest(),
 	}
@@ -814,17 +860,22 @@ func (c *Client) Register(ctx context.Context, reg Registration) error {
 		// loop would register twice on every turn without polling (GuestContractUnsaid,
 		// GuestDisksUnsaid): a node that has not said reads could-not-tell. Recorded with the
 		// registration the retry's acceptance publishes, under the same lock.
+		//
+		// AND FINISHED WHATEVER A STOP SAYS (#1168), each request bounded by the client's own
+		// deadline: the answer is then the plane's verdict on what was asked, never a
+		// cancellation standing in for a refusal (which the caller drains) or for an acceptance.
+		retry := context.WithoutCancel(ctx)
 		if errors.Is(err, ErrRefused) && send.disks {
 			send.disks, send.disksRefused = false, true
-			err = c.registerWith(ctx, at, reg, send)
+			err = c.registerWith(retry, at, reg, send)
 		}
 		if errors.Is(err, ErrRefused) && send.contract {
 			send.contract, send.contractRefused = false, true
-			err = c.registerWith(ctx, at, reg, send)
+			err = c.registerWith(retry, at, reg, send)
 		}
 		if errors.Is(err, ErrRefused) && send.images {
 			send.images = false
-			err = c.registerWith(ctx, at, reg, send)
+			err = c.registerWith(retry, at, reg, send)
 		}
 		if err == nil {
 			return nil
@@ -1001,6 +1052,13 @@ func (c *Client) registerWith(ctx context.Context, at int, reg Registration, sen
 		c.macOSLimit = res.MacOSVMLimit
 	}
 
+	// A REGISTRATION'S MARKER REPLACES WHATEVER WAS HELD: it is the plane this process now answers
+	// to, and that plane dates a list only by a marker it gave.
+	c.marks = nil
+	if res.Version >= nodeapi.VersionInventoryDated {
+		c.holdMarkLocked(res.ListedAfter)
+	}
+
 	c.regMu.Unlock()
 
 	return nil
@@ -1159,6 +1217,124 @@ func (c *Client) forgetRegistration(sentUnder int64) {
 	}
 }
 
+// pollNextController sends this process's requests to the controller after the one it has,
+// without registering (#1168): a process refused registration for good finds which
+// controller serves by polling it, whose answer (unregistered, or polls served) is that
+// controller's word. It changes nothing a registration published but where requests go.
+func (c *Client) pollNextController() {
+	c.regMu.Lock()
+	defer c.regMu.Unlock()
+
+	if len(c.targets) > 1 {
+		c.current.Store((c.current.Load() + 1) % int64(len(c.targets)))
+	}
+}
+
+// ClaimPredecessors is the custody claim a superseded recovery makes before it adopts (#2332), and the
+// exit claim the node's current process makes of a lease another of its processes holds (#2347): it
+// presents the secrets of this host's earlier processes and moves to this process only a lease
+// whose owner registered the hash of one of them (ProvedOnly), so a lease a crashed or ended
+// predecessor of this host was given or claimed becomes this process's, and nothing else moves. It
+// answers what this process holds of them.
+//
+// SENT AT EVERY VERSION AND NEVER SENT AGAIN WITHOUT THE PROOF: a plane below
+// VersionPredecessorCustody refuses the fields, and its refusal is the answer, since the claim
+// without them is the one that moves what no proof covers. A host with no earlier processes
+// claims nothing.
+//
+// EVERY SECRET IT HAS, AT MOST MaxPredecessors A CLAIM (#2391): the kept ones first, then the newest,
+// each set its own proved claim of the leases the ones before it did not move, so a crash loop's newest
+// secrets never push out a proved holder's or an older launch's. A batch that fails is could-not-tell for
+// its leases, which no later set names, and its error is the answer, as an older plane's refusal is; the
+// leases whose batch was answered go on to the next set.
+//
+// KEPT BEFORE IT IS SENT (#2391): BeforeProvedClaim, so this process's secret is durable before any fence
+// can move to it; a keep that fails sends nothing.
+func (c *Client) ClaimPredecessors(ctx context.Context, leaseIDs []string) ([]string, error) {
+	if len(c.predecessors) == 0 || len(leaseIDs) == 0 {
+		return nil, nil
+	}
+
+	if c.beforeProvedClaim != nil {
+		if err := c.beforeProvedClaim(leaseIDs); err != nil {
+			return nil, fmt.Errorf("nodeclient: keep this process's custody secret before its proved claim: %w", err)
+		}
+	}
+
+	var (
+		held, failed []string
+		errs         []error
+	)
+
+	for secretSet := range slices.Chunk(c.predecessors, nodeapi.MaxPredecessors) {
+		remaining := slices.DeleteFunc(slices.Clone(leaseIDs), func(id string) bool {
+			return slices.Contains(held, id) || slices.Contains(failed, id)
+		})
+		if len(remaining) == 0 {
+			break
+		}
+
+		secrets := make([]string, 0, len(secretSet))
+		for _, s := range secretSet {
+			secrets = append(secrets, s.Reveal())
+		}
+
+		for batch := range slices.Chunk(remaining, nodeapi.MaxCustodyClaim) {
+			got, err := c.claimPredecessorsBatch(ctx, batch, secrets)
+			if err != nil {
+				errs = append(errs, err)
+				failed = append(failed, batch...)
+
+				continue
+			}
+
+			held = append(held, got...)
+		}
+	}
+
+	if len(held) > 0 && c.afterProvedClaim != nil {
+		c.afterProvedClaim(held)
+	}
+
+	return held, errors.Join(errs...)
+}
+
+// claimPredecessorsBatch is one proved claim, from the controller this process has.
+func (c *Client) claimPredecessorsBatch(ctx context.Context, leaseIDs, secrets []string) ([]string, error) {
+	start := int(c.current.Load())
+
+	var errs []error
+
+	for i := range c.targets {
+		at := (start + i) % len(c.targets)
+
+		var res nodeapi.ClaimCustodyResponse
+
+		err := c.doAt(ctx, c.targets[at], http.MethodPost, c.nodePath("/custody"),
+			nodeapi.ClaimCustodyRequest{LeaseIDs: leaseIDs, Predecessors: secrets, ProvedOnly: true}, &res)
+		if err == nil {
+			c.regMu.Lock()
+			c.current.Store(int64(at))
+
+			if res.Version > 0 {
+				c.wire.Store(int64(min(res.Version, nodeapi.Version)))
+			}
+
+			c.regMu.Unlock()
+
+			return res.Held, nil
+		}
+
+		if !errors.Is(err, errNoAnswer) {
+			return nil, err
+		}
+
+		errs = append(errs, err)
+	}
+
+	return nil, errors.Join(errs...)
+}
+
 // currentTarget is the controller a request about to be sent goes to, and the
 // registration it belongs to, read together under the lock a registration
 // publishes both under.
@@ -1286,6 +1462,12 @@ func (c *Client) PollHolding(ctx context.Context, holding []string) (nodeapi.Com
 
 	if status == http.StatusNoContent {
 		return nodeapi.Command{}, false, nil
+	}
+
+	// A SWEEP'S OWN MARKER, held as it arrives (#1163), before anything runs the sweep that
+	// reads it.
+	if cmd.Kind == nodeapi.CommandSweep {
+		c.holdListedAfter(cmd.ListedAfter)
 	}
 
 	return cmd, true, nil
@@ -1742,16 +1924,24 @@ func (c *Client) ReportMemory(ctx context.Context, reading nodeapi.MemoryReportR
 // ReportUpgradeClaim tells the control plane what claims this node's host's
 // upgrade root (#1256). A plane below VersionUpgradeClaim has no such route, and is
 // not asked; before a registration there is no wire to ask, so it is the next
-// report's to say.
-func (c *Client) ReportUpgradeClaim(ctx context.Context, report nodeapi.UpgradeClaimRequest) error {
+// report's to say. It answers what the plane asks of the next report, "" for nothing; a
+// plane below VersionClaimQuestion asks nothing and is sent no answer.
+func (c *Client) ReportUpgradeClaim(ctx context.Context, report nodeapi.UpgradeClaimRequest) (string, error) {
 	switch wire := c.WireVersion(); {
 	case wire == 0:
-		return errUnregistered
+		return "", errUnregistered
 	case wire < nodeapi.VersionUpgradeClaim:
-		return nil
+		return "", nil
+	case wire < nodeapi.VersionClaimQuestion:
+		report.Answers = ""
 	}
 
-	return c.do(ctx, http.MethodPost, c.nodePath("/upgrade-claim"), report, nil)
+	var answer nodeapi.UpgradeClaimResponse
+	if err := c.do(ctx, http.MethodPost, c.nodePath("/upgrade-claim"), report, &answer); err != nil {
+		return "", err
+	}
+
+	return answer.Question, nil
 }
 
 // errUnregistered says the client has not negotiated a wire with the control
@@ -1895,13 +2085,106 @@ func (c *Client) OpenWorkspaceComputeIDs(ctx context.Context, nodeName string) (
 
 // Reconcile tells the control plane what this host is running, so it can free
 // capacity held for compute that is gone.
-func (c *Client) Reconcile(ctx context.Context, nodeName string, running []string) (int, error) {
+//
+// listedAfter is the marker InventoryMark answered before the list was begun, sent from
+// nodeapi.VersionInventoryDated, the one version whose plane's strict decoder takes it (#1163).
+func (c *Client) Reconcile(ctx context.Context, nodeName string, running []string, listedAfter time.Time,
+) (int, error) {
 	var res nodeapi.ReconcileResponse
 
-	err := c.do(ctx, http.MethodPost, "/v1/nodes/"+url.PathEscape(nodeName)+"/reconcile",
-		nodeapi.ReconcileRequest{Instances: running}, &res)
+	req := nodeapi.ReconcileRequest{Instances: running}
+	if c.WireVersion() >= nodeapi.VersionInventoryDated && !listedAfter.IsZero() {
+		req.ListedAfter = c.markerAt(listedAfter)
+	}
+
+	err := c.do(ctx, http.MethodPost, "/v1/nodes/"+url.PathEscape(nodeName)+"/reconcile", req, &res)
+
+	if err == nil {
+		c.holdListedAfter(res.ListedAfter)
+	}
 
 	return res.Freed, err
+}
+
+// holdListedAfter holds a marker the plane gave as the last received (#1163); one it cannot read
+// changes nothing. THE LAST RECEIVED, NEVER THE LATEST BY ITS TIME: any marker received was given
+// before a list begun after it arrived, whatever its time, and holding the greatest would keep a
+// marker from a clock that stepped ahead, or another controller's, and date nothing until the
+// plane's clock passed it.
+func (c *Client) holdListedAfter(marker string) {
+	c.regMu.Lock()
+	defer c.regMu.Unlock()
+
+	c.holdMarkLocked(marker)
+}
+
+// holdMarkLocked is holdListedAfter under regMu.
+//
+// A TIME TWO DIFFERENT MARKERS SHARE IS NEITHER'S: a reconciliation names the marker by its time,
+// and one received after its list began, another plane's at the same nanosecond, would be taken for
+// the one it was handed, dating the list late. So both are dropped, and a list handed that time is
+// sent undated.
+func (c *Client) holdMarkLocked(marker string) {
+	_, at, ok := nodeapi.ParseListedAfter(marker)
+	if !ok {
+		return
+	}
+
+	ambiguous := false
+	c.marks = slices.DeleteFunc(c.marks, func(m heldMark) bool {
+		clash := m.at.Equal(at) && m.marker != marker
+		ambiguous = ambiguous || clash
+
+		return clash
+	})
+
+	if ambiguous {
+		return
+	}
+
+	c.marks = append(c.marks, heldMark{at: at, marker: marker})
+	if len(c.marks) > maxMarks {
+		c.marks = c.marks[len(c.marks)-maxMarks:]
+	}
+}
+
+// InventoryMark is the time of the last marker the plane gave this process (#1163): read before a
+// list is begun, so the list is known to be taken after it, and handed back with that list to
+// Reconcile. Zero where the plane gave none, which dates nothing.
+func (c *Client) InventoryMark() time.Time {
+	c.regMu.Lock()
+	defer c.regMu.Unlock()
+
+	if len(c.marks) == 0 {
+		return time.Time{}
+	}
+
+	return c.marks[len(c.marks)-1].at
+}
+
+// heldMark is a marker the plane gave and its time.
+type heldMark struct {
+	at     time.Time
+	marker string
+}
+
+// maxMarks bounds the markers a client keeps: enough that a reconciliation finds the one it was
+// handed though answers and sweeps arrived meanwhile.
+const maxMarks = 8
+
+// markerAt is the marker whose time InventoryMark answered as at, the last received with it, and
+// empty where none is held any longer, which dates nothing.
+func (c *Client) markerAt(at time.Time) string {
+	c.regMu.Lock()
+	defer c.regMu.Unlock()
+
+	for i := len(c.marks) - 1; i >= 0; i-- {
+		if c.marks[i].at.Equal(at) {
+			return c.marks[i].marker
+		}
+	}
+
+	return ""
 }
 
 func (c *Client) launched(ctx context.Context, nodeName string) (nodeapi.LaunchedResponse, error) {
@@ -2107,6 +2390,12 @@ func (c *Client) doStatus(ctx context.Context, at *target, method, path string, 
 	// from a second host wearing the same name.
 	req.Header.Set(nodeapi.HeaderIncarnation, c.incarnation)
 
+	// A REGISTRATION SAYS ITS CUSTODY HASH (#2332), never its secret: a header, which a plane
+	// that reads none it does not know ignores, so it is sent at every version.
+	if path == "/v1/register" && !c.custodySecret.IsZero() {
+		req.Header.Set(nodeapi.HeaderCustodyHash, c.custodySecret.Hash())
+	}
+
 	if held, ok := ctx.Value(destroysRunningKey{}).(string); ok && held != "" {
 		req.Header.Set(nodeapi.HeaderDestroysRunning, held)
 	}
@@ -2205,6 +2494,8 @@ func (c *Client) decodeErr(resp *http.Response, sentUnder int64) error {
 		return fmt.Errorf("%w: %s", alloc.ErrNoCapacity, body.Message)
 	case nodeapi.CodeForceRelease:
 		return fmt.Errorf("%w: %s", alloc.ErrForceRelease, body.Message)
+	case nodeapi.CodeHeldElsewhere:
+		return fmt.Errorf("%w: %s", dispatch.ErrHeldElsewhere, body.Message)
 	case nodeapi.CodeUnregistered:
 		// THE CLIENT LEARNS IT FIRST, before any caller can branch on it — and
 		// only about the registration this request was sent under.
@@ -2263,8 +2554,8 @@ func (c *Client) ShipLogChunk(ctx context.Context, leaseID string, firstLine int
 
 // The node runtime protects a workspace's VMM from its sweep and recovery through
 // the store it is handed, which in a node process is this client; this fails the
-// build if it stops answering.
-var _ node.WorkspaceComputeReader = (*Client)(nil)
+// build if it stops being one.
+var _ node.LeaseStore = (*Client)(nil)
 
 // The node runtime runs workspaces and goldens; this fails the build if it stops.
 var _ WorkspaceCompute = (*node.Runner)(nil)

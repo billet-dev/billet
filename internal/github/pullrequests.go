@@ -79,7 +79,7 @@ func (w WorkspaceTokens) OpenPullRequest(ctx context.Context, req WorkspaceReque
 		return OpenedPullRequest{}, ErrHeadIsBase
 	}
 
-	tok, err := w.mint(ctx, proof.RepositoryID, proof.Repository, pullRequestToken)
+	tok, err := w.mintFor(ctx, proof.RepositoryID, proof.Repository, PurposePullRequest)
 	if err != nil {
 		return OpenedPullRequest{}, err
 	}

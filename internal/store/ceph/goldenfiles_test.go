@@ -230,7 +230,8 @@ func TestTheCachePoolsGoldensAreListedWhole(t *testing.T) {
 		goldenPool + GoldenPrefix + thirdBuilder + "-state": `{"billet.golden.deployment":"dep-1"}`,
 	})
 	f.answer["snap ls"] = byImage(map[string]string{
-		goldenPool + testGolden:                  `[{"id":4,"name":"g20261021030405","size":1}]`,
+		goldenPool + testGolden: `[{"id":4,"name":"g20261021030405","size":8589934592},` +
+			`{"id":5,"name":"g20261021030406","size":1}]`,
 		goldenPool + GoldenPrefix + otherBuilder: `[]`,
 	})
 	f.answer["children"] = byImage(map[string]string{
@@ -249,7 +250,9 @@ func TestTheCachePoolsGoldensAreListedWhole(t *testing.T) {
 		{
 			Builder: testBuilder, Disk: true, Shared: true, Files: true,
 			Meta:        map[string]string{"deployment": "dep-1", "snapshot": "gold-1", "builder": testBuilder},
-			Generations: []string{"g20261021030405"}, Children: []string{"billet-cache/billet-fork"},
+			Generations: []string{"g20261021030405", "g20261021030406"}, Children: []string{"billet-cache/billet-fork"},
+			// ITS DISK'S SIZE, the largest of its generations' as the store provisioned them (#516 stage 4).
+			Bytes: 8 << 30,
 		},
 		// A DISK THAT VANISHED between the listing and its reading: aaaa… was listed
 		// and the table answers absent for it.
@@ -266,6 +269,7 @@ func TestTheCachePoolsGoldensAreListedWhole(t *testing.T) {
 	for i := range want {
 		g, w := goldens[i], want[i]
 		if g.Builder != w.Builder || g.Disk != w.Disk || g.Shared != w.Shared || g.Files != w.Files || !g.Read ||
+			g.Bytes != w.Bytes ||
 			!mapsEqual(g.Meta, w.Meta) || !slices.Equal(g.Generations, w.Generations) ||
 			!slices.Equal(g.Children, w.Children) {
 			t.Errorf("golden %d = %+v, want %+v", i, g, w)
@@ -1162,9 +1166,10 @@ func TestASharedFileThatCannotBeOpenedWithoutItsDiskIsLeft(t *testing.T) {
 	}
 }
 
-// A ROOT DISK'S STORE IS ASKED OF THE CLUSTER AT EVERY LAUNCH AND EVERY TEARDOWN (#1285): a
-// configuration replaced under a running process sends every command to the cluster it names,
-// so a launch records, and a teardown judges, the cluster it is asking now.
+// A ROOT DISK'S STORE IS ASKED OF THE CLUSTER AT EVERY LAUNCH AND EVERY TEARDOWN (#1285), AND IS ITS CLIENT'S ONE
+// STORE FOR ITS LIFE (#2369): a configuration replaced under a running process names another cluster, which the
+// client refuses as its own, so a launch records no store there and a teardown is held in neither, until the
+// process starts again on it; and the store it was is asked again, never remembered from a launch.
 func TestARootDisksStoreIsAskedOfTheClusterEachTime(t *testing.T) {
 	t.Parallel()
 
@@ -1187,25 +1192,30 @@ func TestARootDisksStoreIsAskedOfTheClusterEachTime(t *testing.T) {
 		t.Fatalf("RootStoreID = %q, %v, want %s", got, err, a)
 	}
 
-	// THE CLUSTER ANSWERS ANOTHER NOW: a launch records it, and a teardown sees it.
+	// THE CLUSTER ANSWERS ANOTHER NOW: no launch records it, and no teardown is held in either.
 	f.answer["fsid"] = answering("11111111-972e-11f1-8000-7cc255e29d6d\n", nil)
 
-	if got, err := c.RootStoreID(t.Context()); err != nil || got != b {
-		t.Fatalf("RootStoreID after the cluster changed = %q, %v, want %s", got, err, b)
+	if got, err := c.RootStoreID(t.Context()); !errors.Is(err, ErrStoreElsewhere) {
+		t.Fatalf("RootStoreID after the cluster changed = %q, %v, want it refused as another store", got, err)
 	}
 
-	if err := c.RootStoreHolds(t.Context(), "billet-0123456789abcdef", a); err == nil {
-		t.Fatal("a teardown held in a store the cluster no longer is")
+	for _, recorded := range []string{a, b} {
+		if err := c.RootStoreHolds(t.Context(), "billet-0123456789abcdef", recorded); err == nil {
+			t.Fatalf("a teardown recorded in %s held while the cluster is another than the client's", recorded)
+		}
 	}
 
-	if err := c.RootStoreHolds(t.Context(), "billet-0123456789abcdef", b); err != nil {
-		t.Fatalf("a teardown in the store the cluster is did not hold: %v", err)
-	}
-
-	// AND AGAIN WITH NO LAUNCH BETWEEN: a teardown asks the cluster itself.
+	// AND BACK: the cluster asked again holds a teardown in the client's own store.
 	f.answer["fsid"] = answering("56ce464e-972e-11f1-8000-7cc255e29d6d\n", nil)
 
-	if err := c.RootStoreHolds(t.Context(), "billet-0123456789abcdef", b); err == nil {
-		t.Fatal("a teardown held on the answer a launch was given, not the cluster's now")
+	if err := c.RootStoreHolds(t.Context(), "billet-0123456789abcdef", a); err != nil {
+		t.Fatalf("a teardown in the store the cluster is again did not hold: %v", err)
+	}
+
+	// AND A TEARDOWN RECORDED IN ANOTHER STORE THAN THE ONE MEASURED IS NOT HELD, by the comparison itself.
+	if err := c.RootStoreHolds(t.Context(), "billet-0123456789abcdef", b); err == nil ||
+		errors.Is(err, ErrStoreElsewhere) {
+		t.Fatalf("a teardown recorded in %s on a cluster measured as %s answered %v, want it refused by the comparison",
+			b, a, err)
 	}
 }

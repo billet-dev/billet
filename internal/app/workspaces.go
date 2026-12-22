@@ -22,7 +22,7 @@ import (
 // server.workspaces is configured: a deployment that stopped configuring it still
 // has computes charged until each is proved gone, and only this settles them.
 func newWorkspaceController(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane, deployment string,
-	steering []workspacectl.Option,
+	kick *workspacectl.Kick, steering []workspacectl.Option,
 ) (*workspacectl.Controller, error) {
 	var block *config.WorkspacesConfig
 	if cfg.Server != nil {
@@ -74,7 +74,8 @@ func newWorkspaceController(cfg *config.Config, a *alloc.Allocator, plane *nodep
 	opts = append(opts, workspacectl.WithAcceptedComponents(cfg.Images.Accepted()))
 	opts = append(opts, steering...)
 
-	return workspacectl.New(a, plane, block, deployment, slog.Default(), opts...)
+	// AND THE KICK EVERY ACCEPTED REGISTRATION WAKES (#2279), last, so nothing above replaces it.
+	return workspacectl.New(a, plane, block, deployment, slog.Default(), append(opts, workspacectl.WithKick(kick))...)
 }
 
 // alertNotifier sends a workspace's idle warning to every destination server.alerts
@@ -151,6 +152,12 @@ func NodeWorkspaceCapability(ctx context.Context, p provider.Provider, log *slog
 		} else {
 			c.Runs = fingerprints
 		}
+	}
+
+	// THE SIZE A CHECKOUT IT CREATES IS CHARGED AT (#516), said only by a node that runs
+	// workspaces: one that does not creates none.
+	if sizer, ok := p.(provider.WorkspaceVolumeSizer); ok && c.Runs {
+		c.VolumeBytes = sizer.WorkspaceVolumeBytes()
 	}
 
 	// SUSPENDING IS THE INTERFACE, AND NOTHING ELSE SAYS IT (#1070): a provider that

@@ -1,6 +1,6 @@
 # ADR-025: Installation tokens from a broker
 
-**Status:** Accepted (2026-11-03).
+**Status:** Accepted (2026-11-03). Amended 2026-12-17: a target's second Apps (#2149).
 
 ## Context
 
@@ -22,6 +22,39 @@ Every control plane held its targets' GitHub App private keys and minted install
 
 **The scale-set client takes a fixed token, and an installation token lasts an hour.** The vendored client either signs its own JWTs with a key it holds or carries one static token for life, and its transport must stay an `*http.Transport` (actions/scaleset v0.4.0, `common_client.go`), so nothing can be wrapped around it. Its one reader of that token is the registration-token request in its hourly refresh. So a client on a source is built with a placeholder, and retryablehttp's `RequestLogHook`, called with the request before every attempt, replaces it with what the source holds at that moment. A poll carries the Actions service's own token and never asks, so a broker outage costs a deployment nothing until a refresh is due. A hook cannot return an error, and a request sent with no credential comes back as a 401 that reads as a verdict about the App, so a source that cannot answer stops the request with a scheme the transport refuses, which retryablehttp does not retry, and the client names why.
 
+## Amendment: a target's second Apps (2026-12-17, #2149)
+
+A deployment on a broker held no runner App key, and refused a target's workspaces App and comments App (#512, #1321, ADR-061), whose keys it would have had to hold: so it could run no workspace and comment on no pull request. The broker now mints for those two Apps too. billet-manager approved the decisions on the reference deployment's owner's behalf before any code.
+
+**The broker mints; the proofs stay the control plane's.** The control plane proves an owner may write by GitHub's ids, exactly as with a key, through a read token the broker mints. A proof made by the broker would add nothing against a compromised control plane, which chooses whom to prove, and would put every create's and every renewal's GitHub reads behind the broker. The broker's rule is unchanged: it mints only what a registration names.
+
+**A registration says which App it is.** A broker installation entry names `kind`: `runner` (absent, so every registration written before this reads as it did), `workspaces` or `comments`. A second App's entry names its App, its installation and its target as a runner's does. Where the target is an organisation it also names `repositories`, the owner/name of each repository its tokens may reach, and is refused without them: an installation selecting a whole organisation must not mean every repository of it by default. Where the target is a repository it is that repository alone, and names no list.
+
+**A request names a purpose, never permissions.** `POST /v1/repository-token` names the App, the installation, the target, a `purpose` and one `repository_id`. A purpose is a closed set the broker maps to billet's own permissions, so a caller can never ask for any other grant:
+
+| Kind | Purpose | Permissions |
+|---|---|---|
+| workspaces | `workspace` | `contents: write`, `pull_requests: write` |
+| workspaces | `golden-build` | `contents: read` |
+| workspaces | `branch-read` | `contents: read`, `pull_requests: read` |
+| workspaces | `pull-request` | `pull_requests: write`, `contents: read` |
+| comments | `comment` | `pull_requests: write` |
+
+`POST /v1/installation-token` answers a second App's entry with its read token, `metadata: read`, which every proof reads through, and names the registration's `kind`, which `billet check` holds the config's App to: the route is asked by ids alone, so without it a workspaces App registered as a comments App would pass the check and fail every repository token. A broker from before the field says none, which the check reports as could-not-tell, and a client from before it ignores it. Revoking a token needs only the token, never a key, so the control plane revokes what it holds as it does now.
+
+**What the broker checks before it mints a repository's token:**
+
+- the client key's deployment;
+- the registration, by its deployment, App, installation, target and kind;
+- that the purpose is the kind's;
+- that the repository is the target's: a repository target's own repository, or one an organisation's list names. Read by its id through the broker's own read token, its name compared without case, and a renamed repository refused until its registration says the new name.
+
+It then holds GitHub's answer to exactly that repository and exactly those permissions, revoking and refusing a token that is anything else, as the control plane does with a key. Could-not-tell is 503, never a token.
+
+**On the control plane**, a target's workspaces App and comments App take a minter behind one interface, the key's or the broker's, and nothing above them changes. Under `server.token_broker`, `workspaces_app` and `comments_app` name their `app_id` and `installation_id` and no key; the configuration no longer refuses them there. A backup carries no key for them, as for a runner App on a broker, and `billet check` asks the broker for each second App's read token.
+
+**`billet github-app create --workspaces` and `--comments` stay refused under a broker.** A key never travels between hosts: the operator creates the App where the broker's keys live and registers it there.
+
 ## Measured
 
 Against real GitHub on 2026-11-04, with a test organization's App, and a deployment holding no App key anywhere under its directories:
@@ -39,6 +72,7 @@ Against real GitHub on 2026-11-04, with a test organization's App, and a deploym
 ## What it does not do
 
 - It does not rotate an App's key, or manage its keys at all: an operator installs them, under the rules a key file always had.
+- It does not hear that GitHub refused a read token it handed out. The broker caches each read token until ten minutes before it expires, and the broker wire carries no word that GitHub refused one, so a control plane whose read token GitHub refuses reads every proof as could-not-tell until the broker mints the next, at most about fifty minutes; the runner App's read path behaves the same way. A word on the wire that drops a refused token is a versioned change to the broker protocol, since an older broker refuses a field it does not know ([#2230](https://github.com/billet-dev/billet/issues/2230)).
 - It does not authenticate a deployment beyond the registered key. The registry is the trust decision, and the broker's operator makes it.
 - A deployment's own App key path stays what it was for an organization target, including the vendored client signing its own JWTs on it. Since 2026-11-30 a repository target's tokens are billet's own on the key, narrowed to its repository and passed through this decision's placeholder hook ([ADR-011](adr-011-targets-and-repository-scope.md)'s amendment, #978).
 

@@ -91,18 +91,28 @@
 # rules for guest disks before account.yml and everything after it, which map
 # or attach the devices those rules keep from the host's probe, and touches no
 # billet service, so the upgrade transaction's order is unchanged around it.
+# server-environment.yml (#2359) resolves the server's environment once and holds it to
+# one line a value, inside the ordinary route, before anything reads it.
+# postgresql-client.yml (#2359) sits between them: after every read-only refusal and the
+# needrestart exclusion, so nothing is installed on a host the converge then refuses, and
+# before the backup a moving pin takes (in main.yml right after it), which copies a
+# PostgreSQL ledger with the client it installs.
 - name: Require the ordinary imports to retain their order
   ansible.builtin.assert:
     that:
       - >-
         billet_gate_ordinary_imports ==
         ['effective-config.yml', 'service-account.yml', 'upgrade-inspect.yml', 'ledger-mount-name.yml',
-         'upgrade-recover.yml', 'upgrade-fresh-converge.yml', 'validate-interpreted-inputs.yml', 'network-disable.yml',
-         'root-pool-check.yml', 'retirement-node-preflight.yml', 'needrestart.yml', 'guest-disks.yml',
+         'upgrade-recover.yml', 'upgrade-fresh-converge.yml', 'validate-interpreted-inputs.yml', 'gateway-decide.yml',
+         'network-disable.yml',
+         'root-pool-check.yml', 'retirement-node-preflight.yml', 'needrestart.yml', 'server-environment.yml',
+         'postgresql-client.yml',
+         'guest-disks.yml',
          'registry-mirrors-fetch.yml',
          'account.yml', 'service-account.yml', 'ledger-mount.yml', 'cache-tls.yml', 'firecracker.yml', 'network.yml',
          'registry-mirrors.yml', 'cephadm-logrotate.yml', 'ceph.yml', 'alerts.yml', 'ceph-osd-memory.yml',
-         'images-refresh.yml', 'backup.yml', 'node-backup.yml', 'root-pool.yml', 'services.yml', 'uplink.yml']
+         'images-refresh.yml', 'backup.yml', 'node-backup.yml', 'root-pool.yml', 'gateway.yml', 'services.yml',
+         'gateway-start.yml', 'lambda-microvm-billet.yml', 'uplink.yml']
       - billet_gate_main_source[-1].block[-2]['ansible.builtin.meta'] == 'flush_handlers'
     fail_msg: >-
       The ordinary imports are now {{ billet_gate_ordinary_imports }}.
@@ -135,7 +145,10 @@
     - {name: Configure or remove the guest image refresh timer, condition: []}
     - {name: Configure or remove the deployment backup timer, condition: 'not billet_retirement_node_ordinary | bool'}
     - {name: Configure or remove the node host backup timer, condition: 'not billet_retirement_node_ordinary | bool'}
+    - {name: Configure the browser gateway, condition: ['billet_lambda_microvm_local_gateway | bool', 'not billet_retirement_node_ordinary | bool']}
     - {name: Configure billet services, condition: []}
+    - {name: Start the browser gateway, condition: ['billet_lambda_microvm_local_gateway | bool', 'not billet_retirement_node_ordinary | bool']}
+    - {name: Install billet for a lambda-microvm node's image, condition: ['billet_lambda_microvm_node | bool', 'not billet_retirement_node_ordinary | bool']}
     - {name: Configure or remove uplink shaping, condition: 'not billet_retirement_node_ordinary | bool'}
   loop_control:
     label: "{{ item.name }}"

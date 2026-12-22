@@ -1,65 +1,79 @@
 package guest
 
 import (
-	"io"
+	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/guestbrowser"
 )
 
-// THE DIGEST'S VERSION IS ASKED, NEVER ASSUMED (#1109): a caller records what it printed as the
-// version it named, so one it does not take, or none named, is refused before anything is read;
-// the version it takes is printed as one line of lower-case hex.
-func TestTheDigestCommandTakesOnlyTheVersionItIsAsked(t *testing.T) {
+// THE DIGEST COMMAND SAYS WHICH BY ITS STATUS (#2168): a refusal and a version it does not take each
+// answer a status of its own, apart from the 1 a usage error and a billet before the digest answer,
+// so a completion records a refusal apart from an image whose billet takes no digest.
+func TestTheBrowserDigestCommandSaysARefusalApartByItsStatus(t *testing.T) {
 	t.Parallel()
 
-	dir := filepath.Join(t.TempDir(), "chrome")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if guestbrowser.DigestExitRefused == 1 || guestbrowser.DigestExitVersion == 1 ||
+		guestbrowser.DigestExitRefused == guestbrowser.DigestExitVersion {
+		t.Fatalf("the digest's statuses are %d and %d, which a billet before it, or each other, answers",
+			guestbrowser.DigestExitRefused, guestbrowser.DigestExitVersion)
+	}
+
+	dir := t.TempDir()
+	chrome := filepath.Join(dir, "chrome", "chrome")
+
+	if err := os.MkdirAll(filepath.Dir(chrome), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, "chrome"), []byte("ELF"), 0o644); err != nil {
+	if err := os.WriteFile(chrome, []byte("a browser"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	chrome := filepath.Join(dir, "chrome")
-
-	for name, args := range map[string][]string{
-		"no version":    {"--chrome", chrome},
-		"version 2":     {"--version", "2", "--chrome", chrome},
-		"an argument":   {"--version", "1", "--chrome", chrome, "extra"},
-		"version 0 too": {"--version", "0", "--chrome", chrome},
+	for name, c := range map[string]struct {
+		args []string
+		code int
+	}{
+		"a version it does not take": {[]string{"--version", "2", "--chrome", chrome}, guestbrowser.DigestExitVersion},
+		"no version":                 {[]string{"--chrome", chrome}, guestbrowser.DigestExitVersion},
+		"a directory that is not there": {[]string{"--version", "1", "--chrome", filepath.Join(dir, "gone", "chrome")},
+			guestbrowser.DigestExitRefused},
+		"an argument it does not take": {[]string{"--version", "1", "--chrome", chrome, "more"}, 1},
 	} {
-		var out strings.Builder
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		env := cli.Env{Stdin: strings.NewReader(""), Stdout: &out, Stderr: io.Discard, Getenv: func(string) string { return "" }}
+			var out, errOut bytes.Buffer
 
-		err := browser(t.Context(), env, append([]string{"digest"}, args...))
-		if err == nil || out.String() != "" {
-			t.Errorf("%s: printed %q and answered %v, want a refusal and nothing printed", name, out.String(), err)
-		}
+			err := browser(t.Context(), cli.Env{Stdout: &out, Stderr: &errOut, Stdin: strings.NewReader("")},
+				append([]string{"digest"}, c.args...))
+			if got := cli.ExitStatus(err); err == nil || got != c.code {
+				t.Errorf("%v, exit %d, want %d", err, got, c.code)
+			}
 
-		if name != "an argument" && (err == nil || !strings.Contains(err.Error(), "is not one this billet takes")) {
-			t.Errorf("%s: answered %v, want the version refused", name, err)
-		}
+			// NOTHING ON ITS STANDARD OUTPUT, which a completion reads as the digest.
+			if out.Len() != 0 {
+				t.Errorf("it printed %q, want nothing", out.String())
+			}
+		})
 	}
 
+	// A DIGEST TAKEN EXITS 0 AND PRINTS IT, where a guest takes one.
 	if runtime.GOOS != "linux" {
 		return
 	}
 
-	var out strings.Builder
+	var out bytes.Buffer
 
-	env := cli.Env{Stdin: strings.NewReader(""), Stdout: &out, Stderr: io.Discard, Getenv: func(string) string { return "" }}
-	if err := browser(t.Context(), env, []string{"digest", "--version", "1", "--chrome", chrome}); err != nil {
-		t.Fatalf("version 1 answered %v", err)
-	}
-
-	if line := strings.TrimSuffix(out.String(), "\n"); len(line) != 64 || strings.Trim(line, "0123456789abcdef") != "" {
-		t.Fatalf("version 1 printed %q, want one line of 64 lower-case hex", out.String())
+	err := browser(t.Context(), cli.Env{Stdout: &out, Stderr: &out, Stdin: strings.NewReader("")},
+		[]string{"digest", "--version", "1", "--chrome", chrome})
+	if err != nil || !regexp.MustCompile(`^[0-9a-f]{64}\n$`).MatchString(out.String()) {
+		t.Errorf("a digest taken: %v, printed %q, want one digest", err, out.String())
 	}
 }

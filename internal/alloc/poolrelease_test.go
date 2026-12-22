@@ -225,10 +225,10 @@ func TestARunBeforeAContradictionProvesNoDecommission(t *testing.T) {
 	now = now.Add(computeAbsenceGrace)
 	observeNode(t, a, barrier, node, true)
 
-	if _, err := a.Reconcile(ctx, node, []string{"some-instance"}); err != nil {
+	if _, err := a.Reconcile(ctx, node, []string{"some-instance"}, a.InventoryMark()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Reconcile(ctx, node, nil); err != nil {
+	if _, err := a.Reconcile(ctx, node, nil, a.InventoryMark()); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.NodeGone(ctx, node, fenceOf(t, a, node).Epoch); err != nil {
@@ -361,7 +361,7 @@ func TestAJoinedHostIsSealedOnlyOnProofItRunsNothing(t *testing.T) {
 		}
 	}
 	now = now.Add(time.Hour)
-	if _, err := a.Reconcile(ctx, node, nil); err != nil {
+	if _, err := a.Reconcile(ctx, node, nil, a.InventoryMark()); err != nil {
 		t.Fatal(err)
 	}
 	waitsUnsealed(t, a, "0a", "an empty inventory and nothing else")
@@ -402,7 +402,7 @@ func TestAJoinedHostIsSealedOnlyOnProofItRunsNothing(t *testing.T) {
 var contradictions = map[string]func(t *testing.T, a *Allocator, node string){
 	"an inventory reporting compute": func(t *testing.T, a *Allocator, node string) {
 		t.Helper()
-		if _, err := a.Reconcile(t.Context(), node, []string{"some-instance"}); err != nil {
+		if _, err := a.Reconcile(t.Context(), node, []string{"some-instance"}, a.InventoryMark()); err != nil {
 			t.Fatal(err)
 		}
 	},
@@ -454,7 +454,7 @@ func TestAContradictedDecommissionStaysContradicted(t *testing.T) {
 			if !decommissionProven(t, a, node) {
 				t.Fatal("the release's contradiction rewrote the decommission other readers read")
 			}
-			if _, err := a.Reconcile(ctx, node, nil); err != nil {
+			if _, err := a.Reconcile(ctx, node, nil, a.InventoryMark()); err != nil {
 				t.Fatal(err)
 			}
 			waitsUnsealed(t, a, "0a", "an empty inventory after the contradiction")
@@ -518,7 +518,7 @@ func TestASealedReleaseTheLedgerNoLongerProvesIsNotReleased(t *testing.T) {
 				}
 			}
 			refused("a contradiction after the seal")
-			if _, err := a.Reconcile(ctx, node, nil); err != nil {
+			if _, err := a.Reconcile(ctx, node, nil, a.InventoryMark()); err != nil {
 				t.Fatal(err)
 			}
 			refused("an empty inventory after the contradiction")

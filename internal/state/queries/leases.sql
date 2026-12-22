@@ -73,8 +73,13 @@ UPDATE leases
 -- the process that is launching this compute. A report compares it with the
 -- node's current incarnation to say whether the process that was given the
 -- work is still the one the deployment talks to. It decides nothing.
+--
+-- launch_incarnation AND launch_custody_hash ARE WRITTEN HERE ALONE (#2340): the process a binding
+-- gave the lease to and the custody hash it registered with, which holder_incarnation, rewritten on
+-- the way into custody or teardown, cannot say. Bind runs this only for a lease bound to no node.
 UPDATE leases SET node = @node, chosen_provider = @chosen_provider,
-       holder_incarnation = @holder_incarnation
+       holder_incarnation = @holder_incarnation,
+       launch_incarnation = @launch_incarnation, launch_custody_hash = @launch_custody_hash
  WHERE id = @id AND epoch = @epoch;
 
 -- name: ResizeLease :exec
@@ -184,6 +189,24 @@ UPDATE leases SET github_target = @github_target
 -- The GitHub owner a lease's runner was registered on, empty when none was
 -- recorded (migration 64).
 SELECT github_target FROM leases WHERE id = @id;
+
+-- name: RecordLeaseScaleSet :exec
+-- Record the scale set a lease's runner is about to be registered to (#1198).
+--
+-- WRITE-ONCE AND FENCED, as the owner is: the caller reads the column inside the same
+-- transaction and refuses a different set, so the filter only keeps a written value from
+-- ever being replaced, and a reclaimed lease's holder matches no row.
+UPDATE leases SET scale_set_id = @scale_set_id
+ WHERE id = @id AND epoch = @epoch AND scale_set_id = 0;
+
+-- name: ReadLeaseScaleSet :one
+-- The scale set a lease's runner was registered to, 0 when none was recorded (migration 179).
+SELECT scale_set_id FROM leases WHERE id = @id;
+
+-- name: ReadLeaseRegistration :one
+-- Where a lease's runner was registered, as the node plane recorded it before the mint: its scale
+-- set (0 not recorded, migration 179) and its owner's path (empty not recorded, migration 64).
+SELECT scale_set_id, github_target FROM leases WHERE id = @id;
 
 -- name: SetLeasePhase :exec
 -- Move a lease to a phase the caller has already validated.
@@ -350,14 +373,55 @@ ON CONFLICT (tier) DO UPDATE SET generation = tier_releases.generation + 1;
 
 -- name: CountActiveRunnersAt :one
 -- CountActiveRunnerLeases, and the tier's release generation (zero for a tier
--- none of whose leases has closed), IN ONE STATEMENT. Two statements in one
--- transaction are two snapshots under PostgreSQL's READ COMMITTED, so a close
+-- none of whose leases has closed), IN ONE STATEMENT. Two statements in a
+-- transaction at PostgreSQL's READ COMMITTED are two snapshots, so a close
 -- landing between them would pair the count from before it with the
--- generation after it, and a drain would trust a count the close made wrong.
+-- generation after it, and a drain would trust a count the close made wrong. A View
+-- is one snapshot on either engine (#1098); the statement is one wherever it is read.
 -- The predicate is CountActiveRunnerLeases's, and a test holds them equal.
+--
+-- AND HOW MANY OF THOSE ARE BEING RETIRED WITH NO JOB OF GITHUB'S ON THEM (#1199), in the same
+-- snapshot: a member whose job finished, or that never took one, and whose deregistration is still
+-- being tried serves nothing, though its lease stays charged until its release is proved, and
+-- counted beside the runners that can take a job it suppressed a purchase while GitHub still counted
+-- work waiting. A member retired while its job may still run (a contradictory start quarantined, a
+-- node's removal) is bound to a job whose result is not recorded, and GitHub's count includes that
+-- job, so it is not subtracted.
+--
+-- AND, AFTER A RUNS_ON SWAP (#2376), BY THE LISTENER'S SCALE SET: elsewhere, how many of the tier's
+-- leases the node plane recorded to a set other than the one the listener serves now, which take
+-- none of its set's work (never one being retired as above, so none is counted twice); borrowed,
+-- how many other tiers' leases it recorded to this set, which GitHub routes this set's work to and
+-- whose running jobs its count of this set holds, the owner compared as the cover compares it. A
+-- lease whose set is not recorded is its own tier's, as before, and a listener naming no set
+-- (0) counts neither. Borrowed is another tier's, whose closes move that tier's release generation
+-- and not this one's, so only a purchase may read it, never the count a drain trusts.
 SELECT CAST((SELECT COUNT(*) FROM leases l
               WHERE l.tier = @tier AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
                 AND l.deregistered = 0) AS BIGINT) AS active,
+       CAST((SELECT COUNT(*) FROM leases l JOIN pool_runners p ON p.lease_id = l.id
+              WHERE l.tier = @tier AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
+                AND l.deregistered = 0 AND p.tier = @tier AND p.status = 'retiring'
+                AND (p.actual_request_id = 0
+                     OR EXISTS (SELECT 1 FROM job_history h WHERE h.lease_id = l.id AND h.result <> '')))
+            AS BIGINT) AS retiring,
+       CAST((SELECT COUNT(*) FROM leases l LEFT JOIN pool_runners p ON p.lease_id = l.id
+              WHERE l.tier = @tier AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
+                AND l.deregistered = 0 AND CAST(@scale_set_id AS BIGINT) <> 0
+                AND l.scale_set_id <> 0 AND l.scale_set_id <> @scale_set_id
+                AND NOT (COALESCE(p.status, '') = 'retiring'
+                         AND (p.actual_request_id = 0
+                              OR EXISTS (SELECT 1 FROM job_history h WHERE h.lease_id = l.id AND h.result <> ''))))
+            AS BIGINT) AS elsewhere,
+       CAST((SELECT COUNT(*) FROM leases l LEFT JOIN pool_runners p ON p.lease_id = l.id
+              WHERE l.tier <> @tier AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
+                AND l.deregistered = 0 AND CAST(@scale_set_id AS BIGINT) <> 0
+                AND l.scale_set_id = @scale_set_id
+                AND (CAST(@target AS TEXT) = '' OR l.github_target = '' OR LOWER(l.github_target) = @target)
+                AND NOT (COALESCE(p.status, '') = 'retiring'
+                         AND (p.actual_request_id = 0
+                              OR EXISTS (SELECT 1 FROM job_history h WHERE h.lease_id = l.id AND h.result <> ''))))
+            AS BIGINT) AS borrowed,
        CAST(COALESCE((SELECT r.generation FROM tier_releases r WHERE r.tier = @tier), 0) AS BIGINT) AS releases;
 
 -- name: ListTierReleases :many
@@ -430,3 +494,42 @@ SELECT l.tier, CAST(COUNT(*) AS BIGINT) AS open_leases
 -- Everything one tier holds, live host or not.
 SELECT CAST(COUNT(*) AS BIGINT) FROM leases
  WHERE tier = @tier AND phase NOT IN ('done','failed');
+
+-- name: RecordLeaseProvedHolder :execrows
+-- The process a proved custody claim moved an open lease to, when, and the custody hash it registered
+-- with (#2340, #2345): what `billet leases` and `billet check` name a lease fenced to a claimant by,
+-- what a restarted plane restores the claimant's fence from, and what a later process of its host
+-- proves it gone by. Only over the record its writer read, so a slower write never undoes a move made
+-- since; no row is that.
+UPDATE leases SET proved_holder = @proved_holder, proved_at = @proved_at,
+       proved_custody_hash = @proved_custody_hash
+ WHERE id = @id AND phase NOT IN ('done','failed')
+   AND proved_holder = @read_holder AND proved_custody_hash = @read_custody_hash;
+
+-- name: ListProvedLeases :many
+-- A node's open leases a proved custody claim moved (#2345), each with its request, its claimant and
+-- the custody hash that claimant registered with: what the node's registration restores their fences
+-- from, quarantined ones included, which the launched set leaves out. `node || ''`, as
+-- ListLeaseIDsOnNode says, so SQLite reads the open leases' index, not every lease the node held.
+SELECT id, request_id, proved_holder, proved_custody_hash
+  FROM leases
+ WHERE node || '' = CAST(@node AS TEXT) AND phase NOT IN ('done','failed') AND proved_holder <> '';
+
+-- name: ListFencedUnrenewed :many
+-- Leases a proved custody claim moved that the reaper quarantined and nobody renewed by their
+-- expiry (#2340): the plane hands none back to another process on time alone, so each waits for an
+-- operator, whose forced release a quarantined lease takes. Read through the reaper's index on an
+-- open lease's expiry, whose predicate is repeated so the index serves it.
+SELECT id, tier, COALESCE(node, '') AS node, phase, proved_holder, proved_at, heartbeat_at
+  FROM leases
+ WHERE phase NOT IN ('done','failed') AND phase = 'quarantine' AND expires_at <= @cutoff
+   AND proved_holder <> ''
+ ORDER BY expires_at;
+
+-- name: ReadLeaseLaunch :one
+-- A lease's write-once launch facts and its node's current process, read together (#2340): what a
+-- proved custody claim is judged by once the plane that delivered the lease is gone.
+SELECT l.launch_incarnation, l.launch_custody_hash, COALESCE(n.incarnation, '') AS current_incarnation,
+       l.proved_holder, l.proved_custody_hash
+  FROM leases l LEFT JOIN nodes n ON n.name = l.node
+ WHERE l.id = @id;

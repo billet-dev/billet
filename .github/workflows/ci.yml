@@ -226,16 +226,17 @@ jobs:
       # grades the HOST as well as the config: with AppArmor enabled in the
       # kernel it refuses a host without apparmor_parser. The hosted image has
       # it; the fleet's guest image does not yet.
-      # APT OVER HTTPS, FROM TWO SOURCES: every archive.ubuntu.com address
-      # refused port 80 from the fleet's site and from AWS for hours
-      # (2026-09-11), two of them answered nothing on 443 either, and a job's
-      # apt sat 30 s per attempt on one of those; every gate that ran apt failed
-      # on it. Two URIs in one deb822 stanza are two repositories to apt: both
-      # index sets are fetched and a package comes from whichever lists it
-      # (measured on a guest the same day with the first URI black-holed: the
-      # install came from the second in 4 s; a lenient update passes). The
-      # rewrite matches the archive line's exact spelling (and ports.ubuntu.com's,
-      # for an arm64 runner), so any other source is left alone.
+      # APT OVER HTTPS, FROM ONE MIRROR AT A TIME: every archive.ubuntu.com
+      # address refused port 80 from the fleet's site and from AWS for hours
+      # (2026-09-11), and two URIs in one deb822 stanza, which these steps then
+      # wrote, make every update wait for the slower of the two (#2315, #2423:
+      # 15 to 115 kB/s from the kernel.org mirror on 2026-12-22). A runner whose
+      # sources name a mirror list (GitHub's, and billet's guest since #2423) has
+      # its fallback there and is left alone; the rewrite matches the exact lines
+      # of a stock source and of an older billet guest's two mirrors (and
+      # ports.ubuntu.com's, for an arm64 runner), and leaves the archive alone.
+      # Acquire::Retries::Delay=false is what lets a mirror list fail over at all
+      # (scripts/apt-mirrors.sh).
       # AN UPDATE ASKS ONLY THE SOURCES THE STEP INSTALLS FROM: Ubuntu's own (ubuntu.sources),
       # and PostgreSQL's where a step adds it, each named alone with list cleanup off, never
       # every source the runner's image ships. On 2026-12-11 packages.microsoft.com answered
@@ -263,8 +264,8 @@ jobs:
         # `dpkg -s` exits 0 for a removed package whose configuration remains.
         run: |
           [ "$(dpkg-query -W -f '${db:Status-Status}' apparmor 2>/dev/null)" = installed ] && { echo "apparmor already installed"; exit 0; }
-          sudo sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
-          apt_fetch() { for attempt in 1 2 3; do sudo timeout -v -k 10 180 apt-get -o Acquire::Retries=3 "$@" && return 0; [ "$attempt" -lt 3 ] && sleep $((attempt * 10)); done; return 1; }
+          sudo sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/,' -e 's,^URIs: https://archive[.]ubuntu[.]com/ubuntu/ https://mirrors[.]edge[.]kernel[.]org/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/,' -e 's,^URIs: http://security[.]ubuntu[.]com/ubuntu/$,URIs: https://security.ubuntu.com/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
+          apt_fetch() { for attempt in 1 2 3; do sudo timeout -v -k 10 180 apt-get -o Acquire::Retries=3 -o Acquire::Retries::Delay=false "$@" && return 0; [ "$attempt" -lt 3 ] && sleep $((attempt * 10)); done; return 1; }
           ubuntu_only=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0); [ -f /etc/apt/sources.list.d/ubuntu.sources ] || ubuntu_only=()
           apt_fetch "${ubuntu_only[@]}" update
           apt_fetch install -y --download-only --no-install-recommends apparmor
@@ -276,8 +277,8 @@ jobs:
         # what is under test is the file billet ships.
         run: |
           [ "$(dpkg-query -W -f '${db:Status-Status}' haproxy 2>/dev/null)" = installed ] && { echo "haproxy already installed"; exit 0; }
-          sudo sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
-          apt_fetch() { for attempt in 1 2 3; do sudo timeout -v -k 10 180 apt-get -o Acquire::Retries=3 "$@" && return 0; [ "$attempt" -lt 3 ] && sleep $((attempt * 10)); done; return 1; }
+          sudo sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/,' -e 's,^URIs: https://archive[.]ubuntu[.]com/ubuntu/ https://mirrors[.]edge[.]kernel[.]org/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/,' -e 's,^URIs: http://security[.]ubuntu[.]com/ubuntu/$,URIs: https://security.ubuntu.com/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
+          apt_fetch() { for attempt in 1 2 3; do sudo timeout -v -k 10 180 apt-get -o Acquire::Retries=3 -o Acquire::Retries::Delay=false "$@" && return 0; [ "$attempt" -lt 3 ] && sleep $((attempt * 10)); done; return 1; }
           ubuntu_only=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0); [ -f /etc/apt/sources.list.d/ubuntu.sources ] || ubuntu_only=()
           apt_fetch "${ubuntu_only[@]}" update
           apt_fetch install -y --download-only --no-install-recommends haproxy
@@ -549,7 +550,8 @@ jobs:
   # about it is a fact about the server rather than about billet's code -- what
   # an advisory lock excludes, what a read-only transaction refuses, what the
   # catalogue reports -- so a fake would assert billet's own assumptions back at
-  # itself. Here: internal/state's backend tests (gated on the DSN), the whole
+  # itself. Here: internal/state's backend tests (gated on the DSN, and run by name
+  # from internal/state/testdata/postgres-tests.txt), the whole
   # command suite (whose PostgreSQL-only tests -- the backup's end-to-end gate
   # and every test of a controller's retirement -- skip in the SQLite job), and
   # the capacity suite run once with the ledger switched
@@ -583,7 +585,10 @@ jobs:
     # of it SQLite tests under -race that migrate from empty, which the copy did
     # not reach until internal/state's own tests took ledgertest's template through
     # an external test file (seedhook_test.go, 2026-12-09; the `test` job's state
-    # shard measures it). It keeps 35m.
+    # shard measures it). At 35m the step reached 2,010 s (2026-12-21, #2414),
+    # and nearly all of it was still the SQLite suite, which this job was never meant to
+    # run: it now runs only the tests that need a server, by name, which took 127 s
+    # on 4 CPUs of the shared Linux host where the whole package took 1,569 s.
     timeout-minutes: 85
     services:
       postgres:
@@ -644,11 +649,12 @@ jobs:
           . /etc/os-release
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" |
             sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          [ ! -f /etc/apt/sources.list.d/ubuntu.sources ] || sudo sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/,' -e 's,^URIs: https://archive[.]ubuntu[.]com/ubuntu/ https://mirrors[.]edge[.]kernel[.]org/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/,' -e 's,^URIs: http://security[.]ubuntu[.]com/ubuntu/$,URIs: https://security.ubuntu.com/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
           ubuntu_only=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0); [ -f /etc/apt/sources.list.d/ubuntu.sources ] || ubuntu_only=()
           pgdg_only=(-o Dir::Etc::sourcelist=sources.list.d/pgdg.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0)
-          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${ubuntu_only[@]}" update -qq
-          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${pgdg_only[@]}" update -qq
-          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y -qq postgresql-client-18
+          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::Retries::Delay=false -o Acquire::http::Timeout=30 "${ubuntu_only[@]}" update -qq
+          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::Retries::Delay=false -o Acquire::http::Timeout=30 "${pgdg_only[@]}" update -qq
+          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::Retries::Delay=false -o Acquire::http::Timeout=30 install -y -qq postgresql-client-18
           version=$(/usr/lib/postgresql/18/bin/pg_dump --version)
           case "$version" in *'(PostgreSQL) 18.'*) ;; *) echo "installed $version, want 18" >&2; exit 1 ;; esac
           echo /usr/lib/postgresql/18/bin >>"$GITHUB_PATH"
@@ -661,18 +667,27 @@ jobs:
       # (runs 46859366763 and 46893185056; #1241). A service container takes no
       # command line, so the setting is written and the container restarted, and
       # the step proves the server came back with it.
+      #
+      # AND NO AUTOVACUUM TRUNCATION (#853). The suites drop and recreate whole schemas,
+      # so autovacuum truncates the catalogs' empty tails, under an ACCESS EXCLUSIVE lock
+      # a writer's statement waits on past its 50 ms lock_timeout (55P03): seen on
+      # pg_constraint on release/v0.85, 2026-12-18 (run 50396443289). vacuum_truncate=off
+      # (PostgreSQL 18) turns off only that truncation; vacuum still reclaims space.
       - name: Give PostgreSQL room for the suites' parallel migrations
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
           psql "$BILLET_TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET max_locks_per_transaction = 1024'
+          psql "$BILLET_TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET vacuum_truncate = off'
           docker restart "$PG_CONTAINER" >/dev/null
           for _ in $(seq 60); do pg_isready -q -h 127.0.0.1 -U billet && break; sleep 1; done
           got=$(psql "$BILLET_TEST_POSTGRES_DSN" -tAc 'SHOW max_locks_per_transaction')
           [ "$got" = 1024 ] || { echo "max_locks_per_transaction is $got after the restart, want 1024" >&2; exit 1; }
+          got=$(psql "$BILLET_TEST_POSTGRES_DSN" -tAc 'SHOW vacuum_truncate')
+          [ "$got" = off ] || { echo "vacuum_truncate is $got after the restart, want off" >&2; exit 1; }
       - name: Test the ledger backend against PostgreSQL
-        run: CGO_ENABLED=1 go test -race -count=1 -timeout 35m -vet=off ./internal/state/
+        run: CGO_ENABLED=1 scripts/ledger-postgres-tests.sh -race -timeout 20m -vet=off
       - name: Test the capacity suite against PostgreSQL
         run: go test -count=1 -timeout 20m ./internal/alloc/
         env:
@@ -777,11 +792,12 @@ jobs:
           . /etc/os-release
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" |
             sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          [ ! -f /etc/apt/sources.list.d/ubuntu.sources ] || sudo sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/,' -e 's,^URIs: https://archive[.]ubuntu[.]com/ubuntu/ https://mirrors[.]edge[.]kernel[.]org/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/,' -e 's,^URIs: http://security[.]ubuntu[.]com/ubuntu/$,URIs: https://security.ubuntu.com/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
           ubuntu_only=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0); [ -f /etc/apt/sources.list.d/ubuntu.sources ] || ubuntu_only=()
           pgdg_only=(-o Dir::Etc::sourcelist=sources.list.d/pgdg.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0)
-          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${ubuntu_only[@]}" update -qq
-          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${pgdg_only[@]}" update -qq
-          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y -qq postgresql-client-18
+          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::Retries::Delay=false -o Acquire::http::Timeout=30 "${ubuntu_only[@]}" update -qq
+          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::Retries::Delay=false -o Acquire::http::Timeout=30 "${pgdg_only[@]}" update -qq
+          sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::Retries::Delay=false -o Acquire::http::Timeout=30 install -y -qq postgresql-client-18
           version=$(/usr/lib/postgresql/18/bin/pg_dump --version)
           case "$version" in *'(PostgreSQL) 18.'*) ;; *) echo "installed $version, want 18" >&2; exit 1 ;; esac
           echo /usr/lib/postgresql/18/bin >>"$GITHUB_PATH"
@@ -792,10 +808,13 @@ jobs:
         run: |
           set -euo pipefail
           psql "$BILLET_TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET max_locks_per_transaction = 1024'
+          psql "$BILLET_TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET vacuum_truncate = off'
           docker restart "$PG_CONTAINER" >/dev/null
           for _ in $(seq 60); do pg_isready -q -h 127.0.0.1 -U billet && break; sleep 1; done
           got=$(psql "$BILLET_TEST_POSTGRES_DSN" -tAc 'SHOW max_locks_per_transaction')
           [ "$got" = 1024 ] || { echo "max_locks_per_transaction is $got after the restart, want 1024" >&2; exit 1; }
+          got=$(psql "$BILLET_TEST_POSTGRES_DSN" -tAc 'SHOW vacuum_truncate')
+          [ "$got" = off ] || { echo "vacuum_truncate is $got after the restart, want off" >&2; exit 1; }
       - name: Test the command suite against PostgreSQL
         run: |
           set -o pipefail
@@ -899,10 +918,13 @@ jobs:
       # 55P03 lock timeout inspecting the ledger's schema, and nothing said what held
       # the lock. The writer's lock_timeout is 50 ms, so a wait is logged from 20 ms
       # (deadlock_timeout), with each DDL statement and its pid beside it; the server's
-      # log is printed only when a shard fails.
+      # log is printed only when a shard fails. What it found: autovacuum truncating
+      # pg_constraint (run 50396443289), which vacuum_truncate=off turns off, as at
+      # test-postgres's step "Give PostgreSQL room".
       - name: Log the server's lock waits and DDL (#853)
         run: |
-          for setting in "log_lock_waits = on" "deadlock_timeout = '20ms'" "log_statement = 'ddl'"; do
+          for setting in "log_lock_waits = on" "deadlock_timeout = '20ms'" "log_statement = 'ddl'" \
+            "vacuum_truncate = off"; do
             docker exec "${{ job.services.postgres.id }}" psql -U billet -d billet -v ON_ERROR_STOP=1 \
               -qc "ALTER SYSTEM SET $setting"
           done
@@ -1268,8 +1290,8 @@ jobs:
       # on a runner that starts with none, present means fetched.
       - name: Refresh apt's package lists
         run: |
-          sudo sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
-          apt_fetch() { for attempt in 1 2 3; do sudo timeout -v -k 10 180 apt-get -o Acquire::Retries=3 "$@" && return 0; [ "$attempt" -lt 3 ] && sleep $((attempt * 10)); done; return 1; }
+          sudo sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/,' -e 's,^URIs: https://archive[.]ubuntu[.]com/ubuntu/ https://mirrors[.]edge[.]kernel[.]org/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/,' -e 's,^URIs: http://security[.]ubuntu[.]com/ubuntu/$,URIs: https://security.ubuntu.com/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
+          apt_fetch() { for attempt in 1 2 3; do sudo timeout -v -k 10 180 apt-get -o Acquire::Retries=3 -o Acquire::Retries::Delay=false "$@" && return 0; [ "$attempt" -lt 3 ] && sleep $((attempt * 10)); done; return 1; }
           ubuntu_only=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0); [ -f /etc/apt/sources.list.d/ubuntu.sources ] || ubuntu_only=()
           apt_fetch "${ubuntu_only[@]}" update
           ls /var/lib/apt/lists/*InRelease >/dev/null
@@ -1280,7 +1302,7 @@ jobs:
       - name: Install python3-apt for the apt module's check mode
         run: |
           [ "$(dpkg-query -W -f '${db:Status-Status}' python3-apt 2>/dev/null)" = installed ] && { echo "python3-apt already installed"; exit 0; }
-          apt_fetch() { for attempt in 1 2 3; do sudo timeout -v -k 10 180 apt-get -o Acquire::Retries=3 "$@" && return 0; [ "$attempt" -lt 3 ] && sleep $((attempt * 10)); done; return 1; }
+          apt_fetch() { for attempt in 1 2 3; do sudo timeout -v -k 10 180 apt-get -o Acquire::Retries=3 -o Acquire::Retries::Delay=false "$@" && return 0; [ "$attempt" -lt 3 ] && sleep $((attempt * 10)); done; return 1; }
           apt_fetch install -y --download-only --no-install-recommends python3-apt
           sudo timeout -v -k 10 600 apt-get install -y --no-download --no-install-recommends python3-apt
 
@@ -1318,6 +1340,7 @@ jobs:
             echo "BILLET_HYBRID_CHECK_BINARY=$RUNNER_TEMP/gate-binaries/billet"
             echo "BILLET_CONFIG_INSTALL_BINARY=$RUNNER_TEMP/gate-binaries/billet"
             echo "BILLET_INVENTORY_BINARY=$RUNNER_TEMP/gate-binaries/billet"
+            echo "BILLET_GATEWAY_CHECK_BINARY=$RUNNER_TEMP/gate-binaries/billet"
           } >>"$GITHUB_ENV"
 
       - name: Exercise alert ownership migration and teardown
@@ -1390,12 +1413,35 @@ jobs:
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh ledger-mount-render
 
+      # A browser-only host (#2238): the whole role in check mode with a lambda-microvm
+      # node, its refusals and the state volume's mount point judged by the role's own
+      # tasks, and the image billet's install run for real from a file and a release.
+      - name: Converge a browser-only host
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh browser-host-check
+
+      # A ledger in PostgreSQL's host side (#2359): the client a backup needs, refused
+      # where its pg_dump is older than the server, none, or not a version, and the
+      # ledger's bundle refused where it is named twice or by a URL not RDS's.
+      - name: Hold a PostgreSQL ledger's client and bundle to their refusals
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh ledger-postgres-check
+
+      # A host that runs the browser gateway alone (#2200): the browser_gateway role
+      # for real on the runner's systemd, refusing what it cannot run, reloading for a
+      # node, and restarting only where the gateway holds no session or is told to.
+      - name: Converge a host that runs the browser gateway alone
+        if: matrix.group == 'shape'
+        env:
+          BILLET_GATEWAY_CHECK_THROWAWAY: "1"
+        run: scripts/gates/scenario.sh browser-gateway-check
+
       # The limits a hosting provider polices (ADR-030), rendered off and on from the
       # role's firewall template and checked by nft.
       - name: Render the guests' egress limits
         if: matrix.group == 'shape'
         run: |
-          apt_fetch() { for attempt in 1 2 3; do sudo timeout -v -k 10 180 apt-get -o Acquire::Retries=3 "$@" && return 0; [ "$attempt" -lt 3 ] && sleep $((attempt * 10)); done; return 1; }
+          apt_fetch() { for attempt in 1 2 3; do sudo timeout -v -k 10 180 apt-get -o Acquire::Retries=3 -o Acquire::Retries::Delay=false "$@" && return 0; [ "$attempt" -lt 3 ] && sleep $((attempt * 10)); done; return 1; }
           if ! command -v nft >/dev/null; then
             apt_fetch install -y -qq --download-only nftables
             sudo timeout -v -k 10 600 apt-get install -y -qq --no-download nftables
@@ -1453,6 +1499,13 @@ jobs:
       - name: Prove the host role converges a PostgreSQL deployment
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh postgres-profile
+
+      # Which PostgreSQL hosts the role changes the binary of (#2359): a ledger's one
+      # controller takes it, an active-passive pair's host or one not running the
+      # server is refused, decided case by case without root.
+      - name: Hold which PostgreSQL hosts take a binary change
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh postgres-binary-change-check
 
       # The runner itself is the fresh host: no billet account, binary or
       # units. The packaged postinstall pre-creates the account everywhere
@@ -1621,18 +1674,19 @@ jobs:
         if: matrix.group == 'policy'
         run: scripts/gates/scenario.sh hybrid-emission-check
 
-      # A MicroVM browser's cgroup subtree (#1031): the agent's delegation and an
-      # unprivileged engine's launch, and a cgroup namespace's root vacated, as root
-      # on the runner's cgroup v2. Every test must say it passed, so a renamed one
-      # cannot pass by running nothing.
+      # A browser's cgroup subtree (#1031, #2156): a MicroVM agent's delegation and an
+      # unprivileged engine's launch, a cgroup namespace's root vacated, and a Firecracker
+      # engine's adoption of its systemd unit's delegation, as root on the runner's cgroup
+      # v2 and systemd. Every test must say it passed, so a renamed one cannot pass by
+      # running nothing.
       - name: Prove a delegated cgroup subtree bounds and ends a launch
         if: matrix.group == 'policy'
         run: |
           go test -c -o "$RUNNER_TEMP/guestcgroup.test" ./internal/guestcgroup
           cd internal/guestcgroup
-          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guestcgroup.test" -test.count=1 -test.v -test.run '^(TestTheAgentDelegatesAndTheEngineEndsALaunchWhole|TestADelegationThatFailsPartWayLeavesNothing|TestARootHoldingProcessesIsVacatedBeforeItIsDelegated|TestAnAgentInACgroupNamespaceVacatesItsRootAndDelegates|TestAProcessOutsideTheAgentsPidNamespaceRefusesVacate|TestTheHierarchysRootIsNotVacated)$' > "$RUNNER_TEMP/guestcgroup.out" 2>&1 || { cat "$RUNNER_TEMP/guestcgroup.out"; exit 1; }
+          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guestcgroup.test" -test.count=1 -test.v -test.run '^(TestTheAgentDelegatesAndTheEngineEndsALaunchWhole|TestADelegationThatFailsPartWayLeavesNothing|TestARootHoldingProcessesIsVacatedBeforeItIsDelegated|TestAnAgentInACgroupNamespaceVacatesItsRootAndDelegates|TestAProcessOutsideTheAgentsPidNamespaceRefusesVacate|TestTheHierarchysRootIsNotVacated|TestAnEngineAdoptsItsUnitsDelegation)$' > "$RUNNER_TEMP/guestcgroup.out" 2>&1 || { cat "$RUNNER_TEMP/guestcgroup.out"; exit 1; }
           cat "$RUNNER_TEMP/guestcgroup.out"
-          for t in TestTheAgentDelegatesAndTheEngineEndsALaunchWhole TestADelegationThatFailsPartWayLeavesNothing TestARootHoldingProcessesIsVacatedBeforeItIsDelegated TestAnAgentInACgroupNamespaceVacatesItsRootAndDelegates TestAProcessOutsideTheAgentsPidNamespaceRefusesVacate TestTheHierarchysRootIsNotVacated; do
+          for t in TestTheAgentDelegatesAndTheEngineEndsALaunchWhole TestADelegationThatFailsPartWayLeavesNothing TestARootHoldingProcessesIsVacatedBeforeItIsDelegated TestAnAgentInACgroupNamespaceVacatesItsRootAndDelegates TestAProcessOutsideTheAgentsPidNamespaceRefusesVacate TestTheHierarchysRootIsNotVacated TestAnEngineAdoptsItsUnitsDelegation; do
             grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guestcgroup.out" || { echo "$t did not pass"; exit 1; }
           done
           # The browser engine's launches in the subtree: a launch ended whole by its leaf, and
@@ -1640,9 +1694,9 @@ jobs:
           cd ../..
           go test -c -o "$RUNNER_TEMP/guestbrowser.test" ./internal/guestbrowser
           cd internal/guestbrowser
-          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guestbrowser.test" -test.count=1 -test.v -test.run '^(TestAMicroVMLaunchIsEndedWholeByItsLeaf|TestALeafNotProvedEmptyIsNoEnd|TestALeafThatCannotBeRemovedIsNoEnd|TestALeafWhoseChargeCannotBeReadIsNoEnd|TestAnEngineInItsAgentsNamespaceIsProved|TestAMicroVMEnginesFileWorkIsTheHelpersAloneAndProved|TestHardenRefusesALinkToAFileWithACapability)$' > "$RUNNER_TEMP/guestbrowser.out" 2>&1 || { cat "$RUNNER_TEMP/guestbrowser.out"; exit 1; }
+          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guestbrowser.test" -test.count=1 -test.v -test.run '^(TestAMicroVMLaunchIsEndedWholeByItsLeaf|TestAFirecrackerLaunchIsEndedWholeByItsLeaf|TestALeafNotProvedEmptyIsNoEnd|TestALeafThatCannotBeRemovedIsNoEnd|TestALeafWhoseChargeCannotBeReadIsNoEnd|TestAnEngineInItsAgentsNamespaceIsProved|TestAMicroVMEnginesFileWorkIsTheHelpersAloneAndProved|TestHardenRefusesALinkToAFileWithACapability)$' > "$RUNNER_TEMP/guestbrowser.out" 2>&1 || { cat "$RUNNER_TEMP/guestbrowser.out"; exit 1; }
           cat "$RUNNER_TEMP/guestbrowser.out"
-          for t in TestAMicroVMLaunchIsEndedWholeByItsLeaf TestALeafNotProvedEmptyIsNoEnd TestALeafThatCannotBeRemovedIsNoEnd TestALeafWhoseChargeCannotBeReadIsNoEnd TestAnEngineInItsAgentsNamespaceIsProved TestAMicroVMEnginesFileWorkIsTheHelpersAloneAndProved TestHardenRefusesALinkToAFileWithACapability; do
+          for t in TestAMicroVMLaunchIsEndedWholeByItsLeaf TestAFirecrackerLaunchIsEndedWholeByItsLeaf TestALeafNotProvedEmptyIsNoEnd TestALeafThatCannotBeRemovedIsNoEnd TestALeafWhoseChargeCannotBeReadIsNoEnd TestAnEngineInItsAgentsNamespaceIsProved TestAMicroVMEnginesFileWorkIsTheHelpersAloneAndProved TestHardenRefusesALinkToAFileWithACapability; do
             grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guestbrowser.out" || { echo "$t did not pass"; exit 1; }
           done
           # A MicroVM's engine started as its agent starts it: narrowed, in its own network
@@ -1657,6 +1711,28 @@ jobs:
           for t in TestAMicroVMEngineStartedAsItsAgentStartsItServesNarrowedAndRelaysOut TestAMicroVMEngineNotStartedAsItsAgentStartsItServesNothing TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole TestAMicroVMSessionWhoseEngineEndsAtOnceFailsItsStart TestAMicroVMSessionWhoseForwarderCannotServeRefusesItsGrant TestAMicroVMForwarderCarriesAConnectionToThePinnedGatewayNarrowedToNothing TestAMicroVMForwarderWithoutAWholeGrantServesNothing TestTheAgentAsPID1ReapsOrphansAndNeverItsOwn TestAMicroVMSessionWhosePathsAreNotRootsStartsNoEngine TestAMicroVMValidationThatCannotStartChromeEndsWholeAndScrubs; do
             grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guest.out" || { echo "$t did not pass"; exit 1; }
           done
+
+      # A workspace's home listener (#1178, #2206): made in its workspace's own network
+      # namespace, bound to its guest's device and gateway, and carried by the EFS tunnel,
+      # which takes only a reserved source port. The tests make namespaces, so they run as
+      # root, and every one must say it passed, so a skip or a renamed one cannot pass by
+      # running nothing.
+      - name: Prove a workspace's home listener takes only its own guest
+        if: matrix.group == 'policy'
+        run: |
+          go test -c -o "$RUNNER_TEMP/workspacenet.test" ./internal/workspacenet
+          cd internal/workspacenet
+          sudo env "PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH" "$RUNNER_TEMP/workspacenet.test" -test.count=1 -test.v -test.run '^(TestTheHomesListenerIsTheNamespaces|TestTheServicesListenerIsTheNamespaces)$' > "$RUNNER_TEMP/workspacenet.out" 2>&1 || { cat "$RUNNER_TEMP/workspacenet.out"; exit 1; }
+          cat "$RUNNER_TEMP/workspacenet.out"
+          for t in TestTheHomesListenerIsTheNamespaces TestTheServicesListenerIsTheNamespaces; do
+            grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/workspacenet.out" || { echo "$t did not pass"; exit 1; }
+          done
+          cd ../..
+          go test -c -o "$RUNNER_TEMP/efstunnel.test" ./internal/efstunnel
+          cd internal/efstunnel
+          sudo env "PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH" "$RUNNER_TEMP/efstunnel.test" -test.count=1 -test.v -test.run '^(TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest)$' > "$RUNNER_TEMP/efstunnel.out" 2>&1 || { cat "$RUNNER_TEMP/efstunnel.out"; exit 1; }
+          cat "$RUNNER_TEMP/efstunnel.out"
+          grep -q -- "^--- PASS: TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest " "$RUNNER_TEMP/efstunnel.out" || { echo "TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest did not pass"; exit 1; }
 
       - name: Prove a node holds the browser gateway's socket and its peer apart
         if: matrix.group == 'policy'
@@ -1692,17 +1768,17 @@ jobs:
         if: matrix.group == 'policy'
         run: |
           if [ "$(dpkg-query -W -f '${db:Status-Status}' python3-jinja2 2>/dev/null)" != installed ]; then
-            sudo sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
+            sudo sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/,' -e 's,^URIs: https://archive[.]ubuntu[.]com/ubuntu/ https://mirrors[.]edge[.]kernel[.]org/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/,' -e 's,^URIs: http://security[.]ubuntu[.]com/ubuntu/$,URIs: https://security.ubuntu.com/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
             ubuntu_only=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0); [ -f /etc/apt/sources.list.d/ubuntu.sources ] || ubuntu_only=()
-            sudo timeout -v -k 10 300 apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${ubuntu_only[@]}" update
-            sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends python3-jinja2
+            sudo timeout -v -k 10 300 apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=3 -o Acquire::Retries::Delay=false -o Acquire::http::Timeout=30 "${ubuntu_only[@]}" update
+            sudo timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::Retries::Delay=false -o Acquire::http::Timeout=30 install -y --no-install-recommends python3-jinja2
           fi
           sudo /usr/bin/python3 -c 'import jinja2'
           go test -c -o "$RUNNER_TEMP/lifeops.test" ./internal/lifeops
           go test -c -o "$RUNNER_TEMP/billet-command.test" ./internal/ops/host
           go test -c -o "$RUNNER_TEMP/regularfile.test" ./internal/regularfile
           go test -c -o "$RUNNER_TEMP/retirement.test" ./internal/retirement
-          retirement_postgres=$(docker run -d --rm -p 127.0.0.1::5432 -e POSTGRES_USER=billet -e POSTGRES_PASSWORD=billet -e POSTGRES_DB=billet postgres:18-alpine)
+          retirement_postgres=$(docker run -d --rm -p 127.0.0.1::5432 -e POSTGRES_USER=billet -e POSTGRES_PASSWORD=billet -e POSTGRES_DB=billet postgres:18-alpine -c vacuum_truncate=off)
           trap 'docker stop "$retirement_postgres" >/dev/null' EXIT
           retirement_postgres_ready=false
           for attempt in {1..60}; do
@@ -1747,8 +1823,12 @@ jobs:
     if: needs.changes.outputs.package_lifecycle == 'true'
     runs-on: ubuntu-24.04
     # The unit sandbox leg added about a minute to a job measured at 6m41s
-    # with it (2026-10-21), well inside the thirty the package legs had.
-    timeout-minutes: 30
+    # with it (2026-10-21). The scripts' own bounds, not this, decide a run whose
+    # mirrors are slow: the three installs through scripts/container-apt.sh (the
+    # package lifecycle's, the sandbox's bootstrap and its billet package, #2335)
+    # each end within 1170s, 3510s together, so seventy-five leaves the build and
+    # the other legs room past all three.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v6
 

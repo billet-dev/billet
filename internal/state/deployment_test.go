@@ -1,6 +1,8 @@
 package state
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -203,5 +205,80 @@ func TestPeekDeploymentIDDoesNotMint(t *testing.T) {
 	}
 	if _, _, err := PeekDeploymentID(dir); err == nil {
 		t.Fatal("peek accepted a corrupt deployment id")
+	}
+}
+
+// A CREATION REFUSED IS MARKED SO (#2286): a state directory this process cannot write answers
+// ErrIdentityNotCreated with the refusal beneath, its words unchanged. Not as root, which writes it.
+func TestAnIdentityNotCreatedIsMarkedSo(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root writes a directory its mode refuses, so no refusal is staged")
+	}
+
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+
+	_, err := DeploymentID(dir)
+	if !errors.Is(err, ErrIdentityNotCreated) || !errors.Is(err, fs.ErrPermission) ||
+		!strings.HasPrefix(err.Error(), "state: write deployment id: open ") {
+		t.Errorf("an identity in a directory this process cannot write: %v, want it marked not created", err)
+	}
+}
+
+// A REFUSED STATE DIRECTORY IS A CREATION REFUSED, AND A REFUSAL AFTER THE FILE IS MADE IS NOT
+// (#2286): a missing directory under one this process cannot write answers ErrIdentityNotCreated; a
+// directory it may create files in but not open (0300) makes the file and then cannot sync the
+// directory, which is not marked. Not as root, which does both regardless.
+func TestOnlyARefusedCreationIsMarkedNotCreated(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root writes a directory its mode refuses, so no refusal is staged")
+	}
+
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0o500); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(parent, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+
+	if _, err := DeploymentID(parent + "/state"); !errors.Is(err, ErrIdentityNotCreated) || !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("a state directory that could not be made: %v, want it marked not created", err)
+	}
+
+	unreadable := t.TempDir()
+	if err := os.Chmod(unreadable, 0o300); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(unreadable, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+
+	_, err := DeploymentID(unreadable)
+	if err == nil || errors.Is(err, ErrIdentityNotCreated) || !errors.Is(err, fs.ErrPermission) ||
+		!strings.Contains(err.Error(), "open state dir to sync it") {
+		t.Errorf("a directory whose file was made but not synced: %v, want the sync's refusal, not marked not created", err)
+	}
+
+	if _, err := os.Stat(DeploymentIDPath(unreadable)); err != nil {
+		t.Errorf("the identity a refused sync followed was not made: %v", err)
 	}
 }

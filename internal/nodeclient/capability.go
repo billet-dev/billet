@@ -106,6 +106,13 @@ func (w *workspaceCapability) gain(now *nodeapi.WorkspaceCapability) bool {
 		merged.OwnAddress = now.OwnAddress
 	}
 
+	// THE SIZE A CHECKOUT IS CREATED AT IS WHAT A READING THAT RUNS WORKSPACES SAYS (#516): a node
+	// that became ready since it registered says it only now, beside Runs, which is what makes the
+	// reading a gain; a reading that says none leaves what was published.
+	if now.Runs && now.VolumeBytes > 0 {
+		merged.VolumeBytes = now.VolumeBytes
+	}
+
 	for _, home := range now.Homes {
 		if !merged.ServesHome(home.Kind) {
 			merged.Homes = append(merged.Homes, home)

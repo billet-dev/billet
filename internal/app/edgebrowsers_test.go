@@ -147,6 +147,28 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 		t.Errorf("a start one golden of which is stale beside no room = %v, want no room", err)
 	}
 
+	// A HOST THAT WILL ENFORCE IT IS STARTING (#2279): its own wait, never the not offered a retry
+	// would not change, nor the generic no room it wraps; across goldens as for one.
+	starting := fmt.Errorf("%w: %w", alloc.ErrNoCapacity, alloc.ErrBrowserHostStarting)
+	for what, err := range map[string]error{
+		"one":     starting,
+		"goldens": errors.Join(fmt.Errorf("golden g1: %w", starting), fmt.Errorf("golden g2: %w", starting)),
+	} {
+		if err := startRefusal(err); !errors.Is(err, api.ErrBrowserHostStarting) || errors.Is(err, api.ErrNoBrowserRoom) ||
+			errors.Is(err, api.ErrAllowedHostsNotEnforced) {
+			t.Errorf("a start (%s) while its host is starting = %v, want ErrBrowserHostStarting", what, err)
+		}
+	}
+
+	// A QUOTA A LATER GOLDEN MET is still the 429 it is: the wait keeps it beneath.
+	exceeded := &application.Exceeded{Which: application.QuotaConcurrentSessions, Limit: 1}
+	if err := startRefusal(errors.Join(fmt.Errorf("golden g1: %w", starting), exceeded)); !errors.Is(err,
+		api.ErrBrowserHostStarting) {
+		t.Errorf("a wait beside a quota = %v, want ErrBrowserHostStarting", err)
+	} else if got, ok := errors.AsType[*application.Exceeded](err); !ok || got != exceeded {
+		t.Errorf("a wait beside a quota lost the quota's refusal: %v", err)
+	}
+
 	notEnforced := fmt.Errorf("browserctl: %w", alloc.ErrAllowedHostsNotEnforced)
 	if err := startRefusal(notEnforced); !errors.Is(err, api.ErrAllowedHostsNotEnforced) ||
 		errors.Is(err, api.ErrNoBrowserRoom) {

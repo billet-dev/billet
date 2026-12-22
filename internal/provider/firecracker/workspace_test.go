@@ -2048,6 +2048,53 @@ func TestATeardownKeepsTheIndexOfAVethItCannotProve(t *testing.T) {
 	}
 }
 
+// A LIFECYCLE-ONLY CLEANUP KEEPS THE INDEX OF A VETH IT CANNOT PROVE TOO (#1344): with its jail gone,
+// it holds the tap's name until its rules are off and lets go only of a name its removal proved free,
+// never one whose veth another microVM's alias names.
+func TestALifecycleOnlyCleanupKeepsTheIndexOfAVethItCannotProve(t *testing.T) {
+	t.Parallel()
+
+	h, w, _ := workspaceHarness(t)
+	want := publishWorkspaceGolden(t, h)
+
+	if _, err := restoreWorkspace(t, h, aWorkspaceSpec(t), want); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	if err := h.stopThenRemoveJail(theInstance); err != nil {
+		t.Fatalf("remove the jail as a crash after its removal leaves it: %v", err)
+	}
+
+	w.mu.Lock()
+	w.aliases["bw-0"] = workspacenet.LinkAlias(provider.InstanceName("0000"))
+	w.mu.Unlock()
+
+	if _, err := h.p.Destroy(t.Context(), theInstance); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+
+	if w.at("del bw-0") >= 0 {
+		t.Errorf("a veth another microVM's alias names was deleted: %q", w.events)
+	}
+
+	claim := filepath.Join(h.p.claimsDir("taps"), "bt-0")
+	if _, err := os.Stat(claim); err != nil {
+		t.Fatalf("the index of a veth billet could not prove its own was given back: %v", err)
+	}
+
+	if h.p.reapClaim(claim) {
+		t.Error("the kept index was reaped while its veth is still there")
+	}
+
+	w.mu.Lock()
+	delete(w.aliases, "bw-0")
+	w.mu.Unlock()
+
+	if !h.p.reapClaim(claim) {
+		t.Error("the index was not reaped once its veth had gone and its cleanup had finished")
+	}
+}
+
 // A LAUNCH THAT FAILS ONCE ITS NAMESPACE EXISTS UNWINDS ALL OF IT: the veth deleted while
 // the namespace is held, the namespace and its DHCP let go, the list taken off and the
 // index given back.
@@ -2545,7 +2592,7 @@ func TestASweepOnANodeWithNoRangeDoesNothing(t *testing.T) {
 }
 
 // A DESTROY THAT FINDS NO JAIL LETS GO OF A NAMESPACE THIS PROCESS STILL HOLDS FOR IT, after
-// its veth: no jail is no VMM to keep it for.
+// its veth: no jail, its VMM's cgroup emptied, is no VMM to keep it for.
 func TestADestroyThatFindsNoJailLetsTheNamespaceGo(t *testing.T) {
 	t.Parallel()
 
@@ -2556,6 +2603,9 @@ func TestADestroyThatFindsNoJailLetsTheNamespaceGo(t *testing.T) {
 	if _, err := restoreWorkspace(t, h, aWorkspaceSpec(t), want); err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
+
+	// GONE AS A TEARDOWN LEAVES IT, its VMM first (#2260).
+	h.stopVMMOf(theInstance)
 
 	if err := os.RemoveAll(h.p.jailFor(theInstance).dir()); err != nil {
 		t.Fatal(err)

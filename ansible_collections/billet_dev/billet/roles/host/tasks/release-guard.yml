@@ -16,6 +16,14 @@
 # guard an operator already cleared, a second release of the same run: each
 # leaves nothing to do, and a release that failed on them could not be run on
 # every path, which is the one property that makes it useful.
+#
+# A HOST THAT COULD NOT BE ASKED IS NOT ONE WITH NO GUARD (#2380). With no managed
+# binary (a first install whose transaction rolled back leaves none, while the guard
+# it took is still held) the guard is asked through the executable its own record
+# names, proved by guard-fallback.yml exactly as the preparation proves it; and the
+# holder's answer is "none" only as `converge-guard holder` says it (exit 1 and
+# errNoGuard's words), never a timeout, a missing program or any other failure,
+# which fails the release saying what it saw.
 - name: Resolve the platform and the binary that answers for the guard
   ansible.builtin.set_fact:
     billet_release_platform: "{{ ansible_facts['system'] | default('Linux') }}"
@@ -28,6 +36,49 @@
     billet_release_become: "{{ billet_release_platform != 'Darwin' }}"
     billet_release_holder: "{{ billet_converge_guard_holder | default('', true) }}"
 
+# THE MANAGED BINARY, AND WITHOUT IT THE GUARD'S RECORD: the guard-fallback's inputs
+# as prepare-exclusion.yml resolves them.
+- name: Resolve the upgrade root a guard is held in
+  ansible.builtin.set_fact:
+    billet_exclusion_root: >-
+      {{ billet_upgrade_root if billet_upgrade_root | length > 0
+         else ('/usr/local/var/lib/billet/upgrades' if billet_release_platform == 'Darwin' else '/var/lib/billet/upgrades') }}
+    billet_exclusion_binary: "{{ billet_release_binary }}"
+    billet_exclusion_become: "{{ billet_release_become }}"
+
+- name: Inspect the managed binary and the guard
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+  loop:
+    - "{{ billet_release_binary }}"
+    - "{{ billet_exclusion_root }}/active"
+  register: billet_release_paths
+  failed_when: false
+  check_mode: false
+  become: "{{ billet_release_become }}"
+
+# A STAT THAT FAILED FOR ANY REASON BUT ENOENT answers no `stat`: could-not-tell.
+- name: Refuse a release that could not examine the binary or the guard
+  ansible.builtin.assert:
+    that:
+      - item.stat is defined
+    fail_msg: >-
+      {{ item.item }} could not be examined: {{ item.msg | default('no reason') }}.
+      A path that cannot be examined is not one that is absent, so this release
+      cannot say whether a guard is held here. `billet converge-guard status` on
+      the host says.
+  loop: "{{ billet_release_paths.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Note what the managed binary and the guard are
+  ansible.builtin.set_fact:
+    billet_exclusion_binary_present: "{{ billet_release_paths.results[0].stat.exists }}"
+    billet_release_guard_present: "{{ billet_release_paths.results[1].stat.isdir | default(false) }}"
+
 - name: Refuse a release with no name
   ansible.builtin.assert:
     that:
@@ -39,20 +90,118 @@
       the host says which name holds it.
     success_msg: "Releasing the converge guard held as {{ billet_release_holder }}."
 
-# WHO HOLDS IT, BEFORE ANYTHING IS REMOVED. `converge-guard holder` prints the
-# name and exits non-zero when no guard is held, so this one read separates all
-# three outcomes without matching on a message.
+# WHO HOLDS IT, BEFORE ANYTHING IS REMOVED, asked of the managed binary first.
+# `converge-guard holder` prints the name, or exits 1 with errNoGuard's words when no
+# guard is held.
 - name: Read who holds the converge guard
   ansible.builtin.command:
     argv: >-
       {{ ([] if billet_release_platform == 'Darwin' else ['timeout', '-k', '10', billet_guard_timeout | string])
          + [billet_release_binary, 'converge-guard', 'holder'] }}
     expand_argument_vars: false
-  register: billet_release_held
+  register: billet_release_held_managed
   changed_when: false
   failed_when: false
   check_mode: false
   become: "{{ billet_release_become }}"
+  when: billet_exclusion_binary_present | bool
+
+# A MANAGED BINARY THAT PREDATES THE GUARD answers "unknown command" for it, judged as
+# the preparation judges it: a positive exit that is not the bound's (124, 137), no JSON
+# answer, and the diagnostic. Such a binary can hold no guard itself, so beside no guard
+# directory there is nothing held; beside one, the guard was taken through a staged
+# candidate and its record answers.
+- name: Note whether the managed binary predates the guard
+  ansible.builtin.set_fact:
+    billet_release_managed_pre_r: >-
+      {{ billet_release_held_managed is not skipped
+         and billet_release_held_managed.rc is defined
+         and billet_release_held_managed.rc > 0
+         and billet_release_held_managed.rc not in [124, 137]
+         and not ((billet_release_held_managed.stdout | default('') | trim) is match('^\{'))
+         and ((billet_release_held_managed.stdout | default('')) ~ "\n" ~ (billet_release_held_managed.stderr | default('')))
+             is search('unknown (converge-guard )?command') }}
+
+# THE GUARD'S OWN EXECUTABLE ANSWERS where the managed binary cannot: absent (a first
+# install's rollback) or one that predates the guard, as the preparation's fallback
+# decides; only beside a guard directory, since nothing else is a guard's record.
+- name: Note whether the guard's record answers for it
+  ansible.builtin.set_fact:
+    billet_release_via_record: >-
+      {{ (billet_release_guard_present | bool)
+         and (not (billet_exclusion_binary_present | bool) or billet_release_managed_pre_r | bool) }}
+
+- name: Read the account releasing a Mac's guard
+  ansible.builtin.command:
+    argv: [id, -u]
+  register: billet_release_account
+  changed_when: false
+  check_mode: false
+  become: false
+  when:
+    - billet_release_via_record | bool
+    - billet_release_platform == 'Darwin'
+
+- name: Resolve the upgrade root's owner
+  ansible.builtin.set_fact:
+    billet_exclusion_owner_uid: >-
+      {{ billet_upgrade_root_owner_uid | string if billet_upgrade_root_owner_uid | string | length > 0
+         else ((billet_release_account.stdout | trim) if billet_release_platform == 'Darwin' else '0') }}
+  when: billet_release_via_record | bool
+
+- name: Read the executable the guard records
+  ansible.builtin.include_tasks: guard-fallback.yml
+  when: billet_release_via_record | bool
+
+- name: Release through the executable the guard records
+  ansible.builtin.set_fact:
+    billet_release_binary: "{{ billet_exclusion_fallback_executable }}"
+  when: billet_release_via_record | bool
+
+- name: Read who holds the converge guard through its recorded executable
+  ansible.builtin.command:
+    argv: >-
+      {{ ([] if billet_release_platform == 'Darwin' else ['timeout', '-k', '10', billet_guard_timeout | string])
+         + [billet_release_binary, 'converge-guard', 'holder'] }}
+    expand_argument_vars: false
+  register: billet_release_held_record
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: "{{ billet_release_become }}"
+  when: billet_release_via_record | bool
+
+# THREE ANSWERS: a name, one non-empty line (exit 0); none held, the command's own exit 1
+# and errNoGuard's words, or nothing to ask (neither a managed binary nor a guard, or a
+# binary that predates the guard beside no guard); or could-not-tell, which fails here
+# with what was seen and is never read as none.
+- name: Judge who holds the converge guard
+  vars:
+    billet_release_answer: >-
+      {{ billet_release_held_record if billet_release_via_record | bool else billet_release_held_managed }}
+  ansible.builtin.set_fact:
+    billet_release_held: "{{ billet_release_answer }}"
+    billet_release_none_held: >-
+      {{ billet_release_answer is skipped
+         or (billet_release_managed_pre_r | bool and not billet_release_via_record | bool)
+         or (billet_release_answer.rc | default(-1) == 1
+             and ((billet_release_answer.stderr | default('')) is search('no converge guard is held on this host'))) }}
+    billet_release_named: >-
+      {{ billet_release_answer is not skipped
+         and billet_release_answer.rc | default(-1) == 0
+         and (billet_release_answer.stdout | default('') | trim | length > 0)
+         and (billet_release_answer.stdout_lines | default([]) | length == 1) }}
+
+- name: Refuse a release that could not ask who holds the guard
+  ansible.builtin.assert:
+    that:
+      - billet_release_none_held | bool or billet_release_named | bool
+    fail_msg: >-
+      {{ billet_release_binary }} could not say who holds the converge guard (exit
+      {{ billet_release_held.rc | default('none') }}:
+      {{ ((billet_release_held.stderr | default('')) or (billet_release_held.stdout | default('')) or (billet_release_held.msg | default(''))) | trim | truncate(300) }}),
+      so this release cannot tell a held guard from none and leaves the host as it
+      is. `billet converge-guard status` on the host says what holds it.
 
 - name: Release the guard this converge holds
   ansible.builtin.command:
@@ -65,7 +214,7 @@
   check_mode: false
   become: "{{ billet_release_become }}"
   when:
-    - billet_release_held.rc | default(1) == 0
+    - not billet_release_none_held | bool
     - (billet_release_held.stdout | default('') | trim) == billet_release_holder
 
 - name: Say that another name holds this host
@@ -77,11 +226,11 @@
       another converge or an operator; `billet converge-guard status` says what
       it is doing, and only that holder may release it.
   when:
-    - billet_release_held.rc | default(1) == 0
+    - not billet_release_none_held | bool
     - (billet_release_held.stdout | default('') | trim) != billet_release_holder
 
 - name: Say that nothing was held here
   ansible.builtin.debug:
     msg: >-
       No converge guard is held on this host, so there was nothing to release.
-  when: billet_release_held.rc | default(1) != 0
+  when: billet_release_none_held | bool

@@ -1,0 +1,7 @@
+WorkspaceEgressRequest.closed tag omitempty
+WorkspaceEgressRequest.closed slice
+WorkspaceEgressRequest.closed[].compute string
+WorkspaceEgressRequest.closed[].reason string
+WorkspaceEgressRequest.served tag omitempty
+WorkspaceEgressRequest.served slice
+WorkspaceEgressRequest.served[] string

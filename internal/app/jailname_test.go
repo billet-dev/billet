@@ -115,7 +115,7 @@ func TestARenameThePlaneRefusedCanBeTakenBack(t *testing.T) {
 
 	// THE RENAMED START BUILDS ITS PROVIDER, OR FAILS TO, and records no name either
 	// way: whatever nodeProvider answers, it is not the plane's acceptance.
-	_, err := nodeProvider(t.Context(), renamed, jailRootDeployment)
+	_, err := nodeProvider(t.Context(), renamed, jailRootDeployment, false)
 	if err != nil && strings.Contains(err.Error(), "now starts as") {
 		t.Fatalf("the renamed start with no record was refused by the name: %v", err)
 	}
@@ -357,7 +357,7 @@ func TestTheNodesProviderIsBuiltOnlyOverItsName(t *testing.T) {
 		Firecracker: &config.FirecrackerConfig{ChrootBase: base},
 	}}
 
-	if _, err := nodeProvider(t.Context(), cfg, jailRootDeployment); err == nil ||
+	if _, err := nodeProvider(t.Context(), cfg, jailRootDeployment, false); err == nil ||
 		!strings.Contains(err.Error(), "now starts as \"epyc-renamed\"") {
 		t.Errorf("nodeProvider under a new name over a jail = %v, want its refusal", err)
 	}

@@ -1652,6 +1652,91 @@ func (c *Converger) StartTimer(ctx context.Context, unit string) error {
 	return nil
 }
 
+// StopTimer stops a timer unit and proves it disarmed: inactive or failed, so its next elapse
+// is scheduled nowhere. A timer has no process to wait for, as StartTimer says, and a service it
+// started is not stopped with it. A stop that would reach another unit (one PartOf it, bound to it,
+// requiring it, holding it as a requisite, named by its PropagatesStopTo or OnSuccess, a
+// SuccessAction other than none, or a unit it pulls in that stops when unneeded, any of which an
+// operator's override can add) is refused before anything is stopped, as is one whose dependents
+// could not be read whole.
+func (c *Converger) StopTimer(ctx context.Context, unit string) error {
+	ctx, cancel := c.inspector.bounded(ctx)
+	defer cancel()
+
+	deps, err := c.inspector.exec(ctx, []string{"show", "--property=ConsistsOf", "--property=BoundBy",
+		"--property=RequiredBy", "--property=RequisiteOf", "--property=PropagatesStopTo", "--property=OnSuccess",
+		"--property=SuccessAction", "--property=Wants", "--property=Requires", "--property=BindsTo",
+		"--property=Requisite", "--", unit})
+	if err != nil {
+		return fmt.Errorf("read what stopping %s would stop: %w", unit, err)
+	}
+
+	said := map[string]string{}
+
+	for line := range strings.SplitSeq(string(deps), "\n") {
+		if key, value, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			said[key] = strings.TrimSpace(value)
+		}
+	}
+
+	for _, key := range timerStopReach {
+		value, ok := said[key]
+
+		switch {
+		case !ok:
+			return fmt.Errorf("%s was not stopped: systemd did not say its %s", unit, key)
+		case key == "SuccessAction" && value != "none":
+			return fmt.Errorf("%s was not stopped: its stop would run SuccessAction=%s", unit, value)
+		case key != "SuccessAction" && value != "":
+			return fmt.Errorf("%s was not stopped: its stop would reach %s (%s)", unit, value, key)
+		}
+	}
+
+	// WHAT IT PULLS IN, whose StopWhenUnneeded would stop it once the timer goes.
+	for _, key := range timerPulls {
+		value, ok := said[key]
+		if !ok {
+			return fmt.Errorf("%s was not stopped: systemd did not say its %s", unit, key)
+		}
+
+		for _, pulled := range strings.Fields(value) {
+			out, err := c.inspector.exec(ctx, []string{"show", "--property=StopWhenUnneeded", "--value", "--", pulled})
+			if err != nil {
+				return fmt.Errorf("%s was not stopped: could not read whether %s stops when unneeded: %w", unit, pulled, err)
+			}
+
+			if v := strings.TrimSpace(string(out)); v != "no" {
+				return fmt.Errorf("%s was not stopped: %s, which it pulls in (%s), stops when unneeded (%q)", unit,
+					pulled, key, v)
+			}
+		}
+	}
+
+	if _, err := c.inspector.exec(ctx, []string{"stop", "--", unit}); err != nil {
+		return fmt.Errorf("stop %s: %w", unit, err)
+	}
+
+	out, err := c.inspector.exec(ctx, []string{"show", "--property=ActiveState", "--value", "--", unit})
+	if err != nil {
+		return fmt.Errorf("prove %s is disarmed: %w", unit, err)
+	}
+
+	if state := strings.TrimSpace(string(out)); state != "inactive" && state != "failed" {
+		return fmt.Errorf("%s was stopped and reports %q rather than inactive", unit, state)
+	}
+
+	return nil
+}
+
+// timerStopReach is every property through which a timer's stop could reach beyond it.
+var timerStopReach = []string{
+	"ConsistsOf", "BoundBy", "RequiredBy", "RequisiteOf", "PropagatesStopTo", "OnSuccess", "SuccessAction",
+}
+
+// timerPulls is every property naming a unit a timer pulls in, which its going could leave
+// unneeded.
+var timerPulls = []string{"Wants", "Requires", "BindsTo", "Requisite"}
+
 // Restarted is what RestartIfRunning did to a unit.
 type Restarted struct {
 	// Restarted is whether the unit was restarted and proved holding its new

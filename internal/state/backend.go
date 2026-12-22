@@ -99,6 +99,10 @@ type backend interface {
 	// new would destroy a running deployment's ledger.
 	bookkeepingTableExists(ctx context.Context, q Querier) (bool, error)
 
+	// bindingTableExists answers whether the deployment_binding table is there, from the catalogue: the one
+	// authority on whether a ledger can be bound, whatever its migration history says (#2392).
+	bindingTableExists(ctx context.Context, q Querier) (bool, error)
+
 	// userTables lists the ledger's own tables, excluding whatever the engine
 	// reserves for itself.
 	userTables(ctx context.Context, q Querier) ([]string, error)
@@ -127,6 +131,11 @@ type backend interface {
 	// it: nil for the engine's own BEGIN, or the options an engine must state
 	// rather than inherit from a server or session default.
 	writeTxOptions() *sql.TxOptions
+
+	// readTxOptions is how an ordinary handle's read transaction (DB.View) begins:
+	// nil for the engine's own BEGIN where that is one snapshot already, or the
+	// options an engine must state so its several reads are one (#1098).
+	readTxOptions() *sql.TxOptions
 
 	// beginWrite runs inside a freshly begun write transaction, before anything
 	// else, and is what makes that transaction the only writer.

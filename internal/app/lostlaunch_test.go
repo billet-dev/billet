@@ -97,7 +97,7 @@ func TestALostLaunchIsSettledByItsHostNotEndedOnARefusal(t *testing.T) {
 			}
 
 			wire.mu.Lock()
-			wire.found, wire.running = tc.found, tc.running
+			wire.found, wire.running, wire.foundBytes = tc.found, tc.running, 1<<35
 			wire.mu.Unlock()
 
 			stops := wire.count(nodeapi.CommandWorkspaceDestroy)
@@ -130,6 +130,12 @@ func TestALostLaunchIsSettledByItsHostNotEndedOnARefusal(t *testing.T) {
 				t.Fatalf("the workspace says its start waits %q since %q, want it said only of a hold", waiting, since)
 			} else if held && !strings.Contains(waiting, "it is held, never stopped") {
 				t.Fatalf("the workspace says its start waits %q, want the hold said", waiting)
+			}
+
+			// A HELD START IS CHARGED THE CHECKOUT ITS FIND READ (#516): it may never be sent again.
+			if held && row.VolumeBytes != 1<<35 {
+				t.Fatalf("a held start is charged %d for its checkout, want what its find read, %d", row.VolumeBytes,
+					1<<35)
 			}
 
 			// HELD, ITS HOST IS ASKED AT ITS PACE, never at every pass.

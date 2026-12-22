@@ -23,7 +23,7 @@ set -u
 
 failed=0
 
-for f in "$RUNNER_TEMP/billet-ssh-key" "$RUNNER_TEMP/billet-app-key.pem" "$RUNNER_TEMP/billet-child-env" "$RUNNER_TEMP/billet-child-env-empty"; do
+for f in "$RUNNER_TEMP/billet-ssh-key" "$RUNNER_TEMP/billet-app-key.pem" "$RUNNER_TEMP/billet-child-env" "$RUNNER_TEMP/billet-child-env-empty" "$RUNNER_TEMP/billet-aws-ssm-vars.json" "$RUNNER_TEMP/billet-ssm-judged" "$RUNNER_TEMP/billet-ssm-targets"; do
   if ! rm -f "$f" || [[ -e $f ]]; then
     echo "::error::$f could not be removed"
     failed=1

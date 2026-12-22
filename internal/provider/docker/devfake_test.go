@@ -202,7 +202,8 @@ func TestADevGoldensBuilderRunsUntilItIsDestroyed(t *testing.T) {
 			return found, false, false, listed, h.State
 		}
 
-		return found, inst.Running, inst.Ended, listed, h.State
+		// RUNNING ONLY AS OBSERVED (#1403), which a build asked again is answered started on.
+		return found, inst.Running && inst.RunningObserved, inst.Ended, listed, h.State
 	}
 
 	if found, running, ended, listed, hold := state(); !found || !running || ended || !listed || hold != provider.HoldNotYet {

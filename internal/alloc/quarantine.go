@@ -532,7 +532,10 @@ func (a *Allocator) ResolveQuarantineFailed(ctx context.Context, leaseID, reason
 // capacity on that hands the slot back moments before the container appears.
 //
 // Measured from when the lease EXPIRED, so a lease has already gone a full TTL
-// without a heartbeat before this clock starts.
+// without a heartbeat before this clock starts, and against when the LIST WAS TAKEN, never
+// when it arrived (#1163): ResolveQuarantineFor's listed is a moment on this plane's clock
+// that the list is known to be taken after, so a lease is judged absent only where it had
+// expired a grace before then.
 //
 // GENEROUS ON PURPOSE, because the two errors are not symmetric. Too short sells
 // a running machine's slot twice, which nothing recovers; too long returns the
@@ -548,8 +551,14 @@ const quarantineGrace = 5 * time.Minute
 // later GitHub completion may correct this provisional verdict and no other.
 const inventoryAbsenceFailureReason = "billet:provisional:inventory-absence"
 
+// LISTED IS WHEN THE LIST IS KNOWN TO HAVE BEEN TAKEN AFTER, on this plane's clock: the
+// marker its node held before it began the list, or the moment the plane asked for it. A
+// zero listed is a list nothing dates, and one later than this plane's clock is a marker it
+// cannot place (another controller's, whose clock runs ahead): either is recorded as the
+// node's inventory and frees nothing from absence (#1163). Never "now" for want of a date:
+// an absence dated later than its list is the one error here that sells a running machine.
 func (a *Allocator) ResolveQuarantineFor(
-	ctx context.Context, node string, running []string, epoch int64,
+	ctx context.Context, node string, running []string, epoch int64, listed time.Time,
 ) (int, error) {
 	held := make(map[string]bool, len(running))
 	for _, id := range running {
@@ -607,7 +616,11 @@ func (a *Allocator) ResolveQuarantineFor(
 			return err
 		}
 
-		ids, err := quarantinedIDsOn(ctx, q, node, ts(a.now().UTC().Add(-quarantineGrace)))
+		if listed.IsZero() || listed.After(a.now()) {
+			return nil
+		}
+
+		ids, err := quarantinedIDsOn(ctx, q, node, ts(listed.UTC().Add(-quarantineGrace)))
 		if err != nil {
 			return err
 		}
@@ -776,8 +789,11 @@ func (a *Allocator) ExpireForTest(ctx context.Context, leaseID string) error {
 // node destroys no orphan from it. Unlike the wire's, which logs a failure to resolve
 // the quarantine and answers the list accepted, this returns that failure: it has no
 // log to say it in, and a node held on it holds its orphans, which is the safe side.
-// Every deployed node reconciles over the wire; this is the harnesses' path.
-func (a *Allocator) Reconcile(ctx context.Context, node string, running []string) (int, error) {
+// Every deployed node reconciles over the wire; this is the harnesses' path. Its list is
+// dated by listedAfter, the moment InventoryMark answered before the node began it (#1163).
+func (a *Allocator) Reconcile(
+	ctx context.Context, node string, running []string, listedAfter time.Time,
+) (int, error) {
 	if err := CheckInventoryPlacement(ctx, node, running, a); err != nil {
 		return 0, err
 	}
@@ -799,7 +815,13 @@ func (a *Allocator) Reconcile(ctx context.Context, node string, running []string
 		return 0, fmt.Errorf("alloc: read the epoch of node %s: %w", node, err)
 	}
 
-	return a.ResolveQuarantineFor(ctx, node, running, epoch)
+	return a.ResolveQuarantineFor(ctx, node, running, epoch, listedAfter)
+}
+
+// InventoryMark is the moment a node's next list is known to be taken after (#1163), for a
+// node reconciling in this process: this allocator's own clock, read before the node lists.
+func (a *Allocator) InventoryMark() time.Time {
+	return a.now().UTC()
 }
 
 // AgeQuarantineForTest pushes a quarantined lease past the grace, so a test can

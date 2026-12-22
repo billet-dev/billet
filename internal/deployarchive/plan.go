@@ -24,6 +24,11 @@ import (
 type Target struct {
 	ConfigPath string
 	StateDir   string
+	// DeploymentID is the identity this host's config names (server.deployment_id, #2367),
+	// empty where it names none. An archive of another deployment is refused, by restore and
+	// recover alike: the config's infrastructure is scoped to its own id, and billet never
+	// relabels what it made.
+	DeploymentID string
 	// AppKeyPath and GitHub are the DEFAULT target's key path and identity,
 	// from the `github:` block.
 	AppKeyPath string
@@ -35,6 +40,10 @@ type Target struct {
 	// KeysWithBroker says this host's config takes its tokens from a broker, so no
 	// App key is installed here, whatever the archive carries.
 	KeysWithBroker bool
+	// NoGitHub says this host's config serves no GitHub at all (ADR-065): it names no App and no
+	// target, so it takes no archive of a deployment that had one, and gives an archive that had
+	// none nothing to install.
+	NoGitHub bool
 	// SecondApps are the second Apps (workspaces, comments) the config declares, each
 	// with where its key lands. Every one the archive carries must be here with the
 	// same identity; one here the archive does not carry plans nothing.
@@ -321,6 +330,7 @@ func planFor(ctx context.Context, a *Archive, t Target, intent Intent) (Plan, er
 
 	p.refuseAfterAbandon()
 	p.checkBinaryUnderstandsArchive()
+	p.checkConfigNamesThisDeployment()
 	p.checkConfigNamesThisApp()
 	p.checkConfigNamesEveryTarget()
 	p.checkLedgerBackendAgrees()
@@ -362,6 +372,24 @@ func (p *Plan) checkBinaryUnderstandsArchive() {
 	}
 }
 
+// checkConfigNamesThisDeployment refuses an archive of another deployment than the one
+// this host's config names (server.deployment_id, #2367). The config's infrastructure (its
+// IAM scoped to the owner tag's value among it) is this id's, and the server would refuse
+// the restored identity at its start anyway; refused here, before anything is installed.
+func (p *Plan) checkConfigNamesThisDeployment() {
+	if p.Target.DeploymentID == "" || p.Target.DeploymentID == p.Archive.Manifest.DeploymentID {
+		return
+	}
+
+	p.refuse(lifeops.Refusal{
+		What: fmt.Sprintf("this backup is of deployment %s, and %s names deployment %s in server.deployment_id",
+			p.Archive.Manifest.DeploymentID, p.Target.ConfigPath, p.Target.DeploymentID),
+		Remedy: "restore the backup of the deployment the configuration names, or a configuration that names " +
+			"this backup's; billet never relabels a deployment, and the infrastructure the configuration " +
+			"belongs to is scoped to its own identity",
+	})
+}
+
 // checkConfigNamesThisApp refuses a key paired with unrelated configuration.
 //
 // THE KEY FILE SAYS NOTHING ABOUT WHICH APP IT IS FOR. Installing this backup's
@@ -369,6 +397,33 @@ func (p *Plan) checkBinaryUnderstandsArchive() {
 // authenticates as nothing and reports a bare 401 on its first poll, hours after
 // whoever ran the restore has gone home.
 func (p *Plan) checkConfigNamesThisApp() {
+	// NO GITHUB ON ONE SIDE ONLY IS REFUSED, EITHER WAY (ADR-065): a deployment that had none
+	// restored beside an App would serve a GitHub its ledger never knew, and one that had an App
+	// restored beside none would lose its key and every target with it.
+	switch m := p.Archive.Manifest; {
+	case m.NoGitHub && p.Target.NoGitHub:
+		return
+	case m.NoGitHub:
+		p.refuse(lifeops.Refusal{
+			What: fmt.Sprintf("this backup is of a deployment that served no GitHub, and %s names %s",
+				p.Target.ConfigPath, p.Target.GitHub),
+			Remedy: "restore or recover it with the configuration it had, with no github section and no " +
+				"targets, and add GitHub to that configuration afterwards; billet will not put a deployment " +
+				"that had no GitHub back beside an App",
+		})
+
+		return
+	case p.Target.NoGitHub:
+		p.refuse(lifeops.Refusal{
+			What: fmt.Sprintf("%s serves no GitHub, and this backup is of a deployment on %s",
+				p.Target.ConfigPath, m.GitHub),
+			Remedy: "the App key is part of the deployment unit, not an extra — add the github block this " +
+				"backup belongs to, or point --config at the configuration that has it",
+		})
+
+		return
+	}
+
 	if p.Target.GitHub.Same(p.Archive.Manifest.GitHub) {
 		return
 	}
@@ -1208,6 +1263,12 @@ func (p *Plan) planAppKey() {
 	// one. Moving to a broker after this archive was written is ordinary, and the
 	// key in it stays in the archive.
 	if p.Target.KeysWithBroker {
+		return
+	}
+
+	// NO GITHUB, NO KEY: a deployment that serves none installs none, and one whose archive
+	// says it had none was refused beside a config naming an App (checkConfigNamesThisApp).
+	if p.Target.NoGitHub || p.Archive.Manifest.NoGitHub {
 		return
 	}
 

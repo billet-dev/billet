@@ -86,7 +86,9 @@ func (p *Provider) ResumeWorkspace(
 	// THE SAME INSTANCE, FOUND, IS FINISHED OR UNWOUND, NEVER STARTED TWICE; another's claim, or
 	// one that began to load with no VMM left, is refused for good. Judged by its record and its
 	// claim alone: a generation whose guest woke has let go of its sealed files.
-	src, err := p.resumeSourceFor(ctx, spec, want, sealer, false)
+	// BOUND TO THE STORE ITS SUSPENSION WAS MADE IN (#2397), as its record is read, before anything of the store is
+	// (resumeSourceFor): the rest of it runs under that binding.
+	src, ctx, err := p.resumeSourceFor(ctx, spec, want, sealer, false)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +115,7 @@ func (p *Provider) ResumeWorkspace(
 	}
 
 	// AND BEFORE IT IS CLAIMED, ITS SEALED FILES: the ones recorded, its state whole under this key.
-	if src, err = p.resumeSourceFor(ctx, spec, want, sealer, true); err != nil {
+	if src, ctx, err = p.resumeSourceFor(ctx, spec, want, sealer, true); err != nil {
 		return nil, err
 	}
 
@@ -210,12 +212,16 @@ func (p *Provider) endUnwoken(ctx context.Context, name string) error {
 // generation of spec's workspace whose record is in place and answers want, and that this host
 // can run it; and with files, that its sealed files are the ones recorded and its state opens
 // whole.
+//
+// AND ANSWERS CTX BOUND TO THE STORE THE RECORD NAMES (#2397), bound once the record is read and before anything of
+// the store is: the kernel its guest booted, its host's readiness and what follows are that one cluster's. Another
+// store never clears, and is refused; one that cannot be read is asked again.
 func (p *Provider) resumeSourceFor(
 	ctx context.Context, spec provider.Spec, want provider.GenerationEvidence, sealer provider.GenerationSealer,
 	files bool,
-) (resumeSource, error) {
+) (resumeSource, context.Context, error) {
 	if want.Workspace != spec.Workspace.WorkspaceID {
-		return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s is workspace %s's, not %s",
+		return resumeSource{}, ctx, fmt.Errorf("firecracker: %w: generation %s is workspace %s's, not %s",
 			provider.ErrGenerationNotExpected, want.Generation, bounded(want.Workspace), spec.Workspace.WorkspaceID)
 	}
 
@@ -223,59 +229,67 @@ func (p *Provider) resumeSourceFor(
 
 	switch {
 	case err != nil:
-		return resumeSource{}, fmt.Errorf("firecracker: %w: %w", provider.ErrWorkspaceNotReady, err)
+		return resumeSource{}, ctx, fmt.Errorf("firecracker: %w: %w", provider.ErrWorkspaceNotReady, err)
 	case !found:
-		return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s has no record on this node",
+		return resumeSource{}, ctx, fmt.Errorf("firecracker: %w: generation %s has no record on this node",
 			provider.ErrGenerationNotExpected, want.Generation)
 	case rec.evidence(recordDigestOf(raw)) != want:
-		return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s's record is not the evidence the resume "+
+		return resumeSource{}, ctx, fmt.Errorf("firecracker: %w: generation %s's record is not the evidence the resume "+
 			"names", provider.ErrGenerationNotExpected, want.Generation)
 	case rec.Volume != spec.Workspace.Volume:
-		return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s holds the checkout %s, and the resume "+
+		return resumeSource{}, ctx, fmt.Errorf("firecracker: %w: generation %s holds the checkout %s, and the resume "+
 			"names %s", provider.ErrGenerationNotExpected, want.Generation, bounded(rec.Volume),
 			bounded(spec.Workspace.Volume))
 	case rec.Unique == nil || !rec.Unique.proved() || rec.Unique.Barrier < 1:
-		return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s's source was never proved unique",
+		return resumeSource{}, ctx, fmt.Errorf("firecracker: %w: generation %s's source was never proved unique",
 			provider.ErrGenerationNotExpected, want.Generation)
 	}
 
 	// THE HOME ITS GUEST HELD, BY WHERE IT IS, judged before anything is claimed: a resume is given
 	// that home again, under a key of its own compute's, and one that held none is given none.
 	if err := homeHeldBy(rec.MountedHome, spec.Workspace.Deliveries.Home); err != nil {
-		return resumeSource{}, fmt.Errorf("firecracker: generation %s: %w", want.Generation, err)
+		return resumeSource{}, ctx, fmt.Errorf("firecracker: generation %s: %w", want.Generation, err)
 	}
 
 	// THE SHAPE ITS MEMORY FIXES, AND THE DRIVES ITS STATE NAMES.
 	switch {
 	case rec.Host.VCPUs != spec.VCPU || rec.Host.Memory != int64(spec.Memory):
-		return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s is a guest of %d vCPUs and %d bytes, "+
+		return resumeSource{}, ctx, fmt.Errorf("firecracker: %w: generation %s is a guest of %d vCPUs and %d bytes, "+
 			"and the resume asks for %d and %d", errSnapshotIncompatible, want.Generation, rec.Host.VCPUs,
 			rec.Host.Memory, spec.VCPU, int64(spec.Memory))
 	case rec.Host.DriveSlots != provider.MaxVolumes:
-		return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s's VMM had %d drive slots, and one here "+
+		return resumeSource{}, ctx, fmt.Errorf("firecracker: %w: generation %s's VMM had %d drive slots, and one here "+
 			"has %d", errSnapshotIncompatible, want.Generation, rec.Host.DriveSlots, provider.MaxVolumes)
 	}
+
+	bound, err := p.bindResume(ctx, spec, rec)
+	if err != nil {
+		return resumeSource{}, ctx, fmt.Errorf("firecracker: generation %s is not resumed on this host: %w",
+			want.Generation, err)
+	}
+
+	ctx = bound
 
 	// THIS HOST, THIS VMM AND THE KERNEL ITS GUEST BOOTED, as its record describes them.
 	kernel, err := p.kernelForOn(ctx, p.launchDisk(rootUseOf(spec, true)), rec.Host.Image)
 	if err != nil {
-		return resumeSource{}, fmt.Errorf("firecracker: %w: %w", provider.ErrWorkspaceNotReady, err)
+		return resumeSource{}, ctx, fmt.Errorf("firecracker: %w: %w", provider.ErrWorkspaceNotReady, err)
 	}
 
 	guest, err := p.digests.of(kernel)
 	if err != nil {
-		return resumeSource{}, fmt.Errorf("firecracker: %w: could not tell whether generation %s runs here: "+
+		return resumeSource{}, ctx, fmt.Errorf("firecracker: %w: could not tell whether generation %s runs here: "+
 			"digest the guest kernel %s: %w", provider.ErrWorkspaceNotReady, want.Generation, kernel, err)
 	}
 
 	host, err := p.hostCompatibility(guest)
 	if err != nil {
-		return resumeSource{}, fmt.Errorf("firecracker: %w: could not tell whether generation %s runs here: %w",
+		return resumeSource{}, ctx, fmt.Errorf("firecracker: %w: could not tell whether generation %s runs here: %w",
 			provider.ErrWorkspaceNotReady, want.Generation, err)
 	}
 
 	if diff := rec.Host.mismatch(host); diff != "" {
-		return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s differs from this host in %s",
+		return resumeSource{}, ctx, fmt.Errorf("firecracker: %w: generation %s differs from this host in %s",
 			errSnapshotIncompatible, want.Generation, diff)
 	}
 
@@ -288,7 +302,7 @@ func (p *Provider) resumeSourceFor(
 		deliveries: spec.Workspace.Deliveries}
 
 	if !files {
-		return src, nil
+		return src, ctx, nil
 	}
 
 	// THIS HOST CAN MAKE ITS SCRATCH, HAS ROOM FOR IT, AND HOLDS ITS DISK'S STORE, before it is claimed:
@@ -296,11 +310,11 @@ func (p *Provider) resumeSourceFor(
 	if err := p.resumeHostReady(ctx, spec, rec); err != nil {
 		// A STORE THAT IS NOT ITS SUSPENSION'S NEVER CLEARS, and is refused; anything else may.
 		if errors.Is(err, errSnapshotIncompatible) {
-			return resumeSource{}, fmt.Errorf("firecracker: generation %s is not resumed on this host: %w",
+			return resumeSource{}, ctx, fmt.Errorf("firecracker: generation %s is not resumed on this host: %w",
 				want.Generation, err)
 		}
 
-		return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s is not resumed on this host: %w",
+		return resumeSource{}, ctx, fmt.Errorf("firecracker: %w: generation %s is not resumed on this host: %w",
 			provider.ErrWorkspaceNotReady, want.Generation, err)
 	}
 
@@ -308,7 +322,7 @@ func (p *Provider) resumeSourceFor(
 	// that does not open it leaves the generation unclaimed.
 	dir, err := p.generationDir(want.Workspace, want.Generation)
 	if err != nil {
-		return resumeSource{}, err
+		return resumeSource{}, ctx, err
 	}
 
 	for _, f := range []struct{ name, want string }{
@@ -319,26 +333,26 @@ func (p *Provider) resumeSourceFor(
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 			// PROVED ABSENT, never could-not-tell: a generation without its sealed files never resumes.
-			return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s has no %s", provider.ErrGenerationNotExpected,
+			return resumeSource{}, ctx, fmt.Errorf("firecracker: %w: generation %s has no %s", provider.ErrGenerationNotExpected,
 				want.Generation, f.name)
 		case err != nil:
-			return resumeSource{}, fmt.Errorf("firecracker: %w: read generation %s's %s: %w",
+			return resumeSource{}, ctx, fmt.Errorf("firecracker: %w: read generation %s's %s: %w",
 				provider.ErrWorkspaceNotReady, want.Generation, f.name, err)
 		}
 
 		if got != f.want {
-			return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s's %s is not the one its record names",
+			return resumeSource{}, ctx, fmt.Errorf("firecracker: %w: generation %s's %s is not the one its record names",
 				provider.ErrGenerationNotExpected, want.Generation, f.name)
 		}
 	}
 
 	if err := opensWhole(sealer, want.Generation, provider.GenerationState,
 		filepath.Join(dir, generationStateFile)); err != nil {
-		return resumeSource{}, fmt.Errorf("firecracker: generation %s's state does not open under the resume's "+
+		return resumeSource{}, ctx, fmt.Errorf("firecracker: generation %s's state does not open under the resume's "+
 			"key: %w", want.Generation, err)
 	}
 
-	return src, nil
+	return src, ctx, nil
 }
 
 // sealedDigest is the digest of a sealed file's bytes, as a suspension recorded it, read
@@ -554,6 +568,13 @@ func (p *Provider) finishResumedLocked(ctx context.Context, j jail, res *resourc
 		return nil
 	}
 
+	// BOUND TO THE STORE ITS ROOT WAS MADE IN (#2369): both snapshots proved gone where they were made, or the
+	// sealed files and the record that owes them are kept.
+	ctx, err := p.rootStoreHolds(ctx, j.id, *res)
+	if err != nil {
+		return err
+	}
+
 	if err := suspensions.RemoveResumedSnapshot(ctx, j.id, p.owner, r.Generation); err != nil {
 		return fmt.Errorf("remove the suspension %s from %s's root: %w", r.Generation, j.id, err)
 	}
@@ -690,6 +711,30 @@ func homeWhere(recorded string) string {
 
 // resumeHostReady refuses a host that cannot make a resume's scratch, has no room for one the
 // size rec's memory needs, or holds its root disks in another store than rec's.
+// bindResume is ctx bound to the store rec was made in, where the resume's disk binds, or, for a record naming none,
+// to the store its disk is in now, which proves nothing of where it was made (resumeHostReady judges that): a
+// store measured to be another is errSnapshotIncompatible, never asked again, and one that cannot be read is
+// provider.ErrWorkspaceNotReady.
+func (p *Provider) bindResume(ctx context.Context, spec provider.Spec, rec generationRecord) (context.Context, error) {
+	binder, ok := p.launchDisk(rootUseOf(spec, true)).(storeBinder)
+	if !ok {
+		return ctx, nil
+	}
+
+	pinned, _, err := binder.PinStore(ctx, rec.RootStore)
+
+	switch {
+	case err == nil:
+		return pinned, nil
+	case provider.IsStoreElsewhere(err):
+		return ctx, fmt.Errorf("%w: its suspension was made in the store %s: %w", errSnapshotIncompatible,
+			bounded(rec.RootStore), err)
+	default:
+		return ctx, fmt.Errorf("%w: bind it to its suspension's store (%q): %w", provider.ErrWorkspaceNotReady,
+			bounded(rec.RootStore), err)
+	}
+}
+
 func (p *Provider) resumeHostReady(ctx context.Context, spec provider.Spec, rec generationRecord) error {
 	if err := p.ScratchReady(); err != nil {
 		return err

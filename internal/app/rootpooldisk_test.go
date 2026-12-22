@@ -40,6 +40,7 @@ func poolDiskUnderTest(t *testing.T) (poolRootDisk, string, func() []string) {
 	script := `#!/bin/sh
 echo "$*" >> ` + log + `
 case "$*" in
+*"mon dump"*) echo '{"fsid":"` + poolTestFSID + `","mons":[{"name":"a","public_addrs":{"addrvec":[{"type":"v2","addr":"127.0.0.1:3300"}]}}]}' ;;
 *"device list"*) echo '[]' ;;
 *fsid*) echo ` + poolTestFSID + ` ;;
 *) exit 0 ;;
@@ -388,9 +389,10 @@ func TestAPoolNodesDiskHasEveryCapabilityTheProviderAsksFor(t *testing.T) {
 	// restores a golden or resumes a suspension (rootUseOf gives each the store's, #514), and
 	// the store's makes its clone only where it names, which a disk without RecordingRootDisk
 	// does. A job's root on the pool is never held either: nothing of it is written back to
-	// the store (#1554).
+	// the store (#1554). Nor is a generation's size read from it: a golden build's root is the store's
+	// (#516 stage 4c).
 	has(reflect.TypeFor[*thinroot.Disk](), "a job's root disk on a pool node", onLaunch, "completionRootResolver",
-		"GoldenRootDisk", "HeldRootDisk", "WorkspaceSuspensions")
+		"GoldenRootDisk", "HeldRootDisk", "WorkspaceSuspensions", "generationSizer", "storeBinder")
 	has(reflect.TypeFor[cephRootDisk](), "the store's root disk on a pool node", onLaunch, "RecordingRootDisk")
 }
 
@@ -530,4 +532,25 @@ func fieldCount(list *ast.FieldList) int {
 	}
 
 	return n
+}
+
+// A LOST HOST'S ROOT IS THE STORE'S TO JUDGE ON A POOL NODE TOO (#2336): an answer without asking it would be recorded
+// as the disk's proof.
+func TestAPoolNodeAsksTheStoreForALostRoot(t *testing.T) {
+	t.Parallel()
+
+	d, _, _ := poolDiskUnderTest(t)
+
+	compute := strings.Repeat("b", 32)
+
+	for _, bad := range []struct{ compute, deployment, generation, want string }{
+		{"../x", "dep", compute, "does not name a compute whose root disk is discarded"},
+		{compute, " ", compute, "for the deployment that made it"},
+		{compute, "dep", "g@1", "does not name a suspension's generation"},
+	} {
+		if err := d.DiscardLostRoot(t.Context(), bad.compute, bad.deployment, []string{bad.generation}); err == nil ||
+			!strings.Contains(err.Error(), bad.want) {
+			t.Errorf("a lost root's discard of %+v = %v, want the store's own refusal", bad, err)
+		}
+	}
 }

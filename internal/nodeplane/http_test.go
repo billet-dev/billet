@@ -230,7 +230,7 @@ func (f *fakeRegistrar) reconciliation() (bool, []string) {
 }
 
 func (f *fakeRegistrar) ResolveQuarantineFor(
-	_ context.Context, node string, running []string, _ int64,
+	_ context.Context, node string, running []string, _ int64, _ time.Time,
 ) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -240,6 +240,9 @@ func (f *fakeRegistrar) ResolveQuarantineFor(
 
 	return f.freed, f.resolveErr
 }
+
+// InventoryMark is the wall clock, as the ledger's is outside a test (#1163).
+func (*fakeRegistrar) InventoryMark() time.Time { return time.Now() }
 
 // gone records which node the plane gave up on, and at which epoch.
 func (f *fakeRegistrar) NodeGone(_ context.Context, name string, epoch int64) error {
@@ -359,6 +362,8 @@ type fakeStore struct {
 	retired []string
 	// leaseTargets is the GitHub owner recorded on each lease, by lease id.
 	leaseTargets map[string]string
+	// leaseSets is the scale set recorded on each lease, by lease id.
+	leaseSets map[string]int64
 	// guests are the guest reports recorded, with the epoch each arrived under.
 	guests []reportedGuest
 }
@@ -571,6 +576,26 @@ func (f *fakeStore) RecordLeaseGitHubTarget(_ context.Context, leaseID string, e
 		f.leaseTargets = make(map[string]string)
 	}
 	f.leaseTargets[leaseID] = path
+	return nil
+}
+
+// RecordLeaseScaleSet keeps alloc's rules: fenced on the lease's epoch, and written once.
+func (f *fakeStore) RecordLeaseScaleSet(_ context.Context, leaseID string, epoch, scaleSetID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if scaleSetID <= 0 {
+		return errors.New("alloc: a lease's scale set must be GitHub's id for it")
+	}
+	if f.lease != nil && f.lease.ID == leaseID && f.lease.Epoch != epoch {
+		return alloc.ErrFenced
+	}
+	if prior := f.leaseSets[leaseID]; prior != 0 && prior != scaleSetID {
+		return alloc.ErrConflict
+	}
+	if f.leaseSets == nil {
+		f.leaseSets = make(map[string]int64)
+	}
+	f.leaseSets[leaseID] = scaleSetID
 	return nil
 }
 
@@ -1685,10 +1710,13 @@ func (b *recordingBarriers) RecordBarrierObservation(
 }
 
 func (b *recordingBarriers) ResolveQuarantineFor(
-	context.Context, string, []string, int64,
+	context.Context, string, []string, int64, time.Time,
 ) (int, error) {
 	return 0, nil
 }
+
+// InventoryMark is the wall clock, as the ledger's is outside a test (#1163).
+func (*recordingBarriers) InventoryMark() time.Time { return time.Now() }
 
 func (b *recordingBarriers) PoolClearanceTargets(context.Context) ([]alloc.PoolClearanceTarget, error) {
 	return nil, nil
@@ -2696,7 +2724,7 @@ func TestReconcileReachesTheLedgerOverTheWire(t *testing.T) {
 
 	c := dial(t, srv.URL)
 
-	if _, err := c.Reconcile(t.Context(), "n1", []string{"l1", "l2"}); err != nil {
+	if _, err := c.Reconcile(t.Context(), "n1", []string{"l1", "l2"}, time.Now()); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 
@@ -2713,7 +2741,7 @@ func TestReconcileReachesTheLedgerOverTheWire(t *testing.T) {
 
 	// AND AN EMPTY REPORT IS STILL A REPORT: a host running nothing is exactly
 	// the one whose quarantined capacity should come back.
-	if _, err := c.Reconcile(t.Context(), "n1", nil); err != nil {
+	if _, err := c.Reconcile(t.Context(), "n1", nil, time.Now()); err != nil {
 		t.Fatalf("empty reconcile: %v", err)
 	}
 
@@ -2742,7 +2770,7 @@ func TestASupersededIncarnationCannotReconcile(t *testing.T) {
 	// A second process takes the name.
 	dial(t, srv.URL)
 
-	if _, err := old.Reconcile(t.Context(), "n1", nil); err == nil {
+	if _, err := old.Reconcile(t.Context(), "n1", nil, time.Now()); err == nil {
 		t.Fatal("a superseded process reported an inventory for a node it no longer owns; " +
 			"its stale list can free capacity the current one is using")
 	}

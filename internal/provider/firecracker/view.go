@@ -649,7 +649,8 @@ func (p *Provider) releaseForkViewOf(ctx context.Context, instance, view string)
 	}
 
 	// ONLY WHERE ITS DISK WAS MADE (#1285), as its teardown lets go of it.
-	if err := p.rootStoreHolds(ctx, j.id, res); err != nil {
+	ctx, err = p.rootStoreHolds(ctx, j.id, res)
+	if err != nil {
 		return err
 	}
 
@@ -694,5 +695,17 @@ func (p *Provider) releaseForkView(ctx context.Context, j jail, res *resources) 
 
 	res.ForkView = ""
 
-	return p.writeResources(j, *res)
+	if err := p.writeResources(j, *res); err != nil {
+		return fmt.Errorf("firecracker: %s: %w: %w", j.id, errViewUnrecorded, err)
+	}
+
+	return nil
 }
+
+// errViewUnrecorded is a fork's view the store proved released whose record could not be
+// cleared (#1403). A release asked again is answered done by the store for a clone gone from
+// the pool and mapped nowhere, and the name is never given again in the jail, since a view is
+// attached only before its checkout is marked (CheckoutMarked) and released only after; so a
+// teardown says it and goes on, and a live workspace's release returns it, to be asked again,
+// since a record still naming the view refuses its suspend.
+var errViewUnrecorded = errors.New("released the fork's view but could not record it")

@@ -73,6 +73,29 @@ type aGuest struct {
 	unnoticed   map[string]int
 	never       map[string]bool
 	restartedAs map[string]string
+	// activeAt is each unit's ActiveEnterTimestampMonotonic as systemd shows it, in microseconds, 0 for
+	// a unit not named; batch is every unit a restart of more than one named, once one has run (#2293).
+	activeAt map[string]uint64
+	batch    []string
+	// first is the first such restart's units.
+	first []string
+	// activeShort answers that read one start short, as a systemd that left a unit out would.
+	activeShort bool
+}
+
+// markBatch records the units a restart of more than one named, after any before it, and answers false, so the restart
+// itself is answered as it always is.
+func (g *aGuest) markBatch(units []string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.batch == nil {
+		g.first = slices.Clone(units)
+	}
+
+	g.batch = append(g.batch, units...)
+
+	return false
 }
 
 // stat is a process's /proc stat with the start given, its name holding the ')' and
@@ -489,11 +512,28 @@ func (g *aGuest) output(_ context.Context, bound time.Duration, name string, arg
 		}
 
 		return strings.Join(values, "\n\n") + "\n", nil
+	case name == "systemctl" && len(args) > 3 && args[0] == "show" &&
+		args[1] == "--property=ActiveEnterTimestampMonotonic" && args[2] == "--value":
+		g.mu.Lock()
+		defer g.mu.Unlock()
+
+		values := make([]string, 0, len(args)-3)
+		for _, unit := range args[3:] {
+			values = append(values, strconv.FormatUint(g.activeAt[unit], 10))
+		}
+
+		if g.activeShort {
+			values = values[:len(values)-1]
+		}
+
+		return strings.Join(values, "\n\n") + "\n", nil
 	case name == "systemctl" && args[0] == "show" && args[1] == "--property=InactiveExitTimestampMonotonic":
 		g.mu.Lock()
 		defer g.mu.Unlock()
 
 		return strconv.FormatUint(g.startedAt[args[3]], 10) + "\n", nil
+	case name == "systemctl" && args[0] == "restart" && len(args) > 2 && g.markBatch(args[1:]):
+		return "", nil
 	case name == "systemctl" && args[0] == "restart":
 		// EVERY UNIT A RESTART NAMES IS KILLED WHOLE BEFORE IT STARTS AGAIN, where it holds anything.
 		for _, unit := range args[1:] {
@@ -4279,6 +4319,66 @@ func TestTwoUnitsWithNoCgroupAreAskedAgainBeforeAnyKill(t *testing.T) {
 	}
 }
 
+// A GOLDEN'S UNFIT SAYS WHERE IT REFUSED (#518): the unit the barrier does not know by name, its boot
+// not settled, no record of the kernel's read, each by its check; and nothing once it is fit, so
+// an earlier refusal is never said of a guest that passed.
+func TestAGoldensUnfitSaysWhereItRefused(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+	g.b.running = func(context.Context) ([]string, error) {
+		return append(slices.Clone(goldenUnits), "system.slice/warp-svc.service"), nil
+	}
+
+	if why := g.b.Unfit(t.Context()); why != guesthold.RefusedServices {
+		t.Fatalf("a golden running warp-svc: Unfit = %q", why)
+	}
+
+	if got := g.b.UnfitWhy(); got != (UnfitRefusal{Word: guesthold.RefusedServices, Check: "unknown-unit",
+		Unit: "warp-svc.service"}) {
+		t.Errorf("a golden running warp-svc: UnfitWhy = %+v", got)
+	}
+
+	g.b.running = func(context.Context) ([]string, error) { return slices.Clone(goldenUnits), nil }
+
+	if why := g.b.Unfit(t.Context()); why != "" {
+		t.Fatalf("a golden running what it should: Unfit = %q", why)
+	}
+
+	if got := g.b.UnfitWhy(); got != (UnfitRefusal{}) {
+		t.Errorf("a golden that passed says it refused: %+v", got)
+	}
+
+	g = newGuest(t)
+	g.b.settled = false
+
+	g.b.Unfit(t.Context())
+
+	if got := g.b.UnfitWhy(); got != (UnfitRefusal{Word: guesthold.RefusedUnsettled, Check: UnfitUnsettled}) {
+		t.Errorf("an unsettled golden: UnfitWhy = %+v", got)
+	}
+
+	g = newGuest(t)
+	g.b.held = false
+
+	g.b.Unfit(t.Context())
+
+	if got := g.b.UnfitWhy(); got != (UnfitRefusal{Word: guesthold.RefusedReseed, Check: UnfitNoRecord}) {
+		t.Errorf("a golden that read no record: UnfitWhy = %+v", got)
+	}
+
+	for _, check := range []string{UnfitUnsettled, UnfitNotQuiet, UnfitListening, UnfitNoRecord, UnfitUnbound,
+		"unknown-unit", "device-key"} {
+		if !IsUnfitCheck(check) {
+			t.Errorf("%q is not one of Unfit's checks", check)
+		}
+	}
+
+	if IsUnfitCheck("made-up") {
+		t.Error("a check Unfit never refuses at is one of its checks")
+	}
+}
+
 // asksBefore is how often the barrier asked systemd unit's main process before the first restart
 // naming it.
 func asksBefore(t *testing.T, ran []string, unit string) int {
@@ -4479,4 +4579,177 @@ func TestAUnitRestartedAloneWithNoCgroupIsNotWaitedFor(t *testing.T) {
 	if asked := asksBefore(t, g.ran, "cron.service"); asked != 1 {
 		t.Errorf("cron, with no cgroup, was asked its main process %d times before its restart, want once", asked)
 	}
+}
+
+// A SLOW BATCH NAMES THE UNIT THAT HELD IT (#2293): a batch's restart is one call, so a unit's
+// RestartSec holdoff holds it whole and its one part cannot say whose. One that took slowBatch or
+// longer reads each unit's start on systemd's clock against the moment the restart was asked, read
+// before the call (the clock here moves 5.2 s across it, so a reading taken after names nothing),
+// once every unit is proved and within slowReadBound, and names as a part each that became active
+// slowUnit or more after, after every other part; a batch just quicker than slowBatch reads nothing.
+func TestASlowBatchNamesTheUnitThatHeldIt(t *testing.T) {
+	t.Parallel()
+
+	const asked = 10 * time.Second
+
+	for name, took := range map[string]time.Duration{"a slow batch": slowBatch, "a quick batch": slowBatch - 1} {
+		slow := took == slowBatch
+		g := newGuest(t)
+		g.activeAt = map[string]uint64{
+			"rsyslog.service":          uint64((asked + 5100*time.Millisecond) / time.Microsecond),
+			"systemd-journald.service": uint64((asked + 300*time.Millisecond) / time.Microsecond),
+		}
+
+		// THE CLOCK MOVES ACROSS THE FIRST BATCH'S CALL, and that call takes took, said once, to the
+		// look straight after it.
+		var told bool
+
+		g.b.monotonic = func() (time.Duration, error) {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+
+			if g.batch != nil {
+				return asked + 5200*time.Millisecond, nil
+			}
+
+			return asked, nil
+		}
+
+		since := g.b.since
+		g.b.since = func(t0 time.Time) time.Duration {
+			g.mu.Lock()
+			ran := g.batch != nil
+			g.mu.Unlock()
+
+			if ran && !told {
+				told = true
+
+				return took
+			}
+
+			return since(t0)
+		}
+
+		if refusal := g.prove(t); refusal != "" {
+			t.Fatalf("%s: Prove refused %q", name, refusal)
+		}
+
+		if !told || !slices.Contains(g.batch, "rsyslog.service") {
+			t.Fatalf("%s: the batch %v was never looked at (%v) or held no rsyslog, so the test stages nothing",
+				name, g.batch, told)
+		}
+
+		parts := g.b.Parts()
+		named := slowNames(parts)
+		read := "systemctl show --property=ActiveEnterTimestampMonotonic --value " + strings.Join(g.first, " ")
+
+		if !slow {
+			if slices.Contains(g.ran, read) || len(named) > 0 {
+				t.Errorf("%s read its units' starts %v and named %v; want nothing read or named",
+					name, slices.Contains(g.ran, read), named)
+			}
+
+			continue
+		}
+
+		if !slices.Equal(named, []string{"slow:rsyslog.service=5100ms"}) {
+			t.Errorf("%s named %v; want rsyslog alone, at 5100 ms", name, named)
+		}
+
+		if bound, ok := g.bounds[read]; !ok || bound != slowReadBound {
+			t.Errorf("%s read its units' starts (%v) bounded by %s, want %s", name, ok, bound, slowReadBound)
+		}
+
+		// IN ORDER: the batch's restart, its proofs, then the read; every slow unit after all the rest.
+		var restart []string
+
+		for _, p := range parts {
+			if p.Step == "restart" && strings.HasPrefix(p.Name, "batch-") {
+				restart = append(restart, p.Name)
+			}
+		}
+
+		at := slices.Index(restart, "batch-restart")
+		if want := []string{"batch-restart", "batch-prove", "batch-slow-read"}; at < 0 || len(restart) < at+3 ||
+			!slices.Equal(restart[at:at+3], want) {
+			t.Errorf("%s timed its first batch as %v, want %v", name, restart, want)
+		}
+
+		if last := parts[len(parts)-1].Name; last != "slow:rsyslog.service" {
+			t.Errorf("%s answered %q last, want its slow unit after every other part", name, last)
+		}
+	}
+}
+
+// A CASCADE NAMES ITS SLOWEST, slowest first (#2293): every unit ordered after a held one starts
+// late with it, so only the slowNamed slowest of those slowUnit or more late are named, and the one
+// that took longest comes first; an answer that does not give each unit its start names none.
+func TestASlowBatchNamesOnlyItsSlowestUnits(t *testing.T) {
+	t.Parallel()
+
+	const asked = 10 * time.Second
+
+	type late struct {
+		unit string
+		took time.Duration
+	}
+
+	cases := []struct {
+		name  string
+		after []late
+		short bool
+		want  []string
+	}{
+		{"a cascade", []late{
+			{"a.service", 1200 * time.Millisecond}, {"b.service", 5100 * time.Millisecond},
+			{"c.service", 300 * time.Millisecond}, {"d.service", 1400 * time.Millisecond},
+			{"e.service", 2000 * time.Millisecond}, {"f.service", 1600 * time.Millisecond},
+			{"g.service", 1800 * time.Millisecond},
+		}, false, []string{"slow:b.service=5100ms", "slow:e.service=2000ms", "slow:g.service=1800ms",
+			"slow:f.service=1600ms"}},
+		{"a unit at the line", []late{
+			{"a.service", slowUnit}, {"b.service", slowUnit - time.Millisecond},
+		}, false, []string{"slow:a.service=1000ms"}},
+		{"an answer short of a unit", []late{
+			{"a.service", 5100 * time.Millisecond}, {"b.service", 1200 * time.Millisecond},
+		}, true, nil},
+	}
+
+	for _, c := range cases {
+		g := newGuest(t)
+		g.activeAt = map[string]uint64{}
+		g.activeShort = c.short
+
+		var names []string
+
+		for _, a := range c.after {
+			names = append(names, a.unit)
+			g.activeAt[a.unit] = uint64((asked + a.took) / time.Microsecond)
+		}
+
+		lap := time.Now()
+		g.b.slowStarts(t.Context(), names, asked, &lap)
+
+		parts := g.b.Parts()
+		if named := slowNames(parts); !slices.Equal(named, c.want) {
+			t.Errorf("%s named %v, want %v", c.name, named, c.want)
+		}
+
+		if !slices.ContainsFunc(parts, func(p guesthold.PartTime) bool { return p.Name == "batch-slow-read" }) {
+			t.Errorf("%s timed no batch-slow-read: %v", c.name, parts)
+		}
+	}
+}
+
+// slowNames is each slow unit's part, as name=milliseconds, in the order the barrier timed them.
+func slowNames(parts []guesthold.PartTime) []string {
+	var named []string
+
+	for _, p := range parts {
+		if strings.HasPrefix(p.Name, "slow:") {
+			named = append(named, fmt.Sprintf("%s=%dms", p.Name, p.Took.Milliseconds()))
+		}
+	}
+
+	return named
 }

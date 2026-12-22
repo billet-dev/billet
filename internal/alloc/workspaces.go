@@ -322,6 +322,22 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 
 		q := state.WriteQueries(tx)
 
+		// NO WORKSPACE IS MADE UNDER ITS OWNER'S HOME'S REMOVAL (#1465): one would wait for the removal, whose
+		// carrying out waits for every workspace of theirs there to be gone. Refused here, a create, a fork
+		// and a scheduled run say so as they are asked; a start's wait (workspacectl's makeStartHome) is the
+		// backstop for a create that raced the removal's admission.
+		removal, err := q.ReadOpenHomeRemoval(ctx, ledgerdb.ReadOpenHomeRemovalParams{OrgID: req.OrganisationID,
+			UserID: req.OwnerID})
+
+		switch {
+		case err == nil:
+			return fmt.Errorf("%w: the owner's home in this organisation is being removed (removal %s), and no "+
+				"workspace of theirs is made there until an operator carries it out or abandons it", ErrWorkspaceRefused,
+				removal.ID)
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("alloc: read owner %d/%d's open home removal: %w", req.OrganisationID, req.OwnerID, err)
+		}
+
 		golden, err := readGoldenTx(ctx, q, req.GoldenID)
 		if err != nil {
 			return err
@@ -410,6 +426,20 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			return err
 		}
 
+		// ITS CHECKOUT IS RESERVED BEFORE IT EXISTS (#516), at the size the node whose VMM creates
+		// it says it creates one at: a create's and a fork's first VMM each claim a checkout of their
+		// own. Kept apart from the size its device is read at, which replaces nothing of it.
+		reserved, err := q.ReadNodeWorkspaceVolumeBytes(ctx, node)
+		if err != nil {
+			return fmt.Errorf("alloc: read the checkout size node %s creates: %w", node, err)
+		}
+
+		// ADMITTED AGAINST THE STORAGE LIMITS IN THE TRANSACTION THAT RECORDS IT (#516), so two
+		// creates cannot both take the last of it; a refusal records nothing.
+		if err := a.admitStorageTx(ctx, q, req.OwnerID, req.Owner, node, reserved, golden); err != nil {
+			return err
+		}
+
 		wsID, err := newLeaseID()
 		if err != nil {
 			return err
@@ -435,7 +465,7 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			ForkedFrom: req.ForkedFrom, ForkView: req.View, Branch: req.Branch,
 			CreatedBy: req.CreatedBy, CreatedAt: now, UpdatedAt: now, Ref: req.Ref,
 			Conversation: req.Conversation, ConversationResumed: req.ConversationResumed,
-			ResumeHome: req.ResumeHome,
+			ResumeHome: req.ResumeHome, ReservedVolumeBytes: reserved,
 		}
 
 		// A CREATE'S CHECKOUT IS CLONED; A FORK'S IS ITS SOURCE'S COPY (#1150).
@@ -451,7 +481,7 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			OwnerID: ws.OwnerID, OrganisationID: ws.OrganisationID, RepositoryID: ws.RepositoryID,
 			Network: ws.Network, Ref: ws.Ref, CloneState: string(ws.Clone),
 			Conversation: ws.Conversation, ConversationResumed: boolInt(ws.ConversationResumed),
-			ResumeHome: ws.ResumeHome,
+			ResumeHome: ws.ResumeHome, ReservedVolumeBytes: ws.ReservedVolumeBytes,
 		}); err != nil {
 			return fmt.Errorf("alloc: record workspace %s: %w", ws.Name, err)
 		}
@@ -1060,6 +1090,12 @@ func (a *Allocator) MarkComputeLaunching(ctx context.Context, id string, epoch i
 		if c.Phase == workspace.PhaseLaunching && c.HolderIncarnation == incarnation {
 			next = c.Epoch
 
+			// ASKED AGAIN OF THE SAME PROCESS, ITS RESERVATION IS HELD TO IT ALL THE SAME (#516): one
+			// launching since before reservations were held to their node is held now.
+			if c.Kind == workspace.KindWorkspace && c.WorkspaceID != "" {
+				return recheckReservationTx(ctx, q, c, incarnation)
+			}
+
 			return nil
 		}
 
@@ -1095,12 +1131,65 @@ func (a *Allocator) MarkComputeLaunching(ctx context.Context, id string, epoch i
 				return fmt.Errorf("alloc: record that a start of workspace %s was handed to a host: %w",
 					c.WorkspaceID, err)
 			}
+
+			if err := recheckReservationTx(ctx, q, c, incarnation); err != nil {
+				return err
+			}
 		}
 
 		return nil
 	})
 
 	return next, err
+}
+
+// recheckReservationTx holds what is reserved for a creating workspace's checkout, not yet read, to
+// the process incarnation its start is handed to now (#516): the process placement read may have
+// registered again at another size before this one takes the start, and the checkout is created at
+// whatever this process says. A larger size raises the reservation; a process that says none, or a
+// node whose registration is now another process's than the one handed the start, makes it a size
+// the ledger cannot tell, never a figure that understates it. Nothing reserved is left so. It
+// refuses nothing: the workspace was admitted when it was placed, and a reservation that grows past
+// a limit is reported by the sums, never acted on.
+func recheckReservationTx(ctx context.Context, q state.WriteOps, c workspace.Compute, incarnation string) error {
+	ws, err := readWorkspaceTx(ctx, q, c.WorkspaceID)
+	if err != nil {
+		return err
+	}
+
+	if ws.State != workspace.StateCreating || ws.CurrentCompute != c.ID || ws.VolumeBytes > 0 ||
+		ws.ReservedVolumeBytes <= 0 {
+		return nil
+	}
+
+	nodeBytes, err := q.ReadNodeWorkspaceVolumeBytes(ctx, c.Node)
+	if err != nil {
+		return fmt.Errorf("alloc: read the checkout size node %s creates: %w", c.Node, err)
+	}
+
+	// THE SIZE IS ONLY THE PROCESS'S HANDED THE START: a node registered since by another process says
+	// nothing of what this one creates.
+	registered, err := q.ReadNodeIncarnation(ctx, c.Node)
+	if err != nil {
+		return fmt.Errorf("alloc: read which process node %s runs: %w", c.Node, err)
+	}
+
+	reserved := int64(0)
+	if nodeBytes > 0 && incarnation != "" && registered == incarnation {
+		reserved = max(ws.ReservedVolumeBytes, nodeBytes)
+	}
+
+	if reserved == ws.ReservedVolumeBytes {
+		return nil
+	}
+
+	if err := q.RecheckWorkspaceReservation(ctx, ledgerdb.RecheckWorkspaceReservationParams{
+		ID: ws.ID, ReservedVolumeBytes: reserved,
+	}); err != nil {
+		return fmt.Errorf("alloc: hold workspace %s's reservation to the node its start is handed to: %w", ws.ID, err)
+	}
+
+	return nil
 }
 
 // MarkComputeUnattempted records a start the node declined before asking its provider
@@ -1147,7 +1236,70 @@ func (a *Allocator) MarkComputeUnattempted(ctx context.Context, id string, epoch
 
 // MarkComputeRunning records that the compute's host said it runs.
 func (a *Allocator) MarkComputeRunning(ctx context.Context, id string, epoch int64) (int64, error) {
-	return a.moveCompute(ctx, id, epoch, workspace.PhaseRunning, func(*workspace.Compute) {})
+	var next int64
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		c, moved, err := moveComputeTx(ctx, q, id, epoch, workspace.PhaseRunning, func(*workspace.Compute) {})
+		if err != nil {
+			return err
+		}
+
+		next = moved
+
+		if c.Kind != workspace.KindGoldenBuild {
+			return nil
+		}
+
+		// A BUILD THAT STARTED WAITS FOR NOTHING, and its golden stops saying it does (#2402).
+		if _, err := q.NoteGoldenBuilding(ctx, ledgerdb.NoteGoldenBuildingParams{ID: c.GoldenID}); err != nil {
+			return fmt.Errorf("alloc: clear what golden %s waits for: %w", c.GoldenID, err)
+		}
+
+		return nil
+	})
+
+	return next, err
+}
+
+// MarkComputeRunningWithCheckout is MarkComputeRunning recording, in the same transaction and
+// fenced on the same epoch, the size its start read its workspace's checkout at from the device
+// (#516) as the workspace's charge: the checkout is what its device says it is, created by
+// whichever VMM first claimed it at that node's size then, and never resized. 0 records nothing,
+// leaving whatever was recorded; a golden build's or a browser session's compute has no checkout.
+func (a *Allocator) MarkComputeRunningWithCheckout(ctx context.Context, id string, epoch, checkoutBytes int64,
+) (int64, error) {
+	if checkoutBytes <= 0 {
+		return a.MarkComputeRunning(ctx, id, epoch)
+	}
+
+	var next int64
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		c, moved, err := moveComputeTx(ctx, q, id, epoch, workspace.PhaseRunning, func(*workspace.Compute) {})
+		if err != nil {
+			return err
+		}
+
+		next = moved
+
+		if c.Kind != workspace.KindWorkspace || c.WorkspaceID == "" {
+			return nil
+		}
+
+		if _, err := q.RecordWorkspaceVolumeBytes(ctx, ledgerdb.RecordWorkspaceVolumeBytesParams{
+			ID: c.WorkspaceID, VolumeBytes: checkoutBytes,
+		}); err != nil {
+			return fmt.Errorf("alloc: record the size of workspace %s's checkout: %w", c.WorkspaceID, err)
+		}
+
+		return nil
+	})
+
+	return next, err
 }
 
 // MarkComputeStopping records that the compute's host was asked to stop it.
@@ -1308,12 +1460,28 @@ func (a *Allocator) afterComputeEndedTx(ctx context.Context, q state.WriteOps, c
 		}
 
 		if golden.State == workspace.GoldenBuilding {
+			detail := "its builder ended before it reported what it captured"
+
+			// ONE ITS NODE REFUSED SAYS WHY, and what asks for it again (#2402).
+			if c.Phase == workspace.PhaseRefused {
+				detail = refusedBuildDetail(&golden, c.Detail)
+			}
+
 			_, err := q.SetGoldenState(ctx, ledgerdb.SetGoldenStateParams{
 				ID: golden.ID, FromState: string(workspace.GoldenBuilding), ToState: string(workspace.GoldenFailed),
-				Detail: "its builder ended before it reported what it captured",
+				Detail: detail,
 			})
 			if err != nil {
 				return fmt.Errorf("alloc: fail golden %s: %w", golden.ID, err)
+			}
+		}
+
+		// A BUILDER REFUSED STARTED NOTHING, so its failed golden owes no proof its family is gone (#516 stage 4c),
+		// whoever failed it first: a cancellation, a refusal of its root, or its end just above. A reservation
+		// it took ends with it, with no listing to wait on.
+		if c.Phase == workspace.PhaseRefused {
+			if _, err := q.ClearFailedFamilyOwed(ctx, golden.ID); err != nil {
+				return fmt.Errorf("alloc: settle golden %s's family: %w", golden.ID, err)
 			}
 		}
 
@@ -1424,36 +1592,43 @@ func (a *Allocator) moveCompute(ctx context.Context, id string, epoch int64, to 
 	var next int64
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
-		q := state.WriteQueries(tx)
+		var err error
 
-		c, err := readComputeTx(ctx, q, id)
-		if err != nil {
-			return err
-		}
-
-		if c.Epoch != epoch {
-			return fmt.Errorf("%w: compute %s is at epoch %d, not %d", ErrFenced, id, c.Epoch, epoch)
-		}
-
-		if c.Phase == to {
-			next = c.Epoch
-
-			return nil
-		}
-
-		if !computeMayMove(c.Phase, to) {
-			return fmt.Errorf("%w: compute %s: %s -> %s", ErrBadTransition, id, c.Phase, to)
-		}
-
-		c.Phase = to
-		edit(&c)
-
-		next, err = setComputeTx(ctx, q, c)
+		_, next, err = moveComputeTx(ctx, state.WriteQueries(tx), id, epoch, to, edit)
 
 		return err
 	})
 
 	return next, err
+}
+
+// moveComputeTx is moveCompute inside tx, answering the compute as it read it and its next epoch.
+func moveComputeTx(ctx context.Context, q state.WriteOps, id string, epoch int64, to workspace.Phase,
+	edit func(*workspace.Compute),
+) (workspace.Compute, int64, error) {
+	c, err := readComputeTx(ctx, q, id)
+	if err != nil {
+		return workspace.Compute{}, 0, err
+	}
+
+	if c.Epoch != epoch {
+		return c, 0, fmt.Errorf("%w: compute %s is at epoch %d, not %d", ErrFenced, id, c.Epoch, epoch)
+	}
+
+	if c.Phase == to {
+		return c, c.Epoch, nil
+	}
+
+	if !computeMayMove(c.Phase, to) {
+		return c, 0, fmt.Errorf("%w: compute %s: %s -> %s", ErrBadTransition, id, c.Phase, to)
+	}
+
+	c.Phase = to
+	edit(&c)
+
+	next, err := setComputeTx(ctx, q, c)
+
+	return c, next, err
 }
 
 // setComputeTx writes a compute lease's phase and facts, fenced on the epoch it
@@ -2007,6 +2182,27 @@ func (a *Allocator) RefuseRecover(ctx context.Context, id string, epoch int64, w
 func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, goldenID, baseImage string,
 	resumes bool,
 ) (workspace.Compute, error) {
+	return a.recoverFrom(ctx, id, epoch, goldenID, baseImage, resumes, false)
+}
+
+// errRecoverable ends CanRecover's transaction with nothing written.
+var errRecoverable = errors.New("alloc: the recovery would begin")
+
+// CanRecover answers what BeginRecover would, by its own checks and its own placement, and writes nothing (#2336): asked
+// before anything of the workspace's is given up, so a recovery that would be refused gives nothing up.
+func (a *Allocator) CanRecover(ctx context.Context, id string, epoch int64, goldenID, baseImage string) error {
+	_, err := a.recoverFrom(ctx, id, epoch, goldenID, baseImage, false, true)
+	if errors.Is(err, errRecoverable) {
+		return nil
+	}
+
+	return err
+}
+
+// recoverFrom is BeginRecover, or, with dry, everything of it up to its first durable word, rolled back.
+func (a *Allocator) recoverFrom(ctx context.Context, id string, epoch int64, goldenID, baseImage string,
+	resumes, dry bool,
+) (workspace.Compute, error) {
 	var compute workspace.Compute
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
@@ -2116,6 +2312,10 @@ func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, go
 			return err
 		}
 
+		if dry {
+			return errRecoverable
+		}
+
 		computeID, err := newLeaseID()
 		if err != nil {
 			return err
@@ -2136,9 +2336,24 @@ func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, go
 			resumed, home = 0, ""
 		}
 
+		// WHAT IT RESERVES UNTIL ITS LAUNCH READS ITS CHECKOUT AGAIN (#516): the checkout may exist,
+		// at what bounded it before (the most of what was read and reserved), or be created again at
+		// its new node's size, so it is reserved the most of the two only where both are known;
+		// either unknown is a size it cannot tell.
+		nodeBytes, err := q.ReadNodeWorkspaceVolumeBytes(ctx, node)
+		if err != nil {
+			return fmt.Errorf("alloc: read the checkout size node %s creates: %w", node, err)
+		}
+
+		var reserved int64
+		if before := max(ws.VolumeBytes, ws.ReservedVolumeBytes); before > 0 && nodeBytes > 0 {
+			reserved = max(before, nodeBytes)
+		}
+
 		written, err := q.RecoverWorkspace(ctx, ledgerdb.RecoverWorkspaceParams{
 			ID: ws.ID, Epoch: ws.Epoch, GoldenID: golden.ID, RecoveredAt: now, Conversation: conversation,
 			ConversationResumed: resumed, ConversationHome: home,
+			ReservedVolumeBytes: reserved,
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: record workspace %s's recovery: %w", ws.ID, err)
@@ -2845,6 +3060,27 @@ func (a *Allocator) SetWorkspaceClone(ctx context.Context, id string, outcome wo
 	})
 }
 
+// RecordCheckoutBytes records the size a find of one of workspace id's running VMMs read its
+// checkout at from the device it holds (#516) as the workspace's charge: the checkout's own size,
+// which no VMM resizes, and which measures a workspace that launched before its size was read. An
+// observation, recorded without moving the epoch and only when it differs; a size that is no size
+// is refused.
+func (a *Allocator) RecordCheckoutBytes(ctx context.Context, id string, bytes int64) error {
+	if bytes <= 0 {
+		return fmt.Errorf("alloc: workspace %s's checkout cannot be recorded at %d bytes", id, bytes)
+	}
+
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := state.WriteQueries(tx).RecordWorkspaceVolumeBytes(ctx, ledgerdb.RecordWorkspaceVolumeBytesParams{
+			ID: id, VolumeBytes: bytes,
+		}); err != nil {
+			return fmt.Errorf("alloc: record the size of workspace %s's checkout: %w", id, err)
+		}
+
+		return nil
+	})
+}
+
 // IdleWorkspace is a running workspace nothing has been seen to use.
 type IdleWorkspace struct {
 	ID, Owner, Organisation, Repository, Name string
@@ -3296,6 +3532,8 @@ func workspaceFrom(r ledgerdb.Workspace) workspace.Workspace {
 		StartWaitingSince:  r.StartWaitingSince,
 		EgressClosed:       r.EgressClosed, EgressClosedSince: r.EgressClosedSince,
 		EgressClosedCompute: r.EgressClosedCompute,
+		VolumeBytes:         r.VolumeBytes,
+		ReservedVolumeBytes: r.ReservedVolumeBytes,
 	}
 }
 

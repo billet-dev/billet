@@ -141,6 +141,7 @@ func runLocalRecover(ctx context.Context, env cli.Env, o recoverOptions) error {
 	target := deployarchive.Target{
 		ConfigPath:    o.configPath,
 		StateDir:      cfg.Server.IdentityDir,
+		DeploymentID:  cfg.Server.DeploymentID,
 		LedgerBackend: string(cfg.Server.LedgerBackend()),
 	}
 

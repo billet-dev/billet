@@ -28,6 +28,7 @@ import (
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/supervise"
 	"github.com/billet-dev/billet/internal/version"
+	"github.com/billet-dev/billet/internal/wirecert"
 	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
@@ -55,6 +56,13 @@ type Host struct {
 	// that it does, where the sealing key commands look (#1530); at epoch zero, that it
 	// is a standby waiting for the claim. Nil records nothing.
 	ClaimRecord func(deployment string, epoch int64) error
+	// IdleStopAccess takes the host authority's exclusion without waiting, answering its
+	// release and the authority lock a backup under it borrows (#2256). Nil stops no host.
+	IdleStopAccess func(ctx context.Context, dir string) (func() error, *wirecert.AuthorityLock, error)
+	// ConfigPath is the billet.yaml this process was started from and ConfigBody the bytes it read
+	// there and runs on, which an idle stop's backup carries and holds the file to; "" carries none.
+	ConfigPath string
+	ConfigBody []byte
 }
 
 // ControlPlaneOptions are how the control plane was invoked, as against what
@@ -147,6 +155,9 @@ type ControlPlane struct {
 	// staleRunnerGoldens carries what nodes report of the runner goldens launches named from the
 	// plane to the loop that builds them (#939).
 	staleRunnerGoldens *workspacectl.StaleRunnerGoldens
+	// workspacesKick is the workspace controller's kick, told by the node plane of every accepted
+	// registration (#2279), so a host's fingerprints are asked at once; made before either.
+	workspacesKick *workspacectl.Kick
 
 	// listenerTimings joins this plane's listeners to its metrics endpoint, either of
 	// which may start first.
@@ -159,6 +170,9 @@ type ControlPlane struct {
 	// workspacesGuard is the served edge's guard of the workspaces installations' allowances (#2102), none
 	// until an edge listens; a scrape reads what it holds.
 	workspacesGuard *guardRef
+	// edgeActivity is the served edge's activity, which the idle stop reads (#2256); none until
+	// the edge serves.
+	edgeActivity *edgeActivityRef
 
 	// self is the address OpenControlPlane made this plane at, for the reason a
 	// Controller records its own: the proofs were earned against what is there,
@@ -209,7 +223,7 @@ func OpenControlPlane(
 		return nil, err
 	}
 
-	deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
+	deployment, err := state.ServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
 	if err != nil {
 		return nil, errors.Join(err, release())
 	}
@@ -308,11 +322,13 @@ func OpenControlPlane(
 
 	cp := &ControlPlane{
 		workspacesGuard: &guardRef{},
+		edgeActivity:    &edgeActivityRef{},
 		listenerTimings: &server.ListenerTimings{},
 		wireRoutes:      &wireRoutes{},
 		previewObserver: &previewCounter{},
 
 		staleRunnerGoldens: workspacectl.NewStaleRunnerGoldens(),
+		workspacesKick:     workspacectl.NewKick(),
 
 		cfg:        cfg,
 		host:       host,
@@ -635,6 +651,11 @@ func (c *Controller) ServeWire(ctx context.Context, fleet FleetForgotten, adopte
 		nodeplane.WithBarrierStore(cp.allocator),
 	}, cp.steering.Plane...)
 
+	// AND EVERY SETTLED REGISTRATION WAKES THE WORKSPACE CONTROLLER (#2279), so a host's fingerprints
+	// for the goldens it may restore are asked at once, not at its next pass; after the steering, so
+	// nothing replaces it.
+	planeOpts = append(planeOpts, nodeplane.WithRegistered(func(string) { cp.workspacesKick.Wake() }))
+
 	if gateway != nil {
 		planeOpts = append(planeOpts, nodeplane.WithSSHAttach(gateway.attach))
 	}
@@ -668,8 +689,16 @@ func (c *Controller) ServeWire(ctx context.Context, fleet FleetForgotten, adopte
 	// THE OPERATOR SOCKET, ONCE THERE IS A PLANE TO ANSWER FROM. An index or none, since
 	// what it serves grows beyond the logs.
 	c.loops.Background("operator socket", func(ctx context.Context) {
-		serveOperator(ctx, cp.cfg, &operatorServer{jobs: cp.allocator, plane: nodes, log: slog.Default(),
-			book: book})
+		opServer := &operatorServer{jobs: cp.allocator, plane: nodes, log: slog.Default(), book: book}
+
+		// AN EFS HOME'S EMPTYING IS RELAYED ONLY WHERE THE HOMES ARE EFS (#1465).
+		if cp.cfg.HomesBackend() == config.HomesEFS {
+			efs := cp.cfg.Server.Workspaces.Homes.EFS
+			opServer.homes = &operatorHomes{ledger: cp.allocator, fileSystem: efs.FileSystemID,
+				place: config.EFSHomesPlace(efs.Region, efs.FileSystemID)}
+		}
+
+		serveOperator(ctx, cp.cfg, opServer)
 	})
 
 	// THE SSH GATEWAY, SHARING THE BOOK. A gateway that stops is said and costs users this
@@ -772,12 +801,16 @@ func (c *Controller) Schedule(
 		serverOpts = append(serverOpts, server.WithForegroundLaunches())
 	}
 
-	if opts.DryRun {
+	switch {
+	case opts.DryRun:
 		serverOpts = append(serverOpts, server.AdvertiseNothing())
 
 		fmt.Fprintf(cp.host.Out, "billet server (DRY RUN): %d tiers, advertising ZERO capacity.\n", len(cp.cfg.Tiers))
 		fmt.Fprintf(cp.host.Out, "Scale sets are created and polled; no job will be accepted.\n")
-	} else {
+	case !cp.cfg.Server.RunsJobs():
+		fmt.Fprintf(cp.host.Out, "billet server: no jobs (server.jobs is false), ceiling %d vCPU / %s\n",
+			cp.cfg.Server.MaxVCPU, cp.cfg.Server.MaxMemory)
+	default:
 		fmt.Fprintf(cp.host.Out, "billet server: %d tiers, ceiling %d vCPU / %s\n",
 			len(cp.cfg.Tiers), cp.cfg.Server.MaxVCPU, cp.cfg.Server.MaxMemory)
 	}
@@ -822,7 +855,7 @@ func (c *Controller) Schedule(
 	var workspaces *workspacectl.Controller
 	if !opts.DryRun {
 		workspaces, err = newWorkspaceController(cp.cfg, cp.allocator, wire.nodes, cp.deployment,
-			cp.steering.Workspaces)
+			cp.workspacesKick, cp.steering.Workspaces)
 		if err != nil {
 			return nil, err
 		}
@@ -846,6 +879,46 @@ func (c *Controller) Schedule(
 		// destination that hangs holds no session and no transaction, and only the
 		// controller sends, since a delivery's record is a write the claim's fence holds.
 		c.loops.Background("application webhooks", newWebhookDeliverer(cp.cfg, cp.allocator, cp.deployment).Run)
+
+		// AND THE IDLE STOP (#2256), on the controller alone, since it alone serves the edge and
+		// carries the sessions it reads. WHATEVER THE CONFIGURATION SAYS NOW, a stop an earlier
+		// process recorded is settled: its cordon lifted, and its wake deleted where it may be, so
+		// removing idle_stop, or its wake, never strands what one left.
+		host, dir := newIdleStopHost(), cp.cfg.Server.IdentityDir
+		stopper := &idleStopper{
+			ledger: cp.allocator, wake: host, ec2: host, instance: host.Instance, bootID: thisBootID,
+			now: time.Now, started: time.Now(), sleep: sleepCtx, log: slog.Default().With("loop", "idle stop"),
+			marks: marksFor(dir),
+			exclusion: func(ctx context.Context) (func() error, *wirecert.AuthorityLock, error) {
+				return cp.host.IdleStopAccess(ctx, dir)
+			},
+		}
+
+		if idle := cp.cfg.Server.IdleStop; idle != nil {
+			after, err := idle.AfterDuration()
+			if err != nil {
+				return nil, err
+			}
+
+			stopper.judge = &idleJudge{ledger: cp.allocator, plane: wire.nodes, edge: cp.edgeActivity, after: after,
+				now: time.Now, started: stopper.started, log: stopper.log,
+				keepAlives: cp.cfg.Server.Browsers.Contexts != nil && cp.cfg.Server.Browsers.Contexts.KeepAlive != nil}
+
+			// THE STOP ONLY WITH A WAKE AND A BUCKET TO BACK UP TO, and only where this host's
+			// authority can be taken: without them the judge says what it finds and stops nothing.
+			if idle.Wake != nil {
+				if why := idleStopRefusal(cp.cfg, cp.host); why != "" {
+					stopper.log.Warn("server.idle_stop.wake is set, but this control plane " + why +
+						", so it judges and stops nothing")
+				} else {
+					stopper.cfg, stopper.mayStop = *idle.Wake, true
+					stopper.backup = newIdleBackup(cp.cfg, cp.host.ConfigPath, cp.host.ConfigBody, cp.deployment,
+						cp.db).take
+				}
+			}
+		}
+
+		c.loops.Background("idle stop", stopper.run)
 	}
 
 	// AND THE SCHEDULES (#1321), on a loop of their own: only the controller fires a slot
@@ -931,8 +1004,9 @@ func (c *Controller) Schedule(
 			NewControllerCredentialSweep(cp.allocator, cp.db, awscreds.Default(), slog.Default())),
 	)
 
-	// A DEVELOPER'S PLANE RUNS NO JOB (#1031): with no tier it waits for its stop.
-	if cp.dev {
+	// A DEVELOPER'S PLANE RUNS NO JOB (#1031), and NOR DOES ONE CONFIGURED TO RUN NONE (#2198): with
+	// no tier it runs no listener, and all else a plane runs.
+	if cp.dev || !cp.cfg.Server.RunsJobs() {
 		serverOpts = append(serverOpts, server.WithoutJobs())
 	}
 
@@ -1078,16 +1152,31 @@ func becomeController(
 		return claim, nil
 	}
 
-	if err := host.Ready(); err != nil {
-		return state.ControllerClaim{}, fmt.Errorf("server standby readiness: %w", err)
+	// A STANDBY IS READY ONLY ONCE ITS FIRST ROUND OF WAITING HAS FOUND THE LEDGER ITS OWN DEPLOYMENT'S (#2392):
+	// another deployment's first claim can bind a ledger that was unbound when this one opened, and the wait reads
+	// the binding before each round it reports. A standby promoted at its first round is announced ready as the
+	// controller it became.
+	waitCtx, stopWaiting := context.WithCancel(ctx)
+	defer stopWaiting()
+
+	var readyErr error
+
+	standingBy := func() {
+		if err := host.Ready(); err != nil {
+			readyErr = fmt.Errorf("server standby readiness: %w", err)
+
+			stopWaiting()
+
+			return
+		}
+
+		fmt.Fprintln(host.Out, "billet server: standing by; this host takes over when the controller's "+
+			"database session ends")
+
+		// A STANDBY SAYS SO TOO, so a key command run here refuses as on a standby rather
+		// than as on a host it cannot tell about (#1530); the claim's record replaces it.
+		recordClaim(host, deployment, state.ControllerClaim{}, log)
 	}
-
-	fmt.Fprintln(host.Out, "billet server: standing by; this host takes over when the controller's "+
-		"database session ends")
-
-	// A STANDBY SAYS SO TOO, so a key command run here refuses as on a standby rather
-	// than as on a host it cannot tell about (#1530); the claim's record replaces it.
-	recordClaim(host, deployment, state.ControllerClaim{}, log)
 
 	// RATE-LIMITED IN THE LOG AND NOT IN THE STATUS. A standby may wait for days,
 	// so a line per poll is a journal nobody can read — but `systemctl status`
@@ -1098,9 +1187,13 @@ func becomeController(
 		waits      int
 	)
 
-	claim, err := db.AwaitController(ctx, controllerName(cfg), deployment,
+	claim, err := db.AwaitController(waitCtx, controllerName(cfg), deployment,
 		func(held state.ControllerClaim) {
 			waits++
+
+			if waits == 1 {
+				standingBy()
+			}
 
 			describe := "the ledger records no holder"
 			if held.Holder != "" {
@@ -1117,6 +1210,10 @@ func becomeController(
 					"holder", held.Holder, "epoch", held.Epoch)
 			}
 		})
+	if readyErr != nil {
+		return state.ControllerClaim{}, errors.Join(readyErr, err)
+	}
+
 	if err != nil {
 		return state.ControllerClaim{}, fmt.Errorf("controller claim: %w", err)
 	}

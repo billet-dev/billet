@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/guesthold"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/nodeplane"
@@ -88,8 +89,9 @@ type startRun struct {
 // doubling with each answer to startRetryMax, so a host that cannot take it (its generation is that
 // host's alone, and it has no room for its scratch) is not asked every pass for ever; once the run
 // has lasted startWaitSaid, it is said once, as a warning and on its workspace, which its show reads
-// (#1687's follow-up). Only a resume: a create, a fork, a build and a browser session are asked
-// again every pass as before, since each has a window of its own to start in or none at all.
+// (#1687's follow-up). A golden's build its host could not say of waits the same (#2402, buildUnread). A
+// create, a fork and a browser session are asked again every pass as before, since each has a window of
+// its own to start in or none at all.
 // startWaitingWords is what a waiting resume's workspace is told: billet's words, never its host's,
 // which can name the host.
 const startWaitingWords = "its host has not taken it, which happens while the host has no room for its " +
@@ -101,7 +103,7 @@ const (
 	startWaitSaid   = 10 * time.Minute
 )
 
-// StartHeld says whether cmp's resume, answered not attempted, waits before it is asked again
+// StartHeld says whether cmp's resume, answered not attempted, or its golden's build, waits before it is asked again
 // (#1687's follow-up); a node process other than the one that answered starts the run again.
 // Asked before anything is prepared for the resume, and again where it is sent.
 func (c *Computes) StartHeld(cmp workspace.Compute) bool {
@@ -153,6 +155,66 @@ func storageDeniedWords(res *nodeapi.WorkspaceResult, wire int) string {
 	return fmt.Sprintf("server.workspaces.network.egress.deny's %s covers %s, the storage network its owner's home "+
 		"is reached on; it resumes once the deny list leaves that network, and is asked again until then",
 		deny, storage)
+}
+
+// buildUnread counts one more ask of cmp's golden build its host could not answer for, last for why, holds the next
+// back (startRetryFirst, doubling to startRetryMax), and says so on its golden (#2402). It never fails the golden:
+// what became of the launch is could-not-tell, however long that lasts.
+func (c *Computes) buildUnread(ctx context.Context, cmp workspace.Compute, incarnation, why string) error {
+	now := c.now()
+
+	c.mu.Lock()
+
+	r := c.notAttempted[cmp.ID]
+	if r == nil || r.incarnation != incarnation {
+		r = &startRun{incarnation: incarnation, since: now}
+		c.notAttempted[cmp.ID] = r
+	}
+
+	r.asks++
+	r.next = now.Add(min(startRetryFirst<<min(r.asks-1, 10), startRetryMax))
+
+	c.mu.Unlock()
+
+	if why == "" {
+		why = "its host said nothing of it"
+	}
+
+	return c.ledger.NoteGoldenWaiting(ctx, cmp.GoldenID, why, startRetryMax)
+}
+
+// noteBuildAnswer holds back a golden's build its host could not say of (buildUnread), and has its golden stop saying
+// it waits at any other answer (#2402). One not attempted for a reason of its host's own is asked again every pass,
+// as every start but a resume is, and leaves how often the build was unread as it was. A note that could not be
+// written is logged and never an answer: what the answer proves is recorded whatever became of it.
+func (c *Computes) noteBuildAnswer(ctx context.Context, cmp workspace.Compute, incarnation string,
+	res nodeapi.CommandResult,
+) {
+	// THOUGH THE PASS WAS CANCELLED, as what the answer proves is.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unattemptedRecordBudget)
+	defer cancel()
+
+	var err error
+
+	switch ws := res.Workspace; {
+	case !res.OK && ws.NotAttempted && ws.RootRefused == nodeapi.RootUnmeasured,
+		!res.OK && !ws.NotAttempted && !ws.NothingStarted && !ws.Stopped:
+		err = c.buildUnread(ctx, cmp, incarnation, res.Error)
+	case res.OK:
+		// ITS NOTE GOES WITH THE WRITE THAT RECORDS IT RUNNING.
+		c.startAnswered(cmp.ID)
+	default:
+		if !ws.NotAttempted {
+			c.startAnswered(cmp.ID)
+		}
+
+		err = c.ledger.NoteGoldenWaiting(ctx, cmp.GoldenID, "", startRetryMax)
+	}
+
+	if err != nil {
+		c.log.Warn("could not record on a golden whether its build waits", "golden", cmp.GoldenID,
+			"compute", cmp.ID, "error", err)
+	}
 }
 
 // startNotAttempted counts one more start of cmp its host answered not attempted for why, holds
@@ -309,7 +371,8 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 ) (*nodeapi.WorkspaceResult, bool, error) {
 	// A RESUME ITS HOST ANSWERED NOT ATTEMPTED WAITS ITS TURN (#1687's follow-up), before anything is
 	// recorded of this attempt.
-	if kind == nodeapi.CommandWorkspaceResume && c.StartHeld(cmp) {
+	// AND A GOLDEN'S BUILD ITS HOST COULD NOT SAY OF (#2402), whose every ask may cost its store a clone.
+	if (kind == nodeapi.CommandWorkspaceResume || kind == nodeapi.CommandGoldenBuild) && c.StartHeld(cmp) {
 		return nil, false, nil
 	}
 
@@ -329,6 +392,11 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 		Incarnation: target.Incarnation, Provider: cmp.Provider, MinWire: minWire,
 	})
 	if err != nil {
+		// NO ANSWER AT ALL IS COULD-NOT-TELL TOO, but a pass that ended asked nothing of its host.
+		if kind == nodeapi.CommandGoldenBuild && ctx.Err() == nil {
+			err = errors.Join(err, c.buildUnread(ctx, cmp, target.Incarnation, scrubbedCommand(err.Error(), body)))
+		}
+
 		return nil, false, err
 	}
 
@@ -354,6 +422,10 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 		recordRevision(ctx, c.ledger, c.log, cmp.GoldenID, res.Workspace.GoldenRevision)
 	}
 
+	if kind == nodeapi.CommandGoldenBuild {
+		c.noteBuildAnswer(ctx, cmp, target.Incarnation, res)
+	}
+
 	switch {
 	case res.OK:
 		// RECORDED THOUGH THE PASS WAS CANCELLED: the node took the start, and whatever it
@@ -361,7 +433,10 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unattemptedRecordBudget)
 		defer cancel()
 
-		if _, err := c.ledger.MarkComputeRunning(recordCtx, cmp.ID, epoch); err != nil {
+		// THE SIZE ITS CHECKOUT WAS READ AT, in the same transaction (#516), so a crash between
+		// them never leaves it running on what was not recorded.
+		if _, err := c.ledger.MarkComputeRunningWithCheckout(recordCtx, cmp.ID, epoch,
+			provedCheckoutBytes(kind, target.Wire, res.Workspace)); err != nil {
 			return nil, false, err
 		}
 
@@ -401,6 +476,12 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 		}
 
 		return nil, false, c.ledger.MarkComputeGone(ctx, cmp.ID, epoch, workspace.ProofTeardownStopped, "")
+	case target.Wire >= nodeapi.VersionGoldenRootHold && kind == nodeapi.CommandGoldenBuild &&
+		res.Workspace.NothingStarted && heldRootRefused(res.Workspace):
+		// ITS ROOT REFUSED BEFORE ANYTHING WAS CLONED (#516 stage 4c): the builder refused, its golden failed
+		// saying what it needs and the command that asks for it again, and a size it said recorded from this
+		// process alone, all in one transaction.
+		return nil, false, c.refuseHeldRoot(ctx, cmp, epoch, res.Workspace)
 	case res.Workspace.NothingStarted:
 		// A HOST THAT NO LONGER HOLDS THE GOLDEN is recorded so, in the transaction that
 		// refuses the start, so that no later create of an unshared golden is placed
@@ -633,6 +714,10 @@ func (c *Computes) Observe(ctx context.Context, cmp workspace.Compute) (bool, bo
 	if res.Workspace.Found {
 		c.ForgetAbsence(cmp.ID)
 
+		// THE SIZE OF THE CHECKOUT IT HOLDS, which measures a workspace that launched before its
+		// size was read (#516): an observation, recorded beside the finding and deciding nothing of it.
+		c.recordFound(ctx, cmp, target.Wire, res.Workspace)
+
 		// ENDED ONLY ON THE NODE'S PROOF, AND ONLY FROM A PROCESS THAT SAYS IT (#1798).
 		return false, res.Workspace.Ended && !res.Workspace.Running && target.Wire >= nodeapi.VersionVMMEnded, nil
 	}
@@ -704,7 +789,7 @@ func (c *Computes) EnsureGolden(ctx context.Context, node string, g workspace.Go
 	}
 
 	res, _, err := c.Ask(ctx, node, nodeapi.CommandGoldenFetch, nodeapi.WorkspaceCommand{
-		Snapshot: g.Snapshot, Golden: goldenEvidence(g),
+		Snapshot: g.Snapshot, Golden: goldenEvidence(g), Store: g.StoreID,
 	}, nodeplane.WorkspaceDispatch{})
 	if err != nil {
 		return false, err
@@ -715,4 +800,58 @@ func (c *Computes) EnsureGolden(ctx context.Context, node string, g workspace.Go
 	}
 
 	return true, c.ledger.MarkGoldenCopy(ctx, g.ID, node, workspace.CopyPresent)
+}
+
+// heldRootRefused says res is a golden build's root refused for good (#516 stage 4c): past its reservation, on
+// another store, or on a provider that holds none. A root its node could not measure is not attempted instead.
+func heldRootRefused(res *nodeapi.WorkspaceResult) bool {
+	switch res.RootRefused {
+	case nodeapi.RootOverReservation, nodeapi.RootStoreMismatch, nodeapi.RootUnheld:
+		return true
+	default:
+		return false
+	}
+}
+
+// refuseHeldRoot records cmp's golden build refused for its root as res says (#516 stage 4c).
+func (c *Computes) refuseHeldRoot(ctx context.Context, cmp workspace.Compute, epoch int64,
+	res *nodeapi.WorkspaceResult,
+) error {
+	g, err := c.ledger.Golden(ctx, cmp.GoldenID)
+	if err != nil {
+		return err
+	}
+
+	var (
+		refusal alloc.RootRefusal
+		detail  string
+	)
+
+	switch res.RootRefused {
+	case nodeapi.RootOverReservation:
+		refusal = alloc.RootRefusal{Generation: res.RootGeneration, Bytes: res.RootNeeded}
+		detail = fmt.Sprintf("its node refused its root before cloning it: %s needs %s, and its build reserved %s",
+			res.RootGeneration, config.ByteSize(res.RootNeeded).Approx(), config.ByteSize(g.ReservedBytes).Approx())
+	case nodeapi.RootStoreMismatch:
+		detail = "its node refused its root before cloning it: the node is not on the store it was placed in, " +
+			g.StoreID
+	default:
+		detail = "its node refused its root before cloning it: its provider holds no build's root to what it reserved"
+	}
+
+	// A SIZE THE NODE SAID THAT IS NO SIZE fails the golden all the same, and records nothing.
+	if refusal.Bytes != 0 && (refusal.Generation == "" || !alloc.BelievableRootBytes(refusal.Bytes)) {
+		refusal = alloc.RootRefusal{}
+	}
+
+	recorded, err := c.ledger.RefuseGoldenBuildForRoot(ctx, cmp.ID, epoch, string(res.RootRefused), refusal, detail)
+	if err != nil {
+		return err
+	}
+
+	c.log.Warn("a golden's build was refused for its root; the golden failed", "golden", g.ID, "compute", cmp.ID,
+		"node", cmp.Node, "reason", res.RootRefused, "needed", res.RootNeeded, "reserved", g.ReservedBytes,
+		"size_recorded", recorded)
+
+	return nil
 }

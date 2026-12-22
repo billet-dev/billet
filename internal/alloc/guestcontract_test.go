@@ -196,7 +196,7 @@ func TestAPoolHostIsListedReleasedFromItsSealToItsEnd(t *testing.T) {
 	}
 
 	now = now.Add(time.Hour)
-	if _, err := a.Reconcile(ctx, node, nil); err != nil {
+	if _, err := a.Reconcile(ctx, node, nil, a.InventoryMark()); err != nil {
 		t.Fatal(err)
 	}
 	decommissionOnProof(t, a, &now, requestBarrier(t, a), node)

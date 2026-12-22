@@ -89,6 +89,13 @@ const maxGoldenMeta = 256
 func (c *Client) PublishRoot( //nolint:nonamedreturns // the deferred release of the generation lock reports through the return value
 	ctx context.Context, name, golden, generation string, meta map[string]string,
 ) (ref string, err error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return "", pinErr
+	}
+
 	if err := checkBuilderClone(name); err != nil {
 		return "", err
 	}
@@ -286,6 +293,13 @@ func (c *Client) FreeGeneration(ctx context.Context, name string, at time.Time) 
 // says "not there" is believed only once the clone's own snapshot listing, or the pool's
 // listing of images, says so.
 func (c *Client) RemoveRootGeneration(ctx context.Context, name, generation string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkBuilderClone(name); err != nil {
 		return err
 	}
@@ -575,6 +589,13 @@ func (c *Client) undoPause(ctx context.Context, d time.Duration) {
 // IDEMPOTENT ON THE RENAME, which a retry after a partial withdrawal meets: a golden
 // already gone with the clone back under its name is a rename already done.
 func (c *Client) WithdrawRoot(ctx context.Context, ref, name string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	golden, generation, err := splitGolden(ref)
 	if err != nil {
 		return err
@@ -608,6 +629,13 @@ func (c *Client) withdrawOnce(ctx context.Context, golden, generation, name stri
 // NEVER GROWN: a restored guest's kernel has the filesystem mounted at the size it
 // had at capture.
 func (c *Client) CloneGolden(ctx context.Context, ref, name string) (string, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
+	// cluster it began on.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return "", pinErr
+	}
+
 	if _, _, err := splitGolden(ref); err != nil {
 		return "", err
 	}
@@ -687,6 +715,9 @@ type Golden struct {
 	// but rbd cannot open (an interrupted move the purge finishes, or a removal cut
 	// short), whose empty fields mean nothing.
 	Read bool
+	// Bytes is the largest of its generations' provisioned sizes (#516 stage 4): the size of the disk
+	// every clone of it is restored at. 0 where it has none, or its listing said none.
+	Bytes int64
 }
 
 // errGoldenUnopenable is a golden's disk the pool lists but rbd cannot open.
@@ -899,6 +930,8 @@ func (c *Client) readGolden(ctx context.Context, g *Golden) (bool, error) {
 		g.Generations = append(g.Generations, snap.Name)
 	}
 
+	g.Bytes = familyBytes(snaps)
+
 	children, err := c.goldenChildren(ctx, disk)
 	if err != nil {
 		if errors.Is(err, ErrNoSuchGolden) {
@@ -1007,6 +1040,13 @@ func (c *Client) goldenChildren(ctx context.Context, disk string) ([]string, err
 // IDEMPOTENT: each step finds what an earlier, interrupted reclaim left. A disk
 // already gone leaves only the shared files to remove.
 func (c *Client) ReclaimGolden(ctx context.Context, builder, deployment string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
+	// it began on, or nothing is removed.
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if !isLeaseID(builder) {
 		return fmt.Errorf("ceph: %s does not name a golden's builder", bounded(builder))
 	}
@@ -1291,6 +1331,11 @@ func goldenTrashName(name string) bool {
 // whose store is the same, because on AWS metal each host runs a Ceph of its own
 // (ADR-030) and a golden captured there can never be read elsewhere.
 func (c *Client) StoreID(ctx context.Context) (string, error) {
+	// UNDER A PIN, THE PINNED STORE (#2369): every command the operation runs reaches its cluster alone.
+	if p := pinOf(ctx, c); p != nil {
+		return c.storeIDOf(p.fsid), nil
+	}
+
 	out, err := c.cephCmd(ctx, false, "fsid")
 	if err != nil {
 		return "", fmt.Errorf("ceph: read the cluster's fsid as client.%s: %w", c.cfg.User, err)
@@ -1302,7 +1347,14 @@ func (c *Client) StoreID(ctx context.Context) (string, error) {
 			bounded(fsid))
 	}
 
-	return "ceph:" + fsid + "/" + c.cfg.CachePool, nil
+	// HELD TO THE CLIENT'S OWN STORE (#2369), as every pin of it is: a store recorded from this answer is the one
+	// its pinned operations act on, never another the configuration has moved to.
+	store := c.storeIDOf(fsid)
+	if err := c.ownStore(store); err != nil {
+		return "", err
+	}
+
+	return store, nil
 }
 
 // RootStoreID names the store a root disk's clone is made in, StoreID's answer, asked of the
@@ -1310,6 +1362,19 @@ func (c *Client) StoreID(ctx context.Context) (string, error) {
 // since with another cluster or pool never discards a clone there in its stead.
 func (c *Client) RootStoreID(ctx context.Context) (string, error) {
 	return c.StoreID(ctx)
+}
+
+// PinRootStore answers ctx bound to the cluster c's configuration names now (#2369), once that cluster is proved
+// the store recorded, the one name's root disk was made in, as RootStoreHolds proves it: a teardown of the disk
+// then discards it there whatever the configuration does meanwhile. Another store, or one that cannot be read,
+// is refused, and the context comes back unbound.
+func (c *Client) PinRootStore(ctx context.Context, name, recorded string) (context.Context, error) {
+	pinned, _, err := c.PinStore(ctx, recorded)
+	if err != nil {
+		return ctx, fmt.Errorf("ceph: %s was made in %s: %w", name, recorded, err)
+	}
+
+	return pinned, nil
 }
 
 // RootStoreHolds answers nil when the store a teardown of name acts on is recorded, the one
@@ -1643,4 +1708,42 @@ func (c *Client) sourceGenerationLive(ctx context.Context, clone string) error {
 	}
 
 	return nil
+}
+
+// familyBytes is the largest of a golden family's generations' provisioned sizes (#516 stage 4), or 0 where
+// any generation's size is unread (none, or absent from rbd's answer) or the largest is past what a disk
+// can be: the family is then unread, never measured at a size another generation may pass, nor wrapped
+// negative.
+func familyBytes(snaps []snapshot) int64 {
+	var largest uint64
+
+	for _, snap := range snaps {
+		if snap.Size == 0 {
+			return 0
+		}
+
+		largest = max(largest, snap.Size)
+	}
+
+	if largest > 1<<62 {
+		return 0
+	}
+
+	return int64(largest)
+}
+
+// GenerationBytes is the provisioned size of image's generation, written name@generation, in the image pool
+// (#516 stage 4c): what a golden build's root, cloned from it, holds before it is grown. One the pool does not
+// hold is ErrNoSuchImage, a generation gone (GenerationGone), as a clone of it would say.
+func (c *Client) GenerationBytes(ctx context.Context, image string) (int64, error) {
+	if !snapshotSpec.MatchString(image) {
+		return 0, fmt.Errorf("ceph: %s names no generation", bounded(image))
+	}
+
+	size, err := c.imageSize(ctx, c.cfg.ImagePool+"/"+image)
+	if errors.Is(err, ErrNoSuchGolden) {
+		return 0, fmt.Errorf("%w: %s", ErrNoSuchImage, bounded(image))
+	}
+
+	return size, err
 }

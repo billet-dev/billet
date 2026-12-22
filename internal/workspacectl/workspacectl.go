@@ -158,8 +158,9 @@ type Controller struct {
 	aloneMu   sync.Mutex
 	leftAlone map[string]bool
 
-	// agentRetries is each workspace whose suspension its guest refused because the coding agent
-	// did not end in time (#1682), asked again once a little later: this process's own, so a
+	// agentRetries is each workspace whose suspension is asked again: once, a little later, where
+	// its guest refused it because the coding agent did not end in time (#1682), or backing off
+	// within a bound where nothing in its guest listened yet (#2186). This process's own, so a
 	// restart forgoes a retry, which refuses nothing.
 	retryMu      sync.Mutex
 	agentRetries map[string]agentRetry
@@ -168,6 +169,10 @@ type Controller struct {
 	// (#1688), by the epoch it was at, so a recovery waiting for room asks no discard again.
 	recoverMu  sync.Mutex
 	recoveries map[string]int64
+	// admitted is the epoch each recovery was found refused by nothing at (#2336), under recoverMu.
+	admitted map[string]int64
+	// lostRootSilence is when each host last gave no answer about a lost root (#2336), the pass's alone.
+	lostRootSilence map[string]time.Time
 
 	wire       Wire
 	deployment string
@@ -175,9 +180,11 @@ type Controller struct {
 	now        func() time.Time
 	// elapsed is how long has passed since a time this process read from now, by its
 	// monotonic clock where it carries one; nil is now's own difference (WithElapsed).
-	elapsed    func(since time.Time) time.Duration
-	notify     Notifier
-	every      time.Duration
+	elapsed func(since time.Time) time.Duration
+	notify  Notifier
+	every   time.Duration
+	// kick asks a pass beside every's ticks (#2279); nil asks none.
+	kick       *Kick
 	sweepEvery time.Duration
 	lastSweep  time.Time
 
@@ -1910,26 +1917,76 @@ func (c *Controller) RetireGolden(ctx context.Context, id string) error {
 // Run passes until ctx ends. A pass that fails is logged and the next one runs:
 // every step is asked again until what it waits on is proved.
 func (c *Controller) Run(ctx context.Context) {
-	ticker := time.NewTicker(c.every)
-	defer ticker.Stop()
-
 	// A CONTROLLER THAT STOPS, ITS CLAIM LOST OR ITS PROCESS ENDING, revokes every token
 	// it minted and never proved delivered, which no later pass of its own will carry out
 	// (#1001); a token a guest holds is left, the window #1104 names.
 	defer c.revokeUndelivered(context.WithoutCancel(ctx))
 
-	for {
+	passes(ctx, c.every, c.kick.woken(), func() {
 		if err := c.Pass(ctx); err != nil && ctx.Err() == nil {
 			c.log.Warn("a workspace pass did not finish; the next one carries on", "error", err)
 		}
+	})
+}
+
+// passes runs pass at once, then at every tick of every and at every kick, until ctx ends. A kick
+// that comes during a pass is a pass after it, never lost; several are one.
+func passes(ctx context.Context, every time.Duration, kick <-chan struct{}, pass func()) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+
+	for {
+		pass()
 
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-kick:
 		}
 	}
 }
+
+// Kick asks the workspace controller for a pass now (#2279): a node's accepted registration, so
+// its fingerprints for the goldens it may restore are asked at the pass that follows it, once any
+// pass under way has ended, rather than at the next tick, which a browser session's cold start
+// waited on. Made before the
+// node plane and given to the controller once it is built, so a registration before then is the
+// controller's first pass anyway. The zero Kick and a nil one wake nothing.
+type Kick struct {
+	ch chan struct{}
+}
+
+// NewKick is a Kick that holds one pass asked.
+func NewKick() *Kick { return &Kick{ch: make(chan struct{}, 1)} }
+
+// Wake asks a pass, returning at once: one already asked is enough.
+func (k *Kick) Wake() {
+	if k == nil || k.ch == nil {
+		return
+	}
+
+	select {
+	case k.ch <- struct{}{}:
+	default:
+	}
+}
+
+// PendingForTest says whether a pass this kick asked is still waiting to be taken, for a test of
+// whose loop takes it.
+func (k *Kick) PendingForTest() bool { return k != nil && len(k.ch) > 0 }
+
+// woken is what a pass waits on beside its ticker: nothing for a nil Kick, which never fires.
+func (k *Kick) woken() <-chan struct{} {
+	if k == nil {
+		return nil
+	}
+
+	return k.ch
+}
+
+// WithKick gives the controller what asks it for a pass beside its interval (#2279).
+func WithKick(k *Kick) Option { return func(c *Controller) { c.kick = k } }
 
 // String, GoString, Format and LogValue render a Controller by name alone: it holds the
 // repository tokens it minted, which nothing but the wire may carry.
@@ -1968,7 +2025,7 @@ func (c *Controller) Pass(ctx context.Context) error {
 	errs := []error{
 		c.renewTokens(ctx), c.renewHomes(ctx), c.goldens(ctx), c.fingerprints(ctx), c.workspaces(ctx),
 		c.computes(ctx), c.renewTokens(ctx), c.renewHomes(ctx), c.revokeHomes(ctx), c.clones(ctx), c.views(ctx),
-		c.idle(ctx), c.probeHomes(ctx), c.retrySuspends(ctx),
+		c.idle(ctx), c.probeHomes(ctx), c.retrySuspends(ctx), c.discardLostRoots(ctx),
 	}
 
 	// THE SWEEP RUNS ON ITS OWN INTERVAL WHETHER OR NOT EVERY STORE ANSWERED, so a
@@ -2006,8 +2063,9 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 		// restored by every host of its store and not only where a copy is.
 		if !g.Shared && g.State == workspace.GoldenPublished {
 			if _, ok := c.wire.WorkspaceTargetOf(g.Node); ok {
+				// IN THE STORE ITS DISK WAS RECORDED IN (#2397), which a node on another refuses.
 				res, _, err := c.Ask(ctx, g.Node, nodeapi.CommandGoldenShare, nodeapi.WorkspaceCommand{
-					Snapshot: g.Snapshot, Golden: goldenEvidence(*g),
+					Snapshot: g.Snapshot, Golden: goldenEvidence(*g), Store: g.StoreID,
 				}, nodeplane.WorkspaceDispatch{})
 				if err == nil && res.OK {
 					errs = append(errs, c.alloc.MarkGoldenShared(ctx, g.ID))
@@ -2028,11 +2086,20 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 		}
 
 		// A RUNNER GOLDEN'S HOSTS ARE THOSE HOLDING ITS COPY (#939), which the runner-goldens loop puts
-		// only on its tier's hosts, whether or not they run workspaces.
-		var copies map[string]workspace.CopyState
+		// only on its tier's hosts, whether or not they run workspaces; and, once it is shared, those of its tier
+		// that could be given one, since a host of another kernel refuses the copy and would never be asked (#2397).
+		// No other host of its store: one without the tier's image could not answer, and would be asked every pass.
+		var (
+			copies map[string]workspace.CopyState
+			tier   map[string]bool
+		)
 
 		if g.Kind == workspace.GoldenRunner {
-			if copies, err = c.alloc.GoldenCopies(ctx, g.ID); err != nil {
+			if copies, err = c.alloc.GoldenCopies(ctx, g.ID); err == nil && g.Shared {
+				tier, err = c.alloc.RunnerGoldenHosts(ctx, *g)
+			}
+
+			if err != nil {
 				errs = append(errs, err)
 
 				continue
@@ -2049,7 +2116,8 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 			case workspace.GoldenBrowser:
 				restores = n.Browsers && n.Wire >= nodeapi.VersionBrowserSessions
 			case workspace.GoldenRunner:
-				restores = copies[n.Name] == workspace.CopyPresent
+				restores = copies[n.Name] == workspace.CopyPresent ||
+					tier[n.Name] && n.Wire >= nodeapi.RunnerGoldenWire(g.RootDisk)
 			}
 
 			if !restores || n.Store != g.StoreID || n.Provider != g.Provider || n.Wire < nodeapi.VersionWorkspaces {
@@ -2072,7 +2140,9 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 				continue
 			}
 
-			ask := nodeapi.WorkspaceCommand{Image: g.Image}
+			// OF THE STORE THE GOLDEN IS IN (#2397), which a node on another refuses rather than answer the kernel
+			// another cluster pairs with the image, recorded and never asked again.
+			ask := nodeapi.WorkspaceCommand{Image: g.Image, Store: g.StoreID}
 			fence := nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation}
 
 			// AND OF THE PROCESS THAT TAKES IT, not only the registration read above.

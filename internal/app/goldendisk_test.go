@@ -94,6 +94,7 @@ func TestTheNodesDiskReclaimsThroughTheTranslation(t *testing.T) {
 	script := `#!/bin/sh
 for word in "$@"; do last2="$last1"; last1="$word"; done
 case "$*" in
+*"mon dump"*) echo '{"fsid":"0123abcd-0123-4567-89ab-0123456789ab","mons":[{"name":"a","public_addrs":{"addrvec":[{"type":"v2","addr":"127.0.0.1:3300"}]}}]}' ;;
 *"lock ls"*) echo '[]' ;;
 *"image-meta get"*golden-share-lock*) echo dep-1 ;;
 *"image-meta list"*) echo '{"billet.golden.deployment":"dep-1"}' ;;
@@ -173,5 +174,44 @@ func TestACaptureNotMadeIsTheProvidersWord(t *testing.T) {
 	err := reclaimRefusal(fmt.Errorf("%w: the registry records it for another image", ceph.ErrCaptureNotMade))
 	if !errors.Is(err, firecracker.ErrCaptureNotMade) {
 		t.Fatalf("reclaimRefusal = %v, want the provider's ErrCaptureNotMade", err)
+	}
+}
+
+// A CLONE WHOSE CLEANUP FAILED TOO SAYS ITS CAUSE TO THE PROVIDER (#2402), through the disk a node hands it: a map
+// rbd refused, then a removal it refused, is a firecracker.CausedError whose cause is the map's alone.
+//
+// NOT PARALLEL: it writes an executable and runs it, as the test above.
+func TestTheNodesDiskSaysWhyACloneFailedApartFromItsCleanup(t *testing.T) {
+	rbd := filepath.Join(t.TempDir(), "rbd")
+
+	script := `#!/bin/sh
+case "$*" in
+*"mon dump"*) echo '{"fsid":"0123abcd-0123-4567-89ab-0123456789ab","mons":[{"name":"a","public_addrs":{"addrvec":[{"type":"v2","addr":"127.0.0.1:3300"}]}}]}' ;;
+*"device map"*) echo "the map was refused" >&2; exit 22 ;;
+*"device list"*) echo '[]' ;;
+*"trash mv"*) echo "the removal was refused" >&2; exit 16 ;;
+*) exit 0 ;;
+esac
+`
+	if err := forkSafeWriteFile(rbd, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	client, err := ceph.New(config.CephConfig{User: "site-reader", ImagePool: "billet-images",
+		CachePool: "billet-cache"}, ceph.WithBinary(rbd), ceph.WithCephBinary(rbd))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = FirecrackerRootDisk(client).CloneRoot(t.Context(), "img@g1", "billet-0123456789abcdef0123456789abcdef", 0)
+
+	var caused firecracker.CausedError
+	if !errors.As(err, &caused) {
+		t.Fatalf("CloneRoot = %v, want a failure that says its cause apart", err)
+	}
+
+	if cause := caused.LaunchCause().Error(); !strings.Contains(cause, "the map was refused") ||
+		strings.Contains(cause, "the removal was refused") || !strings.Contains(err.Error(), "the removal was refused") {
+		t.Errorf("CloneRoot = %v, its cause %q; want both said and the map's alone the cause", err, cause)
 	}
 }

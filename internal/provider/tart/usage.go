@@ -53,6 +53,11 @@ func (p *Provider) UsageTarget(ctx context.Context, instanceID string) (provider
 	if _, ok := provider.LeaseOf(instanceID); !ok || filepath.Base(instanceID) != instanceID {
 		return provider.UsageTarget{}, fmt.Errorf("tart: %q is not an instance billet names", instanceID)
 	}
+
+	// A GUEST OF THE STORE THE NODE STARTED WITH (#1460), never one of a volume that took its place.
+	if err := p.checkStore(); err != nil {
+		return provider.UsageTarget{}, err
+	}
 	disk, err := p.ownDisk(instanceID)
 	if err != nil {
 		return provider.UsageTarget{}, err

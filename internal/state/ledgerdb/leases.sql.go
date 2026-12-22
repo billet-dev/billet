@@ -59,14 +59,17 @@ func (q *Queries) BackfillLeaseFailureReason(ctx context.Context, arg BackfillLe
 
 const bindLease = `-- name: BindLease :exec
 UPDATE leases SET node = $1, chosen_provider = $2,
-       holder_incarnation = $3
- WHERE id = $4 AND epoch = $5
+       holder_incarnation = $3,
+       launch_incarnation = $4, launch_custody_hash = $5
+ WHERE id = $6 AND epoch = $7
 `
 
 type BindLeaseParams struct {
 	Node              sql.NullString
 	ChosenProvider    string
 	HolderIncarnation string
+	LaunchIncarnation string
+	LaunchCustodyHash string
 	ID                string
 	Epoch             int64
 }
@@ -80,11 +83,17 @@ type BindLeaseParams struct {
 // the process that is launching this compute. A report compares it with the
 // node's current incarnation to say whether the process that was given the
 // work is still the one the deployment talks to. It decides nothing.
+//
+// launch_incarnation AND launch_custody_hash ARE WRITTEN HERE ALONE (#2340): the process a binding
+// gave the lease to and the custody hash it registered with, which holder_incarnation, rewritten on
+// the way into custody or teardown, cannot say. Bind runs this only for a lease bound to no node.
 func (q *Queries) BindLease(ctx context.Context, arg BindLeaseParams) error {
 	_, err := q.db.ExecContext(ctx, bindLease,
 		arg.Node,
 		arg.ChosenProvider,
 		arg.HolderIncarnation,
+		arg.LaunchIncarnation,
+		arg.LaunchCustodyHash,
 		arg.ID,
 		arg.Epoch,
 	)
@@ -127,24 +136,80 @@ const countActiveRunnersAt = `-- name: CountActiveRunnersAt :one
 SELECT CAST((SELECT COUNT(*) FROM leases l
               WHERE l.tier = $1 AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
                 AND l.deregistered = 0) AS BIGINT) AS active,
+       CAST((SELECT COUNT(*) FROM leases l JOIN pool_runners p ON p.lease_id = l.id
+              WHERE l.tier = $1 AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
+                AND l.deregistered = 0 AND p.tier = $1 AND p.status = 'retiring'
+                AND (p.actual_request_id = 0
+                     OR EXISTS (SELECT 1 FROM job_history h WHERE h.lease_id = l.id AND h.result <> '')))
+            AS BIGINT) AS retiring,
+       CAST((SELECT COUNT(*) FROM leases l LEFT JOIN pool_runners p ON p.lease_id = l.id
+              WHERE l.tier = $1 AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
+                AND l.deregistered = 0 AND CAST($2 AS BIGINT) <> 0
+                AND l.scale_set_id <> 0 AND l.scale_set_id <> $2
+                AND NOT (COALESCE(p.status, '') = 'retiring'
+                         AND (p.actual_request_id = 0
+                              OR EXISTS (SELECT 1 FROM job_history h WHERE h.lease_id = l.id AND h.result <> ''))))
+            AS BIGINT) AS elsewhere,
+       CAST((SELECT COUNT(*) FROM leases l LEFT JOIN pool_runners p ON p.lease_id = l.id
+              WHERE l.tier <> $1 AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
+                AND l.deregistered = 0 AND CAST($2 AS BIGINT) <> 0
+                AND l.scale_set_id = $2
+                AND (CAST($3 AS TEXT) = '' OR l.github_target = '' OR LOWER(l.github_target) = $3)
+                AND NOT (COALESCE(p.status, '') = 'retiring'
+                         AND (p.actual_request_id = 0
+                              OR EXISTS (SELECT 1 FROM job_history h WHERE h.lease_id = l.id AND h.result <> ''))))
+            AS BIGINT) AS borrowed,
        CAST(COALESCE((SELECT r.generation FROM tier_releases r WHERE r.tier = $1), 0) AS BIGINT) AS releases
 `
 
+type CountActiveRunnersAtParams struct {
+	Tier       string
+	ScaleSetID int64
+	Target     string
+}
+
 type CountActiveRunnersAtRow struct {
-	Active   int64
-	Releases int64
+	Active    int64
+	Retiring  int64
+	Elsewhere int64
+	Borrowed  int64
+	Releases  int64
 }
 
 // CountActiveRunnerLeases, and the tier's release generation (zero for a tier
-// none of whose leases has closed), IN ONE STATEMENT. Two statements in one
-// transaction are two snapshots under PostgreSQL's READ COMMITTED, so a close
+// none of whose leases has closed), IN ONE STATEMENT. Two statements in a
+// transaction at PostgreSQL's READ COMMITTED are two snapshots, so a close
 // landing between them would pair the count from before it with the
-// generation after it, and a drain would trust a count the close made wrong.
+// generation after it, and a drain would trust a count the close made wrong. A View
+// is one snapshot on either engine (#1098); the statement is one wherever it is read.
 // The predicate is CountActiveRunnerLeases's, and a test holds them equal.
-func (q *Queries) CountActiveRunnersAt(ctx context.Context, tier string) (CountActiveRunnersAtRow, error) {
-	row := q.db.QueryRowContext(ctx, countActiveRunnersAt, tier)
+//
+// AND HOW MANY OF THOSE ARE BEING RETIRED WITH NO JOB OF GITHUB'S ON THEM (#1199), in the same
+// snapshot: a member whose job finished, or that never took one, and whose deregistration is still
+// being tried serves nothing, though its lease stays charged until its release is proved, and
+// counted beside the runners that can take a job it suppressed a purchase while GitHub still counted
+// work waiting. A member retired while its job may still run (a contradictory start quarantined, a
+// node's removal) is bound to a job whose result is not recorded, and GitHub's count includes that
+// job, so it is not subtracted.
+//
+// AND, AFTER A RUNS_ON SWAP (#2376), BY THE LISTENER'S SCALE SET: elsewhere, how many of the tier's
+// leases the node plane recorded to a set other than the one the listener serves now, which take
+// none of its set's work (never one being retired as above, so none is counted twice); borrowed,
+// how many other tiers' leases it recorded to this set, which GitHub routes this set's work to and
+// whose running jobs its count of this set holds, the owner compared as the cover compares it. A
+// lease whose set is not recorded is its own tier's, as before, and a listener naming no set
+// (0) counts neither. Borrowed is another tier's, whose closes move that tier's release generation
+// and not this one's, so only a purchase may read it, never the count a drain trusts.
+func (q *Queries) CountActiveRunnersAt(ctx context.Context, arg CountActiveRunnersAtParams) (CountActiveRunnersAtRow, error) {
+	row := q.db.QueryRowContext(ctx, countActiveRunnersAt, arg.Tier, arg.ScaleSetID, arg.Target)
 	var i CountActiveRunnersAtRow
-	err := row.Scan(&i.Active, &i.Releases)
+	err := row.Scan(
+		&i.Active,
+		&i.Retiring,
+		&i.Elsewhere,
+		&i.Borrowed,
+		&i.Releases,
+	)
 	return i, err
 }
 
@@ -594,6 +659,59 @@ func (q *Queries) ListExpiredLeases(ctx context.Context, arg ListExpiredLeasesPa
 	return items, nil
 }
 
+const listFencedUnrenewed = `-- name: ListFencedUnrenewed :many
+SELECT id, tier, COALESCE(node, '') AS node, phase, proved_holder, proved_at, heartbeat_at
+  FROM leases
+ WHERE phase NOT IN ('done','failed') AND phase = 'quarantine' AND expires_at <= $1
+   AND proved_holder <> ''
+ ORDER BY expires_at
+`
+
+type ListFencedUnrenewedRow struct {
+	ID           string
+	Tier         string
+	Node         string
+	Phase        string
+	ProvedHolder string
+	ProvedAt     string
+	HeartbeatAt  string
+}
+
+// Leases a proved custody claim moved that the reaper quarantined and nobody renewed by their
+// expiry (#2340): the plane hands none back to another process on time alone, so each waits for an
+// operator, whose forced release a quarantined lease takes. Read through the reaper's index on an
+// open lease's expiry, whose predicate is repeated so the index serves it.
+func (q *Queries) ListFencedUnrenewed(ctx context.Context, cutoff string) ([]ListFencedUnrenewedRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFencedUnrenewed, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFencedUnrenewedRow
+	for rows.Next() {
+		var i ListFencedUnrenewedRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Tier,
+			&i.Node,
+			&i.Phase,
+			&i.ProvedHolder,
+			&i.ProvedAt,
+			&i.HeartbeatAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLeaseIDsOnNode = `-- name: ListLeaseIDsOnNode :many
 SELECT id FROM leases
  WHERE node || '' = CAST($1 AS TEXT)
@@ -699,6 +817,51 @@ func (q *Queries) ListOpenLeasesForHold(ctx context.Context, maxRows int64) ([]L
 			&i.StartedAt,
 			&i.ProvedRepositoryID,
 			&i.ProvedOwnerID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProvedLeases = `-- name: ListProvedLeases :many
+SELECT id, request_id, proved_holder, proved_custody_hash
+  FROM leases
+ WHERE node || '' = CAST($1 AS TEXT) AND phase NOT IN ('done','failed') AND proved_holder <> ''
+`
+
+type ListProvedLeasesRow struct {
+	ID                string
+	RequestID         sql.NullInt64
+	ProvedHolder      string
+	ProvedCustodyHash string
+}
+
+// A node's open leases a proved custody claim moved (#2345), each with its request, its claimant and
+// the custody hash that claimant registered with: what the node's registration restores their fences
+// from, quarantined ones included, which the launched set leaves out. `node || ”`, as
+// ListLeaseIDsOnNode says, so SQLite reads the open leases' index, not every lease the node held.
+func (q *Queries) ListProvedLeases(ctx context.Context, node string) ([]ListProvedLeasesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProvedLeases, node)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProvedLeasesRow
+	for rows.Next() {
+		var i ListProvedLeasesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RequestID,
+			&i.ProvedHolder,
+			&i.ProvedCustodyHash,
 		); err != nil {
 			return nil, err
 		}
@@ -1036,6 +1199,66 @@ func (q *Queries) ReadLeaseJob(ctx context.Context, id string) (ReadLeaseJobRow,
 	return i, err
 }
 
+const readLeaseLaunch = `-- name: ReadLeaseLaunch :one
+SELECT l.launch_incarnation, l.launch_custody_hash, COALESCE(n.incarnation, '') AS current_incarnation,
+       l.proved_holder, l.proved_custody_hash
+  FROM leases l LEFT JOIN nodes n ON n.name = l.node
+ WHERE l.id = $1
+`
+
+type ReadLeaseLaunchRow struct {
+	LaunchIncarnation  string
+	LaunchCustodyHash  string
+	CurrentIncarnation string
+	ProvedHolder       string
+	ProvedCustodyHash  string
+}
+
+// A lease's write-once launch facts and its node's current process, read together (#2340): what a
+// proved custody claim is judged by once the plane that delivered the lease is gone.
+func (q *Queries) ReadLeaseLaunch(ctx context.Context, id string) (ReadLeaseLaunchRow, error) {
+	row := q.db.QueryRowContext(ctx, readLeaseLaunch, id)
+	var i ReadLeaseLaunchRow
+	err := row.Scan(
+		&i.LaunchIncarnation,
+		&i.LaunchCustodyHash,
+		&i.CurrentIncarnation,
+		&i.ProvedHolder,
+		&i.ProvedCustodyHash,
+	)
+	return i, err
+}
+
+const readLeaseRegistration = `-- name: ReadLeaseRegistration :one
+SELECT scale_set_id, github_target FROM leases WHERE id = $1
+`
+
+type ReadLeaseRegistrationRow struct {
+	ScaleSetID   int64
+	GithubTarget string
+}
+
+// Where a lease's runner was registered, as the node plane recorded it before the mint: its scale
+// set (0 not recorded, migration 179) and its owner's path (empty not recorded, migration 64).
+func (q *Queries) ReadLeaseRegistration(ctx context.Context, id string) (ReadLeaseRegistrationRow, error) {
+	row := q.db.QueryRowContext(ctx, readLeaseRegistration, id)
+	var i ReadLeaseRegistrationRow
+	err := row.Scan(&i.ScaleSetID, &i.GithubTarget)
+	return i, err
+}
+
+const readLeaseScaleSet = `-- name: ReadLeaseScaleSet :one
+SELECT scale_set_id FROM leases WHERE id = $1
+`
+
+// The scale set a lease's runner was registered to, 0 when none was recorded (migration 179).
+func (q *Queries) ReadLeaseScaleSet(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, readLeaseScaleSet, id)
+	var scale_set_id int64
+	err := row.Scan(&scale_set_id)
+	return scale_set_id, err
+}
+
 const reclaimLease = `-- name: ReclaimLease :exec
 UPDATE leases
    SET phase = $1, epoch = epoch + 1,
@@ -1091,6 +1314,63 @@ type RecordLeaseGitHubTargetParams struct {
 // no row.
 func (q *Queries) RecordLeaseGitHubTarget(ctx context.Context, arg RecordLeaseGitHubTargetParams) error {
 	_, err := q.db.ExecContext(ctx, recordLeaseGitHubTarget, arg.GithubTarget, arg.ID, arg.Epoch)
+	return err
+}
+
+const recordLeaseProvedHolder = `-- name: RecordLeaseProvedHolder :execrows
+UPDATE leases SET proved_holder = $1, proved_at = $2,
+       proved_custody_hash = $3
+ WHERE id = $4 AND phase NOT IN ('done','failed')
+   AND proved_holder = $5 AND proved_custody_hash = $6
+`
+
+type RecordLeaseProvedHolderParams struct {
+	ProvedHolder      string
+	ProvedAt          string
+	ProvedCustodyHash string
+	ID                string
+	ReadHolder        string
+	ReadCustodyHash   string
+}
+
+// The process a proved custody claim moved an open lease to, when, and the custody hash it registered
+// with (#2340, #2345): what `billet leases` and `billet check` name a lease fenced to a claimant by,
+// what a restarted plane restores the claimant's fence from, and what a later process of its host
+// proves it gone by. Only over the record its writer read, so a slower write never undoes a move made
+// since; no row is that.
+func (q *Queries) RecordLeaseProvedHolder(ctx context.Context, arg RecordLeaseProvedHolderParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordLeaseProvedHolder,
+		arg.ProvedHolder,
+		arg.ProvedAt,
+		arg.ProvedCustodyHash,
+		arg.ID,
+		arg.ReadHolder,
+		arg.ReadCustodyHash,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const recordLeaseScaleSet = `-- name: RecordLeaseScaleSet :exec
+UPDATE leases SET scale_set_id = $1
+ WHERE id = $2 AND epoch = $3 AND scale_set_id = 0
+`
+
+type RecordLeaseScaleSetParams struct {
+	ScaleSetID int64
+	ID         string
+	Epoch      int64
+}
+
+// Record the scale set a lease's runner is about to be registered to (#1198).
+//
+// WRITE-ONCE AND FENCED, as the owner is: the caller reads the column inside the same
+// transaction and refuses a different set, so the filter only keeps a written value from
+// ever being replaced, and a reclaimed lease's holder matches no row.
+func (q *Queries) RecordLeaseScaleSet(ctx context.Context, arg RecordLeaseScaleSetParams) error {
+	_, err := q.db.ExecContext(ctx, recordLeaseScaleSet, arg.ScaleSetID, arg.ID, arg.Epoch)
 	return err
 }
 

@@ -50,12 +50,16 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 
 		return fmt.Errorf("server: refresh runner pool for %s reconciliation: %w", l.tier, err)
 	}
-	active, releases, err := l.alloc.ActiveRunnersAt(ctx, l.tier)
+	counted, err := l.alloc.ServingRunnersAt(ctx, l.tier, l.keptSet())
 	if err != nil {
 		l.order.keeps(l.tier, keptUnknown)
 
 		return fmt.Errorf("server: count active runner leases for %s reconciliation: %w", l.tier, err)
 	}
+
+	// WHAT SERVES THIS SET: the tier's own runners, which its demand is counted from, and another
+	// tier's on this set since a runs_on swap (#2376), which only lower what this pass buys.
+	active, borrowed, releases := counted.Serving, counted.Borrowed, counted.Releases
 
 	// READ ONCE, so every purchase in this loop and the record below judge the
 	// tier as it stood at one instant, unless targets are weighted (below).
@@ -78,7 +82,7 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 	launched := false
 	slotsTaken := false
 
-	for active < desired {
+	for active+borrowed < desired {
 		// BOUGHT ONE AT A TIME, LAUNCHED TOGETHER. Each purchase still asks the
 		// order and the allocator on its own, exactly as before; what changes is
 		// that up to poolLaunchBatch members bought in a row start at once rather
@@ -104,7 +108,7 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 		l.batchBuying, l.batchBought = true, false
 		l.mu.Unlock()
 
-		for active < desired && len(batch) < room {
+		for active+borrowed < desired && len(batch) < room {
 			lease, job, err := l.buyPoolMember(ctx, admission, cover)
 			if err != nil {
 				l.endBatchBuying()
@@ -154,13 +158,13 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 	// without an error: the count above went up when the lease was bought, and
 	// a demand published as met while its job waits is what a drain would read
 	// as drained. A recount that cannot be read leaves the demand unknown.
-	counted := true
+	demandCounted := true
 
 	if launched {
-		if recount, at, err := l.alloc.ActiveRunnersAt(ctx, l.tier); err == nil {
-			active, releases = recount, at
+		if recount, err := l.alloc.ServingRunnersAt(ctx, l.tier, l.keptSet()); err == nil {
+			active, borrowed, releases = recount.Serving, recount.Borrowed, recount.Releases
 		} else {
-			counted = false
+			demandCounted = false
 
 			l.log.Warn("could not count this tier's runners after launching; what it still wants "+
 				"is reported unknown until the next reconciliation", "tier", l.tier, "error", err)
@@ -180,7 +184,7 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 	// and an assignment made before a seal and not yet delivered would otherwise
 	// be counted as none under a date after it (observedAt).
 	l.mu.Lock()
-	l.waitingFor, l.demandKnown, l.demandAt = max(desired-active, 0), counted, l.observedAt
+	l.waitingFor, l.demandKnown, l.demandAt = max(desired-active, 0), demandCounted, l.observedAt
 	l.demandReleases = releases
 	l.mu.Unlock()
 
@@ -199,14 +203,14 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 	// it stands now, not as it stood before it bought. The tier that reached its
 	// own cap in the loop above could still grow when the loop began, and
 	// recording that answer is exactly the outage this fixes.
-	if active < desired {
+	if active+borrowed < desired {
 		admission = l.admission(ctx)
 	}
 
 	switch {
-	case active < desired && admission.CanGrow && slotsTaken:
+	case active+borrowed < desired && admission.CanGrow && slotsTaken:
 		l.order.waitsOnLaunches(l.tier, admission)
-	case active < desired && admission.CanGrow:
+	case active+borrowed < desired && admission.CanGrow:
 		l.order.waits(l.tier, admission)
 		l.askForAHold(ctx, admission)
 	default:
@@ -215,6 +219,13 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 
 	if active >= desired {
 		l.refusalServed()
+	}
+
+	// A SET THE TIER LEFT IS NOT ITS TO SERVE (#2376): its idle runners there would take that set's
+	// work for a shape the config now gives another tier, so they are retired as a surplus member
+	// is, and a busy one finishes its job first.
+	if counted.Elsewhere > 0 && l.retireElsewhere(ctx, runners) {
+		l.refreshKept(ctx, cover, true)
 	}
 
 	surplus := active - desired
@@ -402,7 +413,7 @@ func (l *Listener) buyKeptOutOfTurn(ctx context.Context, cover keptCover, past [
 // changed, under the date the count already carries; a recount that cannot be
 // read leaves it unknown.
 func (l *Listener) recountDemand(ctx context.Context, desired int) {
-	active, releases, err := l.alloc.ActiveRunnersAt(ctx, l.tier)
+	counted, err := l.alloc.ServingRunnersAt(ctx, l.tier, l.keptSet())
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -412,6 +423,8 @@ func (l *Listener) recountDemand(ctx context.Context, desired int) {
 
 		return
 	}
+
+	active, releases := counted.Serving, counted.Releases
 
 	l.waitingFor, l.demandKnown, l.demandReleases = max(desired-active, 0), true, releases
 }
@@ -630,12 +643,16 @@ func admissionOf(ctx context.Context, a *alloc.Allocator, tier string, log *slog
 }
 
 func (l *Listener) activePoolMembers(ctx context.Context) (int, error) {
-	active, err := l.alloc.ActiveRunnerLeases(ctx, l.tier)
+	// THE RUNNERS THAT CAN SERVE, as a reconciliation counts them (#1199): one definition of what
+	// covers an assigned job.
+	counted, err := l.alloc.ServingRunnersAt(ctx, l.tier, l.keptSet())
 	if err != nil {
 		return 0, fmt.Errorf("server: read runner pool for %s assignment: %w", l.tier, err)
 	}
 
-	return active, nil
+	// AND ANOTHER TIER'S ON THIS SET SINCE A RUNS_ON SWAP (#2376), whose running jobs GitHub's count
+	// of this set holds: they lower what an assignment launches.
+	return counted.Serving + counted.Borrowed, nil
 }
 
 // assignPoolSlot turns one escrowed lease into a physical runner whose durable
