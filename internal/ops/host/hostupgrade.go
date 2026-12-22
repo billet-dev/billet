@@ -226,6 +226,18 @@ func hostUpgradeFromRollout(ctx context.Context, env cli.Env, cfg *config.Config
 
 	defer tx.release()
 
+	// WHAT THIS RUN FAILED ON IS KEPT FOR `billet rollout status`, under the lock: the
+	// journal of a scheduled unit is the last place anyone looks (#2441).
+	err = followRolloutHolding(ctx, env, cfg, cfgPath, skipVerify, tx)
+	recordAttempt(env, err)
+
+	return err
+}
+
+// followRolloutHolding is hostUpgradeFromRollout once the lock is held.
+func followRolloutHolding(ctx context.Context, env cli.Env, cfg *config.Config, cfgPath string,
+	skipVerify bool, tx *txLock,
+) error {
 	// A GUARDED HOST IS NOTHING TO DO, said with the guard's words and exit 0,
 	// because a converge is what holds it and the timer is not what ends that.
 	// A CLAIM THAT COULD NOT BE CLASSIFIED IS A FAILURE, not a guard: the timer

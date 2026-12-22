@@ -204,6 +204,12 @@ func requireRFC3339(t *testing.T, what, value string) {
 // because a consumer reads these names and a renamed field under the same
 // schema number is a broken consumer.
 func TestRolloutStatusJSONPinsTheReport(t *testing.T) {
+	withUpgradeRoot(t)
+
+	savedHost := guardHostname
+	guardHostname = func() (string, error) { return "control-01", nil }
+	t.Cleanup(func() { guardHostname = savedHost })
+
 	stateDir := t.TempDir()
 	cfgPath := writeCAConfig(t, stateDir)
 
@@ -291,7 +297,10 @@ func TestRolloutStatusJSONPinsTheReport(t *testing.T) {
 	requireRFC3339(t, "nodes[0].next_attempt_at", report.Nodes[0].NextAttemptAt)
 
 	want := rolloutStatusReport{
-		Schema:     1,
+		Schema: 1,
+		ControllerUpgrade: &controllerUpgrade{Host: "control-01", State: controllerDue,
+			Reason: "no claim holds it and its updater has recorded no failure since the rollout began; its next " +
+				"scheduled run takes it (`billet check` there says whether billet-upgrade.timer is on)"},
 		Deployment: rolloutStatusDeployment{Bound: true, ID: deployment},
 		Rollout: &rolloutStatusRollout{
 			ID: open.ID, Generation: 3, State: rollout.StateOpen, Channel: "stable",
@@ -345,9 +354,10 @@ func TestRolloutStatusJSONPinsTheReport(t *testing.T) {
 
 	// THE FIELD NAMES, by name.
 	wantKeys := map[string][]string{
-		"":           {"deployment", "nodes", "registrations", "retirement", "rollout", "schema", "sealing"},
-		"sealing":    {"keys"},
-		"deployment": {"bound", "id"},
+		"":                   {"controller_upgrade", "deployment", "nodes", "registrations", "retirement", "rollout", "schema", "sealing"},
+		"sealing":            {"keys"},
+		"controller_upgrade": {"holder", "host", "reason", "since", "state"},
+		"deployment":         {"bound", "id"},
 		"rollout": {"channel", "controller_phase", "created_at", "created_by", "finished_at", "generation",
 			"id", "policy", "prior_version", "state", "target_digest", "target_version", "terminal_reason"},
 		"rollout.policy": {"allow_downgrade", "cohort", "failure_budget"},
@@ -360,13 +370,14 @@ func TestRolloutStatusJSONPinsTheReport(t *testing.T) {
 	}
 
 	got := map[string][]string{
-		"":                 keysOf(t, raw),
-		"deployment":       keysOf(t, raw["deployment"]),
-		"sealing":          keysOf(t, raw["sealing"]),
-		"rollout":          keysOf(t, raw["rollout"]),
-		"rollout.policy":   keysOf(t, objectAt(t, raw["rollout"], "policy")),
-		"nodes[0]":         keysOf(t, firstOf(t, raw["nodes"])),
-		"registrations[0]": keysOf(t, firstOf(t, raw["registrations"])),
+		"":                   keysOf(t, raw),
+		"deployment":         keysOf(t, raw["deployment"]),
+		"sealing":            keysOf(t, raw["sealing"]),
+		"controller_upgrade": keysOf(t, raw["controller_upgrade"]),
+		"rollout":            keysOf(t, raw["rollout"]),
+		"rollout.policy":     keysOf(t, objectAt(t, raw["rollout"], "policy")),
+		"nodes[0]":           keysOf(t, firstOf(t, raw["nodes"])),
+		"registrations[0]":   keysOf(t, firstOf(t, raw["registrations"])),
 		"registrations[0].upgrade_claim": keysOf(t, objectAt(t, firstOf(t, raw["registrations"]),
 			"upgrade_claim")),
 	}
@@ -1157,7 +1168,7 @@ func TestRolloutStatusRunsAsTheLedgersOwner(t *testing.T) {
 			t.Fatalf("err = %v", runErr)
 		}
 
-		want := [][]string{{"rollout", "status", "--json", "--config", cfgPath, "--environment-file", "/nonexistent"}}
+		want := [][]string{{"rollout", "status", "--host-evidence-stdin", "--json", "--config", cfgPath, "--environment-file", "/nonexistent"}}
 		if !reflect.DeepEqual(*calls, want) {
 			t.Errorf("re-executed with %v, want %v", *calls, want)
 		}

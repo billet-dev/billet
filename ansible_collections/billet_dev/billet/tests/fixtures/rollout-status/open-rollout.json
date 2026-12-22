@@ -1,4 +1,11 @@
 {
+  "controller_upgrade": {
+    "holder": "",
+    "host": "control-01",
+    "reason": "no claim holds it and its updater has recorded no failure since the rollout began; its next scheduled run takes it (`billet check` there says whether billet-upgrade.timer is on)",
+    "since": "",
+    "state": "due"
+  },
   "deployment": {
     "bound": true,
     "id": "dddddddddddddddddddddddddddddddd"
