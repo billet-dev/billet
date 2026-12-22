@@ -366,6 +366,8 @@ func TestAPollOfABuildWithNoApplicationIsHandedToItsNode(t *testing.T) {
 
 		if res := <-answered; res.OK != handed {
 			t.Errorf("the poll of a process at %d answered %+v, want it answered %t", version, res, handed)
+		} else if !handed && (res.Workspace == nil || !res.Workspace.NotAttempted) {
+			t.Errorf("the poll of a process at %d answered %+v, want it refused before it was handed over", version, res)
 		}
 	}
 }

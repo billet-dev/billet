@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -17,7 +18,9 @@ import (
 // A BROWSER GOLDEN STILL BUILDING IS NO FAILED PASS (#2435): where its backend builds an image, its
 // node is asked whether it still builds before it is asked to capture. "Not yet" fails no pass, asks
 // no capture, and is said at once and again ten minutes on; held, unfit and an answer that says
-// neither go on to the capture, whose own refusal is the pass's error; and a node below the wire that
+// neither, or that its backend could not tell, go on to the capture, whose own refusal is the pass's
+// error; an answer lost on the way, or a poll no process took, is the pass's
+// error itself, with no capture asked behind it; and a node below the wire that
 // carries the question, and a Firecracker builder, are asked their capture alone, as before.
 func TestABrowserGoldenStillBuildingIsNoFailedPass(t *testing.T) {
 	t.Parallel()
@@ -28,9 +31,21 @@ func TestABrowserGoldenStillBuildingIsNoFailedPass(t *testing.T) {
 		hold     *nodeapi.GoldenHold
 		waits    bool
 		asks     bool
+		refused  bool
+		lost     error
+		untaken  bool
 	}{
 		"still building": {provider: config.ProviderLambdaMicroVM, speaks: nodeapi.VersionApplicationStarts,
 			hold: &nodeapi.GoldenHold{State: nodeapi.HoldNotYet}, waits: true, asks: true},
+		"still building beside a developer": {provider: config.ProviderDevDocker,
+			speaks: nodeapi.VersionApplicationStarts, hold: &nodeapi.GoldenHold{State: nodeapi.HoldNotYet},
+			waits: true, asks: true},
+		"its backend could not tell": {provider: config.ProviderLambdaMicroVM,
+			speaks: nodeapi.VersionApplicationStarts, asks: true, refused: true},
+		"its answer was lost": {provider: config.ProviderLambdaMicroVM,
+			speaks: nodeapi.VersionApplicationStarts, asks: true, lost: errors.New("the poll's answer was lost")},
+		"it was never taken": {provider: config.ProviderLambdaMicroVM,
+			speaks: nodeapi.VersionApplicationStarts, asks: true, untaken: true},
 		"built": {provider: config.ProviderLambdaMicroVM, speaks: nodeapi.VersionApplicationStarts,
 			hold: &nodeapi.GoldenHold{State: nodeapi.HoldHeld}, asks: true},
 		"failed": {provider: config.ProviderLambdaMicroVM, speaks: nodeapi.VersionApplicationStarts,
@@ -80,13 +95,24 @@ func TestABrowserGoldenStillBuildingIsNoFailedPass(t *testing.T) {
 			// EVERY CAPTURE IS REFUSED, so a pass that asks one fails for it.
 			wire.mu.Lock()
 			wire.epoch, wire.hold, wire.captureFails = epoch, c.hold, true
+			wire.heldRefused, wire.heldLost, wire.heldUntaken = c.refused, c.lost, c.untaken
 			wire.wires = map[string]int{ctlNode: c.speaks}
 			wire.mu.Unlock()
 
+			captured := !c.waits && c.lost == nil && !c.untaken
+
 			for pass := range 3 {
 				err := ctl.Pass(ctx)
-				if failed := err != nil && strings.Contains(err.Error(), "capture of "+b.ID); failed == c.waits {
-					t.Errorf("pass %d answered %v, want the capture's refusal in it: %v", pass, err, !c.waits)
+				if failed := err != nil && strings.Contains(err.Error(), "capture of "+b.ID); failed != captured {
+					t.Errorf("pass %d answered %v, want the capture's refusal in it: %v", pass, err, captured)
+				}
+
+				if c.lost != nil && !errors.Is(err, c.lost) {
+					t.Errorf("pass %d whose poll's answer was lost answered %v, want that", pass, err)
+				}
+
+				if c.untaken && (err == nil || !strings.Contains(err.Error(), "was not asked whether")) {
+					t.Errorf("pass %d whose poll nothing took answered %v, want that said", pass, err)
 				}
 
 				if c.waits && err != nil {
@@ -94,13 +120,30 @@ func TestABrowserGoldenStillBuildingIsNoFailedPass(t *testing.T) {
 				}
 			}
 
-			if captures := wire.count(nodeapi.CommandGoldenCapture); (captures == 0) != c.waits {
-				t.Errorf("its capture was asked %d times, want none only while it builds", captures)
+			if captures := wire.count(nodeapi.CommandGoldenCapture); (captures != 0) != captured {
+				t.Errorf("its capture was asked %d times, want some: %v", captures, captured)
 			}
 
 			if polls := wire.count(nodeapi.CommandGoldenHeld); (polls == 3) != c.asks || (polls == 0) == c.asks {
 				t.Errorf("its node was asked %d times whether it still builds, want every pass: %v", polls, c.asks)
 			}
+
+			// OF THIS BUILD, to the process that runs it: a poll of anything else is never answered "not yet".
+			wire.mu.Lock()
+			for i, asked := range wire.asked {
+				if asked.Kind != nodeapi.CommandGoldenHeld {
+					continue
+				}
+
+				body, to := asked.Workspace, wire.askedDispatch[i]
+				if body.Compute != b.ID || body.Provider != c.provider || body.Application != nil ||
+					len(body.Deliveries) != 0 || wire.to[i] != ctlNode || to.Incarnation != "inc-1" ||
+					to.Provider != c.provider || to.MinWire != nodeapi.VersionApplicationStarts {
+					t.Errorf("the poll was %+v to %s as %+v, want build %s alone, of its own process",
+						body, wire.to[i], to, b.ID)
+				}
+			}
+			wire.mu.Unlock()
 
 			back, err := a.Golden(ctx, g.ID)
 			if err != nil || back.State != workspace.GoldenBuilding {
