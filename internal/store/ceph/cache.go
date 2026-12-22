@@ -298,9 +298,9 @@ func (c *Client) withCacheLockReleased(
 	var lock *PublishLock
 	// contended is the last answer that named the lock's holder.
 	var contended error
-	gaveUp := func() error {
-		return fmt.Errorf("ceph: %s waited %s for the cache index lock: %w (last answer: %w)",
-			op, elapsed().Round(time.Second), lockCtx.Err(), contended)
+	gaveUp := func(last error) error {
+		return fmt.Errorf("ceph: %s waited %s for the cache index lock: %w (last answer: %w; last held: %w)",
+			op, elapsed().Round(time.Second), lockCtx.Err(), last, contended)
 	}
 	for {
 		cookie, err := publishCookie(attemptAt)
@@ -315,7 +315,7 @@ func (c *Client) withCacheLockReleased(
 			// ITS TIME CAN RUN OUT WITH AN ATTEMPT IN HAND, whose own error says nothing of
 			// what held the lock until then.
 			if contended != nil && lockCtx.Err() != nil {
-				return gaveUp(), nil
+				return gaveUp(err), nil
 			}
 
 			return fmt.Errorf("ceph: take the cache index lock: %w", err), nil
@@ -338,7 +338,7 @@ func (c *Client) withCacheLockReleased(
 		case <-lockCtx.Done():
 			timer.Stop()
 
-			return gaveUp(), nil
+			return gaveUp(err), nil
 		case <-timer.C:
 		}
 		waited = elapsed()
@@ -2646,11 +2646,20 @@ rounds:
 
 				break rounds
 			}
-			if ctx.Err() != nil || limit > 0 && removed >= limit {
+			if limit > 0 && removed >= limit {
 				break rounds
 			}
 			if !r.yielded {
 				break
+			}
+			// THE RELEASE CAN SPEND WHAT WAS LEFT, and the lock is not taken again to find
+			// that out.
+			if remaining <= 0 {
+				c.resumeEvictionAfter(mode, lap.last)
+				stopped = fmt.Errorf("ceph: the cache lock was held %s in all, so what is left of the round "+
+					"waits for the next eviction pass", (budget - remaining).Round(time.Second))
+
+				break rounds
 			}
 			if !sleepFor(ctx, evictionRoundGap(c.cacheLockRetry)) {
 				stopped = ctx.Err()
@@ -2691,6 +2700,35 @@ type evictionLap struct {
 	// tried are the generations and the pointers to removed ones this round has judged,
 	// which its later holds pass over.
 	tried map[string]bool
+	// last is the last generation it judged, after which a pass whose budget ends begins
+	// again; empty where it judged none.
+	last string
+}
+
+// evictionCursor is where a mode's next pass begins, nil for pressure, which begins at the
+// least recently used every time. evictMu guards what it points at.
+func (c *Client) evictionCursor(mode evictMode) *string {
+	switch mode {
+	case evictExpired:
+		return &c.evictResume
+	case evictSuperseded:
+		return &c.sweepResume
+	default:
+		return nil
+	}
+}
+
+// resumeEvictionAfter has mode's next pass begin after name, where there is one.
+func (c *Client) resumeEvictionAfter(mode evictMode, name string) {
+	cursor := c.evictionCursor(mode)
+	if cursor == nil || name == "" {
+		return
+	}
+
+	c.evictMu.Lock()
+	defer c.evictMu.Unlock()
+
+	*cursor = name
 }
 
 // evictionHoldLimit is how long eviction holds the cache lock before it lets every
@@ -3224,10 +3262,7 @@ func (c *Client) evictGenerations(
 
 	candidates := c.candidateJudge(images)
 
-	var (
-		order  []string
-		cursor *string
-	)
+	var order []string
 
 	if mode == evictPressure {
 		// LEAST RECENTLY USED FIRST, so what a sweep's budget leaves is what jobs
@@ -3241,13 +3276,8 @@ func (c *Client) evictGenerations(
 		// slowly at the front of the order cannot spend every pass's budget ahead of
 		// the ones behind them. The sweep keeps a resume point of its own, so neither
 		// moves the other's.
-		cursor = &c.evictResume
-		if mode == evictSuperseded {
-			cursor = &c.sweepResume
-		}
-
 		c.evictMu.Lock()
-		resume := *cursor
+		resume := *c.evictionCursor(mode)
 		c.evictMu.Unlock()
 
 		first := 0
@@ -3266,18 +3296,18 @@ func (c *Client) evictGenerations(
 			return done(err)
 		}
 
-		// PASSED OVER BEFORE THE BUDGET IS ASKED, so a hold that begins with it spent
-		// still moves the resume point past what the round's earlier holds tried.
 		if lap.tried[name] {
 			continue
 		}
 
 		if err := overBudget(fmt.Sprintf("%d generation(s) from %s on", len(order)-i, name)); err != nil {
-			if i > 0 && cursor != nil {
-				c.evictMu.Lock()
-				*cursor = order[i-1]
-				c.evictMu.Unlock()
+			// AFTER WHAT THE ROUND LAST JUDGED, never after its place in this hold's list,
+			// which begins again at generations it only passed over.
+			after := lap.last
+			if after == "" && i > 0 {
+				after = order[i-1]
 			}
+			c.resumeEvictionAfter(mode, after)
 
 			return done(err)
 		}
@@ -3293,7 +3323,7 @@ func (c *Client) evictGenerations(
 			return yield()
 		}
 		progressed = true
-		lap.tried[name] = true
+		lap.tried[name], lap.last = true, name
 
 		age := max(olderThan, retention[handle])
 		switch {
@@ -3322,11 +3352,7 @@ func (c *Client) evictGenerations(
 			// over by the next pass, which reaches it again when its order comes round, so
 			// a judgement slow every time cannot hold back every generation behind it.
 			if err := overBudget(fmt.Sprintf("%d generation(s) after %s", len(order)-i-1, name)); err != nil {
-				if cursor != nil {
-					c.evictMu.Lock()
-					*cursor = name
-					c.evictMu.Unlock()
-				}
+				c.resumeEvictionAfter(mode, name)
 
 				return done(err)
 			}
@@ -3382,7 +3408,7 @@ func (c *Client) evictGenerations(
 		}
 	}
 
-	if cursor != nil {
+	if cursor := c.evictionCursor(mode); cursor != nil {
 		c.evictMu.Lock()
 		*cursor = ""
 		c.evictMu.Unlock()

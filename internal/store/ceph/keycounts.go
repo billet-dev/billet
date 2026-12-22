@@ -698,8 +698,8 @@ type QuotaMark struct {
 // within publishWindow rewrites the record unmarked. The full pass and
 // the superseded sweep remove a marked generation once unused for supersededGrace, by the
 // proofs they take of every generation they remove. It answers the keys it left marked, and
-// writes only what changes, for at most quotaMarkBudget, a key at a time, answering
-// ErrQuotaMarkBudget with what it marked once it stops there.
+// writes only what changes, for at most quotaMarkBudget, answering ErrQuotaMarkBudget with
+// what it marked once it stops there.
 func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []QuotaMark) ([]string, error) {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
 	// cluster it began on.
@@ -721,28 +721,39 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 		return slices.ContainsFunc(scopes, func(scope string) bool { return scope != "" && strings.HasPrefix(key, scope) })
 	}
 
+	pass := quotaMarkPass{wanted: wanted, inScope: inScope}
+
 	// IN SHORT HOLDS, as eviction takes the lock (evictionHoldLimit): a job waiting to clone
 	// gives up after a minute, which one hold for the whole budget would spend.
-	var (
-		marked []string
-		pass   = quotaMarkPass{wanted: wanted, inScope: inScope}
-	)
-
+	//
+	// EVERY HOLD APPLIES THE WHOLE PLAN, FROM ITS FIRST KEY, and one that finds nothing left
+	// to write ends the pass, so what a finished pass leaves is its own plan whole. Going on
+	// from a key would let two hosts' passes, taking turns at the lock, leave marks of both
+	// plans, more than either chose.
 	for first := true; ; first = false {
 		if !first && !sleepFor(ctx, evictionRoundGap(c.cacheLockRetry)) {
-			return marked, ctx.Err()
+			return pass.marked, ctx.Err()
 		}
 
-		more := false
+		var (
+			more bool
+			held time.Time
+		)
 
 		err := c.withCacheLock(lockingFor(ctx, "setting quota marks"), c.now(), func(now time.Time) error {
+			held = c.now()
+
 			var err error
-			more, err = c.setQuotaMarksHeld(ctx, now, &pass, &marked)
+			more, err = c.setQuotaMarksHeld(ctx, now, &pass)
 
 			return err
 		})
+		// ITS RELEASE INCLUDED, which still holds the lock.
+		if !held.IsZero() {
+			pass.spent += c.now().Sub(held)
+		}
 		if err != nil || !more {
-			return marked, err
+			return pass.marked, err
 		}
 	}
 }
@@ -751,28 +762,41 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 type quotaMarkPass struct {
 	wanted  map[string]time.Time
 	inScope func(key string) bool
-	// after is the last key an earlier hold settled, and spent how long the holds took.
-	after string
-	spent time.Duration
+	// marked are the keys the last hold found or left marked, and spent how long the holds
+	// took together.
+	marked []string
+	spent  time.Duration
+	// writing is the key last written, which the pass finishes whatever its budget.
+	writing string
 }
 
-// setQuotaMarksHeld sets marks under the cache lock its caller holds, from the key after
-// pass.after on, for at most evictionHoldLimit and never fewer than one key, and reports
-// whether any key is left.
-func (c *Client) setQuotaMarksHeld(
-	ctx context.Context, now time.Time, pass *quotaMarkPass, marked *[]string,
-) (bool, error) {
+// errQuotaHoldSpent ends a hold that has more to write.
+var errQuotaHoldSpent = errors.New("ceph: the hold is spent")
+
+// setQuotaMarksHeld applies a pass's plan under the cache lock its caller holds, for at
+// most evictionHoldLimit and never fewer than one write, and reports whether anything is
+// left to write.
+func (c *Client) setQuotaMarksHeld(ctx context.Context, now time.Time, pass *quotaMarkPass) (bool, error) {
+	err := c.applyQuotaMarks(ctx, now, pass)
+	if errors.Is(err, errQuotaHoldSpent) {
+		return true, nil
+	}
+
+	return false, err
+}
+
+func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quotaMarkPass) error {
 	type record struct {
 		name   string
 		record cachePointer
 	}
 
 	started := c.now()
-	defer func() { pass.spent += c.now().Sub(started) }()
+	pass.marked = nil
 
 	metadata, err := c.cacheIndexMetadata(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 
 	held := map[string]bool{}
@@ -801,10 +825,26 @@ func (c *Client) setQuotaMarksHeld(
 		}
 	}
 
+	wrote := false
+
 	write := func(r *record, mark bool) error {
 		if r.record.Expired == mark {
 			return nil
 		}
+
+		// THE BUDGET ENDS A PASS BETWEEN KEYS ALONE, so it never leaves a key half marked;
+		// a hold ends between any two writes, since a key's lineage can be long, and the
+		// next one judges the key again from its first record.
+		holding := c.now().Sub(started)
+		if r.record.Key != pass.writing && pass.spent+holding >= quotaMarkBudget {
+			return ErrQuotaMarkBudget
+		}
+
+		if wrote && holding >= evictionHoldLimit {
+			return errQuotaHoldSpent
+		}
+
+		wrote, pass.writing = true, r.record.Key
 
 		r.record.Expired = mark
 
@@ -820,26 +860,7 @@ func (c *Client) setQuotaMarksHeld(
 
 	slices.Sort(keys)
 
-	settled := false
-
 	for _, key := range keys {
-		if key <= pass.after {
-			continue
-		}
-
-		// WITHIN ITS BUDGET, every writer waiting on this lock, and between keys alone, so a
-		// key is never left half marked by it; the next pass finishes the rest.
-		holding := c.now().Sub(started)
-		if pass.spent+holding >= quotaMarkBudget {
-			return true, ErrQuotaMarkBudget
-		}
-
-		if settled && holding >= evictionHoldLimit {
-			return true, nil
-		}
-
-		settled, pass.after = true, key
-
 		pointer, hasPointer := pointers[key]
 		if !hasPointer {
 			// A KEY WITH NO POINTER A MARK OF WHICH STANDS IS GOING, and its whole lineage
@@ -850,7 +871,7 @@ func (c *Client) setQuotaMarksHeld(
 
 			for _, r := range generations[key] {
 				if err := write(r, true); err != nil {
-					return false, err
+					return err
 				}
 			}
 
@@ -879,16 +900,16 @@ func (c *Client) setQuotaMarksHeld(
 
 		for _, r := range order {
 			if err := write(r, mark); err != nil {
-				return false, err
+				return err
 			}
 		}
 
 		if mark {
-			*marked = append(*marked, key)
+			pass.marked = append(pass.marked, key)
 		}
 	}
 
-	return false, nil
+	return nil
 }
 
 // quotaMarkBudget bounds how long one SetQuotaMarks holds the cache lock, its holds together.
