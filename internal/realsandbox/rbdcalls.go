@@ -29,6 +29,9 @@ type rbdCall struct {
 	// another; identity is the connection options, as given, for the unmap.
 	conf     string
 	identity []string
+	// monitors are the monitors the call was pinned to (-m, "" for whatever conf names),
+	// which decide its cluster over the configuration (#2369).
+	monitors string
 }
 
 // rbdIdentityOptions take a value and say how to reach the cluster, each spelled one way
@@ -38,7 +41,7 @@ type rbdCall struct {
 // call that makes, maps and removes nothing, so one is read only beside such a verb.
 // Nothing else that takes a value is read.
 var (
-	rbdIdentityOptions = map[string]bool{"--id": true, "--conf": true, "--keyring": true}
+	rbdIdentityOptions = map[string]bool{"-m": true, "--id": true, "--conf": true, "--keyring": true}
 	rbdValueOptions    = map[string]bool{
 		"--format": true, "-p": true, "--size": true, "--image-feature": true, "-o": true,
 		"--rbd_blocklist_on_break_lock": true, "--object-size": true,
@@ -108,6 +111,8 @@ func parseRBDCall(args []string) rbdCall {
 				pool = args[i]
 			case "--conf":
 				call.conf = args[i]
+			case "-m":
+				call.monitors = args[i]
 			case "--rbd_blocklist_on_break_lock":
 				if args[i] != "true" && args[i] != "false" {
 					return rbdCall{}
