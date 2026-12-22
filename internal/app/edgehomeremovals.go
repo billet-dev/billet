@@ -52,30 +52,12 @@ var refuseNoAccessPoint = &api.Refusal{Status: http.StatusConflict, Code: api.Co
 // ownerHomeTarget is homeTargetOf for cfg's homes, which name a backend. An EFS home is
 // named by its file system alone: its access point is the one the ledger records for the owner, read where
 // the request is admitted, never one listed or described, so a person's request asks nothing of EFS.
-func ownerHomeTarget(cfg *config.Config, deployment string) (homeTargetOf, error) {
-	return ownerHomeTargetWith(cfg, deployment, func(cephfs config.CephFSHomesConfig, deployment string) (cephFSHomeReader,
-		func(), error,
-	) {
-		homes, err := NewCephFSHomes(cephfs, deployment)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		return homes, homes.Close, nil
-	})
-}
-
-// ownerHomeTargetWith is ownerHomeTarget reading a CephFS home through the client open makes, which a test
-// replaces.
 //
-// THE DEPLOYMENT'S IDENTITY IS THE CONTROLLER'S, deployment, the one it claimed the ledger as (#2278): a home is
-// named from it, and one read from the identity file again, at the edge's build or at each request, could name
-// another subvolume, whose absence would bind a request to none while the owner's home is there. Where none is
-// given (a harness with no plane) it is read once, here, never minted; an identity directory holding none builds
-// no edge.
-func ownerHomeTargetWith(cfg *config.Config, deployment string, open func(config.CephFSHomesConfig, string) (
-	cephFSHomeReader, func(), error),
-) (homeTargetOf, error) {
+// A CEPHFS HOME IS READ THROUGH THE CONTROLLER'S OWN CLIENT (#2292), which cephfs answers: the cluster it read when
+// it was opened, and the identity it claimed the ledger as (#2278). One the edge made for itself would follow a
+// ceph.conf or an identity file replaced since, and bind a request to another cluster's home, or to none, while
+// the owner's home is where the controller gives it.
+func ownerHomeTarget(cfg *config.Config, cephfs func() (cephFSHomeReader, error)) (homeTargetOf, error) {
 	switch cfg.HomesBackend() {
 	case config.HomesEFS:
 		efs := *cfg.Server.Workspaces.Homes.EFS
@@ -85,21 +67,11 @@ func ownerHomeTargetWith(cfg *config.Config, deployment string, open func(config
 				fileSystem: efs.FileSystemID}, nil
 		}, nil
 	case config.HomesCephFS:
-		if deployment == "" {
-			read, err := homesDeployment(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
-			if err != nil {
-				return nil, err
-			}
-
-			deployment = read
-		}
-
 		return func(ctx context.Context, owner agentauth.Owner) (ownerHome, error) {
-			homes, closeHomes, err := open(*cfg.Server.Workspaces.Homes.CephFS, deployment)
+			homes, err := cephfs()
 			if err != nil {
 				return ownerHome{}, err
 			}
-			defer closeHomes()
 
 			place, state, err := cephFSOwnerTarget(ctx, homes, owner)
 
