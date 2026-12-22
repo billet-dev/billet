@@ -816,12 +816,17 @@ export function validToken(token) {
   return typeof token === "string" && /^blv_[A-Za-z0-9_-]{43}$/.test(token);
 }
 
+// MAX_SIGN_IN is how many bytes of a user name, and of a password, the engine takes.
+const MAX_SIGN_IN = 2048;
+
 // The dialogs a page's script opens (#2452): what each asks, and what its answers are called.
 const DIALOGS = Object.freeze({
   alert: { ok: "OK", cancel: "" },
   confirm: { ok: "OK", cancel: "Cancel" },
   prompt: { ok: "OK", cancel: "Cancel" },
   beforeunload: { ok: "Leave", cancel: "Stay" },
+  // A site's own HTTP sign-in, which is no script's: the engine takes it from Chrome.
+  signin: { ok: "Sign in", cancel: "Cancel" },
 });
 
 // readDialog is the dialog a report says the page has open, as it is shown, or null for none or
@@ -839,20 +844,43 @@ export function readDialog(v) {
   } catch {
     // a page with no address is said as one
   }
-  const leaving = d.type === "beforeunload";
+  let from = `${host || "This page"} says`;
+  let message = String(d.message ?? "");
+  if (d.type === "beforeunload") {
+    from = "Leave this page?";
+    message = `Changes you made${host ? ` on ${host}` : ""} may not be saved.`;
+  } else if (d.type === "signin") {
+    // NAMED BY ITS HOST AND NOTHING THE SITE WROTE; one with no host is no site to give a password to.
+    if (!host) {
+      return null;
+    }
+    from = `Sign in to ${host}`;
+    message = [
+      d.again === true ? "The site did not accept that user name and password." : "This site asks for a user name and password.",
+      /^http:/i.test(d.url) ? "Your connection to this site is not private." : "",
+    ].filter(Boolean).join(" ");
+  }
   return {
     page: d.page,
     id: d.id,
     type: d.type,
-    from: leaving ? "Leave this page?" : `${host || "This page"} says`,
-    message: leaving ? `Changes you made${host ? ` on ${host}` : ""} may not be saved.` : String(d.message ?? ""),
+    from,
+    message,
     text: d.type === "prompt" ? String(d.text ?? "") : null,
+    signin: d.type === "signin",
     ...DIALOGS[d.type],
   };
 }
 
 // answerFrame is a person's answer to dialog, or null for one too long to send.
-export function answerFrame(dialog, accept, text) {
+export function answerFrame(dialog, accept, text, user = "", password = "") {
+  if (dialog.signin) {
+    const given = accept ? { user, password } : { user: "", password: "" };
+    if (Object.values(given).some((v) => encoder.encode(v).length > MAX_SIGN_IN)) {
+      return null;
+    }
+    return encodeFrame(KIND.answer, { page: dialog.page, id: dialog.id, accept, text: "", ...given });
+  }
   const typed = accept && dialog.text !== null ? text : "";
   if (encoder.encode(typed).length > MAX_INSERT_TEXT) {
     return null;

@@ -794,7 +794,7 @@ func TestAMainFrameCommitInThePipeMakesANewDocument(t *testing.T) {
 		ready: map[string]bool{}, waiting: map[string]chan string{}, info: map[string]targetInfo{}}
 	b.hub.addPage("S1", "T1", "https://a.example/", "")
 	b.hub.addPage("S2", "T2", "https://b.example/", "")
-	b.watchCommits()
+	b.watchCommits(t.Context())
 
 	doc := func(session string) uint64 {
 		b.hub.mu.Lock()
@@ -1160,7 +1160,7 @@ func TestTheReaderReleasesAHeldFrameOnItsPagesFirstPaint(t *testing.T) {
 		ready: map[string]bool{}, waiting: map[string]chan string{}, info: map[string]targetInfo{},
 		order: map[string]uint64{}}
 	b.hub.addPage("S1", "T1", "https://a.example/", "")
-	b.watchCommits()
+	b.watchCommits(t.Context())
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -1239,7 +1239,7 @@ func TestAFrameReadBeforeACommitNeverShowsTheNewDocument(t *testing.T) {
 		ready: map[string]bool{}, waiting: map[string]chan string{}, info: map[string]targetInfo{},
 		order: map[string]uint64{}}
 	b.hub.addPage("S1", "T1", "https://a.example/", "")
-	b.watchCommits()
+	b.watchCommits(t.Context())
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

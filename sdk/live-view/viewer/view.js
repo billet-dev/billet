@@ -111,6 +111,8 @@ export class LiveView {
     this.dialogFrom = root.querySelector("#dialog-from");
     this.dialogMessage = root.querySelector("#dialog-message");
     this.dialogText = root.querySelector("#dialog-text");
+    this.dialogUser = root.querySelector("#dialog-user");
+    this.dialogPassword = root.querySelector("#dialog-password");
     this.dialogButtons = root.querySelector("#dialog-buttons");
     // dialog is the one the page's script has open, or null: while there is one, nothing a
     // person does here is the page's.
@@ -425,7 +427,7 @@ export class LiveView {
       }
     }
     const at = document.activeElement;
-    const answering = at === this.dialogText || [...this.dialogButtons.children].includes(at);
+    const answering = [this.dialogText, this.dialogUser, this.dialogPassword].includes(at) || [...this.dialogButtons.children].includes(at);
     this.dialog = dialog;
     this.root.classList.toggle("asking", !!dialog);
     this.showPicture();
@@ -435,6 +437,8 @@ export class LiveView {
     if (!dialog) {
       // NOTHING TYPED OUTLIVES ITS DIALOG.
       this.dialogText.value = "";
+      this.dialogUser.value = "";
+      this.dialogPassword.value = "";
       this.dialogMessage.textContent = "";
       this.dialogButtons.replaceChildren();
       // BACK TO THE PAGE, for a person who was on the dialog and not choosing another page.
@@ -450,6 +454,11 @@ export class LiveView {
     this.dialogMessage.textContent = dialog.message;
     this.dialogText.hidden = dialog.text === null;
     this.dialogText.value = dialog.text ?? "";
+    // A USER NAME AND A PASSWORD ARE FOR THE SIGN-IN THEY WERE TYPED INTO, and no other's.
+    for (const field of [this.dialogUser, this.dialogPassword]) {
+      field.hidden = !dialog.signin;
+      field.value = "";
+    }
     // EACH DIALOG'S BUTTONS ARE ITS OWN: a press begun on one dialog's never answers the next.
     const button = (words, accept) => {
       const b = document.createElement("button");
@@ -469,14 +478,19 @@ export class LiveView {
   // holdDialog gives the open dialog to a person who may answer, and takes back what one who no
   // longer may had typed.
   holdDialog() {
-    this.dialogText.readOnly = !this.held;
+    for (const field of [this.dialogText, this.dialogUser, this.dialogPassword]) {
+      field.readOnly = !this.held;
+    }
     if (!this.dialog) {
       return;
     }
     if (this.held && document.activeElement !== this.pagesSelect) {
-      (this.dialog.text === null ? this.dialogButtons.children[this.dialogButtons.children.length - 1] : this.dialogText).focus();
+      const last = this.dialogButtons.children[this.dialogButtons.children.length - 1];
+      (this.dialog.signin ? this.dialogUser : this.dialog.text === null ? last : this.dialogText).focus();
     } else if (!this.held) {
       this.dialogText.value = this.dialog.text ?? "";
+      this.dialogUser.value = "";
+      this.dialogPassword.value = "";
     }
   }
 
@@ -484,7 +498,7 @@ export class LiveView {
   // says it closed.
   answer(dialog, accept) {
     if (dialog === this.dialog) {
-      this.send(answerFrame(dialog, accept, this.dialogText.value));
+      this.send(answerFrame(dialog, accept, this.dialogText.value, this.dialogUser.value, this.dialogPassword.value));
     }
   }
 
@@ -499,7 +513,10 @@ export class LiveView {
     } else if (ev.key === "Escape") {
       ev.preventDefault();
       this.answer(this.dialog, false);
-    } else if (ev.key === "Enter" && ev.target === this.dialogText && !ev.isComposing) {
+    } else if (ev.key === "Enter" && ev.target === this.dialogUser && !ev.isComposing) {
+      ev.preventDefault();
+      this.dialogPassword.focus();
+    } else if (ev.key === "Enter" && [this.dialogText, this.dialogPassword].includes(ev.target) && !ev.isComposing) {
       ev.preventDefault();
       this.answer(this.dialog, true);
     }

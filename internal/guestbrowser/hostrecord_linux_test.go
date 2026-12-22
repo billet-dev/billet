@@ -31,7 +31,7 @@ func recordingBrowser(t *testing.T) (*browser, *fakeChrome) {
 
 	f := newFakeChrome(t)
 	b := &browser{cdp: f.conn, rec: newHostRecorder()}
-	b.watchCommits()
+	b.watchCommits(t.Context())
 
 	return b, f
 }
@@ -207,7 +207,18 @@ func TestARecordingPageWhoseNetworkIsRefusedStillRuns(t *testing.T) {
 
 	e.setupPage(ctx, b, "PS", targetInfo{TargetID: "T", Type: "page"}, true)
 
-	m := methods(t, calls(), "PS")
+	sent := calls()
+
+	// ITS SIGN-INS ARE JOINED BEFORE IT RUNS, on the browser's own session: a page's first document
+	// can ask for one.
+	joins := slices.IndexFunc(sent, func(c map[string]any) bool { return c["method"] == "Target.attachToTarget" })
+	runs := slices.IndexFunc(sent, func(c map[string]any) bool { return c["method"] == "Runtime.runIfWaitingForDebugger" })
+
+	if joins < 0 || runs < joins {
+		t.Fatalf("the page's sign-ins were joined at %d and it was let run at %d", joins, runs)
+	}
+
+	m := methods(t, slices.Delete(sent, joins, joins+1), "PS")
 	if slices.Contains(m, "Target.closeTarget") || !slices.Contains(m, "Runtime.runIfWaitingForDebugger") {
 		t.Errorf("a page whose recording was refused was sent %v; want it let run, never closed", m)
 	}

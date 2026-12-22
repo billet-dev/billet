@@ -165,7 +165,8 @@ Which of Chrome's own windows take the clicks and keys meant for the page, measu
 | `alert`, `confirm`, `prompt`, before-unload | lost, and its script stopped | shown and answered in 0.1 to 0.4 s |
 | `print()` | lost | returns at once (`PrintingEnabled` false) |
 | `getDisplayMedia` | lost | `NotAllowedError` at once (`ScreenCaptureAllowed` false) |
-| HTTP sign-in, of the page, a frame or a `fetch` | lost | not changed |
+| HTTP sign-in, of the page or a frame | lost | asked in the live view (below) |
+| HTTP sign-in, of a `fetch`, an XHR or an image | lost | not changed |
 | FedCM in its active mode | lost | not changed |
 | A payment sheet (Google Pay) | lost | not changed |
 | A link to another app (`zoommtg:`) | lost | not changed |
@@ -174,14 +175,23 @@ Which of Chrome's own windows take the clicks and keys meant for the page, measu
 
 **The page's focus does not tell them apart.** `document.hasFocus()` turned false for the four that remain, and also for the location and notification prompts and passive FedCM, which take no input. After a click one of the four took, it was often true again, with the click never delivered (after an HTTP sign-in of the page or a frame, FedCM, the payment sheet and the other-app link; not after a `fetch`'s sign-in). A file chooser, a `select`, a date or color picker and Bluetooth left it true. So the live view warns only when focus was lost and a press sent was not seen.
 
-What was tried and not taken for the four that remain:
+What was tried and not taken:
 
 - **`AuthSchemes` without `basic`** closes the HTTP sign-in window and shows the site's 401 page, and takes HTTP sign-in from an application that answers it over CDP: `Fetch.authRequired` is then never sent.
-- **`Fetch.enable` with a pattern no request matches** leaves the window; with `*` there is no window, and every request of the page waits on the engine.
+- **`Fetch.enable` with a pattern no request matches** leaves the window; with `*` there is no window, and every request of the page waits on the engine. Taking documents alone was then measured, and is what the engine does (below).
 - **`URLBlocklist` of every scheme but the web's** closes the other-app window, and puts an error page in place of the page the link was on.
 - **`FedCm.enable` and dismissing its dialog** gives the page its input back and tells the site `NetworkError`; what an application's own FedCM handling would then see was not measured.
 
 **A page that printed in a headless Chrome makes no PDF afterwards.** `Page.printToPDF` is refused (code -32000) on a page whose script called `print()`, with no policy set at all. The printing policy changes no other PDF, in either mode.
+
+**HTTP sign-ins, measured on 2026-12-22** on the same host and Chrome, each in both modes unless said:
+
+- **Chrome alone does not hold a page's own navigation.** It finished at once, with status 401, an empty error page and its load event, and the window opened over it. A frame's never loaded. A headless Chrome did the same.
+- **`Fetch.enable` with `handleAuthRequests` for documents alone** opens no window for a page's or a frame's sign-in, and pauses each document once: none of a page's 20 fetches was paused. With fetches and XHRs taken too, all 20 were. `CancelAuth` shows the site's own 401 page. A refused password is challenged again under the same request id.
+- **One client is told of a challenge.** Between sessions on a page it is the one whose session is the oldest, whichever enabled `Fetch` first; one that takes requests and not sign-ins does not count. A session on the browser itself is told before any on a page, and would take every sign-in from an application, so the engine uses one on each page.
+- **Joining again** (attach, enable, detach the older) took 1 to 3 ms. Ten in a second, with 20 fetches at a time and one streaming, failed none of them, and the page loaded as many as without.
+- **What a page's session is not told of:** the first document of a page opened by `Target.createTarget` with an address, though that of one opened by a click is, and a frame already on another site, which is a target of its own.
+- **A reload that names a document** was refused 85 µs after its commit was read ("the page already navigated"), and is taken a moment later.
 
 A client certificate prompt was not reached: with the test server's certificate errors ignored, the page loaded with none asked for.
 

@@ -182,6 +182,9 @@ type browser struct {
 	// preparation), joined before a stop answers.
 	loops sync.WaitGroup
 
+	// clients is how many connections an application has open to its DevTools.
+	clients atomic.Int64
+
 	attachMu sync.Mutex
 	attached map[string]string
 	ready    map[string]bool
@@ -863,10 +866,11 @@ func (e *Engine) launch(ctx context.Context, b *browser, add Addition) (Started,
 	b.cancel = cancel
 	b.hub = newHub(b.cdp, e.cfg.Log)
 
-	b.watchCommits()
+	b.watchCommits(loops)
 
 	b.loops.Go(func() { b.hub.run(loops) })
 	b.loops.Go(func() { e.events(loops, b) })
+	b.loops.Go(func() { b.keepSignInsNewest(loops) })
 
 	// A BROWSER THAT ENDS ON ITS OWN ENDS ITS VIEWERS and its loops; the stop that
 	// follows reaps it. ITS PIPE IS READ TO ITS END FIRST: what Chrome wrote before it
@@ -1455,6 +1459,15 @@ func (e *Engine) events(ctx context.Context, b *browser) {
 			}
 
 			b.attachMu.Lock()
+
+			// THE ENGINE'S OWN SECOND SESSION ON A PAGE, which its sign-ins are taken on (#2452), is no
+			// page of its own.
+			if s, ok := b.attached[p.TargetInfo.TargetID]; ok && s != p.SessionID && p.TargetInfo.Type == "page" {
+				b.attachMu.Unlock()
+
+				continue
+			}
+
 			b.attaches++
 			b.attached[p.TargetInfo.TargetID] = p.SessionID
 			b.info[p.TargetInfo.TargetID] = p.TargetInfo.clipped()
@@ -1546,7 +1559,7 @@ func (b *browser) observe(exited, watchLost <-chan struct{}) {
 //
 // A FRAME IS STAMPED WITH ITS DOCUMENT AS IT IS READ, too: read before a commit, it is the
 // last document's pixels, whenever the events loop reaches it.
-func (b *browser) watchCommits() {
+func (b *browser) watchCommits(ctx context.Context) {
 	b.cdp.tellOnRead(func(ev *cdpEvent) {
 		if ev.Method == "Page.screencastFrame" {
 			ev.Doc = b.hub.frameDocOf(ev.Session)
@@ -1561,6 +1574,24 @@ func (b *browser) watchCommits() {
 			return
 		case "Page.javascriptDialogClosed":
 			b.hub.dialogClosed(ev.Session)
+
+			return
+		case "Fetch.requestPaused":
+			b.answerSignInRead(ctx, b.hub.documentAsked, ev)
+
+			return
+		case "Fetch.authRequired":
+			b.answerSignInRead(ctx, b.hub.challenged, ev)
+
+			return
+		case "Page.frameDetached":
+			var p struct {
+				FrameID string `json:"frameId"`
+			}
+
+			if json.Unmarshal(ev.Params, &p) == nil && p.FrameID != "" {
+				b.hub.frameCommitted(ev.Session, p.FrameID, false)
+			}
 
 			return
 		}
@@ -1601,10 +1632,55 @@ func (b *browser) watchCommits() {
 		}
 
 		// A DOCUMENT RESTORED FROM THE BACK-FORWARD CACHE has painted, and says no first paint again.
-		if json.Unmarshal(ev.Params, &p) == nil && p.Frame.ParentID == "" {
+		if json.Unmarshal(ev.Params, &p) != nil {
+			return
+		}
+
+		if p.Frame.ParentID == "" {
 			b.hub.navigated(ev.Session, p.Frame.ID, p.Frame.LoaderID, p.Type == "BackForwardCacheRestore")
 		}
+
+		// AFTER ITS PAGE IS THE NEW DOCUMENT'S: a sign-in it shows is answered by reloading that one.
+		b.hub.frameCommitted(ev.Session, p.Frame.ID, p.Frame.ParentID == "")
 	})
+}
+
+// answerSignInRead sends the command read says answers ev, apart from the reader, which waits on no
+// call. The events loop, which ends after the reader's last event, keeps the launch's loops from
+// being joined before it.
+func (b *browser) answerSignInRead(ctx context.Context, read func(string, json.RawMessage) (signInCall, bool),
+	ev *cdpEvent) {
+	call, ok := read(ev.Session, ev.Params)
+	if !ok {
+		return
+	}
+
+	b.loops.Go(func() {
+		_ = callBoundedErr(ctx, b.cdp, call.session, call.method, call.params, castCallBound) //nolint:errcheck // a request already over, or a browser that is
+	})
+}
+
+// signInRejoin is how often the engine's sign-in sessions are made the newest again while an
+// application is connected.
+const signInRejoin = time.Second
+
+// keepSignInsNewest joins every page's sign-ins again while an application is connected, so an
+// application that answers them, whose session is then the older, is told of them and the engine is
+// not.
+func (b *browser) keepSignInsNewest(ctx context.Context) {
+	tick := time.NewTicker(signInRejoin)
+	defer tick.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if b.clients.Load() > 0 {
+				b.hub.rejoinSignIns(ctx)
+			}
+		}
+	}
 }
 
 // reap says the launch's Chrome is reaped, once however often it is said: a wait that
@@ -1634,6 +1710,7 @@ func (b *browser) forget(target, session string) {
 		delete(b.ready, target)
 		delete(b.info, target)
 		delete(b.order, target)
+		b.hub.signInsGone(target)
 	}
 
 	if session != "" {
@@ -1700,6 +1777,16 @@ func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info
 		}
 	}
 
+	// ITS SIGN-INS, best-effort and before it asks for its first document (#2452): a page without them
+	// has Chrome's own window for one, which the live view says takes the page's input.
+	if prepared {
+		if err := b.hub.joinSignIns(sctx, session, info.TargetID); err != nil && ctx.Err() == nil &&
+			!closedChan(b.cdp.Done()) {
+			e.cfg.Log.Warn("a page's sign-ins are not taken: Chrome's own window for one takes the page's input",
+				"error", err)
+		}
+	}
+
 	cancel()
 
 	// A FRESH BOUND for what follows, whatever the steps took of theirs.
@@ -1720,6 +1807,8 @@ func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info
 	defer b.attachMu.Unlock()
 
 	if b.attached[info.TargetID] != session {
+		b.hub.signInsGone(info.TargetID)
+
 		return
 	}
 
@@ -2845,7 +2934,7 @@ func (e *Engine) devtools() (endpoint, bool) {
 	default:
 	}
 
-	return endpoint{port: e.cur.port, path: e.cur.path, launch: e.cur.launch}, true
+	return endpoint{port: e.cur.port, path: e.cur.path, launch: e.cur.launch, clients: &e.cur.clients}, true
 }
 
 // liveHub is the running browser's live view, or nil.
