@@ -845,7 +845,7 @@ export function readDialog(v) {
     id: d.id,
     type: d.type,
     from: leaving ? "Leave this page?" : `${host || "This page"} says`,
-    message: leaving ? "Changes you made may not be saved." : String(d.message ?? ""),
+    message: leaving ? `Changes you made${host ? ` on ${host}` : ""} may not be saved.` : String(d.message ?? ""),
     text: d.type === "prompt" ? String(d.text ?? "") : null,
     ...DIALOGS[d.type],
   };

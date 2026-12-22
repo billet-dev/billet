@@ -810,6 +810,9 @@ test("the edge's session kind is none the engine or a viewer speaks", () => {
 const ask = (dialog) => message(KIND.dialog, { dialog });
 const CONFIRM = { page: "p", id: 7, type: "confirm", url: "https://shop.example/a", message: "Delete <b>it</b>?", text: "" };
 
+const buttons = (view) => view.dialogButtons.children;
+const press = (view, words) => buttons(view).find((b) => b.textContent === words).dispatch("click");
+
 test("a dialog is shown to a viewer and answered by the one holding input", () => {
   const { view } = connected();
   view.onMessage(message(KIND.input, { held: false }));
@@ -817,13 +820,13 @@ test("a dialog is shown to a viewer and answered by the one holding input", () =
   assert.equal(view.root.classList.contains("asking"), true);
   assert.equal(view.dialogFrom.textContent, "shop.example says");
   assert.equal(view.dialogMessage.textContent, "Delete <b>it</b>?");
-  view.dialogOK.dispatch("click");
+  press(view, "OK");
   assert.deepEqual(sent(), [], "a viewer without input answered");
 
   view.onMessage(message(KIND.input, { held: true }));
-  assert.equal(doc.activeElement, view.dialogOK);
-  view.dialogOK.dispatch("click");
-  view.dialogCancel.dispatch("click");
+  assert.equal(doc.activeElement, buttons(view)[1]);
+  press(view, "OK");
+  press(view, "Cancel");
   assert.deepEqual(sent(), [
     { kind: KIND.answer, value: { page: "p", id: 7, accept: true, text: "" } },
     { kind: KIND.answer, value: { page: "p", id: 7, accept: false, text: "" } },
@@ -896,5 +899,52 @@ test("a dialog of no kind it knows, or naming none, is not shown", () => {
   view.onMessage(ask({ ...CONFIRM, type: "beforeunload", message: "stay, or else" }));
   assert.equal(view.dialogFrom.textContent, "Leave this page?");
   assert.equal(view.dialogMessage.textContent.includes("or else"), false);
-  assert.equal(view.dialogOK.textContent, "Leave");
+  assert.equal(view.dialogMessage.textContent, "Changes you made on shop.example may not be saved.");
+  assert.deepEqual(buttons(view).map((b) => b.textContent), ["Stay", "Leave"]);
+});
+
+test("a press begun on one dialog answers no other, and a held Escape none", () => {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.onMessage(ask(CONFIRM));
+  const ok = buttons(view)[1];
+  view.onMessage(ask({ ...CONFIRM, id: 8 }));
+  ok.dispatch("click");
+  view.root.dispatch("keydown", { key: "Escape", repeat: true, target: view.surface, preventDefault() {} });
+  view.root.dispatch("keydown", { key: "Escape", target: view.pagesSelect, preventDefault() {} });
+  assert.deepEqual(sent(), []);
+  press(view, "OK");
+  assert.deepEqual(sent().map((f) => f.value.id), [8]);
+});
+
+test("what one person typed into a prompt is not the next one's to read", () => {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.onMessage(ask({ ...CONFIRM, type: "prompt", text: "before" }));
+  view.dialogText.value = "secret";
+  view.onMessage(message(KIND.input, { held: false }));
+  assert.equal(view.dialogText.value, "before");
+  assert.equal(view.dialogText.readOnly, true);
+  view.onMessage(message(KIND.input, { held: true }));
+  assert.equal(view.dialogText.readOnly, false);
+  view.dialogText.value = "secret";
+  FakeSocket.last.close();
+  assert.equal(view.dialogText.value, "");
+  assert.equal(view.root.classList.contains("asking"), false);
+});
+
+test("a press the page saw begin is ended when a dialog opens, and another page's picture is not shown", async () => {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.draw(screen());
+  await settle();
+  view.surface.setPointerCapture = () => {};
+  view.onPointer({ pointerType: "mouse", pointerId: 1, button: 0, buttons: 1, clientX: 5, clientY: 5, preventDefault() {} }, "down");
+  view.onMessage(ask(CONFIRM));
+  assert.deepEqual(sent().map((f) => f.value.type), ["down", "up"]);
+  assert.equal(view.root.classList.contains("showing"), true);
+  view.onMessage(ask({ ...CONFIRM, page: "other" }));
+  assert.equal(view.root.classList.contains("showing"), false);
+  view.focusMirror();
+  assert.equal(view.field, null, "a field was raised over a dialog");
 });

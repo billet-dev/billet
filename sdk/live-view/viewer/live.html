@@ -11,6 +11,15 @@
 <body tabindex="-1">
 <main id="stage" aria-label="The browser session's screen">
 <div id="surface" tabindex="0"><canvas id="screen" aria-label="The page the session shows"></canvas></div>
+<div id="dialog" role="alertdialog" aria-labelledby="dialog-from" aria-describedby="dialog-message">
+<div>
+<p id="dialog-from"></p>
+<p id="dialog-message"></p>
+<input id="dialog-text" type="text" maxlength="2048" autocomplete="off" aria-labelledby="dialog-message">
+<p id="dialog-waiting">Waiting for the person using this session to answer.</p>
+<p id="dialog-buttons"></p>
+</div>
+</div>
 </main>
 <div id="bar">
 <span id="status" role="status" aria-live="polite"></span>
@@ -19,15 +28,6 @@
 <button id="keyboard" type="button" aria-label="Type into the page's field">Keyboard</button>
 </div>
 <div id="mirror"><label for="mirror-field"></label></div>
-<div id="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dialog-from" aria-describedby="dialog-message">
-<div>
-<p id="dialog-from"></p>
-<p id="dialog-message"></p>
-<input id="dialog-text" type="text" autocomplete="off" aria-labelledby="dialog-message">
-<p id="dialog-waiting">Waiting for the person using this session to answer.</p>
-<p id="dialog-buttons"><button id="dialog-cancel" type="button"></button><button id="dialog-ok" type="button"></button></p>
-</div>
-</div>
 <div id="ended" role="alert"><p></p></div>
 </body>
 </html>

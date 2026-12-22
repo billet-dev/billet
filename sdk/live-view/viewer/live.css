@@ -25,6 +25,7 @@ body {
 }
 
 #stage {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -133,10 +134,11 @@ body {
   resize: none;
 }
 
-/* The dialog the page's script has open, which Chrome draws outside the picture (#2452). */
+/* The dialog the page's script has open, which Chrome draws outside the picture (#2452). It covers
+   the picture alone, so a page that asks again and again never hides the choice of another page. */
 #dialog {
   display: none;
-  position: fixed;
+  position: absolute;
   inset: 0;
   align-items: center;
   justify-content: center;
@@ -154,6 +156,7 @@ body {
   max-width: 28em;
   max-height: 100%;
   overflow: auto;
+  touch-action: pan-y;
   padding: 16px;
   border-radius: 10px;
   background: var(--bar);
@@ -206,7 +209,7 @@ body {
   border-radius: 6px;
 }
 
-#dialog-ok {
+#dialog button:last-child {
   background: var(--accent);
   color: #fff;
 }

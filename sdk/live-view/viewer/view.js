@@ -111,8 +111,7 @@ export class LiveView {
     this.dialogFrom = root.querySelector("#dialog-from");
     this.dialogMessage = root.querySelector("#dialog-message");
     this.dialogText = root.querySelector("#dialog-text");
-    this.dialogOK = root.querySelector("#dialog-ok");
-    this.dialogCancel = root.querySelector("#dialog-cancel");
+    this.dialogButtons = root.querySelector("#dialog-buttons");
     // dialog is the one the page's script has open, or null: while there is one, nothing a
     // person does here is the page's.
     this.dialog = null;
@@ -288,9 +287,8 @@ export class LiveView {
         if (!this.held) {
           this.endMirror();
           this.dropGestures();
-        } else {
-          this.focusDialog();
         }
+        this.holdDialog();
         break;
       }
       case KIND.ended:
@@ -408,8 +406,17 @@ export class LiveView {
   // set as text, never markup on this origin.
   onDialog(dialog) {
     const same = !!dialog && !!this.dialog && dialog.page === this.dialog.page && dialog.id === this.dialog.id;
-    if (same) {
+    if (same || (!dialog && !this.dialog)) {
       return;
+    }
+    if (dialog) {
+      // WHAT THE PAGE SAW BEGIN IT IS TOLD THE END OF, by the engine once it takes input again.
+      if (this.press) {
+        this.releasePress(this.press.id);
+      }
+      if (this.remoteTouch) {
+        this.send(touchFrame(this.remoteTouch.target, "cancel", []));
+      }
     }
     this.dialog = dialog;
     this.root.classList.toggle("asking", !!dialog);
@@ -420,7 +427,15 @@ export class LiveView {
       // NOTHING TYPED OUTLIVES ITS DIALOG.
       this.dialogText.value = "";
       this.dialogMessage.textContent = "";
+      this.dialogButtons.replaceChildren();
+      if (this.held) {
+        this.surface.focus({ preventScroll: true });
+      }
       return;
+    }
+    // THE PICTURE IS OF THE PAGE THAT ASKS, or of none: one of another page would say it asks.
+    if (this.meta && this.meta.page !== dialog.page) {
+      this.root.classList.remove("showing");
     }
     // THE PAGE TAKES NOTHING NOW: a press, a touch or a field begun before it is dropped.
     this.endMirror();
@@ -429,37 +444,58 @@ export class LiveView {
     this.dialogMessage.textContent = dialog.message;
     this.dialogText.hidden = dialog.text === null;
     this.dialogText.value = dialog.text ?? "";
-    this.dialogOK.textContent = dialog.ok;
-    this.dialogCancel.textContent = dialog.cancel;
-    this.dialogCancel.hidden = dialog.cancel === "";
-    this.focusDialog();
+    // EACH DIALOG'S BUTTONS ARE ITS OWN: a press begun on one dialog's never answers the next.
+    const button = (words, accept) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = words;
+      b.addEventListener("click", () => this.answer(dialog, accept));
+      return b;
+    };
+    this.dialogButtons.replaceChildren();
+    if (dialog.cancel) {
+      this.dialogButtons.append(button(dialog.cancel, false));
+    }
+    this.dialogButtons.append(button(dialog.ok, true));
+    this.holdDialog();
   }
 
-  // focusDialog puts a person who may answer on the answer.
-  focusDialog() {
-    if (this.dialog && this.held) {
-      (this.dialog.text === null ? this.dialogOK : this.dialogText).focus();
+  // holdDialog gives the open dialog to a person who may answer, and takes back what one who no
+  // longer may had typed.
+  holdDialog() {
+    this.dialogText.readOnly = !this.held;
+    if (!this.dialog) {
+      return;
+    }
+    if (this.held) {
+      (this.dialog.text === null ? this.dialogButtons.children[this.dialogButtons.children.length - 1] : this.dialogText).focus();
+    } else {
+      this.dialogText.value = this.dialog.text ?? "";
     }
   }
 
-  // answer sends a person's answer to the dialog shown; it goes away once the engine says it closed.
-  answer(accept) {
-    if (this.dialog) {
-      this.send(answerFrame(this.dialog, accept, this.dialogText.value));
+  // answer sends a person's answer to dialog, if it is the one shown; it goes away once the engine
+  // says it closed.
+  answer(dialog, accept) {
+    if (dialog === this.dialog) {
+      this.send(answerFrame(dialog, accept, this.dialogText.value));
     }
   }
 
   // onDialogKey is a key while a dialog is open. A KEY HELD SINCE BEFORE IT OPENED answers nothing:
   // the Enter that sent a form is still down when the page asks.
   onDialogKey(ev) {
-    if (ev.repeat && (ev.key === "Enter" || ev.key === " ")) {
+    if (ev.target === this.pagesSelect) {
+      return;
+    }
+    if (ev.repeat && (ev.key === "Enter" || ev.key === " " || ev.key === "Escape")) {
       ev.preventDefault();
     } else if (ev.key === "Escape") {
       ev.preventDefault();
-      this.answer(false);
+      this.answer(this.dialog, false);
     } else if (ev.key === "Enter" && ev.target === this.dialogText && !ev.isComposing) {
       ev.preventDefault();
-      this.answer(true);
+      this.answer(this.dialog, true);
     }
   }
 
@@ -758,7 +794,7 @@ export class LiveView {
   // (a tap on something that is not a field brings no report), or the page reports one
   // taken away after the tap was confirmed.
   focusMirror() {
-    if (!this.held || !this.meta) {
+    if (!this.held || !this.meta || this.dialog) {
       return;
     }
     // THE PAGE'S FIELD COUNTS ONLY ON THE DOCUMENT SHOWN: a field another document named
@@ -829,8 +865,6 @@ export class LiveView {
         this.onPaste(ev);
       }
     });
-    this.dialogOK.addEventListener("click", () => this.answer(true));
-    this.dialogCancel.addEventListener("click", () => this.answer(false));
     this.keyboard.addEventListener("click", () => this.focusMirror());
     this.pagesSelect.addEventListener("change", () => {
       this.send(encodeFrame(KIND.select, { id: this.pagesSelect.value }));
@@ -1120,6 +1154,7 @@ export class LiveView {
     }
     this.endMirror();
     this.dropGestures();
+    this.onDialog(null);
     this.root.classList.remove("held", "typing");
     this.root.classList.add("over");
     this.endedBox.querySelector("p").textContent = words;

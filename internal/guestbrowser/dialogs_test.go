@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -134,6 +135,180 @@ func TestAPagesDialogIsToldAndAnsweredByTheInputHolderAlone(t *testing.T) {
 	})
 }
 
+// A PAGE RUNS BEFORE IT IS LISTED (#2452): the dialog its first script opens is told once it is, and
+// one closed or gone with its page before then is not.
+func TestADialogOpenedBeforeItsPageIsListedIsTold(t *testing.T) {
+	t.Parallel()
+
+	alert := json.RawMessage(`{"type":"alert","message":"first"}`)
+
+	for name, c := range map[string]struct {
+		then func(*hub)
+		told bool
+	}{
+		"still open": {func(*hub) {}, true},
+		"closed":     {func(h *hub) { h.dialogClosed("S1") }, false},
+		"detached":   {func(h *hub) { h.removePage("S1", "") }, false},
+	} {
+		h := newHub(&fakeCaller{}, quiet())
+		h.dialogOpened("S1", alert)
+		c.then(h)
+		h.addPage("S1", "T1", "https://a.example/", "")
+
+		v, _ := h.join(false)
+		if got := toldDialogTo(t, v); strings.Contains(got, "first") != c.told {
+			t.Errorf("%s: a viewer was told %q", name, got)
+		}
+
+		if len(h.early) != 0 {
+			t.Errorf("%s: %d dialogs are kept for pages not listed", name, len(h.early))
+		}
+	}
+}
+
+// AN ANSWER THROUGH THE VIEWER'S OWN CONNECTION, both ways, and one that says neither yes nor no is
+// none.
+func TestAViewersConnectionCarriesADialogAndItsAnswer(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeCaller{}
+		h, ctx := startedHub(t, f)
+		h.addPage("S1", "T1", "https://a.example/", "")
+
+		node, guest := net.Pipe()
+		served := make(chan struct{})
+
+		go func() {
+			defer close(served)
+
+			serveViewer(ctx, guest, h, true, quiet())
+		}()
+
+		told := make(chan string, 16)
+
+		go func() {
+			defer close(told)
+
+			for {
+				kind, payload, err := readLiveFrame(node, maxEngineFrame)
+				if err != nil {
+					return
+				}
+
+				if kind == kindDialog {
+					told <- string(payload)
+				}
+			}
+		}()
+
+		if got := <-told; got != noDialog {
+			t.Errorf("the connection was first told %q", got)
+		}
+
+		h.dialogOpened("S1", json.RawMessage(`{"type":"confirm","message":"sure?"}`))
+
+		if got := <-told; !strings.Contains(got, `"id":1`) || !strings.Contains(got, "sure?") {
+			t.Errorf("the connection was told %q", got)
+		}
+
+		for _, body := range []string{`{"page":"T1","id":1}`, `{"page":"T1","id":1,"accept":null}`, `{"page":"T1","id":1,"accept":true}`} {
+			if err := writeLiveFrame(node, kindAnswer, []byte(body)); err != nil {
+				t.Fatal(err)
+			}
+
+			synctest.Wait()
+
+			want := 0
+			if strings.Contains(body, "true") {
+				want = 1
+			}
+
+			if got := len(f.of("Page.handleJavaScriptDialog")); got != want {
+				t.Errorf("after %s Chrome was answered %d times, want %d", body, got, want)
+			}
+		}
+
+		_ = node.Close()
+		<-served
+	})
+}
+
+// THE END OF A PRESS THAT CAME WHILE A DIALOG WAS OPEN reaches its page before the next event does, as
+// no click, and never another document.
+func TestAPressADialogInterruptedIsEnded(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := &paramsCaller{}
+		h := newHub(f, quiet())
+
+		go h.run(t.Context())
+
+		h.addPage("S1", "T1", "https://a.example/", "")
+
+		holder, _ := h.join(true)
+		synctest.Wait()
+		show(t, t.Context(), h, "S1")
+
+		mouse := func(kind string) {
+			h.dispatch(t.Context(), holder, inputTarget{"T1", castDoc(h)}, "Input.dispatchMouseEvent",
+				map[string]any{"type": kind, "clickCount": 1})
+		}
+		touch := func(kind string) {
+			h.dispatch(t.Context(), holder, inputTarget{"T1", castDoc(h)}, "Input.dispatchTouchEvent", map[string]any{"type": kind})
+		}
+		interrupted := func() {
+			mouse("mousePressed")
+			touch("touchStart")
+			h.dialogOpened("S1", json.RawMessage(`{"type":"alert"}`))
+			mouse("mouseReleased")
+			mouse("mouseMoved")
+			touch("touchEnd")
+			h.dialogClosed("S1")
+		}
+
+		interrupted()
+		mouse("mouseMoved")
+		mouse("mouseMoved")
+
+		want := []string{"mousePressed 1", "touchStart <nil>", "mouseReleased 0", "touchCancel <nil>", "mouseMoved 1", "mouseMoved 1"}
+		if !slices.Equal(f.sent, want) {
+			t.Errorf("the page was sent %q, want %q", f.sent, want)
+		}
+
+		f.sent = nil
+
+		interrupted()
+		h.navigated("S1", "F1", "L1", false)
+		show(t, t.Context(), h, "S1")
+		mouse("mouseMoved")
+
+		if want := []string{"mousePressed 1", "touchStart <nil>", "mouseMoved 1"}; !slices.Equal(f.sent, want) {
+			t.Errorf("after a new document the page was sent %q, want %q", f.sent, want)
+		}
+	})
+}
+
+// paramsCaller keeps each input event's type and count, in order.
+type paramsCaller struct {
+	fakeCaller
+
+	sent []string
+}
+
+func (f *paramsCaller) CallIf(ctx context.Context, still func() bool, session, method string, params, result any) error {
+	if err := f.fakeCaller.CallIf(ctx, still, session, method, params, result); err != nil {
+		return err
+	}
+
+	if p, ok := params.(map[string]any); ok && strings.HasPrefix(method, "Input.") {
+		f.sent = append(f.sent, fmt.Sprintf("%v %v", p["type"], p["clickCount"]))
+	}
+
+	return nil
+}
+
 // heldCaller answers no input event until its context ends, as Chrome answers none that opened a
 // dialog until the dialog closes.
 type heldCaller struct{ fakeCaller }
@@ -222,7 +397,6 @@ func TestADialogsWordsAreBounded(t *testing.T) {
 	_ = toldDialogTo(t, v)
 
 	h.dialogOpened("S1", json.RawMessage(`{"type":"window","message":"m"}`))
-	h.dialogOpened("S9", json.RawMessage(`{"type":"alert","message":"m"}`))
 
 	if got := toldDialogTo(t, v); got != "" {
 		t.Errorf("a viewer was told %q", got)

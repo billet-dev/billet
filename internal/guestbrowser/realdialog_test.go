@@ -23,6 +23,12 @@ func TestRealChromesDialogsAreAnsweredThroughTheLiveView(t *testing.T) {
 	}
 
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/asks" {
+			writeBody(w, "<!doctype html><title>asks</title><script>alert('before anything'); document.title = 'went on'</script>")
+
+			return
+		}
+
 		if req.URL.Path == "/left" {
 			writeBody(w, "<!doctype html><title>left</title>")
 
@@ -135,7 +141,7 @@ func TestRealChromesDialogsAreAnsweredThroughTheLiveView(t *testing.T) {
 					click(session, 50)
 
 					a := opened(true)
-					a.Accept, a.Text = c.accept, c.text
+					a.Accept, a.Text = &c.accept, c.text
 					h.answerDialog(t.Context(), holder, mustJSON(a))
 					opened(false)
 
@@ -168,7 +174,8 @@ func TestRealChromesDialogsAreAnsweredThroughTheLiveView(t *testing.T) {
 				click(session, 50)
 
 				a := opened(true)
-				a.Accept = true
+				a.Accept = new(bool)
+				*a.Accept = true
 				h.answerDialog(t.Context(), holder, mustJSON(a))
 				opened(false)
 
@@ -180,6 +187,21 @@ func TestRealChromesDialogsAreAnsweredThroughTheLiveView(t *testing.T) {
 
 					r.eval(t, session, "location.pathname", &path)
 				}
+			})
+
+			t.Run("a new page's first script", func(t *testing.T) {
+				session := r.page(t, address)
+				if err := r.cur.cdp.Call(t.Context(), session, "Page.bringToFront", nil, nil); err != nil {
+					t.Fatal(err)
+				}
+
+				r.eval(t, session, "(what = () => { said = String(!!open('/asks')) }, true)", new(bool))
+				click(session, 50)
+
+				a := opened(true)
+				a.Accept = new(bool)
+				h.answerDialog(t.Context(), holder, mustJSON(a))
+				opened(false)
 			})
 
 			t.Run("print and screen sharing", func(t *testing.T) {

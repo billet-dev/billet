@@ -135,7 +135,9 @@ Chrome draws some of what a page asks for in windows of its own. They are not in
 
 A dialog nobody answers stays open, as it would on a person's own screen, until someone joins with input or the application answers it over CDP with `Page.handleJavaScriptDialog`. Many CDP libraries dismiss dialogs on their own while they are connected to the page; the live view then takes the dialog away too.
 
-A site cannot tell that a dialog was answered through a live view. It can tell that printing and sharing the screen are off, by how soon each returns.
+Have one or the other answer, not both: if an application's client answers a dialog at the same moment as the person, the person's answer can reach the next dialog the page opens.
+
+A prompt whose suggested answer is longer than 2 KiB is shown empty, and an answer is at most 2,048 characters. Otherwise a site cannot tell that a dialog was answered through a live view. It can tell that printing and sharing the screen are off, by how soon each returns.
 
 A session's browser golden carries the engine, so one built before this change has to be built again.
 
