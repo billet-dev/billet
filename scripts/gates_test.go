@@ -681,7 +681,9 @@ func TestEveryGateBuildsWithoutCgoButTheRaceSuite(t *testing.T) {
 	for name, job := range workflow.Jobs {
 		for _, step := range job.Steps {
 			for line := range strings.SplitSeq(step.Run, "\n") {
-				before, _, ok := strings.Cut(strings.TrimSpace(line), "go test -race ")
+				// ledger-postgres-tests.sh hands its flags to go test (#2414).
+				before, _, ok := strings.Cut(strings.Replace(strings.TrimSpace(line),
+					"scripts/ledger-postgres-tests.sh -race ", "go test -race ", 1), "go test -race ")
 				if !ok {
 					continue
 				}

@@ -55,7 +55,7 @@ func TestTheLedgersPostgresTestsRunByNameAndMustPass(t *testing.T) {
 			script := filepath.Join(root, "scripts", "ledger-postgres-tests.sh")
 			writeExecutable(t, script, readFile(t, "ledger-postgres-tests.sh"))
 
-			if err := os.WriteFile(filepath.Join(root, "internal/state/testdata/postgres-tests.txt"), []byte(c.list),
+			if err := os.WriteFile(filepath.Join(root, "internal", "state", "testdata", "postgres-tests.txt"), []byte(c.list),
 				0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -64,7 +64,7 @@ func TestTheLedgersPostgresTestsRunByNameAndMustPass(t *testing.T) {
 			writeExecutable(t, filepath.Join(root, "bin", "go"),
 				"#!/bin/sh\nprintf '%s\\n' \"$*\" >'"+asked+"'\nprintf '%b' '"+c.output+"'\nexit "+c.exit+"\n")
 
-			cmd := exec.Command("bash", script, "-race", "-timeout", "20m")
+			cmd := exec.CommandContext(t.Context(), "bash", script, "-race", "-timeout", "20m")
 			cmd.Env = append(os.Environ(), "PATH="+filepath.Join(root, "bin")+":"+os.Getenv("PATH"),
 				"BILLET_TEST_POSTGRES_DSN="+c.dsn)
 
