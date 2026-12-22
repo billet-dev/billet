@@ -1055,6 +1055,62 @@ func (r *Runner) unconfirmedForRequest(requestID int64) (string, bool) {
 	return "", false
 }
 
+// teardownRecordTimeout bounds the write a custody answer waits for, past a stop that has
+// already cancelled the command it answers.
+const teardownRecordTimeout = 5 * time.Second
+
+// recordTeardownLocked puts an entry's teardown in the ledger before a destroy answers that
+// its lease is held here.
+//
+// THE ANSWER IS THIS PROCESS'S, AND THE LEDGER'S PHASE IS ALL ITS SUCCESSOR READS. A stop
+// that cancelled the tend left the phase at custody, and the next process adopted a finished
+// job's guest as a running one, to be left alone for ever (2026-12-22). So it is written on
+// a context the stop does not cancel, and a write that fails makes the answer could-not-tell.
+//
+// A lease that ended needs no record. One quarantined carries no teardown of this entry's
+// (phase is empty, or the epoch has moved), and its next tend decides what it is.
+//
+// THE CALLER MUST HOLD r.tending, as tendOne's does.
+func (r *Runner) recordTeardownLocked(ctx context.Context, leaseID string) error {
+	r.mu.Lock()
+	c := r.custody[leaseID]
+	r.mu.Unlock()
+
+	if c == nil || c.phase != alloc.PhaseTeardown {
+		return nil
+	}
+
+	// The reason first, as tendOne writes it: a successor reads `done` from a teardown
+	// that carries none.
+	return r.recordTeardown(ctx, c.leaseID, c.epoch.Load(), func(ctx context.Context) error {
+		return r.recordFailure(ctx, c)
+	})
+}
+
+// recordTeardown writes a lease's teardown past a stop, after what must be recorded before it.
+func (r *Runner) recordTeardown(ctx context.Context, leaseID string, epoch int64,
+	before func(context.Context) error,
+) error {
+	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownRecordTimeout)
+	defer cancel()
+
+	var err error
+	if before != nil {
+		err = before(recordCtx)
+	}
+	if err == nil {
+		err = r.alloc.Advance(recordCtx, leaseID, epoch, alloc.PhaseTeardown)
+	}
+
+	if err == nil || errors.Is(err, alloc.ErrLeaseNotFound) || errors.Is(err, alloc.ErrFenced) ||
+		errors.Is(err, alloc.ErrForceRelease) {
+		return nil
+	}
+
+	return fmt.Errorf("node: lease %s is held here and its teardown could not be recorded, so a "+
+		"process that replaces this one could not tell the job is over: %w", leaseID, err)
+}
+
 // releaseRequest ends the custody of a job GitHub has reported finished, if this
 // runner is holding any for it.
 //

@@ -498,6 +498,134 @@ func (l *Listener) parkUnreachable(job dispatch.Job, lease *alloc.Lease, outcome
 	entry.failed(time.Now(), l.retryFirst, l.retryMax)
 }
 
+// keepsInCustody says whether a completion a node answered with custody is kept until its
+// lease ends: one with GitHub's result, whose lease this listener can name to ask again.
+func (l *Listener) keepsInCustody(job dispatch.Job, lease *alloc.Lease) bool {
+	return l.alloc != nil && job.Result != "" && lease != nil && lease.ID != ""
+}
+
+// nodeHolds says whether the ledger shows a node holding a finished job's lease, which is then the
+// node's to renew: custody or teardown, the two phases a node reports of an entry it tends. In
+// launching, online and busy a node renews nothing, so this listener is the only one that does and
+// must go on. A read that fails is not a yes, for the same reason: nobody else is known to renew.
+func (l *Listener) nodeHolds(ctx context.Context, job dispatch.Job, lease *alloc.Lease) bool {
+	if !l.keepsInCustody(job, lease) {
+		return false
+	}
+
+	current, err := l.alloc.Lease(ctx, lease.ID)
+
+	return err == nil && (current.Phase == alloc.PhaseCustody || current.Phase == alloc.PhaseTeardown)
+}
+
+// parkInCustody keeps a completion whose compute a node says it is holding.
+//
+// THE NODE RENEWS THE LEASE AND THIS LISTENER DOES NOT, as for a holder that cannot be
+// reached. What is kept is the obligation: the process that answered can be replaced
+// before its teardown reaches the ledger, and its replacement then adopts the lease as a
+// running job nothing else would ever ask it to end (2026-12-22).
+func (l *Listener) parkInCustody(job dispatch.Job, lease *alloc.Lease, outcome alloc.Phase) {
+	l.parkUnreachable(job, lease, outcome)
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if entry := l.cleanup[job.RequestID]; entry != nil && entry.lease != nil && entry.lease.ID == lease.ID {
+		entry.inCustody = true
+
+		// THE TEARDOWN'S TIME ENDS HERE, where the node took the compute over, as it did when the
+		// completion was given up here: what follows is the backend's time, not this tier's.
+		if !entry.parkedAt.IsZero() {
+			l.timings.teardownTook(l.tier, time.Since(entry.parkedAt))
+			entry.parkedAt = time.Time{}
+		}
+	}
+}
+
+// askedInCustody says whether a request's completion is kept while a node holds its compute.
+func (l *Listener) askedInCustody(requestID int64) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	entry := l.cleanup[requestID]
+
+	return entry != nil && entry.inCustody
+}
+
+// settleInCustody reads what became of a completion kept while a node holds its compute,
+// and reports whether this attempt is over. False sends the destroy again, to whichever
+// process holds the lease now.
+//
+//	ended      the completion is settled here, and no node is asked: a destroy names a
+//	           request, which could by then be another job's.
+//	teardown   the ledger carries the obligation and any process that adopts the lease
+//	           finishes it, so nothing is asked and the completion waits for the end.
+//	unread     could not tell: kept, and read again later.
+//	otherwise  no teardown is on record, so the holder is asked.
+func (l *Listener) settleInCustody(ctx context.Context, job dispatch.Job) bool {
+	l.mu.Lock()
+	entry := l.cleanup[job.RequestID]
+	if entry == nil || !entry.inCustody || entry.releaseOnly || entry.retireOnly || entry.lease == nil {
+		l.mu.Unlock()
+
+		return false
+	}
+	lease, outcome := entry.lease, entry.outcome
+	l.mu.Unlock()
+
+	if outcome == "" {
+		outcome = alloc.PhaseDone
+	}
+
+	ended, err := l.alloc.SettleCompletionOnTerminalLease(ctx, lease.ID, lease.Epoch, outcome)
+	if err == nil && !ended {
+		var current *alloc.Lease
+
+		current, err = l.alloc.Lease(ctx, lease.ID)
+
+		switch {
+		case errors.Is(err, alloc.ErrLeaseNotFound):
+			// Ended between the two reads.
+			ended, err = true, nil
+		case err == nil && current.Phase != alloc.PhaseTeardown:
+			return false
+		}
+	}
+
+	if !ended {
+		if err != nil {
+			l.log.Warn("could not read whether a finished job's lease has ended; its completion is "+
+				"kept and this is read again",
+				"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "error", err)
+		}
+
+		l.mu.Lock()
+		if l.cleanup[job.RequestID] == entry {
+			// A TEARDOWN UNDER WAY IS READ AT A STEADY PACE, since only the ledger is asked and
+			// the pool row and the request id wait for the answer. A failed read backs off.
+			if err == nil {
+				entry.wait = 0
+			}
+			entry.failed(time.Now(), l.retryFirst, l.retryMax)
+		}
+		l.mu.Unlock()
+
+		return true
+	}
+
+	l.mu.Lock()
+	l.forgetBacking(job.RequestID)
+	l.mu.Unlock()
+
+	if l.forgetCompletion(ctx, job) {
+		l.deleteCompletionCleanup(job)
+	} else {
+		l.parkRetirement(job)
+	}
+
+	return true
+}
+
 // completionRelease snapshots the capacity obligation before GitHub's message
 // can be acknowledged. A node teardown and a ledger release are one ordered
 // completion; restart recovery needs the fenced lease identity to finish the
@@ -762,6 +890,10 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 		return
 	}
 
+	if l.settleInCustody(ctx, job) {
+		return
+	}
+
 	// DESTROYED BEFORE RELEASED, and outside the mutex.
 	//
 	// Releasing first would hand the capacity to another tier while this job's
@@ -785,7 +917,8 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 
 	// A FAILED JOB'S VM CAN BE KEPT A WHILE, on a tier that says so. The cleanup clock comes
 	// back to it, and when the hold ends this goes on as it would have.
-	if l.holdCompletion(ctx, job, before) {
+	// NOT ONE ALREADY ASKED TO STOP, which a hold opened now would keep for its whole length.
+	if !l.askedInCustody(job.RequestID) && l.holdCompletion(ctx, job, before) {
 		return
 	}
 
@@ -799,14 +932,26 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 		// janitor instead, keeps heartbeating it, and releases it once the compute
 		// is provably gone.
 		//
-		// So there is nothing here to release and nothing to retry. Recording a
-		// cleanup obligation would re-issue a terminate on every pass for the life
-		// of the process while the outcome is already being reconciled, and keeping
-		// the lease in `running` would have two parties heartbeating one lease.
+		// So there is nothing here to release, and keeping the lease in `running`
+		// would have two parties heartbeating one lease. THE COMPLETION IS KEPT until
+		// the ledger says the lease ended (settleInCustody), because the answer is one
+		// process's word and that process can be replaced before it is written down.
+		// Once the ledger says teardown nothing is asked again, so a backend that
+		// confirms late is not sent a terminate on every pass.
 		//
-		// The request id is given up either way: GitHub has been told this job is
-		// finished, and a redelivered completion must not find this listener still
-		// claiming the job.
+		// One with no result or no lease to name is given up, as there is nothing to
+		// ask about later.
+		if errors.Is(err, dispatch.ErrCustody) && l.keepsInCustody(job, before) {
+			l.parkInCustody(job, before, beforeOutcome)
+
+			l.log.Info("the compute for a finished job was asked to stop and has not been "+
+				"confirmed gone; its node is holding the capacity, and the completion is kept "+
+				"until the lease ends",
+				"tier", l.tier, "request", job.RequestID, "lease", before.ID)
+
+			return
+		}
+
 		if errors.Is(err, dispatch.ErrCustody) {
 			retired := l.forgetCompletion(ctx, job)
 			if !retired {
@@ -856,6 +1001,18 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 			l.log.Warn("a finished job's compute is bound to a node process this control plane "+
 				"cannot reach; its lease is no longer renewed here and stays charged until "+
 				"whoever holds the compute renews it or its host proves the compute gone",
+				"tier", l.tier, "request", job.RequestID, "lease", before.ID, "error", err)
+
+			return
+		}
+
+		// A FAILED DESTROY OF A LEASE THE LEDGER SAYS A NODE HOLDS IS NOT RENEWED HERE. The node
+		// renews it, and a second renewer would keep a dead node's lease from ever expiring.
+		if l.nodeHolds(ctx, job, before) {
+			l.parkInCustody(job, before, beforeOutcome)
+
+			l.log.Warn("could not destroy the compute for a finished job; its node holds the lease and "+
+				"renews it, and the completion is kept and retried until the lease ends",
 				"tier", l.tier, "request", job.RequestID, "lease", before.ID, "error", err)
 
 			return

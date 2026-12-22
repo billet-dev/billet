@@ -526,6 +526,21 @@ SELECT id, tier, COALESCE(node, '') AS node, phase, proved_holder, proved_at, he
    AND proved_holder <> ''
  ORDER BY expires_at;
 
+-- name: ListFinishedStillHeld :many
+-- Open leases whose job's result GitHub has already reported, oldest result first, whatever phase
+-- each is in: each should end within minutes of its result, and one that does not is a finished
+-- job's compute nothing has proved gone. A failed job's VM under a hold is kept on purpose and is
+-- left out until its time is up. owed counts the completions the control plane still keeps for the lease and asks its
+-- node about; zero says nobody is asking.
+SELECT l.id, l.tier, COALESCE(l.node, '') AS node, l.phase, h.result, h.result_at,
+       CAST((SELECT COUNT(*) FROM pending_completions p
+              WHERE p.lease_id = l.id AND p.retired = 0) AS BIGINT) AS owed
+  FROM leases l JOIN job_history h ON h.lease_id = l.id
+ WHERE l.phase NOT IN ('done','failed') AND h.result <> ''
+   AND NOT EXISTS (SELECT 1 FROM lease_holds x WHERE x.lease_id = l.id AND x.ended_at = ''
+                     AND x.until_at > @now)
+ ORDER BY h.result_at, l.id;
+
 -- name: ReadLeaseLaunch :one
 -- A lease's write-once launch facts and its node's current process, read together (#2340): what a
 -- proved custody claim is judged by once the plane that delivered the lease is gone.

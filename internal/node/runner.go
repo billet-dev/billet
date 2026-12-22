@@ -1051,9 +1051,10 @@ func (r *Runner) cacheInstanceForRequest(requestID int64) string {
 // afterwards is the next tend's to settle, and that tend finds its lease gone.
 //
 // It answers the running instance and true, or nil, false and whether a lease
-// is still held, and which.
+// is still held, and which; and an error when one is held whose teardown is not in the
+// ledger (recordTeardownLocked).
 func (r *Runner) settleCustodyFor(ctx context.Context, requestID int64,
-) (*provider.Instance, bool, string, bool) {
+) (*provider.Instance, bool, string, bool, error) {
 	r.tending.Lock()
 	defer r.tending.Unlock()
 
@@ -1070,12 +1071,17 @@ func (r *Runner) settleCustodyFor(ctx context.Context, requestID int64,
 	inst, running := r.running[requestID]
 	r.mu.Unlock()
 	if running {
-		return inst, true, "", false
+		return inst, true, "", false, nil
 	}
 
 	heldLease, held := r.unconfirmedForRequest(requestID)
+	if held {
+		if err := r.recordTeardownLocked(ctx, heldLease); err != nil {
+			return nil, false, heldLease, true, err
+		}
+	}
 
-	return nil, false, heldLease, held
+	return nil, false, heldLease, held, nil
 }
 
 func (r *Runner) destroy(ctx context.Context, requestID int64) error {
@@ -1108,7 +1114,7 @@ func (r *Runner) destroy(ctx context.Context, requestID int64) error {
 	// empty, read that as "nothing was ever started here", and returned success.
 	// The caller released the lease on it, which is precisely the release this
 	// whole change exists to prevent, reached one call later.
-	inst, ok, leaseID, held := r.settleCustodyFor(ctx, requestID)
+	inst, ok, leaseID, held, unrecorded := r.settleCustodyFor(ctx, requestID)
 
 	if !ok {
 		// AND ONLY HERE, WITH NOTHING RUNNING FOR THIS REQUEST.
@@ -1125,6 +1131,10 @@ func (r *Runner) destroy(ctx context.Context, requestID int64) error {
 		// The rule the enclosing function already states is what this obeys: the
 		// return value speaks for the RUNNING half. Custody speaks for itself only
 		// when there is no running half to speak for.
+		if unrecorded != nil {
+			return unrecorded
+		}
+
 		if held {
 			return fmt.Errorf("%w: lease %s is held here until its compute is confirmed gone",
 				dispatch.ErrCustody, leaseID)
@@ -1212,6 +1222,15 @@ func (r *Runner) destroy(ctx context.Context, requestID int64) error {
 
 		return fmt.Errorf("node: %s was asked to stop and has not been confirmed gone, "+
 			"and no lease is recorded here to hold its capacity", inst.Name)
+	}
+
+	// THE TEARDOWN IS IN THE LEDGER BEFORE THIS TAKES THE LEASE OVER. Unrecorded, the lease stays
+	// a running job's, which its listener alone renews, and the retry comes back here; taken over
+	// first, both would renew it on an answer that says neither holds it.
+	if state != provider.TeardownStopped {
+		if err := r.recordTeardown(ctx, lease.ID, lease.Epoch, nil); err != nil {
+			return err
+		}
 	}
 
 	r.mu.Lock()

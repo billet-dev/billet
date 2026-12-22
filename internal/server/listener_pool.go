@@ -900,6 +900,14 @@ func (l *Listener) restorePoolLease(ctx context.Context, binding alloc.PoolRunne
 	// dropping it here avoids a one-iteration double-count before the next
 	// refreshAdoptedCapacity would reconcile it.
 	delete(l.adopted, lease.ID)
+
+	// A REDELIVERED COMPLETION DOES NOT TAKE BACK A LEASE ITS NODE HOLDS: `running` is what this
+	// listener renews, and the node renews that one (parkInCustody).
+	if entry := l.cleanup[binding.LaunchRequestID]; entry != nil && entry.inCustody &&
+		entry.lease != nil && entry.lease.ID == lease.ID {
+		return nil
+	}
+
 	l.running[binding.LaunchRequestID] = lease
 
 	return nil

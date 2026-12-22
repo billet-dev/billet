@@ -327,6 +327,21 @@ func (l *Listener) destroyAll(
 			// destroy, but it IS a request that no longer needs anything from this
 			// listener, which is what the caller reads this map for.
 			held := errors.Is(err, dispatch.ErrCustody)
+
+			// A COMPLETION IS KEPT EVEN SO (settleInCustody): its durable row is what the
+			// next process asks the holder with, should this node process be replaced
+			// before its teardown is in the ledger. Not counted as destroyed, so
+			// releaseAll releases nothing under the holder.
+			if held && l.keepsInCustody(*job, lease) {
+				l.parkInCustody(*job, lease, outcome)
+				l.log.Info("the compute for a finished job was asked to stop and has not been "+
+					"confirmed gone; its node is holding the capacity, and the completion is kept "+
+					"until the lease ends",
+					"tier", l.tier, "request", requestID, "lease", lease.ID)
+
+				return
+			}
+
 			persisted := true
 			retired := true
 			if held {
@@ -549,6 +564,14 @@ func (l *Listener) releaseAll(ctx context.Context, destroyed map[int64]bool) {
 		// runner. In particular, a completion restored before its holder registers
 		// must keep its authoritative result and lease unchanged across shutdown.
 		if !entry.releaseOnly && !destroyed[id] {
+			if entry.inCustody {
+				l.log.Info("leaving a finished job's lease to the node holding it; the durable "+
+					"completion remains for the next process",
+					"tier", l.tier, "request", id, "lease", entry.lease.ID)
+
+				continue
+			}
+
 			l.log.Error("not releasing cleanup capacity because its compute was not confirmed absent; the durable completion remains pending for the next process",
 				"tier", l.tier, "request", id, "lease", entry.lease.ID)
 

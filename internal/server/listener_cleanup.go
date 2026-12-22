@@ -30,6 +30,11 @@ type pendingCleanup struct {
 	// succeeded. Retrying a remote destroy in either case can only delay the
 	// ledger release, and during shutdown that delay can be a full node timeout.
 	releaseOnly bool
+	// inCustody means a node answered that it is holding this finished job's compute
+	// until it is gone. The answer is that PROCESS'S word and can end with it, so the
+	// completion is kept until the ledger says the lease ended (settleInCustody). In
+	// memory only: a restart asks the holder again, which is harmless.
+	inCustody bool
 	// retireOnly means teardown and capacity settlement are complete, but the
 	// durable tombstone still needs to be written before this id can be reused.
 	retireOnly bool
