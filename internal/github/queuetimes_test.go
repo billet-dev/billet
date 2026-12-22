@@ -235,7 +235,7 @@ func TestARunsRecordsKeepTheAttemptThatRanACarriedJob(t *testing.T) {
 	// spliced from two entries is seen.
 	const ranRest, copyRest = started + `,"head_sha":"aaa","head_branch":"main"`, started + `,"head_sha":"bbb","head_branch":"copy"`
 	job := func(id int64, runner, created, attempt, rest string) string {
-		return fmt.Sprintf(`{"id":%d,"name":"j","runner_name":%q,"created_at":%s%s%s,"steps":[]}`,
+		return fmt.Sprintf(`{"id":%d,"name":"j","runner_name":%q,"status":"completed","created_at":%s%s%s,"steps":[]}`,
 			id, runner, created, attempt, rest)
 	}
 	jobs := []string{
@@ -268,7 +268,7 @@ func TestARunsRecordsKeepTheAttemptThatRanACarriedJob(t *testing.T) {
 	}
 
 	same := func(x, y RunJob) bool {
-		return x.QueuedAt.Equal(y.QueuedAt) && x.HeadSHA == y.HeadSHA && x.HeadBranch == y.HeadBranch &&
+		return x.QueuedAt.Equal(y.QueuedAt) && x.StartedAt.Equal(y.StartedAt) && x.HeadSHA == y.HeadSHA && x.HeadBranch == y.HeadBranch &&
 			x.RunAttempt == y.RunAttempt
 	}
 	// The same entries in the reverse order settle every name the same way.
@@ -287,11 +287,12 @@ func TestARunsRecordsKeepTheAttemptThatRanACarriedJob(t *testing.T) {
 	}
 
 	queued := time.Date(2026, 10, 22, 17, 9, 6, 0, time.UTC)
+	began := time.Date(2026, 10, 22, 17, 22, 38, 0, time.UTC)
 	for runner, want := range map[string]RunJob{
-		"carried":              {QueuedAt: queued, HeadSHA: "aaa", HeadBranch: "main", RunAttempt: 2},
-		"carried-backwards":    {QueuedAt: queued, HeadSHA: "aaa", HeadBranch: "main", RunAttempt: 2},
-		"carried-twice":        {QueuedAt: queued, HeadSHA: "aaa", HeadBranch: "main", RunAttempt: 1},
-		"ran-without-a-commit": {QueuedAt: queued, RunAttempt: 1},
+		"carried":              {QueuedAt: queued, StartedAt: began, HeadSHA: "aaa", HeadBranch: "main", RunAttempt: 2},
+		"carried-backwards":    {QueuedAt: queued, StartedAt: began, HeadSHA: "aaa", HeadBranch: "main", RunAttempt: 2},
+		"carried-twice":        {QueuedAt: queued, StartedAt: began, HeadSHA: "aaa", HeadBranch: "main", RunAttempt: 1},
+		"ran-without-a-commit": {QueuedAt: queued, StartedAt: began, RunAttempt: 1},
 	} {
 		if got, ok := records[runner]; !ok || !same(got, want) {
 			t.Errorf("%s = %+v (%t), want %+v", runner, got, ok, want)

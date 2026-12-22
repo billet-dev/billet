@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/webauth"
@@ -192,15 +193,17 @@ func (a *API) mayStillAnswerRun(w http.ResponseWriter, r *http.Request, g *webau
 	return true
 }
 
-// attemptSpan is an attempt's earliest start and its length, from the ledger's own
-// times of the attempt's jobs, both by alloc's rules: a start is billet's record of
-// it and an end GitHub's result reaching billet, as a job's run is counted.
+// attemptSpan is an attempt's earliest start, as billet recorded it, and its length, from
+// the first of its jobs to begin to the last result to reach billet, each by the rule a
+// job's run is counted by. The two starts can be different jobs', since GitHub's messages
+// of them can arrive in another order than they began.
 func attemptSpan(rows []alloc.JobSummary, at RunAttempt) (string, *int64) {
 	leases := map[string]bool{}
 	for i := range at.Jobs {
 		leases[at.Jobs[i].Lease] = true
 	}
 	var first, last alloc.JobSummary
+	var began time.Time
 	whole := true
 	for i := range rows {
 		row := &rows[i]
@@ -214,6 +217,9 @@ func attemptSpan(rows []alloc.JobSummary, at RunAttempt) (string, *int64) {
 		if row.StartedAt != "" && (first.StartedAt == "" || row.StartedAt < first.StartedAt) {
 			first = *row
 		}
+		if at := row.Began(); !at.IsZero() && (began.IsZero() || at.Before(began)) {
+			began = at
+		}
 		if row.ResultAt != "" && row.ResultAt > last.ResultAt {
 			last = *row
 		}
@@ -221,8 +227,7 @@ func attemptSpan(rows []alloc.JobSummary, at RunAttempt) (string, *int64) {
 	if !whole {
 		return first.StartedAt, nil
 	}
-	span := alloc.JobSummary{StartedAt: first.StartedAt, GitHubStartedAt: first.GitHubStartedAt,
-		ResultAt: last.ResultAt}
+	span := alloc.JobSummary{StartedAt: began.Format(time.RFC3339Nano), ResultAt: last.ResultAt}
 
 	return first.StartedAt, millis(span.Duration())
 }

@@ -509,20 +509,26 @@ func TestAJobIsCountedFromGitHubsStartWhereItCanBe(t *testing.T) {
 
 	base := time.Date(2026, 12, 21, 9, 0, 0, 300_000_000, time.UTC)
 	const heardAfter = 40 * time.Second
-	queued := base.Add(-time.Minute).Truncate(time.Second)
+	usually := base.Add(-time.Minute).Truncate(time.Second)
 
 	for _, tc := range []struct {
 		name string
 		at   time.Time
 		used bool
+		// queuedAt is when GitHub queued the job, a minute before the purchase where unset,
+		// and attempts the one the row holds and the one the record names.
+		queuedAt time.Time
+		attempts [2]int64
 	}{
-		{"before billet heard", base.Add(20 * time.Second).Truncate(time.Second), true},
-		{"in the second its lease was bought", base.Truncate(time.Second), true},
-		{"in the instant billet heard", base.Add(heardAfter), true},
-		{"not recorded", time.Time{}, false},
-		{"after billet heard", base.Add(heardAfter + time.Second), false},
-		{"before its lease was bought", base.Truncate(time.Second).Add(-time.Second), false},
-		{"before it was queued", queued.Add(-time.Second), false},
+		{name: "before billet heard", at: base.Add(20 * time.Second).Truncate(time.Second), used: true},
+		{name: "of the attempt recorded", at: base.Add(20 * time.Second).Truncate(time.Second), used: true, attempts: [2]int64{2, 2}},
+		{name: "of another attempt", at: base.Add(20 * time.Second).Truncate(time.Second), attempts: [2]int64{2, 3}},
+		{name: "before it was queued on a runner bought first", at: base.Add(9 * time.Second), queuedAt: base.Add(10 * time.Second)},
+		{name: "in the second its lease was bought", at: base.Truncate(time.Second), used: true},
+		{name: "in the instant billet heard", at: base.Add(heardAfter), used: true},
+		{name: "not recorded"},
+		{name: "after billet heard", at: base.Add(heardAfter + time.Second)},
+		{name: "before its lease was bought", at: base.Truncate(time.Second).Add(-time.Second)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -547,12 +553,32 @@ func TestAJobIsCountedFromGitHubsStartWhereItCanBe(t *testing.T) {
 				JobIdentity{}); err != nil {
 				t.Fatalf("StartPoolRunner: %v", err)
 			}
-			for range 2 {
-				if err := a.RecordJobIdentity(t.Context(), lease.ID, HistoryJob{JobID: "j", QueuedAt: queued,
-					StartedAt: tc.at}); err != nil {
+			queued := tc.queuedAt
+			if queued.IsZero() {
+				queued = usually
+			}
+			if tc.attempts[0] != 0 {
+				if err := a.RecordJobIdentity(t.Context(), lease.ID, HistoryJob{JobID: "j",
+					RunAttempt: tc.attempts[0]}); err != nil {
 					t.Fatalf("RecordJobIdentity: %v", err)
 				}
 			}
+			// THE FIRST START RECORDED STAYS, whatever a later record says.
+			later := tc.at
+			if tc.used {
+				later = base.Add(heardAfter - time.Second)
+			}
+			for _, at := range []time.Time{tc.at, later} {
+				if err := a.RecordJobIdentity(t.Context(), lease.ID, HistoryJob{JobID: "j", QueuedAt: queued,
+					StartedAt: at, RunAttempt: tc.attempts[1]}); err != nil {
+					t.Fatalf("RecordJobIdentity: %v", err)
+				}
+			}
+			running, err := a.AlertJobs(t.Context(), base, base, AlertCursor{}, 10, true)
+			if err != nil || len(running.Running) != 1 {
+				t.Fatalf("AlertJobs = %+v, %v; want the one running job", running, err)
+			}
+			runningFrom := running.Running[0].BeganAt
 			result := now.Add(time.Minute)
 			if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
 				_, err := tx.ExecContext(t.Context(), `UPDATE job_history SET result = 'succeeded', result_at = $1
@@ -580,6 +606,18 @@ func TestAJobIsCountedFromGitHubsStartWhereItCanBe(t *testing.T) {
 			}
 			if len(*heard) != 1 || (*heard)[0] != wait {
 				t.Errorf("told %v, want one wait of %s", *heard, wait)
+			}
+
+			if !runningFrom.Equal(began) {
+				t.Errorf("while it ran it began at %s, want %s", runningFrom, began)
+			}
+			ended, err := a.AlertJobs(t.Context(), base, base, AlertCursor{}, 10, false)
+			if err != nil || len(ended.Ended) != 1 || !ended.Ended[0].BeganAt.Equal(began) || !ended.Ended[0].StartedAt.Equal(stamped) {
+				t.Errorf("AlertJobs = %+v, %v; want one ended job that began at %s and was heard at %s", ended, err, began, stamped)
+			}
+			trace, _, err := a.ExportTrace(t.Context(), base.Add(-time.Hour), result, false)
+			if err != nil || len(trace.Arrivals) != 1 || time.Duration(trace.Arrivals[0].Duration) != ran {
+				t.Errorf("ExportTrace = %+v, %v; want one job that ran %s", trace.Arrivals, err, ran)
 			}
 
 			facts, _, err := a.JobFacts(t.Context(), base, result)
@@ -617,5 +655,19 @@ func TestAJobIsCountedFromGitHubsStartWhereItCanBe(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// GITHUB'S TIME ALONE IS NO START: a job billet never heard begin is not said to have.
+func TestAGitHubStartWithoutBilletsIsNoStart(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	if got := startOf(at, time.Time{}); !got.IsZero() {
+		t.Errorf("startOf = %s with no start of billet's, want none", got)
+	}
+	s := JobSummary{GitHubStartedAt: ts(at), ResultAt: ts(at.Add(time.Minute))}
+	if d, ok := s.Duration(); ok || !s.Began().IsZero() {
+		t.Errorf("a job billet never heard begin ran %s from %s", d, s.Began())
 	}
 }

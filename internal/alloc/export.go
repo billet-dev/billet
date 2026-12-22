@@ -109,10 +109,10 @@ func (a *Allocator) ExportTrace(ctx context.Context, since, until time.Time, nam
 	for i := range rows {
 		r := &rows[i]
 
-		var times [4]time.Time
+		var times [5]time.Time
 		for j, c := range []struct{ column, value string }{
 			{"started_at", r.StartedAt}, {"result_at", r.ResultAt}, {"github_queued_at", r.GithubQueuedAt},
-			{"queued_at", r.QueuedAt},
+			{"queued_at", r.QueuedAt}, {"github_started_at", r.GithubStartedAt},
 		} {
 			t, err := strictStamp(c.value)
 			if err != nil {
@@ -123,7 +123,7 @@ func (a *Allocator) ExportTrace(ctx context.Context, since, until time.Time, nam
 			times[j] = t
 		}
 
-		started, completed, queued, firstAssigned := times[0], times[1], times[2], times[3]
+		started, completed, queued, firstAssigned := startOf(times[4], times[0]), times[1], times[2], times[3]
 
 		switch {
 		case started.IsZero():

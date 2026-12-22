@@ -129,7 +129,8 @@ func (a *Allocator) recordJobIdentity(ctx context.Context, leaseID string, job H
 // IT IS ONLY EVER A BETTER ANSWER TO A START BILLET ALREADY HAS: billet stamps a start when
 // GitHub's message of it arrives, so GitHub's is no later, and one that is says the two clocks
 // disagree. No job starts before it is queued, on GitHub's clock alone, or before the lease it
-// ran on was bought, to the second GitHub gives it in.
+// ran on was bought, to the second GitHub gives it in. A record of another attempt than the
+// one the row holds is another run of the job, whose start this is not.
 func githubStart(job *HistoryJob, row *ledgerdb.ReadJobWaitRow) time.Time {
 	started, bought := parseStamp(row.StartedAt), parseStamp(row.BoughtAt)
 	queued := parseStamp(row.GithubQueuedAt)
@@ -138,6 +139,8 @@ func githubStart(job *HistoryJob, row *ledgerdb.ReadJobWaitRow) time.Time {
 	}
 
 	switch at := job.StartedAt; {
+	case job.RunAttempt > 0 && row.RunAttempt > 0 && job.RunAttempt != row.RunAttempt:
+		return time.Time{}
 	case at.IsZero(), started.IsZero(), at.After(started):
 		return time.Time{}
 	case at.Before(queued.Truncate(time.Second)), at.Before(bought.Truncate(time.Second)):

@@ -87,9 +87,11 @@ UPDATE job_history
         OR github_job_id = CAST(@github_job_id AS TEXT));
 
 -- name: ReadJobWait :one
--- The two ends of one job's queue wait, its tier, and when its lease was bought:
--- GitHub's queue time, billet's start and GitHub's, each empty while unrecorded.
-SELECT tier, github_queued_at, COALESCE(started_at, '') AS started_at, github_started_at, bought_at
+-- The two ends of one job's queue wait, its tier, when its lease was bought, and the
+-- attempt of its run recorded for it: GitHub's queue time, billet's start and GitHub's,
+-- each empty while unrecorded, and an attempt of zero likewise.
+SELECT tier, github_queued_at, COALESCE(started_at, '') AS started_at, github_started_at, bought_at,
+       run_attempt
   FROM job_history WHERE lease_id = @lease_id;
 
 -- name: ListJobWaits :many
@@ -600,13 +602,14 @@ SELECT h.lease_id, h.tier, COALESCE(h.repo, '') AS repo, h.workflow_ref, h.job_n
 -- identity was never written: started_at is set only when the lease reached
 -- busy, so only when GitHub started a job on it. result_at is when billet handled the
 -- completion, so a job's runtime as GitHub ran it is result_at less
--- started_at, without the teardown finished_at includes; a completion
+-- github_started_at, or started_at where GitHub's is not recorded, without the
+-- teardown finished_at includes; a completion
 -- redelivered after an outage makes it longer than the job ran.
 SELECT lease_id, tier, COALESCE(repo, '') AS repo, workflow_ref, job_name, github_job_id,
        COALESCE(request_id, 0) AS request_id,
        CAST(CASE WHEN github_run_id > 0 THEN github_run_id ELSE COALESCE(run_id, 0) END
             AS BIGINT) AS run_id,
-       github_queued_at, queued_at, COALESCE(started_at, '') AS started_at,
+       github_queued_at, queued_at, COALESCE(started_at, '') AS started_at, github_started_at,
        result_at, COALESCE(finished_at, '') AS finished_at, result
   FROM job_history
  WHERE queued_at >= @since AND queued_at < @until AND assigned_at IS NOT NULL

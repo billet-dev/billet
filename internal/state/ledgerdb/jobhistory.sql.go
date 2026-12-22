@@ -773,7 +773,7 @@ SELECT lease_id, tier, COALESCE(repo, '') AS repo, workflow_ref, job_name, githu
        COALESCE(request_id, 0) AS request_id,
        CAST(CASE WHEN github_run_id > 0 THEN github_run_id ELSE COALESCE(run_id, 0) END
             AS BIGINT) AS run_id,
-       github_queued_at, queued_at, COALESCE(started_at, '') AS started_at,
+       github_queued_at, queued_at, COALESCE(started_at, '') AS started_at, github_started_at,
        result_at, COALESCE(finished_at, '') AS finished_at, result
   FROM job_history
  WHERE queued_at >= $1 AND queued_at < $2 AND assigned_at IS NOT NULL
@@ -789,20 +789,21 @@ type ListJobsForExportParams struct {
 }
 
 type ListJobsForExportRow struct {
-	LeaseID        string
-	Tier           string
-	Repo           string
-	WorkflowRef    string
-	JobName        string
-	GithubJobID    string
-	RequestID      int64
-	RunID          int64
-	GithubQueuedAt string
-	QueuedAt       string
-	StartedAt      string
-	ResultAt       string
-	FinishedAt     string
-	Result         string
+	LeaseID         string
+	Tier            string
+	Repo            string
+	WorkflowRef     string
+	JobName         string
+	GithubJobID     string
+	RequestID       int64
+	RunID           int64
+	GithubQueuedAt  string
+	QueuedAt        string
+	StartedAt       string
+	GithubStartedAt string
+	ResultAt        string
+	FinishedAt      string
+	Result          string
 }
 
 // The jobs assigned in [since, until), with what a trace of the deployment's
@@ -820,7 +821,8 @@ type ListJobsForExportRow struct {
 // identity was never written: started_at is set only when the lease reached
 // busy, so only when GitHub started a job on it. result_at is when billet handled the
 // completion, so a job's runtime as GitHub ran it is result_at less
-// started_at, without the teardown finished_at includes; a completion
+// github_started_at, or started_at where GitHub's is not recorded, without the
+// teardown finished_at includes; a completion
 // redelivered after an outage makes it longer than the job ran.
 func (q *Queries) ListJobsForExport(ctx context.Context, arg ListJobsForExportParams) ([]ListJobsForExportRow, error) {
 	rows, err := q.db.QueryContext(ctx, listJobsForExport, arg.Since, arg.Until, arg.MaxRows)
@@ -843,6 +845,7 @@ func (q *Queries) ListJobsForExport(ctx context.Context, arg ListJobsForExportPa
 			&i.GithubQueuedAt,
 			&i.QueuedAt,
 			&i.StartedAt,
+			&i.GithubStartedAt,
 			&i.ResultAt,
 			&i.FinishedAt,
 			&i.Result,
@@ -1385,7 +1388,8 @@ func (q *Queries) ReadJobStarted(ctx context.Context, leaseID string) (bool, err
 }
 
 const readJobWait = `-- name: ReadJobWait :one
-SELECT tier, github_queued_at, COALESCE(started_at, '') AS started_at, github_started_at, bought_at
+SELECT tier, github_queued_at, COALESCE(started_at, '') AS started_at, github_started_at, bought_at,
+       run_attempt
   FROM job_history WHERE lease_id = $1
 `
 
@@ -1395,10 +1399,12 @@ type ReadJobWaitRow struct {
 	StartedAt       string
 	GithubStartedAt string
 	BoughtAt        string
+	RunAttempt      int64
 }
 
-// The two ends of one job's queue wait, its tier, and when its lease was bought:
-// GitHub's queue time, billet's start and GitHub's, each empty while unrecorded.
+// The two ends of one job's queue wait, its tier, when its lease was bought, and the
+// attempt of its run recorded for it: GitHub's queue time, billet's start and GitHub's,
+// each empty while unrecorded, and an attempt of zero likewise.
 func (q *Queries) ReadJobWait(ctx context.Context, leaseID string) (ReadJobWaitRow, error) {
 	row := q.db.QueryRowContext(ctx, readJobWait, leaseID)
 	var i ReadJobWaitRow
@@ -1408,6 +1414,7 @@ func (q *Queries) ReadJobWait(ctx context.Context, leaseID string) (ReadJobWaitR
 		&i.StartedAt,
 		&i.GithubStartedAt,
 		&i.BoughtAt,
+		&i.RunAttempt,
 	)
 	return i, err
 }

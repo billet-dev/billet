@@ -101,6 +101,12 @@ func (s *JobSummary) Duration() (time.Duration, bool) {
 	return f.Duration()
 }
 
+// Began is when the job began by the rule Wait and Duration count from, and zero where
+// billet has not recorded that it did.
+func (s *JobSummary) Began() time.Time {
+	return startOf(parseStamp(s.GitHubStartedAt), parseStamp(s.StartedAt))
+}
+
 // Cursor is the cursor that continues a list after this job.
 func (s *JobSummary) Cursor() JobCursor { return JobCursor{QueuedAt: s.QueuedAt, LeaseID: s.LeaseID} }
 
