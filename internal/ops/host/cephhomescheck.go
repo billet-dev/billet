@@ -74,8 +74,9 @@ type owedHomeKeys interface {
 // (#1214), whatever the backend now: a key is owed from before it is made until its
 // compute is proved gone and the control plane proved it revoked, so a count that stays up
 // while no workspace runs is a key held for a store this control plane no longer reaches.
-// ADVISORY: it fails nothing, and a ledger it cannot read is said.
-func reportOwedHomeKeys(ctx context.Context, env cli.Env, a owedHomeKeys) {
+// ADVISORY: it fails nothing, and a ledger it cannot read is said. Where the backend is cephfs none is said too: an
+// operator moving a deployment to another volume waits for that line (#2436), and silence would prove nothing.
+func reportOwedHomeKeys(ctx context.Context, env cli.Env, a owedHomeKeys, cephfs bool) {
 	n, err := a.OwedComputeHomes(ctx)
 
 	switch {
@@ -84,6 +85,8 @@ func reportOwedHomeKeys(ctx context.Context, env cli.Env, a owedHomeKeys) {
 	case n > 0:
 		fmt.Fprintf(env.Stdout, "homes    %d home keys owed their revocation: each is revoked once its compute is "+
 			"proved gone, or at once where a restored ledger forgot it, and one held longer is said in the controller's log\n", n)
+	case cephfs:
+		fmt.Fprintln(env.Stdout, "homes    no home key is owed its revocation")
 	}
 }
 
@@ -178,6 +181,19 @@ func reportHomesHostLoss(env cli.Env, loss ceph.HomesHostLoss) {
 	}
 
 	fmt.Fprintf(env.Stdout, "         billet keeps no copy of a home outside this cluster, so losing the cluster loses them\n")
+}
+
+// reportHomesVolume says a homes' volume no deployment has marked, which fails nothing: every volume from before
+// there were markers is one until the controller marks it (#2436).
+func reportHomesVolume(env cli.Env, cfg *config.CephFSHomesConfig, marked bool) {
+	if marked {
+		return
+	}
+
+	fmt.Fprintf(env.Stdout, "homes    volume %s, group %s is not marked as this deployment's yet, so another "+
+		"configured with it would not be refused: the controller marks it on a first home or an hourly sweep, and "+
+		"only while every home there is an owner's its ledger knows (docs/operating/credential-homes.md, One "+
+		"volume for each deployment)\n", cfg.FS, cfg.Group)
 }
 
 // maxHomeKeysNamed bounds how many of one kind of line reportHomeKeys prints.

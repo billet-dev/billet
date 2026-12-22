@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,7 +10,9 @@ import (
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deploymentid"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/store/ceph"
 	"github.com/billet-dev/billet/internal/workspacectl"
 )
@@ -19,13 +22,71 @@ func (h *CephFSHomes) HomeName(owner nodeapi.HomeOwner) string {
 	return h.homes.Name(agentauth.Owner{Org: owner.Org, User: owner.User})
 }
 
-// HomeNames is every home the cluster lists in the homes' group (#1279).
-func (h *CephFSHomes) HomeNames(ctx context.Context) ([]string, error) {
+// HomesListed is every home the cluster lists in the homes' group (#1279), and whether the group holds this
+// deployment's marker (#2436).
+func (h *CephFSHomes) HomesListed(ctx context.Context) (workspacectl.ListedHomes, error) {
+	return h.listed(ctx, h.homes.Claimed)
+}
+
+// ClaimHomes is HomesListed once this deployment's marker is in the homes' group, where every home there is proved
+// its own (#2436).
+func (h *CephFSHomes) ClaimHomes(ctx context.Context, proved func(home string) bool,
+	ready func(context.Context) error,
+) (workspacectl.ListedHomes, error) {
+	return h.listed(ctx, func(ctx context.Context) (ceph.HomesClaims, error) {
+		return h.homes.Claim(ctx, proved, ready)
+	})
+}
+
+// listed is what ask answers of the homes' group, on the one cluster it names.
+func (h *CephFSHomes) listed(ctx context.Context, ask func(context.Context) (ceph.HomesClaims, error)) (
+	workspacectl.ListedHomes, error,
+) {
 	if err := h.conf.ensure(); err != nil {
-		return nil, err
+		return workspacectl.ListedHomes{}, err
 	}
 
-	return h.homes.HomeNames(ctx)
+	ctx, place, err := h.homes.PinWhere(ctx)
+	if err != nil {
+		return workspacectl.ListedHomes{}, err
+	}
+
+	claims, err := ask(ctx)
+
+	switch {
+	case errors.Is(err, ceph.ErrAnotherDeployment):
+		return workspacectl.ListedHomes{}, fmt.Errorf("%w: %w", workspacectl.ErrAnotherDeployment, err)
+	case err != nil:
+		return workspacectl.ListedHomes{}, err
+	}
+
+	return workspacectl.ListedHomes{Place: place, Ours: claims.Ours, Names: claims.Homes}, nil
+}
+
+// HomesVolumeMarked says whether the homes' volume and group cfg names are marked as this deployment's, for `billet
+// check`: ErrAnotherDeployment where another's marker is there, and any other error could not tell. IT ASKS THE LEDGER
+// NOTHING, since a control plane that never started has one bound to no deployment, and a host that holds no identity
+// yet is refused by any marker.
+func HomesVolumeMarked(ctx context.Context, cfg *config.Config) (bool, error) {
+	deployment, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
+
+	switch {
+	case err != nil:
+		return false, err
+	case !found:
+		// AS ITS CONFIGURATION NAMES IT (#2367), or as none: a standby not started yet is its deployment's.
+		deployment = cmp.Or(cfg.Server.DeploymentID, deploymentid.Preflight)
+	}
+
+	homes, err := NewCephFSHomes(*cfg.Server.Workspaces.Homes.CephFS, deployment)
+	if err != nil {
+		return false, err
+	}
+	defer homes.Close()
+
+	listed, err := homes.HomesListed(ctx)
+
+	return listed.Ours, err
 }
 
 // HomeKeys is every key the cluster lists of the home named name (#1279).
@@ -105,7 +166,7 @@ func reportHomeKeys(ctx context.Context, homes workspacectl.HomeKeyLister, a *al
 	ctx, cancel := context.WithTimeout(ctx, homeKeysReportBudget)
 	defer cancel()
 
-	names, err := homes.HomeNames(ctx)
+	listed, err := homes.HomesListed(ctx)
 	if err != nil {
 		return HomeKeysReport{}, err
 	}
@@ -119,16 +180,16 @@ func reportHomeKeys(ctx context.Context, homes workspacectl.HomeKeyLister, a *al
 
 	var out HomeKeysReport
 
-	for i, name := range names {
+	for i, name := range listed.Names {
 		if ctx.Err() != nil {
-			out.Unasked = len(names) - i
+			out.Unasked = len(listed.Names) - i
 
 			break
 		}
 
 		_, proved := ours[name]
 
-		if err := reportHome(ctx, homes, a, name, proved, &out); err != nil {
+		if err := reportHome(ctx, homes, a, listed.Place, name, proved, &out); err != nil {
 			if errors.Is(err, workspacectl.ErrHomeKeysUnlistable) {
 				return HomeKeysReport{}, err
 			}
@@ -140,8 +201,8 @@ func reportHomeKeys(ctx context.Context, homes workspacectl.HomeKeyLister, a *al
 	return out, nil
 }
 
-func reportHome(ctx context.Context, homes workspacectl.HomeKeyLister, a *alloc.Allocator, name string, proved bool,
-	out *HomeKeysReport,
+func reportHome(ctx context.Context, homes workspacectl.HomeKeyLister, a *alloc.Allocator, place, name string,
+	proved bool, out *HomeKeysReport,
 ) error {
 	ctx, cancel := context.WithTimeout(ctx, homeKeysReportBound)
 	defer cancel()
@@ -149,6 +210,10 @@ func reportHome(ctx context.Context, homes workspacectl.HomeKeyLister, a *alloc.
 	listed, err := homes.HomeKeys(ctx, name)
 	if err != nil {
 		return err
+	}
+
+	if listed.Place != place {
+		return fmt.Errorf("its keys were listed at %s, and the homes at %s", listed.Place, place)
 	}
 
 	out.Foreign = append(out.Foreign, listed.Foreign...)
