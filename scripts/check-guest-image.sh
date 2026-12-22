@@ -2187,26 +2187,30 @@ apt_source_faults() {
 	local source=etc/apt/sources.list.d/ubuntu.sources delay=etc/apt/apt.conf.d/90billet-mirrors
 
 	release=$(sed -n 's/^VERSION_CODENAME=//p' "$root/usr/lib/os-release") || return
-	uris=$(chroot "$root" apt-get update --print-uris) || return
+	uris=$(chroot "$root" apt-get -o quiet=0 update --print-uris) || return
 	config=$(chroot "$root" apt-config dump) || return
 	want=$(mktemp -d) || return
 	mkdir -p "$want/etc/apt/sources.list.d" "$want/etc/apt/apt.conf.d" &&
-		"$GATE_DIR/apt-mirrors.sh" "$want" "$release" "$arch" || return
+		"$GATE_DIR/apt-mirrors.sh" "$want" "$release" "$arch" || {
+		rm -rf "$want"
+		return 1
+	}
 	# apt-mirrors.sh writes the last two only where there is more than one mirror to ask.
 	for file in "$source" etc/apt/apt-mirrors.txt "$delay"; do
 		[ -f "$want/$file" ] || continue
 		cmp -s "$want/$file" "$root/$file" || echo "/$file is not what apt-mirrors.sh writes;"
 	done
 	archive=$(sed -n 's,^URIs: \(.*[^/]\)/*$,\1,p' "$want/$source") || return
-	[ -n "$archive" ] || return
 	[ -f "$want/$delay" ] || delay=
 	rm -rf "$want"
+	[ -n "$archive" ] || return
+	archive=$(printf "$archive/dists/%s\n" "$release" "$release-security" "$release-updates")
 
-	uris=$(sed -n "s,^'\(.*\)/dists/[^/]*/InRelease'.*,\1,p" <<<"$uris" |
-		awk '/^mirror|[.\/]ubuntu[.]com[:\/]|[.\/]kernel[.]org[:\/]/' | LC_ALL=C sort -u) || return
-	[ "$uris" = "$archive" ] || echo "apt asks these for Ubuntu, not $archive alone: ${uris//$'\n'/ };"
+	uris=$(sed -n "s,^'\(.*/dists/[^/]*\)/InRelease'.*,\1,p" <<<"$uris" |
+		awk 'tolower($0) ~ /^mirror|[.\/]ubuntu[.]com[:\/]|[.\/]kernel[.]org[:\/]/' | LC_ALL=C sort -u) || return
+	[ "$uris" = "$archive" ] || echo "apt asks for Ubuntu at ${uris//$'\n'/ }, not ${archive//$'\n'/ };"
 	[ -n "$delay" ] || return 0
-	delays=$(awk '/Acquire::Retries::Delay /' <<<"$config") || return
+	delays=$(awk 'tolower($0) ~ /acquire::retries::delay /' <<<"$config") || return
 	[ "$delays" = 'Acquire::Retries::Delay "false";' ] ||
 		echo "the delay before a retry is not off: ${delays//$'\n'/ };"
 }

@@ -112,14 +112,17 @@ func TestTheGateHoldsTheImagesAptSourceToOneMirrorFirst(t *testing.T) {
 	// The image's apt, answering for a filesystem no chroot could run: the repositories of
 	// its files, less what a case adds, and the settings of its fragments.
 	const apt = `chroot() {
-	[ -z "${APT_FAILS:-}" ] || return 100
-	case "$2" in
-	apt-get)
-		sed -n "s,^URIs: \\(.*[^/]\\)/*$,'\\1/dists/noble/InRelease' x 0,p" "$1/etc/apt/sources.list.d/ubuntu.sources"
+	[ "${APT_FAILS:-}" != "$2" ] || return 100
+	case "${*:2}" in
+	"apt-get -o quiet=0 update --print-uris")
+		for suite in noble noble-updates noble-security; do
+			sed -n "s,^URIs: \\(.*[^/]\\)/*$,'\\1/dists/$suite/InRelease' x 0,p" "$1/etc/apt/sources.list.d/ubuntu.sources"
+		done
 		echo "'https://packages.microsoft.com/ubuntu/24.04/prod/dists/noble/InRelease' x 0"
 		cat "$1/asks"
 		;;
-	apt-config) cat "$1"/etc/apt/apt.conf.d/* ;;
+	"apt-config dump") cat "$1"/etc/apt/apt.conf.d/* ;;
+	*) return 100 ;;
 	esac
 }
 `
@@ -167,8 +170,10 @@ func TestTheGateHoldsTheImagesAptSourceToOneMirrorFirst(t *testing.T) {
 			t.Errorf("the gate refuses the build's own %s source: %s", arch, got)
 		}
 
-		if out, err := run(t, image(t, arch), arch, "APT_FAILS=1"); err == nil {
-			t.Errorf("the gate answered %q for an %s image whose apt answers nothing", out, arch)
+		for _, command := range []string{"apt-get", "apt-config"} {
+			if out, err := run(t, image(t, arch), arch, "APT_FAILS="+command); err == nil {
+				t.Errorf("the gate answered %q for an %s image whose %s fails", out, arch, command)
+			}
 		}
 	}
 
@@ -185,13 +190,16 @@ func TestTheGateHoldsTheImagesAptSourceToOneMirrorFirst(t *testing.T) {
 			"etc/apt/apt-mirrors.txt", "http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n" + billetMirrors, "apt-mirrors.txt is not",
 		},
 		"another archive": {
-			"asks", "'https://mirrors.edge.kernel.org:443/ubuntu/dists/noble/InRelease' x 0\n", "alone: https://mirrors.edge.kernel.org:443/ubuntu mirror+file:/etc/apt/apt-mirrors.txt;",
+			"asks", "'https://mirrors.edge.kernel.org:443/ubuntu/dists/noble/InRelease' x 0\n", "at https://mirrors.edge.kernel.org:443/ubuntu/",
 		},
 		"the security pocket": {
-			"asks", "'http://security.ubuntu.com/ubuntu/dists/noble-security/InRelease' x 0\n", "alone: http://security.ubuntu.com/ubuntu mirror+file:/etc/apt/apt-mirrors.txt;",
+			"asks", "'http://security.UBUNTU.com/ubuntu/dists/noble-security/InRelease' x 0\n", "at http://security.UBUNTU.com/ubuntu/",
+		},
+		"another release": {
+			"asks", "'mirror+file:/etc/apt/apt-mirrors.txt/dists/jammy/InRelease' x 0\n", "at mirror+file:/etc/apt/apt-mirrors.txt/dists/jammy ",
 		},
 		"the delay on for apt-get": {
-			"etc/apt/apt.conf.d/zz-later", "Binary::apt-get::Acquire::Retries::Delay \"true\";\n", "delay before a retry is not off",
+			"etc/apt/apt.conf.d/zz-later", "Binary::apt-get::Acquire::Retries::delay \"true\";\n", "delay before a retry is not off",
 		},
 		"the delay on": {"etc/apt/apt.conf.d/zz-later", "Acquire::Retries::Delay \"true\";\n", "delay before a retry is not off"},
 	} {
