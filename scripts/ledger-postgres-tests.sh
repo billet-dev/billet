@@ -47,16 +47,25 @@ for t in "${tests[@]}"; do
 		echo "ledger-postgres-tests: $t did not pass: renamed, gone or skipped" >&2
 		missing=1
 	# AND WAS HANDED A SERVER, as the helper logs it: a test with a SQLite case too passes without its PostgreSQL one.
-	elif ! grep -E -- "^ +[a-z_]+_test\.go:[0-9]+: $t has a PostgreSQL ledger\$" "$log" >/dev/null; then
+	elif ! grep -E -- "^ +.*_test\.go:[0-9]+: $t has a PostgreSQL ledger\$" "$log" >/dev/null; then
 		echo "ledger-postgres-tests: $t passed without a PostgreSQL ledger" >&2
 		missing=1
 	fi
 done
 # NOTHING HERE MAY SKIP, a subtest included, whose parent passes all the same.
-if grep -E -- '^ *--- SKIP: ' "$log" >&2; then
+skipped=0
+grep -E -- '^ *--- SKIP: ' "$log" >&2 || skipped=$?
+case "$skipped" in
+1) ;;
+0)
 	echo "ledger-postgres-tests: the tests above skipped" >&2
 	missing=1
-fi
+	;;
+*)
+	echo "ledger-postgres-tests: could not tell whether a test skipped" >&2
+	missing=1
+	;;
+esac
 [ "$missing" -eq 0 ] || exit 1
 
 echo "ledger-postgres-tests: all ${#tests[@]} passed"

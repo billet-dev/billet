@@ -88,8 +88,8 @@ func TestTheListOfPostgresTestsNamesTests(t *testing.T) {
 
 // requirePostgresSchema IS THE ONE ROUTE TO A SERVER, AND REFUSES AN UNLISTED TEST BEFORE IT CAN SKIP (#2414), which
 // is what makes requireListed's refusal complete: in this package's test files, external ones included, nothing else
-// names the DSN's variable, or its constant except to word a failure, and nothing asks ledgertest for a PostgreSQL
-// ledger.
+// names the DSN's variable, the variable that lets a job without a server skip, or the DSN's constant except to word
+// a failure, and nothing asks ledgertest for a PostgreSQL ledger.
 func TestOneHelperHandsOutThePostgresServer(t *testing.T) {
 	t.Parallel()
 
@@ -100,7 +100,11 @@ func TestOneHelperHandsOutThePostgresServer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var helper *ast.FuncDecl
+	var (
+		helper *ast.FuncDecl
+		// Outside any function: the constant's own declaration, once, and no alias of it.
+		constants, literals int
+	)
 
 	for _, file := range files {
 		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
@@ -126,9 +130,12 @@ func TestOneHelperHandsOutThePostgresServer(t *testing.T) {
 			ast.Inspect(decl, func(n ast.Node) bool {
 				switch n := n.(type) {
 				case *ast.BasicLit:
-					if n.Kind == token.STRING && strings.Contains(n.Value, "BILLET_TEST_POSTGRES_DSN") &&
-						within != "postgresbackend_test.go" {
-						t.Errorf("%s names the PostgreSQL server's variable, past requirePostgresSchema", within)
+					switch {
+					case n.Kind != token.STRING || !strings.Contains(n.Value, "BILLET_TEST_POSTGRES"):
+					case within == "postgresbackend_test.go" && n.Value == `"BILLET_TEST_POSTGRES_DSN"`:
+						literals++
+					case within != "requirePostgresSchema":
+						t.Errorf("%s names %s, past requirePostgresSchema", within, n.Value)
 					}
 				case *ast.SelectorExpr:
 					if n.Sel.Name == "PostgresDSN" {
@@ -136,8 +143,11 @@ func TestOneHelperHandsOutThePostgresServer(t *testing.T) {
 					}
 				case *ast.Ident:
 					// EVERY MENTION, an alias of it included; withSearchPath words a failure with it.
-					if n.Name == "postgresDSNEnv" && !slices.Contains([]string{"postgresbackend_test.go",
-						"requirePostgresSchema", "withSearchPath"}, within) {
+					switch {
+					case n.Name != "postgresDSNEnv" || within == "requirePostgresSchema" || within == "withSearchPath":
+					case within == "postgresbackend_test.go":
+						constants++
+					default:
 						t.Errorf("%s names postgresDSNEnv, past requirePostgresSchema", within)
 					}
 				}
@@ -145,6 +155,11 @@ func TestOneHelperHandsOutThePostgresServer(t *testing.T) {
 				return true
 			})
 		}
+	}
+
+	if constants != 1 || literals != 1 {
+		t.Errorf("outside its functions postgresbackend_test.go names postgresDSNEnv %d times and its variable %d; want "+
+			"the constant's declaration alone", constants, literals)
 	}
 
 	if helper == nil {
@@ -162,8 +177,11 @@ func TestOneHelperHandsOutThePostgresServer(t *testing.T) {
 		}
 
 		ast.Inspect(stmt, func(n ast.Node) bool {
-			if id, ok := n.(*ast.Ident); ok && id.Name == "postgresDSNEnv" {
-				t.Fatal("requirePostgresSchema reads the server's variable before requireListed refuses an unlisted test")
+			id, isIdent := n.(*ast.Ident)
+			lit, isLiteral := n.(*ast.BasicLit)
+
+			if isIdent && id.Name == "postgresDSNEnv" || isLiteral && strings.Contains(lit.Value, "BILLET_TEST_POSTGRES") {
+				t.Fatal("requirePostgresSchema reads the environment before requireListed refuses an unlisted test")
 			}
 
 			return true
