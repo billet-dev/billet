@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	storecontract "github.com/billet-dev/billet/internal/store"
@@ -172,8 +173,73 @@ func TestAMappingOfAnotherClusterIsNotTheVolume(t *testing.T) {
 				return
 			}
 
+			// NOR THE ONE A HELD ROOT'S DISCARD WOULD FORCE FROM ITS HOST, dropping what that cluster was not written.
+			if _, err := c.heldRootDevice(t.Context(), "v", 0); !tc.found &&
+				(err == nil || !strings.Contains(err.Error(), "cluster")) {
+				t.Errorf("heldRootDevice = %v, want it refused for its cluster", err)
+			}
+
 			if _, mapped, err := c.originRow(t.Context(), "v"); (err == nil) != tc.found || mapped != tc.found {
 				t.Errorf("originRow = %t, %v; want it found %t", mapped, err, tc.found)
+			}
+		})
+	}
+}
+
+// NOR IS IT A WORKSPACE'S OR A RESUMED ROOT'S (#2398), though its pool, its name and its image's id all agree, as a
+// cluster restored from another's copy, or two whose ids collide, would have them.
+func TestAWorkspaceMappingOfAnotherClusterIsRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, declared, mappedFrom string
+		found                      bool
+	}{
+		{"the declared cluster's", pinFSIDA, pinFSIDA, true},
+		{"another's", pinFSIDA, pinFSIDB, false},
+		{"none declared", "", pinFSIDB, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			sysfs := t.TempDir()
+
+			dir := filepath.Join(sysfs, "bus", "rbd", "devices", "5")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			for attr, value := range map[string]string{"pool": "billet-cache", "pool_ns": "", "name": "v",
+				"current_snap": "-", "client_id": "client42", "image_id": "d1d1", "cluster_fsid": tc.mappedFrom} {
+				if err := os.WriteFile(filepath.Join(dir, attr), []byte(value+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cfg := valid()
+			cfg.FSID = tc.declared
+
+			c, err := New(cfg, WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"), withSysfs(sysfs),
+				withRunner(func(context.Context, string, []string) ([]byte, error) {
+					return []byte(`{"name":"v","id":"d1d1","size":1073741824,"features":["layering"]}`), nil
+				}))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// THE FAKE RUNNER'S MONITOR MAP IS OF ITS OWN CLUSTER; this one answers the declared.
+			c.readMonMap = func(context.Context) ([]byte, error) {
+				return fmt.Appendf(nil, `{"fsid":%q,"mons":[{"name":"a","public_addrs":{"addrvec":[{"type":"v2",`+
+					`"addr":"10.0.0.1:3300"}]}}]}`, pinFSIDA), nil
+			}
+
+			mapped, err := c.mappingsOfThisImage(t.Context(), "billet-cache/v", "v")
+			if (err == nil) != tc.found || (len(mapped) == 1) != tc.found {
+				t.Errorf("mappingsOfThisImage = %+v, %v; want it found %t", mapped, err, tc.found)
+			}
+
+			if err != nil && !strings.Contains(err.Error(), "mapped from the cluster "+bounded(tc.mappedFrom)) {
+				t.Errorf("mappingsOfThisImage = %v, want it refused for its cluster", err)
 			}
 		})
 	}

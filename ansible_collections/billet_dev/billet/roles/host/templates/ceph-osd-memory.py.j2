@@ -32,6 +32,8 @@ import time
 # the role rendered it, in bytes as `config dump` reports it.
 TARGET = "{{ (billet_ceph_osd_memory_target_gib | int) * 1073741824 }}"
 NAMES = ("osd_memory_target", "osd_memory_target_autotune")
+# The cluster billet_config declares (node.ceph.fsid, #2398), "" for none.
+DECLARED = {{ billet_ceph_declared_fsid | to_json }}
 PASSES = 3
 PAUSE = 2
 
@@ -59,7 +61,17 @@ def section(held, name):
     return [e["value"] for e in held if not narrower(e) and e["name"] == name]
 
 
+def hold_declared():
+    # AT EVERY PASS, so a ceph.conf changed after the converge moves none of these writes to another cluster.
+    if DECLARED:
+        reached = ceph("fsid").strip()
+        if reached != DECLARED:
+            sys.exit("billet-ceph-osd-memory: the cluster reached is %s, not %s, which node.ceph.fsid declares: "
+                     "nothing on it was changed" % (reached or "unnamed", DECLARED))
+
+
 def one_pass(write=True):
+    hold_declared()
     held = settings()
     actions = []
     if section(held, "osd_memory_target_autotune") != ["false"]:

@@ -49,6 +49,21 @@
           ansible.builtin.set_fact:
             billet_gate_ceph: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/host/tasks/ceph.yml') | from_yaml }}"
 
+        - name: Read the restored cluster's start
+          ansible.builtin.set_fact:
+            billet_gate_restored: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/host/tasks/ceph-restored-start.yml') | from_yaml }}"
+
+        - name: A restored cluster is compared before any daemon or store of it is touched
+          ansible.builtin.assert:
+            that:
+              - billet_gate_restored[1].name == "Name the cluster this host's ceph.conf names"
+              - billet_gate_restored[2].name == 'Refuse to start a restored cluster other than the declared one'
+              - billet_gate_restored[2]['ansible.builtin.assert'].that == 'billet_ceph_restored_fsid == billet_ceph_declared_fsid'
+              - billet_gate_restored[2].when == 'billet_ceph_declared_fsid | length > 0'
+              - billet_gate_restored[2].ignore_errors is not defined
+              - "'ansible.builtin.slurp' in billet_gate_restored[0]"
+            fail_msg: "ceph-restored-start.yml begins {{ billet_gate_restored[:3] }}"
+
         - name: Name ceph.yml's tasks, and the bootstrap block's
           ansible.builtin.set_fact:
             billet_gate_names: "{{ billet_gate_ceph | map(attribute='name') | list }}"

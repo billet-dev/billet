@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -76,8 +77,11 @@ func TestANodeStartsOnlyOnTheClusterItDeclares(t *testing.T) {
 				t.Fatalf("OpenNode = %v, want refused for its cluster %t", err, tc.refused)
 			}
 
-			if left := entries(t, state); (len(left) == 0) != tc.refused {
-				t.Errorf("the start recorded %v, refused %t", left, tc.refused)
+			// WHAT GOES ON HAS RECORDED THAT IT RAN, whatever this machine then lacks to run a microVM; what is
+			// refused has recorded nothing.
+			left := entries(t, state)
+			if tc.refused && len(left) != 0 || !tc.refused && !slices.Contains(left, "endings.json") {
+				t.Errorf("the start recorded %v (%v), refused %t", left, err, tc.refused)
 			}
 		})
 	}

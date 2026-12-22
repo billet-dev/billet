@@ -100,6 +100,9 @@
                   held = json.load(f)
               stale = {'section': 'osd', 'name': 'osd_memory_target', 'value': '182725545984',
                        'mask': 'host:ubuntu-01'}
+              if args == ['fsid']:
+                  print(os.environ.get('BILLET_GATE_REACHED', ''))
+                  sys.exit(0)
               if args[:2] == ['config', 'dump']:
                   # A PASS UNDER WAY publishes its stale target at the read the case
                   # names, or, for a writer that never stops, at every read.
@@ -253,6 +256,41 @@
               calls:
                 - config dump --format json
                 - config dump --format json
+            - name: the declared cluster
+              target_gib: 16
+              declared: 3ca15a40-d93c-4e23-8289-ff75d0d39b85
+              reached: 3ca15a40-d93c-4e23-8289-ff75d0d39b85
+              reported: false
+              systemctl:
+                - restart billet-ceph-osd-memory.service
+                - enable --now billet-ceph-osd-memory.timer
+              dump:
+                - {section: osd, name: osd_memory_target_autotune, value: "false", mask: ""}
+                - {section: osd, name: osd_memory_target, value: "17179869184", mask: ""}
+              calls:
+                - fsid
+                - config dump --format json
+                - fsid
+                - config dump --format json
+            # ceph.conf CHANGED AFTER THE CONVERGE: the timer's run reads and writes nothing
+            # of the cluster it now reaches.
+            - name: another cluster at the timer's run
+              target_gib: 16
+              declared: 3ca15a40-d93c-4e23-8289-ff75d0d39b85
+              reached: 3ca15a40-d93c-4e23-8289-ff75d0d39b85
+              moved: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb
+              systemctl:
+                - restart billet-ceph-osd-memory.service
+                - enable --now billet-ceph-osd-memory.timer
+              dump:
+                - {section: osd, name: osd_memory_target_autotune, value: "false", mask: ""}
+                - {section: osd, name: osd_memory_target, value: "17179869184", mask: ""}
+              calls:
+                - fsid
+                - config dump --format json
+                - fsid
+                - config dump --format json
+                - fsid
             - name: Ceph turned off
               target_gib: 16
               ceph: false

@@ -603,12 +603,29 @@ func (c *Client) MappedDevice(ctx context.Context, volume storecontract.Volume) 
 		volume.Handle, bounded(volume.Device))
 }
 
-// rowsDeclared refuses mappings the kernel does not say are of the cluster c's configuration declares (node.ceph.fsid,
-// #2398): one made while the configuration named another cluster outlives it, under the same pool and image name,
-// and its device's bytes are that cluster's. A client that declares none asks nothing.
+// rowsDeclared refuses mappings that are not of the cluster c's configuration declares (mappingDeclared).
 func (c *Client) rowsDeclared(rows []mappedDevice) error {
+	for _, row := range rows {
+		if err := c.mappingDeclared(row.ID); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// mappingDeclared refuses rbd device id unless the kernel says it is mapped from the cluster c's configuration declares
+// (node.ceph.fsid, #2398): a mapping made while the configuration named another cluster outlives it, under the same
+// pool, image name and even image id, and its device's bytes are that cluster's. A client that declares none asks
+// nothing.
+func (c *Client) mappingDeclared(id string) error {
 	if c.cfg.FSID == "" {
 		return nil
+	}
+
+	if id == "" || strings.Trim(id, "0123456789") != "" {
+		return fmt.Errorf("ceph: an rbd device is listed as %s, no id, so which cluster it is mapped from cannot be "+
+			"told", bounded(id))
 	}
 
 	read := c.readSysfs
@@ -616,21 +633,14 @@ func (c *Client) rowsDeclared(rows []mappedDevice) error {
 		read = os.ReadFile
 	}
 
-	for _, row := range rows {
-		if row.ID == "" || strings.Trim(row.ID, "0123456789") != "" {
-			return fmt.Errorf("ceph: %s listed %s without its id, so which cluster it is mapped from cannot be told",
-				c.bin, bounded(row.Name))
-		}
+	raw, err := read(filepath.Join(cmp.Or(c.sysfs, "/sys"), "bus", "rbd", "devices", id, "cluster_fsid"))
+	if err != nil {
+		return fmt.Errorf("ceph: read which cluster rbd device %s is mapped from: %w", id, err)
+	}
 
-		raw, err := read(filepath.Join(cmp.Or(c.sysfs, "/sys"), "bus", "rbd", "devices", row.ID, "cluster_fsid"))
-		if err != nil {
-			return fmt.Errorf("ceph: read which cluster %s is mapped from: %w", bounded(row.Device), err)
-		}
-
-		if fsid := strings.TrimSpace(string(raw)); fsid != c.cfg.FSID {
-			return fmt.Errorf("ceph: %s is %s mapped from the cluster %s, not the one node.ceph.fsid declares, %s",
-				bounded(row.Device), bounded(row.Name), bounded(fsid), c.cfg.FSID)
-		}
+	if fsid := strings.TrimSpace(string(raw)); fsid != c.cfg.FSID {
+		return fmt.Errorf("ceph: rbd device %s is mapped from the cluster %s, not the one node.ceph.fsid declares, %s",
+			id, bounded(fsid), c.cfg.FSID)
 	}
 
 	return nil
