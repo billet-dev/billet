@@ -759,6 +759,7 @@ def main(argv):
         # A FAILURE SAID UNDER THE HARD STOP AGAIN, as every other one is.
         signal.setitimer(signal.ITIMER_REAL, GRACE or 60)
         print(f"fetch-image-sources: could not index what was fetched: {e}", file=sys.stderr)
+        progress_said()
         return 1
     # THE WORK IS DONE AND WRITTEN: saying so is best-effort, and an output nobody
     # drains ends it as a success rather than holding it.
