@@ -142,6 +142,10 @@ func TestLiveAForgottenCephFSKeyIsRevoked(t *testing.T) {
 	owner, stranger := liveOwner(t), liveOwner(t)
 	keys := []liveKey{{mine, owner, liveCephComputeOwner}, {theirs, stranger, liveCephComputeHeld}}
 
+	// THE ONLY TWO HOMES THIS RUN REMOVES, named before either is made.
+	t.Logf("HOMES OF THIS RUN in %s/%s: %s %s", cephCfg.FS, cephCfg.Group, mine.homes.Name(owner),
+		theirs.homes.Name(stranger))
+
 	t.Cleanup(func() { settleLiveKeys(t, keys) })
 
 	clock := &tokenClock{t: time.Now()}
