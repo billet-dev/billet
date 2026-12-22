@@ -15,14 +15,31 @@ import (
 // forgot is found and owed its revocation.
 type HomeKeyLister interface {
 	HomeRevoker
-	// HomeNames is every home the store lists, whosever each is.
-	HomeNames(ctx context.Context) ([]string, error)
 	// HomeName is the name this deployment gives owner's home: what proves a listed home is its own.
 	HomeName(owner nodeapi.HomeOwner) string
+	// HomesListed is every home the store lists, whosever each is, and whose it says they are;
+	// ErrAnotherDeployment where it says another's.
+	HomesListed(ctx context.Context) (ListedHomes, error)
+	// ClaimHomes is HomesListed once the store was told its homes are this deployment's, which it is, just after
+	// ready allows it, only where no deployment has said so and every home there is one proved says is ours.
+	ClaimHomes(ctx context.Context, proved func(home string) bool, ready func(context.Context) error) (ListedHomes, error)
 	// HomeKeys is every key the store lists of the home named name. ErrHomeKeysUnlistable is a store
 	// that lets this control plane list none.
 	HomeKeys(ctx context.Context, name string) (HomeKeys, error)
 }
+
+// ListedHomes is a homes' store's one listing.
+type ListedHomes struct {
+	// Place is where they were listed, in Where's terms.
+	Place string
+	// Ours says the store says its homes are this deployment's.
+	Ours  bool
+	Names []string
+}
+
+// ErrAnotherDeployment is a homes' store another deployment said is its own, where nothing is given, removed or
+// swept (#2436).
+var ErrAnotherDeployment = errors.New("workspacectl: another deployment keeps its homes in this deployment's store")
 
 // HomeKeys is one home's keys as its store lists them.
 type HomeKeys struct {
@@ -58,6 +75,8 @@ type homeKeySweep struct {
 	// next is when a sweep begins, and names the homes this one has yet to list.
 	next  time.Time
 	names []string
+	// place is where they were listed, and where each one's keys must be.
+	place string
 	// owners are the owners whose homes are proved this deployment's, by their homes' names.
 	owners map[string]alloc.HomeOwner
 	// unread, unproved, unprovedKeys, uncertain and foreign are what this sweep could not settle.
@@ -92,6 +111,11 @@ func (c *Controller) sweepHomeKeys(ctx context.Context) error {
 		if err := c.beginHomeKeys(ctx, l, s); err != nil {
 			return err
 		}
+	} else if err := c.homesStillOurs(ctx, l, s); err != nil {
+		// WHAT IS LEFT OF A SWEEP BEGUN BEFORE another deployment's marker, or at another store, is not swept.
+		*s = homeKeySweep{next: c.now().Add(homeKeysAgain)}
+
+		return fmt.Errorf("no more homes' keys were swept: %w", err)
 	}
 
 	var errs []error
@@ -126,24 +150,45 @@ func (c *Controller) sweepHomeKeys(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// beginHomeKeys lists the homes, and then reads the owners that prove which are this deployment's.
+// beginHomeKeys reads the owners that prove which homes are this deployment's, and lists the homes. NOTHING IS SWEPT
+// WHERE ANOTHER DEPLOYMENT KEEPS ITS HOMES (#2436), or where that could not be told. This is also what marks a store
+// whose homes were given before there were markers, once the ledger proves them all.
 func (c *Controller) beginHomeKeys(ctx context.Context, l HomeKeyLister, s *homeKeySweep) error {
 	ctx, cancel := context.WithTimeout(ctx, homeKeysBound)
 	defer cancel()
-
-	names, err := l.HomeNames(ctx)
-	if err != nil {
-		return fmt.Errorf("whether the ledger forgot any home's key could not be told: %w", err)
-	}
 
 	owners, err := c.alloc.HomeOwners(ctx)
 	if err != nil {
 		return err
 	}
 
-	s.names, s.owners = names, HomesOf(l, owners)
+	ours := HomesOf(l, owners)
+
+	listed, err := l.ClaimHomes(ctx, func(home string) bool {
+		_, proved := ours[home]
+
+		return proved
+	}, c.alloc.HoldsClaim)
+	if err != nil {
+		return fmt.Errorf("whether the ledger forgot any home's key could not be told: %w", err)
+	}
+
+	s.names, s.place, s.owners = listed.Names, listed.Place, ours
 
 	return nil
+}
+
+// homesStillOurs is nil while the store s was begun at is the one listed now, and no other deployment's.
+func (c *Controller) homesStillOurs(ctx context.Context, l HomeKeyLister, s *homeKeySweep) error {
+	ctx, cancel := context.WithTimeout(ctx, homeKeysBound)
+	defer cancel()
+
+	listed, err := l.HomesListed(ctx)
+	if err == nil && listed.Place != s.place {
+		err = fmt.Errorf("the homes are at %s now, and the sweep began at %s", listed.Place, s.place)
+	}
+
+	return err
 }
 
 // HomesOf is owners by the name l gives each one's home.
@@ -173,6 +218,11 @@ func (c *Controller) sweepHome(ctx context.Context, l HomeKeyLister, s *homeKeyS
 
 	if len(listed.Keys) == 0 {
 		return nil
+	}
+
+	// NEVER A KEY OF ANOTHER STORE, which was not told these homes are ours.
+	if listed.Place != s.place {
+		return fmt.Errorf("its keys were listed at %s, and the homes at %s", listed.Place, s.place)
 	}
 
 	owner, ours := s.owners[name]
