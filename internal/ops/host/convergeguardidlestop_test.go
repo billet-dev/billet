@@ -171,6 +171,14 @@ func TestAnEarlierBootsRecordIsSpentPastItsLanding(t *testing.T) {
 		refused(t, stage(t, thisBoot, "86400.00"), prepareRefused, 2, "may yet stop this host")
 	})
 
+	// NO RECORD IS NO STOP, on a host just booted as on any other.
+	t.Run("no record, just booted", func(t *testing.T) {
+		f := newGuardFixture(t)
+		managedScript(t, f, "v0.10.0")
+		upFor(t, "5.00")
+		mustOutcome(t, runPrepare(t, "--holder", "ci-1", "--validate"), prepareAcquired)
+	})
+
 	t.Run("up for who knows how long", func(t *testing.T) {
 		for _, says := range []string{"5.0.0", "soon", "-5.00", "9m0.00", "3600"} {
 			refused(t, stage(t, earlierBoot, says), prepareUnknown, 3, "how long this host has been up could not be read")

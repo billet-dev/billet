@@ -784,6 +784,13 @@ func TestPlanRefusesTheIdleStopRecordsDirectoryAsTheServers(t *testing.T) {
 	if !strings.Contains(joined, "state_dir is "+deploy.IdleStopDir+", which "+deploy.ServerUnitName+" keeps for") {
 		t.Fatalf("a server configured in the idle stop's record's directory:\n%s", joined)
 	}
+
+	// THE REMEDY OFFERS THE SERVER'S OWN DIRECTORY ALONE, never the one just refused.
+	for _, r := range plan.Refusals {
+		if strings.Contains(r.What, deploy.IdleStopDir) && r.Remedy != "set state_dir to /var/lib/billet/server" {
+			t.Errorf("the refusal's remedy is %q", r.Remedy)
+		}
+	}
 }
 
 // AND A UNIT THAT DECLARES NO DIRECTORY IS UNCERTAINTY, not permission.
