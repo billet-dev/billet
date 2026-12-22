@@ -499,7 +499,7 @@ func TestAnIdleStopIsAssembledOnlyWhereNothingStaysOnItsHost(t *testing.T) {
 	access := func(context.Context, string) (func() error, *wirecert.AuthorityLock, error) { return nil, nil, nil }
 	good := func() *config.Config {
 		return &config.Config{
-			Server: &config.ServerConfig{Jobs: new(false), IdentityDir: idlestopmark.Dir, Browsers: &config.BrowsersConfig{
+			Server: &config.ServerConfig{Jobs: new(false), IdentityDir: idlestopmark.ServerDir, Browsers: &config.BrowsersConfig{
 				Contexts: &config.BrowserContextsConfig{
 					Store: config.BrowserContextStore{S3: &config.ObjectStoreS3{Bucket: "ctx", Region: "us-west-2"}},
 				},
@@ -529,19 +529,19 @@ func TestAnIdleStopIsAssembledOnlyWhereNothingStaysOnItsHost(t *testing.T) {
 	elsewhere := good()
 	elsewhere.Server.IdentityDir = "/srv/billet/server"
 
-	if why := idleStopRefusal(elsewhere, Host{IdleStopAccess: access}); !strings.Contains(why, "where the converge guard") {
+	if why := idleStopRefusal(elsewhere, Host{IdleStopAccess: access}); !strings.Contains(why, "away from /var/lib/billet/server") {
 		t.Errorf("a control plane keeping its identity elsewhere: %q, want refused", why)
 	}
 
-	if config.PackagedServerDir != idlestopmark.Dir {
-		t.Errorf("config holds a wake to %s and the guard looks in %s", config.PackagedServerDir, idlestopmark.Dir)
+	if config.PackagedServerDir != idlestopmark.ServerDir {
+		t.Errorf("config holds a wake to %s and the record to %s", config.PackagedServerDir, idlestopmark.ServerDir)
 	}
 
 	// THE PACKAGED DIRECTORY HOWEVER SPELLED is where the guard looks, as marksFor keeps it there.
 	spelled := good()
-	spelled.Server.IdentityDir = idlestopmark.Dir + "/"
+	spelled.Server.IdentityDir = idlestopmark.ServerDir + "/"
 
-	if why := idleStopRefusal(spelled, Host{IdleStopAccess: access}); strings.Contains(why, "where the converge guard") {
+	if why := idleStopRefusal(spelled, Host{IdleStopAccess: access}); strings.Contains(why, "away from /var/lib/billet/server") {
 		t.Errorf("the packaged identity directory with a trailing slash: %q, want admitted there", why)
 	}
 

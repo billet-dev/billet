@@ -97,7 +97,7 @@ func (c *IdleStopConfig) AfterDuration() (time.Duration, error) {
 }
 
 // PackagedServerDir is the packaged server's identity directory, the one an idle stop is taken from:
-// the converge guard reads no configuration, so it looks for the stop's record there alone (#2329).
+// the converge guard reads no configuration, so it reads the packaged server's record alone (#2329).
 const PackagedServerDir = "/var/lib/billet/server"
 
 // IdleWakeStoreRefusals says why what a host that stops idle leaves behind could stay on it,
@@ -154,8 +154,8 @@ func (c *Config) validateIdleStop() []error {
 		errs = append(errs, c.IdleWakeStoreRefusals()...)
 
 		if filepath.Clean(c.Server.IdentityDir) != PackagedServerDir {
-			errs = append(errs, fmt.Errorf("server.idle_stop.wake needs the identity directory to be %s, where the "+
-				"converge guard looks for an idle stop under way", PackagedServerDir))
+			errs = append(errs, fmt.Errorf("server.idle_stop.wake needs the identity directory to be %s, the "+
+				"packaged server's, whose record of an idle stop is the one the converge guard reads", PackagedServerDir))
 		}
 	}
 

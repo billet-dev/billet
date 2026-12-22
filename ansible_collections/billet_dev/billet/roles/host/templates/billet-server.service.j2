@@ -104,7 +104,9 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 CapabilityBoundingSet=
 ReadOnlyPaths=/etc/billet
-ReadWritePaths="{{ billet_candidate_server_state_dir }}"
+# The idle stop's record is in a directory of its own, off the state volume (#2413);
+# optional, since a server without it takes no idle stop and runs.
+ReadWritePaths="{{ billet_candidate_server_state_dir }}" -/var/lib/billet/idle-stop
 # The controller's claim record, which the sealing key commands read (#1530); the
 # server's alone, beside the node's billet/registration.
 RuntimeDirectory=billet/server

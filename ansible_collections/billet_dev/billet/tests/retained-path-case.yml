@@ -7,7 +7,7 @@
     billet_upgrade_manifest: {inputs: []}
     billet_service_user: billet
     billet_service_group: billet
-    billet_configured_server_state_dir: ''
+    billet_configured_server_state_dir: "{{ billet_gate_path_case.server | default('') }}"
     billet_effective_config: "{{ {'node': {'state_dir': billet_gate_path_case.node}} }}"
     billet_gate_path_refused: false
 
