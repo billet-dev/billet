@@ -63,6 +63,7 @@ deploy/scripts/preremove.sh	internal/ops/host
 docs/_static/examples/jobs-show.html	internal/ops/fleetops
 docs/_static/examples/jobs-site/	internal/ops/fleetops
 docs/_templates/footer.html	scripts/mknotices
+docs/deploying/aws-lambda-microvm.md	internal/workspacectl
 docs/deploying/many-deployments.md	internal/e2e
 docs/operating/compatibility.md	scripts
 docs/operating/edge.md	internal/edge

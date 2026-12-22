@@ -116,10 +116,17 @@ func evaluate(ctx context.Context, c cdpCaller, session, expr string, out any) e
 
 // evaluateIn is evaluate in the execution context contextID, or the page's own for 0.
 func evaluateIn(ctx context.Context, c cdpCaller, session string, contextID int64, expr string, out any) error {
-	params := map[string]any{"expression": expr, "returnByValue": true, "awaitPromise": true}
+	params := map[string]any{"expression": expr}
 	if contextID != 0 {
 		params["contextId"] = contextID
 	}
+
+	return evaluateWith(ctx, c, session, params, out)
+}
+
+// evaluateWith is evaluate by params, Runtime.evaluate's own.
+func evaluateWith(ctx context.Context, c cdpCaller, session string, params map[string]any, out any) error {
+	params["returnByValue"], params["awaitPromise"] = true, true
 
 	var raw struct {
 		Result struct {
