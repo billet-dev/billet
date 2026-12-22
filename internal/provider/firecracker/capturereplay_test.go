@@ -611,3 +611,62 @@ func TestACaptureIsSaidNeverToBeMadeOnlyOnProof(t *testing.T) {
 		})
 	}
 }
+
+// A CAPTURE ASKED AGAIN OF A RECORD NAMING NO STORE READS WHAT ITS GENERATION CARRIES BOUND (#2397), once, and reads
+// nothing where the store cannot be bound.
+func TestALegacyCaptureAskedAgainReadsItsComponentsBound(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	_, vmm := h.launchGolden(t)
+
+	if _, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope); err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+
+	quietOnceCaptured(h, vmm)
+
+	j := h.p.jailFor(theInstance)
+
+	res, err := resourcesOf(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res.RootStore = ""
+	if err := h.p.writeResources(j, res); err != nil {
+		t.Fatal(err)
+	}
+
+	h.disk.mu.Lock()
+	before := len(h.disk.componentsBound)
+	h.disk.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(t.Context(), replayWait)
+	defer cancel()
+
+	if _, err := h.p.Capture(ctx, theInstance, "gold-1", theScope); err != nil {
+		t.Fatalf("Capture asked again: %v", err)
+	}
+
+	h.disk.mu.Lock()
+	bound := slices.Clone(h.disk.componentsBound[before:])
+	h.disk.rootStoreErr = errors.New("ceph: read the monitor map: timed out")
+	h.disk.mu.Unlock()
+
+	if !slices.Equal(bound, []string{"ceph:fake/billet-cache"}) {
+		t.Errorf("the capture asked again read its components bound to %q, want once, bound", bound)
+	}
+
+	if _, err := h.p.Capture(ctx, theInstance, "gold-1", theScope); err == nil {
+		t.Error("a capture asked again whose store cannot be bound was answered")
+	}
+
+	h.disk.mu.Lock()
+	after := len(h.disk.componentsBound)
+	h.disk.mu.Unlock()
+
+	if after != before+1 {
+		t.Errorf("a capture whose store cannot be bound read its components %d times more, want none", after-before-1)
+	}
+}

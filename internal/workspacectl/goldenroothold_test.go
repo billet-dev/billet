@@ -98,9 +98,9 @@ func TestABuildIsLaunchedHeldOnlyWhereItsPlacementHeldIt(t *testing.T) {
 				body.RootReserved, body.Store, g.ReservedBytes, netStore)
 		}
 
-		if !tc.held && (body.RootHeld || body.RootReserved != 0 || body.Store != "") {
-			t.Errorf("%s: a build placed unheld was sent holding %t to %d in %q, want nothing held", tc.name,
-				body.RootHeld, body.RootReserved, body.Store)
+		if !tc.held && (body.RootHeld || body.RootReserved != 0 || body.Store != netStore) {
+			t.Errorf("%s: a build placed unheld was sent holding %t to %d in %q, want nothing held, in %s", tc.name,
+				body.RootHeld, body.RootReserved, body.Store, netStore)
 		}
 	}
 }
@@ -228,8 +228,8 @@ func TestAPlacedBuildRefusedBeforeItsLaunchOwesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A ROOT SIZE, as a runner golden's tier gives one.
-	g.RootDisk = 8 * config.GiB
+	// A ROOT SIZE, as a runner golden's tier gives one, which no other kind has.
+	g.Kind, g.RootDisk = workspace.GoldenRunner, 8*config.GiB
 
 	w := &fingerprintWire{}
 	if err := holdController(t, a, epoch, nodeapi.VersionGoldenDisk-1, w).launchBuild(ctx, g, b); err != nil {
@@ -252,5 +252,74 @@ func TestAPlacedBuildRefusedBeforeItsLaunchOwesNothing(t *testing.T) {
 
 	if len(w.asked) != 0 {
 		t.Errorf("its host was sent %+v, want nothing", w.asked)
+	}
+}
+
+// A FETCH NAMES THE STORE ITS GOLDEN IS IN (#2397), which the host reads every file of it from.
+func TestAFetchNamesItsGoldensStore(t *testing.T) {
+	t.Parallel()
+
+	a, g, _, epoch := limitedBuildAt(t, alloc.StorageLimits{}, nodeapi.VersionGoldenRootHold)
+	w := &fingerprintWire{answer: func(nodeapi.CommandKind) (nodeapi.CommandResult, bool) {
+		return nodeapi.CommandResult{Error: "not here"}, true
+	}}
+	c := holdController(t, a, epoch, nodeapi.VersionGoldenRootHold, w)
+
+	if ready, err := c.EnsureGolden(t.Context(), netHost, g); ready || err == nil {
+		t.Fatalf("a refused fetch answered ready %t, %v", ready, err)
+	}
+
+	if len(w.asked) != 1 || w.asked[0].kind != nodeapi.CommandGoldenFetch || w.asked[0].body.Store != netStore {
+		t.Errorf("the host was asked %+v, want one fetch of a golden in %s", w.asked, netStore)
+	}
+}
+
+// A BUILD WHOSE HOST IS REGISTERED ON ANOTHER STORE NOW FAILS, NOTHING SENT (#2397), rather than wait for ever on a
+// process its launch is never delivered to; one whose host names no store is could-not-tell, and is asked.
+func TestABuildWhoseHostMovedStoreFails(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	for name, tc := range map[string]struct {
+		store string
+		want  workspace.GoldenState
+		phase workspace.Phase
+		asked int
+	}{
+		"on its store":     {netStore, workspace.GoldenBuilding, workspace.PhaseRunning, 1},
+		"on another store": {"ceph:elsewhere/billet-cache", workspace.GoldenFailed, workspace.PhaseRefused, 0},
+		"naming none":      {"", workspace.GoldenBuilding, workspace.PhasePlaced, 1},
+	} {
+		a, g, b, epoch := limitedBuildAt(t, alloc.StorageLimits{}, nodeapi.VersionGoldenRootHold)
+
+		// AS ITS PROCESS IS REGISTERED, which a cordon does not hide: the ledger's placeable hosts are not asked.
+		w := &fingerprintWire{}
+
+		// A HOST THAT NAMES NO STORE IS DELIVERED NOTHING, as the plane answers it.
+		if tc.store == "" {
+			w.answer = func(nodeapi.CommandKind) (nodeapi.CommandResult, bool) {
+				return nodeapi.CommandResult{Error: "registered on store \"\"; it was not delivered",
+					Workspace: &nodeapi.WorkspaceResult{NotAttempted: true}}, true
+			}
+		}
+
+		c := holdController(t, a, epoch, nodeapi.VersionGoldenRootHold, w)
+		w.targets[netHost] = nodeplane.WorkspaceTarget{Node: netHost, Incarnation: "one", LedgerEpoch: epoch,
+			Wire: nodeapi.VersionGoldenRootHold, Store: tc.store}
+
+		if err := c.launchBuild(ctx, g, b); err != nil {
+			t.Fatalf("%s: launchBuild: %v", name, err)
+		}
+
+		// ITS CHARGE GOES WITH A FAILED BUILD, or the host could never drain; one never delivered is asked again.
+		if builder, err := a.WorkspaceCompute(ctx, b.ID); err != nil || builder.Phase != tc.phase {
+			t.Errorf("%s: its builder is %s (%v), want %s", name, builder.Phase, err, tc.phase)
+		}
+
+		if got, err := a.Golden(ctx, g.ID); err != nil || got.State != tc.want || len(w.asked) != tc.asked {
+			t.Errorf("%s: the golden is %s (%v) and its host was asked %d commands, want %s and %d", name, got.State,
+				err, len(w.asked), tc.want, tc.asked)
+		}
 	}
 }

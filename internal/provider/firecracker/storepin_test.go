@@ -1,9 +1,13 @@
 package firecracker
 
 import (
+	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/billet-dev/billet/internal/config"
 
 	"github.com/billet-dev/billet/internal/provider"
 )
@@ -128,5 +132,155 @@ func TestAHeldLaunchOnAStoreElsewhereIsAMismatch(t *testing.T) {
 		if refused, ok := errors.AsType[*provider.RootRefused](err); !ok || refused.Reason != c.want {
 			t.Errorf("%s: a held launch answered %v, want it refused %s", name, err, c.want)
 		}
+	}
+}
+
+// poolLikeDisk is a root disk that binds nothing, as a node's own pool does: it names its pool as where a root is
+// made, and makes one it cannot take in the store, recording that store first.
+type poolLikeDisk struct {
+	RootDisk
+
+	fake  *fakeDisk
+	store string
+}
+
+func (d poolLikeDisk) RootStoreID(context.Context) (string, error) { return "thin", nil }
+
+func (d poolLikeDisk) RootStoreHolds(context.Context, string, string) error { return nil }
+
+func (d poolLikeDisk) CloneRootRecording(
+	ctx context.Context, image, name string, capacity config.ByteSize, record func(string) error,
+) (string, error) {
+	if err := record(d.store); err != nil {
+		return "", err
+	}
+
+	return d.fake.CloneRoot(ctx, image, name, capacity)
+}
+
+// A LAUNCH HELD TO A STORE BOOTS NOTHING OF ANOTHER'S (#2397): a probe whose command is bound to one store is
+// refused on a disk that binds to another, and on a disk that binds nothing its clone is refused before it is
+// made in another store, while its own pool's root, which no store holds, is made as before.
+func TestALaunchHeldToAStoreBootsNothingOfAnothers(t *testing.T) {
+	t.Parallel()
+
+	held := newHarness(t)
+	held.disk.rootStore = "ceph:b/billet-cache"
+
+	spec := aSpec()
+	spec.ExpectedStore = "ceph:a/billet-cache"
+
+	if _, err := held.p.Launch(t.Context(), spec); err == nil || !strings.Contains(err.Error(), "held to") {
+		t.Fatalf("a launch held to A on a disk in B answered %v, want it refused", err)
+	}
+
+	held.disk.mu.Lock()
+	cloned := len(held.disk.cloned)
+	held.disk.mu.Unlock()
+
+	if cloned != 0 {
+		t.Errorf("the refused launch cloned %d roots, want none", cloned)
+	}
+
+	// ON A DISK THAT BINDS NOTHING, A FALLBACK TO ANOTHER STORE IS REFUSED BEFORE ITS CLONE IS MADE.
+	elsewhere := newHarness(t)
+	elsewhere.p.disk = poolLikeDisk{RootDisk: elsewhere.disk, fake: elsewhere.disk, store: "ceph:b/billet-cache"}
+
+	if _, err := elsewhere.p.Launch(t.Context(), spec); err == nil || !strings.Contains(err.Error(), "held to") {
+		t.Fatalf("a launch held to A falling back to B answered %v, want it refused", err)
+	}
+
+	elsewhere.disk.mu.Lock()
+	cloned = len(elsewhere.disk.cloned)
+	elsewhere.disk.mu.Unlock()
+
+	if cloned != 0 {
+		t.Errorf("the refused fallback cloned %d roots, want none", cloned)
+	}
+
+	// AND ONE TO ITS OWN STORE IS MADE AS BEFORE.
+	own := newHarness(t)
+	own.p.disk = poolLikeDisk{RootDisk: own.disk, fake: own.disk, store: "ceph:a/billet-cache"}
+	own.launchSpec(t, spec)
+}
+
+// A SUSPENSION THAT FINISHES A WOKEN RESUME'S CLEANUP FIRST IS BOUND FROM THE CLEANUP ON (#2369, #2397): what the
+// cleanup lets go of, what the suspension snapshots and what it renames are all the root's store's, each step
+// bound to it.
+func TestASuspensionFinishingAResumeIsBoundFromItsCleanup(t *testing.T) {
+	t.Parallel()
+
+	h, _, _, _, _ := suspendTestHarness(t)
+
+	j := h.p.jailFor(theInstance)
+
+	res, err := resourcesOf(j)
+	if err != nil || res.RootStore == "" {
+		t.Fatalf("the workspace's root records the store %q (%v), want one", res.RootStore, err)
+	}
+
+	res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension, Woken: true}
+	if err := h.p.writeResources(j, res); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	}); err != nil {
+		t.Fatalf("SuspendWorkspace: %v", err)
+	}
+
+	h.disk.mu.Lock()
+	calls := slices.Clone(h.disk.suspensionStores)
+	h.disk.mu.Unlock()
+
+	if !slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, "unresume ") }) ||
+		!slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, "snapshot ") }) {
+		t.Fatalf("the suspension asked %v, want its resume's cleanup and its own snapshot", calls)
+	}
+
+	for _, c := range calls {
+		if !strings.HasSuffix(c, "@"+res.RootStore) {
+			t.Errorf("the suspension's %q ran bound elsewhere than its root's store %s", c, res.RootStore)
+		}
+	}
+}
+
+// A SUSPENSION WHOSE STORE CANNOT BE BOUND IS ABORTED BEFORE IT FINISHES A WOKEN RESUME'S CLEANUP (#2369): begun
+// nowhere, said aborted, and nothing of the resume's let go of.
+func TestASuspensionWhoseStoreCannotBeBoundTouchesNoResume(t *testing.T) {
+	t.Parallel()
+
+	h, _, _, _, _ := suspendTestHarness(t)
+
+	j := h.p.jailFor(theInstance)
+
+	res, err := resourcesOf(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension, Woken: true}
+	if err := h.p.writeResources(j, res); err != nil {
+		t.Fatal(err)
+	}
+
+	h.disk.mu.Lock()
+	h.disk.rootStoreErr = errors.New("ceph: read the monitor map: timed out")
+	h.disk.mu.Unlock()
+
+	_, _, err = h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	})
+	if !errors.Is(err, provider.ErrSuspendAborted) {
+		t.Fatalf("a suspension whose store cannot be bound answered %v, want it aborted", err)
+	}
+
+	h.disk.mu.Lock()
+	calls := slices.Clone(h.disk.suspensionStores)
+	h.disk.mu.Unlock()
+
+	if len(calls) != 0 {
+		t.Errorf("the aborted suspension asked the store %v, want nothing", calls)
 	}
 }

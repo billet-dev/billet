@@ -595,9 +595,27 @@ func markedVolumes(reg *thinpool.Registry) []string {
 	return lost
 }
 
-// ResolveGeneration asks the store.
+// ResolveGeneration asks the store, under the launch's binding where it has one (PinStore).
 func (d *Disk) ResolveGeneration(ctx context.Context, image, guestContract string) (string, error) {
 	return d.store.ResolveGeneration(ctx, image, guestContract)
+}
+
+// PinStore binds a launch's every question of the store to one cluster (#2397): what its generation resolves to,
+// the kernel it is paired with, its origin and, where the pool cannot take it, its clone in the store, all asked
+// of the store's client under one pin, whatever the configuration does meanwhile. It answers RootStore, where a
+// launch's root is made: the store it binds to is recorded by a fallback's clone as it is made. A launch expected
+// in a store is never one on this pool.
+func (d *Disk) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	if expected != "" && expected != RootStore {
+		return ctx, "", fmt.Errorf("thinroot: a root on this node's pool is in %s, not %s", RootStore, expected)
+	}
+
+	pinned, err := boundStore(ctx, d.store)
+	if err != nil {
+		return ctx, "", fmt.Errorf("thinroot: bind the launch to the store its origins are cloned from: %w", err)
+	}
+
+	return pinned, RootStore, nil
 }
 
 // KernelFor asks the store.

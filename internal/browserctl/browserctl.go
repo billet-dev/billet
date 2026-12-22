@@ -1108,6 +1108,10 @@ func (c *Controller) start(ctx context.Context, s browser.Session, cmp workspace
 		return err
 	}
 
+	if err := c.hostOnItsStore(s, cmp, g); err != nil {
+		return err
+	}
+
 	// A FETCH ONLY FOR A START NOT YET HANDED TO ITS HOST, OF A GOLDEN ITS STORE SHARES,
 	// as a workspace's start asks it.
 	if cmp.Phase == workspace.PhasePlaced && g.Shared {
@@ -1203,6 +1207,7 @@ func (c *Controller) launchBody(s browser.Session, g workspace.Golden, profile *
 ) nodeapi.WorkspaceCommand {
 	return nodeapi.WorkspaceCommand{
 		Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Snapshot: g.Snapshot, Golden: workspacectl.GoldenEvidence(g),
+		Store: g.StoreID,
 		Browser: &nodeapi.BrowserStart{Session: s.ID, Identity: s.Asked, Learn: s.Learn, Profile: profile,
 			RecordHosts: record, EgressProbe: probe, StrictEgress: s.Strict},
 		Network: sessionNetwork(s, c.deny),
@@ -1221,6 +1226,18 @@ func sessionNetwork(s browser.Session, deny []string) *nodeapi.WorkspaceNetwork 
 	return &nodeapi.WorkspaceNetwork{Public: true, Deny: slices.Clone(deny)}
 }
 
+// hostOnItsStore refuses a session's start, first or asked again, while its host's process is registered on another
+// store than its golden's, or on none (#2397): the plane would never deliver it the start (needsStore), so no golden
+// is fetched to it and no profile opened and pushed. A host not reached now is the start's own to find out.
+func (c *Controller) hostOnItsStore(s browser.Session, cmp workspace.Compute, g workspace.Golden) error {
+	if target, ok := c.wire.WorkspaceTargetOf(cmp.Node); ok && g.StoreID != "" && target.Store != g.StoreID {
+		return fmt.Errorf("session %s's host %s is registered on store %q, and its golden is in %q", s.ID, cmp.Node,
+			target.Store, g.StoreID)
+	}
+
+	return nil
+}
+
 // answeredAgain asks a running compute's node for the start it already took, which it
 // answers with its first answer, and records it.
 func (c *Controller) answeredAgain(ctx context.Context, s browser.Session, cmp workspace.Compute) error {
@@ -1233,6 +1250,10 @@ func (c *Controller) answeredAgain(ctx context.Context, s browser.Session, cmp w
 
 	g, err := c.alloc.Golden(ctx, s.GoldenID)
 	if err != nil {
+		return err
+	}
+
+	if err := c.hostOnItsStore(s, cmp, g); err != nil {
 		return err
 	}
 

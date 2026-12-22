@@ -366,6 +366,11 @@ func TestAResumeThatCannotBeItsGenerationIsRefusedUnclaimed(t *testing.T) {
 		"another host": {func(r *resumeHarness, _ *provider.Spec, _ *provider.GenerationEvidence, _ *provider.GenerationSealer) {
 			r.p.hostKernel = func() (string, error) { return "6.8.0 #2 SMP PREEMPT_DYNAMIC", nil }
 		}, "differs from this host"},
+		"another store": {func(r *resumeHarness, _ *provider.Spec, _ *provider.GenerationEvidence, _ *provider.GenerationSealer) {
+			r.disk.mu.Lock()
+			r.disk.rootStore = "ceph:other/billet-cache"
+			r.disk.mu.Unlock()
+		}, "its suspension was made in the store"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1074,5 +1079,93 @@ func TestAVMMNeverRestoredIsReleased(t *testing.T) {
 
 	if released, err := h.p.RestoredReleased(t.Context(), inst.ID); err != nil || !released {
 		t.Errorf("RestoredReleased of a VMM never restored = %t, %v; want released", released, err)
+	}
+}
+
+// A RESUME IS BOUND TO THE STORE ITS SUSPENSION WAS MADE IN (#2397): its checkout's check and its root's rename
+// are that cluster's, the one its record names, whatever the configuration does meanwhile.
+func TestAResumeIsBoundToItsSuspensionsStore(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t)
+
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil {
+		t.Fatalf("ResumeWorkspace: %v", err)
+	}
+
+	r.disk.mu.Lock()
+	stores, kernels := slices.Clone(r.disk.resumeStores), slices.Clone(r.disk.resolveStores)
+	r.disk.mu.Unlock()
+
+	if len(stores) < 2 || slices.ContainsFunc(stores, func(s string) bool { return s != "ceph:fake/billet-cache" }) {
+		t.Errorf("the resume's checkout check and rename ran bound to %v, want each to its suspension's store", stores)
+	}
+
+	// ITS KERNEL TOO, READ UNDER THE BINDING, never before it.
+	if len(kernels) == 0 || slices.ContainsFunc(kernels, func(s string) bool { return s != "ceph:fake/billet-cache" }) {
+		t.Errorf("the resume's kernel was read bound to %v, want each read to its suspension's store", kernels)
+	}
+}
+
+// A RESUME WHOSE STORE IS MEASURED ELSEWHERE IS REFUSED FOR GOOD BEFORE ANYTHING OF THE STORE IS READ (#2397): as
+// an incompatible generation, never asked again, its kernel never read from a cluster that is not its own.
+func TestAResumeElsewhereIsRefusedBeforeItReadsTheStore(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t)
+
+	r.disk.mu.Lock()
+	r.disk.rootStore = "ceph:other/billet-cache"
+	before := len(r.disk.kernelAsked)
+	r.disk.mu.Unlock()
+
+	_, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{})
+	if !errors.Is(err, errSnapshotIncompatible) || errors.Is(err, provider.ErrWorkspaceNotReady) {
+		t.Fatalf("a resume whose store is elsewhere answered %v, want it incompatible, never asked again", err)
+	}
+
+	r.disk.mu.Lock()
+	kernels := slices.Clone(r.disk.kernelAsked[before:])
+	r.disk.mu.Unlock()
+
+	if len(kernels) != 0 {
+		t.Errorf("the refused resume read the kernels %v, want none", kernels)
+	}
+
+	// AND ONE WHOSE STORE CANNOT BE READ IS ASKED AGAIN.
+	unread := newResumeHarness(t)
+
+	unread.disk.mu.Lock()
+	unread.disk.rootStoreErr = errors.New("ceph: read the monitor map: timed out")
+	unread.disk.mu.Unlock()
+
+	if _, err := unread.p.ResumeWorkspace(t.Context(), aResumeSpec(t), unread.ev, hexSealer{}); !errors.Is(err,
+		provider.ErrWorkspaceNotReady) || errors.Is(err, errSnapshotIncompatible) {
+		t.Errorf("a resume whose store cannot be read answered %v, want it asked again", err)
+	}
+}
+
+// A RESUME OF A RECORD NAMING NO STORE READS ITS KERNEL BOUND ALL THE SAME (#2397), to the store its disk is in now,
+// and is still refused as incompatible, since nothing says where it was made.
+func TestAResumeOfARecordNamingNoStoreIsBoundAndRefused(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t, func(res *resources) { res.RootStore = "" })
+
+	r.disk.mu.Lock()
+	before := len(r.disk.resolveStores)
+	r.disk.mu.Unlock()
+
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); !errors.Is(err,
+		errSnapshotIncompatible) {
+		t.Errorf("a resume of a record naming no store answered %v, want it incompatible", err)
+	}
+
+	r.disk.mu.Lock()
+	kernels := slices.Clone(r.disk.resolveStores[before:])
+	r.disk.mu.Unlock()
+
+	if len(kernels) == 0 || slices.ContainsFunc(kernels, func(s string) bool { return s != "ceph:fake/billet-cache" }) {
+		t.Errorf("the resume's kernel was read bound to %q, want every read bound to its disk's store", kernels)
 	}
 }

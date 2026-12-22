@@ -142,8 +142,11 @@ func pinFrom(owner any, out []byte) (*pinned, error) {
 	return &pinned{owner: owner, fsid: m.FSID, mons: strings.Join(vecs, ",")}, nil
 }
 
-// pinReuse is how long a client reuses a monitor map it read for one expected store before reading it again.
-const pinReuse = 10 * time.Second
+// pinReuse is how long a client reuses the monitor map of its own store before reading it again (#2397). The
+// store is the client's for its life, every pin compares it, and the map is dropped on any command that fails under
+// it, so its age guards only against monitors that moved, which fail and are read again rather than reach another
+// cluster: ten minutes, so a launch on any node that launches at least that often asks no `mon dump` of its own.
+const pinReuse = 10 * time.Minute
 
 // ErrStoreElsewhere is a pin whose cluster is not the store its operation expects: refused, never adopted.
 var ErrStoreElsewhere = errors.New("ceph: this node's store is not the one the operation expects")
@@ -285,6 +288,15 @@ func (c *Client) ownStore(store string) error {
 	}
 
 	return nil
+}
+
+// boundStore is the store ctx binds c's operations to, "" where it binds none.
+func (c *Client) boundStore(ctx context.Context) string {
+	if p := pinOf(ctx, c); p != nil {
+		return c.storeIDOf(p.fsid)
+	}
+
+	return ""
 }
 
 // pinOperation is ctx bound to one cluster for one of c's own operations that removes or discards something,
