@@ -13,7 +13,7 @@
 SELECT lease_id, tier, COALESCE(node, '') AS node, COALESCE(repo, '') AS repo, workflow_ref, job_name,
        CAST(CASE WHEN github_run_id > 0 THEN github_run_id ELSE COALESCE(run_id, 0) END
             AS BIGINT) AS run_id,
-       result, result_at, COALESCE(started_at, '') AS started_at, github_queued_at, disruption, rerun_decision,
+       result, result_at, COALESCE(started_at, '') AS started_at, github_queued_at, github_started_at, disruption, rerun_decision,
        head_branch, COALESCE(finished_at, '') AS finished_at
   FROM job_history
  WHERE result = '' AND started_at IS NOT NULL AND started_at >= @since
@@ -33,7 +33,7 @@ SELECT lease_id, tier, COALESCE(node, '') AS node, COALESCE(repo, '') AS repo, w
 SELECT lease_id, tier, COALESCE(node, '') AS node, COALESCE(repo, '') AS repo, workflow_ref, job_name,
        CAST(CASE WHEN github_run_id > 0 THEN github_run_id ELSE COALESCE(run_id, 0) END
             AS BIGINT) AS run_id,
-       result, result_at, COALESCE(started_at, '') AS started_at, github_queued_at, disruption, rerun_decision,
+       result, result_at, COALESCE(started_at, '') AS started_at, github_queued_at, github_started_at, disruption, rerun_decision,
        head_branch
   FROM job_history
  WHERE result != '' AND result_at >= @since AND started_at IS NOT NULL AND started_at >= @started_since

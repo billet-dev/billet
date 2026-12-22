@@ -27,6 +27,10 @@ type HistoryJob struct {
 	QueuedAt           time.Time
 	ScaleSetAssignedAt time.Time
 	RunnerAssignedAt   time.Time
+	// StartedAt is GitHub's time for the job's start, from its REST record of the job; no
+	// scale-set message carries it. It is written only where it can be this job's
+	// (githubStart).
+	StartedAt time.Time
 	// FinishedAt is GitHub's time for the job's end. Only a completion gives it.
 	FinishedAt time.Time
 	// RunID is the workflow run of the job that started, which for a pooled
@@ -101,6 +105,7 @@ func (a *Allocator) recordJobIdentity(ctx context.Context, leaseID string, job H
 			JobName:                  job.Name,
 			Event:                    job.Event,
 			GithubQueuedAt:           stamp(job.QueuedAt),
+			GithubStartedAt:          stamp(githubStart(&job, &before)),
 			GithubScaleSetAssignedAt: stamp(job.ScaleSetAssignedAt),
 			GithubRunnerAssignedAt:   stamp(job.RunnerAssignedAt),
 			GithubFinishedAt:         stamp(job.FinishedAt),
@@ -116,6 +121,47 @@ func (a *Allocator) recordJobIdentity(ctx context.Context, leaseID string, job H
 
 		return told.ifCompleted(ctx, tx, leaseID, before)
 	})
+}
+
+// githubStart is GitHub's time for the job's start where it can be this job's, and zero
+// where it cannot, which leaves billet's own stamp the start.
+//
+// IT IS ONLY EVER A BETTER ANSWER TO A START BILLET ALREADY HAS: billet stamps a start when
+// GitHub's message of it arrives, so GitHub's is no later, and one that is says the two clocks
+// disagree. No job starts before it is queued, on GitHub's clock alone, or before the lease it
+// ran on was bought, to the second GitHub gives it in. A record of another attempt than the
+// one the row holds is another run of the job, whose start this is not.
+func githubStart(job *HistoryJob, row *ledgerdb.ReadJobWaitRow) time.Time {
+	started, bought := parseStamp(row.StartedAt), parseStamp(row.BoughtAt)
+	queued := parseStamp(row.GithubQueuedAt)
+	if queued.IsZero() {
+		queued = job.QueuedAt
+	}
+
+	switch at := job.StartedAt; {
+	case job.RunAttempt > 0 && row.RunAttempt > 0 && job.RunAttempt != row.RunAttempt:
+		return time.Time{}
+	case at.IsZero(), started.IsZero(), at.After(started):
+		return time.Time{}
+	case at.Before(queued.Truncate(time.Second)), at.Before(bought.Truncate(time.Second)):
+		return time.Time{}
+	default:
+		return at
+	}
+}
+
+// startOf is when a job began: GitHub's own time where the ledger holds it, and billet's
+// stamp, which is when GitHub's message of the start arrived, seconds later, where it does
+// not. Zero is a job that is not known to have started.
+//
+// FOR SAYING HOW LONG A JOB WAITED OR RAN, AND NOTHING ELSE. Whether a job ran is proved by
+// billet's stamp alone.
+func startOf(github, billet time.Time) time.Time {
+	if billet.IsZero() || github.IsZero() {
+		return billet
+	}
+
+	return github
 }
 
 // readJobWait reads the two ends of one job's wait inside a write, so the
@@ -158,7 +204,9 @@ type JobRecord struct {
 	Site           string
 	// GitHubQueuedAt, GitHubScaleSetAssignedAt and GitHubRunnerAssignedAt are
 	// on GitHub's clock; BoughtAt is when billet bought the lease, on its own.
-	GitHubQueuedAt           string
+	GitHubQueuedAt string
+	// GitHubStartedAt is GitHub's time for the job's start, empty until it is recorded.
+	GitHubStartedAt          string
 	GitHubScaleSetAssignedAt string
 	GitHubRunnerAssignedAt   string
 	GitHubFinishedAt         string
@@ -229,7 +277,8 @@ func (r JobRecord) Runtime() (time.Duration, bool) {
 // false while either is not recorded or the two are out of order. The lease's
 // teardown is not in it.
 func (r JobRecord) Duration() (time.Duration, bool) {
-	f := JobFact{StartedAt: parseStamp(r.StartedAt), ResultAt: parseStamp(r.ResultAt)}
+	f := JobFact{StartedAt: parseStamp(r.StartedAt), GitHubStartedAt: parseStamp(r.GitHubStartedAt),
+		ResultAt: parseStamp(r.ResultAt)}
 
 	return f.Duration()
 }
@@ -262,8 +311,9 @@ func (a *Allocator) Job(ctx context.Context, leaseID string) (JobRecord, error) 
 			AssignedAt: row.AssignedAt, StartedAt: row.StartedAt, FinishedAt: row.FinishedAt,
 			ChosenProvider: row.ChosenProvider, InstanceType: row.InstanceType,
 			VCPU: row.Vcpu, Memory: row.Memory, Site: row.Site,
-			GitHubQueuedAt: row.GithubQueuedAt, GitHubScaleSetAssignedAt: row.GithubScaleSetAssignedAt,
-			GitHubRunnerAssignedAt: row.GithubRunnerAssignedAt, GitHubFinishedAt: row.GithubFinishedAt,
+			GitHubQueuedAt: row.GithubQueuedAt, GitHubStartedAt: row.GithubStartedAt,
+			GitHubScaleSetAssignedAt: row.GithubScaleSetAssignedAt,
+			GitHubRunnerAssignedAt:   row.GithubRunnerAssignedAt, GitHubFinishedAt: row.GithubFinishedAt,
 			BoughtAt:        row.BoughtAt,
 			DetailRetiredAt: row.DetailRetiredAt, SeriesRetiredAt: row.SeriesRetiredAt,
 			RepositoryID: row.RepositoryID, OwnerID: row.OwnerID, RepositoryRunID: row.RepositoryRunID,

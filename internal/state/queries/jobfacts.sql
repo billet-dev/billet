@@ -23,7 +23,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
             AS BIGINT) AS run_id,
        h.run_attempt, h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption,
-       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at,
+       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at, h.github_started_at,
        h.vcpu, h.memory, h.price_micros_per_hour, h.instance_type,
        CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
        COALESCE(u.unmeasured, '') AS unmeasured,
@@ -63,7 +63,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
             AS BIGINT) AS run_id,
        h.run_attempt, h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption,
-       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at,
+       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at, h.github_started_at,
        h.vcpu, h.memory, h.price_micros_per_hour, h.instance_type,
        CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
        COALESCE(u.unmeasured, '') AS unmeasured,
@@ -100,7 +100,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
             AS BIGINT) AS run_id,
        h.run_attempt, h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption,
-       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at,
+       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at, h.github_started_at,
        h.vcpu, h.memory, h.price_micros_per_hour, h.instance_type,
        CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
        COALESCE(u.unmeasured, '') AS unmeasured,
@@ -140,7 +140,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
             AS BIGINT) AS run_id,
        h.run_attempt, h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption,
-       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at,
+       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at, h.github_started_at,
        h.vcpu, h.memory, h.price_micros_per_hour, h.instance_type,
        CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
        COALESCE(u.unmeasured, '') AS unmeasured,
@@ -176,7 +176,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
        CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
             AS BIGINT) AS run_id,
        h.run_attempt, h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption,
-       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at,
+       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at, h.github_started_at,
        h.vcpu, h.memory, h.price_micros_per_hour, h.instance_type,
        CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
        COALESCE(u.unmeasured, '') AS unmeasured,

@@ -622,8 +622,13 @@ func (p *Provider) GoldenHold(ctx context.Context, instance string) (provider.Go
 		return provider.GoldenHold{State: provider.HoldHeld}, nil
 	case isOver(state):
 		return provider.GoldenHold{State: provider.HoldUnfit, Reason: guesthold.RefusedBuild}, nil
-	default:
+	case state == awsmicrovm.VersionPending, state == awsmicrovm.VersionInProgress:
 		return provider.GoldenHold{State: provider.HoldNotYet}, nil
+	default:
+		// A STATE BILLET DOES NOT KNOW IS COULD-NOT-TELL (#2435), never a build under way, which the plane
+		// waits on without a warning.
+		return provider.GoldenHold{}, fmt.Errorf("lambdamicrovm: %s's image is %q, a state billet does not know",
+			instance, state)
 	}
 }
 
