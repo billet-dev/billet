@@ -40,6 +40,10 @@ type postgresBackend struct {
 	// up in a backup, a paste buffer and eventually a support thread.
 	dsn DSN
 
+	// schema is the one schema every connection of this handle is held to. A pointer, since the redaction
+	// methods copy the backend.
+	schema *ledgerSchema
+
 	// lockKey identifies THE LEDGER, and is read from the server rather than
 	// derived from anything on this machine. See readLockKey for why that
 	// distinction is the whole value of the lock.
@@ -90,7 +94,7 @@ func (b postgresBackend) MarshalJSON() ([]byte, error) {
 func (b postgresBackend) LogValue() slog.Value { return slog.StringValue(b.String()) }
 
 func newPostgresBackend(dsn DSN) *postgresBackend {
-	return &postgresBackend{dsn: dsn}
+	return &postgresBackend{dsn: dsn, schema: &ledgerSchema{}}
 }
 
 func (*postgresBackend) engine() string      { return "postgres" }
@@ -119,12 +123,12 @@ func (*postgresBackend) sharedLedger() bool { return true }
 // interface stops a caller writing by accident, and this stops the engine
 // carrying out a write that somehow reached it anyway.
 func (b *postgresBackend) dataSources() (ledgerPools, error) {
-	writer, err := registerConn(b.dsn, map[string]string{"lock_timeout": "50"})
+	writer, err := b.registerConn(map[string]string{"lock_timeout": "50"})
 	if err != nil {
 		return ledgerPools{}, err
 	}
 
-	reader, err := registerConn(b.dsn, map[string]string{"default_transaction_read_only": "on"})
+	reader, err := b.registerConn(map[string]string{"default_transaction_read_only": "on"})
 	if err != nil {
 		return ledgerPools{}, err
 	}
@@ -136,7 +140,7 @@ func (b *postgresBackend) dataSources() (ledgerPools, error) {
 // reader's own refusal applied to the writer's slot as well, so an inspection
 // cannot write through either.
 func (b *postgresBackend) inspectDataSources() (ledgerPools, error) {
-	inspect, err := registerConn(b.dsn, map[string]string{"default_transaction_read_only": "on"})
+	inspect, err := b.registerConn(map[string]string{"default_transaction_read_only": "on"})
 	if err != nil {
 		return ledgerPools{}, err
 	}
@@ -160,11 +164,13 @@ var errUnparsableDSN = errors.New(
 // hand is a parser billet would then own. RuntimeParams are sent as startup
 // parameters, which is also what keeps them out of reach of a later statement.
 //
+// EVERY LEDGER CONNECTION IS MADE THROUGH HERE, which is what holds each to the ledger's one schema (ledgerSchema).
+//
 // One of the two places the connection string is read as text, both in this
 // package; the other is LibpqEnv, which renders it for the PostgreSQL client
 // programs and is held to pgx's reading of the same text.
-func registerConn(dsn DSN, params map[string]string) (string, error) {
-	text := string(dsn)
+func (b *postgresBackend) registerConn(params map[string]string) (string, error) {
+	text := string(b.dsn)
 	if strings.TrimSpace(text) == "" {
 		return "", errors.New(
 			"state: the PostgreSQL data source is empty; it is read from the environment " +
@@ -186,6 +192,8 @@ func registerConn(dsn DSN, params map[string]string) (string, error) {
 	for k, v := range params {
 		cfg.RuntimeParams[k] = v
 	}
+
+	cfg.AfterConnect = b.schema.pin
 
 	return stdlib.RegisterConnConfig(cfg), nil
 }
@@ -681,7 +689,7 @@ func (b *postgresBackend) claimController(ctx context.Context, db *DB) error {
 	// process. The refusal is the ordinary answer here, not a failure of this session.
 	conn := b.claimAttempt
 	if conn == nil {
-		source, err := registerConn(b.dsn, map[string]string{"lock_timeout": "50"})
+		source, err := b.registerConn(map[string]string{"lock_timeout": "50"})
 		if err != nil {
 			return err
 		}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 )
 
 // THE FOCUSED FIELD IS READ FROM A WORLD THE PAGE CANNOT SEE, so a viewer can offer a
@@ -27,20 +28,38 @@ const liveWorld = "billet-live"
 // followed into open shadow roots and frames of the page's own origin, a few levels at
 // most; a frame of another origin is a document the engine's world cannot read, and is
 // nothing editable focused as far as a viewer is told.
+//
+// Beside it, whether the document has lost the browser's focus, whether what is focused is a
+// frame, and how many presses the document has seen begin, counted by listeners of the
+// engine's own world (#2452). They are added again at every look, which adds none twice, since
+// document.open takes a window's listeners away; the counter is under a symbol, which no element
+// of the page's can be named for.
 const focusExpression = `(() => {
+  const key = Symbol.for('billet.presses');
+  const heard = globalThis[key] ??= { n: 0, last: 0 };
+  heard.hear ??= (e) => { if (e.isTrusted) { heard.n++; heard.last = Date.now(); } };
+  for (const kind of ['pointerdown', 'mousedown', 'touchstart']) {
+    addEventListener(kind, heard.hear, { capture: true, passive: true });
+  }
+  const presses = { seen: heard.n, last: heard.last, away: !document.hasFocus(), framed: false };
   let el = document.activeElement;
-  for (let i = 0; i < 8 && el; i++) {
+  let i = 0;
+  for (; i < 8 && el; i++) {
     if (el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
     if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+      presses.framed = true;
       let doc = null;
       try { doc = el.contentDocument; } catch (e) { doc = null; }
       if (doc && doc.activeElement) { el = doc.activeElement; continue; }
     }
     break;
   }
-  if (!el || !(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return '{}';
+  // DEEPER THAN IT IS FOLLOWED, what is focused may be a frame.
+  if (i === 8) presses.framed = true;
+  if (!el || !(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return JSON.stringify(presses);
   const attr = (name, n) => String(el.getAttribute(name) || '').slice(0, n);
   return JSON.stringify({
+    ...presses,
     tag: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? el.tagName.toLowerCase() : 'contenteditable',
     type: el.tagName === 'INPUT' ? (attr('type', 32) || 'text') : '',
     inputmode: attr('inputmode', 32),
@@ -61,6 +80,79 @@ type Focus struct {
 	Autocomplete string `json:"autocomplete"`
 	Page         string `json:"page,omitempty"`
 	Doc          uint64 `json:"doc,omitempty"`
+	// Unheard says presses sent to the watched page do not reach it (#2452).
+	Unheard bool `json:"unheard,omitempty"`
+}
+
+// unheardAfter is how long a press may go unseen by its page before it counts as lost.
+const unheardAfter = time.Second
+
+// presses follows whether the presses sent to the watched document reach it (#2452). Some of
+// Chrome's own windows (an HTTP sign-in, a payment sheet) take a page's input and are told of by
+// no CDP event. NEITHER SIGN IS ENOUGH ALONE: the document also loses focus to a prompt that
+// takes nothing (location, notifications), and a press in another origin's frame is never the
+// document's to see. So a press is lost when the document lost focus since it last saw one, and
+// did not see this one.
+type presses struct {
+	// world is the one the count was read in, seen the count, and heard when the document last saw a
+	// press.
+	world int64
+	seen  int64
+	heard time.Time
+	away  bool
+	// sent is when each press the document has not seen was sent, in order.
+	sent []time.Time
+}
+
+// maxUnseen bounds the presses kept: the oldest is what says they are lost.
+const maxUnseen = 64
+
+// send notes a press as it is written at a time.
+func (p *presses) send(at time.Time) {
+	if at.After(p.heard) && len(p.sent) < maxUnseen {
+		p.sent = append(p.sent, at)
+	}
+}
+
+// unsend forgets a press noted at a time and never written.
+func (p *presses) unsend(at time.Time) {
+	p.sent = slices.DeleteFunc(p.sent, at.Equal)
+}
+
+// look takes one reading made in world, asked for at asked and answered at answered, and says
+// whether presses are being lost.
+func (p *presses) look(world int64, payload string, asked, answered time.Time) bool {
+	var r struct {
+		Seen   *int64 `json:"seen"`
+		Last   int64  `json:"last"`
+		Away   bool   `json:"away"`
+		Framed bool   `json:"framed"`
+	}
+
+	if len(payload) > maxFocusPayload || json.Unmarshal([]byte(payload), &r) != nil || r.Seen == nil {
+		return false
+	}
+
+	switch {
+	case world != p.world || r.Framed:
+		*p = presses{world: world, seen: *r.Seen, heard: answered}
+	case *r.Seen != p.seen:
+		// ONLY WHAT WAS SENT BY THEN was seen: a press after it may be one a window took. The browser
+		// reads the engine's own clock, and cuts it to the millisecond.
+		heard := time.UnixMilli(r.Last + 1)
+		if heard.After(answered) {
+			heard = answered
+		}
+
+		sent := slices.DeleteFunc(p.sent, func(at time.Time) bool { return !at.After(heard) })
+		*p = presses{world: world, seen: *r.Seen, heard: heard, sent: sent}
+	}
+
+	// KEPT ONCE SEEN: the page has its focus back after a click such a window took (measured
+	// 2026-12-22), and still sees none.
+	p.away = p.away || r.Away
+
+	return p.away && len(p.sent) > 0 && asked.Sub(p.sent[0]) >= unheardAfter
 }
 
 var (

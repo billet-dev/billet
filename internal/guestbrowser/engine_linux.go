@@ -1554,6 +1554,17 @@ func (b *browser) watchCommits() {
 			return
 		}
 
+		switch ev.Method {
+		case "Page.javascriptDialogOpening":
+			b.hub.dialogOpened(ev.Session, ev.Params)
+
+			return
+		case "Page.javascriptDialogClosed":
+			b.hub.dialogClosed(ev.Session)
+
+			return
+		}
+
 		if strings.HasPrefix(ev.Method, "Network.") {
 			ev.Armed = b.recording.Load()
 
@@ -1615,6 +1626,9 @@ func (b *browser) forget(target, session string) {
 		}
 	}
 
+	// A PAGE GONE BEFORE IT WAS LISTED is known to the live view by its session alone.
+	gone := b.attached[target]
+
 	if s, ok := b.attached[target]; ok && (session == "" || s == session) {
 		delete(b.attached, target)
 		delete(b.ready, target)
@@ -1625,7 +1639,7 @@ func (b *browser) forget(target, session string) {
 	if session != "" {
 		b.hub.removePage(session, "")
 	} else {
-		b.hub.removePage("", target)
+		b.hub.removePage(gone, target)
 	}
 }
 

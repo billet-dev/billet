@@ -27,6 +27,7 @@ import {
   SENTINEL,
   SUBPROTOCOL,
   TOKEN_PROTOCOL,
+  answerFrame,
   buttonName,
   decodeFrame,
   decodeScreen,
@@ -39,6 +40,7 @@ import {
   modifiers,
   pinchZoom,
   pointerFrame,
+  readDialog,
   readJSON,
   textFrames,
   toPage,
@@ -58,6 +60,10 @@ const MAX_FOCUS = 4096;
 // most six bytes a byte), and no more.
 const MAX_PAGES = 2 * 1024 * 1024;
 const MAX_PAGE_ENTRIES = 64;
+
+// MAX_DIALOG bounds a dialog's report: an address, a message and a text of 2048 bytes each,
+// escaped at most six bytes a byte.
+const MAX_DIALOG = 64 * 1024;
 
 // clock is the time a tap's authority and a click's count are measured on: monotonic, so
 // a wall clock stepped back never stretches the moment a tap holds.
@@ -102,6 +108,13 @@ export class LiveView {
     this.mirrorWrap = root.querySelector("#mirror");
     this.endedBox = root.querySelector("#ended");
     this.recordingNote = root.querySelector("#recording");
+    this.dialogFrom = root.querySelector("#dialog-from");
+    this.dialogMessage = root.querySelector("#dialog-message");
+    this.dialogText = root.querySelector("#dialog-text");
+    this.dialogButtons = root.querySelector("#dialog-buttons");
+    // dialog is the one the page's script has open, or null: while there is one, nothing a
+    // person does here is the page's.
+    this.dialog = null;
     // framed says a frame was read: the edge's session frame is taken only as the first.
     this.framed = false;
     this.meta = null;
@@ -263,6 +276,9 @@ export class LiveView {
           this.onPages(null);
         }
         break;
+      case KIND.dialog:
+        this.onDialog(frame.payload.length <= MAX_DIALOG ? readDialog(readJSON(frame.payload)) : null);
+        break;
       case KIND.input: {
         const v = frame.payload.length <= MAX_FOCUS ? readJSON(frame.payload) : null;
         this.held = !!(v && v.held === true);
@@ -272,6 +288,7 @@ export class LiveView {
           this.endMirror();
           this.dropGestures();
         }
+        this.holdDialog();
         break;
       }
       case KIND.ended:
@@ -325,7 +342,7 @@ export class LiveView {
           this.dropGestures();
         }
         this.meta = screen.meta;
-        this.root.classList.add("showing");
+        this.showPicture();
         this.say(this.held ? "" : "Watching");
       })
       .catch(() => {
@@ -342,6 +359,12 @@ export class LiveView {
           this.draw(next);
         }
       });
+  }
+
+  // showPicture shows the picture drawn last, but not under another page's dialog, which it would
+  // seem to be asking.
+  showPicture() {
+    this.root.classList.toggle("showing", !!this.meta && (!this.dialog || this.dialog.page === this.meta.page));
   }
 
   // fit sizes the canvas to the stage, keeping the page's proportions.
@@ -385,6 +408,103 @@ export class LiveView {
     this.root.classList.toggle("tabs", readable > 1);
   }
 
+  // onDialog shows the dialog the page's script has open, or takes it away. Everything it says is
+  // set as text, never markup on this origin.
+  onDialog(dialog) {
+    const same = !!dialog && !!this.dialog && dialog.page === this.dialog.page && dialog.id === this.dialog.id;
+    if (same || (!dialog && !this.dialog)) {
+      return;
+    }
+    if (dialog) {
+      // WHAT THE PAGE SAW BEGIN IT IS TOLD THE END OF, by the engine once it takes input again.
+      if (this.press) {
+        this.releasePress(this.press.id);
+      }
+      if (this.remoteTouch) {
+        this.send(touchFrame(this.remoteTouch.target, "cancel", []));
+      }
+    }
+    const at = document.activeElement;
+    const answering = at === this.dialogText || [...this.dialogButtons.children].includes(at);
+    this.dialog = dialog;
+    this.root.classList.toggle("asking", !!dialog);
+    this.showPicture();
+    this.surface.inert = !!dialog;
+    this.display.asking(!!dialog, clock());
+    this.checkDisplay();
+    if (!dialog) {
+      // NOTHING TYPED OUTLIVES ITS DIALOG.
+      this.dialogText.value = "";
+      this.dialogMessage.textContent = "";
+      this.dialogButtons.replaceChildren();
+      // BACK TO THE PAGE, for a person who was on the dialog and not choosing another page.
+      if (this.held && answering) {
+        this.surface.focus({ preventScroll: true });
+      }
+      return;
+    }
+    // THE PAGE TAKES NOTHING NOW: a press, a touch or a field begun before it is dropped.
+    this.endMirror();
+    this.dropGestures();
+    this.dialogFrom.textContent = dialog.from;
+    this.dialogMessage.textContent = dialog.message;
+    this.dialogText.hidden = dialog.text === null;
+    this.dialogText.value = dialog.text ?? "";
+    // EACH DIALOG'S BUTTONS ARE ITS OWN: a press begun on one dialog's never answers the next.
+    const button = (words, accept) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = words;
+      b.addEventListener("click", () => this.answer(dialog, accept));
+      return b;
+    };
+    this.dialogButtons.replaceChildren();
+    if (dialog.cancel) {
+      this.dialogButtons.append(button(dialog.cancel, false));
+    }
+    this.dialogButtons.append(button(dialog.ok, true));
+    this.holdDialog();
+  }
+
+  // holdDialog gives the open dialog to a person who may answer, and takes back what one who no
+  // longer may had typed.
+  holdDialog() {
+    this.dialogText.readOnly = !this.held;
+    if (!this.dialog) {
+      return;
+    }
+    if (this.held && document.activeElement !== this.pagesSelect) {
+      (this.dialog.text === null ? this.dialogButtons.children[this.dialogButtons.children.length - 1] : this.dialogText).focus();
+    } else if (!this.held) {
+      this.dialogText.value = this.dialog.text ?? "";
+    }
+  }
+
+  // answer sends a person's answer to dialog, if it is the one shown; it goes away once the engine
+  // says it closed.
+  answer(dialog, accept) {
+    if (dialog === this.dialog) {
+      this.send(answerFrame(dialog, accept, this.dialogText.value));
+    }
+  }
+
+  // onDialogKey is a key while a dialog is open. A KEY HELD SINCE BEFORE IT OPENED answers nothing:
+  // the Enter that sent a form is still down when the page asks.
+  onDialogKey(ev) {
+    if (ev.target === this.pagesSelect) {
+      return;
+    }
+    if (ev.repeat && (ev.key === "Enter" || ev.key === " " || ev.key === "Escape")) {
+      ev.preventDefault();
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      this.answer(this.dialog, false);
+    } else if (ev.key === "Enter" && ev.target === this.dialogText && !ev.isComposing) {
+      ev.preventDefault();
+      this.answer(this.dialog, true);
+    }
+  }
+
   // onFocus is the page's word on which field it has in focus. A field is mirrored only
   // under a person's tap, which arms it for one document: WAITING until the page names
   // the field the tap focused, then CONFIRMED for that field's kind (its element, type
@@ -394,6 +514,7 @@ export class LiveView {
   // field takes ends at FOCUS_WAIT. So a page can never raise a field, a password's or
   // an address's that the platform would fill, but under the person's own tap on it.
   onFocus(v) {
+    this.root.classList.toggle("unheard", !!v && v.unheard === true);
     // A REPORT NAMING ITS DOCUMENT ONLY IN PART is no report, whatever it says is focused
     // (an engine names both or neither), and leaves nothing focused: no field it confirmed
     // outlives a report the viewer cannot place.
@@ -680,7 +801,7 @@ export class LiveView {
   // (a tap on something that is not a field brings no report), or the page reports one
   // taken away after the tap was confirmed.
   focusMirror() {
-    if (!this.held || !this.meta) {
+    if (!this.held || !this.meta || this.dialog) {
       return;
     }
     // THE PAGE'S FIELD COUNTS ONLY ON THE DOCUMENT SHOWN: a field another document named
@@ -745,8 +866,12 @@ export class LiveView {
     s.addEventListener("touchmove", (ev) => this.onTouch(ev, "move"), { passive: false });
     s.addEventListener("touchend", (ev) => this.onTouch(ev, "end"), { passive: false });
     s.addEventListener("touchcancel", (ev) => this.onTouch(ev, "cancel"), { passive: false });
-    this.root.addEventListener("keydown", (ev) => this.onKey(ev));
-    this.root.addEventListener("paste", (ev) => this.onPaste(ev));
+    this.root.addEventListener("keydown", (ev) => (this.dialog ? this.onDialogKey(ev) : this.onKey(ev)));
+    this.root.addEventListener("paste", (ev) => {
+      if (!this.dialog) {
+        this.onPaste(ev);
+      }
+    });
     this.keyboard.addEventListener("click", () => this.focusMirror());
     this.pagesSelect.addEventListener("change", () => {
       this.send(encodeFrame(KIND.select, { id: this.pagesSelect.value }));
@@ -1036,7 +1161,8 @@ export class LiveView {
     }
     this.endMirror();
     this.dropGestures();
-    this.root.classList.remove("held", "typing");
+    this.onDialog(null);
+    this.root.classList.remove("held", "typing", "unheard");
     this.root.classList.add("over");
     this.endedBox.querySelector("p").textContent = words;
     this.say("");

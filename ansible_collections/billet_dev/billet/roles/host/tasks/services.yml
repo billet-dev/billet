@@ -442,17 +442,6 @@
           not billet_node_should_run or (billet_candidate_config_compare.rc | default(2)) != 0 or
           billet_node_drain_owed_dir | default('') | length > 0
 
-    # THE UPLINK SHAPER IS A BILLET PROCESS TOO, and the transaction waits for
-    # every one to end before it hides the executable. Stopped here, while its
-    # ExecStopPost can still run the binary that clears its qdiscs; uplink.yml
-    # starts it again, on the new binary, after the transaction. Absent on a
-    # host that never ran it, which is not a failure.
-    - name: Stop the uplink shaper for the transaction
-      ansible.builtin.systemd_service:
-        name: billet-uplink.service
-        state: stopped
-      failed_when: false
-
     - name: Pull, boot-verify, and promote every compatible guest needed
       ansible.builtin.command:
         argv:
@@ -516,11 +505,23 @@
       changed_when: false
       failed_when: false
 
+    # THE UPLINK SHAPER RUNS THROUGH THE TRANSACTION (#2463), the image pull before
+    # this included: it opens no ledger, and it becomes the installed billet by itself
+    # with its shaping left in place (#2439). Stopped, it left the line to an image of
+    # about 15 GB unshaped. upgrade-finalize.yml restarts one that did not move.
+    - name: Read the uplink shaper's main process before waiting for billet processes
+      ansible.builtin.command:
+        argv: [systemctl, show, --property=MainPID, --value, billet-uplink.service]
+      register: billet_uplink_pid_before_ledger_backup
+      changed_when: false
+      failed_when: false
+
     # THE BROWSER GATEWAY'S MAIN PROCESS IS NOT WAITED FOR (#2238): it runs billet for
     # as long as its sessions do, and like the Go transaction this one leaves it on
     # the binary it started with and restarts it onto the installed one afterwards
-    # (gateway-start.yml). Only that one process, by the pid its unit names, never an
-    # account's: every other billet process is waited for, on every host.
+    # (gateway-start.yml). Nor is the uplink shaper's. Only those two processes, by the
+    # pids their units name, never an account's: every other billet process is waited
+    # for, on every host.
     - name: Wait for operator commands started before the fence to finish
       ansible.builtin.command:
         argv:
@@ -534,6 +535,7 @@
         billet_processes_before_ledger_backup.rc == 1
         or billet_processes_before_ledger_backup.stdout_lines | map('trim')
            | reject('equalto', billet_gateway_pid_before_ledger_backup.stdout | default('') | trim)
+           | reject('equalto', billet_uplink_pid_before_ledger_backup.stdout | default('') | trim)
            | list | length == 0
       retries: 30
       delay: 1
