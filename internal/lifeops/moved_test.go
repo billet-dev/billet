@@ -99,6 +99,9 @@ func TestRestartUnlessMovedRestartsOnlyAProcessThatHasNotMoved(t *testing.T) {
 			if !tc.restart && !strings.Contains(got.How, "runs the installed binary already") {
 				t.Errorf("left alone saying %q", got.How)
 			}
+			if name == "never moved" && waited < time.Second+c.wait {
+				t.Errorf("gave up after %s, want the whole settle", waited-c.wait)
+			}
 			if limit := time.Second + movedEvery + 2*c.wait; waited > limit {
 				t.Errorf("waited %s, want at most %s", waited, limit)
 			}

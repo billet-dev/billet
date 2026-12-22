@@ -19,10 +19,15 @@ type fakeLink struct {
 	ifb            bool
 	ran            []string
 	fail           string
-	// device is the ingress device's root qdisc, and redirect whether the interface's
-	// ingress filter sends to it.
+	// device is the ingress device's root qdisc, redirect whether the interface has an
+	// ingress filter, and target where that sends.
 	device   string
 	redirect bool
+	target   string
+	// down is the ingress device set down.
+	down bool
+	// before runs before each command, for a test of what is true by then.
+	before func(line string)
 }
 
 func newFakeLink(iface, root string) *fakeLink {
@@ -32,6 +37,10 @@ func newFakeLink(iface, root string) *fakeLink {
 func (f *fakeLink) run(_ context.Context, argv ...string) (string, error) {
 	line := strings.Join(argv, " ")
 	f.ran = append(f.ran, line)
+
+	if f.before != nil {
+		f.before(line)
+	}
 
 	if f.fail != "" && strings.HasPrefix(line, f.fail) {
 		return "refused", errors.New("refused")
@@ -52,7 +61,7 @@ func (f *fakeLink) run(_ context.Context, argv ...string) (string, error) {
 	case line == "tc filter show dev "+f.iface+" parent ffff:" && f.redirect:
 		// As tc printed it, measured on Linux 7.0 on 2026-12-22.
 		return "filter protocol all pref 49152 matchall chain 0 \nfilter protocol all pref 49152 matchall chain 0 " +
-			"handle 0x1 \n  not_in_hw\n\taction order 1: mirred (Egress Redirect to device " + f.ifbName + ") stolen\n", nil
+			"handle 0x1 \n  not_in_hw\n\taction order 1: mirred (Egress Redirect to device " + f.target + ") stolen\n", nil
 	case line == "tc qdisc show dev "+f.ifbName:
 		return "qdisc " + f.device + " 8002: root refcnt 2 bandwidth 25Mbit\n", nil
 	case line == "ip -o link show dev "+(&Shaper{Iface: f.ifbName}).IFB():
@@ -60,6 +69,10 @@ func (f *fakeLink) run(_ context.Context, argv ...string) (string, error) {
 	case line == "ip -o link show dev "+f.ifbName:
 		if !f.ifb {
 			return `Device "` + f.ifbName + `" does not exist.`, errors.New("exit status 1")
+		}
+
+		if f.down {
+			return "9: " + f.ifbName + ": <BROADCAST,NOARP>", nil
 		}
 
 		return "9: " + f.ifbName + ": <BROADCAST,NOARP,UP,LOWER_UP>", nil
@@ -70,7 +83,7 @@ func (f *fakeLink) run(_ context.Context, argv ...string) (string, error) {
 	case strings.HasPrefix(line, "tc qdisc replace dev "+f.ifbName+" root cake"):
 		f.device = "cake"
 	case strings.HasPrefix(line, "tc filter add dev "+f.iface+" parent ffff: matchall"):
-		f.redirect = true
+		f.redirect, f.target = true, f.ifbName
 	case line == "tc qdisc add dev "+f.iface+" handle ffff: ingress":
 		f.ingress = true
 	case line == "tc qdisc del dev "+f.iface+" handle ffff: ingress":
@@ -78,7 +91,7 @@ func (f *fakeLink) run(_ context.Context, argv ...string) (string, error) {
 	case line == "tc qdisc del dev "+f.iface+" root":
 		f.root, f.handle = "mq", "0:"
 	case line == "ip link del "+f.ifbName:
-		f.ifb, f.device = false, "noqueue"
+		f.ifb, f.device, f.down = false, "noqueue", false
 	}
 
 	return "", nil

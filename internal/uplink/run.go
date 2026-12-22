@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"time"
 )
@@ -191,7 +192,7 @@ func establish(ctx context.Context, log *slog.Logger, at nic, upMbit, downMbit f
 		return nil, fmt.Errorf("shape %s: %w", at.iface, err)
 	}
 
-	if err := writeRecord(Record{Iface: at.iface, Index: at.index, IFB: shaper.IFB()}); err != nil {
+	if err := writeRecord(Record{Iface: at.iface, Index: at.index, IFB: shaper.IFB(), Layout: layout}); err != nil {
 		return nil, err
 	}
 
@@ -348,6 +349,7 @@ func loop(ctx context.Context, log *slog.Logger, iface, index string, pinger *Pi
 	defer st.record()
 
 	next := newSuccessor(log)
+	defer signal.Stop(next.stops)
 	minuteAt := time.Now()
 	ticker := time.NewTicker(Tick)
 	defer ticker.Stop()
@@ -355,6 +357,8 @@ func loop(ctx context.Context, log *slog.Logger, iface, index string, pinger *Pi
 	for {
 		select {
 		case <-ctx.Done():
+			return nil
+		case <-next.stops:
 			return nil
 		case <-ticker.C:
 		}

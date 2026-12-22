@@ -18,7 +18,15 @@ var StateFile = "/run/billet-uplink/interface"
 // Record is what one run of the shaper installed.
 type Record struct {
 	Iface, Index, IFB string
+	// Layout is which release's shape of shaping it is (layout), empty for one
+	// recorded before releases told them apart.
+	Layout string
 }
+
+// layout names what Shaper.Install makes. A CHANGE TO WHAT IT MAKES CHANGES THIS,
+// or the billet an upgrade installs adopts the shaping of the one before it and
+// never makes its own: tc changes only the options it is given.
+const layout = "1"
 
 // ReadRecord reads the record: absent is a value (false and no error), and any
 // other failure to read it, or a record naming no interface, is an error. A
@@ -34,8 +42,10 @@ func ReadRecord() (Record, bool, error) {
 		return Record{}, false, fmt.Errorf("read the uplink's record %s: %w", StateFile, err)
 	}
 
-	fields := strings.Fields(string(body))
-	if len(fields) == 0 {
+	// SPLIT AT EACH SPACE, so an index that could not be read is an empty field and
+	// not the next one moved into its place.
+	fields := strings.Split(strings.TrimSpace(string(body)), " ")
+	if fields[0] == "" {
 		return Record{}, false, fmt.Errorf("the uplink's record %s names no interface", StateFile)
 	}
 
@@ -46,6 +56,10 @@ func ReadRecord() (Record, bool, error) {
 
 	if len(fields) > 2 {
 		r.IFB = fields[2]
+	}
+
+	if len(fields) > 3 {
+		r.Layout = fields[3]
 	}
 
 	return r, true, nil
@@ -59,7 +73,7 @@ func writeRecord(r Record) error {
 	}
 
 	next := StateFile + ".next"
-	line := strings.Join([]string{r.Iface, r.Index, r.IFB}, " ")
+	line := strings.Join([]string{r.Iface, r.Index, r.IFB, r.Layout}, " ")
 
 	//nolint:gosec // G306: interface names for root's own cleanup, which any user may read
 	if err := os.WriteFile(next, []byte(line+"\n"), 0o644); err != nil {
@@ -147,7 +161,7 @@ func clearRecorded(ctx context.Context,
 
 // adoptRecorded takes over, at the rates given, the shaping the record says an
 // earlier run installed on this very interface, and answers false where there is
-// none to take: no record, one of another interface, index or device, or shaping
+// none to take: no record, one of another interface, device or layout, or shaping
 // that is not there whole. It removes nothing, so its caller can still clear by
 // the record and install.
 func adoptRecorded(ctx context.Context, at nic, upMbit, downMbit float64,
@@ -161,7 +175,7 @@ func adoptRecorded(ctx context.Context, at nic, upMbit, downMbit float64,
 	// THE INDEX SAYS IT IS THE SAME INTERFACE: a record or a run without one
 	// cannot tell, and installs afresh.
 	s := &Shaper{Iface: at.iface, Owned: true, Run: run}
-	if r.Index == "" || r.Index != at.index || r.Iface != at.iface || r.IFB != s.IFB() {
+	if r.Index == "" || r.Index != at.index || r.IFB != s.IFB() || r.Layout != layout {
 		return nil, false, nil
 	}
 

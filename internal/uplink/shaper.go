@@ -78,6 +78,9 @@ type state struct {
 	// ingress is an ingress qdisc, clsact one of the kind that also carries
 	// ingress filters, and ifb whether the shaper's device exists.
 	ingress, clsact, ifb bool
+	// up is whether the shaper's device is up: a redirect to one that is not drops
+	// everything the interface receives.
+	up bool
 	// missing is tc saying no interface has the name: nothing was inspected on
 	// it, which a caller that asked about a name rather than a record must not
 	// read as an interface carrying nothing.
@@ -129,6 +132,10 @@ func (s *Shaper) inspect(ctx context.Context) (state, error) {
 
 	if out, err := s.run(ctx, "ip", "-o", "link", "show", "dev", s.IFB()); err == nil {
 		st.ifb = strings.Contains(out, s.IFB())
+
+		_, flags, _ := strings.Cut(out, "<")
+		flags, _, _ = strings.Cut(flags, ">")
+		st.up = slices.Contains(strings.Split(flags, ","), "UP")
 	} else if !strings.Contains(out, "does not exist") {
 		return state{}, err
 	}
@@ -213,16 +220,14 @@ func (s *Shaper) Install(ctx context.Context, upMbit, downMbit float64) error {
 }
 
 // whole is whether everything Install makes is on the interface: CAKE on its root
-// and on the device's, and the redirect between them. A RELEASE THAT CHANGES WHAT
-// Install MAKES CHANGES THIS, or it would adopt an earlier release's shaping and
-// never install its own.
+// and on the device's, the device up, and the redirect to it.
 func (s *Shaper) whole(ctx context.Context) (bool, error) {
 	st, err := s.inspect(ctx)
 	if err != nil {
 		return false, err
 	}
 
-	if st.missing || st.clsact || st.root != "cake" || !st.ingress || !st.ifb {
+	if st.missing || st.clsact || st.root != "cake" || !st.ingress || !st.ifb || !st.up {
 		return false, nil
 	}
 

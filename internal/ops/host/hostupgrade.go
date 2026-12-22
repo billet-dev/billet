@@ -2112,7 +2112,8 @@ const uplinkMoveWait = 5 * time.Second
 
 // uplinkRestartBound is how long the shaper's restart may take: systemd's
 // default stop and start bounds (TimeoutStopSec and TimeoutStartSec, ninety
-// seconds each, which the role's unit leaves alone) and the settle window.
+// seconds each, which the role's unit leaves alone), the wait for it to move by
+// itself and the settle windows.
 const uplinkRestartBound = 3*time.Minute + lifecycleDeadlineMargin
 
 // StopNode stops the node and proves it stopped.

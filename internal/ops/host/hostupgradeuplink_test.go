@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"slices"
@@ -22,8 +23,10 @@ import (
 // and records each call with the deadline it ran under.
 type uplinkSystemctl struct {
 	enabled, active string
-	calls           [][]string
-	deadlines       map[string]time.Time
+	// main is the unit's main process, when it holds one.
+	main      int
+	calls     [][]string
+	deadlines map[string]time.Time
 }
 
 func (s *uplinkSystemctl) run(ctx context.Context, _ string, args []string) ([]byte, error) {
@@ -35,7 +38,9 @@ func (s *uplinkSystemctl) run(ctx context.Context, _ string, args []string) ([]b
 
 	switch {
 	case args[0] == "show" && (args[len(args)-1] == uplinkUnit || args[len(args)-1] == deploy.GatewayUnitName):
-		return []byte("LoadState=loaded\nUnitFileState=" + s.enabled + "\nActiveState=" + s.active + "\n"), nil
+		return []byte("LoadState=loaded\nUnitFileState=" + s.enabled + "\nActiveState=" + s.active + "\n" +
+			fmt.Sprintf("SubState=running\nResult=success\nMainPID=%d\nNRestarts=0\n"+
+				"ExecMainStartTimestampMonotonic=1\n", s.main)), nil
 	case args[0] == "restart":
 		return nil, errors.New("Job for " + args[len(args)-1] + " failed")
 	}
@@ -164,6 +169,10 @@ func TestTheTransactionAsksWhetherTheUplinkShaperMovedBeforeRestartingIt(t *test
 		t.Fatal("a refused restart answered no error")
 	}
 
+	if uplinkMoveWait < 3*time.Second {
+		t.Errorf("the transaction waits %s for a shaper that looks every second", uplinkMoveWait)
+	}
+
 	asked := slices.IndexFunc(s.calls, func(c []string) bool {
 		return c[0] == "show" && c[len(c)-1] == uplinkUnit && strings.Contains(strings.Join(c, " "), "MainPID")
 	})
@@ -171,5 +180,36 @@ func TestTheTransactionAsksWhetherTheUplinkShaperMovedBeforeRestartingIt(t *test
 
 	if asked < 0 || restarted < asked {
 		t.Fatalf("the transaction ran %v; want the shaper's main process asked about before a restart", s.calls)
+	}
+}
+
+// A SHAPER THAT RUNS THE INSTALLED BINARY IS LEFT ALONE, this test's own process standing
+// in for it.
+func TestTheTransactionLeavesAnUplinkShaperThatMovedAlone(t *testing.T) {
+	if _, err := os.Stat("/proc/self/exe"); err != nil {
+		t.Skip("no /proc/self/exe on this platform")
+	}
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	previous := installedBinary
+	installedBinary = self
+	t.Cleanup(func() { installedBinary = previous })
+
+	var out bytes.Buffer
+	s := &uplinkSystemctl{enabled: "enabled", active: "active", main: os.Getpid()}
+
+	if err := uplinkHost(t, s, &out).RestartUplink(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if slices.ContainsFunc(s.calls, func(c []string) bool { return c[0] == "restart" }) {
+		t.Fatalf("a shaper that runs the installed binary was restarted: %v", s.calls)
+	}
+	if want := "left " + uplinkUnit + " alone: it runs the installed binary already"; !strings.Contains(out.String(), want) {
+		t.Fatalf("the transaction said %q, want it to say %q", out.String(), want)
 	}
 }
