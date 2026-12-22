@@ -54,7 +54,7 @@ The rule above asked for idle CPU and idle memory together before it said `small
 
 CPU and memory are now judged apart, and a full single vCPU is said to be full rather than called CPU-bound. The same figures, with the names taken off, run through the new rule: of the 19, 17 became `smaller` with the same core and less memory, and 2 `keep`; of the 12 that read `keep`, 7 became `smaller` and 5 stayed.
 
-Less memory is the change that can break a job, so it is held to what every figure allows: a VM that reported more than the idle line is not idle whatever the host's peak says, a tier is sized by the larger of the two figures, a job that ran on a shape larger than its tier asks for keeps that shape's CPU or memory where it used it, and an OOM kill counts even in a run whose series was too short to measure, since a killed run ends early.
+Less memory is the change that can break a job, so it is held to what every figure allows: a VM that reported more than the idle line is not idle whatever the host's peak says and however few its reports, a tier is sized by the larger of the two figures where both call it idle, a job that ran on a shape larger than its tier asks for keeps that shape's CPU or memory where it used it, and an OOM kill counts even in a run whose series was too short to measure, since a killed run ends early.
 
 What this cannot tell is whether a job on one full vCPU would finish sooner on two. That takes the VM's own run queue, or a trial on the larger tier.
 

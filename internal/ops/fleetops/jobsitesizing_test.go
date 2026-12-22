@@ -22,7 +22,7 @@ func TestTheSizingPageSaysEachJobsSuggestionByWorkflow(t *testing.T) {
 	smaller := config.Tier{Label: "small", VCPU: 2, Memory: 8 * config.GiB}
 	r := rightsizeReport{From: reportNow.Add(-14 * 24 * time.Hour), Until: reportNow, Jobs: []rightsizeJob{
 		{Repository: "acme/web", Workflow: "acme/web/.github/workflows/ci.yml", Job: "test", Tier: "large", VCPU: 8,
-			Memory: 32 << 30, Samples: 40, RestsOn: 40, BusyP90: &busy, GuestP95: &guest, GuestRuns: 40, HostP95: &host,
+			Memory: 32 << 30, Samples: 100, RestsOn: 40, BusyP90: &busy, GuestP95: &guest, GuestRuns: 40, HostP95: &host,
 			HostPeakP95: &peak, Recommendation: rightsizeSmaller, Reason: "idle on its tier", Confidence: "medium",
 			Recommended: &smaller},
 		{Repository: "acme/web", Workflow: "acme/web/.github/workflows/ci.yml", Job: "lint", Tier: "large",
@@ -40,7 +40,7 @@ func TestTheSizingPageSaysEachJobsSuggestionByWorkflow(t *testing.T) {
 	}
 	test, lint := doc.Groups[1].Rows[0], doc.Groups[1].Rows[1]
 	if test.Suggestion != "smaller: small (2 vCPU, 8.0 GiB)" || test.Why != "idle on its tier; confidence medium (40 runs)" ||
-		test.CPU != "12.0%" || doc.Groups[1].Jobs != "index.html#workflow=acme%2Fweb%2F.github%2Fworkflows%2Fci.yml" || test.CPUMissing || test.Tier != "large (8 vCPU, 32.0 GiB)" || test.Runs != "40" {
+		test.CPU != "12.0%" || doc.Groups[1].Jobs != "index.html#workflow=acme%2Fweb%2F.github%2Fworkflows%2Fci.yml" || test.CPUMissing || test.Tier != "large (8 vCPU, 32.0 GiB)" || test.Runs != "100" {
 		t.Errorf("test's row = %+v", test)
 	}
 	if lint.Suggestion != "no suggestion" || lint.Why != "3 measured runs, under 10" || !lint.CPUMissing ||

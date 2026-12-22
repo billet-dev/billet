@@ -106,7 +106,7 @@ func TestARecommendationFollowsItsThreshold(t *testing.T) {
 		{"neither idle nor short", 0.31, 0.46, 0.46, nil, rightsizeKeep, "", "neither idle nor short of room"},
 		{"memory just over the idle line, on both sides, keeps its memory", 0.05, 0.46, 0.46, nil, rightsizeSmaller, "",
 			"idle CPU (CPU busy at p90 5%), and it keeps its memory (the job's own VM reported 46% at p95); no smaller tier " +
-				"is configured that would hold it; one of 1 vCPU and 15 GiB would"},
+				"is configured that would hold it; one of 1 vCPU and 14.9 GiB would"},
 		{"a host peak over the line and no VM report cannot be told", 0.05, 0, 0.46, hostOnly, rightsizeSmaller, "",
 			"which could not be told: 0 of 40 runs have a whole report from the job's own VM, and the host's peak, which counts the page cache " +
 				"and the VMM, is 46% at p95"},
@@ -699,6 +699,21 @@ func TestARecommendationHoldsWhatTheJobNeeded(t *testing.T) {
 				j.guest = fraction(0.95)
 			}
 		}, rightsizeTiers, rightsizeLarger, "t8", "near the memory limit"},
+		"nine reports of more are enough to hold it back": {0.60, 0, 0.20, func(i int, j *fixedJob) {
+			j.guest = nil
+			if i < 9 {
+				j.guest = fraction(0.80)
+			}
+		}, []config.Tier{current, rightsizeTier("lean", 4, 8*gb)}, rightsizeKeep, "", "its memory could not be told"},
+		"a use of exactly 70% of a tier fits it": {0.2625, 0.35, 2.0, func(_ int, j *fixedJob) { j.vcpu = 8 },
+			[]config.Tier{rightsizeTier("t4", 8, 16*gb), rightsizeTier("exact", 3, 8*gb)}, rightsizeSmaller, "exact", "idle"},
+		"an OOM kill in a run with no result": {0.60, 0.20, 2.0, func(i int, j *fixedJob) {
+			if i == 0 {
+				j.usage.oomKills, j.result, j.ran = 1, "", 0
+			}
+		}, rightsizeTiers, rightsizeLarger, "t8", "over the memory limit (1 OOM kills)"},
+		"no memory used is idle memory": {0.60, 0, 2.0, nil,
+			[]config.Tier{current, rightsizeTier("lean", 4, 8*gb)}, rightsizeSmaller, "lean", "idle memory"},
 		// Both say idle, and the VM's figure is the larger need.
 		"the larger of two idle figures": {0.60, 0.40, 0.10, nil,
 			[]config.Tier{current, rightsizeTier("lean", 4, 8*gb)}, rightsizeSmaller, "", "one of 4 vCPU and 9 GiB would"},
