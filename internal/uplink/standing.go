@@ -268,7 +268,11 @@ func (c *Controller) watch(o Observation, v verdict, moving [2]float64, quiet bo
 		r.under++
 	}
 
-	r.stood = 0
+	// A ROUND THAT MEASURED NOTHING leaves it where it stood.
+	if known {
+		r.stood = 0
+	}
+
 	if high {
 		if r.least == 0 || delay < r.least {
 			r.least = delay

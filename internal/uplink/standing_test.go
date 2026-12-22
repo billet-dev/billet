@@ -1700,3 +1700,25 @@ func TestARouterIsMeasuredAtTheAddressThatAnswered(t *testing.T) {
 		}
 	}
 }
+
+// A ROUND THAT MEASURED NOTHING DOES NOT END A QUEUE on top of an unread rise: what the
+// host was let through is still what it was before that queue.
+func TestAnUnmeasuredRoundKeepsWhatTheHostWasLet(t *testing.T) {
+	t.Parallel()
+
+	const ms = time.Millisecond
+
+	r := newStandingRig()
+	r.c.proof = proof{}
+	r.run(stretch{rounds: 8, down: 60, path: 40 * ms})
+	r.run(stretch{rounds: quietRounds, path: 40 * ms})
+	r.c.Down.Rate = 50
+	r.run(stretch{rounds: 8, down: 14, path: 80 * ms})
+
+	let := r.c.Down.opened
+	r.run(stretch{rounds: 2, down: 14, path: 80 * ms, blind: true})
+
+	if r.c.rise == nil || !r.c.rise.told || r.c.Down.Rate >= let || r.c.Down.opened != let {
+		t.Errorf("it was let %.1f and then %.1f, the rate at %.1f", let, r.c.Down.opened, r.c.Down.Rate)
+	}
+}
