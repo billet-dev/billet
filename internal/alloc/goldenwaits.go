@@ -23,29 +23,39 @@ const maxGoldenDetail = 1024
 // asks for it again before why, since a store's brief fault fails a build as a lasting one does, and short, since a
 // rebuild's record keeps only a detail's beginning.
 func refusedBuildDetail(g *workspace.Golden, why string) string {
-	again := "its tier's controller asks for another"
-
-	if cmd := GoldenBuildCommand(g); cmd != "" {
-		again = "ask again with " + cmd
-
-		if g.Kind != workspace.GoldenBrowser {
-			again += " and any --ref and network flags it had"
-		}
-	}
-
 	if why = oneLine(why); why == "" {
 		why = "its node did not say why"
 	}
 
-	return cutText("its build did not start, perhaps for a brief fault of its host or store; "+again+": "+why,
+	return cutText("its build did not start, perhaps for a brief fault of its host or store; "+asksAgain(g)+": "+why,
 		maxGoldenDetail)
 }
 
-// requesterDetail is what the person who asked for g is told of its failed build: its detail, but for one its node
-// refused, whose cause names its host's own and whose command is an operator's (#2402).
+// asksAgain is what asks for g's build again, with the flags its command cannot repeat named.
+func asksAgain(g *workspace.Golden) string {
+	cmd := GoldenBuildCommand(g)
+
+	switch {
+	case g.Provider == config.ProviderDevDocker:
+		// A DEVELOPER'S OWN DEPLOYMENT READS NO CONFIGURATION a command could name.
+		return "start billet dev browsers again"
+	case cmd == "":
+		return "its tier's controller asks for another"
+	case g.Kind == workspace.GoldenBrowser:
+		return "ask again with " + cmd
+	case g.Application != "":
+		return "ask again with " + cmd + " and any --ref and network flags it had"
+	default:
+		return "ask again with " + cmd + " and any network flags it had"
+	}
+}
+
+// requesterDetail is what the person who asked for g is told of its failed build: its detail, but for one whose
+// builder was refused, never having started, which names its host's or its store's own and an operator's command
+// (#2402). By the builder's phase and never its words, which another release may spell otherwise.
 func requesterDetail(g *workspace.Golden, builder *workspace.Compute) string {
-	if builder.Phase == workspace.PhaseRefused && g.Detail == refusedBuildDetail(g, builder.Detail) {
-		return "its build did not start on its host, perhaps for a brief fault; an operator can see why and ask again"
+	if builder.Phase == workspace.PhaseRefused {
+		return "its build did not start; an operator can see why and ask for it again"
 	}
 
 	return g.Detail
@@ -79,20 +89,10 @@ func (a *Allocator) NoteGoldenWaiting(ctx context.Context, id, why string, apart
 				return err
 			}
 
-			since := golden.CreatedAt
-
-			builder, err := readComputeTx(ctx, q, golden.BuilderCompute)
-			if err != nil {
-				return err
-			}
-
-			if builder.LaunchedAt != "" {
-				since = builder.LaunchedAt
-			}
-
-			detail = cutText(fmt.Sprintf("its host has not been able to say that its build started or that nothing "+
-				"of it is left, asked since %s and again at least every %s; its builder's capacity is held meanwhile; to end it, billet "+
-				"workspaces goldens cancel %s; last answer: %s", since, apart, id, why), maxGoldenDetail)
+			// SINCE IT WAS ASKED FOR, which stays: a launch's time is another at each start not attempted.
+			detail = cutText(fmt.Sprintf("its host has given no final answer on whether its build started, asked for at "+
+				"%s and again at least every %s since; its builder's capacity is held meanwhile; to end it, billet "+
+				"workspaces goldens cancel %s; last answer: %s", golden.CreatedAt, apart, id, why), maxGoldenDetail)
 		}
 
 		if _, err := q.NoteGoldenBuilding(ctx, ledgerdb.NoteGoldenBuildingParams{ID: id, Detail: detail}); err != nil {
@@ -109,7 +109,7 @@ type WaitingGolden struct {
 	ID, Scope, Node string
 	VCPU            int
 	Memory          config.ByteSize
-	// Since is when its launch was first asked, zero where the ledger's time does not read.
+	// Since is when its build was asked for, zero where the ledger's time does not read.
 	Since time.Time
 	// Detail is what it says of itself: how to end it and its host's last answer.
 	Detail string
@@ -149,12 +149,7 @@ func (a *Allocator) WaitingGoldens(ctx context.Context) ([]WaitingGolden, error)
 				continue
 			}
 
-			at := builder.LaunchedAt
-			if at == "" {
-				at = g.CreatedAt
-			}
-
-			since, err := time.Parse(time.RFC3339Nano, at)
+			since, err := time.Parse(time.RFC3339Nano, g.CreatedAt)
 			if err != nil {
 				since = time.Time{}
 			}

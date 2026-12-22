@@ -42,6 +42,8 @@ type launchingHost struct {
 	// endErr is what EndFailedBuild answers, and calls every call of it and of Launch, in order.
 	endErr error
 	calls  []string
+	// onEnd, where set, runs as EndFailedBuild does, before it answers.
+	onEnd func()
 }
 
 // EndFailedBuild ends a failed build's instance (provider.FailedBuildEnder), as the firecracker provider does
@@ -51,6 +53,10 @@ func (h *launchingHost) EndFailedBuild(_ context.Context, name string) error {
 	defer h.mu.Unlock()
 
 	h.calls = append(h.calls, "end "+name)
+
+	if h.onEnd != nil {
+		h.onEnd()
+	}
 
 	if h.endErr != nil {
 		return h.endErr

@@ -99,5 +99,6 @@ func readLaunchError(err error) (bool, bool) {
 			errors.Is(err, errVMMFailed)
 }
 
-// etimedout is Linux's ETIMEDOUT, which rbd exits with there; a constant, since it is another number elsewhere.
+// etimedout is Linux's ETIMEDOUT, a constant since it is another number elsewhere. MEASURED 2026-12-21 on rbd 19.2.3 and
+// 20.2.0 with no monitor answering: clone, info, resize, device map, ls and trash mv each exit 110, never 1.
 const etimedout = 110

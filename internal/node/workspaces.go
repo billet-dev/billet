@@ -493,12 +493,15 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 
 	// A LAUNCH THAT FAILED AND KEPT WHAT IT MAY HAVE LEFT (#2383) is finished here, once its backend can;
 	// never while it cannot be proved gone, and then why that launch failed is said too, where it was read.
+	if errors.Is(err, errFoundNotRunning) {
+		err = r.endNotRunning(ctx, name)
+	}
+
+	// READ ONLY AFTER THAT END, which may have waited for the very launch that failed.
 	failed := r.failedBuilds.of(cmd.Compute)
 
-	if errors.Is(err, errFoundNotRunning) {
-		if err = r.endNotRunning(ctx, name); err != nil && failed != nil {
-			err = fmt.Errorf("%w; its launch failed: %w", err, failed)
-		}
+	if err != nil && failed != nil {
+		err = fmt.Errorf("%w; its launch failed: %w", err, failed)
 	}
 
 	if err != nil || started {

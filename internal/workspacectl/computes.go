@@ -200,8 +200,11 @@ func (c *Computes) noteBuildAnswer(ctx context.Context, cmp workspace.Compute, i
 	case !res.OK && ws.NotAttempted && ws.RootRefused == nodeapi.RootUnmeasured,
 		!res.OK && !ws.NotAttempted && !ws.NothingStarted && !ws.Stopped:
 		err = c.buildUnread(ctx, cmp, incarnation, res.Error)
+	case res.OK:
+		// ITS NOTE GOES WITH THE WRITE THAT RECORDS IT RUNNING.
+		c.startAnswered(cmp.ID)
 	default:
-		if res.OK || !ws.NotAttempted {
+		if !ws.NotAttempted {
 			c.startAnswered(cmp.ID)
 		}
 

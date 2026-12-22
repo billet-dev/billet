@@ -39,26 +39,28 @@ func TestAGoldenWaitsOnlyWhileItsBuildHasNotStarted(t *testing.T) {
 		t.Fatalf("NoteGoldenWaiting: %v", err)
 	}
 
-	c, err := a.WorkspaceCompute(ctx, builder)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	got := waiting()
 	if len(got) != 1 || got[0].ID != g.ID || got[0].Node != g.Node || got[0].VCPU != g.VCPU ||
-		got[0].Memory != g.Memory || c.LaunchedAt == "" || got[0].Since.Format(time.RFC3339Nano) != c.LaunchedAt &&
-		!strings.HasPrefix(c.LaunchedAt, got[0].Since.UTC().Format("2006-01-02T15:04:05")) {
-		t.Fatalf("the goldens waiting are %+v, want this one since %s", got, c.LaunchedAt)
+		got[0].Memory != g.Memory || ts(got[0].Since) != g.CreatedAt {
+		t.Fatalf("the goldens waiting are %+v, want this one since %s", got, g.CreatedAt)
 	}
 
 	if d := got[0].Detail; len(d) > maxGoldenDetail || !strings.Contains(d, "goldens cancel "+g.ID) ||
-		!strings.Contains(d, "every 5m0s") || !strings.Contains(d, "since "+c.LaunchedAt) {
+		!strings.Contains(d, "every 5m0s") || !strings.Contains(d, "asked for at "+g.CreatedAt) {
 		t.Errorf("it says %q, want since when, how often and how to end it, bounded", d)
 	}
 
-	// STARTED: it waits for nothing, whatever its golden still says.
+	// STARTED: it waits for nothing, its golden says so no more, and a note come late is no wait.
 	if _, err := a.MarkComputeRunning(ctx, builder, epoch); err != nil {
 		t.Fatalf("MarkComputeRunning: %v", err)
+	}
+
+	if got, err := a.Golden(ctx, g.ID); err != nil || got.Detail != "" {
+		t.Errorf("a golden whose builder runs says %q (%v), want nothing", got.Detail, err)
+	}
+
+	if err := a.NoteGoldenWaiting(ctx, g.ID, "late", time.Minute); err != nil {
+		t.Fatalf("NoteGoldenWaiting: %v", err)
 	}
 
 	if got := waiting(); len(got) != 0 {
@@ -87,9 +89,9 @@ func TestARefusedBuildNamesWhatAsksAgainByItsKind(t *testing.T) {
 
 	for kind, want := range map[workspace.GoldenKind]string{
 		workspace.GoldenBrowser: "goldens build --browser --image img --vcpu 2 --memory 4GiB: rbd",
-		workspace.GoldenBase:    "goldens build --base --image img --vcpu 2 --memory 4GiB and any --ref",
+		workspace.GoldenBase:    "goldens build --base --image img --vcpu 2 --memory 4GiB and any network flags it had: rbd",
 		workspace.GoldenRepository: "goldens build --scope acme/app --image img --vcpu 2 --memory 4GiB --plain (for " +
-			"repository id 7777, which that name must still name) and any --ref",
+			"repository id 7777, which that name must still name) and any network flags it had: rbd",
 		workspace.GoldenRunner: "its tier's controller asks for another: rbd",
 	} {
 		g := &workspace.Golden{ID: strings.Repeat("a", workspace.IDLength), Kind: kind, Scope: "acme/app", Image: "img",
@@ -107,25 +109,82 @@ func TestARefusedBuildNamesWhatAsksAgainByItsKind(t *testing.T) {
 	}
 }
 
-// WHO ASKED FOR A GOLDEN IS NOT TOLD WHAT ITS HOST SAID, NOR AN OPERATOR'S COMMAND (#2402), of a build its node
-// refused; any other failure is said as it is.
-func TestARequesterIsNotToldWhatARefusedBuildsHostSaid(t *testing.T) {
+// EACH FLAG A COMMAND CANNOT REPEAT IS NAMED ONLY WHERE ITS BUILD TAKES IT (#2402): a declaration's ref for an
+// application's alone, and no operator's command at all for a developer's own deployment.
+func TestWhatAsksAgainNamesOnlyWhatItsBuildTakes(t *testing.T) {
 	t.Parallel()
 
-	g := &workspace.Golden{Kind: workspace.GoldenRepository, Scope: "acme/app"}
-	refused := &workspace.Compute{Phase: workspace.PhaseRefused, Detail: "/dev/rbd7 on host-9"}
-	g.Detail = refusedBuildDetail(g, refused.Detail)
-
-	if got := requesterDetail(g, refused); strings.Contains(got, "host-9") || strings.Contains(got, "goldens build") ||
-		!strings.Contains(got, "an operator can see why") {
-		t.Errorf("a refused build's requester is told %q, want neither its host's words nor a command", got)
+	app := asksAgain(&workspace.Golden{Kind: workspace.GoldenRepository, Scope: "acme/app", Application: "{}"})
+	if !strings.HasSuffix(app, " and any --ref and network flags it had") || strings.Contains(app, "--plain") {
+		t.Errorf("an application's golden is asked again with %q, want its --ref named", app)
 	}
 
-	g.Detail = "its warm-up exited 3"
+	dev := asksAgain(&workspace.Golden{Kind: workspace.GoldenBrowser, Provider: config.ProviderDevDocker})
+	if dev != "start billet dev browsers again" {
+		t.Errorf("a developer's golden is asked again with %q", dev)
+	}
+}
 
-	for _, phase := range []workspace.Phase{workspace.PhaseGone, workspace.PhaseRefused} {
-		if got := requesterDetail(g, &workspace.Compute{Phase: phase}); got != g.Detail {
-			t.Errorf("a build %s is told %q, want %q", phase, got, g.Detail)
-		}
+// WHO ASKED FOR A GOLDEN IS NOT TOLD WHAT ITS HOST SAID, NOR AN OPERATOR'S COMMAND (#2402), of a build that never
+// started, whichever way its node refused it; any other failure is said as it is.
+func TestARequesterIsNotToldWhatARefusedBuildsHostSaid(t *testing.T) {
+	const host = "/dev/rbd7 in ceph:fsid/cache"
+
+	for name, tc := range map[string]struct {
+		fail func(t *testing.T, a *Allocator, g workspace.Golden, b workspace.Compute) error
+		said string
+	}{
+		"nothing started": {func(t *testing.T, a *Allocator, _ workspace.Golden, b workspace.Compute) error {
+			t.Helper()
+
+			return a.MarkComputeRefused(t.Context(), b.ID, b.Epoch, host, false)
+		}, "its build did not start; an operator can see why"},
+		"its root refused": {func(t *testing.T, a *Allocator, _ workspace.Golden, b workspace.Compute) error {
+			t.Helper()
+
+			_, err := a.RefuseGoldenBuildForRoot(t.Context(), b.ID, b.Epoch, "store_mismatch", RootRefusal{}, host)
+
+			return err
+		}, "its build did not start; an operator can see why"},
+		"its build failed": {func(t *testing.T, a *Allocator, g workspace.Golden, _ workspace.Compute) error {
+			t.Helper()
+
+			return a.FailGolden(t.Context(), g.ID, workspace.GoldenBuilding, "its warm-up exited 3")
+		}, "its warm-up exited 3"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			a, _ := newWorkspaceAllocator(t)
+			registerApplicationBuilder(t, a)
+
+			r, _, err := a.RecordGoldenRequest(ctx, asking(""))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			g, err := a.ApproveGoldenRequest(ctx, r.ID, rebuildRequest(t, appCommit), "ops")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			b, err := a.WorkspaceCompute(ctx, g.BuilderCompute)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := tc.fail(t, a, g, b); err != nil {
+				t.Fatalf("fail its build: %v", err)
+			}
+
+			if st, err := a.SettleGoldenRequest(ctx, r.ID); err != nil || st != workspace.GoldenRequestFailed {
+				t.Fatalf("SettleGoldenRequest = %q (%v), want failed", st, err)
+			}
+
+			got, err := a.GoldenRequest(ctx, r.ID)
+			if err != nil || !strings.Contains(got.Detail, tc.said) || strings.Contains(got.Detail, host) ||
+				strings.Contains(got.Detail, "goldens build") {
+				t.Errorf("its requester is told %q (%v), want %q and nothing of its host's", got.Detail, err, tc.said)
+			}
+		})
 	}
 }

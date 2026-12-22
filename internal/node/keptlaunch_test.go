@@ -241,6 +241,31 @@ func TestABuildWhoseLaunchWasReadAsFailedIsNotLaunchedAgain(t *testing.T) {
 	}
 }
 
+// A FAILURE READ WHILE ITS BUILD WAS ASKED AGAIN COUNTS (#2402): the end of what a launch kept waits for that launch,
+// so one that fails meanwhile is answered by its failure, and not launched again.
+func TestALaunchThatFailsWhileItsBuildIsAskedAgainIsNotRepeated(t *testing.T) {
+	t.Parallel()
+
+	cmd := aBuild()
+
+	instance, err := instanceOf(cmd.Compute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r, host := launchingRunner(t, map[string]*provider.Instance{instance: {ID: instance, Name: instance}})
+	host.onEnd = func() {
+		r.failedBuilds.note(cmd.Compute, &provider.BuildLaunchFailed{Err: errors.New("refused")})
+	}
+
+	res := r.WorkspaceCommand(t.Context(), nodeapi.CommandGoldenBuild, cmd, false)
+	if res.OK || !res.Workspace.NothingStarted || !strings.Contains(res.Error, "refused") ||
+		len(launchesOf(host)) != 0 {
+		t.Errorf("the build was answered %+v (%s) after %v, want its failure and no launch", res.Workspace, res.Error,
+			host.callsMade())
+	}
+}
+
 // launchesOf is every launch host was asked.
 func launchesOf(host *launchingHost) []string {
 	return slices.DeleteFunc(host.callsMade(), func(call string) bool { return !strings.HasPrefix(call, "launch ") })
