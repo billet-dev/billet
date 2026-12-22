@@ -45,11 +45,12 @@ const (
 	homeKeysAgain = 5 * time.Minute
 	// homeKeysBudget bounds what a pass spends on the sweep, its ledger's reads and writes too, by the
 	// wall clock, homeKeysBound one home, and homeKeysFailures how many homes a pass may fail to list
-	// before it asks no more. homeKeysAtOnce bounds the keys one ledger transaction judges.
+	// before it asks no more. homeKeysAtOnce bounds the keys one ledger
+	// transaction judges and records, few enough that a slow ledger commits some every sweep.
 	homeKeysBudget   = 20 * time.Second
 	homeKeysBound    = 10 * time.Second
 	homeKeysFailures = 2
-	homeKeysAtOnce   = 32
+	homeKeysAtOnce   = 8
 )
 
 // homeKeySweep is a sweep of the homes' keys, carried across passes.

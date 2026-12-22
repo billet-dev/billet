@@ -1430,35 +1430,27 @@ func TestARunAsksOnlyWhileTheLedgerStillSaysTheRemovalIsItsOwn(t *testing.T) {
 	}
 }
 
-// A KEY FOUND FORGOTTEN SINCE A REMOVAL'S ADMISSION REFUSES IT (#1279): recorded owed after this run claimed its
-// delete, as the controller's sweep records one, it may be off the cluster's list with its sessions still there, so
-// the run asks nothing, and a run after it is revoked removes the home.
+// A KEY FOUND FORGOTTEN WHILE A REMOVAL RUNS REFUSES IT JUST BEFORE ITS `rm` (#1279): recorded owed between its two
+// readies, as the controller's sweep records one, it may be off the cluster's list with its sessions still there, so
+// the home is left, and a run after it is revoked removes it.
 func TestAKeyFoundForgottenSinceItsAdmissionRefusesARemoval(t *testing.T) {
 	t.Parallel()
 
 	f := newRunFixture(t)
 	ctx := t.Context()
-	homes := &heldRemover{}
-
-	var reads int
-
-	clock := func() time.Time {
-		reads++
-		if reads == 3 {
-			if _, err := f.a.RecordForgottenHomeKeys(ctx, cephPlace, alloc.HomeOwner{Org: 9, User: 10},
-				[]alloc.HomeKey{keyOf(lostCompute)}); err != nil {
-				t.Errorf("record the forgotten key: %v", err)
-			}
+	homes := &twiceReadyRemover{heldRemover: &heldRemover{}}
+	homes.between = func() {
+		if _, err := f.a.RecordForgottenHomeKeys(ctx, cephPlace, alloc.HomeOwner{Org: 9, User: 10},
+			[]alloc.HomeKey{keyOf(lostCompute)}); err != nil {
+			t.Errorf("record the forgotten key: %v", err)
 		}
-
-		return f.clock.now()
 	}
 
-	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", clock, f.sleepFor)
-	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "still owed their revocation") ||
-		homes.removed != 0 || got.Removed {
-		t.Fatalf("a removal with a key found since: %+v, %v, %d asks; want it refused and nothing asked", got, err,
-			homes.removed)
+	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", f.clock.now, f.sleepFor)
+	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || homes.second == nil ||
+		!strings.Contains(homes.second.Error(), "still owed their revocation") || homes.removed != 0 || got.Removed {
+		t.Fatalf("a removal with a key found since: %+v, %v, the second ready %v, %d removed; want it refused there",
+			got, err, homes.second, homes.removed)
 	}
 
 	if err := f.a.MarkComputeHomeRevoked(ctx, lostCompute, cephPlace); err != nil {
@@ -1467,6 +1459,8 @@ func TestAKeyFoundForgottenSinceItsAdmissionRefusesARemoval(t *testing.T) {
 
 	// PAST THE REFUSED RUN'S WINDOW, which the next one waits for.
 	f.clock.advance(time.Hour)
+
+	homes.between = func() {}
 
 	if got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", f.clock.now, f.sleepFor); err != nil ||
 		homes.removed != 1 || !got.Removed {

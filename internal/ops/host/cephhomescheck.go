@@ -83,7 +83,7 @@ func reportOwedHomeKeys(ctx context.Context, env cli.Env, a owedHomeKeys) {
 		fmt.Fprintf(env.Stdout, "homes    could not read the home keys owed their revocation from the ledger: %v\n", err)
 	case n > 0:
 		fmt.Fprintf(env.Stdout, "homes    %d home keys owed their revocation: each is revoked once its compute is "+
-			"proved gone, and one held longer is said in the controller's log\n", n)
+			"proved gone, or at once where a restored ledger forgot it, and one held longer is said in the controller's log\n", n)
 	}
 }
 
