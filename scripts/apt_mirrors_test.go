@@ -109,18 +109,42 @@ func TestTheAptSourceIsRefusedWhereNoMirrorIsKnown(t *testing.T) {
 func TestTheGateHoldsTheImagesAptSourceToOneMirrorFirst(t *testing.T) {
 	t.Parallel()
 
-	faults := func(t *testing.T, root, arch, delay string) string {
+	// The image's apt, answering for a filesystem no chroot could run: the repositories of
+	// its files, less what a case adds, and the settings of its fragments.
+	const apt = `chroot() {
+	[ -z "${APT_FAILS:-}" ] || return 100
+	case "$2" in
+	apt-get)
+		sed -n "s,^URIs: \\(.*[^/]\\)/*$,'\\1/dists/noble/InRelease' x 0,p" "$1/etc/apt/sources.list.d/ubuntu.sources"
+		echo "'https://packages.microsoft.com/ubuntu/24.04/prod/dists/noble/InRelease' x 0"
+		cat "$1/asks"
+		;;
+	apt-config) cat "$1"/etc/apt/apt.conf.d/* ;;
+	esac
+}
+`
+
+	run := func(t *testing.T, root, arch string, env ...string) (string, error) {
 		t.Helper()
 
-		script := "set -euo pipefail\nGATE_DIR=$PWD\n" + gateFunction(t, "apt_source_faults") +
-			"\napt_source_faults \"$@\"\n"
+		script := "set -euo pipefail\nGATE_DIR=$PWD\n" + apt + gateFunction(t, "apt_source_faults") +
+			"\nif ! got=$(apt_source_faults \"$@\"); then exit 3; fi\nprintf %s \"$got\"\n"
+		cmd := exec.CommandContext(t.Context(), "bash", "-c", script, "gate", root, arch)
+		cmd.Env = append(os.Environ(), env...)
+		out, err := cmd.CombinedOutput()
 
-		out, err := exec.CommandContext(t.Context(), "bash", "-c", script, "gate", root, arch, delay).CombinedOutput()
+		return string(out), err
+	}
+
+	faults := func(t *testing.T, root, arch string) string {
+		t.Helper()
+
+		out, err := run(t, root, arch)
 		if err != nil {
 			t.Fatalf("apt_source_faults: %v\n%s", err, out)
 		}
 
-		return string(out)
+		return out
 	}
 
 	image := func(t *testing.T, arch string) string {
@@ -128,9 +152,8 @@ func TestTheGateHoldsTheImagesAptSourceToOneMirrorFirst(t *testing.T) {
 
 		root := aptRoot(t)
 		writeTreeFile(t, root, "usr/lib/os-release", "VERSION_CODENAME=noble\n")
-		writeTreeFile(t, root, "etc/apt/sources.list", "# See http://archive.ubuntu.com/ubuntu/ in ubuntu.sources\n")
-		writeTreeFile(t, root, "etc/apt/sources.list.d/microsoft-prod.list",
-			"deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n")
+		writeTreeFile(t, root, "asks", "")
+		writeTreeFile(t, root, "etc/apt/apt.conf.d/zz-retries", "Acquire::Retries \"1\";\n")
 
 		if out, err := aptMirrors(t, root, "noble", arch); err != nil {
 			t.Fatalf("apt-mirrors.sh: %v\n%s", err, out)
@@ -139,41 +162,46 @@ func TestTheGateHoldsTheImagesAptSourceToOneMirrorFirst(t *testing.T) {
 		return root
 	}
 
-	for arch, delay := range map[string]string{"amd64": "false", "arm64": ""} {
-		if got := faults(t, image(t, arch), arch, delay); got != "" {
+	for _, arch := range []string{"amd64", "arm64"} {
+		if got := faults(t, image(t, arch), arch); got != "" {
 			t.Errorf("the gate refuses the build's own %s source: %s", arch, got)
+		}
+
+		if out, err := run(t, image(t, arch), arch, "APT_FAILS=1"); err == nil {
+			t.Errorf("the gate answered %q for an %s image whose apt answers nothing", out, arch)
 		}
 	}
 
-	const (
-		source = "sources.list.d/ubuntu.sources"
-		second = "https://mirrors.edge.kernel.org/ubuntu/"
-	)
+	const source = "etc/apt/sources.list.d/ubuntu.sources"
 
-	own := readFile(t, filepath.Join(image(t, "amd64"), "etc", "apt", source))
+	own := readFile(t, filepath.Join(image(t, "amd64"), source))
 
-	for name, c := range map[string]struct{ path, content, delay, want string }{
+	for name, c := range map[string]struct{ path, content, want string }{
 		"a continuation line": {
-			source, strings.Replace(own, "\nSuites:", "\n "+second+"\nSuites:", 1), "false", "/etc/apt/" + source + " is not",
+			source, strings.Replace(own, "\nSuites:", "\n https://mirrors.edge.kernel.org/ubuntu/\nSuites:", 1), source + " is not",
 		},
-		"a second stanza": {source, own + "\nTypes: deb\nURIs: " + second + "\n", "false", "/etc/apt/" + source + " is not"},
-		"a disabled one":  {source, own + "Enabled: no\n", "false", "/etc/apt/" + source + " is not"},
+		"a disabled source": {source, own + "Enabled: no\n", source + " is not"},
 		"another list": {
-			"apt-mirrors.txt", "http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n" + billetMirrors, "false", "apt-mirrors.txt is not",
+			"etc/apt/apt-mirrors.txt", "http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n" + billetMirrors, "apt-mirrors.txt is not",
 		},
-		"another file":     {"sources.list.d/more.list", "deb " + second + " noble main\n", "false", "more.list;"},
-		"sources.list":     {"sources.list", "deb http://security.ubuntu.com/ubuntu noble-security main\n", "false", "sources.list;"},
-		"the delay on":     {"apt.conf.d/zz-later", "Acquire::Retries::Delay \"true\";\n", "true", "Delay is true, not false"},
-		"the delay unread": {"apt.conf.d/zz-later", "", "unreadable", "Delay is unreadable, not false"},
-		"the delay unset":  {"apt.conf.d/zz-later", "", "", "Delay is unset, not false"},
+		"another archive": {
+			"asks", "'https://mirrors.edge.kernel.org:443/ubuntu/dists/noble/InRelease' x 0\n", "alone: https://mirrors.edge.kernel.org:443/ubuntu mirror+file:/etc/apt/apt-mirrors.txt;",
+		},
+		"the security pocket": {
+			"asks", "'http://security.ubuntu.com/ubuntu/dists/noble-security/InRelease' x 0\n", "alone: http://security.ubuntu.com/ubuntu mirror+file:/etc/apt/apt-mirrors.txt;",
+		},
+		"the delay on for apt-get": {
+			"etc/apt/apt.conf.d/zz-later", "Binary::apt-get::Acquire::Retries::Delay \"true\";\n", "delay before a retry is not off",
+		},
+		"the delay on": {"etc/apt/apt.conf.d/zz-later", "Acquire::Retries::Delay \"true\";\n", "delay before a retry is not off"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			root := image(t, "amd64")
-			writeTreeFile(t, root, "etc/apt/"+c.path, c.content)
+			writeTreeFile(t, root, c.path, c.content)
 
-			if got := faults(t, root, "amd64", c.delay); !strings.Contains(got, c.want) || strings.Count(got, "\n") != 1 {
+			if got := faults(t, root, "amd64"); !strings.Contains(got, c.want) || strings.Contains(got, "\n") {
 				t.Errorf("the gate said %q, want one fault saying %q", got, c.want)
 			}
 		})

@@ -9,9 +9,9 @@ one row for each installed package:
 
     package  architecture  version  source  source_version  origin  license
 
-origin is each site apt can fetch that exact version from, comma-separated (the
-mirrors in the image's own list for Ubuntu's, whose source names that list and no
-site), or `none` when only dpkg's own record has it: a package installed from a source the
+origin is each site apt can fetch that exact version from, comma-separated (for
+Ubuntu's, whose source names the image's list of mirrors and no site, every mirror in
+that list, one of which may be behind the others), or `none` when only dpkg's own record has it: a package installed from a source the
 template removed again, such as git from its PPA. license is `gnu` when the
 package's copyright file names a GNU license (GPL, LGPL or AGPL), `other` when it
 names none, and `unclassified` when the package has no readable copyright file;

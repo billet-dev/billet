@@ -2175,36 +2175,43 @@ fi
 
 # --- apt's sources ---------------------------------------------------------
 
-# apt_source_faults ROOT ARCH DELAY prints what is wrong with the image's Ubuntu source, or
-# nothing. The x64 guest asks one mirror first and the next only when it fails (#2423), so
-# the files are held whole to what apt-mirrors.sh writes, and nothing else may name an
-# Ubuntu archive: a second one, in a continuation line, a stanza or a file of its own,
-# makes every job's update wait for the slower. DELAY is Acquire::Retries::Delay as the
-# image's own apt reads it: on, a mirror list hangs when its first mirror is dead.
+# apt_source_faults ROOT ARCH prints what is wrong with the image's Ubuntu source, or
+# nothing; a status that is not 0 is could-not-tell. The x64 guest asks one mirror first
+# and the next only when it fails (#2423), so the files are held whole to what
+# apt-mirrors.sh writes. The rest is asked of the image's own apt, which alone knows the
+# sources and settings in force: a second Ubuntu archive makes every job's update wait for
+# the slower, and the retry delay, turned back on by any file or for apt-get alone, hangs a
+# mirror list whose first mirror is dead. --print-uris reads no list and writes nothing.
 apt_source_faults() {
-	local root=$1 arch=$2 delay=$3 release want file others status=0
+	local root=$1 arch=$2 release want file uris archive config delays
+	local source=etc/apt/sources.list.d/ubuntu.sources delay=etc/apt/apt.conf.d/90billet-mirrors
+
 	release=$(sed -n 's/^VERSION_CODENAME=//p' "$root/usr/lib/os-release") || return
+	uris=$(chroot "$root" apt-get update --print-uris) || return
+	config=$(chroot "$root" apt-config dump) || return
 	want=$(mktemp -d) || return
 	mkdir -p "$want/etc/apt/sources.list.d" "$want/etc/apt/apt.conf.d" &&
-		"$GATE_DIR/apt-mirrors.sh" "$want" "$release" "$arch" || {
-		rm -rf "$want"
-		return 1
-	}
-	while IFS= read -r file; do
+		"$GATE_DIR/apt-mirrors.sh" "$want" "$release" "$arch" || return
+	# apt-mirrors.sh writes the last two only where there is more than one mirror to ask.
+	for file in "$source" etc/apt/apt-mirrors.txt "$delay"; do
+		[ -f "$want/$file" ] || continue
 		cmp -s "$want/$file" "$root/$file" || echo "/$file is not what apt-mirrors.sh writes;"
-	done < <(cd "$want" && find etc -type f | LC_ALL=C sort)
+	done
+	archive=$(sed -n 's,^URIs: \(.*[^/]\)/*$,\1,p' "$want/$source") || return
+	[ -n "$archive" ] || return
+	[ -f "$want/$delay" ] || delay=
 	rm -rf "$want"
-	others=$(find "$root/etc/apt/sources.list.d" "$root/etc/apt/sources.list" -type f ! -name ubuntu.sources \
-		-exec grep -lE '^[^#]*(ubuntu\.com/ubuntu|kernel\.org/ubuntu|mirror\+file:)' {} + 2>/dev/null) || status=$?
-	[ -z "$others" ] || echo "another source names an Ubuntu archive: ${others//$'\n'/ };"
-	if [ "$arch" = amd64 ] && [ "$delay" != false ]; then
-		echo "Acquire::Retries::Delay is ${delay:-unset}, not false;"
-	fi
+
+	uris=$(sed -n "s,^'\(.*\)/dists/[^/]*/InRelease'.*,\1,p" <<<"$uris" |
+		awk '/^mirror|[.\/]ubuntu[.]com[:\/]|[.\/]kernel[.]org[:\/]/' | LC_ALL=C sort -u) || return
+	[ "$uris" = "$archive" ] || echo "apt asks these for Ubuntu, not $archive alone: ${uris//$'\n'/ };"
+	[ -n "$delay" ] || return 0
+	delays=$(awk '/Acquire::Retries::Delay /' <<<"$config") || return
+	[ "$delays" = 'Acquire::Retries::Delay "false";' ] ||
+		echo "the delay before a retry is not off: ${delays//$'\n'/ };"
 }
 
-apt_delay=$(chroot "$MNT" apt-config shell delay Acquire::Retries::Delay) || apt_delay=unreadable
-apt_delay=${apt_delay#delay=\'}
-if ! apt_faults=$(apt_source_faults "$MNT" "$JAVA_ARCH" "${apt_delay%\'}"); then
+if ! apt_faults=$(apt_source_faults "$MNT" "$JAVA_ARCH"); then
 	fail "the image's apt sources could not be checked"
 elif [ -n "$apt_faults" ]; then
 	fail "the image's apt sources: $apt_faults"

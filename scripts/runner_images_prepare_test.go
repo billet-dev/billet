@@ -511,6 +511,7 @@ func preparesInPlace(t *testing.T, scope, template string) {
 		applies       bool
 	}{
 		{"apt-tests-regional-mirrors", "Apt", !guest},
+		{"apt-tests-retry-delay", "Apt", scope == "guest-x64"},
 		{"system-tests-virtio", "System", guest},
 		{"system-tests-rootflags", "System", guest},
 		{"codeql-per-deployment", "Toolset", strings.HasSuffix(scope, "-x64")},
