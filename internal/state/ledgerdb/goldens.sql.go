@@ -881,6 +881,25 @@ func (q *Queries) MarkGoldenShared(ctx context.Context, id string) error {
 	return err
 }
 
+const noteGoldenBuilding = `-- name: NoteGoldenBuilding :execrows
+UPDATE goldens SET detail = $1 WHERE id = $2 AND state = 'building' AND detail <> $1
+`
+
+type NoteGoldenBuildingParams struct {
+	Detail string
+	ID     string
+}
+
+// What golden id waits for while its build is asked again (#2402), empty once it waits for nothing: only while it
+// is being built, so it never replaces why a golden failed.
+func (q *Queries) NoteGoldenBuilding(ctx context.Context, arg NoteGoldenBuildingParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, noteGoldenBuilding, arg.Detail, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const readGolden = `-- name: ReadGolden :one
 SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id, snapshot,
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,

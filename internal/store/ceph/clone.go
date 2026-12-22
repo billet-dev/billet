@@ -105,6 +105,18 @@ func (c *Client) ResolveGeneration(ctx context.Context, image, guestContract str
 	return name + "@" + newest.Name, nil
 }
 
+// cloneFailed is a root's clone that failed and whose own cleanup then failed too: both says the two, and
+// LaunchCause why the clone failed, apart from a cleanup that says nothing of it (#2402).
+type cloneFailed struct{ cause, both error }
+
+func (e *cloneFailed) Error() string { return e.both.Error() }
+
+// Unwrap is both failures.
+func (e *cloneFailed) Unwrap() error { return e.both }
+
+// LaunchCause is why the clone failed, without what became of its cleanup.
+func (e *cloneFailed) LaunchCause() error { return e.cause }
+
 func (c *Client) CloneRoot(
 	ctx context.Context, image, name string, capacity config.ByteSize,
 ) (string, error) {
@@ -148,8 +160,8 @@ func (c *Client) CloneRoot(
 		// reason sizing failed is that the caller's context ended, and a removal
 		// asked on it fails too (#393). Each rbd call keeps its own bound.
 		if rmErr := c.removeClone(context.WithoutCancel(ctx), name); rmErr != nil {
-			return "", fmt.Errorf("%w (and the clone it made could not be removed, so %s is "+
-				"holding pool space: %w)", err, dst, rmErr)
+			return "", &cloneFailed{cause: err, both: fmt.Errorf("%w (and the clone it made could not be removed, "+
+				"so %s is holding pool space: %w)", err, dst, rmErr)}
 		}
 
 		return "", err
@@ -167,16 +179,16 @@ func (c *Client) CloneRoot(
 		defer cancel()
 
 		if unmapErr := c.unmapAll(cleanupCtx, name); unmapErr != nil {
-			return "", fmt.Errorf("%w (and the clone it made is still mapped here, so %s stays in the "+
-				"pool for the launch's cleanup: %w)", err, dst, unmapErr)
+			return "", &cloneFailed{cause: err, both: fmt.Errorf("%w (and the clone it made is still mapped here, "+
+				"so %s stays in the pool for the launch's cleanup: %w)", err, dst, unmapErr)}
 		}
 
 		// BEST EFFORT, AND ITS FAILURE IS REPORTED RATHER THAN REPLACING THE CAUSE.
 		// The caller needs to know why the map failed; a second failure here is a
 		// clone left in the pool, which is worth saying and is not the headline.
 		if rmErr := c.removeClone(cleanupCtx, name); rmErr != nil {
-			return "", fmt.Errorf("%w (and the clone it made could not be removed, so %s is "+
-				"holding pool space: %w)", err, dst, rmErr)
+			return "", &cloneFailed{cause: err, both: fmt.Errorf("%w (and the clone it made could not be removed, "+
+				"so %s is holding pool space: %w)", err, dst, rmErr)}
 		}
 
 		return "", err

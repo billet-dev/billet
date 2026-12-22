@@ -33,6 +33,12 @@ A compute lease has no TTL. Silence from a host proves nothing about a VMM there
 
 A launch whose answer was lost stays charged, and the controller asks again; a destroy the backend only accepted stays charged, and it is asked again until a later answer proves the VMM gone.
 
+## A golden build that fails to start
+
+A golden build whose launch its host read as failed (its store or its VMM answered with a refusal) fails its golden on that first failure, whether or not the host could clean up at once, and is never launched again by itself ([#2402](https://github.com/billet-dev/billet/issues/2402)). A brief fault of the store therefore fails a golden that a second try might have built: `billet workspaces goldens show` gives the command that asks for it again, then why it failed. A golden rebuilt because its repository changed is the same: the repository stays on its older golden until its branch moves again, its cadence comes round or an operator builds it, and `billet workspaces goldens rebuilds` shows the failure and the command.
+
+A launch whose outcome the host cannot tell, such as one cut off at its bound by a store that hangs, is not a failure. It is asked again after five seconds, then less and less often, at most five minutes apart, for as long as that lasts, and its builder's vCPU and memory stay held on its host meanwhile. The golden's detail and `billet check` say since when, the host's last answer, and the command that ends it: `billet workspaces goldens cancel <golden>`.
+
 ## A lost host's root disks
 
 A compute released with `force-gone` was never torn down by its own host, so its root disk, a clone in the shared store, is still there. From wire 138 the controller asks another host of that store to discard it ([#2336](https://github.com/billet-dev/billet/issues/2336)): at most four a pass, each asked again every ten minutes, of the store's hosts in turn, while something stands in its way. Every one discarded is logged with its compute and its store, and `billet status` says how many are left, and `billet check` why each is. A host that gives no answer is not asked about any of them again for ten minutes.

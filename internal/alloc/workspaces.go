@@ -1436,9 +1436,16 @@ func (a *Allocator) afterComputeEndedTx(ctx context.Context, q state.WriteOps, c
 		}
 
 		if golden.State == workspace.GoldenBuilding {
+			detail := "its builder ended before it reported what it captured"
+
+			// ONE ITS NODE REFUSED SAYS WHY, and what asks for it again (#2402).
+			if c.Phase == workspace.PhaseRefused {
+				detail = refusedBuildDetail(&golden, c.Detail)
+			}
+
 			_, err := q.SetGoldenState(ctx, ledgerdb.SetGoldenStateParams{
 				ID: golden.ID, FromState: string(workspace.GoldenBuilding), ToState: string(workspace.GoldenFailed),
-				Detail: "its builder ended before it reported what it captured",
+				Detail: detail,
 			})
 			if err != nil {
 				return fmt.Errorf("alloc: fail golden %s: %w", golden.ID, err)

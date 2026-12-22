@@ -314,7 +314,7 @@ func (r *Runner) endNotRunning(ctx context.Context, name string) error {
 		return fmt.Errorf("%w: %s, and what its launch kept could not be ended: %w", errFoundNotRunning, name, err)
 	}
 
-	r.log.Info("ended what a golden build's failed launch kept; starting it again", "name", name)
+	r.log.Info("ended what a golden build's failed launch kept", "name", name)
 
 	return nil
 }
@@ -491,14 +491,27 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 
 	started, err := r.alreadyStarted(ctx, name)
 
-	// A LAUNCH THAT FAILED AND KEPT WHAT IT MAY HAVE LEFT (#2383) is finished here, once its backend can, and
-	// the build started again; never while it cannot be proved gone.
+	// A LAUNCH THAT FAILED AND KEPT WHAT IT MAY HAVE LEFT (#2383) is finished here, once its backend can;
+	// never while it cannot be proved gone, and then why that launch failed is said too, where it was read.
+	failed := r.failedBuilds.of(cmd.Compute)
+
 	if errors.Is(err, errFoundNotRunning) {
-		err = r.endNotRunning(ctx, name)
+		if err = r.endNotRunning(ctx, name); err != nil && failed != nil {
+			err = fmt.Errorf("%w; its launch failed: %w", err, failed)
+		}
 	}
 
 	if err != nil || started {
 		return err
+	}
+
+	// ONE WHOSE LAUNCH WAS READ AS FAILED IS NEVER LAUNCHED AGAIN (#2402): nothing of it is here now, so it is
+	// answered as it would have been had its unwind left nothing, and again if that answer is lost.
+	if failed != nil {
+		sayRootRefused(failed, out)
+		out.NothingStarted = r.nothingStarted(ctx, name)
+
+		return fmt.Errorf("start golden build %s: %w", name, failed)
 	}
 
 	// NOT ATTEMPTED, AND ASKED AGAIN: an answer of nothing started alone would fail the golden for
@@ -530,11 +543,8 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 
 	if _, err := r.provider.Launch(ctx, spec); err != nil {
 		// A ROOT REFUSED BEFORE ANYTHING WAS CLONED SAYS WHY, in the wire's closed words (#516 stage 4c).
-		refused, isRoot := errors.AsType[*provider.RootRefused](err)
-		if isRoot {
-			out.RootRefused = nodeapi.RootRefusal(refused.Reason)
-			out.RootNeeded, out.RootGeneration = refused.Bytes, refused.Generation
-		}
+		isRoot := sayRootRefused(err, out)
+		r.failedBuilds.note(cmd.Compute, err)
 
 		// A BUILD REFUSED FOR AN ADDRESS ITS NODE CANNOT VOUCH FOR SAYS NOTHING OF IT (#1509): its
 		// answer goes stale with the clock, so a launch begun fresh can be refused for it, and the
@@ -552,6 +562,17 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 	}
 
 	return nil
+}
+
+// sayRootRefused says on out why err refused a build's root, and whether it did.
+func sayRootRefused(err error, out *nodeapi.WorkspaceResult) bool {
+	refused, ok := errors.AsType[*provider.RootRefused](err)
+	if ok {
+		out.RootRefused = nodeapi.RootRefusal(refused.Reason)
+		out.RootNeeded, out.RootGeneration = refused.Bytes, refused.Generation
+	}
+
+	return ok
 }
 
 // applicationOf is an application as the wire carries it, in the words the backend builds
