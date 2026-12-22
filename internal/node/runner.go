@@ -279,10 +279,11 @@ type Runner struct {
 	// again (#754), even when a later sweep no longer lists it and stoppedSince is
 	// forgotten. Under mu.
 	everStopped map[string]bool
-	// teardownUnanswered marks a running entry whose teardown was sent to the ledger and not
-	// confirmed, until the entry goes. The record may have landed, and then the listener no longer
-	// renews the lease, so the next destroy settles it before anything else can fail. Under mu.
-	teardownUnanswered map[string]bool
+	// teardownAsked marks a running entry whose stop was accepted and whose teardown was sent to
+	// the ledger, from before it is sent until the entry goes. The record may have landed with its
+	// answer lost, and then the listener no longer renews the lease: the next destroy settles it
+	// before anything else can fail, and whatever else takes the entry over takes a teardown. Under mu.
+	teardownAsked map[string]bool
 	// interrupted is each instance no lease or custody entry holds that its provider asked to stop for
 	// a reason golden_held answers (#1487): a golden build whose network rules were removed and could
 	// not be put back, which its next poll answers unfit for. Keyed by instance, and read only while
@@ -894,7 +895,7 @@ func (r *Runner) launch(
 	delete(r.stoppedSince, inst.Name)
 	delete(r.stoppedProved, inst.Name)
 	delete(r.everStopped, inst.Name)
-	delete(r.teardownUnanswered, inst.Name)
+	delete(r.teardownAsked, inst.Name)
 	// THE LEASE IS KEPT WITH THE INSTANCE, because renewing or releasing it needs
 	// the epoch and the instance name carries only the id. It is needed exactly
 	// once — when this process is superseded and everything it is running becomes
@@ -946,7 +947,7 @@ func (r *Runner) dropRunningLocked(name string) {
 	delete(r.stoppedSince, name)
 	delete(r.stoppedProved, name)
 	delete(r.everStopped, name)
-	delete(r.teardownUnanswered, name)
+	delete(r.teardownAsked, name)
 }
 
 func (r *Runner) removeRegistration(
@@ -1160,11 +1161,15 @@ func (r *Runner) destroy(ctx context.Context, requestID int64) error {
 	// ITS STOP WAS ALREADY ACCEPTED, and only the ledger's answer was missing. Custody's tend stops
 	// it again, so a backend that refuses now cannot leave the lease with nobody renewing it.
 	r.mu.Lock()
-	unanswered, asked := r.runningLease[requestID], r.teardownUnanswered[inst.Name]
+	unanswered, asked := r.runningLease[requestID], r.teardownAsked[inst.Name]
 	r.mu.Unlock()
 
 	if asked && unanswered != nil {
-		return r.holdTeardown(ctx, unanswered, inst.Name, requestID)
+		if err := r.holdTeardown(ctx, unanswered, inst.Name, requestID); errors.Is(err, dispatch.ErrCustody) {
+			return err
+		}
+		// STILL UNRECORDED, so the backend is asked again: one that now proves the guest stopped
+		// settles this with no record at all.
 	}
 
 	// THE LAST SAMPLE IS TAKEN BEFORE THE DESTROY, because the cgroup and the
@@ -1280,14 +1285,17 @@ func (r *Runner) destroy(ctx context.Context, requestID int64) error {
 // a running job's, which its listener alone renews, and the retry comes back here; taken over
 // first, both would renew it on an answer that says neither holds it.
 func (r *Runner) holdTeardown(ctx context.Context, lease *alloc.Lease, name string, requestID int64) error {
-	if err := r.recordTeardown(ctx, lease.ID, lease.Epoch, nil); err != nil {
-		r.mu.Lock()
-		if r.teardownUnanswered == nil {
-			r.teardownUnanswered = make(map[string]bool)
+	// MARKED BEFORE IT IS SENT: a supersession can take the entry over while it is out.
+	r.mu.Lock()
+	if inst := r.running[requestID]; inst != nil && inst.Name == name {
+		if r.teardownAsked == nil {
+			r.teardownAsked = make(map[string]bool)
 		}
-		r.teardownUnanswered[name] = true
-		r.mu.Unlock()
+		r.teardownAsked[name] = true
+	}
+	r.mu.Unlock()
 
+	if err := r.recordTeardown(ctx, lease.ID, lease.Epoch, nil); err != nil {
 		return err
 	}
 
@@ -1314,7 +1322,7 @@ func (r *Runner) dropRequestLocked(requestID int64, name string) {
 	delete(r.stoppedSince, name)
 	delete(r.stoppedProved, name)
 	delete(r.everStopped, name)
-	delete(r.teardownUnanswered, name)
+	delete(r.teardownAsked, name)
 }
 
 // cleanupCache closes a stopped instance's cache session. Its volumes are
@@ -1398,7 +1406,13 @@ func (r *Runner) handleInterruption(ctx context.Context, notice *provider.Interr
 			break
 		}
 	}
+	finished := inst != nil && r.teardownAsked[inst.Name]
 	r.mu.Unlock()
+
+	// ITS JOB IS OVER AND ITS STOP ACCEPTED, so this is no failure of it. The next destroy settles it.
+	if finished {
+		return nil
+	}
 
 	reason := "ec2 spot interruption: " + notice.Action
 	if notice.Reason != "" {
@@ -1415,7 +1429,7 @@ func (r *Runner) handleInterruption(ctx context.Context, notice *provider.Interr
 		// ITS STOPPED MARK GOES WITH THE ENTRY, as everywhere a running entry goes: a
 		// mark left here would never be cleared.
 		delete(r.everStopped, inst.Name)
-		delete(r.teardownUnanswered, inst.Name)
+		delete(r.teardownAsked, inst.Name)
 		entry := &custody{
 			leaseID:  lease.ID,
 			name:     inst.Name,

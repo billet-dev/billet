@@ -9,6 +9,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A STOP THAT LANDS AS A FINISHED JOB'S RELEASE BEGINS LEAVES THE TEARDOWN IN THE LEDGER. The process
@@ -149,6 +150,65 @@ func TestATeardownRecordedWithItsAnswerLostIsTakenUpWhenAskedAgain(t *testing.T)
 	tendErr := r.Tend(t.Context())
 	if !slices.Contains(h.rec.sent(), "heartbeat "+h.lease.ID) {
 		t.Errorf("the node answered that it holds the lease and does not renew it (tend: %v)", tendErr)
+	}
+}
+
+// WHAT ELSE TAKES OVER A JOB WHOSE STOP WAS ACCEPTED TAKES A TEARDOWN: a supersession that made it custody
+// would have every report of it refused by a ledger that already says teardown, and never look at the
+// compute again; and a reclaim notice is no failure of a job that finished.
+func TestAnAcceptedStopStaysATeardownWhoeverTakesItOver(t *testing.T) {
+	h := newHandoverHost(t)
+	h.p.asyncTeardown = true
+	r, _ := h.process(t)
+	h.launch(t, r)
+
+	lost := errors.New("the answer was lost on the way")
+	h.rec.failAdvance.Store(&lost)
+	h.rec.loseAdvance.Store(true)
+	if err := r.Destroy(t.Context(), h.lease.RequestID); !errors.Is(err, lost) {
+		t.Fatalf("Destroy = %v, want the lost answer", err)
+	}
+	h.rec.failAdvance.Store(nil)
+
+	r.mu.Lock()
+	id := r.running[h.lease.RequestID].ID
+	r.mu.Unlock()
+	if err := r.handleInterruption(t.Context(), &provider.InterruptionNotice{InstanceID: id, Action: "terminate"}); err != nil {
+		t.Fatalf("handleInterruption: %v", err)
+	}
+	if lease, err := h.a.Lease(t.Context(), h.lease.ID); err != nil || lease.FailureReason != "" {
+		t.Fatalf("a reclaim notice made the finished job's lease %+v (%v), want no failure", lease, err)
+	}
+
+	r.Superseded()
+	h.p.asyncTeardown = false
+	if err := r.Tend(t.Context()); err != nil {
+		t.Fatalf("Tend after the supersession: %v", err)
+	}
+	if _, err := h.a.Lease(t.Context(), h.lease.ID); !errors.Is(err, alloc.ErrLeaseNotFound) {
+		t.Fatalf("the superseded process left the finished job's lease open: %v", err)
+	}
+	if outcome, err := h.a.HistoryOutcome(t.Context(), h.lease.ID); err != nil || outcome != string(alloc.PhaseDone) {
+		t.Errorf("the job was recorded %q (%v), want done", outcome, err)
+	}
+}
+
+// A BACKEND THAT PROVES THE GUEST STOPPED SETTLES A TEARDOWN NO LEDGER WOULD RECORD.
+func TestAProvedStopNeedsNoRecordedTeardown(t *testing.T) {
+	h := newHandoverHost(t)
+	h.p.asyncTeardown = true
+	r, _ := h.process(t)
+	h.launch(t, r)
+
+	refused := errors.New("the ledger refuses the phase")
+	h.rec.failAdvance.Store(&refused)
+	if err := r.Destroy(t.Context(), h.lease.RequestID); !errors.Is(err, refused) {
+		t.Fatalf("Destroy = %v, want the refused write", err)
+	}
+
+	h.p.asyncTeardown = false
+	if err := r.Destroy(t.Context(), h.lease.RequestID); err != nil {
+		t.Fatalf("the destroy that proved the guest stopped = %v, want nil", err)
 	}
 }
 

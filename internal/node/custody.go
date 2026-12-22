@@ -1260,7 +1260,8 @@ func (r *Runner) Superseded() {
 		delete(r.stoppedSince, inst.Name)
 		delete(r.stoppedProved, inst.Name)
 		delete(r.everStopped, inst.Name)
-		delete(r.teardownUnanswered, inst.Name)
+		asked := r.teardownAsked[inst.Name]
+		delete(r.teardownAsked, inst.Name)
 		r.forgetMonitoring(inst.Name)
 
 		if _, held := r.custody[lease.ID]; held {
@@ -1282,6 +1283,12 @@ func (r *Runner) Superseded() {
 			observed: r.provider.Kind().RunsOnHost(),
 		}
 		entry.epoch.Store(lease.Epoch)
+
+		// A TEARDOWN STAYS A TEARDOWN: its stop was accepted, and the ledger may already say so,
+		// from where it refuses custody, so every tend would fail before it looked at the compute.
+		if asked {
+			entry.phase, entry.discard = alloc.PhaseTeardown, true
+		}
 
 		// UNCONFIRMED, FOR THE SAME REASON AS AN ADOPTION: this entry was built
 		// from an instance in the RUNNING set, so its guest is executing a job

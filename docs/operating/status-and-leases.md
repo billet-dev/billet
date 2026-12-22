@@ -91,7 +91,7 @@ What to do depends on that line:
 
 For a lease already in `custody` that nothing is asking about, another restart of the node or the control plane does not clear it, and `billet leases release --force` is the wrong tool, because it hands the capacity back while the guest still runs.
 
-These steps are for a Firecracker node; on another backend, stop that one instance with the backend's own tool, by its name `billet-<lease>`, and wait for the same line. On a Firecracker node, end that one guest, and the node releases the lease itself. First check on GitHub that the job has finished. Then, as root on the node, with the lease's id:
+These steps are for a Firecracker node; on another backend, stop that one instance with the backend's own tool (it is named `billet-<lease>`, which a CodeBuild build carries only in its environment variables) and wait for the same line, whatever its `proof`. On a Firecracker node, end that one guest, and the node releases the lease itself. First check on GitHub that the job has finished. Then, as root on the node, with the lease's id:
 
 ```bash
 L=billet-<lease>
