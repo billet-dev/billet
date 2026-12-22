@@ -105,7 +105,7 @@ func TestTheAssembledJITSourceReadsARunsRunners(t *testing.T) {
 	mux.HandleFunc("GET /repos/acme/api/actions/runs/31/jobs", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"total_count":1,"jobs":[{"id":9,"run_id":31,"run_attempt":1,"name":"test","status":"in_progress",`+
 			`"conclusion":null,"created_at":"2026-12-22T06:00:00Z","started_at":"2026-12-22T06:00:05Z",`+
-			`"runner_name":"billet-l1","head_sha":"abc123"}]}`)
+			`"runner_name":"billet-l1","head_sha":"abc123","steps":[]}]}`)
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
