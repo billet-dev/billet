@@ -372,6 +372,11 @@ func (a *Allocator) prepareGoldenBuild(req GoldenBuildRequest) (preparedBuild, e
 		minWire = max(minWire, RootBytesGoldenWireVersion)
 	}
 
+	// A RUNNER GOLDEN ONLY ON A HOST THAT RESTORES ONE (#2397).
+	if req.Kind == workspace.GoldenRunner {
+		minWire = max(minWire, RunnerGoldenWireVersion)
+	}
+
 	// A RUNNER GOLDEN'S ROOT SIZE, ON A HOST THAT BUILDS AT IT (#1895), and no other kind's.
 	switch {
 	case req.Disk < 0:

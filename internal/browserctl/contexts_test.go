@@ -1256,60 +1256,94 @@ func publishOneVCPUGolden(t *testing.T, h *contextHarness) {
 	}
 }
 
-// NO PROFILE IS PUSHED TO A HOST REGISTERED ON ANOTHER STORE THAN THE SESSION'S GOLDEN (#2397), whose process would
-// never be delivered the start: nothing is asked of it, and once it is on the golden's store both are.
-func TestNoProfileIsPushedToAHostOnAnotherStore(t *testing.T) {
+// NOTHING IS ASKED OF A HOST REGISTERED ON ANOTHER STORE THAN THE SESSION'S GOLDEN, OR ON NONE (#2397), whose process
+// would never be delivered the start: no golden fetched, no profile pushed and no start, first or asked again once its
+// compute runs; on the golden's store each is.
+func TestNothingIsAskedOfAHostOffTheGoldensStore(t *testing.T) {
 	t.Parallel()
 
-	h := newContextHarness(t)
+	for _, replayed := range []bool{false, true} {
+		h := newContextHarness(t)
 
-	first, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID, Persist: true})
-	if err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+		saver, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID,
+			Persist: true})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
 
-	h.pass(t)
+		h.pass(t)
 
-	if err := h.c.Release(t.Context(), first.ID, browser.ReleaseExplicit, "application"); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+		if err := h.c.Release(t.Context(), saver.ID, browser.ReleaseExplicit, "application"); err != nil {
+			t.Fatalf("Release: %v", err)
+		}
 
-	h.pass(t)
+		h.pass(t)
 
-	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID}); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+		next, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
 
-	on := func(store string) (launches, pushes int) {
-		h.wire.mu.Lock()
-		h.wire.store, h.wire.asked = store, nil
-		h.wire.mu.Unlock()
+		// TAKEN, AND SAYING NOTHING OF ITS BROWSER: its compute runs, its session still starts, and what was pushed
+		// for it is forgotten, as by a controller that restarted.
+		if replayed {
+			h.wire.mu.Lock()
+			h.wire.answer[nodeapi.CommandBrowserLaunch] = func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+				return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{}}
+			}
+			h.wire.mu.Unlock()
 
-		// THE REFUSAL MAY BE THE PASS'S ERROR; what was asked and pushed is what is judged.
-		if err := h.passed(t); err != nil && !strings.Contains(err.Error(), "is registered on store") {
-			t.Fatalf("a pass on %s: %v", store, err)
+			if err := h.passed(t); err == nil {
+				t.Fatal("a start that said nothing of its browser was taken as one")
+			}
+
+			h.c.forgetPushed(next.ID)
 		}
 
 		h.wire.mu.Lock()
-		defer h.wire.mu.Unlock()
+		h.wire.answer[nodeapi.CommandBrowserLaunch] = aStartedBrowser
+		h.wire.mu.Unlock()
 
-		for _, k := range h.wire.asked {
-			if k == nodeapi.CommandBrowserLaunch {
-				launches++
+		on := func(store string) (asked []nodeapi.CommandKind, pushes int, err error) {
+			before, _, _ := h.profiles.calls()
+
+			h.wire.mu.Lock()
+			h.wire.on, h.wire.asked = &store, nil
+			h.wire.mu.Unlock()
+
+			h.advance(time.Second)
+			err = h.passed(t)
+
+			h.wire.mu.Lock()
+			defer h.wire.mu.Unlock()
+
+			for _, k := range h.wire.asked {
+				if k == nodeapi.CommandBrowserLaunch || k == nodeapi.CommandGoldenFetch {
+					asked = append(asked, k)
+				}
+			}
+
+			after, _, _ := h.profiles.calls()
+
+			return asked, len(after) - len(before), err
+		}
+
+		for _, off := range []string{"ceph:elsewhere/cache", ""} {
+			if asked, pushes, err := on(off); len(asked) != 0 || pushes != 0 || err == nil ||
+				!strings.Contains(err.Error(), "is registered on store") {
+				t.Errorf("replayed %t, on store %q: asked %v and pushed %d profiles (%v), want nothing", replayed, off,
+					asked, pushes, err)
 			}
 		}
 
-		pushed, _, _ := h.profiles.calls()
+		if asked, pushes, err := on(store); err != nil || pushes != 1 ||
+			!slices.Contains(asked, nodeapi.CommandBrowserLaunch) {
+			t.Errorf("replayed %t, on the golden's store: asked %v and pushed %d profiles (%v), want a start and one",
+				replayed, asked, pushes, err)
+		}
 
-		return launches, len(pushed)
-	}
-
-	if launches, pushes := on("ceph:elsewhere/cache"); launches != 0 || pushes != 0 {
-		t.Errorf("a host on another store was asked %d starts and pushed %d profiles, want none", launches, pushes)
-	}
-
-	if launches, pushes := on(store); launches != 1 || pushes != 1 {
-		t.Errorf("a host on the golden's store was asked %d starts and pushed %d profiles, want one each", launches,
-			pushes)
+		if got := h.session(t, next.ID); got.State != browser.StateRunning {
+			t.Errorf("replayed %t: the session reads %s, want running", replayed, got.State)
+		}
 	}
 }

@@ -467,7 +467,8 @@ func TestARunnerGoldenWithNoRoomWaits(t *testing.T) {
 	// NO HOST BUILDS GOLDENS WITH ROOM: the builder registered again too small for a 2 vCPU build.
 	small := alloc.NodeRegistration{Name: netHost, Provider: config.ProviderFirecracker, VCPU: 1,
 		Memory: 2 * config.GiB, RunsWorkspaces: true, BuildsGoldens: true, GoldenStore: netStore,
-		WireMin: 12, WireMax: alloc.WorkspaceWireVersion, WireVersion: alloc.WorkspaceWireVersion}
+		GuestDisks: config.GuestDisksHolds, WireMin: 12, WireMax: nodeapi.VersionRunnerGolden,
+		WireVersion: nodeapi.VersionRunnerGolden}
 
 	if _, err := h.a.RegisterNode(t.Context(), small); err != nil {
 		t.Fatal(err)
@@ -1160,9 +1161,9 @@ func TestAGoldenBuiltBeforeItsTierNamedADiskIsReplaced(t *testing.T) {
 	}
 }
 
-// A BUILD OF A TIER NAMING NO DISK IS SENT AT NONE AND FENCED TO NO WIRE (#1895), so an unsized tier's
-// golden is still built on a host below the wire that builds at a disk.
-func TestABuildAtNoDiskIsFencedToNoWire(t *testing.T) {
+// A BUILD OF A TIER NAMING NO DISK IS SENT AT NONE AND NOT FENCED TO THE DISK'S WIRE (#1895), so an unsized tier's
+// golden is still built on a host below the wire that builds at a disk, where it is restored (#2397).
+func TestABuildAtNoDiskIsNotFencedToTheDisksWire(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
@@ -1198,8 +1199,9 @@ func TestABuildAtNoDiskIsFencedToNoWire(t *testing.T) {
 	defer wire.mu.Unlock()
 
 	if len(wire.asked) != 1 || wire.asked[0].kind != nodeapi.CommandGoldenBuild || wire.asked[0].body.Disk != 0 ||
-		wire.asked[0].fence.MinWire != 0 {
-		t.Fatalf("the build was sent %+v, want one at no disk fenced to no wire", wire.asked)
+		wire.asked[0].fence.MinWire != nodeapi.VersionRunnerGolden {
+		t.Fatalf("the build was sent %+v, want one at no disk fenced to wire %d", wire.asked,
+			nodeapi.VersionRunnerGolden)
 	}
 }
 
@@ -1322,31 +1324,162 @@ func TestARunnerGoldenWhoseHoldersMovedStoreIsUnrestorable(t *testing.T) {
 	sized.RootDisk = 80 * config.GiB
 
 	// ONE NO HOLDER'S FINGERPRINT IS RECORDED FOR.
-	unread := sized
+	unread := g
 	unread.Image = "ubuntu-2404-x64@g1"
+
+	// ONE EVERY HOLDER IS ON ANOTHER KERNEL THAN.
+	rekeyed := g
+	rekeyed.Evidence.Fingerprint = "sha256:another-kernel"
+
+	const (
+		elsewhere = "ceph:b/pool"
+		restores  = nodeapi.VersionRunnerGolden
+		below     = nodeapi.VersionRunnerGolden - 1
+		belowDisk = nodeapi.VersionGoldenDisk - 1
+	)
+
+	type holder struct {
+		store string
+		wire  int
+	}
 
 	for name, tc := range map[string]struct {
 		golden        workspace.Golden
-		builder, peer string
-		wire          int
+		builder, peer holder
 		want          bool
 	}{
-		"both moved":                           {g, "ceph:b/pool", "ceph:b/pool", nodeapi.Version, true},
-		"the builder moved, the peer restores": {g, "ceph:b/pool", netStore, nodeapi.VersionRunnerGolden, false},
-		"the peer moved, the builder unknown":  {g, "", "ceph:b/pool", nodeapi.Version, false},
-		"the builder moved, the peer below the wire of a disk": {sized, "ceph:b/pool", netStore,
-			nodeapi.VersionGoldenDisk - 1, true},
-		"the builder moved, the peer below the wire and its fingerprint unknown": {unread, "ceph:b/pool", netStore,
-			nodeapi.VersionGoldenDisk - 1, false},
-		"both on its store, below the wire of a disk": {sized, netStore, netStore, nodeapi.VersionGoldenDisk - 1,
-			false},
-		"the builder moved, the peer at the wire of a disk": {sized, "ceph:b/pool", netStore,
-			nodeapi.VersionGoldenDisk, false},
+		"both moved":                            {g, holder{elsewhere, restores}, holder{elsewhere, restores}, true},
+		"the builder moved, the peer restores":  {g, holder{elsewhere, restores}, holder{netStore, restores}, false},
+		"the peer moved, the builder's unknown": {g, holder{"", restores}, holder{elsewhere, restores}, false},
+		"the builder moved, the peer below":     {g, holder{elsewhere, restores}, holder{netStore, below}, true},
+		"the builder moved, the peer below a disk's": {sized, holder{elsewhere, nodeapi.VersionGoldenDisk},
+			holder{netStore, belowDisk}, true},
+		"the builder moved, the peer at a disk's": {sized, holder{elsewhere, nodeapi.VersionGoldenDisk},
+			holder{netStore, nodeapi.VersionGoldenDisk}, false},
+		"the builder moved, the peer's fingerprint unknown": {unread, holder{elsewhere, restores},
+			holder{netStore, restores}, false},
+		"the builder moved, the peer below and its fingerprint unknown": {unread, holder{elsewhere, restores},
+			holder{netStore, below}, true},
+		"both on another kernel":              {rekeyed, holder{netStore, restores}, holder{netStore, restores}, true},
+		"both on another kernel, both below":  {rekeyed, holder{netStore, below}, holder{netStore, below}, false},
+		"both moved, both below":              {g, holder{elsewhere, below}, holder{elsewhere, below}, false},
+		"both on its store and kernel, below": {g, holder{netStore, below}, holder{netStore, below}, false},
 	} {
-		view := goldensView{stores: map[string]string{netHost: tc.builder, runnerPeer: tc.peer},
-			wires: map[string]int{netHost: tc.wire, runnerPeer: tc.wire}}
+		view := goldensView{stores: map[string]string{netHost: tc.builder.store, runnerPeer: tc.peer.store},
+			wires: map[string]int{netHost: tc.builder.wire, runnerPeer: tc.peer.wire}}
 		if got := h.r.unrestorable(ctx, &tier, &tc.golden, view); got != tc.want {
 			t.Errorf("%s: unrestorable %t, want %t", name, got, tc.want)
 		}
+	}
+}
+
+// A RUNNER GOLDEN'S REPLACEMENT IS NEVER BUILT WHERE NONE IS RESTORED (#2397): with its builder moved to another
+// store and full, its peer below the wire is not given the build, which would publish a golden no host of the tier
+// starts from and nothing would then replace; once the builder has room the build is its, and is kept.
+func TestARunnerGoldensReplacementIsBuiltOnlyWhereItIsRestored(t *testing.T) {
+	t.Parallel()
+
+	const elsewhere = "ceph:b/pool"
+
+	ctx := t.Context()
+	h := newRunnerHarness(t)
+	h.reconfigure(t, runnerTier("small", config.StartSnapshot))
+	h.pass(t)
+
+	first := h.runners(t, "runner:small")
+	if len(first) != 1 || first[0].Node != netHost {
+		t.Fatalf("the ledger holds %+v, want one golden on %s", first, netHost)
+	}
+
+	h.publish(t, first[0].ID)
+
+	if err := h.a.MarkGoldenCopy(ctx, first[0].ID, runnerPeer, workspace.CopyPresent); err != nil {
+		t.Fatal(err)
+	}
+
+	register := func(node, store string, wire int, memory config.ByteSize) {
+		t.Helper()
+
+		epoch, err := h.a.RegisterNode(ctx, alloc.NodeRegistration{Name: node, Provider: config.ProviderFirecracker,
+			VCPU: 8, Memory: memory, RunsWorkspaces: true, BuildsGoldens: true, GoldenStore: store,
+			GuestDisks: config.GuestDisksHolds, WireMin: 12, WireMax: wire, WireVersion: wire})
+		if err != nil {
+			t.Fatalf("RegisterNode %s: %v", node, err)
+		}
+
+		h.epochs[node] = epoch
+	}
+
+	building := func() []workspace.Golden {
+		var out []workspace.Golden
+
+		for _, g := range h.runners(t, "runner:small") {
+			if g.State == workspace.GoldenBuilding {
+				out = append(out, g)
+			}
+		}
+
+		return out
+	}
+
+	// THE PEER COULD BUILD, but for its wire; the builder has moved and has no room.
+	register(runnerPeer, netStore, nodeapi.VersionRunnerGolden-1, 16*config.GiB)
+	register(netHost, elsewhere, nodeapi.VersionRunnerGolden, config.GiB)
+	h.pass(t)
+
+	if got := building(); len(got) != 0 {
+		t.Fatalf("a replacement was placed on %s, want none until a host that restores it has room", got[0].Node)
+	}
+
+	register(netHost, elsewhere, nodeapi.VersionRunnerGolden, 16*config.GiB)
+	h.now = h.now.Add(runnerRetryMost)
+	h.pass(t)
+
+	next := building()
+	if len(next) != 1 || next[0].Node != netHost || next[0].StoreID != elsewhere {
+		t.Fatalf("the replacement is %+v, want one on %s in %s", next, netHost, elsewhere)
+	}
+
+	h.publish(t, next[0].ID)
+	h.now = h.now.Add(2 * runnerStaleEvery)
+	h.pass(t)
+
+	if got := building(); len(got) != 0 {
+		t.Errorf("a replacement its builder restores was built again: %+v", got)
+	}
+}
+
+// A RUNNER GOLDEN'S BUILD PLACED ON A HOST WHOSE PROCESS IS NOW BELOW THE WIRE THAT RESTORES ONE FAILS (#2397),
+// nothing sent, whatever its root's size.
+func TestARunnerGoldensBuildIsSentOnlyToAHostThatRestoresIt(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newRunnerHarness(t)
+	h.pass(t)
+
+	g := h.runners(t, "runner:small")[0]
+
+	b, err := h.a.WorkspaceCompute(ctx, g.BuilderCompute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wire := &fingerprintWire{targets: map[string]nodeplane.WorkspaceTarget{netHost: {Node: netHost, Incarnation: "one",
+		LedgerEpoch: h.epochs[netHost], Wire: nodeapi.VersionRunnerGolden - 1, Store: netStore}}}
+
+	c, err := New(h.a, wire, &config.WorkspacesConfig{MaxVCPU: 4, MaxMemory: 8 * config.GiB}, netDeployment,
+		slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.launchBuild(ctx, g, b); err != nil {
+		t.Fatalf("launchBuild: %v", err)
+	}
+
+	if got, err := h.a.Golden(ctx, g.ID); err != nil || got.State != workspace.GoldenFailed || len(wire.asked) != 0 {
+		t.Errorf("the golden is %s (%v) and its host was asked %d commands, want failed and none", got.State, err,
+			len(wire.asked))
 	}
 }

@@ -485,12 +485,17 @@ func (r *RunnerGoldens) unrestorable(ctx context.Context, t *config.Tier, g *wor
 		return false
 	}
 
-	// REBUILT ONLY FOR WHAT A REBUILD MENDS: a holder on another store or kernel. Hosts merely below the wire would
-	// be given another golden they restore no more than this one.
+	// REBUILT ONLY FOR WHAT A REBUILD MENDS: a holder that could restore one, on another store or kernel.
 	var mended bool
 
 	for _, node := range nodes {
 		if copies[node] != workspace.CopyPresent {
+			continue
+		}
+
+		// BELOW THE WIRE FIRST: it restores neither this golden nor its replacement, and its fingerprint, which it
+		// may never be asked, says nothing.
+		if wire, known := view.wires[node]; known && wire < nodeapi.RunnerGoldenWire(g.RootDisk) {
 			continue
 		}
 
@@ -500,20 +505,11 @@ func (r *RunnerGoldens) unrestorable(ctx context.Context, t *config.Tier, g *wor
 			continue
 		}
 
-		f, ok := fingerprints[node]
-		if !ok {
+		if f, ok := fingerprints[node]; !ok || f == g.Evidence.Fingerprint {
 			return false
 		}
 
-		if f != g.Evidence.Fingerprint {
-			mended = true
-
-			continue
-		}
-
-		if wire, known := view.wires[node]; !known || wire >= nodeapi.RunnerGoldenWire(g.RootDisk) {
-			return false
-		}
+		mended = true
 	}
 
 	return mended

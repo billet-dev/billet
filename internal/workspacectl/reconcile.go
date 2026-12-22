@@ -270,16 +270,21 @@ func (c *Controller) launchBuild(ctx context.Context, g workspace.Golden, b work
 		return c.launchApplicationBuild(ctx, g, b)
 	}
 
-	// A ROOT SIZE ONLY TO A HOST THAT BUILDS AT IT (#1895): an older one would build the image's own, and
-	// a build placed on a host whose process is now below it fails saying so, rather than wait for it.
+	// A RUNNER GOLDEN ONLY TO A HOST THAT RESTORES IT (#2397), and at a root size only to one that builds at it
+	// (#1895), where an older one would build the image's own: a build placed on a host whose process is now below
+	// that fails saying so, rather than wait for it.
 	var minWire int
-	if g.RootDisk > 0 {
-		minWire = nodeapi.VersionGoldenDisk
+	if g.Kind == workspace.GoldenRunner {
+		minWire = nodeapi.RunnerGoldenWire(g.RootDisk)
 
-		if target, ok := c.wire.WorkspaceTargetOf(b.Node); ok && target.Wire < nodeapi.VersionGoldenDisk {
-			return c.failUnlaunched(ctx, g, b, fmt.Sprintf("it is built at a root of "+
-				"%s, and its host's node process speaks wire %d, below the %d that builds at one", g.RootDisk,
-				target.Wire, nodeapi.VersionGoldenDisk))
+		if target, ok := c.wire.WorkspaceTargetOf(b.Node); ok && target.Wire < minWire {
+			what := "it is a runner's golden"
+			if g.RootDisk > 0 {
+				what = fmt.Sprintf("it is built at a root of %s", g.RootDisk)
+			}
+
+			return c.failUnlaunched(ctx, g, b, fmt.Sprintf("%s, and its host's node process speaks wire %d, below "+
+				"the %d that builds and restores one", what, target.Wire, minWire))
 		}
 	}
 

@@ -45,8 +45,8 @@ type fakeWire struct {
 	offline bool
 	// wire, when set, is the wire every host's process speaks; nodeapi.Version otherwise.
 	wire int
-	// store, when set, is the store every host's process is registered on; none said otherwise.
-	store string
+	// on, when set, is the store every host's process is registered on, "" being none; its goldens' otherwise.
+	on *string
 	// held is the hosts whose commands wait until their channel closes.
 	held map[string]chan struct{}
 	// launched, when set, is told each browser launch's compute as it arrives, which then waits
@@ -68,8 +68,13 @@ func (w *fakeWire) WorkspaceTargetOf(name string) (nodeplane.WorkspaceTarget, bo
 		wire = w.wire
 	}
 
+	on := store
+	if w.on != nil {
+		on = *w.on
+	}
+
 	return nodeplane.WorkspaceTarget{Node: name, Incarnation: holder, Wire: wire,
-		Provider: config.ProviderFirecracker, Store: w.store}, true
+		Provider: config.ProviderFirecracker, Store: on}, true
 }
 
 func (w *fakeWire) WorkspaceCommand(ctx context.Context, node string, kind nodeapi.CommandKind,

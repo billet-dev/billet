@@ -228,8 +228,8 @@ func TestAPlacedBuildRefusedBeforeItsLaunchOwesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A ROOT SIZE, as a runner golden's tier gives one.
-	g.RootDisk = 8 * config.GiB
+	// A ROOT SIZE, as a runner golden's tier gives one, which no other kind has.
+	g.Kind, g.RootDisk = workspace.GoldenRunner, 8*config.GiB
 
 	w := &fingerprintWire{}
 	if err := holdController(t, a, epoch, nodeapi.VersionGoldenDisk-1, w).launchBuild(ctx, g, b); err != nil {
@@ -284,16 +284,26 @@ func TestABuildWhoseHostMovedStoreFails(t *testing.T) {
 	for name, tc := range map[string]struct {
 		store string
 		want  workspace.GoldenState
+		phase workspace.Phase
 		asked int
 	}{
-		"on its store":     {netStore, workspace.GoldenBuilding, 1},
-		"on another store": {"ceph:elsewhere/billet-cache", workspace.GoldenFailed, 0},
-		"naming none":      {"", workspace.GoldenBuilding, 1},
+		"on its store":     {netStore, workspace.GoldenBuilding, workspace.PhaseRunning, 1},
+		"on another store": {"ceph:elsewhere/billet-cache", workspace.GoldenFailed, workspace.PhaseRefused, 0},
+		"naming none":      {"", workspace.GoldenBuilding, workspace.PhasePlaced, 1},
 	} {
 		a, g, b, epoch := limitedBuildAt(t, alloc.StorageLimits{}, nodeapi.VersionGoldenRootHold)
 
 		// AS ITS PROCESS IS REGISTERED, which a cordon does not hide: the ledger's placeable hosts are not asked.
 		w := &fingerprintWire{}
+
+		// A HOST THAT NAMES NO STORE IS DELIVERED NOTHING, as the plane answers it.
+		if tc.store == "" {
+			w.answer = func(nodeapi.CommandKind) (nodeapi.CommandResult, bool) {
+				return nodeapi.CommandResult{Error: "registered on store \"\"; it was not delivered",
+					Workspace: &nodeapi.WorkspaceResult{NotAttempted: true}}, true
+			}
+		}
+
 		c := holdController(t, a, epoch, nodeapi.VersionGoldenRootHold, w)
 		w.targets[netHost] = nodeplane.WorkspaceTarget{Node: netHost, Incarnation: "one", LedgerEpoch: epoch,
 			Wire: nodeapi.VersionGoldenRootHold, Store: tc.store}
@@ -302,10 +312,9 @@ func TestABuildWhoseHostMovedStoreFails(t *testing.T) {
 			t.Fatalf("%s: launchBuild: %v", name, err)
 		}
 
-		// ITS CHARGE GOES WITH IT, or the host could never drain.
-		if builder, err := a.WorkspaceCompute(ctx, b.ID); err != nil ||
-			(builder.Phase == workspace.PhaseRefused) != (tc.want == workspace.GoldenFailed) {
-			t.Errorf("%s: its builder is %s (%v)", name, builder.Phase, err)
+		// ITS CHARGE GOES WITH A FAILED BUILD, or the host could never drain; one never delivered is asked again.
+		if builder, err := a.WorkspaceCompute(ctx, b.ID); err != nil || builder.Phase != tc.phase {
+			t.Errorf("%s: its builder is %s (%v), want %s", name, builder.Phase, err, tc.phase)
 		}
 
 		if got, err := a.Golden(ctx, g.ID); err != nil || got.State != tc.want || len(w.asked) != tc.asked {
