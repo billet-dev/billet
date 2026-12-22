@@ -29,7 +29,15 @@ type rbdCall struct {
 	// another; identity is the connection options, as given, for the unmap.
 	conf     string
 	identity []string
+	// monitors are the monitors the call was pinned to (-m, "" for whatever conf names),
+	// which decide its cluster over the configuration (#2369).
+	monitors string
 }
+
+// cluster keys the cluster the call reached. A PIN IS PART OF IT, so the same conf under
+// two pins, or under one and none, is two: an image made under one never authorises an
+// unmap under the other, and what that leaves mapped is reported.
+func (c rbdCall) cluster() string { return c.conf + "\x00" + c.monitors }
 
 // rbdIdentityOptions take a value and say how to reach the cluster, each spelled one way
 // only, as billet's store spells it (ceph.Client.identity); rbdValueOptions take a value
@@ -38,7 +46,7 @@ type rbdCall struct {
 // call that makes, maps and removes nothing, so one is read only beside such a verb.
 // Nothing else that takes a value is read.
 var (
-	rbdIdentityOptions = map[string]bool{"--id": true, "--conf": true, "--keyring": true}
+	rbdIdentityOptions = map[string]bool{"-m": true, "--id": true, "--conf": true, "--keyring": true}
 	rbdValueOptions    = map[string]bool{
 		"--format": true, "-p": true, "--size": true, "--image-feature": true, "-o": true,
 		"--rbd_blocklist_on_break_lock": true, "--object-size": true,
@@ -108,6 +116,8 @@ func parseRBDCall(args []string) rbdCall {
 				pool = args[i]
 			case "--conf":
 				call.conf = args[i]
+			case "-m":
+				call.monitors = args[i]
 			case "--rbd_blocklist_on_break_lock":
 				if args[i] != "true" && args[i] != "false" {
 					return rbdCall{}

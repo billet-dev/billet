@@ -334,3 +334,31 @@ func TestARunThatTakesTheStoresLocksIsReadWhole(t *testing.T) {
 		}
 	}
 }
+
+// A PIN DECIDES A CALL'S CLUSTER (#2369): an image made under one is unmapped where it was mapped under
+// that one, by an unmap under it too, and never where it was mapped under another through the same conf.
+func TestAPinnedRunsMapIsUndoneOnlyUnderItsOwnPin(t *testing.T) {
+	t.Parallel()
+
+	call := func(name, monitors string, args ...string) recordedCall {
+		pinned := append([]string{"-m", monitors, "--id", "billet", "--conf", "/var/tmp/test/ceph.conf"}, args...)
+
+		return recordedCall{name: name, done: true, call: parseRBDCall(pinned)}
+	}
+
+	plan := planUnmaps([]recordedCall{
+		call("call.01", "a:3300", "clone", "testimages/g@1", "testcache/billet-l1"),
+		call("call.02", "a:3300", "device", "map", "testcache/billet-l1"),
+		call("call.03", "a:3300", "clone", "testimages/g@1", "testcache/billet-l2"),
+		call("call.04", "b:3300", "device", "map", "testcache/billet-l2"),
+	})
+
+	if plan.refused != "" {
+		t.Fatalf("a pinned run was refused: %s", plan.refused)
+	}
+
+	own, other := plan.unmap["testcache/billet-l1"], plan.unmap["testcache/billet-l2"]
+	if own.maps != 1 || !slices.Equal(own.identity[:2], []string{"-m", "a:3300"}) || other.maps != 0 {
+		t.Errorf("the plan unmaps %+v, want only the map under the pin its image was made under, by that pin", plan.unmap)
+	}
+}

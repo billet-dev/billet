@@ -1,0 +1,312 @@
+package integration_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/imageaccept"
+	"github.com/billet-dev/billet/internal/realsandbox"
+	"github.com/billet-dev/billet/internal/store/ceph"
+)
+
+// A REAL PULL OF A PUBLISHED GUEST IMAGE, COMPLETED IN A MICROVM, IN ONE CLUSTER (#2397): the billet
+// binary's own `images pull`, over a release already on this host, into an image of the test's own that
+// no generation is in, so the completion boots the image as published (a completion root). Every rbd
+// call it makes is held to one set of monitors; the generation records what was installed; no
+// completion root and no mapping is left. Run in a sandbox of its own (internal/realsandbox). Needs:
+//
+//   - BILLET_REAL_PULL_RELEASE: a directory holding a published release's manifest, its signature, the
+//     root filesystem's parts and the kernel, readable by root; one repacked from a generation the
+//     cluster holds has no signature, which BILLET_REAL_PULL_UNSIGNED=1 says;
+//   - BILLET_REAL_PULL_BINARY: the billet to run;
+//   - BILLET_REAL_PULL_STAGING: a directory with room for the decompressed image and its component;
+//   - the throwaway cluster's variables (realsandbox.TestCeph), with room for the image twice.
+func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("not root: a completion boots a microVM and attaches a loop device")
+	}
+
+	release := requiredEnv(t, "BILLET_REAL_PULL_RELEASE", "a directory holding a published release")
+	binary := requiredEnv(t, "BILLET_REAL_PULL_BINARY", "the billet to run")
+	staging := requiredEnv(t, "BILLET_REAL_PULL_STAGING", "a directory with room for the decompressed image")
+
+	if _, err := os.Stat("/dev/kvm"); err != nil {
+		t.Skipf("no /dev/kvm: %v", err)
+	}
+
+	cephCfg := testCeph(t)
+
+	sandbox, ok := realsandbox.Enter(t)
+	if !ok {
+		return
+	}
+
+	if sandbox.RBD == "" {
+		t.Fatal("the sandbox has no rbd, and this host's ceph pools were named")
+	}
+
+	image, deployment := "billet-real-pull-"+sandbox.Tag(), freshLease(t)
+	rbd := func(ctx context.Context, args ...string) ([]byte, error) {
+		return exec.CommandContext(ctx, sandbox.RBD, append(realsandbox.CephArgs(cephCfg), args...)...).Output()
+	}
+
+	if imageListed(t.Context(), t, rbd, cephCfg.ImagePool, image) {
+		t.Fatalf("%s/%s is already there; remove it by hand if an earlier run left it", cephCfg.ImagePool, image)
+	}
+
+	// THE IMAGE GOES WHATEVER THE PULL REACHED, by its own name and nothing else's.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 20*time.Minute)
+		defer cancel()
+
+		if !imageListed(ctx, t, rbd, cephCfg.ImagePool, image) {
+			return
+		}
+
+		if _, err := rbd(ctx, "snap", "purge", cephCfg.ImagePool+"/"+image); err != nil {
+			t.Errorf("remove the snapshots of %s/%s: %v", cephCfg.ImagePool, image, err)
+		}
+
+		// THE COMPLETION'S GUEST'S ROOT DISK FIRST, which the pull discarded into the trash and still reads
+		// the image: purged as the node's purge would, by the deployment it was recorded for.
+		client, err := ceph.New(cephCfg, ceph.WithDeployment(deployment), ceph.WithBinary(sandbox.RBD))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := client.PurgeTrash(ctx); err != nil {
+			t.Errorf("purge the completion's discards: %v", err)
+		}
+
+		if _, err := rbd(ctx, "rm", cephCfg.ImagePool+"/"+image); err != nil {
+			t.Errorf("remove %s/%s: %v", cephCfg.ImagePool, image, err)
+		}
+	})
+
+	dir := t.TempDir()
+	cfgPath, calls := writePullHost(t, dir, deployment, sandbox, cephCfg)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Minute)
+	defer cancel()
+
+	started := time.Now()
+	args := []string{"images", "pull", "--config", cfgPath, "--from", release,
+		"--staging-dir", staging}
+
+	if os.Getenv("BILLET_REAL_PULL_UNSIGNED") == "1" {
+		args = append(args, "--skip-signature-verification")
+	}
+
+	cmd := exec.CommandContext(ctx, binary, append(args, image)...)
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"))
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 5 * time.Minute
+
+	out, err := cmd.CombinedOutput()
+	t.Logf("the pull ran %s and said:\n%s", time.Since(started).Round(time.Second), out)
+
+	if err != nil {
+		t.Fatalf("billet images pull: %v", err)
+	}
+
+	for _, said := range []string{"completing " + image + " with codex", "a completion root no tier can boot"} {
+		if !strings.Contains(string(out), said) {
+			t.Errorf("the pull never said %q, so it did not complete the image as this test asks", said)
+		}
+	}
+
+	checkPulled(t, rbd, sandbox, cephCfg, image)
+	checkOneCluster(t, calls)
+}
+
+// writePullHost writes the node's half the pull reads (its configuration, its identity and the
+// acceptance its control plane sent, codex alone), and an rbd ahead of the host's on the pull's PATH
+// that records each call's arguments before it is the sandbox's own. It answers the configuration's
+// path and the record's.
+func writePullHost(
+	t *testing.T, dir, deployment string, sandbox realsandbox.Sandbox, cephCfg config.CephConfig,
+) (string, string) {
+	t.Helper()
+
+	state := filepath.Join(dir, "state")
+	for _, sub := range []string{"state", "locks", "kernels", "bin"} {
+		if err := os.Mkdir(filepath.Join(dir, sub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	kernels := filepath.Join(dir, "kernels")
+	if err := os.WriteFile(filepath.Join(state, "deployment-id"), []byte(deployment+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := imageaccept.Write(state, deployment, true, []string{string(config.ComponentCodex)}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := fmt.Sprintf(`node:
+  name: real-pull-%s
+  server_addr: 127.0.0.1:9
+  provider: firecracker
+  state_dir: %s
+  lock_dir: %s
+  firecracker:
+    kernel_image: %s/none
+    kernel_dir: %s
+    bridge: %s
+    chroot_base: %s
+    jail_uid_min: %d
+    jail_uid_count: %d
+  ceph:
+    conf_path: %q
+    user: %q
+    keyring_path: %q
+    image_pool: %q
+    cache_pool: %q
+`, sandbox.Tag(), state, filepath.Join(dir, "locks"), kernels, kernels, sandbox.Bridge, sandbox.ChrootBase,
+		sandbox.JailUIDMin, sandbox.JailUIDCount, cephCfg.ConfPath, cephCfg.User,
+		cephCfg.KeyringPath, cephCfg.ImagePool, cephCfg.CachePool)
+
+	cfgPath := filepath.Join(dir, "billet.yaml")
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := filepath.Join(dir, "rbd-calls")
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >>'%s' || exit 125\nexec '%s' \"$@\"\n", calls, sandbox.RBD)
+
+	syscall.ForkLock.Lock()
+	err := os.WriteFile(filepath.Join(dir, "bin", "rbd"), []byte(script), 0o700)
+	syscall.ForkLock.Unlock()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return cfgPath, calls
+}
+
+// checkPulled holds the image to exactly one snapshot, a generation recording codex as installed, and
+// nothing of the image mapped.
+func checkPulled(
+	t *testing.T, rbd func(context.Context, ...string) ([]byte, error),
+	sandbox realsandbox.Sandbox, cephCfg config.CephConfig, image string,
+) {
+	t.Helper()
+
+	raw, err := rbd(t.Context(), "--format", "json", "snap", "ls", cephCfg.ImagePool+"/"+image)
+	if err != nil {
+		t.Fatalf("list the image's snapshots: %v", err)
+	}
+
+	var snaps []struct{ Name string }
+	if err := json.Unmarshal(raw, &snaps); err != nil {
+		t.Fatalf("the image's snapshots: %v: %s", err, raw)
+	}
+
+	if len(snaps) != 1 || !strings.HasPrefix(snaps[0].Name, ceph.GenerationPrefix) {
+		t.Fatalf("the image holds %+v, want one generation and no completion root", snaps)
+	}
+
+	client, err := ceph.New(cephCfg, ceph.WithBinary(sandbox.RBD))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	record, found, err := client.Components(t.Context(), image, snaps[0].Name)
+	if err != nil {
+		t.Fatalf("read the generation's components: %v", err)
+	}
+
+	if !found || record.Installed[string(config.ComponentCodex)] == "" || len(record.Installed) != 1 {
+		t.Errorf("the generation records %+v (found %t), want codex alone installed", record, found)
+	}
+
+	raw, err = rbd(t.Context(), "--format", "json", "device", "list")
+	if err != nil {
+		t.Fatalf("list the host's mappings: %v", err)
+	}
+
+	var mapped []struct{ Pool, Name, Device string }
+	if err := json.Unmarshal(raw, &mapped); err != nil {
+		t.Fatalf("the host's mappings: %v: %s", err, raw)
+	}
+
+	for _, m := range mapped {
+		if m.Pool == cephCfg.ImagePool && m.Name == image {
+			t.Errorf("the pull left %s/%s mapped at %s", m.Pool, m.Name, m.Device)
+		}
+	}
+}
+
+// checkOneCluster holds every rbd call the pull made to one set of monitors, named on its command line.
+func checkOneCluster(t *testing.T, calls string) {
+	t.Helper()
+
+	raw, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatalf("read the pull's rbd calls: %v", err)
+	}
+
+	var (
+		lines    = strings.Split(strings.TrimSpace(string(raw)), "\n")
+		monitors string
+		imported bool
+	)
+
+	for _, line := range lines {
+		fields := strings.Fields(line)
+
+		at := slices.Index(fields, "-m")
+		if at < 0 || at+1 == len(fields) {
+			t.Errorf("a call named no monitors, so its cluster is whatever its configuration then says: rbd %s", line)
+
+			continue
+		}
+
+		if monitors == "" {
+			monitors = fields[at+1]
+		}
+
+		if fields[at+1] != monitors {
+			t.Errorf("a call named the monitors %s and an earlier one %s: rbd %s", fields[at+1], monitors, line)
+		}
+
+		imported = imported || slices.Contains(fields, "snap") && slices.Contains(fields, "create")
+	}
+
+	if !imported {
+		t.Errorf("none of the %d recorded calls took a snapshot, so they are not the pull's", len(lines))
+	}
+
+	t.Logf("all %d of the pull's rbd calls were judged against the monitors %s", len(lines), monitors)
+}
+
+// imageListed reports whether pool lists image.
+func imageListed(
+	ctx context.Context, t *testing.T, rbd func(context.Context, ...string) ([]byte, error), pool, image string,
+) bool {
+	t.Helper()
+
+	raw, err := rbd(ctx, "--format", "json", "ls", pool)
+	if err != nil {
+		t.Fatalf("list the images of %s: %v", pool, err)
+	}
+
+	var names []string
+	if err := json.Unmarshal(raw, &names); err != nil {
+		t.Fatalf("the images of %s: %v: %s", pool, err, raw)
+	}
+
+	return slices.Contains(names, image)
+}

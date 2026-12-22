@@ -182,7 +182,8 @@ func (env *realRootPool) provider(t *testing.T, disk firecracker.RootDisk) *fire
 	t.Helper()
 
 	p, err := firecracker.New(env.deployment, config.FirecrackerConfig{
-		KernelImage: env.kernel, Bridge: env.sandbox.Bridge, ChrootBase: env.sandbox.ChrootBase,
+		KernelImage: env.kernel, KernelDir: filepath.Dir(env.kernel), Bridge: env.sandbox.Bridge,
+		ChrootBase: env.sandbox.ChrootBase,
 		JailUIDMin: env.sandbox.JailUIDMin, JailUIDCount: env.sandbox.JailUIDCount,
 	}, disk, firecracker.WithBootWait(30*time.Second), firecracker.WithLogger(slog.Default()))
 	if err != nil {
