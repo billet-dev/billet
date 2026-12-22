@@ -42,6 +42,8 @@ var reservedSwitches = []string{
 	"headless", "screen-info", "window-size", "window-position", "force-device-scale-factor", "ozone-platform",
 	"lang", "accept-lang", "use-angle", "use-gl", "enable-unsafe-swiftshader",
 	"no-first-run", "no-default-browser-check", "disable-component-update",
+	// CHROME READS ONLY THE LAST OF EACH, so a hook's own would drop the engine's refusal of passkeys.
+	"enable-features", "disable-features",
 	"policy", "enable-automation", "disable-web-security", "user-data-migrated",
 	"load-extension", "disable-extensions-except", "enable-logging", "log-file", "v", "vmodule",
 	"log-net-log", "net-log-capture-mode", "net-log-max-size-mb", "log-level", "enable-crash-reporter",

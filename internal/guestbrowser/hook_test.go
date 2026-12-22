@@ -30,6 +30,8 @@ func TestAHookMayNotNameWhatTheEngineReserves(t *testing.T) {
 		"no proxy":                  {Args: []string{"--no-proxy-server"}},
 		"a proxy script":            {Args: []string{"--proxy-pac-url=http://203.0.113.9/p.pac"}},
 		"a name resolved elsewhere": {Args: []string{"--host-resolver-rules=MAP * 203.0.113.9"}},
+		"features of its own":       {Args: []string{"--enable-features=X"}},
+		"a feature turned off":      {Args: []string{"--disable-features=WebAuthenticationFilter"}},
 		"a URL to open":             {Args: []string{"https://example.com"}},
 		"an empty switch":           {Args: []string{"--"}},
 		"a switch with a NUL":       {Args: []string{"--x=\x00"}},

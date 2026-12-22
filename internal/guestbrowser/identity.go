@@ -461,6 +461,15 @@ func (id Identity) emulated() *emulation {
 	return &emulation{viewport: *id.Viewport, screen: id.Screen, scale: id.Scale, touch: id.TouchPoints}
 }
 
+// refusePasskeys is Chrome's own filter of WebAuthn requests, blocking every one: creating a
+// passkey or signing in with one is refused with NotAllowedError, as a person's Cancel is, before
+// Chrome opens the dialog that takes the page's clicks and keys and is in no screencast (#2452).
+// REFUSED, NEVER SATISFIED: a passkey made here would die with the browser. Chrome ignores a
+// filter it cannot parse, so TestRealChromeRefusesPasskeysAndKeepsTheInput holds it (its value is
+// {"filters":[{"rp_id":"*","action":"block"}]}, escaped as a feature's parameter is).
+const refusePasskeys = "WebAuthenticationFilter:json/" +
+	"%7B%22filters%22%3A%5B%7B%22rp_id%22%3A%22%2A%22%2C%22action%22%3A%22block%22%7D%5D%7D"
+
 // chromeArgs is the launch's argv after the binary: the engine's own switches, then the
 // identity's. It never disables the sandbox, and never sets the user agent. port is DevTools'
 // port, 0 for one Chrome chooses.
@@ -476,6 +485,7 @@ func (id Identity) chromeArgs(profile string, port int) []string {
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-component-update",
+		"--enable-features=" + refusePasskeys,
 		"--lang=" + id.Locale,
 		"--accept-lang=" + strings.Join(id.Languages, ","),
 		"--window-position=0,0",
