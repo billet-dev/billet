@@ -202,8 +202,6 @@ type goldensView struct {
 	published []workspace.Golden
 	unsettled []workspace.Golden
 	stores    map[string]string
-	// wires is the wire each such host's process speaks.
-	wires map[string]int
 }
 
 // Pass retires every runner golden no forking tier owns, then keeps each forking tier's, a tier's
@@ -228,10 +226,9 @@ func (r *RunnerGoldens) Pass(ctx context.Context) error {
 	}
 
 	view.stores = make(map[string]string, len(nodes))
-	view.wires = make(map[string]int, len(nodes))
 
 	for _, n := range nodes {
-		view.stores[n.Name], view.wires[n.Name] = n.Store, n.Wire
+		view.stores[n.Name] = n.Store
 	}
 
 	r.stale.keep(view.published)
@@ -332,7 +329,7 @@ func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensVi
 	// no oftener than runnerStaleEvery a tier, and after a replacement that failed only once the failure's
 	// wait has passed; it is restored meanwhile where it still can be, and retired once its successor is
 	// published.
-	unrestorable := current != nil && r.unrestorable(ctx, t, current, view)
+	unrestorable := current != nil && r.unrestorable(ctx, t, current)
 	stale := current != nil && (r.stale.Reported(current.ID) || unrestorable) && !r.now().Before(r.staleUntil[t.Label])
 
 	if (current != nil && !stale) || pending || r.now().Before(r.waitUntil[t.Label]) {
@@ -464,55 +461,50 @@ func (r *RunnerGoldens) copy(ctx context.Context, t *config.Tier, g *workspace.G
 // each is another than its own, as alloc.goldenStale judges a repository's golden (#1678). One whose
 // fingerprint is not recorded yet (a node restarted and not yet asked again) is could-not-tell, which keeps
 // it, as does a read that failed and a tier none of whose hosts holds a copy.
-// A holder registered on another store than the golden's restores it no more (#2397), its launches delivered without
-// it; nor does one whose process speaks a wire below the golden's (nodeapi.RunnerGoldenWire). One whose registration
-// names no store, or that is not placeable now, is could-not-tell.
-func (r *RunnerGoldens) unrestorable(ctx context.Context, t *config.Tier, g *workspace.Golden,
-	view goldensView,
-) bool {
-	nodes, err := r.alloc.TierNodes(ctx, *t)
-	if err != nil {
-		return false
-	}
+// Read in one snapshot, so a host registered again meanwhile is never judged by two registrations (#2397).
+func (r *RunnerGoldens) unrestorable(ctx context.Context, t *config.Tier, g *workspace.Golden) bool {
+	hosts, err := r.alloc.GoldenHosts(ctx, *t, *g)
 
-	copies, err := r.alloc.GoldenCopies(ctx, g.ID)
-	if err != nil {
-		return false
-	}
+	return err == nil && replacementMends(g, hosts)
+}
 
-	fingerprints, err := r.alloc.NodeFingerprints(ctx, g.FingerprintKey())
-	if err != nil {
-		return false
-	}
+// replacementMends says whether none of hosts restores g and a replacement would be restored by one (#2397).
+//
+// A holder on another store than g's restores it no more, its launches delivered without it, nor does one of another
+// fingerprint; one that names no store, or whose fingerprint is not recorded, is could-not-tell and keeps g. A holder
+// below g's wire (nodeapi.RunnerGoldenWire) restores neither g nor what replaces it, whatever else is recorded of it:
+// where that is all that holds g, a replacement mends only where a host at the wire could build one and g never
+// reaches it, being in another store or unshared.
+func replacementMends(g *workspace.Golden, hosts []alloc.GoldenHost) bool {
+	var held, mended, reachable, builder bool
 
-	// REBUILT ONLY FOR WHAT A REBUILD MENDS: a holder that could restore one, on another store or kernel.
-	var mended bool
+	for i := range hosts {
+		h := &hosts[i]
+		present := h.Copy == workspace.CopyPresent
 
-	for _, node := range nodes {
-		if copies[node] != workspace.CopyPresent {
-			continue
-		}
-
-		// BELOW THE WIRE FIRST: it restores neither this golden nor its replacement, and its fingerprint, which it
-		// may never be asked, says nothing.
-		if wire, known := view.wires[node]; known && wire < nodeapi.RunnerGoldenWire(g.RootDisk) {
-			continue
-		}
-
-		if store := view.stores[node]; store != "" && store != g.StoreID {
-			mended = true
+		if h.Wire < nodeapi.RunnerGoldenWire(g.RootDisk) {
+			held = held || present
 
 			continue
 		}
 
-		if f, ok := fingerprints[node]; !ok || f == g.Evidence.Fingerprint {
+		another := h.Store != "" && h.Store != g.StoreID
+		rekeyed := h.Fingerprint != "" && h.Fingerprint != g.Evidence.Fingerprint
+
+		switch {
+		case present && !another && !rekeyed:
 			return false
+		case present:
+			mended = true
+		case !another && !rekeyed && g.Shared:
+			// ONE THE GOLDEN IS STILL TO BE COPIED TO, or that names no store.
+			reachable = true
+		case h.Builds && h.Store != "":
+			builder = true
 		}
-
-		mended = true
 	}
 
-	return mended
+	return mended || (held && builder && !reachable)
 }
 
 // runnerGoldenOf says whether g is t's own runner golden: its image, its shape and its root's size

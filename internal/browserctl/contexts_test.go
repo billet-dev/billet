@@ -1298,6 +1298,26 @@ func TestNothingIsAskedOfAHostOffTheGoldensStore(t *testing.T) {
 			}
 
 			h.c.forgetPushed(next.ID)
+		} else {
+			// A FIRST START'S HOST HOLDS NO COPY, so its golden would be fetched there.
+			err := h.a.MarkGoldenShared(t.Context(), h.golden)
+			if err == nil {
+				err = h.a.MarkGoldenCopy(t.Context(), h.golden, host, workspace.CopyRemoved)
+			}
+
+			if err != nil {
+				t.Fatalf("share the golden and remove its host's copy: %v", err)
+			}
+		}
+
+		want, phase := []nodeapi.CommandKind{nodeapi.CommandGoldenFetch, nodeapi.CommandBrowserLaunch},
+			workspace.PhasePlaced
+		if replayed {
+			want, phase = []nodeapi.CommandKind{nodeapi.CommandBrowserLaunch}, workspace.PhaseRunning
+		}
+
+		if cmp, err := h.a.WorkspaceCompute(t.Context(), next.ComputeID); err != nil || cmp.Phase != phase {
+			t.Fatalf("replayed %t: the session's compute is %s (%v), want %s", replayed, cmp.Phase, err, phase)
 		}
 
 		h.wire.mu.Lock()
@@ -1336,10 +1356,9 @@ func TestNothingIsAskedOfAHostOffTheGoldensStore(t *testing.T) {
 			}
 		}
 
-		if asked, pushes, err := on(store); err != nil || pushes != 1 ||
-			!slices.Contains(asked, nodeapi.CommandBrowserLaunch) {
-			t.Errorf("replayed %t, on the golden's store: asked %v and pushed %d profiles (%v), want a start and one",
-				replayed, asked, pushes, err)
+		if asked, pushes, err := on(store); err != nil || pushes != 1 || !slices.Equal(asked, want) {
+			t.Errorf("replayed %t, on the golden's store: asked %v and pushed %d profiles (%v), want %v and one",
+				replayed, asked, pushes, err, want)
 		}
 
 		if got := h.session(t, next.ID); got.State != browser.StateRunning {

@@ -960,14 +960,10 @@ func (r *Runner) goldenShare(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 
 	// BOUND TO THE STORE THE PLANE RECORDED THE GOLDEN'S DISK IN (#2397), where it names one: its files are shared
 	// in that cluster alone, and a node on another refuses rather than share them where no host of the golden's
-	// store would find them. A plane that names none is answered as before.
-	if cmd.Store != "" {
-		pinned, err := r.storePinned(ctx, cmd.Store)
-		if err != nil {
-			return err
-		}
-
-		ctx = pinned
+	// store would find them.
+	ctx, err = r.storeBound(ctx, cmd.Store)
+	if err != nil {
+		return err
 	}
 
 	return r.goldenCall(cmd, out, func(want provider.SnapshotEvidence) error {
@@ -981,14 +977,10 @@ func (r *Runner) goldenFetch(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 		return err
 	}
 
-	// EVERY FILE OF IT FROM THE STORE THE PLANE NAMES (#2397), where it names one.
-	if cmd.Store != "" {
-		pinned, err := r.storePinned(ctx, cmd.Store)
-		if err != nil {
-			return err
-		}
-
-		ctx = pinned
+	// EVERY FILE OF IT FROM THE STORE THE PLANE NAMES (#2397).
+	ctx, err = r.storeBound(ctx, cmd.Store)
+	if err != nil {
+		return err
 	}
 
 	return r.goldenCall(cmd, out, func(want provider.SnapshotEvidence) error {
@@ -1093,6 +1085,27 @@ func (r *Runner) storePinned(ctx context.Context, store string) (context.Context
 	return pinned, nil
 }
 
+// storeBound is storePinned for a command whose plane may name no store, being older than the field (#2397): such a
+// command is bound to the one store this node's provider is on, so that all it reads is of one cluster, and never of
+// one the configuration moved to.
+func (r *Runner) storeBound(ctx context.Context, store string) (context.Context, error) {
+	if store != "" {
+		return r.storePinned(ctx, store)
+	}
+
+	pinner, ok := r.provider.(provider.StorePinner)
+	if !ok {
+		return ctx, nil
+	}
+
+	pinned, _, err := pinner.PinStore(ctx, "")
+	if err != nil {
+		return ctx, fmt.Errorf("bind this node's store operations to its store: %w", err)
+	}
+
+	return pinned, nil
+}
+
 // listingStore refuses unless this node's provider says it is on store.
 func (r *Runner) listingStore(ctx context.Context, store string) error {
 	ids, err := capability[provider.GoldenStore](r.provider, "say which store it is on")
@@ -1169,15 +1182,11 @@ func (r *Runner) goldenReclaim(ctx context.Context, cmd nodeapi.WorkspaceCommand
 func (r *Runner) fingerprint(ctx context.Context, cmd nodeapi.WorkspaceCommand, out *nodeapi.WorkspaceResult) error {
 	var got string
 
-	// BOUND TO THE STORE THE PLANE NAMES (#2397), where it names one: the kernel the image is paired with, which the
-	// fingerprint holds, is that cluster's.
-	if cmd.Store != "" {
-		pinned, err := r.storePinned(ctx, cmd.Store)
-		if err != nil {
-			return err
-		}
-
-		ctx = pinned
+	// BOUND TO THE STORE THE PLANE NAMES (#2397): the kernel the image is paired with, which the fingerprint holds, is
+	// that cluster's.
+	ctx, err := r.storeBound(ctx, cmd.Store)
+	if err != nil {
+		return err
 	}
 
 	if cmd.Snapshot != "" {

@@ -172,7 +172,7 @@ func (s *sharingSizer) ShareGolden(ctx context.Context, _ string, _ provider.Sna
 }
 
 // A GOLDEN'S SHARE IS BOUND TO THE STORE ITS PLANE RECORDED THE DISK IN (#2397): shared in that cluster alone, and
-// refused, nothing shared, on a node in another; a plane that names none is answered as before, unbound.
+// refused, nothing shared, on a node in another; for a plane that names none it is bound to the node's own.
 func TestAGoldensShareIsBoundToTheStoreItsPlaneNames(t *testing.T) {
 	t.Parallel()
 
@@ -195,7 +195,7 @@ func TestAGoldensShareIsBoundToTheStoreItsPlaneNames(t *testing.T) {
 	}{
 		"in its store":      {store, store, []bool{true}},
 		"in another store":  {"ceph:b/pool", store, nil},
-		"named by no plane": {store, "", []bool{false}},
+		"named by no plane": {store, "", []bool{true}},
 	} {
 		r, s := newHost(t, c.pinned)
 
@@ -237,7 +237,7 @@ func (s *fingerprintingSizer) FetchGolden(ctx context.Context, _ string, _ provi
 }
 
 // A FINGERPRINT, OF AN IMAGE OR OF A GOLDEN, AND A FETCH ARE ANSWERED OF THE STORE THEIR PLANE NAMES (#2397), bound to
-// it, and refused on a node in another, nothing read; a plane that names none is answered as before.
+// it, and refused on a node in another, nothing read; for a plane that names none they are bound to the node's own.
 func TestAFingerprintAndAFetchAreBoundToTheStoreTheirPlaneNames(t *testing.T) {
 	t.Parallel()
 
@@ -249,7 +249,7 @@ func TestAFingerprintAndAFetchAreBoundToTheStoreTheirPlaneNames(t *testing.T) {
 	}{
 		"in its store":      {store, store, []bool{true}},
 		"in another store":  {"ceph:b/pool", store, nil},
-		"named by no plane": {store, "", []bool{false}},
+		"named by no plane": {store, "", []bool{true}},
 	} {
 		image := nodeapi.WorkspaceCommand{Image: "golden", Store: c.store}
 		golden := nodeapi.WorkspaceCommand{Snapshot: "gold-1", Golden: &nodeapi.SnapshotEvidence{}, Store: c.store}

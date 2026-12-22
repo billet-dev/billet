@@ -1235,6 +1235,78 @@ func (a *Allocator) NodeFingerprints(ctx context.Context, image string) (map[str
 	return out, err
 }
 
+// GoldenHost is a host a tier could be placed on now, and what it is to one golden under its current registration.
+type GoldenHost struct {
+	Name string
+	// Store is the store its registration names, "" for none, and Wire what its process speaks.
+	Store  string
+	Wire   int
+	Builds bool
+	// Copy is its copy of the golden, "" where it was never given one.
+	Copy workspace.CopyState
+	// Fingerprint is its fingerprint for the golden, "" where none is recorded under this registration.
+	Fingerprint string
+}
+
+// GoldenHosts is every host tier t could be placed on now, by the rule its leases are placed by, as each is to golden
+// g: one snapshot of the ledger, so that no host's wire or store is one registration's and its fingerprint another's
+// (#2397).
+func (a *Allocator) GoldenHosts(ctx context.Context, t config.Tier, g workspace.Golden) ([]GoldenHost, error) {
+	var out []GoldenHost
+
+	err := a.db.ViewSnapshot(ctx, func(tx querier) error {
+		eligible, err := a.eligibleNodes(ctx, tx, t)
+		if err != nil {
+			return err
+		}
+
+		q := state.ReadQueries(tx)
+
+		nodes, err := q.ListWorkspaceNodes(ctx)
+		if err != nil {
+			return fmt.Errorf("alloc: list the hosts that run workspaces: %w", err)
+		}
+
+		copies, err := q.ListGoldenCopies(ctx, g.ID)
+		if err != nil {
+			return fmt.Errorf("alloc: list golden %s's copies: %w", g.ID, err)
+		}
+
+		fingerprints, err := q.ListNodeFingerprintsFor(ctx, g.FingerprintKey())
+		if err != nil {
+			return fmt.Errorf("alloc: read fingerprints for golden %s: %w", g.ID, err)
+		}
+
+		for _, n := range eligible {
+			host := GoldenHost{Name: n.name, Wire: n.wire}
+
+			for i := range nodes {
+				if nodes[i].Name == n.name {
+					host.Store, host.Builds = nodes[i].GoldenStore, nodes[i].BuildsGoldens == 1
+				}
+			}
+
+			for i := range copies {
+				if copies[i].Node == n.name {
+					host.Copy = workspace.CopyState(copies[i].State)
+				}
+			}
+
+			for i := range fingerprints {
+				if fingerprints[i].Node == n.name {
+					host.Fingerprint = fingerprints[i].Fingerprint
+				}
+			}
+
+			out = append(out, host)
+		}
+
+		return nil
+	})
+
+	return out, err
+}
+
 // WorkspaceNode is what a host's registration said it can do with workspaces.
 type WorkspaceNode struct {
 	Name     string
