@@ -70,7 +70,7 @@ On AWS, `terraform/modules/billet/modules/state-rds-postgres` provisions the dat
 
 - **Up to six connections per process**, or fewer if `server.state.postgres.max_connections` says so, and a server's own `max_connections` is shared between every deployment on it. [Many deployments on one host](many-deployments.md) has the arithmetic.
 
-- **A schema of its own.** billet's catalogue questions are scoped to `current_schema()`, and two billet deployments sharing one PostgreSQL need two schemas (or two databases). Point the DSN's `search_path` at it.
+- **A schema of its own.** billet's catalogue questions are scoped to `current_schema()`, and two billet deployments sharing one PostgreSQL need two schemas (or two databases). Point the DSN's `search_path` at it. Name that schema alone: give billet's role `USAGE` on it: billet holds each of its connections to the first schema on the path that exists and its role may use, so it never reads or alters a table of another ([#2401](https://github.com/billet-dev/billet/issues/2401)), and it refuses to begin a ledger on a path that names several schemas its role may use, since the ledger you meant may be in a later one.
 - **`synchronous_commit` not `off`.** With it off, PostgreSQL acknowledges a commit before the record is on disk, so a crash can lose scheduling decisions billet has already acted on. billet checks this at startup and refuses.
 - **A role that can create tables** in that schema, because billet migrates it.
 - **PostgreSQL 13 or later.** Nothing here needs anything newer; the test suite runs 18.
