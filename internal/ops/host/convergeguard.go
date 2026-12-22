@@ -856,7 +856,7 @@ func validateSameHolder(root *txLock, dir *os.File, shape claimShape, candidate 
 
 	if _, err := statAt(dir, guardTmpName); err == nil {
 		return fmt.Errorf("%s holds a %s beside its record, which an interrupted write leaves; its holder's "+
-			"`billet converge-guard prepare --validate` removes it, and `status` shows what is there",
+			"`billet converge-guard prepare --validate --holder H --json` removes it, and `status` shows what is there",
 			active, guardTmpName)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("examine %s: %w", filepath.Join(active, guardTmpName), err)

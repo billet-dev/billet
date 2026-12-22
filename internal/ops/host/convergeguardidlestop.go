@@ -182,8 +182,9 @@ func admitGuard(root *txLock, record guardRecord) error {
 	defer func() { _ = dir.Close() }()
 
 	if err := rewriteGuardRecord(root, dir, record); err != nil {
-		return fmt.Errorf("the guard is held, and could not be given its id durably: %w; its holder's "+
-			"`billet converge-guard prepare --validate` finishes it, and its `release` gives it up", err)
+		return fmt.Errorf("the guard is held, and could not be given its id durably: %w; its holder "+
+			"finishes it with `billet converge-guard prepare --validate --holder H --json`, or gives it up with "+
+			"`release --holder H`", err)
 	}
 
 	return nil

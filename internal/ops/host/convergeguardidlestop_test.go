@@ -1,6 +1,7 @@
 package host
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -381,6 +382,8 @@ func TestAnUnadmittedGuardHasNoIDToName(t *testing.T) {
 
 			recordIdleStop(t, f, thisBoot)
 
+			before := fileIdentityOf(t, path)
+
 			o := runPrepare(t, "--holder", "ci-1", "--validate", "--expect-id", admitted.ID)
 			mustOutcome(t, o, prepareRefused)
 
@@ -395,8 +398,16 @@ func TestAnUnadmittedGuardHasNoIDToName(t *testing.T) {
 				t.Errorf("a run taking up a guard never admitted answered %q, want asked about the stop", o.str("reason"))
 			}
 
-			if got := f.record(t); !reflect.DeepEqual(got, want) {
-				t.Errorf("a refused run rewrote the guard as %+v, want %+v", got, want)
+			if got := f.record(t); !reflect.DeepEqual(got, want) || fileIdentityOf(t, path) != before {
+				t.Errorf("a refused run rewrote the guard as %+v, want %+v untouched", got, want)
+			}
+
+			// NOTHING ELSE ACTS UNDER IT: a retirement or a unit's repair is refused until it is admitted.
+			shape, err := classifyClaim()
+			mustOK(t, err)
+
+			if r := judgeGuardShape(shape, "ci-1", "a repair"); r == nil || !strings.Contains(r.Why, "has no id") {
+				t.Errorf("a guard never admitted authorises a repair: %+v", r)
 			}
 
 			mustOK(t, idlestopmark.Remove(f.server))
@@ -434,7 +445,9 @@ func TestAnAdmissionThatCouldNotBeMadeDurableIsFinishedByPrepare(t *testing.T) {
 				}
 
 				if renames == 2 && op.Kind == tc.kind {
-					if seen++; seen == tc.nth {
+					seen++
+
+					if seen == tc.nth {
 						return errors.New("input/output error")
 					}
 				}
@@ -448,7 +461,7 @@ func TestAnAdmissionThatCouldNotBeMadeDurableIsFinishedByPrepare(t *testing.T) {
 
 			guardHook = nil
 
-			if !strings.Contains(why, "could not be given its id durably") || !strings.Contains(why, "prepare --validate") {
+			if !strings.Contains(why, "could not be given its id durably") || !strings.Contains(why, "prepare --validate --holder H --json") {
 				t.Errorf("an admission that failed said %q", why)
 			}
 
@@ -457,8 +470,25 @@ func TestAnAdmissionThatCouldNotBeMadeDurableIsFinishedByPrepare(t *testing.T) {
 				t.Errorf("an admission that failed left the id %q", left)
 			}
 
+			// THE FLUSHES AN INTERRUPTION OWED are done again.
+			flushed := map[string]bool{}
+
+			guardHook = func(op guardOp) error {
+				if op.Kind == "fsync" {
+					flushed[op.Path] = true
+				}
+
+				return nil
+			}
+
 			o := runPrepare(t, "--holder", "ci-1", "--validate")
 			mustOutcome(t, o, prepareValidated)
+
+			guardHook = nil
+
+			if !flushed[f.active()] || !flushed[f.root] {
+				t.Errorf("the guard was finished with only %v flushed", flushed)
+			}
 
 			if got := f.record(t).ID; !guardHex32.MatchString(got) || (tc.id && got != left) {
 				t.Errorf("the guard was finished with the id %q, left with %q", got, left)
@@ -490,9 +520,11 @@ func TestAnAdmissionThatCouldNotBeMadeDurableIsFinishedByPrepare(t *testing.T) {
 			// A FAILED WRITE'S TEMPORARY refuses the holder's hold, which writes nothing, naming what removes it.
 			guardHook = nil
 
-			if again := guardRun(t, "hold", "--holder", "ci-1"); !tc.id &&
-				(again == nil || !strings.Contains(again.Error(), "prepare --validate")) {
-				t.Errorf("a hold beside an interrupted write answered %v", again)
+			if !tc.id {
+				again := guardRun(t, "hold", "--holder", "ci-1")
+				if again == nil || !strings.Contains(again.Error(), "prepare --validate --holder H --json") {
+					t.Errorf("a hold beside an interrupted write answered %v", again)
+				}
 			}
 
 			finish(t, f, err.Error())
@@ -504,7 +536,7 @@ func TestAnAdmissionThatCouldNotBeMadeDurableIsFinishedByPrepare(t *testing.T) {
 // its pointer was published, and the server that would settle the record is stopped until the recovery
 // ends. A pointer with no journal proves nothing, and is asked as any guard is.
 func TestAnInterruptedTransactionIsRecoveredUnderAnIdleStop(t *testing.T) {
-	stage := func(t *testing.T, journal bool) *guardFixture {
+	stage := func(t *testing.T, journal bool) {
 		t.Helper()
 
 		f := newGuardFixture(t)
@@ -522,8 +554,6 @@ func TestAnInterruptedTransactionIsRecoveredUnderAnIdleStop(t *testing.T) {
 		if !journal {
 			mustOK(t, os.Remove(filepath.Join(recovery, roleJournalName)))
 		}
-
-		return f
 	}
 
 	t.Run("with its journal", func(t *testing.T) {
@@ -542,6 +572,33 @@ func TestAnInterruptedTransactionIsRecoveredUnderAnIdleStop(t *testing.T) {
 
 		if o.str("reason") != reasonIdleStop {
 			t.Errorf("a pointer with no journal answered %q, want asked about the stop", o.str("reason"))
+		}
+	})
+
+	// A POINTER LINKED LATE into a guard never admitted is not that guard's transaction.
+	t.Run("in a guard never admitted", func(t *testing.T) {
+		stage(t, true)
+
+		path := filepath.Join(activePath(), guardRecordName)
+
+		body, err := os.ReadFile(path)
+		mustOK(t, err)
+
+		var record guardRecord
+
+		mustOK(t, json.Unmarshal(body, &record))
+
+		record.ID = ""
+
+		body, err = json.Marshal(record)
+		mustOK(t, err)
+		mustOK(t, os.WriteFile(path, body, 0o600))
+
+		o := runPrepare(t, "--holder", "ci-2", "--validate")
+		mustOutcome(t, o, prepareRefused)
+
+		if o.str("reason") != reasonIdleStop {
+			t.Errorf("a pointer in a guard never admitted answered %q, want asked about the stop", o.str("reason"))
 		}
 	})
 }

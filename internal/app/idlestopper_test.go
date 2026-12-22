@@ -1413,7 +1413,9 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 
 			r.readErr, r.s.mayStop = nil, false
 
-			if r.s.once(t.Context()); r.marked || r.s.unmarkOwed {
+			r.s.once(t.Context())
+
+			if r.marked || r.s.unmarkOwed {
 				t.Errorf("%s: the record was left (%t), or its removal owed (%t), once it could be read", phase,
 					r.marked, r.s.unmarkOwed)
 			}

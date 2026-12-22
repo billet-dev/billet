@@ -471,10 +471,11 @@ func prepareUnderLock(ctx context.Context, root *txLock, holder string, m prepar
 	// A RUN THAT DOES NOT NAME THE GUARD IT HELD is taking one up, in whatever mode, perhaps one an
 	// acquisition interrupted after its publication left unchecked, and is asked too, the flushes it
 	// owed done first (#2329); the guard is kept. A run naming its guard (--expect-id) was admitted
-	// when it took it, since a guard has an id only once it is (#2406), and so was one that carries a
-	// transaction: its pointer is published after its preparation, and a recovery is what brings back
-	// the server that settles the record (#2418).
-	if m.expectID == "" && !carriesTransaction(root, pointer, target) {
+	// when it took it, since a guard has an id only once it is (#2406), and so was one with an id that
+	// carries a transaction, whose recovery is what brings back the server that settles the record
+	// (#2418). A pointer in a guard with no id proves nothing: it may be another guard's, linked late.
+	admitted := m.expectID != "" || (shape.Guard.ID != "" && carriesTransaction(root, pointer, target))
+	if !admitted {
 		if why, unknown := idleStopRefusal(); why != "" {
 			if unknown {
 				return nil, couldNotTell(why + "; the guard is kept")

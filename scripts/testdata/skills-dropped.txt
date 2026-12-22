@@ -231,3 +231,4 @@ ceb91216299a A guest image build installs the runner its billet source pins, not
 a150b908407d service-account.yml now includes installed-identity.yml at the early site rather than importing it, since a skipped import at the late site replaced account.yml's reading of the server unit (#2299); the sentence now says so.
 1783443b4572 #2359: the role's transaction now changes a PostgreSQL ledger's binary on its one controller; the sentence that replaces it says which hosts are still refused
 ecc89980d248 #2359: the same rule, rewritten where it said the role's transaction still refuses every PostgreSQL host
+14f7797a317d #2406 writes a guard's id only once it is admitted, not at publication; the same sentence is restated with that.
