@@ -79,8 +79,10 @@ func checkAddition(a Addition) error {
 			return ErrStartFailed
 		}
 
+		// A NAME IS LETTERS, DIGITS AND HYPHENS: Chrome trims the space round an argument before it reads
+		// it, so a reserved name with one after it would pass the list and reach Chrome as itself.
 		name, _, _ = strings.Cut(name, "=")
-		if name == "" || slices.Contains(reservedSwitches, strings.ToLower(name)) {
+		if !switchName(name) || slices.Contains(reservedSwitches, strings.ToLower(name)) {
 			return ErrStartFailed
 		}
 	}
@@ -100,4 +102,11 @@ func checkAddition(a Addition) error {
 	}
 
 	return nil
+}
+
+// switchName is whether name is spelled as Chrome's switches are.
+func switchName(name string) bool {
+	return name != "" && !strings.ContainsFunc(name, func(c rune) bool {
+		return (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-'
+	})
 }

@@ -3,13 +3,69 @@
 package guestbrowser
 
 import (
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 )
+
+// EVERY LAUNCH CARRIES THE FILTER ONCE, whatever its mode and whatever its hook adds: Chrome reads
+// the last --enable-features alone. What it says is read here as Chrome reads it.
+func TestEveryLaunchRefusesPasskeys(t *testing.T) {
+	t.Parallel()
+
+	fresh := NewEngine(Config{Proxy: "http://192.0.2.1:3128"})
+	fresh.freshBoot = true
+
+	for mode, e := range map[string]*Engine{
+		"guest": NewEngine(Config{}), "microvm": NewEngine(Config{MicroVM: true, EgressPort: 9223}), "container": fresh,
+	} {
+		for _, id := range []Identity{validIdentity(), compactIdentity(), headless(validIdentity())} {
+			var features []string
+
+			for _, arg := range e.launchArgs(&browser{id: id, profile: "/p"}, Addition{Args: []string{"--x"}}) {
+				if v, ok := strings.CutPrefix(arg, "--enable-features="); ok {
+					features = append(features, v)
+				}
+
+				if strings.HasPrefix(arg, "--disable-features") {
+					t.Errorf("%s: the launch carries %s", mode, arg)
+				}
+			}
+
+			if len(features) != 1 {
+				t.Fatalf("%s: the launch names features %d times, want once: %q", mode, len(features), features)
+			}
+
+			raw, ok := strings.CutPrefix(features[0], "WebAuthenticationFilter:json/")
+			if !ok {
+				t.Fatalf("%s: the launch's features are %q", mode, features[0])
+			}
+
+			decoded, err := url.PathUnescape(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var filter struct {
+				Filters []map[string]string `json:"filters"`
+			}
+			if err := json.Unmarshal([]byte(decoded), &filter); err != nil {
+				t.Fatalf("%s: Chrome could not read %s: %v", mode, decoded, err)
+			}
+
+			// NO OPERATION NAMED IS BOTH, creating and signing in.
+			if len(filter.Filters) != 1 || len(filter.Filters[0]) != 2 || filter.Filters[0]["rp_id"] != "*" ||
+				filter.Filters[0]["action"] != "block" {
+				t.Errorf("%s: the filter is %s", mode, decoded)
+			}
+		}
+	}
+}
 
 // passkeyPage asks for what its hash names when its button is clicked, in a frame of another
 // origin for a hash that begins "frame-", and says what became of it and of the input it was sent.
@@ -18,7 +74,7 @@ const passkeyPage = `<!doctype html><title>passkey</title><body style="margin:0"
 <button id=other style="position:absolute;left:0;top:200px;width:100px;height:40px">other</button>
 <input id=field style="position:absolute;left:200px;top:200px;width:200px;height:40px">
 <script>
-const state = {asked: 0, clicks: 0, keys: 0, out: ""}, what = location.hash.slice(1), rp = location.hostname;
+const state = {asked: false, clicks: 0, keys: 0, out: "", ms: 0}, what = location.hash.slice(1), rp = location.hostname;
 const challenge = new Uint8Array(32), id = new Uint8Array(16);
 const asks = {
   get: () => navigator.credentials.get({publicKey: {challenge, rpId: rp}}),
@@ -31,9 +87,14 @@ const asks = {
 other.onclick = () => state.clicks++;
 addEventListener("keydown", () => state.keys++);
 ask.onclick = () => {
-  if (state.asked++) return;
+  if (state.asked) return;
+  const began = performance.now(), say = (s) => {
+    Object.assign(state, s);
+    if (parent !== window) parent.postMessage(s, "*");
+  };
+  say({asked: true});
   asks[what]().then(() => "satisfied", (e) => e.name)
-    .then((o) => { state.out = o; if (parent !== window) parent.postMessage(o, "*"); });
+    .then((out) => say({out, ms: performance.now() - began}));
 };
 if (what.startsWith("frame-")) {
   const f = document.createElement("iframe");
@@ -42,7 +103,7 @@ if (what.startsWith("frame-")) {
   f.onload = () => state.framed = true;
   f.src = "http://framed.localhost:" + location.port + "/#" + what.slice(6);
   document.body.append(f);
-  addEventListener("message", (e) => state.out = e.data);
+  addEventListener("message", (e) => Object.assign(state, e.data));
 }
 </script>`
 
@@ -71,13 +132,17 @@ func TestRealChromeRefusesPasskeysAndKeepsTheInput(t *testing.T) {
 		writeBody(w, passkeyPage)
 	}), ReadHeaderTimeout: 10 * time.Second}
 
-	go func() {
-		if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
+	served := make(chan error, 1)
+
+	go func() { served <- srv.Serve(l) }()
+
+	t.Cleanup(func() {
+		_ = srv.Close()
+
+		if err := <-served; !errors.Is(err, http.ErrServerClosed) {
 			t.Errorf("the passkey site: %v", err)
 		}
-	}()
-
-	t.Cleanup(func() { _ = srv.Close() })
+	})
 
 	_, port, err := net.SplitHostPort(l.Addr().String())
 	if err != nil {
@@ -103,19 +168,20 @@ func TestRealChromeRefusesPasskeysAndKeepsTheInput(t *testing.T) {
 	}
 }
 
-// asksForAPasskey opens url, has it ask, and holds it to a refusal and to the input it is sent after.
-func (r *realEngine) asksForAPasskey(t *testing.T, url string) {
+// asksForAPasskey opens page, has it ask, and holds it to a refusal and to the input it is sent after.
+func (r *realEngine) asksForAPasskey(t *testing.T, page string) {
 	t.Helper()
 
-	session := r.page(t, url)
+	session := r.page(t, page)
 	r.call(t, session, "Page.bringToFront", nil)
 
 	var state struct {
-		Asked  int    `json:"asked"`
-		Clicks int    `json:"clicks"`
-		Keys   int    `json:"keys"`
-		Out    string `json:"out"`
-		Framed bool   `json:"framed"`
+		Asked  bool    `json:"asked"`
+		Clicks int     `json:"clicks"`
+		Keys   int     `json:"keys"`
+		Out    string  `json:"out"`
+		MS     float64 `json:"ms"`
+		Framed bool    `json:"framed"`
 	}
 
 	// until reads the page's state until done, or fails nothing: what was read last is judged.
@@ -129,7 +195,7 @@ func (r *realEngine) asksForAPasskey(t *testing.T, url string) {
 		}
 	}
 
-	if strings.Contains(url, "#frame-") {
+	if strings.Contains(page, "#frame-") {
 		until(func() bool { return state.Framed })
 
 		if !state.Framed {
@@ -137,28 +203,35 @@ func (r *realEngine) asksForAPasskey(t *testing.T, url string) {
 		}
 	}
 
-	// CLICKED UNTIL THE PAGE ASKED, which it does once: a click sent as a tab comes to the front may
-	// reach no page (3 of 12 runs, measured 2026-12-22).
+	// CLICKED UNTIL THE PAGE ASKED, and no more: a click sent as a tab comes to the front may reach
+	// no page (3 of 12 runs, measured 2026-12-22).
 	until(func() bool {
-		if state.Out == "" {
+		if !state.Asked {
 			r.clickAt(t, session, 50, 20)
 		}
 
-		return state.Out != ""
+		return state.Asked
 	})
 
-	if state.Out != "NotAllowedError" {
-		t.Errorf("the page, which asked %d times, was told %q, want NotAllowedError", state.Asked, state.Out)
+	if !state.Asked {
+		t.Fatal("the page never asked")
 	}
 
+	// AT ONCE, whatever became of the request: a dialog that closes itself later took these. They
+	// are sent once, and what Chrome's dialog takes is never sent on.
 	r.clickAt(t, session, 50, 220)
 	r.clickAt(t, session, 300, 220)
 	r.call(t, session, "Input.dispatchKeyEvent",
 		map[string]any{"type": "rawKeyDown", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8})
 
-	until(func() bool { return state.Clicks == 1 && state.Keys == 1 })
+	until(func() bool { return state.Clicks == 1 && state.Keys == 1 && state.Out != "" })
 
 	if state.Clicks != 1 || state.Keys != 1 {
-		t.Errorf("after the request the page was sent %d clicks and %d keys, want 1 of each", state.Clicks, state.Keys)
+		t.Errorf("after it asked the page was sent %d clicks and %d keys, want 1 of each", state.Clicks, state.Keys)
+	}
+
+	// 3 to 13 ms measured; a dialog's own end is seconds away.
+	if state.Out != "NotAllowedError" || state.MS > 2000 {
+		t.Errorf("the page was told %q after %.0f ms, want NotAllowedError at once", state.Out, state.MS)
 	}
 }
