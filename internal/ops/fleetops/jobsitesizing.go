@@ -202,7 +202,7 @@ func siteSizingRowOf(job *rightsizeJob) siteSizingRow {
 			row.Suggestion += fmt.Sprintf(": %s (%d vCPU, %s)", job.Recommended.Label, job.Recommended.VCPU,
 				cli.HumanBytes(int64(job.Recommended.Memory)))
 		}
-		row.Why = fmt.Sprintf("%s; confidence %s (%s)", job.Reason, job.Confidence, runsCount(job.Samples))
+		row.Why = fmt.Sprintf("%s; confidence %s (%s)", job.Reason, job.Confidence, runsCount(job.RestsOn))
 	}
 
 	return row

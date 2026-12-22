@@ -185,7 +185,7 @@ func recommendationText(job *rightsizeJob) string {
 			job.Recommended.VCPU, cli.HumanBytes(int64(job.Recommended.Memory)))
 	}
 
-	return fmt.Sprintf("%s; %s; confidence %s (%d runs)", text, job.Reason, job.Confidence, job.Samples)
+	return fmt.Sprintf("%s; %s; confidence %s (%d runs)", text, job.Reason, job.Confidence, job.RestsOn)
 }
 
 // rightsizeJSON is the report for a program, and what `billet migrate workflows
