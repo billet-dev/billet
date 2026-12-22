@@ -2013,16 +2013,9 @@ func TestAnOwnersCephFSRequestIsBoundToTheIncarnationTheClusterAnswers(t *testin
 	reader := &ownerHomeReader{place: "cephfs fsid homes/billet", homes: map[agentauth.Owner]string{
 		{Org: 9, User: 10}: homeFirst, {Org: 10, User: 9}: homeSince}}
 
-	// THE PRODUCTION RESOLVER, over a deployment with an identity, its cluster's client the reader.
-	dir := t.TempDir()
-	if _, err := state.DeploymentID(dir); err != nil {
-		t.Fatal(err)
-	}
-
-	edge := &edgeWorkspaces{a: f.a, now: f.clock.now, homeTarget: ownerTargetWith(t, cephFSHomesConfig(dir),
-		func(config.CephFSHomesConfig, string) (cephFSHomeReader, func(), error) {
-			return reader, func() {}, nil
-		})}
+	// THE PRODUCTION RESOLVER, its cluster's client the reader.
+	edge := &edgeWorkspaces{a: f.a, now: f.clock.now, homeTarget: ownerTargetWith(t, cephFSHomesConfig(t.TempDir()),
+		func() (cephFSHomeReader, error) { return reader, nil })}
 	owner := api.WorkspaceOwner{Login: "octocat", ID: 10}
 
 	reader.err = errors.New("signal: killed")
@@ -2373,8 +2366,8 @@ func cephFSHomesConfig(dir string) *config.Config {
 }
 
 // A CEPHFS HOME IS NEVER NAMED FROM AN IDENTITY MINTED TO ASK (#2278): a home's subvolume is named from the
-// deployment's identity, so an identity directory holding none names no home of this deployment's; a removal and
-// an owner's request are each refused, and no identity is made.
+// deployment's identity, so an identity directory holding none names no home of this deployment's; a removal is
+// refused, and no identity is made.
 func TestACephFSHomeIsNeverNamedFromAMintedIdentity(t *testing.T) {
 	t.Parallel()
 
@@ -2387,23 +2380,8 @@ func TestACephFSHomeIsNeverNamedFromAMintedIdentity(t *testing.T) {
 		t.Fatalf("a removal with no identity answered %v; want it refused for the identity", err)
 	}
 
-	opened := false
-
-	// THE EDGE IS REFUSED WHEN IT IS BUILT, before any request, its cluster never opened.
-	target, err := ownerHomeTargetWith(cfg, "", func(config.CephFSHomesConfig, string) (cephFSHomeReader, func(),
-		error,
-	) {
-		opened = true
-
-		return &ownerHomeReader{}, func() {}, nil
-	})
-	if err == nil || target != nil || opened || !strings.Contains(err.Error(), "no deployment identity") {
-		t.Fatalf("an edge with no identity was built: %v (cluster opened %t); want it refused, unopened", err,
-			opened)
-	}
-
 	if _, found, err := state.PeekDeploymentID(dir); err != nil || found {
-		t.Fatalf("after both, the identity directory holds one (%t, %v); want none made", found, err)
+		t.Fatalf("after it, the identity directory holds one (%t, %v); want none made", found, err)
 	}
 }
 
@@ -2524,25 +2502,21 @@ func TestACommandThatReadTheHomeAbsentRemovesNoneGivenWhileItWaited(t *testing.T
 	}
 }
 
-// ownerTargetOf is ownerHomeTarget's resolver for cfg, failing the test on its error.
+// ownerTargetOf is ownerHomeTarget's resolver for cfg, whose homes ask no CephFS client.
 func ownerTargetOf(t *testing.T, cfg *config.Config) homeTargetOf {
 	t.Helper()
 
-	target, err := ownerHomeTarget(cfg, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return target
+	return ownerTargetWith(t, cfg, func() (cephFSHomeReader, error) {
+		return nil, errors.New("this deployment's homes are not cephfs")
+	})
 }
 
-// ownerTargetWith is ownerHomeTargetWith's resolver for cfg over open, failing the test on its error.
-func ownerTargetWith(t *testing.T, cfg *config.Config, open func(config.CephFSHomesConfig, string) (
-	cephFSHomeReader, func(), error),
-) homeTargetOf {
+// ownerTargetWith is ownerHomeTarget's resolver for cfg over the client cephfs answers, failing the test on its
+// error.
+func ownerTargetWith(t *testing.T, cfg *config.Config, cephfs func() (cephFSHomeReader, error)) homeTargetOf {
 	t.Helper()
 
-	target, err := ownerHomeTargetWith(cfg, "", open)
+	target, err := ownerHomeTarget(cfg, cephfs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2608,75 +2582,162 @@ func finishByRun(t *testing.T, a *alloc.Allocator, r alloc.HomeRemoval, until ti
 	}
 }
 
-// THE EDGE KEEPS THE IDENTITY IT READ WHEN IT WAS BUILT (#2278): a home is named from it, so an identity file
-// replaced since names no other subvolume; every request's client is made from the identity read then.
-func TestTheEdgeKeepsTheIdentityItWasBuiltWith(t *testing.T) {
+// confClient is a homes client reached at whatever cluster the ceph.conf it was built with names as each question is
+// asked, as the ceph client is.
+type confClient struct {
+	*fakeCephClient
+	*incarnationCluster
+
+	conf string
+}
+
+func (c *confClient) Where(context.Context) (string, error) {
+	raw, err := os.ReadFile(c.conf)
+
+	return "cephfs " + string(raw) + " homes/billet", err
+}
+
+func (c *confClient) PinWhere(ctx context.Context) (context.Context, string, error) {
+	where, err := c.Where(ctx)
+
+	return ctx, where, err
+}
+
+// AN OWNER'S REQUEST IS READ ON THE CLUSTER THE CONTROLLER GIVES HOMES ON (#2292): a ceph.conf replaced since the
+// controller opened its client moves neither, whichever of the two asked first, and one client serves both.
+func TestAnOwnersRequestIsReadWhereTheControllerGivesHomes(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
+	for _, edgeFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("edge first %t", edgeFirst), func(t *testing.T) {
+			t.Parallel()
 
-	built, err := state.DeploymentID(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+			f := newRunFixture(t)
+			ctx := t.Context()
+			dir := t.TempDir()
+			cfg := cephFSHomesConfig(dir)
+			block := cfg.Server.Workspaces.Homes.CephFS
+			block.ConfPath = filepath.Join(dir, "ceph.conf")
 
-	var given []string
+			names := func(cluster string) {
+				t.Helper()
 
-	target := ownerTargetWith(t, cephFSHomesConfig(dir),
-		func(_ config.CephFSHomesConfig, deployment string) (cephFSHomeReader, func(), error) {
-			given = append(given, deployment)
+				if err := os.WriteFile(block.ConfPath, []byte(cluster), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			names("first")
 
-			return &ownerHomeReader{place: "cephfs fsid homes/billet"}, func() {}, nil
+			opened := 0
+			shared := &controllerHomes{open: func() (*CephFSHomes, error) {
+				opened++
+
+				return newCephFSHomes(*block, ctlDeployment,
+					func(c config.CephFSHomesConfig, _ string) (cephHomesClient, error) {
+						return &confClient{fakeCephClient: &fakeCephClient{},
+							incarnationCluster: &incarnationCluster{home: homeFirst}, conf: c.ConfPath}, nil
+					})
+			}}
+
+			t.Cleanup(func() {
+				if shared.homes != nil {
+					shared.homes.Close()
+				}
+			})
+
+			resolve := ownerTargetWith(t, cfg, func() (cephFSHomeReader, error) { return shared.client() })
+			owner := agentauth.Owner{Org: 9, User: 10}
+
+			controller := func() {
+				t.Helper()
+
+				if _, err := newWorkspaceController(cfg, f.a, nil, ctlDeployment, shared, nil, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if edgeFirst {
+				if _, err := resolve(ctx, owner); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				controller()
+			}
+
+			names("second")
+
+			if edgeFirst {
+				controller()
+			}
+
+			if _, err := f.a.EFSHomeUID(ctx, 9, 10, alloc.EFSUIDRequest{Range: config.UIDRange{First: 1000000000,
+				Last: 1000000010}}); err != nil {
+				t.Fatal(err)
+			}
+
+			edge := &edgeWorkspaces{a: f.a, now: f.clock.now, homeTarget: resolve}
+
+			got, err := edge.RequestHomeRemoval(ctx, api.WorkspaceOwner{Login: "octocat", ID: 10}, 9)
+			if err != nil {
+				t.Fatalf("the owner's request: %v", err)
+			}
+
+			gives, err := shared.homes.Where(ctx)
+			if err != nil || gives != "cephfs first homes/billet" {
+				t.Fatalf("the controller gives homes at %q, %v; want the cluster it opened", gives, err)
+			}
+
+			if r := removalOf(t, f.a, 10, got.ID); r.Place != gives || r.Target != homeFirst || opened != 1 {
+				t.Fatalf("the removal is of %s at %q, over %d clients; want the controller's one, at %q", r.Target,
+					r.Place, opened, gives)
+			}
 		})
-
-	// THE IDENTITY FILE REPLACED AFTER THE EDGE WAS BUILT.
-	if err := os.WriteFile(state.DeploymentIDPath(dir), []byte("fedcba9876543210fedcba9876543210\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	for range 2 {
-		if _, err := target(t.Context(), agentauth.Owner{Org: 9, User: 10}); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if !slices.Equal(given, []string{built, built}) {
-		t.Fatalf("the edge's requests made their clients from %v; want the identity it was built with, %s", given,
-			built)
 	}
 }
 
-// THE EDGE NAMES A HOME FROM THE IDENTITY ITS CONTROLLER CLAIMED THE LEDGER AS (#2278): handed that identity, it
-// never reads the identity file, so a file that says another does not name another subvolume.
-func TestTheEdgeNamesAHomeFromItsControllersIdentity(t *testing.T) {
+// AN OPEN THAT FAILED IS TRIED AGAIN, and answers the owner as could-not-tell meanwhile.
+func TestAHomesClientThatCouldNotBeOpenedIsTriedAgain(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
+	tries := 0
+	shared := &controllerHomes{open: func() (*CephFSHomes, error) {
+		tries++
+		if tries == 1 {
+			return nil, errors.New("no ceph.conf")
+		}
 
-	if err := os.WriteFile(state.DeploymentIDPath(dir), []byte("fedcba9876543210fedcba9876543210\n"), 0o600); err != nil {
-		t.Fatal(err)
+		return &CephFSHomes{homes: &confClient{fakeCephClient: &fakeCephClient{},
+			incarnationCluster: &incarnationCluster{home: homeFirst}, conf: os.DevNull}}, nil
+	}}
+	resolve := ownerTargetWith(t, cephFSHomesConfig(t.TempDir()),
+		func() (cephFSHomeReader, error) { return shared.client() })
+	owner := agentauth.Owner{Org: 9, User: 10}
+
+	if _, err := resolve(t.Context(), owner); err == nil || !strings.Contains(err.Error(), "no ceph.conf") {
+		t.Fatalf("a client that could not be opened answered %v; want its error", err)
 	}
 
-	const claimed = "0123456789abcdef0123456789abcdef"
-
-	var given []string
-
-	target, err := ownerHomeTargetWith(cephFSHomesConfig(dir), claimed,
-		func(_ config.CephFSHomesConfig, deployment string) (cephFSHomeReader, func(), error) {
-			given = append(given, deployment)
-
-			return &ownerHomeReader{place: "cephfs fsid homes/billet"}, func() {}, nil
-		})
-	if err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if home, err := resolve(t.Context(), owner); err != nil || home.ceph.Incarnation != homeFirst || tries != 2 {
+			t.Fatalf("asked again: %+v, %v, after %d opens; want the home, over the second", home, err, tries)
+		}
 	}
+}
 
-	if _, err := target(t.Context(), agentauth.Owner{Org: 9, User: 10}); err != nil {
-		t.Fatal(err)
-	}
+// THE CONTROLLER HANDS ITS ONE CLIENT TO BOTH (#2292), named from the identity it claimed the ledger as (#2278).
+func TestTheControllersHomesClientIsItsEdges(t *testing.T) {
+	t.Parallel()
 
-	if !slices.Equal(given, []string{claimed}) {
-		t.Fatalf("the edge's request made its client from %v; want the controller's identity, %s", given, claimed)
+	for _, c := range []struct{ file, fn, says string }{
+		{"controlplane.go", "func (cp *ControlPlane) BecomeController(",
+			"NewCephFSHomes(*cp.cfg.Server.Workspaces.Homes.CephFS, cp.deployment)"},
+		{"controlplane.go", "func (c *Controller) Schedule(", "c.homes, cp.workspacesKick"},
+		{"edge.go", "func (c *Controller) ServeEdge(", "book: book}, c.homes,"},
+		{"edge.go", "func serveEdge(", "return homes.client()"},
+	} {
+		if !strings.Contains(bodyOfFunc(t, c.file, c.fn), c.says) {
+			t.Errorf("%s in %s does not say %q", c.fn, c.file, c.says)
+		}
 	}
 }
 
