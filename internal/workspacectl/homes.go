@@ -588,14 +588,14 @@ func (c *Controller) revokeHomes(ctx context.Context) error {
 	if !ok {
 		// NOTHING HERE CAN REVOKE THEM: homes turned off, or another backend. Said every
 		// pass, since each is a key that still works.
-		return fmt.Errorf("%d home keys of computes proved gone are owed their revocation, and this control plane "+
+		return fmt.Errorf("%d home keys are owed their revocation, and this control plane "+
 			"provisions no cephfs home to revoke them with; set server.workspaces.homes.cephfs back, or revoke each "+
 			"by hand (docs/operating/credential-homes.md)", len(owed))
 	}
 
 	// NOTHING MORE ONCE THE ALLOWANCE IS SPENT, the ledger's read included: the next pass asks.
 	if c.homeRevokeSpent >= homeRevokeBudget {
-		return fmt.Errorf("%d home keys of computes proved gone are owed their revocation, and this pass's "+
+		return fmt.Errorf("%d home keys are owed their revocation, and this pass's "+
 			"allowance was spent before any was asked", len(owed))
 	}
 
@@ -611,7 +611,7 @@ func (c *Controller) revokeHomes(ctx context.Context) error {
 	c.homeRevokeSpent += time.Since(began)
 
 	if err != nil {
-		return fmt.Errorf("%d home keys of computes proved gone are owed their revocation, and where this control "+
+		return fmt.Errorf("%d home keys are owed their revocation, and where this control "+
 			"plane's homes are could not be told, so none is revoked this pass: %w", len(owed), err)
 	}
 
@@ -695,12 +695,18 @@ func (c *Controller) revokeHomes(ctx context.Context) error {
 		}
 
 		delete(c.homeRevokeRetry, key)
-		c.log.Info("revoked the home key of a compute proved gone", "compute", h.Compute, "workspace", h.Workspace,
+
+		said := "revoked the home key of a compute proved gone"
+		if h.Workspace == "" {
+			said = "revoked a home key a restored ledger forgot"
+		}
+
+		c.log.Info(said, "compute", h.Compute, "workspace", h.Workspace,
 			"place", h.Place)
 	}
 
 	if held > 0 {
-		errs = append(errs, fmt.Errorf("%d home keys of computes proved gone are owed their revocation at a place "+
+		errs = append(errs, fmt.Errorf("%d home keys are owed their revocation at a place "+
 			"other than %s, where this control plane's homes are now, or under a name it would not give them now, so "+
 			"whether each is revoked cannot be told here (docs/operating/credential-homes.md)", held, here))
 	}

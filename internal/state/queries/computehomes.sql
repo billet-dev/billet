@@ -20,13 +20,14 @@ SELECT compute_id, place, workspace_id, backend, owner_org, owner_user, entity, 
 
 -- name: ListOwedClosedComputeHomes :many
 -- Every key still owed its revocation whose compute is proved gone: gone or refused,
--- which a compute reaches only on a proof. A key whose compute the ledger does not hold
--- is not listed: nothing proves that compute gone.
+-- which a compute reaches only on a proof. A key whose compute the ledger does not hold is
+-- listed only where its row names no workspace: one the ledger forgot (#1279),
+-- recorded in the transaction that read no such compute.
 SELECT h.compute_id, h.place, h.workspace_id, h.backend, h.owner_org, h.owner_user, h.entity, h.state,
        h.recorded_at, h.revoked_at
   FROM workspace_compute_homes h
-  JOIN workspace_computes c ON c.id = h.compute_id
- WHERE h.state = 'owed' AND c.phase IN ('gone', 'refused')
+  LEFT JOIN workspace_computes c ON c.id = h.compute_id
+ WHERE h.state = 'owed' AND (c.phase IN ('gone', 'refused') OR (c.id IS NULL AND h.workspace_id = ''))
  ORDER BY h.recorded_at, h.compute_id, h.place;
 
 -- name: CountOwedComputeHomes :one
@@ -42,3 +43,20 @@ SELECT CAST(COUNT(*) AS BIGINT)
 UPDATE workspace_compute_homes
    SET state = 'revoked', revoked_at = @revoked_at
  WHERE compute_id = @compute_id AND place = @place AND state = 'owed';
+
+-- name: ReoweComputeHome :execrows
+-- Owes a key's revocation again: one recorded revoked that the cluster lists (#1279).
+UPDATE workspace_compute_homes
+   SET state = 'owed', revoked_at = ''
+ WHERE compute_id = @compute_id AND place = @place AND entity = @entity AND state = 'revoked';
+
+-- name: ListHomeOwners :many
+-- Every owner the ledger holds by GitHub's ids that may have a home (#1279): of a workspace, a
+-- compute's key or a home's removal. A home's name is a hash of its owner's ids, so these are what
+-- prove which homes are this deployment's.
+SELECT organisation_id AS org_id, owner_id AS user_id FROM workspaces WHERE organisation_id > 0 AND owner_id > 0
+ UNION
+SELECT owner_org AS org_id, owner_user AS user_id FROM workspace_compute_homes
+ UNION
+SELECT org_id, user_id FROM home_removals WHERE org_id > 0 AND user_id > 0
+ ORDER BY 1, 2;
