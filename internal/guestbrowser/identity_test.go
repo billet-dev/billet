@@ -225,7 +225,8 @@ func TestTheLaunchCarriesTheEnginesOwnSwitches(t *testing.T) {
 
 		for _, want := range []string{"--user-data-dir=/var/lib/billet/browser/launch-1/profile", "--remote-debugging-pipe",
 			"--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1", "--password-store=basic",
-			"--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--lang=de-DE", "--accept-lang=de-DE,de,en"} {
+			"--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--lang=de-DE", "--accept-lang=de-DE,de,en",
+			"--enable-features=" + refusePasskeys} {
 			if !slices.Contains(args, want) {
 				t.Errorf("%s %s: no %s in %q", id.Mode, id.Device, want, args)
 			}
