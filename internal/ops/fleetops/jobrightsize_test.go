@@ -705,6 +705,15 @@ func TestARecommendationHoldsWhatTheJobNeeded(t *testing.T) {
 				j.guest = fraction(0.80)
 			}
 		}, []config.Tier{current, rightsizeTier("lean", 4, 8*gb)}, rightsizeKeep, "", "its memory could not be told"},
+		"one VM's report of more is a floor under the host's figure": {0.60, 0, 0.10, func(i int, j *fixedJob) {
+			j.guest = nil
+			if i == 0 {
+				j.guest = fraction(0.40)
+			}
+		}, []config.Tier{current, rightsizeTier("under", 4, 4*gb), rightsizeTier("holds", 4, 10*gb)}, rightsizeSmaller, "holds",
+			"the job's own VM reported at p95 40%"},
+		"memory of exactly 70% of a tier fits it": {0.60, 0.35, 2.0, func(_ int, j *fixedJob) { j.memory = 16 << 30 },
+			[]config.Tier{rightsizeTier("t4", 4, 16<<30), rightsizeTier("exact", 4, 8<<30)}, rightsizeSmaller, "exact", "idle memory"},
 		"a use of exactly 70% of a tier fits it": {0.2625, 0.35, 2.0, func(_ int, j *fixedJob) { j.vcpu = 8 },
 			[]config.Tier{rightsizeTier("t4", 8, 16*gb), rightsizeTier("exact", 3, 8*gb)}, rightsizeSmaller, "exact", "idle"},
 		"an OOM kill in a run with no result": {0.60, 0.20, 2.0, func(i int, j *fixedJob) {

@@ -563,7 +563,7 @@ func guestMemoryOf(f *alloc.JobFact, used, total int64) (float64, int64, bool) {
 	}
 	frac := float64(used) / float64(total)
 
-	return frac, int64(math.Ceil(frac * float64(f.Memory))), true
+	return frac, int64(frac * float64(f.Memory)), true
 }
 
 // summarizeRuns is the job's figures over its measured runs.
@@ -732,18 +732,20 @@ func confidenceOf(job *Job) (string, int) {
 // cache and the VMM in it. A VM THAT REPORTED MORE IS NOT IDLE WHATEVER THE HOST'S PEAK SAYS,
 // since the two are over different runs. THE HOST'S PEAK, WHERE IT PROVES IT, IS WHAT A TIER
 // IS SIZED BY, or the VM's figure where that is more: it is an upper bound the job cannot
-// change, where the VM's figure is its word.
+// change, where the VM's figure is its word. A VM's figure is never sized under, however few
+// its reports.
 func memoryIdle(job *Job, guestJudged, hostJudged bool) (int64, string) {
+	hostIdle := hostJudged && *job.HostP95 <= rightsizeMemoryIdle
+
 	switch {
 	// ANY REPORT OF MORE HOLDS IT BACK, however few: ten are what it takes to say idle.
 	case job.GuestP95 != nil && *job.GuestP95 > rightsizeMemoryIdle:
 		return 0, ""
-	case hostJudged && *job.HostP95 <= rightsizeMemoryIdle &&
-		(!guestJudged || *job.GuestNeedP95 <= *job.HostPeakP95):
+	case hostIdle && (job.GuestNeedP95 == nil || *job.GuestNeedP95 <= *job.HostPeakP95):
 		job.MemorySource = MemoryHost
 
 		return max(1, *job.HostPeakP95), fmt.Sprintf("the host's memory peak at p95 %.0f%%", 100**job.HostP95)
-	case guestJudged && *job.GuestP95 <= rightsizeMemoryIdle:
+	case job.GuestNeedP95 != nil && (guestJudged || hostIdle):
 		job.MemorySource = MemoryGuest
 
 		return max(1, *job.GuestNeedP95), fmt.Sprintf("memory the job's own VM reported at p95 %.0f%%", 100**job.GuestP95)
@@ -752,10 +754,34 @@ func memoryIdle(job *Job, guestJudged, hostJudged bool) (int64, string) {
 	}
 }
 
-// roomFor is the least that use fills to no more than rightsizeTarget. A hair under the
-// division's own answer, which for a use of exactly 70% is a hair over it.
-func roomFor(use float64) int64 {
-	return int64(math.Ceil(use/rightsizeTarget - 1e-6))
+// coresFor is the fewest cores that use fills to no more than rightsizeTarget. A hair under
+// the division's own answer, which for a use of exactly 70% is a hair over it.
+func coresFor(use float64) int { return max(1, int(math.Ceil(use/rightsizeTarget-1e-6))) }
+
+// memoryFor is the least memory that need fills to no more than rightsizeTarget, in whole
+// percent, since a division of bytes is not exact.
+func memoryFor(need int64) config.ByteSize {
+	percent := int64(math.Round(100 * rightsizeTarget))
+
+	return config.ByteSize(need/percent*100 + (need%percent*100+percent-1)/percent)
+}
+
+// configurable is memory as a person would configure it: whole GiB, or quarters under one,
+// no less than macOS takes, and no more than most, which holds it too.
+func configurable(memory, most config.ByteSize, os config.GuestOS) config.ByteSize {
+	step := gib
+	if memory < gib {
+		step /= 4
+	}
+	whole := (memory + step - 1) / step * step
+	if os == config.GuestMacOS {
+		whole = max(whole, config.MinMacOSGuestMemory)
+	}
+	if memory <= most {
+		whole = min(whole, most)
+	}
+
+	return whole
 }
 
 // smaller recommends less of what is idle and no less of what is not.
@@ -767,10 +793,10 @@ func smaller(job *Job, current *config.Tier, tiers []config.Tier, idleCPU bool, 
 	busy := fmt.Sprintf("CPU busy at p90 %.0f%%", 100**job.BusyP90)
 	vcpu, memory := int(max(job.VCPU, int64(current.VCPU))), max(config.ByteSize(job.Memory), current.Memory)
 	if idleCPU {
-		vcpu = max(1, int(roomFor(*job.DemandP90)))
+		vcpu = coresFor(*job.DemandP90)
 	}
 	if need > 0 {
-		memory = config.ByteSize(roomFor(float64(need)))
+		memory = memoryFor(need)
 	}
 
 	switch {
@@ -795,16 +821,7 @@ func smaller(job *Job, current *config.Tier, tiers []config.Tier, idleCPU bool, 
 		return
 	}
 
-	// IN WHOLE GiB, the least a person would configure, in quarters under one, and no less
-	// than macOS takes.
-	step := gib
-	if memory < gib {
-		step /= 4
-	}
-	whole := (memory + step - 1) / step * step
-	if current.GuestOS == config.GuestMacOS {
-		whole = max(whole, config.MinMacOSGuestMemory)
-	}
+	whole := configurable(memory, current.Memory, current.GuestOS)
 	if vcpu > current.VCPU || memory > current.Memory || vcpu == current.VCPU && whole >= current.Memory {
 		job.Recommendation, job.MemorySource = Keep, ""
 		job.Reason += "; nothing smaller would hold it"
@@ -812,7 +829,7 @@ func smaller(job *Job, current *config.Tier, tiers []config.Tier, idleCPU bool, 
 		return
 	}
 	job.Reason += noTier(current, "; no smaller tier is configured that would hold it") +
-		fmt.Sprintf("; one of %d vCPU and %s would", vcpu, inGiB(min(whole, current.Memory)))
+		fmt.Sprintf("; one of %d vCPU and %s would", vcpu, inGiB(whole))
 }
 
 const gib = config.ByteSize(1 << 30)
@@ -904,7 +921,7 @@ func largerTier(job *Job, current *config.Tier, tiers []config.Tier, moreMemory,
 func largerNeeds(job *Job, current *config.Tier, moreMemory bool, need int64) (vcpu, memory, least int64) {
 	vcpu, memory = max(job.VCPU, int64(current.VCPU)), max(job.Memory, int64(current.Memory))
 	if need > 0 && !moreMemory {
-		least = roomFor(float64(need))
+		least = int64(memoryFor(need))
 		if current.GuestOS == config.GuestMacOS {
 			least = max(least, int64(config.MinMacOSGuestMemory))
 		}
@@ -919,7 +936,7 @@ func largerNeeds(job *Job, current *config.Tier, moreMemory bool, need int64) (v
 // MORE THAN, never how much: a job short of something is measured at what it had.
 func largerSize(job *Job, current *config.Tier, moreMemory, moreCPU bool, need int64) string {
 	vcpu, memory, least := largerNeeds(job, current, moreMemory, need)
-	cores, room := fmt.Sprintf("%d vCPU", vcpu), "at least "+inGiB(config.ByteSize(min(memory, (least+int64(gib)-1)/int64(gib)*int64(gib))))
+	cores, room := fmt.Sprintf("%d vCPU", vcpu), "at least "+inGiB(configurable(config.ByteSize(least), current.Memory, current.GuestOS))
 	if moreCPU {
 		cores = "more than " + cores
 	}
