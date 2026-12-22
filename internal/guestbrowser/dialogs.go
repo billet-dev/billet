@@ -1,0 +1,366 @@
+package guestbrowser
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
+	"unicode/utf8"
+)
+
+// THE DIALOGS A PAGE'S SCRIPT OPENS (#2452): alert, confirm, prompt, and the question a page asks
+// before it is left. Chrome draws them itself, so they are in no screencast, and until one is
+// answered its page runs nothing and takes no input. The engine shows the watched page's open
+// dialog to every viewer and passes on the answer of the one holding input. One nobody answers
+// stays open, as it would on a person's own screen, for a viewer to come or for the application's
+// own CDP client, whose answer closes it here too.
+
+// dialogKinds are the kinds of dialog Chrome names.
+var dialogKinds = []string{"alert", "confirm", "prompt", "beforeunload"}
+
+// errDialogOpened ends the wait on an input event whose page opened a dialog.
+var errDialogOpened = errors.New("guestbrowser: the page opened a dialog")
+
+// liveDialog is a page's open dialog. Its words are the page's own, bounded, and never logged.
+type liveDialog struct {
+	id      uint64
+	kind    string
+	address string
+	message string
+	text    string
+}
+
+// dialogOpened is a dialog Chrome opened over session's page, read in its place among the page's
+// other events.
+func (h *hub) dialogOpened(session string, params json.RawMessage) {
+	var p struct {
+		URL           string `json:"url"`
+		Message       string `json:"message"`
+		Type          string `json:"type"`
+		DefaultPrompt string `json:"defaultPrompt"`
+	}
+
+	if json.Unmarshal(params, &p) != nil || !slices.Contains(dialogKinds, p.Type) {
+		return
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.dialogs++
+	d := &liveDialog{id: h.dialogs, kind: p.Type, address: clip(p.URL), message: clip(p.Message)}
+
+	// A SUGGESTION TOO LONG TO SHOW IS NOT SHOWN: its first part, sent back on OK, would be an answer
+	// nobody gave.
+	if len(p.DefaultPrompt) <= maxPageText {
+		d.text = p.DefaultPrompt
+	}
+
+	i := slices.IndexFunc(h.pages, func(q livePage) bool { return q.session == session })
+	if i < 0 {
+		// A PAGE RUNS BEFORE IT IS LISTED, so its first script's dialog waits for addPageAt.
+		h.early[session] = d
+
+		return
+	}
+
+	h.pages[i].dialog = d
+
+	if h.asked != nil && h.dispatching == session {
+		h.asked(errDialogOpened)
+	}
+
+	h.tellDialogLocked()
+}
+
+// dialogClosed is session's page's dialog answered, by a viewer, by an application's own CDP client
+// or by Chrome.
+func (h *hub) dialogClosed(session string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	delete(h.early, session)
+
+	i := slices.IndexFunc(h.pages, func(q livePage) bool { return q.session == session })
+	if i < 0 || h.pages[i].dialog == nil {
+		return
+	}
+
+	h.pages[i].dialog = nil
+	h.tellDialogLocked()
+}
+
+// dialogJSONLocked is the watched page's open dialog as a viewer is told it, or {"dialog": null}.
+func (h *hub) dialogJSONLocked() []byte {
+	type dialog struct {
+		Page    string `json:"page"`
+		ID      uint64 `json:"id"`
+		Type    string `json:"type"`
+		URL     string `json:"url"`
+		Message string `json:"message"`
+		Text    string `json:"text"`
+	}
+
+	var out struct {
+		Dialog *dialog `json:"dialog"`
+	}
+
+	if p, ok := h.currentLocked(); ok && p.dialog != nil {
+		out.Dialog = &dialog{Page: p.target, ID: p.dialog.id, Type: p.dialog.kind, URL: p.dialog.address,
+			Message: p.dialog.message, Text: p.dialog.text}
+	}
+
+	return mustJSON(out)
+}
+
+// tellDialogLocked tells every viewer the watched page's dialog, if that is not what they were last
+// told.
+func (h *hub) tellDialogLocked() {
+	msg := frameBytes(kindDialog, h.dialogJSONLocked())
+	if slices.Equal(msg, h.toldDialog) {
+		return
+	}
+
+	h.toldDialog = msg
+
+	for v := range h.viewers {
+		latest(v.dialog, msg)
+	}
+}
+
+// dialogAnswer is a viewer's answer to the dialog it names: accept is OK, or leaving the page; text
+// is what it typed into a prompt.
+type dialogAnswer struct {
+	Page   string `json:"page"`
+	ID     uint64 `json:"id"`
+	Accept *bool  `json:"accept"`
+	Text   string `json:"text"`
+}
+
+// answerDialog answers the dialog a names for v, if v holds input and that dialog is still the open
+// one of the page being watched, as Chrome last said. CHROME'S OWN COMMAND NAMES NO DIALOG, so an
+// application whose CDP client answers the same one at the same moment can still have this answer
+// reach the next.
+func (h *hub) answerDialog(ctx context.Context, v *viewer, payload []byte) {
+	var a dialogAnswer
+	if decodeStrict(payload, &a) != nil || a.Page == "" || a.ID == 0 || a.Accept == nil || len(a.Text) > maxInsertText ||
+		!utf8.ValidString(a.Text) {
+		return
+	}
+
+	h.lockInput()
+	defer h.unlockInput()
+
+	var session, kind string
+
+	still := func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		p, ok := h.currentLocked()
+		if !ok || !v.input || h.holder != v || p.target != a.Page || p.dialog == nil || p.dialog.id != a.ID {
+			return false
+		}
+
+		session, kind = p.session, p.dialog.kind
+
+		return true
+	}
+
+	if !still() {
+		return
+	}
+
+	params := map[string]any{"accept": *a.Accept}
+	if kind == "prompt" && *a.Accept {
+		params["promptText"] = a.Text
+	}
+
+	cctx, cancel := context.WithTimeout(ctx, inputCallBound)
+	defer cancel()
+
+	err := h.cdp.CallIf(cctx, still, session, "Page.handleJavaScriptDialog", params, nil)
+	if err != nil && !errors.Is(err, errCDPNotSent) {
+		// NEITHER THE DIALOG NOR THE ANSWER IS NAMED: they are a page's words and a person's.
+		h.log.Info("a dialog's answer was not delivered")
+	}
+}
+
+// gesture is a press or a touch a page was sent the beginning of, and not yet its end. A dialog
+// opened under it takes the page's input, so its end may come and not be sent: the page would then
+// go on as though the button were down, and is sent that end before its next event.
+type gesture struct {
+	by      *viewer
+	session string
+	// doc is one page's alone: no two documents in a browser share a number.
+	doc    uint64
+	method string
+	button any
+	// began is what its beginning was sent with, and end the end that came and was not sent, or nil
+	// while it goes on.
+	began map[string]any
+	end   map[string]any
+}
+
+// begins and ends say whether an input event's parameters are a gesture's beginning or its end.
+func begins(p map[string]any) bool { return p["type"] == "mousePressed" || p["type"] == "touchStart" }
+
+func ends(p map[string]any) bool {
+	return p["type"] == "mouseReleased" || p["type"] == "touchEnd" || p["type"] == "touchCancel"
+}
+
+// followGesture keeps what an input event for document ev, in session, did to the gestures begun:
+// wrote says it was written to Chrome. An end that was not is owed, as one that is no click and no
+// tap. Under the input lock.
+func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method string, params any, wrote bool) {
+	p, ok := params.(map[string]any)
+	if !ok {
+		return
+	}
+
+	same := func(g gesture) bool { return g.is(ev, method, p) }
+
+	switch {
+	case wrote && begins(p):
+		h.gestures = append(slices.DeleteFunc(h.gestures, same),
+			gesture{by: v, began: p, session: session, doc: ev.doc, method: method, button: p["button"]})
+	case wrote && ends(p):
+		h.gestures = slices.DeleteFunc(h.gestures, same)
+	case ends(p):
+		if i := slices.IndexFunc(h.gestures, same); i >= 0 && h.gestures[i].end == nil && h.gestures[i].by == v {
+			// IN THE ORDER THEY CAME, each saying which buttons were still down after it.
+			g := h.gestures[i]
+			g.end = neutralEnd(p)
+			h.gestures = append(slices.Delete(h.gestures, i, i+1), g)
+		}
+	}
+}
+
+// is says whether g is the press or the touch p begins or ends in document ev.
+func (g gesture) is(ev inputTarget, method string, p map[string]any) bool {
+	return g.doc == ev.doc && g.method == method && g.button == p["button"]
+}
+
+// goesOn says whether what p ends in document ev was begun and has no end yet. Under the input lock.
+func (h *hub) goesOn(ev inputTarget, method string, p map[string]any) bool {
+	return slices.ContainsFunc(h.gestures, func(g gesture) bool { return g.end == nil && g.is(ev, method, p) })
+}
+
+// masked is p, a mouse event in document ev, saying that only the buttons the page was sent the press
+// of are down: one pressed under a dialog never was, whatever its viewer holds. Under the input lock.
+func (h *hub) masked(ev inputTarget, method string, p map[string]any) map[string]any {
+	if method != mouseEvent {
+		return p
+	}
+
+	down := 0
+
+	if begins(p) {
+		down = buttonBits[p["button"]]
+	}
+
+	for _, g := range h.gestures {
+		if g.doc == ev.doc && g.end == nil && (!ends(p) || !g.is(ev, method, p)) {
+			down |= buttonBits[g.button]
+		}
+	}
+
+	masked := maps.Clone(p)
+	masked["buttons"] = down
+
+	return masked
+}
+
+// mouseEvent is Chrome's command for a pointer's event, a wheel's among them.
+const mouseEvent = "Input.dispatchMouseEvent"
+
+// buttonBits are the buttons a mouse event's own mask of those still down is made of.
+var buttonBits = map[any]int{"left": 1, "right": 2, "middle": 4, "back": 8, "forward": 16}
+
+// neutralEnd is the end of a press or a touch, made of either's beginning or its end, that is no
+// click and no tap.
+func neutralEnd(of map[string]any) map[string]any {
+	end := maps.Clone(of)
+
+	switch of["type"] {
+	case "mousePressed":
+		end["type"], end["buttons"], end["clickCount"] = "mouseReleased", 0, 0
+	case "mouseReleased":
+		end["clickCount"] = 0
+	default:
+		end["type"], end["touchPoints"] = "touchCancel", []any{}
+	}
+
+	return end
+}
+
+// settleGestures sends document ev the ends owed to it before p, v's next event, through send, which
+// says whether one was written, and forgets the gestures of documents gone. One begun by a viewer
+// who has lost input since is owed its end too: that viewer may send it none. So is a button p
+// presses again, whose release never came; a touch begun again is another finger of the same one.
+// It says whether all were sent: past one that was not, nothing is, p included. Under the input lock.
+func (h *hub) settleGestures(v *viewer, ev inputTarget, method string, p map[string]any, send func(gesture) bool) bool {
+	h.mu.Lock()
+	h.gestures = slices.DeleteFunc(h.gestures, func(g gesture) bool {
+		return !slices.ContainsFunc(h.pages, func(p livePage) bool { return p.session == g.session && p.doc == g.doc })
+	})
+	h.mu.Unlock()
+
+	endedFirst := func() {
+		slices.SortStableFunc(h.gestures, func(a, b gesture) int {
+			switch {
+			case a.end != nil && b.end == nil:
+				return -1
+			case a.end == nil && b.end != nil:
+				return 1
+			}
+
+			return 0
+		})
+	}
+
+	// WHAT CAME FIRST, in its order, then what never came, and only then what goes on: each says which
+	// buttons are down after it.
+	endedFirst()
+
+	for i := range h.gestures {
+		g := &h.gestures[i]
+
+		again := method == mouseEvent && begins(p) && g.is(ev, method, p)
+		if g.doc == ev.doc && g.end == nil && (g.by != v || again) {
+			g.end = neutralEnd(g.began)
+		}
+	}
+
+	endedFirst()
+
+	for i, down := len(h.gestures)-1, 0; i >= 0; i-- {
+		g := &h.gestures[i]
+		if g.doc != ev.doc {
+			continue
+		}
+
+		if bit := buttonBits[g.button]; bit != 0 {
+			if g.end != nil {
+				g.end["buttons"] = down
+			}
+
+			down |= bit
+		}
+	}
+
+	settled := true
+
+	h.gestures = slices.DeleteFunc(h.gestures, func(g gesture) bool {
+		if !settled || g.end == nil || g.doc != ev.doc {
+			return false
+		}
+
+		settled = send(g)
+
+		return settled
+	})
+
+	return settled
+}

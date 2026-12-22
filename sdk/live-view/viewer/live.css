@@ -25,6 +25,7 @@ body {
 }
 
 #stage {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -131,6 +132,104 @@ body {
 #mirror textarea, #mirror [data-role=textarea] {
   height: 44px;
   resize: none;
+}
+
+/* Presses are not reaching the page (#2452). It takes none itself, and lies over the picture. */
+#unheard {
+  display: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 8px 12px;
+  background: #7a4b00;
+  color: #fff;
+  pointer-events: none;
+}
+
+.unheard #unheard {
+  display: block;
+}
+
+/* The dialog the page's script has open, which Chrome draws outside the picture (#2452). It covers
+   the picture alone, so a page that asks again and again never hides the choice of another page. */
+#dialog {
+  display: none;
+  position: absolute;
+  inset: 0;
+  align-items: center;
+  justify-content: center;
+  background: rgba(13, 17, 23, 0.6);
+  padding: 16px;
+}
+
+.asking #dialog {
+  display: flex;
+}
+
+#dialog > div {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 28em;
+  max-height: 100%;
+  overflow: auto;
+  touch-action: pan-y;
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--bar);
+  color: var(--bar-text);
+}
+
+#dialog p {
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+
+#dialog-from {
+  font-weight: 600;
+}
+
+#dialog-message {
+  white-space: pre-wrap;
+}
+
+#dialog input {
+  box-sizing: border-box;
+  width: 100%;
+  margin-bottom: 12px;
+  font-size: 16px;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid #57606a;
+}
+
+#dialog #dialog-buttons {
+  display: none;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0;
+}
+
+.held #dialog #dialog-buttons {
+  display: flex;
+}
+
+.held #dialog-waiting, #dialog [hidden] {
+  display: none;
+}
+
+#dialog button {
+  font: inherit;
+  min-height: 36px;
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 6px;
+}
+
+#dialog button:last-child {
+  background: var(--accent);
+  color: #fff;
 }
 
 #ended {

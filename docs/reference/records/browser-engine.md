@@ -156,6 +156,35 @@ The switch is `--enable-features=WebAuthenticationFilter:json/…`, Chrome's own
 
 Two ways that were not taken: `WebAuthn.enable` with `enableUI: false` over CDP kept the dialog away only while its connection lived and left the request unanswered 4 seconds later, and did not free a page whose dialog was already open; a virtual authenticator would answer, and could make a passkey that dies with the browser. An application that adds a virtual authenticator over CDP is refused by the filter too, by Chrome's source; this was not measured.
 
+## What else takes a page's input
+
+Which of Chrome's own windows take the clicks and keys meant for the page, measured on 2026-12-22 for #2452 through the engine itself (same host and Chrome as above, headful). Each request was made from a click; 2.5 seconds later the page was sent a click and a key.
+
+| The page asked for | The page's input | With the change |
+|---|---|---|
+| `alert`, `confirm`, `prompt`, before-unload | lost, and its script stopped | shown and answered in 0.1 to 0.4 s |
+| `print()` | lost | returns at once (`PrintingEnabled` false) |
+| `getDisplayMedia` | lost | `NotAllowedError` at once (`ScreenCaptureAllowed` false) |
+| HTTP sign-in, of the page, a frame or a `fetch` | lost | not changed |
+| FedCM in its active mode | lost | not changed |
+| A payment sheet (Google Pay) | lost | not changed |
+| A link to another app (`zoommtg:`) | lost | not changed |
+| Location, notifications, clipboard, MIDI, window management, fonts, Bluetooth, idle detection, a file or folder chooser, passive FedCM, one-time codes | kept, the request waiting | not changed |
+| Camera, USB, HID, serial | kept, answered at once with no device | not changed |
+
+**The page's focus does not tell them apart.** `document.hasFocus()` turned false for the four that remain, and also for the location and notification prompts and passive FedCM, which take no input. After a click one of the four took, it was often true again, with the click never delivered (after an HTTP sign-in of the page or a frame, FedCM, the payment sheet and the other-app link; not after a `fetch`'s sign-in). A file chooser, a `select`, a date or color picker and Bluetooth left it true. So the live view warns only when focus was lost and a press sent was not seen.
+
+What was tried and not taken for the four that remain:
+
+- **`AuthSchemes` without `basic`** closes the HTTP sign-in window and shows the site's 401 page, and takes HTTP sign-in from an application that answers it over CDP: `Fetch.authRequired` is then never sent.
+- **`Fetch.enable` with a pattern no request matches** leaves the window; with `*` there is no window, and every request of the page waits on the engine.
+- **`URLBlocklist` of every scheme but the web's** closes the other-app window, and puts an error page in place of the page the link was on.
+- **`FedCm.enable` and dismissing its dialog** gives the page its input back and tells the site `NetworkError`; what an application's own FedCM handling would then see was not measured.
+
+**A page that printed in a headless Chrome makes no PDF afterwards.** `Page.printToPDF` is refused (code -32000) on a page whose script called `print()`, with no policy set at all. The printing policy changes no other PDF, in either mode.
+
+A client certificate prompt was not reached: with the test server's certificate errors ignored, the page loaded with none asked for.
+
 ## The image gate on a real root
 
 `check_browser_engine`, as `check-guest-image.sh` carries it, was run on 2026-12-01 against a copy of an `ubuntu:24.04` root with `systemd`, `systemd-resolved` and `udev` installed, the build's unit and account, its masks (`getty@tty1`, `serial-getty@ttyS0`, `systemd-resolved-monitor` linked to `/dev/null`) and the gate's own minimal `/dev`, as root in a container on the shared host. It passed. Ubuntu's package also masks `systemd-gpt-auto-generator` with a link to `/dev/null` in `/etc/systemd/system-generators`, and no link under `/etc/systemd`, `/usr/lib/systemd`, `/etc/udev` or `/usr/lib/udev` led into `/run`, `/tmp`, `/var/tmp`, `/proc`, `/sys` or `/dev` but to `/dev/null`. The gate as it stood one review round earlier, which judged every name a link resolves through without excepting `/dev/null`, a character device every account may write, refused the same root: every image the build publishes would have failed it.
