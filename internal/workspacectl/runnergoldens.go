@@ -278,7 +278,7 @@ func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensVi
 	scope := workspace.RunnerScope(t.Label)
 	image := t.ImageFor(config.ProviderFirecracker)
 
-	own := func(g *workspace.Golden) bool { return runnerGoldenOf(t, g) }
+	own := func(g *workspace.Golden) bool { return alloc.RunnerGoldenOf(t, g) }
 
 	// THE NEWEST PUBLISHED OF ITS OWN, published goldens read oldest first.
 	var current *workspace.Golden
@@ -508,15 +508,6 @@ func replacementMends(g *workspace.Golden, hosts []alloc.GoldenHost) bool {
 	return mended || (held && builder && !reachable)
 }
 
-// runnerGoldenOf says whether g is t's own runner golden: its image, its shape and its root's size
-// (#1895) as the configuration says now. A golden of another is never restored for it, and is retired
-// once one of the tier's is published.
-func runnerGoldenOf(t *config.Tier, g *workspace.Golden) bool {
-	return g.Kind == workspace.GoldenRunner && g.Scope == workspace.RunnerScope(t.Label) &&
-		g.Image == t.ImageFor(config.ProviderFirecracker) && g.VCPU == t.VCPU && g.Memory == t.Memory &&
-		g.RootDisk == t.Disk
-}
-
 // RunnerGoldenFor is what a launch of a tier's runner on a host names as its golden (#939): the newest
 // published runner golden of the tier's own, of the shape the launch's lease escrowed (the shape its
 // node starts, which a tier edited since may not be), where the ledger records the host holding a
@@ -548,7 +539,7 @@ func RunnerGoldenFor(a *alloc.Allocator) func(ctx context.Context, t config.Tier
 		var current *workspace.Golden
 
 		for i := range published {
-			if runnerGoldenOf(&t, &published[i]) {
+			if alloc.RunnerGoldenOf(&t, &published[i]) {
 				current = &published[i]
 			}
 		}

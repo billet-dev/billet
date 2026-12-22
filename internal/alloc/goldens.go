@@ -1318,17 +1318,26 @@ func (a *Allocator) GoldenHosts(ctx context.Context, t config.Tier, id string) (
 	return g, out, err
 }
 
+// RunnerGoldenOf says whether g is t's own runner golden: its image, its shape and its root's size
+// (#1895) as the configuration says now. A golden of another is never restored for it, and is retired
+// once one of the tier's is published.
+func RunnerGoldenOf(t *config.Tier, g *workspace.Golden) bool {
+	return g.Kind == workspace.GoldenRunner && g.Scope == workspace.RunnerScope(t.Label) &&
+		g.Image == t.ImageFor(config.ProviderFirecracker) && g.VCPU == t.VCPU && g.Memory == t.Memory &&
+		g.RootDisk == t.Disk
+}
+
 // RunnerGoldenHosts is the hosts a lease of runner golden g's tier could be placed on, by name, large enough for one:
-// those a copy of it is worth asking about (#2397). None for a tier this configuration does not hold.
+// those that could yet be given a copy of it (#2397). None where g is not a tier's own as this configuration holds it,
+// though still published until its replacement is: no host is copied it any more, and one may no longer hold its image.
 func (a *Allocator) RunnerGoldenHosts(ctx context.Context, g workspace.Golden) (map[string]bool, error) {
 	out := map[string]bool{}
 
 	for label := range a.tiers {
-		if workspace.RunnerScope(label) != g.Scope {
+		t := a.tiers[label]
+		if !t.Forks() || !RunnerGoldenOf(&t, &g) {
 			continue
 		}
-
-		t := a.tiers[label]
 
 		err := a.db.View(ctx, func(tx querier) error {
 			eligible, err := a.eligibleNodes(ctx, tx, t)

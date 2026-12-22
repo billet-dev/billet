@@ -1606,6 +1606,27 @@ func TestAHostTooSmallForItsTierKeepsNoRunnerGolden(t *testing.T) {
 			t.Errorf("a holder of %s that restores it: unrestorable %t, want %t", memory, got, !kept)
 		}
 	}
+
+	// THE SOLE HOLDER TOO SMALL, SEEN AS ONE, and the other host, which holds none, able to build another in its store.
+	if err := h.a.MarkGoldenCopy(ctx, g.ID, netHost, workspace.CopyRemoved); err != nil {
+		t.Fatal(err)
+	}
+
+	h.register(t, runnerPeer, netStore, nodeapi.VersionRunnerGolden, config.GiB)
+
+	_, hosts, err := h.a.GoldenHosts(ctx, tier, g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	i := slices.IndexFunc(hosts, func(o alloc.GoldenHost) bool { return o.Name == runnerPeer })
+	if i < 0 || hosts[i].Fits || hosts[i].Copy != workspace.CopyPresent {
+		t.Fatalf("the tier's hosts are %+v, want %s among them, holding a copy and too small", hosts, runnerPeer)
+	}
+
+	if !h.r.unrestorable(ctx, &tier, &g) {
+		t.Error("a golden whose sole holder is too small was kept, though another host could build one")
+	}
 }
 
 // A HOST OF A SHARED RUNNER GOLDEN'S STORE THAT HOLDS NO COPY IS ASKED ITS FINGERPRINT (#2397), since one of another
@@ -1678,6 +1699,15 @@ func TestAHostTheRunnerGoldenNeverReachesIsFingerprinted(t *testing.T) {
 
 	if asked(nodeapi.VersionRunnerGolden, true) {
 		t.Error("a host the tier is pinned away from was asked its fingerprint for the tier's golden")
+	}
+
+	// NOR IS ANY OF THE TIER'S FOR A GOLDEN OF ITS IMAGE BEFORE, published until its replacement is.
+	moved := runnerTier("small", config.StartSnapshot)
+	moved.Image = "ubuntu-2204-x64"
+	h.reconfigure(t, moved)
+
+	if asked(nodeapi.VersionRunnerGolden, true) {
+		t.Error("a host was asked its fingerprint for a golden of the image its tier has left")
 	}
 
 	h.reconfigure(t, defaultRunnerTiers()...)
