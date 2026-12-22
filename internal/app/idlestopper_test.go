@@ -832,6 +832,57 @@ func TestANodeThatCannotBeAskedIsNotWaitedFor(t *testing.T) {
 		t.Errorf("the judgement after the node came back did %q; want the host stopped", gone.said())
 	}
 
+	// AND ONE THAT REGISTERS AGAIN AS IT IS READ, or is registering, its last epoch held meanwhile: what
+	// judged it idle was another registration's word.
+	for what, change := range map[string]func(c *nodeplane.Contact){
+		"registered again":  func(c *nodeplane.Contact) { c.Epoch++ },
+		"registering again": func(c *nodeplane.Contact) { c.InContact = false },
+	} {
+		again := newStopRig(t)
+		again.verdict()
+
+		identity := again.s.instance
+		again.s.instance = func(ctx context.Context) (string, error) {
+			c := again.plane["host"]
+			change(&c)
+			again.plane["host"] = c
+
+			return identity(ctx)
+		}
+		again.s.once(t.Context())
+
+		if got := again.said(); got != "exclusion, release" || again.record != nil || again.s.tries != 0 {
+			t.Errorf("a node %s as the stop began: it did %q, recording %+v, %d tries charged; want nothing begun", what,
+				got, again.record, again.s.tries)
+		}
+
+		if strings.Contains(again.log.String(), "cannot be asked") {
+			t.Errorf("a node %s was called one of an older release:\n%s", what, again.log.String())
+		}
+	}
+
+	// A RECORD THAT WOULD NOT OUTLAST ITS BOOT IS NO RECORD (#2413): on a filesystem apart from the
+	// root's, none is written and no stop begins.
+	// THE SAME STOP GOES ON WHERE THE DIRECTORY IS ON ITS ROOT'S, so it is the filesystem that refused it.
+	for _, on := range []bool{false, true} {
+		apart, dir := newStopRig(t), t.TempDir()
+		apart.verdict()
+		apart.boot = "8b1e2c4a-3f5d-4e6b-9a7c-0d1e2f3a4b5c"
+
+		apart.s.marks = dirMarks{dir: dir, root: "/dev"}
+		if on {
+			apart.s.marks = dirMarks{dir: dir, root: dir}
+		}
+
+		apart.s.once(t.Context())
+
+		if _, found, err := idlestopmark.Read(dir); found != on || err != nil || strings.Contains(apart.said(), askStop) != on ||
+			strings.Contains(apart.log.String(), "on a filesystem apart from") == on {
+			t.Errorf("a record's directory on its root's filesystem %t: the stop did %q, the record found %t (%v):\n%s", on,
+				apart.said(), found, err, apart.log.String())
+		}
+	}
+
 	for name, change := range map[string]func(c *nodeplane.Contact){
 		"registered again":          func(c *nodeplane.Contact) { c.Epoch++ },
 		"back on an older wire now": func(c *nodeplane.Contact) { c.Asked = false },
@@ -1528,8 +1579,8 @@ func TestTheHostsRecordBracketsTheLedgersStop(t *testing.T) {
 		}
 
 		// HOWEVER IT IS SPELLED, the packaged directory keeps its record where the guard reads it.
-		for _, dir := range []string{idlestopmark.Dir, idlestopmark.Dir + "/", "/var/lib/billet//server/."} {
-			if d, ok := marksFor(dir).(dirMarks); !ok || d.dir != idlestopmark.Dir {
+		for _, dir := range []string{idlestopmark.ServerDir, idlestopmark.ServerDir + "/", "/var/lib/billet//server/."} {
+			if d, ok := marksFor(dir).(dirMarks); !ok || d.dir != idlestopmark.Dir || d.root != "/" {
 				t.Errorf("the packaged identity directory spelled %q keeps its record at %+v", dir, marksFor(dir))
 			}
 		}
@@ -1970,7 +2021,7 @@ func TestAConvergeAfterTheAnswerFindsTheRecord(t *testing.T) {
 	r.verdict()
 
 	ec2 := &readsAsAConverge{stopRig: r, dir: t.TempDir()}
-	r.s.ec2, r.s.marks = ec2, dirMarks{dir: ec2.dir}
+	r.s.ec2, r.s.marks = ec2, dirMarks{dir: ec2.dir, root: ec2.dir}
 	r.boot = "8b1e2c4a-3f5d-4e6b-9a7c-0d1e2f3a4b5c"
 	r.s.once(t.Context())
 

@@ -39,4 +39,5 @@
       - >-
         billet_server_directories ==
         ([] if billet_gate_case.retained else
-         [{'path': '/var/lib/billet/server', 'owner': 'billet', 'group': 'billet', 'mode': '0700'}])
+         [{'path': '/var/lib/billet/server', 'owner': 'billet', 'group': 'billet', 'mode': '0700'},
+          {'path': '/var/lib/billet/idle-stop', 'owner': 'billet', 'group': 'billet', 'mode': '0700'}])
