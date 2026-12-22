@@ -51,6 +51,10 @@ func oneValue(t *testing.T, dsn DSN, query string, args ...any) string {
 	return out
 }
 
+// relations counts what a schema holds.
+const relations = `SELECT count(*)::text FROM pg_catalog.pg_class c
+	JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1`
+
 // migrated opens and closes a ledger, which migrates it.
 func migrated(t *testing.T, dsn DSN) {
 	t.Helper()
@@ -110,10 +114,29 @@ func TestALedgerPastTheFirstSchemaIsRefused(t *testing.T) {
 			refusedPastTheFirst(t, lost)
 		})
 	}
+
+	t.Run("the first began and ended early", func(t *testing.T) {
+		t.Parallel()
+
+		refusedPastTheFirst(t, "", bootstrapSchemaMigrationsPostgres)
+	})
+
+	t.Run("neither holds one", func(t *testing.T) {
+		t.Parallel()
+
+		first := requirePostgresSchema(t, "a")
+		requirePostgresSchema(t, "b")
+
+		_, err := PeekPostgresLedger(t.Context(),
+			onSchemas(t, first, testSchemaName(t.Name()+"a"), testSchemaName(t.Name()+"b")))
+		if !errors.Is(err, ErrLedgerSchema) {
+			t.Errorf("a path of two empty schemas: %v, want it refused", err)
+		}
+	})
 }
 
-// refusedPastTheFirst is the case of a second schema's ledger that lost one of its tables, or none.
-func refusedPastTheFirst(t *testing.T, lost string) {
+// refusedPastTheFirst is the case of a second schema's ledger that lost tables, or none, with inFirst run in the first.
+func refusedPastTheFirst(t *testing.T, lost string, inFirst ...string) {
 	t.Helper()
 
 	empty, ledger := requirePostgresSchema(t, "a"), requirePostgresSchema(t, "b")
@@ -125,6 +148,9 @@ func refusedPastTheFirst(t *testing.T, lost string) {
 		execSQL(t, ledger, `DROP TABLE `+lost)
 	}
 
+	execSQL(t, empty, inFirst...)
+
+	held := oneValue(t, empty, relations, a)
 	both := onSchemas(t, empty, a, b)
 
 	for name, open := range map[string]func() error{
@@ -153,9 +179,8 @@ func refusedPastTheFirst(t *testing.T, lost string) {
 		}
 	}
 
-	if got := oneValue(t, empty, `SELECT count(*)::text FROM pg_catalog.pg_class c
-		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1`, a); got != "0" {
-		t.Errorf("the first schema holds %s relations, want none made", got)
+	if got := oneValue(t, empty, relations, a); got != held {
+		t.Errorf("the first schema holds %s relations, and held %s", got, held)
 	}
 }
 

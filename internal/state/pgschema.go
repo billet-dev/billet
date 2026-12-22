@@ -26,15 +26,17 @@ type ledgerSchema struct {
 }
 
 // pinSchema sets the path to the ledger's schema alone, and reads back that it is. Asked before the path is
-// narrowed: how many schemas are on it, and whether the first holds a ledger's bookkeeping. An empty path is what a
-// connection with no schema is left with, so one made later is not taken up by a connection that never judged it.
+// narrowed: how many schemas are on it, and whether the first holds a ledger: its bookkeeping, and the table its first
+// migration makes, since a start that ended early leaves the bookkeeping alone. An empty path is what a connection
+// with no schema is left with, so one made later is not taken up by a connection that never judged it.
 //
 // IN A TRANSACTION OF ITS OWN KIND, never the server's default, since a hot standby refuses a SERIALIZABLE one.
 const pinSchema = `BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY;
 SELECT coalesce(current_schema(), ''), array_to_string(current_schemas(false), ', '),
-	cardinality(current_schemas(false)) < 2 OR EXISTS (
-		SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = current_schema() AND c.relname = 'schema_migrations' AND c.relkind IN ('r', 'p'));
+	cardinality(current_schemas(false)) < 2 OR 2 = (
+		SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = current_schema() AND c.relname IN ('schema_migrations', 'nodes')
+		AND c.relkind IN ('r', 'p'));
 SELECT set_config('search_path', coalesce(quote_ident(current_schema()), ''), false);
 SELECT coalesce(current_schema(), ''), cardinality(current_schemas(false));
 COMMIT`
