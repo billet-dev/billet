@@ -62,7 +62,7 @@ func orderedListeners(t *testing.T, tiers []config.Tier, vcpu int,
 
 	log := &launchLog{}
 	s := New(a, nil, tiers, "order-test", nil,
-		WithNodeRunner(log), WithAdmissionOrder(order))
+		WithNodeRunner(log), WithAdmissionOrder(order), lineAtOnce)
 
 	listeners := make([]*Listener, 0, len(tiers))
 	for i := range tiers {
@@ -88,7 +88,7 @@ func TestAWaitingTiersTurnBuysItsWholeBatch(t *testing.T) {
 	registerHost(t, a)
 
 	log := &launchLog{}
-	s := New(a, nil, tiers, "order-test", nil, WithNodeRunner(log), WithAdmissionOrder(config.AdmissionFair))
+	s := New(a, nil, tiers, "order-test", nil, WithNodeRunner(log), WithAdmissionOrder(config.AdmissionFair), lineAtOnce)
 	batched := append(s.listenerOpts(nil), WithPoolLaunchBatch(4))
 	first := NewListener(a, tiers[0].Label, &fakeSession{}, batched...)
 	second := NewListener(a, tiers[1].Label, &fakeSession{}, batched...)

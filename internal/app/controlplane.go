@@ -374,7 +374,9 @@ func (cp *ControlPlane) BecomeController(ctx context.Context, stop func()) (*Con
 		return nil, err
 	}
 
-	ctl := &Controller{cp: cp, claim: claim}
+	ctl := &Controller{cp: cp, claim: claim, homes: &controllerHomes{open: func() (*CephFSHomes, error) {
+		return NewCephFSHomes(*cp.cfg.Server.Workspaces.Homes.CephFS, cp.deployment)
+	}}}
 	ctl.self = ctl
 
 	// ONLY ONCE THE CLAIM IS HELD: a standby has no heartbeats to overrun and no
@@ -411,6 +413,8 @@ type Controller struct {
 	// recorder is the flight recorder, or nil when server.flight_recorder is
 	// off; a nil one records nothing.
 	recorder *flightrecorder.Recorder
+	// homes is the one CephFS homes client its workspace controller and its edge share (#2292).
+	homes *controllerHomes
 
 	// self is the address BecomeController made this Controller at. The proofs
 	// name their controller by address, so a copy, or a Controller overwritten
@@ -698,6 +702,12 @@ func (c *Controller) ServeWire(ctx context.Context, fleet FleetForgotten, adopte
 				place: config.EFSHomesPlace(efs.Region, efs.FileSystemID)}
 		}
 
+		// A CEPHFS HOME'S REMOVAL IS CONFIRMED FROM THE LEDGER THIS CONTROLLER CLAIMED, at its claim (#2295).
+		if cp.cfg.HomesBackend() == config.HomesCephFS {
+			opServer.removals = &operatorRemovals{ledger: cp.allocator, epoch: c.claim.Epoch,
+				deployment: cp.deployment}
+		}
+
 		serveOperator(ctx, cp.cfg, opServer)
 	})
 
@@ -855,7 +865,7 @@ func (c *Controller) Schedule(
 	var workspaces *workspacectl.Controller
 	if !opts.DryRun {
 		workspaces, err = newWorkspaceController(cp.cfg, cp.allocator, wire.nodes, cp.deployment,
-			cp.workspacesKick, cp.steering.Workspaces)
+			c.homes, cp.workspacesKick, cp.steering.Workspaces)
 		if err != nil {
 			return nil, err
 		}

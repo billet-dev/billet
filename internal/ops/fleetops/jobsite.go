@@ -531,9 +531,9 @@ var (
 
 // siteCovers says what the index's figures are, on the index itself.
 const siteCovers = "Lists the jobs GitHub started on a runner of this deployment whose start falls in the window, " +
-	"newest first. Duration runs from billet's record of the start to its record of GitHub's result, without " +
+	"newest first. Duration runs from the job's start to billet's record of GitHub's result, without " +
 	"the lease's teardown, as the views take it; a job's page shows its runtime, which runs to the lease's " +
-	"archive. Queue wait runs from GitHub's queue time (GitHub's clock) to billet's start. CPU is the user and " +
+	"archive. Queue wait runs from GitHub's queue time to the job's start. " + startCovers + "CPU is the user and " +
 	"system time the host measured. Energy is what the host reported, with its source: package RAPL (a model), " +
 	"a wall meter, or macOS's own estimate for the VM's process; a job on a bought shape that no host measured " +
 	"is estimated from its charged vCPUs over its duration and says so, and an estimate is never a measurement. " +

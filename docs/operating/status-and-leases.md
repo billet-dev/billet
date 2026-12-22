@@ -32,7 +32,7 @@ A tier with work it could not buy room for says so, on a line of its own:
 
 **That line is the only place a queue is visible.** Nothing is reserved for an idle tier, so in the ledger a tier with three queued jobs and a tier nobody has asked for are the same shape: both hold nothing and both advertise their ceiling. The count is what GitHub has assigned beyond what this tier could start, and the timestamp is when it first could not start it — not when the observation was written, so it reads as the age of the oldest wait. It is absent when nothing is waiting, and a control plane older than this field reports nothing rather than a queue of zero.
 
-Which waiting tier takes that room is `server.admission_order`. Under `fair`, the default, it goes to the tier that has waited longest (since its last purchase: a waiting tier that buys goes to the back, so waiting tiers take turns), and no other tier buys until that tier's shape fits, unless what it buys still leaves each competing waiter ahead of it that is making progress room for one lease of its own: a large shape only ever fits when several small jobs end together, so first-come starves it on a fleet that is never idle. The freed room therefore sits idle while it accumulates, for as long as the longest job already running, provided the waiting tier's listener is there to buy it. A tier stops holding the line as soon as its demand is served or GitHub's count says the work was cancelled, and also while its listener has made no admission progress for three minutes (a refused reconciliation, or a launch starting or finishing, counts; a single launch that takes longer than that lets other tiers past until it returns). That is the 2026-09-23 stall: the longest waiter's listener sat on a dead connection to GitHub for 18 minutes, and every tier sharing its host declined every assignment with most of the fleet free. Such a waiter keeps its place and holds the line again as soon as it progresses. When a waiter's last published progress is older than that, the report adds a line beneath its waiting line (illustrative output):
+Which waiting tier takes that room is `server.admission_order`. Under `fair`, the default, it goes to the tier that has waited longest (since its last purchase: a waiting tier that buys goes to the back, so waiting tiers take turns), and no other tier buys until that tier's shape fits, unless what it buys still leaves each competing waiter ahead of it that is making progress room for one lease of its own: a large shape only ever fits when several small jobs end together, so first-come starves it on a fleet that is never idle. It holds the line only once it has been refused for 90 seconds since it last bought (`server.LinePatience`); until then narrower jobs go on taking freed room, because most waits end sooner than that and what the line kept idle for them is what narrow jobs waited for. Between targets given a weight it holds from its first refusal, since the line is what keeps their shares. From then on the freed room sits idle while it accumulates, for as long as the longest job already running, provided the waiting tier's listener is there to buy it. A tier stops holding the line as soon as its demand is served or GitHub's count says the work was cancelled, and also while its listener has made no admission progress for three minutes (a refused reconciliation, or a launch starting or finishing, counts; a single launch that takes longer than that lets other tiers past until it returns). That is the 2026-09-23 stall: the longest waiter's listener sat on a dead connection to GitHub for 18 minutes, and every tier sharing its host declined every assignment with most of the fleet free. Such a waiter keeps its place and holds the line again as soon as it progresses. When a waiter's last published progress is older than that, the report adds a line beneath its waiting line (illustrative output):
 
 ```text
           waiting 1 job(s) for room, oldest since 2026-09-23T15:48:42Z
@@ -74,7 +74,38 @@ Such an assignment is kept, not given back: on GitHub.com nothing gives one back
 
 **Custody** is compute billet cannot account for and nothing else in the process is managing: a container that survived a restart and is talking to GitHub on its own, or a launch that failed ambiguously. **Teardown** is a destroy that was asked for and not yet confirmed stopped; on EC2 a terminate request is accepted before the machine stops, so every EC2 teardown spends a minute or two here. **Quarantine** is a lease whose holder stopped heartbeating while something was running behind it; the capacity stays charged to its host, because expiry proves the control plane stopped hearing from something, never that the container stopped.
 
+A job's completion is kept until its lease ends. A node that answers "I am holding this compute" may be replaced before its teardown is recorded, so the control plane asks whichever process holds the lease next, and stops asking once a node has said it holds the lease and the ledger says teardown.
+
 Quarantine resolves itself in the ordinary case: the host destroys the compute and says so, or reports what it is actually running on its next sweep and the quarantined lease is absent from that report. `billet leases release --force` records your assertion instead. Quarantine is resolved immediately because it has no holder; a live custody holder receives the request through its next heartbeat, drops its local obligation and releases the lease itself. Force, because nothing has confirmed anything: if you are wrong, that slot is sold twice.
+
+### A finished job still held
+
+`billet check` warns when a lease is still held more than ten minutes after GitHub reported its job's result. It names the lease's phase and says whether the control plane is still asking its node to end it, which it does ever less often, down to once every five minutes. A failed job's VM kept by a hold is not listed.
+
+What to do depends on that line:
+
+- **The control plane keeps asking, or is waiting for the node's proof.** Look at why the node cannot finish: its log names the lease and the error. Fix that, and the lease ends by itself.
+- **`quarantine` or `teardown`, and nothing is asking.** The lease already waits for proof that its compute is gone, as described above.
+- **`launching`, `online` or `busy`, and nothing is asking.** The process that launched the guest still has it, and nothing will end it there. On a node with `node.stop: handoff`, restart the node service, which leaves the guest running for the next process to adopt, wait until the line says `custody`, then follow the steps below. With `stop: drain`, the default, do not: the stop would wait for this same guest. Report that case with the node's log, since billet has no step for it.
+- **`custody`, and nothing is asking.** An older control plane gave the completion up, and the steps below end it.
+
+For a lease already in `custody` that nothing is asking about, another restart of the node or the control plane does not clear it, and `billet leases release --force` is the wrong tool, because it hands the capacity back while the guest still runs.
+
+These steps are for a Firecracker node; on another backend, stop that one instance with the backend's own tool (it is named `billet-<lease>`, which a CodeBuild build carries only in its environment variables) and wait for the same line, whatever its `proof`. On a Firecracker node, end that one guest, and the node releases the lease itself. First check on GitHub that the job has finished. Then, as root on the node, with the lease's id:
+
+```bash
+L=billet-<lease>
+D=$(find /sys/fs/cgroup -type d -name "$L"); echo "$D"
+```
+
+Go on only if that prints exactly one path, ending in the full name, and only if the one process it holds is that guest's Firecracker:
+
+```bash
+cat "$D/cgroup.procs" | xargs -r ps -o pid,etime,args -p
+echo 1 > "$D/cgroup.kill"
+```
+
+Wait for the node's line `released compute that was being held` naming the lease with `proof=stopped`. Do not judge by `ps`: a guest with a lot of memory to give back is still listed for a few seconds after the kill.
 
 ## Reading many jobs back
 

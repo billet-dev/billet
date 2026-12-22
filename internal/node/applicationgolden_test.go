@@ -446,3 +446,27 @@ func TestABuildTokenOutsideItsLifeIsNotPushed(t *testing.T) {
 		}
 	}
 }
+
+// A BUILD WITH NO APPLICATION IS ANSWERED WHERE IT IS (#2435), with nothing pushed to it: a browser
+// golden's image still building is "not yet", which its plane waits on, and never unfit for claiming
+// no application.
+func TestABuildWithNoApplicationIsAnsweredWhereItIs(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range []string{provider.HoldNotYet, provider.HoldHeld} {
+		r, host := buildRunner(t)
+		host.hold = provider.GoldenHold{State: state}
+
+		cmd := aBuild()
+		cmd.Application, cmd.Deliveries = nil, nil
+
+		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandGoldenHeld, cmd, false)
+		if !res.OK || res.Workspace.Hold == nil || !sameHold(*res.Workspace.Hold, nodeapi.GoldenHold{State: state}) {
+			t.Errorf("a build %s answered %+v (%s), want it so", state, res.Workspace.Hold, res.Error)
+		}
+
+		if got, want := host.log(), []string{"hold " + provider.InstanceName(cmd.Compute)}; !slices.Equal(got, want) {
+			t.Errorf("the backend was asked %q, want its hold alone", got)
+		}
+	}
+}

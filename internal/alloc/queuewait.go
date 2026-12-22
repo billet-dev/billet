@@ -18,8 +18,8 @@ import (
 //
 // CALLED AFTER THE WRITE COMMITS, on the writer's goroutine: an implementation
 // returns at once and touches nothing that could reach the ledger. The wait is
-// the start (billet's clock) less the queue time (GitHub's), and can be
-// negative when the two clocks disagree.
+// JobWait.Wait's, and can be negative when GitHub's clock and billet's disagree
+// and only billet's start is known.
 type QueueWaitObserver interface {
 	JobWaited(tier string, wait time.Duration)
 }
@@ -60,7 +60,8 @@ func (w *waitsToTell) ifCompleted(ctx context.Context, tx *sql.Tx, leaseID strin
 	}
 
 	w.waits = append(w.waits, JobWait{LeaseID: leaseID, Tier: after.Tier,
-		QueuedAt: parseStamp(after.GithubQueuedAt), StartedAt: parseStamp(after.StartedAt)})
+		QueuedAt: parseStamp(after.GithubQueuedAt), StartedAt: parseStamp(after.StartedAt),
+		GitHubStartedAt: parseStamp(after.GithubStartedAt)})
 
 	return nil
 }
@@ -95,8 +96,8 @@ func (a *Allocator) txTelling(ctx context.Context, fn func(*sql.Tx, *waitsToTell
 
 // JobWait is one started job's times, each zero where the ledger has none.
 //
-// TWO CLOCKS. QueuedAt, ScaleSetAssignedAt and RunnerAssignedAt are GitHub's;
-// BoughtAt, AssignedAt and StartedAt are billet's. A difference between the two
+// TWO CLOCKS. QueuedAt, ScaleSetAssignedAt, RunnerAssignedAt and GitHubStartedAt are
+// GitHub's; BoughtAt, AssignedAt and StartedAt are billet's. A difference between the two
 // is only as good as their agreement, and a negative one says they disagreed.
 type JobWait struct {
 	LeaseID            string
@@ -107,11 +108,18 @@ type JobWait struct {
 	RunnerAssignedAt   time.Time
 	BoughtAt           time.Time
 	AssignedAt         time.Time
-	StartedAt          time.Time
+	// StartedAt is when GitHub's message of the start reached billet, and
+	// GitHubStartedAt GitHub's own time for it, zero until its record of the job is
+	// read.
+	StartedAt       time.Time
+	GitHubStartedAt time.Time
 }
 
-// Wait is the whole wait, from GitHub queueing the job to billet starting it.
-func (w JobWait) Wait() (time.Duration, bool) { return between(w.QueuedAt, w.StartedAt) }
+// start is when the job began, by the rule every report counts it from (startOf).
+func (w JobWait) start() time.Time { return startOf(w.GitHubStartedAt, w.StartedAt) }
+
+// Wait is the whole wait, from GitHub queueing the job to the job starting.
+func (w JobWait) Wait() (time.Duration, bool) { return between(w.QueuedAt, w.start()) }
 
 // AtGitHub is the part GitHub held the job before handing it to this scale
 // set, on GitHub's clock alone.
@@ -126,10 +134,10 @@ func (w JobWait) ForRoom() (time.Duration, bool) {
 	return between(w.ScaleSetAssignedAt, w.BoughtAt)
 }
 
-// ToStart is from billet buying the lease to the job starting on it, on
-// billet's clock alone: the launch, the runner's registration, and any time
-// the runner stood idle before GitHub gave it this job.
-func (w JobWait) ToStart() (time.Duration, bool) { return between(w.BoughtAt, w.StartedAt) }
+// ToStart is from billet buying the lease to the job starting on it: the launch,
+// the runner's registration, and any time the runner stood idle before GitHub gave
+// it this job.
+func (w JobWait) ToStart() (time.Duration, bool) { return between(w.BoughtAt, w.start()) }
 
 // Waited is one job record's times as a wait.
 func (r JobRecord) Waited() JobWait {
@@ -141,6 +149,7 @@ func (r JobRecord) Waited() JobWait {
 		BoughtAt:           parseStamp(r.BoughtAt),
 		AssignedAt:         parseStamp(r.AssignedAt),
 		StartedAt:          parseStamp(r.StartedAt),
+		GitHubStartedAt:    parseStamp(r.GitHubStartedAt),
 	}
 }
 
@@ -194,6 +203,7 @@ func (a *Allocator) jobWaits(ctx context.Context, since time.Time, limit int) ([
 				BoughtAt:           parseStamp(r.BoughtAt),
 				AssignedAt:         parseStamp(r.AssignedAt),
 				StartedAt:          parseStamp(r.StartedAt),
+				GitHubStartedAt:    parseStamp(r.GithubStartedAt),
 			})
 		}
 

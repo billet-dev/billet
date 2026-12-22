@@ -1,6 +1,6 @@
 # Admission orders on replay
 
-How `fair`, `fill` and `hold` divide room between shapes that share hosts (#526, #527), replayed through billet's real listener, allocator, placer and node over the simulated backend at compressed time: the synthetic mix on 2026-10-25, the reference deployment's week on 2026-11-04. Two workloads: a synthetic mix with a whole-host shape beside smaller ones, and the reference deployment's own week, exported from its ledger with `billet jobs export`. Both ran on the shared Linux test host, one replay per policy: the synthetic mix under the host's heavy lock, and the reference week beside other work at low priority, which changes how long a replay takes and not what it measures, because a replay's clock is virtual. The last section says how to repeat them. The last section measures #527's `hold` order, and the `tightest` placement, against them.
+How `fair`, `fill` and `hold` divide room between shapes that share hosts (#526, #527), replayed through billet's real listener, allocator, placer and node over the simulated backend at compressed time: the synthetic mix on 2026-10-25, the reference deployment's week on 2026-11-04. Two workloads: a synthetic mix with a whole-host shape beside smaller ones, and the reference deployment's own week, exported from its ledger with `billet jobs export`. Both ran on the shared Linux test host, one replay per policy: the synthetic mix under the host's heavy lock, and the reference week beside other work at low priority, which changes how long a replay takes and not what it measures, because a replay's clock is virtual. The last section says how to repeat them. The two before it measure #527's `hold` order and the `tightest` placement against them, and a `fair` line that begins after 90 seconds.
 
 ## How it was replayed, and what that leaves out
 
@@ -144,6 +144,33 @@ What it does not say:
 - **Under GHES's offers no tier is recorded waiting** (#686), so `hold`, like `fair`, does nothing there.
 - **The replay polls every tier at one virtual instant,** so it cannot show room waiting on a listener that has not woken, and its queue on wall time never reaches the stall or the late rule's timing against a real clock.
 
+## A line that begins after 90 seconds
+
+Under `fair` a waiter used to hold every other tier back from the moment the allocator first refused it. On 2026-12-22 that was replayed against a waiter that holds nobody back until it has been refused for 90 seconds since it last bought (`server.LinePatience`), and it shipped. The figures before it are of `fair` as it was, where a waiter held the line at once. The workload is a reference deployment's week, exported with `billet jobs export`: 22,058 jobs from 1 to 16 vCPU, on one Linux host and one macOS host whose targets have weights. The rule for shipping was set beforehand: the small tiers' p90 clearly falls, and the widest tier's longest wait rises by no more than 10%.
+
+| Shape | Started | p90 before | p90 after | Longest before | Longest after |
+|---|---|---|---|---|---|
+| 1 vCPU | 13,767 | 8m37s | 4m42s | 51m22s | 46m25s |
+| 2 vCPU | 1,653 | 6m17s | 5m37s | 51m11s | 48m12s |
+| 4 vCPU | 3,501 | 8m07s | 6m21s | 53m23s | 53m46s |
+| 6 vCPU (macOS) | 173 | 10m37s | 10m37s | 59m14s | 59m14s |
+| 8 vCPU | 2,160 | 13m37s | 14m03s | 1h12m17s | 1h13m23s |
+| 16 vCPU | 804 | 9m01s | 9m09s | 57m25s | 59m09s |
+
+All the jobs together waited 1,160.5 hours rather than 1,340.5, 13% less, and waits past a five-minute deadline fell from 4,746 to 3,761. The whole-host mix above (seed 1, 2,000 jobs, no weights) agrees: 1,051 hours against 1,259, every shape's p90 and longest wait lower, and the whole-host shape's longest 2h37m against 3h04m.
+
+What else was measured, and not shipped:
+
+- **180 seconds** buys a little more (1,108 hours, 3,448 deadlines) and lets the 8 vCPU tier's longest wait rise by 9%, to 1h18m58s.
+- **Letting past only a job predicted to end before the waiter could start,** the backfill batch schedulers use, changed next to nothing on one day of that week: 144.6 hours either way, with one more deadline missed. Counting the room already free towards the waiter as well gave 142.9 hours and lengthened the 16 vCPU tier's longest wait by 12%.
+- **`hold`** waits least of all here, 726 hours, but the 16 vCPU tier's p90 goes from 9m01s to 15m10s and its longest wait to 1h18m15s, so it stays a deployment's choice.
+- **The same patience between weighted targets.** Two targets that each buy more often than every 90 seconds never held each other back, so a 2:1 weight gave 56% of the contended room rather than two thirds. Between weighted targets the line holds at once, as before. A first version that switched the patience off for any deployment with weights changed nothing for this one, whose jobs are nearly all of one target.
+
+What it does not say:
+
+- **More memory to sell helps more than any order.** The same day with 10% more took 106.6 hours, and with 20% more 91.4, against 118.6 with the 90 seconds and 144.6 without.
+- **One deployment's week and one synthetic mix.** Under GHES's offers no tier is recorded waiting (#686), so nothing changes there.
+
 ## Reproducing it
 
-Each comparison is `TestComparePolicies` in `internal/replay`, run by hand: `BILLET_REPLAY_COMPARE=wide` for the synthetic mix (`BILLET_REPLAY_JOBS` sizes it), or `BILLET_REPLAY_COMPARE=file` with `BILLET_REPLAY_TRACE` and `BILLET_REPLAY_FLEET` naming what `billet jobs export` wrote. `BILLET_REPLAY_PROTOCOL=offer` replays under GHES's offers instead, and `BILLET_REPLAY_POLICY` replays one policy alone (`fair`, `fill`, `hold`, or any of them with `-tightest`), `BILLET_REPLAY_SEED` seeds the synthetic mix, so the policies of a long comparison can run as processes side by side. With `-replay.out DIR` the table is written to `DIR/compare-<mode>[-<policy>].md`. The wide comparison took 21 minutes on the shared host's 16 vCPU. A replay is bound by its ledger's fsyncs, not its CPU: with the ledger on the host's disk the reference week took about five hours a policy, and with `TMPDIR` on tmpfs and the two policies side by side about three, or nearly five (4h46m for `fill`, 5h09m for `fair`) with other replays beside them at low priority.
+Each comparison is `TestComparePolicies` in `internal/replay`, run by hand: `BILLET_REPLAY_COMPARE=wide` for the synthetic mix (`BILLET_REPLAY_JOBS` sizes it), or `BILLET_REPLAY_COMPARE=file` with `BILLET_REPLAY_TRACE` and `BILLET_REPLAY_FLEET` naming what `billet jobs export` wrote. `BILLET_REPLAY_PROTOCOL=offer` replays under GHES's offers instead, and `BILLET_REPLAY_POLICY` replays one policy alone (`fair`, `fill`, `hold`, or any of them with `-tightest`), `BILLET_REPLAY_SEED` seeds the synthetic mix, so the policies of a long comparison can run as processes side by side. `BILLET_REPLAY_DEADLINE=5m` counts the waits past a deadline. With `-replay.out DIR` the table is written to `DIR/compare-<mode>[-<policy>].md`. The wide comparison took 21 minutes on the shared host's 16 vCPU. A replay is bound by its ledger's fsyncs, not its CPU: with the ledger on the host's disk the reference week took about five hours a policy, and with `TMPDIR` on tmpfs and the two policies side by side about three, or nearly five (4h46m for `fill`, 5h09m for `fair`) with other replays beside them at low priority.

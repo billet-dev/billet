@@ -37,7 +37,14 @@ type scriptedWire struct {
 	unwound      bool
 	unfit        string
 	captureFails bool
-	disks        []nodeapi.GoldenDisk
+	// heldRefused answers every golden_held as a node whose backend could not tell, with no hold, and
+	// heldLost loses its answer, and heldUntaken answers it as one no process took from the queue.
+	heldRefused bool
+	heldUntaken bool
+	heldLost    error
+	// askedDispatch is what each command was addressed to, beside asked.
+	askedDispatch []nodeplane.WorkspaceDispatch
+	disks         []nodeapi.GoldenDisk
 	// unattempted answers every start as one nothing acted on, and storageDenied, when set, says
 	// which deny entry covers which storage network beside it (#1470).
 	unattempted   bool
@@ -212,6 +219,7 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 
 	w.floors[kind] = dispatch.MinWire
 	w.askedFloors = append(w.askedFloors, dispatch.MinWire)
+	w.askedDispatch = append(w.askedDispatch, dispatch)
 	w.askedIncarnations = append(w.askedIncarnations, dispatch.Incarnation)
 	incarnation := w.incarnation
 
@@ -449,11 +457,25 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 		res.Workspace.Clone = w.clone
 	case nodeapi.CommandGoldenHeld:
 		w.mu.Lock()
+		refused, lost, untaken := w.heldRefused, w.heldLost, w.heldUntaken
 		if w.hold != nil {
 			hold := *w.hold
 			res.Workspace.Hold = &hold
 		}
 		w.mu.Unlock()
+
+		if lost != nil {
+			return nodeapi.CommandResult{}, incarnation, lost
+		}
+
+		if untaken {
+			return nodeapi.CommandResult{Error: "no node process took the command",
+				Workspace: &nodeapi.WorkspaceResult{NotAttempted: true}}, "", nil
+		}
+
+		if refused {
+			return nodeapi.CommandResult{Error: "the image's state could not be read"}, incarnation, nil
+		}
 	case nodeapi.CommandHomeEmpty:
 		w.mu.Lock()
 		if body.HomeEmpty != nil {

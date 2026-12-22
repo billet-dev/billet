@@ -2,7 +2,6 @@ package scripts_test
 
 import (
 	"encoding/csv"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,16 +29,9 @@ func TestTheHandshakeProbeRecordsEveryRequestAndKeepsGoing(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	// AN ADDRESS NOTHING LISTENS ON, closed before the probe runs.
-	var config net.ListenConfig
-	listener, err := config.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	refused := "http://" + listener.Addr().String() + "/"
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
+	// NEVER A PORT THIS TEST LET GO: a parallel test's server took one while the probe ran (#2409). A
+	// listener asking for any port is not given port 1.
+	const refused = "http://127.0.0.1:1/"
 
 	out := t.TempDir()
 	cmd := exec.CommandContext(t.Context(), "bash", "handshake-probe.sh", out, "3", refused, server.URL+"/")
