@@ -821,7 +821,11 @@ func directoryRefusals(s ServiceFacts, spec unitSpec) []Refusal {
 		// record); the configured directory must be one of them, whole.
 		var wants []string
 		for _, entry := range strings.Fields(d.declared) {
-			wants = append(wants, filepath.Join(d.root, entry))
+			// THE IDLE STOP'S RECORD HAS ITS DIRECTORY TO ITSELF (#2413): writable by the server, and no
+			// state directory.
+			if dir := filepath.Join(d.root, entry); dir != deploy.IdleStopDir {
+				wants = append(wants, dir)
+			}
 		}
 
 		// ONLY THE SHIPPED LOCK DIRECTORY, declared by a unit from before or
@@ -846,6 +850,17 @@ func directoryRefusals(s ServiceFacts, spec unitSpec) []Refusal {
 					"%s is writable by it", s.Name, d.what, d.configured),
 				Remedy: "restore the packaged unit, which declares the directories systemd creates " +
 					"and makes writable",
+			})
+
+			continue
+		}
+
+		// THE RECORD'S DIRECTORY IS WRITABLE AND RESERVED, so it is refused by its own reason.
+		if !d.lock && filepath.Clean(d.configured) == deploy.IdleStopDir {
+			refusals = append(refusals, Refusal{
+				What: fmt.Sprintf("%s is %s, which %s keeps for the host's record of an idle stop alone", d.what,
+					d.configured, s.Name),
+				Remedy: fmt.Sprintf("set %s to %s", d.what, strings.Join(wants, " or ")),
 			})
 
 			continue
