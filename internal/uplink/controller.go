@@ -110,7 +110,10 @@
 // upgrade, used to start at the ceiling again.
 package uplink
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // Params are the controller's thresholds. The zero value is not usable; start
 // from DefaultParams.
@@ -364,8 +367,12 @@ type Direction struct {
 	episode       bool
 	cutReflectors measured
 	cutGateway    measured
-	cutTally      tally
-	futile        int
+	// cutRoundTrips and cutGatewayBase are what the two were measured against:
+	// each reflector's round trip at the cut, and the gateway's baseline then.
+	cutRoundTrips  map[string]time.Duration
+	cutGatewayBase time.Duration
+	cutTally       tally
+	futile         int
 	// loss and delay are how often each signal showed while this direction filled
 	// its line and while it was quiet (account), which says whether it is this
 	// host's to cut for; lastCause is what this direction's last cut was taken on.
@@ -393,6 +400,37 @@ type measured struct {
 // least improvement, and at least one part in share of the delay then.
 func (now measured) shorter(then measured, share time.Duration) bool {
 	return now.known && then.known && now.delay <= then.delay-max(improvement, then.delay/share)
+}
+
+// since is this delay against a baseline that has been lifted meanwhile: a baseline follows a rise that lasts, so a queue nothing
+// shortened reads lower every round.
+func (now measured) since(lifted time.Duration) measured {
+	now.delay += lifted
+
+	return now
+}
+
+// fell is how far most of the reflectors that answered in both rounds came down
+// from then to now, negative for a round trip that grew, and whether a majority
+// of those that answered then did so again.
+func fell(then, now map[string]time.Duration) (time.Duration, bool) {
+	var falls []time.Duration
+
+	for reflector, was := range then {
+		if rtt, ok := now[reflector]; ok {
+			falls = append(falls, was-rtt)
+		}
+	}
+
+	need := len(then)/2 + 1
+	if len(then) == 0 || len(falls) < need {
+		return 0, false
+	}
+
+	slices.Sort(falls)
+	slices.Reverse(falls)
+
+	return falls[need-1], true
 }
 
 // The shares of a delay a cut must take off to have helped: a tenth of the
@@ -428,6 +466,16 @@ type Observation struct {
 	// its own baseline when it answered. Its loss is never read, because many
 	// gateways answer ICMP only when they have the time.
 	Gateway Sample
+}
+
+// gatewayBase is the baseline the gateway's rise was measured against this
+// round.
+func (o Observation) gatewayBase() time.Duration {
+	for _, rtt := range o.Gateway.RoundTrips {
+		return rtt - o.Gateway.Delay
+	}
+
+	return 0
 }
 
 // gatewayCounts reports whether the gateway's rise is evidence this round: it
@@ -1112,6 +1160,7 @@ func (c *Controller) move(d *Direction, moving, other float64, v verdict, o Obse
 		// cut with having helped.
 		d.cutReflectors = measured{o.Delay, onDelay && o.DelayKnown && o.Delay > p.Bloat}
 		d.cutGateway = measured{v.gateway.rise, onDelay && v.gateway.confirmed}
+		d.cutRoundTrips, d.cutGatewayBase = o.RoundTrips, o.gatewayBase()
 		c.cutStall = d.cutGateway
 		// AND A LOSS THE CUT DID NOT TAKE IS NOT ITS EVIDENCE: a blip withheld beside
 		// a delay that cut ends on its own, and would credit the next cut with
@@ -1351,9 +1400,19 @@ func (c *Controller) resting(d *Direction) bool {
 // reading would judge a stall wandering 50 to 70 ms after a cut at 80 by its 70
 // and latch a direction whose queue a cut had shortened, and one quiet reply
 // slipping through a stall would credit a cut that changed nothing.
+//
+// AND THE ROUND TRIPS THEMSELVES, NOT THEIR RISES, since the baselines moved
+// meanwhile. On the reference node a path that grew about 20 ms read 20.3 ms at a
+// cut and 17.2 at the next, a minute of quiet later; its baselines had risen some 2.3
+// of those 3.1 ms, so a cut that had changed nothing was credited, the count of
+// futile ones began again, and the download was cut to the floor (2026-12-22, #2470).
 func helped(d *Direction, v verdict, o Observation) (bool, bool) {
 	reflectors := measured{o.Delay, o.DelayKnown}
-	gateway := v.gateway.evidence()
+	if by, ok := fell(d.cutRoundTrips, o.RoundTrips); ok {
+		reflectors.delay = d.cutReflectors.delay - by
+	}
+
+	gateway := v.gateway.evidence().since(o.gatewayBase() - d.cutGatewayBase)
 	lessLoss, lossJudged := v.tally.lessLossThan(d.cutTally, o.Probes)
 
 	shortened := reflectors.shorter(d.cutReflectors, reflectorsShare) ||

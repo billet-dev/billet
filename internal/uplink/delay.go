@@ -35,6 +35,10 @@ type Sample struct {
 	// of the reflectors missed has no delay at all.
 	Delay      time.Duration
 	DelayKnown bool
+	// RoundTrips are the counted reflectors' round trips as measured, against no
+	// baseline: what says whether the line changed between two rounds minutes
+	// apart, over which a lasting rise lifts its own baseline.
+	RoundTrips map[string]time.Duration
 	// Probes are the reflectors this round counted (those with a baseline that
 	// have not gone silent) and which of them went unanswered. Empty is a round
 	// that measured nothing.
@@ -67,15 +71,14 @@ type Delays struct {
 // counted once it has a baseline, and stops being counted after silentAfter
 // unanswered rounds until it answers again.
 func (d *Delays) Observe(asked []string, answered map[string]time.Duration) Sample {
+	s := Sample{RoundTrips: make(map[string]time.Duration, len(answered))}
+
 	if d.baseline == nil {
 		d.baseline = make(map[string]time.Duration)
 		d.silent = make(map[string]int)
 	}
 
-	var (
-		s     Sample
-		risen []time.Duration
-	)
+	var risen []time.Duration
 
 	for _, reflector := range asked {
 		rtt, ok := answered[reflector]
@@ -103,6 +106,7 @@ func (d *Delays) Observe(asked []string, answered map[string]time.Duration) Samp
 
 		if ok {
 			risen = append(risen, max(0, rtt-base))
+			s.RoundTrips[reflector] = rtt
 		}
 	}
 
