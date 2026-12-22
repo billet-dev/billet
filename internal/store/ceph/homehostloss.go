@@ -8,13 +8,17 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 // HomesHostLoss is what losing any one of the cluster's hosts would do to the homes (#1156). A MACHINE,
 // never a CRUSH bucket: each daemon's host is the hostname it reported, since a bucket is a name an
 // operator may give two of on one machine.
 type HomesHostLoss struct {
-	Pools []HomesPoolCopies
+	// Judged is set once every question was asked, whatever each answered: the zero value is a judgement
+	// never made, which is could-not-tell.
+	Judged bool
+	Pools  []HomesPoolCopies
 	// Lost says why a host's loss could lose homes, each a sentence of its own; none only where every
 	// pool of the volume was judged and keeps a copy on another host.
 	Lost []string
@@ -38,6 +42,14 @@ type HomesPoolCopies struct {
 // homesOSDDump is the part of `ceph osd dump` a pool's copies are read from.
 type homesOSDDump struct {
 	Pools []homesDumpPool `json:"pools"`
+	// Flags and the two maps are what holds OSDs up: the whole cluster's, a CRUSH bucket's by its name and
+	// a device class's by its. An OSD's own are among its states.
+	Flags      []string            `json:"flags_set"`
+	NodeFlags  map[string][]string `json:"crush_node_flags"`
+	ClassFlags map[string][]string `json:"device_class_flags"`
+	OSDs       []struct {
+		State []string `json:"state"`
+	} `json:"osds"`
 }
 
 type homesDumpPool struct {
@@ -72,6 +84,10 @@ type crushNode struct {
 	Status      string   `json:"status"`
 }
 
+// hostLossTime bounds everything HostLoss asks together: it is advisory, and a cluster answering slowly must not
+// spend what the rest of `billet check` has.
+const hostLossTime = 30 * time.Second
+
 // HostLoss judges what losing one host would do to the homes, from the cluster's maps alone, which the
 // provisioning identity's `mon "allow r"` reads (measured on 20.2.0, 2026-12-22, on three containers
 // standing for hosts). It asks nothing of a home and changes nothing.
@@ -79,8 +95,14 @@ type crushNode struct {
 // WHAT CEPH LISTS CAN BE A LITTLE OLD: a stopped host's standby MDS was still listed 45 seconds after it
 // stopped (the same day), so an empty answer is given only while every placement group is active and clean,
 // which a host with an OSD gone is not.
+//
+// NOT JUDGED, because no map says it: whether a standby MDS of another Ceph release can take over, and a
+// CRUSH bucket's own weight.
 func (h *Homes) HostLoss(ctx context.Context) HomesHostLoss {
-	var loss HomesHostLoss
+	ctx, cancel := context.WithTimeout(ctx, hostLossTime)
+	defer cancel()
+
+	loss := HomesHostLoss{Judged: true}
 
 	ctx, _, err := h.PinWhere(ctx)
 	if err != nil {
@@ -185,7 +207,7 @@ func (h *Homes) poolsWithoutAHost(ctx context.Context, loss *HomesHostLoss) erro
 			continue
 		}
 
-		apart, domains, err := copiesApart(*p.CrushRule, rules, tree.Nodes, hosts)
+		apart, kept, left, err := copiesLeft(copies.Size, *p.CrushRule, rules, tree.Nodes, hosts)
 		copies.Apart = apart
 		loss.Pools = append(loss.Pools, copies)
 
@@ -195,15 +217,18 @@ func (h *Homes) poolsWithoutAHost(ctx context.Context, loss *HomesHostLoss) erro
 			loss.Lost = append(loss.Lost, fmt.Sprintf("the pool %s keeps one copy", name))
 		case err != nil:
 			unread = append(unread, fmt.Errorf("ceph: the pool %s: %w", name, err))
-		case apart == "osd":
-			loss.Lost = append(loss.Lost, fmt.Sprintf("the pool %s keeps its %d copies on different drives, which "+
-				"may be one host's", name, copies.Size))
-		case domains < 2:
-			loss.Lost = append(loss.Lost, fmt.Sprintf("the pool %s has drives up on one host alone", name))
-		case min(copies.Size, domains) <= copies.MinSize:
-			loss.Stopped = append(loss.Stopped, fmt.Sprintf("the pool %s would keep %d of its copies and serves "+
-				"only with %d (its min_size)", name, min(copies.Size, domains)-1, copies.MinSize))
+		case left < 1:
+			loss.Lost = append(loss.Lost, fmt.Sprintf("one host may hold every copy the pool %s keeps (its rule "+
+				"keeps them on another %s each)", name, apart))
+		case left < copies.MinSize:
+			loss.Stopped = append(loss.Stopped, fmt.Sprintf("the pool %s may be left %d of the %d copies it keeps "+
+				"now, and serves only with %d (its min_size)", name, left, kept, copies.MinSize))
 		}
+	}
+
+	if held := heldUp(dump); held != "" {
+		loss.Stopped = append(loss.Stopped, fmt.Sprintf("`nodown` is set on %s, so a lost host's drives would stay "+
+			"up in the map and what they serve would wait for them", held))
 	}
 
 	status, err := h.cmd(ctx, "status")
@@ -216,49 +241,64 @@ func (h *Homes) poolsWithoutAHost(ctx context.Context, loss *HomesHostLoss) erro
 	return errors.Join(unread...)
 }
 
-// copiesApart is the kind of bucket rule id keeps copies apart by, and how many of them hold an OSD that is up
-// and takes data. For any kind but `osd` it proves the buckets are whole machines apart: none of them holds
-// an OSD of a machine another holds. A rule of any other shape than Ceph's own `create-replicated` writes is
-// an error, never judged by a part of it.
-func copiesApart(id int, rules []crushRule, nodes []crushNode, hosts map[string]string) (string, int, error) {
+// heldUp names what `nodown` is set on, none being empty: Ceph then never marks a lost host's OSDs down.
+func heldUp(dump homesOSDDump) string {
+	if slices.Contains(dump.Flags, "nodown") {
+		return "the cluster"
+	}
+
+	for _, flags := range []map[string][]string{dump.NodeFlags, dump.ClassFlags} {
+		for _, name := range slices.Sorted(maps.Keys(flags)) {
+			if slices.Contains(flags[name], "nodown") {
+				return name
+			}
+		}
+	}
+
+	for _, osd := range dump.OSDs {
+		if slices.Contains(osd.State, "nodown") {
+			return "an OSD"
+		}
+	}
+
+	return ""
+}
+
+// copiesLeft is the kind of bucket rule id keeps copies apart by, how many of size copies it can place now, and
+// how many of those the loss of the worst host leaves. For any kind but `osd` it proves the buckets are whole
+// machines apart: none of them holds an OSD of a machine another holds. A rule of any other shape than Ceph's
+// own `create-replicated` writes is an error, never judged by a part of it.
+func copiesLeft(size, id int, rules []crushRule, nodes []crushNode, hosts map[string]string) (string, int, int, error) {
 	i := slices.IndexFunc(rules, func(r crushRule) bool { return r.ID != nil && *r.ID == id })
 	if i < 0 {
-		return "", 0, fmt.Errorf("its CRUSH rule %d is not listed", id)
+		return "", 0, 0, fmt.Errorf("its CRUSH rule %d is not listed", id)
 	}
 
 	steps := rules[i].Steps
 	if len(steps) != 3 || steps[0].Op != "take" || steps[2].Op != "emit" || steps[1].Num != 0 ||
 		(steps[1].Op != "chooseleaf_firstn" && (steps[1].Op != "choose_firstn" || steps[1].Type != "osd")) {
-		return "", 0, fmt.Errorf("its CRUSH rule %d is not one `ceph osd crush rule create-replicated` writes, so "+
-			"what it keeps apart was not judged", id)
+		return "", 0, 0, fmt.Errorf("its CRUSH rule %d is not one `ceph osd crush rule create-replicated` writes, "+
+			"so what it keeps apart was not judged", id)
 	}
 
 	apart := steps[1].Type
-	if apart == "osd" {
-		return apart, 0, nil
-	}
-
-	byID := make(map[int]crushNode, len(nodes))
-	for _, n := range nodes {
-		byID[n.ID] = n
-	}
 
 	// A CLASS'S SHADOW ROOT is named `<root>~<class>` and is not in the tree, whose own root holds the
 	// same buckets.
 	root, class, _ := strings.Cut(steps[0].ItemName, "~")
 
-	r := slices.IndexFunc(nodes, func(n crushNode) bool { return n.Name == root })
-	if r < 0 {
-		return apart, 0, fmt.Errorf("its CRUSH rule takes %s, which `osd tree` does not list", root)
+	domains, err := crushDomains(nodes, root, apart)
+	if err != nil {
+		return apart, 0, 0, err
 	}
 
-	holds := map[string]int{}
-	domains := 0
+	// serving is each host's domains with an OSD that is up and takes data.
+	holds, serving := map[string]int{}, map[string]int{}
 
-	for _, bucket := range within(byID, nodes[r], func(n crushNode) bool { return n.Type == apart }) {
-		up := false
+	for i, osds := range domains {
+		on := ""
 
-		for _, osd := range within(byID, bucket, func(n crushNode) bool { return n.Type == "osd" }) {
+		for _, osd := range osds {
 			if class != "" && osd.DeviceClass != class {
 				continue
 			}
@@ -267,45 +307,102 @@ func copiesApart(id int, rules []crushRule, nodes []crushNode, hosts map[string]
 
 			host := hosts[name]
 			if host == "" {
-				return apart, 0, fmt.Errorf("the host of %s is not listed", name)
+				return apart, 0, 0, fmt.Errorf("the host of %s is not listed", name)
 			}
 
-			if other, seen := holds[host]; seen && other != bucket.ID {
-				return apart, 0, fmt.Errorf("the host %s is under two of the CRUSH map's %s buckets, so two copies "+
-					"may be on it", host, apart)
+			if other, seen := holds[host]; seen && other != i && apart != "osd" {
+				return apart, 0, 0, fmt.Errorf("the host %s is under two of the CRUSH map's %s buckets, so two "+
+					"copies may be on it", host, apart)
 			}
 
-			holds[host] = bucket.ID
+			holds[host] = i
 
 			if osd.Status == "up" && osd.Reweight != nil && *osd.Reweight > 0 && osd.CrushWeight != nil &&
 				*osd.CrushWeight > 0 {
-				up = true
+				on = host
 			}
 		}
 
-		if up {
-			domains++
+		if on != "" {
+			serving[on]++
 		}
 	}
 
-	return apart, domains, nil
+	all, worst := 0, 0
+	for _, n := range serving {
+		all, worst = all+n, max(worst, n)
+	}
+
+	kept := min(size, all)
+
+	return apart, kept, kept - min(kept, worst), nil
 }
 
-// within is every node under from, itself included, that is what is asked for, looking no further below one.
-func within(byID map[int]crushNode, from crushNode, is func(crushNode) bool) []crushNode {
-	if is(from) {
-		return []crushNode{from}
-	}
+// crushDomains is the OSDs under each bucket of type apart below root. A tree it cannot walk whole, a child
+// not listed, a node listed twice or reached twice, is an error, since a part left out may hold a machine
+// already counted.
+func crushDomains(nodes []crushNode, root, apart string) ([][]crushNode, error) {
+	byID := make(map[int]crushNode, len(nodes))
+	top := -1
 
-	var found []crushNode
+	for i, n := range nodes {
+		if _, twice := byID[n.ID]; twice {
+			return nil, fmt.Errorf("`osd tree` lists %s twice", n.Name)
+		}
 
-	for _, id := range from.Children {
-		if n, ok := byID[id]; ok {
-			found = append(found, within(byID, n, is)...)
+		byID[n.ID] = n
+
+		if n.Name == root {
+			top = i
 		}
 	}
 
-	return found
+	if top < 0 {
+		return nil, fmt.Errorf("its CRUSH rule takes %s, which `osd tree` does not list", root)
+	}
+
+	var (
+		domains [][]crushNode
+		walk    func(n crushNode, in int) error
+	)
+
+	reached := map[int]bool{}
+
+	walk = func(n crushNode, in int) error {
+		if reached[n.ID] {
+			return fmt.Errorf("`osd tree` reaches %s twice", n.Name)
+		}
+
+		reached[n.ID] = true
+
+		if n.Type == apart && in < 0 {
+			domains = append(domains, nil)
+			in = len(domains) - 1
+		}
+
+		if n.Type == "osd" && in >= 0 {
+			domains[in] = append(domains[in], n)
+		}
+
+		for _, id := range n.Children {
+			child, listed := byID[id]
+			if !listed {
+				return fmt.Errorf("`osd tree` does not list %d, which it puts under %s", id, n.Name)
+			}
+
+			if err := walk(child, in); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}
+
+	if err := walk(nodes[top], -1); err != nil {
+		return nil, err
+	}
+
+	return domains, nil
 }
 
 // monitorsWithoutAHost says which host's loss leaves the monitors without a majority, with which nothing of
@@ -314,7 +411,9 @@ func (h *Homes) monitorsWithoutAHost(ctx context.Context, loss *HomesHostLoss) e
 	var quorum struct {
 		Names  []string `json:"quorum_names"`
 		MonMap struct {
-			Mons []struct {
+			DisallowedLeaders string `json:"disallowed_leaders"`
+			StretchMode       bool   `json:"stretch_mode"`
+			Mons              []struct {
 				Name string `json:"name"`
 			} `json:"mons"`
 		} `json:"monmap"`
@@ -326,6 +425,12 @@ func (h *Homes) monitorsWithoutAHost(ctx context.Context, loss *HomesHostLoss) e
 	all := len(quorum.MonMap.Mons)
 	if all == 0 || len(quorum.Names) == 0 {
 		return errors.New("ceph: `quorum_status` names no monitor")
+	}
+
+	// A MAJORITY IS NOT ENOUGH where some monitors may not lead, or where a stretched cluster asks for more.
+	if quorum.MonMap.DisallowedLeaders != "" || quorum.MonMap.StretchMode {
+		return errors.New("ceph: the monitors have leaders disallowed or are in stretch mode, so whether those " +
+			"left could lead was not judged")
 	}
 
 	hosts, err := h.daemonHosts(ctx, "mon")
@@ -353,23 +458,37 @@ func (h *Homes) monitorsWithoutAHost(ctx context.Context, loss *HomesHostLoss) e
 	return nil
 }
 
-// mdsWithoutAHost says which host's loss takes more of the file systems' MDSes than there are standbys on
-// other hosts to take over. A standby serves whichever file system loses one, so all of them are counted.
-func (h *Homes) mdsWithoutAHost(ctx context.Context, loss *HomesHostLoss) error {
-	type daemon struct {
-		Name  string `json:"name"`
-		State string `json:"state"`
-	}
+// homesMDS is one MDS of `ceph fs dump`.
+type homesMDS struct {
+	Name  string `json:"name"`
+	Rank  int    `json:"rank"`
+	State string `json:"state"`
+	Joins int    `json:"join_fscid"`
+	// Laggy is there only for one the monitors have stopped hearing from.
+	Laggy any `json:"laggy_since"`
+}
 
-	var dump struct {
-		Standbys    []daemon `json:"standbys"`
-		Filesystems []struct {
-			MDSMap struct {
-				Name string            `json:"fs_name"`
-				Info map[string]daemon `json:"info"`
-			} `json:"mdsmap"`
-		} `json:"filesystems"`
-	}
+// homesFSDump is the part of `ceph fs dump` the MDSes are judged from.
+type homesFSDump struct {
+	Standbys    []homesMDS `json:"standbys"`
+	Filesystems []struct {
+		ID     int `json:"id"`
+		MDSMap struct {
+			Name    string              `json:"fs_name"`
+			MaxMDS  *int                `json:"max_mds"`
+			Failed  []int               `json:"failed"`
+			Damaged []int               `json:"damaged"`
+			Info    map[string]homesMDS `json:"info"`
+			Flags   map[string]bool     `json:"flags_state"`
+		} `json:"mdsmap"`
+	} `json:"filesystems"`
+}
+
+// mdsWithoutAHost says which host's loss takes one of the homes volume's active MDSes with too few on other
+// hosts to take over. A rank's own standby-replay takes that rank; a standby takes any file system's, so
+// what the host serves for the others is counted against them too.
+func (h *Homes) mdsWithoutAHost(ctx context.Context, loss *HomesHostLoss) error {
+	var dump homesFSDump
 	if err := h.ask(ctx, &dump, "fs", "dump"); err != nil {
 		return err
 	}
@@ -379,74 +498,112 @@ func (h *Homes) mdsWithoutAHost(ctx context.Context, loss *HomesHostLoss) error 
 		return err
 	}
 
-	active, spare := map[string]int{}, map[string]int{}
-	serving := false
-
-	count := func(d daemon, on map[string]int) error {
-		if hosts[d.Name] == "" {
-			return fmt.Errorf("ceph: the host of mds.%s is not listed", d.Name)
-		}
-
-		on[hosts[d.Name]]++
-
-		return nil
-	}
-
-	for _, d := range dump.Standbys {
-		if err := count(d, spare); err != nil {
-			return err
-		}
-	}
+	// homes and all are the actives each host runs with no standby-replay on another.
+	homes, all := map[string]int{}, map[string]int{}
+	found, refuses, id := false, false, 0
 
 	for _, fs := range dump.Filesystems {
-		for _, d := range fs.MDSMap.Info {
-			// A STANDBY-REPLAY follows one rank and takes over that rank alone, so it is no spare here.
-			if d.State != "up:active" {
+		m := fs.MDSMap
+		ours := m.Name == h.cfg.FS
+
+		var actives, replays []homesMDS
+
+		for _, d := range m.Info {
+			switch {
+			case hosts[d.Name] == "":
+				return fmt.Errorf("ceph: the host of mds.%s is not listed", d.Name)
+			case d.State == "up:active" && d.Laggy == nil:
+				actives = append(actives, d)
+			case d.State == "up:standby-replay" && d.Laggy == nil:
+				replays = append(replays, d)
+			}
+		}
+
+		// A FILE SYSTEM SHORT OF A RANK takes the next standby for it, so none is counted spare.
+		if m.MaxMDS == nil || len(actives) != *m.MaxMDS || len(m.Failed) > 0 || len(m.Damaged) > 0 {
+			return fmt.Errorf("ceph: the volume %s does not have every MDS it asks for active now", m.Name)
+		}
+
+		if ours {
+			joinable, said := m.Flags["joinable"]
+			if !said || !joinable {
+				return fmt.Errorf("ceph: the volume %s is not said to let an MDS join it", m.Name)
+			}
+
+			found, refuses, id = true, m.Flags["refuse_standby_for_another_fs"], fs.ID
+		}
+
+		for _, d := range actives {
+			host := hosts[d.Name]
+			if slices.ContainsFunc(replays, func(r homesMDS) bool { return r.Rank == d.Rank && hosts[r.Name] != host }) {
 				continue
 			}
 
-			serving = serving || fs.MDSMap.Name == h.cfg.FS
+			all[host]++
 
-			if err := count(d, active); err != nil {
-				return err
+			if ours {
+				homes[host]++
 			}
 		}
 	}
 
-	if !serving {
-		return fmt.Errorf("ceph: no MDS is active for the volume %s now", h.cfg.FS)
+	if !found {
+		return fmt.Errorf("ceph: `fs dump` does not list the volume %s", h.cfg.FS)
 	}
 
-	spares := 0
-	for _, n := range spare {
-		spares += n
+	spares := []string{}
+
+	for _, d := range dump.Standbys {
+		switch host := hosts[d.Name]; {
+		case host == "":
+			return fmt.Errorf("ceph: the host of mds.%s is not listed", d.Name)
+		case d.State != "up:standby" || d.Laggy != nil || (refuses && d.Joins != -1 && d.Joins != id):
+		default:
+			spares = append(spares, host)
+		}
 	}
 
-	for _, host := range slices.Sorted(maps.Keys(active)) {
-		if left := spares - spare[host]; left < active[host] {
+	for _, host := range slices.Sorted(maps.Keys(homes)) {
+		left := 0
+
+		for _, s := range spares {
+			if s != host {
+				left++
+			}
+		}
+
+		if left < all[host] {
 			loss.Stopped = append(loss.Stopped, fmt.Sprintf("%s runs %d active MDS, and %d on other hosts stand by "+
-				"to take over", host, active[host], left))
+				"to take over", host, all[host], left))
 		}
 	}
 
 	return nil
 }
 
-// managersWithoutAHost says whether the active manager's host is the only one with a manager: a home is made
-// and its key given through it, so without one no workspace with a home starts, while those running keep
-// theirs.
+// mgrModule is one module a manager says it has.
+type mgrModule struct {
+	Name   string `json:"name"`
+	CanRun bool   `json:"can_run"`
+}
+
+// managersWithoutAHost says whether every manager that could serve homes is on the active one's host: a home is
+// made and its key given through a manager's `volumes` module, so without one no workspace with a home starts,
+// while those running keep theirs.
 func (h *Homes) managersWithoutAHost(ctx context.Context, loss *HomesHostLoss) error {
 	var dump struct {
-		Active   string `json:"active_name"`
-		Standbys []struct {
-			Name string `json:"name"`
+		Available bool   `json:"available"`
+		Active    string `json:"active_name"`
+		Standbys  []struct {
+			Name    string      `json:"name"`
+			Modules []mgrModule `json:"available_modules"`
 		} `json:"standbys"`
 	}
 	if err := h.ask(ctx, &dump, "mgr", "dump"); err != nil {
 		return err
 	}
 
-	if dump.Active == "" {
+	if !dump.Available || dump.Active == "" {
 		return errors.New("ceph: no manager is active now")
 	}
 
@@ -460,14 +617,29 @@ func (h *Homes) managersWithoutAHost(ctx context.Context, loss *HomesHostLoss) e
 		return fmt.Errorf("ceph: the host of mgr.%s is not listed", dump.Active)
 	}
 
+	others := 0
+
 	for _, s := range dump.Standbys {
-		if other := hosts[s.Name]; other != "" && other != host {
-			return nil
+		switch hosts[s.Name] {
+		case "":
+			return fmt.Errorf("ceph: the host of mgr.%s is not listed", s.Name)
+		case host:
+			continue
 		}
+
+		// ANY OF THEM MAY BE THE ONE CEPH PROMOTES, so each has to be able to serve homes.
+		if !slices.Contains(s.Modules, mgrModule{Name: "volumes", CanRun: true}) {
+			return fmt.Errorf("ceph: mgr.%s is not said to be able to run the volumes module, through which a home "+
+				"is given", s.Name)
+		}
+
+		others++
 	}
 
-	loss.Stopped = append(loss.Stopped, fmt.Sprintf("%s runs the only manager, through which every start is given "+
-		"its home", host))
+	if others == 0 {
+		loss.Stopped = append(loss.Stopped, fmt.Sprintf("every manager is on %s, and every start is given its home "+
+			"through one", host))
+	}
 
 	return nil
 }

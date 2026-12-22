@@ -18,7 +18,9 @@ func threeHosts() map[string]string {
 	return map[string]string{
 		"osd dump": `{"pools":[` +
 			`{"pool":1,"pool_name":"cephfs.homes.meta","type":1,"size":3,"min_size":2,"crush_rule":0},` +
-			`{"pool":2,"pool_name":"cephfs.homes.data","type":1,"size":3,"min_size":2,"crush_rule":0}]}`,
+			`{"pool":2,"pool_name":"cephfs.homes.data","type":1,"size":3,"min_size":2,"crush_rule":0}],` +
+			`"flags_set":["sortbitwise"],"crush_node_flags":{},"device_class_flags":{},` +
+			`"osds":[{"osd":0,"state":["exists","up"]}]}`,
 		"osd crush rule dump": `[{"rule_id":0,"rule_name":"replicated_rule","type":1,"steps":[` +
 			`{"op":"take","item":-1,"item_name":"default"},{"op":"chooseleaf_firstn","num":0,"type":"host"},{"op":"emit"}]},` +
 			`{"rule_id":1,"rule_name":"byosd","type":1,"steps":[` +
@@ -33,11 +35,13 @@ func threeHosts() map[string]string {
 		"mon metadata": daemons,
 		"mds metadata": daemons,
 		"mgr metadata": daemons,
-		"mgr dump":     `{"available":true,"active_name":"h1","standbys":[{"name":"h2"},{"name":"h3"}]}`,
+		"mgr dump":     `{"available":true,"active_name":"h1","standbys":[` + standbyMgr("h2") + `,` + standbyMgr("h3") + `]}`,
 		"quorum_status": `{"quorum_names":["h1","h2","h3"],` +
-			`"monmap":{"mons":[{"name":"h1"},{"name":"h2"},{"name":"h3"}]}}`,
-		"fs dump": `{"standbys":[{"name":"h1","state":"up:standby"},{"name":"h3","state":"up:standby"}],` +
-			`"filesystems":[{"id":1,"mdsmap":{"fs_name":"homes","info":{"gid_4278":{"name":"h2","rank":0,"state":"up:active"}}}}]}`,
+			`"monmap":{"election_strategy":1,"disallowed_leaders":"","stretch_mode":false,"mons":[{"name":"h1"},{"name":"h2"},{"name":"h3"}]}}`,
+		"fs dump": `{"standbys":[{"name":"h1","rank":-1,"state":"up:standby","join_fscid":-1},` +
+			`{"name":"h3","rank":-1,"state":"up:standby","join_fscid":-1}],` +
+			`"filesystems":[{"id":1,"mdsmap":{"fs_name":"homes","max_mds":1,"failed":[],"damaged":[],` +
+			`"flags_state":{"joinable":true,"refuse_standby_for_another_fs":false},"info":{"gid_4278":{"name":"h2","rank":0,"state":"up:active"}}}}]}`,
 		"status": `{"pgmap":{"num_pgs":41,"pgs_by_state":[{"state_name":"active+clean","count":40},` +
 			`{"state_name":"active+clean+scrubbing","count":1}]}}`,
 	}
@@ -46,6 +50,10 @@ func threeHosts() map[string]string {
 func treeOSD(id int) string {
 	return fmt.Sprintf(`{"id":%d,"device_class":"hdd","name":"osd.%d","type":"osd","type_id":0,"crush_weight":0.00099,`+
 		`"status":"up","reweight":1}`, id, id)
+}
+
+func standbyMgr(name string) string {
+	return `{"name":"` + name + `","available_modules":[{"name":"status","can_run":true},{"name":"volumes","can_run":true}]}`
 }
 
 // hostLossOf judges a cluster answering as answers does.
@@ -66,7 +74,7 @@ func TestHomesOnThreeWholeHostsOutliveAnyOne(t *testing.T) {
 	t.Parallel()
 
 	loss := hostLossOf(t, threeHosts())
-	if len(loss.Lost) != 0 || len(loss.Stopped) != 0 || loss.Unread != nil {
+	if !loss.Judged || len(loss.Lost) != 0 || len(loss.Stopped) != 0 || loss.Unread != nil {
 		t.Errorf("three whole hosts: %+v", loss)
 	}
 
@@ -81,13 +89,17 @@ func TestWhatLosingAHostWouldTakeIsNamed(t *testing.T) {
 	t.Parallel()
 
 	const (
-		meta = `"pool_name":"cephfs.homes.meta","type":1,"size":3,"min_size":2,"crush_rule":0`
-		data = `"pool_name":"cephfs.homes.data","type":1,"size":3,"min_size":2,"crush_rule":0`
+		meta     = `"pool_name":"cephfs.homes.meta","type":1,"size":3,"min_size":2,"crush_rule":0`
+		data     = `"pool_name":"cephfs.homes.data","type":1,"size":3,"min_size":2,"crush_rule":0`
+		standbys = `{"name":"h1","rank":-1,"state":"up:standby","join_fscid":-1},` +
+			`{"name":"h3","rank":-1,"state":"up:standby","join_fscid":-1}`
 	)
 
 	for name, c := range map[string]struct {
 		// in, old and new are an answer's edit, old there exactly once.
 		in, old, new string
+		// also is more edits, each an old and a new, of the answer named last (a word with no brace or quote).
+		also []string
 		// lost, stopped and unread are what each says; empty is nothing said.
 		lost, stopped, unread string
 	}{
@@ -100,13 +112,103 @@ func TestWhatLosingAHostWouldTakeIsNamed(t *testing.T) {
 				`"size":1,"min_size":1,"crush_rule":9`, 1),
 			lost: "the pool cephfs.homes.data keeps one copy",
 		},
-		"copies on different drives": {
+		"a rule by drives, each on a host of its own": {
 			in: "osd dump", old: data, new: strings.Replace(data, `"crush_rule":0`, `"crush_rule":1`, 1),
-			lost: "cephfs.homes.data keeps its 3 copies on different drives",
 		},
+		"a rule by drives, two of them on one host": {
+			in: "osd dump", old: data, new: strings.Replace(data, `"crush_rule":0`, `"crush_rule":1`, 1),
+			also:    []string{"osd metadata", `{"id":1,"hostname":"h2"}`, `{"id":1,"hostname":"h1"}`},
+			stopped: "cephfs.homes.data may be left 1 of the 3 copies it keeps now", unread: "the pool cephfs.homes.meta",
+		},
+		"a rule by drives, one host's": {
+			in: "osd dump", old: data, new: strings.Replace(data, `"crush_rule":0`, `"crush_rule":1`, 1),
+			also: []string{"osd metadata", `[{"id":0,"hostname":"h1"},{"id":1,"hostname":"h2"},{"id":2,"hostname":"h3"}]`,
+				`[{"id":0,"hostname":"h1"},{"id":1,"hostname":"h1"},{"id":2,"hostname":"h1"}]`},
+			lost: "one host may hold every copy the pool cephfs.homes.data keeps", unread: "the pool cephfs.homes.meta",
+		},
+		"a class only one host has": {
+			in: "osd dump", old: data, new: strings.Replace(data, `"crush_rule":0`, `"crush_rule":2`, 1),
+			also: []string{"osd tree", treeOSD(1), strings.Replace(treeOSD(1), `"hdd"`, `"ssd"`, 1),
+				treeOSD(2), strings.Replace(treeOSD(2), `"hdd"`, `"ssd"`, 1)},
+			lost: "one host may hold every copy the pool cephfs.homes.data keeps",
+		},
+		"a child not listed": {
+			in: "osd tree", old: `"children":[-7,-5,-3]`, new: `"children":[-9,-7,-5,-3]`,
+			unread: "does not list -9, which it puts under default",
+		},
+		"a tree that turns on itself": {
+			in: "osd tree", old: `"children":[2]`, new: `"children":[2,-1]`, unread: "reaches default twice",
+		},
+		"a bucket under two": {
+			in: "osd tree", old: `"children":[2]`, new: `"children":[2,1]`, unread: "twice",
+		},
+		"nodown on the cluster": {
+			in: "osd dump", old: `["sortbitwise"]`, new: `["nodown","sortbitwise"]`, stopped: "set on the cluster",
+		},
+		"nodown on a bucket": {
+			in: "osd dump", old: `"crush_node_flags":{}`, new: `"crush_node_flags":{"h2":["nodown"]}`, stopped: "set on h2",
+		},
+		"nodown on a class": {
+			in: "osd dump", old: `"device_class_flags":{}`, new: `"device_class_flags":{"hdd":["nodown"]}`,
+			stopped: "set on hdd",
+		},
+		"nodown on an OSD": {
+			in: "osd dump", old: `["exists","up"]`, new: `["exists","nodown","up"]`, stopped: "set on an OSD",
+		},
+		"a leader disallowed": {
+			in: "quorum_status", old: `"disallowed_leaders":""`, new: `"disallowed_leaders":"h2"`,
+			unread: "leaders disallowed",
+		},
+		"stretch mode": {
+			in: "quorum_status", old: `"stretch_mode":false`, new: `"stretch_mode":true`, unread: "stretch mode",
+		},
+		"a rank short":    {in: "fs dump", old: `"max_mds":1`, new: `"max_mds":2`, unread: "every MDS it asks for"},
+		"a rank failed":   {in: "fs dump", old: `"failed":[]`, new: `"failed":[0]`, unread: "every MDS it asks for"},
+		"no MDS may join": {in: "fs dump", old: `"joinable":true`, new: `"joinable":false`, unread: "let an MDS join"},
+		"standbys of another file system, refused": {
+			in: "fs dump", old: `"refuse_standby_for_another_fs":false`, new: `"refuse_standby_for_another_fs":true`,
+			also:    []string{"fs dump", `"join_fscid":-1},{`, `"join_fscid":7},{`, `"join_fscid":-1}]`, `"join_fscid":7}]`},
+			stopped: "h2 runs 1 active MDS, and 0 on other hosts",
+		},
+		"standbys of the homes, others refused": {
+			in: "fs dump", old: `"refuse_standby_for_another_fs":false`, new: `"refuse_standby_for_another_fs":true`,
+			also: []string{"fs dump", `"join_fscid":-1},{`, `"join_fscid":1},{`, `"join_fscid":-1}]`, `"join_fscid":7}]`},
+		},
+		"standbys not heard from": {
+			in: "fs dump", old: `"join_fscid":-1},{`, new: `"join_fscid":-1,"laggy_since":"2026"},{`,
+			also:    []string{"fs dump", `"join_fscid":-1}]`, `"join_fscid":-1,"laggy_since":"2026"}]`},
+			stopped: "h2 runs 1 active MDS, and 0 on other hosts",
+		},
+		"a standby-replay of the homes' rank": {
+			in: "fs dump", old: standbys, new: ``,
+			also: []string{"fs dump", `"state":"up:active"}`,
+				`"state":"up:active"},"gid_9":{"name":"h3","rank":0,"state":"up:standby-replay"}`},
+		},
+		"another volume's MDS alone on a host": {
+			in: "fs dump", old: standbys, new: `{"name":"h1","rank":-1,"state":"up:standby","join_fscid":-1}`,
+			also: []string{"fs dump", `"filesystems":[`, `"filesystems":[{"id":2,"mdsmap":{"fs_name":"x","max_mds":1,` +
+				`"info":{"gid_9":{"name":"h3","rank":0,"state":"up:active"}}}},`,
+				"mds metadata", `{"name":"h1","hostname":"h1"}`, `{"name":"h1","hostname":"h3"}`},
+		},
+		"another volume's MDS beside the homes'": {
+			in: "fs dump", old: standbys, new: `{"name":"h1","rank":-1,"state":"up:standby","join_fscid":-1}`,
+			also: []string{"fs dump", `"filesystems":[`, `"filesystems":[{"id":2,"mdsmap":{"fs_name":"x","max_mds":1,` +
+				`"info":{"gid_9":{"name":"h3","rank":0,"state":"up:active"}}}},`,
+				"mds metadata", `{"name":"h3","hostname":"h3"}`, `{"name":"h3","hostname":"h2"}`},
+			stopped: "h2 runs 2 active MDS, and 1 on other hosts",
+		},
+		"a manager that cannot serve homes": {
+			in: "mgr dump", old: standbyMgr("h3"), new: strings.Replace(standbyMgr("h3"), `"volumes","can_run":true`,
+				`"volumes","can_run":false`, 1), unread: "mgr.h3 is not said to be able to run the volumes module",
+		},
+		"a manager of no known host": {
+			in: "mgr metadata", old: `{"name":"h2","hostname":"h2"}`, new: `{"name":"h2"}`,
+			unread: "the host of mgr.h2 is not listed",
+		},
+		"no manager available": {in: "mgr dump", old: `"available":true`, new: `"available":false`, unread: "no manager"},
 		"two copies that both must serve": {
 			in: "osd dump", old: data, new: strings.Replace(data, `"size":3`, `"size":2`, 1),
-			stopped: "cephfs.homes.data would keep 1 of its copies and serves only with 2",
+			stopped: "cephfs.homes.data may be left 1 of the 2 copies it keeps now, and serves only with 2",
 		},
 		"a class's rule": {in: "osd dump", old: data, new: strings.Replace(data, `"crush_rule":0`, `"crush_rule":2`, 1)},
 		"an erasure-coded pool": {
@@ -136,15 +238,15 @@ func TestWhatLosingAHostWouldTakeIsNamed(t *testing.T) {
 		},
 		"drives down on one host": {
 			in: "osd tree", old: treeOSD(2), new: strings.Replace(treeOSD(2), `"up"`, `"down"`, 1),
-			stopped: "would keep 1 of its copies and serves only with 2",
+			stopped: "may be left 1 of the 2 copies it keeps now",
 		},
 		"drives out on one host": {
 			in: "osd tree", old: treeOSD(2), new: strings.Replace(treeOSD(2), `"reweight":1`, `"reweight":0`, 1),
-			stopped: "would keep 1 of its copies and serves only with 2",
+			stopped: "may be left 1 of the 2 copies it keeps now",
 		},
 		"drives up on one host alone": {
 			in: "osd tree", old: `"children":[-7,-5,-3]`, new: `"children":[-3]`,
-			lost: "has drives up on one host alone",
+			lost: "one host may hold every copy",
 		},
 		"copies missing now": {
 			in: "status", old: `"active+clean+scrubbing"`, new: `"active+undersized"`,
@@ -159,7 +261,7 @@ func TestWhatLosingAHostWouldTakeIsNamed(t *testing.T) {
 			stopped: "without h1, 1 of the cluster's 3 monitors would be left",
 		},
 		"no standby MDS on another host": {
-			in: "fs dump", old: `{"name":"h1","state":"up:standby"},{"name":"h3","state":"up:standby"}`, new: ``,
+			in: "fs dump", old: standbys, new: ``,
 			stopped: "h2 runs 1 active MDS, and 0 on other hosts",
 		},
 		"every standby MDS beside the active one": {
@@ -169,27 +271,44 @@ func TestWhatLosingAHostWouldTakeIsNamed(t *testing.T) {
 		},
 		"no MDS serving the homes": {
 			in: "fs dump", old: `"up:active"`, new: `"up:replay"`,
-			unread: "no MDS is active for the volume homes now",
+			unread: "does not have every MDS it asks for active now",
 		},
 		"one manager": {
-			in: "mgr dump", old: `[{"name":"h2"},{"name":"h3"}]`, new: `[]`,
-			stopped: "h1 runs the only manager",
+			in: "mgr dump", old: standbyMgr("h2") + `,` + standbyMgr("h3"), new: ``,
+			stopped: "every manager is on h1",
 		},
 		"every manager on one host": {
 			in: "mgr metadata", old: `[{"name":"h1","hostname":"h1"},{"name":"h2","hostname":"h2"},{"name":"h3","hostname":"h3"}]`,
 			new:     `[{"name":"h1","hostname":"h1"},{"name":"h2","hostname":"h1"},{"name":"h3","hostname":"h1"}]`,
-			stopped: "h1 runs the only manager",
+			stopped: "every manager is on h1",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			answers := threeHosts()
-			if n := strings.Count(answers[c.in], c.old); n != 1 {
-				t.Fatalf("the edit's %q is in %q %d times", c.old, c.in, n)
+			answers, in := threeHosts(), c.in
+
+			edit := func(old, now string) {
+				if n := strings.Count(answers[in], old); n != 1 {
+					t.Fatalf("the edit's %q is in %q %d times", old, in, n)
+				}
+
+				answers[in] = strings.Replace(answers[in], old, now, 1)
 			}
 
-			answers[c.in] = strings.Replace(answers[c.in], c.old, c.new, 1)
+			edit(c.old, c.new)
+
+			for more := c.also; len(more) > 0; {
+				if _, named := answers[more[0]]; named {
+					in, more = more[0], more[1:]
+
+					continue
+				}
+
+				edit(more[0], more[1])
+				more = more[2:]
+			}
+
 			loss := hostLossOf(t, answers)
 
 			unread := ""
@@ -243,13 +362,39 @@ func TestAHostLossNotReadIsNeverSurvivable(t *testing.T) {
 	}
 }
 
-// TestRealHomesHostLoss judges a real cluster, by its ceph.conf, volume and identity, and logs what it said:
-// the operator of the run compares it with what they built.
+// WHAT DECIDES THE CHECK IS ASKED FIRST: the judgement is advisory, and a cluster slow to answer it takes no time
+// from the rest.
+func TestTheCheckAsksOfAHostsLossLast(t *testing.T) {
+	t.Parallel()
+
+	f := newHomesFake()
+	if _, err := newTestHomes(t, f).Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	first, last := -1, -1
+
+	for i, args := range f.calls {
+		switch key := strings.Join(args[slices.Index(args, "json")+1:], " "); {
+		case threeHosts()[key] != "" && first < 0:
+			first = i
+		case strings.HasPrefix(key, "fs subvolume"), strings.HasPrefix(key, "auth "):
+			last = i
+		}
+	}
+
+	if first < 0 || last < 0 || first < last {
+		t.Errorf("a host's loss was first asked at %d, and what decides the check last at %d", first, last)
+	}
+}
+
+// TestRealHomesHostLoss judges a real cluster of a layout the run built, which BILLET_TEST_HOMES_HOST_LOSS_WANT says
+// what it should name of: any of `lost`, `stopped` and `unread`, or `nothing`.
 func TestRealHomesHostLoss(t *testing.T) {
-	conf := os.Getenv("BILLET_TEST_HOMES_HOST_LOSS_CONF")
-	if conf == "" {
+	conf, want := os.Getenv("BILLET_TEST_HOMES_HOST_LOSS_CONF"), os.Getenv("BILLET_TEST_HOMES_HOST_LOSS_WANT")
+	if conf == "" || want == "" {
 		t.Skip("set BILLET_TEST_HOMES_HOST_LOSS_CONF to a throwaway cluster's ceph.conf, holding a volume `homes`, " +
-			"with client.ro's keyring beside it")
+			"with client.ro's keyring beside it, and BILLET_TEST_HOMES_HOST_LOSS_WANT to what its layout should name")
 	}
 
 	h, err := NewHomes(config.CephFSHomesConfig{FS: "homes", Group: "billet", User: "ro", ConfPath: conf,
@@ -261,7 +406,14 @@ func TestRealHomesHostLoss(t *testing.T) {
 	loss := h.HostLoss(t.Context())
 	t.Logf("pools %+v\nlost %q\nstopped %q\nunread %v", loss.Pools, loss.Lost, loss.Stopped, loss.Unread)
 
-	if len(loss.Pools) == 0 {
-		t.Error("no pool was judged")
+	for name, said := range map[string]bool{"lost": len(loss.Lost) > 0, "stopped": len(loss.Stopped) > 0,
+		"unread": loss.Unread != nil} {
+		if said != strings.Contains(want, name) {
+			t.Errorf("%s was named: %t, and the layout should name %s", name, said, want)
+		}
+	}
+
+	if len(loss.Pools) != 2 {
+		t.Errorf("%d pools were judged, want the data and the metadata pool", len(loss.Pools))
 	}
 }

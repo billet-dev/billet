@@ -148,8 +148,8 @@ func reportCephHomes(ctx context.Context, env cli.Env, cfg config.CephFSHomesCon
 // reportHomesHostLoss says how many copies the homes' pools keep and what losing one host would do to them
 // (#1156). ADVISORY, as the image and cache pools' replication is (ADR-003): how many copies to keep is the
 // operator's decision, and what it costs is what this says.
-func reportHomesHostLoss(env cli.Env, loss *ceph.HomesHostLoss) {
-	if loss == nil {
+func reportHomesHostLoss(env cli.Env, loss ceph.HomesHostLoss) {
+	if !loss.Judged {
 		fmt.Fprintf(env.Stdout, "homes    WARN could not tell what losing a host would do to the homes: it was not judged\n")
 
 		return

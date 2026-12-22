@@ -892,7 +892,7 @@ func TestCheckFailsWhatAHomeCannotRestOn(t *testing.T) {
 	}
 
 	// THE HOST'S LOSS IS ASKED AND DECIDES NOTHING: this fake answers none of it, and the check passed.
-	if report.HostLoss == nil || report.HostLoss.Unread == nil {
+	if !report.HostLoss.Judged || report.HostLoss.Unread == nil {
 		t.Errorf("what losing a host would do was not asked: %+v", report.HostLoss)
 	}
 

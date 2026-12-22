@@ -92,7 +92,7 @@ func TestTheHomesCheckWarnsOfARemovalItCannotMake(t *testing.T) {
 	t.Parallel()
 
 	report := ceph.HomesReport{FS: "homes", Group: "billet", PoolQuota: map[string]int64{},
-		HostLoss: &ceph.HomesHostLoss{}}
+		HostLoss: ceph.HomesHostLoss{Judged: true}}
 
 	for name, c := range map[string]struct {
 		removal    error
@@ -383,21 +383,21 @@ func TestTheHomesCheckWarnsOfWhatLosingAHostWouldDo(t *testing.T) {
 	pools := []ceph.HomesPoolCopies{{Name: "cephfs.homes.data", Size: 3, MinSize: 2, Apart: "host"}}
 
 	for name, c := range map[string]struct {
-		loss *ceph.HomesHostLoss
+		loss ceph.HomesHostLoss
 		says []string
 		nots []string
 	}{
-		"outlived": {&ceph.HomesHostLoss{Pools: pools},
+		"outlived": {ceph.HomesHostLoss{Judged: true, Pools: pools},
 			[]string{"pool cephfs.homes.data: size 3, min_size 2, copies each on another host",
 				"no copy of a home outside this cluster"}, []string{"WARN"}},
-		"lost": {&ceph.HomesHostLoss{Pools: pools, Lost: []string{"the pool x keeps one copy"}},
+		"lost": {ceph.HomesHostLoss{Judged: true, Pools: pools, Lost: []string{"the pool x keeps one copy"}},
 			[]string{"WARN losing one host could lose homes for good: the pool x keeps one copy"}, []string{"stop homes"}},
-		"stopped": {&ceph.HomesHostLoss{Pools: pools, Stopped: []string{"h1 runs the only manager"}},
+		"stopped": {ceph.HomesHostLoss{Judged: true, Pools: pools, Stopped: []string{"h1 runs the only manager"}},
 			[]string{"WARN losing one host could stop homes until it is back: h1 runs the only manager"},
 			[]string{"for good"}},
-		"unread": {&ceph.HomesHostLoss{Unread: errors.New("EACCES")},
+		"unread": {ceph.HomesHostLoss{Judged: true, Unread: errors.New("EACCES")},
 			[]string{"WARN could not tell all of what losing a host would do to the homes: EACCES"}, []string{"for good"}},
-		"not judged": {nil, []string{"WARN could not tell what losing a host would do"}, []string{"for good"}},
+		"not judged": {ceph.HomesHostLoss{}, []string{"WARN could not tell what losing a host would do"}, []string{"for good"}},
 	} {
 		var out bytes.Buffer
 
