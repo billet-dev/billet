@@ -27,7 +27,7 @@ import (
 // deadlock, because the winner is a single tier and waiting never moves it later
 // in the order; only buying does (bought), so waiting tiers take turns.
 //
-// AND IT HOLDS NOBODY BACK UNTIL IT HAS WAITED LinePatience, under fair with no weights:
+// AND IT HOLDS NOBODY BACK UNTIL IT HAS WAITED LinePatience, under fair, weights or none:
 // most wide jobs' room comes within that, and what the line kept idle for them meanwhile
 // is what narrow jobs waited for. Its place is dated from its first refusal all the same,
 // so a wait that outlasts it takes the room as it always did, less what was let in
@@ -177,8 +177,8 @@ type admissionQueue struct {
 const WaiterAllowance = 3 * time.Minute
 
 // LinePatience is how long a waiter is refused before it holds other tiers back, under
-// fair with no weights. MEASURED ON REPLAY (docs/reference/records/replay-policies.md),
-// against none: a week of a busy deployment's jobs waited 13% less in all, the narrow
+// fair. MEASURED ON REPLAY (docs/reference/records/replay-policies.md), against none: a
+// week of a busy deployment's jobs, its targets weighted, waited 13% less in all, the narrow
 // tiers' p90 fell by 11% to 45%, and the widest tier's longest wait rose by 3%. Twice as
 // long let the 8 vCPU tier's longest wait rise by 9%.
 const LinePatience = 90 * time.Second
@@ -353,12 +353,10 @@ func (q *admissionQueue) blocks(where alloc.TierAdmission, waiter waitingTier) b
 	return where.VCPU >= waiter.where.VCPU && where.Memory >= waiter.where.Memory
 }
 
-// newlyRefused requires q.mu. It says a waiter has not been refused for LinePatience yet, so holds back no
-// buyer. NOT UNDER WEIGHTS, whose order was not measured with it, and never from a read
-// that failed on either side, which holds the line.
+// newlyRefused requires q.mu. It says a waiter has not been refused for LinePatience yet, so
+// holds back no buyer: never from a read that failed on either side, which holds the line.
 func (q *admissionQueue) newlyRefused(where alloc.TierAdmission, waiter waitingTier) bool {
-	return where.TargetRank == nil && waiter.where.TargetRank == nil && !where.At.IsZero() &&
-		!waiter.refused.IsZero() && where.At.Sub(waiter.refused) < q.patience
+	return !where.At.IsZero() && !waiter.refused.IsZero() && where.At.Sub(waiter.refused) < q.patience
 }
 
 // inOrder requires q.mu. It is the waiting tiers in the order's own order, as last read.

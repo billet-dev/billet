@@ -53,8 +53,9 @@ func TestAWaiterHoldsNobodyBackUntilItsPatienceEnds(t *testing.T) {
 	held(t, q, at(0), true, "a waiter on its own launches, never refused")
 }
 
-// NOT UNDER WEIGHTS OR HOLD, neither of which was measured with it.
-func TestTheLinesPatienceIsForFairWithNoWeights(t *testing.T) {
+// UNDER WEIGHTS TOO, which is how the busiest deployment replayed runs, and not under
+// hold, which keeps a host rather than the line.
+func TestTheLinesPatienceIsForFairWeightedOrNot(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
@@ -68,11 +69,9 @@ func TestTheLinesPatienceIsForFairWithNoWeights(t *testing.T) {
 		waiter, buyer map[string]float64
 		held          bool
 	}{
-		"fair":                   {config.AdmissionFair, nil, nil, false},
-		"weights":                {config.AdmissionFair, ranks, ranks, true},
-		"weights only the buyer": {config.AdmissionFair, nil, ranks, true},
-		"weights only the wait":  {config.AdmissionFair, ranks, nil, true},
-		"hold, with no host":     {config.AdmissionHold, nil, nil, true},
+		"fair":               {config.AdmissionFair, nil, nil, false},
+		"weights":            {config.AdmissionFair, ranks, ranks, false},
+		"hold, with no host": {config.AdmissionHold, nil, nil, true},
 	} {
 		q := newAdmissionQueue(tc.order)
 		q.waits("large", where("a", tc.waiter))
