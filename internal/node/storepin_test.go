@@ -3,9 +3,11 @@ package node
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provider"
 )
@@ -152,6 +154,200 @@ func TestAHeldBuildWhoseStoreIsElsewhereIsAMismatch(t *testing.T) {
 		var out nodeapi.WorkspaceResult
 		if _, err := r.rootHeldIn(t.Context(), store, &out); err == nil || out.RootRefused != c.want {
 			t.Errorf("%s: a held build's store answered %v, refused %q; want %q", name, err, out.RootRefused, c.want)
+		}
+	}
+}
+
+// sharingSizer is a pinningSizer that shares a golden, recording whether each share ran bound.
+type sharingSizer struct {
+	*pinningSizer
+
+	sharedBound []bool
+}
+
+func (s *sharingSizer) ShareGolden(ctx context.Context, _ string, _ provider.SnapshotEvidence) error {
+	s.sharedBound = append(s.sharedBound, ctx.Value(pinMark{}) != nil)
+
+	return nil
+}
+
+// A GOLDEN'S SHARE IS BOUND TO THE STORE ITS PLANE RECORDED THE DISK IN (#2397): shared in that cluster alone, and
+// refused, nothing shared, on a node in another; for a plane that names none it is bound to the node's own.
+func TestAGoldensShareIsBoundToTheStoreItsPlaneNames(t *testing.T) {
+	t.Parallel()
+
+	const store = "ceph:a/pool"
+
+	newHost := func(t *testing.T, pinned string) (*Runner, *sharingSizer) {
+		t.Helper()
+
+		r, host := launchingRunner(t, nil)
+		s := &sharingSizer{pinningSizer: &pinningSizer{familySizer: &familySizer{launchingHost: host, store: store},
+			pinned: pinned}}
+		r.provider = s
+
+		return r, s
+	}
+
+	for name, c := range map[string]struct {
+		pinned, store string
+		shared        []bool
+	}{
+		"in its store":      {store, store, []bool{true}},
+		"in another store":  {"ceph:b/pool", store, nil},
+		"named by no plane": {store, "", []bool{true}},
+	} {
+		r, s := newHost(t, c.pinned)
+
+		var out nodeapi.WorkspaceResult
+
+		err := r.goldenShare(t.Context(), nodeapi.WorkspaceCommand{Snapshot: "gold-1",
+			Golden: &nodeapi.SnapshotEvidence{}, Store: c.store}, &out)
+		if (err == nil) != (c.shared != nil) || !slices.Equal(s.sharedBound, c.shared) {
+			t.Errorf("%s: the share answered %v, shared bound %v; want %v", name, err, s.sharedBound, c.shared)
+		}
+	}
+}
+
+// fingerprintingSizer is a pinningSizer that fingerprints its host, recording whether each ran bound.
+type fingerprintingSizer struct {
+	*pinningSizer
+
+	asked []bool
+}
+
+func (s *fingerprintingSizer) Fingerprint(ctx context.Context, _ string) (string, error) {
+	s.asked = append(s.asked, ctx.Value(pinMark{}) != nil)
+
+	return "sha256:fp", nil
+}
+
+func (s *fingerprintingSizer) GoldenFingerprint(ctx context.Context, _ string, _ provider.SnapshotEvidence) (string,
+	error,
+) {
+	s.asked = append(s.asked, ctx.Value(pinMark{}) != nil)
+
+	return "sha256:golden", nil
+}
+
+func (s *fingerprintingSizer) FetchGolden(ctx context.Context, _ string, _ provider.SnapshotEvidence) error {
+	s.asked = append(s.asked, ctx.Value(pinMark{}) != nil)
+
+	return nil
+}
+
+// A FINGERPRINT, OF AN IMAGE OR OF A GOLDEN, AND A FETCH ARE ANSWERED OF THE STORE THEIR PLANE NAMES (#2397), bound to
+// it, and refused on a node in another, nothing read; for a plane that names none they are bound to the node's own.
+func TestAFingerprintAndAFetchAreBoundToTheStoreTheirPlaneNames(t *testing.T) {
+	t.Parallel()
+
+	const store = "ceph:a/pool"
+
+	for name, c := range map[string]struct {
+		pinned, store string
+		asked         []bool
+	}{
+		"in its store":      {store, store, []bool{true}},
+		"in another store":  {"ceph:b/pool", store, nil},
+		"named by no plane": {store, "", []bool{true}},
+	} {
+		image := nodeapi.WorkspaceCommand{Image: "golden", Store: c.store}
+		golden := nodeapi.WorkspaceCommand{Snapshot: "gold-1", Golden: &nodeapi.SnapshotEvidence{}, Store: c.store}
+
+		for command, run := range map[string]func(*Runner, *nodeapi.WorkspaceResult) error{
+			"an image's fingerprint": func(r *Runner, out *nodeapi.WorkspaceResult) error {
+				return r.fingerprint(t.Context(), image, out)
+			},
+			"a golden's fingerprint": func(r *Runner, out *nodeapi.WorkspaceResult) error {
+				return r.fingerprint(t.Context(), golden, out)
+			},
+			"a fetch": func(r *Runner, out *nodeapi.WorkspaceResult) error {
+				return r.goldenFetch(t.Context(), golden, out)
+			},
+		} {
+			r, host := launchingRunner(t, nil)
+			s := &fingerprintingSizer{pinningSizer: &pinningSizer{
+				familySizer: &familySizer{launchingHost: host, store: store}, pinned: c.pinned}}
+			r.provider = s
+
+			var out nodeapi.WorkspaceResult
+
+			err := run(r, &out)
+			if (err == nil) != (c.asked != nil) || !slices.Equal(s.asked, c.asked) {
+				t.Errorf("%s, %s: answered %v, asked bound %v; want %v", command, name, err, s.asked, c.asked)
+			}
+		}
+	}
+}
+
+// buildingHost is a host on store, which binds an operation to it, refuses one expecting another and fails with
+// pinErr where it cannot be read, and records whether each launch ran bound.
+type buildingHost struct {
+	*fakeProvider
+
+	store  string
+	pinErr error
+	bound  []bool
+}
+
+func (h *buildingHost) PinStore(ctx context.Context, expected string) (context.Context, string, error) {
+	if h.pinErr != nil {
+		return ctx, "", h.pinErr
+	}
+
+	if expected != "" && expected != h.store {
+		return ctx, "", elsewhere{}
+	}
+
+	return context.WithValue(ctx, pinMark{}, true), h.store, nil
+}
+
+func (h *buildingHost) Launch(ctx context.Context, spec provider.Spec) (*provider.Instance, error) {
+	h.bound = append(h.bound, ctx.Value(pinMark{}) != nil)
+
+	return h.fakeProvider.Launch(ctx, spec)
+}
+
+// A GOLDEN'S BUILD HOLDING NO ROOT BOOTS FROM THE STORE IT WAS PLACED IN OR NOT AT ALL (#2397): bound to it and
+// expecting it, refused for good by a node on another cluster, and asked again of one that cannot read its own,
+// nothing launched by either.
+func TestAnUnheldBuildBootsFromTheStoreItWasPlacedIn(t *testing.T) {
+	t.Parallel()
+
+	const store = "ceph:a/pool"
+
+	for name, c := range map[string]struct {
+		on                  string
+		pinErr              error
+		boots, notAttempted bool
+	}{
+		"in its store":     {store, nil, true, false},
+		"in another store": {"ceph:b/pool", nil, false, false},
+		"unreadable":       {store, errors.New("mon dump timed out"), false, true},
+	} {
+		host := &buildingHost{fakeProvider: &fakeProvider{kind: config.ProviderFirecracker,
+			live: map[string]*provider.Instance{}}, store: c.on, pinErr: c.pinErr}
+		a, node := newAllocatorWithHost(t)
+		r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, host, nil)
+
+		cmd := aBuild()
+		cmd.Store = store
+
+		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandGoldenBuild, cmd, false)
+
+		if c.boots {
+			if !res.OK || !slices.Equal(host.bound, []bool{true}) || host.launched[0].ExpectedStore != store {
+				t.Errorf("%s: the build answered %s, launched bound %v; want one launch bound to its store", name,
+					res.Error, host.bound)
+			}
+
+			continue
+		}
+
+		if res.OK || len(host.bound) != 0 || !res.Workspace.NothingStarted ||
+			res.Workspace.NotAttempted != c.notAttempted {
+			t.Errorf("%s: the build answered %+v having launched %d; want nothing started, not attempted %t", name,
+				res.Workspace, len(host.bound), c.notAttempted)
 		}
 	}
 }

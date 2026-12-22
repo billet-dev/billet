@@ -400,10 +400,14 @@ type fakeDisk struct {
 	// lostRoots is every lost root this disk was asked to discard, as compute, deployment and generations.
 	lostRoots []string
 	// snapshotStores is the store each suspension's snapshot was bound to, "" for none (#2369), and
-	// resolveStores the same of each generation and kernel resolved.
-	snapshotStores, resolveStores []string
-	// storeReads counts the times this disk was asked which store it is on, a pin's read among them (#2369).
-	storeReads int
+	// resolveStores the same of each generation and kernel resolved, and resumeStores of each resume's
+	// checkout check and root rename (#2397).
+	snapshotStores, resolveStores, resumeStores []string
+	// suspensionStores is each suspension call, as "call@store", the store its context bound it to (#2397).
+	suspensionStores []string
+	// storeReads counts the times this disk was asked which store it is on unbound, a pin's read among them
+	// (#2369); one under a binding answers it and is not counted. pins counts the pins taken (PinStore).
+	storeReads, pins int
 
 	// generationBytes is each generation's provisioned size, by its exact reference (#516 stage 4c); one not
 	// in it is gone, and the alias resolves to resolvedAfter from then on.
@@ -422,6 +426,8 @@ type fakeDisk struct {
 	componentsErr        error
 	componentsUnrecorded bool
 	componentsAsked      []string
+	// componentsBound is the store each components read was bound to, "" for none (#2397).
+	componentsBound []string
 
 	// chrome is the digest of Chrome's directory each generation's completion said (#1109), none
 	// when empty; chromeErr fails reading it, and chromeAsked is each ref asked.
@@ -615,7 +621,12 @@ func boundStoreOf(ctx context.Context) string {
 	return ""
 }
 
-func (d *fakeDisk) RootStoreID(context.Context) (string, error) {
+func (d *fakeDisk) RootStoreID(ctx context.Context) (string, error) {
+	// UNDER A BINDING, ITS STORE, asked of nothing, as the Ceph client's StoreID answers its pin (#2397).
+	if bound := boundStoreOf(ctx); bound != "" {
+		return bound, nil
+	}
+
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -649,7 +660,12 @@ func (d *fakeDisk) RootStoreHolds(_ context.Context, name, recorded string) erro
 	return nil
 }
 
-func (d *fakeDisk) StoreID(context.Context) (string, error) {
+func (d *fakeDisk) StoreID(ctx context.Context) (string, error) {
+	// UNDER A BINDING, ITS STORE, asked of nothing, as the Ceph client's StoreID answers its pin (#2397).
+	if bound := boundStoreOf(ctx); bound != "" {
+		return bound, nil
+	}
+
 	if err := d.storeCall("id", ""); err != nil {
 		return "", err
 	}
@@ -798,11 +814,12 @@ func (d *fakeDisk) GoldenSourceLive(context.Context, string) error {
 	return d.sourceErr
 }
 
-func (d *fakeDisk) GenerationComponents(_ context.Context, ref string) ([]string, bool, error) {
+func (d *fakeDisk) GenerationComponents(ctx context.Context, ref string) ([]string, bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	d.componentsAsked = append(d.componentsAsked, ref)
+	d.componentsBound = append(d.componentsBound, boundStoreOf(ctx))
 
 	switch {
 	case d.componentsErr != nil:
@@ -2578,11 +2595,15 @@ func (d *fakeDisk) PinStore(ctx context.Context, expected string) (context.Conte
 	// same way: never bound again elsewhere.
 	if pinned, ok := ctx.Value(diskPin{}).(string); ok {
 		if expected != "" && pinned != expected {
-			return ctx, "", errors.New("the operation is bound to " + pinned + ", not " + expected)
+			return ctx, "", fmt.Errorf("the operation is bound to %s, not %s: %w", pinned, expected, storeElsewhereErr{})
 		}
 
 		return ctx, pinned, nil
 	}
+
+	d.mu.Lock()
+	d.pins++
+	d.mu.Unlock()
 
 	id, err := d.RootStoreID(ctx)
 	if err != nil {
@@ -2590,7 +2611,7 @@ func (d *fakeDisk) PinStore(ctx context.Context, expected string) (context.Conte
 	}
 
 	if expected != "" && id != expected {
-		return ctx, "", errors.New("the store is " + id + ", not " + expected)
+		return ctx, "", fmt.Errorf("the store is %s, not %s: %w", id, expected, storeElsewhereErr{})
 	}
 
 	return context.WithValue(ctx, diskPin{}, id), id, nil
@@ -2602,13 +2623,22 @@ func (d *fakeDisk) PinRootStore(ctx context.Context, name, recorded string) (con
 	// refused, never bound again.
 	if pinned, ok := ctx.Value(diskPin{}).(string); ok {
 		if pinned != recorded {
-			return ctx, errors.New("the operation is bound to " + pinned + ", not " + recorded)
+			return ctx, fmt.Errorf("the operation is bound to %s, not %s: %w", pinned, recorded, storeElsewhereErr{})
 		}
 
 		return ctx, nil
 	}
 
 	if err := d.RootStoreHolds(ctx, name, recorded); err != nil {
+		d.mu.Lock()
+		unread := d.rootStoreErr != nil
+		d.mu.Unlock()
+
+		// A STORE MEASURED TO BE ANOTHER SAYS SO, as the Ceph client's pin does; one that cannot be read does not.
+		if !unread {
+			err = fmt.Errorf("%w: %w", err, storeElsewhereErr{})
+		}
+
 		return ctx, err
 	}
 
