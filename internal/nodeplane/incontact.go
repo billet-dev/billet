@@ -1,5 +1,7 @@
 package nodeplane
 
+import "github.com/billet-dev/billet/internal/nodeapi"
+
 // Contact is the plane's word on a node, for a browser deployment's idle stop (#2256).
 type Contact struct {
 	// Epoch is the registration the plane holds the node at.
@@ -15,6 +17,9 @@ type Contact struct {
 	// Alone says the plane holds this node and no other, and no other is registering: a second
 	// node registering is not yet in the ledger the judge read beside this.
 	Alone bool
+	// Asked says the node's wire carries a question of its host's upgrade claim
+	// (nodeapi.VersionClaimQuestion), without which AskClaim asks it none.
+	Asked bool
 	// ClaimStop is the idle stop that last asked this registration's process a question of its
 	// host's upgrade claim (AskClaim), ClaimAnswered its newest question once a claim of none that
 	// carries it was kept, "" until then, and ClaimRefused whether any answer to any question of
@@ -41,7 +46,7 @@ func (p *Plane) ContactOf(name string) (Contact, bool) {
 
 	c := Contact{
 		Epoch: n.ledgerEpoch, RunsNothing: n.inventoryKnown && len(n.inventory) == 0, Alone: len(p.nodes) == 1,
-		ClaimStop: n.question.stop, ClaimRefused: n.question.refused,
+		Asked: n.wireVersion >= nodeapi.VersionClaimQuestion, ClaimStop: n.question.stop, ClaimRefused: n.question.refused,
 	}
 
 	if n.question.answered {

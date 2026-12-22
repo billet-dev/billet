@@ -31,7 +31,7 @@ const (
 	idleLandWithin = idlestopmark.LandWithin
 	// idleStopAsks is how many times EC2 is asked, each after the whole proof again.
 	idleStopAsks = 3
-	// idleAskWithin bounds one ask of EC2, its client's own retries among it.
+	// idleAskWithin bounds one ask of EC2, a single request.
 	idleAskWithin = 15 * time.Second
 	// idleBackupWithin bounds the backup a stop takes before it asks EC2: a backup that answers
 	// after it undoes the stop. The bound is cooperative: the snapshot and the upload end on it,
@@ -383,6 +383,15 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 		return
 	}
 
+	// A NODE ITS PLANE CAN ASK, before anything is cordoned: one on an older wire can never prove its
+	// host free, and a plane that gives no word now is asked again on the next judgement.
+	if c, held := s.judge.plane.ContactOf(node); !held || !c.Asked {
+		s.log.Warn("the idle stop's node cannot be asked to read its host's upgrade claim again, as one on a "+
+			"release before the control plane's cannot; the host stays up", "node", node, "held", held)
+
+		return
+	}
+
 	since := s.now()
 	name := fmt.Sprintf("%s-%020d", s.cfg.Prefix, since.UnixNano())
 
@@ -535,6 +544,10 @@ func (s *idleStopper) claimed(ctx context.Context, st alloc.IdleStop, since time
 			return "the node said its host's upgrade claim is held, or could not be read"
 		}
 
+		if held && (c.Epoch != s.judge.nodeEpoch || !c.Asked) {
+			return "the node registered again as the stop asked it for its host's upgrade claim"
+		}
+
 		// THE BOUND AFTER THE READ, so neither a poll that woke late nor a read that waited on the
 		// plane takes an answer that came after it.
 		if !s.now().Before(deadline) {
@@ -664,11 +677,15 @@ func (s *idleStopper) ask(ctx context.Context, st alloc.IdleStop, w awsscheduler
 			}
 		}
 
-		// THE WAKE, THEN THE LEDGER AND THE EDGE, before every ask: a host is never asked to stop
-		// with nothing proved to start it again.
-		why := s.readWake(ctx, w)
+		// THE NODE'S ANSWER FIRST, THE ONE PART THAT IS WAITED FOR, then the wake, the ledger and the
+		// edge, before every ask: a host is never asked to stop with nothing proved to start it again.
+		why := s.claimed(ctx, st, since)
 		if why == "" {
-			why = s.reprove(ctx, st, since)
+			why = s.readWake(ctx, w)
+		}
+
+		if why == "" {
+			why = s.judgeAgain(ctx, st, since)
 		}
 
 		if why != "" {
@@ -695,7 +712,7 @@ func (s *idleStopper) ask(ctx context.Context, st alloc.IdleStop, w awsscheduler
 			break
 		}
 
-		// NOT EVEN A REFUSAL IS PROOF NOTHING WAS DONE: an earlier ask, or the client's own retry
+		// NOT EVEN A REFUSAL IS PROOF NOTHING WAS DONE: an earlier ask, or a proxy's own retry
 		// of this one, may have been taken with its answer lost.
 		s.log.Warn("EC2 did not say it is stopping this host", "error", err)
 	}

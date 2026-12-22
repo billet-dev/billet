@@ -223,7 +223,15 @@ func TestAQuestionIsBoundToItsStopAndRegistration(t *testing.T) {
 		t.Errorf("a node the plane does not hold was asked %q", q)
 	}
 
+	if c, _ := h.p.ContactOf("host"); !c.Asked {
+		t.Error("a node on a wire that carries a question reads as one that cannot be asked")
+	}
+
 	h.set(func(n *node) { n.wireVersion = nodeapi.VersionClaimQuestion - 1 })
+
+	if c, _ := h.p.ContactOf("host"); c.Asked {
+		t.Error("a node on a wire that carries no question reads as one that can be asked")
+	}
 
 	if q, ok := h.p.AskClaim("host", "stop-3", h.epoch()); ok {
 		t.Errorf("a node on a wire that carries no question was asked %q", q)

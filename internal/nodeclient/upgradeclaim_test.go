@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -301,15 +303,18 @@ type askingReporter struct {
 	fail      map[int]error
 	did       []string
 	at        []time.Time
+	reads     int
 }
 
+// read is a claim no other read answers, by its reason, so a report says which read it carries.
 func (r *askingReporter) read() nodeapi.UpgradeClaimRequest {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	r.did = append(r.did, "read")
+	r.reads++
+	r.did = append(r.did, fmt.Sprintf("read %d", r.reads))
 
-	return nodeapi.UpgradeClaimRequest{State: "none"}
+	return nodeapi.UpgradeClaimRequest{State: "unreadable", Reason: strconv.Itoa(r.reads)}
 }
 
 func (r *askingReporter) ReportUpgradeClaim(_ context.Context, report nodeapi.UpgradeClaimRequest) (string, error) {
@@ -320,7 +325,7 @@ func (r *askingReporter) ReportUpgradeClaim(_ context.Context, report nodeapi.Up
 	r.at = append(r.at, time.Now())
 
 	if err := r.fail[n]; err != nil {
-		r.did = append(r.did, "report "+report.Answers+", failed")
+		r.did = append(r.did, "report "+report.Reason+" for "+report.Answers+", failed")
 
 		return "", err
 	}
@@ -330,7 +335,7 @@ func (r *askingReporter) ReportUpgradeClaim(_ context.Context, report nodeapi.Up
 		question = r.questions[n]
 	}
 
-	r.did = append(r.did, "report "+report.Answers+", asked "+question)
+	r.did = append(r.did, "report "+report.Reason+" for "+report.Answers+", asked "+question)
 
 	return question, nil
 }
@@ -365,15 +370,15 @@ func TestAQuestionIsAnsweredByAReadBegunAfterIt(t *testing.T) {
 		defer plane.mu.Unlock()
 
 		want := []string{
-			"read", "report , asked a", // 0 s, and the question answered at once
-			"read", "report a, asked a", // still asked, so again in two seconds
-			"read", "report a, asked b", // 2 s, a new one, answered at once
-			"read", "report b, asked ", // asked no more
-			"read", "report , asked ", // 32 s
-			"read", "report , asked c", // 62 s
-			"read", "report c, failed", // dropped, and reported again as any failure is
-			"read", "report , asked ", // 67 s
-			"read", "report , asked ", // 97 s
+			"read 1", "report 1 for , asked a", // 0 s, and the question answered at once
+			"read 2", "report 2 for a, asked a", // still asked, so again in two seconds
+			"read 3", "report 3 for a, asked b", // 2 s, a new one, answered at once
+			"read 4", "report 4 for b, asked ", // asked no more
+			"read 5", "report 5 for , asked ", // 32 s
+			"read 6", "report 6 for , asked c", // 62 s
+			"read 7", "report 7 for c, failed", // dropped, and reported again as any failure is
+			"read 8", "report 8 for , asked ", // 67 s
+			"read 9", "report 9 for , asked ", // 97 s
 		}
 		if !slices.Equal(plane.did, want) {
 			t.Fatalf("the loop did\n%q\nwant\n%q", plane.did, want)
@@ -384,6 +389,54 @@ func TestAQuestionIsAnsweredByAReadBegunAfterIt(t *testing.T) {
 			if got := plane.at[i].Sub(start); got != time.Duration(after)*time.Second {
 				t.Errorf("report %d came %s after the first, want %ds", i, got, after)
 			}
+		}
+	})
+}
+
+// expiringReporter keeps whether each report's time was already over as it was sent.
+type expiringReporter struct{ over []bool }
+
+func (r *expiringReporter) ReportUpgradeClaim(ctx context.Context, _ nodeapi.UpgradeClaimRequest) (string, error) {
+	r.over = append(r.over, ctx.Err() != nil)
+
+	return "", ctx.Err()
+}
+
+// A CLAIM HELD LONGER THAN AN INTERVAL AFTER ITS READ IS NEVER SENT (#2346): its report's time began
+// before the read, so a plane that dates a claim by its report's arrival takes no older one.
+func TestAReadThatOutlivesItsIntervalIsNotSent(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		plane := &expiringReporter{}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		slow := true
+
+		go func() {
+			defer close(done)
+
+			reportUpgradeClaim(ctx, plane, slog.New(slog.DiscardHandler), LoopOptions{
+				UpgradeClaimEvery: 30 * time.Second,
+				ReadUpgradeClaim: func() nodeapi.UpgradeClaimRequest {
+					if slow {
+						slow = false
+
+						time.Sleep(45 * time.Second)
+					}
+
+					return nodeapi.UpgradeClaimRequest{State: "none"}
+				},
+			})
+		}()
+
+		time.Sleep(52 * time.Second)
+		cancel()
+		<-done
+
+		if !slices.Equal(plane.over, []bool{true, false}) {
+			t.Errorf("reports whose time was over as they were sent: %v; want the paused one's, and not the next's",
+				plane.over)
 		}
 	})
 }

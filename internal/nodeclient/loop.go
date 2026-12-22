@@ -3405,10 +3405,12 @@ func reportUpgradeClaim(ctx context.Context, c upgradeClaimReporter, log *slog.L
 	question := ""
 
 	for {
+		// ITS DEADLINE BEGINS BEFORE ITS READ, so a claim read and then held longer than an
+		// interval, by a paused host or a slow read, is never sent: a plane below
+		// VersionClaimQuestion takes a report for one read within that time of its arrival.
+		reportCtx, cancel := context.WithTimeout(ctx, every)
 		report := opts.ReadUpgradeClaim()
 		report.Answers = question
-
-		reportCtx, cancel := context.WithTimeout(ctx, every)
 		next, err := c.ReportUpgradeClaim(reportCtx, report)
 		cancel()
 

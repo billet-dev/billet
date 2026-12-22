@@ -698,6 +698,69 @@ func TestOnceEC2WasAskedTheWakeIsKept(t *testing.T) {
 	}
 }
 
+// NOR WITH ITS WAKE GONE AS THE NODE'S LAST ANSWER WAS WAITED FOR (#2346): the wake is read once the
+// node has answered, right before EC2 is asked, which it then never is.
+func TestAWakeGoneDuringTheLastClaimStopsTheAsk(t *testing.T) {
+	t.Parallel()
+
+	r := newStopRig(t)
+	r.verdict()
+
+	asking := false
+	r.onAdvance = func(to string) { asking = asking || to == alloc.IdleStopStopAsked }
+	r.onSleep = func(time.Duration) {
+		if asking {
+			r.schedule = nil
+		}
+	}
+	r.s.once(t.Context())
+
+	if strings.Contains(r.said(), "stop i-") {
+		t.Errorf("EC2 was asked to stop a host whose wake was gone: %s", r.said())
+	}
+
+	r.undoneFor("the wake could not be read again")
+}
+
+// A NODE THAT CAN BE ASKED NOTHING IS NEVER CORDONED (#2346): one on an older wire can prove nothing,
+// so the stop begins nothing; and one that registers again, or on such a wire, as it is asked ends the
+// stop at once rather than holding its cordon for the whole wait.
+func TestANodeThatCannotBeAskedIsNotWaitedFor(t *testing.T) {
+	t.Parallel()
+
+	older := newStopRig(t)
+	older.verdict()
+	c := older.plane["host"]
+	c.Asked = false
+	older.plane["host"] = c
+	older.s.once(t.Context())
+
+	if got := older.said(); got != "exclusion, release" || older.record != nil {
+		t.Errorf("a stop of a node on an older wire did %q, recording %+v; want nothing begun", got, older.record)
+	}
+
+	for name, change := range map[string]func(c *nodeplane.Contact){
+		"registered again":          func(c *nodeplane.Contact) { c.Epoch++ },
+		"back on an older wire now": func(c *nodeplane.Contact) { c.Asked = false },
+	} {
+		r := newStopRig(t)
+		r.verdict()
+		r.claimReport = false
+		r.onSleep = func(time.Duration) {
+			c := r.plane["host"]
+			change(&c)
+			r.plane["host"] = c
+		}
+		r.s.once(t.Context())
+
+		if len(r.slept) != 1 {
+			t.Errorf("%s: the stop waited %v before it gave up, want one poll", name, r.slept)
+		}
+
+		r.undoneFor("the node registered again as the stop asked it for its host's upgrade claim")
+	}
+}
+
 // NO ASK WITHOUT ITS WAKE (#2256 part D): a wake gone or replaced between two asks of EC2 ends the
 // asking, since a host stopped with nothing to start it again stays stopped; what was asked already
 // still lands, the stop deleting nothing.

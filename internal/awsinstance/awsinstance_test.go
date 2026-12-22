@@ -89,12 +89,9 @@ func client(t *testing.T, f *fake) *Client {
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 
-	c := New("us-west-2", srv.URL+"/", awscreds.Static(awssig.Credentials{
+	return New("us-west-2", srv.URL+"/", awscreds.Static(awssig.Credentials{
 		AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: secret,
 	}), srv.Client())
-	c.sleep = func(context.Context, time.Duration) error { return nil }
-
-	return c
 }
 
 // A STOP ASKS FOR ONE INSTANCE, SIGNED FOR EC2, AND ANSWERS THE STATE EC2 SAYS IT MOVED TO.
@@ -181,40 +178,10 @@ func TestARefusalIsItsCodeAndNothingItWrote(t *testing.T) {
 	}
 }
 
-// A THROTTLE OR A 5XX IS ASKED AGAIN WITHIN ITS BOUND.
-func TestAThrottleIsAskedAgainWithinItsBound(t *testing.T) {
-	t.Parallel()
-
-	for name, first := range map[string]func(http.ResponseWriter){
-		"a throttle":     refuse(400, "RequestLimitExceeded"),
-		"a bare 429":     answer(http.StatusTooManyRequests, ""),
-		"a 500":          refuse(500, "InternalError"),
-		"an unknown 5xx": refuse(503, "Something.New"),
-	} {
-		f := &fake{answers: []func(http.ResponseWriter){first, stopping(instance, "stopping")}}
-
-		if got, err := client(t, f).Stop(t.Context(), instance); err != nil || got != "stopping" {
-			t.Errorf("%s, then a stop: %q, %v", name, got, err)
-		}
-
-		if n := f.count(); n != 2 {
-			t.Errorf("%s: asked %d times, want 2", name, n)
-		}
-	}
-
-	always := &fake{answers: []func(http.ResponseWriter){refuse(500, "InternalError")}}
-
-	if _, err := client(t, always).Stop(t.Context(), instance); err == nil {
-		t.Fatal("a stop never answered was taken as one")
-	}
-
-	if n := always.count(); n != 3 {
-		t.Errorf("asked %d times, want 3", n)
-	}
-}
-
-// A THROTTLE WHOSE BODY BREAKS OFF IS STILL A THROTTLE, asked again.
-func TestAThrottleWhoseBodyBreaksOffIsAskedAgain(t *testing.T) {
+// A STOP IS ONE REQUEST (#2346), whatever EC2 answers it: a throttle, a 5xx, or one whose body breaks
+// off, is its status and never asked again here, since what made the host safe to stop was proved for
+// the one.
+func TestAStopIsOneRequest(t *testing.T) {
 	t.Parallel()
 
 	broken := func(w http.ResponseWriter) {
@@ -229,14 +196,26 @@ func TestAThrottleWhoseBodyBreaksOffIsAskedAgain(t *testing.T) {
 		}
 	}
 
-	f := &fake{answers: []func(http.ResponseWriter){broken, stopping(instance, "stopping")}}
+	for name, c := range map[string]struct {
+		first  func(http.ResponseWriter)
+		status int
+	}{
+		"a throttle":            {refuse(400, "RequestLimitExceeded"), 400},
+		"a bare 429":            {answer(http.StatusTooManyRequests, ""), 429},
+		"a 500":                 {refuse(500, "InternalError"), 500},
+		"an unknown 5xx":        {refuse(503, "Something.New"), 503},
+		"a body that broke off": {broken, 503},
+	} {
+		f := &fake{answers: []func(http.ResponseWriter){c.first, stopping(instance, "stopping")}}
 
-	if got, err := client(t, f).Stop(t.Context(), instance); err != nil || got != "stopping" {
-		t.Fatalf("a 503 whose body broke off, then a stop: %q, %v", got, err)
-	}
+		var refused *APIError
+		if got, err := client(t, f).Stop(t.Context(), instance); !errors.As(err, &refused) || refused.Status != c.status {
+			t.Errorf("%s: %q, %v; want refused with %d", name, got, err, c.status)
+		}
 
-	if n := f.count(); n != 2 {
-		t.Errorf("asked %d times, want 2", n)
+		if n := f.count(); n != 1 {
+			t.Errorf("%s: asked %d times, want once", name, n)
+		}
 	}
 }
 

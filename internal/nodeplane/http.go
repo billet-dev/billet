@@ -485,8 +485,8 @@ func Handler(log *slog.Logger, p *Plane, store LeaseStore, jit JITSource, opts .
 	// forNewWork, BECAUSE A SUPERSEDED PROCESS'S WORD ON ITS WORKSPACES' RULES would be taken as its
 	// replacement's (#1484).
 	mux.HandleFunc("POST /v1/nodes/{node}/workspace-egress", h.forNewWork(h.workspaceEgress))
-	// ITS ARRIVAL READ FIRST, before the guard takes the plane's lock: a claim is stamped with when
-	// it reached the plane, whatever it waited on after (#2256).
+	// WHEN IT ARRIVES PROVES NOTHING of when its claim was read: only the question it answers does
+	// (AskClaim, #2346).
 	mux.HandleFunc("POST /v1/nodes/{node}/upgrade-claim", h.forNewWork(h.upgradeClaim))
 
 	if h.routes != nil {

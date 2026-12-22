@@ -43,11 +43,6 @@ const (
 	timeout = 30 * time.Second
 	// maxBody bounds what is read back: one instance's state change.
 	maxBody = 64 << 10
-	// maxAttempts bounds how many times a stop is issued on a throttle or a 5xx. A stop of an
-	// instance already stopping or stopped answers its state, so asking again does nothing
-	// a first stop did not.
-	maxAttempts = 3
-
 	// ActionStop is the one action this client calls.
 	ActionStop = "ec2:StopInstances"
 )
@@ -125,7 +120,6 @@ type Client struct {
 	// source holds.
 	credentials func(context.Context) (awssig.Credentials, error)
 	clock       func() time.Time
-	sleep       func(context.Context, time.Duration) error
 }
 
 // New builds a client for region; an empty endpoint is the regional one.
@@ -155,18 +149,7 @@ func New(region, endpoint string, creds awscreds.Source, httpClient *http.Client
 		endpoint = Endpoint(region)
 	}
 
-	return &Client{http: &hc, endpoint: endpoint, region: region, credentials: creds.Credentials, clock: time.Now,
-		sleep: func(ctx context.Context, d time.Duration) error {
-			t := time.NewTimer(d)
-			defer t.Stop()
-
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-t.C:
-				return nil
-			}
-		}}
+	return &Client{http: &hc, endpoint: endpoint, region: region, credentials: creds.Credentials, clock: time.Now}
 }
 
 // String names the client by its endpoint.
@@ -181,41 +164,26 @@ func (c Client) Format(f fmt.State, _ rune) { fmt.Fprint(f, c.String()) }
 // LogValue is the slog-safe rendering.
 func (c Client) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
-// Stop asks EC2 to stop instance, answering the state EC2 says it moved to.
+// Stop asks EC2 once to stop instance, answering the state EC2 says it moved to. NEVER AGAIN OF ITS
+// OWN ACCORD, on a throttle or a 5xx either: what made the host safe to stop is proved for one
+// request, so asking again is the caller's, which proves it again first (#2346).
 func (c *Client) Stop(ctx context.Context, instance string) (string, error) {
 	if !idRe.MatchString(instance) {
 		return "", ErrBadID
 	}
 
 	form := url.Values{"Action": {"StopInstances"}, "Version": {version}, "InstanceId.1": {instance}}
-	body := []byte(form.Encode())
 
-	var lastErr error
+	answer, refused, err := c.once(ctx, []byte(form.Encode()))
 
-	for attempt := range maxAttempts {
-		if attempt > 0 {
-			if err := c.sleep(ctx, time.Duration(attempt)*time.Second); err != nil {
-				return "", err
-			}
-		}
-
-		status, answer, apiErr, err := c.once(ctx, body)
-		if err != nil {
-			return "", err
-		}
-
-		if apiErr == nil {
-			return stoppedState(answer, instance)
-		}
-
-		if status < 500 && status != http.StatusTooManyRequests && apiErr.Code != ErrThrottled.Code {
-			return "", apiErr
-		}
-
-		lastErr = apiErr
+	switch {
+	case err != nil:
+		return "", err
+	case refused != nil:
+		return "", refused
 	}
 
-	return "", lastErr
+	return stoppedState(answer, instance)
 }
 
 // stoppedState reads the state answer gives instance, which must be the one instance asked.
@@ -243,11 +211,11 @@ func stoppedState(answer []byte, instance string) (string, error) {
 	}
 }
 
-// once is one signed request: its status, and its body or, for a refusal, its code.
-func (c *Client) once(ctx context.Context, body []byte) (int, []byte, *APIError, error) {
+// once is one signed request: its body or, for a refusal, its status and code.
+func (c *Client) once(ctx context.Context, body []byte) ([]byte, *APIError, error) {
 	creds, err := c.credentials(ctx)
 	if err != nil {
-		return 0, nil, nil, credentialFailure(err)
+		return nil, nil, credentialFailure(err)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -256,31 +224,31 @@ func (c *Client) once(ctx context.Context, body []byte) (int, []byte, *APIError,
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
 		// FIXED WORDS: the error quotes the URL, an endpoint a caller chose among it.
-		return 0, nil, nil, errors.New("awsinstance: the request could not be built")
+		return nil, nil, errors.New("awsinstance: the request could not be built")
 	}
 
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
 	req.ContentLength = int64(len(body))
 
 	if err := awssig.Sign(req, body, creds, c.region, service, c.clock()); err != nil {
-		return 0, nil, nil, fmt.Errorf("awsinstance: sign: %w", err)
+		return nil, nil, fmt.Errorf("awsinstance: sign: %w", err)
 	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, nil, nil, transportFailure(ctx, err)
+		return nil, nil, transportFailure(ctx, err)
 	}
 
 	defer func() { _ = resp.Body.Close() }()
 
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
-		// A REFUSAL WHOSE BODY BROKE OFF IS STILL ITS STATUS, a 429 or a 5xx asked again.
+		// A REFUSAL WHOSE BODY BROKE OFF IS STILL ITS STATUS.
 		if resp.StatusCode >= 300 && ctx.Err() == nil {
-			return resp.StatusCode, nil, &APIError{Status: resp.StatusCode}, nil
+			return nil, &APIError{Status: resp.StatusCode}, nil
 		}
 
-		return 0, nil, nil, transportFailure(ctx, err)
+		return nil, nil, transportFailure(ctx, err)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -288,14 +256,14 @@ func (c *Client) once(ctx context.Context, body []byte) (int, []byte, *APIError,
 			answer = nil
 		}
 
-		return resp.StatusCode, nil, &APIError{Status: resp.StatusCode, Code: errorCode(answer)}, nil
+		return nil, &APIError{Status: resp.StatusCode, Code: errorCode(answer)}, nil
 	}
 
 	if len(answer) > maxBody {
-		return 0, nil, nil, ErrBadAnswer
+		return nil, nil, ErrBadAnswer
 	}
 
-	return resp.StatusCode, answer, nil, nil
+	return answer, nil, nil
 }
 
 // errorCode is a refusal's code from EC2's error document, kept only when billet knows it.

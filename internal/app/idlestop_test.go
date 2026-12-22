@@ -71,7 +71,7 @@ func (f fakePlane) ContactOf(name string) (nodeplane.Contact, bool) {
 
 // inContact is a node the plane holds at epoch, heard from lately, running nothing.
 func inContact(epoch int64) nodeplane.Contact {
-	return nodeplane.Contact{Epoch: epoch, InContact: true, RunsNothing: true, Alone: true}
+	return nodeplane.Contact{Epoch: epoch, InContact: true, RunsNothing: true, Alone: true, Asked: true}
 }
 
 var idleNow = time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
