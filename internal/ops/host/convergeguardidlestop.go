@@ -80,7 +80,7 @@ func idleStopRefusal() (string, bool) {
 }
 
 // uptimeShape is the kernel's uptime: seconds and hundredths, and no other form a duration takes.
-var uptimeShape = regexp.MustCompile(`^[0-9]+\.[0-9]{2}$`)
+var uptimeShape = regexp.MustCompile(`^\d+\.\d{2}$`)
 
 // uptime is how long this host has been up, as the kernel says.
 func uptime() (time.Duration, error) {
