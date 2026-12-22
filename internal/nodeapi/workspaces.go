@@ -286,7 +286,8 @@ type WorkspaceCommand struct {
 	KeepVolume bool `json:"keep_volume,omitempty"`
 	// Store is the store a workspace's checkout is in, ceph:<fsid>/<pool>, on its start
 	// and its discard from VersionWorkspaceStore (#1085): a node on another refuses
-	// either.
+	// either. On a golden's build, share, fetch and fingerprint, and a browser session's start, the store the golden is in
+	// (#2397), which a node binds each to; a node from before ignores it and answers as it did.
 	Store string `json:"store,omitempty"`
 	// RootHeld, from VersionGoldenRootHold, says a golden build's node holds its root to RootReserved bytes and
 	// to the store Store names, refusing before anything is cloned a root past it or another store (#516 stage

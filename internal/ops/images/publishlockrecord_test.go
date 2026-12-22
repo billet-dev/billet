@@ -17,6 +17,7 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/imageaccept"
 	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
@@ -378,5 +379,56 @@ func TestARecordThatCannotBeWrittenIsSaid(t *testing.T) {
 
 	if err := w.record(deadCookie); err == nil || !strings.Contains(out.String(), "is not recorded") {
 		t.Errorf("a record that could not be written answered %v and said %q; want it refused and said", err, out.String())
+	}
+}
+
+// A PULL WHOSE STORE CANNOT BE BOUND SWEEPS NOTHING AND IMPORTS NOTHING, OF ANY SCHEMA (#2397): on a node that has
+// not registered, which alone goes on past it, the kernel alone is installed, as the answer a first pull is for;
+// no dead process's lock is removed of a store it could not bind to, and its record is kept. Not parallel: the
+// recorder is the process's.
+func TestAPullWhoseStoreCannotBeBoundSweepsAndImportsNothing(t *testing.T) {
+	f := newPullFixture(t)
+	f.publisher.pinErr = errors.New("ceph: read the monitor map: timed out")
+
+	usePullSeams(t, f.publisher, durablefile.Installer{}, currentRunner)
+
+	cfg, err := config.Load(f.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := publishLockRecordsDir(cfg)
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	dead := writeRecord(t, dir, "pull-killed.1.record", publishLockRecord{Cookie: deadCookie})
+
+	// A NODE THAT HAS NOT REGISTERED, the one a first pull goes on past a store it cannot bind for.
+	if err := imageaccept.Remove(filepath.Join(filepath.Dir(f.cfgPath), "node")); err != nil {
+		t.Fatal(err)
+	}
+
+	err = f.pull(t)
+	if cli.ExitStatus(err) != 2 {
+		t.Fatalf("a pull whose store cannot be bound answered %v, want the kernel-only answer (exit 2)", err)
+	}
+
+	f.publisher.mu.Lock()
+	seen, removed := len(f.publisher.seen), slices.Clone(f.publisher.deadRemoved)
+	f.publisher.mu.Unlock()
+
+	if seen != 0 || len(removed) != 0 {
+		t.Errorf("the pull imported %d and removed the dead locks %q, want nothing of either", seen, removed)
+	}
+
+	if _, err := os.Lstat(dead); err != nil {
+		t.Errorf("the dead process's record was not kept: %v", err)
+	}
+
+	kernel := filepath.Join(f.kernelDir, kernelFileName(f.manifest))
+	if info, err := os.Stat(kernel); err != nil || info.Size() == 0 {
+		t.Errorf("the kernel %s is not installed: %v", kernel, err)
 	}
 }

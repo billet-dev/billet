@@ -2063,8 +2063,9 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 		// restored by every host of its store and not only where a copy is.
 		if !g.Shared && g.State == workspace.GoldenPublished {
 			if _, ok := c.wire.WorkspaceTargetOf(g.Node); ok {
+				// IN THE STORE ITS DISK WAS RECORDED IN (#2397), which a node on another refuses.
 				res, _, err := c.Ask(ctx, g.Node, nodeapi.CommandGoldenShare, nodeapi.WorkspaceCommand{
-					Snapshot: g.Snapshot, Golden: goldenEvidence(*g),
+					Snapshot: g.Snapshot, Golden: goldenEvidence(*g), Store: g.StoreID,
 				}, nodeplane.WorkspaceDispatch{})
 				if err == nil && res.OK {
 					errs = append(errs, c.alloc.MarkGoldenShared(ctx, g.ID))
@@ -2085,11 +2086,20 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 		}
 
 		// A RUNNER GOLDEN'S HOSTS ARE THOSE HOLDING ITS COPY (#939), which the runner-goldens loop puts
-		// only on its tier's hosts, whether or not they run workspaces.
-		var copies map[string]workspace.CopyState
+		// only on its tier's hosts, whether or not they run workspaces; and, once it is shared, those of its tier
+		// that could be given one, since a host of another kernel refuses the copy and would never be asked (#2397).
+		// No other host of its store: one without the tier's image could not answer, and would be asked every pass.
+		var (
+			copies map[string]workspace.CopyState
+			tier   map[string]bool
+		)
 
 		if g.Kind == workspace.GoldenRunner {
-			if copies, err = c.alloc.GoldenCopies(ctx, g.ID); err != nil {
+			if copies, err = c.alloc.GoldenCopies(ctx, g.ID); err == nil && g.Shared {
+				tier, err = c.alloc.RunnerGoldenHosts(ctx, *g)
+			}
+
+			if err != nil {
 				errs = append(errs, err)
 
 				continue
@@ -2106,7 +2116,8 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 			case workspace.GoldenBrowser:
 				restores = n.Browsers && n.Wire >= nodeapi.VersionBrowserSessions
 			case workspace.GoldenRunner:
-				restores = copies[n.Name] == workspace.CopyPresent
+				restores = copies[n.Name] == workspace.CopyPresent ||
+					tier[n.Name] && n.Wire >= nodeapi.RunnerGoldenWire(g.RootDisk)
 			}
 
 			if !restores || n.Store != g.StoreID || n.Provider != g.Provider || n.Wire < nodeapi.VersionWorkspaces {
@@ -2129,7 +2140,9 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 				continue
 			}
 
-			ask := nodeapi.WorkspaceCommand{Image: g.Image}
+			// OF THE STORE THE GOLDEN IS IN (#2397), which a node on another refuses rather than answer the kernel
+			// another cluster pairs with the image, recorded and never asked again.
+			ask := nodeapi.WorkspaceCommand{Image: g.Image, Store: g.StoreID}
 			fence := nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation}
 
 			// AND OF THE PROCESS THAT TAKES IT, not only the registration read above.

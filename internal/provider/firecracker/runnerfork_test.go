@@ -2347,6 +2347,15 @@ func TestARunnersForkOfAnAliasIsRefusedStaleOnlyWhereItsGenerationMoved(t *testi
 				t.Fatalf("a fork whose alias could not be resolved = %v, want that error, never released", err)
 			}
 
+			// RESOLVED BOUND TO THE STORE THE FORK'S CLONE IS MADE IN (#2397).
+			h.disk.mu.Lock()
+			resolves := slices.Clone(h.disk.resolveStores)
+			h.disk.mu.Unlock()
+
+			if isAlias(tc.image) && (len(resolves) == 0 || resolves[0] == "") {
+				t.Errorf("the fork's alias was resolved bound to %v, want its first resolve bound", resolves)
+			}
+
 			// THE ALIAS ITSELF IS RESOLVED, under this billet's guest contract, as a cold launch of the tier
 			// resolves it, so the check was reached and asked the right question.
 			h.disk.mu.Lock()

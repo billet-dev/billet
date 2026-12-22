@@ -226,6 +226,7 @@ func (r *RunnerGoldens) Pass(ctx context.Context) error {
 	}
 
 	view.stores = make(map[string]string, len(nodes))
+
 	for _, n := range nodes {
 		view.stores[n.Name] = n.Store
 	}
@@ -277,7 +278,7 @@ func (r *RunnerGoldens) keep(ctx context.Context, t *config.Tier, view goldensVi
 	scope := workspace.RunnerScope(t.Label)
 	image := t.ImageFor(config.ProviderFirecracker)
 
-	own := func(g *workspace.Golden) bool { return runnerGoldenOf(t, g) }
+	own := func(g *workspace.Golden) bool { return alloc.RunnerGoldenOf(t, g) }
 
 	// THE NEWEST PUBLISHED OF ITS OWN, published goldens read oldest first.
 	var current *workspace.Golden
@@ -460,46 +461,51 @@ func (r *RunnerGoldens) copy(ctx context.Context, t *config.Tier, g *workspace.G
 // each is another than its own, as alloc.goldenStale judges a repository's golden (#1678). One whose
 // fingerprint is not recorded yet (a node restarted and not yet asked again) is could-not-tell, which keeps
 // it, as does a read that failed and a tier none of whose hosts holds a copy.
+// Read in one snapshot, so a host registered again meanwhile is never judged by two registrations (#2397).
 func (r *RunnerGoldens) unrestorable(ctx context.Context, t *config.Tier, g *workspace.Golden) bool {
-	nodes, err := r.alloc.TierNodes(ctx, *t)
-	if err != nil {
-		return false
-	}
+	now, hosts, err := r.alloc.GoldenHosts(ctx, *t, g.ID)
 
-	copies, err := r.alloc.GoldenCopies(ctx, g.ID)
-	if err != nil {
-		return false
-	}
+	return err == nil && replacementMends(&now, hosts)
+}
 
-	fingerprints, err := r.alloc.NodeFingerprints(ctx, g.FingerprintKey())
-	if err != nil {
-		return false
-	}
+// replacementMends says whether none of hosts restores g and a replacement would be restored by one (#2397).
+//
+// A holder on another store than g's restores it no more, its launches delivered without it, nor does one of another
+// fingerprint; one that names no store, or whose fingerprint is not recorded, is could-not-tell and keeps g. A holder
+// below g's wire (nodeapi.RunnerGoldenWire), or too small for one of the tier's runners, restores neither g nor what
+// replaces it, whatever else is recorded of it:
+// where that is all that holds g, a replacement mends only where a host at the wire could build one and g never
+// reaches it, being in another store or unshared.
+func replacementMends(g *workspace.Golden, hosts []alloc.GoldenHost) bool {
+	var held, mended, reachable, builder bool
 
-	var holders int
+	for i := range hosts {
+		h := &hosts[i]
+		present := h.Copy == workspace.CopyPresent
 
-	for _, node := range nodes {
-		if copies[node] != workspace.CopyPresent {
+		if !h.Fits || h.Wire < nodeapi.RunnerGoldenWire(g.RootDisk) {
+			held = held || present
+
 			continue
 		}
 
-		holders++
+		another := h.Store != "" && h.Store != g.StoreID
+		rekeyed := h.Fingerprint != "" && h.Fingerprint != g.Evidence.Fingerprint
 
-		if f, ok := fingerprints[node]; !ok || f == g.Evidence.Fingerprint {
+		switch {
+		case present && !another && !rekeyed:
 			return false
+		case present:
+			mended = true
+		case !another && !rekeyed && g.Shared:
+			// ONE THE GOLDEN IS STILL TO BE COPIED TO, or that names no store.
+			reachable = true
+		case h.Builds && h.Store != "":
+			builder = true
 		}
 	}
 
-	return holders > 0
-}
-
-// runnerGoldenOf says whether g is t's own runner golden: its image, its shape and its root's size
-// (#1895) as the configuration says now. A golden of another is never restored for it, and is retired
-// once one of the tier's is published.
-func runnerGoldenOf(t *config.Tier, g *workspace.Golden) bool {
-	return g.Kind == workspace.GoldenRunner && g.Scope == workspace.RunnerScope(t.Label) &&
-		g.Image == t.ImageFor(config.ProviderFirecracker) && g.VCPU == t.VCPU && g.Memory == t.Memory &&
-		g.RootDisk == t.Disk
+	return mended || (held && builder && !reachable)
 }
 
 // RunnerGoldenFor is what a launch of a tier's runner on a host names as its golden (#939): the newest
@@ -508,14 +514,15 @@ func runnerGoldenOf(t *config.Tier, g *workspace.Golden) bool {
 // present copy of it and, under its current registration, a fingerprint for it that is the golden's,
 // as a workspace is placed (#508). None, for a tier that starts cold, or where the host holds no copy
 // or its fingerprint is unknown or another, boots the runner cold; a read that failed is returned, and
-// its launch boots cold too, since a cold start is always safe.
+// its launch boots cold too, since a cold start is always safe. With it, the store the golden is in, which the
+// plane holds the process that takes the launch to (#2397): these reads are of whatever was registered then.
 func RunnerGoldenFor(a *alloc.Allocator) func(ctx context.Context, t config.Tier, node string, vcpu int,
-	memory config.ByteSize) (*nodeapi.RunnerGolden, error) {
+	memory config.ByteSize) (*nodeapi.RunnerGolden, string, error) {
 	return func(ctx context.Context, t config.Tier, node string, vcpu int, memory config.ByteSize) (
-		*nodeapi.RunnerGolden, error,
+		*nodeapi.RunnerGolden, string, error,
 	) {
 		if !t.Forks() {
-			return nil, nil
+			return nil, "", nil
 		}
 
 		// THE LEASE'S SHAPE, which the node restores the golden at and the golden must have been
@@ -524,7 +531,7 @@ func RunnerGoldenFor(a *alloc.Allocator) func(ctx context.Context, t config.Tier
 
 		published, err := a.PublishedGoldens(ctx)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		// THE NEWEST OF ITS OWN, published goldens read oldest first; only it, since the loop retires
@@ -532,34 +539,34 @@ func RunnerGoldenFor(a *alloc.Allocator) func(ctx context.Context, t config.Tier
 		var current *workspace.Golden
 
 		for i := range published {
-			if runnerGoldenOf(&t, &published[i]) {
+			if alloc.RunnerGoldenOf(&t, &published[i]) {
 				current = &published[i]
 			}
 		}
 
 		if current == nil {
-			return nil, nil
+			return nil, "", nil
 		}
 
 		copies, err := a.GoldenCopies(ctx, current.ID)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		if copies[node] != workspace.CopyPresent {
-			return nil, nil
+			return nil, "", nil
 		}
 
 		fingerprints, err := a.NodeFingerprints(ctx, current.FingerprintKey())
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		if f, ok := fingerprints[node]; !ok || f != current.Evidence.Fingerprint {
-			return nil, nil
+			return nil, "", nil
 		}
 
 		return &nodeapi.RunnerGolden{ID: current.ID, Snapshot: current.Snapshot, Evidence: *goldenEvidence(*current)},
-			nil
+			current.StoreID, nil
 	}
 }
