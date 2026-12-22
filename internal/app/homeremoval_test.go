@@ -2732,6 +2732,8 @@ func TestTheControllersHomesClientIsItsEdges(t *testing.T) {
 		{"controlplane.go", "func (cp *ControlPlane) BecomeController(",
 			"NewCephFSHomes(*cp.cfg.Server.Workspaces.Homes.CephFS, cp.deployment)"},
 		{"controlplane.go", "func (c *Controller) Schedule(", "c.homes, cp.workspacesKick"},
+		{"workspaces.go", "func newWorkspaceController(", "homes, err := cephHomes.client()\n\t\tif err != nil {\n" +
+			"\t\t\treturn nil, err\n\t\t}\n\n\t\topts = append(opts, workspacectl.WithHomes(homes))"},
 		{"edge.go", "func (c *Controller) ServeEdge(", "book: book}, c.homes,"},
 		{"edge.go", "func serveEdge(", "return homes.client()"},
 	} {
