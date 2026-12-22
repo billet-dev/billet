@@ -130,6 +130,9 @@ type operatorServer struct {
 	// homes is what the socket reads of the ledger and the homes' file system for an EFS home's
 	// emptying, nil where this control plane's homes are not EFS.
 	homes *operatorHomes
+	// removals is what the socket confirms a CephFS home's removal from (#2295), nil where this control plane's
+	// homes are not cephfs.
+	removals *operatorRemovals
 	// clock is the time an emptying's window is held to, the wall clock where nil.
 	clock func() time.Time
 }
@@ -174,6 +177,8 @@ func serveOperatorOn(ctx context.Context, cfg *config.Config, ln *peerListener, 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+operatorLogPath, server.readLog)
 	mux.HandleFunc("POST "+operatorHomeEmptyPath, server.emptyHome)
+	mux.HandleFunc("GET "+operatorRemovalPath, server.removalReady)
+	mux.HandleFunc("POST "+operatorRemovalPath, server.confirmRemoval)
 
 	mux.HandleFunc("POST "+operatorAttachExitPath, server.shellExited)
 

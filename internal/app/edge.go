@@ -111,7 +111,8 @@ func (c *Controller) ServeEdge(ctx context.Context, wire *ServingWire) (*Serving
 	}
 
 	served, err := serveEdge(ctx, cp.cfg, cp.allocator, plane, cp.steering, os.Getenv, slog.Default(),
-		c.loops.Background, observer, edgeTerminals{targets: cp.targets, book: book}, cp.dev)
+		c.loops.Background, observer, edgeTerminals{targets: cp.targets, book: book}, c.homes,
+		cp.dev)
 	if err != nil {
 		slog.Error("the edge is not served: sign-in and the API are unavailable until it is fixed and the "+
 			"control plane restarted", "error", err)
@@ -157,7 +158,8 @@ func edgeForApplicationsAlone(cfg *config.Config) bool {
 // and its loops through background until their context ends.
 func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 	steering Steering, getenv func(string) string, log *slog.Logger, background func(string, func(context.Context)),
-	observer edge.PreviewObserver, terminals edgeTerminals, applicationsOnly bool,
+	observer edge.PreviewObserver, terminals edgeTerminals, homes *controllerHomes,
+	applicationsOnly bool,
 ) (*ServingEdge, error) {
 	e := cfg.Server.Edge
 	bound := steering.EdgeListener
@@ -176,6 +178,16 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	opts, served, workspaces, err := edgeOptions(cfg, a, plane, steering, getenv, log, decides)
 	if err != nil {
 		return nil, err
+	}
+
+	// WHERE AN OWNER'S HOME IS, read through the controller's own client (#2292), set before anything is served; NO
+	// RESOLVER WHERE THE DEPLOYMENT KEEPS NO HOMES, which the edge answers as not offered.
+	if cfg.HomesBackend() != "" {
+		if workspaces.homeTarget, err = ownerHomeTarget(cfg, func() (cephFSHomeReader, error) {
+			return homes.client()
+		}); err != nil {
+			return nil, err
+		}
 	}
 
 	// A DEVELOPER'S EDGE IS APPLICATIONS' ALONE (#1031), AND SO IS A DEPLOYMENT'S THAT SERVES NO
@@ -448,13 +460,7 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 	// A PERSON'S OWN WORKSPACES, through a request side of the edge's own: the edge
 	// is served before scheduling, and a request is a ledger write the controller's
 	// reconciler carries out (#517).
-	// THE IDENTITY THE CONTROLLER CLAIMED THE LEDGER AS, which an owner's home is named from (#2278).
-	var deployment string
-	if plane != nil {
-		deployment = plane.Deployment()
-	}
-
-	workspaces, err := newEdgeWorkspaces(cfg, a, deployment, steering.Workspaces)
+	workspaces, err := newEdgeWorkspaces(cfg, a, steering.Workspaces)
 	if err != nil {
 		return edge.Options{}, nil, nil, err
 	}

@@ -213,6 +213,14 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 			"`%s` says whether it is still open, and `%s` records an open one done: %w",
 			*org, *user, removal.ID, listCommand(*cfgPath, *org, *user), resumeCommand(*cfgPath, *org, *user, removal.ID),
 			err)
+	case errors.Is(err, alloc.ErrRemovalNotTheControllers):
+		// NEVER THIS LEDGER'S ID TO RESUME, nor that the owner's workspaces are held: the live ledger may have no
+		// such removal.
+		return fmt.Errorf("removal %s of owner %d/%d's home was not carried out. This command's ledger holds it and "+
+			"the active controller's does not hold the same: either server.state in %s reaches another ledger, a copy "+
+			"or a restored one, or the removal moved while this ran. See that server.state names the ledger the "+
+			"control plane serves, read what that one holds with `%s`, and go on only with a removal it lists: %w",
+			removal.ID, *org, *user, *cfgPath, listCommand(*cfgPath, *org, *user), err)
 	case err != nil && removal.ID != "":
 		return fmt.Errorf("removal %s of owner %d/%d's home is open, and nothing is reported removed; no "+
 			"workspace of theirs is created there while it is open. Run `%s`, which goes on from where it was and "+

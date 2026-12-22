@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -997,9 +998,16 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	owner, held := liveOwner(t), liveOwner(t)
 	holdLiveHome(t, ctl, a, held)
 
-	if _, err := db.ClaimController(t.Context(), "live-cephfs-removal", deployment); err != nil {
+	claim, err := db.ClaimController(t.Context(), "live-cephfs-removal", deployment)
+	if err != nil {
 		t.Fatalf("claim the controller: %v", err)
 	}
+
+	// THE CONTROLLER'S OPERATOR SOCKET, which the command asks to confirm its removal (#2295).
+	discard := slog.New(slog.DiscardHandler)
+	serveSocketOf(t, cfg, &operatorServer{jobs: unanswering{}, log: discard,
+		book:     newAttachSessions(unanswering{}, discard),
+		removals: &operatorRemovals{ledger: a, epoch: claim.Epoch, deployment: deployment}})
 
 	t.Logf("this run is deployment %s, owner %d/%d, held owner %d/%d", deployment, owner.Org, owner.User, held.Org,
 		held.User)
@@ -1010,6 +1018,10 @@ func TestLiveACephFSHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	}
 	// CLOSED LAST, after the cleanup registered below: Close removes the pinned ceph.conf every command names.
 	t.Cleanup(homes.Close)
+
+	// THE ONLY TWO HOMES THIS RUN REMOVES, named before either is made.
+	t.Logf("HOMES OF THIS RUN in %s/%s: %s %s", cephCfg.FS, cephCfg.Group, homes.homes.Name(owner),
+		homes.homes.Name(held))
 
 	remover, ok := homes.homes.(homeRemoverClient)
 

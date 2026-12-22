@@ -2,6 +2,6 @@
   "outcome": "refused",
   "reason": "idle-stop",
   "shape": "none",
-  "why": "the server records an idle stop in /var/lib/billet/server, which may yet stop this host; no guard is held",
-  "next": "wait for the server to settle it (its log, loop=\"idle stop\", says when the host's record is removed), or, with the server stopped and no stop of EC2's still to land (none was asked, or the host has stopped and started since), remove /var/lib/billet/server/idle-stop.json"
+  "why": "the server records an idle stop in /var/lib/billet/idle-stop, which may yet stop this host; no guard is held",
+  "next": "wait for the server to settle it (its log, loop=\"idle stop\", says when the host's record is removed), or, with the server stopped and no stop of EC2's still to land (none was asked, or the host has stopped and started since), remove /var/lib/billet/idle-stop/idle-stop.json"
 }

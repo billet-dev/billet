@@ -180,18 +180,19 @@ func (s *idleStopper) once(ctx context.Context) bool {
 }
 
 // askable says the judged node can be asked to read its host's upgrade claim again, before anything is
-// cordoned for a stop: one on an older wire can never prove its host free. NO TRY IS CHARGED where it
-// cannot, nor where a busy plane gives no word: nothing was begun, so the next judgement asks again.
+// cordoned for a stop: one on an older wire can never prove its host free, and one registered again since
+// it was judged, or registering now, is another registration's answer. NO TRY IS CHARGED where it cannot, nor where a busy
+// plane gives no word: nothing was begun, so the next judgement asks again.
 func (s *idleStopper) askable() bool {
 	c, held := s.judge.plane.ContactOf(s.judge.node)
-	if held && c.Asked {
+	if held && c.Asked && c.InContact && c.Epoch == s.judge.nodeEpoch {
 		s.saidUnaskable = false
 
 		return true
 	}
 
 	// SAID ONCE while it lasts, since it is judged every half minute.
-	if held && !s.saidUnaskable {
+	if held && !c.Asked && !s.saidUnaskable {
 		s.saidUnaskable = true
 		s.log.Warn("the deployment is idle, but its node is on a release that cannot be asked to read its host's "+
 			"upgrade claim again; the host stays up until the node is upgraded", "node", s.judge.node)
@@ -902,10 +903,11 @@ type idleMarks interface {
 	Read() (idlestopmark.Mark, bool, error)
 }
 
-// dirMarks keeps the record in the controller's identity directory.
-type dirMarks struct{ dir string }
+// dirMarks keeps the record in a directory of its own (idlestopmark.Dir), and writes one only while
+// that is on root's filesystem.
+type dirMarks struct{ dir, root string }
 
-// noMarks is a controller whose identity directory is not the one the converge guard reads, which
+// noMarks is a controller whose identity directory is not the packaged server's, which
 // takes no stop (idleStopRefusal) and keeps no record: nothing at the record's name there is billet's.
 type noMarks struct{}
 
@@ -920,10 +922,17 @@ func marksFor(dir string) idleMarks {
 		return noMarks{}
 	}
 
-	return dirMarks{dir: idlestopmark.Dir}
+	return dirMarks{dir: idlestopmark.Dir, root: "/"}
 }
 
-func (d dirMarks) Write(m idlestopmark.Mark) error        { return idlestopmark.Write(d.dir, m) }
+func (d dirMarks) Write(m idlestopmark.Mark) error {
+	if err := idlestopmark.OnFilesystemOf(d.root, d.dir); err != nil {
+		return err
+	}
+
+	return idlestopmark.Write(d.dir, m)
+}
+
 func (d dirMarks) Remove() error                          { return idlestopmark.Remove(d.dir) }
 func (d dirMarks) Flush() error                           { return idlestopmark.Flush(d.dir) }
 func (d dirMarks) Read() (idlestopmark.Mark, bool, error) { return idlestopmark.Read(d.dir) }
