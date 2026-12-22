@@ -220,7 +220,7 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 	// AFTER THE STACK'S OWN TEARDOWN, so registered before it: the VMMs, then what they mapped, then the goldens
 	// their roots read.
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 3*time.Minute)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 15*time.Minute)
 		defer cancel()
 
 		var mine []string

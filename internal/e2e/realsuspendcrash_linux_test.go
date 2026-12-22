@@ -1412,8 +1412,9 @@ func purgeSuspended(t *testing.T, ctx context.Context, env realWorkspaceHost, na
 		var entries []struct{ ID, Name string }
 		if json.Unmarshal(out, &entries) == nil {
 			for _, e := range entries {
-				if e.Name == name {
-					env.tidy(t, ctx, "trash", "restore", env.ceph.CachePool+"/"+e.ID)
+				// NOT RESTORED, so an image of that name in the pool is not this one: left, and said.
+				if e.Name == name && !env.tidy(t, ctx, "trash", "restore", env.ceph.CachePool+"/"+e.ID) {
+					return
 				}
 			}
 		}
