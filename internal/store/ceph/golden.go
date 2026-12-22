@@ -1328,10 +1328,10 @@ func goldenTrashName(name string) bool {
 	return ok && suffix == ""
 }
 
-// ReachedFSID is the id of the cluster c's configuration reaches now, whichever it is: held to no store, so it says
+// ReachedFSID is the id of the cluster c's configuration reaches now, whichever it is: held to no store, nor to ctx's pin, so it says
 // what a declared cluster (node.ceph.fsid) is compared with, and is never what an operation acts on.
 func (c *Client) ReachedFSID(ctx context.Context) (string, error) {
-	out, err := c.cephCmd(ctx, false, "fsid")
+	out, err := c.cephCmd(withoutPin(ctx, c), false, "fsid")
 	if err != nil {
 		return "", fmt.Errorf("ceph: read the cluster's fsid as client.%s: %w", c.cfg.User, err)
 	}

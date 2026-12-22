@@ -64,6 +64,24 @@ func pinOf(ctx context.Context, owner any) *pinned {
 	return nil
 }
 
+// withoutPin is ctx holding no pin of owner.
+func withoutPin(ctx context.Context, owner any) context.Context {
+	pins, ok := ctx.Value(pinsKey{}).([]*pinned)
+	if !ok {
+		return ctx
+	}
+
+	var kept []*pinned
+
+	for _, p := range pins {
+		if p.owner != owner {
+			kept = append(kept, p)
+		}
+	}
+
+	return context.WithValue(ctx, pinsKey{}, kept)
+}
+
 // withPin is ctx holding p beside the pins it holds already.
 func withPin(ctx context.Context, p *pinned) context.Context {
 	pins, ok := ctx.Value(pinsKey{}).([]*pinned)
@@ -241,7 +259,7 @@ func (c *Client) PinStore(ctx context.Context, expected string) (context.Context
 
 	out, err := read(ctx)
 	if err != nil {
-		return ctx, "", fmt.Errorf("ceph: read the monitor map to bind the operation to one cluster: %w", err)
+		return ctx, "", fmt.Errorf("%w: %w", errPinUnread, err)
 	}
 
 	p, err := pinFrom(c, out)
@@ -318,6 +336,11 @@ func (c *Client) pinOperation(ctx context.Context) (context.Context, error) {
 func (c *Client) storeIDOf(fsid string) string {
 	return "ceph:" + fsid + "/" + c.cfg.CachePool
 }
+
+// errPinUnread is a pin whose monitor map could not be read, so that nothing its operation asks was asked: never read
+// as the answer of a command that did not run, whatever the reading's own status and words (exitedWith,
+// isNoSuchFile).
+var errPinUnread = errors.New("ceph: read the monitor map to bind the operation to one cluster")
 
 // errUnboundCommand is a command of a pinned operation not built from its client's identity, which a pin cannot
 // vouch for.

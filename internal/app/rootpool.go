@@ -46,11 +46,6 @@ const rootPoolOpenTimeout = 5 * time.Minute
 func nodeProvider(
 	ctx context.Context, cfg *config.Config, deployment string, probe bool, afterBase ...func() error,
 ) (provider.Provider, error) {
-	// ONLY ON THE CLUSTER ITS OPERATOR DECLARED (#2398), asked before anything is recorded or acted on.
-	if err := holdDeclaredCluster(ctx, cfg, slog.Default()); err != nil {
-		return nil, err
-	}
-
 	// NEVER WITHOUT A POOL ITS REGISTRY STILL RECORDS ROOT DISKS OR ORIGINS ON (#1573), asked
 	// before anything is recorded: only the pool's purge removes a volume and only its
 	// reclaim releases an origin, a clone in the store, so a node started without the pool

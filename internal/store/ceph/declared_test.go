@@ -2,9 +2,15 @@ package ceph
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
+
+	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
 // A CLIENT THAT DECLARES ITS CLUSTER ACTS ON NO OTHER, ITS FIRST OPERATION INCLUDED (#2398): started on a configuration
@@ -43,6 +49,11 @@ func TestADeclaredClusterIsTheOnlyOneActedOn(t *testing.T) {
 		t.Errorf("ReachedFSID = %q, %v; want B's", got, err)
 	}
 
+	pinnedToA := withPin(ctx, &pinned{owner: c, mons: pinMonsA, fsid: pinFSIDA})
+	if got, err := c.ReachedFSID(pinnedToA); err != nil || got != pinFSIDB {
+		t.Errorf("ReachedFSID under a pin of A = %q, %v; want the cluster reached, B's", got, err)
+	}
+
 	for _, call := range h.calls {
 		if !slices.Contains(call, "dump") && !slices.Contains(call, "fsid") {
 			t.Errorf("the other cluster was asked %v", call)
@@ -72,7 +83,7 @@ func TestAnUnboundCommandOfADeclaredClusterIsBoundToIt(t *testing.T) {
 		fresh := &twoClusters{live: "B"}
 
 		_, err := pinClientDeclaring(t, fresh, pinFSIDA).rbdCmd(ctx, true, local...)
-		if errors.Is(err, ErrStoreElsewhere) || len(fresh.calls) != 1 || !slices.Contains(fresh.calls[0], "device") {
+		if err != nil || len(fresh.calls) != 1 || !slices.Contains(fresh.calls[0], "device") {
 			t.Errorf("%v ran %v (%v), want it run alone, asking no cluster", local, fresh.calls, err)
 		}
 	}
@@ -80,5 +91,90 @@ func TestAnUnboundCommandOfADeclaredClusterIsBoundToIt(t *testing.T) {
 	mapped := &twoClusters{live: "B"}
 	if _, err := pinClientDeclaring(t, mapped, pinFSIDA).rbdMap(ctx, "billet-cache/x"); !errors.Is(err, ErrStoreElsewhere) {
 		t.Errorf("a map no operation bound = %v, want the other cluster refused", err)
+	}
+}
+
+// A MONITOR MAP THAT COULD NOT BE READ IS NEVER THE ANSWER OF THE COMMAND IT WOULD HAVE BOUND (#2398): a keyring the
+// client cannot find is said in ENOENT's words, and an image read as absent on it would be published as none.
+func TestAnUnreadMonitorMapIsNotAMissingImage(t *testing.T) {
+	t.Parallel()
+
+	for _, code := range []int{1, 2} {
+		c := pinClientDeclaring(t, &twoClusters{live: "A"}, pinFSIDA)
+		c.readMonMap = func(context.Context) ([]byte, error) {
+			return nil, cacheExitError{code: code, message: "auth: unable to find a keyring: (2) No such file or directory"}
+		}
+
+		if _, found, err := c.newestGeneration(t.Context(), "ubuntu", "c", false); err == nil || found {
+			t.Errorf("status %d: the newest generation = %t, %v; want could-not-tell", code, found, err)
+		}
+
+		if _, err := c.list(t.Context(), "billet-cache"); isNoSuchFile(err) || exitedWith(err, enoent) {
+			t.Errorf("status %d: the listing's failure %v reads as a missing image", code, err)
+		}
+	}
+}
+
+// A MAPPING THE KERNEL HOLDS FROM ANOTHER CLUSTER IS NOT THE DECLARED ONE'S VOLUME (#2398), whatever its pool and name
+// say, and one whose cluster cannot be read is could-not-tell; a client that declares none asks nothing.
+func TestAMappingOfAnotherClusterIsNotTheVolume(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, declared, mappedFrom string
+		id                         string
+		found                      bool
+	}{
+		{"the declared cluster's", pinFSIDA, pinFSIDA, "5", true},
+		{"another's", pinFSIDA, pinFSIDB, "5", false},
+		{"unreadable", pinFSIDA, "", "5", false},
+		{"no id", pinFSIDA, pinFSIDA, "", false},
+		{"none declared", "", pinFSIDB, "5", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			sysfs := t.TempDir()
+
+			if tc.mappedFrom != "" {
+				dir := filepath.Join(sysfs, "bus", "rbd", "devices", "5")
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.WriteFile(filepath.Join(dir, "cluster_fsid"), []byte(tc.mappedFrom+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cfg := valid()
+			cfg.FSID = tc.declared
+
+			c, err := New(cfg, WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"), withSysfs(sysfs),
+				withRunner(func(context.Context, string, []string) ([]byte, error) {
+					return fmt.Appendf(nil, `[{"id":%q,"pool":"billet-cache","namespace":"","name":"v","snap":"-",`+
+						`"device":"/dev/rbd5"}]`, tc.id), nil
+				}))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			device, err := c.MappedDevice(t.Context(), storecontract.Volume{Handle: "billet-cache/v", Device: "/dev/rbd5"})
+			if tc.found && (err != nil || device != "/dev/rbd5") {
+				t.Errorf("MappedDevice = %q, %v; want the volume's", device, err)
+			}
+
+			if !tc.found && (!errors.Is(err, storecontract.ErrDeviceUnknown) || errors.Is(err, storecontract.ErrVolumeGone)) {
+				t.Errorf("MappedDevice = %q, %v; want could-not-tell", device, err)
+			}
+
+			if tc.id == "" {
+				return
+			}
+
+			if _, mapped, err := c.originRow(t.Context(), "v"); (err == nil) != tc.found || mapped != tc.found {
+				t.Errorf("originRow = %t, %v; want it found %t", mapped, err, tc.found)
+			}
+		})
 	}
 }

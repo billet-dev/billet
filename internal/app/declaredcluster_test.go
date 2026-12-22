@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/jailuid"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/provider/simulated"
 )
@@ -61,16 +62,22 @@ func TestANodeStartsOnlyOnTheClusterItDeclares(t *testing.T) {
 				t.Errorf("it said %q, want %q", said.String(), tc.said)
 			}
 
-			// AND THE NODE'S START ASKS IT, before it records anything.
-			_, err = nodeProvider(t.Context(), cfg, jailRootDeployment, false)
-			if provider.IsStoreElsewhere(err) != tc.refused {
-				t.Fatalf("nodeProvider = %v, want refused for its cluster %t", err, tc.refused)
+			// AND THE NODE'S START ASKS IT, before it claims the deployment or records that it ran.
+			cfg.Node.LockDir = t.TempDir()
+			cfg.Node.ServerAddr = "http://127.0.0.1:1"
+
+			n, err := OpenNode(t.Context(), cfg, NodeOptions{InvocationID: "inv-1", JailUIDs: jailuid.Registry{
+				Dir: filepath.Join(t.TempDir(), "jail-uids")}})
+			if err == nil {
+				t.Cleanup(func() { _ = n.Close() })
 			}
 
-			if tc.refused {
-				if left := entries(t, state); len(left) != 0 {
-					t.Errorf("the refused start recorded %v", left)
-				}
+			if provider.IsStoreElsewhere(err) != tc.refused {
+				t.Fatalf("OpenNode = %v, want refused for its cluster %t", err, tc.refused)
+			}
+
+			if left := entries(t, state); (len(left) == 0) != tc.refused {
+				t.Errorf("the start recorded %v, refused %t", left, tc.refused)
 			}
 		})
 	}

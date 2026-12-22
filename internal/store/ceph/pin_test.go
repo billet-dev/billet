@@ -81,6 +81,13 @@ func (h *twoClusters) run(_ context.Context, _ string, args []string) ([]byte, e
 		}
 
 		return []byte(pinFSIDA + "\n"), nil
+	case slices.Contains(args, "device") && (slices.Contains(args, "list") || slices.Contains(args, "unmap")):
+		// THE HOST'S KERNEL'S, whichever cluster answers, and never sent one's monitors.
+		if slices.Contains(args, "-m") {
+			return nil, fmt.Errorf("a device command was sent monitors: %v", args)
+		}
+
+		return []byte("[]"), nil
 	case slices.Contains(args, "ls"):
 		if cluster == "nowhere" {
 			return nil, errors.New("rbd: connect to the cluster timed out")

@@ -131,6 +131,12 @@ func OpenNode(ctx context.Context, cfg *config.Config, opts NodeOptions) (*Node,
 		return nil, err
 	}
 
+	// ONLY ON THE CLUSTER ITS OPERATOR DECLARED (#2398), before the claim, the ending record and the custody secret:
+	// a start refused here leaves the host as it was, and the next is judged by what ended before it.
+	if err := holdDeclaredCluster(ctx, cfg, slog.Default()); err != nil {
+		return nil, err
+	}
+
 	// THE NODE'S LOCK MUST LAND WHERE THE SERVER'S DOES. Both roles can run on
 	// one host, and a server honouring server.lock_dir while this used the
 	// per-user default would take two different locks for one identity — after

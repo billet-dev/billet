@@ -518,6 +518,12 @@ billet_ceph_container_image: ""
 # cluster's OSDs (tasks/ceph-bootstrap-guard.yml, #1574). Absolute, so PATH decides nothing.
 billet_ceph_guard_lsblk: /usr/bin/lsblk
 billet_ceph_guard_lvs: /usr/sbin/lvs
+# The cluster billet_config declares (node.ceph.fsid, #2398), "" for none, and the client asked
+# which one this host reaches (tasks/ceph-declared.yml).
+billet_ceph_declared_fsid: >-
+  {{ (((billet_config | default({}, true)).node | default({}, true)).ceph | default({}, true)).fsid
+     | default('', true) | string | trim | lower }}
+billet_ceph_declared_client: ceph
 billet_ceph_user: billet
 billet_ceph_keyring_path: /etc/ceph/ceph.client.billet.keyring
 # The most every workspace owner's credential home together may hold, in GiB, which

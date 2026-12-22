@@ -650,7 +650,13 @@ func Init(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	if kind == config.ProviderFirecracker {
-		params.Host.CephFSID = chooseCephFSID(ctx, notes, params.Host.CephFSID, initconfig.ExistingCephFSID(existingRaw),
+		// ANOTHER MACHINE'S CLUSTER IS NOT THE ONE THIS HOST'S CONFIG DECLARES.
+		declared := initconfig.ExistingCephFSID(existingRaw)
+		if describesAnotherHost {
+			declared = ""
+		}
+
+		params.Host.CephFSID = chooseCephFSID(ctx, notes, params.Host.CephFSID, declared,
 			emitValue == emitFile && cli.HostOS == "linux", params.Host.CephUser, params.Host.CephKeyringPath)
 	}
 
@@ -1107,6 +1113,7 @@ func Init(ctx context.Context, env cli.Env, args []string) error {
 					priceOverrides:  priceOverrides,
 					maxVCPU:         *maxVCPU,
 					maxMemory:       *maxMemory,
+					cephFSID:        params.Host.CephFSID,
 					state:           params.State,
 				})))
 		}
@@ -2077,6 +2084,8 @@ type generationInputs struct {
 	securityGroups, untrustedGroups []string
 	instanceTypes, priceOverrides   []string
 	maxVCPU                         int
+	// cephFSID is the cluster the generation declares (node.ceph.fsid), however it was chosen.
+	cephFSID string
 	// state is where the ledger lives. It is NOT ec2 placement and not a tier
 	// property — it describes the control plane — but it belongs here for the same
 	// reason everything else does: the printed re-emit has to produce the same
@@ -2145,6 +2154,7 @@ func generationFlags(in generationInputs) []string {
 		out = append(out, "--max-vcpu", strconv.Itoa(in.maxVCPU))
 	}
 	add("max-memory", in.maxMemory)
+	add("ceph-fsid", in.cephFSID)
 
 	return out
 }
