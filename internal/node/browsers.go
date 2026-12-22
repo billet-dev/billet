@@ -125,7 +125,10 @@ func browserSpec(name string, cmd nodeapi.WorkspaceCommand) (provider.Spec, erro
 	return provider.Spec{
 		Name: name, Image: cmd.Image, VCPU: cmd.VCPU, Memory: cmd.Memory, Trust: provider.TrustTrusted,
 		Workload: provider.WorkloadBrowser, Egress: policy,
-		Workspace: &provider.WorkspaceSpec{WorkspaceID: b.Session},
+		// RESTORED FROM THE STORE ITS GOLDEN IS IN OR NOT AT ALL (#2397): a node registered since on another cluster
+		// may hold the golden's copy, and its disk's name there is another's.
+		ExpectedStore: cmd.Store,
+		Workspace:     &provider.WorkspaceSpec{WorkspaceID: b.Session},
 		Browser: &provider.BrowserSpec{SessionID: b.Session, EgressProbe: egressProbeOf(b),
 			StrictEgress: b.StrictEgress},
 	}, nil

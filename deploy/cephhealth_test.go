@@ -108,6 +108,10 @@ const (
     pool 'billet-cache' has no replicas configured
     pool 'billet-images' has no replicas configured
 `
+	healthRefreshFailed = `HEALTH_WARN failed to probe daemons or devices
+[WRN] CEPHADM_REFRESH_FAILED: failed to probe daemons or devices
+    host node-1 ` + "`cephadm gather-facts`" + ` failed: cephadm exited with an error code: 1
+`
 	healthNameless = "HEALTH_WARN something ceph names no check for\n"
 	// stateMarker is the first line of a state this version writes.
 	stateMarker   = "# billet ceph health checks seen since the last HEALTH_OK\n"
@@ -173,6 +177,13 @@ func TestTheCephHealthAlertMailsEachNewProblemOnce(t *testing.T) {
 		{healthUnchosenSingleCopy, false, 7, "another pool without copies is"},
 		{healthSingleCopy, false, 7, "the chosen pool alone again clears the episode"},
 		{healthUnchosenSingleCopy, false, 8, "so the other pool coming back is mailed again"},
+		{healthOK, false, 8, "recovered"},
+		{healthRefreshFailed, false, 8, "a refresh cephadm failed once is held"},
+		{healthOK, false, 8, "and gone at the next check it is never mailed"},
+		{healthRefreshFailed, false, 8, "failing again it is counted from one"},
+		{healthRefreshFailed, false, 8, "a second check in a row is held"},
+		{healthRefreshFailed, false, 9, "a third is mailed"},
+		{healthRefreshFailed, false, 9, "and only once"},
 	}
 
 	for i, step := range steps {
@@ -204,7 +215,8 @@ func TestTheCephHealthAlertMailsEachNewProblemOnce(t *testing.T) {
 	if !strings.Contains(subjects[0], "OSD_NEARFULL") || !strings.Contains(subjects[1], "OSD_BACKFILLFULL") ||
 		strings.Contains(subjects[1], "NEARFULL ") || !strings.Contains(subjects[2], "OSD_DOWN") ||
 		!strings.Contains(subjects[4], "HEALTH_WARN") || !strings.Contains(subjects[5], "CEPH_UNREADABLE") ||
-		!strings.Contains(subjects[6], "POOL_NO_REDUNDANCY") || !strings.Contains(subjects[7], "POOL_NO_REDUNDANCY") {
+		!strings.Contains(subjects[6], "POOL_NO_REDUNDANCY") || !strings.Contains(subjects[7], "POOL_NO_REDUNDANCY") ||
+		!strings.Contains(subjects[8], "CEPHADM_REFRESH_FAILED") {
 		t.Errorf("subjects %q do not name the checks that were new", subjects)
 	}
 }
@@ -224,6 +236,7 @@ func TestTheCephHealthAlertReadsTheOldStateAsSeen(t *testing.T) {
 	}{
 		{"named checks", healthNearfull, healthNearfullMoved, stateMarker + "OSD_NEARFULL\nPOOL_NEARFULL\n"},
 		{"a nameless warning", healthNameless, healthNameless, stateMarker + "HEALTH_WARN\n"},
+		{"a refresh already mailed", healthRefreshFailed, healthRefreshFailed, stateMarker + "CEPHADM_REFRESH_FAILED\n"},
 		{"a failed ceph", "error connecting to the cluster\n", healthGarbage, stateMarker + "CEPH_UNREADABLE\n"},
 		// AN UPPERCASE WORD ALONE was an earlier version's detail for a failure, and
 		// without the marker it would have read as a name this version wrote.

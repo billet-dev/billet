@@ -1129,7 +1129,22 @@ func (p *Provider) start(
 		// golden of the generation the alias resolves to here now, so a newer verified image reaches
 		// forked runners once their golden is built again.
 		if forked && isAlias(spec.Image) {
-			current, err := p.launchDisk(rootUseOf(spec, false)).ResolveGeneration(ctx, spec.Image, GuestContract)
+			// BOUND TO THE STORE ITS CLONE IS MADE IN (#2397), before the alias is resolved: what the alias names
+			// here now, and the golden's disk the fork clones, are that one cluster's, whatever the configuration
+			// does meanwhile. Resolved on that disk, as the newest verified generation of its pool.
+			restoreDisk := p.launchDisk(rootUseOf(spec, true))
+
+			if binder, ok := restoreDisk.(storeBinder); ok {
+				pinned, _, err := binder.PinStore(ctx, "")
+				if err != nil {
+					return nil, fmt.Errorf("firecracker: could not tell whether %s's golden %s is of the generation "+
+						"%s resolves to: %w", spec.Name, snapshot, bounded(spec.Image), err)
+				}
+
+				ctx = pinned
+			}
+
+			current, err := restoreDisk.ResolveGeneration(ctx, spec.Image, GuestContract)
 			if err != nil {
 				return nil, fmt.Errorf("firecracker: could not tell whether %s's golden %s is of the generation "+
 					"%s resolves to: %w", spec.Name, snapshot, bounded(spec.Image), err)
@@ -1368,7 +1383,8 @@ func (p *Provider) start(
 			err error
 		)
 
-		if binder, ok := disk.(storeBinder); ok {
+		binder, binds := disk.(storeBinder)
+		if binds {
 			var pinned context.Context
 
 			if pinned, id, err = binder.PinStore(ctx, ""); err == nil {
@@ -1402,6 +1418,14 @@ func (p *Provider) start(
 			return nil, errors.Join(&provider.RootRefused{Reason: provider.RootStoreMismatch,
 				Detail: fmt.Sprintf("this launch's root disk is in %s, and the build was placed in %s", bounded(id),
 					bounded(spec.ExpectedStore))}, p.unwindBeforeClone(ctx, j, res))
+		}
+
+		// ANY OTHER LAUNCH HELD TO A STORE (#2397), a probe's whose command is bound to one, on a disk that binds:
+		// its generation is resolved, and its root made, in that store or nowhere. A disk that binds nothing (a
+		// node's own pool) makes no root in a store; one it falls back to is held where its record is asked.
+		if !spec.RootHeld && binds && spec.ExpectedStore != "" && id != spec.ExpectedStore {
+			return nil, errors.Join(fmt.Errorf("firecracker: %s's root disk is in %s, and the launch is held to %s",
+				spec.Name, bounded(id), bounded(spec.ExpectedStore)), p.unwindBeforeClone(ctx, j, res))
 		}
 
 		res.RootStore = id
@@ -1469,11 +1493,17 @@ func (p *Provider) start(
 		// the jail never names one place while the disk is in another.
 		first := res.RootStore
 		record := func(store string) error {
-			// A HELD BUILD'S CLONE NEVER MADE IN ANOTHER STORE (#516 stage 4c), refused before it is.
+			// A HELD BUILD'S CLONE NEVER MADE IN ANOTHER STORE (#516 stage 4c), refused before it is; nor any
+			// launch's held to a store (#2397).
 			if spec.RootHeld && store != spec.ExpectedStore {
 				return &provider.RootRefused{Reason: provider.RootStoreMismatch,
 					Detail: fmt.Sprintf("its clone would be made in %s, and the build was placed in %s", bounded(store),
 						bounded(spec.ExpectedStore))}
+			}
+
+			if spec.ExpectedStore != "" && store != spec.ExpectedStore {
+				return fmt.Errorf("firecracker: %s's clone would be made in %s, and the launch is held to %s",
+					spec.Name, bounded(store), bounded(spec.ExpectedStore))
 			}
 
 			was := res.RootStore
@@ -1518,7 +1548,8 @@ func (p *Provider) start(
 	// A HOLD THAT REFUSED BEFORE ANY CLONE WAS ASKED LEFT NOTHING TO DISCARD (#516 stage 4c): unwound as a
 	// launch that never cloned, so a store unreadable meanwhile keeps no jail for its next attempt to find.
 	if refused, ok := errors.AsType[nothingCloned](err); ok {
-		return nil, errors.Join(fmt.Errorf("firecracker: root disk for %s: %w", spec.Name, refused.error),
+		return nil, errors.Join(
+			buildFailure(ctx, spec, fmt.Errorf("firecracker: root disk for %s: %w", spec.Name, refused.error)),
 			p.unwindBeforeClone(ctx, j, res))
 	}
 
@@ -1530,8 +1561,10 @@ func (p *Provider) start(
 		// nothing on the host carrying its name — which is the unattributable orphan
 		// claiming the jail first exists to prevent, reached through a caller's
 		// timeout instead of a crash.
+		//
+		// AND WHY IT FAILED IS JUDGED BEFORE THE UNWIND (#2402), whose discard may itself be cut off.
 		return nil, errors.Join(
-			fmt.Errorf("firecracker: root disk for %s: %w", spec.Name, err),
+			buildFailure(ctx, spec, fmt.Errorf("firecracker: root disk for %s: %w", spec.Name, err)),
 			p.unwind(ctx, j, spec, res, err))
 	}
 
@@ -1548,7 +1581,7 @@ func (p *Provider) start(
 		}
 
 		if err != nil {
-			return nil, errors.Join(err, p.unwind(ctx, j, spec, res, err))
+			return nil, errors.Join(buildFailure(ctx, spec, err), p.unwind(ctx, j, spec, res, err))
 		}
 	}
 
@@ -1562,7 +1595,7 @@ func (p *Provider) start(
 
 	if spec.Disk > 0 {
 		if err := p.growRootFilesystem(ctx, spec.Name, device); err != nil {
-			return nil, errors.Join(err, p.unwind(ctx, j, spec, res, err))
+			return nil, errors.Join(buildFailure(ctx, spec, err), p.unwind(ctx, j, spec, res, err))
 		}
 	}
 
@@ -1596,6 +1629,7 @@ func (p *Provider) start(
 			return nil, err
 		}
 
+		failed := buildFailure(ctx, spec, err)
 		unwound := p.unwind(ctx, j, spec, res, err)
 
 		// ONLY IF THE GUEST IS PROVED GONE: a guest the unwind could not stop keeps
@@ -1605,7 +1639,7 @@ func (p *Provider) start(
 			p.forgetEgress(spec.Name)
 		}
 
-		return nil, errors.Join(err, unwound)
+		return nil, errors.Join(failed, unwound)
 	}
 
 	p.log.Info("launched a microVM", "runner", spec.Name, "vcpu", spec.VCPU,
@@ -1804,8 +1838,8 @@ func (p *Provider) growRootFilesystem(ctx context.Context, name, device string) 
 	}
 
 	if _, err := p.run(ctx, resize2fsBinary, []string{device}); err != nil {
-		return fmt.Errorf("firecracker: grow the root filesystem of %s on %s before boot: %w",
-			name, device, err)
+		return &deviceFailed{fmt.Errorf("firecracker: grow the root filesystem of %s on %s before boot: %w",
+			name, device, err)}
 	}
 
 	return nil
@@ -2310,7 +2344,13 @@ func (p *Provider) configure(
 
 	for _, step := range steps {
 		if err := api.put(ctx, step.path, step.body); err != nil {
-			return fmt.Errorf("firecracker: configure %s for %s: %w", step.path, spec.Name, err)
+			err = fmt.Errorf("firecracker: configure %s for %s: %w", step.path, spec.Name, err)
+
+			if step.path == "/drives/rootfs" {
+				return &deviceFailed{err}
+			}
+
+			return err
 		}
 	}
 

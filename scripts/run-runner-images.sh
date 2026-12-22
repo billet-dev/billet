@@ -215,12 +215,28 @@ prepare_system_tests_rootflags() {
 			"Root filesystem is mounted with the relaxed durability options"
 }
 
-# billet's apt source names two HTTPS mirrors as two repositories rather than
-# GitHub's mirror list; install_cloud_base in build-guest-image.sh writes it.
+# An AMI's apt sources are EC2's regional mirrors, not GitHub's mirror list.
 # install-apt-common.sh is the first step that runs the apt tests.
-prepare_apt_tests_two_mirrors() {
+prepare_apt_tests_regional_mirrors() {
 	skip_upstream_test /imagegeneration/tests/Apt.Tests.ps1 \
 		"Apt sources resolve through the mirror list"
+}
+
+# GITHUB'S TEST OF A SETTING'S VALUE READS ITS FIRST LINE ALONE on the x64 guest:
+# `apt-config dump Acquire::Retries` prints the settings under it too, and billet sets
+# one, Acquire::Retries::Delay (apt-mirrors.sh, #2423), which check-guest-image.sh
+# holds. The setting asked is always the first line. EXACTLY ONE LINE MUST MATCH.
+prepare_apt_tests_retry_delay() {
+	target exec sh -c '
+		file=/imagegeneration/tests/Apt.Tests.ps1
+		asks="(Get-CommandResult \"apt-config dump \$setting\").Output"
+		[ "$(grep -cF -- "$asks" "$file")" = 1 ] || {
+			echo "$file does not ask apt-config for a setting exactly once" >&2
+			exit 1
+		}
+		sed "s/apt-config dump \$setting\"/apt-config dump \$setting | sed -n 1p\"/" "$file" >"$file.billet" &&
+			grep -qF "apt-config dump \$setting | sed -n 1p" "$file.billet" &&
+			cat "$file.billet" >"$file" && rm -f "$file.billet"'
 }
 
 # configure-environment.sh writes the root filesystem's mount options as a GRUB
@@ -469,7 +485,7 @@ ENTRIES
 			"    # billet: the Android environment is written by each deployment's completion (#584)"
 }
 
-prepares=" waagent-conf docker-daemon build-user system-tests-virtio system-tests-rootflags apt-tests-two-mirrors grub-absent codeql-per-deployment components-per-deployment github-api-credentials "
+prepares=" waagent-conf docker-daemon build-user system-tests-virtio system-tests-rootflags apt-tests-regional-mirrors apt-tests-retry-delay grub-absent codeql-per-deployment components-per-deployment github-api-credentials "
 
 staging=$(mktemp -d)
 # THE CREDENTIAL GOES WHATEVER HAPPENED: a refused prepare, a failed step or a

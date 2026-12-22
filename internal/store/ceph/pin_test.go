@@ -24,12 +24,23 @@ type twoClusters struct {
 	mu    sync.Mutex
 	live  string
 	calls [][]string
+	// moved is each cluster whose monitors moved (moveMonitors).
+	moved map[string]bool
 }
+
+// pinMonsAMoved is A's monitors once they moved.
+const pinMonsAMoved = "[v2:10.0.0.9:3300,v1:10.0.0.9:6789]"
 
 func (h *twoClusters) answering(args []string) string {
 	if i := slices.Index(args, "-m"); i >= 0 && i+1 < len(args) {
 		switch args[i+1] {
 		case pinMonsA:
+			if h.moved["A"] {
+				return "nowhere"
+			}
+
+			return "A"
+		case pinMonsAMoved:
 			return "A"
 		case pinMonsB:
 			return "B"
@@ -54,6 +65,10 @@ func (h *twoClusters) run(_ context.Context, _ string, args []string) ([]byte, e
 		fsid, mons := pinFSIDA, `[{"name":"a","public_addrs":{"addrvec":[{"type":"v2","addr":"10.0.0.1:3300"},`+
 			`{"type":"v1","addr":"10.0.0.1:6789"}]}},{"name":"b","public_addrs":{"addrvec":[{"type":"v2",`+
 			`"addr":"10.0.0.2:3300"},{"type":"v1","addr":"10.0.0.2:6789"}]}}]`
+		if cluster == "A" && h.moved["A"] {
+			mons = `[{"name":"a","public_addrs":{"addrvec":[{"type":"v2","addr":"10.0.0.9:3300"},` +
+				`{"type":"v1","addr":"10.0.0.9:6789"}]}}]`
+		}
 		if cluster == "B" {
 			fsid, mons = pinFSIDB, `[{"name":"a","public_addrs":{"addrvec":[{"type":"v2","addr":"10.0.1.1:3300"},`+
 				`{"type":"v1","addr":"10.0.1.1:6789"}]}}]`
@@ -67,10 +82,27 @@ func (h *twoClusters) run(_ context.Context, _ string, args []string) ([]byte, e
 
 		return []byte(pinFSIDA + "\n"), nil
 	case slices.Contains(args, "ls"):
+		if cluster == "nowhere" {
+			return nil, errors.New("rbd: connect to the cluster timed out")
+		}
+
 		return fmt.Appendf(nil, `["image-of-%s"]`, cluster), nil
 	}
 
 	return nil, fmt.Errorf("unexpected %v", args)
+}
+
+// moveMonitors moves cluster's monitors to new addresses, which its monitor map answers from now on, and which
+// a command sent the old ones reaches nothing of.
+func (h *twoClusters) moveMonitors(cluster string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.moved == nil {
+		h.moved = map[string]bool{}
+	}
+
+	h.moved[cluster] = true
 }
 
 func (h *twoClusters) moveTo(cluster string) {
@@ -441,5 +473,68 @@ func TestAStoreElsewhereSaysSo(t *testing.T) {
 	var said interface{ StoreElsewhere() bool }
 	if !errors.Is(err, ErrStoreElsewhere) || !errors.As(err, &said) || !said.StoreElsewhere() {
 		t.Errorf("a pin of B expecting A answered %v, want ErrStoreElsewhere saying StoreElsewhere", err)
+	}
+}
+
+// A MAP WHOSE MONITORS MOVED FAILS ONCE, IS READ AGAIN, AND THE NEXT OPERATION SUCCEEDS (#2397): a client's own
+// store's map is reused for minutes, so monitors that moved are found by the command that fails on them, which
+// drops the map, and the pin after it reads the monitors where they are now, of the same store.
+func TestAMapWhoseMonitorsMovedFailsOnceAndIsReadAgain(t *testing.T) {
+	t.Parallel()
+
+	h := &twoClusters{live: "A"}
+	c := pinClient(t, h)
+	ctx := t.Context()
+
+	pinned, _, err := c.PinStore(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := c.list(pinned, "billet-cache"); err != nil {
+		t.Fatalf("list under the first map: %v", err)
+	}
+
+	// A'S MONITORS MOVE: the reused map now reaches nothing.
+	h.moveMonitors("A")
+
+	again, _, err := c.PinStore(ctx, "")
+	if err != nil || dumpsOf(h) != 1 {
+		t.Fatalf("the second pin answered %v after %d reads, want the map reused", err, dumpsOf(h))
+	}
+
+	if _, err := c.list(again, "billet-cache"); err == nil {
+		t.Fatal("an operation under monitors that moved succeeded")
+	}
+
+	third, store, err := c.PinStore(ctx, "")
+	if err != nil || store != c.storeIDOf(pinFSIDA) || dumpsOf(h) != 2 {
+		t.Fatalf("the pin after the failure answered %q, %v after %d reads, want A's store read again", store, err,
+			dumpsOf(h))
+	}
+
+	if n, err := c.list(third, "billet-cache"); err != nil || n != 1 {
+		t.Errorf("the operation after the map was read again listed %d, %v; want it to succeed", n, err)
+	}
+}
+
+// A CLIENT'S OWN MAP IS REUSED FOR TEN MINUTES, AND NO LONGER (#2397): just before the bound it is reused, and at it
+// the next pin reads the monitors again.
+func TestAClientsOwnMapIsReusedForTenMinutes(t *testing.T) {
+	t.Parallel()
+
+	var pc pinCache
+
+	p := &pinned{fsid: pinFSIDA, mons: pinMonsA}
+	at := time.Date(2026, 12, 21, 6, 0, 0, 0, time.UTC)
+
+	pc.put("ceph:a/billet-cache", p, at)
+
+	if pc.get("ceph:a/billet-cache", at.Add(10*time.Minute-time.Second)) != p {
+		t.Error("the map was not reused a second before ten minutes")
+	}
+
+	if pc.get("ceph:a/billet-cache", at.Add(10*time.Minute)) != nil {
+		t.Error("the map was reused at ten minutes")
 	}
 }

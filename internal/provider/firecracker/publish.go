@@ -221,10 +221,16 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 			"and a fork here has %d; launch the golden build again", id, shape.DriveSlots, provider.MaxVolumes)
 	}
 
-	// ONLY A DISK MADE WHERE GOLDENS ARE KEPT (#707), before the guest is paused: a golden
-	// build a node put on its pool before its launches were routed holds a volume no store
-	// can publish.
-	if err := p.goldenStoreHolds(ctx, id, res); err != nil {
+	// BOUND TO THE STORE ITS ROOT WAS MADE IN FOR THE WHOLE CAPTURE (#2369, #2397), before anything of the store
+	// is read: where goldens are kept, its name's freedom, its generation's liveness and what it carries, its
+	// generation, its publication and a withdrawal of either are that cluster's, whatever the configuration does
+	// meanwhile. A build recorded before stores were names no store, and is bound to the one its disk binds now,
+	// which proves nothing of where it was made and is held to nothing more than before.
+	//
+	// AND ONLY A DISK MADE WHERE GOLDENS ARE KEPT (#707), judged by that binding, before the guest is paused: a
+	// golden build a node put on its pool before its launches were routed holds a volume no store can publish.
+	ctx, err = p.captureBound(ctx, id, res)
+	if err != nil {
 		return provider.SnapshotEvidence{}, err
 	}
 
@@ -334,13 +340,6 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 	// ITS ROOT'S SIZE, read while its running VMM holds that device (#516): the golden's disk, recorded
 	// with what the capture asked so a capture asked again answers it.
 	rootBytes := p.rootDiskBytes(j)
-
-	// BOUND TO THE STORE ITS ROOT WAS MADE IN FOR THE WHOLE CAPTURE (#2369): its generation, its publication and a
-	// withdrawal of either are that cluster's, whatever the configuration does meanwhile.
-	ctx, err = p.rootStoreHolds(ctx, j.id, res)
-	if err != nil {
-		return provider.SnapshotEvidence{}, fmt.Errorf("firecracker: capture %s: %w", j.id, err)
-	}
 
 	generation, err := p.recordCaptureGeneration(ctx, goldens, j, res,
 		captureRecord{Snapshot: snapshot, Scope: scope, Revision: revision, Chrome: chrome, RootBytes: rootBytes})
@@ -677,6 +676,48 @@ func (p *Provider) removeCaptureGenerations(ctx context.Context, j jail, res res
 // published to, the one a launch of RootForStore records (#707). A jail whose record names
 // none is judged as before stores were recorded; a store that cannot be named is
 // could-not-tell, which refuses the capture.
+// captureBound is ctx bound for a capture of id (#2397) to where goldens are kept, the store its disk for goldens
+// binds to, refusing a root recorded as made elsewhere as one never captured, and its root then held to its record
+// under that binding (rootStoreHolds). A record naming no store, from before stores were recorded, is bound to
+// where goldens are kept now, which proves nothing of where it was made. A disk that binds nothing is judged as it
+// was.
+func (p *Provider) captureBound(ctx context.Context, id string, res resources) (context.Context, error) {
+	binder, ok := p.launchDisk(RootForStore).(storeBinder)
+	if !ok {
+		if err := p.goldenStoreHolds(ctx, id, res); err != nil {
+			return ctx, err
+		}
+
+		pinned, err := p.rootStoreHolds(ctx, id, res)
+		if err != nil {
+			return ctx, fmt.Errorf("firecracker: capture %s: %w", id, err)
+		}
+
+		return pinned, nil
+	}
+
+	pinned, kept, err := binder.PinStore(ctx, "")
+	if err != nil {
+		return ctx, fmt.Errorf("firecracker: capture %s: bind it to where goldens are kept: %w", id, err)
+	}
+
+	if res.RootStore == "" {
+		return pinned, nil
+	}
+
+	if kept != res.RootStore {
+		return ctx, fmt.Errorf("firecracker: capture %s: its root disk was made in %s, not in %s where goldens are "+
+			"kept, so it is never captured; launch the golden build again", id, res.RootStore, kept)
+	}
+
+	held, err := p.rootStoreHolds(pinned, id, res)
+	if err != nil {
+		return ctx, fmt.Errorf("firecracker: capture %s: %w", id, err)
+	}
+
+	return held, nil
+}
+
 func (p *Provider) goldenStoreHolds(ctx context.Context, id string, res resources) error {
 	if res.RootStore == "" {
 		return nil

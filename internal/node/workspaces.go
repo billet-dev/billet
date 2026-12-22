@@ -314,7 +314,7 @@ func (r *Runner) endNotRunning(ctx context.Context, name string) error {
 		return fmt.Errorf("%w: %s, and what its launch kept could not be ended: %w", errFoundNotRunning, name, err)
 	}
 
-	r.log.Info("ended what a golden build's failed launch kept; starting it again", "name", name)
+	r.log.Info("ended what a golden build's failed launch kept", "name", name)
 
 	return nil
 }
@@ -491,14 +491,30 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 
 	started, err := r.alreadyStarted(ctx, name)
 
-	// A LAUNCH THAT FAILED AND KEPT WHAT IT MAY HAVE LEFT (#2383) is finished here, once its backend can, and
-	// the build started again; never while it cannot be proved gone.
+	// A LAUNCH THAT FAILED AND KEPT WHAT IT MAY HAVE LEFT (#2383) is finished here, once its backend can;
+	// never while it cannot be proved gone, and then why that launch failed is said too, where it was read.
 	if errors.Is(err, errFoundNotRunning) {
 		err = r.endNotRunning(ctx, name)
 	}
 
+	// READ ONLY AFTER THAT END, which may have waited for the very launch that failed.
+	failed := r.failedBuilds.of(cmd.Compute)
+
+	if err != nil && failed != nil {
+		err = fmt.Errorf("%w; its launch failed: %w", err, failed)
+	}
+
 	if err != nil || started {
 		return err
+	}
+
+	// ONE WHOSE LAUNCH WAS READ AS FAILED IS NEVER LAUNCHED AGAIN (#2402): nothing of it is here now, so it is
+	// answered as it would have been had its unwind left nothing, and again if that answer is lost.
+	if failed != nil {
+		sayRootRefused(failed, out)
+		out.NothingStarted = r.nothingStarted(ctx, name)
+
+		return fmt.Errorf("start golden build %s: %w", name, failed)
 	}
 
 	// NOT ATTEMPTED, AND ASKED AGAIN: an answer of nothing started alone would fail the golden for
@@ -526,15 +542,24 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 
 		// ITS CLONE BOUND TO THE STORE IT WAS PLACED IN (#2369), every command of its launch answered there.
 		ctx = pinned
+	} else if cmd.Store != "" {
+		// AND ONE HOLDING NOTHING BOOTS FROM THE STORE IT WAS PLACED IN ALL THE SAME (#2397): a node registered since
+		// on another cluster refuses it for good, and one that cannot read its cluster is asked again.
+		pinned, err := r.storePinned(ctx, cmd.Store)
+		if err != nil {
+			out.NothingStarted = r.nothingStarted(ctx, name)
+			out.NotAttempted = out.NothingStarted && !provider.IsStoreElsewhere(err)
+
+			return err
+		}
+
+		ctx, spec.ExpectedStore = pinned, cmd.Store
 	}
 
 	if _, err := r.provider.Launch(ctx, spec); err != nil {
 		// A ROOT REFUSED BEFORE ANYTHING WAS CLONED SAYS WHY, in the wire's closed words (#516 stage 4c).
-		refused, isRoot := errors.AsType[*provider.RootRefused](err)
-		if isRoot {
-			out.RootRefused = nodeapi.RootRefusal(refused.Reason)
-			out.RootNeeded, out.RootGeneration = refused.Bytes, refused.Generation
-		}
+		isRoot := sayRootRefused(err, out)
+		r.failedBuilds.note(cmd.Compute, err)
 
 		// A BUILD REFUSED FOR AN ADDRESS ITS NODE CANNOT VOUCH FOR SAYS NOTHING OF IT (#1509): its
 		// answer goes stale with the clock, so a launch begun fresh can be refused for it, and the
@@ -552,6 +577,17 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 	}
 
 	return nil
+}
+
+// sayRootRefused says on out why err refused a build's root, and whether it did.
+func sayRootRefused(err error, out *nodeapi.WorkspaceResult) bool {
+	refused, ok := errors.AsType[*provider.RootRefused](err)
+	if ok {
+		out.RootRefused = nodeapi.RootRefusal(refused.Reason)
+		out.RootNeeded, out.RootGeneration = refused.Bytes, refused.Generation
+	}
+
+	return ok
 }
 
 // applicationOf is an application as the wire carries it, in the words the backend builds
@@ -948,6 +984,14 @@ func (r *Runner) goldenShare(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 		return err
 	}
 
+	// BOUND TO THE STORE THE PLANE RECORDED THE GOLDEN'S DISK IN (#2397), where it names one: its files are shared
+	// in that cluster alone, and a node on another refuses rather than share them where no host of the golden's
+	// store would find them.
+	ctx, err = r.storeBound(ctx, cmd.Store)
+	if err != nil {
+		return err
+	}
+
 	return r.goldenCall(cmd, out, func(want provider.SnapshotEvidence) error {
 		return sharer.ShareGolden(ctx, cmd.Snapshot, want)
 	})
@@ -955,6 +999,12 @@ func (r *Runner) goldenShare(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 
 func (r *Runner) goldenFetch(ctx context.Context, cmd nodeapi.WorkspaceCommand, out *nodeapi.WorkspaceResult) error {
 	fetcher, err := capability[provider.GoldenFetcher](r.provider, "fetch a golden")
+	if err != nil {
+		return err
+	}
+
+	// EVERY FILE OF IT FROM THE STORE THE PLANE NAMES (#2397).
+	ctx, err = r.storeBound(ctx, cmd.Store)
 	if err != nil {
 		return err
 	}
@@ -1061,6 +1111,27 @@ func (r *Runner) storePinned(ctx context.Context, store string) (context.Context
 	return pinned, nil
 }
 
+// storeBound is storePinned for a command whose plane may name no store, being older than the field (#2397): such a
+// command is bound to the one store this node's provider is on, so that all it reads is of one cluster, and never of
+// one the configuration moved to.
+func (r *Runner) storeBound(ctx context.Context, store string) (context.Context, error) {
+	if store != "" {
+		return r.storePinned(ctx, store)
+	}
+
+	pinner, ok := r.provider.(provider.StorePinner)
+	if !ok {
+		return ctx, nil
+	}
+
+	pinned, _, err := pinner.PinStore(ctx, "")
+	if err != nil {
+		return ctx, fmt.Errorf("bind this node's store operations to its store: %w", err)
+	}
+
+	return pinned, nil
+}
+
 // listingStore refuses unless this node's provider says it is on store.
 func (r *Runner) listingStore(ctx context.Context, store string) error {
 	ids, err := capability[provider.GoldenStore](r.provider, "say which store it is on")
@@ -1136,6 +1207,13 @@ func (r *Runner) goldenReclaim(ctx context.Context, cmd nodeapi.WorkspaceCommand
 // golden's record names, never the image the command names.
 func (r *Runner) fingerprint(ctx context.Context, cmd nodeapi.WorkspaceCommand, out *nodeapi.WorkspaceResult) error {
 	var got string
+
+	// BOUND TO THE STORE THE PLANE NAMES (#2397): the kernel the image is paired with, which the fingerprint holds, is
+	// that cluster's.
+	ctx, err := r.storeBound(ctx, cmd.Store)
+	if err != nil {
+		return err
+	}
 
 	if cmd.Snapshot != "" {
 		fp, err := capability[provider.GoldenFingerprinter](r.provider, "fingerprint this host for a golden")

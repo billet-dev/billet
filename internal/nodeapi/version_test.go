@@ -257,6 +257,11 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			"two would be placed a build naming registries it refuses unread", VersionBuildRegistries,
 			alloc.RegistriesGoldenWireVersion)
 	}
+	if VersionRunnerGolden != alloc.RunnerGoldenWireVersion {
+		t.Errorf("nodeapi.VersionRunnerGolden = %d, alloc.RunnerGoldenWireVersion = %d: a host between the two would "+
+			"be placed a runner golden's build it restores nothing from", VersionRunnerGolden,
+			alloc.RunnerGoldenWireVersion)
+	}
 	if VersionGoldenDisk != alloc.DiskGoldenWireVersion {
 		t.Errorf("nodeapi.VersionGoldenDisk = %d, alloc.DiskGoldenWireVersion = %d: a host between the two would "+
 			"be placed a build naming its root's size it builds at the image's own", VersionGoldenDisk,

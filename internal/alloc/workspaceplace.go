@@ -117,6 +117,11 @@ const LevelGoldenWireVersion = 112
 // limit refuses, and a rebuild would retire the measured golden it replaced for it.
 const RootBytesGoldenWireVersion = 134
 
+// RunnerGoldenWireVersion is the oldest wire a runner golden's build is placed on (nodeapi.VersionRunnerGolden,
+// mirrored and held equal by the same test): an older node restores none (#2397), so one it built could be left with
+// no host its tier starts from it on.
+const RunnerGoldenWireVersion = 114
+
 // DiskGoldenWireVersion is the oldest wire a golden build naming its root's size is placed on
 // (nodeapi.VersionGoldenDisk, #1895, mirrored and held equal by the same test): an older node
 // would build it at the image's own size.

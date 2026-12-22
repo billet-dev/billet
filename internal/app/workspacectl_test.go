@@ -1889,3 +1889,61 @@ func setOf(deliveries nodeapi.WorkspaceDeliveries) *nodeapi.SecretSet {
 
 	return nil
 }
+
+// A GOLDEN IS SHARED IN THE STORE ITS DISK WAS RECORDED IN (#2397): every share the plane asks, at publication and
+// asked again, names the golden's store, which the node binds the share to.
+func TestAGoldenIsSharedInTheStoreItsDiskWasRecordedIn(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	ctl, a, wire := controllerOver(t)
+	wire.shareFails = true
+	ws := runningWorkspace(t, ctl, a)
+
+	// AND ASKED AGAIN, by a pass, once the store shares.
+	wire.mu.Lock()
+	wire.shareFails = false
+	wire.mu.Unlock()
+
+	if err := ctl.Pass(ctx); err != nil {
+		t.Logf("the pass reported: %v", err)
+	}
+
+	g, err := a.Golden(ctx, ws.GoldenID)
+	if err != nil || g.StoreID == "" {
+		t.Fatalf("the golden records the store %q (%v); this test needs one", g.StoreID, err)
+	}
+
+	wire.mu.Lock()
+	defer wire.mu.Unlock()
+
+	shares, fingerprints := 0, 0
+
+	for _, c := range wire.asked {
+		if c.Kind == nodeapi.CommandNodeFingerprint {
+			fingerprints++
+
+			if c.Workspace == nil || c.Workspace.Store != g.StoreID {
+				t.Errorf("a fingerprint named the store %+v, want the golden's %s", c.Workspace, g.StoreID)
+			}
+		}
+
+		if c.Kind != nodeapi.CommandGoldenShare {
+			continue
+		}
+
+		shares++
+
+		if c.Workspace == nil || c.Workspace.Store != g.StoreID {
+			t.Errorf("a share named the store %+v, want the golden's %s", c.Workspace, g.StoreID)
+		}
+	}
+
+	if shares < 2 {
+		t.Errorf("the plane asked %d shares, want one at publication and one asked again", shares)
+	}
+
+	if fingerprints == 0 {
+		t.Error("the plane asked no fingerprint, so its store is not proved")
+	}
+}

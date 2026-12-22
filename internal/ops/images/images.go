@@ -102,7 +102,7 @@ func cmdImagesCompatible(ctx context.Context, env cli.Env, args []string) error 
 		}
 	}
 
-	cfg, err := config.Load(*cfgPath)
+	ctx, cfg, err := loadHeldConfig(ctx, *cfgPath)
 	if err != nil {
 		return err
 	}
@@ -140,19 +140,9 @@ func cmdImagesCompatible(ctx context.Context, env cli.Env, args []string) error 
 		return errors.New("billet images compatible: no image given and no firecracker tier names one")
 	}
 
-	refresh := make([]string, 0, len(images))
-	for _, image := range images {
-		err := checkImageCompatible(ctx, env, cfg, *cfgPath, image, *wait)
-		if err == nil {
-			continue
-		}
-		if cli.ExitStatus(err) != 2 {
-			return err
-		}
-
-		name, _, _ := strings.Cut(image, "@")
-		refresh = append(refresh, name)
-		fmt.Fprintln(env.Stdout, err)
+	refresh, err := checkImagesCompatible(ctx, env, cfg, *cfgPath, images, *wait)
+	if err != nil {
+		return err
 	}
 
 	if len(refresh) == 0 {
@@ -165,6 +155,43 @@ func cmdImagesCompatible(ctx context.Context, env cli.Env, args []string) error 
 	}
 
 	return &cli.ExitError{Code: 2, Msg: fmt.Sprintf("%d configured guest image(s) need a compatible generation", len(refresh))}
+}
+
+// checkImagesCompatible answers the bare names of images that need a compatible generation.
+//
+// ONE CLUSTER FOR EVERY IMAGE (#2397), through one client bound before the first is looked up: a configuration
+// that moves between two images is never answered by two clusters, neither of which holds what every tier boots,
+// and a verification a check runs holds to the same binding, so it boots and records the generation the check read.
+func checkImagesCompatible(
+	ctx context.Context, env cli.Env, cfg *config.Config, cfgPath string, images []string, wait time.Duration,
+) ([]string, error) {
+	store, err := openCompatibleStore(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	if ctx, err = pinStore(ctx, store); err != nil {
+		return nil, fmt.Errorf("billet images compatible: %w", err)
+	}
+
+	refresh := make([]string, 0, len(images))
+
+	for _, image := range images {
+		err := checkImageCompatible(ctx, env, store, cfgPath, image, wait)
+		if err == nil {
+			continue
+		}
+
+		if cli.ExitStatus(err) != 2 {
+			return nil, err
+		}
+
+		name, _, _ := strings.Cut(image, "@")
+		refresh = append(refresh, name)
+		fmt.Fprintln(env.Stdout, err)
+	}
+
+	return refresh, nil
 }
 
 // compatibleStore is what checkImageCompatible asks of the cluster.
@@ -205,7 +232,7 @@ func refuseForeignPin(ctx context.Context, store compatibleStore, exact string) 
 
 func checkImageCompatible(
 	ctx context.Context, env cli.Env,
-	cfg *config.Config,
+	store compatibleStore,
 	cfgPath, image string,
 	wait time.Duration,
 ) error {
@@ -213,11 +240,6 @@ func checkImageCompatible(
 	if !found || name == "" || generation == "" {
 		return fmt.Errorf("billet images compatible: %q does not name an exact generation or @%s",
 			image, ceph.Verified)
-	}
-
-	store, err := openCompatibleStore(cfg)
-	if err != nil {
-		return err
 	}
 
 	floating := generation == ceph.Verified
@@ -318,6 +340,14 @@ func checkImageCompatible(
 }
 
 func compatibilityBootFailure(image string, floating bool, err error) error {
+	// ONLY WHAT IS SAID OF THE IMAGE ITSELF ASKS FOR A REPLACEMENT (#2397): anything else is could-not-tell, since a
+	// host upgrade answers a request with a pull, into whichever cluster its configuration names by then. A launch
+	// refused for its store is this host's word and not the image's.
+	if !errors.Is(err, errImageFailed) || provider.IsStoreElsewhere(err) {
+		return fmt.Errorf("billet images compatible: whether %s passes a compatibility boot could not be told: %w",
+			image, err)
+	}
+
 	if !floating {
 		return fmt.Errorf("%s is an exact pin with no recorded guest contract and did not pass a compatibility boot; update the exact generation pin before upgrading: %w",
 			image, err)
@@ -765,9 +795,16 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 		return errors.New("usage: billet images <pull|refresh|compatible|verify|due|list|reap|promote|unpromote>")
 	}
 
+	// LOADED ONCE, so every judgement below is of one reading, and refused at once where a command that runs this one
+	// is held to another configuration (#2397).
+	ctx, cfg, loadErr := loadHeldConfig(ctx, *cfgPath)
+	if errors.Is(loadErr, errStoreNotHeld) {
+		return fmt.Errorf("billet images verify: %w", loadErr)
+	}
+
 	// A TART IMAGE NAMES NO GENERATION: its reference is what a tier names, and the
 	// verification makes the record. An unreadable file is the load's to report below.
-	if cfg, err := config.Load(*cfgPath); err == nil && cfg.Node != nil && cfg.Node.Provider == config.ProviderTart {
+	if loadErr == nil && cfg.Node != nil && cfg.Node.Provider == config.ProviderTart {
 		var ignored []string
 
 		fs.Visit(func(f *flag.Flag) {
@@ -784,7 +821,7 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 		return cmdImagesVerifyTart(ctx, env, cfg, rest, *digest, *noYield, *untrusted)
 	}
 
-	if cfg, err := config.Load(*cfgPath); err == nil && cfg.Node != nil && cfg.Node.Provider == config.ProviderDocker {
+	if loadErr == nil && cfg.Node != nil && cfg.Node.Provider == config.ProviderDocker {
 		return errors.New("billet images verify: on a docker node, `billet images pull` proves the " +
 			"image it makes before it records it; pull again to make and prove a new one")
 	}
@@ -804,9 +841,8 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 			"like ubuntu-2404-x64@g20260814061844, because that is what a tier boots", rest)
 	}
 
-	cfg, err := config.Load(*cfgPath)
-	if err != nil {
-		return err
+	if loadErr != nil {
+		return loadErr
 	}
 
 	// BOTH SECTIONS ARE OPTIONAL, and a remote microVM node is exactly the shape
@@ -847,6 +883,13 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 		reader, err := openComponentsReader(cfg)
 		if err != nil {
 			return err
+		}
+
+		// THE STORE THE VERIFICATION IS RECORDED IN, BOUND FIRST (#2397): what is checked complete, the probe that
+		// boots the generation and the record it earns are all that one cluster's, through every client this
+		// command opens, so a generation probed in one store is never recorded verified in another of its name.
+		if ctx, err = pinStore(ctx, reader); err != nil {
+			return fmt.Errorf("billet images verify: %w", err)
 		}
 
 		accepted, err := acceptedComponents(cfg)
@@ -890,6 +933,12 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	prov, err := app.NewProbeProvider(cfg, probeDeployment(deployment), deployment)
 	if err != nil {
 		return err
+	}
+
+	// ITS DISK HELD TO THE COMMAND'S STORE (#2397) before anything of it is cleaned up or launched: a probe an
+	// earlier run left is destroyed, and this one launched and torn down, in that cluster alone.
+	if ctx, err = pinTo(ctx, prov); err != nil {
+		return fmt.Errorf("billet images verify: %w", err)
 	}
 
 	lease, err := probeLeaseID(deployment)
@@ -944,7 +993,7 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	if err := verifyGuestImage(ctx, env, prov, cfg.Node.Firecracker.Bridge,
-		cfg.Node.Firecracker.ImageVerifyPort, rest, lease, disk, *wait, lock.hold); err != nil {
+		cfg.Node.Firecracker.ImageVerifyPort, rest, lease, disk, *wait, lock.hold, lock.named); err != nil {
 		return err
 	}
 
@@ -962,6 +1011,10 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 		store, err := ceph.New(*cfg.Node.Ceph)
 		if err != nil {
 			return err
+		}
+
+		if ctx, err = pinTo(ctx, store); err != nil {
+			return fmt.Errorf("billet images verify: %w", err)
 		}
 
 		// THE KERNEL IS RECORDED BEFORE THE VERIFICATION, AND THAT ORDER IS THE POINT.
@@ -988,6 +1041,10 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 		reader, err := openComponentsReader(cfg)
 		if err != nil {
 			return err
+		}
+
+		if ctx, err = pinTo(ctx, reader); err != nil {
+			return fmt.Errorf("billet images verify: %w", err)
 		}
 
 		if err := refuseIncomplete(ctx, reader, "billet images verify", imageName, generation,
@@ -1072,15 +1129,18 @@ func verifyDisk(cfg *config.Config, override config.ByteSize) config.ByteSize {
 
 // verifyGuestImage launches one microVM and waits for the guest to report on itself.
 // hold makes sure this run holds the verification lock, and is asked
-// before the launch and before each destroy of the probe; nil asks nothing.
+// before the launch and before each destroy of the probe; kept says whether it held it
+// throughout (guestProbe.kept). Nil asks nothing.
 func verifyGuestImage(
 	ctx context.Context, env cli.Env, prov provider.Provider, bridge string, port int,
-	image, lease string, disk config.ByteSize, wait time.Duration, hold func() error,
+	image, lease string, disk config.ByteSize, wait time.Duration, hold, kept func() error,
 ) error {
 	fmt.Fprintf(env.Stdout, "verifying %s on a root disk grown to %s\n", image, disk)
 
-	result := runGuestProbe(ctx, env, prov, bridge, port, verificationProbe(env, image, lease, disk, wait),
-		hold)
+	probe := verificationProbe(env, image, lease, disk, wait)
+	probe.kept = kept
+
+	result := runGuestProbe(ctx, env, prov, bridge, port, probe, hold)
 
 	return errors.Join(result.verdict, result.cleanup)
 }
@@ -1121,6 +1181,26 @@ type guestProbe struct {
 	check func(body, secret string) error
 	// silent completes the sentence a probe that never reported is refused with.
 	silent string
+	// kept says whether the lock this run launched under is still the one its name leads to, asked before a
+	// failure is said to be the image's; nil asks nothing.
+	kept func() error
+}
+
+// ownFailure is a probe's verdict, said of the image only where this run kept its lock from its launch to here
+// (#2397): under a lock that moved, another verification's cleanup may have destroyed this run's guest, which then
+// fails to launch or says nothing whatever the image is. Asked before hold, which may take the name again and leave
+// nothing to tell the two apart. A report is the guest's own, authenticated by this run's secret, and stands.
+func (p guestProbe) ownFailure(verdict error) error {
+	if p.kept == nil || !errors.Is(verdict, errImageFailed) || errors.Is(verdict, errGuestReport) {
+		return verdict
+	}
+
+	if err := p.kept(); err != nil {
+		return fmt.Errorf("%s: whether %s failed cannot be told, since another verification may have ended its "+
+			"guest: %v: %w", p.command, p.image, verdict, err)
+	}
+
+	return verdict
 }
 
 // probeResult is what a probe ended with: the guest's verdict, the cleanup's
@@ -1182,6 +1262,12 @@ func runGuestProbe(
 	name := provider.InstanceName(probe.lease)
 	spec := probe.spec(name, addr, secret)
 
+	// HELD TO THE STORE THE COMMAND IS BOUND TO (#2397): the probe boots its generation from that cluster, or
+	// is refused, never from another the configuration names now.
+	if spec.ExpectedStore == "" {
+		spec.ExpectedStore = boundStoreOf(ctx)
+	}
+
 	if err := hold(); err != nil {
 		return probeResult{verdict: err, gone: true}
 	}
@@ -1192,16 +1278,18 @@ func runGuestProbe(
 		// was accepted, and the backend's own unwind can itself fail. So the probe is
 		// reconciled rather than assumed away — otherwise a failed verification is
 		// also a leaked uid, device name and cloned disk.
+		verdict := probe.ownFailure(imageFailed(fmt.Errorf("%s: %s did not launch: %w", probe.command,
+			probe.image, err)))
 		gone, cleanup := destroy(name)
 
 		return probeResult{
-			verdict: fmt.Errorf("%s: %s did not launch: %w", probe.command, probe.image, err),
+			verdict: verdict,
 			cleanup: cleanup,
 			gone:    gone,
 		}
 	}
 
-	verdict := awaitProbeReport(ctx, report, serveErr, probe, secret)
+	verdict := probe.ownFailure(awaitProbeReport(ctx, report, serveErr, probe, secret))
 
 	// CLEANUP IS PART OF THE RESULT, NOT A WARNING BESIDE IT. As a bare defer this
 	// printed a line and returned success, so the weekly job would announce a
@@ -1282,22 +1370,65 @@ func awaitProbeReport(
 
 	select {
 	case body := <-report:
-		return probe.check(body, secret)
+		return probe.judged(body, secret)
 
 	case err := <-serveErr:
 		// THE LISTENER DIED, WHICH IS NOT THE IMAGE'S FAULT. Without this the wait
 		// runs to its deadline and the verdict blames a guest that was reporting to
 		// a socket nobody was reading.
-		return fmt.Errorf("%s: the listener the guest reports to failed, so "+
-			"nothing here can say whether %s works: %w", probe.command, probe.image, err)
+		return listenerDied(probe, err)
 
 	case <-timer.C:
-		return fmt.Errorf("%s: %s booted and never reported back within %s, %s",
-			probe.command, probe.image, probe.wait, probe.silent)
+		// SILENCE ONLY WHERE NOTHING ELSE IS READY (#2397): a select picks among what is ready at random, and a
+		// listener that died, a command cancelled or a report just come is not a guest that said nothing.
+		select {
+		case err := <-serveErr:
+			return listenerDied(probe, err)
+		case <-ctx.Done():
+			return ctx.Err()
+		case body := <-report:
+			return probe.judged(body, secret)
+		default:
+		}
+
+		return imageFailed(fmt.Errorf("%s: %s booted and never reported back within %s, %s",
+			probe.command, probe.image, probe.wait, probe.silent))
 
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// errGuestReport marks an image's failure as its own guest's report, which nothing another run did can explain.
+var errGuestReport = errors.New("its guest reported so")
+
+// judged is the verdict on the report a guest made, a failure the image's own.
+func (p guestProbe) judged(body, secret string) error {
+	if err := p.check(body, secret); err != nil {
+		return imageFailed(fmt.Errorf("%w: %w", errGuestReport, err))
+	}
+
+	return nil
+}
+
+// listenerDied is a probe whose report could not be heard, which says nothing of its image.
+func listenerDied(probe guestProbe, err error) error {
+	return fmt.Errorf("%s: the listener the guest reports to failed, so nothing here can say whether %s works: %w",
+		probe.command, probe.image, err)
+}
+
+// errImageFailed is a verification's word on the image itself: its launch failed, its guest's report was judged
+// broken or never came, or it lacks what the deployment accepts. Nothing else a verification fails for, a store
+// or a lock not held, a listener, a cleanup, a record not written, says anything of the image (#2397).
+var errImageFailed = errors.New("the image did not pass")
+
+// imageFailed is err as the image's own failure, nil for none.
+func imageFailed(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %w", errImageFailed, err)
 }
 
 // destroyProbe removes a verification's microVM, asking first whether there is one.
@@ -1718,6 +1849,11 @@ func cmdImagesPromote(ctx context.Context, env cli.Env, args []string, verified 
 			return err
 		}
 
+		// ONE CLUSTER FROM THE CHECK TO THE MARK (#2397): the generation checked complete is the one marked.
+		if ctx, err = pinStore(ctx, reader); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+
 		accepted, err := acceptedComponents(cfg)
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
@@ -1732,6 +1868,11 @@ func cmdImagesPromote(ctx context.Context, env cli.Env, args []string, verified 
 	store, err := ceph.New(*cfg.Node.Ceph)
 	if err != nil {
 		return err
+	}
+
+	// THE MARK IN THE CLUSTER THE CHECK WAS (#2397), its writer held to the reader's binding.
+	if ctx, err = pinStore(ctx, store); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
 	}
 
 	if verified {
@@ -1807,7 +1948,7 @@ func cmdImagesReap(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	cfg, err := config.Load(*cfgPath)
+	ctx, cfg, err := loadHeldConfig(ctx, *cfgPath)
 	if err != nil {
 		return err
 	}
@@ -2404,6 +2545,11 @@ func cmdImagesList(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	// ONE CLUSTER FOR THE WHOLE LISTING (#2397): a generation is never shown with another's verification.
+	if ctx, err = pinStore(ctx, store); err != nil {
+		return fmt.Errorf("billet images list: %w", err)
+	}
+
 	name, _, _ := strings.Cut(image, "@")
 
 	all, err := store.Generations(ctx, image)
@@ -2759,16 +2905,115 @@ type storeBinder interface {
 }
 
 // pinStore is ctx bound to the one cluster store's configuration names now, where store binds (#2369); ctx as it
-// was for one that binds nothing.
+// was for one that binds nothing. The store it bound to is the command's (boundStoreOf): every other client the
+// command opens is bound to it (pinTo), and a probe it launches is held to it. Where ctx is bound already, by the
+// command that runs this one (a pull's verification, a refresh's pull), store is held to that binding instead,
+// never bound anew (#2397).
 func pinStore(ctx context.Context, store any) (context.Context, error) {
+	if boundStoreOf(ctx) != "" {
+		return pinTo(ctx, store)
+	}
+
 	binder, ok := store.(storeBinder)
 	if !ok {
 		return ctx, nil
 	}
 
-	pinned, _, err := binder.PinStore(ctx, "")
+	pinned, id, err := binder.PinStore(ctx, "")
 	if err != nil {
-		return ctx, fmt.Errorf("bind the operation to this node's store: %w", err)
+		return ctx, fmt.Errorf("%w: bind the operation to this node's store: %w", errStoreNotHeld, err)
+	}
+
+	return context.WithValue(pinned, boundStoreKey{}, id), nil
+}
+
+// errStoreNotHeld is a command that could not be held to one store, a cluster measured to be another, one that
+// could not be read, or an image pool that changed: no word on any image.
+var errStoreNotHeld = errors.New("the command could not be held to one store")
+
+// heldConfigKey is the context key under which a command carries the configuration it began with.
+type heldConfigKey struct{}
+
+// heldConfig is the digest of a configuration file as it was loaded, and the node's name as that load resolved it,
+// which a file naming none takes from the host's name.
+type heldConfig struct {
+	digest [sha256.Size]byte
+	node   string
+}
+
+// loadHeldConfig is config.Load for an image command another may run (#2397): the outermost records the digest of
+// the file it loaded in the context it answers, and one run under it is refused, before it chooses a backend or
+// asks one anything, where the file is not that one byte for byte or can no longer be read.
+//
+// THE WHOLE FILE, never the fields a store's binding misses: the backend, the image pool, the tiers' pins a reap
+// keeps generations by and the node's name a completion removes roots by each decide what a nested command
+// removes, and the next one added would be missed. An edit under way costs one refused run, asked again.
+func loadHeldConfig(ctx context.Context, path string) (context.Context, *config.Config, error) {
+	held, nested := ctx.Value(heldConfigKey{}).(heldConfig)
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		err = fmt.Errorf("read config %s: %w", path, err)
+		if nested {
+			err = fmt.Errorf("%w: %w", errStoreNotHeld, err)
+		}
+
+		return ctx, nil, err
+	}
+
+	now := heldConfig{digest: sha256.Sum256(data)}
+	if nested && now.digest != held.digest {
+		return ctx, nil, fmt.Errorf("%w: %s changed since the operation began; run it again", errStoreNotHeld, path)
+	}
+
+	cfg, err := config.Parse(path, data)
+	if err != nil {
+		if nested {
+			err = fmt.Errorf("%w: %w", errStoreNotHeld, err)
+		}
+
+		return ctx, nil, err
+	}
+
+	if cfg.Node != nil {
+		now.node = cfg.Node.Name
+	}
+
+	if nested && now.node != held.node {
+		return ctx, nil, fmt.Errorf("%w: this host's node is %q now, and the operation began as %q; run it again",
+			errStoreNotHeld, now.node, held.node)
+	}
+
+	return context.WithValue(ctx, heldConfigKey{}, now), cfg, nil
+}
+
+// boundStoreKey is the context key under which a command carries the store its operation is bound to.
+type boundStoreKey struct{}
+
+// boundStoreOf is the store ctx's operation is bound to (pinStore), "" where none is.
+func boundStoreOf(ctx context.Context) string {
+	if id, ok := ctx.Value(boundStoreKey{}).(string); ok {
+		return id
+	}
+
+	return ""
+}
+
+// pinTo is ctx with another of the command's clients, store, bound to the store its operation is bound to
+// (#2397): a store elsewhere is refused, never adopted, so a command that opens several clients acts on one
+// cluster through all of them. ctx as it was where the operation is bound to none or store binds nothing.
+func pinTo(ctx context.Context, store any) (context.Context, error) {
+	expected := boundStoreOf(ctx)
+
+	binder, ok := store.(storeBinder)
+	if !ok || expected == "" {
+		return ctx, nil
+	}
+
+	pinned, _, err := binder.PinStore(ctx, expected)
+	if err != nil {
+		return ctx, fmt.Errorf("%w: bind another of the operation's clients to its store %s: %w", errStoreNotHeld,
+			expected, err)
 	}
 
 	return pinned, nil

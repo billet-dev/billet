@@ -232,3 +232,8 @@ a150b908407d service-account.yml now includes installed-identity.yml at the earl
 1783443b4572 #2359: the role's transaction now changes a PostgreSQL ledger's binary on its one controller; the sentence that replaces it says which hosts are still refused
 ecc89980d248 #2359: the same rule, rewritten where it said the role's transaction still refuses every PostgreSQL host
 14f7797a317d #2406 writes a guard's id only once it is admitted, not at publication; the same sentence is restated with that.
+0323df85e9c3 CI and the rehearsals ask one Ubuntu mirror at a time since #2423; the restated sentence names scripts/apt-mirrors.sh and what the runner's steps rewrite.
+13c3b4a8b92d The guest image's sources are scripts/apt-mirrors.sh's since #2423, stated in billet-guest-images.
+1909083895a9 The image names a mirror list, one mirror asked first, since #2423; the restated bullet keeps the retry and timeout values.
+8120556c6023 The mirror list's nine-minute hang was apt's delay before a retry (#2423, measured 2026-12-22); the sentence now says so.
+8bdb9cd21c6b The image no longer names two URIs on one line (#2423); the bullet says why, and the next one what hung the mirror list.

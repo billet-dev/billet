@@ -179,6 +179,7 @@ func TestTheBuilderStarterIsExecutable(t *testing.T) {
 		"converge-fleet/converge.sh",
 		"converge-fleet/prove-idempotent.sh",
 		"converge-fleet/cleanup.sh",
+		"converge-fleet/end-ssm-sessions.sh",
 		"converge-fleet/with-environment.py",
 		"converge-fleet/judge-ssh-options.py",
 	} {

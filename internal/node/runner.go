@@ -148,6 +148,9 @@ type Runner struct {
 	// savedStops are the computes whose VMM this process stopped on a saved checkout
 	// (#1039), so a removal asked again after its answer was lost is answered by that stop.
 	savedStops savedStops
+	// failedBuilds are the golden builds whose launch this process read as failed (#2402), so one asked
+	// again is answered by that failure rather than launched again.
+	failedBuilds failedBuilds
 	// settleHolds is how long a settle holds before the stop it came before must be proved
 	// (#1316): provider.SettleHolds unless a test says otherwise.
 	settleHolds time.Duration

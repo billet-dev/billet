@@ -527,7 +527,7 @@ func TestMarkingStopsAtItsBudgetBetweenKeys(t *testing.T) {
 	c.clock = func() time.Time {
 		var record cachePointer
 		if json.Unmarshal([]byte(f.metadata[c.cacheIndex()][generationKey(first, "g1")]), &record) == nil && record.Expired {
-			return base.Add(2 * quotaMarkBudget)
+			return base.Add(quotaMarkBudget + time.Second)
 		}
 
 		return base

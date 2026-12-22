@@ -89,8 +89,9 @@ type startRun struct {
 // doubling with each answer to startRetryMax, so a host that cannot take it (its generation is that
 // host's alone, and it has no room for its scratch) is not asked every pass for ever; once the run
 // has lasted startWaitSaid, it is said once, as a warning and on its workspace, which its show reads
-// (#1687's follow-up). Only a resume: a create, a fork, a build and a browser session are asked
-// again every pass as before, since each has a window of its own to start in or none at all.
+// (#1687's follow-up). A golden's build its host could not say of waits the same (#2402, buildUnread). A
+// create, a fork and a browser session are asked again every pass as before, since each has a window of
+// its own to start in or none at all.
 // startWaitingWords is what a waiting resume's workspace is told: billet's words, never its host's,
 // which can name the host.
 const startWaitingWords = "its host has not taken it, which happens while the host has no room for its " +
@@ -102,7 +103,7 @@ const (
 	startWaitSaid   = 10 * time.Minute
 )
 
-// StartHeld says whether cmp's resume, answered not attempted, waits before it is asked again
+// StartHeld says whether cmp's resume, answered not attempted, or its golden's build, waits before it is asked again
 // (#1687's follow-up); a node process other than the one that answered starts the run again.
 // Asked before anything is prepared for the resume, and again where it is sent.
 func (c *Computes) StartHeld(cmp workspace.Compute) bool {
@@ -154,6 +155,66 @@ func storageDeniedWords(res *nodeapi.WorkspaceResult, wire int) string {
 	return fmt.Sprintf("server.workspaces.network.egress.deny's %s covers %s, the storage network its owner's home "+
 		"is reached on; it resumes once the deny list leaves that network, and is asked again until then",
 		deny, storage)
+}
+
+// buildUnread counts one more ask of cmp's golden build its host could not answer for, last for why, holds the next
+// back (startRetryFirst, doubling to startRetryMax), and says so on its golden (#2402). It never fails the golden:
+// what became of the launch is could-not-tell, however long that lasts.
+func (c *Computes) buildUnread(ctx context.Context, cmp workspace.Compute, incarnation, why string) error {
+	now := c.now()
+
+	c.mu.Lock()
+
+	r := c.notAttempted[cmp.ID]
+	if r == nil || r.incarnation != incarnation {
+		r = &startRun{incarnation: incarnation, since: now}
+		c.notAttempted[cmp.ID] = r
+	}
+
+	r.asks++
+	r.next = now.Add(min(startRetryFirst<<min(r.asks-1, 10), startRetryMax))
+
+	c.mu.Unlock()
+
+	if why == "" {
+		why = "its host said nothing of it"
+	}
+
+	return c.ledger.NoteGoldenWaiting(ctx, cmp.GoldenID, why, startRetryMax)
+}
+
+// noteBuildAnswer holds back a golden's build its host could not say of (buildUnread), and has its golden stop saying
+// it waits at any other answer (#2402). One not attempted for a reason of its host's own is asked again every pass,
+// as every start but a resume is, and leaves how often the build was unread as it was. A note that could not be
+// written is logged and never an answer: what the answer proves is recorded whatever became of it.
+func (c *Computes) noteBuildAnswer(ctx context.Context, cmp workspace.Compute, incarnation string,
+	res nodeapi.CommandResult,
+) {
+	// THOUGH THE PASS WAS CANCELLED, as what the answer proves is.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unattemptedRecordBudget)
+	defer cancel()
+
+	var err error
+
+	switch ws := res.Workspace; {
+	case !res.OK && ws.NotAttempted && ws.RootRefused == nodeapi.RootUnmeasured,
+		!res.OK && !ws.NotAttempted && !ws.NothingStarted && !ws.Stopped:
+		err = c.buildUnread(ctx, cmp, incarnation, res.Error)
+	case res.OK:
+		// ITS NOTE GOES WITH THE WRITE THAT RECORDS IT RUNNING.
+		c.startAnswered(cmp.ID)
+	default:
+		if !ws.NotAttempted {
+			c.startAnswered(cmp.ID)
+		}
+
+		err = c.ledger.NoteGoldenWaiting(ctx, cmp.GoldenID, "", startRetryMax)
+	}
+
+	if err != nil {
+		c.log.Warn("could not record on a golden whether its build waits", "golden", cmp.GoldenID,
+			"compute", cmp.ID, "error", err)
+	}
 }
 
 // startNotAttempted counts one more start of cmp its host answered not attempted for why, holds
@@ -310,7 +371,8 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 ) (*nodeapi.WorkspaceResult, bool, error) {
 	// A RESUME ITS HOST ANSWERED NOT ATTEMPTED WAITS ITS TURN (#1687's follow-up), before anything is
 	// recorded of this attempt.
-	if kind == nodeapi.CommandWorkspaceResume && c.StartHeld(cmp) {
+	// AND A GOLDEN'S BUILD ITS HOST COULD NOT SAY OF (#2402), whose every ask may cost its store a clone.
+	if (kind == nodeapi.CommandWorkspaceResume || kind == nodeapi.CommandGoldenBuild) && c.StartHeld(cmp) {
 		return nil, false, nil
 	}
 
@@ -330,6 +392,11 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 		Incarnation: target.Incarnation, Provider: cmp.Provider, MinWire: minWire,
 	})
 	if err != nil {
+		// NO ANSWER AT ALL IS COULD-NOT-TELL TOO, but a pass that ended asked nothing of its host.
+		if kind == nodeapi.CommandGoldenBuild && ctx.Err() == nil {
+			err = errors.Join(err, c.buildUnread(ctx, cmp, target.Incarnation, scrubbedCommand(err.Error(), body)))
+		}
+
 		return nil, false, err
 	}
 
@@ -353,6 +420,10 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 	if res.Workspace != nil && res.Workspace.GoldenTooOld && target.Wire >= nodeapi.VersionGoldenRevision &&
 		!guesthold.RunsScheduled(res.Workspace.GoldenRevision) {
 		recordRevision(ctx, c.ledger, c.log, cmp.GoldenID, res.Workspace.GoldenRevision)
+	}
+
+	if kind == nodeapi.CommandGoldenBuild {
+		c.noteBuildAnswer(ctx, cmp, target.Incarnation, res)
 	}
 
 	switch {
@@ -718,7 +789,7 @@ func (c *Computes) EnsureGolden(ctx context.Context, node string, g workspace.Go
 	}
 
 	res, _, err := c.Ask(ctx, node, nodeapi.CommandGoldenFetch, nodeapi.WorkspaceCommand{
-		Snapshot: g.Snapshot, Golden: goldenEvidence(g),
+		Snapshot: g.Snapshot, Golden: goldenEvidence(g), Store: g.StoreID,
 	}, nodeplane.WorkspaceDispatch{})
 	if err != nil {
 		return false, err

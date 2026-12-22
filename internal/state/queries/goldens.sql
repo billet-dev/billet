@@ -355,3 +355,8 @@ UPDATE goldens
 -- Failed golden id owes no proof its family is gone, its builder refused, proved to have started nothing
 -- (#516 stage 4c).
 UPDATE goldens SET family_owed = 0 WHERE id = @id AND state = 'failed';
+
+-- name: NoteGoldenBuilding :execrows
+-- What golden id waits for while its build is asked again (#2402), empty once it waits for nothing: only while it
+-- is being built, so it never replaces why a golden failed.
+UPDATE goldens SET detail = @detail WHERE id = @id AND state = 'building' AND detail <> @detail;
