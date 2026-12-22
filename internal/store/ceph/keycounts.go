@@ -755,6 +755,10 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 		if err != nil || !more {
 			return pass.marked, err
 		}
+		// THE RELEASE CAN SPEND THE LAST OF IT, and the lock is not taken to find that out.
+		if pass.spent >= 2*quotaMarkBudget {
+			return pass.marked, ErrQuotaMarkBudget
+		}
 	}
 }
 
@@ -883,6 +887,10 @@ func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quota
 		}
 	})
 
+	// PAST ITS BUDGET NOTHING MORE IS WRITTEN, and the keys that already stand marked are
+	// still found, since what a pass answers is every one of them.
+	var stopped error
+
 	for _, key := range keys {
 		pointer, hasPointer := pointers[key]
 		if !hasPointer {
@@ -893,7 +901,11 @@ func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quota
 			}
 
 			for _, r := range generations[key] {
-				if err := write(r, true); err != nil {
+				if err := write(r, true); errors.Is(err, ErrQuotaMarkBudget) {
+					stopped = err
+
+					break
+				} else if err != nil {
 					return err
 				}
 			}
@@ -922,7 +934,11 @@ func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quota
 		}
 
 		for _, r := range order {
-			if err := write(r, mark); err != nil {
+			if err := write(r, mark); errors.Is(err, ErrQuotaMarkBudget) {
+				stopped, mark = err, false
+
+				break
+			} else if err != nil {
 				return err
 			}
 		}
@@ -932,7 +948,7 @@ func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quota
 		}
 	}
 
-	return nil
+	return stopped
 }
 
 // quotaMarkBudget bounds how long one SetQuotaMarks holds the cache lock, its holds together.
