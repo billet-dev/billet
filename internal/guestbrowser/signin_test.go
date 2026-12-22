@@ -1,6 +1,7 @@
 package guestbrowser
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,8 +38,29 @@ func signInHub(t *testing.T) (*hub, *fakeCaller, *viewer) {
 	return h, f, v
 }
 
+// signInPageAt is the document each challenge is for.
+const signInPageAt = "https://a.example/private"
+
+// kept is what page T1 keeps of what a person typed.
+func (h *hub) kept() *credential {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.signIns["T1"].given
+}
+
+// rejoin joins page T1 again; one that fails is what its test asks for.
+func rejoin(t *testing.T, h *hub) {
+	t.Helper()
+
+	if err := h.rejoinSignIns(t.Context(), "T1"); err != nil && err.Error() != "no" {
+		t.Error(err)
+	}
+}
+
 func challenge(request, frame, origin string) json.RawMessage {
 	return mustJSON(map[string]any{"requestId": request, "frameId": frame,
+		"request":       map[string]any{"url": signInPageAt + "#part"},
 		"authChallenge": map[string]any{"source": "Server", "origin": origin, "scheme": "basic", "realm": "r"}})
 }
 
@@ -102,7 +124,7 @@ func TestAPagesOwnSignInIsAskedOverIts401Page(t *testing.T) {
 		}
 
 		h.navigated("S1", "T1", "L401", false)
-		h.frameCommitted("S1", "T1", true)
+		h.frameCommitted("S1", "T1", true, signInPageAt, "L401")
 
 		const want = `{"dialog":{"page":"T1","id":1,"type":"signin","url":"https://a.example","message":"","text":""}}`
 		if got := toldDialogTo(t, v); got != want {
@@ -124,7 +146,7 @@ func TestAPagesOwnSignInIsAskedOverIts401Page(t *testing.T) {
 			t.Errorf("a frame's challenge was answered %v", c.method)
 		}
 
-		h.frameCommitted("S1", "F", false)
+		h.frameCommitted("S1", "F", false, "https://b.example/", "LF")
 
 		_, _ = h.documentAsked("J1", paused("r2", "T1"))
 
@@ -136,7 +158,7 @@ func TestAPagesOwnSignInIsAskedOverIts401Page(t *testing.T) {
 		// REFUSED: the same request is challenged again, and the person is asked again and told so.
 		refused("r2", "https://a.example")
 		_ = toldDialogTo(t, v)
-		h.frameCommitted("S1", "T1", true)
+		h.frameCommitted("S1", "T1", true, signInPageAt, "L401")
 
 		if got := toldDialogTo(t, v); !strings.Contains(got, `"id":3`) || !strings.Contains(got, `"again":true`) {
 			t.Errorf("after a refused answer a viewer was told %q", got)
@@ -158,8 +180,8 @@ func TestASignInsAnswerIsForgotten(t *testing.T) {
 		"by another realm": func(h *hub) {
 			h.signIns["T1"].given.realm = "another"
 		},
-		"by a commit":   func(h *hub) { h.frameCommitted("S1", "T1", true) },
-		"after a while": func(*hub) { time.Sleep(signInGiven) },
+		"by a commit":   func(h *hub) { h.frameCommitted("S1", "T1", true, signInPageAt, "L401") },
+		"after a while": func(*hub) { time.Sleep(signInGiven); synctest.Wait() },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -168,14 +190,18 @@ func TestASignInsAnswerIsForgotten(t *testing.T) {
 				h, _, v := signInHub(t)
 
 				_, _ = h.challenged("J1", challenge("r1", "T1", "https://a.example"))
-				h.frameCommitted("S1", "T1", true)
+				h.frameCommitted("S1", "T1", true, signInPageAt, "L401")
 				h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "p"))
 
-				if h.signIns["T1"].given == nil {
+				if h.kept() == nil {
 					t.Fatal("nothing was kept for the reload")
 				}
 
 				forget(h)
+
+				if g := h.kept(); g != nil && g.realm == "r" {
+					t.Error("what was typed is still kept")
+				}
 
 				c, _ := h.challenged("J1", challenge("r2", "T1", "https://a.example"))
 				if got := said(recordedCall{c.session, c.method, c.params}); !strings.Contains(got, "CancelAuth") {
@@ -193,10 +219,10 @@ func TestASignInsAnswerIsForgotten(t *testing.T) {
 			f.failing(map[string]error{"Page.reload": errors.New("no")})
 
 			_, _ = h.challenged("J1", challenge("r1", "T1", "https://a.example"))
-			h.frameCommitted("S1", "T1", true)
+			h.frameCommitted("S1", "T1", true, signInPageAt, "L401")
 			h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "p"))
 
-			if h.signIns["T1"].given != nil {
+			if h.kept() != nil {
 				t.Error("an answer whose reload failed is kept")
 			}
 		})
@@ -213,14 +239,14 @@ func TestASignInsAnswerIsForgotten(t *testing.T) {
 
 				_, _ = h.challenged("J1", challenge("r1", "T1", "https://a.example"))
 				h.navigated("S1", "T1", "L401", false)
-				h.frameCommitted("S1", "T1", true)
+				h.frameCommitted("S1", "T1", true, signInPageAt, "L401")
 
 				go func() {
 					time.Sleep(signInReloadWait + time.Millisecond)
 
 					if moved {
 						h.navigated("S1", "T1", "L2", false)
-						h.frameCommitted("S1", "T1", true)
+						h.frameCommitted("S1", "T1", true, signInPageAt, "L401")
 					}
 
 					time.Sleep(signInReloadWait)
@@ -230,7 +256,7 @@ func TestASignInsAnswerIsForgotten(t *testing.T) {
 				h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "p"))
 				time.Sleep(time.Second)
 
-				asked, kept := len(f.of("Page.reload")), h.signIns["T1"].given != nil
+				asked, kept := len(f.of("Page.reload")), h.kept() != nil
 				if moved && (asked != 2 || kept) || !moved && (asked != 4 || !kept) {
 					t.Errorf("it was asked for %d times and the answer kept: %v", asked, kept)
 				}
@@ -324,8 +350,8 @@ func TestAFramesSignInIsHeldForItsAnswer(t *testing.T) {
 		// gone. Another frame's stays.
 		for name, over := range map[string]func(){
 			"asked for another": func() { _, _ = h.documentAsked(h.signIns["T1"].joined[0], paused("r8", "F1")) },
-			"committed":         func() { h.frameCommitted("S1", "F1", false) },
-			"its page's commit": func() { h.frameCommitted("S1", "T1", true) },
+			"committed":         func() { h.frameCommitted("S1", "F1", false, "https://b.example/", "LF") },
+			"its page's commit": func() { h.frameCommitted("S1", "T1", true, signInPageAt, "L401") },
 			"its page gone": func() {
 				h.signInsGone("T1")
 
@@ -340,8 +366,8 @@ func TestAFramesSignInIsHeldForItsAnswer(t *testing.T) {
 			}
 
 			_ = toldDialogTo(t, v)
-			h.frameCommitted("S1", "F2", false)
-			h.frameCommitted("S9", "F1", false)
+			h.frameCommitted("S1", "F2", false, "https://b.example/", "LF")
+			h.frameCommitted("S9", "F1", false, "https://b.example/", "LF")
 			_, _ = h.documentAsked(session, paused("r7", "F1"))
 
 			if h.signInLocked("T1") == nil {
@@ -415,7 +441,7 @@ func TestASignInSessionIsReplacedByANewerOne(t *testing.T) {
 
 		joined := func() []string { return h.signIns["T1"].joined }
 
-		h.rejoinSignIns(t.Context())
+		rejoin(t, h)
 
 		if got := f.last(); got != ` Target.detachFromTarget {"sessionId":"J1"}` || !slices.Equal(joined(), []string{"J2"}) {
 			t.Errorf("after a rejoin the last call is %q and %v is joined", got, joined())
@@ -426,7 +452,7 @@ func TestASignInSessionIsReplacedByANewerOne(t *testing.T) {
 		}
 
 		f.failing(map[string]error{"Fetch.enable": errors.New("no")})
-		h.rejoinSignIns(t.Context())
+		rejoin(t, h)
 
 		if got := f.last(); got != ` Target.detachFromTarget {"sessionId":"J3"}` || !slices.Equal(joined(), []string{"J2"}) {
 			t.Errorf("after a rejoin that failed the last call is %q and %v is joined", got, joined())
@@ -439,7 +465,7 @@ func TestASignInSessionIsReplacedByANewerOne(t *testing.T) {
 		f.mu.Unlock()
 
 		done := make(chan struct{})
-		go func() { h.rejoinSignIns(t.Context()); close(done) }()
+		go func() { rejoin(t, h); close(done) }()
 
 		synctest.Wait()
 		_, _ = h.challenged("J2", challenge("r1", "F", "https://b.example"))
@@ -451,19 +477,143 @@ func TestASignInSessionIsReplacedByANewerOne(t *testing.T) {
 		}
 
 		before := len(f.of("Target.attachToTarget"))
-		h.rejoinSignIns(t.Context())
+		rejoin(t, h)
 
 		if got := len(f.of("Target.attachToTarget")); got != before {
 			t.Error("a page a person is being asked for was joined again")
 		}
 
 		// A PAGE'S OWN HOLDS NO SESSION.
-		h.frameCommitted("S1", "T1", true)
-		_, _ = h.challenged("J2", challenge("r2", "T1", "https://a.example"))
-		h.rejoinSignIns(t.Context())
+		h.frameCommitted("S1", "T1", true, signInPageAt, "L401")
+		c, _ := h.challenged("J2", challenge("r2", "T1", "https://a.example"))
+
+		if err := h.deliver(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+
+		rejoin(t, h)
 
 		if !slices.Equal(joined(), []string{"J5"}) {
 			t.Errorf("with a page's own asked %v is joined, want a newer", joined())
+		}
+	})
+}
+
+// TWO JOINS OF ONE PAGE NEVER LEAVE EACH OTHER'S SESSION: the second does nothing.
+func TestAPageIsJoinedByOneAtATime(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, _ := signInHub(t)
+
+		gate := make(chan struct{})
+		f.mu.Lock()
+		f.hold = map[string]chan struct{}{"Fetch.enable": gate}
+		f.mu.Unlock()
+
+		done := make(chan struct{})
+
+		go func() {
+			rejoin(t, h)
+			close(done)
+		}()
+
+		synctest.Wait()
+
+		if h.rejoinSignIns(t.Context(), "T1") != nil || len(f.of("Target.attachToTarget")) != 2 {
+			t.Error("a page being joined was joined by another")
+		}
+
+		close(gate)
+		<-done
+
+		if got := h.signIns["T1"].joined; !slices.Equal(got, []string{"J2"}) {
+			t.Errorf("%v is joined", got)
+		}
+	})
+}
+
+// A SESSION WHOSE ANSWER IS ON ITS WAY IS NOT LEFT, which would let its request go on unanswered.
+func TestASessionIsNotLeftBeforeItsAnswerIsDelivered(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, _ := signInHub(t)
+
+		c, _ := h.challenged("J1", challenge("r1", "T1", "https://a.example"))
+		rejoin(t, h)
+
+		if len(f.of("Target.attachToTarget")) != 1 {
+			t.Error("a session was replaced with its answer on its way")
+		}
+
+		// NOT WRITTEN IN ITS TIME, it is sent again, and only so many times.
+		f.failing(map[string]error{"Fetch.continueWithAuth": context.DeadlineExceeded})
+
+		if err := h.deliver(t.Context(), c); err == nil || len(f.of("Fetch.continueWithAuth")) != signInTries {
+			t.Errorf("an answer not written was sent %d times: %v", len(f.of("Fetch.continueWithAuth")), err)
+		}
+
+		rejoin(t, h)
+
+		if got := h.signIns["T1"].joined; !slices.Equal(got, []string{"J2"}) {
+			t.Errorf("once delivered %v is joined, want a newer", got)
+		}
+	})
+}
+
+// A SESSION CHROME TOOK AWAY takes the sign-ins it held with it, and its page is joined again.
+func TestASignInSessionGoneTakesItsSignIns(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, _, v := signInHub(t)
+
+		if _, ok := h.challenged("J1", challenge("r1", "F", "https://b.example")); ok {
+			t.Fatal("a frame's challenge was answered at once")
+		}
+
+		if len(h.signInPages(false)) != 0 || len(h.signInPages(true)) != 1 {
+			t.Error("a page that is joined is to be joined again with no application connected")
+		}
+
+		_ = toldDialogTo(t, v)
+		h.signInSessionGone("S1")
+		h.signInSessionGone("J1")
+
+		if got := toldDialogTo(t, v); got != noDialog || len(h.signInPages(false)) != 1 {
+			t.Errorf("the holder was told %q, with %v to join", got, h.signInPages(false))
+		}
+	})
+}
+
+// ONLY THE CHALLENGED DOCUMENT'S COMMIT SHOWS ITS SIGN-IN: another, one restored from history among
+// them, ends it. A page committed before it was listed is reloaded all the same.
+func TestASignInIsShownOverItsOwnDocumentAlone(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := signInHub(t)
+
+		_, _ = h.challenged("J1", challenge("r1", "T1", "https://a.example"))
+		h.frameCommitted("S1", "T1", true, "https://a.example/other", "L9")
+
+		if got := toldDialogTo(t, v); got != "" {
+			t.Errorf("over another document the holder was told %q", got)
+		}
+
+		h.frameCommitted("S1", "T1", true, signInPageAt, "L401")
+
+		if got := toldDialogTo(t, v); got != "" {
+			t.Errorf("a sign-in that was over came back as %q", got)
+		}
+
+		_, _ = h.challenged("J1", challenge("r2", "T1", "https://a.example"))
+		h.frameCommitted("S1", "T1", true, signInPageAt, "L401")
+		h.answerDialog(t.Context(), v, signInAnswer(2, true, "u", "p"))
+
+		if got := f.last(); got != `S1 Page.reload {"loaderId":"L401"}` {
+			t.Errorf("a page with no document named was sent %q", got)
 		}
 	})
 }
@@ -481,8 +631,20 @@ func TestASignInSessionNotGivenIsNotUsed(t *testing.T) {
 	} {
 		h := newHub(f, quiet())
 
-		if err := h.joinSignIns(t.Context(), "S1", "T1"); err == nil || len(h.signIns) != 0 {
-			t.Errorf("%s: joining answered %v with %d pages kept", name, err, len(h.signIns))
+		if err := h.joinSignIns(t.Context(), "S1", "T1"); err == nil || len(h.signIns["T1"].joined) != 0 {
+			t.Errorf("%s: joining answered %v with %v joined", name, err, h.signIns["T1"].joined)
+		}
+
+		// KEPT TO BE JOINED AGAIN, whether an application is connected or not, until its page is gone.
+		if got := h.signInPages(false); !slices.Equal(got, []string{"T1"}) {
+			t.Errorf("%s: %v is to be joined again", name, got)
+		}
+
+		h.signInsGone("T1")
+		rejoin(t, h)
+
+		if len(h.signIns) != 0 {
+			t.Errorf("%s: a page gone is joined again", name)
 		}
 
 		if slices.Contains(f.of("Fetch.enable"), "") {

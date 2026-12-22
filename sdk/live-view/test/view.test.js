@@ -900,6 +900,46 @@ test("a site's sign-in is asked for and answered with a user name and a password
   assert.deepEqual([view.dialogUser.hidden, view.dialogPassword.hidden], [true, true]);
 });
 
+test("what is typed into a sign-in that goes away reaches no page and no other dialog", async () => {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.draw(screen());
+  await settle();
+  const type = () => {
+    view.root.dispatch("keydown", { key: "a", code: "KeyA", target: view.surface, preventDefault() {} });
+    view.root.dispatch("paste", { target: view.surface, preventDefault() {}, clipboardData: { getData: () => "secret" } });
+  };
+  const typed = () => sent().filter((f) => f.kind === KIND.key || f.kind === KIND.text).length;
+  type();
+  const each = typed();
+  assert.ok(each > 0, "a key reached no page with no sign-in");
+
+  view.onMessage(ask(SIGN_IN));
+  view.dialogPassword.focus();
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.notEqual(doc.activeElement, view.surface);
+  assert.notEqual(doc.activeElement, view.dialogPassword);
+  type();
+  assert.equal(typed(), each, "the rest of a password was typed into the page");
+  view.root.dispatch("pointerdown");
+  type();
+  assert.equal(typed(), 2 * each, "after a click the page takes no keys");
+
+  // ANOTHER IN ITS PLACE takes no focus from it, nor the rest of what is typed.
+  view.onMessage(ask({ ...SIGN_IN, id: 11 }));
+  view.dialogPassword.focus();
+  view.onMessage(ask({ ...SIGN_IN, id: 12, url: "https://other.example" }));
+  assert.notEqual(doc.activeElement, view.dialogPassword);
+  assert.notEqual(doc.activeElement, view.dialogUser);
+
+  // ONE THIS PERSON ANSWERED gives the page its keys back.
+  view.root.dispatch("pointerdown");
+  view.dialogPassword.focus();
+  press(view, "Sign in");
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.equal(doc.activeElement, view.surface);
+});
+
 test("a sign-in too long to send, or to no site, is not sent or shown", () => {
   const { view } = connected();
   view.onMessage(message(KIND.input, { held: true }));

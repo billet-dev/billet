@@ -12,6 +12,18 @@ import (
 	"time"
 )
 
+// joinedOn is the engine's sign-in session on page target.
+func (h *hub) joinedOn(target string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if s := h.signIns[target]; s != nil && len(s.joined) == 1 {
+		return s.joined[0]
+	}
+
+	return ""
+}
+
 // A PERSON SIGNS IN TO A SITE THAT ASKS FOR IT OVER HTTP THROUGH THE LIVE VIEW (#2452), on the real
 // Chrome: a page's own, asked again after a wrong password and left at the site's 401 page when it
 // is cancelled, a new page's first, and a frame's. No navigation waits for a person, and an
@@ -27,6 +39,12 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// EACH SIGN-IN IN A DIRECTORY OF ITS OWN: Chrome gives one directory's answer to all it holds.
+		if req.URL.Path == "/moved" {
+			http.Redirect(w, req, "/cancelled/auth#part", http.StatusFound)
+
+			return
+		}
+
 		if !strings.HasSuffix(req.URL.Path, "/auth") {
 			writeBody(w, "<!doctype html><title>home</title><p>home</p>")
 
@@ -162,7 +180,7 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 				session := r.page(t, address+"/")
 				holder, _ := h.join(true)
 
-				r.call(t, session, "Page.navigate", map[string]any{"url": address + "/cancelled/auth"})
+				r.call(t, session, "Page.navigate", map[string]any{"url": address + "/moved"})
 
 				answer(t, holder, asked(t, holder, true), false, "")
 				asked(t, holder, false)
@@ -256,7 +274,17 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 
 				wsSend(t, conn, fmt.Sprintf(`{"id":2,"sessionId":%q,"method":"Fetch.enable","params":{"handleAuthRequests":true}}`, app))
 				wait("2")
-				time.Sleep(signInRejoin + 500*time.Millisecond)
+
+				// ONCE THE ENGINE'S SESSION IS THE NEWER: joined twice since, one of them begun after.
+				for range 2 {
+					was := h.joinedOn(target)
+
+					for end := time.Now().Add(10 * time.Second); h.joinedOn(target) == was; time.Sleep(20 * time.Millisecond) {
+						if time.Now().After(end) {
+							t.Fatal("with an application connected the page was never joined again")
+						}
+					}
+				}
 
 				holder, _ := h.join(true)
 
@@ -304,7 +332,8 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 				r.eval(t, session, "(addEventListener('pageshow', (e) => { globalThis.kept = e.persisted }), true)", &ok)
 				r.navigate(t, session, address+"/two")
 				r.eval(t, session, "(setTimeout(() => history.back(), 50), true)", &ok)
-				reads(t, session, "globalThis.kept", "true")
+				reads(t, session, "location.pathname + (globalThis.kept ? '' : ' not kept: ' + "+
+					"JSON.stringify(performance.getEntriesByType('navigation')[0].notRestoredReasons))", "/")
 			})
 		})
 	}

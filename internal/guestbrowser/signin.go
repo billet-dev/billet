@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -32,6 +33,8 @@ const (
 	// apart.
 	signInReloads    = 5
 	signInReloadWait = 50 * time.Millisecond
+	// signInTries is how many times a command that was not written in its time is sent.
+	signInTries = 3
 	// maxSignIns is how many of a page's sign-ins wait at once: one more is cancelled.
 	maxSignIns = 16
 	// kindSignIn is the kind of dialog a viewer is told a sign-in is.
@@ -45,15 +48,21 @@ type signIns struct {
 	// while a newer one replaces it.
 	page   string
 	joined []string
-	asks   []*signIn
-	given  *credential
+	// joining is whether a join is under way, one at a time, or two would each leave the other's;
+	// and replying how many answers are on their way to Chrome on each session, which is not left
+	// before they are there: leaving it lets its request go on unanswered.
+	joining  bool
+	replying map[string]int
+	asks     []*signIn
+	given    *credential
 	// tried is the request that was last given an answer: challenged again, the answer was refused.
 	tried string
 }
 
-// holds says whether session holds a request whose sign-in a person is being asked.
+// holds says whether session holds a request whose sign-in a person is being asked, or one whose
+// answer is on its way.
 func (s *signIns) holds(session string) bool {
-	return slices.ContainsFunc(s.asks, func(a *signIn) bool { return !a.main && a.session == session })
+	return s.replying[session] > 0 || slices.ContainsFunc(s.asks, func(a *signIn) bool { return !a.main && a.session == session })
 }
 
 // signIn is one challenge waiting for a person.
@@ -64,9 +73,12 @@ type signIn struct {
 	frame  string
 	again  bool
 	// main is a page's own, already cancelled, and shown once the 401 page it left has committed;
-	// a frame's is held as request on session.
+	// a frame's is held as request on session. address is the document it was asked for, and loader
+	// the 401 page's.
 	main    bool
 	shown   bool
+	address string
+	loader  string
 	session string
 	request string
 }
@@ -76,7 +88,6 @@ type signIn struct {
 type credential struct {
 	origin, realm  string
 	user, password string
-	until          time.Time
 }
 
 // String keeps a credential out of anything that renders one.
@@ -89,6 +100,8 @@ func (credential) GoString() string { return "[redacted]" }
 type signInCall struct {
 	session, method string
 	params          map[string]any
+	// of is the page whose session holds a request until this is delivered.
+	of *signIns
 }
 
 // signInsOfLocked is the page session is of: its own session, or one of the engine's on it.
@@ -107,12 +120,37 @@ func (h *hub) signInsOfLocked(session string) *signIns {
 // leaving it would let go of the request.
 func (h *hub) joinSignIns(ctx context.Context, page, target string) error {
 	h.mu.Lock()
-	held := h.signIns[target] != nil && slices.ContainsFunc(h.signIns[target].joined, h.signIns[target].holds)
+
+	// KNOWN BEFORE IT TAKES ANYTHING, so nothing it is told is of no page; and kept if it is not
+	// joined, to be joined again.
+	if h.signIns[target] == nil {
+		h.signIns[target] = &signIns{target: target, page: page, replying: map[string]int{}}
+	}
 	h.mu.Unlock()
 
-	if held {
+	return h.rejoinSignIns(ctx, target)
+}
+
+// rejoinSignIns gives a page whose sign-ins are taken a newer session, and does nothing for one gone.
+func (h *hub) rejoinSignIns(ctx context.Context, target string) error {
+	h.mu.Lock()
+
+	s := h.signIns[target]
+	if s == nil || s.joining || slices.ContainsFunc(s.joined, s.holds) {
+		h.mu.Unlock()
+
 		return nil
 	}
+
+	s.joining = true
+	h.mu.Unlock()
+
+	defer func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		s.joining = false
+	}()
 
 	var at struct {
 		SessionID string `json:"sessionId"`
@@ -128,16 +166,7 @@ func (h *hub) joinSignIns(ctx context.Context, page, target string) error {
 		return errors.New("guestbrowser: a page gave no sign-in session")
 	}
 
-	// KNOWN BEFORE IT TAKES ANYTHING, so nothing it is told is of no page.
 	h.mu.Lock()
-
-	s := h.signIns[target]
-	if s == nil {
-		s = &signIns{target: target}
-		h.signIns[target] = s
-	}
-
-	s.page = page
 	s.joined = append(s.joined, at.SessionID)
 	h.mu.Unlock()
 
@@ -156,39 +185,82 @@ func (h *hub) joinSignIns(ctx context.Context, page, target string) error {
 	leave := slices.DeleteFunc(slices.Clone(s.joined), func(o string) bool {
 		return s.holds(o) || stays == (o != at.SessionID)
 	})
-	s.joined = slices.DeleteFunc(s.joined, func(o string) bool { return slices.Contains(leave, o) })
-
-	if len(s.joined) == 0 && h.signIns[target] == s {
-		delete(h.signIns, target)
-	}
-
 	h.mu.Unlock()
 
 	for _, o := range leave {
-		_ = callBoundedErr(ctx, h.cdp, "", "Target.detachFromTarget", map[string]any{"sessionId": o}, castCallBound) //nolint:errcheck // it went with its page
+		// WITH ITS OWN BOUND, whatever the join took of its; one not told in it is left the next time.
+		if errors.Is(callBoundedErr(context.WithoutCancel(ctx), h.cdp, "", "Target.detachFromTarget",
+			map[string]any{"sessionId": o}, castCallBound), context.DeadlineExceeded) {
+			continue
+		}
+
+		// KNOWN UNTIL CHROME HAS LET GO OF IT: what it was told meanwhile is still its page's.
+		h.signInSessionGone(o)
 	}
 
 	return err
 }
 
-// rejoinSignIns joins every page's sign-ins again.
-func (h *hub) rejoinSignIns(ctx context.Context) {
+// signInPages are the pages whose sign-ins are taken: every one, or those alone that lost the
+// session they were taken on.
+func (h *hub) signInPages(every bool) []string {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 
-	type page struct{ session, target string }
+	var pages []string
 
-	pages := make([]page, 0, len(h.signIns))
 	for _, s := range h.signIns {
-		pages = append(pages, page{s.page, s.target})
+		if every || len(s.joined) == 0 {
+			pages = append(pages, s.target)
+		}
 	}
 
-	h.mu.Unlock()
+	return pages
+}
 
-	for _, p := range pages {
-		jctx, cancel := context.WithTimeout(ctx, castCallBound)
-		_ = h.joinSignIns(jctx, p.session, p.target) //nolint:errcheck // a page gone, or the one it had stays
-		cancel()
+// deliver sends c, again if its time passed before it was written: a request nothing answers waits
+// for ever.
+func (h *hub) deliver(ctx context.Context, c signInCall) error {
+	defer func() {
+		if c.of == nil {
+			return
+		}
+
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		c.of.replying[c.session]--
+
+		if c.of.replying[c.session] <= 0 {
+			delete(c.of.replying, c.session)
+		}
+	}()
+
+	var err error
+
+	for range signInTries {
+		err = callBoundedErr(ctx, h.cdp, c.session, c.method, c.params, inputCallBound)
+		if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+			break
+		}
 	}
+
+	return err
+}
+
+// signInSessionGone is one of the engine's sign-in sessions gone, and the sign-ins it held with it:
+// Chrome let their requests go on.
+func (h *hub) signInSessionGone(session string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	s := h.signInsOfLocked(session)
+	if s == nil || s.page == session {
+		return
+	}
+
+	s.joined = slices.DeleteFunc(s.joined, func(o string) bool { return o == session })
+	h.dropAsksLocked(s, func(a *signIn) bool { return !a.main && a.session == session })
 }
 
 // signInsGone forgets a page's sign-ins with its page.
@@ -220,7 +292,8 @@ func (h *hub) documentAsked(session string, params json.RawMessage) (signInCall,
 		h.dropAsksLocked(s, func(a *signIn) bool { return a.frame == p.FrameID && a.request != p.RequestID })
 	}
 
-	return signInCall{session, "Fetch.continueRequest", map[string]any{"requestId": p.RequestID}}, true
+	return signInCall{session: session, method: "Fetch.continueRequest",
+		params: map[string]any{"requestId": p.RequestID}}, true
 }
 
 // challenged is a challenge one of the engine's sign-in sessions was told of, and the command that
@@ -229,6 +302,9 @@ func (h *hub) challenged(session string, params json.RawMessage) (signInCall, bo
 	var p struct {
 		RequestID string `json:"requestId"`
 		FrameID   string `json:"frameId"`
+		Request   struct {
+			URL string `json:"url"`
+		} `json:"request"`
 		Challenge struct {
 			Source string `json:"source"`
 			Origin string `json:"origin"`
@@ -240,16 +316,12 @@ func (h *hub) challenged(session string, params json.RawMessage) (signInCall, bo
 		return signInCall{}, false
 	}
 
-	answer := func(with map[string]any) (signInCall, bool) {
-		return signInCall{session, "Fetch.continueWithAuth",
-			map[string]any{"requestId": p.RequestID, "authChallengeResponse": with}}, true
-	}
-	cancel := map[string]any{"response": "CancelAuth"}
-
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	s := h.signInsOfLocked(session)
+	cancel := map[string]any{"response": "CancelAuth"}
+	answer := func(with map[string]any) (signInCall, bool) { return s.reply(session, p.RequestID, with), true }
 
 	// A PROXY'S IS NO SITE'S: a person is never asked for what the session's own way out wants.
 	if s == nil || p.Challenge.Source == "Proxy" {
@@ -264,7 +336,7 @@ func (h *hub) challenged(session string, params json.RawMessage) (signInCall, bo
 	if g := s.given; main && g != nil {
 		s.given = nil
 
-		if !again && g.origin == p.Challenge.Origin && g.realm == p.Challenge.Realm && time.Now().Before(g.until) {
+		if !again && g.origin == p.Challenge.Origin && g.realm == p.Challenge.Realm {
 			s.tried = p.RequestID
 
 			return answer(provide(g.user, g.password))
@@ -279,7 +351,8 @@ func (h *hub) challenged(session string, params json.RawMessage) (signInCall, bo
 
 	h.dialogs++
 	s.asks = append(s.asks, &signIn{id: h.dialogs, origin: p.Challenge.Origin, realm: p.Challenge.Realm,
-		frame: p.FrameID, again: again, main: main, shown: !main, session: session, request: p.RequestID})
+		frame: p.FrameID, again: again, main: main, shown: !main, session: session, request: p.RequestID,
+		address: withoutFragment(p.Request.URL)})
 
 	if main {
 		return answer(cancel)
@@ -288,6 +361,22 @@ func (h *hub) challenged(session string, params json.RawMessage) (signInCall, bo
 	h.tellDialogLocked()
 
 	return signInCall{}, false
+}
+
+// reply is the command that answers request on session with with, on its way until it is delivered.
+func (s *signIns) reply(session, request string, with map[string]any) signInCall {
+	if s != nil {
+		s.replying[session]++
+	}
+
+	return signInCall{session: session, method: "Fetch.continueWithAuth", of: s,
+		params: map[string]any{"requestId": request, "authChallengeResponse": with}}
+}
+
+func withoutFragment(address string) string {
+	before, _, _ := strings.Cut(address, "#")
+
+	return before
 }
 
 func provide(user, password string) map[string]any {
@@ -300,10 +389,10 @@ func (h *hub) dropAsksLocked(s *signIns, over func(*signIn) bool) {
 	h.tellDialogLocked()
 }
 
-// frameCommitted is a commit of frame in session's page, main its main frame's, or that frame gone.
-// The first commit after a page's own sign-in is its 401 page, over which it is asked; any other is
-// another document, and its sign-ins are over.
-func (h *hub) frameCommitted(session, frame string, main bool) {
+// frameCommitted is a commit of frame in session's page to document loader at address, main its main
+// frame's; or that frame gone, at no address. The commit of a page's own sign-in's address is its
+// 401 page, over which it is asked; any other is another document, and its sign-ins are over.
+func (h *hub) frameCommitted(session, frame string, main bool, address, loader string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -317,8 +406,8 @@ func (h *hub) frameCommitted(session, frame string, main bool) {
 	}
 
 	h.dropAsksLocked(s, func(a *signIn) bool {
-		if main && a.main && !a.shown {
-			a.shown = true
+		if main && a.main && !a.shown && a.address == withoutFragment(address) {
+			a.shown, a.loader = true, loader
 
 			return false
 		}
@@ -369,8 +458,6 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 	s := h.signIns[p.target]
 	h.dropAsksLocked(s, func(o *signIn) bool { return o == ask })
 
-	var call signInCall
-
 	switch {
 	case !ask.main:
 		with := map[string]any{"response": "CancelAuth"}
@@ -380,63 +467,89 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 			with = provide(a.User, a.Password)
 		}
 
-		call = signInCall{ask.session, "Fetch.continueWithAuth",
-			map[string]any{"requestId": ask.request, "authChallengeResponse": with}}
-	case *a.Accept:
-		s.given = &credential{origin: ask.origin, realm: ask.realm, user: a.User, password: a.Password,
-			until: time.Now().Add(signInGiven)}
-
-		// THE 401 PAGE ALONE IS RELOADED, never one that took its place.
-		params := map[string]any{}
-		if p.loader != "" {
-			params["loaderId"] = p.loader
-		}
-
-		call = signInCall{p.session, "Page.reload", params}
-	}
-
-	h.mu.Unlock()
-
-	if call.method == "" {
-		return true
-	}
-
-	err := callBoundedErr(ctx, h.cdp, call.session, call.method, call.params, inputCallBound)
-
-	// A PAGE READ AS COMMITTED IS NOT YET CHROME'S OWN CURRENT ONE for a moment, and a reload naming it
-	// is refused (measured 2026-12-22, 85 µs after): asked again while it is still the page's.
-	for range signInReloads {
-		if err == nil || call.method != "Page.reload" {
-			break
-		}
-
-		sleepCtx(ctx, signInReloadWait)
-
-		if !h.stillAt(p) {
-			break
-		}
-
-		err = callBoundedErr(ctx, h.cdp, call.session, call.method, call.params, inputCallBound)
-	}
-
-	if err != nil {
-		h.mu.Lock()
-		s.given = nil
+		call := s.reply(ask.session, ask.request, with)
 		h.mu.Unlock()
 
-		// NOTHING OF THE SIGN-IN IS NAMED: neither the site nor what a person typed.
-		h.log.Info("a sign-in's answer was not delivered")
+		if h.deliver(ctx, call) != nil {
+			h.signInNotDelivered()
+		}
+	case *a.Accept:
+		h.mu.Unlock()
+		h.reloadSignedIn(ctx, p.session, s, ask, a)
+	default:
+		h.mu.Unlock()
 	}
 
 	return true
 }
 
-// stillAt says whether page p shows the document it did.
-func (h *hub) stillAt(p livePage) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+// signInNotDelivered says so, and names neither the site nor what a person typed.
+func (h *hub) signInNotDelivered() { h.log.Info("a sign-in's answer was not delivered") }
 
-	return slices.ContainsFunc(h.pages, func(q livePage) bool { return q.session == p.session && q.doc == p.doc })
+// reloadSignedIn loads the 401 page ask was asked over again, in session, and has a for the challenge
+// that makes. THAT PAGE ALONE IS RELOADED, never one that took its place.
+func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, ask *signIn, a dialogAnswer) {
+	given := &credential{origin: ask.origin, realm: ask.realm, user: a.User, password: a.Password}
+	forget := func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		if s.given == given {
+			s.given = nil
+		}
+	}
+
+	// GIVEN AS THE RELOAD IS WRITTEN, not before: a challenge read until then is another request's.
+	still := func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		if !slices.ContainsFunc(h.pages, func(q livePage) bool {
+			// A PAGE COMMITTED BEFORE IT WAS LISTED has no document named: Chrome's own check decides.
+			return q.session == session && (q.loader == ask.loader || q.loader == "")
+		}) {
+			return false
+		}
+
+		s.given = given
+
+		return true
+	}
+
+	params := map[string]any{}
+	if ask.loader != "" {
+		params["loaderId"] = ask.loader
+	}
+
+	var err error
+
+	// A PAGE READ AS COMMITTED IS NOT YET CHROME'S OWN CURRENT ONE for a moment, and a reload naming it
+	// is refused (measured 2026-12-22, 85 µs after): asked again while it is still the page's.
+	for try := range 1 + signInReloads {
+		if try > 0 {
+			sleepCtx(ctx, signInReloadWait)
+		}
+
+		cctx, cancel := context.WithTimeout(ctx, inputCallBound)
+		err = h.cdp.CallIf(cctx, still, session, "Page.reload", params, nil)
+
+		cancel()
+
+		if err == nil {
+			// NEVER KEPT PAST ITS TIME, asked for or not.
+			time.AfterFunc(signInGiven, forget)
+
+			return
+		}
+
+		forget()
+
+		if errors.Is(err, errCDPNotSent) {
+			break
+		}
+	}
+
+	h.signInNotDelivered()
 }
 
 // told is what a viewer is told of a sign-in: the origin that asks, as Chrome said it, and

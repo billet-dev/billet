@@ -106,6 +106,10 @@ func answeringCDP(t *testing.T, f *fakeChrome, fail map[string]bool) func() []ma
 			id, method := m["id"], m["method"]
 
 			reply := fmt.Sprintf(`{"id":%v,"result":{}}`, id)
+			if method == "Target.attachToTarget" {
+				reply = fmt.Sprintf(`{"id":%v,"result":{"sessionId":"joined"}}`, id)
+			}
+
 			if name, ok := method.(string); ok && fail[name] {
 				reply = fmt.Sprintf(`{"id":%v,"error":{"code":-32000,"message":"refused"}}`, id)
 			}
@@ -209,16 +213,20 @@ func TestARecordingPageWhoseNetworkIsRefusedStillRuns(t *testing.T) {
 
 	sent := calls()
 
-	// ITS SIGN-INS ARE JOINED BEFORE IT RUNS, on the browser's own session: a page's first document
-	// can ask for one.
-	joins := slices.IndexFunc(sent, func(c map[string]any) bool { return c["method"] == "Target.attachToTarget" })
+	// ITS SIGN-INS ARE TAKEN BEFORE IT RUNS, on a session of their own: a page's first document can ask
+	// for one.
+	joins := slices.IndexFunc(sent, func(c map[string]any) bool {
+		return c["method"] == "Fetch.enable" && c["sessionId"] == "joined"
+	})
 	runs := slices.IndexFunc(sent, func(c map[string]any) bool { return c["method"] == "Runtime.runIfWaitingForDebugger" })
 
 	if joins < 0 || runs < joins {
 		t.Fatalf("the page's sign-ins were joined at %d and it was let run at %d", joins, runs)
 	}
 
-	m := methods(t, slices.Delete(sent, joins, joins+1), "PS")
+	m := methods(t, slices.DeleteFunc(sent, func(c map[string]any) bool {
+		return c["method"] == "Target.attachToTarget" || c["sessionId"] == "joined"
+	}), "PS")
 	if slices.Contains(m, "Target.closeTarget") || !slices.Contains(m, "Runtime.runIfWaitingForDebugger") {
 		t.Errorf("a page whose recording was refused was sent %v; want it let run, never closed", m)
 	}
@@ -229,5 +237,28 @@ func TestARecordingPageWhoseNetworkIsRefusedStillRuns(t *testing.T) {
 
 	if !ready {
 		t.Error("a page whose recording was refused was never made ready")
+	}
+}
+
+// A SIGN-IN SESSION CHROME SAYS IS DETACHED is its page's no longer, so the page is joined again.
+func TestTheEngineHearsASignInSessionGo(t *testing.T) {
+	f := newFakeChrome(t)
+
+	b := &browser{cdp: f.conn, hub: newHub(&fakeCaller{}, quiet()), attached: map[string]string{},
+		ready: map[string]bool{}, waiting: map[string]chan string{}, info: map[string]targetInfo{},
+		order: map[string]uint64{}}
+	b.hub.signIns["T1"] = &signIns{target: "T1", page: "S1", joined: []string{"J1"}, replying: map[string]int{}}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	go NewEngine(Config{}).events(ctx, b)
+
+	f.write(t, `{"method":"Target.detachedFromTarget","params":{"sessionId":"J1","targetId":"T1"}}`)
+
+	for deadline := time.Now().Add(10 * time.Second); len(b.hub.signInPages(false)) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a page whose sign-in session went is not joined again")
+		}
 	}
 }

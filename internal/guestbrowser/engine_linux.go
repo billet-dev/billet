@@ -1497,6 +1497,7 @@ func (e *Engine) events(ctx context.Context, b *browser) {
 			}
 
 			if json.Unmarshal(ev.Params, &p) == nil && p.SessionID != "" {
+				b.hub.signInSessionGone(p.SessionID)
 				b.forget("", p.SessionID)
 			}
 		case "Target.targetDestroyed":
@@ -1590,7 +1591,7 @@ func (b *browser) watchCommits(ctx context.Context) {
 			}
 
 			if json.Unmarshal(ev.Params, &p) == nil && p.FrameID != "" {
-				b.hub.frameCommitted(ev.Session, p.FrameID, false)
+				b.hub.frameCommitted(ev.Session, p.FrameID, false, "", "")
 			}
 
 			return
@@ -1627,6 +1628,7 @@ func (b *browser) watchCommits(ctx context.Context) {
 				ID       string `json:"id"`
 				ParentID string `json:"parentId"`
 				LoaderID string `json:"loaderId"`
+				URL      string `json:"url"`
 			} `json:"frame"`
 			Type string `json:"type"`
 		}
@@ -1641,7 +1643,7 @@ func (b *browser) watchCommits(ctx context.Context) {
 		}
 
 		// AFTER ITS PAGE IS THE NEW DOCUMENT'S: a sign-in it shows is answered by reloading that one.
-		b.hub.frameCommitted(ev.Session, p.Frame.ID, p.Frame.ParentID == "")
+		b.hub.frameCommitted(ev.Session, p.Frame.ID, p.Frame.ParentID == "", p.Frame.URL, p.Frame.LoaderID)
 	})
 }
 
@@ -1656,7 +1658,7 @@ func (b *browser) answerSignInRead(ctx context.Context, read func(string, json.R
 	}
 
 	b.loops.Go(func() {
-		_ = callBoundedErr(ctx, b.cdp, call.session, call.method, call.params, castCallBound) //nolint:errcheck // a request already over, or a browser that is
+		_ = b.hub.deliver(ctx, call) //nolint:errcheck // a request already over, or a browser that is
 	})
 }
 
@@ -1676,8 +1678,14 @@ func (b *browser) keepSignInsNewest(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if b.clients.Load() > 0 {
-				b.hub.rejoinSignIns(ctx)
+			// EACH APART, so a page slow to answer keeps no other behind an application.
+			for _, target := range b.hub.signInPages(b.clients.Load() > 0) {
+				b.loops.Go(func() {
+					jctx, cancel := context.WithTimeout(ctx, castCallBound)
+					defer cancel()
+
+					_ = b.hub.rejoinSignIns(jctx, target) //nolint:errcheck // a page gone, or the one it had stays
+				})
 			}
 		}
 	}
@@ -1798,6 +1806,7 @@ func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info
 	}
 
 	if !prepared {
+		b.hub.signInsGone(info.TargetID)
 		e.unprepared(ctx, b, session, info.TargetID)
 
 		return

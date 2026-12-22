@@ -117,6 +117,10 @@ export class LiveView {
     // dialog is the one the page's script has open, or null: while there is one, nothing a
     // person does here is the page's.
     this.dialog = null;
+    // answered is the dialog this person last answered, and astray whether one they were typing into
+    // went without it: what they go on typing is meant for no page and no other dialog.
+    this.answered = null;
+    this.astray = false;
     // framed says a frame was read: the edge's session frame is taken only as the first.
     this.framed = false;
     this.meta = null;
@@ -427,7 +431,12 @@ export class LiveView {
       }
     }
     const at = document.activeElement;
-    const answering = [this.dialogText, this.dialogUser, this.dialogPassword].includes(at) || [...this.dialogButtons.children].includes(at);
+    const typing = [this.dialogText, this.dialogUser, this.dialogPassword].includes(at);
+    if (typing && this.answered !== this.dialog) {
+      this.astray = true;
+      at.blur();
+    }
+    const answering = typing || [...this.dialogButtons.children].includes(at);
     this.dialog = dialog;
     this.root.classList.toggle("asking", !!dialog);
     this.showPicture();
@@ -442,7 +451,7 @@ export class LiveView {
       this.dialogMessage.textContent = "";
       this.dialogButtons.replaceChildren();
       // BACK TO THE PAGE, for a person who was on the dialog and not choosing another page.
-      if (this.held && answering) {
+      if (this.held && answering && !this.astray) {
         this.surface.focus({ preventScroll: true });
       }
       return;
@@ -484,7 +493,7 @@ export class LiveView {
     if (!this.dialog) {
       return;
     }
-    if (this.held && document.activeElement !== this.pagesSelect) {
+    if (this.held && !this.astray && document.activeElement !== this.pagesSelect) {
       const last = this.dialogButtons.children[this.dialogButtons.children.length - 1];
       (this.dialog.signin ? this.dialogUser : this.dialog.text === null ? last : this.dialogText).focus();
     } else if (!this.held) {
@@ -498,6 +507,7 @@ export class LiveView {
   // says it closed.
   answer(dialog, accept) {
     if (dialog === this.dialog) {
+      this.answered = dialog;
       this.send(answerFrame(dialog, accept, this.dialogText.value, this.dialogUser.value, this.dialogPassword.value));
     }
   }
@@ -883,9 +893,12 @@ export class LiveView {
     s.addEventListener("touchmove", (ev) => this.onTouch(ev, "move"), { passive: false });
     s.addEventListener("touchend", (ev) => this.onTouch(ev, "end"), { passive: false });
     s.addEventListener("touchcancel", (ev) => this.onTouch(ev, "cancel"), { passive: false });
-    this.root.addEventListener("keydown", (ev) => (this.dialog ? this.onDialogKey(ev) : this.onKey(ev)));
+    this.root.addEventListener("keydown", (ev) => (this.dialog ? this.onDialogKey(ev) : this.astray || this.onKey(ev)));
+    // A PERSON'S OWN ACT says where what they type next goes.
+    this.root.addEventListener("pointerdown", () => { this.astray = false; }, true);
+    s.addEventListener("focus", () => { this.astray = false; });
     this.root.addEventListener("paste", (ev) => {
-      if (!this.dialog) {
+      if (!this.dialog && !this.astray) {
         this.onPaste(ev);
       }
     });
