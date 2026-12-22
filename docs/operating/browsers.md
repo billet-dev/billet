@@ -110,6 +110,14 @@ What it costs is bounded in three places:
 
 A keep-alive's session is the control plane's: it is listed with `keep_alive` and refused to CDP, a live view and an application's release. Its runs are kept 30 days, and `GET /api/v1/browser/contexts/<id>/keep-alive` says the newest. A keep-alive paused `not_offered` names a context pinned to a browser golden whose engine does not probe: retire that golden (`billet workspaces goldens retire`), and the context moves to the newest on its next persisting session.
 
+## Passkeys in a session
+
+A session's browser refuses every passkey request, to sign in with one or to create one ([#2452](https://github.com/billet-dev/billet/issues/2452)). Chrome's own passkey dialog is not part of the page, so a live view cannot show it, and it takes the clicks and keys meant for the page. The site is told `NotAllowedError` at once, as when a person presses Cancel, and the person signs in another way it offers. No passkey is ever made: it would be lost with the browser. A site that offers only a passkey cannot be signed in to in a session.
+
+A site reads the same passkey support from the browser as before. It could notice two things: the refusal comes in milliseconds, sooner than a person could press Cancel, and a passkey offered in a field's autofill (a conditional request) is refused where Chrome would leave it waiting.
+
+The refusal is the engine's, in the billet a browser golden carries: after upgrading to a release with it, build the deployment's browser golden again.
+
 ## When a session does not start
 
 - **`503` at its start:** read its message first. Either may leave the outcome unknown: a start tries each browser golden in turn, and a refusal for room on one can stand for a write whose outcome was not read on the next, so list the application's sessions before asking again, or a second may be started and charged. One that says the session could not be read or recorded just now is the ledger's. One that says nothing can take it now is placement: check that a node at a site `sites` names (when it names any), and that said it refuses its own public address (when `require_own_address` is set; `billet status` names each node's answer), runs Firecracker at wire 90 or newer and says it runs sessions (each item under [The nodes that run them](#the-nodes-that-run-them)), that a browser golden is published, and that a node has room for its shape.
