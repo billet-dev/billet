@@ -32,6 +32,8 @@ type rbdCall struct {
 	// monitors are the monitors the call was pinned to (-m, "" for whatever conf names),
 	// which decide its cluster over the configuration (#2369).
 	monitors string
+	// words are its verb and what follows it, its options and their values left out.
+	words []string
 }
 
 // rbdIdentityOptions take a value and say how to reach the cluster, each spelled one way
@@ -216,7 +218,7 @@ func parseRBDCall(args []string) rbdCall {
 		return rbdCall{}
 	}
 
-	call.understood = true
+	call.understood, call.words = true, words
 
 	return call
 }

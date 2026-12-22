@@ -40,13 +40,19 @@ func TestARunsCallsAreHeldToOneClustersMonitors(t *testing.T) {
 			ceph:   [][]string{pinned("b:1", "df")},
 			failed: "more than one set of monitors: a:1 and b:1", pinned: 2,
 		},
-		"a change under none":      {calls: []recordedCall{call(false, "trash", "rm", "c/1")}, failed: `rbd "trash" "rm"`},
-		"a snapshot under none":    {calls: []recordedCall{call(false, "snap", "create", "c/x@s")}, failed: `rbd "snap" "create"`},
-		"a ceph change under none": {ceph: [][]string{{"osd", "blocklist", "rm", "x"}}, failed: `ceph "osd" "blocklist"`},
-		"a read under none":        {calls: []recordedCall{call(false, "ls", "c")}, reads: 1},
-		"an unmap under none":      {calls: []recordedCall{call(false, "device", "unmap", "/dev/rbd1")}, reads: 1},
-		"the test's own change":    {calls: []recordedCall{call(true, "rm", "c/x")}},
-		"the test's own other pin": {calls: []recordedCall{call(false, pinned("a:1", "ls", "c")...), call(true, pinned("b:1", "ls", "c")...)}, pinned: 1},
+		"a change under none":                 {calls: []recordedCall{call(false, "trash", "rm", "c/1")}, failed: `rbd "trash" "rm"`},
+		"a snapshot under none":               {calls: []recordedCall{call(false, "snap", "create", "c/x@s")}, failed: `rbd "snap" "create"`},
+		"a ceph change under none":            {ceph: [][]string{{"osd", "blocklist", "rm", "x"}}, failed: `ceph "osd" "blocklist"`},
+		"a copy under none":                   {calls: []recordedCall{call(false, "copy", "p/x", "c/y")}, failed: `rbd "copy"`},
+		"a rollback under none":               {calls: []recordedCall{call(false, "snap", "rollback", "c/x@s")}, failed: `rbd "snap" "rollback"`},
+		"two pins in one call":                {ceph: [][]string{{"-m", "a:1", "-m", "b:1", "df"}}, failed: "cannot be read"},
+		"a long spelling":                     {ceph: [][]string{{"--mon-host", "b:1", "df"}}, failed: "cannot be read"},
+		"monitors that are none":              {ceph: [][]string{{"-m", "secret=x", "df"}}, failed: "cannot be read"},
+		"a read by a user named for a change": {ceph: [][]string{{"--id", "map", "fsid"}}, reads: 1},
+		"a read under none":                   {calls: []recordedCall{call(false, "ls", "c")}, reads: 1},
+		"an unmap under none":                 {calls: []recordedCall{call(false, "device", "unmap", "/dev/rbd1")}, reads: 1},
+		"the test's own change":               {calls: []recordedCall{call(true, "rm", "c/x")}},
+		"the test's own other pin":            {calls: []recordedCall{call(false, pinned("a:1", "ls", "c")...), call(true, pinned("b:1", "ls", "c")...)}, pinned: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -82,7 +88,7 @@ func TestOnlyATestsOwnCallsAreMarkedItsOwn(t *testing.T) {
 
 	rbd, ceph := filepath.Join(dir, "rbd"), filepath.Join(dir, "ceph")
 	writeExecutable(t, rbd, rbdWrapperScript(records, tools, "/bin/echo"))
-	writeExecutable(t, rbd+ownSuffix, ownRBDScript(rbd))
+	writeExecutable(t, rbd+ownSuffix, ownRBDScript(records, tools, "/bin/echo"))
 	writeExecutable(t, ceph, cephWrapperScript(records, "/bin/echo"))
 
 	for _, argv := range [][]string{
@@ -111,20 +117,45 @@ func TestOnlyATestsOwnCallsAreMarkedItsOwn(t *testing.T) {
 	}
 }
 
-// teardownRecordsEnv names the records TestTheTeardownOfNamedRecords tears down.
-const teardownRecordsEnv = "REALSANDBOX_TEST_TEARDOWN_RECORDS"
+// teardownCaseEnv names the case of teardownCases TestTheTeardownOfACase tears down.
+const teardownCaseEnv = "REALSANDBOX_TEST_TEARDOWN_CASE"
 
-// TestTheTeardownOfNamedRecords is the run TestATeardownFailsARunThatLeftItsCluster starts and judges from
-// outside, since a test cannot assert its own failure.
-func TestTheTeardownOfNamedRecords(t *testing.T) {
+// teardownCases are records a run left, and what its teardown must say to fail it, "" for a
+// run that ends well.
+var teardownCases = map[string]struct {
+	rbd, ceph []string
+	says      string
+}{
+	"one cluster":      {rbd: []string{"-m", "a:1", "ls", "c"}, ceph: []string{"-m", "a:1", "df"}},
+	"ceph of another":  {rbd: []string{"-m", "a:1", "ls", "c"}, ceph: []string{"-m", "b:1", "df"}, says: "more than one set of monitors"},
+	"a change of none": {rbd: []string{"rm", "c/x"}, ceph: []string{"mon", "dump"}, says: "names no monitors"},
+	"a ceph not whole": {rbd: []string{"-m", "a:1", "ls", "c"}, says: "could not be told"},
+}
+
+// TestTheTeardownOfACase is the run TestATeardownFailsARunThatLeftItsCluster starts and judges from outside,
+// since a test cannot assert its own failure. The records are its own, so no other run's calls are ended.
+func TestTheTeardownOfACase(t *testing.T) {
 	t.Parallel()
 
-	records := os.Getenv(teardownRecordsEnv)
-	if records == "" {
+	tc, ok := teardownCases[os.Getenv(teardownCaseEnv)]
+	if !ok {
 		t.Skip("run by TestATeardownFailsARunThatLeftItsCluster alone")
 	}
 
-	undoRecordedMaps(t, &made{records: records}, true)
+	records := t.TempDir()
+	writeRecord(t, records, 1, tc.rbd, 0, 0, 0)
+
+	if err := os.Mkdir(filepath.Join(records, cephRecords), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	body := ""
+	for _, a := range tc.ceph {
+		body += a + "\x00"
+	}
+
+	hookFile(t, filepath.Join(records, cephRecords), "call.AbCd0001", body)
+	undoRecordedMaps(t, &made{records: records, ceph: true}, true)
 }
 
 // THE TEARDOWN FAILS THE RUN (#2397), not only judges it: a run of this binary whose records hold calls of two
@@ -132,42 +163,33 @@ func TestTheTeardownOfNamedRecords(t *testing.T) {
 func TestATeardownFailsARunThatLeftItsCluster(t *testing.T) {
 	t.Parallel()
 
-	one := []string{"-m", "a:1", "ls", "c"}
-
-	for name, tc := range map[string]struct {
-		rbd, ceph []string
-		says      string
-	}{
-		"one cluster":      {rbd: one, ceph: []string{"-m", "a:1", "df"}},
-		"ceph of another":  {rbd: one, ceph: []string{"-m", "b:1", "df"}, says: "more than one set of monitors"},
-		"a change of none": {rbd: []string{"rm", "c/x"}, ceph: []string{"mon", "dump"}, says: "names no monitors"},
-		"a ceph not whole": {rbd: one, says: "could not be told"},
-	} {
+	for name, tc := range teardownCases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			records := t.TempDir()
-			writeRecord(t, records, 1, tc.rbd, 0, 0, 0)
-
-			if err := os.Mkdir(filepath.Join(records, cephRecords), 0o700); err != nil {
-				t.Fatal(err)
-			}
-
-			body := strings.Join(tc.ceph, "\x00")
-			if tc.ceph != nil {
-				body += "\x00"
-			}
-
-			hookFile(t, filepath.Join(records, cephRecords), "call.AbCd0001", body)
-
-			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run", "^TestTheTeardownOfNamedRecords$")
-			cmd.Env = append(os.Environ(), teardownRecordsEnv+"="+records)
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run", "^TestTheTeardownOfACase$", "-test.v")
+			cmd.Env = append(os.Environ(), teardownCaseEnv+"="+name)
 
 			out, err := cmd.CombinedOutput()
 
-			if failed := err != nil; failed != (tc.says != "") || !strings.Contains(string(out), tc.says) {
+			if failed := err != nil; failed != (tc.says != "") || !strings.Contains(string(out), tc.says) ||
+				!strings.Contains(string(out), "realsandbox:") {
 				t.Errorf("the run ended %v, want it failed=%t saying %q:\n%s", err, tc.says != "", tc.says, out)
 			}
 		})
+	}
+}
+
+// NO CALL OF EITHER rbd BEGINS ONCE THE TEARDOWN HAS: the tests' own is an executable of its own beside billet's.
+func TestTheTeardownNamesBothRBDs(t *testing.T) {
+	t.Parallel()
+
+	m := &made{wrapper: "/t/rbd"}
+	if got, want := m.rbds(), []string{"/t/rbd", (Sandbox{RBD: "/t/rbd"}).OwnRBD()}; !slices.Equal(got, want) {
+		t.Errorf("the teardown removes %q, want %q", got, want)
+	}
+
+	if got := (&made{}).rbds(); len(got) != 0 {
+		t.Errorf("a sandbox with no rbd has %q removed", got)
 	}
 }

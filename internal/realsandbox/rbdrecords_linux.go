@@ -54,6 +54,21 @@ const (
 // (the host's rbd in the host's namespaces); the wrapper records the status it answers
 // with. Both records are written whole or not at all, by a rename.
 func rbdWrapperScript(records string, tools wrapperTools, command string) string {
+	return rbdScript(records, tools, command, "")
+}
+
+// ownRBDScript is the same rbd for a test's own calls: whose a call is is said by the script
+// that ran it, in its record's name, so the two are recorded in one rename and nothing a run
+// inherits can say otherwise.
+func ownRBDScript(records string, tools wrapperTools, command string) string {
+	return rbdScript(records, tools, command, ownMark)
+}
+
+// ownMark is in the name of a record a test's own call made, after its count, so the records
+// of both sort in the order the calls began.
+const ownMark = "own."
+
+func rbdScript(records string, tools wrapperTools, command, mark string) string {
 	return `#!/bin/sh
 case "${CEPH_CONF+x}${CEPH_ARGS+x}${CEPH_KEYRING+x}${CEPH_CLUSTER+x}" in ?*) exit 125 ;; esac
 records=` + records + `
@@ -68,9 +83,8 @@ records=` + records + `
 	{ printf '%s\n' "$n" >"$records/seq.new" && mv -f "$records/seq.new" "$records/seq"; } || exit 125
 } 9>>"$records/seq.lock" || exit 125
 tmp=$(mktemp "$records/intent.XXXXXXXX") || exit 125
-r="$records/call.$(printf '%012d' "$n").${tmp##*.}"
+r="$records/call.$(printf '%012d' "$n").` + mark + `${tmp##*.}"
 { printf '%s\0' "$@" >"$tmp" && mv -f "$tmp" "$r"; } || { rm -f "$tmp"; exit 125; }
-if [ -n "${` + ownCallEnv + `+x}" ]; then : >"$r` + ownRecord + `" || exit 125; fi
 inner='stat=$(cat /proc/$$/stat) || exit 125
 rest=${stat##*) }
 fields=$(IFS=" "; set -f; set -- $rest; [ $# -ge 20 ] && printf "%s %s" "$2" "${20}") || exit 125
@@ -97,19 +111,6 @@ exit "$status"
 `
 }
 
-// ownCallEnv is what a test's own call carries to the wrapper, set by ownRBDScript alone,
-// and ownRecord the record the wrapper makes of it beside the call's.
-const (
-	ownCallEnv = "BILLET_TEST_SANDBOX_OWN_CALL"
-	ownRecord  = ".own"
-)
-
-// ownRBDScript is the rbd at path for a test's own calls: the same process, so what kills
-// one kills the other.
-func ownRBDScript(path string) string {
-	return "#!/bin/sh\n" + ownCallEnv + "=1 exec " + path + ` "$@"` + "\n"
-}
-
 // cephRecords is the directory, under the rbd's records, each call of the sandbox's ceph is
 // recorded in: its arguments, NUL-separated, a file a call.
 const cephRecords = "ceph"
@@ -119,8 +120,8 @@ const cephRecords = "ceph"
 func cephWrapperScript(records, host string) string {
 	return `#!/bin/sh
 case "${CEPH_CONF+x}${CEPH_ARGS+x}${CEPH_KEYRING+x}${CEPH_CLUSTER+x}" in ?*) exit 125 ;; esac
-r=$(mktemp ` + records + "/" + cephRecords + `/call.XXXXXXXX) || exit 125
-printf '%s\0' "$@" >"$r" || exit 125
+tmp=$(mktemp ` + records + "/" + cephRecords + `/intent.XXXXXXXX) || exit 125
+{ printf '%s\0' "$@" >"$tmp" && mv -f "$tmp" "${tmp%/*}/call.${tmp##*.}"; } || { rm -f "$tmp"; exit 125; }
 exec ` + host + ` "$@"
 `
 }
@@ -179,9 +180,12 @@ func gone(path string) bool {
 	return errors.Is(err, os.ErrNotExist)
 }
 
-// recordName is an intent's name as the wrapper makes it: its count, twelve digits,
-// and mktemp's eight characters.
-var recordName = regexp.MustCompile(`^call\.\d{12}\.[A-Za-z0-9]{8}$`)
+// recordName is an intent's name as the wrapper makes it: its count, twelve digits, ownMark
+// for a test's own call, and mktemp's eight characters.
+var recordName = regexp.MustCompile(`^call\.\d{12}\.(own\.)?[A-Za-z0-9]{8}$`)
+
+// cephRecordName is a ceph call's.
+var cephRecordName = regexp.MustCompile(`^call\.[A-Za-z0-9]{8}$`)
 
 // readRecordedCalls is every call recorded in dir, by its intent, with every problem
 // found: an intent not NUL-terminated whole, a pid or status record that is not one
@@ -217,8 +221,7 @@ func readRecordedCalls(dir string) ([]recordedCall, []string, error) {
 
 			calls = append(calls, c)
 		case strings.HasSuffix(name, ".pid") && recordName.MatchString(strings.TrimSuffix(name, ".pid")),
-			strings.HasSuffix(name, ".done") && recordName.MatchString(strings.TrimSuffix(name, ".done")),
-			strings.HasSuffix(name, ownRecord) && recordName.MatchString(strings.TrimSuffix(name, ownRecord)):
+			strings.HasSuffix(name, ".done") && recordName.MatchString(strings.TrimSuffix(name, ".done")):
 			if _, err := os.Lstat(filepath.Join(dir, strings.TrimSuffix(name, filepath.Ext(name)))); err != nil {
 				problems = append(problems, name+": recorded beside no intent")
 				calls = append(calls, recordedCall{name: name})
@@ -235,7 +238,7 @@ func readRecordedCalls(dir string) ([]recordedCall, []string, error) {
 // readRecordedCall reads one call's intent, pid and status, and says what of it could
 // not be read.
 func readRecordedCall(dir, name string) (recordedCall, string) {
-	c := recordedCall{name: name}
+	c := recordedCall{name: name, own: strings.Contains(name, "."+ownMark)}
 
 	raw, err := readRecord(dir, name, 1<<16)
 	if err != nil {
@@ -248,13 +251,6 @@ func readRecordedCall(dir, name string) (recordedCall, string) {
 	}
 
 	c.call, c.args = parseRBDCall(args), args
-
-	switch _, err := os.Lstat(filepath.Join(dir, name+ownRecord)); {
-	case err == nil:
-		c.own = true
-	case !errors.Is(err, os.ErrNotExist):
-		return c, fmt.Sprintf("%s%s: %v", name, ownRecord, err)
-	}
 
 	switch line, err := readRecord(dir, name+".pid", 64); {
 	case errors.Is(err, os.ErrNotExist):
@@ -559,20 +555,23 @@ func decideUnmaps(t *testing.T, records string, swept bool, bound time.Duration)
 
 // holdToOneCluster fails the test on any call billet's client made that is not proved to
 // have reached the one cluster the others did (judgePins), and logs the reads that named
-// none. Records that cannot be read fail it: could-not-tell is never one cluster.
-func holdToOneCluster(t *testing.T, records string) {
+// none. A record that cannot be read fails it: could-not-tell is never one cluster. ceph says
+// the sandbox had one, whose records must then be there.
+func holdToOneCluster(t *testing.T, records string, ceph bool) {
 	t.Helper()
 
-	calls, _, err := readRecordedCalls(records)
-	if err != nil {
-		t.Errorf("realsandbox: whether the runs held to one cluster could not be told: %v", err)
-
-		return
+	calls, problems, err := readRecordedCalls(records)
+	if err != nil || len(problems) > 0 {
+		t.Errorf("realsandbox: whether the runs' rbd calls held to one cluster could not be told: %v %s", err,
+			strings.Join(problems, "; "))
 	}
 
-	asked, err := readCephCalls(filepath.Join(records, cephRecords))
-	if err != nil {
-		t.Errorf("realsandbox: whether the runs' ceph calls held to one cluster could not be told: %v", err)
+	var asked [][]string
+
+	if ceph {
+		if asked, err = readCephCalls(filepath.Join(records, cephRecords)); err != nil {
+			t.Errorf("realsandbox: whether the runs' ceph calls held to one cluster could not be told: %v", err)
+		}
 	}
 
 	v := judgePins(calls, asked)
@@ -591,13 +590,10 @@ func holdToOneCluster(t *testing.T, records string) {
 	}
 }
 
-// readCephCalls is each call's arguments recorded in dir, none where the sandbox has no ceph.
+// readCephCalls is each call's arguments recorded in dir. A record not yet renamed into place
+// is of a call that never ran.
 func readCephCalls(dir string) ([][]string, error) {
 	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-
 	if err != nil {
 		return nil, err
 	}
@@ -605,6 +601,14 @@ func readCephCalls(dir string) ([][]string, error) {
 	calls := make([][]string, 0, len(entries))
 
 	for _, e := range entries {
+		if intentWorking.MatchString(e.Name()) {
+			continue
+		}
+
+		if !cephRecordName.MatchString(e.Name()) {
+			return calls, fmt.Errorf("%s: not a record the sandbox's ceph writes", e.Name())
+		}
+
 		raw, err := readRecord(dir, e.Name(), 1<<16)
 		if err != nil {
 			return calls, fmt.Errorf("%s: %w", e.Name(), err)
@@ -627,7 +631,7 @@ func readCephCalls(dir string) ([][]string, error) {
 func undoRecordedMaps(t *testing.T, m *made, swept bool) {
 	t.Helper()
 
-	holdToOneCluster(t, m.records)
+	holdToOneCluster(t, m.records, m.ceph)
 
 	plan, refused := decideUnmaps(t, m.records, swept, recordedCallBound)
 

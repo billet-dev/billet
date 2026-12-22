@@ -2,7 +2,10 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -14,46 +17,85 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/realsandbox"
 	"github.com/billet-dev/billet/internal/workspace"
 	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
-// steeredProvider is the real Firecracker backend with three steps a test steers: a capture that does its work
-// and then answers failed, a golden's reclaim refused before it touches the store, and a destroy held until it is
-// let go.
+// steeredProvider is the real Firecracker backend with the steps a storage charge ends by each held until the test
+// lets it go: a capture whose evidence the plane refuses, a golden's reclaim and the listing after it, a
+// workspace's destroy and its checkout's discard.
 type steeredProvider struct {
 	*firecracker.Provider
 
-	failCaptures atomic.Bool
-	captured     atomic.Int64
-
-	refuseReclaims atomic.Bool
-	refused        atomic.Int64
+	// misname answers a capture that published with evidence of another scope: refused for good, where a
+	// capture that only failed is asked again and answers what it published.
+	misname  atomic.Bool
+	reclaims refusal
+	// listings refuses a listing asked once a reclaim has succeeded, so nothing proves what it removed gone.
+	listings  refusal
+	reclaimed atomic.Bool
+	discards  refusal
 
 	mu            sync.Mutex
 	held          string
 	entered, free chan struct{}
 }
 
-func (p *steeredProvider) Capture(ctx context.Context, id, snapshot, scope string) (provider.SnapshotEvidence, error) {
-	evidence, err := p.Provider.Capture(ctx, id, snapshot, scope)
-	if err != nil || !p.failCaptures.Load() {
-		return evidence, err
+// refusal is a step refused, before it touches anything, while it is on, and how often it was.
+type refusal struct {
+	on  atomic.Bool
+	got atomic.Int64
+}
+
+func (r *refusal) check(what string) error {
+	if !r.on.Load() {
+		return nil
 	}
 
-	p.captured.Add(1)
+	r.got.Add(1)
 
-	return provider.SnapshotEvidence{}, errors.New("the test fails a capture whose family is in the store")
+	return errors.New("the test refuses " + what)
+}
+
+func (p *steeredProvider) Capture(ctx context.Context, id, snapshot, scope string) (provider.SnapshotEvidence, error) {
+	evidence, err := p.Provider.Capture(ctx, id, snapshot, scope)
+	if err == nil && p.misname.Load() {
+		evidence.Scope = "acme/another"
+	}
+
+	return evidence, err
 }
 
 func (p *steeredProvider) ReclaimGolden(ctx context.Context, builder string) error {
-	if p.refuseReclaims.Load() {
-		p.refused.Add(1)
-
-		return errors.New("the test refuses a golden's reclaim")
+	if err := p.reclaims.check("a golden's reclaim"); err != nil {
+		return err
 	}
 
-	return p.Provider.ReclaimGolden(ctx, builder)
+	err := p.Provider.ReclaimGolden(ctx, builder)
+	if err == nil {
+		p.reclaimed.Store(true)
+	}
+
+	return err
+}
+
+func (p *steeredProvider) GoldenDisks(ctx context.Context) ([]provider.GoldenDisk, error) {
+	if p.reclaimed.Load() {
+		if err := p.listings.check("a listing after a reclaim"); err != nil {
+			return nil, err
+		}
+	}
+
+	return p.Provider.GoldenDisks(ctx)
+}
+
+func (p *steeredProvider) DiscardWorkspace(ctx context.Context, ws, volume string, generations []string) error {
+	if err := p.discards.check("a checkout's discard"); err != nil {
+		return err
+	}
+
+	return p.Provider.DiscardWorkspace(ctx, ws, volume, generations)
 }
 
 func (p *steeredProvider) Destroy(ctx context.Context, id string) (provider.Teardown, error) {
@@ -87,23 +129,33 @@ func (p *steeredProvider) holdDestroy(id string) (entered <-chan struct{}, let f
 	return p.entered, sync.OnceFunc(func() { close(p.free) })
 }
 
-// poolNames is every name the cache pool holds, its trash's among them.
-func (env realWorkspaceHost) poolNames(t *testing.T) []string {
-	t.Helper()
-
+// poolNames is every name the cache pool holds, its trash's among them, read on ctx so a cleanup can ask.
+func (env realWorkspaceHost) poolNames(ctx context.Context) ([]string, error) {
 	var (
 		names   []string
 		trashed []struct{ Name string }
 	)
 
-	env.rbdJSON(t, &names, "ls", env.ceph.CachePool)
-	env.rbdJSON(t, &trashed, "trash", "ls", "--all", env.ceph.CachePool)
+	for _, read := range []struct {
+		into any
+		args []string
+	}{{&names, []string{"ls", env.ceph.CachePool}}, {&trashed, []string{"trash", "ls", "--all", env.ceph.CachePool}}} {
+		out, err := exec.CommandContext(ctx, env.sandbox.OwnRBD(),
+			append(append(realsandbox.CephArgs(env.ceph), "--format", "json"), read.args...)...).Output()
+		if err != nil {
+			return nil, fmt.Errorf("rbd %v: %w", read.args, err)
+		}
+
+		if err := json.Unmarshal(out, read.into); err != nil {
+			return nil, fmt.Errorf("decode rbd %v: %w", read.args, err)
+		}
+	}
 
 	for _, e := range trashed {
 		names = append(names, e.Name)
 	}
 
-	return names
+	return names, nil
 }
 
 // A STORAGE LIMIT ON A REAL STORE, AS A PERSON MEETS IT (#516): with room for one golden and one workspace of it, a
@@ -118,14 +170,22 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 		return
 	}
 
-	var info struct{ Size int64 }
+	// provisioned is what the store says an image's size is, decoded into a value of its own.
+	provisioned := func(image string) int64 {
+		t.Helper()
 
-	env.rbdJSON(t, &info, "info", env.ceph.ImagePool+"/"+env.image)
+		var info struct{ Size int64 }
 
-	root := info.Size
-	if root <= 0 {
-		t.Fatalf("%s is provisioned at %d bytes", env.image, root)
+		env.rbdJSON(t, &info, "info", image)
+
+		if info.Size <= 0 {
+			t.Fatalf("%s is provisioned at %d bytes", image, info.Size)
+		}
+
+		return info.Size
 	}
+
+	root := provisioned(env.ceph.ImagePool + "/" + env.image)
 
 	// THE CHECKOUT env.build GIVES A WORKSPACE.
 	const checkout = int64(config.GiB)
@@ -142,13 +202,24 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 3*time.Minute)
 		defer cancel()
 
+		var mine []string
+
 		for _, ws := range workspaces {
+			mine = append(mine, ws.Volume)
+
 			if ws.CurrentCompute != "" {
-				if _, err := steered.Provider.Destroy(ctx, provider.InstanceName(ws.CurrentCompute)); err != nil {
-					t.Logf("cleanup: destroy a workspace's VMM: %v", err)
+				name := provider.InstanceName(ws.CurrentCompute)
+				mine = append(mine, name)
+
+				// WHAT IS NOT PROVED ENDED KEEPS ITS CHECKOUT: a removal asked of one still mapped would fail,
+				// and the sandbox's teardown never unmaps a name a run asked to remove.
+				if _, err := steered.Provider.Destroy(ctx, name); err != nil {
+					t.Errorf("cleanup: destroy the workspace's VMM, whose checkout %s is left: %v", ws.Volume, err)
+
+					continue
 				}
 
-				env.purgeTrashed(t, ctx, provider.InstanceName(ws.CurrentCompute))
+				env.purgeTrashed(t, ctx, name)
 			}
 
 			env.tidy(t, ctx, "rm", env.ceph.CachePool+"/"+ws.Volume)
@@ -157,8 +228,22 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 
 		for _, g := range goldens {
 			if g.BuilderCompute != "" {
+				mine = append(mine, g.BuilderCompute)
+
+				env.purgeTrashed(t, ctx, provider.InstanceName(g.BuilderCompute))
 				env.removeGolden(t, g)
 				env.purgeTrashed(t, ctx, "golden-"+g.BuilderCompute)
+			}
+		}
+
+		names, err := env.poolNames(ctx)
+		if err != nil {
+			t.Errorf("cleanup: what the test left in the pool could not be read: %v", err)
+		}
+
+		for _, n := range names {
+			if slices.ContainsFunc(mine, func(m string) bool { return m != "" && strings.Contains(n, m) }) {
+				t.Errorf("cleanup: %s is left in the pool or its trash", n)
 			}
 		}
 	})
@@ -228,47 +313,62 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 			refused.RefusedRootBytes, refused.Detail, root)
 	}
 
-	if names := env.poolNames(t); refused.BuilderCompute == "" || slices.ContainsFunc(names, func(n string) bool {
+	names, err := env.poolNames(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if refused.BuilderCompute == "" || slices.ContainsFunc(names, func(n string) bool {
 		return strings.Contains(n, refused.BuilderCompute)
 	}) {
-		t.Fatalf("a build refused before its clone (builder %q) left something in the pool: %q", refused.BuilderCompute, names)
+		t.Fatalf("a build refused before its clone (builder %q) left something in the pool or its trash: %q", refused.BuilderCompute, names)
 	}
 
 	if got := charged(); got != 0 {
 		t.Fatalf("a build refused before its clone is charged %d", got)
 	}
 
-	// 2. A BUILD THAT FAILS WITH ITS FAMILY IN THE STORE IS CHARGED UNTIL A LISTING PROVES THE FAMILY GONE.
-	steered.failCaptures.Store(true)
-	steered.refuseReclaims.Store(true)
+	// 2. A BUILD THAT FAILS WITH ITS FAMILY IN THE STORE IS CHARGED UNTIL A LISTING PROVES THE FAMILY GONE: while
+	// its reclaim is refused, and once it is reclaimed and nothing has listed the store since.
+	steered.misname.Store(true)
+	steered.reclaims.on.Store(true)
+	steered.listings.on.Store(true)
 
 	failed := build()
-	if failed.State != workspace.GoldenFailed || steered.captured.Load() == 0 || failed.ReservedBytes != root {
-		t.Fatalf("the second build is %s after %d captures, reserving %d (%s), want it failed by the test's capture, "+
-			"reserving %d", failed.State, steered.captured.Load(), failed.ReservedBytes, failed.Detail, root)
+	if failed.State != workspace.GoldenFailed || !strings.Contains(failed.Detail, "acme/another") ||
+		failed.ReservedBytes != root {
+		t.Fatalf("the second build is %s, reserving %d (%s), want its evidence refused for its scope, reserving %d",
+			failed.State, failed.ReservedBytes, failed.Detail, root)
 	}
 
-	steered.failCaptures.Store(false)
+	steered.misname.Store(false)
 
 	family := "golden-" + failed.BuilderCompute
 
-	// TWO RECLAIMS REFUSED, so passes ran over a store that still holds the family.
-	waitUntilWithin(t, 2*time.Minute, "the failed build's family to be asked reclaimed", func() bool {
-		return steered.refused.Load() >= 2
+	stillCharged := func(when string, inStore bool) {
+		t.Helper()
+
+		if got, is := charged(), env.volumeListed(t, family); got != root || is != inStore {
+			t.Fatalf("%s, the failed build is charged %d with its family in the store %t, want %d and %t", when, got, is,
+				root, inStore)
+		}
+	}
+
+	waitUntilWithin(t, 2*time.Minute, "the failed build's reclaim to be asked twice", func() bool {
+		return steered.reclaims.got.Load() >= 2
 	})
+	stillCharged("while its reclaim is refused", true)
 
-	if got := charged(); got != root || !env.volumeListed(t, family) {
-		t.Fatalf("a failed build whose family is in the store (listed %t) is charged %d, want its reservation %d",
-			env.volumeListed(t, family), got, root)
-	}
+	steered.reclaims.on.Store(false)
 
-	steered.refuseReclaims.Store(false)
+	waitUntilWithin(t, 5*time.Minute, "the store to be listed twice after the reclaim", func() bool {
+		return steered.reclaimed.Load() && steered.listings.got.Load() >= 2
+	})
+	stillCharged("reclaimed and not listed since", false)
 
-	waitUntilWithin(t, 5*time.Minute, "the failed build's charge to end", func() bool { return charged() == 0 })
+	steered.listings.on.Store(false)
 
-	if env.volumeListed(t, family) {
-		t.Fatal("the failed build's charge ended with its family still in the store")
-	}
+	waitUntilWithin(t, 2*time.Minute, "the failed build's charge to end", func() bool { return charged() == 0 })
 
 	// 3. THE NEXT IS CHARGED WHAT ITS STORE PROVISIONS ITS DISK AT.
 	golden := build()
@@ -277,10 +377,8 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 			golden.State, golden.DiskBytes, golden.RootHeld, golden.Detail, root)
 	}
 
-	env.rbdJSON(t, &info, "info", env.ceph.CachePool+"/golden-"+golden.BuilderCompute)
-
-	if got := charged(); got != info.Size {
-		t.Fatalf("the golden is charged %d, and its store provisions its disk at %d", got, info.Size)
+	if got, is := charged(), provisioned(env.ceph.CachePool+"/golden-"+golden.BuilderCompute); got != is {
+		t.Fatalf("the golden is charged %d, and its store provisions its disk at %d", got, is)
 	}
 
 	waitUntilWithin(t, time.Minute, "the node's fingerprint for "+golden.Image, func() bool {
@@ -330,8 +428,17 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 		t.Fatalf("a workspace past the limit: %v, want it refused for storage", err)
 	}
 
-	// 5. NOT WHILE THE FIRST IS BEING ENDED, AND AS SOON AS ITS REMOVAL IS PROVED.
 	name := provider.InstanceName(first.CurrentCompute)
+
+	if got := workspaceIn(t, s, first.ID); got.State != workspace.StateRunning || got.CurrentCompute != first.CurrentCompute ||
+		!listed(t, s.provider, name) {
+		t.Fatalf("after the refusal the first workspace is %s on %s, its VMM listed %t", got.State, got.CurrentCompute,
+			listed(t, s.provider, name))
+	}
+
+	// 5. NOT WHILE THE FIRST'S VMM IS BEING ENDED, NOR WHILE ITS CHECKOUT IS STILL IN THE STORE, AND AS SOON AS
+	// ITS REMOVAL IS PROVED.
+	steered.discards.on.Store(true)
 
 	entered, let := steered.holdDestroy(name)
 	defer let()
@@ -346,15 +453,26 @@ func TestRealStorageLimitAdmitsWhatTheStoreHasRoomFor(t *testing.T) {
 		t.Fatal("the workspace's VMM was not asked to end")
 	}
 
-	if !listed(t, s.provider, name) {
-		t.Fatal("the refused create ended the workspace the limit summed")
-	}
-
 	if _, err := create("early"); !errors.Is(err, alloc.ErrStorageCap) {
 		t.Fatalf("a workspace asked for while the first is being ended: %v, want it refused for storage", err)
 	}
 
 	let()
+
+	waitUntilWithin(t, 3*time.Minute, "the first workspace's checkout to be asked discarded twice", func() bool {
+		return steered.discards.got.Load() >= 2
+	})
+
+	if listed(t, s.provider, name) || !env.volumeListed(t, first.Volume) {
+		t.Fatalf("before its discard, the first workspace's VMM is listed %t and its checkout %t, want only the checkout",
+			listed(t, s.provider, name), env.volumeListed(t, first.Volume))
+	}
+
+	if _, err := create("between"); !errors.Is(err, alloc.ErrStorageCap) {
+		t.Fatalf("a workspace asked for while the first's checkout is in the store: %v, want it refused for storage", err)
+	}
+
+	steered.discards.on.Store(false)
 
 	waitUntilWithin(t, 3*time.Minute, "the first workspace to be destroyed", func() bool {
 		return workspaceIn(t, s, first.ID).State == workspace.StateDestroyed

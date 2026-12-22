@@ -1,6 +1,7 @@
 package realsandbox
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -17,54 +18,104 @@ type pinVerdict struct {
 	failures, unpinned []string
 }
 
-// changingWords are the words by which an rbd or a ceph call changes something at its
-// cluster, or attaches the host to it. An unmap is not one: the kernel's table is the
-// host's, and it asks no monitor (#2394).
-var changingWords = []string{
-	"add", "clone", "cp", "create", "flatten", "import", "map", "mv", "protect", "purge", "remove", "rename",
-	"resize", "restore", "rm", "set", "unprotect",
+// rbdReadWords and cephReadWords are the commands, by their first words, that change nothing at
+// their cluster: every one billet gives, and an unmap, which asks no monitor and whose
+// kernel table is the host's (#2394). ANYTHING ELSE IS A CHANGE, so a command neither names
+// is never let by unpinned.
+var (
+	rbdReadWords = [][]string{
+		{"info"}, {"ls"}, {"status"}, {"children"}, {"diff"}, {"export"}, {"device", "list"}, {"device", "unmap"},
+		{"unmap"}, {"trash", "ls"}, {"trash", "list"}, {"snap", "ls"}, {"snap", "list"}, {"image-meta", "list"},
+		{"image-meta", "get"}, {"lock", "ls"}, {"lock", "list"},
+	}
+	cephReadWords = [][]string{
+		{"fsid"}, {"df"}, {"status"}, {"mon", "dump"}, {"osd", "dump"}, {"osd", "tree"}, {"osd", "metadata"},
+		{"osd", "get-require-min-compat-client"}, {"osd", "pool", "ls"},
+	}
+)
+
+// reads says words begin with one of commands.
+func reads(commands [][]string, words []string) bool {
+	return slices.ContainsFunc(commands, func(c []string) bool {
+		return len(words) >= len(c) && slices.Equal(words[:len(c)], c)
+	})
 }
 
-// judgePins judges billet's own calls: a test's, through OwnRBD, are left out, and a call
-// not read whole is the plan's to refuse. `ceph mon dump` names none by its nature, since a
-// pin is what it answers.
+// monitorList is what a pin gives -m: addresses, and never an option or anything a message
+// must not repeat.
+var monitorList = regexp.MustCompile(`^[A-Za-z0-9\[][A-Za-z0-9.:,/_\[\]-]{0,999}$`)
+
+// parseCephCall reads one ceph call as billet spells it: the options that say how to reach
+// the cluster and the format, each once and with a value that is one, and its words. It
+// answers the monitors, the words and whether the call was read; anything else is not.
+func parseCephCall(args []string) (string, []string, bool) {
+	var (
+		monitors string
+		words    []string
+		seen     = map[string]bool{}
+	)
+
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case rbdIdentityOptions[a] || a == "--format":
+			if seen[a] || i+1 >= len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "-") {
+				return "", nil, false
+			}
+
+			seen[a] = true
+			i++
+
+			if a == "-m" {
+				monitors = args[i]
+			}
+		case strings.HasPrefix(a, "-"):
+			return "", nil, false
+		default:
+			words = append(words, a)
+		}
+	}
+
+	return monitors, words, len(words) > 0
+}
+
+// judgePins judges billet's own calls: a test's, through OwnRBD, are left out. A call it
+// cannot read is a failure, since what it reached cannot be told; one whose record was not
+// read is its caller's to fail. `ceph mon dump` is not named among the unpinned, since a pin
+// is what it answers.
 func judgePins(calls []recordedCall, ceph [][]string) pinVerdict {
 	var v pinVerdict
 
-	judge := func(args []string, shown string) {
-		if mons := monitorsOf(args); mons != "" {
+	judge := func(monitors string, understood, read bool, shown string) {
+		switch {
+		case !understood || monitors != "" && !monitorList.MatchString(monitors):
+			v.failures = append(v.failures, "which cluster a call of billet's reached cannot be read: "+shown)
+		case monitors != "":
 			v.pinned++
 
-			if !slices.Contains(v.monitors, mons) {
-				v.monitors = append(v.monitors, mons)
+			if !slices.Contains(v.monitors, monitors) {
+				v.monitors = append(v.monitors, monitors)
 			}
-
-			return
-		}
-
-		if slices.ContainsFunc(args, func(a string) bool { return slices.Contains(changingWords, a) }) {
+		case !read:
 			v.failures = append(v.failures, "a call of billet's changes something and names no monitors, so its "+
 				"cluster is whatever its configuration then says: "+shown)
-
-			return
+		default:
+			v.unpinned = append(v.unpinned, shown)
 		}
-
-		v.unpinned = append(v.unpinned, shown)
 	}
 
 	for i := range calls {
 		if c := &calls[i]; !c.own && c.args != nil {
-			judge(c.args, describeUnread(*c))
+			judge(c.call.monitors, c.call.understood, reads(rbdReadWords, c.call.words), describeUnread(*c))
 		}
 	}
 
 	for _, args := range ceph {
-		if monitorsOf(args) == "" && slices.Contains(args, "mon") && slices.Contains(args, "dump") {
+		monitors, words, ok := parseCephCall(args)
+		if ok && monitors == "" && slices.Equal(words, []string{"mon", "dump"}) {
 			continue
 		}
 
-		shown := describeUnread(recordedCall{name: "ceph", args: args})
-		judge(args, strings.Replace(shown, "ceph: rbd ", "ceph ", 1))
+		judge(monitors, ok, reads(cephReadWords, words), "ceph "+describeArgs(args))
 	}
 
 	if len(v.monitors) > 1 {
@@ -73,14 +124,4 @@ func judgePins(calls []recordedCall, ceph [][]string) pinVerdict {
 	}
 
 	return v
-}
-
-// monitorsOf is what args names after -m, "" for nothing.
-func monitorsOf(args []string) string {
-	at := slices.Index(args, "-m")
-	if at < 0 || at+1 >= len(args) {
-		return ""
-	}
-
-	return args[at+1]
 }
