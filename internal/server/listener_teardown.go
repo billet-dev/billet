@@ -333,7 +333,7 @@ func (l *Listener) destroyAll(
 			// before its teardown is in the ledger. Not counted as destroyed, so
 			// releaseAll releases nothing under the holder.
 			if held && l.keepsInCustody(*job, lease) {
-				l.parkInCustody(*job, lease, outcome)
+				l.parkInCustody(*job, lease, outcome, true)
 				l.log.Info("the compute for a finished job was asked to stop and has not been "+
 					"confirmed gone; its node is holding the capacity, and the completion is kept "+
 					"until the lease ends",

@@ -29,6 +29,8 @@ type custodyFixture struct {
 	// asked is each destroy the node was sent, and answer what it says to one.
 	asked  []sentDestroy
 	answer error
+	// during, when set, runs inside each destroy.
+	during func()
 }
 
 // sentDestroy is what a completion's bound destroy names, all of which the plane reads.
@@ -50,6 +52,9 @@ func (f *custodyFixture) DestroyCompletedBound(_ context.Context, request int64,
 	epoch int64, outcome alloc.Phase, _ dispatch.CacheAuthority,
 ) error {
 	f.asked = append(f.asked, sentDestroy{request, result, leaseID, node, epoch, outcome})
+	if f.during != nil {
+		f.during()
+	}
 
 	return f.answer
 }
@@ -446,5 +451,78 @@ func TestAForceOfAHeldFinishedJobSaysItsNodeHoldsIt(t *testing.T) {
 	}
 	if len(targets) != 1 || targets[0].State != state.ForceTargetFailed || targets[0].Detail != forceHeldDetail {
 		t.Errorf("the force recorded %+v, want that a node holds the lease", targets)
+	}
+}
+
+// A LATER DELIVERY THAT ARRIVES WHILE THE DESTROY IS OUT does not leave the lease renewed here: the node
+// answered that it holds it, whichever delivery owns the completion.
+func TestACustodyAnswerOvertakenByALaterDeliveryStopsRenewal(t *testing.T) {
+	f := newCustodyFixture(t)
+	f.l.cleanup = map[int64]*pendingCleanup{f.job.RequestID: {job: f.job}}
+	f.during = func() {
+		f.l.mu.Lock()
+		f.l.cleanup[f.job.RequestID].job.CompletionID++
+		f.l.cleanup[f.job.RequestID].lease = f.lease
+		f.l.mu.Unlock()
+	}
+
+	f.l.complete(t.Context(), f.job)
+	if !f.l.askedInCustody(f.job.RequestID) || len(f.l.running) != 0 {
+		t.Fatalf("held in custody %v with %d lease(s) still renewed here, want true and none",
+			f.l.askedInCustody(f.job.RequestID), len(f.l.running))
+	}
+}
+
+// A TEARDOWN ON RECORD WHOSE NODE DID NOT SAY IT HOLDS THE LEASE IS ASKED ABOUT AGAIN: the record landed and
+// the answer was lost, so the node holds nothing yet and nobody renews.
+func TestATeardownRecordedWithNoAnswerIsAskedAgain(t *testing.T) {
+	f := newCustodyFixture(t)
+	f.setPhase(t, alloc.PhaseTeardown)
+	held := f.answer
+	f.answer = errors.New("the answer was lost on the way")
+
+	f.l.complete(t.Context(), f.job)
+	f.l.retryCleanup(t.Context())
+	f.wantAsked(t, 2, "no node has said it holds the lease")
+
+	f.answer = held
+	f.l.retryCleanup(t.Context())
+	f.wantAsked(t, 3, "still no node has said so")
+	f.l.retryCleanup(t.Context())
+	f.wantAsked(t, 3, "the node said it holds it, and its teardown is on record")
+}
+
+// A POOL PASS LEAVES A MEMBER ITS NODE HOLDS TO ITS COMPLETION: a second destroy names no lease, and an
+// answer that nothing runs would release the capacity under the guest.
+func TestAPoolPassLeavesAHeldMemberToItsCompletion(t *testing.T) {
+	f := newCustodyFixture(t)
+	f.l.complete(t.Context(), f.job)
+
+	f.answer = nil
+	f.l.retirePoolMember(t.Context(), alloc.PoolRunner{LeaseID: f.lease.ID, Tier: f.tier,
+		LaunchRequestID: f.job.RequestID, RunnerID: 71, RunnerName: provider.InstanceName(f.lease.ID)})
+	f.wantAsked(t, 1, "the pool pass asks nothing")
+	if _, err := f.a.Lease(t.Context(), f.lease.ID); err != nil {
+		t.Errorf("the pool pass ended a lease its node holds: %v", err)
+	}
+}
+
+// THE TEARDOWN IS TIMED ONCE, when the node takes the compute, and a redelivery does not start it again; and
+// what a node said of one lease is not carried to the next under the same request.
+func TestAHeldCompletionIsTimedOnceAndItsAnswerIsItsLeases(t *testing.T) {
+	f := newCustodyFixture(t)
+	f.l.complete(t.Context(), f.job)
+	f.l.parkCompletion(t.Context(), f.job)
+
+	entry := f.l.cleanup[f.job.RequestID]
+	if entry == nil || !entry.parkedAt.IsZero() {
+		t.Fatalf("a redelivery started the teardown's time again: %+v", entry)
+	}
+
+	next := *f.lease
+	next.ID = "another-lease"
+	f.l.parkUnreachable(f.job, &next, alloc.PhaseDone)
+	if entry.inCustody || entry.nodeAnswered {
+		t.Error("what a node said of one lease was kept for another")
 	}
 }

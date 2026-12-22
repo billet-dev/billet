@@ -122,6 +122,28 @@ func TestAnUnconfirmedTeardownIsRecordedBeforeTheNodeTakesTheLease(t *testing.T)
 	}
 }
 
+// A TEARDOWN THAT LANDED THOUGH ITS ANSWER WAS LOST is taken up by the destroy asked again, which records
+// the same phase over itself.
+func TestATeardownRecordedWithItsAnswerLostIsTakenUpWhenAskedAgain(t *testing.T) {
+	h := newHandoverHost(t)
+	h.p.asyncTeardown = true
+	r, _ := h.process(t)
+	h.launch(t, r)
+
+	if err := h.a.Advance(t.Context(), h.lease.ID, h.lease.Epoch, alloc.PhaseTeardown); err != nil {
+		t.Fatalf("Advance: %v", err)
+	}
+	if err := r.Destroy(t.Context(), h.lease.RequestID); !errors.Is(err, dispatch.ErrCustody) {
+		t.Fatalf("Destroy = %v, want ErrCustody", err)
+	}
+	if err := r.Tend(t.Context()); err != nil {
+		t.Fatalf("Tend: %v", err)
+	}
+	if !slices.Contains(h.rec.sent(), "heartbeat "+h.lease.ID) {
+		t.Error("the node answered that it holds the lease and does not renew it")
+	}
+}
+
 // A NODE RENEWS NO LEASE OF A JOB RUNNING UNDER THE PROCESS THAT LAUNCHED IT, a failed destroy of it
 // included: its listener is the only renewer, and one that stopped on the failure would leave none.
 func TestANodeRenewsNoLeaseOfARunningJob(t *testing.T) {

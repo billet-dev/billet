@@ -707,6 +707,11 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 		return
 	}
 
+	// ITS COMPLETION ENDS IT (settleInCustody), and a second destroy names no lease a node holds.
+	if l.heldInCustody(member.LaunchRequestID, member.LeaseID) {
+		return
+	}
+
 	lease, err := l.alloc.Lease(ctx, member.LeaseID)
 	if err != nil && !errors.Is(err, alloc.ErrLeaseNotFound) {
 		l.log.Error("could not read a retiring pool member's lease", "tier", l.tier,

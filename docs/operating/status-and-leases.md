@@ -76,11 +76,20 @@ Such an assignment is kept, not given back: on GitHub.com nothing gives one back
 
 A job's completion is kept until its lease ends. A node that answers "I am holding this compute" may be replaced before its teardown is recorded, so the control plane asks whichever process holds the lease next, and stops asking once the ledger says teardown.
 
+Quarantine resolves itself in the ordinary case: the host destroys the compute and says so, or reports what it is actually running on its next sweep and the quarantined lease is absent from that report. `billet leases release --force` records your assertion instead. Quarantine is resolved immediately because it has no holder; a live custody holder receives the request through its next heartbeat, drops its local obligation and releases the lease itself. Force, because nothing has confirmed anything: if you are wrong, that slot is sold twice.
+
 ### A finished job still held
 
 `billet check` warns when a lease is still held more than ten minutes after GitHub reported its job's result. It names the lease's phase and says whether the control plane is still asking its node to end it, which it does ever less often, down to once every five minutes. A failed job's VM kept by a hold is not listed.
 
-Where it is still asking, look first at why the node cannot finish: its log names the lease. Where nothing is asking and the phase is `custody`, an older control plane gave the completion up, and the steps below end it. Restarting the node or the control plane does not clear it, and `billet leases release --force` is the wrong tool, because it hands the capacity back while the guest still runs.
+What to do depends on that line:
+
+- **The control plane keeps asking.** Look at why the node cannot finish: its log names the lease and the error. Fix that, and the lease ends by itself.
+- **`quarantine` or `teardown`, and nothing is asking.** The lease already waits for proof that its compute is gone, as described above.
+- **`launching`, `online` or `busy`, and nothing is asking.** The process that launched the guest still has it. The node's next process adopts it, the line then says `custody`, and the steps below apply.
+- **`custody`, and nothing is asking.** An older control plane gave the completion up, and the steps below end it.
+
+For a lease in `custody` that nothing is asking about, restarting the node or the control plane does not clear it, and `billet leases release --force` is the wrong tool, because it hands the capacity back while the guest still runs.
 
 On a Firecracker node, end that one guest, and the node releases the lease itself. First check on GitHub that the job has finished. Then, as root on the node, with the lease's id:
 
@@ -97,8 +106,6 @@ echo 1 > "$D/cgroup.kill"
 ```
 
 Wait for the node's line `released compute that was being held` naming the lease with `proof=stopped`. Do not judge by `ps`: a guest with a lot of memory to give back is still listed for a few seconds after the kill.
-
-Quarantine resolves itself in the ordinary case: the host destroys the compute and says so, or reports what it is actually running on its next sweep and the quarantined lease is absent from that report. `billet leases release --force` records your assertion instead. Quarantine is resolved immediately because it has no holder; a live custody holder receives the request through its next heartbeat, drops its local obligation and releases the lease itself. Force, because nothing has confirmed anything: if you are wrong, that slot is sold twice.
 
 ## Reading many jobs back
 

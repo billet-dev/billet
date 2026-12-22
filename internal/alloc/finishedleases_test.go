@@ -67,13 +67,19 @@ func TestFinishedStillHeldListsWhatAFinishedJobStillHolds(t *testing.T) {
 	}
 	holding(hold(5, PhaseCustody, "failed"), now.Add(time.Hour))
 	overdue := hold(6, PhaseTeardown, "failed")
-	holding(overdue, now.Add(time.Second))
+	overdueAt := now.Add(time.Second)
+	holding(overdue, overdueAt)
 	now = now.Add(time.Minute)
 
 	got, err := a.FinishedStillHeld(t.Context())
 	if err != nil {
 		t.Fatalf("FinishedStillHeld: %v", err)
 	}
+
+	if got[len(got)-1].KeptUntil != ts(overdueAt) {
+		t.Errorf("the ended hold is said to end at %q, want %q", got[len(got)-1].KeptUntil, ts(overdueAt))
+	}
+	got[len(got)-1].KeptUntil = ""
 
 	want := []FinishedLease{
 		{ID: custody.ID, Phase: PhaseCustody, Result: "succeeded"},

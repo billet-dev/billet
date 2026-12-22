@@ -179,6 +179,8 @@ type FinishedLease struct {
 	Phase                  Phase
 	// ResultAt is when billet recorded the result.
 	ResultAt string
+	// KeptUntil is when a hold on its VM ended, or empty where none was opened.
+	KeptUntil string
 	// Owed says the control plane still keeps the job's completion and asks its node to end it.
 	Owed bool
 }
@@ -198,7 +200,7 @@ func (a *Allocator) FinishedStillHeld(ctx context.Context) ([]FinishedLease, err
 		out = make([]FinishedLease, 0, len(rows))
 		for _, r := range rows {
 			out = append(out, FinishedLease{ID: r.ID, Tier: r.Tier, Node: r.Node, Phase: Phase(r.Phase),
-				Result: r.Result, ResultAt: r.ResultAt, Owed: r.Owed > 0})
+				Result: r.Result, ResultAt: r.ResultAt, KeptUntil: r.KeptUntil, Owed: r.Owed > 0})
 		}
 
 		return nil

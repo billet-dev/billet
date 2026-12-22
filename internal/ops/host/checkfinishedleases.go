@@ -32,6 +32,11 @@ func writeFinishedLeases(out io.Writer, held []alloc.FinishedLease, now time.Tim
 		h := &held[i]
 		when := "at a time this ledger cannot tell"
 
+		// A HOLD'S END STARTS ITS DESTROY, so the wait is counted from there.
+		if at, err := time.Parse(time.RFC3339Nano, h.KeptUntil); err == nil && now.Sub(at) < finishedHeldAfter {
+			continue
+		}
+
 		// A TIME THAT DOES NOT PARSE IS SAID, not taken for a recent one.
 		if at, err := time.Parse(time.RFC3339Nano, h.ResultAt); err == nil {
 			if now.Sub(at) < finishedHeldAfter {

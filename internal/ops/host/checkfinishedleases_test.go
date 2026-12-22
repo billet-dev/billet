@@ -31,6 +31,8 @@ func TestCheckWarnsOfAFinishedJobStillHeld(t *testing.T) {
 			ResultAt: "2026-12-22T06:39:27Z", Owed: true},
 		{ID: "on-its-way", Tier: "t1", Node: "n1", Phase: alloc.PhaseTeardown, Result: "succeeded",
 			ResultAt: "2026-12-22T06:51:00Z"},
+		{ID: "hold-just-ended", Tier: "t1", Node: "n1", Phase: alloc.PhaseBusy, Result: "failed",
+			ResultAt: "2026-12-22T05:50:00Z", KeptUntil: "2026-12-22T06:51:00Z"},
 		{ID: "unreadable", Tier: "t1", Node: "n1", Phase: alloc.PhaseCustody, Result: "failed", ResultAt: "no time"},
 	}, now)
 
@@ -45,7 +47,7 @@ func TestCheckWarnsOfAFinishedJobStillHeld(t *testing.T) {
 			t.Errorf("the check does not say %q:\n%s", want, out.String())
 		}
 	}
-	if strings.Contains(out.String(), "on-its-way") {
+	if strings.Contains(out.String(), "on-its-way") || strings.Contains(out.String(), "hold-just-ended") {
 		t.Errorf("the check warns of a job that finished nine minutes ago:\n%s", out.String())
 	}
 }
