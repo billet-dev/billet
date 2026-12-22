@@ -49,6 +49,14 @@ func (h *hub) kept() *credential {
 	return h.signIns["T1"].given
 }
 
+// joinSignIns is what the engine does of a page attached.
+func (h *hub) joinSignIns(ctx context.Context, page, target string) error {
+	s, old, left := h.ownSignIns(page, target)
+	h.leaveSignIns(ctx, old, left)
+
+	return h.takeSignIns(ctx, s)
+}
+
 // rejoin joins page T1 again; one that fails is what its test asks for.
 func rejoin(t *testing.T, h *hub) {
 	t.Helper()
@@ -842,7 +850,7 @@ func TestASessionThatTakesNothingIsReplaced(t *testing.T) {
 		h.signInSessionGone("J1")
 		f.mu.Lock()
 		f.fail = map[string]error{"Fetch.enable": errors.New("no")}
-		f.unwritten = map[string]int{"Target.detachFromTarget": 1}
+		f.unwritten = map[string]int{"Target.detachFromTarget": signInTries}
 		f.mu.Unlock()
 		rejoin(t, h)
 
@@ -855,6 +863,87 @@ func TestASessionThatTakesNothingIsReplaced(t *testing.T) {
 
 		if got := h.signIns["T1"].joined; !slices.Equal(got, []string{"J3"}) || len(h.signInPages(false)) != 0 {
 			t.Errorf("%v is joined", got)
+		}
+	})
+}
+
+// A SESSION CHROME TOOK AWAY AS IT WAS ENABLED takes nothing, and the one before it stays.
+func TestASessionGoneAsItIsEnabledReplacesNothing(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, _ := signInHub(t)
+
+		gate := make(chan struct{})
+		f.mu.Lock()
+		f.hold = map[string]chan struct{}{"Fetch.enable": gate}
+		f.mu.Unlock()
+
+		done := make(chan struct{})
+
+		go func() {
+			rejoin(t, h)
+			close(done)
+		}()
+
+		synctest.Wait()
+		h.signInSessionGone("J2")
+		close(gate)
+		<-done
+
+		s := h.signIns["T1"]
+		if !slices.Equal(s.joined, []string{"J1"}) || !slices.Equal(s.taking, []string{"J1"}) {
+			t.Errorf("%v is joined and %v takes sign-ins", s.joined, s.taking)
+		}
+	})
+}
+
+// A SESSION WHOSE LEAVING WAS NOT WRITTEN is told again, or a request held on it waits for ever.
+func TestASessionIsLeftThoughItsDetachWaited(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, _ := signInHub(t)
+		f.mu.Lock()
+		f.unwritten = map[string]int{"Target.detachFromTarget": 1}
+		f.mu.Unlock()
+		h.leaveSignIns(t.Context(), "S1", h.signInsGone("S1"))
+
+		if len(f.of("Target.detachFromTarget")) != 1 {
+			t.Error("a session was not left")
+		}
+	})
+}
+
+// A REFUSED RELOAD'S TIME IS NOT ITS RETRY'S, which is given for all of its own.
+func TestARetriedReloadHasItsOwnTime(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := signInHub(t)
+		f.failing(map[string]error{"Page.reload": errors.New("refused")})
+
+		_, _ = h.challenged("J1", challenge("r1", "T1", "https://a.example"))
+		h.frameCommitted("S1", "T1", true, signInPageAt, "L401")
+
+		go func() {
+			time.Sleep(signInReloadWait / 2)
+			f.failing(nil)
+		}()
+
+		h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "p"))
+		time.Sleep(signInGiven - signInReloadWait/2)
+		synctest.Wait()
+
+		if len(f.of("Page.reload")) != 2 || h.kept() == nil {
+			t.Errorf("after %d reloads the answer is kept: %v", len(f.of("Page.reload")), h.kept() != nil)
+		}
+
+		time.Sleep(signInReloadWait)
+		synctest.Wait()
+
+		if h.kept() != nil {
+			t.Error("the answer outlived its time")
 		}
 	})
 }

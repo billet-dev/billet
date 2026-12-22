@@ -120,23 +120,28 @@ func (h *hub) signInsOfLocked(session string) *signIns {
 	return nil
 }
 
-// joinSignIns gives page target, whose own session is page, a sign-in session of the engine's.
-func (h *hub) joinSignIns(ctx context.Context, page, target string) error {
-	// KNOWN BEFORE IT TAKES ANYTHING, so nothing it is told is of no page; and kept if it is not
-	// joined, to be joined again.
+// ownSignIns makes page the session whose sign-ins are target's, known before any is taken, so nothing
+// one of them is told is of no page; and kept if it is not joined, to be joined again. It answers what
+// is left of the page attached before it, if any.
+func (h *hub) ownSignIns(page, target string) (*signIns, string, []string) {
 	s := &signIns{target: target, page: page, replying: map[string]int{}, joining: true}
 
 	h.mu.Lock()
-	old := h.signIns[target]
-	h.signIns[target] = s
-	h.tellDialogLocked()
-	h.mu.Unlock()
+	defer h.mu.Unlock()
 
-	if old != nil {
-		h.leaveSignIns(ctx, old.page, old.joined)
+	var (
+		old  string
+		left []string
+	)
+
+	if was := h.signIns[target]; was != nil {
+		old, left = was.page, slices.Clone(was.joined)
 	}
 
-	return h.takeSignIns(ctx, s)
+	h.signIns[target] = s
+	h.tellDialogLocked()
+
+	return s, old, left
 }
 
 // rejoinSignIns gives a page whose sign-ins are taken a newer session, and does nothing for one gone,
@@ -192,7 +197,9 @@ func (h *hub) takeSignIns(ctx context.Context, s *signIns) error {
 
 	h.mu.Lock()
 
-	if err == nil {
+	// ONE CHROME TOOK AWAY MEANWHILE takes nothing, whatever it answered.
+	took := err == nil && slices.Contains(s.joined, at.SessionID)
+	if took {
 		s.taking = append(s.taking, at.SessionID)
 	}
 
@@ -201,7 +208,7 @@ func (h *hub) takeSignIns(ctx context.Context, s *signIns) error {
 	// THE OLDER ONE STAYS where the newer takes nothing, or it holds a sign-in begun since; and
 	// whichever holds one is not left, both if both do. NONE STAYS on a page gone since.
 	gone := h.signIns[s.target] != s
-	stays := err != nil || slices.ContainsFunc(older, s.holds)
+	stays := !took || slices.ContainsFunc(older, s.holds)
 	leave := slices.DeleteFunc(slices.Clone(s.joined), func(o string) bool {
 		return !gone && (s.holds(o) || stays == (o != at.SessionID))
 	})
@@ -213,7 +220,7 @@ func (h *hub) takeSignIns(ctx context.Context, s *signIns) error {
 }
 
 // leaveSignIns detaches sessions, the engine's own on the page whose session is page, each with its
-// own bound whatever is left of ctx's. One not told in it is left the next time.
+// own bound whatever is left of ctx's, and again if it was not written.
 func (h *hub) leaveSignIns(ctx context.Context, page string, sessions []string) {
 	for _, o := range sessions {
 		// ASKED AGAIN AS IT IS WRITTEN: a sign-in begun while it waited keeps its session.
@@ -226,10 +233,18 @@ func (h *hub) leaveSignIns(ctx context.Context, page string, sessions []string) 
 			return s == nil || s.page != page || !s.holds(o)
 		}
 
-		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), castCallBound)
-		err := h.cdp.CallIf(lctx, still, "", "Target.detachFromTarget", map[string]any{"sessionId": o}, nil)
+		var err error
 
-		cancel()
+		for range signInTries {
+			lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), castCallBound)
+			err = h.cdp.CallIf(lctx, still, "", "Target.detachFromTarget", map[string]any{"sessionId": o}, nil)
+
+			cancel()
+
+			if !errors.Is(err, errCDPClosed) && !errors.Is(err, context.DeadlineExceeded) {
+				break
+			}
+		}
 
 		if errors.Is(err, errCDPNotSent) || errors.Is(err, errCDPClosed) || errors.Is(err, context.DeadlineExceeded) {
 			continue
@@ -569,10 +584,18 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 		}
 
 		s.given, written = given, true
-		given.until = time.Now().Add(signInGiven)
+		until := time.Now().Add(signInGiven)
+		given.until = until
 
-		// NEVER KEPT PAST ITS TIME, asked for or not.
-		time.AfterFunc(signInGiven, forget)
+		// NEVER KEPT PAST ITS TIME, asked for or not; nor dropped for a reload before it that was refused.
+		time.AfterFunc(signInGiven, func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+
+			if s.given == given && given.until.Equal(until) {
+				s.given = nil
+			}
+		})
 
 		return true
 	}

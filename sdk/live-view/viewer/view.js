@@ -512,6 +512,9 @@ export class LiveView {
         this.answered = dialog;
         this.astray = false;
         this.send(frame);
+      } else {
+        // TOO LONG TO SEND: back to what is to be shortened, and never to a page behind it.
+        (dialog.signin ? this.dialogPassword : this.dialogText).focus();
       }
     }
   }

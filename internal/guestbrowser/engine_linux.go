@@ -1667,6 +1667,25 @@ func (b *browser) answerSignInRead(ctx context.Context, read func(string, json.R
 	})
 }
 
+// joinSignIns gives page target, whose own session is page, a sign-in session of the engine's, unless
+// the page has been attached anew since: what is taken is then that one's.
+func (b *browser) joinSignIns(ctx context.Context, page, target string) error {
+	b.attachMu.Lock()
+
+	if b.attached[target] != page {
+		b.attachMu.Unlock()
+
+		return nil
+	}
+
+	s, old, left := b.hub.ownSignIns(page, target)
+	b.attachMu.Unlock()
+
+	b.hub.leaveSignIns(ctx, old, left)
+
+	return b.hub.takeSignIns(ctx, s)
+}
+
 // signInsGone forgets the sign-ins of the page whose own session is page, and leaves the sessions they
 // were taken on: a page that is still there would have a request held on one wait for ever.
 func (b *browser) signInsGone(ctx context.Context, page string) {
@@ -1801,7 +1820,7 @@ func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info
 	// ITS SIGN-INS, best-effort and before it asks for its first document (#2452): a page without them
 	// has Chrome's own window for one, which the live view says takes the page's input.
 	if prepared {
-		if err := b.hub.joinSignIns(sctx, session, info.TargetID); err != nil && ctx.Err() == nil &&
+		if err := b.joinSignIns(sctx, session, info.TargetID); err != nil && ctx.Err() == nil &&
 			!closedChan(b.cdp.Done()) {
 			e.cfg.Log.Warn("a page's sign-ins are not taken: Chrome's own window for one takes the page's input",
 				"error", err)

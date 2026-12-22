@@ -247,7 +247,12 @@ func TestTheEngineHearsASignInSessionGo(t *testing.T) {
 	b := &browser{cdp: f.conn, hub: newHub(&fakeCaller{}, quiet()), attached: map[string]string{},
 		ready: map[string]bool{}, waiting: map[string]chan string{}, info: map[string]targetInfo{},
 		order: map[string]uint64{}}
-	b.hub.signIns["T1"] = &signIns{target: "T1", page: "S1", joined: []string{"J1"}, replying: map[string]int{}}
+	b.hub.signIns["T1"] = &signIns{target: "T1", page: "S1", joined: []string{"J1"},
+		taking: []string{"J1"}, replying: map[string]int{}}
+
+	if len(b.hub.signInPages(false)) != 0 {
+		t.Fatal("a page whose sign-ins are taken is to be joined again")
+	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -302,5 +307,27 @@ func TestARestoredDocumentShowsNoSignIn(t *testing.T) {
 				t.Fatalf("a %s changed nothing", kind)
 			}
 		}
+	}
+}
+
+// A SETUP THAT ENDS LATE, its page attached anew meanwhile, takes nothing from the one in its place.
+func TestALateSetupLeavesItsReplacementsSignIns(t *testing.T) {
+	f := &fakeCaller{results: map[string]func(string) string{"Target.attachToTarget": func(string) string {
+		return `{"sessionId":"J2"}`
+	}}}
+	b := &browser{hub: newHub(f, quiet()), attached: map[string]string{"T1": "S2"}}
+
+	for _, page := range []string{"S2", "S1"} {
+		if err := b.joinSignIns(t.Context(), page, "T1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if s := b.hub.signIns["T1"]; s == nil || s.page != "S2" || !slices.Equal(s.taking, []string{"J2"}) {
+		t.Errorf("the page in its place has %+v", s)
+	}
+
+	if n := len(f.of("Target.attachToTarget")); n != 1 {
+		t.Errorf("%d sessions were joined, want the one page's", n)
 	}
 }
