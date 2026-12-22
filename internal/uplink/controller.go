@@ -201,6 +201,9 @@ type Params struct {
 	// bursts a few seconds apart, each as short as a blip, where the reference
 	// line's own blips were minutes apart (2026-12-08).
 	Blip, Recur time.Duration
+	// Standing is whether a rise that lasts is read once the host is quiet
+	// (standing.go); without it every rise is this host's queue.
+	Standing bool
 }
 
 // DefaultParams are cake-autorate's defaults where they carry over (a window
@@ -237,6 +240,7 @@ func DefaultParams() Params {
 		QuietHits:       10,
 		Blip:            time.Second,
 		Recur:           30 * time.Second,
+		Standing:        true,
 	}
 }
 
@@ -341,6 +345,11 @@ type Direction struct {
 	// Max is the rate the shaper never exceeds: the interface's own speed, at
 	// which CAKE holds nothing back, or the ceiling configured below it.
 	Max float64
+	// Capped is whether Max is a configured ceiling, which a line may be expected to
+	// reach, rather than the interface's speed; low is since when the Limit has stood
+	// far under what it may be expected to (noteLow).
+	Capped bool
+	low    time.Time
 	// Rate is the rate CAKE is set to now, in Mbit/s.
 	Rate float64
 	// Limit is what this direction was moving, in Mbit/s, when its last cut was
@@ -384,6 +393,10 @@ type Direction struct {
 	// lossWithheld and delayWithheld are when this direction last withheld each
 	// signal, which a blip of it within Recur, past the one withheld, is not.
 	lossWithheld, delayWithheld time.Time
+	// drift is the Limit's way back after a rise nobody could read (standing.go).
+	drift drift
+	// opened is the rate it held before the first cut of the episode under way, or now.
+	opened float64
 }
 
 // measured is one source's delay at a cut, and whether that source measured
@@ -432,6 +445,11 @@ type Observation struct {
 	// its own baseline when it answered. Its loss is never read, because many
 	// gateways answer ICMP only when they have the time.
 	Gateway Sample
+	// Router is the same of the provider's first router, at RouterAddr, empty when
+	// none has answered. It never cuts, raises or counts as loss: it says only what a
+	// rise that lasts is (standing.go).
+	Router     Sample
+	RouterAddr string
 }
 
 // gatewayRoundTrip is what the gateway's answer measured, against no baseline. A
@@ -553,6 +571,21 @@ type Controller struct {
 	lastGatewayRoundTrip, lastHighRoundTrip time.Duration
 	lastGatewayRound, lastHighRound         int
 	gatewayStalled                          bool
+
+	// rise is the lasting rise not yet read, reading the last one read, and proof the
+	// router seen to show this line's queue (standing.go). Rebase is, after a step
+	// that read a longer path, the reflectors' new baselines.
+	rise    *rise
+	reading lineReading
+	proof   proof
+	Rebase  map[string]time.Duration
+	// shown is what the router has shown toward a proof, up and down, and calm where
+	// it stood when the line last showed nothing. Fell is which lines this round took
+	// back to where it began, and halved that Bloat is, for the drift.
+	shown  [2]showing
+	calm   calmRouter
+	Fell   [2]bool
+	halved bool
 }
 
 // readGateway judges this round's gateway reading against the last counted one.
@@ -561,7 +594,7 @@ func (c *Controller) readGateway(o Observation) gatewayRound {
 		return gatewayRound{}
 	}
 
-	bloat, reading, roundTrip := c.Params.Bloat, o.Gateway.Delay, o.gatewayRoundTrip()
+	bloat, reading, roundTrip := c.params().Bloat, o.Gateway.Delay, o.gatewayRoundTrip()
 	g := gatewayRound{high: reading > bloat, quiet: reading <= bloat}
 
 	if g.high && c.lastHigh.known && c.round-c.lastHighRound <= gatewayPairRounds {
@@ -641,13 +674,14 @@ type verdict struct {
 
 // Step applies one observation and reports whether either rate changed.
 func (c *Controller) Step(o Observation) bool {
-	c.Cause, c.Withheld, c.cutStall = CauseNone, CauseNone, measured{}
+	c.Cause, c.Withheld, c.cutStall, c.Rebase = CauseNone, CauseNone, measured{}, nil
+	c.Fell, c.halved = [2]bool{}, c.Up.drifted() || c.Down.drifted()
 
 	if o.Interval <= 0 {
 		return false
 	}
 
-	p := c.Params
+	p := c.params()
 
 	// EVERY ROUND AGES THE WINDOWS, one that measured nothing included, so what
 	// was seen before an outage is not still evidence a minute later. A round
@@ -707,8 +741,25 @@ func (c *Controller) Step(o Observation) bool {
 	seconds := o.Interval.Seconds()
 	sent, received := float64(o.SentBits)/seconds/1e6, float64(o.ReceivedBits)/seconds/1e6
 	quiet := sent < p.MinBlame && received < p.MinBlame
+	held := [2]float64{c.Up.Rate, c.Down.Rate}
+	moving := [2]float64{sent, received}
+
+	// WHAT EACH WAS LET BEFORE ANYTHING LOWERED IT for the queue there is now. A rise
+	// nobody could read is no queue of its own: its episode lasts as long as it stands,
+	// and a queue on top of it starts from what each is let by then.
+	unread := c.rise != nil && c.rise.told && !c.rise.onTop(c.rise.stood, p.Bloat)
+	for _, d := range c.directions() {
+		if !d.episode || unread {
+			d.opened = d.Rate
+		}
+	}
+
+	c.watch(o, v, moving, quiet)
+
+	was := [2]float64{c.Up.Limit, c.Down.Limit}
 	upChanged, upCut := c.step(&c.Up, sent, received, quiet, v, o)
 	downChanged, downCut := c.step(&c.Down, received, sent, quiet, v, o)
+	c.noteCuts(o.At, v, was, moving, [2]bool{upCut, downCut})
 
 	// A CUT IS JUDGED ON FRESH EVIDENCE: the samples that caused it are
 	// forgotten, so the next cut needs the windows to fill with delays and
@@ -728,7 +779,7 @@ func (c *Controller) Step(o Observation) bool {
 		c.Withheld = c.Withheld.with(d.dir.withheld)
 	}
 
-	return upChanged || downChanged
+	return upChanged || downChanged || held != [2]float64{c.Up.Rate, c.Down.Rate}
 }
 
 func countTrue(window []bool) int {
@@ -771,7 +822,7 @@ func lastRounds[T any](rounds []T, n int) []T {
 
 // judge reads the windows and this round into what both directions act on.
 func (c *Controller) judge(o Observation, g gatewayRound) verdict {
-	p := c.Params
+	p := c.params()
 
 	delayFull := countTrue(c.recent) >= p.Detect
 	stillDelayed := countTrue(c.delayTrail) >= p.Detect
@@ -901,7 +952,7 @@ func (t tally) lessLossThan(then tally, counted []Probe) (bool, bool) {
 // at Severe, so a queue that is barely full is trimmed and one that is badly
 // full is emptied.
 func (c *Controller) cutFactor(delay time.Duration) float64 {
-	p := c.Params
+	p := c.params()
 	span := float64(p.Severe - p.Bloat)
 	share := 1.0
 
@@ -944,7 +995,7 @@ func (c *Controller) step(d *Direction, moving, other float64, quiet bool, v ver
 
 // move is step before a probe is settled: a cut, a raise, or nothing.
 func (c *Controller) move(d *Direction, moving, other float64, v verdict, o Observation) (bool, bool) {
-	p := c.Params
+	p := c.params()
 
 	c.notePeak(d, moving, o.At)
 
@@ -1308,6 +1359,11 @@ func (c *Controller) settle(d *Direction, moving float64, refused bool, at time.
 		d.Limit, d.uncarried, d.dwell = w.least, 0, dwell{}
 		if whole {
 			d.Limit = d.Rate
+		}
+
+		// WHAT A PROBE CARRIED IS PROVED, so no drift falls back under it.
+		if d.drift.To > 0 {
+			d.drift.From = max(d.drift.From, d.Limit)
 		}
 
 		// STILL PAST THE LINE IT CARRIED, a new probe from here, unless the next
