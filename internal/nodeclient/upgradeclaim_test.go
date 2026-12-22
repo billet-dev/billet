@@ -455,3 +455,45 @@ func TestAReadThatOutlivesItsIntervalIsNotSent(t *testing.T) {
 		}
 	})
 }
+
+// toldLate is a context whose deadline has passed and which has not been told so yet, as one stands
+// between its time and its timer's goroutine.
+type toldLate struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c toldLate) Deadline() (time.Time, bool) { return c.deadline, true }
+
+// NOR ONE WHOSE CONTEXT HAS NOT BEEN TOLD YET (#2342): a paused process resumes before its timers run.
+func TestAReadPastItsTimeIsNotSentThoughItsContextSaysNothing(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		plane := &heardReporter{}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		reads := 0
+
+		go func() {
+			defer close(done)
+
+			reportUpgradeClaim(toldLate{ctx, time.Now()}, plane, slog.New(slog.DiscardHandler), LoopOptions{
+				UpgradeClaimEvery: 30 * time.Second,
+				ReadUpgradeClaim: func() nodeapi.UpgradeClaimRequest {
+					reads++
+
+					return nodeapi.UpgradeClaimRequest{State: "none"}
+				},
+			})
+		}()
+
+		time.Sleep(12 * time.Second)
+		cancel()
+		<-done
+
+		if reads != 3 || len(plane.heard) != 0 {
+			t.Errorf("of %d readings past their time the plane heard %d, want 3 and none", reads, len(plane.heard))
+		}
+	})
+}

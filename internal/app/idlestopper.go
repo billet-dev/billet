@@ -169,11 +169,11 @@ func (s *idleStopper) once(ctx context.Context) bool {
 	}
 
 	if v := s.judge.judge(ctx); v.Stop && s.mayStop && !s.now().Before(s.nextTry) && s.askable() {
-		s.stop(ctx, v)
-
 		// A STOP THAT RETURNS DID NOT SEE ITSELF THROUGH, since one that did ends this process.
-		s.tries++
-		s.nextTry = s.now().Add(min(idleRetryAfter<<min(s.tries-1, 8), idleRetryMax))
+		if s.stop(ctx, v) {
+			s.tries++
+			s.nextTry = s.now().Add(min(idleRetryAfter<<min(s.tries-1, 8), idleRetryMax))
+		}
 	}
 
 	return false
@@ -356,7 +356,7 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 }
 
 // stop carries out a verdict to stop.
-func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
+func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) bool {
 	release, lock, err := s.exclusion(ctx)
 
 	switch {
@@ -367,12 +367,12 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 			"the host is prepared (billet local up) or the lock's ownership is repaired; the host stays up",
 			"error", err)
 
-		return
+		return true
 	case err != nil:
 		s.log.Info("the host's authority is held, by an operator's command or a retirement; the host stays up",
 			"error", err)
 
-		return
+		return true
 	}
 
 	defer func() {
@@ -385,14 +385,14 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	if err != nil {
 		s.log.Warn("the idle stop could not read this host's instance id; the host stays up", "error", err)
 
-		return
+		return true
 	}
 
 	boot, err := s.bootID()
 	if err != nil {
 		s.log.Warn("the idle stop could not read this boot's id; the host stays up", "error", err)
 
-		return
+		return true
 	}
 
 	// THE WAKE AT SCHEDULER'S OWN PRECISION, a whole second, so every lead the stop measures is the
@@ -403,7 +403,7 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	if node == "" || v.Wake.IsZero() {
 		s.log.Warn("the idle stop's verdict named no node or no wake; the host stays up")
 
-		return
+		return true
 	}
 
 	since := s.now()
@@ -415,11 +415,17 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	case err != nil:
 		s.log.Warn("the host's idle-stop record's name could not be read as free; the host stays up", "error", err)
 
-		return
+		return true
 	case marked:
 		s.log.Warn("the host holds a record of an earlier idle stop; the host stays up")
 
-		return
+		return true
+	}
+
+	// ASKABLE STILL, now that what the stop reads of its host is read: a node that withdrew meanwhile
+	// would hold a cordon for the whole wait it never answers.
+	if !s.askable() {
+		return false
 	}
 
 	// THE HOST'S RECORD BEFORE THE LEDGER'S (#2329): the converge guard publishes its claim and then
@@ -428,7 +434,7 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	if err := s.marks.Write(idlestopmark.New(boot, instance, since)); err != nil {
 		s.log.Warn("the idle stop could not write the host's record of it; the host stays up", "error", err)
 
-		return
+		return true
 	}
 
 	st, err := s.ledger.BeginIdleStop(ctx, alloc.IdleStopPlan{
@@ -444,7 +450,7 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 			s.unmark(ctx)
 		}
 
-		return
+		return true
 	}
 
 	s.question = ""
@@ -454,7 +460,7 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	if why := s.reprove(ctx, st, since); why != "" {
 		s.undo(ctx, st, false, why)
 
-		return
+		return true
 	}
 
 	w := awsscheduler.Wake{
@@ -465,13 +471,13 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	if why := s.writeWake(ctx, w); why != "" {
 		s.undo(ctx, st, true, why)
 
-		return
+		return true
 	}
 
 	if st, err = s.ledger.AdvanceIdleStop(ctx, st, alloc.IdleStopWakeWritten); err != nil {
 		s.undo(ctx, st, true, "the idle stop could not record its wake: "+err.Error())
 
-		return
+		return true
 	}
 
 	// EVERY CONDITION AGAIN, the ledger first and the edge last: what arrived while the wake was
@@ -479,7 +485,7 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	if why := s.reprove(ctx, st, since); why != "" {
 		s.undo(ctx, st, true, why)
 
-		return
+		return true
 	}
 
 	// THE DEPLOYMENT OFF THE HOST BEFORE THE HOST STOPS (#2256 part D), under the lock the stop
@@ -506,7 +512,7 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	if err != nil {
 		s.undo(ctx, st, true, "the deployment could not be backed up off the host: "+err.Error())
 
-		return
+		return true
 	}
 
 	s.log.Info("the deployment is backed up off the host before it stops", "archive", archive)
@@ -517,16 +523,18 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) {
 	if why := s.readWake(ctx, w); why != "" {
 		s.undo(ctx, st, true, why)
 
-		return
+		return true
 	}
 
 	if st, err = s.ledger.AdvanceIdleStop(ctx, st, alloc.IdleStopStopAsked); err != nil {
 		s.undo(ctx, st, true, "the idle stop could not record its ask: "+err.Error())
 
-		return
+		return true
 	}
 
 	s.ask(ctx, st, w, since)
+
+	return true
 }
 
 // reprove proves every condition of a stop under way: its host's upgrade claim read again and none,

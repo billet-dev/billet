@@ -46,6 +46,8 @@ type stopRig struct {
 	boot      string
 	// stoppedAt is when EC2 was last asked to stop the host.
 	stoppedAt time.Time
+	// liftedAt and unmarkedAt are when the stop's cordon was lifted and its host's record removed.
+	liftedAt, unmarkedAt time.Time
 	// claimReport says the node answers each question of its claim on its next report; claimHeld,
 	// once set, says its reports are of a claim held.
 	claimReport bool
@@ -283,6 +285,7 @@ func (r *stopRig) EndIdleStop(ctx context.Context, s alloc.IdleStop) (bool, erro
 		return c == alloc.IdleCordon{Node: s.Node, CordonedAt: s.CordonedAt, Actor: alloc.IdleStopActor}
 	})
 	r.events = append(r.events, "end")
+	r.liftedAt = r.now
 
 	return lifted, nil
 }
@@ -694,7 +697,7 @@ func TestOnceEC2WasAskedTheWakeIsKept(t *testing.T) {
 				t.Fatalf("a stop EC2 was asked for lost its wake: %s\n%s", r.said(), r.log.String())
 			}
 
-			if landing := r.now.Sub(r.stoppedAt); landing != idleLandWithin {
+			if landing := r.liftedAt.Sub(r.stoppedAt); landing != idleLandWithin || r.unmarkedAt.Before(r.liftedAt) {
 				t.Errorf("the cordon was held %s after EC2 was last asked, want its landing bound %s: waited %v",
 					landing, idleLandWithin, r.slept)
 			}
@@ -799,6 +802,30 @@ func TestANodeThatCannotBeAskedIsNotWaitedFor(t *testing.T) {
 		t.Errorf("the judgement after a busy plane did %q; want the host stopped", busy.said())
 	}
 
+	// A NODE THAT WITHDRAWS AS THE HOST'S OWN IDENTITY IS READ is found before anything is written.
+	gone := newStopRig(t)
+	gone.verdict()
+
+	node, identity := gone.plane["host"], gone.s.instance
+	gone.s.instance = func(ctx context.Context) (string, error) {
+		delete(gone.plane, "host")
+
+		return identity(ctx)
+	}
+	gone.s.once(t.Context())
+
+	if got := gone.said(); got != "exclusion, release" || gone.record != nil || gone.s.tries != 0 {
+		t.Errorf("a node withdrawn as the stop began: it did %q, recording %+v, %d tries charged; want nothing begun",
+			got, gone.record, gone.s.tries)
+	}
+
+	gone.plane["host"], gone.s.instance = node, identity
+	gone.s.once(t.Context())
+
+	if !strings.Contains(gone.said(), askStop) {
+		t.Errorf("the judgement after the node came back did %q; want the host stopped", gone.said())
+	}
+
 	for name, change := range map[string]func(c *nodeplane.Contact){
 		"registered again":          func(c *nodeplane.Contact) { c.Epoch++ },
 		"back on an older wire now": func(c *nodeplane.Contact) { c.Asked = false },
@@ -863,7 +890,7 @@ func TestNoAskOfEC2GoesWithoutItsWake(t *testing.T) {
 				t.Errorf("the stop did not say why it asked no more:\n%s", r.log.String())
 			}
 
-			if landing := r.now.Sub(r.stoppedAt); landing != idleLandWithin {
+			if landing := r.liftedAt.Sub(r.stoppedAt); landing != idleLandWithin || r.unmarkedAt.Before(r.liftedAt) {
 				t.Errorf("the cordon was held %s after EC2 was last asked, want its landing bound %s: waited %v",
 					landing, idleLandWithin, r.slept)
 			}
@@ -2025,6 +2052,7 @@ func (m *rigMarks) Remove() error {
 	}
 
 	r.events = append(r.events, "unmark")
+	r.unmarkedAt = r.now
 	r.marked = false
 
 	return nil
