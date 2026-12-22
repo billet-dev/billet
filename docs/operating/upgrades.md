@@ -130,6 +130,8 @@ A host records which signed manifest produced its binary — written by `billet 
 
 A host whose dispatch keeps being refused shows why under `DETAIL` (`last dispatch refused: ...`), from a column the coordinator writes on every refused dispatch and clears when a dispatch is accepted or the host converges, so it always means the refusal the host is still stuck on and never a history; a blocker, an exemption or a rollback result takes the column's place, because each says more about where the host is. `billet rollout status --json` prints the same facts as a document a machine can read, with the ledger's deployment binding and every registered host's current registration epoch and incarnation beside them, through a read-only open that changes nothing on the host.
 
+**The control plane's own upgrade says why it has not begun, on its host (#2441).** The server cannot replace itself, so `billet-upgrade.timer` does, as root, and what stops it is on that host and not in the ledger. Run `billet rollout status` there as root: the line under `controller` names a converge guard with its holder and since when, any other claim on the host, `release.automatic` being false, or what the updater's last run failed on, which it keeps in `/var/lib/billet/upgrades/last-attempt.json` until a run does not fail. `rollout start` says the same when something holds the host at that moment. Run as another account, or where the claim cannot be read, it says it could not tell, never that nothing holds it. It speaks for the host it runs on alone, which it names.
+
 A host that names a **different** manifest is **blocked**, not converged: it is running the right version from bytes this decision did not name. Repairing it takes **two** steps, and the blocker says both:
 
 ```
