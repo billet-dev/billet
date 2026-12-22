@@ -48,6 +48,12 @@ func (w *fingerprintWire) WorkspaceCommand(_ context.Context, node string, kind 
 
 	w.asked = append(w.asked, fingerprintAsk{node: node, kind: kind, body: body, fence: fence})
 
+	// AS THE PLANE REFUSES A COMMAND OF ANOTHER STORE (#2397), for a test that says which its host is on.
+	if on := w.targets[node].Store; on != "" && body.Store != "" && body.Store != on {
+		return nodeapi.CommandResult{Error: "registered on store " + on, Workspace: &nodeapi.WorkspaceResult{
+			NotAttempted: true}}, "", nil
+	}
+
 	if w.answer != nil {
 		if res, ok := w.answer(kind); ok {
 			return res, w.targets[node].Incarnation, nil

@@ -472,7 +472,8 @@ func (r *RunnerGoldens) unrestorable(ctx context.Context, t *config.Tier, g *wor
 //
 // A holder on another store than g's restores it no more, its launches delivered without it, nor does one of another
 // fingerprint; one that names no store, or whose fingerprint is not recorded, is could-not-tell and keeps g. A holder
-// below g's wire (nodeapi.RunnerGoldenWire) restores neither g nor what replaces it, whatever else is recorded of it:
+// below g's wire (nodeapi.RunnerGoldenWire), or too small for one of the tier's runners, restores neither g nor what
+// replaces it, whatever else is recorded of it:
 // where that is all that holds g, a replacement mends only where a host at the wire could build one and g never
 // reaches it, being in another store or unshared.
 func replacementMends(g *workspace.Golden, hosts []alloc.GoldenHost) bool {
@@ -482,7 +483,7 @@ func replacementMends(g *workspace.Golden, hosts []alloc.GoldenHost) bool {
 		h := &hosts[i]
 		present := h.Copy == workspace.CopyPresent
 
-		if h.Wire < nodeapi.RunnerGoldenWire(g.RootDisk) {
+		if !h.Fits || h.Wire < nodeapi.RunnerGoldenWire(g.RootDisk) {
 			held = held || present
 
 			continue

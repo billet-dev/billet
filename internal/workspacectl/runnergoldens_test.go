@@ -817,7 +817,7 @@ func TestASharedRunnerGoldenIsFingerprintedByTheHostsOfItsStore(t *testing.T) {
 		epoch, err := h.a.RegisterNode(ctx, alloc.NodeRegistration{
 			Name: name, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB,
 			RunsWorkspaces: true, BuildsGoldens: name == netHost, GoldenStore: netStore,
-			WireMin: 12, WireMax: nodeapi.Version, WireVersion: nodeapi.Version,
+			GuestDisks: config.GuestDisksHolds, WireMin: 12, WireMax: nodeapi.Version, WireVersion: nodeapi.Version,
 		})
 		if err != nil {
 			t.Fatalf("RegisterNode %s: %v", name, err)
@@ -829,7 +829,8 @@ func TestASharedRunnerGoldenIsFingerprintedByTheHostsOfItsStore(t *testing.T) {
 	targets := map[string]nodeplane.WorkspaceTarget{}
 	for name, e := range map[string]int64{netHost: h.epochs[netHost], runnerPeer: h.epochs[runnerPeer],
 		tierOnly: epoch} {
-		targets[name] = nodeplane.WorkspaceTarget{Node: name, Incarnation: "one", LedgerEpoch: e, Wire: nodeapi.Version}
+		targets[name] = nodeplane.WorkspaceTarget{Node: name, Incarnation: "one", LedgerEpoch: e, Wire: nodeapi.Version,
+			Store: netStore}
 	}
 
 	wire := &fingerprintWire{targets: targets}
@@ -847,7 +848,7 @@ func TestASharedRunnerGoldenIsFingerprintedByTheHostsOfItsStore(t *testing.T) {
 	var asked []string
 
 	for _, a := range wire.fingerprintsAsked() {
-		if a.body.Golden != nil && a.body.Snapshot == small[0].Snapshot {
+		if a.body.Golden != nil && a.body.Snapshot == small[0].Snapshot && a.body.Store == netStore {
 			asked = append(asked, a.node)
 		}
 	}
@@ -1314,11 +1315,16 @@ func TestARunnerGoldenIsReplacedOnlyWhereThatMendsIt(t *testing.T) {
 	)
 
 	host := func(store string, wire int, fingerprint string) alloc.GoldenHost {
-		return alloc.GoldenHost{Store: store, Wire: wire, Fingerprint: fingerprint, Builds: true}
+		return alloc.GoldenHost{Store: store, Wire: wire, Fingerprint: fingerprint, Builds: true, Fits: true}
 	}
 	holder := func(store string, wire int, fingerprint string) alloc.GoldenHost {
 		h := host(store, wire, fingerprint)
 		h.Copy = workspace.CopyPresent
+
+		return h
+	}
+	tooSmall := func(h alloc.GoldenHost) alloc.GoldenHost {
+		h.Fits = false
 
 		return h
 	}
@@ -1361,6 +1367,10 @@ func TestARunnerGoldenIsReplacedOnlyWhereThatMendsIt(t *testing.T) {
 			host(elsewhere, restores, "")}, true},
 		"below alone, a host elsewhere that builds none": {g, []alloc.GoldenHost{holder(netStore, below, ""),
 			cannotBuild(host(elsewhere, restores, ""))}, false},
+		"too small alone, a builder of another kernel": {g, []alloc.GoldenHost{
+			tooSmall(holder(netStore, restores, netFingerprint)), host(netStore, restores, "sha256:other")}, true},
+		"below alone, a builder elsewhere too small": {g, []alloc.GoldenHost{holder(netStore, below, ""),
+			tooSmall(host(elsewhere, restores, ""))}, false},
 		"below alone, a builder elsewhere below too": {g, []alloc.GoldenHost{holder(netStore, below, ""),
 			host(elsewhere, below, "")}, false},
 		"below alone, a builder naming no store": {unshared, []alloc.GoldenHost{holder(netStore, below, ""),
@@ -1439,7 +1449,7 @@ func TestAHolderThatUpgradedKeepsItsRunnerGolden(t *testing.T) {
 	}
 
 	if want := (alloc.GoldenHost{Name: runnerPeer, Store: netStore, Wire: nodeapi.VersionRunnerGolden, Builds: true,
-		Copy: workspace.CopyPresent}); hosts[i] != want {
+		Fits: true, Copy: workspace.CopyPresent}); hosts[i] != want {
 		t.Errorf("the upgraded holder reads %+v, want %+v", hosts[i], want)
 	}
 }
@@ -1660,6 +1670,17 @@ func TestAHostTheRunnerGoldenNeverReachesIsFingerprinted(t *testing.T) {
 	if g := first[0]; g.Shared || h.r.unrestorable(ctx, &tier, &g) {
 		t.Errorf("a golden read before it was shared (%t) is replaced, though it may still be copied", !g.Shared)
 	}
+
+	// NOR IS A HOST ITS TIER IS NEVER PLACED ON, which may hold no such image and would be asked again every pass.
+	pinned := runnerTier("small", config.StartSnapshot)
+	pinned.Node = netHost
+	h.reconfigure(t, pinned)
+
+	if asked(nodeapi.VersionRunnerGolden, true) {
+		t.Error("a host the tier is pinned away from was asked its fingerprint for the tier's golden")
+	}
+
+	h.reconfigure(t, defaultRunnerTiers()...)
 
 	if !asked(nodeapi.VersionRunnerGolden, true) {
 		t.Fatal("a host the shared golden could be copied to was not asked its fingerprint")

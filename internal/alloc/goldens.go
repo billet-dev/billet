@@ -1242,15 +1242,17 @@ type GoldenHost struct {
 	Store  string
 	Wire   int
 	Builds bool
+	// Fits is whether it is large enough for one of the tier's runners: no lease is placed on one that is not.
+	Fits bool
 	// Copy is its copy of the golden, "" where it was never given one.
 	Copy workspace.CopyState
 	// Fingerprint is its fingerprint for the golden, "" where none is recorded under this registration.
 	Fingerprint string
 }
 
-// GoldenHosts is golden id as it is now, and every host tier t could be placed on that is large enough for one of its
-// runners, by the rule its leases are placed by, as each is to it: one snapshot of the ledger, so that no host's wire
-// or store is one registration's and its fingerprint another's (#2397).
+// GoldenHosts is golden id as it is now, and every host eligible for tier t, by the rule its leases are placed by, as
+// each is to it: one snapshot of the ledger, so that no host's wire or store is one registration's and its fingerprint
+// another's (#2397).
 func (a *Allocator) GoldenHosts(ctx context.Context, t config.Tier, id string) (workspace.Golden, []GoldenHost, error) {
 	var (
 		g   workspace.Golden
@@ -1287,11 +1289,7 @@ func (a *Allocator) GoldenHosts(ctx context.Context, t config.Tier, id string) (
 		}
 
 		for _, n := range eligible {
-			if !n.holdsOne(t) {
-				continue
-			}
-
-			host := GoldenHost{Name: n.name, Wire: n.wire}
+			host := GoldenHost{Name: n.name, Wire: n.wire, Fits: n.holdsOne(t)}
 
 			for i := range nodes {
 				if nodes[i].Name == n.name {
@@ -1318,6 +1316,36 @@ func (a *Allocator) GoldenHosts(ctx context.Context, t config.Tier, id string) (
 	})
 
 	return g, out, err
+}
+
+// RunnerGoldenHosts is the hosts a lease of runner golden g's tier could be placed on, by name, large enough for one:
+// those a copy of it is worth asking about (#2397). None for a tier this configuration does not hold.
+func (a *Allocator) RunnerGoldenHosts(ctx context.Context, g workspace.Golden) (map[string]bool, error) {
+	out := map[string]bool{}
+
+	for label := range a.tiers {
+		if workspace.RunnerScope(label) != g.Scope {
+			continue
+		}
+
+		t := a.tiers[label]
+
+		err := a.db.View(ctx, func(tx querier) error {
+			eligible, err := a.eligibleNodes(ctx, tx, t)
+			for _, n := range eligible {
+				if n.holdsOne(t) {
+					out[n.name] = true
+				}
+			}
+
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return out, nil
 }
 
 // WorkspaceNode is what a host's registration said it can do with workspaces.
