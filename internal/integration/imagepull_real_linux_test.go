@@ -33,11 +33,13 @@ import (
 //   - the throwaway cluster's variables (realsandbox.TestCeph), with room for the image twice, and with
 //     nothing else using its pools: a pull lets go of the image pool's idle generation maps and the
 //     cleanup purges what nobody recorded in the cache pool's trash, as a node's do;
-//   - a -timeout past pullBudget, cleanup included.
+//   - a -timeout of 2h30m or longer: pullBudget, and what the sandbox keeps for its own teardown.
 func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
 	const (
 		pullBound, pullStop, cleanupBound = 100 * time.Minute, 5 * time.Minute, 20 * time.Minute
-		pullBudget                        = pullBound + pullStop + cleanupBound
+		// What it asks of the cluster around the pull.
+		askBound   = 10 * time.Minute
+		pullBudget = pullBound + pullStop + cleanupBound + askBound
 	)
 
 	if os.Geteuid() != 0 {
@@ -81,19 +83,39 @@ func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
 
 	// THE IMAGE GOES WHATEVER THE PULL REACHED, by its own name and nothing else's.
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), cleanupBound)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), cleanupBound/2)
 		defer cancel()
 
 		if !imageListed(ctx, t, rbd, cephCfg.ImagePool, image) {
 			return
 		}
 
+		// NEVER WHILE IT IS MAPPED: its removal would fail, and having been asked would keep the sandbox's
+		// teardown from letting go of the map, which it does by the image's name.
+		for device, spec := range mappedIn(ctx, t, rbd, cephCfg) {
+			if spec == cephCfg.ImagePool+"/"+image {
+				t.Errorf("%s is still mapped at %s, so it is left; remove it by hand once nothing maps it", spec, device)
+
+				return
+			}
+		}
+
 		if _, err := rbd(ctx, "--rbd_blocklist_on_break_lock", "false", "snap", "purge", cephCfg.ImagePool+"/"+image); err != nil {
 			t.Errorf("remove the snapshots of %s/%s: %v", cephCfg.ImagePool, image, err)
 		}
 
-		// THE COMPLETION'S GUEST'S ROOT DISK FIRST, which the pull discarded into the trash and still reads
-		// the image: purged as the node's purge would, by the deployment it was recorded for.
+		if _, err := rbd(ctx, "--rbd_blocklist_on_break_lock", "false", "rm", cephCfg.ImagePool+"/"+image); err != nil {
+			t.Errorf("remove %s/%s: %v", cephCfg.ImagePool, image, err)
+		}
+	})
+
+	// THE COMPLETION'S GUEST'S ROOT DISK FIRST, so registered last, and whatever becomes of the image: the pull
+	// discarded it into the trash and it still reads the image. Purged as the node's purge would, by the
+	// deployment it was recorded for.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), cleanupBound/2)
+		defer cancel()
+
 		client, err := ceph.New(cephCfg, ceph.WithDeployment(deployment), ceph.WithBinary(sandbox.RBD))
 		if err != nil {
 			t.Fatal(err)
@@ -101,10 +123,6 @@ func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
 
 		if _, err := client.PurgeTrash(ctx); err != nil {
 			t.Errorf("purge the completion's discards: %v", err)
-		}
-
-		if _, err := rbd(ctx, "--rbd_blocklist_on_break_lock", "false", "rm", cephCfg.ImagePool+"/"+image); err != nil {
-			t.Errorf("remove %s/%s: %v", cephCfg.ImagePool, image, err)
 		}
 	})
 
@@ -341,8 +359,8 @@ func imageListed(
 	}
 
 	var names []string
-	if err := json.Unmarshal(raw, &names); err != nil {
-		t.Fatalf("the images of %s: %v: %s", pool, err, raw)
+	if err := json.Unmarshal(raw, &names); err != nil || names == nil {
+		t.Fatalf("the images of %s are not a list (%v): %s", pool, err, raw)
 	}
 
 	return slices.Contains(names, image)
