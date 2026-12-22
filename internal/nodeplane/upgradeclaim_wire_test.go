@@ -36,7 +36,7 @@ func TestAnUpgradeClaimIsKeptUnderItsRegistrationOnceAChange(t *testing.T) {
 	c := dial(t, base)
 
 	for range 3 {
-		if err := c.ReportUpgradeClaim(t.Context(), heldReport); err != nil {
+		if _, err := c.ReportUpgradeClaim(t.Context(), heldReport); err != nil {
 			t.Fatalf("ReportUpgradeClaim: %v", err)
 		}
 	}
@@ -51,12 +51,12 @@ func TestAnUpgradeClaimIsKeptUnderItsRegistrationOnceAChange(t *testing.T) {
 		t.Fatalf("the ledger was handed %q (%+v, %v)", kept[0].claim, claim, err)
 	}
 
-	if err := c.ReportUpgradeClaim(t.Context(), nodeapi.UpgradeClaimRequest{State: "none"}); err != nil {
+	if _, err := c.ReportUpgradeClaim(t.Context(), nodeapi.UpgradeClaimRequest{State: "none"}); err != nil {
 		t.Fatalf("ReportUpgradeClaim: %v", err)
 	}
 
 	again := dial(t, base)
-	if err := again.ReportUpgradeClaim(t.Context(), nodeapi.UpgradeClaimRequest{State: "none"}); err != nil {
+	if _, err := again.ReportUpgradeClaim(t.Context(), nodeapi.UpgradeClaimRequest{State: "none"}); err != nil {
 		t.Fatalf("ReportUpgradeClaim from the new process: %v", err)
 	}
 
@@ -80,14 +80,14 @@ func TestAnUpgradeClaimTheLedgerCannotKeepIsRefused(t *testing.T) {
 
 	for _, bad := range []nodeapi.UpgradeClaimRequest{{}, {State: "maybe"}, {State: "held", Kind: "a kind nobody writes"},
 		{State: "none", Step: "rolled_back"}} {
-		if err := old.ReportUpgradeClaim(t.Context(), bad); !errors.Is(err, nodeclient.ErrRefused) {
+		if _, err := old.ReportUpgradeClaim(t.Context(), bad); !errors.Is(err, nodeclient.ErrRefused) {
 			t.Errorf("the report %+v answered %v, want refused", bad, err)
 		}
 	}
 
 	_ = dial(t, base)
 
-	if err := old.ReportUpgradeClaim(t.Context(), heldReport); !errors.Is(err, nodeclient.ErrSuperseded) {
+	if _, err := old.ReportUpgradeClaim(t.Context(), heldReport); !errors.Is(err, nodeclient.ErrSuperseded) {
 		t.Errorf("a replaced process's report answered %v, want superseded", err)
 	}
 
@@ -129,19 +129,19 @@ func TestAnUpgradeClaimWriteThatFailedIsNotRemembered(t *testing.T) {
 	c := dial(t, base)
 
 	none := nodeapi.UpgradeClaimRequest{State: "none"}
-	if err := c.ReportUpgradeClaim(t.Context(), none); err != nil {
+	if _, err := c.ReportUpgradeClaim(t.Context(), none); err != nil {
 		t.Fatalf("ReportUpgradeClaim: %v", err)
 	}
 
 	reg.failClaims(errors.New("the commit's answer was lost"))
 
-	if err := c.ReportUpgradeClaim(t.Context(), heldReport); err == nil {
+	if _, err := c.ReportUpgradeClaim(t.Context(), heldReport); err == nil {
 		t.Fatal("a report the ledger did not take answered nil")
 	}
 
 	reg.failClaims(nil)
 
-	if err := c.ReportUpgradeClaim(t.Context(), none); err != nil {
+	if _, err := c.ReportUpgradeClaim(t.Context(), none); err != nil {
 		t.Fatalf("ReportUpgradeClaim: %v", err)
 	}
 
@@ -243,7 +243,7 @@ func TestAReportedClaimIsWhatTheRolloutReads(t *testing.T) {
 
 	c := dial(t, srv.URL)
 
-	if err := c.ReportUpgradeClaim(t.Context(), heldReport); err != nil {
+	if _, err := c.ReportUpgradeClaim(t.Context(), heldReport); err != nil {
 		t.Fatalf("ReportUpgradeClaim: %v", err)
 	}
 
@@ -263,5 +263,47 @@ func TestAReportedClaimIsWhatTheRolloutReads(t *testing.T) {
 	regs, err = store.Registrations(t.Context())
 	if err != nil || len(regs) != 1 || regs[0].UpgradeClaim.State != upgradeclaim.StateUnknown {
 		t.Fatalf("a registration that has not reported reads %+v, %v; want the unknown claim", regs, err)
+	}
+}
+
+// A QUESTION CROSSES THE WIRE AND ITS ANSWER COMES BACK (#2346): the plane's answer to a report asks,
+// the node's next report carries it, and the plane holds it answered.
+func TestAQuestionCrossesTheWireAndBack(t *testing.T) {
+	t.Parallel()
+
+	none := nodeapi.UpgradeClaimRequest{State: "none"}
+	p, base := serve(t, &fakeStore{}, nodeplane.WithRegistrar(&fakeRegistrar{}))
+	c := dial(t, base)
+
+	if asked, err := c.ReportUpgradeClaim(t.Context(), none); err != nil || asked != "" {
+		t.Fatalf("a node nobody asks was answered %q, %v", asked, err)
+	}
+
+	contact, held := p.ContactOf("n1")
+	if !held {
+		t.Fatal("the plane does not hold n1")
+	}
+
+	question, ok := p.AskClaim("n1", "stop-1", contact.Epoch)
+	if !ok {
+		t.Fatal("the plane asked nothing")
+	}
+
+	asked, err := c.ReportUpgradeClaim(t.Context(), none)
+	if err != nil || asked != question {
+		t.Fatalf("the report was answered %q, %v; want the question %q", asked, err, question)
+	}
+
+	if contact, _ := p.ContactOf("n1"); contact.ClaimAnswered != "" {
+		t.Fatalf("a report that carried no question answered one: %+v", contact)
+	}
+
+	none.Answers = asked
+	if _, err := c.ReportUpgradeClaim(t.Context(), none); err != nil {
+		t.Fatalf("the answer: %v", err)
+	}
+
+	if contact, _ := p.ContactOf("n1"); contact.ClaimAnswered != question {
+		t.Fatalf("the plane says %+v, want %q answered", contact, question)
 	}
 }
