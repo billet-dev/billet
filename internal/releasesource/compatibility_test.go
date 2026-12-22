@@ -304,3 +304,50 @@ func TestCanRollBackAcceptsAnUnchangedContract(t *testing.T) {
 		t.Errorf("an ordinary rollback was refused: %v", err)
 	}
 }
+
+// UNKNOWN, EQUAL AND DIFFERENT ARE THREE ANSWERS: an equal contract says nothing, and one
+// the caller could not name is said as could-not-tell, never as a blank beside the
+// release's (#2440).
+func TestAGuestContractIsUnknownEqualOrDifferent(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		running string
+		want    []string
+		never   string
+	}{
+		"equal":     {running: "10"},
+		"different": {running: "9", want: []string{"boots guest contract 10", "speaks 9;"}, never: "could not tell"},
+		"unknown":   {want: []string{"boots guest contract 10", "could not tell"}, never: "speaks ;"},
+	} {
+		m, host := good(), running()
+		m.GuestContract, host.GuestContract = "10", tc.running
+
+		warnings, err := Compatibility(m, host)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		if len(tc.want) == 0 {
+			if len(warnings) != 0 {
+				t.Errorf("%s: said %v, want nothing", name, warnings)
+			}
+
+			continue
+		}
+
+		if len(warnings) != 1 {
+			t.Fatalf("%s: said %v, want one thing", name, warnings)
+		}
+
+		said := warnings[0].Error()
+		for _, want := range tc.want {
+			if !strings.Contains(said, want) {
+				t.Errorf("%s: said %q, want it to hold %q", name, said, want)
+			}
+		}
+		if strings.Contains(said, tc.never) {
+			t.Errorf("%s: said %q, which holds %q", name, said, tc.never)
+		}
+	}
+}

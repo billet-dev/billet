@@ -226,6 +226,18 @@ func hostUpgradeFromRollout(ctx context.Context, env cli.Env, cfg *config.Config
 
 	defer tx.release()
 
+	// WHAT THIS RUN FAILED ON IS KEPT FOR `billet rollout status`, under the lock: the
+	// journal of a scheduled unit is the last place anyone looks (#2441).
+	err = followRolloutHolding(ctx, env, cfg, cfgPath, skipVerify, tx)
+	recordAttempt(env, err)
+
+	return err
+}
+
+// followRolloutHolding is hostUpgradeFromRollout once the lock is held.
+func followRolloutHolding(ctx context.Context, env cli.Env, cfg *config.Config, cfgPath string,
+	skipVerify bool, tx *txLock,
+) error {
 	// A GUARDED HOST IS NOTHING TO DO, said with the guard's words and exit 0,
 	// because a converge is what holds it and the timer is not what ends that.
 	// A CLAIM THAT COULD NOT BE CLASSIFIED IS A FAILURE, not a guard: the timer
@@ -422,8 +434,7 @@ func rolloutInstructionHolding(ctx context.Context, env cli.Env, cfg *config.Con
 	// A COMPLETED ROLLOUT IS FOLLOWED ONLY FORWARDS, unless it was itself a
 	// downgrade somebody named. The open case is fenced the same way one step
 	// later, by checkDowngrade, with the same permission.
-	if order, ok := version.Compare(current.TargetVersion, runningRelease()); ok && order < 0 &&
-		!current.Policy.AllowDowngrade {
+	if olderThanThisHost(current) {
 		fmt.Fprintf(env.Stdout, "Rollout %s's target %s is older than the %s running here and the rollout "+
 			"did not allow a downgrade; nothing to do.\n", current.ID, current.TargetVersion,
 			runningRelease())
@@ -801,7 +812,7 @@ func actOnResolved(ctx context.Context, env cli.Env, cfg *config.Config, cfgPath
 		return err
 	}
 
-	current := hostCompatibility(cfg)
+	current := hostCompatibility()
 
 	// THE PREFLIGHT REFUSES BEFORE ANYTHING STOPS. A candidate that shares no wire
 	// version with this build, or expects a ledger schema behind the installed
@@ -1804,16 +1815,14 @@ func recoveryChild(dir string) (string, error) {
 	return name, nil
 }
 
-// hostCompatibility describes the running deployment for the preflight.
-func hostCompatibility(cfg *config.Config) releasesource.Current {
-	contract := ""
-	if cfg.Node != nil && cfg.Node.Provider == config.ProviderFirecracker {
-		contract = firecracker.GuestContract
-	}
-
+// hostCompatibility describes the running deployment for the preflight. THE GUEST
+// CONTRACT IS THE RUNNING BILLET'S WHATEVER THIS HOST RUNS: a controller with no
+// Firecracker node of its own upgrades the fleet that has them, and one left blank for
+// it was compared as a different contract, and printed as one (#2440).
+func hostCompatibility() releasesource.Current {
 	return releasesource.Host(version.Version(),
 		releasesource.Range{Min: nodeapi.MinVersion, Max: nodeapi.Version},
-		state.LatestSchemaVersion(), contract)
+		state.LatestSchemaVersion(), firecracker.GuestContract)
 }
 
 // claimUpgrade takes the exclusion one upgrade holds for its whole duration.

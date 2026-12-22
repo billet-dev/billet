@@ -61,6 +61,7 @@ type homeRemovalLedger interface {
 	NoteHomeRemovalOfRun(ctx context.Context, id, run, detail string) error
 	FinishHomeRemovalOfRun(ctx context.Context, id, target, run, by, detail string) error
 	HomeRemoval(ctx context.Context, id string) (alloc.HomeRemoval, bool, error)
+	OwedComputeHomesOf(ctx context.Context, org, user int64) (int64, error)
 }
 
 // RemoveHome removes the credential home of the owner GitHub names org and user (#1465),
@@ -377,6 +378,21 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, controller removalCo
 			case window.Round(0).Before(until.Round(0)):
 				return fmt.Errorf("%w: removal %s's window reads %s, shorter than this run recorded, so the cluster "+
 					"was asked nothing", alloc.ErrHomeRemovalRefused, removal.ID, current.AttemptedUntil)
+			}
+
+			// NO KEY OWED SINCE ITS ADMISSION (#1279): one a restored ledger forgot is recorded owed before it is
+			// deauthorized, and leaves the cluster's list before its sessions are proved evicted, so the list alone
+			// would let the home go from under a guest that still writes to it.
+			owed, err := a.OwedComputeHomesOf(ctx, removal.Org, removal.User)
+
+			switch {
+			case err != nil:
+				return fmt.Errorf("%w: whether a key to the home is still owed could not be read, so the cluster was "+
+					"asked nothing: %w", ErrRemovalUnread, err)
+			case owed > 0:
+				return fmt.Errorf("%w: %d key(s) to the home were found and are still owed their revocation, so the "+
+					"cluster was asked nothing; the control plane revokes each, and the command can be run again after "+
+					"that", alloc.ErrHomeRemovalRefused, owed)
 			}
 
 			// AND THE ACTIVE CONTROLLER'S LEDGER SAYS THE SAME (#2295), asked last: every check above read the

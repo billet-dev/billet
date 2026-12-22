@@ -283,12 +283,16 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 		s.log.Warn("something at the host's idle-stop record's name is no record of billet's; it is kept, and "+
 			"a converge waits until it is removed by hand", "error", err)
 	case err != nil:
-		// NOTHING IS SETTLED ON A RECORD THAT COULD NOT BE READ: it may be a later stop's, which an
-		// undo of the ledger's would remove once a read succeeds.
+		// WHILE A STOP MAY YET LAND NOTHING IS SETTLED ON A RECORD THAT COULD NOT BE READ: it may be a
+		// later stop's than the ledger's. PAST THAT the ledger's is settled all the same, so a record
+		// this server can never read does not strand its node's cordon (#2418); the record is kept, and
+		// no stop begins until it is read.
 		s.log.Warn("the host's record of a recorded idle stop could not be read; it is read again next pass",
 			"error", err)
 
-		return false, true
+		if landing {
+			return false, true
+		}
 	case marked && s.owedMark != nil && mark == *s.owedMark:
 		// THIS PROCESS'S OWN, published with its directory's flush failed.
 		if err := s.marks.Flush(); err != nil {
