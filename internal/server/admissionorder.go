@@ -27,6 +27,12 @@ import (
 // deadlock, because the winner is a single tier and waiting never moves it later
 // in the order; only buying does (bought), so waiting tiers take turns.
 //
+// AND IT HOLDS NOBODY BACK UNTIL IT HAS WAITED LinePatience, under fair with no weights:
+// most wide jobs' room comes within that, and what the line kept idle for them meanwhile
+// is what narrow jobs waited for. Its place is dated from its first refusal all the same,
+// so a wait that outlasts it takes the room as it always did, less what was let in
+// meanwhile, which runs its length.
+//
 // A WAITER HOLDS THE LINE ONLY WHILE ITS LISTENER IS MAKING PROGRESS. The block
 // was said to be bounded by the longest job already running, and that assumed
 // the winner was always there to buy. On 2026-09-23 it was not: the longest
@@ -141,8 +147,10 @@ import (
 // decides.
 type admissionQueue struct {
 	policy config.AdmissionOrder
-	now    func() time.Time
-	log    *slog.Logger
+	// patience is LinePatience, but where a test stages the line itself.
+	patience time.Duration
+	now      func() time.Time
+	log      *slog.Logger
 
 	mu      sync.Mutex
 	waiting map[string]waitingTier
@@ -168,6 +176,13 @@ type admissionQueue struct {
 // 2026-09-23 stall.
 const WaiterAllowance = 3 * time.Minute
 
+// LinePatience is how long a waiter is refused before it holds other tiers back, under
+// fair with no weights. MEASURED ON REPLAY (docs/reference/records/replay-policies.md),
+// against none: a week of a busy deployment's jobs waited 13% less in all, the narrow
+// tiers' p90 fell by 11% to 45%, and the widest tier's longest wait rose by 3%. Twice as
+// long let the 8 vCPU tier's longest wait rise by 9%.
+const LinePatience = 90 * time.Second
+
 // WeightPatience is how long a waiter goes without buying before a rank no longer
 // holds it back. A policy choice rather than a measurement: long enough that a
 // target whose jobs turn over in minutes is ranked throughout, and short against
@@ -184,6 +199,9 @@ const LaunchBackoff = WaiterAllowance
 // from.
 type waitingTier struct {
 	since time.Time
+	// refused is when the allocator first refused it since it last bought, on the
+	// allocator's clock; zero for a waiter not refused since, which holds the line.
+	refused time.Time
 	// where is the tier's admission as it was last recorded: the hosts it could
 	// be placed on, and whether the deployment ceiling or its target's share is
 	// what refuses it. An empty host set means the hosts could not be read, which
@@ -222,6 +240,7 @@ type waitingTier struct {
 func newAdmissionQueue(policy config.AdmissionOrder) *admissionQueue {
 	return &admissionQueue{
 		policy:       policy.Or(),
+		patience:     LinePatience,
 		now:          time.Now,
 		log:          slog.Default(),
 		waiting:      map[string]waitingTier{},
@@ -302,7 +321,7 @@ func (q *admissionQueue) blocks(where alloc.TierAdmission, waiter waitingTier) b
 	}
 
 	if q.policy != config.AdmissionHold {
-		return true
+		return !q.newlyRefused(where, waiter)
 	}
 
 	// AN ADMISSION THAT COULD NOT BE READ HOLDS THE LINE, on either side and before
@@ -332,6 +351,14 @@ func (q *admissionQueue) blocks(where alloc.TierAdmission, waiter waitingTier) b
 	}
 
 	return where.VCPU >= waiter.where.VCPU && where.Memory >= waiter.where.Memory
+}
+
+// newlyRefused requires q.mu. It says a waiter has not been refused for LinePatience yet, so holds back no
+// buyer. NOT UNDER WEIGHTS, whose order was not measured with it, and never from a read
+// that failed on either side, which holds the line.
+func (q *admissionQueue) newlyRefused(where alloc.TierAdmission, waiter waitingTier) bool {
+	return where.TargetRank == nil && waiter.where.TargetRank == nil && !where.At.IsZero() &&
+		!waiter.refused.IsZero() && where.At.Sub(waiter.refused) < q.patience
 }
 
 // inOrder requires q.mu. It is the waiting tiers in the order's own order, as last read.
@@ -1028,10 +1055,13 @@ func (q *admissionQueue) waits(tier string, where alloc.TierAdmission) {
 	// refusal.
 	if previous, ok := q.waiting[tier]; ok {
 		previous.where = where
+		if previous.refused.IsZero() {
+			previous.refused = where.At
+		}
 		q.progressed(tier, previous)
 	} else {
 		now := q.now()
-		q.waiting[tier] = waitingTier{since: now, where: where, progress: now}
+		q.waiting[tier] = waitingTier{since: now, refused: where.At, where: where, progress: now}
 	}
 
 	// A HEAD THAT WAS REFUSED KEEPS THE LINE until it buys, so what it is
@@ -1156,7 +1186,7 @@ func (q *admissionQueue) bought(tier string) {
 
 	// A PURCHASE GIVES UP THE HOST AS IT GIVES UP THE PLACE: the waiter reads what it
 	// could hold next at its next refusal, and until then no host sits idle for it.
-	waiter.since = q.now()
+	waiter.since, waiter.refused = q.now(), time.Time{}
 	waiter.head = false
 	waiter.held, waiter.candidates, waiter.late, waiter.behindAsLarge, waiter.spent = "", nil, false, false, false
 	q.progressed(tier, waiter)

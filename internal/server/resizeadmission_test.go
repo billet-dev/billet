@@ -21,7 +21,7 @@ func resizeOrder(t *testing.T, order config.AdmissionOrder) (*Server, []*Listene
 
 	registerHost(t, a)
 
-	s := New(a, nil, tiers, "resize-test", nil, WithNodeRunner(&launchLog{}), WithAdmissionOrder(order))
+	s := New(a, nil, tiers, "resize-test", nil, WithNodeRunner(&launchLog{}), WithAdmissionOrder(order), lineAtOnce)
 
 	listeners := make([]*Listener, 0, len(tiers))
 	for i := range tiers {

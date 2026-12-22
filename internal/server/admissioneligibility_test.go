@@ -28,7 +28,7 @@ func fairListeners(t *testing.T, tiers []config.Tier, limits alloc.Limits,
 
 	log := &launchLog{}
 	s := New(a, nil, tiers, "eligibility-test", nil,
-		WithNodeRunner(log), WithAdmissionOrder(config.AdmissionFair))
+		WithNodeRunner(log), WithAdmissionOrder(config.AdmissionFair), lineAtOnce)
 
 	listeners := make([]*Listener, 0, len(tiers))
 	for i := range tiers {
@@ -441,7 +441,7 @@ func offerListeners(t *testing.T) (*alloc.Allocator, []*fakeSession, []*Listener
 	registerHost(t, a)
 
 	s := New(a, nil, tiers, "offer-test", nil,
-		WithNodeRunner(&launchLog{}), WithAdmissionOrder(config.AdmissionFair))
+		WithNodeRunner(&launchLog{}), WithAdmissionOrder(config.AdmissionFair), lineAtOnce)
 
 	sessions := make([]*fakeSession, 0, len(tiers))
 	listeners := make([]*Listener, 0, len(tiers))
