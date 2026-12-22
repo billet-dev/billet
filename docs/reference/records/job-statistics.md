@@ -48,6 +48,14 @@ Two jobs were recomputed by hand through another path: `billet jobs show --json 
 
 The first job's busy fraction differs by 0.2 points because `jobs show --window` aligns a window to the second. A busy fraction over 100% on 1 vCPU is the VMM's threads, which the cgroup counts.
 
+## CPU and memory judged apart (2026-12-22)
+
+The rule above asked for idle CPU and idle memory together before it said `smaller`, and called any job at 85% busy CPU-bound. On a reference deployment's week, 31 jobs had the ten runs a recommendation needs, and 19 of them read `larger`, every one on 1 vCPU. None of the 19 was short of anything the host could see: their CPU pressure at p90 was near zero, and the VMs of 17 of them reported using 15% to 34% of their 4 GiB at p95 (one more 50%, and one sent no whole report). One busy thread fills one vCPU, so a short job on one reads as full whatever its size, and a spare 2 or 3 GiB beside it was never said.
+
+CPU and memory are now judged apart, and a full single vCPU is said to be full rather than called CPU-bound. The same figures, with the names taken off, run through the new rule: of the 19, 17 became `smaller` with the same core and less memory, and 2 `keep`; of the 12 that read `keep`, 7 became `smaller` and 5 stayed.
+
+What this cannot tell is whether a job on one full vCPU would finish sooner on two. That takes the VM's own run queue, or a trial on the larger tier.
+
 ## Why a week did not finish, and what it takes now (#1016)
 
 On 2026-11-30 `billet jobs rightsize --since 7d` printed nothing for over 100 seconds on the reference controller, and `--since 3d --json` under `timeout 100` ended with `begin read tx: context canceled`. The cause was measured on 2026-12-01 against a consistent copy of that controller's live ledger (988 MB, taken with SQLite's backup API), on the shared Linux test host (16 vCPU amd64, NVMe-attached EBS, 4 KiB pages) under its heavy lock, with no names read out of it. The controller itself is a t4g.small: 2 Graviton2 vCPU, 1.8 GiB of memory with about 1.25 GiB available, and gp3 storage. Read on the same day without reading any content, about 47% of the ledger was resident in its page cache.

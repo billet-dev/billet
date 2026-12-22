@@ -69,11 +69,12 @@ const (
 	rightsizeMemoryNear = 0.90
 	// rightsizeBusyHigh and rightsizePressureHigh are the CPU busy fraction at p90
 	// and the share of the lease's life some task stalled for CPU at p90, either of
-	// which says the job is CPU-bound.
+	// which says the job is CPU-bound; the first only on more than one vCPU, since one
+	// busy thread fills one.
 	rightsizeBusyHigh     = 0.85
 	rightsizePressureHigh = 0.25
-	// rightsizeBusyIdle and rightsizeMemoryIdle are the fractions under which, both
-	// together, a job is idle on its tier.
+	// rightsizeBusyIdle and rightsizeMemoryIdle are the fractions at or under which a
+	// job's CPU, and its memory, are idle on its tier, each judged alone.
 	rightsizeBusyIdle   = 0.30
 	rightsizeMemoryIdle = 0.45
 	// rightsizeTarget is how full a smaller tier may be at those percentiles, so a
@@ -134,7 +135,8 @@ const Covers = "Covers the jobs GitHub started on a runner of this deployment in
 	"Memory is what the job's own VM reported as the most it used, MemTotal less MemAvailable, over the memory " +
 	"it saw, read only from a report the node kept whole; the job runs as root there, so it is labelled as the " +
 	"VM's and only ever advises. The host's peak counts the page cache and the VMM, so it decides nothing but " +
-	"that a job stayed small; an OOM kill is the host's. CPU pressure is over the lease's whole life. A " +
+	"that a job stayed small; an OOM kill is the host's. Less memory also leaves less page cache, whose worth to " +
+	"a job nothing here measures. CPU pressure is over the lease's whole life. A " +
 	"candidate tier is one that differs from the current tier only in its name, its vCPUs and memory, and how " +
 	"many of it are kept warm, run at once or reserved: every other setting is the same, its disk, shared " +
 	"memory and BuildKit cache mount limit are no smaller, the architecture can be told from its settings or " +
@@ -144,11 +146,15 @@ const Covers = "Covers the jobs GitHub started on a runner of this deployment in
 // Thresholds words the thresholds for a person.
 func Thresholds() string {
 	return fmt.Sprintf("No recommendation under %d measured runs, or for a job not measured. Confidence: low from "+
-		"%d runs, medium from %d, high from %d. Larger: any OOM kill (over the memory limit), memory reported by the "+
-		"job's own VM at p95 at %.0f%% or more over %d runs or more (near the memory limit), or CPU busy at p90 at "+
-		"%.0f%% or more or CPU pressure at p90 at %.0f%% or more (CPU-bound). Smaller: CPU busy at p90 at %.0f%% or "+
-		"less and memory at p95 at %.0f%% or less (idle), memory either as the job's own VM reported it or as the "+
-		"host's peak, to the smallest candidate these would fill to no more than %.0f%%. Otherwise keep.",
+		"%d runs, medium from %d, high from %d, counting only the runs whose own VM reported its memory where the "+
+		"recommendation rests on that. CPU and memory are judged apart, and a tier has to hold both. Larger: any OOM "+
+		"kill (over the memory limit), memory reported by the job's own VM at p95 at %.0f%% or more over %d runs or "+
+		"more (near the memory limit), or CPU busy at p90 at %.0f%% or more on more than one vCPU or CPU pressure at "+
+		"p90 at %.0f%% or more (CPU-bound). One vCPU that is full says nothing of a second, since one busy thread "+
+		"fills it, and the reason says so. Smaller: CPU busy at p90 at %.0f%% or less (fewer vCPUs), or memory at p95 "+
+		"at %.0f%% or less (less memory), either as the job's own VM reported it or as the host's peak, to the "+
+		"smallest candidate that what is idle would fill to no more than %.0f%%, with no less of what is not idle; "+
+		"where none is configured, the size that would hold it is said. Otherwise keep.",
 		rightsizeMinSamples, rightsizeMinSamples, rightsizeMediumSamples, rightsizeHighSamples,
 		100*rightsizeMemoryNear, rightsizeMinSamples, 100*rightsizeBusyHigh, 100*rightsizePressureHigh,
 		100*rightsizeBusyIdle, 100*rightsizeMemoryIdle, 100*rightsizeTarget)
@@ -638,24 +644,19 @@ func recommend(job *Job, current *config.Tier, tiers []config.Tier) {
 		return
 	}
 
-	switch {
-	case job.Samples >= rightsizeHighSamples:
-		job.Confidence = ConfidenceHigh
-	case job.Samples >= rightsizeMediumSamples:
-		job.Confidence = ConfidenceMedium
-	default:
-		job.Confidence = ConfidenceLow
-	}
-
 	busy := *job.BusyP90
 	guestJudged, hostJudged := memoryJudged(job.GuestRuns, job.GuestP95), memoryJudged(job.HostRuns, job.HostP95)
 	overMemory := job.OOMKills > 0
 	nearMemory := guestJudged && *job.GuestP95 >= rightsizeMemoryNear
-	cpuBound := busy >= rightsizeBusyHigh || (job.PressureP90 != nil && *job.PressureP90 >= rightsizePressureHigh)
-	// SMALL IS PROVED BY EITHER SIDE: the guest's own figure, or a host peak low even
-	// with the page cache and the VMM in it.
-	guestSmall := guestJudged && *job.GuestP95 <= rightsizeMemoryIdle
-	hostSmall := hostJudged && *job.HostP95 <= rightsizeMemoryIdle
+	pressed := job.PressureP90 != nil && *job.PressureP90 >= rightsizePressureHigh
+	// ONE BUSY THREAD FILLS ONE VCPU, so a job on a single one that is busy says nothing of
+	// whether another would be used: the queue that would say it is inside its VM, where
+	// nothing measures it, and the host's pressure sees only the VM's one thread.
+	oneFull := job.VCPU == 1 && busy >= rightsizeBusyHigh && !pressed
+	cpuBound := pressed || busy >= rightsizeBusyHigh && !oneFull
+
+	need, held := memoryIdle(job, guestJudged, hostJudged)
+	idleMemory := need > 0 && !overMemory
 
 	switch {
 	case overMemory || nearMemory || cpuBound:
@@ -673,36 +674,20 @@ func recommend(job *Job, current *config.Tier, tiers []config.Tier) {
 			why = append(why, "CPU-bound"+cpuBoundWhy(job))
 		}
 		job.Reason = strings.Join(why, " and ")
-		job.Recommended = largerTier(job, current, tiers, overMemory || nearMemory, cpuBound)
+		if idleMemory {
+			job.Reason += ", with idle memory (" + held + ")"
+		} else {
+			need = 0
+		}
+		job.Recommended = largerTier(job, current, tiers, overMemory || nearMemory, cpuBound, need)
 		if job.Recommended == nil {
 			job.Reason += noTier(current, "; no larger tier is configured")
 		}
-	case busy <= rightsizeBusyIdle && (guestSmall || hostSmall):
-		job.Recommendation = Smaller
-		// THE HOST'S PEAK, WHERE IT PROVES SMALL, IS WHAT A TIER IS SIZED BY: it is an
-		// upper bound the job cannot change, where the guest's figure is its word.
-		var need int64
-		var from string
-		if hostSmall {
-			need, from = *job.HostPeakP95, fmt.Sprintf("the host's memory peak at p95 %.0f%%", 100**job.HostP95)
-			job.MemorySource = MemoryHost
-		} else {
-			need, from = *job.GuestNeedP95, fmt.Sprintf("memory the job's own VM reported at p95 %.0f%%", 100**job.GuestP95)
-			job.MemorySource = MemoryGuest
-		}
-		job.Reason = fmt.Sprintf("idle (CPU busy at p90 %.0f%%, %s)", 100*busy, from)
-		job.Recommended = smallerTier(job, current, tiers, *job.DemandP90, need)
-		if job.Recommended == nil {
-			job.Reason += noTier(current, "; no smaller tier is configured that would hold it")
-		}
-	case busy <= rightsizeBusyIdle:
-		job.Recommendation = Keep
-		job.Reason = fmt.Sprintf("CPU busy at p90 %.0f%% is idle, and its memory could not be told: %s", 100*busy,
-			memoryUntold(job))
+	case busy <= rightsizeBusyIdle || idleMemory:
+		smaller(job, current, tiers, busy <= rightsizeBusyIdle, need, held)
 	// ROOM IS SAID ONLY WHERE SOMETHING SHOWED IT: the VM's own figure, under the
-	// line that asks for more, or a host peak small even with the page cache in it. A
-	// host peak above that says nothing either way.
-	case guestJudged || hostSmall:
+	// line that asks for more. A host peak above the idle line says nothing either way.
+	case guestJudged:
 		job.Recommendation = Keep
 		job.Reason = fmt.Sprintf("neither idle nor short of room (CPU busy at p90 %.0f%%)", 100*busy)
 	default:
@@ -712,7 +697,102 @@ func recommend(job *Job, current *config.Tier, tiers []config.Tier) {
 		job.Reason = fmt.Sprintf("CPU busy at p90 %.0f%% is neither idle nor CPU-bound, and its memory could not be "+
 			"told: %s", 100*busy, memoryUntold(job))
 	}
+
+	if oneFull {
+		job.Reason += "; its one vCPU is full, which one busy thread does, so whether it would use a second could not be told"
+	}
+	job.Confidence = confidenceOf(job)
 }
+
+// confidenceOf words how many runs a recommendation rests on: the measured ones, or the
+// fewer whose own VM reported its memory where that is what it rests on.
+func confidenceOf(job *Job) string {
+	runs := job.Samples
+	if job.MemorySource == MemoryGuest {
+		runs = min(runs, job.GuestRuns)
+	}
+
+	switch {
+	case runs >= rightsizeHighSamples:
+		return ConfidenceHigh
+	case runs >= rightsizeMediumSamples:
+		return ConfidenceMedium
+	default:
+		return ConfidenceLow
+	}
+}
+
+// memoryIdle is the charged memory an idle job's use comes to and the figure that says so,
+// and zero for a job whose memory is not idle or could not be told. It names the side it
+// read as the job's memory source.
+//
+// IDLE IS PROVED BY EITHER SIDE: the VM's own figure, or a host peak low even with the page
+// cache and the VMM in it. THE HOST'S PEAK, WHERE IT PROVES IT, IS WHAT A TIER IS SIZED BY:
+// it is an upper bound the job cannot change, where the VM's figure is its word.
+func memoryIdle(job *Job, guestJudged, hostJudged bool) (int64, string) {
+	switch {
+	case hostJudged && *job.HostP95 <= rightsizeMemoryIdle:
+		job.MemorySource = MemoryHost
+
+		return *job.HostPeakP95, fmt.Sprintf("the host's memory peak at p95 %.0f%%", 100**job.HostP95)
+	case guestJudged && *job.GuestP95 <= rightsizeMemoryIdle:
+		job.MemorySource = MemoryGuest
+
+		return *job.GuestNeedP95, fmt.Sprintf("memory the job's own VM reported at p95 %.0f%%", 100**job.GuestP95)
+	default:
+		return 0, ""
+	}
+}
+
+// smaller recommends less of what is idle and no less of what is not.
+//
+// EACH IS JUDGED ALONE: memory a busy job leaves idle is still idle, and cores an idle job
+// leaves are, whatever its memory. What is not idle, or could not be told, keeps what the
+// tier has.
+func smaller(job *Job, current *config.Tier, tiers []config.Tier, idleCPU bool, need int64, held string) {
+	busy := fmt.Sprintf("CPU busy at p90 %.0f%%", 100**job.BusyP90)
+	vcpu, memory := current.VCPU, current.Memory
+	if idleCPU {
+		vcpu = min(vcpu, max(1, int(math.Ceil(*job.DemandP90/rightsizeTarget))))
+	}
+	if need > 0 {
+		memory = min(memory, config.ByteSize(math.Ceil(float64(need)/rightsizeTarget)))
+	}
+
+	switch {
+	case idleCPU && need > 0:
+		job.Reason = fmt.Sprintf("idle (%s, %s)", busy, held)
+	case need > 0:
+		job.Reason = fmt.Sprintf("idle memory (%s), and it keeps its cores (%s)", held, busy)
+	case job.GuestP95 != nil && memoryJudged(job.GuestRuns, job.GuestP95):
+		job.Reason = fmt.Sprintf("idle CPU (%s), and it keeps its memory (the job's own VM reported %.0f%% at p95)", busy,
+			100**job.GuestP95)
+	default:
+		job.Reason = fmt.Sprintf("idle CPU (%s), and it keeps its memory, which could not be told: %s", busy,
+			memoryUntold(job))
+	}
+
+	// IN WHOLE GiB, the least a person would configure.
+	whole := (memory + gib - 1) / gib * gib
+	if vcpu == current.VCPU && whole >= current.Memory {
+		job.Recommendation, job.MemorySource = Keep, ""
+		job.Reason += "; nothing smaller would hold it"
+
+		return
+	}
+
+	job.Recommendation = Smaller
+	job.Recommended = smallestOf(current, tiers, job.Workflow, func(t *config.Tier) bool {
+		return t.VCPU >= vcpu && t.VCPU <= current.VCPU && t.Memory >= memory && t.Memory <= current.Memory &&
+			(t.VCPU < current.VCPU || t.Memory < current.Memory)
+	})
+	if job.Recommended == nil {
+		job.Reason += noTier(current, "; no smaller tier is configured that would hold it") +
+			fmt.Sprintf("; one of %d vCPU and %d GiB would", vcpu, whole/gib)
+	}
+}
+
+const gib = config.ByteSize(1 << 30)
 
 // memoryUntold says why a job's memory could not be judged small.
 func memoryUntold(job *Job) string {
@@ -775,35 +855,26 @@ func smallestOf(current *config.Tier, tiers []config.Tier, workflow string, fits
 }
 
 // largerTier is the smallest tier with more of what the job is short of and no
-// less of the other.
+// less of the other, except memory it leaves idle, needing need bytes of it, of which a
+// tier may have less.
 //
 // LARGER THAN WHAT THE JOB HAD, which is the shape charged, not the tier's request: a
 // fallback can buy a shape larger than the tier asks for, and a tier between the two
 // would take room from the job the recommendation means to give it more.
-func largerTier(job *Job, current *config.Tier, tiers []config.Tier, moreMemory, moreCPU bool) *config.Tier {
+func largerTier(job *Job, current *config.Tier, tiers []config.Tier, moreMemory, moreCPU bool, need int64,
+) *config.Tier {
 	hadVCPU, hadMemory := max(job.VCPU, int64(current.VCPU)), max(job.Memory, int64(current.Memory))
+	least := hadMemory
+	if need > 0 && !moreMemory {
+		least = min(least, int64(math.Ceil(float64(need)/rightsizeTarget)))
+	}
 
 	return smallestOf(current, tiers, job.Workflow, func(t *config.Tier) bool {
 		vcpu, memory := int64(t.VCPU), int64(t.Memory)
-		if vcpu < hadVCPU || memory < hadMemory {
+		if vcpu < hadVCPU || memory < least {
 			return false
 		}
 
 		return (!moreMemory || memory > hadMemory) && (!moreCPU || vcpu > hadVCPU)
-	})
-}
-
-// smallerTier is the smallest tier smaller than the current one that the job, busy
-// for cores whole cores and needing need bytes of charged memory, would fill to no
-// more than rightsizeTarget.
-func smallerTier(job *Job, current *config.Tier, tiers []config.Tier, cores float64, need int64) *config.Tier {
-	needCPU := int(math.Ceil(cores / rightsizeTarget))
-	needMemory := config.ByteSize(math.Ceil(float64(need) / rightsizeTarget))
-
-	return smallestOf(current, tiers, job.Workflow, func(t *config.Tier) bool {
-		smaller := t.VCPU < current.VCPU && t.Memory <= current.Memory ||
-			t.Memory < current.Memory && t.VCPU <= current.VCPU
-
-		return smaller && t.VCPU >= needCPU && t.Memory >= needMemory
 	})
 }
