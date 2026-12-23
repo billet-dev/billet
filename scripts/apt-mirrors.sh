@@ -10,7 +10,8 @@
 # apt 2.8.4, an update and a download each: with the first mirror healthy the second
 # was never asked; refused or answering 503, the second served within 2 s; black-holed,
 # one address or three, after one timeout (17 s at 15 s, 33 s at 30 s). A first mirror
-# that crawls is waited for: nothing of apt's ends a slow transfer.
+# that crawls is waited for: nothing of apt's ends a slow transfer (apt-fetch.sh does, for
+# a rehearsal's containers).
 #
 # THE DELAY BEFORE A RETRY IS TURNED OFF, WITHOUT WHICH THE LIST CAN HANG: with apt's
 # default (Acquire::Retries::Delay true), a first mirror that cannot be connected to

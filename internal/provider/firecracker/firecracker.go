@@ -1125,25 +1125,25 @@ func (p *Provider) start(
 			return nil, err
 		}
 
-		// A RUNNER'S FORK BOOTS THE GUEST ITS TIER'S COLD LAUNCH WOULD (#939): of an alias, only a
-		// golden of the generation the alias resolves to here now, so a newer verified image reaches
-		// forked runners once their golden is built again.
-		if forked && isAlias(spec.Image) {
-			// BOUND TO THE STORE ITS CLONE IS MADE IN (#2397), before the alias is resolved: what the alias names
-			// here now, and the golden's disk the fork clones, are that one cluster's, whatever the configuration
-			// does meanwhile. Resolved on that disk, as the newest verified generation of its pool.
-			restoreDisk := p.launchDisk(rootUseOf(spec, true))
+		restoreDisk := p.launchDisk(rootUseOf(spec, true))
 
-			if binder, ok := restoreDisk.(storeBinder); ok {
-				pinned, _, err := binder.PinStore(ctx, "")
-				if err != nil {
-					return nil, fmt.Errorf("firecracker: could not tell whether %s's golden %s is of the generation "+
-						"%s resolves to: %w", spec.Name, snapshot, bounded(spec.Image), err)
-				}
-
-				ctx = pinned
+		// A RUNNER'S FORK IS BOUND TO THE STORE ITS CLONE IS MADE IN (#2397), before anything is asked of it: what
+		// its image names here now, and the golden's disk the fork clones, are that one cluster's, whatever the
+		// configuration does meanwhile.
+		if binder, ok := restoreDisk.(storeBinder); ok && forked {
+			pinned, _, err := binder.PinStore(ctx, "")
+			if err != nil {
+				return nil, fmt.Errorf("firecracker: could not tell whether %s's golden %s is of the generation "+
+					"%s resolves to: %w", spec.Name, snapshot, bounded(spec.Image), err)
 			}
 
+			ctx = pinned
+		}
+
+		// AND BOOTS THE GUEST ITS TIER'S COLD LAUNCH WOULD (#939): of an alias, only a golden of the
+		// generation the alias resolves to here now, as the newest verified generation of its disk's pool,
+		// so a newer verified image reaches forked runners once their golden is built again.
+		if forked && isAlias(spec.Image) {
 			current, err := restoreDisk.ResolveGeneration(ctx, spec.Image, GuestContract)
 			if err != nil {
 				return nil, fmt.Errorf("firecracker: could not tell whether %s's golden %s is of the generation "+
@@ -1154,6 +1154,20 @@ func (p *Provider) start(
 				return nil, fmt.Errorf("firecracker: %w: %s's golden %s was built from %s, and %s resolves to %s "+
 					"here", provider.ErrGoldenStale, spec.Name, snapshot, bounded(golden.Image), bounded(spec.Image),
 					bounded(current))
+			}
+		}
+
+		// AND OF THAT NAME IN THIS NODE'S IMAGE POOL, not in one it was configured with before (#2412).
+		if forked {
+			here, err := goldens.GoldenSourceHere(ctx, golden.Disk)
+			if err != nil {
+				return nil, fmt.Errorf("firecracker: could not tell which image pool %s's golden %s was built from: %w",
+					spec.Name, snapshot, err)
+			}
+
+			if !here {
+				return nil, fmt.Errorf("firecracker: %w: %s's golden %s was built from %s in another image pool than "+
+					"this node's", provider.ErrGoldenStale, spec.Name, snapshot, bounded(golden.Image))
 			}
 		}
 
