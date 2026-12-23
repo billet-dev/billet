@@ -31,8 +31,12 @@ import (
 // heads and removes the publish lock by that cookie, and only if the cluster still holds it
 // under it.
 const (
-	publishLockRecordDir    = "publish-locks"
-	publishLockRecordSuffix = ".record"
+	publishLockRecordDir = "publish-locks"
+	// publishLockRecordSuffix ends a record that names its lock's store, and legacyRecordSuffix one of a
+	// billet that wrote none, whose sweep takes every record of that name and would forget one of another
+	// store's (#2394).
+	publishLockRecordSuffix = ".record-v2"
+	legacyRecordSuffix      = ".record"
 
 	// publishLockSweepLock is held for the whole of a sweep, so no other sweep frees a dead
 	// cookie's lock between this one reading it held and its own unmap and removal. A publisher
@@ -53,8 +57,10 @@ const (
 
 // publishLockRecord is one lock a process took, as it recorded it.
 type publishLockRecord struct {
-	Cookie string   `json:"cookie"`
-	Wrote  []string `json:"wrote,omitempty"`
+	Cookie string `json:"cookie"`
+	// Store is the store the lock is in, "" in a record of a billet that wrote none.
+	Store string   `json:"store,omitempty"`
+	Wrote []string `json:"wrote,omitempty"`
 }
 
 // publishLockRecordsDir is where a node's publishers keep their records.
@@ -141,7 +147,7 @@ type recordWriter struct {
 	records map[string]*publishLockRecord
 }
 
-func (w *recordWriter) record(cookie string) error {
+func (w *recordWriter) record(cookie, store string) error {
 	if !ceph.IsPublishCookie(cookie) {
 		return fmt.Errorf("%q is not a publish lock's cookie", cookie)
 	}
@@ -151,7 +157,7 @@ func (w *recordWriter) record(cookie string) error {
 
 	w.seq++
 	path := w.base + "." + strconv.Itoa(w.seq) + publishLockRecordSuffix
-	rec := &publishLockRecord{Cookie: cookie}
+	rec := &publishLockRecord{Cookie: cookie, Store: store}
 
 	if err := writePublishLockRecord(path, rec); err != nil {
 		// A RECORD IN PLACE THOUGH ITS WRITE FAILED (its directory's sync, after the rename) that
@@ -248,7 +254,7 @@ func readPublishLockRecord(path string) (publishLockRecord, error) {
 
 // publishLockRemover removes a publish lock whose process is proved gone: the Ceph store.
 type publishLockRemover interface {
-	RemoveDeadPublishLock(ctx context.Context, cookie string, wrote []string) (bool, error)
+	RemoveDeadPublishLock(ctx context.Context, cookie, store string, wrote []string) (bool, error)
 }
 
 // sweepDeadPublishLocks removes, through store, the publish lock each record in dir names whose
@@ -274,9 +280,15 @@ func sweepDeadPublishLocks(ctx context.Context, env cli.Env, dir string, store p
 		return
 	}
 
-	records, err := filepath.Glob(filepath.Join(dir, pullDirPattern+publishLockRecordSuffix))
-	if err != nil {
-		return
+	var records []string
+
+	for _, suffix := range []string{publishLockRecordSuffix, legacyRecordSuffix} {
+		found, err := filepath.Glob(filepath.Join(dir, pullDirPattern+suffix))
+		if err != nil {
+			return
+		}
+
+		records = append(records, found...)
 	}
 
 	for _, record := range records {
@@ -293,7 +305,7 @@ func sweepDeadPublishLocks(ctx context.Context, env cli.Env, dir string, store p
 			continue
 		}
 
-		removed, err := store.RemoveDeadPublishLock(ctx, rec.Cookie, rec.Wrote)
+		removed, err := store.RemoveDeadPublishLock(ctx, rec.Cookie, rec.Store, rec.Wrote)
 		if err != nil {
 			fmt.Fprintf(env.Stdout, "warning: the publish lock a process that ended without releasing it took "+
 				"is kept for now, and asked again by the next pull: %v\n", err)

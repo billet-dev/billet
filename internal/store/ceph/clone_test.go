@@ -935,7 +935,7 @@ func TestACloneWhoseMapTimedOutIsUnmappedBeforeTheTrash(t *testing.T) {
 	t.Parallel()
 
 	f := newCloneFake()
-	f.mapped = `[{"pool":"billet-cache","name":"billet-abc","device":"/dev/rbd5"}]`
+	f.mapped = `[{"id":"5","pool":"billet-cache","name":"billet-abc","device":"/dev/rbd5"}]`
 
 	// THE CALLER'S DEADLINE IS WHAT ENDED THE MAP, so it is cancelled there, and
 	// every later command run on a cancelled context fails as rbd would: the
@@ -997,7 +997,7 @@ func TestACloneThatWillNotUnmapStaysOutOfTheTrash(t *testing.T) {
 	busy := errors.New("exit status 16: rbd: unmap failed: (16) Device or resource busy")
 
 	f := newCloneFake()
-	f.mapped = `[{"pool":"billet-cache","name":"billet-abc","device":"/dev/rbd5"}]`
+	f.mapped = `[{"id":"5","pool":"billet-cache","name":"billet-abc","device":"/dev/rbd5"}]`
 	run := func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		switch subcommandOf(args) {
 		case "device map":
@@ -1039,7 +1039,7 @@ func TestAFailedClonesCauseIsApartFromItsCleanup(t *testing.T) {
 		"sized, then not removed":  {"resize", "trash", "[]", "could not be removed"},
 		"mapped, then not removed": {"device map", "trash", "[]", "could not be removed"},
 		"mapped, then not unmapped": {"device map", "device unmap",
-			`[{"pool":"billet-cache","name":"billet-abc","device":"/dev/rbd5"}]`, "still mapped here"},
+			`[{"id":"5","pool":"billet-cache","name":"billet-abc","device":"/dev/rbd5"}]`, "still mapped here"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

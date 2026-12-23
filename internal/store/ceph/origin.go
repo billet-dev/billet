@@ -160,6 +160,13 @@ func (d *OriginDevice) Close() error {
 // in the kernel's table and sysfs (measured, Ceph 20.2.0 and kernel 7.0,
 // 2026-11-30). A mapping this call made is undone if the proof fails.
 func (c *Client) MapOrigin(ctx context.Context, generation, name string) (*OriginDevice, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369), the undoing of a map among them: whose a mapping of the name is
+	// is told by the cluster it began on (#2394).
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return nil, pinErr
+	}
+
 	if !snapshotSpec.MatchString(generation) {
 		return nil, fmt.Errorf("ceph: %s is not a generation, written image@snapshot", bounded(generation))
 	}
@@ -357,7 +364,7 @@ func (c *Client) originRows(ctx context.Context, name string) ([]mappedDevice, e
 		}
 	}
 
-	if err := c.rowsDeclared(rows); err != nil {
+	if err := c.rowsDeclared(ctx, rows); err != nil {
 		return nil, err
 	}
 
@@ -412,6 +419,12 @@ func (c *Client) unmapOrigin(ctx context.Context, name string) error {
 		target := spec
 		if row.Snap != "-" {
 			target = spec + "@" + row.Snap
+		}
+
+		// BY THE KERNEL'S OWN TABLE TOO, since rbd's listing leaves out a device it could not read, another
+		// cluster's of this very name among them (#2394).
+		if _, err := c.clusterMapped(ctx, c.cfg.CachePool, name, row.Snap); err != nil {
+			return err
 		}
 
 		if err := c.unmapDevice(ctx, target, name); err != nil {

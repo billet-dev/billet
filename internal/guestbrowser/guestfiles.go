@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -237,18 +238,59 @@ const PolicyDir = "/etc/opt/chrome/policies/managed"
 // policyFile is the engine's file there.
 const policyFile = "billet-browser.json"
 
-// policyBytes is the policy, exactly as it is written and read back.
+// appSchemes are the links to other apps a site is likely to hold, each opened with no question
+// (#2452): Chrome's question is a window of its own, which takes the page's clicks and keys and is
+// in no screencast. There is no app to open and no program in reach (launchPath), so the link does
+// nothing and its page goes on. Chrome has no word for every scheme: one not here still asks.
+var appSchemes = []string{"bankid", "callto", "discord", "facetime", "facetime-audio", "fb", "fb-messenger", "figma",
+	"geo", "gotomeeting", "instagram", "intent", "itms", "itms-apps", "line", "linear", "linkedin", "magnet", "mailto",
+	"maps", "market", "ms-excel", "ms-outlook", "ms-powerpoint", "ms-teams", "ms-word", "msteams", "notion", "obsidian",
+	"onepassword", "sgnl", "sip", "sips", "skype", "slack", "sms", "smsto", "spotify", "steam", "tel", "tg", "tiktok",
+	"twitter", "viber", "vscode", "webex", "webexteams", "wechat", "weixin", "whatsapp", "zoommtg", "zoomus"}
+
+// basePolicy is what every launch is held to, by policy.
 //
 // NO PRINT WINDOW AND NO SCREEN-SHARING PICKER (#2452): each takes the page's clicks and keys and is
 // in no screencast. print() returns at once and getDisplayMedia is refused as a person's Cancel is;
 // an application's own Page.printToPDF and screenshots are untouched (measured 2026-12-22).
-var policyBytes = []byte(`{"AutofillAddressEnabled":false,"AutofillCreditCardEnabled":false,` +
-	`"PasswordManagerEnabled":false,"PrintingEnabled":false,"RestoreOnStartup":1,"ScreenCaptureAllowed":false}` + "\n")
+func basePolicy() map[string]any {
+	type launch struct {
+		Origins []string `json:"allowed_origins"`
+		Scheme  string   `json:"protocol"`
+	}
 
-// policyKeys are the policies the engine sets, by the value each must have.
-var policyKeys = map[string]string{"AutofillAddressEnabled": "false", "AutofillCreditCardEnabled": "false",
-	"PasswordManagerEnabled": "false", "PrintingEnabled": "false", "RestoreOnStartup": "1",
-	"ScreenCaptureAllowed": "false"}
+	launches := make([]launch, 0, len(appSchemes))
+	for _, scheme := range appSchemes {
+		launches = append(launches, launch{Origins: []string{"*"}, Scheme: scheme})
+	}
+
+	return map[string]any{"AutofillAddressEnabled": false, "AutofillCreditCardEnabled": false,
+		"AutoLaunchProtocolsFromOrigins": launches, "PasswordManagerEnabled": false, "PrintingEnabled": false,
+		"RestoreOnStartup": 1, "ScreenCaptureAllowed": false}
+}
+
+// encodePolicy is a policy exactly as it is written and read back, and the value each of its keys
+// must have.
+func encodePolicy(values map[string]any) ([]byte, map[string]string, error) {
+	keys := make(map[string]string, len(values))
+
+	for key, v := range values {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		keys[key] = string(raw)
+	}
+
+	// encoding/json writes a map's keys sorted, so the same policy is the same bytes.
+	data, err := json.Marshal(values)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return append(data, '\n'), keys, nil
+}
 
 // MaxHosts bounds a launch's list of allowed hosts (the node's egress.MaxHosts holds the same).
 const MaxHosts = 64
@@ -305,15 +347,17 @@ func checkHosts(hosts []string) error {
 }
 
 // policyFor is the policy a launch is started under, exactly as it is written and read back, and
-// the value each of its policies must have: the engine's own (policyBytes), and for a launch held
+// the value each of its policies must have: the engine's own (basePolicy), and for a launch held
 // to a list of allowed hosts (#1031) Chrome's URL filters blocking every URL but those hosts'
 // (each exactly, by its leading dot, never a name below it) and the verification page's, QUIC
 // off, and WebRTC sending no UDP but through a proxy (a Firecracker session has none, and a
 // MicroVM's, the engine's relay, carries no UDP). Never DeveloperToolsAvailability: CDP is how
 // the engine verifies a launch (measured 2026-12-05).
 func policyFor(hosts []string) ([]byte, map[string]string, error) {
+	values := basePolicy()
+
 	if hosts == nil {
-		return policyBytes, policyKeys, nil
+		return encodePolicy(values)
 	}
 
 	if err := checkHosts(hosts); err != nil {
@@ -325,32 +369,19 @@ func policyFor(hosts []string) ([]byte, map[string]string, error) {
 		allow = append(allow, "."+h)
 	}
 
+	// A LINK TO ANOTHER APP IS NO SITE'S: blocked, it put Chrome's error page in place of the page it
+	// was on (measured 2026-12-22). Allowed, it reaches nothing (appSchemes).
+	for _, scheme := range appSchemes {
+		allow = append(allow, scheme+":*")
+	}
+
 	// NO ENCRYPTED CLIENT HELLO, which hides the server name a listed session's tunnel is held to at
 	// the gateway (#1641): Chrome 159 sends its extension, GREASE where no site offers it, in every
 	// ClientHello, and none under this policy (measured 2026-12-12).
-	values := map[string]any{"AutofillAddressEnabled": false, "AutofillCreditCardEnabled": false,
-		"PasswordManagerEnabled": false, "PrintingEnabled": false, "RestoreOnStartup": 1,
-		"ScreenCaptureAllowed": false, "URLBlocklist": []string{"*"}, "URLAllowlist": allow,
-		"QuicAllowed": false, "WebRtcIPHandling": "disable_non_proxied_udp", "EncryptedClientHelloEnabled": false}
+	maps.Copy(values, map[string]any{"URLBlocklist": []string{"*"}, "URLAllowlist": allow, "QuicAllowed": false,
+		"WebRtcIPHandling": "disable_non_proxied_udp", "EncryptedClientHelloEnabled": false})
 
-	keys := make(map[string]string, len(values))
-
-	for key, v := range values {
-		raw, err := json.Marshal(v)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		keys[key] = string(raw)
-	}
-
-	// encoding/json writes a map's keys sorted, so the same list is the same bytes.
-	data, err := json.Marshal(values)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return append(data, '\n'), keys, nil
+	return encodePolicy(values)
 }
 
 // The bounds of reading the other files in the policy directory.

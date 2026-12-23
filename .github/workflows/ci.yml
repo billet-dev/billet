@@ -1196,20 +1196,41 @@ jobs:
     # retirement-parity-network, took 32.0 against 31.9. ci-usage reports each
     # group's use on every run, so a group that outgrows its runner shows there.
     runs-on: ubuntu-24.04
-    # The former retirement group reached 36 minutes before request coverage
-    # on 46fcafa (2026-09-14). Partition its parser, routes, compatibility,
-    # retained continuation, recovery and 3c settled callers. The 64 request
-    # cases now have five sections (planning input: 28/45 minutes unsharded,
-    # before the retained ones). The 3c operand and drift plays also leave
-    # shape. MEASURED ON 86a018e (2026-09-18), the run that first executed the
-    # five request sections: evidence 7, collection 8, cancellation 8, windows 9
-    # and retained 9 minutes, against 28 for the one group they replaced. The
-    # margin is set elsewhere — guard at 32 and parity-network at 31 are this
-    # job's long poles, and no request section is near them.
+    # WHAT EACH GROUP ORDINARILY TAKES, in minutes, so a new scenario goes to one with
+    # room. NO GROUP ORDINARILY TAKES MORE THAN 25: a runner can be 1.5 times slower than
+    # the one before it, and shape, at 33, was cancelled at the 45-minute limit with every
+    # step green (run 51251460646, 2026-12-23). Split a group that outgrows it; never raise
+    # the limit. Medians of five green runs of main, 2026-12-22 and 23, a group split since
+    # (roles, app-key, shape, upgrade, parity-network, parity-combined) summed from its
+    # steps in them. scripts/ci_groups_test.go holds this table to the matrix.
+    #   guard                            24
+    #   retirement-parity-basic          23
+    #   policy                           21
+    #   retirement-parity-combined       19
+    #   roles                            19
+    #   app-key                          19
+    #   endpoint                         18
+    #   upgrade                          18
+    #   retirement-parity-network        16
+    #   shape                            16
+    #   retirement-parity-negative       13
+    #   retirement-resume                11
+    #   retirement-compatibility         10
+    #   retirement-routes                 7
+    #   retirement-recovery               6
+    #   retirement-request-cancellation   6
+    #   retirement-request-windows        6
+    #   retirement-node-settled           5
+    #   retirement-request-collection     5
+    #   retirement-request-retained       5
+    #   retirement-request-evidence       4
+    #   retirement                        3
+    #   retirement-node                   3
+    #   retirement-node-shape             2
     strategy:
       fail-fast: false
       matrix:
-        group: [policy, roles, guard, shape, retirement-node-shape, retirement, retirement-routes, retirement-compatibility, retirement-node, retirement-recovery, retirement-node-settled, retirement-parity-basic, retirement-parity-network, retirement-parity-negative, retirement-resume, retirement-request-evidence, retirement-request-collection, retirement-request-windows, retirement-request-cancellation, retirement-request-retained, endpoint]
+        group: [policy, roles, app-key, guard, shape, upgrade, retirement-node-shape, retirement, retirement-routes, retirement-compatibility, retirement-node, retirement-recovery, retirement-node-settled, retirement-parity-basic, retirement-parity-network, retirement-parity-combined, retirement-parity-negative, retirement-resume, retirement-request-evidence, retirement-request-collection, retirement-request-windows, retirement-request-cancellation, retirement-request-retained, endpoint]
     name: host-lifecycle (${{ matrix.group }})
     # Sized from what the gates measurably take: the run was cancelled at 15
     # minutes after the two connector gates and the fleet gate joined it
@@ -1360,49 +1381,49 @@ jobs:
         run: scripts/gates/scenario.sh development-check-mode
 
       - name: Guard transactional host-upgrade ordering
-        if: matrix.group == 'shape'
+        if: matrix.group == 'upgrade'
         run: scripts/gates/scenario.sh host-upgrade-order
 
       # The rollback's ledger tasks, run for real: a node-only host's previous
       # configuration is never validated as a ledger (#1621).
       - name: Prove a node-only host's rollback recovers no ledger
-        if: matrix.group == 'shape'
+        if: matrix.group == 'upgrade'
         run: scripts/gates/scenario.sh node-only-rollback
 
       # The transaction's ledger copy and its recovery's, run for real against a process
       # that has the ledger open (#2467), and with a billet too old to have host-ledger.
       - name: Prove the ledger is copied and replaced only once nothing has it open
-        if: matrix.group == 'shape'
+        if: matrix.group == 'upgrade'
         run: scripts/gates/scenario.sh ledger-proof
 
       - name: Prove a sealing key no controller holds fails the converge
-        if: matrix.group == 'shape'
+        if: matrix.group == 'upgrade'
         run: scripts/gates/scenario.sh sealing-holders
 
       # The node drains before it restarts and the drain has no bound, so the
       # role hands the restart to systemd and polls for a new main process.
       # This drives that task file against a scripted systemctl.
       - name: Prove the node restart is polled rather than awaited
-        if: matrix.group == 'shape'
+        if: matrix.group == 'upgrade'
         run: scripts/gates/scenario.sh node-restart-check
 
       # A Firecracker that strands a node's suspended workspace is held (#514): the
       # relink's task file against a scripted billet answering from the Go test's fixtures.
       - name: Prove a Firecracker that strands a suspension is held
-        if: matrix.group == 'shape'
+        if: matrix.group == 'upgrade'
         run: scripts/gates/scenario.sh firecracker-suspensions-check
 
       # A rendering billet refuses never replaces the installed billet.yaml
       # (#1560): the role's install task files judged by this run's billet.
       - name: Prove a refused configuration never replaces the installed one
-        if: matrix.group == 'shape'
+        if: matrix.group == 'upgrade'
         run: scripts/gates/scenario.sh config-install-check
 
       # A converge never applies an inventory older than the one a host last
       # applied (#1651): the fleet playbook's judge and record, against a real
       # billet at its real upgrade root in a private mount namespace.
       - name: Prove a converge never goes back to an older inventory
-        if: matrix.group == 'shape'
+        if: matrix.group == 'upgrade'
         run: scripts/gates/scenario.sh inventory-revision-check
 
       # The mirrors a Firecracker host runs by default, on real systemd with a real
@@ -1559,7 +1580,7 @@ jobs:
       # delete that branch and they stay green. This runs the policy's five
       # cases directly.
       - name: Prove the GitHub App key policy on both paths
-        if: matrix.group == 'roles'
+        if: matrix.group == 'app-key'
         run: scripts/gates/scenario.sh key-policy-check
 
       # No other suite names a version, so none of them reaches binary.yml —
@@ -1588,17 +1609,17 @@ jobs:
         run: scripts/gates/scenario.sh converge-guard-check
 
       - name: Prove the selected retirement route or request section
-        if: contains(fromJSON('["retirement", "retirement-routes", "retirement-compatibility", "retirement-node", "retirement-recovery", "retirement-node-settled", "retirement-parity-basic", "retirement-parity-network", "retirement-parity-negative", "retirement-resume", "retirement-request-evidence", "retirement-request-collection", "retirement-request-windows", "retirement-request-cancellation", "retirement-request-retained"]'), matrix.group)
+        if: contains(fromJSON('["retirement", "retirement-routes", "retirement-compatibility", "retirement-node", "retirement-recovery", "retirement-node-settled", "retirement-parity-basic", "retirement-parity-network", "retirement-parity-combined", "retirement-parity-negative", "retirement-resume", "retirement-request-evidence", "retirement-request-collection", "retirement-request-windows", "retirement-request-cancellation", "retirement-request-retained"]'), matrix.group)
         env:
           BILLET_GATE_REQUIRE_ROOT: "1"
           BILLET_GATE_ONLY: ${{ startsWith(matrix.group, 'retirement-request-') && 'retirement-request' || 'retirement' }}
           BILLET_GATE_SKIP: ${{ !startsWith(matrix.group, 'retirement-request-') && 'retirement-request' || '' }}
-          BILLET_RETIREMENT_SHARD: ${{ fromJSON('{"retirement":"parser","retirement-routes":"routes","retirement-compatibility":"compatibility","retirement-node":"retained","retirement-recovery":"recovery","retirement-node-settled":"settled","retirement-parity-basic":"parity-basic","retirement-parity-network":"parity-network","retirement-parity-negative":"parity-negative","retirement-resume":"resume","retirement-request-evidence":"request-evidence","retirement-request-collection":"request-collection","retirement-request-windows":"request-windows","retirement-request-cancellation":"request-cancellation","retirement-request-retained":"request-retained"}')[matrix.group] }}
+          BILLET_RETIREMENT_SHARD: ${{ fromJSON('{"retirement":"parser","retirement-routes":"routes","retirement-compatibility":"compatibility","retirement-node":"retained","retirement-recovery":"recovery","retirement-node-settled":"settled","retirement-parity-basic":"parity-basic","retirement-parity-network":"parity-network","retirement-parity-combined":"parity-combined","retirement-parity-negative":"parity-negative","retirement-resume":"resume","retirement-request-evidence":"request-evidence","retirement-request-collection":"request-collection","retirement-request-windows":"request-windows","retirement-request-cancellation":"request-cancellation","retirement-request-retained":"request-retained"}')[matrix.group] }}
           BILLET_RETIREMENT_REPORT: ${{ runner.temp }}/retirement-selection.json
         run: scripts/gates/scenario.sh converge-guard-check
 
       - name: Record the completed retirement case inventory
-        if: contains(fromJSON('["retirement", "retirement-routes", "retirement-compatibility", "retirement-node", "retirement-recovery", "retirement-node-settled", "retirement-parity-basic", "retirement-parity-network", "retirement-parity-negative", "retirement-resume", "retirement-request-evidence", "retirement-request-collection", "retirement-request-windows", "retirement-request-cancellation", "retirement-request-retained"]'), matrix.group)
+        if: contains(fromJSON('["retirement", "retirement-routes", "retirement-compatibility", "retirement-node", "retirement-recovery", "retirement-node-settled", "retirement-parity-basic", "retirement-parity-network", "retirement-parity-combined", "retirement-parity-negative", "retirement-resume", "retirement-request-evidence", "retirement-request-collection", "retirement-request-windows", "retirement-request-cancellation", "retirement-request-retained"]'), matrix.group)
         uses: actions/upload-artifact@v7
         with:
           name: retirement-selection-${{ matrix.group }}

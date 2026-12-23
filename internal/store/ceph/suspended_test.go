@@ -167,7 +167,7 @@ func (f *suspendFake) mapAs(name, imageID string) string {
 
 	for attr, value := range map[string]string{
 		"pool": "billet-cache", "pool_ns": "", "name": name, "current_snap": "-",
-		"client_id": fmt.Sprintf("client%d", testKernelClient), "image_id": imageID,
+		"client_id": fmt.Sprintf("client%d", testKernelClient), "image_id": imageID, "cluster_fsid": fakeMonMapFSID,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, attr), []byte(value+"\n"), 0o644); err != nil {
 			f.t.Errorf("record the mapping %s's %s: %v", id, attr, err)

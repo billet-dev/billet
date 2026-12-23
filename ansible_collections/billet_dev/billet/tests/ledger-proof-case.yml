@@ -93,6 +93,10 @@
         that:
           - billet_proof_refused == (billet_proof_held == 'ask')
           - billet_proof_held != 'ask' or ('billet was not stopped' in billet_proof_said and billet_proof_named in billet_proof_said)
+          - >-
+            billet_proof_held != 'ask' or
+            ('let the billet command that is changing the directory finish' if billet_proof_case.holds | default('ledger') == 'authority'
+             else 'end that process, or let it finish') in billet_proof_said
           - billet_proof_tool == ('' if not (billet_proof_knows | bool) else
             (billet_proof_work.path ~ '/installed' if billet_proof_case.candidate | default('new') == 'old' else billet_proof_dir ~ '/recovery/billet.candidate'))
         fail_msg: "refused {{ billet_proof_refused }} by {{ billet_proof_tool }}: {{ billet_proof_said }}"
@@ -138,6 +142,7 @@
               - "%U"
               - "{{ billet_proof_dir }}/recovery/server/billet.db"
               - "{{ billet_proof_dir }}/live/billet.lock"
+              - "{{ billet_proof_dir }}/live/ca.lock"
           register: billet_proof_owners
           changed_when: false
           failed_when: billet_proof_owners.stdout_lines | difference([billet_service_user]) | length > 0 or billet_proof_owners.rc != 0
@@ -280,12 +285,15 @@
                 that:
                   - "'BILLET IS STOPPED ON THIS HOST' in billet_proof_said"
                   - billet_proof_named in billet_proof_said
+                  - >-
+                    ('let the billet command that is changing the directory finish' in billet_proof_said)
+                    == (billet_proof_case.holds | default('ledger') == 'authority')
                   - "'is safe in ' ~ billet_proof_dir ~ '/recovery/server' in billet_proof_said"
                   - "'then converge this host again' in billet_proof_said"
                   - billet_proof_after.results[0].stat.checksum == billet_proof_before.results[0].stat.checksum
                   - billet_proof_after.results[0].stat.inode == billet_proof_before.results[0].stat.inode
                   # Its log too, which a python that holds it left, and a by-name holder did not.
-                  - billet_proof_before.results[1].stat.exists == (billet_proof_knows | bool)
+                  - billet_proof_before.results[1].stat.exists == (billet_proof_knows | bool and billet_proof_case.holds | default('ledger') == 'ledger')
                   - billet_proof_after.results[4].stat.inode | default(0) == billet_proof_before.results[1].stat.inode | default(0)
                   - billet_proof_after.results[4].stat.checksum | default('') == billet_proof_before.results[1].stat.checksum | default('')
                   - billet_proof_after.results[1].stat.checksum == billet_proof_after.results[2].stat.checksum

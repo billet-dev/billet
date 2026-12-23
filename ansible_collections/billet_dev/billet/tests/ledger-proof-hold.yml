@@ -3,7 +3,14 @@
 # asks the kernel, and one of the name waited for where no billet here can.
 - name: Start a process that holds the ledger
   ansible.builtin.shell: |
-    if [ "{{ billet_proof_knows | bool | lower }}:{{ billet_proof_held in ['gateway', 'uplink', 'command'] }}" = true:False ]; then
+    if [ "{{ billet_proof_case.holds | default('ledger') }}" = authority ]; then
+      # The lock `billet ca rotate` holds while it works, with no ledger open.
+      nohup python3 -Ic 'import fcntl, os, sys, time
+    f = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    open(sys.argv[2], "w").close()
+    time.sleep(900)' "{{ billet_proof_dir }}/live/ca.lock" "{{ billet_proof_dir }}/holds" >/dev/null 2>&1 </dev/null &
+    elif [ "{{ billet_proof_knows | bool | lower }}:{{ billet_proof_held in ['gateway', 'uplink', 'command'] }}" = true:False ]; then
       nohup python3 -Ic 'import sqlite3, sys, time
     c = sqlite3.connect(sys.argv[1])
     c.execute("SELECT count(*) FROM leases").fetchone()
@@ -32,4 +39,4 @@
   ansible.builtin.set_fact:
     billet_proof_holder: "{{ billet_proof_started.stdout | trim }}"
     billet_proof_named: >-
-      {{ 'process ' ~ (billet_proof_started.stdout | trim) ~ (' ("python3' if billet_proof_knows | bool else '') }}
+      {{ 'may still be changing' if billet_proof_case.holds | default('ledger') == 'authority' else 'process ' ~ (billet_proof_started.stdout | trim) ~ (' ("python3' if billet_proof_knows | bool else '') }}

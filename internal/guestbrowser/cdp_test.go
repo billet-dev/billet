@@ -150,7 +150,8 @@ func TestARefusalNeverQuotesChromesMessage(t *testing.T) {
 	f.write(t, `{"id":`+jsonNum(m["id"])+`,"error":{"code":-32000,"message":"page secret hunter2"}}`)
 
 	err := <-done
-	if err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "-32000") {
+	if err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "-32000") ||
+		!errors.Is(err, errCDPRefused) {
 		t.Errorf("Call = %v, want a refusal naming the code and not the message", err)
 	}
 }
@@ -471,6 +472,45 @@ func TestAnEventIsToldAsItIsRead(t *testing.T) {
 			}
 		case <-time.After(10 * time.Second):
 			t.Fatalf("%s was not told as it was read", want)
+		}
+	}
+}
+
+// answersThenEnds is a pipe on which each command is answered with a refusal and its caller's context then ended, both
+// before the write returns.
+type answersThenEnds struct {
+	io.WriteCloser
+
+	conn *cdpConn
+	end  context.CancelFunc
+}
+
+func (w *answersThenEnds) Write(b []byte) (int, error) {
+	w.conn.mu.Lock()
+	defer w.conn.mu.Unlock()
+
+	for id, wait := range w.conn.waits {
+		delete(w.conn.waits, id)
+		wait <- cdpReply{failed: true, code: -32602}
+	}
+
+	w.end()
+
+	return len(b), nil
+}
+
+// AN ANSWER THAT CAME BEFORE ITS WAIT ENDED IS THE CALL'S, however the two are found: a dialog opened as Chrome refused a
+// touch hides no refusal (#2504).
+func TestAnAnswerAlreadyHereIsNotLostToTheWaitsEnd(t *testing.T) {
+	t.Parallel()
+
+	for range 64 {
+		ctx, end := context.WithCancel(t.Context())
+		c := &cdpConn{waits: map[int64]chan cdpReply{}}
+		c.w = &answersThenEnds{conn: c, end: end}
+
+		if err := c.Call(ctx, "S", "Input.dispatchTouchEvent", nil, nil); !errors.Is(err, errCDPRefused) {
+			t.Fatalf("Call = %v, want Chrome's refusal", err)
 		}
 	}
 }
