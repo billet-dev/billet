@@ -182,7 +182,7 @@ type completion struct {
 // failure raw must not be imported.
 func completeImage(
 	ctx context.Context, env cli.Env, cfg *config.Config,
-	image, raw, kernelDir string, plan completionPlan, wait time.Duration,
+	image, raw, kernelDir string, elsewhere bool, plan completionPlan, wait time.Duration,
 	asPublished importAsPublished,
 ) (completion, error) {
 	if len(plan.Install) == 0 {
@@ -236,7 +236,7 @@ func completeImage(
 	// THE ROOT IS CHOSEN, AND ANY IMPORT OF THE IMAGE AS PUBLISHED MADE, BEFORE raw
 	// IS GROWN OR WRITTEN. Imported from a file the completion has started to
 	// change, it would be neither the published image nor the result.
-	root, isCompletionRoot, err := completionRoot(ctx, env, store, image, kernelDir, asPublished)
+	root, isCompletionRoot, err := completionRoot(ctx, env, store, image, kernelDir, elsewhere, asPublished)
 	if err != nil {
 		return completion{}, err
 	}
@@ -277,10 +277,11 @@ func completeImage(
 // THE KERNEL MUST BE HERE. A generation is paired with a kernel file, and a node
 // that joined a site after it was verified has never installed that file, so the
 // launch would refuse; the image as published carries its own, installed by this
-// pull.
+// pull. One that records no kernel boots with the node's configured one, so a pull
+// whose kernel goes elsewhere than the node launches from does not count on it (#2476).
 func completionRoot(
 	ctx context.Context, env cli.Env, store completionStore,
-	image, kernelDir string, asPublished importAsPublished,
+	image, kernelDir string, elsewhere bool, asPublished importAsPublished,
 ) (string, bool, error) {
 	newest, ok, err := store.NewestVerifiedForContract(ctx, image, firecracker.GuestContract)
 	if err != nil {
@@ -293,12 +294,12 @@ func completionRoot(
 			return "", false, err
 		}
 
-		if !recorded || regularFileExists(filepath.Join(kernelDir, kernel)) {
+		if (!recorded && !elsewhere) || (recorded && regularFileExists(filepath.Join(kernelDir, kernel))) {
 			return image + "@" + newest.Name, false, nil
 		}
 
-		fmt.Fprintf(env.Stdout, "the newest verified generation %s@%s is paired with a kernel this "+
-			"node does not have, so the completion boots the image as published\n", image, newest.Name)
+		fmt.Fprintf(env.Stdout, "the newest verified generation %s@%s is paired with no kernel "+
+			"in this pull's directory, so the completion boots the image as published\n", image, newest.Name)
 	}
 
 	snapshot, err := asPublished(ctx)
