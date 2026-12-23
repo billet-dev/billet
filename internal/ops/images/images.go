@@ -325,11 +325,19 @@ func checkImageCompatible(
 	// A GENERATION FROM BEFORE CONTRACT METADATA IS NOT ASSUMED INCOMPATIBLE. A
 	// real boot is cheaper than a multi-gigabyte replacement and produces the fact
 	// future upgrades can read without booting again.
+	//
+	// ONE A PERSON TOOK BACK is booted where a tier pins it, whatever is said of it, and is no answer for
+	// `@verified`, which it does not make resolve (#2497): it was taken back since it was chosen above.
+	unpromoted := bootUnpromoted
+	if floating {
+		unpromoted = refuseUnpromoted
+	}
+
 	if err := verifyImage(ctx, env, []string{
 		"--config", cfgPath,
 		"--wait", wait.String(),
 		exact,
-	}, true, ""); err != nil {
+	}, unpromoted, ""); err != nil {
 		return compatibilityBootFailure(exact, floating, err)
 	}
 
@@ -767,14 +775,25 @@ func plural(n int, one, many string) string {
 
 // cmdImagesVerify boots one microVM from an image and makes the guest prove it works.
 func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
-	return verifyImage(ctx, env, args, false, "")
+	return verifyImage(ctx, env, args, promoteUnpromoted, "")
 }
+
+// unpromotedProbe is what a verification does with a generation a person took back (#2497).
+type unpromotedProbe int
+
+const (
+	// refuseUnpromoted boots nothing: nobody asked for the generation by name.
+	refuseUnpromoted unpromotedProbe = iota
+	// bootUnpromoted boots it and records nothing.
+	bootUnpromoted
+	// promoteUnpromoted verifies it as any other: a person asked for it by name.
+	promoteUnpromoted
+)
 
 // verifyImage is cmdImagesVerify, run for the node named owedBy because it owes the generation a
 // verification (#2416), empty where a person asked: one that is owed promotes only what is still owed
-// it and carries nothing the deployment stopped accepting. keepWithdrawn boots one a person took back and records
-// nothing of it (#2497), for a host upgrade, which boots what a tier pins whatever is said of it.
-func verifyImage(ctx context.Context, env cli.Env, args []string, keepWithdrawn bool, owedBy string) error {
+// it and carries nothing the deployment stopped accepting.
+func verifyImage(ctx context.Context, env cli.Env, args []string, unpromoted unpromotedProbe, owedBy string) error {
 	fs := cli.NewFlagSet("billet images verify", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
 	wait := fs.Duration("wait", 3*time.Minute, "how long to give the guest to report back")
@@ -912,10 +931,17 @@ func verifyImage(ctx context.Context, env cli.Env, args []string, keepWithdrawn 
 			return fmt.Errorf("billet images verify: %w", err)
 		}
 
-		if keepWithdrawn && probed.Withdrawn() {
-			fmt.Fprintf(env.Stdout, "%s was unpromoted, so its boot is not recorded\n", rest)
+		if probed.Withdrawn() {
+			switch unpromoted {
+			case refuseUnpromoted:
+				return fmt.Errorf("billet images verify: %s was unpromoted, so it is verified only by hand, with "+
+					"`billet images verify`", rest)
+			case bootUnpromoted:
+				fmt.Fprintf(env.Stdout, "%s was unpromoted, so its boot is not recorded\n", rest)
 
-			*record = false
+				*record = false
+			case promoteUnpromoted:
+			}
 		}
 
 		imageName, generation, _ := strings.Cut(rest, "@")

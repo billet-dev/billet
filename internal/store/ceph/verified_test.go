@@ -198,6 +198,7 @@ func TestWhatANodeOwesAVerification(t *testing.T) {
 		"another contract's":      {[]string{owes(late, "n1"), speaks(late, "6")}, []string{late}, ""},
 		"one that is gone":        {[]string{owes(late, "n1"), speaks(late, "7")}, []string{early}, ""},
 		"unverified and not owed": {[]string{speaks(late, "7")}, []string{late}, ""},
+		"taken back, not settled": {[]string{owes(late, "n1"), speaks(late, "7"), WithdrawnKey + "." + late + "  a"}, []string{late}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := &verifiedFake{meta: tc.meta, snapshots: tc.snaps}
@@ -379,6 +380,7 @@ func TestAVerdictIsOfTheGenerationThatWasProbed(t *testing.T) {
 	for name, tc := range map[string]struct {
 		before, after string
 		id            int
+		owedBy        string
 		refused       string
 	}{
 		"nothing changed":                      {id: 7},
@@ -387,6 +389,7 @@ func TestAVerdictIsOfTheGenerationThatWasProbed(t *testing.T) {
 		"taken back again":                     {id: 7, before: mark(WithdrawnKey, "a"), after: mark(WithdrawnKey, "b"), refused: "unpromoted while"},
 		"taken back by an older billet":        {id: 7, before: mark(VerifiedKey, "x"), refused: "unpromoted while"},
 		"taken back before it was probed":      {id: 7, before: mark(WithdrawnKey, "a"), after: mark(WithdrawnKey, "a")},
+		"taken back before, and only owed":     {id: 7, owedBy: "n1", before: mark(WithdrawnKey, "a"), after: mark(WithdrawnKey, "a"), refused: "it was unpromoted;"},
 		"verified by another since":            {id: 7, after: mark(VerifiedKey, "x")},
 		"taken back, then verified by another": {id: 7, before: mark(WithdrawnKey, "a"), after: mark(VerifiedKey, "x")},
 	} {
@@ -400,7 +403,7 @@ func TestAVerdictIsOfTheGenerationThatWasProbed(t *testing.T) {
 
 		f.metadata, f.snapIDs[gen], f.calls = tc.after, tc.id, nil
 
-		err = c.RecordVerification(t.Context(), probed, "", "7", true, false, "", importAt)
+		err = c.RecordVerification(t.Context(), probed, "", "7", true, false, tc.owedBy, importAt)
 		if tc.refused == "" && (err != nil || !f.appliedMetadata[VerifiedKey+"."+gen]) {
 			t.Errorf("%s: answered %v, want it recorded", name, err)
 		}
@@ -463,13 +466,46 @@ func TestAnUnpromoteIsRecordedBeforeAnythingIsTakenBack(t *testing.T) {
 	}
 
 	unsaid := &importFake{snapshots: []string{gen}, failMetaSetKey: WithdrawnKey + "." + gen}
-	if err := importClient(t, unsaid).UnmarkVerified(t.Context(), exact); err == nil || unsaid.ranWith("image-meta", "remove", gen) {
+	if err := importClient(t, unsaid).UnmarkVerified(t.Context(), exact); err == nil ||
+		unsaid.ranWith("image-meta", "remove", OwedKey+"."+gen) || unsaid.ranWith("image-meta", "remove", VerifiedKey+"."+gen) {
 		t.Errorf("an unpromote that could not be said answered %v and ran %v", err, unsaid.calls)
 	}
 
 	gone := &importFake{}
 	if err := importClient(t, gone).UnmarkVerified(t.Context(), exact); err != nil || gone.ranWith("image-meta", "set") {
 		t.Errorf("an unpromote of what is gone answered %v and ran %v", err, gone.calls)
+	}
+
+	// A COMPLETION ROOT IS NO GENERATION, and nothing would ever remove what was said of one.
+	root := &importFake{snapshots: []string{"c20260815033431"}}
+	if err := importClient(t, root).UnmarkVerified(t.Context(), "ubuntu-2404-x64@c20260815033431"); err == nil ||
+		root.ranWith("image-meta") {
+		t.Errorf("an unpromote of a completion root answered %v and ran %v", err, root.calls)
+	}
+}
+
+// WHAT RBD CANNOT SAY OF A GENERATION IS NEVER READ AS NOTHING SAID (#2497): a listing it answers ENOENT to, though the
+// snapshot was just read, and a snapshot it gives no id.
+func TestAVerdictIsNotRecordedOverWhatCannotBeRead(t *testing.T) {
+	const image, gen = "ubuntu-2404-x64", "g20260815033431"
+
+	f := &importFake{snapshots: []string{gen}, snapIDs: map[string]int{gen: 7}}
+	c := importClient(t, f)
+
+	probed, err := c.Probing(t.Context(), image, gen)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.metadataErr = errors.New("rbd: error opening image: (2) No such file or directory")
+	if err := c.RecordVerification(t.Context(), probed, "", "7", true, false, "", importAt); err == nil ||
+		f.ranWith("image-meta", "set") {
+		t.Errorf("over an unreadable listing answered %v and ran %v, want nothing recorded", err, f.calls)
+	}
+
+	f.metadataErr, f.snapIDs[gen] = nil, 0
+	if _, err := c.Probing(t.Context(), image, gen); err == nil || !strings.Contains(err.Error(), "no id") {
+		t.Errorf("a snapshot without an id was read as one: %v", err)
 	}
 }
 

@@ -259,6 +259,8 @@ type fakeCompatibleStore struct {
 	bound []string
 	// unverified leaves the generation without its mark.
 	unverified bool
+	// floats answers the generation as the newest `@verified` could resolve to.
+	floats bool
 }
 
 // compatiblePin marks a context a fakeCompatibleStore bound, by that client.
@@ -277,7 +279,13 @@ func (f *fakeCompatibleStore) NewestVerifiedForContract(context.Context, string,
 }
 
 func (f *fakeCompatibleStore) NewestForContract(context.Context, string, string) (ceph.Generation, bool, error) {
-	return ceph.Generation{}, false, nil
+	if !f.floats {
+		return ceph.Generation{}, false, nil
+	}
+
+	gen, _ := ceph.ParseGeneration(f.generation)
+
+	return gen, true, nil
 }
 
 func (f *fakeCompatibleStore) NewestVerified(context.Context, string) (ceph.Generation, bool, error) {

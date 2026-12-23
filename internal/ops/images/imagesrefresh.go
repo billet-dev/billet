@@ -53,7 +53,7 @@ var (
 
 // verifyOwed verifies exact for the node named owedBy, which owes it one.
 func verifyOwed(ctx context.Context, env cli.Env, cfgPath, exact, owedBy string) error {
-	return verifyImage(ctx, env, []string{"--config", cfgPath, exact}, false, owedBy)
+	return verifyImage(ctx, env, []string{"--config", cfgPath, exact}, refuseUnpromoted, owedBy)
 }
 
 // cmdImagesRefresh takes up a newer published guest image, when there is one.

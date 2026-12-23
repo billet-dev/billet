@@ -3,6 +3,7 @@ package ceph
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -165,7 +166,19 @@ func (c *Client) reserveGeneration(ctx context.Context, image, name string) erro
 	// can name another for the same second, which would read as verified, or as completed, without a boot.
 	fields, err := c.generationFields(ctx, image, name)
 	if err != nil {
-		return err
+		// NOTHING ONLY OF AN IMAGE THE POOL DOES NOT LIST, which this import makes.
+		if !isNoSuchFile(err) {
+			return err
+		}
+
+		images, listErr := c.Images(ctx)
+		if listErr != nil {
+			return errors.Join(err, listErr)
+		}
+
+		if slices.Contains(images, image) {
+			return err
+		}
 	}
 
 	if len(fields) > 0 {

@@ -851,9 +851,10 @@ func TestAContainerThatNeedsARegistryIsPerhapsTheHosts(t *testing.T) {
 }
 
 // A HOST UPGRADE BOOTS AN EXACT PIN A PERSON TOOK BACK, AND LEAVES IT TAKEN BACK (#2497). One nobody took back goes on
-// to be recorded, which fails here, where there is no rbd.
+// to be recorded, which fails here, where there is no rbd, and one that does not boot is not compatible. One
+// `@verified` was to resolve to is not booted at all once it is taken back, nor is one that is only owed.
 func TestACompatibilityBootLeavesWhatWasUnpromotedUnpromoted(t *testing.T) {
-	const gen = "g20260902120000"
+	const image, gen, withdrawal = "ubuntu-2404-x64", "g20260902120000", "2026-12-23T00:00:00Z/a"
 
 	prov, debts, reader := newVerifyProvider, openVerificationDebts, openComponentsReader
 	t.Cleanup(func() { newVerifyProvider, openVerificationDebts, openComponentsReader = prov, debts, reader })
@@ -861,46 +862,71 @@ func TestACompatibilityBootLeavesWhatWasUnpromotedUnpromoted(t *testing.T) {
 
 	openComponentsReader = func(*config.Config) (componentsReader, error) { return fakeRefreshStore{}, nil }
 
-	for _, withdrawal := range []string{"2026-12-23T00:00:00Z/a", ""} {
-		root := t.TempDir()
-
-		body, err := os.ReadFile(firecrackerRefreshConfig(t, ""))
-		if err != nil {
-			t.Fatal(err)
+	compatible := func(ref string, floats bool) func(context.Context, cli.Env, string) error {
+		return func(ctx context.Context, env cli.Env, cfgPath string) error {
+			return checkImageCompatible(ctx, env, &fakeCompatibleStore{generation: gen, unverified: true, floats: floats},
+				cfgPath, image+"@"+ref, time.Minute)
 		}
+	}
+	owed := func(ctx context.Context, env cli.Env, cfgPath string) error {
+		return verifyOwed(ctx, env, cfgPath, image+"@"+gen, "epyc-1")
+	}
 
-		path := filepath.Join(root, "billet.yaml")
-		if err := os.WriteFile(path, []byte(strings.Replace(string(body), "  firecracker:\n", "  lock_dir: "+
-			filepath.Join(root, "locks")+"\n  firecracker:\n    chroot_base: "+filepath.Join(root, "jailer")+"\n", 1)),
-			0o600); err != nil {
-			t.Fatal(err)
-		}
+	for name, tc := range map[string]struct {
+		run        func(context.Context, cli.Env, string) error
+		withdrawal string
+		containers string
+		boots      int
+		want       string
+	}{
+		"a pin taken back":            {compatible(gen, false), withdrawal, "1", 1, ""},
+		"a pin taken back that fails": {compatible(gen, false), withdrawal, "0", 1, "did not pass a compatibility boot"},
+		"a pin nobody took back":      {compatible(gen, false), "", "1", 1, "rbd"},
+		"@verified's, taken back":     {compatible(ceph.Verified, true), withdrawal, "1", 0, "was unpromoted"},
+		"one only owed, taken back":   {owed, withdrawal, "1", 0, "was unpromoted"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
 
-		backend := &launchRecorder{report: strings.Join([]string{
-			"jit=SECRET", "whoami=runner", "runner=2.336.0", "docker=29.1.3 storage=overlay2 cgroups=2",
-			"buildx=github.com/docker/buildx v0.33.0 7f91f038ac14", "compose=2.40.3", "container=1",
-			"rootfs=" + strconv.FormatInt(int64(200*config.GiB), 10),
-		}, "\n")}
-		fakeGuestListener(t, backend)
-		newVerifyProvider = func(*config.Config, string, string) (provider.Provider, error) { return backend, nil }
-		openVerificationDebts = func(*config.Config) (verificationDebts, error) {
-			return &fakeDebts{withdrawal: withdrawal}, nil
-		}
+			body, err := os.ReadFile(firecrackerRefreshConfig(t, ""))
+			if err != nil {
+				t.Fatal(err)
+			}
 
-		var out strings.Builder
+			path := filepath.Join(root, "billet.yaml")
+			if err := os.WriteFile(path, []byte(strings.Replace(string(body), "  firecracker:\n", "  lock_dir: "+
+				filepath.Join(root, "locks")+"\n  firecracker:\n    chroot_base: "+filepath.Join(root, "jailer")+"\n", 1)),
+				0o600); err != nil {
+				t.Fatal(err)
+			}
 
-		err = checkImageCompatible(t.Context(), cli.Env{Stdout: &out, Stderr: &out},
-			&fakeCompatibleStore{generation: gen, unverified: true}, path, "ubuntu-2404-x64@"+gen, time.Minute)
-		if kept := strings.Contains(out.String(), "was unpromoted, so its boot is not recorded"); kept != (withdrawal != "") {
-			t.Errorf("withdrawn as %q: said it was kept %t; it said %s", withdrawal, kept, out.String())
-		}
+			backend := &launchRecorder{report: strings.Join([]string{
+				"jit=SECRET", "whoami=runner", "runner=2.336.0", "docker=29.1.3 storage=overlay2 cgroups=2",
+				"buildx=github.com/docker/buildx v0.33.0 7f91f038ac14", "compose=2.40.3", "container=" + tc.containers,
+				"rootfs=" + strconv.FormatInt(int64(200*config.GiB), 10),
+			}, "\n")}
+			fakeGuestListener(t, backend)
+			newVerifyProvider = func(*config.Config, string, string) (provider.Provider, error) { return backend, nil }
+			openVerificationDebts = func(*config.Config) (verificationDebts, error) {
+				return &fakeDebts{withdrawal: tc.withdrawal}, nil
+			}
 
-		if withdrawal != "" && err != nil {
-			t.Errorf("a pin that was unpromoted and boots answered %v, want it compatible", err)
-		}
+			var out strings.Builder
 
-		if withdrawal == "" && (err == nil || !strings.Contains(err.Error(), "rbd")) {
-			t.Errorf("a pin nobody took back answered %v, want its record tried", err)
-		}
+			err = tc.run(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, path)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("answered %v, want %q", err, tc.want)
+			}
+
+			if len(backend.launched) != tc.boots ||
+				(tc.boots == 1 && backend.launched[0].Image != image+"@"+gen) {
+				t.Errorf("booted %+v, want %d of %s", backend.launched, tc.boots, gen)
+			}
+
+			kept := strings.Contains(out.String(), "so its boot is not recorded")
+			if kept != (tc.boots == 1 && tc.withdrawal != "") {
+				t.Errorf("said the boot was not recorded: %t; it said %s", kept, out.String())
+			}
+		})
 	}
 }

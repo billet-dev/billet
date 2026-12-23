@@ -185,23 +185,27 @@ func (c *Client) snapshotID(ctx context.Context, image, generation string) (uint
 	}
 
 	for _, snap := range snaps {
-		if snap.Name == generation {
-			return snap.ID, true, nil
+		if snap.Name != generation {
+			continue
 		}
+
+		// NO SNAPSHOT HAS ID 0, and two that said nothing of theirs would read as one.
+		if snap.ID == 0 {
+			return 0, false, fmt.Errorf("ceph: rbd answered no id for %s@%s, so which snapshot it is cannot be told",
+				image, generation)
+		}
+
+		return snap.ID, true, nil
 	}
 
 	return 0, false, nil
 }
 
 // generationFields is everything image records of a snapshot's name, by key without the name, whether or not the
-// snapshot exists.
+// snapshot exists. An image rbd says is not there is an error: it answers the same for one it cannot open.
 func (c *Client) generationFields(ctx context.Context, image, snapshot string) (map[string]string, error) {
 	out, err := c.rbdCmd(ctx, false, "-p", c.cfg.ImagePool, "image-meta", "list", image)
 	if err != nil {
-		if isNoSuchFile(err) {
-			return map[string]string{}, nil
-		}
-
 		return nil, fmt.Errorf("ceph: read what %s/%s records of %s: %w", c.cfg.ImagePool, image, snapshot, err)
 	}
 
@@ -326,6 +330,11 @@ func (c *Client) UnmarkVerified(ctx context.Context, image string) (err error) {
 		return fmt.Errorf("ceph: %q names no generation to unmark", image)
 	}
 
+	// BEFORE ANYTHING IS SAID OF IT: a completion root holds a name of its own that nothing promotes.
+	if _, ok := ParseGeneration(generation); !ok {
+		return fmt.Errorf("ceph: %q is not a generation billet published", generation)
+	}
+
 	lock, lockErr := c.TakePublishLock(ctx, time.Now())
 	if lockErr != nil {
 		return fmt.Errorf("ceph: could not unmark %s because the publish lock is held; a "+
@@ -429,9 +438,12 @@ type generationMarks struct {
 	owedBy              string
 }
 
-// owedBy admits a generation node owes a verification.
+// owedBy admits a generation node owes a verification, and never one a person took back whose unpromote was cut
+// short before it settled that.
 func owedBy(node string) func(generationMarks) bool {
-	return func(marks generationMarks) bool { return marks.owedBy == node }
+	return func(marks generationMarks) bool {
+		return marks.owedBy == node && (marks.verified || !marks.withdrawn)
+	}
 }
 
 // selectGeneration is the newest live generation of image that admit takes, that speaks contract
@@ -653,7 +665,7 @@ func (c *Client) RecordVerification(
 			"and its name used again while the probe ran, so nothing is recorded of it", image, generation)
 	}
 
-	if err := c.stillStands(ctx, probed); err != nil {
+	if err := c.stillStands(ctx, probed, owedBy != ""); err != nil {
 		return err
 	}
 
@@ -684,8 +696,9 @@ func (c *Client) RecordVerification(
 }
 
 // stillStands refuses a verification a person's unpromote crossed, read while its caller holds the publish lock. A
-// billet older than WithdrawnKey only removes the mark, so a mark that was there and is not says the same.
-func (c *Client) stillStands(ctx context.Context, probed Probed) error {
+// billet older than WithdrawnKey only removes the mark, so a mark that was there and is not says the same. One nobody
+// asked for, run because it was owed, is refused over any unpromote, whenever it was.
+func (c *Client) stillStands(ctx context.Context, probed Probed, owed bool) error {
 	fields, err := c.generationFields(ctx, probed.Image, probed.Generation)
 	if err != nil {
 		return err
@@ -697,6 +710,11 @@ func (c *Client) stillStands(ctx context.Context, probed Probed) error {
 	if (withdrawn != "" && withdrawn != probed.Withdrawal) || (probed.Verified && !verified) {
 		return fmt.Errorf("ceph: %s@%s passed, and is not marked verified: it was unpromoted while its probe ran; "+
 			"`billet images verify` by hand marks it", probed.Image, probed.Generation)
+	}
+
+	if owed && withdrawn != "" && !verified {
+		return fmt.Errorf("ceph: %s@%s passed, and is not marked verified: it was unpromoted; `billet images "+
+			"verify` by hand marks it", probed.Image, probed.Generation)
 	}
 
 	return nil
