@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -47,42 +48,50 @@ func timedRecovery(t *testing.T, name string, at time.Time, seconds float64, cha
 
 func TestAnUpgradeSaysHowLongTheLastOneTook(t *testing.T) {
 	day := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-	same := func(*hostupgrade.Journal) {}
 	now := hostupgrade.Journal{ControlPlane: true, LedgerBytes: 1105 << 20}
 
+	// earlier is an upgrade this many days after day, whose services took this long.
+	type earlier struct {
+		days    int
+		seconds float64
+		change  func(*hostupgrade.Journal)
+	}
+
 	for name, tc := range map[string]struct {
-		stage   func(t *testing.T)
+		kept    []earlier
 		journal hostupgrade.Journal
 		want    []string
 		not     []string
 	}{
-		"the newest that was timed whole": {journal: now, stage: func(t *testing.T) {
-			timedRecovery(t, "upgrade-1", day, 100, same)
-			timedRecovery(t, "upgrade-2", day.AddDate(0, 0, 1), 579, same)
-			timedRecovery(t, "upgrade-3", day.AddDate(0, 0, 2), 7, func(j *hostupgrade.Journal) { j.Resumed = true })
+		"the newest that was timed whole": {journal: now, kept: []earlier{
+			{seconds: 100}, {days: 1, seconds: 579}, {days: 2, seconds: 7, change: func(j *hostupgrade.Journal) { j.Resumed = true }},
 		}, want: []string{"1105 MiB ledger",
 			"v0.1.0 -> upgrade-2 on 2026-12-21, took 9m39s from that stop to its services being started, with a ledger of 700 MiB."}},
-		"none here": {journal: now, stage: func(*testing.T) {},
+		"none here": {journal: now,
 			want: []string{"1105 MiB ledger", "not known: no earlier upgrade kept here recorded it"}},
-		"one from before this was kept": {journal: now, stage: func(t *testing.T) {
-			stageRecovery(t, "upgrade-1", hostupgrade.StepCommitted, day)
-		}, want: []string{"not known: no earlier upgrade kept here recorded it"}},
-		"a PostgreSQL ledger": {journal: hostupgrade.Journal{ControlPlane: true}, stage: func(t *testing.T) {
-			timedRecovery(t, "upgrade-1", day, 60, func(j *hostupgrade.Journal) { j.LedgerBytes = 0 })
-		}, want: []string{"took 1m0s from that stop to its services being started.\n", "control plane then stops while the new release"},
-			not: []string{"MiB", "could not be read"}},
-		"one that cannot be read": {journal: now, stage: func(t *testing.T) {
-			timedRecovery(t, "upgrade-1", day, 60, same)
-			timedRecovery(t, "upgrade-2", day.AddDate(0, 0, 1), 60, func(j *hostupgrade.Journal) { j.Step = "later" })
+		"one from before this was kept": {journal: now, kept: []earlier{{change: func(j *hostupgrade.Journal) { j.Took = nil }}},
+			want: []string{"not known: no earlier upgrade kept here recorded it"}},
+		"a PostgreSQL ledger": {journal: hostupgrade.Journal{ControlPlane: true},
+			kept: []earlier{{seconds: 60, change: func(j *hostupgrade.Journal) { j.LedgerBytes = 0 }}},
+			want: []string{"took 1m0s from that stop to its services being started.\n", "control plane then stops while the new release"},
+			not:  []string{"MiB", "could not be read"}},
+		"one that cannot be read": {journal: now, kept: []earlier{
+			{seconds: 60}, {days: 1, seconds: 60, change: func(j *hostupgrade.Journal) { j.Step = "later" }},
 		}, want: []string{"1 earlier upgrade(s) here could not be read", "took 1m0s"}},
-		"one whose date cannot be read": {journal: now, stage: func(t *testing.T) {
-			timedRecovery(t, "upgrade-1", day, 60, func(j *hostupgrade.Journal) { j.UpdatedAt = "yesterday" })
+		"one whose date cannot be read": {journal: now, kept: []earlier{
+			{seconds: 60, change: func(j *hostupgrade.Journal) { j.UpdatedAt = "yesterday" }},
 		}, want: []string{"1 earlier upgrade(s) here could not be read", "not known: no earlier upgrade kept here recorded it"}},
-		"a node alone": {stage: func(t *testing.T) { timedRecovery(t, "upgrade-1", day, 60, same) }, not: []string{"control plane", "took"}},
+		"a node alone": {kept: []earlier{{seconds: 60}}, not: []string{"control plane", "took"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := useRecoveryRoot(t)
-			tc.stage(t)
+			for i, u := range tc.kept {
+				change := u.change
+				if change == nil {
+					change = func(*hostupgrade.Journal) {}
+				}
+				timedRecovery(t, fmt.Sprintf("upgrade-%d", i+1), day.AddDate(0, 0, u.days), u.seconds, change)
+			}
 
 			var out bytes.Buffer
 			sayHowLong(cli.Env{Stdout: &out}, root, &tc.journal)

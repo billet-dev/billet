@@ -159,6 +159,29 @@ SELECT sum(length(p.data)) FROM wanted CROSS JOIN sqlite_dbpage AS p WHERE p.pgn
 	return readAheadWhole, bytes
 }
 
+// dropFile is dropCached. A variable so a test can say what it was given, and fail it.
+var dropFile = dropCached
+
+// letGo drops path, of size bytes, whose reader is done with it, from this host's memory
+// where memory has room for the next file read, of next bytes, and not for both.
+//
+// A ledger is read twice for its copy, once in order and once by the copy, which keeps its
+// pages longer than those of the copy, read once so far: the copy's own pages were evicted
+// first, and its check was nearly as slow as one with nothing read ahead (2026-12-23,
+// Linux 7.0). A ledger dropped is read again by the migration, in order.
+//
+// ONLY ON A FILE THIS PROCESS HAS NO CONNECTION TO: closing its descriptor drops every
+// POSIX lock the process holds on the file. Like the read, it decides nothing.
+func letGo(path string, size, next int64) {
+	free, ok := hostMemory()
+	if !ok || free-next < readAheadMargin || free-size-next >= readAheadMargin {
+		return
+	}
+
+	//nolint:errcheck // what was not dropped only leaves the next read as slow as it was
+	dropFile(path)
+}
+
 // ReadLedgerAhead reads the SQLite ledger in stateDir into this host's memory,
 // beside the control plane that is serving it, and says in a few words what came
 // of it. A host upgrade asks before it stops that control plane, so the reads the

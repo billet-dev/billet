@@ -41,6 +41,12 @@ type fakeHost struct {
 	recordedVersion string
 }
 
+// ReadLedgerAhead has no failure to give: its host answers nothing.
+func (h *fakeHost) ReadLedgerAhead(context.Context) {
+	h.did = append(h.did, "read-ledger-ahead")
+	time.Sleep(h.takes["read-ledger-ahead"])
+}
+
 func (h *fakeHost) record(what string) error {
 	h.did = append(h.did, what)
 	time.Sleep(h.takes[what])
@@ -66,7 +72,6 @@ func (h *fakeHost) record(what string) error {
 
 func (h *fakeHost) StopNode(context.Context) error   { return h.record("stop-node") }
 func (h *fakeHost) StopServer(context.Context) error { return h.record("stop-server") }
-func (h *fakeHost) ReadLedgerAhead(context.Context)  { _ = h.record("read-ledger-ahead") }
 func (h *fakeHost) HideBinary(context.Context) error { return h.record("hide-binary") }
 func (h *fakeHost) PrepareImages(context.Context) error {
 	return h.record("prepare-images")
