@@ -236,6 +236,7 @@ classify() {
 		scripts/release-ref.sh | scripts/release-contents.sh | scripts/plan-release.sh | \
 		scripts/run-runner-images.sh | scripts/runner-images/* | \
 		scripts/known-answer-job.sh | scripts/power-log.sh | scripts/power-summary.sh | scripts/verify-changed.sh | scripts/verify-heavy.tsv | scripts/verify-readers.tsv | \
+		scripts/race-shards.sh | scripts/race-shards.tsv | \
 		scripts/knownanswer/testdata/*)
 		known=0
 		;;
