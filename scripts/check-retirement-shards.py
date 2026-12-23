@@ -25,6 +25,7 @@ ROLE_SHARDS = {
     'retirement-node-settled': 'settled',
     'retirement-parity-basic': 'parity-basic',
     'retirement-parity-network': 'parity-network',
+    'retirement-parity-combined': 'parity-combined',
     'retirement-parity-negative': 'parity-negative',
     'retirement-resume': 'resume',
     'retirement-request-evidence': 'request-evidence',
@@ -37,7 +38,7 @@ ROLE_SHARDS = {
 # settled parser has two batched cases; recovery keeps both passes in one case.
 ROLE_CASES = {'parser': 60, 'routes': 16, 'compatibility': 74,
               'retained': 10, 'recovery': 21, 'settled': 14,
-              'parity-basic': 8, 'parity-network': 8, 'parity-negative': 4, 'resume': 2,
+              'parity-basic': 8, 'parity-network': 4, 'parity-combined': 4, 'parity-negative': 4, 'resume': 2,
               'request-evidence': 12, 'request-collection': 12,
               'request-windows': 13, 'request-cancellation': 17, 'request-retained': 10}
 
