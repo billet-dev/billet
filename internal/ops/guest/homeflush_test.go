@@ -15,6 +15,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/agentguest"
 	"github.com/billet-dev/billet/internal/cli"
@@ -242,14 +244,7 @@ func TestAFreshMountKeepsTheFlusherOut(t *testing.T) {
 		kernel, held := f.k.kernel(), false
 		mountNew := kernel.mountNew
 		kernel.mountNew = func(home agentauth.GuestHome, target string, owner agentguest.HomeOwner) error {
-			short, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
-			defer cancel()
-
-			if unlock, err := f.lock.takeNamed(short, homeFlushLockFile); err == nil {
-				unlock()
-			} else {
-				held = errors.Is(err, errHomeBusy)
-			}
+			held = errors.Is(tryFlushLock(t, f.lock), unix.EWOULDBLOCK)
 
 			if mountErr != nil {
 				return mountErr
@@ -269,11 +264,71 @@ func TestAFreshMountKeepsTheFlusherOut(t *testing.T) {
 			t.Errorf("%s: a flush could begin while the home was being mounted", name)
 		}
 
-		if unlock, err := f.lock.takeNamed(t.Context(), homeFlushLockFile); err != nil {
+		if err := tryFlushLock(t, f.lock); err != nil {
 			t.Errorf("%s: the flush's lock after the mount = %v", name, err)
-		} else {
-			unlock()
 		}
+	}
+}
+
+// tryFlushLock asks for the flush's lock once, waiting for nothing, and lets it go.
+func tryFlushLock(t *testing.T, l homeLock) error {
+	t.Helper()
+
+	file, err := os.OpenFile(filepath.Join(l.dir, homeFlushLockFile), os.O_RDWR, 0)
+	if err != nil {
+		t.Errorf("open the flush's lock: %v", err)
+
+		return err
+	}
+	defer func() { _ = file.Close() }()
+
+	return unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+}
+
+// lateContext is a context whose deadline has passed and which has not been told yet, from
+// its after'th asking on.
+type lateContext struct {
+	context.Context
+	asked, after int
+}
+
+func (c *lateContext) Deadline() (time.Time, bool) {
+	c.asked++
+	if c.asked > c.after {
+		return time.Now().Add(-time.Second), true
+	}
+
+	return time.Now().Add(time.Hour), true
+}
+
+// A LOCK THAT COMES FREE AS ITS ASKER'S DEADLINE PASSES IS NOT TAKEN, though the asker's
+// context has not been told it ended; nor is one asked for after it passed.
+func TestAHomeLockIsNotTakenPastItsAskersDeadline(t *testing.T) {
+	t.Parallel()
+
+	lock := homeLock{dir: filepath.Join(t.TempDir(), "barrier"), uid: uint32(os.Getuid())}
+
+	for _, after := range []int{0, 1} {
+		if unlock, err := lock.takeNamed(&lateContext{Context: t.Context(), after: after}, homeFlushLockFile); !errors.Is(
+			err, errHomeBusy) {
+			t.Errorf("a lock whose asker's deadline passed at its asking %d = %v, want refused", after, err)
+
+			if err == nil {
+				unlock()
+			}
+		}
+	}
+
+	unlock, err := lock.takeNamed(t.Context(), homeFlushLockFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unlock()
+
+	// AND LET GO OF by the one refused.
+	if err := tryFlushLock(t, lock); err != nil {
+		t.Errorf("the lock after it was refused = %v", err)
 	}
 }
 

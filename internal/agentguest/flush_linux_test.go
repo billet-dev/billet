@@ -2,6 +2,7 @@ package agentguest
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -25,6 +26,12 @@ func TestOnlyACephFSHomeIsFlushed(t *testing.T) {
 
 	refused := errors.New("input/output error")
 
+	// WHERE AN OPEN WOULD BE SEEN: a file answers it an error that is not ErrNoHome.
+	file := filepath.Join(filepath.Dir(target), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	for name, tc := range map[string]struct {
 		target  string
 		table   string
@@ -36,7 +43,7 @@ func TestOnlyACephFSHomeIsFlushed(t *testing.T) {
 	}{
 		"a CephFS home":          {table: line("40", target, "ceph"), on: "ceph", opened: true, synced: true},
 		"one that fails to sync": {table: line("40", target, "ceph"), on: "ceph", syncErr: refused, opened: true, synced: true, want: refused},
-		"an EFS home":            {table: line("40", target, "nfs4"), want: ErrNoHome},
+		"an EFS home":            {target: file, table: line("40", file, "nfs4"), want: ErrNoHome},
 		"no mount there":         {table: line("40", target+"/below", "ceph") + line("41", "/", "ext4"), want: ErrNoHome},
 		"another over it":        {table: line("40", target, "ceph") + line("41", target, "tmpfs"), want: ErrNoHome},
 		"CephFS over another":    {table: line("40", target, "tmpfs") + line("41", target, "ceph"), on: "ceph", opened: true, synced: true},

@@ -11,6 +11,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/agentguest"
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/guestcheckout"
 )
 
@@ -39,7 +40,7 @@ func (l homeLock) take(ctx context.Context) (func(), error) { return l.takeNamed
 
 // takeNamed is take of the lock file name beside the home's.
 func (l homeLock) takeNamed(ctx context.Context, name string) (func(), error) {
-	if err := ctx.Err(); err != nil {
+	if err := deadline.Passed(ctx, time.Now()); err != nil {
 		return nil, fmt.Errorf("%w: %w", errHomeBusy, err)
 	}
 
@@ -66,7 +67,7 @@ func (l homeLock) takeNamed(ctx context.Context, name string) (func(), error) {
 		err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
 			// NEVER ONCE CTX HAS ENDED, though the lock came free as it did.
-			if err := ctx.Err(); err != nil {
+			if err := deadline.Passed(ctx, time.Now()); err != nil {
 				_ = unix.Close(fd)
 
 				return nil, fmt.Errorf("%w: %w", errHomeBusy, err)
