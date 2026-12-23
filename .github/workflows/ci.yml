@@ -1201,10 +1201,12 @@ jobs:
     # the one before it, and shape, at 33, was cancelled at the 45-minute limit with every
     # step green (run 51251460646, 2026-12-23). Split a group that outgrows it; never raise
     # the limit. Medians of five green runs of main, 2026-12-22 and 23, a group split since
-    # (roles, app-key, shape, upgrade, parity-network, parity-combined) summed from its
-    # steps in them. scripts/ci_groups_test.go holds this table to the matrix.
+    # (roles, app-key, upgrade, parity-network, parity-combined) summed from its steps in
+    # them, and shape as its first two runs since took. scripts/ci_groups_test.go holds this
+    # table to the matrix.
     #   guard                            24
     #   retirement-parity-basic          23
+    #   shape                            23
     #   policy                           21
     #   retirement-parity-combined       19
     #   roles                            19
@@ -1212,7 +1214,6 @@ jobs:
     #   endpoint                         18
     #   upgrade                          18
     #   retirement-parity-network        16
-    #   shape                            16
     #   retirement-parity-negative       13
     #   retirement-resume                11
     #   retirement-compatibility         10
@@ -1528,6 +1529,11 @@ jobs:
       - name: Prove the host role administers only the cluster its configuration declares
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh ceph-declared-check
+      # Every converge emptied the running node's keyring for about 50 ms, and a refused one
+      # for good, and rbd could not connect to the cluster (#2455). Escalated, as the role is.
+      - name: Prove the host role never writes the node's live Ceph keyring in place
+        if: matrix.group == 'roles'
+        run: scripts/gates/scenario.sh ceph-identity-check
 
       # The PostgreSQL ledger shipped and the role read
       # server.state_dir, which such a config does not have — so every one of
