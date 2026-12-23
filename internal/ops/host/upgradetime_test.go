@@ -75,6 +75,9 @@ func TestAnUpgradeSaysHowLongTheLastOneTook(t *testing.T) {
 			timedRecovery(t, "upgrade-1", day, 60, same)
 			timedRecovery(t, "upgrade-2", day.AddDate(0, 0, 1), 60, func(j *hostupgrade.Journal) { j.Step = "later" })
 		}, want: []string{"1 earlier upgrade(s) here could not be read", "took 1m0s"}},
+		"one whose date cannot be read": {journal: now, stage: func(t *testing.T) {
+			timedRecovery(t, "upgrade-1", day, 60, func(j *hostupgrade.Journal) { j.UpdatedAt = "yesterday" })
+		}, want: []string{"1 earlier upgrade(s) here could not be read", "not known: no earlier upgrade kept here recorded it"}},
 		"a node alone": {stage: func(t *testing.T) { timedRecovery(t, "upgrade-1", day, 60, same) }, not: []string{"control plane", "took"}},
 	} {
 		t.Run(name, func(t *testing.T) {
