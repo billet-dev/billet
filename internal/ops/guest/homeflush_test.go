@@ -63,7 +63,7 @@ func TestAFlushUnderWayHoldsOnlyItsOwnLock(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		_, _, err := f.once(context.Background())
+		_, _, err := f.once(t.Context())
 		done <- err
 	}()
 

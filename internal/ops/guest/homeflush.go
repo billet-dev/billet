@@ -58,7 +58,7 @@ type homeFlusher struct {
 // THE JOURNAL IS READ UNDER THE FLUSH'S LOCK, which the barrier takes after its journal says
 // it began (barrierHome.Flushed): so either the barrier waits for this flush, or this flush
 // sees the barrier and never opens the home.
-func (f *homeFlusher) once(ctx context.Context) (asked bool, took time.Duration, err error) {
+func (f *homeFlusher) once(ctx context.Context) (bool, time.Duration, error) {
 	lockCtx, cancel := context.WithTimeout(ctx, homeFlushLockWait)
 	defer cancel()
 
