@@ -1734,11 +1734,13 @@ func requestsOf(r RecordedHosts, host string) int {
 	return 0
 }
 
-// admit says an input connection's view was admitted, as the edge does first on each (#2500).
+// admit says what the edge does first on each input connection, that its view was admitted last (#2500).
 func admit(t *testing.T, input net.Conn) {
 	t.Helper()
 
-	if err := writeLiveFrame(input, kindJoin, nil); err != nil {
-		t.Fatal(err)
+	for _, kind := range []byte{kindHold, kindJoin} {
+		if err := writeLiveFrame(input, kind, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

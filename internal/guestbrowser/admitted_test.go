@@ -15,7 +15,15 @@ import (
 func TestAViewNeverAdmittedLeavesTheInputWhereItWas(t *testing.T) {
 	t.Parallel()
 
-	for name, gone := range map[string]time.Duration{"at once": 0, "as its wait ends": admitWait - time.Millisecond} {
+	for name, c := range map[string]struct {
+		first []byte
+		gone  time.Duration
+	}{
+		"at once":                         {},
+		"as an older edge's wait ends":    {gone: admitWait - time.Millisecond},
+		"long after, told to wait for it": {first: frameBytes(kindHold, nil), gone: 10 * admitWait},
+		"with only half of that said":     {first: frameBytes(kindHold, nil)[:3], gone: 10 * admitWait},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -51,7 +59,13 @@ func TestAViewNeverAdmittedLeavesTheInputWhereItWas(t *testing.T) {
 					h.dispatch(ctx, holder, target, method, params)
 				}
 
-				time.Sleep(gone)
+				if c.first != nil {
+					if _, err := node.Write(c.first); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				time.Sleep(c.gone)
 				synctest.Wait()
 				typed("while-it-waited")
 
@@ -81,11 +95,12 @@ func TestAnAdmittedViewTakesTheInput(t *testing.T) {
 	t.Parallel()
 
 	for name, c := range map[string]struct {
+		// first is what the connection's other end sends, and wait how long it says nothing instead.
 		first  []byte
 		wait   time.Duration
 		chosen string
 	}{
-		"the edge's word":            {first: frameBytes(kindJoin, nil)},
+		"the edge's word":            {first: slices.Concat(frameBytes(kindHold, nil), frameBytes(kindJoin, nil))},
 		"an older edge's viewer":     {first: frameBytes(kindSelect, []byte(`{"id":"T2"}`)), chosen: "T2"},
 		"an older edge, saying none": {wait: admitWait},
 	} {
