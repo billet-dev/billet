@@ -1285,10 +1285,27 @@ func TestAViewWhoseRecordFailedSaysWhatEndedAroundIt(t *testing.T) {
 	for name, c := range map[string]struct {
 		turn func(vr *viewRig, stop context.CancelFunc)
 		want int
+		// err is the ledger's answer, when it gave one.
+		err error
 	}{
-		"the edge stopping":    {func(_ *viewRig, stop context.CancelFunc) { stop() }, websocket.CloseGoingAway},
-		"its grant ended":      {func(vr *viewRig, _ context.CancelFunc) { vr.srv.views.held.end("v1") }, websocket.CloseAuthorisationEnded},
-		"its session stopping": {func(vr *viewRig, _ context.CancelFunc) { vr.views.stop() }, websocket.CloseMoved},
+		"the edge stopping":    {func(_ *viewRig, stop context.CancelFunc) { stop() }, websocket.CloseGoingAway, nil},
+		"its grant ended":      {func(vr *viewRig, _ context.CancelFunc) { vr.srv.views.held.end("v1") }, websocket.CloseAuthorisationEnded, nil},
+		"its session stopping": {func(vr *viewRig, _ context.CancelFunc) { vr.views.stop() }, websocket.CloseMoved, nil},
+		// ITS TOKEN SEEN GONE FIRST, its stream's own word yet to come.
+		"its session over, its grant ended first": {func(vr *viewRig, _ context.CancelFunc) {
+			vr.views.mu.Lock()
+			vr.views.sessionOver = true
+			vr.views.mu.Unlock()
+			vr.srv.views.held.end("v1")
+		}, websocket.CloseMoved, nil},
+		"its session over, its token gone from the ledger first": {func(vr *viewRig, _ context.CancelFunc) {
+			vr.views.mu.Lock()
+			vr.views.sessionOver = true
+			vr.views.mu.Unlock()
+		}, websocket.CloseMoved, ErrViewEnded},
+		"the ledger's word that it moved, its grant ended first": {func(vr *viewRig, _ context.CancelFunc) {
+			vr.srv.views.held.end("v1")
+		}, websocket.CloseMoved, ErrViewMoved},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1299,6 +1316,10 @@ func TestAViewWhoseRecordFailedSaysWhatEndedAroundIt(t *testing.T) {
 			vr := newViewRigIn(t, base, false)
 			vr.views.life, vr.views.stop = context.WithCancel(base)
 			vr.views.markErr = errors.New("the ledger did not answer")
+			if c.err != nil {
+				vr.views.markErr = c.err
+			}
+
 			vr.views.markHook = func() { c.turn(vr, stop) }
 
 			s, err := vr.open(t, viewToken)

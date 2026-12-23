@@ -63,6 +63,9 @@ var hookEvents = map[string]bool{
 	"Fetch.requestPaused": true,
 	"Fetch.authRequired":  true,
 	"Page.frameDetached":  true,
+	// Chrome's windows about accounts (#2452).
+	"FedCm.dialogShown":  true,
+	"FedCm.dialogClosed": true,
 }
 
 // cdpCaller is what the engine asks Chrome through: a command in a session ("" is the

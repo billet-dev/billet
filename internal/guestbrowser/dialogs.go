@@ -91,7 +91,7 @@ func (h *hub) dialogClosed(session string) {
 	h.tellDialogLocked()
 }
 
-// toldDialog is a dialog or a sign-in as a viewer is told it.
+// toldDialog is a dialog, a sign-in or a choice of account as a viewer is told it.
 type toldDialog struct {
 	Page    string `json:"page"`
 	ID      uint64 `json:"id"`
@@ -101,6 +101,8 @@ type toldDialog struct {
 	Text    string `json:"text"`
 	// Again is a sign-in whose last answer the site refused.
 	Again bool `json:"again,omitempty"`
+	// Accounts are those a person is asked to choose from.
+	Accounts []toldAccount `json:"accounts,omitempty"`
 }
 
 // dialogJSONLocked is the watched page's open dialog as a viewer is told it, or {"dialog": null}.
@@ -116,6 +118,8 @@ func (h *hub) dialogJSONLocked() []byte {
 		} else if a := h.signInLocked(p.target); a != nil {
 			// A SCRIPT'S DIALOG COMES FIRST: until it is answered its page runs nothing.
 			out.Dialog = a.told(p.target)
+		} else if a := h.accounts[p.session]; a != nil {
+			out.Dialog = a.told(p)
 		}
 	}
 
@@ -147,6 +151,9 @@ type dialogAnswer struct {
 
 	User     string `json:"user"`
 	Password string `json:"password"`
+
+	// Account is the account chosen, by its At.
+	Account *int `json:"account"`
 }
 
 // String keeps what a person typed out of anything that renders an answer.
@@ -169,7 +176,7 @@ func (h *hub) answerDialog(ctx context.Context, v *viewer, payload []byte) {
 	h.lockInput()
 	defer h.unlockInput()
 
-	if h.answerSignIn(ctx, v, a) {
+	if h.answerSignIn(ctx, v, a) || h.answerAccounts(ctx, v, a) {
 		return
 	}
 

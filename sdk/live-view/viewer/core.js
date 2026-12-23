@@ -889,6 +889,9 @@ const DIALOGS = Object.freeze({
   beforeunload: { ok: "Leave", cancel: "Stay" },
   // A site's own HTTP sign-in, which is no script's: the engine takes it from Chrome.
   signin: { ok: "Sign in", cancel: "Cancel" },
+  // Chrome's own choice of an account to sign in with, and a provider's refusal of the one chosen.
+  accounts: { ok: "", cancel: "Cancel" },
+  accounterror: { ok: "OK", cancel: "" },
 });
 
 // readDialog is the dialog a report says the page has open, as it is shown, or null for none or
@@ -922,10 +925,23 @@ export function readDialog(v) {
       /^http:/i.test(d.url) ? "Your connection to this site is not private." : "",
     ].filter(Boolean).join(" ");
   }
+  const accounts = d.type === "accounts" ? readAccounts(d.accounts) : [];
+  if (d.type === "accounts") {
+    from = "Choose an account";
+    // WHAT CHOOSING A NEW ONE GIVES AWAY is said before it is chosen, as Chrome's own window says it.
+    const by = [...new Set(accounts.filter((a) => a.fresh).map((a) => a.provider))].join(", ");
+    message += by ? `\n\nWith an account you have not used here before, ${by} shares your name, email address and profile picture with this site.` : "";
+    if (accounts.length === 0) {
+      message += "\n\nNone of the accounts can be shown here.";
+    }
+  } else if (d.type === "accounterror") {
+    from = "The sign-in did not work";
+  }
   return {
     page: d.page,
     id: d.id,
     type: d.type,
+    accounts,
     from,
     message,
     text: d.type === "prompt" ? String(d.text ?? "") : null,
@@ -934,11 +950,24 @@ export function readDialog(v) {
   };
 }
 
+// readAccounts are the accounts a report offers, each by its place among Chrome's.
+function readAccounts(v) {
+  return (Array.isArray(v) ? v : []).filter((a) => a && Number.isSafeInteger(a.at) && a.at >= 0).map((a) => {
+    const name = String(a.name ?? "");
+    const email = String(a.email ?? "");
+    return { at: a.at, name: name || email || `Account ${a.at + 1}`, email: name ? email : "", provider: String(a.provider ?? ""),
+      fresh: a.new === true };
+  });
+}
+
 // signInTooLong says whether a user name or a password is more than an answer carries.
 export const signInTooLong = (v) => encoder.encode(v).length > MAX_SIGN_IN;
 
 // answerFrame is a person's answer to dialog, or null for one too long to send.
-export function answerFrame(dialog, accept, text, user = "", password = "") {
+export function answerFrame(dialog, accept, text, user = "", password = "", account = null) {
+  if (account !== null) {
+    return encodeFrame(KIND.answer, { page: dialog.page, id: dialog.id, accept, text: "", account });
+  }
   if (dialog.signin) {
     const given = accept ? { user, password } : { user: "", password: "" };
     if (Object.values(given).some(signInTooLong)) {
