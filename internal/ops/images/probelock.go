@@ -45,8 +45,8 @@ import (
 // act, and the act is then done to another verification's live probe (#2421). So the
 // exclusion between two verifications of this billet is a second lock, vms, in the
 // jailer's chroot base, beside the microVMs it protects and taken first: nothing that
-// replaces the lock directory touches it, and replacing the chroot base takes the
-// probe with it. The first lock stays for a billet before it, which takes that one alone.
+// replaces the lock directory touches it (unless a configuration puts the chroot base
+// inside that directory), and replacing the chroot base takes the probe with it. The first lock stays for a billet before it, which takes that one alone.
 type probeLock struct {
 	file *os.File
 	path string
@@ -82,16 +82,7 @@ func takeProbeLock(dir, chrootBase, deployment string) (*probeLock, error) {
 		return nil, fmt.Errorf("billet images verify: refusing to lock: %w", err)
 	}
 
-	if chrootBase == "" {
-		return nil, errors.New("billet images verify: refusing to lock: the node names no chroot base")
-	}
-
-	// THE CHROOT BASE'S OWN MODE, the provider's, should this be what makes it.
-	if err := os.MkdirAll(chrootBase, 0o700); err != nil {
-		return nil, fmt.Errorf("billet images verify: make the chroot base %s: %w", chrootBase, err)
-	}
-
-	vms, err := takeNamedLock(filepath.Join(chrootBase, ".billet-imageverify-"+deployment+".lock"))
+	vms, err := takeVMsLock(chrootBase, deployment)
 	if err != nil {
 		return nil, err
 	}
@@ -104,6 +95,25 @@ func takeProbeLock(dir, chrootBase, deployment string) (*probeLock, error) {
 	lock.vms = vms
 
 	return lock, nil
+}
+
+// vmsLockPath is the one spelling of the path of the lock beside the microVMs.
+func vmsLockPath(chrootBase, deployment string) string {
+	return filepath.Join(chrootBase, ".billet-imageverify-"+deployment+".lock")
+}
+
+// takeVMsLock takes the lock beside the microVMs, making their directory where it is missing.
+func takeVMsLock(chrootBase, deployment string) (*probeLock, error) {
+	if chrootBase == "" {
+		return nil, errors.New("billet images verify: refusing to lock: the node names no chroot base")
+	}
+
+	// THE CHROOT BASE'S OWN MODE, the provider's, should this be what makes it.
+	if err := os.MkdirAll(chrootBase, 0o700); err != nil {
+		return nil, fmt.Errorf("billet images verify: make the chroot base %s: %w", chrootBase, err)
+	}
+
+	return takeNamedLock(vmsLockPath(chrootBase, deployment))
 }
 
 // takeNamedLock takes the lock at path, and holds it only once path still leads to it.
@@ -207,6 +217,18 @@ func (l *probeLock) named() error {
 	}
 
 	return nil
+}
+
+// kept is whether both locks' names still lead to what this verification holds, taking
+// nothing again: what a failure may be said to be the image's by.
+func (l *probeLock) kept() error {
+	if l.vms != nil {
+		if err := l.vms.named(); err != nil {
+			return err
+		}
+	}
+
+	return l.named()
 }
 
 // hold makes sure this verification holds the lock its name leads to before an

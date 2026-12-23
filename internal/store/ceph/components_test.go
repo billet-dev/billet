@@ -16,7 +16,7 @@ func TestACompletedGenerationRecordsItsComponentsSorted(t *testing.T) {
 		"2.336.0", "", "7", &GenerationComponents{
 			LeftOut:   []string{"google-chrome", "android-sdk"},
 			Installed: map[string]string{"google-chrome": "155.0.8059.84"},
-		}, importAt)
+		}, "", importAt)
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestAGenerationWhoseComponentsCannotBeRecordedIsWithdrawn(t *testing.T) {
 
 	_, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64",
 		"2.336.0", "vmlinux-6.1.155-ea1d42638d13", "7",
-		&GenerationComponents{LeftOut: []string{"codeql"}}, importAt)
+		&GenerationComponents{LeftOut: []string{"codeql"}}, "", importAt)
 	if err == nil || !strings.Contains(err.Error(), "its components could not be recorded") {
 		t.Fatalf("got %v, want the import refused for its components", err)
 	}
@@ -88,7 +88,7 @@ func TestAComponentsRecordIsRefusedUnlessItReadsBackAsItself(t *testing.T) {
 			f := &importFake{device: device}
 
 			_, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64",
-				raw, "x86_64", "2.336.0", "", "7", &tc.record, importAt)
+				raw, "x86_64", "2.336.0", "", "7", &tc.record, "", importAt)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want a refusal containing %q", err, tc.want)
 			}
@@ -524,7 +524,7 @@ func TestACompletedGenerationRecordsItsChromeDigestBesideItsComponents(t *testin
 			LeftOut:   []string{"google-chrome"},
 			Installed: map[string]string{"google-chrome": "155.0.8059.84"},
 			Chrome:    testChromeDigest,
-		}, importAt)
+		}, "", importAt)
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}
@@ -548,7 +548,7 @@ func TestACompletedGenerationRecordsItsChromeDigestBesideItsComponents(t *testin
 	f = &importFake{device: device}
 
 	if _, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64",
-		"2.336.0", "", "7", &GenerationComponents{LeftOut: []string{"google-chrome"}}, importAt); err != nil {
+		"2.336.0", "", "7", &GenerationComponents{LeftOut: []string{"google-chrome"}}, "", importAt); err != nil {
 		t.Fatalf("import: %v", err)
 	}
 
@@ -573,7 +573,7 @@ func TestAGenerationWhoseChromeDigestCannotBeRecordedIsWithdrawn(t *testing.T) {
 	_, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64",
 		"2.336.0", "vmlinux-6.1.155-ea1d42638d13", "7",
 		&GenerationComponents{LeftOut: []string{"google-chrome"}, Installed: map[string]string{"google-chrome": "1"},
-			Chrome: testChromeDigest}, importAt)
+			Chrome: testChromeDigest}, "", importAt)
 	if err == nil || !strings.Contains(err.Error(), "its Chrome digest could not be recorded") {
 		t.Fatalf("got %v, want the import refused for its digest", err)
 	}
@@ -609,7 +609,7 @@ func TestAChromeDigestThatIsNotOneIsRefusedBeforeTheCluster(t *testing.T) {
 			f := &importFake{device: device}
 
 			_, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64",
-				raw, "x86_64", "2.336.0", "", "7", &c.record, importAt)
+				raw, "x86_64", "2.336.0", "", "7", &c.record, "", importAt)
 			if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), c.record.Chrome) {
 				t.Fatalf("got %v, want the digest refused, quoting nothing of it", err)
 			}
@@ -632,7 +632,7 @@ func TestACompletedGenerationRecordsItsRefusedChromeDigestApart(t *testing.T) {
 	f := &importFake{device: device}
 
 	gen, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64",
-		"2.336.0", "", "7", &refused, importAt)
+		"2.336.0", "", "7", &refused, "", importAt)
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}
@@ -656,7 +656,7 @@ func TestACompletedGenerationRecordsItsRefusedChromeDigestApart(t *testing.T) {
 	f = &importFake{device: device, failMetaSetKey: ChromeRefusedKey + "." + generation}
 
 	_, err = importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64",
-		"2.336.0", "vmlinux-6.1.155-ea1d42638d13", "7", &refused, importAt)
+		"2.336.0", "vmlinux-6.1.155-ea1d42638d13", "7", &refused, "", importAt)
 	if err == nil || !strings.Contains(err.Error(), "its Chrome digest's refusal could not be recorded") {
 		t.Fatalf("got %v, want the import refused for its refusal", err)
 	}
@@ -688,7 +688,7 @@ func TestARefusedChromeDigestIsRefusedWhereItCannotBe(t *testing.T) {
 			f := &importFake{device: device}
 
 			_, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64",
-				raw, "x86_64", "2.336.0", "", "7", &c.record, importAt)
+				raw, "x86_64", "2.336.0", "", "7", &c.record, "", importAt)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("got %v, want the record refused: %s", err, c.want)
 			}

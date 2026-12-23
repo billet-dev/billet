@@ -235,10 +235,10 @@ func TestTheVerifyCommandAsksWhetherItStillHoldsTheLock(t *testing.T) {
 				acts = append(acts, "destroyProbe")
 			case isIdent(n.Fun, "verifyGuestImage"):
 				acts = append(acts, "verifyGuestImage")
-				// AND WHETHER IT KEPT IT, lock.named, which hold taking the name again would hide (#2397).
+				// AND WHETHER IT KEPT IT, lock.kept, which hold taking the name again would hide (#2397).
 				kept, ok := n.Args[len(n.Args)-1].(*ast.SelectorExpr)
 				handed = len(n.Args) == 11 && isHold(n.Args[9]) && ok && isIdent(kept.X, "lock") &&
-					kept.Sel.Name == "named"
+					kept.Sel.Name == "kept"
 			default:
 				if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "RecordVerification" {
 					acts = append(acts, "RecordVerification")

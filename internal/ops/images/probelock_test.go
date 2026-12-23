@@ -259,7 +259,7 @@ func TestAProbeLockWhoseNameMovedIsTakenAgainUnlessAnotherHoldsIt(t *testing.T) 
 			t.Errorf("the descriptor the re-take replaced is still open (%v), holding a lock on a file nobody can name", err)
 		}
 
-		if second, err := takeProbeLock(dir, besideVMs(dir), nodeDeployment); err == nil {
+		if second, err := takeNamedLock(probeLockPath(dir, nodeDeployment)); !errors.Is(err, errProbeLockContended) {
 			if err := second.release(); err != nil {
 				t.Errorf("release: %v", err)
 			}
@@ -526,8 +526,15 @@ func TestTheLockBesideTheMicroVMsIsHeldOrLetGo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := lock.hold(); err == nil || !strings.Contains(err.Error(), "was removed while this verification held it") {
-		t.Errorf("hold() over a removed chroot base = %v, want the removal named", err)
+	// THE LOCK DIRECTORY'S IS STILL ITS OWN, so only the other can say so.
+	if err := lock.named(); err != nil {
+		t.Fatal(err)
+	}
+
+	for what, err := range map[string]error{"hold": lock.hold(), "kept": lock.kept()} {
+		if err == nil || !strings.Contains(err.Error(), "was removed while this verification held it") {
+			t.Errorf("%s() over a removed chroot base = %v, want the removal named", what, err)
+		}
 	}
 
 	if err := lock.release(); err != nil {

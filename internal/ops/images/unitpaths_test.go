@@ -54,13 +54,20 @@ func TestRefreshPathsNameWhatThePullTouches(t *testing.T) {
 		dirs["server"]:                  unitpath.Write,
 	}
 
-	var probe unitpath.Need
+	var probe, beside unitpath.Need
 
 	for _, n := range needs {
 		if n.Access == unitpath.Lock && strings.HasPrefix(n.Path, dirs["locks"]) {
 			if filepath.Base(n.Path) != "ceph-generation-maps.lock" {
 				probe = n
 			}
+
+			continue
+		}
+
+		// THE LOCK BESIDE THE MICROVMS, named for that identity too, and exercised below.
+		if n.Access == unitpath.Lock && filepath.Dir(n.Path) == dirs["jailer"] {
+			beside = n
 
 			continue
 		}
@@ -77,8 +84,31 @@ func TestRefreshPathsNameWhatThePullTouches(t *testing.T) {
 	}
 
 	// THE PROBE'S LOCK IS NAMED FOR AN IDENTITY NOT YET MINTED, and says so.
-	if probe.Unknown == "" || probe.Take == nil {
-		t.Fatalf("the probe lock of a host with no identity is not reported unknown: %+v", probe)
+	for _, n := range []unitpath.Need{probe, beside} {
+		if n.Unknown == "" || n.Take == nil {
+			t.Fatalf("a probe lock of a host with no identity is not reported unknown: %+v", n)
+		}
+	}
+
+	// AN ABSENT CHROOT BASE IS CREATED, as the firecracker provider creates it
+	// (0700) before the probe boots, so a fresh custom one is not a refusal.
+	if _, err := os.Stat(dirs["jailer"]); !os.IsNotExist(err) {
+		t.Fatalf("the chroot base exists before it is exercised (%v)", err)
+	}
+
+	for _, n := range needs {
+		if n.Path != dirs["jailer"] {
+			continue
+		}
+
+		if _, err := unitpath.Exercise(t.Context(), n, ""); err != nil {
+			t.Fatalf("an absent chroot base was refused: %v", err)
+		}
+
+		info, err := os.Stat(dirs["jailer"])
+		if err != nil || info.Mode().Perm() != 0o700 {
+			t.Errorf("the chroot base was made %v (%v), want the jailer's 0700", info.Mode().Perm(), err)
+		}
 	}
 
 	for _, n := range needs {
@@ -106,28 +136,10 @@ func TestRefreshPathsNameWhatThePullTouches(t *testing.T) {
 		t.Errorf("the generation-map lock was not taken where it is declared: %v", err)
 	}
 
-	// AN ABSENT CHROOT BASE IS CREATED, as the firecracker provider creates it
-	// (0700) before the probe boots, so a fresh custom one is not a refusal.
-	for _, n := range needs {
-		if n.Path != dirs["jailer"] {
-			continue
-		}
-
-		if _, err := unitpath.Exercise(t.Context(), n, ""); err != nil {
-			t.Fatalf("an absent chroot base was refused: %v", err)
-		}
-
-		info, err := os.Stat(dirs["jailer"])
-		if err != nil || info.Mode().Perm() != 0o700 {
-			t.Errorf("the chroot base was made %v (%v), want the jailer's 0700", info.Mode().Perm(), err)
-		}
-	}
-
 	// THE EXERCISE MINTED THE IDENTITY WHERE THE VERIFICATION DOES, and the
 	// lock it then took is the file the declaration now names.
 	for _, n := range RefreshPaths(processEnv(), cfg, cfgPath) {
-		if n.Access != unitpath.Lock || !strings.HasPrefix(n.Path, dirs["locks"]) ||
-			filepath.Base(n.Path) == "ceph-generation-maps.lock" {
+		if n.Access != unitpath.Lock || !strings.Contains(filepath.Base(n.Path), "billet-imageverify-") {
 			continue
 		}
 

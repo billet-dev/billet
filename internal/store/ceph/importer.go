@@ -62,17 +62,19 @@ func (c *Client) ImportGeneration(
 	}
 
 	return c.ImportCompletedGeneration(ctx, image, rawPath, machine, runnerVersion, kernel,
-		guestContract, nil, now)
+		guestContract, nil, "", now)
 }
 
 // ImportCompletedGeneration is ImportGeneration for an image that left components
 // out: it records what it left out and what was installed (components) beside the
 // generation's other metadata, inside the same lock. A nil components is an image
-// that left nothing out, and records nothing.
+// that left nothing out, and records nothing. owedBy is the node that is to verify the
+// generation next (OwedKey), empty for none.
 func (c *Client) ImportCompletedGeneration(
 	ctx context.Context,
 	image, rawPath, machine, runnerVersion, kernel, guestContract string,
 	components *GenerationComponents,
+	owedBy string,
 	now time.Time,
 ) (string, error) {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
@@ -83,7 +85,7 @@ func (c *Client) ImportCompletedGeneration(
 	}
 
 	return c.importSnapshot(ctx, GenerationPrefix, image, rawPath, machine, runnerVersion, kernel,
-		guestContract, components, "", now)
+		guestContract, components, "", owedBy, now)
 }
 
 // ImportCompletionRoot imports an image as it was published as a completion root
@@ -107,7 +109,7 @@ func (c *Client) ImportCompletionRoot(
 	}
 
 	return c.importSnapshot(ctx, CompletionRootPrefix, image, rawPath, machine, runnerVersion, kernel,
-		guestContract, nil, owner, now)
+		guestContract, nil, owner, "", now)
 }
 
 // reserveCompletionRoot refuses a completion-root name that a snapshot or an owner
@@ -167,7 +169,7 @@ func (c *Client) importSnapshot( //nolint:nonamedreturns // the deferred unmap r
 	ctx context.Context,
 	prefix, image, rawPath, machine, runnerVersion, kernel, guestContract string,
 	components *GenerationComponents,
-	owner string,
+	owner, owedBy string,
 	now time.Time,
 ) (generation string, err error) {
 	if strings.TrimSpace(machine) == "" {
@@ -371,6 +373,19 @@ func (c *Client) importSnapshot( //nolint:nonamedreturns // the deferred unmap r
 	}
 
 	recorded = append(recorded, ArchKey)
+
+	// AND THE VERIFICATION IT IS OWED (#2416), so an import interrupted at any moment after
+	// the snapshot exists leaves the next refresh something to find.
+	if owedBy != "" {
+		recorded = append(recorded, OwedKey)
+
+		if err := c.setGenerationMeta(ctx, OwedKey, image, generation, owedBy); err != nil {
+			c.removeGenerationMetadata(context.WithoutCancel(ctx), image, generation, recorded...)
+
+			return "", fmt.Errorf("ceph: %s@%s was not made, because the verification it is owed "+
+				"could not be recorded: %w", image, generation, err)
+		}
+	}
 
 	if _, err := c.rbdCmd(ctx, false, "-p", c.cfg.ImagePool, "snap", "create",
 		image+"@"+generation); err != nil {

@@ -63,6 +63,7 @@ type generationPublisher interface {
 		ctx context.Context,
 		image, rawPath, machine, runnerVersion, kernel, guestContract string,
 		components *ceph.GenerationComponents,
+		owedBy string,
 		now time.Time,
 	) (string, error)
 	ImportCompletionRoot(
@@ -583,8 +584,15 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 
 	fmt.Fprintf(env.Stdout, "importing %s into %s/%s\n", filepath.Base(raw), cfg.Node.Ceph.ImagePool, image)
 
+	// A VERIFICATION OWED FROM BEFORE THE GENERATION EXISTS (#2416): one that ends here without
+	// the image's own verdict is run by this node's next refresh.
+	owedBy := ""
+	if *verify {
+		owedBy = cfg.Node.Name
+	}
+
 	generation, err := store.ImportCompletedGeneration(ctx, image, raw, manifest.Arch,
-		manifest.RunnerVersion, kernelFileName(manifest), manifest.GuestContract, components, time.Now())
+		manifest.RunnerVersion, kernelFileName(manifest), manifest.GuestContract, components, owedBy, time.Now())
 	if err != nil {
 		return err
 	}

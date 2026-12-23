@@ -930,7 +930,7 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	// not ours to destroy". This command cleans up its own, below and on the way out.
 	// THE PROBE'S OWN IDENTITY, which the node's sweep leaves, its root disks' discards recorded
 	// for the node's deployment, whose purge deletes them (#1518).
-	prov, err := app.NewProbeProvider(cfg, probeDeployment(deployment), deployment)
+	prov, err := newVerifyProvider(cfg, probeDeployment(deployment), deployment)
 	if err != nil {
 		return err
 	}
@@ -993,7 +993,11 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	if err := verifyGuestImage(ctx, env, prov, cfg.Node.Firecracker.Bridge,
-		cfg.Node.Firecracker.ImageVerifyPort, rest, lease, disk, *wait, lock.hold, lock.named); err != nil {
+		cfg.Node.Firecracker.ImageVerifyPort, rest, lease, disk, *wait, lock.hold, lock.kept); err != nil {
+		if *record {
+			err = errors.Join(err, settleFailedVerification(ctx, cfg, rest, err))
+		}
+
 		return err
 	}
 
@@ -1093,6 +1097,41 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	return nil
+}
+
+// newVerifyProvider builds the provider a verification boots through, a seam for a test.
+var newVerifyProvider = app.NewProbeProvider
+
+// verificationDebts is where what a generation is owed is forgotten.
+type verificationDebts interface {
+	ForgiveVerification(ctx context.Context, image, generation string) error
+}
+
+// openVerificationDebts opens it, a seam for a test.
+var openVerificationDebts = func(cfg *config.Config) (verificationDebts, error) {
+	return ceph.New(*cfg.Node.Ceph)
+}
+
+// settleFailedVerification forgets that image@generation is owed a verification (#2416) where
+// verdict is the image's own failure, so no refresh boots it again; anything else, a command
+// cancelled as it launched among them, says nothing of the image and leaves it owed.
+func settleFailedVerification(ctx context.Context, cfg *config.Config, exact string, verdict error) error {
+	if !errors.Is(verdict, errImageFailed) || provider.IsStoreElsewhere(verdict) || ctx.Err() != nil {
+		return nil
+	}
+
+	store, err := openVerificationDebts(cfg)
+	if err != nil {
+		return err
+	}
+
+	if ctx, err = pinTo(ctx, store); err != nil {
+		return fmt.Errorf("billet images verify: %w", err)
+	}
+
+	image, generation, _ := strings.Cut(exact, "@")
+
+	return store.ForgiveVerification(ctx, image, generation)
 }
 
 // verifyDiskFallback is the probe's root disk when neither --disk nor a tier

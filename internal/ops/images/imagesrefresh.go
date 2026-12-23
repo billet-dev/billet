@@ -24,6 +24,7 @@ import (
 // — and that is observable only if a test can supply the answer.
 type refreshStore interface {
 	NewestGeneration(ctx context.Context, image string) (ceph.Generation, bool, error)
+	OwedVerification(ctx context.Context, image, contract, node string) (ceph.Generation, bool, error)
 	componentsReader
 }
 
@@ -40,6 +41,9 @@ var (
 	}
 	refreshPull = func(ctx context.Context, env cli.Env, cfgPath, image string) error {
 		return cmdImagesPull(ctx, env, []string{"--config", cfgPath, "--verify", image})
+	}
+	refreshVerify = func(ctx context.Context, env cli.Env, cfgPath, exact string) error {
+		return cmdImagesVerify(ctx, env, []string{"--config", cfgPath, exact})
 	}
 	refreshReap = func(ctx context.Context, env cli.Env, cfgPath, image string, keep int) error {
 		return cmdImagesReap(ctx, env, []string{"--config", cfgPath, "--keep", strconv.Itoa(keep),
@@ -216,6 +220,12 @@ func refreshFirecrackerImages(ctx context.Context, env cli.Env, cfg *config.Conf
 		// alias, exactly as `images pull` with no argument already does.
 		image, _, _ := strings.Cut(configured, "@")
 
+		// WHAT AN INTERRUPTED REFRESH LEFT UNVERIFIED FIRST (#2416): nothing newer is due while it
+		// is the newest imported, so nothing else would ever verify it.
+		if err := payVerification(ctx, env, store, cfg, cfgPath, image, accepted, dryRun); err != nil {
+			problems = append(problems, err)
+		}
+
 		due, why, err := refreshDue(ctx, store, image, manifest, accepted)
 		if err != nil {
 			problems = append(problems, err)
@@ -254,6 +264,54 @@ func refreshFirecrackerImages(ctx context.Context, env cli.Env, cfg *config.Conf
 	}
 
 	return errors.Join(problems...)
+}
+
+// payVerification runs the verification this node owes image: one it imported a generation for
+// and never had an answer from. What it left out and this deployment accepts is not verified,
+// since a pull replaces it (refreshDue), and one another verification here keeps out waits.
+func payVerification(ctx context.Context, env cli.Env, store refreshStore, cfg *config.Config,
+	cfgPath, image string, accepted []config.ImageComponent, dryRun bool,
+) error {
+	owed, found, err := store.OwedVerification(ctx, image, firecracker.GuestContract, cfg.Node.Name)
+	if err != nil {
+		return fmt.Errorf("refresh %s: %w", image, err)
+	}
+
+	if !found {
+		return nil
+	}
+
+	record, recorded, err := store.Components(ctx, image, owed.Name)
+	if err != nil {
+		return fmt.Errorf("refresh %s: %w", image, err)
+	}
+
+	if missing, unaccepted := completionGap(record, recorded, accepted); len(missing) > 0 || len(unaccepted) > 0 {
+		return nil
+	}
+
+	exact := image + "@" + owed.Name
+
+	if dryRun {
+		fmt.Fprintf(env.Stdout, "%-24s would verify %s, which an earlier pull imported and did not verify\n", image, exact)
+
+		return nil
+	}
+
+	fmt.Fprintf(env.Stdout, "%-24s verifying %s, which an earlier pull imported and did not verify\n", image, exact)
+
+	err = refreshVerify(ctx, env, cfgPath, exact)
+	if errors.Is(err, errProbeLockContended) {
+		fmt.Fprintf(env.Stdout, "%-24s left for the next refresh: another verification is running here\n", image)
+
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("refresh %s: verify %s: %w", image, exact, err)
+	}
+
+	return nil
 }
 
 // refreshDue decides whether the channel's image is newer than the newest
