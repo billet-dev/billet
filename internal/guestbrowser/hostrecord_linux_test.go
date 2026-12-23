@@ -31,7 +31,7 @@ func recordingBrowser(t *testing.T) (*browser, *fakeChrome) {
 
 	f := newFakeChrome(t)
 	b := &browser{cdp: f.conn, rec: newHostRecorder()}
-	b.watchCommits()
+	b.watchCommits(t.Context())
 
 	return b, f
 }
@@ -106,6 +106,10 @@ func answeringCDP(t *testing.T, f *fakeChrome, fail map[string]bool) func() []ma
 			id, method := m["id"], m["method"]
 
 			reply := fmt.Sprintf(`{"id":%v,"result":{}}`, id)
+			if method == "Target.attachToTarget" {
+				reply = fmt.Sprintf(`{"id":%v,"result":{"sessionId":"joined"}}`, id)
+			}
+
 			if name, ok := method.(string); ok && fail[name] {
 				reply = fmt.Sprintf(`{"id":%v,"error":{"code":-32000,"message":"refused"}}`, id)
 			}
@@ -207,7 +211,22 @@ func TestARecordingPageWhoseNetworkIsRefusedStillRuns(t *testing.T) {
 
 	e.setupPage(ctx, b, "PS", targetInfo{TargetID: "T", Type: "page"}, true)
 
-	m := methods(t, calls(), "PS")
+	sent := calls()
+
+	// ITS SIGN-INS ARE TAKEN BEFORE IT RUNS, on a session of their own: a page's first document can ask
+	// for one.
+	joins := slices.IndexFunc(sent, func(c map[string]any) bool {
+		return c["method"] == "Fetch.enable" && c["sessionId"] == "joined"
+	})
+	runs := slices.IndexFunc(sent, func(c map[string]any) bool { return c["method"] == "Runtime.runIfWaitingForDebugger" })
+
+	if joins < 0 || runs < joins {
+		t.Fatalf("the page's sign-ins were joined at %d and it was let run at %d", joins, runs)
+	}
+
+	m := methods(t, slices.DeleteFunc(sent, func(c map[string]any) bool {
+		return c["method"] == "Target.attachToTarget" || c["sessionId"] == "joined"
+	}), "PS")
 	if slices.Contains(m, "Target.closeTarget") || !slices.Contains(m, "Runtime.runIfWaitingForDebugger") {
 		t.Errorf("a page whose recording was refused was sent %v; want it let run, never closed", m)
 	}
@@ -218,5 +237,94 @@ func TestARecordingPageWhoseNetworkIsRefusedStillRuns(t *testing.T) {
 
 	if !ready {
 		t.Error("a page whose recording was refused was never made ready")
+	}
+}
+
+// A SIGN-IN SESSION CHROME SAYS IS DETACHED is its page's no longer, so the page is joined again.
+func TestTheEngineHearsASignInSessionGo(t *testing.T) {
+	f := newFakeChrome(t)
+
+	b := &browser{cdp: f.conn, hub: newHub(&fakeCaller{}, quiet()), attached: map[string]string{},
+		ready: map[string]bool{}, waiting: map[string]chan string{}, info: map[string]targetInfo{},
+		order: map[string]uint64{}}
+	b.hub.signIns["T1"] = &signIns{target: "T1", page: "S1", joined: []string{"J1"},
+		taking: []string{"J1"}, replying: map[string]int{}}
+
+	if len(b.hub.signInPages(false)) != 0 {
+		t.Fatal("a page whose sign-ins are taken is to be joined again")
+	}
+
+	// AS IT IS READ, with no events loop running at all.
+	b.watchCommits(t.Context())
+	f.write(t, `{"method":"Target.detachedFromTarget","params":{"sessionId":"J1","targetId":"T1"}}`)
+
+	for deadline := time.Now().Add(10 * time.Second); len(b.hub.signInPages(false)) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a page whose sign-in session went is not joined again")
+		}
+	}
+}
+
+// A DOCUMENT RESTORED FROM HISTORY SHOWS NO SIGN-IN, though its address is the one that asked for it.
+func TestARestoredDocumentShowsNoSignIn(t *testing.T) {
+	for kind, shown := range map[string]bool{"Navigation": true, "BackForwardCacheRestore": false} {
+		f := newFakeChrome(t)
+		h := newHub(&fakeCaller{}, quiet())
+
+		b := &browser{cdp: f.conn, hub: h, attached: map[string]string{}, ready: map[string]bool{},
+			waiting: map[string]chan string{}, info: map[string]targetInfo{}}
+		h.addPage("S1", "T1", "https://a.example/", "")
+		h.signIns["T1"] = &signIns{target: "T1", page: "S1", joined: []string{"J1"}, replying: map[string]int{},
+			asks: []*signIn{{id: 1, main: true, address: "https://a.example/in"}}}
+		b.watchCommits(t.Context())
+
+		f.write(t, fmt.Sprintf(`{"method":"Page.frameNavigated","sessionId":"S1","params":{"type":%q,`+
+			`"frame":{"id":"T1","loaderId":"L2","url":"https://a.example/in"}}}`, kind))
+
+		settled := func() (bool, bool) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+
+			asks := h.signIns["T1"].asks
+
+			return len(asks) == 0 || asks[0].shown, len(asks) == 1
+		}
+
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			done, left := settled()
+			if done && left != shown {
+				t.Errorf("after a %s the sign-in is shown: %v, want %v", kind, left, shown)
+			}
+
+			if done {
+				break
+			}
+
+			if time.Now().After(deadline) {
+				t.Fatalf("a %s changed nothing", kind)
+			}
+		}
+	}
+}
+
+// A SETUP THAT ENDS LATE, its page attached anew meanwhile, takes nothing from the one in its place.
+func TestALateSetupLeavesItsReplacementsSignIns(t *testing.T) {
+	f := &fakeCaller{results: map[string]func(string) string{"Target.attachToTarget": func(string) string {
+		return `{"sessionId":"J2"}`
+	}}}
+	b := &browser{hub: newHub(f, quiet()), attached: map[string]string{"T1": "S2"}}
+
+	for _, page := range []string{"S2", "S1"} {
+		if err := b.joinSignIns(t.Context(), page, "T1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if s := b.hub.signIns["T1"]; s == nil || s.page != "S2" || !slices.Equal(s.taking, []string{"J2"}) {
+		t.Errorf("the page in its place has %+v", s)
+	}
+
+	if n := len(f.of("Target.attachToTarget")); n != 1 {
+		t.Errorf("%d sessions were joined, want the one page's", n)
 	}
 }

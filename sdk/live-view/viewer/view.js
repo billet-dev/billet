@@ -12,6 +12,7 @@
 
 import {
   Arm,
+  fillsField,
   CLICK_SLOP,
   COMMIT_WAIT,
   Clicks,
@@ -28,6 +29,7 @@ import {
   SUBPROTOCOL,
   TOKEN_PROTOCOL,
   answerFrame,
+  signInTooLong,
   buttonName,
   decodeFrame,
   decodeScreen,
@@ -37,6 +39,7 @@ import {
   keyPress,
   kindOf,
   mirrorFor,
+  tapInside,
   modifiers,
   pinchZoom,
   pointerFrame,
@@ -111,10 +114,16 @@ export class LiveView {
     this.dialogFrom = root.querySelector("#dialog-from");
     this.dialogMessage = root.querySelector("#dialog-message");
     this.dialogText = root.querySelector("#dialog-text");
+    this.dialogUser = root.querySelector("#dialog-user");
+    this.dialogPassword = root.querySelector("#dialog-password");
     this.dialogButtons = root.querySelector("#dialog-buttons");
     // dialog is the one the page's script has open, or null: while there is one, nothing a
     // person does here is the page's.
     this.dialog = null;
+    // answered is the dialog this person last answered, and astray whether one they were typing into
+    // went without it: what they go on typing is meant for no page and no other dialog.
+    this.answered = null;
+    this.astray = false;
     // framed says a frame was read: the edge's session frame is taken only as the first.
     this.framed = false;
     this.meta = null;
@@ -129,6 +138,11 @@ export class LiveView {
     // under it is a field shown, so a page that focuses a password field cannot raise a
     // field the platform fills by itself.
     this.arm = new Arm(FOCUS_WAIT);
+    // THE TOUCHES ENDED ON THIS VIEW, as the engine counts them, where the last tap landed (null
+    // for the keyboard button), and what the last focus report said of both (#1347).
+    this.touches = 0;
+    this.tapAt = null;
+    this.focusWord = null;
     this.focusTimer = 0;
     this.drawing = false;
     this.pending = null;
@@ -213,7 +227,9 @@ export class LiveView {
   send(frame) {
     if (frame && this.ws && this.ws.readyState === WebSocket.OPEN && this.held && !this.over) {
       this.ws.send(frame);
+      return true;
     }
+    return false;
   }
 
   sendAll(frames) {
@@ -425,7 +441,12 @@ export class LiveView {
       }
     }
     const at = document.activeElement;
-    const answering = at === this.dialogText || [...this.dialogButtons.children].includes(at);
+    const typing = [this.dialogText, this.dialogUser, this.dialogPassword].includes(at);
+    if (typing && this.answered !== this.dialog) {
+      this.astray = true;
+      at.blur();
+    }
+    const answering = typing || [...this.dialogButtons.children].includes(at);
     this.dialog = dialog;
     this.root.classList.toggle("asking", !!dialog);
     this.showPicture();
@@ -435,10 +456,12 @@ export class LiveView {
     if (!dialog) {
       // NOTHING TYPED OUTLIVES ITS DIALOG.
       this.dialogText.value = "";
+      this.dialogUser.value = "";
+      this.dialogPassword.value = "";
       this.dialogMessage.textContent = "";
       this.dialogButtons.replaceChildren();
       // BACK TO THE PAGE, for a person who was on the dialog and not choosing another page.
-      if (this.held && answering) {
+      if (this.held && answering && !this.astray) {
         this.surface.focus({ preventScroll: true });
       }
       return;
@@ -450,6 +473,11 @@ export class LiveView {
     this.dialogMessage.textContent = dialog.message;
     this.dialogText.hidden = dialog.text === null;
     this.dialogText.value = dialog.text ?? "";
+    // A USER NAME AND A PASSWORD ARE FOR THE SIGN-IN THEY WERE TYPED INTO, and no other's.
+    for (const field of [this.dialogUser, this.dialogPassword]) {
+      field.hidden = !dialog.signin;
+      field.value = "";
+    }
     // EACH DIALOG'S BUTTONS ARE ITS OWN: a press begun on one dialog's never answers the next.
     const button = (words, accept) => {
       const b = document.createElement("button");
@@ -469,14 +497,19 @@ export class LiveView {
   // holdDialog gives the open dialog to a person who may answer, and takes back what one who no
   // longer may had typed.
   holdDialog() {
-    this.dialogText.readOnly = !this.held;
+    for (const field of [this.dialogText, this.dialogUser, this.dialogPassword]) {
+      field.readOnly = !this.held;
+    }
     if (!this.dialog) {
       return;
     }
-    if (this.held && document.activeElement !== this.pagesSelect) {
-      (this.dialog.text === null ? this.dialogButtons.children[this.dialogButtons.children.length - 1] : this.dialogText).focus();
+    if (this.held && !this.astray && document.activeElement !== this.pagesSelect) {
+      const last = this.dialogButtons.children[this.dialogButtons.children.length - 1];
+      (this.dialog.signin ? this.dialogUser : this.dialog.text === null ? last : this.dialogText).focus();
     } else if (!this.held) {
       this.dialogText.value = this.dialog.text ?? "";
+      this.dialogUser.value = "";
+      this.dialogPassword.value = "";
     }
   }
 
@@ -484,7 +517,16 @@ export class LiveView {
   // says it closed.
   answer(dialog, accept) {
     if (dialog === this.dialog) {
-      this.send(answerFrame(dialog, accept, this.dialogText.value));
+      const frame = answerFrame(dialog, accept, this.dialogText.value, this.dialogUser.value, this.dialogPassword.value);
+      if (frame) {
+        this.answered = dialog;
+        this.astray = false;
+        this.send(frame);
+      } else {
+        // TOO LONG TO SEND: back to what is to be shortened, and never to a page behind it.
+        const long = signInTooLong(this.dialogUser.value) ? this.dialogUser : this.dialogPassword;
+        (dialog.signin ? long : this.dialogText).focus();
+      }
     }
   }
 
@@ -499,7 +541,10 @@ export class LiveView {
     } else if (ev.key === "Escape") {
       ev.preventDefault();
       this.answer(this.dialog, false);
-    } else if (ev.key === "Enter" && ev.target === this.dialogText && !ev.isComposing) {
+    } else if (ev.key === "Enter" && ev.target === this.dialogUser && !ev.isComposing) {
+      ev.preventDefault();
+      this.dialogPassword.focus();
+    } else if (ev.key === "Enter" && [this.dialogText, this.dialogPassword].includes(ev.target) && !ev.isComposing) {
       ev.preventDefault();
       this.answer(this.dialog, true);
     }
@@ -530,10 +575,14 @@ export class LiveView {
     // none, and its report is bound to the document shown when it came, so it never
     // counts for a later one.
     this.focusDoc = named || (this.focus && this.meta ? { page: this.meta.page, doc: this.meta.doc } : null);
+    // AN ENGINE THAT COUNTS NO TOUCHES says neither where the field is nor when it was read.
+    this.focusWord = v && Number.isSafeInteger(v.touches) && v.touches >= 0
+      ? { touches: v.touches, boxes: v.boxes, fills: fillsField(this.focus) } : null;
     if (!this.held) {
       return;
     }
-    switch (this.arm.focus(kindOf(this.focus), this.focusDoc || this.meta, clock())) {
+    const word = this.focusWord && { ...this.focusWord, inside: tapInside(this.tapAt, this.focusWord.boxes) };
+    switch (this.arm.focus(kindOf(this.focus), this.focusDoc || this.meta, clock(), word)) {
       case "show":
         clearTimeout(this.focusTimer);
         this.showMirror(this.focus);
@@ -799,21 +848,28 @@ export class LiveView {
   // focusMirror is called in a person's gesture: the keyboard comes up now, for the
   // document shown, and goes again once the tap's wait passes with no field reported
   // (a tap on something that is not a field brings no report), or the page reports one
-  // taken away after the tap was confirmed.
-  focusMirror() {
+  // taken away after the tap was confirmed. at is where on the page the tap landed, and null
+  // for the keyboard button.
+  focusMirror(at = null) {
     if (!this.held || !this.meta || this.dialog) {
       return;
     }
     // THE PAGE'S FIELD COUNTS ONLY ON THE DOCUMENT SHOWN: a field another document named
     // (the last one's, or the next one's before its frame) makes a plain field until the
     // document shown names one.
-    const current = this.focus && sameDoc(this.focusDoc, this.meta) ? this.focus : null;
-    this.arm.tap(this.meta, clock(), kindOf(current));
+    // AND, ONCE THE ENGINE SAYS WHERE IT IS (#1347), only the field already shown, tapped where
+    // it was last: the picture may have scrolled since. Any other tap waits for the report after
+    // it, as one on no field does.
+    this.tapAt = at;
+    const typing = this.field && !this.field.dataset.provisional && this.focus && this.field.dataset.kind === kindOf(this.focus);
+    const landed = !at || !this.focusWord || (typing && tapInside(at, this.focusWord.boxes));
+    const current = landed && this.focus && sameDoc(this.focusDoc, this.meta) ? this.focus : null;
+    this.arm.tap(this.meta, clock(), kindOf(current), at ? this.touches : null);
     const want = current || mirrorFor({ tag: "input", type: "text" });
     // A FIELD SHAPED FOR ONE OF THE PAGE'S FIELDS (the last document's password's) is never
     // focused again for a tap that names none: a plain field is made in its place, in this
     // gesture, and nothing it held goes on.
-    const stale = !current && this.field && this.field.dataset.kind !== kindOf(want);
+    const stale = this.field && this.field.dataset.kind !== kindOf(want);
     const made = !this.field || stale;
     const field = made ? this.makeField(want) : this.field;
     // THE TAP'S OWN FIELD, made for no field the page has named yet. A second tap before
@@ -830,6 +886,10 @@ export class LiveView {
         field.dataset.kind = kindOf(want);
       }
       field.dataset.provisional = "1";
+    } else if (field.dataset.provisional) {
+      // THE TAP'S OWN FIELD BECOMES THE PAGE'S, as a report naming it would make it.
+      this.shape(field, want);
+      delete field.dataset.provisional;
     }
     // SHOWN BEFORE IT IS FOCUSED: a hidden field takes no focus, and the page's word on
     // which field it focused comes only after the tap that must raise the keyboard. ITS
@@ -866,9 +926,16 @@ export class LiveView {
     s.addEventListener("touchmove", (ev) => this.onTouch(ev, "move"), { passive: false });
     s.addEventListener("touchend", (ev) => this.onTouch(ev, "end"), { passive: false });
     s.addEventListener("touchcancel", (ev) => this.onTouch(ev, "cancel"), { passive: false });
-    this.root.addEventListener("keydown", (ev) => (this.dialog ? this.onDialogKey(ev) : this.onKey(ev)));
+    this.root.addEventListener("keydown", (ev) => (this.dialog ? this.onDialogKey(ev) : this.astray || this.onKey(ev)));
+    // ONE EDITED SINCE is not answered: its person is still typing.
+    for (const field of [this.dialogText, this.dialogUser, this.dialogPassword]) {
+      field.addEventListener("input", () => { this.answered = null; });
+    }
+    // A PERSON'S OWN ACT says where what they type next goes.
+    this.root.addEventListener("pointerdown", () => { this.astray = false; }, true);
+    s.addEventListener("focus", () => { this.astray = false; });
     this.root.addEventListener("paste", (ev) => {
-      if (!this.dialog) {
+      if (!this.dialog && !this.astray) {
         this.onPaste(ev);
       }
     });
@@ -1033,7 +1100,7 @@ export class LiveView {
       }
       if (type === "start") {
         this.remoteTouch = { at: clock(), x: touches[0].clientX, y: touches[0].clientY,
-          target: { page: this.meta.page, doc: this.meta.doc }, moved: false };
+          target: { page: this.meta.page, doc: this.meta.doc }, moved: false, on: { x: points[0].x, y: points[0].y } };
       }
       if (this.remoteTouch) {
         this.send(touchFrame(this.remoteTouch.target, type, points));
@@ -1047,11 +1114,17 @@ export class LiveView {
       // A CONTACT LIFTED OFF THE PICTURE is cancelled on the page, never ended where it last
       // was, and raises nothing.
       const off = type === "end" && (!t || !seen(t) || !toPage(this.meta, rect, t.clientX, t.clientY));
-      this.send(touchFrame(tap.target, off ? "cancel" : type, []));
+      if (this.send(touchFrame(tap.target, off ? "cancel" : type, [])) && type === "end" && !off) {
+        this.touches++;
+      }
       // A TAP IS A PERSON'S GESTURE: the keyboard comes up in it, or never.
       if (type === "end" && t && !off && !tap.moved && sameDoc(tap.target, this.meta) && clock() - tap.at < 600 &&
           Math.hypot(t.clientX - tap.x, t.clientY - tap.y) < 12) {
-        this.focusMirror();
+        this.focusMirror(tap.on);
+      } else {
+        // A TOUCH THAT IS NO TAP (a swipe) moves what is under the last one: where that landed
+        // says nothing of a report that counts this one too.
+        this.tapAt = null;
       }
     }
   }
