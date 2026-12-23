@@ -945,8 +945,20 @@ func TestTheLastSessionTakingSignInsIsNotLeft(t *testing.T) {
 		h.mu.Unlock()
 		h.leaveSignIns(t.Context(), "S1", []string{"J9"})
 
-		if got := f.sentTo("Target.detachFromTarget"); !slices.Equal(got, []string{"J9"}) {
+		if got := f.left(); !slices.Equal(got, []string{"J9"}) {
 			t.Errorf("%v left, want the one that takes nothing", got)
+		}
+
+		// OF TWO, ONE STAYS, though Chrome has not said yet that the first is gone.
+		h.mu.Lock()
+		h.signIns["T1"].joined = []string{"J1", "J8"}
+		h.signIns["T1"].taking = []string{"J1", "J8"}
+		h.mu.Unlock()
+		f.failing(map[string]error{"Target.detachFromTarget": context.DeadlineExceeded})
+		h.leaveSignIns(t.Context(), "S1", []string{"J1", "J8"})
+
+		if got := f.left(); !slices.Equal(got, []string{"J9", "J1"}) {
+			t.Errorf("%v left, want one of the two", got)
 		}
 	})
 }
@@ -976,21 +988,21 @@ func TestASessionOfAPageReplacedTakesNothing(t *testing.T) {
 		close(gate)
 		<-done
 
-		if got := f.of("Fetch.enable"); len(got) != 1 || !slices.Contains(f.sentTo("Target.detachFromTarget"), "J2") {
-			t.Errorf("sign-ins were enabled on %v, and %v left", got, f.sentTo("Target.detachFromTarget"))
+		if got := f.of("Fetch.enable"); len(got) != 1 || !slices.Contains(f.left(), "J2") {
+			t.Errorf("sign-ins were enabled on %v, and %v left", got, f.left())
 		}
 	})
 }
 
-// sentTo is the sessions named in method's parameters.
-func (f *fakeCaller) sentTo(method string) []string {
+// left is the sessions told to detach.
+func (f *fakeCaller) left() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	var out []string
 
 	for _, c := range f.calls {
-		if p, ok := c.params.(map[string]any); ok && c.method == method {
+		if p, ok := c.params.(map[string]any); ok && c.method == "Target.detachFromTarget" {
 			out = append(out, fmt.Sprint(p["sessionId"]))
 		}
 	}

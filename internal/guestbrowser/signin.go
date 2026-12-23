@@ -254,7 +254,15 @@ func (h *hub) leaveSignIns(ctx context.Context, page string, sessions []string) 
 
 			another := func(p string) bool { return p != o }
 
-			return !s.holds(o) && (!slices.Contains(s.taking, o) || slices.ContainsFunc(s.taking, another))
+			if s.holds(o) || slices.Contains(s.taking, o) && !slices.ContainsFunc(s.taking, another) {
+				return false
+			}
+
+			// LEAVING, it takes no other's place, whether or not Chrome has said so yet; and a page left
+			// with none is joined again.
+			s.taking = slices.DeleteFunc(s.taking, func(p string) bool { return p == o })
+
+			return true
 		}
 
 		var err error
