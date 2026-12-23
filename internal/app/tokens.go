@@ -112,6 +112,26 @@ const (
 // ServeBroker runs the token broker until ctx ends: the process holding the App keys,
 // and nothing else.
 func ServeBroker(ctx context.Context, cfg *config.BrokerConfig, log *slog.Logger) error {
+	return serveBroker(ctx, cfg, func() (net.Listener, error) {
+		var lc net.ListenConfig
+
+		return lc.Listen(ctx, "tcp", cfg.Listen)
+	}, log)
+}
+
+// ServeBrokerOn is ServeBroker on a listener already open, which it closes, for a caller that
+// must know its address before the broker serves (#2487); cfg.Listen is not read.
+func ServeBrokerOn(ctx context.Context, cfg *config.BrokerConfig, ln net.Listener, log *slog.Logger) error {
+	// CLOSED ON A REFUSAL TOO, before anything served it; a second close is the listener's to refuse.
+	defer func() { _ = ln.Close() }()
+
+	return serveBroker(ctx, cfg, func() (net.Listener, error) { return ln, nil }, log)
+}
+
+// serveBroker is the broker, its listener opened only once everything it serves with is loaded.
+func serveBroker(ctx context.Context, cfg *config.BrokerConfig, listen func() (net.Listener, error),
+	log *slog.Logger,
+) error {
 	server, err := tokenbroker.NewServer(cfg, log)
 	if err != nil {
 		return err
@@ -124,9 +144,7 @@ func ServeBroker(ctx context.Context, cfg *config.BrokerConfig, log *slog.Logger
 
 	tlsConf.VerifyConnection = server.VerifyConnection
 
-	var lc net.ListenConfig
-
-	ln, err := lc.Listen(ctx, "tcp", cfg.Listen)
+	ln, err := listen()
 	if err != nil {
 		return fmt.Errorf("listen for control planes on %s: %w", cfg.Listen, err)
 	}
