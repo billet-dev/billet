@@ -490,7 +490,7 @@ func TestAViewCarriesItsFramesByItsTokensMode(t *testing.T) {
 
 		select {
 		case b := <-read:
-			if want := map[bool]string{false: "", true: string(typed)}[input]; string(b) != want {
+			if want := map[bool]string{false: "", true: "j\x00\x00\x00\x00" + string(typed)}[input]; string(b) != want {
 				t.Errorf("input %t: the engine was sent %q, want %q", input, b, want)
 			}
 		case <-time.After(10 * time.Second):
@@ -1027,7 +1027,9 @@ func TestAViewersOwnBadFrameIsNotTheEnginesFault(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
-	vr.engineEnd(t)
+	engine := vr.engineEnd(t)
+
+	go func() { _, _ = io.Copy(io.Discard, engine) }() //nolint:errcheck // an engine that reads what it is sent
 
 	if _, err := s.Write([]byte("x")); err != nil {
 		t.Fatalf("write: %v", err)
@@ -1050,6 +1052,68 @@ func TestAViewersOwnBadFrameIsNotTheEnginesFault(t *testing.T) {
 	}
 
 	waitFor(t, func() bool { _, ended, _, _ := vr.views.counts(); return ended == 1 })
+}
+
+// AN ENGINE IS TOLD OF A VIEW ONCE IT WAS ADMITTED, and never of one refused as its open was recorded
+// (#2500): told, it takes the input from the person who has it.
+func TestAnEngineIsToldOnlyOfAViewThatWasAdmitted(t *testing.T) {
+	t.Parallel()
+
+	for name, refused := range map[string]error{"admitted": nil, "refused": ErrViewEnded} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			vr := newViewRig(t, true)
+			vr.views.markErr = refused
+
+			recording, record := make(chan struct{}), make(chan struct{})
+			vr.views.markHook = func() {
+				close(recording)
+				<-record
+			}
+
+			s, err := vr.open(t, viewToken)
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+
+			engine := vr.engineEnd(t)
+			sent := make(chan []byte, 1)
+
+			go func() {
+				b := make([]byte, 5)
+				n, _ := io.ReadFull(engine, b) //nolint:errcheck // what it read is the assertion
+				sent <- b[:n]
+			}()
+
+			<-recording
+
+			select {
+			case b := <-sent:
+				t.Fatalf("the engine was sent %q before its view was admitted", b)
+			case <-time.After(50 * time.Millisecond):
+			}
+
+			close(record)
+
+			if refused != nil {
+				waitFor(t, func() bool { _, _, aborted, _ := vr.views.counts(); return aborted == 1 })
+			}
+
+			want := map[bool]string{true: "j\x00\x00\x00\x00"}[refused == nil]
+
+			select {
+			case b := <-sent:
+				if string(b) != want {
+					t.Errorf("the engine was sent %q, want %q", b, want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the engine was sent nothing and its stream never ended")
+			}
+
+			_ = s.Close()
+		})
+	}
 }
 
 // NO BYTE THE ENGINE SENDS ONCE ITS VIEW'S GRANT ENDED IS CARRIED, though its frame began
@@ -1140,7 +1204,11 @@ func TestAnInputViewWhoseWriteFailsSaysTheRelayWasLost(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
-	vr.engineEnd(t)
+	// ADMITTED BEFORE ITS RELAY IS LOST, so what fails is the viewer's own frame.
+	join := make([]byte, 5)
+	if _, err := io.ReadFull(vr.engineEnd(t), join); err != nil || join[0] != kindJoin {
+		t.Fatalf("the engine was first sent %q (%v)", join, err)
+	}
 
 	vr.views.mu.Lock()
 	vr.views.writeErr = errors.New("the relay was lost")
@@ -1611,7 +1679,8 @@ func TestAViewersInputIsHeldToItsOwnBudget(t *testing.T) {
 		t.Fatal("a viewer flooding tiny frames never waited")
 	}
 
-	// THE ENGINE WAS SENT THE FRAMES BEFORE THE WAIT AND NOTHING AFTER IT, while it holds.
+	// THE ENGINE WAS SENT THE FRAMES BEFORE THE WAIT AND NOTHING AFTER IT, while it holds, the edge's
+	// own first.
 	var sent int
 
 	for drained := false; !drained; {
@@ -1629,8 +1698,8 @@ func TestAViewersInputIsHeldToItsOwnBudget(t *testing.T) {
 		}
 	}
 
-	if sent != len(tiny) {
-		t.Errorf("the engine was sent %d bytes while its viewer waited, want the %d before the wait", sent, len(tiny))
+	if want := 5 + len(tiny); sent != want {
+		t.Errorf("the engine was sent %d bytes while its viewer waited, want the %d before the wait", sent, want)
 	}
 
 	// THE VIEW'S END ENDS THE WAIT: its session stopping ends the relay, which returns only once the

@@ -104,6 +104,14 @@ func StartingView(life context.Context, recordsHosts bool) *ViewStream {
 // not know it drops it.
 const kindSession byte = 'n'
 
+// The two frames the edge itself sends an engine, on a view of input (#2500): HoldInput first, as its
+// stream opens and before the view is admitted, and one of kindJoin once it was. The engine gives
+// nobody the input between them. An engine from before them reads each and drops it.
+const (
+	HoldInput      = "h\x00\x00\x00\x00"
+	kindJoin  byte = 'j'
+)
+
 // sessionFrame is the edge's session frame, in the engine's encoding: its kind, its payload's
 // length as four big-endian bytes, and its JSON.
 func sessionFrame(recordsHosts, starting bool) []byte {
@@ -816,6 +824,18 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, read func(
 	// a token of view sends nothing on.
 	wg.Go(func() {
 		defer endAuthority()
+
+		// THE ENGINE GIVES THE INPUT ONLY TO A VIEW IT IS TOLD WAS ADMITTED (#2500), as this one has
+		// been by now. An engine from before that reads the frame and drops it.
+		if input {
+			if err := writeWithin(&wg, st.Stream, []byte{kindJoin, 0, 0, 0, 0}, s.views.frameWait, ended); err != nil {
+				if !errors.Is(err, errViewEnded) {
+					broke.Store(true)
+				}
+
+				return
+			}
+		}
 
 		for {
 			msg, err := read()
