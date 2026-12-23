@@ -2,6 +2,7 @@ package alloc
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -782,5 +783,53 @@ func TestAKeepAlivesSessionRecordsNoHosts(t *testing.T) {
 
 	if _, ok, err := f.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || ok {
 		t.Errorf("a keep-alive's session made a host record: %t, %v", ok, err)
+	}
+}
+
+// A SLOT ALREADY RUN IS NEVER PUT BACK ON THE SCHEDULE: where slots are at fixed times (#2256), a probe
+// changed as its slot fires names that same slot, which has its one run for good, so its keep-alive
+// would stay due and never run again. It is given the next slot with no run, and that one fires.
+func TestASetKeepAliveNamesNoSlotThatHasRun(t *testing.T) {
+	f := newKeepAliveFixture(t)
+	c := f.readyContext(t, "changed")
+	k := f.set(t, c)
+
+	for i := range 2 {
+		if err := f.a.SkipKeepAliveSlot(t.Context(), c.ID, k.Epoch, k.NextAt, browser.RunNotRun,
+			k.NextAt.Add(k.Every)); err != nil {
+			t.Fatalf("SkipKeepAliveSlot: %v", err)
+		}
+
+		set, err := f.a.SetKeepAlive(t.Context(), KeepAliveSet{ApplicationID: f.app.ID, ContextID: c.ID, Every: k.Every,
+			Probe: browser.KeepAliveProbe{URL: fmt.Sprintf("https://example.com/%d", i), SignedIn: "#a", SignedOut: "#b"},
+			// THE FIRST SLOT EACH TIME, so the second set has two slots with runs to pass.
+			NextAt: f.clock.Now().Add(-time.Duration(i) * k.Every), By: "application"})
+		if err != nil {
+			t.Fatalf("SetKeepAlive: %v", err)
+		}
+
+		if want := k.NextAt.Add(k.Every); !set.NextAt.Equal(want) {
+			t.Fatalf("set %d names the slot %s, want %s", i, set.NextAt, want)
+		}
+
+		f.clock.advance(k.Every)
+		k = set
+	}
+
+	// NOR BY A FIRING, whose next slot ran before the clock stepped back and this one was set.
+	unrun := k.NextAt
+	k, err := f.a.SetKeepAlive(t.Context(), KeepAliveSet{ApplicationID: f.app.ID, ContextID: c.ID, Every: k.Every,
+		Probe:  browser.KeepAliveProbe{URL: "https://example.com/earlier", SignedIn: "#a", SignedOut: "#b"},
+		NextAt: unrun.Add(-3 * k.Every), By: "application"})
+	if err != nil {
+		t.Fatalf("SetKeepAlive: %v", err)
+	}
+
+	if _, _, err := f.a.FireKeepAlive(t.Context(), f.fireOf(t, k, time.Hour, 10)); err != nil {
+		t.Fatalf("the slot it was given does not fire: %v", err)
+	}
+
+	if got := keepAliveOf(t, f, c.ID).NextAt; !got.Equal(unrun) {
+		t.Errorf("a firing whose next slot ran before left %s next, want %s", got, unrun)
 	}
 }

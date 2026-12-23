@@ -487,7 +487,7 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 	}
 
 	if e.Applications != nil && cfg.Server.Browsers != nil {
-		browsers, err := newEdgeBrowsers(cfg.Server.Browsers, a, steering.Browsers)
+		browsers, err := newEdgeBrowsers(cfg.Server.Browsers, a, append(keepAliveSlots(cfg), steering.Browsers...))
 		if err != nil {
 			return edge.Options{}, nil, nil, err
 		}
