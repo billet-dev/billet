@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1168,36 +1169,67 @@ func TestOnlyItsOwnerIsShownAHomesStorage(t *testing.T) {
 	}
 }
 
-// homeAskedFirst is a backend whose agent's read ends only once its home's was asked.
-type homeAskedFirst struct {
+// besideEachOther is a backend whose stack's and home's reads each end only once the other began,
+// and which counts the reads begun before its agent's ended.
+type besideEachOther struct {
 	*fakeWorkspaces
-	asked chan struct{}
+	stack, home chan struct{}
+	agent       *atomic.Bool
+	early       *atomic.Int64
 }
 
-func (h homeAskedFirst) HomeStorage(context.Context, workspace.Workspace) *api.HomeStorageState {
-	close(h.asked)
+func (b besideEachOther) meet(mine, theirs chan struct{}) bool {
+	if !b.agent.Load() {
+		b.early.Add(1)
+	}
 
-	return nil
-}
+	close(mine)
 
-func (h homeAskedFirst) AgentState(context.Context, workspace.Workspace) api.AgentState {
 	select {
-	case <-h.asked:
-		return api.AgentState{Read: apiwire.AgentRead, Session: "up", State: "none"}
+	case <-theirs:
+		return true
 	case <-time.After(10 * time.Second):
-		return api.AgentState{Read: apiwire.AgentUnknown, Why: apiwire.AgentWhyUnreachable}
+		return false
 	}
 }
 
-// A HOME'S STORAGE IS ASKED BESIDE THE AGENT, never after it, so a guest slow to say it adds
-// nothing to a show that already waits on the agent (#1158).
-func TestAHomesStorageIsAskedBesideTheAgent(t *testing.T) {
+func (b besideEachOther) AgentState(context.Context, workspace.Workspace) api.AgentState {
+	defer b.agent.Store(true)
+
+	return api.AgentState{Read: apiwire.AgentRead, Session: "up", State: "none"}
+}
+
+func (b besideEachOther) StackState(context.Context, workspace.Workspace) *api.StackState {
+	if !b.meet(b.stack, b.home) {
+		return nil
+	}
+
+	return &api.StackState{Read: "read", State: "healthy"}
+}
+
+func (b besideEachOther) HomeStorage(context.Context, workspace.Workspace) *api.HomeStorageState {
+	if !b.meet(b.home, b.stack) {
+		return nil
+	}
+
+	return &api.HomeStorageState{Read: apiwire.HomeStorageRead, State: apiwire.HomeStorageAnswering}
+}
+
+// A HOME'S STORAGE IS ASKED BESIDE THE STACK AND AFTER THE AGENT (#1158): a guest slow to say it
+// holds up a show no further, and never takes the agent's place at a guest that answers one at a
+// time.
+func TestAHomesStorageIsAskedBesideTheStack(t *testing.T) {
 	t.Parallel()
 
-	a := workspacesAPI(t, homeAskedFirst{sharedBackend(workspace.RoleCollaborator), make(chan struct{})})
+	b := besideEachOther{sharedBackend(workspace.RoleCollaborator), make(chan struct{}), make(chan struct{}),
+		new(atomic.Bool), new(atomic.Int64)}
 
-	if code, got, body := getAs(t, a, person(t, ""), wsID(1)); code != http.StatusOK || got.Agent == nil ||
-		got.Agent.Read != apiwire.AgentRead {
-		t.Errorf("a show whose agent waits for its home to be asked: %d %s", code, body)
+	code, got, body := getAs(t, workspacesAPI(t, b), person(t, ""), wsID(1))
+	if code != http.StatusOK || got.Stack == nil || got.HomeStorage == nil {
+		t.Errorf("a show whose stack and home wait for each other: %d %s, want both", code, body)
+	}
+
+	if early := b.early.Load(); early != 0 {
+		t.Errorf("%d reads began before the agent's ended, want none", early)
 	}
 }

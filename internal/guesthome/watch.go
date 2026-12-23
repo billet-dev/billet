@@ -40,8 +40,8 @@ type Watch struct {
 	read bool
 	seq  uint64
 	at   time.Time
-	// lost says records went unread, so what they said of the home is not known until the
-	// kernel says more of it.
+	// lost says records went unread, so no home is said to answer until its client is replaced
+	// whole or it is mounted afresh.
 	lost bool
 	// stale is when each metadata server's session stopped answering, by its rank; denied when
 	// each refused the client's old session, until what followed is known; and back when the
@@ -53,24 +53,28 @@ type Watch struct {
 
 // Observe takes in one read of the kernel's log, made at now with the guest up for up.
 func (w *Watch) Observe(log kmsg.Log, now time.Time, up time.Duration) {
-	// A READ THAT SAW NOTHING, OR LOST A RECORD ON ITS WAY, is no read: the next begins at the
-	// log's oldest record again.
-	if !log.Read || log.Lost {
-		return
-	}
-
 	w.mu.Lock()
 	defer w.mu.Unlock()
+
+	// A READ THAT SAW NOTHING, OR LOST A RECORD ON ITS WAY, may have missed an outage's beginning:
+	// nothing is said until a whole one, which begins at the log's oldest record again.
+	if !log.Read || log.Lost {
+		w.at = time.Time{}
+
+		return
+	}
 
 	if w.stale == nil {
 		w.stale, w.denied = map[string]time.Time{}, map[string]time.Time{}
 	}
 
 	// RECORDS GONE BEFORE THEY WERE READ, since the last read or, at the first, since the boot,
-	// may hold the line that began an outage or ended one, or what followed a refusal.
+	// may hold the line that began an outage or ended one, or what followed a refusal, of any
+	// server: what was known of each is known no longer.
 	if first := w.seq + 1; (w.read && log.First > first) || (!w.read && log.First > 0) {
 		w.lost = true
 
+		clear(w.stale)
 		clear(w.denied)
 	}
 
@@ -94,24 +98,23 @@ func (w *Watch) Observe(log kmsg.Log, now time.Time, up time.Duration) {
 func (w *Watch) take(message string, t time.Time) {
 	if m := rankLine.FindStringSubmatch(message); m != nil {
 		w.settle(t)
-		w.lost = false
 
 		switch rank, said := m[1], m[2]; said {
 		case "caps stale":
-			if _, already := w.stale[rank]; !already {
-				w.stale[rank] = t
-			}
+			// AN OUTAGE SAID AFTER A REFUSAL is not one the refusal ends.
+			delete(w.denied, rank)
+			w.gone(rank, t)
 		case "caps renewed", "reconnect success":
 			delete(w.stale, rank)
 		case "reconnect denied":
+			// GONE UNTIL IT IS JUDGED, whether or not its caps were said to be.
+			w.gone(rank, t)
 			w.denied[rank] = t
 		case "session blocklisted":
 			// NOT BACK YET: every operation on the home waits until the client replaces itself.
 			delete(w.denied, rank)
 
-			if _, already := w.stale[rank]; !already {
-				w.stale[rank] = t
-			}
+			w.gone(rank, t)
 		}
 
 		return
@@ -131,6 +134,13 @@ func (w *Watch) take(message string, t time.Time) {
 		clear(w.denied)
 
 		w.back, w.lost = time.Time{}, false
+	}
+}
+
+// gone is rank's server not answering since t, or since it was first said not to.
+func (w *Watch) gone(rank string, t time.Time) {
+	if _, already := w.stale[rank]; !already {
+		w.stale[rank] = t
 	}
 }
 
@@ -158,7 +168,7 @@ func (w *Watch) Say(now, started time.Time) (Record, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if !w.read || w.lost || now.Sub(w.at) > watchStale {
+	if !w.read || now.Sub(w.at) > watchStale {
 		return Record{}, false
 	}
 
@@ -173,6 +183,10 @@ func (w *Watch) Say(now, started time.Time) (Record, bool) {
 	switch wall := now.Round(0); {
 	case !since.IsZero():
 		return Record{State: StateNotAnswering, At: since.UTC().Format(time.RFC3339)}, true
+	case w.lost:
+		// ONE SERVER'S WORD IS NOT EVERY SERVER'S: only a client replaced whole, or a home mounted
+		// afresh, says a home answers once records were missed.
+		return Record{}, false
 	case !w.back.IsZero() && wall.Sub(w.back) < Told && !started.After(w.back):
 		return Record{State: StateReconnected, At: w.back.UTC().Format(time.RFC3339)}, true
 	}

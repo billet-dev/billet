@@ -363,6 +363,10 @@ func (o *WorkspaceOps) get(ctx context.Context, g *webauth.Grant, id string) (Wo
 
 	resp := o.response(&a, shares)
 
+	// THE AGENT ALONE FIRST: its guest answers one connection at a time, and nothing asked beside it
+	// may take its place.
+	agent := o.agentOf(ctx, a.Workspace)
+
 	// ASKED BESIDE WHAT FOLLOWS, so a guest that is slow to say it holds up no show further. THE HOME
 	// HOLDS ITS OWNER'S SIGN-IN, and so what its storage did is the owner's alone to see (#1158).
 	home := make(chan *HomeStorageState, 1)
@@ -370,7 +374,6 @@ func (o *WorkspaceOps) get(ctx context.Context, g *webauth.Grant, id string) (Wo
 		go func() { home <- o.homeStorageOf(ctx, a.Workspace) }()
 	}
 
-	agent := o.agentOf(ctx, a.Workspace)
 	fromBase, setup := o.setupOf(ctx, a.Workspace)
 	stack := o.stackOf(ctx, a.Workspace)
 

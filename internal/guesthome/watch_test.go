@@ -87,6 +87,10 @@ func TestTheWatchReadsWhatTheKernelLoggedOfEachCut(t *testing.T) {
 			Record{State: StateNotAnswering, At: "2026-12-23T15:02:00Z"}},
 		"one of two refused, the other gone": {[]line{{120, stale}, {130, "ceph: mds1 caps stale"}, {140, denied}},
 			150, Record{State: StateNotAnswering, At: "2026-12-23T15:02:10Z"}},
+		"refused, then gone again": {[]line{{140, denied}, {142, stale}}, 150,
+			Record{State: StateNotAnswering, At: "2026-12-23T15:02:20Z"}},
+		"refused with nothing said before": {[]line{{140, denied}}, 140.1,
+			Record{State: StateNotAnswering, At: "2026-12-23T15:02:20Z"}},
 		"another mount's reconnection": {[]line{{120, stale}, {174.9, back}, {200, mounted}}, 210,
 			Record{State: StateAnswering}},
 		"another mount's refusal": {[]line{{120, stale}, {199, denied}, {200, mounted}}, 210,
@@ -155,10 +159,10 @@ func TestAReconnectionIsSaidUntilTheAgentStartsAgain(t *testing.T) {
 	}
 }
 
-// A RECORD IS DATED WHEN IT IS FIRST READ, AND A DAY IS A DAY: a guest suspended for hours, whose
-// kernel's clock stood still, goes on saying when its home came back, and one suspended past the
+// A RECORD IS DATED WHEN IT IS FIRST READ, AND A DAY IS A DAY: a guest whose kernel's clock stood
+// still for hours, as one paused or restored on the same mount does, goes on saying when its home came back, and one that slept past the
 // day says nothing of it.
-func TestASuspensionDoesNotMoveAReconnection(t *testing.T) {
+func TestAClockThatStoodStillDoesNotMoveAReconnection(t *testing.T) {
 	t.Parallel()
 
 	for slept, want := range map[time.Duration]Record{
@@ -173,7 +177,7 @@ func TestASuspensionDoesNotMoveAReconnection(t *testing.T) {
 		w.Observe(log, at(190).Add(slept), up(190))
 
 		if got, ok := w.Say(at(190).Add(slept), time.Time{}); !ok || got != want {
-			t.Errorf("after a suspension of %s = %+v, %t; want %+v", slept, got, ok, want)
+			t.Errorf("after a sleep of %s = %+v, %t; want %+v", slept, got, ok, want)
 		}
 	}
 }
@@ -206,10 +210,34 @@ func TestAWatchThatCannotTellSaysSo(t *testing.T) {
 		t.Errorf("a watch that missed records said %+v", got)
 	}
 
-	w.Observe(logOf(6, line{140, renewed}), at(141), up(141))
+	// ONE SERVER'S RECOVERY SAYS NOTHING OF ANOTHER'S, nor of a refusal settled; an outage is said.
+	for _, step := range []struct {
+		seq   uint64
+		at    float64
+		says  string
+		want  State
+		after string
+	}{
+		{6, 140, "ceph: mds1 caps renewed", "", "another server's recovery"},
+		{7, 150, denied, StateNotAnswering, "a refusal"},
+		{8, 160, "eth0: link up", "", "a refusal settled"},
+		{9, 170, stale, StateNotAnswering, "an outage"},
+		{10, 180, renewed, "", "that server's recovery"},
+		{11, 190, back, StateReconnected, "a client replaced"},
+	} {
+		w.Observe(logOf(step.seq, line{step.at, step.says}), at(step.at), up(step.at))
 
-	if got, ok := w.Say(at(141), time.Time{}); !ok || got.State != StateAnswering {
-		t.Errorf("once the kernel spoke of the home again = %+v, %t; want answering", got, ok)
+		if got, ok := w.Say(at(step.at), time.Time{}); ok != (step.want != "") || got.State != step.want {
+			t.Errorf("records missed, then %s: said %+v, %t; want %q", step.after, got, ok, step.want)
+		}
+	}
+
+	// A HOME MOUNTED AFRESH is whole again, whatever was missed or gone before it.
+	w = new(Watch)
+	w.Observe(logOf(4, line{120, stale}, line{130, mounted}), at(131), up(131))
+
+	if got, ok := w.Say(at(131), time.Time{}); !ok || got.State != StateAnswering {
+		t.Errorf("records missed, then a home mounted = %+v, %t; want answering", got, ok)
 	}
 
 	// A FIRST READ OF A LOG WHOSE BEGINNING IS GONE, a read of nothing, and one that lost a record.
@@ -224,6 +252,25 @@ func TestAWatchThatCannotTellSaysSo(t *testing.T) {
 
 		if got, ok := w.Say(at(131), time.Time{}); ok {
 			t.Errorf("a watch that read %s said %+v", name, got)
+		}
+
+		if log.Read && !log.Lost {
+			continue
+		}
+
+		// AFTER A WHOLE ONE TOO: what it missed may be an outage's beginning, until the next whole one.
+		w = new(Watch)
+		w.Observe(logOf(0, line{3, mounted}), at(125), up(125))
+		w.Observe(log, at(130), up(130))
+
+		if got, ok := w.Say(at(130), time.Time{}); ok {
+			t.Errorf("a watch that read %s after a whole log said %+v", name, got)
+		}
+
+		w.Observe(logOf(0, line{3, mounted}, line{128, stale}), at(135), up(135))
+
+		if got, ok := w.Say(at(135), time.Time{}); !ok || got.State != StateNotAnswering {
+			t.Errorf("a whole read after %s = %+v, %t; want not answering", name, got, ok)
 		}
 	}
 }
