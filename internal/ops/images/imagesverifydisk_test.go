@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -456,7 +457,10 @@ func TestAVerificationThatLostItsLockLeavesTheProbeAlone(t *testing.T) {
 // the verification to the store, which alone can tell under its lock whether it is still owed. Structural, since
 // both need a real node and a Ceph store to run that far.
 func TestADebtReachesTheRecordItIsPaidIn(t *testing.T) {
-	t.Parallel()
+	// THE REFRESH'S OWN IS verifyOwed, which its other tests replace.
+	if reflect.ValueOf(refreshVerify).Pointer() != reflect.ValueOf(verifyOwed).Pointer() {
+		t.Error("a refresh verifies what it owes through something else than verifyOwed")
+	}
 
 	for _, tc := range []struct {
 		in, call   string

@@ -332,7 +332,14 @@ func payVerification(ctx context.Context, env cli.Env, store refreshStore, cfg *
 				return nil
 			}
 
-			if err := store.ForgiveVerification(ctx, image, owed.Name); err != nil {
+			// RECORDED AS EVERY PUBLISH LOCK IS (#1536), and past a cancellation, since what GitHub said stands.
+			releaseRecords := holdPublishLockRecords(env, publishLockRecordsDir(cfg))
+			defer releaseRecords()
+
+			settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleWait)
+			defer cancel()
+
+			if err := store.ForgiveVerification(settleCtx, image, owed.Name); err != nil {
 				return fmt.Errorf("refresh %s: %w", image, err)
 			}
 

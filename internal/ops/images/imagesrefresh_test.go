@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +45,14 @@ func (s fakeRefreshStore) ForgiveVerification(ctx context.Context, image, genera
 
 	if s.debts == nil {
 		return errors.New("nothing here is owed a verification")
+	}
+
+	recordHolds.Lock()
+	held := recordHolds.n
+	recordHolds.Unlock()
+
+	if held == 0 {
+		return errors.New("the publish lock this takes is recorded nowhere")
 	}
 
 	return s.debts.ForgiveVerification(ctx, image, generation)
@@ -532,9 +541,15 @@ func TestWhatIsOwedAVerificationThatIsNotPaid(t *testing.T) {
 	t.Cleanup(func() { refreshVerify = verify })
 
 	broken, unread := errors.New("it did not boot"), errors.New("the channel could not be read")
+
+	// CANCELLED AS GITHUB ANSWERS THAT A RUNNER EXPIRED, which stands all the same.
+	var cancel context.CancelFunc
+
 	useFreshness(t, func(_ context.Context, _ *http.Client, version string) (runnerrelease.Freshness, error) {
 		fresh := runnerrelease.Freshness{Installed: version, InstalledKnown: true, HistoryComplete: true, Latest: version}
 		if version == "2.300.0" {
+			cancel()
+
 			fresh.Latest, fresh.FirstNewer = "2.336.0", "2.336.0"
 			fresh.FirstNewerPublished = time.Now().Add(-90 * 24 * time.Hour)
 		}
@@ -583,6 +598,11 @@ func TestWhatIsOwedAVerificationThatIsNotPaid(t *testing.T) {
 				}
 			}
 
+			var ctx context.Context
+
+			ctx, cancel = context.WithCancel(t.Context())
+			defer cancel()
+
 			ran := 0
 			refreshVerify = func(_ context.Context, _ cli.Env, _, _, owedBy string) error {
 				ran++
@@ -594,15 +614,20 @@ func TestWhatIsOwedAVerificationThatIsNotPaid(t *testing.T) {
 				return tc.answer
 			}
 
-			err := cmdImagesRefresh(t.Context(), processEnv(),
+			err := cmdImagesRefresh(ctx, processEnv(),
 				append([]string{"--config", firecrackerRefreshConfig(t, "")}, tc.args...))
 			if !errors.Is(err, tc.want) || ran != tc.verified || len(run.pulled) != tc.pulled {
 				t.Errorf("the refresh answered %v, verified %d times and pulled %v; want %v, %d and %d", err, ran,
 					run.pulled, tc.want, tc.verified, tc.pulled)
 			}
 
-			if (len(store.debts.forgiven) == 1) != tc.forgot {
-				t.Errorf("the refresh forgot %v, want forgotten = %t", store.debts.forgiven, tc.forgot)
+			var forgotten []string
+			if tc.forgot {
+				forgotten = []string{"ubuntu-2404-x64@" + tc.newest.Name}
+			}
+
+			if !slices.Equal(store.debts.forgiven, forgotten) {
+				t.Errorf("the refresh forgot %v, want %v", store.debts.forgiven, forgotten)
 			}
 		})
 	}
@@ -641,7 +666,7 @@ func TestOnlyTheImagesOwnFailureSettlesItsVerification(t *testing.T) {
 		"the lock was contended":  {t.Context(), errProbeLockContended, false},
 		"cancelled since":         {canceled, errors.Join(imageFailed(errors.New("silent")), context.Canceled), true},
 		"cancelled":               {canceled, context.Canceled, false},
-		"its guest did not start": {t.Context(), imageFailed(errNotLaunched), false},
+		"its guest did not start": {t.Context(), imageFailed(errPerhapsHost), false},
 	} {
 		debts := &fakeDebts{}
 		openVerificationDebts = func(*config.Config) (verificationDebts, error) { return debts, nil }
@@ -753,5 +778,34 @@ func TestAPullThatCannotNameItsNodeImportsNothing(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "which node is to verify it") || len(fixture.publisher.seen) != 0 {
 		t.Errorf("the pull answered %v and imported %d, want it refused and nothing imported", err,
 			len(fixture.publisher.seen))
+	}
+}
+
+// A GUEST WHOSE ONLY FAULT IS A CONTAINER THAT NEEDS A REGISTRY may be a host's with no way to one, so it settles
+// nothing (#2416); one with any other fault is the image's.
+func TestAContainerThatNeedsARegistryIsPerhapsTheHosts(t *testing.T) {
+	for name, tc := range map[string]struct {
+		container, compose string
+		perhaps, passes    bool
+	}{
+		"all well":             {container: "1", compose: "2.40.3", passes: true},
+		"no container":         {container: "0", compose: "2.40.3", perhaps: true},
+		"no container nor cli": {container: "0", compose: "docker: unknown command"},
+	} {
+		body := strings.Join([]string{
+			"jit=probe-secret", "whoami=runner", "runner=2.336.0",
+			"docker=29.1.3 storage=overlay2 cgroups=2",
+			"buildx=github.com/docker/buildx v0.33.0 7f91f038ac14",
+			"compose=" + tc.compose, "container=" + tc.container,
+			"rootfs=" + strconv.FormatInt(int64(80*config.GiB), 10),
+		}, "\n")
+		report := make(chan string, 1)
+		report <- body
+
+		err := awaitGuestReport(t.Context(), processEnv(), report, nil, "ubuntu-2404-x64@g1", "probe-secret",
+			80*config.GiB, time.Minute)
+		if (err == nil) != tc.passes || errors.Is(err, errImageFailed) == tc.passes || errors.Is(err, errPerhapsHost) != tc.perhaps {
+			t.Errorf("%s: answered %v; want it passed %t, perhaps the host's %t", name, err, tc.passes, tc.perhaps)
+		}
 	}
 }
