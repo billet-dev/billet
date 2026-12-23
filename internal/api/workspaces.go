@@ -367,7 +367,7 @@ func (o *WorkspaceOps) get(ctx context.Context, g *webauth.Grant, id string) (Wo
 	// may take its place.
 	agent := o.agentOf(ctx, a.Workspace)
 
-	// ASKED BESIDE WHAT FOLLOWS, so a guest that is slow to say it holds up no show further. THE HOME
+	// ASKED BESIDE WHAT FOLLOWS, so a guest that is slow to say both is waited for once. THE HOME
 	// HOLDS ITS OWNER'S SIGN-IN, and so what its storage did is the owner's alone to see (#1158).
 	home := make(chan *HomeStorageState, 1)
 	if a.Owner() {

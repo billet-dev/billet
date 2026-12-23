@@ -88,7 +88,11 @@ func TestTheWatchReadsWhatTheKernelLoggedOfEachCut(t *testing.T) {
 		"one of two refused, the other gone": {[]line{{120, stale}, {130, "ceph: mds1 caps stale"}, {140, denied}},
 			150, Record{State: StateNotAnswering, At: "2026-12-23T15:02:10Z"}},
 		"refused, then gone again": {[]line{{140, denied}, {142, stale}}, 150,
-			Record{State: StateNotAnswering, At: "2026-12-23T15:02:20Z"}},
+			Record{State: StateNotAnswering, At: "2026-12-23T15:02:22Z"}},
+		"refused, gone again and back": {[]line{{140, denied}, {142, stale}, {160, renewed}}, 170,
+			Record{State: StateReconnected, At: "2026-12-23T15:02:20Z"}},
+		"refused, then renewed": {[]line{{120, stale}, {140, denied}, {140.1, renewed}}, 140.2,
+			Record{State: StateReconnected, At: "2026-12-23T15:02:20Z"}},
 		"refused with nothing said before": {[]line{{140, denied}}, 140.1,
 			Record{State: StateNotAnswering, At: "2026-12-23T15:02:20Z"}},
 		"another mount's reconnection": {[]line{{120, stale}, {174.9, back}, {200, mounted}}, 210,
@@ -316,6 +320,51 @@ func TestTheWatchReadsEveryFewSeconds(t *testing.T) {
 			t.Errorf("a watch whose reads failed for %s said %+v", watchStale, got)
 		}
 	})
+}
+
+// A READ THAT LOST RECORDS AND THEN FAILED is one that lost them: nothing is said at once, not once
+// the last whole read is too old.
+func TestAFailedReadThatLostRecordsSaysNothingAtOnce(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		lost, says bool
+	}{"lost": {true, false}, "failed alone": {false, true}} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			w := new(Watch)
+
+			var reads atomic.Int64
+
+			go w.run(ctx, func() (kmsg.Log, time.Duration, error) {
+				log := logOf(0, line{0, mounted})
+				if reads.Add(1) == 1 {
+					return log, time.Minute, nil
+				}
+
+				log.Lost = tc.lost
+
+				return log, 0, errors.New("the log did not end")
+			})
+
+			time.Sleep(watchEvery + time.Second)
+			synctest.Wait()
+
+			if got, ok := w.Say(time.Now(), time.Time{}); ok != tc.says {
+				t.Errorf("%s: said %+v, %t; want it to tell %t", name, got, ok, tc.says)
+			}
+
+			// AND NO FAILED READ IS A FRESH ONE.
+			time.Sleep(watchStale)
+			synctest.Wait()
+
+			if got, ok := w.Say(time.Now(), time.Time{}); ok {
+				t.Errorf("%s: said %+v once its last whole read was too old", name, got)
+			}
+		})
+	}
 }
 
 // AN ANSWER IS READ ONLY AS A GUEST OF BILLET'S WRITES IT.

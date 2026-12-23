@@ -35,7 +35,7 @@ const (
 	// about a minute into the outage: what needs the home waits.
 	StateNotAnswering State = "not_answering"
 	// StateReconnected is a home that came back At, its last seconds of writes and its file
-	// locks dropped, until its agent is started again or Told has passed.
+	// locks dropped, until its agent is started again, it is mounted afresh or Told has passed.
 	StateReconnected State = "reconnected"
 )
 

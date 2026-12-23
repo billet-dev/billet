@@ -101,10 +101,13 @@ func (w *Watch) take(message string, t time.Time) {
 
 		switch rank, said := m[1], m[2]; said {
 		case "caps stale":
-			// AN OUTAGE SAID AFTER A REFUSAL is not one the refusal ends.
-			delete(w.denied, rank)
+			// AN OUTAGE SAID AFTER A REFUSAL is not one the refusal ends, and what the refusal
+			// dropped is dropped.
+			w.judged(rank)
 			w.gone(rank, t)
 		case "caps renewed", "reconnect success":
+			// A SESSION AFTER A REFUSAL is a new one, what the old one held dropped.
+			w.judged(rank)
 			delete(w.stale, rank)
 		case "reconnect denied":
 			// GONE UNTIL IT IS JUDGED, whether or not its caps were said to be.
@@ -148,16 +151,24 @@ func (w *Watch) gone(rank string, t time.Time) {
 // cluster that blocklists nobody opens it another session, what it held dropped all the same.
 func (w *Watch) settle(now time.Time) {
 	for rank, t := range w.denied {
-		if now.Sub(t) < deniedSettles {
-			continue
+		if now.Sub(t) >= deniedSettles {
+			w.judged(rank)
 		}
+	}
+}
 
-		delete(w.denied, rank)
-		delete(w.stale, rank)
+// judged takes rank's refusal, where one waits, as the client back when it was refused.
+func (w *Watch) judged(rank string) {
+	t, waits := w.denied[rank]
+	if !waits {
+		return
+	}
 
-		if t.After(w.back) {
-			w.back = t
-		}
+	delete(w.denied, rank)
+	delete(w.stale, rank)
+
+	if t.After(w.back) {
+		w.back = t
 	}
 }
 
@@ -202,7 +213,8 @@ func (w *Watch) Run(ctx context.Context) {
 
 func (w *Watch) run(ctx context.Context, read func() (kmsg.Log, time.Duration, error)) {
 	for {
-		if log, up, err := read(); err == nil {
+		// A FAILED READ THAT LOST RECORDS BEFORE IT FAILED is taken in as one that lost them.
+		if log, up, err := read(); err == nil || log.Lost {
 			w.Observe(log, time.Now(), up)
 		}
 

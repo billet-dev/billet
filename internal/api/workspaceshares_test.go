@@ -1196,6 +1196,13 @@ func (b besideEachOther) meet(mine, theirs chan struct{}) bool {
 func (b besideEachOther) AgentState(context.Context, workspace.Workspace) api.AgentState {
 	defer b.agent.Store(true)
 
+	// TIME FOR A READ BEGUN BEFORE THIS ONE ENDED to be seen: one that waits for it never is.
+	select {
+	case <-b.home:
+	case <-b.stack:
+	case <-time.After(50 * time.Millisecond):
+	}
+
 	return api.AgentState{Read: apiwire.AgentRead, Session: "up", State: "none"}
 }
 
@@ -1215,8 +1222,8 @@ func (b besideEachOther) HomeStorage(context.Context, workspace.Workspace) *api.
 	return &api.HomeStorageState{Read: apiwire.HomeStorageRead, State: apiwire.HomeStorageAnswering}
 }
 
-// A HOME'S STORAGE IS ASKED BESIDE THE STACK AND AFTER THE AGENT (#1158): a guest slow to say it
-// holds up a show no further, and never takes the agent's place at a guest that answers one at a
+// A HOME'S STORAGE IS ASKED BESIDE THE STACK AND AFTER THE AGENT (#1158): a guest slow to say both
+// is waited for once, and neither ever takes the agent's place at a guest that answers one at a
 // time.
 func TestAHomesStorageIsAskedBesideTheStack(t *testing.T) {
 	t.Parallel()

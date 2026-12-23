@@ -2558,7 +2558,7 @@ export interface components {
         "apiwire.HomeRemovalResponse": {
             removal?: components["schemas"]["apiwire.HomeRemoval"] | null;
         };
-        /** @description HomeStorageState is whether a workspace's owner's home answers, as its guest reports it (#1158): State is answering; not_answering, its storage gone since about At, so work that needs the home waits and goes on when it is back; or reconnected, back At after an outage it did not ride out, so the last seconds of work before the outage may be missing and a file its agent held open may fail, said until the agent is started again or a day has passed. At is by the guest's clock. Only a read the guest answered says any of them. */
+        /** @description HomeStorageState is whether a workspace's owner's home answers, as its guest reports it (#1158): State is answering; not_answering, its storage gone since about At, so work that needs the home waits and goes on when it is back; or reconnected, back At after an outage it did not ride out, so the last seconds of work before the outage may be missing and a file its agent held open may fail, said until the agent is started again, the home is mounted afresh or a day has passed. At is by the guest's clock. Only a read the guest answered says any of them. */
         "apiwire.HomeStorageState": {
             at?: string;
             /** @enum {string} */

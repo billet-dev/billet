@@ -335,8 +335,8 @@ const (
 // (#1158): State is answering; not_answering, its storage gone since about At, so work that needs
 // the home waits and goes on when it is back; or reconnected, back At after an outage it did not
 // ride out, so the last seconds of work before the outage may be missing and a file its agent held
-// open may fail, said until the agent is started again or a day has passed. At is by the guest's
-// clock. Only a read the guest answered says any of them.
+// open may fail, said until the agent is started again, the home is mounted afresh or a day has
+// passed. At is by the guest's clock. Only a read the guest answered says any of them.
 type HomeStorageState struct {
 	Read       AgentReading      `json:"read"`
 	Why        AgentWhy          `json:"why,omitempty"`
