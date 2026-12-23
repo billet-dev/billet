@@ -138,7 +138,7 @@ func (env *realRootPool) mappedDeviceOrEmpty(t *testing.T, name string) string {
 
 	args := append(realsandbox.CephArgs(env.cephCfg), "device", "list", "--format", "json")
 
-	out, err := exec.CommandContext(t.Context(), env.sandbox.RBD, args...).Output()
+	out, err := exec.CommandContext(t.Context(), env.sandbox.OwnRBD(), args...).Output()
 	if err != nil {
 		t.Fatalf("rbd device list: %v", err)
 	}

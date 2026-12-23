@@ -189,7 +189,7 @@ func (env *realRootPool) removeImage(t *testing.T, name string, trashed ...strin
 
 		var stderr strings.Builder
 
-		cmd := exec.CommandContext(ctx, env.sandbox.RBD, full...)
+		cmd := exec.CommandContext(ctx, env.sandbox.OwnRBD(), full...)
 		cmd.Stderr = &stderr
 
 		out, err := cmd.Output()
