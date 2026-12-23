@@ -540,7 +540,7 @@ A maintenance window bounds when a rollout may **begin**. It never stops one —
 | Guest images on a tart node | the transaction and the `sh.billet.images` agent, pulling only what is absent and verifying a `@verified` tag that moved |
 | A host installed by `install.sh` with no units | nothing; the units are what an updater stops and starts, and the script installs none |
 | An EC2 AMI or a CodeBuild image | nothing; `billet ami build` remains an operator's step |
-| The published Actions | the ref you write: `@v0` moves with each release |
+| The published Actions | the ref you write: `@actions/v0`, and `@v0` for `converge-fleet`, move with each release |
 | The Terraform modules | nothing; a `?ref=` in your repository is yours to move |
 | The host's udev rules for guest disks (`59-billet-guest-disks.rules`, `12-billet-guest-disks-dm.rules`) and every other file the package or the host role installs beside the binary | the package or a converge of the host role, never a rollout: a host's transaction replaces the binary alone, so a host a rollout moved to a release that changed them keeps the rules it had until it is converged or its package is installed ([#1719](https://github.com/billet-dev/billet/issues/1719)), and **from wire 106 a Firecracker host whose rules are not this billet's takes no untrusted tier's runner until then** ([#1761](https://github.com/billet-dev/billet/issues/1761)), which `billet status` names; so a release that changes these rules is upgraded on a Firecracker host by a converge of the host role alone, which installs the rules before the binary, never by a rollout followed by a converge, between which the host serves none of that work (v0.66.1's change to the loop rule, 2026-12-09); `billet check` fails on a Firecracker node with `node.ebs_s3` whose rule does not read its cache volumes' marks |
 
@@ -558,7 +558,7 @@ If it cannot read the channel it falls back to GitHub's `releases/latest` and sa
 
 **The Ansible role** takes `billet_release_channel`, and it is opt-in against the role's default. The role's own rule is that a converge must be deterministic, and that rule is right: with a channel set, the same playbook installs different binaries on different days and does it through a real drain and restart. Prefer a rollout, which resolves once so every host converges on the same digest.
 
-**The Actions** are versioned by the ref you write. `@actions/v0` moves with each accepted release; an exact tag and a commit SHA never move. See [Action versioning](../reference/action-versioning.md) — the tradeoff is real and stated there rather than hidden.
+**The Actions** are versioned by the ref you write. `@actions/v0`, and `@v0` for `converge-fleet`, move with each accepted release; an exact tag and a commit SHA never move. See [Action versioning](../reference/action-versioning.md) — the tradeoff is real and stated there rather than hidden.
 
 **Terraform** does not install billet. The module provisions AWS infrastructure — VPC, IAM, the control-plane instance, the cache bucket — and the binary arrives through the installer or Ansible on the machines it created. There is no channel for the module to follow, and a `?ref=` in your own repository is resolved by `terraform init` on your machine and cannot update itself. That is a limit, stated, rather than a feature nobody implemented.
 

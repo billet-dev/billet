@@ -250,7 +250,7 @@ jobs:
   # A consumer who writes `@v0` is asking to follow billet's releases without
   # editing their workflow for every one — which is what is required of the
   # end-user update experience, and the same promise the stable channel makes for
-  # the binary. It is the ONLY billet ref that ever moves: an exact semver tag and
+  # the binary. It and actions/v0, which follows it, are the ONLY billet refs that ever move: an exact semver tag and
   # a commit SHA never do, and GitHub release immutability freezes the assets
   # behind them.
   #

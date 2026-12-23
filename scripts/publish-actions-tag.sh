@@ -80,8 +80,8 @@ while IFS=$'\t' read -r entry path; do
 		git cat-file blob "$blob" >"$work/before"
 		sed -E "s#$from#billet-dev/billet/actions/\\1@$exact#" "$work/before" >"$work/after"
 		# grep's 1 is no line; anything past it is a file it could not read.
-		found=$(grep -cE 'billet-dev/billet/actions/[^@[:space:]]+@' "$work/after") || [ $? -eq 1 ]
-		pinned=$(grep -cE "billet-dev/billet/actions/[a-z-]+@${exact//./\\.}\$" "$work/after") || [ $? -eq 1 ]
+		found=$(grep -cE 'billet-dev/billet/actions/[^@[:space:]]+@' "$work/after") || [ $? -eq 1 ] || fail "could not read $path in $tag"
+		pinned=$(grep -cE "billet-dev/billet/actions/[a-z-]+@${exact//./\\.}\$" "$work/after") || [ $? -eq 1 ] || fail "could not read $path in $tag"
 		[ "$found" = "$pinned" ] || fail "$path in $tag calls a billet action at another ref than $tag"
 		pins=$((pins + pinned))
 		blob=$(git hash-object -w --no-filters "$work/after")
@@ -107,7 +107,8 @@ commit=$(
 )
 
 # THE RULE, READ FROM GITHUB. A listing names each rule set and not what it holds,
-# so each active one on tags is read whole.
+# so each active one on tags is read whole. One this job's token may bypass does
+# not hold; whom else a rule lets past, GitHub does not show every reader.
 gh api --paginate "repos/$repository/rulesets" --jq '.[] | select(.target == "tag" and .enforcement == "active") | .id' >"$work/rules" ||
 	fail "could not read the tag rules of $repository"
 kept=no
@@ -115,6 +116,7 @@ while read -r id; do
 	held=$(gh api "repos/$repository/rulesets/$id" --jq '
 		(.conditions.ref_name.include | index("refs/tags/actions/v*.*.*") != null)
 		and (.conditions.ref_name.exclude == [])
+		and ((.current_user_can_bypass // "never") == "never")
 		and ([.rules[].type] | (index("update") != null) and (index("deletion") != null))' </dev/null) ||
 		fail "could not read tag rule $id of $repository"
 	[ "$held" = true ] && kept=yes

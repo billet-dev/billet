@@ -27,11 +27,17 @@ type actionsFixture struct {
 // tagRule is the rule the script asks GitHub for, as GitHub answers it.
 const tagRule = `{"id":7,"target":"tag","enforcement":"active","conditions":{"ref_name":{"include":["refs/tags/actions/v*.*.*"],"exclude":[]}},"rules":[{"type":"deletion"},{"type":"update"}]}`
 
-// ruleTools is a gh that answers the repository's rules with rule, or fails.
+// ruleTools is a gh that answers the repository's rules with rule, or fails. As
+// GitHub's, its listing names a rule set and not what it holds, and holds another
+// after the one asked about.
 func ruleTools(t *testing.T, rule string) string {
 	t.Helper()
 
 	if _, err := exec.LookPath("jq"); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("jq is not installed, so no test of the actions' tag would run")
+		}
+
 		t.Skip("jq is not installed")
 	}
 
@@ -43,18 +49,25 @@ func ruleTools(t *testing.T, rule string) string {
 	gh := `#!/bin/bash
 set -euo pipefail
 dir=$(dirname "$0")
-url= jq=
+url= jq= paginate=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--jq) jq=$2; shift ;;
+	--paginate) paginate=yes ;;
 	repos/*) url=$1 ;;
 	esac
 	shift
 done
 [ -s "$dir/rule.json" ] || { echo "HTTP 503" >&2; exit 1; }
 case $url in
-repos/acme/billet/rulesets) jq -s . "$dir/rule.json" | jq -r "$jq" ;;
-repos/acme/billet/rulesets/7) jq -r "$jq" "$dir/rule.json" ;;
+repos/acme/billet/rulesets)
+	[ -n "$paginate" ] || { echo "only the first page was asked for" >&2; exit 1; }
+	jq -s '[.[0], (.[0] | .id = 8 | .target = "tag" | .enforcement = "active")] | map(del(.conditions, .rules))' "$dir/rule.json" | jq -r "$jq" ;;
+repos/acme/billet/rulesets/7)
+	[ ! -e "$dir/unread" ] || { echo "HTTP 502" >&2; exit 1; }
+	jq -r "$jq" "$dir/rule.json" ;;
+repos/acme/billet/rulesets/8)
+	jq '.conditions.ref_name.include = ["refs/tags/other"]' "$dir/rule.json" | jq -r "$jq" ;;
 *) echo "HTTP 404 $url" >&2; exit 1 ;;
 esac
 `
@@ -185,7 +198,8 @@ func TestTheActionsTagIsTheReleasesOwnActionsAndNothingElse(t *testing.T) {
 
 	f := newActionsFixture(t)
 
-	if out, err := f.publish(t, actionsRelease); err != nil {
+	if out, err := f.publish(t, actionsRelease,
+		"GIT_AUTHOR_DATE=2001-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2001-01-01T00:00:00Z"); err != nil {
 		t.Fatalf("publish: %v\n%s", err, out)
 	}
 
@@ -236,6 +250,14 @@ func TestTheActionsTagIsTheReleasesOwnActionsAndNothingElse(t *testing.T) {
 		t.Errorf("the small commit names neither its release nor its source:\n%s", commit)
 	}
 
+	// THE RELEASE'S OWN DATE, whatever the environment says the date is.
+	when := strings.TrimSpace(gitOutput(t, f.repo, "show", "-s", "--format=%ct", f.release))
+	bot := " github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> " + when + " +0000\n"
+
+	if !strings.Contains(commit, "\nauthor"+bot) || !strings.Contains(commit, "\ncommitter"+bot) {
+		t.Errorf("the small commit is not the bot's at %s:\n%s", when, commit)
+	}
+
 	if f.at(t, "actions/v0") != f.at(t, small) {
 		t.Errorf("actions/v0 names %q, want %q", f.at(t, "actions/v0"), f.at(t, small))
 	}
@@ -266,7 +288,9 @@ func TestTheJobActionsReachForNothingOutsideTheirTag(t *testing.T) {
 			read++
 
 			for _, call := range calls.FindAllSubmatch(body, -1) {
-				called++
+				if filepath.Base(p) == "action.yml" {
+					called++
+				}
 
 				if !slices.Contains(jobActions, strings.TrimPrefix(string(call[1]), "actions/")) {
 					t.Errorf("%s calls %s, which the small tag does not hold", p, call[1])
@@ -304,13 +328,14 @@ func TestTheJobActionsReachForNothingOutsideTheirTag(t *testing.T) {
 		}
 	}
 
-	if read == 0 || called < 3 {
+	if read == 0 || called != 3 {
 		t.Fatalf("read %d files calling %d actions; the actions are no longer where this looks", read, called)
 	}
 }
 
-// A SECOND RUN CHANGES NOTHING, from a clone that never saw the first one's
-// commit; one whose release would make other content fails and moves nothing.
+// A SECOND RUN CHANGES NOTHING, from a clone that never saw the published commit
+// and whatever commit holds the content; one whose release would make other
+// content fails and moves nothing.
 func TestAPublishedActionsTagNeverMoves(t *testing.T) {
 	t.Parallel()
 
@@ -320,10 +345,15 @@ func TestAPublishedActionsTagNeverMoves(t *testing.T) {
 		t.Fatalf("publish: %v\n%s", err, out)
 	}
 
-	exact := f.at(t, "actions/"+actionsRelease)
-
+	// THE SAME TREE UNDER ANOTHER COMMIT, made where the clone cannot see it.
 	fresh := actionsFixture{repo: t.TempDir(), remote: f.remote, tools: f.tools}
-	fixtureGit(t, fresh.repo, "clone", "--quiet", f.remote, ".")
+	fixtureGit(t, fresh.repo, "clone", "--quiet", "--no-tags", f.remote, ".")
+	fixtureGit(t, fresh.repo, "fetch", "--quiet", "--no-tags", "origin",
+		"refs/tags/"+actionsRelease+":refs/tags/"+actionsRelease)
+
+	exact := strings.TrimSpace(gitOutput(t, f.remote, "-c", "user.name=a", "-c", "user.email=a@example.com",
+		"commit-tree", "-m", "The same actions", "actions/"+actionsRelease+"^{tree}"))
+	fixtureGit(t, f.remote, "update-ref", "refs/tags/actions/"+actionsRelease, exact)
 
 	if out, err := fresh.publish(t, actionsRelease); err != nil {
 		t.Fatalf("the second run failed: %v\n%s", err, out)
@@ -331,6 +361,10 @@ func TestAPublishedActionsTagNeverMoves(t *testing.T) {
 
 	if got := f.at(t, "actions/"+actionsRelease); got != exact {
 		t.Fatalf("a second run moved the tag from %s to %s", exact, got)
+	}
+
+	if got := f.at(t, "actions/v0"); got != exact {
+		t.Fatalf("actions/v0 names %s, want the published commit %s", got, exact)
 	}
 
 	// THE TAG AT OTHER CONTENT, as a hand or a changed script would leave it.
@@ -358,6 +392,15 @@ func TestTheMovingActionsTagFollowsTheMajor(t *testing.T) {
 
 	f := newActionsFixture(t)
 
+	if out, err := f.publish(t, actionsRelease); err != nil {
+		t.Fatalf("publish %s: %v\n%s", actionsRelease, err, out)
+	}
+
+	older := f.at(t, "actions/"+actionsRelease)
+	if got := f.at(t, "actions/v0"); older == "" || got != older {
+		t.Fatalf("actions/v0 names %q, want the first release's %q", got, older)
+	}
+
 	siblings := filepath.Join(f.repo, "actions")
 	for _, name := range []string{"build-push-action", "setup-docker-builder"} {
 		p := filepath.Join(siblings, name, "action.yml")
@@ -382,15 +425,58 @@ func TestTheMovingActionsTagFollowsTheMajor(t *testing.T) {
 		if out, err := f.publish(t, tag); err != nil {
 			t.Fatalf("publish %s: %v\n%s", tag, err, out)
 		}
+
+		newest := f.at(t, "actions/v0.93.0")
+		if newest == "" || newest == older {
+			t.Fatalf("the new release's tag is %q, the older one's %q", newest, older)
+		}
+
+		if got := f.at(t, "actions/v0"); got != newest {
+			t.Errorf("after %s, actions/v0 names %s, want v0's release %s", tag, got, newest)
+		}
+	}
+}
+
+// A TAG MADE SINCE THE LISTING IS NOT OVERWRITTEN: the push of an exact tag is
+// never forced.
+func TestAnActionsTagMadeMeanwhileIsLeftAlone(t *testing.T) {
+	t.Parallel()
+
+	f := newActionsFixture(t)
+
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("find git: %v", err)
 	}
 
-	newest, older := f.at(t, "actions/v0.93.0"), f.at(t, "actions/"+actionsRelease)
-	if newest == "" || older == "" || newest == older {
-		t.Fatalf("the two releases' tags are %q and %q", newest, older)
+	shim := "#!/bin/bash\nif [ \"$1\" = push ]; then\n\t'" + gitPath + "' -C '" + f.remote +
+		"' update-ref refs/tags/actions/" + actionsRelease + " " + f.release + "\nfi\nexec '" + gitPath + "' \"$@\"\n"
+	if err := forkSafeWriteFile(filepath.Join(f.tools, "git"), []byte(shim), 0o755); err != nil {
+		t.Fatalf("write the git that races: %v", err)
 	}
 
-	if got := f.at(t, "actions/v0"); got != newest {
-		t.Errorf("actions/v0 names %s, want v0's release %s", got, newest)
+	out, err := f.publish(t, actionsRelease)
+	if err == nil || !strings.Contains(out, "could not publish actions/"+actionsRelease) {
+		t.Errorf("err %v, want the push refused:\n%s", err, out)
+	}
+
+	if got := f.at(t, "actions/"+actionsRelease); got != f.release {
+		t.Errorf("the tag made meanwhile was moved to %s", got)
+	}
+}
+
+// stripCalls takes an action's calls of its siblings out of its file.
+func stripCalls(t *testing.T, p string) {
+	t.Helper()
+
+	body, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("read %s: %v", p, err)
+	}
+
+	body = regexp.MustCompile(`billet-dev/billet/actions/[a-z-]+@\S+`).ReplaceAll(body, []byte("./gone"))
+	if err := os.WriteFile(p, body, 0o600); err != nil {
+		t.Fatalf("write %s: %v", p, err)
 	}
 }
 
@@ -409,6 +495,30 @@ func TestARefusedActionsTagPublishesNothing(t *testing.T) {
 				commit(t, f.repo, "Release v0.92.1")
 				fixtureGit(t, f.repo, "tag", "v0.92.1")
 			}},
+		"calls it does not know": {tag: "v0.92.1", says: "call each other 1 times",
+			change: func(t *testing.T, f actionsFixture) {
+				t.Helper()
+
+				// Every call taken out, and one at this release's ref put in.
+				for _, name := range []string{"build-push-action", "setup-docker-builder"} {
+					stripCalls(t, filepath.Join(f.repo, "actions", name, "action.yml"))
+				}
+
+				p := filepath.Join(f.repo, "actions", "stickydisk", "action.yml")
+				body, err := os.ReadFile(p)
+				if err != nil {
+					t.Fatalf("read %s: %v", p, err)
+				}
+
+				body = append(body, []byte("# billet-dev/billet/actions/stickydisk@v0.92.1\n")...)
+				if err := os.WriteFile(p, body, 0o600); err != nil {
+					t.Fatalf("write %s: %v", p, err)
+				}
+
+				fixtureGit(t, f.repo, "add", "-A")
+				commit(t, f.repo, "Release v0.92.1")
+				fixtureGit(t, f.repo, "tag", "v0.92.1")
+			}},
 		"an action gone": {tag: "v0.92.1", says: "has no actions/stickydisk",
 			change: func(t *testing.T, f actionsFixture) {
 				t.Helper()
@@ -418,6 +528,14 @@ func TestARefusedActionsTagPublishesNothing(t *testing.T) {
 			}},
 		"a remote that does not answer": {tag: actionsRelease, remote: "/nowhere", says: "could not read the tags"},
 		"rules that cannot be read":     {tag: actionsRelease, says: "could not read the tag rules", rule: new("")},
+		"a rule that cannot be read": {tag: actionsRelease, says: "could not read tag rule 7",
+			change: func(t *testing.T, f actionsFixture) {
+				t.Helper()
+
+				if err := os.WriteFile(filepath.Join(f.tools, "unread"), nil, 0o600); err != nil {
+					t.Fatalf("make the rule unreadable: %v", err)
+				}
+			}},
 		"no rule in force": {tag: actionsRelease, says: "has no active rule",
 			rule: new(strings.Replace(tagRule, `"active"`, `"disabled"`, 1))},
 		"a rule on branches": {tag: actionsRelease, says: "has no active rule",
@@ -426,6 +544,8 @@ func TestARefusedActionsTagPublishesNothing(t *testing.T) {
 			rule: new(strings.Replace(tagRule, "refs/tags/actions/v*.*.*", "refs/tags/v*", 1))},
 		"a rule with an exception": {tag: actionsRelease, says: "has no active rule",
 			rule: new(strings.Replace(tagRule, `"exclude":[]`, `"exclude":["refs/tags/actions/v0.92.0"]`, 1))},
+		"a rule this job may bypass": {tag: actionsRelease, says: "has no active rule",
+			rule: new(strings.Replace(tagRule, `"id":7`, `"id":7,"current_user_can_bypass":"always"`, 1))},
 		"a rule that lets a tag move": {tag: actionsRelease, says: "has no active rule",
 			rule: new(strings.Replace(tagRule, `"update"`, `"creation"`, 1))},
 		"a rule that lets a tag go": {tag: actionsRelease, says: "has no active rule",
@@ -463,7 +583,8 @@ func TestARefusedActionsTagPublishesNothing(t *testing.T) {
 }
 
 // NOTHING THAT LOOKS FOR A RELEASE TAKES AN actions/v TAG FOR ONE: not the next
-// version, not the release a tree is, and no workflow a pushed tag starts.
+// version, not the release a tree is, not the newest release by the pattern the
+// channel and release.yml list with, and no workflow a pushed tag starts.
 func TestAnActionsTagIsNeverTakenForARelease(t *testing.T) {
 	t.Parallel()
 
@@ -508,6 +629,27 @@ func TestAnActionsTagIsNeverTakenForARelease(t *testing.T) {
 		t.Errorf("the tree is said to be release %q, want %s", got, actionsRelease)
 	}
 
+	// THE PATTERN IS THOSE TWO'S ONLY GUARD, so each listing in them is run as written.
+	listing := regexp.MustCompile(`git tag --list '([^']*)'`)
+
+	for _, p := range []string{"advance-release-channel.sh", filepath.Join("..", ".github", "workflows", "release.yml")} {
+		body, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", p, err)
+		}
+
+		found := listing.FindAllSubmatch(body, -1)
+		if len(found) == 0 {
+			t.Errorf("%s lists no release tags as this looks for them", p)
+		}
+
+		for _, m := range found {
+			if tags := gitOutput(t, f.repo, "tag", "--list", string(m[1])); strings.Contains(tags, "actions/") {
+				t.Errorf("%s lists an actions tag as a release (%s)", p, m[1])
+			}
+		}
+	}
+
 	workflows, err := filepath.Glob(filepath.Join("..", ".github", "workflows", "*.yml"))
 	if err != nil || len(workflows) == 0 {
 		t.Fatalf("found %d workflows: %v", len(workflows), err)
@@ -528,34 +670,20 @@ func TestAnActionsTagIsNeverTakenForARelease(t *testing.T) {
 			t.Fatalf("parse %s: %v", p, err)
 		}
 
-		var on struct {
-			Push *struct {
-				Tags     []string `yaml:"tags"`
-				Branches []string `yaml:"branches"`
-			} `yaml:"push"`
-		}
-		if doc.On.Kind != yaml.MappingNode {
-			continue
-		}
-
-		if err := doc.On.Decode(&on); err != nil {
-			t.Fatalf("read what starts %s: %v", p, err)
-		}
-
-		if on.Push == nil {
-			continue
-		}
-
-		// NEITHER FILTER IS EVERY PUSH, a tag's among them.
-		if len(on.Push.Tags)+len(on.Push.Branches) == 0 {
+		tags, every := pushedTags(t, p, &doc.On)
+		if every {
 			t.Errorf("%s starts on every push, an actions tag's too", p)
 		}
 
-		for _, pattern := range on.Push.Tags {
+		for _, pattern := range tags {
 			filters++
 
-			if ok, err := path.Match(pattern, "actions/"+actionsRelease); err != nil || ok {
-				t.Errorf("%s starts on an actions tag (pattern %q, %v)", p, pattern, err)
+			// GITHUB'S ** CROSSES A SLASH and its * does not.
+			expr := strings.NewReplacer(`\*\*`, `.*`, `\*`, `[^/]*`).Replace(regexp.QuoteMeta(pattern))
+			for _, tag := range []string{"actions/" + actionsRelease, "actions/v0"} {
+				if regexp.MustCompile("^" + expr + "$").MatchString(tag) {
+					t.Errorf("%s starts on the tag %s (pattern %q)", p, tag, pattern)
+				}
 			}
 		}
 	}
@@ -563,6 +691,40 @@ func TestAnActionsTagIsNeverTakenForARelease(t *testing.T) {
 	if filters == 0 {
 		t.Error("no workflow starts on a tag, so nothing was checked; release.yml used to")
 	}
+}
+
+// pushedTags is the tag patterns whose push starts a workflow, and whether every
+// push does: one named with no filter at all, in any of the ways YAML has.
+func pushedTags(t *testing.T, name string, on *yaml.Node) ([]string, bool) {
+	t.Helper()
+
+	switch on.Kind {
+	case yaml.ScalarNode:
+		return nil, on.Value == "push"
+	case yaml.SequenceNode:
+		return nil, slices.ContainsFunc(on.Content, func(n *yaml.Node) bool { return n.Value == "push" })
+	case yaml.MappingNode:
+	default:
+		t.Fatalf("%s says what starts it in a way this does not read", name)
+	}
+
+	for i := 0; i+1 < len(on.Content); i += 2 {
+		if on.Content[i].Value != "push" {
+			continue
+		}
+
+		var push struct {
+			Tags     []string `yaml:"tags"`
+			Branches []string `yaml:"branches"`
+		}
+		if err := on.Content[i+1].Decode(&push); err != nil {
+			t.Fatalf("read what starts %s: %v", name, err)
+		}
+
+		return push.Tags, len(push.Tags)+len(push.Branches) == 0
+	}
+
+	return nil, false
 }
 
 // THE ACTIONS' TAG COMES AFTER THE RELEASE AND ITS MAJOR, in a job of its own, so
@@ -579,9 +741,13 @@ func TestTheActionsTagIsPublishedAfterTheReleaseByAJobOfItsOwn(t *testing.T) {
 		Jobs map[string]struct {
 			Needs       needs             `yaml:"needs"`
 			Permissions map[string]string `yaml:"permissions"`
+			If          string            `yaml:"if"`
+			Tolerated   any               `yaml:"continue-on-error"`
 			Steps       []struct {
-				Run string            `yaml:"run"`
-				Env map[string]string `yaml:"env"`
+				Run       string            `yaml:"run"`
+				Env       map[string]string `yaml:"env"`
+				If        string            `yaml:"if"`
+				Tolerated any               `yaml:"continue-on-error"`
 			} `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
@@ -600,10 +766,18 @@ func TestTheActionsTagIsPublishedAfterTheReleaseByAJobOfItsOwn(t *testing.T) {
 		t.Errorf("publish-actions may do %v, want contents: write alone", job.Permissions)
 	}
 
+	if job.If != "" || job.Tolerated != nil {
+		t.Errorf("publish-actions runs if %q and tolerates %v, want neither", job.If, job.Tolerated)
+	}
+
+	// THE CALL IS PIPED, so without pipefail before it a refusal is a green job.
+	call := regexp.MustCompile(`\Aset -euo pipefail\n(?s:.*\n)?scripts/publish-actions-tag\.sh[ \n]`)
 	ran := false
+
 	for _, step := range job.Steps {
-		if strings.Contains(step.Run, "scripts/publish-actions-tag.sh") {
-			ran = step.Env["RELEASE_TAG"] == "${{ needs.cut.outputs.tag }}"
+		if call.MatchString(step.Run) {
+			ran = step.If == "" && step.Tolerated == nil &&
+				step.Env["RELEASE_TAG"] == "${{ needs.cut.outputs.tag }}" && step.Env["GH_TOKEN"] == "${{ github.token }}"
 		}
 	}
 

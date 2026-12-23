@@ -10,6 +10,8 @@ For the actions a job uses, write one of these:
 
 For the last one, `git ls-remote https://github.com/billet-dev/billet refs/tags/actions/v0.92.0` prints the commit.
 
+**If GitHub cannot find `actions/v0`, no release has published it yet:** write `@v0`, which works the same and downloads all of billet.
+
 ## Two sets of tags
 
 GitHub's runner downloads everything a reference names before the job's first step. Billet's releases are named by two sets of tags, which hold different things:
@@ -19,7 +21,7 @@ GitHub's runner downloads everything a reference names before the job's first st
 | `actions/v0`, `actions/v0.92.0` | `stickydisk`, `setup-docker-builder`, `stop-docker-builder` and `build-push-action`, with the license | every job that uses one of those four |
 | `v0`, `v0.92.0` | all of billet | `converge-fleet`, which runs the Ansible collection from the same checkout |
 
-The four actions still work at `@v0`, `@v0.92.0` or a release's commit, but each job then downloads all of billet. On GitHub's own runners, v0.90.0 was 170 MB in 60,648 files and took 40 seconds; the same actions under a tag of their own were 48 KB in 17 files and took less than one (one job each, 2026-12-23). They start with the first release that published them, and `git ls-remote https://github.com/billet-dev/billet 'refs/tags/actions/*'` lists them.
+The four actions still work at `@v0`, `@v0.92.0` or a release's commit, but each job then downloads all of billet. On GitHub's own runners, v0.90.0 was 170 MB in over 60,000 files and took 40 seconds; the same actions under a tag of their own were 48 KB in 17 files and took less than one (one job each, 2026-12-23). `git ls-remote https://github.com/billet-dev/billet 'refs/tags/actions/*'` lists the `actions/` tags published so far.
 
 Each `actions/` tag is made from its release once that release is accepted. Every file is the release's own, byte for byte, except that the actions name each other by the same small tag. The commit's message names the release and the commit it came from.
 
@@ -34,6 +36,8 @@ They are not ranked, because the thing that makes one better is exactly what mak
 **A commit SHA never moves either**, and is the only form that does not depend on the tag itself being trustworthy. A tag is a pointer; a SHA is the content.
 
 ## What keeps a pin current
+
+A checker of your own has to accept a `/` in the version comment after a commit.
 
 Dependabot and Renovate, run against Billet's own tags on 2026-12-23:
 

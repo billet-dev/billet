@@ -10,7 +10,7 @@ This action hot-attaches a copy-on-write ext4 volume to a billet runner, mounts 
     size-gb: 10
 ```
 
-`actions/v0` follows billet's releases. To pin one, name `actions/vX.Y.Z` or its commit; [Action versioning](https://billet.readthedocs.io/en/latest/reference/action-versioning.html) says what each costs.
+`actions/v0` follows billet's releases. To pin one, name `actions/vX.Y.Z` or its commit; [Action versioning](https://billet.readthedocs.io/en/latest/reference/action-versioning.html) says what each costs. If GitHub cannot find `actions/v0`, no release has published it yet: write `@v0`, which works the same and downloads all of billet.
 
 Keys are used exactly as supplied so deliberately shared caches remain possible. Prefix ordinary keys with `${{ github.repository }}` to prevent unrelated repositories from colliding. A cache keeps the size chosen on first creation; choose enough headroom up front. Five volumes may be attached to one job.
 
