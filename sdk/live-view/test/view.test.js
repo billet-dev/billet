@@ -1109,3 +1109,86 @@ test("a viewer is told while clicks do not reach the page, and no longer", () =>
   FakeSocket.last.close();
   assert.equal(told(), false);
 });
+
+test("an account is chosen by the one holding input, and none by a key", () => {
+  const { view } = connected();
+  const account = (at, name, email, provider, fresh) => ({ at, name, email, provider, new: fresh });
+  const accounts = [account(0, "One", "one@b.example", "b.example", true), account(2, "", "two@c.example", "c.example", false)];
+  view.onMessage(ask({ page: "p", id: 9, type: "accounts", url: "https://a.example/", message: "Sign in to a.example", text: "", accounts }));
+  const offered = () => view.dialogAccounts.children;
+  assert.equal(view.dialogFrom.textContent, "Choose an account");
+  assert.match(view.dialogMessage.textContent, /^Sign in to a\.example\n\nWith an account you have not used here before, b\.example shares/);
+  assert.deepEqual(offered().map((b) => b.textContent), ["One\none@b.example\nb.example", "two@c.example\nc.example"]);
+  view.onMessage(message(KIND.input, { held: false }));
+  assert.deepEqual(offered().map((b) => b.disabled), [true, true], "a viewer without input can press an account");
+  tick(1000);
+  offered()[1].dispatch("click");
+  assert.deepEqual(sent(), [], "a viewer without input chose");
+
+  // A KEY MEANT FOR THE PAGE CHOOSES NOBODY'S ACCOUNT: the button it would press is the one that cancels.
+  view.onMessage(message(KIND.input, { held: true }));
+  assert.deepEqual(buttons(view).map((b) => b.textContent), ["Cancel"]);
+  assert.equal(doc.activeElement, buttons(view)[0]);
+  assert.deepEqual(offered().map((b) => b.disabled), [false, false]);
+  offered()[1].dispatch("click");
+  press(view, "Cancel");
+  assert.deepEqual(sent(), [
+    { kind: KIND.answer, value: { page: "p", id: 9, accept: true, text: "", account: 2 } },
+    { kind: KIND.answer, value: { page: "p", id: 9, accept: false, text: "" } },
+  ]);
+
+  view.onMessage(ask({ page: "p", id: 10, type: "accounterror", url: "https://a.example/", message: "Refused", text: "" }));
+  assert.equal(offered().length, 0);
+  assert.equal(view.dialogFrom.textContent, "The sign-in did not work");
+  press(view, "OK");
+  assert.deepEqual(sent().slice(2), [{ kind: KIND.answer, value: { page: "p", id: 10, accept: true, text: "" } }]);
+
+  view.onMessage(ask({ page: "p", id: 11, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.equal(offered().length, 0);
+});
+
+test("a click meant for the page chooses no account that opened under it", () => {
+  const { view } = connected();
+  const accounts = [{ at: 0, name: "One", email: "one@b.example", provider: "b.example", new: false }];
+  view.onMessage(message(KIND.input, { held: true }));
+  view.onMessage(ask({ page: "p", id: 9, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
+  const one = view.dialogAccounts.children[0];
+
+  // EACH CLICK STARTS THE WAIT AGAIN, so someone clicking on and on chooses nothing.
+  for (let i = 0; i < 4; i++) {
+    tick(300);
+    one.dispatch("click");
+  }
+  assert.deepEqual(sent(), []);
+  assert.equal(one.disabled, false);
+
+  // A PRESS BEGUN TOO SOON IS NONE, however late it ends, and gives the account no focus.
+  const press = (hold) => {
+    let focused = true;
+    one.dispatch("pointerdown");
+    one.dispatch("mousedown", { preventDefault: () => (focused = false) });
+    tick(hold);
+    one.dispatch("click");
+    return focused;
+  };
+  tick(400);
+  assert.equal(press(300), false);
+  assert.deepEqual(sent(), []);
+
+  tick(600);
+  assert.equal(press(50), true);
+  assert.deepEqual(sent(), [{ kind: KIND.answer, value: { page: "p", id: 9, accept: true, text: "", account: 0 } }]);
+
+  // A KEY PRESSED ON IT AFTER A PRESS NOT TAKEN is one of its own.
+  view.onMessage(ask({ page: "p", id: 10, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
+  const next = view.dialogAccounts.children[0];
+  next.dispatch("pointerdown");
+  tick(600);
+  next.dispatch("keydown");
+  next.dispatch("click");
+  assert.equal(sent().length, 2);
+
+  view.onMessage(ask({ page: "p", id: 11, type: "accounts", url: "https://a.example/", message: "Sign in", text: "", accounts: [] }));
+  assert.match(view.dialogMessage.textContent, /None of the accounts can be shown here\.$/);
+});

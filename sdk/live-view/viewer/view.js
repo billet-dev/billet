@@ -62,6 +62,9 @@ const MAX_FOCUS = 4096;
 const MAX_PAGES = 2 * 1024 * 1024;
 const MAX_PAGE_ENTRIES = 64;
 
+// CHOICE_WAIT is how long, in milliseconds, a list of accounts is shown before one can be chosen.
+const CHOICE_WAIT = 500;
+
 // MAX_DIALOG bounds a dialog's report: an address, a message and a text of 2048 bytes each,
 // escaped at most six bytes a byte.
 const MAX_DIALOG = 64 * 1024;
@@ -115,6 +118,7 @@ export class LiveView {
     this.dialogUser = root.querySelector("#dialog-user");
     this.dialogPassword = root.querySelector("#dialog-password");
     this.dialogButtons = root.querySelector("#dialog-buttons");
+    this.dialogAccounts = root.querySelector("#dialog-accounts");
     // dialog is the one the page's script has open, or null: while there is one, nothing a
     // person does here is the page's.
     this.dialog = null;
@@ -451,7 +455,7 @@ export class LiveView {
       this.astray = true;
       at.blur();
     }
-    const answering = typing || [...this.dialogButtons.children].includes(at);
+    const answering = typing || [...this.dialogButtons.children, ...this.dialogAccounts.children].includes(at);
     this.dialog = dialog;
     this.root.classList.toggle("asking", !!dialog);
     this.showPicture();
@@ -465,6 +469,7 @@ export class LiveView {
       this.dialogPassword.value = "";
       this.dialogMessage.textContent = "";
       this.dialogButtons.replaceChildren();
+      this.dialogAccounts.replaceChildren();
       // BACK TO THE PAGE, for a person who was on the dialog and not choosing another page.
       if (this.held && answering && !this.astray) {
         this.surface.focus({ preventScroll: true });
@@ -484,18 +489,50 @@ export class LiveView {
       field.value = "";
     }
     // EACH DIALOG'S BUTTONS ARE ITS OWN: a press begun on one dialog's never answers the next.
-    const button = (words, accept) => {
+    // AN ACCOUNT TAKES NO CLICK MEANT FOR THE PAGE: the list can open under one, a double click's
+    // second, so none is taken until the clicking has stopped for CHOICE_WAIT. A press counts from
+    // when it began, however long it is held, and one not taken leaves the focus where it was: on an
+    // account, the next key would choose it.
+    let quiet = clock() + CHOICE_WAIT;
+    let refused = false;
+    const button = (words, accept, account = null) => {
       const b = document.createElement("button");
       b.type = "button";
       b.textContent = words;
-      b.addEventListener("click", () => this.answer(dialog, accept));
+      if (account !== null) {
+        b.addEventListener("pointerdown", () => {
+          refused = clock() < quiet;
+        });
+        b.addEventListener("mousedown", (ev) => {
+          if (refused) {
+            ev.preventDefault();
+          }
+        });
+        b.addEventListener("keydown", () => {
+          refused = false;
+        });
+      }
+      b.addEventListener("click", () => {
+        if (account !== null && (refused || clock() < quiet)) {
+          quiet = clock() + CHOICE_WAIT;
+          return;
+        }
+        this.answer(dialog, accept, account);
+      });
       return b;
     };
+    const providers = new Set(dialog.accounts.map((a) => a.provider)).size;
+    this.dialogAccounts.replaceChildren();
+    for (const a of dialog.accounts) {
+      this.dialogAccounts.append(button([a.name, a.email, providers > 1 ? a.provider : ""].filter(Boolean).join("\n"), true, a.at));
+    }
     this.dialogButtons.replaceChildren();
     if (dialog.cancel) {
       this.dialogButtons.append(button(dialog.cancel, false));
     }
-    this.dialogButtons.append(button(dialog.ok, true));
+    if (dialog.ok) {
+      this.dialogButtons.append(button(dialog.ok, true));
+    }
     this.holdDialog();
   }
 
@@ -504,6 +541,9 @@ export class LiveView {
   holdDialog() {
     for (const field of [this.dialogText, this.dialogUser, this.dialogPassword]) {
       field.readOnly = !this.held;
+    }
+    for (const b of this.dialogAccounts.children) {
+      b.disabled = !this.held;
     }
     if (!this.dialog) {
       return;
@@ -520,9 +560,9 @@ export class LiveView {
 
   // answer sends a person's answer to dialog, if it is the one shown; it goes away once the engine
   // says it closed.
-  answer(dialog, accept) {
+  answer(dialog, accept, account = null) {
     if (dialog === this.dialog) {
-      const frame = answerFrame(dialog, accept, this.dialogText.value, this.dialogUser.value, this.dialogPassword.value);
+      const frame = answerFrame(dialog, accept, this.dialogText.value, this.dialogUser.value, this.dialogPassword.value, account);
       if (frame) {
         this.answered = dialog;
         this.astray = false;

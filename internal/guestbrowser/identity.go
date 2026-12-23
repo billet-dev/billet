@@ -470,6 +470,13 @@ func (id Identity) emulated() *emulation {
 const refusePasskeys = "WebAuthenticationFilter:json/" +
 	"%7B%22filters%22%3A%5B%7B%22rp_id%22%3A%22%2A%22%2C%22action%22%3A%22block%22%7D%5D%7D"
 
+// noPaymentApp is the feature a launch goes without (#2452): Chrome installing the app a payment asks
+// for, as Google Pay's does, and opening it in a window that takes the page's input and is in no
+// screencast. The site is told at once that its method is not supported, as Chrome tells it of any it
+// has no app for, and PaymentRequest itself stays, which a site could see missing (measured
+// 2026-12-22, Chrome 159).
+const noPaymentApp = "WebPaymentsJustInTimePaymentApp"
+
 // chromeArgs is the launch's argv after the binary: the engine's own switches, then the
 // identity's. It never disables the sandbox, and never sets the user agent. port is DevTools'
 // port, 0 for one Chrome chooses.
@@ -486,6 +493,7 @@ func (id Identity) chromeArgs(profile string, port int) []string {
 		"--no-default-browser-check",
 		"--disable-component-update",
 		"--enable-features=" + refusePasskeys,
+		"--disable-features=" + noPaymentApp,
 		"--lang=" + id.Locale,
 		"--accept-lang=" + strings.Join(id.Languages, ","),
 		"--window-position=0,0",
@@ -512,12 +520,18 @@ func (id Identity) chromeArgs(profile string, port int) []string {
 	return args
 }
 
+// launchPath is Chrome's PATH, which finds no program (#2496). Chrome is started by its own path and
+// needs none, and what it would look for there is a program to open a link to another app with, which
+// ran inside the guest and outside the engine's control (measured 2026-12-22). Nobody but root could
+// ever make the directory.
+const launchPath = "/nonexistent"
+
 // chromeEnv is the launch's whole environment. display and xauthority are empty for a
 // headless launch.
 func (id Identity) chromeEnv(home, display, xauthority string) []string {
 	env := []string{
 		"HOME=" + home,
-		"PATH=/usr/local/bin:/usr/bin:/bin",
+		"PATH=" + launchPath,
 		"TZ=" + id.Timezone,
 		"LANG=C.UTF-8",
 		"LANGUAGE=" + strings.ReplaceAll(id.Locale, "-", "_"),

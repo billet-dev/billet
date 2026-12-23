@@ -132,7 +132,10 @@ Chrome draws some of what a page asks for in windows of its own. They are not in
 | Sharing the screen | Refused at once, as when a person presses Cancel. |
 | Location, notifications, clipboard, fonts, MIDI, Bluetooth, choosing a file | Chrome's own prompt opens where nobody can see it, and the site waits for an answer. The page still takes clicks and keys. |
 | HTTP sign-in (the browser's own user name and password window), for a page or a frame | The live view asks for the user name and password, and the person holding input signs in or cancels ([below](#http-sign-in)). |
-| HTTP sign-in for a script's request (`fetch`) or an image, signing in with a browser account window (FedCM) opened by a button, a payment window, a link that opens another app | **Not handled yet.** Chrome's window takes the page's clicks and keys and the live view does not show it. A second after a click that never reached the page, the live view says so. |
+| A link that opens another app (mail, phone, Zoom, Teams, Slack and other common ones) | Nothing opens, as there is no such app in a session, and the page goes on. |
+| Signing in with an account of another site, through the browser's own account window (FedCM), as some "Sign in with …" buttons do | The live view lists the accounts, and the person holding input chooses one or cancels ([below](#choosing-an-account)). |
+| Paying with an app Chrome would install, as Google Pay's button can ask | No window opens. The site is told at once that the payment method is not supported, and many sites then open a page of their own to pay on. One that offers no other way to pay cannot be paid on in a session, and no setting changes that. |
+| HTTP sign-in for a script's request (`fetch`) or an image, a link to an app billet does not know | **Not handled yet.** Chrome's window takes the page's clicks and keys and the live view does not show it. A second after a click that never reached the page, the live view says so. |
 
 A dialog nobody answers stays open, as it would on a person's own screen, until someone joins with input or the application answers it over CDP with `Page.handleJavaScriptDialog`. Many CDP libraries dismiss dialogs on their own while they are connected to the page; the live view then takes the dialog away too.
 
@@ -151,6 +154,19 @@ The live view names the site that asks, says when the connection to it is not pr
 Three cases still open Chrome's hidden window: a script's request or an image that needs a sign-in; a new page an application opens straight on such an address with `Target.createTarget` (open it on `about:blank`, then navigate); and a frame that already shows another site and is then sent to such an address.
 
 A site can see that its page was asked for once more than usual: Chrome alone asks, is refused, and asks again signed in, and here there is one more refused request before that.
+
+### Choosing an account
+
+A site can ask the browser for an account the person already has at another site, such as Google. Chrome shows the accounts in a window of its own, and the live view shows them instead: each account's name and address, and what a new one shares with the site.
+
+- **Some sites ask as soon as they load.** In Chrome that is a small bubble at the edge of the page. In the live view it covers the page until the person chooses or cancels, and cancelling keeps that site from asking again on its own for a while, as closing the bubble does. A button still asks.
+- **Only accounts the session is signed in to are there.** With none, a button opens the provider's own sign-in page, which the live view shows like any other page. A site that asked on its own may be left waiting, and its page works on.
+- **An application can choose instead**, over CDP with `FedCm.enable` and `FedCm.selectAccount`. Chrome tells both, and the first answer counts.
+- **Everyone watching sees the names and addresses**, as they would on the person's own screen. billet neither stores nor logs them.
+
+At most 12 accounts are listed, and one whose address is too long to show whole is left out.
+
+A site is given the same answer as when a person chooses, or closes, in Chrome's own window. It can tell that Chrome installs no payment app when a payment asks for one: Chrome elsewhere says that Google Pay can be used, and here it says that it cannot.
 
 A prompt whose suggested answer is longer than 2 KiB is shown empty, and an answer is at most 2,048 characters. Otherwise a site cannot tell that a dialog was answered through a live view. It can tell that printing and sharing the screen are off, by how soon each returns.
 
