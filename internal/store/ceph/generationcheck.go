@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -156,11 +157,13 @@ func (c *Client) unmapGenerationMaps(ctx context.Context, pool string) error {
 		return fmt.Errorf("ceph: %s did not answer with a json device list; is it the rbd command?", c.bin)
 	}
 
+	devices = slices.DeleteFunc(devices, func(d mappedDevice) bool { return !c.generationMap(d, pool) })
+	if devices, err = c.ofThisCluster(ctx, devices); err != nil {
+		return err
+	}
+
 	var failures []error
 	for _, d := range devices {
-		if !c.generationMap(d, pool) {
-			continue
-		}
 		// NO UNMAP STARTS PAST THE BUDGET. One already started runs to its own
 		// bound (unmapDevice will not be cut short), so the slot is held for at
 		// most c.wait plus one unmap's bound, and the rest wait for the next sweep.

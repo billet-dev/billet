@@ -741,7 +741,7 @@ type recordingPublisher struct {
 	deadRemoved []string
 }
 
-func (p *recordingPublisher) RemoveDeadPublishLock(_ context.Context, cookie string, _ []string) (bool, error) {
+func (p *recordingPublisher) RemoveDeadPublishLock(_ context.Context, cookie, _ string, _ []string) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 

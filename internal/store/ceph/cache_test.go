@@ -563,6 +563,7 @@ func (f *cacheFake) device(args []string) ([]byte, error) {
 		return []byte(device + "\n"), nil
 	case "list":
 		type mapping struct {
+			ID     string `json:"id"`
 			Pool   string `json:"pool"`
 			Name   string `json:"name"`
 			Snap   string `json:"snap"`
@@ -578,7 +579,8 @@ func (f *cacheFake) device(args []string) ([]byte, error) {
 			if !found {
 				snap = "-"
 			}
-			out = append(out, mapping{Pool: pool, Name: name, Snap: snap, Device: device})
+			out = append(out, mapping{ID: strings.TrimPrefix(device, "/dev/rbd"), Pool: pool, Name: name,
+				Snap: snap, Device: device})
 		}
 
 		if out == nil {

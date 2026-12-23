@@ -72,7 +72,7 @@ type generationPublisher interface {
 	) (string, error)
 	SweepGenerationMaps(ctx context.Context) error
 	// RemoveDeadPublishLock removes a publish lock a process proved gone left held (#1536).
-	RemoveDeadPublishLock(ctx context.Context, cookie string, wrote []string) (bool, error)
+	RemoveDeadPublishLock(ctx context.Context, cookie, store string, wrote []string) (bool, error)
 	LearnArchitectures(ctx context.Context, image string) ([]ceph.ArchLearned, error)
 	CheckImportArch(ctx context.Context, image, machine string) error
 }

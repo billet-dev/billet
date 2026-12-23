@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/billet-dev/billet/internal/config"
@@ -492,12 +493,17 @@ type mappedDevice struct {
 	Namespace string `json:"namespace"`
 }
 
-// mappedDevices lists the host devices a cache-pool image is mapped to.
+// mappedDevices lists the host devices a cache-pool image of this operation's cluster is mapped to.
 func (c *Client) mappedDevices(ctx context.Context, name string) ([]string, error) {
 	rows, _, err := c.cacheMappings(ctx, name)
 	if err != nil {
 		return nil, err
 	}
+
+	if rows, err = c.ofThisCluster(ctx, rows); err != nil {
+		return nil, err
+	}
+
 	var found []string
 	for _, row := range rows {
 		if row.Device != "" {
@@ -565,7 +571,7 @@ func (c *Client) MappedDevice(ctx context.Context, volume storecontract.Volume) 
 		return "", unknown(fmt.Errorf("ceph: %s listed a mapped device without its pool and image", c.bin))
 	}
 
-	if err := c.rowsDeclared(rows); err != nil {
+	if err := c.rowsDeclared(ctx, rows); err != nil {
 		return "", unknown(err)
 	}
 
@@ -603,10 +609,10 @@ func (c *Client) MappedDevice(ctx context.Context, volume storecontract.Volume) 
 		volume.Handle, bounded(volume.Device))
 }
 
-// rowsDeclared refuses mappings that are not of the cluster c's configuration declares (mappingDeclared).
-func (c *Client) rowsDeclared(rows []mappedDevice) error {
+// rowsDeclared refuses mappings that are not of the cluster ctx's operation is in (mappingDeclared).
+func (c *Client) rowsDeclared(ctx context.Context, rows []mappedDevice) error {
 	for _, row := range rows {
-		if err := c.mappingDeclared(row.ID); err != nil {
+		if err := c.mappingDeclared(ctx, row.ID); err != nil {
 			return err
 		}
 	}
@@ -614,18 +620,56 @@ func (c *Client) rowsDeclared(rows []mappedDevice) error {
 	return nil
 }
 
-// mappingDeclared refuses rbd device id unless the kernel says it is mapped from the cluster c's configuration declares
-// (node.ceph.fsid, #2398): a mapping made while the configuration named another cluster outlives it, under the same
-// pool, image name and even image id, and its device's bytes are that cluster's. A client that declares none asks
-// nothing.
-func (c *Client) mappingDeclared(id string) error {
-	if c.cfg.FSID == "" {
+// mappingDeclared refuses rbd device id unless the kernel says it is mapped from the cluster ctx's operation is in
+// (clusterOf): a mapping made while the configuration named another cluster outlives it, under the same pool, image
+// name and even image id, and its device's bytes are that cluster's (#2398, #2394).
+func (c *Client) mappingDeclared(ctx context.Context, id string) error {
+	want := c.clusterOf(ctx)
+	if want == "" {
 		return nil
 	}
 
+	fsid, err := c.mappedFrom(id)
+	if err != nil {
+		return err
+	}
+
+	if fsid != want {
+		return fmt.Errorf("ceph: rbd device %s is mapped from the cluster %s, not %s, the one this operation is in",
+			id, bounded(fsid), want)
+	}
+
+	return nil
+}
+
+// clusterOf is the fsid of the cluster ctx's operation is in: its pin's, or the one c's configuration declares
+// (node.ceph.fsid), or the one c's operations are held to; "" where none is known, which asks nothing of a mapping.
+func (c *Client) clusterOf(ctx context.Context) string {
+	if p := pinOf(ctx, c); p != nil {
+		return p.fsid
+	}
+
+	if c.cfg.FSID != "" {
+		return c.cfg.FSID
+	}
+
+	c.pins.mu.Lock()
+	defer c.pins.mu.Unlock()
+
+	fsid, _, _ := strings.Cut(strings.TrimPrefix(c.pins.own, "ceph:"), "/")
+
+	return fsid
+}
+
+// errMappingGone is a mapping the kernel let go of between the table that listed it and the reading of its cluster.
+var errMappingGone = errors.New("ceph: the rbd device is no longer mapped")
+
+// mappedFrom is the fsid of the cluster the kernel maps rbd device id from, errMappingGone where the kernel holds no
+// such device any more, and an error where it cannot be told.
+func (c *Client) mappedFrom(id string) (string, error) {
 	if id == "" || strings.Trim(id, "0123456789") != "" {
-		return fmt.Errorf("ceph: an rbd device is listed as %s, no id, so which cluster it is mapped from cannot be "+
-			"told", bounded(id))
+		return "", fmt.Errorf("ceph: an rbd device is listed as %s, no id, so which cluster it is mapped from cannot "+
+			"be told", bounded(id))
 	}
 
 	read := c.readSysfs
@@ -633,17 +677,49 @@ func (c *Client) mappingDeclared(id string) error {
 		read = os.ReadFile
 	}
 
-	raw, err := read(filepath.Join(cmp.Or(c.sysfs, "/sys"), "bus", "rbd", "devices", id, "cluster_fsid"))
+	device := filepath.Join(cmp.Or(c.sysfs, "/sys"), "bus", "rbd", "devices", id)
+
+	raw, err := read(filepath.Join(device, "cluster_fsid"))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENODEV) {
+		if _, statErr := os.Stat(device); errors.Is(statErr, os.ErrNotExist) {
+			return "", fmt.Errorf("%w: %s: %w", errMappingGone, id, err)
+		}
+	}
+
 	if err != nil {
-		return fmt.Errorf("ceph: read which cluster rbd device %s is mapped from: %w", id, err)
+		return "", fmt.Errorf("ceph: read which cluster rbd device %s is mapped from: %w", id, err)
 	}
 
-	if fsid := strings.TrimSpace(string(raw)); fsid != c.cfg.FSID {
-		return fmt.Errorf("ceph: rbd device %s is mapped from the cluster %s, not the one node.ceph.fsid declares, %s",
-			id, bounded(fsid), c.cfg.FSID)
+	return strings.TrimSpace(string(raw)), nil
+}
+
+// ofThisCluster is rows without the mappings of another cluster than the one ctx's operation is in, and without those
+// the kernel let go of meanwhile: a teardown takes its own cluster's mappings alone (#2394). One whose cluster cannot
+// be told is an error.
+func (c *Client) ofThisCluster(ctx context.Context, rows []mappedDevice) ([]mappedDevice, error) {
+	want := c.clusterOf(ctx)
+	if want == "" {
+		return rows, nil
 	}
 
-	return nil
+	var ours []mappedDevice
+
+	for _, row := range rows {
+		fsid, err := c.mappedFrom(row.ID)
+		if errors.Is(err, errMappingGone) {
+			continue
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
+		if fsid == want {
+			ours = append(ours, row)
+		}
+	}
+
+	return ours, nil
 }
 
 // imageExists reports whether the cache pool lists an image, which a removed or

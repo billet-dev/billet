@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -440,6 +442,16 @@ func (c *Client) execStream(ctx context.Context, bin string, args []string, in i
 
 // fakeMonMapFSID is the cluster a test runner's operations are pinned to (fakeMonMap).
 const fakeMonMapFSID = "00000000-0000-4000-8000-000000000000"
+
+// fakeMappedFrom is a test runner's host: with no kernel table of its own (withSysfs), every device it lists is mapped
+// from fakeMonMapFSID's cluster; anything else is read as it is.
+func (c *Client) fakeMappedFrom(path string) ([]byte, error) {
+	if c.sysfs == "" && filepath.Base(path) == "cluster_fsid" {
+		return []byte(fakeMonMapFSID + "\n"), nil
+	}
+
+	return os.ReadFile(path)
+}
 
 // fakeMonMap is a test runner's monitor map: one monitor on loopback of a fixed cluster, answered without asking
 // the runner, so a test of what an operation asks sees only what it asked. Only withRunner gives it, to a runner

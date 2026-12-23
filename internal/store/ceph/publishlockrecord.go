@@ -12,12 +12,13 @@ import (
 // PublishLockRecorder is where a publisher keeps, outside this process, the cookie it takes
 // the publish lock under and the heads it maps for writing under it (#1536): Record before the
 // lock is asked for, so a kill between the two leaves a record of a lock that may have landed,
-// never a lock with no record; Wrote before a head is mapped; Forget once the lock is proved
+// never a lock with no record, with the store the lock is in (publishStore), since another's has no
+// such cookie whatever became of it (#2394); Wrote before a head is mapped; Forget once the lock is proved
 // released, or proved never taken. A later process that proves the recording one gone removes
 // the lock by its cookie (RemoveDeadPublishLock), once the heads it wrote are proved unmapped
 // here, rather than every publisher refusing for StaleLockAfter.
 type PublishLockRecorder struct {
-	Record func(cookie string) error
+	Record func(cookie, store string) error
 	Wrote  func(cookie, image string) error
 	Forget func(cookie string)
 }
@@ -57,8 +58,10 @@ func IsPublishCookie(cookie string) bool { return publishCookiePattern.MatchStri
 // writing (wrote) that is still mapped on this host is unmapped first, since a dead import's
 // writes queued in the kernel land whenever the cluster answers, and an unmap that succeeds is
 // what proves them landed; one that does not keeps the lock. A lock held under any other cookie
-// is never touched, nor one when the lock cannot be read.
-func (c *Client) RemoveDeadPublishLock(ctx context.Context, cookie string, wrote []string) (bool, error) {
+// is never touched, nor one when the lock cannot be read. store is the one the record names, "" for a
+// record that names none: a client of another answers ErrStoreElsewhere, having asked nothing about the
+// lock, whose absence there says nothing of it.
+func (c *Client) RemoveDeadPublishLock(ctx context.Context, cookie, store string, wrote []string) (bool, error) {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
 	// it began on, or nothing is removed.
 	ctx, pinErr := c.pinOperation(ctx)
@@ -68,6 +71,10 @@ func (c *Client) RemoveDeadPublishLock(ctx context.Context, cookie string, wrote
 
 	if !IsPublishCookie(cookie) {
 		return false, fmt.Errorf("ceph: %q is not a publish lock's cookie", cookie)
+	}
+
+	if here := c.publishStore(ctx); store != "" && store != here {
+		return false, storeElsewhere{found: here, expected: store, why: "the publish lock was taken"}
 	}
 
 	image := c.cfg.ImagePool + "/" + LockImageName
@@ -112,6 +119,11 @@ func (c *Client) RemoveDeadPublishLock(ctx context.Context, cookie string, wrote
 	return true, nil
 }
 
+// publishStore names where the publish lock of ctx's operation is: its cluster and the image pool.
+func (c *Client) publishStore(ctx context.Context) string {
+	return "ceph:" + c.clusterOf(ctx) + "/" + c.cfg.ImagePool
+}
+
 // unmapDeadHeads unmaps every head of the image pool named in wrote that this host maps,
 // answering an error unless each is proved unmapped.
 func (c *Client) unmapDeadHeads(ctx context.Context, wrote []string) error {
@@ -129,12 +141,16 @@ func (c *Client) unmapDeadHeads(ctx context.Context, wrote []string) error {
 		return fmt.Errorf("ceph: %s did not answer with a json device list; is it the rbd command?", c.bin)
 	}
 
-	for _, d := range devices {
-		if d.Pool != c.cfg.ImagePool || d.Snap != "-" || d.Namespace != "" || d.Device == "" ||
-			!slices.Contains(wrote, d.Name) {
-			continue
-		}
+	devices = slices.DeleteFunc(devices, func(d mappedDevice) bool {
+		return d.Pool != c.cfg.ImagePool || d.Snap != "-" || d.Namespace != "" || d.Device == "" ||
+			!slices.Contains(wrote, d.Name)
+	})
 
+	if devices, err = c.ofThisCluster(ctx, devices); err != nil {
+		return fmt.Errorf("ceph: could not tell whether a dead publisher's head is still mapped: %w", err)
+	}
+
+	for _, d := range devices {
 		if err := c.unmapDevice(ctx, d.Device, d.Name); err != nil {
 			return fmt.Errorf("ceph: a dead publisher's head %s is still mapped at %s and could not be unmapped, "+
 				"so its writes may still land; its lock is kept: %w", d.Name, d.Device, err)
@@ -148,13 +164,13 @@ func (c *Client) unmapDeadHeads(ctx context.Context, wrote []string) error {
 // holds it, nil for none. A record that cannot be written is the recorder's to say, and the
 // lock is taken unrecorded, as every lock was before records: with no record, nothing removes it
 // early, and only the stale bound recovers it.
-func (c *Client) recordPublishLock(cookie string) *PublishLockRecorder {
+func (c *Client) recordPublishLock(ctx context.Context, cookie string) *PublishLockRecorder {
 	r := c.publishLockRecorder()
 	if r == nil || r.Record == nil {
 		return nil
 	}
 
-	if err := r.Record(cookie); err != nil {
+	if err := r.Record(cookie, c.publishStore(ctx)); err != nil {
 		return nil
 	}
 

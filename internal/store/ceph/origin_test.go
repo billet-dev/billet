@@ -106,6 +106,7 @@ func (f *originFake) mapImage(name string, readOnly bool) string {
 		filepath.Join(dir, "pool"):                              "billet-cache",
 		filepath.Join(dir, "pool_ns"):                           "",
 		filepath.Join(dir, "current_snap"):                      "-",
+		filepath.Join(dir, "cluster_fsid"):                      fakeMonMapFSID,
 		filepath.Join(f.sysfs, "class", "block", "rbd"+n, "ro"): ro,
 	} {
 		f.write(file, value)

@@ -44,7 +44,7 @@ func (c *Client) heldRootDevice(ctx context.Context, name string, rdev uint64) (
 		return "", err
 	}
 
-	if err := c.rowsDeclared(rows); err != nil {
+	if err := c.rowsDeclared(ctx, rows); err != nil {
 		return "", err
 	}
 

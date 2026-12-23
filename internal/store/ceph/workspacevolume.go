@@ -296,7 +296,7 @@ func (c *Client) mappingsOfThisImage(ctx context.Context, handle, name string) (
 				"now %s, so it is not this volume's mapping", m.id, handle, bounded(m.imageID), handle, info.ID)
 		}
 
-		if err := c.mappingDeclared(m.id); err != nil {
+		if err := c.mappingDeclared(ctx, m.id); err != nil {
 			return nil, err
 		}
 	}
@@ -394,7 +394,17 @@ func (c *Client) UnmapWorkspaceVolume(ctx context.Context, name, deployment stri
 
 	switch {
 	case errors.Is(err, ErrNoSuchGolden):
-		mapped, err = c.kernelMappings(name)
+		if mapped, err = c.kernelMappings(name); err != nil {
+			return err
+		}
+
+		// BY NAME, so with another cluster's image of that name mapped too, which one rbd lets go of
+		// cannot be told, and none is (#2394).
+		for _, m := range mapped {
+			if err := c.mappingDeclared(ctx, m.id); err != nil {
+				return err
+			}
+		}
 	case err != nil:
 		return err
 	case owner != "" && owner != deployment:
