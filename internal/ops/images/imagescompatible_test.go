@@ -257,6 +257,8 @@ type fakeCompatibleStore struct {
 	// store is the store this client binds a check to (#2397), and bound the store each contract read ran bound to.
 	store string
 	bound []string
+	// unverified leaves the generation without its mark.
+	unverified bool
 }
 
 // compatiblePin marks a context a fakeCompatibleStore bound, by that client.
@@ -289,7 +291,7 @@ func (f *fakeCompatibleStore) Generations(context.Context, string) ([]ceph.Gener
 }
 
 func (f *fakeCompatibleStore) VerifiedGenerations(context.Context, string) (map[string]bool, error) {
-	return map[string]bool{f.generation: true}, nil
+	return map[string]bool{f.generation: !f.unverified}, nil
 }
 
 func (f *fakeCompatibleStore) GuestContract(ctx context.Context, _, _ string) (string, bool, error) {

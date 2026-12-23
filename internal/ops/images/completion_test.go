@@ -1255,6 +1255,7 @@ func TestImagesVerifyRefusesToRecordAnIncompleteGeneration(t *testing.T) {
 
 	open := openComponentsReader
 	t.Cleanup(func() { openComponentsReader = open })
+	stageDebts(t, &fakeDebts{})
 	openComponentsReader = func(*config.Config) (componentsReader, error) {
 		return fakeComponentsReader{record: ceph.GenerationComponents{LeftOut: []string{"google-chrome"}}, found: true}, nil
 	}
@@ -1280,6 +1281,7 @@ func TestImagesPromoteRefusesAnIncompleteGeneration(t *testing.T) {
 
 	open := openComponentsReader
 	t.Cleanup(func() { openComponentsReader = open })
+	stageDebts(t, &fakeDebts{})
 	openComponentsReader = func(*config.Config) (componentsReader, error) {
 		return fakeComponentsReader{record: ceph.GenerationComponents{LeftOut: []string{"google-chrome"}}, found: true}, nil
 	}

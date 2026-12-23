@@ -1395,8 +1395,8 @@ func TestImportGenerationStillBreaksASilentLockPastTheBound(t *testing.T) {
 func TestRecordVerificationTakesThePublishLock(t *testing.T) {
 	f := &importFake{}
 
-	err := importClient(t, f).RecordVerification(t.Context(), "ubuntu-2404-x64",
-		"g20260815033431", "vmlinux-6.1.155-ea1d42638d13", "7", false, false, "", importAt)
+	err := importClient(t, f).RecordVerification(t.Context(),
+		Probed{Image: "ubuntu-2404-x64", Generation: "g20260815033431", Snapshot: 1}, "vmlinux-6.1.155-ea1d42638d13", "7", false, false, "", importAt)
 
 	// The fake has no snapshots, so this fails on the existence check -- which is
 	// itself the point of the next assertion.
@@ -1511,8 +1511,8 @@ func TestManualUnpromotionTakesThePublishLock(t *testing.T) {
 func TestRecordVerificationRefusesAGenerationThatIsGone(t *testing.T) {
 	f := &importFake{}
 
-	err := importClient(t, f).RecordVerification(t.Context(), "ubuntu-2404-x64",
-		"g20260815033431", "", "7", true, false, "", importAt)
+	err := importClient(t, f).RecordVerification(t.Context(),
+		Probed{Image: "ubuntu-2404-x64", Generation: "g20260815033431", Snapshot: 1}, "", "7", true, false, "", importAt)
 	if err == nil {
 		t.Fatal("recorded a verification against a generation with no snapshot")
 	}
@@ -1529,8 +1529,8 @@ func TestRecordVerificationRefusesAGenerationThatIsGone(t *testing.T) {
 func TestRecordVerificationRecordsTheContractBeforePublishingTheVerification(t *testing.T) {
 	f := &importFake{snapshots: []string{"g20260815033431"}}
 
-	if err := importClient(t, f).RecordVerification(t.Context(), "ubuntu-2404-x64",
-		"g20260815033431", "", "7", true, false, "", importAt); err != nil {
+	if err := importClient(t, f).RecordVerification(t.Context(),
+		Probed{Image: "ubuntu-2404-x64", Generation: "g20260815033431", Snapshot: 1}, "", "7", true, false, "", importAt); err != nil {
 		t.Fatalf("record verification: %v", err)
 	}
 
@@ -1978,5 +1978,29 @@ func TestAReapWhoseRecordFailsStillAnswersWhatItRemoved(t *testing.T) {
 
 	if OnlyUnrecorded(errors.Join(err, errors.New("a snap rm failed"))) != nil {
 		t.Error("a record's failure beside another was taken for the record's alone")
+	}
+}
+
+// A NAME AN EARLIER SNAPSHOT LEFT A FIELD UNDER IS NOT IMPORTED INTO (#2497), before the head is touched: whichever
+// field it is would describe the new one. Another name's is no reason.
+func TestAnImportRefusesANameThatStillRecordsSomething(t *testing.T) {
+	const gen = "g20260815041709"
+
+	for key, refused := range map[string]bool{
+		VerifiedKey + "." + gen: true, OwedKey + "." + gen: true, ComponentsKey + "." + gen: true,
+		ChromeKey + "." + gen: true, WithdrawnKey + "." + gen: true, VerifiedKey + ".g20260815041708": false,
+	} {
+		raw, device := stageRaw(t, "content")
+		f := &importFake{device: device, metadata: "There is 1 metadatum on this image.\n" + key + "  x\n"}
+
+		_, err := importClient(t, f).ImportGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64", "2.336.0", "", "7",
+			importAt)
+		if refused && (err == nil || !strings.Contains(err.Error(), "still records") || f.ranWith("device", "map")) {
+			t.Errorf("%s: answered %v and ran %v, want it refused before the head is mapped", key, err, f.calls)
+		}
+
+		if !refused && err != nil {
+			t.Errorf("%s: answered %v, want it imported", key, err)
+		}
 	}
 }

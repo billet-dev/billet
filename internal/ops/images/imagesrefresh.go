@@ -53,7 +53,7 @@ var (
 
 // verifyOwed verifies exact for the node named owedBy, which owes it one.
 func verifyOwed(ctx context.Context, env cli.Env, cfgPath, exact, owedBy string) error {
-	return verifyImage(ctx, env, []string{"--config", cfgPath, exact}, owedBy)
+	return verifyImage(ctx, env, []string{"--config", cfgPath, exact}, false, owedBy)
 }
 
 // cmdImagesRefresh takes up a newer published guest image, when there is one.
@@ -317,6 +317,11 @@ func payVerification(ctx context.Context, env cli.Env, store refreshStore, cfg *
 
 	exact := image + "@" + owed.Name
 
+	probed, err := store.Probing(ctx, image, owed.Name)
+	if err != nil {
+		return fmt.Errorf("refresh %s: %w", image, err)
+	}
+
 	runner, known, err := store.RunnerVersion(ctx, exact)
 	if err != nil {
 		return fmt.Errorf("refresh %s: %w", image, err)
@@ -339,7 +344,7 @@ func payVerification(ctx context.Context, env cli.Env, store refreshStore, cfg *
 			settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleWait)
 			defer cancel()
 
-			if err := store.ForgiveVerification(settleCtx, image, owed.Name); err != nil {
+			if err := store.ForgiveVerification(settleCtx, probed); err != nil {
 				return fmt.Errorf("refresh %s: %w", image, err)
 			}
 

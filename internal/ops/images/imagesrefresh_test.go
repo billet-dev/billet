@@ -40,7 +40,13 @@ type fakeRefreshStore struct {
 	runner string
 }
 
-func (s fakeRefreshStore) ForgiveVerification(ctx context.Context, image, generation string) error {
+func (s fakeRefreshStore) Probing(ctx context.Context, image, generation string) (ceph.Probed, error) {
+	s.read(ctx)
+
+	return ceph.Probed{Image: image, Generation: generation}, nil
+}
+
+func (s fakeRefreshStore) ForgiveVerification(ctx context.Context, probed ceph.Probed) error {
 	s.read(ctx)
 
 	if s.debts == nil {
@@ -55,7 +61,7 @@ func (s fakeRefreshStore) ForgiveVerification(ctx context.Context, image, genera
 		return errors.New("the publish lock this takes is recorded nowhere")
 	}
 
-	return s.debts.ForgiveVerification(ctx, image, generation)
+	return s.debts.ForgiveVerification(ctx, probed)
 }
 
 func (s fakeRefreshStore) RunnerVersion(ctx context.Context, _ string) (string, bool, error) {
@@ -634,16 +640,33 @@ func TestWhatIsOwedAVerificationThatIsNotPaid(t *testing.T) {
 }
 
 // fakeDebts records what it was asked to forget.
-type fakeDebts struct{ forgiven []string }
+type fakeDebts struct {
+	forgiven []string
+	// withdrawal is what the latest unpromote of every generation recorded.
+	withdrawal string
+}
 
-func (f *fakeDebts) ForgiveVerification(ctx context.Context, image, generation string) error {
+func (f *fakeDebts) Probing(_ context.Context, image, generation string) (ceph.Probed, error) {
+	return ceph.Probed{Image: image, Generation: generation, Withdrawal: f.withdrawal}, nil
+}
+
+func (f *fakeDebts) ForgiveVerification(ctx context.Context, probed ceph.Probed) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	f.forgiven = append(f.forgiven, image+"@"+generation)
+	f.forgiven = append(f.forgiven, probed.Image+"@"+probed.Generation)
 
 	return nil
+}
+
+// stageDebts answers for the store a verification reads its generation in and settles it in.
+func stageDebts(t *testing.T, debts *fakeDebts) {
+	t.Helper()
+
+	open := openVerificationDebts
+	t.Cleanup(func() { openVerificationDebts = open })
+	openVerificationDebts = func(*config.Config) (verificationDebts, error) { return debts, nil }
 }
 
 // ONLY THE IMAGE'S OWN FAILURE SETTLES WHAT IT IS OWED (#2416), though its command was cancelled
@@ -651,6 +674,7 @@ func (f *fakeDebts) ForgiveVerification(ctx context.Context, image, generation s
 func TestOnlyTheImagesOwnFailureSettlesItsVerification(t *testing.T) {
 	const exact = "ubuntu-2404-x64@g20260902120000"
 
+	probed := ceph.Probed{Image: "ubuntu-2404-x64", Generation: "g20260902120000"}
 	open := openVerificationDebts
 	t.Cleanup(func() { openVerificationDebts = open })
 
@@ -671,7 +695,7 @@ func TestOnlyTheImagesOwnFailureSettlesItsVerification(t *testing.T) {
 		debts := &fakeDebts{}
 		openVerificationDebts = func(*config.Config) (verificationDebts, error) { return debts, nil }
 
-		if err := settleFailedVerification(tc.ctx, nil, exact, tc.verdict); err != nil {
+		if err := settleFailedVerification(tc.ctx, nil, probed, tc.verdict); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 
@@ -822,6 +846,61 @@ func TestAContainerThatNeedsARegistryIsPerhapsTheHosts(t *testing.T) {
 			80*config.GiB, time.Minute)
 		if (err == nil) != tc.passes || errors.Is(err, errImageFailed) == tc.passes || errors.Is(err, errPerhapsHost) != tc.perhaps {
 			t.Errorf("%s: answered %v; want it passed %t, perhaps the host's %t", name, err, tc.passes, tc.perhaps)
+		}
+	}
+}
+
+// A HOST UPGRADE BOOTS AN EXACT PIN A PERSON TOOK BACK, AND LEAVES IT TAKEN BACK (#2497). One nobody took back goes on
+// to be recorded, which fails here, where there is no rbd.
+func TestACompatibilityBootLeavesWhatWasUnpromotedUnpromoted(t *testing.T) {
+	const gen = "g20260902120000"
+
+	prov, debts, reader := newVerifyProvider, openVerificationDebts, openComponentsReader
+	t.Cleanup(func() { newVerifyProvider, openVerificationDebts, openComponentsReader = prov, debts, reader })
+	t.Setenv("PATH", t.TempDir())
+
+	openComponentsReader = func(*config.Config) (componentsReader, error) { return fakeRefreshStore{}, nil }
+
+	for _, withdrawal := range []string{"2026-12-23T00:00:00Z/a", ""} {
+		root := t.TempDir()
+
+		body, err := os.ReadFile(firecrackerRefreshConfig(t, ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		path := filepath.Join(root, "billet.yaml")
+		if err := os.WriteFile(path, []byte(strings.Replace(string(body), "  firecracker:\n", "  lock_dir: "+
+			filepath.Join(root, "locks")+"\n  firecracker:\n    chroot_base: "+filepath.Join(root, "jailer")+"\n", 1)),
+			0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		backend := &launchRecorder{report: strings.Join([]string{
+			"jit=SECRET", "whoami=runner", "runner=2.336.0", "docker=29.1.3 storage=overlay2 cgroups=2",
+			"buildx=github.com/docker/buildx v0.33.0 7f91f038ac14", "compose=2.40.3", "container=1",
+			"rootfs=" + strconv.FormatInt(int64(200*config.GiB), 10),
+		}, "\n")}
+		fakeGuestListener(t, backend)
+		newVerifyProvider = func(*config.Config, string, string) (provider.Provider, error) { return backend, nil }
+		openVerificationDebts = func(*config.Config) (verificationDebts, error) {
+			return &fakeDebts{withdrawal: withdrawal}, nil
+		}
+
+		var out strings.Builder
+
+		err = checkImageCompatible(t.Context(), cli.Env{Stdout: &out, Stderr: &out},
+			&fakeCompatibleStore{generation: gen, unverified: true}, path, "ubuntu-2404-x64@"+gen, time.Minute)
+		if kept := strings.Contains(out.String(), "was unpromoted, so its boot is not recorded"); kept != (withdrawal != "") {
+			t.Errorf("withdrawn as %q: said it was kept %t; it said %s", withdrawal, kept, out.String())
+		}
+
+		if withdrawal != "" && err != nil {
+			t.Errorf("a pin that was unpromoted and boots answered %v, want it compatible", err)
+		}
+
+		if withdrawal == "" && (err == nil || !strings.Contains(err.Error(), "rbd")) {
+			t.Errorf("a pin nobody took back answered %v, want its record tried", err)
 		}
 	}
 }

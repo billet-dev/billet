@@ -645,7 +645,7 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	if *verify {
 		fmt.Fprintf(env.Stdout, "\nboot-verifying %s before promotion\n", exact)
 
-		if err := verifyImage(ctx, env, []string{"--config", *cfgPath, exact}, owedBy); err != nil {
+		if err := verifyImage(ctx, env, []string{"--config", *cfgPath, exact}, false, owedBy); err != nil {
 			return err
 		}
 	} else {

@@ -2,6 +2,7 @@ package ceph
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"strings"
 	"time"
@@ -21,6 +22,26 @@ const VerifiedKey = "billet.verified"
 // verification, by the image's own failure of one, and by an operator's unpromote, so a
 // generation a person or its guest ruled out is never verified again for it.
 const OwedKey = "billet.verification_owed"
+
+// WithdrawnKey records, per generation, the latest unpromote of it, a value no other unpromote has (#2497), so a
+// verification that ran across one is not recorded over it. Removed once a later verification is.
+const WithdrawnKey = "billet.verification_withdrawn"
+
+// Probed is a generation as its store held it before a verification of it began (Client.Probing). A verdict is
+// recorded or settled only against what still holds: a name can be reaped and used again while its probe boots, and
+// a person can take it back.
+type Probed struct {
+	Image, Generation string
+
+	// Snapshot is the id of the snapshot that held the name, which one made again under it does not keep.
+	Snapshot uint64
+	// Verified is whether it was marked so, and Withdrawal what its latest unpromote recorded, empty for none.
+	Verified   bool
+	Withdrawal string
+}
+
+// Withdrawn reports whether a person took the generation back and nothing has verified it since.
+func (p Probed) Withdrawn() bool { return p.Withdrawal != "" && !p.Verified }
 
 // Verified is the generation reference a tier can name to mean "the newest one that
 // was proved to work with this node's guest contract".
@@ -112,16 +133,97 @@ func (c *Client) markVerified(
 		return fmt.Errorf("ceph: record %s@%s as verified: %w", name, generation, err)
 	}
 
-	// BEST EFFORT: what is verified is never read as owed (OwedVerification).
-	c.removeGenerationMetadata(ctx, name, generation, OwedKey)
+	// BEST EFFORT: what is verified is never read as owed (OwedVerification) nor as withdrawn (Probed).
+	c.removeGenerationMetadata(ctx, name, generation, OwedKey, WithdrawnKey)
 
 	return nil
 }
 
-// ForgiveVerification forgets that image@generation is owed a verification, because one said
-// it does not pass. One that owed none is no error. Under the publish lock, so one that is being
-// recorded (RecordVerification) either reads it forgotten or was recorded first.
-func (c *Client) ForgiveVerification(ctx context.Context, image, generation string) (err error) {
+// Probing is image@generation as the store holds it now, read before a verification of it begins.
+func (c *Client) Probing(ctx context.Context, image, generation string) (Probed, error) {
+	// ONE CLUSTER FOR BOTH READS (#2369).
+	ctx, err := c.pinOperation(ctx)
+	if err != nil {
+		return Probed{}, err
+	}
+
+	if err := checkCloneName(image); err != nil {
+		return Probed{}, err
+	}
+
+	if _, ok := ParseGeneration(generation); !ok {
+		return Probed{}, fmt.Errorf("ceph: %q is not a generation billet published", generation)
+	}
+
+	// THE MARKS BEFORE THE SNAPSHOT: a name reaped and used again between the two reads then pairs the earlier one's
+	// marks with the later snapshot, whose own are read again under the lock.
+	fields, err := c.generationFields(ctx, image, generation)
+	if err != nil {
+		return Probed{}, err
+	}
+
+	id, found, err := c.snapshotID(ctx, image, generation)
+	if err != nil {
+		return Probed{}, err
+	}
+
+	if !found {
+		return Probed{}, fmt.Errorf("ceph: %s@%s does not exist, so there is nothing to verify", image, generation)
+	}
+
+	_, verified := fields[VerifiedKey]
+
+	return Probed{Image: image, Generation: generation, Snapshot: id, Verified: verified,
+		Withdrawal: fields[WithdrawnKey]}, nil
+}
+
+// snapshotID is the id of the snapshot that holds a generation's name now, and false for none.
+func (c *Client) snapshotID(ctx context.Context, image, generation string) (uint64, bool, error) {
+	snaps, err := c.snapshotList(ctx, image)
+	if err != nil {
+		return 0, false, err
+	}
+
+	for _, snap := range snaps {
+		if snap.Name == generation {
+			return snap.ID, true, nil
+		}
+	}
+
+	return 0, false, nil
+}
+
+// generationFields is everything image records of a snapshot's name, by key without the name, whether or not the
+// snapshot exists.
+func (c *Client) generationFields(ctx context.Context, image, snapshot string) (map[string]string, error) {
+	out, err := c.rbdCmd(ctx, false, "-p", c.cfg.ImagePool, "image-meta", "list", image)
+	if err != nil {
+		if isNoSuchFile(err) {
+			return map[string]string{}, nil
+		}
+
+		return nil, fmt.Errorf("ceph: read what %s/%s records of %s: %w", c.cfg.ImagePool, image, snapshot, err)
+	}
+
+	fields := map[string]string{}
+
+	for line := range strings.SplitSeq(string(out), "\n") {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if field, ok := strings.CutSuffix(key, "."+snapshot); ok {
+			fields[field] = strings.TrimSpace(value)
+		}
+	}
+
+	return fields, nil
+}
+
+// ForgiveVerification forgets that a generation is owed a verification, because one said it does not pass. One that
+// owed none is no error, nor is one whose name no longer holds the snapshot that was judged (#2497): another made
+// under it owes its own. Under the publish lock, so one that is being recorded (RecordVerification) either reads it
+// forgotten or was recorded first.
+func (c *Client) ForgiveVerification(ctx context.Context, probed Probed) (err error) {
+	image, generation := probed.Image, probed.Generation
+
 	// ONE CLUSTER FOR EVERY STEP (#2369).
 	ctx, pinErr := c.pinOperation(ctx)
 	if pinErr != nil {
@@ -142,6 +244,15 @@ func (c *Client) ForgiveVerification(ctx context.Context, image, generation stri
 			err = releaseErr
 		}
 	}()
+
+	id, found, err := c.snapshotID(ctx, image, generation)
+	if err != nil {
+		return err
+	}
+
+	if !found || id != probed.Snapshot {
+		return nil
+	}
 
 	return c.forgiveVerification(ctx, image, generation)
 }
@@ -230,6 +341,15 @@ func (c *Client) UnmarkVerified(ctx context.Context, image string) (err error) {
 		}
 	}()
 
+	// SAID BEFORE ANYTHING IS TAKEN BACK, so a verification that runs now cannot record over it (#2497). Of a name no
+	// snapshot holds there is nothing to say, and one that cannot be told may hold one.
+	if _, found, err := c.snapshotID(ctx, name, generation); err != nil || found {
+		if err := c.setGenerationMeta(ctx, WithdrawnKey, name, generation,
+			time.Now().UTC().Format(time.RFC3339)+"/"+rand.Text()); err != nil {
+			return fmt.Errorf("ceph: %s was not unpromoted: %w", image, err)
+		}
+	}
+
 	// WHAT IT IS OWED FIRST: a refresh would otherwise verify again what a person took back.
 	if err := c.forgiveVerification(ctx, name, generation); err != nil {
 		return err
@@ -259,7 +379,7 @@ func (c *Client) UnmarkVerified(ctx context.Context, image string) (err error) {
 // whose newest generations have all failed verification has nothing to resolve to,
 // and the honest answer is to say so rather than to fall back to something unproven.
 func (c *Client) NewestVerified(ctx context.Context, image string) (Generation, bool, error) {
-	return c.newestGeneration(ctx, image, "", true)
+	return c.newestVerified(ctx, image, "")
 }
 
 // NewestVerifiedForContract resolves an image to the newest verified generation
@@ -277,11 +397,12 @@ func (c *Client) NewestVerifiedForContract(
 		return Generation{}, false, fmt.Errorf("ceph: no guest contract to resolve %s against", image)
 	}
 
-	return c.newestGeneration(ctx, image, contract, true)
+	return c.newestVerified(ctx, image, contract)
 }
 
 // NewestForContract resolves an image to the newest live generation that records
-// one exact host/guest protocol, whether or not that generation is verified yet.
+// one exact host/guest protocol, whether or not that generation is verified yet,
+// and never one a person took back, which a boot of it would mark again (#2497).
 // Upgrade compatibility checks use it to boot-verify an already imported image
 // instead of requiring a redundant download.
 func (c *Client) NewestForContract(
@@ -292,31 +413,33 @@ func (c *Client) NewestForContract(
 		return Generation{}, false, fmt.Errorf("ceph: no guest contract to resolve %s against", image)
 	}
 
-	return c.newestGeneration(ctx, image, contract, false)
-}
-
-func (c *Client) newestGeneration(
-	ctx context.Context,
-	image, contract string,
-	verifiedOnly bool,
-) (Generation, bool, error) {
-	return c.selectGeneration(ctx, image, contract, func(verified bool, _ string) bool {
-		return verified || !verifiedOnly
+	return c.selectGeneration(ctx, image, contract, func(marks generationMarks) bool {
+		return marks.verified || !marks.withdrawn
 	})
 }
 
-// owedBy admits a generation node owes a verification.
-func owedBy(node string) func(bool, string) bool {
-	return func(_ bool, owed string) bool { return owed == node }
+func (c *Client) newestVerified(ctx context.Context, image, contract string) (Generation, bool, error) {
+	return c.selectGeneration(ctx, image, contract, func(marks generationMarks) bool { return marks.verified })
 }
 
-// selectGeneration is the newest live generation of image that admit takes, given whether it is
-// verified and the node that owes it a verification, that speaks contract where one is named,
-// and that is not another machine's.
+// generationMarks is what a generation records of its verification: that it passed one, that a person took it back,
+// and the node that owes it one.
+type generationMarks struct {
+	verified, withdrawn bool
+	owedBy              string
+}
+
+// owedBy admits a generation node owes a verification.
+func owedBy(node string) func(generationMarks) bool {
+	return func(marks generationMarks) bool { return marks.owedBy == node }
+}
+
+// selectGeneration is the newest live generation of image that admit takes, that speaks contract
+// where one is named, and that is not another machine's.
 func (c *Client) selectGeneration(
 	ctx context.Context,
 	image, contract string,
-	admit func(verified bool, owedBy string) bool,
+	admit func(generationMarks) bool,
 ) (Generation, bool, error) {
 	name, _, _ := strings.Cut(strings.TrimSpace(image), "@")
 	if name == "" {
@@ -351,9 +474,8 @@ func (c *Client) selectGeneration(
 		live[gen.Name] = true
 	}
 
-	verified := map[string]bool{}
+	marked := map[string]generationMarks{}
 	contracts := map[string]string{}
-	owed := map[string]string{}
 	arches := parseGenerationArches(out)
 
 	// THE TABLE IS PARSED RATHER THAN ASKED PER KEY, because the generations are not
@@ -367,15 +489,25 @@ func (c *Client) selectGeneration(
 		}
 
 		if generation, isVerification := strings.CutPrefix(key, VerifiedKey+"."); isVerification {
-			if _, isGeneration := ParseGeneration(generation); isGeneration {
-				verified[generation] = true
-			}
+			marks := marked[generation]
+			marks.verified = true
+			marked[generation] = marks
+
+			continue
+		}
+
+		if generation, isWithdrawal := strings.CutPrefix(key, WithdrawnKey+"."); isWithdrawal {
+			marks := marked[generation]
+			marks.withdrawn = true
+			marked[generation] = marks
 
 			continue
 		}
 
 		if generation, isOwed := strings.CutPrefix(key, OwedKey+"."); isOwed {
-			owed[generation] = strings.TrimSpace(value)
+			marks := marked[generation]
+			marks.owedBy = strings.TrimSpace(value)
+			marked[generation] = marks
 
 			continue
 		}
@@ -395,7 +527,7 @@ func (c *Client) selectGeneration(
 	for generation := range live {
 		gen, _ := ParseGeneration(generation)
 
-		if !admit(verified[gen.Name], owed[gen.Name]) {
+		if !admit(marked[gen.Name]) {
 			continue
 		}
 		if contract != "" && contracts[gen.Name] != contract {
@@ -439,16 +571,22 @@ func (c *Client) selectGeneration(
 // function exists to prevent. The second case is refused unless the caller has
 // been told to allow it.
 //
+// AGAINST THE GENERATION THAT WAS PROBED (#2497): its name must still hold the snapshot it held then, and nobody
+// may have taken it back since (stillStands).
+//
 // owedBy names the node a verification was run for because it owed one (OwedKey), empty for one a
 // person asked for: it is recorded only while the node still owes it, or a person who took the
 // generation back while its probe booted would find it verified again.
 func (c *Client) RecordVerification(
 	ctx context.Context,
-	image, generation, kernel, guestContract string,
+	probed Probed,
+	kernel, guestContract string,
 	paired, allowUnpaired bool,
 	owedBy string,
 	at time.Time,
 ) (err error) {
+	image, generation := probed.Image, probed.Generation
+
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
 	// cluster it began on.
 	ctx, pinErr := c.pinOperation(ctx)
@@ -499,25 +637,24 @@ func (c *Client) RecordVerification(
 
 	// PROVED UNDER THE LOCK. Checked before taking it, this would be a fact about a
 	// moment that has passed.
-	generations, err := c.Generations(ctx, image)
+	id, found, err := c.snapshotID(ctx, image, generation)
 	if err != nil {
 		return err
 	}
 
-	present := false
-
-	for _, gen := range generations {
-		if gen.Name == generation {
-			present = true
-
-			break
-		}
-	}
-
-	if !present {
+	if !found {
 		return fmt.Errorf("ceph: %s@%s no longer exists, so there is nothing to record a "+
 			"verification against. It was removed while it was being verified -- the probe "+
 			"still booted because a clone outlives the snapshot it came from", image, generation)
+	}
+
+	if id != probed.Snapshot {
+		return fmt.Errorf("ceph: %s@%s is another generation than the one that was verified: it was removed "+
+			"and its name used again while the probe ran, so nothing is recorded of it", image, generation)
+	}
+
+	if err := c.stillStands(ctx, probed); err != nil {
+		return err
 	}
 
 	if owedBy != "" {
@@ -544,6 +681,25 @@ func (c *Client) RecordVerification(
 	}
 
 	return c.markVerified(ctx, image, generation, at)
+}
+
+// stillStands refuses a verification a person's unpromote crossed, read while its caller holds the publish lock. A
+// billet older than WithdrawnKey only removes the mark, so a mark that was there and is not says the same.
+func (c *Client) stillStands(ctx context.Context, probed Probed) error {
+	fields, err := c.generationFields(ctx, probed.Image, probed.Generation)
+	if err != nil {
+		return err
+	}
+
+	_, verified := fields[VerifiedKey]
+	withdrawn := fields[WithdrawnKey]
+
+	if (withdrawn != "" && withdrawn != probed.Withdrawal) || (probed.Verified && !verified) {
+		return fmt.Errorf("ceph: %s@%s passed, and is not marked verified: it was unpromoted while its probe ran; "+
+			"`billet images verify` by hand marks it", probed.Image, probed.Generation)
+	}
+
+	return nil
 }
 
 // stillOwed refuses unless node owes image@generation a verification, read while its caller holds

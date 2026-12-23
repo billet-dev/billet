@@ -106,7 +106,7 @@ func TestAnUnreadMonitorMapIsNotAMissingImage(t *testing.T) {
 			return nil, cacheExitError{code: code, message: "auth: unable to find a keyring: (2) No such file or directory"}
 		}
 
-		if _, found, err := c.newestGeneration(t.Context(), "ubuntu", "c", false); err == nil || found {
+		if _, found, err := c.NewestForContract(t.Context(), "ubuntu", "c"); err == nil || found {
 			t.Errorf("status %d: the newest generation = %t, %v; want could-not-tell", code, found, err)
 		}
 

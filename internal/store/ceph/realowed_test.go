@@ -5,9 +5,11 @@ package ceph
 import (
 	"context"
 	"crypto/rand"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -73,8 +75,18 @@ func TestARealVerificationIsPaidOnlyWhileItIsOwed(t *testing.T) {
 
 		return gen
 	}
-	record := func(gen, node string) error {
-		return c.RecordVerification(t.Context(), image, gen, "", contract, true, false, node, time.Now())
+	probe := func(gen string) Probed {
+		t.Helper()
+
+		probed, err := c.Probing(t.Context(), image, gen)
+		if err != nil {
+			t.Fatalf("probing %s: %v", gen, err)
+		}
+
+		return probed
+	}
+	record := func(probed Probed, node string) error {
+		return c.RecordVerification(t.Context(), probed, "", contract, true, false, node, time.Now())
 	}
 	settled := func(gen string, verified bool) {
 		t.Helper()
@@ -96,11 +108,11 @@ func TestARealVerificationIsPaidOnlyWhileItIsOwed(t *testing.T) {
 		t.Fatalf("n2 owes %+v, %t (%v), want nothing", owed, found, err)
 	}
 
-	if err := record(first, "n2"); err == nil {
+	if err := record(probe(first), "n2"); err == nil {
 		t.Fatal("a node that owed nothing recorded it")
 	}
 
-	if err := record(first, "n1"); err != nil {
+	if err := record(probe(first), "n1"); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 
@@ -109,18 +121,72 @@ func TestARealVerificationIsPaidOnlyWhileItIsOwed(t *testing.T) {
 	// TAKEN BACK, or its image's own failure: never paid after.
 	for i, settle := range []func(gen string) error{
 		func(gen string) error { return c.UnmarkVerified(t.Context(), image+"@"+gen) },
-		func(gen string) error { return c.ForgiveVerification(t.Context(), image, gen) },
+		func(gen string) error { return c.ForgiveVerification(t.Context(), probe(gen)) },
 	} {
 		gen := imported(time.Duration(i+1) * time.Second)
+
+		probed := probe(gen)
 
 		if err := settle(gen); err != nil {
 			t.Fatalf("settle %s: %v", gen, err)
 		}
 
-		if err := record(gen, "n1"); err == nil {
+		if err := record(probed, "n1"); err == nil {
 			t.Fatalf("%s was recorded though nothing is owed for it any more", gen)
 		}
 
 		settled(gen, false)
+	}
+
+	// TAKEN BACK WHILE A PROBE NOBODY OWED RAN (#2497): refused, and recorded by one begun after it.
+	probed := probe(first)
+	if err := c.UnmarkVerified(t.Context(), image+"@"+first); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := record(probed, ""); err == nil || !strings.Contains(err.Error(), "unpromoted while") {
+		t.Fatalf("a probe an unpromote crossed answered %v", err)
+	}
+
+	settled(first, false)
+
+	if again := probe(first); !again.Withdrawn() || record(again, "") != nil || probe(first).Withdrawn() {
+		t.Fatal("a verification begun after the unpromote was not recorded over it")
+	}
+
+	settled(first, true)
+
+	// A NAME LEFT WITH ITS FIELDS IS NOT USED AGAIN, and one used again is another generation.
+	probed = probe(first)
+	if _, err := c.rbdCmd(t.Context(), false, "-p", c.cfg.ImagePool, "snap", "rm", image+"@"+first); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := c.ImportCompletedGeneration(t.Context(), image, raw, "x86_64", "2.336.0", "", contract, nil, "n1",
+		began); err == nil || !strings.Contains(err.Error(), "still records") {
+		t.Fatalf("an import into a name with fields answered %v", err)
+	}
+
+	left, err := c.generationFields(t.Context(), image, first)
+	if err != nil || len(left) == 0 {
+		t.Fatalf("%s left %v (%v)", first, left, err)
+	}
+
+	c.removeGenerationMetadata(t.Context(), image, first, slices.Collect(maps.Keys(left))...)
+
+	if again := imported(0); again != first {
+		t.Fatalf("imported %s, want %s again", again, first)
+	}
+
+	if err := record(probed, ""); err == nil || !strings.Contains(err.Error(), "another generation") {
+		t.Fatalf("a verdict of the earlier %s answered %v", first, err)
+	}
+
+	if err := c.ForgiveVerification(t.Context(), probed); err != nil {
+		t.Fatal(err)
+	}
+
+	if owed, found, err := c.OwedVerification(t.Context(), image, contract, "n1"); err != nil || !found || owed.Name != first {
+		t.Fatalf("n1 owes %+v, %t (%v), want %s still owed", owed, found, err, first)
 	}
 }

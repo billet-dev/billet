@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -158,6 +159,19 @@ func (c *Client) reserveGeneration(ctx context.Context, image, name string) erro
 	if slices.Contains(names, name) {
 		return fmt.Errorf("ceph: %s@%s is already taken; a generation is named for the second it "+
 			"is made, so try again", image, name)
+	}
+
+	// NOR ONE AN EARLIER SNAPSHOT LEFT A FIELD UNDER (#2497): removing them is best effort, and a clock set back
+	// can name another for the same second, which would read as verified, or as completed, without a boot.
+	fields, err := c.generationFields(ctx, image, name)
+	if err != nil {
+		return err
+	}
+
+	if len(fields) > 0 {
+		return fmt.Errorf("ceph: %s still records %s of an earlier %s, and a generation is named for the second it "+
+			"is made, so try again; if this repeats, check this host's clock", image,
+			strings.Join(slices.Sorted(maps.Keys(fields)), ", "), name)
 	}
 
 	return nil
