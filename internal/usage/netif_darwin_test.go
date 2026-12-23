@@ -78,8 +78,8 @@ func TestTheKernelsInterfaceCountersMove(t *testing.T) {
 		}
 	}
 	// EXACT, NOT THE ROUNDED COUNT macOS gives a program that is not Apple's elsewhere:
-	// one byte at a time, so no two readings in a row are both of whole KiB.
-	exact := false
+	// one byte at a time, so twenty readings in a row are of whole KiB only if it rounds.
+	var exact [2]bool
 	for range 20 {
 		if _, err := conn.WriteToUDP([]byte("x"), self); err != nil {
 			t.Fatalf("send: %v", err)
@@ -88,12 +88,14 @@ func TestTheKernelsInterfaceCountersMove(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read lo0: %v", err)
 		}
-		exact = exact || v[0]%1024 != 0
+		for i := range exact {
+			exact[i] = exact[i] || v[i]%1024 != 0
+		}
 	}
-	if !exact {
-		t.Error("lo0's bytes were a multiple of 1024 twenty times, so the kernel rounds them")
+	if exact != [2]bool{true, true} {
+		t.Errorf("lo0's bytes in and out were ever not a multiple of 1024: %v, so the kernel rounds them", exact)
 	}
-	if _, err := interfaceCounters("vmenet9999"); err == nil {
-		t.Error("an interface that does not exist was read")
+	if _, err := interfaceCounters("vmenet9999"); err == nil || !strings.Contains(err.Error(), "find interface vmenet9999") {
+		t.Errorf("an interface that does not exist answered %v", err)
 	}
 }

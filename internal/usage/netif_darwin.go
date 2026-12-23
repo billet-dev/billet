@@ -22,8 +22,9 @@ func (r Reader) hostNet(t Target) ([4]int64, bool) {
 	return v, err == nil
 }
 
-// ifmibCounters is where an interface's if_data64 starts in the kernel's ifmibdata
-// (<net/if_mib.h>, packed to 4 bytes): after its name and nine 32-bit fields.
+// ifmibCounters is where an interface's if_data64 (<net/if_var.h>, packed to 4 bytes)
+// starts in the kernel's ifmibdata (<net/if_mib.h>): after its name and nine 32-bit
+// fields.
 const ifmibCounters = unix.IFNAMSIZ + 9*4
 
 // ifdataGeneral is IFDATA_GENERAL, which asks for an interface's ifmibdata.
