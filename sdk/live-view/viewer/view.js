@@ -28,6 +28,7 @@ import {
   SUBPROTOCOL,
   TOKEN_PROTOCOL,
   answerFrame,
+  signInTooLong,
   buttonName,
   decodeFrame,
   decodeScreen,
@@ -111,10 +112,16 @@ export class LiveView {
     this.dialogFrom = root.querySelector("#dialog-from");
     this.dialogMessage = root.querySelector("#dialog-message");
     this.dialogText = root.querySelector("#dialog-text");
+    this.dialogUser = root.querySelector("#dialog-user");
+    this.dialogPassword = root.querySelector("#dialog-password");
     this.dialogButtons = root.querySelector("#dialog-buttons");
     // dialog is the one the page's script has open, or null: while there is one, nothing a
     // person does here is the page's.
     this.dialog = null;
+    // answered is the dialog this person last answered, and astray whether one they were typing into
+    // went without it: what they go on typing is meant for no page and no other dialog.
+    this.answered = null;
+    this.astray = false;
     // framed says a frame was read: the edge's session frame is taken only as the first.
     this.framed = false;
     this.meta = null;
@@ -425,7 +432,12 @@ export class LiveView {
       }
     }
     const at = document.activeElement;
-    const answering = at === this.dialogText || [...this.dialogButtons.children].includes(at);
+    const typing = [this.dialogText, this.dialogUser, this.dialogPassword].includes(at);
+    if (typing && this.answered !== this.dialog) {
+      this.astray = true;
+      at.blur();
+    }
+    const answering = typing || [...this.dialogButtons.children].includes(at);
     this.dialog = dialog;
     this.root.classList.toggle("asking", !!dialog);
     this.showPicture();
@@ -435,10 +447,12 @@ export class LiveView {
     if (!dialog) {
       // NOTHING TYPED OUTLIVES ITS DIALOG.
       this.dialogText.value = "";
+      this.dialogUser.value = "";
+      this.dialogPassword.value = "";
       this.dialogMessage.textContent = "";
       this.dialogButtons.replaceChildren();
       // BACK TO THE PAGE, for a person who was on the dialog and not choosing another page.
-      if (this.held && answering) {
+      if (this.held && answering && !this.astray) {
         this.surface.focus({ preventScroll: true });
       }
       return;
@@ -450,6 +464,11 @@ export class LiveView {
     this.dialogMessage.textContent = dialog.message;
     this.dialogText.hidden = dialog.text === null;
     this.dialogText.value = dialog.text ?? "";
+    // A USER NAME AND A PASSWORD ARE FOR THE SIGN-IN THEY WERE TYPED INTO, and no other's.
+    for (const field of [this.dialogUser, this.dialogPassword]) {
+      field.hidden = !dialog.signin;
+      field.value = "";
+    }
     // EACH DIALOG'S BUTTONS ARE ITS OWN: a press begun on one dialog's never answers the next.
     const button = (words, accept) => {
       const b = document.createElement("button");
@@ -469,14 +488,19 @@ export class LiveView {
   // holdDialog gives the open dialog to a person who may answer, and takes back what one who no
   // longer may had typed.
   holdDialog() {
-    this.dialogText.readOnly = !this.held;
+    for (const field of [this.dialogText, this.dialogUser, this.dialogPassword]) {
+      field.readOnly = !this.held;
+    }
     if (!this.dialog) {
       return;
     }
-    if (this.held && document.activeElement !== this.pagesSelect) {
-      (this.dialog.text === null ? this.dialogButtons.children[this.dialogButtons.children.length - 1] : this.dialogText).focus();
+    if (this.held && !this.astray && document.activeElement !== this.pagesSelect) {
+      const last = this.dialogButtons.children[this.dialogButtons.children.length - 1];
+      (this.dialog.signin ? this.dialogUser : this.dialog.text === null ? last : this.dialogText).focus();
     } else if (!this.held) {
       this.dialogText.value = this.dialog.text ?? "";
+      this.dialogUser.value = "";
+      this.dialogPassword.value = "";
     }
   }
 
@@ -484,7 +508,16 @@ export class LiveView {
   // says it closed.
   answer(dialog, accept) {
     if (dialog === this.dialog) {
-      this.send(answerFrame(dialog, accept, this.dialogText.value));
+      const frame = answerFrame(dialog, accept, this.dialogText.value, this.dialogUser.value, this.dialogPassword.value);
+      if (frame) {
+        this.answered = dialog;
+        this.astray = false;
+        this.send(frame);
+      } else {
+        // TOO LONG TO SEND: back to what is to be shortened, and never to a page behind it.
+        const long = signInTooLong(this.dialogUser.value) ? this.dialogUser : this.dialogPassword;
+        (dialog.signin ? long : this.dialogText).focus();
+      }
     }
   }
 
@@ -499,7 +532,10 @@ export class LiveView {
     } else if (ev.key === "Escape") {
       ev.preventDefault();
       this.answer(this.dialog, false);
-    } else if (ev.key === "Enter" && ev.target === this.dialogText && !ev.isComposing) {
+    } else if (ev.key === "Enter" && ev.target === this.dialogUser && !ev.isComposing) {
+      ev.preventDefault();
+      this.dialogPassword.focus();
+    } else if (ev.key === "Enter" && [this.dialogText, this.dialogPassword].includes(ev.target) && !ev.isComposing) {
       ev.preventDefault();
       this.answer(this.dialog, true);
     }
@@ -866,9 +902,16 @@ export class LiveView {
     s.addEventListener("touchmove", (ev) => this.onTouch(ev, "move"), { passive: false });
     s.addEventListener("touchend", (ev) => this.onTouch(ev, "end"), { passive: false });
     s.addEventListener("touchcancel", (ev) => this.onTouch(ev, "cancel"), { passive: false });
-    this.root.addEventListener("keydown", (ev) => (this.dialog ? this.onDialogKey(ev) : this.onKey(ev)));
+    this.root.addEventListener("keydown", (ev) => (this.dialog ? this.onDialogKey(ev) : this.astray || this.onKey(ev)));
+    // ONE EDITED SINCE is not answered: its person is still typing.
+    for (const field of [this.dialogText, this.dialogUser, this.dialogPassword]) {
+      field.addEventListener("input", () => { this.answered = null; });
+    }
+    // A PERSON'S OWN ACT says where what they type next goes.
+    this.root.addEventListener("pointerdown", () => { this.astray = false; }, true);
+    s.addEventListener("focus", () => { this.astray = false; });
     this.root.addEventListener("paste", (ev) => {
-      if (!this.dialog) {
+      if (!this.dialog && !this.astray) {
         this.onPaste(ev);
       }
     });

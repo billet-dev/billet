@@ -131,11 +131,26 @@ Chrome draws some of what a page asks for in windows of its own. They are not in
 | `print()` | Nothing opens, and the page goes on. An application can still save a page as a PDF over CDP. |
 | Sharing the screen | Refused at once, as when a person presses Cancel. |
 | Location, notifications, clipboard, fonts, MIDI, Bluetooth, choosing a file | Chrome's own prompt opens where nobody can see it, and the site waits for an answer. The page still takes clicks and keys. |
-| HTTP sign-in (the browser's own user name and password window), signing in with a browser account window (FedCM) opened by a button, a payment window, a link that opens another app | **Not handled yet.** Chrome's window takes the page's clicks and keys and the live view does not show it. A second after a click that never reached the page, the live view says so. An application can answer an HTTP sign-in over CDP with `Fetch.enable` and `handleAuthRequests`. |
+| HTTP sign-in (the browser's own user name and password window), for a page or a frame | The live view asks for the user name and password, and the person holding input signs in or cancels ([below](#http-sign-in)). |
+| HTTP sign-in for a script's request (`fetch`) or an image, signing in with a browser account window (FedCM) opened by a button, a payment window, a link that opens another app | **Not handled yet.** Chrome's window takes the page's clicks and keys and the live view does not show it. A second after a click that never reached the page, the live view says so. |
 
 A dialog nobody answers stays open, as it would on a person's own screen, until someone joins with input or the application answers it over CDP with `Page.handleJavaScriptDialog`. Many CDP libraries dismiss dialogs on their own while they are connected to the page; the live view then takes the dialog away too.
 
 Have one or the other answer, not both: if an application's client answers a dialog at the same moment as the person, the person's answer can reach the next dialog the page opens.
+
+### HTTP sign-in
+
+Some sites ask for a user name and a password over HTTP itself, and Chrome opens a window of its own for it.
+
+- **A page's own sign-in** never holds up a navigation. The site's 401 page loads at once, and the live view asks for the user name and password over it. Signing in loads the page again with them. Cancelling leaves the 401 page. Someone who joins later is still asked, until the page moves on.
+- **A frame's sign-in** keeps that frame waiting until it is answered, as it does in Chrome.
+- **An application can answer instead**, over CDP with `Fetch.enable` and `handleAuthRequests` on the page: Chrome then asks the application and not the person. Allow a second after attaching to a page before navigating it to such a site. In that second the person may be asked instead.
+
+The live view names the site that asks, says when the connection to it is not private, and says when the last answer was refused. What is typed goes to that site alone. billet neither stores nor logs it, but Chrome remembers it until the browser closes, as it always does.
+
+Three cases still open Chrome's hidden window: a script's request or an image that needs a sign-in; a new page an application opens straight on such an address with `Target.createTarget` (open it on `about:blank`, then navigate); and a frame that already shows another site and is then sent to such an address.
+
+A site can see that its page was asked for once more than usual: Chrome alone asks, is refused, and asks again signed in, and here there is one more refused request before that.
 
 A prompt whose suggested answer is longer than 2 KiB is shown empty, and an answer is at most 2,048 characters. Otherwise a site cannot tell that a dialog was answered through a live view. It can tell that printing and sharing the screen are off, by how soon each returns.
 
