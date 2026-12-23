@@ -73,8 +73,9 @@ func (l homeLock) takeNamed(ctx context.Context, name string) (func(), error) {
 				return nil, fmt.Errorf("%w: %w", errHomeBusy, err)
 			}
 
-			// THE LOCK IS THE DESCRIPTOR'S, released with its close.
-			return func() { _ = unix.Close(fd) }, nil
+			// UNLOCKED BEFORE IT IS CLOSED: a program being started holds a copy of the descriptor
+			// until its exec, and the lock with it, past a close alone.
+			return func() { _ = errors.Join(unix.Flock(fd, unix.LOCK_UN), unix.Close(fd)) }, nil
 		}
 
 		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
