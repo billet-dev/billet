@@ -48,5 +48,8 @@ func UnmountMount(string, uint64) error { return errNotLinux }
 // HomeMountID refuses for the same reason.
 func HomeMountID(string) (uint64, error) { return 0, errNotLinux }
 
+// FlushHome refuses for the same reason.
+func FlushHome(string) error { return errNotLinux }
+
 // NoHomeLeft refuses for the same reason.
 func NoHomeLeft(string) error { return errNotLinux }

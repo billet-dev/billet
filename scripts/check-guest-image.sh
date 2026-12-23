@@ -1784,6 +1784,31 @@ else
 fi
 # BILLET_GUEST_AGENT_SUPERVISE_GATE_END
 
+# BILLET_GUEST_HOME_FLUSH_GATE_BEGIN
+# THE HOME'S FLUSHER (#1158): a unit of its own, root's, which only a workspace's agent starts,
+# so no target wants or requires it; a guest without it loses up to 30 seconds of an owner's
+# writes when it is cut off from their home. A search for what enables it that fails is no
+# proof that nothing does. It says exactly what the build writes, and no drop-in changes it.
+GUEST_HOME_FLUSH_UNIT="$MNT/etc/systemd/system/billet-guest-home-flush.service"
+guest_home_flush_searched=0
+if guest_home_flush_enabled=$(find "$MNT/etc/systemd" "$MNT/usr/lib/systemd" \( -path '*.wants/*' -o \
+	-path '*.requires/*' \) -name 'billet-guest-home-flush.service'); then
+	guest_home_flush_searched=1
+fi
+if [ -f "$GUEST_HOME_FLUSH_UNIT" ] && [ ! -L "$GUEST_HOME_FLUSH_UNIT" ] &&
+	guest_agent_unit_says "$GUEST_HOME_FLUSH_UNIT" '[Unit]/Description=*' '[Unit]/StartLimitIntervalSec=0' \
+		'[Service]/Type=exec' '[Service]/ExecStart=/usr/libexec/billet/billet guest home flush' \
+		'[Service]/Restart=always' '[Service]/RestartSec=1' '[Service]/StandardOutput=journal' \
+		'[Service]/StandardError=journal' &&
+	[ -z "$(guest_unit_dropins billet-guest-home-flush.service)" ] &&
+	[ "$guest_home_flush_searched" = 1 ] && [ -z "$guest_home_flush_enabled" ]; then
+	pass "a workspace's home has a flusher of its own, root's, which only its agent starts"
+else
+	fail "no billet-guest-home-flush.service of its own running billet guest home flush, enabled nowhere; a
+        workspace cut off from its owner's home would lose up to 30 seconds of what was written there"
+fi
+# BILLET_GUEST_HOME_FLUSH_GATE_END
+
 # THE SECRETS' RECEIVER (#1008, ADR-043): a unit of its own, root's, which only a fork's
 # hold starts and waits for, so it is wanted by no target; a guest without it proves a
 # barrier revision that says it receives secrets, and every fork of its golden is refused.
