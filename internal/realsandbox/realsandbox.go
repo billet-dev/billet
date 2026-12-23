@@ -17,6 +17,8 @@ const (
 	EnvBridge = "BILLET_TEST_SANDBOX_BRIDGE"
 	// EnvRBD is the rbd the sandbox runs in the host's network namespace.
 	EnvRBD = "BILLET_TEST_SANDBOX_RBD"
+	// EnvCeph is the ceph the sandbox runs, recording each call.
+	EnvCeph = "BILLET_TEST_SANDBOX_CEPH"
 	// EnvChrootBase carries the sandbox's own chroot base to the inner run; EnvJailUIDMin
 	// chooses the first of its jail uids, for a host whose nodes use ranges near the
 	// sandbox's default.
@@ -64,11 +66,28 @@ type Sandbox struct {
 	// Name is the network namespace, and Bridge its bridge, whose dnsmasq answers DHCP.
 	Name, Bridge string
 	// RBD is the rbd to run: the host's, in the host's network namespace.
+	// BILLET'S CLIENT ALONE RUNS IT: the teardown holds every call through it to one
+	// cluster's monitors (judgePins). A test's own calls run OwnRBD.
 	RBD string
+	// Ceph is the ceph billet's client runs, held to the same; "" where the host has none.
+	Ceph string
 	// ChrootBase, JailUIDMin and JailUIDCount are the jails' own.
 	ChrootBase               string
 	JailUIDMin, JailUIDCount int
 }
+
+// OwnRBD is RBD for a test's own calls, which read or tidy what billet did and name no
+// monitors: recorded as the test's, so they are never taken for billet's.
+func (s Sandbox) OwnRBD() string {
+	if s.RBD == "" {
+		return ""
+	}
+
+	return s.RBD + ownSuffix
+}
+
+// ownSuffix ends the name of the rbd a test's own calls run, beside the sandbox's.
+const ownSuffix = "-own"
 
 // Tag is the six hex digits the sandbox's names carry, for a test to name what it makes
 // inside it apart from another sandbox's.
@@ -97,6 +116,7 @@ const stagePrefix = "/run/billet-selftest/"
 // a jail-uid range the config refuses).
 var outerRun = Sandbox{
 	Name: "realsandbox-outer-run", Bridge: "realsandbox-outer-run", RBD: "/proc/realsandbox-outer-run/rbd",
+	Ceph:       "/proc/realsandbox-outer-run/ceph",
 	ChrootBase: "/proc/realsandbox-outer-run", JailUIDMin: -1, JailUIDCount: -1,
 }
 
