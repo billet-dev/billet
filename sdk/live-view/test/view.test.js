@@ -172,9 +172,11 @@ beforeEach(() => {
   watched = [];
   globalThis.IntersectionObserver = class {
     constructor(told) {
-      watched.push(told);
+      this.told = told;
     }
-    observe() {}
+    observe(el) {
+      watched.push({ el, told: this.told });
+    }
   };
   realWebSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
   Object.defineProperty(globalThis, "WebSocket", { value: FakeSocket, configurable: true, writable: true });
@@ -1231,7 +1233,7 @@ test("a click meant for the page chooses no account that opened under it", () =>
 
   // HIDDEN BY ITS EMBEDDER AND SHOWN AGAIN, it has been in front of nobody either.
   tick(5000);
-  watched.at(-1)();
+  watched.find((w) => w.el === view.stage).told();
   held.dispatch("click", at());
   assert.equal(sent().length, 1);
 
