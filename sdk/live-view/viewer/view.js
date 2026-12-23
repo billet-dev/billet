@@ -886,6 +886,10 @@ export class LiveView {
         field.dataset.kind = kindOf(want);
       }
       field.dataset.provisional = "1";
+    } else if (field.dataset.provisional) {
+      // THE TAP'S OWN FIELD BECOMES THE PAGE'S, as a report naming it would make it.
+      this.shape(field, want);
+      delete field.dataset.provisional;
     }
     // SHOWN BEFORE IT IS FOCUSED: a hidden field takes no focus, and the page's word on
     // which field it focused comes only after the tap that must raise the keyboard. ITS
@@ -1117,6 +1121,10 @@ export class LiveView {
       if (type === "end" && t && !off && !tap.moved && sameDoc(tap.target, this.meta) && clock() - tap.at < 600 &&
           Math.hypot(t.clientX - tap.x, t.clientY - tap.y) < 12) {
         this.focusMirror(tap.on);
+      } else {
+        // A TOUCH THAT IS NO TAP (a swipe) moves what is under the last one: where that landed
+        // says nothing of a report that counts this one too.
+        this.tapAt = null;
       }
     }
   }

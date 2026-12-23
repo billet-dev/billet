@@ -36,6 +36,8 @@ type fakeCaller struct {
 	fail    map[string]error
 	results map[string]func(session string) string
 	hold    map[string]chan struct{}
+	// reply is waited for by a command named in it once it is written, before it is answered.
+	reply   map[string]chan struct{}
 	started chan string
 	// unwritten is how many times more a command's turn to be written never comes.
 	unwritten map[string]int
@@ -48,7 +50,12 @@ func (f *fakeCaller) Call(_ context.Context, session, method string, params, res
 	started := f.started
 	err := f.fail[method]
 	answer, answered := f.results[method]
+	reply := f.reply[method]
 	f.mu.Unlock()
+
+	if reply != nil {
+		<-reply
+	}
 
 	if gate != nil {
 		if started != nil {
@@ -1718,7 +1725,11 @@ func TestATouchsEndHasTheFocusReadOnceSettled(t *testing.T) {
 
 		// ONLY THE HOLDER IS TOLD THE COUNT.
 		other, _ := h.join(false)
-		drain(other)
+
+		if got, ok := drain(other).last(kindFocus); !ok || !bytes.Contains(got, []byte(`"touches":0`)) {
+			t.Errorf("a viewer without input joined to %q, want a count of none, said", got)
+		}
+
 		h.mu.Lock()
 		h.tellFocusLocked()
 		h.mu.Unlock()
@@ -1774,7 +1785,7 @@ func TestATouchSettlesFromItsAnswer(t *testing.T) {
 		answered := make(chan struct{})
 
 		f.mu.Lock()
-		f.hold = map[string]chan struct{}{"Input.dispatchTouchEvent": answered}
+		f.reply = map[string]chan struct{}{"Input.dispatchTouchEvent": answered}
 		f.mu.Unlock()
 
 		time.AfterFunc(busy, func() { close(answered) })
@@ -1782,6 +1793,10 @@ func TestATouchSettlesFromItsAnswer(t *testing.T) {
 		go send("touchEnd")
 
 		time.Sleep(busy - time.Millisecond)
+
+		if got := f.of("Input.dispatchTouchEvent"); len(got) != 2 {
+			t.Fatalf("Chrome was sent %d touch events, want the end written and unanswered", len(got))
+		}
 
 		if got := settled(); got != 0 {
 			t.Errorf("%d touches told while the page was still busy with the first", got)

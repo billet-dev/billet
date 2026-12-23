@@ -589,20 +589,20 @@ func (h *hub) tellPagesLocked() {
 }
 
 func (h *hub) tellFocusLocked() {
-	msg := frameBytes(kindFocus, mustJSON(h.focus))
-
-	// THE COUNT IS THE HOLDER'S ALONE: a viewer that lost input may read this before it is told so.
-	others := h.focus
-	others.Touches = 0
-	rest := frameBytes(kindFocus, mustJSON(others))
-
 	for v := range h.viewers {
-		if v == h.holder {
-			latest(v.focus, msg)
-		} else {
-			latest(v.focus, rest)
-		}
+		latest(v.focus, h.focusFrameLocked(v))
 	}
+}
+
+// focusFrameLocked is the focus as v is told it. THE COUNT IS THE HOLDER'S ALONE: a viewer that lost
+// input may read this before it is told so.
+func (h *hub) focusFrameLocked(v *viewer) []byte {
+	f := h.focus
+	if v != h.holder {
+		f.Touches = 0
+	}
+
+	return frameBytes(kindFocus, mustJSON(f))
 }
 
 // addPage is a page attached and prepared, after every page added before it.
@@ -1033,7 +1033,7 @@ func (h *hub) join(input bool) (*viewer, byte) {
 
 	v.sendCtrl(frameBytes(kindInput, mustJSON(map[string]bool{"held": input})))
 	latest(v.pages, frameBytes(kindPages, h.pagesJSONLocked()))
-	latest(v.focus, frameBytes(kindFocus, mustJSON(h.focus)))
+	latest(v.focus, h.focusFrameLocked(v))
 	latest(v.dialog, frameBytes(kindDialog, h.dialogJSONLocked()))
 
 	if h.last != nil {

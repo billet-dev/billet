@@ -1107,7 +1107,13 @@ function touching() {
     view.onTouch({ preventDefault() {}, touches: [], changedTouches: [t] }, "end");
   };
   const report = (v) => view.onFocus(v.tag ? { ...v, page: META.page, doc: META.doc } : v);
-  return { view, tap, report };
+  const swipe = () => {
+    const at = (y) => ({ clientX: 200, clientY: y, identifier: 1 });
+    view.onTouch({ preventDefault() {}, touches: [at(600)], changedTouches: [at(600)] }, "start");
+    view.onTouch({ preventDefault() {}, touches: [at(300)], changedTouches: [at(300)] }, "move");
+    view.onTouch({ preventDefault() {}, touches: [], changedTouches: [at(300)] }, "end");
+  };
+  return { view, tap, report, swipe };
 }
 
 const PASSWORD = { tag: "input", type: "password", autocomplete: "current-password", boxes: [[20, 30, 100, 20]] };
@@ -1167,6 +1173,31 @@ test("a plain field no report has confirmed is not one being typed in: the next 
   assert.equal(view.arm.state.phase, "confirmed");
   tap(40, 40);
   assert.equal(view.arm.state.phase, "confirmed", "once shown for the page's field, a tap on it keeps it");
+});
+
+test("a password field swiped under the last tap is not what that tap landed on", () => {
+  const { view, tap, report, swipe } = touching();
+  tap(40, 40);
+  swipe();
+  assert.equal(view.touches, 2);
+  report({ ...PASSWORD, touches: 2 });
+  assert.equal(view.field, null);
+  tap(40, 40);
+  report({ ...PASSWORD, touches: 3 });
+  swipe();
+  report({ ...PASSWORD, boxes: [[20, 500, 100, 20]], touches: 4 });
+  assert.equal(view.field.type, "password", "one already shown is kept through a swipe");
+});
+
+test("the keyboard button takes the tap's own field for the page's, no longer provisional", () => {
+  const { view, tap, report } = touching();
+  tap(40, 40);
+  const field = view.field;
+  report({ tag: "input", type: "text", inputmode: "numeric", boxes: [], touches: 0 });
+  view.focusMirror();
+  assert.equal(view.field, field);
+  assert.equal(field.dataset.provisional, undefined);
+  assert.equal(field.getAttribute("inputmode"), "numeric");
 });
 
 test("the keyboard button makes its field anew for the page's, never one shaped for another", () => {
