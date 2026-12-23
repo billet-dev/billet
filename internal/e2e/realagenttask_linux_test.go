@@ -51,8 +51,8 @@ type taskStack struct {
 }
 
 // newTaskStack is the stack over env and homes, golden images naming every image the run
-// builds a golden of.
-func newTaskStack(t *testing.T, env realWorkspaceHost, homes realHomes, images []string) *taskStack {
+// builds a golden of, its workspaces reaching example.com and the hosts allow names.
+func newTaskStack(t *testing.T, env realWorkspaceHost, homes realHomes, images []string, allow ...string) *taskStack {
 	t.Helper()
 
 	ts := &taskStack{env: env, homes: homes, owners: map[string]agentauth.Owner{}}
@@ -90,7 +90,7 @@ func newTaskStack(t *testing.T, env realWorkspaceHost, homes realHomes, images [
 	ts.ownerStack = newOwnerStackOn(t, []stackOpt{overTheWire, withBackend(config.ProviderFirecracker, build),
 		withNodeHomes(nodeHomes)}, func() *config.WorkspacesConfig {
 		return &config.WorkspacesConfig{GoldenImages: images, MaxVCPU: 2, MaxMemory: config.GiB,
-			Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"example.com"}}},
+			Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: append([]string{"example.com"}, allow...)}},
 			Homes:   &config.HomesConfig{Backend: config.HomesCephFS, CephFS: &homes.cfg}}
 	})
 
