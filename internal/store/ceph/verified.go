@@ -186,12 +186,12 @@ func (c *Client) OwedVerification(
 		return Generation{}, false, err
 	}
 
-	verified, any, err := c.NewestVerifiedForContract(ctx, image, contract)
+	verified, marked, err := c.NewestVerifiedForContract(ctx, image, contract)
 	if err != nil {
 		return Generation{}, false, err
 	}
 
-	if any && !owed.Built.After(verified.Built) {
+	if marked && !owed.Built.After(verified.Built) {
 		return Generation{}, false, nil
 	}
 
