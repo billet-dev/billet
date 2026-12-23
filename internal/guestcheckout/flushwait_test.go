@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -12,33 +13,49 @@ import (
 func TestASuspendWaitsForTheHomesFlushOutOfItsSyncsBound(t *testing.T) {
 	t.Parallel()
 
-	const flushTook = 300 * time.Millisecond
+	for _, tc := range []struct {
+		took time.Duration
+		want State
+	}{
+		{0, Suspended}, {3 * time.Second, Suspended},
+		// ONE THAT ANSWERS ONLY AS THE BOUND ENDS leaves the sync nothing, and is refused
+		// before a holder is ended.
+		{SyncBound, Unsettled},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			g := newBarrierGuest(t)
+			g.home.flushed = func(context.Context) error {
+				time.Sleep(tc.took)
 
-	g := newBarrierGuest(t)
-	g.home.flushed = func(context.Context) error {
-		time.Sleep(flushTook)
+				return nil
+			}
 
-		return nil
-	}
+			left := time.Duration(-1)
 
-	var left time.Duration
+			g.agent.onSync = func(ctx context.Context) {
+				if by, ok := ctx.Deadline(); ok {
+					left = time.Until(by)
+				}
+			}
 
-	g.agent.onSync = func(ctx context.Context) {
-		if by, ok := ctx.Deadline(); ok {
-			left = time.Until(by)
-		}
-	}
+			got := g.ask(suspendReq(attemptA, true))
+			if got.State != tc.want || g.home.waited != 1 {
+				t.Fatalf("a suspend during a flush of %s = %+v, waited for %d times; want %s", tc.took, got,
+					g.home.waited, tc.want)
+			}
 
-	if got := g.ask(suspendReq(attemptA, false)); got.State != Suspended {
-		t.Fatalf("a suspend during a flush = %+v, want Suspended", got)
-	}
+			if tc.want == Suspended {
+				if left != SyncBound-tc.took {
+					t.Errorf("the sync was given %s after a flush of %s, want %s", left, tc.took, SyncBound-tc.took)
+				}
 
-	if g.home.waited != 1 {
-		t.Errorf("the flush was waited for %d times, want once", g.home.waited)
-	}
+				return
+			}
 
-	if left <= 0 || left > SyncBound-flushTook {
-		t.Errorf("the sync was given %s after a flush of %s, want at most %s", left, flushTook, SyncBound-flushTook)
+			if acts := g.agent.acts(); got.Why != WhySync || strings.Contains(acts, "holders") {
+				t.Errorf("a suspend whose bound the flush took = %+v and did %s", got, acts)
+			}
+		})
 	}
 }
 

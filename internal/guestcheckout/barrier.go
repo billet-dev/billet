@@ -714,7 +714,14 @@ func (r *barrierRun) flushed(ctx context.Context) (time.Duration, error) {
 		return 0, err
 	}
 
-	return time.Since(began), nil
+	// A WAIT THAT TOOK THE WHOLE BOUND LEAVES THE SYNC NONE, and is refused before any holder
+	// is ended.
+	took := time.Since(began)
+	if took >= SyncBound {
+		return 0, fmt.Errorf("guestcheckout: it returned only after %s", took)
+	}
+
+	return took, nil
 }
 
 // suspendedWithNoHome ends a suspend that found no home, frozen and synced: suspended once no

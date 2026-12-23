@@ -8,14 +8,18 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/agentguest"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/guestsecrets"
 )
 
 // newTestFlusher is a flusher over a test's own barrier directory whose flush is flush, and
@@ -57,7 +61,7 @@ func TestAFlushUnderWayHoldsOnlyItsOwnLock(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := f.once(context.Background())
+		_, _, err := f.once(context.Background())
 		done <- err
 	}()
 
@@ -73,7 +77,7 @@ func TestAFlushUnderWayHoldsOnlyItsOwnLock(t *testing.T) {
 	second, cancelSecond := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancelSecond()
 
-	if _, err := f.once(second); !errors.Is(err, errHomeBusy) {
+	if _, _, err := f.once(second); !errors.Is(err, errHomeBusy) {
 		t.Errorf("a second flush beside one under way = %v, want refused", err)
 	}
 
@@ -133,7 +137,7 @@ func TestNoFlushBeginsWhileTheBarrierHoldsTheGuest(t *testing.T) {
 
 		flushes = 0
 
-		if _, err := f.once(t.Context()); err != nil || flushes != tc.want {
+		if _, _, err := f.once(t.Context()); err != nil || flushes != tc.want {
 			t.Errorf("a flush while the journal says %s = %v, begun %d times, want %d", tc.phase, err, flushes, tc.want)
 		}
 	}
@@ -144,7 +148,7 @@ func TestNoFlushBeginsWhileTheBarrierHoldsTheGuest(t *testing.T) {
 
 	flushes = 0
 
-	if _, err := f.once(t.Context()); err == nil || flushes != 0 {
+	if _, _, err := f.once(t.Context()); err == nil || flushes != 0 {
 		t.Errorf("a flush whose journal cannot be read = %v, begun %d times", err, flushes)
 	}
 }
@@ -166,64 +170,111 @@ func TestAFlushBacksOffByWhatTheLastOneTook(t *testing.T) {
 			t.Errorf("after a flush of %s the next waits %s, want %s", took, got, want)
 		}
 	}
-
-	// AND ONE THAT FAILED SAYS WHAT IT TOOK, so a home whose storage is gone is backed off too.
-	f, _ := newTestFlusher(t, func(string) error {
-		time.Sleep(20 * time.Millisecond)
-
-		return errors.New("input/output error")
-	})
-
-	if took, err := f.once(t.Context()); err == nil || took < 20*time.Millisecond {
-		t.Errorf("a flush that failed = %s, %v; want its error and how long it took", took, err)
-	}
-
-	// NO HOME IS NO FAILURE, and nothing to back off from.
-	f, _ = newTestFlusher(t, func(string) error { return agentguest.ErrNoHome })
-
-	if took, err := f.once(t.Context()); err != nil || took != 0 {
-		t.Errorf("a flush with no home = %s, %v", took, err)
-	}
 }
 
-// THE LOOP FLUSHES AT ONCE, SAYS A FAILURE, and ends with its context.
-func TestTheFlusherSaysAFailureAndEndsWhenAsked(t *testing.T) {
+// THE LOOP FLUSHES AT ONCE AND THEN BY WHAT EACH FLUSH TOOK, one that failed too, and says an
+// outage once at each end: recovered only by a flush that worked, never by a turn that asked
+// for none.
+func TestTheFlusherLoopsByWhatEachFlushTook(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
 
-	flushes := 0
-	f, _ := newTestFlusher(t, func(string) error {
-		flushes++
+		broken := errors.New("input/output error")
+		turns := []struct {
+			took time.Duration
+			err  error
+		}{{0, nil}, {2 * time.Second, broken}, {0, broken}, {0, agentguest.ErrNoHome}, {time.Second, nil}, {0, nil}, {0, nil}}
 
-		return errors.New("input/output error")
+		var (
+			out  bytes.Buffer
+			at   []time.Duration
+			said []int
+		)
+
+		began := time.Now()
+
+		f, _ := newTestFlusher(t, func(string) error {
+			turn := turns[len(at)]
+			at = append(at, time.Since(began))
+			said = append(said, strings.Count(out.String(), "\n"))
+
+			if len(at) == len(turns) {
+				cancel()
+			}
+
+			time.Sleep(turn.took)
+
+			return turn.err
+		})
+		f.log = slog.New(slog.NewTextHandler(&out, nil))
+
+		f.run(ctx)
+
+		// 0, +5, +2 and 20, +5, +5, +1 and 10, +5.
+		if want := []time.Duration{0, 5 * time.Second, 27 * time.Second, 32 * time.Second, 37 * time.Second,
+			48 * time.Second, 53 * time.Second}; !slices.Equal(at, want) {
+			t.Errorf("the home was flushed at %v, want %v", at, want)
+		}
+
+		if want := []int{0, 0, 1, 1, 1, 2, 2}; !slices.Equal(said, want) {
+			t.Errorf("the flusher had said %v lines before each turn, want %v:\n%s", said, want, out.String())
+		}
+
+		if !strings.Contains(out.String(), "was not flushed") || !strings.Contains(out.String(), broken.Error()) ||
+			!strings.Contains(out.String(), "flushed again") {
+			t.Errorf("the flusher said %q", out.String())
+		}
 	})
-
-	said := &cancellingLog{cancel: cancel}
-	f.log = slog.New(slog.NewTextHandler(said, nil))
-
-	f.run(ctx)
-
-	if flushes != 1 {
-		t.Errorf("the failure was said after %d flushes, want the first", flushes)
-	}
-
-	if !strings.Contains(said.String(), "was not flushed") || !strings.Contains(said.String(), "input/output error") {
-		t.Errorf("a flush that failed was said as %q", said.String())
-	}
 }
 
-// cancellingLog ends its context once something is written.
-type cancellingLog struct {
-	bytes.Buffer
-	cancel context.CancelFunc
-}
+// A HOME BEING MOUNTED IS NOT FLUSHED BEFORE ITS MOUNT IS WHOLE: the receiver holds the
+// flush's lock across a fresh mount and lets it go after, whatever became of it.
+func TestAFreshMountKeepsTheFlusherOut(t *testing.T) {
+	t.Parallel()
 
-func (l *cancellingLog) Write(p []byte) (int, error) {
-	defer l.cancel()
+	for name, mountErr := range map[string]error{"mounted": nil, "failed": errors.New("unreachable")} {
+		f := newReceiverFixture(t)
+		_, document := nfsHome(t, "fs-0123456789abcdef0")
 
-	return l.Buffer.Write(p)
+		kernel, held := f.k.kernel(), false
+		mountNew := kernel.mountNew
+		kernel.mountNew = func(home agentauth.GuestHome, target string, owner agentguest.HomeOwner) error {
+			short, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+			defer cancel()
+
+			if unlock, err := f.lock.takeNamed(short, homeFlushLockFile); err == nil {
+				unlock()
+			} else {
+				held = errors.Is(err, errHomeBusy)
+			}
+
+			if mountErr != nil {
+				return mountErr
+			}
+
+			return mountNew(home, target, owner)
+		}
+
+		handle := mountHome(t.Context(), agentguest.HomeOwner{UID: 1001, GID: 1001}, f.held, f.journal, f.lock, kernel,
+			slog.New(slog.DiscardHandler))
+
+		if got := handle(document); (got.Outcome == guestsecrets.Mounted) != (mountErr == nil) {
+			t.Errorf("%s: a push = %+v", name, got)
+		}
+
+		if !held {
+			t.Errorf("%s: a flush could begin while the home was being mounted", name)
+		}
+
+		if unlock, err := f.lock.takeNamed(t.Context(), homeFlushLockFile); err != nil {
+			t.Errorf("%s: the flush's lock after the mount = %v", name, err)
+		} else {
+			unlock()
+		}
+	}
 }
 
 // THE FLUSHER IS BUILT ON THE BARRIER'S OWN LOCK, JOURNAL AND CGROUP, and asks the guest's own

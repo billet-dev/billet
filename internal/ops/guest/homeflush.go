@@ -51,40 +51,40 @@ type homeFlusher struct {
 	failing bool
 }
 
-// once flushes the home, and answers how long the kernel took: nothing where there is no
-// home to flush, or while a suspension's barrier holds the guest.
+// once flushes the home, and answers whether it asked the kernel to and how long that took:
+// it asks nothing where there is no home to flush, or while a suspension's barrier holds the
+// guest.
 //
 // THE JOURNAL IS READ UNDER THE FLUSH'S LOCK, which the barrier takes after its journal says
 // it began (barrierHome.Flushed): so either the barrier waits for this flush, or this flush
 // sees the barrier and never opens the home.
-func (f *homeFlusher) once(ctx context.Context) (time.Duration, error) {
+func (f *homeFlusher) once(ctx context.Context) (asked bool, took time.Duration, err error) {
 	lockCtx, cancel := context.WithTimeout(ctx, homeFlushLockWait)
 	defer cancel()
 
 	unlock, err := f.lock.takeNamed(lockCtx, homeFlushLockFile)
 	if err != nil {
-		return 0, err
+		return false, 0, err
 	}
 	defer unlock()
 
 	j, err := f.barrier.Load()
 	if err != nil {
-		return 0, fmt.Errorf("the barrier's journal could not be read: %w", err)
+		return false, 0, fmt.Errorf("the barrier's journal could not be read: %w", err)
 	}
 
 	if j.Phase != guestcheckout.PhaseIdle {
-		return 0, nil
+		return false, 0, nil
 	}
 
 	began := time.Now()
 
-	if err := f.flush(f.target); errors.Is(err, agentguest.ErrNoHome) {
-		return 0, nil
-	} else if err != nil {
-		return time.Since(began), err
+	err = f.flush(f.target)
+	if errors.Is(err, agentguest.ErrNoHome) {
+		return false, 0, nil
 	}
 
-	return time.Since(began), nil
+	return true, time.Since(began), err
 }
 
 // homeFlushWait is how long the next flush waits after one that took took.
@@ -95,7 +95,7 @@ func homeFlushWait(took time.Duration) time.Duration {
 // run flushes the home until ctx ends, one flush at a time.
 func (f *homeFlusher) run(ctx context.Context) {
 	for {
-		took, err := f.once(ctx)
+		asked, took, err := f.once(ctx)
 		if ctx.Err() != nil {
 			return
 		}
@@ -103,11 +103,13 @@ func (f *homeFlusher) run(ctx context.Context) {
 		switch {
 		case err != nil && !f.failing:
 			f.log.Warn("the owner's home was not flushed", "took", took, "error", err)
-		case err == nil && f.failing:
-			f.log.Info("the owner's home is flushed again")
-		}
 
-		f.failing = err != nil
+			f.failing = true
+		case asked && err == nil && f.failing:
+			f.log.Info("the owner's home is flushed again")
+
+			f.failing = false
+		}
 
 		wait := time.NewTimer(homeFlushWait(took))
 

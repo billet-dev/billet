@@ -65,6 +65,13 @@ func (l homeLock) takeNamed(ctx context.Context, name string) (func(), error) {
 	for {
 		err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
+			// NEVER ONCE CTX HAS ENDED, though the lock came free as it did.
+			if err := ctx.Err(); err != nil {
+				_ = unix.Close(fd)
+
+				return nil, fmt.Errorf("%w: %w", errHomeBusy, err)
+			}
+
 			// THE LOCK IS THE DESCRIPTOR'S, released with its close.
 			return func() { _ = unix.Close(fd) }, nil
 		}

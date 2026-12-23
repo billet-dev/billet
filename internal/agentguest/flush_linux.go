@@ -3,22 +3,46 @@ package agentguest
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
 
+// flushKernel is what a flush asks of the guest's kernel.
+type flushKernel struct {
+	// table is the mount table, and mountOf the mount a descriptor is on, by it.
+	table   func() ([]byte, error)
+	mountOf func(fd int) (mountLine, error)
+	syncfs  func(fd int) error
+}
+
 // FlushHome writes back everything the guest's kernel holds of the CephFS home at target
-// (syncfs), and answers ErrNoHome where the mount there is not one. It is asked every few
-// seconds, so what is mounted is read from the kernel's mount table and never by statfs,
-// which asks the cluster's monitors.
+// (syncfs), and answers ErrNoHome where the mount there is not one.
+//
+// WHAT IS MOUNTED IS READ FROM THE MOUNT TABLE BEFORE ANYTHING THERE IS OPENED: a home of
+// another kind may hang whatever opens it, and statfs asks a CephFS home's monitors.
 //
 // IT RETURNS ONLY WHEN THE KERNEL DOES: a home whose cluster stopped answering holds it, and
 // the descriptor it opened, until the cluster is back or the client is cut off.
 func FlushHome(target string) error {
-	parent, name, err := pinParent(target)
-	if errors.Is(err, unix.ENOENT) {
+	return flushHome(target, flushKernel{table: func() ([]byte, error) { return os.ReadFile(mountInfo) },
+		mountOf: mountOf, syncfs: unix.Syncfs})
+}
+
+func flushHome(target string, k flushKernel) error {
+	raw, err := k.table()
+	if err != nil {
+		return fmt.Errorf("agentguest: read the mount table: %w", err)
+	}
+
+	if !cephMountedAt(raw, filepath.Clean(target)) {
 		return fmt.Errorf("%w: %s", ErrNoHome, target)
-	} else if err != nil {
+	}
+
+	parent, name, err := pinParent(target)
+	if err != nil {
 		return err
 	}
 	defer func() { _ = unix.Close(parent) }()
@@ -31,7 +55,8 @@ func FlushHome(target string) error {
 	}
 	defer func() { _ = unix.Close(fd) }()
 
-	m, err := mountOf(fd)
+	// UNMOUNTED SINCE THE TABLE WAS READ, the descriptor is on the guest's own disk.
+	m, err := k.mountOf(fd)
 	if err != nil {
 		return err
 	}
@@ -40,9 +65,27 @@ func FlushHome(target string) error {
 		return fmt.Errorf("%w: %s", ErrNoHome, target)
 	}
 
-	if err := unix.Syncfs(fd); err != nil {
+	if err := k.syncfs(fd); err != nil {
 		return fmt.Errorf("agentguest: flush the home at %s: %w", target, err)
 	}
 
 	return nil
+}
+
+// cephMountedAt says the last mount the table lists at target is CephFS: a mount over
+// another is listed after it.
+func cephMountedAt(raw []byte, target string) bool {
+	ceph := false
+
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 || fields[4] != target {
+			continue
+		}
+
+		_, rest, found := strings.Cut(line, " - ")
+		ceph = found && strings.HasPrefix(rest, cephType+" ")
+	}
+
+	return ceph
 }
