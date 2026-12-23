@@ -37,6 +37,8 @@ type fakeCaller struct {
 	results map[string]func(session string) string
 	hold    map[string]chan struct{}
 	started chan string
+	// unwritten is how many times more a command's turn to be written never comes.
+	unwritten map[string]int
 }
 
 func (f *fakeCaller) Call(_ context.Context, session, method string, params, result any) error {
@@ -74,7 +76,16 @@ func (f *fakeCaller) CallIf(ctx context.Context, still func() bool, session, met
 	f.mu.Lock()
 	gate := f.hold[method]
 	started := f.started
+	never := f.unwritten[method] > 0
+
+	if never {
+		f.unwritten[method]--
+	}
 	f.mu.Unlock()
+
+	if never {
+		return context.DeadlineExceeded
+	}
 
 	if gate != nil {
 		if started != nil {
