@@ -21,8 +21,9 @@ const mountTimeoutSeconds = 15
 //   - recover_session=clean, so a client the MDS blocklisted after a long drop reconnects
 //     by itself once the link is back (20 s after a 330 s cut, Ceph 20.2.3, 2026-12-02),
 //     where without it the home stayed dead until it was mounted again. Clean recovery
-//     drops dirty state not yet flushed: the measurement lost the 11 appends in flight
-//     during the cut and no fsynced one, with or without it.
+//     drops dirty state not yet flushed: up to 29 s of a line a second lost with nothing
+//     flushing it, 2 to 6 with the guest's own flush every 5 s (FlushHome), and one line
+//     whose fsync was under way at the cut, which had answered success (#1158, 2026-12-23).
 func mountOptions() []string {
 	return []string{"ms_mode=secure", "noshare", "mount_timeout=" + strconv.Itoa(mountTimeoutSeconds),
 		"recover_session=clean"}

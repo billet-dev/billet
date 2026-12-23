@@ -142,6 +142,15 @@ func mountHome(ctx context.Context, owner agentguest.HomeOwner, held heldHome, b
 				return err
 			}
 
+			// NO FLUSH OF THE HOME OPENS IT BEFORE IT IS WHOLE (#1158): one that did would hold it
+			// against the unmount of a mount that failed part way. With no home there, none is
+			// under way for a cluster to hold.
+			flushable, err := lock.takeNamed(ctx, homeFlushLockFile)
+			if err != nil {
+				return err
+			}
+			defer flushable()
+
 			if err := held.keep(document); err != nil {
 				return fmt.Errorf("its document could not be kept for a suspend: %w", err)
 			}
