@@ -37,9 +37,9 @@ const (
 	// a slow disk leaves the check after it most of its bound.
 	readAheadShare = 4
 
-	// readAheadBeforeStop is the longest ReadLedgerAhead may hold up the stop it
-	// comes before.
-	readAheadBeforeStop = 3 * time.Minute
+	// readAheadWithin is the longest any read may take, whatever its caller allows: a
+	// backup names no deadline, and the unit it runs in has one it cannot see.
+	readAheadWithin = 3 * time.Minute
 )
 
 // readAheadEnd is how one read ended, which only a test and a report look at.
@@ -64,17 +64,17 @@ type readAhead struct {
 	// be told.
 	available func() (int64, bool)
 
-	// within is the longest the read may take, or zero for only its share of its
-	// caller's time.
-	within time.Duration
-
 	rest func(context.Context, time.Duration)
 }
+
+// hostMemory is the memory this host can still give. A variable so a test can say
+// it, on a host that cannot.
+var hostMemory = func() (int64, bool) { return hostmem.Available(hostmem.MeminfoPath) }
 
 func newReadAhead(beside bool) readAhead {
 	return readAhead{
 		beside:    beside,
-		available: func() (int64, bool) { return hostmem.Available(hostmem.MeminfoPath) },
+		available: hostMemory,
 		rest:      restFor,
 	}
 }
@@ -87,6 +87,16 @@ func restFor(ctx context.Context, d time.Duration) {
 	case <-ctx.Done():
 	case <-timer.C:
 	}
+}
+
+// readAheadBound is when a read begun now, for a caller whose context is ctx, stops.
+func readAheadBound(ctx context.Context, now time.Time) time.Time {
+	within := readAheadWithin
+	if deadline, ok := ctx.Deadline(); ok {
+		within = min(within, deadline.Sub(now)/readAheadShare)
+	}
+
+	return now.Add(within)
 }
 
 // onReadAhead observes each read's end, beside what it read and whether it paced itself. Nil in
@@ -104,16 +114,7 @@ func (r readAhead) run(ctx context.Context, q Querier, size int64) readAheadEnd 
 }
 
 func (r readAhead) read(ctx context.Context, q Querier, size int64) (readAheadEnd, int64) {
-	var bound time.Time
-	if r.within > 0 {
-		bound = time.Now().Add(r.within)
-	}
-
-	if deadline, ok := ctx.Deadline(); ok {
-		if share := time.Now().Add(time.Until(deadline) / readAheadShare); bound.IsZero() || share.Before(bound) {
-			bound = share
-		}
-	}
+	bound := readAheadBound(ctx, time.Now())
 
 	var pages, bytes int64
 	//billet:ignore rawsql // a pragma is not a query; sqlc has no catalogue entry for one
@@ -128,7 +129,7 @@ func (r readAhead) read(ctx context.Context, q Querier, size int64) (readAheadEn
 			return readAheadNoRoom, bytes
 		}
 
-		if !bound.IsZero() && time.Now().After(bound) {
+		if time.Now().After(bound) {
 			return readAheadNoTime, bytes
 		}
 
@@ -170,6 +171,9 @@ SELECT sum(length(p.data)) FROM wanted CROSS JOIN sqlite_dbpage AS p WHERE p.pgn
 // nothing here looks at it.
 func ReadLedgerAhead(ctx context.Context, stateDir string) string {
 	path := LedgerPath(stateDir)
+	if err := requireRegularFile(path); err != nil {
+		return readAheadUnread.String()
+	}
 
 	db, err := sql.Open("sqlite", dsnWith(path, map[string]string{"mode": "ro", "immutable": "1"}, "query_only(ON)"))
 	if err != nil {
@@ -178,10 +182,7 @@ func ReadLedgerAhead(ctx context.Context, stateDir string) string {
 
 	db.SetMaxOpenConns(1)
 
-	ahead := newReadAhead(true)
-	ahead.within = readAheadBeforeStop
-
-	end := ahead.run(ctx, db, ledgerSize(path))
+	end := newReadAhead(true).run(ctx, db, ledgerSize(path))
 	if err := db.Close(); err != nil && end == readAheadWhole {
 		end = readAheadUnread
 	}

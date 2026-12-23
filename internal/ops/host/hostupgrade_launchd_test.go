@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -127,7 +126,7 @@ func TestTheLaunchdHostStopsAndStartsTheAgentsInOrder(t *testing.T) {
 }
 
 // THE LEDGER IS READ WHILE THE CONTROL PLANE STILL SERVES (#2514), or its reads are downtime: the last thing before
-// the stop, on each service manager, and never of a ledger this host does not hold.
+// the stop, and never of a ledger this host does not hold.
 func TestTheLedgerIsReadAheadBeforeTheServerStops(t *testing.T) {
 	t.Parallel()
 
@@ -139,6 +138,7 @@ func TestTheLedgerIsReadAheadBeforeTheServerStops(t *testing.T) {
 		read   bool
 	}{
 		"a ledger on this host": {server: &config.ServerConfig{IdentityDir: dir}, read: true},
+		"no control plane":      {},
 		"a PostgreSQL ledger": {server: &config.ServerConfig{IdentityDir: dir,
 			State: &config.StateConfig{Backend: config.StatePostgres}}},
 	} {
@@ -155,24 +155,55 @@ func TestTheLedgerIsReadAheadBeforeTheServerStops(t *testing.T) {
 
 			read := strings.Index(said.String(), "the ledger, before the control plane stops")
 			stopped := strings.Index(said.String(), "stopped "+deploy.ServerAgentLabel)
-			if stopped < 0 || (read >= 0) != tc.read || read > stopped {
+			if (stopped >= 0) != (tc.server != nil) || (read >= 0) != tc.read || read > stopped {
 				t.Errorf("the ledger read at %d and the server stopped at %d of %q, want read=%v and first",
 					read, stopped, said.String(), tc.read)
 			}
+			if strings.Contains(said.String(), "could not be read") {
+				t.Errorf("the ledger in the configuration's own directory was not reached: %q", said.String())
+			}
 		})
 	}
+}
 
-	// THE SYSTEMD HOST'S CANNOT BE REACHED WITHOUT A SERVICE MANAGER, so its source is read.
-	src, err := os.ReadFile("hostupgrade.go")
-	if err != nil {
+// AND ON SYSTEMD, over a systemctl that answers as a server's would.
+func TestTheSystemdHostReadsTheLedgerAheadBeforeTheServerStops(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	ledgertest.Seed(t, dir)
+
+	h := newStopProofHost(t, cleanAfter)
+	h.host.cfg = &config.Config{Server: &config.ServerConfig{IdentityDir: dir}}
+	said := &stopWatcher{t: t, h: h}
+	h.host.env.Stdout = said
+
+	if err := h.host.StopServer(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	_, after, _ := strings.Cut(string(src), "func (h *systemdHost) StopServer(")
-	body, _, _ := strings.Cut(after, "\n}\n")
-	read, stop := strings.Index(body, "h.readLedgerAhead(ctx)"), strings.Index(body, "h.stop(ctx, serverUnit)")
-	if read < 0 || stop < read {
-		t.Errorf("the systemd host's StopServer reads the ledger at %d and stops at %d", read, stop)
+	if !said.read || strings.Contains(said.String(), "could not be read") {
+		t.Errorf("the ledger was not read before the stop: %q", said.String())
 	}
+	if got := h.verbs(t); got != "stop" {
+		t.Errorf("systemctl was asked %q, want one stop", got)
+	}
+}
+
+// stopWatcher is a host's output that looks, as the ledger's line is written, at whether the server was stopped yet.
+type stopWatcher struct {
+	bytes.Buffer
+
+	t    *testing.T
+	h    *stopProofHost
+	read bool
+}
+
+func (w *stopWatcher) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "the ledger, before the control plane stops") {
+		w.read = w.h.verbs(w.t) == ""
+	}
+
+	return w.Buffer.Write(p)
 }
 
 // A STOP THAT IS NOT PROVED IS NOT A STOP. A bootout returns while the process is

@@ -576,6 +576,12 @@ func (b *sqliteBackend) snapshotInto(ctx context.Context, db *DB, path string) e
 	// beside a control plane; the copy of a stopped ledger has neither.
 	if db.r != nil {
 		newReadAhead(true).run(ctx, db.r, ledgerSize(b.path))
+
+		// ASKED AGAIN, since a fence may have gone up while the disk was waited for,
+		// and a copy begun behind it is thrown away once it is whole.
+		if err := db.checkMaintenance(); err != nil {
+			return err
+		}
 	} else {
 		newReadAhead(false).run(ctx, db.w, ledgerSize(b.path))
 	}

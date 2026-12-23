@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -71,8 +73,8 @@ func TestAReadAheadNeedsRoomForTheLedgerAndTheMargin(t *testing.T) {
 		end       readAheadEnd
 		bytes     int64
 	}{
-		"exactly the margin":     {available: []int64{size + readAheadMargin}, end: readAheadWhole, bytes: size},
-		"one byte short":         {available: []int64{size + readAheadMargin - 1}, end: readAheadNoRoom},
+		"exactly the margin":     {available: []int64{size + 128<<20}, end: readAheadWhole, bytes: size},
+		"one byte short":         {available: []int64{size + 128<<20 - 1}, end: readAheadNoRoom},
 		"could not be told":      {available: []int64{1 << 40}, unknown: true, end: readAheadNoRoom},
 		"falls short on the way": {available: []int64{1 << 40, 0}, end: readAheadNoRoom, bytes: readAheadChunk * 4096},
 	} {
@@ -96,37 +98,53 @@ func TestAReadAheadNeedsRoomForTheLedgerAndTheMargin(t *testing.T) {
 	}
 }
 
+func TestAReadAheadIsBoundWhateverItsCallerAllows(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+
+	for name, tc := range map[string]struct {
+		deadline time.Duration
+		want     time.Duration
+	}{
+		"no deadline":          {want: 3 * time.Minute},
+		"a quarter of a short": {deadline: 80 * time.Second, want: 20 * time.Second},
+		"never past three":     {deadline: time.Hour, want: 3 * time.Minute},
+		"a deadline gone by":   {deadline: -time.Minute, want: -15 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+			if tc.deadline != 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, now.Add(tc.deadline))
+				defer cancel()
+			}
+
+			if got := readAheadBound(ctx, now).Sub(now); got != tc.want {
+				t.Errorf("bound %s from now, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// ITS QUARTER, AND NOT ITS CALLER'S WHOLE TIME: the rest after the first chunk spends more than one and less than
+// the other.
 func TestAReadAheadStopsWithItsTime(t *testing.T) {
 	t.Parallel()
 
 	db := openWithPages(t)
 	size, ahead := ledgerPages(t, db)
 
-	within := ahead
-	within.within = time.Nanosecond
-	if end, bytes := within.read(t.Context(), db.r, size); end != readAheadNoTime || bytes != 0 {
-		t.Errorf("past its own bound: read %d bytes and ended %q, want none and %q", bytes, end, readAheadNoTime)
-	}
-
-	// A QUARTER OF ITS CALLER'S TIME, so the check after it keeps the rest. The first
-	// chunk outlasts that quarter and not the caller's deadline.
-	const callers = 40 * time.Second
-	ctx, cancel := context.WithTimeout(t.Context(), callers)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 
-	shared := ahead
-	shared.beside = true
-	shared.within = time.Hour
-	rests := 0
-	shared.rest = func(context.Context, time.Duration) {
-		rests++
-		time.Sleep(callers/readAheadShare + 100*time.Millisecond)
-	}
-	if testing.Short() {
-		t.Skip("waits ten seconds")
-	}
-	if end, _ := shared.read(ctx, db.r, size); end != readAheadNoTime || rests != 1 {
-		t.Errorf("past its share: ended %q after %d rests, want %q after one", end, rests, readAheadNoTime)
+	ahead.beside = true
+	ahead.rest = func(context.Context, time.Duration) { time.Sleep(5100 * time.Millisecond) }
+
+	if end, bytes := ahead.read(ctx, db.r, size); end != readAheadNoTime || bytes != readAheadChunk*4096 {
+		t.Errorf("read %d bytes and ended %q, want one chunk and %q", bytes, end, readAheadNoTime)
 	}
 }
 
@@ -151,41 +169,68 @@ func TestAReadAheadBesideAServerRestsAsLongAsItReads(t *testing.T) {
 	db := openWithPages(t)
 	size, ahead := ledgerPages(t, db)
 
-	var rested []time.Duration
-	ahead.beside = true
-	ahead.rest = func(_ context.Context, d time.Duration) { rested = append(rested, d) }
+	var asked time.Time
+	ahead.available = func() (int64, bool) {
+		asked = time.Now()
 
-	began := time.Now()
+		return 1 << 40, true
+	}
+	rests := 0
+	ahead.beside = true
+	ahead.rest = func(_ context.Context, d time.Duration) {
+		rests++
+		if chunk := time.Since(asked); d <= 0 || d > chunk || d < chunk/2 {
+			t.Errorf("rested %s after a chunk that took %s", d, chunk)
+		}
+	}
+
 	if end, _ := ahead.read(t.Context(), db.r, size); end != readAheadWhole {
 		t.Fatalf("ended %q", end)
 	}
-	took := time.Since(began)
-
-	chunks := int((size/4096 + readAheadChunk - 1) / readAheadChunk)
-	if len(rested) != chunks {
-		t.Fatalf("rested %d times over %d chunks", len(rested), chunks)
-	}
-
-	var sum time.Duration
-	for _, d := range rested {
-		if d <= 0 {
-			t.Errorf("rested %s after a chunk", d)
-		}
-		sum += d
-	}
-	if sum > took || sum < took/2 {
-		t.Errorf("rested %s for %s of reading, want about as long", sum, took)
+	if chunks := int((size/4096 + readAheadChunk - 1) / readAheadChunk); rests != chunks {
+		t.Errorf("rested %d times over %d chunks", rests, chunks)
 	}
 }
 
+func TestARestIsAsLongAsAskedAndEndsWithItsCaller(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		rest := newReadAhead(true).rest
+
+		began := time.Now()
+		rest(t.Context(), time.Second)
+		if took := time.Since(began); took != time.Second {
+			t.Errorf("rested %s, want one second", took)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		began = time.Now()
+		rest(ctx, time.Second)
+		if took := time.Since(began); took != 0 {
+			t.Errorf("rested %s for a caller that had gone", took)
+		}
+	})
+}
+
 // readsAhead is each read-ahead made while f runs, by whether it was beside a
-// control plane. Not for a parallel test: the hook is the process's.
-func readsAhead(t *testing.T, f func()) []bool {
+// control plane, each of which must have read the ledger at dir whole on a host
+// with exactly the room for it. Not for a parallel test: the hooks are the process's.
+func readsAhead(t *testing.T, dir string, f func()) []bool {
 	t.Helper()
 
+	real := hostMemory
+	hostMemory = func() (int64, bool) { return ledgerSize(LedgerPath(dir)) + 128<<20, true }
+
 	var reads []bool
-	onReadAhead = func(_ readAheadEnd, _ int64, beside bool) { reads = append(reads, beside) }
-	defer func() { onReadAhead = nil }()
+	onReadAhead = func(end readAheadEnd, bytes int64, beside bool) {
+		if end != readAheadWhole || bytes == 0 {
+			t.Errorf("a read-ahead ended %q after %d bytes, want the whole ledger", end, bytes)
+		}
+		reads = append(reads, beside)
+	}
+	defer func() { onReadAhead, hostMemory = nil, real }()
 	f()
 
 	return reads
@@ -211,7 +256,7 @@ func TestWhoReadsALedgerAhead(t *testing.T) {
 	dir := seededDir(t)
 
 	var db *DB
-	wantReads(t, "the control plane's open", readsAhead(t, func() {
+	wantReads(t, "the control plane's open", readsAhead(t, dir, func() {
 		var err error
 		if db, err = Open(t.Context(), dir); err != nil {
 			t.Fatal(err)
@@ -219,48 +264,74 @@ func TestWhoReadsALedgerAhead(t *testing.T) {
 	}), false)
 
 	var admin *DB
-	wantReads(t, "an operator's open", readsAhead(t, func() {
+	wantReads(t, "an operator's open", readsAhead(t, dir, func() {
 		var err error
 		if admin, err = OpenAdmin(t.Context(), dir); err != nil {
 			t.Fatal(err)
 		}
 	}))
 
-	wantReads(t, "a check beside the control plane", readsAhead(t, func() {
+	wantReads(t, "a check beside the control plane", readsAhead(t, dir, func() {
 		if err := admin.IntegrityCheck(t.Context()); err != nil {
 			t.Error(err)
 		}
 	}), true)
 
-	wantReads(t, "a check by the control plane's own handle", readsAhead(t, func() {
+	wantReads(t, "a check by the control plane's own handle", readsAhead(t, dir, func() {
 		if err := db.IntegrityCheck(t.Context()); err != nil {
 			t.Error(err)
 		}
 	}), false)
 
-	// BEFORE THE COPY BEGINS, or it holds the writer while the disk is waited for.
+	// BEFORE WHAT IT IS FOR: a check whose context ends with the read never passes.
+	ctx, cancel := context.WithCancel(t.Context())
+	onReadAhead = func(readAheadEnd, int64, bool) { cancel() }
+	err := admin.IntegrityCheck(ctx)
+	onReadAhead = nil
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("a check whose read-ahead cancelled it answered %v, so the read came after it", err)
+	}
+
+	// AND THE COPY'S BEFORE THE WRITER, which this holds until the read is done.
+	writer, err := admin.w.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	dest := filepath.Join(t.TempDir(), "copy.db")
 	var early []bool
 	onReadAhead = func(_ readAheadEnd, _ int64, beside bool) {
 		_, err := os.Lstat(dest)
 		early = append(early, beside && errors.Is(err, os.ErrNotExist))
+		if err := writer.Close(); err != nil {
+			t.Error(err)
+		}
 	}
-	err := admin.SnapshotInto(t.Context(), dest)
+	bounded, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	err = admin.SnapshotInto(bounded, dest)
 	onReadAhead = nil
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantReads(t, "a backup's copy, before it began", early, true)
 
-	// THE LEDGER A SERVER IS SERVING, through the open an upgrade makes: the end is no-room where memory cannot
-	// be told, and never unread.
-	var before []bool
-	onReadAhead = func(end readAheadEnd, _ int64, beside bool) {
-		before = append(before, beside && end != readAheadUnread)
+	// A FENCE RAISED WHILE THE DISK WAS WAITED FOR refuses the copy before it is made.
+	fenced := filepath.Join(t.TempDir(), "fenced.db")
+	onReadAhead = func(readAheadEnd, int64, bool) {
+		if _, err := WriteMaintenanceFence(dir, "raised meanwhile"); err != nil {
+			t.Error(err)
+		}
 	}
-	ReadLedgerAhead(t.Context(), dir)
+	err = admin.backend.snapshotInto(t.Context(), admin, fenced)
 	onReadAhead = nil
-	wantReads(t, "the read before a stop", before, true)
+	if _, statErr := os.Lstat(fenced); !errors.Is(err, ErrMaintenance) || !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("a copy fenced during its read answered %v and left %v", err, statErr)
+	}
+	if err := ClearMaintenanceFence(dir, "raised meanwhile"); err != nil {
+		t.Fatal(err)
+	}
+
+	wantReads(t, "the read before a stop", readsAhead(t, dir, func() { ReadLedgerAhead(t.Context(), dir) }), true)
 
 	if err := errors.Join(admin.Close(), db.Close()); err != nil {
 		t.Fatal(err)
@@ -273,7 +344,7 @@ func TestWhoReadsALedgerAhead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantReads(t, "the copy of a stopped ledger and its check", readsAhead(t, func() {
+	wantReads(t, "the copy of a stopped ledger and its check", readsAhead(t, dir, func() {
 		if err := lock.SnapshotLedger(t.Context(), filepath.Join(t.TempDir(), "stopped.db")); err != nil {
 			t.Error(err)
 		}
@@ -297,13 +368,21 @@ func TestReadingAheadCreatesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, where := range []string{dir, t.TempDir()} {
+	// A FIFO in the ledger's place would hold the open, and so the stop, for ever.
+	fifo := t.TempDir()
+	if err := syscall.Mkfifo(LedgerPath(fifo), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for where, unread := range map[string]bool{dir: false, t.TempDir(): true, fifo: true} {
 		before, err := os.ReadDir(where)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		ReadLedgerAhead(t.Context(), where)
+		if said := ReadLedgerAhead(t.Context(), where); (said == readAheadUnread.String()) != unread {
+			t.Errorf("a directory of %v answered %q, want unread = %v", before, said, unread)
+		}
 
 		after, err := os.ReadDir(where)
 		if err != nil {
