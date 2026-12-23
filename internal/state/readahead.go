@@ -1,0 +1,206 @@
+package state
+
+import (
+	"context"
+	"database/sql"
+	"time"
+
+	"github.com/billet-dev/billet/internal/hostmem"
+)
+
+// READING A LEDGER AHEAD (#2514). A quick_check and a VACUUM INTO walk the
+// ledger's trees, so on a ledger that is not in memory they ask the disk for one
+// page at a time, in no order a disk can help with: a 1.1 GB ledger on a
+// t4g.small's gp3 volume was read at 1,840 small reads a second and took one to
+// three minutes, and a host upgrade does it five times (2026-12-23). The same
+// file read in order is limited by the disk's throughput, and the walk after it
+// finds every page in memory.
+//
+// IT DECIDES NOTHING. It answers no verdict and reports no failure: whatever it
+// could not read, the check or the copy after it reads as it always did.
+//
+// THROUGH THE HANDLE'S OWN CONNECTION, never a second descriptor on the file:
+// POSIX drops every lock a process holds on a file when any descriptor it has on
+// it closes, SQLite's own among them.
+
+const (
+	// readAheadChunk is what one statement reads, in pages: 4 MiB of a ledger's
+	// 4 KiB pages, between which memory, the bound and the caller are asked again.
+	readAheadChunk = 1024
+
+	// readAheadMargin is what must stay available beside the whole ledger for it to
+	// be read ahead: room for the server, and what else runs there, to grow in. The
+	// server's own memory is in use already and so is never counted as available.
+	readAheadMargin = 128 << 20
+
+	// readAheadShare is the part of its caller's remaining time a read may take, so
+	// a slow disk leaves the check after it most of its bound.
+	readAheadShare = 4
+
+	// readAheadBeforeStop is the longest ReadLedgerAhead may hold up the stop it
+	// comes before.
+	readAheadBeforeStop = 3 * time.Minute
+)
+
+// readAheadEnd is how one read ended, which only a test and a report look at.
+type readAheadEnd string
+
+const (
+	readAheadWhole    readAheadEnd = "whole"
+	readAheadNoRoom   readAheadEnd = "no-room"
+	readAheadNoTime   readAheadEnd = "no-time"
+	readAheadUnread   readAheadEnd = "unread"
+	readAheadCanceled readAheadEnd = "canceled"
+)
+
+// readAhead is one read of a ledger's pages in order.
+type readAhead struct {
+	// beside is set where a control plane may be using the same disk: the read then
+	// rests after each chunk for as long as the chunk took, which leaves it at least
+	// half of the disk's time.
+	beside bool
+
+	// available is the memory this host can still give, and false where it cannot
+	// be told.
+	available func() (int64, bool)
+
+	// within is the longest the read may take, or zero for only its share of its
+	// caller's time.
+	within time.Duration
+
+	rest func(context.Context, time.Duration)
+}
+
+func newReadAhead(beside bool) readAhead {
+	return readAhead{
+		beside:    beside,
+		available: func() (int64, bool) { return hostmem.Available(hostmem.MeminfoPath) },
+		rest:      restFor,
+	}
+}
+
+func restFor(ctx context.Context, d time.Duration) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
+// onReadAhead observes each read's end, beside what it read and whether it paced itself. Nil in
+// production; a test sets it to prove who reads ahead.
+var onReadAhead func(end readAheadEnd, bytes int64, beside bool)
+
+// run reads the ledger q is open on, of size bytes.
+func (r readAhead) run(ctx context.Context, q Querier, size int64) readAheadEnd {
+	end, bytes := r.read(ctx, q, size)
+	if onReadAhead != nil {
+		onReadAhead(end, bytes, r.beside)
+	}
+
+	return end
+}
+
+func (r readAhead) read(ctx context.Context, q Querier, size int64) (readAheadEnd, int64) {
+	var bound time.Time
+	if r.within > 0 {
+		bound = time.Now().Add(r.within)
+	}
+
+	if deadline, ok := ctx.Deadline(); ok {
+		if share := time.Now().Add(time.Until(deadline) / readAheadShare); bound.IsZero() || share.Before(bound) {
+			bound = share
+		}
+	}
+
+	var pages, bytes int64
+	//billet:ignore rawsql // a pragma is not a query; sqlc has no catalogue entry for one
+	if err := q.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pages); err != nil {
+		return readAheadUnread, bytes
+	}
+
+	for first := int64(1); first <= pages; first += readAheadChunk {
+		// ASKED BEFORE EVERY CHUNK, and of the whole ledger each time: what is read
+		// already sits in the page cache, which the kernel counts as available.
+		if free, ok := r.available(); !ok || free-size < readAheadMargin {
+			return readAheadNoRoom, bytes
+		}
+
+		if !bound.IsZero() && time.Now().After(bound) {
+			return readAheadNoTime, bytes
+		}
+
+		began := time.Now()
+
+		var read sql.NullInt64
+		//billet:ignore rawsql // sqlite_dbpage is a virtual table of SQLite's own, which sqlc's catalogue does not hold
+		err := q.QueryRowContext(ctx, `WITH RECURSIVE wanted(page) AS (
+  SELECT ?1 UNION ALL SELECT page + 1 FROM wanted WHERE page < ?2)
+SELECT sum(length(p.data)) FROM wanted CROSS JOIN sqlite_dbpage AS p WHERE p.pgno = wanted.page`,
+			first, min(first+readAheadChunk-1, pages)).Scan(&read)
+
+		switch {
+		case ctx.Err() != nil:
+			return readAheadCanceled, bytes
+		case err != nil:
+			return readAheadUnread, bytes
+		}
+
+		bytes += read.Int64
+
+		if r.beside {
+			r.rest(ctx, time.Since(began))
+		}
+	}
+
+	return readAheadWhole, bytes
+}
+
+// ReadLedgerAhead reads the SQLite ledger in stateDir into this host's memory,
+// beside the control plane that is serving it, and says in a few words what came
+// of it. A host upgrade asks before it stops that control plane, so the reads the
+// stopped steps make find the ledger in memory.
+//
+// IMMUTABLE, so it takes no lock and creates nothing. A read-only open of a ledger
+// nothing serves makes the write-ahead log and shared memory SQLite wants beside
+// it (measured 2026-12-23), and an upgrade's would be root's, which the server
+// could not then open. What such an open reads beside a writer may be torn, and
+// nothing here looks at it.
+func ReadLedgerAhead(ctx context.Context, stateDir string) string {
+	path := LedgerPath(stateDir)
+
+	db, err := sql.Open("sqlite", dsnWith(path, map[string]string{"mode": "ro", "immutable": "1"}, "query_only(ON)"))
+	if err != nil {
+		return readAheadUnread.String()
+	}
+
+	db.SetMaxOpenConns(1)
+
+	ahead := newReadAhead(true)
+	ahead.within = readAheadBeforeStop
+
+	end := ahead.run(ctx, db, ledgerSize(path))
+	if err := db.Close(); err != nil && end == readAheadWhole {
+		end = readAheadUnread
+	}
+
+	return end.String()
+}
+
+func (e readAheadEnd) String() string {
+	switch e {
+	case readAheadWhole:
+		return "read into memory"
+	case readAheadNoRoom:
+		return "not read ahead: this host's memory cannot hold it with room to spare, or cannot be read"
+	case readAheadNoTime:
+		return "read ahead in part: the disk is slow"
+	case readAheadCanceled:
+		return "not read ahead: stopped"
+	case readAheadUnread:
+	}
+
+	return "not read ahead: it could not be read"
+}

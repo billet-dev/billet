@@ -99,7 +99,7 @@ func checkSnapshot(ctx context.Context, dest string) error {
 	scan, cancel := context.WithTimeout(ctx, integrityScanBound(ledgerSize(dest)))
 	defer cancel()
 
-	if err := errors.Join(sqliteBackendAt(dest).integrityCheck(scan, snapshot), snapshot.Close()); err != nil {
+	if err := errors.Join(sqliteBackendAt(dest).integrityCheck(scan, snapshot, false), snapshot.Close()); err != nil {
 		return fmt.Errorf("state: the ledger snapshot %s: %w", dest, err)
 	}
 

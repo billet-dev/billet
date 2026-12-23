@@ -261,7 +261,7 @@ func (*postgresBackend) verifyDurability(ctx context.Context, w *sql.DB, inspect
 //
 // It is not silently empty: PingContext has already proved the connection, and
 // verifyDurability has already asked the question that matters here.
-func (*postgresBackend) integrityCheck(context.Context, *sql.DB) error { return nil }
+func (*postgresBackend) integrityCheck(context.Context, *sql.DB, bool) error { return nil }
 
 // integrityScanBound is the floor: there is no whole-file scan to bound.
 func (*postgresBackend) integrityScanBound() time.Duration { return integrityScanFloor }

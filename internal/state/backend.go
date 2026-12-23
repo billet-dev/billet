@@ -77,8 +77,10 @@ type backend interface {
 	// writer as a misconfigured deployment does not apply to it.
 	verifyDurability(ctx context.Context, w *sql.DB, inspect bool) error
 
-	// integrityCheck refuses to serve from a corrupt ledger.
-	integrityCheck(ctx context.Context, w *sql.DB) error
+	// integrityCheck refuses to serve from a corrupt ledger. beside says a control
+	// plane may be running on this ledger meanwhile, so what is read ahead of the
+	// check leaves it the disk.
+	integrityCheck(ctx context.Context, w *sql.DB, beside bool) error
 
 	// integrityScanBound is how long an open waits for integrityCheck, from what
 	// the ledger is now.
