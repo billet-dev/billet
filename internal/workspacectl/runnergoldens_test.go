@@ -1780,10 +1780,11 @@ func TestATierMovedToAnotherStoreIsBuiltAGoldenThere(t *testing.T) {
 			}
 
 			// THE OTHER STORE'S HOST, at a site of its own.
-			if _, err := h.a.RegisterNode(ctx, alloc.NodeRegistration{Name: runnerElsewhere, Site: "b",
+			epoch, err := h.a.RegisterNode(ctx, alloc.NodeRegistration{Name: runnerElsewhere, Site: "b",
 				Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB, RunsWorkspaces: true,
 				BuildsGoldens: tc.builds, GoldenStore: elsewhere, GuestDisks: config.GuestDisksHolds, WireMin: 12,
-				WireMax: nodeapi.VersionRunnerGolden, WireVersion: nodeapi.VersionRunnerGolden}); err != nil {
+				WireMax: nodeapi.VersionRunnerGolden, WireVersion: nodeapi.VersionRunnerGolden})
+			if err != nil {
 				t.Fatal(err)
 			}
 
@@ -1829,6 +1830,18 @@ func TestATierMovedToAnotherStoreIsBuiltAGoldenThere(t *testing.T) {
 			}
 
 			h.publish(t, next[0].ID)
+
+			if err := h.a.RecordNodeFingerprint(ctx, runnerElsewhere, epoch, next[0].FingerprintKey(),
+				netFingerprint); err != nil {
+				t.Fatal(err)
+			}
+
+			// A LAUNCH THERE IS NAMED IT, IN ITS STORE.
+			if given, in, err := RunnerGoldenFor(h.a)(ctx, tc.tier, runnerElsewhere, tc.tier.VCPU, tc.tier.Memory); err != nil ||
+				given == nil || given.ID != next[0].ID || in != elsewhere {
+				t.Fatalf("a launch is named %+v in %q (%v), want the replacement %s", given, in, err, next[0].ID)
+			}
+
 			h.now = h.now.Add(2 * runnerStaleEvery)
 			h.pass(t)
 
