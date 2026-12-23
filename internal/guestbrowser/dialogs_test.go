@@ -688,6 +688,33 @@ func TestABeginningThePageNeverHadEndsTheOneBeforeIt(t *testing.T) {
 		refusing(false)
 		send(mouseEvent, "mouseMoved", "none")
 		sent("an end Chrome refused", "touchStart <nil> 0", "touchCancel <nil> 0", "mouseMoved none 0")
+
+		// ONE CHROME GOES ON REFUSING holds back nothing after it: its cancellation is tried once.
+		send(touchEvent, "touchStart", nil)
+		refusing(true)
+		send(touchEvent, "touchEnd", nil)
+
+		before := len(f.of(touchEvent))
+
+		send(mouseEvent, "mouseMoved", "none")
+		send(mouseEvent, "mouseMoved", "none")
+		sent("a cancellation Chrome refused", "touchStart <nil> 0", "mouseMoved none 0", "mouseMoved none 0")
+
+		if tried := len(f.of(touchEvent)) - before; tried != 1 {
+			t.Errorf("a refused cancellation was tried %d times, want once", tried)
+		}
+
+		// A PRESS CHROME REFUSED is none the page failed to hear.
+		var noted, left int
+
+		h.notePress(inputTarget{"T1", castDoc(h)}, func(p *presses) { noted = len(p.sent) })
+		time.Sleep(time.Millisecond)
+		send(touchEvent, "touchStart", nil)
+		h.notePress(inputTarget{"T1", castDoc(h)}, func(p *presses) { left = len(p.sent) - noted })
+
+		if left != 0 {
+			t.Errorf("a refused press is waited for as %d the page has yet to hear", left)
+		}
 	})
 }
 

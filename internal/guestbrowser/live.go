@@ -1235,6 +1235,11 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 			return false, err
 		}
 
+		// NOR WILL THE PAGE HEAR A PRESS CHROME REFUSED, which is none it lost.
+		if pressing && errors.Is(err, errCDPRefused) {
+			h.notePress(ev, func(p *presses) { p.unsend(at) })
+		}
+
 		return wrote, err
 	}
 

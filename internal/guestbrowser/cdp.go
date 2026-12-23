@@ -230,10 +230,13 @@ func readNUL(br *bufio.Reader, limit int) ([]byte, error) {
 }
 
 func (c *cdpConn) reply(id int64, m cdpMessage) {
+	// GIVEN UNDER THE LOCK ITS WAITER IS TAKEN OUT UNDER, so a wait that ends finds the answer or was there to be
+	// taken out itself, never neither. The channel has room for the one answer it is ever given.
 	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	ch := c.waits[id]
 	delete(c.waits, id)
-	c.mu.Unlock()
 
 	if ch == nil {
 		return
@@ -376,16 +379,15 @@ func (c *cdpConn) CallIf(ctx context.Context, still func() bool, session, method
 	case r, ok := <-ch:
 		return answered(r, ok)
 	case <-ctx.Done():
+		c.forget(id)
+
 		// AN ANSWER ALREADY HERE is what became of the call, whatever ended the wait with it.
 		select {
 		case r, ok := <-ch:
 			return answered(r, ok)
 		default:
+			return ctx.Err()
 		}
-
-		c.forget(id)
-
-		return ctx.Err()
 	}
 }
 
