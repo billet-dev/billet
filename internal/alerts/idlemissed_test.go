@@ -34,7 +34,7 @@ func TestAnIdleDeploymentsNoticesAreWhatTheyWere(t *testing.T) {
 			notice: NewKeepAlivesLateNotice(3, due, now),
 			hook: `{"billet_alert":1,"condition":"keep-alives-late","missed":3,"due_at":"2026-12-22T06:00:00Z",` +
 				`"schedule":"","error_code":"","fired_at":"2026-12-22T09:00:00Z"}`,
-			chat: `{"text":"billet: 3 browser keep-alive slot(s) came due while the control plane was down and run late, ` +
+			chat: `{"text":"billet: 3 browser keep-alive slot(s) were overdue when the control plane started again, ` +
 				`the earliest due at 2026-12-22T06:00:00Z"}`,
 		},
 	} {

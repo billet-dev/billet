@@ -121,8 +121,25 @@ func TestADeleteNamesItsReceipt(t *testing.T) {
 	}
 }
 
-// A REFUSAL IS AN ERROR, NEVER A QUEUE HOLDING NOTHING, and so is a message that cannot be deleted
-// and a redirect, which is not followed.
+// ONE MESSAGE WITH NO RECEIPT HIDES NO OTHER, and a queue holding none answers none.
+func TestAReceiveKeepsWhatItCanRead(t *testing.T) {
+	c, _ := newFake(t, http.StatusOK, `{"Messages":[{"MessageId":"m-1"},{"ReceiptHandle":"r-2"}]}`)
+
+	messages, err := c.Receive(t.Context(), 0, time.Minute)
+	if err != nil || len(messages) != 2 || messages[0].Receipt != "" || messages[1].Receipt != "r-2" {
+		t.Errorf("answered %+v, %v", messages, err)
+	}
+
+	c, _ = newFake(t, http.StatusOK, `{}`)
+
+	if messages, err := c.Receive(t.Context(), 0, time.Minute); err != nil || len(messages) != 0 {
+		t.Errorf("an empty queue answered %+v, %v", messages, err)
+	}
+}
+
+// A REFUSAL IS AN ERROR, NEVER A QUEUE HOLDING NOTHING, and so is an answer that is not SQS's, one
+// cut off, which is not asked again since it may have hidden what it received, and a redirect. None
+// repeats SQS's free text.
 func TestAQueueThatCannotBeReadIsNotEmpty(t *testing.T) {
 	for name, tc := range map[string]struct {
 		status int
@@ -130,9 +147,16 @@ func TestAQueueThatCannotBeReadIsNotEmpty(t *testing.T) {
 		want   string
 		is     error
 	}{
-		"refused":    {status: http.StatusBadRequest, reply: `{"__type":"com.amazonaws.sqs#QueueDoesNotExist"}`, want: "QueueDoesNotExist"},
-		"no receipt": {status: http.StatusOK, reply: `{"Messages":[{"MessageId":"m-1"}]}`, want: "no receipt"},
-		"redirect":   {status: http.StatusFound, is: awsjson.ErrRedirected},
+		"refused": {status: http.StatusBadRequest, reply: `{"__type":"com.amazonaws.sqs#QueueDoesNotExist","message":"r-SECRET"}`,
+			want: "SQS refused it: 400 QueueDoesNotExist"},
+		"refused in words": {status: http.StatusBadRequest, reply: `{"__type":"r-SECRET <b>"}`,
+			want: "SQS refused it: 400 with no code billet repeats"},
+		"nothing":  {status: http.StatusOK, is: ErrBadAnswer},
+		"null":     {status: http.StatusOK, reply: `null`, is: ErrBadAnswer},
+		"a list":   {status: http.StatusOK, reply: `[]`, is: ErrBadAnswer},
+		"other":    {status: http.StatusOK, reply: `{"Messages":7}`, is: ErrBadAnswer},
+		"cut off":  {status: http.StatusOK, reply: `{"Messages":[`, want: "parse"},
+		"redirect": {status: http.StatusFound, is: awsjson.ErrRedirected},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, got := newFake(t, tc.status, tc.reply)
@@ -140,6 +164,10 @@ func TestAQueueThatCannotBeReadIsNotEmpty(t *testing.T) {
 			messages, err := c.Receive(t.Context(), 0, time.Minute)
 			if err == nil || !strings.Contains(err.Error(), tc.want) || (tc.is != nil && !errors.Is(err, tc.is)) {
 				t.Errorf("answered %v, %v", messages, err)
+			}
+
+			if err != nil && strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("repeated what SQS wrote: %v", err)
 			}
 
 			if len(*got) != 1 {

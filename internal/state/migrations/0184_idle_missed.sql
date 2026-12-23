@@ -14,8 +14,8 @@
 -- idle_missed_reads is one row: slots_through is the moment up to which slots were a running control plane's
 -- to fire, or have been counted as missed, so a slot left waiting across two starts is counted once and one
 -- a running control plane held back is never counted; queue_read_at is when the queue was last read to its end and
--- queue_failed_at when a read of it last failed, since a queue that cannot be read is not one holding
--- nothing.
+-- queue_failed_at when a read after that failed, empty for none, since a queue that cannot be read is not
+-- one holding nothing.
 --
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
 -- Reformat one tab and every ledger that applied this migration refuses to open.

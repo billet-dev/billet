@@ -25,9 +25,12 @@ func TestIdleMissedLines(t *testing.T) {
 		"no queue": {want: []string{"idle stop a scheduled wake that fails is recorded nowhere: " +
 			"server.idle_stop.wake.dead_letter is not set"}},
 		"read once, then not": {queued: true, report: alloc.IdleMissedReport{QueueRead: at, QueueFailed: at.Add(time.Hour)},
-			want: []string{none, "idle stop could not read the queue failed wakes land in at 2026-12-22T10:00:00Z, so " +
+			want: []string{"idle stop could not read the queue failed wakes land in at 2026-12-22T10:00:00Z, so " +
+				"one may be unsaid; it was last read at 2026-12-22T09:00:00Z"}},
+		"never read, and failed": {queued: true, report: alloc.IdleMissedReport{QueueFailed: at},
+			want: []string{"idle stop could not read the queue failed wakes land in at 2026-12-22T09:00:00Z, so " +
 				"one may be unsaid"}},
-		"both missed": {queued: true, report: alloc.IdleMissedReport{QueueRead: at.Add(time.Hour), QueueFailed: at,
+		"both missed": {queued: true, report: alloc.IdleMissedReport{QueueRead: at,
 			Missed: []alloc.IdleMissed{
 				{Kind: alloc.IdleMissedWake, Missed: 1, FoundAt: at, DueAt: at.Add(-time.Hour), ErrorCode: "AccessDenied"},
 				{Kind: alloc.IdleMissedKeepAlive, Missed: 3, FoundAt: at},
@@ -36,7 +39,7 @@ func TestIdleMissedLines(t *testing.T) {
 			}},
 			want: []string{"idle stop 2 scheduled wake(s) could not start this host in the last 30 days; the last found " +
 				"2026-12-22T09:00:00Z, due 2026-12-22T08:00:00Z (AccessDenied)",
-				"idle stop 5 keep-alive slot(s) came due while the control plane was down in the last 30 days, and ran late"}},
+				"idle stop 5 keep-alive slot(s) were found overdue as the control plane started, in the last 30 days"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := idleMissedLines(&tc.report, tc.queued); strings.Join(got, "\n") != strings.Join(tc.want, "\n") {

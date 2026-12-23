@@ -30,7 +30,7 @@ func printIdleMissed(ctx context.Context, env cli.Env, a *alloc.Allocator, cfg *
 	}
 }
 
-// idleMissedLines renders the wakes that failed and the keep-alive slots that ran late, and what
+// idleMissedLines renders the wakes that failed and the keep-alive slots found overdue, and what
 // is not known of either; queued says failed wakes land in a queue at all.
 func idleMissedLines(r *alloc.IdleMissedReport, queued bool) []string {
 	var (
@@ -67,7 +67,7 @@ func idleMissedLines(r *alloc.IdleMissedReport, queued bool) []string {
 		}
 
 		lines = append(lines, line)
-	case queued && !r.QueueRead.IsZero():
+	case queued && !r.QueueRead.IsZero() && r.QueueFailed.IsZero():
 		lines = append(lines, "idle stop no scheduled wake is known to have failed in the last 30 days")
 	}
 
@@ -75,16 +75,21 @@ func idleMissedLines(r *alloc.IdleMissedReport, queued bool) []string {
 	case !queued:
 		lines = append(lines, "idle stop a scheduled wake that fails is recorded nowhere: "+
 			"server.idle_stop.wake.dead_letter is not set")
-	case r.QueueFailed.After(r.QueueRead):
-		lines = append(lines, "idle stop could not read the queue failed wakes land in at "+
-			r.QueueFailed.UTC().Format(time.RFC3339)+", so one may be unsaid")
+	case !r.QueueFailed.IsZero():
+		line := "idle stop could not read the queue failed wakes land in at " +
+			r.QueueFailed.UTC().Format(time.RFC3339) + ", so one may be unsaid"
+		if !r.QueueRead.IsZero() {
+			line += "; it was last read at " + r.QueueRead.UTC().Format(time.RFC3339)
+		}
+
+		lines = append(lines, line)
 	case r.QueueRead.IsZero():
 		lines = append(lines, "idle stop the queue failed wakes land in has not been read yet")
 	}
 
 	if slots > 0 {
-		lines = append(lines, fmt.Sprintf("idle stop %d keep-alive slot(s) came due while the control plane was down in "+
-			"the last 30 days, and ran late", slots))
+		lines = append(lines, fmt.Sprintf("idle stop %d keep-alive slot(s) were found overdue as the control plane "+
+			"started, in the last 30 days", slots))
 	}
 
 	return lines

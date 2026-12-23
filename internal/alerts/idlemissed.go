@@ -13,7 +13,7 @@ import (
 const (
 	// WakeFailed is a scheduled wake that could not start the host.
 	WakeFailed Condition = "wake-failed"
-	// KeepAlivesLate is keep-alive slots that came due while the control plane was down.
+	// KeepAlivesLate is keep-alive slots that were overdue when the control plane started again.
 	KeepAlivesLate Condition = "keep-alives-late"
 )
 
@@ -78,8 +78,8 @@ func (n *IdleMissedNotice) slackText() string {
 	}
 
 	if n.Condition == KeepAlivesLate {
-		return fmt.Sprintf("billet: %d browser keep-alive slot(s) came due while the control plane was down and run "+
-			"late, the earliest due at %s", n.Missed, due)
+		return fmt.Sprintf("billet: %d browser keep-alive slot(s) were overdue when the control plane started again, "+
+			"the earliest due at %s", n.Missed, due)
 	}
 
 	code := ""

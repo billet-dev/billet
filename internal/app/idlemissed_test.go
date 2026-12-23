@@ -34,7 +34,11 @@ type missedRig struct {
 	notice map[string]string
 
 	receiveErr, recordErr, lateErr error
-	late                           alloc.IdleMissed
+	// deleteErr refuses the first message's delete, and stopping is how many passes a stop is
+	// recorded for.
+	deleteErr error
+	stopping  int
+	late      alloc.IdleMissed
 	// passes is how many of run's waits are let by, and waits what each was.
 	passes int
 	waits  []time.Duration
@@ -47,7 +51,7 @@ func newMissedRig(t *testing.T) *missedRig {
 
 	cfg := &config.Config{Server: &config.ServerConfig{
 		IdleStop: &config.IdleStopConfig{Wake: &config.IdleStopWakeConfig{Prefix: "dev-wake", Group: "dev",
-			DeadLetter: "arn:aws:sqs:us-west-2:123456789012:dev-wake-dlq"}},
+			Role: "arn:aws:iam::123456789012:role/wake", DeadLetter: "arn:aws:sqs:us-west-2:123456789012:dev-wake-dlq"}},
 		Browsers: &config.BrowsersConfig{Contexts: &config.BrowserContextsConfig{KeepAlive: &config.BrowserKeepAliveConfig{}}},
 		Alerts: &config.AlertsConfig{Destinations: []config.AlertDestination{{Name: "oncall", Kind: config.AlertSlack},
 			{Name: "pager", Kind: config.AlertWebhook}}},
@@ -67,7 +71,8 @@ func newMissedRig(t *testing.T) *missedRig {
 		r.waits = append(r.waits, d)
 		r.now = r.now.Add(d)
 
-		if r.passes--; r.passes <= 0 {
+		r.passes--
+		if r.passes <= 0 {
 			return context.Canceled
 		}
 
@@ -94,6 +99,13 @@ func (r *missedRig) Receive(context.Context, time.Duration, time.Duration) ([]aw
 
 func (r *missedRig) Delete(_ context.Context, receipt string) error {
 	r.events = append(r.events, "delete "+receipt)
+
+	if err := r.deleteErr; err != nil {
+		r.deleteErr = nil
+
+		return err
+	}
+
 	r.hidden = slices.DeleteFunc(slices.Clone(r.hidden), func(m awssqs.Message) bool { return m.Receipt == receipt })
 
 	return nil
@@ -118,10 +130,10 @@ func (r *missedRig) keep(notices []alloc.AlertNotice) {
 	}
 }
 
-func (r *missedRig) RecordLateKeepAlives(_ context.Context, since, upto time.Time,
+func (r *missedRig) RecordLateKeepAlives(_ context.Context, upto time.Time, lateAfter time.Duration,
 	notices func(late alloc.IdleMissed) ([]alloc.AlertNotice, error),
 ) (alloc.IdleMissed, error) {
-	r.events = append(r.events, "late up to "+since.Sub(upto).String()+" before")
+	r.events = append(r.events, fmt.Sprintf("late up to %s before by %s", r.m.began.Sub(upto), lateAfter))
 
 	if r.lateErr != nil {
 		err := r.lateErr
@@ -140,6 +152,12 @@ func (r *missedRig) KeepAlivesServed(context.Context) error {
 	r.events = append(r.events, "served")
 
 	return nil
+}
+
+func (r *missedRig) RecordedIdleStop(context.Context) (alloc.IdleStop, bool, error) {
+	r.stopping--
+
+	return alloc.IdleStop{}, r.stopping >= 0, nil
 }
 
 func (r *missedRig) RecordWakeQueueRead(_ context.Context, read bool) error {
@@ -166,6 +184,10 @@ func TestAFailedWakeIsRecordedBeforeItsMessageGoes(t *testing.T) {
 		failedWake("another-group", wakesARN+"prod/"+aWake, "2025-12-22T10:40:00Z", ""),
 		failedWake("another-name", wakesARN+"dev/dev-wake-nightly", "2025-12-22T10:40:00Z", ""),
 		failedWake("longer-name", wakesARN+"dev/x-"+aWake, "2025-12-22T10:40:00Z", ""),
+		failedWake("more-digits", wakesARN+"dev/"+aWake+"1", "2025-12-22T10:40:00Z", ""),
+		failedWake("another-account", "arn:aws:scheduler:us-west-2:210987654321:schedule/dev/"+aWake, "", ""),
+		failedWake("another-service", "arn:aws:events:us-west-2:123456789012:schedule/dev/"+aWake, "", ""),
+		failedWake("no-arn", "x:schedule/dev/"+aWake, "", ""),
 		{Receipt: "no-attributes"},
 		failedWake("r-2", wakesARN+other, "yesterday", "<script>"),
 	}
@@ -180,8 +202,8 @@ func TestAFailedWakeIsRecordedBeforeItsMessageGoes(t *testing.T) {
 		t.Errorf("did\n%s\nwant\n%s", strings.Join(r.events, "\n"), strings.Join(want, "\n"))
 	}
 
-	if len(r.hidden) != 4 {
-		t.Errorf("%d messages of others are left, not 4", len(r.hidden))
+	if len(r.hidden) != 8 {
+		t.Errorf("%d messages of others are left, not 8", len(r.hidden))
 	}
 
 	if !strings.HasPrefix(r.notice["oncall"], `{"text":"billet: the scheduled wake `+other) ||
@@ -189,7 +211,7 @@ func TestAFailedWakeIsRecordedBeforeItsMessageGoes(t *testing.T) {
 		t.Errorf("owed %v", r.notice)
 	}
 
-	if s := r.log.String(); strings.Contains(s, "script") || !strings.Contains(s, "messages=4") {
+	if s := r.log.String(); strings.Contains(s, "script") || !strings.Contains(s, "messages=8") {
 		t.Errorf("said %s", s)
 	}
 }
@@ -224,17 +246,44 @@ func TestAQueueNotReadToItsEndIsSaid(t *testing.T) {
 	}
 }
 
+// ONE MESSAGE THAT CANNOT BE DELETED KEEPS NO OTHER FROM BEING READ, and the read is not one that
+// reached its end; and a stop begun meanwhile ends the read, recording nothing of the queue.
+func TestOneMessageStopsNoOther(t *testing.T) {
+	second := "dev-wake-00001766400000000001"
+	two := []awssqs.Message{failedWake("r-1", wakesARN+"dev/"+aWake, "", ""), failedWake("r-2", wakesARN+"dev/"+second, "", "")}
+
+	r := newMissedRig(t)
+	r.queue, r.deleteErr = two, errors.New("AccessDenied")
+
+	if r.m.readQueue(t.Context()) || !slices.Contains(r.events, "delete r-2") ||
+		r.events[len(r.events)-1] != "queue read false" {
+		t.Errorf("did %s", strings.Join(r.events, ", "))
+	}
+
+	r = newMissedRig(t)
+	r.queue, r.recordErr = two, alloc.ErrIdleStopUnderWay
+
+	if r.m.readQueue(t.Context()) || !slices.Equal(r.events, []string{"receive"}) {
+		t.Errorf("with a stop under way, did %s", strings.Join(r.events, ", "))
+	}
+}
+
 // LATE SLOTS ARE COUNTED BEFORE THE CONTROL PLANE SAYS IT SERVES THEM, tried again until they are,
 // and the queue is read at the start and then hourly, or at the next pass after a read that failed.
 func TestWhatWasMissedIsLookedForAtEveryStart(t *testing.T) {
 	r := newMissedRig(t)
 	r.lateErr, r.late = errors.New("ledger"), alloc.IdleMissed{Missed: 2, DueAt: r.now.Add(-time.Hour)}
-	r.passes = 13
+	r.passes, r.stopping = 14, 1
 
 	r.m.run(t.Context())
 
-	want := []string{"late up to 5m0s before", "receive", "queue read true", "late up to 5m0s before"}
-	want = append(want, slices.Repeat([]string{"served"}, 10)...)
+	// THE STOP AN EARLIER PROCESS LEFT is settled first, looked at again as often as it is judged.
+	if r.waits[0] != idleEvery || r.waits[1] != idleServedEvery {
+		t.Errorf("waited %v", r.waits)
+	}
+
+	want := []string{"late up to 5m0s before by 5m0s", "receive", "queue read true", "late up to 5m0s before by 5m0s"}
+	want = append(want, slices.Repeat([]string{"served"}, 11)...)
 	want = append(want, "served", "receive", "queue read true")
 
 	if !slices.Equal(r.events, want) {
@@ -255,8 +304,7 @@ func TestWhatWasMissedIsLookedForAtEveryStart(t *testing.T) {
 	}
 }
 
-// THE CONTROLLER RUNS IT, with a beginning taken before its keep-alives' first pass, or a slot this
-// process fires late would read as one an earlier process fired on time. Its loop is reached only
+// THE CONTROLLER RUNS IT, with a beginning taken before its keep-alives' first pass. Its loop is reached only
 // on a real EC2 host's configuration, so the order is read from the source.
 func TestTheControllerLooksForWhatWasMissed(t *testing.T) {
 	src, err := os.ReadFile("controlplane.go")

@@ -33,7 +33,7 @@ const (
 	idleQueueWait = 10 * time.Second
 	idleQueueHide = 2 * time.Minute
 	// idleQueueReceives bounds one read of the queue.
-	idleQueueReceives = 20
+	idleQueueReceives = 100
 )
 
 // wakeQueue is the dead-letter queue failed wakes land in (awssqs).
@@ -46,9 +46,10 @@ type wakeQueue interface {
 type idleMissedLedger interface {
 	RecordFailedWake(ctx context.Context, schedule string, due time.Time, code string, notices []alloc.AlertNotice,
 	) (bool, error)
-	RecordLateKeepAlives(ctx context.Context, since, upto time.Time,
+	RecordLateKeepAlives(ctx context.Context, upto time.Time, lateAfter time.Duration,
 		notices func(late alloc.IdleMissed) ([]alloc.AlertNotice, error)) (alloc.IdleMissed, error)
 	KeepAlivesServed(ctx context.Context) error
+	RecordedIdleStop(ctx context.Context) (alloc.IdleStop, bool, error)
 	RecordWakeQueueRead(ctx context.Context, read bool) error
 }
 
@@ -60,10 +61,11 @@ type idleMissed struct {
 	ledger idleMissedLedger
 	// queue is nil where wake.dead_letter is not set.
 	queue wakeQueue
-	// group and wakeRe are the schedules this deployment writes: another's in the queue is left.
-	group  string
-	wakeRe *regexp.Regexp
-	// keepAlives says this control plane fires keep-alives, and began is before it fired any.
+	// group and wakeRe are the schedules this deployment writes, account the one it writes them
+	// in: another's in the queue is left.
+	group, account string
+	wakeRe         *regexp.Regexp
+	// keepAlives says this control plane fires keep-alives, and began is when it began to.
 	keepAlives bool
 	began      time.Time
 	// destinations are server.alerts', each told of everything found.
@@ -75,13 +77,18 @@ type idleMissed struct {
 	saidOthers bool
 }
 
-// newIdleMissed is what cfg's deployment looks for; began is before its keep-alives' first pass.
+// newIdleMissed is what cfg's deployment, whose control plane began at began, looks for.
 func newIdleMissed(cfg *config.Config, ledger idleMissedLedger, began time.Time, log *slog.Logger) (*idleMissed, error) {
 	wake := cfg.Server.IdleStop.Wake
 
 	m := &idleMissed{ledger: ledger, group: wake.Group, wakeRe: idleWakeNames(wake.Prefix), began: began,
 		keepAlives: cfg.Server.Browsers.Contexts != nil && cfg.Server.Browsers.Contexts.KeepAlive != nil,
 		now:        time.Now, sleep: sleepCtx, log: log}
+
+	// ITS WAKE ROLE'S ACCOUNT, which Scheduler requires to be the schedule's.
+	if parts := strings.Split(wake.Role, ":"); len(parts) > 4 {
+		m.account = parts[4]
+	}
 
 	if m.group == "" {
 		m.group = "default"
@@ -117,45 +124,61 @@ func (m *idleMissed) run(ctx context.Context) {
 	)
 
 	for {
-		switch {
-		case !m.keepAlives:
-		case !counted:
-			counted = m.countLate(ctx)
-		default:
-			// NEVER BEFORE THE LATE ONES ARE COUNTED, which it would hide.
-			if err := m.ledger.KeepAlivesServed(ctx); err != nil && ctx.Err() == nil {
-				m.log.Warn("could not record that keep-alives are served; trying again", "error", err)
+		wait := idleServedEvery
+
+		// NOT WHILE A STOP IS RECORDED: one an earlier process left is settled first, and one of this
+		// process's may be past its last look at what is owed. The ledger refuses it too.
+		if _, stopping, err := m.ledger.RecordedIdleStop(ctx); err != nil || stopping {
+			if err != nil && ctx.Err() == nil {
+				m.log.Warn("could not read whether an idle stop is recorded; trying again", "error", err)
+			}
+
+			wait = idleEvery
+		} else {
+			if m.keepAlives {
+				counted = counted || m.countLate(ctx)
+				if counted {
+					m.served(ctx)
+				}
+			}
+
+			if !m.now().Before(nextRead) && m.readQueue(ctx) {
+				nextRead = m.now().Add(idleQueueEvery)
 			}
 		}
 
-		if !m.now().Before(nextRead) && m.readQueue(ctx) {
-			nextRead = m.now().Add(idleQueueEvery)
-		}
-
-		if err := m.sleep(ctx, idleServedEvery); err != nil {
+		if err := m.sleep(ctx, wait); err != nil {
 			return
 		}
 	}
 }
 
+// served records that this control plane runs: NEVER BEFORE THE LATE SLOTS ARE COUNTED, which it
+// would hide.
+func (m *idleMissed) served(ctx context.Context) {
+	if err := m.ledger.KeepAlivesServed(ctx); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not record that keep-alives are served; trying again", "error", err)
+	}
+}
+
 // countLate records the slots this process found late, answering whether it could.
 func (m *idleMissed) countLate(ctx context.Context) bool {
-	late, err := m.ledger.RecordLateKeepAlives(ctx, m.began, m.began.Add(-idleLateAfter),
+	late, err := m.ledger.RecordLateKeepAlives(ctx, m.began.Add(-idleLateAfter), idleLateAfter,
 		func(late alloc.IdleMissed) ([]alloc.AlertNotice, error) {
 			return m.notices(alerts.NewKeepAlivesLateNotice(late.Missed, late.DueAt, m.now()))
 		})
 	if err != nil {
 		if ctx.Err() == nil {
-			m.log.Warn("could not count the keep-alive slots that came due while the control plane was down; "+
-				"trying again", "error", err)
+			m.log.Warn("could not count the keep-alive slots overdue as the control plane began; trying again",
+				"error", err)
 		}
 
 		return false
 	}
 
 	if late.Missed > 0 {
-		m.log.Warn("keep-alive slots came due while the control plane was down, and run late", "slots", late.Missed,
-			"earliest", late.DueAt)
+		m.log.Warn("keep-alive slots were overdue when this control plane began", "slots", late.Missed, "earliest",
+			late.DueAt)
 	}
 
 	return true
@@ -170,7 +193,8 @@ func (m *idleMissed) readQueue(ctx context.Context) bool {
 	}
 
 	err := m.drainQueue(ctx)
-	if ctx.Err() != nil {
+	// A STOP BEGUN MEANWHILE says nothing of the queue: its messages wait there for a later read.
+	if ctx.Err() != nil || errors.Is(err, alloc.ErrIdleStopUnderWay) {
 		return false
 	}
 
@@ -191,6 +215,10 @@ func (m *idleMissed) readQueue(ctx context.Context) bool {
 func (m *idleMissed) drainQueue(ctx context.Context) error {
 	others := 0
 
+	// ONE THAT COULD NOT BE RECORDED OR DELETED KEEPS NO OTHER FROM BEING READ: the read goes on, and
+	// is not one that reached its end.
+	var failed error
+
 	for range idleQueueReceives {
 		messages, err := m.queue.Receive(ctx, idleQueueWait, idleQueueHide)
 		if err != nil {
@@ -204,7 +232,7 @@ func (m *idleMissed) drainQueue(ctx context.Context) error {
 					"are left there", "messages", others)
 			}
 
-			return nil
+			return failed
 		}
 
 		for _, message := range messages {
@@ -215,20 +243,29 @@ func (m *idleMissed) drainQueue(ctx context.Context) error {
 				continue
 			}
 
-			if err := m.recordFailed(ctx, schedule, message); err != nil {
+			switch err := m.recordFailed(ctx, schedule, message); {
+			case err == nil:
+			case ctx.Err() != nil || errors.Is(err, alloc.ErrIdleStopUnderWay):
 				return err
+			case failed == nil:
+				failed = err
 			}
 		}
 	}
 
-	return errors.New("the queue did not come to its end within one read")
+	return errors.Join(failed, errors.New("the queue did not come to its end within one read"))
 }
 
 // wakeOf is the name of the schedule arn names, where it is one an idle stop of this deployment
 // wrote in its group. EventBridge Scheduler's documentation shows the attribute with no group
 // (read 2026-12-22), so an ARN that names none is judged by its name.
 func (m *idleMissed) wakeOf(arn string) (string, bool) {
-	_, path, ok := strings.Cut(arn, ":schedule/")
+	parts := strings.SplitN(arn, ":", 6)
+	if len(parts) != 6 || parts[0] != "arn" || parts[2] != "scheduler" || parts[4] != m.account {
+		return "", false
+	}
+
+	path, ok := strings.CutPrefix(parts[5], "schedule/")
 	if !ok {
 		return "", false
 	}

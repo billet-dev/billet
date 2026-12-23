@@ -37,6 +37,9 @@ const MaxMessages = 10
 // ErrInvalidQueue is a queue named by anything but an SQS queue's ARN.
 var ErrInvalidQueue = errors.New("awssqs: not an SQS queue's ARN")
 
+// ErrBadAnswer is a 200 whose body is not what SQS answers.
+var ErrBadAnswer = errors.New("the answer is not what SQS answers")
+
 // queueRe is an SQS queue's ARN: its region, its account and its name.
 var queueRe = regexp.MustCompile(`^arn:aws[a-z-]*:sqs:([a-z0-9-]+):([0-9]{12}):([A-Za-z0-9_-]{1,80})$`)
 
@@ -84,6 +87,7 @@ func (c Client) LogValue() slog.Value { return slog.StringValue(c.String()) }
 // Message is one message received: what its attributes say, and the receipt that deletes it.
 // Its body is not kept.
 type Message struct {
+	// Receipt is "" for a message SQS answered with none, which no delete takes.
 	Receipt string
 	// Attributes are its string attributes by name, as whoever sent it wrote them.
 	Attributes map[string]string
@@ -98,6 +102,18 @@ func (c *Client) Receive(ctx context.Context, wait, hide time.Duration) ([]Messa
 		"WaitTimeSeconds": int(wait / time.Second), "VisibilityTimeout": int(hide / time.Second),
 	}
 
+	// THE WHOLE ANSWER FIRST: an empty body or a null decodes into nothing, and would read as a
+	// queue holding nothing.
+	var raw json.RawMessage
+
+	if err := c.call(ctx, "ReceiveMessage", in, &raw, retryReceive); err != nil {
+		return nil, fmt.Errorf("awssqs: receive messages: %w", err)
+	}
+
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil, fmt.Errorf("awssqs: receive messages: %w", ErrBadAnswer)
+	}
+
 	var out struct {
 		Messages []struct {
 			ReceiptHandle     string `json:"ReceiptHandle"`
@@ -107,17 +123,13 @@ func (c *Client) Receive(ctx context.Context, wait, hide time.Duration) ([]Messa
 		} `json:"Messages"`
 	}
 
-	if err := c.call(ctx, "ReceiveMessage", in, &out); err != nil {
-		return nil, fmt.Errorf("awssqs: receive messages: %w", err)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("awssqs: receive messages: %w", ErrBadAnswer)
 	}
 
 	messages := make([]Message, 0, len(out.Messages))
 
 	for _, m := range out.Messages {
-		if m.ReceiptHandle == "" {
-			return nil, errors.New("awssqs: a message was answered with no receipt")
-		}
-
 		attributes := make(map[string]string, len(m.MessageAttributes))
 		for name, a := range m.MessageAttributes {
 			attributes[name] = a.StringValue
@@ -136,13 +148,38 @@ func (c *Client) Delete(ctx context.Context, receipt string) error {
 	}
 
 	in := map[string]any{"QueueUrl": c.queueURL, "ReceiptHandle": receipt}
-	if err := c.call(ctx, "DeleteMessage", in, nil); err != nil {
+	if err := c.call(ctx, "DeleteMessage", in, nil, awsjson.Retryable); err != nil {
 		return fmt.Errorf("awssqs: delete a message: %w", err)
 	}
 
 	return nil
 }
 
-func (c *Client) call(ctx context.Context, action string, in, out any) error {
-	return c.api.Invoke(ctx, c.endpoint, service, targetPrefix+action, action, in, out, awsjson.Retryable)
+// retryReceive repeats only a receive SQS refused: one whose answer was lost may have hidden what it
+// received, and a second's empty answer would then read as a queue holding nothing.
+func retryReceive(err error) bool {
+	_, refused := awsjson.StatusOf(err)
+
+	return refused && awsjson.Retryable(err)
+}
+
+// codeRe is an error code of SQS's; anything else is not repeated.
+var codeRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9.]{0,127}$`)
+
+// call asks SQS for action. A refusal is said by its status and code alone: its message is free
+// text that may quote what was sent, a receipt among it.
+func (c *Client) call(ctx context.Context, action string, in, out any, again func(error) bool) error {
+	err := c.api.Invoke(ctx, c.endpoint, service, targetPrefix+action, action, in, out, again)
+
+	status, refused := awsjson.StatusOf(err)
+	if !refused {
+		return err
+	}
+
+	code, _ := awsjson.CodeOf(err)
+	if !codeRe.MatchString(code) {
+		code = "with no code billet repeats"
+	}
+
+	return fmt.Errorf("SQS refused it: %d %s", status, code)
 }

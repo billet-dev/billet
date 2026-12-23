@@ -9,32 +9,6 @@ import (
 	"context"
 )
 
-const countFiredKeepAliveSlots = `-- name: CountFiredKeepAliveSlots :one
-SELECT CAST(COUNT(*) AS BIGINT) AS slots, CAST(COALESCE(MIN(slot), '') AS TEXT) AS next_at
-  FROM browser_keepalive_runs
- WHERE slot > $1 AND slot <= $2 AND created_at >= $3
-`
-
-type CountFiredKeepAliveSlotsParams struct {
-	After string
-	Upto  string
-	Since string
-}
-
-type CountFiredKeepAliveSlotsRow struct {
-	Slots  int64
-	NextAt string
-}
-
-// The keep-alive slots due after @after and at or before @upto that fired, or were skipped, at or
-// after @since, and the earliest of them.
-func (q *Queries) CountFiredKeepAliveSlots(ctx context.Context, arg CountFiredKeepAliveSlotsParams) (CountFiredKeepAliveSlotsRow, error) {
-	row := q.db.QueryRowContext(ctx, countFiredKeepAliveSlots, arg.After, arg.Upto, arg.Since)
-	var i CountFiredKeepAliveSlotsRow
-	err := row.Scan(&i.Slots, &i.NextAt)
-	return i, err
-}
-
 const countWaitingKeepAliveSlots = `-- name: CountWaitingKeepAliveSlots :one
 SELECT CAST(COUNT(*) AS BIGINT) AS slots, CAST(COALESCE(MIN(next_at), '') AS TEXT) AS next_at
   FROM browser_keepalive_schedules
@@ -89,6 +63,47 @@ func (q *Queries) InsertIdleMissed(ctx context.Context, arg InsertIdleMissedPara
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const listFiredKeepAliveSlots = `-- name: ListFiredKeepAliveSlots :many
+SELECT slot, created_at
+  FROM browser_keepalive_runs
+ WHERE slot > $1 AND slot <= $2
+ ORDER BY slot
+`
+
+type ListFiredKeepAliveSlotsParams struct {
+	After string
+	Upto  string
+}
+
+type ListFiredKeepAliveSlotsRow struct {
+	Slot      string
+	CreatedAt string
+}
+
+// The keep-alive slots due after @after and at or before @upto that fired, or were skipped, and when.
+func (q *Queries) ListFiredKeepAliveSlots(ctx context.Context, arg ListFiredKeepAliveSlotsParams) ([]ListFiredKeepAliveSlotsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFiredKeepAliveSlots, arg.After, arg.Upto)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFiredKeepAliveSlotsRow
+	for rows.Next() {
+		var i ListFiredKeepAliveSlotsRow
+		if err := rows.Scan(&i.Slot, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listIdleMissed = `-- name: ListIdleMissed :many
@@ -170,10 +185,10 @@ func (q *Queries) WriteIdleQueueFailed(ctx context.Context, at string) error {
 
 const writeIdleQueueRead = `-- name: WriteIdleQueueRead :exec
 INSERT INTO idle_missed_reads (id, queue_read_at) VALUES (1, $1)
-ON CONFLICT (id) DO UPDATE SET queue_read_at = excluded.queue_read_at
+ON CONFLICT (id) DO UPDATE SET queue_read_at = excluded.queue_read_at, queue_failed_at = ''
 `
 
-// The dead-letter queue was read to its end at @at.
+// The dead-letter queue was read to its end at @at, which forgets a read that failed before.
 func (q *Queries) WriteIdleQueueRead(ctx context.Context, at string) error {
 	_, err := q.db.ExecContext(ctx, writeIdleQueueRead, at)
 	return err
@@ -181,10 +196,13 @@ func (q *Queries) WriteIdleQueueRead(ctx context.Context, at string) error {
 
 const writeIdleSlotsThrough = `-- name: WriteIdleSlotsThrough :exec
 INSERT INTO idle_missed_reads (id, slots_through) VALUES (1, $1)
-ON CONFLICT (id) DO UPDATE SET slots_through = excluded.slots_through
+ON CONFLICT (id) DO UPDATE SET slots_through = CASE
+	WHEN excluded.slots_through > idle_missed_reads.slots_through THEN excluded.slots_through
+	ELSE idle_missed_reads.slots_through END
 `
 
-// Keep-alive slots due up to @slots_through have been counted.
+// Keep-alive slots due up to @slots_through are accounted for. Only ever forward, whatever the
+// clock does, so a slot counted once is never counted again.
 func (q *Queries) WriteIdleSlotsThrough(ctx context.Context, slotsThrough string) error {
 	_, err := q.db.ExecContext(ctx, writeIdleSlotsThrough, slotsThrough)
 	return err

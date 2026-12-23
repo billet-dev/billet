@@ -15,7 +15,7 @@ import (
 const (
 	// IdleMissedWake is a scheduled wake whose start kept failing.
 	IdleMissedWake = "wake"
-	// IdleMissedKeepAlive is keep-alive slots that came due while nothing ran to fire them.
+	// IdleMissedKeepAlive is keep-alive slots overdue when a control plane began.
 	IdleMissedKeepAlive = "keep_alive"
 )
 
@@ -43,8 +43,8 @@ type IdleMissed struct {
 }
 
 // IdleMissedReport is what a deployment's host missed lately, the newest first, and how the last
-// reads of its dead-letter queue went: when it was last read to its end, and when a read last
-// failed, each zero for never.
+// reads of its dead-letter queue went: when it was last read to its end, and when a read after that
+// failed, each zero for none.
 type IdleMissedReport struct {
 	Missed                 []IdleMissed
 	QueueRead, QueueFailed time.Time
@@ -52,6 +52,9 @@ type IdleMissedReport struct {
 
 // RecordFailedWake records that the wake scheduled as schedule could not start the host, and owes
 // each of notices, in one transaction. It answers false, owing nothing, for one already recorded.
+//
+// NOTHING IS OWED WHILE AN IDLE STOP IS RECORDED (ErrIdleStopUnderWay): its last look at what is
+// owed may be past, and a notice written behind it would wait for the next wake.
 func (a *Allocator) RecordFailedWake(ctx context.Context, schedule string, due time.Time, code string,
 	notices []AlertNotice,
 ) (bool, error) {
@@ -68,13 +71,14 @@ func (a *Allocator) RecordFailedWake(ctx context.Context, schedule string, due t
 	return recorded, err
 }
 
-// RecordLateKeepAlives counts the keep-alive slots that came due while no control plane ran to
-// fire them: after the last KeepAlivesServed, at or before upto, and not fired by since, when this
-// control plane began, so those still waiting and those it has fired itself meanwhile. It records
-// them with the notices they are told in and moves the count on, in one transaction, so a slot is
-// counted once however many starts find it waiting. A deployment that never served any while this
-// was kept counts none: what came due before is not known to have been missed.
-func (a *Allocator) RecordLateKeepAlives(ctx context.Context, since, upto time.Time,
+// RecordLateKeepAlives counts the keep-alive slots that were overdue when this control plane began:
+// due after the last KeepAlivesServed and at or before upto, and either still waiting or fired
+// lateAfter or more after they were due, by this process or by one that ended before it counted
+// them. It records them with the notices they are told in and moves the count on, in one
+// transaction, so a slot is counted once however many starts find it waiting. A deployment that
+// never served any while this was kept counts none: what came due before is not known to have
+// been missed. It refuses with ErrIdleStopUnderWay as RecordFailedWake does.
+func (a *Allocator) RecordLateKeepAlives(ctx context.Context, upto time.Time, lateAfter time.Duration,
 	notices func(late IdleMissed) ([]AlertNotice, error),
 ) (IdleMissed, error) {
 	var late IdleMissed
@@ -102,27 +106,30 @@ func (a *Allocator) RecordLateKeepAlives(ctx context.Context, since, upto time.T
 			return fmt.Errorf("alloc: count the keep-alive slots waiting: %w", err)
 		}
 
-		fired, err := q.CountFiredKeepAliveSlots(ctx, ledgerdb.CountFiredKeepAliveSlotsParams{
-			After: reads.SlotsThrough, Upto: ts(upto), Since: ts(since)})
-		if err != nil {
-			return fmt.Errorf("alloc: count the keep-alive slots fired late: %w", err)
-		}
+		late.Missed = waiting.Slots
 
-		first, err := earliestAt(waiting.Slots, waiting.NextAt)
-		if err != nil {
+		if late.DueAt, err = earliestAt(waiting.Slots, waiting.NextAt); err != nil {
 			return fmt.Errorf("the earliest keep-alive slot waiting: %w", err)
 		}
 
-		firstFired, err := earliestAt(fired.Slots, fired.NextAt)
+		fired, err := q.ListFiredKeepAliveSlots(ctx, ledgerdb.ListFiredKeepAliveSlotsParams{
+			After: reads.SlotsThrough, Upto: ts(upto)})
 		if err != nil {
-			return fmt.Errorf("the earliest keep-alive slot fired late: %w", err)
+			return fmt.Errorf("alloc: list the keep-alive slots fired: %w", err)
 		}
 
-		if first.IsZero() || (!firstFired.IsZero() && firstFired.Before(first)) {
-			first = firstFired
-		}
+		for _, r := range fired {
+			slot, firedAt := parseStamp(r.Slot), parseStamp(r.CreatedAt)
+			if firedAt.Sub(slot) < lateAfter {
+				continue
+			}
 
-		late.Missed, late.DueAt = waiting.Slots+fired.Slots, first
+			late.Missed++
+
+			if late.DueAt.IsZero() || slot.Before(late.DueAt) {
+				late.DueAt = slot
+			}
+		}
 
 		if late.Missed > 0 {
 			owed, err := notices(late)
@@ -142,7 +149,8 @@ func (a *Allocator) RecordLateKeepAlives(ctx context.Context, since, upto time.T
 }
 
 // KeepAlivesServed records that this control plane runs, so a slot due by now is its to fire and
-// was missed by nothing, whatever it then waits for (the deployment's window, room).
+// is not counted as overdue at a later start, whatever it then waits for (the deployment's window,
+// room).
 func (a *Allocator) KeepAlivesServed(ctx context.Context) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		return slotsThroughTx(ctx, state.WriteQueries(tx), a.now())
@@ -161,6 +169,13 @@ func slotsThroughTx(ctx context.Context, q state.WriteOps, through time.Time) er
 // false, owing nothing, for one already recorded.
 func (a *Allocator) recordMissedTx(ctx context.Context, q state.WriteOps, m IdleMissed, notices []AlertNotice,
 ) (bool, error) {
+	switch _, err := q.ReadIdleStop(ctx); {
+	case err == nil:
+		return false, ErrIdleStopUnderWay
+	case !errors.Is(err, sql.ErrNoRows):
+		return false, fmt.Errorf("alloc: read the idle stop: %w", err)
+	}
+
 	now := a.now()
 
 	due := ""

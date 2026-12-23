@@ -20,14 +20,17 @@ DELETE FROM idle_missed WHERE found_at < @before;
 SELECT slots_through, queue_read_at, queue_failed_at FROM idle_missed_reads WHERE id = 1;
 
 -- name: WriteIdleSlotsThrough :exec
--- Keep-alive slots due up to @slots_through have been counted.
+-- Keep-alive slots due up to @slots_through are accounted for. Only ever forward, whatever the
+-- clock does, so a slot counted once is never counted again.
 INSERT INTO idle_missed_reads (id, slots_through) VALUES (1, @slots_through)
-ON CONFLICT (id) DO UPDATE SET slots_through = excluded.slots_through;
+ON CONFLICT (id) DO UPDATE SET slots_through = CASE
+	WHEN excluded.slots_through > idle_missed_reads.slots_through THEN excluded.slots_through
+	ELSE idle_missed_reads.slots_through END;
 
 -- name: WriteIdleQueueRead :exec
--- The dead-letter queue was read to its end at @at.
+-- The dead-letter queue was read to its end at @at, which forgets a read that failed before.
 INSERT INTO idle_missed_reads (id, queue_read_at) VALUES (1, @at)
-ON CONFLICT (id) DO UPDATE SET queue_read_at = excluded.queue_read_at;
+ON CONFLICT (id) DO UPDATE SET queue_read_at = excluded.queue_read_at, queue_failed_at = '';
 
 -- name: WriteIdleQueueFailed :exec
 -- The dead-letter queue could not be read at @at.
@@ -41,9 +44,9 @@ SELECT CAST(COUNT(*) AS BIGINT) AS slots, CAST(COALESCE(MIN(next_at), '') AS TEX
   FROM browser_keepalive_schedules
  WHERE paused_reason = '' AND next_at > @after AND next_at <= @upto;
 
--- name: CountFiredKeepAliveSlots :one
--- The keep-alive slots due after @after and at or before @upto that fired, or were skipped, at or
--- after @since, and the earliest of them.
-SELECT CAST(COUNT(*) AS BIGINT) AS slots, CAST(COALESCE(MIN(slot), '') AS TEXT) AS next_at
+-- name: ListFiredKeepAliveSlots :many
+-- The keep-alive slots due after @after and at or before @upto that fired, or were skipped, and when.
+SELECT slot, created_at
   FROM browser_keepalive_runs
- WHERE slot > @after AND slot <= @upto AND created_at >= @since;
+ WHERE slot > @after AND slot <= @upto
+ ORDER BY slot;

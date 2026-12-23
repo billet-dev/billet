@@ -878,7 +878,7 @@ func (c *Controller) Schedule(
 	// out, and a dry run starts none.
 	var browsers *browserctl.Controller
 	if !opts.DryRun {
-		// BEFORE THE FIRST KEEP-ALIVE FIRES, so one this process fires late is known for late.
+		// BEFORE THE FIRST KEEP-ALIVE FIRES: what is overdue now, no control plane was there to fire.
 		began := time.Now()
 
 		browsers, err = newBrowserController(cp.cfg, cp.allocator, wire.nodes, cp.deployment, cp.steering.Browsers)

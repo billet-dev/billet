@@ -319,7 +319,7 @@ type ReadOps interface {
 	ListIdleMissed(ctx context.Context, since string) ([]ledgerdb.IdleMissed, error)
 	ReadIdleMissedReads(ctx context.Context) (ledgerdb.ReadIdleMissedReadsRow, error)
 	CountWaitingKeepAliveSlots(ctx context.Context, arg ledgerdb.CountWaitingKeepAliveSlotsParams) (ledgerdb.CountWaitingKeepAliveSlotsRow, error)
-	CountFiredKeepAliveSlots(ctx context.Context, arg ledgerdb.CountFiredKeepAliveSlotsParams) (ledgerdb.CountFiredKeepAliveSlotsRow, error)
+	ListFiredKeepAliveSlots(ctx context.Context, arg ledgerdb.ListFiredKeepAliveSlotsParams) ([]ledgerdb.ListFiredKeepAliveSlotsRow, error)
 	ReadRolloutNodeProgress(ctx context.Context, arg ledgerdb.ReadRolloutNodeProgressParams) (ledgerdb.ReadRolloutNodeProgressRow, error)
 	TotalUsage(ctx context.Context) (ledgerdb.TotalUsageRow, error)
 	UsageByNode(ctx context.Context) ([]ledgerdb.UsageByNodeRow, error)

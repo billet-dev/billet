@@ -1,6 +1,7 @@
 package alloc
 
 import (
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -114,13 +115,53 @@ func TestTheQueuesReadsAreRecorded(t *testing.T) {
 	if r := missedOf(t, a); !r.QueueRead.Equal(idleWriteNow) || !r.QueueFailed.Equal(idleWriteNow.Add(time.Hour)) {
 		t.Errorf("the reads are recorded as %+v", r)
 	}
+
+	// READ AGAIN, which the failure before it says nothing of.
+	if err := a.RecordWakeQueueRead(t.Context(), true); err != nil {
+		t.Fatalf("RecordWakeQueueRead: %v", err)
+	}
+
+	if r := missedOf(t, a); !r.QueueRead.Equal(idleWriteNow.Add(time.Hour)) || !r.QueueFailed.IsZero() {
+		t.Errorf("read again, the reads are recorded as %+v", r)
+	}
 }
 
-// A SLOT THAT CAME DUE WHILE THE CONTROL PLANE WAS DOWN IS COUNTED ONCE (#2256): one still waiting,
-// and one this process fired before it counted, are both counted and told; a paused one, one due
-// before the control plane last ran, one after the bound, and one an earlier process fired on
+// NOTHING IS OWED WHILE AN IDLE STOP IS RECORDED (#2256): its last look at what is owed may be past,
+// so a wake and overdue slots are refused whole, and recorded once the stop is ended.
+func TestNothingMissedIsRecordedDuringAStop(t *testing.T) {
+	t.Parallel()
+
+	a := idleStopAllocator(t, true, &keepAliveClock{now: idleWriteNow})
+	notices := []AlertNotice{{Destination: "oncall", Payload: []byte(`{}`)}}
+
+	st, err := a.BeginIdleStop(t.Context(), idlePlan)
+	if err != nil {
+		t.Fatalf("BeginIdleStop: %v", err)
+	}
+
+	if _, err := a.RecordFailedWake(t.Context(), "dev-wake-1", time.Time{}, "", notices); !errors.Is(err, ErrIdleStopUnderWay) {
+		t.Errorf("a wake recorded during a stop answered %v", err)
+	}
+
+	if m, owed := missedOf(t, a).Missed, owedTo(t, a, "oncall"); len(m) != 0 || len(owed) != 0 {
+		t.Errorf("recorded %+v and owed %+v", m, owed)
+	}
+
+	if _, err := a.EndIdleStop(t.Context(), st); err != nil {
+		t.Fatalf("EndIdleStop: %v", err)
+	}
+
+	if recorded, err := a.RecordFailedWake(t.Context(), "dev-wake-1", time.Time{}, "", notices); err != nil || !recorded {
+		t.Errorf("once the stop ended, answered %t, %v", recorded, err)
+	}
+}
+
+// A SLOT OVERDUE WHEN THE CONTROL PLANE BEGAN IS COUNTED ONCE (#2256): one still waiting, one due at
+// the bound itself, and one fired late before it was counted, whichever process fired it, are
+// counted and told; a paused one, one due
+// before the control plane last ran, one after the bound, and one fired on
 // time are not; and a second start that finds the first still waiting counts it no more.
-func TestASlotDueWhileDownIsCountedOnce(t *testing.T) {
+func TestASlotOverdueAtAStartIsCountedOnce(t *testing.T) {
 	f := newKeepAliveFixture(t)
 	ctx := t.Context()
 
@@ -135,7 +176,7 @@ func TestASlotDueWhileDownIsCountedOnce(t *testing.T) {
 
 	// SAID BY WHAT IT WROTE, so the slot fired on time is judged by when it fired alone.
 	served := held.NextAt.Add(time.Second)
-	if _, err := f.a.RecordLateKeepAlives(ctx, served, served, nil); err != nil {
+	if _, err := f.a.RecordLateKeepAlives(ctx, served, time.Minute, nil); err != nil {
 		t.Fatalf("RecordLateKeepAlives: %v", err)
 	}
 
@@ -147,21 +188,23 @@ func TestASlotDueWhileDownIsCountedOnce(t *testing.T) {
 	fired := f.set(t, f.readyContext(t, "fired"))
 	f.clock.advance(time.Minute)
 	waiting := f.set(t, f.readyContext(t, "waiting"))
+	paused := f.set(t, f.readyContext(t, "paused"))
+	pauseKeepAlive(t, f, paused.ContextID)
 	f.clock.advance(time.Minute)
-	upto := f.clock.Now()
+	atBound := f.set(t, f.readyContext(t, "at-bound"))
+	upto := atBound.NextAt
 	f.clock.advance(time.Minute)
 	f.set(t, f.readyContext(t, "after"))
 
 	f.clock.advance(time.Hour)
-	began := f.clock.Now()
 
 	if _, _, err := f.a.FireKeepAlive(ctx, f.fireOf(t, fired, time.Minute, 100)); err != nil {
 		t.Fatalf("FireKeepAlive: %v", err)
 	}
 
 	told := func(late IdleMissed) ([]AlertNotice, error) {
-		if late.Missed != 2 || !late.DueAt.Equal(fired.NextAt) {
-			t.Errorf("told of %+v, want the 2 slots from %s", late, fired.NextAt)
+		if late.Missed != 3 || !late.DueAt.Equal(fired.NextAt) {
+			t.Errorf("told of %+v, want the 3 slots from %s", late, fired.NextAt)
 		}
 
 		return []AlertNotice{{Destination: "oncall", Payload: []byte(`{}`)}}, nil
@@ -169,17 +212,17 @@ func TestASlotDueWhileDownIsCountedOnce(t *testing.T) {
 
 	// A NOTICE THAT CANNOT BE WRITTEN RECORDS NOTHING, so the next pass counts them again.
 	boom := errors.New("boom")
-	if _, err := f.a.RecordLateKeepAlives(ctx, began, upto, func(IdleMissed) ([]AlertNotice, error) {
+	if _, err := f.a.RecordLateKeepAlives(ctx, upto, time.Minute, func(IdleMissed) ([]AlertNotice, error) {
 		return nil, boom
 	}); !errors.Is(err, boom) {
 		t.Fatalf("a notice that cannot be written answered %v", err)
 	}
 
-	if _, err := f.a.RecordLateKeepAlives(ctx, began, upto, told); err != nil {
+	if _, err := f.a.RecordLateKeepAlives(ctx, upto, time.Minute, told); err != nil {
 		t.Fatalf("RecordLateKeepAlives: %v", err)
 	}
 
-	if m := missedOf(t, f.a).Missed; len(m) != 1 || m[0].Kind != IdleMissedKeepAlive || m[0].Missed != 2 ||
+	if m := missedOf(t, f.a).Missed; len(m) != 1 || m[0].Kind != IdleMissedKeepAlive || m[0].Missed != 3 ||
 		!m[0].DueAt.Equal(fired.NextAt) {
 		t.Errorf("recorded %+v", m)
 	}
@@ -199,7 +242,20 @@ func TestASlotDueWhileDownIsCountedOnce(t *testing.T) {
 		t.Fatalf("the slot left waiting moved to %s", k.NextAt)
 	}
 
-	if _, err := f.a.RecordLateKeepAlives(ctx, f.clock.Now(), upto.Add(time.Second), never); err != nil {
+	if _, err := f.a.RecordLateKeepAlives(ctx, upto.Add(time.Second), time.Minute, never); err != nil {
+		t.Fatalf("RecordLateKeepAlives: %v", err)
+	}
+
+	// NOR AFTER THE CLOCK STEPPED BACK, which moves the count nowhere.
+	f.clock.advance(-24 * time.Hour)
+
+	if err := f.a.KeepAlivesServed(ctx); err != nil {
+		t.Fatalf("KeepAlivesServed: %v", err)
+	}
+
+	f.clock.advance(24 * time.Hour)
+
+	if _, err := f.a.RecordLateKeepAlives(ctx, upto.Add(2*time.Second), time.Minute, never); err != nil {
 		t.Fatalf("RecordLateKeepAlives: %v", err)
 	}
 
@@ -210,7 +266,21 @@ func TestASlotDueWhileDownIsCountedOnce(t *testing.T) {
 
 	f.clock.advance(time.Hour)
 
-	if _, err := f.a.RecordLateKeepAlives(ctx, f.clock.Now(), f.clock.Now(), never); err != nil {
+	if _, err := f.a.RecordLateKeepAlives(ctx, f.clock.Now(), time.Minute, never); err != nil {
 		t.Fatalf("RecordLateKeepAlives: %v", err)
+	}
+}
+
+// pauseKeepAlive pauses contextID's keep-alive, as a run no asking again changes does.
+func pauseKeepAlive(t *testing.T, f keepAliveFixture, contextID string) {
+	t.Helper()
+
+	if err := f.a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE browser_keepalive_schedules SET paused_reason = 'not_offered'
+			WHERE context_id = ?`, contextID)
+
+		return err
+	}); err != nil {
+		t.Fatalf("pause the keep-alive: %v", err)
 	}
 }
