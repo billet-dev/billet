@@ -399,6 +399,7 @@ test("a view's end is said in a person's words, by its close code", () => {
   assert.equal(endedWords(1000, true).why, "closed");
   assert.equal(endedWords(1006, true).why, "lost");
   assert.equal(endedWords(1006, false).why, "unavailable", "a refusal before the upgrade is a view never opened");
+  assert.doesNotMatch(endedWords(1006, false).words, /used up/, "a token opens views until it expires");
   for (const code of [4401, 4409, 4502, 1001, 1000, 1006]) {
     assert.ok(endedWords(code, true).words.length > 0);
   }

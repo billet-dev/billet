@@ -47,10 +47,23 @@ type fakeViews struct {
 	// each answers.
 	marked  int
 	markErr error
+	// markLate counts the opens recorded under a context already over.
+	markLate int
 	// markHook, when set, runs as an open is recorded.
 	markHook func()
 	// during, when set, runs as a view opens, after the edge holds its grant.
 	during func()
+	// gone is the token no longer resolving, though nothing told the edge yet.
+	gone bool
+	// sessionOver is the session ended, and endedErr that it could not be read.
+	sessionOver bool
+	endedErr    error
+	// lostLives is how many opens answer a stream whose life is over already.
+	lostLives int
+	// startAsks is how many more opens find the session's browser still starting (#2453),
+	// below zero for every one, and startRefused what those after them are refused with, in turn.
+	startAsks    int
+	startRefused []*api.Refusal
 	// opensUntil and keyExpires are what the token and its key say, by the source's clock,
 	// which is skew from this one.
 	opensUntil, keyExpires time.Time
@@ -128,8 +141,23 @@ func (f *fakeViews) ResolveView(_ context.Context, id, hash string) (ViewRef, *a
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	if f.gone {
+		return ViewRef{}, refuseLiveView
+	}
+
 	return ViewRef{SessionID: "s1", ApplicationID: appID, KeyID: keyID, ViewID: "v1", Input: f.input,
 		OpensUntil: f.opensUntil, KeyExpiresAt: f.keyExpires}, nil
+}
+
+func (f *fakeViews) ViewedSessionEnded(_ context.Context, ref ViewRef) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.endedErr != nil {
+		return true, f.endedErr
+	}
+
+	return f.sessionOver && ref.SessionID == "s1", nil
 }
 
 func (f *fakeViews) OpenView(_ context.Context, _ ViewRef) (*ViewStream, *api.Refusal) {
@@ -137,15 +165,48 @@ func (f *fakeViews) OpenView(_ context.Context, _ ViewRef) (*ViewStream, *api.Re
 		f.during()
 	}
 
+	f.mu.Lock()
+
+	if f.startAsks != 0 {
+		defer f.mu.Unlock()
+
+		if f.startAsks > 0 {
+			f.startAsks--
+		}
+
+		return StartingView(f.life, f.recordsHosts), nil
+	}
+
+	if len(f.startRefused) > 0 {
+		defer f.mu.Unlock()
+
+		refused := f.startRefused[0]
+		f.startRefused = f.startRefused[1:]
+
+		return nil, refused
+	}
+
+	f.mu.Unlock()
+
 	near, far := net.Pipe()
 
 	f.mu.Lock()
 	f.engine = far
 	f.opened++
 	records := f.recordsHosts
+	life := f.life
+
+	if f.lostLives > 0 {
+		f.lostLives--
+
+		over, end := context.WithCancel(f.life)
+		end()
+
+		life = over
+	}
 	f.mu.Unlock()
 
-	return &ViewStream{Stream: &viewCloseCounted{Conn: near, f: f}, Life: f.life, RecordsHosts: records, End: func() {
+	return &ViewStream{Stream: &viewCloseCounted{Conn: near, f: f}, Life: life, RecordsHosts: records, End: func() {
 		f.mu.Lock()
 		f.ended++
 		f.mu.Unlock()
@@ -163,10 +224,13 @@ func (f *fakeViews) OpenView(_ context.Context, _ ViewRef) (*ViewStream, *api.Re
 		f.mu.Unlock()
 
 		_ = near.Close()
-	}, Opened: func(context.Context) error {
+	}, Opened: func(ctx context.Context) error {
 		f.mu.Lock()
 		hook := f.markHook
 		f.marked++
+		if ctx.Err() != nil {
+			f.markLate++
+		}
 		err := f.markErr
 		f.mu.Unlock()
 
@@ -615,7 +679,7 @@ func TestAViewPastItsBoundOpensNothing(t *testing.T) {
 		t.Fatal("a view past its application's bound opened")
 	}
 
-	if _, _, opened := vr.views.opens(); opened != 0 {
+	if opened := vr.views.opens(); opened != 0 {
 		t.Errorf("a view past its bound opened %d streams", opened)
 	}
 }
@@ -716,11 +780,11 @@ func TestAWriteToTheEngineIsBounded(t *testing.T) {
 	}
 }
 
-func (f *fakeViews) opens() (asked, ended, opened int) {
+func (f *fakeViews) opens() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return f.asked, f.ended, f.opened
+	return f.opened
 }
 
 // AN OPEN VIEW ENDS AT ITS KEY'S OWN EXPIRY, without waiting for the watch: its grant
@@ -1267,7 +1331,7 @@ func TestAViewWhoseRecordFailedSaysWhatEndedAroundIt(t *testing.T) {
 func toldOfSession(t *testing.T, s io.Reader, recordsHosts bool) {
 	t.Helper()
 
-	want := sessionFrame(recordsHosts)
+	want := sessionFrame(recordsHosts, false)
 	got := make([]byte, len(want))
 
 	if _, err := io.ReadFull(s, got); err != nil || !bytes.Equal(got, want) {
@@ -1326,7 +1390,7 @@ func TestAnEngineSpeakingAsTheEdgeEndsTheView(t *testing.T) {
 	engine := vr.engineEnd(t)
 
 	go func() {
-		_, _ = engine.Write(sessionFrame(false))           //nolint:errcheck // the viewer's read says
+		_, _ = engine.Write(sessionFrame(false, false))    //nolint:errcheck // the viewer's read says
 		_, _ = engine.Write(frame('f', "after the claim")) //nolint:errcheck // the viewer's read says
 	}()
 
