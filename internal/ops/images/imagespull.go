@@ -212,8 +212,23 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	// command with no --kernel-dir, so the packaged upgrade path reached it.
 	//
 	// nodeKernelDir is the one answer for the whole process, and it says so.
+	launchDir := nodeKernelDir(cfg)
+
 	if *kernelDir == "" {
-		*kernelDir = nodeKernelDir(cfg)
+		*kernelDir = launchDir
+	}
+
+	if *kernelDir, err = filepath.Abs(*kernelDir); err != nil {
+		return fmt.Errorf("billet images pull: --kernel-dir: %w", err)
+	}
+
+	// ELSEWHERE THAN THE NODE LAUNCHES FROM, a verification would fail once the image was downloaded and
+	// imported, and one that did not would promote what this node cannot start (#2476).
+	elsewhere := !sameDirectory(*kernelDir, launchDir)
+	if elsewhere && *verify {
+		return fmt.Errorf("billet images pull: --verify boots the image as this node would, with its kernel "+
+			"from %s (node.firecracker.kernel_dir), and --kernel-dir puts it in %s; leave out one of the two",
+			launchDir, *kernelDir)
 	}
 
 	image := rest
@@ -499,7 +514,7 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 				kernelFileName(manifest), manifest.GuestContract, cfg.Node.Name, time.Now())
 		}
 
-		installed, err := completeImage(ctx, env, cfg, image, raw, *kernelDir, plan, *completionWait,
+		installed, err := completeImage(ctx, env, launchingFrom(cfg, *kernelDir), image, raw, *kernelDir, plan, *completionWait,
 			asPublished)
 		if errors.Is(err, errCompletionLeftRunning) || errors.Is(err, errCompletionLeftAttached) {
 			keepStaging = true
@@ -621,7 +636,44 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 
 	sayKernelPairing(env.Stdout, exact, kernel)
 
+	if elsewhere {
+		fmt.Fprintf(env.Stdout, "\nThis node launches with kernels from %s (node.firecracker.kernel_dir), so it neither\n"+
+			"verifies nor starts %s until that kernel is there too.\n", launchDir, exact)
+	}
+
 	return nil
+}
+
+// sameDirectory says whether a and b, both absolute, are one directory, a link to it included. One that is not
+// there yet is judged by its name.
+func sameDirectory(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+
+	x, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+
+	y, err := os.Stat(b)
+
+	return err == nil && os.SameFile(x, y)
+}
+
+// launchingFrom is cfg with its node's kernels in dir: a pull's completion boots with the kernel the pull
+// installed there (#2476), and everything else of it is the node's.
+func launchingFrom(cfg *config.Config, dir string) *config.Config {
+	if cfg.Node == nil || cfg.Node.Firecracker == nil {
+		return cfg
+	}
+
+	moved, node, fc := *cfg, *cfg.Node, *cfg.Node.Firecracker
+	fc.KernelDir = dir
+	node.Firecracker = &fc
+	moved.Node = &node
+
+	return &moved
 }
 
 // sayKernelPairing says which kernel the generation exact, just published, boots with: the one it

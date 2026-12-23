@@ -516,6 +516,8 @@ type completionPull struct {
 	grownTo int64
 	// providerOwner and providerDeployment are what the microVM's provider was built with.
 	providerOwner, providerDeployment string
+	// providerKernels is the directory it launches with kernels from.
+	providerKernels string
 	// markedAtAttach and markedAtDetach are whether the staging was marked kept when its
 	// file was attached and when it was detached.
 	markedAtAttach, markedAtDetach bool
@@ -601,8 +603,9 @@ func newCompletionPull(t *testing.T, accept string, report string, store *fakeCo
 
 		return &http.Server{ReadHeaderTimeout: time.Second}, "127.0.0.1:7719", nil, nil
 	}
-	newCompletionProvider = func(_ *config.Config, owner, deployment string) (provider.Provider, error) {
+	newCompletionProvider = func(cfg *config.Config, owner, deployment string) (provider.Provider, error) {
 		run.providerOwner, run.providerDeployment = owner, deployment
+		run.providerKernels = cfg.Node.Firecracker.KernelDir
 
 		return run.backend, nil
 	}
@@ -660,6 +663,12 @@ func TestAPullCompletesAnImageBeforeImportingIt(t *testing.T) {
 
 	if err := run.pull(t); err != nil {
 		t.Fatalf("images pull: %v", err)
+	}
+
+	// WITH THE KERNEL THIS PULL INSTALLED, though the node launches from another directory (#2476).
+	if run.providerKernels != run.fixture.kernelDir {
+		t.Errorf("the completion launches with kernels from %q, want the pull's own %q", run.providerKernels,
+			run.fixture.kernelDir)
 	}
 
 	if len(run.backend.launched) != 1 {
