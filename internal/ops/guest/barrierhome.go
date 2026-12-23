@@ -75,7 +75,10 @@ func (l homeLock) takeNamed(ctx context.Context, name string) (func(), error) {
 
 			// UNLOCKED BEFORE IT IS CLOSED: a program being started holds a copy of the descriptor
 			// until its exec, and the lock with it, past a close alone.
-			return func() { _ = errors.Join(unix.Flock(fd, unix.LOCK_UN), unix.Close(fd)) }, nil
+			return func() {
+				_ = unix.Flock(fd, unix.LOCK_UN) //nolint:errcheck // a lock it could not let go of goes with the close.
+				_ = unix.Close(fd)
+			}, nil
 		}
 
 		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
