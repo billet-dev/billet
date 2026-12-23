@@ -46,8 +46,22 @@ func cmdInitWakerToken(_ context.Context, env cli.Env, args []string) error {
 		return fmt.Errorf("--out %q names a directory, not a file", *out)
 	}
 
+	if dir == "" {
+		dir = "."
+	}
+
+	// RESOLVED AS THE KERNEL WOULD, never cleaned: "link/.." is the link's target's parent, and the operator
+	// opens the path they gave.
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return fmt.Errorf("find the directory of --out: %w", err)
+	}
+
+	// A CLOSED STDOUT IS THIS COMMAND'S TO ANSWER, once the token is on disk.
+	cli.ReportBrokenPipes()
+
 	// NEVER OVER A FILE THAT EXISTS, which may be a token in use, and whole or not at all.
-	if _, err := (durablefile.Installer{}).InstallNew(filepath.Clean(dir), name, 0o600, func(w io.Writer) error {
+	if _, err := (durablefile.Installer{}).InstallNew(dir, name, 0o600, func(w io.Writer) error {
 		_, err := io.WriteString(w, token)
 
 		return err

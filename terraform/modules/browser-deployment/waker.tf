@@ -197,8 +197,10 @@ resource "aws_lambda_function" "waker" {
   handler          = "waker.handler"
   filename         = data.archive_file.waker[0].output_path
   source_code_hash = data.archive_file.waker[0].output_base64sha256
-  timeout          = 15
-  tags             = local.tags
+  # LONGER THAN ITS THREE CALLS TO EC2 CAN TAKE (waker.py bounds each to 8 s), so a call EC2 never answered
+  # is still logged.
+  timeout = 30
+  tags    = local.tags
 
   environment {
     variables = {
@@ -226,13 +228,14 @@ resource "aws_lambda_function_url" "waker" {
 
 # THE TWO GRANTS A PUBLIC URL NEEDS, written out: the provider adds its own only when it makes a URL
 # public at its creation (v6.75.0, read 2026-12-23), so a first token given to a waker already applied
-# for AWS_IAM would leave every caller answered 403.
+# for AWS_IAM would leave every caller answered 403. NAMED THROUGH THE URL, so they are written after the
+# provider's own: its two take no lock, and Lambda can lose one of two writes to a policy at once.
 resource "aws_lambda_permission" "waker_public_url" {
   count = var.scale_to_zero && length(var.waker_token_sha256s) > 0 ? 1 : 0
 
   statement_id           = "BilletWakerUrl"
   action                 = "lambda:InvokeFunctionUrl"
-  function_name          = aws_lambda_function.waker[0].function_name
+  function_name          = aws_lambda_function_url.waker[0].function_name
   principal              = "*"
   function_url_auth_type = "NONE"
 }
@@ -243,7 +246,16 @@ resource "aws_lambda_permission" "waker_public_invoke" {
 
   statement_id             = "BilletWakerInvoke"
   action                   = "lambda:InvokeFunction"
-  function_name            = aws_lambda_function.waker[0].function_name
+  function_name            = aws_lambda_function_url.waker[0].function_name
   principal                = "*"
   invoked_via_function_url = true
+}
+
+# A HOST LEFT STOPPED WITH NOTHING TO WAKE IT is said at every plan and apply, and stops neither: turning
+# scale_to_zero off under a stopped host does this.
+check "the_host_can_be_woken" {
+  assert {
+    condition     = var.scale_to_zero || !contains(["stopping", "stopped"], aws_instance.host.instance_state)
+    error_message = "The host is stopped, and without scale_to_zero nothing will start it. Start it with `aws ec2 start-instances --instance-ids ${aws_instance.host.id}`; the README's \"Turning it off\" is the order that avoids this."
+  }
 }

@@ -128,7 +128,7 @@ override_resource {
 override_resource {
   target          = aws_instance.host
   override_during = plan
-  values          = { id = "i-0host" }
+  values          = { id = "i-0host", instance_state = "running" }
 }
 
 override_resource {
@@ -1809,5 +1809,35 @@ run "an_idle_window_of_hours_and_minutes" {
   assert {
     condition     = output.converge_inventory.billet_config.server.idle_stop.after == "1h30m"
     error_message = "the idle window asked for does not reach billet.yaml"
+  }
+}
+
+run "turning_it_off_under_a_stopped_host_is_said" {
+  command = plan
+
+  variables {
+    scale_to_zero = false
+  }
+
+  override_resource {
+    target          = aws_instance.host
+    override_during = plan
+    values          = { id = "i-0host", instance_state = "stopped" }
+  }
+
+  expect_failures = [check.the_host_can_be_woken]
+}
+
+run "a_stopped_host_that_can_be_woken_is_no_warning" {
+  command = plan
+
+  variables {
+    scale_to_zero = true
+  }
+
+  override_resource {
+    target          = aws_instance.host
+    override_during = plan
+    values          = { id = "i-0host", instance_state = "stopped" }
   }
 }

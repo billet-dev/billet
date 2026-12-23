@@ -127,6 +127,8 @@ The `browser_gateway` role converges the instance (`playbooks/browser_gateway.ym
 ]
 ```
 
+While the waker takes a token, both are also granted to everyone, through the URL alone. If you later take its tokens away, AWS keeps a leftover grant of the second action, so the first alone is then enough to call it; a caller without the first is still refused.
+
 For a client with no AWS credentials, use a waker token. A waker token can only start the host; an application's key is never one.
 
 1. `billet init waker-token --out waker-token` makes a token of 256 random bits in a file only you can read, and prints its SHA-256. The token itself is printed nowhere.
@@ -141,9 +143,9 @@ To replace a token without an outage, make a second one, add its hash beside the
 
 **Turning it off, or destroying it.** The apply that sets `scale_to_zero = false` removes what wakes the host, so it is run with the host up and held up:
 
-1. Wake the host, then `billet drain --node <node_name>` on it, which billet never stops a host under. If the host stops all the same, its stop had already begun: wake it and look again.
-2. Apply with `scale_to_zero = false`. From here the host cannot stop itself, since billet stops no host whose wake it could not write.
-3. Converge the host, which takes `idle_stop` out of its `billet.yaml`, then `billet resume --node <node_name>`.
+1. Wake the host, then run `billet drain --node <node_name> --json` on it. billet never stops a host an operator has cordoned. Go on only if it answers `"already": false`, and keep its `cordoned_at`. `"already": true` is somebody else's cordon, which may be an idle stop's own, already under way: wait for the host to stop or for that cordon to be lifted, wake the host, and run it again.
+2. Apply with `scale_to_zero = false`. From here the host cannot stop itself. The plan warns if the host is stopped.
+3. Converge the host, which takes `idle_stop` out of its `billet.yaml`, then `billet resume --node <node_name> --cordoned-at <cordoned_at>`, which lifts that cordon alone.
 
 A host left stopped by another order has only its operator to start it (`aws ec2 start-instances`). A destroy needs none of this: it removes the host stopped or running.
 

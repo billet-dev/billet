@@ -33,6 +33,7 @@ import os
 import re
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 INSTANCE_ENV = "BILLET_INSTANCE_ID"
@@ -44,10 +45,12 @@ RETRY_SECONDS = 2
 CAPACITY_RETRY_SECONDS = 30
 
 # THE ONE SHAPE `billet init waker-token` MAKES, 32 random bytes in unpadded base64url, so the hash of a
-# word somebody chose is never a token.
-_BEARER = re.compile(r"\ABearer ([A-Za-z0-9_-]{43})\Z", re.IGNORECASE)
+# word somebody chose is never a token: the last character carries four bits, so it is one of sixteen.
+_BEARER = re.compile(r"\A[Bb]earer ([A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])\Z")
 
-_ec2 = boto3.client("ec2")
+# EACH CALL IS BOUNDED AND SENT ONCE. Three of them end inside the function's own timeout, so what became of
+# a call is always logged; and a start sent again would be told the host was already starting, by itself.
+_ec2 = boto3.client("ec2", config=Config(connect_timeout=2, read_timeout=6, retries={"total_max_attempts": 1}))
 
 
 def handler(event, _context):
@@ -122,8 +125,11 @@ def _wake(instance_id):
     changes = [c for c in answer.get("StartingInstances", []) if c.get("InstanceId") == instance_id]
     if len(changes) != 1:
         raise RuntimeError("EC2 did not say it started the host")
+    before, now = ((changes[0].get(k) or {}).get("Name") for k in ("PreviousState", "CurrentState"))
+    if not before or now not in ("pending", "running"):
+        raise RuntimeError("EC2 did not say what state the start left the host in")
     # ANOTHER CALL'S START, or the scheduled wake's, answers this one too: it started nothing.
-    return "starting", (changes[0].get("PreviousState") or {}).get("Name") == "stopped"
+    return "starting", before == "stopped"
 
 
 def _state(instance_id):

@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sys
 import types
 import unittest
@@ -25,15 +26,20 @@ class _ClientError(Exception):
 _ec2 = mock.MagicMock()
 
 _boto3 = types.ModuleType("boto3")
-_boto3.client = lambda name: {"ec2": _ec2}[name]
+_clients = []
+_boto3.client = lambda name, config: _clients.append(config) or {"ec2": _ec2}[name]
 sys.modules["boto3"] = _boto3
 
 _botocore = types.ModuleType("botocore")
 _botocore_exceptions = types.ModuleType("botocore.exceptions")
 _botocore_exceptions.ClientError = _ClientError
 _botocore.exceptions = _botocore_exceptions
+_botocore_config = types.ModuleType("botocore.config")
+_botocore_config.Config = lambda **given: given
+_botocore.config = _botocore_config
 sys.modules["botocore"] = _botocore
 sys.modules["botocore.exceptions"] = _botocore_exceptions
+sys.modules["botocore.config"] = _botocore_config
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import waker  # noqa: E402
@@ -54,7 +60,7 @@ def _described(*names, instance=HOST):
 
 
 def _started(previous="stopped"):
-    return {"StartingInstances": [{"InstanceId": HOST, "PreviousState": {"Name": previous}}]}
+    return {"StartingInstances": [{"InstanceId": HOST, "PreviousState": {"Name": previous}, "CurrentState": {"Name": "pending"}}]}
 
 
 def _event(method="POST", token=None, arn=ARN):
@@ -139,10 +145,18 @@ class WakerTest(unittest.TestCase):
             "no host described": ([{"Reservations": []}], None, RuntimeError),
             "a start that names nothing": (_described("stopped"), None, RuntimeError),
             "another started": (_described("stopped"), None, RuntimeError),
+            "a start with no states": (_described("stopped"), None, RuntimeError),
+            "a start with no state before": (_described("stopped"), None, RuntimeError),
+            "a start that left it stopped": (_described("stopped"), None, RuntimeError),
         }
         for name, (described, refused, want) in cases.items():
             with self.subTest(name):
-                started = [{"InstanceId": "i-other", "PreviousState": {"Name": "stopped"}}] if "another started" == name else []
+                started = {
+                    "another started": [{**_started()["StartingInstances"][0], "InstanceId": "i-other"}],
+                    "a start with no states": [{"InstanceId": HOST}],
+                    "a start with no state before": [{"InstanceId": HOST, "CurrentState": {"Name": "pending"}}],
+                    "a start that left it stopped": [{**_started()["StartingInstances"][0], "CurrentState": {"Name": "stopped"}}],
+                }.get(name, [])
                 _ec2.describe_instances.side_effect = described
                 _ec2.start_instances.side_effect = refused
                 _ec2.start_instances.return_value = {"StartingInstances": started}
@@ -150,6 +164,13 @@ class WakerTest(unittest.TestCase):
                     self.call(_event())
                 # WHO CALLED IS KEPT, and that whether it started the host is not known.
                 self.assertEqual(self.logged, [{"event": "wake", "caller": ARN, "state": "error", "started_host": None}])
+
+    def test_three_calls_end_inside_the_functions_timeout_and_none_is_sent_twice(self):
+        (config,) = _clients
+        self.assertEqual(config["retries"], {"total_max_attempts": 1})
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "waker.tf")) as f:
+            timeout = int(re.search(r"^  timeout\s*= (\d+)$", f.read(), re.M).group(1))
+        self.assertLess(3 * (config["connect_timeout"] + config["read_timeout"]), timeout)
 
     def test_only_a_post_wakes(self):
         for method in ("GET", "HEAD", "OPTIONS", None):
@@ -170,12 +191,14 @@ class WakerTest(unittest.TestCase):
 
     def test_an_unknown_caller_reaches_nothing(self):
         cases = {
-            "another token": (_event(token="x" * 43), _digest(TOKEN)),
+            "another token": (_event(token="A" * 43), _digest(TOKEN)),
             "no token": (_event(arn=None), _digest(TOKEN)),
             # A principal is no credential where the URL asks for a token.
             "a principal where a token is asked": (_event(), _digest(TOKEN)),
             "a word somebody chose": (_event(token="correct-horse-battery-staple"), _digest("correct-horse-battery-staple")),
             "a token and more": (_event(token=TOKEN + "A"), _digest(TOKEN + "A")),
+            "a shape 32 bytes never have": (_event(token=TOKEN[:-1] + "F"), _digest(TOKEN[:-1] + "F")),
+            "a letter outside ASCII": (_event(token="\u017f" + TOKEN[1:]), _digest("\u017f" + TOKEN[1:])),
             "a token in another alphabet": (_event(token="+" * 43), _digest("+" * 43)),
             "no principal under AWS_IAM": (_event(token=TOKEN, arn=None), ""),
         }
