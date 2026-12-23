@@ -2155,6 +2155,8 @@ func (h *systemdHost) StopNode(ctx context.Context) error {
 
 // StopServer stops the control plane, after the node's custody has settled.
 func (h *systemdHost) StopServer(ctx context.Context) error {
+	h.readLedgerAhead(ctx)
+
 	return h.stop(ctx, serverUnit)
 }
 
@@ -2305,6 +2307,24 @@ func (h *ledgerHost) ClearFence(_ context.Context, reason string) error {
 	}
 
 	return state.ClearMaintenanceFence(h.cfg.Server.IdentityDir, reason)
+}
+
+// readLedgerAhead reads the ledger into this host's memory while its control plane
+// still serves, so the whole-file reads the stopped steps make are not spent
+// waiting for the disk (#2514).
+//
+// LAST BEFORE THE STOP, after a drain that may have taken hours, or what it read
+// would be gone from memory. It answers nothing, because nothing depends on it:
+// unread, the steps after it take as long as they always did.
+func (h *ledgerHost) readLedgerAhead(ctx context.Context) {
+	if h.cfg == nil || h.cfg.Server == nil || h.external {
+		return
+	}
+
+	began := time.Now()
+	how := state.ReadLedgerAhead(ctx, h.cfg.Server.IdentityDir)
+	fmt.Fprintf(h.env.Stdout, "  the ledger, before the control plane stops: %s (%s)\n",
+		how, time.Since(began).Round(time.Second))
 }
 
 // SnapshotLedger writes a complete copy of the ledger.

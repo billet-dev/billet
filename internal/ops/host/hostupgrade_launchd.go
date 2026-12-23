@@ -72,6 +72,8 @@ func (h *launchdHost) StopNode(ctx context.Context) error {
 
 // StopServer boots the server agent out, after the node's custody has settled.
 func (h *launchdHost) StopServer(ctx context.Context) error {
+	h.readLedgerAhead(ctx)
+
 	server, _ := h.agents.Services()
 
 	return h.stop(ctx, server)
