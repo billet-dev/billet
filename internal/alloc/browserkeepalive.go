@@ -100,12 +100,17 @@ func (a *Allocator) SetKeepAlive(ctx context.Context, set KeepAliveSet) (browser
 			return err
 		}
 
+		first, err := unusedSlotTx(ctx, q, set)
+		if err != nil {
+			return err
+		}
+
 		at := ts(a.now())
 
 		if err := q.UpsertBrowserKeepAlive(ctx, ledgerdb.UpsertBrowserKeepAliveParams{
 			ContextID: set.ContextID, ApplicationID: set.ApplicationID, EveryS: int64(set.Every / time.Second),
 			ProbeUrl: set.Probe.URL, ProbeSignedIn: set.Probe.SignedIn, ProbeSignedOut: set.Probe.SignedOut,
-			NextAt: ts(set.NextAt), Settings: settings, At: at, By: set.By,
+			NextAt: ts(first), Settings: settings, At: at, By: set.By,
 		}); err != nil {
 			return fmt.Errorf("alloc: record browser context %s's keep-alive: %w", set.ContextID, err)
 		}
@@ -121,6 +126,23 @@ func (a *Allocator) SetKeepAlive(ctx context.Context, set KeepAliveSet) (browser
 	})
 
 	return out, err
+}
+
+// unusedSlotTx is set's first slot, or the first an interval or more past it that has no run. A slot
+// has one run for good, so one fired between the caller choosing it and this write, put back on the
+// schedule, could never be fired or skipped again and would stay due.
+func unusedSlotTx(ctx context.Context, q state.ReadOps, set KeepAliveSet) (time.Time, error) {
+	for slot := set.NextAt; ; slot = slot.Add(set.Every) {
+		used, err := q.CountBrowserKeepAliveRunsOfSlot(ctx,
+			ledgerdb.CountBrowserKeepAliveRunsOfSlotParams{ContextID: set.ContextID, Slot: ts(slot)})
+		if err != nil {
+			return time.Time{}, fmt.Errorf("alloc: read whether browser context %s's slot has run: %w", set.ContextID, err)
+		}
+
+		if used == 0 {
+			return slot, nil
+		}
+	}
 }
 
 // ClearKeepAlive stops keeping one of an application's contexts alive: ErrKeepAliveNotFound

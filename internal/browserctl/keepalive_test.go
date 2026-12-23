@@ -530,17 +530,25 @@ func TestSharedSlotsComeDueTogether(t *testing.T) {
 				t.Fatalf("after %s every %s the slot is %s", slot, every, next)
 			}
 
-			if every%(6*time.Hour) != 0 {
-				continue
-			}
-
-			offset := slot.Sub(slot.Truncate(6 * time.Hour))
+			// FROM THE EPOCH, whatever the interval, so contexts agree without reading each other.
+			offset := time.Duration(slot.Unix()) * time.Second % every
 			if offset >= within {
 				t.Fatalf("every %s from %s the slot is %s, not within %s of the others", every, after, slot, within)
 			}
 
 			offsets[offset] = true
 		}
+	}
+
+	// A BASE BEFORE THE EPOCH, and the longest interval a duration holds, are counted as any other.
+	early := time.Unix(-1, 0)
+	if slot := sharedSlot("c", early, 6*time.Hour, within); !slot.After(early) || slot.After(early.Add(within+time.Second)) {
+		t.Errorf("a second before the epoch the slot is %s", slot)
+	}
+
+	const longest = time.Duration(1<<63-1) / time.Second * time.Second
+	if slot := sharedSlot("c", at, longest, within); !slot.After(at) || slot.After(at.Add(longest)) {
+		t.Errorf("on the longest interval the slot is %s", slot)
 	}
 
 	if len(offsets) < 100 {
@@ -568,6 +576,18 @@ func TestAKeepAlivesSlotsAreSharedWhereAskedFor(t *testing.T) {
 	fired, run := h.keepAlive(t)
 	if run == nil || run.SessionID == "" || !fired.NextAt.Equal(k.NextAt.Add(every)) {
 		t.Fatalf("the slot ran %+v and the next is %s, want %s", run, fired.NextAt, k.NextAt.Add(every))
+	}
+
+	// AND THROUGH THE EDGE'S OWN REQUEST SIDE, which is where an application sets one.
+	requests, err := NewRequests(h.a, h.c.cfg, WithClock(h.clock), WithSharedSlots(within))
+	if err != nil {
+		t.Fatalf("NewRequests: %v", err)
+	}
+
+	set, err := requests.SetKeepAlive(t.Context(), KeepAliveRequest{ApplicationID: h.app.ID, ContextID: h.context.ID,
+		Every: 2 * every, Probe: keepAliveProbe, By: "application test"})
+	if want := sharedSlot(h.context.ID, h.clock(), 2*every, within); err != nil || !set.NextAt.Equal(want) {
+		t.Errorf("set through the edge the slot is %s, %v; want %s", set.NextAt, err, want)
 	}
 
 	// LONG OVERDUE, as after a control plane that was down: the next is the first shared one from now.

@@ -9,6 +9,23 @@ import (
 	"context"
 )
 
+const countBrowserKeepAliveRunsOfSlot = `-- name: CountBrowserKeepAliveRunsOfSlot :one
+SELECT CAST(COUNT(*) AS BIGINT) FROM browser_keepalive_runs WHERE context_id = $1 AND slot = $2
+`
+
+type CountBrowserKeepAliveRunsOfSlotParams struct {
+	ContextID string
+	Slot      string
+}
+
+// Whether a context's slot was fired or skipped already: one or none, since a slot has one run.
+func (q *Queries) CountBrowserKeepAliveRunsOfSlot(ctx context.Context, arg CountBrowserKeepAliveRunsOfSlotParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countBrowserKeepAliveRunsOfSlot, arg.ContextID, arg.Slot)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countBrowserKeepAliveStartsSince = `-- name: CountBrowserKeepAliveStartsSince :one
 SELECT CAST(COUNT(*) AS BIGINT) FROM browser_keepalive_runs
  WHERE session_id <> '' AND created_at > $1

@@ -116,11 +116,12 @@ func sharedSlot(contextID string, after time.Time, every, within time.Duration) 
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(contextID))
 
-	offset := time.Duration(h.Sum64()%uint64(within)) / time.Second * time.Second
+	// IN WHOLE SECONDS, as intervals and stored slots are: a nanosecond count of the clock and a long
+	// interval together pass what an int64 holds.
+	offset, interval := int64(h.Sum64()%uint64(within/time.Second)), int64(every/time.Second)
+	past := ((after.Unix()-offset)%interval + interval) % interval
 
-	past := time.Duration(after.Unix())*time.Second - offset
-
-	return time.Unix(0, 0).UTC().Add(past - past%every + every + offset)
+	return time.Unix(after.Unix()-past+interval, 0).UTC()
 }
 
 // jitter is a duration drawn evenly from [0, window): it spreads slots, and decides

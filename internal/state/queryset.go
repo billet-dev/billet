@@ -606,6 +606,7 @@ type ReadOps interface {
 	ListDueBrowserKeepAlives(ctx context.Context,
 		arg ledgerdb.ListDueBrowserKeepAlivesParams) ([]ledgerdb.BrowserKeepaliveSchedule, error)
 	ReadBrowserKeepAliveRun(ctx context.Context, id string) (ledgerdb.BrowserKeepaliveRun, error)
+	CountBrowserKeepAliveRunsOfSlot(ctx context.Context, arg ledgerdb.CountBrowserKeepAliveRunsOfSlotParams) (int64, error)
 	LatestBrowserKeepAliveRun(ctx context.Context, contextID string) (ledgerdb.BrowserKeepaliveRun, error)
 	LatestBrowserKeepAliveSessionRun(ctx context.Context, contextID string) (string, error)
 	CountBrowserKeepAliveStartsSince(ctx context.Context, since string) (int64, error)
