@@ -56,6 +56,7 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 
 	session := r.page(t, "http://"+siteAddr+"/target")
 	input := dial(t, addrs["input"])
+	admit(t, input)
 
 	// THE INPUT'S VIEW IS READ AWAY, so its frames never fill the socket and hold the
 	// engine's write to it past its bound; the read ends when the test closes it. Its

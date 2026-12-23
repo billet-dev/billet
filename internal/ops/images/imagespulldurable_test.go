@@ -1320,3 +1320,99 @@ func (p *recordingPublisher) PinStore(ctx context.Context, expected string) (con
 
 // publisherPin marks a context a recordingPublisher bound, by its store.
 type publisherPin struct{}
+
+// A PULL THAT PUTS ITS KERNEL WHERE THIS NODE DOES NOT LAUNCH FROM (#2476) verifies nothing, refused before anything is
+// staged, and says on publishing that the node starts it only once its kernel is there. A link to the node's own
+// directory is that directory.
+func TestAPullWithItsKernelElsewhereIsNotVerified(t *testing.T) {
+	for name, tc := range map[string]struct{ linked, verify, refused, said bool }{
+		"elsewhere, verified":       {verify: true, refused: true},
+		"elsewhere":                 {said: true},
+		"the node's own, by a link": {linked: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newPullFixture(t)
+			usePullSeams(t, fixture.publisher, durablefile.Installer{}, currentRunner)
+
+			own := filepath.Join(t.TempDir(), "own")
+
+			if tc.linked {
+				if err := os.MkdirAll(fixture.kernelDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.Symlink(fixture.kernelDir, own); err != nil {
+					t.Fatal(err)
+				}
+
+				body, err := os.ReadFile(fixture.cfgPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.WriteFile(fixture.cfgPath, []byte(strings.Replace(string(body), "  firecracker:\n",
+					"  firecracker:\n    kernel_dir: "+own+"\n", 1)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			args := []string{"--config", fixture.cfgPath, "--from", fixture.from, "--staging-dir", fixture.staging,
+				"--kernel-dir", fixture.kernelDir, "--skip-signature-verification", "--keep-staging"}
+			if tc.verify {
+				args = append(args, "--verify")
+			}
+
+			var out strings.Builder
+
+			err := cmdImagesPull(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, append(args, "ubuntu-2404-x64"))
+
+			if tc.refused {
+				if err == nil || !strings.Contains(err.Error(), "node.firecracker.kernel_dir") || fixture.publisher.calls() != 0 {
+					t.Fatalf("answered %v after %d imports, want it refused before any", err, fixture.publisher.calls())
+				}
+
+				if left, err := os.ReadDir(fixture.staging); len(left) != 0 || (err != nil && !errors.Is(err, os.ErrNotExist)) {
+					t.Errorf("it staged %v before it was refused (%v)", left, err)
+				}
+
+				return
+			}
+
+			if err != nil || fixture.publisher.calls() != 1 {
+				t.Fatalf("answered %v after %d imports, want one", err, fixture.publisher.calls())
+			}
+
+			if got := strings.Contains(out.String(), "until that kernel is there too"); got != tc.said {
+				t.Errorf("it said the node cannot start it: %t, want %t; it said:\n%s", got, tc.said, out.String())
+			}
+
+			// BY THE NODE'S OWN NAME FOR IT, so a link moved during the pull moves nothing.
+			if tc.linked && !strings.Contains(out.String(), own+string(filepath.Separator)) {
+				t.Errorf("the kernel was not kept under the node's own name %s; it said:\n%s", own, out.String())
+			}
+		})
+	}
+}
+
+// A KERNEL DIRECTORY THE COMPLETION'S LAUNCH WOULD READ AS ANOTHER is refused before anything is staged: the launch
+// trims the name, and the kernel would be installed under it as written.
+func TestAPullRefusesAKernelDirectoryWithSpaceAroundIt(t *testing.T) {
+	for _, suffix := range []string{" ", " /", " /."} {
+		t.Run(suffix, func(t *testing.T) {
+			fixture := newPullFixture(t)
+			usePullSeams(t, fixture.publisher, durablefile.Installer{}, currentRunner)
+
+			err := cmdImagesPull(t.Context(), processEnv(), []string{"--config", fixture.cfgPath, "--from", fixture.from,
+				"--staging-dir", fixture.staging, "--kernel-dir", fixture.kernelDir + suffix,
+				"--skip-signature-verification", "--keep-staging", "ubuntu-2404-x64"})
+			if err == nil || !strings.Contains(err.Error(), "leading or trailing whitespace") ||
+				fixture.publisher.calls() != 0 {
+				t.Fatalf("answered %v after %d imports, want the name refused", err, fixture.publisher.calls())
+			}
+
+			if left, err := os.ReadDir(fixture.staging); len(left) != 0 || (err != nil && !errors.Is(err, os.ErrNotExist)) {
+				t.Errorf("it staged %v before it was refused (%v)", left, err)
+			}
+		})
+	}
+}

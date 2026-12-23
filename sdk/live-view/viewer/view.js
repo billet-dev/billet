@@ -64,6 +64,9 @@ const MAX_FOCUS = 4096;
 const MAX_PAGES = 2 * 1024 * 1024;
 const MAX_PAGE_ENTRIES = 64;
 
+// CHOICE_WAIT is how long, in milliseconds, a list of accounts is shown before one can be chosen.
+const CHOICE_WAIT = 500;
+
 // MAX_DIALOG bounds a dialog's report: an address, a message and a text of 2048 bytes each,
 // escaped at most six bytes a byte.
 const MAX_DIALOG = 64 * 1024;
@@ -71,6 +74,9 @@ const MAX_DIALOG = 64 * 1024;
 // clock is the time a tap's authority and a click's count are measured on: monotonic, so
 // a wall clock stepped back never stretches the moment a tap holds.
 const clock = () => performance.now();
+
+// began is when an event happened, on clock, which a busy page may handle much later.
+const began = (ev) => Math.min(ev.timeStamp, clock());
 
 // How long a view waits for its close after the engine said it ended.
 const ENDED_WAIT = 3000;
@@ -117,6 +123,7 @@ export class LiveView {
     this.dialogUser = root.querySelector("#dialog-user");
     this.dialogPassword = root.querySelector("#dialog-password");
     this.dialogButtons = root.querySelector("#dialog-buttons");
+    this.dialogAccounts = root.querySelector("#dialog-accounts");
     // dialog is the one the page's script has open, or null: while there is one, nothing a
     // person does here is the page's.
     this.dialog = null;
@@ -156,6 +163,7 @@ export class LiveView {
     this.gesture = null;
     this.remoteTouch = null;
     this.press = null;
+    this.starting = false;
     this.say("Connecting…");
   }
 
@@ -200,6 +208,7 @@ export class LiveView {
     this.onVisibility = () => {
       this.display.visible(!document.hidden, clock());
       this.checkDisplay();
+      this.choiceAt = clock() + CHOICE_WAIT;
     };
     document.addEventListener("visibilitychange", this.onVisibility);
     ws.addEventListener("message", (ev) => this.onMessage(ev.data));
@@ -253,6 +262,19 @@ export class LiveView {
     }
     const first = !this.framed;
     this.framed = true;
+    // A SESSION STILL STARTING (#2453), as the edge says until its browser runs: whatever comes
+    // after it says so no longer is the browser's.
+    if (frame.kind === KIND.session && frame.payload.length <= MAX_FOCUS && (readJSON(frame.payload) || {}).starting === true) {
+      this.starting = true;
+      this.say("The browser is starting…");
+      this.display.starting();
+      this.checkDisplay();
+    } else if (this.starting) {
+      this.starting = false;
+      this.say("Waiting for the page…");
+      this.display.connected(clock());
+      this.checkDisplay();
+    }
     switch (frame.kind) {
       case KIND.session: {
         // THE EDGE'S OWN WORD, ITS FIRST FRAME ALONE (#1587): whether this session records the
@@ -446,7 +468,7 @@ export class LiveView {
       this.astray = true;
       at.blur();
     }
-    const answering = typing || [...this.dialogButtons.children].includes(at);
+    const answering = typing || [...this.dialogButtons.children, ...this.dialogAccounts.children].includes(at);
     this.dialog = dialog;
     this.root.classList.toggle("asking", !!dialog);
     this.showPicture();
@@ -460,6 +482,7 @@ export class LiveView {
       this.dialogPassword.value = "";
       this.dialogMessage.textContent = "";
       this.dialogButtons.replaceChildren();
+      this.dialogAccounts.replaceChildren();
       // BACK TO THE PAGE, for a person who was on the dialog and not choosing another page.
       if (this.held && answering && !this.astray) {
         this.surface.focus({ preventScroll: true });
@@ -470,6 +493,8 @@ export class LiveView {
     this.endMirror();
     this.dropGestures();
     this.dialogFrom.textContent = dialog.from;
+    // READ FROM ITS TOP, who asks and what is given away, though its last button has the focus.
+    this.dialogFrom.parentNode?.scrollTo?.(0, 0);
     this.dialogMessage.textContent = dialog.message;
     this.dialogText.hidden = dialog.text === null;
     this.dialogText.value = dialog.text ?? "";
@@ -479,18 +504,63 @@ export class LiveView {
       field.value = "";
     }
     // EACH DIALOG'S BUTTONS ARE ITS OWN: a press begun on one dialog's never answers the next.
-    const button = (words, accept) => {
+    // AN ACCOUNT TAKES NO CLICK MEANT FOR THE PAGE: the list can open under one, a double click's
+    // second, so none is taken until the list has been in front of its person for CHOICE_WAIT with no
+    // click on it. A press, of a pointer or a key, counts from when it began on that account, however
+    // long it is held, and one not taken leaves the focus where it was: on an account, the next key
+    // would choose it.
+    this.choiceAt = clock() + CHOICE_WAIT;
+    const button = (words, accept, account = null) => {
       const b = document.createElement("button");
+      // WHEN A PRESS NOT YET A CLICK BEGAN, a pointer's and a key's apart: neither is the other's.
+      let pointed = null;
+      let keyed = null;
       b.type = "button";
       b.textContent = words;
-      b.addEventListener("click", () => this.answer(dialog, accept));
+      if (account !== null) {
+        b.addEventListener("pointerdown", (ev) => {
+          pointed = began(ev);
+        });
+        b.addEventListener("mousedown", (ev) => {
+          if ((pointed ?? began(ev)) < this.choiceAt) {
+            ev.preventDefault();
+          }
+        });
+        b.addEventListener("keydown", (ev) => {
+          if (!ev.repeat && (ev.key === "Enter" || ev.key === " ")) {
+            keyed = began(ev);
+          }
+        });
+        b.addEventListener("blur", () => {
+          keyed = null;
+        });
+      }
+      b.addEventListener("click", (ev) => {
+        // A CLICK OF NO POINTER counts 0: a key's, or assistive technology's, which began with it.
+        const from = (ev.detail === 0 ? keyed : pointed) ?? began(ev);
+        if (ev.detail === 0) {
+          keyed = null;
+        }
+        if (account !== null && from < this.choiceAt) {
+          this.choiceAt = clock() + CHOICE_WAIT;
+          return;
+        }
+        this.answer(dialog, accept, account);
+      });
       return b;
     };
+    const providers = new Set(dialog.accounts.map((a) => a.provider)).size;
+    this.dialogAccounts.replaceChildren();
+    for (const a of dialog.accounts) {
+      this.dialogAccounts.append(button([a.name, a.email, providers > 1 ? a.provider : ""].filter(Boolean).join("\n"), true, a.at));
+    }
     this.dialogButtons.replaceChildren();
     if (dialog.cancel) {
       this.dialogButtons.append(button(dialog.cancel, false));
     }
-    this.dialogButtons.append(button(dialog.ok, true));
+    if (dialog.ok) {
+      this.dialogButtons.append(button(dialog.ok, true));
+    }
     this.holdDialog();
   }
 
@@ -500,12 +570,19 @@ export class LiveView {
     for (const field of [this.dialogText, this.dialogUser, this.dialogPassword]) {
       field.readOnly = !this.held;
     }
+    for (const b of this.dialogAccounts.children) {
+      // GIVEN THE INPUT UNDER A CLICK, a person has seen nothing to choose yet either.
+      if (b.disabled && this.held) {
+        this.choiceAt = clock() + CHOICE_WAIT;
+      }
+      b.disabled = !this.held;
+    }
     if (!this.dialog) {
       return;
     }
     if (this.held && !this.astray && document.activeElement !== this.pagesSelect) {
       const last = this.dialogButtons.children[this.dialogButtons.children.length - 1];
-      (this.dialog.signin ? this.dialogUser : this.dialog.text === null ? last : this.dialogText).focus();
+      (this.dialog.signin ? this.dialogUser : this.dialog.text === null ? last : this.dialogText).focus({ preventScroll: true });
     } else if (!this.held) {
       this.dialogText.value = this.dialog.text ?? "";
       this.dialogUser.value = "";
@@ -515,9 +592,9 @@ export class LiveView {
 
   // answer sends a person's answer to dialog, if it is the one shown; it goes away once the engine
   // says it closed.
-  answer(dialog, accept) {
+  answer(dialog, accept, account = null) {
     if (dialog === this.dialog) {
-      const frame = answerFrame(dialog, accept, this.dialogText.value, this.dialogUser.value, this.dialogPassword.value);
+      const frame = answerFrame(dialog, accept, this.dialogText.value, this.dialogUser.value, this.dialogPassword.value, account);
       if (frame) {
         this.answered = dialog;
         this.astray = false;
@@ -577,7 +654,8 @@ export class LiveView {
     this.focusDoc = named || (this.focus && this.meta ? { page: this.meta.page, doc: this.meta.doc } : null);
     // AN ENGINE THAT COUNTS NO TOUCHES says neither where the field is nor when it was read.
     this.focusWord = v && Number.isSafeInteger(v.touches) && v.touches >= 0
-      ? { touches: v.touches, boxes: v.boxes, fills: fillsField(this.focus) } : null;
+      ? { touches: v.touches, dropped: Number.isSafeInteger(v.dropped) ? v.dropped : 0, boxes: v.boxes,
+        fills: fillsField(this.focus) } : null;
     if (!this.held) {
       return;
     }
@@ -947,6 +1025,14 @@ export class LiveView {
       new ResizeObserver(() => this.fit()).observe(this.stage);
     } else {
       window.addEventListener("resize", () => this.fit());
+    }
+    // HIDDEN AND SHOWN AGAIN BY ITS EMBEDDER, which the document's own visibility does not say
+    // (measured in Chrome 2026-12-23, for one taken out of the page or moved off it, not for
+    // visibility: hidden, which nothing here tells of): what is asked has been in front of nobody.
+    if (typeof IntersectionObserver === "function") {
+      new IntersectionObserver(() => {
+        this.choiceAt = clock() + CHOICE_WAIT;
+      }).observe(this.stage);
     }
   }
 

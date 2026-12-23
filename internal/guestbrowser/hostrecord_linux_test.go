@@ -152,7 +152,8 @@ func methods(t *testing.T, calls []map[string]any, session string) []string {
 	return out
 }
 
-// A RECORDING LAUNCH'S IFRAME IS RECORDED, GIVEN ITS OWN CHILDREN, AND THEN LET RUN, and a worker
+// A RECORDING LAUNCH'S IFRAME IS RECORDED, GIVEN ITS OWN CHILDREN, TOLD OF ITS ACCOUNTS' WINDOWS, AND
+// THEN LET RUN, and a worker
 // of a launch that records nothing is only let run (#1587).
 func TestARecordingIframeIsRecordedThenLetRun(t *testing.T) {
 	t.Parallel()
@@ -166,7 +167,7 @@ func TestARecordingIframeIsRecordedThenLetRun(t *testing.T) {
 
 	got := calls()
 	if m := methods(t, got, "IF"); !slices.Equal(m, []string{"Network.enable", "Target.setAutoAttach",
-		"Runtime.runIfWaitingForDebugger"}) {
+		"FedCm.enable", "Runtime.runIfWaitingForDebugger"}) {
 		t.Fatalf("an iframe was sent %v", m)
 	}
 

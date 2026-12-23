@@ -153,6 +153,7 @@ func TestVerifyTestsTheTimingSensitivePackagesUnderTheirLock(t *testing.T) {
 		if list != "" {
 			hookWrite(t, dir, "scripts/verify-heavy.tsv", list)
 		}
+		hookWrite(t, dir, "scripts/race-shards.tsv", "other\tTestOther\n")
 		hookGit(t, dir, "add", ".")
 		hookGit(t, dir, "commit", "-q", "--allow-empty", "-m", "the list")
 		hookGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -499,6 +500,81 @@ func TestRaced(t *testing.T) {
 		code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "VERIFY_RACE=1", "HEAVY_PROBE="+lock, "HEAVY_LOG="+log)
 		wantVerify(t, out, code, 1, "fixture: b failed under the race detector",
 			"FAILED: go test -race of the changed packages, under "+lock)
+	})
+
+	// A PACKAGE scripts/race-shards.tsv LISTS IS RACED AS ITS TWO SHARDS (#2493), each a run
+	// of its own under the lock, every test in exactly one, and the rest as before.
+	t.Run("a listed package is raced as two shards", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin, lock, log := fixture(t, heavyList)
+		raced(t, dir)
+		hookWrite(t, dir, "scripts/race-shards.tsv", "# fixture\n\nh\tTestRaced\n")
+
+		code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "VERIFY_RACE=1", "HEAVY_PROBE="+lock, "HEAVY_LOG="+log)
+		wantVerify(t, out, code, 0, "env CGO_ENABLED=1 go test -race -timeout 35m -p 2 ./b\n",
+			"./h does not fit one race run (scripts/race-shards.tsv), so it is raced as two shards",
+			"race-shards.sh run run h env CGO_ENABLED=1 go test -race -timeout 35m -p 2\n",
+			"race-shards.sh run skip h env CGO_ENABLED=1 go test -race -timeout 35m -p 2\n",
+			"--- PASS: TestRaced (", "every check that ran passed")
+
+		if got, want := probed(t, log), "b held=false,b held=true,b raced cgo=1,h held=true,h held=true,h raced cgo=1"; got != want {
+			t.Errorf("the probes said %q, want %q (each of h's tests raced once, under the lock)\n%s", got, want, out)
+		}
+	})
+
+	t.Run("a listed test that is gone fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin, lock, log := fixture(t, heavyList)
+		raced(t, dir)
+		hookWrite(t, dir, "scripts/race-shards.tsv", "h\tTestRaced\nh\tTestGone\n")
+
+		code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "VERIFY_RACE=1", "HEAVY_PROBE="+lock, "HEAVY_LOG="+log)
+		wantVerify(t, out, code, 1, "did not pass in h's run shard (renamed, gone or skipped): TestGone\n",
+			"FAILED: go test -race of ./h's run shard, under "+lock)
+	})
+
+	t.Run("a failure in either shard fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		for shard, listed := range map[string]string{"run": "TestRaceOnly", "skip": "TestRaced"} {
+			dir, bin, lock, log := fixture(t, heavyList)
+			raced(t, dir)
+			hookWrite(t, dir, "scripts/race-shards.tsv", "h\t"+listed+"\n")
+			hookWrite(t, dir, "h/race_fail_test.go", "//go:build race\n\npackage h\n\nimport \"testing\"\n\n"+
+				"func TestRaceOnly(t *testing.T) { t.Fatal(\"fixture: h failed under the race detector\") }\n")
+
+			code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "VERIFY_RACE=1", "HEAVY_PROBE="+lock, "HEAVY_LOG="+log)
+			wantVerify(t, out, code, 1, "fixture: h failed under the race detector",
+				"FAILED: go test -race of ./h's "+shard+" shard, under "+lock+"\n")
+		}
+	})
+
+	// go test's OWN STATUS IS THE SHARD'S TOO: a race seen outside every test fails the run
+	// with each listed test passed.
+	t.Run("a shard whose tests pass and whose run fails fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin, lock, log := fixture(t, heavyList)
+		raced(t, dir)
+		hookWrite(t, dir, "scripts/race-shards.tsv", "h\tTestRaced\n")
+		hookWrite(t, dir, "h/main_race_test.go", "//go:build race\n\npackage h\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n"+
+			"func TestMain(m *testing.M) {\n\tm.Run()\n\tos.Exit(66)\n}\n")
+
+		code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "VERIFY_RACE=1", "HEAVY_PROBE="+lock, "HEAVY_LOG="+log)
+		wantVerify(t, out, code, 1, "--- PASS: TestRaced (", "FAILED: go test -race of ./h's run shard, under "+lock)
+	})
+
+	t.Run("a list of shards that cannot be read fails, and every package is raced whole", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin, lock, log := fixture(t, heavyList)
+		raced(t, dir)
+		hookWrite(t, dir, "scripts/race-shards.tsv", "h TestRaced\n")
+
+		code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "VERIFY_RACE=1", "HEAVY_PROBE="+lock, "HEAVY_LOG="+log)
+		wantVerify(t, out, code, 1, "go test -race -timeout 35m -p 2 ./b ./h\n", "FAILED: scripts/race-shards.tsv (unreadable)\n")
 	})
 
 	t.Run("without a lock named, the race detector runs outside one", func(t *testing.T) {

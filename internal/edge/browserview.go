@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +40,9 @@ type ViewSource interface {
 	// OpenView opens the view ref names, its token, its key and its session read again
 	// last, after its stream opened.
 	OpenView(ctx context.Context, ref ViewRef) (*ViewStream, *api.Refusal)
+	// ViewedSessionEnded says whether the session ref opens has ended, which takes its views'
+	// tokens with it. Only for a viewer whose token opened it.
+	ViewedSessionEnded(ctx context.Context, ref ViewRef) (bool, error)
 	// ViewsRevokedSince is the tokens revoked after the cursor, oldest first, at most
 	// limit.
 	ViewsRevokedSince(ctx context.Context, since time.Time, after string, limit int) ([]EndedSession, error)
@@ -80,21 +84,43 @@ type ViewStream struct {
 	// RecordsHosts says the session records the hostnames its requests name (#1587), which the
 	// edge tells the viewer in its first frame, so the person in the session is told by billet.
 	RecordsHosts bool
+	// Starting says the session's browser is not running yet and its token stands (#2453):
+	// there is no stream, and the edge asks again until there is one. StartingView makes it.
+	Starting bool
+}
+
+// StartingView is what a view opens of a session whose browser is still starting: nothing
+// to relay, reset or let go. life is the edge's, as a running session's is within it.
+func StartingView(life context.Context, recordsHosts bool) *ViewStream {
+	return &ViewStream{Life: life, End: func() {}, Abort: func() {}, RecordsHosts: recordsHosts,
+		Starting: true}
 }
 
 // kindSession is the one frame the edge itself sends a viewer, first, once its view is open
-// (#1587): {"records_hosts": bool}. No engine sends it, and it is held apart from every kind the
+// (#1587): {"records_hosts": bool}, and "starting": true beside it while the session's browser
+// is not running yet (#2453), sent again while that lasts and once without it when the browser
+// runs. A viewer reads the recording from the first alone. No engine sends it, and it is held apart from every kind the
 // engine and a viewer speak (guestbrowser's live.go, the viewer's core.js); a viewer that does
 // not know it drops it.
 const kindSession byte = 'n'
 
+// The two frames the edge itself sends an engine, on a view of input (#2500): HoldInput first, as its
+// stream opens and before the view is admitted, and one of kindJoin once it was. The engine gives
+// nobody the input between them. An engine from before them reads each and drops it.
+const (
+	HoldInput      = "h\x00\x00\x00\x00"
+	kindJoin  byte = 'j'
+)
+
 // sessionFrame is the edge's session frame, in the engine's encoding: its kind, its payload's
 // length as four big-endian bytes, and its JSON.
-func sessionFrame(recordsHosts bool) []byte {
-	payload := []byte(`{"records_hosts":false}`)
-	if recordsHosts {
-		payload = []byte(`{"records_hosts":true}`)
+func sessionFrame(recordsHosts, starting bool) []byte {
+	payload := []byte(`{"records_hosts":` + strconv.FormatBool(recordsHosts))
+	if starting {
+		payload = append(payload, `,"starting":true`...)
 	}
+
+	payload = append(payload, '}')
 
 	out := make([]byte, 5, 5+len(payload))
 	out[0] = kindSession
@@ -121,6 +147,10 @@ const (
 	maxViewerFrame     = 64 << 10
 	viewWriteWait      = 10 * time.Second
 	viewAdmitWait      = 45 * time.Second
+	// A view of a session still starting asks for its browser every viewStartPoll, and says so
+	// again every viewStartTell, so nothing between it and its viewer takes it for idle.
+	viewStartPoll = time.Second
+	viewStartTell = 20 * time.Second
 )
 
 // views is the edge's live-view state, on its own lock.
@@ -133,6 +163,8 @@ type views struct {
 	held inflight
 	// frameWait is viewWriteWait and admitWait viewAdmitWait, which a test shortens.
 	frameWait, admitWait time.Duration
+	// startPoll is viewStartPoll and startTell viewStartTell, which a test shortens.
+	startPoll, startTell time.Duration
 	// budget is each view's bandwidth, in bytes a second, and pauseCap the longest one
 	// wait for it, viewPauseCap, which a test shortens.
 	budget   int64
@@ -486,24 +518,65 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	wire := context.WithoutCancel(r.Context())
+	read := func() ([]byte, error) { return conn.ReadMessage(wire) }
+	relaying := func() {}
+
+	// A SESSION STILL STARTING (#2453): its viewer is told so and kept until the browser runs,
+	// since a refused handshake shows a browser no reason.
+	if st.Starting {
+		early := readEarly(wire, conn)
+		defer early.join()
+
+		running, code, reason := s.awaitStart(r.Context(), conn, g, ref, webauth.HashOf(token), st.RecordsHosts, early)
+		if running == nil {
+			if code == websocket.CloseAuthorisationEnded && s.viewedSessionOver(r.Context(), ref) {
+				code, reason = websocket.CloseMoved, "the browser session stopped running"
+			}
+
+			conn.Close(code, reason)
+
+			return
+		}
+		defer running.End()
+
+		st, read, relaying = running, early.next, early.relay
+
+		held, release := g.Bind(r.Context())
+		defer release()
+
+		opening, cancel := context.WithTimeout(held, s.views.admitWait)
+		defer cancel()
+
+		// A VIEWER THAT LEFT BY NOW opened nothing.
+		stay := context.AfterFunc(early.gone, cancel) //nolint:contextcheck // the viewer's connection is a second lifetime its open ends with
+		defer stay()
+
+		if early.gone.Err() != nil {
+			cancel()
+		}
+
+		bound = opening
+	}
+
 	// RECORDED ONLY ONCE OPEN, within the admission's bound and the grant: an open the
 	// ledger did not take is no view, and its viewer may connect again.
 	if st.Opened != nil {
 		if err := st.Opened(bound); err != nil {
 			st.Abort()
 
+			// A SESSION'S END takes its views' tokens with it, which the ledger then answers as ended.
+			ended := errors.Is(err, ErrViewEnded) || !g.Holds()
+			over := errors.Is(err, ErrViewMoved) || ended && s.viewedSessionOver(r.Context(), ref)
+
 			// SAID AS WHAT ENDED IT, so a viewer whose token ended does not connect again.
 			switch {
 			case s.base.Err() != nil:
 				conn.Close(websocket.CloseGoingAway, "the control plane is stopping")
-			// A SESSION SEEN STOPPED FIRST: its end takes its views' tokens with it, which
-			// the ledger then answers as ended.
-			case st.Life.Err() != nil:
+			case over || st.Life.Err() != nil:
 				conn.Close(websocket.CloseMoved, "the browser session stopped running")
-			case errors.Is(err, ErrViewEnded) || !g.Holds():
+			case ended:
 				conn.Close(websocket.CloseAuthorisationEnded, "the live view's token or the key that minted it ended")
-			case errors.Is(err, ErrViewMoved):
-				conn.Close(websocket.CloseMoved, "the browser session stopped running")
 			default:
 				conn.Close(websocket.CloseRelayLost, "the live view's open could not be recorded; connect again")
 			}
@@ -512,11 +585,14 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// BEFORE ITS VIEWER IS TOLD THE BROWSER RUNS, so nothing sent in answer is dropped.
+	relaying()
+
 	// THE SESSION'S OWN WORD FIRST, from the ledger and never the engine (#1587): a view that
 	// could not be told it is ended as a relay lost, so it connects again rather than showing a
 	// recording session as one that does not say.
 	tellCtx, told := context.WithTimeout(r.Context(), viewWriteWait)
-	err = conn.WriteMessage(tellCtx, sessionFrame(st.RecordsHosts))
+	err = conn.WriteMessage(tellCtx, sessionFrame(st.RecordsHosts, false))
 
 	told()
 
@@ -527,7 +603,19 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.relayView(r.Context(), conn, g, st, ref.Input, ref.ApplicationID)
+	s.relayView(r.Context(), conn, read, g, st, ref.Input, ref.ApplicationID)
+}
+
+// viewedSessionOver says the ledger proved a view's session over. A TOKEN THAT WENT WITH ITS
+// SESSION, as a failed start's does in the same write, is that session's end and no one's revocation
+// (#2453); unread, it is what was seen.
+func (s *Server) viewedSessionOver(ctx context.Context, ref ViewRef) bool {
+	ask, cancel := context.WithTimeout(context.WithoutCancel(ctx), viewWriteWait)
+	defer cancel()
+
+	over, err := s.opts.Views.ViewedSessionEnded(ask, ref)
+
+	return err == nil && over
 }
 
 // takeView holds a place for one more view of an application, and answers what gives
@@ -576,8 +664,8 @@ func (s *Server) viewSource() heldSource {
 // for a token of input, until either ends, the grant ends (its token or its key revoked),
 // the session stops running, or the edge stops; then it resets the relay and closes
 // the WebSocket with the code that says why.
-func (s *Server) relayView(req context.Context, conn *websocket.Conn, g *webauth.Grant, st *ViewStream,
-	input bool, application string,
+func (s *Server) relayView(req context.Context, conn *websocket.Conn, read func() ([]byte, error),
+	g *webauth.Grant, st *ViewStream, input bool, application string,
 ) {
 	authority, endAuthority := g.Bind(req)
 	defer endAuthority()
@@ -737,8 +825,20 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, g *webauth
 	wg.Go(func() {
 		defer endAuthority()
 
+		// THE ENGINE GIVES THE INPUT ONLY TO A VIEW IT IS TOLD WAS ADMITTED (#2500), as this one has
+		// been by now. An engine from before that reads the frame and drops it.
+		if input {
+			if err := writeWithin(&wg, st.Stream, []byte{kindJoin, 0, 0, 0, 0}, s.views.frameWait, ended); err != nil {
+				if !errors.Is(err, errViewEnded) {
+					broke.Store(true)
+				}
+
+				return
+			}
+		}
+
 		for {
-			msg, err := conn.ReadMessage(wire)
+			msg, err := read()
 			if err != nil || !viewerFrame(msg) || ended() {
 				return
 			}
