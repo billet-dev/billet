@@ -159,6 +159,28 @@ SELECT sum(length(p.data)) FROM wanted CROSS JOIN sqlite_dbpage AS p WHERE p.pgn
 	return readAheadWhole, bytes
 }
 
+// onLetGo observes each file let go. Nil in production; a test sets it.
+var onLetGo func(path string)
+
+// letGo drops path, whose reader is done with it, from this host's memory where memory
+// has room for one file of size bytes and not for two. The kernel evicts the pages read
+// last once, which are the next file's, before those of a file nothing will read again,
+// so a check of a snapshot was as slow as an unread one while the ledger it was copied
+// from stayed in memory (2026-12-23).
+//
+// ONLY ON A FILE THIS PROCESS HAS NO CONNECTION TO: closing its descriptor drops every
+// POSIX lock the process holds on the file. Like the read, it decides nothing.
+func letGo(path string, size int64) {
+	free, ok := hostMemory()
+	if !ok || free-size < readAheadMargin || free-2*size >= readAheadMargin {
+		return
+	}
+
+	if err := dropCached(path); err == nil && onLetGo != nil {
+		onLetGo(path)
+	}
+}
+
 // ReadLedgerAhead reads the SQLite ledger in stateDir into this host's memory,
 // beside the control plane that is serving it, and says in a few words what came
 // of it. A host upgrade asks before it stops that control plane, so the reads the

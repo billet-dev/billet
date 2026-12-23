@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -220,7 +221,7 @@ func TestARestIsAsLongAsAskedAndEndsWithItsCaller(t *testing.T) {
 func readsAhead(t *testing.T, dir string, f func()) []bool {
 	t.Helper()
 
-	real := hostMemory
+	was := hostMemory
 	hostMemory = func() (int64, bool) { return ledgerSize(LedgerPath(dir)) + 128<<20, true }
 
 	var reads []bool
@@ -230,7 +231,7 @@ func readsAhead(t *testing.T, dir string, f func()) []bool {
 		}
 		reads = append(reads, beside)
 	}
-	defer func() { onReadAhead, hostMemory = nil, real }()
+	defer func() { onReadAhead, hostMemory = nil, was }()
 	f()
 
 	return reads
@@ -311,13 +312,58 @@ func TestWhoReadsALedgerAhead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	copied := filepath.Join(t.TempDir(), "stopped.db")
+	var order []string
+	onLetGo = func(path string) { order = append(order, "let go of "+filepath.Base(path)) }
+	defer func() { onLetGo = nil }()
 	wantReads(t, "the copy of a stopped ledger and its check", readsAhead(t, dir, func() {
-		if err := lock.SnapshotLedger(t.Context(), filepath.Join(t.TempDir(), "stopped.db")); err != nil {
+		read := onReadAhead
+		onReadAhead = func(end readAheadEnd, bytes int64, beside bool) {
+			read(end, bytes, beside)
+			order = append(order, "read")
+		}
+		if err := lock.SnapshotLedger(t.Context(), copied); err != nil {
 			t.Error(err)
 		}
 	}), false, false)
+	if want := []string{"read", "let go of billet.db", "read", "let go of stopped.db"}; !slices.Equal(order, want) {
+		t.Errorf("the snapshot's reads went %v, want %v", order, want)
+	}
 	if err := lock.Release(); err != nil {
 		t.Error(err)
+	}
+}
+
+//nolint:paralleltest // sets the process's own memory reading and hook
+func TestAFileIsLetGoOnlyWhereTwoDoNotFit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	was := hostMemory
+	defer func() { hostMemory, onLetGo = was, nil }()
+
+	const size, margin = 1 << 30, 128 << 20
+	for name, tc := range map[string]struct {
+		free  int64
+		known bool
+		want  bool
+	}{
+		"one and not two":          {free: 2*size + margin - 1, known: true, want: true},
+		"just one":                 {free: size + margin, known: true, want: true},
+		"both":                     {free: 2*size + margin, known: true},
+		"none, so nothing is read": {free: size + margin - 1, known: true},
+		"could not tell":           {free: size + margin},
+	} {
+		var gone []string
+		hostMemory = func() (int64, bool) { return tc.free, tc.known }
+		onLetGo = func(path string) { gone = append(gone, path) }
+
+		letGo(path, size)
+		if got := slices.Equal(gone, []string{path}); got != tc.want {
+			t.Errorf("%s: let go of %v, want it let go %v", name, gone, tc.want)
+		}
 	}
 }
 
