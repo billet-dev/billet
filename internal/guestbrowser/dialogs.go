@@ -233,7 +233,8 @@ func ends(p map[string]any) bool {
 
 // followGesture keeps what an input event for document ev, in session, did to the gestures begun:
 // wrote says it was written to Chrome. An end that was not is owed, as one that is no click and no
-// tap. Under the input lock.
+// tap; so is the end of what goes on where a new beginning was not, or that one's end would pass for
+// it and be a tap the page never had the start of (#2504). Under the input lock.
 func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method string, params any, wrote bool) {
 	p, ok := params.(map[string]any)
 	if !ok {
@@ -254,6 +255,10 @@ func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method st
 			g := h.gestures[i]
 			g.end = neutralEnd(p)
 			h.gestures = append(slices.Delete(h.gestures, i, i+1), g)
+		}
+	case begins(p):
+		if i := slices.IndexFunc(h.gestures, same); i >= 0 && h.gestures[i].end == nil {
+			h.gestures[i].end = neutralEnd(h.gestures[i].began)
 		}
 	}
 }

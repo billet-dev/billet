@@ -74,6 +74,9 @@ type cdpCaller interface {
 	CallIf(ctx context.Context, still func() bool, session, method string, params, result any) error
 }
 
+// errCDPRefused is a command Chrome answered with a refusal, and did not act on.
+var errCDPRefused = errors.New("refused")
+
 // errCDPNotSent is a command not written because what it was for no longer held.
 var errCDPNotSent = errors.New("guestbrowser: a CDP command was not sent: what it was for had changed")
 
@@ -353,7 +356,7 @@ func (c *cdpConn) CallIf(ctx context.Context, still func() bool, session, method
 		}
 
 		if r.failed {
-			return fmt.Errorf("guestbrowser: CDP %s refused (code %d)", method, r.code)
+			return fmt.Errorf("guestbrowser: CDP %s %w (code %d)", method, errCDPRefused, r.code)
 		}
 
 		if result == nil || len(r.result) == 0 {

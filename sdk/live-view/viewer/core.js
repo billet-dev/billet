@@ -576,6 +576,12 @@ export class Arm {
   // takes the first one's place.
   focus(kind, doc, now, word = null) {
     const s = this.state;
+    // THE PAGE NEVER HAD THE TAP, or had a later touch dropped before it was answered: whatever is
+    // focused is no answer to it, in any document, since the count is this view's and not a document's.
+    if (s && word && s.after !== null && !s.judged && word.touches >= s.after && word.dropped >= s.after) {
+      this.state = null;
+      return "end";
+    }
     if (!s || !this.holds(doc)) {
       return "";
     }
@@ -586,12 +592,6 @@ export class Arm {
     }
     if (word && s.after !== null && word.touches < s.after) {
       return "";
-    }
-    // THE PAGE NEVER HAD THE TAP, or had a later touch dropped before it was answered: whatever is
-    // focused is no answer to it.
-    if (word && s.after !== null && !s.judged && word.dropped >= s.after) {
-      this.state = null;
-      return "end";
     }
     if (kind === "") {
       if (s.phase === "confirmed") {

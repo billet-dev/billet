@@ -1684,25 +1684,61 @@ func TestAFocusReportCountsTheHoldersSettledTouches(t *testing.T) {
 			page.dialog = d
 		}
 
-		for i, underDialog := range []bool{false, true, false} {
-			if underDialog {
-				asking(&liveDialog{})
-			}
+		const touchEvent = "Input.dispatchTouchEvent"
 
-			send("touchStart")
-			asking(nil)
-			send("touchEnd")
+		set := func(change func()) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+
+			change()
+		}
+
+		ended, dropped := uint64(2), uint64(2)
+
+		for _, tc := range []struct {
+			name string
+			had  bool
+			tap  func()
+		}{
+			{"the page had", true, func() { send("touchStart"); send("touchEnd") }},
+			{"begun under a dialog", false, func() {
+				asking(&liveDialog{})
+				send("touchStart")
+				asking(nil)
+				send("touchEnd")
+			}},
+			{"whose end was not written", false, func() {
+				send("touchStart")
+				set(func() { f.unwritten = map[string]int{touchEvent: 1} })
+				send("touchEnd")
+			}},
+			{"whose end Chrome refused", false, func() {
+				send("touchStart")
+				set(func() { f.fail = map[string]error{touchEvent: fmt.Errorf("CDP: %w", errCDPRefused)} })
+				send("touchEnd")
+				set(func() { f.fail = nil })
+			}},
+			// ITS VIEWER FORGOT THE FIRST'S END, whose gesture goes on in the page.
+			{"begun under a dialog while another goes on", false, func() {
+				send("touchStart")
+				asking(&liveDialog{})
+				send("touchStart")
+				asking(nil)
+				send("touchEnd")
+			}},
+			{"the page had after them", true, func() { send("touchStart"); send("touchEnd") }},
+		} {
+			tc.tap()
 			time.Sleep(touchSettle)
 			h.pollFocus(t.Context())
 
-			ended, dropped := uint64(3+i), uint64(2)
-			if i > 0 {
-				dropped = 4
+			ended++
+			if !tc.had {
+				dropped = ended
 			}
 
 			if got, ok := told(v); !ok || got.Touches != ended || got.Dropped != dropped {
-				t.Errorf("a touch, begun under a dialog %t: told %v %+v, want %d ended, %d dropped", underDialog, ok, got,
-					ended, dropped)
+				t.Errorf("a touch %s: told %v %+v, want %d ended, %d dropped", tc.name, ok, got, ended, dropped)
 			}
 		}
 
