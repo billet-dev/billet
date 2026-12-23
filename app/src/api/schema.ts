@@ -2558,6 +2558,18 @@ export interface components {
         "apiwire.HomeRemovalResponse": {
             removal?: components["schemas"]["apiwire.HomeRemoval"] | null;
         };
+        /** @description HomeStorageState is whether a workspace's owner's home answers, as its guest reports it (#1158): State is answering; not_answering, its storage gone since about At, so work that needs the home waits and goes on when it is back; or reconnected, back At after an outage it did not ride out, so the last seconds of work before the outage may be missing and a file its agent held open may fail, said until the agent is started again, the home is mounted afresh or a day has passed. At is by the guest's clock. Only a read the guest answered says any of them. */
+        "apiwire.HomeStorageState": {
+            at?: string;
+            /** @enum {string} */
+            read: "read" | "unknown";
+            /** @enum {string} */
+            reported_by: "guest";
+            /** @enum {string} */
+            state?: "answering" | "not_answering" | "reconnected";
+            /** @enum {string} */
+            why?: "not_offered" | "node_too_old" | "no_service" | "starting" | "unreachable" | "unreadable" | "busy";
+        };
         /** @description HostChoice is one host a create may name. */
         "apiwire.HostChoice": {
             free_memory_bytes?: number | null;
@@ -2944,6 +2956,8 @@ export interface components {
             golden_request?: components["schemas"]["apiwire.RepositoryGoldenRequest"] | null;
             /** @description HomePersistRefusal says why its home persists none of the directories the deployment's homes keep (server.workspaces.homes.persist), so a tool's sign-in in it stays in it: its node, or its golden, naming the golden to rebuild, predates them (#1339). Empty is no refusal recorded: its start named them to a guest that reads them, none are kept, or its start's answer was lost and asked again. It is never evidence that each was linked, which is its guest's word, in its own log. */
             home_persist_refusal: string;
+            /** @description HomeStorage is whether its owner's home answers, AS ITS GUEST REPORTS IT (#1158), read when one workspace is shown to its owner and it runs; absent otherwise, and for one with no CephFS home mounted. */
+            home_storage?: components["schemas"]["apiwire.HomeStorageState"] | null;
             /** @description HomeUnsettled is why its last stop did not write its owner's home back, in words, empty when it did or nothing was asked (#1316): the home may lack its guest's latest writes, its agent's conversation among them, and a resume of that conversation says so. */
             home_unsettled: string;
             id: string;

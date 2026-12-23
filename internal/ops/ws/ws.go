@@ -638,6 +638,10 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 	if ws.Agent != nil {
 		fmt.Fprintf(out, "  agent:       %s\n", describeAgent(*ws.Agent))
 	}
+	// WHAT ITS HOME'S STORAGE DID (#1158), the guest's word, only when there is something to say.
+	if words := describeHomeStorage(ws.HomeStorage); words != "" {
+		fmt.Fprintf(out, "  home:        %s\n", words)
+	}
 	if ws.RecoveredAt != "" {
 		fmt.Fprintf(out, "  recovered:   at %s, onto its old checkout; its memory, its system disk and its "+
 			"suspensions were given up\n", ws.RecoveredAt)

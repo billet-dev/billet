@@ -51,5 +51,8 @@ func HomeMountID(string) (uint64, error) { return 0, errNotLinux }
 // FlushHome refuses for the same reason.
 func FlushHome(string) error { return errNotLinux }
 
+// CephHomeMounted refuses for the same reason.
+func CephHomeMounted(string) (bool, error) { return false, errNotLinux }
+
 // NoHomeLeft refuses for the same reason.
 func NoHomeLeft(string) error { return errNotLinux }

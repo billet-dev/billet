@@ -26,6 +26,7 @@ import {
 import {
   agentCrash,
   agentSummary,
+  homeStorageNote,
   branchOf,
   branchSaidByGuest,
   moving,
@@ -140,6 +141,9 @@ export function WorkspaceView({
       <Field label="Golden">{ws.golden}</Field>
       <Field label="Created">{when(ws.created_at)}</Field>
       {ws.agent ? <Field label="Agent (as its guest reports it)">{agentSummary(ws.agent)}</Field> : null}
+      {homeStorageNote(ws.home_storage, when) !== "" ? (
+        <Field label="Home storage (as its guest reports it)">{homeStorageNote(ws.home_storage, when)}</Field>
+      ) : null}
       {startOutcome ? <Field label="Agent start">{startOutcome.replaceAll("_", " ")}</Field> : null}
       {agentCrash(ws.agent) !== "" ? (
         <Body muted>

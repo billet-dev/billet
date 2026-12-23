@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 140
+	Version = 141
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1773,6 +1773,13 @@ const (
 	// registration field's, so the server is upgraded first; a node that declares none registers as before. MinVersion
 	// does not move.
 	VersionDeclaredStore = 140
+
+	// VersionWorkspaceHome is the version from which a node opens a relay stream to what a workspace's
+	// guest says of its owner's home and the cluster that holds it (StreamWorkspaceHome, #1158).
+	//
+	// REPORTED, NEVER REFUSED: below it the plane opens none and says the node is too old to ask, never that
+	// the home answers. MinVersion does not move.
+	VersionWorkspaceHome = 141
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id
