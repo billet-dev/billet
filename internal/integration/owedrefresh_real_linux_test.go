@@ -66,7 +66,7 @@ func TestRealRefreshVerifiesWhatAnInterruptedOneLeft(t *testing.T) {
 	}
 
 	from, generation, _ := strings.Cut(source, "@")
-	image, deployment := "billet-real-owed-"+freshLease(t), freshLease(t)
+	image, deployment := "billet-real-owed-"+sandbox.Tag(), freshLease(t)
 	spec := cephCfg.ImagePool + "/" + image
 
 	rbd := func(ctx context.Context, args ...string) ([]byte, error) {
