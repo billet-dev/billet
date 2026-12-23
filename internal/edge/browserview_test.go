@@ -1289,6 +1289,16 @@ func TestAViewWhoseRecordFailedSaysWhatEndedAroundIt(t *testing.T) {
 		"the edge stopping":    {func(_ *viewRig, stop context.CancelFunc) { stop() }, websocket.CloseGoingAway},
 		"its grant ended":      {func(vr *viewRig, _ context.CancelFunc) { vr.srv.views.held.end("v1") }, websocket.CloseAuthorisationEnded},
 		"its session stopping": {func(vr *viewRig, _ context.CancelFunc) { vr.views.stop() }, websocket.CloseMoved},
+		// ITS TOKEN SEEN GONE FIRST, its stream's own word yet to come.
+		"its session over, its grant ended first": {func(vr *viewRig, _ context.CancelFunc) {
+			vr.views.mu.Lock()
+			vr.views.sessionOver = true
+			vr.views.mu.Unlock()
+			vr.srv.views.held.end("v1")
+		}, websocket.CloseMoved},
+		"the ledger's word that it moved, its grant ended first": {func(vr *viewRig, _ context.CancelFunc) {
+			vr.srv.views.held.end("v1")
+		}, websocket.CloseMoved},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1299,6 +1309,10 @@ func TestAViewWhoseRecordFailedSaysWhatEndedAroundIt(t *testing.T) {
 			vr := newViewRigIn(t, base, false)
 			vr.views.life, vr.views.stop = context.WithCancel(base)
 			vr.views.markErr = errors.New("the ledger did not answer")
+			if name == "the ledger's word that it moved, its grant ended first" {
+				vr.views.markErr = ErrViewMoved
+			}
+
 			vr.views.markHook = func() { c.turn(vr, stop) }
 
 			s, err := vr.open(t, viewToken)

@@ -522,15 +522,8 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 
 		running, code, reason := s.awaitStart(r.Context(), conn, g, ref, webauth.HashOf(token), st.RecordsHosts, early)
 		if running == nil {
-			// A TOKEN THAT WENT WITH ITS SESSION, as a failed start's does in the same write, is that
-			// session's end and no one's revocation (#2453). Unread, it is what was seen.
-			if code == websocket.CloseAuthorisationEnded {
-				ask, asked := context.WithTimeout(context.WithoutCancel(r.Context()), viewWriteWait)
-				if over, err := s.opts.Views.ViewedSessionEnded(ask, ref); err == nil && over {
-					code, reason = websocket.CloseMoved, "the browser session stopped running"
-				}
-
-				asked()
+			if code == websocket.CloseAuthorisationEnded && s.viewedSessionOver(r.Context(), ref) {
+				code, reason = websocket.CloseMoved, "the browser session stopped running"
 			}
 
 			conn.Close(code, reason)
@@ -570,12 +563,16 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 				conn.Close(websocket.CloseGoingAway, "the control plane is stopping")
 			// A SESSION SEEN STOPPED FIRST: its end takes its views' tokens with it, which
 			// the ledger then answers as ended.
-			case st.Life.Err() != nil:
+			case st.Life.Err() != nil || errors.Is(err, ErrViewMoved):
 				conn.Close(websocket.CloseMoved, "the browser session stopped running")
 			case errors.Is(err, ErrViewEnded) || !g.Holds():
+				if s.viewedSessionOver(r.Context(), ref) {
+					conn.Close(websocket.CloseMoved, "the browser session stopped running")
+
+					break
+				}
+
 				conn.Close(websocket.CloseAuthorisationEnded, "the live view's token or the key that minted it ended")
-			case errors.Is(err, ErrViewMoved):
-				conn.Close(websocket.CloseMoved, "the browser session stopped running")
 			default:
 				conn.Close(websocket.CloseRelayLost, "the live view's open could not be recorded; connect again")
 			}
@@ -603,6 +600,18 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.relayView(r.Context(), conn, read, g, st, ref.Input, ref.ApplicationID)
+}
+
+// viewedSessionOver says the ledger proved a view's session over. A TOKEN THAT WENT WITH ITS
+// SESSION, as a failed start's does in the same write, is that session's end and no one's revocation
+// (#2453); unread, it is what was seen.
+func (s *Server) viewedSessionOver(ctx context.Context, ref ViewRef) bool {
+	ask, cancel := context.WithTimeout(context.WithoutCancel(ctx), viewWriteWait)
+	defer cancel()
+
+	over, err := s.opts.Views.ViewedSessionEnded(ask, ref)
+
+	return err == nil && over
 }
 
 // takeView holds a place for one more view of an application, and answers what gives
