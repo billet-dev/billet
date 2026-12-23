@@ -2,57 +2,77 @@ package guestbrowser
 
 import (
 	"net"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
 )
 
 // A VIEW TURNED AWAY BEFORE IT WAS ADMITTED TAKES NOBODY'S INPUT (#2500): its stream opens before its
-// token is read for the last time, and is reset when that refuses it.
+// token is read for the last time, and is reset when that refuses it. Nor does one that went within
+// the wait an older edge's views are given; and THE PERSON WHO HAS THE INPUT KEEPS IT THROUGHOUT,
+// typing on and told nothing, until that wait is long over.
 func TestAViewNeverAdmittedLeavesTheInputWhereItWas(t *testing.T) {
 	t.Parallel()
 
-	synctest.Test(t, func(t *testing.T) {
-		h, ctx := startedHub(t, &fakeCaller{})
-		h.addPage("S1", "T1", "", "")
+	for name, gone := range map[string]time.Duration{"at once": 0, "as its wait ends": admitWait - time.Millisecond} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		holder, _ := h.join(true)
+			synctest.Test(t, func(t *testing.T) {
+				f := &fakeCaller{}
+				h, ctx := startedHub(t, f)
+				h.addPage("S1", "T1", "", "")
 
-		node, guest := net.Pipe()
-		served := make(chan struct{})
+				holder, _ := h.join(true)
 
-		go func() {
-			defer close(served)
+				synctest.Wait()
+				show(t, ctx, h, "S1")
 
-			serveViewer(ctx, guest, h, true, quiet())
-		}()
-
-		go func() {
-			for {
-				if _, _, err := readLiveFrame(node, maxEngineFrame); err != nil {
-					return
+				for len(holder.ctrl) > 0 {
+					<-holder.ctrl
 				}
-			}
-		}()
 
-		synctest.Wait()
+				node, guest := net.Pipe()
+				served := make(chan struct{})
 
-		h.mu.Lock()
-		during := h.holder
-		h.mu.Unlock()
+				go func() {
+					defer close(served)
 
-		_ = node.Close()
-		<-served
+					serveViewer(ctx, guest, h, true, quiet())
+				}()
 
-		h.mu.Lock()
-		after := h.holder
-		h.mu.Unlock()
+				typed := func(text string) {
+					target, method, params, ok := inputEvent(kindText, []byte(`{"page":"T1","doc":1,"text":"`+text+`"}`))
+					if !ok {
+						t.Fatal("a text event was refused")
+					}
 
-		if during != holder || after != holder {
-			t.Errorf("the input was its holder's while the view opened: %t, and once it was refused: %t (nobody's: %t)",
-				during == holder, after == holder, after == nil)
-		}
-	})
+					h.dispatch(ctx, holder, target, method, params)
+				}
+
+				time.Sleep(gone)
+				synctest.Wait()
+				typed("while-it-waited")
+
+				_ = node.Close()
+				<-served
+				typed("once-it-went")
+
+				time.Sleep(2 * admitWait)
+				synctest.Wait()
+				typed("long-after")
+
+				if got := f.texts(); !slices.Equal(got, []string{"while-it-waited", "once-it-went", "long-after"}) {
+					t.Errorf("the page was typed %q, want all its holder typed", got)
+				}
+
+				if n := len(holder.ctrl); n != 0 {
+					t.Errorf("the person who had the input was told %q", <-holder.ctrl)
+				}
+			})
+		})
+	}
 }
 
 // AN ADMITTED VIEW TAKES THE INPUT at the edge's word, at an older edge's viewer's first frame, which
