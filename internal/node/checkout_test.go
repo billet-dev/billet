@@ -93,6 +93,8 @@ func (p *checkoutProvider) DestroySaved(_ context.Context, instance string) (pro
 	return provider.TeardownStopped, nil
 }
 
+func (p *checkoutProvider) SettleSaved(context.Context, string) (bool, error) { return false, nil }
+
 // FinishSaved records what it finished, and tears it down as the fake does.
 func (p *checkoutProvider) FinishSaved(ctx context.Context, instance string) error {
 	p.mu.Lock()

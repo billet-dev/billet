@@ -144,6 +144,8 @@
   "home_persist_unsupported": true,
   "checkout_unsaved": true,
   "checkout_unread": true,
+  "home_kept": "WorkspaceResult.home_kept",
+  "home_waiting": true,
   "clone": {
     "state": "WorkspaceResult.clone.state",
     "reason": "WorkspaceResult.clone.reason",

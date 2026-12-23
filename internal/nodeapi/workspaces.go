@@ -277,7 +277,7 @@ type WorkspaceCommand struct {
 	EndHolders bool `json:"end_holders,omitempty"`
 	// KeepHome, from VersionHomeKept, asks a removal without discard to stop nothing while its
 	// owner's home could not be written back (#1182). Only CommandWorkspaceDestroySaved carries it.
-	KeepHome bool `json:"keep_home,omitempty"`
+	KeepHome *KeepHome `json:"keep_home,omitempty"`
 	// View, ViewWorkspace and ViewSnap name a fork's source view, and Branch the
 	// branch the fork is left on.
 	View          string `json:"view,omitempty"`
@@ -1543,6 +1543,9 @@ type WorkspaceResult struct {
 	// (WorkspaceCommand.KeepHome) and whose guest did not write it back: one of the HomeKept
 	// reasons. Nothing was stopped, and the removal is refused.
 	HomeKept string `json:"home_kept,omitempty"`
+	// HomeWaiting is such a removal still waiting for its home, nothing of its guest's ended and
+	// nothing stopped: asked again.
+	HomeWaiting bool `json:"home_waiting,omitempty"`
 	// Clone, from VersionWorkspaceClone, is what became of a workspace's clone, which
 	// only CommandWorkspaceClone answers.
 	Clone *CloneOutcome `json:"clone,omitempty"`
@@ -1582,6 +1585,16 @@ const (
 	// not been read. Never a node's.
 	HomePending = "pending"
 )
+
+// KeepHome is how a removal keeps its owner's home (WorkspaceCommand.KeepHome).
+type KeepHome struct {
+	// Owed says the control plane's ledger holds the workspace to a home, or could not tell,
+	// whatever the command names and the node recorded.
+	Owed bool `json:"owed,omitempty"`
+	// Last says the removal has waited as long as it may, by its request's own time: a home still
+	// not written back, asked a second time by the process, refuses it.
+	Last bool `json:"last,omitempty"`
+}
 
 // Why a removal kept a workspace for its owner's home (WorkspaceResult.HomeKept).
 const (

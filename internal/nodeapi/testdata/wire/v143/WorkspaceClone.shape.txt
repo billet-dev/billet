@@ -1,3 +1,0 @@
-WorkspaceClone.ref string
-WorkspaceClone.setup tag omitempty
-WorkspaceClone.setup bool

@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 143
+	Version = 142
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1783,13 +1783,12 @@ const (
 
 	// VersionHomeKept is the version from which a removal without discard may ask its node to stop the
 	// VMM only once its owner's home was written back (WorkspaceCommand.KeepHome, #1182), and its node
-	// answers a home that was not with WorkspaceResult.HomeKept, the VMM running on. 142 is another
-	// change's, reserved.
+	// answers a home that was not with WorkspaceResult.HomeKept, the VMM running on.
 	//
 	// REPORTED, NEVER REFUSED: below it the plane asks for nothing of the kind, and a removal goes ahead
 	// on its saved checkout as before, what became of the home recorded on the workspace. MinVersion does
 	// not move.
-	VersionHomeKept = 143
+	VersionHomeKept = 142
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id

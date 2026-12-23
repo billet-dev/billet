@@ -56,6 +56,12 @@ WorkspaceCommand.generation_key_id tag omitempty
 WorkspaceCommand.generation_key_id string
 WorkspaceCommand.end_holders tag omitempty
 WorkspaceCommand.end_holders bool
+WorkspaceCommand.keep_home tag omitempty
+WorkspaceCommand.keep_home pointer
+WorkspaceCommand.keep_home.owed tag omitempty
+WorkspaceCommand.keep_home.owed bool
+WorkspaceCommand.keep_home.last tag omitempty
+WorkspaceCommand.keep_home.last bool
 WorkspaceCommand.view tag omitempty
 WorkspaceCommand.view string
 WorkspaceCommand.view_workspace tag omitempty

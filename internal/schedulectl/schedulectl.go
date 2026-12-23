@@ -1152,7 +1152,10 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 	case errors.Is(err, alloc.ErrWorkspaceNotFound), ws.State == workspace.StateDestroyed:
 		removal = schedule.RemovalRemoved
 	case ws.Request == workspace.RequestDestroy && ws.RequestedBy == by:
-		removal = schedule.RemovalRequested
+		// ASKED, AND ITS RECORD LOST: why it was refused before stays beside it, as below.
+		if removal = schedule.RemovalRequested; keptForHome(run) {
+			detail = run.RemovalDetail
+		}
 	case ws.RemovalRefusal != "" && definite(ws.RemovalRefusal):
 		removal, detail = schedule.RemovalRefused, string(ws.RemovalRefusal)
 	case ws.State == workspace.StateSuspended && run.Suspension != "":
@@ -1228,6 +1231,17 @@ func (c *Controller) observeRemoval(ctx context.Context, run schedule.Run) {
 		removal = schedule.RemovalRemoved
 	case err != nil:
 		return
+	case keptForHome(run) && ws.GuardedRemoval() && ws.RequestedBy == "schedule:"+run.ScheduleID &&
+		usedSince(ws, run.EndedAt):
+		// ITS OWNER TOOK IT OVER WHILE ITS REMOVAL WAITED FOR THE HOME: withdrawn, or the home's
+		// storage answering now would remove it under them. A removal under way is past this.
+		if err := c.alloc.WithdrawRemoval(ctx, ws.ID, ws.Epoch); err != nil {
+			c.log.Info("a scheduled run's removal was not withdrawn now", "run", run.ID, "error", err)
+
+			return
+		}
+
+		removal, detail = schedule.RemovalKept, run.RemovalDetail
 	case ws.RemovalRefusal.OfHome() && usedSince(ws, run.EndedAt):
 		removal, detail = schedule.RemovalKept, string(ws.RemovalRefusal)
 	case ws.RemovalRefusal != "" && !definite(ws.RemovalRefusal) &&
@@ -1333,6 +1347,9 @@ func (c *Controller) carrySuspensions(ctx context.Context) error {
 
 		switch {
 		case errors.Is(err, alloc.ErrWorkspaceNotFound), stopped(run, ws), c.computeEnded(ctx, ws):
+			suspension = schedule.SuspensionDone
+		case keptForHome(run) && usedSince(ws, run.EndedAt) && ws.Request == workspace.RequestNone:
+			// ITS OWNER HAS USED IT SINCE ITS REMOVAL WAS REFUSED FOR THE HOME (#1182): theirs now.
 			suspension = schedule.SuspensionDone
 		case ws.State != workspace.StateRunning, ws.Request != workspace.RequestNone:
 			continue

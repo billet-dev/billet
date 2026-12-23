@@ -184,6 +184,10 @@ WorkspaceResult.checkout_unsaved tag omitempty
 WorkspaceResult.checkout_unsaved bool
 WorkspaceResult.checkout_unread tag omitempty
 WorkspaceResult.checkout_unread bool
+WorkspaceResult.home_kept tag omitempty
+WorkspaceResult.home_kept string
+WorkspaceResult.home_waiting tag omitempty
+WorkspaceResult.home_waiting bool
 WorkspaceResult.clone tag omitempty
 WorkspaceResult.clone pointer
 WorkspaceResult.clone.state string

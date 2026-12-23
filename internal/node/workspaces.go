@@ -1842,10 +1842,10 @@ func wireHolders(h workspace.Holders) *nodeapi.WorkspaceHolders {
 	return out
 }
 
-// hadHome is whether cmd's compute was given a home: the command names one, or this node
-// recorded giving one, or cannot tell, which is answered as one given.
+// hadHome is whether cmd's compute was given a home: the command names one or says the ledger
+// holds it to one, or this node recorded giving one, or cannot tell, which is answered as one given.
 func (r *Runner) hadHome(cmd nodeapi.WorkspaceCommand) bool {
-	if homeHint(cmd) != nil {
+	if homeHint(cmd) != nil || cmd.KeepHome != nil && cmd.KeepHome.Owed {
 		return true
 	}
 
@@ -1997,10 +1997,8 @@ func (r *Runner) settleHome(ctx context.Context, cmd nodeapi.WorkspaceCommand, i
 ) time.Time {
 	// A COMMAND NAMING NO HOME IS SETTLED STILL when this node recorded one for the compute,
 	// or cannot tell: the plane sends no name when it could not read it.
-	if homeHint(cmd) == nil {
-		if _, found, err := r.readHomeRecord(cmd.Compute); err == nil && !found {
-			return time.Time{}
-		}
+	if !r.hadHome(cmd) {
+		return time.Time{}
 	}
 
 	settler, ok := r.provider.(provider.HomeSettler)

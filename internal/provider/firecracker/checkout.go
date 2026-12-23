@@ -271,6 +271,29 @@ func (p *Provider) DestroySaved(ctx context.Context, instance string) (provider.
 	return provider.TeardownRequested, err
 }
 
+// SettleSaved settles what an earlier removal of instance left (settleEarlierRemoval), under the
+// lease's lock. No jail, or one of another deployment's, is nothing of this one's to settle.
+func (p *Provider) SettleSaved(ctx context.Context, instance string) (bool, error) {
+	unlock, err := p.lockLease(ctx, instance)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	j, found, err := p.findJail(instance)
+	if err != nil || !found {
+		return false, err
+	}
+
+	if owner, err := ownerOf(j); err != nil {
+		return false, fmt.Errorf("firecracker: read which deployment owns %s: %w", j.dir(), err)
+	} else if owner != p.owner {
+		return false, nil
+	}
+
+	return p.settleEarlierRemoval(ctx, j)
+}
+
 // FinishSaved finishes the teardown of instance, which the caller stopped on a saved
 // checkout: a teardown that never stops a VMM it finds executing.
 func (p *Provider) FinishSaved(ctx context.Context, instance string) error {

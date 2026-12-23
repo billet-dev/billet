@@ -115,6 +115,9 @@ func (p *Provider) askAgent(ctx context.Context, instance, request string) (io.R
 	return stream, nil
 }
 
+// SettleSaved finds nothing: nothing here outlives the process, nor is ever paused.
+func (p *Provider) SettleSaved(context.Context, string) (bool, error) { return false, nil }
+
 // FinishSaved finishes the teardown of instance, which the caller stopped on a saved
 // checkout: here, a teardown of what is left, since nothing here executes.
 func (p *Provider) FinishSaved(ctx context.Context, instance string) error {

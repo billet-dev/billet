@@ -137,10 +137,16 @@ func (r *Runner) resumeAgent(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 	// THE REFUSED REMOVAL STOPPED NOTHING: what the settle said is not a stop's.
 	out.HomeSettled, out.HomeUnsettled = false, ""
 
-	if !ended {
-		return
+	if ended {
+		r.startAgentAgain(ctx, cmd, instance, out)
 	}
+}
 
+// startAgentAgain asks instance's guest to start the coding agent a settle ended, which its guest
+// knows, and says in out what became of it: nothing where none was owed.
+func (r *Runner) startAgentAgain(ctx context.Context, cmd nodeapi.WorkspaceCommand, instance string,
+	out *nodeapi.WorkspaceResult,
+) {
 	settler, ok := r.provider.(provider.HomeSettler)
 	if !ok {
 		out.AgentNotRestarted = true
@@ -231,8 +237,17 @@ func (r *Runner) workspaceDestroySaved(ctx context.Context, cmd nodeapi.Workspac
 
 	// A REMOVAL THAT KEEPS ITS HOME PROVES IT CAN BE WRITTEN BACK FIRST (#1182), nothing of the
 	// guest's ended, so one whose storage does not answer is refused with nothing touched.
-	if cmd.KeepHome {
-		if wait := r.keepHome(ctx, cmd, name, out); wait || out.HomeKept != "" {
+	//
+	// WHAT AN EARLIER REMOVAL OF IT LEFT IS SETTLED FIRST: a guest it left paused answers nothing
+	// until it is resumed, and one it proved stopped has nothing left to ask.
+	keep := cmd.KeepHome != nil
+	if keep {
+		proved, err := keeper.SettleSaved(ctx, name)
+		if err != nil {
+			return fmt.Errorf("settle an earlier removal of %s: %w", name, err)
+		}
+
+		if keep = !proved; keep && !r.keepHome(ctx, cmd, name, out) {
 			return nil
 		}
 	}
@@ -244,7 +259,7 @@ func (r *Runner) workspaceDestroySaved(ctx context.Context, cmd nodeapi.Workspac
 
 	// WHAT THE AGENT WROTE AS IT ENDED DID NOT REACH THE HOME: refused at once, never held with
 	// the agent stopped, and the agent started again.
-	if cmd.KeepHome && unwritten(out.HomeUnsettled) {
+	if keep && unwritten(out.HomeUnsettled) {
 		r.resumeAgent(ctx, cmd, name, out)
 		r.homeKept(ctx, cmd, name, out)
 

@@ -494,12 +494,16 @@ func printRuns(w io.Writer, runs []apiwire.RunResponse) error {
 
 		// A REMOVAL REFUSED FOR ITS OWNER'S HOME (#1182), asked again until its storage answers.
 		if strings.HasPrefix(string(r.RemovalDetail), "home_") {
-			name += " (kept: your home could not be written back"
-			if r.RemoveAfter != "" && r.Removal == "" {
-				name += "; its removal is asked again at " + r.RemoveAfter
+			switch r.Removal {
+			case "":
+				name += " (kept for now: your home could not be written back; its removal is asked again at " +
+					r.RemoveAfter + ")"
+			case apiwire.RemovalRequested:
+				name += " (its removal is asked again now: your home could not be written back before)"
+			case apiwire.RemovalKept:
+				name += " (kept: your home could not be written back, and you have used it since)"
+			case apiwire.RemovalRemoved, apiwire.RemovalRefused, apiwire.RemovalUnread:
 			}
-
-			name += ")"
 		}
 
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Slot, r.State, outcome, name, pr, session)

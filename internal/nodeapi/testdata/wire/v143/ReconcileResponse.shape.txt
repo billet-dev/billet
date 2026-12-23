@@ -1,3 +1,0 @@
-ReconcileResponse.freed int
-ReconcileResponse.listed_after tag omitempty
-ReconcileResponse.listed_after string

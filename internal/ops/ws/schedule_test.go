@@ -107,7 +107,7 @@ func TestAScheduleIsShownAsTheEditorReadsIt(t *testing.T) {
 	for _, want := range []string{"Every 1 day on weekdays at 9:00 AM", "Approximately in 14 hours",
 		"deployment's timezone (UTC)", "keep 4h, then remove", "note:        waits for approval",
 		"confirm:     awaiting your confirmation", "golden:      the golden is too old",
-		"held:        it holds a, b", "nightly-20261128-0900 (kept: your home could not be written back; its removal is " +
+		"held:        it holds a, b", "nightly-20261128-0900 (kept for now: your home could not be written back; its removal is " +
 			"asked again at 2026-11-28T11:00:00Z)",
 		"Then open a PR.", "https://github.com/acme/test/pull/42",
 		`"nightly-20261203-0900" at https://claude.ai/code`,

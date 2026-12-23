@@ -33,7 +33,7 @@ func TestARemovalKeepingItsHomeIsHandedOnlyToAProcessAtItsWire(t *testing.T) {
 		}
 	}
 
-	removal := nodeapi.WorkspaceCommand{Compute: "c1", Workspace: "w1", KeepHome: true}
+	removal := nodeapi.WorkspaceCommand{Compute: "c1", Workspace: "w1", KeepHome: &nodeapi.KeepHome{}}
 
 	send := func() chan nodeapi.CommandResult {
 		answered := make(chan nodeapi.CommandResult, 1)
@@ -69,7 +69,7 @@ func TestARemovalKeepingItsHomeIsHandedOnlyToAProcessAtItsWire(t *testing.T) {
 	answered = send()
 
 	cmd, took, err := p.Poll(t.Context(), "n1", "at")
-	if err != nil || !took || cmd.Workspace == nil || !cmd.Workspace.KeepHome {
+	if err != nil || !took || cmd.Workspace == nil || cmd.Workspace.KeepHome == nil {
 		t.Fatalf("a process at the wire polled %+v, %t, %v, want the removal keeping its home", cmd, took, err)
 	}
 
@@ -91,7 +91,7 @@ func TestOnlyARemovalWithoutDiscardKeepsAHome(t *testing.T) {
 		nodeapi.CommandWorkspaceDestroySaved: false, nodeapi.CommandWorkspaceDestroy: true,
 		nodeapi.CommandWorkspaceSuspend: true, nodeapi.CommandWorkspaceLaunch: true,
 	} {
-		if why := refusedHomeFields(kind, nodeapi.WorkspaceCommand{KeepHome: true}); (why != "") != refused {
+		if why := refusedHomeFields(kind, nodeapi.WorkspaceCommand{KeepHome: &nodeapi.KeepHome{}}); (why != "") != refused {
 			t.Errorf("a %s keeping its home is refused for %q, want refused %t", kind, why, refused)
 		}
 	}

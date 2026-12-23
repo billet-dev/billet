@@ -21,6 +21,7 @@
     "volume_snap": ""
   },
   "generation_key": "",
+  "keep_home": {},
   "network": {
     "allow": [],
     "preview_ports": []

@@ -13,74 +13,40 @@ import (
 
 // A removal without discard keeps what its owner's home was still to be given, as it keeps the
 // checkout (#1182): its guest is asked to write the home back before anything is ended, and a
-// home that is not within homeWaitsFor refuses the removal.
+// home still not written back once the removal has waited as long as it may refuses it. The wait is
+// between asks, each one bounded sync, and is the control plane's to measure.
 
-const (
-	// homeWaitsFor is how long a removal waits, from its first ask, for its home to be written
-	// back. The wait is between asks: each ask is one bounded sync, and the plane's next pass is
-	// the next one, so no other workspace waits on it.
-	homeWaitsFor = 30 * time.Second
-	// homeWaitForgets is how long after its last ask a wait is another removal's.
-	homeWaitForgets = 2 * time.Minute
-	// homeAskBound bounds the one question of whether the home's storage answers.
-	homeAskBound = 5 * time.Second
-)
+// homeAskBound bounds the one question of whether the home's storage answers.
+const homeAskBound = 5 * time.Second
 
-// homeWaits are the removals waiting for their homes, by compute. In memory only: a node process
-// started meanwhile waits afresh.
-type homeWaits struct {
+// homeAsks are the computes this process has asked for their homes once already, so a removal that
+// has waited as long as it may (nodeapi.KeepHome.Last) is still asked twice before it is refused.
+type homeAsks struct {
 	mu    sync.Mutex
-	waits map[string]homeWait
-	// lasts replaces homeWaitsFor: a test's.
-	lasts time.Duration
+	asked map[string]bool
 }
 
-type homeWait struct{ first, last time.Time }
+// again records an ask of compute and says whether it was asked before.
+func (h *homeAsks) again(compute string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 
-// past records an ask of compute at now whose home was not written back, and says whether its
-// removal has waited as long as it may.
-func (w *homeWaits) past(compute string, now time.Time) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	before := h.asked[compute]
 
-	for c, wait := range w.waits {
-		if now.Sub(wait.last) > homeWaitForgets {
-			delete(w.waits, c)
-		}
+	if h.asked == nil {
+		h.asked = map[string]bool{}
 	}
 
-	lasts := w.lasts
-	if lasts == 0 {
-		lasts = homeWaitsFor
-	}
+	h.asked[compute] = true
 
-	wait, waiting := w.waits[compute]
-	if !waiting {
-		wait.first = now
-	}
-
-	wait.last = now
-
-	if now.Sub(wait.first) >= lasts {
-		delete(w.waits, compute)
-
-		return true
-	}
-
-	if w.waits == nil {
-		w.waits = map[string]homeWait{}
-	}
-
-	w.waits[compute] = wait
-
-	return false
+	return before
 }
 
-func (w *homeWaits) done(compute string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+func (h *homeAsks) done(compute string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 
-	delete(w.waits, compute)
+	delete(h.asked, compute)
 }
 
 // unwritten says whether a home unsettled for why may still be owed what its guest wrote. An
@@ -90,31 +56,43 @@ func unwritten(why string) bool {
 	return why == provider.UnsettledSync || why == provider.UnsettledUnanswered
 }
 
-// keepHome asks the guest of instance to write its owner's home back, ending nothing, and
-// answers true for a removal that waits, to be asked again. One that waited as long as it may is
-// refused in out.
+// keepHome asks the guest of instance to write its owner's home back, ending nothing, and answers
+// whether the removal may go on. One whose home was not written back waits, to be asked again, or,
+// once it has waited as long as it may, is refused.
 func (r *Runner) keepHome(ctx context.Context, cmd nodeapi.WorkspaceCommand, instance string,
 	out *nodeapi.WorkspaceResult,
 ) bool {
 	settler, ok := r.provider.(provider.HomeSettler)
 	if !ok || !r.hadHome(cmd) {
-		return false
+		return true
 	}
 
 	err := settler.SyncHome(ctx, instance)
 
 	why := provider.UnsettledWhy(err)
 	if !unwritten(why) {
-		r.homeWaits.done(cmd.Compute)
+		r.homeAsks.done(cmd.Compute)
+
+		return true
+	}
+
+	if again := r.homeAsks.again(cmd.Compute); !again || !cmd.KeepHome.Last {
+		r.log.Info("a removal waits for its workspace's home to be written back", "compute", cmd.Compute,
+			"workspace", cmd.Workspace, "reason", why, "error", err)
+
+		out.HomeWaiting = true
 
 		return false
 	}
 
-	if !r.homeWaits.past(cmd.Compute, time.Now()) {
-		r.log.Info("a removal waits for its workspace's home to be written back", "compute", cmd.Compute,
-			"workspace", cmd.Workspace, "reason", why, "error", err)
+	r.homeAsks.done(cmd.Compute)
 
-		return true
+	// AN AGENT AN EARLIER ASK ENDED, its process gone before it was started again, is started now:
+	// its guest knows whether one is owed, and a guest that answers nothing says nothing of it.
+	r.startAgentAgain(ctx, cmd, instance, out)
+
+	if why == provider.UnsettledUnanswered {
+		out.AgentNotRestarted = false
 	}
 
 	r.homeKept(ctx, cmd, instance, out)

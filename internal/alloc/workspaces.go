@@ -2438,7 +2438,12 @@ func (a *Allocator) FinishStart(ctx context.Context, id string, epoch int64, com
 		}
 
 		// A START IS ACTIVITY: a workspace just started or resumed is not idle, whatever
-		// its age.
+		// its age. A SCHEDULE'S OWN FIRST START IS NOBODY'S USE: one finishing after its run ended
+		// would read as its owner taking the workspace over (#1182).
+		if strings.HasPrefix(ws.CreatedBy, "schedule:") && ws.State == workspace.StateCreating && !ws.Recovering() {
+			return nil
+		}
+
 		return recordActivityTx(ctx, q, ws.ID, ts(a.now()))
 	})
 }
@@ -2515,6 +2520,17 @@ func (a *Allocator) RefuseRemoval(ctx context.Context, id string, epoch int64, w
 		return fmt.Errorf("%w: %q is not a reason a removal is refused", ErrWorkspaceRefused, why)
 	}
 
+	return a.endRemoval(ctx, id, epoch, why)
+}
+
+// WithdrawRemoval clears a guarded removal asked of workspace id, refused by nobody: a schedule's,
+// whose workspace its owner has taken over (#1182).
+func (a *Allocator) WithdrawRemoval(ctx context.Context, id string, epoch int64) error {
+	return a.endRemoval(ctx, id, epoch, "")
+}
+
+// endRemoval clears workspace id's guarded removal, not carried out, for why, "" for withdrawn.
+func (a *Allocator) endRemoval(ctx context.Context, id string, epoch int64, why workspace.RemovalRefusal) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
 

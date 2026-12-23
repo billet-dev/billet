@@ -6,8 +6,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/guestagentstate"
@@ -22,6 +22,15 @@ type homeKeepingProvider struct {
 
 	syncErr error
 	home    string
+	// left is what an earlier removal left: a VMM proved stopped, or one that cannot be read.
+	left    bool
+	leftErr error
+}
+
+func (p *homeKeepingProvider) SettleSaved(context.Context, string) (bool, error) {
+	p.note("settle-earlier")
+
+	return p.left, p.leftErr
 }
 
 func (p *homeKeepingProvider) SyncHome(context.Context, string) error {
@@ -66,24 +75,30 @@ func TestARemovalKeepsAWorkspaceWhoseHomeIsNotWrittenBack(t *testing.T) {
 	for name, tc := range map[string]struct {
 		syncErr, settleErr, startErr error
 		home                         string
-		notAsked, noHome             bool
-		// waits is how long a removal waits for its home: none unless said.
-		waits              time.Duration
+		notAsked, noHome, owed       bool
+		// waits is a removal that has not waited as long as it may.
+		waits              bool
 		acts, kept, reason string
 		stopped            bool
 		restarted, left    bool
 	}{
 		"written back": {acts: "sync,settle,destroy-saved", stopped: true},
-		"waiting": {syncErr: unsettled(provider.UnsettledSync), waits: time.Hour, home: notAnswering,
+		"waiting": {syncErr: unsettled(provider.UnsettledSync), waits: true, home: notAnswering,
 			acts: "sync"},
-		"its storage not answering": {syncErr: unsettled(provider.UnsettledSync), home: notAnswering,
-			acts: "sync", kept: nodeapi.HomeKeptUnreachable},
-		"too slow, its storage answering": {syncErr: unsettled(provider.UnsettledSync),
-			home: `{"state":"answering"}` + "\n", acts: "sync", kept: nodeapi.HomeKeptUnsettled},
-		"a guest that says nothing of its storage": {syncErr: unsettled(provider.UnsettledSync), acts: "sync",
+		"its storage not answering": {startErr: unsettled(provider.UnsettledNoAgent), syncErr: unsettled(provider.UnsettledSync), home: notAnswering,
+			acts: "sync,resume-agent", kept: nodeapi.HomeKeptUnreachable},
+		"too slow, its storage answering": {startErr: unsettled(provider.UnsettledNoAgent), syncErr: unsettled(provider.UnsettledSync),
+			home: `{"state":"answering"}` + "\n", acts: "sync,resume-agent", kept: nodeapi.HomeKeptUnsettled},
+		"a guest that says nothing of its storage": {startErr: unsettled(provider.UnsettledNoAgent), syncErr: unsettled(provider.UnsettledSync), acts: "sync,resume-agent",
 			kept: nodeapi.HomeKeptUnsettled},
-		"a guest that did not answer the sync": {syncErr: errors.New("timed out"), acts: "sync",
-			kept: nodeapi.HomeKeptUnsettled},
+		"a guest that did not answer the sync, nor its agent's start": {syncErr: errors.New("timed out"),
+			startErr: errors.New("timed out"), acts: "sync,resume-agent", kept: nodeapi.HomeKeptUnsettled},
+		"an agent an earlier ask ended": {syncErr: unsettled(provider.UnsettledSync), acts: "sync,resume-agent",
+			kept: nodeapi.HomeKeptUnsettled, restarted: true},
+		"an agent an earlier ask ended, which did not start again": {syncErr: unsettled(provider.UnsettledSync),
+			startErr: errors.New("failed"), acts: "sync,resume-agent", kept: nodeapi.HomeKeptUnsettled, left: true},
+		"a home only the ledger names": {noHome: true, owed: true, syncErr: unsettled(provider.UnsettledSync),
+			waits: true, acts: "sync"},
 		"lost as its agent ended": {settleErr: unsettled(provider.UnsettledSync), home: notAnswering,
 			acts: "sync,settle,resume-agent", kept: nodeapi.HomeKeptUnreachable, restarted: true},
 		"lost as its agent ended, which did not start again": {settleErr: unsettled(provider.UnsettledSync),
@@ -108,13 +123,14 @@ func TestARemovalKeepsAWorkspaceWhoseHomeIsNotWrittenBack(t *testing.T) {
 			r := settlingRunner(t, p.settlingProvider, compute)
 			r.provider = p
 
-			if r.homeWaits.lasts = tc.waits; tc.waits == 0 {
-				r.homeWaits.lasts = time.Nanosecond
-				// AN EARLIER ASK, since the first always waits.
-				r.homeWaits.past(compute, time.Now().Add(-time.Second))
+			// AN EARLIER ASK, since the first always waits.
+			r.homeAsks.again(compute)
+
+			cmd := nodeapi.WorkspaceCommand{Compute: compute, Provider: config.ProviderDocker}
+			if !tc.notAsked {
+				cmd.KeepHome = &nodeapi.KeepHome{Owed: tc.owed, Last: !tc.waits}
 			}
 
-			cmd := nodeapi.WorkspaceCommand{Compute: compute, Provider: config.ProviderDocker, KeepHome: !tc.notAsked}
 			if !tc.noHome {
 				cmd.Home = aNamedHome()
 			}
@@ -124,12 +140,12 @@ func TestARemovalKeepsAWorkspaceWhoseHomeIsNotWrittenBack(t *testing.T) {
 				t.Fatalf("answered %s", res.Error)
 			}
 
-			if got := p.done(); got != tc.acts {
+			if got := strings.TrimPrefix(p.done(), "settle-earlier,"); got != tc.acts {
 				t.Fatalf("asked the backend %q, want %q", got, tc.acts)
 			}
 
 			out := res.Workspace
-			if out.HomeKept != tc.kept || out.Stopped != tc.stopped || out.HomeUnsettled != tc.reason ||
+			if out.HomeKept != tc.kept || out.HomeWaiting != tc.waits || out.Stopped != tc.stopped || out.HomeUnsettled != tc.reason ||
 				out.AgentRestarted != tc.restarted || out.AgentNotRestarted != tc.left || out.CheckoutUnread ||
 				out.CheckoutUnsaved {
 				t.Fatalf("answered %+v, want kept %q stopped %t unsettled %q restarted %t left stopped %t", out,
@@ -139,7 +155,8 @@ func TestARemovalKeepsAWorkspaceWhoseHomeIsNotWrittenBack(t *testing.T) {
 	}
 }
 
-// A REMOVAL REFUSED FOR ITS HOME IS NO DEAD END (#1182): asked again it waits afresh, and once the
+// A REMOVAL REFUSED FOR ITS HOME IS NO DEAD END (#1182): each is asked twice though it says it is
+// its last, as one first asked after a restart or a long absence is, and once the
 // home is written back it is carried out.
 func TestARemovalRefusedForItsHomeWorksWhenAskedAgain(t *testing.T) {
 	t.Parallel()
@@ -148,13 +165,13 @@ func TestARemovalRefusedForItsHomeWorksWhenAskedAgain(t *testing.T) {
 	p := &homeKeepingProvider{syncErr: &provider.HomeUnsettled{Why: provider.UnsettledSync}, home: notAnswering,
 		settlingProvider: &settlingProvider{checkoutProvider: &checkoutProvider{fakeProvider: fake}}}
 	r := settlingRunner(t, p.settlingProvider, compute)
-	r.provider, r.homeWaits.lasts = p, time.Nanosecond
+	r.provider = p
 
 	ask := func() *nodeapi.WorkspaceResult {
 		t.Helper()
 
 		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceDestroySaved, nodeapi.WorkspaceCommand{
-			Compute: compute, Provider: config.ProviderDocker, Home: aNamedHome(), KeepHome: true}, false)
+			Compute: compute, Provider: config.ProviderDocker, Home: aNamedHome(), KeepHome: &nodeapi.KeepHome{Last: true}}, false)
 		if !res.OK {
 			t.Fatalf("answered %s", res.Error)
 		}
@@ -163,7 +180,7 @@ func TestARemovalRefusedForItsHomeWorksWhenAskedAgain(t *testing.T) {
 	}
 
 	for round := range 2 {
-		if out := ask(); out.HomeKept != "" || out.Stopped {
+		if out := ask(); out.HomeKept != "" || out.Stopped || !out.HomeWaiting {
 			t.Fatalf("round %d's first ask answered %+v, want it to wait", round, out)
 		}
 
@@ -179,29 +196,41 @@ func TestARemovalRefusedForItsHomeWorksWhenAskedAgain(t *testing.T) {
 	}
 }
 
-// A WAIT IS ONE REMOVAL'S: bounded from its first ask, another compute's its own, and one not asked
-// again for a while another removal's.
-func TestAHomesWaitIsBoundedFromItsFirstAsk(t *testing.T) {
+// WHAT AN EARLIER REMOVAL LEFT IS SETTLED BEFORE THE GUEST IS ASKED ANYTHING (#1182): a VMM it proved
+// stopped is finished without its home, and one that cannot be told is asked nothing.
+func TestAnEarlierRemovalIsSettledBeforeItsHomeIsAsked(t *testing.T) {
 	t.Parallel()
 
-	var w homeWaits
-
-	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
-
-	for _, step := range []struct {
-		compute string
-		after   time.Duration
-		past    bool
+	for name, tc := range map[string]struct {
+		left    bool
+		leftErr error
+		acts    string
+		ok      bool
 	}{
-		{"a", 0, false},
-		{"a", homeWaitsFor - time.Second, false},
-		{"b", homeWaitsFor, false},
-		{"a", homeWaitsFor, true},
-		{"a", homeWaitsFor + time.Second, false},
-		{"b", 2*homeWaitForgets + homeWaitsFor, false},
+		"nothing left":   {acts: "settle-earlier,sync,settle,destroy-saved", ok: true},
+		"proved stopped": {left: true, acts: "settle-earlier,settle,destroy-saved", ok: true},
+		"could not tell": {leftErr: errors.New("the VMM did not say"), acts: "settle-earlier"},
 	} {
-		if got := w.past(step.compute, now.Add(step.after)); got != step.past {
-			t.Fatalf("%s asked at +%s: past %t, want %t", step.compute, step.after, got, step.past)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fake, compute := aWorkspaceVMM()
+			// A GUEST THAT ANSWERS NOTHING, which refuses only a removal with a guest to ask.
+			p := &homeKeepingProvider{left: tc.left, leftErr: tc.leftErr, settlingProvider: &settlingProvider{
+				checkoutProvider: &checkoutProvider{fakeProvider: fake}}}
+
+			if tc.left {
+				p.syncErr, p.settleErr = errors.New("no guest"), errors.New("no guest")
+			}
+
+			r := settlingRunner(t, p.settlingProvider, compute)
+			r.provider = p
+
+			res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceDestroySaved, nodeapi.WorkspaceCommand{
+				Compute: compute, Provider: config.ProviderDocker, Home: aNamedHome(), KeepHome: &nodeapi.KeepHome{}}, false)
+			if got := p.done(); res.OK != tc.ok || tc.ok && !res.Workspace.Stopped || got != tc.acts {
+				t.Fatalf("answered %t %q after %q, want ok %t after %q", res.OK, res.Error, got, tc.ok, tc.acts)
+			}
+		})
 	}
 }

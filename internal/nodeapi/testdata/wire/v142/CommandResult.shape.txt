@@ -232,6 +232,10 @@ CommandResult.workspace.checkout_unsaved tag omitempty
 CommandResult.workspace.checkout_unsaved bool
 CommandResult.workspace.checkout_unread tag omitempty
 CommandResult.workspace.checkout_unread bool
+CommandResult.workspace.home_kept tag omitempty
+CommandResult.workspace.home_kept string
+CommandResult.workspace.home_waiting tag omitempty
+CommandResult.workspace.home_waiting bool
 CommandResult.workspace.clone tag omitempty
 CommandResult.workspace.clone pointer
 CommandResult.workspace.clone.state string

@@ -1,7 +1,0 @@
-ClaimCustodyRequest.lease_ids slice
-ClaimCustodyRequest.lease_ids[] string
-ClaimCustodyRequest.predecessors tag omitempty
-ClaimCustodyRequest.predecessors slice
-ClaimCustodyRequest.predecessors[] string
-ClaimCustodyRequest.proved_only tag omitempty
-ClaimCustodyRequest.proved_only bool

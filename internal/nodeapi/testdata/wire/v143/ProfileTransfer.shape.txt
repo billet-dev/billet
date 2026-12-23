@@ -1,3 +1,0 @@
-ProfileTransfer.direction string
-ProfileTransfer.size int64
-ProfileTransfer.digest string

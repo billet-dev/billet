@@ -1,2 +1,0 @@
-UpgradeClaimResponse.question tag omitempty
-UpgradeClaimResponse.question string

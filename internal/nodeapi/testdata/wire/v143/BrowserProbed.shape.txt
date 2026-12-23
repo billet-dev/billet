@@ -1,3 +1,0 @@
-BrowserProbed.answer string
-BrowserProbed.reason tag omitempty
-BrowserProbed.reason string

@@ -161,7 +161,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
 -- The names of an owner's workspaces a schedule's runs made and hold, which its cap counts (#1429):
 -- suspended or being suspended now, owed a suspend its run's end recorded and has not carried (due,
 -- asked, or refused now and asked again, its agent stopped by nothing meanwhile), or kept running
--- while the removal its run owes is refused for its owner's home and asked again (#1182), unless it
+-- while the removal its run owes is refused for its owner's home and asked again (#1182), its owner not having used it since the run ended, unless it
 -- is being removed or gone. By the owner's index, the schedule by the creator its runs record, its
 -- runs by the schedule's index.
 SELECT w.name FROM workspaces w
@@ -171,7 +171,9 @@ SELECT w.name FROM workspaces w
             SELECT 1 FROM workspace_schedule_runs r
              WHERE r.schedule_id = @schedule_id AND r.workspace_id = w.id
                AND (r.suspension IN ('due', 'requested', 'refused')
-                    OR (r.removal IN ('', 'requested') AND substr(r.removal_detail, 1, 5) = 'home_')))))
+                    OR (r.removal IN ('', 'requested') AND w.last_activity_at <= r.ended_at
+                        AND (substr(r.removal_detail, 1, 5) = 'home_'
+                             OR (r.removal = 'requested' AND substr(w.removal_refusal, 1, 5) = 'home_')))))))
  ORDER BY w.created_at, w.id;
 
 -- name: CountOpenRunsOfSchedule :one

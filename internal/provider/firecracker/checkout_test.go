@@ -971,3 +971,43 @@ func (s *takingStream) Close() error {
 
 	return nil
 }
+
+// A VMM AN EARLIER REMOVAL LEFT PAUSED IS RESUMED BEFORE ITS GUEST IS ASKED ANYTHING (#1182), and one
+// left alone is asked nothing.
+func TestSettlingAnEarlierRemovalResumesTheVMMItLeftPaused(t *testing.T) {
+	t.Parallel()
+
+	for name, paused := range map[string]bool{"left paused": true, "left alone": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, g, vmm := checkoutGuestHarness(t, guestcheckout.Report{State: guestcheckout.Saved})
+
+			var want []string
+
+			if paused {
+				if err := installEmpty(h.p.jailFor(theInstance).dir(), savedPauseFile); err != nil {
+					t.Fatal(err)
+				}
+
+				vmm.v.mu.Lock()
+				vmm.v.state = "Paused"
+				vmm.v.mu.Unlock()
+
+				want = []string{"Resumed"}
+			}
+
+			if proved, err := h.p.SettleSaved(t.Context(), theInstance); proved || err != nil {
+				t.Fatalf("answered %t, %v, want a VMM that runs", proved, err)
+			}
+
+			if states := vmm.since(); !slices.Equal(states, want) {
+				t.Fatalf("the VMM was asked %v, want %v", states, want)
+			}
+
+			if requests, _ := g.asked(); len(requests) != 0 || recorded(t, h.p.jailFor(theInstance), savedPauseFile) {
+				t.Fatalf("the guest was asked %q, its pause recorded still or not, want nothing of either", requests)
+			}
+		})
+	}
+}

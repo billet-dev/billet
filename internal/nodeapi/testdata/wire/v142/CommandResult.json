@@ -180,6 +180,8 @@
     "home_persist_unsupported": true,
     "checkout_unsaved": true,
     "checkout_unread": true,
+    "home_kept": "CommandResult.workspace.home_kept",
+    "home_waiting": true,
     "clone": {
       "state": "CommandResult.workspace.clone.state",
       "reason": "CommandResult.workspace.clone.reason",

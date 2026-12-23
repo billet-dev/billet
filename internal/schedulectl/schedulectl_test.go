@@ -2767,6 +2767,8 @@ func TestARemovalRefusedForAHomeIsAskedEachHourUntilItsOwnerUsesTheWorkspace(t *
 			t.Fatal(err)
 		}
 
+		// COUNTED FROM THE REFUSAL, before the run's own record of it.
+		held(ws.Name)
 		h.pass(t)
 
 		return h.only(t)
@@ -2794,6 +2796,8 @@ func TestARemovalRefusedForAHomeIsAskedEachHourUntilItsOwnerUsesTheWorkspace(t *
 		t.Fatal(err)
 	}
 
+	// ITS OWNER'S FROM THEN, not from the next retry.
+	held()
 	h.clock.set(run.RemoveAfter.Add(time.Second))
 	h.pass(t)
 
@@ -2854,5 +2858,52 @@ func TestAScheduleHoldingItsCapForAHomeRunsNothingMore(t *testing.T) {
 		return r.Outcome == schedule.OutcomeRefused && r.Reason == schedule.ReasonSuspendedHeld && r.WorkspaceID == ""
 	}) {
 		t.Fatalf("the next slot's runs are %+v, want one refused suspended_held, nothing started", runs)
+	}
+}
+
+// AN OWNER WHO TAKES A WORKSPACE OVER WHILE ITS REMOVAL WAITS FOR THE HOME KEEPS IT (#1182): the
+// schedule's request is withdrawn, or the home's storage answering would remove it under them.
+func TestAnOwnersUseWithdrawsARemovalWaitingForItsHome(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+	ctx := t.Context()
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	ws := h.endRunning(t, slot, Agent{Read: true, State: "finished", At: slot.Add(3 * time.Minute)}, 5*time.Minute)
+
+	h.pass(t)
+
+	asked, err := h.a.Workspace(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.a.RefuseRemoval(ctx, ws.ID, asked.Epoch, workspace.RemovalHomeUnsettled); err != nil {
+		t.Fatal(err)
+	}
+
+	h.pass(t)
+	h.clock.set(h.only(t).RemoveAfter.Add(time.Second))
+	h.pass(t)
+
+	if run := h.only(t); run.Removal != schedule.RemovalRequested {
+		t.Fatalf("the removal is %q, want asked again", run.Removal)
+	}
+
+	if err := h.a.RecordWorkspaceActivity(ctx, ws.ID, h.clock.now()); err != nil {
+		t.Fatal(err)
+	}
+
+	h.pass(t)
+
+	after, err := h.a.Workspace(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if run := h.only(t); run.Removal != schedule.RemovalKept || after.Request != workspace.RequestNone ||
+		after.State != workspace.StateRunning || after.RemovalRefusal != "" {
+		t.Fatalf("taken over, its removal is %q and the workspace %s asks %q (%q), want kept, running and nothing asked",
+			run.Removal, after.State, after.Request, after.RemovalRefusal)
 	}
 }
