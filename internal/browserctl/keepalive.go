@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"math/rand/v2"
 	"net/url"
 	"time"
@@ -62,7 +63,7 @@ func (r *Requests) SetKeepAlive(ctx context.Context, req KeepAliveRequest) (brow
 
 	return r.alloc.SetKeepAlive(ctx, alloc.KeepAliveSet{
 		ApplicationID: req.ApplicationID, ContextID: req.ContextID, Every: req.Every, Probe: req.Probe,
-		NextAt: r.now().Add(req.Every + jitter(set.Window)), By: req.By,
+		NextAt: r.nextSlot(req.ContextID, r.now(), req.Every, set.Window), By: req.By,
 	})
 }
 
@@ -93,6 +94,33 @@ func (r *Requests) KeepAliveOf(ctx context.Context, applicationID, contextID str
 	*browser.KeepAliveRun, error,
 ) {
 	return r.alloc.KeepAliveOf(ctx, applicationID, contextID)
+}
+
+// nextSlot is a context's next keep-alive slot counted from after: an interval on, spread across
+// the window, or, where slots are shared (WithSharedSlots), its first shared slot past after.
+func (r *Requests) nextSlot(contextID string, after time.Time, every, window time.Duration) time.Time {
+	if r.shareSlots <= 0 {
+		return after.Add(every + jitter(window))
+	}
+
+	return sharedSlot(contextID, after, every, r.shareSlots)
+}
+
+// sharedSlot is the first time past after that is a whole number of intervals since the Unix
+// epoch, and the context's own offset below within on. Contexts on one interval, or on ones that
+// divide each other, so come due within within of each other whenever they were set, and a host
+// woken for one is up for the rest. The offset is the context's for good, drawn from its id, so
+// slots stay apart without drifting. A slot is never more than an interval past after and may be
+// much less: a keep-alive run early costs a run, and one run late may cost the sign-in.
+func sharedSlot(contextID string, after time.Time, every, within time.Duration) time.Time {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(contextID))
+
+	offset := time.Duration(h.Sum64()%uint64(within)) / time.Second * time.Second
+
+	past := time.Duration(after.Unix())*time.Second - offset
+
+	return time.Unix(0, 0).UTC().Add(past - past%every + every + offset)
 }
 
 // jitter is a duration drawn evenly from [0, window): it spreads slots, and decides
@@ -147,9 +175,9 @@ func (c *Controller) fireKeepAlives(ctx context.Context) error {
 func (c *Controller) fire(ctx context.Context, k browser.KeepAlive, set config.KeepAliveSettings) error {
 	// THE NEXT SLOT FROM THIS ONE, or from now for a slot long overdue (a control plane that
 	// was down), so one firing never leaves a backlog of slots due at once.
-	next := k.NextAt.Add(k.Every + jitter(set.Window))
+	next := c.nextSlot(k.ContextID, k.NextAt, k.Every, set.Window)
 	if now := c.now(); !next.After(now) {
-		next = now.Add(k.Every + jitter(set.Window))
+		next = c.nextSlot(k.ContextID, now, k.Every, set.Window)
 	}
 
 	view, err := c.alloc.BrowserContextOf(ctx, k.ApplicationID, k.ContextID)

@@ -2,6 +2,7 @@ package browserctl
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -29,7 +30,7 @@ func probedAs(answer browser.SignIn, reason browser.RunReason) func(nodeapi.Work
 
 // newKeepAliveHarness is the context harness keeping its contexts alive, its context READY
 // from a person's persisting session, and its keep-alive set.
-func newKeepAliveHarness(t *testing.T) *contextHarness {
+func newKeepAliveHarness(t *testing.T, opts ...Option) *contextHarness {
 	t.Helper()
 
 	h := newContextHarness(t)
@@ -38,8 +39,8 @@ func newKeepAliveHarness(t *testing.T) *contextHarness {
 		Store: config.BrowserContextStore{Directory: "/unused"}, SaveTimeout: "2m",
 		KeepAlive: &config.BrowserKeepAliveConfig{}}}
 
-	c, err := New(h.a, h.wire, cfg, nil, WithClock(h.clock), WithAbsence(time.Minute, 2*time.Minute),
-		WithProfiles(h.profiles))
+	c, err := New(h.a, h.wire, cfg, nil, append(opts, WithClock(h.clock), WithAbsence(time.Minute, 2*time.Minute),
+		WithProfiles(h.profiles))...)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -500,5 +501,84 @@ func TestAKeepAliveUnderAListNoNodeEnforcesIsNotRun(t *testing.T) {
 	if got, err := h.a.BrowserSessionsOf(t.Context(), h.app.ID, true, 100); err != nil || len(got) != len(before) {
 		t.Errorf("a keep-alive under a list left %d sessions, %v; want the %d before its slot", len(got), err,
 			len(before))
+	}
+}
+
+// SHARED SLOTS COME DUE TOGETHER WHENEVER THEY WERE SET (#2256): a host that stops when idle is woken
+// for its slots, so on one interval, or on ones dividing each other, every context's slot falls within
+// the bound of the same moment; none is more than an interval on, and each is its last plus one.
+func TestSharedSlotsComeDueTogether(t *testing.T) {
+	t.Parallel()
+
+	const within = 10 * time.Minute
+
+	at := time.Date(2026, 12, 23, 3, 17, 5, 123, time.UTC)
+	offsets := map[time.Duration]bool{}
+
+	for i := range 200 {
+		id := fmt.Sprintf("context-%d", i)
+
+		for _, every := range []time.Duration{6 * time.Hour, 12 * time.Hour, 720 * time.Hour, 7*time.Hour + time.Second} {
+			after := at.Add(time.Duration(i) * 13 * time.Minute)
+			slot := sharedSlot(id, after, every, within)
+
+			if !slot.After(after) || slot.After(after.Add(every)) {
+				t.Fatalf("from %s every %s the slot is %s", after, every, slot)
+			}
+
+			if next := sharedSlot(id, slot, every, within); !next.Equal(slot.Add(every)) {
+				t.Fatalf("after %s every %s the slot is %s", slot, every, next)
+			}
+
+			if every%(6*time.Hour) != 0 {
+				continue
+			}
+
+			offset := slot.Sub(slot.Truncate(6 * time.Hour))
+			if offset >= within {
+				t.Fatalf("every %s from %s the slot is %s, not within %s of the others", every, after, slot, within)
+			}
+
+			offsets[offset] = true
+		}
+	}
+
+	if len(offsets) < 100 {
+		t.Errorf("200 contexts fall at %d moments, so they start at once", len(offsets))
+	}
+}
+
+// THE CONTROL PLANE'S SLOTS ARE SHARED FROM THE FIRST, and a slot fired off its time, long overdue, is
+// followed by a shared one.
+func TestAKeepAlivesSlotsAreSharedWhereAskedFor(t *testing.T) {
+	t.Parallel()
+
+	const every, within = 6 * time.Hour, 10 * time.Minute
+
+	h := newKeepAliveHarness(t, WithSharedSlots(within))
+
+	k, _ := h.keepAlive(t)
+	if want := sharedSlot(h.context.ID, h.clock(), every, within); !k.NextAt.Equal(want) {
+		t.Fatalf("the first slot is %s, want %s", k.NextAt, want)
+	}
+
+	h.advance(k.NextAt.Sub(h.clock()))
+	h.pass(t)
+
+	fired, run := h.keepAlive(t)
+	if run == nil || run.SessionID == "" || !fired.NextAt.Equal(k.NextAt.Add(every)) {
+		t.Fatalf("the slot ran %+v and the next is %s, want %s", run, fired.NextAt, k.NextAt.Add(every))
+	}
+
+	// LONG OVERDUE, as after a control plane that was down: the next is the first shared one from now.
+	h = newKeepAliveHarness(t, WithSharedSlots(within))
+
+	k, _ = h.keepAlive(t)
+	h.advance(k.NextAt.Sub(h.clock()) + 2*every + 37*time.Minute)
+	h.pass(t)
+
+	late, run := h.keepAlive(t)
+	if want := sharedSlot(h.context.ID, h.clock(), every, within); run == nil || !late.NextAt.Equal(want) {
+		t.Errorf("an overdue slot ran %+v and the next is %s, want %s", run, late.NextAt, want)
 	}
 }
