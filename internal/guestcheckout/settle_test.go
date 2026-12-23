@@ -14,6 +14,8 @@ import (
 // fakeAgent is an agent a test scripts: what each of its acts answers, and the order they
 // were asked in.
 type fakeAgent struct {
+	// onSync runs as the home is synced, under the sync's own bound.
+	onSync                    func(ctx context.Context)
 	endErr, syncErr, startErr error
 	// owed is what StartOwed answers, true unless a test says the end found no agent; owedErr
 	// fails it, and oweErr fails OweStart.
@@ -54,8 +56,12 @@ func (f *fakeAgent) End(ctx context.Context) error {
 	return f.endErr
 }
 
-func (f *fakeAgent) Sync(context.Context) error {
+func (f *fakeAgent) Sync(ctx context.Context) error {
 	f.note("sync")
+
+	if f.onSync != nil {
+		f.onSync(ctx)
+	}
 
 	return f.syncErr
 }
