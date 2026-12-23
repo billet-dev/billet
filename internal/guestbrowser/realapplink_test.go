@@ -7,10 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 )
@@ -37,36 +34,89 @@ func TestRealChromeOpensNothingForALinkToAnotherApp(t *testing.T) {
 	// THE ENGINE'S OWN PAGE'S ORIGIN, which a launch held to a list may open as well.
 	address := "http://" + l.Addr().String() + "/"
 
-	// THE CONTROL: a process that lives a tenth of a second is seen.
-	control := exec.CommandContext(t.Context(), "/bin/sh", "-c", "sleep 0.1; :", "control:x")
-	if err := control.Start(); err != nil {
+	// THE PROGRAM CHROME LOOKS FOR, where a PATH finds it, which leaves a mark however soon it ends.
+	marks := filepath.Join(t.TempDir(), "marks")
+	if err := os.Mkdir(marks, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	if len(startedWith(t, "control:x", time.Second)) == 0 {
-		t.Fatal("a process started for a link would not be seen")
+	// THE BROWSER ACCOUNT WRITES THERE and passes what is above it, which stays root's to write.
+	for dir, mode := range map[string]os.FileMode{marks: 0o777, filepath.Dir(marks): 0o755, filepath.Dir(filepath.Dir(marks)): 0o755} {
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	if err := control.Wait(); err != nil {
+	const opener = "/usr/local/bin/xdg-open"
+	if _, err := os.Lstat(opener); !os.IsNotExist(err) {
+		t.Fatalf("%s is there already (%v)", opener, err)
+	}
+
+	if err := forkSafeWriteFile(opener, []byte("#!/bin/sh\n/usr/bin/mktemp '"+marks+"/XXXXXXXX' > /dev/null\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+
+	t.Cleanup(func() { _ = os.Remove(opener) })
+
+	started := func() int {
+		time.Sleep(1500 * time.Millisecond)
+
+		found, err := os.ReadDir(marks)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, f := range found {
+			if err := os.Remove(filepath.Join(marks, f.Name())); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		return len(found)
+	}
+
+	// ROOT'S OWN, as the engine asks of its Chrome's path: a Chrome whose PATH finds programs.
+	const dir = "/opt/billet-applink"
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	finding := filepath.Join(dir, "chrome")
+	if err := forkSafeWriteFile(finding, []byte("#!/bin/sh\nPATH=/usr/local/bin:/usr/bin:/bin\nexport PATH\nexec "+r.cfg.Chrome+" \"$@\"\n"),
+		0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	shipped := r.cfg.Chrome
 
 	for name, c := range map[string]struct {
-		id    Identity
-		hosts []string
+		id     Identity
+		hosts  []string
+		chrome string
+		// programs is how many each link starts.
+		programs int
 	}{
-		"headful":          {desktopIdentity(), nil},
-		"headful, listed":  {desktopIdentity(), []string{"a.example"}},
-		"headless":         {headless(desktopIdentity()), nil},
-		"headless, listed": {headless(desktopIdentity()), []string{"a.example"}},
+		"headful":          {desktopIdentity(), nil, shipped, 0},
+		"headful, listed":  {desktopIdentity(), []string{"a.example"}, shipped, 0},
+		"headless":         {headless(desktopIdentity()), nil, shipped, 0},
+		"headless, listed": {headless(desktopIdentity()), []string{"a.example"}, shipped, 0},
+		// THE CONTROL: the same click starts it where Chrome can find it.
+		"headful, finding programs": {desktopIdentity(), nil, finding, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			started, err := r.Start(t.Context(), r.learned(t, c.id), false, c.hosts, false, nil)
+			r.cfg.Chrome = c.chrome
+			if err := os.WriteFile(r.hardened, proofOf(c.chrome), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			launched, err := r.Start(t.Context(), r.learned(t, c.id), false, c.hosts, false, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			defer func() { _, _ = r.Stop(t.Context(), started.Launch, false) }() //nolint:errcheck // the test's end
+			defer func() { _, _ = r.Stop(t.Context(), launched.Launch, false) }() //nolint:errcheck // the test's end
 
 			// AN APP'S SCHEME IS LET THROUGH AS A SCHEME, NEVER AS A SITE'S NAME: "market:*" would else open
 			// every site of a top-level domain to a launch held to a list. The listed host is the control:
@@ -119,8 +169,14 @@ func TestRealChromeOpensNothingForALinkToAnotherApp(t *testing.T) {
 						}
 					}
 
-					for _, args := range startedWith(t, link, 1500*time.Millisecond) {
-						t.Errorf("%s started %q", link, args)
+					// ONLY THE LINK'S OWN CLICK, the first, is one that could start a program.
+					want := 0
+					if x == 50 {
+						want = c.programs
+					}
+
+					if n := started(); n != want {
+						t.Errorf("%s, a click at %d: %d programs started, want %d", link, x, n, want)
 					}
 				}
 
@@ -140,29 +196,4 @@ func TestRealChromeOpensNothingForALinkToAnotherApp(t *testing.T) {
 			}
 		})
 	}
-}
-
-// startedWith is the command line of every process on the host that names word at any moment of
-// within, each once.
-func startedWith(t *testing.T, word string, within time.Duration) []string {
-	t.Helper()
-
-	var found []string
-
-	for end := time.Now().Add(within); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		lines, err := filepath.Glob("/proc/[0-9]*/cmdline")
-		if err != nil || len(lines) == 0 {
-			t.Fatalf("the host's processes could not be read: %v", err)
-		}
-
-		for _, line := range lines {
-			// A PROCESS THAT ENDED MEANWHILE is none.
-			args, err := os.ReadFile(line)
-			if err == nil && strings.Contains(string(args), word) && !slices.Contains(found, string(args)) {
-				found = append(found, string(args))
-			}
-		}
-	}
-
-	return found
 }

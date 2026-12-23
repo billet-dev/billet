@@ -315,7 +315,7 @@ func TestTheEnvironmentNamesTheZoneAndOnlyAHeadfulDisplay(t *testing.T) {
 	env := validIdentity().chromeEnv("/home/b", ":3", "/run/x")
 	for _, want := range []string{"TZ=Europe/Berlin", "HOME=/home/b", "DISPLAY=:3", "XAUTHORITY=/run/x", "LANGUAGE=de_DE",
 		// NO PROGRAM IS FOUND BY NAME, one that opens links among them (#2496).
-		"PATH=/nonexistent"} {
+		"PATH=/dev/null"} {
 		if !slices.Contains(env, want) {
 			t.Errorf("no %s in %q", want, env)
 		}

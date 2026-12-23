@@ -522,9 +522,9 @@ func (id Identity) chromeArgs(profile string, port int) []string {
 
 // launchPath is Chrome's PATH, which finds no program (#2496). Chrome is started by its own path and
 // needs none, and what it would look for there is a program to open a link to another app with, which
-// ran inside the guest and outside the engine's control (measured 2026-12-22). Nobody but root could
-// ever make the directory.
-const launchPath = "/nonexistent"
+// ran inside the guest and outside the engine's control (measured 2026-12-22). A device is no
+// directory, so nothing an image holds is ever found there.
+const launchPath = "/dev/null"
 
 // chromeEnv is the launch's whole environment. display and xauthority are empty for a
 // headless launch.

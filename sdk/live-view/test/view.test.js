@@ -1130,6 +1130,7 @@ test("an account is chosen by the one holding input, and none by a key", () => {
   assert.deepEqual(buttons(view).map((b) => b.textContent), ["Cancel"]);
   assert.equal(doc.activeElement, buttons(view)[0]);
   assert.deepEqual(offered().map((b) => b.disabled), [false, false]);
+  tick(600);
   offered()[1].dispatch("click");
   press(view, "Cancel");
   assert.deepEqual(sent(), [
@@ -1180,12 +1181,37 @@ test("a click meant for the page chooses no account that opened under it", () =>
   assert.equal(press(50), true);
   assert.deepEqual(sent(), [{ kind: KIND.answer, value: { page: "p", id: 9, accept: true, text: "", account: 0 } }]);
 
+  // A KEY HELD ACROSS THE WAIT, repeating or not, began before it.
+  view.onMessage(ask({ page: "p", id: 12, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
+  let held = view.dialogAccounts.children[0];
+  tick(400);
+  held.dispatch("keydown", {});
+  tick(300);
+  held.dispatch("keydown", { repeat: true });
+  held.dispatch("click");
+  assert.equal(sent().length, 1);
+
+  // A LIST THAT CAME WHILE NOBODY LOOKED has been in front of nobody.
+  view.onMessage(ask({ page: "p", id: 13, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
+  tick(5000);
+  doc.dispatch("visibilitychange");
+  held = view.dialogAccounts.children[0];
+  held.dispatch("click");
+  assert.equal(sent().length, 1);
+
+  // NOR ONE WHOSE PERSON HAD NO INPUT.
+  tick(5000);
+  view.onMessage(message(KIND.input, { held: false }));
+  view.onMessage(message(KIND.input, { held: true }));
+  held.dispatch("click");
+  assert.equal(sent().length, 1);
+
   // A KEY PRESSED ON IT AFTER A PRESS NOT TAKEN is one of its own.
   view.onMessage(ask({ page: "p", id: 10, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
   const next = view.dialogAccounts.children[0];
   next.dispatch("pointerdown");
   tick(600);
-  next.dispatch("keydown");
+  next.dispatch("keydown", {});
   next.dispatch("click");
   assert.equal(sent().length, 2);
 

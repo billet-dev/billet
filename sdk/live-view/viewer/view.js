@@ -198,6 +198,7 @@ export class LiveView {
     this.onVisibility = () => {
       this.display.visible(!document.hidden, clock());
       this.checkDisplay();
+      this.choiceAt = clock() + CHOICE_WAIT;
     };
     document.addEventListener("visibilitychange", this.onVisibility);
     ws.addEventListener("message", (ev) => this.onMessage(ev.data));
@@ -480,6 +481,8 @@ export class LiveView {
     this.endMirror();
     this.dropGestures();
     this.dialogFrom.textContent = dialog.from;
+    // READ FROM ITS TOP, who asks and what is given away, though its last button has the focus.
+    this.dialogFrom.parentNode?.scrollTo?.(0, 0);
     this.dialogMessage.textContent = dialog.message;
     this.dialogText.hidden = dialog.text === null;
     this.dialogText.value = dialog.text ?? "";
@@ -490,31 +493,34 @@ export class LiveView {
     }
     // EACH DIALOG'S BUTTONS ARE ITS OWN: a press begun on one dialog's never answers the next.
     // AN ACCOUNT TAKES NO CLICK MEANT FOR THE PAGE: the list can open under one, a double click's
-    // second, so none is taken until the clicking has stopped for CHOICE_WAIT. A press counts from
-    // when it began, however long it is held, and one not taken leaves the focus where it was: on an
-    // account, the next key would choose it.
-    let quiet = clock() + CHOICE_WAIT;
-    let refused = false;
+    // second, so none is taken until the list has been in front of its person for CHOICE_WAIT with no
+    // click on it. A press, of a pointer or a key, counts from when it began on that account, however
+    // long it is held, and one not taken leaves the focus where it was: on an account, the next key
+    // would choose it.
+    this.choiceAt = clock() + CHOICE_WAIT;
     const button = (words, accept, account = null) => {
       const b = document.createElement("button");
+      let began = null;
       b.type = "button";
       b.textContent = words;
       if (account !== null) {
         b.addEventListener("pointerdown", () => {
-          refused = clock() < quiet;
+          began = clock();
         });
         b.addEventListener("mousedown", (ev) => {
-          if (refused) {
+          if ((began ?? clock()) < this.choiceAt) {
             ev.preventDefault();
           }
         });
-        b.addEventListener("keydown", () => {
-          refused = false;
+        b.addEventListener("keydown", (ev) => {
+          began = ev.repeat ? began : clock();
         });
       }
       b.addEventListener("click", () => {
-        if (account !== null && (refused || clock() < quiet)) {
-          quiet = clock() + CHOICE_WAIT;
+        const from = began ?? clock();
+        began = null;
+        if (account !== null && from < this.choiceAt) {
+          this.choiceAt = clock() + CHOICE_WAIT;
           return;
         }
         this.answer(dialog, accept, account);
@@ -543,6 +549,10 @@ export class LiveView {
       field.readOnly = !this.held;
     }
     for (const b of this.dialogAccounts.children) {
+      // GIVEN THE INPUT UNDER A CLICK, a person has seen nothing to choose yet either.
+      if (b.disabled && this.held) {
+        this.choiceAt = clock() + CHOICE_WAIT;
+      }
       b.disabled = !this.held;
     }
     if (!this.dialog) {
@@ -550,7 +560,7 @@ export class LiveView {
     }
     if (this.held && !this.astray && document.activeElement !== this.pagesSelect) {
       const last = this.dialogButtons.children[this.dialogButtons.children.length - 1];
-      (this.dialog.signin ? this.dialogUser : this.dialog.text === null ? last : this.dialogText).focus();
+      (this.dialog.signin ? this.dialogUser : this.dialog.text === null ? last : this.dialogText).focus({ preventScroll: true });
     } else if (!this.held) {
       this.dialogText.value = this.dialog.text ?? "";
       this.dialogUser.value = "";
