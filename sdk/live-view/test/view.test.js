@@ -1215,6 +1215,16 @@ test("a click meant for the page chooses no account that opened under it", () =>
   next.dispatch("click");
   assert.equal(sent().length, 2);
 
+  // A PRESS NOT TAKEN IS OVER: a click of no press, as assistive technology makes one, is judged alone.
+  view.onMessage(ask({ page: "p", id: 14, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
+  const last = view.dialogAccounts.children[0];
+  last.dispatch("pointerdown");
+  last.dispatch("click");
+  assert.equal(sent().length, 2);
+  tick(600);
+  last.dispatch("click");
+  assert.equal(sent().length, 3);
+
   view.onMessage(ask({ page: "p", id: 11, type: "accounts", url: "https://a.example/", message: "Sign in", text: "", accounts: [] }));
   assert.match(view.dialogMessage.textContent, /None of the accounts can be shown here\.$/);
 });
