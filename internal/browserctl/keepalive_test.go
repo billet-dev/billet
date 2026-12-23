@@ -10,9 +10,11 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/appevent"
+	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/guestbrowser"
+	"github.com/billet-dev/billet/internal/idlestop"
 	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
@@ -302,7 +304,7 @@ func TestAKeepAliveProbeThatNeverAnswersEndsUnknown(t *testing.T) {
 // for release by then, and the pass hands their release to its host workers beside the
 // keep-alive's firing (#1597), so whether they still stand when the slot fires would be a race
 // the tests do not mean to stage. In a deployment either answer is right.
-func outlastSlots(t *testing.T, h *contextHarness) {
+func outlastSlots(t *testing.T, h *contextHarness, opts ...Option) {
 	t.Helper()
 
 	cfg := &config.BrowsersConfig{GoldenImages: []string{image}, StartTimeout: "24h", Lifetime: "24h",
@@ -310,8 +312,8 @@ func outlastSlots(t *testing.T, h *contextHarness) {
 		Contexts: &config.BrowserContextsConfig{Store: config.BrowserContextStore{Directory: "/unused"},
 			SaveTimeout: "2m", KeepAlive: &config.BrowserKeepAliveConfig{}}}
 
-	c, err := New(h.a, h.wire, cfg, nil, WithClock(h.clock), WithAbsence(time.Minute, 2*time.Minute),
-		WithProfiles(h.profiles))
+	c, err := New(h.a, h.wire, cfg, nil, append(opts, WithClock(h.clock), WithAbsence(time.Minute, 2*time.Minute),
+		WithProfiles(h.profiles))...)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -604,5 +606,214 @@ func TestAKeepAlivesSlotsAreSharedWhereAskedFor(t *testing.T) {
 	late, run := h.keepAlive(t)
 	if want := sharedSlot(h.context.ID, h.clock(), every, within); run == nil || !late.NextAt.Equal(want) {
 		t.Errorf("an overdue slot ran %+v and the next is %s, want %s", run, late.NextAt, want)
+	}
+}
+
+// crowd is n contexts of one application, each READY and kept alive every 6 hours, on a controller
+// whose slots are shared, whose host has room for four sessions.
+func crowd(t *testing.T, n int) (*contextHarness, []string) {
+	t.Helper()
+
+	h := newKeepAliveHarness(t, WithSharedSlots(10*time.Minute))
+	if err := h.c.ClearKeepAlive(t.Context(), h.app.ID, h.context.ID); err != nil {
+		t.Fatalf("ClearKeepAlive: %v", err)
+	}
+
+	// AN HOUR BEFORE THE SHARED SLOTS, which fall within ten minutes of 18:00.
+	h.advance(5 * time.Hour)
+
+	quotas := application.Quotas{Contexts: 100, ConcurrentSessions: 100, SessionsPerMinute: 100}
+
+	app, err := h.a.CreateApplication(t.Context(), alloc.NewApplication{Name: "crowd",
+		Owner:  alloc.ApplicationOwner{ID: 4242, Login: "acme", Type: "Organization"},
+		Quotas: quotas, Ceilings: quotas, By: "operator ops"})
+	if err != nil {
+		t.Fatalf("CreateApplication: %v", err)
+	}
+
+	h.app = app
+
+	var ids []string
+
+	for i := range n {
+		made, err := h.a.CreateBrowserContext(t.Context(), alloc.BrowserContextRequest{ApplicationID: app.ID,
+			ExternalID: fmt.Sprintf("user-%d", i), Chosen: h.context.Chosen})
+		if err != nil {
+			t.Fatalf("CreateBrowserContext: %v", err)
+		}
+
+		s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: app.ID, ContextID: made.ID, Persist: true})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		h.pass(t)
+
+		if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+			t.Fatalf("Release: %v", err)
+		}
+
+		h.pass(t)
+
+		if _, err := h.c.SetKeepAlive(t.Context(), KeepAliveRequest{ApplicationID: app.ID, ContextID: made.ID,
+			Every: 6 * time.Hour, Probe: keepAliveProbe, By: "application test"}); err != nil {
+			t.Fatalf("SetKeepAlive: %v", err)
+		}
+
+		ids = append(ids, made.ID)
+	}
+
+	return h, ids
+}
+
+// MORE CONTEXTS DUE ON ONE WAKE THAN THE HOST HAS ROOM FOR RUN IN TURN: every one runs once, none is
+// skipped, one whose probe never answers costs no other its slot, and the idle judge never lets
+// the host stop before the last has run.
+func TestContextsSharingAWakeRunInTurn(t *testing.T) {
+	t.Parallel()
+
+	const contexts, room, step = 50, 4, 30 * time.Second
+
+	h, ids := crowd(t, contexts)
+
+	// ONE CONTEXT'S PROBE FAILS, every time it is asked.
+	failing := ids[contexts/2]
+
+	h.wire.mu.Lock()
+	h.wire.answer[nodeapi.CommandBrowserProbe] = func(c nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+		if s, err := h.a.BrowserSession(t.Context(), c.Browser.Session); err != nil || s.ContextID == failing {
+			return nodeapi.CommandResult{Error: "it did not answer"}
+		}
+
+		return probedAs(browser.SignInSignedIn, "")(c)
+	}
+	h.wire.mu.Unlock()
+
+	// ALL DUE AT ONCE, the worst a shared wake brings: past every offset.
+	h.advance(time.Hour + 10*time.Minute)
+
+	// first is each context's first run that ended: the failing one's own retry, later, may meet a full
+	// host and back off, which is no other's business.
+	began, most, first := h.clock(), 0, map[string]*browser.KeepAliveRun{}
+
+	for {
+		// THE FAILING PROBE IS WHAT A PASS MAY MEET, and nothing else.
+		if err := h.passed(t); err != nil && !strings.Contains(err.Error(), "it did not answer") {
+			t.Fatalf("a pass: %v", err)
+		}
+
+		f, err := h.a.IdleLedger(t.Context())
+		if err != nil {
+			t.Fatalf("IdleLedger: %v", err)
+		}
+
+		most = max(most, f.OpenSessions)
+
+		for _, id := range ids {
+			_, run, err := h.c.KeepAliveOf(t.Context(), h.app.ID, id)
+			if err != nil {
+				t.Fatalf("KeepAliveOf: %v", err)
+			}
+
+			if run != nil && !run.EndedAt.IsZero() && first[id] == nil {
+				first[id] = run
+			}
+		}
+
+		left := len(ids) - len(first)
+		if left == 0 {
+			break
+		}
+
+		// WHAT KEEPS THE HOST UP: an open session, or a slot due too soon to stop for.
+		if f.OpenSessions == 0 && f.NextKeepAlive.Sub(h.clock()) >= idlestop.StartupLead+idlestop.MinWakeLead {
+			t.Fatalf("%s in, %d contexts have not run and nothing keeps the host up; the next slot is %s", h.clock().Sub(began),
+				left, f.NextKeepAlive)
+		}
+
+		if h.clock().Sub(began) > turnWait {
+			t.Fatalf("%d contexts have not run after %s", left, turnWait)
+		}
+
+		h.advance(step)
+	}
+
+	t.Logf("%d contexts, room for %d: %s", contexts, most, h.clock().Sub(began))
+
+	if most != room {
+		t.Errorf("at most %d sessions ran at once, want the host's %d: the test does not crowd it", most, room)
+	}
+
+	for _, id := range ids {
+		run := first[id]
+
+		k, _, err := h.c.KeepAliveOf(t.Context(), h.app.ID, id)
+		if err != nil {
+			t.Fatalf("KeepAliveOf: %v", err)
+		}
+
+		if run.SessionID == "" || run.Slot.After(began) {
+			t.Errorf("context %s ran %+v, want its shared slot run by a session", id, run)
+		}
+
+		if want := browser.SignInSignedIn; id != failing && run.Answer != want {
+			t.Errorf("context %s answered %q, want %q", id, run.Answer, want)
+		}
+
+		if id != failing && !k.NextAt.Equal(run.Slot.Add(6*time.Hour)) {
+			t.Errorf("context %s's next slot is %s, want an interval past %s", id, k.NextAt, run.Slot)
+		}
+	}
+}
+
+// A SLOT WAITS ITS TURN FOR AN HOUR AND NO LONGER, and only once: crowded for good, it is skipped and
+// backs off, so it does not hold its host up; and one with no golden to run never waits.
+func TestASlotWaitsItsTurnForAnHourAtMost(t *testing.T) {
+	t.Parallel()
+
+	h := newKeepAliveHarness(t, WithSharedSlots(10*time.Minute))
+	outlastSlots(t, h, WithSharedSlots(10*time.Minute))
+
+	for range 3 {
+		if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	}
+
+	k, _ := h.keepAlive(t)
+	h.advance(k.NextAt.Sub(h.clock()) + time.Hour - time.Second)
+	h.pass(t)
+
+	if waiting, _ := h.keepAlive(t); !waiting.NextAt.Equal(k.NextAt) || waiting.Attempts != 0 {
+		t.Fatalf("within the hour the slot is %+v, want it still due at %s", waiting, k.NextAt)
+	}
+
+	h.advance(time.Second)
+	h.pass(t)
+
+	skipped, run := h.keepAlive(t)
+	if run == nil || run.Reason != browser.RunQuota || skipped.Attempts != 1 ||
+		skipped.NextAt.Before(h.clock().Add(browser.RetryAfter(0, k.Every))) {
+		t.Fatalf("after the hour the slot ran %+v and is %+v, want it skipped to its back-off", run, skipped)
+	}
+
+	// ITS SECOND TRY WAITS FOR NOTHING.
+	h.advance(skipped.NextAt.Sub(h.clock()))
+	h.pass(t)
+
+	if again, _ := h.keepAlive(t); again.Attempts != 2 || !again.NextAt.After(h.clock()) {
+		t.Errorf("its second try left it %+v, want it skipped at once", again)
+	}
+
+	// THE HOUR OF A SLOT OVERDUE SINCE BEFORE THIS CONTROLLER IS FROM ITS START.
+	c := &Controller{Requests: &Requests{now: h.clock, shareSlots: time.Minute}, began: h.clock()}
+	old := browser.KeepAlive{NextAt: h.clock().Add(-24 * time.Hour)}
+
+	if !c.waitsItsTurn(old, browser.RunNoCapacity, alloc.ErrNoCapacity) {
+		t.Error("a slot overdue since before the controller began does not wait its turn")
+	}
+
+	if c.waitsItsTurn(old, browser.RunNoCapacity, fmt.Errorf("%w: %w", ErrNoGolden, alloc.ErrNoCapacity)) {
+		t.Error("a slot with no golden to run waits its turn")
 	}
 }

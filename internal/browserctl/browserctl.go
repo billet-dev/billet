@@ -536,6 +536,9 @@ type Controller struct {
 	wire  workspacectl.Wire
 	log   *slog.Logger
 	every time.Duration
+	// began is when this controller was built, from which a slot overdue since before it waits its
+	// turn (turnWait).
+	began time.Time
 	// deny is the operator's deny list every session's start carries (#1469).
 	deny []string
 	// egressProbe is the edge's probe URL a start carries (#1565), empty for none.
@@ -605,7 +608,7 @@ func New(a *alloc.Allocator, wire workspacectl.Wire, cfg *config.BrowsersConfig,
 	return &Controller{
 		Requests: &Requests{alloc: a, cfg: cfg, now: o.now, kick: o.kick, profiles: o.profiles,
 			shareSlots: o.shareSlots},
-		computes: computes, wire: wire, log: log, every: o.every, deny: o.deny, egressProbe: o.egressProbe,
+		computes: computes, wire: wire, log: log, every: o.every, began: o.now(), deny: o.deny, egressProbe: o.egressProbe,
 		busy:         map[string]bool{},
 		busySessions: map[string]bool{}, startingOn: map[string]int{}, startsPerHost: StartsPerHost,
 		pushed:   map[string]nodeapi.BrowserProfile{},

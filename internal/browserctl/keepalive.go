@@ -137,6 +137,30 @@ func jitter(window time.Duration) time.Duration {
 // keepAlivesAPass bounds the slots one pass fires.
 const keepAlivesAPass = 16
 
+// turnWait is how long a slot due on a shared wake waits in its place for room or a quota, before
+// it is skipped and tried again after its back-off as any crowded slot is.
+const turnWait = time.Hour
+
+// waitsItsTurn says a due slot nothing could run now stays due, where contexts share a wake
+// (WithSharedSlots): one wake makes them all due at once, more than its host may have room for, so
+// they run in turn, the most overdue first, and a due slot is what keeps the host up until the last
+// of them has started. It is for room or a quota others give back, never for want of a golden; and
+// for the slot's first try alone, since one that has waited and been skipped may be one no host
+// ever has room for, which must not hold the host up for good.
+func (c *Controller) waitsItsTurn(k browser.KeepAlive, reason browser.RunReason, err error) bool {
+	if c.shareSlots <= 0 || k.Attempts > 0 || errors.Is(err, ErrNoGolden) ||
+		(reason != browser.RunNoCapacity && reason != browser.RunQuota) {
+		return false
+	}
+
+	since := k.NextAt
+	if since.Before(c.began) {
+		since = c.began
+	}
+
+	return c.now().Before(since.Add(turnWait))
+}
+
 // fireKeepAlives fires the keep-alives that are due, at most keepAlivesAPass a pass, and
 // answers what it could not read or record; a slot left due is asked again next pass.
 func (c *Controller) fireKeepAlives(ctx context.Context) error {
@@ -224,6 +248,11 @@ func (c *Controller) fire(ctx context.Context, k browser.KeepAlive, set config.K
 	}
 
 	reason := skipReason(err)
+	if c.waitsItsTurn(k, reason, err) {
+		c.log.Debug("a browser context's keep-alive waits its turn", "context", k.ContextID, "reason", reason)
+
+		return nil
+	}
 
 	switch reason {
 	case browser.RunNoCapacity, browser.RunQuota:
