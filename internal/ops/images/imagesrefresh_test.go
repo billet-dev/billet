@@ -3,6 +3,7 @@ package images
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -43,7 +44,7 @@ type fakeRefreshStore struct {
 func (s fakeRefreshStore) Probing(ctx context.Context, image, generation string) (ceph.Probed, error) {
 	s.read(ctx)
 
-	return ceph.Probed{Image: image, Generation: generation}, nil
+	return ceph.Probed{Image: image, Generation: generation, Snapshot: probedSnapshot}, nil
 }
 
 func (s fakeRefreshStore) ForgiveVerification(ctx context.Context, probed ceph.Probed) error {
@@ -639,6 +640,9 @@ func TestWhatIsOwedAVerificationThatIsNotPaid(t *testing.T) {
 	}
 }
 
+// probedSnapshot is the id fakeDebts reads every generation's snapshot as.
+const probedSnapshot = 7
+
 // fakeDebts records what it was asked to forget.
 type fakeDebts struct {
 	forgiven []string
@@ -647,12 +651,18 @@ type fakeDebts struct {
 }
 
 func (f *fakeDebts) Probing(_ context.Context, image, generation string) (ceph.Probed, error) {
-	return ceph.Probed{Image: image, Generation: generation, Withdrawal: f.withdrawal}, nil
+	return ceph.Probed{Image: image, Generation: generation, Snapshot: probedSnapshot, Withdrawal: f.withdrawal}, nil
 }
 
 func (f *fakeDebts) ForgiveVerification(ctx context.Context, probed ceph.Probed) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+
+	// THE READING ITSELF, or a name used again since would be settled (#2497).
+	if probed.Snapshot != probedSnapshot {
+		return fmt.Errorf("settled snapshot %d of %s, want the %d that was probed", probed.Snapshot, probed.Generation,
+			probedSnapshot)
 	}
 
 	f.forgiven = append(f.forgiven, probed.Image+"@"+probed.Generation)
@@ -674,7 +684,7 @@ func stageDebts(t *testing.T, debts *fakeDebts) {
 func TestOnlyTheImagesOwnFailureSettlesItsVerification(t *testing.T) {
 	const exact = "ubuntu-2404-x64@g20260902120000"
 
-	probed := ceph.Probed{Image: "ubuntu-2404-x64", Generation: "g20260902120000"}
+	probed := ceph.Probed{Image: "ubuntu-2404-x64", Generation: "g20260902120000", Snapshot: probedSnapshot}
 	open := openVerificationDebts
 	t.Cleanup(func() { openVerificationDebts = open })
 
