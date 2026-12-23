@@ -5314,6 +5314,8 @@ export interface operations {
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
+                    /** @description How many whole seconds to wait before asking again, rounded up; sent only where the refusal can tell. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {

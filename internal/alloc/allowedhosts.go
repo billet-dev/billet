@@ -36,10 +36,11 @@ var ErrSessionTooLong = errors.New("alloc: no host that could run this session l
 var ErrAllowedHostsNotEnforced = errors.New("alloc: no host that runs browser sessions enforces a list of " +
 	"allowed hosts")
 
-// ErrBrowserHostStarting is a listed session where no host says it runs browser sessions yet but
-// a host whose compute is browser sessions alone (lambda-microvm, dev-docker) is live, enforces a
-// list and has not yet said it can start one, as it does once its gateway and its backend answer
-// (#2279): a wait, which it wraps with ErrNoCapacity, never ErrAllowedHostsNotEnforced, since that
+// ErrBrowserHostStarting is a listed session where no host that takes sessions now enforces a list but
+// one will: a host whose compute is browser sessions alone (lambda-microvm, dev-docker) is live,
+// enforces a list and has not yet said it can start one, as it does once its gateway and its backend
+// answer (#2279), or one that said it runs them is not in contact, as none is until it registers
+// with a control plane that has just started (#2256), or is held out of placement: a wait, which it wraps with ErrNoCapacity, never ErrAllowedHostsNotEnforced, since that
 // host's next registration changes the answer.
 var ErrBrowserHostStarting = errors.New("alloc: the host that would run this session has not yet said it runs " +
 	"browser sessions")
@@ -316,7 +317,8 @@ func fitsBackendLife(provider config.ProviderKind, req BrowserSessionRequest) bo
 // allowedHostsEnforcedTx says whether any live host that runs browser sessions, at a site that
 // offers them, enforces a list of allowed hosts (BrowserHostsWireVersion), whatever room it has;
 // and, where none does, whether a live one that enforces lists and whose compute is browser
-// sessions alone has not yet said it runs them, which it does once it has started (#2279).
+// sessions alone has not yet said it runs them, which it does once it has started (#2279), or one
+// that said so takes none now (enforcingHostAwayTx).
 func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (listEnforced, error) {
 	var out listEnforced
 
@@ -347,5 +349,26 @@ func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (lis
 		}
 	}
 
-	return out, nil
+	if !out.starting {
+		out.starting, err = a.enforcingHostAwayTx(ctx, tx, func(ledgerdb.ListBrowserHostsNotPlaceableRow) bool { return true })
+	}
+
+	return out, err
+}
+
+// enforcingHostAwayTx says whether a host that last said it runs browser sessions, enforces a list,
+// is at a site that offers them and is one could admits takes no session now: not in contact, draining
+// or cordoned. NOT IN CONTACT IS NOT NOT ENFORCED: only its return can say it no longer does.
+func (a *Allocator) enforcingHostAwayTx(ctx context.Context, tx querier,
+	could func(ledgerdb.ListBrowserHostsNotPlaceableRow) bool,
+) (bool, error) {
+	away, err := state.ReadQueries(tx).ListBrowserHostsNotPlaceable(ctx)
+	if err != nil {
+		return false, fmt.Errorf("alloc: list the hosts that run browser sessions and take none now: %w", err)
+	}
+
+	return slices.ContainsFunc(away, func(n ledgerdb.ListBrowserHostsNotPlaceableRow) bool {
+		return n.WireVersion >= BrowserHostsWireVersion && a.enforces(config.ProviderKind(n.Provider)) &&
+			a.browserSiteOffered(n.Site) && could(n)
+	}), nil
 }

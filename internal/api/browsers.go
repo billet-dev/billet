@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"time"
 
 	"github.com/billet-dev/billet/internal/api/apiwire"
@@ -238,8 +239,8 @@ func browserRoutes() []Route {
 			Summary:  "Record a browser session for the application; the control plane starts it",
 			Response: BrowserSessionResponse{}, Status: http.StatusCreated, Request: StartBrowserSessionRequest{},
 			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests,
-				http.StatusNotImplemented}, ApplicationKey: true,
-			RetryAfter: []int{http.StatusConflict, http.StatusTooManyRequests}},
+				http.StatusNotImplemented, http.StatusServiceUnavailable}, ApplicationKey: true,
+			RetryAfter: []int{http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable}},
 		{Method: http.MethodGet, Pattern: "/api/v1/browser/sessions", OperationID: "listBrowserSessions",
 			Summary: "The application's browser sessions, newest first", Response: BrowserSessionList{},
 			Parameters: []Parameter{{Name: "all", Description: "true includes released and failed sessions"}},
@@ -273,12 +274,17 @@ var (
 			"guest kernel or CPU than every host that runs sessions has now; an operator rebuilds them with " +
 			"`billet workspaces goldens build`"}
 	refuseBrowserHostStarting = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
-		"the host that runs this deployment's browser sessions is starting and has not yet said it can run one; " +
-			"try again"}
+		"the host that runs this deployment's browser sessions is starting, or away, and has not yet said it can " +
+			"run one; try again"}
 	refuseAllowedHostsNotEnforced = &Refusal{http.StatusNotImplemented, CodeNotOffered,
 		"a session with a list of allowed hosts is not offered: no host that could run its browser golden " +
 			"enforces one; asking again will not change that until such a host is upgraded or can run it"}
 )
+
+// browserRetrySeconds is how long a start refused for want of a host or of room is told to wait. A host
+// that stopped when idle takes a session about 40 s after its wake (measured 2026-12-19), of which the
+// control plane answers for the last part alone, so a longer wait would be mostly waste.
+const browserRetrySeconds = 5
 
 // browserRoute is a browser session route: offered only where sessions run, to an
 // application's key carrying browser:sessions.
@@ -401,7 +407,15 @@ func (a *API) startBrowserSession(w http.ResponseWriter, r *http.Request, g *web
 
 		return
 	case err != nil:
-		a.writeRefusal(w, browserRefusal(err))
+		refused := browserRefusal(err)
+
+		// WHAT TIME ALONE MAY MEND SAYS WHEN TO ASK AGAIN: a host that is starting, or room. Another
+		// 503 is a read that failed, or a list only a person mends.
+		if refused == refuseBrowserHostStarting || refused == refuseNoBrowserRoom {
+			w.Header().Set("Retry-After", strconv.Itoa(browserRetrySeconds))
+		}
+
+		a.writeRefusal(w, refused)
 
 		return
 	}

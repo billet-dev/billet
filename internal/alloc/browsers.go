@@ -328,6 +328,17 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 				req.Lifetime, LambdaMicroVMSessionLife, config.ProviderLambdaMicroVM)
 		}
 
+		if !ok && hosts != nil && !enforcing && !starting {
+			// OR ONE THAT RUNS THEM AND TAKES NONE NOW, whose fingerprint is asked when it is back.
+			starting, err = a.enforcingHostAwayTx(ctx, tx, func(n ledgerdb.ListBrowserHostsNotPlaceableRow) bool {
+				return config.ProviderKind(n.Provider) == golden.Provider && n.GoldenStore == golden.StoreID &&
+					(golden.Shared || present[n.Name])
+			})
+			if err != nil {
+				return err
+			}
+		}
+
 		if !ok && hosts != nil && !enforcing && starting {
 			return fmt.Errorf("%w for a listed browser session of golden %s: %w", ErrNoCapacity, golden.ID,
 				ErrBrowserHostStarting)

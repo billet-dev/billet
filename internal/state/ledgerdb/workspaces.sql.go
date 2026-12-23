@@ -472,6 +472,53 @@ func (q *Queries) InvalidateWorkspaceGenerations(ctx context.Context, arg Invali
 	return result.RowsAffected()
 }
 
+const listBrowserHostsNotPlaceable = `-- name: ListBrowserHostsNotPlaceable :many
+SELECT name, provider, site, wire_version, golden_store
+  FROM nodes
+ WHERE decommissioned_at = '' AND runs_browsers = 1 AND (live = 0 OR drained = 1)
+ ORDER BY name
+`
+
+type ListBrowserHostsNotPlaceableRow struct {
+	Name        string
+	Provider    string
+	Site        string
+	WireVersion int64
+	GoldenStore string
+}
+
+// Every host not decommissioned that last said it runs browser sessions and takes none now, with what
+// decides whether it would run one with a list: a control plane that has just started has heard from
+// no host yet, so each it knows is here until it registers again (#2256).
+func (q *Queries) ListBrowserHostsNotPlaceable(ctx context.Context) ([]ListBrowserHostsNotPlaceableRow, error) {
+	rows, err := q.db.QueryContext(ctx, listBrowserHostsNotPlaceable)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListBrowserHostsNotPlaceableRow
+	for rows.Next() {
+		var i ListBrowserHostsNotPlaceableRow
+		if err := rows.Scan(
+			&i.Name,
+			&i.Provider,
+			&i.Site,
+			&i.WireVersion,
+			&i.GoldenStore,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCordonedWorkspaceNodes = `-- name: ListCordonedWorkspaceNodes :many
 SELECT name, provider, site, total_vcpu, total_memory, wire_version, architectures,
        runs_workspaces, builds_goldens, golden_store, suspends_workspaces, runs_browsers,
