@@ -276,6 +276,70 @@ func TestASlotOverdueAtAStartIsCountedOnce(t *testing.T) {
 	}
 }
 
+// A LEDGER THAT REFUSES ANY PART OF A FINDING RECORDS NONE OF IT (#2256): a wake answered as recorded
+// has its message deleted, and slots passed over are never counted again, so whichever table cannot be
+// read or written, both are errors, nothing is owed, and each is found once when it can.
+func TestAFindingTheLedgerRefusesIsFoundAgain(t *testing.T) {
+	f := newKeepAliveFixture(t)
+	ctx := t.Context()
+
+	if _, err := f.a.RecordLateKeepAlives(ctx, f.clock.Now().Add(-time.Hour), time.Minute, nil); err != nil {
+		t.Fatalf("RecordLateKeepAlives: %v", err)
+	}
+
+	f.set(t, f.readyContext(t, "waiting"))
+	f.clock.advance(time.Hour)
+
+	upto := f.clock.Now()
+	owed := []AlertNotice{{Destination: "oncall", Payload: []byte(`{}`)}}
+	notices := func(IdleMissed) ([]AlertNotice, error) { return owed, nil }
+
+	for table, both := range map[string]bool{"idle_missed": true, "idle_stop": true, "alert_outbox": true,
+		"idle_missed_reads": false, "browser_keepalive_schedules": false, "browser_keepalive_runs": false} {
+		execRaw(t, f.a, `ALTER TABLE `+table+` RENAME TO out_of_reach`)
+
+		if _, err := f.a.RecordLateKeepAlives(ctx, upto, time.Minute, notices); err == nil {
+			t.Errorf("with %s out of reach, slots were counted", table)
+		}
+
+		if both {
+			if recorded, err := f.a.RecordFailedWake(ctx, "dev-wake-1", time.Time{}, "", owed); err == nil || recorded {
+				t.Errorf("with %s out of reach, a wake was answered %t, %v", table, recorded, err)
+			}
+		}
+
+		execRaw(t, f.a, `ALTER TABLE out_of_reach RENAME TO `+table)
+
+		if m, n := missedOf(t, f.a).Missed, owedTo(t, f.a, "oncall"); len(m) != 0 || len(n) != 0 {
+			t.Fatalf("with %s out of reach, recorded %+v and owed %+v", table, m, n)
+		}
+	}
+
+	// HOW FAR SLOTS WERE COUNTED, UNREAD, IS NOT NEVER COUNTED, which would pass them all over: here only
+	// the read fails, and the mark could still be written.
+	execRaw(t, f.a, `ALTER TABLE idle_missed_reads RENAME COLUMN queue_failed_at TO out_of_reach`)
+
+	if _, err := f.a.RecordLateKeepAlives(ctx, upto, time.Minute, notices); err == nil {
+		t.Error("with how far slots were counted unread, slots were counted")
+	}
+
+	execRaw(t, f.a, `ALTER TABLE idle_missed_reads RENAME COLUMN out_of_reach TO queue_failed_at`)
+
+	for range 2 {
+		if _, err := f.a.RecordLateKeepAlives(ctx, upto, time.Minute, notices); err != nil {
+			t.Fatalf("RecordLateKeepAlives: %v", err)
+		}
+
+		if _, err := f.a.RecordFailedWake(ctx, "dev-wake-1", time.Time{}, "", owed); err != nil {
+			t.Fatalf("RecordFailedWake: %v", err)
+		}
+	}
+
+	if m, n := missedOf(t, f.a).Missed, owedTo(t, f.a, "oncall"); len(m) != 2 || len(n) != 2 {
+		t.Errorf("recorded %+v and owed %+v, not each once", m, n)
+	}
+}
+
 // A SLOT AN EARLIER PROCESS FIRED LATE AND NEVER COUNTED is counted by the next, from the lateness
 // that counts and once; and a firing whose time cannot be read is an error, never one on time.
 func TestASlotFiredLateBeforeThisStartIsCounted(t *testing.T) {
