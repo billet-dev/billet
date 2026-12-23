@@ -565,7 +565,8 @@ export class Arm {
   // focus is the page's report of the field it has in focus, by its kind ("" for none),
   // on doc at now: "show" to mirror it, "end" to end the arm, or "" for nothing. word is
   // what an engine that counts touches says besides (#1347), null from one before it:
-  // touches, how many had ended and settled when the focus was read; inside, whether the
+  // touches, how many had ended and settled when the focus was read; dropped, the last of them
+  // the page never had the end of (#2504), 0 for none; inside, whether the
   // tap landed on the field or its label; and fills, whether the platform would fill it.
   // A TAP IS JUDGED BY THE FIRST REPORT NEWER THAN IT, and by none before: where a field was
   // then may be scrolled away. The field the tap landed on is shown, and any other but one
@@ -575,6 +576,12 @@ export class Arm {
   // takes the first one's place.
   focus(kind, doc, now, word = null) {
     const s = this.state;
+    // THE PAGE NEVER HAD THE TAP, or had a later touch dropped before it was answered: whatever is
+    // focused is no answer to it, in any document, since the count is this view's and not a document's.
+    if (s && word && s.after !== null && !s.judged && word.touches >= s.after && word.dropped >= s.after) {
+      this.state = null;
+      return "end";
+    }
     if (!s || !this.holds(doc)) {
       return "";
     }

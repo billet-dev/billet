@@ -77,6 +77,9 @@ type cdpCaller interface {
 	CallIf(ctx context.Context, still func() bool, session, method string, params, result any) error
 }
 
+// errCDPRefused is a command Chrome answered with a refusal, and did not act on.
+var errCDPRefused = errors.New("refused")
+
 // errCDPNotSent is a command not written because what it was for no longer held.
 var errCDPNotSent = errors.New("guestbrowser: a CDP command was not sent: what it was for had changed")
 
@@ -227,10 +230,13 @@ func readNUL(br *bufio.Reader, limit int) ([]byte, error) {
 }
 
 func (c *cdpConn) reply(id int64, m cdpMessage) {
+	// GIVEN UNDER THE LOCK ITS WAITER IS TAKEN OUT UNDER, so a wait that ends finds the answer or was there to be
+	// taken out itself, never neither. The channel has room for the one answer it is ever given.
 	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	ch := c.waits[id]
 	delete(c.waits, id)
-	c.mu.Unlock()
 
 	if ch == nil {
 		return
@@ -349,14 +355,13 @@ func (c *cdpConn) CallIf(ctx context.Context, still func() bool, session, method
 		return errCDPClosed
 	}
 
-	select {
-	case r, ok := <-ch:
+	answered := func(r cdpReply, ok bool) error {
 		if !ok {
 			return errCDPClosed
 		}
 
 		if r.failed {
-			return fmt.Errorf("guestbrowser: CDP %s refused (code %d)", method, r.code)
+			return fmt.Errorf("guestbrowser: CDP %s %w (code %d)", method, errCDPRefused, r.code)
 		}
 
 		if result == nil || len(r.result) == 0 {
@@ -368,10 +373,21 @@ func (c *cdpConn) CallIf(ctx context.Context, still func() bool, session, method
 		}
 
 		return nil
+	}
+
+	select {
+	case r, ok := <-ch:
+		return answered(r, ok)
 	case <-ctx.Done():
 		c.forget(id)
 
-		return ctx.Err()
+		// AN ANSWER ALREADY HERE is what became of the call, whatever ended the wait with it.
+		select {
+		case r, ok := <-ch:
+			return answered(r, ok)
+		default:
+			return ctx.Err()
+		}
 	}
 }
 
