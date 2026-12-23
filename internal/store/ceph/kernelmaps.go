@@ -358,6 +358,15 @@ func (c *Client) SweepKernelMappings(ctx context.Context) (MappingReport, error)
 			continue
 		}
 
+		// BY THE KERNEL'S OWN TABLE TOO, since rbd's listing leaves out a device it could not read, another
+		// cluster's of this very name among them (#2394).
+		if _, err := c.clusterMapped(ctx, m.Pool, m.Name, "-"); err != nil {
+			m.State, m.Err = MappingUnknown, err
+			failures = append(failures, err)
+
+			continue
+		}
+
 		// AND AGAIN AFTER THE READ, the last moment before the unmap is detached
 		// from the pass: a stop that came during it must not see a new one start.
 		if err := ctx.Err(); err != nil {

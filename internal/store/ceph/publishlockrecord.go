@@ -159,7 +159,7 @@ func (c *Client) unmapDeadHeads(ctx context.Context, wrote []string) error {
 
 	// PROVED BY THE KERNEL'S OWN TABLE, since rbd's listing leaves out a device it could not read.
 	for _, image := range wrote {
-		heads, err := c.kernelHeads(c.cfg.ImagePool, image)
+		heads, err := c.kernelMapped(c.cfg.ImagePool, image, "-")
 		if err != nil {
 			return fmt.Errorf("ceph: could not tell whether a dead publisher's head is still mapped: %w", err)
 		}

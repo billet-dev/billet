@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/billet-dev/billet/internal/config"
@@ -678,15 +677,10 @@ func (c *Client) mappedFrom(id string) (string, error) {
 	}
 
 	devices := filepath.Join(cmp.Or(c.sysfs, "/sys"), "bus", "rbd", "devices")
-	device := filepath.Join(devices, id)
 
-	raw, err := read(filepath.Join(device, "cluster_fsid"))
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENODEV) {
-		// GONE ONLY FROM A TABLE THAT IS THERE: with none to read, nothing says which cluster a listed device is of.
-		_, tableErr := os.Stat(devices)
-		if _, statErr := os.Stat(device); tableErr == nil && errors.Is(statErr, os.ErrNotExist) {
-			return "", fmt.Errorf("%w: %s: %w", errMappingGone, id, err)
-		}
+	raw, err := read(filepath.Join(devices, id, "cluster_fsid"))
+	if deviceGone(devices, id, err) {
+		return "", fmt.Errorf("%w: %s: %w", errMappingGone, id, err)
 	}
 
 	if err != nil {

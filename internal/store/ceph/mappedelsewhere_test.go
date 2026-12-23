@@ -30,25 +30,33 @@ func hostTable(t *testing.T, pool, name string, from map[string]string) string {
 	sysfs := t.TempDir()
 
 	for id, fsid := range from {
-		dir := deviceDir(sysfs, id)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		attrs := map[string]string{"pool": pool, "pool_ns": "", "name": name, "current_snap": "-",
-			"client_id": "client42", "image_id": "d1d1"}
-		if fsid != "" {
-			attrs["cluster_fsid"] = fsid
-		}
-
-		for attr, value := range attrs {
-			if err := os.WriteFile(filepath.Join(dir, attr), []byte(value+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
+		addMapping(t, sysfs, id, pool, name, fsid)
 	}
 
 	return sysfs
+}
+
+// addMapping puts device id in the kernel table under sysfs, a mapping of pool/name's head from fsid, or, with "",
+// from a cluster it does not name.
+func addMapping(t *testing.T, sysfs, id, pool, name, fsid string) {
+	t.Helper()
+
+	dir := deviceDir(sysfs, id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	attrs := map[string]string{"pool": pool, "pool_ns": "", "name": name, "current_snap": "-", "client_id": "client42",
+		"image_id": "d1d1"}
+	if fsid != "" {
+		attrs["cluster_fsid"] = fsid
+	}
+
+	for attr, value := range attrs {
+		if err := os.WriteFile(filepath.Join(dir, attr), []byte(value+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func deviceDir(sysfs, id string) string { return filepath.Join(sysfs, "bus", "rbd", "devices", id) }
@@ -335,5 +343,82 @@ func TestAnUnmapByNameRefusesANameAnotherClusterMaps(t *testing.T) {
 				t.Errorf("answered %v, want it refused naming the other cluster", err)
 			}
 		})
+	}
+}
+
+// NOR IS A NAME ANOTHER CLUSTER MAPS THAT RBD DOES NOT LIST (#2394): its listing leaves out a device it could not
+// read, so the sweep and an origin's release ask the kernel's own table before each unmap.
+func TestAnUnmapByNameReadsWhatRBDLeavesOut(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the sweep", func(t *testing.T) {
+		t.Parallel()
+
+		volume := volumeNamed(9*time.Hour, "a1")
+
+		c, rig := newMapRig(t, table(row("1", "billet-cache", volume, "-")), naming(), nil, false)
+		withSysfs(hostTable(t, "billet-cache", volume, map[string]string{"1": fakeMonMapFSID, "2": otherCluster}))(c)
+
+		var err error
+
+		for range 2 {
+			_, err = c.SweepKernelMappings(t.Context())
+
+			rig.nextPass()
+		}
+
+		if len(rig.unmaps) != 0 || err == nil || !strings.Contains(err.Error(), otherCluster) {
+			t.Errorf("unmapped %v and said %v, want none, naming the other cluster", rig.unmaps, err)
+		}
+	})
+
+	t.Run("an origin's release", func(t *testing.T) {
+		t.Parallel()
+
+		f := newOriginFake(t)
+		f.recorded(testOrigin)
+		f.mapImage(testOrigin, true)
+		addMapping(t, f.sysfs, "99", "billet-cache", testOrigin, otherCluster)
+
+		err := originClient(t, f).ReleaseOrigin(t.Context(), testOrigin)
+		if len(f.rows) != 1 || err == nil || !strings.Contains(err.Error(), otherCluster) {
+			t.Errorf("the table holds %v after %v, want the origin still mapped, naming the other cluster", f.rows, err)
+		}
+	})
+}
+
+// A DEVICE THAT SAYS IT IS ANOTHER IMAGE'S BLOCKS NOTHING, whatever else of it cannot be read, and one is gone only
+// from a table that is there.
+func TestTheKernelsTableRefusesOnlyWhatCouldBeTheImage(t *testing.T) {
+	t.Parallel()
+
+	sysfs := hostTable(t, "billet-cache", "billet-abc", map[string]string{"1": fakeMonMapFSID})
+	addMapping(t, sysfs, "2", "another-pool", "billet-abc", fakeMonMapFSID)
+
+	if err := os.Remove(filepath.Join(deviceDir(sysfs, "2"), "image_id")); err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := New(valid(), WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"), withSysfs(sysfs))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := c.kernelMappings("billet-abc"); err != nil || len(got) != 1 || got[0].id != "1" {
+		t.Errorf("kernelMappings = %v, %v; want the one, whatever another pool's device leaves unread", got, err)
+	}
+
+	if err := os.Remove(filepath.Join(deviceDir(sysfs, "2"), "pool")); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := c.kernelMappings("billet-abc"); err == nil {
+		t.Errorf("kernelMappings = %v, want one that could be the image's refused", got)
+	}
+
+	table := filepath.Dir(deviceDir(sysfs, "1"))
+	if !deviceGone(table, "7", os.ErrNotExist) || deviceGone(table, "1", os.ErrNotExist) ||
+		deviceGone(filepath.Join(sysfs, "none"), "7", os.ErrNotExist) {
+		t.Error("a device is gone when its table is there without it, and only then")
 	}
 }

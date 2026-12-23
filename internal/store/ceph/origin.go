@@ -414,6 +414,12 @@ func (c *Client) unmapOrigin(ctx context.Context, name string) error {
 			target = spec + "@" + row.Snap
 		}
 
+		// BY THE KERNEL'S OWN TABLE TOO, since rbd's listing leaves out a device it could not read, another
+		// cluster's of this very name among them (#2394).
+		if _, err := c.clusterMapped(ctx, c.cfg.CachePool, name, row.Snap); err != nil {
+			return err
+		}
+
 		if err := c.unmapDevice(ctx, target, name); err != nil {
 			return err
 		}

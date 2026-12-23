@@ -90,11 +90,17 @@ func TestAHeldRootIsUnmappedForcedOnlyOnceProvedItsOwn(t *testing.T) {
 				return
 			}
 
+			// THE PROOF ALONE READS RBD'S LISTING, which leaves the second out; the discard reads the kernel's.
+			refused := proveErr
 			if c.unlisted {
-				proveErr = discardErr
+				if proveErr != nil {
+					t.Errorf("prove = %v, want it answered from rbd's listing", proveErr)
+				}
+
+				refused = discardErr
 			}
 
-			if proveErr == nil || !strings.Contains(proveErr.Error(), c.want) || discardErr == nil {
+			if refused == nil || !strings.Contains(refused.Error(), c.want) || discardErr == nil {
 				t.Errorf("prove = %v, discard = %v, want both refused saying %q", proveErr, discardErr, c.want)
 			}
 

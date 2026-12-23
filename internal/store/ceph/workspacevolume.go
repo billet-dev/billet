@@ -304,7 +304,12 @@ func (c *Client) mappingsOfThisImage(ctx context.Context, handle, name string) (
 // operation is in: what an unmap by name may be asked from, since with another cluster's
 // image of the name mapped too, which one rbd lets go of cannot be told (#2394).
 func (c *Client) clusterMappings(ctx context.Context, name string) ([]kernelMapping, error) {
-	mapped, err := c.kernelMappings(name)
+	return c.clusterMapped(ctx, c.cfg.CachePool, name, "-")
+}
+
+// clusterMapped is clusterMappings of pool's image name at snap, "-" for its head.
+func (c *Client) clusterMapped(ctx context.Context, pool, name, snap string) ([]kernelMapping, error) {
+	mapped, err := c.kernelMapped(pool, name, snap)
 	if err != nil {
 		return nil, err
 	}
@@ -318,20 +323,19 @@ func (c *Client) clusterMappings(ctx context.Context, name string) ([]kernelMapp
 	return mapped, nil
 }
 
-// kernelMappings is kernelHeads of the cache pool's image name.
+// kernelMappings is kernelMapped of the head of the cache pool's image name.
 func (c *Client) kernelMappings(name string) ([]kernelMapping, error) {
-	return c.kernelHeads(c.cfg.CachePool, name)
+	return c.kernelMapped(c.cfg.CachePool, name, "-")
 }
 
-// kernelHeads reads this host's kernel mappings of name's head in pool's
+// kernelMapped reads this host's kernel mappings of name at snap ("-" for its head) in pool's
 // default namespace from the kernel's own table, /sys/bus/rbd/devices.
 //
 // THE KERNEL'S TABLE, NOT `rbd device list`, which skips a device whose attributes it
 // could not read and still succeeds (MappedDevice). A device whose attributes this
-// cannot read is could-not-tell, and one that went while it was read is gone: an
-// attribute answering ENOENT or ENODEV (which kernfs answers for a node it is
-// removing), with the device's own directory then gone.
-func (c *Client) kernelHeads(pool, name string) ([]kernelMapping, error) {
+// cannot read is could-not-tell, unless one it could says it is another image's, and one
+// that went while it was read is gone (deviceGone).
+func (c *Client) kernelMapped(pool, name, snap string) ([]kernelMapping, error) {
 	root := c.sysfs
 	if root == "" {
 		root = "/sys"
@@ -355,20 +359,18 @@ func (c *Client) kernelHeads(pool, name string) ([]kernelMapping, error) {
 
 	var found []kernelMapping
 
-	for _, e := range entries {
-		device := filepath.Join(dir, e.Name())
+	want := map[string]string{"pool": pool, "pool_ns": "", "name": name, "current_snap": snap}
 
+	for _, e := range entries {
 		attrs := map[string]string{}
-		gone := false
+		other := false
 
 		for _, attr := range []string{"pool", "pool_ns", "name", "current_snap", "client_id", "image_id"} {
-			raw, err := read(filepath.Join(device, attr))
-			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENODEV) {
-				if _, statErr := os.Stat(device); errors.Is(statErr, os.ErrNotExist) {
-					gone = true
+			raw, err := read(filepath.Join(dir, e.Name(), attr))
+			if deviceGone(dir, e.Name(), err) {
+				other = true
 
-					break
-				}
+				break
 			}
 
 			if err != nil {
@@ -376,10 +378,15 @@ func (c *Client) kernelHeads(pool, name string) ([]kernelMapping, error) {
 			}
 
 			attrs[attr] = string(bytes.TrimSuffix(raw, []byte("\n")))
+
+			if is, names := want[attr]; names && attrs[attr] != is {
+				other = true
+
+				break
+			}
 		}
 
-		if gone || attrs["pool"] != pool || attrs["pool_ns"] != "" || attrs["name"] != name ||
-			attrs["current_snap"] != "-" {
+		if other {
 			continue
 		}
 
@@ -392,6 +399,25 @@ func (c *Client) kernelHeads(pool, name string) ([]kernelMapping, error) {
 	}
 
 	return found, nil
+}
+
+// deviceGone says err, an attribute of rbd device id under devices left unread, is of a device the
+// kernel let go of meanwhile: ENOENT, or the ENODEV kernfs answers for a node it is removing, with the
+// device's own directory then gone.
+//
+// GONE ONLY FROM A TABLE THAT IS THERE: with none to read, nothing says what became of the device.
+func deviceGone(devices, id string, err error) bool {
+	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENODEV) {
+		return false
+	}
+
+	if _, err := os.Stat(devices); err != nil {
+		return false
+	}
+
+	_, err = os.Stat(filepath.Join(devices, id))
+
+	return errors.Is(err, os.ErrNotExist)
 }
 
 // UnmapWorkspaceVolume lets go of every mapping of deployment's workspace volume on

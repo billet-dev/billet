@@ -104,6 +104,8 @@ func (f *originFake) mapImage(name string, readOnly bool) string {
 	for file, value := range map[string]string{
 		filepath.Join(dir, "image_id"):                          f.images[name].id,
 		filepath.Join(dir, "pool"):                              "billet-cache",
+		filepath.Join(dir, "name"):                              name,
+		filepath.Join(dir, "client_id"):                         "client42",
 		filepath.Join(dir, "pool_ns"):                           "",
 		filepath.Join(dir, "current_snap"):                      "-",
 		filepath.Join(dir, "cluster_fsid"):                      fakeMonMapFSID,
@@ -208,6 +210,10 @@ func (f *originFake) run(ctx context.Context, _ string, args []string) ([]byte, 
 					return nil, errors.New("rbd: sysfs write failed\nrbd: unmap failed: (16) Device or resource busy")
 				}
 				f.rows = append(f.rows[:i], f.rows[i+1:]...)
+
+				if err := os.RemoveAll(filepath.Join(f.sysfs, "bus", "rbd", "devices", r.ID)); err != nil {
+					f.t.Error(err)
+				}
 
 				return nil, nil
 			}
