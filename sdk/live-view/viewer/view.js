@@ -591,7 +591,8 @@ export class LiveView {
     this.focusDoc = named || (this.focus && this.meta ? { page: this.meta.page, doc: this.meta.doc } : null);
     // AN ENGINE THAT COUNTS NO TOUCHES says neither where the field is nor when it was read.
     this.focusWord = v && Number.isSafeInteger(v.touches) && v.touches >= 0
-      ? { touches: v.touches, boxes: v.boxes, fills: fillsField(this.focus) } : null;
+      ? { touches: v.touches, dropped: Number.isSafeInteger(v.dropped) ? v.dropped : 0, boxes: v.boxes,
+        fills: fillsField(this.focus) } : null;
     if (!this.held) {
       return;
     }

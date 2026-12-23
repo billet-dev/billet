@@ -108,6 +108,9 @@ type Focus struct {
 	// is an engine before it.
 	Boxes   boxList `json:"boxes,omitempty"`
 	Touches uint64  `json:"touches"`
+	// Dropped is the last of those touches, by its place, that the page never had the end of (#2504):
+	// it answers no tap at or before it.
+	Dropped uint64 `json:"dropped,omitempty"`
 	// Unheard says presses sent to the watched page do not reach it (#2452).
 	Unheard bool `json:"unheard,omitempty"`
 }

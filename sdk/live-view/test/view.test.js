@@ -1179,6 +1179,28 @@ test("a tap elsewhere, then on the password field before the page answered, neve
   assert.equal(view.field.type, "password");
 });
 
+test("a tap the page never had confirms no field, though the page focused the one under it (#2504)", () => {
+  const { view, tap, report } = touching();
+  tap(40, 40);
+  report({ ...PASSWORD, touches: 1, dropped: 1 });
+  assert.equal(view.field, null);
+  tap(40, 40);
+  report({ ...PASSWORD, touches: 2, dropped: 1 });
+  assert.equal(view.field.type, "password", "the next tap, which the page had, is answered");
+  tap(20, 200);
+  report({ ...PASSWORD, touches: 3, dropped: 1 });
+  assert.equal(view.field, null);
+});
+
+test("a field a tap has shown is kept through a later touch the page never had", () => {
+  const { view, tap, report, swipe } = touching();
+  tap(40, 40);
+  report({ ...PASSWORD, touches: 1 });
+  swipe();
+  report({ ...PASSWORD, touches: 2, dropped: 2 });
+  assert.equal(view.field.type, "password");
+});
+
 test("a plain field no report has confirmed is not one being typed in: the next tap on it waits too", () => {
   const { view, tap, report } = touching();
   const plain = { tag: "input", type: "text", boxes: [[20, 30, 100, 20]] };

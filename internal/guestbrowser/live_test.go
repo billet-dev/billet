@@ -1649,20 +1649,66 @@ func TestAFocusReportCountsTheHoldersSettledTouches(t *testing.T) {
 
 		during = nil
 
-		if got, ok := told(v); !ok || got.Touches != 1 {
-			t.Errorf("a settled touch, and one ended during the read: told %v %+v, want 1", ok, got)
+		if got, ok := told(v); !ok || got.Touches != 1 || got.Dropped != 1 {
+			t.Errorf("a settled touch, and one ended during the read: told %v %+v, want 1, dropped", ok, got)
 		}
 
 		time.Sleep(touchSettle)
 		h.pollFocus(t.Context())
 
-		if got, ok := told(v); !ok || got.Touches != 2 {
-			t.Errorf("both settled: told %v %+v, want 2", ok, got)
+		if got, ok := told(v); !ok || got.Touches != 2 || got.Dropped != 2 {
+			t.Errorf("both settled: told %v %+v, want 2, the last dropped", ok, got)
+		}
+
+		// ONE THE PAGE HAD is counted past the last it did not (#2504), and one begun under a dialog that
+		// is gone by its end is not one it had.
+		mu, page := &h.mu, &h.pages[0]
+
+		mu.Lock()
+		page.shown = true
+		mu.Unlock()
+
+		on := inputTarget{page.target, page.doc}
+		send := func(kind string) {
+			points := []any{}
+			if kind == "touchStart" {
+				points = []any{map[string]any{"x": 1, "y": 1}}
+			}
+
+			h.dispatch(t.Context(), v, on, "Input.dispatchTouchEvent", map[string]any{"type": kind, "touchPoints": points})
+		}
+		asking := func(d *liveDialog) {
+			mu.Lock()
+			defer mu.Unlock()
+
+			page.dialog = d
+		}
+
+		for i, underDialog := range []bool{false, true, false} {
+			if underDialog {
+				asking(&liveDialog{})
+			}
+
+			send("touchStart")
+			asking(nil)
+			send("touchEnd")
+			time.Sleep(touchSettle)
+			h.pollFocus(t.Context())
+
+			ended, dropped := uint64(3+i), uint64(2)
+			if i > 0 {
+				dropped = 4
+			}
+
+			if got, ok := told(v); !ok || got.Touches != ended || got.Dropped != dropped {
+				t.Errorf("a touch, begun under a dialog %t: told %v %+v, want %d ended, %d dropped", underDialog, ok, got,
+					ended, dropped)
+			}
 		}
 
 		next, _ := h.join(true)
 
-		if got, ok := told(next); !ok || got.Touches != 0 || got.Tag != "input" {
+		if got, ok := told(next); !ok || got.Touches != 0 || got.Dropped != 0 || got.Tag != "input" {
 			t.Errorf("the next holder joined to %v %+v, want the field and none of the last one's touches", ok, got)
 		}
 
@@ -1705,11 +1751,11 @@ func TestATouchsEndHasTheFocusReadOnceSettled(t *testing.T) {
 
 		// MANY ENDS ARE ONE READING, and one of a viewer that holds nothing is none.
 		for range 50 {
-			h.touched(v)
+			h.touched(v, true)
 		}
 
 		time.Sleep(touchSettle - time.Millisecond)
-		h.touched(newViewer(true))
+		h.touched(newViewer(true), true)
 		synctest.Wait()
 
 		if got := looks(); got != before {

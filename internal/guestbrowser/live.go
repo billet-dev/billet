@@ -190,9 +190,13 @@ type viewer struct {
 	once       sync.Once
 	// touches is how many of its touches' ends the engine is done with, the last at touchedAt, and
 	// settled how many of them had settled when the focus was last read (#1347). Under the hub's lock.
-	touches, settled uint64
+	touches, settled touchCount
 	touchedAt        time.Time
 }
+
+// touchCount is how many of a viewer's touches ended, and the last of them, by its place, that the
+// page never had the end of: a dialog was open, or another document shown (#2504). 0 is none.
+type touchCount struct{ ended, dropped uint64 }
 
 func newViewer(input bool) *viewer {
 	return &viewer{input: input, frame: make(chan []byte, 1), pages: make(chan []byte, 1),
@@ -358,26 +362,31 @@ func (h *hub) forgetDocumentLocked() {
 		}
 	}
 
-	h.focus, h.presses = Focus{Touches: h.settledLocked()}, presses{}
+	count := h.settledLocked()
+	h.focus, h.presses = Focus{Touches: count.ended, Dropped: count.dropped}, presses{}
 	h.tellFocusLocked()
 }
 
 // settledLocked is how many of the input holder's touches had settled when the focus was last read.
-func (h *hub) settledLocked() uint64 {
+func (h *hub) settledLocked() touchCount {
 	if h.holder == nil {
-		return 0
+		return touchCount{}
 	}
 
 	return h.holder.settled
 }
 
-// touched counts one of v's touches as ended, whether or not it reached the page, and has the focus
-// read once what it focused has settled (#1347).
-func (h *hub) touched(v *viewer) {
+// touched counts one of v's touches as ended, reached saying whether the page had its end, and has the
+// focus read once what it focused has settled (#1347).
+func (h *hub) touched(v *viewer, reached bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	v.touches++
+	v.touches.ended++
+	if !reached {
+		v.touches.dropped = v.touches.ended
+	}
+
 	v.touchedAt = time.Now()
 
 	if v != h.holder {
@@ -599,7 +608,7 @@ func (h *hub) tellFocusLocked() {
 func (h *hub) focusFrameLocked(v *viewer) []byte {
 	f := h.focus
 	if v != h.holder {
-		f.Touches = 0
+		f.Touches, f.Dropped = 0, 0
 	}
 
 	return frameBytes(kindFocus, mustJSON(f))
@@ -925,7 +934,7 @@ func (h *hub) pollFocus(ctx context.Context) {
 	// THE TOUCHES SETTLED BEFORE IT WAS ASKED: one that ends while the page is read is the next
 	// reading's.
 	h.mu.Lock()
-	holder, settled := h.holder, uint64(0)
+	holder, settled := h.holder, touchCount{}
 	if holder != nil {
 		settled = holder.settled
 		if asked.Sub(holder.touchedAt) >= touchSettle {
@@ -967,7 +976,8 @@ func (h *hub) pollFocus(ctx context.Context) {
 		holder.settled = settled
 	}
 
-	f.Touches = h.settledLocked()
+	count := h.settledLocked()
+	f.Touches, f.Dropped = count.ended, count.dropped
 	f.Unheard = h.presses.look(world, answer.Result.Value, asked, time.Now())
 
 	if f != h.focus {
@@ -1028,7 +1038,7 @@ func (h *hub) join(input bool) (*viewer, byte) {
 		}
 
 		h.holder = v
-		h.focus.Touches = 0
+		h.focus.Touches, h.focus.Dropped = 0, 0
 	}
 
 	v.sendCtrl(frameBytes(kindInput, mustJSON(map[string]bool{"held": input})))
@@ -1116,9 +1126,12 @@ func (h *hub) choose(v *viewer, target string) {
 // input and that document is the one being watched. The input lock is held throughout,
 // so no change of holder can come between the check and the event.
 func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method string, params any) {
-	// COUNTED HOWEVER IT GOES, as its viewer counts each it sends: one dropped is over too.
+	// COUNTED HOWEVER IT GOES, as its viewer counts each it sends: one dropped is over too, and is
+	// said to be.
+	reached := false
+
 	if p, ok := params.(map[string]any); ok && p["type"] == "touchEnd" {
-		defer h.touched(v)
+		defer func() { h.touched(v, reached) }()
 	}
 
 	h.lockInput()
@@ -1226,6 +1239,7 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 	}
 
 	wrote, err := send(method, params)
+	reached = wrote
 	h.followGesture(v, session, ev, method, params, wrote)
 
 	if errors.Is(err, errCDPNotSent) || errors.Is(context.Cause(cctx), errDialogOpened) {
