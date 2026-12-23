@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,6 +86,14 @@ func TestASessionTooLongIsRefusedOnlyWhenEveryGoldenSaysSo(t *testing.T) {
 	if err := walkAnswer(room, []error{past, room}); errors.Is(err, alloc.ErrSessionTooLong) ||
 		!errors.Is(err, alloc.ErrNoCapacity) {
 		t.Errorf("a walk one golden of which wanted room = %v, want no room", err)
+	}
+
+	// A WRITE WHOSE OUTCOME WAS NOT READ IS NEVER THE NO ROOM an earlier golden met, which a caller asks
+	// again, and what that golden met is still said.
+	unread := errors.New("the commit's answer was lost")
+	if err := walkAnswer(unread, []error{room}); !errors.Is(err, unread) || errors.Is(err, alloc.ErrNoCapacity) ||
+		!strings.Contains(err.Error(), room.Error()) {
+		t.Errorf("a walk that ended on a write not read = %v, want it, saying the room and never being it", err)
 	}
 }
 

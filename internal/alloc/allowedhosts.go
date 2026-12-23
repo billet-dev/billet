@@ -250,7 +250,7 @@ func (a *Allocator) JudgeSessionAllowedHosts(ctx context.Context, req BrowserSes
 		}
 
 		enforced, err := a.allowedHostsEnforcedTx(ctx, db)
-		if err == nil && !enforced.yes {
+		if err == nil && !enforced.perhaps() {
 			err = enforced.refusal()
 		}
 
@@ -259,10 +259,15 @@ func (a *Allocator) JudgeSessionAllowedHosts(ctx context.Context, req BrowserSes
 }
 
 // listEnforced is whether a host enforces a session's list: yes, or, when none does, whether one
-// that will once it has started is live (#2279).
+// that will once it has started is live (#2279), or one that said it does takes no session now, whose
+// golden's own placement says whether it is one to wait for.
 type listEnforced struct {
-	yes, starting bool
+	yes, starting, away bool
 }
+
+// perhaps says whether the answer is a golden's to give: a host enforces the list, or one that is
+// away does.
+func (e listEnforced) perhaps() bool { return e.yes || (e.away && !e.starting) }
 
 // refusal is the answer of a list no host enforces now: a wait while a host that will is starting,
 // else ErrAllowedHostsNotEnforced.
@@ -350,7 +355,7 @@ func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (lis
 	}
 
 	if !out.starting {
-		out.starting, err = a.enforcingHostAwayTx(ctx, tx, func(ledgerdb.ListBrowserHostsNotPlaceableRow) bool { return true })
+		out.away, err = a.enforcingHostAwayTx(ctx, tx, func(ledgerdb.ListBrowserHostsNotPlaceableRow) bool { return true })
 	}
 
 	return out, err

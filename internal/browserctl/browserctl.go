@@ -269,7 +269,7 @@ func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session
 
 // walkAnswer is a start's answer once its walk of the goldens ended on err, having tried each in
 // tried for room. EVERY GOLDEN TRIED IS SAID: a refusal of an older one after a newer one found no
-// room answers both; and when every golden answered for a reason no moment changes (each stale, a
+// room is the answer, with the newer one's in its words; and when every golden answered for a reason no moment changes (each stale, a
 // list no host that could run it enforces, a lifetime no host that could run it allows), that
 // reason is the answer, never the no room each wrapped.
 func walkAnswer(err error, tried []error) error {
@@ -279,8 +279,10 @@ func walkAnswer(err error, tried []error) error {
 		}
 	}
 
+	// WHAT ENDED THE WALK IS ITS ANSWER, those before it said in its words alone: a write whose outcome
+	// was not read, answered as the no room an older golden met, would tell the caller to ask again.
 	if !errors.Is(err, alloc.ErrNoCapacity) && len(tried) > 0 {
-		return errors.Join(append(tried, err)...)
+		return fmt.Errorf("%w (after no room for another golden: %s)", err, errors.Join(tried...).Error())
 	} else if len(tried) > 1 {
 		return errors.Join(tried...)
 	}

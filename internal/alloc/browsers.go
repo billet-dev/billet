@@ -143,7 +143,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 				return err
 			}
 
-			if !enforced.yes {
+			if !enforced.perhaps() {
 				return enforced.refusal()
 			}
 		}
@@ -322,21 +322,34 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 				golden.ID, staleGoldenWords(golden))
 		}
 
-		if !ok && tooLong {
-			return fmt.Errorf("%w for a browser session of golden %s: %w: its lifetime of %s, with its start "+
-				"and save bounds, is past the %s a session on %s lives", ErrNoCapacity, golden.ID, ErrPastBackendLife,
-				req.Lifetime, LambdaMicroVMSessionLife, config.ProviderLambdaMicroVM)
-		}
-
 		if !ok && hosts != nil && !enforcing && !starting {
-			// OR ONE THAT RUNS THEM AND TAKES NONE NOW, whose fingerprint is asked when it is back.
+			// OR ONE THAT RUNS THEM AND TAKES NONE NOW (#2256), held to what the placement would hold it
+			// to and its return cannot change; its fingerprint is asked when it is back, where it will be.
 			starting, err = a.enforcingHostAwayTx(ctx, tx, func(n ledgerdb.ListBrowserHostsNotPlaceableRow) bool {
-				return config.ProviderKind(n.Provider) == golden.Provider && n.GoldenStore == golden.StoreID &&
-					(golden.Shared || present[n.Name])
+				kind := config.ProviderKind(n.Provider)
+				if kind != golden.Provider || n.GoldenStore != golden.StoreID || (!golden.Shared && !present[n.Name]) ||
+					int(n.WireVersion) < minWire || !strict.admits(n.Name) ||
+					(!golden.PinnedImage() && n.WireVersion < GoldenFingerprintWireVersion) {
+					return false
+				}
+
+				if !fitsBackendLife(kind, req) {
+					tooLong = true
+
+					return false
+				}
+
+				return true
 			})
 			if err != nil {
 				return err
 			}
+		}
+
+		if !ok && tooLong {
+			return fmt.Errorf("%w for a browser session of golden %s: %w: its lifetime of %s, with its start "+
+				"and save bounds, is past the %s a session on %s lives", ErrNoCapacity, golden.ID, ErrPastBackendLife,
+				req.Lifetime, LambdaMicroVMSessionLife, config.ProviderLambdaMicroVM)
 		}
 
 		if !ok && hosts != nil && !enforcing && starting {

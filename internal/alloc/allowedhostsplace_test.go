@@ -3,6 +3,7 @@ package alloc
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -292,8 +293,22 @@ func TestAListedSessionWaitsForItsHostAfterARestart(t *testing.T) {
 		for what, err := range map[string]error{
 			"the read's judgement": a.JudgeSessionAllowedHosts(t.Context(), listed), "the transaction": created,
 		} {
-			if waits := errors.Is(err, ErrBrowserHostStarting); err == nil || waits != tc.waits {
-				t.Errorf("%s: %s answered %v, want a wait %v", name, what, err, tc.waits)
+			if tc.waits && what == "the read's judgement" {
+				// THE GOLDEN'S OWN PLACEMENT ANSWERS, which knows its store.
+				if err != nil {
+					t.Errorf("%s: %s answered %v, want none", name, what, err)
+				}
+
+				continue
+			}
+
+			want := ErrAllowedHostsNotEnforced
+			if tc.waits {
+				want = ErrBrowserHostStarting
+			}
+
+			if !errors.Is(err, want) || errors.Is(err, ErrNoCapacity) != tc.waits {
+				t.Errorf("%s: %s answered %v, want %v", name, what, err, want)
 			}
 		}
 	}
@@ -333,6 +348,39 @@ func TestAListedSessionWaitsForItsGoldensHostBesideAnother(t *testing.T) {
 		_, _, err := a.CreateBrowserSession(t.Context(), listed)
 		if waits := errors.Is(err, ErrBrowserHostStarting); waits != tc.waits || errors.Is(err, ErrNoEnforcingHost) == tc.waits {
 			t.Errorf("with a host on %s away: %v, want a wait %v", tc.away, err, tc.waits)
+		}
+	}
+}
+
+// AN AWAY HOST THAT COULD NEVER RUN THE GOLDEN IS NOT WAITED FOR, though it is the only one: one on another
+// store, one below the wire an alias golden's fingerprint is asked at, and one whose backend lets no
+// session live as long as this one, whose own reason is said.
+func TestAnAwayHostThatCouldNeverRunTheGoldenIsNotWaitedFor(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		image, set string
+		want       error
+	}{
+		"the golden's":    {browserImage, ``, ErrBrowserHostStarting},
+		"another kind's":  {browserImage, `, provider = 'lambda-microvm'`, ErrNoEnforcingHost},
+		"another store's": {browserImage, `, golden_store = 'another-store'`, ErrNoEnforcingHost},
+		"an alias golden's, below its wire": {"browser-image@verified",
+			fmt.Sprintf(`, wire_version = %d`, GoldenFingerprintWireVersion-1), ErrNoEnforcingHost},
+		"an alias golden's, at its wire": {"browser-image@verified",
+			fmt.Sprintf(`, wire_version = %d`, GoldenFingerprintWireVersion), ErrBrowserHostStarting},
+	} {
+		a, epoch := newBrowserAllocator(t, nil)
+		g := publishedBrowserGoldenOf(t, a, epoch, tc.image)
+
+		listed := aSessionRequest(newApp(t, a), g)
+		listed.AllowedHosts = []string{"example.com"}
+
+		registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, true)
+		execRawNodes(t, a, `UPDATE nodes SET live = 0`+tc.set)
+
+		if _, _, err := a.CreateBrowserSession(t.Context(), listed); !errors.Is(err, tc.want) {
+			t.Errorf("%s host away: %v, want %v", name, err, tc.want)
 		}
 	}
 }
