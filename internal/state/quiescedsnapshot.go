@@ -75,9 +75,9 @@ func copyLedger(ctx context.Context, path, dest string) error {
 		return err
 	}
 
-	// THE SOURCE IS CLOSED, and its next reader is the migration, which reads it again.
-	size := ledgerSize(path)
-	letGo(path, size)
+	// ONLY ONCE THE SOURCE IS CLOSED.
+	size, copied := ledgerSize(path), ledgerSize(dest)
+	letGo(path, size, copied)
 
 	if err := os.Chmod(dest, 0o600); err != nil {
 		return fmt.Errorf("state: tighten the ledger snapshot %s: %w", dest, err)
@@ -91,10 +91,14 @@ func copyLedger(ctx context.Context, path, dest string) error {
 		return err
 	}
 
-	// ONCE IT IS ON THE DISK, since what is not is kept. Only a rollback reads it now.
-	letGo(dest, size)
+	if err := fsyncDir(filepath.Dir(dest)); err != nil {
+		return err
+	}
 
-	return fsyncDir(filepath.Dir(dest))
+	// ONCE IT IS ON THE DISK, since what is not is kept. Only a rollback reads it now.
+	letGo(dest, copied, size)
+
+	return nil
 }
 
 func checkSnapshot(ctx context.Context, dest string) error {

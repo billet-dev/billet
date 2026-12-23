@@ -3,6 +3,10 @@ package state
 import (
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"slices"
@@ -312,22 +316,38 @@ func TestWhoReadsALedgerAhead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	copied := filepath.Join(t.TempDir(), "stopped.db")
-	var order []string
-	onLetGo = func(path string) { order = append(order, "let go of "+filepath.Base(path)) }
-	defer func() { onLetGo = nil }()
-	wantReads(t, "the copy of a stopped ledger and its check", readsAhead(t, dir, func() {
-		read := onReadAhead
-		onReadAhead = func(end readAheadEnd, bytes int64, beside bool) {
-			read(end, bytes, beside)
-			order = append(order, "read")
+	// ITS FILES ARE LET GO, each once its reader is done with it, and a drop that fails
+	// changes nothing.
+	was := dropFile
+	defer func() { dropFile = was }()
+
+	for name, fails := range map[string]error{"dropped": nil, "not dropped": errors.New("no such advice here")} {
+		copied := filepath.Join(t.TempDir(), "stopped.db")
+		var order []string
+		dropFile = func(path string) error {
+			order = append(order, "let go of "+path)
+
+			return errors.Join(was(path), fails)
 		}
-		if err := lock.SnapshotLedger(t.Context(), copied); err != nil {
-			t.Error(err)
+
+		wantReads(t, "the copy of a stopped ledger and its check", readsAhead(t, dir, func() {
+			read := onReadAhead
+			onReadAhead = func(end readAheadEnd, bytes int64, beside bool) {
+				read(end, bytes, beside)
+				order = append(order, "read")
+			}
+			if err := lock.SnapshotLedger(t.Context(), copied); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		}), false, false)
+
+		want := []string{"read", "let go of " + LedgerPath(dir), "read", "let go of " + copied}
+		if !slices.Equal(order, want) {
+			t.Errorf("%s: the snapshot's reads went %v, want %v", name, order, want)
 		}
-	}), false, false)
-	if want := []string{"read", "let go of billet.db", "read", "let go of stopped.db"}; !slices.Equal(order, want) {
-		t.Errorf("the snapshot's reads went %v, want %v", order, want)
+		if err := requireRegularFile(copied); err != nil {
+			t.Errorf("%s: no snapshot: %v", name, err)
+		}
 	}
 	if err := lock.Release(); err != nil {
 		t.Error(err)
@@ -336,34 +356,73 @@ func TestWhoReadsALedgerAhead(t *testing.T) {
 
 //nolint:paralleltest // sets the process's own memory reading and hook
 func TestAFileIsLetGoOnlyWhereTwoDoNotFit(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "ledger")
-	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	const path = "/a/ledger"
+	memory, drop := hostMemory, dropFile
+	defer func() { hostMemory, dropFile = memory, drop }()
 
-	was := hostMemory
-	defer func() { hostMemory, onLetGo = was, nil }()
-
-	const size, margin = 1 << 30, 128 << 20
+	const size, next, margin = 3 << 30, 1 << 30, 128 << 20
 	for name, tc := range map[string]struct {
 		free  int64
 		known bool
 		want  bool
 	}{
-		"one and not two":          {free: 2*size + margin - 1, known: true, want: true},
-		"just one":                 {free: size + margin, known: true, want: true},
-		"both":                     {free: 2*size + margin, known: true},
-		"none, so nothing is read": {free: size + margin - 1, known: true},
-		"could not tell":           {free: size + margin},
+		"one and not both":                {free: size + next + margin - 1, known: true, want: true},
+		"just the next":                   {free: next + margin, known: true, want: true},
+		"both":                            {free: size + next + margin, known: true},
+		"not the next, so it is not read": {free: next + margin - 1, known: true},
+		"could not tell":                  {free: next + margin},
 	} {
 		var gone []string
 		hostMemory = func() (int64, bool) { return tc.free, tc.known }
-		onLetGo = func(path string) { gone = append(gone, path) }
+		dropFile = func(path string) error {
+			gone = append(gone, path)
 
-		letGo(path, size)
-		if got := slices.Equal(gone, []string{path}); got != tc.want {
-			t.Errorf("%s: let go of %v, want it let go %v", name, gone, tc.want)
+			return nil
 		}
+
+		letGo(path, size, next)
+
+		var want []string
+		if tc.want {
+			want = []string{path}
+		}
+		if !slices.Equal(gone, want) {
+			t.Errorf("%s: let go of %v, want %v", name, gone, want)
+		}
+	}
+}
+
+// THE ORDER IS WHAT MAKES A DROP SAFE AND WHOLE: the ledger's comes after its connection
+// closed, since a second descriptor's close drops SQLite's locks, and the copy's after its
+// fsync, since a page not on the disk yet is kept.
+func TestTheSnapshotLetsGoOnlyOfWhatItIsDoneWith(t *testing.T) {
+	t.Parallel()
+
+	file, err := parser.ParseFile(token.NewFileSet(), "quiescedsnapshot.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	watched := []string{"source.Close()", "letGo(path, size, copied)", "checkSnapshot(ctx, dest)",
+		"fsyncFile(dest)", "fsyncDir(filepath.Dir(dest))", "letGo(dest, copied, size)"}
+	var got []string
+	for _, d := range file.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "copyLedger" {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if said := types.ExprString(call); slices.Contains(watched, said) || types.ExprString(call.Fun) == "letGo" {
+					got = append(got, said)
+				}
+			}
+
+			return true
+		})
+	}
+	if !slices.Equal(got, watched) {
+		t.Errorf("copyLedger goes %v, want %v", got, watched)
 	}
 }
 

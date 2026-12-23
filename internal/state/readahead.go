@@ -159,26 +159,27 @@ SELECT sum(length(p.data)) FROM wanted CROSS JOIN sqlite_dbpage AS p WHERE p.pgn
 	return readAheadWhole, bytes
 }
 
-// onLetGo observes each file let go. Nil in production; a test sets it.
-var onLetGo func(path string)
+// dropFile is dropCached. A variable so a test can say what it was given, and fail it.
+var dropFile = dropCached
 
-// letGo drops path, whose reader is done with it, from this host's memory where memory
-// has room for one file of size bytes and not for two. The kernel evicts the pages read
-// last once, which are the next file's, before those of a file nothing will read again,
-// so a check of a snapshot was as slow as an unread one while the ledger it was copied
-// from stayed in memory (2026-12-23).
+// letGo drops path, of size bytes, whose reader is done with it, from this host's memory
+// where memory has room for the next file read, of next bytes, and not for both.
+//
+// A ledger is read twice for its copy, once in order and once by the copy, which keeps its
+// pages longer than those of the copy, read once so far: the copy's own pages were evicted
+// first, and its check was nearly as slow as one with nothing read ahead (2026-12-23,
+// Linux 7.0). A ledger dropped is read again by the migration, in order.
 //
 // ONLY ON A FILE THIS PROCESS HAS NO CONNECTION TO: closing its descriptor drops every
 // POSIX lock the process holds on the file. Like the read, it decides nothing.
-func letGo(path string, size int64) {
+func letGo(path string, size, next int64) {
 	free, ok := hostMemory()
-	if !ok || free-size < readAheadMargin || free-2*size >= readAheadMargin {
+	if !ok || free-next < readAheadMargin || free-size-next >= readAheadMargin {
 		return
 	}
 
-	if err := dropCached(path); err == nil && onLetGo != nil {
-		onLetGo(path)
-	}
+	//nolint:errcheck // what was not dropped only leaves the next read as slow as it was
+	dropFile(path)
 }
 
 // ReadLedgerAhead reads the SQLite ledger in stateDir into this host's memory,

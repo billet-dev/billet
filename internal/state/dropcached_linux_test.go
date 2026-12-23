@@ -2,6 +2,7 @@ package state
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -52,14 +53,27 @@ func inMemory(t *testing.T, path string) int {
 func TestADroppedFileLeavesMemory(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(t.TempDir(), "ledger")
+	// NOT t.TempDir, which CI puts in memory.
+	file, err := os.CreateTemp("/var/tmp", "billet-drop-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := file.Name()
+	t.Cleanup(func() {
+		if err := errors.Join(file.Close(), os.Remove(path)); err != nil {
+			t.Error(err)
+		}
+	})
 
 	var fs unix.Statfs_t
 	if err := unix.Statfs(filepath.Dir(path), &fs); err != nil {
 		t.Fatal(err)
 	}
 	if fs.Type == unix.TMPFS_MAGIC {
-		t.Skip("a tmpfs has nowhere else to keep a file")
+		if os.Getenv("CI") != "" {
+			t.Fatal("/var/tmp is a tmpfs, so CI proves nothing here")
+		}
+		t.Skip("/var/tmp is a tmpfs, which has nowhere else to keep a file")
 	}
 
 	body := make([]byte, 8<<20)
@@ -72,19 +86,34 @@ func TestADroppedFileLeavesMemory(t *testing.T) {
 	if err := fsyncFile(path); err != nil {
 		t.Fatal(err)
 	}
-	if held := inMemory(t, path); held == 0 {
+	before := inMemory(t, path)
+	if before == 0 {
 		t.Fatal("a file just written is not in memory, so this proves nothing")
 	}
 
 	if err := dropCached(path); err != nil {
 		t.Fatal(err)
 	}
-	if held := inMemory(t, path); held != 0 {
-		t.Errorf("%d pages are still in memory", held)
+	// ADVICE, so a page the kernel is using at that moment may stay.
+	if held := inMemory(t, path); held > before/100 {
+		t.Errorf("%d pages of %d are still in memory", held, before)
 	}
 
 	got, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(got, body) {
 		t.Errorf("the file did not read back as it was written (%v)", err)
+	}
+}
+
+// A FIFO PUT AT THE LEDGER'S PATH IS REFUSED, not waited on: this returns or hangs.
+func TestAFIFOIsNotDropped(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "ledger")
+	if err := unix.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := dropCached(path); err == nil {
+		t.Error("a FIFO was opened to be dropped")
 	}
 }

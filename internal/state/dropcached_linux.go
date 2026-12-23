@@ -2,15 +2,18 @@ package state
 
 import (
 	"fmt"
-	"os"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // dropCached asks the kernel to forget what it holds of path in memory, but what is
 // not on the disk yet.
 func dropCached(path string) error {
-	f, err := os.Open(path)
+	// NEVER A PLAIN OPEN, which a FIFO put at the path would hold for ever with the
+	// control plane stopped.
+	f, _, err := regularfile.Open(path, regularfile.Options{NoFollow: true})
 	if err != nil {
 		return fmt.Errorf("state: open %s to drop it from memory: %w", path, err)
 	}
