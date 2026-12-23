@@ -49,9 +49,10 @@ var _ Freezer = (*CgroupFreezer)(nil)
 // KeptCgroups are the cgroups a suspension leaves running, in one place (#514): the
 // system's own (init, the journal, the device manager, the bus, the login manager, the
 // network, its resolver and its clock), which the barrier's services need and which hold
-// nothing of the owner's; and of billet's, only the two the barrier runs through: the
-// checkout service, which answers the suspend and the wake, and the secrets receiver,
-// which mounts the home a wake is given. EVERY OTHER CGROUP IS FROZEN, a kept one's children
+// nothing of the owner's; and of billet's, only three: the two the barrier runs through, the
+// checkout service, which answers the suspend and the wake, and the secrets receiver, which
+// mounts the home a wake is given; and the home's flusher (#1158), whose flush under way must
+// end for the home to be let go of, and which begins none while the barrier holds the guest. EVERY OTHER CGROUP IS FROZEN, a kept one's children
 // among them: a terminal's shell runs in its attach unit's cgroup, the owner's containers in
 // their own scopes, and anything the owner starts from either would run on behind the
 // barrier.
@@ -66,6 +67,7 @@ var KeptCgroups = []string{
 	"system.slice/systemd-timesyncd.service",
 	"system.slice/billet-guest-checkout.service",
 	"system.slice/billet-guest-secrets.service",
+	"system.slice/billet-guest-home-flush.service",
 }
 
 // freezePoll is how often a freeze or a thaw is read back.

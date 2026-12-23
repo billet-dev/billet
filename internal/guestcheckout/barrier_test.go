@@ -196,8 +196,12 @@ type fakeHome struct {
 	mounted bool
 
 	checkErr, unmountErr, remountErr, mountedErr, endErr, holdersErr error
-	holders, afterEnd                                                []Holder
-	expected                                                         []bool
+	// flushed runs as billet's own flush is waited for, nil being none under way.
+	flushed           func(ctx context.Context) error
+	holders, afterEnd []Holder
+	expected          []bool
+	// waited is how often billet's own flush was waited for.
+	waited int
 	// onEnd runs as holders are ended: a test starts a unit there, as systemd would.
 	onEnd func()
 	// signal is which of the holders asked an end signals, all of them where nil (#1685).
@@ -225,6 +229,30 @@ func (h *fakeHome) Check(context.Context) (HomeState, error) {
 	}
 
 	return HomeState{Mounted: true, Mount: homeMountID}, nil
+}
+
+// Flushed fails the test where it is asked once the holders were, or before the journal holds
+// the guest, since a flush begun after it would be named a holder.
+func (h *fakeHome) Flushed(ctx context.Context) error {
+	acts := h.log.acts()
+	acts = acts[max(strings.LastIndex(acts, "check"), 0):]
+
+	// OF THIS RUN OF A SUSPEND, which begins with its home's check.
+	if strings.Contains(acts, "holders") || strings.Contains(acts, "sync") {
+		h.t.Errorf("the home's flush was waited for after %s", acts)
+	}
+
+	if j := h.journal.get(h.t); j.Phase != PhaseFrozen {
+		h.t.Errorf("the home's flush was waited for while the journal said %s", j.Phase)
+	}
+
+	h.waited++
+
+	if h.flushed == nil {
+		return nil
+	}
+
+	return h.flushed(ctx)
 }
 
 func (h *fakeHome) Holders(_ context.Context, mount uint64) ([]Holder, error) {

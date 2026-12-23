@@ -465,7 +465,7 @@ func backupPaths(_ cli.Env, cfg *config.Config, cfgPath string) []unitpath.Need 
 			unitpath.Need{Path: retirement.GlobalLockPath(), Access: unitpath.Lock, Admits: true,
 				Why: "the authority exclusion a backup holds while it copies",
 				Take: func(ctx context.Context) (func() error, error) {
-					acc, err := hostauthority.Open(ctx, dir, hostauthority.Intent{Wait: unitPathLockWait})
+					acc, err := hostauthority.Open(ctx, dir, hostauthority.Intent{Wait: unitPathLockWait, AcrossFence: true})
 					if err != nil {
 						return nil, err
 					}

@@ -298,6 +298,9 @@ func withRunner(r runner) Option {
 		if r != nil {
 			c.run = r
 			c.readMonMap = c.fakeMonMap
+			if c.readSysfs == nil {
+				c.readSysfs = c.fakeMappedFrom
+			}
 			c.purgeWorkers = 1
 			// AND READS NOTHING OF THE HOST IT RUNS ON: a test's purge must not wait
 			// on whatever the machine running the suite is doing.

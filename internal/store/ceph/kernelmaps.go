@@ -81,6 +81,8 @@ type KernelMapping struct {
 	// Err is why the sweep could not release it, for MappingHeld and
 	// MappingUnknown.
 	Err error
+	// notOurs is one mapped from another cluster than the store's, or from one that could not be told.
+	notOurs bool
 }
 
 // MappingReport is every mapping of an image in billet's pools on this host, in
@@ -154,10 +156,33 @@ func (c *Client) KernelMappings(ctx context.Context, inSession func(name string)
 				c.bin, d.Pool, bounded(d.Name))
 		}
 
-		report.Mappings = append(report.Mappings, KernelMapping{
+		m := KernelMapping{
 			Pool: d.Pool, Namespace: d.Namespace, Name: d.Name, Snap: d.Snap, Device: d.Device,
 			State: c.mappingState(d, now, inSession),
-		})
+		}
+
+		// ONE OF ANOTHER CLUSTER'S IS NOT THIS STORE'S TO JUDGE (#2394), and one whose cluster cannot be told
+		// is not unaccounted for.
+		if m.State == MappingUnaccounted {
+			want := c.clusterOf(ctx)
+			fsid := want
+
+			var err error
+			if want != "" {
+				fsid, err = c.mappedFrom(d.ID)
+			}
+
+			switch {
+			case errors.Is(err, errMappingGone):
+				continue
+			case err != nil:
+				m.State, m.Err, m.notOurs = MappingUnknown, err, true
+			case fsid != want:
+				m.State, m.notOurs = MappingOther, true
+			}
+		}
+
+		report.Mappings = append(report.Mappings, m)
 	}
 
 	return report, nil
@@ -244,6 +269,12 @@ func (c *Client) SweepKernelMappings(ctx context.Context) (MappingReport, error)
 			"the node's cache sessions hold: %w", err)
 	}
 
+	// ONE CLUSTER FOR THE PASS (#2369), which each mapping is held to.
+	ctx, err = c.pinOperation(ctx)
+	if err != nil {
+		return MappingReport{}, fmt.Errorf("ceph: kernel mappings are kept: %w", err)
+	}
+
 	report, err := c.KernelMappings(ctx, inSession)
 	if err != nil {
 		return MappingReport{}, fmt.Errorf("ceph: kernel mappings are kept: %w", err)
@@ -260,6 +291,21 @@ func (c *Client) SweepKernelMappings(ctx context.Context) (MappingReport, error)
 
 	var failures []error
 
+	// AN IMAGE'S NAME MAPPED FROM TWO CLUSTERS, or from one that could not be told, is not unmapped by it: which
+	// mapping rbd lets go of cannot be told.
+	notOurs := map[string]bool{}
+
+	for i := range report.Mappings {
+		m := &report.Mappings[i]
+		if m.notOurs {
+			notOurs[m.Pool+"/"+m.Name] = true
+		}
+
+		if m.State == MappingUnknown {
+			failures = append(failures, m.Err)
+		}
+	}
+
 	for i := range report.Mappings {
 		m := &report.Mappings[i]
 		if m.State != MappingUnaccounted {
@@ -267,6 +313,14 @@ func (c *Client) SweepKernelMappings(ctx context.Context) (MappingReport, error)
 		}
 
 		spec := m.Pool + "/" + m.Name
+
+		if notOurs[spec] {
+			m.State, m.Err = MappingUnknown, fmt.Errorf("ceph: %s is mapped here from another cluster too, or from one that "+
+				"cannot be told, so an unmap by its name could let go of that one, and none is made", spec)
+			failures = append(failures, m.Err)
+
+			continue
+		}
 
 		key := m.Device + " " + spec
 		first, seen := c.mapSightings[key]
@@ -300,6 +354,15 @@ func (c *Client) SweepKernelMappings(ctx context.Context) (MappingReport, error)
 		}
 		if !mine {
 			m.State = MappingNotMine
+
+			continue
+		}
+
+		// BY THE KERNEL'S OWN TABLE TOO, since rbd's listing leaves out a device it could not read, another
+		// cluster's of this very name among them (#2394).
+		if _, err := c.clusterMapped(ctx, m.Pool, m.Name, "-"); err != nil {
+			m.State, m.Err = MappingUnknown, fmt.Errorf("ceph: %s is not unmapped: %w", spec, err)
+			failures = append(failures, m.Err)
 
 			continue
 		}

@@ -275,7 +275,7 @@ func (c *Client) TakePublishLock(ctx context.Context, now time.Time) (*PublishLo
 
 	// RECORDED BEFORE IT IS ASKED FOR, so a kill between the two leaves a record of a lock that
 	// may have landed rather than a lock with none (#1536).
-	recorder := c.recordPublishLock(cookie)
+	recorder := c.recordPublishLock(ctx, cookie)
 
 	uncertain := false
 	lock, err := c.takeLockAttempt(ctx, image, cookie, now, StaleLockAfter, &uncertain)

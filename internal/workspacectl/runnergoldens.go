@@ -460,12 +460,13 @@ func (r *RunnerGoldens) copy(ctx context.Context, t *config.Tier, g *workspace.G
 // and only on proof: every one of them has a fingerprint for it recorded under its current registration, and
 // each is another than its own, as alloc.goldenStale judges a repository's golden (#1678). One whose
 // fingerprint is not recorded yet (a node restarted and not yet asked again) is could-not-tell, which keeps
-// it, as does a read that failed and a tier none of whose hosts holds a copy.
+// it, as does a read that failed and a tier none of whose hosts holds a copy, unless every host that holds one is
+// proved never to be the tier's again (#2426).
 // Read in one snapshot, so a host registered again meanwhile is never judged by two registrations (#2397).
 func (r *RunnerGoldens) unrestorable(ctx context.Context, t *config.Tier, g *workspace.Golden) bool {
-	now, hosts, err := r.alloc.GoldenHosts(ctx, *t, g.ID)
+	now, hosts, off, err := r.alloc.GoldenHosts(ctx, *t, g.ID)
 
-	return err == nil && replacementMends(&now, hosts)
+	return err == nil && replacementMends(&now, hosts, off)
 }
 
 // replacementMends says whether none of hosts restores g and a replacement would be restored by one (#2397).
@@ -475,9 +476,13 @@ func (r *RunnerGoldens) unrestorable(ctx context.Context, t *config.Tier, g *wor
 // below g's wire (nodeapi.RunnerGoldenWire), or too small for one of the tier's runners, restores neither g nor what
 // replaces it, whatever else is recorded of it:
 // where that is all that holds g, a replacement mends only where a host at the wire could build one and g never
-// reaches it, being in another store or unshared.
-func replacementMends(g *workspace.Golden, hosts []alloc.GoldenHost) bool {
-	var held, mended, reachable, builder bool
+// reaches it, being in another store or unshared. So does one where every holder is gone from the tier for good, as
+// when the tier was moved to another store (#2426): a holder only away may restore it again, and keeps it, or a tier
+// of two stores would swap its one golden between them at each restart.
+func replacementMends(g *workspace.Golden, hosts []alloc.GoldenHost, off alloc.GoldenHoldersOff) bool {
+	var mended, reachable, builder bool
+
+	held := off.Gone
 
 	for i := range hosts {
 		h := &hosts[i]
@@ -505,7 +510,7 @@ func replacementMends(g *workspace.Golden, hosts []alloc.GoldenHost) bool {
 		}
 	}
 
-	return mended || (held && builder && !reachable)
+	return mended || (held && !off.Away && builder && !reachable)
 }
 
 // RunnerGoldenFor is what a launch of a tier's runner on a host names as its golden (#939): the newest

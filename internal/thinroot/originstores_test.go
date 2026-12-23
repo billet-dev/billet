@@ -160,6 +160,86 @@ func TestALaunchWhoseOriginIsInAnotherStoreMakesAnotherHere(t *testing.T) {
 	})
 }
 
+// NO LAUNCH BOOTS ANOTHER IMAGE POOL'S GENERATION OF THE NAME (#2412), after a node's image pool was changed: its
+// origin is released and another made of this pool's, and one a volume still reads stays, the launch made in the store.
+func TestALaunchWhoseOriginIsAnotherImagePoolsMakesAnother(t *testing.T) {
+	t.Parallel()
+
+	// lost is a release whose answer never came: the origin may be gone, and is owed still.
+	for name, tc := range map[string]struct{ read, lost bool }{
+		"read by a volume": {read: true}, "read by none": {}, "its release unanswered": {lost: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			read := tc.read
+
+			old := testPrefix + "000000000000000000000077"
+			if err := h.registry().RecordOrigin(old, generation); err != nil {
+				t.Fatal(err)
+			}
+
+			h.store.mu.Lock()
+			h.store.origins[old] = generation
+			h.store.mu.Unlock()
+
+			if read {
+				if _, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			h.store.mu.Lock()
+			h.store.otherPool = []string{old}
+			if tc.lost {
+				h.store.releaseErr = errors.New("rbd: (110) Connection timed out")
+			}
+			if read {
+				// NOTHING MORE IS ASKED OF THE STORE to know it stays.
+				h.store.listErr = errors.New("rbd: (110) Connection timed out")
+			}
+			h.store.mu.Unlock()
+
+			if _, err := h.disk.CloneRootRecording(t.Context(), generation, nameB, 0, h.recorder(nameB)); err != nil {
+				t.Fatal(err)
+			}
+
+			origins, inStore := h.registry().Origins(), h.store.recorded[nameB] != ""
+			if len(origins) != 1 || (origins[0].Name == old) != read || inStore != read {
+				t.Fatalf("the registry records %+v, and the launch was made in the store %t; want the old origin kept and "+
+					"the store used only while it is read", origins, inStore)
+			}
+
+			// THE NEW ONE'S RECORD OUTLIVES THE OLD ONE'S, which is dropped from the records as they are by then.
+			records, err := readOriginStores(h.disk.dir)
+			if err != nil || !read && records[origins[0].Name].Store == "" {
+				t.Fatalf("the origins' stores are recorded as %+v (%v), want the new one's among them", records, err)
+			}
+
+			// WHATEVER BECAME OF THE RELEASE'S ANSWER, no launch is sent to the old one again, and it stays owed.
+			if kept := keptOf(t, h); (len(kept) == 1 && kept[0].Name == old) != tc.lost ||
+				slices.Contains(h.store.released, old) == (read || tc.lost) {
+				t.Fatalf("the launch left %+v owed and released %v; want the old origin released once nothing reads it, "+
+					"and owed while that is unanswered", kept, h.store.released)
+			}
+
+			h.store.mu.Lock()
+			h.store.releaseErr, h.store.listErr = nil, nil
+			h.store.mu.Unlock()
+
+			if _, err := h.disk.Reclaim(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+
+			if len(keptOf(t, h)) != 0 || slices.Contains(h.store.released, old) == read {
+				t.Errorf("a reclaim left %+v owed and released %v; want the old origin released only once nothing reads it",
+					keptOf(t, h), h.store.released)
+			}
+		})
+	}
+}
+
 // AN ORIGIN FROM BEFORE STORES WERE RECORDED IS THIS STORE'S ONLY ONCE ITS LISTING NAMES IT
 // (#1503): one it lists is released; one it does not is kept, its store not told, never
 // released by name here.

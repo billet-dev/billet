@@ -36,6 +36,8 @@ type cloneFake struct {
 	// trash is what `rbd trash list` reports, as json.
 	reclaimed bool
 	trash     string
+	// orphan has an image's info name no parent.
+	orphan bool
 	// reaped says the clone's generation is gone from its image's snapshots, and
 	// lockCookie is who holds the generation lock.
 	reaped         bool
@@ -141,6 +143,10 @@ func (f *cloneFake) run(ctx context.Context, _ string, args []string) ([]byte, e
 	case "device list":
 		return []byte(f.mapped), nil
 	case "info":
+		if f.orphan {
+			return fmt.Appendf(nil, `{"id":%q,"size":%d}`, fakeImageID(args[len(args)-1]), f.size), nil
+		}
+
 		// AN ID OF ITS OWN, which a capture's record reads (#1914).
 		return fmt.Appendf(nil, `{"id":%q,"size":%d,"parent":{"pool":"billet-images","image":"ubuntu",`+
 			`"snapshot":"g20261020000000"}}`, fakeImageID(args[len(args)-1]), f.size), nil
@@ -935,7 +941,7 @@ func TestACloneWhoseMapTimedOutIsUnmappedBeforeTheTrash(t *testing.T) {
 	t.Parallel()
 
 	f := newCloneFake()
-	f.mapped = `[{"pool":"billet-cache","name":"billet-abc","device":"/dev/rbd5"}]`
+	f.mapped = `[{"id":"5","pool":"billet-cache","name":"billet-abc","device":"/dev/rbd5"}]`
 
 	// THE CALLER'S DEADLINE IS WHAT ENDED THE MAP, so it is cancelled there, and
 	// every later command run on a cancelled context fails as rbd would: the
@@ -997,7 +1003,7 @@ func TestACloneThatWillNotUnmapStaysOutOfTheTrash(t *testing.T) {
 	busy := errors.New("exit status 16: rbd: unmap failed: (16) Device or resource busy")
 
 	f := newCloneFake()
-	f.mapped = `[{"pool":"billet-cache","name":"billet-abc","device":"/dev/rbd5"}]`
+	f.mapped = `[{"id":"5","pool":"billet-cache","name":"billet-abc","device":"/dev/rbd5"}]`
 	run := func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		switch subcommandOf(args) {
 		case "device map":
@@ -1039,7 +1045,7 @@ func TestAFailedClonesCauseIsApartFromItsCleanup(t *testing.T) {
 		"sized, then not removed":  {"resize", "trash", "[]", "could not be removed"},
 		"mapped, then not removed": {"device map", "trash", "[]", "could not be removed"},
 		"mapped, then not unmapped": {"device map", "device unmap",
-			`[{"pool":"billet-cache","name":"billet-abc","device":"/dev/rbd5"}]`, "still mapped here"},
+			`[{"id":"5","pool":"billet-cache","name":"billet-abc","device":"/dev/rbd5"}]`, "still mapped here"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

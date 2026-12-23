@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // holdEnv names the lock the test binary, run as a holder, takes; holdForEnv how long.
@@ -220,5 +222,28 @@ func TestAnIntentsBackupWaitWaitsOutABackupHoldingTheGlobalLock(t *testing.T) {
 				t.Fatalf("the wait must name its holder, the backup, got %v", h)
 			}
 		})
+	}
+}
+
+// A PREPARED HOST'S SERVER, which is what most upgrades probe, takes both locks under the
+// upgrade's fence.
+func TestAPreparedHostsServerTakesTheExclusionUnderAFence(t *testing.T) {
+	dir := preparedHost(t)
+
+	if _, err := state.WriteMaintenanceFence(dir, "a test's upgrade"); err != nil {
+		t.Fatal(err)
+	}
+
+	acc, err := ServerAccess(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !locked(t, retirement.GlobalLockPath()) || !locked(t, wirecert.AuthorityLockPath(dir)) {
+		t.Error("the server crossed the fence without the locks")
+	}
+
+	if err := acc.Release(); err != nil {
+		t.Fatal(err)
 	}
 }

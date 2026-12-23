@@ -222,6 +222,8 @@ func checkIntent(env cli.Env, opts checkOptions) hostauthority.Intent {
 		Wait:       hostauthority.Wait,
 		BackupWait: opts.backupWait,
 		Waiting:    waitingOnBackup(env, "billet check", opts.backupWait),
+		// The ledger open that follows judges the fence, and --maintenance-probe crosses it.
+		AcrossFence: true,
 	}
 }
 

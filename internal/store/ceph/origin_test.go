@@ -104,8 +104,11 @@ func (f *originFake) mapImage(name string, readOnly bool) string {
 	for file, value := range map[string]string{
 		filepath.Join(dir, "image_id"):                          f.images[name].id,
 		filepath.Join(dir, "pool"):                              "billet-cache",
+		filepath.Join(dir, "name"):                              name,
+		filepath.Join(dir, "client_id"):                         "client42",
 		filepath.Join(dir, "pool_ns"):                           "",
 		filepath.Join(dir, "current_snap"):                      "-",
+		filepath.Join(dir, "cluster_fsid"):                      fakeMonMapFSID,
 		filepath.Join(f.sysfs, "class", "block", "rbd"+n, "ro"): ro,
 	} {
 		f.write(file, value)
@@ -208,6 +211,10 @@ func (f *originFake) run(ctx context.Context, _ string, args []string) ([]byte, 
 				}
 				f.rows = append(f.rows[:i], f.rows[i+1:]...)
 
+				if err := os.RemoveAll(filepath.Join(f.sysfs, "bus", "rbd", "devices", r.ID)); err != nil {
+					f.t.Error(err)
+				}
+
 				return nil, nil
 			}
 		}
@@ -241,7 +248,12 @@ func (f *originFake) run(ctx context.Context, _ string, args []string) ([]byte, 
 			return nil, errors.New("rbd: error opening image: (2) No such file or directory")
 		}
 
-		return json.Marshal(map[string]any{"id": image.id, "size": f.size})
+		info := map[string]any{"id": image.id, "size": f.size}
+		if image.parent.Pool != "" {
+			info["parent"] = map[string]string{"pool": image.parent.Pool, "image": image.parent.Image}
+		}
+
+		return json.Marshal(info)
 
 	case strings.HasPrefix(verb, "image-meta get "):
 		if f.duringMeta != nil {
@@ -585,6 +597,27 @@ func TestAnOriginMappingTheKernelDoesNotProveIsRefused(t *testing.T) {
 
 			if f.count("device map") != 0 || f.holds() != 0 {
 				t.Errorf("an origin %s was mapped (%d) or left held (%d)", name, f.count("device map"), f.holds())
+			}
+		})
+	}
+}
+
+// AN ORIGIN OF ANOTHER IMAGE POOL IS NOT THIS POOL'S GENERATION, whatever name it records (#2412): one made before the
+// node's image pool was changed, and one that names no parent, are refused as ErrOriginSource and mapped nowhere.
+func TestAnOriginOfAnotherImagePoolIsRefused(t *testing.T) {
+	t.Parallel()
+
+	for name, pool := range map[string]string{"another pool's": "old-images", "one that names no parent": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newOriginFake(t)
+			f.meta[f.add(testOrigin, imageParent{Pool: pool, Image: testParent.Image, Snapshot: testParent.Snapshot})] =
+				testGeneration
+
+			_, err := originClient(t, f).MapOrigin(t.Context(), testGeneration, testOrigin)
+			if !errors.Is(err, ErrOriginSource) || f.count("device map") != 0 {
+				t.Errorf("answered %v after %d maps, want ErrOriginSource and none", err, f.count("device map"))
 			}
 		})
 	}

@@ -638,6 +638,9 @@ func (d rbdDisk) GenerationChrome(context.Context, string) (string, bool, error)
 // real test's generation while it runs.
 func (d rbdDisk) GoldenSourceLive(context.Context, string) error { return nil }
 
+// GoldenSourceHere answers that a real test's golden is of its one image pool.
+func (d rbdDisk) GoldenSourceHere(context.Context, string) (bool, error) { return true, nil }
+
 // FreeGeneration is the store's grammar for a generation (ceph.FreeGeneration), the clone
 // holding no snapshot of the name: a fresh builder's clone holds none.
 func (d rbdDisk) FreeGeneration(_ context.Context, _ string, at time.Time) (string, error) {

@@ -104,7 +104,7 @@ func TestAPurgeDeletesOnlyItsOwnDeploymentsDiscards(t *testing.T) {
 
 	for attr, value := range map[string]string{
 		"pool": "billet-cache", "pool_ns": "", "name": checkoutName, "current_snap": "-", "client_id": "client4242",
-		"image_id": checkout,
+		"image_id": checkout, "cluster_fsid": fakeMonMapFSID,
 	} {
 		if err := os.WriteFile(filepath.Join(device, attr), []byte(value+"\n"), 0o644); err != nil {
 			t.Fatal(err)
