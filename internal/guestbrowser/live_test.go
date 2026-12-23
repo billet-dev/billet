@@ -1718,6 +1718,13 @@ func TestAFocusReportCountsTheHoldersSettledTouches(t *testing.T) {
 				send("touchEnd")
 				set(func() { f.fail = nil })
 			}},
+			{"whose start Chrome refused while another goes on", false, func() {
+				send("touchStart")
+				set(func() { f.fail = map[string]error{touchEvent: fmt.Errorf("CDP: %w", errCDPRefused)} })
+				send("touchStart")
+				set(func() { f.fail = nil })
+				send("touchEnd")
+			}},
 			// ITS VIEWER FORGOT THE FIRST'S END, whose gesture goes on in the page.
 			{"begun under a dialog while another goes on", false, func() {
 				send("touchStart")

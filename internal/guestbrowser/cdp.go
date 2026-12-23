@@ -349,8 +349,7 @@ func (c *cdpConn) CallIf(ctx context.Context, still func() bool, session, method
 		return errCDPClosed
 	}
 
-	select {
-	case r, ok := <-ch:
+	answered := func(r cdpReply, ok bool) error {
 		if !ok {
 			return errCDPClosed
 		}
@@ -368,7 +367,19 @@ func (c *cdpConn) CallIf(ctx context.Context, still func() bool, session, method
 		}
 
 		return nil
+	}
+
+	select {
+	case r, ok := <-ch:
+		return answered(r, ok)
 	case <-ctx.Done():
+		// AN ANSWER ALREADY HERE is what became of the call, whatever ended the wait with it.
+		select {
+		case r, ok := <-ch:
+			return answered(r, ok)
+		default:
+		}
+
 		c.forget(id)
 
 		return ctx.Err()

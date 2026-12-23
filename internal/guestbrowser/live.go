@@ -1240,7 +1240,7 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 
 	wrote, err := send(method, params)
 	reached = wrote && !errors.Is(err, errCDPRefused)
-	h.followGesture(v, session, ev, method, params, wrote)
+	h.followGesture(v, session, ev, method, params, reached)
 
 	if errors.Is(err, errCDPNotSent) || errors.Is(context.Cause(cctx), errDialogOpened) {
 		return

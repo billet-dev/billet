@@ -232,10 +232,10 @@ func ends(p map[string]any) bool {
 }
 
 // followGesture keeps what an input event for document ev, in session, did to the gestures begun:
-// wrote says it was written to Chrome. An end that was not is owed, as one that is no click and no
-// tap; so is the end of what goes on where a new beginning was not, or that one's end would pass for
+// reached says it was written to Chrome, which did not refuse it. An end that did not is owed, as one that is no click and no
+// tap; so is the end of what goes on where a new beginning did not, or that one's end would pass for
 // it and be a tap the page never had the start of (#2504). Under the input lock.
-func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method string, params any, wrote bool) {
+func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method string, params any, reached bool) {
 	p, ok := params.(map[string]any)
 	if !ok {
 		return
@@ -244,10 +244,10 @@ func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method st
 	same := func(g gesture) bool { return g.is(ev, method, p) }
 
 	switch {
-	case wrote && begins(p):
+	case reached && begins(p):
 		h.gestures = append(slices.DeleteFunc(h.gestures, same),
 			gesture{by: v, began: p, session: session, doc: ev.doc, method: method, button: p["button"]})
-	case wrote && ends(p):
+	case reached && ends(p):
 		h.gestures = slices.DeleteFunc(h.gestures, same)
 	case ends(p):
 		if i := slices.IndexFunc(h.gestures, same); i >= 0 && h.gestures[i].end == nil && h.gestures[i].by == v {
@@ -258,7 +258,9 @@ func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method st
 		}
 	case begins(p):
 		if i := slices.IndexFunc(h.gestures, same); i >= 0 && h.gestures[i].end == nil {
-			h.gestures[i].end = neutralEnd(h.gestures[i].began)
+			g := h.gestures[i]
+			g.end = neutralEnd(g.began)
+			h.gestures = append(slices.Delete(h.gestures, i, i+1), g)
 		}
 	}
 }
