@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -78,6 +79,18 @@ func TestTheWatchReadsWhatTheKernelLoggedOfEachCut(t *testing.T) {
 		"gone again and back within its session": {[]line{{120, stale}, {174.9, back}, {400, stale}, {420, renewed}},
 			430, Record{State: StateReconnected, At: "2026-12-23T15:02:54Z"}},
 		"mounted afresh": {[]line{{3, mounted}, {120, stale}, {200, mounted}}, 210, Record{State: StateAnswering}},
+		"stale said twice": {[]line{{120, stale}, {180, stale}}, 190,
+			Record{State: StateNotAnswering, At: "2026-12-23T15:02:00Z"}},
+		"blocklisted and long not replaced": {[]line{{120, stale}, {171.36, denied}, {171.63, blocked}}, 190,
+			Record{State: StateNotAnswering, At: "2026-12-23T15:02:00Z"}},
+		"both servers gone": {[]line{{120, stale}, {130, "ceph: mds1 caps stale"}}, 150,
+			Record{State: StateNotAnswering, At: "2026-12-23T15:02:00Z"}},
+		"one of two refused, the other gone": {[]line{{120, stale}, {130, "ceph: mds1 caps stale"}, {140, denied}},
+			150, Record{State: StateNotAnswering, At: "2026-12-23T15:02:10Z"}},
+		"another mount's reconnection": {[]line{{120, stale}, {174.9, back}, {200, mounted}}, 210,
+			Record{State: StateAnswering}},
+		"another mount's refusal": {[]line{{120, stale}, {199, denied}, {200, mounted}}, 210,
+			Record{State: StateAnswering}},
 		"the first of two servers gone": {[]line{{120, stale}, {130, "ceph: mds1 caps stale"},
 			{140, "ceph: mds1 caps renewed"}}, 150, Record{State: StateNotAnswering, At: "2026-12-23T15:02:00Z"}},
 		"a restarted server": {[]line{{120, stale}, {130, "ceph: mds0 reconnect success"}}, 150,
@@ -89,7 +102,7 @@ func TestTheWatchReadsWhatTheKernelLoggedOfEachCut(t *testing.T) {
 	} {
 		// READ WHOLE, as a service started late reads it, and as it is logged, five seconds at a time.
 		whole := new(Watch)
-		whole.Observe(logOf(1, tc.lines...), at(tc.now), up(tc.now))
+		whole.Observe(logOf(0, tc.lines...), at(tc.now), up(tc.now))
 
 		if got, ok := whole.Say(at(tc.now), time.Time{}); !ok || got != tc.want {
 			t.Errorf("%s: read whole = %+v, %t; want %+v", name, got, ok, tc.want)
@@ -108,7 +121,7 @@ func TestTheWatchReadsWhatTheKernelLoggedOfEachCut(t *testing.T) {
 				}
 			}
 
-			polled.Observe(logOf(1, append([]line{{0, "Linux version 6.1.155"}}, so...)...), at(now), up(now))
+			polled.Observe(logOf(0, append([]line{{0, "Linux version 6.1.155"}}, so...)...), at(now), up(now))
 		}
 
 		if got, ok := polled.Say(at(tc.now), time.Time{}); !ok || got != tc.want {
@@ -134,7 +147,7 @@ func TestAReconnectionIsSaidUntilTheAgentStartsAgain(t *testing.T) {
 		"started as it dropped": {at(180), at(200), StateReconnected},
 	} {
 		w := new(Watch)
-		w.Observe(logOf(1, line{120, stale}, line{180, back}), tc.now, tc.now.Sub(boot))
+		w.Observe(logOf(0, line{120, stale}, line{180, back}), tc.now, tc.now.Sub(boot))
 
 		if got, ok := w.Say(tc.now, tc.started); !ok || got.State != tc.want {
 			t.Errorf("%s: %+v, %t; want %s", name, got, ok, tc.want)
@@ -142,21 +155,26 @@ func TestAReconnectionIsSaidUntilTheAgentStartsAgain(t *testing.T) {
 	}
 }
 
-// A RECORD IS DATED WHEN IT IS FIRST READ: a guest suspended for a week, whose kernel's clock
-// stood still, goes on saying when its home came back, not a week later.
+// A RECORD IS DATED WHEN IT IS FIRST READ, AND A DAY IS A DAY: a guest suspended for hours, whose
+// kernel's clock stood still, goes on saying when its home came back, and one suspended past the
+// day says nothing of it.
 func TestASuspensionDoesNotMoveAReconnection(t *testing.T) {
 	t.Parallel()
 
-	w := new(Watch)
-	log := logOf(1, line{120, stale}, line{180, back})
-	w.Observe(log, at(185), up(185))
+	for slept, want := range map[time.Duration]Record{
+		3 * time.Hour:         {State: StateReconnected, At: "2026-12-23T15:03:00Z"},
+		Told - 11*time.Second: {State: StateReconnected, At: "2026-12-23T15:03:00Z"},
+		Told - 10*time.Second: {State: StateAnswering},
+		7 * 24 * time.Hour:    {State: StateAnswering},
+	} {
+		w := new(Watch)
+		log := logOf(0, line{120, stale}, line{180, back})
+		w.Observe(log, at(185), up(185))
+		w.Observe(log, at(190).Add(slept), up(190))
 
-	slept := 3 * time.Hour
-	w.Observe(log, at(190).Add(slept), up(190))
-
-	got, ok := w.Say(at(190).Add(slept), time.Time{})
-	if want := (Record{State: StateReconnected, At: "2026-12-23T15:03:00Z"}); !ok || got != want {
-		t.Errorf("after a suspension = %+v, %t; want %+v", got, ok, want)
+		if got, ok := w.Say(at(190).Add(slept), time.Time{}); !ok || got != want {
+			t.Errorf("after a suspension of %s = %+v, %t; want %+v", slept, got, ok, want)
+		}
 	}
 }
 
@@ -170,7 +188,7 @@ func TestAWatchThatCannotTellSaysSo(t *testing.T) {
 		t.Errorf("a watch that read nothing said %+v", got)
 	}
 
-	w.Observe(logOf(1, line{3, mounted}, line{120, stale}), at(125), up(125))
+	w.Observe(logOf(1, line{3, mounted}, line{120, stale}, line{124, denied}), at(125), up(125))
 
 	if _, ok := w.Say(at(125).Add(watchStale), time.Time{}); !ok {
 		t.Error("a watch whose read is not yet too old said nothing")
@@ -180,17 +198,33 @@ func TestAWatchThatCannotTellSaysSo(t *testing.T) {
 		t.Errorf("a watch that read nothing lately said %+v", got)
 	}
 
-	// THE NEXT RECORD IS THE THIRD: a log that begins at the fourth lost one.
-	w.Observe(logOf(4, line{130, "eth0: link up"}), at(131), up(131))
+	// THE NEXT RECORD IS THE FOURTH: a log that begins at the fifth lost one, which may be the
+	// blocklisting that followed the refusal.
+	w.Observe(logOf(5, line{130, "eth0: link up"}), at(131), up(131))
 
 	if got, ok := w.Say(at(131), time.Time{}); ok {
 		t.Errorf("a watch that missed records said %+v", got)
 	}
 
-	w.Observe(logOf(5, line{140, renewed}), at(141), up(141))
+	w.Observe(logOf(6, line{140, renewed}), at(141), up(141))
 
 	if got, ok := w.Say(at(141), time.Time{}); !ok || got.State != StateAnswering {
 		t.Errorf("once the kernel spoke of the home again = %+v, %t; want answering", got, ok)
+	}
+
+	// A FIRST READ OF A LOG WHOSE BEGINNING IS GONE, a read of nothing, and one that lost a record.
+	other := line{130, "eth0: link up"}
+	holed := logOf(0, line{3, mounted}, other)
+	holed.Lost = true
+
+	for name, log := range map[string]kmsg.Log{"a log without its beginning": logOf(1, other), "no record": {},
+		"a hole": holed} {
+		w := new(Watch)
+		w.Observe(log, at(131), up(131))
+
+		if got, ok := w.Say(at(131), time.Time{}); ok {
+			t.Errorf("a watch that read %s said %+v", name, got)
+		}
 	}
 }
 
@@ -202,25 +236,31 @@ func TestTheWatchReadsEveryFewSeconds(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 
-		w, reads, fails := new(Watch), 0, false
+		w := new(Watch)
+
+		var (
+			reads atomic.Int64
+			fails atomic.Bool
+		)
 
 		go w.run(ctx, func() (kmsg.Log, time.Duration, error) {
-			reads++
-			if fails {
+			reads.Add(1)
+
+			if fails.Load() {
 				return kmsg.Log{}, 0, errors.New("no log")
 			}
 
-			return logOf(1, line{0, mounted}), 0, nil
+			return logOf(0, line{0, mounted}), time.Minute, nil
 		})
 
 		time.Sleep(12 * time.Second)
 		synctest.Wait()
 
-		if _, ok := w.Say(time.Now(), time.Time{}); reads != 3 || !ok {
-			t.Errorf("in 12 s the log was read %d times and the watch could tell %t, want 3 and true", reads, ok)
+		if _, ok := w.Say(time.Now(), time.Time{}); reads.Load() != 3 || !ok {
+			t.Errorf("in 12 s the log was read %d times and the watch could tell %t, want 3 and true", reads.Load(), ok)
 		}
 
-		fails = true
+		fails.Store(true)
 
 		time.Sleep(watchStale)
 		synctest.Wait()

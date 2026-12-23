@@ -1167,3 +1167,37 @@ func TestOnlyItsOwnerIsShownAHomesStorage(t *testing.T) {
 		t.Errorf("the owner's show: %d %s, want their home's storage, the guest's word", code, body)
 	}
 }
+
+// homeAskedFirst is a backend whose agent's read ends only once its home's was asked.
+type homeAskedFirst struct {
+	*fakeWorkspaces
+	asked chan struct{}
+}
+
+func (h homeAskedFirst) HomeStorage(context.Context, workspace.Workspace) *api.HomeStorageState {
+	close(h.asked)
+
+	return nil
+}
+
+func (h homeAskedFirst) AgentState(context.Context, workspace.Workspace) api.AgentState {
+	select {
+	case <-h.asked:
+		return api.AgentState{Read: apiwire.AgentRead, Session: "up", State: "none"}
+	case <-time.After(10 * time.Second):
+		return api.AgentState{Read: apiwire.AgentUnknown, Why: apiwire.AgentWhyUnreachable}
+	}
+}
+
+// A HOME'S STORAGE IS ASKED BESIDE THE AGENT, never after it, so a guest slow to say it adds
+// nothing to a show that already waits on the agent (#1158).
+func TestAHomesStorageIsAskedBesideTheAgent(t *testing.T) {
+	t.Parallel()
+
+	a := workspacesAPI(t, homeAskedFirst{sharedBackend(workspace.RoleCollaborator), make(chan struct{})})
+
+	if code, got, body := getAs(t, a, person(t, ""), wsID(1)); code != http.StatusOK || got.Agent == nil ||
+		got.Agent.Read != apiwire.AgentRead {
+		t.Errorf("a show whose agent waits for its home to be asked: %d %s", code, body)
+	}
+}

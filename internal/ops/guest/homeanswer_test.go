@@ -21,7 +21,7 @@ func TestTheServicesHomeAnswer(t *testing.T) {
 
 	now := time.Now()
 	watched := new(guesthome.Watch)
-	watched.Observe(kmsg.Log{Read: true, First: 1, Last: 1, Records: []kmsg.Record{{Seq: 1,
+	watched.Observe(kmsg.Log{Read: true, Records: []kmsg.Record{{
 		Message: "ceph: auto reconnect after blocklisted"}}}, now, time.Minute)
 
 	attempt := filepath.Join(t.TempDir(), "agent-attempt")

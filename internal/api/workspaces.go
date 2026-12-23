@@ -362,6 +362,14 @@ func (o *WorkspaceOps) get(ctx context.Context, g *webauth.Grant, id string) (Wo
 	}
 
 	resp := o.response(&a, shares)
+
+	// ASKED BESIDE WHAT FOLLOWS, so a guest that is slow to say it holds up no show further. THE HOME
+	// HOLDS ITS OWNER'S SIGN-IN, and so what its storage did is the owner's alone to see (#1158).
+	home := make(chan *HomeStorageState, 1)
+	if a.Owner() {
+		go func() { home <- o.homeStorageOf(ctx, a.Workspace) }()
+	}
+
 	agent := o.agentOf(ctx, a.Workspace)
 	fromBase, setup := o.setupOf(ctx, a.Workspace)
 	stack := o.stackOf(ctx, a.Workspace)
@@ -369,8 +377,7 @@ func (o *WorkspaceOps) get(ctx context.Context, g *webauth.Grant, id string) (Wo
 	// A TASK AN MCP CLIENT ASKED IS ITS OWNER'S TO SEE (#1623), and only theirs: a viewer or a
 	// collaborator is shown nothing of it.
 	if a.Owner() {
-		// THE HOME HOLDS ITS OWNER'S SIGN-IN, and so is what its storage did (#1158).
-		resp.HomeStorage = o.homeStorageOf(ctx, a.Workspace)
+		resp.HomeStorage = <-home
 
 		var unread *Refusal
 		if resp.WaitingTask, unread = o.waitingTaskFor(ctx, a.Workspace); unread != nil {

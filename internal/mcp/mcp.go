@@ -182,8 +182,8 @@ func tools(ops *api.WorkspaceOps) []tool {
 			"healthy, unhealthy, failed or timed out, each declared service's state, and its start command's end and " +
 			"last lines), whether your home's storage answers as its guest reports it (home_storage: answering, " +
 			"not answering since a time, when work that needs the home waits and goes on when it is back, or " +
-			"reconnected at a time, when the last few seconds of work may be missing and an agent reporting file " +
-			"errors is restarted), and its " +
+			"reconnected at a time, when the last few seconds of work may be missing; you may have to restart an " +
+			"agent that reports file errors, which nothing does by itself), and its " +
 			"repository's request for a golden of its own (golden_request), or that one may be asked " +
 			"(request_golden); and, when its repository has a golden newer than the one it was restored from, which " +
 			"a new workspace starts from, that golden (newer_golden).",

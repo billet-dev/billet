@@ -24,11 +24,11 @@ const (
 // success, a metadata server's restart, read in fs/ceph/mds_client.c. From Linux 6.8 it names
 // its client in brackets first.
 var (
-	rankLine = regexp.MustCompile(`^ceph: (?:\[[^\]]*\]: )?(mds[0-9]+) ` +
+	rankLine = regexp.MustCompile(`^ceph: (?:\[[^\]]*\]: )?(mds\d+) ` +
 		`(caps stale|caps renewed|reconnect success|reconnect denied|session blocklisted)$`)
 	backLine = regexp.MustCompile(`^ceph: (?:\[[^\]]*\]: )?auto reconnect after blocklisted$`)
 	// mountLine is a new client's first session, a mount's.
-	mountLine = regexp.MustCompile(`^libceph: client[0-9]+ fsid `)
+	mountLine = regexp.MustCompile(`^libceph: client\d+ fsid `)
 )
 
 // Watch is what the kernel's log has said of the guest's home. The zero value has read
@@ -44,25 +44,34 @@ type Watch struct {
 	// kernel says more of it.
 	lost bool
 	// stale is when each metadata server's session stopped answering, by its rank; denied when
-	// one refused the client's old session, until what followed is known; and back when the
+	// each refused the client's old session, until what followed is known; and back when the
 	// client last came back having dropped what it held.
 	stale  map[string]time.Time
-	denied time.Time
+	denied map[string]time.Time
 	back   time.Time
 }
 
 // Observe takes in one read of the kernel's log, made at now with the guest up for up.
 func (w *Watch) Observe(log kmsg.Log, now time.Time, up time.Duration) {
+	// A READ THAT SAW NOTHING, OR LOST A RECORD ON ITS WAY, is no read: the next begins at the
+	// log's oldest record again.
+	if !log.Read || log.Lost {
+		return
+	}
+
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
 	if w.stale == nil {
-		w.stale = map[string]time.Time{}
+		w.stale, w.denied = map[string]time.Time{}, map[string]time.Time{}
 	}
 
-	// A GAP SINCE THE LAST READ may hold the line that ended an outage, or began one.
-	if w.read && log.Read && !log.Holds(w.seq) {
+	// RECORDS GONE BEFORE THEY WERE READ, since the last read or, at the first, since the boot,
+	// may hold the line that began an outage or ended one, or what followed a refusal.
+	if first := w.seq + 1; (w.read && log.First > first) || (!w.read && log.First > 0) {
 		w.lost = true
+
+		clear(w.denied)
 	}
 
 	wall := now.Round(0)
@@ -77,12 +86,8 @@ func (w *Watch) Observe(log kmsg.Log, now time.Time, up time.Duration) {
 		w.take(r.Message, wall.Add(min(0, time.Duration(r.Micros)*time.Microsecond-up)))
 	}
 
-	if log.Read {
-		w.seq = max(w.seq, log.Last)
-	}
-
 	w.settle(wall)
-	w.read, w.at = true, now
+	w.read, w.seq, w.at = true, max(w.seq, log.Last), now
 }
 
 // take is one record's message, logged at t.
@@ -99,10 +104,10 @@ func (w *Watch) take(message string, t time.Time) {
 		case "caps renewed", "reconnect success":
 			delete(w.stale, rank)
 		case "reconnect denied":
-			w.denied = t
+			w.denied[rank] = t
 		case "session blocklisted":
 			// NOT BACK YET: every operation on the home waits until the client replaces itself.
-			w.denied = time.Time{}
+			delete(w.denied, rank)
 
 			if _, already := w.stale[rank]; !already {
 				w.stale[rank] = t
@@ -114,28 +119,36 @@ func (w *Watch) take(message string, t time.Time) {
 
 	switch {
 	case backLine.MatchString(message):
-		w.returned(t)
-	case mountLine.MatchString(message):
-		// A HOME MOUNTED AFRESH: whatever an earlier mount's client waited for went with it.
-		w.settle(t)
+		// THE WHOLE CLIENT REPLACED, its session with every server.
 		clear(w.stale)
+		clear(w.denied)
 
-		w.lost = false
+		w.back, w.lost = t, false
+	case mountLine.MatchString(message):
+		// A HOME MOUNTED AFRESH: whatever became of an earlier mount's client went with it, and
+		// the agent that held its files with the suspension that unmounted it.
+		clear(w.stale)
+		clear(w.denied)
+
+		w.back, w.lost = time.Time{}, false
 	}
 }
 
 // settle takes a session refused and not then blocklisted as the client back at once: a
 // cluster that blocklists nobody opens it another session, what it held dropped all the same.
 func (w *Watch) settle(now time.Time) {
-	if !w.denied.IsZero() && now.Sub(w.denied) >= deniedSettles {
-		w.returned(w.denied)
+	for rank, t := range w.denied {
+		if now.Sub(t) < deniedSettles {
+			continue
+		}
+
+		delete(w.denied, rank)
+		delete(w.stale, rank)
+
+		if t.After(w.back) {
+			w.back = t
+		}
 	}
-}
-
-func (w *Watch) returned(t time.Time) {
-	clear(w.stale)
-
-	w.back, w.denied, w.lost = t, time.Time{}, false
 }
 
 // Say is what the guest says of its home at now, its agent last started at started, zero for
