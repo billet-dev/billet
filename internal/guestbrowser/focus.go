@@ -135,7 +135,7 @@ func (b *boxList) UnmarshalJSON(data []byte) error {
 
 	var read [][]float64
 	if json.Unmarshal(data, &read) != nil {
-		return nil
+		return nil //nolint:nilerr // what a page answers for its rectangles is no reason to lose the focus read with them
 	}
 
 	var kept [][4]int
