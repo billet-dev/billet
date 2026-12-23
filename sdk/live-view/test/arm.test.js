@@ -148,7 +148,7 @@ test("within the tap's time a page cannot move a confirmed tap to a field the pl
   a.tap(doc, 0, "", 1);
   assert.equal(a.focus(email, doc, 100, said(1, true, false)), "show");
   assert.equal(a.focus(email, doc, 200, said(1, false, false)), "show", "the field itself may move");
-  assert.equal(a.focus(password, doc, 300, said(1, false, true)), "end");
+  assert.equal(a.focus(password, doc, 300, said(1, true, true)), "end", "though it takes the first one's place");
 });
 
 test("a field confirmed at once is judged by the first report newer than the tap", () => {

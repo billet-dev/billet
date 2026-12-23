@@ -1156,6 +1156,19 @@ test("a tap elsewhere, then on the password field before the page answered, neve
   assert.equal(view.field.type, "password");
 });
 
+test("a plain field no report has confirmed is not one being typed in: the next tap on it waits too", () => {
+  const { view, tap, report } = touching();
+  const plain = { tag: "input", type: "text", boxes: [[20, 30, 100, 20]] };
+  tap(40, 40);
+  report({ ...plain, touches: 0 });
+  tap(40, 40);
+  assert.equal(view.arm.state.phase, "waiting");
+  report({ ...plain, touches: 2 });
+  assert.equal(view.arm.state.phase, "confirmed");
+  tap(40, 40);
+  assert.equal(view.arm.state.phase, "confirmed", "once shown for the page's field, a tap on it keeps it");
+});
+
 test("the keyboard button makes its field anew for the page's, never one shaped for another", () => {
   const { view, tap, report } = touching();
   tap(20, 200);

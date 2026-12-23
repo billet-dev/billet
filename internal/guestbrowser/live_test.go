@@ -1696,8 +1696,13 @@ func TestATouchsEndHasTheFocusReadOnceSettled(t *testing.T) {
 			t.Fatal("the focus was never read")
 		}
 
-		h.touched(v)
+		// MANY ENDS ARE ONE READING, and one of a viewer that holds nothing is none.
+		for range 50 {
+			h.touched(v)
+		}
+
 		time.Sleep(touchSettle - time.Millisecond)
+		h.touched(newViewer(true))
 		synctest.Wait()
 
 		if got := looks(); got != before {
@@ -1708,7 +1713,94 @@ func TestATouchsEndHasTheFocusReadOnceSettled(t *testing.T) {
 		synctest.Wait()
 
 		if got := looks(); got != before+1 {
-			t.Errorf("the focus was read %d times once the touch settled, want 1", got-before)
+			t.Errorf("the focus was read %d times once the touches settled, want 1", got-before)
+		}
+
+		// ONLY THE HOLDER IS TOLD THE COUNT.
+		other, _ := h.join(false)
+		drain(other)
+		h.mu.Lock()
+		h.tellFocusLocked()
+		h.mu.Unlock()
+
+		for who, want := range map[*viewer]uint64{v: 50, other: 0} {
+			var focus Focus
+
+			got, ok := drain(who).last(kindFocus)
+			if !ok || json.Unmarshal(got, &focus) != nil || focus.Touches != want {
+				t.Errorf("a viewer holding input %v was told %q, want %d touches", who == v, got, want)
+			}
+		}
+	})
+}
+
+// A TOUCH SETTLES FROM CHROME'S ANSWER to its end, never from when it was sent: a page busy in its
+// handler has not focused anything yet.
+func TestATouchSettlesFromItsAnswer(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const busy = 10 * touchSettle
+
+		f := &fakeCaller{}
+		f.answer("Page.getFrameTree", func(string) string { return `{"frameTree":{"frame":{"id":"F1"}}}` })
+		f.answer("Page.createIsolatedWorld", func(string) string { return `{"executionContextId":41}` })
+		f.answer("Runtime.evaluate", func(string) string { return `{"result":{"value":"{}"}}` })
+
+		h := newHub(f, quiet())
+		h.addPage("S1", "T1", "", "")
+		v, _ := h.join(true)
+
+		h.mu.Lock()
+		h.castLocked("S1")
+		h.pages[0].shown = true
+		on := inputTarget{h.pages[0].target, h.pages[0].doc}
+		h.mu.Unlock()
+
+		send := func(kind string) {
+			h.dispatch(t.Context(), v, on, "Input.dispatchTouchEvent", map[string]any{"type": kind})
+		}
+
+		settled := func() uint64 {
+			h.pollFocus(t.Context())
+			h.mu.Lock()
+			defer h.mu.Unlock()
+
+			return h.focus.Touches
+		}
+
+		send("touchStart")
+
+		answered := make(chan struct{})
+
+		f.mu.Lock()
+		f.hold = map[string]chan struct{}{"Input.dispatchTouchEvent": answered}
+		f.mu.Unlock()
+
+		time.AfterFunc(busy, func() { close(answered) })
+
+		go send("touchEnd")
+
+		time.Sleep(busy - time.Millisecond)
+
+		if got := settled(); got != 0 {
+			t.Errorf("%d touches told while the page was still busy with the first", got)
+		}
+
+		time.Sleep(touchSettle)
+
+		if got := settled(); got != 0 {
+			t.Errorf("%d touches told before the first had settled from its answer", got)
+		}
+
+		time.Sleep(time.Millisecond)
+
+		if got := settled(); got != 1 {
+			t.Errorf("%d touches told once the first had settled, want 1", got)
+		}
+
+		if got := f.of("Input.dispatchTouchEvent"); len(got) != 2 {
+			t.Errorf("Chrome was sent %d touch events, want the start and the end", len(got))
 		}
 	})
 }

@@ -571,7 +571,8 @@ export class Arm {
   // then may be scrolled away. The field the tap landed on is shown, and any other but one
   // the platform would fill; nothing focused ends it at once. Once judged, a field of the
   // same kind stays, wherever it is: it may move, and a code typed one box at a time goes
-  // from field to field.
+  // from field to field; one of another kind the platform would fill ends it, though it
+  // takes the first one's place.
   focus(kind, doc, now, word = null) {
     const s = this.state;
     if (!s || !this.holds(doc)) {
@@ -601,7 +602,7 @@ export class Arm {
       return "end";
     }
     const same = s.phase === "confirmed" && kind === s.kind && (s.judged || s.after === null);
-    if (word && word.fills && !word.inside && !same) {
+    if (word && word.fills && !same && (s.judged || !word.inside)) {
       this.state = null;
       return "end";
     }

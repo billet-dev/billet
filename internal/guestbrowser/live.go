@@ -235,8 +235,10 @@ type hub struct {
 	cdp  cdpCaller
 	log  *slog.Logger
 	kick chan struct{}
-	// look asks for the focus to be read now.
-	look chan struct{}
+	// look asks for the focus to be read now, and settle is the one timer that does once the
+	// holder's last touch has settled.
+	look   chan struct{}
+	settle *time.Timer
 
 	// input is a lock of one slot, a channel so that a wait on it is one a test's bubble
 	// can see.
@@ -373,11 +375,23 @@ func (h *hub) settledLocked() uint64 {
 // read once what it focused has settled (#1347).
 func (h *hub) touched(v *viewer) {
 	h.mu.Lock()
+	defer h.mu.Unlock()
+
 	v.touches++
 	v.touchedAt = time.Now()
-	h.mu.Unlock()
 
-	time.AfterFunc(touchSettle, func() {
+	if v != h.holder {
+		return
+	}
+
+	// ONE TIMER, however many ends come: the newest is the one waited for.
+	if h.settle != nil {
+		h.settle.Reset(touchSettle)
+
+		return
+	}
+
+	h.settle = time.AfterFunc(touchSettle, func() {
 		select {
 		case h.look <- struct{}{}:
 		default:
@@ -577,8 +591,17 @@ func (h *hub) tellPagesLocked() {
 func (h *hub) tellFocusLocked() {
 	msg := frameBytes(kindFocus, mustJSON(h.focus))
 
+	// THE COUNT IS THE HOLDER'S ALONE: a viewer that lost input may read this before it is told so.
+	others := h.focus
+	others.Touches = 0
+	rest := frameBytes(kindFocus, mustJSON(others))
+
 	for v := range h.viewers {
-		latest(v.focus, msg)
+		if v == h.holder {
+			latest(v.focus, msg)
+		} else {
+			latest(v.focus, rest)
+		}
 	}
 }
 

@@ -861,7 +861,7 @@ export class LiveView {
     // it was last: the picture may have scrolled since. Any other tap waits for the report after
     // it, as one on no field does.
     this.tapAt = at;
-    const typing = this.field && this.focus && this.field.dataset.kind === kindOf(this.focus);
+    const typing = this.field && !this.field.dataset.provisional && this.focus && this.field.dataset.kind === kindOf(this.focus);
     const landed = !at || !this.focusWord || (typing && tapInside(at, this.focusWord.boxes));
     const current = landed && this.focus && sameDoc(this.focusDoc, this.meta) ? this.focus : null;
     this.arm.tap(this.meta, clock(), kindOf(current), at ? this.touches : null);
