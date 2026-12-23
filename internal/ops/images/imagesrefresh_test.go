@@ -17,6 +17,7 @@ import (
 	"github.com/billet-dev/billet/internal/imagesource"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/runnerrelease"
 	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
@@ -32,10 +33,20 @@ type fakeRefreshStore struct {
 	reads *[]string
 	// owed answers what the node owes a verification, nothing when nil.
 	owed func(contract, node string) (ceph.Generation, bool)
+	// runner is the runner version every generation records, none when empty.
+	runner string
 }
 
-func (s fakeRefreshStore) OwedVerification(_ context.Context, _, contract, node string,
+func (s fakeRefreshStore) RunnerVersion(ctx context.Context, _ string) (string, bool, error) {
+	s.read(ctx)
+
+	return s.runner, s.runner != "", nil
+}
+
+func (s fakeRefreshStore) OwedVerification(ctx context.Context, _, contract, node string,
 ) (ceph.Generation, bool, error) {
+	s.read(ctx)
+
 	if s.owed == nil {
 		return ceph.Generation{}, false, nil
 	}
@@ -418,8 +429,8 @@ func TestARefreshIsBoundFromWhatIsDueToWhatIsReaped(t *testing.T) {
 		t.Errorf("the refresh's pull and reap were handed bound to %v, want both to its store", run.bound)
 	}
 
-	// AND WHAT DECIDED IT WAS DUE: the newest generation, and the components it was completed with.
-	if len(reads) != 2 || slices.ContainsFunc(reads, func(s string) bool { return s != "ceph:a/billet-cache" }) {
+	// AND WHAT DECIDED IT WAS DUE: what is owed, the newest generation, and the components it was completed with.
+	if len(reads) != 3 || slices.ContainsFunc(reads, func(s string) bool { return s != "ceph:a/billet-cache" }) {
 		t.Errorf("what was due was read bound to %q, want every read to its store", reads)
 	}
 }
@@ -463,7 +474,7 @@ func TestTheNextRefreshVerifiesWhatAnInterruptedOneImported(t *testing.T) {
 				"--staging-dir", fixture.staging, "--kernel-dir", fixture.kernelDir,
 				"--skip-signature-verification", "--verify", image})
 		}
-		refreshVerify = func(_ context.Context, _ cli.Env, _, exact string) error {
+		refreshVerify = func(_ context.Context, _ cli.Env, _, exact, _ string) error {
 			verified = append(verified, exact)
 
 			return nil
@@ -508,11 +519,22 @@ func TestWhatIsOwedAVerificationThatIsNotPaid(t *testing.T) {
 	verify := refreshVerify
 	t.Cleanup(func() { refreshVerify = verify })
 
-	broken := errors.New("it did not boot")
+	broken, unread := errors.New("it did not boot"), errors.New("the channel could not be read")
+	useFreshness(t, func(_ context.Context, _ *http.Client, version string) (runnerrelease.Freshness, error) {
+		fresh := runnerrelease.Freshness{Installed: version, InstalledKnown: true, HistoryComplete: true, Latest: version}
+		if version == "2.300.0" {
+			fresh.Latest, fresh.FirstNewer = "2.336.0", "2.336.0"
+			fresh.FirstNewerPublished = time.Now().Add(-90 * 24 * time.Hour)
+		}
+
+		return fresh, nil
+	})
 
 	for name, tc := range map[string]struct {
 		args     []string
 		lacks    bool
+		expired  bool
+		channel  error
 		answer   error
 		newest   ceph.Generation
 		want     error
@@ -522,6 +544,9 @@ func TestWhatIsOwedAVerificationThatIsNotPaid(t *testing.T) {
 		"a dry run":            {args: []string{"--dry-run"}, newest: newer},
 		"what a pull replaces": {lacks: true, newest: newer, pulled: 1},
 		"another verification": {answer: errProbeLockContended, newest: newer, verified: 1},
+		"an expired runner":    {expired: true, newest: newer},
+		"a channel for others": {channel: imagesource.ErrNoImageForMachine, newest: older, verified: 1},
+		"a channel not read":   {channel: unread, newest: older, want: unread, verified: 1},
 		"one that failed":      {answer: broken, newest: older, want: broken, verified: 1, pulled: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -532,10 +557,25 @@ func TestWhatIsOwedAVerificationThatIsNotPaid(t *testing.T) {
 					Installed: map[string]string{"google-chrome": "155"}}
 			}
 
+			store.runner = "2.336.0"
+			if tc.expired {
+				store.runner = "2.300.0"
+			}
+
 			run := stageRefresh(t, store, channelBuilt)
+			if tc.channel != nil {
+				fetchImageManifest = func(context.Context, cli.Env, *config.Config) (*imagesource.Manifest, error) {
+					return nil, tc.channel
+				}
+			}
+
 			ran := 0
-			refreshVerify = func(context.Context, cli.Env, string, string) error {
+			refreshVerify = func(_ context.Context, _ cli.Env, _, _, owedBy string) error {
 				ran++
+
+				if owedBy == "" {
+					t.Error("the verification was not said to be owed")
+				}
 
 				return tc.answer
 			}
@@ -553,14 +593,18 @@ func TestWhatIsOwedAVerificationThatIsNotPaid(t *testing.T) {
 // fakeDebts records what it was asked to forget.
 type fakeDebts struct{ forgiven []string }
 
-func (f *fakeDebts) ForgiveVerification(_ context.Context, image, generation string) error {
+func (f *fakeDebts) ForgiveVerification(ctx context.Context, image, generation string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	f.forgiven = append(f.forgiven, image+"@"+generation)
 
 	return nil
 }
 
-// ONLY THE IMAGE'S OWN FAILURE SETTLES WHAT IT IS OWED (#2416): anything else leaves it for the
-// next refresh, a command cancelled as its probe launched among them.
+// ONLY THE IMAGE'S OWN FAILURE SETTLES WHAT IT IS OWED (#2416), though its command was cancelled
+// since: anything else leaves it for the next refresh.
 func TestOnlyTheImagesOwnFailureSettlesItsVerification(t *testing.T) {
 	const exact = "ubuntu-2404-x64@g20260902120000"
 
@@ -577,7 +621,8 @@ func TestOnlyTheImagesOwnFailureSettlesItsVerification(t *testing.T) {
 	}{
 		"the image failed":       {t.Context(), imageFailed(errors.New("silent")), true},
 		"the lock was contended": {t.Context(), errProbeLockContended, false},
-		"cancelled at launch":    {canceled, imageFailed(context.Canceled), false},
+		"cancelled since":        {canceled, errors.Join(imageFailed(errors.New("silent")), context.Canceled), true},
+		"cancelled":              {canceled, context.Canceled, false},
 	} {
 		debts := &fakeDebts{}
 		openVerificationDebts = func(*config.Config) (verificationDebts, error) { return debts, nil }
@@ -608,7 +653,9 @@ func TestAFailedVerificationSettlesOnlyWhatItsOwnGuestSaid(t *testing.T) {
 	}
 	openComponentsReader = func(*config.Config) (componentsReader, error) { return fakeRefreshStore{}, nil }
 
-	for name, lost := range map[string]bool{"its guest did not launch": false, "its chroot base went": true} {
+	for name, lost := range map[string]bool{"its guest did not launch": false, "its chroot base went": true,
+		"cancelled as it launched": true} {
+		ctx, cancel := context.WithCancel(t.Context())
 		root := t.TempDir()
 		base := filepath.Join(root, "jailer")
 
@@ -628,7 +675,10 @@ func TestAFailedVerificationSettlesOnlyWhatItsOwnGuestSaid(t *testing.T) {
 		backend := &completionBackend{t: t, launchErr: errors.New("the jailer was killed"),
 			destroyTeardown: provider.TeardownStopped}
 		backend.onLaunch = func() {
-			if lost {
+			switch {
+			case name == "cancelled as it launched":
+				cancel()
+			case lost:
 				if err := os.RemoveAll(base); err != nil {
 					t.Error(err)
 				}
@@ -636,7 +686,9 @@ func TestAFailedVerificationSettlesOnlyWhatItsOwnGuestSaid(t *testing.T) {
 		}
 		newVerifyProvider = func(*config.Config, string, string) (provider.Provider, error) { return backend, nil }
 
-		err = cmdImagesVerify(t.Context(), processEnv(), []string{"--config", path, exact})
+		err = cmdImagesVerify(ctx, processEnv(), []string{"--config", path, exact})
+		cancel()
+
 		if err == nil || !strings.Contains(err.Error(), "the jailer was killed") {
 			t.Fatalf("%s: answered %v, want its launch's failure", name, err)
 		}
@@ -644,5 +696,32 @@ func TestAFailedVerificationSettlesOnlyWhatItsOwnGuestSaid(t *testing.T) {
 		if errors.Is(err, errImageFailed) == lost || slices.Equal(forgotten.forgiven, []string{exact}) == lost {
 			t.Errorf("%s: forgot %v on %v; want it forgotten = %v", name, forgotten.forgiven, err, !lost)
 		}
+	}
+}
+
+// A PULL THAT CANNOT SAY WHICH NODE IS TO VERIFY ITS GENERATION IMPORTS NONE (#2416): its name is its
+// certificate's, and one recorded without it would be owed by nobody.
+func TestAPullThatCannotNameItsNodeImportsNothing(t *testing.T) {
+	fixture := newPullFixture(t)
+	usePullSeams(t, fixture.publisher, durablefile.Installer{}, currentRunner)
+
+	body, err := os.ReadFile(fixture.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	missing := filepath.Join(t.TempDir(), "node")
+	wide := strings.Replace(string(body), "127.0.0.1:7717", "0.0.0.0:7717", 1)
+	if err := os.WriteFile(fixture.cfgPath, []byte(strings.Replace(wide, "  name: epyc-1\n", "  tls:\n    cert: "+
+		missing+".crt\n    key: "+missing+".key\n    ca: "+missing+".ca\n", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err = cmdImagesPull(t.Context(), processEnv(), []string{"--config", fixture.cfgPath, "--from", fixture.from,
+		"--staging-dir", fixture.staging, "--kernel-dir", fixture.kernelDir, "--skip-signature-verification", "--verify",
+		"ubuntu-2404-x64"})
+	if err == nil || !strings.Contains(err.Error(), "which node is to verify it") || len(fixture.publisher.seen) != 0 {
+		t.Errorf("the pull answered %v and imported %d, want it refused and nothing imported", err,
+			len(fixture.publisher.seen))
 	}
 }

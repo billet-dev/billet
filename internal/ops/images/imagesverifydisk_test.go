@@ -141,14 +141,14 @@ func TestTheReportIsJudgedAgainstTheGrownDisk(t *testing.T) {
 }
 
 // THE COMMAND HANDS THE VERIFICATION THE FLEET'S SIZE. A structural test,
-// because cmdImagesVerify needs a real node to run: what it checks is that the
+// because verifyImage needs a real node to run: what it checks is that the
 // disk verifyGuestImage launches on is the one verifyDisk chose from the config
 // and --disk, assigned once and never replaced, so a later edit cannot quietly
 // verify on an ungrown disk again.
 func TestTheVerifyCommandLaunchesOnTheDiskItChose(t *testing.T) {
 	t.Parallel()
 
-	fn := findFunc(t, "cmdImagesVerify")
+	fn := findFunc(t, "verifyImage")
 	assignments, chosen, passed := 0, false, false
 	ast.Inspect(fn.Body, func(node ast.Node) bool {
 		switch n := node.(type) {
@@ -175,14 +175,14 @@ func TestTheVerifyCommandLaunchesOnTheDiskItChose(t *testing.T) {
 		return true
 	})
 	if assignments != 1 || !chosen || !passed {
-		t.Fatalf("cmdImagesVerify assigned disk %d times, chose it as verifyDisk(cfg, override): %v, "+
+		t.Fatalf("verifyImage assigned disk %d times, chose it as verifyDisk(cfg, override): %v, "+
 			"and passed it as verifyGuestImage's disk: %v; want once, true, true",
 			assignments, chosen, passed)
 	}
 }
 
 // THE COMMAND ACTS AS THE LOCK'S HOLDER ONLY AFTER MAKING SURE OF IT (#175). A
-// structural test, because cmdImagesVerify needs a real node and a Ceph store to
+// structural test, because verifyImage needs a real node and a Ceph store to
 // run: the pre-launch cleanup is preceded, with no other act between, by a GUARD
 // (`if err := lock.hold(); err != nil { ... return ... }`, so a failure ends the
 // command rather than being discarded), and the verification is handed
@@ -191,7 +191,7 @@ func TestTheVerifyCommandLaunchesOnTheDiskItChose(t *testing.T) {
 func TestTheVerifyCommandAsksWhetherItStillHoldsTheLock(t *testing.T) {
 	t.Parallel()
 
-	fn := findFunc(t, "cmdImagesVerify")
+	fn := findFunc(t, "verifyImage")
 
 	isHold := func(expr ast.Expr) bool {
 		sel, ok := expr.(*ast.SelectorExpr)
@@ -251,7 +251,7 @@ func TestTheVerifyCommandAsksWhetherItStillHoldsTheLock(t *testing.T) {
 
 	want := []string{"guard", "hold", "destroyProbe", "verifyGuestImage", "RecordVerification"}
 	if !slices.Equal(acts, want) || !handed {
-		t.Fatalf("cmdImagesVerify acts in the order %q and hands verifyGuestImage lock.hold: %v; want %q and true",
+		t.Fatalf("verifyImage acts in the order %q and hands verifyGuestImage lock.hold: %v; want %q and true",
 			acts, handed, want)
 	}
 
@@ -283,7 +283,7 @@ func TestTheVerifyCommandAsksWhetherItStillHoldsTheLock(t *testing.T) {
 	}
 
 	if !adjacent {
-		t.Fatal("cmdImagesVerify's guard is not the statement immediately before its pre-launch cleanup, " +
+		t.Fatal("verifyImage's guard is not the statement immediately before its pre-launch cleanup, " +
 			"both in the function's own body")
 	}
 }
@@ -449,5 +449,50 @@ func TestAVerificationThatLostItsLockLeavesTheProbeAlone(t *testing.T) {
 				t.Errorf("verifyGuestImage = %v, want left=%v", err, tc.left)
 			}
 		})
+	}
+}
+
+// WHAT A VERIFICATION IS OWED FOR REACHES ITS RECORD (#2416), from the pull that recorded the debt and through
+// the verification to the store, which alone can tell under its lock whether it is still owed. Structural, since
+// both need a real node and a Ceph store to run that far.
+func TestADebtReachesTheRecordItIsPaidIn(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		in, call   string
+		fromTheEnd int
+	}{{"pullImage", "verifyImage", 1}, {"verifyImage", "RecordVerification", 2}} {
+		calls := 0
+
+		ast.Inspect(findFunc(t, tc.in), func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+
+			name := ""
+			switch fun := call.Fun.(type) {
+			case *ast.Ident:
+				name = fun.Name
+			case *ast.SelectorExpr:
+				name = fun.Sel.Name
+			}
+
+			if name != tc.call {
+				return true
+			}
+
+			calls++
+
+			if len(call.Args) < tc.fromTheEnd || !isIdent(call.Args[len(call.Args)-tc.fromTheEnd], "owedBy") {
+				t.Errorf("%s calls %s without the node that owes the verification", tc.in, tc.call)
+			}
+
+			return true
+		})
+
+		if calls != 1 {
+			t.Errorf("%s calls %s %d times, want once", tc.in, tc.call, calls)
+		}
 	}
 }

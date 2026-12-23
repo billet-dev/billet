@@ -344,46 +344,31 @@ func (c *Client) importSnapshot( //nolint:nonamedreturns // the deferred unmap r
 
 	unmapped = true
 
-	// WHAT A SNAPSHOT MUST NEVER EXIST WITHOUT IS RECORDED BEFORE IT EXISTS, under
-	// the name reserved above. A completion root is reclaimed only by the node that
-	// owns it, so one made without an owner, by a crash between the two, would hold
-	// its data forever; and a generation without its architecture resolves on a
-	// host of either, so one made without it by a crash would boot on the wrong
-	// machine until a pull learned it. Either recorded for a snapshot never made is
-	// a few bytes of metadata describing nothing.
-	var recorded []string
+	// WHAT DESCRIBES A SNAPSHOT IS RECORDED BEFORE IT EXISTS, all of it, under the name
+	// reserved above and the lock this holds, so an import interrupted anywhere leaves
+	// either no snapshot or one whose every field is there (#2416). One made without a
+	// field is worse than none: without its owner a completion root holds its data
+	// forever; without its architecture a generation boots on a host of either; without
+	// its runner version `images due` counts it as current while nothing can judge it;
+	// without its contract nothing resolves or verifies it; and without its components it
+	// reads as one that left nothing out. Recorded for a snapshot never made, a field is a
+	// few bytes describing nothing.
+	recorded := make([]string, 0, 9)
 
-	if owner != "" {
-		if err := c.setGenerationMeta(ctx, CompletionRootOwnerKey, image, generation, owner); err != nil {
-			return "", fmt.Errorf("ceph: %s@%s was not made, because its owner could not be "+
-				"recorded: %w", image, generation, err)
-		}
+	for _, field := range c.importedFields(image, generation, owner, machine, kernel, runnerVersion,
+		guestContract, components, owedBy) {
+		// THE WRITE MAY HAVE COMMITTED before its client saw an error, so a field that was
+		// attempted is one to take back.
+		recorded = append(recorded, field.key)
 
-		recorded = append(recorded, CompletionRootOwnerKey)
-	}
+		if err := field.record(ctx); err != nil {
+			// CLEANUP OUTLIVES THE FAILURE THAT TRIGGERED IT, as a withdrawal's does.
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.wait)
+			c.removeGenerationMetadata(cleanupCtx, image, generation, recorded...)
+			cancel()
 
-	if err := c.SetArch(ctx, image, generation, machine); err != nil {
-		// THE WRITE MAY HAVE COMMITTED before its client saw the error, and nothing
-		// was made for it to describe.
-		c.removeGenerationMetadata(context.WithoutCancel(ctx), image, generation,
-			append(recorded, ArchKey)...)
-
-		return "", fmt.Errorf("ceph: %s@%s was not made, because its architecture could not be "+
-			"recorded: %w", image, generation, err)
-	}
-
-	recorded = append(recorded, ArchKey)
-
-	// AND THE VERIFICATION IT IS OWED (#2416), so an import interrupted at any moment after
-	// the snapshot exists leaves the next refresh something to find.
-	if owedBy != "" {
-		recorded = append(recorded, OwedKey)
-
-		if err := c.setGenerationMeta(ctx, OwedKey, image, generation, owedBy); err != nil {
-			c.removeGenerationMetadata(context.WithoutCancel(ctx), image, generation, recorded...)
-
-			return "", fmt.Errorf("ceph: %s@%s was not made, because the verification it is owed "+
-				"could not be recorded: %w", image, generation, err)
+			return "", fmt.Errorf("ceph: %s@%s was not made, because its %s could not be recorded: %w",
+				image, generation, field.what, err)
 		}
 	}
 
@@ -392,7 +377,7 @@ func (c *Client) importSnapshot( //nolint:nonamedreturns // the deferred unmap r
 		// A FAILED CREATE MAY STILL HAVE MADE THE SNAPSHOT, since rbd can commit
 		// before its client sees the error. What was recorded for it goes only once
 		// the snapshot is proved absent, and stays when that cannot be told; one
-		// that was made is withdrawn, since nothing else describing it was written.
+		// that was made is withdrawn, since the caller is told there is none.
 		cleanupCtx := context.WithoutCancel(ctx)
 		names, listErr := c.snapshotNames(cleanupCtx, image)
 		switch {
@@ -412,116 +397,79 @@ func (c *Client) importSnapshot( //nolint:nonamedreturns // the deferred unmap r
 		return "", fmt.Errorf("ceph: could not publish %s@%s: %w", image, generation, err)
 	}
 
-	attemptedMetadata := append(make([]string, 0, 7), recorded...)
-
-	// RECORDED PER GENERATION, because a tier boots a generation rather than the
-	// head. A single head-level key describes the LAST import, which is not what
-	// any job runs: generations are immutable and promotion is deliberate, so a
-	// fleet can sit on last month's generation while the head advances. An alarm
-	// reading the head then reports the newest import as though it were the fleet.
-	// THE KERNEL IS RECORDED INSIDE THE LOCK THIS ALREADY HOLDS.
-	//
-	// It used to be written by the caller after this returned, which put it outside
-	// the lock -- so a reap could remove the generation between the publish and the
-	// pairing, leaving a kernel recorded against nothing, or the generation
-	// published with no pairing at all. Everything that describes a generation is
-	// written while the thing that removes generations is excluded.
-	if kernel != "" {
-		attemptedMetadata = append(attemptedMetadata, KernelKey)
-		if setErr := c.SetKernel(ctx, image, generation, kernel); setErr != nil {
-			if rmErr := c.withdrawGeneration(ctx, image, generation, attemptedMetadata); rmErr != nil {
-				return "", fmt.Errorf("ceph: %s@%s was published, its kernel could not be "+
-					"recorded (%w), and it could not be withdrawn (%w)",
-					image, generation, setErr, rmErr)
-			}
-
-			return "", fmt.Errorf("ceph: %s could not be published because its kernel could "+
-				"not be recorded; the snapshot has been withdrawn: %w", image, setErr)
-		}
-	}
-
-	attemptedMetadata = append(attemptedMetadata, RunnerVersionKey)
-	if setErr := c.SetRunnerVersion(ctx, image, generation, runnerVersion); setErr != nil {
-		// ROLLED BACK RATHER THAN LEFT HALF-PUBLISHED. A snapshot with no recorded
-		// runner version is worse than no snapshot at all: NewestGeneration finds
-		// it, so `billet images due` reports that nothing needs rebuilding, while
-		// every staleness check reads its version as absent and declines to judge
-		// it. The fleet then quietly stops being rebuilt -- the exact outage the
-		// version is recorded to prevent, caused by recording it badly.
-		if rmErr := c.withdrawGeneration(ctx, image, generation, attemptedMetadata); rmErr != nil {
-			return "", fmt.Errorf("ceph: %s@%s was published, its runner version could not be "+
-				"recorded (%w), and it could not be withdrawn (%w); it will look current to "+
-				"`billet images due` while reading as unversioned everywhere else",
-				image, generation, setErr, rmErr)
-		}
-
-		return "", fmt.Errorf("ceph: %s could not be published because its runner version could "+
-			"not be recorded; the snapshot has been withdrawn: %w", image, setErr)
-	}
-
-	attemptedMetadata = append(attemptedMetadata, GuestContractKey)
-	if setErr := c.SetGuestContract(ctx, image, generation, guestContract); setErr != nil {
-		if rmErr := c.withdrawGeneration(ctx, image, generation, attemptedMetadata); rmErr != nil {
-			return "", fmt.Errorf("ceph: %s@%s was published, its guest contract could not be "+
-				"recorded (%w), and it could not be withdrawn (%w)",
-				image, generation, setErr, rmErr)
-		}
-
-		return "", fmt.Errorf("ceph: %s could not be published because its guest contract could "+
-			"not be recorded; the snapshot has been withdrawn: %w", image, setErr)
-	}
-
-	// WITHDRAWN WITHOUT IT, like every other field: a generation that left
-	// components out and does not say so reads as one that left nothing out, and a
-	// refresh would never complete it.
-	if components != nil {
-		attemptedMetadata = append(attemptedMetadata, ComponentsKey)
-		if setErr := c.SetComponents(ctx, image, generation, *components); setErr != nil {
-			if rmErr := c.withdrawGeneration(ctx, image, generation, attemptedMetadata); rmErr != nil {
-				return "", fmt.Errorf("ceph: %s@%s was published, its components could not be "+
-					"recorded (%w), and it could not be withdrawn (%w)",
-					image, generation, setErr, rmErr)
-			}
-
-			return "", fmt.Errorf("ceph: %s could not be published because its components could "+
-				"not be recorded; the snapshot has been withdrawn: %w", image, setErr)
-		}
-
-		// WHAT ITS COMPLETION SAID OF CHROME, withdrawn without it like the rest: a generation
-		// that installed Chrome and does not say what its completion reported of it reads as one
-		// whose completion reported nothing (#1109).
-		if components.Chrome != "" {
-			attemptedMetadata = append(attemptedMetadata, ChromeKey)
-			if setErr := c.SetChrome(ctx, image, generation, components.Chrome); setErr != nil {
-				if rmErr := c.withdrawGeneration(ctx, image, generation, attemptedMetadata); rmErr != nil {
-					return "", fmt.Errorf("ceph: %s@%s was published, its Chrome digest could not be "+
-						"recorded (%w), and it could not be withdrawn (%w)",
-						image, generation, setErr, rmErr)
-				}
-
-				return "", fmt.Errorf("ceph: %s could not be published because its Chrome digest could "+
-					"not be recorded; the snapshot has been withdrawn: %w", image, setErr)
-			}
-		}
-
-		// AND A REFUSAL OF IT (#2168), withdrawn without it the same way: a generation whose
-		// digest was refused and does not say so reads as one whose completion said nothing.
-		if components.ChromeRefused {
-			attemptedMetadata = append(attemptedMetadata, ChromeRefusedKey)
-			if setErr := c.SetChromeRefused(ctx, image, generation); setErr != nil {
-				if rmErr := c.withdrawGeneration(ctx, image, generation, attemptedMetadata); rmErr != nil {
-					return "", fmt.Errorf("ceph: %s@%s was published, its Chrome digest's refusal could "+
-						"not be recorded (%w), and it could not be withdrawn (%w)",
-						image, generation, setErr, rmErr)
-				}
-
-				return "", fmt.Errorf("ceph: %s could not be published because its Chrome digest's "+
-					"refusal could not be recorded; the snapshot has been withdrawn: %w", image, setErr)
-			}
-		}
-	}
-
 	return generation, nil
+}
+
+// importedField is one thing recorded of a snapshot before it is made.
+type importedField struct {
+	key, what string
+	record    func(ctx context.Context) error
+}
+
+// importedFields is everything an import records of image@generation, in order: an owner,
+// a kernel, components and an owed verification only where there is one.
+func (c *Client) importedFields(image, generation, owner, machine, kernel, runnerVersion, guestContract string,
+	components *GenerationComponents, owedBy string,
+) []importedField {
+	var fields []importedField
+
+	add := func(key, what string, record func(ctx context.Context) error) {
+		fields = append(fields, importedField{key: key, what: what, record: record})
+	}
+
+	if owner != "" {
+		add(CompletionRootOwnerKey, "owner", func(ctx context.Context) error {
+			return c.setGenerationMeta(ctx, CompletionRootOwnerKey, image, generation, owner)
+		})
+	}
+
+	add(ArchKey, "architecture", func(ctx context.Context) error {
+		return c.SetArch(ctx, image, generation, machine)
+	})
+
+	if owedBy != "" {
+		add(OwedKey, "owed verification", func(ctx context.Context) error {
+			return c.setGenerationMeta(ctx, OwedKey, image, generation, owedBy)
+		})
+	}
+
+	// PER GENERATION, because a tier boots a generation rather than the head: a head-level
+	// key describes the last import, which is not what any job runs.
+	if kernel != "" {
+		add(KernelKey, "kernel", func(ctx context.Context) error {
+			return c.SetKernel(ctx, image, generation, kernel)
+		})
+	}
+
+	add(RunnerVersionKey, "runner version", func(ctx context.Context) error {
+		return c.SetRunnerVersion(ctx, image, generation, runnerVersion)
+	})
+	add(GuestContractKey, "guest contract", func(ctx context.Context) error {
+		return c.SetGuestContract(ctx, image, generation, guestContract)
+	})
+
+	if components == nil {
+		return fields
+	}
+
+	add(ComponentsKey, "components", func(ctx context.Context) error {
+		return c.SetComponents(ctx, image, generation, *components)
+	})
+
+	// WHAT ITS COMPLETION SAID OF CHROME (#1109), or that its digest was refused (#2168).
+	if components.Chrome != "" {
+		add(ChromeKey, "Chrome digest", func(ctx context.Context) error {
+			return c.SetChrome(ctx, image, generation, components.Chrome)
+		})
+	}
+
+	if components.ChromeRefused {
+		add(ChromeRefusedKey, "Chrome digest's refusal", func(ctx context.Context) error {
+			return c.SetChromeRefused(ctx, image, generation)
+		})
+	}
+
+	return fields
 }
 
 func (c *Client) withdrawGeneration(

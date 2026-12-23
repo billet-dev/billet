@@ -1209,7 +1209,7 @@ func TestAnIncompleteGenerationIsNotMarkedVerified(t *testing.T) {
 	accepted := []config.ImageComponent{config.ComponentGoogleChrome}
 
 	err := refuseIncomplete(t.Context(), asPublished, "billet images promote", "ubuntu-2404-x64",
-		"g20260901000000", accepted)
+		"g20260901000000", accepted, false)
 	if err == nil || !strings.Contains(err.Error(), "lacks google-chrome, which this deployment accepts") {
 		t.Fatalf("got %v, want the incomplete generation refused", err)
 	}
@@ -1220,8 +1220,20 @@ func TestAnIncompleteGenerationIsNotMarkedVerified(t *testing.T) {
 		"left nothing out": {},
 	} {
 		if err := refuseIncomplete(t.Context(), reader, "billet images promote", "ubuntu-2404-x64",
-			"g20260901000000", accepted); err != nil {
+			"g20260901000000", accepted, false); err != nil {
 			t.Errorf("%s: refused: %v", name, err)
+		}
+	}
+
+	// ONE CARRYING WHAT THE DEPLOYMENT STOPPED ACCEPTING is refused where no person asked for it (#2416), which
+	// says nothing of the image.
+	carries := fakeComponentsReader{record: ceph.GenerationComponents{LeftOut: []string{"google-chrome"},
+		Installed: map[string]string{"google-chrome": "155"}}, found: true}
+
+	for _, exact := range []bool{true, false} {
+		err := refuseIncomplete(t.Context(), carries, "billet images verify", "ubuntu-2404-x64", "g20260901000000", nil, exact)
+		if (err != nil) != exact || errors.Is(err, errImageFailed) {
+			t.Errorf("exact %t: a generation carrying what is no longer accepted answered %v", exact, err)
 		}
 	}
 }

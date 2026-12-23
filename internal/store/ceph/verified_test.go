@@ -2,7 +2,9 @@ package ceph
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -263,4 +265,85 @@ func TestAGenerationTakenBackOrVerifiedIsOwedNothing(t *testing.T) {
 	if !verified.ranWith("image-meta", "remove", OwedKey+"."+gen) {
 		t.Error("a generation that passed is still owed a verification")
 	}
+}
+
+// owedFake is an importFake that answers what a generation is owed, "" for nothing.
+type owedFake struct {
+	*importFake
+	owed string
+	err  error
+}
+
+func (f *owedFake) run(ctx context.Context, bin string, args []string) ([]byte, error) {
+	out, err := f.importFake.run(ctx, bin, args)
+
+	if key := args[len(args)-1]; !slices.Contains(args, "get") || !strings.HasPrefix(key, OwedKey+".") {
+		return out, err
+	}
+
+	switch {
+	case f.err != nil:
+		return nil, f.err
+	case f.owed == "":
+		return nil, errors.New("rbd: (2) No such file or directory")
+	default:
+		return []byte(f.owed + "\n"), nil
+	}
+}
+
+// A VERIFICATION RUN BECAUSE IT WAS OWED IS RECORDED ONLY WHILE IT IS (#2416), read under the publish lock: one
+// a person took back while its probe booted stays taken back. One a person asked for owes nobody.
+func TestAVerificationIsRecordedOnlyWhileItIsOwed(t *testing.T) {
+	const gen = "g20260815033431"
+
+	for name, tc := range map[string]struct {
+		asked, owed string
+		err         error
+		recorded    bool
+	}{
+		"still owed":           {asked: "n1", owed: "n1", recorded: true},
+		"taken back":           {asked: "n1"},
+		"another node's":       {asked: "n1", owed: "n2"},
+		"could not be read":    {asked: "n1", owed: "n1", err: errors.New("rbd did not answer")},
+		"asked for by someone": {recorded: true},
+	} {
+		f := &owedFake{importFake: &importFake{snapshots: []string{gen}}, owed: tc.owed, err: tc.err}
+
+		c, err := New(valid(), WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"), withRunner(f.run))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		err = c.RecordVerification(t.Context(), "ubuntu-2404-x64", gen, "", "7", true, false, tc.asked, importAt)
+		if (err == nil) != tc.recorded || f.appliedMetadata[VerifiedKey+"."+gen] != tc.recorded {
+			t.Errorf("%s: answered %v and recorded %t, want recorded %t", name, err,
+				f.appliedMetadata[VerifiedKey+"."+gen], tc.recorded)
+		}
+
+		locked, read := callOf(f.calls, "lock", "add"), callOf(f.calls, "get", OwedKey+"."+gen)
+		if tc.asked != "" && (locked < 0 || read < locked) {
+			t.Errorf("%s: what is owed was read at call %d and the lock taken at %d", name, read, locked)
+		}
+	}
+}
+
+// AND IT IS FORGOTTEN UNDER THE SAME LOCK, so the two never cross.
+func TestAVerificationIsForgottenUnderThePublishLock(t *testing.T) {
+	const gen = "g20260815033431"
+
+	f := &importFake{}
+	if err := importClient(t, f).ForgiveVerification(t.Context(), "ubuntu-2404-x64", gen); err != nil {
+		t.Fatal(err)
+	}
+
+	locked, forgot, released := callOf(f.calls, "lock", "add"), callOf(f.calls, "image-meta", "remove", OwedKey+"."+gen),
+		callOf(f.calls, "lock", "rm")
+	if locked < 0 || forgot < locked || released < forgot {
+		t.Errorf("locked at call %d, forgot at %d and released at %d, want them in that order", locked, forgot, released)
+	}
+}
+
+// callOf is the first of calls holding every one of want, -1 for none.
+func callOf(calls [][]string, want ...string) int {
+	return slices.IndexFunc(calls, func(call []string) bool { return matchesCall(call, want) })
 }

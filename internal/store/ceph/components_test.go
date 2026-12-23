@@ -45,10 +45,10 @@ func TestAGenerationThatLeftNothingOutRecordsNoComponents(t *testing.T) {
 	}
 }
 
-// A GENERATION WHOSE COMPONENTS CANNOT BE RECORDED IS WITHDRAWN, with every field
-// written before it, because one that does not say what it left out reads as one
+// A GENERATION WHOSE COMPONENTS CANNOT BE RECORDED IS NOT MADE, every field written
+// before it taken back, because one that does not say what it left out reads as one
 // that left nothing out.
-func TestAGenerationWhoseComponentsCannotBeRecordedIsWithdrawn(t *testing.T) {
+func TestAGenerationWhoseComponentsCannotBeRecordedIsNotMade(t *testing.T) {
 	const generation = "g20260815041709"
 
 	raw, device := stageRaw(t, "content")
@@ -60,12 +60,12 @@ func TestAGenerationWhoseComponentsCannotBeRecordedIsWithdrawn(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "its components could not be recorded") {
 		t.Fatalf("got %v, want the import refused for its components", err)
 	}
-	if !f.ranWith("snap", "rm", "ubuntu-2404-x64@"+generation) {
-		t.Fatalf("the generation was not withdrawn; billet ran %v", f.calls)
+	if f.ranWith("snap", "create") {
+		t.Fatalf("the generation was made without it; billet ran %v", f.calls)
 	}
 	for _, key := range []string{ArchKey, KernelKey, RunnerVersionKey, GuestContractKey, ComponentsKey} {
 		if !f.ranWith("image-meta", "remove", key+"."+generation) {
-			t.Errorf("the withdrawn generation kept %s; billet ran %v", key, f.calls)
+			t.Errorf("the generation kept %s; billet ran %v", key, f.calls)
 		}
 	}
 }
@@ -455,9 +455,9 @@ func TestACompletionRootThatCouldNotBeWithdrawnKeepsItsOwner(t *testing.T) {
 
 	raw, device := stageRaw(t, "content")
 	f := &importFake{
-		device:         device,
-		failMetaSetKey: GuestContractKey + "." + root,
-		failSnapRemove: true,
+		device:                device,
+		failSnapCreateApplied: true,
+		failSnapRemove:        true,
 	}
 
 	_, err := importClient(t, f).ImportCompletionRoot(t.Context(), "ubuntu-2404-x64", raw, "x86_64",
@@ -563,8 +563,8 @@ func TestACompletedGenerationRecordsItsChromeDigestBesideItsComponents(t *testin
 	}
 }
 
-// A GENERATION WHOSE DIGEST CANNOT BE RECORDED IS WITHDRAWN, with every field written before it.
-func TestAGenerationWhoseChromeDigestCannotBeRecordedIsWithdrawn(t *testing.T) {
+// A GENERATION WHOSE DIGEST CANNOT BE RECORDED IS NOT MADE, every field written before it taken back.
+func TestAGenerationWhoseChromeDigestCannotBeRecordedIsNotMade(t *testing.T) {
 	const generation = "g20260815041709"
 
 	raw, device := stageRaw(t, "content")
@@ -577,12 +577,12 @@ func TestAGenerationWhoseChromeDigestCannotBeRecordedIsWithdrawn(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "its Chrome digest could not be recorded") {
 		t.Fatalf("got %v, want the import refused for its digest", err)
 	}
-	if !f.ranWith("snap", "rm", "ubuntu-2404-x64@"+generation) {
-		t.Fatalf("the generation was not withdrawn; billet ran %v", f.calls)
+	if f.ranWith("snap", "create") {
+		t.Fatalf("the generation was made without it; billet ran %v", f.calls)
 	}
 	for _, key := range []string{ArchKey, KernelKey, RunnerVersionKey, GuestContractKey, ComponentsKey, ChromeKey} {
 		if !f.ranWith("image-meta", "remove", key+"."+generation) {
-			t.Errorf("the withdrawn generation kept %s; billet ran %v", key, f.calls)
+			t.Errorf("the generation kept %s; billet ran %v", key, f.calls)
 		}
 	}
 }
@@ -621,7 +621,7 @@ func TestAChromeDigestThatIsNotOneIsRefusedBeforeTheCluster(t *testing.T) {
 }
 
 // A REFUSED DIGEST IS RECORDED UNDER A KEY OF ITS OWN (#2168), never in the components record or the
-// digest's key, and a generation whose refusal cannot be recorded is withdrawn with the rest.
+// digest's key, and a generation whose refusal cannot be recorded is not made.
 func TestACompletedGenerationRecordsItsRefusedChromeDigestApart(t *testing.T) {
 	const generation = "g20260815041709"
 
@@ -660,13 +660,13 @@ func TestACompletedGenerationRecordsItsRefusedChromeDigestApart(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "its Chrome digest's refusal could not be recorded") {
 		t.Fatalf("got %v, want the import refused for its refusal", err)
 	}
-	if !f.ranWith("snap", "rm", "ubuntu-2404-x64@"+generation) {
-		t.Fatalf("the generation was not withdrawn; billet ran %v", f.calls)
+	if f.ranWith("snap", "create") {
+		t.Fatalf("the generation was made without it; billet ran %v", f.calls)
 	}
 	for _, key := range []string{ArchKey, KernelKey, RunnerVersionKey, GuestContractKey, ComponentsKey,
 		ChromeRefusedKey} {
 		if !f.ranWith("image-meta", "remove", key+"."+generation) {
-			t.Errorf("the withdrawn generation kept %s; billet ran %v", key, f.calls)
+			t.Errorf("the generation kept %s; billet ran %v", key, f.calls)
 		}
 	}
 }
