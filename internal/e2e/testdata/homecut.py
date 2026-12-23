@@ -91,6 +91,8 @@ def main():
             threading.Thread(target=write, args=(way, path, record), daemon=True).start()
         signal.pause()
     elif what == "want":
+        with open("/tmp/homecut.wanting", "w") as f:
+            f.write("%f" % time.time())
         for way in WAYS:
             began = time.time()
             with open(HOME + sys.argv[2] + "/" + way) as f:

@@ -39,6 +39,9 @@ const homeCutTable = "billet_home_cut"
 // guest flushes its home every five seconds, and a flush of this little ends within one.
 const homeCutKept = 15 * time.Second
 
+// homeCutGap is the most the guest's clock may be read before its cut.
+const homeCutGap = 3 * time.Second
+
 // makeHomeCut makes the table a cut is an element of, empty, for the homes' networks. IN THE
 // SANDBOX'S NAMESPACE, where this test runs, never the host's; and A CUT ENDS BY ITSELF, its
 // element timed out by the kernel, whatever became of this process.
@@ -231,13 +234,13 @@ func homeSaid(t *testing.T, env cli.Env, id string) (apiwire.HomeStorageStatus, 
 
 // waitHomeSaid waits until the workspace's home is said to be in one of want, logging each change
 // with how long after since it came, and answers what is said, or nil past within. Each of quiet
-// must say nothing of its own home meanwhile.
+// must say its own home answers meanwhile, and one unread three times over says nothing.
 func waitHomeSaid(t *testing.T, env cli.Env, id string, since time.Time, within time.Duration,
 	want []apiwire.HomeStorageStatus, quiet ...string,
 ) *api.HomeStorageState {
 	t.Helper()
 
-	last := apiwire.HomeStorageStatus("unread")
+	last, unread := apiwire.HomeStorageStatus("unread"), map[string]int{}
 
 	for deadline := time.Now().Add(within); time.Now().Before(deadline); time.Sleep(3 * time.Second) {
 		said, shown := homeSaid(t, env, id)
@@ -248,7 +251,16 @@ func waitHomeSaid(t *testing.T, env cli.Env, id string, since time.Time, within 
 		}
 
 		for _, other := range quiet {
-			if s, _ := homeSaid(t, env, other); s == apiwire.HomeStorageNotAnswering || s == apiwire.HomeStorageReconnected {
+			s, _ := homeSaid(t, env, other)
+			if s == "" {
+				unread[other]++
+				if unread[other] < 3 {
+					continue
+				}
+			}
+
+			unread[other] = 0
+			if s != apiwire.HomeStorageAnswering {
 				t.Errorf("the workspace that was not cut off says its home is %q", s)
 			}
 		}
@@ -295,7 +307,7 @@ func judgeLines(t *testing.T, writer, reader cutGuest, cutAt string, lasts time.
 	}
 
 	out, status := reader.sh.run(t, "python3 /tmp/homecut.py judge "+writer.ws.Name+" "+cutAt+" "+
-		strconv.Itoa(int(lasts.Seconds()))+" "+strconv.Itoa(int(homeCutKept.Seconds())))
+		strconv.Itoa(int((lasts+homeCutGap).Seconds()))+" "+strconv.Itoa(int(homeCutKept.Seconds())))
 
 	var lines map[string]homeCutLines
 	if err := json.Unmarshal([]byte(out), &lines); status != "0" || err != nil || len(lines) != len(homeCutWays) {
@@ -337,6 +349,9 @@ func restartClears(t *testing.T, env cli.Env, g cutGuest, told *api.HomeStorageS
 	}
 
 	before := attemptIn(t, g.sh)
+	if before == "" {
+		t.Fatalf("which attempt %s's agent runs under could not be read before its restart", g.ws.Name)
+	}
 
 	out, err := wsRun(t, env, "agent", "start", g.ws.ID, "--restart")
 	if err != nil {
@@ -355,11 +370,27 @@ func restartClears(t *testing.T, env cli.Env, g cutGuest, told *api.HomeStorageS
 	}
 }
 
+// clientReplaced says whether the guest's kernel says the cluster gave its client up and it came
+// back as another: the lines internal/guesthome reads as a reconnection.
+func (g cutGuest) clientReplaced(t *testing.T) bool {
+	t.Helper()
+
+	out, status := g.sh.run(t, "sudo dmesg >/tmp/homecut.dmesg && "+
+		"{ grep -cE 'auto reconnect after blocklisted|reconnect denied' /tmp/homecut.dmesg || [ $? = 1 ]; }")
+
+	lines, err := strconv.Atoi(out)
+	if err != nil || status != "0" {
+		t.Fatalf("read %s's kernel's log (%s): %s", g.ws.Name, status, out)
+	}
+
+	return lines > 0
+}
+
 // goThroughACut writes in g's home, cuts g off for lasts, and holds what its owner is told: not
 // answering during the cut, after it reconnected where the guest's kernel says its client was
 // replaced and answering where it does not, and nothing of a workspace that was not cut off. It
-// answers the guest's clock at the cut and what its owner was told after it. The agent is only watched: billet starts none
-// again for a cut, and one that ends by itself is said with how.
+// answers the guest's clock just before the cut and what its owner was told after it. The agent is
+// only watched: billet starts none again for a cut, and one that ends by itself is said with how.
 func goThroughACut(t *testing.T, env cli.Env, g cutGuest, lasts time.Duration, during func(), quiet ...string) (string,
 	*api.HomeStorageState,
 ) {
@@ -374,8 +405,8 @@ func goThroughACut(t *testing.T, env cli.Env, g cutGuest, lasts time.Duration, d
 		}
 	}
 
-	if out, status := g.sh.run(t, "sudo dmesg | grep -c 'auto reconnect after blocklisted'"); out != "0" {
-		t.Fatalf("before the cut %s's kernel already replaced its client (%s): %s", g.ws.Name, status, out)
+	if g.clientReplaced(t) {
+		t.Fatalf("before the cut %s's kernel already replaced its client", g.ws.Name)
 	}
 
 	agent, attempt, dropped := g.agentProcess(t), attemptIn(t, g.sh), homeCutDropped(t)
@@ -385,12 +416,24 @@ func goThroughACut(t *testing.T, env cli.Env, g cutGuest, lasts time.Duration, d
 
 	at, began := g.guestNow(t), time.Now()
 	cutHome(t, g.link, lasts)
+
+	// A SAVE ANSWERED BETWEEN THE CLOCK'S READ AND THE CUT is judged as one after it.
+	if gap := time.Since(began); gap > homeCutGap {
+		t.Fatalf("%s was cut off %s after its clock was read, want within %s", g.ws.Name, gap, homeCutGap)
+	}
+
 	t.Logf("%s's link %s cut off for %s", g.ws.Name, g.link, lasts)
 	during()
 
 	if waitHomeSaid(t, env, g.ws.ID, began, lasts-time.Since(began),
 		[]apiwire.HomeStorageStatus{apiwire.HomeStorageNotAnswering}, quiet...) == nil {
 		t.Errorf("%s was cut off %s and its home was never said not to answer", g.ws.Name, lasts)
+	}
+
+	// AND IT GOES ON SAYING SO until the cut ends: nothing else is said before it.
+	if said := waitHomeSaid(t, env, g.ws.ID, began, lasts-time.Since(began)-5*time.Second,
+		[]apiwire.HomeStorageStatus{apiwire.HomeStorageReconnected, apiwire.HomeStorageAnswering}, quiet...); said != nil {
+		t.Errorf("%s's home is said %q while it is still cut off", g.ws.Name, said.State)
 	}
 
 	if now := homeCutDropped(t); now == dropped {
@@ -412,8 +455,7 @@ func goThroughACut(t *testing.T, env cli.Env, g cutGuest, lasts time.Duration, d
 		t.Fatalf("%s's home never came back after a cut of %s, as its guest reports it", g.ws.Name, lasts)
 	}
 
-	if replaced := strings.Contains(said, "auto reconnect after blocklisted"); replaced !=
-		(told.State == apiwire.HomeStorageReconnected) {
+	if replaced := g.clientReplaced(t); replaced != (told.State == apiwire.HomeStorageReconnected) {
 		t.Errorf("%s's kernel replaced its client: %t, and its owner is told %q", g.ws.Name, replaced, told.State)
 	}
 
@@ -456,7 +498,14 @@ func TestRealFirecrackerAHomeCutIsSaidAndSurvived(t *testing.T) {
 	a := cutGuestOf(t, ts, signed, "cut-a", golden)
 	b := cutGuestOf(t, ts, signed, "cut-b", golden)
 
-	at, told := goThroughACut(t, signed, a, short, func() { b.background(t, "want "+a.ws.Name) }, b.ws.ID)
+	at, told := goThroughACut(t, signed, a, short, func() {
+		b.background(t, "want "+a.ws.Name)
+		waitUntilWithin(t, 20*time.Second, "the owner's other workspace to begin reading during the cut", func() bool {
+			_, status := b.sh.run(t, "test -e /tmp/homecut.wanting")
+
+			return status == "0"
+		})
+	}, b.ws.ID)
 
 	waited, status := b.sh.run(t, "cat /tmp/homecut.wanted")
 	t.Logf("MEASURED: the owner's other workspace waited for what the lost one held: %s", waited)
@@ -483,6 +532,13 @@ func TestRealFirecrackerAHomeCutIsSaidAndSurvived(t *testing.T) {
 	// ANOTHER WORKSPACE, whose flusher waits on no flush the first cut caught, alone in the home.
 	c := cutGuestOf(t, ts, signed, "cut-c", golden)
 	at, told = goThroughACut(t, signed, c, long, func() {})
+
+	// PAST THE CLUSTER'S AUTOCLOSE (300 s): a client gave up on, so the message of it is tried here
+	// whatever the short cut came to.
+	if told.State != apiwire.HomeStorageReconnected {
+		t.Errorf("after %s away %s's owner is told %q, want that it reconnected", long, c.ws.Name, told.State)
+	}
+
 	judgeLines(t, c, c, at, long)
 	restartClears(t, signed, c, told)
 }
