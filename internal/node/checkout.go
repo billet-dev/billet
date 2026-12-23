@@ -229,10 +229,27 @@ func (r *Runner) workspaceDestroySaved(ctx context.Context, cmd nodeapi.Workspac
 		return nil
 	}
 
+	// A REMOVAL THAT KEEPS ITS HOME PROVES IT CAN BE WRITTEN BACK FIRST (#1182), nothing of the
+	// guest's ended, so one whose storage does not answer is refused with nothing touched.
+	if cmd.KeepHome {
+		if wait := r.keepHome(ctx, cmd, name, out); wait || out.HomeKept != "" {
+			return nil
+		}
+	}
+
 	// ITS OWNER'S HOME SETTLED BEFORE THE FREEZE (#1316), which must reach the kill within
 	// its bound: the agent ended, the home written back. A removal then refused starts the
 	// agent again.
 	asked := r.settleHome(ctx, cmd, name, false, out)
+
+	// WHAT THE AGENT WROTE AS IT ENDED DID NOT REACH THE HOME: refused at once, never held with
+	// the agent stopped, and the agent started again.
+	if cmd.KeepHome && unwritten(out.HomeUnsettled) {
+		r.resumeAgent(ctx, cmd, name, out)
+		r.homeKept(ctx, cmd, name, out)
+
+		return nil
+	}
 
 	teardown, err := keeper.DestroySaved(ctx, name)
 	if teardown == provider.TeardownStopped {

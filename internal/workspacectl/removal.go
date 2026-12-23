@@ -90,7 +90,10 @@ func (c *Controller) removeSaved(ctx context.Context, ws workspace.Workspace) er
 	c.homeUnanswered(ctx, ws.ID, cmp, home)
 
 	res, _, err := c.Ask(ctx, cmp.Node, nodeapi.CommandWorkspaceDestroySaved,
-		nodeapi.WorkspaceCommand{Compute: cmp.ID, Provider: cmp.Provider, Workspace: ws.ID, Home: home},
+		nodeapi.WorkspaceCommand{Compute: cmp.ID, Provider: cmp.Provider, Workspace: ws.ID, Home: home,
+			// AND ITS HOME AS ITS CHECKOUT (#1182), where its node can: below that the removal goes
+			// ahead on the checkout alone, and what became of the home is recorded.
+			KeepHome: target.Wire >= nodeapi.VersionHomeKept},
 		nodeplane.WorkspaceDispatch{Provider: cmp.Provider, MinWire: nodeapi.VersionWorkspaceCheckout})
 	if err != nil {
 		return err
@@ -109,6 +112,10 @@ func (c *Controller) removeSaved(ctx context.Context, ws workspace.Workspace) er
 		return refuse(agentRefusal(workspace.RemovalUnsaved, res.Workspace))
 	case res.Workspace.CheckoutUnread:
 		return refuse(agentRefusal(workspace.RemovalUnread, res.Workspace))
+	case res.Workspace.HomeKept == nodeapi.HomeKeptUnreachable:
+		return refuse(agentRefusal(workspace.RemovalHomeUnreachable, res.Workspace))
+	case res.Workspace.HomeKept != "":
+		return refuse(agentRefusal(workspace.RemovalHomeUnsettled, res.Workspace))
 	case !res.Workspace.Stopped:
 		// A STOP REQUESTED IS NOT A STOP PROVED: asked again, which finds the VMM and
 		// freezes its checkout afresh, or finds it gone on this node's own stop.
@@ -131,14 +138,10 @@ func (c *Controller) removeSaved(ctx context.Context, ws workspace.Workspace) er
 // settle may have ended, started again, or left stopped, or never ended (#1316).
 func agentRefusal(refused workspace.RemovalRefusal, res *nodeapi.WorkspaceResult) workspace.RemovalRefusal {
 	switch {
-	case refused == workspace.RemovalUnsaved && res.AgentNotRestarted:
-		return workspace.RemovalUnsavedAgentStopped
-	case refused == workspace.RemovalUnsaved && res.AgentRestarted:
-		return workspace.RemovalUnsavedAgentRestarted
-	case refused == workspace.RemovalUnread && res.AgentNotRestarted:
-		return workspace.RemovalUnreadAgentStopped
-	case refused == workspace.RemovalUnread && res.AgentRestarted:
-		return workspace.RemovalUnreadAgentRestarted
+	case res.AgentNotRestarted:
+		return refused.AgentStopped()
+	case res.AgentRestarted:
+		return refused.AgentRestarted()
 	default:
 		return refused
 	}

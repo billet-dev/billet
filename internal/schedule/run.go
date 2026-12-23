@@ -147,6 +147,13 @@ const (
 // before it fires nothing more, until its owner sets another (#1429).
 const DefaultMaxSuspended = 2
 
+// HeldNote says, to a schedule's owner, that its runs hold its cap of workspaces, and which.
+func HeldNote(workspaces []string) string {
+	return "It runs nothing more (suspended_held) while its runs hold " + strings.Join(workspaces, ", ") + ": each " +
+		"is suspended, or was kept because your home could not be written back. Resume or remove one, or raise " +
+		"max_suspended."
+}
+
 // CheckMaxSuspended holds a schedule's cap of suspended workspaces to at least one, and to at most
 // workspaces, its owner's workspace cap, where that is set (#1429).
 func CheckMaxSuspended(n, workspaces int) error {

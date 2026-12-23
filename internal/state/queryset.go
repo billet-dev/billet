@@ -582,8 +582,8 @@ type ReadOps interface {
 	CountOpenAdmittedRunsOfOwner(ctx context.Context, ownerID int64) (int64, error)
 	ReadScheduleRunStateOfCompute(ctx context.Context, arg ledgerdb.ReadScheduleRunStateOfComputeParams) (string,
 		error)
-	CountSuspendedWorkspacesOfSchedule(ctx context.Context, arg ledgerdb.CountSuspendedWorkspacesOfScheduleParams,
-	) (int64, error)
+	ListHeldWorkspacesOfSchedule(ctx context.Context, arg ledgerdb.ListHeldWorkspacesOfScheduleParams) ([]string,
+		error)
 	ListRunsNowOfOwner(ctx context.Context, arg ledgerdb.ListRunsNowOfOwnerParams) ([]string, error)
 	ListAdmittedRunStartsOfOwner(ctx context.Context, arg ledgerdb.ListAdmittedRunStartsOfOwnerParams) ([]string,
 		error)

@@ -1,0 +1,11 @@
+{
+  "closed": [
+    {
+      "compute": "WorkspaceEgressRequest.closed[0].compute",
+      "reason": "WorkspaceEgressRequest.closed[0].reason"
+    }
+  ],
+  "served": [
+    "WorkspaceEgressRequest.served[0]"
+  ]
+}

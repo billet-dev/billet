@@ -67,6 +67,8 @@ The node asks before each stop, whenever the command names a home (the plane nam
 - before a suspend, it only syncs, keeping the agent;
 - a removal then refused gets `resume-agent`.
 
+A removal without discard is asked to keep the home too (`WorkspaceCommand.KeepHome`, wire 143, `VersionHomeKept`, #1182): the node first syncs with the agent kept, answers nothing stopped (so the plane's next pass asks again) for 30 seconds from the first ask, then `HomeKept`, `unreachable` where the guest's home record says `not_answering` and `unsettled` otherwise; and a settle whose own write-back fails after that refuses at once with the agent started again. Only `sync` and `unanswered` refuse: `agent` is a home written back, and `too_old` and `no_agent` go ahead recorded. A schedule treats both as could-not-tell, asked every ten minutes for an hour and then every hour from the run's own `remove_after`, never discarded, until its owner uses the workspace or acts on it (recorded `kept`); its cap of suspended workspaces counts each one meanwhile (`ListHeldWorkspacesOfSchedule`), so an outage cannot leave a running workspace a day. Tests: `TestARemovalKeepsAWorkspaceWhoseHomeIsNotWrittenBack`, `TestARemovalRefusedForItsHomeWorksWhenAskedAgain`.
+
 It answers `WorkspaceResult.HomeSettled`, `HomeUnsettled` or `AgentNotRestarted` (wire 77, `VersionHomeSettle`). The controller's `recordHome` writes `workspaces.home_unsettled` (migration 113) at each proved stop:
 - too_old below wire 77;
 - cleared on the guest's word;

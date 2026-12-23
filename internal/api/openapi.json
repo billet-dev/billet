@@ -5207,7 +5207,13 @@
               "unsaved_agent_restarted",
               "unread_agent_restarted",
               "unsaved_agent_stopped",
-              "unread_agent_stopped"
+              "unread_agent_stopped",
+              "home_unreachable",
+              "home_unsettled",
+              "home_unreachable_agent_restarted",
+              "home_unsettled_agent_restarted",
+              "home_unreachable_agent_stopped",
+              "home_unsettled_agent_stopped"
             ],
             "type": "string"
           },
@@ -5551,6 +5557,10 @@
           },
           "golden_note": {
             "description": "GoldenNote is said beside a schedule whose next run's golden is recorded too old for a scheduled run (#1321): its runs end golden_too_old until the golden is built again. Said only on a recorded revision, never on could-not-tell.",
+            "type": "string"
+          },
+          "held_note": {
+            "description": "HeldNote is said beside a schedule whose runs hold its cap of workspaces (max_suspended), each suspended or kept because its owner's home could not be written back, naming them: its next run is refused suspended_held until its owner resumes or removes one.",
             "type": "string"
           },
           "id": {
@@ -6282,7 +6292,7 @@
             "type": "boolean"
           },
           "removal_refusal": {
-            "description": "RemovalRefusal says why the last removal asked without discard was refused when it was carried out: its checkout held work that is nowhere else, or could not be read with its writes held, or it was not running (#1039). The workspace runs on. Empty when none was refused, or a removal was asked since.",
+            "description": "RemovalRefusal says why the last removal asked without discard was refused when it was carried out: its checkout held work that is nowhere else, or could not be read with its writes held, or it was not running (#1039), or what it last wrote to its owner's home could not be written back (#1182). The workspace runs on. Empty when none was refused, or a removal was asked since.",
             "type": "string"
           },
           "repository": {

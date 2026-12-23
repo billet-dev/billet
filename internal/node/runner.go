@@ -148,6 +148,8 @@ type Runner struct {
 	// savedStops are the computes whose VMM this process stopped on a saved checkout
 	// (#1039), so a removal asked again after its answer was lost is answered by that stop.
 	savedStops savedStops
+	// homeWaits are the removals waiting for their homes to be written back (#1182).
+	homeWaits homeWaits
 	// failedBuilds are the golden builds whose launch this process read as failed (#2402), so one asked
 	// again is answered by that failure rather than launched again.
 	failedBuilds failedBuilds

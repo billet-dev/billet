@@ -952,7 +952,12 @@ func (a *Allocator) requestWorkspace(ctx context.Context, id, onCompute string, 
 				ErrWorkspaceRefused, ws.ID, ws.Request)
 		}
 
-		// A REQUEST IS SOMEONE USING IT.
+		// A REQUEST IS SOMEONE USING IT, and a schedule asking for its ended run is nobody: read as
+		// use, its own ask would end its asking (#1182).
+		if strings.HasPrefix(by, "schedule:") {
+			return nil
+		}
+
 		return recordActivityTx(ctx, q, ws.ID, ts(a.now()))
 	})
 }

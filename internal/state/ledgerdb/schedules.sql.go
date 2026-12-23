@@ -75,34 +75,6 @@ func (q *Queries) CountProvedHomesOfOwner(ctx context.Context, arg CountProvedHo
 	return column_1, err
 }
 
-const countSuspendedWorkspacesOfSchedule = `-- name: CountSuspendedWorkspacesOfSchedule :one
-SELECT CAST(COUNT(*) AS BIGINT) FROM workspaces w
- WHERE w.owner_id = $1 AND w.created_by = $2
-   AND (w.state IN ('suspended', 'suspending')
-        OR (w.state NOT IN ('destroying', 'destroyed', 'failed') AND EXISTS (
-            SELECT 1 FROM workspace_schedule_runs r
-             WHERE r.schedule_id = $3 AND r.workspace_id = w.id
-               AND r.suspension IN ('due', 'requested', 'refused'))))
-`
-
-type CountSuspendedWorkspacesOfScheduleParams struct {
-	OwnerID    int64
-	CreatedBy  string
-	ScheduleID string
-}
-
-// How many of an owner's workspaces a schedule's runs made are held suspended, which its cap counts
-// (#1429): suspended or being suspended now, or owed a suspend its run's end recorded and has not
-// carried (due, asked, or refused now and asked again, its agent stopped by nothing meanwhile),
-// unless it is being removed or gone. By the owner's index, the schedule by the creator its runs
-// record, its runs by the schedule's index.
-func (q *Queries) CountSuspendedWorkspacesOfSchedule(ctx context.Context, arg CountSuspendedWorkspacesOfScheduleParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countSuspendedWorkspacesOfSchedule, arg.OwnerID, arg.CreatedBy, arg.ScheduleID)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const countWorkspaceSchedulesOfOwner = `-- name: CountWorkspaceSchedulesOfOwner :one
 SELECT CAST(COUNT(*) AS BIGINT) FROM workspace_schedules
  WHERE owner_id = $1 AND deleted_at = ''
@@ -542,6 +514,53 @@ func (q *Queries) ListDueWorkspaceSchedules(ctx context.Context, arg ListDueWork
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listHeldWorkspacesOfSchedule = `-- name: ListHeldWorkspacesOfSchedule :many
+SELECT w.name FROM workspaces w
+ WHERE w.owner_id = $1 AND w.created_by = $2
+   AND (w.state IN ('suspended', 'suspending')
+        OR (w.state NOT IN ('destroying', 'destroyed', 'failed') AND EXISTS (
+            SELECT 1 FROM workspace_schedule_runs r
+             WHERE r.schedule_id = $3 AND r.workspace_id = w.id
+               AND (r.suspension IN ('due', 'requested', 'refused')
+                    OR (r.removal IN ('', 'requested') AND substr(r.removal_detail, 1, 5) = 'home_')))))
+ ORDER BY w.created_at, w.id
+`
+
+type ListHeldWorkspacesOfScheduleParams struct {
+	OwnerID    int64
+	CreatedBy  string
+	ScheduleID string
+}
+
+// The names of an owner's workspaces a schedule's runs made and hold, which its cap counts (#1429):
+// suspended or being suspended now, owed a suspend its run's end recorded and has not carried (due,
+// asked, or refused now and asked again, its agent stopped by nothing meanwhile), or kept running
+// while the removal its run owes is refused for its owner's home and asked again (#1182), unless it
+// is being removed or gone. By the owner's index, the schedule by the creator its runs record, its
+// runs by the schedule's index.
+func (q *Queries) ListHeldWorkspacesOfSchedule(ctx context.Context, arg ListHeldWorkspacesOfScheduleParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listHeldWorkspacesOfSchedule, arg.OwnerID, arg.CreatedBy, arg.ScheduleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

@@ -73,3 +73,31 @@ func TestAScheduleSaysItsGoldenIsTooOld(t *testing.T) {
 		}
 	}
 }
+
+// A SCHEDULE HOLDING ITS CAP OF WORKSPACES NAMES THEM (#1429, #1182), and one below it says nothing.
+func TestAScheduleHoldingItsCapNamesItsWorkspaces(t *testing.T) {
+	t.Parallel()
+
+	for held, want := range map[string]string{
+		"a":     "",
+		"a b":   schedule.HeldNote([]string{"a", "b"}),
+		"a b c": schedule.HeldNote([]string{"a", "b", "c"}),
+	} {
+		f := newFakeSchedules()
+		f.held = strings.Fields(held)
+
+		for id, s := range f.rows {
+			s.MaxSuspended = 2
+			f.rows[id] = s
+		}
+
+		code, body := send(t, schedulesAPI(t, f), person(t, ""), http.MethodGet, "/api/v1/schedules",
+			"/api/v1/schedules", "")
+
+		var list api.ScheduleList
+		if err := json.Unmarshal(body, &list); err != nil || code != http.StatusOK || len(list.Schedules) == 0 ||
+			list.Schedules[0].HeldNote != want {
+			t.Errorf("holding %s, the schedules are %d %s (%v), want %q said", held, code, body, err, want)
+		}
+	}
+}

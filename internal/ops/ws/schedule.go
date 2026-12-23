@@ -363,6 +363,10 @@ func printSchedule(w io.Writer, s *apiwire.ScheduleResponse, runs []apiwire.RunR
 		lines = append(lines, "revoked:     "+s.RevocationNote)
 	}
 
+	if s.HeldNote != "" {
+		lines = append(lines, "held:        "+s.HeldNote)
+	}
+
 	if s.GoldenNote != "" {
 		lines = append(lines, "golden:      "+s.GoldenNote)
 	}
@@ -393,7 +397,7 @@ func printSchedule(w io.Writer, s *apiwire.ScheduleResponse, runs []apiwire.RunR
 	// ITS CAP OF SUSPENDED WORKSPACES (#1429), and what to do once its runs hold that many.
 	if s.MaxSuspended > 0 {
 		lines = append(lines, "suspended:   it runs nothing more while "+strconv.Itoa(s.MaxSuspended)+" of its runs' "+
-			"workspaces are suspended (suspended_held); resume or remove one (billet ws resume, billet ws rm), or "+
+			"workspaces are suspended or kept for your home (suspended_held); resume or remove one (billet ws resume, billet ws rm), or "+
 			"raise it with --max-suspended")
 	}
 
@@ -486,6 +490,16 @@ func printRuns(w io.Writer, runs []apiwire.RunResponse) error {
 				name += " (this deployment holds no sealing key, so no workspace can be suspended; an operator " +
 					"makes one with billet sealing key init)"
 			}
+		}
+
+		// A REMOVAL REFUSED FOR ITS OWNER'S HOME (#1182), asked again until its storage answers.
+		if strings.HasPrefix(string(r.RemovalDetail), "home_") {
+			name += " (kept: your home could not be written back"
+			if r.RemoveAfter != "" && r.Removal == "" {
+				name += "; its removal is asked again at " + r.RemoveAfter
+			}
+
+			name += ")"
 		}
 
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Slot, r.State, outcome, name, pr, session)

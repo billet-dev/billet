@@ -493,17 +493,15 @@ func (a *Allocator) admitTx(ctx context.Context, q state.WriteOps, s *schedule.S
 		return run, nil
 	}
 
-	// ITS RUNS HOLD ITS CAP OF SUSPENDED WORKSPACES (#1429): nothing more fires, admitted nowhere,
-	// until its owner resumes or removes one. A suspend its runs' ends owe counts as one, carried or
+	// ITS RUNS HOLD ITS CAP OF WORKSPACES, suspended (#1429) or kept for their owner's home (#1182):
+	// nothing more fires, admitted nowhere, until its owner resumes or removes one. A suspend its runs' ends owe counts as one, carried or
 	// not, so a burst of runs never slips past one in flight, nor past one refused now and asked again.
-	suspended, err := q.CountSuspendedWorkspacesOfSchedule(ctx, ledgerdb.CountSuspendedWorkspacesOfScheduleParams{
-		OwnerID: s.OwnerID, CreatedBy: "schedule:" + s.ID, ScheduleID: s.ID,
-	})
+	kept, err := heldBySchedule(ctx, q, *s)
 	if err != nil {
-		return schedule.Run{}, fmt.Errorf("alloc: count schedule %s's suspended workspaces: %w", s.Name, err)
+		return schedule.Run{}, err
 	}
 
-	if suspended >= int64(s.MaxSuspended) {
+	if len(kept) >= s.MaxSuspended {
 		run.State, run.Outcome, run.Reason, run.EndedAt = schedule.RunEnded, schedule.OutcomeRefused,
 			schedule.ReasonSuspendedHeld, now
 
@@ -976,6 +974,34 @@ func (a *Allocator) ScheduleRuns(ctx context.Context, scheduleID string, limit i
 			ScheduleID: scheduleID, MaxRows: int64(limit),
 		})
 	})
+}
+
+// heldBySchedule is the names of the workspaces s's runs hold against its cap, oldest first.
+func heldBySchedule(ctx context.Context, q state.ReadOps, s schedule.Schedule) ([]string, error) {
+	names, err := q.ListHeldWorkspacesOfSchedule(ctx, ledgerdb.ListHeldWorkspacesOfScheduleParams{
+		OwnerID: s.OwnerID, CreatedBy: "schedule:" + s.ID, ScheduleID: s.ID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("alloc: read the workspaces schedule %s holds: %w", s.Name, err)
+	}
+
+	return names, nil
+}
+
+// WorkspacesHeldBySchedule is the names of the workspaces s's runs hold against its cap, oldest
+// first: at MaxSuspended of them it fires nothing more (ReasonSuspendedHeld).
+func (a *Allocator) WorkspacesHeldBySchedule(ctx context.Context, s schedule.Schedule) ([]string, error) {
+	var names []string
+
+	err := a.db.View(ctx, func(tx state.Querier) error {
+		var err error
+
+		names, err = heldBySchedule(ctx, state.ReadQueries(tx), s)
+
+		return err
+	})
+
+	return names, err
 }
 
 // OpenScheduleRuns is every run not yet ended, oldest first.
