@@ -104,9 +104,37 @@ func (r *lineReport) log(ctx context.Context, log *slog.Logger, at time.Time, ap
 		attrs = append(attrs, slog.Int("gateway_stalled_rounds", r.stalled))
 	}
 
+	attrs = append(attrs, standingAttrs(ctl, at)...)
+
 	log.LogAttrs(ctx, slog.LevelInfo, "the line since the last report", attrs...)
 
 	*r = lineReport{from: at}
+}
+
+// standingAttrs says what the last lasting rise was read as and why, whether the
+// provider's first router is trusted to tell one, where each Limit is drifting back
+// to, and how long one has stood far under its ceiling.
+func standingAttrs(ctl *Controller, at time.Time) []slog.Attr {
+	attrs := []slog.Attr{slog.String("last_rise", "none")}
+	if r := ctl.reading; r.what != "" {
+		attrs = []slog.Attr{slog.String("last_rise", r.what), slog.String("last_rise_because", r.why),
+			slog.Duration("last_rise_ago", at.Sub(r.at).Round(time.Second))}
+	}
+
+	attrs = append(attrs, slog.Bool("router_trusted", ctl.proof.holds(ctl.proof.Router, at)))
+
+	for i, key := range []string{"up", "down"} {
+		d := ctl.directions()[i]
+		if d.drift.To > 0 {
+			attrs = append(attrs, slog.Float64(key+"_drifts_to_mbit", round(d.drift.To)))
+		}
+
+		if low, ok := d.lowFor(at); ok {
+			attrs = append(attrs, slog.Duration(key+"_far_below_ceiling_for", low.Round(time.Second)))
+		}
+	}
+
+	return attrs
 }
 
 // whose says whose a signal no longer than a blip in a busy round at the line
