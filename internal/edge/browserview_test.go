@@ -47,6 +47,8 @@ type fakeViews struct {
 	// each answers.
 	marked  int
 	markErr error
+	// markLate counts the opens recorded under a context already over.
+	markLate int
 	// markHook, when set, runs as an open is recorded.
 	markHook func()
 	// during, when set, runs as a view opens, after the edge holds its grant.
@@ -190,10 +192,13 @@ func (f *fakeViews) OpenView(_ context.Context, _ ViewRef) (*ViewStream, *api.Re
 		f.mu.Unlock()
 
 		_ = near.Close()
-	}, Opened: func(context.Context) error {
+	}, Opened: func(ctx context.Context) error {
 		f.mu.Lock()
 		hook := f.markHook
 		f.marked++
+		if ctx.Err() != nil {
+			f.markLate++
+		}
 		err := f.markErr
 		f.mu.Unlock()
 

@@ -509,6 +509,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 
 	wire := context.WithoutCancel(r.Context())
 	read := func() ([]byte, error) { return conn.ReadMessage(wire) }
+	relaying := func() {}
 
 	// A SESSION STILL STARTING (#2453): its viewer is told so and kept until the browser runs,
 	// since a refused handshake shows a browser no reason.
@@ -524,13 +525,17 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		}
 		defer running.End()
 
-		st, read = running, early.next
+		st, read, relaying = running, early.next, early.relay
 
 		held, release := g.Bind(r.Context())
 		defer release()
 
 		opening, cancel := context.WithTimeout(held, s.views.admitWait)
 		defer cancel()
+
+		// A VIEWER THAT LEFT BY NOW opened nothing.
+		stay := context.AfterFunc(early.gone, cancel) //nolint:contextcheck // the viewer's connection is a second lifetime its open ends with
+		defer stay()
 
 		bound = opening
 	}
@@ -560,6 +565,9 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+
+	// BEFORE ITS VIEWER IS TOLD THE BROWSER RUNS, so nothing sent in answer is dropped.
+	relaying()
 
 	// THE SESSION'S OWN WORD FIRST, from the ledger and never the engine (#1587): a view that
 	// could not be told it is ended as a relay lost, so it connects again rather than showing a

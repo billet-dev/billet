@@ -1298,6 +1298,9 @@ func TestAViewOfAStartingSessionWaits(t *testing.T) {
 	l := viewLedger()
 	l.session.State = browser.StateStarting
 	l.recordsHosts = true
+	l.openAnswer = func(context.Context) (browser.Session, error) {
+		return browser.Session{}, fmt.Errorf("%w: session s1 is starting", alloc.ErrBrowserViewNotRunning)
+	}
 
 	streams := &cdpStreamsFake{}
 	e := &edgeBrowserCDP{a: l, plane: streams, base: t.Context(), every: time.Minute,
@@ -1315,6 +1318,19 @@ func TestAViewOfAStartingSessionWaits(t *testing.T) {
 
 	if _, refused := e.openStream(t.Context(), "app1", "s1", nodeapi.StreamBrowserCDP, true, e.sessionNow("s1")); refused != refuseCDPStarting {
 		t.Errorf("CDP to a starting session answered %v", refused)
+	}
+
+	// ITS TOKEN AND KEY ARE JUDGED EACH TIME IT IS ASKED: one revoked waits no longer, and one
+	// that could not be read is not known to stand.
+	for err, want := range map[error]*api.Refusal{
+		alloc.ErrBrowserLiveViewNotFound: refuseViewNotFound,
+		context.DeadlineExceeded:         refuseCDPUnread,
+	} {
+		l.openAnswer = func(context.Context) (browser.Session, error) { return browser.Session{}, err }
+
+		if st, refused := e.OpenView(t.Context(), ref); st != nil || refused != want {
+			t.Errorf("a wait whose token answered %v = %+v, %v; want %v", err, st, refused, want)
+		}
 	}
 
 	l.session.Request = browser.RequestRelease

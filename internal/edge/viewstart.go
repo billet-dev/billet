@@ -16,7 +16,7 @@ import (
 var errViewerGone = errors.New("edge: the live view's viewer is gone")
 
 // earlyReads reads a viewer's messages from before its session's browser runs (#2453), so one
-// that left is noticed while the edge waits. What it sends before relay is asked for is read
+// that left is noticed while the edge waits. What it sends before relay is read
 // and carried nowhere, as there is no browser to carry it to.
 type earlyReads struct {
 	conn     *websocket.Conn
@@ -60,10 +60,11 @@ func readEarly(wire context.Context, conn *websocket.Conn) *earlyReads {
 	return e
 }
 
-// next is the viewer's next message, from when it is first asked for.
-func (e *earlyReads) next() ([]byte, error) {
-	e.relaying.Store(true)
+// relay keeps what the viewer sends from here on for next.
+func (e *earlyReads) relay() { e.relaying.Store(true) }
 
+// next is the viewer's next message since relay.
+func (e *earlyReads) next() ([]byte, error) {
 	msg, ok := <-e.msgs
 	if !ok {
 		return nil, errViewerGone

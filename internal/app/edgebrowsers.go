@@ -538,9 +538,19 @@ func (e *edgeBrowserCDP) OpenView(ctx context.Context, ref edge.ViewRef) (*edge.
 		records = true
 	}
 
-	// STILL STARTING (#2453): the viewer waits rather than being refused, its token held by
-	// the edge as an open view's is.
+	// STILL STARTING (#2453): the viewer waits rather than being refused, for as long as its
+	// token and its key stand, judged here in one read each time it is asked, as a running
+	// session's are last. No compute is named, so a standing token answers not running.
 	if starting {
+		_, err := e.a.AdmitBrowserView(ctx, ref.ApplicationID, ref.ViewID, ref.SessionID, "")
+
+		switch {
+		case errors.Is(err, alloc.ErrBrowserLiveViewNotFound):
+			return nil, refuseViewNotFound
+		case !errors.Is(err, alloc.ErrBrowserViewNotRunning):
+			return nil, refuseCDPUnread
+		}
+
 		return edge.StartingView(e.base, records), nil //nolint:contextcheck // the wait lives under the edge's life, as an open stream does
 	}
 

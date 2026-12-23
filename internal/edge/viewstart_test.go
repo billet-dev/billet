@@ -5,7 +5,9 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,6 +40,8 @@ func TestAViewOfAStartingSessionWaitsForItsBrowser(t *testing.T) {
 
 	vr := newViewRig(t, true)
 	vr.srv.views.startPoll, vr.srv.views.startTell = 5*time.Millisecond, 20*time.Millisecond
+	// AN ADMISSION'S BOUND IS NOT THE WAIT'S: a start takes longer, and its open is still recorded.
+	vr.srv.views.admitWait = 50 * time.Millisecond
 	vr.views.recordsHosts = true
 	vr.views.startFor(-1)
 
@@ -55,7 +59,7 @@ func TestAViewOfAStartingSessionWaitsForItsBrowser(t *testing.T) {
 	}
 
 	// READ AGAIN AFTER IT, so the edge had time to take the early frame.
-	for range 3 {
+	for range 5 {
 		readFrame(t, s, sessionFrame(true, true), "after an early message")
 	}
 
@@ -92,8 +96,12 @@ func TestAViewOfAStartingSessionWaitsForItsBrowser(t *testing.T) {
 
 	engine := vr.engineEnd(t)
 
-	if got := vr.views.marks(); got != 1 {
-		t.Errorf("the view recorded %d opens, want one", got)
+	vr.views.mu.Lock()
+	marked, late := vr.views.marked, vr.views.markLate
+	vr.views.mu.Unlock()
+
+	if marked != 1 || late != 0 {
+		t.Errorf("the view recorded %d opens, %d of them out of time, want one in time", marked, late)
 	}
 
 	sent := frame('f', "a screencast's frame")
@@ -114,6 +122,7 @@ func TestAViewOfAStartingSessionWaitsForItsBrowser(t *testing.T) {
 
 	_ = s.Close()
 
+	waitFor(t, func() bool { _, ended, _, _ := vr.views.counts(); return ended == 1 })
 	waitFor(t, func() bool {
 		vr.srv.views.mu.Lock()
 		defer vr.srv.views.mu.Unlock()
@@ -242,16 +251,39 @@ func TestAViewerThatLeavesAStartingSessionIsLetGo(t *testing.T) {
 				t.Fatalf("leave: %v", err)
 			}
 
-			go func() { _, _ = io.Copy(io.Discard, s) }() //nolint:errcheck // it answers the edge's close
+			// THE VIEWER'S OWN DOING IS A NORMAL CLOSE, never a browser lost: a client's stream
+			// reads it as its clean end, and its own close as an error of its own.
+			if _, err := io.Copy(io.Discard, s); name == "no frame" && err != nil {
+				t.Errorf("a viewer's own end closed with %d (%v)", websocket.CloseCode(err), err)
+			}
 
 			vr.gaveBack(t)
 		})
 	}
 }
 
-// A VIEW WHOSE TOKEN ENDED AS ITS BROWSER'S STREAM OPENED CARRIES NOTHING, its stream reset.
-func TestATokenEndedAsAStartingSessionsViewOpensAdmitsNone(t *testing.T) {
+// A VIEW WHOSE TOKEN OR SESSION ENDED AS ITS BROWSER'S STREAM OPENED CARRIES NOTHING, its
+// stream reset, and says which ended.
+func TestAViewEndedAsItsStartingSessionsStreamOpensAdmitsNone(t *testing.T) {
 	t.Parallel()
+
+	for name, c := range map[string]struct {
+		turn func(vr *viewRig)
+		want int
+	}{
+		"its token":   {func(vr *viewRig) { vr.srv.views.held.end("v1") }, websocket.CloseAuthorisationEnded},
+		"its session": {func(vr *viewRig) { vr.views.stop() }, websocket.CloseMoved},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			endedAsItOpens(t, c.turn, c.want)
+		})
+	}
+}
+
+func endedAsItOpens(t *testing.T, turn func(vr *viewRig), want int) {
+	t.Helper()
 
 	vr := newViewRig(t, false)
 	vr.srv.views.startPoll = 5 * time.Millisecond
@@ -261,7 +293,7 @@ func TestATokenEndedAsAStartingSessionsViewOpensAdmitsNone(t *testing.T) {
 	vr.views.during = func() {
 		asks++
 		if asks == 2 {
-			vr.srv.views.held.end("v1")
+			turn(vr)
 		}
 	}
 
@@ -270,13 +302,84 @@ func TestATokenEndedAsAStartingSessionsViewOpensAdmitsNone(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
-	if _, err := io.ReadAll(s); websocket.CloseCode(err) != websocket.CloseAuthorisationEnded {
-		t.Errorf("closed with %v, want %d", err, websocket.CloseAuthorisationEnded)
+	if _, err := io.ReadAll(s); websocket.CloseCode(err) != want {
+		t.Errorf("closed with %v, want %d", err, want)
 	}
 
 	waitFor(t, func() bool { _, ended, aborted, _ := vr.views.counts(); return ended == 1 && aborted == 1 })
 
 	if got := vr.views.marks(); got != 0 {
 		t.Errorf("a view refused after its wait recorded %d opens", got)
+	}
+}
+
+// THE EDGE'S SESSION FRAME IS BYTES A VIEWER ALREADY OUT THERE READS, so its spelling is held
+// here and not to the encoder's own word.
+func TestTheSessionFramesBytes(t *testing.T) {
+	t.Parallel()
+
+	for want, got := range map[string][]byte{
+		"n\x00\x00\x00\x17{\"records_hosts\":false}":                   sessionFrame(false, false),
+		"n\x00\x00\x00\x16{\"records_hosts\":true}":                    sessionFrame(true, false),
+		"n\x00\x00\x00\x27{\"records_hosts\":false,\"starting\":true}": sessionFrame(false, true),
+	} {
+		if string(got) != want {
+			t.Errorf("the frame is %q, want %q", got, want)
+		}
+	}
+}
+
+// WHAT A VIEWER SENDS ONCE TOLD ITS BROWSER RUNS IS KEPT for the relay, however late the relay
+// begins to read.
+func TestAMessageSentOnceTheBrowserRunsIsKept(t *testing.T) {
+	t.Parallel()
+
+	served := make(chan *websocket.Conn, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, api.LiveViewSubprotocol)
+		if err != nil {
+			t.Errorf("accept: %v", err)
+		}
+
+		served <- conn
+	}))
+	t.Cleanup(ts.Close)
+
+	s, resp, err := websocket.DialOffering(t.Context(), "ws"+strings.TrimPrefix(ts.URL, "http"),
+		[]string{api.LiveViewSubprotocol}, api.LiveViewSubprotocol, nil, nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer s.Close()
+
+	conn := <-served
+	early := readEarly(t.Context(), conn)
+	defer early.join()
+
+	early.relay()
+
+	want := frame('x', "typed at once")
+	if _, err := s.Write(want); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+
+	// LONG ENOUGH FOR THE READER TO HAVE TAKEN IT before anything asks for it.
+	time.Sleep(50 * time.Millisecond)
+
+	got := make(chan []byte, 1)
+
+	go func() { m, _ := early.next(); got <- m }() //nolint:errcheck // the message says
+
+	select {
+	case m := <-got:
+		if !bytes.Equal(m, want) {
+			t.Errorf("the relay read %q, want %q", m, want)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a message sent once the browser ran was dropped")
 	}
 }
