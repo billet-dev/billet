@@ -43,7 +43,7 @@ func TestRealRunnerWhoseGoldenIsStaleBootsColdFromItsThinOrigin(t *testing.T) {
 
 	const older, newer = "g20260101000000", "g20260102000000"
 
-	image := "billet-real-stale-" + randomLease(t)
+	image := "billet-real-stale-" + env.sandbox.Tag()
 
 	// REMOVED LAST, once everything cloned from it is gone (cleanups run in reverse).
 	t.Cleanup(func() { env.removeOwnImage(t, image) })
