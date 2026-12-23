@@ -582,6 +582,13 @@ A client the MDS evicts reconnects by itself (`recover_session=clean`) and drops
 
 ### What billet does
 
-`billet guest home flush` flushes a CephFS home every 5 s, backing off as above and by at most 5 minutes, as a unit of its own in a workspace's guest.
+`billet guest home flush` flushes a CephFS home every 5 s, backing off as above and by at most 5 minutes, as a unit of its own in a workspace's guest. The same cuts with that command running in the VM, one run each:
+
+| Cut | Second workspace | Lines lost of those not fsynced | Sign-ins left empty | The flush the cut caught |
+|---|---|---|---|---|
+| 90 s | yes | 5 or 6 a file | 10 of 61 | failed after 110 s |
+| 360 s | no | 6 a file, all written after the cut began | 0 of 61 | failed after 458 s |
+
+Everything lost was written after the last flush that finished, which in the first run was about 4 s before the cut and in the second just before it. Each run also lost the one fsynced line that was under way. The home reconnected by itself both times, and the command went on running. The next flush then waited its longest, 5 minutes, so a second cut within that time is covered only by the kernel's own write-back.
 
 Not measured: a real Claude Code or Codex session through a cut; how often two real agents share a home's files closely enough to be evicted at 60 s rather than 300 s; an EFS home, which is mounted with other options and is not flushed; and the suspend's wait for a flush, on a real guest.
