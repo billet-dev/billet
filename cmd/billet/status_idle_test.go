@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // STATUS SAYS WHAT A STOPPED HOST MISSED, AND WHAT IT CANNOT TELL (#2256): a queue not read, never
@@ -46,5 +51,51 @@ func TestIdleMissedLines(t *testing.T) {
 				t.Errorf("said\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
 			}
 		})
+	}
+}
+
+// WHAT A DEPLOYMENT MISSED IS READ FROM ITS LEDGER, said only where it configures a wake, and a ledger
+// that cannot be read is said as that.
+func TestStatusReadsWhatAnIdleStopMissed(t *testing.T) {
+	db, err := state.Open(t.Context(), ledgertest.Dir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.RecordFailedWake(t.Context(), "dev-wake-1", time.Time{}, "AccessDenied", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	said := func(idle *config.IdleStopConfig) string {
+		var out bytes.Buffer
+
+		printIdleMissed(t.Context(), cli.Env{Stdout: &out}, a, &config.Config{Server: &config.ServerConfig{IdleStop: idle}})
+
+		return out.String()
+	}
+
+	if got := said(nil) + said(&config.IdleStopConfig{}); got != "" {
+		t.Errorf("with no wake configured the status printed %q", got)
+	}
+
+	wake := &config.IdleStopConfig{Wake: &config.IdleStopWakeConfig{DeadLetter: "arn"}}
+	if got := said(wake); !strings.HasPrefix(got, "idle stop 1 scheduled wake(s) could not start this host") ||
+		!strings.HasSuffix(got, "has not been read yet\n") {
+		t.Errorf("the status printed %q", got)
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := said(wake); !strings.HasPrefix(got, "idle stop unavailable: ") {
+		t.Errorf("over a ledger that cannot be read the status printed %q", got)
 	}
 }

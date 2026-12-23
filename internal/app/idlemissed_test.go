@@ -38,7 +38,9 @@ type missedRig struct {
 	// recorded for.
 	deleteErr error
 	stopping  int
-	late      alloc.IdleMissed
+	// stopErr, servedErr and readErr refuse the ledger's reads of a stop and its two records.
+	stopErr, servedErr, readErr error
+	late                        alloc.IdleMissed
 	// passes is how many of run's waits are let by, and waits what each was.
 	passes int
 	waits  []time.Duration
@@ -156,19 +158,19 @@ func (r *missedRig) RecordLateKeepAlives(_ context.Context, upto time.Time, late
 func (r *missedRig) KeepAlivesServed(context.Context) error {
 	r.events = append(r.events, "served")
 
-	return nil
+	return r.servedErr
 }
 
 func (r *missedRig) RecordedIdleStop(context.Context) (alloc.IdleStop, bool, error) {
 	r.stopping--
 
-	return alloc.IdleStop{}, r.stopping >= 0, nil
+	return alloc.IdleStop{}, r.stopping >= 0, r.stopErr
 }
 
 func (r *missedRig) RecordWakeQueueRead(_ context.Context, read bool) error {
 	r.events = append(r.events, fmt.Sprintf("queue read %t", read))
 
-	return nil
+	return r.readErr
 }
 
 func failedWake(receipt, arn, at, code string) awssqs.Message {
@@ -193,6 +195,7 @@ func TestAFailedWakeIsRecordedBeforeItsMessageGoes(t *testing.T) {
 		failedWake("another-account", "arn:aws:scheduler:us-west-2:210987654321:schedule/dev/"+aWake, "", ""),
 		failedWake("another-service", "arn:aws:events:us-west-2:123456789012:schedule/dev/"+aWake, "", ""),
 		failedWake("no-arn", "x:schedule/dev/"+aWake, "", ""),
+		failedWake("another-kind", "arn:aws:scheduler:us-west-2:123456789012:schedule-group/"+aWake, "", ""),
 		{Receipt: "no-attributes"},
 		failedWake("r-2", wakesARN+other, "yesterday", "<script>"),
 	}
@@ -202,13 +205,13 @@ func TestAFailedWakeIsRecordedBeforeItsMessageGoes(t *testing.T) {
 	}
 
 	want := []string{"receive", "record " + aWake + ` 1766400000 "UnauthorizedOperation"`, "delete r-1",
-		"record " + other + fmt.Sprintf(" %d", time.Time{}.Unix()) + ` ""`, "delete r-2", "receive", "queue read true"}
+		"receive", "record " + other + fmt.Sprintf(" %d", time.Time{}.Unix()) + ` ""`, "delete r-2", "receive", "queue read true"}
 	if !slices.Equal(r.events, want) {
 		t.Errorf("did\n%s\nwant\n%s", strings.Join(r.events, "\n"), strings.Join(want, "\n"))
 	}
 
-	if len(r.hidden) != 8 {
-		t.Errorf("%d messages of others are left, not 8", len(r.hidden))
+	if len(r.hidden) != 9 {
+		t.Errorf("%d messages of others are left, not 9", len(r.hidden))
 	}
 
 	if !strings.HasPrefix(r.notice["oncall"], `{"text":"billet: the scheduled wake `+other) ||
@@ -216,7 +219,7 @@ func TestAFailedWakeIsRecordedBeforeItsMessageGoes(t *testing.T) {
 		t.Errorf("owed %v", r.notice)
 	}
 
-	if s := r.log.String(); strings.Contains(s, "script") || !strings.Contains(s, "messages=8") {
+	if s := r.log.String(); strings.Contains(s, "script") || !strings.Contains(s, "messages=9") {
 		t.Errorf("said %s", s)
 	}
 }
@@ -270,6 +273,64 @@ func TestOneMessageStopsNoOther(t *testing.T) {
 
 	if r.m.readQueue(t.Context()) || !slices.Equal(r.events, []string{"receive"}) {
 		t.Errorf("with a stop under way, did %s", strings.Join(r.events, ", "))
+	}
+}
+
+// WHAT THE LEDGER CANNOT SAY OR KEEP IS SAID AND TRIED AGAIN: a stop that cannot be read is not no
+// stop, so nothing is looked for behind it, and a read whose outcome was not recorded is made again.
+func TestALedgerThatRefusesIsTriedAgain(t *testing.T) {
+	r := newMissedRig(t)
+	r.stopErr, r.passes = errors.New("ledger"), 2
+
+	r.m.run(t.Context())
+
+	if len(r.events) != 0 || !slices.Equal(r.waits, []time.Duration{idleEvery, idleEvery}) ||
+		!strings.Contains(r.log.String(), "could not read whether an idle stop is recorded") {
+		t.Errorf("did %v after %v and said %s", r.events, r.waits, r.log.String())
+	}
+
+	r = newMissedRig(t)
+	r.servedErr, r.readErr, r.passes = errors.New("ledger"), errors.New("ledger"), 3
+
+	r.m.run(t.Context())
+
+	pass := []string{"served", "receive", "queue read true"}
+	want := append([]string{"late up to 5m0s before by 5m0s"}, slices.Repeat(pass, 3)...)
+
+	if s := r.log.String(); !slices.Equal(r.events, want) || !strings.Contains(s, "could not record that keep-alives") ||
+		!strings.Contains(s, "could not record how the read") {
+		t.Errorf("did %s and said %s", strings.Join(r.events, ", "), s)
+	}
+}
+
+// A WAKE WITH NO GROUP IS WRITTEN IN SCHEDULER'S DEFAULT ONE, so one found there is this
+// deployment's; and one with no dead-letter queue reads none and records no read of one.
+func TestWhatIsLookedForFollowsTheConfiguration(t *testing.T) {
+	r := newMissedRig(t)
+	wake := &config.IdleStopWakeConfig{Prefix: "dev-wake", Role: "arn:aws:iam::123456789012:role/wake"}
+	cfg := &config.Config{Server: &config.ServerConfig{IdleStop: &config.IdleStopConfig{Wake: wake},
+		Browsers: &config.BrowsersConfig{}}}
+
+	m, err := newIdleMissed(cfg, r, r.now, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("newIdleMissed: %v", err)
+	}
+
+	if name, ok := m.wakeOf(wakesARN + "default/" + aWake); !ok || name != aWake {
+		t.Errorf("a wake in the default group is read as %q, %t", name, ok)
+	}
+
+	if _, ok := m.wakeOf(wakesARN + "dev/" + aWake); ok {
+		t.Error("a wake in another group is this deployment's")
+	}
+
+	if m.queue != nil || m.keepAlives || !m.readQueue(t.Context()) || len(r.events) != 0 {
+		t.Errorf("with no queue, did %v", r.events)
+	}
+
+	wake.DeadLetter = "dev-wake-dlq"
+	if _, err := newIdleMissed(cfg, r, r.now, slog.New(slog.DiscardHandler)); !errors.Is(err, awssqs.ErrInvalidQueue) {
+		t.Errorf("a queue that is no ARN answered %v", err)
 	}
 }
 

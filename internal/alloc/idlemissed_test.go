@@ -246,6 +246,11 @@ func TestASlotOverdueAtAStartIsCountedOnce(t *testing.T) {
 		t.Fatalf("RecordLateKeepAlives: %v", err)
 	}
 
+	// NOR UP TO A MOMENT ALREADY COUNTED.
+	if late, err := f.a.RecordLateKeepAlives(ctx, upto, time.Minute, never); err != nil || late.Missed != 0 {
+		t.Fatalf("counting to the same moment again answered %+v, %v", late, err)
+	}
+
 	// NOR AFTER THE CLOCK STEPPED BACK, which moves the count nowhere.
 	f.clock.advance(-24 * time.Hour)
 
@@ -306,6 +311,22 @@ func TestASlotFiredLateBeforeThisStartIsCounted(t *testing.T) {
 
 	setFiredAt(t, f, k.ContextID, ts(firedAt))
 
+	// NOR WHILE A STOP IS RECORDED, after which it is counted whole.
+	execRaw(t, f.a, `INSERT INTO idle_stop (id, phase, node, cordoned_at, schedule, schedule_group, wake_at, instance,
+		boot_id, controller_epoch, began_at) VALUES (1, 'cordoned', 'n', 'x', 's', '', 'x', 'i', 'b', 1, 'x')`)
+
+	if _, err := f.a.RecordLateKeepAlives(ctx, f.clock.Now(), 5*time.Minute, notices); !errors.Is(err, ErrIdleStopUnderWay) {
+		t.Errorf("a count during a stop answered %v", err)
+	}
+
+	if m, owed := missedOf(t, f.a).Missed, owedTo(t, f.a, "oncall"); len(m) != 0 || len(owed) != 0 {
+		t.Errorf("a count during a stop recorded %+v and owed %+v", m, owed)
+	}
+
+	execRaw(t, f.a, `DELETE FROM idle_stop`)
+
+	told = 0
+
 	for range 2 {
 		if _, err := f.a.RecordLateKeepAlives(ctx, f.clock.Now(), 5*time.Minute, notices); err != nil {
 			t.Fatalf("RecordLateKeepAlives: %v", err)
@@ -321,27 +342,23 @@ func TestASlotFiredLateBeforeThisStartIsCounted(t *testing.T) {
 
 func setFiredAt(t *testing.T, f keepAliveFixture, contextID, at string) {
 	t.Helper()
+	execRaw(t, f.a, `UPDATE browser_keepalive_runs SET created_at = $1 WHERE context_id = $2`, at, contextID)
+}
 
-	if err := f.a.db.Tx(t.Context(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(t.Context(), `UPDATE browser_keepalive_runs SET created_at = $1 WHERE context_id = $2`,
-			at, contextID)
+func execRaw(t *testing.T, a *Allocator, query string, args ...any) {
+	t.Helper()
+
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), query, args...)
 
 		return err
 	}); err != nil {
-		t.Fatalf("set when the slot fired: %v", err)
+		t.Fatalf("%s: %v", query, err)
 	}
 }
 
 // pauseKeepAlive pauses contextID's keep-alive, as a run no asking again changes does.
 func pauseKeepAlive(t *testing.T, f keepAliveFixture, contextID string) {
 	t.Helper()
-
-	if err := f.a.db.Tx(t.Context(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(t.Context(), `UPDATE browser_keepalive_schedules SET paused_reason = 'not_offered'
-			WHERE context_id = $1`, contextID)
-
-		return err
-	}); err != nil {
-		t.Fatalf("pause the keep-alive: %v", err)
-	}
+	execRaw(t, f.a, `UPDATE browser_keepalive_schedules SET paused_reason = 'not_offered' WHERE context_id = $1`, contextID)
 }

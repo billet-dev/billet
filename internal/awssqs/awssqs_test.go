@@ -119,6 +119,11 @@ func TestADeleteNamesItsReceipt(t *testing.T) {
 	if len(*got) != 1 || (*got)[0].target != "AmazonSQS.DeleteMessage" || (*got)[0].body["ReceiptHandle"] != "r-1" {
 		t.Errorf("asked %+v", *got)
 	}
+
+	c, _ = newFake(t, http.StatusForbidden, `{"__type":"AccessDeniedException","message":"r-SECRET"}`)
+	if err := c.Delete(t.Context(), "r-1"); err == nil || !strings.HasSuffix(err.Error(), "SQS answered 403 AccessDeniedException") {
+		t.Errorf("a delete refused answered %v", err)
+	}
 }
 
 // ONE MESSAGE WITH NO RECEIPT HIDES NO OTHER, and a queue holding none answers none.

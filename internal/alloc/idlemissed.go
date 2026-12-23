@@ -92,10 +92,6 @@ func (a *Allocator) RecordLateKeepAlives(ctx context.Context, upto time.Time, la
 			return fmt.Errorf("alloc: read how far keep-alive slots were counted: %w", err)
 		}
 
-		if reads.SlotsThrough >= ts(upto) {
-			return nil
-		}
-
 		if reads.SlotsThrough == "" {
 			return slotsThroughTx(ctx, q, upto)
 		}
