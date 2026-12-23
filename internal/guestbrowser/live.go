@@ -1,6 +1,7 @@
 package guestbrowser
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
@@ -11,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -21,7 +23,8 @@ import (
 // THE LIVE VIEW, ON ViewPort AND InputPort, IS FRAMES BOTH WAYS: a kind byte, a
 // four-byte big-endian length, and the payload. The engine sends the watched page's
 // screencast, the focused field, the pages there are and whether this viewer holds
-// input. On ViewPort nothing a viewer sends is acted on. On InputPort the viewer that
+// input. On ViewPort nothing a viewer sends is acted on. On InputPort a connection joins
+// once the edge says its view was admitted (kindJoin), and the viewer that
 // joined last holds input: it may choose the page to watch and send pointer, touch, key
 // and text events, each naming the page and the document it was watching, as a frame
 // names them, so an event meant for one document is dropped once its page has gone or
@@ -41,6 +44,7 @@ const (
 	kindRefused byte = 'r' // no payload: too many viewers
 	kindDialog  byte = 'd' // {"dialog": the watched page's open dialog, or null}
 	// From a viewer on InputPort holding input; dropped from any other.
+	kindJoin    byte = 'j' // no payload: the edge's, first on an input connection it admitted
 	kindSelect  byte = 's' // {"id": page}
 	kindPointer byte = 'p'
 	kindTouch   byte = 'o'
@@ -65,6 +69,9 @@ const (
 	inputCallBound   = 5 * time.Second
 	castCallBound    = 10 * time.Second
 	viewerControl    = 8
+	// admitWait is how long an input connection waits for its first byte before it takes the
+	// input without one, as an edge from before kindJoin (#2500) sends none.
+	admitWait = 5 * time.Second
 	// pendingViewers is how many connections a port holds beyond its viewers, joined,
 	// turned away or ended and still saying so; one more is closed at once. An ended
 	// viewer is given endedWriteBound to be told, so its room comes back soon.
@@ -1304,6 +1311,17 @@ func serveViewer(ctx context.Context, conn net.Conn, h *hub, input bool, log *sl
 		return
 	}
 
+	if input {
+		let := admitted(conn)
+		if let == nil {
+			_ = conn.Close()
+
+			return
+		}
+
+		conn = let
+	}
+
 	v, why := h.join(input)
 	if v == nil {
 		turnAway(conn, why, log)
@@ -1327,6 +1345,39 @@ func serveViewer(ctx context.Context, conn net.Conn, h *hub, input bool, log *sl
 	v.end()
 	<-written
 }
+
+// admitted waits until an input connection's view was admitted, and answers the connection to go on
+// with, or nil once it never will be. THE EDGE OPENS A STREAM BEFORE IT READS ITS VIEW'S TOKEN FOR THE
+// LAST TIME (#2500), and resets it if that refuses the view, so a connection that joined as it came
+// would take the input from the person who has it for a view nobody gets. An admitted view's first
+// byte is the edge's kindJoin, or an older edge's viewer's own; one that sends none is let in at
+// admitWait. ONE BYTE IS READ, so a wait that ends never ends inside a frame.
+func admitted(conn net.Conn) net.Conn {
+	if err := conn.SetReadDeadline(time.Now().Add(admitWait)); err != nil {
+		return nil
+	}
+
+	first := make([]byte, 1)
+
+	n, err := conn.Read(first)
+	if n == 0 && !errors.Is(err, os.ErrDeadlineExceeded) {
+		return nil
+	}
+
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		return nil
+	}
+
+	return &begunConn{Conn: conn, r: io.MultiReader(bytes.NewReader(first[:n]), conn)}
+}
+
+// begunConn is a connection whose first byte was read already, which its reads begin with.
+type begunConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (c *begunConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
 // turnAway tells a viewer there is nothing to watch, or no room, and nothing more.
 func turnAway(conn net.Conn, kind byte, log *slog.Logger) {
