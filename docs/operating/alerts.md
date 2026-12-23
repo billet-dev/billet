@@ -58,6 +58,14 @@ A webhook's notice is one JSON object, and a field is added to it, never renamed
 
 An empty string is not recorded. `condition` is one of `failed`, `cancelled`, `disrupted`, `running-long` and `waited-long`, and `seconds` is how long the job ran or waited for the last two. `rerun` is what [billet decided about re-running the job](status-and-leases.md#re-running-a-job-billet-ended) when the notice fired, which for a job that just ended is usually nothing yet.
 
+A browser deployment that stops its host when idle (`server.idle_stop.wake`, in development) is told of two more things, whatever the rules say and on every destination, in a shape of their own: a scheduled wake that could not start the host (`wake-failed`, with its `schedule`, when it was due and AWS's `error_code`), and keep-alive slots that came due while the control plane was down (`keep-alives-late`, with how many and the earliest). Each is told once, by the control plane that runs next, so a host that never starts again says nothing: watch the queue itself for that. `billet alerts list` names their rule `idle-stop`, which cannot be muted.
+
+```json
+{"billet_alert": 1, "condition": "wake-failed", "missed": 1, "due_at": "2026-12-22T06:00:00Z",
+ "schedule": "dev-wake-01766400000000000000", "error_code": "UnauthorizedOperation",
+ "fired_at": "2026-12-22T09:00:00Z"}
+```
+
 ## Rules
 
 `on` names at least one condition, and each is judged apart:

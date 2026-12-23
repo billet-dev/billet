@@ -1,0 +1,254 @@
+package alloc
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
+)
+
+// The kinds of thing a host that stops when idle misses (#2256).
+const (
+	// IdleMissedWake is a scheduled wake whose start kept failing.
+	IdleMissedWake = "wake"
+	// IdleMissedKeepAlive is keep-alive slots that came due while nothing ran to fire them.
+	IdleMissedKeepAlive = "keep_alive"
+)
+
+// IdleMissedKept is how long what was missed is kept and shown.
+const IdleMissedKept = 30 * 24 * time.Hour
+
+// idleAlertRule is the rule an idle deployment's notices are owed under: no rule of
+// server.alerts names what it misses, so every destination is told.
+const idleAlertRule = "idle-stop"
+
+// IdleMissed is one thing a host that stops when idle missed.
+type IdleMissed struct {
+	Kind string
+	// Ref names it among its kind: a wake by its schedule's name, late slots by the moment
+	// they were counted up to.
+	Ref string
+	// Missed is how many.
+	Missed int64
+	// DueAt is when the wake, or the earliest slot, was due; zero for a wake whose record did
+	// not say.
+	DueAt time.Time
+	// ErrorCode is the code AWS gave for a wake's failure, "" where it gave none billet repeats.
+	ErrorCode string
+	FoundAt   time.Time
+}
+
+// IdleMissedReport is what a deployment's host missed lately, the newest first, and how the last
+// reads of its dead-letter queue went: when it was last read to its end, and when a read last
+// failed, each zero for never.
+type IdleMissedReport struct {
+	Missed                 []IdleMissed
+	QueueRead, QueueFailed time.Time
+}
+
+// RecordFailedWake records that the wake scheduled as schedule could not start the host, and owes
+// each of notices, in one transaction. It answers false, owing nothing, for one already recorded.
+func (a *Allocator) RecordFailedWake(ctx context.Context, schedule string, due time.Time, code string,
+	notices []AlertNotice,
+) (bool, error) {
+	var recorded bool
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		recorded, err = a.recordMissedTx(ctx, state.WriteQueries(tx), IdleMissed{Kind: IdleMissedWake, Ref: schedule,
+			Missed: 1, DueAt: due, ErrorCode: code}, notices)
+
+		return err
+	})
+
+	return recorded, err
+}
+
+// RecordLateKeepAlives counts the keep-alive slots that came due while no control plane ran to
+// fire them: after the last KeepAlivesServed, at or before upto, and not fired by since, when this
+// control plane began, so those still waiting and those it has fired itself meanwhile. It records
+// them with the notices they are told in and moves the count on, in one transaction, so a slot is
+// counted once however many starts find it waiting. A deployment that never served any while this
+// was kept counts none: what came due before is not known to have been missed.
+func (a *Allocator) RecordLateKeepAlives(ctx context.Context, since, upto time.Time,
+	notices func(late IdleMissed) ([]AlertNotice, error),
+) (IdleMissed, error) {
+	var late IdleMissed
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		late = IdleMissed{Kind: IdleMissedKeepAlive, Ref: ts(upto)}
+		q := state.WriteQueries(tx)
+
+		reads, err := q.ReadIdleMissedReads(ctx)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("alloc: read how far keep-alive slots were counted: %w", err)
+		}
+
+		if reads.SlotsThrough >= ts(upto) {
+			return nil
+		}
+
+		if reads.SlotsThrough == "" {
+			return slotsThroughTx(ctx, q, upto)
+		}
+
+		waiting, err := q.CountWaitingKeepAliveSlots(ctx, ledgerdb.CountWaitingKeepAliveSlotsParams{
+			After: reads.SlotsThrough, Upto: ts(upto)})
+		if err != nil {
+			return fmt.Errorf("alloc: count the keep-alive slots waiting: %w", err)
+		}
+
+		fired, err := q.CountFiredKeepAliveSlots(ctx, ledgerdb.CountFiredKeepAliveSlotsParams{
+			After: reads.SlotsThrough, Upto: ts(upto), Since: ts(since)})
+		if err != nil {
+			return fmt.Errorf("alloc: count the keep-alive slots fired late: %w", err)
+		}
+
+		first, err := earliestAt(waiting.Slots, waiting.NextAt)
+		if err != nil {
+			return fmt.Errorf("the earliest keep-alive slot waiting: %w", err)
+		}
+
+		firstFired, err := earliestAt(fired.Slots, fired.NextAt)
+		if err != nil {
+			return fmt.Errorf("the earliest keep-alive slot fired late: %w", err)
+		}
+
+		if first.IsZero() || (!firstFired.IsZero() && firstFired.Before(first)) {
+			first = firstFired
+		}
+
+		late.Missed, late.DueAt = waiting.Slots+fired.Slots, first
+
+		if late.Missed > 0 {
+			owed, err := notices(late)
+			if err != nil {
+				return err
+			}
+
+			if _, err := a.recordMissedTx(ctx, q, late, owed); err != nil {
+				return err
+			}
+		}
+
+		return slotsThroughTx(ctx, q, upto)
+	})
+
+	return late, err
+}
+
+// KeepAlivesServed records that this control plane runs, so a slot due by now is its to fire and
+// was missed by nothing, whatever it then waits for (the deployment's window, room).
+func (a *Allocator) KeepAlivesServed(ctx context.Context) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		return slotsThroughTx(ctx, state.WriteQueries(tx), a.now())
+	})
+}
+
+func slotsThroughTx(ctx context.Context, q state.WriteOps, through time.Time) error {
+	if err := q.WriteIdleSlotsThrough(ctx, ts(through)); err != nil {
+		return fmt.Errorf("alloc: record how far keep-alive slots were counted: %w", err)
+	}
+
+	return nil
+}
+
+// recordMissedTx records m, owes notices of it, and forgets what was found long ago. It answers
+// false, owing nothing, for one already recorded.
+func (a *Allocator) recordMissedTx(ctx context.Context, q state.WriteOps, m IdleMissed, notices []AlertNotice,
+) (bool, error) {
+	now := a.now()
+
+	due := ""
+	if !m.DueAt.IsZero() {
+		due = ts(m.DueAt)
+	}
+
+	n, err := q.InsertIdleMissed(ctx, ledgerdb.InsertIdleMissedParams{Kind: m.Kind, Ref: m.Ref, Missed: m.Missed,
+		DueAt: due, ErrorCode: m.ErrorCode, FoundAt: ts(now)})
+	if err != nil {
+		return false, fmt.Errorf("alloc: record what the idle stop missed: %w", err)
+	}
+
+	if n == 0 {
+		return false, nil
+	}
+
+	for _, notice := range notices {
+		id, err := newLeaseID()
+		if err != nil {
+			return false, err
+		}
+
+		// ITS REF WHERE A JOB'S NOTICE HAS ITS LEASE, which tells one notice from the next: no job
+		// has it, so nobody reading by a repository is shown it.
+		if err := q.InsertAlertNotice(ctx, ledgerdb.InsertAlertNoticeParams{ID: id, RuleName: idleAlertRule,
+			Destination: notice.Destination, LeaseID: m.Ref, AlertCondition: m.Kind, Payload: string(notice.Payload),
+			NextAt: ts(now), CreatedAt: ts(now)}); err != nil {
+			return false, fmt.Errorf("alloc: owe %s a notice of what the idle stop missed: %w", notice.Destination, err)
+		}
+	}
+
+	if err := q.PruneIdleMissed(ctx, ts(now.Add(-IdleMissedKept))); err != nil {
+		return false, fmt.Errorf("alloc: forget what the idle stop missed long ago: %w", err)
+	}
+
+	return true, nil
+}
+
+// RecordWakeQueueRead records a read of the dead-letter queue: to its end, or failed.
+func (a *Allocator) RecordWakeQueueRead(ctx context.Context, read bool) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q, at := state.WriteQueries(tx), ts(a.now())
+
+		write := q.WriteIdleQueueFailed
+		if read {
+			write = q.WriteIdleQueueRead
+		}
+
+		if err := write(ctx, at); err != nil {
+			return fmt.Errorf("alloc: record a read of the dead-letter queue: %w", err)
+		}
+
+		return nil
+	})
+}
+
+// IdleMissedReport reads what the host missed within IdleMissedKept.
+func (a *Allocator) IdleMissedReport(ctx context.Context) (IdleMissedReport, error) {
+	var out IdleMissedReport
+
+	err := a.db.View(ctx, func(tx querier) error {
+		out = IdleMissedReport{}
+		q := state.ReadQueries(tx)
+
+		rows, err := q.ListIdleMissed(ctx, ts(a.now().Add(-IdleMissedKept)))
+		if err != nil {
+			return fmt.Errorf("alloc: list what the idle stop missed: %w", err)
+		}
+
+		for _, r := range rows {
+			out.Missed = append(out.Missed, IdleMissed{Kind: r.Kind, Ref: r.Ref, Missed: r.Missed,
+				DueAt: parseStamp(r.DueAt), ErrorCode: r.ErrorCode, FoundAt: parseStamp(r.FoundAt)})
+		}
+
+		reads, err := q.ReadIdleMissedReads(ctx)
+
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
+			return fmt.Errorf("alloc: read how the dead-letter queue's reads went: %w", err)
+		}
+
+		out.QueueRead, out.QueueFailed = parseStamp(reads.QueueReadAt), parseStamp(reads.QueueFailedAt)
+
+		return nil
+	})
+
+	return out, err
+}

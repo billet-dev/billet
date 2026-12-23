@@ -1,0 +1,216 @@
+package alloc
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+// missedOf reads what a records its host missed, failing the test on a read that fails.
+func missedOf(t *testing.T, a *Allocator) IdleMissedReport {
+	t.Helper()
+
+	r, err := a.IdleMissedReport(t.Context())
+	if err != nil {
+		t.Fatalf("IdleMissedReport: %v", err)
+	}
+
+	return r
+}
+
+// owedTo is what destination is owed now.
+func owedTo(t *testing.T, a *Allocator, destination string) []DueAlertNotice {
+	t.Helper()
+
+	due, err := a.DueAlertNotices(t.Context(), destination, a.now(), 100)
+	if err != nil {
+		t.Fatalf("DueAlertNotices: %v", err)
+	}
+
+	return due
+}
+
+// A FAILED WAKE IS RECORDED AND TOLD ONCE (#2256): its message read twice, by this process or the
+// next, records nothing more and owes nobody a second notice; one whose time is not known is
+// recorded without one; and both are forgotten after IdleMissedKept.
+func TestAFailedWakeIsRecordedAndToldOnce(t *testing.T) {
+	t.Parallel()
+
+	clock := &keepAliveClock{now: idleWriteNow}
+	a := idleStopAllocator(t, true, clock)
+	due := idleWriteNow.Add(-time.Hour)
+	notices := []AlertNotice{{Destination: "oncall", Payload: []byte(`{"n":1}`)}, {Destination: "pager", Payload: []byte(`{}`)}}
+
+	for i, want := range []bool{true, false} {
+		recorded, err := a.RecordFailedWake(t.Context(), "dev-wake-1", due, "UnauthorizedOperation", notices)
+		if err != nil || recorded != want {
+			t.Fatalf("recording %d answered %t, %v", i, recorded, err)
+		}
+	}
+
+	owed := owedTo(t, a, "oncall")
+	if len(owed) != 1 || owed[0].LeaseID != "dev-wake-1" || string(owed[0].Payload) != `{"n":1}` {
+		t.Errorf("oncall is owed %+v, not one notice of the wake", owed)
+	}
+
+	if n := len(owedTo(t, a, "pager")); n != 1 {
+		t.Errorf("pager is owed %d notices, not 1", n)
+	}
+
+	clock.advance(time.Minute)
+
+	if _, err := a.RecordFailedWake(t.Context(), "dev-wake-2", time.Time{}, "", nil); err != nil {
+		t.Fatalf("RecordFailedWake: %v", err)
+	}
+
+	got := missedOf(t, a).Missed
+	if len(got) != 2 || got[0].Ref != "dev-wake-2" || !got[0].DueAt.IsZero() || got[1].Ref != "dev-wake-1" ||
+		!got[1].DueAt.Equal(due) || got[1].ErrorCode != "UnauthorizedOperation" || got[1].Kind != IdleMissedWake ||
+		got[1].Missed != 1 {
+		t.Errorf("recorded %+v", got)
+	}
+
+	clock.advance(IdleMissedKept)
+
+	if got := missedOf(t, a).Missed; len(got) != 1 || got[0].Ref != "dev-wake-2" {
+		t.Errorf("after they were kept their time, %+v is still shown", got)
+	}
+
+	if _, err := a.RecordFailedWake(t.Context(), "dev-wake-3", time.Time{}, "", nil); err != nil {
+		t.Fatalf("RecordFailedWake: %v", err)
+	}
+
+	var rows int
+	if err := a.db.Reader().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM idle_missed`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+
+	if rows != 2 {
+		t.Errorf("%d rows are kept, not the 2 found within the time they are kept", rows)
+	}
+}
+
+// A QUEUE THAT COULD NOT BE READ IS SAID APART FROM ONE READ TO ITS END, each by when.
+func TestTheQueuesReadsAreRecorded(t *testing.T) {
+	t.Parallel()
+
+	clock := &keepAliveClock{now: idleWriteNow}
+	a := idleStopAllocator(t, true, clock)
+
+	if r := missedOf(t, a); !r.QueueRead.IsZero() || !r.QueueFailed.IsZero() {
+		t.Errorf("a queue never read reads as %+v", r)
+	}
+
+	if err := a.RecordWakeQueueRead(t.Context(), true); err != nil {
+		t.Fatalf("RecordWakeQueueRead: %v", err)
+	}
+
+	clock.advance(time.Hour)
+
+	if err := a.RecordWakeQueueRead(t.Context(), false); err != nil {
+		t.Fatalf("RecordWakeQueueRead: %v", err)
+	}
+
+	if r := missedOf(t, a); !r.QueueRead.Equal(idleWriteNow) || !r.QueueFailed.Equal(idleWriteNow.Add(time.Hour)) {
+		t.Errorf("the reads are recorded as %+v", r)
+	}
+}
+
+// A SLOT THAT CAME DUE WHILE THE CONTROL PLANE WAS DOWN IS COUNTED ONCE (#2256): one still waiting,
+// and one this process fired before it counted, are both counted and told; a paused one, one due
+// before the control plane last ran, one after the bound, and one an earlier process fired on
+// time are not; and a second start that finds the first still waiting counts it no more.
+func TestASlotDueWhileDownIsCountedOnce(t *testing.T) {
+	f := newKeepAliveFixture(t)
+	ctx := t.Context()
+
+	// HELD BY A RUNNING CONTROL PLANE: due and waiting when it last said it ran.
+	held := f.set(t, f.readyContext(t, "held"))
+	f.clock.advance(time.Minute)
+
+	onTime := f.set(t, f.readyContext(t, "on-time"))
+	if _, _, err := f.a.FireKeepAlive(ctx, f.fireOf(t, onTime, time.Minute, 100)); err != nil {
+		t.Fatalf("FireKeepAlive: %v", err)
+	}
+
+	// SAID BY WHAT IT WROTE, so the slot fired on time is judged by when it fired alone.
+	served := held.NextAt.Add(time.Second)
+	if _, err := f.a.RecordLateKeepAlives(ctx, served, served, nil); err != nil {
+		t.Fatalf("RecordLateKeepAlives: %v", err)
+	}
+
+	if m := missedOf(t, f.a).Missed; len(m) != 0 {
+		t.Fatalf("the first count of a deployment recorded %+v", m)
+	}
+
+	f.clock.advance(time.Minute)
+	fired := f.set(t, f.readyContext(t, "fired"))
+	f.clock.advance(time.Minute)
+	waiting := f.set(t, f.readyContext(t, "waiting"))
+	f.clock.advance(time.Minute)
+	upto := f.clock.Now()
+	f.clock.advance(time.Minute)
+	f.set(t, f.readyContext(t, "after"))
+
+	f.clock.advance(time.Hour)
+	began := f.clock.Now()
+
+	if _, _, err := f.a.FireKeepAlive(ctx, f.fireOf(t, fired, time.Minute, 100)); err != nil {
+		t.Fatalf("FireKeepAlive: %v", err)
+	}
+
+	told := func(late IdleMissed) ([]AlertNotice, error) {
+		if late.Missed != 2 || !late.DueAt.Equal(fired.NextAt) {
+			t.Errorf("told of %+v, want the 2 slots from %s", late, fired.NextAt)
+		}
+
+		return []AlertNotice{{Destination: "oncall", Payload: []byte(`{}`)}}, nil
+	}
+
+	// A NOTICE THAT CANNOT BE WRITTEN RECORDS NOTHING, so the next pass counts them again.
+	boom := errors.New("boom")
+	if _, err := f.a.RecordLateKeepAlives(ctx, began, upto, func(IdleMissed) ([]AlertNotice, error) {
+		return nil, boom
+	}); !errors.Is(err, boom) {
+		t.Fatalf("a notice that cannot be written answered %v", err)
+	}
+
+	if _, err := f.a.RecordLateKeepAlives(ctx, began, upto, told); err != nil {
+		t.Fatalf("RecordLateKeepAlives: %v", err)
+	}
+
+	if m := missedOf(t, f.a).Missed; len(m) != 1 || m[0].Kind != IdleMissedKeepAlive || m[0].Missed != 2 ||
+		!m[0].DueAt.Equal(fired.NextAt) {
+		t.Errorf("recorded %+v", m)
+	}
+
+	if n := len(owedTo(t, f.a, "oncall")); n != 1 {
+		t.Errorf("oncall is owed %d notices, not 1", n)
+	}
+
+	never := func(late IdleMissed) ([]AlertNotice, error) {
+		t.Errorf("told again of %+v", late)
+
+		return nil, nil
+	}
+
+	// STILL WAITING, and counted already.
+	if k := keepAliveOf(t, f, waiting.ContextID); !k.NextAt.Equal(waiting.NextAt) {
+		t.Fatalf("the slot left waiting moved to %s", k.NextAt)
+	}
+
+	if _, err := f.a.RecordLateKeepAlives(ctx, f.clock.Now(), upto.Add(time.Second), never); err != nil {
+		t.Fatalf("RecordLateKeepAlives: %v", err)
+	}
+
+	// AND ONE DUE WHILE THE CONTROL PLANE RUNS IS ITS TO FIRE, however long it then waits.
+	if err := f.a.KeepAlivesServed(ctx); err != nil {
+		t.Fatalf("KeepAlivesServed: %v", err)
+	}
+
+	f.clock.advance(time.Hour)
+
+	if _, err := f.a.RecordLateKeepAlives(ctx, f.clock.Now(), f.clock.Now(), never); err != nil {
+		t.Fatalf("RecordLateKeepAlives: %v", err)
+	}
+}
