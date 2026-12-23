@@ -33,11 +33,13 @@ const (
 type removerOf struct {
 	err     error
 	removed []string
+	stores  []string
 	wrote   map[string][]string
 }
 
-func (s *removerOf) RemoveDeadPublishLock(_ context.Context, cookie string, wrote []string) (bool, error) {
+func (s *removerOf) RemoveDeadPublishLock(_ context.Context, cookie, store string, wrote []string) (bool, error) {
 	s.removed = append(s.removed, cookie)
+	s.stores = append(s.stores, store)
 	if s.wrote == nil {
 		s.wrote = map[string][]string{}
 	}
@@ -145,11 +147,11 @@ func TestAProcessRecordsEachPublishLockBesideItsOwnLock(t *testing.T) {
 	dir := t.TempDir()
 	w := &recordWriter{base: filepath.Join(dir, "pull-123"), paths: map[string]string{}, records: map[string]*publishLockRecord{}}
 
-	if err := w.record(deadCookie); err != nil {
+	if err := w.record(deadCookie, "ceph:a/billet-images"); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 
-	if err := w.record(liveCookie); err != nil {
+	if err := w.record(liveCookie, "ceph:a/billet-images"); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 
@@ -157,7 +159,7 @@ func TestAProcessRecordsEachPublishLockBesideItsOwnLock(t *testing.T) {
 		t.Fatalf("wrote: %v", err)
 	}
 
-	first, second := filepath.Join(dir, "pull-123.1.record"), filepath.Join(dir, "pull-123.2.record")
+	first, second := filepath.Join(dir, "pull-123.1.record-v2"), filepath.Join(dir, "pull-123.2.record-v2")
 
 	if rec, err := readPublishLockRecord(second); err != nil || rec.Cookie != liveCookie ||
 		!slices.Equal(rec.Wrote, []string{"ubuntu-2404-x64"}) {
@@ -174,7 +176,7 @@ func TestAProcessRecordsEachPublishLockBesideItsOwnLock(t *testing.T) {
 		t.Errorf("forgetting one lock touched another's record: %+v, %v", rec, err)
 	}
 
-	if err := w.record("billet-build-somehost-9"); err == nil {
+	if err := w.record("billet-build-somehost-9", "ceph:a/billet-images"); err == nil {
 		t.Error("a cookie that is no publisher's was recorded")
 	}
 
@@ -364,7 +366,7 @@ func TestAYoungRecordNamingNoHeadIsKept(t *testing.T) {
 // notHeld is a cluster that holds no lock under any cookie.
 type notHeld struct{}
 
-func (notHeld) RemoveDeadPublishLock(context.Context, string, []string) (bool, error) {
+func (notHeld) RemoveDeadPublishLock(context.Context, string, string, []string) (bool, error) {
 	return false, nil
 }
 
@@ -377,7 +379,7 @@ func TestARecordThatCannotBeWrittenIsSaid(t *testing.T) {
 	w := &recordWriter{base: filepath.Join(t.TempDir(), "absent", "pull-1"), warn: &out, paths: map[string]string{},
 		records: map[string]*publishLockRecord{}}
 
-	if err := w.record(deadCookie); err == nil || !strings.Contains(out.String(), "is not recorded") {
+	if err := w.record(deadCookie, "ceph:a/billet-images"); err == nil || !strings.Contains(out.String(), "is not recorded") {
 		t.Errorf("a record that could not be written answered %v and said %q; want it refused and said", err, out.String())
 	}
 }
@@ -430,5 +432,36 @@ func TestAPullWhoseStoreCannotBeBoundSweepsAndImportsNothing(t *testing.T) {
 	kernel := filepath.Join(f.kernelDir, kernelFileName(f.manifest))
 	if info, err := os.Stat(kernel); err != nil || info.Size() == 0 {
 		t.Errorf("the kernel %s is not installed: %v", kernel, err)
+	}
+}
+
+// A RECORD'S STORE REACHES THE ONE ASKED TO REMOVE ITS LOCK, and a store that is not it keeps the record (#2394).
+func TestAPublishLocksRecordIsKeptByAnotherStore(t *testing.T) {
+	dir := t.TempDir()
+
+	w := &recordWriter{base: filepath.Join(dir, "pull-dead"), paths: map[string]string{},
+		records: map[string]*publishLockRecord{}}
+	if err := w.record(deadCookie, "ceph:a/billet-images"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := w.wrote(deadCookie, "ubuntu-2404-x64"); err != nil {
+		t.Fatal(err)
+	}
+
+	store := &removerOf{err: ceph.ErrStoreElsewhere}
+	sweepDeadPublishLocks(t.Context(), processEnv(), dir, store)
+
+	// NOT WHERE AN OLDER BILLET SWEEPS, which would forget it on any store's word.
+	if old, err := filepath.Glob(filepath.Join(dir, "pull-*.record")); err != nil || len(old) != 0 {
+		t.Errorf("an older billet's sweep finds %v (%v)", old, err)
+	}
+
+	if !slices.Equal(store.stores, []string{"ceph:a/billet-images"}) {
+		t.Fatalf("asked with the stores %v, want the one recorded", store.stores)
+	}
+
+	if rec, err := readPublishLockRecord(w.paths[deadCookie]); err != nil || rec.Store != "ceph:a/billet-images" {
+		t.Errorf("the record afterwards is %+v, %v; want it kept", rec, err)
 	}
 }

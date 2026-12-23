@@ -441,6 +441,8 @@ var (
 		Message: "no such browser session"}
 	refuseCDPNotRunning = &api.Refusal{Status: http.StatusConflict, Code: api.CodeConflict,
 		Message: "the browser session is not running"}
+	refuseCDPStarting = &api.Refusal{Status: http.StatusConflict, Code: api.CodeConflict,
+		Message: "the browser session is still starting"}
 	refuseCDPUnread = &api.Refusal{Status: http.StatusServiceUnavailable, Code: api.CodeUnavailable,
 		Message: "the browser session could not be read just now; try again"}
 	refuseCDPUnreached = &api.Refusal{Status: http.StatusServiceUnavailable, Code: api.CodeUnavailable,
@@ -491,6 +493,16 @@ func (e *edgeBrowserCDP) ResolveView(ctx context.Context, id, hash string) (edge
 		Input: v.Mode == browser.ViewInput, OpensUntil: v.ExpiresAt, KeyExpiresAt: key.ExpiresAt}, nil
 }
 
+// ViewedSessionEnded is whether ref's session is over, read now.
+func (e *edgeBrowserCDP) ViewedSessionEnded(ctx context.Context, ref edge.ViewRef) (bool, error) {
+	s, err := e.a.BrowserSession(ctx, ref.SessionID)
+	if err != nil {
+		return false, err
+	}
+
+	return s.ApplicationID == ref.ApplicationID && s.State.Terminal(), nil
+}
+
 // OpenView opens the view ref names: its stream (the engine's view port, or its input
 // port for a token of input), checked again last, as a CDP stream is, the token read
 // again by its id as liveView reads it, its expiry included, so a token that expired or
@@ -523,7 +535,9 @@ func (e *edgeBrowserCDP) OpenView(ctx context.Context, ref edge.ViewRef) (*edge.
 
 			return s, nil
 		})
-	if refused != nil {
+
+	starting := refused == refuseCDPStarting
+	if refused != nil && !starting {
 		return nil, refused
 	}
 
@@ -532,6 +546,22 @@ func (e *edgeBrowserCDP) OpenView(ctx context.Context, ref edge.ViewRef) (*edge.
 	_, records, err := e.a.SessionHostRecordOf(ctx, ref.SessionID)
 	if err != nil {
 		records = true
+	}
+
+	// STILL STARTING (#2453): the viewer waits rather than being refused, for as long as its
+	// token and its key stand, judged here in one read each time it is asked, as a running
+	// session's are last. No compute is named, so a standing token answers not running.
+	if starting {
+		_, err := e.a.AdmitBrowserView(ctx, ref.ApplicationID, ref.ViewID, ref.SessionID, "")
+
+		switch {
+		case errors.Is(err, alloc.ErrBrowserLiveViewNotFound):
+			return nil, refuseViewNotFound
+		case !errors.Is(err, alloc.ErrBrowserViewNotRunning):
+			return nil, refuseCDPUnread
+		}
+
+		return edge.StartingView(e.base, records), nil //nolint:contextcheck // the wait lives under the edge's life, as an open stream does
 	}
 
 	return &edge.ViewStream{Stream: o.stream, Life: o.life, Abort: o.abort, End: o.end, RecordsHosts: records,
@@ -695,6 +725,8 @@ func (e *edgeBrowserCDP) openStream(ctx context.Context, applicationID, id strin
 	case s.ContextID != "" && !contexts:
 		// A SESSION OF A CONTEXT HOLDS ITS SIGN-IN, which CDP reads and writes whole.
 		return nil, refuseCDPOfContext
+	case s.State == browser.StateStarting && s.Request == browser.RequestNone:
+		return nil, refuseCDPStarting
 	case s.State != browser.StateRunning:
 		return nil, refuseCDPNotRunning
 	case e.plane == nil:
@@ -723,6 +755,19 @@ func (e *edgeBrowserCDP) openStream(ctx context.Context, applicationID, id strin
 	}
 
 	abort := abortOf(stream)
+
+	// A VIEW OF INPUT TAKES IT FROM NOBODY BEFORE IT IS ADMITTED (#2500), which its engine is told to
+	// wait for as the stream opens. The open's bound ends a write the relay holds.
+	if kind == nodeapi.StreamBrowserInput {
+		stop := context.AfterFunc(open, abort)
+		_, err := stream.Write([]byte(edge.HoldInput))
+
+		if !stop() || err != nil {
+			abort()
+
+			return nil, refuseCDPUnread
+		}
+	}
 
 	// IN USE FROM ITS OPENING, and while it stays open: an open stream is the session's
 	// activity, which its idle timeout runs from.

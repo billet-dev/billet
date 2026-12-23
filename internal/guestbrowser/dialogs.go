@@ -91,24 +91,36 @@ func (h *hub) dialogClosed(session string) {
 	h.tellDialogLocked()
 }
 
+// toldDialog is a dialog, a sign-in or a choice of account as a viewer is told it.
+type toldDialog struct {
+	Page    string `json:"page"`
+	ID      uint64 `json:"id"`
+	Type    string `json:"type"`
+	URL     string `json:"url"`
+	Message string `json:"message"`
+	Text    string `json:"text"`
+	// Again is a sign-in whose last answer the site refused.
+	Again bool `json:"again,omitempty"`
+	// Accounts are those a person is asked to choose from.
+	Accounts []toldAccount `json:"accounts,omitempty"`
+}
+
 // dialogJSONLocked is the watched page's open dialog as a viewer is told it, or {"dialog": null}.
 func (h *hub) dialogJSONLocked() []byte {
-	type dialog struct {
-		Page    string `json:"page"`
-		ID      uint64 `json:"id"`
-		Type    string `json:"type"`
-		URL     string `json:"url"`
-		Message string `json:"message"`
-		Text    string `json:"text"`
-	}
-
 	var out struct {
-		Dialog *dialog `json:"dialog"`
+		Dialog *toldDialog `json:"dialog"`
 	}
 
-	if p, ok := h.currentLocked(); ok && p.dialog != nil {
-		out.Dialog = &dialog{Page: p.target, ID: p.dialog.id, Type: p.dialog.kind, URL: p.dialog.address,
-			Message: p.dialog.message, Text: p.dialog.text}
+	if p, ok := h.currentLocked(); ok {
+		if p.dialog != nil {
+			out.Dialog = &toldDialog{Page: p.target, ID: p.dialog.id, Type: p.dialog.kind, URL: p.dialog.address,
+				Message: p.dialog.message, Text: p.dialog.text}
+		} else if a := h.signInLocked(p.target); a != nil {
+			// A SCRIPT'S DIALOG COMES FIRST: until it is answered its page runs nothing.
+			out.Dialog = a.told(p.target)
+		} else if a := h.accounts[p.session]; a != nil {
+			out.Dialog = a.told(p)
+		}
 	}
 
 	return mustJSON(out)
@@ -130,13 +142,25 @@ func (h *hub) tellDialogLocked() {
 }
 
 // dialogAnswer is a viewer's answer to the dialog it names: accept is OK, or leaving the page; text
-// is what it typed into a prompt.
+// is what it typed into a prompt, and user and password what it typed into a sign-in.
 type dialogAnswer struct {
 	Page   string `json:"page"`
 	ID     uint64 `json:"id"`
 	Accept *bool  `json:"accept"`
 	Text   string `json:"text"`
+
+	User     string `json:"user"`
+	Password string `json:"password"`
+
+	// Account is the account chosen, by its At.
+	Account *int `json:"account"`
 }
+
+// String keeps what a person typed out of anything that renders an answer.
+func (dialogAnswer) String() string { return "[redacted]" }
+
+// GoString is String, for %#v.
+func (dialogAnswer) GoString() string { return "[redacted]" }
 
 // answerDialog answers the dialog a names for v, if v holds input and that dialog is still the open
 // one of the page being watched, as Chrome last said. CHROME'S OWN COMMAND NAMES NO DIALOG, so an
@@ -151,6 +175,10 @@ func (h *hub) answerDialog(ctx context.Context, v *viewer, payload []byte) {
 
 	h.lockInput()
 	defer h.unlockInput()
+
+	if h.answerSignIn(ctx, v, a) || h.answerAccounts(ctx, v, a) {
+		return
+	}
 
 	var session, kind string
 
@@ -211,9 +239,10 @@ func ends(p map[string]any) bool {
 }
 
 // followGesture keeps what an input event for document ev, in session, did to the gestures begun:
-// wrote says it was written to Chrome. An end that was not is owed, as one that is no click and no
-// tap. Under the input lock.
-func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method string, params any, wrote bool) {
+// reached says it was written to Chrome, which did not refuse it. An end that did not is owed, as one that is no click and no
+// tap; so is the end of what goes on where a new beginning did not, or that one's end would pass for
+// it and be a tap the page never had the start of (#2504). Under the input lock.
+func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method string, params any, reached bool) {
 	p, ok := params.(map[string]any)
 	if !ok {
 		return
@@ -222,16 +251,22 @@ func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method st
 	same := func(g gesture) bool { return g.is(ev, method, p) }
 
 	switch {
-	case wrote && begins(p):
+	case reached && begins(p):
 		h.gestures = append(slices.DeleteFunc(h.gestures, same),
 			gesture{by: v, began: p, session: session, doc: ev.doc, method: method, button: p["button"]})
-	case wrote && ends(p):
+	case reached && ends(p):
 		h.gestures = slices.DeleteFunc(h.gestures, same)
 	case ends(p):
 		if i := slices.IndexFunc(h.gestures, same); i >= 0 && h.gestures[i].end == nil && h.gestures[i].by == v {
 			// IN THE ORDER THEY CAME, each saying which buttons were still down after it.
 			g := h.gestures[i]
 			g.end = neutralEnd(p)
+			h.gestures = append(slices.Delete(h.gestures, i, i+1), g)
+		}
+	case begins(p):
+		if i := slices.IndexFunc(h.gestures, same); i >= 0 && h.gestures[i].end == nil {
+			g := h.gestures[i]
+			g.end = neutralEnd(g.began)
 			h.gestures = append(slices.Delete(h.gestures, i, i+1), g)
 		}
 	}

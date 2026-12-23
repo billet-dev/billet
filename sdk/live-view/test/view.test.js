@@ -11,6 +11,8 @@ let now = 0;
 let doc;
 let decode;
 let realPerformance;
+// watched is what each view would have told of its being hidden or shown.
+let watched = [];
 let realWebSocket;
 let decodes;
 
@@ -167,6 +169,15 @@ beforeEach(() => {
   doc.createElement = (tag) => new El(tag);
   globalThis.document = doc;
   globalThis.window = { addEventListener() {} };
+  watched = [];
+  globalThis.IntersectionObserver = class {
+    constructor(told) {
+      this.told = told;
+    }
+    observe(el) {
+      watched.push({ el, told: this.told });
+    }
+  };
   realWebSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
   Object.defineProperty(globalThis, "WebSocket", { value: FakeSocket, configurable: true, writable: true });
   decode = () => Promise.resolve({ width: 10, height: 10, close() {} });
@@ -185,6 +196,7 @@ afterEach(() => {
   Object.defineProperty(globalThis, "performance", realPerformance);
   delete globalThis.document;
   delete globalThis.window;
+  delete globalThis.IntersectionObserver;
   if (realWebSocket) {
     Object.defineProperty(globalThis, "WebSocket", realWebSocket);
   } else {
@@ -799,6 +811,23 @@ test("the edge's first frame says whether the session records the sites it loads
   assert.equal(other.view.recordingNote.hidden, true, "a session that does not record shows no notice");
 });
 
+test("a view of a session still starting says so and gives up on no picture until its browser runs", () => {
+  const { view, events, ended } = connected();
+  view.onMessage(message(KIND.session, { records_hosts: true, starting: true }));
+  assert.equal(view.status.textContent, "The browser is starting…");
+  assert.equal(view.recordingNote.hidden, false, "what the session records is said at once");
+  assert.equal(view.display.check(1e12, false).step, "paused", "a start is no page that shows nothing");
+
+  view.onMessage(message(KIND.session, { records_hosts: true, starting: true }));
+  assert.equal(view.status.textContent, "The browser is starting…");
+
+  view.onMessage(message(KIND.session, { records_hosts: true }));
+  assert.equal(view.status.textContent, "Waiting for the page…");
+  assert.equal(view.display.check(1e12, false).step, "end", "the wait for a picture runs from here");
+  assert.equal(events.filter((e) => e.type === "session").length, 1, "its page is told of the session once");
+  assert.equal(ended().length, 0);
+});
+
 test("the edge's session kind is none the engine or a viewer speaks", () => {
   const kinds = Object.values(KIND);
   assert.equal(new Set(kinds).size, kinds.length, "every kind is one letter of its own");
@@ -855,6 +884,120 @@ test("a prompt sends what was typed, and nothing of it outlives the dialog", () 
   ]);
   view.onMessage(message(KIND.dialog, { dialog: null }));
   assert.equal(view.dialogText.value, "");
+});
+
+const SIGN_IN = { page: "p", id: 9, type: "signin", url: "https://shop.example", message: "", text: "" };
+
+test("a site's sign-in is asked for and answered with a user name and a password", () => {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.onMessage(ask(SIGN_IN));
+  assert.equal(view.dialogFrom.textContent, "Sign in to shop.example");
+  assert.equal(view.dialogMessage.textContent, "This site asks for a user name and password.");
+  assert.deepEqual([view.dialogText.hidden, view.dialogUser.hidden, view.dialogPassword.hidden], [true, false, false]);
+  assert.equal(doc.activeElement, view.dialogUser);
+  const enter = (target) => view.root.dispatch("keydown", { key: "Enter", target, preventDefault() {} });
+  view.dialogUser.value = "someone";
+  enter(view.dialogUser);
+  assert.equal(doc.activeElement, view.dialogPassword);
+  assert.deepEqual(sent(), [], "a user name alone was sent");
+  view.dialogPassword.value = "secret";
+  enter(view.dialogPassword);
+  press(view, "Cancel");
+  assert.deepEqual(sent().map((f) => f.value), [
+    { page: "p", id: 9, accept: true, text: "", user: "someone", password: "secret" },
+    { page: "p", id: 9, accept: false, text: "", user: "", password: "" },
+  ]);
+
+  // ASKED AGAIN, it is another sign-in, and carries nothing typed into the last.
+  view.onMessage(ask({ ...SIGN_IN, id: 10, url: "http://shop.example", again: true }));
+  assert.equal(view.dialogMessage.textContent,
+    "The site did not accept that user name and password. Your connection to this site is not private.");
+  assert.deepEqual([view.dialogUser.value, view.dialogPassword.value], ["", ""]);
+
+  // NOTHING TYPED OUTLIVES HOLDING INPUT, OR THE SIGN-IN.
+  view.dialogPassword.value = "secret";
+  view.onMessage(message(KIND.input, { held: false }));
+  assert.equal(view.dialogPassword.value, "");
+  assert.equal(view.dialogPassword.readOnly, true);
+  view.onMessage(message(KIND.input, { held: true }));
+  view.dialogUser.value = "someone";
+  view.dialogPassword.value = "secret";
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.deepEqual([view.dialogUser.value, view.dialogPassword.value], ["", ""]);
+  view.onMessage(ask(CONFIRM));
+  assert.deepEqual([view.dialogUser.hidden, view.dialogPassword.hidden], [true, true]);
+});
+
+test("what is typed into a sign-in that goes away reaches no page and no other dialog", async () => {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.draw(screen());
+  await settle();
+  const type = () => {
+    view.root.dispatch("keydown", { key: "a", code: "KeyA", target: view.surface, preventDefault() {} });
+    view.root.dispatch("paste", { target: view.surface, preventDefault() {}, clipboardData: { getData: () => "secret" } });
+  };
+  const typed = () => sent().filter((f) => f.kind === KIND.key || f.kind === KIND.text).length;
+  type();
+  const each = typed();
+  assert.ok(each > 0, "a key reached no page with no sign-in");
+
+  view.onMessage(ask(SIGN_IN));
+  view.dialogPassword.focus();
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.notEqual(doc.activeElement, view.surface);
+  assert.notEqual(doc.activeElement, view.dialogPassword);
+  type();
+  assert.equal(typed(), each, "the rest of a password was typed into the page");
+  view.root.dispatch("pointerdown");
+  type();
+  assert.equal(typed(), 2 * each, "after a click the page takes no keys");
+
+  // ANOTHER IN ITS PLACE takes no focus from it, nor the rest of what is typed.
+  view.onMessage(ask({ ...SIGN_IN, id: 11 }));
+  view.dialogPassword.focus();
+  view.onMessage(ask({ ...SIGN_IN, id: 12, url: "https://other.example" }));
+  assert.notEqual(doc.activeElement, view.dialogPassword);
+  assert.notEqual(doc.activeElement, view.dialogUser);
+
+  // ONE THIS PERSON ANSWERED gives the page its keys back.
+  view.root.dispatch("pointerdown");
+  view.dialogPassword.focus();
+  press(view, "Sign in");
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.equal(doc.activeElement, view.surface);
+});
+
+test("a sign-in too long to send, or to no site, is not sent or shown", () => {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.onMessage(ask({ ...SIGN_IN, url: "" }));
+  assert.equal(view.root.classList.contains("asking"), false);
+  view.onMessage(ask(SIGN_IN));
+  view.dialogUser.value = "someone";
+  view.dialogPassword.value = "é".repeat(1025);
+  view.dialogButtons.children[1].focus();
+  press(view, "Sign in");
+  assert.deepEqual(sent(), []);
+
+  // NOT SENT, IT IS NOT ANSWERED: gone while its person still types, the page takes no key of it.
+  assert.equal(doc.activeElement, view.dialogPassword);
+  view.dialogUser.value = "é".repeat(1025);
+  press(view, "Sign in");
+  assert.equal(doc.activeElement, view.dialogUser);
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.notEqual(doc.activeElement, view.surface);
+
+  // NOR IS ONE EDITED SINCE IT WAS SENT.
+  view.onMessage(ask({ ...SIGN_IN, id: 21 }));
+  view.dialogPassword.focus();
+  press(view, "Sign in");
+  assert.equal(view.astray, false, "an answer sent leaves the page without its keys");
+  view.dialogPassword.focus();
+  view.dialogPassword.dispatch("input");
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.notEqual(doc.activeElement, view.surface);
 });
 
 test("while a dialog is open no key is the page's, and a key still held answers nothing", async () => {
@@ -977,4 +1120,330 @@ test("a viewer is told while clicks do not reach the page, and no longer", () =>
   view.onMessage(message(KIND.focus, { tag: "", unheard: true }));
   FakeSocket.last.close();
   assert.equal(told(), false);
+});
+
+// at is an event as a browser gives it, made now.
+const at = (ev = {}) => ({ timeStamp: performance.now(), detail: 0, ...ev });
+
+test("an account is chosen by the one holding input, and none by a key", () => {
+  const { view } = connected();
+  const account = (at, name, email, provider, fresh) => ({ at, name, email, provider, new: fresh });
+  const accounts = [account(0, "One", "one@b.example", "b.example", true), account(2, "", "two@c.example", "c.example", false)];
+  view.onMessage(ask({ page: "p", id: 9, type: "accounts", url: "https://a.example/", message: "Sign in to a.example", text: "", accounts }));
+  const offered = () => view.dialogAccounts.children;
+  assert.equal(view.dialogFrom.textContent, "Choose an account");
+  assert.match(view.dialogMessage.textContent, /^Sign in to a\.example\n\nWith an account you have not used here before, b\.example shares/);
+  assert.deepEqual(offered().map((b) => b.textContent), ["One\none@b.example\nb.example", "two@c.example\nc.example"]);
+  view.onMessage(message(KIND.input, { held: false }));
+  assert.deepEqual(offered().map((b) => b.disabled), [true, true], "a viewer without input can press an account");
+  tick(1000);
+  offered()[1].dispatch("click", at());
+  assert.deepEqual(sent(), [], "a viewer without input chose");
+
+  // A KEY MEANT FOR THE PAGE CHOOSES NOBODY'S ACCOUNT: the button it would press is the one that cancels.
+  view.onMessage(message(KIND.input, { held: true }));
+  assert.deepEqual(buttons(view).map((b) => b.textContent), ["Cancel"]);
+  assert.equal(doc.activeElement, buttons(view)[0]);
+  assert.deepEqual(offered().map((b) => b.disabled), [false, false]);
+  tick(600);
+  offered()[1].dispatch("click", at());
+  press(view, "Cancel");
+  assert.deepEqual(sent(), [
+    { kind: KIND.answer, value: { page: "p", id: 9, accept: true, text: "", account: 2 } },
+    { kind: KIND.answer, value: { page: "p", id: 9, accept: false, text: "" } },
+  ]);
+
+  view.onMessage(ask({ page: "p", id: 10, type: "accounterror", url: "https://a.example/", message: "Refused", text: "" }));
+  assert.equal(offered().length, 0);
+  assert.equal(view.dialogFrom.textContent, "The sign-in did not work");
+  press(view, "OK");
+  assert.deepEqual(sent().slice(2), [{ kind: KIND.answer, value: { page: "p", id: 10, accept: true, text: "" } }]);
+
+  view.onMessage(ask({ page: "p", id: 11, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.equal(offered().length, 0);
+});
+
+test("a click meant for the page chooses no account that opened under it", () => {
+  const { view } = connected();
+  const accounts = [{ at: 0, name: "One", email: "one@b.example", provider: "b.example", new: false }];
+  view.onMessage(message(KIND.input, { held: true }));
+  view.onMessage(ask({ page: "p", id: 9, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
+  const one = view.dialogAccounts.children[0];
+
+  // EACH CLICK STARTS THE WAIT AGAIN, so someone clicking on and on chooses nothing.
+  for (let i = 0; i < 4; i++) {
+    tick(300);
+    one.dispatch("click", at());
+  }
+  assert.deepEqual(sent(), []);
+  assert.equal(one.disabled, false);
+
+  // A PRESS BEGUN TOO SOON IS NONE, however late it ends, and gives the account no focus.
+  const press = (hold) => {
+    let focused = true;
+    one.dispatch("pointerdown", at());
+    one.dispatch("mousedown", at({ preventDefault: () => (focused = false) }));
+    tick(hold);
+    one.dispatch("click", at({ detail: 1 }));
+    return focused;
+  };
+  tick(400);
+  assert.equal(press(300), false);
+  assert.deepEqual(sent(), []);
+
+  tick(600);
+  assert.equal(press(50), true);
+  assert.deepEqual(sent(), [{ kind: KIND.answer, value: { page: "p", id: 9, accept: true, text: "", account: 0 } }]);
+
+  // A KEY HELD ACROSS THE WAIT, repeating or not, began before it.
+  view.onMessage(ask({ page: "p", id: 12, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
+  let held = view.dialogAccounts.children[0];
+  tick(400);
+  held.dispatch("keydown", at({ key: " " }));
+  tick(300);
+  held.dispatch("keydown", at({ key: " ", repeat: true }));
+  held.dispatch("click", at());
+  assert.equal(sent().length, 1);
+
+  // THAT KEY IS OVER: a click of none, as assistive technology makes one, is judged alone.
+  const by = view.dialogAccounts.children[0];
+  tick(600);
+  by.dispatch("click", at());
+  assert.equal(sent().length, 2);
+  FakeSocket.last.sent.pop();
+
+  // NOR DOES ANOTHER KEY MAKE IT A LATER ONE'S.
+  view.onMessage(ask({ page: "p", id: 15, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
+  held = view.dialogAccounts.children[0];
+  held.dispatch("keydown", at({ key: " " }));
+  tick(600);
+  held.dispatch("keydown", at({ key: "Shift" }));
+  held.dispatch("click", at());
+  assert.equal(sent().length, 1);
+
+  // A PRESS A BUSY PAGE HANDLED LATE began when it was made.
+  view.onMessage(ask({ page: "p", id: 16, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
+  held = view.dialogAccounts.children[0];
+  const early = at({ detail: 1 });
+  tick(600);
+  held.dispatch("pointerdown", early);
+  held.dispatch("click", at({ detail: 1 }));
+  assert.equal(sent().length, 1);
+
+  // HIDDEN BY ITS EMBEDDER AND SHOWN AGAIN, it has been in front of nobody either.
+  tick(5000);
+  watched.find((w) => w.el === view.stage).told();
+  held.dispatch("click", at());
+  assert.equal(sent().length, 1);
+
+  // A LIST THAT CAME WHILE NOBODY LOOKED has been in front of nobody.
+  view.onMessage(ask({ page: "p", id: 13, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
+  tick(5000);
+  doc.dispatch("visibilitychange");
+  held = view.dialogAccounts.children[0];
+  held.dispatch("click", at());
+  assert.equal(sent().length, 1);
+
+  // NOR ONE WHOSE PERSON HAD NO INPUT.
+  tick(5000);
+  view.onMessage(message(KIND.input, { held: false }));
+  view.onMessage(message(KIND.input, { held: true }));
+  held.dispatch("click", at());
+  assert.equal(sent().length, 1);
+
+  // A KEY PRESSED ON IT AFTER A PRESS NOT TAKEN is one of its own.
+  view.onMessage(ask({ page: "p", id: 10, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
+  const next = view.dialogAccounts.children[0];
+  next.dispatch("pointerdown", at());
+  tick(600);
+  next.dispatch("keydown", at({ key: " " }));
+  next.dispatch("click", at());
+  assert.equal(sent().length, 2);
+
+  // A PRESS NOT TAKEN IS OVER: a click of no press, as assistive technology makes one, is judged alone.
+  view.onMessage(ask({ page: "p", id: 14, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
+  const last = view.dialogAccounts.children[0];
+  last.dispatch("pointerdown", at());
+  last.dispatch("click", at({ detail: 1 }));
+  assert.equal(sent().length, 2);
+  tick(600);
+  last.dispatch("click", at());
+  assert.equal(sent().length, 3);
+
+  view.onMessage(ask({ page: "p", id: 11, type: "accounts", url: "https://a.example/", message: "Sign in", text: "", accounts: [] }));
+  assert.match(view.dialogMessage.textContent, /None of the accounts can be shown here\.$/);
+});
+
+// A FINGER'S TAP THROUGH THE VIEW (#1347): it is counted as it is sent, and matched to the field.
+function touching() {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.meta = { ...META, width: 400, height: 800 };
+  const rect = { left: 0, top: 0, right: 400, bottom: 800, width: 400, height: 800 };
+  view.canvas.getBoundingClientRect = () => rect;
+  view.stage.getBoundingClientRect = () => rect;
+  const tap = (x, y) => {
+    const t = { clientX: x, clientY: y, identifier: 1 };
+    view.onTouch({ preventDefault() {}, touches: [t], changedTouches: [t] }, "start");
+    view.onTouch({ preventDefault() {}, touches: [], changedTouches: [t] }, "end");
+  };
+  const report = (v) => view.onFocus(v.tag ? { ...v, page: META.page, doc: META.doc } : v);
+  const swipe = () => {
+    const at = (y) => ({ clientX: 200, clientY: y, identifier: 1 });
+    view.onTouch({ preventDefault() {}, touches: [at(600)], changedTouches: [at(600)] }, "start");
+    view.onTouch({ preventDefault() {}, touches: [at(300)], changedTouches: [at(300)] }, "move");
+    view.onTouch({ preventDefault() {}, touches: [], changedTouches: [at(300)] }, "end");
+  };
+  return { view, tap, report, swipe };
+}
+
+const PASSWORD = { tag: "input", type: "password", autocomplete: "current-password", boxes: [[20, 30, 100, 20]] };
+
+test("a tap away from a password field the page already had focused does not raise it", () => {
+  const { view, tap, report } = touching();
+  report({ ...PASSWORD, touches: 0 });
+  tap(20, 200);
+  assert.equal(view.touches, 1);
+  assert.notEqual(view.field.type, "password", "a plain field until the page answers the tap");
+  report({ ...PASSWORD, touches: 0 });
+  assert.notEqual(view.field.type, "password", "a report from before the tap changes nothing");
+  report({ ...PASSWORD, touches: 1 });
+  assert.equal(view.field, null, "and the tap is over");
+});
+
+test("a tap on the password field raises it, at once when it was already focused", () => {
+  const { view, tap, report } = touching();
+  tap(40, 40);
+  report({ ...PASSWORD, touches: 1 });
+  assert.equal(view.field.type, "password");
+  const field = view.field;
+  tap(40, 40);
+  assert.equal(view.field, field, "the field being typed in is kept");
+  assert.equal(view.arm.state.phase, "confirmed");
+});
+
+test("where a field was before the tap raises nothing: a password field no tap has shown waits for the report", () => {
+  const { view, tap, report } = touching();
+  report({ ...PASSWORD, touches: 0 });
+  tap(40, 40);
+  assert.notEqual(view.field.type, "password", "the picture may have scrolled since");
+  report({ ...PASSWORD, boxes: [[20, 500, 100, 20]], touches: 1 });
+  assert.equal(view.field, null);
+});
+
+test("a tap elsewhere, then on the password field before the page answered, never leaves a plain field confirmed", () => {
+  const { view, tap, report } = touching();
+  tap(40, 40);
+  report({ ...PASSWORD, touches: 1 });
+  tap(20, 200);
+  tap(40, 40);
+  assert.notEqual(view.field.type, "password");
+  assert.equal(view.arm.state.phase, "waiting");
+  report({ ...PASSWORD, touches: 3 });
+  assert.equal(view.field.type, "password");
+});
+
+test("a tap the page never had confirms no field, though the page focused the one under it (#2504)", () => {
+  const { view, tap, report } = touching();
+  tap(40, 40);
+  report({ ...PASSWORD, touches: 1, dropped: 1 });
+  assert.equal(view.field, null);
+  tap(40, 40);
+  report({ ...PASSWORD, touches: 2, dropped: 1 });
+  assert.equal(view.field.type, "password", "the next tap, which the page had, is answered");
+  tap(20, 200);
+  report({ ...PASSWORD, touches: 3, dropped: 1 });
+  assert.equal(view.field, null);
+});
+
+test("a tap the page never had is over on another document's report", () => {
+  const { view, tap, report } = touching();
+  tap(40, 40);
+  report({ ...PASSWORD, touches: 1 });
+  tap(40, 40);
+  view.onFocus({ ...PASSWORD, page: META.page, doc: META.doc + 1, touches: 2, dropped: 2 });
+  assert.equal(view.field, null, "the page went to another document, which had not the tap");
+});
+
+test("a waiting tap before a swipe the page never had is over", () => {
+  const { view, tap, report, swipe } = touching();
+  tap(40, 40);
+  swipe();
+  report({ tag: "input", type: "text", boxes: [[20, 30, 100, 20]], touches: 2, dropped: 2 });
+  assert.equal(view.field, null);
+});
+
+test("a field a tap has shown is kept through a later touch the page never had", () => {
+  const { view, tap, report, swipe } = touching();
+  tap(40, 40);
+  report({ ...PASSWORD, touches: 1 });
+  swipe();
+  report({ ...PASSWORD, touches: 2, dropped: 2 });
+  assert.equal(view.field.type, "password");
+});
+
+test("a plain field no report has confirmed is not one being typed in: the next tap on it waits too", () => {
+  const { view, tap, report } = touching();
+  const plain = { tag: "input", type: "text", boxes: [[20, 30, 100, 20]] };
+  tap(40, 40);
+  report({ ...plain, touches: 0 });
+  tap(40, 40);
+  assert.equal(view.arm.state.phase, "waiting");
+  report({ ...plain, touches: 2 });
+  assert.equal(view.arm.state.phase, "confirmed");
+  tap(40, 40);
+  assert.equal(view.arm.state.phase, "confirmed", "once shown for the page's field, a tap on it keeps it");
+});
+
+test("a password field swiped under the last tap is not what that tap landed on", () => {
+  const { view, tap, report, swipe } = touching();
+  tap(40, 40);
+  swipe();
+  assert.equal(view.touches, 2);
+  report({ ...PASSWORD, touches: 2 });
+  assert.equal(view.field, null);
+  tap(40, 40);
+  report({ ...PASSWORD, touches: 3 });
+  swipe();
+  report({ ...PASSWORD, boxes: [[20, 500, 100, 20]], touches: 4 });
+  assert.equal(view.field.type, "password", "one already shown is kept through a swipe");
+});
+
+test("the keyboard button takes the tap's own field for the page's, no longer provisional", () => {
+  const { view, tap, report } = touching();
+  tap(40, 40);
+  const field = view.field;
+  report({ tag: "input", type: "text", inputmode: "numeric", boxes: [], touches: 0 });
+  view.focusMirror();
+  assert.equal(view.field, field);
+  assert.equal(field.dataset.provisional, undefined);
+  assert.equal(field.getAttribute("inputmode"), "numeric");
+});
+
+test("the keyboard button makes its field anew for the page's, never one shaped for another", () => {
+  const { view, tap, report } = touching();
+  tap(20, 200);
+  report({ ...PASSWORD, touches: 0 });
+  assert.notEqual(view.field.type, "password");
+  view.focusMirror();
+  assert.equal(view.field.type, "password");
+});
+
+test("a tap on a button puts the keyboard away as soon as the page says nothing is focused", () => {
+  const { view, tap, report } = touching();
+  tap(20, 200);
+  assert.ok(view.field);
+  report({ tag: "", touches: 1 });
+  assert.equal(view.field, null);
+});
+
+test("an engine that counts no touches keeps what it had", () => {
+  const { view, tap, report } = touching();
+  const { boxes, ...old } = PASSWORD;
+  tap(20, 200);
+  report({ tag: "" });
+  assert.ok(view.field, "a report of nothing cannot be told from one before the tap");
+  report(old);
+  assert.equal(view.field.type, "password");
 });

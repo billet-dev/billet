@@ -130,6 +130,15 @@ images:
   accept: [google-chrome]
 ```
 
+To let applications keep their contexts signed in between sessions ([Keeping contexts signed in](../operating/browsers.md#keeping-contexts-signed-in)), add `keep_alive` under `server.browsers.contexts` as well. The recursive merge keeps the module's `store` beside it:
+
+```yaml
+server:
+  browsers:
+    contexts:
+      keep_alive: {}
+```
+
 The role refuses a `lambda-microvm` node before it changes the host's configuration or any of billet's services (its preparation records the service account and the converge guard's hold first) when `node.lock_dir` is not `/run/billet/locks` (the node's unit makes root's home read-only and may write only that lock directory, and a node with none never starts), when the gateway's control socket or account is not the packaged one, when `build.billet` is not a clean path under `/opt/billet` (so it can never be the host's own billet), when `billet_gateway_config`'s `listen` is not the node's `gateway.address` or its `state_dir`, `node_uid` or `resolvers` are not the packaged gateway's, when the host's addresses are not a list of prefixes, or when there is no release or local file to take the image's billet from. The inventory holds no secret: the sealing key's KMS ARN and an application's keys are the operator's, given to `billet sealing key init` and `billet applications` after the first converge.
 
 A converge whose pin has not moved changes nothing. One that moves it fetches the new release's `linux/amd64` billet, verified against its checksums, which only a golden built afterwards carries, and replaces billet on the host through the role's upgrade transaction, which drains the node. It restarts the gateway onto the new binary, which ends every session's connections through it; the node registers each session again at the gateway's next start. What a drain does to a running browser session has not been measured: treat a pin change as one that may cut running sessions, and move it when none is wanted.

@@ -461,6 +461,7 @@ func TestARefreshIsBoundFromWhatIsDueToWhatIsReaped(t *testing.T) {
 func TestTheNextRefreshVerifiesWhatAnInterruptedOneImported(t *testing.T) {
 	fixture := newPullFixture(t)
 	usePullSeams(t, fixture.publisher, durablefile.Installer{}, currentRunner)
+	fixture.configureKernelDir(t)
 
 	reader, verify := openComponentsReader, refreshVerify
 	t.Cleanup(func() { openComponentsReader, refreshVerify = reader, verify })
@@ -492,8 +493,7 @@ func TestTheNextRefreshVerifiesWhatAnInterruptedOneImported(t *testing.T) {
 			run.pulled = append(run.pulled, image)
 
 			return cmdImagesPull(ctx, env, []string{"--config", cfgPath, "--from", fixture.from,
-				"--staging-dir", fixture.staging, "--kernel-dir", fixture.kernelDir,
-				"--skip-signature-verification", "--verify", image})
+				"--staging-dir", fixture.staging, "--skip-signature-verification", "--verify", image})
 		}
 		refreshVerify = func(_ context.Context, _ cli.Env, _, exact, _ string) error {
 			verified = append(verified, exact)
@@ -754,11 +754,27 @@ func TestAFailedVerificationSettlesOnlyWhatItsOwnGuestSaid(t *testing.T) {
 	}
 }
 
+// configureKernelDir names the fixture's kernel directory in its configuration, which a pull with --verify boots from.
+func (f *pullFixture) configureKernelDir(t *testing.T) {
+	t.Helper()
+
+	body, err := os.ReadFile(f.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(f.cfgPath, []byte(strings.Replace(string(body), "  firecracker:\n",
+		"  firecracker:\n    kernel_dir: "+f.kernelDir+"\n", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A PULL THAT CANNOT SAY WHICH NODE IS TO VERIFY ITS GENERATION IMPORTS NONE (#2416): its name is its
 // certificate's, and one recorded without it would be owed by nobody.
 func TestAPullThatCannotNameItsNodeImportsNothing(t *testing.T) {
 	fixture := newPullFixture(t)
 	usePullSeams(t, fixture.publisher, durablefile.Installer{}, currentRunner)
+	fixture.configureKernelDir(t)
 
 	body, err := os.ReadFile(fixture.cfgPath)
 	if err != nil {
@@ -773,7 +789,7 @@ func TestAPullThatCannotNameItsNodeImportsNothing(t *testing.T) {
 	}
 
 	err = cmdImagesPull(t.Context(), processEnv(), []string{"--config", fixture.cfgPath, "--from", fixture.from,
-		"--staging-dir", fixture.staging, "--kernel-dir", fixture.kernelDir, "--skip-signature-verification", "--verify",
+		"--staging-dir", fixture.staging, "--skip-signature-verification", "--verify",
 		"ubuntu-2404-x64"})
 	if err == nil || !strings.Contains(err.Error(), "which node is to verify it") || len(fixture.publisher.seen) != 0 {
 		t.Errorf("the pull answered %v and imported %d, want it refused and nothing imported", err,

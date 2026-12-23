@@ -152,7 +152,7 @@ esac
 # which half owns it, rather than leaving that distinction to the operator.
 case "${BILLET_RETIREMENT_SHARD:-}" in
   "") ;;
-  parser|routes|compatibility|retained|recovery|settled|parity-basic|parity-network|parity-negative|resume)
+  parser|routes|compatibility|retained|recovery|settled|parity-basic|parity-network|parity-combined|parity-negative|resume)
     [ "${BILLET_GATE_ONLY:-}" = retirement ] || fail "BILLET_RETIREMENT_SHARD requires BILLET_GATE_ONLY=retirement"
     [ "$skip_retirement_request" = 1 ] || fail "a retirement subshard requires BILLET_GATE_SKIP=retirement-request" ;;
   request-evidence|request-collection|request-windows|request-cancellation|request-retained)

@@ -372,6 +372,10 @@ if retirement_section parity-network; then
   . "$here/retirement-parity-network-cases.sh"
   retirement_section_finished
 fi
+if retirement_section parity-combined; then
+  . "$here/retirement-parity-combined-cases.sh"
+  retirement_section_finished
+fi
 if retirement_section parity-negative; then
   . "$here/retirement-parity-negative-cases.sh"
   retirement_section_finished

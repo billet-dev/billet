@@ -54,12 +54,15 @@ func tripwire(t *testing.T) (string, string) {
 		}
 	}
 
-	if err := forkSafeWriteFile(bin, []byte("#!/bin/sh\ntouch "+ran+"\n"), 0o755); err != nil {
+	if err := forkSafeWriteFile(bin, []byte("#!/bin/sh\n: > "+ran+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	// THE POSITIVE CONTROL: run, it leaves its file.
-	if err := exec.CommandContext(t.Context(), bin).Run(); err != nil {
+	// THE POSITIVE CONTROL: run as Chrome is, with a PATH that finds no program, it leaves its file.
+	control := exec.CommandContext(t.Context(), bin)
+	control.Env = validIdentity().chromeEnv(dir, "", "")
+
+	if err := control.Run(); err != nil {
 		t.Fatalf("the tripwire does not run: %v", err)
 	}
 
@@ -388,7 +391,7 @@ func TestTheAccountMustPassAndReadAsTheKernelWouldJudgeIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(filepath.Join(state, policyFile), policyBytes, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(state, policyFile), policyBytes(t), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -728,7 +731,7 @@ func TestThePolicyDirectoryMustBeListable(t *testing.T) {
 		}
 	}
 
-	if err := os.WriteFile(filepath.Join(base, policyFile), policyBytes, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(base, policyFile), policyBytes(t), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -794,7 +797,7 @@ func TestAMainFrameCommitInThePipeMakesANewDocument(t *testing.T) {
 		ready: map[string]bool{}, waiting: map[string]chan string{}, info: map[string]targetInfo{}}
 	b.hub.addPage("S1", "T1", "https://a.example/", "")
 	b.hub.addPage("S2", "T2", "https://b.example/", "")
-	b.watchCommits()
+	b.watchCommits(t.Context())
 
 	doc := func(session string) uint64 {
 		b.hub.mu.Lock()
@@ -1160,7 +1163,7 @@ func TestTheReaderReleasesAHeldFrameOnItsPagesFirstPaint(t *testing.T) {
 		ready: map[string]bool{}, waiting: map[string]chan string{}, info: map[string]targetInfo{},
 		order: map[string]uint64{}}
 	b.hub.addPage("S1", "T1", "https://a.example/", "")
-	b.watchCommits()
+	b.watchCommits(t.Context())
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -1239,7 +1242,7 @@ func TestAFrameReadBeforeACommitNeverShowsTheNewDocument(t *testing.T) {
 		ready: map[string]bool{}, waiting: map[string]chan string{}, info: map[string]targetInfo{},
 		order: map[string]uint64{}}
 	b.hub.addPage("S1", "T1", "https://a.example/", "")
-	b.watchCommits()
+	b.watchCommits(t.Context())
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

@@ -549,8 +549,12 @@ export class Arm {
   // tap on a field already focused (an autofocused one, or the field tapped again) brings
   // no report, and is confirmed for that field at once; a tap that moves the focus is
   // still answered within the tap's own time.
-  tap(doc, now, current = "") {
-    this.state = { page: doc.page, doc: doc.doc, at: now, phase: current ? "confirmed" : "waiting", kind: current };
+  // after is the tap's place among the touches ended on this view, which a report's count
+  // reaches once it is newer than the tap (#1347); null for a press of the keyboard button,
+  // which is on no place of the picture and is ended by no report that nothing is focused.
+  tap(doc, now, current = "", after = null) {
+    this.state = { page: doc.page, doc: doc.doc, at: now, phase: current ? "confirmed" : "waiting", kind: current, after,
+      judged: false };
   }
 
   // holds says it is armed for doc.
@@ -559,9 +563,25 @@ export class Arm {
   }
 
   // focus is the page's report of the field it has in focus, by its kind ("" for none),
-  // on doc at now: "show" to mirror it, "end" to end the arm, or "" for nothing.
-  focus(kind, doc, now) {
+  // on doc at now: "show" to mirror it, "end" to end the arm, or "" for nothing. word is
+  // what an engine that counts touches says besides (#1347), null from one before it:
+  // touches, how many had ended and settled when the focus was read; dropped, the last of them
+  // the page never had the end of (#2504), 0 for none; inside, whether the
+  // tap landed on the field or its label; and fills, whether the platform would fill it.
+  // A TAP IS JUDGED BY THE FIRST REPORT NEWER THAN IT, and by none before: where a field was
+  // then may be scrolled away. The field the tap landed on is shown, and any other but one
+  // the platform would fill; nothing focused ends it at once. Once judged, a field of the
+  // same kind stays, wherever it is: it may move, and a code typed one box at a time goes
+  // from field to field; one of another kind the platform would fill ends it, though it
+  // takes the first one's place.
+  focus(kind, doc, now, word = null) {
     const s = this.state;
+    // THE PAGE NEVER HAD THE TAP, or had a later touch dropped before it was answered: whatever is
+    // focused is no answer to it, in any document, since the count is this view's and not a document's.
+    if (s && word && s.after !== null && !s.judged && word.touches >= s.after && word.dropped >= s.after) {
+      this.state = null;
+      return "end";
+    }
     if (!s || !this.holds(doc)) {
       return "";
     }
@@ -570,8 +590,15 @@ export class Arm {
       this.state = null;
       return "end";
     }
+    if (word && s.after !== null && word.touches < s.after) {
+      return "";
+    }
     if (kind === "") {
       if (s.phase === "confirmed") {
+        this.state = null;
+        return "end";
+      }
+      if (word && s.after !== null) {
         this.state = null;
         return "end";
       }
@@ -581,6 +608,12 @@ export class Arm {
       this.state = null;
       return "end";
     }
+    const same = s.phase === "confirmed" && kind === s.kind && (s.judged || s.after === null);
+    if (word && word.fills && !same && (s.judged || !word.inside)) {
+      this.state = null;
+      return "end";
+    }
+    s.judged = true;
     s.phase = "confirmed";
     s.kind = kind;
     return "show";
@@ -599,6 +632,27 @@ export class Arm {
   end() {
     this.state = null;
   }
+}
+
+// TAP_SLOP is how far outside a field, in the page's CSS pixels, a tap still lands on it.
+export const TAP_SLOP = 8;
+
+// tapInside says a tap at ({x, y}, in the page's viewport) landed in one of boxes, a focus
+// report's [left, top, width, height] of the field and its labels. No boxes is no field there.
+export function tapInside(at, boxes) {
+  if (!at || !Array.isArray(boxes)) {
+    return false;
+  }
+  return boxes.slice(0, 4).some((b) => Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) &&
+    b[2] > 0 && b[3] > 0 && at.x >= b[0] - TAP_SLOP && at.x <= b[0] + b[2] + TAP_SLOP &&
+    at.y >= b[1] - TAP_SLOP && at.y <= b[1] + b[3] + TAP_SLOP);
+}
+
+// fillsField says the platform would offer to fill a mirrored field of want: a password's, or
+// one whose autocomplete names what it holds.
+export function fillsField(want) {
+  return !!want && (want.type === "password" ||
+    (want.autocomplete || "").split(" ").some((t) => t !== "" && t !== "on" && t !== "off"));
 }
 
 // kindOf is a mirrored field's kind: what the platform would offer to fill in it.
@@ -640,6 +694,14 @@ export class Display {
   connected(now) {
     this.open = true;
     this.restart(now);
+  }
+
+  // starting is a session whose browser does not run yet (#2453): there is no page to show, and
+  // connected starts the wait once it does.
+  starting() {
+    this.open = false;
+    this.since = null;
+    this.graceUntil = null;
   }
 
   // pages is the count of pages a list names, at now: none pauses the wait, and the
@@ -794,7 +856,7 @@ export function endedWords(code, opened) {
     default:
       return opened
         ? { why: "lost", words: "The connection was lost." }
-        : { why: "unavailable", words: "This view could not be opened. Its link may have expired or been used up." };
+        : { why: "unavailable", words: "This view could not be opened. Its link may have expired." };
   }
 }
 
@@ -816,12 +878,20 @@ export function validToken(token) {
   return typeof token === "string" && /^blv_[A-Za-z0-9_-]{43}$/.test(token);
 }
 
+// MAX_SIGN_IN is how many bytes of a user name, and of a password, the engine takes.
+const MAX_SIGN_IN = 2048;
+
 // The dialogs a page's script opens (#2452): what each asks, and what its answers are called.
 const DIALOGS = Object.freeze({
   alert: { ok: "OK", cancel: "" },
   confirm: { ok: "OK", cancel: "Cancel" },
   prompt: { ok: "OK", cancel: "Cancel" },
   beforeunload: { ok: "Leave", cancel: "Stay" },
+  // A site's own HTTP sign-in, which is no script's: the engine takes it from Chrome.
+  signin: { ok: "Sign in", cancel: "Cancel" },
+  // Chrome's own choice of an account to sign in with, and a provider's refusal of the one chosen.
+  accounts: { ok: "", cancel: "Cancel" },
+  accounterror: { ok: "OK", cancel: "" },
 });
 
 // readDialog is the dialog a report says the page has open, as it is shown, or null for none or
@@ -839,20 +909,72 @@ export function readDialog(v) {
   } catch {
     // a page with no address is said as one
   }
-  const leaving = d.type === "beforeunload";
+  let from = `${host || "This page"} says`;
+  let message = String(d.message ?? "");
+  if (d.type === "beforeunload") {
+    from = "Leave this page?";
+    message = `Changes you made${host ? ` on ${host}` : ""} may not be saved.`;
+  } else if (d.type === "signin") {
+    // NAMED BY ITS HOST AND NOTHING THE SITE WROTE; one with no host is no site to give a password to.
+    if (!host) {
+      return null;
+    }
+    from = `Sign in to ${host}`;
+    message = [
+      d.again === true ? "The site did not accept that user name and password." : "This site asks for a user name and password.",
+      /^http:/i.test(d.url) ? "Your connection to this site is not private." : "",
+    ].filter(Boolean).join(" ");
+  }
+  const accounts = d.type === "accounts" ? readAccounts(d.accounts) : [];
+  if (d.type === "accounts") {
+    from = "Choose an account";
+    // WHAT CHOOSING A NEW ONE GIVES AWAY is said before it is chosen, as Chrome's own window says it.
+    const by = [...new Set(accounts.filter((a) => a.fresh).map((a) => a.provider))].join(", ");
+    message += by ? `\n\nWith an account you have not used here before, ${by} shares your name, email address and profile picture with this site.` : "";
+    if (accounts.length === 0) {
+      message += "\n\nNone of the accounts can be shown here.";
+    }
+  } else if (d.type === "accounterror") {
+    from = "The sign-in did not work";
+  }
   return {
     page: d.page,
     id: d.id,
     type: d.type,
-    from: leaving ? "Leave this page?" : `${host || "This page"} says`,
-    message: leaving ? `Changes you made${host ? ` on ${host}` : ""} may not be saved.` : String(d.message ?? ""),
+    accounts,
+    from,
+    message,
     text: d.type === "prompt" ? String(d.text ?? "") : null,
+    signin: d.type === "signin",
     ...DIALOGS[d.type],
   };
 }
 
+// readAccounts are the accounts a report offers, each by its place among Chrome's.
+function readAccounts(v) {
+  return (Array.isArray(v) ? v : []).filter((a) => a && Number.isSafeInteger(a.at) && a.at >= 0).map((a) => {
+    const name = String(a.name ?? "");
+    const email = String(a.email ?? "");
+    return { at: a.at, name: name || email || `Account ${a.at + 1}`, email: name ? email : "", provider: String(a.provider ?? ""),
+      fresh: a.new === true };
+  });
+}
+
+// signInTooLong says whether a user name or a password is more than an answer carries.
+export const signInTooLong = (v) => encoder.encode(v).length > MAX_SIGN_IN;
+
 // answerFrame is a person's answer to dialog, or null for one too long to send.
-export function answerFrame(dialog, accept, text) {
+export function answerFrame(dialog, accept, text, user = "", password = "", account = null) {
+  if (account !== null) {
+    return encodeFrame(KIND.answer, { page: dialog.page, id: dialog.id, accept, text: "", account });
+  }
+  if (dialog.signin) {
+    const given = accept ? { user, password } : { user: "", password: "" };
+    if (Object.values(given).some(signInTooLong)) {
+      return null;
+    }
+    return encodeFrame(KIND.answer, { page: dialog.page, id: dialog.id, accept, text: "", ...given });
+  }
   const typed = accept && dialog.text !== null ? text : "";
   if (encoder.encode(typed).length > MAX_INSERT_TEXT) {
     return null;

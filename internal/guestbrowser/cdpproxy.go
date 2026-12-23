@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -33,6 +34,8 @@ type endpoint struct {
 	port   int
 	path   string
 	launch string
+	// clients counts the connections open to it, or is nil.
+	clients *atomic.Int64
 }
 
 // devtools is the running browser's endpoint, or ok false when none runs.
@@ -137,6 +140,12 @@ func cdpHandler(src devtools) http.Handler {
 			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 				refuse(w, "the browser did not answer", http.StatusBadGateway)
 			},
+		}
+
+		// COUNTED BEFORE CHROME IS ASKED, and until the WebSocket ends, which is when this returns.
+		if ep.clients != nil {
+			ep.clients.Add(1)
+			defer ep.clients.Add(-1)
 		}
 
 		proxy.ServeHTTP(w, r)

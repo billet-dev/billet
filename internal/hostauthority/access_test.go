@@ -1,15 +1,23 @@
 package hostauthority
 
 import (
+	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/wirecert"
 )
 
@@ -506,5 +514,188 @@ func TestAnIdleStopsExclusionSaysALockItMayNotOpen(t *testing.T) {
 
 	if _, _, err := HeldLock(t.Context(), held); err == nil || LockUnopenable(err) {
 		t.Errorf("a lock another command holds: %v, want refused and not unopenable", err)
+	}
+}
+
+// A command that changes the directory reads the fence under the locks (#2479): refused by
+// the fence's own sentinel, holding nothing afterwards, while the fencing command gets in.
+func TestAFencedDirectoryRefusesACommandThatWouldChangeIt(t *testing.T) {
+	useRetirementRoot(t)
+
+	dir := t.TempDir()
+	lock := wirecert.AuthorityLockPath(dir)
+
+	acc, err := Open(t.Context(), dir, Intent{})
+	if err != nil {
+		t.Fatalf("with no fence: %v", err)
+	}
+
+	if err := acc.Release(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := state.WriteMaintenanceFence(dir, "a test's upgrade"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Open(t.Context(), dir, Intent{}); !errors.Is(err, state.ErrMaintenance) {
+		t.Fatalf("under a fence: %v, want %v", err, state.ErrMaintenance)
+	}
+
+	if locked(t, lock) || Held(dir) {
+		t.Fatal("the refused command still holds the directory")
+	}
+
+	acc, err = Open(t.Context(), dir, Intent{AcrossFence: true})
+	if err != nil {
+		t.Fatalf("across the fence: %v", err)
+	}
+
+	if !locked(t, lock) {
+		t.Error("the fence was crossed without the lock")
+	}
+
+	if err := acc.Release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// signalled is a context that says when somebody first waits on it.
+type signalled struct {
+	context.Context
+	once    *sync.Once
+	waiting chan struct{}
+}
+
+func (s signalled) Done() <-chan struct{} {
+	s.once.Do(func() { close(s.waiting) })
+
+	return s.Context.Done()
+}
+
+// THE FENCE IS READ AFTER THE LOCKS: a command that found none while it waited for them
+// would go on to change a directory an upgrade is copying.
+func TestAFencePutUpDuringTheWaitForTheLocksRefuses(t *testing.T) {
+	useRetirementRoot(t)
+
+	dir := t.TempDir()
+
+	holder, err := Open(t.Context(), dir, Intent{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := signalled{Context: t.Context(), once: &sync.Once{}, waiting: make(chan struct{})}
+	answered := make(chan error, 1)
+
+	go func() {
+		acc, err := Open(ctx, dir, Intent{Wait: time.Minute})
+		answered <- errors.Join(err, acc.Release())
+	}()
+
+	select {
+	case <-ctx.waiting:
+	case err := <-answered:
+		t.Fatalf("the command answered without waiting for the lock: %v", err)
+	}
+
+	if _, err := state.WriteMaintenanceFence(dir, "a test's upgrade"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := holder.Release(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-answered; !errors.Is(err, state.ErrMaintenance) {
+		t.Fatalf("a command that waited past the fence: %v, want %v", err, state.ErrMaintenance)
+	}
+}
+
+// AN UPGRADE'S PROBE IS A SERVER STARTED UNDER THE UPGRADE'S FENCE. A prepared host's is
+// TestAPreparedHostsServerTakesTheExclusionUnderAFence.
+func TestTheServerTakesTheExclusionUnderAFence(t *testing.T) {
+	for _, platform := range []string{"linux", "darwin"} {
+		t.Run(platform, func(t *testing.T) {
+			useRetirementRoot(t)
+			retirement.Platform = platform
+
+			dir := t.TempDir()
+			if _, err := state.WriteMaintenanceFence(dir, "a test's upgrade"); err != nil {
+				t.Fatal(err)
+			}
+
+			acc, err := ServerAccess(t.Context(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := acc.Release(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// WHO CROSSES A FENCE IS A CLOSED LIST: the commands that put one up, and those whose ledger
+// open judges it. One added is a change an upgrade copies half done, and one lost is an
+// upgrade's probe, or a resumed restore, that can never run.
+func TestOnlyTheListedCommandsCrossAFence(t *testing.T) {
+	want := map[string]int{
+		"hostauthority/access.go Under": 1, "hostauthority/access.go ServerAccess": 3,
+		"ops/host/check.go checkIntent": 1, "ops/host/localrecover.go runLocalRecover": 1,
+		"ops/host/localrestore.go runLocalRestore": 1, "ops/host/hostledger.go ledgerIntent": 1,
+		"ops/host/unitpaths.go backupPaths": 1,
+	}
+	got := map[string]int{}
+
+	for _, root := range []string{"..", "../../cmd"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+
+			file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+			if err != nil {
+				return err
+			}
+
+			for _, decl := range file.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok {
+					continue
+				}
+
+				ast.Inspect(fn, func(n ast.Node) bool {
+					switch n := n.(type) {
+					case *ast.KeyValueExpr:
+						if key, ok := n.Key.(*ast.Ident); ok && key.Name == "AcrossFence" {
+							if v, ok := n.Value.(*ast.Ident); !ok || v.Name != "true" {
+								t.Errorf("%s: %s says AcrossFence other than as true", path, fn.Name.Name)
+							}
+
+							got[strings.TrimPrefix(filepath.ToSlash(path), "../")+" "+fn.Name.Name]++
+						}
+					case *ast.AssignStmt:
+						for _, l := range n.Lhs {
+							if sel, ok := l.(*ast.SelectorExpr); ok && sel.Sel.Name == "AcrossFence" {
+								t.Errorf("%s: %s sets AcrossFence outside its literal", path, fn.Name.Name)
+							}
+						}
+					}
+
+					return true
+				})
+			}
+
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if !maps.Equal(got, want) {
+		t.Errorf("the fence is crossed by %v, want %v", got, want)
 	}
 }

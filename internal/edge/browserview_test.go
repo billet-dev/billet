@@ -47,10 +47,23 @@ type fakeViews struct {
 	// each answers.
 	marked  int
 	markErr error
+	// markLate counts the opens recorded under a context already over.
+	markLate int
 	// markHook, when set, runs as an open is recorded.
 	markHook func()
 	// during, when set, runs as a view opens, after the edge holds its grant.
 	during func()
+	// gone is the token no longer resolving, though nothing told the edge yet.
+	gone bool
+	// sessionOver is the session ended, and endedErr that it could not be read.
+	sessionOver bool
+	endedErr    error
+	// lostLives is how many opens answer a stream whose life is over already.
+	lostLives int
+	// startAsks is how many more opens find the session's browser still starting (#2453),
+	// below zero for every one, and startRefused what those after them are refused with, in turn.
+	startAsks    int
+	startRefused []*api.Refusal
 	// opensUntil and keyExpires are what the token and its key say, by the source's clock,
 	// which is skew from this one.
 	opensUntil, keyExpires time.Time
@@ -128,8 +141,23 @@ func (f *fakeViews) ResolveView(_ context.Context, id, hash string) (ViewRef, *a
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	if f.gone {
+		return ViewRef{}, refuseLiveView
+	}
+
 	return ViewRef{SessionID: "s1", ApplicationID: appID, KeyID: keyID, ViewID: "v1", Input: f.input,
 		OpensUntil: f.opensUntil, KeyExpiresAt: f.keyExpires}, nil
+}
+
+func (f *fakeViews) ViewedSessionEnded(_ context.Context, ref ViewRef) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.endedErr != nil {
+		return true, f.endedErr
+	}
+
+	return f.sessionOver && ref.SessionID == "s1", nil
 }
 
 func (f *fakeViews) OpenView(_ context.Context, _ ViewRef) (*ViewStream, *api.Refusal) {
@@ -137,15 +165,48 @@ func (f *fakeViews) OpenView(_ context.Context, _ ViewRef) (*ViewStream, *api.Re
 		f.during()
 	}
 
+	f.mu.Lock()
+
+	if f.startAsks != 0 {
+		defer f.mu.Unlock()
+
+		if f.startAsks > 0 {
+			f.startAsks--
+		}
+
+		return StartingView(f.life, f.recordsHosts), nil
+	}
+
+	if len(f.startRefused) > 0 {
+		defer f.mu.Unlock()
+
+		refused := f.startRefused[0]
+		f.startRefused = f.startRefused[1:]
+
+		return nil, refused
+	}
+
+	f.mu.Unlock()
+
 	near, far := net.Pipe()
 
 	f.mu.Lock()
 	f.engine = far
 	f.opened++
 	records := f.recordsHosts
+	life := f.life
+
+	if f.lostLives > 0 {
+		f.lostLives--
+
+		over, end := context.WithCancel(f.life)
+		end()
+
+		life = over
+	}
 	f.mu.Unlock()
 
-	return &ViewStream{Stream: &viewCloseCounted{Conn: near, f: f}, Life: f.life, RecordsHosts: records, End: func() {
+	return &ViewStream{Stream: &viewCloseCounted{Conn: near, f: f}, Life: life, RecordsHosts: records, End: func() {
 		f.mu.Lock()
 		f.ended++
 		f.mu.Unlock()
@@ -163,10 +224,13 @@ func (f *fakeViews) OpenView(_ context.Context, _ ViewRef) (*ViewStream, *api.Re
 		f.mu.Unlock()
 
 		_ = near.Close()
-	}, Opened: func(context.Context) error {
+	}, Opened: func(ctx context.Context) error {
 		f.mu.Lock()
 		hook := f.markHook
 		f.marked++
+		if ctx.Err() != nil {
+			f.markLate++
+		}
 		err := f.markErr
 		f.mu.Unlock()
 
@@ -426,7 +490,7 @@ func TestAViewCarriesItsFramesByItsTokensMode(t *testing.T) {
 
 		select {
 		case b := <-read:
-			if want := map[bool]string{false: "", true: string(typed)}[input]; string(b) != want {
+			if want := map[bool]string{false: "", true: "j\x00\x00\x00\x00" + string(typed)}[input]; string(b) != want {
 				t.Errorf("input %t: the engine was sent %q, want %q", input, b, want)
 			}
 		case <-time.After(10 * time.Second):
@@ -615,7 +679,7 @@ func TestAViewPastItsBoundOpensNothing(t *testing.T) {
 		t.Fatal("a view past its application's bound opened")
 	}
 
-	if _, _, opened := vr.views.opens(); opened != 0 {
+	if opened := vr.views.opens(); opened != 0 {
 		t.Errorf("a view past its bound opened %d streams", opened)
 	}
 }
@@ -716,11 +780,11 @@ func TestAWriteToTheEngineIsBounded(t *testing.T) {
 	}
 }
 
-func (f *fakeViews) opens() (asked, ended, opened int) {
+func (f *fakeViews) opens() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return f.asked, f.ended, f.opened
+	return f.opened
 }
 
 // AN OPEN VIEW ENDS AT ITS KEY'S OWN EXPIRY, without waiting for the watch: its grant
@@ -963,7 +1027,9 @@ func TestAViewersOwnBadFrameIsNotTheEnginesFault(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
-	vr.engineEnd(t)
+	engine := vr.engineEnd(t)
+
+	go func() { _, _ = io.Copy(io.Discard, engine) }() //nolint:errcheck // an engine that reads what it is sent
 
 	if _, err := s.Write([]byte("x")); err != nil {
 		t.Fatalf("write: %v", err)
@@ -986,6 +1052,68 @@ func TestAViewersOwnBadFrameIsNotTheEnginesFault(t *testing.T) {
 	}
 
 	waitFor(t, func() bool { _, ended, _, _ := vr.views.counts(); return ended == 1 })
+}
+
+// AN ENGINE IS TOLD OF A VIEW ONCE IT WAS ADMITTED, and never of one refused as its open was recorded
+// (#2500): told, it takes the input from the person who has it.
+func TestAnEngineIsToldOnlyOfAViewThatWasAdmitted(t *testing.T) {
+	t.Parallel()
+
+	for name, refused := range map[string]error{"admitted": nil, "refused": ErrViewEnded} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			vr := newViewRig(t, true)
+			vr.views.markErr = refused
+
+			recording, record := make(chan struct{}), make(chan struct{})
+			vr.views.markHook = func() {
+				close(recording)
+				<-record
+			}
+
+			s, err := vr.open(t, viewToken)
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+
+			engine := vr.engineEnd(t)
+			sent := make(chan []byte, 1)
+
+			go func() {
+				b := make([]byte, 5)
+				n, _ := io.ReadFull(engine, b) //nolint:errcheck // what it read is the assertion
+				sent <- b[:n]
+			}()
+
+			<-recording
+
+			select {
+			case b := <-sent:
+				t.Fatalf("the engine was sent %q before its view was admitted", b)
+			case <-time.After(50 * time.Millisecond):
+			}
+
+			close(record)
+
+			if refused != nil {
+				waitFor(t, func() bool { _, _, aborted, _ := vr.views.counts(); return aborted == 1 })
+			}
+
+			want := map[bool]string{true: "j\x00\x00\x00\x00"}[refused == nil]
+
+			select {
+			case b := <-sent:
+				if string(b) != want {
+					t.Errorf("the engine was sent %q, want %q", b, want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the engine was sent nothing and its stream never ended")
+			}
+
+			_ = s.Close()
+		})
+	}
 }
 
 // NO BYTE THE ENGINE SENDS ONCE ITS VIEW'S GRANT ENDED IS CARRIED, though its frame began
@@ -1076,7 +1204,11 @@ func TestAnInputViewWhoseWriteFailsSaysTheRelayWasLost(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
-	vr.engineEnd(t)
+	// ADMITTED BEFORE ITS RELAY IS LOST, so what fails is the viewer's own frame.
+	join := make([]byte, 5)
+	if _, err := io.ReadFull(vr.engineEnd(t), join); err != nil || join[0] != kindJoin {
+		t.Fatalf("the engine was first sent %q (%v)", join, err)
+	}
 
 	vr.views.mu.Lock()
 	vr.views.writeErr = errors.New("the relay was lost")
@@ -1221,10 +1353,27 @@ func TestAViewWhoseRecordFailedSaysWhatEndedAroundIt(t *testing.T) {
 	for name, c := range map[string]struct {
 		turn func(vr *viewRig, stop context.CancelFunc)
 		want int
+		// err is the ledger's answer, when it gave one.
+		err error
 	}{
-		"the edge stopping":    {func(_ *viewRig, stop context.CancelFunc) { stop() }, websocket.CloseGoingAway},
-		"its grant ended":      {func(vr *viewRig, _ context.CancelFunc) { vr.srv.views.held.end("v1") }, websocket.CloseAuthorisationEnded},
-		"its session stopping": {func(vr *viewRig, _ context.CancelFunc) { vr.views.stop() }, websocket.CloseMoved},
+		"the edge stopping":    {func(_ *viewRig, stop context.CancelFunc) { stop() }, websocket.CloseGoingAway, nil},
+		"its grant ended":      {func(vr *viewRig, _ context.CancelFunc) { vr.srv.views.held.end("v1") }, websocket.CloseAuthorisationEnded, nil},
+		"its session stopping": {func(vr *viewRig, _ context.CancelFunc) { vr.views.stop() }, websocket.CloseMoved, nil},
+		// ITS TOKEN SEEN GONE FIRST, its stream's own word yet to come.
+		"its session over, its grant ended first": {func(vr *viewRig, _ context.CancelFunc) {
+			vr.views.mu.Lock()
+			vr.views.sessionOver = true
+			vr.views.mu.Unlock()
+			vr.srv.views.held.end("v1")
+		}, websocket.CloseMoved, nil},
+		"its session over, its token gone from the ledger first": {func(vr *viewRig, _ context.CancelFunc) {
+			vr.views.mu.Lock()
+			vr.views.sessionOver = true
+			vr.views.mu.Unlock()
+		}, websocket.CloseMoved, ErrViewEnded},
+		"the ledger's word that it moved, its grant ended first": {func(vr *viewRig, _ context.CancelFunc) {
+			vr.srv.views.held.end("v1")
+		}, websocket.CloseMoved, ErrViewMoved},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1235,6 +1384,10 @@ func TestAViewWhoseRecordFailedSaysWhatEndedAroundIt(t *testing.T) {
 			vr := newViewRigIn(t, base, false)
 			vr.views.life, vr.views.stop = context.WithCancel(base)
 			vr.views.markErr = errors.New("the ledger did not answer")
+			if c.err != nil {
+				vr.views.markErr = c.err
+			}
+
 			vr.views.markHook = func() { c.turn(vr, stop) }
 
 			s, err := vr.open(t, viewToken)
@@ -1267,7 +1420,7 @@ func TestAViewWhoseRecordFailedSaysWhatEndedAroundIt(t *testing.T) {
 func toldOfSession(t *testing.T, s io.Reader, recordsHosts bool) {
 	t.Helper()
 
-	want := sessionFrame(recordsHosts)
+	want := sessionFrame(recordsHosts, false)
 	got := make([]byte, len(want))
 
 	if _, err := io.ReadFull(s, got); err != nil || !bytes.Equal(got, want) {
@@ -1326,7 +1479,7 @@ func TestAnEngineSpeakingAsTheEdgeEndsTheView(t *testing.T) {
 	engine := vr.engineEnd(t)
 
 	go func() {
-		_, _ = engine.Write(sessionFrame(false))           //nolint:errcheck // the viewer's read says
+		_, _ = engine.Write(sessionFrame(false, false))    //nolint:errcheck // the viewer's read says
 		_, _ = engine.Write(frame('f', "after the claim")) //nolint:errcheck // the viewer's read says
 	}()
 
@@ -1526,7 +1679,8 @@ func TestAViewersInputIsHeldToItsOwnBudget(t *testing.T) {
 		t.Fatal("a viewer flooding tiny frames never waited")
 	}
 
-	// THE ENGINE WAS SENT THE FRAMES BEFORE THE WAIT AND NOTHING AFTER IT, while it holds.
+	// THE ENGINE WAS SENT THE FRAMES BEFORE THE WAIT AND NOTHING AFTER IT, while it holds, the edge's
+	// own first.
 	var sent int
 
 	for drained := false; !drained; {
@@ -1544,8 +1698,8 @@ func TestAViewersInputIsHeldToItsOwnBudget(t *testing.T) {
 		}
 	}
 
-	if sent != len(tiny) {
-		t.Errorf("the engine was sent %d bytes while its viewer waited, want the %d before the wait", sent, len(tiny))
+	if want := 5 + len(tiny); sent != want {
+		t.Errorf("the engine was sent %d bytes while its viewer waited, want the %d before the wait", sent, want)
 	}
 
 	// THE VIEW'S END ENDS THE WAIT: its session stopping ends the relay, which returns only once the

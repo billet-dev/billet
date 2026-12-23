@@ -94,6 +94,11 @@ func MaintenanceFenceReason(stateDir string) (string, bool, error) {
 	return strings.TrimSpace(string(body)), true, nil
 }
 
+// RefuseUnderMaintenance refuses with ErrMaintenance while a maintenance fence stands, or
+// with what kept it from being told. For a command that changes the identity directory and
+// may open no ledger, whose own transactions would have asked.
+func RefuseUnderMaintenance(stateDir string) error { return refuseMaintenance(stateDir) }
+
 // WriteMaintenanceFence closes this ledger to every handle, including ones that
 // are already open.
 //
