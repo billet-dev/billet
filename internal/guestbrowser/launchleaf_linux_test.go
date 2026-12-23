@@ -95,7 +95,8 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 		}
 	}
 
-	leaves := "setsid sleep 1000 </dev/null >/dev/null 2>&1 &\n"
+	// BY THEIR PATHS: the browser's environment finds no program by name.
+	leaves := "/usr/bin/setsid /usr/bin/sleep 1000 </dev/null >/dev/null 2>&1 &\n"
 	if err := forkSafeWriteFile(bin, []byte("#!/bin/sh\necho 7 >&3\n"+leaves+"exec sleep 1000\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +177,7 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 	// THE LEAF HOLDS WHAT THE LAUNCH LEFT, and nothing of it is outside: the launches count
 	// exactly what the leaf does.
 	leaf := filepath.Join(dir, guestcgroup.Launches, launch)
-	if procs := strings.Fields(readTrimmed(t, filepath.Join(leaf, "cgroup.procs"))); len(procs) < 2 {
+	if procs := strings.Fields(readTrimmed(t, filepath.Join(leaf, "cgroup.procs"))); len(procs) < 3 {
 		t.Fatalf("the launch's leaf holds %v, want its display and what both left", procs)
 	}
 
@@ -265,7 +266,8 @@ func TestAFirecrackerLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 		}
 	}
 
-	leaves := "setsid sleep 1000 </dev/null >/dev/null 2>&1 &\n"
+	// BY THEIR PATHS: the browser's environment finds no program by name.
+	leaves := "/usr/bin/setsid /usr/bin/sleep 1000 </dev/null >/dev/null 2>&1 &\n"
 	if err := forkSafeWriteFile(bin, []byte("#!/bin/sh\necho 7 >&3\n"+leaves+"exec sleep 1000\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +313,7 @@ func TestAFirecrackerLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 	}
 
 	leaf := filepath.Join(dir, guestcgroup.Launches, launch)
-	if procs := strings.Fields(readTrimmed(t, filepath.Join(leaf, "cgroup.procs"))); len(procs) < 2 {
+	if procs := strings.Fields(readTrimmed(t, filepath.Join(leaf, "cgroup.procs"))); len(procs) < 3 {
 		t.Fatalf("the launch's leaf holds %v, want its display and what both left", procs)
 	}
 

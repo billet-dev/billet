@@ -39,6 +39,7 @@ func TestRealChromeSaysWhatATapFocusedAndWhere(t *testing.T) {
 	r.eval(t, session, `(window.scrollTo(0, 250), true)`, new(bool))
 
 	input := dial(t, addrs["input"])
+	admit(t, input)
 
 	frames := make(chan frameMeta, 1)
 	reports := make(chan Focus, 256)

@@ -35,7 +35,9 @@ func TestEveryLaunchRefusesPasskeys(t *testing.T) {
 				case "--enable-features":
 					features = append(features, v)
 				case "--disable-features":
-					t.Errorf("%s: the launch carries %s", mode, arg)
+					if v != noPaymentApp {
+						t.Errorf("%s: the launch carries %s", mode, arg)
+					}
 				}
 			}
 

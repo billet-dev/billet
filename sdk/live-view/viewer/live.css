@@ -215,6 +215,26 @@ body {
   display: flex;
 }
 
+/* One account a line, its name and its address below it, which only the person with input can press. */
+#dialog #dialog-accounts:empty {
+  display: none;
+}
+
+#dialog #dialog-accounts:not(:empty) {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#dialog #dialog-accounts button {
+  background: transparent;
+  color: inherit;
+  border: 1px solid #57606a;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .held #dialog-waiting, #dialog [hidden] {
   display: none;
 }

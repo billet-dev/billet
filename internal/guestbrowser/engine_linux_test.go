@@ -54,12 +54,15 @@ func tripwire(t *testing.T) (string, string) {
 		}
 	}
 
-	if err := forkSafeWriteFile(bin, []byte("#!/bin/sh\ntouch "+ran+"\n"), 0o755); err != nil {
+	if err := forkSafeWriteFile(bin, []byte("#!/bin/sh\n: > "+ran+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	// THE POSITIVE CONTROL: run, it leaves its file.
-	if err := exec.CommandContext(t.Context(), bin).Run(); err != nil {
+	// THE POSITIVE CONTROL: run as Chrome is, with a PATH that finds no program, it leaves its file.
+	control := exec.CommandContext(t.Context(), bin)
+	control.Env = validIdentity().chromeEnv(dir, "", "")
+
+	if err := control.Run(); err != nil {
 		t.Fatalf("the tripwire does not run: %v", err)
 	}
 
@@ -388,7 +391,7 @@ func TestTheAccountMustPassAndReadAsTheKernelWouldJudgeIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(filepath.Join(state, policyFile), policyBytes, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(state, policyFile), policyBytes(t), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -728,7 +731,7 @@ func TestThePolicyDirectoryMustBeListable(t *testing.T) {
 		}
 	}
 
-	if err := os.WriteFile(filepath.Join(base, policyFile), policyBytes, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(base, policyFile), policyBytes(t), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

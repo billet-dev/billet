@@ -625,6 +625,99 @@ func TestNothingOvertakesAnEndNotSent(t *testing.T) {
 	})
 }
 
+// A BEGINNING THE PAGE NEVER HAD ENDS THE ONE THAT GOES ON BEFORE IT, and neither its own end nor one Chrome refused
+// is taken for a tap (#2504): each gesture left is let go of once, in the order they ended.
+func TestABeginningThePageNeverHadEndsTheOneBeforeIt(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := &paramsCaller{}
+		h := newHub(f, quiet())
+
+		go h.run(t.Context())
+
+		h.addPage("S1", "T1", "https://a.example/", "")
+
+		holder, _ := h.join(true)
+		synctest.Wait()
+		show(t, t.Context(), h, "S1")
+
+		const touchEvent = "Input.dispatchTouchEvent"
+
+		send := func(method, kind string, button any) {
+			h.dispatch(t.Context(), holder, inputTarget{"T1", castDoc(h)}, method,
+				map[string]any{"type": kind, "clickCount": 1, "button": button, "buttons": 0})
+		}
+		refusing := func(on bool) {
+			f.failing(map[string]error{})
+
+			if on {
+				f.failing(map[string]error{touchEvent: fmt.Errorf("CDP: %w", errCDPRefused)})
+			}
+		}
+		sent := func(what string, want ...string) {
+			t.Helper()
+
+			if !slices.Equal(f.masks, want) || len(h.gestures) != 0 {
+				t.Errorf("%s: the page was sent %q with %d gestures left, want %q and none", what, f.masks, len(h.gestures), want)
+			}
+
+			f.masks = nil
+		}
+
+		send(mouseEvent, "mousePressed", "left")
+		send(mouseEvent, "mousePressed", "right")
+		h.dialogOpened("S1", json.RawMessage(`{"type":"alert"}`))
+		send(mouseEvent, "mouseReleased", "right")
+		send(mouseEvent, "mousePressed", "left")
+		h.dialogClosed("S1")
+		send(mouseEvent, "mouseMoved", "none")
+		sent("a press under a dialog", "mousePressed left 1", "mousePressed right 3", "mouseReleased right 1",
+			"mouseReleased left 0", "mouseMoved none 0")
+
+		send(touchEvent, "touchStart", nil)
+		refusing(true)
+		send(touchEvent, "touchStart", nil)
+		refusing(false)
+		send(touchEvent, "touchEnd", nil)
+		sent("a touch Chrome refused", "touchStart <nil> 0", "touchCancel <nil> 0")
+
+		send(touchEvent, "touchStart", nil)
+		refusing(true)
+		send(touchEvent, "touchEnd", nil)
+		refusing(false)
+		send(mouseEvent, "mouseMoved", "none")
+		sent("an end Chrome refused", "touchStart <nil> 0", "touchCancel <nil> 0", "mouseMoved none 0")
+
+		// ONE CHROME GOES ON REFUSING holds back nothing after it: its cancellation is tried once.
+		send(touchEvent, "touchStart", nil)
+		refusing(true)
+		send(touchEvent, "touchEnd", nil)
+
+		before := len(f.of(touchEvent))
+
+		send(mouseEvent, "mouseMoved", "none")
+		send(mouseEvent, "mouseMoved", "none")
+		sent("a cancellation Chrome refused", "touchStart <nil> 0", "mouseMoved none 0", "mouseMoved none 0")
+
+		if tried := len(f.of(touchEvent)) - before; tried != 1 {
+			t.Errorf("a refused cancellation was tried %d times, want once", tried)
+		}
+
+		// A PRESS CHROME REFUSED is none the page failed to hear.
+		var noted, left int
+
+		h.notePress(inputTarget{"T1", castDoc(h)}, func(p *presses) { noted = len(p.sent) })
+		time.Sleep(time.Millisecond)
+		send(touchEvent, "touchStart", nil)
+		h.notePress(inputTarget{"T1", castDoc(h)}, func(p *presses) { left = len(p.sent) - noted })
+
+		if left != 0 {
+			t.Errorf("a refused press is waited for as %d the page has yet to hear", left)
+		}
+	})
+}
+
 // paramsCaller keeps each input event's type and count, in order.
 type paramsCaller struct {
 	fakeCaller
