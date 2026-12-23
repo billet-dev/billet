@@ -280,6 +280,10 @@ type hub struct {
 	gestures []gesture
 	// signIns are the pages' HTTP sign-ins, by target (#2452).
 	signIns map[string]*signIns
+	// accounts are what Chrome asks about an account, by the page's session (#2452), and frames the
+	// sessions of the frames of another site, each with its page's.
+	accounts map[string]*accountAsk
+	frames   map[string]string
 	// dispatching is the session an input event is being dispatched to, and asked ends the wait for
 	// its reply (#2452).
 	dispatching string
@@ -288,6 +292,7 @@ type hub struct {
 
 func newHub(cdp cdpCaller, log *slog.Logger) *hub {
 	return &hub{cdp: cdp, log: log, early: map[string]*liveDialog{}, signIns: map[string]*signIns{},
+		accounts: map[string]*accountAsk{}, frames: map[string]string{},
 		kick: make(chan struct{}, 1), look: make(chan struct{}, 1), input: make(chan struct{}, 1), viewers: map[*viewer]struct{}{}}
 }
 
@@ -540,9 +545,10 @@ func mustJSON(v any) []byte {
 }
 
 // clip is s cut to at most maxPageText bytes, on a rune boundary.
-func clip(s string) string {
-	n := maxPageText
+func clip(s string) string { return clipTo(s, maxPageText) }
 
+// clipTo is s cut to at most n bytes, on a rune boundary.
+func clipTo(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
@@ -551,7 +557,7 @@ func clip(s string) string {
 		n--
 	}
 
-	// A COPY, so the page's whole string is not kept alive by its first 2 KiB.
+	// A COPY, so the page's whole string is not kept alive by its first bytes.
 	return strings.Clone(s[:n])
 }
 
@@ -643,9 +649,24 @@ func (h *hub) removePage(session, target string) {
 	defer h.mu.Unlock()
 
 	delete(h.early, session)
+	h.forgetAccountsLocked(session)
+
+	before := len(h.pages)
 	h.pages = slices.DeleteFunc(h.pages, func(p livePage) bool {
-		return (session != "" && p.session == session) || (target != "" && p.target == target)
+		gone := (session != "" && p.session == session) || (target != "" && p.target == target)
+		if gone {
+			h.forgetAccountsLocked(p.session)
+		}
+
+		return gone
 	})
+
+	// A FRAME GONE IS NO PAGE'S END: what it asked goes, and the pages are as they were.
+	if len(h.pages) == before {
+		h.tellDialogLocked()
+
+		return
+	}
 
 	if h.casting != "" && !slices.ContainsFunc(h.pages, func(p livePage) bool { return p.session == h.casting }) {
 		// GONE WITH ITS PAGE, its waiting frames among it: nothing to stop.

@@ -1480,6 +1480,10 @@ func (e *Engine) events(ctx context.Context, b *browser) {
 			}
 
 			if recordedChild(p.TargetInfo.Type) {
+				if p.TargetInfo.Type == "iframe" {
+					b.hub.frameAttached(p.SessionID, ev.Session)
+				}
+
 				b.loops.Go(func() { e.setupWorker(ctx, b, p.SessionID, p.TargetInfo.Type == "iframe", p.Waiting) })
 
 				continue
@@ -1587,6 +1591,14 @@ func (b *browser) watchCommits(ctx context.Context) {
 			return
 		case "Page.javascriptDialogClosed":
 			b.hub.dialogClosed(ev.Session)
+
+			return
+		case "FedCm.dialogShown":
+			b.hub.accountsAsked(ev.Session, ev.Params)
+
+			return
+		case "FedCm.dialogClosed":
+			b.hub.accountsClosed(ev.Session, ev.Params)
 
 			return
 		case "Fetch.requestPaused":
@@ -1835,6 +1847,12 @@ func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info
 		if err := b.joinSignIns(sctx, session, info.TargetID); err != nil && ctx.Err() == nil &&
 			!closedChan(b.cdp.Done()) {
 			e.cfg.Log.Warn("a page's sign-ins are not taken: Chrome's own window for one takes the page's input",
+				"error", err)
+		}
+
+		// ITS ACCOUNTS' WINDOWS, best-effort as well: Chrome tells of one already open, too.
+		if err := e.takeAccounts(sctx, b, session); err != nil && ctx.Err() == nil && !closedChan(b.cdp.Done()) {
+			e.cfg.Log.Warn("a page's choices of account are not taken: Chrome's own window for one takes the page's input",
 				"error", err)
 		}
 	}
@@ -3137,12 +3155,37 @@ var recordedChildren = map[string]any{"autoAttach": true, "waitForDebuggerOnStar
 var networkRecording = map[string]any{"maxPostDataSize": 0, "maxTotalBufferSize": 1,
 	"maxResourceBufferSize": 1}
 
-// setupWorker gives an attached worker or iframe of a recording launch its network events, and an
-// iframe its own children, and lets it run. One that could not be given them still runs: a record
+// pageFrames is the auto-attach a launch that records nothing asks of a page or a frame (#2452): its
+// frames of another site, none of them held.
+var pageFrames = map[string]any{"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true,
+	"filter": []map[string]any{{"type": "iframe"}}}
+
+// takeAccounts has Chrome tell of its windows about accounts on session, a page's or a frame's, and
+// attach the frames of another site in it, each of which is told of on its own; a recording launch's
+// are attached already.
+func (e *Engine) takeAccounts(ctx context.Context, b *browser, session string) error {
+	err := b.cdp.Call(ctx, session, "FedCm.enable", nil, nil)
+
+	if b.rec == nil {
+		err = errors.Join(err, b.cdp.Call(ctx, session, "Target.setAutoAttach", pageFrames, nil))
+	}
+
+	return err
+}
+
+// setupWorker gives an attached worker or iframe of a recording launch its network events, an
+// iframe its own children and any launch's its accounts' windows, and lets it run. One that could not be given them still runs: a record
 // is the guest's word, and a target held paused would break the page that started it.
 func (e *Engine) setupWorker(ctx context.Context, b *browser, session string, iframe, waiting bool) {
 	if b.rec != nil {
 		e.recordTarget(ctx, b, session, iframe)
+	}
+
+	if iframe {
+		actx, cancel := context.WithTimeout(ctx, e.firstStart(setupBound))
+		_ = e.takeAccounts(actx, b, session) //nolint:errcheck // a frame gone, or one whose windows the live view says take the input
+
+		cancel()
 	}
 
 	// A FRESH BOUND FOR THE RESUME, whatever the recording's steps took of theirs: a target held

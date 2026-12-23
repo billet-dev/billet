@@ -1353,6 +1353,8 @@ func TestAViewOfAStartingSessionWaits(t *testing.T) {
 		}
 	}
 
+	l.session.State = browser.StateFailed
+
 	if over, err := e.ViewedSessionEnded(t.Context(), edge.ViewRef{SessionID: "s1", ApplicationID: "other"}); err != nil || over {
 		t.Errorf("another application's session is over = %t, %v", over, err)
 	}
