@@ -58,5 +58,10 @@ func sayHowLong(env cli.Env, root *os.File, journal *hostupgrade.Journal) {
 		return
 	}
 
-	fmt.Fprintf(env.Stdout, "How long that takes is not known: no earlier upgrade kept here recorded it.\n\n")
+	which := "no earlier upgrade kept here"
+	if unread > 0 {
+		which = "none of the earlier upgrades that could be read"
+	}
+
+	fmt.Fprintf(env.Stdout, "How long that takes is not known: %s recorded it.\n\n", which)
 }

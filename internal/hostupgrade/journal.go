@@ -184,8 +184,8 @@ type Journal struct {
 	// ControlPlane says this host runs one, active or standing by.
 	ControlPlane bool `json:"control_plane,omitempty"`
 
-	// LedgerBytes is how large the ledger file was when this upgrade began, zero for a
-	// ledger that is no file of this host's.
+	// LedgerBytes is how large the ledger was when this upgrade began, its write-ahead
+	// log included, and zero for one that is no file of this host's.
 	LedgerBytes int64 `json:"ledger_bytes,omitempty"`
 
 	// Resumed says a second process carried this upgrade on, so its parts were not all

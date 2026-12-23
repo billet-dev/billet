@@ -306,7 +306,7 @@ type decidedRecovery struct {
 
 // decidedRecoveries is every recovery directory under root whose own journal records
 // a decision, the newest first, but the one the claim names; and how many it could not
-// judge, whose journals are there and could not be read.
+// judge, which are there and could not be read.
 func decidedRecoveries(root *os.File) ([]decidedRecovery, int, error) {
 	active, claimed, err := claimedDir(root)
 	if err != nil {
@@ -325,6 +325,15 @@ func decidedRecoveries(root *os.File) ([]decidedRecovery, int, error) {
 
 	for _, e := range entries {
 		if !recoveryTempName.MatchString(e.Name()) {
+			continue
+		}
+
+		// A NAME THAT IS NO DIRECTORY IS NO UPGRADE; one that could not be opened may be.
+		if _, err := dirInfoAt(root, e.Name()); err != nil {
+			if !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ENOTDIR) && !errors.Is(err, unix.ELOOP) {
+				unread++
+			}
+
 			continue
 		}
 

@@ -80,7 +80,8 @@ func TestAnUpgradeSaysHowLongTheLastOneTook(t *testing.T) {
 		}, want: []string{"1 earlier upgrade(s) here could not be read", "took 1m0s"}},
 		"one whose date cannot be read": {journal: now, kept: []earlier{
 			{seconds: 60, change: func(j *hostupgrade.Journal) { j.UpdatedAt = "yesterday" }},
-		}, want: []string{"1 earlier upgrade(s) here could not be read", "not known: no earlier upgrade kept here recorded it"}},
+		}, want: []string{"1 earlier upgrade(s) here could not be read",
+			"not known: none of the earlier upgrades that could be read recorded it"}},
 		"a node alone": {kept: []earlier{{seconds: 60}}, not: []string{"control plane", "took"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -107,6 +108,64 @@ func TestAnUpgradeSaysHowLongTheLastOneTook(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// WHAT IS NO EARLIER UPGRADE IS NEITHER UNREAD NOR THE LAST ONE: what an interrupted
+// removal left, a converge's own transaction, a name that is no directory, and the one
+// under way.
+func TestWhatIsNoEarlierUpgradeIsNotCounted(t *testing.T) {
+	root := useRecoveryRoot(t)
+
+	for _, name := range []string{"upgrade-1", "upgrade-2"} {
+		if err := os.Mkdir(filepath.Join(upgradeRoot, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(upgradeRoot, "upgrade-2", roleJournalName), []byte("a: b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(upgradeRoot, "upgrade-3"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	timedRecovery(t, "upgrade-4", time.Now(), 60, func(*hostupgrade.Journal) {})
+	for link, to := range map[string]string{"upgrade-5": "upgrade-4", activePointer: "upgrade-4"} {
+		if err := os.Symlink(filepath.Join(upgradeRoot, to), filepath.Join(upgradeRoot, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var out bytes.Buffer
+	sayHowLong(cli.Env{Stdout: &out}, root, &hostupgrade.Journal{ControlPlane: true})
+
+	if said := out.String(); strings.Contains(said, "could not be read") || strings.Contains(said, "took") ||
+		!strings.Contains(said, "no earlier upgrade kept here recorded it") {
+		t.Errorf("said %q", said)
+	}
+}
+
+func TestAnUpgradeWhoseDirectoryCannotBeOpenedIsUnread(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a directory whatever its mode")
+	}
+
+	root := useRecoveryRoot(t)
+	dir := filepath.Join(upgradeRoot, "upgrade-1")
+	timedRecovery(t, "upgrade-1", time.Now(), 60, func(*hostupgrade.Journal) {})
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+
+	var out bytes.Buffer
+	sayHowLong(cli.Env{Stdout: &out}, root, &hostupgrade.Journal{ControlPlane: true})
+
+	if !strings.Contains(out.String(), "1 earlier upgrade(s) here could not be read") {
+		t.Errorf("said %q", out.String())
 	}
 }
 

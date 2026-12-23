@@ -185,6 +185,22 @@ func (committedHost) ProveStable(context.Context) error                     { re
 func (committedHost) RestartUplink(context.Context) error                   { return nil }
 func (committedHost) RestartGateway(context.Context) error                  { return nil }
 
+// claimWatch is what an operator reads, and whether the claim stood when the time was said.
+type claimWatch struct {
+	bytes.Buffer
+
+	claimed bool
+}
+
+func (w *claimWatch) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("It took")) {
+		_, err := os.Lstat(activePath())
+		w.claimed = w.claimed || !errors.Is(err, os.ErrNotExist)
+	}
+
+	return w.Buffer.Write(p)
+}
+
 func TestAFinishedUpgradeRemovesOlderRecoveries(t *testing.T) {
 	root := useRecoveryRoot(t)
 	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
@@ -205,7 +221,7 @@ func TestAFinishedUpgradeRemovesOlderRecoveries(t *testing.T) {
 		t.Fatalf("read the journal: %v", err)
 	}
 
-	var out bytes.Buffer
+	var out claimWatch
 
 	env := cli.Env{Stdout: &out, Stderr: &out, Getenv: func(string) string { return "" }}
 
@@ -219,6 +235,9 @@ func TestAFinishedUpgradeRemovesOlderRecoveries(t *testing.T) {
 
 	if !strings.Contains(out.String(), "It took 9m39s from stopping the control plane") {
 		t.Errorf("the time it took was not said:\n%s", out.String())
+	}
+	if out.claimed {
+		t.Error("the time was said before the claim was released, so a reader that has gone would keep the host claimed")
 	}
 
 	if !strings.Contains(out.String(), "Removed 2 older recovery directories") {
