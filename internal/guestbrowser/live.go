@@ -46,7 +46,7 @@ const (
 	kindTouch   byte = 'o'
 	kindKey     byte = 'k'
 	kindText    byte = 'x' // {"page": page, "text": "..."}
-	kindAnswer  byte = 'a' // {"page": page, "id": dialog, "accept": bool, "text": "..."}
+	kindAnswer  byte = 'a' // {"page": page, "id": dialog, "accept": bool, "text": "...", "user": "...", "password": "..."}
 )
 
 // The live view's bounds. A view and an input connection are counted apart, so views
@@ -270,6 +270,8 @@ type hub struct {
 	// pages were sent the beginning of, held by input.
 	early    map[string]*liveDialog
 	gestures []gesture
+	// signIns are the pages' HTTP sign-ins, by target (#2452).
+	signIns map[string]*signIns
 	// dispatching is the session an input event is being dispatched to, and asked ends the wait for
 	// its reply (#2452).
 	dispatching string
@@ -277,8 +279,8 @@ type hub struct {
 }
 
 func newHub(cdp cdpCaller, log *slog.Logger) *hub {
-	return &hub{cdp: cdp, log: log, early: map[string]*liveDialog{}, kick: make(chan struct{}, 1), input: make(chan struct{}, 1),
-		viewers: map[*viewer]struct{}{}}
+	return &hub{cdp: cdp, log: log, early: map[string]*liveDialog{}, signIns: map[string]*signIns{},
+		kick: make(chan struct{}, 1), input: make(chan struct{}, 1), viewers: map[*viewer]struct{}{}}
 }
 
 func (h *hub) lockInput()   { h.input <- struct{}{} }

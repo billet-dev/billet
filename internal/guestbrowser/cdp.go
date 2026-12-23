@@ -59,6 +59,10 @@ var hookEvents = map[string]bool{
 	// A page's script's dialogs (#2452).
 	"Page.javascriptDialogOpening": true,
 	"Page.javascriptDialogClosed":  true,
+	// A page's HTTP sign-ins (#2452), and a frame gone, whose sign-in goes with it.
+	"Fetch.requestPaused": true,
+	"Fetch.authRequired":  true,
+	"Page.frameDetached":  true,
 }
 
 // cdpCaller is what the engine asks Chrome through: a command in a session ("" is the

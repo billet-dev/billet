@@ -166,6 +166,65 @@
     - not ansible_check_mode
   become: true
 
+# A PROCESS THAT HAS THE LEDGER OPEN IS NAMED BEFORE ANYTHING STOPS (#2467), so the operator
+# who left one running hears of it while the host still serves. A COURTESY: what decides is
+# the snapshot, which asks again once the server is stopped and the fence is up.
+- name: Choose the billet that proves nobody has the ledger open
+  ansible.builtin.include_tasks: ledger-tool.yml
+  vars:
+    billet_ledger_tool_from:
+      - "{{ billet_upgrade_recovery_dir }}/billet.candidate"
+      - /usr/bin/billet
+  when:
+    - billet_binary_upgrade | default(false)
+    - not ansible_check_mode
+
+- name: Read the control plane's own process, which has its ledger open
+  ansible.builtin.command:
+    argv: [systemctl, show, --property=MainPID, --value, billet-server.service]
+  register: billet_server_pid_before_upgrade
+  changed_when: false
+  failed_when: false
+  when:
+    - billet_binary_upgrade | default(false)
+    - not ansible_check_mode
+    - billet_ledger_tool | length > 0
+  become: true
+
+- name: Ask whether anything but the control plane has the ledger open
+  ansible.builtin.command:
+    argv:
+      - "{{ billet_ledger_tool }}"
+      - host-ledger
+      - holders
+      - --state-dir
+      - "{{ billet_candidate_server_state_dir }}"
+      - --except-pid
+      - "{{ billet_server_pid_before_upgrade.stdout | default('') | trim | int }}"
+      - --wait
+      - "{{ billet_ledger_wait_seconds }}s"
+  register: billet_ledger_holders_before_upgrade
+  changed_when: false
+  failed_when: false
+  when:
+    - billet_binary_upgrade | default(false)
+    - not ansible_check_mode
+    - billet_ledger_tool | length > 0
+  become: true
+
+- name: Refuse an upgrade while a process has the ledger open
+  ansible.builtin.assert:
+    that:
+      - billet_ledger_holders_before_upgrade.rc == 0
+    fail_msg: >-
+      The upgrade did not start, and billet was not stopped:
+      {{ billet_ledger_holders_before_upgrade.stderr | default('') | trim | regex_replace('^billet: ', '') }}.
+      End that process, or let it finish, and converge again.
+  when:
+    - billet_binary_upgrade | default(false)
+    - not ansible_check_mode
+    - billet_ledger_tool | length > 0
+
 # THE CLAIM, BY SHAPE, OUTSIDE THE TRANSACTION BLOCK so its rescue can never
 # see a failed claim: a failed claim ends the play with nothing stopped, hidden,
 # restored or finalized, and the guard stands. Under `guard` (this converge
@@ -478,11 +537,6 @@
         state: stopped
       when: billet_service_state_before_upgrade.results[0].rc != 4
 
-    - name: Hide the old executable before establishing the maintenance fence
-      ansible.builtin.file:
-        path: /usr/bin/billet
-        state: absent
-
     - name: Fence the ledger against operator commands during migration and rollback
       ansible.builtin.copy:
         content: "transactional host upgrade in progress\n"
@@ -498,52 +552,88 @@
           - sync
       changed_when: false
 
-    - name: Read the browser gateway's main process before waiting for billet processes
-      ansible.builtin.command:
-        argv: [systemctl, show, --property=MainPID, --value, billet-gateway.service]
-      register: billet_gateway_pid_before_ledger_backup
-      changed_when: false
-      failed_when: false
-
-    # THE UPLINK SHAPER RUNS THROUGH THE TRANSACTION (#2463), the image pull before
-    # this included: it opens no ledger, and it becomes the installed billet by itself
-    # with its shaping left in place (#2439). Stopped, it left the line to an image of
-    # about 15 GB unshaped. upgrade-finalize.yml restarts one that did not move.
-    - name: Read the uplink shaper's main process before waiting for billet processes
-      ansible.builtin.command:
-        argv: [systemctl, show, --property=MainPID, --value, billet-uplink.service]
-      register: billet_uplink_pid_before_ledger_backup
-      changed_when: false
-      failed_when: false
-
-    # THE BROWSER GATEWAY'S MAIN PROCESS IS NOT WAITED FOR (#2238): it runs billet for
-    # as long as its sessions do, and like the Go transaction this one leaves it on
-    # the binary it started with and restarts it onto the installed one afterwards
-    # (gateway-start.yml). Nor is the uplink shaper's. Only those two processes, by the
-    # pids their units name, never an account's: every other billet process is waited
-    # for, on every host.
-    - name: Wait for operator commands started before the fence to finish
-      ansible.builtin.command:
-        argv:
-          - pgrep
-          - -x
-          - billet
-      register: billet_processes_before_ledger_backup
-      changed_when: false
-      failed_when: billet_processes_before_ledger_backup.rc not in [0, 1]
-      until: >-
-        billet_processes_before_ledger_backup.rc == 1
-        or billet_processes_before_ledger_backup.stdout_lines | map('trim')
-           | reject('equalto', billet_gateway_pid_before_ledger_backup.stdout | default('') | trim)
-           | reject('equalto', billet_uplink_pid_before_ledger_backup.stdout | default('') | trim)
-           | list | length == 0
-      retries: 30
-      delay: 1
-
     - name: Inspect the stopped control-plane ledger
       ansible.builtin.stat:
         path: "{{ billet_candidate_server_state_dir }}"
       register: billet_ledger_before_upgrade
+
+    - name: Make the directory the stopped ledger is preserved in
+      ansible.builtin.file:
+        path: "{{ billet_upgrade_recovery_dir }}/server"
+        state: directory
+        owner: "{{ billet_ledger_before_upgrade.stat.uid }}"
+        group: "{{ billet_ledger_before_upgrade.stat.gid }}"
+        mode: "{{ billet_ledger_before_upgrade.stat.mode }}"
+      when:
+        - billet_ledger_before_upgrade.stat.exists
+        - billet_ledger_tool | length > 0
+
+    # THE PROOF AND THE COPY ARE ONE COMMAND, BEFORE THE EXECUTABLE IS HIDDEN AND BEFORE
+    # ANYTHING MIGRATES (#2467): billet takes the ledger's lock, waits for whoever still has
+    # it open, and copies it, or refuses having copied nothing. A refusal here ends with the
+    # version before this one serving again, since no ledger was preserved to put back.
+    - name: Copy the stopped ledger once no process has it open
+      ansible.builtin.command:
+        argv:
+          - "{{ billet_ledger_tool }}"
+          - host-ledger
+          - snapshot
+          - --state-dir
+          - "{{ billet_candidate_server_state_dir }}"
+          - --to
+          - "{{ billet_upgrade_recovery_dir }}/server/billet.db"
+          - --wait
+          - "{{ billet_ledger_wait_seconds }}s"
+      register: billet_ledger_snapshot
+      changed_when: "'copied the ledger' in billet_ledger_snapshot.stdout"
+      when:
+        - billet_ledger_before_upgrade.stat.exists
+        - billet_ledger_tool | length > 0
+
+    - name: Wait for billet's processes where no billet here can prove the ledger closed
+      ansible.builtin.include_tasks: ledger-processes.yml
+      when: billet_ledger_tool | length == 0
+
+    - name: Hide the old executable once the ledger is proved closed
+      ansible.builtin.file:
+        path: /usr/bin/billet
+        state: absent
+
+    - name: Wait for billet's other commands before copying the rest of the directory
+      ansible.builtin.include_tasks: ledger-processes.yml
+      vars:
+        billet_processes_must_end: false
+      when: billet_ledger_tool | length > 0
+
+    - name: Preserve the rest of the stopped control plane's directory
+      ansible.builtin.command:
+        argv:
+          - find
+          - "{{ billet_candidate_server_state_dir }}"
+          - -mindepth
+          - "1"
+          - -maxdepth
+          - "1"
+          - "!"
+          - -name
+          - billet.db
+          - "!"
+          - -name
+          - billet.db-wal
+          - "!"
+          - -name
+          - billet.db-shm
+          - -exec
+          - cp
+          - -a
+          - -t
+          - "{{ billet_upgrade_recovery_dir }}/server"
+          - "{}"
+          - +
+      changed_when: true
+      when:
+        - billet_ledger_before_upgrade.stat.exists
+        - billet_ledger_tool | length > 0
 
     - name: Preserve the stopped control-plane ledger
       ansible.builtin.command:
@@ -553,7 +643,9 @@
           - "{{ billet_candidate_server_state_dir }}"
           - "{{ billet_upgrade_recovery_dir }}/server"
         creates: "{{ billet_upgrade_recovery_dir }}/server"
-      when: billet_ledger_before_upgrade.stat.exists
+      when:
+        - billet_ledger_before_upgrade.stat.exists
+        - billet_ledger_tool | length == 0
 
     - name: Record that the stopped ledger existed before migration
       ansible.builtin.copy:
@@ -563,6 +655,19 @@
         group: root
         mode: "0600"
       when: billet_ledger_before_upgrade.stat.exists
+
+    # So a copy that is missing later is never read as a ledger that was never there.
+    - name: Record that the ledger was copied
+      ansible.builtin.copy:
+        content: "ledger copied before upgrade\n"
+        dest: "{{ billet_upgrade_recovery_dir }}/ledger.copied"
+        owner: root
+        group: root
+        mode: "0600"
+      when:
+        - billet_ledger_before_upgrade.stat.exists
+        - billet_ledger_tool | length > 0
+        - "'copied the ledger' in billet_ledger_snapshot.stdout"
 
     - name: Durably flush the stopped ledger snapshot before marking it complete
       ansible.builtin.command:

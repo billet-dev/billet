@@ -857,6 +857,120 @@ test("a prompt sends what was typed, and nothing of it outlives the dialog", () 
   assert.equal(view.dialogText.value, "");
 });
 
+const SIGN_IN = { page: "p", id: 9, type: "signin", url: "https://shop.example", message: "", text: "" };
+
+test("a site's sign-in is asked for and answered with a user name and a password", () => {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.onMessage(ask(SIGN_IN));
+  assert.equal(view.dialogFrom.textContent, "Sign in to shop.example");
+  assert.equal(view.dialogMessage.textContent, "This site asks for a user name and password.");
+  assert.deepEqual([view.dialogText.hidden, view.dialogUser.hidden, view.dialogPassword.hidden], [true, false, false]);
+  assert.equal(doc.activeElement, view.dialogUser);
+  const enter = (target) => view.root.dispatch("keydown", { key: "Enter", target, preventDefault() {} });
+  view.dialogUser.value = "someone";
+  enter(view.dialogUser);
+  assert.equal(doc.activeElement, view.dialogPassword);
+  assert.deepEqual(sent(), [], "a user name alone was sent");
+  view.dialogPassword.value = "secret";
+  enter(view.dialogPassword);
+  press(view, "Cancel");
+  assert.deepEqual(sent().map((f) => f.value), [
+    { page: "p", id: 9, accept: true, text: "", user: "someone", password: "secret" },
+    { page: "p", id: 9, accept: false, text: "", user: "", password: "" },
+  ]);
+
+  // ASKED AGAIN, it is another sign-in, and carries nothing typed into the last.
+  view.onMessage(ask({ ...SIGN_IN, id: 10, url: "http://shop.example", again: true }));
+  assert.equal(view.dialogMessage.textContent,
+    "The site did not accept that user name and password. Your connection to this site is not private.");
+  assert.deepEqual([view.dialogUser.value, view.dialogPassword.value], ["", ""]);
+
+  // NOTHING TYPED OUTLIVES HOLDING INPUT, OR THE SIGN-IN.
+  view.dialogPassword.value = "secret";
+  view.onMessage(message(KIND.input, { held: false }));
+  assert.equal(view.dialogPassword.value, "");
+  assert.equal(view.dialogPassword.readOnly, true);
+  view.onMessage(message(KIND.input, { held: true }));
+  view.dialogUser.value = "someone";
+  view.dialogPassword.value = "secret";
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.deepEqual([view.dialogUser.value, view.dialogPassword.value], ["", ""]);
+  view.onMessage(ask(CONFIRM));
+  assert.deepEqual([view.dialogUser.hidden, view.dialogPassword.hidden], [true, true]);
+});
+
+test("what is typed into a sign-in that goes away reaches no page and no other dialog", async () => {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.draw(screen());
+  await settle();
+  const type = () => {
+    view.root.dispatch("keydown", { key: "a", code: "KeyA", target: view.surface, preventDefault() {} });
+    view.root.dispatch("paste", { target: view.surface, preventDefault() {}, clipboardData: { getData: () => "secret" } });
+  };
+  const typed = () => sent().filter((f) => f.kind === KIND.key || f.kind === KIND.text).length;
+  type();
+  const each = typed();
+  assert.ok(each > 0, "a key reached no page with no sign-in");
+
+  view.onMessage(ask(SIGN_IN));
+  view.dialogPassword.focus();
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.notEqual(doc.activeElement, view.surface);
+  assert.notEqual(doc.activeElement, view.dialogPassword);
+  type();
+  assert.equal(typed(), each, "the rest of a password was typed into the page");
+  view.root.dispatch("pointerdown");
+  type();
+  assert.equal(typed(), 2 * each, "after a click the page takes no keys");
+
+  // ANOTHER IN ITS PLACE takes no focus from it, nor the rest of what is typed.
+  view.onMessage(ask({ ...SIGN_IN, id: 11 }));
+  view.dialogPassword.focus();
+  view.onMessage(ask({ ...SIGN_IN, id: 12, url: "https://other.example" }));
+  assert.notEqual(doc.activeElement, view.dialogPassword);
+  assert.notEqual(doc.activeElement, view.dialogUser);
+
+  // ONE THIS PERSON ANSWERED gives the page its keys back.
+  view.root.dispatch("pointerdown");
+  view.dialogPassword.focus();
+  press(view, "Sign in");
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.equal(doc.activeElement, view.surface);
+});
+
+test("a sign-in too long to send, or to no site, is not sent or shown", () => {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.onMessage(ask({ ...SIGN_IN, url: "" }));
+  assert.equal(view.root.classList.contains("asking"), false);
+  view.onMessage(ask(SIGN_IN));
+  view.dialogUser.value = "someone";
+  view.dialogPassword.value = "é".repeat(1025);
+  view.dialogButtons.children[1].focus();
+  press(view, "Sign in");
+  assert.deepEqual(sent(), []);
+
+  // NOT SENT, IT IS NOT ANSWERED: gone while its person still types, the page takes no key of it.
+  assert.equal(doc.activeElement, view.dialogPassword);
+  view.dialogUser.value = "é".repeat(1025);
+  press(view, "Sign in");
+  assert.equal(doc.activeElement, view.dialogUser);
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.notEqual(doc.activeElement, view.surface);
+
+  // NOR IS ONE EDITED SINCE IT WAS SENT.
+  view.onMessage(ask({ ...SIGN_IN, id: 21 }));
+  view.dialogPassword.focus();
+  press(view, "Sign in");
+  assert.equal(view.astray, false, "an answer sent leaves the page without its keys");
+  view.dialogPassword.focus();
+  view.dialogPassword.dispatch("input");
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  assert.notEqual(doc.activeElement, view.surface);
+});
+
 test("while a dialog is open no key is the page's, and a key still held answers nothing", async () => {
   const { view } = connected();
   view.onMessage(message(KIND.input, { held: true }));

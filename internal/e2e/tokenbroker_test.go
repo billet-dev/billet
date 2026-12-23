@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"log/slog"
 	"math/big"
 	"net"
@@ -81,29 +82,28 @@ func serveBroker(t *testing.T, p *plane, deployment, fingerprint string) servedB
 		t.Fatalf("write the broker's key: %v", err)
 	}
 
-	picked, err := net.Listen("tcp", "127.0.0.1:0") //nolint:noctx // a port to name, closed on the next line
+	// THE BROKER IS HANDED THIS ONE: closed and opened again by its address, another process on
+	// the host could take the port between the two (#2487). A request sent before it serves waits
+	// in this listener's queue.
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("pick a port: %v", err)
+		t.Fatalf("listen: %v", err)
 	}
 
-	addr := picked.Addr().String()
-
-	if err := picked.Close(); err != nil {
-		t.Fatalf("close: %v", err)
-	}
+	addr := ln.Addr().String()
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 
 	go func() {
-		done <- app.ServeBroker(ctx, &config.BrokerConfig{
+		done <- app.ServeBrokerOn(ctx, &config.BrokerConfig{
 			Listen: addr, CertFile: certPath, KeyFile: brokerKey,
 			Apps: []config.BrokerApp{{AppID: 12345, PrivateKeyPath: keyPath, APIURL: p.URL + "/api/v3"}},
 			Deployments: []config.BrokerDeployment{{
 				ID: deployment, Clients: []string{fingerprint},
 				Installations: []config.BrokerInstallation{{AppID: 12345, InstallationID: 67890, Target: "acme"}},
 			}},
-		}, slog.Default())
+		}, ln, slog.Default())
 	}()
 
 	t.Cleanup(func() {
@@ -113,23 +113,6 @@ func serveBroker(t *testing.T, p *plane, deployment, fingerprint string) servedB
 			t.Errorf("the broker stopped with: %v", err)
 		}
 	})
-
-	deadline := time.Now().Add(30 * time.Second)
-
-	for {
-		conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(t.Context(), "tcp", addr)
-		if err == nil {
-			_ = conn.Close()
-
-			break
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("the broker never listened: %v", err)
-		}
-
-		time.Sleep(20 * time.Millisecond)
-	}
 
 	return servedBroker{url: "https://" + addr, roots: certPath}
 }
@@ -219,21 +202,25 @@ func TestAServedBrokerRefusesAStrangerInTheHandshake(t *testing.T) {
 		return client.Do(req)
 	}
 
-	resp, err := post(stranger)
+	// THE CONTROL, FIRST: a key the broker knows gets as far as the handler, so the broker is
+	// serving, and what stops the stranger is the key and not a start that is still under way.
+	resp, err := post(known)
+	if err != nil {
+		t.Fatalf("a known key was refused, so this proves nothing about a stranger: %v", err)
+	}
+
+	if err := resp.Body.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	resp, err = post(stranger)
 	if err == nil {
 		_ = resp.Body.Close()
 		t.Fatalf("a stranger's request reached the handler, which answered %s", resp.Status)
 	}
 
-	// THE CONTROL: a key the broker knows gets as far as the handler, so what stopped the
-	// stranger is the key.
-	resp, err = post(known)
-	if err != nil {
-		t.Fatalf("a known key was refused too, so this proves nothing about the stranger: %v", err)
-	}
-
-	if err := resp.Body.Close(); err != nil {
-		t.Fatalf("close: %v", err)
+	if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
+		t.Fatalf("a stranger was left waiting, want it refused in the handshake: %v", err)
 	}
 
 	if len(p.Calls("/access_tokens")) != 0 {

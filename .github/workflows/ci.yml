@@ -1342,6 +1342,7 @@ jobs:
             echo "BILLET_EMITTED_BLOCK_BINARY=$RUNNER_TEMP/gate-binaries/billet"
             echo "BILLET_HYBRID_CHECK_BINARY=$RUNNER_TEMP/gate-binaries/billet"
             echo "BILLET_CONFIG_INSTALL_BINARY=$RUNNER_TEMP/gate-binaries/billet"
+            echo "BILLET_LEDGER_PROOF_BINARY=$RUNNER_TEMP/gate-binaries/billet"
             echo "BILLET_INVENTORY_BINARY=$RUNNER_TEMP/gate-binaries/billet"
             echo "BILLET_GATEWAY_CHECK_BINARY=$RUNNER_TEMP/gate-binaries/billet"
           } >>"$GITHUB_ENV"
@@ -1367,6 +1368,12 @@ jobs:
       - name: Prove a node-only host's rollback recovers no ledger
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh node-only-rollback
+
+      # The transaction's ledger copy and its recovery's, run for real against a process
+      # that has the ledger open (#2467), and with a billet too old to have host-ledger.
+      - name: Prove the ledger is copied and replaced only once nothing has it open
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh ledger-proof
 
       - name: Prove a sealing key no controller holds fails the converge
         if: matrix.group == 'shape'

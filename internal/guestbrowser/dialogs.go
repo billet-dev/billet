@@ -91,24 +91,32 @@ func (h *hub) dialogClosed(session string) {
 	h.tellDialogLocked()
 }
 
+// toldDialog is a dialog or a sign-in as a viewer is told it.
+type toldDialog struct {
+	Page    string `json:"page"`
+	ID      uint64 `json:"id"`
+	Type    string `json:"type"`
+	URL     string `json:"url"`
+	Message string `json:"message"`
+	Text    string `json:"text"`
+	// Again is a sign-in whose last answer the site refused.
+	Again bool `json:"again,omitempty"`
+}
+
 // dialogJSONLocked is the watched page's open dialog as a viewer is told it, or {"dialog": null}.
 func (h *hub) dialogJSONLocked() []byte {
-	type dialog struct {
-		Page    string `json:"page"`
-		ID      uint64 `json:"id"`
-		Type    string `json:"type"`
-		URL     string `json:"url"`
-		Message string `json:"message"`
-		Text    string `json:"text"`
-	}
-
 	var out struct {
-		Dialog *dialog `json:"dialog"`
+		Dialog *toldDialog `json:"dialog"`
 	}
 
-	if p, ok := h.currentLocked(); ok && p.dialog != nil {
-		out.Dialog = &dialog{Page: p.target, ID: p.dialog.id, Type: p.dialog.kind, URL: p.dialog.address,
-			Message: p.dialog.message, Text: p.dialog.text}
+	if p, ok := h.currentLocked(); ok {
+		if p.dialog != nil {
+			out.Dialog = &toldDialog{Page: p.target, ID: p.dialog.id, Type: p.dialog.kind, URL: p.dialog.address,
+				Message: p.dialog.message, Text: p.dialog.text}
+		} else if a := h.signInLocked(p.target); a != nil {
+			// A SCRIPT'S DIALOG COMES FIRST: until it is answered its page runs nothing.
+			out.Dialog = a.told(p.target)
+		}
 	}
 
 	return mustJSON(out)
@@ -130,13 +138,22 @@ func (h *hub) tellDialogLocked() {
 }
 
 // dialogAnswer is a viewer's answer to the dialog it names: accept is OK, or leaving the page; text
-// is what it typed into a prompt.
+// is what it typed into a prompt, and user and password what it typed into a sign-in.
 type dialogAnswer struct {
 	Page   string `json:"page"`
 	ID     uint64 `json:"id"`
 	Accept *bool  `json:"accept"`
 	Text   string `json:"text"`
+
+	User     string `json:"user"`
+	Password string `json:"password"`
 }
+
+// String keeps what a person typed out of anything that renders an answer.
+func (dialogAnswer) String() string { return "[redacted]" }
+
+// GoString is String, for %#v.
+func (dialogAnswer) GoString() string { return "[redacted]" }
 
 // answerDialog answers the dialog a names for v, if v holds input and that dialog is still the open
 // one of the page being watched, as Chrome last said. CHROME'S OWN COMMAND NAMES NO DIALOG, so an
@@ -151,6 +168,10 @@ func (h *hub) answerDialog(ctx context.Context, v *viewer, payload []byte) {
 
 	h.lockInput()
 	defer h.unlockInput()
+
+	if h.answerSignIn(ctx, v, a) {
+		return
+	}
 
 	var session, kind string
 
