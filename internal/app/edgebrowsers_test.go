@@ -1289,3 +1289,71 @@ func TestAViewsOpenRecordRefusedIsSaidInTheEdgesWords(t *testing.T) {
 		st.End()
 	}
 }
+
+// A VIEW OF A SESSION STILL STARTING IS ONE TO WAIT FOR, NOT A REFUSAL (#2453), and opens no
+// stream; CDP to it is refused in words of its own, and one asked to end is not starting.
+func TestAViewOfAStartingSessionWaits(t *testing.T) {
+	t.Parallel()
+
+	l := viewLedger()
+	l.session.State = browser.StateStarting
+	l.recordsHosts = true
+	l.openAnswer = func(context.Context) (browser.Session, error) {
+		return browser.Session{}, fmt.Errorf("%w: session s1 is starting", alloc.ErrBrowserViewNotRunning)
+	}
+
+	streams := &cdpStreamsFake{}
+	e := &edgeBrowserCDP{a: l, plane: streams, base: t.Context(), every: time.Minute,
+		log: slog.New(slog.DiscardHandler)}
+
+	ref, refused := e.ResolveView(t.Context(), "s1", "h-view")
+	if refused != nil {
+		t.Fatalf("ResolveView: %v", refused)
+	}
+
+	st, refused := e.OpenView(t.Context(), ref)
+	if refused != nil || !st.Starting || !st.RecordsHosts || st.Stream != nil {
+		t.Fatalf("a starting session's view = %+v, %v; want one to wait for, saying it records", st, refused)
+	}
+
+	if _, refused := e.openStream(t.Context(), "app1", "s1", nodeapi.StreamBrowserCDP, true, e.sessionNow("s1")); refused != refuseCDPStarting {
+		t.Errorf("CDP to a starting session answered %v", refused)
+	}
+
+	// ITS TOKEN AND KEY ARE JUDGED EACH TIME IT IS ASKED: one revoked waits no longer, and one
+	// that could not be read is not known to stand.
+	for err, want := range map[error]*api.Refusal{
+		alloc.ErrBrowserLiveViewNotFound: refuseViewNotFound,
+		context.DeadlineExceeded:         refuseCDPUnread,
+	} {
+		l.openAnswer = func(context.Context) (browser.Session, error) { return browser.Session{}, err }
+
+		if st, refused := e.OpenView(t.Context(), ref); st != nil || refused != want {
+			t.Errorf("a wait whose token answered %v = %+v, %v; want %v", err, st, refused, want)
+		}
+	}
+
+	l.session.Request = browser.RequestRelease
+
+	if st, refused := e.OpenView(t.Context(), ref); st != nil || refused != refuseCDPNotRunning {
+		t.Errorf("a starting session asked to end = %+v, %v; want not running", st, refused)
+	}
+
+	if len(streams.kinds) != 0 {
+		t.Errorf("%d streams were opened", len(streams.kinds))
+	}
+
+	// ITS END IS THE LEDGER'S WORD, and only its own application's.
+	for state, want := range map[browser.State]bool{browser.StateStarting: false, browser.StateRunning: false,
+		browser.StateReleasing: false, browser.StateReleased: true, browser.StateFailed: true} {
+		l.session.State = state
+
+		if over, err := e.ViewedSessionEnded(t.Context(), ref); err != nil || over != want {
+			t.Errorf("a %s session is over = %t, %v; want %t", state, over, err, want)
+		}
+	}
+
+	if over, err := e.ViewedSessionEnded(t.Context(), edge.ViewRef{SessionID: "s1", ApplicationID: "other"}); err != nil || over {
+		t.Errorf("another application's session is over = %t, %v", over, err)
+	}
+}
