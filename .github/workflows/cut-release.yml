@@ -315,3 +315,29 @@ jobs:
             echo ""
             echo "Consumers using \`@${major}\` pick this up on their next run."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # THE ACTIONS A JOB USES, UNDER A TAG OF THEIR OWN (#2458), so a job downloads
+  # them and not all of billet. After the major, which actions/v0 follows. A job
+  # of its own: the release is already published and accepted, so a failure here
+  # leaves it good, and "Re-run failed jobs" runs this one alone.
+  publish-actions:
+    name: Publish the actions' own tag
+    needs: [cut, release, advance-major]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Tag the actions of the accepted release
+        env:
+          RELEASE_TAG: ${{ needs.cut.outputs.tag }}
+          # Reads the repository's tag rules.
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch --force origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          scripts/publish-actions-tag.sh | tee -a "$GITHUB_STEP_SUMMARY"

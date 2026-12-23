@@ -558,7 +558,7 @@ If it cannot read the channel it falls back to GitHub's `releases/latest` and sa
 
 **The Ansible role** takes `billet_release_channel`, and it is opt-in against the role's default. The role's own rule is that a converge must be deterministic, and that rule is right: with a channel set, the same playbook installs different binaries on different days and does it through a real drain and restart. Prefer a rollout, which resolves once so every host converges on the same digest.
 
-**The Actions** are versioned by the ref you write. `@v0` moves with each accepted release; `@v0.4.1` and a commit SHA never move. See [Action versioning](../reference/action-versioning.md) — the tradeoff is real and stated there rather than hidden.
+**The Actions** are versioned by the ref you write. `@actions/v0` moves with each accepted release; an exact tag and a commit SHA never move. See [Action versioning](../reference/action-versioning.md) — the tradeoff is real and stated there rather than hidden.
 
 **Terraform** does not install billet. The module provisions AWS infrastructure — VPC, IAM, the control-plane instance, the cache bucket — and the binary arrives through the installer or Ansible on the machines it created. There is no channel for the module to follow, and a `?ref=` in your own repository is resolved by `terraform init` on your machine and cannot update itself. That is a limit, stated, rather than a feature nobody implemented.
 
