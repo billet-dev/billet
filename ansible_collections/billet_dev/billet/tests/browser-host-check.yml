@@ -393,21 +393,13 @@
   vars:
     billet_browser_check_role: "{{ playbook_dir }}/../roles/host"
     billet_browser_check_waits:
-      - name: the upgrade's
+      - name: the transaction's
         task: >-
-          {{ (lookup('ansible.builtin.file', billet_browser_check_role + '/tasks/services.yml') | from_yaml
-              | selectattr('name', 'equalto', 'Upgrade billet as one recoverable host transaction') | first).block
-             | selectattr('name', 'equalto', 'Wait for operator commands started before the fence to finish') | first }}
-        processes: billet_processes_before_ledger_backup
-        gateway: billet_gateway_pid_before_ledger_backup
-        uplink: billet_uplink_pid_before_ledger_backup
-      - name: the rollback's
-        task: >-
-          {{ lookup('ansible.builtin.file', billet_browser_check_role + '/tasks/upgrade-rollback.yml') | from_yaml
-             | selectattr('name', 'equalto', 'Wait for every billet process started before executable removal to finish') | first }}
-        processes: billet_processes_before_recovery
-        gateway: billet_gateway_pid_before_recovery
-        uplink: billet_uplink_pid_before_recovery
+          {{ lookup('ansible.builtin.file', billet_browser_check_role + '/tasks/ledger-processes.yml') | from_yaml
+             | selectattr('name', 'equalto', 'Wait for every other billet process to finish') | first }}
+        processes: billet_processes_before_ledger
+        gateway: billet_gateway_pid_before_ledger
+        uplink: billet_uplink_pid_before_ledger
   tasks:
     - name: Each wait still asks pgrep for every process named billet
       ansible.builtin.assert:

@@ -1,0 +1,356 @@
+---
+# One case of ledger-proof.yml: the ask before the upgrade, the snapshot, what a migration
+# leaves, and the recovery, with a process holding the ledger at one of them or none.
+- name: Set the case out
+  ansible.builtin.set_fact:
+    billet_proof_dir: "{{ billet_proof_work.path }}/{{ billet_proof_case.name | replace(' ', '-') }}"
+    billet_proof_held: "{{ billet_proof_case.held | default('') }}"
+    billet_proof_ledger: "{{ billet_proof_case.ledger | default(true) }}"
+    billet_proof_knows: "{{ [billet_proof_case.candidate | default('new'), billet_proof_case.installed | default('new')] != ['old', 'old'] }}"
+    # The mode a ledger's copy has: billet's own is its owner's alone, and `cp -a` keeps 0644.
+    billet_proof_mode: >-
+      {{ '644' if [billet_proof_case.candidate | default('new'), billet_proof_case.installed | default('new')] == ['old', 'old']
+         else '600' }}
+
+- name: Lay out the case's directories
+  ansible.builtin.file:
+    path: "{{ billet_proof_dir }}/{{ item }}"
+    state: directory
+    mode: "0700"
+  loop: [live, recovery, bin, pids]
+
+- name: Answer which process a unit runs
+  ansible.builtin.copy:
+    content: |
+      #!/bin/sh
+      # show --property=MainPID --value UNIT: the case's holder for its unit, else none.
+      [ "$1 $2 $3" = "show --property=MainPID --value" ] || exit 9
+      cat "{{ billet_proof_dir }}/pids/$4" 2>/dev/null || echo 0
+    dest: "{{ billet_proof_dir }}/bin/systemctl"
+    mode: "0755"
+
+- name: Put the case's billets where the role finds them
+  ansible.builtin.copy:
+    src: "{{ billet_gate_billet if item.kind == 'new' else omit }}"
+    content: >-
+      {{ omit if item.kind == 'new' else '#!/bin/sh\necho "billet: unknown command \"$1\"" >&2\nexit 1\n# ' ~ item.path ~ '\n' }}
+    dest: "{{ billet_proof_dir }}/{{ item.path }}"
+    mode: "0755"
+  loop:
+    - {path: recovery/billet.candidate, kind: "{{ billet_proof_case.candidate | default('new') }}"}
+    - {path: recovery/billet.previous, kind: "{{ billet_proof_case.installed | default('new') }}"}
+    - {path: ../installed, kind: "{{ billet_proof_case.installed | default('new') }}"}
+  loop_control:
+    label: "{{ item.path }}: {{ item.kind }}"
+
+- name: Write the case's identity
+  ansible.builtin.copy:
+    content: "before the upgrade\n"
+    dest: "{{ billet_proof_dir }}/live/deployment-id"
+    mode: "0600"
+
+# ITS ROWS ONLY IN ITS LOG, as a control plane killed at its stop leaves them, so a copy
+# that leaves the log out is a ledger without them.
+- name: Write the case's ledger
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -Ic
+      - |
+        import os, sqlite3, sys
+        c = sqlite3.connect(sys.argv[1])
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("CREATE TABLE leases (id TEXT)")
+        c.execute("INSERT INTO leases VALUES ('before the upgrade')")
+        c.commit()
+        os._exit(0)
+      - "{{ billet_proof_dir }}/live/billet.db"
+  changed_when: true
+  when: billet_proof_ledger | bool
+
+- name: Ask, copy, migrate and recover as the role does
+  vars:
+    billet_binary_upgrade: true
+    billet_ledger_wait_seconds: 1
+    billet_upgrade_recovery_dir: "{{ billet_proof_dir }}/recovery"
+    billet_candidate_server_state_dir: "{{ billet_proof_dir }}/live"
+    billet_service_user: "{{ billet_proof_account.results[0].stdout }}"
+    billet_service_group: "{{ billet_proof_account.results[1].stdout }}"
+    billet_recovery_service_user: "{{ billet_service_user }}"
+    billet_recovery_service_group: "{{ billet_service_group }}"
+    billet_upgrade_manifest: {binary_existed: true}
+  block:
+    - name: Hold the ledger before the upgrade
+      ansible.builtin.include_tasks: ledger-proof-hold.yml
+      when: billet_proof_held in ['ask', 'server', 'gateway', 'uplink', 'command']
+
+    - name: Ask before the upgrade
+      ansible.builtin.include_tasks: ledger-proof-step.yml
+      vars: {billet_proof_step: ask}
+
+    - name: Require the ask to refuse only a held ledger, by name
+      ansible.builtin.assert:
+        that:
+          - billet_proof_refused == (billet_proof_held == 'ask')
+          - billet_proof_held != 'ask' or ('billet was not stopped' in billet_proof_said and billet_proof_named in billet_proof_said)
+          - billet_proof_tool == ('' if not (billet_proof_knows | bool) else
+            (billet_proof_work.path ~ '/installed' if billet_proof_case.candidate | default('new') == 'old' else billet_proof_dir ~ '/recovery/billet.candidate'))
+        fail_msg: "refused {{ billet_proof_refused }} by {{ billet_proof_tool }}: {{ billet_proof_said }}"
+
+    - name: Require a refused ask to have left the host as it was
+      ansible.builtin.include_tasks: ledger-proof-untouched.yml
+      when: billet_proof_held == 'ask'
+
+    - name: Carry the case on past the ask
+      when: billet_proof_held != 'ask'
+      block:
+        # The transaction stops it before the snapshot.
+        - name: End the control plane's process
+          ansible.builtin.include_tasks: ledger-proof-end.yml
+          when: billet_proof_held == 'server'
+
+        - name: Hold the ledger at the snapshot
+          ansible.builtin.include_tasks: ledger-proof-hold.yml
+          when: billet_proof_held == 'snapshot'
+
+        - name: Copy the ledger
+          ansible.builtin.include_tasks: ledger-proof-step.yml
+          vars: {billet_proof_step: snapshot}
+
+        - name: Require the snapshot to refuse only a held ledger, by name
+          ansible.builtin.assert:
+            that:
+              - billet_proof_refused == (billet_proof_held == 'snapshot')
+              - billet_proof_held != 'snapshot' or billet_proof_named in billet_proof_said
+            fail_msg: "refused {{ billet_proof_refused }}: {{ billet_proof_said }}"
+
+        - name: Require a refused snapshot to have left the host as it was
+          ansible.builtin.include_tasks: ledger-proof-untouched.yml
+          when: billet_proof_held == 'snapshot'
+
+        # An older release's rollback puts the copy back with `cp -a`, and a control plane
+        # that cannot open its own lock does not start.
+        - name: Read who owns the copy and the lock
+          ansible.builtin.command:
+            argv:
+              - stat
+              - -c
+              - "%U"
+              - "{{ billet_proof_dir }}/recovery/server/billet.db"
+              - "{{ billet_proof_dir }}/live/billet.lock"
+          register: billet_proof_owners
+          changed_when: false
+          failed_when: billet_proof_owners.stdout_lines | difference([billet_service_user]) | length > 0 or billet_proof_owners.rc != 0
+          become: true
+          when:
+            - not billet_proof_refused
+            - billet_proof_ledger | bool
+            - billet_proof_knows | bool
+
+        # STILL HELD, and recovery goes through: with no snapshot there is no ledger to
+        # replace, so nothing is asked of who has it open.
+        - name: Recover from the refused snapshot
+          ansible.builtin.include_tasks: ledger-proof-step.yml
+          vars: {billet_proof_step: recovery}
+          when: billet_proof_held == 'snapshot'
+
+        - name: Require that recovery to have replaced nothing
+          ansible.builtin.assert:
+            that:
+              - not billet_proof_refused
+            fail_msg: "{{ billet_proof_said }}"
+          when: billet_proof_held == 'snapshot'
+
+        - name: Require that recovery to have left the executable and the ledger
+          ansible.builtin.include_tasks: ledger-proof-untouched.yml
+          when: billet_proof_held == 'snapshot'
+
+    - name: Migrate and recover
+      when: billet_proof_held not in ['ask', 'snapshot']
+      block:
+        - name: Recover with a newer role and candidate than made the copy
+          when: billet_proof_case.recovers | default('') == 'new'
+          block:
+            - name: Put the newer candidate where the recovery finds it
+              ansible.builtin.copy:
+                src: "{{ billet_gate_billet }}"
+                dest: "{{ billet_proof_dir }}/recovery/billet.candidate"
+                mode: "0755"
+
+            - name: Note that a billet here now knows
+              ansible.builtin.set_fact:
+                billet_proof_knows: true
+
+        - name: Install and migrate as the candidate does
+          ansible.builtin.shell: |
+            set -eu
+            test ! -e ../installed
+            cp recovery/billet.candidate ../installed
+            chmod 0755 live
+            echo "the candidate's" > live/deployment-id
+            echo "the candidate's" > live/made-by-the-candidate
+            python3 -Ic 'import sqlite3
+            c = sqlite3.connect("live/billet.db")
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("CREATE TABLE IF NOT EXISTS leases (id TEXT)")
+            c.execute("INSERT INTO leases VALUES (\"migrated\")")
+            c.commit()'
+          args:
+            chdir: "{{ billet_proof_dir }}"
+          changed_when: true
+          become: true
+
+        - name: Hold the migrated ledger
+          ansible.builtin.include_tasks: ledger-proof-hold.yml
+          when: billet_proof_held == 'recovery'
+
+        - name: Keep what was there before the recovery
+          ansible.builtin.stat:
+            path: "{{ billet_proof_dir }}/live/{{ item }}"
+            checksum_algorithm: sha256
+          loop: [billet.db, billet.db-wal, billet.lock]
+          register: billet_proof_before
+          become: true
+
+        # A COPY THAT IS GONE IS NOT A LEDGER THAT WAS NEVER THERE, which recovery removes.
+        - name: Refuse to recover without the copy
+          when: billet_proof_case.lost | default(false)
+          block:
+            - name: Lose the copy
+              ansible.builtin.command:
+                argv: [mv, recovery/server/billet.db, recovery/lost]
+                chdir: "{{ billet_proof_dir }}"
+              changed_when: true
+              become: true
+
+            - name: Recover without it
+              ansible.builtin.include_tasks: ledger-proof-step.yml
+              vars: {billet_proof_step: recovery}
+
+            - name: Look at the ledger
+              ansible.builtin.stat:
+                path: "{{ billet_proof_dir }}/live/billet.db"
+              register: billet_proof_kept
+              become: true
+
+            - name: Require it to have refused and kept the ledger
+              ansible.builtin.assert:
+                that:
+                  - billet_proof_refused
+                  - "'the copy is gone' in billet_proof_said"
+                  - "'end that process' not in billet_proof_said"
+                  - billet_proof_kept.stat.inode == billet_proof_before.results[0].stat.inode
+                fail_msg: "{{ billet_proof_said }}"
+
+            - name: Find the copy again
+              ansible.builtin.command:
+                argv: [mv, recovery/lost, recovery/server/billet.db]
+                chdir: "{{ billet_proof_dir }}"
+              changed_when: true
+              become: true
+
+        - name: Recover
+          ansible.builtin.include_tasks: ledger-proof-step.yml
+          vars: {billet_proof_step: recovery}
+
+        # THE CHOICE IS JUDGED, not only the outcome, since the wait by name ends the same
+        # way here and sees no program but billet.
+        - name: Require recovery to refuse only a held ledger, by the billet that knows
+          ansible.builtin.assert:
+            that:
+              - billet_proof_refused == (billet_proof_held == 'recovery')
+              - >-
+                billet_proof_tool == ('' if not (billet_proof_knows | bool) else billet_proof_dir ~ '/recovery/billet.'
+                ~ ('previous' if billet_proof_case.installed | default('new') == 'new' else 'candidate'))
+            fail_msg: "refused {{ billet_proof_refused }} by {{ billet_proof_tool }}: {{ billet_proof_said }}"
+
+        - name: Require a refused recovery to say everything and change nothing but the executable
+          when: billet_proof_held == 'recovery'
+          block:
+            - name: Look at what the refused recovery left
+              ansible.builtin.stat:
+                path: "{{ billet_proof_dir }}/{{ item }}"
+                checksum_algorithm: sha256
+              loop: [live/billet.db, ../installed, recovery/billet.previous, live/made-by-the-candidate, live/billet.db-wal]
+              register: billet_proof_after
+              become: true
+
+            - name: Judge the refused recovery
+              ansible.builtin.assert:
+                that:
+                  - "'BILLET IS STOPPED ON THIS HOST' in billet_proof_said"
+                  - billet_proof_named in billet_proof_said
+                  - "'is safe in ' ~ billet_proof_dir ~ '/recovery/server' in billet_proof_said"
+                  - "'then converge this host again' in billet_proof_said"
+                  - billet_proof_after.results[0].stat.checksum == billet_proof_before.results[0].stat.checksum
+                  - billet_proof_after.results[0].stat.inode == billet_proof_before.results[0].stat.inode
+                  # Its log too, which a python that holds it left, and a by-name holder did not.
+                  - billet_proof_before.results[1].stat.exists == (billet_proof_knows | bool)
+                  - billet_proof_after.results[4].stat.inode | default(0) == billet_proof_before.results[1].stat.inode | default(0)
+                  - billet_proof_after.results[4].stat.checksum | default('') == billet_proof_before.results[1].stat.checksum | default('')
+                  - billet_proof_after.results[1].stat.checksum == billet_proof_after.results[2].stat.checksum
+                  - billet_proof_after.results[3].stat.exists
+                fail_msg: "{{ billet_proof_said }}"
+
+            - name: End the process that holds the ledger, as the message says
+              ansible.builtin.include_tasks: ledger-proof-end.yml
+
+            - name: Recover again, as the message says
+              ansible.builtin.include_tasks: ledger-proof-step.yml
+              vars: {billet_proof_step: recovery}
+
+            - name: Require the second recovery to finish
+              ansible.builtin.assert:
+                that:
+                  - not billet_proof_refused
+                fail_msg: "{{ billet_proof_said }}"
+
+        - name: Read what recovery left
+          ansible.builtin.shell: |
+            set -eu
+            test ! -e ../installed
+            test ! -e live/made-by-the-candidate
+            test "$(stat -c %a live)" = 700
+            cat live/deployment-id
+            if [ -e live/billet.db ]; then
+              stat -c '%U %a' live/billet.db
+              python3 -Ic 'import sqlite3
+            c = sqlite3.connect("live/billet.db")
+            print([r[0] for r in c.execute("SELECT id FROM leases")])'
+            else
+              echo none
+            fi
+          args:
+            chdir: "{{ billet_proof_dir }}"
+          register: billet_proof_left
+          changed_when: false
+          become: true
+
+        - name: Require the directory from before the upgrade, whole
+          ansible.builtin.assert:
+            that:
+              - billet_proof_left.stdout_lines[0] == 'before the upgrade'
+              - >-
+                billet_proof_left.stdout_lines[1:] ==
+                ([billet_service_user ~ ' ' ~ billet_proof_mode, "['before the upgrade']"]
+                 if billet_proof_ledger | bool else ['none'])
+            fail_msg: "{{ billet_proof_left.stdout }}"
+
+        # A LOCK REPLACED UNDER WHOEVER HAS IT is two holders of one lock.
+        - name: Read the directory's lock again
+          ansible.builtin.stat:
+            path: "{{ billet_proof_dir }}/live/billet.lock"
+          register: billet_proof_lock
+          become: true
+          when: billet_proof_before.results[2].stat.exists
+
+        - name: Require the lock to be the file it was
+          ansible.builtin.assert:
+            that:
+              - billet_proof_lock.stat.inode == billet_proof_before.results[2].stat.inode
+          when: billet_proof_before.results[2].stat.exists
+
+# The next case's wait by name would find this one's process.
+- name: End the process this case started
+  ansible.builtin.include_tasks: ledger-proof-end.yml
+  when: billet_proof_held in ['ask', 'snapshot', 'gateway', 'uplink', 'command']

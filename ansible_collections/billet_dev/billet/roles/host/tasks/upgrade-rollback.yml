@@ -249,12 +249,6 @@
   when: billet_recovery_validation_config is defined
   become: true
 
-- name: Hide the installed executable while recovery owns the ledger
-  ansible.builtin.file:
-    path: /usr/bin/billet
-    state: absent
-  become: true
-
 - name: Fence the ledger throughout recovery
   ansible.builtin.copy:
     content: "transactional host recovery in progress\n"
@@ -262,49 +256,6 @@
     owner: "{{ billet_recovery_service_user }}"
     group: "{{ billet_recovery_service_group }}"
     mode: "0600"
-  become: true
-
-- name: Read the browser gateway's main process before waiting for billet processes
-  ansible.builtin.command:
-    argv: [systemctl, show, --property=MainPID, --value, billet-gateway.service]
-  register: billet_gateway_pid_before_recovery
-  changed_when: false
-  failed_when: false
-  become: true
-
-# THE UPLINK SHAPER RUNS THROUGH RECOVERY TOO (#2463), for the transaction's reasons
-# (services.yml), and becomes the binary recovery puts back.
-- name: Read the uplink shaper's main process before waiting for billet processes
-  ansible.builtin.command:
-    argv: [systemctl, show, --property=MainPID, --value, billet-uplink.service]
-  register: billet_uplink_pid_before_recovery
-  changed_when: false
-  failed_when: false
-  become: true
-
-# THE BROWSER GATEWAY'S MAIN PROCESS IS NOT WAITED FOR (#2238): it runs billet for
-# as long as its sessions do, and like the Go transaction this one leaves it on
-# the binary it started with and restarts it onto the installed one afterwards
-# (gateway-start.yml). Nor is the uplink shaper's. Only those two processes, by the
-# pids their units name, never an account's: every other billet process is waited
-# for, on every host.
-- name: Wait for every billet process started before executable removal to finish
-  ansible.builtin.command:
-    argv:
-      - pgrep
-      - -x
-      - billet
-  register: billet_processes_before_recovery
-  changed_when: false
-  failed_when: billet_processes_before_recovery.rc not in [0, 1]
-  until: >-
-    billet_processes_before_recovery.rc == 1
-    or billet_processes_before_recovery.stdout_lines | map('trim')
-       | reject('equalto', billet_gateway_pid_before_recovery.stdout | default('') | trim)
-       | reject('equalto', billet_uplink_pid_before_recovery.stdout | default('') | trim)
-       | list | length == 0
-  retries: 30
-  delay: 1
   become: true
 
 - name: Inspect service process state before recovering upgrade inputs
@@ -365,13 +316,112 @@
   loop_control:
     label: "{{ item.0.item }}"
 
+# THE PREVIOUS RELEASE'S OWN COMMAND FIRST: a recovery often runs because the candidate is
+# at fault, and one that could not restore would be asked again by every converge.
+- name: Choose the billet that puts the ledger back
+  ansible.builtin.include_tasks: ledger-tool.yml
+  vars:
+    billet_ledger_tool_from:
+      - "{{ billet_upgrade_recovery_dir }}/billet.previous"
+      - "{{ billet_upgrade_recovery_dir }}/billet.candidate"
+  when: billet_recovery_ledger_state.results[0].stat.exists
+
+- name: Look for a ledger in the preserved directory
+  ansible.builtin.stat:
+    path: "{{ billet_upgrade_recovery_dir }}/{{ item }}"
+    follow: false
+  loop: [server/billet.db, ledger.copied]
+  register: billet_recovery_ledger_copy
+  when: billet_recovery_ledger_state.results[0].stat.exists
+  become: true
+
+# THE LEDGER IS PUT BACK ONLY ONCE NO PROCESS HAS IT OPEN, AND BEFORE THE EXECUTABLE IS
+# HIDDEN (#2467). The candidate may have migrated it, so the version before cannot serve it
+# as it is; replaced under a process that has it open, that process would go on writing to a
+# file nothing reads. And the role never ends an operator's process. So a refusal stops here,
+# with the previous executable back, the services stopped and the snapshot untouched, and
+# says all of that itself, because a rescue that fails is the last thing its reader sees.
+- name: Put the previous ledger back, or stop with the host as it is
+  when: billet_recovery_ledger_state.results[0].stat.exists
+  block:
+    - name: Refuse a recovery whose copy of the ledger is missing
+      ansible.builtin.assert:
+        that:
+          - billet_recovery_ledger_copy.results[0].stat.exists or not billet_recovery_ledger_copy.results[1].stat.exists
+        fail_msg: "the ledger was copied before the upgrade, and the copy is gone from {{ billet_upgrade_recovery_dir }}/server"
+
+    - name: Restore the previous control-plane ledger once no process has it open
+      ansible.builtin.command:
+        argv: >-
+          {{ [billet_ledger_tool, 'host-ledger', 'restore',
+              '--state-dir', billet_candidate_server_state_dir,
+              '--wait', billet_ledger_wait_seconds ~ 's']
+             + (['--from', billet_upgrade_recovery_dir ~ '/server/billet.db']
+                if billet_recovery_ledger_state.results[1].stat.exists
+                   and billet_recovery_ledger_copy.results[0].stat.exists
+                else ['--no-ledger']) }}
+      changed_when: true
+      when: billet_ledger_tool | length > 0
+      become: true
+
+    - name: Wait for billet's processes where no billet here can prove the ledger closed
+      ansible.builtin.include_tasks: ledger-processes.yml
+      when: billet_ledger_tool | length == 0
+
+  rescue:
+    - name: Put the previous executable back while the ledger waits
+      ansible.builtin.copy:
+        src: "{{ billet_upgrade_recovery_dir }}/billet.previous"
+        dest: /usr/bin/billet
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+      when: billet_upgrade_manifest.binary_existed | bool
+      become: true
+
+    - name: Stop recovery rather than replace a ledger a process has open
+      ansible.builtin.fail:
+        msg: >-
+          {% set why = ansible_failed_result.stderr | default('', true) | default(ansible_failed_result.msg | default(''), true)
+                       | trim | regex_replace('^billet: ', '') -%}
+          BILLET IS STOPPED ON THIS HOST, and its ledger still has to be put back. The upgrade
+          failed, and recovery stopped at the ledger: {{ why }}.
+          {{ 'Its other files are' if 'the copy is gone' in why else 'The ledger from before the upgrade is safe' }}
+          in {{ billet_upgrade_recovery_dir }}/server,
+          and {{ 'the previous billet is back at /usr/bin/billet'
+                 if billet_upgrade_manifest.binary_existed | bool else 'no billet was installed before' }}.
+          Next: {{ 'end that process, or let it finish' if why is search('still (open|running) in process')
+                   else 'put right what that says' }}, then converge this host again, which puts the
+          ledger back, starts billet and asks for one more converge. Run no other billet
+          command here before that.
+
+- name: Hide the installed executable while recovery owns the ledger
+  ansible.builtin.file:
+    path: /usr/bin/billet
+    state: absent
+  when: billet_recovery_ledger_state.results[0].stat.exists
+  become: true
+
+- name: Wait for billet's other commands before replacing the rest of the directory
+  ansible.builtin.include_tasks: ledger-processes.yml
+  vars:
+    billet_processes_must_end: false
+  when:
+    - billet_recovery_ledger_state.results[0].stat.exists
+    - billet_ledger_tool | length > 0
+
+# THE REST OF THE DIRECTORY, the ledger's own files excepted, which are back already, and its
+# locks, which must stay the files a process has locked.
 - name: Find current ledger entries before restoring a completed snapshot
   ansible.builtin.find:
     paths: "{{ billet_candidate_server_state_dir }}"
     file_type: any
     recurse: false
-    excludes:
-      - billet.maintenance
+    excludes: >-
+      {{ ['billet.maintenance']
+         + (['billet.db', 'billet.db-wal', 'billet.db-shm', 'billet.lock', 'ca.lock']
+            if billet_ledger_tool | length > 0 else []) }}
   register: billet_migrated_ledger_entries
   when: billet_recovery_ledger_state.results[0].stat.exists
   become: true
@@ -386,13 +436,27 @@
   when: billet_recovery_ledger_state.results[0].stat.exists
   become: true
 
-- name: Restore the previous control-plane ledger
+- name: Give the control plane's directory back its owner and mode
+  ansible.builtin.file:
+    path: "{{ billet_candidate_server_state_dir }}"
+    state: directory
+    owner: "{{ billet_recovery_ledger_state.results[2].stat.uid }}"
+    group: "{{ billet_recovery_ledger_state.results[2].stat.gid }}"
+    mode: "{{ billet_recovery_ledger_state.results[2].stat.mode }}"
+  when:
+    - billet_recovery_ledger_state.results[0].stat.exists
+    - billet_recovery_ledger_state.results[1].stat.exists
+  become: true
+
+- name: Restore the rest of the previous control plane's directory
   ansible.builtin.command:
-    argv:
-      - cp
-      - -a
-      - "{{ billet_upgrade_recovery_dir }}/server/."
-      - "{{ billet_candidate_server_state_dir }}"
+    argv: >-
+      {{ ['find', billet_upgrade_recovery_dir ~ '/server', '-mindepth', '1', '-maxdepth', '1']
+         + ((['!', '-name', 'billet.db', '!', '-name', 'billet.db-wal', '!', '-name', 'billet.db-shm',
+              '!', '-name', 'billet.lock', '!', '-name', 'ca.lock'])
+            if billet_ledger_tool | length > 0 else [])
+         + ['-exec', 'cp', '-a', '-t', billet_candidate_server_state_dir, '{}', '+'] }}
+  changed_when: true
   when:
     - billet_recovery_ledger_state.results[0].stat.exists
     - billet_recovery_ledger_state.results[1].stat.exists

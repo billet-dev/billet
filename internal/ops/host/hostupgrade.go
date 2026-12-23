@@ -2313,32 +2313,34 @@ func (h *ledgerHost) SnapshotLedger(ctx context.Context, dest string) error {
 		return nil
 	}
 
-	// OpenMaintenance, NOT OpenAdmin, AND THE DIFFERENCE IS THE WHOLE STEP.
-	//
-	// The transaction fences the ledger immediately before this, and OpenAdmin
-	// REFUSES a fenced state directory — that is what the fence is for. Snapshotting
-	// through it would fail on every server-bearing upgrade billet ever performed,
-	// at the step whose entire purpose is making the rest reversible. A review
-	// caught it; nothing here could, because this method has never run.
-	//
-	// The typed entry is the authorised crossing: it exists precisely so
-	// fence-crossing comes from code that KNOWS it is the transaction, rather than
-	// from an ambient environment variable any inherited shell could carry.
-	db, err := app.OpenLedger(ctx, h.cfg, app.LedgerMaintenance)
-	if err != nil {
-		return fmt.Errorf("open the ledger to snapshot it: %w", err)
+	// A HOST WHOSE SERVER HAS NO LEDGER YET is given one, as an open does, so a rollback
+	// has a snapshot to put back.
+	if _, err := os.Lstat(state.LedgerPath(h.cfg.Server.IdentityDir)); errors.Is(err, os.ErrNotExist) {
+		db, err := app.OpenLedger(ctx, h.cfg, app.LedgerMaintenance)
+		if err != nil {
+			return fmt.Errorf("open the ledger to snapshot it: %w", err)
+		}
+
+		if err := db.Close(); err != nil {
+			return fmt.Errorf("close the ledger before its snapshot: %w", err)
+		}
 	}
 
-	defer func() { _ = db.Close() }()
+	lock, err := state.LockStateDir(h.cfg.Server.IdentityDir)
+	if err != nil {
+		return fmt.Errorf("lock the ledger to snapshot it: %w", err)
+	}
 
-	// VACUUM INTO REFUSES AN EXISTING DESTINATION, which is a free no-clobber: a
-	// resumed run cannot silently overwrite the snapshot it is about to restore
-	// from.
+	//nolint:errcheck // the snapshot is taken or refused by now, and the lock goes with its descriptor.
+	defer func() { _ = lock.Release() }()
+
+	// A resumed transaction takes its snapshot again: the one a stop cut short proves
+	// nothing, and the copy refuses a destination that exists.
 	if err := os.Remove(dest); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("clear a previous snapshot: %w", err)
 	}
 
-	return db.SnapshotInto(ctx, dest)
+	return lock.SnapshotLedger(ctx, dest)
 }
 
 // RestoreLedger puts the snapshot back.
