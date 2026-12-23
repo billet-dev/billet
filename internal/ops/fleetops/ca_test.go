@@ -2,9 +2,11 @@ package fleetops
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/hostauthority"
 	"github.com/billet-dev/billet/internal/nodeplane"
@@ -1056,5 +1059,59 @@ func TestCAIssueRefusesAPoolName(t *testing.T) {
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Fatalf("a refused issue wrote %s (%v)", out, err)
+	}
+}
+
+// A ROTATION UNDER AN UPGRADE'S FENCE would be copied half done, or undone after it was
+// published (#2479), so neither command that rewrites the authority begins one.
+func TestAnAuthorityIsNotChangedUnderAnUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	cfg := writeCAConfig(t, dir)
+	env := cli.Env{Stdout: io.Discard, Stderr: io.Discard}
+
+	// A rotation under way, so there is an old authority to retire.
+	for _, run := range []func(context.Context, cli.Env, []string) error{cmdCAShow, cmdCARotate} {
+		if err := run(t.Context(), env, []string{"--config", cfg}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	before, err := os.ReadFile(filepath.Join(wirecert.CADir(dir), "ca.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := state.WriteMaintenanceFence(dir, "a test's upgrade"); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, run := range map[string]func() error{
+		"rotate": func() error { return cmdCARotate(t.Context(), env, []string{"--config", cfg}) },
+		"sync": func() error {
+			release, err := AuthorityLockAccess(t.Context(), dir)
+			if err == nil {
+				err = release()
+			}
+
+			return err
+		},
+		"retire": func() error { return cmdCARetire(t.Context(), env, []string{"--config", cfg, "--force"}) },
+	} {
+		if err := run(); !errors.Is(err, state.ErrMaintenance) {
+			t.Errorf("%s under a fence: %v, want %v", name, err, state.ErrMaintenance)
+		}
+	}
+
+	after, err := os.ReadFile(filepath.Join(wirecert.CADir(dir), "ca.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(before, after) {
+		t.Error("the authority changed under the fence")
+	}
+
+	if prev, _, err := wirecert.PreviousCA(dir); err != nil || prev == nil {
+		t.Errorf("the old authority was retired under the fence: %v, %v", prev, err)
 	}
 }

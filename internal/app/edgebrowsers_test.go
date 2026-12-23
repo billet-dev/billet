@@ -530,11 +530,33 @@ type resettableStream struct {
 	mu     sync.Mutex
 	resets []byte
 	closed bool
+	// sent is what was written to it, and stalled, when set, holds each write until its reset.
+	sent    []byte
+	stalled chan struct{}
+}
+
+func (r *resettableStream) Write(p []byte) (int, error) {
+	if r.stalled != nil {
+		<-r.stalled
+
+		return 0, errors.New("the stream was reset")
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.sent = append(r.sent, p...)
+
+	return len(p), nil
 }
 
 func (r *resettableStream) Reset(code byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	if r.stalled != nil && len(r.resets) == 0 {
+		close(r.stalled)
+	}
 
 	r.resets = append(r.resets, code)
 }
@@ -554,6 +576,7 @@ type cdpStreamsFake struct {
 	mu      sync.Mutex
 	err     error
 	during  func()
+	stall   bool
 	streams []*resettableStream
 	kinds   []nodeapi.StreamKind
 }
@@ -573,7 +596,11 @@ func (s *cdpStreamsFake) OpenNodeStream(_ context.Context, _ string, open nodeap
 	}
 
 	near, _ := net.Pipe()
+
 	st := &resettableStream{ReadWriteCloser: near}
+	if s.stall {
+		st.stalled = make(chan struct{})
+	}
 
 	s.mu.Lock()
 	s.streams = append(s.streams, st)
@@ -1002,6 +1029,62 @@ func TestALiveViewsTokenOpensItsModesStream(t *testing.T) {
 	}
 }
 
+// THE ENGINE IS TOLD TO WAIT FOR A VIEW OF INPUT'S ADMISSION BEFORE IT IS JUDGED (#2500), and is told
+// nothing of a view that takes none.
+func TestAnInputStreamIsHeldBeforeItsViewIsAdmitted(t *testing.T) {
+	t.Parallel()
+
+	for hash, want := range map[string]string{"h-view": "", "h-input": edge.HoldInput} {
+		l := viewLedger()
+		streams := &cdpStreamsFake{}
+		e := &edgeBrowserCDP{a: l, plane: streams, base: t.Context(), every: time.Minute,
+			log: slog.New(slog.DiscardHandler)}
+
+		ref, refused := e.ResolveView(t.Context(), "s1", hash)
+		if refused != nil {
+			t.Fatalf("%s: ResolveView: %v", hash, refused)
+		}
+
+		asked := false
+		l.openAnswer = func(context.Context) (browser.Session, error) {
+			asked = true
+
+			if got := string(streams.streams[0].sent); got != want {
+				t.Errorf("%s: the engine was sent %q as the view was judged, want %q", hash, got, want)
+			}
+
+			return browser.Session{}, alloc.ErrBrowserLiveViewNotFound
+		}
+
+		if st, refused := e.OpenView(t.Context(), ref); st != nil || refused != refuseViewNotFound || !asked {
+			t.Errorf("%s: OpenView = %+v, %v (judged: %t)", hash, st, refused, asked)
+		}
+
+		if got := string(streams.streams[0].sent); got != want {
+			t.Errorf("%s: the engine of a refused view was sent %q, want %q", hash, got, want)
+		}
+	}
+}
+
+// A RELAY THAT HOLDS THAT WORD HOLDS THE OPEN NO LONGER THAN ITS BOUND, and the view is not judged.
+func TestAnInputStreamWhoseHoldStallsAdmitsNone(t *testing.T) {
+	t.Parallel()
+
+	l := viewLedger()
+	streams := &cdpStreamsFake{stall: true}
+	e := &edgeBrowserCDP{a: l, plane: streams, base: t.Context(), every: time.Minute,
+		openWait: 50 * time.Millisecond, log: slog.New(slog.DiscardHandler)}
+
+	ref, refused := e.ResolveView(t.Context(), "s1", "h-input")
+	if refused != nil {
+		t.Fatalf("ResolveView: %v", refused)
+	}
+
+	if st, refused := e.OpenView(t.Context(), ref); st != nil || refused != refuseCDPUnread || l.opened != 0 {
+		t.Errorf("OpenView = %+v, %v, judged %d times; want could not be read, and never judged", st, refused, l.opened)
+	}
+}
+
 // EVERY TOKEN THAT MAY NOT OPEN THE VIEW IS REFUSED ALIKE, and opens nothing: none, one of
 // another session, one expired, one revoked, and one whose key was revoked, is another
 // application's, or is gone.
@@ -1352,6 +1435,8 @@ func TestAViewOfAStartingSessionWaits(t *testing.T) {
 			t.Errorf("a %s session is over = %t, %v; want %t", state, over, err, want)
 		}
 	}
+
+	l.session.State = browser.StateFailed
 
 	if over, err := e.ViewedSessionEnded(t.Context(), edge.ViewRef{SessionID: "s1", ApplicationID: "other"}); err != nil || over {
 		t.Errorf("another application's session is over = %t, %v", over, err)

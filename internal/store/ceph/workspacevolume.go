@@ -2,6 +2,7 @@ package ceph
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -365,6 +366,8 @@ func (c *Client) kernelMapped(pool, name, snap string) ([]kernelMapping, error) 
 		attrs := map[string]string{}
 		other := false
 
+		var unread error
+
 		for _, attr := range []string{"pool", "pool_ns", "name", "current_snap", "client_id", "image_id"} {
 			raw, err := read(filepath.Join(dir, e.Name(), attr))
 			if deviceGone(dir, e.Name(), err) {
@@ -373,8 +376,11 @@ func (c *Client) kernelMapped(pool, name, snap string) ([]kernelMapping, error) 
 				break
 			}
 
+			// WHAT ELSE IT SAYS CAN STILL TELL IT ANOTHER'S.
 			if err != nil {
-				return nil, fmt.Errorf("ceph: read the kernel's record of rbd device %s: %w", bounded(e.Name()), err)
+				unread = cmp.Or(unread, err)
+
+				continue
 			}
 
 			attrs[attr] = string(bytes.TrimSuffix(raw, []byte("\n")))
@@ -388,6 +394,10 @@ func (c *Client) kernelMapped(pool, name, snap string) ([]kernelMapping, error) 
 
 		if other {
 			continue
+		}
+
+		if unread != nil {
+			return nil, fmt.Errorf("ceph: read the kernel's record of rbd device %s: %w", bounded(e.Name()), unread)
 		}
 
 		client, err := strconv.ParseInt(strings.TrimPrefix(attrs["client_id"], "client"), 10, 64)

@@ -361,8 +361,8 @@ func (c *Client) SweepKernelMappings(ctx context.Context) (MappingReport, error)
 		// BY THE KERNEL'S OWN TABLE TOO, since rbd's listing leaves out a device it could not read, another
 		// cluster's of this very name among them (#2394).
 		if _, err := c.clusterMapped(ctx, m.Pool, m.Name, "-"); err != nil {
-			m.State, m.Err = MappingUnknown, err
-			failures = append(failures, err)
+			m.State, m.Err = MappingUnknown, fmt.Errorf("ceph: %s is not unmapped: %w", spec, err)
+			failures = append(failures, m.Err)
 
 			continue
 		}

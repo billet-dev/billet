@@ -116,8 +116,10 @@ func TestAViewOfAStartingSessionWaitsForItsBrowser(t *testing.T) {
 		t.Fatalf("send: %v", err)
 	}
 
-	got := make([]byte, len(typed))
-	if _, err := io.ReadFull(engine, got); err != nil || !bytes.Equal(got, typed) {
+	want := slices.Concat([]byte{kindJoin, 0, 0, 0, 0}, typed)
+	got := make([]byte, len(want))
+
+	if _, err := io.ReadFull(engine, got); err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("the engine read %q (%v), want what was sent once the browser ran alone", got, err)
 	}
 

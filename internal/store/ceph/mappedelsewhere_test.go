@@ -359,15 +359,23 @@ func TestAnUnmapByNameReadsWhatRBDLeavesOut(t *testing.T) {
 		c, rig := newMapRig(t, table(row("1", "billet-cache", volume, "-")), naming(), nil, false)
 		withSysfs(hostTable(t, "billet-cache", volume, map[string]string{"1": fakeMonMapFSID, "2": otherCluster}))(c)
 
-		var err error
+		var (
+			report MappingReport
+			err    error
+		)
 
 		for range 2 {
-			_, err = c.SweepKernelMappings(t.Context())
+			report, err = c.SweepKernelMappings(t.Context())
 
 			rig.nextPass()
 		}
 
-		if len(rig.unmaps) != 0 || err == nil || !strings.Contains(err.Error(), otherCluster) {
+		if len(report.Mappings) != 1 || report.Mappings[0].State != MappingUnknown {
+			t.Errorf("the sweep reported %+v, want the one mapping could-not-tell", report.Mappings)
+		}
+
+		if len(rig.unmaps) != 0 || err == nil || !strings.Contains(err.Error(), otherCluster) ||
+			!strings.Contains(err.Error(), volume) {
 			t.Errorf("unmapped %v and said %v, want none, naming the other cluster", rig.unmaps, err)
 		}
 	})
@@ -383,6 +391,21 @@ func TestAnUnmapByNameReadsWhatRBDLeavesOut(t *testing.T) {
 		err := originClient(t, f).ReleaseOrigin(t.Context(), testOrigin)
 		if len(f.rows) != 1 || err == nil || !strings.Contains(err.Error(), otherCluster) {
 			t.Errorf("the table holds %v after %v, want the origin still mapped, naming the other cluster", f.rows, err)
+		}
+	})
+
+	// BOUND BY THE MAP ITSELF, whose caller may have bound nothing.
+	t.Run("a failed origin map's undoing", func(t *testing.T) {
+		t.Parallel()
+
+		f := newOriginFake(t)
+		f.recorded(testOrigin)
+		f.mapErr, f.mapAnyway = errors.New("rbd: map failed: (110) Connection timed out"), true
+		addMapping(t, f.sysfs, "99", "billet-cache", testOrigin, otherCluster)
+
+		_, err := originClient(t, f).MapOrigin(t.Context(), testGeneration, testOrigin)
+		if len(f.rows) != 1 || err == nil || !strings.Contains(err.Error(), otherCluster) {
+			t.Errorf("the table holds %v after %v, want nothing unmapped, naming the other cluster", f.rows, err)
 		}
 	})
 }
@@ -408,12 +431,25 @@ func TestTheKernelsTableRefusesOnlyWhatCouldBeTheImage(t *testing.T) {
 		t.Errorf("kernelMappings = %v, %v; want the one, whatever another pool's device leaves unread", got, err)
 	}
 
+	// ITS POOL UNREAD, its name still says it is another image's; and that unread too, it could be this one.
+	addMapping(t, sysfs, "2", "billet-cache", "another", fakeMonMapFSID)
+
 	if err := os.Remove(filepath.Join(deviceDir(sysfs, "2"), "pool")); err != nil {
 		t.Fatal(err)
 	}
 
-	if got, err := c.kernelMappings("billet-abc"); err == nil {
-		t.Errorf("kernelMappings = %v, want one that could be the image's refused", got)
+	if got, err := c.kernelMappings("billet-abc"); err != nil || len(got) != 1 {
+		t.Errorf("kernelMappings = %v, %v; want the one, the other's name telling it apart", got, err)
+	}
+
+	addMapping(t, sysfs, "2", "billet-cache", "billet-abc", fakeMonMapFSID)
+
+	if err := os.Remove(filepath.Join(deviceDir(sysfs, "2"), "pool")); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := c.kernelMappings("billet-abc"); err == nil || !strings.Contains(err.Error(), `device "2"`) {
+		t.Errorf("kernelMappings = %v, %v; want one that could be the image's refused", got, err)
 	}
 
 	table := filepath.Dir(deviceDir(sysfs, "1"))
