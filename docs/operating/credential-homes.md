@@ -109,6 +109,20 @@ It fails when the ceph client is not installed, when the keyring cannot be read 
 
 On a workspace node it says only the reach, `homes    a guest carrying its owner's home reaches [10.20.0.0/24]; the control plane provisions every home`, and the egress check proves the guard's rule.
 
+## When a workspace loses its home's cluster
+
+A workspace cut off from its CephFS home waits: whatever its agent reads or writes there hangs, and goes on once the cluster is back. If the cluster gave up on it meanwhile, the home reconnects by itself and what the workspace had not written back is lost. Each workspace writes its home back every 5 seconds ([#1158](https://github.com/billet-dev/billet/issues/1158)), so that is the last few seconds: some lines of a transcript, or a sign-in refreshed in that moment, whose file is then empty and which its owner makes again. If the agent reports file errors afterwards, its owner restarts it (`billet ws agent start <workspace> --restart`). billet never does so by itself, since a restart interrupts a turn that may have recovered.
+
+**How long the cluster waits before it gives up is yours to set.** By default it is 5 minutes for a workspace alone in its home. Setting it to 30 lost nothing in a 6-minute cut:
+
+```bash
+ceph fs set homes session_autoclose 1800
+```
+
+What it does to an MDS failover, which waits for the clients it knows to reconnect, was not measured. It does nothing for a home two workspaces are using at once: as soon as one wants what the other holds, the cluster gives up on the lost one after about 60 seconds. How often two real agents do that is not known.
+
+Leave `session_timeout` and the blocklisting of evicted clients at their defaults. A longer `session_timeout` keeps every other workspace in the home waiting for a lost one for just as long (over 6 minutes, measured at 420), and turning blocklisting off still lost sign-ins. The numbers are in the [record](../reference/records/credential-homes.md).
+
 ## Revoking a key
 
 The control plane records each compute's key as owed its revocation, in the ledger, before it authorizes the key ([#1214](https://github.com/billet-dev/billet/issues/1214)): the compute, the owner by GitHub's ids, and where the key is given (the cluster by its fsid, the volume and the group). Once the compute is proved gone, on whatever proof closed it (a node's confirmation that its VMM stopped, two absences across the grace, your assertion for a decommissioned host, a start that proved nothing began, or a suspend), the control plane's next pass revokes the key and records it revoked. It never revokes on a timer, and never a key whose compute the ledger still charges. A key a restored ledger forgot is the one it revokes with no compute to prove gone (below). No node is relied on to revoke: a node that is lost, whose state directory was wiped, or that runs a billet older than this one leaves nothing behind, because the control plane revokes on the compute's proof whatever its node did. A revocation that fails is asked again after a backoff of 30 seconds, doubling up to five minutes. A key given at a place the control plane no longer reaches (its homes' cluster, volume or group changed) is could-not-tell, held owed, as is every owed key while `server.workspaces.homes.cephfs` is removed: the controller's log says how many each pass, and `billet check` on its host how many keys are owed in all ([#1280](https://github.com/billet-dev/billet/issues/1280) is a command to list and settle them one by one). Put the block back, or revoke each by hand with an administrator's key, first proving the cluster is the one the key was given on (`ceph fsid`) and its compute gone, since the cluster's list holds running workspaces' keys too (`ceph fs subvolume deauthorize <volume> <home> <entity> --group_name <group>`, then `ceph fs subvolume evict … --auth_id <entity>`; the entity is `billet-home-<volume>-<group>-<home>-<compute>`, `<home>` being `h` and 32 hex digits, which `ceph auth ls | grep billet-home-` lists).

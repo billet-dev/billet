@@ -326,6 +326,9 @@ type Home interface {
 	// none mounted is no home with no document waiting to be confirmed. Anything else is an
 	// error: a home that could not be mounted back is never unmounted.
 	Check(ctx context.Context) (HomeState, error)
+	// Flushed is nil, within ctx, once billet's own flush of the home (#1158) is not in the
+	// kernel. Asked once the journal says the barrier holds the guest, after which none begins.
+	Flushed(ctx context.Context) error
 	// Holders are the processes that hold the home whose mount is mount, every one of them;
 	// a mount at the target that is not that one is an error. An error is could-not-tell.
 	Holders(ctx context.Context, mount uint64) ([]Holder, error)
@@ -650,11 +653,21 @@ func (r *barrierRun) suspend(ctx context.Context, req barrierRequest) Report {
 		return r.refuse(ctx, unsettled(WhyBarrier))
 	}
 
+	// BILLET'S OWN FLUSH OF THE HOME IS WAITED FOR FIRST, or it would be named a holder: out of
+	// the sync's bound, since it writes back what the sync would have to, so SuspendBound
+	// holds.
+	flushed, err := r.flushed(ctx)
+	if err != nil {
+		r.s.logf("a flush of the home under way did not return before a suspend", err)
+
+		return r.refuse(ctx, unsettled(WhySync))
+	}
+
 	if refusal, ok := r.holders(ctx, req.endHolders); !ok {
 		return r.refuse(ctx, refusal)
 	}
 
-	syncCtx, cancel := context.WithTimeout(ctx, SyncBound)
+	syncCtx, cancel := context.WithTimeout(ctx, SyncBound-flushed)
 	synced := r.s.Agent.Sync(syncCtx)
 
 	cancel()
@@ -683,6 +696,25 @@ func (r *barrierRun) suspend(ctx context.Context, req barrierRequest) Report {
 	}
 
 	return r.unmount(ctx)
+}
+
+// flushed waits within SyncBound for billet's own flush of the home to be out of the kernel,
+// and answers how long that took. A suspend that found no home has none to wait for.
+func (r *barrierRun) flushed(ctx context.Context) (time.Duration, error) {
+	if !r.j.HadHome {
+		return 0, nil
+	}
+
+	flushCtx, cancel := context.WithTimeout(ctx, SyncBound)
+	defer cancel()
+
+	began := time.Now()
+
+	if err := r.b.Home.Flushed(flushCtx); err != nil {
+		return 0, err
+	}
+
+	return time.Since(began), nil
 }
 
 // suspendedWithNoHome ends a suspend that found no home, frozen and synced: suspended once no

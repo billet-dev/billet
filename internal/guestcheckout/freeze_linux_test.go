@@ -359,12 +359,13 @@ func TestAFreezeRefusesWhatItCannotProveHeld(t *testing.T) {
 	}
 }
 
-// THE KEPT LIST NAMES THE BARRIER'S TWO SERVICES AND INIT, and nothing of the owner's.
+// THE KEPT LIST NAMES THE BARRIER'S TWO SERVICES, THE HOME'S FLUSHER AND INIT, and nothing of the owner's.
 func TestTheKeptListIsTheSystemsAndTheBarriers(t *testing.T) {
 	t.Parallel()
 
 	for _, want := range []string{"init.scope", "system.slice/billet-guest-checkout.service",
-		"system.slice/billet-guest-secrets.service", "system.slice/systemd-journald.service"} {
+		"system.slice/billet-guest-secrets.service", "system.slice/billet-guest-home-flush.service",
+		"system.slice/systemd-journald.service"} {
 		if !slices.Contains(KeptCgroups, want) {
 			t.Errorf("KeptCgroups leaves out %s", want)
 		}

@@ -35,7 +35,10 @@ const homeLockPoll = 50 * time.Millisecond
 
 // take takes the lock within ctx, and answers what lets it go: never once ctx has ended, so
 // nothing is begun on the home that its asker no longer waits for.
-func (l homeLock) take(ctx context.Context) (func(), error) {
+func (l homeLock) take(ctx context.Context) (func(), error) { return l.takeNamed(ctx, homeLockFile) }
+
+// takeNamed is take of the lock file name beside the home's.
+func (l homeLock) takeNamed(ctx context.Context, name string) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %w", errHomeBusy, err)
 	}
@@ -54,9 +57,9 @@ func (l homeLock) take(ctx context.Context) (func(), error) {
 		return nil, err
 	}
 
-	fd, err := unix.Openat(dir, homeLockFile, unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	fd, err := unix.Openat(dir, name, unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("open the home's lock: %w", err)
+		return nil, fmt.Errorf("open the home's %s: %w", name, err)
 	}
 
 	for {
@@ -69,7 +72,7 @@ func (l homeLock) take(ctx context.Context) (func(), error) {
 		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
 			_ = unix.Close(fd)
 
-			return nil, fmt.Errorf("take the home's lock: %w", err)
+			return nil, fmt.Errorf("take the home's %s: %w", name, err)
 		}
 
 		poll := time.NewTimer(homeLockPoll)
@@ -306,6 +309,19 @@ func (h barrierHome) Check(ctx context.Context) (guestcheckout.HomeState, error)
 	})
 
 	return state, err
+}
+
+// Flushed is nil once no flush of the home is in the kernel, by its lock taken and let go: one
+// asking for it after that reads the journal, which says the barrier holds the guest.
+func (h barrierHome) Flushed(ctx context.Context) error {
+	unlock, err := h.lock.takeNamed(ctx, homeFlushLockFile)
+	if err != nil {
+		return err
+	}
+
+	unlock()
+
+	return nil
 }
 
 // Holders are every process holding the home whose mount is mount.

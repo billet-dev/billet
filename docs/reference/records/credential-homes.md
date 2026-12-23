@@ -318,7 +318,7 @@ Unshaped, the home is not the cost: Claude's first connection to its API came 0.
 
 ### Two writers of one document
 
-`TestAgentHomeProbe`'s `rewrite` mode: both guests read a JSON document, set their own key and write it back by a temporary file, `fsync` and a rename, as both agents write theirs, 100 rounds each.
+`TestAgentHomeProbe`'s `rewrite` mode: both guests read a JSON document, set their own key and write it back by a temporary file, `fsync` and a rename, 100 rounds each. Codex writes its `auth.json` so, from its source; the strace above lists no `fsync` in Claude Code's write of its credentials, so whether it makes one is not known.
 
 | Path to the cluster | Torn or unparseable reads | Own writes found lost on a later read, unlocked (A / B) | The same, under the lock |
 |---|---|---|---|
@@ -372,7 +372,7 @@ The cluster's state, read from the host:
 | Acknowledged appends missing from the file afterwards | 0 | 0 |
 | In the file though reported failed | 0 | 9 (2 never landed), no duplicates |
 
-A home mounted without `recover_session` did not recover after the eviction this cut caused: its client was evicted and blocklisted, and the mount stayed dead to the end of the run; unmounting and mounting it again, which would be the way back, was not tried. The MDS's session timeouts were left at their defaults and not recorded, so this says nothing of how short a drop evicts. With `recover_session=clean` the kernel client reconnected by itself; per the kernel's documentation, it discards the dirty state it held and invalidates its caches as it does. What this run shows is narrower: in neither case was an append that had been acknowledged, fsync included, missing from the file read back afterwards. In this one cut, #1155's criterion for item 6 held only with `recover_session=clean`, which `agentguest.Mount` does not pass today. The two arms also differed in how they were mounted (billet's command, against a script calling mount(2)), and each ran once.
+A home mounted without `recover_session` did not recover after the eviction this cut caused: its client was evicted and blocklisted, and the mount stayed dead to the end of the run; unmounting and mounting it again, which would be the way back, was not tried. The MDS's session timeouts were left at their defaults and not recorded, so this says nothing of how short a drop evicts. With `recover_session=clean` the kernel client reconnected by itself; per the kernel's documentation, it discards the dirty state it held and invalidates its caches as it does. What this run shows is narrower: in neither case was an append that had been acknowledged, fsync included, missing from the file read back afterwards. In this one cut, #1155's criterion for item 6 held only with `recover_session=clean`, which `agentguest.Mount` has passed since. A line whose `fsync` was under way at the cut can still be lost after it answered success, which this run did not see (measured in #1158, below). The two arms also differed in how they were mounted (billet's command, against a script calling mount(2)), and each ran once.
 
 After the cut, the harness's `Homes.Revoke` of the home's key timed out ("ceph did not answer"). The volume was then removed with its cluster, so nothing was left. Whether a revoke waits on an evicted client's session was not found.
 
@@ -526,3 +526,62 @@ Ceph 20.2.0, the same three containers, as an identity holding exactly the caps 
 ## What a cluster says of losing a host (#1156, 2026-12-22)
 
 Ceph 20.2.0 as three containers standing for three hosts, each with a monitor, a manager, an MDS and a memory-backed OSD, asked with an identity holding `mon "allow r"` alone. It answered `osd dump`, `osd crush rule dump`, `osd tree`, `osd metadata`, `mon metadata`, `mds metadata`, `mgr metadata`, `mgr dump`, `quorum_status`, `fs dump` and `status`, which is all `billet check` judges a host's loss by. With one container stopped for 45 seconds its OSD was down and its monitor out of the quorum, and its standby MDS was still listed, so a list of standbys is not proof one is alive; every placement group was then undersized, which is what the check holds against it. `nodown` was in `osd dump`'s `flags_set` for the cluster, its `crush_node_flags` for a bucket, its `device_class_flags` for a class, and an OSD's `state` for one OSD. The check's own judgement, run in one of the containers, named nothing for `size 3`, by host or by drive with one drive a host; the data pool for `size 2` with `min_size 2`, and as lost for `size 1`; `nodown`; and both pools and both remaining monitors with the third host stopped. Containers prove the settings, not a machine's failure.
+
+## A workspace cut off from its home (#1158, 2026-12-23)
+
+What a workspace loses when it is cut off from the cluster that holds its owner's home, and what flushing the home saves. Measured on the shared Linux host: Ceph 20.2.0 as three containers standing for three hosts, and VMs under QEMU's software emulation running billet's published guest kernel (6.1.155), the home mounted by billet's own code. Stand-in programs did the writing, never Claude Code or Codex: a line a second appended to several files, and a sign-in refresh every half second in the 13 s around the cut, written to a temporary file and renamed, half of them with an `fsync`. The cut dropped every packet between the VM and the cluster. Each row is one run unless it says otherwise.
+
+### What a cut costs
+
+A client the MDS evicts reconnects by itself (`recover_session=clean`) and drops what it had not written back. When it is evicted depends on whether anything else wants what it holds:
+- **nobody else in the home:** at the file system's `session_autoclose`, 300 s by default;
+- **a second workspace in the home:** at about `session_timeout`, 60 s by default, whatever `session_autoclose` is.
+
+| Cut | Second workspace | `session_autoclose` | Flushed | Lines lost of those not fsynced | Sign-ins left empty |
+|---|---|---|---|---|---|
+| 40 s, 90 s | no | 300 | no | 0 | 0 |
+| 360 s, five runs | no | 300 | no | 6, 6, 2, 28, 29 | 46 of 46 not fsynced in the 11 s before the cut, over the runs that made them |
+| 360 s, two runs | no | 300 | every 5 s | 2, 3 | those after the last flush |
+| 90 s | yes | 300 | no | 29 | 23 of 61 |
+| 90 s | yes | 300 | every 5 s | 4 | 6 |
+| 360 s | no | 1800 | no | 0 | 0 |
+| 360 s | yes | 1800 | no | 29 | 23 |
+
+- **An `fsync` that finished before the cut was always kept:** 48 sign-ins of 48. One line whose `fsync` was under way at the cut was reported saved and then lost, in 6 of the first 7 long cuts and in most later ones.
+- **While the link was down** every operation on the home waited: 6 to 8 minutes in all for a 6-minute cut.
+- **A file held open for writing** through an eviction failed every write until it was closed. A file whose `flock` was held could not be read until the lock was let go, and the first write through a new handle after that failed once. A program that opens its file for each write went on after at most one failed write.
+- **The second workspace waited** 36 to 42 s for what the lost one held.
+
+### What was tried on the cluster's side
+
+- **`session_autoclose` at 1800** saved everything for a workspace alone in its home, and changed nothing for a shared one. When the first VM was killed instead of cut off, the second waited 36.2 s at 300 and 36.8 s at 900. Its effect on an MDS failover was not measured.
+- **`session_timeout` at 420** lost nothing in a shared home, but the second workspace waited 387 s for a cut and 385 s for a killed VM. Left alone.
+- **Blocklisting turned off** (`mds_session_blocklist_on_timeout false`) still lost 23 sign-ins and a fsynced line. Left alone.
+
+### What a flush costs the cluster
+
+50 homes in one VM, each appending a line a second, 90 s a row, each storage request delayed by the time named (`osd_debug_inject_dispatch_delay_duration`). "Backing off" waits ten times as long as the last flush took, and never less than 5 s; "kernel, 2 s" shortens the guest kernel's own write-back (`vm.dirty_expire_centisecs` and `vm.dirty_writeback_centisecs` at 200) and flushes nothing.
+
+| Delay | Flush | OSD writes a second | Lines written | Longest a line waited | Flush p50 / longest | A second program's `fsync`, p50 |
+|---|---|---|---|---|---|---|
+| none | none | 29 | 4,497 | 27 ms | | 4 ms |
+| none | kernel, 2 s | 47 | 4,494 | 19 ms | | 5 ms |
+| none | 5 s | 37 | 4,495 | 13 ms | 5 / 34 ms | 4 ms |
+| none | 5 s, backing off | 37 | 4,493 | 28 ms | 9 / 63 ms | 6 ms |
+| 10 ms | none | 18 | 4,497 | 0.7 s | | 107 ms |
+| 10 ms | kernel, 2 s | 48 | 4,489 | 2.3 s | | 406 ms |
+| 10 ms | 5 s | 38 | 4,456 | 3.4 s | 1.7 / 5.3 s | 411 ms |
+| 10 ms | 5 s, backing off | 32 | 4,495 | 2.3 s | 0.3 / 3.2 s | 136 ms |
+| 40 ms | none | 11 | 3,976 | 9 s | | 2.5 s |
+| 40 ms | kernel, 2 s | 13 | 1,483 | 42 s | | 10.8 s |
+| 40 ms | 5 s | 14 | 2,810 | 20 s | 12.5 / 39.6 s | 5.5 s |
+| 40 ms | 5 s, backing off | 13 | 3,914 | 11 s | 1 ms / 20.4 s | 2.9 s |
+
+- **Flushing homes nothing writes to cost nothing measurable:** 2.0 writes a second against 2.1 left alone, in an earlier run, so nothing asks first whether a home was written to.
+- **The kernel's write-back at 2 s protected about as well** (5 lines lost, and 6 and 8 sign-ins, in a 90 s cut with a second workspace and a 360 s cut without) but cannot back off, and would apply to the checkout and the root disk too. Not used.
+
+### What billet does
+
+`billet guest home flush` flushes a CephFS home every 5 s, backing off as above and by at most 5 minutes, as a unit of its own in a workspace's guest.
+
+Not measured: a real Claude Code or Codex session through a cut; how often two real agents share a home's files closely enough to be evicted at 60 s rather than 300 s; an EFS home, which is mounted with other options and is not flushed; and the suspend's wait for a flush, on a real guest.
