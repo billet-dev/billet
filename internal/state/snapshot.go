@@ -73,6 +73,12 @@ func (db *DB) SnapshotInto(ctx context.Context, path string) error {
 	if err == nil {
 		err = db.refuseReplaced()
 	}
+
+	// NOR IS ONE OF ANOTHER DEPLOYMENT'S LEDGER (#2399), judged by the copy itself: what the ledger is bound to now
+	// is not proof of what was captured.
+	if err == nil {
+		err = refuseForeignFile(ctx, path, db.expectedID())
+	}
 	if err != nil {
 		return errors.Join(err, os.Remove(path))
 	}
@@ -89,6 +95,17 @@ func (db *DB) SnapshotInto(ctx context.Context, path string) error {
 	}
 
 	return fsyncDir(filepath.Dir(path))
+}
+
+// refuseForeignFile is refuseForeignBinding of the ledger in a file, opened read-only: a file gone since is an error,
+// never made again empty, which would be bound to nobody.
+func refuseForeignFile(ctx context.Context, path, expected string) error {
+	db, err := sql.Open("sqlite", dsnWith(path, map[string]string{"mode": "ro"}, "busy_timeout(2000)", "query_only(ON)"))
+	if err != nil {
+		return fmt.Errorf("state: open %s to read which deployment it is of: %w", path, err)
+	}
+
+	return errors.Join(refuseForeignBinding(ctx, sqliteBackendAt(path), db, expected), db.Close())
 }
 
 // AppliedMigration is one row of a ledger's migration bookkeeping, as a caller

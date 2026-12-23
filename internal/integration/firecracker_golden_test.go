@@ -68,7 +68,7 @@ func TestRealGoldenIsHeldSharedFetchedRestoredAndReclaimed(t *testing.T) {
 
 	// ITS DEPLOYMENT, as the node's client has it: a discard is recorded for the deployment that made it,
 	// and a purge that knows none of its own leaves every recorded one in the trash (#1518).
-	client, err := ceph.New(cephCfg, ceph.WithDeployment(deployment), ceph.WithBinary(sandbox.RBD))
+	client, err := ceph.New(cephCfg, ceph.WithDeployment(deployment), ceph.WithBinary(sandbox.RBD), ceph.WithCephBinary(sandbox.Ceph))
 	if err != nil {
 		t.Fatalf("construct the production Ceph client: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestRealGoldenIsHeldSharedFetchedRestoredAndReclaimed(t *testing.T) {
 			purgeStarted := time.Now()
 
 			_, last = p.PurgeDiscarded(ctx)
-			if last == nil && !inTrash(ctx, t, sandbox.RBD, cephCfg, ceph.GoldenPrefix+builderLease) {
+			if last == nil && !inTrash(ctx, t, sandbox.OwnRBD(), cephCfg, ceph.GoldenPrefix+builderLease) {
 				t.Logf("the purge deleted the reclaimed golden in %s", time.Since(purgeStarted).Round(time.Second))
 
 				return
@@ -269,7 +269,7 @@ func TestRealGoldenIsHeldSharedFetchedRestoredAndReclaimed(t *testing.T) {
 		}
 	}
 
-	if !inTrash(t.Context(), t, sandbox.RBD, cephCfg, ceph.GoldenPrefix+builderLease) {
+	if !inTrash(t.Context(), t, sandbox.OwnRBD(), cephCfg, ceph.GoldenPrefix+builderLease) {
 		t.Error("the reclaimed golden is not in the cache pool's trash")
 	}
 

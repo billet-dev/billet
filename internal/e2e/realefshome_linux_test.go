@@ -553,7 +553,7 @@ func TestRealFirecrackerAGuestMountsItsEFSHomeThroughItsNode(t *testing.T) {
 		// own, since the test's is cancelled by now.
 		args := append(realsandbox.CephArgs(env.ceph), "--format", "json", "ls", env.ceph.CachePool)
 
-		listed, err := exec.CommandContext(ctx, env.sandbox.RBD, args...).Output()
+		listed, err := exec.CommandContext(ctx, env.sandbox.OwnRBD(), args...).Output()
 
 		var images []string
 

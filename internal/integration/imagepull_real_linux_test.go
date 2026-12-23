@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -74,7 +75,7 @@ func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
 	// A NAME NOTHING ELSE CAN HOLD, so what its cleanup removes is this run's.
 	image, deployment := "billet-real-pull-"+freshLease(t), freshLease(t)
 	rbd := func(ctx context.Context, args ...string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, sandbox.RBD, append(realsandbox.CephArgs(cephCfg), args...)...)
+		cmd := exec.CommandContext(ctx, sandbox.OwnRBD(), append(realsandbox.CephArgs(cephCfg), args...)...)
 		// A CHILD THE WRAPPER LEAVES RUNNING holds its output open past the deadline.
 		cmd.WaitDelay = 10 * time.Second
 
@@ -123,7 +124,7 @@ func TestRealImagePullIsCompletedInOneCluster(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), cleanupBound/2)
 		defer cancel()
 
-		client, err := ceph.New(cephCfg, ceph.WithDeployment(deployment), ceph.WithBinary(sandbox.RBD))
+		client, err := ceph.New(cephCfg, ceph.WithDeployment(deployment), ceph.WithBinary(sandbox.RBD), ceph.WithCephBinary(sandbox.Ceph))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -270,7 +271,10 @@ func writePullHost(
 	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >>'%s' || exit 125\nexec '%s' \"$@\"\n", calls, sandbox.RBD)
 
 	syscall.ForkLock.Lock()
-	err := os.WriteFile(filepath.Join(dir, "bin", "rbd"), []byte(script), 0o700)
+	err := errors.Join(
+		os.WriteFile(filepath.Join(dir, "bin", "rbd"), []byte(script), 0o700),
+		os.Symlink(sandbox.Ceph, filepath.Join(dir, "bin", "ceph")),
+	)
 	syscall.ForkLock.Unlock()
 
 	if err != nil {
@@ -301,7 +305,7 @@ func checkPulled(
 		t.Fatalf("the image holds %+v, want one generation and no completion root", snaps)
 	}
 
-	client, err := ceph.New(cephCfg, ceph.WithBinary(sandbox.RBD))
+	client, err := ceph.New(cephCfg, ceph.WithBinary(sandbox.RBD), ceph.WithCephBinary(sandbox.Ceph))
 	if err != nil {
 		t.Fatal(err)
 	}
