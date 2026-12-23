@@ -746,6 +746,7 @@ func TestRealChromeServesCDPAndALiveView(t *testing.T) {
 
 	view := to("view")
 	input := to("input")
+	admit(t, input)
 
 	var (
 		gotFrame bool
@@ -797,7 +798,11 @@ func TestRealChromeServesCDPAndALiveView(t *testing.T) {
 			focus.Page, focus.Doc, page, doc)
 	}
 
-	focus.Page, focus.Doc = "", 0
+	if focus.Boxes == "" {
+		t.Error("the view was told no place for the field it was told of")
+	}
+
+	focus.Page, focus.Doc, focus.Boxes = "", 0, ""
 
 	if want := (Focus{Tag: "input", Type: "email", InputMode: "email", Autocomplete: "username"}); focus != want {
 		t.Errorf("the view was told the focus %+v, want %+v", focus, want)
@@ -1727,4 +1732,15 @@ func requestsOf(r RecordedHosts, host string) int {
 	}
 
 	return 0
+}
+
+// admit says what the edge does first on each input connection, that its view was admitted last (#2500).
+func admit(t *testing.T, input net.Conn) {
+	t.Helper()
+
+	for _, kind := range []byte{kindHold, kindJoin} {
+		if err := writeLiveFrame(input, kind, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

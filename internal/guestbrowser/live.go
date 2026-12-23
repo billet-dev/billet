@@ -1,6 +1,7 @@
 package guestbrowser
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
@@ -11,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -21,7 +23,8 @@ import (
 // THE LIVE VIEW, ON ViewPort AND InputPort, IS FRAMES BOTH WAYS: a kind byte, a
 // four-byte big-endian length, and the payload. The engine sends the watched page's
 // screencast, the focused field, the pages there are and whether this viewer holds
-// input. On ViewPort nothing a viewer sends is acted on. On InputPort the viewer that
+// input. On ViewPort nothing a viewer sends is acted on. On InputPort a connection joins
+// once the edge says its view was admitted (kindJoin), and the viewer that
 // joined last holds input: it may choose the page to watch and send pointer, touch, key
 // and text events, each naming the page and the document it was watching, as a frame
 // names them, so an event meant for one document is dropped once its page has gone or
@@ -41,6 +44,8 @@ const (
 	kindRefused byte = 'r' // no payload: too many viewers
 	kindDialog  byte = 'd' // {"dialog": the watched page's open dialog, or null}
 	// From a viewer on InputPort holding input; dropped from any other.
+	kindHold    byte = 'h' // no payload: the edge's, first on an input connection it will say is admitted
+	kindJoin    byte = 'j' // no payload: the edge's, on an input connection it admitted
 	kindSelect  byte = 's' // {"id": page}
 	kindPointer byte = 'p'
 	kindTouch   byte = 'o'
@@ -65,6 +70,9 @@ const (
 	inputCallBound   = 5 * time.Second
 	castCallBound    = 10 * time.Second
 	viewerControl    = 8
+	// admitWait is how long an input connection waits for its first byte before it takes the
+	// input without one, as an edge from before kindHold (#2500) sends none.
+	admitWait = 5 * time.Second
 	// pendingViewers is how many connections a port holds beyond its viewers, joined,
 	// turned away or ended and still saying so; one more is closed at once. An ended
 	// viewer is given endedWriteBound to be told, so its room comes back soon.
@@ -190,9 +198,13 @@ type viewer struct {
 	once       sync.Once
 	// touches is how many of its touches' ends the engine is done with, the last at touchedAt, and
 	// settled how many of them had settled when the focus was last read (#1347). Under the hub's lock.
-	touches, settled uint64
+	touches, settled touchCount
 	touchedAt        time.Time
 }
+
+// touchCount is how many of a viewer's touches ended, and the last of them, by its place, that the
+// page never had the end of: a dialog was open, or another document shown (#2504). 0 is none.
+type touchCount struct{ ended, dropped uint64 }
 
 func newViewer(input bool) *viewer {
 	return &viewer{input: input, frame: make(chan []byte, 1), pages: make(chan []byte, 1),
@@ -280,6 +292,10 @@ type hub struct {
 	gestures []gesture
 	// signIns are the pages' HTTP sign-ins, by target (#2452).
 	signIns map[string]*signIns
+	// accounts are what Chrome asks about an account, by the page's session (#2452), and frames the
+	// sessions of the frames of another site, each with its page's.
+	accounts map[string]*accountAsk
+	frames   map[string]string
 	// dispatching is the session an input event is being dispatched to, and asked ends the wait for
 	// its reply (#2452).
 	dispatching string
@@ -288,6 +304,7 @@ type hub struct {
 
 func newHub(cdp cdpCaller, log *slog.Logger) *hub {
 	return &hub{cdp: cdp, log: log, early: map[string]*liveDialog{}, signIns: map[string]*signIns{},
+		accounts: map[string]*accountAsk{}, frames: map[string]string{},
 		kick: make(chan struct{}, 1), look: make(chan struct{}, 1), input: make(chan struct{}, 1), viewers: map[*viewer]struct{}{}}
 }
 
@@ -358,26 +375,31 @@ func (h *hub) forgetDocumentLocked() {
 		}
 	}
 
-	h.focus, h.presses = Focus{Touches: h.settledLocked()}, presses{}
+	count := h.settledLocked()
+	h.focus, h.presses = Focus{Touches: count.ended, Dropped: count.dropped}, presses{}
 	h.tellFocusLocked()
 }
 
 // settledLocked is how many of the input holder's touches had settled when the focus was last read.
-func (h *hub) settledLocked() uint64 {
+func (h *hub) settledLocked() touchCount {
 	if h.holder == nil {
-		return 0
+		return touchCount{}
 	}
 
 	return h.holder.settled
 }
 
-// touched counts one of v's touches as ended, whether or not it reached the page, and has the focus
-// read once what it focused has settled (#1347).
-func (h *hub) touched(v *viewer) {
+// touched counts one of v's touches as ended, reached saying whether the page had its end, and has the
+// focus read once what it focused has settled (#1347).
+func (h *hub) touched(v *viewer, reached bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	v.touches++
+	v.touches.ended++
+	if !reached {
+		v.touches.dropped = v.touches.ended
+	}
+
 	v.touchedAt = time.Now()
 
 	if v != h.holder {
@@ -540,9 +562,10 @@ func mustJSON(v any) []byte {
 }
 
 // clip is s cut to at most maxPageText bytes, on a rune boundary.
-func clip(s string) string {
-	n := maxPageText
+func clip(s string) string { return clipTo(s, maxPageText) }
 
+// clipTo is s cut to at most n bytes, on a rune boundary.
+func clipTo(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
@@ -551,7 +574,7 @@ func clip(s string) string {
 		n--
 	}
 
-	// A COPY, so the page's whole string is not kept alive by its first 2 KiB.
+	// A COPY, so the page's whole string is not kept alive by its first bytes.
 	return strings.Clone(s[:n])
 }
 
@@ -599,7 +622,7 @@ func (h *hub) tellFocusLocked() {
 func (h *hub) focusFrameLocked(v *viewer) []byte {
 	f := h.focus
 	if v != h.holder {
-		f.Touches = 0
+		f.Touches, f.Dropped = 0, 0
 	}
 
 	return frameBytes(kindFocus, mustJSON(f))
@@ -643,9 +666,24 @@ func (h *hub) removePage(session, target string) {
 	defer h.mu.Unlock()
 
 	delete(h.early, session)
+	h.forgetAccountsLocked(session)
+
+	before := len(h.pages)
 	h.pages = slices.DeleteFunc(h.pages, func(p livePage) bool {
-		return (session != "" && p.session == session) || (target != "" && p.target == target)
+		gone := (session != "" && p.session == session) || (target != "" && p.target == target)
+		if gone {
+			h.forgetAccountsLocked(p.session)
+		}
+
+		return gone
 	})
+
+	// A FRAME GONE IS NO PAGE'S END: what it asked goes, and the pages are as they were.
+	if len(h.pages) == before {
+		h.tellDialogLocked()
+
+		return
+	}
 
 	if h.casting != "" && !slices.ContainsFunc(h.pages, func(p livePage) bool { return p.session == h.casting }) {
 		// GONE WITH ITS PAGE, its waiting frames among it: nothing to stop.
@@ -925,7 +963,7 @@ func (h *hub) pollFocus(ctx context.Context) {
 	// THE TOUCHES SETTLED BEFORE IT WAS ASKED: one that ends while the page is read is the next
 	// reading's.
 	h.mu.Lock()
-	holder, settled := h.holder, uint64(0)
+	holder, settled := h.holder, touchCount{}
 	if holder != nil {
 		settled = holder.settled
 		if asked.Sub(holder.touchedAt) >= touchSettle {
@@ -967,7 +1005,8 @@ func (h *hub) pollFocus(ctx context.Context) {
 		holder.settled = settled
 	}
 
-	f.Touches = h.settledLocked()
+	count := h.settledLocked()
+	f.Touches, f.Dropped = count.ended, count.dropped
 	f.Unheard = h.presses.look(world, answer.Result.Value, asked, time.Now())
 
 	if f != h.focus {
@@ -1028,7 +1067,7 @@ func (h *hub) join(input bool) (*viewer, byte) {
 		}
 
 		h.holder = v
-		h.focus.Touches = 0
+		h.focus.Touches, h.focus.Dropped = 0, 0
 	}
 
 	v.sendCtrl(frameBytes(kindInput, mustJSON(map[string]bool{"held": input})))
@@ -1116,9 +1155,12 @@ func (h *hub) choose(v *viewer, target string) {
 // input and that document is the one being watched. The input lock is held throughout,
 // so no change of holder can come between the check and the event.
 func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method string, params any) {
-	// COUNTED HOWEVER IT GOES, as its viewer counts each it sends: one dropped is over too.
+	// COUNTED HOWEVER IT GOES, as its viewer counts each it sends: one dropped is over too, and is
+	// said to be.
+	reached := false
+
 	if p, ok := params.(map[string]any); ok && p["type"] == "touchEnd" {
-		defer h.touched(v)
+		defer func() { h.touched(v, reached) }()
 	}
 
 	h.lockInput()
@@ -1201,6 +1243,11 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 			return false, err
 		}
 
+		// NOR WILL THE PAGE HEAR A PRESS CHROME REFUSED, which is none it lost.
+		if pressing && errors.Is(err, errCDPRefused) {
+			h.notePress(ev, func(p *presses) { p.unsend(at) })
+		}
+
 		return wrote, err
 	}
 
@@ -1226,7 +1273,8 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 	}
 
 	wrote, err := send(method, params)
-	h.followGesture(v, session, ev, method, params, wrote)
+	reached = wrote && !errors.Is(err, errCDPRefused)
+	h.followGesture(v, session, ev, method, params, reached)
 
 	if errors.Is(err, errCDPNotSent) || errors.Is(context.Cause(cctx), errDialogOpened) {
 		return
@@ -1283,6 +1331,17 @@ func serveViewer(ctx context.Context, conn net.Conn, h *hub, input bool, log *sl
 		return
 	}
 
+	if input {
+		let := admitted(conn)
+		if let == nil {
+			_ = conn.Close()
+
+			return
+		}
+
+		conn = let
+	}
+
 	v, why := h.join(input)
 	if v == nil {
 		turnAway(conn, why, log)
@@ -1306,6 +1365,52 @@ func serveViewer(ctx context.Context, conn net.Conn, h *hub, input bool, log *sl
 	v.end()
 	<-written
 }
+
+// admitted waits until an input connection's view was admitted, and answers the connection to go on
+// with, or nil once it never will be. THE EDGE OPENS A STREAM BEFORE IT READS ITS VIEW'S TOKEN FOR THE
+// LAST TIME (#2500), and resets it if that refuses the view, so a connection that joined as it came
+// would take the input from the person who has it for a view nobody gets. The edge's kindHold says
+// that its word will come, which is then waited for until the connection ends, since the edge bounds
+// its own admission; its kindJoin is that word. An edge from before them says neither: its viewer's
+// first byte lets a connection in, and so does admitWait without one. ONE BYTE IS READ at a time, so
+// a wait that ends never ends inside a frame.
+func admitted(conn net.Conn) net.Conn {
+	if err := conn.SetReadDeadline(time.Now().Add(admitWait)); err != nil {
+		return nil
+	}
+
+	first := make([]byte, 1)
+
+	n, err := conn.Read(first)
+	if n == 0 && !errors.Is(err, os.ErrDeadlineExceeded) {
+		return nil
+	}
+
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		return nil
+	}
+
+	// THE WAIT FOR THE EDGE'S WORD HAS NO BOUND HERE, the rest of kindHold's own frame included.
+	if n == 1 && first[0] == kindHold {
+		if _, err := io.ReadFull(conn, make([]byte, 4)); err != nil {
+			return nil
+		}
+
+		if _, err := io.ReadFull(conn, first); err != nil {
+			return nil
+		}
+	}
+
+	return &begunConn{Conn: conn, r: io.MultiReader(bytes.NewReader(first[:n]), conn)}
+}
+
+// begunConn is a connection whose first byte was read already, which its reads begin with.
+type begunConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (c *begunConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
 // turnAway tells a viewer there is nothing to watch, or no room, and nothing more.
 func turnAway(conn net.Conn, kind byte, log *slog.Logger) {

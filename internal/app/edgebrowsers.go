@@ -756,6 +756,19 @@ func (e *edgeBrowserCDP) openStream(ctx context.Context, applicationID, id strin
 
 	abort := abortOf(stream)
 
+	// A VIEW OF INPUT TAKES IT FROM NOBODY BEFORE IT IS ADMITTED (#2500), which its engine is told to
+	// wait for as the stream opens. The open's bound ends a write the relay holds.
+	if kind == nodeapi.StreamBrowserInput {
+		stop := context.AfterFunc(open, abort)
+		_, err := stream.Write([]byte(edge.HoldInput))
+
+		if !stop() || err != nil {
+			abort()
+
+			return nil, refuseCDPUnread
+		}
+	}
+
 	// IN USE FROM ITS OPENING, and while it stays open: an open stream is the session's
 	// activity, which its idle timeout runs from.
 	e.used(open, id)

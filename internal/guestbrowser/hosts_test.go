@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -63,8 +65,13 @@ func TestALaunchsListIsItsBrowsersPolicy(t *testing.T) {
 		t.Errorf("URLBlocklist is %q, want every URL", got)
 	}
 
-	if got := list("URLAllowlist"); !slices.Equal(got, []string{VerifyPageOrigin, ".www.amazon.com", ".amazon.com"}) {
-		t.Errorf("URLAllowlist is %q, want the verification page and each host exactly", got)
+	want := []string{VerifyPageOrigin, ".www.amazon.com", ".amazon.com"}
+	for _, scheme := range appSchemes {
+		want = append(want, scheme+":*")
+	}
+
+	if got := list("URLAllowlist"); !slices.Equal(got, want) {
+		t.Errorf("URLAllowlist is %q, want the verification page, each host exactly and the apps' schemes", got)
 	}
 
 	if policy["QuicAllowed"] != false || policy["WebRtcIPHandling"] != "disable_non_proxied_udp" {
@@ -95,8 +102,14 @@ func TestALaunchsListIsItsBrowsersPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if data, err := os.ReadFile(filepath.Join(dir, policyFile)); err != nil || !bytes.Equal(data, policyBytes) {
+	if data, err := os.ReadFile(filepath.Join(dir, policyFile)); err != nil || !bytes.Equal(data, policyBytes(t)) {
 		t.Errorf("a launch with no list after one with a list wrote %q, %v", data, err)
+	} else {
+		for _, key := range []string{"URLBlocklist", "URLAllowlist", "QuicAllowed", "WebRtcIPHandling", "EncryptedClientHelloEnabled"} {
+			if strings.Contains(string(data), key) {
+				t.Errorf("a launch with no list is still held to %s", key)
+			}
+		}
 	}
 }
 
@@ -275,6 +288,63 @@ func TestAnEngineThatCannotHoldAListIsSaidToPredateIt(t *testing.T) {
 		if !errors.Is(err, ErrEngineTooOld) || !errors.Is(err, ErrRequestInvalid) {
 			t.Errorf("learn %v: StartHeld against an engine that cannot hold a list = %v, want ErrEngineTooOld",
 				learn, err)
+		}
+	}
+}
+
+// policyBytes is the policy of a launch held to no list.
+func policyBytes(t *testing.T) []byte {
+	t.Helper()
+
+	data, _, err := policyFor(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return data
+}
+
+// A LINK TO ANOTHER APP ASKS NOTHING IN ANY LAUNCH (#2452), from any site: each scheme spelled as
+// Chrome reads one, lower case and with no "://", and named once.
+func TestALinkToAnotherAppAsksNothing(t *testing.T) {
+	t.Parallel()
+
+	for _, hosts := range [][]string{nil, {"a.example"}} {
+		data, _, err := policyFor(hosts)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var written struct {
+			Launches []map[string]any `json:"AutoLaunchProtocolsFromOrigins"`
+		}
+		if err := json.Unmarshal(data, &written); err != nil {
+			t.Fatal(err)
+		}
+
+		seen := map[any]bool{}
+
+		for _, l := range written.Launches {
+			scheme, ok := l["protocol"].(string)
+			if !ok || seen[scheme] || !regexp.MustCompile(`^[a-z][a-z0-9+.-]*$`).MatchString(scheme) ||
+				!reflect.DeepEqual(l["allowed_origins"], []any{"*"}) {
+				t.Errorf("held to %q, a link is let through as %v", hosts, l)
+			}
+
+			seen[scheme] = true
+		}
+
+		for _, scheme := range []string{"mailto", "tel", "zoommtg", "msteams", "slack"} {
+			if !seen[scheme] {
+				t.Errorf("held to %q, a %s link asks", hosts, scheme)
+			}
+		}
+
+		// THE WEB'S OWN ARE NO APP'S: a page or a file is opened by the browser alone.
+		for _, scheme := range []string{"http", "https", "file", "data", "javascript", "chrome", "blob"} {
+			if seen[scheme] {
+				t.Errorf("held to %q, %s is handed to an app", hosts, scheme)
+			}
 		}
 	}
 }

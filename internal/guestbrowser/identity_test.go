@@ -226,7 +226,7 @@ func TestTheLaunchCarriesTheEnginesOwnSwitches(t *testing.T) {
 		for _, want := range []string{"--user-data-dir=/var/lib/billet/browser/launch-1/profile", "--remote-debugging-pipe",
 			"--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1", "--password-store=basic",
 			"--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--lang=de-DE", "--accept-lang=de-DE,de,en",
-			"--enable-features=" + refusePasskeys} {
+			"--enable-features=" + refusePasskeys, "--disable-features=WebPaymentsJustInTimePaymentApp"} {
 			if !slices.Contains(args, want) {
 				t.Errorf("%s %s: no %s in %q", id.Mode, id.Device, want, args)
 			}
@@ -313,7 +313,9 @@ func TestTheEnvironmentNamesTheZoneAndOnlyAHeadfulDisplay(t *testing.T) {
 	t.Parallel()
 
 	env := validIdentity().chromeEnv("/home/b", ":3", "/run/x")
-	for _, want := range []string{"TZ=Europe/Berlin", "HOME=/home/b", "DISPLAY=:3", "XAUTHORITY=/run/x", "LANGUAGE=de_DE"} {
+	for _, want := range []string{"TZ=Europe/Berlin", "HOME=/home/b", "DISPLAY=:3", "XAUTHORITY=/run/x", "LANGUAGE=de_DE",
+		// NO PROGRAM IS FOUND BY NAME, one that opens links among them (#2496).
+		"PATH=/dev/null"} {
 		if !slices.Contains(env, want) {
 			t.Errorf("no %s in %q", want, env)
 		}
