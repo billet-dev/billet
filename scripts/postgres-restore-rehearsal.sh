@@ -125,7 +125,10 @@ APT="timeout -v -k 10 300 apt-get ${APT_OPTS}"
 # The installation then needs 0 B of the archives. It is not given --no-download,
 # which apt 2.7 refuses beside a local .deb ("Internal Error, Pathname to install is
 # not absolute"), measured in ubuntu:24.04 the same day.
-APT_FETCH="timeout -v -k 10 600 apt-get ${APT_OPTS}"
+#
+# AND NO MIRROR HAS THE WHOLE OF IT WHILE ANOTHER WAITS (apt-fetch.sh, #2475): one that
+# crawls is stopped at 150 s and put behind the others, the packages it sent whole kept.
+APT_FETCH="sh /usr/local/lib/billet-apt-fetch.sh"
 # ONE MIRROR FIRST, THE NEXT ONLY WHEN IT FAILS (apt-mirrors.sh): the host's own list when
 # its wrapper handed one, a runner's mirror and then the archive, else the archive and then
 # the kernel.org mirror. Never two URIs on one line: apt takes every package from a source
@@ -136,11 +139,11 @@ host_mirrors=/usr/local/share/billet-host-apt-mirrors.txt
 [ -r "${host_mirrors}" ] || host_mirrors=
 sh /usr/local/lib/billet-apt-mirrors.sh / noble "$(dpkg --print-architecture)" ${host_mirrors}
 echo "apt: the mirrors, in order: $(cut -f1 /etc/apt/apt-mirrors.txt 2>/dev/null | tr '\n' ' ')"
-${APT} update >/dev/null
+${APT_FETCH} 120 300 ${APT_OPTS} update >/dev/null
 ls /var/lib/apt/lists/*InRelease >/dev/null
-${APT_FETCH} install --yes --download-only /tmp/billet.deb openssl postgresql jq >/tmp/apt-fetch.log 2>&1 ||
+${APT_FETCH} 150 600 ${APT_OPTS} install --yes --download-only /tmp/billet.deb openssl postgresql jq >/tmp/apt-fetch.log 2>&1 ||
     { cat /tmp/apt-fetch.log >&2; fail "apt-get could not download the packages (its output above)"; }
-grep -E '^Fetched ' /tmp/apt-fetch.log || true
+grep -E '^(Fetched |apt-fetch: )' /tmp/apt-fetch.log || true
 ${APT} install --yes /tmp/billet.deb openssl postgresql jq >/tmp/apt-install.log 2>&1 ||
     { cat /tmp/apt-install.log >&2; fail "apt-get install failed (its output above)"; }
 
