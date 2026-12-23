@@ -2304,12 +2304,18 @@ func TestARunnersForkOfAnAliasIsRefusedStaleOnlyWhereItsGenerationMoved(t *testi
 		image      string
 		resolved   string
 		resolveErr error
-		stale      bool
+		// otherPool and poolErr are what the store says of the golden's own image pool (#2412).
+		otherPool bool
+		poolErr   error
+		stale     bool
 	}{
-		"moved":          {image: "ubuntu-2404-x64@verified", resolved: "ubuntu-2404-x64@g2", stale: true},
-		"the same":       {image: "ubuntu-2404-x64@verified", resolved: "ubuntu-2404-x64@g1"},
-		"could not tell": {image: "ubuntu-2404-x64@verified", resolveErr: errors.New("rbd: cluster unavailable")},
-		// A PINNED IMAGE IS NEVER STALE, whatever its name would resolve to: the golden is of the
+		"another pool's of the name":       {image: "ubuntu-2404-x64@verified", resolved: "ubuntu-2404-x64@g1", otherPool: true, stale: true},
+		"another pool's, pinned":           {image: "ubuntu-2404-x64@g1", otherPool: true, stale: true},
+		"of a pool that could not be told": {image: "ubuntu-2404-x64@g1", poolErr: errors.New("rbd: timed out")},
+		"moved":                            {image: "ubuntu-2404-x64@verified", resolved: "ubuntu-2404-x64@g2", stale: true},
+		"the same":                         {image: "ubuntu-2404-x64@verified", resolved: "ubuntu-2404-x64@g1"},
+		"could not tell":                   {image: "ubuntu-2404-x64@verified", resolveErr: errors.New("rbd: cluster unavailable")},
+		// A PINNED IMAGE OF THIS POOL IS NEVER STALE, whatever its name would resolve to: the golden is of the
 		// generation it names.
 		"pinned": {image: "ubuntu-2404-x64@g1", resolved: "ubuntu-2404-x64@g2"},
 	} {
@@ -2324,6 +2330,7 @@ func TestARunnersForkOfAnAliasIsRefusedStaleOnlyWhereItsGenerationMoved(t *testi
 
 			h.disk.mu.Lock()
 			h.disk.resolved, h.disk.resolveErr = tc.resolved, tc.resolveErr
+			h.disk.otherPool, h.disk.poolErr = tc.otherPool, tc.poolErr
 			h.disk.mu.Unlock()
 
 			spec := aRunnerForkSpec(t, h.p.guestService)
@@ -2345,6 +2352,20 @@ func TestARunnersForkOfAnAliasIsRefusedStaleOnlyWhereItsGenerationMoved(t *testi
 
 			if tc.resolveErr != nil && (!errors.Is(err, tc.resolveErr) || !errors.Is(err, provider.ErrNeverReleased)) {
 				t.Fatalf("a fork whose alias could not be resolved = %v, want that error, never released", err)
+			}
+
+			if tc.poolErr != nil && (!errors.Is(err, tc.poolErr) || !errors.Is(err, provider.ErrNeverReleased)) {
+				t.Fatalf("a fork whose golden's pool could not be told = %v, want that error, never released", err)
+			}
+
+			// THE GOLDEN'S OWN DISK IS ASKED ABOUT, in the store its clone is made in, a pinned image's too (#2412).
+			h.disk.mu.Lock()
+			asks := slices.Clone(h.disk.sourceAsked)
+			h.disk.mu.Unlock()
+
+			if reached := tc.resolveErr == nil && name != "moved"; reached && (len(asks) == 0 ||
+				!strings.HasPrefix(asks[0], want.Disk+" in ") || strings.HasSuffix(asks[0], " in ")) {
+				t.Errorf("which pool the golden is of was asked as %q, want of %s, bound", asks, want.Disk)
 			}
 
 			// RESOLVED BOUND TO THE STORE THE FORK'S CLONE IS MADE IN (#2397).

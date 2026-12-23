@@ -877,6 +877,11 @@ type captureRecord struct {
 	// (provider.SnapshotEvidence.RootBytes, #516), so a capture asked again answers it without
 	// reading a device that may since be another's.
 	RootBytes int64 `json:"root_bytes,omitempty"`
+	// Components are what the capture read its generation as carrying (provider.SnapshotEvidence.Components),
+	// nil for an image billet did not publish, so a capture asked again answers them without asking a store
+	// whose image pool may since be another (#2412). ComponentsRead tells that nil from a record of before.
+	Components     *[]string `json:"components,omitempty"`
+	ComponentsRead bool      `json:"components_read,omitempty"`
 }
 
 // browserBuildRecord is a browser golden's build (#1109): the generation its root was cloned from,
