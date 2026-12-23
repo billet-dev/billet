@@ -36,6 +36,8 @@ type cloneFake struct {
 	// trash is what `rbd trash list` reports, as json.
 	reclaimed bool
 	trash     string
+	// orphan has an image's info name no parent.
+	orphan bool
 	// reaped says the clone's generation is gone from its image's snapshots, and
 	// lockCookie is who holds the generation lock.
 	reaped         bool
@@ -141,6 +143,10 @@ func (f *cloneFake) run(ctx context.Context, _ string, args []string) ([]byte, e
 	case "device list":
 		return []byte(f.mapped), nil
 	case "info":
+		if f.orphan {
+			return fmt.Appendf(nil, `{"id":%q,"size":%d}`, fakeImageID(args[len(args)-1]), f.size), nil
+		}
+
 		// AN ID OF ITS OWN, which a capture's record reads (#1914).
 		return fmt.Appendf(nil, `{"id":%q,"size":%d,"parent":{"pool":"billet-images","image":"ubuntu",`+
 			`"snapshot":"g20261020000000"}}`, fakeImageID(args[len(args)-1]), f.size), nil

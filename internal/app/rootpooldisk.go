@@ -191,6 +191,11 @@ func (d poolRootDisk) GoldenSourceLive(ctx context.Context, name string) error {
 	return d.store.GoldenSourceLive(ctx, name)
 }
 
+// GoldenSourceHere asks the store.
+func (d poolRootDisk) GoldenSourceHere(ctx context.Context, ref string) (bool, error) {
+	return d.store.GoldenSourceHere(ctx, ref)
+}
+
 // StoreID names the store goldens' files are kept in.
 func (d poolRootDisk) StoreID(ctx context.Context) (string, error) { return d.store.StoreID(ctx) }
 

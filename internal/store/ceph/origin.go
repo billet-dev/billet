@@ -435,16 +435,26 @@ func (c *Client) unmapOrigin(ctx context.Context, name string) error {
 	return nil
 }
 
-// originInfo is the part of `rbd info --format json` an origin is judged on.
+// ErrOriginSource is an origin not proved cloned from the image pool this store reads its generations
+// from (#2412): one made before node.ceph.image_pool was changed holds the old pool's generation of the
+// name, which the kernel and the verification a launch reads in this one are not of.
+var ErrOriginSource = errors.New("ceph: the origin is not proved cloned from this store's image pool")
+
+// originInfo is the part of `rbd info --format json` an origin is judged on. Its parent's pool is Ceph's own
+// record of where it was cloned from, which outlives a changed configuration.
 type originInfo struct {
-	ID   string `json:"id"`
-	Size int64  `json:"size"`
+	ID     string `json:"id"`
+	Size   int64  `json:"size"`
+	Parent struct {
+		Pool string `json:"pool"`
+	} `json:"parent"`
 }
 
 // provenOrigin proves the image name resolves to records generation, and answers
 // its id and size. The record is read between two reads of the image's id, so an
 // image renamed or replaced meanwhile is refused; an image without a record is
-// refused too, since only CreateOrigin writes one.
+// refused too, since only CreateOrigin writes one. One cloned from another image pool is
+// ErrOriginSource, as is one that names no parent.
 func (c *Client) provenOrigin(ctx context.Context, generation, name string) (string, int64, error) {
 	spec := c.cfg.CachePool + "/" + name
 
@@ -473,6 +483,11 @@ func (c *Client) provenOrigin(ctx context.Context, generation, name string) (str
 	if after.ID != before.ID {
 		return "", 0, fmt.Errorf("ceph: %s named image %s and then %s while its generation was read", spec,
 			before.ID, after.ID)
+	}
+
+	if before.Parent.Pool != c.cfg.ImagePool {
+		return "", 0, fmt.Errorf("%w: %s was cloned from pool %s, not %s", ErrOriginSource, spec,
+			bounded(before.Parent.Pool), c.cfg.ImagePool)
 	}
 
 	return before.ID, before.Size, nil

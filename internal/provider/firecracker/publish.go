@@ -341,8 +341,13 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 	// with what the capture asked so a capture asked again answers it.
 	rootBytes := p.rootDiskBytes(j)
 
-	generation, err := p.recordCaptureGeneration(ctx, goldens, j, res,
-		captureRecord{Snapshot: snapshot, Scope: scope, Revision: revision, Chrome: chrome, RootBytes: rootBytes})
+	asked := captureRecord{Snapshot: snapshot, Scope: scope, Revision: revision, Chrome: chrome, RootBytes: rootBytes,
+		ComponentsRead: true}
+	if recorded {
+		asked.Components = &components
+	}
+
+	generation, err := p.recordCaptureGeneration(ctx, goldens, j, res, asked)
 	if err != nil {
 		return provider.SnapshotEvidence{}, err
 	}

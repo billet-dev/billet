@@ -61,6 +61,11 @@ type GoldenRootDisk interface {
 	// generation of its image; PublishRoot refuses the same, and this asks before a
 	// guest is paused.
 	GoldenSourceLive(ctx context.Context, name string) error
+	// GoldenSourceHere answers whether the golden's system disk ref (golden@generation) was
+	// cloned from the image pool this disk resolves generations in, and an error where that
+	// cannot be told: a generation is named image@time, and two pools can hold different
+	// contents under one name (#2412).
+	GoldenSourceHere(ctx context.Context, ref string) (bool, error)
 }
 
 // GoldenFileStore is a root disk whose store keeps goldens' files beside their disks, so
