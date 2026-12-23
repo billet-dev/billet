@@ -59,6 +59,9 @@ type edgeWorkspaces struct {
 	// stack reads what became of a running workspace's application's stack, as its guest
 	// reports it (#518); nil is a control plane that serves no node wire to ask through.
 	stack func(ctx context.Context, ws workspace.Workspace) api.StackState
+	// homeStorage reads whether a running workspace's owner's home answers, as its guest reports
+	// it (#1158); nil is a control plane that serves no node wire to ask through.
+	homeStorage func(ctx context.Context, ws workspace.Workspace) api.HomeStorageState
 	// agentTask asks a running workspace's guest for its owner's task for its agent (#1623), its
 	// owner already proved; nil is a control plane that serves no node wire.
 	agentTask func(ctx context.Context, ws workspace.Workspace, task api.Task) (string, error)

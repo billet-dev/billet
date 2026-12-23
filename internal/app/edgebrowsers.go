@@ -161,7 +161,9 @@ func startRefusal(err error) error {
 		// EVERY GOLDEN TRIED NO HOST CAN RESTORE ANY MORE (#1678): a rebuild, not a retry, and the
 		// deployment's state, never the request's, as a workspace's is.
 		return api.ErrBrowserGoldenStale
-	case errors.Is(err, browserctl.ErrNoGolden), errors.Is(err, alloc.ErrNoCapacity):
+	case errors.Is(err, browserctl.ErrNoGolden):
+		return fmt.Errorf("%w: %w", api.ErrNoBrowserGolden, err)
+	case errors.Is(err, alloc.ErrNoCapacity):
 		return fmt.Errorf("%w: %w", api.ErrNoBrowserRoom, err)
 	case errors.Is(err, alloc.ErrBrowserRefused):
 		// BILLET'S OWN WORDS, after its sentinel's: what the refusal says of the request.

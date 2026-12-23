@@ -1,7 +1,9 @@
 package alloc
 
 import (
+	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -237,6 +239,165 @@ func TestAListedSessionWaitsForAHostThatIsStarting(t *testing.T) {
 
 	if got, err := a.BrowserSessionsOf(ctx, app.ID, true, 10); err != nil || len(got) != 0 {
 		t.Fatalf("a listed session that waits was recorded: %d sessions, %v", len(got), err)
+	}
+}
+
+// A LISTED SESSION WAITS FOR ITS HOST AFTER A RESTART (#2256): a control plane that has just started has
+// heard from no host, so until its host registers again, and while it is held out of placement, a list
+// it enforces is a wait, never the 501 a client takes as final. One decommissioned, or that ran no
+// session, or that enforces no list, is not waited for.
+func TestAListedSessionWaitsForItsHostAfterARestart(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		wire            int
+		browsers, waits bool
+		leave           func(t *testing.T, a *Allocator)
+	}{
+		"not heard from yet": {BrowserHostsWireVersion, true, true, func(t *testing.T, a *Allocator) {
+			t.Helper()
+
+			if err := a.ForgetEveryNode(t.Context()); err != nil {
+				t.Fatalf("ForgetEveryNode: %v", err)
+			}
+		}},
+		"cordoned": {BrowserHostsWireVersion, true, true, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			execRawNodes(t, a, `UPDATE nodes SET drained = 1, cordoned_at = 'x', cordon_actor = 'ops'`)
+		}},
+		"decommissioned": {BrowserHostsWireVersion, true, false, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			execRawNodes(t, a, `UPDATE nodes SET live = 0, drained = 1, decommissioned_at = 'x'`)
+		}},
+		"below the wire": {BrowserHostsWireVersion - 1, true, false, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			execRawNodes(t, a, `UPDATE nodes SET live = 0`)
+		}},
+		"ran no session": {BrowserHostsWireVersion, false, false, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			execRawNodes(t, a, `UPDATE nodes SET live = 0`)
+		}},
+	} {
+		a, epoch := newBrowserAllocator(t, nil)
+		g := publishedBrowserGolden(t, a, epoch)
+		app := newApp(t, a)
+
+		registerBrowserHost(t, a, wsHost, tc.wire, 8, tc.browsers)
+		tc.leave(t, a)
+
+		listed := aSessionRequest(app, g)
+		listed.AllowedHosts = []string{"example.com"}
+
+		_, _, created := a.CreateBrowserSession(t.Context(), listed)
+
+		for what, err := range map[string]error{
+			"the read's judgement": a.JudgeSessionAllowedHosts(t.Context(), listed), "the transaction": created,
+		} {
+			if tc.waits && what == "the read's judgement" {
+				// THE GOLDEN'S OWN PLACEMENT ANSWERS, which knows its store.
+				if err != nil {
+					t.Errorf("%s: %s answered %v, want none", name, what, err)
+				}
+
+				continue
+			}
+
+			want := ErrAllowedHostsNotEnforced
+			if tc.waits {
+				want = ErrBrowserHostStarting
+			}
+
+			if !errors.Is(err, want) || errors.Is(err, ErrNoCapacity) != tc.waits {
+				t.Errorf("%s: %s answered %v, want %v", name, what, err, want)
+			}
+		}
+	}
+}
+
+// AND WHERE ANOTHER HOST ENFORCES LISTS BUT CANNOT RUN THE GOLDEN: the golden's own host away is a wait,
+// and one away on another store, which will not run it either, is not.
+func TestAListedSessionWaitsForItsGoldensHostBesideAnother(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		away  string
+		waits bool
+	}{{wsStore, true}, {"another-store", false}} {
+		a, epoch := newBrowserAllocator(t, nil)
+		g := publishedBrowserGolden(t, a, epoch)
+
+		listed := aSessionRequest(newApp(t, a), g)
+		listed.AllowedHosts = []string{"example.com"}
+
+		registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, true)
+		execRawNodes(t, a, `UPDATE nodes SET live = 0, golden_store = '`+tc.away+`'`)
+
+		reg := testRegistration("elsewhere", config.ProviderFirecracker)
+		reg.VCPU, reg.Memory = 8, 16*config.GiB
+		reg.WireMax, reg.WireVersion = BrowserHostsWireVersion, BrowserHostsWireVersion
+		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore, reg.RunsBrowsers = true, true, "third-store", true
+
+		if _, err := a.RegisterNode(t.Context(), reg); err != nil {
+			t.Fatalf("RegisterNode: %v", err)
+		}
+
+		if err := a.JudgeSessionAllowedHosts(t.Context(), listed); err != nil {
+			t.Fatalf("with a host that enforces lists the read's judgement is %v", err)
+		}
+
+		_, _, err := a.CreateBrowserSession(t.Context(), listed)
+		if waits := errors.Is(err, ErrBrowserHostStarting); waits != tc.waits || errors.Is(err, ErrNoEnforcingHost) == tc.waits {
+			t.Errorf("with a host on %s away: %v, want a wait %v", tc.away, err, tc.waits)
+		}
+	}
+}
+
+// AN AWAY HOST THAT COULD NEVER RUN THE GOLDEN IS NOT WAITED FOR, though it is the only one: one on another
+// store, one below the wire an alias golden's fingerprint is asked at, and one whose backend lets no
+// session live as long as this one, whose own reason is said.
+func TestAnAwayHostThatCouldNeverRunTheGoldenIsNotWaitedFor(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		image, set string
+		want       error
+		guests     []config.GuestOS
+	}{
+		"the golden's":             {browserImage, ``, ErrBrowserHostStarting, nil},
+		"another kind's":           {browserImage, `, provider = 'lambda-microvm'`, ErrNoEnforcingHost, nil},
+		"its own, for macOS alone": {browserImage, ``, ErrNoEnforcingHost, []config.GuestOS{config.GuestMacOS}},
+		"another store's":          {browserImage, `, golden_store = 'another-store'`, ErrNoEnforcingHost, nil},
+		"an alias golden's, below its wire": {"browser-image@verified",
+			fmt.Sprintf(`, wire_version = %d`, GoldenFingerprintWireVersion-1), ErrNoEnforcingHost, nil},
+		"an alias golden's, at its wire": {"browser-image@verified",
+			fmt.Sprintf(`, wire_version = %d`, GoldenFingerprintWireVersion), ErrBrowserHostStarting, nil},
+	} {
+		a, epoch := newBrowserAllocator(t, nil)
+		g := publishedBrowserGoldenOf(t, a, epoch, tc.image)
+
+		a.limits.Nodes = map[string]config.NodePolicy{wsHost: {Name: wsHost, GuestOS: tc.guests}}
+
+		listed := aSessionRequest(newApp(t, a), g)
+		listed.AllowedHosts = []string{"example.com"}
+
+		registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, true)
+		execRawNodes(t, a, `UPDATE nodes SET live = 0`+tc.set)
+
+		if _, _, err := a.CreateBrowserSession(t.Context(), listed); !errors.Is(err, tc.want) {
+			t.Errorf("%s host away: %v, want %v", name, err, tc.want)
+		}
+	}
+}
+
+func execRawNodes(t *testing.T, a *Allocator, query string) {
+	t.Helper()
+
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), query)
+
+		return err
+	}); err != nil {
+		t.Fatalf("%s: %v", query, err)
 	}
 }
 

@@ -30,6 +30,7 @@ import (
 	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/guestagentstate"
 	"github.com/billet-dev/billet/internal/guestcheckout"
+	"github.com/billet-dev/billet/internal/guesthome"
 	"github.com/billet-dev/billet/internal/guestsecrets"
 	"github.com/billet-dev/billet/internal/guestsetup"
 	"github.com/billet-dev/billet/internal/gueststack"
@@ -1888,10 +1889,16 @@ func agentServe(ctx context.Context, env cli.Env, args []string) error {
 		return fmt.Errorf("billet guest agent serve: %w", err)
 	}
 
+	// WHAT THE KERNEL SAYS OF THE OWNER'S HOME (#1158), watched for as long as the service runs.
+	home := new(guesthome.Watch)
+	go home.Run(ctx)
+
 	return guestagentstate.ServeWith(ctx, listener, guestagentstate.Readers{
 		State: agentAnswer(c),
 		Setup: setupAnswer(guestsetup.StatusPath),
 		Stack: stackAnswer(gueststack.StatusPath),
+		Home: homeAnswer(home, func() (bool, error) { return agentguest.CephHomeMounted(agentauth.HomeMount) },
+			func() time.Time { return attemptStarted(c.attempt, c.rootOnly) }),
 	}, slog.New(slog.NewTextHandler(env.Stderr, nil)))
 }
 
@@ -1939,6 +1946,51 @@ func stackAnswer(path string) func(context.Context) []byte {
 
 		return line
 	}
+}
+
+// homeAnswer answers the home's request (#1158) with what w saw the kernel say of it, no home
+// where no CephFS home is mounted, and nothing, which its asker reads as could-not-tell, where
+// the guest cannot say.
+func homeAnswer(w *guesthome.Watch, mounted func() (bool, error), started func() time.Time,
+) func(context.Context) []byte {
+	return func(context.Context) []byte {
+		held, err := mounted()
+		if err != nil {
+			return nil
+		}
+
+		rec := guesthome.Record{State: guesthome.StateNone}
+
+		if held {
+			var ok bool
+			if rec, ok = w.Say(time.Now(), started()); !ok {
+				return nil
+			}
+		}
+
+		line, err := rec.Encode()
+		if err != nil {
+			return nil
+		}
+
+		return line
+	}
+}
+
+// attemptStarted is when the attempt of the agent that runs now was recorded, as its start
+// records one, zero for none or one that cannot be told.
+func attemptStarted(path string, rootOnly func(iofs.FileInfo) bool) time.Time {
+	f, st, err := regularfile.Open(path, regularfile.Options{NoFollow: true})
+	if err != nil {
+		return time.Time{}
+	}
+	defer f.Close()
+
+	if !rootOnly(st) {
+		return time.Time{}
+	}
+
+	return st.ModTime()
 }
 
 // agentServeConfig is where the service reads what it answers, and how it judges a cgroup

@@ -230,6 +230,10 @@ type WorkspaceResponse struct {
 	// Stack is what became of its application's stack, AS ITS GUEST REPORTS IT (#518), read
 	// when one workspace from an application's golden is shown and it runs; absent otherwise.
 	Stack *StackState `json:"stack,omitempty"`
+	// HomeStorage is whether its owner's home answers, AS ITS GUEST REPORTS IT (#1158), read
+	// when one workspace is shown to its owner and it runs; absent otherwise, and for one with no
+	// CephFS home mounted.
+	HomeStorage *HomeStorageState `json:"home_storage,omitempty"`
 	// NewerGolden is its repository's newest golden when it is not the one this workspace was
 	// restored from (#1588): a new workspace starts from it, and this one keeps what it was
 	// restored from. Read when one workspace is shown; absent from a list, and when its golden
@@ -309,6 +313,36 @@ type StackState struct {
 	Seconds    float64           `json:"seconds,omitempty"`
 	Began      string            `json:"began,omitempty"`
 	Start      *StackStart       `json:"start,omitempty"`
+}
+
+// The words a home's storage is read in (#1158), beside the agent's: Read is HomeStorageRead or
+// HomeStorageUnknown, Why one of the agent's AgentWhy words, ReportedBy AgentReportedByGuest.
+const (
+	HomeStorageRead    AgentReading = "read"
+	HomeStorageUnknown AgentReading = "unknown"
+)
+
+// HomeStorageStatus is what a guest says of its owner's home's storage.
+type HomeStorageStatus string
+
+const (
+	HomeStorageAnswering    HomeStorageStatus = "answering"
+	HomeStorageNotAnswering HomeStorageStatus = "not_answering"
+	HomeStorageReconnected  HomeStorageStatus = "reconnected"
+)
+
+// HomeStorageState is whether a workspace's owner's home answers, as its guest reports it
+// (#1158): State is answering; not_answering, its storage gone since about At, so work that needs
+// the home waits and goes on when it is back; or reconnected, back At after an outage it did not
+// ride out, so the last seconds of work before the outage may be missing and a file its agent held
+// open may fail, said until the agent is started again, the home is mounted afresh or a day has
+// passed. At is by the guest's clock. Only a read the guest answered says any of them.
+type HomeStorageState struct {
+	Read       AgentReading      `json:"read"`
+	Why        AgentWhy          `json:"why,omitempty"`
+	ReportedBy AgentReporter     `json:"reported_by"`
+	State      HomeStorageStatus `json:"state,omitempty"`
+	At         string            `json:"at,omitempty"`
 }
 
 // StackStart is what became of a stack's start command (#518): systemd's result and how its

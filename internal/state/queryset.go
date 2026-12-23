@@ -396,6 +396,7 @@ type ReadOps interface {
 	ListWorkspaceGenerations(ctx context.Context, workspaceID string) ([]ledgerdb.WorkspaceGeneration, error)
 	ListWorkspaceNodes(ctx context.Context) ([]ledgerdb.ListWorkspaceNodesRow, error)
 	ListCordonedWorkspaceNodes(ctx context.Context) ([]ledgerdb.ListCordonedWorkspaceNodesRow, error)
+	ListBrowserHostsNotPlaceable(ctx context.Context) ([]ledgerdb.ListBrowserHostsNotPlaceableRow, error)
 	ListGoldenHolderHosts(ctx context.Context) ([]ledgerdb.ListGoldenHolderHostsRow, error)
 	ListWorkspaces(ctx context.Context, arg ledgerdb.ListWorkspacesParams) ([]ledgerdb.Workspace, error)
 	ListWorkspacesOfOwner(ctx context.Context, arg ledgerdb.ListWorkspacesOfOwnerParams) ([]ledgerdb.Workspace, error)
@@ -610,6 +611,7 @@ type ReadOps interface {
 	ListDueBrowserKeepAlives(ctx context.Context,
 		arg ledgerdb.ListDueBrowserKeepAlivesParams) ([]ledgerdb.BrowserKeepaliveSchedule, error)
 	ReadBrowserKeepAliveRun(ctx context.Context, id string) (ledgerdb.BrowserKeepaliveRun, error)
+	CountBrowserKeepAliveRunsOfSlot(ctx context.Context, arg ledgerdb.CountBrowserKeepAliveRunsOfSlotParams) (int64, error)
 	LatestBrowserKeepAliveRun(ctx context.Context, contextID string) (ledgerdb.BrowserKeepaliveRun, error)
 	LatestBrowserKeepAliveSessionRun(ctx context.Context, contextID string) (string, error)
 	CountBrowserKeepAliveStartsSince(ctx context.Context, since string) (int64, error)

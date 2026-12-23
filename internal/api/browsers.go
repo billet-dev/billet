@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"time"
 
 	"github.com/billet-dev/billet/internal/api/apiwire"
@@ -27,7 +28,7 @@ import (
 type Browsers interface {
 	// Start records a session for the controller to start. Its refusals are
 	// ErrBrowsersNotOffered, ErrBrowserRefused (the request is not one billet offers),
-	// ErrNoBrowserRoom (no golden, or no host with room, now), ErrNoApplication, and an
+	// ErrNoBrowserRoom (no host with room now), ErrNoBrowserGolden, ErrNoApplication, and an
 	// *application.Exceeded; any other error is could-not-tell.
 	Start(ctx context.Context, req BrowserStart) (BrowserSessionView, error)
 	// Session reads one session: ErrNoBrowserSession for none.
@@ -86,7 +87,10 @@ var (
 	ErrBrowsersNotOffered = errors.New("api: this control plane runs no browser sessions")
 	ErrBrowserRefused     = errors.New("api: the browser session request is refused")
 	ErrNoBrowserRoom      = errors.New("api: no browser session can be started now")
-	ErrNoBrowserSession   = errors.New("api: no such browser session")
+	// ErrNoBrowserGolden is a session no published browser golden offered here could start, or whose
+	// context's is published and not offered: an operator's to mend, so no time to ask again is said.
+	ErrNoBrowserGolden  = errors.New("api: no browser golden can start this session now")
+	ErrNoBrowserSession = errors.New("api: no such browser session")
 	// ErrAllowedHostsNotEnforced is a session that would run under a list of allowed hosts, which
 	// no host that runs browser sessions enforces (#1031): not offered, and no use asking again
 	// until one is upgraded.
@@ -238,8 +242,8 @@ func browserRoutes() []Route {
 			Summary:  "Record a browser session for the application; the control plane starts it",
 			Response: BrowserSessionResponse{}, Status: http.StatusCreated, Request: StartBrowserSessionRequest{},
 			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests,
-				http.StatusNotImplemented}, ApplicationKey: true,
-			RetryAfter: []int{http.StatusConflict, http.StatusTooManyRequests}},
+				http.StatusNotImplemented, http.StatusServiceUnavailable}, ApplicationKey: true,
+			RetryAfter: []int{http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable}},
 		{Method: http.MethodGet, Pattern: "/api/v1/browser/sessions", OperationID: "listBrowserSessions",
 			Summary: "The application's browser sessions, newest first", Response: BrowserSessionList{},
 			Parameters: []Parameter{{Name: "all", Description: "true includes released and failed sessions"}},
@@ -263,7 +267,9 @@ var (
 	refuseBrowserUnread   = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
 		"the browser session could not be read just now; try again"}
 	refuseNoBrowserRoom = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
-		"no browser session can be started now: no host has room, or no browser golden is published; try again"}
+		"no browser session can be started now: no host that runs them has room; try again"}
+	refuseNoBrowserGolden = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
+		"no browser golden this session could start from is published and offered now; an operator builds or offers one"}
 	refuseAllowedHostsUnreadable = &Refusal{http.StatusServiceUnavailable, CodeAllowedHostsUnreadable,
 		"a list of allowed hosts it would be held to is not one billet wrote, so what it admits cannot be told: an " +
 			"application's is mended by its operator setting it again, a context's only by deleting the context; " +
@@ -273,12 +279,17 @@ var (
 			"guest kernel or CPU than every host that runs sessions has now; an operator rebuilds them with " +
 			"`billet workspaces goldens build`"}
 	refuseBrowserHostStarting = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
-		"the host that runs this deployment's browser sessions is starting and has not yet said it can run one; " +
-			"try again"}
+		"the host that runs this deployment's browser sessions is starting, or away, and has not yet said it can " +
+			"run one; try again"}
 	refuseAllowedHostsNotEnforced = &Refusal{http.StatusNotImplemented, CodeNotOffered,
 		"a session with a list of allowed hosts is not offered: no host that could run its browser golden " +
 			"enforces one; asking again will not change that until such a host is upgraded or can run it"}
 )
+
+// browserRetrySeconds is how long a start refused for want of a host or of room is told to wait. A host
+// that stopped when idle takes a session about 40 s after its wake (measured 2026-12-19), of which the
+// control plane answers for the last part alone, so a longer wait would be mostly waste.
+const browserRetrySeconds = 5
 
 // browserRoute is a browser session route: offered only where sessions run, to an
 // application's key carrying browser:sessions.
@@ -401,7 +412,15 @@ func (a *API) startBrowserSession(w http.ResponseWriter, r *http.Request, g *web
 
 		return
 	case err != nil:
-		a.writeRefusal(w, browserRefusal(err))
+		refused := browserRefusal(err)
+
+		// WHAT TIME ALONE MAY MEND SAYS WHEN TO ASK AGAIN: a host that is starting, or room. Another
+		// 503 is a read that failed, or a golden or a list only a person mends.
+		if refused == refuseBrowserHostStarting || refused == refuseNoBrowserRoom {
+			w.Header().Set("Retry-After", strconv.Itoa(browserRetrySeconds))
+		}
+
+		a.writeRefusal(w, refused)
 
 		return
 	}
@@ -537,6 +556,8 @@ func browserRefusal(err error) *Refusal {
 		return refuseBrowsersNotOffered
 	case errors.Is(err, ErrNoBrowserSession):
 		return refuseBrowserNotFound
+	case errors.Is(err, ErrNoBrowserGolden):
+		return refuseNoBrowserGolden
 	case errors.Is(err, ErrNoBrowserRoom):
 		return refuseNoBrowserRoom
 	case errors.Is(err, ErrAllowedHostsNotEnforced):

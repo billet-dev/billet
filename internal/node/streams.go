@@ -41,6 +41,8 @@ func (r *Runner) OpenStream(ctx context.Context, open nodeapi.StreamOpen) (io.Re
 		return r.openWorkspaceAgent(ctx, open, guestagentstate.AskSetup, "its setup's outcome")
 	case nodeapi.StreamWorkspaceStack:
 		return r.openWorkspaceAgent(ctx, open, guestagentstate.AskStack, "its stack's state")
+	case nodeapi.StreamWorkspaceHome:
+		return r.openWorkspaceAgent(ctx, open, guestagentstate.AskHome, "its home's state")
 	case nodeapi.StreamWorkspaceAgentStart, nodeapi.StreamWorkspaceAgentRestart, nodeapi.StreamWorkspaceAgentTask:
 		return r.openWorkspaceAgentStart(ctx, open)
 	case nodeapi.StreamWorkspacePublish:
