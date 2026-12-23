@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"log/slog"
 	"math/big"
 	"net"
@@ -201,21 +202,25 @@ func TestAServedBrokerRefusesAStrangerInTheHandshake(t *testing.T) {
 		return client.Do(req)
 	}
 
-	resp, err := post(stranger)
+	// THE CONTROL, FIRST: a key the broker knows gets as far as the handler, so the broker is
+	// serving, and what stops the stranger is the key and not a start that is still under way.
+	resp, err := post(known)
+	if err != nil {
+		t.Fatalf("a known key was refused, so this proves nothing about a stranger: %v", err)
+	}
+
+	if err := resp.Body.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	resp, err = post(stranger)
 	if err == nil {
 		_ = resp.Body.Close()
 		t.Fatalf("a stranger's request reached the handler, which answered %s", resp.Status)
 	}
 
-	// THE CONTROL: a key the broker knows gets as far as the handler, so what stopped the
-	// stranger is the key.
-	resp, err = post(known)
-	if err != nil {
-		t.Fatalf("a known key was refused too, so this proves nothing about the stranger: %v", err)
-	}
-
-	if err := resp.Body.Close(); err != nil {
-		t.Fatalf("close: %v", err)
+	if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
+		t.Fatalf("a stranger was left waiting, want it refused in the handshake: %v", err)
 	}
 
 	if len(p.Calls("/access_tokens")) != 0 {
