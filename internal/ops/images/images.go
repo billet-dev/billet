@@ -1123,11 +1123,12 @@ var openVerificationDebts = func(cfg *config.Config) (verificationDebts, error) 
 }
 
 // settleFailedVerification forgets that image@generation is owed a verification (#2416) where
-// verdict is the image's own failure, so no refresh boots it again; anything else says nothing of
-// the image and leaves it owed. A verdict that was reached stands though the command was cancelled
+// verdict is its guest's own failure, so no refresh boots it again; anything else leaves it owed, a
+// probe that did not launch among them, since a host with no uid or memory left for one refuses it
+// whatever the image is. A verdict that was reached stands though the command was cancelled
 // since, so it is settled past that, bounded, in the store the command is bound to.
 func settleFailedVerification(ctx context.Context, cfg *config.Config, exact string, verdict error) error {
-	if !errors.Is(verdict, errImageFailed) {
+	if !errors.Is(verdict, errImageFailed) || errors.Is(verdict, errNotLaunched) {
 		return nil
 	}
 
@@ -1336,7 +1337,7 @@ func runGuestProbe(
 		// was refused for its store.
 		verdict := fmt.Errorf("%s: %s did not launch: %w", probe.command, probe.image, err)
 		if ctx.Err() == nil && !provider.IsStoreElsewhere(err) {
-			verdict = probe.ownFailure(imageFailed(verdict))
+			verdict = probe.ownFailure(imageFailed(fmt.Errorf("%w: %w", errNotLaunched, verdict)))
 		}
 
 		gone, cleanup := destroy(name)
@@ -1480,6 +1481,10 @@ func listenerDied(probe guestProbe, err error) error {
 // broken or never came, or it lacks what the deployment accepts. Nothing else a verification fails for, a store
 // or a lock not held, a listener, a cleanup, a record not written, says anything of the image (#2397).
 var errImageFailed = errors.New("the image did not pass")
+
+// errNotLaunched marks a failure whose guest never started. A host upgrade takes it for the image's, and answers with
+// a replacement; it is no proof that the image fails, so it settles nothing a generation is owed.
+var errNotLaunched = errors.New("its guest did not start")
 
 // imageFailed is err as the image's own failure, nil for none.
 func imageFailed(err error) error {

@@ -461,7 +461,7 @@ func TestADebtReachesTheRecordItIsPaidIn(t *testing.T) {
 	for _, tc := range []struct {
 		in, call   string
 		fromTheEnd int
-	}{{"pullImage", "verifyImage", 1}, {"verifyImage", "RecordVerification", 2}} {
+	}{{"pullImage", "verifyImage", 1}, {"verifyOwed", "verifyImage", 1}, {"verifyImage", "RecordVerification", 2}} {
 		calls := 0
 
 		ast.Inspect(findFunc(t, tc.in), func(n ast.Node) bool {

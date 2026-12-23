@@ -324,6 +324,16 @@ func TestAVerificationIsRecordedOnlyWhileItIsOwed(t *testing.T) {
 		if tc.asked != "" && (locked < 0 || read < locked) {
 			t.Errorf("%s: what is owed was read at call %d and the lock taken at %d", name, read, locked)
 		}
+
+		// THE LOCK IS HELD UNTIL IT IS RECORDED, and a refusal records nothing at all.
+		wrote, released := callOf(f.calls, "image-meta", "set", VerifiedKey+"."+gen), callOf(f.calls, "lock", "rm")
+		if tc.recorded && (wrote < read || released < wrote) {
+			t.Errorf("%s: read at call %d, recorded at %d and released at %d", name, read, wrote, released)
+		}
+
+		if !tc.recorded && callOf(f.calls, "image-meta", "set") >= 0 {
+			t.Errorf("%s: something was recorded; billet ran %v", name, f.calls)
+		}
 	}
 }
 

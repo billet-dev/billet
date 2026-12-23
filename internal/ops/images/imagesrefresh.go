@@ -26,6 +26,7 @@ type refreshStore interface {
 	NewestGeneration(ctx context.Context, image string) (ceph.Generation, bool, error)
 	OwedVerification(ctx context.Context, image, contract, node string) (ceph.Generation, bool, error)
 	RunnerVersion(ctx context.Context, image string) (string, bool, error)
+	verificationDebts
 	componentsReader
 }
 
@@ -43,14 +44,17 @@ var (
 	refreshPull = func(ctx context.Context, env cli.Env, cfgPath, image string) error {
 		return cmdImagesPull(ctx, env, []string{"--config", cfgPath, "--verify", image})
 	}
-	refreshVerify = func(ctx context.Context, env cli.Env, cfgPath, exact, owedBy string) error {
-		return verifyImage(ctx, env, []string{"--config", cfgPath, exact}, owedBy)
-	}
-	refreshReap = func(ctx context.Context, env cli.Env, cfgPath, image string, keep int) error {
+	refreshVerify = verifyOwed
+	refreshReap   = func(ctx context.Context, env cli.Env, cfgPath, image string, keep int) error {
 		return cmdImagesReap(ctx, env, []string{"--config", cfgPath, "--keep", strconv.Itoa(keep),
 			image})
 	}
 )
+
+// verifyOwed verifies exact for the node named owedBy, which owes it one.
+func verifyOwed(ctx context.Context, env cli.Env, cfgPath, exact, owedBy string) error {
+	return verifyImage(ctx, env, []string{"--config", cfgPath, exact}, owedBy)
+}
 
 // cmdImagesRefresh takes up a newer published guest image, when there is one.
 //
@@ -319,9 +323,18 @@ func payVerification(ctx context.Context, env cli.Env, store refreshStore, cfg *
 	}
 
 	// THE PULL'S OWN RULE, ASKED AGAIN: it may have been inside GitHub's window then and past it now.
+	// It is past it for good, so the debt goes, or a day GitHub cannot be asked would verify it.
 	if known {
 		if err := refuseExpiredRunner(ctx, env, runner, false); err != nil {
 			fmt.Fprintf(env.Stdout, "%-24s left %s unverified: %v\n", image, exact, err)
+
+			if dryRun {
+				return nil
+			}
+
+			if err := store.ForgiveVerification(ctx, image, owed.Name); err != nil {
+				return fmt.Errorf("refresh %s: %w", image, err)
+			}
 
 			return nil
 		}

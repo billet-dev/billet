@@ -33,8 +33,20 @@ type fakeRefreshStore struct {
 	reads *[]string
 	// owed answers what the node owes a verification, nothing when nil.
 	owed func(contract, node string) (ceph.Generation, bool)
+	// debts is where a verification it is owed is forgotten, nowhere when nil.
+	debts *fakeDebts
 	// runner is the runner version every generation records, none when empty.
 	runner string
+}
+
+func (s fakeRefreshStore) ForgiveVerification(ctx context.Context, image, generation string) error {
+	s.read(ctx)
+
+	if s.debts == nil {
+		return errors.New("nothing here is owed a verification")
+	}
+
+	return s.debts.ForgiveVerification(ctx, image, generation)
 }
 
 func (s fakeRefreshStore) RunnerVersion(ctx context.Context, _ string) (string, bool, error) {
@@ -540,18 +552,20 @@ func TestWhatIsOwedAVerificationThatIsNotPaid(t *testing.T) {
 		want     error
 		verified int
 		pulled   int
+		forgot   bool
 	}{
 		"a dry run":            {args: []string{"--dry-run"}, newest: newer},
 		"what a pull replaces": {lacks: true, newest: newer, pulled: 1},
 		"another verification": {answer: errProbeLockContended, newest: newer, verified: 1},
-		"an expired runner":    {expired: true, newest: newer},
+		"an expired runner":    {expired: true, newest: newer, forgot: true},
+		"a dry run, expired":   {args: []string{"--dry-run"}, expired: true, newest: newer},
 		"a channel for others": {channel: imagesource.ErrNoImageForMachine, newest: older, verified: 1},
 		"a channel not read":   {channel: unread, newest: older, want: unread, verified: 1},
 		"one that failed":      {answer: broken, newest: older, want: broken, verified: 1, pulled: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := fakeRefreshStore{newest: tc.newest, found: true,
-				owed: func(string, string) (ceph.Generation, bool) { return tc.newest, true }}
+				owed: func(string, string) (ceph.Generation, bool) { return tc.newest, true }, debts: &fakeDebts{}}
 			if tc.lacks {
 				store.components = &ceph.GenerationComponents{LeftOut: []string{"google-chrome"},
 					Installed: map[string]string{"google-chrome": "155"}}
@@ -586,6 +600,10 @@ func TestWhatIsOwedAVerificationThatIsNotPaid(t *testing.T) {
 				t.Errorf("the refresh answered %v, verified %d times and pulled %v; want %v, %d and %d", err, ran,
 					run.pulled, tc.want, tc.verified, tc.pulled)
 			}
+
+			if (len(store.debts.forgiven) == 1) != tc.forgot {
+				t.Errorf("the refresh forgot %v, want forgotten = %t", store.debts.forgiven, tc.forgot)
+			}
 		})
 	}
 }
@@ -619,10 +637,11 @@ func TestOnlyTheImagesOwnFailureSettlesItsVerification(t *testing.T) {
 		verdict error
 		settles bool
 	}{
-		"the image failed":       {t.Context(), imageFailed(errors.New("silent")), true},
-		"the lock was contended": {t.Context(), errProbeLockContended, false},
-		"cancelled since":        {canceled, errors.Join(imageFailed(errors.New("silent")), context.Canceled), true},
-		"cancelled":              {canceled, context.Canceled, false},
+		"the image failed":        {t.Context(), imageFailed(errors.New("silent")), true},
+		"the lock was contended":  {t.Context(), errProbeLockContended, false},
+		"cancelled since":         {canceled, errors.Join(imageFailed(errors.New("silent")), context.Canceled), true},
+		"cancelled":               {canceled, context.Canceled, false},
+		"its guest did not start": {t.Context(), imageFailed(errNotLaunched), false},
 	} {
 		debts := &fakeDebts{}
 		openVerificationDebts = func(*config.Config) (verificationDebts, error) { return debts, nil }
@@ -637,8 +656,9 @@ func TestOnlyTheImagesOwnFailureSettlesItsVerification(t *testing.T) {
 	}
 }
 
-// A VERIFICATION WHOSE GUEST FAILED FORGETS WHAT WAS OWED, and one whose chroot base went under it
-// does not: that says nothing of the image. Driven through the command.
+// A VERIFICATION WHOSE GUEST FAILED FORGETS WHAT WAS OWED, and nothing else does: one whose guest did not
+// launch asks a host upgrade for a replacement and stays owed, and one whose chroot base went under it, or
+// that was cancelled as it launched, says nothing of the image. Driven through the command.
 func TestAFailedVerificationSettlesOnlyWhatItsOwnGuestSaid(t *testing.T) {
 	const exact = "ubuntu-2404-x64@g20260902120000"
 
@@ -653,8 +673,13 @@ func TestAFailedVerificationSettlesOnlyWhatItsOwnGuestSaid(t *testing.T) {
 	}
 	openComponentsReader = func(*config.Config) (componentsReader, error) { return fakeRefreshStore{}, nil }
 
-	for name, lost := range map[string]bool{"its guest did not launch": false, "its chroot base went": true,
-		"cancelled as it launched": true} {
+	for name, tc := range map[string]struct{ launched, image, forgot bool }{
+		"its guest never reported": {launched: true, image: true, forgot: true},
+		"its guest did not launch": {image: true},
+		"its chroot base went":     {},
+		"cancelled as it launched": {},
+	} {
+		want := "the jailer was killed"
 		ctx, cancel := context.WithCancel(t.Context())
 		root := t.TempDir()
 		base := filepath.Join(root, "jailer")
@@ -674,11 +699,15 @@ func TestAFailedVerificationSettlesOnlyWhatItsOwnGuestSaid(t *testing.T) {
 		openVerificationDebts = func(*config.Config) (verificationDebts, error) { return forgotten, nil }
 		backend := &completionBackend{t: t, launchErr: errors.New("the jailer was killed"),
 			destroyTeardown: provider.TeardownStopped}
+		if tc.launched {
+			backend.launchErr, want = nil, "never reported back"
+		}
+
 		backend.onLaunch = func() {
-			switch {
-			case name == "cancelled as it launched":
+			switch name {
+			case "cancelled as it launched":
 				cancel()
-			case lost:
+			case "its chroot base went":
 				if err := os.RemoveAll(base); err != nil {
 					t.Error(err)
 				}
@@ -686,15 +715,16 @@ func TestAFailedVerificationSettlesOnlyWhatItsOwnGuestSaid(t *testing.T) {
 		}
 		newVerifyProvider = func(*config.Config, string, string) (provider.Provider, error) { return backend, nil }
 
-		err = cmdImagesVerify(ctx, processEnv(), []string{"--config", path, exact})
+		err = cmdImagesVerify(ctx, processEnv(), []string{"--config", path, "--wait", "1ms", exact})
 		cancel()
 
-		if err == nil || !strings.Contains(err.Error(), "the jailer was killed") {
-			t.Fatalf("%s: answered %v, want its launch's failure", name, err)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s: answered %v, want %q", name, err, want)
 		}
 
-		if errors.Is(err, errImageFailed) == lost || slices.Equal(forgotten.forgiven, []string{exact}) == lost {
-			t.Errorf("%s: forgot %v on %v; want it forgotten = %v", name, forgotten.forgiven, err, !lost)
+		if errors.Is(err, errImageFailed) != tc.image || slices.Equal(forgotten.forgiven, []string{exact}) != tc.forgot {
+			t.Errorf("%s: forgot %v on %v; want the image's failure %t, forgotten %t", name, forgotten.forgiven, err,
+				tc.image, tc.forgot)
 		}
 	}
 }
