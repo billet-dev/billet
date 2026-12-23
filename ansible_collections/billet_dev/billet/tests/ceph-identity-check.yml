@@ -9,10 +9,10 @@
   connection: local
 
   vars:
-    billet_gate_key: AQDfirstfirstfirstfirstfirstfirstfirst==
-    billet_gate_next: AQDsecondsecondsecondsecondsecondsecon==
-    billet_gate_keyring: "[client.billet-scenario]\n\tkey = {{ billet_gate_key }}\n"
-    billet_gate_renewed: "[client.billet-scenario]\n\tkey = {{ billet_gate_next }}\n"
+    billet_gate_key: AQD1first+first/2first+first/3first+firs==
+    billet_gate_next: AQD4second/second+5second/second+6second==
+    billet_gate_keyring: "[client.billet.scenario]\n\tkey = {{ billet_gate_key }}\n"
+    billet_gate_renewed: "[client.billet.scenario]\n\tkey = {{ billet_gate_next }}\n"
 
   tasks:
     - name: Make the tree the cases run in
@@ -61,16 +61,18 @@
             - {name: a second converge, out: "{{ billet_gate_keyring }}", kept: true, holds: "{{ billet_gate_keyring }}"}
             - name: an identity with other caps
               out: ""
-              err: "Error EINVAL: key for client.billet-scenario exists but cap osd does not match"
+              err: "Error EINVAL: key for client.billet.scenario exists but cap osd does not match"
               rc: 22
               fails: true
               says: "does not match. "
-              advises: "ceph auth caps client.billet-scenario mon 'profile rbd' osd 'profile rbd pool=images, profile rbd pool=cache' > /dev/null"
+              advises: "ceph auth caps client.billet.scenario mon 'profile rbd' osd 'profile rbd pool=images, profile rbd pool=cache' > /dev/null"
               kept: true
               holds: "{{ billet_gate_keyring }}"
             - {name: a keyring from a client that failed, out: "{{ billet_gate_renewed }}", rc: 1, fails: true, says: answered 1, kept: true, holds: "{{ billet_gate_keyring }}"}
             - {name: an empty answer, out: "", fails: true, says: no keyring, kept: true, holds: "{{ billet_gate_keyring }}"}
-            - {name: an identity with no key, out: "[client.billet-scenario]\n\tkey = \n", fails: true, says: no keyring, kept: true, holds: "{{ billet_gate_keyring }}"}
+            - {name: an identity with no key, out: "[client.billet.scenario]\n\tkey = \n", fails: true, says: no keyring, kept: true, holds: "{{ billet_gate_keyring }}"}
+            - {name: a key with more after it, out: "[client.billet.scenario]\n\tkey = {{ billet_gate_next }}!\n", fails: true, says: no keyring, kept: true, holds: "{{ billet_gate_keyring }}"}
+            - {name: an identity of a like name, out: "[client.billet-scenario]\n\tkey = {{ billet_gate_next }}\n", fails: true, says: no keyring, kept: true, holds: "{{ billet_gate_keyring }}"}
             - {name: another identity's keyring, out: "[client.admin]\n\tkey = {{ billet_gate_next }}\n", fails: true, says: no keyring, kept: true, holds: "{{ billet_gate_keyring }}"}
             - {name: a client that fails and says nothing, out: "", rc: 1, fails: true, says: non-zero return code, kept: true, holds: "{{ billet_gate_keyring }}"}
             - {name: a changed key, out: "{{ billet_gate_renewed }}", kept: false, holds: "{{ billet_gate_renewed }}"}
@@ -85,11 +87,14 @@
             billet_gate_ceph: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/host/tasks/ceph.yml') | from_yaml }}"
             billet_gate_identity: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/host/tasks/ceph-identity.yml') | from_yaml }}"
 
-        - name: ceph.yml gives the identity before it proves it, and names the keyring nowhere else
+        - name: ceph.yml gives the identity on the declared cluster's own pools, before it proves it, and names the keyring nowhere else
           ansible.builtin.assert:
             that:
               - billet_gate_import['ansible.builtin.import_tasks'] == 'ceph-identity.yml'
               - billet_gate_import.when == 'not ansible_check_mode'
+              - >-
+                [billet_gate_names.index('Hold the cluster this converge administers to the one declared'),
+                billet_gate_names.index('Initialize billet Ceph pools for RBD')] | max < billet_gate_names.index(billet_gate_import.name)
               - billet_gate_names.index(billet_gate_import.name) < billet_gate_names.index(billet_gate_proof)
               - billet_gate_ceph | rejectattr('name', 'equalto', billet_gate_proof) | list | string is not search('billet_ceph_keyring_path')
             fail_msg: "ceph.yml's tasks are {{ billet_gate_names }}"

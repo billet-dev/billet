@@ -60,7 +60,7 @@
         name: billet_dev.billet.host
         tasks_from: ceph-identity
       vars:
-        billet_ceph_user: billet-scenario
+        billet_ceph_user: billet.scenario
         billet_ceph_image_pool: images
         billet_ceph_cache_pool: cache
         billet_ceph_keyring_path: "{{ billet_gate_tree.path }}/keyring"
@@ -108,6 +108,7 @@
         ("Require the scoped billet Ceph identity's keyring" if billet_case.fails | default(false) else '')
       - billet_case.says | default('') in billet_gate_failed_msg
       - billet_case.advises | default('') in billet_gate_failed_msg
+      - ('ceph auth caps' in billet_gate_failed_msg) == (billet_case.advises is defined)
       - billet_gate_name.stat.islnk == (billet_case.link | default(false))
       - billet_gate_key not in billet_gate_failed_msg
       - billet_gate_next not in billet_gate_failed_msg
@@ -121,7 +122,7 @@
       - not billet_gate_before.stat.exists or billet_gate_opened.content == billet_gate_held.content
       - >-
         (billet_gate_argv.content | b64decode | trim).split('\n') ==
-        ['auth', 'get-or-create', 'client.billet-scenario', 'mon', 'profile rbd', 'osd',
+        ['auth', 'get-or-create', 'client.billet.scenario', 'mon', 'profile rbd', 'osd',
         'profile rbd pool=images, profile rbd pool=cache']
     fail_msg: >-
       {{ billet_case.name }}: failed at {{ billet_gate_failed_task }}: {{ billet_gate_failed_msg }}; the keyring is
