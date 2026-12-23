@@ -1250,13 +1250,26 @@ type GoldenHost struct {
 	Fingerprint string
 }
 
+// GoldenHoldersOff is what the ledger proves of the hosts holding a present copy of a golden that its tier cannot be
+// placed on now (#2426).
+type GoldenHoldersOff struct {
+	// Away is whether one may be placed again as the tier is configured: one restarting, offline, draining, or not
+	// yet saying it holds the tier's image.
+	Away bool
+	// Gone is whether one never will be: decommissioned, or of a name, site or provider the tier no longer takes.
+	Gone bool
+}
+
 // GoldenHosts is golden id as it is now, and every host eligible for tier t, by the rule its leases are placed by, as
 // each is to it: one snapshot of the ledger, so that no host's wire or store is one registration's and its fingerprint
-// another's (#2397).
-func (a *Allocator) GoldenHosts(ctx context.Context, t config.Tier, id string) (workspace.Golden, []GoldenHost, error) {
+// another's (#2397). With it, what became of the golden's holders that are not eligible (#2426).
+func (a *Allocator) GoldenHosts(ctx context.Context, t config.Tier, id string) (workspace.Golden, []GoldenHost,
+	GoldenHoldersOff, error,
+) {
 	var (
 		g   workspace.Golden
 		out []GoldenHost
+		off GoldenHoldersOff
 	)
 
 	err := a.db.ViewSnapshot(ctx, func(tx querier) error {
@@ -1312,10 +1325,51 @@ func (a *Allocator) GoldenHosts(ctx context.Context, t config.Tier, id string) (
 			out = append(out, host)
 		}
 
-		return nil
+		off, err = holdersOff(ctx, q, t, eligible, copies)
+
+		return err
 	})
 
-	return g, out, err
+	return g, out, off, err
+}
+
+// holdersOff is what became of the hosts of copies that hold one and are not among eligible.
+func holdersOff(ctx context.Context, q state.ReadOps, t config.Tier, eligible []nodeRow, copies []ledgerdb.GoldenCopy,
+) (GoldenHoldersOff, error) {
+	var (
+		off     GoldenHoldersOff
+		holders []string
+	)
+
+	for i := range copies {
+		if workspace.CopyState(copies[i].State) == workspace.CopyPresent &&
+			!slices.ContainsFunc(eligible, func(n nodeRow) bool { return n.name == copies[i].Node }) {
+			holders = append(holders, copies[i].Node)
+		}
+	}
+
+	if len(holders) == 0 {
+		return off, nil
+	}
+
+	// EVERY HOST STILL EXPECTED, offline ones included, a decommissioned one not.
+	expected, err := q.ListFleetHosts(ctx)
+	if err != nil {
+		return off, fmt.Errorf("alloc: list the fleet's hosts: %w", err)
+	}
+
+	for _, name := range holders {
+		i := slices.IndexFunc(expected, func(h ledgerdb.ListFleetHostsRow) bool { return h.Name == name })
+
+		if i >= 0 && (t.Node == "" || t.Node == name) && t.AllowsSite(expected[i].Site) &&
+			t.AcceptsProvider(config.ProviderKind(expected[i].Provider)) {
+			off.Away = true
+		} else {
+			off.Gone = true
+		}
+	}
+
+	return off, nil
 }
 
 // RunnerGoldenOf says whether g is t's own runner golden: its image, its shape and its root's size
