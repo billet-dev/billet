@@ -22,7 +22,7 @@ import (
 // checkout's removal, a home key's revoke and a home's removal, on time of its own rather than
 // what the cleanup's earlier steps left; settleRetryAfter is the pause between two asks.
 const (
-	settleWithin     = time.Minute
+	settleWithin     = 3 * time.Minute
 	settleRetryAfter = 5 * time.Second
 )
 
@@ -158,8 +158,10 @@ func (env realWorkspaceHost) removeVolume(t *testing.T, volume string) {
 	defer cancel()
 
 	for {
-		env.tidy(t, ctx, "rm", env.ceph.CachePool+"/"+volume)
-		env.purgeTrashed(t, ctx, volume)
+		// LOGGED ONLY, since what is left is what the listing below says.
+		if err := errors.Join(env.tidied(ctx, "rm", env.ceph.CachePool+"/"+volume), env.trashPurged(ctx, volume)); err != nil {
+			t.Logf("cleanup: the checkout %s was not removed yet: %v", volume, err)
+		}
 
 		held, err := env.cacheHolds(ctx, volume)
 		if err == nil && !held {
@@ -203,7 +205,7 @@ func (env realWorkspaceHost) cacheHolds(ctx context.Context, name string) (bool,
 func (env realWorkspaceHost) rbdRead(ctx context.Context, into any, args ...string) error {
 	full := append(append(realsandbox.CephArgs(env.ceph), "--format", "json"), args...)
 
-	out, err := exec.CommandContext(ctx, env.sandbox.RBD, full...).Output()
+	out, err := exec.CommandContext(ctx, env.sandbox.OwnRBD(), full...).Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {

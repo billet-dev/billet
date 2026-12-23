@@ -32,6 +32,8 @@ type rbdCall struct {
 	// monitors are the monitors the call was pinned to (-m, "" for whatever conf names),
 	// which decide its cluster over the configuration (#2369).
 	monitors string
+	// words are its verb and what follows it, its options and their values left out.
+	words []string
 }
 
 // rbdIdentityOptions take a value and say how to reach the cluster, each spelled one way
@@ -58,7 +60,7 @@ var rbdFlags = map[string]bool{"--read-only": true, "--all": true}
 // a restore brings back is no image the runs made, so nothing maps it on their account.
 var rbdQuietVerbs = map[string]bool{
 	"info": true, "ls": true, "status": true, "snap": true, "image-meta": true, "lock": true, "flatten": true,
-	"resize": true, "export": true, "diff": true, "children": true, "config": true,
+	"resize": true, "export": true, "diff": true, "children": true, "config": true, "du": true,
 }
 
 // rbdName is one component of a spec as billet names one: never a separator, a space or
@@ -216,7 +218,7 @@ func parseRBDCall(args []string) rbdCall {
 		return rbdCall{}
 	}
 
-	call.understood = true
+	call.understood, call.words = true, words
 
 	return call
 }

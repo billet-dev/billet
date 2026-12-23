@@ -332,7 +332,7 @@ func requireRealHost(t *testing.T) (realHost, bool) {
 
 	cfg.Bridge, cfg.ChrootBase = sandbox.Bridge, sandbox.ChrootBase
 	cfg.JailUIDMin, cfg.JailUIDCount = sandbox.JailUIDMin, sandbox.JailUIDCount
-	disk.bin = sandbox.RBD
+	disk.bin = sandbox.OwnRBD()
 
 	if disk.bin == "" {
 		t.Fatal("the sandbox has no rbd, and this host's ceph pools were named")

@@ -40,10 +40,26 @@ func TestAStartupBudgetReplacesTheStartupTimeout(t *testing.T) {
 	}
 
 	t.Cleanup(func() { _ = db.Close() })
+}
 
-	if db.budget() != 10*time.Minute {
-		t.Errorf("the handle keeps a startup budget of %s, want the ten minutes it was opened with "+
-			"(a migration at promotion takes it, and its timeout names it)", db.budget())
+// A MODE'S BUDGET IS startupTimeout UNLESS WithStartupBudget GAVE IT ANOTHER, whatever else the mode says: the scan
+// below holds who sets the field and not what the method makes of it. The empty mode is a promotion's.
+func TestOnlyTheOptionMovesAModesBudget(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []openMode{
+		{}, {admin: true}, {standby: true}, {inspect: true}, {maintenanceProbe: true, existingLocal: true},
+		{admin: true, completion: true}, {readerConns: 8, readerIdle: time.Hour, release: "v1.2.3", schemaThrough: 3},
+	} {
+		if got := mode.budget(); got != startupTimeout {
+			t.Errorf("%+v has a startup budget of %s, want startupTimeout's %s", mode, got, startupTimeout)
+		}
+
+		WithStartupBudget(7 * time.Minute)(&mode)
+
+		if got := mode.budget(); got != 7*time.Minute {
+			t.Errorf("%+v, given seven minutes, has a startup budget of %s", mode, got)
+		}
 	}
 }
 
@@ -73,7 +89,7 @@ func TestOnlyTheTestLedgerStretchesTheStartupBudget(t *testing.T) {
 	}
 
 	if writes := startupBudgetWrites(t, sources); len(writes) != 0 {
-		t.Errorf("the startup budget is set at %v, outside WithStartupBudget and openDir's handle", writes)
+		t.Errorf("the startup budget is set at %v, outside WithStartupBudget", writes)
 	}
 
 	if !inOpen {
@@ -445,8 +461,8 @@ var stretch = state.WithStartupBudget
 }
 
 // AND EVERY WAY PAST THE OPTION: the field set by assignment or in a literal,
-// anywhere in the package but the option's own body and the handle openDir
-// builds from the mode.
+// anywhere in the package but the option's own body. A handle that carries it is
+// one, whatever it is given: the budget is an argument, never a handle's (#1136).
 func TestTheStartupBudgetScanSeesTheFieldSetDirectly(t *testing.T) {
 	t.Parallel()
 
@@ -456,7 +472,7 @@ func WithStartupBudget(d time.Duration) OpenOption {
 	return func(m *openMode) { m.startupBudget = d }
 }
 
-func openDir() { db := &DB{startupBudget: mode.budget()} }
+func openDir() { startupCtx, cancel := context.WithTimeout(ctx, mode.budget()) }
 `)
 
 	if writes := startupBudgetWrites(t, map[string][]byte{budgetDeclaration: permitted}); len(writes) != 0 {
@@ -464,11 +480,16 @@ func openDir() { db := &DB{startupBudget: mode.budget()} }
 	}
 
 	for name, src := range map[string]string{
-		"an assignment":               "package state\n\nfunc promote(db *DB) { db.startupBudget = time.Hour }\n",
-		"a mode literal":              "package state\n\nfunc open() { _ = openMode{startupBudget: time.Hour} }\n",
-		"a handle literal in openDir": "package state\n\nfunc openDir() { _ = &DB{startupBudget: time.Hour} }\n",
-		"an increment":                "package state\n\nfunc grow(db *DB) { db.startupBudget++ }\n",
-		"the field's address":         "package state\n\nfunc open(m *openMode) { p := &m.startupBudget; *p = time.Hour }\n",
+		"an assignment":                  "package state\n\nfunc promote(db *DB) { db.startupBudget = time.Hour }\n",
+		"a mode literal":                 "package state\n\nfunc open() { _ = openMode{startupBudget: time.Hour} }\n",
+		"a handle literal in openDir":    "package state\n\nfunc openDir() { _ = &DB{startupBudget: time.Hour} }\n",
+		"a handle literal from the mode": "package state\n\nfunc openDir() { _ = &DB{startupBudget: mode.budget()} }\n",
+		"a nested literal in openDir": "package state\n\nfunc openDir() " +
+			"{ _ = func() any { return &openMode{startupBudget: mode.budget()} } }\n",
+		"a literal under a shadowed mode": "package state\n\nfunc openDir() " +
+			"{ { mode := longer{}; _ = openMode{startupBudget: mode.budget()} } }\n",
+		"an increment":        "package state\n\nfunc grow(db *DB) { db.startupBudget++ }\n",
+		"the field's address": "package state\n\nfunc open(m *openMode) { p := &m.startupBudget; *p = time.Hour }\n",
 		"an unkeyed mode literal": "package state\n\nfunc open(m *openMode) " +
 			"{ *m = openMode{false, false, false, false, false, false, \"\", time.Hour} }\n",
 		"an unkeyed handle literal": "package state\n\nfunc open() { _ = &DB{nil, nil, nil, nil, time.Hour} }\n",
@@ -488,28 +509,21 @@ func openDir() { db := &DB{startupBudget: mode.budget()} }
 	}
 }
 
-// budgetTypes are the types that carry a startup budget.
+// budgetTypes are the types no literal, alias or conversion may give a startup
+// budget through: the mode, which carries one, and the handle, which must not.
 var budgetTypes = []string{"openMode", "DB"}
 
-// guardedField is a field one test-only option sets: the option whose body may
-// assign it, and the openMode method openDir's handle literal may take it from,
-// or none for a field the handle does not carry (the schema bound is an
-// argument to the open's migration, never a handle's, so a promotion cannot
-// inherit it).
+// guardedField is a field one test-only option sets, and the option whose body
+// alone may assign it. Neither is a handle's: each reaches the open's migration
+// as an argument, so a promotion cannot inherit it.
 type guardedField struct {
-	field, option, modeMethod string
+	field, option string
 }
 
 var (
-	budgetField  = guardedField{field: "startupBudget", option: "WithStartupBudget", modeMethod: "budget"}
+	budgetField  = guardedField{field: "startupBudget", option: "WithStartupBudget"}
 	throughField = guardedField{field: "schemaThrough", option: "WithSchemaThrough"}
 )
-
-// fromMode reports whether expr is what openDir's handle literal may set g's
-// field from.
-func (g guardedField) fromMode(expr ast.Expr) bool {
-	return g.modeMethod != "" && isMethodCall(expr, "mode", g.modeMethod)
-}
 
 // startupBudgetWrites is fieldWrites for the startup budget.
 func startupBudgetWrites(t *testing.T, sources map[string][]byte) []string {
@@ -522,9 +536,8 @@ func startupBudgetWrites(t *testing.T, sources map[string][]byte) []string {
 // internal/state set g's field: an assignment or increment, its address taken,
 // a keyed literal that names it, an unkeyed literal of a type that carries it,
 // or an alias of such a type, in a function or a package-level declaration
-// alike. Only g's option's own assignment and openDir's
-// `<field>: mode.<modeMethod>()` are permitted. Positions are the file's own,
-// never a //line directive's.
+// alike. Only g's option's own assignment is permitted. Positions are the file's
+// own, never a //line directive's.
 func fieldWrites(t *testing.T, sources map[string][]byte, g guardedField) []string {
 	t.Helper()
 
@@ -586,7 +599,7 @@ func fieldWrites(t *testing.T, sources map[string][]byte, g guardedField) []stri
 					}
 				case *ast.KeyValueExpr:
 					key, ok := node.Key.(*ast.Ident)
-					if ok && key.Name == g.field && (within != "openDir" || !g.fromMode(node.Value)) {
+					if ok && key.Name == g.field {
 						write(node)
 					}
 				case *ast.CompositeLit:
@@ -708,13 +721,6 @@ func declaresField(st *ast.StructType, name string) bool {
 	}
 
 	return false
-}
-
-// isMethodCall reports whether expr is recv.name() with no arguments.
-func isMethodCall(expr ast.Expr, recv, name string) bool {
-	call, ok := expr.(*ast.CallExpr)
-
-	return ok && len(call.Args) == 0 && isSelector(call.Fun, recv, name)
 }
 
 // startupBudgetUses is namedUses for WithStartupBudget, and reports whether
